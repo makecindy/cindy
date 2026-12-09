@@ -7,7 +7,7 @@ export default {
   real: 'AwayFromComputerSection: its switch, the rows it reveals, the permission action and focus recheck.',
   notCovered: 'The OS permission decision and the input helper are simulated.',
   cases: {
-    off: { about: 'Follow system selected: three choices for when you leave, each with one line, and remote sleep in its own card.' },
+    off: { about: 'Follow system selected: three choices for when you leave, each with one line; nothing else in the section.' },
     default: { about: 'Choosing the privacy screen while this Cindy copy lacks access on macOS 27.3 reveals the permission notice, delay and shortcut under it; Try it now appears once access is granted.' },
     shortcut: { about: 'Privacy screen chosen with access granted: Try it now, delay and the shortcut row with ⌃⌘L and the Touch ID and ⌃⌘Q note nested under it.' },
   },

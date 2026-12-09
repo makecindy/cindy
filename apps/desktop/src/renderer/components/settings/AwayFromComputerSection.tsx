@@ -11,7 +11,6 @@ import { SETTINGS_HINT, SettingsCard, SettingsRow, SettingsSection } from '@/com
 import { cn } from '@/lib/utils';
 import { useAwayGuardSetting } from '@/hooks/useAwayGuardSetting';
 import { useKeepAwakeSetting } from '@/hooks/useKeepAwakeSetting';
-import { useRemotePowerControlSetting } from '@/hooks/useRemotePowerControlSetting';
 import { isAwayGuardDelaySeconds } from '../../../shared/awayGuard';
 import { awayFromComputerSettings } from './AwayFromComputerSection.settings-search';
 import { AwayGuardShortcutRow, useAwayGuardShortcutAvailable } from './AwayGuardShortcutRow';
@@ -72,7 +71,6 @@ function ModeOption({ selected, disabled, title, hint, onSelect, ...rest }: {
 export function AwayFromComputerSection() {
   const { t } = useTranslation();
   const { keepAwake, setKeepAwake } = useKeepAwakeSetting();
-  const { remotePowerControlEnabled, setRemotePowerControlEnabled } = useRemotePowerControlSetting();
   const awayGuard = useAwayGuardSetting();
   const privacyOn = awayGuard.available && awayGuard.state?.enabled === true;
   const platform = window.electronAPI?.platform;
@@ -201,37 +199,20 @@ export function AwayFromComputerSection() {
     </>
   ) : null;
 
-  const remotePower = (
-    <SettingsCard>
-      <BehaviorRow
-        id={awayFromComputerSettings.devicesRemotePowerControl.targetId}
-        data-setting-id={awayFromComputerSettings.devicesRemotePowerControl.id}
-        label={t(awayFromComputerSettings.devicesRemotePowerControl.titleKey)}
-        hint={t(awayFromComputerSettings.devicesRemotePowerControl.descriptionKey)}
-        checked={remotePowerControlEnabled}
-        onCheckedChange={(v) => void setRemotePowerControlEnabled(v)}
-        ariaLabel={t(awayFromComputerSettings.devicesRemotePowerControl.titleKey)}
-      />
-    </SettingsCard>
-  );
-
   if (!modeAvailable) {
     return (
       <SettingsSection title={t('settings.awayFromComputer.title')}>
-        <div className="flex flex-col gap-3">
-          <SettingsCard>
-            <BehaviorRow
-              id={awayFromComputerSettings.devicesKeepAwake.targetId}
-              data-setting-id={awayFromComputerSettings.devicesKeepAwake.id}
-              label={t(awayFromComputerSettings.devicesKeepAwake.titleKey)}
-              hint={t(awayFromComputerSettings.devicesKeepAwake.descriptionKey)}
-              checked={keepAwake}
-              onCheckedChange={(v) => void setKeepAwake(v)}
-              ariaLabel={t(awayFromComputerSettings.devicesKeepAwake.titleKey)}
-            />
-          </SettingsCard>
-          {remotePower}
-        </div>
+        <SettingsCard>
+          <BehaviorRow
+            id={awayFromComputerSettings.devicesKeepAwake.targetId}
+            data-setting-id={awayFromComputerSettings.devicesKeepAwake.id}
+            label={t(awayFromComputerSettings.devicesKeepAwake.titleKey)}
+            hint={t(awayFromComputerSettings.devicesKeepAwake.descriptionKey)}
+            checked={keepAwake}
+            onCheckedChange={(v) => void setKeepAwake(v)}
+            ariaLabel={t(awayFromComputerSettings.devicesKeepAwake.titleKey)}
+          />
+        </SettingsCard>
       </SettingsSection>
     );
   }
@@ -239,53 +220,50 @@ export function AwayFromComputerSection() {
   const nested = permissionNotice || tryNow || privacySettings;
   return (
     <SettingsSection title={t('settings.awayFromComputer.title')}>
-      <div className="flex flex-col gap-3">
-        <SettingsCard>
-          <div
-            role="radiogroup"
-            aria-label={t('settings.awayFromComputer.title')}
-            onKeyDown={selectAdjacentMode}
-          >
-            <ModeOption
-              id={awayFromComputerSettings.awayModeSystem.targetId}
-              data-setting-id={awayFromComputerSettings.awayModeSystem.id}
-              selected={mode === 'system'}
-              title={t(awayFromComputerSettings.awayModeSystem.titleKey)}
-              hint={t(awayFromComputerSettings.awayModeSystem.descriptionKey)}
-              onSelect={() => void chooseMode('system')}
-            />
-            <ModeOption
-              id={awayFromComputerSettings.devicesKeepAwake.targetId}
-              data-setting-id={awayFromComputerSettings.devicesKeepAwake.id}
-              selected={mode === 'awake'}
-              title={t(awayFromComputerSettings.devicesKeepAwake.titleKey)}
-              hint={t(awayFromComputerSettings.devicesKeepAwake.descriptionKey)}
-              onSelect={() => void chooseMode('awake')}
-            />
-            <ModeOption
-              id={awayFromComputerSettings.awayGuard.targetId}
-              data-setting-id={awayFromComputerSettings.awayGuard.id}
-              selected={mode === 'privacy'}
-              disabled={awayGuard.busy || !awayGuard.available}
-              title={t(awayFromComputerSettings.awayGuard.titleKey)}
-              hint={privacyHint}
-              onSelect={() => void chooseMode('privacy')}
-            />
+      <SettingsCard>
+        <div
+          role="radiogroup"
+          aria-label={t('settings.awayFromComputer.title')}
+          onKeyDown={selectAdjacentMode}
+        >
+          <ModeOption
+            id={awayFromComputerSettings.awayModeSystem.targetId}
+            data-setting-id={awayFromComputerSettings.awayModeSystem.id}
+            selected={mode === 'system'}
+            title={t(awayFromComputerSettings.awayModeSystem.titleKey)}
+            hint={t(awayFromComputerSettings.awayModeSystem.descriptionKey)}
+            onSelect={() => void chooseMode('system')}
+          />
+          <ModeOption
+            id={awayFromComputerSettings.devicesKeepAwake.targetId}
+            data-setting-id={awayFromComputerSettings.devicesKeepAwake.id}
+            selected={mode === 'awake'}
+            title={t(awayFromComputerSettings.devicesKeepAwake.titleKey)}
+            hint={t(awayFromComputerSettings.devicesKeepAwake.descriptionKey)}
+            onSelect={() => void chooseMode('awake')}
+          />
+          <ModeOption
+            id={awayFromComputerSettings.awayGuard.targetId}
+            data-setting-id={awayFromComputerSettings.awayGuard.id}
+            selected={mode === 'privacy'}
+            disabled={awayGuard.busy || !awayGuard.available}
+            title={t(awayFromComputerSettings.awayGuard.titleKey)}
+            hint={privacyHint}
+            onSelect={() => void chooseMode('privacy')}
+          />
+        </div>
+        {nested && (
+          <div className="ml-12 mr-4 flex flex-col pb-1">
+            {(permissionNotice || tryNow) && (
+              <div className="flex flex-col items-start gap-2 pb-3">
+                {permissionNotice}
+                {tryNow}
+              </div>
+            )}
+            {privacySettings}
           </div>
-          {nested && (
-            <div className="ml-12 mr-4 flex flex-col pb-1">
-              {(permissionNotice || tryNow) && (
-                <div className="flex flex-col items-start gap-2 pb-3">
-                  {permissionNotice}
-                  {tryNow}
-                </div>
-              )}
-              {privacySettings}
-            </div>
-          )}
-        </SettingsCard>
-        {remotePower}
-      </div>
+        )}
+      </SettingsCard>
     </SettingsSection>
   );
 }

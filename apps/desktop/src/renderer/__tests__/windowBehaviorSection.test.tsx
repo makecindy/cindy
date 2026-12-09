@@ -366,6 +366,7 @@ describe('AwayFromComputerSection', () => {
     render(<AwayFromComputerSection />);
     const modes = screen.getByRole('radiogroup', { name: 'settings.awayFromComputer.title' });
     expect(within(modes).getAllByRole('radio')).toHaveLength(3);
+    expect(screen.queryByText('settings.devices.remotePowerControl')).toBeNull();
     for (const [mode, id] of Object.entries(ids)) {
       expect(option(id)?.getAttribute('aria-checked')).toBe(String(mode === selected));
     }
@@ -402,12 +403,12 @@ describe('AwayFromComputerSection', () => {
     await waitFor(() => expect(writes).toEqual(['keepAwake:true:false']));
   });
 
-  it('falls back to a keep-awake switch where the privacy screen is unavailable', () => {
+  it('falls back to a single keep-awake switch where the privacy screen is unavailable', () => {
     awayGuard.available = false;
     render(<AwayFromComputerSection />);
     expect(screen.queryByRole('radiogroup', { name: 'settings.awayFromComputer.title' })).toBeNull();
     expect(option(awayFromComputerSettings.devicesKeepAwake.targetId)?.querySelector('[role="switch"]')).not.toBeNull();
-    expect(option(awayFromComputerSettings.devicesRemotePowerControl.targetId)).not.toBeNull();
+    expect(screen.getAllByRole('switch')).toHaveLength(1);
   });
 });
 
