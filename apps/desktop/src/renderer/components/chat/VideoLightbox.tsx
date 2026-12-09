@@ -99,6 +99,7 @@ function VideoLightboxContent({
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if (
+        e.defaultPrevented ||
         e.key !== 'Escape' ||
         e.repeat ||
         e.isComposing ||

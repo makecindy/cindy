@@ -832,7 +832,7 @@ function ImageLightboxContent({
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (confirmPendingRef.current || (e.defaultPrevented && e.key !== 'Escape')) return;
+      if (confirmPendingRef.current || e.defaultPrevented) return;
       if (e.key === 'Escape') {
         if (e.repeat || e.isComposing || e.keyCode === 229) return;
         const overlay = overlayRef.current;

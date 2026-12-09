@@ -125,6 +125,7 @@ export function FileLightbox({
     const key = (event: KeyboardEvent) => {
       if (
         event.key === 'Escape' &&
+        !event.defaultPrevented &&
         !event.repeat &&
         !event.isComposing &&
         event.keyCode !== 229 &&
