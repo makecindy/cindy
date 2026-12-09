@@ -13071,7 +13071,11 @@
       "collapseAllAria": "Réduire tous les fichiers",
       "fileCount_many": "{{count}} de fichiers",
       "unmodifiedLines_many": "{{count}} de lignes non modifiées",
-      "touchCountAria_many": "Modifié {{count}} fois"
+      "touchCountAria_many": "Modifié {{count}} fois",
+      "sshError": {
+        "SSH_HOST_UNVERIFIED": "L’empreinte de ce serveur n’a pas encore été confirmée. Connectez-vous une fois depuis Connexion à distance dans les paramètres et confirmez l’empreinte, puis revenez ici pour consulter les modifications.",
+        "SSH_PASSPHRASE_REQUIRED": "La clé de ce serveur nécessite sa phrase secrète. Connectez-vous une fois depuis Connexion à distance dans les paramètres et saisissez la phrase secrète, puis revenez ici pour consulter les modifications."
+      }
     },
     "subagents": {
       "running": "En cours",

@@ -12941,7 +12941,11 @@
       "touchCountAria_one": "Diubah {{count}} kali",
       "touchCountAria_other": "Diubah {{count}} kali",
       "expandAllAria": "Bentangkan semua berkas",
-      "collapseAllAria": "Ciutkan semua berkas"
+      "collapseAllAria": "Ciutkan semua berkas",
+      "sshError": {
+        "SSH_HOST_UNVERIFIED": "Fingerprint server ini belum dikonfirmasi. Hubungkan sekali lewat “Koneksi jarak jauh” di Pengaturan dan konfirmasi fingerprint-nya, lalu kembali ke sini untuk melihat perubahan.",
+        "SSH_PASSPHRASE_REQUIRED": "Kunci untuk server ini memerlukan passphrase. Hubungkan sekali lewat “Koneksi jarak jauh” di Pengaturan dan masukkan passphrase-nya, lalu kembali ke sini untuk melihat perubahan."
+      }
     },
     "subagents": {
       "running": "Berjalan",

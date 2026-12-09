@@ -12890,7 +12890,11 @@
       "touchCountAria_one": "已修改 {{count}} 次",
       "touchCountAria_other": "已修改 {{count}} 次",
       "expandAllAria": "展开所有文件",
-      "collapseAllAria": "收起所有文件"
+      "collapseAllAria": "收起所有文件",
+      "sshError": {
+        "SSH_HOST_UNVERIFIED": "还没确认这台服务器的指纹。请先在设置的「远程连接」里连接一次并确认指纹，再回来查看改动。",
+        "SSH_PASSPHRASE_REQUIRED": "这台服务器用的密钥需要 passphrase。请先在设置的「远程连接」里连接一次并输入 passphrase，再回来查看改动。"
+      }
     },
     "subagents": {
       "running": "运行中",

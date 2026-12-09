@@ -12890,7 +12890,11 @@
       "touchCountAria_one": "已改 {{count}} 次",
       "touchCountAria_other": "已改 {{count}} 次",
       "expandAllAria": "盡展諸卷",
-      "collapseAllAria": "盡收諸卷"
+      "collapseAllAria": "盡收諸卷",
+      "sshError": {
+        "SSH_HOST_UNVERIFIED": "此伺服器之指紋尚未確認。請先於設定「遠端連線」中連之一次並確認指紋，再歸而觀其變更。",
+        "SSH_PASSPHRASE_REQUIRED": "此伺服器所用之金鑰需 passphrase。請先於設定「遠端連線」中連之一次並輸 passphrase，再歸而觀其變更。"
+      }
     },
     "subagents": {
       "running": "方行",

@@ -13071,7 +13071,11 @@
       "collapseAllAria": "Recolher todos os ficheiros",
       "fileCount_many": "{{count}} ficheiros",
       "unmodifiedLines_many": "{{count}} linhas não modificadas",
-      "touchCountAria_many": "Editado {{count}} vezes"
+      "touchCountAria_many": "Editado {{count}} vezes",
+      "sshError": {
+        "SSH_HOST_UNVERIFIED": "A impressão digital deste servidor ainda não foi confirmada. Liga-te uma vez em Ligação remota, nas Definições, e confirma a impressão digital; depois volta aqui para rever as alterações.",
+        "SSH_PASSPHRASE_REQUIRED": "A chave deste servidor precisa da frase de acesso. Liga-te uma vez em Ligação remota, nas Definições, e introduz a frase de acesso; depois volta aqui para rever as alterações."
+      }
     },
     "subagents": {
       "running": "Em execução",

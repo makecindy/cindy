@@ -12957,7 +12957,11 @@
       "touchCountAria_one": "{{count}} Mal bearbeitet",
       "touchCountAria_other": "{{count}} Mal bearbeitet",
       "expandAllAria": "Alle Dateien ausklappen",
-      "collapseAllAria": "Alle Dateien einklappen"
+      "collapseAllAria": "Alle Dateien einklappen",
+      "sshError": {
+        "SSH_HOST_UNVERIFIED": "Der Fingerabdruck dieses Servers wurde noch nicht bestätigt. Verbinde dich einmal in den Einstellungen unter Remote-Verbindung und bestätige den Fingerabdruck. Danach kannst du die Änderungen hier ansehen.",
+        "SSH_PASSPHRASE_REQUIRED": "Der Schlüssel für diesen Server braucht seine Passphrase. Verbinde dich einmal in den Einstellungen unter Remote-Verbindung und gib die Passphrase ein. Danach kannst du die Änderungen hier ansehen."
+      }
     },
     "subagents": {
       "running": "Wird ausgeführt",

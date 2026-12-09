@@ -12890,7 +12890,11 @@
       "touchCountAria_one": "已修改 {{count}} 次",
       "touchCountAria_other": "已修改 {{count}} 次",
       "expandAllAria": "展開所有檔案",
-      "collapseAllAria": "收起所有檔案"
+      "collapseAllAria": "收起所有檔案",
+      "sshError": {
+        "SSH_HOST_UNVERIFIED": "還沒確認這台伺服器的指紋。請先在設定的「遠端連線」裡連線一次並確認指紋，再回來查看變更。",
+        "SSH_PASSPHRASE_REQUIRED": "這台伺服器使用的金鑰需要 passphrase。請先在設定的「遠端連線」裡連線一次並輸入 passphrase，再回來查看變更。"
+      }
     },
     "subagents": {
       "running": "執行中",
