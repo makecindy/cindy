@@ -374,7 +374,6 @@
     "invoke:maker:fork",
     "invoke:maker:fork-strip-encrypted",
     "invoke:maker:generate-title",
-    "invoke:maker:get-context-breakdown",
     "invoke:maker:get-context-usage",
     "invoke:maker:get-new-maker-defaults",
     "invoke:maker:get-new-maker-worktree-branch-pref",
