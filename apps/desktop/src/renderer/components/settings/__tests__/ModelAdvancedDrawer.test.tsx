@@ -10,6 +10,8 @@ const mocks = vi.hoisted(() => ({
   target: vi.fn(),
   imageTarget: vi.fn(),
   imageSet: vi.fn(async (): Promise<boolean> => true),
+  imageValue: null as boolean | null,
+  imageMixed: false,
   limit: null as number | null,
 }));
 vi.mock('react-i18next', () => ({
@@ -35,7 +37,7 @@ vi.mock('@/hooks/useModelContextLimit', () => ({
 vi.mock('@/hooks/useModelImageInputOverride', () => ({
   useModelImageInputOverride: (target: unknown) => {
     mocks.imageTarget(target);
-    return { value: null, mixed: false, loading: false, error: false, setValue: mocks.imageSet };
+    return { value: mocks.imageValue, mixed: mocks.imageMixed, loading: false, error: false, setValue: mocks.imageSet };
   },
 }));
 vi.mock('@/state/modelVisibilityPrefs', () => ({
@@ -106,6 +108,8 @@ afterEach(cleanup);
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.limit = null;
+  mocks.imageValue = null;
+  mocks.imageMixed = false;
   vi.mocked(getProviderModelEffort).mockReset();
 });
 
@@ -164,7 +168,7 @@ describe('model advanced editor', () => {
         id: 'private-image', name: 'Image', discoveredMetadata: value === 'default'
           ? { mode: 'image_generation', modalities: { input: ['text'], output: ['image'] } }
           : { contextWindow: 32768 },
-        ...(value === 'edit' ? { supportsImageInput: false } : {}),
+        ...(value === 'edit' ? { supportsImageInput: false } : value === 'generate' ? { supportsImageInput: true } : {}),
         ...(value === 'default' ? { mode: 'image_generation' as const, modalities: { input: ['text', 'image'] as ('text' | 'image')[], output: ['image'] as 'image'[] } } : {}),
       }] },
     } }), connected: true } as ProviderView;
@@ -191,9 +195,8 @@ describe('model advanced editor', () => {
         expect(saved.mode).toBe('image_generation');
         expect(saved.modalities).toEqual({ input: value === 'edit' ? ['text', 'image'] : ['text'], output: ['image'] });
       }
-      if (value === 'edit') {
-        expect(saved.supportsImageInput).toBe(true);
-      }
+      expect(saved.supportsImageInput).toBe(value === 'default' ? undefined : value === 'edit');
+      if (value !== 'default') expect(mocks.imageSet).toHaveBeenCalledWith(value === 'edit', expect.anything());
       const active = buildUserProvider(config);
       expect(active.imageModels?.[0]?.sourceAgent).toBe('codex');
       expect(active.imageModels?.[0]?.modalities?.input).toEqual(value === 'edit' ? ['text', 'image'] : ['text']);
@@ -223,7 +226,7 @@ describe('model advanced editor', () => {
         id: 'private-video', name: 'Image', discoveredMetadata: value === 'default'
           ? { mode: 'video_generation', modalities: { input: ['text'], output: ['video'] } }
           : { contextWindow: 32768 },
-        ...(value === 'default' ? { mode: 'video_generation' as const, modalities: { input: ['text', 'image'] as ('text' | 'image')[], output: ['video'] as 'video'[] } } : {}),
+        ...(value === 'default' ? { supportsImageInput: true, mode: 'video_generation' as const, modalities: { input: ['text', 'image'] as ('text' | 'image')[], output: ['video'] as 'video'[] } } : { supportsImageInput: true }),
       }] },
     } }), connected: true } as ProviderView;
     try {
@@ -249,6 +252,8 @@ describe('model advanced editor', () => {
         expect(saved.mode).toBe('video_generation');
         expect(saved.modalities).toEqual({ input: value === 'edit' ? ['text', 'image'] : ['text'], output: ['video'] });
       }
+      expect(saved.supportsImageInput).toBe(value === 'default' ? true : value === 'edit');
+      if (value !== 'default') expect(mocks.imageSet).toHaveBeenCalledWith(value === 'edit', expect.anything());
       const active = buildUserProvider(config);
       expect(active.videoModels?.[0]?.sourceAgent).toBe('codex');
       expect(active.videoModels?.[0]?.modalities?.input).toEqual(value === 'edit' ? ['text', 'image'] : ['text']);
@@ -366,7 +371,13 @@ describe('model advanced editor', () => {
       return { ok: true };
     });
     const previous = window.electronAPI;
-    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: { updateCustomProvider: update } } });
+    const listProviders = vi.fn(async () => ({ providers: [buildUserProvider(
+      update.mock.calls.at(-1)![0] as Parameters<typeof buildUserProvider>[0],
+    )] }));
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: {
+      updateCustomProvider: update,
+      listProviders,
+    } } });
     const source = { ...buildUserProvider({ id: 'kimi-user', name: 'Kimi', runtimes: {
       codex: { catalogPresetId: 'moonshot-kimi-code', baseUrl: 'https://api.kimi.com/coding/v1', wireProtocol: 'openai-chat',
         models: [{ id: 'k3.1-pro', name: 'K3.1', interfaceId: 'moonshot-kimi-code-openai-completions' }] },
@@ -376,6 +387,8 @@ describe('model advanced editor', () => {
       fireEvent.keyDown(screen.getByRole('button', { name: 'Codex · settings.providers.custom.fields.wireProtocol' }), { key: 'ArrowDown' });
       fireEvent.click(await screen.findByRole('menuitemradio', { name: interfaceId === 'auto' ? 'settings.providers.models.advanced.protocol.automatic' : 'Responses' }));
       await waitFor(() => expect(update).toHaveBeenCalledOnce());
+      await waitFor(() => expect(listProviders).toHaveBeenCalledOnce());
+      await waitFor(() => expect((screen.getByRole('button', { name: /wireProtocol/ }) as HTMLButtonElement).disabled).toBe(false));
       const config = update.mock.calls[0]![0] as Parameters<typeof buildUserProvider>[0];
       expect(config.runtimes.codex!.models).toEqual([{ id: 'k3.1-pro', name: 'K3.1', interfaceId }]);
       expect(buildUserProvider(config).models.codex![0].selectedInterface?.api).toBe('openai-responses');
@@ -389,7 +402,13 @@ describe('model advanced editor', () => {
       return { ok: true };
     });
     const previous = window.electronAPI;
-    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: { updateCustomProvider: update } } });
+    const listProviders = vi.fn(async () => ({ providers: [buildUserProvider(
+      update.mock.calls.at(-1)![0] as Parameters<typeof buildUserProvider>[0],
+    )] }));
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: {
+      updateCustomProvider: update,
+      listProviders,
+    } } });
     const source = { ...buildUserProvider({ id: 'kimi-user', name: 'Kimi', runtimes: {
       codex: { catalogPresetId: 'moonshot-kimi-code', baseUrl: 'https://api.kimi.com/coding/v1', wireProtocol: 'openai-chat',
         models: [{ id: 'k3.1-pro', name: 'K3.1', api: 'openai-completions',
@@ -400,6 +419,8 @@ describe('model advanced editor', () => {
       fireEvent.keyDown(screen.getByRole('button', { name: 'Codex · settings.providers.custom.fields.wireProtocol' }), { key: 'ArrowDown' });
       fireEvent.click(await screen.findByRole('menuitemradio', { name: 'settings.providers.models.advanced.protocol.automatic' }));
       await waitFor(() => expect(update).toHaveBeenCalledOnce());
+      await waitFor(() => expect(listProviders).toHaveBeenCalledOnce());
+      await waitFor(() => expect((screen.getByRole('button', { name: /wireProtocol/ }) as HTMLButtonElement).disabled).toBe(false));
       const config = update.mock.calls[0]![0] as Parameters<typeof buildUserProvider>[0];
       expect(config.runtimes.codex!.models).toEqual([{ id: 'k3.1-pro', name: 'K3.1', interfaceId: 'auto' }]);
     } finally { Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous }); }
@@ -411,7 +432,13 @@ describe('model advanced editor', () => {
       return { ok: true };
     });
     const previous = window.electronAPI;
-    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: { updateCustomProvider: update } } });
+    const listProviders = vi.fn(async () => ({ providers: [buildUserProvider(
+      update.mock.calls.at(-1)![0] as Parameters<typeof buildUserProvider>[0],
+    )] }));
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: {
+      updateCustomProvider: update,
+      listProviders,
+    } } });
     const source = { ...buildUserProvider({ id: 'fixture', name: 'Fixture', runtimes: {
       codex: { baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', wireProtocol: 'openai-chat',
         models: [{ id: 'new-gemini', name: 'New Gemini' }, { id: 'other', name: 'Other' }] },
@@ -421,6 +448,8 @@ describe('model advanced editor', () => {
       fireEvent.keyDown(screen.getByRole('button', { name: 'Codex · settings.providers.custom.fields.wireProtocol' }), { key: 'ArrowDown' });
       fireEvent.click(await screen.findByRole('menuitemradio', { name: 'Google Gemini' }));
       await waitFor(() => expect(update).toHaveBeenCalledOnce());
+      await waitFor(() => expect(listProviders).toHaveBeenCalledOnce());
+      await waitFor(() => expect((screen.getByRole('button', { name: /wireProtocol/ }) as HTMLButtonElement).disabled).toBe(false));
       const config = update.mock.calls[0]![0] as { runtimes: { codex: { models: unknown[] } } };
       expect(config.runtimes.codex.models).toEqual([
         { id: 'new-gemini', name: 'New Gemini', api: 'google-generative-ai', route: {
