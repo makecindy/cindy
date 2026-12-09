@@ -7,14 +7,14 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createGhostBackgroundRefresh } from '../../cindy-brain/ghostBackgroundRefresh.js';
 import { createGhostProductionCallbacks } from '../../cindy-brain/__tests__/ghostProductionCallbacksFixture.js';
-import { readInitializedGhostUninstallRoster } from '../../cindy-brain/index.js';
+import { readInitializedGhostUninstallRoster, uninstallGhostAndCleanup } from '../../cindy-brain/index.js';
 import { GhostManager } from '../../cindy-brain/GhostManager.js';
 import { RemotePluginManagement } from '../../cindy-brain/remotePluginManagement.js';
 import { createGhostInstallReceipt } from '../../cindy-brain/ghostInstallReceipt.js';
 import { runGhostSnapshotWorkerRequest } from '../../cindy-brain/ghostSnapshotWorkerProcess.js';
 import { writeTestCindyPackage } from '../../cindy-brain/__tests__/cindyPackageFixture.js';
 import { assertGhostInstallConsent, confirmedUiCapability, type GhostInstallConsentDecision } from '../../cindy-brain/ghostInstallConsent.js';
-import { installedGhostStoragePart } from '../../../shared/pluginIdentity.js';
+import { findInstalledGhostByInstanceId, installedGhostStoragePart, parsePluginInstanceId } from '../../../shared/pluginIdentity.js';
 import { emptyPluginInstanceRegistry } from '../../cindy-brain/pluginInstanceRegistry.js';
 import { trackPluginEngineSession } from '../../cindy-brain/pluginHarnesses.js';
 
@@ -261,8 +261,8 @@ vi.mock('../../cindy-brain/index.js', () => ({
     const seedVersion = runtime.hostSeedVersions.get(id) ?? null;
     return seedVersion === null || compareCindyVersions(seedVersion, storeVersion) !== 1;
   },
-  uninstallGhostAndCleanup: (id: string, options: unknown, withLedger?: (remove: (commit: () => void) => Promise<void>) => Promise<void>) =>
-    withLedger ? withLedger(async commit => { await runtime.uninstall(id, options); commit(); }) : runtime.uninstall(id, options),
+  uninstallGhostAndCleanup: vi.fn((id: string, options: unknown, withLedger?: (remove: (commit: () => void) => Promise<void>) => Promise<void>) =>
+    withLedger ? withLedger(async commit => { await runtime.uninstall(id, options); commit(); }) : runtime.uninstall(id, options)),
 }));
 vi.mock('../download.js', () => ({
   downloadVerifiedPlugin: vi.fn(async () => undefined),
@@ -620,6 +620,13 @@ function harness(items: VisiblePluginSummary[], removals: PluginRemovalNotice[] 
     root, api, ledger,
     service: new PluginMarketService(api as unknown as PluginMarketApi, ledger),
   };
+}
+
+function directoryBytes(root: string) {
+  return fs.readdirSync(root, { recursive: true, encoding: 'utf8' }).sort().map(name => {
+    const file = path.join(root, name);
+    return [name, fs.statSync(file).isFile() ? fs.readFileSync(file) : null];
+  });
 }
 
 function removalRecord(
@@ -5465,6 +5472,48 @@ describe('PluginMarketService migration and defaultInstall', () => {
     expect(h.service.consumeRemovalNotice()).toEqual({ count: 1, name: 'Test Plugin' });
   });
 
+  it('preserves the entire manager state for an unregistered organization installation when the ledger is busy', async () => {
+    const notice = removal({ namespace: 'acme' });
+    const h = harness([], [notice]);
+    const content = path.join(h.root, 'plugins');
+    const state = path.join(h.root, 'ghost-install-state');
+    const manager = new GhostManager({ getRootDir: () => content, getStateDir: () => state });
+    const dir = path.join(content, '_ns', 'acme', notice.ghostId);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.mkdirSync(state, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'ghost.json'), JSON.stringify(manifest(notice.ghostId)));
+    h.ledger.upsertInstallation(removalRecord({ namespace: 'acme' }));
+    const holder = new DatabaseSync(path.join(h.root, 'ledger-write-lock.sqlite'));
+    const before = directoryBytes(state);
+    expect(fs.existsSync(path.join(state, 'plugin-instances.v2.json'))).toBe(false);
+    const admission = vi.spyOn(h.ledger, 'removeWithInstallation');
+    const stop = vi.fn();
+    const entry = createGhostProductionCallbacks<{
+      uninstallGhostAndCleanup: typeof uninstallGhostAndCleanup;
+    }>({ functions: ['uninstallGhostAndCleanup', 'uninstallGhostAndCleanupLocked', 'readInitializedGhostUninstallRoster',
+      'findGhostForInstanceId', 'isGhostAvailableForActiveSession', 'availableGhosts', 'requireGhostAvailableForActiveSession'] })({
+      managerSingleton: manager, getGhostManager: () => manager, parsePluginInstanceId, withGhostInstallLock,
+      beginGhostMutation: () => () => {}, findInstalledGhostByInstanceId, getGhostRuntime: () => ({ stop }),
+    });
+    vi.mocked(uninstallGhostAndCleanup).mockImplementationOnce(entry.uninstallGhostAndCleanup);
+    runtime.reconcilePendingRootNamespaces.mockImplementationOnce(async () => {
+      runtime.receiptManager = manager;
+      holder.exec('BEGIN IMMEDIATE');
+    });
+    try {
+      await h.service.snapshot();
+      expect(directoryBytes(state)).toEqual(before);
+      expect(admission).toHaveBeenCalledOnce();
+      await expect(admission.mock.results[0]!.value).rejects.toThrow(/ledger is busy/i);
+      expect(stop).not.toHaveBeenCalled();
+      expect(h.ledger.installationForPlugin(notice)?.installed).toBe(true);
+      expect(h.service.consumeRemovalNotice()).toBeNull();
+    } finally {
+      holder.close();
+      manager.disposeNotificationIndex();
+    }
+  });
+
   it.each([{ pluginId: 'other-plugin' }, { releaseId: 'other-release' }])(
     'retains a replacement %o when an organization removal finishes late', async change => {
       const notice = removal();
@@ -5548,11 +5597,7 @@ describe('PluginMarketService migration and defaultInstall', () => {
     fs.writeFileSync(path.join(sibling, 'ghost.json'), JSON.stringify(manifest('unregistered-sibling')));
     h.ledger.upsertInstallation(recordForTest(item));
     h.ledger.upsertInstallation(recordForTest(item, { namespace: 'acme', scope: 'organization', organizationId: 'org-1' }));
-    const bytes = () => [ownerRoot, h.root].map(root =>
-      fs.readdirSync(root, { recursive: true, encoding: 'utf8' }).sort().map(name => {
-        const file = path.join(root, name);
-        return [name, fs.statSync(file).isFile() ? fs.readFileSync(file).toString('base64') : null];
-      }));
+    const bytes = () => [ownerRoot, h.root].map(directoryBytes);
     const before = bytes();
     await expect(h.service.uninstall(item.id, { owner: { dataOwnerId: 'user-1', ownerGeneration: runtime.session.generation },
       version: item.currentRelease.version, physicalId: 'expired-instance', approval: APPROVED_INSTALL_TOKEN })).rejects.toThrow(/not installed/i);

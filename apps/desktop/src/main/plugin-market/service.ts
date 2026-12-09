@@ -5061,7 +5061,8 @@ export class PluginMarketService {
           const reason = ledgerGateReason(record, removal);
           if (reason) return skip(removal, reason);
 
-          removalGhosts ??= listMarketInstallations();
+          removalGhosts ??= readInitializedGhostUninstallRoster();
+          if (!removalGhosts) return skip(removal, 'roster-unavailable');
           const installed = snapshotGhost({
             ...EMPTY_LOCAL_INSTALL_SNAPSHOT,
             ghosts: removalGhosts,

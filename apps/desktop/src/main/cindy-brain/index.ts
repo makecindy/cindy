@@ -8964,7 +8964,11 @@ export async function uninstallGhostAndCleanup(
     options?.assertCurrent?.();
     const { confirmed } = options ?? {};
     if (confirmed) assertConfirmedGhostUninstallOwner(confirmed);
-    const ghost = findGhostForInstanceId(id);
+    const roster = withMarketRemoval ? readInitializedGhostUninstallRoster() : undefined;
+    if (roster === null) throwIpcError('PRECONDITION_FAILED', 'Plugin installation roster is unavailable');
+    const ghost = roster
+      ? findInstalledGhostByInstanceId(availableGhostsIn(getGhostManager, { roster }), id)
+      : findGhostForInstanceId(id);
     if (!ghost) throwIpcError('NOT_FOUND', '目标插件实例已不存在');
     if (confirmed && (installedGhostPhysicalRelId(ghost) !== confirmed.physicalId ||
         ghostInstallApprovalToken(ghost.approval) !== confirmed.approval || ghost.manifest.version !== confirmed.version)) {
@@ -8972,7 +8976,7 @@ export async function uninstallGhostAndCleanup(
     }
     const release = beginGhostMutation();
     try {
-      await uninstallGhostAndCleanupLocked(id, options, withMarketRemoval);
+      await uninstallGhostAndCleanupLocked(id, options, withMarketRemoval, roster ? ghost : undefined);
     } finally { release(); }
   });
 }
@@ -9001,13 +9005,14 @@ async function uninstallGhostAndCleanupLocked(
   id: string,
   options?: { skipMarketLedger?: boolean; assertCurrent?: () => void },
   withMarketRemoval?: GhostUninstallLedgerCompletion,
+  marketTarget?: InstalledGhost,
 ): Promise<void> {
   const releaseMutation = beginGhostMutation();
   let releaseSync: (() => void) | undefined;
   try {
     options?.assertCurrent?.();
-    requireGhostAvailableForActiveSession(id);
-    const ghost = findGhostForInstanceId(id);
+    if (!marketTarget) requireGhostAvailableForActiveSession(id);
+    const ghost = marketTarget ?? findGhostForInstanceId(id);
     if (!ghost) throwIpcError('NOT_FOUND', '目标插件实例已不存在');
     const relId = installedGhostPhysicalRelId(ghost);
     const storagePart = installedGhostStoragePart(ghost);
