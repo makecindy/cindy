@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { channel } from 'node:diagnostics_channel';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -138,7 +139,7 @@ async function hostHarness(context, prefix) {
   const invoke = (name, args, signal) => proxy.invoke(findHostIpcEntry(name), args,
     { id: 'doc', signal: signal ?? new AbortController().signal });
   return {
-    t, root, profile, db, lifecycle, logs, invoke,
+    t, root, profile, db, lifecycle, logs, invoke, route,
     setHeld: value => { held = value; },
     setDbOwner: userId => setCurrentDbClient(client, userId),
     insertSession: (id, workingDir, remoteHostId = null) => db.prepare(
@@ -429,59 +430,53 @@ test('cancelling a browse request stops dispatching Git children', { timeout: 20
   git('commit', '-m', 'initial');
   harness.insertSession('session-a', repo);
 
-  const realGit = execFileSync(process.platform === 'win32' ? 'where' : 'which', ['git'], { encoding: 'utf8' })
-    .trim().split(/\r?\n/)[0];
   const shimDir = path.join(root, 'shim');
   fs.mkdirSync(shimDir);
-  const logFile = path.join(root, 'git-calls.log');
-  const probeStarted = logFile + '.started';
-  const fakeGitScript = [
-    "const fs = require('node:fs');",
-    "const { spawnSync } = require('node:child_process');",
-    'const args = process.argv.slice(2);',
-    'fs.appendFileSync(process.env.GIT_CALL_LOG, args.join(" ") + "\\n");',
-    'if (args.join(" ").includes("--git-common-dir") || args.join(" ").includes("check-ref-format")) {',
-    "  fs.writeFileSync(process.env.GIT_CALL_LOG + '.started', '');",
-    '  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5000);',
-    '}',
-    'const result = spawnSync(process.env.GIT_REAL_BINARY, args, { stdio: "inherit" });',
-    'process.exit(result.status === null ? 1 : result.status);',
-    '',
-  ].join('\n');
-  const fakeGit = path.join(shimDir, 'git');
-  fs.writeFileSync(fakeGit, '#' + '!' + process.execPath + '\n' + fakeGitScript, { mode: 0o755 });
-  if (process.platform === 'win32') {
-    fs.writeFileSync(path.join(shimDir, 'git.cmd'),
-      '@"' + process.execPath + '" "' + fakeGit + '" %*\r\n');
-  }
-  const originalPath = process.env.PATH;
+  fs.writeFileSync(path.join(shimDir, 'git'), [
+    '#!' + process.execPath,
+    "process.stdin.on('end', () => process.exit(0));",
+    'process.stdin.resume();',
+    "process.stderr.write('ready');",
+  ].join('\n'), { mode: 0o755 });
+
+  const handle = context.mock.method(harness.route, 'handle');
   const controller = new AbortController();
-  const watcher = fs.watch(root);
-  process.env.GIT_CALL_LOG = logFile;
-  process.env.GIT_REAL_BINARY = realGit;
+  const started = Promise.withResolvers();
+  const launches = [];
+  const children = channel('child_process');
+  const observe = ({ process: child }) => {
+    child.once('spawn', () => {
+      if (child.spawnfile !== 'git') return;
+      launches.push(child);
+      child.stderr.once('data', () => started.resolve(child));
+    });
+  };
+  const originalPath = process.env.PATH;
+  children.subscribe(observe);
   process.env.PATH = shimDir + path.delimiter + (originalPath ?? '');
   try {
-    const probeSignal = AbortSignal.any([controller.signal, AbortSignal.timeout(8_000)]);
-    const waitForProbe = async () => {
-      while (!fs.existsSync(probeStarted)) await once(watcher, 'change', { signal: probeSignal });
-    };
     const pending = harness.invoke('worktree:branch-sync-status', [{ baseRepo: repo, branch: 'main' }], controller.signal);
-    await Promise.race([waitForProbe(), pending.then(() => assert.fail('Git probe did not stall'))]);
+    const child = await Promise.race([started.promise, pending.then(() => assert.fail('Git probe did not start'))]);
+    assert.equal(launches.length, 1);
+    assert.ok(child.spawnargs.includes('--git-common-dir'));
+    const [request] = handle.mock.calls[0].arguments;
+    const serverAborted = once(request.signal, 'abort', { signal: context.signal });
+    const closed = once(child, 'close', { signal: context.signal });
     controller.abort(new Error('cancelled by the window'));
     await assert.rejects(pending);
-    const callsAtCancel = fs.readFileSync(logFile, 'utf8').trim().split('\n');
-    // real-wait: the fake Git intentionally stalls for five seconds to model a hung child
-    await new Promise(resolve => setTimeout(resolve, 6_000));
-    const callsAfter = fs.readFileSync(logFile, 'utf8').trim().split('\n');
-    assert.equal(callsAtCancel.length, 1, JSON.stringify(callsAtCancel));
-    assert.match(callsAtCancel[0], /--git-common-dir|check-ref-format/);
-    assert.deepEqual(callsAfter, callsAtCancel, 'no Git child is dispatched after cancellation');
+    await serverAborted;
+    child.stdin.end();
+    const [exitCode, signal] = await closed;
+    assert.equal(exitCode, null, 'the running Git must be terminated by cancellation before its input is released');
+    assert.ok(signal === 'SIGTERM' || signal === 'SIGKILL');
+    const reply = await handle.mock.calls[0].result;
+    assert.equal(reply.status, 499);
+    assert.equal(launches.length, 1, 'no further Git child was dispatched before the Host handler finished');
   } finally {
     controller.abort();
-    watcher.close();
+    children.unsubscribe(observe);
+    for (const child of launches) child.stdin.end();
     if (originalPath === undefined) delete process.env.PATH; else process.env.PATH = originalPath;
-    delete process.env.GIT_CALL_LOG;
-    delete process.env.GIT_REAL_BINARY;
   }
 });
 
