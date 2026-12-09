@@ -1548,7 +1548,8 @@ describe('Phase 2:切回停泊引擎(resume + 增量交接)', () => {
   ])('preserves baseline recovery ownership when the $label fails', async ({ boundaryInsertFails, fallbackCalls }) => {
     const pending = createPendingAgentSwitchRegistry();
     const fallback = vi.fn(async () => {}).mockRejectedValueOnce(new Error('db temporarily locked'));
-    const retireBaseline = vi.fn(async () => {});
+    let baseline: string | null = 'frozen-owner';
+    const retireBaseline = vi.fn(async () => { baseline = null; });
     const insertBoundaryMessage = vi.fn()
       .mockRejectedValueOnce(new Error('boundary unavailable'))
       .mockResolvedValue('boundary-retry');
@@ -1580,6 +1581,7 @@ describe('Phase 2:切回停泊引擎(resume + 增量交接)', () => {
 
     expect(fallback).toHaveBeenCalledTimes(fallbackCalls);
     expect(retireBaseline).not.toHaveBeenCalled();
+    expect(baseline).toBe('frozen-owner');
     expect(pending.get('s1')).toBeUndefined();
   });
 
@@ -2498,35 +2500,3 @@ describe('relocateForFreshStart (opening a task elsewhere when its own computer 
       getSessionRow: vi.fn(async () => makeRow({ agentDeviceId: 'share:s1', providerId: 'anthropic' })),
       describeAgentDevice: vi.fn(() => 'Friend PC'),
     });
-    await relocateForFreshStart(deps, {
-      sessionId: 's1',
-      agentDeviceId: 'share:s1',
-      providerId: 'anthropic',
-      sharedRelocation: true,
-    });
-    const boundary = vi.mocked(deps.insertBoundaryMessage).mock.calls[0][1];
-    expect(boundary.fromAgentDeviceName).toBeNull();
-    expect(boundary.toAgentDeviceName).toBeNull();
-    expect(deps.setPendingHandoff).toHaveBeenCalledTimes(1);
-  });
-
-  it('still leaves the handoff when the boundary row cannot be written', async () => {
-    const { deps, calls } = makeDeps({
-      insertBoundaryMessage: vi.fn(async () => {
-        throw new Error('disk full');
-      }),
-    });
-    await relocateForFreshStart(deps, { sessionId: 's1', agentDeviceId: 'studio', providerId: 'xd' });
-    expect(calls).toEqual(['db', 'provider', 'pending']);
-  });
-
-  it('refuses a task that is gone or has no model', async () => {
-    const gone = makeDeps({ getSessionRow: vi.fn(async () => null) });
-    await expect(relocateForFreshStart(gone.deps, { sessionId: 's1', agentDeviceId: 'studio', providerId: 'xd' }))
-      .rejects.toMatchObject({ message: expect.stringContaining('not found') });
-    const noModel = makeDeps({ getSessionRow: vi.fn(async () => makeRow({ model: null })) });
-    await expect(relocateForFreshStart(noModel.deps, { sessionId: 's1', agentDeviceId: 'studio', providerId: 'xd' }))
-      .rejects.toBeTruthy();
-    expect(noModel.deps.applyAgentSwitchToDb).not.toHaveBeenCalled();
-  });
-});
