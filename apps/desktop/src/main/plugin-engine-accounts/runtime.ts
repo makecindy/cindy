@@ -1,3 +1,4 @@
+import { PluginEngineAccountModelUnavailableError } from './accountSelectionFailure.js';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 
@@ -984,19 +985,23 @@ export async function acquirePluginEngineAccount(
       return snap?.status?.state === 'signed-in' && snap.status.fingerprint
         ? `fp:${snap.status.fingerprint}` : `id:${account.id}`;
     })).size;
-    const members = group.map((account): SchedulableMember & { id: string; snapshot?: StatusSnapshot; fingerprint?: string; limited: boolean } => {
+    const members = group.map((account): SchedulableMember & { id: string; snapshot?: StatusSnapshot; fingerprint?: string; limited: boolean; eligibleBeforeModel: boolean; modelSupported: boolean } => {
       const key = accountKey(engineKey, account.id);
       const snapshot = state.status.get(key);
       const usage = pluginUsageState(state.usage.get(key)?.usage, model, now);
       const loggingIn = [...state.logins.values()].some(login => login.engineKey === engineKey && login.accountId === account.id);
       const cooling = !pinnedTarget && distinctActiveAccounts >= 2 ? accountCooling(state, engineKey, account.id, model) : undefined;
+      const eligibleBeforeModel = !loggingIn && admissibleFor(snapshot, account) && !usage.limited && !cooling;
+      const modelSupported = offersModel(snapshot, model);
       return {
         id: account.id,
         key: account.id,
         snapshot,
+        eligibleBeforeModel,
+        modelSupported,
         ...(snapshot?.status?.state === 'signed-in' && snapshot.status.fingerprint ? { fingerprint: snapshot.status.fingerprint } : {}),
         limited: usage.limited,
-        usable: !loggingIn && admissibleFor(snapshot, account) && offersModel(snapshot, model) && !usage.limited && !cooling,
+        usable: eligibleBeforeModel && modelSupported,
         paused: account.paused,
         running: state.running.get(key)?.size ?? 0,
         limit: effectiveConcurrencyLimit(account),
@@ -1037,7 +1042,11 @@ export async function acquirePluginEngineAccount(
       throw new Error(PLUGIN_ENGINE_ACCOUNTS_FULL_ERROR);
     if (!choice && routeMembersFull(members, { exclude })) throw new Error(PLUGIN_ENGINE_ACCOUNTS_FULL_ERROR);
     if (!choice || !member) {
-      if (!pinned) throw new Error('No subscription account is available');
+      if (!pinned) {
+        const eligible = members.filter(entry => entry.eligibleBeforeModel && !entry.paused && !exclude?.has(entry.id));
+        if (eligible.length && eligible.every(entry => !entry.modelSupported)) throw new PluginEngineAccountModelUnavailableError();
+        throw new Error('No subscription account is available');
+      }
       throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
     }
     if (pinned) {

@@ -877,6 +877,8 @@
     }
   },
   "providerGroup": {
+    "pluginSwitchContinue": "移至組中 {{label}} 續行",
+    "pluginSwitchUnavailable": "此機暫不可用，請復試。",
     "management": {
       "note": "方理 {{device}} 上之機組。所改將存於彼機，請保其在線。",
       "unsupported": "立組之機上之 Cindy 版本，暫不支援遠端管理。請先更新彼機之 Cindy。"
@@ -13985,11 +13987,16 @@
         "runtimeFailureReason": {
           "unclaimed_timeout": "{{name}}逾候未始處理，此請已終。\n請帶入該同伴之成員查其機上之 Cindy 是否運行、網路是否連線。"
         },
+        "modelUnavailableRecovery": {
+          "assistant": "請發此訊者於群設中察己所擇之機，於其「新建任務」擇可用模型或智能路由，另啟話題再試。",
+          "buddy": "請於同伴之設中擇已連線之可用模型，再遣之。",
+          "unknown": "請察應答者為何人，俟其模型可用，再遣此訊。"
+        },
         "runtimeFailure": {
           "REMOTE_DEVICE_LIMIT": "{{name}}不能回覆：同伴所在裝置所留之遠端差事數已達上限。\n請帶入該同伴之成員封存暫不用之差事，或請遠方之機擁有者於「遠端與分享」中提高上限。",
           "REMOTE_TOTAL_LIMIT": "{{name}}不能回覆：遠方之機所留差事總數已達上限。\n請彼機擁有者釋暫不用之差事，或於「遠端與分享」中提高上限。",
           "IMAGE_INPUT_UNSUPPORTED": "{{name}}不能作覆：今之模型不支援圖。\n請易以支援圖之模型。",
-          "MODEL_UNAVAILABLE": "{{name}}不能回覆：今無可用之模型。\n請於同伴之設中擇已連線之可用模型，再遣之。",
+          "MODEL_UNAVAILABLE": "{{name}}不能回覆：今無可用之模型。",
           "AUTH_REQUIRED": "{{name}}不能回覆：模型連線須重新驗證。\n請於規制中重連對應之模型來源，再遣之。",
           "RATE_LIMITED": "{{name}}不能回覆：模型請求過頻。\n請稍後再遣，或擇他可用模型。",
           "UPSTREAM_OVERLOADED": "{{name}}不能回覆：模型服務暫繁忙。\n請稍後再遣，或擇他可用模型。",

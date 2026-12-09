@@ -46,10 +46,10 @@ const BRAND_FALLBACK_NAME = new Map<string, string>(
 );
 
 function sourceRouteShortName(
-  route: Pick<ModelGroupSourceRoute, 'id' | 'name' | 'auto'>,
+  route: Pick<ModelGroupSourceRoute, 'id' | 'name' | 'auto' | 'customName'>,
   logoKind?: string | null,
 ): string {
-  if (!route.auto && !route.id.startsWith(MODEL_GROUP_AUTO_PREFIX)) return route.name;
+  if (route.customName || (!route.auto && !route.id.startsWith(MODEL_GROUP_AUTO_PREFIX))) return route.name;
   const fallback = (logoKind && BRAND_FALLBACK_NAME.get(logoKind)) || route.name;
   const cleaned = scrubProviderShareLabel(route.name, [], fallback).replace(COPY_SUFFIX, '').trim();
   return cleaned || fallback;

@@ -1436,7 +1436,7 @@ describe('Chat Server result delivery and refresh', () => {
       expect(result.group.messages[0]).toMatchObject({ kind: 'message', authorKind: 'user' });
       expect(result.group.messages[0].runtimeFailureCode).toBeUndefined();
     } else {
-      expect(result.group.messages[0]).toMatchObject({ kind: 'notice', authorKind: 'system', authorName: 'Bot', runtimeFailureCode: 'AUTH_REQUIRED', content: '' });
+      expect(result.group.messages[0]).toMatchObject({ kind: 'notice', authorKind: 'system', authorBotId: null, authorName: 'Bot', runtimeFailureCode: 'AUTH_REQUIRED', content: '' });
       expect(JSON.stringify(result.group.messages)).not.toContain('cindy-runtime-error:');
     }
   });
@@ -3152,6 +3152,20 @@ describe('Chat Server result delivery and refresh', () => {
       expect(deliveries()[0][2].content[0]).toEqual({ type: 'text', text: 'Fixed in #12' });
       expect(fixture.requests.filter(r => r.url.includes('/executions/') && r.url.endsWith(request(5).id)).every(r => r.actor === cindyId)).toBe(true);
       expect(deps.abortLane).not.toHaveBeenCalled();
+    });
+
+    it.each(['main', 'topic'])('reports only the public model failure when starting a new %s group assistant task', async scope => {
+      deps.ensureGroupAssistantSession = vi.fn(async () => ({ ok: false as const, errorCode: 'MODEL_UNAVAILABLE', message: 'private route details' }));
+      const root = message(1, peerId, 'Topic');
+      history.push(root, message(5, selfId, '@Cindy hello', { threadRootId: scope === 'topic' ? root.id : null }));
+      queue.push(request(5));
+      await vi.advanceTimersByTimeAsync(12_000);
+      expect(deps.ensureGroupAssistantSession).toHaveBeenCalledOnce();
+      expect(deps.dispatch).not.toHaveBeenCalled();
+      const failures = fixture.handle.mock.calls.filter(([, , body]) => body?.action === 'fail');
+      expect(failures).toHaveLength(1);
+      expect(failures[0]![2]).toMatchObject({ detail: 'cindy-runtime-error:MODEL_UNAVAILABLE' });
+      expect(JSON.stringify(failures[0][2])).not.toContain('private route details');
     });
 
     it('names the substitute model even when the task settles before dispatch returns', async () => {
