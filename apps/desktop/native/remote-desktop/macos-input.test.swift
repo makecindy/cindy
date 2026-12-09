@@ -159,7 +159,35 @@ do {
   precondition(gate.press(now: 20))
   gate.acknowledge()
   precondition(!gate.overdue(now: 30))
+  precondition(!gate.takePending())
   precondition(gate.press(now: 31))
+  precondition(gate.takePending())
+  precondition(!gate.takePending())
+
+  var results: [(Bool, Int32)] = []
+  let pendingExit = LockKeys { results.append(($0, $1)) }
+  precondition(pendingExit.gate.press(now: 1))
+  pendingExit.finish(code: 0)
+  pendingExit.finish(code: 2)
+  precondition(pendingExit.ended)
+  precondition(results.count == 1 && results[0] == (true, 0))
+
+  results = []
+  let ackedExit = LockKeys { results.append(($0, $1)) }
+  precondition(ackedExit.gate.press(now: 1))
+  ackedExit.gate.acknowledge()
+  ackedExit.finish(code: 0)
+  precondition(results.count == 1 && results[0] == (false, 0))
+
+  results = []
+  let idleExit = LockKeys { results.append(($0, $1)) }
+  idleExit.finish(code: 2)
+  precondition(results.count == 1 && results[0] == (false, 2))
+
+  results = []
+  let fallbackExit = LockKeys { results.append(($0, $1)) }
+  fallbackExit.finish(code: 0, fallback: true)
+  precondition(results.count == 1 && results[0] == (true, 0))
 }
 print("native away input gate passed")
 

@@ -8,7 +8,7 @@ const log = createLogger('useKeepAwakeSetting');
 
 export function useKeepAwakeSetting(): {
   keepAwake: boolean;
-  setKeepAwake: (next: boolean, options?: { announce?: boolean }) => Promise<void>;
+  setKeepAwake: (next: boolean, options?: { announce?: boolean }) => Promise<boolean>;
 } {
   const { t } = useTranslation();
   const [keepAwake, setKeepAwakeState] = useState(false);
@@ -33,7 +33,7 @@ export function useKeepAwakeSetting(): {
   }, []);
 
   const setKeepAwake = useCallback(
-    async (next: boolean, { announce = true }: { announce?: boolean } = {}) => {
+    async (next: boolean, { announce = true }: { announce?: boolean } = {}): Promise<boolean> => {
       const prev = keepAwake;
       hasLocalEdit.current = true;
       setKeepAwakeState(next);
@@ -42,10 +42,12 @@ export function useKeepAwakeSetting(): {
         if (announce) toast.success(
           t(next ? 'settings.devices.toast.keepAwakeOn' : 'settings.devices.toast.keepAwakeOff'),
         );
+        return true;
       } catch (err) {
         log.warn('setKeepAwake failed', err);
-        setKeepAwakeState(prev);
+        if (mounted.current) setKeepAwakeState(prev);
         toast.error(t('settings.devices.toast.keepAwakeToggleFailed'));
+        return false;
       }
     },
     [keepAwake, t],

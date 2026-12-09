@@ -16,12 +16,13 @@ vi.mock('react-i18next', () => ({
 }));
 
 const writes = vi.hoisted(() => [] as string[]);
-const keepAwakeState = vi.hoisted(() => ({ keepAwake: false }));
+const keepAwakeState = vi.hoisted(() => ({ keepAwake: false, succeeds: true }));
 vi.mock('@/hooks/useKeepAwakeSetting', () => ({
   useKeepAwakeSetting: () => ({
     keepAwake: keepAwakeState.keepAwake,
     setKeepAwake: async (next: boolean, options?: { announce?: boolean }) => {
       writes.push(`keepAwake:${next}:${options?.announce ?? true}`);
+      return keepAwakeState.succeeds;
     },
   }),
 }));
@@ -350,6 +351,7 @@ describe('AwayFromComputerSection', () => {
   beforeEach(() => {
     writes.length = 0;
     keepAwakeState.keepAwake = false;
+    keepAwakeState.succeeds = true;
     awayGuard.available = true;
     awayGuard.readFailed = false;
     awayGuard.state = { available: true, enabled: false, delaySeconds: null, permission: 'granted' };
@@ -378,6 +380,23 @@ describe('AwayFromComputerSection', () => {
     render(<AwayFromComputerSection />);
     fireEvent.click(option(ids.awake)!);
     await waitFor(() => expect(writes).toEqual(['keepAwake:true:false', 'privacy:false']));
+  });
+
+  it('keeps the privacy screen on if saving keep-awake fails when switching modes', async () => {
+    keepAwakeState.succeeds = false;
+    awayGuard.state = { ...awayGuard.state, enabled: true };
+    render(<AwayFromComputerSection />);
+    fireEvent.click(option(ids.awake)!);
+    await waitFor(() => expect(writes).toEqual(['keepAwake:true:false']));
+    expect(writes).not.toContain('privacy:false');
+
+    cleanup();
+    writes.length = 0;
+    keepAwakeState.keepAwake = true;
+    render(<AwayFromComputerSection />);
+    fireEvent.click(option(ids.system)!);
+    await waitFor(() => expect(writes).toEqual(['keepAwake:false:false']));
+    expect(writes).not.toContain('privacy:false');
   });
 
   it('returns to the system behavior by turning both off', async () => {

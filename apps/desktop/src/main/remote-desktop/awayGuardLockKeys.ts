@@ -4,9 +4,15 @@ import { comboToElectronAccelerator } from '../../shared/appShortcuts';
 import { getAppShortcutStore, isAppShortcutRecordingActive, subscribeAppShortcutRecording } from '../app-shortcuts';
 import { createLogger } from '../logger';
 import { resolveDesktopInputBinary } from './inputHost';
+import {
+  holdSystemLockShortcut,
+  isSystemLockShortcutHeld,
+  subscribeSystemLockShortcutHold,
+  SYSTEM_LOCK_ACCELERATOR,
+} from './systemLockShortcut';
 
 const log = createLogger('remote-desktop:away-lock-keys');
-export const SYSTEM_LOCK_ACCELERATOR = 'Ctrl+Command+Q';
+export { SYSTEM_LOCK_ACCELERATOR };
 export const LOCK_KEYS_RETRY_MS = 60_000;
 export const LOCK_KEY_DEBOUNCE_MS = 800;
 const HEARTBEAT_MS = 2_000;
@@ -59,7 +65,7 @@ export interface AwayGuardLockKeys {
 
 export function installAwayGuardLockKeys(
   wanted: () => boolean,
-  pressed: (source: LockKeySource) => void,
+  pressed: (source: LockKeySource) => unknown,
   runtime: LockKeysRuntime = defaultRuntime,
 ): AwayGuardLockKeys {
   if (process.env.XDT_DISABLE_GLOBAL_SHORTCUTS === '1') return { sync: () => {}, stop: () => {} };
@@ -72,11 +78,15 @@ export function installAwayGuardLockKeys(
   let helperRetryAt = 0;
   let heartbeat: ReturnType<typeof setInterval> | null = null;
   let pressedAt = -Infinity;
-  const press = (source: LockKeySource) => {
+  const press = (source: LockKeySource): Promise<void> | undefined => {
     const now = runtime.now();
     if (now - pressedAt < LOCK_KEY_DEBOUNCE_MS) return;
     pressedAt = now;
-    pressed(source);
+    const result = pressed(source);
+    if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
+      return Promise.resolve(result).then(() => {}, () => {});
+    }
+    return undefined;
   };
 
   const shortcutTaken = () => {
@@ -89,10 +99,13 @@ export function installAwayGuardLockKeys(
     shortcut = false;
   };
   const syncShortcut = (on: boolean) => {
-    if (!on || isAppShortcutRecordingActive() || shortcutTaken()) return releaseShortcut();
+    if (!on || isAppShortcutRecordingActive() || isSystemLockShortcutHeld() || shortcutTaken())
+      return releaseShortcut();
     if (shortcut || runtime.now() < shortcutRetryAt) return;
     try {
-      shortcut = globalShortcut.register(SYSTEM_LOCK_ACCELERATOR, () => press('shortcut'));
+      shortcut = globalShortcut.register(SYSTEM_LOCK_ACCELERATOR, () => {
+        void press('shortcut');
+      });
     } catch (error) {
       log.warn('system lock shortcut registration failed', error);
       shortcut = false;
@@ -114,6 +127,7 @@ export function installAwayGuardLockKeys(
     child = spawned;
     let ready = false;
     let buffer = '';
+    let fallbackHold: (() => void) | null = null;
     const write = (command: string) => {
       if (spawned.stdin.writable) spawned.stdin.write(`${command}\n`);
     };
@@ -133,9 +147,17 @@ export function installAwayGuardLockKeys(
           ready = true;
           log.info('lock keys ready');
         } else if (line === 'touch-id') {
-          write('ack');
-          if (child === spawned) press('touch-id');
+          if (child !== spawned) continue;
+          const handling = press('touch-id');
+          if (handling) {
+            void handling.finally(() => {
+              if (child === spawned) write('ack');
+            });
+          } else {
+            write('ack');
+          }
         } else if (line === 'fallback-lock') {
+          fallbackHold ??= holdSystemLockShortcut();
           log.warn('lock key went unanswered; locked the screen instead');
         } else if (line === 'permission' || line === 'error') {
           log.warn('lock key helper stopped', { reason: line });
@@ -143,6 +165,8 @@ export function installAwayGuardLockKeys(
       }
     });
     spawned.once('close', () => {
+      fallbackHold?.();
+      fallbackHold = null;
       if (child !== spawned) return;
       child = null;
       if (heartbeat) clearInterval(heartbeat);
@@ -182,8 +206,14 @@ export function installAwayGuardLockKeys(
     if (shortcutTaken() || isAppShortcutRecordingActive()) releaseShortcut();
     setTimeout(sync, 0);
   };
+  const holdChanged = () => {
+    if (stopped) return;
+    if (isSystemLockShortcutHeld()) releaseShortcut();
+    else syncShortcut(wanted());
+  };
   const unsubscribe = store.subscribe(changed);
   const unsubscribeRecording = subscribeAppShortcutRecording(changed);
+  const unsubscribeHold = subscribeSystemLockShortcutHold(holdChanged);
   sync();
   return {
     sync,
@@ -191,6 +221,7 @@ export function installAwayGuardLockKeys(
       stopped = true;
       unsubscribe();
       unsubscribeRecording();
+      unsubscribeHold();
       releaseShortcut();
       stopHelper();
     },

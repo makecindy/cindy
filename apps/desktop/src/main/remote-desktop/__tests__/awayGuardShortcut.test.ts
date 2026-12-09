@@ -40,6 +40,7 @@ vi.mock('../../appSessionState', () => ({
 }));
 vi.mock('../../logger', () => ({ createLogger: () => ({ warn: vi.fn() }) }));
 import { installAwayGuardShortcut } from '../awayGuardShortcut';
+import { holdSystemLockShortcut, SYSTEM_LOCK_ACCELERATOR } from '../systemLockShortcut';
 import { notifyVoiceShortcutRegistrationChanged, withPendingVoiceShortcutCandidate } from '../../voice-input/shortcutRegistrationEvents';
 let dispose: (() => void) | undefined;
 let handle: ReturnType<typeof installAwayGuardShortcut> | undefined;
@@ -220,5 +221,32 @@ describe('away shortcut', () => {
     handle!.sync();
     expect(state.unregister).toHaveBeenCalledWith(key);
     expect(state.report).toHaveBeenLastCalledWith([], 'away-guard');
+  });
+
+  it('releases ⌃⌘Q during a system lock hold when customized to it, without disturbing other bindings', () => {
+    const platform = process.platform;
+    Object.defineProperty(process, 'platform', { value: 'darwin' });
+    state.register.mockReturnValue(true);
+    try {
+      dispose = install();
+      const releaseOther = holdSystemLockShortcut();
+      expect(state.unregister).not.toHaveBeenCalled();
+      releaseOther();
+      dispose();
+      vi.clearAllMocks();
+
+      state.overrides = { 'away-guard': { code: 'KeyQ', ctrl: true, meta: true, alt: false, shift: false } };
+      state.register.mockReturnValue(true);
+      dispose = install();
+      expect(state.register).toHaveBeenLastCalledWith(SYSTEM_LOCK_ACCELERATOR);
+      const release = holdSystemLockShortcut();
+      expect(state.unregister).toHaveBeenLastCalledWith(SYSTEM_LOCK_ACCELERATOR);
+      expect(state.report).toHaveBeenLastCalledWith([], 'away-guard');
+      release();
+      expect(state.register).toHaveBeenCalledTimes(2);
+      expect(state.register).toHaveBeenLastCalledWith(SYSTEM_LOCK_ACCELERATOR);
+    } finally {
+      Object.defineProperty(process, 'platform', { value: platform });
+    }
   });
 });

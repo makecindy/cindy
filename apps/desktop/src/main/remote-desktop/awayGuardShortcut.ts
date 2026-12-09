@@ -10,6 +10,11 @@ import { createLogger } from '../logger';
 import { onAppSessionCommitted } from '../appSessionState';
 import { getPendingVoiceShortcutCandidate, onVoiceShortcutRegistrationChanged } from '../voice-input/shortcutRegistrationEvents';
 import { voiceInputDataStore } from '../voice-input/VoiceInputDataStore';
+import {
+  isSystemLockShortcutHeld,
+  subscribeSystemLockShortcutHold,
+  SYSTEM_LOCK_ACCELERATOR,
+} from './systemLockShortcut';
 
 const log = createLogger('remote-desktop:away-shortcut');
 const ID = 'away-guard';
@@ -25,6 +30,7 @@ export function installAwayGuardShortcut(
 ): AwayGuardShortcut {
   if (process.env.XDT_DISABLE_GLOBAL_SHORTCUTS === '1') return { sync: () => {}, stop: () => {} };
   const store = getAppShortcutStore();
+  let stopped = false;
   let registered: string | null = null;
   let starting = false;
   let generation = 0;
@@ -37,11 +43,16 @@ export function installAwayGuardShortcut(
     const voiceCombo = voiceShortcut ? voiceInputShortcutToAppShortcutCombo(voiceShortcut) : null;
     const combo = store.getEffectiveMap(voiceCombo ? [voiceCombo] : []).get(ID)?.[0];
     const recording = isAppShortcutRecordingActive();
-    const desired = !recording && combo && enabled() ? comboToElectronAccelerator(combo, process.platform) : null;
+    const accelerator = !recording && combo && enabled() ? comboToElectronAccelerator(combo, process.platform) : null;
+    const suspended =
+      process.platform === 'darwin' &&
+      accelerator === SYSTEM_LOCK_ACCELERATOR &&
+      isSystemLockShortcutHeld();
+    const desired = suspended ? null : accelerator;
     if (desired !== null && desired === registered) return;
     if (registered) globalShortcut.unregister(registered);
     registered = null;
-    if (recording) return;
+    if (recording || suspended) return;
     if (!desired) return report(false);
     const register = () => {
       if (current !== generation) return;
@@ -67,6 +78,9 @@ export function installAwayGuardShortcut(
   const unsubscribeVoice = voiceInputDataStore.subscribeShortcut(changed);
   const unsubscribeOwner = onAppSessionCommitted(changed);
   const unsubscribeVoiceRegistration = onVoiceShortcutRegistrationChanged(changed);
+  const unsubscribeHold = subscribeSystemLockShortcutHold(() => {
+    if (!stopped) sync();
+  });
   let wasEnabled = enabled();
   sync();
   return {
@@ -77,7 +91,9 @@ export function installAwayGuardShortcut(
       sync();
     },
     stop: () => {
+      stopped = true;
       generation++;
+      unsubscribeHold();
       unsubscribeOwner();
       unsubscribeVoiceRegistration();
       unsubscribeVoice();

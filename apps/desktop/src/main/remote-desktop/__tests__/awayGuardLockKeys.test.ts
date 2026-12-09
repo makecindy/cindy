@@ -48,6 +48,7 @@ import {
   type LockKeySource,
   type LockKeyTarget,
 } from '../awayGuardLockKeys';
+import { holdSystemLockShortcut } from '../systemLockShortcut';
 import { comboToElectronAccelerator } from '../../../shared/appShortcuts';
 
 class FakeHelper extends EventEmitter {
@@ -215,6 +216,62 @@ describe('away guard lock keys', () => {
     now = LOCK_KEY_DEBOUNCE_MS * 2;
     state.callbacks.get(SYSTEM_LOCK_ACCELERATOR)?.();
     expect(pressed).toEqual(['touch-id', 'shortcut']);
+  });
+
+  it('releases ⌃⌘Q while a real lock hold is active and restores it once released', async () => {
+    const lockKeys = install();
+    expect(state.callbacks.has(SYSTEM_LOCK_ACCELERATOR)).toBe(true);
+    const first = holdSystemLockShortcut();
+    const second = holdSystemLockShortcut();
+    expect(state.callbacks.has(SYSTEM_LOCK_ACCELERATOR)).toBe(false);
+    lockKeys.sync();
+    expect(state.callbacks.has(SYSTEM_LOCK_ACCELERATOR)).toBe(false);
+    first();
+    expect(state.callbacks.has(SYSTEM_LOCK_ACCELERATOR)).toBe(false);
+    second();
+    expect(state.callbacks.has(SYSTEM_LOCK_ACCELERATOR)).toBe(true);
+    const third = holdSystemLockShortcut();
+    wanted = false;
+    third();
+    expect(state.callbacks.has(SYSTEM_LOCK_ACCELERATOR)).toBe(false);
+  });
+
+  it('releases ⌃⌘Q during helper fallback-lock until the helper exits', async () => {
+    install();
+    await vi.waitFor(() => expect(helpers).toHaveLength(1));
+    expect(state.callbacks.has(SYSTEM_LOCK_ACCELERATOR)).toBe(true);
+    helpers[0].say('fallback-lock');
+    await vi.waitFor(() => expect(state.callbacks.has(SYSTEM_LOCK_ACCELERATOR)).toBe(false));
+    helpers[0].emit('close', 0);
+    expect(state.callbacks.has(SYSTEM_LOCK_ACCELERATOR)).toBe(true);
+  });
+
+  it('waits to acknowledge a Touch ID tap until async handling settles and omits ack if stopped first', async () => {
+    let finish!: () => void;
+    keys = installAwayGuardLockKeys(
+      () => wanted,
+      (source) => {
+        pressed.push(source);
+        return new Promise<void>((resolve) => { finish = resolve; });
+      },
+      runtime,
+    );
+    await vi.waitFor(() => expect(helpers).toHaveLength(1));
+    helpers[0].say('touch-id');
+    await vi.waitFor(() => expect(pressed).toEqual(['touch-id']));
+    expect(helpers[0].written).not.toContain('ack');
+    finish();
+    await vi.waitFor(() => expect(helpers[0].written).toContain('ack'));
+
+    now = LOCK_KEY_DEBOUNCE_MS;
+    helpers[0].written.length = 0;
+    helpers[0].say('touch-id');
+    await vi.waitFor(() => expect(pressed).toEqual(['touch-id', 'touch-id']));
+    keys.stop();
+    keys = undefined;
+    finish();
+    await Promise.resolve();
+    expect(helpers[0].written).not.toContain('ack');
   });
 });
 

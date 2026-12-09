@@ -22,6 +22,7 @@ import { keepAwakeController } from '../device-link/power-blocker';
 import { PrivacyScreen } from './privacyScreen';
 import { installAwayGuardShortcut, type AwayGuardShortcut } from './awayGuardShortcut';
 import { answerLockKey, installAwayGuardLockKeys, type AwayGuardLockKeys } from './awayGuardLockKeys';
+import { holdSystemLockShortcut } from './systemLockShortcut';
 import { privacyScreenHtml } from './privacyScreenHtml';
 import { macPermissionAppPath } from '../../shared/macControlPermission';
 import {
@@ -222,6 +223,7 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
   };
 
   let heldUntilLocked = false;
+  let releaseHeldShortcut: (() => void) | null = null;
   let verifying = false;
   const verifyOwnerOrRetry = async () => {
     if (verifying || !heldUntilLocked) return;
@@ -235,6 +237,8 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
       log.info('away guard owner verification', { result });
       if (result === 'verified') {
         heldUntilLocked = false;
+        releaseHeldShortcut?.();
+        releaseHeldShortcut = null;
         masks.stop();
         controller?.masksEnded();
         restoreFront();
@@ -247,6 +251,7 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
   };
   const holdUntilLocked = () => {
     heldUntilLocked = true;
+    if (process.platform === 'darwin') releaseHeldShortcut ??= holdSystemLockShortcut();
     masks.holdInput();
     void masks
       .replacePage(privacyScreenHtml(
@@ -258,6 +263,8 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
   };
   const releaseHeld = () => {
     lockTransition++;
+    releaseHeldShortcut?.();
+    releaseHeldShortcut = null;
     if (!heldUntilLocked) return;
     heldUntilLocked = false;
     stopMasksUnderLockScreen();
@@ -405,7 +412,7 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
     (source) => {
       const target = controller;
       if (!target) return;
-      void answerLockKey({
+      return answerLockKey({
         screenLocked: deps.screenLocked,
         covered: () => target.masked,
         lockCover: () => target.lockCover('lock-key'),
@@ -433,6 +440,8 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
     shortcut = null;
     lockKeys?.stop();
     lockKeys = null;
+    releaseHeldShortcut?.();
+    releaseHeldShortcut = null;
     clearInterval(timer);
     stopUnlockScreen();
     stopLockScreen();

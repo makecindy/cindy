@@ -139,8 +139,8 @@ export function AwayFromComputerSection() {
   const mode: AwayMode = privacyOn ? 'privacy' : keepAwake ? 'awake' : 'system';
   const chooseMode = async (next: AwayMode) => {
     if (next === 'privacy') return awayGuard.setEnabled(true);
-    if (next === 'awake' && !keepAwake) await setKeepAwake(true, { announce: false });
-    if (next === 'system' && keepAwake) await setKeepAwake(false, { announce: false });
+    if (next === 'awake' && !keepAwake && !(await setKeepAwake(true, { announce: false }))) return;
+    if (next === 'system' && keepAwake && !(await setKeepAwake(false, { announce: false }))) return;
     if (privacyOn) await awayGuard.setEnabled(false);
   };
   const privacyHint = t(
