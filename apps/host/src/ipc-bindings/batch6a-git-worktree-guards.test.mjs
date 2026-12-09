@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import childProcess, { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { channel } from 'node:diagnostics_channel';
 import { once } from 'node:events';
 import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -416,7 +416,7 @@ test('a diverged preflight never runs a custom merge driver', { timeout: 30_000 
   assert.equal(status.divergedConflict, true, 'an unsafe preflight fails closed');
 });
 
-test('cancelling a browse request stops dispatching Git children', { timeout: 20_000, skip: process.platform === 'win32' && 'a .cmd Git fixture cannot be started by execFile without a shell' }, async context => {
+test('cancelling a browse request stops dispatching Git children', { timeout: 20_000 }, async context => {
   const harness = await hostHarness(context, 'cindy-git-cancel-');
   const { root } = harness;
   const repo = path.join(root, 'repo');
@@ -430,54 +430,56 @@ test('cancelling a browse request stops dispatching Git children', { timeout: 20
   git('commit', '-m', 'initial');
   harness.insertSession('session-a', repo);
 
-  const shimDir = path.join(root, 'shim');
-  fs.mkdirSync(shimDir);
-  fs.writeFileSync(path.join(shimDir, 'git'), [
-    '#!' + process.execPath,
+  const probe = path.join(root, 'git-probe.cjs');
+  fs.writeFileSync(probe, [
     "process.stdin.on('end', () => process.exit(0));",
     'process.stdin.resume();',
-    "process.stderr.write('ready');",
-  ].join('\n'), { mode: 0o755 });
+    "process.stdout.write('ready');",
+  ].join('\n'));
 
   const handle = context.mock.method(harness.route, 'handle');
   const controller = new AbortController();
   const started = Promise.withResolvers();
   const launches = [];
-  const children = channel('child_process');
-  const observe = ({ process: child }) => {
-    child.once('spawn', () => {
-      if (child.spawnfile !== 'git') return;
-      launches.push(child);
-      child.stderr.once('data', () => started.resolve(child));
-    });
+  const substituteGit = launch => (file, args, ...options) => {
+    if (file !== 'git') return launch(file, args, ...options);
+    const child = launch(process.execPath, [probe, ...args], ...options);
+    launches.push(child);
+    child.stdout.once('data', () => started.resolve(child));
+    return child;
   };
-  const originalPath = process.env.PATH;
-  children.subscribe(observe);
-  process.env.PATH = shimDir + path.delimiter + (originalPath ?? '');
+  const spawn = context.mock.method(childProcess, 'spawn', substituteGit(childProcess.spawn));
+  const execFile = context.mock.method(childProcess, 'execFile', substituteGit(childProcess.execFile));
+  syncBuiltinESMExports();
   try {
     const pending = harness.invoke('worktree:branch-sync-status', [{ baseRepo: repo, branch: 'main' }], controller.signal);
     const child = await Promise.race([started.promise, pending.then(() => assert.fail('Git probe did not start'))]);
     assert.equal(launches.length, 1);
     assert.ok(child.spawnargs.includes('--git-common-dir'));
     const [request] = handle.mock.calls[0].arguments;
-    const serverAborted = once(request.signal, 'abort', { signal: context.signal });
-    const closed = once(child, 'close', { signal: context.signal });
+    const cancelled = Promise.all([
+      assert.rejects(pending),
+      once(request.signal, 'abort', { signal: context.signal }),
+      once(child, 'close', { signal: context.signal }),
+    ]);
     controller.abort(new Error('cancelled by the window'));
-    await assert.rejects(pending);
-    await serverAborted;
-    child.stdin.end();
-    const [exitCode, signal] = await closed;
-    assert.equal(exitCode, null, 'the running Git must be terminated by cancellation before its input is released');
-    assert.ok(signal === 'SIGTERM' || signal === 'SIGKILL');
+    const [, , [exitCode, signal]] = await cancelled;
+    if (process.platform === 'win32' && signal === null) {
+      assert.equal(exitCode, 1, 'taskkill must terminate the probe before its input is released');
+    } else {
+      assert.equal(exitCode, null, 'the running Git must be terminated before its input is released');
+      assert.ok(signal === 'SIGTERM' || signal === 'SIGKILL');
+    }
     const reply = await handle.mock.calls[0].result;
     assert.equal(reply.status, 499);
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(launches.length, 1, 'no further Git child was dispatched before the Host handler finished');
   } finally {
     controller.abort();
-    children.unsubscribe(observe);
-    for (const child of launches) child.stdin.end();
-    if (originalPath === undefined) delete process.env.PATH; else process.env.PATH = originalPath;
+    for (const child of launches) child.stdin.destroy();
+    spawn.mock.restore();
+    execFile.mock.restore();
+    syncBuiltinESMExports();
   }
 });
 
