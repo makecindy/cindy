@@ -44,6 +44,7 @@ async function watchOwner(
   ]);
   let buffer = '';
   let started = false;
+  let sheetShown = false;
   let done = false;
   let stopped = false;
   let killIssued = false;
@@ -51,7 +52,7 @@ async function watchOwner(
   const closed = new Promise<void>((resolve) => child.once('close', () => resolve()));
   const panelGone = closed.then(() => {
     if (stopped || answered) return;
-    if (!killIssued && !started) return;
+    if (!killIssued && !started && !sheetShown) return;
     return new Promise<void>((resolve) => {
       const timer = setTimeout(resolve, KILLED_PROMPT_RESIDUAL_MS);
       (timer as { unref?: () => void }).unref?.();
@@ -120,6 +121,7 @@ async function watchOwner(
         stopped = true;
         continue;
       }
+      if (line === 'ready owner-prompt' || line.startsWith('panel ')) sheetShown = true;
       if (done) continue;
       if (line === 'ready owner-prompt') {
         started = true;

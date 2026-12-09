@@ -212,6 +212,33 @@ it('keeps the panel blocked when a cancelled start had to be killed', async () =
   expect(released).toBe(true);
 });
 
+it('keeps the panel blocked when a cancelled start reported its sheet only after the abort', async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  const panels: Promise<void>[] = [];
+  const cancel = new AbortController();
+  const starting = watchOwnerPrompt(
+    () => {},
+    'remove the privacy screen',
+    { resolveBinary: async () => '/helper', spawn: () => f.child as unknown as ChildProcessWithoutNullStreams },
+    cancel.signal,
+    undefined,
+    (gone) => panels.push(gone),
+  );
+  await Promise.resolve();
+  cancel.abort();
+  await expect(starting).rejects.toThrow('DESKTOP_PRIVACY_UNAVAILABLE');
+  f.line('ready owner-prompt\n');
+  let released = false;
+  void panels[0].then(() => { released = true; });
+  f.child.emit('close');
+  expect(f.child.kill).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(9_999);
+  expect(released).toBe(false);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(released).toBe(true);
+});
+
 it('never spawns the helper when the cover is released while the binary is still resolving', async () => {
   let releaseBinary: (binary: string) => void = () => {};
   const spawn = vi.fn();
