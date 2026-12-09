@@ -240,7 +240,8 @@ export function toGhostPluginListItem(
       : ghost.publishingSource?.kind === 'local' || (ghost.namespaceState === 'confirmed' && ghost.namespace === 'local') ? 'local'
         : ghost.namespaceState === 'confirmed' && ghost.namespace && ghost.namespace !== 'local'
           ? 'organization' : undefined,
-    ...(ghost.publishingSource?.kind === 'public-market' && ghost.organizationAdopted === true ? { organizationAdopted: true } : {}),
+    ...(ghost.organizationAdopted === true && (ghost.publishingSource === undefined || ghost.publishingSource.kind === 'public-market')
+      ? { organizationAdopted: true } : {}),
     version: manifest.version,
     enabled: ghost.enabled,
     canUse: Boolean(manifest.command),
