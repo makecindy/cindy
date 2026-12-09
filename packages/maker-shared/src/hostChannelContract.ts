@@ -821,7 +821,6 @@ export function unsupportedHostChannel(path: string): Error & { code: string } {
   });
 }
 
-/** Native pinned Desktop only. This capability expires when the database opener settles. */
 export const HOST_MIGRATION_PROGRESS = {
   desktopChannel: 'local-db:migration:startup-progress',
   path: '/control/startup/migration',

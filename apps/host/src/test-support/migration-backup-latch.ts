@@ -1,4 +1,3 @@
-// Only installed by the cold-start integration test in its private Host process.
 import '../loaders/test-slow-fs.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import Database from 'better-sqlite3';
