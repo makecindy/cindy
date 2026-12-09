@@ -456,7 +456,7 @@ async function runProviderProbeUnlogged(
         : result.errorMessage ?? 'Native provider probe failed';
       const statusMatch = result.errorMessage?.match(/(?:status|code)["\s:]+(4\d\d|5\d\d)\b|^(4\d\d|5\d\d)(?:\s|:)/);
       const status = diagnostic?.status ?? (statusMatch ? Number(statusMatch[1] ?? statusMatch[2]) : undefined);
-      const cls = classifyProviderError({ status, bodyText: detail,
+      const cls = classifyProviderError({ status, bodyText: result.errorMessage ?? detail,
         networkErrorCode: result.stopReason === 'aborted' ? 'AbortError' : networkCode });
       const safeDetail = api === 'bedrock-converse-stream' && !networkCode && result.stopReason !== 'aborted'
         ? (diagnostic ? detail : 'Native provider probe failed') : cls.detail;

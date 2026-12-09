@@ -816,6 +816,30 @@ it.each(['billing', 'auth'] as const)('requires fresh direct success or an expli
 }, 10_000);
 
 describe('runProviderProbe（注入 fetch，不联网）', () => {
+  it.each([
+    [400, '400 The provided model identifier is invalid.', 'MODEL_NOT_FOUND', undefined],
+    [403, '403 invalid token', 'AUTH_INVALID', undefined],
+    [400, '400 The provided model identifier is invalid.', 'MODEL_NOT_FOUND', 'ValidationException'],
+    [403, '403 invalid token', 'AUTH_INVALID', 'AccessDeniedException'],
+  ])('retains internal Bedrock reason classification for HTTP %s (%#)', async (status, message, code, errorCode) => {
+    const row = PROVIDER_MODEL_CATALOG.providers['amazon-bedrock'][0];
+    const requestId = '12345678-1234-1234-1234-123456789abc';
+    const sdk = vi.spyOn(bedrockAdapter, 'streamSimple').mockImplementationOnce(() => ({
+      result: async () => ({ stopReason: 'error', errorMessage: `${message} private prompt Bearer test-redaction-placeholder-token`,
+        diagnostics: [{ type: 'bedrock_response_failure', details: {
+          requestId, ...(errorCode ? { status, errorCode } : {}),
+        } }] }),
+    }) as never);
+    try {
+      const result = await runProviderProbe({ agent: 'pi', baseUrl: row.upstream, modelId: row.id,
+        nativeModel: row, api: 'bedrock-converse-stream' });
+      expect(result).toMatchObject({ ok: false, status, code });
+      expect(result.detail).toContain(`providerRequest=${requestId}`);
+      expect(JSON.stringify(result)).not.toMatch(/private prompt|test-redaction-placeholder-token|invalid token|model identifier/);
+      expect(JSON.stringify(probeLog.warn.mock.calls)).not.toMatch(/private prompt|test-redaction-placeholder-token|invalid token|model identifier/);
+    } finally { sdk.mockRestore(); }
+  });
+
   it('retains textual status fallback when a Bedrock receipt omits HTTP status', async () => {
     const row = PROVIDER_MODEL_CATALOG.providers['amazon-bedrock'][0];
     const sdk = vi.spyOn(bedrockAdapter, 'streamSimple').mockImplementationOnce(() => ({
