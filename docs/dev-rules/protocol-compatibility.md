@@ -149,3 +149,9 @@ BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改�
 Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插件变更后，经受信回环 POST `/api/ghosts/roster-changed`，携带当前数据所有者和代次。Host 按盘上的安装回执重新加载。旧客户端继续使用原有通道。新客户端连接旧 Host 时保留待通知记录，旧 Host 在启动时扫描安装目录；Desktop 在客户端模式下始终由 Host 拉起常驻插件。
 
 安装事务尚未结算时，Host 可返回 HTTP 202 和 `{ deferred: true, updating: true }`。Desktop 保留待通知记录，5 秒后用当前连接重试。只返回 `deferred` 的持有状态仍按原重连流程补发。
+
+## 插件交互视图代码包
+
+- 执行端在同账号建链回执追加 `view-package-v1`。查看端仅在收到此能力且自身可以挂载代码包时，才在既有 `maker:mcp-apps:v1` 的 `open` 或 `open-session` 请求追加 `viewPackage: 1`。旧端、缺能力和未开启时沿用原请求与 `MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY` 提示；单文件和自定义 MCP 沿用原文档格式。
+- 代码包文档的入口由 `viewPackage` 描述（`format: 'tar+gzip'`、`ticket`、`entry`、`size`、`sha256`、`installSha256`）。`html` 为空，入口字节在包中。每次 `package-read` 携带 `viewId`、`ticket` 和按 64 KiB 对齐的 `offset`，返回 `offset` 和 Base64 数据 `data`；末块可短于 64 KiB。压缩后最多 4 MiB，包中文件最多 512 个、单个 4 MiB、总计 8 MiB。`package-ready` 使用同一 View 和票据复核挂载许可并释放宿主的临时包，缓存命中也复核。关闭沿用 `teardown` / `cancel-open`。
+- 票据仅绑定已授权的设备、任务和文档代次，60 秒失效。每次取块校验当前来源及批准版本，延迟发送继续复核，块结果不进完成缓存。只有验证整个包和接到挂载许可才可提供文件。远端的后台线程、WASM 执行和本机文件访问能力维持原边界。同账号中转保留既有通道及帧格式。由 remote daemon 代理的连接沿用原提示。

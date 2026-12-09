@@ -3,6 +3,7 @@ import {
   buildMessageRenderItems,
   extractTodosFromSourceMessage,
   formatDuration,
+  isSteerUserRow,
   type MessageRenderAgentTaskItem,
   type MessageRenderItem,
   type MessageRenderOptions,
@@ -15,6 +16,7 @@ import {
   type MessageRenderWorkChildItem,
   type MessageRenderWorkGroupItem,
 } from '@cindy/maker-shared/message-render';
+import { isContinuationMessage } from '@cindy/maker-shared/synthetic-trigger';
 import type { AgentTaskStatus, AgentTaskUpdate } from '@cindy/maker-shared/agent-task';
 import type { MobilePendingSendItem } from '@/session/pendingSendItems';
 import type { MobileBotStartedTask } from '@/session/companionStartedTasks';
@@ -87,6 +89,7 @@ export function buildMobileMessageRenderItems(
     preserveSourceOrder?: boolean;
     sessionSource?: string | null;
     pendingQuestionIds?: ReadonlySet<string>;
+    keepHiddenTurnBoundaries?: boolean;
   } = {},
   taskUpdates?: ReadonlyMap<string, AgentTaskUpdate>,
 ): MobileMessageRenderItem[] {
@@ -107,18 +110,20 @@ export function buildMobileMessageRenderItems(
     }]));
   }
   collapseConsecutiveAutoResumeCards(normalized);
-  if (!hasSubagentMessages(normalized)) {
-    return dropSyntheticTriggerItems(buildMessageRenderItems(normalized, options, taskUpdates));
-  }
-  return dropSyntheticTriggerItems(
-    buildSubagentAwareRenderItems(normalized, buildSubagentResultMeta(messages), options),
-  );
+  const items = hasSubagentMessages(normalized)
+    ? buildSubagentAwareRenderItems(normalized, buildSubagentResultMeta(messages), options)
+    : buildMessageRenderItems(normalized, options, taskUpdates);
+  return items.filter(item => !isHiddenSyntheticTriggerItem(item)
+    || (options.keepHiddenTurnBoundaries && isHiddenTurnBoundary(item)));
 }
 
-function dropSyntheticTriggerItems(items: MobileMessageRenderItem[]): MobileMessageRenderItem[] {
-  return items.filter(
-    (item) => !(item.type === 'message' && item.message.isSyntheticTrigger === true && !item.message.systemCardType),
-  );
+export function isHiddenSyntheticTriggerItem(item: MobileMessageRenderItem): boolean {
+  return item.type === 'message' && item.message.isSyntheticTrigger === true && !item.message.systemCardType;
+}
+
+export function isHiddenTurnBoundary(item: MobileMessageRenderItem): boolean {
+  return item.type === 'message' && item.message.kind === 'user' && isHiddenSyntheticTriggerItem(item)
+    && !isSteerUserRow(item.message.source) && !isContinuationMessage(item.message.source);
 }
 
 function collapseConsecutiveAutoResumeCards(messages: NormalizedRemoteMessage[]): void {

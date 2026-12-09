@@ -103,6 +103,7 @@ import { registerRemoteResourceHandlers } from '../remoteResourcesCore.js';
 import { remoteResourceRegistry } from '../remoteResourceRegistry.js';
 import * as subscriptions from '../subscriptions';
 import { tapWindowBroadcast, tapRemoteModelCatalogChange } from '../broadcast-tap';
+import { guardViewPackageReply } from '../../mcp-apps/viewPackage.js';
 import { createOrcaCatalogAuthority } from '../orcaCatalogAuthority';
 import { beginAppSessionBoundary } from '../../appSessionState';
 import { remoteDesktop } from '../../remote-desktop';
@@ -2618,4 +2619,23 @@ describe('[7] 账号级状态快照不占满卡住对端的可靠窗口', () => 
       healthy.stop();
     }
   });
+});
+
+it('fences a delayed code package reply and never keeps its bytes in the completed cache', () => {
+  const channel = 'maker:mcp-apps:v1';
+  const args = ['task', { op: 'package-read', viewId: 'view', ticket: 'ticket', offset: 0 }];
+  const sendInvokeResult = vi.fn<DeviceLinkClient['sendInvokeResult']>();
+  const client = { sendInvokeResult } as unknown as DeviceLinkClient;
+  let active = true;
+  const result = { ok: true as const, result: guardViewPackageReply({ offset: 0, data: 'YWJj' }, () => active) };
+  expect(__testing.sendInvokeResultSafe(client, 'phone', 'read', result, channel, args, 'read-fingerprint')).toBe(true);
+  const guard = sendInvokeResult.mock.calls[0]?.[3];
+  expect(sendInvokeResult.mock.calls[0]?.[2]).toBe(result);
+  expect(guard?.isAuthorized()).toBe(true);
+  expect(__testing.completedRemoteInvokeResultSnapshot('phone', 'read')).toBeUndefined();
+  active = false;
+  expect(guard?.isAuthorized()).toBe(false);
+  expect(guard?.revokedPayload).toMatchObject({ ok: false, error: { message: 'MCP_APP_VIEW_UNAVAILABLE' } });
+  expect(__testing.sendInvokeResultSafe(client, 'phone', 'retry', result, channel, args)).toBe(true);
+  expect(sendInvokeResult.mock.calls[1]?.[2]).toMatchObject({ ok: false, error: { message: 'MCP_APP_VIEW_UNAVAILABLE' } });
 });

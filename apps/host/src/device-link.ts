@@ -2188,6 +2188,9 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const offEvents = deps.subscribe(event => {
     if (!current()) return;
     const scope = broadcastTap.captureDataOwnerBroadcastScope();
+    if ((event.type === 'session_changed' || event.type === 'message_created') && event.sessionAction === true
+      && (!event.ownerStamp?.dataOwnerId || event.ownerStamp?.dataOwnerId !== scope.ownerStamp?.dataOwnerId
+        || event.ownerStamp?.ownerGeneration !== scope.ownerStamp?.ownerGeneration)) return;
     const emit = (channel: string, payload: unknown) => {
       if (current() && broadcastTap.isDataOwnerBroadcastScopeCurrent(scope))
         broadcastTap.tapWindowBroadcast(channel, payload, scope.ownerStamp);
