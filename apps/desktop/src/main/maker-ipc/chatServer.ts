@@ -808,7 +808,6 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     phase: 'patching' | 'waiting_stop' | 'continuing';
     patchInFlight?: boolean;
     inFlightPatch?: Promise<void>;
-    uncertainContinue?: boolean;
     expectedText?: string;
     knownExecutionIds: Set<string>;
     createdAt: number;
@@ -3339,14 +3338,15 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
           for (const done of editContinuesFor(room, i.messageId, revision)) pending.push(done.then(() => true));
           return pending;
         };
-        const uncertainContinueBaseline = (revision: number) => {
+        const pendingRerunBaseline = (revision: number) => {
           for (const entry of pendingEditReruns.values()) {
-            if (entry.uncertainContinue && entry.room === room && entry.messageId === i.messageId && entry.targetRevision === revision) {
+            if (entry.room === room && entry.messageId === i.messageId && entry.targetRevision === revision
+              && entry.expectedText?.trim() === i.text.trim()) {
               return entry.knownExecutionIds;
             }
           }
         };
-        const baselineAtStopRequest = i.rerunIfActive === false ? uncertainContinueBaseline(i.expectedRevision + 1) : undefined;
+        const baselineAtStopRequest = i.rerunIfActive === false ? pendingRerunBaseline(i.expectedRevision + 1) : undefined;
         const atStopRequest = i.rerunIfActive === false ? inFlightContinuations(i.expectedRevision + 1) : [];
         const stopGenAtCheck = {
           room: roomEditStopGenerations.get(room) ?? 0,
@@ -3472,7 +3472,6 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
                 const transient = !(continueError instanceof ChatResponseError) || retryableResponse(continueError);
                 if (continueDone && (waitingStop || transient) && pendingEditReruns.get(rerunKey) === activeEntry) {
                   activeEntry.phase = 'waiting_stop';
-                  activeEntry.uncertainContinue = !(continueError instanceof ChatResponseError);
                 }
                 if (!waitingStop && !transient) {
                   if (pendingEditReruns.get(rerunKey)?.continueOpId === continueOpId) pendingEditReruns.delete(rerunKey);
@@ -3549,7 +3548,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
             if (i.rerunIfActive === false) {
               if (currentRevision === i.expectedRevision + 1 && latestObservedEditRevisions.get(msgKey) === currentRevision) {
                 const continuations = atStopRequest.concat(inFlightContinuations(currentRevision));
-                const preContinueExecutionIds = baselineAtStopRequest ?? uncertainContinueBaseline(currentRevision);
+                const preContinueExecutionIds = baselineAtStopRequest ?? pendingRerunBaseline(currentRevision);
                 if ((continuations.length || preContinueExecutionIds) && !pendingEditStops.has(rerunKey)) {
                   pendingEditStops.set(rerunKey, { revision: currentRevision, createdAt: now, preContinueExecutionIds,
                     appliesToSource: Promise.all(continuations).then(matches => preContinueExecutionIds !== undefined || matches.some(Boolean)),

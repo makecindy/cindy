@@ -1462,6 +1462,7 @@ describe('server group feature parity', () => {
     });
     const stopOnlyMatchingPromise = stopOnlyMatching();
     await flush();
+    executionId = '90000000-0000-4000-8000-000000000115';
     releaseHeldContinue!();
     const [firstContinueOnWire, rejectedStop] = await Promise.all([
       firstContinueOnWirePromise,
@@ -1873,6 +1874,59 @@ describe('server group feature parity', () => {
     await vi.advanceTimersByTimeAsync(500);
     expect(await saved).toEqual({ ok: true, revision: 2, rerun: sameSource ? 'skipped' : 'restarted' });
     expect(posts).toEqual(sameSource ? [posts[0]] : [posts[0], posts[0]]);
+  });
+
+  it('stops a rerun acknowledged entirely during a matching stop-only lookup', async () => {
+    arrange();
+    const message = { id: execution.source_message_id, seq: '10', authorId: selfId, revision: 1, origin: 'user',
+      content: [{ type: 'text', text: 'Original' }], createdAt: '2026-10-03T00:00:00Z' };
+    const route = `/conversations/${roomId}/messages/${message.id}`;
+    const patchResponse = Promise.withResolvers<void>();
+    const lookupStarted = Promise.withResolvers<void>();
+    const lookupResponse = Promise.withResolvers<void>();
+    const newRun = { ...execution, id: '40000000-0000-4000-8000-000000000099' };
+    const runs = [{ ...execution }];
+    const stopped: string[] = [];
+    const base = fixture.handle.getMockImplementation()!;
+    fixture.handle.mockImplementation(async (path, method, body) => {
+      if (path === route && method === 'GET') {
+        if (message.revision === 2) {
+          lookupStarted.resolve();
+          await lookupResponse.promise;
+        }
+        return { body: message };
+      }
+      if (path === route && method === 'PATCH') {
+        message.content = body.content;
+        message.revision++;
+        await patchResponse.promise;
+        return { body: { id: message.id, revision: message.revision } };
+      }
+      if (path.endsWith('/executions')) return { body: runs };
+      if (path === `${route}/continue`) {
+        runs.push(newRun);
+        return { body: { round: 2 } };
+      }
+      const run = runs.find(e => path.includes(`/executions/${e.id}/control`));
+      if (run && body.action === 'stop') {
+        stopped.push(run.id);
+        run.status = 'stopping';
+        return { body: {} };
+      }
+      return base(path, method, body);
+    });
+    const input = { groupId: roomId, messageId: message.id, expectedRevision: 1, text: 'Edited' };
+    const edit = service.chatServer!.editMessage!({ ...input, clientId: 'edit-before-lookup' });
+    await flush();
+    expect(message.revision).toBe(2);
+    const stop = service.chatServer!.editMessage!({ ...input, clientId: 'stop-during-lookup', rerunIfActive: false });
+    await lookupStarted.promise;
+    patchResponse.resolve();
+    expect(await edit).toEqual({ ok: true, revision: 2, rerun: 'restarted' });
+    lookupResponse.resolve();
+    expect(await stop).toEqual({ ok: true, revision: 2, unchanged: true });
+    expect(stopped).toEqual([newRun.id]);
+    expect(newRun.status).toBe('stopping');
   });
 
   it.each([
