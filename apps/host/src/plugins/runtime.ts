@@ -449,7 +449,6 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     const refusal = pluginPauseFailure();
     if (refusal) return Promise.resolve(refusal);
     const signal = delivery.signal;
-    // Node-originated calls are also counted by the broker; busy checks only read whether the count is non-zero.
     hostToolsInFlight.set(id, (hostToolsInFlight.get(id) ?? 0) + 1);
     return hostToolRequest(id, payload, () => !signal.aborted && isPageCurrent()).finally(() => {
       const left = (hostToolsInFlight.get(id) ?? 1) - 1;

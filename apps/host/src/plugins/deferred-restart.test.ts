@@ -28,13 +28,10 @@ const bounded = { timeout: 20_000 };
 const silentLog = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return silentLog; } };
 
 const worker = (version: string) => String.raw`
-  const held = [];
   require('node:readline').createInterface({ input: process.stdin }).on('line', async line => {
     const request = JSON.parse(line);
     if (request.id === undefined) return;
     const reply = result => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + '\n');
-    if (request.method === 'hold') { held.push(reply); return; }
-    if (request.method === 'release') { for (const answer of held.splice(0)) answer('released'); reply(true); return; }
     if (request.method === 'fetch') {
       try { await cindy.fetch({ url: 'https://example.invalid/data' }); reply('fetched'); }
       catch { reply('refused'); }
@@ -191,35 +188,43 @@ test('a busy resident Node worker keeps its old revision until idle, then restar
   await f.runtime.node.startResident(v2);
   assert.equal(f.runtime.node.isRunningInstall(v1), false);
   assert.equal(f.runtime.node.isRunningInstall(v2), true);
+  assert.deepEqual(await f.request('version'), { ok: true, result: '2.0.0' });
   assert.ok(f.runtime.authorization.changes.currentRevision(f.id) > changes);
   assert.equal(f.cancelled(), 1);
 });
 
 test('an in-flight Node request defers the restart and a later version replaces the old one directly', bounded, async t => {
+  const response = Promise.withResolvers<Response>();
+  const entered = Promise.withResolvers<void>();
+  const fetch = () => { entered.resolve(); return response.promise; };
+  t.mock.method(hostOutbound, 'guardedOutboundFetch', fetch);
+  t.mock.method(hostOutbound, 'outboundFetch', fetch);
   const f = await fixture(t);
   const v1 = await f.started();
-  const held = f.request('hold');
-  while (!f.runtime.node.hasPendingRequestsFor(f.id)) {
-    t.signal.throwIfAborted();
-    await nextTurn();
-  }
+  const held = f.request('fetch');
+  await entered.promise;
   assert.equal(f.runtime.isPluginBusy(f.id), true);
-  const v2 = await f.update('2.0.0');
-  await f.runtime.reconcile();
-  assert.equal(f.runtime.node.isRunningInstall(v1), true);
-  const v3 = await f.update('3.0.0');
-  await f.runtime.reconcile();
-  assert.equal(f.runtime.node.isRunningInstall(v1), true);
+  try {
+    const v2 = await f.update('2.0.0');
+    await f.runtime.reconcile();
+    assert.equal(f.runtime.node.isRunningInstall(v1), true);
+    const v3 = await f.update('3.0.0');
+    await f.runtime.reconcile();
+    assert.equal(f.runtime.node.isRunningInstall(v1), true);
 
-  await f.request('release');
-  await held;
-  await f.runCheck();
-  await f.runtime.node.startResident(v3);
-  assert.equal(f.runtime.node.isRunningInstall(v2), false);
-  assert.equal(f.runtime.node.isRunningInstall(v3), true);
+    response.resolve(new Response('ok'));
+    assert.deepEqual(await held, { ok: true, result: 'refused' });
+    await f.runCheck();
+    await f.runtime.node.startResident(v3);
+    assert.equal(f.runtime.node.isRunningInstall(v2), false);
+    assert.equal(f.runtime.node.isRunningInstall(v3), true);
+  } finally {
+    response.resolve(new Response('ok'));
+    await held;
+  }
 });
 
-test('while a restart is deferred the old revision still cannot use Host-mediated network access', bounded, async t => {
+test('while a restart is deferred new requests are refused without invoking the worker', bounded, async t => {
   let fetches = 0;
   const fake = async () => { fetches++; return new Response('ok'); };
   t.mock.method(hostOutbound, 'guardedOutboundFetch', fake);
@@ -233,7 +238,9 @@ test('while a restart is deferred the old revision still cannot use Host-mediate
   await f.update('2.0.0');
   await f.runtime.reconcile();
   assert.equal(f.runtime.node.isRunningInstall(v1), true);
-  assert.deepEqual(await f.request('fetch'), { ok: true, result: 'refused' });
+  const result = await f.request('fetch');
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.equal(result.errorCode, 'PERMISSION_DENIED');
   assert.equal(fetches, 1);
 });
 
@@ -339,6 +346,7 @@ test('restoring the running revision cancels periodic scans and coalesces queued
   assert.equal(scans.mock.callCount(), 2);
   assert.equal(f.cancelled(), 1);
   assert.equal(f.runtime.node.isRunningInstall(v1), true);
+  assert.deepEqual(await f.request('version'), { ok: true, result: '1.0.0' });
   f.checks[0]!();
   await f.runtime.reconcile();
   assert.equal(scans.mock.callCount(), 3);
