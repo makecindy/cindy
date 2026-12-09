@@ -30,6 +30,7 @@ export interface McpAppsServicePorts {
   pluginFiles?: McpAppsHostDeps['pluginFiles'];
   downloadFile?: McpAppsHostDeps['downloadFile'];
   composerDrag?: boolean;
+  localPluginEnvironment: McpAppsHostDeps['localPluginEnvironment'];
   composerCaller?: McpAppsHostDeps['composerCaller'];
   hasComposerAttachment?: McpAppsHostDeps['hasComposerAttachment'];
   sendComposerAttachment?: McpAppsHostDeps['sendComposerAttachment'];
@@ -183,6 +184,7 @@ export function createMcpAppsService(ports: McpAppsServicePorts) {
   const host = new McpAppsHost({
     downloadFile: ports.downloadFile,
     composerDrag: ports.composerDrag ? async sessionId => !(await assertSession(sessionId)).session.remoteHostId : undefined,
+    localPluginEnvironment: caller => ports.localPluginEnvironment(caller),
     composerCaller: ports.composerCaller,
     hasComposerAttachment: ports.hasComposerAttachment,
     sendComposerAttachment: ports.sendComposerAttachment,

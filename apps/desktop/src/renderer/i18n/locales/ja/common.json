@@ -114,6 +114,9 @@
     },
     "openDashboard": "DeepSeek の使用量ページを開く",
     "deepSeek": {
+      "refresh": "残高を更新",
+      "lastSuccessfulRead": "最後に取得した時刻：{{time}}",
+      "refreshFailed": "更新に失敗しました。前回取得した残高を表示しています。",
       "balanceLine": "残高 {{total}}（チャージ {{toppedUp}} / 付与 {{granted}}）",
       "chipBalance": "残高 {{balance}}",
       "unavailable": "この DeepSeek アカウントは現在利用できません。使用量ページでアカウントを確認してください。"
@@ -1496,6 +1499,7 @@
     "openPermissionInNewWindow": "新しいウインドウで開く"
   },
   "ipcError": {
+    "CHAT_EMBEDDING_LEGACY_OPT_OUT_UNCLAIMED": "旧バージョンでオフにした設定は、アカウントに紐付いていません。Cindy バックグラウンドサービスとの接続を解除し、このプロファイルを単独で使用するデスクトップアプリで、同じアカウントから既定値に戻してください。",
     "TERMINAL_JOB_LIMIT": "同時に実行できるターミナル数の上限に達しました。実行中のターミナルを一つ閉じてから再試行してください。",
     "taskActionSourceControlOff": "この操作を開始したパソコンではリモート操作が無効です。対象のタスクを開き、そこで直接操作してください。",
     "DEVICE_LINK_STANDBY": "このパソコンの別の Cindy インスタンスがリモート接続を使用しています。それを閉じると、このインスタンスが自動的に引き継ぎます。",
@@ -5970,7 +5974,11 @@
         "userScope": "あなたについて",
         "userScopeNote": "すべてのプロジェクトで使われます",
         "deleteConfirm": "Cindy は今後「{{title}}」を参照しません。",
-        "changed": "Cindy がこのメモリを更新しました"
+        "changed": "Cindy がこのメモリを更新しました",
+        "openInSettings": "保存した記憶で開く",
+        "missing": "この記憶は削除されたか、存在しません。",
+        "remoteUnsupported": "このコンピューターの Cindy は保存した記憶のリモート閲覧にまだ対応していません。アップデートするとここから閲覧・編集できます。",
+        "remoteScopeNote": "別のコンピューターに保存"
       },
       "maker": {
         "label": "Cindy",
@@ -6576,6 +6584,7 @@
         "description": "Agent 専用の独立したブラウザ。普段の Chrome とは分離されています",
         "toggleAria": "ブラウザ自動操作を切り替える",
         "toggleHint": "このプロジェクトのブラウザー設定は、プロジェクトの Agent セッションを開始または再起動したときに反映されます。",
+        "userDefaultScopeHint": "ここでは、このコンピューターの既定値を変更します。リモートプロジェクトの設定を変更するには、そのプロジェクトが動作するコンピューターで設定を開いてください。",
         "userDefaultToggleHint": "ブラウザーの既定値を変更すると、ローカルの Codex がアイドルになった時点で自動的に更新されます。セッションとチャット履歴は保持されます。Codex はすべての組み込みツール設定を読み直し、プロジェクトの設定を優先します。Pi などの Agent では、セッションの開始時または再起動時にブラウザーの既定値が反映されます。",
         "noProjectHint": "プロジェクトのセッションから「設定」を開くと、そのプロジェクトのブラウザ自動操作を切り替えられます。",
         "detected": "{{browser}} を検出しました",
@@ -11489,6 +11498,8 @@
       "cleanedToast": "worktree を {{count}} 件整理し、約 {{size}} を解放しました",
       "nothingCleanedToast": "安全に整理できる worktree はありません",
       "cleanFailed": "worktree の整理に失敗しました",
+      "cleanFailedFileLocked": "worktree を整理できませんでした。中のファイルが別のアプリで使用中です。閉じてからやり直してください。",
+      "cleanFailedBusy": "この worktree はバックグラウンドで整理中です。しばらくしてからやり直してください。",
       "policySaveFailed": "自動整理設定の保存に失敗しました"
     }
   },
@@ -12354,6 +12365,7 @@
         "hook-generation": "自動化スクリプト",
         "automation-verification": "インポートの検証",
         "plugin-text": "プラグインのテキスト",
+        "decisions": "意思決定モデル",
         "voice-dialogue": "音声会話",
         "voice-exit": "音声終了の判断",
         "voice-refinement": "音声テキストの推敲",
@@ -13973,7 +13985,15 @@
         "placeholderQueueRunning": "送った内容は発言中の {{name}} に届きます…",
         "tooManyAttachments": "添付ファイルが多すぎます。1 件のメッセージにつき最大 {{max}} 個です",
         "attachmentsFailed": "添付ファイルを送信できませんでした。ファイルが残っているか確認するか、削除してから再試行してください",
-        "folderNotSupported": "フォルダーは添付できません。中のファイルを選んでください"
+        "folderNotSupported": "フォルダーは添付できません。中のファイルを選んでください",
+        "topicPlaceholder": "新しいトピックを投稿…",
+        "topicTitlePlaceholder": "トピックタイトル（任意）",
+        "topicTitleLabel": "トピックタイトル",
+        "addTopicTitle": "トピックタイトルを追加",
+        "removeTopicTitle": "トピックタイトルを削除",
+        "topicPostManagersOnly": "新しいトピックを投稿できるのはグループオーナーと管理者のみです。既存のトピックを開いて返信できます。",
+        "newTopic": "新しいトピック",
+        "closeNewTopic": "作成欄を閉じる"
       },
       "outbox": {
         "sending": "送信中…",
@@ -14011,7 +14031,11 @@
         "planDone_one": "{{count}} ステップすべて完了しました",
         "planDone_other": "{{count}} ステップすべて完了しました",
         "planDoneGeneric": "役割分担が完了しました",
-        "endTalk": "終了"
+        "endTalk": "終了",
+        "deleteMessage": "削除",
+        "deleteMessageTitle": "このメッセージを削除しますか？",
+        "deleteMessageHint": "グループ内の全員からこのメッセージが削除されます。",
+        "deleteMessageFailed": "メッセージを削除できませんでした。"
       },
       "notice": {
         "memberJoined": "{{name}}さんがグループに参加しました",
@@ -14141,7 +14165,11 @@
         "lastOwner": "退出する前にオーナーを譲渡するか、グループを解散してください。",
         "allBotsMentionDisabled": "グループ所有者がすべての仲間への @ を有効にしていません。",
         "allHumansMentionForbidden": "@全員 を使用できるのはグループ所有者と管理者のみです。",
-        "turnAlreadyStarted": "この仲間はすでに実行を開始しているため、スキップできません"
+        "turnAlreadyStarted": "この仲間はすでに実行を開始しているため、スキップできません",
+        "topicPostForbidden": "新しいトピックを作成できるのはグループオーナーと管理者のみです。",
+        "threadShareForbidden": "トピックモードでは返信をメインタイムラインに共有できません。",
+        "topicRootDeleted": "元のトピックは削除されました。新しく返信できません。",
+        "messageDeleteForbidden": "このメッセージを削除する権限がありません。"
       },
       "organizer": "まとめ役",
       "plan": {
@@ -14614,7 +14642,19 @@
               "pausedNotice": "{{count}} 回連続返信したためメンバーへの返信を一時停止中です。",
               "resume": "再開"
             }
-          }
+          },
+          "topicModeSection": "トピックモード",
+          "topicMode": "トピックモード",
+          "topicModeHint": "メインタイムラインの各投稿がトピックとなり、返信はそのトピック内にまとまります。グループオーナーと管理者はいつでも切り替えられます。",
+          "topicModeSwitchTitle": "トピックモードに切り替えますか？",
+          "topicModeSwitchHint": "大規模グループでの過剰な自動返信を防ぐため、メンションなしの応答は「メンション時のみ」に切り替わります。後でいつでも変更できます。",
+          "topicModeSwitchConfirm": "トピックモードに切り替え",
+          "topicPostPermission": "新しいトピックの投稿権限",
+          "topicPostPermissionAll": "すべてのメンバー",
+          "topicPostPermissionManagers": "オーナーと管理者のみ",
+          "topicPostPermissionAllHint": "すべてのメンバーが新しいトピックを投稿できます。",
+          "topicPostPermissionManagersHint": "新しいトピックを投稿できるのはオーナーと管理者のみです。他のメンバーも既存トピックに返信できます。",
+          "replyModeTopicAllNote": "トピックモードでは、メンションなしの自動返信は新しいトピックの初回投稿にのみ適用されます。トピック内の返信には @メンションまたは引用が必要です。"
         }
       },
       "lifecycle": {
@@ -14623,6 +14663,8 @@
         "hide": "自分のリストから削除",
         "hiddenGroups": "非表示のグループチャット",
         "hiddenGroupsEmpty": "非表示のグループチャットはありません",
+        "checkingRestore": "グループチャットはすでに復元されている可能性があります。最新の一覧を確認しています。",
+        "restoreUnverified": "グループチャットが復元されたか確認できませんでした。もう一度試して一覧を更新してください。",
         "unhide": "再表示",
         "hideNote": "すべての自分のデバイスでリストからこのチャットを削除します。メンバーの状態、履歴、進行中の作業、他のメンバーには影響しません。",
         "leave": "グループを退出",
@@ -14653,6 +14695,11 @@
         "many_other": "{{count}} 件の返信に失敗",
         "inlineMany": "{{names}}ほか{{count}}人の仲間が返信できませんでした",
         "dismissAll": "すべてクリア"
+      },
+      "topicCard": {
+        "replyTopic": "トピックに返信",
+        "expand": "展開",
+        "collapse": "折りたたむ"
       }
     },
     "joined": {
@@ -15454,6 +15501,7 @@
       }
     },
     "dmThread": {
+      "clientUnavailable": "クライアントモードでは、仲間との個別チャットのトピックは利用できません。",
       "newReply": "新しい返信",
       "you": "あなた",
       "rootNotLoaded": "元のメッセージは読み込み済みの履歴にありません",
@@ -16036,6 +16084,7 @@
         },
         "turn": {
           "groupApprovalOwnerDm": "🔐 グループチャットのタスクがあなたの承認を待っています。承認カードはグループには送られないので、ここで確認してください。",
+          "dispatchFailed": "Agent を起動できませんでした（{{reason}}）。再送信してください。再び失敗する場合は、Cindy で元のタスクを開いてエラーを確認してください。",
           "agentStartFailed": "❌ Agent を起動できませんでした: {{reason}}",
           "personalBotLabel": "{{channel}} 個人 bot",
           "error": "❌ エラー: {{message}}"
@@ -16099,7 +16148,9 @@
           "telegramOfficialBot": "Telegram 公式 bot"
         },
         "dispatch": {
-          "dirUnmapped": "このタスクのディレクトリはどのプロジェクトにも属さなくなったため、このメッセージは実行されませんでした。サイドバーでそのディレクトリをプロジェクトとして追加してから、もう一度送信してください。"
+          "dirUnmapped": "このタスクのディレクトリはどのプロジェクトにも属さなくなったため、このメッセージは実行されませんでした。サイドバーでそのディレクトリをプロジェクトとして追加してから、もう一度送信してください。",
+          "preparingWorktree": "worktree を準備中…",
+          "preparingWorktreeProgress": "worktree を準備中（{{percent}}%）…"
         }
       },
       "wecom": {
@@ -18548,6 +18599,7 @@
       "failures": {
         "gone": "復元用ブランチが存在しないため、アプリ内では復元できません",
         "noWorktree": "このセッションには復元できる worktree がありません",
+        "referencesUnverified": "他のタスクがこの worktree を使用中か確認できませんでした",
         "gitError": "Git がこの worktree を再作成できませんでした",
         "unknown": "不明なエラー"
       },
@@ -21142,6 +21194,102 @@
         "help": "「すべてのキーワード」を選び、空白で区切ると、同じメッセージにすべて含まれるものを検索します。“完全一致フレーズ” は連続する文字列に一致します。タイトルは個別に照合します。",
         "partial": "結果が一部のみの可能性があります。キーワードを具体的にするか、プロジェクトを絞ってください。"
       }
+    },
+    "worktreeStorage": {
+      "triggerAria": "worktree のディスク使用量を表示",
+      "currentSummary": "現在 {{name}} が {{size}} 使用中",
+      "repoCountSummary": "worktree 合計 {{count}} 件",
+      "openDir": "フォルダを開く",
+      "tabInUse": "使用中 ({{count}})",
+      "tabReclaimable": "削除可能 ({{count}})",
+      "currentBadge": "現在",
+      "cleanOne": "削除",
+      "emptyReclaimable": "削除可能な未使用 worktree はありません",
+      "emptyInUse": "使用中の worktree はありません",
+      "archiveRelease": "アーカイブして worktree を削除",
+      "cleanedDone": "{{count}} 件を削除し、{{size}} 解放しました",
+      "archivedDone": "アーカイブして {{size}} の解放を予約しました（会話は保持）",
+      "reasonMerged": "マージ済み",
+      "reasonPushed": "プッシュ済み",
+      "reasonClean": "アーカイブ済み",
+      "reasonResidual": "回収待ち",
+      "daysAgo": "{{days}} 日前",
+      "inactiveDays": "{{days}} 日未使用",
+      "activeRecently": "今日",
+      "statusRunning": "実行中",
+      "lockRunning": "タスク実行中のため保護されています",
+      "lockDirty": "未保存の変更 {{count}} 件のため保護中",
+      "lockUnpushed": "未送信のローカルコミット {{count}} 件のため保護中",
+      "lockLocked": "ロック済みのため自動削除されません",
+      "lockKeep": "保持マーク付きのため自動削除されません",
+      "lockUnmanaged": "外部作成の worktree のため保護されています",
+      "lockUnavailable": "状態を読み取れないため保護されています",
+      "autoCleanPrefix": "未使用",
+      "autoCleanSuffix": "で自動削除",
+      "infoAria": "容量とクリーンアップの説明",
+      "infoMultibox": "git multibox に対応（multibox remove を使用）。共有キャッシュは推定値で、マージまたはプッシュ済みかつ変更なしの未使用コピーのみ自動削除します。",
+      "infoGit": "マージまたはプッシュ済みでローカル変更のない未使用コピーのみを削除し、進行中のタスクは保護します。",
+      "infoMacOsNote": "macOS APFS では共有ブロックのため上限の推定値になります。",
+      "loadingTip": "worktree 容量を集計中…",
+      "diskLowSummary": "ディスク空き {{free}}（{{percent}}%）",
+      "shortDirty": "未保存の変更 {{count}} 件",
+      "shortUnpushed": "未送信のコミット {{count}} 件",
+      "shortLocked": "ロック中",
+      "shortKeep": "保持指定",
+      "shortUnmanaged": "外部 worktree",
+      "shortUnavailable": "状態取得不可",
+      "confirmUnpushedSingle": "「{{name}}」には未送信のローカルコミットがあります（すでに統合済みなら削除して問題ありません）。削除前に復元用バックアップを自動保存します。",
+      "confirmUnpushedBatch": "これら {{count}} 件は実行中のタスクや未保存の変更がなく、未送信のローカルコミットのみ残っています（統合後によくある状態です）。復元用バックアップを自動保存してから {{size}} を解放します。",
+      "confirmUnpushedAction": "削除を実行",
+      "tipCurrent": "現在の worktree: {{size}}",
+      "tipProjectTotal": "使用中の worktree {{size}}（{{count}} 件）",
+      "tipReclaimable": "整理可能: {{size}}（{{count}} 件）",
+      "tipDiskLow": "ディスク残り {{free}}（{{percent}}%）",
+      "riskLinkedTask": "タスク「{{title}}」に紐づき中",
+      "lockClickForceHint": "クリックで強制削除",
+      "forceConfirmTitle": "強制削除 · {{name}}",
+      "forceConfirmSnapshotNote": "{{reasons}}。強制削除するとこのフォルダが削除されます（削除前に復元用バックアップの保存を試み、ローカルブランチは残ります）。",
+      "forceConfirmWarningNote": "{{reasons}}。強制削除するとこのフォルダが削除され、元に戻せません。",
+      "forceDeleteAction": "強制削除",
+      "runningBlockedNotice": "「{{name}}」は実行中です。タスクを停止してから削除してください。",
+      "cleanUnpushedTip": "整理（確認あり）",
+      "confirmUnpushedTitleSingle": "整理 · {{name}}",
+      "confirmUnpushedTitleBatch": "古いコピー {{count}} 件を整理",
+      "runningBlockedTitle": "タスクを実行中",
+      "jumpSessionTip": "クリックしてこのタスクへ移動",
+      "jumpSessionTitle": "タスクへ移動 · {{title}}",
+      "jumpSessionDesc": "この worktree を使用中のタスク「{{title}}」へ移動しますか？",
+      "jumpSessionAction": "移動する",
+      "batchSafeSummary": "すべて整理 · {{size}}",
+      "cleanAllTip": "未使用のコピーをまとめて削除",
+      "confirmSafeBatchTitle": "未使用の {{count}} 件を整理",
+      "confirmSafeBatchDesc": "使われていない {{count}} 件のコピーを削除し、{{size}} を解放します。",
+      "confirmMixedBatchDesc": "未使用の {{count}} 件を削除し、{{size}} を解放します（うち {{unpushedCount}} 件には未送信のローカルコミットがあり、削除前に復元用バックアップを自動保存します）。",
+      "cleaning": "整理中…",
+      "archiveCurrentTip": "現在のタスクをアーカイブして worktree を削除",
+      "archiveReleaseConfirmDesc": "タスクを一覧から外し、この worktree を自動で削除します（{{size}} を解放）。",
+      "archiveReleaseConfirmDescPlain": "タスクを一覧から外し、この worktree を自動で削除します。",
+      "openMultiboxUiTip": "Multibox ウィンドウを開く",
+      "openMultiboxUiMissing": "Multibox ウィンドウが見つかりません。Multibox を更新してからやり直してください",
+      "openMultiboxUiFailed": "Multibox ウィンドウを開けませんでした",
+      "mainBranchSummary": "メインフォルダ {{branch}}",
+      "cleanResidualTip": "アーカイブ残留コピーを削除（確認あり）",
+      "confirmResidualTitleSingle": "残留コピーを削除 · {{name}}",
+      "confirmResidualSingle": "「{{name}}」は前回のアーカイブ後に残ったフォルダです（復旧バックアップあり、削除前にもバックアップを試みます）。確認すると完全に削除します。",
+      "confirmResidualBatchDesc": "これら {{count}} 件はアーカイブ後に残ったフォルダです（削除前にバックアップを試みます）。完全に削除して {{size}} を解放しますか？",
+      "confirmMixedResidualBatchDesc": "{{count}} 件の未使用コピーを削除して {{size}} を解放します（アーカイブ残留 {{residualCount}} 件を含み、削除前にバックアップを試みます）。",
+      "archiveMainBranchTip": "現在のタスクをアーカイブして {{branch}} に戻す",
+      "archiveMainAutoDesc": "タスクを一覧から外し、メインフォルダを {{current}} から {{branch}} ブランチへ自動で戻します。",
+      "archiveMainOptionalCarryDesc": "メインフォルダに未コミットの変更が {{count}} 件あるため、既定では現在のブランチのままタスクのみアーカイブします。",
+      "archiveMainCarrySwitchCheckbox": "変更を保持したまま {{branch}} に戻す",
+      "archiveMainCarrySwitchDesc": "{{count}} 件の未コミット変更を保持してメインフォルダを {{branch}} に戻し、このタスクをアーカイブします。",
+      "archiveMainBlockedSessionsDesc": "未アーカイブの別タスクがメインフォルダを使用中のため、ブランチは変えずにこのタスクのみアーカイブします。",
+      "archiveMainBlockedOccupiedDesc": "{{branch}} ブランチは別の worktree で使用中のため自動切替できません。このタスクのみアーカイブします。",
+      "archiveMainBlockedDirtyDesc": "メインフォルダの未コミット変更（{{count}} 件）が {{branch}} と競合するため、ブランチは変えずにこのタスクのみアーカイブします。",
+      "archiveMainBlockedOtherDesc": "現在メインフォルダを {{branch}} に自動切替できないため、このタスクのみアーカイブします。",
+      "archiveMainConfirmSwitch": "アーカイブして {{branch}} へ",
+      "archiveMainConfirmOnly": "タスクのみアーカイブ",
+      "archiveMainSwitchFallback": "タスクはアーカイブしましたが、メインフォルダを {{branch}} に戻せませんでした"
     }
   },
   "effortLevels": {

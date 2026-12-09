@@ -290,6 +290,7 @@ export function MobileOutboxBridge() {
         ...fields, appState: AppState.currentState,
       }),
       session: (r) => maker(r).getSession(r.item.sessionId),
+      confirmMissingCreationSession: (r, error) => maker(r).confirmMissingCreationSession(r.item.sessionId, error),
       bindProjection: (r) => {
         const apply = bindOutboxProjection(
           remoteSessionStore, r.item.sessionId, () => connectionEpochFor(r.deviceId),

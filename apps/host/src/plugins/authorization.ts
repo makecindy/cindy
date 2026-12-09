@@ -112,10 +112,11 @@ export function createHostPluginAuthorization(options: {
   const oauthReadOnly = (roster: {
     lookup(id: string): InstalledGhost | null;
     readFacts<T>(run: () => T): T;
-  }) => {
+  }, sources?: () => ReturnType<typeof connectionSources>) => {
     const { lookup } = roster;
     const refused = () => { throw new Error('Read-only OAuth view'); };
     const view = new GhostOauthAccountManager({
+      connectionSources: sources,
       connectionSource: id => approvedSource(id, current() ? lookup(id) : null),
       vault: { read: secret.readGhostSecret, store: () => false, remove: () => {} },
       fetchImpl: refused as unknown as typeof fetch,
@@ -125,6 +126,7 @@ export function createHostPluginAuthorization(options: {
       logger: log,
     });
     return {
+      listReusableAccounts: view.listReusableAccounts.bind(view),
       listAccounts: (id: string, key: string, decl?: Parameters<typeof view.listAccounts>[2]) => view.listAccounts(id, key, decl),
       clientConfigured: (id: string, key: string, decl?: Parameters<typeof view.clientConfigured>[2]) => view.clientConfigured(id, key, decl),
     };
@@ -208,6 +210,17 @@ export function createHostPluginAuthorization(options: {
   }
   return {
     oauth, oauthReadOnly, connections, connectionTokens, changes, target, assess, bridge, coordinator, withMutationLock, i18n,
+    reuseViews(roster: Parameters<typeof oauthReadOnly>[0], ids: string[]) {
+      const source = (id: string) => approvedSource(id, roster.lookup(id));
+      const sources = () => ids.flatMap(id => source(id) ?? []);
+      const refused = (): never => { throw new Error('Read-only credential view'); };
+      const vault = { read: secret.readGhostSecret, store: refused, remove: refused };
+      const saved = new GhostSavedCredentialManager({ vault, connectionSource: source, connectionSources: sources,
+        connections: new GhostConnectionManager({ vault: { ...vault, readTail: () => null } }),
+        captureTarget: refused, withMutationLock: refused,
+      });
+      return { saved, oauth: oauthReadOnly(roster, sources) };
+    },
     changed,
     resolveSavedCredential(id: string, key: string) {
       return savedCredentialManager().resolve(id, key);

@@ -65,6 +65,7 @@ import {
 } from '@/features/cc-agent/pendingPluginSuggestion';
 import { readPluginRecommendationSnapshot } from '@/features/cc-agent/pluginHomeSuggestions';
 import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
+import { openNewTaskLocalDialogue } from '@/features/cc-agent/lib/newTaskEntry';
 import { CINDY_PLUGIN_CREATOR_NAME } from '../../../shared/cindyBuiltInSkills';
 import { dbToMakerAgentKind, normalizeDbAgentKind } from '../../../shared/agentKindConversion';
 import { isSlashCommandUnavailable, loadAllCommands } from '@/lib/slashCommands';
@@ -74,7 +75,7 @@ import {
   saveDraft as saveComposerDraft,
   clearComposerVoiceDictation,
 } from '@/lib/composerDraftStore';
-import { getDraft as getWorkspaceDraft, resetDraftWorkspaceTargets } from '@/state/newMakerDraft';
+import { getDraft as getWorkspaceDraft } from '@/state/newMakerDraft';
 import { ghostInstallErrorKey } from '@/cindy-brain/installErrorKey';
 import { pickAndUpdateGhost } from '@/cindy-brain/installFlow';
 import { importCindyFile } from '@/cindy-brain/importCindyFile';
@@ -1373,8 +1374,7 @@ function LocalPluginCatalogSource({
       attachments: [],
       focusAtEnd: true,
     });
-    resetDraftWorkspaceTargets();
-    navigate('/cc-agent/new');
+    openNewTaskLocalDialogue(navigate);
   }, [navigate, t]);
 
   const openGhostConfiguration = useCallback((id: string) => {
@@ -1428,8 +1428,7 @@ function LocalPluginCatalogSource({
         ...(ghost.manifest.command ? { pendingGhostId: installedGhostStoragePart(ghost) } : {}),
         focusAtEnd: existing?.focusAtEnd === true,
       });
-      resetDraftWorkspaceTargets();
-      navigate('/cc-agent/new');
+      openNewTaskLocalDialogue(navigate);
     },
     [confirm, ghosts, navigate, openGhostConfiguration, t],
   );
@@ -2544,7 +2543,7 @@ function MarketRecommendationFace({
   onIconLoadError: () => void;
 }) {
   const { t } = useTranslation();
-  const icon = usePluginMarketIcon(item, { deferUntilVisible: false });
+  const icon = usePluginMarketIcon(item, { deferUntilVisible: true });
   const origin = pluginPresentationOrigin(item);
   const publisherFilter = publicPublisherFilter(item);
   return <div className="plugin-recommendation-face" data-recommendation-layer={layer}

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { AgentInputProjection, AgentInputQueuedMessage } from '../../shared/agentInputQueue';
 import type { AttachedFile } from '@/lib/fileTypes';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
@@ -84,7 +84,7 @@ import {
   makerChatStore,
   type QueuedMessage,
 } from '@/lib/makerChatStore';
-import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { resetDesktopRemoteOutboxForTest } from '@/lib/desktopRemoteOutbox';
 import type { DesktopRemoteOutboxMessageRecord } from '../../main/maker-host/remoteOutboxStoreCore';
 import { AnnotationBurnInError } from '@/lib/annotationBurnIn';
@@ -540,6 +540,30 @@ describe('renderer input queue facade', () => {
     expect(makerChatStore.getLightSnapshot(sid)).toMatchObject({
       queueEditLocks: [], queueInteractionLocks: [], queueAbortPending: false,
     });
+  });
+
+  it('keeps the newer local queue push when a stamped move reply arrives late', async () => {
+    const sid = 'local-stamped-move-' + crypto.randomUUID();
+    const previousOwner = getDataOwnerGeneration();
+    onTestFinished(() => setDataOwnerGeneration(previousOwner.dataOwnerId, previousOwner.generation));
+    setDataOwnerGeneration('queue-owner', 17);
+    Object.assign(window.electronAPI, { hostClientMode: true });
+    makerChatStore.initGlobalListeners();
+    const a = queued('a', 'a');
+    const b = queued('b', 'b');
+    let release!: (value: AgentInputProjection) => void;
+    input.move.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    makerChatStore.moveQueueItem(sid, 'b', 0);
+    expect(input.move).toHaveBeenCalledWith(sid, 'b', 0, undefined, { dataOwnerId: 'queue-owner', ownerGeneration: 17 });
+    projectionHandler?.(projection(sid, { queueSnapshot: { host: 'local', sequence: 6 },
+      pendingQueue: [b, a], queueInteractionLocks: ['drag'] }));
+    if (process.env.F03_SLOW_FS === '1') await new Promise(resolve => setTimeout(resolve, 8));
+    release(projection(sid, { queueSnapshot: { host: 'local', sequence: 5 }, pendingQueue: [a, b],
+      queueInteractionLocks: ['execution-pause'] }));
+    await flushPromises();
+    const snapshot = makerChatStore.getSnapshot(sid);
+    expect(snapshot.queueInteractionLocks).toEqual(['drag']);
+    expect(snapshot.pendingQueue.map(item => item.clientId)).toEqual(['b', 'a']);
   });
 
   it('delegates queue row operations to main input intents', async () => {
