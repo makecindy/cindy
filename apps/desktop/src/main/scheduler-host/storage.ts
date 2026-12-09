@@ -577,7 +577,9 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
   async update(id: string, patch: Partial<Schedule>, expected?: Schedule, mode?: 'replan' | 'pr-follow-expiry'): Promise<Schedule | null> {
     const db = this.getDb();
     const changesScheduling = ['status', 'recurring', 'manual', 'cronExpr', 'timezone',
-      'intervalMs', 'expireAt', 'lastFiredAt', 'nextFireAt'].some(key => Object.hasOwn(patch, key));
+      'intervalMs', 'expireAt', 'lastFiredAt', 'nextFireAt',
+      'preRunHook', 'preRunPlugin', 'workingDir', 'targetSessionId',
+      'prTrigger', 'webhookTrigger', 'executionMode', 'scriptConfig'].some(key => Object.hasOwn(patch, key));
     const commitReplyOrigin = await this.replyOrigins?.prepare(id, patch.targetSessionId, Object.hasOwn(patch, 'targetSessionId'));
     const setObj = {
       ...schedulePatchToRow(patch),

@@ -1,6 +1,11 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { canRecreateOwnerWorkingDirectory, createWorkingDirectoryRecovery, isUnavailableFilesystemError } from '../../../desktop/src/main/maker-ipc/workingDirectoryRecovery.ts';
+import {
+  probeLinkedGitWorktree,
+  probeMissingExternalWorktree,
+  type ExternalWorktreeSessionMeta,
+} from '../../../desktop/src/main/maker-ipc/externalWorktreeDetection.ts';
 import { isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.ts';
 import { ownerScopedPath } from '../../../desktop/src/main/ownerContext.ts';
 import { createWorkingDirectoryPreflight } from '../../../desktop/src/main/maker-ipc/workingDirectoryPreflight.ts';
@@ -63,6 +68,7 @@ export function hostSchedulerWorkingDirectoryPorts(
 export function createHostWorkingDirectory(deps: {
   stat?: Stat;
   readBoundWorkingDir(sessionId: string): Promise<readonly (string | null)[]>;
+  readSessionWorktreeMeta?(sessionId: string): Promise<ExternalWorktreeSessionMeta | null | undefined>;
   listActiveSessions(): { id: string; workDir: string; remoteHostId?: string | null }[];
   isCurrent?: () => boolean;
   isProfileHeld?: () => boolean;
@@ -76,6 +82,11 @@ export function createHostWorkingDirectory(deps: {
     stat, mkdir: mkdirWorkingDirectory, realpath: realpathWorkingDirectory,
     requiredRoot: requiredDialogueRecoveryRoot, findFallback: findDialogueRecoveryWorkspace,
     findMissingFallback: findMissingDirectoryRecoveryWorkspace,
+    isLinkedGitWorktree: probeLinkedGitWorktree,
+    probeExternalWorktree: (sessionId, workingDir) =>
+      probeMissingExternalWorktree(sessionId, workingDir, {
+        readSessionMeta: deps.readSessionWorktreeMeta,
+      }),
     canRecreateDirectory: (dir: string) => canWriteNow()
       && canRecreateOwnerWorkingDirectory(getUserDataDir(), ownerScopedPath(), dir),
   }), (sessionId, workingDir, mode, assertWritable) =>

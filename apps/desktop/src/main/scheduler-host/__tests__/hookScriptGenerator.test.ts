@@ -12,7 +12,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Maker } from '@cindy/maker-core';
 
-import { shellQuotePath } from '../hookCommandCore';
+import { isCwdIndependentPrGateCommand, shellQuotePath } from '../hookCommandCore';
 
 import {
   buildHookCommand,
@@ -644,5 +644,39 @@ describe('运行时探测:缺少 Node 时保留原脚本', () => {
       },
     )).rejects.toThrow('Node.js is required');
     expect(readFileSync(old, 'utf8')).toBe('process.exit(0)\n');
+  });
+});
+
+describe('isCwdIndependentPrGateCommand', () => {
+  it('accepts absolute pr-node.cjs / pr-heartbeat-gate.mjs invocations with safe args and env', () => {
+    const wrapper = path.join(tmpdir(), 'skills', 'cindy-github--pr', 'scripts', 'pr-node.cjs');
+    const direct = path.join(tmpdir(), 'skills', 'cindy-github--pr', 'scripts', 'pr-heartbeat-gate.mjs');
+    const stateDir = path.join(tmpdir(), 'pr-state');
+    expect(isCwdIndependentPrGateCommand(
+      `node ${shellQuote(wrapper)} pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/17287`,
+      {},
+    )).toBe(true);
+    expect(isCwdIndependentPrGateCommand(
+      `xdt-node ${shellQuote(direct)} --repo makecindy/cindy 17287 --rule final --json --triggered --no-pacing --state-dir ${shellQuote(stateDir)} --max-snapshot-failures 3`,
+      { CINDY_PR_STATE_DIR: stateDir },
+    )).toBe(true);
+  });
+
+  it('rejects relative scripts, shell composition/expansion, cwd-dependent flags, and unsafe env overrides', () => {
+    const wrapper = path.join(tmpdir(), 'skills', 'cindy-github--pr', 'scripts', 'pr-node.cjs');
+    const direct = path.join(tmpdir(), 'skills', 'cindy-github--pr', 'scripts', 'pr-heartbeat-gate.mjs');
+    const valid = `node ${shellQuote(wrapper)} pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/17287`;
+    expect(isCwdIndependentPrGateCommand('node scripts/pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/17287', {})).toBe(false);
+    expect(isCwdIndependentPrGateCommand(`node ${shellQuote(wrapper)} other-script.mjs https://github.com/makecindy/cindy/pull/17287`, {})).toBe(false);
+    expect(isCwdIndependentPrGateCommand(`${valid} && echo hi`, {})).toBe(false);
+    expect(isCwdIndependentPrGateCommand(`${valid}; echo hi`, {})).toBe(false);
+    expect(isCwdIndependentPrGateCommand(`node "${wrapper}" pr-heartbeat-gate.mjs "https://github.com/makecindy/cindy/pull/$(cat id)"`, {})).toBe(false);
+    expect(isCwdIndependentPrGateCommand(`node "${wrapper}" pr-heartbeat-gate.mjs "https://github.com/makecindy/cindy/pull/\`cat id\`"`, {})).toBe(false);
+    expect(isCwdIndependentPrGateCommand(`${valid} --snapshot ./snap.json`, {})).toBe(false);
+    expect(isCwdIndependentPrGateCommand(`${valid} --rule-file ./rule.json`, {})).toBe(false);
+    expect(isCwdIndependentPrGateCommand(`${valid} --state-dir ./pr-state`, {})).toBe(false);
+    expect(isCwdIndependentPrGateCommand(`node ${shellQuote(direct)} 17287`, {})).toBe(false);
+    expect(isCwdIndependentPrGateCommand(valid, { PR_SNAPSHOT_SCRIPT: './custom-snapshot.mjs' })).toBe(false);
+    expect(isCwdIndependentPrGateCommand(valid, { CINDY_PR_STATE_DIR: './relative-state' })).toBe(false);
   });
 });

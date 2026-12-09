@@ -1,4 +1,7 @@
+import { eq } from 'drizzle-orm';
 import { isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../appSessionState.js';
+import { tryGetDbClient } from '../localDb/client/current.js';
+import { sessions } from '../localDb/schema.js';
 import { createLogger } from '../logger.js';
 import { getUserDataDir } from '../userDataPath.js';
 import {
@@ -13,11 +16,27 @@ import {
   requiredDialogueRecoveryRoot,
 } from './dialogueRecoveryWorkspace.js';
 import {
+  probeLinkedGitWorktree,
+  probeMissingExternalWorktree,
+  type ExternalWorktreeSessionMeta,
+} from './externalWorktreeDetection.js';
+import {
   canRecreateOwnerWorkingDirectory,
   createWorkingDirectoryRecovery,
 } from './workingDirectoryRecovery.js';
 
 const workdirLog = createLogger('workdir-diagnostics');
+
+async function readDesktopSessionWorktreeMeta(sessionId: string): Promise<ExternalWorktreeSessionMeta | null> {
+  const client = tryGetDbClient();
+  if (!client) return null;
+  const [row] = await client.drizzle
+    .select({ worktreePath: sessions.worktreePath, projectDir: sessions.projectDir })
+    .from(sessions)
+    .where(eq(sessions.id, sessionId))
+    .limit(1);
+  return row ?? null;
+}
 
 export const workingDirectoryRecovery = createWorkingDirectoryRecovery(
   {
@@ -27,6 +46,11 @@ export const workingDirectoryRecovery = createWorkingDirectoryRecovery(
     requiredRoot: (dir) => requiredDialogueRecoveryRoot(dir),
     findFallback: (sessionId, workingDir) => findDialogueRecoveryWorkspace(sessionId, workingDir),
     findMissingFallback: (sessionId, workingDir) => findMissingDirectoryRecoveryWorkspace(sessionId, workingDir),
+    isLinkedGitWorktree: (dir) => probeLinkedGitWorktree(dir),
+    probeExternalWorktree: (sessionId, workingDir) =>
+      probeMissingExternalWorktree(sessionId, workingDir, {
+        readSessionMeta: readDesktopSessionWorktreeMeta,
+      }),
     canRecreateDirectory: (dir) =>
       !isAppSessionBoundaryPending() &&
       canRecreateOwnerWorkingDirectory(getUserDataDir(), ownerScopedUserDataPath(), dir),

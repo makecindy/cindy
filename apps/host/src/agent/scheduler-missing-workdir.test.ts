@@ -545,3 +545,216 @@ test('Host real createInputQueue assembly recovers missing non-managed dir on fr
   activeOwner = { id: 'different-owner' };
   assert.throws(() => inputQueue.workingDirectoryRecovery(), /input runtime owner changed/);
 });
+
+test('Host decouples cwd-independent PR gate hooks from missing bound workdirs without allocating fallback on skip', async (t) => {
+  const sessionId = 'host-decoupled-pr-1';
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-decoupled-pr-'));
+  t.after(async () => {
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  });
+  const missingExternalDir = path.join(tempRoot, 'removed-pr-worktree');
+  const scriptDir = path.join(tempRoot, 'pr-scripts');
+  await fs.mkdir(scriptDir, { recursive: true });
+  const gateScript = path.join(scriptDir, 'pr-heartbeat-gate.mjs');
+  const modeFile = path.join(tempRoot, 'gate-mode.txt');
+  await fs.writeFile(modeFile, 'skip');
+  await fs.writeFile(
+    gateScript,
+    [
+      "import fs from 'node:fs';",
+      "const stdin = fs.readFileSync(0, 'utf8');",
+      "const payload = stdin ? JSON.parse(stdin) : {};",
+      `const mode = fs.readFileSync(${JSON.stringify(modeFile)}, 'utf8').trim();`,
+      "console.log(JSON.stringify({ cwd: process.cwd(), hasWorkingDir: Object.prototype.hasOwnProperty.call(payload, 'workingDir') }));",
+      "process.exit(mode === 'run' ? 0 : 2);",
+    ].join('\n'),
+  );
+  const fixture = await setupHostFixture(t, { sessionId, workingDir: missingExternalDir });
+  const expectedFallback = worktreeConversationFallbackDir(
+    fixture.ownerDialoguesRoot,
+    sessionId,
+    missingExternalDir,
+  );
+  const { workingDirectory, createdSessions, queuedPrompts } = fixture.createRuntime();
+  const listeners: Array<(event: { type: string; data: Record<string, unknown>; turnOrigin?: unknown }) => void> = [];
+  let liveSession: Record<string, unknown> | undefined;
+  const maker = {
+    getSession: () => liveSession,
+    getSessionMeta: async () => ({ workDir: missingExternalDir, agentKind: 'codex', model: 'gpt-6-astra' }),
+    isSessionAlive: () => liveSession !== undefined,
+    closeSession: async () => { liveSession = undefined; },
+    recyclePiRuntimeIfResourcesDrifted: async () => false,
+  };
+  const runtime = createHostScheduler({
+    profileHold: () => null,
+    profileHoldGeneration: () => 0,
+    workingDirectory: hostSchedulerWorkingDirectoryPorts(() => workingDirectory),
+    listProviders: async () => [],
+    agents: () => ['codex'],
+    bootstrapSession: async (opts) => {
+      createdSessions.push({ id: opts.id ?? '', workingDir: opts.workingDir });
+      liveSession = {
+        id: sessionId,
+        agentKind: 'codex',
+        model: 'gpt-6-astra',
+        workDir: opts.workingDir,
+        permissionMode: 'ask',
+        planMode: false,
+        stablePermissionModeState: { mode: 'ask' as const },
+        stablePlanModeState: { enabled: false },
+        remoteHostId: null,
+        isTurnRunning: () => false,
+        onEvent(listener: (event: { type: string; data: Record<string, unknown>; turnOrigin?: unknown }) => void) {
+          listeners.push(listener);
+          return () => {
+            const idx = listeners.indexOf(listener);
+            if (idx >= 0) listeners.splice(idx, 1);
+          };
+        },
+        abort: async () => {},
+        close: async () => {},
+      };
+      return liveSession as never;
+    },
+    onSessionCreated: () => {},
+    broadcastSessionPatched: () => {},
+    publish: () => {},
+    logger: {},
+    quietArchive: {
+      lastUserActionAt: () => null,
+      isBusy: () => false,
+      hasPendingInput: () => false,
+      publish: () => {},
+    },
+    schedulerQueue: () => ({
+      isSessionBusy: () => false,
+      hasQueuedPrompt: () => false,
+      isPromptTracked: () => false,
+      removeQueuedPrompt: () => {},
+      enqueuePrompt: async (req) => {
+        queuedPrompts.push({ sessionId: req.sessionId, text: req.text });
+        await req.onAccepted?.({ permissionMode: 'ask', planMode: false });
+        queueMicrotask(() => {
+          for (const listener of [...listeners]) listener({ type: 'done', data: {}, turnOrigin: req.origin });
+        });
+        return { clientId: 'queued-decoupled-1' };
+      },
+    }),
+    modelGroupStart: {
+      prepare: async () => null,
+      canRoute: async () => false,
+      exists: async () => false,
+    },
+    applyPiModelSelectionUnderLock: async () => ({ status: 'applied' as const }),
+    readAutoReviewHistory: async () => [],
+    scriptBroker: { call: async () => ({}) },
+    restoreArchivedSessionForSend: async () => {},
+    createMessage: async () => ({} as never),
+    rewindPersistedUserMessageAfterClear: async () => {},
+    touchUserSendInDb: async () => {},
+    wireSessionToIpc: () => {},
+    isSessionInTurn: () => false,
+    noteSilentStopUserSend: () => {},
+    onSilentStopSettled: () => () => {},
+    agentHandoffPending: { peek: async () => null, consume: () => {} },
+  });
+  await runtime.start({ maker: maker as never, getDb: () => fixture.db as never });
+  t.after(async () => {
+    await runtime.stop();
+  });
+
+  const engine = runtime.mcp.getScheduler();
+  const quotedScript = process.platform === 'win32' ? `"${gateScript}"` : `'${gateScript}'`;
+  const created = await engine.create({
+    name: 'pr-decoupled-host',
+    prompt: 'follow pr',
+    kind: 'cron',
+    cronExpr: '*/15 * * * *',
+    timezone: 'UTC',
+    recurring: true,
+    agentKind: 'codex',
+    workspaceKind: 'project',
+    useWorktree: false,
+    targetSessionId: sessionId,
+    preRunHook: { command: `node ${quotedScript} https://github.com/makecindy/cindy/pull/17287` },
+    notify: { desktop: false, feishu: false },
+  } as Parameters<typeof engine.create>[0]);
+
+  const skipFire = await engine.runNow(created.id);
+  const skipRun = (await engine.listRuns(created.id)).find(entry => entry.id === skipFire.runId);
+  assert.equal(skipRun?.status, 'skipped', skipRun?.errorMsg);
+  const skipParsed = JSON.parse(skipRun?.preRunHookResult?.stdout.trim() ?? '{}') as { cwd?: string; hasWorkingDir?: boolean };
+  assert.equal(skipParsed.hasWorkingDir, false);
+  assert.equal(await fs.realpath(skipParsed.cwd ?? ''), await fs.realpath(os.tmpdir()));
+  await assert.rejects(fs.stat(missingExternalDir), { code: 'ENOENT' });
+  await assert.rejects(fs.stat(expectedFallback), { code: 'ENOENT' });
+
+  await fs.writeFile(modeFile, 'run');
+  const runFire = await engine.runNow(created.id);
+  const runRow = (await engine.listRuns(created.id)).find(entry => entry.id === runFire.runId);
+  assert.equal(runRow?.status, 'success', runRow?.errorMsg);
+  assert.equal(createdSessions.length, 1);
+  assert.equal(createdSessions[0]?.workingDir, expectedFallback);
+  await assert.rejects(fs.stat(missingExternalDir), { code: 'ENOENT' });
+});
+
+test('Host ordinary interactive send uses fallback without mkdir for a missing external linked git worktree', async (t) => {
+  const sessionId = 'host-ordinary-ext-wt-1';
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-ord-ext-wt-'));
+  t.after(async () => {
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  });
+  const repoDir = path.join(tempRoot, 'cindy-src');
+  const externalWorktree = path.join(tempRoot, 'cindy-src-stage4-pr17037');
+  await fs.mkdir(path.join(repoDir, '.git', 'worktrees', 'pr17037'), { recursive: true });
+  await fs.writeFile(
+    path.join(repoDir, '.git', 'worktrees', 'pr17037', 'gitdir'),
+    `${path.join(externalWorktree, '.git')}\n`,
+  );
+
+  const fixture = await setupHostFixture(t, { sessionId, workingDir: externalWorktree });
+  const expectedFallback = worktreeConversationFallbackDir(
+    fixture.ownerDialoguesRoot,
+    sessionId,
+    externalWorktree,
+  );
+  const maker = {
+    getSession: () => undefined,
+    getSessionMeta: async () => ({ workDir: externalWorktree, agentKind: 'codex', model: 'gpt-6-astra' }),
+    isSessionAlive: () => false,
+    listActiveSessions: () => [],
+    closeSession: async () => {},
+    recyclePiRuntimeIfResourcesDrifted: async () => false,
+  };
+  const owner = { id: OWNER };
+  const inputQueue = createInputQueue({
+    getMaker: () => maker,
+    getOwner: () => owner,
+    hub: { publish() {} },
+    sent() {},
+    readSession: async () => ({
+      id: sessionId,
+      source: 'desktop',
+      status: 'active',
+      agentKind: 'codex',
+      model: 'gpt-6-astra',
+      providerId: null,
+      workingDir: externalWorktree,
+      projectDir: repoDir,
+      worktreePath: null,
+      permissionMode: 'ask',
+      planModeEnabled: false,
+    }),
+    admitLocalRoute: async () => {},
+  });
+  t.after(() => inputQueue.dispose());
+
+  const wd = inputQueue.workingDirectoryRecovery();
+  assert.equal(await wd.checkWorkDirExists(sessionId, externalWorktree, 'codex'), true);
+  assert.equal(wd.resolveRecoveredWorkingDir(sessionId, externalWorktree), expectedFallback);
+  assert.match(
+    wd.peekWorkingDirectoryRecoveryNote(sessionId, expectedFallback) ?? '',
+    /does not exist on disk and was not recreated at the original path/,
+  );
+  await assert.rejects(fs.stat(externalWorktree), { code: 'ENOENT' });
+});

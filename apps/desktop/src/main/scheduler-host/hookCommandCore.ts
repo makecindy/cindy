@@ -289,3 +289,146 @@ export function stabilizeHookCommand(
 export function shellQuotePath(p: string): string {
   return process.platform === 'win32' ? `"${p}"` : `'${p.replace(/'/g, `'\\''`)}'`;
 }
+
+const PR_GATE_URL_RE = /^https:\/\/github\.com\/([a-z\d][a-z\d-]{0,38}\/[a-z\d_.-]{1,100})\/pull\/([1-9]\d*)\/?$/i;
+const PR_GATE_REPO_RE = /^[a-z\d][a-z\d-]{0,38}\/[a-z\d_.-]{1,100}$/i;
+const PR_GATE_POSITIVE_INT_RE = /^[1-9]\d*$/;
+const PR_GATE_RULES = new Set(['default', 'author_replies', 'final']);
+const PR_GATE_BOOLEAN_FLAGS = new Set(['--json', '--triggered', '--no-pacing']);
+const PR_GATE_NUMERIC_FLAGS = new Set([
+  '--max-snapshot-failures',
+  '--max-pass-attempts',
+  '--retry-backoff-minutes',
+  '--min-pass-spacing-minutes',
+  '--max-silence-hours',
+]);
+
+function tokenizeSimpleHookCommand(command: string): string[] | null {
+  if (!command || /[\r\n$`]/.test(command)) return null;
+  const tokens: string[] = [];
+  let current = '';
+  let inToken = false;
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i]!;
+    if (quote === "'") {
+      if (ch === "'") {
+        quote = null;
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '"') {
+        quote = null;
+      } else if (ch === '\\' && i + 1 < command.length && (command[i + 1] === '"' || command[i + 1] === '\\')) {
+        current += command[i + 1]!;
+        i += 1;
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (ch === ' ' || ch === '\t') {
+      if (inToken) {
+        tokens.push(current);
+        current = '';
+        inToken = false;
+      }
+      continue;
+    }
+    if (';|&<>()'.includes(ch)) return null;
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      inToken = true;
+      continue;
+    }
+    if (ch === '\\' && process.platform !== 'win32') {
+      if (i + 1 >= command.length) return null;
+      current += command[i + 1]!;
+      i += 1;
+      inToken = true;
+      continue;
+    }
+    current += ch;
+    inToken = true;
+  }
+  if (quote !== null) return null;
+  if (inToken) tokens.push(current);
+  return tokens;
+}
+
+function pathBasenameAny(filePath: string): string {
+  const parts = filePath.split(/[\\/]/).filter(Boolean);
+  return (parts[parts.length - 1] ?? '').toLowerCase();
+}
+
+export function isCwdIndependentPrGateCommand(
+  command: string,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  if (env.PR_SNAPSHOT_SCRIPT?.trim()) return false;
+  const envStateDir = env.CINDY_PR_STATE_DIR?.trim();
+  if (envStateDir && !isAbsoluteHookPath(envStateDir)) return false;
+
+  const tokens = tokenizeSimpleHookCommand(command.trim());
+  if (!tokens || tokens.length < 3) return false;
+  if (!/^(?:node|xdt-node)$/i.test(tokens[0]!)) return false;
+
+  const firstScript = tokens[1]!;
+  if (!isAbsoluteHookPath(firstScript)) return false;
+  const firstBase = pathBasenameAny(firstScript);
+  let argIndex: number;
+  if (firstBase === 'pr-node.cjs') {
+    if (tokens.length < 4 || tokens[2] !== 'pr-heartbeat-gate.mjs') return false;
+    argIndex = 3;
+  } else if (firstBase === 'pr-heartbeat-gate.mjs') {
+    argIndex = 2;
+  } else {
+    return false;
+  }
+
+  let hasPrUrl = false;
+  let hasPrNumber = false;
+  let hasRepo = false;
+  for (let i = argIndex; i < tokens.length; i += 1) {
+    const token = tokens[i]!;
+    if (PR_GATE_BOOLEAN_FLAGS.has(token)) continue;
+    if (token === '--repo') {
+      const value = tokens[++i];
+      if (!value || !PR_GATE_REPO_RE.test(value)) return false;
+      hasRepo = true;
+      continue;
+    }
+    if (token === '--rule') {
+      const value = tokens[++i];
+      if (!value || !PR_GATE_RULES.has(value)) return false;
+      continue;
+    }
+    if (token === '--state-dir') {
+      const value = tokens[++i];
+      if (!value || !isAbsoluteHookPath(value)) return false;
+      continue;
+    }
+    if (PR_GATE_NUMERIC_FLAGS.has(token)) {
+      const value = tokens[++i];
+      if (!value || !PR_GATE_POSITIVE_INT_RE.test(value)) return false;
+      continue;
+    }
+    if (token.startsWith('-')) return false;
+    if (PR_GATE_URL_RE.test(token)) {
+      if (hasPrUrl || hasPrNumber) return false;
+      hasPrUrl = true;
+      continue;
+    }
+    if (PR_GATE_POSITIVE_INT_RE.test(token)) {
+      if (hasPrUrl || hasPrNumber) return false;
+      hasPrNumber = true;
+      continue;
+    }
+    return false;
+  }
+
+  return hasPrUrl || (hasPrNumber && hasRepo);
+}

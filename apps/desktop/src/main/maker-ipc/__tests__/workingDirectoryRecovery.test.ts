@@ -7,6 +7,11 @@ import {
   worktreeConversationFallbackDir,
   worktreeFreshStartNote,
 } from '../workingDirectoryRecovery';
+import {
+  probeLinkedGitWorktree,
+  probeMissingExternalWorktree,
+} from '../externalWorktreeDetection';
+import { runBoundedWorkdirOperation, statWorkingDirectory } from '../../workdir-probe-host/index';
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -671,5 +676,261 @@ describe('working directory conversation recovery', () => {
     expect(allocate).not.toHaveBeenCalled();
     expect(recovery.isFallback('task', original)).toBe(false);
     expect(recovery.peek('task')).toBeNull();
+  });
+
+  it('falls back without mkdir on ordinary send after observing a linked git worktree that is later removed', async () => {
+    const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'cindy-ext-wt-observe-'));
+    roots.push(root);
+    const repo = path.join(root, 'repo');
+    const worktree = path.join(root, 'repo-pr-17287');
+    const fallback = path.join(root, 'dialogues', 'worktree-recovery', 'task-wt');
+    await fsp.mkdir(path.join(repo, '.git', 'worktrees', 'pr-17287'), { recursive: true });
+    await fsp.mkdir(worktree, { recursive: true });
+    await fsp.writeFile(path.join(worktree, '.git'), `gitdir: ${path.join(repo, '.git', 'worktrees', 'pr-17287')}\n`);
+
+    const mkdir = vi.fn();
+    const allocate = vi.fn(async () => fallback);
+    const recovery = createWorkingDirectoryRecovery({
+      stat: (dir) => fsp.stat(dir),
+      mkdir,
+      isLinkedGitWorktree: (dir) => probeLinkedGitWorktree(dir),
+    }, allocate);
+
+    await recovery.observe('task', worktree);
+    await fsp.rm(worktree, { recursive: true, force: true });
+
+    expect(await recovery.recover('task', worktree)).toBe(true);
+    expect(mkdir).not.toHaveBeenCalled();
+    expect(allocate).toHaveBeenCalledWith('task', worktree, 'missing-directory', expect.any(Function));
+    expect(recovery.resolve('task', worktree)).toBe(fallback);
+    const note = recovery.peek('task', fallback) ?? '';
+    expect(note).toContain('does not exist on disk and was not recreated at the original path');
+    await expect(fsp.stat(worktree)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('distinguishes linked git worktrees from normal repos and submodules in probeLinkedGitWorktree', async () => {
+    const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'cindy-wt-kind-'));
+    roots.push(root);
+    const linked = path.join(root, 'linked');
+    const mainRepo = path.join(root, 'main-repo');
+    const submodule = path.join(root, 'sub');
+    const nestedModule = path.join(root, 'nested-sub');
+    const plain = path.join(root, 'plain');
+    await Promise.all([
+      fsp.mkdir(linked, { recursive: true }),
+      fsp.mkdir(path.join(mainRepo, '.git'), { recursive: true }),
+      fsp.mkdir(submodule, { recursive: true }),
+      fsp.mkdir(nestedModule, { recursive: true }),
+      fsp.mkdir(plain, { recursive: true }),
+    ]);
+    await fsp.writeFile(path.join(linked, '.git'), 'gitdir: /repo/.git/worktrees/feature-a\n');
+    await fsp.writeFile(path.join(submodule, '.git'), 'gitdir: ../../.git/modules/sub\n');
+    await fsp.writeFile(path.join(nestedModule, '.git'), 'gitdir: ../../.git/modules/worktrees/sub\n');
+
+    expect(await probeLinkedGitWorktree(linked)).toBe(true);
+    expect(await probeLinkedGitWorktree(mainRepo)).toBe(false);
+    expect(await probeLinkedGitWorktree(submodule)).toBe(false);
+    expect(await probeLinkedGitWorktree(nestedModule)).toBe(false);
+    expect(await probeLinkedGitWorktree(plain)).toBe(false);
+  });
+
+  it('detects missing external worktrees via worktreePath and prunable gitdir while preserving deleted ordinary child dirs and failing closed on truncation or timeout', async () => {
+    const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'cindy-ext-wt-probe-'));
+    roots.push(root);
+    const repo = path.join(root, 'repo');
+    const wtRoot = path.join(root, 'wt-removed');
+    const wtSurviving = path.join(root, 'wt-surviving');
+    const deletedChild = path.join(wtSurviving, 'sub', 'removed-dir');
+    const missingChildOfRemoved = path.join(wtRoot, 'packages', 'app');
+    const plainMissing = path.join(root, 'plain-missing');
+    await fsp.mkdir(path.join(repo, '.git', 'worktrees', 'wt-removed'), { recursive: true });
+    await fsp.mkdir(wtSurviving, { recursive: true });
+    await fsp.writeFile(
+      path.join(repo, '.git', 'worktrees', 'wt-removed', 'gitdir'),
+      `${path.join(wtRoot, '.git')}\n`,
+    );
+
+    expect(await probeMissingExternalWorktree('s1', wtRoot, {
+      readSessionMeta: async () => ({ worktreePath: wtRoot, projectDir: repo }),
+    })).toBe('worktree-missing');
+
+    expect(await probeMissingExternalWorktree('s2', missingChildOfRemoved, {
+      readSessionMeta: async () => ({ worktreePath: wtRoot, projectDir: repo }),
+    })).toBe('worktree-missing');
+
+    expect(await probeMissingExternalWorktree('s3', deletedChild, {
+      readSessionMeta: async () => ({ worktreePath: wtSurviving, projectDir: repo }),
+    })).toBe('ordinary');
+
+    expect(await probeMissingExternalWorktree('s4', wtRoot, {
+      readSessionMeta: async () => ({ worktreePath: null, projectDir: repo }),
+    })).toBe('worktree-missing');
+
+    expect(await probeMissingExternalWorktree('s5', plainMissing, {
+      readSessionMeta: async () => ({ worktreePath: null, projectDir: repo }),
+    })).toBe('ordinary');
+
+    await fsp.mkdir(path.join(repo, '.git', 'worktrees', 'wt-extra-1'), { recursive: true });
+    await fsp.mkdir(path.join(repo, '.git', 'worktrees', 'wt-extra-2'), { recursive: true });
+    expect(await probeMissingExternalWorktree('s6', plainMissing, {
+      readSessionMeta: async () => ({ worktreePath: null, projectDir: repo }),
+      maxEntries: 2,
+    })).toBe('unavailable');
+
+    await fsp.writeFile(
+      path.join(repo, '.git', 'worktrees', 'wt-extra-1', 'gitdir'),
+      `${'x'.repeat(64)}\n`,
+    );
+    expect(await probeMissingExternalWorktree('s7', plainMissing, {
+      readSessionMeta: async () => ({ worktreePath: null, projectDir: repo }),
+      maxBytes: 32,
+    })).toBe('unavailable');
+
+    expect(await probeMissingExternalWorktree('s8', plainMissing, {
+      readSessionMeta: async () => { throw new Error('db busy'); },
+    })).toBe('unavailable');
+
+    expect(await probeMissingExternalWorktree('s9', plainMissing, {
+      runBounded: async () => { throw Object.assign(new Error('timeout'), { code: 'WORKDIR_PROBE_TIMEOUT' }); },
+    })).toBe('unavailable');
+
+    const startedPending = Date.now();
+    expect(await probeMissingExternalWorktree('s10', plainMissing, {
+      timeoutMs: 60,
+      readSessionMeta: () => new Promise(() => {}),
+    })).toBe('unavailable');
+    expect(Date.now() - startedPending).toBeLessThan(1_000);
+
+    const [stalled1, stalled2] = await Promise.all([
+      probeMissingExternalWorktree('s11', plainMissing, {
+        timeoutMs: 40,
+        readSessionMeta: () => new Promise(() => {}),
+      }),
+      probeMissingExternalWorktree('s12', plainMissing, {
+        timeoutMs: 40,
+        readSessionMeta: () => new Promise(() => {}),
+      }),
+    ]);
+    expect(stalled1).toBe('unavailable');
+    expect(stalled2).toBe('unavailable');
+    expect((await statWorkingDirectory(root)).isDirectory()).toBe(true);
+    expect(await probeMissingExternalWorktree('s13', plainMissing, {
+      timeoutMs: 500,
+      readSessionMeta: async () => ({ worktreePath: null, projectDir: repo }),
+    })).toBe('ordinary');
+  });
+
+  it('keeps concurrent worktree probes isolated across different directories and start orders', async () => {
+    const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'cindy-ext-wt-concurrent-'));
+    roots.push(root);
+    const repo = path.join(root, 'repo');
+    const wtRoot = path.join(root, 'wt-concurrent');
+    const plainMissing = path.join(root, 'plain-concurrent');
+    const linkedLive = path.join(root, 'linked-live');
+    const plainLive = path.join(root, 'plain-live');
+    await Promise.all([
+      fsp.mkdir(path.join(repo, '.git', 'worktrees', 'wt-concurrent'), { recursive: true }),
+      fsp.mkdir(linkedLive, { recursive: true }),
+      fsp.mkdir(plainLive, { recursive: true }),
+    ]);
+    await fsp.writeFile(
+      path.join(repo, '.git', 'worktrees', 'wt-concurrent', 'gitdir'),
+      `${path.join(wtRoot, '.git')}\n`,
+    );
+    await fsp.writeFile(
+      path.join(linkedLive, '.git'),
+      `gitdir: ${path.join(repo, '.git', 'worktrees', 'wt-concurrent')}\n`,
+    );
+
+    let releaseOrd!: () => void;
+    let ordStarted!: () => void;
+    const ordStartedPromise = new Promise<void>((resolve) => { ordStarted = resolve; });
+    const ordPending = probeMissingExternalWorktree('s-ord-1', plainMissing, {
+      readSessionMeta: async () => ({ worktreePath: null, projectDir: repo }),
+      runBounded: (dir, key, timeoutMs, work) =>
+        runBoundedWorkdirOperation(dir, key, timeoutMs, async () => {
+          ordStarted();
+          await new Promise<void>((resolve) => { releaseOrd = resolve; });
+          return await work();
+        }),
+    });
+    await ordStartedPromise;
+    const wtSecondPending = probeMissingExternalWorktree('s-wt-1', wtRoot, {
+      readSessionMeta: async () => ({ worktreePath: wtRoot, projectDir: repo }),
+    });
+    const worktreeSecond = await wtSecondPending;
+    releaseOrd();
+    const ordinaryFirst = await ordPending;
+    expect(ordinaryFirst).toBe('ordinary');
+    expect(worktreeSecond).toBe('worktree-missing');
+
+    let releaseWt!: () => void;
+    let wtStarted!: () => void;
+    const wtStartedPromise = new Promise<void>((resolve) => { wtStarted = resolve; });
+    const wtPending = probeMissingExternalWorktree('s-wt-2', wtRoot, {
+      readSessionMeta: async () => ({ worktreePath: wtRoot, projectDir: repo }),
+      runBounded: (dir, key, timeoutMs, work) =>
+        runBoundedWorkdirOperation(dir, key, timeoutMs, async () => {
+          wtStarted();
+          await new Promise<void>((resolve) => { releaseWt = resolve; });
+          return await work();
+        }),
+    });
+    await wtStartedPromise;
+    const ordSecondPending = probeMissingExternalWorktree('s-ord-2', plainMissing, {
+      readSessionMeta: async () => ({ worktreePath: null, projectDir: repo }),
+    });
+    const ordinarySecond = await ordSecondPending;
+    releaseWt();
+    const worktreeFirst = await wtPending;
+    expect(worktreeFirst).toBe('worktree-missing');
+    expect(ordinarySecond).toBe('ordinary');
+
+    const [linkedFirst, plainSecond] = await Promise.all([
+      probeLinkedGitWorktree(linkedLive),
+      probeLinkedGitWorktree(plainLive),
+    ]);
+    expect(linkedFirst).toBe(true);
+    expect(plainSecond).toBe(false);
+
+    const [plainFirst, linkedSecond] = await Promise.all([
+      probeLinkedGitWorktree(plainLive),
+      probeLinkedGitWorktree(linkedLive),
+    ]);
+    expect(plainFirst).toBe(false);
+    expect(linkedSecond).toBe(true);
+  });
+
+  it('never calls mkdir on original when external worktree probe returns worktree-missing or unavailable', async () => {
+    const original = path.resolve('/projects/maybe-external-worktree');
+    const fallback = path.resolve('/owned/dialogues/worktree-recovery/probe');
+
+    for (const verdict of ['worktree-missing', 'unavailable'] as const) {
+      const mkdir = vi.fn();
+      const allocate = vi.fn(async () => fallback);
+      const withAllocator = createWorkingDirectoryRecovery({
+        stat: vi.fn(async (dir) => {
+          if (path.resolve(dir) === original) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+          return { isDirectory: () => true };
+        }),
+        mkdir,
+        probeExternalWorktree: vi.fn(async () => verdict),
+      }, allocate);
+      expect(await withAllocator.recover('task', original)).toBe(true);
+      expect(mkdir).not.toHaveBeenCalled();
+      expect(allocate).toHaveBeenCalledWith('task', original, 'missing-directory', expect.any(Function));
+
+      const mkdirNoAlloc = vi.fn();
+      const withoutAllocator = createWorkingDirectoryRecovery({
+        stat: vi.fn(async (dir) => {
+          if (path.resolve(dir) === original) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+          return { isDirectory: () => true };
+        }),
+        mkdir: mkdirNoAlloc,
+        probeExternalWorktree: vi.fn(async () => verdict),
+      });
+      expect(await withoutAllocator.recover('task', original)).toBe(false);
+      expect(mkdirNoAlloc).not.toHaveBeenCalled();
+    }
   });
 });

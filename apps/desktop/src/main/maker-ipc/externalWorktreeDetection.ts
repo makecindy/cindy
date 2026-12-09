@@ -1,0 +1,269 @@
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import { runBoundedWorkdirOperation } from '../workdir-probe-host/index.js';
+import { isUnavailableFilesystemError } from './workingDirectoryRecovery.js';
+
+export type ExternalWorktreeProbeResult = 'worktree-missing' | 'ordinary' | 'unavailable';
+
+export const EXTERNAL_WORKTREE_PROBE_TIMEOUT_MS = 1_500;
+export const MAX_GIT_WORKTREE_ENTRIES = 128;
+export const MAX_GITDIR_FILE_BYTES = 512;
+
+const LINKED_WORKTREE_GITDIR_RE = /^gitdir:\s*(.+?)\s*$/m;
+const LINKED_WORKTREE_SEGMENT_RE = /(?:^|[\\/])worktrees[\\/][^\\/]+$/i;
+const GIT_SUBMODULE_SEGMENT_RE = /(?:^|[\\/])modules[\\/]/i;
+
+export interface ExternalWorktreeSessionMeta {
+  worktreePath?: string | null;
+  projectDir?: string | null;
+}
+
+export interface ExternalWorktreeProbeDeps {
+  readSessionMeta?: (sessionId: string) => Promise<ExternalWorktreeSessionMeta | null | undefined>;
+  runBounded?: typeof runBoundedWorkdirOperation;
+  timeoutMs?: number;
+  maxEntries?: number;
+  maxBytes?: number;
+}
+
+function normalizeComparablePath(dir: string): string {
+  const resolved = path.resolve(dir);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function sameNormalizedPath(a: string, b: string): boolean {
+  return normalizeComparablePath(a) === normalizeComparablePath(b);
+}
+
+function isStrictDescendantPath(candidate: string, ancestor: string): boolean {
+  const rel = path.relative(normalizeComparablePath(ancestor), normalizeComparablePath(candidate));
+  return rel !== '' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
+
+function isMissingFsError(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  return code === 'ENOENT' || code === 'ENOTDIR';
+}
+
+async function readPrefixUtf8(
+  filePath: string,
+  maxBytes: number,
+  deadline: number,
+): Promise<{ status: 'ok'; text: string } | { status: 'missing' } | { status: 'truncated' } | { status: 'unavailable' }> {
+  if (Date.now() >= deadline) return { status: 'unavailable' };
+  let handle: fsp.FileHandle | undefined;
+  try {
+    handle = await fsp.open(filePath, 'r');
+    if (Date.now() >= deadline) return { status: 'unavailable' };
+    const buffer = Buffer.allocUnsafe(maxBytes + 1);
+    const { bytesRead } = await handle.read(buffer, 0, maxBytes + 1, 0);
+    if (bytesRead > maxBytes) return { status: 'truncated' };
+    return { status: 'ok', text: buffer.subarray(0, bytesRead).toString('utf8') };
+  } catch (error) {
+    if (isMissingFsError(error)) return { status: 'missing' };
+    return { status: 'unavailable' };
+  } finally {
+    await handle?.close().catch(() => undefined);
+  }
+}
+
+export async function probeLinkedGitWorktree(
+  workingDir: string,
+  deps: Pick<ExternalWorktreeProbeDeps, 'runBounded' | 'timeoutMs' | 'maxBytes'> = {},
+): Promise<boolean> {
+  const timeoutMs = deps.timeoutMs ?? EXTERNAL_WORKTREE_PROBE_TIMEOUT_MS;
+  const maxBytes = deps.maxBytes ?? MAX_GITDIR_FILE_BYTES;
+  const runBounded = deps.runBounded ?? runBoundedWorkdirOperation;
+  const deadline = Date.now() + timeoutMs;
+  try {
+    return await runBounded(workingDir, Symbol('linked-git-worktree-observe'), timeoutMs, async () => {
+      if (Date.now() >= deadline) return false;
+      const dotGit = path.join(workingDir, '.git');
+      let entry: { isFile(): boolean };
+      try {
+        entry = await fsp.lstat(dotGit);
+      } catch {
+        return false;
+      }
+      if (!entry.isFile()) return false;
+      const content = await readPrefixUtf8(dotGit, maxBytes, deadline);
+      if (content.status !== 'ok') return false;
+      const match = LINKED_WORKTREE_GITDIR_RE.exec(content.text);
+      if (!match?.[1]) return false;
+      const gitDirPath = match[1].trim().replace(/[\\/]+$/, '');
+      if (GIT_SUBMODULE_SEGMENT_RE.test(gitDirPath)) return false;
+      return LINKED_WORKTREE_SEGMENT_RE.test(gitDirPath);
+    });
+  } catch {
+    return false;
+  }
+}
+
+async function resolveCommonGitDir(
+  repoDir: string,
+  maxBytes: number,
+  deadline: number,
+): Promise<{ status: 'ok'; commonGitDir: string } | { status: 'missing' } | { status: 'unavailable' }> {
+  if (Date.now() >= deadline) return { status: 'unavailable' };
+  const dotGit = path.join(repoDir, '.git');
+  let entry: { isDirectory(): boolean; isFile(): boolean };
+  try {
+    entry = await fsp.lstat(dotGit);
+  } catch (error) {
+    return isMissingFsError(error) ? { status: 'missing' } : { status: 'unavailable' };
+  }
+  if (entry.isDirectory()) return { status: 'ok', commonGitDir: dotGit };
+  if (!entry.isFile()) return { status: 'missing' };
+  const pointer = await readPrefixUtf8(dotGit, maxBytes, deadline);
+  if (pointer.status === 'missing') return { status: 'missing' };
+  if (pointer.status !== 'ok') return { status: 'unavailable' };
+  const match = LINKED_WORKTREE_GITDIR_RE.exec(pointer.text);
+  if (!match?.[1]) return { status: 'missing' };
+  const gitDir = path.resolve(repoDir, match[1].trim());
+  const commonFile = await readPrefixUtf8(path.join(gitDir, 'commondir'), maxBytes, deadline);
+  if (commonFile.status === 'missing') return { status: 'ok', commonGitDir: gitDir };
+  if (commonFile.status !== 'ok') return { status: 'unavailable' };
+  const commonRel = commonFile.text.trim();
+  return { status: 'ok', commonGitDir: commonRel ? path.resolve(gitDir, commonRel) : gitDir };
+}
+
+async function checkWorktreeRootMissing(
+  rootPath: string,
+  deadline: number,
+): Promise<ExternalWorktreeProbeResult> {
+  if (Date.now() >= deadline) return 'unavailable';
+  try {
+    const entry = await fsp.stat(rootPath);
+    return entry.isDirectory() ? 'ordinary' : 'unavailable';
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') return 'worktree-missing';
+    return 'unavailable';
+  }
+}
+
+async function awaitWithTimeout<T>(
+  work: () => Promise<T>,
+  timeoutMs: number,
+): Promise<{ status: 'ok'; value: T } | { status: 'unavailable' }> {
+  if (timeoutMs <= 0) return { status: 'unavailable' };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const guarded = Promise.resolve()
+      .then(work)
+      .then(
+        (value) => ({ status: 'ok' as const, value }),
+        () => ({ status: 'unavailable' as const }),
+      );
+    const timeout = new Promise<{ status: 'unavailable' }>((resolve) => {
+      timer = setTimeout(() => resolve({ status: 'unavailable' }), timeoutMs);
+      (timer as unknown as { unref?: () => void }).unref?.();
+    });
+    return await Promise.race([guarded, timeout]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+export async function probeMissingExternalWorktree(
+  sessionId: string,
+  workingDir: string,
+  deps: ExternalWorktreeProbeDeps = {},
+): Promise<ExternalWorktreeProbeResult> {
+  const timeoutMs = deps.timeoutMs ?? EXTERNAL_WORKTREE_PROBE_TIMEOUT_MS;
+  const maxEntries = deps.maxEntries ?? MAX_GIT_WORKTREE_ENTRIES;
+  const maxBytes = deps.maxBytes ?? MAX_GITDIR_FILE_BYTES;
+  const runBounded = deps.runBounded ?? runBoundedWorkdirOperation;
+  const resolvedTarget = path.resolve(workingDir);
+  const deadline = Date.now() + timeoutMs;
+
+  let meta: ExternalWorktreeSessionMeta | null | undefined;
+  if (deps.readSessionMeta) {
+    const metaResult = await awaitWithTimeout(
+      () => deps.readSessionMeta!(sessionId),
+      deadline - Date.now(),
+    );
+    if (metaResult.status !== 'ok') return 'unavailable';
+    meta = metaResult.value;
+  }
+  const remainingMs = deadline - Date.now();
+  if (remainingMs <= 0) return 'unavailable';
+
+  try {
+    return await runBounded(resolvedTarget, Symbol('external-git-worktree-probe'), remainingMs, async () => {
+      if (Date.now() >= deadline) return 'unavailable';
+      if (meta?.worktreePath?.trim()) {
+        const wtRoot = path.resolve(meta.worktreePath);
+        if (sameNormalizedPath(resolvedTarget, wtRoot)) return 'worktree-missing';
+        if (isStrictDescendantPath(resolvedTarget, wtRoot)) {
+          return await checkWorktreeRootMissing(wtRoot, deadline);
+        }
+      }
+
+      const parent1 = path.dirname(resolvedTarget);
+      const parent2 = path.dirname(parent1);
+      const candidateRepos: string[] = [];
+      const seenRepos = new Set<string>();
+      for (const raw of [meta?.projectDir, parent1, parent2]) {
+        if (!raw?.trim()) continue;
+        const resolved = path.resolve(raw);
+        if (path.dirname(resolved) === resolved) continue;
+        const key = normalizeComparablePath(resolved);
+        if (seenRepos.has(key)) continue;
+        seenRepos.add(key);
+        candidateRepos.push(resolved);
+      }
+
+      let sawIncomplete = false;
+      const seenCommonGitDirs = new Set<string>();
+      for (const repoDir of candidateRepos) {
+        if (Date.now() >= deadline) return 'unavailable';
+        const resolvedGit = await resolveCommonGitDir(repoDir, maxBytes, deadline);
+        if (resolvedGit.status === 'unavailable') {
+          sawIncomplete = true;
+          continue;
+        }
+        if (resolvedGit.status !== 'ok') continue;
+        const commonKey = normalizeComparablePath(resolvedGit.commonGitDir);
+        if (seenCommonGitDirs.has(commonKey)) continue;
+        seenCommonGitDirs.add(commonKey);
+
+        const worktreesDir = path.join(resolvedGit.commonGitDir, 'worktrees');
+        let entries: string[];
+        try {
+          entries = await fsp.readdir(worktreesDir);
+        } catch (error) {
+          if (isMissingFsError(error)) continue;
+          sawIncomplete = true;
+          continue;
+        }
+        if (entries.length > maxEntries) sawIncomplete = true;
+        const limit = Math.min(entries.length, maxEntries);
+        for (let i = 0; i < limit; i += 1) {
+          if (Date.now() >= deadline) return 'unavailable';
+          const entryDir = path.join(worktreesDir, entries[i]!);
+          const gitdirContent = await readPrefixUtf8(path.join(entryDir, 'gitdir'), maxBytes, deadline);
+          if (gitdirContent.status === 'missing') continue;
+          if (gitdirContent.status !== 'ok') {
+            sawIncomplete = true;
+            continue;
+          }
+          const rawGitFile = gitdirContent.text.trim();
+          if (!rawGitFile) continue;
+          const resolvedGitFile = path.resolve(entryDir, rawGitFile);
+          const registeredRoot = path.basename(resolvedGitFile).toLowerCase() === '.git'
+            ? path.dirname(resolvedGitFile)
+            : resolvedGitFile;
+          if (sameNormalizedPath(resolvedTarget, registeredRoot)) return 'worktree-missing';
+          if (isStrictDescendantPath(resolvedTarget, registeredRoot)) {
+            return await checkWorktreeRootMissing(registeredRoot, deadline);
+          }
+        }
+      }
+
+      return sawIncomplete ? 'unavailable' : 'ordinary';
+    });
+  } catch (error) {
+    if (isUnavailableFilesystemError(error)) return 'unavailable';
+    return 'unavailable';
+  }
+}

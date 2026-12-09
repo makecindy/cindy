@@ -60,6 +60,8 @@ export function createWorkingDirectoryRecovery(io: {
   requiredRoot?(dir: string): string | undefined;
   findFallback?(sessionId: string, workingDir: string): Promise<string | undefined>;
   findMissingFallback?(sessionId: string, workingDir: string): Promise<string | undefined>;
+  isLinkedGitWorktree?(dir: string): Promise<boolean>;
+  probeExternalWorktree?(sessionId: string, workingDir: string): Promise<'worktree-missing' | 'ordinary' | 'unavailable'>;
   canRecreateDirectory?(dir: string): boolean;
 } = fsp, allocateFallback?: (
   sessionId: string,
@@ -67,7 +69,14 @@ export function createWorkingDirectoryRecovery(io: {
   mode: WorkingDirectoryRecoveryMode,
   assertWritable?: () => void,
 ) => Promise<string>, log?: WorkdirDiagnosticLogger) {
-  const pending = new Map<string, { workingDir: string; note: string | null; device?: number; fallback?: string; observationDeferred?: boolean }>();
+  const pending = new Map<string, {
+    workingDir: string;
+    note: string | null;
+    device?: number;
+    fallback?: string;
+    observationDeferred?: boolean;
+    wasLinkedWorktree?: boolean;
+  }>();
   function entryFor(sessionId: string, dir: string) {
     const entry = pending.get(sessionId);
     if (entry && entry.workingDir !== path.resolve(dir) && entry.fallback !== path.resolve(dir)) {
@@ -152,7 +161,19 @@ export function createWorkingDirectoryRecovery(io: {
       pending.set(sessionId, entry);
       const stat = observedStat ?? await io.stat(workingDir);
       if (pending.get(sessionId) !== entry) return;
-      pending.set(sessionId, { workingDir: path.resolve(workingDir), note: existing?.note ?? null, device: stat.dev });
+      const observed = {
+        workingDir: path.resolve(workingDir),
+        note: existing?.note ?? null,
+        device: stat.dev,
+        ...(existing?.wasLinkedWorktree ? { wasLinkedWorktree: true } : {}),
+      };
+      pending.set(sessionId, observed);
+      if (stat.isDirectory() && !observed.wasLinkedWorktree && io.isLinkedGitWorktree) {
+        const linked = await io.isLinkedGitWorktree(workingDir).catch(() => false);
+        if (linked && pending.get(sessionId) === observed) {
+          pending.set(sessionId, { ...observed, wasLinkedWorktree: true });
+        }
+      }
     },
     resolve(sessionId: string, workingDir: string): string {
       return entryFor(sessionId, workingDir)?.fallback ?? workingDir;
@@ -245,7 +266,7 @@ export function createWorkingDirectoryRecovery(io: {
             'The original code, branch and uncommitted changes have not been restored or copied. Do not create an empty replacement at the original path or continue editing in the project root as if it were the original worktree. Investigate the original branch and snapshots before resuming project edits.',
             'Continue responding to the user and explain the unavailable worktree. Files created in this conversation workspace remain here; do not move them or switch workspaces without discussing it with the user. No folder-selection interface is required just to continue the conversation.',
           ] : noteMode === 'missing-directory' ? [
-            `The working directory ${JSON.stringify(workingDir)} does not exist on disk. Cindy is using ${JSON.stringify(fallback)} as a temporary conversation workspace; the task remains associated with its original directory.`,
+            `The original directory ${JSON.stringify(workingDir)} does not exist on disk and was not recreated at the original path. Cindy is using ${JSON.stringify(fallback)} as a temporary conversation workspace; the task remains associated with its original directory.`,
             'The original directory and files have not been restored or copied. Do not create an empty replacement directory at the original path so a removed git worktree or project directory can still be recreated cleanly at that location.',
             'Continue responding. If this task needs the original project files or worktree, inspect or recreate them before resuming project edits. Files created in this temporary workspace remain here; do not move them or switch workspaces without discussing it with the user. No folder-selection interface is required just to continue the conversation.',
           ] : [
@@ -325,11 +346,29 @@ export function createWorkingDirectoryRecovery(io: {
           if (!canRecreate(workingDir)) return false;
           return await useFallback(existingMissingFallback, 'missing-directory');
         }
-        if (options?.preferFallbackOnMissing) {
+        if (options?.preferFallbackOnMissing || own?.wasLinkedWorktree) {
           stage = 'fallback-allocation';
           assertAdmitted();
           if (!canRecreate(workingDir)) return false;
           return await useFallback(undefined, 'missing-directory');
+        }
+        if (io.probeExternalWorktree) {
+          stage = 'external-worktree-probe';
+          const probe = await io.probeExternalWorktree(sessionId, workingDir);
+          if (probe === 'worktree-missing') {
+            stage = 'fallback-allocation';
+            assertAdmitted();
+            if (!canRecreate(workingDir)) return false;
+            return await useFallback(undefined, 'missing-directory');
+          }
+          if (probe === 'unavailable') {
+            log?.warn('workdir recovery external worktree probe unavailable', { ...context, stage });
+            if (!allocateFallback) return false;
+            stage = 'fallback-allocation';
+            assertAdmitted();
+            if (!canRecreate(workingDir)) return false;
+            return await useFallback(undefined, 'missing-directory');
+          }
         }
         stage = 'similar-path';
         const similar = typeof similarPath === 'function' ? await similarPath() : similarPath;

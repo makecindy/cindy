@@ -75,10 +75,15 @@ return async function restoreScheduledTarget(
   }
   await withSessionRouteLock(sessionId, async () => {
     signal?.throwIfAborted();
-    if (target.status === 'archived') {
-      await runtime.restoreArchivedSessionForSend(sessionId, { routeLockHeld: true, signal });
+    let current = await runtime.getSessionRowSnapshotStrict(sessionId);
+    if (!current || current.status === 'deleted') {
+      throw new Error('Scheduled target became unavailable during preparation');
     }
-    const current = await runtime.getSessionRowSnapshotStrict(sessionId);
+    if (isManagedScheduledTarget(current)) return;
+    if (target.status === 'archived' && current.status === 'archived') {
+      await runtime.restoreArchivedSessionForSend(sessionId, { routeLockHeld: true, signal });
+      current = await runtime.getSessionRowSnapshotStrict(sessionId);
+    }
     if (!current || current.status === 'archived' || current.status === 'deleted') {
       throw new Error('Scheduled target became unavailable during preparation');
     }

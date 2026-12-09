@@ -1663,6 +1663,29 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
     }
   });
 
+  it('rejects a stale CAS scheduling write after a concurrent preRunHook config edit even in the same millisecond', async () => {
+    const harness = createStorageHarness();
+    const due = 1_700_000_060_000;
+    try {
+      await harness.storage.insert(baseSchedule({
+        id: 'sch-cas-hook',
+        nextFireAt: due,
+        preRunHook: { command: 'node /skills/broken.mjs' },
+      }));
+      const claimed = await harness.storage.claimDueFire('sch-cas-hook', due);
+      expect(claimed).not.toBeNull();
+      const edited = await harness.storage.update('sch-cas-hook', {
+        preRunHook: { command: 'node /skills/fixed.mjs' },
+      });
+      expect(edited?.scheduleRevision).toBe((claimed!.scheduleRevision ?? 0) + 1);
+      expect(await harness.storage.update('sch-cas-hook', {
+        nextFireAt: due + 15 * 60_000,
+      }, claimed!)).toBeNull();
+    } finally {
+      harness.close();
+    }
+  });
+
   it('claimDueFire: 经 DbClient drizzleProxy(worker RPC)也能拿到 changes 完成 CAS', async () => {
     const client = await createDbClient({ useInlineWorker: true });
     const due = 1_700_000_060_000;

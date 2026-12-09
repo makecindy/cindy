@@ -883,5 +883,105 @@ describe('MakerScheduleRunner pre-run hook cwd 解析', () => {
         expect.objectContaining({ cwd: '/remote/only/path' }),
       );
     });
+
+    it('decouples cwd-independent PR gate hooks from missing bound workdirs on skip and restores target only after exit 0', async () => {
+      const { tempRoot, ownerRoot } = await setupOwnerRoot();
+      const sessionId = 'pr-decoupled-owner';
+      const missingExternalDir = path.join(tempRoot, 'removed-pr-worktree-17287');
+      const expectedFallback = worktreeConversationFallbackDir(
+        path.join(ownerRoot, 'dialogues'),
+        sessionId,
+        missingExternalDir,
+      );
+      const prUrl = 'https://github.com/makecindy/cindy/pull/17287';
+      const gateLauncher = path.join(tempRoot, 'skills', 'cindy-github--pr', 'scripts', 'pr-node.cjs');
+      const prSchedule = baseSchedule({
+        targetSessionId: sessionId,
+        workingDir: undefined,
+        prTrigger: { url: prUrl, change: 'any' },
+        preRunHook: { command: `node "${gateLauncher}" pr-heartbeat-gate.mjs ${prUrl}` },
+        model: 'gpt-6-astra',
+      });
+      mocks.getSessionRowSnapshot.mockImplementation(async () => ({
+        status: 'active',
+        workingDir: missingExternalDir,
+        remoteHostId: null,
+      }));
+      const getSessionMeta = vi.fn(async () => ({
+        workDir: missingExternalDir,
+        agentKind: 'codex',
+        model: 'gpt-6-astra',
+      }));
+      const { runner, maker } = createRunner(getSessionMeta as never);
+
+      await expect(runner.fire(prSchedule, createFireContext())).resolves.toMatchObject({ skipped: true });
+      const skipCall = mocks.executePreRunHook.mock.calls.at(-1)?.[0] as {
+        cwd?: string;
+        stdinPayload: Record<string, unknown>;
+      };
+      expect(skipCall.cwd).toBe(os.tmpdir());
+      expect(skipCall.stdinPayload).not.toHaveProperty('workingDir');
+      expect(getSessionMeta).not.toHaveBeenCalled();
+      expect(workingDirectoryRecovery.isFallback(sessionId, missingExternalDir)).toBe(false);
+      await expect(fs.stat(expectedFallback)).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(fs.stat(missingExternalDir)).rejects.toMatchObject({ code: 'ENOENT' });
+
+      const genericPrSchedule = baseSchedule({
+        targetSessionId: sessionId,
+        workingDir: undefined,
+        prTrigger: { url: prUrl, change: 'any' },
+        preRunHook: { command: `node scripts/custom-pr-check.mjs ${prUrl}` },
+      });
+      await expect(runner.fire(genericPrSchedule, createFireContext())).resolves.toMatchObject({ skipped: true });
+      expect(mocks.executePreRunHook).toHaveBeenLastCalledWith(
+        expect.objectContaining({ cwd: expectedFallback }),
+      );
+      expect(maker.createSession).not.toHaveBeenCalled();
+    });
+
+    it('re-validates decoupled PR target admission after hook exit 0 before restoring or waking the bound session', async () => {
+      const { tempRoot } = await setupOwnerRoot();
+      const sessionId = 'pr-decoupled-retired-mid-hook';
+      const missingExternalDir = path.join(tempRoot, 'removed-pr-worktree-mid-hook');
+      const prUrl = 'https://github.com/makecindy/cindy/pull/17288';
+      const gateLauncher = path.join(tempRoot, 'skills', 'cindy-github--pr', 'scripts', 'pr-node.cjs');
+      let targetRow: Record<string, unknown> = {
+        status: 'active',
+        workingDir: missingExternalDir,
+        remoteHostId: null,
+      };
+      mocks.getSessionRowSnapshot.mockImplementation(async () => ({ ...targetRow }));
+      mocks.executePreRunHook.mockImplementation(async () => {
+        targetRow = {
+          status: 'active',
+          workingDir: missingExternalDir,
+          remoteHostId: 'moved-to-remote-host',
+        };
+        return {
+          status: 'passed',
+          decision: 'run',
+          exitCode: 0,
+          timedOut: false,
+          aborted: false,
+          durationMs: 5,
+          stdout: 'event',
+          stderr: '',
+          stdoutTruncated: false,
+          stderrTruncated: false,
+        };
+      });
+      const { runner, maker } = createRunner(vi.fn(async () => ({ workDir: missingExternalDir })) as never);
+      const prSchedule = baseSchedule({
+        targetSessionId: sessionId,
+        workingDir: undefined,
+        primaryHostKey: 'primary-host',
+        prTrigger: { url: prUrl, change: 'any' },
+        preRunHook: { command: `node "${gateLauncher}" pr-heartbeat-gate.mjs ${prUrl}` },
+      });
+
+      await expect(runner.fire(prSchedule, createFireContext())).resolves.toMatchObject({ skipped: true });
+      expect(workingDirectoryRecovery.isFallback(sessionId, missingExternalDir)).toBe(false);
+      expect(maker.createSession).not.toHaveBeenCalled();
+    });
   });
 });

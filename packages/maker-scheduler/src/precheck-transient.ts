@@ -93,3 +93,93 @@ export function shouldEscalateTransientPrecheckFailure(
   if (anchor === null || !Number.isFinite(anchor)) return false;
   return now - anchor >= thresholdMs;
 }
+
+export const PERSISTENT_PRECHECK_BACKOFF_THRESHOLD = 3;
+
+export const PERSISTENT_PRECHECK_BACKOFF_STEPS_MS = [
+  15 * 60_000,
+  30 * 60_000,
+  60 * 60_000,
+] as const;
+
+export type PersistentPrecheckFailureCategory =
+  | 'missing-plugin'
+  | 'workdir-unavailable'
+  | 'shell-syntax'
+  | 'spawn-error'
+  | 'command-not-found'
+  | 'auth-config';
+
+const WORKDIR_UNAVAILABLE_RE =
+  /(?:working directory does not exist|working directory is not a directory|working directory is not accessible|cannot access .*working directory)/i;
+const SHELL_SYNTAX_ERROR_RE = /shell syntax error in command:/i;
+const COMMAND_NOT_FOUND_RE =
+  /(?:command not found|not recognized as an internal or external command|cannot find module|err_module_not_found|no such file or directory)/i;
+const AUTH_CONFIG_ERROR_RE =
+  /(?:not logged into any github hosts|gh auth login|bad credentials|authentication required|invalid token|missing [a-z0-9_-]*token)/i;
+
+export function classifyPersistentPrecheckHookFailure(
+  result: Pick<
+    PreRunHookRunResult,
+    | 'automationHost'
+    | 'status'
+    | 'aborted'
+    | 'timedOut'
+    | 'decision'
+    | 'exitCode'
+    | 'prCheckDiagnosis'
+    | 'missingPlugin'
+    | 'spawnError'
+    | 'error'
+    | 'stderr'
+  > | null | undefined,
+): PersistentPrecheckFailureCategory | null {
+  if (!result || result.decision !== 'block') return null;
+  if (result.automationHost?.hostOnly === true) return null;
+  if (result.status === 'aborted' || result.aborted) return null;
+  if (result.status === 'timed_out' || result.timedOut) return null;
+  if (isTransientPrecheckHookFailure(result)) return null;
+  if (result.missingPlugin) return 'missing-plugin';
+
+  const diagnosis = result.prCheckDiagnosis;
+  if (diagnosis && typeof diagnosis === 'object' && !Array.isArray(diagnosis)) {
+    if ((diagnosis as { kind?: unknown }).kind === 'auth') return 'auth-config';
+  }
+
+  const combined = [result.spawnError, result.error, result.stderr]
+    .filter((part): part is string => typeof part === 'string' && part.length > 0)
+    .join('\n');
+  const lower = combined.toLowerCase();
+
+  if (WORKDIR_UNAVAILABLE_RE.test(combined)) return 'workdir-unavailable';
+  if (
+    SHELL_SYNTAX_ERROR_RE.test(combined) ||
+    PERSISTENT_PRECHECK_STDERR_TOKENS.some((token) => lower.includes(token))
+  ) {
+    return 'shell-syntax';
+  }
+  if (typeof result.spawnError === 'string' && result.spawnError.trim().length > 0) {
+    return 'spawn-error';
+  }
+  if (result.exitCode === 127 || COMMAND_NOT_FOUND_RE.test(combined)) {
+    return 'command-not-found';
+  }
+  if (AUTH_CONFIG_ERROR_RE.test(combined)) {
+    return 'auth-config';
+  }
+  return null;
+}
+
+export function computePersistentPrecheckBackoffMs(
+  consecutiveCount: number,
+  maxAheadMs = 24 * 60 * 60_000,
+): number | undefined {
+  if (!Number.isFinite(consecutiveCount) || consecutiveCount < PERSISTENT_PRECHECK_BACKOFF_THRESHOLD) {
+    return undefined;
+  }
+  const index = Math.min(
+    Math.floor(consecutiveCount) - PERSISTENT_PRECHECK_BACKOFF_THRESHOLD,
+    PERSISTENT_PRECHECK_BACKOFF_STEPS_MS.length - 1,
+  );
+  return Math.min(PERSISTENT_PRECHECK_BACKOFF_STEPS_MS[index]!, maxAheadMs);
+}
