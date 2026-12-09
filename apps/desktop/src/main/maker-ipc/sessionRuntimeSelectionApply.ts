@@ -30,7 +30,7 @@ import { getSessionLastLiveUsage } from './sessionLastLiveUsage.js';
 import { describeMissingColdPiConnection, logColdPiRehydrationFailure, reportColdPiRehydrationFailure, ColdPiRehydrationError } from './coldPiRehydrationFailure.js';
 import { classifyColdPiRehydrationOutcome } from './coldPiRehydration.js';
 import { resolveVerifiedContextWindow } from '../maker-host/catalog-to-descriptors.js';
-import { resolveModelSwitchWindows, resolveModelSwitchContextTokens, describeModelWindowGateFailure } from './modelSwitchGateInput.js';
+import { resolveModelSwitchWindows, resolveFinalPiSwitchWindow, resolveModelSwitchContextTokens, describeModelWindowGateFailure } from './modelSwitchGateInput.js';
 import { codexThreadTransferSourcePredicate, relinkCodexProviderThread, commitCodexThreadTransfer } from './codexProviderThreadRelink.js';
 import { CredentialModeSwitchBusyError } from '../maker-host/codex-credential-switch.js';
 import { withSendToSessionLock } from './sendToSessionLock.js';
@@ -1036,6 +1036,10 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
       let ownerPiFinalWindow = false;
       const modelSelectionOrigin = internalOptions.deviceLinkModelSelectionOrigin;
       const ownerWindowRebuild = modelSelectionOrigin === 'owner' && !runtimeStatus.remoteHostId;
+      // A native hot switch can expose its window only after the model is selected.
+      // Keep the stricter catalog requirement for actual remote and Orca runtimes.
+      const allowRuntimeTargetWindow = ownerWindowRebuild && !runtimeStatus.orcaRole &&
+        !parseOrcaRemoteLead(runtimeStatus.orcaRemoteLead);
       const localWindowRebuild = modelSelectionOrigin === undefined &&
         !runtimeStatus.orcaRole && !parseOrcaRemoteLead(runtimeStatus.orcaRemoteLead);
       const unattendedWindowRebuild = internalOptions.applyingUnattendedSelection === true && localWindowRebuild;
@@ -1107,7 +1111,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
             runtimeStatus.sdkSessionId && modelWindowContextNeedsProtection
           ? describeModelWindowGateFailure({
               contextTokensKnown, verifiedCurrentWindow, targetContextWindow, runtimeAgentKind,
-              model, targetRouteProviderId, rebuildLiveOrcaWorker, piPreview,
+              model, targetRouteProviderId, rebuildLiveOrcaWorker, piPreview, allowRuntimeTargetWindow,
             })
           : null;
         if (windowGateFailure) {
@@ -1568,16 +1572,16 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           }
           const reportedPiWindow = piSessionAfterRouteChange.getUsageSnapshot?.().contextWindow;
           const verifiedPiWindow = resolveWindowForRoute('pi', model, targetRouteProviderId);
-          if (typeof reportedPiWindow !== 'number' || !Number.isFinite(reportedPiWindow) || reportedPiWindow <= 0 ||
-              (ownerPiFinalWindow && verifiedPiWindow === null)) {
+          const finalPiWindow = resolveFinalPiSwitchWindow(
+            reportedPiWindow, verifiedPiWindow, ownerPiFinalWindow && !allowRuntimeTargetWindow,
+          );
+          if (finalPiWindow === undefined) {
             await closeRejectedPiRuntime('final context window was not verified');
             throwIpcError(
               localModelWindowSwitchErrorCode('MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN'),
               'Pi did not expose its verified final context window; runtime selection was not accepted',
             );
           }
-          const finalPiWindow = verifiedPiWindow === null
-            ? reportedPiWindow : Math.min(reportedPiWindow, verifiedPiWindow);
           targetContextWindow = finalPiWindow;
           if (
             modelWindowContextNeedsProtection &&
@@ -1606,7 +1610,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
                   recheckTargetPressure: true,
                   confirmedTargetPressure:
                     (internalOptions.source === 'user' && internalOptions.applyingUserSelectionOnSend === true &&
-                      (ownerWindowRebuild || localWindowRebuild)) || unattendedWindowRebuild ||
+                      ((ownerWindowRebuild && verifiedPiWindow !== null) || localWindowRebuild)) || unattendedWindowRebuild ||
                     (modelSelectionOrigin === undefined && !isDeviceLinkInvoke() && confirmedContextWindow === finalPiWindow),
                   onConfirmationRequired: (contextTokens) => {
                     finalPressureContextTokens = contextTokens;
