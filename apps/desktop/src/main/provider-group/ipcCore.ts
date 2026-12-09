@@ -1,3 +1,4 @@
+import { isPluginGroupProviderId, isPluginGroupSwitchMemberKey } from '../../shared/pluginGroupIdentity.js';
 import { DEFAULT_ROUTE_STRATEGY, knownRouteStrategy } from '../../shared/routeStrategy.js';
 import type { ProviderView } from '@cindy/model-providers';
 import { getProviderRouteCredentialRevision, isProviderRouteMutationInProgress } from '../maker-host/provider-route.js';
@@ -10,6 +11,7 @@ import {
   PROVIDER_GROUP_MAX_LIMIT,
   PROVIDER_GROUP_STORAGE_MEMBER_CAP,
   isProviderGroupProviderId,
+  isLocalProviderGroupId, normalizeLocalProviderGroupConfig,
   publicProviderGroupConfig,
   withLocalProviderGroupAccounts,
   normalizeProviderGroupConfig,
@@ -65,6 +67,7 @@ export interface ProviderGroupCommandDeps {
 }
 
 function withReshare(deps: ProviderGroupCommandDeps, view: ProviderGroupView): ProviderGroupView {
+  if (isPluginGroupProviderId(view.providerId)) return view;
   if (deps.fastPolicyPending?.(view.providerId)) view = { ...view, fastPolicyPending: true };
   const reshare = deps.reshare;
   if (!reshare || !view.config) return view;
@@ -94,6 +97,9 @@ export function parseProviderGroupCommand(raw: unknown): ProviderGroupCommand {
       || typeof value.request.command !== 'object' || Array.isArray(value.request.command)) {
       throwIpcError('INVALID_PARAMS', 'Invalid remote provider management command');
     }
+    if (value.request.action === 'manage-group' && isPluginGroupProviderId(value.request.command.providerId)) {
+      throwIpcError('UNSUPPORTED_CAPABILITY', 'Plugin engine groups are local computer groups');
+    }
     return { action: 'remote-manage', deviceId: value.deviceId, request: value.request };
   }
   if (value.action === 'list') return { action: 'list', ...(value.includeKeyChecks === true ? { includeKeyChecks: true } : {}) };
@@ -113,7 +119,7 @@ export function parseProviderGroupCommand(raw: unknown): ProviderGroupCommand {
       if (typeof value.enabled !== 'boolean') throwIpcError('INVALID_PARAMS', 'enabled must be boolean');
       return { action: 'rebalance-preference', sessionId, enabled: value.enabled };
     }
-    if (typeof value.memberKey !== 'string' || !MEMBER_KEY_PATTERN.test(value.memberKey) || typeof value.remember !== 'boolean') {
+    if (typeof value.memberKey !== 'string' || (!MEMBER_KEY_PATTERN.test(value.memberKey) && !(value.remember === false && value.clientId === undefined && isPluginGroupSwitchMemberKey(value.memberKey))) || typeof value.remember !== 'boolean') {
       throwIpcError('INVALID_PARAMS', 'memberKey and remember required');
     }
     if (value.clientId !== undefined && (typeof value.clientId !== 'string' || !SESSION_ID_PATTERN.test(value.clientId))) {
@@ -122,7 +128,10 @@ export function parseProviderGroupCommand(raw: unknown): ProviderGroupCommand {
     return { action: 'rebalance-decision', sessionId, memberKey: value.memberKey as string, remember: value.remember as boolean,
       ...(typeof value.clientId === 'string' ? { clientId: value.clientId } : {}) };
   }
-  if (!isProviderGroupProviderId(value.providerId)) throwIpcError('INVALID_PARAMS', 'providerId required');
+  if (!isLocalProviderGroupId(value.providerId)) throwIpcError('INVALID_PARAMS', 'providerId required');
+  if (isPluginGroupProviderId(value.providerId) && !['get', 'candidates', 'save', 'save-if-current', 'delete', 'delete-if-current'].includes(String(value.action))) {
+    throwIpcError('UNSUPPORTED_CAPABILITY', 'Plugin engine groups are local computer groups');
+  }
   const providerId = value.providerId as string;
   switch (value.action) {
     case 'get':
@@ -182,7 +191,7 @@ export function parseProviderGroupCommand(raw: unknown): ProviderGroupCommand {
     }
     case 'save-if-current':
     case 'delete-if-current': {
-      const expectedConfig = normalizeProviderGroupConfig(value.expectedConfig, providerId);
+      const expectedConfig = normalizeLocalProviderGroupConfig(value.expectedConfig, providerId);
       if (value.expectedConfig !== null && !expectedConfig) {
         throwIpcError('INVALID_PARAMS', 'expectedConfig must be a group snapshot or null');
       }
@@ -470,7 +479,7 @@ async function runProviderGroupCommand(
       else await deps.writeGroup(providerId, null);
       assertCurrent();
       try {
-        await deps.syncFastPolicy?.(providerId);
+        if (!isPluginGroupProviderId(providerId)) await deps.syncFastPolicy?.(providerId);
       } finally {
         assertCurrent();
         await deps.pruneBindings(providerId, null);
@@ -487,7 +496,12 @@ async function runProviderGroupCommand(
       if (localAccountIds?.length && !rawConfig.members?.length) {
         rawConfig.members = currentConfig!.members.filter(member => member.key === 'local');
       }
-      const next = normalizeProviderGroupConfig(rawConfig, providerId);
+      const next = normalizeLocalProviderGroupConfig(rawConfig, providerId);
+      if (isPluginGroupProviderId(providerId) && (!next || command.config.allowFast !== undefined
+        || command.config.localAccountIds !== undefined || command.config.localAccountSettings !== undefined
+        || next.members.length !== command.config.members?.length)) {
+        throwIpcError('INVALID_PARAMS', 'Invalid plugin engine group configuration');
+      }
       const expected = command.action === 'save-if-current' && command.expectedConfig && currentConfig
         ? { ...publicProviderGroupConfig(command.expectedConfig),
           ...(localAccountIds ? { localAccountIds } : {}), ...(localAccountSettings ? { localAccountSettings } : {}) }
@@ -500,8 +514,10 @@ async function runProviderGroupCommand(
           if (member.kind === 'share' && !member.hostDeviceId && host) member.hostDeviceId = host;
         }
         const added = next.members.filter((m) => m.kind !== 'local' && !previous.has(m.key));
-        if (added.length > 0 || next.members.some((m) => m.kind === 'share')) {
-          const candidates = await deps.directory.listCandidates(providerId, deps.readGroup(providerId));
+        if (isPluginGroupProviderId(providerId) || added.length > 0 || next.members.some((m) => m.kind === 'share')) {
+          const candidates = await (isPluginGroupProviderId(providerId)
+            ? deps.directory.listCandidates(providerId, deps.readGroup(providerId), { fresh: true })
+            : deps.directory.listCandidates(providerId, deps.readGroup(providerId)));
           assertCurrent();
           const byKey = new Map(candidates.map((c) => [c.key, c]));
           const allowed = new Set(candidates.filter((c) => !c.blocked).map((c) => c.key));
@@ -528,7 +544,7 @@ async function runProviderGroupCommand(
           : deps.writeGroup(providerId, next));
       assertCurrent();
       try {
-        await deps.syncFastPolicy?.(providerId);
+        if (!isPluginGroupProviderId(providerId)) await deps.syncFastPolicy?.(providerId);
       } finally {
         assertCurrent();
         await deps.pruneBindings(providerId, written ? new Set(withLocalProviderGroupAccounts(written, providerId).members.map((m) => m.key)) : null);

@@ -1640,6 +1640,51 @@ describe('buildMenubarView routing tree', () => {
     if (expected === null) expect(nodes[remoteId].cell.resetsAtMs).toBeUndefined();
   });
 
+  it('scopes manually created Antigravity smart providers and placeholder Gemini display names to Gemini', () => {
+    const providerId = 'acp-plugin:cindy-antigravity-acp:agy';
+    const parent = { id: 'custom:gemini-team', name: 'Team Gemini' };
+    const sources = [{ providerId }, { providerId, agentDeviceId: 'mini' }];
+    const placeholderGemini = 'MODEL_PLACEHOLDER_M37';
+    const routes = menubarRouteInputs({
+      sourceRoutes: [{ ...parent, sources, strategy: 'expiring' }],
+      routes: [
+        {
+          id: 'custom:gemini-team:gemini',
+          name: 'Gemini 3.1 Pro',
+          parent,
+          strategy: 'expiring',
+          candidates: sources.map((source) => ({ ...source, agentKind: 'acp', model: placeholderGemini })),
+        },
+        {
+          id: 'custom:gemini-team:claude',
+          name: 'Claude Opus 4.6',
+          parent,
+          strategy: 'expiring',
+          candidates: sources.map((source) => ({ ...source, agentKind: 'acp', model: fable.id })),
+        },
+      ],
+    }, {
+      providers: [],
+      pluginEngines: [],
+      modelName: (id) => (id === placeholderGemini ? 'Gemini 3.1 Pro' : null),
+    });
+    const accounts = sources.map(({ agentDeviceId }, index) => {
+      const account = pluginEngineSource({ key: 'cindy-antigravity-acp:agy', name: 'Google Gemini', providerId }, {
+        updatedAt: NOW,
+        windows: [
+          { label: 'Gemini Models · weekly', models: [placeholderGemini], remainingPercent: index ? 90 : 70, resetsAt: NOW + 4 * DAY, windowMinutes: 10080 },
+          { label: 'Claude and GPT models · weekly', models: [fable.id], remainingPercent: 0, resetsAt: NOW + 2 * DAY, windowMinutes: 10080 },
+        ],
+      }, NOW, agentDeviceId);
+      return agentDeviceId
+        ? { ...account, id: 'remote:mini:' + providerId, device: { id: agentDeviceId, name: 'Mac mini' } }
+        : account;
+    });
+    const nodes = routed(accounts, routes).routing!.nodes;
+    expect(nodes['m:custom:gemini-team'].cell.value).toBe('80');
+    expect(nodes['m:custom:gemini-team'].childIds.map((id) => nodes[id].cell.value)).toEqual(['70', '90']);
+  });
+
   it('counts an engine that lends same-named models for those models only, and leaves its own tube beside the provider', () => {
     const providerId = 'acp-plugin:antigravity:agy';
     const engine: MenubarSubscriptionInput = { ...codex(providerId, 0), providerId, family: 'plugin', brand: 'Google Gemini', windows: [
@@ -2326,5 +2371,233 @@ describe('buildMenubarView All models tab', () => {
     const distant = tabbed(Array.from({ length: 11 }, (_, index) => codex(`distant-${index}`, 50))).sourceGroups?.[0];
     expect(distant).toMatchObject({ fill: 0.5 });
     expect(distant?.cycleFill).toBeUndefined();
+  });
+
+  it('shows the latest reset when multiple cycle windows are spent regardless of input order', () => {
+    const earlier = { kind: 'week' as const, usedPercent: 100, resetsAtMs: NOW + DAY, windowMinutes: 10_080 };
+    const later = { kind: 'period' as const, usedPercent: 100, resetsAtMs: NOW + 5 * DAY, windowMinutes: 43_200 };
+    const view = tabbed([
+      codex('alpha', 100, { windows: [earlier, later] }),
+      codex('beta', 20),
+    ]);
+    const cell = view.sources.find((entry) => entry.id === 'alpha');
+    expect(cell).toMatchObject({ fill: 0, level: 'error', low: true, resetsAtMs: NOW + 5 * DAY });
+    expect(view.quotaVerdict).toMatchObject({ text: 'alpha resets in 5 days', level: 'error' });
+
+    const unknownLater = { kind: 'period' as const, usedPercent: 100, resetsAtMs: null, windowMinutes: 43_200 };
+    const unknownView = tabbed([
+      codex('alpha', 100, { windows: [earlier, unknownLater] }),
+      codex('beta', 20),
+    ]);
+    expect(unknownView.sources.find((entry) => entry.id === 'alpha')).toMatchObject({
+      fill: 0,
+      level: 'error',
+      low: true,
+      resetsAtMs: null,
+    });
+  });
+
+  it('shows a spent short window countdown when it outlasts a spent cycle window without downgrading severity', () => {
+    const view = tabbed([
+      codex('alpha', 100, {
+        windows: [
+          { kind: 'week', usedPercent: 100, resetsAtMs: NOW + HOUR, windowMinutes: 10_080 },
+          { kind: 'session', usedPercent: 100, resetsAtMs: NOW + 4 * HOUR, windowMinutes: 300 },
+        ],
+      }),
+      codex('beta', 20),
+    ]);
+    const cell = view.sources.find((entry) => entry.id === 'alpha');
+    expect(cell).toMatchObject({ fill: 0, level: 'error', low: true, resetsAtMs: NOW + 4 * HOUR });
+    expect(cell?.cycleFill).toBeUndefined();
+    expect(view.quotaVerdict).toMatchObject({ text: 'alpha resets in 4 hours', level: 'error' });
+  });
+
+  it('keeps a cycle-spent pool with a later short reset above a merely short-blocked pool', () => {
+    const pluginSource: MenubarSubscriptionInput = {
+      kind: 'subscription',
+      id: 'plugin-multi',
+      providerId: 'plugin-a',
+      family: 'plugin',
+      logoSvg: familyLogo('plugin'),
+      brand: 'PluginA',
+      account: 'alice@example.com',
+      plan: 'Pro',
+      windows: [
+        { kind: 'custom', label: 'ModelA · 5h', usedPercent: 100, resetsAtMs: NOW + 4 * HOUR, windowMinutes: 300 },
+        { kind: 'custom', label: 'ModelA · weekly', usedPercent: 100, resetsAtMs: NOW + HOUR, windowMinutes: 10_080 },
+        { kind: 'custom', label: 'ModelB · 5h', usedPercent: 100, resetsAtMs: NOW + 5 * HOUR, windowMinutes: 300 },
+        { kind: 'custom', label: 'ModelB · weekly', usedPercent: 20, resetsAtMs: NOW + 3 * DAY, windowMinutes: 10_080 },
+      ],
+      credits: null,
+      creditsUnlimited: false,
+      prepaidUsd: null,
+      updatedAtMs: NOW - 60_000,
+    };
+    const view = tabbed([pluginSource, codex('beta', 20)]);
+    const cell = view.sources.find((entry) => entry.id === 'plugin-multi');
+    expect(cell).toMatchObject({ fill: 0, level: 'error', low: true, resetsAtMs: NOW + 4 * HOUR });
+    expect(cell?.cycleFill).toBeUndefined();
+  });
+
+  it('keeps unknown reset time when a spent short window has no resetsAtMs alongside a known spent cycle reset', () => {
+    const view = tabbed([
+      codex('alpha', 100, {
+        windows: [
+          { kind: 'week', usedPercent: 100, resetsAtMs: NOW + HOUR, windowMinutes: 10_080 },
+          { kind: 'session', usedPercent: 100, resetsAtMs: null, windowMinutes: 300 },
+        ],
+      }),
+      codex('beta', 20),
+    ]);
+    const cell = view.sources.find((entry) => entry.id === 'alpha');
+    expect(cell).toMatchObject({ fill: 0, level: 'error', low: true, when: '', resetsAtMs: null });
+    expect(cell?.cycleFill).toBeUndefined();
+    expect(view.quotaVerdict).toMatchObject({ text: 'alpha is used up', level: 'error' });
+    expect(view.details.alpha?.saySecondary).toBeNull();
+  });
+
+  it('keeps countdowns consistent across All models, routed model rows, Antigravity auto-provider view, and grouped details when short reset outlasts cycle reset', () => {
+    const alpha = codex('alpha', 100, {
+      windows: [
+        { kind: 'week', usedPercent: 100, resetsAtMs: NOW + HOUR, windowMinutes: 10_080 },
+        { kind: 'session', usedPercent: 100, resetsAtMs: NOW + 4 * HOUR, windowMinutes: 300 },
+      ],
+    });
+    const routed = buildMenubarView({ ...input([alpha, codex('beta', 20)]), routes: [daily] });
+    const flatAlpha = routed.sources.find((entry) => entry.id === 'alpha');
+    const customScope = routed.routing!.scopes.find((scope) => scope.id === 'routes')!;
+    const routeNode = routed.routing!.nodes[customScope.nodeIds[0]!]!;
+    const modelRow = routed.routing!.nodes[routeNode.childIds[0]!]!;
+    expect(flatAlpha).toMatchObject({ fill: 0, level: 'error', when: '4h', resetsAtMs: NOW + 4 * HOUR });
+    expect(modelRow.cell).toMatchObject({ fill: 0, level: 'error', when: '4h', resetsAtMs: NOW + 4 * HOUR });
+    expect(modelRow.cell.cycleFill).toBeUndefined();
+
+    const providerId = 'acp-plugin:antigravity:agy';
+    const agy = codex(providerId, 0, {
+      providerId,
+      family: 'plugin',
+      brand: 'Antigravity',
+      windows: [
+        { kind: 'custom', label: 'Gemini Models · weekly', models: ['gemini-4-neon'], usedPercent: 100, resetsAtMs: NOW + HOUR, windowMinutes: 10_080 },
+        { kind: 'custom', label: 'Gemini Models · 5h', models: ['gemini-4-neon'], usedPercent: 100, resetsAtMs: NOW + 4 * HOUR, windowMinutes: 300 },
+        { kind: 'custom', label: 'Claude and GPT models · weekly', models: ['claude-opus-4-6'], usedPercent: 20, resetsAtMs: NOW + 3 * DAY, windowMinutes: 10_080 },
+      ],
+    });
+    const agyView = buildMenubarView(input([agy]));
+    expect(agyView.sources[0]).toMatchObject({ fill: 0, level: 'error', when: '4h', resetsAtMs: NOW + 4 * HOUR });
+    expect(agyView.sources[0]?.cycleFill).toBeUndefined();
+    expect(agyView.routing!.nodes['a:' + providerId].cell).toMatchObject({ fill: 0, level: 'error', when: '4h', resetsAtMs: NOW + 4 * HOUR });
+    expect(agyView.routing!.nodes['a:' + providerId].cell.cycleFill).toBeUndefined();
+    expect(agyView.routing!.allModels).toBeUndefined();
+    const geminiGroup = agyView.details[providerId]?.groups?.find((group) => /gemini/i.test(group.label));
+    expect(geminiGroup?.sayPrimary).toContain('5-hour');
+    const fourHourFact = geminiGroup?.facts.find((fact) => fact.sub?.includes('4 hours'));
+    expect(fourHourFact).toBeDefined();
+    expect(geminiGroup?.saySecondary).toContain(fourHourFact!.value);
+    expect(agyView.details[providerId]?.saySecondary).toBe(geminiGroup?.saySecondary);
+  });
+
+  it.each([false, true])('aligns non-Antigravity plugin default grouped detail with subscriptionState across spent pool order and unknown resets (reversed: %s)', (reversed) => {
+    const buildPlugin = (modelBShortResetMs: number | null): MenubarSubscriptionInput => {
+      const modelA: MenubarSubscriptionInput['windows'] = [
+        { kind: 'custom', label: 'ModelA · weekly', usedPercent: 100, resetsAtMs: NOW + HOUR, windowMinutes: 10_080 },
+        { kind: 'custom', label: 'ModelA · 5h', usedPercent: 10, resetsAtMs: NOW + 2 * HOUR, windowMinutes: 300 },
+      ];
+      const modelB: MenubarSubscriptionInput['windows'] = [
+        { kind: 'custom', label: 'ModelB · weekly', usedPercent: 100, resetsAtMs: NOW + HOUR, windowMinutes: 10_080 },
+        { kind: 'custom', label: 'ModelB · 5h', usedPercent: 100, resetsAtMs: modelBShortResetMs, windowMinutes: 300 },
+      ];
+      return {
+        kind: 'subscription',
+        id: 'plugin-spent-default',
+        providerId: 'acp-plugin:custom:pools',
+        family: 'plugin',
+        logoSvg: familyLogo('plugin'),
+        brand: 'CustomPlugin',
+        account: 'alice@example.com',
+        plan: 'Pro',
+        windows: reversed ? [...modelB, ...modelA] : [...modelA, ...modelB],
+        credits: null,
+        creditsUnlimited: false,
+        prepaidUsd: null,
+        updatedAtMs: NOW - 60_000,
+      };
+    };
+
+    const laterView = tabbed([buildPlugin(NOW + 4 * HOUR), codex('beta', 20)]);
+    const laterCell = laterView.sources.find((entry) => entry.id === 'plugin-spent-default');
+    const laterDetail = laterView.details['plugin-spent-default'];
+    const laterGroupB = laterDetail?.groups?.find((group) => group.label === 'ModelB');
+    const fourHourFact = laterGroupB?.facts.find((fact) => fact.sub?.includes('4 hours'));
+    expect(laterCell).toMatchObject({ fill: 0, level: 'error', low: true, when: '4h', resetsAtMs: NOW + 4 * HOUR });
+    expect(laterDetail?.defaultGroupId).toBe(laterGroupB?.id);
+    expect(laterDetail?.sayPrimary).toContain('5-hour');
+    expect(fourHourFact).toBeDefined();
+    expect(laterDetail?.saySecondary).toContain(fourHourFact!.value);
+
+    const unknownView = tabbed([buildPlugin(null), codex('beta', 20)]);
+    const unknownCell = unknownView.sources.find((entry) => entry.id === 'plugin-spent-default');
+    const unknownDetail = unknownView.details['plugin-spent-default'];
+    const unknownGroupB = unknownDetail?.groups?.find((group) => group.label === 'ModelB');
+    expect(unknownCell).toMatchObject({ fill: 0, level: 'error', low: true, when: '', resetsAtMs: null });
+    expect(unknownDetail?.defaultGroupId).toBe(unknownGroupB?.id);
+    expect(unknownDetail?.saySecondary).toBeNull();
+  });
+
+  it('aligns routed detailGroupId with the selected limiting pool while keeping cycle-based detailGroupId for expiring entries', () => {
+    const providerId = 'acp-plugin:antigravity:multi-gemini';
+    const agySpent = codex(providerId, 0, {
+      providerId,
+      family: 'plugin',
+      brand: 'Antigravity',
+      windows: [
+        { kind: 'custom', label: 'Gemini Pro · weekly', models: ['gemini-2.5-pro'], usedPercent: 100, resetsAtMs: NOW + HOUR, windowMinutes: 10_080 },
+        { kind: 'custom', label: 'Gemini Pro · 5h', models: ['gemini-2.5-pro'], usedPercent: 10, resetsAtMs: NOW + 2 * HOUR, windowMinutes: 300 },
+        { kind: 'custom', label: 'Gemini Flash · weekly', models: ['gemini-2.5-flash'], usedPercent: 100, resetsAtMs: NOW + HOUR, windowMinutes: 10_080 },
+        { kind: 'custom', label: 'Gemini Flash · 5h', models: ['gemini-2.5-flash'], usedPercent: 100, resetsAtMs: NOW + 4 * HOUR, windowMinutes: 300 },
+      ],
+    });
+    const spentView = buildMenubarView(input([agySpent]));
+    const flashGroup = spentView.details[providerId]?.groups?.find((group) => group.label === 'Gemini Flash');
+    expect(flashGroup).toBeDefined();
+    expect(spentView.sources[0]).toMatchObject({ fill: 0, level: 'error', when: '4h', resetsAtMs: NOW + 4 * HOUR });
+    expect(spentView.details[providerId]?.defaultGroupId).toBe(flashGroup!.id);
+    expect(spentView.routing!.nodes['a:' + providerId]).toMatchObject({
+      cell: { fill: 0, level: 'error', when: '4h', resetsAtMs: NOW + 4 * HOUR },
+      detailGroupId: flashGroup!.id,
+    });
+
+    const agyExpiring = codex(providerId, 0, {
+      providerId,
+      family: 'plugin',
+      brand: 'Antigravity',
+      windows: [
+        { kind: 'custom', label: 'Gemini Pro · weekly', models: ['gemini-2.5-pro'], usedPercent: 20, resetsAtMs: NOW + 6 * HOUR, windowMinutes: 10_080 },
+        { kind: 'custom', label: 'Gemini Flash · weekly', models: ['gemini-2.5-flash'], usedPercent: 10, resetsAtMs: NOW + 6 * DAY, windowMinutes: 10_080 },
+      ],
+    });
+    const expiringView = buildMenubarView(input([agyExpiring]));
+    const proGroup = expiringView.details[providerId]?.groups?.find((group) => group.label === 'Gemini Pro');
+    expect(proGroup).toBeDefined();
+    expect(expiringView.routing!.nodes['a:' + providerId].detailGroupId).toBe(proGroup!.id);
+    expect(expiringView.routing!.scopes[0]?.expiringItems).toEqual([
+      expect.objectContaining({ detailId: providerId, detailGroupId: proGroup!.id }),
+    ]);
+  });
+
+  it('keeps cycleFill unchanged when only a short window is spent with unknown reset and cycle has remaining quota', () => {
+    const view = tabbed([
+      codex('alpha', 50, {
+        windows: [
+          { kind: 'week', usedPercent: 50, resetsAtMs: NOW + 3 * DAY, windowMinutes: 10_080 },
+          { kind: 'session', usedPercent: 100, resetsAtMs: null, windowMinutes: 300 },
+        ],
+      }),
+      codex('beta', 20),
+    ]);
+    const cell = view.sources.find((entry) => entry.id === 'alpha');
+    expect(cell).toMatchObject({ fill: 0, level: 'error', when: '', resetsAtMs: null });
+    expect(cell?.cycleFill).toBeUndefined();
   });
 });

@@ -60,6 +60,7 @@ export interface RunModelGroupBeforeSendSessionRow {
   fastMode?: boolean | 'ultrafast' | null;
   agentDeviceId?: string | null;
   remoteHostId?: string | null;
+  readOnlyLocal?: boolean;
   sdkSessionId?: string | null;
   lastTurnEndedAt?: number | null;
   contextTokens?: number | null;
@@ -91,7 +92,7 @@ export interface RunModelGroupBeforeSendPorts {
   ): Promise<boolean>;
   commitUnchangedDeferredChoice?(sessionId: string, commit: SessionModelChoiceCommit): Promise<void>;
   settleAppliedChoice?(sessionId: string): Promise<void>;
-  resolveDeferredSelection?(request: ModelGroupResolveRequest): Promise<ModelGroupResolveResult>;
+  resolveDeferredSelection?(request: ModelGroupResolveRequest, limits?: { readOnlyLocal?: boolean }): Promise<ModelGroupResolveResult>;
   commitDeferredSelection?(decisionId: string): void;
   applySameEngineRoute(params: {
     modelChoiceCommit?: SessionModelChoiceCommit;
@@ -127,6 +128,7 @@ export interface RunModelGroupBeforeSendPorts {
     commitLocalRoute?(): void;
   }): Promise<{ switched: boolean }>;
   pinLocalSource?(sessionId: string, route: { providerId: string; accountId?: string }): Promise<void> | void;
+  releaseLocalProviderGroup?(sessionId: string, providerId: string): Promise<void> | void;
   writeSwitchNote?(sessionId: string, note: ModelGroupRouteNote, clientId: string): Promise<void>;
   describeCause?(cause: ModelGroupTurnDecisionSwitch['cause']): string;
   runAsOwner?<T>(work: () => Promise<T>): Promise<T>;
@@ -210,6 +212,7 @@ export async function runModelGroupBeforeSend(
       effort: row.effort ?? null,
       fastMode: row.fastMode ?? false,
       remoteHostId: row.remoteHostId ?? null,
+      ...(row.readOnlyLocal ? { readOnlyLocal: true } : {}),
       sdkSessionId: row.sdkSessionId ?? null,
       lastTurnEndedAt: row.lastTurnEndedAt ?? null,
       contextTokens: row.contextTokens ?? null,
@@ -256,7 +259,7 @@ export async function runModelGroupBeforeSend(
           ...(options.hasImages ? { hasImages: true } : {}),
           ...(options.scheduled ? { scheduled: true } : {}),
         },
-      });
+      }, row.readOnlyLocal ? { readOnlyLocal: true } : undefined);
       options.signal?.throwIfAborted();
       if (resolved.outcome === 'missing' && !isExpandedModelGroupId(deferred.selection.id)) {
         if (!await ports.clearDeferredChoice?.(sessionId, stored.raw)) {
@@ -419,6 +422,9 @@ export async function runModelGroupBeforeSend(
           switched = true;
           committedModel = sameRes.effectiveModelId ?? committedModel;
           if (sameRes.effectiveProviderId) committedProviderId = sameRes.effectiveProviderId;
+          if (!switchDecision.target.agentDeviceId) {
+            await ports.releaseLocalProviderGroup?.(sessionId, committedProviderId);
+          }
         }
       } else {
         const crossRes = await ports.performCrossSwitch({

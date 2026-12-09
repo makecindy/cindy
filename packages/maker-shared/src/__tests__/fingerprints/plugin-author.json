@@ -1,0 +1,14 @@
+{
+  "plugin-author:add-maintainer": "2e8e45658fafd562",
+  "plugin-author:cancel-review": "fd70fe4d0a11c454",
+  "plugin-author:department-members": "7ecb3e2492edeac8",
+  "plugin-author:departments": "2db8c891c0b34cd9",
+  "plugin-author:list-plugins": "e674df0635b3253d",
+  "plugin-author:lookup-colleagues": "6a5110bd55988ba4",
+  "plugin-author:maintainers": "9825abcd7d7ba526",
+  "plugin-author:plugin": "dac57233ded21bdb",
+  "plugin-author:releases": "b5d50720fb8f0fd5",
+  "plugin-author:remove-maintainer": "79611685eb5f65a6",
+  "plugin-author:search-colleagues": "58953e96ba8aa9c6",
+  "plugin-author:update-plugin": "7cb7254ae4289f13"
+}

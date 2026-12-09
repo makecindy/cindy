@@ -1,8 +1,9 @@
-import { promises as fs, lstatSync, readFileSync, opendirSync, realpathSync, renameSync, rmdirSync, unlinkSync } from 'node:fs';
+import { promises as fs, lstatSync, mkdirSync, readFileSync, opendirSync, realpathSync, renameSync, rmSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createBotSkillFrontmatterReader, isFrontmatterBlock } from './botSkillFrontmatter.js';
 import { invalidateBotSkillRuntime } from './botSkillRuntimeCache.js';
+import { recordBotSkillTouch } from './botSkillMigrationState.js';
 import { applySkillFolderFiles, listSkillFolderFiles, type BotSkillFile, type LocalBotSkillFile } from './botSkillFiles.js';
 import { teammateFolderName } from '@cindy/maker-shared/teammate-project';
 export { unescapeFrontmatterValue } from './botSkillFrontmatter.js';
@@ -208,7 +209,7 @@ export function parseBotSkillFile(source: string): {
   };
 }
 
-export async function readCompatibleBotSkillSource(filePath: string, slug: string): Promise<string> {
+export async function readCompatibleBotSkillSource(filePath: string, slug: string, persist = true): Promise<string> {
   const source = await fs.readFile(filePath, 'utf8');
   const normalized = source.replace(/\r\n/g, '\n');
   const match = /^---\n([\s\S]*?)\n---\n?/.exec(normalized);
@@ -230,8 +231,10 @@ export async function readCompatibleBotSkillSource(filePath: string, slug: strin
     updatedAt: parsed.updatedAt,
     body: parsed.body,
   });
-  await fs.writeFile(filePath, migrated, 'utf8');
-  invalidateBotSkillCaches(path.dirname(path.dirname(path.dirname(filePath))));
+  if (persist) {
+    await fs.writeFile(filePath, migrated, 'utf8');
+    invalidateBotSkillCaches(path.dirname(path.dirname(path.dirname(filePath))));
+  }
   return migrated;
 }
 
@@ -258,11 +261,56 @@ async function ensureLayout(userDataDir: string, botId: string): Promise<void> {
   );
 }
 
-async function readSkillFilePath(skillDir: string): Promise<string | null> {
+export interface BotSkillAccess {
+  projectMode: boolean;
+  workspace?: string;
+  assertWritable?: () => void;
+}
+
+function settingsSkillRoot(userDataDir: string, botId: string, enabled: boolean, access?: BotSkillAccess) {
+  const home = botSkillRootDir(userDataDir, botId);
+  return enabled
+    ? access ? access.projectMode ? path.join(access.workspace ?? path.join(home, 'workspace'), '.agents', 'skills')
+      : path.join(home, 'skills') : botSkillsDir(userDataDir, botId)
+    : path.join(home, 'disabled-skills');
+}
+
+function settingsSkillAnchor(userDataDir: string, enabled: boolean, access?: BotSkillAccess): string {
+  return (enabled && access?.projectMode && access.workspace) || userDataDir;
+}
+
+export function assertBotSkillDirectory(anchor: string, directory: string): void {
+  const relative = path.relative(anchor, directory);
+  if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) {
+    throw new BotSkillStoreError('INVALID_ARGS', 'Invalid skill location');
+  }
+  let current = anchor;
+  for (const segment of relative.split(path.sep)) {
+    current = path.join(current, segment);
+    try {
+      if (!lstatSync(current).isDirectory()) throw new BotSkillStoreError('INVALID_ARGS', 'Skill location is not a directory');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+      throw error;
+    }
+  }
+}
+
+function settingsSkillDir(userDataDir: string, botId: string, slug: string, enabled: boolean, access?: BotSkillAccess) {
+  if (!access) return resolveSkillDir(userDataDir, botId, slug, enabled);
+  if (!slug || slug.startsWith('.') || /[/\\:\0]/.test(slug) || (process.platform === 'win32' && /[. ]$/.test(slug))) {
+    throw new BotSkillStoreError('INVALID_ARGS', 'Invalid skill slug');
+  }
+  const result = path.join(settingsSkillRoot(userDataDir, botId, enabled, access), slug);
+  assertBotSkillDirectory(settingsSkillAnchor(userDataDir, enabled, access), result);
+  return result;
+}
+
+async function readSkillFilePath(skillDir: string, unlinked = false): Promise<string | null> {
   for (const candidate of ['SKILL.md', 'skill.md']) {
     const filePath = path.join(skillDir, candidate);
     try {
-      if ((await fs.stat(filePath)).isFile()) return filePath;
+      if ((await (unlinked ? fs.lstat(filePath) : fs.stat(filePath))).isFile()) return filePath;
     } catch {
     }
   }
@@ -274,8 +322,18 @@ export async function listBotSkills(
   botId: string,
   includeDisabled = true,
   enabled = true,
+  access?: BotSkillAccess,
 ): Promise<BotSkillSummary[]> {
-  const dir = enabled ? botSkillsDir(userDataDir, botId) : path.join(botSkillRootDir(userDataDir, botId), 'disabled-skills');
+  const dir = settingsSkillRoot(userDataDir, botId, enabled, access);
+  if (access) assertBotSkillDirectory(settingsSkillAnchor(userDataDir, enabled, access), dir);
+  const out = await listBotSkillsInDirectory(dir, enabled, access !== undefined);
+  if (includeDisabled && enabled) out.push(...await listBotSkills(userDataDir, botId, false, false, access));
+  return out.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export async function listBotSkillsInDirectory(dir: string, enabled: boolean, readOnly: boolean,
+  includeSlug?: (slug: string) => boolean,
+): Promise<BotSkillSummary[]> {
   let entries: string[];
   try {
     entries = (await fs.readdir(dir, { withFileTypes: true }))
@@ -286,14 +344,15 @@ export async function listBotSkills(
   }
   const out: BotSkillSummary[] = [];
   for (const slug of entries.sort()) {
+    if (includeSlug && !includeSlug(slug)) continue;
     const skillDir = path.join(dir, slug);
-    const filePath = await readSkillFilePath(skillDir);
+    const filePath = await readSkillFilePath(skillDir, readOnly);
     if (!filePath) continue;
     let parsed: ReturnType<typeof parseBotSkillFile>;
     let frontmatterBytes: number;
     let bodyStartLine: number;
     try {
-      const source = await readCompatibleBotSkillSource(filePath, slug);
+      const source = await readCompatibleBotSkillSource(filePath, slug, !readOnly);
       parsed = parseBotSkillFile(source);
       const header = /^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/.exec(source)?.[0] ?? '';
       frontmatterBytes = Buffer.byteLength(header || source);
@@ -313,21 +372,25 @@ export async function listBotSkills(
       ...(enabled ? {} : { enabled: false }),
     });
   }
-  if (includeDisabled && enabled) out.push(...await listBotSkills(userDataDir, botId, false, false));
-  return out.sort((a, b) => a.name.localeCompare(b.name));
+  return out;
 }
 
 export async function readBotSkill(
   userDataDir: string,
   botId: string,
   slug: string,
+  access?: BotSkillAccess,
 ): Promise<BotSkillRecord | null> {
-  let skillDir = resolveSkillDir(userDataDir, botId, slug);
-  let filePath = await readSkillFilePath(skillDir);
+  let skillDir = settingsSkillDir(userDataDir, botId, slug, true, access);
+  let filePath = await readSkillFilePath(skillDir, access !== undefined);
   let enabled = true;
-  if (!filePath) { enabled = false; skillDir = resolveSkillDir(userDataDir, botId, slug, false); filePath = await readSkillFilePath(skillDir); }
+  if (!filePath) {
+    enabled = false;
+    skillDir = settingsSkillDir(userDataDir, botId, slug, false, access);
+    filePath = await readSkillFilePath(skillDir, access !== undefined);
+  }
   if (!filePath) return null;
-  const parsed = parseBotSkillFile(await readCompatibleBotSkillSource(filePath, slug));
+  const parsed = parseBotSkillFile(await readCompatibleBotSkillSource(filePath, slug, access === undefined));
   return {
     slug,
     name: parsed.name || slug,
@@ -340,7 +403,51 @@ export async function readBotSkill(
   };
 }
 
-function normalizeBotSkillWriteInput(input: BotSkillWriteInput): {
+function writeSettingsSkill(userDataDir: string, botId: string, skillDir: string, source: string, anchor: string, assertWritable: () => void) {
+  assertBotSkillDirectory(anchor, skillDir);
+  const manifestDir = path.join(botSkillRootDir(userDataDir, botId), '.claude-plugin');
+  assertBotSkillDirectory(userDataDir, manifestDir);
+  assertWritable();
+  mkdirSync(manifestDir, { recursive: true });
+  try { writeFileSync(path.join(manifestDir, 'plugin.json'), renderPluginManifest(botId), { flag: 'wx' }); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+  mkdirSync(skillDir, { recursive: true });
+  const temporary = path.join(skillDir, `.skill-${randomUUID()}.tmp`);
+  writeFileSync(temporary, source, { flag: 'wx' });
+  try {
+    recordBotSkillTouch(path.dirname(skillDir), path.basename(skillDir));
+    renameSync(temporary, path.join(skillDir, 'SKILL.md'));
+  }
+  finally { rmSync(temporary, { force: true }); }
+  invalidateBotSkillCaches(botSkillRootDir(userDataDir, botId));
+}
+
+export async function saveBotSkillSettings(userDataDir: string, botId: string, input: BotSkillWriteInput & { slug: string },
+  access: BotSkillAccess & { assertWritable: () => void },
+  patch: (source: string, updatedAt: string) => string | null,
+): Promise<void> {
+  await withBotSkillWrite(botSkillRootDir(userDataDir, botId), async () => {
+    access.assertWritable();
+    const current = await readBotSkill(userDataDir, botId, input.slug, access);
+    access.assertWritable();
+    if (!current && normalizeBotSkillSlug(input.slug) !== input.slug) {
+      throw new BotSkillStoreError('INVALID_ARGS', 'Invalid new skill slug');
+    }
+    if (input.expectedUpdatedAt !== undefined && current?.updatedAt !== input.expectedUpdatedAt) {
+      throw new BotSkillStoreError('INVALID_ARGS', 'Skill changed during review');
+    }
+    const skillDir = settingsSkillDir(userDataDir, botId, input.slug, current?.enabled !== false, access);
+    const updatedAt = new Date(Math.max(Date.now(), (Date.parse(current?.updatedAt ?? '') || 0) + 1)).toISOString();
+    const patched = current
+      ? patch(await readCompatibleBotSkillSource(current.filePath, input.slug, false), updatedAt)
+      : null;
+    writeSettingsSkill(userDataDir, botId, skillDir,
+      patched ?? renderBotSkillFile({ ...normalizeBotSkillWriteInput(input, current?.slug), updatedAt }),
+      settingsSkillAnchor(userDataDir, current?.enabled !== false, access), access.assertWritable);
+  });
+}
+
+function normalizeBotSkillWriteInput(input: BotSkillWriteInput, existingSlug?: string): {
   name: string;
   description: string;
   body: string;
@@ -371,7 +478,7 @@ function normalizeBotSkillWriteInput(input: BotSkillWriteInput): {
       `body is at most ${BOT_SKILL_MAX_BODY_BYTES} bytes`,
     );
   }
-  const slug = normalizeBotSkillSlug(input.slug?.trim() || name);
+  const slug = existingSlug ?? normalizeBotSkillSlug(input.slug?.trim() || name);
   if (!slug) {
     throw new BotSkillStoreError(
       'SKILL_NAME_UNUSABLE',
@@ -520,16 +627,25 @@ export async function applyBotSkillFiles(userDataDir: string, botId: string, slu
   finally { if (skillWrites.get(key) === pending) skillWrites.delete(key); }
 }
 
-export async function setBotSkillEnabled(userDataDir: string, botId: string, slug: string, enabled: boolean): Promise<void> {
-  if (!normalizeBotSkillSlug(slug) || normalizeBotSkillSlug(slug) !== slug) throw new BotSkillStoreError('INVALID_ARGS', 'Invalid skill slug');
+export async function setBotSkillEnabled(userDataDir: string, botId: string, slug: string, enabled: boolean, access?: BotSkillAccess): Promise<void> {
+  if (!access && normalizeBotSkillSlug(slug) !== slug) throw new BotSkillStoreError('INVALID_ARGS', 'Invalid skill slug');
   const key = botSkillRootDir(userDataDir, botId);
   await withBotSkillWrite(key, async () => {
-    const previous = await readBotSkill(userDataDir, botId, slug);
+    access?.assertWritable?.();
+    const previous = await readBotSkill(userDataDir, botId, slug, access);
     if (!previous) throw new BotSkillStoreError('NOT_FOUND', 'Skill does not exist');
     if ((previous.enabled !== false) === enabled) return;
-    const skillDir = resolveSkillDir(userDataDir, botId, slug, enabled);
-    await fs.mkdir(path.dirname(skillDir), { recursive: true });
-    await fs.rename(resolveSkillDir(userDataDir, botId, slug, !enabled), skillDir);
+    const skillDir = settingsSkillDir(userDataDir, botId, slug, enabled, access);
+    const source = settingsSkillDir(userDataDir, botId, slug, !enabled, access);
+    if (access?.assertWritable) {
+      access.assertWritable();
+      mkdirSync(path.dirname(skillDir), { recursive: true });
+      recordBotSkillTouch(path.dirname(skillDir), slug);
+      renameSync(source, skillDir);
+    } else {
+      await fs.mkdir(path.dirname(skillDir), { recursive: true });
+      await fs.rename(source, skillDir);
+    }
     invalidateBotSkillCaches(key);
   });
 }
@@ -707,14 +823,21 @@ export async function deleteBotSkill(
   userDataDir: string,
   botId: string,
   slug: string,
+  access?: BotSkillAccess,
+  assertWritable = access?.assertWritable ?? (() => {}),
 ): Promise<boolean> {
-  for (const enabled of [true, false]) {
-    const skillDir = resolveSkillDir(userDataDir, botId, slug, enabled);
-    try { if (!(await fs.stat(skillDir)).isDirectory()) continue; }
-    catch { continue; }
-    await fs.rm(skillDir, { recursive: true, force: true });
-    invalidateBotSkillCaches(botSkillRootDir(userDataDir, botId));
-    return true;
-  }
-  return false;
+  const root = botSkillRootDir(userDataDir, botId);
+  return withBotSkillWrite(root, async () => {
+    assertWritable();
+    const slots = [true, false].map(enabled => settingsSkillDir(userDataDir, botId, slug, enabled, access));
+    const existing = slots.find(dir => lstatSync(dir, { throwIfNoEntry: false })?.isDirectory());
+    if (!existing) {
+      if (!access) return false;
+      if (normalizeBotSkillSlug(slug) !== slug) throw new BotSkillStoreError('NOT_FOUND', 'Skill does not exist');
+    }
+    assertWritable();
+    recordBotSkillTouch(path.dirname(existing ?? slots[0]), slug, existing);
+    invalidateBotSkillCaches(root);
+    return !!existing;
+  });
 }

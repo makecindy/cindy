@@ -22,7 +22,8 @@ vi.mock('@/components/ui/confirm-dialog-provider', () => ({
 import { SubscriptionAccountsSection, SubscriptionPoolViewCache } from '../SubscriptionAccountsSection';
 import { ExistingSubscriptionLogins } from '../ExistingSubscriptionLogins';
 import { MergeProviderButton } from '../SubscriptionPlacement';
-import { computeSettingsAccountsPool, PoolQuotaSummaryBanner } from '../SubscriptionCapacityStrip';
+import { computeSettingsAccountsPool, PoolQuotaSummaryBanner, settingsAccountQuotaModel } from '../SubscriptionCapacityStrip';
+import { extractAccountQuotaState } from '@cindy/maker-shared/quota-pool-math';
 
 const resetsAt = Date.now() / 1000 + 3600;
 const view: SubscriptionPoolView = {
@@ -75,6 +76,40 @@ it('counts each verified plugin login once in the settings quota pool', () => {
   expect(computeSettingsAccountsPool([available, duplicate], family, now)).toBeNull();
   const unverified = { ...duplicate, accountKey: undefined };
   expect(computeSettingsAccountsPool([available, unverified, exhausted], family, now)).toMatchObject({ measuredMemberCount: 3 });
+});
+
+it.each(['gemini-4-neon', 'MODEL_PLACEHOLDER_M37'])('scopes Antigravity settings pool banner and account summary to Gemini model %s without Claude/GPT leakage', (geminiModelId) => {
+  const now = Date.UTC(2026, 11, 5);
+  const family = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+  const makeAgy = (id: string, accountKey: string, geminiLeft: number | null, claudeLeft: number) => ({
+    ...view.accounts[0]!,
+    id,
+    label: id,
+    accountKey,
+    usage: {
+      plugin: {
+        updatedAt: now,
+        windows: [
+          ...(geminiLeft === null
+            ? []
+            : [{ label: 'Gemini Models · weekly', windowMinutes: 10_080, remainingPercent: geminiLeft, resetsAt: now + 5 * 86_400_000, models: [geminiModelId] }]),
+          { label: 'Claude and GPT models · weekly', windowMinutes: 10_080, remainingPercent: claudeLeft, resetsAt: now + 2 * 86_400_000, models: ['claude-opus-4-6-thinking'] },
+        ],
+      },
+    },
+  });
+  const first = makeAgy('sub1', 'fp-1', 80, 0);
+  const second = makeAgy('sub2', 'fp-2', 100, 0);
+  const claudeOnly = makeAgy('sub3', 'fp-3', null, 0);
+  const accounts = [first, second, claudeOnly];
+  const pool = computeSettingsAccountsPool(accounts, family, now);
+  expect(pool).toMatchObject({ measuredMemberCount: 2, usableNowPercent: 90 });
+  expect(pool?.recovery.waves.map((wave) => wave.atMs)).not.toContain(now + 2 * 86_400_000);
+  expect(accounts.map((account) => {
+    const model = settingsAccountQuotaModel(accounts, account, family);
+    const extracted = extractAccountQuotaState({ family, usage: account.usage, ...(model ? { model } : {}) }, now);
+    return extracted ? Math.round(extracted.usableNowPercent) : null;
+  })).toEqual([80, 100, null]);
 });
 
 it.each([false, true])('uses one display mode for the settings pool value and segments (blocked: %s)', (blocked) => {

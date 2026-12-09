@@ -1,4 +1,8 @@
 import { readMessageSourceGroup } from '@cindy/maker-shared/message-source';
+import {
+  readMemoryReadReceipts,
+  redactMemoryReadReceiptsForSharedGuest,
+} from '@cindy/maker-shared/memory-reads';
 import { queueItemVisibleText } from '@cindy/maker-shared/queue';
 import { projectMcpAppHistory } from '../mcp-apps/history.js';
 
@@ -31,12 +35,22 @@ export function redactMessageOriginForSharedGuest(agentMeta: unknown): unknown {
   const hidden = GUEST_HIDDEN_META_KEYS.some((key) => key in meta);
   const rest: Record<string, unknown> = { ...meta };
   for (const key of GUEST_HIDDEN_META_KEYS) delete rest[key];
+  let memoryReadsRedacted = false;
+  if ('memoryReads' in meta) {
+    const raw = readMemoryReadReceipts(meta.memoryReads);
+    const visible = redactMemoryReadReceiptsForSharedGuest(meta.memoryReads);
+    if (!Array.isArray(meta.memoryReads) || visible.length !== meta.memoryReads.length || visible.length !== raw.length) {
+      memoryReadsRedacted = true;
+      if (visible.length > 0) rest.memoryReads = visible;
+      else delete rest.memoryReads;
+    }
+  }
   const origin = meta.origin;
   const redactedOrigin = origin && typeof origin === 'object' && !Array.isArray(origin)
     ? redactOriginForSharedGuest(origin as Record<string, unknown>)
     : null;
   if (redactedOrigin) return { ...rest, origin: redactedOrigin };
-  return hidden ? rest : agentMeta;
+  return hidden || memoryReadsRedacted ? rest : agentMeta;
 }
 
 export function redactMessageRowForSharedGuest<T>(message: T): T {

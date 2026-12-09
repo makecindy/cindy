@@ -181,16 +181,23 @@ export function menubarRouteInputs(config: ModelGroupsConfig, catalog: MenubarRo
     mergedNames.set(route.id, route.name);
     if (route.hidden) continue;
     const children = expanded.filter((child) => child.parent?.id === route.id);
-    const geminiProvider = route.id === 'auto:antigravity';
-    const members = route.sources.filter((source) => !source.off).map((source) => {
+    const activeSources = route.sources.filter((source) => !source.off);
+    const geminiProvider = isGeminiMenubarRoute(
+      route.id,
+      activeSources
+        .filter((source) => !source.sameModelsOnly)
+        .map((source) => ({ providerId: source.providerId, name: nameOf(source.providerId, source.agentDeviceId) })),
+    );
+    const members = activeSources.map((source) => {
       if (!source.sameModelsOnly && !geminiProvider) return member(source);
       const models = new Map<string, MenubarRouteModelRef>();
       for (const child of children) {
         for (const candidate of child.candidates) {
           if (candidate.off || candidate.providerId !== source.providerId || candidate.agentDeviceId !== source.agentDeviceId) continue;
           if (source.accountId && candidate.accountId !== source.accountId) continue;
-          if (geminiProvider && modelBrand({ id: candidate.model })?.key !== 'google') continue;
-          models.set(candidate.model, modelRef(candidate.model));
+          const ref = modelRef(candidate.model);
+          if (geminiProvider && !isGoogleGeminiModel(candidate.model, ref.name)) continue;
+          models.set(candidate.model, ref);
         }
       }
       return member(source, {
@@ -241,6 +248,7 @@ export interface MenubarRoutingHost {
     shortWindowBlocked?: boolean;
     poolMember?: QuotaPoolMemberInput;
     cycleExpiring?: { remaining: number; resetsAtMs: number; level: Exclude<MenubarLevel, 'normal'> };
+    detailGroupId?: string;
   };
   shortDuration(ms: number): string;
   displayName(name: string): string;
@@ -334,6 +342,30 @@ function matches(source: MenubarSourceInput, member: MenubarRouteMemberInput): b
   return (poolAccountId(source) ?? 'default') === member.accountId;
 }
 
+function isGoogleGeminiModel(id: string, displayName?: string | null): boolean {
+  const normalized = id.trim();
+  if (normalized) {
+    if (
+      normalized.toLowerCase() === 'gemini'
+      || /^gemini(?:-|$)/i.test(normalized)
+      || modelBrand({ id: normalized })?.key === 'google'
+    ) {
+      return true;
+    }
+  }
+  return Boolean(displayName && /\bgemini\b/i.test(displayName));
+}
+
+function isGeminiMenubarRoute(
+  routeId: string,
+  sources: readonly { providerId: string; name?: string }[],
+): boolean {
+  if (routeId === 'auto:antigravity') return true;
+  return sources.length > 0
+    && sources.some((source) => isAntigravityProviderId(source.providerId, source.name))
+    && sources.every((source) => isAntigravityProviderId(source.providerId, source.name) || source.providerId === 'google');
+}
+
 export function antigravityGeminiModels(
   source: Pick<MenubarSubscriptionInput, 'family' | 'providerId' | 'brand' | 'windows'>,
 ): MenubarRouteModelRef[] | null {
@@ -345,7 +377,7 @@ export function antigravityGeminiModels(
   }
   const ids = [...new Set(source.windows.flatMap((window) => window.models ?? []))];
   const models = ids
-    .filter((id) => modelBrand({ id })?.key === 'google')
+    .filter((id) => isGoogleGeminiModel(id))
     .map((id) => ({ id, name: formatModelShort(id) }));
   return models.length ? models : [{ id: 'gemini', name: 'Gemini' }];
 }
@@ -382,7 +414,15 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
   const expiringBadge = (count: number): string => t('routing.expiringBadge', { count, n: count });
 
   const leaf = (id: string, source: MenubarSourceInput, models?: readonly MenubarRouteModelRef[]): Built => {
-    const { cell: baseCell, remaining: value, backed, shortWindowBlocked, poolMember, cycleExpiring } = host.read(source, models);
+    const {
+      cell: baseCell,
+      remaining: value,
+      backed,
+      shortWindowBlocked,
+      poolMember,
+      cycleExpiring,
+      detailGroupId: readDetailGroupId,
+    } = host.read(source, models);
     const liveReset = !baseCell.stale && typeof baseCell.resetsAtMs === 'number' && baseCell.resetsAtMs > host.nowMs
       ? baseCell.resetsAtMs
       : null;
@@ -398,7 +438,8 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
       emphasized: false,
       ...(cellShowsExpiring ? { expiringPercent: Math.round(value) } : {}),
     };
-    const meta = expiringInfo || models?.length ? host.expiringMeta?.(source, models) : undefined;
+    const meta = expiringInfo || (models?.length && !readDetailGroupId) ? host.expiringMeta?.(source, models) : undefined;
+    const nodeDetailGroupId = models?.length ? (readDetailGroupId ?? meta?.detailGroupId) : undefined;
     const expiringKey = accountKeyOf(source);
     const { cycleFill: _droppedCycleFill, ...expiringBaseCell } = cell;
     const expiring: ExpiringLeaf[] = expiringInfo
@@ -438,7 +479,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
       headlineAlert: false,
       childIds: [],
       detailId: source.id,
-      ...(models?.length && meta?.detailGroupId ? { detailGroupId: meta.detailGroupId } : {}),
+      ...(nodeDetailGroupId ? { detailGroupId: nodeDetailGroupId } : {}),
     };
     const accountIds = new Set<string>(value !== null && source.kind === 'subscription' ? [source.id] : []);
     const poolMembers = poolMember ? [poolMember] : [];
@@ -636,12 +677,16 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
         byConnection.set(key, [...(byConnection.get(key) ?? []), item]);
       }
       const id = `m:${route.id}`;
+      const geminiProvider = isGeminiMenubarRoute(
+        route.id,
+        route.members.filter((item) => !item.partial),
+      );
       const connections = [...byConnection].flatMap(([key, members]) =>
         memberNode(`${id}/s:${key}`, members, displayName(members[0]!.name), members[0]!.logoSvg, {
           sources: visibleRoutable,
           listUnread: false,
           parentName: routeName,
-          geminiProvider: route.id === 'auto:antigravity',
+          geminiProvider,
           rawName: members[0]!.name,
         }) ?? []);
       if (connections.length === 0) continue;

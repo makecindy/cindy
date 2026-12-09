@@ -2321,6 +2321,49 @@ describe('forkSessionAtMessage', () => {
     expect(forkRecoveryContentFromTx()).toMatchObject({ sourceAgentKind: 'acp', consumed: false });
   });
 
+  it('keeps stable read_report references for long Orca worker reports in recovery fork handoffs', async () => {
+    const longReport = `${'排查细节。'.repeat(250)}结论：已修复。`;
+    const source = makeSourceRow({
+      source: 'desktop', agentKind: 'acp', providerId: PLUGIN_PROVIDER, model: 'deepseek-v4-pro', lastTurnEndedAt: 2600,
+    });
+    const reportRow = makeMessageRow({
+      id: 'm-rep',
+      clientId: 'report-orig-1',
+      role: 'user',
+      content: JSON.stringify({ orcaSource: 'worker', content: longReport }),
+      agentMeta: JSON.stringify({
+        origin: { kind: 'orca', senderLabel: 'Backend', senderSessionId: 'ws-1', displayText: longReport, reportSummary: '已修复', reportOutcome: 'completed' },
+      }),
+      createdAt: 2000,
+      rowid: 10,
+    });
+    const forkedReportRow = makeMessageRow({
+      id: 'm-rep-2',
+      clientId: 'forked-client-2',
+      role: 'user',
+      content: JSON.stringify({ orcaSource: 'worker', content: longReport }),
+      agentMeta: JSON.stringify({
+        orcaReportId: 'report-orig-2',
+        origin: { kind: 'orca', senderLabel: 'Frontend', senderSessionId: 'ws-2', displayText: longReport, reportSummary: '已验证', reportOutcome: 'completed' },
+      }),
+      createdAt: 2200,
+      rowid: 15,
+    });
+    const reply = makeMessageRow({ role: 'assistant', clientId: 'r-client', createdAt: 2500, rowid: 20 });
+    selectQueue.push(
+      [source], [{ clientId: 'r-client' }], [source], [reply], [], [reportRow, forkedReportRow, reply],
+      [makeSourceRow({ id: 'child', source: 'side-chat', agentKind: 'acp', sdkSessionId: null })],
+    );
+
+    await createSideChat('src-session');
+
+    const recovery = forkRecoveryContentFromTx();
+    expect(String(recovery.handoff)).toContain('read_report(report_id: "report-orig-1")');
+    expect(String(recovery.handoff)).toContain('read_report(report_id: "report-orig-2")');
+    expect(String(recovery.handoff)).not.toContain('forked-client-2');
+    expect(String(recovery.handoff)).not.toContain('排查细节。排查细节。排查细节。');
+  });
+
   it.each([
     ['device-b', 'device-c', 'device-b'],
     [null, 'device-c', null],
