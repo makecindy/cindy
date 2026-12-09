@@ -30,7 +30,7 @@ import { PluginReadmeSection, usePluginReadme } from './PluginReadmeSection';
 import { PluginDetailDisclosure, PluginRecentUpdates, usePluginTextLines } from './PluginRecentUpdates';
 import { PluginPublisherDescription } from './PluginPublisherBadge';
 import { PluginDetailEnableControl, PluginDetailHero, type PluginDetailHeroProps } from './PluginDetailHero';
-import { isOrganizationAdoptedPlugin, pluginPresentationOrigin } from './lib/pluginMarketPresentation';
+import { isOrganizationAdoptedPlugin, pluginIdentitySourceOfOrigin, pluginPresentationOrigin } from './lib/pluginMarketPresentation';
 import type { PluginMarketItem, PluginMarketUpdate } from '../../../shared/pluginMarket';
 import { PluginDetailReviewNavigation } from './PluginReviewPage';
 import { GhostLibrarySection } from './GhostLibrarySection';
@@ -242,7 +242,7 @@ export function GhostPluginDetailView({
     ghost ? `${detail.id}@${ghost.manifest.version}@${uiLanguage}` : null,
     ghost?.manifest.readme && !remote ? () => window.electronAPI.ghosts.readme(detail.id, uiLanguage) : null,
   );
-  const permissionFacts = usePluginDetailPermissionFacts(detail.permissions.filter(item => item.kind !== 'tool'), ghost?.manifest);
+  const permissionFacts = usePluginDetailPermissionFacts(detail.permissions.filter(item => item.kind !== 'tool'), ghost?.manifest, pluginIdentitySourceOfOrigin(presentationOrigin));
   const toolUiDeclared = Boolean(ghost && pluginHasToolUi(ghost.manifest));
   const accountReuseDeclared = ghost?.manifest.network?.secrets?.some(
     secret => !secret.source || secret.source === 'user' || secret.source === 'oauth',

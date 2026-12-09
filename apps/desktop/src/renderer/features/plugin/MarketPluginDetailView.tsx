@@ -17,7 +17,7 @@ import type { PluginMarketDetail, PluginMarketItem } from '../../../shared/plugi
 import { cn } from '@/lib/utils';
 import { PluginPublisherDescription } from './PluginPublisherBadge';
 import { usePluginMarketIcon } from './lib/usePluginMarketIcon';
-import { isOrganizationAdoptedPlugin, pluginPresentationAuthor, pluginPresentationOrigin, publicPublisherFilter } from './lib/pluginMarketPresentation';
+import { isOrganizationAdoptedPlugin, pluginIdentitySourceOfOrigin, pluginPresentationAuthor, pluginPresentationOrigin, publicPublisherFilter } from './lib/pluginMarketPresentation';
 import { PluginDetailTopBar, usePluginDetailScrolled } from './PluginDetailTopBar';
 import { PluginDetailReviewNavigation } from './PluginReviewPage';
 import { PLUGIN_MANAGEMENT_FRAME_CLASS } from './PluginManagementLayout';
@@ -66,7 +66,7 @@ export function MarketPluginDetailView({
   const readme = 'readme' in detail ? detail.readme : undefined;
   const updates = 'updates' in detail ? detail.updates : undefined;
   const permissionItems = useMemo(() => manifest ? ghostPermissionItems(manifest) : [], [manifest]);
-  const permissions = usePluginDetailPermissionFacts(permissionItems, manifest);
+  const permissions = usePluginDetailPermissionFacts(permissionItems, manifest, pluginIdentitySourceOfOrigin(pluginPresentationOrigin(detail)));
   const layout = usePluginDetailLayout({
     id: `market:${detail.pluginId}`,
     ready: Boolean(manifest),

@@ -19,6 +19,26 @@ export function pageBrowserFeatureLines(pages: PageFeatures | undefined, t: Tran
   }));
 }
 
+export type PluginIdentitySource = 'public' | 'organization';
+
+export function pluginIdentitySourceFromInstallation(kind: string | undefined): PluginIdentitySource | undefined {
+  if (kind === 'organization') return 'organization';
+  return kind === 'official' || kind === 'market' ? 'public' : undefined;
+}
+
+export function permissionItemTitle(
+  item: GhostPermissionItem,
+  t: (key: string, args?: Record<string, unknown>) => string,
+  identitySource?: PluginIdentitySource,
+): string {
+  const hasHosts = item.labelKey === 'networkSecretOrganizationIdentity' && Boolean(item.labelArgs?.hosts);
+  const labelKey = !hasHosts ? item.labelKey
+    : identitySource === 'public' ? 'networkSecretPublicIdentity'
+    : identitySource === 'organization' ? 'networkSecretOrganizationIdentityHosts'
+    : 'networkSecretIdentityHosts';
+  return t('settings.ghosts.perm.' + labelKey, item.labelArgs);
+}
+
 export function permissionItemDetail(item: GhostPermissionItem, t: (key: string, args?: Record<string, unknown>) => string, summary = false): string | undefined {
   if (item.detailKey !== 'uiHostAccess') {
     return item.detailKey ? t(`settings.ghosts.perm.${item.detailKey}`, item.detailArgs) : undefined;

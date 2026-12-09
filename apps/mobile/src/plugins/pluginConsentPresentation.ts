@@ -107,6 +107,13 @@ function sourceNotice(consent: Consent, t: Translate): string | undefined {
   return undefined;
 }
 
+function identityLabelKey(item: PluginPermissionItem, consent: Consent): string {
+  if (item.labelKey !== "networkSecretOrganizationIdentity" || !item.labelArgs?.hosts) return item.labelKey;
+  const kind = consent.installationSource?.kind;
+  if (consent.trust === "cindy-official" || kind === "official" || kind === "market") return "networkSecretPublicIdentity";
+  return kind === "organization" ? "networkSecretOrganizationIdentityHosts" : "networkSecretIdentityHosts";
+}
+
 export function pluginConsentPresentation(consent: Consent, t: Translate, deviceName?: string,
   allowance: PluginConsentAllowance = pluginConsentAllowance(null, declaredPluginConsent(consent, ""))) {
   const sourceChanged = !allowance.allow && allowance.reason === "source-changed";
@@ -136,7 +143,7 @@ export function pluginConsentPresentation(consent: Consent, t: Translate, device
     items.map((item) => ({
       title:
         (prefix ? t("plugins.management.permissions." + prefix) + " · " : "") +
-        t("plugins.management.permissions." + item.labelKey, {
+        t("plugins.management.permissions." + identityLabelKey(item, consent), {
           ...item.labelArgs,
           defaultValue: item.kind,
         }),
@@ -145,7 +152,7 @@ export function pluginConsentPresentation(consent: Consent, t: Translate, device
   const granted = facts.kind === "install" ? facts.permissions : facts.added;
   const highRiskFirst = (items: PluginPermissionItem[]) =>
     [...items.filter(isPinnedHighRiskPermission), ...items.filter((item) => !isPinnedHighRiskPermission(item))];
-  const titleOf = (item: PluginPermissionItem) => t("plugins.management.permissions." + item.labelKey, {
+  const titleOf = (item: PluginPermissionItem) => t("plugins.management.permissions." + identityLabelKey(item, consent), {
     ...item.labelArgs,
     defaultValue: item.kind,
   });

@@ -1279,6 +1279,22 @@ describe('confirmation sheet wording', () => {
   const install = (consent: Record<string, unknown>, permissions: any[]) => ({ requestId: 'r', initiator: 'user', origin: 'market',
     ...consent, facts: { kind: 'install', ghostId: 'demo', name: 'Demo', version: '1', permissions } }) as any;
 
+  it('words the Cindy identity permission by install source and keeps the legacy wording without hosts', () => {
+    const identity = { key: 'network:secret:id:oidc-token', kind: 'network', labelKey: 'networkSecretOrganizationIdentity',
+      labelArgs: { name: 'Cindy Identity', hosts: 'a.x.test, b.x.test' }, detail: 'a.x.test\nb.x.test' };
+    const title = (consent: Record<string, unknown>, permission = identity) =>
+      pluginConsentPresentation(install(consent, [permission]), t, 'Mac').permissions[0]!.title;
+    const args = '(name=Cindy Identity,hosts=a.x.test, b.x.test)';
+    expect(title({ trust: 'cindy-official', installationSource: { kind: 'official' } }))
+      .toBe('plugins.management.permissions.networkSecretPublicIdentity' + args);
+    expect(title({ installationSource: { kind: 'organization', namespace: 'acme' } }))
+      .toBe('plugins.management.permissions.networkSecretOrganizationIdentityHosts' + args);
+    expect(title({ installationSource: { kind: 'unknown' } }))
+      .toBe('plugins.management.permissions.networkSecretIdentityHosts' + args);
+    expect(title({}, { ...identity, labelArgs: { name: 'Cindy Identity' } as typeof identity.labelArgs }))
+      .toBe('plugins.management.permissions.networkSecretOrganizationIdentity(name=Cindy Identity)');
+  });
+
   it('shows each page’s compute features from the Host receipt', () => {
     const receipt = confirmation();
     const pages = [{ uri: 'ui://filter', features: ['worker'] }, { uri: 'ui://report', features: ['wasm'] }];

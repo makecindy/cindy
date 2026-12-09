@@ -7,6 +7,7 @@ import {
   installedGhostStoragePart,
 } from '../../../../shared/pluginIdentity';
 import type { PluginMarketItem } from '../../../../shared/pluginMarket';
+import type { PluginIdentitySource } from '../../../../shared/ghostPermissionDetail';
 import { isLegacySimulatorListing, isSimulatorMigrationTarget, LEGACY_SIMULATOR_ID, SIMULATOR_ID } from '../../../../shared/simulatorIdentityMigration';
 
 export type PluginPresentationOrigin = 'public' | 'organization' | 'local' | 'custom';
@@ -35,6 +36,10 @@ export function pluginPresentationOrigin(
     return item.scope;
   }
   return 'local';
+}
+
+export function pluginIdentitySourceOfOrigin(origin: PluginPresentationOrigin | undefined): PluginIdentitySource | undefined {
+  return origin === 'public' || origin === 'organization' ? origin : undefined;
 }
 
 export function isOrganizationAdoptedPlugin(
