@@ -1642,6 +1642,37 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   assert.deepEqual(stat.result, { kind: 'dir', resolvedPath: createdDir });
   const refused = await clients[2].invoke('host', { channel: 'maker:set-model', args: ['task', 'release-refusal'] });
   assert.deepEqual(refused, { ok: false, error: { code: 'IPC_ERROR', message: '[PRECONDITION_FAILED] ' + releaseFailure().message } });
+  await t.test('offers fetched branches to a phone without adding them to the local branch list', async () => {
+    const seed = path.join(profile, 'branch-origin');
+    const repo = path.join(profile, 'branch-picker');
+    const git = (cwd, ...args) => execFileSync('git', [
+      '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', ...args,
+    ], {
+      cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : os.devNull, GIT_CONFIG_NOSYSTEM: '1' },
+    }).trim();
+    git(profile, 'init', '-b', 'main', seed);
+    git(seed, 'commit', '--allow-empty', '-m', 'base');
+    git(profile, 'clone', seed, repo);
+    git(seed, 'switch', '-c', 'feature/example');
+    git(seed, 'commit', '--allow-empty', '-m', 'feature');
+    git(repo, 'fetch', 'origin');
+    git(repo, 'remote', 'add', 'upstream', seed);
+    git(repo, 'fetch', 'upstream');
+    git(repo, 'symbolic-ref', 'refs/remotes/upstream/alias', 'refs/remotes/upstream/feature/example');
+    const ref = 'refs/remotes/origin/feature/example';
+    assert.notEqual(git(repo, 'rev-parse', ref), git(repo, 'rev-parse', 'HEAD'));
+    const request = { channel: 'worktree:list-branches', args: [{ baseRepo: repo }] };
+    const phone = await clients[0].invoke('host', request);
+    assert.equal(phone.ok, true, JSON.stringify(phone));
+    assert.deepEqual(phone.result.branches, ['main']);
+    assert.equal(phone.result.current, 'main');
+    assert.deepEqual(phone.result.remoteBranches, [
+      ref, 'refs/remotes/origin/main', 'refs/remotes/upstream/feature/example', 'refs/remotes/upstream/main',
+    ]);
+    const desktop = await clients[2].invoke('host', request);
+    assert.deepEqual(desktop.result, { branches: ['main'], current: 'main', remoteDefaultBranch: 'refs/remotes/origin/main' });
+  });
   const createdWorktree = await clients[0].invoke('host', { channel: 'worktree:create', args: [{
     sessionId: 'remote-worktree', baseRepo: profile, name: 'remote', sourceBranch: 'main' }] });
   assert.equal(createdWorktree.ok, true, JSON.stringify(createdWorktree));
@@ -4051,6 +4082,18 @@ test('Host device-link pushes session activity, turn-ended patches, and serves h
   hub.publish({ type: 'interaction_dismissed', sessionId: 'task-1', requestId: 'perm-1', reason: 'resolved' });
   hub.publish({ sessionId: 'task-1', event: { type: 'done', data: {} } });
   await waitFor(() => c1Pushes.some(p => p.ch === SESSION_ACTIVITY_CHANNEL && p.payload?.phase === 'completed' && p.payload?.attention === true));
+
+  const ownerStamp = broadcastTap.captureDataOwnerBroadcastScope().ownerStamp;
+  assert.ok(ownerStamp?.dataOwnerId);
+  const staleStamp = { ...ownerStamp, ownerGeneration: ownerStamp.ownerGeneration - 1 };
+  const beforeSessionAction = c1Pushes.length;
+  for (const [stamp, sentAt] of [[staleStamp, 300], [ownerStamp, 400]]) {
+    hub.publish({ type: 'session_changed', sessionAction: true, ownerStamp: stamp,
+      sessionId: 'task-1', patch: { userSendAt: new Date(sentAt).toISOString() } });
+  }
+  await waitFor(() => c1Pushes.slice(beforeSessionAction).some(p => p.payload?.patch?.userSendAt === new Date(400).toISOString()));
+  assert.deepEqual(c1Pushes.slice(beforeSessionAction).filter(p => p.ch === 'local-db:sessions:patched' && p.payload?.patch?.userSendAt)
+    .map(p => p.payload), [{ sessionId: 'task-1', patch: { userSendAt: new Date(400).toISOString() } }]);
 
   markSessionTurnEnded('task-1', 2000);
   await drainSessionActiveTurnWrites('task-1');

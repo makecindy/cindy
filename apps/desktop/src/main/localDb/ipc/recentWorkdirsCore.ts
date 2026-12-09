@@ -41,11 +41,13 @@ export async function touchRecentWorkdir(raw: string | null | undefined, at = Da
   const dir = normalizeRecentWorkdirPath(raw, platform);
   if (!dir) return false;
   try {
-    const rows = await drizzleForWrite(client, preSend).update(recentWorkdirs)
+    const update = drizzleForWrite(client, preSend).update(recentWorkdirs)
       .set({ lastUsedAt: sql`MAX(${recentWorkdirs.lastUsedAt}, ${at})` })
       .where(isCaseInsensitiveWindowsPath(dir, platform)
         ? sql`lower(${recentWorkdirs.path}) = lower(${dir})` : eq(recentWorkdirs.path, dir))
       .returning({ path: recentWorkdirs.path });
+    preSend?.();
+    const rows = await update.all();
     if (rows.length) emitProjectCatalogChanged();
     return rows.length > 0;
   } catch (error) {

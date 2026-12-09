@@ -9,6 +9,7 @@ import { observePluginEngineTurn, refreshInstalledPluginApps } from '../cindy-br
 import { readCodexCompactionState } from './compaction-settings-store.js';
 import { configureSessionModelInterfaceStorage, sessionModelInterface } from './session-model-interface.js';
 import { readGeneratedImageEpoch } from '../cindy-media/generatedImageStorage';
+import { readTaskMedia } from '../cindy-media/taskMediaRead.desktop';
 import { resolveHelperSurface } from '../mcp-integrations/helperSurface.js';
 import { applyBotRuntimeToolPolicy } from './botRuntimeToolPolicy.js';
 import { readAgentCapabilityCatalog, type AgentCapabilityQuery } from './agentCapabilityCatalog.js';
@@ -110,7 +111,7 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import { makerStartupGate } from './startup-gate.js';
 import { cleanupSessionTempAttachments } from '../maker-ipc/normalizeAttachments.desktop.js';
 import { resolveGhostFsSessionSnapshot } from '../maker-ipc/ghostFsSessionSnapshot.js';
-import { ghostNativeRecoveryObserver, ghostToolLifecycleControl } from '../cindy-brain/index.js';
+import { ghostNativeRecoveryObserver, ghostToolLifecycleControl, listAvailableGhostsForAuthorization } from '../cindy-brain/index.js';
 import { HOST_CONFIRM_TIMEOUT_MS } from '../maker-ipc/hostConfirmTiming.js';
 import { getActiveInteractionRoute, requestHostInteraction } from '../maker-ipc/interactionRouter.js';
 import { setAgentAppUpdateSessionHost } from '../agent-app-update/index.js';
@@ -477,7 +478,7 @@ import {
 } from './shared-global-skills.js';
 import { followReferenceModelPricingAfterProviderChange } from '../usage/referenceModelPricing.js';
 import {
-  DESKTOP_CAPABILITY_ROUTING_POLICY,
+  desktopCapabilityRoutingPolicyFor,
   withHostSuppressedSkillPaths,
 } from './capability-routing.js';
 import {
@@ -1382,7 +1383,14 @@ export function getMaker(): Maker {
       resolveCcDebugFile: resolveSessionCcDebugFile,
       trackCcDebugFile: trackSessionCcDebugFile,
       mcpProviders: claudeMcpProviders,
-      capabilityRouting: DESKTOP_CAPABILITY_ROUTING_POLICY,
+      get capabilityRouting() {
+        return desktopCapabilityRoutingPolicyFor(
+          listAvailableGhostsForAuthorization().map((ghost) => ({
+            id: ghost.manifest.id,
+            enabled: ghost.enabled,
+          })),
+        );
+      },
       makerMemory: makerMemoryManager,
       getRemoteAgentFileOps: (remoteHostId) => {
         const remoteHost = getRemoteSshPool().get(remoteHostId);
@@ -2253,6 +2261,7 @@ export function getMaker(): Maker {
           maxPages: lastPage,
           maxInputBytes: REMOTE_AGENT_PDF_MAX_BYTES,
         }),
+        readTaskMedia,
         isGroupAssigned: (sessionId) => {
           const binding = readProviderGroupBinding(sessionId);
           return binding !== null && !isPluginGroupProviderId(binding.providerId);
@@ -2412,7 +2421,7 @@ export function getMaker(): Maker {
             pendingBotRuntimeSnapshots.set(sessionId, botRuntimeSnapshot);
           }
           let ranAsyncPostLinkPrep = Boolean(botRuntimeSnapshot);
-          if (!createOpts.agentDeviceId && !createOpts.remoteHostId && !createOpts.botRuntimeProfile && isGroupCindyTask(sessionId)) {
+          if (!createOpts.remoteHostId && !createOpts.botRuntimeProfile && isGroupCindyTask(sessionId)) {
             ranAsyncPostLinkPrep = true;
             const mount = await collectGroupCollaborationSkillMount(app.getPath('userData')).catch((error) => {
               desktopMakerLogger.warn('Group collaboration Skill not mounted', { error: String(error) });

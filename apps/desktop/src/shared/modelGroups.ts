@@ -267,6 +267,18 @@ export interface ModelGroupsConfig {
   autoModelShown?: Record<string, Record<string, boolean>>;
 }
 
+export const SOURCE_ROUTE_METADATA_FIELDS = ['name', 'strategy', 'effort', 'autoSwitch', 'exceptions', 'modelShown'] as const;
+
+export interface ModelGroupSourceRouteEdit {
+  id: string;
+  change: 'metadata' | 'members' | 'remove';
+  metadataFields?: (typeof SOURCE_ROUTE_METADATA_FIELDS[number])[];
+}
+
+export interface ModelGroupsSettingsUpdate extends ModelGroupsConfig {
+  sourceRouteEdits?: ModelGroupSourceRouteEdit[];
+}
+
 export function sourceRouteModelShown(route: Pick<ModelGroupSourceRoute, 'modelShown'>, child: Pick<ModelGroupRoute, 'parent'>, membersShow: boolean): boolean {
   const model = child.parent?.model;
   return (model ? route.modelShown?.[model] : undefined) ?? membersShow;

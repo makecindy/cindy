@@ -114,6 +114,9 @@
     },
     "openDashboard": "啟 DeepSeek 耗用頁",
     "deepSeek": {
+      "refresh": "更新餘款",
+      "lastSuccessfulRead": "前次查得：{{time}}",
+      "refreshFailed": "更新未果，今示前次所查餘款。",
       "balanceLine": "餘資 {{total}}（儲值 {{toppedUp}} / 贈送 {{granted}}）",
       "chipBalance": "餘資 {{balance}}",
       "unavailable": "此 DeepSeek 帳戶今不可用於儲值消耗，請啟耗用頁察帳戶之狀。"
@@ -3424,7 +3427,21 @@
       "autoUpdateWindowDescriptionWithTimezone": "依本機時辰（{{timeZone}}）計，唯於時段內且閒無差事時自重啟更新。",
       "autoUpdateWindowAnytime": "不限時辰（閒時更新）",
       "autoUpdateWindowDailyRange": "每日 {{range}}",
-      "autoUpdateWindowSavedToast": "已存自動更新之時辰"
+      "autoUpdateWindowSavedToast": "已存自動更新之時辰",
+      "scheduledRelaunchConfirm": "啟之",
+      "scheduledRelaunchLabel": "定時強裝更新",
+      "scheduledRelaunchDescription": "至所定之時，若有更新已取下，則告以一分鐘後逕自重啟安裝，不待機閒，亦不待差事畢。",
+      "scheduledRelaunchEnabledToast": "已啟定時強裝更新",
+      "scheduledRelaunchDisabledToast": "已閉定時強裝更新",
+      "scheduledRelaunchConfirmTitle": "啟定時強裝更新乎？",
+      "scheduledRelaunchConfirmDescription": "啟之，則至所定之時（初為每日 {{time}}，可改）若有更新已取下，雖君方用機或差事方行，{{appName}} 亦告以一分鐘後重啟安裝，屆時可擇今日暫免。方行之差事重啟後自續，然後臺命令、方生之內容等將中斷。此項唯可於本機設置中閉之。",
+      "scheduledRelaunchTimeLabel": "安裝之時辰",
+      "scheduledRelaunchTimeSavedToast": "已存安裝之時辰",
+      "scheduledRelaunchDaysLabel": "循環之日",
+      "scheduledRelaunchDaysDescription": "至少擇一日。",
+      "scheduledRelaunchDaysSavedToast": "已存循環之日",
+      "scheduledRelaunchTimeDescription": "依本機時辰計，至少擇一日；若失其時（如機方眠），當日不復補裝。",
+      "scheduledRelaunchTimeDescriptionWithTimezone": "依本機時辰（{{timeZone}}）計，至少擇一日；若失其時（如機方眠），當日不復補裝。"
     },
     "apiKey": {
       "showKey": "顯金鑰",
@@ -6357,6 +6374,7 @@
     },
     "chatEmbedding": {
       "cell": {
+        "runtimeUnavailable": "此模式不可建對話語義索引，開關之設仍存。",
         "label": "啟言談錄語義索引",
         "description": "新訊與語義搜尋之查詢，將傳予向量模型（voyage-4）以生向量；訊之向量存於此機索引中。唯索引啟用後之訊，不為既有言談錄補建索引。"
       },
@@ -11474,6 +11492,8 @@
       "cleanedToast": "已清理 {{count}} 個 worktree，釋放約 {{size}}",
       "nothingCleanedToast": "無安全可清之 worktree",
       "cleanFailed": "清理 worktree 失敗",
+      "cleanFailedFileLocked": "清理不成，目錄中有檔案為他程所佔，閉之再試",
+      "cleanFailedBusy": "此副本方於背景清理，稍後再試",
       "policySaveFailed": "儲存自動清理設定失敗"
     }
   },
@@ -12339,6 +12359,7 @@
         "hook-generation": "自動化腳本",
         "automation-verification": "匯入驗證",
         "plugin-text": "法器文字請求",
+        "decisions": "決策模型",
         "voice-dialogue": "語音交談",
         "voice-exit": "判斷結束語音",
         "voice-refinement": "語音潤飾",
@@ -13234,6 +13255,12 @@
       "enableDescription": "啟之，則更新下載畢時，若此機已閒 10 分鐘且無方行之差事，{{appName}} 即自行重啟以完安裝。",
       "disableDescription": "停之，則更新下載畢後，須君手動重啟方裝。",
       "settingsHint": "亦可隨時於「規制 → 關於」中改之。"
+    },
+    "scheduledRelaunch": {
+      "title": "將重啟以裝更新",
+      "message": "{{appName}} 將於一分鐘後重啟以裝更新，方行之差事重啟後自續。",
+      "restartNow": "即重啟",
+      "skipToday": "今日暫免"
     }
   },
   "sidebar": {
@@ -13952,7 +13979,15 @@
         "placeholderQueueRunning": "所言將帶予方發言之{{name}}…",
         "tooManyAttachments": "附件過多，每訊至多 {{max}} 件",
         "attachmentsFailed": "附件未能遣出，請察其卷尚存否，或去之再試",
-        "folderNotSupported": "卷匣不可作附件，請擇其中之卷"
+        "folderNotSupported": "卷匣不可作附件，請擇其中之卷",
+        "topicPlaceholder": "啟一新題…",
+        "topicTitlePlaceholder": "題名（可選）",
+        "topicTitleLabel": "題名",
+        "addTopicTitle": "增題名",
+        "removeTopicTitle": "去題名",
+        "topicPostManagersOnly": "唯群長與管事可啟新題，可入既有之題與議。",
+        "newTopic": "新啟一題",
+        "closeNewTopic": "斂此撰框"
       },
       "outbox": {
         "sending": "方遣…",
@@ -13990,7 +14025,11 @@
         "planDone_one": "{{count}} 步皆畢，大功告成",
         "planDone_other": "{{count}} 步皆畢，大功告成",
         "planDoneGeneric": "分工告成",
-        "endTalk": "終"
+        "endTalk": "終",
+        "deleteMessage": "刪去",
+        "deleteMessageTitle": "刪去此言？",
+        "deleteMessageHint": "刪後合群皆不見此言。",
+        "deleteMessageFailed": "刪言未果。"
       },
       "notice": {
         "memberJoined": "{{name}}入群議",
@@ -14120,7 +14159,11 @@
         "lastOwner": "請先轉讓群主或解散群議，再退出。",
         "allBotsMentionDisabled": "群主尚未啟 @諸同伴。",
         "allHumansMentionForbidden": "惟群主與管事可 @所有人。",
-        "turnAlreadyStarted": "此同伴已始行，不可略過"
+        "turnAlreadyStarted": "此同伴已始行，不可略過",
+        "topicPostForbidden": "唯群長與管事可啟新題。",
+        "threadShareForbidden": "既為話題之制，不可復貼回主堂。",
+        "topicRootDeleted": "原題已刪，不可續言。",
+        "messageDeleteForbidden": "無權刪此一言。"
       },
       "organizer": "主事",
       "plan": {
@@ -14593,7 +14636,19 @@
               "pausedNotice": "已連續回覆群友 {{count}} 次，目前暫停回覆群友。",
               "resume": "恢復"
             }
-          }
+          },
+          "topicModeSection": "話題之制",
+          "topicMode": "話題之制",
+          "topicModeHint": "主堂每一發皆成一題，諸議盡歸其內。群長與管事可隨時改易。",
+          "topicModeSwitchTitle": "改作話題之制？",
+          "topicModeSwitchHint": "為免大群應答紛繁，改制之時並設無 @ 唯點名乃應。日後仍可改之。",
+          "topicModeSwitchConfirm": "改作話題之制",
+          "topicPostPermission": "孰可啟新題",
+          "topicPostPermissionAll": "合群皆可",
+          "topicPostPermissionManagers": "唯群長與管事",
+          "topicPostPermissionAllHint": "合群皆可啟新題。",
+          "topicPostPermissionManagersHint": "唯群長與管事可啟新題，餘者仍可於既成之題內答議。",
+          "replyModeTopicAllNote": "話題之制下，無 @ 自動應答唯施於新題首帖；題內續議仍須點名或引語。"
         }
       },
       "lifecycle": {
@@ -14632,6 +14687,11 @@
         "many_other": "{{count}} 語未復",
         "inlineMany": "{{names}} 等 {{count}} 伴未克作復",
         "dismissAll": "盡釋"
+      },
+      "topicCard": {
+        "replyTopic": "續議此題",
+        "expand": "展閱",
+        "collapse": "收卷"
       }
     },
     "joined": {
@@ -16015,6 +16075,7 @@
         },
         "turn": {
           "groupApprovalOwnerDm": "🔐 群議中之差事待君授權。授權之卡不發於群，於此確認即可。",
+          "dispatchFailed": "啟 Agent 未成（{{reason}}）。請重發，若仍未成，可於 Cindy 啟原務查錯。",
           "agentStartFailed": "❌ 啟 Agent 未成：{{reason}}",
           "personalBotLabel": "{{channel}} 個人 bot",
           "error": "❌ 謬誤：{{message}}"
@@ -16078,7 +16139,9 @@
           "telegramOfficialBot": "Telegram 官方 bot"
         },
         "dispatch": {
-          "dirUnmapped": "此差事所在之目錄已不屬任何一案，此訊未行。請於側欄將其目錄增為一案，再遣一次。"
+          "dirUnmapped": "此差事所在之目錄已不屬任何一案，此訊未行。請於側欄將其目錄增為一案，再遣一次。",
+          "preparingWorktree": "方備 worktree…",
+          "preparingWorktreeProgress": "方備 worktree（{{percent}}%）…"
         }
       },
       "wecom": {
@@ -20426,15 +20489,15 @@
         "removedArchived": "差事 {{count}} 將入歸檔。",
         "removeAndArchive": "移案並歸檔差事",
         "removeKeepFiles": "案之置頂、別名、圖記皆除。機中卷冊與卷夾俱留。",
-        "showFiles": "於側欄覽差事之卷",
+        "showFiles": "覽差事之卷",
         "archivedAll": "盡歸檔諸差事",
         "unarchiveAll": "盡復諸差事",
-        "openInFinder": "於 Finder 中啟案之卷夾",
-        "openInExplorer": "於檔案總管中啟案之卷夾",
-        "openInFileManager": "於卷管理器中啟案之卷夾",
+        "openInFinder": "於 Finder 中啟之",
+        "openInExplorer": "於檔案總管中啟之",
+        "openInFileManager": "於卷管理器中啟之",
         "newInDirectory": "於此目錄新開差事",
         "copyDeepLink": "錄案之連結",
-        "search": "於案內尋差事"
+        "search": "尋差事"
       },
       "deepLink": {
         "copied": "連結已錄",
@@ -21121,6 +21184,102 @@
         "help": "擇「全部關鍵詞」，以空格分詞，諸詞須同見於一則訊息。以“精確短語”尋相連之文。標題另驗。",
         "partial": "所得或有未盡，請細其詞或限其案。"
       }
+    },
+    "worktreeStorage": {
+      "triggerAria": "察 worktree 空間所占",
+      "currentSummary": "今 {{name}} 占 {{size}}",
+      "repoCountSummary": "凡 {{count}} 處 worktree",
+      "openDir": "啟目錄",
+      "tabInUse": "方用 ({{count}})",
+      "tabReclaimable": "可清 ({{count}})",
+      "currentBadge": "當前",
+      "cleanOne": "清理",
+      "emptyReclaimable": "無待清之閒置副本",
+      "emptyInUse": "今無方用之 worktree",
+      "archiveRelease": "歸檔並清此 worktree",
+      "cleanedDone": "已清 {{count}} 處副本，釋 {{size}}",
+      "archivedDone": "已歸檔並安排釋 {{size}}（舊語猶存）",
+      "reasonMerged": "已合併",
+      "reasonPushed": "已推送",
+      "reasonClean": "已歸檔",
+      "reasonResidual": "回收殘留",
+      "daysAgo": "{{days}} 日前",
+      "inactiveDays": "{{days}} 日未動",
+      "activeRecently": "今日",
+      "statusRunning": "方行",
+      "lockRunning": "差事方行，已護",
+      "lockDirty": "有 {{count}} 處未錄改易，已護",
+      "lockUnpushed": "有 {{count}} 錄未傳遠端，已護",
+      "lockLocked": "已加鎖，不自動清理",
+      "lockKeep": "已標留存，不自動清理",
+      "lockUnmanaged": "外置手建之 worktree，已護",
+      "lockUnavailable": "狀暫難察，已護",
+      "autoCleanPrefix": "閒置",
+      "autoCleanSuffix": "自動清理",
+      "infoAria": "空間與清理說明",
+      "infoMultibox": "已容 git multibox：刪時行 multibox remove；共享快取按估示之，僅自動清已合或已推且無改動之閒置副本。",
+      "infoGit": "僅清已合或已推且無改動之閒置副本，不動未歸檔或有本機改動之差事。",
+      "infoMacOsNote": "macOS APFS 共享區塊下所占為上限之估。",
+      "loadingTip": "方稽 worktree 所占…",
+      "diskLowSummary": "磁碟餘 {{free}}（{{percent}}%）",
+      "shortDirty": "有 {{count}} 處未錄改易",
+      "shortUnpushed": "有 {{count}} 錄未傳遠端",
+      "shortLocked": "已鎖",
+      "shortKeep": "已誌留存",
+      "shortUnmanaged": "外置 worktree",
+      "shortUnavailable": "狀暫難稽",
+      "confirmUnpushedSingle": "「{{name}}」尚有未傳遠端之錄（若已合卷可徑刪之）。刪前自留復原之備。",
+      "confirmUnpushedBatch": "此 {{count}} 舊副本已無行役，亦無未存之改，惟尚有未傳之錄（合卷後常見）。刪前自留復原之備，可釋 {{size}}。",
+      "confirmUnpushedAction": "仍予清理",
+      "tipCurrent": "今 worktree {{size}}",
+      "tipProjectTotal": "在用 worktree {{size}}（{{count}} 處）",
+      "tipReclaimable": "可清 {{size}}（{{count}} 處）",
+      "tipDiskLow": "磁碟僅餘 {{free}}（{{percent}}%）",
+      "riskLinkedTask": "繫於役「{{title}}」",
+      "lockClickForceHint": "點之可強除",
+      "forceConfirmTitle": "強除 · {{name}}",
+      "forceConfirmSnapshotNote": "{{reasons}}。強除將徑去其目錄；去前盡力存復原之備，不刪本支。",
+      "forceConfirmWarningNote": "{{reasons}}。強除將徑去其目錄，去後難復。",
+      "forceDeleteAction": "強行刪除",
+      "runningBlockedNotice": "「{{name}}」方行未止，請先停役再刪。",
+      "cleanUnpushedTip": "清理舊副本（須確認）",
+      "confirmUnpushedTitleSingle": "清理舊副本 · {{name}}",
+      "confirmUnpushedTitleBatch": "清理 {{count}} 處舊副本",
+      "runningBlockedTitle": "此役方行",
+      "jumpSessionTip": "點之赴此役",
+      "jumpSessionTitle": "赴役 · {{title}}",
+      "jumpSessionDesc": "欲赴此 worktree 所繫之役「{{title}}」乎？",
+      "jumpSessionAction": "徑赴",
+      "batchSafeSummary": "盡清 · {{size}}",
+      "cleanAllTip": "盡清閒置副本",
+      "confirmSafeBatchTitle": "清理 {{count}} 處閒置副本",
+      "confirmSafeBatchDesc": "將清此 {{count}} 處無用舊副本，可釋 {{size}}。",
+      "confirmMixedBatchDesc": "將清此 {{count}} 處閒置副本（內有 {{unpushedCount}} 處尚存未傳之錄，刪前自留復原之備），可釋 {{size}}。",
+      "cleaning": "方清理…",
+      "archiveCurrentTip": "歸檔當前務並清其 worktree",
+      "archiveReleaseConfirmDesc": "歸檔則移出諸務之列，並自清此 worktree（釋 {{size}}）。",
+      "archiveReleaseConfirmDescPlain": "歸檔則移出諸務之列，並自清此 worktree。",
+      "openMultiboxUiTip": "啟 Multibox 窗",
+      "openMultiboxUiMissing": "尚未具 Multibox 窗，請先更新 Multibox 再試",
+      "openMultiboxUiFailed": "啟 Multibox 窗未果",
+      "mainBranchSummary": "主目錄居 {{branch}}",
+      "cleanResidualTip": "清歸檔殘留（須確認）",
+      "confirmResidualTitleSingle": "清殘留 · {{name}}",
+      "confirmResidualSingle": "「{{name}}」乃前次歸檔未盡之殘留目錄（已有備份，刪前亦留備），確認則盡除之。",
+      "confirmResidualBatchDesc": "此 {{count}} 處皆前次歸檔未盡之殘留目錄（刪前留備），確認則盡除並釋 {{size}}。",
+      "confirmMixedResidualBatchDesc": "將清此 {{count}} 閒置副本（內有 {{residualCount}} 處歸檔殘留，刪前留備），計釋 {{size}}。",
+      "archiveMainBranchTip": "歸檔當前務並切回 {{branch}}",
+      "archiveMainAutoDesc": "歸檔則移出諸務之列，並自主將主目錄由 {{current}} 切回 {{branch}} 分支。",
+      "archiveMainOptionalCarryDesc": "主目錄尚有 {{count}} 處未提交改動，默留當前分支並僅歸檔此務。",
+      "archiveMainCarrySwitchCheckbox": "留此改動並切回 {{branch}}",
+      "archiveMainCarrySwitchDesc": "將留此 {{count}} 處未提交改動，切主目錄回 {{branch}} 分支並歸檔此務。",
+      "archiveMainBlockedSessionsDesc": "尚有他務未歸檔而用主目錄，將留當前分支並僅歸檔此務。",
+      "archiveMainBlockedOccupiedDesc": "{{branch}} 分支現為他 worktree 所占，未可自切，將留當前分支並僅歸檔此務。",
+      "archiveMainBlockedDirtyDesc": "主目錄有 {{count}} 處未提交改動與 {{branch}} 分支相抵，將留當前分支並僅歸檔此務。",
+      "archiveMainBlockedOtherDesc": "主目錄暫不宜自切回 {{branch}} 分支，將留當前分支並僅歸檔此務。",
+      "archiveMainConfirmSwitch": "歸檔並切回 {{branch}}",
+      "archiveMainConfirmOnly": "僅歸檔",
+      "archiveMainSwitchFallback": "此務已歸檔，然主目錄未能自切回 {{branch}} 分支"
     }
   },
   "effortLevels": {

@@ -181,6 +181,8 @@ export interface CindySlotDeps {
   };
 }
 
+type GhostEvaluationModelRow = { id: string; provider_id: string; name: string; source?: 'cindy' | 'own'; subscription?: boolean };
+
 const MAX_PROMPT_LEN = 4000;
 
 const MAX_EDIT_SOURCES = 4;
@@ -432,9 +434,11 @@ export class GhostCindySlot {
           },
         });
         if (result.ok !== true) return result as GhostPipeModelResult;
-        if (p.kind === 'list_models') return { ok: true, models: (result.models as Array<{id: string; provider_id: string; name: string}>).map(m => ({ model: m.id, providerId: m.provider_id, name: m.name })) } as GhostPipeModelResult;
-        const { estimated_cost, ...rest } = result;
-        return { ...rest, ok: true, model: String(result.model), usage: result.usage, estimatedCost: estimated_cost } as GhostPipeModelResult;
+        if (p.kind === 'list_models') return { ok: true, models: (result.models as GhostEvaluationModelRow[]).map(m => ({ model: m.id, providerId: m.provider_id, name: m.name,
+          ...(m.source ? { source: m.source } : {}), ...(m.subscription !== undefined ? { subscription: m.subscription } : {}) })) } as GhostPipeModelResult;
+        const { estimated_cost, provider_id, ...rest } = result;
+        return { ...rest, ok: true, model: String(result.model), ...(typeof provider_id === 'string' ? { providerId: provider_id } : {}),
+          usage: result.usage, estimatedCost: estimated_cost } as GhostPipeModelResult;
       } catch {
         return { ok: false, errorCode: 'INTERNAL', message: '模型调用未完成' };
       } finally {

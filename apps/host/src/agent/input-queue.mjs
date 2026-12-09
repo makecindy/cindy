@@ -1,7 +1,7 @@
 import { assertSshInputFields, assertSshQueuedInput, currentSshEnqueue, runWithSshDispatch } from '../ssh/task-dispatch.ts';
 import { dispatchExclusiveTurn } from './exclusive-turn-dispatch.js';
 import { markManualInterrupt, isKnownOrcaWorkerSession } from '../../../desktop/src/main/maker-ipc/orcaManualInterrupt.ts';
-import { createHostSessionAbort } from './session-stop.ts';
+import { createDirectAbortReconcile, createHostSessionAbort } from './session-stop.ts';
 import { holdError, releaseFailure } from './profile-hold.ts';
 import { withSessionRouteLock } from '../../../desktop/src/main/localDb/sessionRouteLock.ts';
 import { AgentInputCoordinator } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
@@ -691,12 +691,40 @@ export function createInputQueue(deps) {
       }
       return project(coordinator.getProjection(id));
     }
+    const pauseGoalForStop = id => profileHold ? undefined : deps.beforeGoalStop?.(id);
+    const liveSessionOf = id => {
+      try { return deps.getMaker()?.getSession(id) ?? null; } catch { return null; }
+    };
+    const directAbort = createDirectAbortReconcile({
+      isCurrent,
+      isTurnRunning: id => executor.isRunning(id),
+      readLiveTurn: id => {
+        const session = liveSessionOf(id);
+        return session ? { session, generation: session.getTurnGeneration?.() ?? null } : undefined;
+      },
+      reconcileIdle: id => executor.reconcileIdle(id),
+    });
     const abortSession = createHostSessionAbort({
       markManualInterrupt: (id, reason) => { if (isKnownOrcaWorkerSession(id)) markManualInterrupt(id, reason); },
-      pauseGoal: id => profileHold ? undefined : deps.beforeGoalStop?.(id),
+      pauseGoal: pauseGoalForStop,
       resetAutoResume: id => autoResume.resetForExplicitStop(id),
       isLive: id => executor.isRunning(id) || Boolean(deps.getMaker()?.getSession(id)),
-      abortTurn: id => coordinatorDeps.abortSession(id),
+      captureBoundary: id => {
+        const session = liveSessionOf(id);
+        return { session, turn: session?.getTurnGeneration?.() ?? null, interactions: deps.interactions?.captureSessionBinding?.(id) };
+      },
+      abortTurn: id => directAbort.around(id, () => coordinatorDeps.abortSession(id)),
+      settlePendingInteractions: (id, boundary) => {
+        if (closing || !isCurrent()) return;
+        const live = liveSessionOf(id);
+        const sameSession = live !== null && live === boundary.session;
+        if (!sameSession || (live.getTurnGeneration?.() ?? null) === boundary.turn) {
+          deps.interactions?.settlePendingForBinding?.(boundary.interactions, 'session_aborted');
+        }
+        if (sameSession && !states.get(id)?.closed) {
+          coordinator.wakeSession(id, 'abort-interactions-settled');
+        }
+      },
     });
     if (deps.createContextRecoveryRollover) {
       rollover = deps.createContextRecoveryRollover({
@@ -864,8 +892,9 @@ export function createInputQueue(deps) {
         assertCurrent();
         companionResourceRefreshes.set(id, {});
       },
-      async withTaskInputSuspended(ids, work) {
+      async withTaskInputSuspended(ids, work, admit) {
         assertCurrent();
+        if (admit && !admit()) return undefined;
         const targets = ids.map(stateFor);
         for (const state of targets) {
           state.removalHolds += 1;
@@ -885,6 +914,7 @@ export function createInputQueue(deps) {
       }),
       sessionDbAgentKind: id => executor.sessionDbAgentKind(id),
       recordRuntimeControlError: (id, data) => executor.recordRuntimeControlError(id, data),
+      recordStartupError: (id, message, requestId, category) => executor.recordStartupError(id, message, requestId, category),
       discardWorkingDirectoryRecovery: id => executor.discardWorkingDirectoryRecovery(id),
       liveHistory: id => executor.liveHistory(id),
       startPorts: () => executor.startPorts,
@@ -1698,6 +1728,9 @@ export function createInputQueue(deps) {
       whenTurnErrorPersisted: (id, persistId) => executor.whenTurnErrorPersisted?.(id, persistId) ?? Promise.resolve(),
       getHistoryToolName: (id, toolUseId) => executor.getHistoryToolName?.(id, toolUseId) ?? '',
       hasPendingQueuedWork: id => coordinator.hasPendingQueuedWork(id),
+      hasQueuedItems: id => coordinator.hasQueuedItemWhere(id, () => true, { includeRecovery: true }),
+      resetAutoResumeForExplicitStop: id => autoResume.resetForExplicitStop(id),
+      pauseGoalForExplicitStop: pauseGoalForStop,
       async disposeSession(id, options) {
         assertCurrent();
         const state = stateFor(id);
@@ -1733,6 +1766,7 @@ export function createInputQueue(deps) {
       scanIdleRelease: async () => { await idleRelease?.scanNow(); },
       beginStop() {
         closing = true;
+        directAbort.dispose();
         turnNotificationRegistry.clearAll();
         coordinator.disposeRemoteStartupRecoveries();
         routeStartup.abort(createIpcError('PRECONDITION_FAILED', 'Host account changed; runtime selection was not changed'));
