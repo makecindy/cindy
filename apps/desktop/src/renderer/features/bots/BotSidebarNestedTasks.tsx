@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type MouseEvent } from 'react';
-import { ArrowUpRight, ChevronDown, ChevronRight, Users } from 'lucide-react';
+import { ArrowUpRight, Check, ChevronDown, ChevronRight, Users } from 'lucide-react';
+import { isSharedTaskPeer } from '@cindy/device-link';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
@@ -7,8 +8,11 @@ import { AttentionDot } from '@/components/sidebar/AttentionDot';
 import { Tip } from '@/components/ui/tooltip';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { useSessionLifecycleActions } from '@/features/cc-agent/hooks/useSessionLifecycleActions';
+import { isEmptyDraftSession } from '@/features/cc-agent/lib/sessionDisplayTitle';
 import { SIDEBAR_LIST_ROW_ACTIVE_CLASS } from '@/features/cc-agent/sidebar/listRowStyle';
 import { SectionCollapse } from '@/features/cc-agent/sidebar/SectionCollapse';
+import { SessionAction } from '@/features/cc-agent/sidebar/SessionItem';
+import { SessionSnoozeAction, useSessionSnooze } from '@/features/cc-agent/sidebar/SessionSnoozeAction';
 import { finishSessionDrag, startSessionDrag } from '@/features/cc-agent/splitGroupDnd';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { openBotGlanceTab } from '@/features/right-sidebar/lib/openBotGlanceTab';
@@ -31,6 +35,44 @@ import { BotTaskStatusIcon } from './BotTaskStatusIcon';
 import type { BotWorkspaceTaskItem, BotWorkspaceTasksSummary } from './useBotWorkspaceData';
 
 export const MAX_NESTED_VISIBLE = 4;
+
+export type CompletePartnerTask = (session: BotWorkspaceTaskItem['session']) => void | Promise<unknown>;
+
+function NestedTaskRowActions({ item, isActive, onCompleteTask, onOpen }: {
+  item: BotWorkspaceTaskItem;
+  isActive: boolean;
+  onCompleteTask?: CompletePartnerTask;
+  onOpen: (event: MouseEvent<HTMLButtonElement>) => void;
+}) {
+  const { t } = useTranslation();
+  const [snoozeOpen, setSnoozeOpen] = useState(false);
+  const snoozeAction = useSessionSnooze(item.session);
+  const canHandleInbox = item.bucket === 'inbox' && item.session.status === 'active' &&
+    !isSharedTaskPeer(item.session.deviceLinkDeviceId ?? '');
+
+  return (
+    <div className={cn(
+      'flex shrink-0 items-center gap-0.5 overflow-visible transition-opacity',
+      snoozeOpen
+        ? 'w-auto pr-1 opacity-100'
+        : 'pointer-events-none w-0 opacity-0 group-hover/nested:pointer-events-auto group-hover/nested:w-auto group-hover/nested:pr-1 group-hover/nested:opacity-100 group-focus-within/nested:pointer-events-auto group-focus-within/nested:w-auto group-focus-within/nested:pr-1 group-focus-within/nested:opacity-100',
+    )}>
+      <SessionAction label={t('bots.workspace.openInMain')} isActive={isActive} onClick={onOpen}>
+        <ArrowUpRight size={12} aria-hidden />
+      </SessionAction>
+      {canHandleInbox && onCompleteTask ? (
+        <>
+          <SessionSnoozeAction action={snoozeAction} session={item.session} isActive={isActive} onOpenChange={setSnoozeOpen} />
+          {!isEmptyDraftSession(item.session) ? (
+            <SessionAction label={t('ccAgent.sidebar.inbox.complete')} isActive={isActive} onClick={() => void onCompleteTask(item.session)}>
+              <Check size={14} strokeWidth={2} aria-hidden />
+            </SessionAction>
+          ) : null}
+        </>
+      ) : null}
+    </div>
+  );
+}
 
 interface NestedTaskContextMenuState {
   item: BotWorkspaceTaskItem;
@@ -215,6 +257,7 @@ export interface BotSidebarNestedTasksProps {
   expanded: boolean;
   activeTaskId: string | null;
   now: number;
+  onCompleteTask?: CompletePartnerTask;
 }
 
 export function BotSidebarNestedTasks({
@@ -227,6 +270,7 @@ export function BotSidebarNestedTasks({
   expanded,
   activeTaskId,
   now,
+  onCompleteTask,
 }: BotSidebarNestedTasksProps) {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -381,26 +425,15 @@ export function BotSidebarNestedTasks({
                   </span>
                   <span className="flex shrink-0 items-center gap-1">
                     {age ? (
-                      <span className="text-11 tabular-nums text-[var(--sidebar-list-muted)] transition-opacity group-hover/nested:opacity-0 group-focus-within/nested:opacity-0">
+                      <span className="text-11 tabular-nums text-[var(--sidebar-list-muted)] group-hover/nested:hidden group-focus-within/nested:hidden">
                         {age}
                       </span>
                     ) : null}
                   </span>
                 </button>
 
-                <Tip text={t('bots.workspace.openInMain')}>
-                  <button
-                    type="button"
-                    aria-label={t('bots.workspace.openInMain')}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      void openTaskInMain(item, isSidebarNewWindowActivation(event));
-                    }}
-                    className="pointer-events-none absolute right-1 flex h-6 w-6 shrink-0 items-center justify-center rounded text-[var(--sidebar-list-muted)] opacity-0 transition-opacity hover:bg-[var(--surface-chip)] hover:text-[var(--text-primary)] focus-visible:pointer-events-auto focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover/nested:pointer-events-auto group-hover/nested:opacity-100"
-                  >
-                    <ArrowUpRight size={12} aria-hidden />
-                  </button>
-                </Tip>
+                <NestedTaskRowActions item={item} isActive={isActive} onCompleteTask={onCompleteTask}
+                  onOpen={(event) => void openTaskInMain(item, isSidebarNewWindowActivation(event))} />
               </div>
             );
           })}
@@ -449,12 +482,14 @@ export function BotIconStripActiveTasks({
   activeTaskId,
   now,
   onToggleExpand,
+  onCompleteTask,
 }: {
   entries: readonly IconStripPartnerTaskEntry[];
   expanded: boolean;
   activeTaskId: string | null;
   now: number;
   onToggleExpand: () => void;
+  onCompleteTask?: CompletePartnerTask;
 }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -631,26 +666,15 @@ export function BotIconStripActiveTasks({
                 </span>
                 <span className="flex shrink-0 items-center gap-1">
                   {age ? (
-                    <span className="text-11 tabular-nums text-[var(--sidebar-list-muted)] transition-opacity group-hover/nested:opacity-0 group-focus-within/nested:opacity-0">
+                    <span className="text-11 tabular-nums text-[var(--sidebar-list-muted)] group-hover/nested:hidden group-focus-within/nested:hidden">
                       {age}
                     </span>
                   ) : null}
                 </span>
               </button>
 
-              <Tip text={t('bots.workspace.openInMain')}>
-                <button
-                  type="button"
-                  aria-label={t('bots.workspace.openInMain')}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    void openTaskInMain(item, isSidebarNewWindowActivation(event));
-                  }}
-                  className="pointer-events-none absolute right-1 flex h-6 w-6 shrink-0 items-center justify-center rounded text-[var(--sidebar-list-muted)] opacity-0 transition-opacity hover:bg-[var(--surface-chip)] hover:text-[var(--text-primary)] focus-visible:pointer-events-auto focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover/nested:pointer-events-auto group-hover/nested:opacity-100"
-                >
-                  <ArrowUpRight size={12} aria-hidden />
-                </button>
-              </Tip>
+              <NestedTaskRowActions item={item} isActive={isActive} onCompleteTask={onCompleteTask}
+                onOpen={(event) => void openTaskInMain(item, isSidebarNewWindowActivation(event))} />
             </div>
           );
         })}
