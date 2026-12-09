@@ -1223,6 +1223,18 @@ export class GhostNodeRuntimeBroker {
     }
 
     const harnessProxy = await this.resolveChildHarnessProxy(ghostId, message.entry);
+    const current = this.deps.getGhost(ghostId);
+    if (
+      this.workers.get(GhostNodeRuntimeBroker.keyOf(ghostId, entry.entryRel)) !== entry
+      || this.stoppedGhosts.has(ghostId)
+      || !current
+      || nodeInstallIdentity(current) !== entry.installIdentity
+      || !this.ownerScopeUsable(ghostId, entry.ownerScopeSnapshot)
+      || (message.rpcId !== undefined && !this.isLiveBoundRpc(entry, message.rpcId))
+    ) {
+      fail('插件状态已变化，子进程不再启动');
+      return;
+    }
     let proc: NodeWorkerProcess;
     try {
       proc = this.deps.spawnChildProcess(
