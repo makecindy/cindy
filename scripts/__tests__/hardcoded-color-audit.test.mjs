@@ -262,7 +262,7 @@ test('Markdown link exclusions survive mixed prose and fenced examples', () => {
     '```ts',
     'type Example = { color: "#fff" };',
     '```',
-  ].join('\\n');
+  ].join('\n');
   assert.deepEqual(inspect('docs/design-rules/design-governance.md', source), []);
 });
 
