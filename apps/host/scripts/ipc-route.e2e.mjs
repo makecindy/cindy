@@ -49,9 +49,11 @@ function formatExitContext(code, signal, elapsedMs) {
 
 function launch() {
   const startedAt = performance.now();
+  const sourceImports = ['--import', 'tsx', '--import', './src/loaders/register-raw.mjs'];
+  if (env.CINDY_TEST_SLOW_FS === '1') sourceImports.push('--import', './src/loaders/test-slow-fs.ts');
   const child = spawn(releaseDir ? path.join(releaseDir, 'bin', process.platform === 'win32' ? 'node.exe' : 'node') : process.execPath,
     releaseDir ? [path.join(releaseDir, 'bin/host.mjs'), 'serve']
-      : ['--import', 'tsx', '--import', './src/loaders/register-raw.mjs', 'src/main.ts', 'serve'], {
+      : [...sourceImports, 'src/main.ts', 'serve'], {
       cwd: releaseDir ? profile : appDir, env, stdio: ['ignore', 'pipe', 'pipe'],
     });
   children.add(child);
@@ -113,17 +115,23 @@ try {
   };
   const pinnedProxy = createHostIpcProxy({ baseUrl: endpoint.baseUrl, token, instanceId: endpoint.instanceId, fetch: recording,
     readOwner: signedOut, applyAuthState: () => undefined, log: message => logs.push(message) });
-  for (const entry of HOST_IPC_ENTRIES) {
+  const registry = new Map(HOST_IPC_ENTRIES.map(entry => [entry.channel, entry]));
+  const moveEntry = registry.get('maker:input:move');
+  assert.ok(moveEntry);
+  await assert.rejects(pinnedProxy.invoke(moveEntry, ['e2e-session', 'e2e-input', 0]), { code: 'OWNER_CHANGED' });
+  assert.deepEqual(sent, []);
+
+  const signedOutEntries = HOST_IPC_ENTRIES.filter(entry => entry !== moveEntry);
+  for (const entry of signedOutEntries) {
     await assert.rejects(pinnedProxy.invoke(entry, ['e2e-session']), { code: 'PRECONDITION_FAILED' }, entry.channel);
   }
   const upgradedScheduleChannels = new Set([
     'maker:schedule:create', 'maker:schedule:get', 'maker:schedule:list',
     'maker:schedule:list-runs', 'maker:schedule:update',
   ]);
-  const registry = new Map(HOST_IPC_ENTRIES.map(entry => [entry.channel, entry]));
   assert.deepEqual(sent.map(({ path, contract }) => ({ path, contract })), [
     { path: HOST_IPC_MANIFEST_PATH, contract: undefined },
-    ...HOST_IPC_ENTRIES.map(entry => {
+    ...signedOutEntries.map(entry => {
       const channel = upgradedScheduleChannels.has(entry.channel) ? `${entry.channel}:v2` : entry.channel;
       return { path: hostIpcPath(channel), contract: hostIpcFingerprint(registry.get(channel)) };
     }),
