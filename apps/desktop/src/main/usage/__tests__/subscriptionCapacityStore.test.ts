@@ -252,6 +252,25 @@ describe('SubscriptionCapacityStore & runtime extraction', () => {
       .toMatchObject([{ poolKey: CAPACITY_WEEKLY_POOL_KEY, status: 'ready', fullUsd: 75 }]);
   });
 
+  it('rejects cross-pool Antigravity capacity attribution when only a lone non-matching named pool is live', () => {
+    const store = new SubscriptionCapacityStore(() => path.join(tmpDir, 'lone-claude-agy-pool.json'), 0);
+    const now = Date.UTC(2026, 11, 2, 12);
+    const claudeWindow = { label: 'Claude Models · Weekly', remainingPercent: 100, resetsAt: now + 7 * 86_400_000 };
+    observePluginEngineCapacityQuota('antigravity:agy', 'default', { updatedAt: now, windows: [claudeWindow] }, now, store);
+    expect(recordSubscriptionCapacityTurn({
+      sessionId: 'capacity-agy-gemini', agentKind: 'acp', providerId: pluginEngineProviderId('antigravity:agy'),
+      model: 'gemini-flash', billingRoute: 'subscription', atMs: now + 1_000,
+      money: { amount: 15, currency: 'USD', kind: 'actual-cost', approximate: false },
+      tokens: { inputTokens: 90_000, outputTokens: 10_000, cacheReadTokens: 0, cacheCreateTokens: 0 },
+    }, store)).toBe(false);
+    expect(recordSubscriptionCapacityTurn({
+      sessionId: 'capacity-agy-claude', agentKind: 'acp', providerId: pluginEngineProviderId('antigravity:agy'),
+      model: 'claude-opus-4-6', billingRoute: 'subscription', atMs: now + 1_500,
+      money: { amount: 15, currency: 'USD', kind: 'actual-cost', approximate: false },
+      tokens: { inputTokens: 90_000, outputTokens: 10_000, cacheReadTokens: 0, cacheCreateTokens: 0 },
+    }, store)).toBe(true);
+  });
+
   it('does not attribute a second engine or expose a legacy coding-plan pool keyed only by provider', () => {
     const fileFor = () => path.join(tmpDir, 'unverified-provider.json');
     const store = new SubscriptionCapacityStore(fileFor, 0);
@@ -650,6 +669,64 @@ describe('SubscriptionCapacityStore & runtime extraction', () => {
     );
     expect(polluted).toBe(false);
     expect(store.readPoolRecords('anthropic:default')[0]?.active?.segmentUsd).toBe(0);
+  });
+
+  it.each(['openai-web', 'codex-app-server'].flatMap(first =>
+    ['both', 'first', 'second', 'neither'].map(resetReports => ({ first, resetReports })),
+  ))('keeps the $first baseline across restart with resets reported by $resetReports', ({ first, resetReports }) => {
+    const file = () => path.join(tmpDir, 'capacity.json');
+    const now = Date.now();
+    const reset = Math.floor(now / 1000) + 86_400;
+    const scope = 'openai:default';
+    let store = new SubscriptionCapacityStore(file);
+    const observe = (source: string, usedPercent: number, at: number, resetsAt: number | null = reset) => {
+      const bucket = { limitId: 'codex', source, secondary: { usedPercent, windowMinutes: 10_080, resetsAt } };
+      if (source === 'openai-web') observeCodexProviderCapacityQuota('openai', bucket, at, store);
+      else observeCodexCapacityQuota('default', { appServerBuckets: { codex: bucket } }, at, store);
+    };
+    const baseline = first === 'openai-web' ? 49 : 65;
+    const second = first === 'openai-web' ? 'codex-app-server' : 'openai-web';
+    const firstReset = ['both', 'first'].includes(resetReports) ? reset : null;
+    const secondReset = ['both', 'second'].includes(resetReports) ? reset : null;
+    observe(first, baseline, now, firstReset);
+    store.recordTurn({ accountScopeKey: scope, poolKey: 'weekly', atMs: now + 1, usd: 10, tokens: 1_000 });
+    store.flush();
+    store = new SubscriptionCapacityStore(file);
+    observe(second, baseline === 49 ? 65 : 49, now + 2, secondReset);
+    expect(store.readPoolRecords(scope)[0]).toMatchObject({
+      active: { baselineUsedPercent: baseline, segmentUsd: 10 }, samples: [],
+    });
+    observe(first, baseline + 20, now + 3, firstReset);
+    expect(store.readEstimate(scope, 'weekly', { nowMs: now + 3 })).toMatchObject({ status: 'ready', fullUsd: 50 });
+    const nextWindow = firstReset ? reset * 1000 + 1 : now + 604_800_000 + 4;
+    observe(second, 1, nextWindow, Math.floor(nextWindow / 1000) + 604_800);
+    expect(store.readPoolRecords(scope)[0]).toMatchObject({
+      active: { baselineUsedPercent: 1, quotaSource: second }, samples: [{ fullUsd: 50 }],
+    });
+    store.flush();
+  });
+
+  it('retains a bound capacity pool after restart and clears it on conflicting or unknown identity', () => {
+    const file = () => path.join(tmpDir, 'account.json');
+    const scope = 'openai:default';
+    let store = new SubscriptionCapacityStore(file);
+    const seed = () => store.observeQuota({ accountScopeKey: scope, poolKey: 'weekly',
+      usedPercent: 20, resetsAtMs: null, atMs: Date.now(), windowMinutes: 10_080 });
+    store.reconcileCodexAccount(scope, 'account-a', null);
+    seed();
+    store.flush();
+    store = new SubscriptionCapacityStore(file);
+    store.reconcileCodexAccount(scope, 'account-a', null);
+    expect(store.readPoolRecords(scope)).toHaveLength(1);
+    store.reconcileCodexAccount(scope, 'account-a', 'account-b');
+    expect(store.readPoolRecords(scope)).toEqual([]);
+    seed();
+    store.reconcileCodexAccount(scope, 'account-b', null);
+    expect(store.readPoolRecords(scope)).toEqual([]);
+    seed();
+    store.reconcileCodexAccount(scope, null, null);
+    expect(store.readPoolRecords(scope)).toEqual([]);
+    store.flush();
   });
 
   it('calibrates Codex from the generic bucket without mixing model-specific turns or quota updates', () => {

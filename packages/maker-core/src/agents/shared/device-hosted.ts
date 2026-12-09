@@ -149,6 +149,9 @@ export function deviceHostedEnvironmentNote(hosted: DeviceHostedSession, _localW
     lines.push(`Additional workspace directories: ${[...new Set([...hosted.extraDirs, ...hosted.writableDirs])].map((dir) => `\`${dir}\``).join(', ')}.`);
   }
   lines.push(`Is a git repository: ${hosted.isGitRepo ? 'yes' : 'no'}.`);
+  if (hosted.mcpServers.includes('cindy')) {
+    lines.push('To show a local screenshot or image in your reply, prefer the Cindy media tool when available: call import_image with the workspace-relative path, then embed the returned xdt_image_urls entry as a Markdown image.');
+  }
   if (hosted.personalInstructions?.trim()) {
     lines.push('', "# The user's personal instructions", hosted.personalInstructions.trim());
   }

@@ -236,6 +236,80 @@ describe("WecomIM routing and ownership", () => {
     });
   });
 
+  it.each(["sendText", "sendMarkdownText"] as const)("stops %s after the caller is revoked between chunks", async (send) => {
+    const { host } = createHost();
+    const client = new FakeClient();
+    const im = new WecomIM(host, { clientFactory: () => client as never });
+    let revoked = false;
+    client.sendMessage.mockImplementationOnce(async () => {
+      revoked = true;
+      return {};
+    });
+    await im.init();
+    try {
+      await expect(im[send]("owner", "line\n".repeat(5000), {
+        assertCurrent: () => { if (revoked) throw new Error("CALLER_CHANGED"); },
+      })).rejects.toMatchObject({ code: "DELIVERY_UNKNOWN", cause: new Error("CALLER_CHANGED") });
+      expect(client.sendMessage).toHaveBeenCalledOnce();
+    } finally {
+      await im.dispose();
+    }
+  });
+
+  it.each(["none", "active", "passive"] as const)("preserves WeCom delivery after %s acknowledgement", async (acknowledged) => {
+    const { host, secrets } = createHost();
+    secrets.set("wecom-owner-user-id", "owner");
+    const client = new FakeClient();
+    const im = new WecomIM(host, { clientFactory: () => client as never });
+    const error = new Error("request failed");
+    if (acknowledged === "active") client.sendMessage.mockResolvedValueOnce({});
+    client.sendMessage.mockRejectedValueOnce(error);
+    await im.init();
+    try {
+      if (acknowledged === "passive") {
+        client.emit("message.text", message({ id: "trigger", sender: "owner", text: "request" }));
+        await flush();
+      }
+      const result = im.sendMarkdownText("owner", "line\n".repeat(5000));
+      if (acknowledged === "none") {
+        await expect(result).rejects.toBe(error);
+      } else {
+        await expect(result).rejects.toMatchObject({ code: "DELIVERY_UNKNOWN", cause: error });
+      }
+      expect(client.replyStream).toHaveBeenCalledTimes(acknowledged === "passive" ? 1 : 0);
+      expect(client.sendMessage).toHaveBeenCalledTimes(acknowledged === "active" ? 2 : 1);
+    } finally {
+      await im.dispose();
+    }
+  });
+
+  it("blocks attachment delivery when the caller changes during upload", async () => {
+    const { host } = createHost();
+    const client = new FakeClient();
+    const im = new WecomIM(host, { clientFactory: () => client as never });
+    const mediaDir = join(tmpdir(), randomUUID());
+    const file = join(mediaDir, "report.txt");
+    let revoked = false;
+    client.uploadMedia.mockImplementationOnce(async () => {
+      revoked = true;
+      return { media_id: "media-1" };
+    });
+    try {
+      await mkdir(mediaDir);
+      await writeFile(file, "attachment");
+      await im.init();
+      await expect(im.sendFile("owner", file, "report.txt", {
+        usePendingFrame: false,
+        deliveryCurrent: () => !revoked,
+      })).resolves.toEqual({ ok: false, reason: "SEND_FAIL" });
+      expect(client.uploadMedia).toHaveBeenCalledOnce();
+      expect(client.sendMediaMessage).not.toHaveBeenCalled();
+    } finally {
+      await im.dispose();
+      await rm(mediaDir, { recursive: true, force: true });
+    }
+  });
+
   it("starts a passive stream before the turn and finalizes the same stream", async () => {
     const { host, secrets } = createHost();
     secrets.set("wecom-owner-user-id", "owner");

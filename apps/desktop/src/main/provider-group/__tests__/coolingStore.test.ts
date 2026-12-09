@@ -97,6 +97,19 @@ describe('mergeCooling', () => {
 describe('writeProviderGroupCooling (real file)', () => {
   beforeEach(() => { caseDir = fs.mkdtempSync(path.join(tmpDir, 'case-')); });
 
+  it('persists plugin-group device keys without widening ordinary or remote group validation', async () => {
+    const providerId = 'acp-plugin:_ns__org__example:engine';
+    const member = 'device:' + 'd'.repeat(128) + ':' + providerId;
+    const until = Date.now() + 60_000;
+    const expected = { [providerId]: { [member]: { 'model:example-model': until } } };
+    await coolingStore.writeProviderGroupCooling({
+      [providerId]: { ...expected[providerId], ['share:peer:' + providerId]: { '': until },
+        ['device:peer:acp-plugin:example:engine']: { '': until } },
+    });
+    expect(coolingStore.readProviderGroupCooling()).toEqual(expected);
+    expect(JSON.parse(fs.readFileSync(path.join(caseDir, 'provider-group-cooling.json'), 'utf8')).cooling).toEqual(expected);
+  });
+
   it('clears an account after pending writes without reviving its cooldown on restart', async () => {
     const until = Date.now() + 3_600_000;
     const oldWrite = coolingStore.writeSubscriptionAccountCooling({ anthropic: {

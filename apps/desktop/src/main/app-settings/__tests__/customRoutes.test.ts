@@ -273,12 +273,19 @@ describe('manageAppModels customRoutes editing', () => {
     expect(stored()[0]?.candidates).toEqual([expect.objectContaining({ merged: { id: auto.id, model: expect.any(String) }, tier: 'primary' })]);
 
     const autoErrors = await Promise.all([
-      call({ action: 'updateMerged', routeId: auto.id, name: '改名' }),
       call({ action: 'updateMerged', routeId: auto.id, sources: [{ providerId: 'openai' }] }),
       call({ action: 'updateMerged', routeId: auto.id, sources: [{ providerId: 'openai' }, { providerId: 'openai-work' }, { providerId: 'other' }] }),
       call({ action: 'deleteMerged', routeId: auto.id }),
     ]);
-    expect(autoErrors.map((item) => item.errorCode)).toEqual(['NOT_EDITABLE', 'MEMBERS_FIXED', 'MEMBERS_FIXED', 'NOT_EDITABLE']);
+    expect(autoErrors.map((item) => item.errorCode)).toEqual(['MEMBERS_FIXED', 'MEMBERS_FIXED', 'NOT_EDITABLE']);
+
+    const renamedAuto = await call({ action: 'updateMerged', routeId: auto.id, name: '主力 OpenAI (2)' });
+    expect(renamedAuto).toMatchObject({ updated: true, route: { id: auto.id, name: '主力 OpenAI (2)', auto: true, customName: true } });
+    expect(readModelGroupsConfig().autoName).toEqual({ [auto.id]: '主力 OpenAI (2)' });
+    const resetAuto = await call({ action: 'updateMerged', routeId: auto.id, name: null });
+    expect(resetAuto).toMatchObject({ updated: true, route: { id: auto.id, name: auto.name, auto: true } });
+    expect(resetAuto.route.customName).toBeUndefined();
+    expect(readModelGroupsConfig().autoName).toBeUndefined();
 
     const reordered = await call({ action: 'updateMerged', routeId: auto.id, strategy: 'weighted', autoSwitch: false,
       sources: [{ providerId: 'openai-work', weight: 5 }, { providerId: 'openai', off: true }] });
@@ -303,8 +310,9 @@ describe('manageAppModels customRoutes editing', () => {
       call({ action: 'updateMerged', routeId: mine.route.id, sources: [{ providerId: 'missing' }] }),
       call({ action: 'updateMerged', routeId: mine.route.id, sources: [{ providerId: 'openai', accountId: 'acct-1' }] }),
       call({ action: 'updateMerged', routeId: mine.route.id, hidden: true }),
+      call({ action: 'updateMerged', routeId: mine.route.id, name: null }),
     ]);
-    expect(memberErrors.map((item) => item.errorCode)).toEqual(['MEMBER_NEEDS_SETTINGS', 'SOURCE_NOT_AVAILABLE', 'MEMBER_NEEDS_SETTINGS', 'NOT_EDITABLE']);
+    expect(memberErrors.map((item) => item.errorCode)).toEqual(['MEMBER_NEEDS_SETTINGS', 'SOURCE_NOT_AVAILABLE', 'MEMBER_NEEDS_SETTINGS', 'NOT_EDITABLE', 'INVALID_INPUT']);
     expect(await call({ action: 'updateMerged', routeId: mine.route.id, name: '新名字',
       sources: [{ providerId: 'openai-work', tier: 'secondary' }, { providerId: 'relay', agentDeviceId: 'mac-2' }] })).toMatchObject({ updated: true });
     expect(readModelGroupsConfig().sourceRoutes?.find((route) => route.id === mine.route.id)).toMatchObject({

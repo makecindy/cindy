@@ -1,3 +1,5 @@
+import { remoteAgentBusyReason } from '../../shared/remoteAgentLimits.js';
+
 export class BotCapabilityRefreshDeferredError extends Error {
   readonly code = 'PRECONDITION_FAILED';
 
@@ -91,7 +93,7 @@ export function createBotCompactRuntimeRefreshCoordinator(
   >();
   const inFlight = new Map<string, {
     entry: { session: BotCompactRuntimeSession; boundary: BotCompactBoundary };
-    operation: Promise<BotRuntimeRefreshAttempt>;
+    operation: Promise<BotRuntimeRefreshAttempt | Error>;
   }>();
 
   function noteBoundary(session: BotCompactRuntimeSession): BotCompactBoundary {
@@ -110,9 +112,9 @@ export function createBotCompactRuntimeRefreshCoordinator(
     return boundary;
   }
 
-  async function attemptForSend(
+  async function attemptRefresh(
     session: BotCompactRuntimeSession,
-  ): Promise<BotRuntimeRefreshAttempt> {
+  ): Promise<BotRuntimeRefreshAttempt | Error> {
     const entry = pending.get(session.id);
     if (!entry || entry.session !== session || entry.boundary.sessionInstanceId !== session.instanceId) {
       return 'not-bot';
@@ -121,7 +123,7 @@ export function createBotCompactRuntimeRefreshCoordinator(
     if (existing) {
       if (existing.entry === entry) return existing.operation;
       await existing.operation;
-      return attemptForSend(session);
+      return attemptRefresh(session);
     }
     if (
       session.isTurnRunning()
@@ -148,6 +150,8 @@ export function createBotCompactRuntimeRefreshCoordinator(
         deps.onError?.(session.id, error);
         const current = pending.get(session.id);
         if (current === entry || !current) deps.onReady?.(session.id);
+        const limit = remoteAgentBusyReason(error);
+        if (limit === 'DEVICE_LIMIT' || limit === 'TOTAL_LIMIT') return new Error(`[REMOTE_AGENT_BUSY] [${limit}]`);
         return 'refresh-failed' as const;
       })
       .finally(() => {
@@ -177,10 +181,14 @@ export function createBotCompactRuntimeRefreshCoordinator(
   return {
     noteBoundary,
     async attempt(session: BotCompactRuntimeSession): Promise<BotCompactRuntimeRefreshOutcome> {
-      const outcome = await attemptForSend(session);
-      return outcome === 'refresh-failed' ? 'deferred' : outcome;
+      const outcome = await attemptRefresh(session);
+      return outcome instanceof Error || outcome === 'refresh-failed' ? 'deferred' : outcome;
     },
-    attemptForSend,
+    async attemptForSend(session: BotCompactRuntimeSession): Promise<BotRuntimeRefreshAttempt> {
+      const outcome = await attemptRefresh(session);
+      if (outcome instanceof Error) throw outcome;
+      return outcome;
+    },
     clearForClosedSession,
     isBlockedOnlyByBackgroundTasks,
     hasPending: (sessionId: string, session?: BotCompactRuntimeSession) => {

@@ -298,7 +298,7 @@ export class PluginMarketApi {
   private async readCatalogPage(options: { scope?: PluginScope | 'all'; query?: string; limit?: number;
     cursor?: string | null; counts?: boolean; sort?: string; filter?: PluginCatalogPage['filterApplied'] }): Promise<PluginCatalogRead> {
     const search = new URLSearchParams({ scope: options.scope ?? 'all', limit: String(options.limit ?? 12),
-      counts: String(options.counts !== false), usage: 'none' });
+      counts: String(options.counts !== false), usage: 'none', organizationAdopted: 'include' });
     if (options.query?.trim()) search.set('query', options.query.trim());
     if (options.cursor) search.set('cursor', options.cursor);
     if (options.sort) search.set('sort', options.sort);

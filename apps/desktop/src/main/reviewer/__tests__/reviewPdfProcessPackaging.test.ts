@@ -40,7 +40,7 @@ describe('Review PDF utility process packaging contract', () => {
     expect(controller).toContain('utilityProcess.fork');
     expect(controller).not.toContain('ELECTRON_RUN_AS_NODE');
     expect(controller).not.toContain('process.execPath');
-    expect(worker.indexOf("import './pdfNodeDomPolyfills.js'")).toBeLessThan(
+    expect(worker.indexOf("import './pdfNodeDomPolyfills.ts'")).toBeLessThan(
       worker.indexOf("import 'pdfjs-dist/legacy/build/pdf.worker.mjs'"),
     );
     expect(worker).toContain("import 'pdfjs-dist/legacy/build/pdf.worker.mjs'");

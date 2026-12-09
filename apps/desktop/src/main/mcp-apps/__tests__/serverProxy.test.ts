@@ -193,6 +193,7 @@ async function fixture(
   let owner: object = {};
   const writeCard = vi.fn();
   const host = new McpAppsHost({
+    localPluginEnvironment: () => undefined,
     owner: () => owner,
     config: () => config,
     readCard: async () => {
