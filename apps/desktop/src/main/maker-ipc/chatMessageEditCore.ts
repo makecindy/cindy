@@ -52,6 +52,7 @@ export function createChatMessageEdits(ports: {
     if (revision > (handledEditRerunRevisions.get(key) ?? 0)) handledEditRerunRevisions.set(key, revision);
   };
   const latestObservedEditRevisions = new Map<string, number>();
+  let stopGeneration = 0;
   const roomEditStopGenerations = new Map<string, number>();
   const messageEditStopGenerations = new Map<string, number>();
   const pendingEditStops = new Map<string, {
@@ -88,14 +89,14 @@ export function createChatMessageEdits(ports: {
     }
   };
   const cancelRoomPendingEditReruns = (roomId: string) => {
-    roomEditStopGenerations.set(roomId, (roomEditStopGenerations.get(roomId) ?? 0) + 1);
+    roomEditStopGenerations.set(roomId, ++stopGeneration);
     for (const [key, entry] of pendingEditReruns) {
       if (entry.room === roomId) pendingEditReruns.delete(key);
     }
   };
   const cancelMessagePendingEditReruns = (roomId: string, messageId: string) => {
     const key = messageEditKey(roomId, messageId);
-    messageEditStopGenerations.set(key, (messageEditStopGenerations.get(key) ?? 0) + 1);
+    messageEditStopGenerations.set(key, ++stopGeneration);
     retirePendingEditReruns(roomId, messageId);
   };
   const observeEditRevision = (
@@ -178,6 +179,7 @@ export function createChatMessageEdits(ports: {
         clientId: chatOperationId,
         rerunIfActive: z.boolean().optional(),
       }).strict().parse(input);
+      const stopGenerationAtStart = stopGeneration;
       const room = await groupRoom(i.groupId);
       const rerunKey = `${room}:${i.messageId}:${i.clientId}`;
       const msgKey = messageEditKey(room, i.messageId);
@@ -204,12 +206,8 @@ export function createChatMessageEdits(ports: {
       };
       const baselineAtStopRequest = i.rerunIfActive === false ? pendingRerunBaseline(i.expectedRevision + 1) : undefined;
       const atStopRequest = i.rerunIfActive === false ? inFlightContinuations(i.expectedRevision + 1) : [];
-      const stopGenAtCheck = {
-        room: roomEditStopGenerations.get(room) ?? 0,
-        message: messageEditStopGenerations.get(msgKey) ?? 0,
-      };
-      const stoppedSinceCheck = () => (roomEditStopGenerations.get(room) ?? 0) !== stopGenAtCheck.room
-        || (messageEditStopGenerations.get(msgKey) ?? 0) !== stopGenAtCheck.message;
+      const stoppedSinceCheck = () => (roomEditStopGenerations.get(room) ?? 0) > stopGenerationAtStart
+        || (messageEditStopGenerations.get(msgKey) ?? 0) > stopGenerationAtStart;
       if (!ports.self()) await ports.ensureRegistered?.();
       const now = Date.now();
       for (const [key, entry] of pendingEditReruns) {
@@ -599,6 +597,7 @@ export function createChatMessageEdits(ports: {
   return {
     editMessage, beforeStop, continueRound, onManualContinue, cancelMessagePendingEditReruns,
     observeMessageChange(room: string, messageId: string, deleted: boolean, data?: unknown) {
+      retirePlanning(room, messageId);
       if (deleted) return retirePendingEditReruns(room, messageId);
       const update = data as { revision?: unknown; message?: { revision?: unknown; content?: Message['content'] } } | undefined;
       observeEditRevision(room, messageId, update?.revision ?? update?.message?.revision, undefined,

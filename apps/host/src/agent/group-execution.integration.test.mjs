@@ -82,7 +82,7 @@ async function until(predicate, label) {
 }
 
 async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, startupLosses, extraRooms = 0,
-  loopback = false, roomKind = 'group', upload } = {}) {
+  loopback = false, roomKind = 'group', upload, decidePlan, beforeRequest, dropEditReceipt = false } = {}) {
   const profile = mkdtempSync(path.join(os.tmpdir(), 'cindy-g2-host-'));
   const sharedProfile = process.env.XDT_OFFICIAL_SHARED_PROFILE;
   delete process.env.XDT_OFFICIAL_SHARED_PROFILE;
@@ -324,7 +324,12 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
         for await (const chunk of req) chunks.push(chunk);
         const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : undefined;
         const route = req.url.slice(3);
+        await beforeRequest?.(route, req.method);
         const result = await request(route, undefined, req.method, body, req.headers['x-chat-actor']);
+        if (dropEditReceipt && req.method === 'PATCH' && body?.expectedRevision !== undefined) {
+          req.socket.destroy();
+          return;
+        }
         if (messagePost(route, req.method)) {
           await afterMessagePost?.(result.id);
           if (dropReceipt) {
@@ -452,10 +457,10 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
               }
               return readLocalActivity(id);
             },
-            decidePlan: async () => ({ needsPlan: true, steps: [
+            decidePlan: decidePlan ?? (async () => ({ needsPlan: true, steps: [
               { botId: botActor, task: 'Draft the proposal' }, { botId: peerActor, task: 'Review the proposal' },
               ...(crossDevicePlan ? [{ botId: botActor, task: 'Apply the review' }] : []),
-            ] }), log: { warn: (message, fields) => failures.push({ message, fields }) },
+            ] })), log: { warn: (message, fields) => failures.push({ message, fields }) },
           });
           if (upload) bindings.local.media.upload = upload;
           if (failCardRegistration) {
@@ -643,6 +648,80 @@ test('standalone Host edits a thread reply, reruns its active execution once, an
     assert.equal(f.requests.filter(r => r.method === 'PATCH').length, writes);
   } finally {
     f.hold(false);
+  }
+});
+
+test('a committed stop-only edit retires its Host planner after the PATCH receipt is lost', { timeout: 15_000 }, async t => {
+  const planning = Promise.withResolvers();
+  const decision = Promise.withResolvers();
+  const f = await fixture(t, { loopback: true, dropEditReceipt: true,
+    decidePlan: (_input, signal) => { planning.resolve(signal); return decision.promise; },
+  });
+  try {
+    await f.send('Keep the room subscription active', [f.botActor]);
+    const socket = f.sockets[0];
+    await until(() => socket.sent.some(m => m.type === 'subscribe' && m.scope === `conversation:${f.scope.id}`), 'room change subscription');
+    await f.send('Plan this work', [], true);
+    const signal = await planning.promise;
+    const source = f.messages.find(m => m.content.some(block => block.text === 'Plan this work'));
+    const saved = await f.groupEntry().editMessage({ groupId: f.scope.id, messageId: source.id, expectedRevision: 1,
+      text: 'Keep this as a note', clientId: randomUUID(), rerunIfActive: false }, f.assertWritable, new AbortController().signal);
+    assert.equal(saved.ok, false);
+    assert.equal(source.revision, 2);
+    assert.equal(source.content[0].text, 'Keep this as a note');
+    f.push(socket, f.scope.id, [{ type: 'message.deleted', entityId: randomUUID() }]);
+    assert.equal(signal.aborted, false);
+    f.push(socket, f.scope.id, [{ type: 'message.updated', entityId: source.id, data: { revision: source.revision } }]);
+    assert.equal(signal.aborted, true);
+    decision.resolve({ needsPlan: false });
+    await f.get();
+    assert.ok(!f.requests.some(r => r.route.endsWith(`/${source.id}/continue`)));
+    assert.ok(![...f.executions.values()].some(e => e.source_message_id === source.id));
+  } finally { decision.resolve({ needsPlan: false }); }
+});
+
+test('Stop wins while a Host edit is waiting for its room snapshot', { timeout: 15_000 }, async t => {
+  const gates = new Map();
+  const f = await fixture(t, { loopback: true, beforeRequest(route, method) {
+    const key = `${method} ${route.split('?')[0]}`;
+    const gate = gates.get(key);
+    if (gate) {
+      gates.delete(key);
+      gate.entered.resolve();
+      return gate.resume.promise;
+    }
+  } });
+  const source = f.say(f.human, 'Original instruction');
+  const old = f.enqueue(source, { bot_id: f.peerActor, status: 'queued' });
+  const room = `/conversations/${f.scope.id}`;
+  function pauseNext(key) {
+    const gate = { entered: Promise.withResolvers(), resume: Promise.withResolvers() };
+    gates.set(key, gate);
+    return gate;
+  }
+  const snapshot = pauseNext(`GET ${room}/snapshot`);
+  const control = pauseNext(`POST ${room}/executions/${old.id}/control`);
+  const patch = pauseNext(`PATCH ${room}/messages/${source.id}`);
+  try {
+    const saving = f.groupEntry().editMessage({ groupId: f.scope.id, messageId: source.id, expectedRevision: 1,
+      text: 'Updated instruction', clientId: randomUUID(), rerunIfActive: true }, f.assertWritable, new AbortController().signal);
+    await snapshot.entered.promise;
+    const stopping = f.act('stop', {});
+    await control.entered.promise;
+    snapshot.resume.resolve();
+    await patch.entered.promise;
+    control.resume.resolve();
+    await stopping;
+    assert.equal(old.status, 'cancelled');
+    patch.resume.resolve();
+    const saved = await saving;
+    assert.equal(saved.ok, true);
+    assert.equal(saved.revision, 2);
+    assert.equal(source.content[0].text, 'Updated instruction');
+    assert.ok(!f.requests.some(r => r.route.endsWith(`/${source.id}/continue`)));
+    assert.deepEqual([...f.executions.values()].filter(e => e.source_message_id === source.id).map(e => e.id), [old.id]);
+  } finally {
+    snapshot.resume.resolve(); control.resume.resolve(); patch.resume.resolve();
   }
 });
 

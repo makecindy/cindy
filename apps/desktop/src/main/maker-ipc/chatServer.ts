@@ -1438,7 +1438,6 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
                       }
                       threadIndexCache.save(roomId, { ...cachedIndex, entries: nextEntries });
                     }
-                    retirePlanning(roomId, entityId);
                     executionCore.checkRoomLeases(roomId);
                   }
                 }
