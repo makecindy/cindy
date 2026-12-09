@@ -512,19 +512,22 @@ describe('ComposerVimExtension & handleComposerVimKeyDown', () => {
         LIST_EXTENSIONS,
       ),
     );
-    setCursor(editor, 12);
+    setCursor(editor, 3);
     pressKey(editor, 'Escape');
-    for (const key of ['y', 'y', 'P']) pressKey(editor, key);
+    for (const key of ['y', 'y']) pressKey(editor, key);
+    setCursor(editor, 12);
+    pressKey(editor, 'P');
 
     expect(editor.getJSON()).toMatchObject({
       type: 'doc',
       content: [
-        { type: 'bulletList', content: [listItem('alpha'), listItem('beta'), listItem('beta')] },
+        { type: 'bulletList', content: [listItem('alpha'), listItem('alpha'), listItem('beta')] },
       ],
     });
     const $head = editor.state.doc.resolve(editor.state.selection.head);
-    expect($head.parent.textContent).toBe('beta');
+    expect($head.parent.textContent).toBe('alpha');
     expect($head.parentOffset).toBe(0);
+    expect($head.index($head.depth - 2)).toBe(1);
   });
 
   it('pastes a yanked list item as a new list after a plain paragraph and keeps list attributes', () => {
@@ -564,6 +567,48 @@ describe('ComposerVimExtension & handleComposerVimKeyDown', () => {
           type: 'orderedList',
           attrs: { start: 3, marker: ')' },
           content: [listItem('alpha')],
+        },
+      ],
+    });
+  });
+
+  it('keeps the original ordinal when a yanked ordered list item is pasted as a new list', () => {
+    const editor = track(
+      createTestEditor(
+        {
+          type: 'doc',
+          content: [
+            {
+              type: 'orderedList',
+              attrs: { start: 3, marker: ')' },
+              content: [listItem('alpha'), listItem('beta')],
+            },
+            { type: 'paragraph', content: [{ type: 'text', text: 'tail' }] },
+          ],
+        },
+        true,
+        LIST_EXTENSIONS,
+      ),
+    );
+    setCursor(editor, 12);
+    pressKey(editor, 'Escape');
+    for (const key of ['y', 'y']) pressKey(editor, key);
+    setCursor(editor, editor.state.doc.content.size - 1);
+    pressKey(editor, 'p');
+
+    expect(editor.getJSON()).toMatchObject({
+      type: 'doc',
+      content: [
+        {
+          type: 'orderedList',
+          attrs: { start: 3, marker: ')' },
+          content: [listItem('alpha'), listItem('beta')],
+        },
+        { type: 'paragraph', content: [{ type: 'text', text: 'tail' }] },
+        {
+          type: 'orderedList',
+          attrs: { start: 4, marker: ')' },
+          content: [listItem('beta')],
         },
       ],
     });
