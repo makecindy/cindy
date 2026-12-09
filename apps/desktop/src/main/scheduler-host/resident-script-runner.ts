@@ -1,7 +1,7 @@
 import { spawnResidentProcess } from './resident-process.js';
 import { ScriptLineBuffer, trackCall, callFailure } from './script-io.js';
 
-import { ownChildProcess, type ProcessOwner, type ObservedProcess } from '../utils/process-observation.js';
+import { completionSignal, ownChildProcess, type ProcessOwner, type ObservedProcess } from '../utils/process-observation.js';
 import { buildScriptEnv } from './script-runner.js';
 import {
   SCRIPT_FRAME_CAP,
@@ -73,7 +73,7 @@ export class ResidentScriptExecutor {
   private child: ObservedProcess | null = null;
   private owner: ProcessOwner | null = null;
   private exited = false;
-  private exitInfo: { code: number | null; signal: NodeJS.Signals | null; error?: Error } | null = null;
+  private readonly exit = completionSignal<Parameters<ResidentExecutorOptions['onExit']>[0]>();
   private readonly stdout = new ScriptLineBuffer();
   private readonly stderr = new ScriptLineBuffer();
   private stderrLines: string[] = [];
@@ -87,9 +87,7 @@ export class ResidentScriptExecutor {
   private abandonedSeq: number | null = null;
   private readonly inflightCalls = new Set<Promise<void>>();
   private lastActivityAt = Date.now();
-  private readonly exitWaiters = new Set<(info: NonNullable<ResidentScriptExecutor['exitInfo']>) => void>();
-  private readyFrame: ReadyFrame | null = null;
-  private readonly readyWaiters = new Set<(frame: ReadyFrame | Error) => void>();
+  private readonly ready = completionSignal<ReadyFrame | Error>();
 
   constructor(private readonly options: ResidentExecutorOptions) {
     this.stderrLinesPerSecond = options.stderrLinesPerSecond ?? STDERR_MAX_LINES_PER_SEC;
@@ -105,7 +103,7 @@ export class ResidentScriptExecutor {
   }
 
   get hasExited(): boolean {
-    return this.exitInfo !== null;
+    return this.exit.value !== undefined;
   }
 
   get lastActiveAtValue(): number {
@@ -130,36 +128,16 @@ export class ResidentScriptExecutor {
     this.writeFrame({ type: 'context', context: { scheduleName: name } });
   }
 
-  waitForReady(timeoutMs: number): Promise<ReadyFrame> {
-    if (this.readyFrame) return Promise.resolve(this.readyFrame);
-    if (this.exited) return Promise.reject(new Error('常驻执行体已退出'));
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.readyWaiters.delete(onReady);
-        reject(new Error('等待 ready 帧超时'));
-      }, timeoutMs);
-      const onReady = (frame: ReadyFrame | Error) => {
-        clearTimeout(timer);
-        if (frame instanceof Error) reject(frame);
-        else resolve(frame);
-      };
-      this.readyWaiters.add(onReady);
-    });
+  async waitForReady(timeoutMs: number): Promise<ReadyFrame> {
+    if (this.exited && !this.ready.value) throw new Error('常驻执行体已退出');
+    const result = await this.ready.wait(timeoutMs);
+    if (!result) throw new Error('等待 ready 帧超时');
+    if (result instanceof Error) throw result;
+    return result;
   }
 
-  waitForExit(timeoutMs: number): Promise<{ code: number | null; signal: NodeJS.Signals | null; error?: Error } | null> {
-    if (this.exitInfo) return Promise.resolve(this.exitInfo);
-    return new Promise(resolve => {
-      const timer = setTimeout(() => {
-        this.exitWaiters.delete(onExit);
-        resolve(null);
-      }, timeoutMs);
-      const onExit = (info: NonNullable<ResidentScriptExecutor['exitInfo']>) => {
-        clearTimeout(timer);
-        resolve(info);
-      };
-      this.exitWaiters.add(onExit);
-    });
+  async waitForExit(timeoutMs: number): Promise<Parameters<ResidentExecutorOptions['onExit']>[0] | null> {
+    return await this.exit.wait(timeoutMs) ?? null;
   }
 
   start(): void {
@@ -306,9 +284,7 @@ export class ResidentScriptExecutor {
     const frame = parsed.frame;
     switch (frame.type) {
       case 'ready':
-        this.readyFrame = frame;
-        for (const waiter of [...this.readyWaiters]) waiter(frame);
-        this.readyWaiters.clear();
+        this.ready.settle(frame);
         this.options.onReady(frame);
         return;
       case 'heartbeat':
@@ -382,16 +358,14 @@ export class ResidentScriptExecutor {
     const owner = this.owner;
     owner?.cleanupStreams();
     if (owner) await owner.ownershipReleased;
-    this.exitInfo = { code, signal, ...(error ? { error } : {}) };
-    for (const waiter of this.readyWaiters) waiter(new Error('常驻执行体已退出'));
-    this.readyWaiters.clear();
+    const info = { code, signal, ...(error ? { error } : {}) };
+    this.exit.settle(info);
+    this.ready.settle(new Error('常驻执行体已退出'));
     if (this.eventWaiter) {
       const waiter = this.eventWaiter;
       this.eventWaiter = null;
       waiter.reject(new Error(`常驻执行体在事件完成前退出(code=${code ?? 'null'})`));
     }
-    for (const waiter of this.exitWaiters) waiter(this.exitInfo);
-    this.exitWaiters.clear();
-    this.options.onExit(this.exitInfo);
+    this.options.onExit(info);
   }
 }

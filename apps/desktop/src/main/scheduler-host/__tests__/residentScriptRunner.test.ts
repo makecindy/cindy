@@ -370,7 +370,7 @@ rl.on('line', line => {
     const pid = instance.pid;
     expect(pid).not.toBeNull();
     expect(await instance.waitForExit(10)).toBeNull();
-    expect(instance['exitWaiters'].size).toBe(0);
+    expect(instance['exit'].pendingWaiters).toBe(0);
     expect(instance.hasExited).toBe(false);
     expect(instance.pid).toBe(pid);
     expect(onExit).not.toHaveBeenCalled();
@@ -382,7 +382,7 @@ rl.on('line', line => {
     expect(exit?.code).toBe(0);
     expect(instance.hasExited).toBe(true);
     expect(await instance.waitForExit(10)).toEqual(exit);
-    expect(instance['exitWaiters'].size).toBe(0);
+    expect(instance['exit'].pendingWaiters).toBe(0);
     expect(instance['child']?.stdin?.destroyed).toBe(true);
     expect(instance['child']?.stdout?.destroyed).toBe(true);
     expect(instance['child']?.stderr?.destroyed).toBe(true);
@@ -555,6 +555,6 @@ rl.on('line', line => {
     await expect(instance.waitForReady(30_000)).rejects.toThrow('常驻执行体已退出');
     expect(onExit).toHaveBeenCalled();
     expect(instance.hasExited).toBe(true);
-    expect(instance['readyWaiters'].size).toBe(0);
+    expect(instance['ready'].pendingWaiters).toBe(0);
   });
 });

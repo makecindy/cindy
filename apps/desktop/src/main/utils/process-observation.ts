@@ -26,7 +26,7 @@ export interface ProcessObservationCallbacks {
   onError?: (error: Error, spawnFailed: boolean) => void;
 }
 
-function completionSignal<T>() {
+export function completionSignal<T>() {
   let value: T | undefined;
   const listeners = new Set<(result: T) => void>();
   let resolve!: (result: T) => void;
@@ -34,6 +34,7 @@ function completionSignal<T>() {
   return {
     promise,
     get value() { return value; },
+    get pendingWaiters() { return listeners.size; },
     settle(result: T) {
       if (value !== undefined) return;
       value = result;
@@ -60,18 +61,15 @@ export function observeChildProcess(child: ObservedProcess, callbacks: ProcessOb
   let exit: ProcessExit | undefined;
   let close: ProcessExit | undefined;
   let spawnFailed = false;
-  let settled = false;
   let killTimer: NodeJS.Timeout | undefined;
-  let resolveCompletion!: (result: ProcessCompletion) => void;
-  const completion = new Promise<ProcessCompletion>(resolve => { resolveCompletion = resolve; });
+  const completion = completionSignal<ProcessCompletion>();
   const physical = completionSignal<PhysicalProcessCompletion>();
   const output = completionSignal<ProcessCompletion>();
   const settle = (result: ProcessCompletion): void => {
-    if (settled) return;
-    settled = true;
+    if (completion.value) return;
     clearTimeout(killTimer);
     killTimer = undefined;
-    resolveCompletion(result);
+    completion.settle(result);
   };
   const onExit = (code: number | null, signal: NodeJS.Signals | null): void => {
     exit = { code, signal };
@@ -99,15 +97,15 @@ export function observeChildProcess(child: ObservedProcess, callbacks: ProcessOb
     settle(result);
   });
   const boundCompletion = (waitMs: number, terminate: () => void): void => {
-    if (close || spawnFailed || killTimer || (settled && exit)) return;
-    if (!settled) {
+    if (close || spawnFailed || killTimer || (completion.value && exit)) return;
+    if (!completion.value) {
       killTimer = setTimeout(() => settle({ kind: 'kill-timeout', code: null }), waitMs);
       killTimer.unref?.();
     }
     terminate();
   };
   return {
-    completion,
+    completion: completion.promise,
     physicalCompletion: physical.promise,
     waitForPhysical: physical.wait,
     waitForOutput: output.wait,
