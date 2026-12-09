@@ -33,6 +33,16 @@ import {
 
 type LoadState = 'idle' | 'loading' | 'ready' | 'unsupported' | 'error';
 
+function newRunListReads() {
+  return {
+    revision: 0,
+    cursor: null as string | null,
+    appending: false,
+    refresh: null as Promise<void> | null,
+    refreshQueued: false,
+  };
+}
+
 const REMOTE_POLL_INTERVAL_MS = 1_000;
 
 const LOCAL_UNFINISHED_POLL_INTERVAL_MS = 4_000;
@@ -108,7 +118,7 @@ function ScopedSubagentsBody({
   const transcriptSyncedVersionRef = useRef<number>(-1);
   const detailReadsInFlightRef = useRef(0);
   const transcriptReadsInFlightRef = useRef(0);
-  const listRevisionRef = useRef(0);
+  const listReadsRef = useRef(newRunListReads());
   const selectedProviderHint = state.selectedProvider ?? null;
   const selectedRunAlias = state.selectedRunId ?? null;
   const remoteDevice = ctx.deviceLinkDeviceId !== null;
@@ -120,11 +130,22 @@ function ScopedSubagentsBody({
   const loadRuns = useCallback(
     async (cursor?: string) => {
       const append = Boolean(cursor);
-      const revision = listRevisionRef.current;
+      const reads = listReadsRef.current;
+      const revision = reads.revision;
       const requestOwner = getDataOwnerGeneration();
-      const isCurrent = () => listRevisionRef.current === revision && isCurrentSubagentReadOwner(requestOwner);
-      if (append) setLoadingMore(true);
-      else setLoadState((current) => (current === 'ready' ? current : 'loading'));
+      const isCurrent = () => listReadsRef.current === reads
+        && reads.revision === revision && isCurrentSubagentReadOwner(requestOwner);
+      const publishCursor = (next: string | null) => {
+        reads.cursor = next;
+        if (!reads.refresh) setNextCursor(next);
+      };
+      if (append) {
+        if (reads.refresh || reads.appending || cursor !== reads.cursor) return;
+        reads.appending = true;
+        setLoadingMore(true);
+      } else {
+        setLoadState((current) => (current === 'ready' ? current : 'loading'));
+      }
       try {
         const input = { sessionId: ctx.sessionId, ...(cursor ? { cursor } : {}) };
         const response = remoteDevice
@@ -137,7 +158,7 @@ function ScopedSubagentsBody({
         if (!isCurrent()) return;
         if (!response.supported) {
           setRuns([]);
-          setNextCursor(null);
+          publishCursor(null);
           setLoadState('unsupported');
           return;
         }
@@ -148,21 +169,54 @@ function ScopedSubagentsBody({
           for (const run of visibleRuns) byId.set(run.id, run);
           return [...byId.values()];
         });
-        setNextCursor(response.nextCursor ?? null);
+        publishCursor(response.nextCursor ?? null);
         setLoadState('ready');
       } catch {
-        if (isCurrent() && !append) setLoadState('error');
+        if (isCurrent() && !append) {
+          publishCursor(null);
+          if (!reads.refreshQueued) setLoadState('error');
+        }
       } finally {
-        if (isCurrent() && append) setLoadingMore(false);
+        if (isCurrent() && append) {
+          reads.appending = false;
+          setLoadingMore(false);
+        }
       }
     },
     [ctx.deviceLinkDeviceId, ctx.sessionId, remoteDevice],
   );
 
+  const refreshRuns = useCallback(() => {
+    const reads = listReadsRef.current;
+    if (reads.refresh) {
+      reads.refreshQueued = true;
+      return reads.refresh;
+    }
+    const owner = getDataOwnerGeneration();
+    const isCurrent = () => listReadsRef.current === reads && isCurrentSubagentReadOwner(owner);
+    reads.revision += 1;
+    reads.cursor = null;
+    reads.appending = false;
+    setNextCursor(null);
+    setLoadingMore(false);
+    reads.refresh = Promise.resolve().then(async () => {
+      try {
+        while (isCurrent()) {
+          reads.refreshQueued = false;
+          await loadRuns();
+          if (!reads.refreshQueued) break;
+        }
+      } finally {
+        reads.refresh = null;
+        if (isCurrent()) setNextCursor(reads.cursor);
+      }
+    });
+    return reads.refresh;
+  }, [loadRuns]);
+
   useEffect(() => {
     if (!visible) return;
-    setLoadingMore(false);
-    return () => { listRevisionRef.current += 1; };
+    return () => { listReadsRef.current = newRunListReads(); };
   }, [visible]);
 
   useEffect(() => {
@@ -181,7 +235,7 @@ function ScopedSubagentsBody({
           return;
         }
         try {
-          await loadRuns();
+          await refreshRuns();
         } finally {
           if (!cancelled) {
             setDetailRefreshVersion((version) => version + 1);
@@ -196,16 +250,15 @@ function ScopedSubagentsBody({
         if (timer) clearTimeout(timer);
       };
     }
-    void loadRuns();
+    void refreshRuns();
     let timer: ReturnType<typeof setTimeout> | null = null;
     const queueRefresh = () => {
       const owner = getDataOwnerGeneration();
-      if (timer) clearTimeout(timer);
+      if (timer !== null) return;
       timer = setTimeout(() => {
+        timer = null;
         if (!isCurrentSubagentReadOwner(owner)) return;
-        listRevisionRef.current += 1;
-        setLoadingMore(false);
-        void loadRuns();
+        void refreshRuns();
         setDetailRefreshVersion((version) => version + 1);
         setTranscriptRefreshVersion((version) => version + 1);
       }, 50);
@@ -221,7 +274,7 @@ function ScopedSubagentsBody({
       unsubscribeRuns();
       unsubscribeDeleted();
     };
-  }, [ctx.sessionId, loadRuns, remoteDevice, visible]);
+  }, [ctx.sessionId, refreshRuns, remoteDevice, visible]);
 
   const hasUnfinishedLocalRun = useMemo(
     () => !remoteDevice && runs.some((run) => (
@@ -241,7 +294,7 @@ function ScopedSubagentsBody({
     const runRound = async (): Promise<void> => {
       if (cancelled) return;
       try {
-        await loadRuns();
+        await refreshRuns();
       } finally {
         if (!cancelled) {
           setDetailRefreshVersion((version) => version + 1);
@@ -255,7 +308,7 @@ function ScopedSubagentsBody({
       cancelled = true;
       if (timer) clearTimeout(timer);
     };
-  }, [hasUnfinishedLocalRun, loadRuns, visible]);
+  }, [hasUnfinishedLocalRun, refreshRuns, visible]);
 
   useEffect(() => {
     if (
@@ -580,7 +633,7 @@ function ScopedSubagentsBody({
             size="md"
             compact
             type="button"
-            onClick={() => void loadRuns()}
+            onClick={() => void refreshRuns()}
             className="mt-3"
           >
             <RefreshCw size={13} aria-hidden="true" />
