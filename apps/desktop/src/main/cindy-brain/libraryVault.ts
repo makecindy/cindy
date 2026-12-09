@@ -2813,21 +2813,27 @@ export class LibraryVault {
     }
   }
 
-  async resolveExistingFile(relPath: string): Promise<string | null> {
+  async resolveExistingFile(relPath: string, observeFailure?: (failure: LibraryFailure) => void): Promise<string | null> {
     const reason = validateLibraryRelPath(relPath, this.limits);
     if (reason) return null;
     const resolved = await this.resolveTarget(relPath);
-    if (!('target' in resolved)) return null;
+    if (!('target' in resolved)) {
+      observeFailure?.(resolved);
+      return null;
+    }
     const st = await this.lstatTarget(resolved.target);
     if (!st || !st.isFile()) return null;
     return resolved.target;
   }
 
-  async resolveDbTarget(relPath: string): Promise<string | null> {
+  async resolveDbTarget(relPath: string, observeFailure?: (failure: LibraryFailure) => void): Promise<string | null> {
     const reason = validateLibraryRelPath(relPath, this.limits);
     if (reason) return null;
     const resolved = await this.resolveTarget(relPath);
-    if (!('target' in resolved)) return null;
+    if (!('target' in resolved)) {
+      observeFailure?.(resolved);
+      return null;
+    }
     const st = await this.lstatTarget(resolved.target);
     if (st && !st.isFile() && !st.isSymbolicLink()) return null;
     if (!st?.isSymbolicLink()) return resolved.usageTarget;
