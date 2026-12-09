@@ -1577,7 +1577,6 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onCompleteTask }:
                       startedAt={otherActivity?.startedAtMs ?? otherGeneration?.startedAt}
                       remote={'deviceId' in otherBot ? { deviceId: otherBot.deviceId, botId: otherBot.id } : undefined}
                     /></>
-                  : cindyNestedSummary && cindyNestedSummary.inboxCount > 0 ? `${t('ccAgent.sidebar.inbox.inbox')} ${cindyNestedSummary.inboxCount}`
                   : botListSubtitleText(bot, t('bots.list.startChat'));
                 const cindyRowActive = selected && !hasActiveNestedTask('cindy-devices', selected);
                 const cindyIdentity = {
@@ -1659,9 +1658,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onCompleteTask }:
                   ? t('bots.avatarStatus.awaiting')
                   : showRunning
                     ? <TeammateRunningPreview><BotGenerationLabel sessionId={bot.sessionId ?? undefined} {...(bot.generation ?? { phase: 'processing', startedAt: null })} remote={{ deviceId: bot.deviceId, botId: bot.id }} /></TeammateRunningPreview>
-                    : remoteNestedSummary && remoteNestedSummary.inboxCount > 0
-                      ? `${t('ccAgent.sidebar.inbox.inbox')} ${remoteNestedSummary.inboxCount}`
-                      : botListSubtitleText(bot, t('bots.list.startChat'));
+                    : botListSubtitleText(bot, t('bots.list.startChat'));
                 const remoteIdentity = {
                   id: bot.id,
                   name: bot.name,
@@ -1749,9 +1746,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onCompleteTask }:
               const localRowActive = selected && !hasActiveNestedTask(localRowKey, selected);
               const subtitleText = status === 'awaiting' ? t('bots.avatarStatus.awaiting') : typing
                 ? <BotGenerationLabel sessionId={activity?.sessionId} phase={activity?.workingPhase} startedAt={activity?.startedAtMs} />
-                : localNestedSummary && localNestedSummary.inboxCount > 0
-                  ? `${t('ccAgent.sidebar.inbox.inbox')} ${localNestedSummary.inboxCount}`
-                  : botListSubtitleText(bot, t('bots.list.startChat'));
+                : botListSubtitleText(bot, t('bots.list.startChat'));
               const timestamp = formatBotListTimestamp(
                 botListTimestampAt({ lastMessageAt: bot.lastMessageAt, working: typing }, now),
                 now,

@@ -43,9 +43,7 @@ describe('partnerWorkspaceTasks', () => {
       },
       NOW,
     );
-    expect(awaitingAndError.status).toBe('awaiting');
-    expect(awaitingAndError.bucket).toBe('inbox');
-    expect(awaitingAndError.isSidebarTask).toBe(true);
+    expect(awaitingAndError).toMatchObject({ status: 'awaiting', bucket: 'inbox', isSidebarTask: true });
 
     const autoContinue = classifyPartnerTaskItem(
       {
@@ -59,9 +57,7 @@ describe('partnerWorkspaceTasks', () => {
       },
       NOW,
     );
-    expect(autoContinue.status).toBe('running');
-    expect(autoContinue.bucket).toBe('working');
-    expect(autoContinue.isSidebarTask).toBe(true);
+    expect(autoContinue).toMatchObject({ status: 'running', bucket: 'working', isSidebarTask: true });
 
     const unhandledProjectTask = classifyPartnerTaskItem(
       {
@@ -75,23 +71,20 @@ describe('partnerWorkspaceTasks', () => {
       },
       NOW,
     );
-    expect(unhandledProjectTask.bucket).toBe('inbox');
-    expect(unhandledProjectTask.status).toBe('pending');
-    expect(unhandledProjectTask.unreadDone).toBe(true);
-    expect(unhandledProjectTask.isSidebarTask).toBe(true);
+    expect(unhandledProjectTask).toMatchObject({ bucket: 'inbox', status: 'pending', unreadDone: true, isSidebarTask: true });
 
-    const idleBotOwnTask = classifyPartnerTaskItem(
-      {
-        session: makeSession({ id: 's-own-idle' }),
-        signals: makeSignals(),
-        activityAtMs: NOW - 1000,
-      },
-      NOW,
-    );
-    expect(idleBotOwnTask.inboxSection).toBeNull();
-    expect(idleBotOwnTask.bucket).toBe('archived');
-    expect(idleBotOwnTask.status).toBe('done');
-    expect(idleBotOwnTask.isSidebarTask).toBe(false);
+    const collaboration = makeSession({ id: 's-own-idle', source: 'desktop', lastTurnEndedAt: NOW - 1000 });
+    const entry = { session: collaboration, activityAtMs: NOW - 1000 };
+    for (const [signals, bucket] of [
+      [makeSignals({ isRunning: true }), 'working'],
+      [makeSignals({ hasUnreadCompletion: true }), 'inbox'],
+      [makeSignals(), 'inbox'],
+    ] as const) {
+      const summary = classifyPartnerTaskList([{ ...entry, signals }], NOW);
+      expect(summary[bucket].map((item) => item.session.id)).toEqual([collaboration.id]);
+      expect(summary.sidebarTasks.map((item) => item.session.id)).toEqual([collaboration.id]);
+      expect(summary.archived).toHaveLength(0);
+    }
   });
 
   it('places archived and snoozed tasks in their exact Inbox buckets and excludes them from sidebarTasks', () => {
@@ -134,19 +127,26 @@ describe('partnerWorkspaceTasks', () => {
     expect(summary.unreadDoneCount).toBe(0);
   });
 
-  it('respects projectMuted and quietRun Inbox signals identically to main Inbox', () => {
-    const mutedIdle = classifyPartnerTaskItem(
-      {
-        session: makeSession({ id: 's-muted', projectDir: USER_PROJECT, workingDir: USER_PROJECT }),
-        signals: makeSignals({ projectMuted: true }),
-        activityAtMs: NOW,
-      },
-      NOW,
-    );
-    expect(mutedIdle.inboxSection).toBeNull();
-    expect(mutedIdle.bucket).toBe('archived');
-    expect(mutedIdle.isSidebarTask).toBe(false);
+  it('does not file muted, silent, background or handled pinned tasks as archived', () => {
+    const summary = classifyPartnerTaskList([
+      { session: makeSession({ id: 's-muted' }), signals: makeSignals({ projectMuted: true }), activityAtMs: NOW },
+      { session: makeSession({ id: 's-silent' }), signals: makeSignals({ turnInboxPolicy: 'silent' }), activityAtMs: NOW },
+      { session: makeSession({ id: 's-scheduler', source: 'scheduler' }), signals: makeSignals(), activityAtMs: NOW },
+      { session: makeSession({ id: 's-channel', source: 'bot', companion: { role: 'channel' } }), signals: makeSignals(), activityAtMs: NOW },
+      { session: makeSession({ id: 's-pin', pinnedAt: '2026-12-06T11:45:00Z', inboxHandledAt: '2026-12-06T11:55:00Z' }), signals: makeSignals(), activityAtMs: NOW },
+    ], NOW);
+    expect(summary.allTasks.map(({ session, bucket, status }) => [session.id, bucket, status])).toEqual([
+      ['s-muted', null, null],
+      ['s-silent', null, null],
+      ['s-scheduler', null, null],
+      ['s-channel', null, null],
+      ['s-pin', null, null],
+    ]);
+    expect(summary.archived).toEqual([]);
+    expect(summary.sidebarTasks).toEqual([]);
+  });
 
+  it('keeps quiet automation runs in Working like the main Inbox', () => {
     const quietWorking = classifyPartnerTaskItem(
       {
         session: makeSession({ id: 's-quiet', projectDir: USER_PROJECT, workingDir: USER_PROJECT }),
@@ -155,15 +155,13 @@ describe('partnerWorkspaceTasks', () => {
       },
       NOW,
     );
-    expect(quietWorking.inboxSection).toBe('working');
-    expect(quietWorking.bucket).toBe('working');
-    expect(quietWorking.isSidebarTask).toBe(true);
+    expect(quietWorking).toMatchObject({ inboxSection: 'working', bucket: 'working', isSidebarTask: true });
   });
 
   it('truncates only archived history when historyLimit is set and keeps all live inbox/working/snoozed tasks', () => {
     const entries = [
-      { session: makeSession({ id: 's-old-1' }), signals: makeSignals(), activityAtMs: NOW - 3000 },
-      { session: makeSession({ id: 's-old-2' }), signals: makeSignals(), activityAtMs: NOW - 2000 },
+      { session: makeSession({ id: 's-old-1', status: 'archived' }), signals: makeSignals(), activityAtMs: NOW - 3000 },
+      { session: makeSession({ id: 's-old-2', status: 'archived' }), signals: makeSignals(), activityAtMs: NOW - 2000 },
       {
         session: makeSession({ id: 's-proj-unread', projectDir: USER_PROJECT, workingDir: USER_PROJECT }),
         signals: makeSignals({ hasUnreadCompletion: true }),

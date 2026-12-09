@@ -12420,6 +12420,7 @@
         "hook-generation": "Automatisierungsskripte",
         "automation-verification": "Importprüfung",
         "plugin-text": "Plugin-Text",
+        "decisions": "Entscheidungsmodelle",
         "voice-dialogue": "Sprachgespräche",
         "voice-exit": "Entscheidungen zum Gesprächsende",
         "voice-refinement": "Überarbeitung von Sprachtext",
@@ -14045,7 +14046,15 @@
         "placeholderQueueRunning": "Deine Nachricht geht an {{name}}, der gerade spricht…",
         "tooManyAttachments": "Zu viele Anhänge. Maximal {{max}} pro Nachricht.",
         "attachmentsFailed": "Anhänge nicht gesendet. Prüfe, ob die Dateien noch vorhanden sind, oder entferne sie und versuch es erneut.",
-        "folderNotSupported": "Ordner können nicht angehängt werden. Wähle stattdessen die enthaltenen Dateien."
+        "folderNotSupported": "Ordner können nicht angehängt werden. Wähle stattdessen die enthaltenen Dateien.",
+        "topicPlaceholder": "Neues Thema starten…",
+        "topicTitlePlaceholder": "Thementitel (optional)",
+        "topicTitleLabel": "Thementitel",
+        "addTopicTitle": "Thementitel hinzufügen",
+        "removeTopicTitle": "Thementitel entfernen",
+        "topicPostManagersOnly": "Nur Gruppenbesitzer und Admins können neue Themen starten. Öffne ein vorhandenes Thema, um mitzudiskutieren.",
+        "newTopic": "Neues Thema",
+        "closeNewTopic": "Eingabefeld schließen"
       },
       "outbox": {
         "sending": "Wird gesendet…",
@@ -14083,7 +14092,11 @@
         "planDone_one": "Der Schritt ist erledigt",
         "planDone_other": "Alle {{count}} Schritte sind erledigt",
         "planDoneGeneric": "Arbeitsaufteilung abgeschlossen",
-        "endTalk": "Beenden"
+        "endTalk": "Beenden",
+        "deleteMessage": "Löschen",
+        "deleteMessageTitle": "Diese Nachricht löschen?",
+        "deleteMessageHint": "Die Nachricht wird für alle Mitglieder in der Gruppe entfernt.",
+        "deleteMessageFailed": "Nachricht konnte nicht gelöscht werden."
       },
       "notice": {
         "memberJoined": "{{name}} ist der Gruppe beigetreten",
@@ -14213,7 +14226,11 @@
         "lastOwner": "Übertrage die Inhaberschaft oder löse diese Gruppe auf, bevor du sie verlässt.",
         "allBotsMentionDisabled": "Der Gruppeninhaber hat @Alle Freunde noch nicht aktiviert.",
         "allHumansMentionForbidden": "Nur der Gruppeninhaber und Admins können @Alle verwenden.",
-        "turnAlreadyStarted": "Dieser Freund hat bereits begonnen und kann nicht übersprungen werden"
+        "turnAlreadyStarted": "Dieser Freund hat bereits begonnen und kann nicht übersprungen werden",
+        "topicPostForbidden": "Nur Gruppenbesitzer und Admins können neue Themen erstellen.",
+        "threadShareForbidden": "Im Themenmodus können Antworten nicht in den Hauptverlauf geteilt werden.",
+        "topicRootDeleted": "Dieses Thema wurde gelöscht. Neue Antworten sind nicht mehr möglich.",
+        "messageDeleteForbidden": "Du kannst diese Nachricht nicht löschen."
       },
       "organizer": "Organisator",
       "plan": {
@@ -14686,7 +14703,19 @@
               "pausedNotice": "Member replies paused after {{count}} consecutive replies without you.",
               "resume": "Resume"
             }
-          }
+          },
+          "topicModeSection": "Themenmodus",
+          "topicMode": "Themenmodus",
+          "topicModeHint": "Jeder Hauptbeitrag startet ein Thema und Antworten bleiben darin. Gruppenbesitzer und Admins können jederzeit wechseln.",
+          "topicModeSwitchTitle": "Zum Themenmodus wechseln?",
+          "topicModeSwitchHint": "Um unnötige Antworten in großen Gruppen zu vermeiden, wird die Einstellung auf „Nur bei @Erwähnung“ umgestellt. Du kannst dies jederzeit ändern.",
+          "topicModeSwitchConfirm": "In Themenmodus wechseln",
+          "topicPostPermission": "Wer neue Themen starten darf",
+          "topicPostPermissionAll": "Alle Mitglieder",
+          "topicPostPermissionManagers": "Nur Besitzer und Admins",
+          "topicPostPermissionAllHint": "Alle Gruppenmitglieder können neue Themen starten.",
+          "topicPostPermissionManagersHint": "Nur Gruppenbesitzer und Admins können neue Themen starten; andere Mitglieder können in bestehenden Themen antworten.",
+          "replyModeTopicAllNote": "Im Themenmodus gelten automatische Antworten ohne @Erwähnung nur für neue Themenbeiträge; Antworten im Thema erfordern weiterhin eine @Erwähnung oder ein Zitat."
         }
       },
       "lifecycle": {
@@ -14725,6 +14754,11 @@
         "many_other": "{{count}} fehlgeschlagene Antworten",
         "inlineMany": "{{names}} und {{count}} Begleiter konnten nicht antworten",
         "dismissAll": "Alle löschen"
+      },
+      "topicCard": {
+        "replyTopic": "Auf Thema antworten",
+        "expand": "Erweitern",
+        "collapse": "Einklappen"
       }
     },
     "joined": {
@@ -16187,7 +16221,9 @@
           "telegramOfficialBot": "offizieller Telegram-Bot"
         },
         "dispatch": {
-          "dirUnmapped": "Das Verzeichnis dieser Aufgabe gehört zu keinem Projekt mehr, daher wurde diese Nachricht nicht ausgeführt. Füge das Verzeichnis in der Seitenleiste als Projekt hinzu und sende die Nachricht dann erneut."
+          "dirUnmapped": "Das Verzeichnis dieser Aufgabe gehört zu keinem Projekt mehr, daher wurde diese Nachricht nicht ausgeführt. Füge das Verzeichnis in der Seitenleiste als Projekt hinzu und sende die Nachricht dann erneut.",
+          "preparingWorktree": "Worktree wird vorbereitet…",
+          "preparingWorktreeProgress": "Worktree wird vorbereitet ({{percent}} %)…"
         }
       },
       "wecom": {

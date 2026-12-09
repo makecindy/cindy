@@ -7,7 +7,7 @@ import {
 } from './chatServerGroupCore.js';
 import { hostname } from 'node:os';
 import { createChatWorkPolling, createWorkRequestGate, WorkRequestDeferred } from './chatWorkPolling.js';
-import { BOT_GROUP_PERSONAL_REPLIES_ENABLED, botGroupStopRunEpoch, botGroupThreadMutationSignature, botGroupThreadReadSignature, canStopBotGroupPlan, patchBotGroupMessageAttachments } from '@cindy/maker-shared/botGroupChat';
+import { BOT_GROUP_PERSONAL_REPLIES_ENABLED, botGroupStopRunEpoch, botGroupExecutionThreadScope, botGroupThreadMutationSignature, botGroupThreadReadSignature, canStopBotGroupPlan, patchBotGroupMessageAttachments } from '@cindy/maker-shared/botGroupChat';
 import { extractPlainText } from './agentHandoff.js';
 import { groupFailureReadKey, isRelevantBotGroupFailure, selectActiveOwnGroupFailures, teammateChatActivity } from '@cindy/maker-shared/teammate-status';
 import type { ChatUploadAttachment } from './chatServerMedia.js';
@@ -388,6 +388,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   let supportsMentionAudiences = false;
   let supportsMemberMentionAll = false;
   let supportsMemberInvites = false;
+  let supportsTopicMode = false;
+  let supportsMessageDelete = false;
   let supportsPublicAddress = false;
   let supportsMessageSearch = false;
   const personalList = createConversationListState();
@@ -530,6 +532,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   const groupProjection = createChatGroupProjection({
     selfId: () => selfId, selfDeviceId: () => selfDeviceId, assistantActorId: () => assistantActorId,
     canChooseAssistantComputer: () => boundAssistantDevice,
+    supportsMessageDelete: () => supportsMessageDelete,
     botId: actor => localBot(actor)?.id,
     localBot, actorHome: actor => actors.find(candidate => candidate.id === actor)?.homeDeviceId,
     attachmentName,
@@ -540,6 +543,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     supportsListRemoval, supportsDissolve, supportsMemberAvatar, supportsGroupAvatar, supportsMessageReaders, supportsNotificationSettings,
     supportsMemberInvites, supportsMemberMentionAll, supportsMentionAudiences, independentReplies, supportsPersonalMentionHistory,
     groupAssistant: assistantActorId !== null, supportsPublicAddress, supportsGroupThreadIndex,
+    supportsTopicMode, supportsMessageDelete,
   });
   const projectFolders = createGroupProjectFolders({
     chosen: roomId => {
@@ -1126,6 +1130,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       supportsMentionAudiences = groupCaps.supportsMentionAudiences;
       supportsMemberMentionAll = groupCaps.supportsMemberMentionAll;
       supportsMemberInvites = groupCaps.supportsMemberInvites;
+      supportsTopicMode = groupCaps.supportsTopicMode === true;
+      supportsMessageDelete = groupCaps.supportsMessageDelete === true;
       supportsPublicAddress = groupCaps.supportsPublicAddress;
       supportsMessageSearch = (me.capabilities as { messageSearch?: number } | undefined)?.messageSearch === 1;
       groupDiscussionParity = me.capabilities?.groupDiscussionParity === 1;
@@ -2470,11 +2476,12 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       const run = executionCore.runLocation(e.id);
       const timelineAt = e.created_at ? Date.parse(e.created_at) : NaN;
       const startedAt = run?.started;
+      const threadRootId = botGroupExecutionThreadScope(s.room.chat_mode, e, source);
       const speaker: BotGroupSpeaker = { botId: localBot(e.bot_id)?.id ?? e.bot_id, sessionId: run?.sessionId || null,
         ...(run?.accepted ? { inputClientId: run.clientId } : {}),
         executionId: e.id, sourceMessageId: e.source_message_id, isSelfRequested: e.requester_id === selfId,
         ...speakerRequesterName(e.bot_id, e.requester_id),
-        ...(e.plan_id || source ? { threadRootId: e.plan_id ? null : source!.threadRootId ?? null } : {}),
+        ...(threadRootId !== undefined ? { threadRootId } : {}),
         ...(Number.isFinite(timelineAt) ? { timelineAt } : {}),
         ...(Number.isFinite(startedAt) ? { startedAt } : {}), stopping: e.status === 'stopping',
         executionStatus: e.status as BotGroupSpeaker['executionStatus'],
@@ -2683,7 +2690,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         if (!summaryOnly && !parsed.planId && !source) continue;
         seenKeys.add(alertKey);
         const member = s.members.find(value => value.id === parsed.botId);
-        const resolvedThreadRootId = parsed.planId ? null : source ? (source.threadRootId ?? null) : undefined;
+        const resolvedThreadRootId = botGroupExecutionThreadScope(s.room.chat_mode, execution, source);
         failureAlerts.push({
           key: alertKey,
           executionId: parsed.executionId,
@@ -3236,7 +3243,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     shareToMain: input => result(async () => {
       const i = z.object({ groupId: id, messageId: id }).strict().parse(input);
       const room = await groupRoom(i.groupId);
-      const known = history()?.committedSnapshot<Snapshot>(room);
+      const known = history()?.committedSnapshot<Snapshot>(room) ?? snapshots.get(room)?.value;
+      if (known?.room.chat_mode === 'topic') throw new Error('THREAD_SHARE_FORBIDDEN');
       const membersRead = known ? Promise.resolve(known.members) : api<Member[]>(`/conversations/${room}/members`);
       membersRead.catch(() => undefined);
       const reusable = history()?.hasFreshMessages(room);
@@ -3472,6 +3480,12 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       allowMemberMentionAll: room.allow_member_mention_all === true,
       supportsMentionAudiences,
       allowMentionAllBots: room.allow_mention_all_bots === true,
+      ...(supportsTopicMode ? {
+        supportsTopicMode: true,
+        chatMode: room.chat_mode ?? 'standard',
+        topicPostPermission: room.topic_post_permission ?? 'all',
+      } : {}),
+      ...(supportsMessageDelete ? { supportsMessageDelete: true } : {}),
       dissolvedAt: room.dissolved_at ?? null,
       archived: room.archived || Boolean(room.dissolved_at),
       selfActorId: selfId,
