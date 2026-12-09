@@ -353,6 +353,7 @@ interface CachedRemoteInvokeResult {
 }
 interface InFlightRemoteInvoke {
   channel?: string;
+  interactive: boolean;
   promise: Promise<InvokeResultPayload>;
   bytes: number;
   fingerprint: string;
@@ -3681,7 +3682,7 @@ function handleLinkOpen(
 function packageSendPressured(client: PeerLinks, src: string): boolean {
   if (client.hasBackgroundTransferPressure?.(src) !== false) return true;
   for (const invoke of inFlightRemoteInvokeResults.values()) {
-    if (invoke.channel && isInteractiveInvoke(invoke.channel)) return true;
+    if (invoke.interactive) return true;
   }
   for (const result of remoteInvokeResultOutbox.values()) {
     if (result.channel && !isBackgroundInvoke(result.channel, result.args)) return true;
@@ -3910,6 +3911,7 @@ async function handleInvoke(
     }
     const waiterEntry: InFlightRemoteInvoke = {
       channel: payload?.channel,
+      interactive: false,
       promise: existingListing.promise,
       bytes: invokeBytes,
       fingerprint,
@@ -4019,6 +4021,7 @@ async function handleInvoke(
   ).finally(releaseBusyLease);
   const inFlightEntry = {
     channel: payload?.channel,
+    interactive,
     promise: resultPromise,
     bytes: invokeBytes,
     fingerprint,
@@ -5540,6 +5543,7 @@ function reserveDaemonRemoteInvokeAdmission(
   const key = src + '\u0000daemon-invoke:' + (++daemonAdmissionSequence);
   const entry: InFlightRemoteInvoke = {
     channel: payload && payload.channel,
+    interactive,
     promise: Promise.resolve({ ok: false, error: { code: 'BACKPRESSURE', message: 'daemon admission placeholder' } }),
     bytes: invokeBytes,
     fingerprint,

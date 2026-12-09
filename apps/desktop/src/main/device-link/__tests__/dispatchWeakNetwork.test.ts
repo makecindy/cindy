@@ -25,6 +25,7 @@ import {
   MAX_TRANSPORT_PENDING_MESSAGES,
   PROTOCOL_VERSION,
   ORCA_REMOTE_WORKER_MODELS_CHANNEL,
+  REMOTE_AGENT_CHANNEL,
   REMOTE_DESKTOP_CHANNEL,
   REMOTE_RESOURCE_LIST_CHANNEL,
   CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
@@ -81,6 +82,7 @@ import {
   noteDaemonInboundLinkClosed,
   pushToTopicSubscribers,
   setRemoteDesktopDelegatedCheck,
+  setRemoteAgentHandler,
   clearControllerDisplayNames,
   getControllerDisplayName,
   setControllerDisplayName,
@@ -2671,6 +2673,52 @@ it('holds the next device’s package read until the current reply is acknowledg
     awaitingAck = false;
     await vi.advanceTimersByTimeAsync(2_000);
     unwire();
+    invokeRegistry.reset();
+    vi.unstubAllEnvs();
+  }
+});
+
+it.each(['abort', 'send'])('holds the next package block while a remote agent %s is executing', async (method) => {
+  const channel = 'maker:mcp-apps:v1';
+  const client = Object.assign(mkClient(), {
+    onFrame: vi.fn((_frame: (env: Envelope) => void) => () => {}),
+    hasPendingInvokeResult: () => false,
+    hasReliableSendProgress: () => true,
+    hasBackgroundTransferPressure: () => false,
+  });
+  const pending = Promise.withResolvers<{ acknowledged: true }>();
+  const handle = vi.fn(() => pending.promise);
+  const readBlock = vi.fn(() => guardViewPackageReply({ offset: 0, data: 'YWJj' }, () => true));
+  vi.stubEnv('CINDY_ENABLE_VIEW_PACKAGES', '1');
+  invokeRegistry.register(channel, readBlock);
+  setRemoteAgentHandler({ handle, abortAll: vi.fn() });
+  const unwire = wireInboundDispatch(client as never);
+  try {
+    const frame = client.onFrame.mock.calls[0][0];
+    const operation = { op: 'call', method };
+    frame({ v: PROTOCOL_VERSION, kind: 'invoke', src: 'phone-one', id: 'interactive',
+      payload: { channel: REMOTE_AGENT_CHANNEL, args: [operation] } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(handle).toHaveBeenCalledWith('phone-one', operation);
+
+    const args = ['task', { op: 'package-read', viewId: 'view', ticket: 'ticket', offset: 0 }];
+    frame({ v: PROTOCOL_VERSION, kind: 'invoke', src: 'phone-two', id: 'block', payload: { channel, args } });
+    await vi.advanceTimersByTimeAsync(32);
+    expect(readBlock).not.toHaveBeenCalled();
+    expect(client.sendInvokeResult).not.toHaveBeenCalled();
+
+    pending.resolve({ acknowledged: true });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(readBlock).toHaveBeenCalledOnce();
+    expect(client.sendInvokeResult.mock.calls.map(([, id, result]) => [id, result])).toEqual([
+      ['interactive', { ok: true, result: { acknowledged: true } }],
+      ['block', { ok: true, result: { offset: 0, data: 'YWJj' } }],
+    ]);
+  } finally {
+    pending.resolve({ acknowledged: true });
+    await vi.advanceTimersByTimeAsync(2_000);
+    unwire();
+    setRemoteAgentHandler(null);
     invokeRegistry.reset();
     vi.unstubAllEnvs();
   }
