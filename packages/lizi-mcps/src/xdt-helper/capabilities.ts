@@ -1,5 +1,6 @@
 import { RICH_ANSWER_GUIDE } from '@cindy/maker-shared/rich-answer-guide';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
+import { LEGACY_FEISHU_PLUGIN_ID, PUBLIC_FEISHU_PLUGIN_ID } from '@cindy/maker-shared/feishu-plugin';
 import { GROUP_MESSAGE_GUIDE } from './group-message-guidance.js';
 
 export interface CapabilityEntry {
@@ -254,13 +255,13 @@ export const CAPABILITIES: readonly CapabilityEntry[] = [
   {
     key: 'feishu-integration',
     title: '飞书集成(基础接入)',
-    oneLiner: '飞书 / Lark 机器人(私聊与群聊使用 Cindy、任务完成通知);飞书数据读写由企业档 xd-feishu 插件经 ghost 网关提供。',
+    oneLiner: `飞书 / Lark 机器人(私聊与群聊使用 Cindy、任务完成通知);飞书数据读写由 ${PUBLIC_FEISHU_PLUGIN_ID} 插件(未安装时为企业档 ${LEGACY_FEISHU_PLUGIN_ID})经 ghost 网关提供。`,
     detail: [
       `飞书已不是 ${BRAND_NAME} 的登录方式(用 ${BRAND_NAME} 账号登录)。机器人在 设置 →「IM 机器人」→「个人」→「飞书 / Lark 机器人」配置:填自建应用的 App ID / App Secret 绑定,再私聊机器人一次完成用户绑定;可开「任务完成通知」(窗口失焦时私聊推送)与上下线「消息通知」。群里 @ 机器人会开话题回复,读群上下文需在飞书开放平台额外开通群消息权限。`,
       '出站通道 cindy_feishu_bot:普通桌面任务里经其 list_tools / call_tool 调 send_message_to_user / send_file_to_user,发到机器人绑定用户的私聊(用户明确要求「发飞书给我」时才用);飞书轮次内另有作用域钉在当前对话的 send_text / send_markdown / send_file / 表情 / get_chat / get_message / 置顶 / call_api 等直通工具。',
-      '读写飞书数据(云文档 docx / 多维表格 bitable / Wiki 知识库 / IM 消息搜索阅读 / 联系人 / 日程 / 审批 / 会议纪要)属于企业档 xd-feishu 插件:',
-      '需在侧边栏「插件」安装并启用 xd-feishu、在其详情页连接账号;机器人绑定成功不等于该插件可用。',
-      '这些操作不注册为顶层 MCP 工具——agent 须经 ghost 网关发现与调用(ghost_info({ghost_id:"xd-feishu"}) 查实时工具清单,再 ghost_call 执行)。',
+      `读写飞书数据(云文档 docx / 多维表格 bitable / Wiki 知识库 / IM 消息搜索阅读 / 联系人 / 日程 / 审批 / 会议纪要)属于 ${PUBLIC_FEISHU_PLUGIN_ID} 插件;未安装它的电脑由企业档 ${LEGACY_FEISHU_PLUGIN_ID} 插件提供,两者的工具与操作名相同:`,
+      '需在侧边栏「插件」安装并启用其中一个、在其详情页连接账号;机器人绑定成功不等于该插件可用。',
+      `这些操作不注册为顶层 MCP 工具——agent 须经 ghost 网关发现与调用:以 ghost_list 里已安装并启用的为准,有 ${PUBLIC_FEISHU_PLUGIN_ID} 就用 ${PUBLIC_FEISHU_PLUGIN_ID},否则用 ${LEGACY_FEISHU_PLUGIN_ID};用 ghost_info({ghost_id}) 查实时工具清单,再 ghost_call 执行。`,
       '从 IM 接管桌面任务这条独立能力请查 mobile-takeover bucket;其它 IM 渠道见 im-channels。',
     ].join(' '),
   },
@@ -294,7 +295,7 @@ export const CAPABILITIES: readonly CapabilityEntry[] = [
       '入口:主界面侧边栏「插件」(与「技能」同一管理界面),可安装、启用 / 停用、卸载,在插件详情页连接账号;也可在设置 →「插件」管理。停用后工具与面板休眠,插件仍保留。',
       'Agent 侧（cindy 网关）：ghost_list 看已装插件、ghost_info 查实时工具、ghost_call 执行。ghost_market_search 查市场，ghost_market_install 安装，ghost_market_update 更新一个已装实例。ghost_plugin_settings 查询和操作插件声明的设置，ghost_automation_host 查询和切换插件的自动化主机。跨电脑指定 list_machines 返回的 device；运行验证继续用原定时任务。账号连接用 connect_account({kind:"plugin", id})。',
       '用户要求卸载时，用 ghost_plugin_uninstall 并等待宿主确认。传 ghost_id；遇到同名安装，按返回的候选补 namespace 或 instance_id。内置包请由用户在插件页管理。跨电脑结果未知时，先用原 device 和 operation_id 调 ghost_plugin_operation 查回执，再决定是否重试。',
-      '常见内置插件:cindy-github / cindy-gitlab(代码托管)、google-gmail / google-drive / google-calendar / google-sheets(部分组织为合并的 filo-google)、企业档 xd-atlassian(Jira / Confluence)、cindy-web-search(网页搜索)、企业档 xd-feishu(飞书数据)。实际可用以 ghost_list 为准,未启用返回 GHOST_ASLEEP,在当前工作目录被停用返回 GHOST_DISABLED_IN_WORKDIR。',
+      `常见内置插件:cindy-github / cindy-gitlab(代码托管)、google-gmail / google-drive / google-calendar / google-sheets(部分组织为合并的 filo-google)、企业档 xd-atlassian(Jira / Confluence)、cindy-web-search(网页搜索)、${PUBLIC_FEISHU_PLUGIN_ID}(飞书数据;未安装时为企业档 ${LEGACY_FEISHU_PLUGIN_ID})。实际可用以 ghost_list 为准,未启用返回 GHOST_ASLEEP,在当前工作目录被停用返回 GHOST_DISABLED_IN_WORKDIR。`,
       '用户想自己做插件:ghost_forge_guide / ghost_forge_scaffold / ghost_forge_pack / ghost_forge_install / ghost_forge_publish 提供编写、打包、安装与发布流程。',
     ].join(' '),
   },

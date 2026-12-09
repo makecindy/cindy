@@ -12,13 +12,22 @@ import { writeTestCindyPackage } from '../../../desktop/src/main/cindy-brain/__t
 import { configureGhostSnapshotProcess } from '../../../desktop/src/main/cindy-brain/ghostSnapshotCapability.ts';
 import { trackPluginEngineSession } from '../../../desktop/src/main/cindy-brain/pluginHarnesses.ts';
 import { ghostInstallApprovalToken, type InstalledGhost } from '../../../desktop/src/shared/ghost.ts';
-import { installedGhostPhysicalRelId, installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.ts';
+import { installedGhostPhysicalRelId, installedGhostStoragePart, pluginInstallStoragePart, pluginNewInstallRelId } from '../../../desktop/src/shared/pluginIdentity.ts';
+import { LEGACY_SIMULATOR_ID, SIMULATOR_ID } from '../../../desktop/src/shared/simulatorIdentityMigration.ts';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
+import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.ts';
 import { hostOutbound } from '../outbound.mjs';
 import { createHostGhostManager } from '../plugins-installed.ts';
 import { createSnapshotProcess } from '../snapshot-process.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { prepareHostPluginAssets } from './assets.mjs';
+import { createHostServer } from '../server.mjs';
+import { createRosterChanged } from './roster-changed.ts';
+import { markGhostUnread, readGhostUnread } from '../../../desktop/src/main/cindy-brain/ghostUnreadStore.ts';
+import { applySetupPlan, hostSetupPluginEnable } from '../../../desktop/src/main/setup-migration/apply.ts';
+import { buildSetupPlan } from '../../../desktop/src/main/setup-migration/plan.ts';
+import { planInputs, plugin, snapshot } from '../../../desktop/src/main/setup-migration/__tests__/fixtures.ts';
+import { createHostClient } from '../../../desktop/src/main/host-delegation.ts';
 import { createHostPluginRuntime } from './runtime.ts';
 
 type Runtime = Awaited<ReturnType<typeof createHostPluginRuntime>>;
@@ -28,10 +37,12 @@ const bounded = { timeout: 20_000 };
 const silentLog = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return silentLog; } };
 
 const worker = (version: string) => String.raw`
+  const identity = Math.random().toString(36);
   require('node:readline').createInterface({ input: process.stdin }).on('line', async line => {
     const request = JSON.parse(line);
     if (request.id === undefined) return;
     const reply = result => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + '\n');
+    if (request.method === 'identity') { reply(identity); return; }
     if (request.method === 'fetch') {
       try { await cindy.fetch({ url: 'https://example.invalid/data' }); reply('fetched'); }
       catch { reply('refused'); }
@@ -91,7 +102,7 @@ function installBrowserSubstitute(t: TestContext, beforeToolAnswer?: () => Promi
 }
 
 async function fixture(t: TestContext, extra: Record<string, unknown> = {},
-  hostToolRequest?: Parameters<typeof createHostPluginRuntime>[0]['hostToolRequest']) {
+  hostToolRequest?: Parameters<typeof createHostPluginRuntime>[0]['hostToolRequest'], failNodeStartup = false) {
   const cleanup = lifoCleanup(t);
   const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-plugin-defer-'));
   cleanup.after(() => fs.rm(profile, { recursive: true, force: true }));
@@ -109,16 +120,15 @@ async function fixture(t: TestContext, extra: Record<string, unknown> = {},
   let packages = 0;
   const writePackage = (version: string, more: Record<string, unknown> = {}) =>
     writeTestCindyPackage(path.join(profile, `defer-${++packages}.cindy`), manifest(version, { ...extra, ...more }),
-      { 'main.js': '', 'worker.cjs': worker(version) });
-  const installed = await manager.install(await writePackage('1.0.0'), { namespace: null, uiCapabilityApproved: true });
-  assert.ok('ghost' in installed, JSON.stringify(installed));
-  const id = installedGhostStoragePart(installed.ghost);
+      { 'main.js': '', 'worker.cjs': worker(version), ...(extra.badge ? { 'panel.html': '<body></body>' } : {}) });
   const assets = await prepareHostPluginAssets();
   cleanup.after(() => assets.close());
+  const failedWorker = path.join(profile, 'failed-worker.cjs');
+  if (failNodeStartup) await fs.writeFile(failedWorker, 'process.exit(1)');
   const checks: Array<() => void> = [];
   let cancelled = 0;
   const created = await createHostPluginRuntime({
-    profileDir: profile, ownerId, manager, assets, log: silentLog as never,
+    profileDir: profile, ownerId, manager, assets: failNodeStartup ? { ...assets, nodeWorker: failedWorker } : assets, log: silentLog as never,
     credentials: { read: () => null, write: () => {}, remove: () => true },
     getLoginEmail: () => null, getSession: () => undefined, requestFileConfirmation: async () => false,
     modelRouteSources: () => ({ localViews: async () => [], localAgents: () => [] }),
@@ -128,6 +138,9 @@ async function fixture(t: TestContext, extra: Record<string, unknown> = {},
   } as never);
   runtime = created;
   cleanup.after(() => created.close());
+  const installed = await manager.install(await writePackage('1.0.0'), { namespace: null, uiCapabilityApproved: true });
+  assert.ok('ghost' in installed, JSON.stringify(installed));
+  const id = installedGhostStoragePart(installed.ghost);
   const current = () => {
     const ghost = manager.findInstalledInstance(id);
     assert.ok(ghost);
@@ -141,7 +154,7 @@ async function fixture(t: TestContext, extra: Record<string, unknown> = {},
     return release;
   };
   return {
-    manager, runtime: created, id, checks, cancelled: () => cancelled, current, engineTurn,
+    profile, writePackage, manager, runtime: created, id, checks, cancelled: () => cancelled, current, engineTurn,
     async update(version: string, more: Record<string, unknown> = {}): Promise<InstalledGhost> {
       const result = await manager.update(await writePackage(version, more), {
         namespace: null, uiCapabilityApproved: true, expectedInstalledApproval: ghostInstallApprovalToken(current().approval),
@@ -192,6 +205,15 @@ test('a busy resident Node worker keeps its old revision until idle, then restar
   assert.ok(f.runtime.authorization.changes.currentRevision(f.id) > changes);
   assert.equal(f.cancelled(), 1);
 });
+
+function holdOutboundFetch(t: TestContext) {
+  const entered = Promise.withResolvers<void>();
+  const response = Promise.withResolvers<Response>();
+  const fetch = () => { entered.resolve(); return response.promise; };
+  t.mock.method(hostOutbound, 'guardedOutboundFetch', fetch);
+  t.mock.method(hostOutbound, 'outboundFetch', fetch);
+  return { entered: entered.promise, release: () => response.resolve(new Response('ok')) };
+}
 
 test('an in-flight Node request defers the restart and a later version replaces the old one directly', bounded, async t => {
   const response = Promise.withResolvers<Response>();
@@ -248,9 +270,11 @@ test('a busy worker stops at once when the new revision cannot run in the curren
   const f = await fixture(t);
   const v1 = await f.started();
   f.engineTurn();
-  await f.update('2.0.0', { cindy: { image: ['generate'] }, node: { entry: 'worker.cjs', protocol: 'json-rpc-stdio' } });
+  await f.update('2.0.0', { cindy: { image: ['generate'] } });
+  const starts = t.mock.method(f.runtime.node, 'startResident');
   await f.runtime.reconcile();
   assert.equal(f.runtime.node.isRunningInstall(v1), false);
+  assert.equal(starts.mock.callCount(), 0);
   assert.equal(f.checks.length, 0);
 });
 
@@ -451,4 +475,337 @@ test('an idle Node runtime with a busy engine turn starts the new resident revis
   assert.equal(f.checks.length, 0);
   await starts.mock.calls[0]!.result;
   assert.equal(f.runtime.node.isRunningInstall(v2), true);
+});
+
+test('loopback roster changes start one resident and replace it once after its last busy turn', bounded, async t => {
+  const f = await fixture(t);
+  const stamp = { dataOwnerId: LOCAL_DATA_OWNER_ID, ownerGeneration: 3 };
+  let held = false;
+  const refresh = t.mock.fn(async () => {});
+  const publish = t.mock.fn();
+  const sync = createRosterChanged({ owner: () => stamp, runtime: () => f.runtime, held: () => held, publish, refresh });
+  const server = createHostServer({ token: 'fixture', instanceId: 'test-host', ghostRosterChanged: sync,
+    profileHold: () => held ? 'desktop' : null });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const post = async (ownerId = stamp.dataOwnerId, generation = 3, trusted = true) => {
+    const res = await fetch(`http://127.0.0.1:${address.port}/api/ghosts/roster-changed`, {
+      method: 'POST', headers: { authorization: 'Bearer fixture', 'content-type': 'application/json',
+        ...(trusted ? { 'x-cindy-host-instance': 'test-host' } : {}) },
+      body: JSON.stringify({ ownerId, ownerGeneration: generation, reason: 'install' }),
+    });
+    await res.text();
+    return res.status;
+  };
+  const starts = t.mock.method(f.runtime.node, 'startResident');
+  assert.equal(await post('another'), 409);
+  assert.equal(await post(stamp.dataOwnerId, 2), 409);
+  assert.equal(await post(stamp.dataOwnerId, 3, false), 403);
+  held = true;
+  assert.equal(await post(), 409);
+  held = false;
+  const current = t.mock.method(f.runtime, 'current', () => false);
+  assert.equal(await post(), 202);
+  current.mock.restore();
+  assert.equal(publish.mock.callCount(), 0);
+  assert.equal(starts.mock.callCount(), 0);
+
+  const workers = () => f.runtime.node.getDiagnosticsSnapshot().byGhost[f.id]?.liveProcessCount ?? 0;
+  const v1 = f.current();
+  assert.equal(workers(), 0);
+  assert.equal(await post(), 200);
+  assert.equal(starts.mock.callCount(), 1);
+  await starts.mock.calls[0]!.result;
+  assert.ok(f.runtime.node.isRunningInstall(v1));
+  assert.equal(workers(), 1);
+  const identity = await f.request('identity');
+  assert.ok(identity.ok);
+  assert.equal(await post(), 200);
+  assert.deepEqual(await f.request('identity'), identity);
+  const v2 = await f.update('2.0.0');
+  assert.equal(await post(), 200);
+  await starts.mock.calls.at(-1)!.result;
+  assert.notDeepEqual(await f.request('identity'), identity);
+  assert.ok(!f.runtime.node.isRunningInstall(v1) && f.runtime.node.isRunningInstall(v2));
+  assert.equal(workers(), 1);
+
+  const gate = holdOutboundFetch(t);
+  const call = f.request('fetch');
+  const upgrade = async () => {
+    await gate.entered;
+    const v3 = await f.update('3.0.0');
+    assert.equal(await post(), 200);
+    assert.ok(f.runtime.node.isRunningInstall(v2));
+    assert.equal(refresh.mock.callCount(), 4);
+    assert.equal(publish.mock.callCount(), 4);
+    const denied = await f.request('identity');
+    assert.ok(!denied.ok && denied.errorCode === 'PERMISSION_DENIED');
+    return v3;
+  };
+  const v3 = await upgrade().finally(gate.release);
+  assert.deepEqual(await call, { ok: true, result: 'refused' });
+  await f.runCheck();
+  await starts.mock.calls.at(-1)!.result;
+  assert.ok(!f.runtime.node.isRunningInstall(v2) && f.runtime.node.isRunningInstall(v3));
+  assert.equal(workers(), 1);
+  assert.deepEqual(await f.manager.uninstall(installedGhostPhysicalRelId(v3)), { ok: true });
+  assert.equal(await post(), 200);
+  assert.equal(workers(), 0);
+});
+
+test('Host close settles a failed resident startup while its retry timer is still parked', bounded, async t => {
+  const f = await fixture(t, {}, undefined, true);
+  const parked = Promise.withResolvers<void>();
+  const schedule = globalThis.setTimeout;
+  const cancel = globalThis.clearTimeout;
+  const retryTimer = { unref() {} };
+  let cancellations = 0;
+  t.mock.method(globalThis, 'clearTimeout', (timer: Parameters<typeof cancel>[0]) => {
+    if (timer === retryTimer) cancellations++;
+    else cancel(timer);
+  });
+  let retries = 0;
+  t.mock.method(globalThis, 'setTimeout', (callback: () => void, delay: number, ...args: unknown[]) => {
+    if (delay === 250) {
+      retries++;
+      parked.resolve();
+      return retryTimer;
+    }
+    return schedule(callback, delay, ...args);
+  });
+  await f.runtime.reconcile();
+  await parked.promise;
+  await f.runtime.close();
+  assert.equal(retries, 1);
+  assert.equal(cancellations, 1);
+  const state = f.runtime.node.getDiagnosticsSnapshot();
+  assert.ok(state.destroyed);
+  assert.equal(state.byGhost[f.id]?.liveProcessCount ?? 0, 0);
+  assert.deepEqual(state.byGhost[f.id]?.startingWorkerEntries ?? [], []);
+});
+
+test('a roster notification during update placement preserves the busy worker and its unread entry', bounded, async t => {
+  const f = await fixture(t, { badge: true, panel: { html: 'panel.html' } });
+  const v1 = await f.started();
+  const idle = f.engineTurn();
+  const writer = createHostGhostManager({ userDataDir: f.profile, ownerId: LOCAL_DATA_OWNER_ID });
+  t.after(() => writer.disposeNotificationIndex());
+  const reached = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const rename = fs.rename;
+  t.mock.method(fs, 'rename', async (...args: Parameters<typeof rename>) => {
+    if (String(args[1]) === v1.dir && path.basename(String(args[0])).startsWith('.cindy-installing-')) {
+      reached.resolve();
+      await resume.promise;
+    }
+    return rename(...args);
+  });
+  const publish = t.mock.fn();
+  const stamp = { dataOwnerId: LOCAL_DATA_OWNER_ID, ownerGeneration: 1 };
+  const notify = createRosterChanged({ owner: () => stamp, runtime: () => f.runtime,
+    held: () => false, publish, refresh: () => undefined });
+  markGhostUnread(f.id, 'before update', 123);
+  const gate = holdOutboundFetch(t);
+  const call = f.request('fetch');
+  try {
+    await gate.entered;
+    const updating = writer.update(await f.writePackage('2.0.0'), {
+      namespace: null, expectedInstalledApproval: ghostInstallApprovalToken(v1.approval),
+    });
+    try {
+      await reached.promise;
+      const reply = await notify({ ownerId: stamp.dataOwnerId, ownerGeneration: 1 });
+      assert.ok(f.runtime.node.isRunningInstall(v1) && f.runtime.node.hasPendingRequestsFor(f.id));
+      assert.equal(readGhostUnread(f.id)?.summary, 'before update');
+      assert.equal(publish.mock.callCount(), 0);
+      assert.deepEqual(reply?.body, { deferred: true, updating: true });
+    } finally { resume.resolve(); }
+    assert.ok('ghost' in await updating);
+    assert.equal((await notify({ ownerId: stamp.dataOwnerId, ownerGeneration: 1 }))?.status, 200);
+    assert.ok(f.runtime.node.isRunningInstall(v1));
+    const denied = await f.request('identity');
+    assert.ok(!denied.ok && denied.errorCode === 'PERMISSION_DENIED');
+  } finally { gate.release(); }
+  assert.deepEqual(await call, { ok: true, result: 'refused' });
+  const v2 = f.current();
+  idle();
+  await f.runCheck();
+  await f.runtime.node.startResident(v2);
+  assert.ok(f.runtime.node.isRunningInstall(v2));
+  assert.equal(readGhostUnread(f.id)?.at, 123);
+});
+
+test('a damaged rename journal preserves the old resident, unread and published roster', bounded, async t => {
+  const f = await fixture(t, { id: LEGACY_SIMULATOR_ID, badge: true, panel: { html: 'panel.html' } });
+  const old = await f.started();
+  const writer = createHostGhostManager({ userDataDir: f.profile, ownerId: LOCAL_DATA_OWNER_ID });
+  t.after(() => writer.disposeNotificationIndex());
+  const stamp = { dataOwnerId: LOCAL_DATA_OWNER_ID, ownerGeneration: 1 };
+  const request = { ownerId: stamp.dataOwnerId, ownerGeneration: stamp.ownerGeneration };
+  const published: string[][] = [];
+  const refresh = t.mock.fn(async () => {});
+  const notify = createRosterChanged({ owner: () => stamp, runtime: () => f.runtime, held: () => false,
+    publish: ghosts => published.push(ghosts.map(installedGhostStoragePart)), refresh });
+  assert.equal((await notify(request))?.status, 200);
+  markGhostUnread(f.id, 'before rename', 389);
+  const unread = ownerScopedPath(f.profile, LOCAL_DATA_OWNER_ID, 'ghost-unread.json');
+  const before = await fs.readFile(unread);
+  const reached = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const rename = fs.rename;
+  const oldRelId = installedGhostPhysicalRelId(old);
+  const target = pluginNewInstallRelId({ namespace: null, ghostId: SIMULATOR_ID });
+  const journal = path.join(f.manager.approvalStateRoot(), path.dirname(target), '.pending-' + SIMULATOR_ID + '.json');
+  t.mock.method(fs, 'rename', async (...args: Parameters<typeof rename>) => {
+    if (path.basename(String(args[0])).startsWith('.cindy-installing-') && path.basename(String(args[1])) === SIMULATOR_ID) {
+      reached.resolve();
+      await resume.promise;
+    }
+    return rename(...args);
+  });
+  const updating = writer.update(await f.writePackage('2.0.0', { id: SIMULATOR_ID }), {
+    namespace: null, simulatorPreviousRelId: oldRelId, expectedInstalledApproval: ghostInstallApprovalToken(old.approval),
+  });
+  try {
+    await Promise.race([reached.promise, updating.then(result => assert.fail(JSON.stringify(result)))]);
+    const bytes = await fs.readFile(journal);
+    const marker = JSON.parse(bytes.toString());
+    assert.equal(marker.phase, 'backed-up');
+    assert.equal(marker.simulatorPreviousRelId, oldRelId);
+    await assert.rejects(fs.stat(old.dir), { code: 'ENOENT' });
+    const backupManifest = ownerScopedPath(f.profile, LOCAL_DATA_OWNER_ID, 'cindy-brain', marker.backupDirName, 'ghost.json');
+    assert.equal(JSON.parse(await fs.readFile(backupManifest, 'utf8')).id, LEGACY_SIMULATOR_ID);
+    assert.equal((await notify(request))?.status, 202);
+    try {
+      await fs.writeFile(journal, '{"version":');
+      const result = await notify(request);
+      assert.deepEqual({ status: result?.status, running: f.runtime.node.isRunningInstall(old), at: readGhostUnread(f.id)?.at,
+        published, refreshes: refresh.mock.callCount() },
+      { status: 202, running: true, at: 389, published: [[f.id]], refreshes: 1 });
+      assert.deepEqual(await fs.readFile(unread), before);
+    } finally { await fs.writeFile(journal, bytes); }
+  } finally {
+    resume.resolve();
+    assert.ok('ghost' in await updating);
+  }
+});
+
+for (const running of [false, true]) test(
+  `an unrepairable journal isolates one plugin while another resident starts automatically (running=${running})`, bounded, async t => {
+  const f = await fixture(t, { badge: true, panel: { html: 'panel.html' } });
+  const original = running ? await f.started() : f.current();
+  const writer = createHostGhostManager({ userDataDir: f.profile, ownerId: LOCAL_DATA_OWNER_ID });
+  t.after(() => writer.disposeNotificationIndex());
+  const id = 'healthy-resident';
+  const installed = await writer.install(await f.writePackage('2.0.0', { id }), { namespace: null, uiCapabilityApproved: true });
+  assert.ok('ghost' in installed, JSON.stringify(installed));
+  const healthy = installed.ghost;
+  assert.ok(healthy.enabled && healthy.approval.state === 'approved');
+  assert.equal(f.runtime.node.isRunningInstall(healthy), false);
+  const relId = installedGhostPhysicalRelId(original);
+  const journal = ownerScopedPath(f.profile, LOCAL_DATA_OWNER_ID, 'ghost-install-state',
+    path.dirname(relId), '.pending-' + path.basename(relId) + '.json');
+  const broken = '{"version":1}';
+  await fs.writeFile(journal, broken);
+  markGhostUnread(f.id, 'waiting for recovery', 123);
+  if (running) await fs.rename(original.dir, path.join(f.profile, 'interrupted-backup'));
+  const start = t.mock.method(f.runtime.node, 'startResident');
+  const stamp = { dataOwnerId: LOCAL_DATA_OWNER_ID, ownerGeneration: 1 };
+  const notify = createRosterChanged({ owner: () => stamp, runtime: () => f.runtime, held: () => false,
+    publish: ghosts => assert.deepEqual(ghosts.map(installedGhostStoragePart), [installedGhostStoragePart(healthy)]),
+    refresh: async ghosts => assert.deepEqual(ghosts.map(installedGhostStoragePart), [installedGhostStoragePart(healthy)]) });
+  const response = await notify({ ownerId: stamp.dataOwnerId, ownerGeneration: stamp.ownerGeneration });
+  assert.equal(response?.status, 200);
+  assert.equal(start.mock.callCount(), 1);
+  await start.mock.calls[0]!.result;
+  assert.ok(f.runtime.node.isRunningInstall(healthy));
+  assert.deepEqual(await f.runtime.node.handleRequest(installedGhostStoragePart(healthy),
+    { type: 'node-request', method: 'version' }), { ok: true, result: '2.0.0' });
+  assert.equal(f.runtime.node.isRunningInstall(original), running);
+  assert.equal(readGhostUnread(f.id)?.summary, 'waiting for recovery');
+  assert.equal(await fs.readFile(journal, 'utf8'), broken);
+});
+
+test('a damaged journal waits for an unidentified backup or missing registered source', bounded, async t => {
+  const f = await fixture(t);
+  const old = await f.started();
+  const target = await f.manager.install(await f.writePackage('2.0.0', { id: 'target' }), { namespace: null });
+  assert.ok('ghost' in target);
+  const relId = installedGhostPhysicalRelId(target.ghost);
+  const journal = path.join(f.manager.approvalStateRoot(), path.dirname(relId), '.pending-target.json');
+  await fs.writeFile(journal, '{');
+  const backup = ownerScopedPath(f.profile, LOCAL_DATA_OWNER_ID, 'cindy-brain',
+    '.cindy-updating-' + pluginInstallStoragePart(relId) + '-12345678');
+  const stamp = { dataOwnerId: LOCAL_DATA_OWNER_ID, ownerGeneration: 1 };
+  const published: string[][] = [];
+  const notify = createRosterChanged({ owner: () => stamp, runtime: () => f.runtime, held: () => false,
+    publish: ghosts => published.push(ghosts.map(installedGhostStoragePart)), refresh: () => undefined });
+  const request = { ownerId: stamp.dataOwnerId, ownerGeneration: stamp.ownerGeneration };
+  const renameJournal = path.join(path.dirname(journal), '.pending-' + SIMULATOR_ID + '.json');
+  await fs.writeFile(renameJournal, '{');
+  assert.equal((await notify(request))?.status, 202);
+  await fs.unlink(renameJournal);
+  await fs.mkdir(backup);
+  await fs.copyFile(path.join(old.dir, 'ghost.json'), path.join(backup, 'ghost.json'));
+  assert.equal((await notify(request))?.status, 202);
+  await fs.copyFile(path.join(target.ghost.dir, 'ghost.json'), path.join(backup, 'ghost.json'));
+  const missing = path.join(f.profile, 'displaced-source');
+  await fs.rename(old.dir, missing);
+  assert.equal((await notify(request))?.status, 202);
+  assert.ok(f.runtime.node.isRunningInstall(old));
+  assert.deepEqual(published, []);
+  await fs.rename(missing, old.dir);
+  assert.equal((await notify(request))?.status, 200);
+  assert.deepEqual(published, [[f.id]]);
+  assert.deepEqual(await f.request('version'), { ok: true, result: '1.0.0' });
+});
+
+test('a late roster snapshot cannot overwrite a newer publication', async () => {
+  const stamp = { dataOwnerId: LOCAL_DATA_OWNER_ID, ownerGeneration: 1 };
+  const first = Promise.withResolvers<string[]>();
+  let calls = 0;
+  const published: string[][] = [];
+  const runtime = { reconcileRoster: () => ++calls === 1 ? first.promise : Promise.resolve(['v2']),
+    current: () => true, pluginPauseFailure: () => null };
+  const notify = createRosterChanged({ runtime: () => runtime, held: () => false, owner: () => stamp,
+    publish: ghosts => published.push(ghosts), refresh: () => undefined });
+  const request = { ownerId: stamp.dataOwnerId, ownerGeneration: 1 };
+  const earlier = notify(request);
+  assert.equal((await notify(request))?.status, 200);
+  first.resolve(['v1']);
+  assert.equal((await earlier)?.status, 200);
+  assert.deepEqual(published, [['v2']]);
+});
+
+test('configuration import re-enables an installed resident through the Host and starts its worker', bounded, async t => {
+  const f = await fixture(t);
+  await f.started();
+  await f.runtime.setEnabled(f.id, false);
+  const ghost = f.current();
+  assert.equal(ghost.enabled, false);
+  const server = createHostServer({ token: 'fixture', instanceId: 'test-host',
+    setPluginEnabled: (id: string, enabled: boolean, approval?: string) => f.runtime.setEnabled(id, enabled, approval) });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+  const addr = server.address();
+  assert.ok(addr && typeof addr === 'object');
+  const client = createHostClient({ baseUrl: 'http://127.0.0.1:' + addr.port, token: 'fixture', instanceId: 'test-host' });
+  const source = snapshot({ plugins: [plugin({ ghostId: ghost.manifest.id })] });
+  const plan = buildSetupPlan(planInputs({ snapshot: source, ghosts: [{ ghostId: ghost.manifest.id,
+    namespace: null, enabled: false, instanceKey: f.id, builtin: false }] }));
+  const starts = t.mock.method(f.runtime.node, 'startResident');
+  const unexpected = () => { throw new Error('unexpected configuration action'); };
+  const result = await applySetupPlan({ plan, snapshot: source, keys: new Set(plan.plugins.map(p => p.key)),
+    approvedPluginKeys: new Set(), emit() {} }, { assertCurrent() {},
+    findGhost: () => ({ instanceKey: f.id, enabled: false, approval: ghostInstallApprovalToken(ghost.approval) }),
+    marketNames: unexpected, addMarketSource: unexpected, pluginDetail: unexpected, installPlugin: unexpected,
+    windowPrompt: unexpected, installSkill: unexpected, setSkillEnabled: unexpected, findSkill: unexpected,
+    settingsGroup: unexpected, pluginSetupMissing: unexpected, setPluginEnabled: hostSetupPluginEnable(client) });
+  assert.equal(result.results[0]?.outcome, 'done');
+  assert.ok(starts.mock.calls.length);
+  await starts.mock.calls.at(-1)!.result;
+  assert.ok(f.runtime.node.isRunningInstall(f.current()));
+  assert.deepEqual(await f.request('version'), { ok: true, result: '1.0.0' });
 });

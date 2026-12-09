@@ -798,6 +798,11 @@ export const HOST_PROJECT_SEARCH = {
   cancel: { desktopChannel: 'maker:search:cancel', path: '/api/project-search/cancel' },
 } as const;
 
+export const HOST_TERMINAL_SHELL_READS = {
+  list: { desktopChannel: 'terminal:list-available-shells', hostPath: '/api/terminal/list-available-shells' },
+  preference: { desktopChannel: 'terminal:get-default-shell-pref', hostPath: '/api/terminal/get-default-shell-pref' },
+} as const;
+
 export function createHostChannelHandlers(
   request: (path: string, body: unknown, method: 'POST' | 'GET') => Promise<unknown>,
 ): Record<string, (args?: unknown[]) => Promise<unknown>> {

@@ -167,6 +167,7 @@ const desktopGuardInclude = [
   'src/renderer/__tests__/authContextRace.contract.test.ts',
   'src/main/__tests__/mobileClientPromptNote.contract.test.ts',
   'src/main/cindy-brain/__tests__/legacyGhostRecoveryOrchestration.contract.test.ts',
+  'src/main/cindy-brain/__tests__/residentEntrypoints.contract.test.ts',
   'src/main/cindy-brain/__tests__/codexImageAuthBinding.contract.test.ts',
   'src/main/__tests__/authCredentialStoreHealth.contract.test.ts',
   'src/main/__tests__/authLoginFlowReset.contract.test.ts',

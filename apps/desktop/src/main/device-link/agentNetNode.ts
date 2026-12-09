@@ -313,7 +313,7 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
     },
     connect(peer: string): Promise<boolean> { return socket?.connectSession?.(peer) ?? Promise.resolve(false); },
     route(peer: string) { return { path: socket?.pathTo(peer) ?? null, rttMs: socket?.peerSnapshot(peer)?.rttMs ?? null }; },
-    relayStalled(_peer: string): void { socket?.relayStalled?.(); },
+    relayStalled(peer: string): void { socket?.relayStalled?.(peer); },
     shouldUseLegacyPeer(peer: string): boolean { return socket?.knowsPeer(peer) === false; },
     shouldProbeLegacyPeer(peer: string): boolean { return !!socket?.knowsPeer(peer) && !socket.supports(peer); },
     prepareTransportStatement: loadMember,

@@ -26,7 +26,7 @@ import { botImConnectionApi, useBotImConnections } from '@/features/bots/botImCo
 import type { BotSettingsTarget } from '@/features/bots/botSettingsTarget';
 import type { BotWorkspaceOutputFile } from '@/features/bots/useBotWorkspaceData';
 import { PR_STATUS_ICON, prStatusColor } from '@/features/cc-agent/gitContextPrVisuals';
-import { SectionCollapse } from '@/features/cc-agent/sidebar/SectionCollapse';
+import { TaskInboxSectionList, type TaskInboxSectionPreview } from '@/features/cc-agent/sidebar/TaskInboxSectionList';
 import { useSchedules } from '@/features/scheduler/hooks/useSchedules';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { cn } from '@/lib/utils';
@@ -56,14 +56,15 @@ function scheduleTimingLabel(
 export function BotPanelAutomationsSection({
   botId,
   homeDir,
+  preview,
 }: {
   botId: string;
   homeDir?: string | null;
+  preview: TaskInboxSectionPreview;
 }) {
   const { t, i18n } = useTranslation();
   const navigate = useNavigate();
   const { schedules, loading } = useSchedules();
-  const [open, setOpen] = useState(true);
   const { pending: pendingId, toggle: toggleSchedule } = useTeammateAutomationToggle();
 
   const items = useMemo(
@@ -74,100 +75,80 @@ export function BotPanelAutomationsSection({
     items[0]?.workingDir ?? (homeDir ? `${homeDir.replace(/[\\/]+$/, '')}/workspace` : null);
 
   return (
-    <section className="flex flex-col gap-0.5" data-testid="bot-glance-automations">
-      <div className="flex items-center justify-between gap-1">
+    <TaskInboxSectionList
+      id="automations"
+      testId="bot-glance-automations"
+      label={t('bots.automations.title')}
+      items={items}
+      itemKey={schedule => schedule.id}
+      count={items.length || null}
+      headerAction={!isSidebarWindow() && workspace ? (
         <button
           type="button"
-          aria-expanded={open}
-          onClick={() => setOpen((value) => !value)}
-          className="flex h-6 min-w-0 flex-1 items-center gap-1.5 rounded-lg px-1.5 text-left text-11 font-medium leading-[1.333] text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-secondary)]"
+          onClick={() => navigate(`/cc-agent/scheduled?workingDir=${encodeURIComponent(workspace)}`)}
+          className="inline-flex h-6 shrink-0 items-center gap-1 rounded-full px-1.5 text-11 text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
         >
-          <ChevronDown
-            size={11}
-            className={cn('shrink-0 transition-transform', !open && '-rotate-90')}
-            aria-hidden
-          />
-          <span className="truncate">{t('bots.automations.title')}</span>
-          {items.length > 0 ? (
-            <span className="text-11 font-normal tabular-nums text-[var(--text-tertiary)]">
-              {items.length}
-            </span>
-          ) : null}
+          <Plus size={12} aria-hidden />
+          <span>{t('bots.workspace.addAutomation')}</span>
         </button>
-        {!isSidebarWindow() && workspace ? (
-          <button
-            type="button"
-            onClick={() => navigate(`/cc-agent/scheduled?workingDir=${encodeURIComponent(workspace)}`)}
-            className="inline-flex h-6 items-center gap-1 rounded-full px-1.5 text-11 text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+      ) : null}
+      empty={loading ? (
+        <div className="flex items-center gap-2 px-3 py-2 text-12 text-[var(--text-tertiary)]">
+          <Spinner size={12} aria-hidden />
+          <span>{t('ccAgent.common.loading')}</span>
+        </div>
+      ) : (
+        <div className="px-2 py-1.5 text-12 leading-[1.5] text-[var(--text-tertiary)]">
+          {t('bots.workspace.noAutomations')}
+        </div>
+      )}
+      renderItem={schedule => {
+        const label = scheduleTimingLabel(
+          schedule,
+          t,
+          i18n.resolvedLanguage ?? i18n.language,
+        );
+        const active = schedule.status === 'active';
+        const expired = schedule.status === 'expired';
+        return (
+          <div
+            data-testid="bot-glance-automation-row"
+            className="flex min-h-8 items-center gap-2 rounded-lg px-2 py-1 transition-colors hover:bg-[var(--surface-hover)]"
           >
-            <Plus size={12} aria-hidden />
-            <span>{t('bots.workspace.addAutomation')}</span>
-          </button>
-        ) : null}
-      </div>
-
-      <SectionCollapse collapsed={!open} innerClassName="pt-0.5">
-        {loading && items.length === 0 ? (
-          <div className="flex items-center gap-2 px-3 py-2 text-12 text-[var(--text-tertiary)]">
-            <Spinner size={12} aria-hidden />
-            <span>{t('ccAgent.common.loading')}</span>
+            <button
+              type="button"
+              onClick={() => {
+                if (!isSidebarWindow()) {
+                  navigate(`/cc-agent/scheduled?focus=${encodeURIComponent(schedule.id)}`);
+                }
+              }}
+              className="flex min-w-0 flex-1 items-center gap-2 text-left outline-none"
+            >
+              <Clock size={13} className="shrink-0 text-[var(--text-tertiary)]" aria-hidden />
+              <span
+                title={schedule.name}
+                className={cn(
+                  'min-w-0 flex-1 truncate text-12 leading-[1.45]',
+                  active ? 'text-[var(--text-primary)]' : 'text-[var(--text-tertiary)]',
+                )}
+              >
+                {schedule.name}
+              </span>
+              <span className="max-w-[110px] shrink-0 truncate text-11 text-[var(--text-tertiary)]">
+                {label}
+              </span>
+            </button>
+            <Switch
+              aria-label={schedule.name}
+              checked={active}
+              disabled={expired || pendingId !== null}
+              onCheckedChange={(checked) => void toggleSchedule(schedule, checked === true)}
+            />
           </div>
-        ) : items.length === 0 ? (
-          <div className="px-2 py-1.5 text-12 leading-[1.5] text-[var(--text-tertiary)]">
-            {t('bots.workspace.noAutomations')}
-          </div>
-        ) : (
-          <div className="flex flex-col gap-0.5">
-            {items.map((schedule) => {
-              const label = scheduleTimingLabel(
-                schedule,
-                t,
-                i18n.resolvedLanguage ?? i18n.language,
-              );
-              const active = schedule.status === 'active';
-              const expired = schedule.status === 'expired';
-              return (
-                <div
-                  key={schedule.id}
-                  data-testid="bot-glance-automation-row"
-                  className="flex min-h-8 items-center gap-2 rounded-lg px-2 py-1 transition-colors hover:bg-[var(--surface-hover)]"
-                >
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (!isSidebarWindow()) {
-                        navigate(`/cc-agent/scheduled?focus=${encodeURIComponent(schedule.id)}`);
-                      }
-                    }}
-                    className="flex min-w-0 flex-1 items-center gap-2 text-left outline-none"
-                  >
-                    <Clock size={13} className="shrink-0 text-[var(--text-tertiary)]" aria-hidden />
-                    <span
-                      title={schedule.name}
-                      className={cn(
-                        'min-w-0 flex-1 truncate text-12 leading-[1.45]',
-                        active ? 'text-[var(--text-primary)]' : 'text-[var(--text-tertiary)]',
-                      )}
-                    >
-                      {schedule.name}
-                    </span>
-                    <span className="max-w-[110px] shrink-0 truncate text-11 text-[var(--text-tertiary)]">
-                      {label}
-                    </span>
-                  </button>
-                  <Switch
-                    aria-label={schedule.name}
-                    checked={active}
-                    disabled={expired || pendingId !== null}
-                    onCheckedChange={(checked) => void toggleSchedule(schedule, checked === true)}
-                  />
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </SectionCollapse>
-    </section>
+        );
+      }}
+      {...preview}
+    />
   );
 }
 
