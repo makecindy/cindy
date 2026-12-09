@@ -3422,8 +3422,8 @@
       "scheduledRelaunchDaysLabel": "繰り返し",
       "scheduledRelaunchDaysDescription": "少なくとも 1 日を選択してください。",
       "scheduledRelaunchDaysSavedToast": "繰り返しの曜日を保存しました",
-      "scheduledRelaunchTimeDescription": "ローカル時刻で判定します。スリープ中などで時刻を過ぎた場合は、翌日まで待ちます。",
-      "scheduledRelaunchTimeDescriptionWithTimezone": "ローカル時刻（{{timeZone}}）で判定します。スリープ中などで時刻を過ぎた場合は、翌日まで待ちます。"
+      "scheduledRelaunchTimeDescription": "ローカル時刻で判定します。少なくとも 1 日を選択してください。スリープ中などで時刻を過ぎた場合は、次の選択日まで待ちます。",
+      "scheduledRelaunchTimeDescriptionWithTimezone": "ローカル時刻（{{timeZone}}）で判定します。少なくとも 1 日を選択してください。スリープ中などで時刻を過ぎた場合は、次の選択日まで待ちます。"
     },
     "apiKey": {
       "showKey": "キーを表示",

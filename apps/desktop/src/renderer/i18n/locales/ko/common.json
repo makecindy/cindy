@@ -3422,8 +3422,8 @@
       "scheduledRelaunchDaysLabel": "반복",
       "scheduledRelaunchDaysDescription": "하루 이상 선택하세요.",
       "scheduledRelaunchDaysSavedToast": "반복 요일을 저장했습니다",
-      "scheduledRelaunchTimeDescription": "이 컴퓨터의 시간을 기준으로 합니다. 절전 모드 등으로 시간을 놓치면 다음 날까지 기다립니다.",
-      "scheduledRelaunchTimeDescriptionWithTimezone": "이 컴퓨터의 시간({{timeZone}})을 기준으로 합니다. 절전 모드 등으로 시간을 놓치면 다음 날까지 기다립니다."
+      "scheduledRelaunchTimeDescription": "이 컴퓨터의 시간을 기준으로 합니다. 하루 이상 선택하세요. 절전 모드 등으로 시간을 놓치면 다음 선택한 요일까지 기다립니다.",
+      "scheduledRelaunchTimeDescriptionWithTimezone": "이 컴퓨터의 시간({{timeZone}})을 기준으로 합니다. 하루 이상 선택하세요. 절전 모드 등으로 시간을 놓치면 다음 선택한 요일까지 기다립니다."
     },
     "apiKey": {
       "showKey": "키 표시",

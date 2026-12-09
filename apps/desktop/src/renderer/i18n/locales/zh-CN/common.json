@@ -3422,8 +3422,8 @@
       "scheduledRelaunchDaysLabel": "重复",
       "scheduledRelaunchDaysDescription": "至少选择一天。",
       "scheduledRelaunchDaysSavedToast": "重复设置已保存",
-      "scheduledRelaunchTimeDescription": "按本机时间计算。错过设定时间（如电脑在睡眠）时，当天不再补装。",
-      "scheduledRelaunchTimeDescriptionWithTimezone": "按本机时间（{{timeZone}}）计算。错过设定时间（如电脑在睡眠）时，当天不再补装。"
+      "scheduledRelaunchTimeDescription": "按本机时间计算，至少选一天；错过设定时间（如电脑在睡眠）时，当天不再补装。",
+      "scheduledRelaunchTimeDescriptionWithTimezone": "按本机时间（{{timeZone}}）计算，至少选一天；错过设定时间（如电脑在睡眠）时，当天不再补装。"
     },
     "apiKey": {
       "showKey": "显示密钥",

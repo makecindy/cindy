@@ -84,7 +84,7 @@ describe('scheduled forced update installation setting', () => {
     expect((await scheduledSwitch()).getAttribute('aria-checked')).toBe('false');
   });
 
-  it('turns on at 03:00 every day after confirmation and shows the time and repeat rows', async () => {
+  it('turns on at 03:00 every day after confirmation and shows days and time in the same setting', async () => {
     const setAutoUpdateSettings = installApi({ autoRelaunchOnIdle: false, scheduledRelaunch: null });
     confirm.mockResolvedValue(true);
     render(<AutoUpdateToggleRow showScheduledRelaunch />);
@@ -92,8 +92,9 @@ describe('scheduled forced update installation setting', () => {
     fireEvent.click(await scheduledSwitch());
     await waitFor(() =>
       expect(setAutoUpdateSettings).toHaveBeenCalledWith({ scheduledRelaunch: { hour: 3, weekdays: EVERY_DAY } }));
-    expect(await screen.findByText('settings.about.scheduledRelaunchTimeLabel')).toBeTruthy();
-    expect(await screen.findByText('settings.about.scheduledRelaunchDaysLabel')).toBeTruthy();
+    expect(await screen.findByRole('group', { name: 'settings.about.scheduledRelaunchDaysLabel' })).toBeTruthy();
+    expect(document.getElementById(aboutSettings.scheduledRelaunchTimeLabel.targetId)).toBeTruthy();
+    expect(screen.queryByText('settings.about.scheduledRelaunchTimeLabel')).toBeNull();
     for (const day of EVERY_DAY) expect((await weekdayButton(day)).getAttribute('aria-pressed')).toBe('true');
   });
 
@@ -118,6 +119,14 @@ describe('scheduled forced update installation setting', () => {
     fireEvent.click(await weekdayButton(0));
     await waitFor(() =>
       expect(setAutoUpdateSettings).toHaveBeenLastCalledWith({ scheduledRelaunch: { hour: 3, weekdays: [0, 1] } }));
+  });
+
+  it('hides the day and time controls while switched off', async () => {
+    installApi({ autoRelaunchOnIdle: false, scheduledRelaunch: null });
+    render(<AutoUpdateToggleRow showScheduledRelaunch />);
+    await scheduledSwitch();
+    expect(screen.queryByRole('group', { name: 'settings.about.scheduledRelaunchDaysLabel' })).toBeNull();
+    expect(document.getElementById(aboutSettings.scheduledRelaunchTimeLabel.targetId)).toBeNull();
   });
 
   it('turns off without asking again', async () => {

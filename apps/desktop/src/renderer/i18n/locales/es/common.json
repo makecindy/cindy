@@ -3508,8 +3508,8 @@
       "scheduledRelaunchDaysLabel": "Repetir",
       "scheduledRelaunchDaysDescription": "Elige al menos un día.",
       "scheduledRelaunchDaysSavedToast": "Días de repetición guardados",
-      "scheduledRelaunchTimeDescription": "Usa la hora local. Si se pasa la hora (por ejemplo, con el equipo en reposo), la actualización espera al día siguiente.",
-      "scheduledRelaunchTimeDescriptionWithTimezone": "Usa la hora local ({{timeZone}}). Si se pasa la hora (por ejemplo, con el equipo en reposo), la actualización espera al día siguiente."
+      "scheduledRelaunchTimeDescription": "Usa la hora local. Elige al menos un día. Si se pasa la hora (por ejemplo, con el equipo en reposo), la actualización espera al siguiente día elegido.",
+      "scheduledRelaunchTimeDescriptionWithTimezone": "Usa la hora local ({{timeZone}}). Elige al menos un día. Si se pasa la hora (por ejemplo, con el equipo en reposo), la actualización espera al siguiente día elegido."
     },
     "apiKey": {
       "showKey": "Mostrar clave",

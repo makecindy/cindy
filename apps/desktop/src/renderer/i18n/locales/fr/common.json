@@ -3508,8 +3508,8 @@
       "scheduledRelaunchDaysLabel": "Répéter",
       "scheduledRelaunchDaysDescription": "Choisissez au moins un jour.",
       "scheduledRelaunchDaysSavedToast": "Jours de répétition enregistrés",
-      "scheduledRelaunchTimeDescription": "Utilise l’heure locale. Si l’heure est manquée (par exemple pendant la veille), la mise à jour attend le lendemain.",
-      "scheduledRelaunchTimeDescriptionWithTimezone": "Utilise l’heure locale ({{timeZone}}). Si l’heure est manquée (par exemple pendant la veille), la mise à jour attend le lendemain."
+      "scheduledRelaunchTimeDescription": "Utilise l’heure locale. Choisissez au moins un jour. Si l’heure est manquée (par exemple pendant la veille), la mise à jour attend le prochain jour choisi.",
+      "scheduledRelaunchTimeDescriptionWithTimezone": "Utilise l’heure locale ({{timeZone}}). Choisissez au moins un jour. Si l’heure est manquée (par exemple pendant la veille), la mise à jour attend le prochain jour choisi."
     },
     "apiKey": {
       "showKey": "Afficher la clé",

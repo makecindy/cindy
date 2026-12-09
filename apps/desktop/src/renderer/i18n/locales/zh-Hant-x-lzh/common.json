@@ -3422,8 +3422,8 @@
       "scheduledRelaunchDaysLabel": "循環之日",
       "scheduledRelaunchDaysDescription": "至少擇一日。",
       "scheduledRelaunchDaysSavedToast": "已存循環之日",
-      "scheduledRelaunchTimeDescription": "依本機時辰計。若失其時（如機方眠），當日不復補裝。",
-      "scheduledRelaunchTimeDescriptionWithTimezone": "依本機時辰（{{timeZone}}）計。若失其時（如機方眠），當日不復補裝。"
+      "scheduledRelaunchTimeDescription": "依本機時辰計，至少擇一日；若失其時（如機方眠），當日不復補裝。",
+      "scheduledRelaunchTimeDescriptionWithTimezone": "依本機時辰（{{timeZone}}）計，至少擇一日；若失其時（如機方眠），當日不復補裝。"
     },
     "apiKey": {
       "showKey": "顯金鑰",

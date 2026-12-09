@@ -3508,8 +3508,8 @@
       "scheduledRelaunchDaysLabel": "Repetir",
       "scheduledRelaunchDaysDescription": "Escolha pelo menos um dia.",
       "scheduledRelaunchDaysSavedToast": "Dias de repetição salvos",
-      "scheduledRelaunchTimeDescription": "Usa o horário local. Se o horário for perdido (por exemplo, com o computador em repouso), a atualização espera até o dia seguinte.",
-      "scheduledRelaunchTimeDescriptionWithTimezone": "Usa o horário local ({{timeZone}}). Se o horário for perdido (por exemplo, com o computador em repouso), a atualização espera até o dia seguinte."
+      "scheduledRelaunchTimeDescription": "Usa o horário local. Escolha pelo menos um dia. Se o horário for perdido (por exemplo, com o computador em repouso), a atualização espera até o próximo dia escolhido.",
+      "scheduledRelaunchTimeDescriptionWithTimezone": "Usa o horário local ({{timeZone}}). Escolha pelo menos um dia. Se o horário for perdido (por exemplo, com o computador em repouso), a atualização espera até o próximo dia escolhido."
     },
     "apiKey": {
       "showKey": "Mostrar chave",

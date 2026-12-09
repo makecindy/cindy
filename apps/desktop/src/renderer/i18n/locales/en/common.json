@@ -3460,8 +3460,8 @@
       "scheduledRelaunchDaysLabel": "Repeat",
       "scheduledRelaunchDaysDescription": "Choose at least one day.",
       "scheduledRelaunchDaysSavedToast": "Repeat days saved",
-      "scheduledRelaunchTimeDescription": "Uses local time. If the time is missed (for example, while the computer is asleep), the update waits until the next day.",
-      "scheduledRelaunchTimeDescriptionWithTimezone": "Uses local time ({{timeZone}}). If the time is missed (for example, while the computer is asleep), the update waits until the next day."
+      "scheduledRelaunchTimeDescription": "Uses local time. Choose at least one day. If the time is missed (for example, while the computer is asleep), the update waits until the next selected day.",
+      "scheduledRelaunchTimeDescriptionWithTimezone": "Uses local time ({{timeZone}}). Choose at least one day. If the time is missed (for example, while the computer is asleep), the update waits until the next selected day."
     },
     "apiKey": {
       "showKey": "Show key",

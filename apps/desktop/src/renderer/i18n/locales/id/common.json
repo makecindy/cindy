@@ -3457,8 +3457,8 @@
       "scheduledRelaunchDaysLabel": "Ulangi",
       "scheduledRelaunchDaysDescription": "Pilih setidaknya satu hari.",
       "scheduledRelaunchDaysSavedToast": "Hari pengulangan disimpan",
-      "scheduledRelaunchTimeDescription": "Menggunakan waktu lokal. Jika waktunya terlewat (misalnya saat komputer tidur), pembaruan menunggu hingga hari berikutnya.",
-      "scheduledRelaunchTimeDescriptionWithTimezone": "Menggunakan waktu lokal ({{timeZone}}). Jika waktunya terlewat (misalnya saat komputer tidur), pembaruan menunggu hingga hari berikutnya."
+      "scheduledRelaunchTimeDescription": "Menggunakan waktu lokal. Pilih setidaknya satu hari. Jika waktunya terlewat (misalnya saat komputer tidur), pembaruan menunggu hingga hari terpilih berikutnya.",
+      "scheduledRelaunchTimeDescriptionWithTimezone": "Menggunakan waktu lokal ({{timeZone}}). Pilih setidaknya satu hari. Jika waktunya terlewat (misalnya saat komputer tidur), pembaruan menunggu hingga hari terpilih berikutnya."
     },
     "apiKey": {
       "showKey": "Tampilkan kunci",

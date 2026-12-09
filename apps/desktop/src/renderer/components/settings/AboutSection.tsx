@@ -14,7 +14,14 @@ import {
   deserializeAutoUpdateWindow,
   serializeAutoUpdateWindow,
 } from '@/features/device-link/autoUpdateWindowOptions';
-import { SettingsBlock, SettingsCard, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
+import {
+  SETTINGS_HINT,
+  SettingsBlock,
+  SettingsCard,
+  SettingsField,
+  SettingsRow,
+  SettingsSection,
+} from '@/components/ui/settings-rows';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu';
 import { useExperimentalFlag } from '@/hooks/useExperimentalFeatures';
@@ -562,7 +569,12 @@ function ScheduledRelaunchWeekdays({
 }) {
   const { t } = useTranslation();
   return (
-    <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
+    <div
+      id={aboutSettings.scheduledRelaunchDaysLabel.targetId}
+      role="group"
+      aria-label={t(aboutSettings.scheduledRelaunchDaysLabel.titleKey)}
+      className="flex flex-wrap items-center gap-1"
+    >
       {SCHEDULED_RELAUNCH_WEEKDAY_ORDER.map((day) => {
         const active = weekdays.includes(day);
         const lastSelected = active && weekdays.length === 1;
@@ -644,68 +656,52 @@ function ScheduledRelaunchRows({
   }));
 
   return (
-    <>
-      <SettingsRow
-        title={
-          <span id={aboutSettings.scheduledRelaunchLabel.targetId}>
-            {t(aboutSettings.scheduledRelaunchLabel.titleKey)}
-          </span>
-        }
-        hint={t(aboutSettings.scheduledRelaunchLabel.descriptionKey)}
-        trailing={
-          <Switch
-            data-setting-id={aboutSettings.scheduledRelaunchLabel.id}
-            checked={setting !== null}
-            disabled={disabled}
-            onCheckedChange={handleToggle}
-            aria-label={t(aboutSettings.scheduledRelaunchLabel.titleKey)}
-          />
-        }
-      />
-      {setting !== null && (
-        <SettingsRow
-          title={
-            <span id={aboutSettings.scheduledRelaunchTimeLabel.targetId}>
-              {t(aboutSettings.scheduledRelaunchTimeLabel.titleKey)}
-            </span>
-          }
-          hint={
-            timeZone
-              ? t('settings.about.scheduledRelaunchTimeDescriptionWithTimezone', { timeZone })
-              : t(aboutSettings.scheduledRelaunchTimeLabel.descriptionKey)
-          }
-          trailing={
-            <Select
-              data-setting-id={aboutSettings.scheduledRelaunchTimeLabel.id}
-              label={t(aboutSettings.scheduledRelaunchTimeLabel.titleKey)}
-              value={String(setting.hour)}
-              options={hourOptions}
-              onValueChange={handleHourChange}
-              disabled={disabled}
-              size="compact"
-              width="sm"
-            />
-          }
+    <SettingsField
+      title={
+        <span id={aboutSettings.scheduledRelaunchLabel.targetId}>
+          {t(aboutSettings.scheduledRelaunchLabel.titleKey)}
+        </span>
+      }
+      hint={t(aboutSettings.scheduledRelaunchLabel.descriptionKey)}
+      action={
+        <Switch
+          data-setting-id={aboutSettings.scheduledRelaunchLabel.id}
+          checked={setting !== null}
+          disabled={disabled}
+          onCheckedChange={handleToggle}
+          aria-label={t(aboutSettings.scheduledRelaunchLabel.titleKey)}
         />
-      )}
+      }
+    >
       {setting !== null && (
-        <SettingsRow
-          title={
-            <span id={aboutSettings.scheduledRelaunchDaysLabel.targetId}>
-              {t(aboutSettings.scheduledRelaunchDaysLabel.titleKey)}
-            </span>
-          }
-          hint={t(aboutSettings.scheduledRelaunchDaysLabel.descriptionKey)}
-          trailing={
+        <div className="flex flex-col gap-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
             <ScheduledRelaunchWeekdays
               weekdays={setting.weekdays}
               disabled={disabled}
               onChange={handleWeekdaysChange}
             />
-          }
-        />
+            <div id={aboutSettings.scheduledRelaunchTimeLabel.targetId} className="shrink-0">
+              <Select
+                data-setting-id={aboutSettings.scheduledRelaunchTimeLabel.id}
+                label={t(aboutSettings.scheduledRelaunchTimeLabel.titleKey)}
+                value={String(setting.hour)}
+                options={hourOptions}
+                onValueChange={handleHourChange}
+                disabled={disabled}
+                size="compact"
+                width="sm"
+              />
+            </div>
+          </div>
+          <p className={SETTINGS_HINT}>
+            {timeZone
+              ? t('settings.about.scheduledRelaunchTimeDescriptionWithTimezone', { timeZone })
+              : t(aboutSettings.scheduledRelaunchTimeLabel.descriptionKey)}
+          </p>
+        </div>
       )}
-    </>
+    </SettingsField>
   );
 }
 
