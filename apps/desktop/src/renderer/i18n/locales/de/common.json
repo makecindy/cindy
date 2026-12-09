@@ -6035,7 +6035,11 @@
         "userScope": "Über dich",
         "userScopeNote": "Gilt in jedem Projekt",
         "deleteConfirm": "Cindy wird sich nicht mehr auf „{{title}}“ beziehen.",
-        "changed": "Cindy hat diese Erinnerung gerade aktualisiert"
+        "changed": "Cindy hat diese Erinnerung gerade aktualisiert",
+        "openInSettings": "In Gespeicherte Erinnerungen öffnen",
+        "missing": "Diese Erinnerung wurde gelöscht oder existiert nicht mehr.",
+        "remoteUnsupported": "Cindy auf diesem Computer unterstützt das Anzeigen gespeicherter Erinnerungen aus der Ferne noch nicht. Aktualisiere Cindy dort, um sie hier anzuzeigen und zu bearbeiten.",
+        "remoteScopeNote": "Auf einem anderen Computer gespeichert"
       },
       "maker": {
         "label": "Cindy",
@@ -14726,6 +14730,8 @@
         "hide": "Aus meiner Liste entfernen",
         "hiddenGroups": "Ausgeblendete Gruppenchats",
         "hiddenGroupsEmpty": "Keine ausgeblendeten Gruppenchats",
+        "checkingRestore": "Der Gruppenchat wurde möglicherweise wiederhergestellt. Die aktuelle Liste wird geprüft.",
+        "restoreUnverified": "Ob der Gruppenchat wiederhergestellt wurde, ließ sich nicht prüfen. Versuche erneut, die Liste zu aktualisieren.",
         "unhide": "Einblenden",
         "hideNote": "Entferne diesen Chat auf allen deinen Geräten aus deiner Liste. Dies ändert weder die Mitgliedschaft noch löscht es den Verlauf, stoppt laufende Arbeiten oder wirkt sich auf andere Mitglieder aus.",
         "leave": "Gruppe verlassen",
@@ -15564,6 +15570,7 @@
       }
     },
     "dmThread": {
+      "clientUnavailable": "Themen in privaten Chats mit Freunden sind im Clientmodus nicht verfügbar.",
       "newReply": "Neue Antwort",
       "you": "Du",
       "rootNotLoaded": "Die ursprüngliche Nachricht ist nicht im geladenen Verlauf",
@@ -18655,6 +18662,7 @@
       "failures": {
         "gone": "Der Branch zur Wiederherstellung existiert nicht mehr. Eine Wiederherstellung in der App ist daher nicht möglich",
         "noWorktree": "Diese Sitzung hat keinen wiederherstellbaren Worktree",
+        "referencesUnverified": "Es ließ sich nicht prüfen, ob eine andere Aufgabe diesen Worktree noch verwendet",
         "gitError": "Git konnte diesen Worktree nicht neu erstellen",
         "unknown": "Unbekannter Fehler"
       },

@@ -2543,7 +2543,7 @@ function MarketRecommendationFace({
   onIconLoadError: () => void;
 }) {
   const { t } = useTranslation();
-  const icon = usePluginMarketIcon(item, { deferUntilVisible: false });
+  const icon = usePluginMarketIcon(item, { deferUntilVisible: true });
   const origin = pluginPresentationOrigin(item);
   const publisherFilter = publicPublisherFilter(item);
   return <div className="plugin-recommendation-face" data-recommendation-layer={layer}
