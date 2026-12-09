@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 
 export const VERSIONLESS_VERSION = '0.0.0';
 
@@ -40,6 +42,11 @@ export function isExplicitVersion(value) {
   return /^\d+\.\d+\.\d+$/.test(value);
 }
 
+export function isCiArtifactVersion(value) {
+  const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(value ?? '');
+  return Boolean(match) && match.slice(1).some((part) => Number(part) > 0);
+}
+
 /**
  * 解析 package-desktop.mjs 的命令行参数。非法输入直接 throw(编排层统一打印)。
  * 返回的 archs 是数组:显式 --arch 只打单架构;缺省时 darwin 双架构连打
@@ -55,6 +62,7 @@ export function parsePackageArgs(argv, defaults = {}) {
     versionSpec: null,
     skipSmoke: false,
     allowUnsigned: false,
+    ciArtifact: false,
     noSign: false,
     vendors: null,
     stage: null,
@@ -80,12 +88,13 @@ export function parsePackageArgs(argv, defaults = {}) {
         break;
       case '--version': out.versionSpec = takeValue(a, i); i++; break;
       case '--skip-smoke': out.skipSmoke = true; break;
+      case '--ci-artifact': out.ciArtifact = true; break;
       case '--allow-unsigned': out.allowUnsigned = true; break;
       case '--no-sign': out.noSign = true; out.allowUnsigned = true; break;
       case '--vendors': out.vendors = takeValue(a, i); i++; break;
       case '--stage': out.stage = takeValue(a, i); i++; break;
       default:
-        throw new Error(`未知参数: ${a}(支持 --platform/--arch/--region/--version/--skip-smoke/--allow-unsigned/--no-sign/--vendors/--stage)`);
+        throw new Error(`未知参数: ${a}(支持 --platform/--arch/--region/--version/--skip-smoke/--allow-unsigned/--no-sign/--vendors/--stage/--ci-artifact)`);
     }
   }
 
@@ -138,6 +147,9 @@ export function parsePackageArgs(argv, defaults = {}) {
     if (out.noSign) throw new Error('--stage build 与 --no-sign 不能同时使用');
   }
   out.vendors ??= out.versionSpec !== null ? 'pinned' : null;
+  if (out.ciArtifact && (!isCiArtifactVersion(out.versionSpec) || out.region === 'dev' || archFlag === null || !out.skipSmoke || !out.noSign || out.vendors !== 'pinned')) {
+    throw new Error('--ci-artifact 需要显式非零版本、cn 或 global、显式 --arch、--skip-smoke、--no-sign 和 --vendors pinned');
+  }
   return out;
 }
 
@@ -181,13 +193,51 @@ export async function resolvePackageVersion(versionSpec, fetchBaseline) {
   return { version: bumpVersion(baseline, versionSpec), versionless: false };
 }
 
-export function artifactRelDir({ region, version, versionless, platformKey }) {
+export function artifactRelDir({ region, version, versionless, platformKey, ciArtifact = false }) {
   const versionSeg = versionless ? 'unversioned' : version;
-  return ['artifacts', region, versionSeg, platformKey].join('/');
+  return [ciArtifact ? 'ci-artifacts' : 'artifacts', region, versionSeg, platformKey].join('/');
+}
+
+export function resetArtifactDir(releaseDir, options) {
+  const artifactDir = path.join(releaseDir, ...artifactRelDir(options).split('/'));
+  fs.rmSync(artifactDir, { recursive: true, force: true });
+  return artifactDir;
+}
+
+export async function fillArtifactDir(artifactDir, finish) {
+  fs.mkdirSync(artifactDir, { recursive: true });
+  try {
+    return await finish();
+  } catch (err) {
+    fs.rmSync(artifactDir, { recursive: true, force: true });
+    throw err;
+  }
+}
+
+export function assertCiArtifactEnvironment(env, desktopRoot) {
+  if (env.GITHUB_ACTIONS !== 'true') throw new Error('--ci-artifact 只能在 GitHub Actions 中使用');
+  const envFiles = fs.readdirSync(desktopRoot)
+    .filter((name) => (name === '.env' || name.startsWith('.env.')) && name !== '.env.example')
+    .sort();
+  if (envFiles.length) {
+    throw new Error(`--ci-artifact 拒绝构建:Vite 会读取 ${envFiles.join('、')},其中的变量会进入功能包`);
+  }
 }
 
 export function artifactBaseName({ version, versionless }) {
   return `cindy-${versionless ? 'unversioned' : version}`;
+}
+
+export function packagedDesktopLayout(platform, appName) {
+  if (!SUPPORTED_PLATFORMS.includes(platform)) throw new Error(`不支持的 platform: ${platform}`);
+  if (typeof appName !== 'string' || !appName || appName === '.' || appName === '..' || /[\\/\x00-\x1f\x7f]/.test(appName)) {
+    throw new Error(`非法 app 名: ${JSON.stringify(appName)}`);
+  }
+  if (platform !== 'darwin') {
+    return { app: '.', executable: platform === 'win32' ? `${appName}.exe` : appName, resources: 'resources' };
+  }
+  const contents = `${appName}.app/Contents`;
+  return { app: `${appName}.app`, executable: `${contents}/MacOS/${appName}`, resources: `${contents}/Resources` };
 }
 
 /**

@@ -307,7 +307,7 @@ function isUnverifiedAnthropicPool(
 
 export function buildAutoSourceRoutes(
   catalog: Pick<SourceCatalog, 'views' | 'agents' | 'available' | 'remote' | 'localAccounts' | 'pluginEngines' | 'remotePluginEngines'>,
-  config: Pick<ModelGroupsConfig, 'hiddenAuto' | 'autoStrategy' | 'autoSwitchOff' | 'autoSources' | 'autoExceptions' | 'autoModelShown'>,
+  config: Pick<ModelGroupsConfig, 'hiddenAuto' | 'autoName' | 'autoStrategy' | 'autoSwitchOff' | 'autoSources' | 'autoExceptions' | 'autoModelShown'>,
   single = false,
 ): ModelGroupSourceRoute[] {
   const views = catalog.views.filter(view => !view.subscriptionPoolAlias);
@@ -445,15 +445,17 @@ export function buildAutoSourceRoutes(
         ...(kept?.source.weight ? { weight: kept.source.weight } : {}),
         ...(kept?.source.tier && (kept.exact || !accountPayAsYouGo) ? { tier: kept.source.tier } : {}),
       }));
+    const customName = config.autoName?.[id]?.trim().slice(0, MODEL_GROUP_LIMITS.name) || '';
     routes.push({
       id,
-      name: autoSourceRouteName(family, own),
+      name: customName || autoSourceRouteName(family, own),
       strategy: config.autoStrategy?.[id] ?? 'expiring',
       sources: ordered.slice(0, MODEL_GROUP_LIMITS.candidates),
       ...(switchOff.has(id) ? { autoSwitch: false as const } : {}),
       ...(config.autoExceptions?.[id]?.length ? { exceptions: config.autoExceptions[id] } : {}),
       ...(Object.keys(config.autoModelShown?.[id] ?? {}).length > 0 ? { modelShown: config.autoModelShown![id] } : {}),
       auto: true,
+      ...(customName ? { customName: true as const } : {}),
       ...(hidden.has(id) ? { hidden: true as const } : {}),
     });
   }
