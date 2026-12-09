@@ -81,18 +81,25 @@ export class LibrarySqlService {
     return { ok: true, sql: sql as string };
   }
 
-  private async call(payload: Record<string, unknown>): Promise<LibraryDbResult<Record<string, unknown>>> {
+  private async call(payload: Record<string, unknown>, signal?: AbortSignal): Promise<LibraryDbResult<Record<string, unknown>>> {
     if (this.disposed || (this.closingWorker && payload.op !== 'closeAllStrict')) {
       return { ok: false, code: 'DB_ERROR', message: '服务已 dispose' };
     }
     if (this.core) {
       return this.callCore(payload);
     }
+    signal?.throwIfAborted();
     const worker = this.ensureWorker();
     const id = this.nextId++;
-    return new Promise<LibraryDbResult<Record<string, unknown>>>((resolve) => {
-      this.pending.set(id, { resolve });
-      worker.postMessage({ id, ...payload });
+    return new Promise<LibraryDbResult<Record<string, unknown>>>((resolve,reject) => {
+      const abort = () => { this.pending.delete(id); reject(signal?.reason); };
+      signal?.addEventListener('abort',abort,{ once: true });
+      this.pending.set(id, { resolve(result) {
+        signal?.removeEventListener('abort',abort);
+        resolve(result);
+      } });
+      try { worker.postMessage({ id, ...payload }); }
+      catch (error) { this.pending.delete(id); signal?.removeEventListener('abort',abort); reject(error); }
     });
   }
 
@@ -175,7 +182,7 @@ export class LibrarySqlService {
     await this.call({ op: 'close', dbPath });
   }
 
-  async disposeStrict(): Promise<void> {
+  async disposeStrict(signal?: AbortSignal): Promise<void> {
     if (this.disposed) return;
     if (this.closingWorker && this.worker !== this.closingWorker) throw new Error('Library worker close receipt lost');
     if (this.pending.size) throw new Error('Library database is still busy');
@@ -183,7 +190,7 @@ export class LibrarySqlService {
     else if (this.worker) {
       const worker = this.worker;
       this.closingWorker = worker;
-      const reply = await this.call({ op: 'closeAllStrict' });
+      const reply = await this.call({ op: 'closeAllStrict' },signal);
       if (!reply.ok || reply.closedAll !== true) throw new Error('Library database close was not confirmed');
       await worker.terminate();
       this.closingWorker = null;

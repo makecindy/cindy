@@ -1006,8 +1006,8 @@ export class GhostLibrarySlot {
     }
   }
 
-  private async closeSessionStrict(id: string, session: GhostLibrarySession) {
-    await session.sql.disposeStrict();
+  private async closeSessionStrict(id: string, session: GhostLibrarySession, signal?: AbortSignal) {
+    await session.sql.disposeStrict(signal);
     await session.vault.invalidateStrict();
     if (this.extraDirGrant?.ghostId === id) await this.syncAgentReadonlyExtraDir(id, null);
     if (this.extraDirOpenerGhostId === id) this.extraDirOpenerGhostId = null;
@@ -1017,10 +1017,10 @@ export class GhostLibrarySlot {
     this.sessions.delete(id);
   }
 
-  async closeForMaintenance(id: string) {
+  async closeForMaintenance(id: string, signal?: AbortSignal) {
     await this.sessionTeardowns.get(id);
     const session = this.sessions.get(id);
-    if (session) await this.closeSessionStrict(id, session);
+    if (session) await this.closeSessionStrict(id, session, signal);
     for (const [key, store] of this.stagingStores) {
       if (key.split('\0')[1] !== id) continue;
       await store.disposeStrict();
@@ -1335,7 +1335,7 @@ export class GhostLibrarySlot {
           '账号已切换,在文件夹中显示已取消',
         );
         if (stale) return stale;
-        if (window) await window.reveal(abs, req.path);
+        if (window) await window.reveal(abs, req.path, vault.getRootDir());
         else this.deps.showItemInFolder!(abs);
         return { ok: true, op: 'reveal', path: req.path };
       }
@@ -1369,7 +1369,7 @@ export class GhostLibrarySlot {
         this.saveAsDialogInFlight = true;
         let picked: { canceled: boolean; filePath?: string };
         try {
-          if (window) return await window.saveAs(abs, relPath, base, ghost.manifest.name);
+          if (window) return await window.saveAs(abs, relPath, base, ghost.manifest.name, vault.getRootDir());
           picked = await this.deps.showSaveDialog!({
             defaultPath: base,
             ghostName: ghost.manifest.name,

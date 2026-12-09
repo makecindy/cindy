@@ -18,13 +18,14 @@ export interface LibraryDocument {
   readonly window: string;
 }
 
-type Artifact = { file: string; identity: string };
+type Artifact = { root: string; original: string; file: string; identity: string };
 type WindowAction =
   | { op: 'reveal'; relative: string; artifact: Artifact }
   | { op: 'saveAs'; relative: string; artifact: Artifact; defaultName: string; ghostName: string }
   | { op: 'clipboardWrite'; bytes: number; digest: string }
-  | { op: 'readonly'; root: string };
-type WindowReply = { op: 'reveal' | 'clipboardWrite' } | { op: 'readonly'; granted: boolean } |
+  | { op: 'readonly'; root: string }
+  | { op: 'revokeReadonly' };
+type WindowReply = { op: 'reveal' | 'clipboardWrite' | 'revokeReadonly' } | { op: 'readonly'; granted: boolean } |
   { op: 'saveAs'; bytes: number } | { op: 'saveAs'; cancelled: true };
 
 export interface LibraryWindowTicket {
@@ -54,8 +55,11 @@ function fileIdentity(stat: fs.BigIntStats): string {
   return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join('/');
 }
 
-function checkArtifact({ file, identity }: Artifact) {
-  if (!path.isAbsolute(file) || fs.realpathSync.native(file) !== file ||
+function checkArtifact({ root, original, file, identity }: Artifact) {
+  const relative = path.relative(root,file);
+  if (!relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative) ||
+      !path.isAbsolute(file) || fs.realpathSync.native(root) !== root || fs.realpathSync.native(original) !== file ||
+      fileIdentity(fs.lstatSync(original, { bigint: true })) !== identity ||
       fileIdentity(fs.lstatSync(file, { bigint: true })) !== identity) throw new Error('Library file changed');
 }
 
@@ -102,7 +106,7 @@ async function exportFile(artifact: Artifact, destination: string, assertCurrent
 }
 
 export class DesktopLibraryWindows {
-  private grant: { document: LibraryDocument; handle: LibraryReadonlyGrant } | undefined;
+  private grant: { requestId: string; document: LibraryDocument; handle: LibraryReadonlyGrant } | undefined;
   private latestGrant: symbol | undefined;
 
   invalidateInstallation(pluginId: string) {
@@ -135,16 +139,31 @@ export class DesktopLibraryWindows {
     const requestId = randomUUID();
     const binding = { ...document };
     this.pending.set(requestId, { document: binding, ports, request: { ...request }, consumed: false });
+    let confirmed = false;
     try {
       const reply = await send({ requestId, document: { ...binding } });
       ports.assertCurrent();
+      confirmed = typeof reply === 'object' && reply !== null &&
+        'ok' in reply && reply.ok === true && 'authorizedReadonly' in reply && reply.authorizedReadonly === true;
       return reply;
     } finally {
+      if (!confirmed) this.revokeAttempt(requestId,binding);
       this.pending.delete(requestId);
     }
   }
 
+  private revokeAttempt(requestId: string, document: LibraryDocument) {
+    if (this.grant?.requestId === requestId && isDeepStrictEqual(this.grant.document,document)) {
+      this.grant.handle.revoke();
+      this.grant = undefined;
+    }
+  }
+
   async deliver(ticket: LibraryWindowTicket, action: WindowAction): Promise<WindowReply> {
+    if (action.op === 'revokeReadonly') {
+      this.revokeAttempt(ticket.requestId,ticket.document);
+      return { op: 'revokeReadonly' };
+    }
     const entry = this.pending.get(ticket.requestId);
     if (!entry || entry.consumed || !isDeepStrictEqual(entry.document, ticket.document)) {
       throw new Error('Library window request expired');
@@ -180,7 +199,7 @@ export class DesktopLibraryWindows {
           handle?.revoke();
           return { op: 'readonly', granted: false };
         }
-        this.grant = { document: entry.document, handle };
+        this.grant = { requestId: ticket.requestId, document: entry.document, handle };
         return { op: 'readonly', granted: true };
       } catch (error) {
         handle?.revoke();
@@ -223,7 +242,12 @@ export function authorizeLibraryWindow(ticket: LibraryWindowTicket, assertCurren
     if (reply.op !== action.op) throw new Error('Invalid library window receipt');
     return reply;
   };
-  const artifact = (file: string): Artifact => ({ file, identity: fileIdentity(fs.lstatSync(file, { bigint: true })) });
+  const artifact = (original: string, root: string): Artifact => {
+    const reference = { original, root: fs.realpathSync.native(root), file: fs.realpathSync.native(original),
+      identity: fileIdentity(fs.lstatSync(original, { bigint: true })) };
+    checkArtifact(reference);
+    return reference;
+  };
   return {
     assertTarget(owner: string | null, pluginId: string, installation: string, approval: string, identity: string, generation: number) {
       const doc = captured.document;
@@ -231,11 +255,11 @@ export function authorizeLibraryWindow(ticket: LibraryWindowTicket, assertCurren
       if (doc.owner !== owner || doc.pluginId !== pluginId || doc.installation !== installation || doc.approval !== approval ||
           doc.libraryIdentity !== identity || doc.libraryGeneration !== generation) throw new Error('Library window target changed');
     },
-    async reveal(file: string, relative: string) {
-      await route({ op: 'reveal', relative, artifact: artifact(file) });
+    async reveal(file: string, relative: string, root: string) {
+      await route({ op: 'reveal', relative, artifact: artifact(file,root) });
     },
-    async saveAs(file: string, relative: string, defaultName: string, ghostName: string) {
-      const reply = await route({ op: 'saveAs', relative, artifact: artifact(file), defaultName, ghostName });
+    async saveAs(file: string, relative: string, defaultName: string, ghostName: string, root: string) {
+      const reply = await route({ op: 'saveAs', relative, artifact: artifact(file,root), defaultName, ghostName });
       if (reply.op !== 'saveAs') throw new Error('Missing export receipt');
       return 'cancelled' in reply ? { ok: true as const, ...reply } :
         { ok: true as const, cancelled: false as const, path: relative, ...reply };
@@ -244,8 +268,13 @@ export function authorizeLibraryWindow(ticket: LibraryWindowTicket, assertCurren
       await route({ op: 'clipboardWrite', bytes: bytes.length, digest: hash(bytes) });
     },
     async readonly(root: string) {
-      const reply = await route({ op: 'readonly', root });
-      return reply.op === 'readonly' && reply.granted === true;
+      try {
+        const reply = await route({ op: 'readonly', root });
+        return reply.op === 'readonly' && reply.granted === true;
+      } catch (error) {
+        await deliver(captured,{ op: 'revokeReadonly' });
+        throw error;
+      }
     },
   };
 }

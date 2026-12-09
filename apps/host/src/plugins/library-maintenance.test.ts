@@ -241,6 +241,141 @@ test('a worker business failure blocks the drain until a close receipt and actua
   assert.notEqual(attempts[0], '0');
 });
 
+test('an existing in-library directory alias supports reveal and saveAs in both slots', async t => {
+  const f = await routed(t);
+  const root = path.dirname(f.source);
+  fs.mkdirSync(path.join(root,'original'));
+  fs.renameSync(f.source,path.join(root,'original','old.bin'));
+  fs.symlinkSync('original',path.join(root,'alias'),'dir');
+  fs.symlinkSync(f.root,path.join(root,'outside'),'dir');
+  fs.writeFileSync(path.join(f.root,'private.bin'),'private');
+  const legacy = new GhostLibrarySlot({ ...f.deps, showItemInFolder: f.ports.showItemInFolder,
+    showSaveDialog: async () => ({ canceled: false, filePath: f.destination }) });
+  t.after(() => legacy.disposeAll());
+  const relative = 'alias/old.bin';
+  for (const op of ['reveal','saveAs']) {
+    const request = { op,path: relative };
+    const expected = await legacy.handleLibraryRequest(f.id,request);
+    assert.ok(expected.ok && 'path' in expected && expected.path === relative);
+    if (op === 'saveAs') fs.unlinkSync(f.destination);
+    assert.deepEqual(await f.dispatch(request),expected);
+    const outside = await f.dispatch({ op,path: 'outside/private.bin' }) as { ok: boolean };
+    assert.equal(outside.ok,false);
+  }
+  assert.deepEqual(fs.readFileSync(f.destination),content);
+  assert.equal(fs.realpathSync(f.state.revealed[1]!),path.join(root,'original','old.bin'));
+});
+
+test('failed database initialization retains native close responsibility across drain retries', async t => {
+  const f = await installation(t);
+  const handles: Database.Database[] = [];
+  let blocked = true;
+  class Damaged extends Database {
+    constructor(filename: string, options?: Database.Options) {
+      super(filename,options);
+      handles.push(this);
+    }
+    override close() {
+      if (blocked) throw new Error('native close busy');
+      return super.close();
+    }
+  }
+  const slot = createLibraryDrainEndpoint({ ...f.deps, createSqlService(d) {
+    return new LibrarySqlService({ ...d, inProcessCtor: Damaged as unknown as SqliteDatabaseConstructor,
+      createCore: DatabaseCtor => createLibraryDbCore({ DatabaseCtor,nativeBinding: resolveBetterSqliteNativeBinding() }) });
+  } },atGeneration);
+  const request = { op: 'db.open', dbPath: 'broken.sqlite' };
+  fs.writeFileSync(path.join(path.dirname(f.source),'broken.sqlite'),'corrupt database'.repeat(40));
+  assert.equal((await slot.library(f.id,request)).ok,false);
+  assert.equal(handles.length,1);
+  assert.equal(handles[0]!.open,true);
+  const hold = slot.hold({ ...operation,ids: [f.id] });
+  await assert.rejects(hold.drain(AbortSignal.timeout(5000)),/native close busy/);
+  assert.throws(() => hold.release());
+  assert.equal((await slot.library(f.id,request)).ok,false);
+  blocked = false;
+  await hold.drain(AbortSignal.timeout(5000));
+  assert.equal(handles[0]!.open,false);
+  hold.release();
+  assert.equal((await slot.library(f.id,request)).ok,false);
+  assert.equal(handles.length,2);
+  assert.equal(handles[1]!.open,false);
+});
+
+test('a rejected grant is withdrawn and a late refusal cannot revoke the next attempt', async t => {
+  const f = await routed(t);
+  async function attempt(overlap: boolean) {
+    let valid = true;
+    await assert.rejects(f.desktop.request(f.doc,{ op: 'open' },f.ports,async ticket => {
+      const window = authorizeLibraryWindow(ticket,() => { if (!valid) throw new Error('generation changed'); },
+        async (target,action) => {
+          const reply = await f.desktop.deliver(target,action);
+          if (action.op === 'readonly') {
+            assert.equal(f.state.grant,path.dirname(f.source));
+            valid = false;
+            if (overlap) await f.dispatch({ op: 'open' });
+          }
+          return reply;
+        });
+      try { return await window.readonly(path.dirname(f.source)); }
+      catch (error) {
+        assert.equal(f.state.grant,overlap ? path.dirname(f.source) : '');
+        throw error;
+      }
+    }),/generation changed/);
+  }
+  await assert.rejects(f.desktop.request(f.doc,{ op: 'status' },f.ports,async ticket => {
+    await f.desktop.deliver(ticket,{ op: 'readonly',root: path.dirname(f.source) });
+    throw new Error('reply lost');
+  }),/reply lost/);
+  assert.equal(f.state.grant,'');
+  await attempt(false);
+  assert.equal(f.state.grant,'');
+  await attempt(true);
+  assert.equal(f.state.grant,path.dirname(f.source));
+});
+
+test('a living worker that drops a close receipt accepts another attempt under the same hold', async t => {
+  const f = await installation(t);
+  const file = path.join(f.root,'worker.cjs');
+  fs.writeFileSync(file,[
+    "const {parentPort} = require('node:worker_threads');",
+    "let first;",
+    "parentPort.on('message', m => {",
+    "  if (m.op === 'closeAllStrict' && !first) { first = m.id; parentPort.postMessage({first}); return; }",
+    "  if (m.op === 'closeAllStrict' && first > 0) {",
+    "    parentPort.postMessage({id:first,result:{ok:true,closedAll:true}}); first = -1;",
+    "    parentPort.postMessage({id:m.id,result:{ok:false}}); return;",
+    "  }",
+    "  parentPort.postMessage({id:m.id,result:{ok:true,opened:true,closedAll:true}});",
+    "});",
+  ].join('\n'));
+  const cancel = new AbortController();
+  const post = Worker.prototype.postMessage;
+  let worker: Worker | undefined;
+  let attempts = 0;
+  t.mock.method(Worker.prototype,'postMessage',function(this: Worker,message: {op: string}) {
+    if (!worker) {
+      worker = this;
+      this.on('message',m => { if (m.first) cancel.abort(); });
+    }
+    if (message.op === 'closeAllStrict') attempts++;
+    return post.call(this,message);
+  });
+  t.after(async () => { if (worker && worker.threadId !== -1) await worker.terminate(); });
+  const slot = createLibraryDrainEndpoint({ ...f.deps,workerScriptPath: () => file,betterSqliteModulePath: () => '' },atGeneration);
+  assert.ok((await slot.library(f.id,{ op: 'db.open',dbPath: 'works.sqlite' })).ok);
+  const hold = slot.hold({ ...operation,ids: [f.id] });
+  await assert.rejects(hold.drain(cancel.signal));
+  assert.throws(() => hold.release());
+  await assert.rejects(hold.drain(AbortSignal.timeout(3000)),/not confirmed/);
+  assert.throws(() => hold.release());
+  await hold.drain(AbortSignal.timeout(3000));
+  assert.equal(attempts,3);
+  assert.equal(worker?.threadId,-1);
+  hold.release();
+});
+
 function deferred() {
   let resolve!: () => void;
   const promise = new Promise<void>(done => { resolve = done; });

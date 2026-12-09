@@ -61,6 +61,7 @@ export function createLibraryDrainEndpoint(deps: GhostLibrarySlotDeps, isCurrent
       const token = Symbol(op.operationId);
       for (const id of ids) held.set(id, token);
       let closing: Promise<void> | undefined;
+      let closingSignal: AbortSignal | undefined;
       let drained = false;
       const assertHeld = () => {
         if (!isCurrent(generation) || ids.some(id => held.get(id) !== token)) throw new Error('Library hold expired');
@@ -69,12 +70,14 @@ export function createLibraryDrainEndpoint(deps: GhostLibrarySlotDeps, isCurrent
         async drain(signal: AbortSignal) {
           assertHeld();
           signal.throwIfAborted();
+          if (closing && closingSignal?.aborted) await untilAbort(closing.catch(() => {}),signal);
           closing ??= (async () => {
+            closingSignal = signal;
             for (const id of ids) windows?.invalidateInstallation(id);
             for (const id of ids) {
               await Promise.allSettled(pending.get(id) ?? []);
               assertHeld();
-              await slot.closeForMaintenance(id);
+              await slot.closeForMaintenance(id,signal);
             }
           })().catch(error => { closing = undefined; throw error; });
           await untilAbort(closing, signal);
