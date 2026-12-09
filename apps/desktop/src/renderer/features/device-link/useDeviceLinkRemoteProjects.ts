@@ -582,7 +582,7 @@ export function useDeviceLinkRemoteProjects(
         return;
       }
       if (!canContinue()) return;
-      void refreshAliases(deviceId);
+      await refreshAliases(deviceId);
       const finishInitialCatalog = isScopedPeer(deviceId)
         ? () => {}
         : remoteProjectsStore.beginInitialRecentWorkdirsLoad(deviceId);
@@ -940,6 +940,7 @@ export function useDeviceLinkRemoteProjects(
           if (disposed || !eligible.has(deviceId)) return 'superseded';
         }
         void refreshAliases(deviceId);
+        void refreshRecentWorkdirs(deviceId);
         const seqBefore = remoteScheduleIndexReadSeq();
         const missed = scheduleEventsMissed.get(deviceId) ?? 0;
         const indexAge = Date.now() - (remoteScheduleIndexLastRead(deviceId)?.startedAt ?? 0);
