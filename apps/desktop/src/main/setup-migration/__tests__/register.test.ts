@@ -33,7 +33,8 @@ const h = vi.hoisted(() => {
     disk: '',
     instance: null as object | null,
     mainContents: {},
-    appSession: { dataOwnerId: 'owner-a', generation: 12 },
+    appSession: { dataOwnerId: 'owner-a' as string | null, generation: 12 },
+    boundaryPending: false,
     assertTrustedRenderer: vi.fn(),
   };
 });
@@ -79,7 +80,7 @@ vi.mock('../transfer.js', () => ({
 vi.mock('../../appSessionState.js', () => ({
   activeOwnerScopeKey: h.blocked,
   getActiveAppSession: () => h.appSession,
-  isAppSessionBoundaryPending: () => false,
+  isAppSessionBoundaryPending: () => h.boundaryPending,
   ownerScopedUserDataPath: h.blocked,
 }));
 vi.mock('../../cindy-brain/index.js', () => ({
@@ -189,6 +190,50 @@ describe('real setup-migration registration callbacks', () => {
       handle(event, 12, intent);
       clock.mockReturnValue(31_000);
       expect(handle(event, 12)).toBeNull();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+  it('hands a wizard reload intent only to the reloaded main window of the same signed-in generation', () => {
+    const handle = h.ipcHandle.mock.calls.find(([channel]) => channel === SETUP_MIGRATION_IPC.RELOAD_RESUME)?.[1];
+    // Mirrors preload `reloadResume(generation, resume)`: the wizard saves, the reloaded renderer reads without a payload.
+    const reloadResume = (sender: object, generation: number, resume?: unknown) => handle({ sender }, generation, resume);
+    const main = h.mainContents;
+    const other = {};
+    const intent = { action: 'walkthrough', itemIds: ['mcp-token:docs'] };
+    const as = (session: typeof h.appSession, pending: boolean, run: () => void) => {
+      const saved = [h.appSession, h.boundaryPending] as const;
+      [h.appSession, h.boundaryPending] = [session, pending];
+      try { run(); } finally { [h.appSession, h.boundaryPending] = saved; }
+    };
+    expect(reloadResume(main, 12, intent)).toBeNull();
+    expect(reloadResume(main, 12)).toEqual(intent);
+    expect(reloadResume(main, 12)).toBeNull();
+    expect(reloadResume(other, 12, intent)).toBeNull();
+    expect(reloadResume(main, 12)).toBeNull();
+    reloadResume(main, 12, intent);
+    expect(reloadResume(other, 12)).toBeNull();
+    expect(reloadResume(main, 12)).toEqual(intent);
+    as({ dataOwnerId: null, generation: 12 }, false, () => expect(reloadResume(main, 12, intent)).toBeNull());
+    expect(reloadResume(main, 12)).toBeNull();
+    reloadResume(main, 12, intent);
+    as({ dataOwnerId: null, generation: 12 }, false, () => expect(reloadResume(main, 12)).toBeNull());
+    as({ dataOwnerId: 'owner-b', generation: 13 }, false, () => expect(reloadResume(main, 13)).toBeNull());
+    expect(reloadResume(main, 12)).toBeNull();
+    as(h.appSession, true, () => expect(reloadResume(main, 12, intent)).toBeNull());
+    expect(reloadResume(main, 12)).toBeNull();
+    reloadResume(main, 12, intent);
+    as(h.appSession, true, () => expect(reloadResume(main, 12)).toBeNull());
+    as({ dataOwnerId: 'owner-a', generation: 13 }, false, () => expect(reloadResume(main, 13)).toBeNull());
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
+    try {
+      reloadResume(main, 12, intent);
+      clock.mockReturnValue(30_999);
+      expect(reloadResume(main, 12)).toEqual(intent);
+      clock.mockReturnValue(1000);
+      reloadResume(main, 12, intent);
+      clock.mockReturnValue(31_000);
+      expect(reloadResume(main, 12)).toBeNull();
     } finally {
       clock.mockRestore();
     }

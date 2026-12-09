@@ -85,6 +85,7 @@
 | W | 可信窗口发出就绪信号，由桌面启动编排接收 | `^app:ready-for-bot$` | — |
 | W | 可信窗口按白名单解密本机凭据，不给 Host 第二个读取原始秘密的入口 | `^safe-storage-read$` | — |
 | C-两段式（窗口半段） | 窗口读取实际执行设置迁移的向导状态，进度由同一服务送回发起窗口 | `^setup-migration:state$` | — |
+| W | 可信主窗在重载前后存取一次导航意图；唯一变更是本窗口的 WeakMap，不触及 Host 和共享存储 | `^setup-migration:reload-resume$` | — |
 | W | 客户端仅在窗口进程记录用户并返回就绪，启动流程无需额外的 Host 握手 | `^local-db:ensure-ready$` | — |
 | B | 插件 UI 提示的稍后状态随桌面进程退出清空 | `^ghosts:defer-ui-prompt$` | — |
 | B | 窗口外壳、窗口布局与多窗口 | <code>^(window[-:]&#124;window$&#124;win:&#124;titlebar&#124;fullscreen&#124;toggle-fullscreen&#124;get-fullscreen-state&#124;get-window-maximized-state&#124;find-in-page&#124;page-zoom&#124;theme:&#124;app-menu:&#124;app-locale:&#124;startup-gate&#124;maker:secondary-window:&#124;maker:open-session-in-new-window&#124;maker:session-drag-preview&#124;maker:sidebar-tab-drag-preview&#124;maker:sidebar-tab-window&#124;sidebar-tab-window&#124;maker:rsb-window&#124;rsb-window&#124;resource-usage-window&#124;agent-island&#124;menubar)</code> | <code>^(sidebar-tab-window&#124;sidebarWindowExpansionIpc&#124;right-sidebar-window&#124;resource-usage-window&#124;agent-island&#124;menubar&#124;windowMaximizedStateIpc)&#92;b</code> |
@@ -93,7 +94,7 @@
 | A | 统计同意与协议交互留在窗口，Host 需承接账号库的撤销和上报基线 | <code>^analytics:(settings-set-enabled&#124;settings-reset-enabled&#124;consent-accept&#124;legal-terms-accept)$</code> | — |
 | B | 识别本机窗口的设备，登录前后都可读 | `^get-device-id$` | — |
 | C-两段式（窗口做界面动作，数据调 Host） | 远程设置导航的设备请求来自后台，实际跳转在窗口 | `^maker:settings:navigate$` | — |
-| B | 原生对话框、剪贴板、系统外壳与通知 | <code>^(dialog:&#124;show-open-directory-dialog&#124;clipboard:&#124;shell:&#124;open-with:&#124;notification:&#124;media:copy-(png-)?to-clipboard&#124;media:open-with-default-app&#124;media:save-as&#124;chat-attachment:save-as&#124;login-item:&#124;accessibility-support)</code> | <code>^(notificationService&#124;appBadgeService&#124;login-item-ipc&#124;accessibility-support-ipc)&#92;b</code> |
+| B | 原生对话框、剪贴板、系统外壳与通知 | <code>^(dialog:&#124;show-open-directory-dialog&#124;clipboard:&#124;shell:&#124;open-with:&#124;notification:&#124;media:copy-(png-)?to-clipboard&#124;media:open-with-default-app&#124;media:save-as&#124;chat-attachment:save-as&#124;login-item:&#124;accessibility-support&#124;worktree:open-multibox-ui$)</code> | <code>^(notificationService&#124;appBadgeService&#124;login-item-ipc&#124;accessibility-support-ipc)&#92;b</code> |
 | B | 本机屏幕截取、录制、远程桌面与本机隐私权限 | <code>^(region-screenshot&#124;recording-preview&#124;recording-audio&#124;remote-desktop&#124;away-guard&#124;local-network:)</code> | <code>^(region-screenshot&#124;remote-desktop&#124;remote-desktop-viewer&#124;local-network)&#92;b</code> |
 | B | 图形能力，由窗口替 Agent 执行（平台 RPC） | <code>^(maker:computer&#124;browser-backend&#124;rsb-browser-bridge&#124;rsb-native-popup)</code> | <code>^(rsb-browser-bridge)&#92;b</code> |
 | W | 窗口持有的新任务偏好，Host 经平台连接按需读取，无连接时用内置默认值 | `^desktop:cc-prefs-changed$` | — |
@@ -1094,7 +1095,7 @@
 | `maker:memory:tidy-run` | invoke | A（记忆、学习与钩子） | — | 0 | `maker-ipc/register.ts` |
 | `maker:memory:tidy-set-cadence` | invoke | A（记忆、学习与钩子） | — | 0 | `maker-ipc/register.ts` |
 | `maker:memory:tidy-status` | invoke | A（记忆、学习与钩子） | — | 0 | `maker-ipc/register.ts` |
-| `maker:message:delete` | invoke | contract | — | 0 | `maker-ipc/messageDeleteHandler.ts` |
+| `maker:message:delete` | invoke | contract | — | 0 | `maker-ipc/messageDeleteHandler.ts` 等 2 个文件 |
 | `maker:model-catalog:read` | invoke | A（供应商与模型） | — | 0 | `maker-ipc/register.ts` |
 | `maker:model-compaction:set` | invoke | contract | — | 0 | `maker-ipc/providerHandlers.ts` 等 2 个文件 |
 | `maker:model-context-limit:get` | invoke | contract | — | 20 | `maker-ipc/providerHandlers.ts` 等 2 个文件 |
@@ -1264,8 +1265,8 @@
 | `maker:schedule:webhook-rotate-url` | invoke | A（自动化） | — | 0 | `maker-ipc/schedule.ts` |
 | `maker:schedule:webhook-set-secret` | invoke | A（自动化） | — | 0 | `maker-ipc/schedule.ts` |
 | `maker:schedule:webhook-status` | invoke | A（自动化） | — | 0 | `maker-ipc/schedule.ts` |
-| `maker:search:cancel` | invoke | contract | — | 0 | `file-browser/search/index.ts` |
-| `maker:search:start` | invoke | contract | — | 0 | `file-browser/search/index.ts` |
+| `maker:search:cancel` | invoke | contract | — | 0 | `file-browser/search/hostProjectSearch.ts` 等 2 个文件 |
+| `maker:search:start` | invoke | contract | — | 0 | `file-browser/search/hostProjectSearch.ts` 等 2 个文件 |
 | `maker:secondary-window:claim-right-sidebar` | invoke | B（窗口外壳、窗口布局与多窗口） | 两次快照都未注册（按需注册或未走到） | 0 | `secondary-windows.ts` |
 | `maker:secondary-window:handoff-right-sidebar` | invoke | B（窗口外壳、窗口布局与多窗口） | 两次快照都未注册（按需注册或未走到） | 0 | `secondary-windows.ts` |
 | `maker:secondary-window:presentation-ready` | event | B（窗口外壳、窗口布局与多窗口） | 两次快照都未注册（按需注册或未走到） | 0 | `secondary-windows.ts` |
@@ -1328,7 +1329,7 @@
 | `maker:sync-worker-creation-prefs` | event | contract | — | 5 | `maker-ipc/workerCreationPrefsIpc.ts` 等 2 个文件 |
 | `maker:team:end` | invoke | C-设备互联（两半已接通）（远端 transport 有该方法；MCP 直接走 endTeam。共享处理器由 Host 编排注册器装入设备路由；本机停止协作走 disableOrca。 见 apps/host/src/agent/orca-mcp.ts:128、apps/host/src/device-link.ts:1065、apps/host/src/agent/orca.ts:857、apps/desktop/src/main/maker-ipc/orcaTeamUiHandlers.ts:350、apps/host/src/main.ts:5261。） | — | 0 | `maker-ipc/orcaTeamUiHandlers.ts` |
 | `maker:turn-change-set:apply` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/register.ts` |
-| `maker:turn-change-sets:get` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
+| `maker:turn-change-sets:get` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:turn-change-sets:list` | invoke | contract | — | 15 | `maker-ipc/register.ts` |
 | `maker:usage:account` | invoke | contract | — | 7 | `maker-ipc/usageHandlers.ts` 等 2 个文件 |
 | `maker:usage:claude-subscription` | invoke | contract | — | 6 | `maker-ipc/usageHandlers.ts` 等 2 个文件 |
@@ -1606,7 +1607,7 @@
 | `setup-migration:host-ready` | event | R（主进程向界面要数据的回执协议：数据在界面本地存储，Host 要用需经窗口往返，先不排期） | — | 1 | `setup-migration/rendererPrefsHost.ts` |
 | `setup-migration:host-reply` | event | R（主进程向界面要数据的回执协议：数据在界面本地存储，Host 要用需经窗口往返，先不排期） | — | 0 | `setup-migration/rendererPrefsHost.ts` |
 | `setup-migration:preview` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `setup-migration/register.ts` |
-| `setup-migration:reload-resume` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `setup-migration/register.ts` |
+| `setup-migration:reload-resume` | invoke | W（可信主窗在重载前后存取一次导航意图；唯一变更是本窗口的 WeakMap，不触及 Host 和共享存储） | 两次快照都未注册（按需注册或未走到） | 0 | `setup-migration/register.ts` |
 | `setup-migration:sources` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `setup-migration/register.ts` |
 | `setup-migration:state` | invoke | C-两段式（窗口半段）（窗口读取实际执行设置迁移的向导状态，进度由同一服务送回发起窗口） | 窗口本地照常处理 | 2 | `setup-migration/register.ts` |
 | `shared-task:account` | invoke | A（设备互联与远程执行） | — | 0 | `device-link/sharedTaskIpc.ts` |
@@ -1903,6 +1904,7 @@
 | `worktree:get-for-session` | invoke | contract | — | 2 | `worktree/index.ts` 等 2 个文件 |
 | `worktree:list-all` | invoke | contract | — | 1 | `worktree/index.ts` 等 2 个文件 |
 | `worktree:list-branches` | invoke | contract | — | 0 | `worktree/index.ts` 等 2 个文件 |
+| `worktree:open-multibox-ui` | invoke | B（原生对话框、剪贴板、系统外壳与通知） | 两次快照都未注册（按需注册或未走到） | 0 | `worktree/index.ts` |
 | `worktree:provisioning:list` | invoke | contract | — | 0 | `worktree/index.ts` 等 2 个文件 |
 | `worktree:provisioning:retry` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
 | `worktree:removal-preview` | invoke | contract | — | 0 | `worktree/index.ts` 等 2 个文件 |

@@ -189,6 +189,11 @@ test('local window and device settings keep their real owner', () => {
     'legacy-migration:get-state', 'local-themes:list', 'app:ready-for-bot', 'safe-storage-read', 'local-db:ensure-ready']) {
     assert.equal(owner({ channel, file: main('bootstrap-electron.ts') }), 'W', channel);
   }
+  const resume = classify({ channel: 'setup-migration:reload-resume', kind: 'invoke', file: main('setup-migration/register.ts') }, contract);
+  assert.deepEqual([resume.category, isWindowClass(resume), isHostWork(resume), isDebt(resume)], ['W', true, false, false]);
+  for (const neighbor of ['setup-migration:apply', 'setup-migration:preview', 'setup-migration:reload-resume-x']) {
+    assert.equal(owner({ channel: neighbor, file: main('setup-migration/register.ts') }), 'A', neighbor);
+  }
   for (const channel of ['ghosts:take-pending-install', 'setup-migration:state']) {
     const row = classify({ channel, file: main('bootstrap-electron.ts') }, contract);
     assert.deepEqual([row.category, row.sub, isWindowClass(row), isHostWork(row)], ['C', 'two-phase', true, false], channel);
@@ -367,6 +372,7 @@ test('reads the registrars the client-mode branch calls from the real bootstrap'
   const file = path.join(root, 'apps/desktop/src/main/bootstrap-electron.ts');
   const sf = ts.createSourceFile(file, fs.readFileSync(file, 'utf8'), ts.ScriptTarget.ESNext, true);
   assert.ok(clientModeRegistrars(sf).has('registerComputerUseIpc'));
+  assert.equal(embeddedOnlyRegistrars(sf).has('registerSetupMigration'), false, 'setup-migration handlers must stay registered in client mode');
   const moved = ts.createSourceFile('x.ts', [
     'const registerMakerIpcsAfterSplash = async () => {',
     '  if (makerIpcsRegistered) return;',
