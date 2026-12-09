@@ -107,6 +107,18 @@ describe('stepScheduledRelaunch', () => {
     expect(stepScheduledRelaunch(armed, EVERY_DAY, at(3, 10)).decision).toBe('missed');
   });
 
+  it('skips the day when the computer reported sleep since the last check, even after a very short sleep', () => {
+    const armed = stepScheduledRelaunch(null, EVERY_DAY, at(2, 59) + 30_000).arm;
+    const woke = stepScheduledRelaunch(armed, EVERY_DAY, at(3, 1), { suspendedAtMs: at(2, 59) + 40_000 });
+    expect(woke.decision).toBe('missed');
+    expect(woke.arm?.dueAtMs).toBe(at(3, 0, 9));
+  });
+
+  it('ignores a sleep that ended before the last regular check', () => {
+    const armed = stepScheduledRelaunch(null, EVERY_DAY, at(2, 59) + 30_000).arm;
+    expect(stepScheduledRelaunch(armed, EVERY_DAY, at(3) + 15_000, { suspendedAtMs: at(2, 10) }).decision).toBe('fire');
+  });
+
   it('re-arms when the hour or the selected days change', () => {
     const armed = stepScheduledRelaunch(null, EVERY_DAY, at(2, 59)).arm;
     const hourChanged = stepScheduledRelaunch(armed, { ...EVERY_DAY, hour: 5 }, at(3, 1));

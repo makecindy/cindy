@@ -70,6 +70,7 @@ import { parseScheduledRelaunch, type ScheduledRelaunchSetting } from '../shared
 import {
   getScheduledRelaunchBlockReason,
   SCHEDULED_RELAUNCH_COUNTDOWN_MS,
+  scheduledRelaunchSettingKey,
   stepScheduledRelaunch,
   type ScheduledRelaunchArm,
 } from './updateScheduledRelaunch';
@@ -196,6 +197,8 @@ let resolvedRelaunchTheme: 'light' | 'dark' = 'dark';
 let busyProbe: () => boolean | Promise<boolean> = () => false;
 let scheduledRelaunchArm: ScheduledRelaunchArm | null = null;
 let scheduledRelaunchPrompt: AbortController | null = null;
+let scheduledRelaunchPromptKey: string | null = null;
+let lastSuspendAtMs: number | null = null;
 let getScheduledRelaunchPromptWindow: () => BrowserWindow | null = () => null;
 
 function getUpdatesDir(): string {
@@ -556,6 +559,18 @@ function handlePowerMonitorActivity(): void {
 function cancelScheduledRelaunchPrompt(): void {
   scheduledRelaunchPrompt?.abort();
   scheduledRelaunchPrompt = null;
+  scheduledRelaunchPromptKey = null;
+}
+
+function currentScheduledRelaunchKey(): string | null {
+  const setting = readScheduledRelaunch();
+  return setting ? scheduledRelaunchSettingKey(setting) : null;
+}
+
+function handlePowerMonitorSuspend(): void {
+  lastSuspendAtMs = Date.now();
+  if (scheduledRelaunchPrompt) log.info('scheduled relaunch countdown cancelled because the computer is going to sleep');
+  cancelScheduledRelaunchPrompt();
 }
 
 async function runScheduledRelaunch(): Promise<void> {
@@ -566,7 +581,9 @@ async function runScheduledRelaunch(): Promise<void> {
     return;
   }
   const controller = new AbortController();
+  const startedKey = currentScheduledRelaunchKey();
   scheduledRelaunchPrompt = controller;
+  scheduledRelaunchPromptKey = startedKey;
   try {
     log.info('scheduled relaunch countdown started for update v%s', readyVersion ?? '<unknown>');
     const outcome = await promptScheduledRelaunch({
@@ -578,30 +595,40 @@ async function runScheduledRelaunch(): Promise<void> {
       log.info('scheduled relaunch not applied today (%s)', outcome);
       return;
     }
+    if (currentScheduledRelaunchKey() !== startedKey) {
+      log.info('scheduled relaunch not applied — the schedule changed during the countdown');
+      return;
+    }
     await requestAutoRelaunch(`scheduled-${outcome}`, resolvedRelaunchTheme, 'scheduled');
   } catch (err) {
     log.warn('scheduled relaunch failed', { error: err instanceof Error ? err.message : String(err) });
   } finally {
-    if (scheduledRelaunchPrompt === controller) scheduledRelaunchPrompt = null;
+    if (scheduledRelaunchPrompt === controller) {
+      scheduledRelaunchPrompt = null;
+      scheduledRelaunchPromptKey = null;
+    }
   }
 }
 
 function evaluateScheduledRelaunch(nowMs = Date.now()): void {
   const previousArm = scheduledRelaunchArm;
-  const step = stepScheduledRelaunch(previousArm, readScheduledRelaunch(), nowMs);
+  const step = stepScheduledRelaunch(previousArm, readScheduledRelaunch(), nowMs, { suspendedAtMs: lastSuspendAtMs });
   scheduledRelaunchArm = step.arm;
   if (step.arm && step.arm.dueAtMs !== previousArm?.dueAtMs) {
     log.info('scheduled relaunch armed for %s', new Date(step.arm.dueAtMs).toString());
   }
   if (step.decision === 'missed') {
-    log.info('scheduled relaunch time passed while Cindy was not running checks; waiting for the next day');
+    log.info('scheduled relaunch time passed while the computer was asleep or Cindy was not checking; waiting for the next selected day');
   } else if (step.decision === 'fire') {
     void runScheduledRelaunch();
   }
 }
 
 function syncScheduledRelaunchSetting(): void {
-  if (readScheduledRelaunch() === null) cancelScheduledRelaunchPrompt();
+  if (scheduledRelaunchPrompt && currentScheduledRelaunchKey() !== scheduledRelaunchPromptKey) {
+    log.info('scheduled relaunch countdown cancelled because the schedule changed');
+    cancelScheduledRelaunchPrompt();
+  }
   if (autoRelaunchPollTimer) evaluateScheduledRelaunch();
 }
 
@@ -2493,6 +2520,7 @@ export function initUpdateService({
   }
 
   startAutoRelaunchPoller();
+  powerMonitor.on('suspend', handlePowerMonitorSuspend);
   powerMonitor.on('resume', handlePowerMonitorActivity);
   powerMonitor.on('unlock-screen', handlePowerMonitorActivity);
   powerMonitor.on('user-did-become-active', handlePowerMonitorActivity);
@@ -2560,6 +2588,8 @@ export function stopUpdateService(): void {
   }
   cancelScheduledRelaunchPrompt();
   scheduledRelaunchArm = null;
+  lastSuspendAtMs = null;
+  powerMonitor.removeListener('suspend', handlePowerMonitorSuspend);
   powerMonitor.removeListener('resume', handlePowerMonitorActivity);
   powerMonitor.removeListener('unlock-screen', handlePowerMonitorActivity);
   powerMonitor.removeListener('user-did-become-active', handlePowerMonitorActivity);

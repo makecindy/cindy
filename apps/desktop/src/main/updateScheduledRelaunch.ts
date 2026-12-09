@@ -25,27 +25,29 @@ export interface ScheduledRelaunchArm {
 
 export type ScheduledRelaunchDecision = 'wait' | 'fire' | 'missed';
 
-function settingKey(setting: ScheduledRelaunchSetting): string {
+export function scheduledRelaunchSettingKey(setting: ScheduledRelaunchSetting): string {
   return `${setting.hour}@${setting.weekdays.join(',')}`;
 }
 
 function armFrom(setting: ScheduledRelaunchSetting, nowMs: number): ScheduledRelaunchArm {
-  return { key: settingKey(setting), dueAtMs: nextScheduledRelaunchAtMs(setting, nowMs), checkedAtMs: nowMs };
+  return { key: scheduledRelaunchSettingKey(setting), dueAtMs: nextScheduledRelaunchAtMs(setting, nowMs), checkedAtMs: nowMs };
 }
 
 export function stepScheduledRelaunch(
   arm: ScheduledRelaunchArm | null,
   setting: ScheduledRelaunchSetting | null,
   nowMs: number,
-  maxCheckGapMs: number = SCHEDULED_RELAUNCH_MAX_CHECK_GAP_MS,
+  options: { suspendedAtMs?: number | null; maxCheckGapMs?: number } = {},
 ): { arm: ScheduledRelaunchArm | null; decision: ScheduledRelaunchDecision } {
   if (setting === null) return { arm: null, decision: 'wait' };
-  if (!arm || arm.key !== settingKey(setting) || nowMs < arm.checkedAtMs) {
+  if (!arm || arm.key !== scheduledRelaunchSettingKey(setting) || nowMs < arm.checkedAtMs) {
     return { arm: armFrom(setting, nowMs), decision: 'wait' };
   }
   const dueAtMs = nextScheduledRelaunchAtMs(setting, arm.checkedAtMs);
   if (nowMs < dueAtMs) return { arm: { key: arm.key, dueAtMs, checkedAtMs: nowMs }, decision: 'wait' };
-  const checkedContinuously = nowMs - arm.checkedAtMs <= maxCheckGapMs;
+  const maxCheckGapMs = options.maxCheckGapMs ?? SCHEDULED_RELAUNCH_MAX_CHECK_GAP_MS;
+  const sleptSinceLastCheck = options.suspendedAtMs != null && options.suspendedAtMs >= arm.checkedAtMs;
+  const checkedContinuously = nowMs - arm.checkedAtMs <= maxCheckGapMs && !sleptSinceLastCheck;
   return { arm: armFrom(setting, nowMs), decision: checkedContinuously ? 'fire' : 'missed' };
 }
 

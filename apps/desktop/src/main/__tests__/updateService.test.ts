@@ -3455,6 +3455,62 @@ describe('scheduled forced relaunch', () => {
     }
   });
 
+  it('cancels the countdown when the hour or days change, and follows the new schedule', async () => {
+    promptScheduledRelaunch.mockImplementation(({ signal }) => new Promise((resolve) => {
+      signal.addEventListener('abort', () => resolve('aborted'), { once: true });
+    }));
+    const service = await stageScheduledPatch({ autoRelaunchOnIdle: false, scheduledRelaunch: EVERY_DAY_AT_THREE });
+    try {
+      expect(await service.checkForUpdate(updateManifest())).toBe('ready');
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(promptScheduledRelaunch).toHaveBeenCalledOnce();
+      const signal = promptScheduledRelaunch.mock.calls[0]?.[0].signal;
+      const set = ipcHandlers.get('update-auto-settings-set');
+      set?.({ sender: { id: 1 } }, { scheduledRelaunch: { hour: 3, weekdays: [0] } });
+      expect(signal?.aborted).toBe(true);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(spawnProcess).not.toHaveBeenCalled();
+      expect(promptScheduledRelaunch).toHaveBeenCalledOnce();
+    } finally {
+      service.stopUpdateService();
+    }
+  });
+
+  it('cancels the countdown when the computer goes to sleep and does not catch up after a short sleep', async () => {
+    promptScheduledRelaunch.mockImplementation(({ signal }) => new Promise((resolve) => {
+      signal.addEventListener('abort', () => resolve('aborted'), { once: true });
+    }));
+    const service = await stageScheduledPatch({ autoRelaunchOnIdle: false, scheduledRelaunch: EVERY_DAY_AT_THREE });
+    const suspend = powerMonitorOn.mock.calls.find(([event]) => event === 'suspend')?.[1] as (() => void) | undefined;
+    expect(suspend).toBeTypeOf('function');
+    try {
+      expect(await service.checkForUpdate(updateManifest())).toBe('ready');
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(promptScheduledRelaunch).toHaveBeenCalledOnce();
+      suspend?.();
+      expect(promptScheduledRelaunch.mock.calls[0]?.[0].signal.aborted).toBe(true);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(spawnProcess).not.toHaveBeenCalled();
+    } finally {
+      service.stopUpdateService();
+    }
+
+    promptScheduledRelaunch.mockClear();
+    const next = await stageScheduledPatch({ autoRelaunchOnIdle: false, scheduledRelaunch: EVERY_DAY_AT_THREE });
+    const nextSuspend = powerMonitorOn.mock.calls.filter(([event]) => event === 'suspend').at(-1)?.[1] as () => void;
+    try {
+      expect(await next.checkForUpdate(updateManifest())).toBe('ready');
+      await vi.advanceTimersByTimeAsync(30_000);
+      nextSuspend();
+      vi.setSystemTime(new Date(2026, 11, 8, 3, 0, 30));
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(promptScheduledRelaunch).not.toHaveBeenCalled();
+      expect(spawnProcess).not.toHaveBeenCalled();
+    } finally {
+      next.stopUpdateService();
+    }
+  });
+
   it('only accepts the schedule from the trusted settings page with a whole hour and at least one day', async () => {
     const service = await stageScheduledPatch({ autoRelaunchOnIdle: false });
     const set = ipcHandlers.get('update-auto-settings-set');
