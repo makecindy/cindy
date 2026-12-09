@@ -141,7 +141,7 @@ PAT。支持宿主管理连接入口时还返回可选的 `hostManagedSetup:true
 此来源的注入形态固定为 `api.github.com` 的
 `Authorization: Bearer {value}`,不允许 exchange,也不要放进 `setup.requires`。
 
-**Cindy 企业身份断言(source:"oidc-token",可选)**:适用于接入 Cindy Connection
+**Cindy 企业身份断言(source:"oidc-token",可选)**:这一段针对企业(组织范围)插件;公共插件见下一段。适用于接入 Cindy Connection
 Auth 的企业服务。主机只在当前登录账号属于组织 Membership，且满足以下任一安装基座时
 按需向 auth-server 换取短时 Connection JWT：①当前组织的 Plugin Market organization
 安装记录(source 必须是服务端 `market`)，且 namespace 属于当前组织、已批准整包 sha256 与记录一致；②企业作者
@@ -162,6 +162,141 @@ organization 记录（含 installed:false）时必须仍走 digest，不得借�
 中的 `sub`、`email` 或 `identities` 等声明自行选择业务身份,不要要求 Cindy 客户端先把
 令牌交给插件代码。上游返回 401 时,Host 只对 GET / HEAD / OPTIONS 自动换令牌重试一次；
 POST / PUT / PATCH / DELETE 和上传请求只作废令牌缓存、不自动重放,避免重复业务写入。
+
+**公共插件使用 Cindy 身份(source:"oidc-token",试点期仅官方插件)**:公共插件也可以声明
+`source:"oidc-token"`,让自己的后端知道"这是哪位 Cindy 用户"。注入形态、精确域名规则和上面的企业身份
+完全相同(固定 `Authorization: Bearer {value}`、`inject.hosts` 为非空精确域名、无 `url`/`exchange`/`oauth`/`input`)。
+签哪种令牌由安装来源决定:作者不能选择,插件代码也读不到令牌。
+
+- **谁能用**:从官方 Cindy 插件市场以公共范围安装、且仍在架上的插件。个人身份下自动提供,不需要单独授权,
+  安装确认里会列出接收域名。企业身份下,只有企业管理员把该插件添加给成员(成员在添加范围内)时才提供:
+  企业添加即授权,企业没添加的插件在企业身份下不签发。个人私有插件、手动导入、本地分享和自定义市场的插件不签发。
+- **试点期发布规则**(仅针对声明了 oidc-token 的公共插件,首期只对试点名单开放):
+  - 不得同时声明 `source:"login-email"`。
+  - `inject.hosts` 不得是共享托管子域,例如 `*.vercel.app` 这类任何人都能注册子域的域名。
+  - `minCindyVersion` 不得低于首个支持该能力的版本,旧版 Cindy 看不到也不会安装这类版本。
+- **首期不含个人信息**:令牌只含插件专属的固定 ID,不含邮箱、手机号、姓名,也不含企业或组织信息。
+  企业身份下的令牌与个人身份下的结构相同,只是 `sub` 不同。需要个人信息的申请流程是后续能力,首期没有对应字段。
+- **签发方(issuer)**:国际区 `https://auth.cindy.app/api/auth/plugin-identity`,国内区
+  `https://auth.cindy.com.cn/api/auth/plugin-identity`。发现文档在 `<issuer>/.well-known/openid-configuration`,
+  公钥集在 `<issuer>/.well-known/jwks.json`。这套签名密钥与 Cindy 其它令牌的密钥相互独立,不要用其它 JWKS 验它。
+- **令牌内容**:
+  - header:`{ "alg": "RS256", "kid": "...", "typ": "plugin-identity+jwt" }`。
+  - payload:`iss`(上面的签发方)、`aud`(`cindy:public:<插件id>`)、`typ`(`plugin-identity`)、
+    `sub`(`pid1_` 开头的插件专属用户 ID)、`rel`(规范化的版本 release id)、`iat`、`exp`(签发后 10 分钟)、`jti`。
+  - 同一个用户在不同插件下的 `sub` 不同;个人身份和每个企业身份各有各的 `sub`。成员离开企业后,企业身份下的 `sub` 随之失效。
+- **后端验签要求**(插件作者自己的服务必须全部做到):
+  1. 按(签发方, aud)**成对**配置。只配你确实拥有的插件 id 在对应区域的组合,不要接受任意 aud,也不要跳过 aud 校验。
+  2. 只允许 RS256,用该签发方 JWKS 里按 `kid` 取到的公钥验签,拒绝 `none` 和 HS 系列。
+  3. 核对 header 的 `typ` 为 `plugin-identity+jwt`,payload 的 `typ` 为 `plugin-identity`。
+  4. 核对 `iss`、`aud`、`exp`、`iat`(`iat` 不得在未来,允许少量时钟偏差),并要求 `sub` 以 `pid1_` 开头。
+  5. 用户主键用(`iss`, `sub`),不要只用 `sub`。国际区与国内区是两个签发方,同一用户的 `sub` 不同。
+  6. 默认拒收 `aud` 以 `cindy:dev:` 开头的调试令牌,只在你自己的开发环境里单独配置放行。
+  7. 可以用 `rel` 只放行你认可的版本;不需要时不要依赖它。
+  8. 令牌只证明"这是哪位 Cindy 用户",**不能**证明请求来自你的插件代码。任何拿到令牌的人在 10 分钟内都能向你的后端出示它,
+     不要用它授权高风险写操作,需要更强保证时加你自己的请求签名或二次确认。
+  9. 不要把令牌写入日志,也不要转发给第三方。
+- **Forge 调试令牌**:用 Forge 安装 `local` 开发副本并手输插件 id 确认后,个人身份会签发调试令牌:
+  `aud` 为 `cindy:dev:<插件id>`,`sub` 以 `pdev1_` 开头,不带 `rel`,同样不含任何个人或企业信息。
+  已存在的插件 id 只签给其个人身份作者或贡献授权持有人。生产后端默认拒收这种令牌。
+
+Node(`jose`):
+
+```js
+import { createRemoteJWKSet, jwtVerify } from "jose";
+
+const ISSUER = "https://auth.cindy.app/api/auth/plugin-identity";
+const AUDIENCE = "cindy:public:your-plugin-id";
+const jwks = createRemoteJWKSet(new URL(`${ISSUER}/.well-known/jwks.json`));
+
+export async function verifyCindyIdentity(token) {
+  const { payload, protectedHeader } = await jwtVerify(token, jwks, {
+    issuer: ISSUER,
+    audience: AUDIENCE,
+    algorithms: ["RS256"],
+    clockTolerance: 30,
+    requiredClaims: ["sub", "iat", "exp", "jti", "rel"],
+  });
+  if (protectedHeader.typ !== "plugin-identity+jwt") throw new Error("bad header typ");
+  if (payload.typ !== "plugin-identity") throw new Error("bad payload typ");
+  if (typeof payload.sub !== "string" || !payload.sub.startsWith("pid1_")) throw new Error("bad sub");
+  return { userKey: `${payload.iss}|${payload.sub}`, release: payload.rel };
+}
+```
+
+Python(`PyJWT[crypto]`):
+
+```python
+import jwt
+from jwt import PyJWKClient
+
+ISSUER = "https://auth.cindy.app/api/auth/plugin-identity"
+AUDIENCE = "cindy:public:your-plugin-id"
+jwks = PyJWKClient(f"{ISSUER}/.well-known/jwks.json")
+
+def verify_cindy_identity(token: str) -> dict:
+    header = jwt.get_unverified_header(token)
+    if header.get("typ") != "plugin-identity+jwt":
+        raise ValueError("bad header typ")
+    key = jwks.get_signing_key_from_jwt(token).key
+    payload = jwt.decode(
+        token, key, algorithms=["RS256"], issuer=ISSUER, audience=AUDIENCE, leeway=30,
+        options={"require": ["sub", "iat", "exp", "jti", "rel"]},
+    )
+    if payload.get("typ") != "plugin-identity":
+        raise ValueError("bad payload typ")
+    if not str(payload.get("sub", "")).startswith("pid1_"):
+        raise ValueError("bad sub")
+    return {"user_key": f'{payload["iss"]}|{payload["sub"]}', "release": payload["rel"]}
+```
+
+Go(`github.com/golang-jwt/jwt/v5` + `github.com/MicahParks/keyfunc/v3`):
+
+```go
+package identity
+
+import (
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/MicahParks/keyfunc/v3"
+	"github.com/golang-jwt/jwt/v5"
+)
+
+const (
+	issuer   = "https://auth.cindy.app/api/auth/plugin-identity"
+	audience = "cindy:public:your-plugin-id"
+)
+
+var jwks, _ = keyfunc.NewDefault([]string{issuer + "/.well-known/jwks.json"})
+
+func Verify(token string) (userKey string, release string, err error) {
+	claims := jwt.MapClaims{}
+	parsed, err := jwt.ParseWithClaims(token, claims, jwks.Keyfunc,
+		jwt.WithValidMethods([]string{"RS256"}),
+		jwt.WithIssuer(issuer),
+		jwt.WithAudience(audience),
+		jwt.WithIssuedAt(),
+		jwt.WithExpirationRequired(),
+		jwt.WithLeeway(30*time.Second),
+	)
+	if err != nil {
+		return "", "", err
+	}
+	if parsed.Header["typ"] != "plugin-identity+jwt" || claims["typ"] != "plugin-identity" {
+		return "", "", errors.New("bad typ")
+	}
+	sub, _ := claims["sub"].(string)
+	if !strings.HasPrefix(sub, "pid1_") {
+		return "", "", errors.New("bad sub")
+	}
+	release, _ = claims["rel"].(string)
+	return issuer + "|" + sub, release, nil
+}
+```
+
+示例里的插件 id 是占位符,换成你自己的;国内区把签发方换成 `https://auth.cindy.com.cn/api/auth/plugin-identity`,并分别配置。
 
 **key 换令牌二段式(exchange,可选)**:有些服务的 API key 不直接当请求凭证,要先
 POST 一个交换端点换临时令牌(令牌才进 Authorization)。在凭证上声明 `exchange`
