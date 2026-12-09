@@ -1710,6 +1710,63 @@ describe('server group feature parity', () => {
     expect(continuedSources).toEqual([msgAId, msgBId]);
   });
 
+  it.each(['message.updated', 'message.deleted'])('stops an already sent edit continuation after remote %s', async type => {
+    arrange();
+    const message = { id: execution.source_message_id, seq: '10', authorId: selfId,
+      author: { kind: 'human', name: 'Me' }, content: [{ type: 'text', text: 'Original draft' }],
+      createdAt: '2026-10-03T00:00:00Z', revision: 1, deleted: false, origin: 'user' };
+    const route = `/conversations/${roomId}/messages/${message.id}`;
+    const posted = Promise.withResolvers<void>();
+    const allowContinue = Promise.withResolvers<void>();
+    const events: string[] = [];
+    let status = 'running';
+    const base = fixture.handle.getMockImplementation()!;
+    fixture.handle.mockImplementation(async (path, method, body) => {
+      if (path === route && method === 'GET') return { body: message };
+      if (path === route && method === 'PATCH') {
+        message.content = body.content;
+        status = 'cancelled';
+        return { body: { id: message.id, revision: ++message.revision } };
+      }
+      if (path === `${route}/continue` && method === 'POST') {
+        posted.resolve();
+        await allowContinue.promise;
+        events.push('continued');
+        status = 'running';
+        return { body: { round: 2 } };
+      }
+      if (path.endsWith('/executions')) return { body: [{ ...execution, requester_id: selfId, status }] };
+      if (path.includes(`/executions/${execution.id}/control`) && body.action === 'stop') {
+        events.push('stopped');
+        status = 'stopping';
+        return { body: {} };
+      }
+      return base(path, method, body);
+    });
+    expect((await service.getGroup(roomId)).ok).toBe(true);
+    await vi.advanceTimersByTimeAsync(2_000);
+    const socket = fixture.sockets.at(-1)!;
+    Object.defineProperty(socket, 'readyState', { value: 1 });
+    socket.emit('open');
+    await flush();
+
+    const edit = service.chatServer!.editMessage!({ groupId: roomId, messageId: message.id,
+      text: 'Edited draft', expectedRevision: 1, clientId: 'edit-continue-before-remote-change' });
+    await posted.promise;
+    message.revision++;
+    message.deleted = type === 'message.deleted';
+    socket.emit('message', JSON.stringify({ type: 'changes', scope: `conversation:${roomId}`, cursor: '11',
+      changes: [{ type, entityId: message.id, data: { message } }] }));
+    await flush();
+    const stop = service.stopRound(roomId);
+    await flush();
+    allowContinue.resolve();
+    expect((await edit).ok).toBe(true);
+    expect(await stop).toEqual({ ok: true });
+    expect(events).toEqual(['continued', 'stopped']);
+    expect(status).toBe('stopping');
+  });
+
   it('preserves newer cached reactions when merging a delayed edit result', async () => {
     const historyStates = new Map<string, unknown>();
     deps.chatHistoryStore = () => ({

@@ -811,9 +811,14 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     uncertainContinue?: boolean;
     expectedText?: string;
     knownExecutionIds: Set<string>;
-    inFlightContinue?: Promise<void>;
     createdAt: number;
   }>();
+  const inFlightEditContinues = new Map<Promise<void>, { room: string; messageId: string; revision: number }>();
+  const editContinuesFor = (room: string, messageId?: string, throughRevision = Infinity) =>
+    Array.from(inFlightEditContinues)
+      .filter(([, source]) => source.room === room && (messageId === undefined || source.messageId === messageId)
+        && source.revision <= throughRevision)
+      .map(([done]) => done);
   const inFlightEditPatches = new Map<string, Map<Promise<void>, string>>();
   type ManualContinueSource = { messageId: string; revision?: number };
   const inFlightManualContinues = new Map<string, Set<Promise<ManualContinueSource | undefined>>>();
@@ -3291,11 +3296,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
             source?.messageId === i.messageId && (source.revision === undefined || source.revision === revision)));
           const planner = groupSend.planningContinueFor(room, i.messageId);
           if (planner) pending.push(planner.then(() => true, () => true));
-          for (const entry of pendingEditReruns.values()) {
-            if (entry.room === room && entry.messageId === i.messageId && entry.targetRevision === revision && entry.inFlightContinue) {
-              pending.push(entry.inFlightContinue.then(() => true));
-            }
-          }
+          for (const done of editContinuesFor(room, i.messageId, revision)) pending.push(done.then(() => true));
           return pending;
         };
         const atStopRequest = i.rerunIfActive === false ? inFlightContinuations(i.expectedRevision + 1) : [];
@@ -3373,13 +3374,10 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
               rerun = 'skipped';
               break;
             }
-            let releaseContinue!: () => void;
-            const continueDone = new Promise<void>(resolve => { releaseContinue = resolve; });
+            const continueDone = Promise.withResolvers<void>();
+            inFlightEditContinues.set(continueDone.promise, { room, messageId: i.messageId, revision: targetRev });
             const activeEntry = pendingEditReruns.get(rerunKey);
-            if (activeEntry && activeEntry.continueOpId === continueOpId) {
-              activeEntry.phase = 'continuing';
-              activeEntry.inFlightContinue = continueDone;
-            }
+            if (activeEntry && activeEntry.continueOpId === continueOpId) activeEntry.phase = 'continuing';
             let waitMs = 0;
             let done = false;
             try {
@@ -3449,11 +3447,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
                 }
               }
             } finally {
-              const settledEntry = pendingEditReruns.get(rerunKey);
-              if (settledEntry && settledEntry.inFlightContinue === continueDone) {
-                settledEntry.inFlightContinue = undefined;
-              }
-              releaseContinue();
+              inFlightEditContinues.delete(continueDone.promise);
+              continueDone.resolve();
             }
             if (done) break;
             await new Promise(resolve => setTimeout(resolve, waitMs));
@@ -4227,9 +4222,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         if (parsed.success) {
           const resolvedRoom = await groupRoom(parsed.data).catch(() => undefined);
           if (resolvedRoom) {
-            const inFlight = Array.from(pendingEditReruns.values())
-              .filter(entry => entry.room === resolvedRoom && entry.inFlightContinue)
-              .map(entry => entry.inFlightContinue!);
+            const inFlight = editContinuesFor(resolvedRoom);
             cancelRoomPendingEditReruns(resolvedRoom);
             if (inFlight.length > 0) await Promise.all(inFlight);
           }
@@ -4267,9 +4260,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         while (current()) {
           const waits = [
             ...Array.from(inFlightEditPatches.get(resolvedRoom)?.keys() ?? []),
-            ...Array.from(pendingEditReruns.values())
-              .filter(entry => entry.room === resolvedRoom && entry.inFlightContinue)
-              .map(entry => entry.inFlightContinue!),
+            ...editContinuesFor(resolvedRoom),
           ];
           if (waits.length === 0) break;
           await Promise.all(waits);
@@ -4302,7 +4293,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       attentionInFlight.clear();
       pendingChangeAttention.clear();
       autoContinueRooms.clear();
-      threads.dispose(); threadIndexCache.dispose(); threadIndexRevisions.clear(); mentionThreadMessages.clear(); backfilledThreadMessages.clear(); threadBackfillState.clear(); pendingEditReruns.clear(); pendingEditStops.clear(); inFlightEditPatches.clear(); inFlightManualContinues.clear(); manualContinuedRevisions.clear(); latestObservedEditRevisions.clear(); roomEditStopGenerations.clear(); messageEditStopGenerations.clear();
+      threads.dispose(); threadIndexCache.dispose(); threadIndexRevisions.clear(); mentionThreadMessages.clear(); backfilledThreadMessages.clear(); threadBackfillState.clear(); pendingEditReruns.clear(); pendingEditStops.clear(); inFlightEditContinues.clear(); inFlightEditPatches.clear(); inFlightManualContinues.clear(); manualContinuedRevisions.clear(); latestObservedEditRevisions.clear(); roomEditStopGenerations.clear(); messageEditStopGenerations.clear();
       clearInterval(timer); clearInterval(heartbeat); clearTimeout(reconnect); stopConnectivityWatch?.(); socketLiveness?.dispose(); workPolling.dispose(); socket?.close();
       companion?.dispose(); companion = undefined; deps.companionCloud?.homes.reset();
       for (const refresh of attachmentRefreshes.values()) clearTimeout(refresh);
