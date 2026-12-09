@@ -526,6 +526,7 @@ import { configureProjectionBoundaryOwnerCommit } from './authBoundaryQuarantine
 import { SKILLHUB_LOCAL_STATE_CHANGED, SKILLHUB_PUBLISH_PROGRESS } from '@cindy/maker-shared/host-channel-contract';
 import { runOwnerLocationPicker } from './owner-location-picker.js';
 import { createHostIpcProxy, registerHostIpcProxies, type HostIpcProxy } from './host-ipc-proxy';
+import { createHostGitWatchClient } from './host-git-watch';
 import type { IpcHandlerRegistry } from './maker-ipc/ipcHandlerRegistry.js';
 import { createIpcChannelUsage, registeredIpcChannels, tapIpcChannelUsage } from './ipcChannelUsage';
 import { registerHostTerminalLifecycle, registerHostTerminalClient } from './terminal/hostTerminalClient.js';
@@ -824,7 +825,10 @@ import {
   getControllerName,
   notifyRemoteDesktopEnabledChanged,
   notifyRemoteDesktopSessionChanged,
+  onRemotePushChannel,
+  onRemoteVoiceCallEvent,
   remoteBackgroundInvoke,
+  remoteInvoke,
   revokeController,
 } from './device-link';
 import { findReceivedShare, getReceivedShares } from './device-link/providerShareGuest.js';
@@ -1527,6 +1531,7 @@ import {
   getProjectAutomationLoader,
 } from './scheduler-host/index.desktop.js';
 import { voiceCallCoordinator } from './voice-conversation/callCoordinator.js';
+import { configureDesktopRemoteVoiceTransport } from './voice-conversation/index.js';
 import { hasVoiceConversationLease } from './voice-conversation/lease.js';
 import {
   registerScheduleHandlers,
@@ -1552,6 +1557,8 @@ import { registerLearnIpc, broadcastLearnEvent } from './learn-host/registerIpc.
 import { registerGoalHandlers, broadcastGoalStatus } from './maker-ipc/goal.js';
 import { createLogger as createSchedulerLogger } from './logger.js';
 import { forwardProjectWrite } from './host-platform/project-writes.desktop.js';
+import { registerWindowImTaskDefaults } from './im/taskDefaultsAdmission.js';
+import { createWindowImTaskDefaults } from '../shared/imTaskDefaultsCore.js';
 import { connectHostPlatformClient } from './host-platform/client.desktop.js';
 import { prewarmSshPassphraseWindow } from './host-platform/ssh-window.desktop.js';
 
@@ -1717,6 +1724,7 @@ function installHostClientMode(): boolean {
     log: (message, meta) => hostIpcLog.warn(message, meta ?? {}),
   });
   hostManagementIpcProxy = ipcProxy;
+  const gitWatchClient = createHostGitWatchClient(ipcProxy, projectWindowOwnerStamp, () => eventBridge.reconnect());
   const forwardSkillhubRefresh = (
     channel: typeof SKILLHUB_LOCAL_STATE_CHANGED | 'skillhub:usage-analytics-refreshed',
     ownerStamp: unknown,
@@ -1761,6 +1769,10 @@ function installHostClientMode(): boolean {
           throwIpcError('OWNER_CHANGED', 'Plugin prompt account changed');
         }
         return filterDeferredPluginUiPrompts(result as GhostUiPromptSummary[]);
+      }
+      if (entry.channel === 'git-context:watch' || entry.channel === 'git-context:unwatch') {
+        if (args.length !== 2) throwIpcError('INVALID_PARAMS', 'Expected a workdir and watch consumer');
+        return gitWatchClient.change(document, args[0], args[1], entry.channel === 'git-context:watch');
       }
       if (isOwnerLocationChooser(entry.channel)) {
         const channel = entry.channel;
@@ -2007,6 +2019,9 @@ function installHostClientMode(): boolean {
       if (isTrustedAppRendererWindow(win)) win.webContents.send(IM_BINDING_CHANGED, disconnected ? { unavailable: true } : undefined);
     }
   };
+  const imTaskDefaults = createWindowImTaskDefaults(() =>
+    authManager.getAuthState().ownerBoundaryPending ? null : readImOwner());
+  registerWindowImTaskDefaults(ipcMain, () => mainWindowRef, imTaskDefaults.receive);
   let platformClient: ReturnType<typeof connectHostPlatformClient> | null = null;
   let platformOwner: string | null = null;
   let platformTransition = Promise.resolve();
@@ -2017,7 +2032,7 @@ function installHostClientMode(): boolean {
       if (platformOwner === owner) return;
       await platformClient?.close(); platformClient = null; platformOwner = null;
       if (owner && owner === activeOwnerScopeKey() && authManager.getAuthState().isAuthenticated) {
-        platformClient = connectHostPlatformClient(delegation, () => mainWindowRef); platformOwner = owner;
+        platformClient = connectHostPlatformClient(delegation, () => mainWindowRef, imTaskDefaults); platformOwner = owner;
       }
     });
     return platformTransition;
@@ -2039,6 +2054,7 @@ function installHostClientMode(): boolean {
     token: delegation.token,
     instanceId: delegation.instanceId,
     owner: projectWindowOwnerStamp,
+    onGitWatchStream: gitWatchClient.update,
     beforeEvents: async (signal, instanceId) => {
       ipcProxy.invalidate();
       const eventClient = instanceId === delegation.instanceId ? hostClient : createHostClient({ ...delegation, instanceId });
@@ -2140,12 +2156,12 @@ function installHostClientMode(): boolean {
         forwardSkillhubRefresh(channel, ownerStamp);
         return;
       }
-      if (channel === 'git-context:github-connected') {
+      if (channel === 'git-context:github-connected' || channel === 'git-context:changed' || channel === 'git-context:pr-refs-changed') {
         const current = projectWindowOwnerStamp();
         if (current.dataOwnerId && matchesHostIpcOwnerStamp(ownerStamp, current)
           && !isAppSessionBoundaryPending() && !authManager.getAuthState().ownerBoundaryPending) {
           for (const win of BrowserWindow.getAllWindows()) {
-            if (isTrustedAppRendererWindow(win)) win.webContents.send(channel);
+            if (isTrustedAppRendererWindow(win)) win.webContents.send(channel, payload);
           }
         }
         return;
@@ -2360,6 +2376,13 @@ voiceCallCoordinator.configure({
   },
   onActiveChange: (active) => setMainWindowBackgroundThrottlingForVoiceCall(active),
   leaseHeld: hasVoiceConversationLease,
+});
+
+configureDesktopRemoteVoiceTransport({
+  invoke: (deviceId, channel, args) =>
+    remoteInvoke(deviceId, channel, args, { noResultCache: true, diagnosticSource: 'main' }),
+  subscribeEvent: onRemoteVoiceCallEvent,
+  subscribePushChannel: (listener) => onRemotePushChannel((deviceId, channel) => listener(deviceId, channel)),
 });
 
 let attemptStartSchedulerBarrier: Promise<void> = Promise.resolve();

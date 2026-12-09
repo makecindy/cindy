@@ -82,7 +82,12 @@ public class XdtMobileRealtimeAudioModule: Module {
       return self.sessionStateQueue.sync { () -> Bool in
         guard self.isCapturing else { return false }
         let pcmData = Data(base64Encoded: base64Pcm16) ?? Data()
-        return self.capture.enqueuePlaybackItemId(itemId, pcm16: pcmData, sampleRate: sampleRate, done: done)
+        guard self.capture.enqueuePlaybackItemId(itemId, pcm16: pcmData, sampleRate: sampleRate, done: done) else {
+          self.emitError("Realtime audio playback failed.", playbackFailed: true)
+          self.stopCaptureLocked(deactivateImmediately: true)
+          return false
+        }
+        return true
       }
     }
 
@@ -446,8 +451,9 @@ public class XdtMobileRealtimeAudioModule: Module {
     }
   }
 
-  private func emitError(_ message: String, interruptionOutcome: String? = nil) {
+  private func emitError(_ message: String, interruptionOutcome: String? = nil, playbackFailed: Bool = false) {
     var fields: [String: Any] = ["message": message, "captureId": captureId]
+    if playbackFailed { fields["playbackFailed"] = true }
     if let interruptionOutcome {
       fields["interruptionOutcome"] = interruptionOutcome
       fields["interruptionReason"] = interruptionReason

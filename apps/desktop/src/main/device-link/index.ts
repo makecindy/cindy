@@ -37,6 +37,8 @@ import {
   RoutedDeviceLinkClient,
   type DeviceLinkClientOptions,
   DL_REMOTE_TERMINAL_CHANNEL,
+  DL_VOICE_CALL_CHANNEL,
+  DL_VOICE_CALL_EVENT_CHANNEL,
   FILE_PEER_CHANNEL,
   isProviderSharePeer,
   isScopedPeer,
@@ -2104,6 +2106,12 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
       if (!isScopedPeer(env.src)) sshAccessController?.receiveAnnounce(env.src, p.payload);
       return;
     }
+    if (p?.channel === DL_VOICE_CALL_EVENT_CHANNEL) {
+      if (!isScopedPeer(env.src) && !isDeviceRevoked(env.src)) {
+        notifyRemoteVoiceCallEvent(env.src, p.payload);
+      }
+      return;
+    }
     const sharePeer = parseProviderSharePeer(env.src);
     const activeShareHost = sharePeer?.role === 'host' && getReceivedShares().some(share => share.shareId === sharePeer.shareId
       && share.hostDeviceId === sharePeer.deviceId && share.status === 'active');
@@ -3380,6 +3388,7 @@ async function remoteInvokeLive(
   if (
     (channel === FILE_PEER_CHANNEL && (args[0] as { action?: unknown } | null)?.action === 'close')
     || (channel === DL_REMOTE_TERMINAL_CHANNEL && (args[0] as { op?: unknown } | null)?.op === 'close')
+    || (channel === DL_VOICE_CALL_CHANNEL && (args[0] as { op?: unknown } | null)?.op === 'end')
   ) {
     preSend();
     if (isDelegatedToLiveDaemon()) {
@@ -3453,6 +3462,17 @@ async function remoteInvokeLive(
     );
   if (!responsivenessTracker) return run();
   return responsivenessTracker.guardInvoke(deviceId, channel, run);
+}
+
+const remoteVoiceCallEventListeners = new Set<(deviceId: string, payload: unknown) => void>();
+export function onRemoteVoiceCallEvent(listener: (deviceId: string, payload: unknown) => void): () => void {
+  remoteVoiceCallEventListeners.add(listener);
+  return () => { remoteVoiceCallEventListeners.delete(listener); };
+}
+function notifyRemoteVoiceCallEvent(deviceId: string, payload: unknown): void {
+  for (const listener of remoteVoiceCallEventListeners) {
+    try { listener(deviceId, payload); } catch { }
+  }
 }
 
 interface RemotePushChange {

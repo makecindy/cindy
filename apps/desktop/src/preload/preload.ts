@@ -3179,7 +3179,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     permissionMode: string;
     fastMode: boolean | 'ultrafast';
     providerId: string | null;
-  }): void => ipcRenderer.send('desktop:cc-prefs-changed', prefs),
+  }, owner: import('../shared/dataOwnerPush').DataOwnerPushStamp): void => ipcRenderer.send('desktop:cc-prefs-changed', prefs, owner),
 
   syncNewMakerDraft: (snapshot: {
     appDefaultModelRequestId?: string;
@@ -5932,8 +5932,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('git-context:get-for-ssh-draft', input),
     findLinkedWorktree: (input: { sessionId: string }): Promise<unknown> =>
       ipcRenderer.invoke('git-context:find-linked-worktree', input),
-    watch: (workdir: string): Promise<void> => ipcRenderer.invoke('git-context:watch', workdir),
-    unwatch: (workdir: string): Promise<void> => ipcRenderer.invoke('git-context:unwatch', workdir),
+    watch: (workdir: string, consumer: string): Promise<void> => ipcRenderer.invoke('git-context:watch', workdir, consumer),
+    unwatch: (workdir: string, consumer: string): Promise<void> => ipcRenderer.invoke('git-context:unwatch', workdir, consumer),
     listPrRefs: (sessionId: string): Promise<unknown> =>
       ipcRenderer.invoke('git-context:pr-refs:list', sessionId),
     managePrRefs: (input: unknown): Promise<unknown> =>

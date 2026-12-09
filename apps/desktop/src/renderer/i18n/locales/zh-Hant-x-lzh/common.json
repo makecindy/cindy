@@ -15337,7 +15337,10 @@
         "send": "此訊未獲接收，文已留。",
         "speech": "回覆朗讀未成，文字回覆仍留言談中。",
         "guideOutdated": "模型之語音設定已變，請開啟語音設定再試。",
-        "speechTimeout": "聲應逾時"
+        "speechTimeout": "聲應逾時",
+        "modelUnavailable": "彼機尚未設可用語音模型，請赴彼機「設定 → 聲語」查之。",
+        "unsupportedHost": "彼機暫不支遠程聲談，請升級彼機應用後再試。",
+        "hostOffline": "彼機已離網或斷連，俟復連再啟。"
       },
       "voiceIdHint": "填該供方名籍可用之音色 ID。",
       "speed": "誦速",

@@ -15545,7 +15545,10 @@
         "send": "Este mensaje no se aceptó. Tu texto se conserva abajo.",
         "speech": "No se pudo leer la respuesta en voz alta. La respuesta de texto permanece en la conversación.",
         "guideOutdated": "La configuración de voz del modelo cambió. Abre los ajustes de voz e inténtalo de nuevo.",
-        "speechTimeout": "Se agotó el tiempo de espera de la respuesta de voz"
+        "speechTimeout": "Se agotó el tiempo de espera de la respuesta de voz",
+        "modelUnavailable": "No hay un modelo de voz configurado en el ordenador remoto. Revisa Ajustes → Voz en ese ordenador.",
+        "unsupportedHost": "El ordenador remoto no admite llamadas de voz remotas. Actualiza la aplicación en ese ordenador e inténtalo de nuevo.",
+        "hostOffline": "El ordenador remoto está sin conexión o desconectado. Vuelve a conectarlo e inténtalo de nuevo."
       },
       "voiceIdHint": "Ingresa un ID de voz disponible para esta cuenta del proveedor.",
       "speed": "Velocidad de voz",
