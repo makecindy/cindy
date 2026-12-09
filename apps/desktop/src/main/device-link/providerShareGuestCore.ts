@@ -750,7 +750,7 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
               rt.removalReceipts.delete(id);
             } else if (omission?.sourceKey === receipt.sourceKey && snapshot?.previousConfirmation === receipt.confirmation) {
               rt.removalReceipts.set(id, omission);
-            } else if (!receipt.isCurrent() || snapshot?.sourceKey === receipt.sourceKey) {
+            } else if (snapshot?.sourceKey === receipt.sourceKey) {
               rt.removalReceipts.delete(id);
             }
           }

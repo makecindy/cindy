@@ -2036,6 +2036,13 @@ describe('provider share guest routing', () => {
       await expect(resolveRemoteAgentTargetWhenReady(target)).rejects.toThrow('REMOTE_AGENT_SHARE_REMOVED');
       current = false;
       await expect(resolveRemoteAgentTargetWhenReady(target)).rejects.toThrow('DEVICE_LINK_NOT_CONNECTED');
+      publishProviderShareAuthorityObservation({ received: true, shareIds: new Set(), incomplete: true,
+        unavailableSources: new Set(['unrelated']), isCurrent: () => true });
+      await expect(resolveRemoteAgentTargetWhenReady(target)).rejects.toThrow('DEVICE_LINK_NOT_CONNECTED');
+      publishProviderShareAuthorityObservation({ received: true, shareIds: new Set(), incomplete: false, isCurrent: () => true,
+        receivedList: { sourceKey: 'original', shares: [], previousShareIds: new Set(), previouslyListedShareIds: new Set(),
+          previousConfirmation: confirmedAt, confirmedAt: { wall: Date.now(), mono: performance.now() } } });
+      await expect(resolveRemoteAgentTargetWhenReady(target)).rejects.toThrow('REMOTE_AGENT_SHARE_REMOVED');
       snapshot('original', [], () => true, false);
       await expect(resolveRemoteAgentTargetWhenReady(target)).rejects.toThrow('DEVICE_LINK_NOT_CONNECTED');
       snapshot('original', []);
