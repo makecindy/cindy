@@ -670,10 +670,24 @@ it('draws shared plugin engine accounts, scoped quota, and standalone shared plu
   expect(standaloneMulti.left).toBe(20);
   const standaloneSingle = allRoutes.find((n) => n.id === `route:standalone\u0000${shareSingleId}\u0000${pluginProviderId}`)!;
   expect(standaloneSingle).toBeTruthy();
-  expect(standaloneSingle.left).toBe(64);
+  expect(standaloneSingle.left).toBeNull();
+  expect(standaloneSingle.usageCard?.windows).toEqual([]);
   const scoped = buildRelationGraph({ ...input, userRoutes: [], scopedModel: { id: 'claude-opus-4-7-thinking' } });
   const scopedMulti = scoped.groups.flatMap((group) => group.routes).find((node) => node.id === standaloneMulti.id);
   expect(scopedMulti?.left).toBe(60);
+  expect(scoped.groups.flatMap((group) => group.routes).find((node) => node.id === standaloneSingle.id)?.left).toBe(64);
+  const claudeOnly = buildRelationGraph({
+    ...input,
+    shareQuota: new Map([
+      [shareMultiBareId, { ...sharedMultiQuota, accounts: [sharedSingleQuota.accounts[0]!, sharedSingleQuota.accounts[0]!] }],
+      [shareSingleBareId, sharedSingleQuota],
+    ]),
+  });
+  const emptyMulti = claudeOnly.groups.flatMap((group) => group.routes).find((node) => node.id === standaloneMulti.id)!;
+  expect(emptyMulti.left).toBeNull();
+  expect(emptyMulti.scopedLeft).toEqual({});
+  expect(emptyMulti.usageCard?.windows).toEqual([]);
+  expect(emptyMulti.resetSoon).toBeUndefined();
   const sharedWindow = { kind: 'week' as const, label: 'Claude and GPT models · weekly', remainingPercent: 80, resetsAt: now + 2 * HOUR * 1000, windowMinutes: 10_080 };
   const local = account('local', 20, 48 * HOUR, { usage: { plugin: { updatedAt: now, windows: [
     { label: sharedWindow.label, remainingPercent: 80, windowMinutes: 10_080, resetsAt: now + 48 * HOUR * 1000 },
@@ -1287,6 +1301,16 @@ it('scopes Google Gemini smart provider balances, recovery waves, probes, and ho
   });
   const standaloneNode = standaloneGraph.groups.find((group) => group.key === 'provider')!.routes[0]!;
   expect(standaloneNode.left).toBe(80);
+  const emptyStandalone = buildRelationGraph({
+    ...baseInput,
+    providerRoutes: [],
+    standalone: [{ providerId: agyProviderId, name: 'Google Gemini' }],
+    pools: new Map([[agyProviderId, { providerId: agyProviderId, configured: true, strategy: 'expiring', accounts: [claudeOnlyLegacy, makeAgyAccount('legacy2', 'legacy2@huang.co', 'plugin:agy:fp-legacy2', null, 20, geminiResetA, claudeResetA, true)] }]]),
+  }).groups.find((group) => group.key === 'provider')!.routes[0]!;
+  expect(emptyStandalone.left).toBeNull();
+  expect(emptyStandalone.scopedLeft).toEqual({});
+  expect(emptyStandalone.usageCard?.windows).toEqual([]);
+  expect(emptyStandalone.resetSoon).toBeUndefined();
 
   const explicitClaudeGraph = buildRelationGraph({
     ...baseInput,

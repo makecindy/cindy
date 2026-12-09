@@ -197,7 +197,7 @@ function geminiModelRefFromPluginWindows(windows: readonly PluginQuotaWindow[] |
     const match = window.models?.find(isGoogleGeminiModelId);
     if (match) return { id: match };
     if (/\bgemini\b/i.test(parsePluginQuotaWindowLabel(window.label).groupName ?? '')) {
-      return { id: 'gemini', displayName: 'Gemini' };
+      return { id: window.models?.find((id) => id.trim()) ?? 'gemini', displayName: 'Gemini' };
     }
   }
   return null;

@@ -78,7 +78,7 @@ it('counts each verified plugin login once in the settings quota pool', () => {
   expect(computeSettingsAccountsPool([available, unverified, exhausted], family, now)).toMatchObject({ measuredMemberCount: 3 });
 });
 
-it('scopes Antigravity settings pool banner and account summary to Gemini without Claude/GPT leakage', () => {
+it.each(['gemini-4-neon', 'MODEL_PLACEHOLDER_M37'])('scopes Antigravity settings pool banner and account summary to Gemini model %s without Claude/GPT leakage', (geminiModelId) => {
   const now = Date.UTC(2026, 11, 5);
   const family = 'acp-plugin:_root__cindy-antigravity-acp:agy';
   const makeAgy = (id: string, accountKey: string, geminiLeft: number | null, claudeLeft: number) => ({
@@ -92,7 +92,7 @@ it('scopes Antigravity settings pool banner and account summary to Gemini withou
         windows: [
           ...(geminiLeft === null
             ? []
-            : [{ label: 'Gemini Models · weekly', windowMinutes: 10_080, remainingPercent: geminiLeft, resetsAt: now + 5 * 86_400_000, models: ['gemini-4-neon'] }]),
+            : [{ label: 'Gemini Models · weekly', windowMinutes: 10_080, remainingPercent: geminiLeft, resetsAt: now + 5 * 86_400_000, models: [geminiModelId] }]),
           { label: 'Claude and GPT models · weekly', windowMinutes: 10_080, remainingPercent: claudeLeft, resetsAt: now + 2 * 86_400_000, models: ['claude-opus-4-6-thinking'] },
         ],
       },

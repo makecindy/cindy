@@ -638,6 +638,14 @@ describe('任务菜单看哪一份混合余额', () => {
       ],
     });
     expect(routeQuotaProbes(payload, () => false)).toEqual(['x:gemini']);
+    const scopedPayload = { ...payload, expandedRoutes: payload.expandedRoutes.filter((child) => child.id === 'x:claude') };
+    expect(routeQuotaProbes(scopedPayload, () => false, 'x:claude')).toEqual(['x:claude']);
+    expect(routeQuotaProbes({
+      ...payload,
+      userRoutes: [{ id: 'daily', name: 'Daily', candidates: [{
+        agentKind: 'acp', providerId, model: 'claude-opus-4-6-thinking', mergedRouteId: parent.id,
+      }] }],
+    }, () => false)).toEqual(['x:claude', 'x:gemini']);
     const agyAccount = (id: string, geminiLeft: number, claudeLeft: number) => ({
       id,
       identity: `${id}@huang.co`,
@@ -672,5 +680,14 @@ describe('任务菜单看哪一份混合余额', () => {
     });
     expect((merged?.pool?.recovery.waves ?? []).map((wave) => wave.atMs)).not.toContain(claudeReset);
     expect(balances.get(mixedBalanceKeyOfProvider(providerId))?.left).toBe(70);
+    const claudeOnly = (id: string) => {
+      const account = agyAccount(id, 80, 0);
+      return { ...account, usage: { plugin: { windows: account.usage.plugin.windows.filter((window) => window.models.includes('claude-opus-4-6-thinking')) } } };
+    };
+    const missing = build(payload, {
+      ['/' + providerId]: { accounts: [claudeOnly('sub1'), claudeOnly('sub2')] },
+    }, { [routeQuotaReadingKey(null, providerId)]: 0 }, [providerId]);
+    expect(missing.has(mixedBalanceKeyOfProvider(providerId))).toBe(false);
+    expect(missing.has(mixedBalanceKeyOfSourceRoute(parent.id))).toBe(false);
   });
 });

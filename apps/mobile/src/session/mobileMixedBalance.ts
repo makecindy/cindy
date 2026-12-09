@@ -431,9 +431,7 @@ export function buildMobileMixedBalances(input: MixedBalanceInput, onRefreshAt?:
     const geminiStandalone = !defaultModel && isAntigravityProviderId(providerId)
       ? providerCell(null, providerId, picked, { id: 'gemini', displayName: 'Gemini' }, true)
       : null;
-    const read = geminiStandalone && geminiStandalone.left !== null
-      ? geminiStandalone
-      : providerCell(null, providerId, picked, defaultModel);
+    const read = geminiStandalone ?? providerCell(null, providerId, picked, defaultModel);
     settle(mixedBalanceKeyOfProvider(providerId), input.memberName(null, providerId), read.accounts, read.expiring, read.poolMembers);
   }
   return out;
@@ -477,6 +475,7 @@ export function buildMobileMixedBalanceSnapshot(input: MixedBalanceInput) {
 export function routeQuotaProbes(
   payload: HostModelGroupsPayload | null | undefined,
   readable: (deviceId: string | null, providerId: string) => boolean,
+  expandedRouteId?: string,
 ): string[] {
   const probes = new Set<string>();
   const userRoutes = payload?.userRoutes ?? [];
@@ -490,11 +489,17 @@ export function routeQuotaProbes(
           ...rawChildren.filter((child) => !child.candidates.some((member) => isGoogleGeminiModel({ id: member.model, displayName: child.name }))),
         ]
       : rawChildren;
+    const referenced = new Set(userRoutes.flatMap((userRoute) => userRoute.candidates.flatMap((candidate) => {
+      if (candidate.off || candidate.mergedRouteId !== route.id) return [];
+      const child = expandedForCandidate(children, candidate);
+      return child ? [child] : [];
+    })));
     const needsOf = (child: HostExpandedRoute) => unreadable.flatMap((source) => {
       const geminiScoped = geminiRoute && !source.sameModelsOnly && isAntigravityProviderId(source.providerId);
       return child.candidates
         .filter((member) => !member.off && sameSource(source, member)
-          && (!geminiScoped || isGoogleGeminiModel({ id: member.model, displayName: child.name })))
+          && (!geminiScoped || child.id === expandedRouteId || referenced.has(child)
+            || isGoogleGeminiModel({ id: member.model, displayName: child.name })))
         .map((member) =>
           routeQuotaReadingKey(
             source.agentDeviceId ?? null,
@@ -504,11 +509,6 @@ export function routeQuotaProbes(
           ),
         );
     });
-    const referenced = new Set(userRoutes.flatMap((userRoute) => userRoute.candidates.flatMap((candidate) => {
-      if (candidate.off || candidate.mergedRouteId !== route.id) return [];
-      const child = expandedForCandidate(children, candidate);
-      return child ? [child] : [];
-    })));
     const needsByChild = new Map(children.map((child) => [child, needsOf(child)]));
     const wanted = new Set([...needsByChild.values()].flat());
     for (const child of [...referenced, ...children]) {

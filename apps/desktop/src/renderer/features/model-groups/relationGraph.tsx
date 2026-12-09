@@ -998,14 +998,12 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
             : [];
           const effectiveModels = scopedModel
             ? [scopedModel]
-            : geminiModels.length > 0 && shareAccountQuotaWindows(only, now, geminiModels).length > 0
-              ? geminiModels
-              : [];
+            : geminiModels;
           const matchedWindows = shareWindowsOf(only, effectiveModels);
           singleLeft = windowsRemainingPercent(matchedWindows);
           singleMember = { id, name: item.name, family: item.providerId, windows: matchedWindows };
           if (singleLeft != null || only.windows.length > 0) {
-            singleCard = shareAccountUsageCard(only, {
+            singleCard = shareAccountUsageCard({ ...only, windows: shareAccountQuotaWindows(only, now, effectiveModels) }, {
               title: item.location ? `${item.name} · ${item.location}` : item.name,
               t,
             });
@@ -1417,7 +1415,6 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
           };
         })
         .filter((row) => row.left != null);
-      if (rows.length === 0) continue;
       node.scopedLeft = Object.fromEntries(rows.map((row) => [row.key, row.left!]));
       const shareMembers: QuotaPoolMemberInput[] = rows.map((row) => ({
         id: row.key,
@@ -1436,6 +1433,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         title: item.location ? `${item.name} · ${item.location}` : item.name,
         ...(rows.length >= 2 && value != null ? { identity: t('quotaCard.remainingPercent', { percent: value }) } : {}),
         windows: rows.map((row) => ({ key: row.id, title: row.name, showRemaining: true, window: { utilization: 100 - row.left! } })),
+        ...(rows.length === 0 ? { emptyText: t('modelGroups.overview.balance.unreadable') } : {}),
       };
     }
     for (const { id, item } of standaloneGeminiLocals) {
@@ -1459,7 +1457,6 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
           return left == null ? [] : [{ account, name, left, soon, quotaModel: tightest?.model }];
         });
       const rows = every.filter((row) => !row.account.paused && picked?.get(row.account.id) !== true);
-      if (rows.length === 0) continue;
       node.scopedLeft = Object.fromEntries(every.map((row) => [nodeId('account', `${item.providerId}\u0000${row.account.id}`), row.left!]));
       const localMembers = rows.map((row) =>
         poolMemberForAccount(
@@ -1483,6 +1480,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       const memberById = new Map(localPool.members.map((member) => [member.id, member]));
       node.usageCard = {
         title: node.name,
+        ...(rows.length === 0 ? { emptyText: t('modelGroups.overview.balance.unreadable') } : {}),
         ...(rows.length >= 2 && value != null ? { identity: t('quotaCard.remainingPercent', { percent: value }) } : {}),
         windows: rows.map((row) => {
           const memberId = nodeId('account', `${item.providerId}\u0000${row.account.id}`);
