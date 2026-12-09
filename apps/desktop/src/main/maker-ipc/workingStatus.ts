@@ -7,8 +7,8 @@ import { MAKER_INVOKE } from './channels.js';
 import { createWorkingStatusCore } from './workingStatusCore.js';
 
 export const getWorkingStatusCopy = createWorkingStatusCore({
-  getMaker: getMakerIfReady, chain: getEffectiveAuxiliaryModelChainSnapshot,
-  generation: () => 0, available: () => true, request: requestUtilityText,
+  getMaker: () => getMakerIfReady(), chain: () => getEffectiveAuxiliaryModelChainSnapshot(),
+  generation: () => 0, available: () => true, request: (...args) => requestUtilityText(...args),
 });
 
 export function registerWorkingStatusIpc(): void {

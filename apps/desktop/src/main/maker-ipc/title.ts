@@ -121,7 +121,10 @@ function assertTitleIpcCaller(event: Electron.IpcMainInvokeEvent): void {
 }
 
 const recommendations = createPromptRecommendationCore({
-  drain: drainPersistQueue, generate: generatePromptPrediction, ownerScope: activeOwnerScopeKey, stopped: wasPromptPredictionSessionStopped,
+  drain: () => drainPersistQueue(),
+  generate: (params) => generatePromptPrediction(params),
+  ownerScope: () => activeOwnerScopeKey(),
+  stopped: (id) => wasPromptPredictionSessionStopped(id),
 });
 export const _resetPromptPredictionCacheForTests = recommendations.reset;
 
