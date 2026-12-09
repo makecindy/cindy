@@ -1673,6 +1673,35 @@ setInterval(() => {}, 1000);
     /SCHEDULE_UNSUPPORTED:bound-model-selection/, 'direct edits also validate the inherited model before saving');
   assert.equal((await invoke('get', project.id)).persistentSession, false);
   const projectEngine = hostScheduler.mcp.getScheduler();
+  const projectResident = await projectEngine.create({
+    ...scriptInput, name: 'Buddy resident fixture', workspaceKind: 'project', workingDir: buddyDir,
+    source: 'project', executionMode: 'script', lifecycle: 'resident',
+    scriptConfig: { command: `${quote(process.execPath)} ${quote(residentFile)}`, capabilities: [] },
+  });
+  await hostScheduler.resumeResidents();
+  assert.equal((await leaseStore.read(projectResident.id))?.state, 'ready');
+  for (const [deny, restore] of [
+    [() => { buddyHomeLocal = false; }, () => { buddyHomeLocal = true; }],
+    [() => { buddyHomeUnconfirmed = true; }, () => { buddyHomeUnconfirmed = false; }],
+    [() => opened.db.prepare("UPDATE bot_profiles SET status='stopped' WHERE id=?").run(buddyId),
+      () => opened.db.prepare("UPDATE bot_profiles SET status='active' WHERE id=?").run(buddyId)],
+  ]) {
+    hold = 'HOST_PROFILE_IN_USE_BY_DESKTOP: buddy resident fixture';
+    await hostScheduler.holdResidents();
+    const stopped = await leaseStore.read(projectResident.id);
+    deny();
+    try {
+      hold = null;
+      await hostScheduler.resumeResidents();
+      assert.equal((await leaseStore.read(projectResident.id))?.state, 'stopped');
+      assert.equal((await leaseStore.read(projectResident.id))?.generation, stopped.generation);
+    } finally {
+      restore();
+    }
+    await hostScheduler.resumeResidents();
+    assert.equal((await leaseStore.read(projectResident.id))?.state, 'ready');
+  }
+  await projectEngine.delete(projectResident.id);
   const projectNow = projectEngine.clock.now;
   assert.deepEqual(await restoreProject({ ...inheritedProject, agentDeviceId: 'other-device', model: 'fixture-model' }),
     new Map([[inheritedProject.id, 'agent-location']]));

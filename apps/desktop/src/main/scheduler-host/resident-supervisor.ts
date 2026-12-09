@@ -15,11 +15,12 @@ import {
   type ScheduleResidentConfig,
 } from '@cindy/maker-scheduler';
 
-import type {
-  ResidentLease,
-  ResidentLeasePatch,
-  ResidentLeaseState,
-  ResidentLeaseStore,
+import {
+  canTakeoverLease,
+  type ResidentLease,
+  type ResidentLeasePatch,
+  type ResidentLeaseState,
+  type ResidentLeaseStore,
 } from './resident-lease-store.js';
 import { scanOsProcesses } from '../process-monitor/agent-scan.js';
 import { SCRIPT_RESULT_CAP } from './script-protocol.js';
@@ -72,7 +73,6 @@ export interface ResidentSupervisorDeps {
 }
 
 interface PendingEvent {
-  seq: number;
   capabilityRunId: string;
   reject(error: Error): void;
 }
@@ -97,7 +97,6 @@ interface Instance {
   lastActivityAt: number;
   lastLeaseFlushAt: number;
   consecutiveMemoryOver: number;
-  memorySamples: number;
   lastMemoryMb: number | null;
   lastMemorySampleAt: number;
   nextSeq: number;
@@ -109,7 +108,6 @@ interface Instance {
   startDeadlineTimer: ReturnType<typeof setTimeout> | null;
   restartScheduledGeneration: number | null;
   starting: Promise<void> | null;
-  attaching: Promise<void> | null;
   readyWaiters: Array<{ resolve(): void; reject(error: Error): void }>;
   pendingEvent: PendingEvent | null;
   releaseWaiters: Array<() => void>;
@@ -211,7 +209,7 @@ export class ResidentSupervisor {
     void this.flushLease(inst, { state: 'busy' });
     const eventPromise = executor.sendEvent(seq, event, ctx.firedAt, ctx.runId);
     const pending = new Promise<never>((_resolve, reject) => {
-      inst.pendingEvent = { seq, capabilityRunId: residentRunId(inst), reject };
+      inst.pendingEvent = { capabilityRunId: residentRunId(inst), reject };
     });
     pending.catch(() => {});
 
@@ -355,7 +353,6 @@ export class ResidentSupervisor {
     const job = (async (): Promise<number> => {
       const store = this.deps.leaseStore as ResidentLeaseStore & { list?: () => Promise<ResidentLease[]> };
       const leases = typeof store.list === 'function' ? await store.list() : [];
-      let cleaned = 0;
       const localPids = new Set<number>();
       for (const instance of this.instances.values()) {
         if (instance.executor && !instance.executor.hasExited) {
@@ -369,11 +366,9 @@ export class ResidentSupervisor {
         try {
           const alive = this.deps.isPidAlive ? this.deps.isPidAlive(lease.pid) : isPidAlive(lease.pid);
           if (!alive) {
-            await this.deps.leaseStore.update(lease.scheduleId, lease.generation, {
-              state: 'stopped',
-              pid: null,
-              startedAt: null,
-              updatedAt: this.now(),
+            this.deps.logger?.warn?.('[resident-supervisor] orphan exit unconfirmed: root PID absent', {
+              scheduleId: lease.scheduleId,
+              pid: lease.pid,
             });
             continue;
           }
@@ -392,13 +387,10 @@ export class ResidentSupervisor {
           }
           if (this.deps.killProcessTree) this.deps.killProcessTree(lease.pid);
           else killTree(lease.pid);
-          await this.deps.leaseStore.update(lease.scheduleId, lease.generation, {
-            state: 'stopped',
-            pid: null,
-            startedAt: null,
-            updatedAt: this.now(),
+          this.deps.logger?.warn?.('[resident-supervisor] orphan exit unconfirmed: termination requested', {
+            scheduleId: lease.scheduleId,
+            pid: lease.pid,
           });
-          cleaned += 1;
         } catch (error) {
           this.deps.logger?.warn?.('[resident-supervisor] orphan sweep failed (non-fatal)', {
             scheduleId: lease.scheduleId,
@@ -407,7 +399,7 @@ export class ResidentSupervisor {
           });
         }
       }
-      return cleaned;
+      return 0;
     })();
     this.sweeping = job;
     try {
@@ -484,7 +476,6 @@ export class ResidentSupervisor {
       lastActivityAt: this.now(),
       lastLeaseFlushAt: 0,
       consecutiveMemoryOver: 0,
-      memorySamples: 0,
       lastMemoryMb: null,
       lastMemorySampleAt: 0,
       nextSeq: 0,
@@ -496,7 +487,6 @@ export class ResidentSupervisor {
       startDeadlineTimer: null,
       restartScheduledGeneration: null,
       starting: null,
-      attaching: null,
       readyWaiters: [],
       pendingEvent: null,
       releaseWaiters: [],
@@ -529,16 +519,6 @@ export class ResidentSupervisor {
       await this.waitForReady(inst, signal, waitMs);
       return;
     }
-    if (inst.attaching) {
-      try {
-        await inst.attaching;
-      } catch {
-      }
-      if (inst.executor && !inst.executor.hasExited) {
-        if (inst.state === 'ready' || inst.state === 'busy') return;
-        this.killExecutor(inst, 'stale-state');
-      }
-    }
     if (!inst.executor) {
       await this.sweepOrphans();
     }
@@ -560,13 +540,17 @@ export class ResidentSupervisor {
       return Promise.reject(codeError('RESIDENT_CIRCUIT_OPEN', '执行体已熔断，需要手动重启'));
     }
     if (signal.aborted) return Promise.reject(abortError());
+    return this.subscribeReady(inst, signal, waitMs);
+  }
+
+  private subscribeReady(inst: Instance, signal?: AbortSignal, waitMs?: number): Promise<void> {
     return new Promise<void>((resolve, reject) => {
       let settled = false;
       const finish = (error?: Error) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        signal.removeEventListener('abort', onAbort);
+        signal?.removeEventListener('abort', onAbort);
         const index = inst.readyWaiters.indexOf(waiter);
         if (index >= 0) inst.readyWaiters.splice(index, 1);
         if (error) reject(error);
@@ -577,11 +561,11 @@ export class ResidentSupervisor {
         reject: (error: Error) => finish(error),
       };
       const onAbort = () => finish(abortError());
-      const timer = setTimeout(() => {
+      const timer = waitMs === undefined ? undefined : setTimeout(() => {
         finish(new Error(`执行体未在 ${waitMs}ms 内就绪`));
       }, waitMs);
       inst.readyWaiters.push(waiter);
-      signal.addEventListener('abort', onAbort, { once: true });
+      signal?.addEventListener('abort', onAbort, { once: true });
     });
   }
 
@@ -610,11 +594,18 @@ export class ResidentSupervisor {
     if (inst.stopping || !inst.desired) throw abortError();
     const job = (async () => {
       const lease = await this.deps.leaseStore.takeover(inst.schedule.id, this.now());
-      if (this.shuttingDown || inst.stopping || !inst.desired) throw abortError();
       if (!lease) {
+        const current = await this.deps.leaseStore.read(inst.schedule.id);
+        if (current && !canTakeoverLease(current)) {
+          throw codeError('RESIDENT_STOP_UNCONFIRMED', '无法接管执行体：旧租约退出未确认');
+        }
         throw codeError('RESIDENT_GENERATION_CONFLICT', '另一个实例抢先接管了执行体');
       }
       inst.generation = lease.generation;
+      if (this.shuttingDown || inst.stopping || !inst.desired || signal?.aborted) {
+        await this.recordStopped(inst);
+        throw abortError();
+      }
       inst.restartCount = lease.restartCount;
       inst.restartTimestamps = lease.restartTimestamps;
       inst.lastError = null;
@@ -695,11 +686,6 @@ export class ResidentSupervisor {
       await this.waitForStartOutcome(inst, signal);
     })();
     inst.starting = job;
-    const attached: Promise<void> = job.finally(() => {
-      if (inst.attaching === attached) inst.attaching = null;
-    });
-    attached.catch(() => undefined);
-    inst.attaching = attached;
     try {
       await job;
     } finally {
@@ -715,27 +701,7 @@ export class ResidentSupervisor {
       return Promise.reject(new Error(inst.lastError ?? '执行体启动失败'));
     }
     if (signal?.aborted) return Promise.reject(abortError());
-    return new Promise<void>((resolve, reject) => {
-      let settled = false;
-      const finish = (error?: Error) => {
-        if (settled) return;
-        settled = true;
-        signal?.removeEventListener('abort', onAbort);
-        const index = inst.readyWaiters.indexOf(waiter);
-        if (index >= 0) inst.readyWaiters.splice(index, 1);
-        if (error) reject(error);
-        else resolve();
-      };
-      const waiter = {
-        resolve: () => finish(),
-        reject: (error: Error) => finish(error),
-      };
-      const onAbort = () => {
-        finish(abortError());
-      };
-      inst.readyWaiters.push(waiter);
-      signal?.addEventListener('abort', onAbort, { once: true });
-    });
+    return this.subscribeReady(inst, signal);
   }
 
   private armStartDeadline(inst: Instance): void {
@@ -876,21 +842,15 @@ export class ResidentSupervisor {
         return;
       }
       inst.lastError = `启动超时（${inst.config.startTimeoutMs}ms）`;
-      this.settleReady(inst, new Error(inst.lastError));
       inst.startTimedOut = false;
-      if (!inst.desired || this.shuttingDown) {
-        void this.flushLease(inst, { state: 'failed', pid: null, startedAt: null, lastError: inst.lastError });
-        return;
+    } else {
+      inst.state = 'failed';
+      inst.lastError = `执行体退出（${detail}）`;
+      if (inst.readyAt !== null && this.now() - inst.readyAt >= STABLE_READY_MS) {
+        inst.attempt = 0;
       }
-      this.scheduleRestart(inst, inst.lastError);
-      return;
+      inst.readyAt = null;
     }
-    inst.state = 'failed';
-    inst.lastError = `执行体退出（${detail}）`;
-    if (inst.readyAt !== null && this.now() - inst.readyAt >= STABLE_READY_MS) {
-      inst.attempt = 0;
-    }
-    inst.readyAt = null;
     this.settleReady(inst, new Error(inst.lastError));
     if (!inst.desired || this.shuttingDown) {
       void this.flushLease(inst, { state: 'failed', pid: null, startedAt: null, lastError: inst.lastError });
@@ -1196,7 +1156,6 @@ export class ResidentSupervisor {
     if (mb === null) return;
     if (inst.generation !== generation || !inst.executor || inst.executor.hasExited) return;
     if (inst.state !== 'ready' && inst.state !== 'busy') return;
-    inst.memorySamples += 1;
     inst.lastMemoryMb = mb;
     if (mb > inst.config.memoryLimitMb) {
       inst.consecutiveMemoryOver += 1;

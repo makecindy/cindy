@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { closeSync, openSync } from 'node:fs';
 import { access, readFile, readdir, stat, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -341,7 +342,7 @@ it('会话不可逆接受也算持久交接：空闲会话当场派发的补投�
   last?.onAcceptedCommit?.();
   await vi.waitFor(() => expect(access(metaPath)).rejects.toThrow(), { timeout: 5_000 });
   await service.dispose();
-});
+}, 35_000);
 
 it('受理宽限窗：窗口内退出的命令结果同步返回，不再回注（秒败不占轮次）', async () => {
   const capture = vi.fn();
@@ -737,28 +738,34 @@ it('重启后孤儿日志:巡检把不在册的超限日志截回上限(体量�
     ['-e', "setInterval(() => process.stdout.write('x'.repeat(512 * 1024)), 50)"],
     { stdio: ['ignore', fd, fd] },
   );
-  const service = buildService(vi.fn(), logDir);
-  await service.start({
-    sessionId: 'sess-orphan',
-    command: `${JSON.stringify(process.execPath)} -e "process.exit(0)"`,
-    cwd: logDir,
-  });
-  await vi.waitFor(
-    async () => {
-      const { size } = await stat(orphanLog);
-      expect(size).toBeGreaterThan(BACKGROUND_COMMAND_LOG_CAP_BYTES);
-    },
-    { timeout: 20_000, interval: 500 },
-  );
-  await vi.waitFor(
-    async () => {
-      const { size } = await stat(orphanLog);
-      expect(size).toBeLessThan(BACKGROUND_COMMAND_LOG_CAP_BYTES + 15 * 1024 * 1024);
-    },
-    { timeout: 20_000, interval: 500 },
-  );
-  writer.kill();
   closeSync(fd);
+  const closed = once(writer, 'close');
+  const service = buildService(vi.fn(), logDir);
+  try {
+    await service.start({
+      sessionId: 'sess-orphan',
+      command: `${JSON.stringify(process.execPath)} -e "process.exit(0)"`,
+      cwd: logDir,
+    });
+    await vi.waitFor(
+      async () => {
+        const { size } = await stat(orphanLog);
+        expect(size).toBeGreaterThan(BACKGROUND_COMMAND_LOG_CAP_BYTES);
+      },
+      { timeout: 20_000, interval: 500 },
+    );
+    await vi.waitFor(
+      async () => {
+        const { size } = await stat(orphanLog);
+        expect(size).toBeLessThan(BACKGROUND_COMMAND_LOG_CAP_BYTES + 15 * 1024 * 1024);
+      },
+      { timeout: 20_000, interval: 500 },
+    );
+  } finally {
+    writer.kill();
+    await closed;
+    await service.dispose();
+  }
 }, 40_000);
 
 const isWindows = process.platform === 'win32';

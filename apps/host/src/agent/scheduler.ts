@@ -780,9 +780,17 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
       residentSupervisor = supervisor;
       const schedules = await scheduler.list();
       if (residentSupervisor !== supervisor || stopping || ports.profileHold()) return;
+      const runner = guardTeammateProject({
+        async fire() { throw new Error('Resident resume does not dispatch events'); },
+        async ensureResidentExecutor(input) {
+          if (residentSupervisor !== supervisor || stopping || ports.profileHold()) return;
+          await supervisor.ensure(input);
+        },
+        releaseResidentExecutor: input => supervisor.release(input),
+      });
       await Promise.all(schedules.filter(schedule => schedule.status === 'active' && schedule.lifecycle === 'resident' &&
         (schedule.source !== 'project' || !!projects) && !scheduleUnavailableMessage(schedule, !!ports.agentLocation))
-        .map(schedule => supervisor.ensure({ schedule, config: resolveResidentConfig(schedule.residentConfig), signal: new AbortController().signal })
+        .map(schedule => runner.ensureResidentExecutor!({ schedule, config: resolveResidentConfig(schedule.residentConfig), signal: new AbortController().signal })
           .catch(error => ports.logger.warn?.('[scheduler-host] resident resume failed', { error: String(error) }))));
     },
     beginStop() { stopping = true; },

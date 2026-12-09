@@ -424,13 +424,6 @@ const FROZEN_REPLAY_DEFECT_GUARDS: Record<string, (db: Database.Database) => boo
     if (columns.length === 0) return true;
     return columns.some((column) => column.name === 'notify_wecom_group');
   },
-  '0177_schedule_resident_lifecycle.sql': (db) => {
-    const columns = db
-      .prepare(`PRAGMA table_info('schedules')`)
-      .all() as Array<{ name: string }>;
-    if (columns.length === 0) return true;
-    return columns.some((column) => column.name === 'lifecycle');
-  },
 };
 
 function runMigrationCompanion(

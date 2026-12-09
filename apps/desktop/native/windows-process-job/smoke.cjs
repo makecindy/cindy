@@ -1,5 +1,6 @@
 // Run after cargo build --release; no Electron or application services required.
 const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -7,8 +8,8 @@ const { setTimeout: delay } = require('node:timers/promises');
 const net = require('node:net');
 const { once } = require('node:events');
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-job-'));
-const addon = path.join(__dirname, 'target/release/job-smoke.node');
-fs.copyFileSync(path.join(__dirname, 'target/release/cindy_windows_process_job.dll'), addon);
+const addon = path.resolve(process.argv[2] || path.join(__dirname, 'target/release/job-smoke.node'));
+if (!process.argv[2]) fs.copyFileSync(path.join(__dirname, 'target/release/cindy_windows_process_job.dll'), addon);
 const { ProcessJob } = require(addon);
 const jobs = [];
 const output = path.join(dir, 'output.txt');
@@ -72,6 +73,28 @@ async function until(predicate) {
       assert.equal(streamed.release(), true);
     } finally {
       server.close();
+    }
+    const marker = path.join(dir, 'crash-owner.json');
+    const descendantCode = 'setTimeout(()=>{},30000)';
+    const rootCode = `const child = require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(descendantCode)}], {stdio:'ignore', detached:true}); require('node:fs').writeFileSync(${JSON.stringify(marker)}, JSON.stringify([process.pid, child.pid])); setTimeout(()=>{},30000);`;
+    const encoded = Buffer.from(rootCode).toString('base64');
+    const ownerCode = `const { ProcessJob } = require(${JSON.stringify(addon)}); const job = new ProcessJob({application:process.execPath, commandLine:${JSON.stringify(`"${process.execPath}" -e "eval(Buffer.from('${encoded}','base64').toString())"`)}}); setTimeout(()=>job.pid,30000);`;
+    const owner = spawn(process.execPath, ['-e', ownerCode], {stdio:'inherit', windowsHide:true});
+    const exited = once(owner, 'exit');
+    const alive = pid => {
+      try { process.kill(pid, 0); return true; }
+      catch (error) { if (error.code === 'ESRCH') return false; throw error; }
+    };
+    try {
+      await until(() => fs.existsSync(marker) && fs.statSync(marker).size > 0);
+      const pids = JSON.parse(fs.readFileSync(marker, 'utf8'));
+      assert.ok(pids.every(alive), 'fixture tree must be running before host termination');
+      assert.ok(owner.kill('SIGKILL'));
+      await exited;
+      await until(() => pids.every(pid => !alive(pid)));
+    } finally {
+      owner.kill('SIGKILL');
+      await exited;
     }
     console.log('windows process job smoke passed');
   } finally {

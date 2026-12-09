@@ -1244,15 +1244,8 @@
     {
       "idx": 177,
       "version": "6",
-      "when": 1796530610598,
-      "tag": "0177_schedule_resident_lifecycle",
-      "breakpoints": true
-    },
-    {
-      "idx": 178,
-      "version": "6",
       "when": 1796530611598,
-      "tag": "0178_resident_executor_leases",
+      "tag": "0177_schedule_resident_lifecycle",
       "breakpoints": true
     }
   ]

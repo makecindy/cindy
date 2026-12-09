@@ -5,7 +5,7 @@ import { DrizzleResidentLeaseStore } from '../resident-lease-store';
 type Row = {
   scheduleId: string;
   generation: number;
-  state: 'starting' | 'ready';
+  state: 'starting' | 'ready' | 'stopped' | 'backoff' | 'stopping' | 'failed';
   pid: number | null;
   startedAt: number | null;
   lastActiveAt: number;
@@ -31,8 +31,22 @@ function row(generation: number): Row {
 }
 
 describe('DrizzleResidentLeaseStore takeover', () => {
+  it.each([
+    { ...row(5) },
+    { ...row(5), state: 'starting', pid: null, startedAt: null },
+    { ...row(5), state: 'stopping' },
+    { ...row(5), state: 'stopped' },
+    { ...row(5), state: 'failed', pid: null },
+  ])('rejects an unconfirmed lease ($state, $pid)', async current => {
+    const store = new DrizzleResidentLeaseStore(() => ({
+      select: () => ({ from: () => ({ where: () => ({ limit: async () => [current] }) }) }),
+      update: () => { throw new Error('must not update unresolved lease'); },
+    }) as never);
+    expect(await store.takeover('sched-lease', 10_000)).toBeNull();
+  });
+
   it('returns the generation written by this CAS instead of a later reread', async () => {
-    const rows = [row(5), row(7)];
+    const rows = [{ ...row(5), state: 'stopped', pid: null, startedAt: null }, row(7)];
     let reads = 0;
     const written: Array<Record<string, unknown>> = [];
     const chain = {

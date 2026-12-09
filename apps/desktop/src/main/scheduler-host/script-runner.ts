@@ -34,6 +34,7 @@ import {
   type ScriptFrame,
   type ScriptProtocolName,
 } from './script-protocol';
+import { ScriptLineBuffer, trackCall, callFailure } from './script-io';
 import { skippedInvalidatedProjectFire } from './fireAdmissionCore';
 import type { SchedulerDrizzleDb } from './storage.desktop';
 import type { isManagedScheduledTarget, restoreScheduledTarget } from './restore-target.desktop';
@@ -331,14 +332,13 @@ export class ScriptScheduleRunner {
     }
     child.stdin?.on('error', () => {});
 
-    let stdoutBuffer = '';
+    const stdout = new ScriptLineBuffer();
     let stderr = '';
     let stderrTail = '';
     const collectStderr = (chunk: string): void => {
       stderr = capAppend(stderr, chunk, OUTPUT_CAP);
       stderrTail = (stderrTail + chunk).slice(-1_000);
     };
-    const stdoutDecoder = new StringDecoder('utf8');
     const stderrDecoder = new StringDecoder('utf8');
     const owner = ownProcess(child);
     const killTree = (): void => owner.boundCompletion(1_500, () => { void owner.terminate(1_500); });
@@ -377,12 +377,7 @@ export class ScriptScheduleRunner {
       }
       seenIds.add(frame.id);
       if (inflight >= SCRIPT_MAX_INFLIGHT_CALLS) {
-        writeFrame({
-          type: 'call_result',
-          id: frame.id,
-          ok: false,
-          error: { code: 'TOO_MANY_REQUESTS', message: 'too many in-flight calls' },
-        });
+        writeFrame(callFailure(frame.id, 'TOO_MANY_REQUESTS', 'too many in-flight calls'));
         return;
       }
       inflight += 1;
@@ -411,7 +406,7 @@ export class ScriptScheduleRunner {
             deferredCallFailure = pauseError instanceof Error ? pauseError : new Error(String(pauseError));
           }
         }
-        writeFrame({ type: 'call_result', id: frame.id, ok: false, error: failure });
+        writeFrame(callFailure(frame.id, failure.code, failure.message));
         if (completeReceived && !deferredCallFailure) {
           deferredCallFailure = error instanceof Error ? error : new Error(safeError(error).message);
         }
@@ -436,9 +431,7 @@ export class ScriptScheduleRunner {
       peerProtocol = parsedFrame.protocol;
       const frame: ScriptFrame = parsedFrame.frame;
       if (frame.type === 'call') {
-        const callPromise = handleCall(frame);
-        inflightCalls.add(callPromise);
-        void callPromise.finally(() => inflightCalls.delete(callPromise));
+        trackCall(inflightCalls, handleCall(frame));
         return;
       }
       if (frame.type === 'complete') {
@@ -458,15 +451,8 @@ export class ScriptScheduleRunner {
     };
 
     const onStdout = (chunk: Buffer): void => {
-      stdoutBuffer += stdoutDecoder.write(chunk);
-      while (true) {
-        const newline = stdoutBuffer.indexOf('\n');
-        if (newline < 0) break;
-        const line = stdoutBuffer.slice(0, newline);
-        stdoutBuffer = stdoutBuffer.slice(newline + 1);
-        handleLine(line);
-      }
-      if (stdoutBuffer.length > SCRIPT_FRAME_CAP) {
+      stdout.write(chunk, handleLine);
+      if (stdout.pending.length > SCRIPT_FRAME_CAP) {
         protocolError = new Error('script protocol frame too large');
         killTree();
       }
@@ -524,7 +510,7 @@ export class ScriptScheduleRunner {
     if (exit.kind === 'kill-timeout') owner.cleanupStreams();
     child.stdout?.removeListener('data', onStdout);
     child.stderr?.removeListener('data', onStderr);
-    stdoutBuffer += stdoutDecoder.end();
+    stdout.end();
     collectStderr(stderrDecoder.end());
 
     const drainInflightCalls = async (): Promise<void> => {
@@ -562,7 +548,7 @@ export class ScriptScheduleRunner {
         await drainInflightCalls();
         throw preTerminalError;
       }
-      if (stdoutBuffer.trim()) handleLine(stdoutBuffer);
+      if (stdout.pending.trim()) handleLine(stdout.pending);
       if (inflightCalls.size > 0) {
         await new Promise<void>((resolve, reject) => {
           const guard = setTimeout(

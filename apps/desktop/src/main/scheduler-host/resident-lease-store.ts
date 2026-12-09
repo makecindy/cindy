@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import { scheduleResidentLeases } from '../localDb/schema.js';
 import type { SchedulerDrizzleDb } from './storage.js';
 
@@ -44,6 +44,12 @@ export interface ResidentLeaseStore {
   deleteForSchedule(scheduleId: string): Promise<void>;
 }
 
+export function canTakeoverLease(lease: ResidentLease): boolean {
+  return lease.pid === null && lease.startedAt === null &&
+    (lease.state === 'stopped' || lease.state === 'completed' || lease.state === 'failed' ||
+      lease.state === 'backoff' || lease.state === 'circuit_open');
+}
+
 function parseTimestamps(raw: string): number[] {
   try {
     const parsed: unknown = JSON.parse(raw);
@@ -83,90 +89,57 @@ export class DrizzleResidentLeaseStore implements ResidentLeaseStore {
 
   async takeover(scheduleId: string, now: number): Promise<ResidentLease | null> {
     const db = this.getDb();
+    const starting = {
+      state: 'starting' as const,
+      pid: null,
+      startedAt: null,
+      lastActiveAt: now,
+      lastError: null,
+      updatedAt: now,
+    };
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const current = await this.read(scheduleId);
       if (!current) {
+        const initial: ResidentLease = {
+          ...starting,
+          scheduleId,
+          generation: 1,
+          restartCount: 0,
+          restartTimestamps: [],
+        };
         const inserted = await db
           .insert(scheduleResidentLeases)
-          .values({
-            scheduleId,
-            generation: 1,
-            state: 'starting',
-            lastActiveAt: now,
-            restartCount: 0,
-            restartTimestamps: '[]',
-            updatedAt: now,
-          })
+          .values({ ...initial, restartTimestamps: '[]' })
           .onConflictDoNothing()
           .run();
-        const changes = (inserted as unknown as { changes?: number }).changes;
-        if (changes === 1) {
-          return {
-            scheduleId,
-            generation: 1,
-            state: 'starting',
-            pid: null,
-            startedAt: null,
-            lastActiveAt: now,
-            restartCount: 0,
-            restartTimestamps: [],
-            lastError: null,
-            updatedAt: now,
-          };
-        }
+        if ((inserted as unknown as { changes?: number }).changes === 1) return initial;
         continue;
       }
-      const nextGeneration = current.generation + 1;
+      if (!canTakeoverLease(current)) return null;
+      const next = { ...starting, generation: current.generation + 1 };
       const updated = await db
         .update(scheduleResidentLeases)
-        .set({
-          generation: nextGeneration,
-          state: 'starting',
-          pid: null,
-          startedAt: null,
-          lastActiveAt: now,
-          lastError: null,
-          updatedAt: now,
-        })
+        .set(next)
         .where(
           and(
             eq(scheduleResidentLeases.scheduleId, scheduleId),
             eq(scheduleResidentLeases.generation, current.generation),
+            eq(scheduleResidentLeases.state, current.state),
+            isNull(scheduleResidentLeases.pid),
+            isNull(scheduleResidentLeases.startedAt),
           ),
         )
         .run();
-      const changes = (updated as unknown as { changes?: number }).changes;
-      if (changes === 1) {
-        return {
-          ...current,
-          generation: nextGeneration,
-          state: 'starting',
-          pid: null,
-          startedAt: null,
-          lastActiveAt: now,
-          lastError: null,
-          updatedAt: now,
-        };
-      }
+      if ((updated as unknown as { changes?: number }).changes === 1) return { ...current, ...next };
     }
     return null;
   }
 
   async update(scheduleId: string, generation: number, patch: ResidentLeasePatch): Promise<boolean> {
+    const { restartTimestamps, ...fields } = patch;
     const result = await this.getDb()
       .update(scheduleResidentLeases)
-      .set({
-        ...(patch.state !== undefined ? { state: patch.state } : {}),
-        ...(patch.pid !== undefined ? { pid: patch.pid } : {}),
-        ...(patch.startedAt !== undefined ? { startedAt: patch.startedAt } : {}),
-        ...(patch.lastActiveAt !== undefined ? { lastActiveAt: patch.lastActiveAt } : {}),
-        ...(patch.restartCount !== undefined ? { restartCount: patch.restartCount } : {}),
-        ...(patch.restartTimestamps !== undefined
-          ? { restartTimestamps: JSON.stringify(patch.restartTimestamps) }
-          : {}),
-        ...(patch.lastError !== undefined ? { lastError: patch.lastError } : {}),
-        ...(patch.updatedAt !== undefined ? { updatedAt: patch.updatedAt } : {}),
-      })
+      .set({ ...fields, restartTimestamps: restartTimestamps === undefined ? undefined : JSON.stringify(restartTimestamps) })
       .where(
         and(
           eq(scheduleResidentLeases.scheduleId, scheduleId),

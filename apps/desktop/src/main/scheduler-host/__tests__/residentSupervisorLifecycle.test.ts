@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Schedule, ScheduleResidentConfig } from '@cindy/maker-scheduler';
 
-import type { ResidentLease, ResidentLeaseStore } from '../resident-lease-store';
+import { canTakeoverLease, type ResidentLease, type ResidentLeaseStore } from '../resident-lease-store';
 import { ResidentSupervisor, sumProcessTreeKb } from '../resident-supervisor';
 import { SCRIPT_RESULT_CAP } from '../script-protocol';
 import { QUIT_RESWEEP_BUDGET_MS } from '../resident-supervisor';
@@ -17,6 +17,7 @@ class MemoryLeaseStore implements ResidentLeaseStore {
 
   async takeover(scheduleId: string, now: number): Promise<ResidentLease | null> {
     const current = this.rows.get(scheduleId);
+    if (current && !canTakeoverLease(current)) return null;
     const next: ResidentLease = {
       scheduleId,
       generation: (current?.generation ?? 0) + 1,
@@ -363,6 +364,25 @@ describe('ResidentSupervisor lifecycle', () => {
       signal: signal(),
     })).resolves.toBeUndefined();
     expect(fakes).toHaveLength(1);
+  });
+
+  it('expires a concurrent ready waiter without cancelling the original startup', async () => {
+    const { supervisor, fakes } = harness({ fake: { readyAfterMs: 500 } });
+    const residentConfig = config({ eventHardCapMs: 100 });
+    const input = schedule({ residentConfig });
+    const request = { schedule: input, config: residentConfig, signal: signal() };
+    const starting = supervisor.ensure(request);
+    await vi.advanceTimersByTimeAsync(0);
+    const waiting = supervisor.ensure(request);
+    const expired = expect(waiting).rejects.toThrow('执行体未在 100ms 内就绪');
+    await vi.advanceTimersByTimeAsync(100);
+    await expired;
+    expect(fakes[0]!.state.killCalls).toBe(0);
+    await vi.advanceTimersByTimeAsync(400);
+    await expect(starting).resolves.toBeUndefined();
+    expect(supervisor.statusFor(input.id).state).toBe('ready');
+    expect(fakes).toHaveLength(1);
+    supervisor.dispose();
   });
 
   it('still enforces the start deadline after the only caller cancels its wait', async () => {
@@ -842,7 +862,7 @@ describe('ResidentSupervisor lifecycle', () => {
     expect(supervisor.statusFor(input.id).state).toBe('ready');
   });
 
-  it('lets only the newer generation survive a concurrent takeover', async () => {
+  it('blocks concurrent takeover until the previous executor exits', async () => {
     const leaseStore = new MemoryLeaseStore();
     const fakes: ReturnType<typeof makeFake>[] = [];
     const createSupervisor = () =>
@@ -860,14 +880,16 @@ describe('ResidentSupervisor lifecycle', () => {
     const second = createSupervisor();
     const input = schedule();
     await first.ensure({ schedule: input, config: input.residentConfig as Required<ScheduleResidentConfig>, signal: signal() });
+    await expect(second.ensure({ schedule: input, config: input.residentConfig as Required<ScheduleResidentConfig>, signal: signal() })).rejects.toMatchObject({ code: 'RESIDENT_STOP_UNCONFIRMED' });
+    expect(leaseStore.rows.get(input.id)?.generation).toBe(1);
+    expect(fakes).toHaveLength(1);
+    const released = first.release({ schedule: input, signal: signal() });
+    await vi.advanceTimersByTimeAsync(2_000);
+    await released;
     await second.ensure({ schedule: input, config: input.residentConfig as Required<ScheduleResidentConfig>, signal: signal() });
     expect(leaseStore.rows.get(input.id)?.generation).toBe(2);
-
-    await vi.advanceTimersByTimeAsync(1_500);
-    expect(first.statusFor(input.id).state).toBe('stopped');
     expect(second.statusFor(input.id).state).toBe('ready');
-    expect(fakes[0]!.state.killCalls).toBe(1);
-    expect(fakes[1]!.state.killCalls).toBe(0);
+    expect(fakes).toHaveLength(2);
   });
 
   it('ignores frames and capability calls from a superseded executor channel', async () => {
@@ -909,7 +931,7 @@ describe('ResidentSupervisor lifecycle', () => {
     expect(list).not.toHaveBeenCalled();
   });
 
-  it('cleans up an orphan only after verifying pid start time', async () => {
+  it('requests orphan termination only after verifying pid start time', async () => {
     const warn = vi.fn();
     const { supervisor, leaseStore } = harness({ supervisor: { logger: { warn } } });
     leaseStore.rows.set('sched-lifecycle', {
@@ -938,10 +960,12 @@ describe('ResidentSupervisor lifecycle', () => {
     );
 
     deps.deps.readProcessStartTime = async () => 5_000_100;
-    expect(await supervisor.sweepOrphans()).toBe(1);
+    expect(await supervisor.sweepOrphans()).toBe(0);
     expect(killed).toEqual([9_999]);
-    expect(warn).toHaveBeenCalledTimes(1);
-    expect(leaseStore.rows.get('sched-lifecycle')?.state).toBe('stopped');
+    expect(warn).toHaveBeenCalledWith('[resident-supervisor] orphan exit unconfirmed: termination requested', expect.objectContaining({ pid: 9_999 }));
+    deps.deps.isPidAlive = () => false;
+    expect(await supervisor.sweepOrphans()).toBe(0);
+    expect(leaseStore.rows.get('sched-lifecycle')).toMatchObject({ state: 'ready', pid: 9_999, generation: 3 });
   });
 
   it('force-kills executors during quit within the shared resweep budget', async () => {
@@ -1040,7 +1064,7 @@ describe('ResidentSupervisor lifecycle', () => {
     expect(notified).toHaveLength(1);
   });
 
-  it('sweeps the previous generation before starting and never kills its own executor', async () => {
+  it('blocks replacement after requesting orphan termination and never kills its own executor', async () => {
     const { supervisor, leaseStore, fakes } = harness({ fake: { ready: true } });
     const input = schedule();
     leaseStore.rows.set(input.id, {
@@ -1064,11 +1088,19 @@ describe('ResidentSupervisor lifecycle', () => {
     };
     deps.deps.killProcessTree = (pid: number) => killed.push(pid);
 
-    await supervisor.ensure({ schedule: input, config: input.residentConfig as Required<ScheduleResidentConfig>, signal: signal() });
+    await expect(supervisor.ensure({ schedule: input, config: input.residentConfig as Required<ScheduleResidentConfig>, signal: signal() })).rejects.toMatchObject({ code: 'RESIDENT_STOP_UNCONFIRMED' });
     expect(killed).toEqual([8_888]);
+    expect(fakes).toHaveLength(0);
+    expect(leaseStore.rows.get(input.id)).toMatchObject({ generation: 7, pid: 8_888 });
+    deps.deps.isPidAlive = () => false;
+    await expect(supervisor.restart(input)).rejects.toMatchObject({ code: 'RESIDENT_STOP_UNCONFIRMED' });
+    expect(fakes).toHaveLength(0);
+    const other = schedule({ id: 'other' });
+    await supervisor.ensure({ schedule: other, config: other.residentConfig as Required<ScheduleResidentConfig>, signal: signal() });
+    deps.deps.isPidAlive = (pid: number) => pid === fakes[0]?.executor.pid;
     expect(fakes).toHaveLength(1);
     expect(fakes[0]!.state.killCalls).toBe(0);
-    expect(supervisor.statusFor(input.id).state).toBe('ready');
+    expect(supervisor.statusFor(other.id).state).toBe('ready');
 
     expect(await supervisor.sweepOrphans()).toBe(0);
     expect(killed).toEqual([8_888]);

@@ -1,5 +1,5 @@
 import { spawnResidentProcess } from './resident-process.js';
-import { StringDecoder } from 'node:string_decoder';
+import { ScriptLineBuffer, trackCall, callFailure } from './script-io.js';
 
 import { ownChildProcess, type ProcessOwner, type ObservedProcess } from '../utils/process-observation.js';
 import { buildScriptEnv } from './script-runner.js';
@@ -74,11 +74,9 @@ export class ResidentScriptExecutor {
   private owner: ProcessOwner | null = null;
   private exited = false;
   private exitInfo: { code: number | null; signal: NodeJS.Signals | null; error?: Error } | null = null;
-  private readonly stdoutDecoder = new StringDecoder('utf8');
-  private readonly stderrDecoder = new StringDecoder('utf8');
-  private stdoutBuffer = '';
+  private readonly stdout = new ScriptLineBuffer();
+  private readonly stderr = new ScriptLineBuffer();
   private stderrLines: string[] = [];
-  private stderrBuffer = '';
   private stderrWindowStart = Date.now();
   private stderrWindowCount = 0;
   private stderrDropped = 0;
@@ -255,33 +253,21 @@ export class ResidentScriptExecutor {
   }
 
   private onStdout(chunk: Buffer): void {
-    this.stdoutBuffer += this.stdoutDecoder.write(chunk);
-    let newline = this.stdoutBuffer.indexOf('\n');
-    while (newline >= 0) {
-      const raw = this.stdoutBuffer.slice(0, newline);
-      this.stdoutBuffer = this.stdoutBuffer.slice(newline + 1);
+    this.stdout.write(chunk, raw => {
       const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
       if (line.trim()) this.handleLine(line);
-      newline = this.stdoutBuffer.indexOf('\n');
-    }
-    if (this.stdoutBuffer.length > SCRIPT_FRAME_CAP) {
-      this.stdoutBuffer = '';
+    });
+    if (this.stdout.pending.length > SCRIPT_FRAME_CAP) {
+      this.stdout.pending = '';
       this.options.onViolation(`协议帧超过 ${SCRIPT_FRAME_CAP} 字节上限`);
     }
   }
 
   private onStderr(chunk: Buffer): void {
-    this.stderrBuffer += this.stderrDecoder.write(chunk);
-    let newline = this.stderrBuffer.indexOf('\n');
-    while (newline >= 0) {
-      const raw = this.stderrBuffer.slice(0, newline).replace(/\r$/, '');
-      this.stderrBuffer = this.stderrBuffer.slice(newline + 1);
-      this.pushStderrLine(raw);
-      newline = this.stderrBuffer.indexOf('\n');
-    }
-    if (this.stderrBuffer.length > STDERR_LINE_CAP * 4) {
-      this.pushStderrLine(this.stderrBuffer.slice(0, STDERR_LINE_CAP));
-      this.stderrBuffer = '';
+    this.stderr.write(chunk, raw => this.pushStderrLine(raw.replace(/\r$/, '')));
+    if (this.stderr.pending.length > STDERR_LINE_CAP * 4) {
+      this.pushStderrLine(this.stderr.pending.slice(0, STDERR_LINE_CAP));
+      this.stderr.pending = '';
     }
   }
 
@@ -353,21 +339,11 @@ export class ResidentScriptExecutor {
 
   private handleCall(id: string, method: string, params: Record<string, unknown>): void {
     if (this.abandonedSeq !== null) {
-      this.writeFrame({
-        type: 'call_result',
-        id,
-        ok: false,
-        error: { code: 'EVENT_FINISHED', message: '事件已取消或结束，能力调用已拒绝' },
-      });
+      this.writeFrame(callFailure(id, 'EVENT_FINISHED', '事件已取消或结束，能力调用已拒绝'));
       return;
     }
     if (this.inflightCalls.size >= SCRIPT_MAX_INFLIGHT_CALLS) {
-      this.writeFrame({
-        type: 'call_result',
-        id,
-        ok: false,
-        error: { code: 'TOO_MANY_INFLIGHT_CALLS', message: `同时在途的能力调用最多 ${SCRIPT_MAX_INFLIGHT_CALLS} 个` },
-      });
+      this.writeFrame(callFailure(id, 'TOO_MANY_INFLIGHT_CALLS', `同时在途的能力调用最多 ${SCRIPT_MAX_INFLIGHT_CALLS} 个`));
       return;
     }
     const task = (async () => {
@@ -375,34 +351,18 @@ export class ResidentScriptExecutor {
         const result = await this.options.handleCall(method, params);
         const reply = { type: 'call_result' as const, id, ok: true as const, result: result ?? null };
         if (serializeScriptFrame(reply as unknown as Record<string, unknown>, SCRIPT_PROTOCOL).length > SCRIPT_FRAME_CAP) {
-          this.writeFrame({
-            type: 'call_result',
-            id,
-            ok: false,
-            error: {
-              code: 'RESULT_TOO_LARGE',
-              message: `能力返回值超过单帧 ${SCRIPT_FRAME_CAP} 字符上限`,
-            },
-          });
+          this.writeFrame(callFailure(id, 'RESULT_TOO_LARGE', `能力返回值超过单帧 ${SCRIPT_FRAME_CAP} 字符上限`));
           return;
         }
         this.writeFrame(reply);
       } catch (error) {
-        this.writeFrame({
-          type: 'call_result',
-          id,
-          ok: false,
-          error: {
-            code: error instanceof Error && 'code' in error ? String((error as { code: unknown }).code) : 'CAPABILITY_ERROR',
-            message: error instanceof Error ? error.message : String(error),
-          },
-        });
+        this.writeFrame(callFailure(id,
+          error instanceof Error && 'code' in error ? String(error.code) : 'CAPABILITY_ERROR',
+          error instanceof Error ? error.message : String(error),
+        ));
       }
     })();
-    this.inflightCalls.add(task);
-    void task.finally(() => {
-      this.inflightCalls.delete(task);
-    });
+    trackCall(this.inflightCalls, task);
   }
 
   private writeFrame(frame: Parameters<typeof serializeScriptFrame>[0] | EventFrame): void {

@@ -13,7 +13,8 @@ The background command integration tests wait for the descendant's readiness mar
 ## Scheduler shutdown and resident executors
 
 - `scheduler-host/index.ts`: abort scheduler runs before terminating their children, so shutdown is not reported as a script failure.
-- `resident-supervisor.ts`: preserve the executor generation and PID until exit is observed. An unconfirmed stop raises `RESIDENT_STOP_UNCONFIRMED` and can be retried.
+- `resident-supervisor.ts`: preserve the executor generation and PID until release is confirmed. An unconfirmed stop raises `RESIDENT_STOP_UNCONFIRMED` and can be retried while the owning supervisor is alive.
+- A historical lease with unconfirmed release blocks automatic takeover. An orphan sweep cannot establish release merely from a missing root PID or a successful termination request. Automatic crash recovery of such leases remains an open cross-platform requirement.
 - `apps/host/src/agent/scheduler.ts`: a failed stop retains the old supervisor; retry its shutdown before reuse.
 - `apps/host/src/main.ts`: confirm resident stop before releasing the owner database and lease.
 - `packages/maker-scheduler/src/engine/scheduler.ts`: keep the pre-run hook registration until the hook itself settles, even if its caller aborts the wait. The resident release timeout must account for pending start, graceful exit and kill confirmation.

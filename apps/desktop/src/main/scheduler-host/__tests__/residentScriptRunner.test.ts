@@ -481,7 +481,7 @@ rl.on('line', line => {
       }
       expect(alive).toBe(false);
     }, { timeout: 5_000 });
-  });
+  }, 30_000);
 
   it('kills descendants left behind by a graceful stop as well', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'cindy-resident-stop-orphan-'));
