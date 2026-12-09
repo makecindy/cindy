@@ -374,10 +374,13 @@ describe('PluginManagementLayout', () => {
   });
 
   it.each([
-    ['plugins', 720, false],
-    ['skills', 720, true],
-    ['skills', 721, false],
-  ] as const)('keeps the %s focus order at a content width of %d', (activeTab, width, searchFirst) => {
+    ['plugins', 720, false, false],
+    ['plugins', 720, true, true],
+    ['plugins', 721, false, true],
+    ['skills', 720, true, false],
+    ['skills', 721, false, false],
+    ['prompts', 720, true, true],
+  ] as const)('keeps the %s focus order at a content width of %d (search first: %s, prompts: %s)', (activeTab, width, searchFirst, showPromptsTab) => {
     observeCatalogWidth(width);
     const { container } = render(
       <MemoryRouter>
@@ -386,6 +389,8 @@ describe('PluginManagementLayout', () => {
           query=""
           onQueryChange={vi.fn()}
           headerActions={<button type="button">Add</button>}
+          showPromptsTab={showPromptsTab}
+          onSelectTab={vi.fn()}
         >
           <span>Content</span>
         </PluginManagementLayout>
@@ -396,11 +401,29 @@ describe('PluginManagementLayout', () => {
     const search = screen.getByRole(activeTab === 'plugins' ? 'button' : 'textbox', {
       name: activeTab === 'plugins' ? 'Search plugins' : 'Search skills',
     });
-    const tab = screen.getByRole('tab', { name: activeTab === 'skills' ? 'Skills' : 'Plugins' });
+    const tab = screen.getByRole('tab', { name: activeTab === 'plugins' ? 'Plugins' : activeTab === 'skills' ? 'Skills' : 'Prompts' });
     const action = screen.getByRole('button', { name: 'Add' });
     const expected = searchFirst ? [search, action, tab] : [tab, search, action];
     expect(focusable.filter(control => expected.includes(control))).toEqual(expected);
     if (activeTab === 'skills') expect(screen.queryByRole('button', { name: 'Search skills' })).toBeNull();
+  });
+
+  it('keeps the expanded plugin search before all three tabs at 370px', () => {
+    observeCatalogWidth(370);
+    const { container } = render(
+      <MemoryRouter>
+        <PluginManagementLayout activeTab="plugins" query="" onQueryChange={vi.fn()} showPromptsTab onSelectTab={vi.fn()}>
+          <span>Plugins</span>
+        </PluginManagementLayout>
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Search plugins' }));
+    const search = screen.getByRole('textbox', { name: 'Search plugins' });
+    const tabs = screen.getByRole('tablist');
+    expect(container.querySelector('.plugin-management-header')?.hasAttribute('data-catalog-stackable')).toBe(true);
+    expect(screen.getAllByRole('tab')).toHaveLength(3);
+    expect(search.compareDocumentPosition(tabs) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(document.activeElement).toBe(search);
   });
 
   it('keeps the wide tab position and focused search control when switching catalogs', () => {

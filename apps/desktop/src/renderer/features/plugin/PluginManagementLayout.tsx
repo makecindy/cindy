@@ -115,25 +115,26 @@ export function PluginManagementHeader({
   const searchInput = useRef<HTMLInputElement>(null);
   const pendingSearchFocus = useRef(false);
   const composingRef = useRef(false);
-  const [skillStacked, setSkillStacked] = useState(false);
+  const [narrowCatalog, setNarrowCatalog] = useState(false);
   const [searchActive, setSearchActive] = useState(false);
   const [compositionQuery, setCompositionQuery] = useState<string | null>(null);
   const searchable = query !== undefined && onQueryChange !== undefined;
   const pluginSearch = activeTab === 'plugins';
   const searchExpanded = !pluginSearch || searchActive || Boolean(query);
-  const stacked = !pluginSearch && skillStacked;
+  const stackable = !pluginSearch || Boolean(showPrimaryTabs && showPromptsTab && onSelectTab);
+  const stacked = stackable && narrowCatalog;
   useLayoutEffect(() => {
-    if (pluginSearch || typeof ResizeObserver === 'undefined') return;
+    if (!stackable || typeof ResizeObserver === 'undefined') return;
     const root = frameRef.current?.closest('.plugin-management-layout-root');
     if (!root) return;
-    const update = (width: number) => setSkillStacked(width <= SKILL_STACKED_MAX_WIDTH);
+    const update = (width: number) => setNarrowCatalog(width <= SKILL_STACKED_MAX_WIDTH);
     update(root.getBoundingClientRect().width);
     const observer = new ResizeObserver(([entry]) => {
       update(entry?.contentRect.width ?? root.getBoundingClientRect().width);
     });
     observer.observe(root);
     return () => observer.disconnect();
-  }, [pluginSearch]);
+  }, [stackable]);
   useLayoutEffect(() => {
     if (searchExpanded && pendingSearchFocus.current) {
       pendingSearchFocus.current = false;
@@ -296,7 +297,7 @@ export function PluginManagementHeader({
     ) : null;
 
   return (
-    <div className="plugin-management-header h-16 shrink-0 px-3" data-catalog-library={activeTab} style={WINDOW_DRAG_STYLE}>
+    <div className="plugin-management-header h-16 shrink-0 px-3" data-catalog-library={activeTab} data-catalog-stackable={stackable ? '' : undefined} style={WINDOW_DRAG_STYLE}>
       <div
         ref={frameRef}
         className={cn(

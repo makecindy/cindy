@@ -170,11 +170,11 @@
     flex-shrink: 1;
   }
 
-  .plugin-management-header:is([data-catalog-library='skills'], [data-catalog-library='prompts']) {
+  .plugin-management-header[data-catalog-stackable] {
     height: 7rem;
   }
 
-  .plugin-management-header:is([data-catalog-library='skills'], [data-catalog-library='prompts']) .plugin-management-header-frame {
+  .plugin-management-header[data-catalog-stackable] .plugin-management-header-frame {
     display: grid;
     grid-template-areas:
       'tools'
@@ -186,22 +186,22 @@
     row-gap: var(--space-2);
   }
 
-  .plugin-management-header:is([data-catalog-library='skills'], [data-catalog-library='prompts']) .plugin-management-tabs {
+  .plugin-management-header[data-catalog-stackable] .plugin-management-tabs {
     grid-area: tabs;
     width: 100%;
   }
 
-  .plugin-management-header:is([data-catalog-library='skills'], [data-catalog-library='prompts']) .plugin-management-tab {
+  .plugin-management-header[data-catalog-stackable] .plugin-management-tab {
     min-width: max-content;
     flex: 1 0 auto;
   }
 
-  .plugin-management-header:is([data-catalog-library='skills'], [data-catalog-library='prompts']) .plugin-management-tools {
+  .plugin-management-header[data-catalog-stackable] .plugin-management-tools {
     grid-area: tools;
     width: 100%;
   }
 
-  .plugin-management-header:is([data-catalog-library='skills'], [data-catalog-library='prompts']) .plugin-management-search-control {
+  .plugin-management-header[data-catalog-stackable] .plugin-management-search-control {
     min-width: 0;
     max-width: none;
     flex: 1 1 auto;
@@ -219,24 +219,24 @@
 }
 
 @container plugin-management (max-width: 360px) {
-  .plugin-management-header[data-catalog-library='plugins'] {
+  .plugin-management-header[data-catalog-library='plugins']:not([data-catalog-stackable]) {
     height: 7rem;
   }
 
-  .plugin-management-header[data-catalog-library='plugins'] .plugin-management-header-frame {
+  .plugin-management-header[data-catalog-library='plugins']:not([data-catalog-stackable]) .plugin-management-header-frame {
     flex-direction: column;
     justify-content: center;
   }
 
-  .plugin-management-header[data-catalog-library='plugins'] :is(.plugin-management-tabs, .plugin-management-tools) {
+  .plugin-management-header[data-catalog-library='plugins']:not([data-catalog-stackable]) :is(.plugin-management-tabs, .plugin-management-tools) {
     flex: 0 0 auto;
   }
 
-  .plugin-management-header[data-catalog-library='plugins'] .plugin-management-tabs {
+  .plugin-management-header[data-catalog-library='plugins']:not([data-catalog-stackable]) .plugin-management-tabs {
     align-self: flex-start;
   }
 
-  .plugin-management-header[data-catalog-library='plugins'] .plugin-management-tools {
+  .plugin-management-header[data-catalog-library='plugins']:not([data-catalog-stackable]) .plugin-management-tools {
     width: 100%;
   }
 }
