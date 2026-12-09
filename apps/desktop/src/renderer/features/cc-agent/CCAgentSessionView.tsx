@@ -469,7 +469,7 @@ import {
   hasComposerVoiceDictation,
 } from '@/lib/composerDraftStore';
 import { hasPendingRemoteCreation } from '@/lib/desktopRemoteOutbox';
-import { setLastWorkingDir } from '@/state/lastWorkingDir';
+import { useLastLocalWorkingDir } from '@/state/lastWorkingDir';
 import { consumeComposerMentionDrop, isComposerAttachmentDrag } from '@/lib/composerDrop';
 import { hasSplitGroupSessionType } from './splitGroupDnd';
 import { splitGroupStore } from './splitGroupStore';
@@ -1780,14 +1780,7 @@ function CCAgentSessionContent({
     };
   }, [awaitingCreation, session?.id, session?.agentKind, session?.agentDeviceId, session?.workingDir, isRemoteSession, remoteDeviceId]);
 
-  useEffect(() => {
-    if (!ownsRoute) return;
-    if (session?.workspaceKind === 'project' && session.workingDir && !isRemoteSession) {
-      setLastWorkingDir(session.workingDir);
-      return;
-    }
-    setLastWorkingDir(null);
-  }, [ownsRoute, session?.workingDir, session?.workspaceKind, isRemoteSession]);
+  useLastLocalWorkingDir(ownsRoute, session, remoteDeviceId);
 
   const pendingSendRef = useRef<{
     deliveryMode: MessageDeliveryMode;

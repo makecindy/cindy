@@ -452,7 +452,16 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
   return {
     async invoke(entry, args, document) {
       document?.signal.throwIfAborted();
-      const before = { instanceId, owner: deps.readOwner() };
+      const before = { instanceId, owner: { ...deps.readOwner() } };
+      const deliver = (result: unknown) => {
+        if (entry.channel === 'maker:get-context-breakdown') {
+          document?.signal.throwIfAborted();
+          const current = deps.readOwner();
+          if (deps.isOwnerBoundaryPending?.() || !current.canEnterApp || !matchesHostIpcOwnerStamp(before.owner, current))
+            throw createIpcError('OWNER_CHANGED', 'The active account changed; try again');
+        }
+        return result;
+      };
       if (entry.channel === 'maker:input:move') {
         if (!before.owner.dataOwnerId || !matchesHostIpcOwnerStamp(args[4], before.owner)) {
           throw createIpcError('OWNER_CHANGED', 'The queue belongs to a different account generation');
@@ -484,7 +493,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
           const current = deps.readOwner();
           if (deps.isOwnerBoundaryPending?.() || !current.canEnterApp || !matchesHostIpcOwnerStamp(before.owner, current)) throw createIpcError('OWNER_CHANGED', 'Active account changed');
         }
-        return result;
+        return deliver(result);
       } catch (error) {
         if (!(error instanceof ReattachNeeded)) throw error;
         if (access !== 'read') {
@@ -502,7 +511,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         checkDelivery();
         if (!sameAccount) throw createIpcError('OWNER_CHANGED', 'The active account changed; try again');
         try {
-          return await attempt(entry, args, after, document, attached);
+          return deliver(await attempt(entry, args, after, document, attached));
         } catch (retryError) {
           if (retryError instanceof ReattachNeeded) {
             throw createIpcError('CONNECTION_FAILED', 'Lost the connection to the Host; try again');

@@ -2,7 +2,8 @@ import { matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-s
 import { throwIpcError } from '../utils/ipcValidate.js';
 
 export function isAccountScopedPluginRead(channel: string): boolean {
-  return channel === 'ghosts:background-tasks:list' || channel === 'ghosts:usage-history' || channel === 'ghosts:usage-history-summary';
+  return channel === 'ghosts:reusable-accounts'
+    || channel === 'ghosts:background-tasks:list' || channel === 'ghosts:usage-history' || channel === 'ghosts:usage-history-summary';
 }
 
 export async function deliverPluginRead<T>(

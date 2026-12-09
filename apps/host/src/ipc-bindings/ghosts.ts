@@ -136,6 +136,12 @@ export const GHOSTS_RESULT_FIELDS: HostIpcResultFields = {
   'ghosts:reload': {
     result: { state: 'required' },
   },
+  'ghosts:reusable-accounts': {
+    'result[]': { key: 'required', label: 'required', options: 'required', accounts: 'required' },
+    'result[].options[]': { kind: 'optional', instanceKey: 'required', secretKey: 'required', accountId: 'required',
+      pluginName: 'required', label: 'required', scopes: 'required' },
+    'result[].accounts[]': { id: 'required', label: 'required', status: 'required' },
+  },
   'ghosts:setup-status': {
     result: GHOST_SETUP_STATUS_FIELDS,
     'result.missingGroups[][]': GHOST_SETUP_STATUS_ITEM_FIELDS,
@@ -213,6 +219,10 @@ export function ghostsIpcBindings(deps: GhostsIpcDeps): Record<string, HostIpcBi
       service().reload(id as string, ctx.owner),
     'ghosts:session-focused': ([sessionId], ctx) =>
       service().noteSessionFocused(sessionId as string | null | undefined, ctx.owner, ctx.signal, ctx.callerDocument, ctx.focus),
+    'ghosts:reusable-accounts': ([id], ctx) => {
+      if (!ctx.registerReplyCheck) throwIpcError('PRECONDITION_FAILED', 'Reply validation unavailable');
+      return service().reusableAccounts(id as string, ctx.uiLocale, ctx.registerReplyCheck);
+    },
     'ghosts:setup-status': async ([id], ctx) =>
       service().getSetupStatus(id as string, ctx.uiLocale),
     'ghosts:background-tasks:list': ([id], ctx) => service().listBackgroundTasks(id, ctx),

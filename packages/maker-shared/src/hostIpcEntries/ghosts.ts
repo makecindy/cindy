@@ -304,6 +304,22 @@ export const GHOSTS_IPC: readonly HostIpcEntry[] = [
     timeoutMs: 60_000,
   },
   {
+    channel: 'ghosts:reusable-accounts', contractVersion: 1, nativeOnly: true,
+    audience: ['local'], access: 'read', sender: 'trusted-app-renderer',
+    params: [{ type: 'string', nonBlank: true, maxLength: 256 }],
+    result: { type: 'array', items: { type: 'object', properties: {
+      key: { type: 'string' }, label: { type: 'string' },
+      options: { type: 'array', items: { type: 'object', properties: {
+        instanceKey: { type: 'string' }, secretKey: { type: 'string' }, accountId: { type: 'string' },
+        kind: { type: 'string', enum: ['connection', 'secret'], optional: true },
+        pluginName: { type: 'string' }, label: { type: 'string', nullable: true }, scopes: { type: 'array', items: { type: 'string' } },
+      } } },
+      accounts: { type: 'array', items: { type: 'object', properties: {
+        id: { type: 'string' }, label: { type: 'string', nullable: true }, status: { type: 'string', enum: ['connected', 'expired'] },
+      } } },
+    } } },
+  },
+  {
     channel: 'ghosts:session-focused',
     contractVersion: 1,
     audience: ['local'],
