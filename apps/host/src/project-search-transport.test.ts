@@ -1,3 +1,4 @@
+import { createServer } from 'node:http';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { EventEmitter } from 'node:events';
@@ -132,4 +133,36 @@ test('native HTTP and SSE deliver search results only to the initiating Desktop 
   await delivered;
   assert.deepEqual(a.events, [end('ui-id')]);
   assert.deepEqual(otherEvents, []);
+});
+
+test('an unsupported search endpoint returns a capability error without cancel or shared reconnect', async t => {
+  const paths: string[] = [];
+  let status = 404;
+  let responseBody = '';
+  const server = createServer((req, res) => {
+    paths.push(req.url!);
+    res.writeHead(status, { 'content-type': 'application/json' });
+    res.end(responseBody);
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const h = handlers();
+  let reconnects = 0;
+  const client = createHostClient({ baseUrl: 'http://127.0.0.1:' + (server.address() as AddressInfo).port, token: 'fixture' });
+  const api = registerHostProjectSearch({ ipc: h.ipc, client, owner: () => stamp, trusted, assertTrusted, reconnect() { reconnects++; } });
+  api.update({ id: 'stream', owner: stamp, signal: new AbortController().signal });
+  const sender = new WindowSender();
+  for (const reply of [{ status: 404, body: '' }, { status: 404, body: '{"error":"not_found"}' },
+    { status: 501, body: '' }, { status: 400, body: '{"error":"UNSUPPORTED_CAPABILITY"}' }]) {
+    status = reply.status;
+    responseBody = reply.body;
+    paths.length = 0;
+    const result = await h.invoke(sender, 'start', { clientSearchId: 'ui' }).catch(error => error);
+    await h.invoke(sender, 'cancel', { searchId: 'ui' });
+    assert.deepEqual(paths, [HOST_PROJECT_SEARCH.start.path]);
+    assert.equal(reconnects, 0);
+    assert.ok(result && typeof result === 'object' && 'ok' in result && 'code' in result);
+    assert.equal(result.ok, false);
+    assert.equal(result.code, 'UNSUPPORTED_CAPABILITY');
+  }
 });

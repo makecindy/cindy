@@ -19,8 +19,12 @@ async function fixture(t: TestContext) {
   let binary = process.execPath;
   let spawns = 0;
   let row: (id: string) => Promise<Row | null> = async id => id === 'session' ? { workingDir: root } : null;
+  let held = false;
+  const holds = new EventEmitter();
   const api = assembleProjectSearch({
     currentOwner: () => actor,
+    held: () => held,
+    onHold: listener => { holds.on('hold', listener); },
     session: id => row(id),
     localDevice: id => id === 'this-device',
     binary: () => { spawns++; return binary; },
@@ -38,6 +42,7 @@ async function fixture(t: TestContext) {
   const request = { streamId: 'stream', windowId: 'window', owner, generation: 1, sessionId: 'session',
     workdir: root, searchId: 'search', query: 'fixture', maxMatches: 1000, caseSensitive: true };
   return { dir, root, api, batches, request, events, disconnect, spawns: () => spawns,
+    setHeld(value: boolean) { held = value; if (held) holds.emit('hold'); },
     setBinary(value: string) { binary = value; }, setRow(value: typeof row) { row = value; },
     setOwner(value: typeof owner) { actor = value; } };
 }
@@ -146,3 +151,53 @@ for (const action of ['cancel', 'replace', 'disconnect', 'reset']) {
     assert.deepEqual(f.batches, []);
   });
 }
+
+test('profile hold terminates the accepted search before its first batch and permits a fresh start', { skip: !rg, timeout: 10000 }, async t => {
+  const f = await fixture(t);
+  f.setBinary(rg!);
+  await writeFile(path.join(f.root, 'file.txt'), 'fixture');
+  assert.equal((await f.api.invoke('start', f.request)).ok, true);
+  assert.equal(f.batches.length, 0);
+  f.setHeld(true);
+  const old = { type: 'error', searchId: 'search', message: 'Project search stopped because the profile is in use' };
+  assert.deepEqual(f.batches.flat(), [old]);
+  assert.equal((await f.api.invoke('start', { ...f.request, generation: 2 })).ok, false);
+  f.setHeld(false);
+  const done = new Promise<void>(resolve => f.events.on('batch', (batch: SearchEvent[]) => {
+    if (batch.some(ev => ev.searchId === 'new' && ev.type === 'end')) resolve();
+  }));
+  assert.equal((await f.api.invoke('start', { ...f.request, generation: 3, searchId: 'new' })).ok, true);
+  await done;
+  const all = f.batches.flat();
+  assert.deepEqual(all.filter(ev => ev.searchId === 'search'), [old]);
+  assert.deepEqual(all.filter(ev => ev.searchId === 'new').map(ev => ev.type), ['match', 'end']);
+});
+
+test('project search enforces the exact UTF-8 JSON batch limit including the envelope', { skip: !rg, timeout: 10000 }, async t => {
+  const f = await fixture(t);
+  f.setBinary(rg!);
+  const file = path.join(f.root, 'f.txt');
+  async function search(line: string, generation: number) {
+    f.batches.length = 0;
+    await writeFile(file, line);
+    const done = new Promise<void>(resolve => {
+      const receive = (batch: SearchEvent[]) => {
+        if (batch.some(ev => ev.type !== 'match')) { f.events.off('batch', receive); resolve(); }
+      };
+      f.events.on('batch', receive);
+    });
+    assert.equal((await f.api.invoke('start', { ...f.request, generation })).ok, true);
+    await done;
+    return f.batches.flat();
+  }
+  const text = 'fixture汉';
+  const [match] = await search(text, 1);
+  assert.equal(match.type, 'match');
+  const bytes = (events: SearchEvent[]) => Buffer.byteLength(JSON.stringify({ searchId: f.request.searchId, events }));
+  const limit = 512 * 1024;
+  const exact = text + 'x'.repeat(limit - bytes([match]));
+  assert.equal((await search(exact, 2))[0].type, 'match');
+  assert.equal(bytes(f.batches[0]), limit);
+  assert.ok(f.batches.every(batch => bytes(batch) <= limit));
+  assert.deepEqual((await search(exact + 'x', 3)).map(ev => ev.type), ['error']);
+});

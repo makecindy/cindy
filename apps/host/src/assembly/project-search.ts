@@ -7,7 +7,7 @@ type Owner = DataOwnerPushStamp;
 type Batch = { searchId: string; events: SearchEvent[] };
 type Sink = (batch: Batch) => boolean;
 type Connected = { owner: Owner; send: Sink; windows: Map<string, Slot> };
-type Slot = { generation: number; stop?: () => void };
+type Slot = { generation: number; stop?: (reason?: string) => void };
 type Row = { workingDir: string | null; remoteHostId?: string | null; agentDeviceId?: string | null };
 const same = (a: Owner, b: Owner | null) => !!b && !!a.dataOwnerId &&
   a.dataOwnerId === b.dataOwnerId && a.ownerGeneration === b.ownerGeneration;
@@ -15,12 +15,22 @@ const fail = (code: string, message: string) => ({ ok: false as const, code, mes
 
 export function assembleProjectSearch(input: {
   currentOwner(): Owner | null;
+  held(): boolean;
+  onHold(listener: () => void): void;
   session(id: string): Promise<Row | null>;
   localDevice(id: string): boolean;
   binary(): string;
   logger: SearcherLogger;
 }) {
   const streams = new Map<string, Connected>();
+  input.onHold(() => {
+    for (const stream of streams.values()) {
+      for (const [windowId, slot] of stream.windows) {
+        stream.windows.set(windowId, { generation: slot.generation });
+        slot.stop?.(same(stream.owner, input.currentOwner()) ? 'Project search stopped because the profile is in use' : undefined);
+      }
+    }
+  });
   function disconnect(id: string, stream: Connected) {
     if (streams.get(id) !== stream) return;
     streams.delete(id);
@@ -49,6 +59,7 @@ export function assembleProjectSearch(input: {
         return fail('SEARCH_SCOPE_CHANGED', 'Search connection or account changed');
       }
       if (action !== 'start' && action !== 'cancel') return fail('INVALID_PARAMS', 'Unknown search operation');
+      if (action === 'start' && input.held()) return fail('PRECONDITION_FAILED', 'The profile is in use');
       const previous = stream.windows.get(windowId);
       if (!previous && stream.windows.size >= 1024) return fail('SEARCH_SCOPE_CHANGED', 'Reconnect the search stream');
       if (previous && generation <= previous.generation) return fail('SEARCH_SUPERSEDED', 'Search has been replaced');
@@ -76,19 +87,21 @@ export function assembleProjectSearch(input: {
       const searcher = new RipgrepSearcher({ rgPath: input.binary(), logger: input.logger, projectRootOnly: true });
       let timer: ReturnType<typeof setTimeout> | undefined;
       let pending: SearchEvent[] = [];
-      let bytes = 0;
-      function stop() {
+      const batchOverhead = Buffer.byteLength(JSON.stringify({ searchId, events: [] }));
+      let bytes = batchOverhead;
+      function stop(reason?: string) {
         clearTimeout(timer);
         pending = [];
         searcher.removeListener('event', event);
         searcher.cancelAll();
         slot.stop = undefined;
+        if (reason) stream!.send({ searchId: searchId as string, events: [{ type: 'error', searchId: searchId as string, message: reason }] });
       }
       function flush() {
         clearTimeout(timer);
         timer = undefined;
         const events = pending;
-        bytes = 0;
+        bytes = batchOverhead;
         pending = [];
         if (!current() || !stream!.send({ searchId: searchId as string, events })) stop();
       }
@@ -96,7 +109,7 @@ export function assembleProjectSearch(input: {
         if (!current()) { stop(); return; }
         const payload = { ...evt, searchId: searchId as string };
         const size = Buffer.byteLength(JSON.stringify(payload));
-        if (size > 512 * 1024) {
+        if (batchOverhead + size > 512 * 1024) {
           if (pending.length) flush();
           if (!slot.stop) return;
           pending.push({ type: 'error', searchId: payload.searchId, message: 'A search result exceeds the size limit' });
@@ -104,10 +117,10 @@ export function assembleProjectSearch(input: {
           stop();
           return;
         }
-        if (bytes + size > 512 * 1024) flush();
+        if (bytes + size + (pending.length ? 1 : 0) > 512 * 1024) flush();
         if (!slot.stop) return;
         pending.push(payload);
-        bytes += size;
+        bytes += size + (pending.length > 1 ? 1 : 0);
         if (evt.type !== 'match' || pending.length >= 32) flush();
         else timer ??= setTimeout(flush, 16);
         if (evt.type !== 'match') stop();

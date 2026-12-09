@@ -4,6 +4,7 @@ import type { SearchEvent } from '@cindy/file-browser-core';
 import type { HostClient } from '../../host-delegation.js';
 import type { DataOwnerPushStamp } from '../../../shared/dataOwnerPush.js';
 import { HOST_PROJECT_SEARCH } from '@cindy/maker-shared/host-channel-contract';
+import { extractIpcError } from '../../../shared/ipcError.js';
 
 type Stream = { id: string; owner: DataOwnerPushStamp; signal: AbortSignal };
 type Job = { id: string; uiId: string; target: WebContents; stream: Stream; window: WindowState };
@@ -79,6 +80,11 @@ export function registerHostProjectSearch(input: {
       forget(job);
       return result;
     } catch (error) {
+      const failure = extractIpcError(error);
+      if (failure?.code === 'UNSUPPORTED_CAPABILITY') {
+        forget(job);
+        return { ok: false, ...failure };
+      }
       if (w.job === job) await cancel(job);
       throw error;
     }

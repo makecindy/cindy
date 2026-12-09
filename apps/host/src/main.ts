@@ -2049,7 +2049,9 @@ async function ensureRuntime(ownerId: string): Promise<void> {
 
 const eventHub = createEventHub();
 const projectSearch = assembleProjectSearch({
-  currentOwner: () => isAppSessionBoundaryPending() || inputQueue.isHeldForDesktop() ? null : getActiveDataOwnerPushStamp(),
+  currentOwner: () => isAppSessionBoundaryPending() ? null : getActiveDataOwnerPushStamp(),
+  held: () => inputQueue.isHeldForDesktop(),
+  onHold: profileHolds.subscribe,
   session: getSessionRowSnapshot,
   localDevice: id => id === 'local' || id === currentDeviceId,
   binary: () => {
