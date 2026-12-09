@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import { groupWorkRuns, type MessageRenderItem, type ToolSegmentRenderItem, type RenderItem } from '@/components/chat/messageWorkGroups';
 import { readBotGroupProcessMessages, projectBotGroupProcess, type BotGroupProcessMessage } from '@cindy/maker-shared/botGroupChat';
-import { botProcessItems, botTimeGroupRows, botTurnContinuations, botUnreadBoundaryItemKey, latestSettledAssistantMs, simplifyBotRenderItems, tailReplyClientIds } from '../botConversationPresentation';
+import { botProcessItems, botTimeGroupRows, botTurnContinuations, botUnreadBoundaryItemKey, latestBotAvatarItemKey, latestSettledAssistantMs, simplifyBotRenderItems, tailReplyClientIds } from '../botConversationPresentation';
 import { collectBotMessageTimeGroups, findFirstUnreadBotReplyClientId } from '../botConversationTimeline';
 
 const message = (id: string, role: ChatMessage['role'], content = id,
@@ -770,5 +770,22 @@ describe('companion closing reply and read position', () => {
     const withoutResume = rows.filter(item => item.key !== 'msg-resume');
     expect(proseIds(projectBot(withoutResume, messages.filter(m => m.clientId !== 'resume'))))
       .toEqual(['progress', 'final']);
+  });
+});
+
+describe('latestBotAvatarItemKey', () => {
+  it('picks the newest reply head and skips continuation rows', () => {
+    const items = [message('ask', 'user'), message('first', 'assistant'), message('more', 'assistant')];
+    expect(latestBotAvatarItemKey(items, new Set(['msg-more']))).toBe('msg-first');
+    expect(latestBotAvatarItemKey(items, new Set())).toBe('msg-more');
+  });
+
+  it('has no live row while the user message is still the latest turn', () => {
+    expect(latestBotAvatarItemKey([message('first', 'assistant'), message('ask', 'user')], new Set())).toBeNull();
+  });
+
+  it('ignores system cards when looking for the reply head', () => {
+    const card = message('card', 'assistant', 'card', { systemCardType: 'bot-session-task' });
+    expect(latestBotAvatarItemKey([message('ask', 'user'), message('reply', 'assistant'), card], new Set())).toBe('msg-reply');
   });
 });

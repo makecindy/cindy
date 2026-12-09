@@ -56,6 +56,7 @@ import { RemoteControlConsentHost } from '@/components/RemoteControlConsentHost'
 import { ForgeOidcInstallConfirmHost } from '@/cindy-brain/ForgeOidcInstallConfirmHost';
 import { GhostInstallConsentHost } from '@/cindy-brain/GhostInstallConsentHost';
 const PluginUiHost = lazy(() => import('@/cindy-brain/PluginUiHost').then(module => ({ default: module.PluginUiHost })));
+import { CompanionPortraitMigration } from '@/features/bots/animated-avatar/companionPortraitMigration';
 import { PluginUiProvider } from '@/cindy-brain/PluginUiContributions';
 import { SetupMigrationHost } from '@/features/setup-migration/SetupMigrationHost';
 import { PluginPublisherConfirmHost } from '@/features/plugin/PluginPublisherConfirmHost';
@@ -497,6 +498,7 @@ export function App() {
                             {!isSecondaryWindow() && !isSidebarWindow() && <SplashScreen />}
                             <EnvCheckGuard>
                               <MakerBootstrap />
+                              {!import.meta.env.DEV && !isSecondaryWindow() && !isSidebarWindow() && <CompanionPortraitMigration />}
                               <AppWindowSync />
                               {!isSecondaryWindow() && !isSidebarWindow() && <RemoteDesktopHost />}
                               <ProjectAutomationNotifyBridge />

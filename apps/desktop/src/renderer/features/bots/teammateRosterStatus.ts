@@ -1,8 +1,25 @@
 import { resolveTeammateStatus, teammateGroupActivity } from '@cindy/maker-shared/teammate-status';
 import type { AgentIslandSessionActivity } from '../../../shared/agentIsland';
 import type { BotGroupSummary } from '../../../shared/botGroupChat';
+import { liveCompanionActivity, type CompanionAvatarActivity } from './animated-avatar/companionAvatarState';
+import { withoutBotHiddenLanes } from './botGroupLane';
 import { canonicalBotSessionId, type BotProfile } from './botStore';
 import type { RemoteBot } from './remoteBotRoster';
+
+export function localCompanionAvatarActivity(
+  bot: BotProfile,
+  activities: ReadonlyMap<string, AgentIslandSessionActivity>,
+): AgentIslandSessionActivity | null {
+  return liveCompanionActivity([
+    activities.get(canonicalBotSessionId(bot) ?? ''),
+    ...withoutBotHiddenLanes(bot.sessions).map((session) => activities.get(session.id)),
+  ]);
+}
+
+export function remoteCompanionAvatarActivity(bot: RemoteBot): CompanionAvatarActivity | null {
+  if (bot.generation) return { phase: 'running', workingPhase: bot.generation.phase };
+  return bot.teammateActivity?.phase === 'running' ? { phase: 'running' } : null;
+}
 
 export function localTeammateStatus(bot: BotProfile, activities: ReadonlyMap<string, AgentIslandSessionActivity>, unread: boolean) {
   const canonical = activities.get(canonicalBotSessionId(bot) ?? '');

@@ -2,7 +2,14 @@ import { companionDragProps } from './companionDragProps';
 import { BotRosterLoadError } from './BotRosterLoadError';
 import { TeammateStatusDot, TeammateRowStatus, TeammateRunningPreview } from './TeammateStatusDot';
 import { aggregateTeammateStatus, type TeammateStatus } from '@cindy/maker-shared/teammate-status';
-import { localTeammateStatus, remoteTeammateStatus, groupTeammateStatus } from './teammateRosterStatus';
+import {
+  localCompanionAvatarActivity,
+  localTeammateStatus,
+  remoteCompanionAvatarActivity,
+  remoteTeammateStatus,
+  groupTeammateStatus,
+} from './teammateRosterStatus';
+import { companionAvatarOwnerKey } from './animated-avatar/companionAvatarState';
 import { BotGenerationLabel } from './BotGenerationLabel';
 import { botRosterLabel } from '../../../shared/botCreation';
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react';
@@ -397,6 +404,10 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onCompleteTask }:
   const statusForBot = (bot: BotProfile | (typeof remoteBots)[number]) => 'deviceId' in bot
     ? remoteTeammateStatus(bot, isRemoteBotUnread(bot), isCloudCompanionRemote(cloud, bot))
     : localTeammateStatus(bot, islandActivity, (unreadByBotId[bot.id] ?? 0) > 0);
+  const avatarMotionForBot = (bot: BotProfile | (typeof remoteBots)[number]) => ({
+    ownerKey: companionAvatarOwnerKey(bot),
+    activity: 'deviceId' in bot ? remoteCompanionAvatarActivity(bot) : localCompanionAvatarActivity(bot, islandActivity),
+  });
   const cindyStatus = aggregateTeammateStatus(cindyOptions.map(option => statusForBot(option.bot)));
   const hasMultipleCindys = cindyOptions.length > 1;
   const routeCindy = cindyOptions.find(option => option.key === cindyDeviceKey({ id: botId ?? '', deviceId }));
@@ -1477,7 +1488,11 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onCompleteTask }:
                         {entry.kind === 'group' ? (
                           <BotGroupSidebarAvatar members={entry.group.members} group={entry.group} compact />
                         ) : (entry.kind === 'cindy' ? currentCindy?.bot : entry.bot) ? (
-                          <BotAvatar bot={(entry.kind === 'cindy' ? currentCindy?.bot : entry.bot)!} size="strip" />
+                          <BotAvatar
+                            bot={(entry.kind === 'cindy' ? currentCindy?.bot : entry.bot)!}
+                            size="strip"
+                            motion={avatarMotionForBot((entry.kind === 'cindy' ? currentCindy?.bot : entry.bot)!)}
+                          />
                         ) : null}
                         <TeammateStatusDot status={status} mentioned={mentioned} group={entry.kind === 'group'} />
                       </span>
@@ -1704,7 +1719,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onCompleteTask }:
                           'flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
                           SIDEBAR_LIST_ROW_HEIGHT_CLASS,
                         )}>
-                        <span className="relative flex shrink-0"><BotAvatar bot={bot} size="row" /></span>
+                        <span className="relative flex shrink-0"><BotAvatar bot={bot} size="row" motion={avatarMotionForBot(bot)} /></span>
                         <span className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-0.5">
                           <span className="flex min-w-0 items-baseline gap-2">
                             <span className="min-w-0 truncate text-14 leading-5" title={bot.name}>{bot.name}</span>
@@ -1814,7 +1829,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onCompleteTask }:
                     }}
                     className={cn('flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring', SIDEBAR_LIST_ROW_HEIGHT_CLASS)}
                   >
-                    <span className="relative flex shrink-0"><BotAvatar bot={bot} size="row" /></span>
+                    <span className="relative flex shrink-0"><BotAvatar bot={bot} size="row" motion={avatarMotionForBot(bot)} /></span>
                     <span className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-0.5">
                       <span className="flex min-w-0 items-baseline gap-2">
                         {bot.pinnedAt ? (

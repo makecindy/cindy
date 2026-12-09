@@ -365,6 +365,8 @@ import { openBackgroundTasksTab } from '@/features/right-sidebar/lib/openBackgro
 import { openSubagentsTab } from '@/features/right-sidebar/lib/openSubagentsTab';
 import { teammateFolderOfProjectPath } from '@cindy/maker-shared/teammate-project';
 import { BotAvatar } from '@/features/bots/BotAvatar';
+import { companionAvatarOwnerKey } from '@/features/bots/animated-avatar/companionAvatarState';
+import { useAgentIslandActivity } from '@/state/agentIslandActivity';
 import { useBotProfiles } from '@/features/bots/botStore';
 import { BotSessionContentHeaderRegistration } from '@/features/bots/BotSessionContentHeader';
 import { BotOpeningPending } from '@/features/bots/BotOpeningPending';
@@ -1199,6 +1201,17 @@ function CCAgentSessionContent({
     () => (botChatIdentity ? <BotAvatar bot={botChatIdentity} size="sm" /> : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- BotAvatar only reads avatar identity fields
     [hasBotAvatar, botAvatarId, botAvatarName, botAvatarValue, botAvatarColor, botAvatarDeviceId],
+  );
+  const botSessionActivity = useAgentIslandActivity(sessionId ?? '');
+  const botLiveAssistantAvatar = useMemo(
+    () => (botChatIdentity ? (
+      <BotAvatar
+        bot={botChatIdentity}
+        size="sm"
+        motion={{ ownerKey: companionAvatarOwnerKey(botChatIdentity), activity: botSessionActivity }}
+      />
+    ) : null),
+    [hasBotAvatar, botAvatarId, botAvatarName, botAvatarValue, botAvatarColor, botAvatarDeviceId, botSessionActivity],
   );
 
   const worktreeCreation = useWorktreeCreation(sessionId);
@@ -6357,6 +6370,7 @@ function CCAgentSessionContent({
       onDiagnoseError={canDiagnoseError ? handleDiagnoseError : undefined}
       workingDir={session?.workingDir ?? ''}
       assistantAvatar={botAssistantAvatar}
+      liveAssistantAvatar={botLiveAssistantAvatar}
       simplifiedBotConversation={Boolean(botChatIdentity)}
       botUnreadBoundaryAt={botChatIdentity ? botUnreadBoundaryAt : null}
       onBotReadThrough={viewVisible ? onBotReadThrough : undefined}

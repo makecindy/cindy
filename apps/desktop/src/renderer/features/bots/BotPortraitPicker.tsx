@@ -3,10 +3,9 @@ import * as Popover from '@radix-ui/react-popover';
 import { useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Camera, Check, ChevronDown, Plus } from 'lucide-react';
-import cindyPortrait from '@/assets/bot-presets/cindy.png';
 import { Tip } from '@/components/ui/tooltip';
-import gallery from '../../../../resources/teammate-portrait-gallery.png';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
+import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { AvatarCropEditor } from '@/components/settings/AvatarCropEditor';
 import { initialAvatarCrop, type AvatarCrop } from '@/components/settings/avatarCropGeometry';
 import {
@@ -14,34 +13,12 @@ import {
   exportAvatarCrop,
   type AvatarSource,
 } from '@/components/settings/avatarCropImage';
+import { AnimatedCompanionPortrait } from './animated-avatar/AnimatedCompanionPortrait';
+import { BOT_PORTRAIT_COUNT, galleryPortrait, portraitTileStyle } from './animated-avatar/companionPortraitArt';
 
-export const BOT_PORTRAIT_COUNT = 26;
+export { BOT_PORTRAIT_COUNT, galleryPortrait };
 
-export async function galleryPortrait(index: number): Promise<string> {
-  if (!Number.isInteger(index) || index < 0 || index >= BOT_PORTRAIT_COUNT) {
-    throw new Error('Unknown portrait');
-  }
-  const image = new Image();
-  image.src = index === 0 ? cindyPortrait : gallery;
-  await image.decode();
-  const canvas = document.createElement('canvas');
-  canvas.width = canvas.height = 256;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('Portrait unavailable');
-  const cell = index - 1;
-  ctx.drawImage(
-    image,
-    index === 0 ? 0 : ((cell % 5) * image.width) / 5,
-    index === 0 ? 0 : (Math.floor(cell / 5) * image.height) / 5,
-    index === 0 ? image.width : image.width / 5,
-    index === 0 ? image.height : image.height / 5,
-    0,
-    0,
-    256,
-    256,
-  );
-  return canvas.toDataURL('image/png');
-}
+const PORTRAIT_PICKER_OWNER = 'portrait-picker';
 
 export function BotPortraitPicker({
   value,
@@ -61,7 +38,9 @@ export function BotPortraitPicker({
   fallback?: ReactNode;
 }) {
   const { t } = useTranslation();
+  const reducedMotion = useReducedMotion();
   const [open, setOpen] = useState(false);
+  const [hoveredPortrait, setHoveredPortrait] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [candidate, setCandidate] = useState<string>();
   const [error, setError] = useState(false);
@@ -229,23 +208,26 @@ export function BotPortraitPicker({
             <div className="grid grid-cols-4 gap-2 min-[400px]:grid-cols-6">
               {Array.from({ length: BOT_PORTRAIT_COUNT }, (_, index) => {
                 const label = index === 0 ? 'Cindy' : t('bots.guided.portrait', { number: index });
-                const cell = index - 1;
                 return (
                   <Tip key={index} text={label}>
                     <button
                       type="button"
                       aria-label={label}
                       onClick={() => void select(index)}
-                      className="aspect-square rounded-full outline-none ring-offset-2 ring-offset-[var(--confirm-bg)] hover:ring-1 hover:ring-[var(--border-default)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-                      style={{
-                        backgroundImage: `url(${index === 0 ? cindyPortrait : gallery})`,
-                        backgroundSize: index === 0 ? 'cover' : '500% 500%',
-                        backgroundPosition:
-                          index === 0
-                            ? 'center'
-                            : `${((cell % 5) * 100) / 4}% ${(Math.floor(cell / 5) * 100) / 4}%`,
-                      }}
-                    />
+                      onPointerEnter={() => setHoveredPortrait(index)}
+                      onPointerLeave={() => setHoveredPortrait((current) => (current === index ? null : current))}
+                      className="relative aspect-square overflow-hidden rounded-full outline-none ring-offset-2 ring-offset-[var(--confirm-bg)] hover:ring-1 hover:ring-[var(--border-default)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+                      style={portraitTileStyle(index)}
+                    >
+                      {open && !reducedMotion && hoveredPortrait === index && (
+                        <AnimatedCompanionPortrait
+                          portraitIndex={index}
+                          ownerKey={PORTRAIT_PICKER_OWNER}
+                          state="idle"
+                          className="absolute inset-0 h-full w-full"
+                        />
+                      )}
+                    </button>
                   </Tip>
                 );
               })}

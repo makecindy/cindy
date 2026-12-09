@@ -14,8 +14,14 @@ import {
   normalizeBotAvatarHue,
   type BotAvatarHue,
 } from '../../../shared/botAvatarHue';
+import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { CINDY_AVATAR_SCHEME_PREFIX, isCindyAvatarSentinel } from './botAvatarIdentity';
 import { useCachedCompanionAvatar, type CompanionAvatarSource } from './companionAvatarCache';
+import { AnimatedCompanionPortrait } from './animated-avatar/AnimatedCompanionPortrait';
+import { useCompanionAvatarState } from './animated-avatar/useCompanionAvatarState';
+import type { CompanionAvatarActivity } from './animated-avatar/companionAvatarState';
+import { useCompanionPortraitArt } from './animated-avatar/companionPortraitArt';
+import { useCompanionPortraitIndex } from './animated-avatar/companionPortraitIdentity';
 
 export { CINDY_AVATAR_SCHEME_PREFIX, isCindyAvatarSentinel };
 export { BOT_AVATAR_HUES, botAvatarHueForSeed, botAvatarInitial, normalizeBotAvatarHue, type BotAvatarHue };
@@ -65,13 +71,21 @@ export function botAvatarHueToken(value: string | null | undefined): string {
   return HUE_TOKENS[normalizeBotAvatarHue(value)];
 }
 
+export interface BotAvatarMotion {
+  ownerKey: string;
+  activity?: CompanionAvatarActivity | null;
+  animateWhenIdle?: boolean;
+  pokeOnClick?: boolean;
+}
+
 export interface BotAvatarProps {
   bot: { avatarUrl?: string | null; deviceId?: string; name: string; avatar?: string | null; avatarColor?: string | null };
   size?: BotAvatarSize;
   className?: string;
+  motion?: BotAvatarMotion;
 }
 
-export function BotAvatar({ bot, size = 'md', className }: BotAvatarProps) {
+export function BotAvatar({ bot, size = 'md', className, motion }: BotAvatarProps) {
   const emoji = (bot.avatar ?? '').trim();
   const bundledArtwork = BUNDLED_AVATAR_BY_SENTINEL[emoji.toLowerCase()] ?? null;
   const publicArtwork = [bot.avatarUrl, emoji].find((value) => value?.startsWith('https://')) ?? null;
@@ -85,7 +99,13 @@ export function BotAvatar({ bot, size = 'md', className }: BotAvatarProps) {
   const candidateKey = candidates.join('\n');
   const [failed, setFailed] = useState<readonly string[]>([]);
   useEffect(() => setFailed([]), [candidateKey]);
-  const visibleArtwork = candidates.find((candidate) => !failed.includes(candidate)) ?? null;
+  const storedArtwork = candidates.find((candidate) => !failed.includes(candidate)) ?? null;
+  const portraitIndex = useCompanionPortraitIndex(emoji, bundledArtwork ? null : storedArtwork);
+  const portraitArt = useCompanionPortraitArt(portraitIndex);
+  const visibleArtwork = portraitArt && !failed.includes(portraitArt) ? portraitArt : storedArtwork;
+  const reducedMotion = useReducedMotion();
+  const motionState = useCompanionAvatarState(motion?.activity);
+  const animated = portraitIndex !== null && !!motion && !reducedMotion && (!!motion.animateWhenIdle || motionState !== 'idle');
   const glyph = !visibleArtwork && isSingleBotAvatarGrapheme(emoji) ? emoji : '';
   const fallbackInitial = botAvatarInitial(bot.name);
   const initial = waiting ? '' : fallbackInitial;
@@ -93,13 +113,22 @@ export function BotAvatar({ bot, size = 'md', className }: BotAvatarProps) {
     <span
       aria-hidden
       className={cn(
-        'inline-flex shrink-0 select-none items-center justify-center overflow-hidden rounded-full',
+        'relative inline-flex shrink-0 select-none items-center justify-center overflow-hidden rounded-full',
         SIZE_CLASSES[size],
         className,
       )}
       style={{ backgroundColor: botAvatarHueToken(bot.avatarColor), containerType: 'size',
         ...((size === 'row' || size === 'strip') ? { width: TEAMMATE_AVATAR[size], height: TEAMMATE_AVATAR[size] } : {}) }}
     >
+      {animated && motion && portraitIndex !== null && (
+        <AnimatedCompanionPortrait
+          portraitIndex={portraitIndex}
+          ownerKey={motion.ownerKey}
+          state={motionState}
+          pokeOnClick={motion.pokeOnClick}
+          className="absolute inset-0 h-full w-full"
+        />
+      )}
       {visibleArtwork ? (
         <img
           referrerPolicy="no-referrer"

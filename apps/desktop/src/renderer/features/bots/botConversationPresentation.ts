@@ -29,6 +29,20 @@ export function botTurnContinuations(items: readonly RenderItem[]): ReadonlySet<
   }));
 }
 
+export function latestBotAvatarItemKey(
+  items: readonly RenderItem[],
+  continuations: ReadonlySet<string>,
+): string | null {
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const item = items[index];
+    if (item.type === 'message' && item.message.role === 'user') return null;
+    if (continuations.has(item.key)) continue;
+    if (item.type === 'work_group') return item.key;
+    if (item.type === 'message' && item.message.role === 'assistant' && !item.message.systemCardType) return item.key;
+  }
+  return null;
+}
+
 export function botTimeGroupRows(
   items: readonly RenderItem[],
   groups: ReadonlyMap<string, number>,

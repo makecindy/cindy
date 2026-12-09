@@ -46,6 +46,7 @@
     "transfer:baseline": "vitest run --config vitest.transfer-baseline.config.ts",
     "preview:oauth-pages": "tsx scripts/preview-oauth-pages.ts",
     "preview:island-mascots": "node scripts/preview-island-mascots.mjs",
+    "portraits:render": "node --import tsx scripts/render-companion-portraits.mts",
     "export:login-callback-template": "tsx scripts/export-login-callback-template.ts"
   },
   "author": {

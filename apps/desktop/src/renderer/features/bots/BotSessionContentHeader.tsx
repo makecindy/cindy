@@ -9,9 +9,11 @@ import {
   useRightSidebarHost,
   type RightSidebarHostBridge,
 } from '@/features/right-sidebar/lib/rightSidebarHostContext';
+import { useAgentIslandActivity } from '@/state/agentIslandActivity';
 import { useRegisterContentHeader } from '../feature-context';
 import { BotAddToGroupMenu } from './BotAddToGroupMenu';
 import { BotAvatar } from './BotAvatar';
+import { companionAvatarOwnerKey } from './animated-avatar/companionAvatarState';
 import { BotChatContentActions } from './BotChatContentActions';
 import { BotGlanceButton } from './BotGlancePopover';
 import { preloadBotSettingsDrawer } from './botRoutePreload';
@@ -84,6 +86,7 @@ export function BotSessionContentHeader({
 }) {
   const { t } = useTranslation();
   const openSettings = useOpenBotSettings();
+  const activity = useAgentIslandActivity(bot.sessionId ?? '');
   return (
     <div
       data-testid="bot-session-content-header"
@@ -98,7 +101,11 @@ export function BotSessionContentHeader({
         className="flex min-w-0 items-center gap-2 rounded-full px-2 py-1 text-13 font-medium text-[var(--text-primary)] hover:bg-[var(--surface-hover)]"
         style={WINDOW_NO_DRAG_STYLE}
       >
-        <BotAvatar bot={bot} size="xs" />
+        <BotAvatar
+          bot={bot}
+          size="xs"
+          motion={{ ownerKey: companionAvatarOwnerKey(bot), activity, animateWhenIdle: true }}
+        />
         <span className="min-w-0 truncate">{bot.name}</span>
       </button>
       {showActions && <BotSessionActions bot={bot} rightSidebarHost={rightSidebarHost} />}
