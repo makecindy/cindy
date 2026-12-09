@@ -31,6 +31,7 @@ export function useDraftHeaderWrapMotion(
       };
     };
     let stacked = chips.offsetTop >= logoHeight;
+    let measured = chips.offsetHeight > 0;
     let animations: Animation[] = [];
     const settleBaseline = () => {
       const live = read();
@@ -38,7 +39,17 @@ export function useDraftHeaderWrapMotion(
       from = { ...live, contentTop: live.contentTop - (margin - baseMargin) };
     };
     const observer = new ResizeObserver(() => {
+      if (chips.offsetHeight <= 0) {
+        measured = false;
+        return;
+      }
       const next = chips.offsetTop >= logoHeight;
+      if (!measured) {
+        measured = true;
+        stacked = next;
+        settleBaseline();
+        return;
+      }
       if (next === stacked) {
         settleBaseline();
         return;

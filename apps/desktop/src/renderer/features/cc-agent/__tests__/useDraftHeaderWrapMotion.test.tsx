@@ -142,3 +142,28 @@ it('still slides the input when only the wrap position changes', () => {
   expect(contentAnimate).toHaveBeenCalledOnce();
   expect(framesOf(contentAnimate)[0].marginTop).toBe('-30px');
 });
+
+it('rebuilds the baseline after the draft page is hidden instead of animating from zero geometry', () => {
+  const { chipsAnimate, contentAnimate } = mount();
+
+  geometry = { chipsLeft: 0, chipsTop: 60, chipsHeight: 68, contentTop: 143 };
+  triggers.at(-1)?.();
+  expect(chipsAnimate).toHaveBeenCalledOnce();
+  expect(contentAnimate).toHaveBeenCalledOnce();
+
+  geometry = { chipsLeft: 0, chipsTop: 0, chipsHeight: 0, contentTop: 0 };
+  triggers.at(-1)?.();
+  expect(chipsAnimate).toHaveBeenCalledOnce();
+
+  geometry = { chipsLeft: 0, chipsTop: 60, chipsHeight: 68, contentTop: 143 };
+  triggers.at(-1)?.();
+  expect(chipsAnimate).toHaveBeenCalledOnce();
+  expect(contentAnimate).toHaveBeenCalledOnce();
+
+  geometry = { chipsLeft: 400, chipsTop: 20, chipsHeight: 30, contentTop: 65 };
+  triggers.at(-1)?.();
+  expect(chipsAnimate).toHaveBeenCalledTimes(2);
+  expect(framesOf(chipsAnimate, 1)[0].transform).toBe('translate(-400px, 40px)');
+  expect(contentAnimate).toHaveBeenCalledTimes(2);
+  expect(framesOf(contentAnimate, 1)[0].marginTop).toBe('78px');
+});
