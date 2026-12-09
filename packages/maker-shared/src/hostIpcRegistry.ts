@@ -7,6 +7,7 @@ import { BUILTIN_API_KEY_IPC } from './hostIpcEntries/builtinApiKey.js';
 import { CINDY_MEDIA_IPC } from './hostIpcEntries/cindyMedia.js';
 import { CLOUD_COMPUTER_IPC } from './hostIpcEntries/cloudComputer.js';
 import { COMPANION_CLOUD_IPC } from './hostIpcEntries/companionCloud.js';
+import { COMPANION_PROFILE_IPC } from './hostIpcEntries/companionProfile.js';
 import { DATABASE_SIZE_WARNING_IPC } from './hostIpcEntries/databaseSizeWarning.js';
 import { GHOSTS_IPC } from './hostIpcEntries/ghosts.js';
 import { GIT_GITHUB_IPC } from './hostIpcEntries/gitGithub.js';
@@ -123,6 +124,7 @@ export interface HostIpcEntry {
   readonly access: HostIpcAccess;
   readonly ipcKind?: 'invoke' | 'event';
   readonly readActions?: readonly string[];
+  readonly readWhenFalseAt?: number;
   readonly sender: HostIpcSenderKind;
   readonly nativeOnly?: true;
   readonly params: readonly HostIpcSchema[];
@@ -201,6 +203,7 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'cindy-media': CINDY_MEDIA_IPC,
   'cloud-computer': CLOUD_COMPUTER_IPC,
   'companion-cloud': COMPANION_CLOUD_IPC,
+  'companion-profile': COMPANION_PROFILE_IPC,
   'database-size-warning': DATABASE_SIZE_WARNING_IPC,
   'ghosts': GHOSTS_IPC,
   'git-github': GIT_GITHUB_IPC,
@@ -295,6 +298,7 @@ export function hostIpcFingerprint(entry: HostIpcEntry): string {
 }
 
 export function hostIpcAccessForArgs(entry: HostIpcEntry, args: readonly unknown[]): HostIpcAccess {
+  if (entry.access === 'write' && entry.readWhenFalseAt !== undefined && args[entry.readWhenFalseAt] === false) return 'read';
   if (entry.access === 'write' && entry.readActions?.length) {
     const action = args[0] && typeof args[0] === 'object' && !Array.isArray(args[0])
       ? (args[0] as { action?: unknown }).action : undefined;
