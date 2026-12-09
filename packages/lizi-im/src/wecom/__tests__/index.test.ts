@@ -249,8 +249,35 @@ describe("WecomIM routing and ownership", () => {
     try {
       await expect(im[send]("owner", "line\n".repeat(5000), {
         assertCurrent: () => { if (revoked) throw new Error("CALLER_CHANGED"); },
-      })).rejects.toThrow("CALLER_CHANGED");
+      })).rejects.toMatchObject({ code: "DELIVERY_UNKNOWN", cause: new Error("CALLER_CHANGED") });
       expect(client.sendMessage).toHaveBeenCalledOnce();
+    } finally {
+      await im.dispose();
+    }
+  });
+
+  it.each(["none", "active", "passive"] as const)("preserves WeCom delivery after %s acknowledgement", async (acknowledged) => {
+    const { host, secrets } = createHost();
+    secrets.set("wecom-owner-user-id", "owner");
+    const client = new FakeClient();
+    const im = new WecomIM(host, { clientFactory: () => client as never });
+    const error = new Error("request failed");
+    if (acknowledged === "active") client.sendMessage.mockResolvedValueOnce({});
+    client.sendMessage.mockRejectedValueOnce(error);
+    await im.init();
+    try {
+      if (acknowledged === "passive") {
+        client.emit("message.text", message({ id: "trigger", sender: "owner", text: "request" }));
+        await flush();
+      }
+      const result = im.sendMarkdownText("owner", "line\n".repeat(5000));
+      if (acknowledged === "none") {
+        await expect(result).rejects.toBe(error);
+      } else {
+        await expect(result).rejects.toMatchObject({ code: "DELIVERY_UNKNOWN", cause: error });
+      }
+      expect(client.replyStream).toHaveBeenCalledTimes(acknowledged === "passive" ? 1 : 0);
+      expect(client.sendMessage).toHaveBeenCalledTimes(acknowledged === "active" ? 2 : 1);
     } finally {
       await im.dispose();
     }

@@ -19,6 +19,7 @@ import {
 
 import { classifyInboundAttachment } from "../inboundKind.js";
 import { BaseIM } from "../BaseIM.js";
+import { sendTextChunks } from "../sendTextChunks.js";
 import type {
   ImFinalOutput,
   OutboundTurnToken,
@@ -1952,26 +1953,25 @@ export class WecomIM extends BaseIM implements RichChannelIM {
           ? this.claimOldestFrame(userId)
           : this.claimNewestFrame(userId);
 
-    let start = 0;
-    if (frame && chunks.length > 0) {
-      assertDelivery();
-      try {
-        await client.replyStream(frame, firstId, chunks[0]!, true);
-        start = 1;
-      } catch (error) {
-        this.log.warn(
-          "passive text reply failed; using active send",
-          safeError(error),
-        );
+    await sendTextChunks(chunks, async (chunk, index) => {
+      if (index === 0 && frame) {
+        assertDelivery();
+        try {
+          await client.replyStream(frame, firstId, chunk, true);
+          return;
+        } catch (error) {
+          this.log.warn(
+            "passive text reply failed; using active send",
+            safeError(error),
+          );
+        }
       }
-    }
-    for (let index = start; index < chunks.length; index += 1) {
       assertDelivery();
       await client.sendMessage(lane.targetId, {
         msgtype: "markdown",
-        markdown: { content: chunks[index]! },
+        markdown: { content: chunk },
       });
-    }
+    });
     return { messageId: firstId };
   }
 

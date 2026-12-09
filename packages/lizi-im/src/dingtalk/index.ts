@@ -9,6 +9,7 @@ import {
 
 import { BaseIM } from "../BaseIM.js";
 import { ConnectionRetry } from "../connectionRetry.js";
+import { sendTextChunks } from "../sendTextChunks.js";
 import { splitMarkdownForCards } from "../feishu/cardSplit.js";
 import type { ChannelIM, ImFinalOutput, RichChannelIM } from "../channelIM.js";
 import type {
@@ -260,9 +261,7 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
       opts?.assertCurrent?.();
       if (this.api !== api) throw new Error("DINGTALK_NOT_CONNECTED");
     };
-    for (const chunk of chunks) {
-      await api.sendText(target, chunk, assertDelivery);
-    }
+    await sendTextChunks(chunks, (chunk) => api.sendText(target, chunk, assertDelivery));
     return { messageId: `out:${Date.now().toString(36)}` };
   }
 
