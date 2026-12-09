@@ -110,7 +110,7 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import { makerStartupGate } from './startup-gate.js';
 import { cleanupSessionTempAttachments } from '../maker-ipc/normalizeAttachments.desktop.js';
 import { resolveGhostFsSessionSnapshot } from '../maker-ipc/ghostFsSessionSnapshot.js';
-import { ghostNativeRecoveryObserver, ghostToolLifecycleControl } from '../cindy-brain/index.js';
+import { ghostNativeRecoveryObserver, ghostToolLifecycleControl, listAvailableGhostsForAuthorization } from '../cindy-brain/index.js';
 import { HOST_CONFIRM_TIMEOUT_MS } from '../maker-ipc/hostConfirmTiming.js';
 import { getActiveInteractionRoute, requestHostInteraction } from '../maker-ipc/interactionRouter.js';
 import { setAgentAppUpdateSessionHost } from '../agent-app-update/index.js';
@@ -477,7 +477,7 @@ import {
 } from './shared-global-skills.js';
 import { followReferenceModelPricingAfterProviderChange } from '../usage/referenceModelPricing.js';
 import {
-  DESKTOP_CAPABILITY_ROUTING_POLICY,
+  desktopCapabilityRoutingPolicyFor,
   withHostSuppressedSkillPaths,
 } from './capability-routing.js';
 import {
@@ -1382,7 +1382,14 @@ export function getMaker(): Maker {
       resolveCcDebugFile: resolveSessionCcDebugFile,
       trackCcDebugFile: trackSessionCcDebugFile,
       mcpProviders: claudeMcpProviders,
-      capabilityRouting: DESKTOP_CAPABILITY_ROUTING_POLICY,
+      get capabilityRouting() {
+        return desktopCapabilityRoutingPolicyFor(
+          listAvailableGhostsForAuthorization().map((ghost) => ({
+            id: ghost.manifest.id,
+            enabled: ghost.enabled,
+          })),
+        );
+      },
       makerMemory: makerMemoryManager,
       getRemoteAgentFileOps: (remoteHostId) => {
         const remoteHost = getRemoteSshPool().get(remoteHostId);
