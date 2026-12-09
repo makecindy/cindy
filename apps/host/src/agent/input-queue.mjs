@@ -35,6 +35,7 @@ import { parseOrcaRemoteLead } from '../../../desktop/src/shared/orcaRemoteWorke
 import { hasInputDeliveryCancellation, readInputDeliveryReceipts, saveCancelledInputDelivery } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
 import { readUnsentInputMutation } from '@cindy/device-link';
 import { sanitizeSourceMessageClientId } from '@cindy/maker-shared/message-source';
+import { readExpectedTailRecoveryId } from '@cindy/maker-shared/agent-input-projection';
 import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
 import { UI_ACTION_TRIGGER_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.ts';
@@ -68,6 +69,12 @@ export function holdTaskForProfile(coordinator, id) {
 }
 const errorText = error => error instanceof Error ? error.message : String(error);
 const NEEDS_ARCHIVE_RESTORE_LOCK = Symbol('needs archive restore lock');
+
+function requireTailRecoveryGuard(opts) {
+  const id = readExpectedTailRecoveryId(opts);
+  if (id === null) throwIpcError('INVALID_PARAMS', 'expectedTailRecoveryId is invalid');
+  return id;
+}
 
 function canSteerStoredRow(row) {
   if (row.origin?.kind === 'scheduler' || row.silent || row.feishuCardReply || row.feishuGuestScope) return false;
@@ -322,7 +329,8 @@ export function createInputQueue(deps) {
       const releaseError = profileHold && !ownerStopping &&
         (profileHold === drainingHold || typeof profileHold.reason !== 'string');
       const message = releaseError ? releaseFailure().message : error;
-      return { ...value, error: message, queuePaused: true };
+      const { tailRecovery: _tailRecovery, ...rest } = value;
+      return { ...rest, error: message, queuePaused: true };
     }
     function publish(value) {
       if (isCurrent()) deps.hub?.publish({ type: 'input_projection', sessionId: value.sessionId, projection: project(value) });
@@ -877,6 +885,7 @@ export function createInputQueue(deps) {
       }),
       sessionDbAgentKind: id => executor.sessionDbAgentKind(id),
       recordRuntimeControlError: (id, data) => executor.recordRuntimeControlError(id, data),
+      recordStartupError: (id, message, requestId) => executor.recordStartupError(id, message, requestId),
       discardWorkingDirectoryRecovery: id => executor.discardWorkingDirectoryRecovery(id),
       liveHistory: id => executor.liveHistory(id),
       startPorts: () => executor.startPorts,
@@ -948,6 +957,7 @@ export function createInputQueue(deps) {
       refreshQueuedRoute: (id, route) => coordinator.refreshQueuedRoute(id, route),
       noteContextRecoveryRebuilt: id => executor.noteRecoveryRebuilt(id),
       wakeSession: (id, reason) => coordinator.wakeSession(id, reason),
+      refreshTailRecovery: id => coordinator.refreshTailRecovery(id),
       profileRouteStartupSignal: () => routeStartup.signal,
       capturePiSkillPreparation(id) {
         refuseWhileHeld();
@@ -1430,16 +1440,24 @@ export function createInputQueue(deps) {
           return api.projection(id);
         });
       },
-      retryLastError: (id, opts) => command(id, () => {
+      retryLastError: (id, opts) => command(id, async () => {
         refuseWhileHeld();
+        const expectedTailRecoveryId = requireTailRecoveryGuard(opts);
+        if (expectedTailRecoveryId !== undefined && stateFor(id).persistenceError) return api.projection(id);
         const confirmedRecoveryClientId = typeof opts?.confirmedRecoveryClientId === 'string' && opts.confirmedRecoveryClientId.trim().length > 0
           ? opts.confirmedRecoveryClientId.trim() : undefined;
-        return coordinator.retryLastError(id, undefined, undefined, {
+        return project(await coordinator.retryLastError(id, undefined, undefined, {
           ownerConfirmed: opts?.ownerConfirmed === true && Boolean(confirmedRecoveryClientId),
           confirmedRecoveryClientId,
-        });
+          expectedTailRecoveryId,
+          ...(expectedTailRecoveryId === undefined ? {} : { tailRecoveryVisible: () => !stateFor(id).persistenceError }),
+        }));
       }),
-      clearError: id => command(id, () => coordinator.clearError(id)),
+      clearError: (id, opts) => command(id, () => {
+        const expectedTailRecoveryId = requireTailRecoveryGuard(opts);
+        if (expectedTailRecoveryId !== undefined && stateFor(id).persistenceError) return api.projection(id);
+        return project(coordinator.clearError(id, { expectedTailRecoveryId }));
+      }),
       steer(id, item, control, options) {
         assertLearnRevisionAvailable(id);
         const expectedClearBoundary = readExpectedClearBoundary(options);
@@ -1725,6 +1743,41 @@ export function createInputQueue(deps) {
       restoreOrcaReportQueue: id => command(id, () => {}),
       ensureQueueRestored: id => command(id, () => {}),
       resumeRestoredQueueForStartup: id => !ownerStopping && !closing && profileHold === null && coordinator.resumeRestoredQueueForStartup(id),
+      async resumeStartupScheduledContinuation(id, item, isCurrent, enqueue) {
+        if (!deps.resumeInterruptedScheduleRun) return null;
+        return deps.resumeInterruptedScheduleRun(id, async req => {
+          if (req.sessionId !== id) throw new Error('Interrupted schedule target changed');
+          const stored = req.inheritTargetPlanMode ? await deps.readSession(id) : null;
+          req.signal?.throwIfAborted();
+          if (!isCurrent()) throw new Error('Startup continuation was superseded');
+          const continuation = markManualSchedulerContinuation({
+            ...item,
+            origin: req.origin,
+            createOpts: { ...item.createOpts, ...(stored ? { planMode: stored.planModeEnabled === true } : {}) },
+          });
+          scheduleBridge.trackPrompt(continuation.clientId, req);
+          const removeAccepted = acceptedCallbacks.registerOwned(continuation.clientId, () => req.onAccepted({
+            permissionMode: continuation.createOpts.permissionMode,
+            planMode: continuation.createOpts.planMode,
+          }), req.onAcceptedRollback);
+          try {
+            await enqueue(continuation);
+            return { clientId: continuation.clientId };
+          } catch (error) {
+            removeAccepted();
+            scheduleBridge.releasePrompt(id, continuation.clientId);
+            throw error;
+          }
+        });
+      },
+      async enqueueStartupContinuation(id, item, isCurrent) {
+        try {
+          return await command(id, () => !ownerStopping && !closing && profileHold === null && isCurrent()
+            && coordinator.enqueueStartupInterruptedContinuation(id, item));
+        } catch {
+          return false;
+        }
+      },
       async dispose(canRetryPersistence) {
         const retry = closing ? canRetryPersistence : undefined;
         closing = true;

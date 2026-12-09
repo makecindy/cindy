@@ -241,6 +241,10 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
       isSessionInTurn: id => input.isTurnRunning(id) || maker.getSession(id)?.isTurnRunning() === true,
     },
     persistUserMessage: persistence,
+    recordStartupError(id, message, requestId) {
+      assertCurrent();
+      input.recordStartupError(id, message, requestId);
+    },
     readAutoReviewHistory: id => input.readAutoReviewHistory(id),
     enqueueDurableWrite: writeBehind,
     redactToolInputForUntrustedBoundary,

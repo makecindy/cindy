@@ -59,6 +59,37 @@ describe('chat execution core', () => {
 
 
 describe('group task card refresh', () => {
+  it.each([null, 'desktop', 'another-device'])('keeps the return relationship scoped to its creating device (%s)', async deviceId => {
+    let current = true;
+    let stored: Record<string, ChatLiveTaskCardRecord> = {};
+    let release!: () => void;
+    const posted = new Promise<{ id: string }>(resolve => { release = () => resolve({ id: 'card' }); });
+    const cards = createGroupTaskCards({
+      current: () => current, store: () => ({ read: () => ({ ...stored }), save: value => { stored = value; } }),
+      deviceId: () => 'desktop', post: () => posted, edit: async () => ({ revision: 2 }),
+      competingMentionLabels: async () => [], refusal: () => ({ final: true, gone: false }),
+      inputSender: async () => null, storedReply: async () => null,
+      labels: () => ({ task: 'Task', untitled: 'Untitled', states: { running: 'Running', waiting: 'Waiting', idle: 'Idle', failed: 'Failed' } }),
+      changed() {},
+    });
+    const posting = cards.post({ executionId: 'execution', roomId: 'room', botId: 'bot', threadRootId: null,
+      taskId: 'child', openerTaskId: 'opener', deviceId, title: 'Fix', requesterName: 'User', botName: 'Buddy',
+      quote: Promise.resolve(undefined), requesterId: 'user' });
+    const expected = deviceId === 'another-device' ? null : { roomId: 'room', botId: 'bot', requesterId: 'user' };
+    expect(cards.taskReturnTarget('child', 'opener')).toEqual(expected);
+    expect(cards.taskReturnTarget('unrelated', 'opener')).toBeNull();
+    expect(cards.taskReturnTarget('child', 'unrelated')).toBeNull();
+    release();
+    await posting;
+    if (expected) expect(cards.taskReturnTarget('child', 'opener')).toMatchObject(expected);
+    else expect(cards.taskReturnTarget('child', 'opener')).toBeNull();
+    stored.card!.createdAt = Date.now() - 8 * 24 * 60 * 60_000;
+    expect(cards.taskReturnTarget('child', 'opener')).toBeNull();
+    stored.card!.createdAt = Date.now();
+    current = false;
+    expect(cards.taskReturnTarget('child', 'opener')).toBeNull();
+  });
+
   it.each([
     { sessionId: 'child', kind: 'reply', threadRootId: 'card' },
     { sessionId: 'opener', kind: 'result', threadRootId: undefined },

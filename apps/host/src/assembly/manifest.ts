@@ -18,11 +18,13 @@ import { makerAgentBinariesFamily } from './maker-agent-binaries.js';
 import { makerAgentResourceSettingsFamily } from './maker-agent-resource-settings.js';
 import { makerAuxiliaryModelsFamily } from './maker-auxiliary-models.js';
 import { makerBackgroundTaskControlAssembly } from './maker-background-task-control.js';
+import { makerChatEmbeddingAssembly } from './maker-chat-embedding.js';
 import { makerCollaborationSettingsFamily } from './maker-collaboration-settings.js';
 import { makerGoalAssembly } from './maker-goal.js';
 import { makerProjectAutomationAssembly } from './maker-project-automation.js';
 import { makerProviderAuthFamily } from './maker-provider-auth.js';
 import { makerSubscriptionPoolFamily } from './maker-subscription-pool.js';
+import { mediaPlanAssembly } from './media-plan.js';
 import { ownerLocationResetAssembly } from './owner-location-resets.js';
 import { pluginAuthorFamily } from './plugin-author.js';
 import { profileFamily } from './profile.js';
@@ -47,11 +49,13 @@ const families = [
   makerAgentResourceSettingsFamily,
   makerAuxiliaryModelsFamily,
   makerBackgroundTaskControlAssembly,
+  makerChatEmbeddingAssembly,
   makerCollaborationSettingsFamily,
   makerGoalAssembly,
   makerProjectAutomationAssembly,
   makerProviderAuthFamily,
   makerSubscriptionPoolFamily,
+  mediaPlanAssembly,
   ownerLocationResetAssembly,
   pluginAuthorFamily,
   profileFamily,

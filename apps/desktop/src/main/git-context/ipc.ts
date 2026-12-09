@@ -74,6 +74,7 @@ import {
   listPrRefs,
   managePrRefs,
   setPrRefsChangedListener,
+  type SessionPrRef,
 } from './prRefsStore.js';
 import {
   createPrStatusBroadcastGate,
@@ -744,6 +745,21 @@ export async function readSessionPrStatuses(
   const refs = (await listPrRefs(sessionId)).slice(0, limit);
   if (refs.length === 0) return [];
   return prStatusService.getStatuses(refs);
+}
+
+export async function readCachedSessionPrStatuses(
+  sessionId: string,
+  limit = 2,
+): Promise<Array<{ ref: SessionPrRef; status?: PrStatusResult }>> {
+  const refs = (await listPrRefs(sessionId)).slice(0, limit);
+  if (refs.length === 0) return [];
+  if (!prStatusService) return refs.map((ref) => ({ ref }));
+  const entries = await prStatusService.getCachedOrWarmStatuses(refs);
+  return refs.map((ref, index) => {
+    const entry = entries[index];
+    void entry?.warmed?.catch(() => undefined);
+    return entry?.status ? { ref, status: entry.status } : { ref };
+  });
 }
 
 export async function readSessionPrStatus(

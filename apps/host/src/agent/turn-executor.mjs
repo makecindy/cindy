@@ -1537,6 +1537,7 @@ export function createTurnExecutor(deps) {
       });
     },
     recordRuntimeControlError(id, data) { historyFor(id).onTurnErrorEvent(id, data, null); },
+    recordStartupError(id, message, requestId) { historyFor(id).recordStartupError(id, message, requestId); },
     isRunning(id) { return turns.get(id)?.running === true; },
     isSettling(id) { const turn = turns.get(id); return turn?.terminal === true && turn.running === true; },
     isInputRunning(id, clientId) {

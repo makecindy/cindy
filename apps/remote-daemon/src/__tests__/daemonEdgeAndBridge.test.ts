@@ -68,7 +68,7 @@ describe('RemoteDaemonServer + RemoteDaemonBridgeClient upgrade continuity', () 
     const tcp = { urls: ['turns:example.test:5349?transport=tcp'], username: 'test', credential: 'test' };
     const loadDesktopVideoIce = vi.fn(async (): Promise<DesktopVideoIceConfig> => ({
       kind: 'grouped', expiresAt: Date.now() + 600_000,
-      groups: [{ region: 'example-tcp', iceServers: [tcp] }, { region: 'example-udp', iceServers: [udp, tcp] }],
+      groups: [{ region: 'example-tcp', iceServers: [tcp], iceTransportPolicy: 'all' }, { region: 'example-udp', iceServers: [udp, tcp], iceTransportPolicy: 'all' }],
     }));
     desktopV1 = new RemoteDaemonBridgeClient({
       rootDir, kind: 'desktop', appVersion: '1.0.0', onInvoke: async () => null, loadDesktopVideoIce,

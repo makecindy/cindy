@@ -1,5 +1,6 @@
 {
   "picker": {
+    "windowUnverified": "コンテキストウィンドウ未確認",
     "nativePermissions": "ローカルアプリ · フルアクセス",
     "clientPermissions": "ローカルアプリ · アプリのツールのみ",
     "adjust": "調整",

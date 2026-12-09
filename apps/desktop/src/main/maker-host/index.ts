@@ -9,6 +9,7 @@ import { observePluginEngineTurn, refreshInstalledPluginApps } from '../cindy-br
 import { readCodexCompactionState } from './compaction-settings-store.js';
 import { configureSessionModelInterfaceStorage, sessionModelInterface } from './session-model-interface.js';
 import { readGeneratedImageEpoch } from '../cindy-media/generatedImageStorage';
+import { readTaskMedia } from '../cindy-media/taskMediaRead.desktop';
 import { resolveHelperSurface } from '../mcp-integrations/helperSurface.js';
 import { applyBotRuntimeToolPolicy } from './botRuntimeToolPolicy.js';
 import { readAgentCapabilityCatalog, type AgentCapabilityQuery } from './agentCapabilityCatalog.js';
@@ -195,6 +196,7 @@ import {
 import { t } from '../i18n.desktop.js';
 import { MACHINE_STATUS_CHANNEL } from '@cindy/device-link';
 import { invokeDeviceValue } from '../maker-ipc/orcaRemoteWorkers.js';
+import { readOrcaReportRecord } from '../maker-ipc/orcaReportRecord.js';
 import { createHistoryRemoteDeps } from '../mcp-integrations/historyDevices.js';
 import { WorktreeManager, WorktreePool } from '../worktree/index.js';
 import { getReadyBinaryPath, getCachedBinaryStatus } from '../agent-binaries/index.js';
@@ -1251,6 +1253,15 @@ export function getMaker(): Maker {
           hasMore: page.hasMore,
         };
       },
+      readLeadReport: async ({ leadSessionId, reportId, offset }) => {
+        const owner = getCurrentDbClientSnapshot();
+        if (!owner || isAppSessionBoundaryPending()) throw new Error('Account data is unavailable');
+        const page = await readOrcaReportRecord({ leadSessionId, reportId, offset });
+        if (isAppSessionBoundaryPending() || getCurrentDbClientSnapshot() !== owner) {
+          throw new Error('Account changed');
+        }
+        return page ? { ...page } : null;
+      },
       dispatchInterAgentMessage,
       captureLocalWorkerReport,
       workerReportQueue: {
@@ -2243,6 +2254,7 @@ export function getMaker(): Maker {
           maxPages: lastPage,
           maxInputBytes: REMOTE_AGENT_PDF_MAX_BYTES,
         }),
+        readTaskMedia,
         isGroupAssigned: (sessionId) => {
           const binding = readProviderGroupBinding(sessionId);
           return binding !== null && !isPluginGroupProviderId(binding.providerId);

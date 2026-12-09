@@ -65,6 +65,7 @@ function harness() {
     setExecutionPaused: (id: string, value: boolean) => { if (value) held.add(id); else held.delete(id); },
     onInteractionResolved: vi.fn(),
     onBotCapabilityRefreshReady: vi.fn(),
+    refreshTailRecovery: vi.fn(),
   };
   const listeners = new Map<string, InteractionResolver>();
   const entries = new Map();

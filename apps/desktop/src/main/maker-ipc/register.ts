@@ -669,7 +669,7 @@ import { materializeSshRemoteMedia } from '../file-browser/ssh-media.js';
 import { readGeneratedImageFile, MAX_GENERATED_IMAGE_BYTES } from '../cindy-media/generatedMedia.js';
 import { createDesktopGeneratedImageDelivery } from '../cindy-media/generatedImageDelivery.desktop.js';
 import { authorizeSharedTaskHistory, liveSharedTaskTarget } from '../remote-agent/controller/providerShareTaskLocation.js';
-import { findReceivedShare, parseProviderShareAgentDeviceId, providerShareAccessEpoch, providerShareReceivedChangeSequence, resolveRemoteAgentTarget, resolveRemoteAgentTargetWhenReady } from '../device-link/providerShareGuest.js';
+import { assertReceivedShareNotRemoved, findReceivedShare, parseProviderShareAgentDeviceId, providerShareAccessEpoch, providerShareReceivedChangeSequence, resolveRemoteAgentTarget, resolveRemoteAgentTargetWhenReady } from '../device-link/providerShareGuest.js';
 import { readReceivedProviderShareQuota } from '../device-link/providerShareRuntime.js';
 import { setGeneratedImageRecovery } from '../cindy-media/generatedImageRecovery.js';
 import {
@@ -729,41 +729,31 @@ import { finalizePlainPreview, messageToCamel, setSessionRuntimeProjector } from
 import { visibleMessageText, visibleMessageTextForConversationSearch } from '../localDb/conversationSearch.pure.js';
 import { buildReviewPrompt } from '../reviewer/reviewPrompt.js';
 import { resolveReviewScope, withSessionReviewWorkspace } from '../git-review/scopeResolver.js';
-import { selectReviewWorkspace, shouldSelectReviewWorkspace } from '../reviewer/reviewWorkspaceSelection.js';
+import { selectReviewWorkspace } from '../reviewer/reviewWorkspaceSelection.js';
 import {
   additionalReviewRepositoriesAreCurrent,
   loadAdditionalReviewRepositories,
   resolveReviewRepoRoot,
-  type LoadedReviewRepository,
-  type SkippedReviewRepository,
 } from '../reviewer/reviewAdditionalRepositories.js';
 import {
-  listReviewHistoricalAttachments,
-  loadReviewEvidence,
+  desktopReviewEvidence,
   readReviewContextFingerprint,
+  resolveReviewArtifactPath,
   reviewBranchBaselineIsCurrent,
   reviewWorkspaceFingerprintIsCurrent,
-  resolveReviewArtifactPath,
-  SensitiveReviewPathError,
-} from '../reviewer/reviewEvidence.js';
-import {
-  authorizeReviewExplicitArtifacts,
-  ReviewArtifactAuthorizationError,
-  type ReviewArtifactConfirmationItem,
-} from '../reviewer/reviewArtifactAuthorization.js';
+} from '../reviewer/reviewEvidence.desktop.js';
+import { prepareReviewEvidence, rethrowReviewPreparationError, verifyReviewSource } from '../reviewer/reviewPreparationCore.js';
+import type { ReviewArtifactConfirmationItem } from '../reviewer/reviewArtifactAuthorization.js';
 import { confirmReviewArtifacts } from '../reviewer/confirmReviewArtifacts.js';
 import { configureOutboundReviewPreparation } from './reviewOutboundInput.js';
 import { assertRemoteBotInvocationAllowed } from '../device-link/remoteBotSessionBoundary.js';
-import {
-  cleanupOrphanedReviewArtifactSnapshots,
-  prepareStableReviewArtifactSnapshots,
-} from '../reviewer/reviewArtifactSnapshot.js';
+import { cleanupOrphanedReviewArtifactSnapshots } from '../reviewer/reviewArtifactSnapshot.js';
 import {
   fingerprintReviewArtifacts,
   ReviewArtifactFingerprintChangedError,
   ReviewArtifactFingerprintLimitError,
 } from '../reviewer/reviewArtifactFingerprint.js';
-import { reviewChangeSetContentPaths, usableReviewChangeSet } from '../reviewer/reviewEvidenceSafety.js';
+import { reviewChangeSetContentPaths } from '../reviewer/reviewEvidenceSafety.js';
 import { enforceReviewCreateOptions } from '../reviewer/reviewSessionPolicy.js';
 import { reviewSourceIdentityMatches } from '../reviewer/reviewSourceIdentity.js';
 import { buildReviewSessionTitle } from '../reviewer/reviewSessionTitle.js';
@@ -1620,7 +1610,6 @@ import { registerMakerSessionSendHandler } from './sessionSendHandler.js';
 import {
   registerReviewStartHandler,
   ReviewPreconditionError,
-  type ReviewFailureReason,
 } from './reviewStartHandler.js';
 import { registerStopAgentTaskHandler } from './stopAgentTaskHandler.js';
 import { createPiSubagentControl } from './piSubagentControlCore.js';
@@ -1950,7 +1939,9 @@ import {
   type MainOwnedInputBoundaryStamp,
 } from './mobileClientPromptNote.js';
 import { buildWireMessageSourceNote, readWireSourceDevice } from './messageSourceNote.js';
+import { readOrcaReportRecord } from './orcaReportRecord.js';
 import {
+  readExpectedTailRecoveryId,
   resolveAgentSendToSessionHint,
   resolveAgentSessionReadHint,
   type AgentSendToSessionHint,
@@ -1979,7 +1970,7 @@ import { createRemoteWorkingDirGuard } from '../device-link/remote-workdir-guard
 import { assertReviewSessionExternalInputAllowed } from '../reviewer/reviewSessionInputPolicy.js';
 import { createWorkerTurnStartSequencer } from './workerTurnStartSequencer.js';
 import { createBusinessSessionId } from '../sessionIds.js';
-import { forkSessionAtMessage } from '../maker-orchestration/fork.js';
+import { forkSessionAtMessage } from '../maker-orchestration/fork.desktop.js';
 import {
   isSessionAutoTitleEligible,
   refineCreatedTaskTitle,
@@ -4364,6 +4355,7 @@ interface OrcaCollabService {
       }
     | { ok: false; errorCode: string; message: string }
   >;
+  readReport: NonNullable<OrcaMcpDeps['readReport']>;
   switchFocus: (params: {
     leadSessionId: string;
     workerIdOrLabel: string;
@@ -5994,6 +5986,9 @@ function resolveSwitchedSessionVendorOptions(sessionId: string): Record<string, 
 }
 let gitSnapshotCoordinator: GitSnapshotCoordinator | null = null;
 const sessionTurnActivityTracker = new SessionTurnActivityTracker();
+sessionTurnActivityTracker.addDispatchBoundaryIdleObserver((sessionId) => {
+  queueMicrotask(() => agentInputCoordinatorHolder?.refreshTailRecovery(sessionId));
+});
 const sessionListActivityTracker = new SessionListActivityTracker((sessionId, atMs) => {
   void touchSessionActivityInDb(sessionId, atMs, true);
 });
@@ -6341,7 +6336,7 @@ export async function acquirePendingAgentSwitchForDirectSend(
   return { release: lease.release, selection: lease.selection };
 }
 
-async function pinRoutedLocalSource(sessionId: string, providerId: string, accountId: string | undefined, replace = false): Promise<void> {
+async function pinRoutedLocalAccount(sessionId: string, providerId: string, accountId: string | undefined, replace = false): Promise<void> {
   if (accountId) {
     if (pluginEngineKeyFromProviderId(providerId)) {
       await bindSessionPluginEngineAccount(sessionId, providerId, accountId, { replace }).catch(() => false);
@@ -6349,7 +6344,16 @@ async function pinRoutedLocalSource(sessionId: string, providerId: string, accou
       await bindSessionSubscriptionAccount(sessionId, providerId, accountId, { replace }).catch(() => false);
     }
   }
+}
+
+async function releaseRoutedLocalProviderGroup(sessionId: string, providerId: string): Promise<void> {
+  if (readProviderGroupBinding(sessionId)) await writeProviderGroupBinding(sessionId, null).catch(() => undefined);
   if (readProviderGroup(providerId)) await markProviderGroupReleased(sessionId, { providerId }).catch(() => undefined);
+}
+
+async function pinRoutedLocalSource(sessionId: string, providerId: string, accountId: string | undefined, replace = false): Promise<void> {
+  await pinRoutedLocalAccount(sessionId, providerId, accountId, replace);
+  await releaseRoutedLocalProviderGroup(sessionId, providerId);
 }
 
 function routedLocalAccountStep(
@@ -10625,11 +10629,35 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     try {
       const db = getDbClient().drizzle;
       const [efRow] = await db
-        .select({ effort: sessions.effort, fastMode: sessions.fastMode })
+        .select({ effort: sessions.effort, fastMode: sessions.fastMode, createdBySession: sessions.createdBySession })
         .from(sessions)
         .where(eq(sessions.id, session.id))
         .limit(1);
       assertAccess?.();
+      const initiator = parseSessionCreatedBy(efRow?.createdBySession ?? null);
+      if (initiator && !initiator.deviceId && !initiator.botId) {
+        const initiatorSessionId = initiator.sessionId;
+        const runtimeSession = session as Session & {
+          sendToSessionHint?: AgentSendToSessionHint;
+          readSendToSessionHint?: () => Promise<AgentSendToSessionHint | undefined>;
+          sendToSessionInitiatorId?: string;
+        };
+        const baseReadHint = runtimeSession.readSendToSessionHint;
+        Object.assign(session, {
+          sendToSessionInitiatorId: initiatorSessionId,
+          ...(runtimeSession.sendToSessionHint
+            ? { sendToSessionHint: { ...runtimeSession.sendToSessionHint, initiatorSessionId } }
+            : {}),
+          ...(baseReadHint
+            ? {
+                readSendToSessionHint: async () => {
+                  const fresh = await baseReadHint();
+                  return fresh ? { ...fresh, initiatorSessionId } : undefined;
+                },
+              }
+            : {}),
+        });
+      }
       if (runtimeOverride) {
         setSessionEffort(session.id, runtimeOverride.effort);
         setSessionFastMode(session.id, runtimeOverride.fastMode);
@@ -11490,6 +11518,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     promise: ReturnType<typeof readWorkerAgentLocations>;
   } | undefined;
   const readControlledCatalog = createControlledModelCatalogReader({
+    assertReceivedShareNotRemoved,
     isAccessRevokedByPeer,
     assertCaller: () => {
       const caller = getDeviceLinkInvokeContext();
@@ -12030,120 +12059,50 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         );
       }
 
-      let evidence!: Awaited<ReturnType<typeof loadReviewEvidence>>;
-      let primaryRepoRoot: string | null = null;
-      let additionalRepositories: LoadedReviewRepository[] = [];
-      let skippedRepositories: SkippedReviewRepository[] = [];
-      let uncheckedTaskDirs = 0;
-      let workspaceSelected = false;
-      let historyCaptureIncomplete = false;
-      let sourceArtifactFingerprint = '';
-      let authorizedArtifactPaths: string[] = [];
-      let cleanupPreparedArtifacts: (() => Promise<void>) | null = null;
       let cleanupRemoteAttachments: (() => Promise<void>) | null = null;
       let acceptRemoteAttachments: (() => void) | null = null;
-      try {
-        if (isDeviceLinkInvoke() && request.attachments.length) {
-          const remote = await prepareRemoteReviewAttachments(
-            request, reviewerSessionId, materializeQueuedOssAttachmentsDeferred,
-          );
-          request.attachments = remote.attachments;
-          acceptRemoteAttachments = remote.onAccepted;
-          cleanupRemoteAttachments = remote.cleanup;
-          cleanupPreparedArtifacts = remote.cleanup;
-        }
-        const prepareEvidence = async () => {
-          const historicalAttachments = await listReviewHistoricalAttachments(source.id);
-          const explicitArtifactGrant = await authorizeReviewExplicitArtifacts({
-            workingDir: sourceWorkingDir,
-            focus: request.focus,
-            attachments: [...request.attachments, ...historicalAttachments],
-            resolvePath: resolveReviewArtifactPath,
-            confirm: (items) => confirmReviewExternalArtifacts(event as IpcMainInvokeEvent, items),
-          });
-          authorizedArtifactPaths = explicitArtifactGrant.paths;
-          const prepared = await prepareStableReviewArtifactSnapshots({
-            workingDir: sourceWorkingDir,
-            grant: explicitArtifactGrant,
-            owner: reviewRunOwner,
-            prepare: (snapshotGrant) =>
-              inReviewWorkspace(() => loadReviewEvidence({
-                sourceSessionId: source.id,
-                workingDir: sourceWorkingDir,
-                focus: request.focus,
-                attachments: request.attachments,
-                explicitArtifactGrant: snapshotGrant,
-              })),
-          });
-          cleanupPreparedArtifacts = async () => {
-            try {
-              await prepared.cleanup();
-            } finally {
-              await cleanupRemoteAttachments?.();
-            }
-          };
-          evidence = prepared.value;
-          sourceArtifactFingerprint = prepared.fingerprint;
-        };
-        await prepareEvidence();
-        primaryRepoRoot = await resolveReviewRepoRoot(sourceWorkingDir);
-        const additional = await loadAdditionalReviewRepositories({
-          sourceSessionId: source.id,
-          primaryRoot: primaryRepoRoot ?? sourceWorkingDir,
-          touchedDirs: await listSessionTouchedDirsLive(source.id),
+      if (isDeviceLinkInvoke() && request.attachments.length) {
+        const remote = await prepareRemoteReviewAttachments(
+          request, reviewerSessionId, materializeQueuedOssAttachmentsDeferred,
+        ).catch(rethrowReviewPreparationError);
+        request.attachments = remote.attachments;
+        acceptRemoteAttachments = remote.onAccepted;
+        cleanupRemoteAttachments = remote.cleanup;
+      }
+      const {
+        evidence,
+        workingDir: preparedWorkingDir,
+        primaryRepoRoot,
+        additionalRepositories,
+        skippedRepositories,
+        uncheckedTaskDirs,
+        workspaceSelected,
+        historyCaptureIncomplete,
+        sourceArtifactFingerprint,
+        authorizedArtifactPaths,
+        cleanup: cleanupPreparedArtifacts,
+      } = await prepareReviewEvidence({
+        sourceSessionId: source.id,
+        workingDir: sourceWorkingDir,
+        focus: request.focus,
+        attachments: request.attachments,
+        deviceLinkInvoke: isDeviceLinkInvoke(),
+        releaseInputAttachments: cleanupRemoteAttachments,
+      }, {
+        evidence: desktopReviewEvidence,
+        owner: reviewRunOwner,
+        confirmArtifacts: (items) => confirmReviewExternalArtifacts(event as IpcMainInvokeEvent, items),
+        selectWorkspace: (workingDir) => selectReviewWorkspace(event as IpcMainInvokeEvent, workingDir),
+        inReviewWorkspace: (workingDir, task) => withSessionReviewWorkspace(source.id, workingDir, task),
+        resolveRepoRoot: (dir) => resolveReviewRepoRoot(dir),
+        listTouchedDirs: (sourceSessionId) => listSessionTouchedDirsLive(sourceSessionId),
+        loadAdditionalRepositories: (input) => loadAdditionalReviewRepositories({
+          ...input,
+          evidence: desktopReviewEvidence,
           warn: (message, fields) => log.warn(message, { sourceSessionId: source.id, ...fields }),
-        });
-        additionalRepositories = additional.repos;
-        skippedRepositories = additional.skipped;
-        uncheckedTaskDirs = additional.uncheckedDirs;
-        if (
-          additionalRepositories.length === 0 &&
-          shouldSelectReviewWorkspace(evidence, isDeviceLinkInvoke())
-        ) {
-          const selectedDir = await selectReviewWorkspace(event as IpcMainInvokeEvent, sourceWorkingDir);
-          if (!selectedDir) throwIpcError('MUTATION_CANCELLED', 'Review workspace selection cancelled');
-          workspaceSelected = true;
-          if (path.resolve(selectedDir) !== path.resolve(sourceWorkingDir)) {
-            await cleanupPreparedArtifacts?.();
-            sourceWorkingDir = selectedDir;
-            await prepareEvidence();
-          }
-        }
-        const historicalChangeSet = evidence.changeSet;
-        evidence.changeSet = usableReviewChangeSet(evidence.changeSet, sourceWorkingDir, {
-          hasGitBaseline: !!evidence.workspaceFingerprint,
-          hasExplicitArtifacts: evidence.artifacts.length > 0 || workspaceSelected,
-        });
-        historyCaptureIncomplete = !!historicalChangeSet && !evidence.changeSet;
-        if (workspaceSelected) evidence.changeSet = null;
-      } catch (error) {
-        await cleanupPreparedArtifacts?.();
-        if (
-          error instanceof ReviewArtifactAuthorizationError ||
-          error instanceof SensitiveReviewPathError
-        ) {
-          throwIpcError('PERMISSION_DENIED', error.message);
-        }
-        throw error;
-      }
-      if (
-        evidence.context.length === 0 &&
-        !evidence.workspace?.dirty &&
-        !evidence.branch &&
-        !evidence.changeSet &&
-        evidence.artifacts.length === 0 &&
-        additionalRepositories.length === 0 &&
-        !request.focus &&
-        !workspaceSelected
-      ) {
-        await cleanupPreparedArtifacts?.();
-        throwIpcError(
-          'INVALID_PARAMS',
-          evidence.branchUnavailableReason
-            ? `Review could not load this branch's changes (${evidence.branchUnavailableReason})`
-            : 'The current task has no reviewable content yet',
-        );
-      }
+        }),
+      });
+      sourceWorkingDir = preparedWorkingDir;
       let builtPrompt: ReturnType<typeof buildReviewPrompt>;
       try {
         builtPrompt = buildReviewPrompt({
@@ -12282,6 +12241,23 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               .limit(1);
             return currentSource ?? null;
           };
+          const sourceVerification = {
+            sourceIdentityMatches: async () =>
+              reviewSourceIdentityMatches(source, await readCurrentSourceIdentity()),
+            sourceHasActiveTurn: () => sourceHasActiveTurn(source.id),
+            readContextFingerprint: () => readReviewContextFingerprint(source.id),
+            workspaceFingerprintIsCurrent: () => inReviewWorkspace(() => reviewWorkspaceFingerprintIsCurrent(
+              source.id,
+              evidence.workspaceFingerprint,
+            )),
+            branchBaselineIsCurrent: () =>
+              inReviewWorkspace(() => reviewBranchBaselineIsCurrent(source.id, evidence.branch)),
+            additionalRepositoriesAreCurrent: () =>
+              additionalReviewRepositoriesAreCurrent(source.id, additionalRepositories, desktopReviewEvidence),
+            authorizedArtifactsAreCurrent: () =>
+              artifactFingerprintIsCurrent(authorizedArtifactPaths, sourceArtifactFingerprint),
+            completeArtifactsAreCurrent: () => completeArtifactFingerprintIsCurrent(),
+          };
 
           return {
             message: reviewMessage as UserMessage,
@@ -12302,136 +12278,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               makerMemoryEnabled: false,
               ...(readRoots.size > 0 ? { extraDirs: [...readRoots] } : {}),
             }),
-            verifyBeforeStart: async (): Promise<ReviewFailureReason | null> => {
-              if (!reviewSourceIdentityMatches(source, await readCurrentSourceIdentity())) {
-                return {
-                  code: 'source-workspace-changed',
-                  message:
-                    'The source task workspace changed before Review started. Run /review again in the current workspace.',
-                };
-              }
-              if (
-                (await sourceHasActiveTurn(source.id)) ||
-                (await readReviewContextFingerprint(source.id)) !== evidence.contextFingerprint
-              ) {
-                return {
-                  code: 'source-conversation-changed',
-                  message:
-                    'The task conversation changed before Review started. Run /review again for the current context.',
-                };
-              }
-              if (
-                !(await inReviewWorkspace(() => reviewWorkspaceFingerprintIsCurrent(
-                  source.id,
-                  evidence.workspaceFingerprint,
-                )))
-              ) {
-                return {
-                  code: 'source-files-changed',
-                  message:
-                    'The task files changed before Review started. Run /review again for the current result.',
-                };
-              }
-              if (!(await inReviewWorkspace(() => reviewBranchBaselineIsCurrent(source.id, evidence.branch)))) {
-                return {
-                  code: 'source-files-changed',
-                  message:
-                    'The branch comparison base changed before Review started. Run /review again for the current result.',
-                };
-              }
-              if (!(await additionalReviewRepositoriesAreCurrent(source.id, additionalRepositories))) {
-                return {
-                  code: 'source-files-changed',
-                  message:
-                    'Files in another reviewed repository changed before Review started. Run /review again for the current result.',
-                };
-              }
-              if (
-                !(await artifactFingerprintIsCurrent(
-                  authorizedArtifactPaths,
-                  sourceArtifactFingerprint,
-                ))
-              ) {
-                return {
-                  code: 'artifact-changed',
-                  message:
-                    'A review artifact changed before Review started. Run /review again for the current result.',
-                };
-              }
-              if (!(await completeArtifactFingerprintIsCurrent())) {
-                return {
-                  code: 'artifact-changed',
-                  message:
-                    'A review artifact changed before Review started. Run /review again for the current result.',
-                };
-              }
-              return null;
-            },
-            verifyBeforePublish: async (): Promise<ReviewFailureReason | null> => {
-              if (!reviewSourceIdentityMatches(source, await readCurrentSourceIdentity())) {
-                return {
-                  code: 'source-workspace-changed',
-                  message:
-                    'The source task workspace changed while Review was running. Run /review again in the current workspace.',
-                };
-              }
-              if (
-                (await sourceHasActiveTurn(source.id)) ||
-                (await readReviewContextFingerprint(source.id)) !== evidence.contextFingerprint
-              ) {
-                return {
-                  code: 'source-conversation-changed',
-                  message:
-                    'The task conversation changed while Review was running. Run /review again for the current context.',
-                };
-              }
-              if (
-                !(await inReviewWorkspace(() => reviewWorkspaceFingerprintIsCurrent(
-                  source.id,
-                  evidence.workspaceFingerprint,
-                )))
-              ) {
-                return {
-                  code: 'source-files-changed',
-                  message:
-                    'The task files changed while Review was running. Run /review again for the current result.',
-                };
-              }
-              if (!(await inReviewWorkspace(() => reviewBranchBaselineIsCurrent(source.id, evidence.branch)))) {
-                return {
-                  code: 'source-files-changed',
-                  message:
-                    'The branch comparison base changed while Review was running. Run /review again for the current result.',
-                };
-              }
-              if (!(await additionalReviewRepositoriesAreCurrent(source.id, additionalRepositories))) {
-                return {
-                  code: 'source-files-changed',
-                  message:
-                    'Files in another reviewed repository changed while Review was running. Run /review again for the current result.',
-                };
-              }
-              if (
-                !(await artifactFingerprintIsCurrent(
-                  authorizedArtifactPaths,
-                  sourceArtifactFingerprint,
-                ))
-              ) {
-                return {
-                  code: 'artifact-changed',
-                  message:
-                    'A review artifact changed while Review was running. Run /review again for the current result.',
-                };
-              }
-              if (!(await completeArtifactFingerprintIsCurrent())) {
-                return {
-                  code: 'artifact-changed',
-                  message:
-                    'A review artifact changed while Review was running. Run /review again for the current result.',
-                };
-              }
-              return null;
-            },
+            verifyBeforeStart: () =>
+              verifyReviewSource('start', evidence.contextFingerprint, sourceVerification),
+            verifyBeforePublish: () =>
+              verifyReviewSource('publish', evidence.contextFingerprint, sourceVerification),
           };
         },
       };
@@ -12622,11 +12472,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const session = maker.getSession(sessionId) as (Session & {
       sendToSessionHint?: AgentSendToSessionHint;
       readSendToSessionHint?: () => Promise<AgentSendToSessionHint | undefined>;
+      sendToSessionInitiatorId?: string;
     }) | null | undefined;
+    const initiatorSessionId = session?.sendToSessionInitiatorId ?? session?.sendToSessionHint?.initiatorSessionId;
     const confirm = (hint: AgentSendToSessionHint | undefined) => {
       if (maker.getSession(sessionId) !== session) return undefined;
       const pending = receiver === 'send' ? agentSwitchPending.get(sessionId) : undefined;
-      return pending && pending.targetAgentKind !== hint?.agentKind ? undefined : hint;
+      if (pending && pending.targetAgentKind !== hint?.agentKind) return undefined;
+      return hint && initiatorSessionId && !hint.initiatorSessionId
+        ? { ...hint, initiatorSessionId }
+        : hint;
     };
     return session?.readSendToSessionHint
       ? session.readSendToSessionHint().then(confirm) : confirm(session?.sendToSessionHint);
@@ -12686,10 +12541,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     relocateNativeHistory: createNativeHistoryRelocator(app.getPath('userData'), remoteBackgroundInvoke),
     resolveProviderGroupTarget: (sessionId, target) =>
       providerGroupService ? providerGroupService.resolveSwitchTarget(sessionId, target) : Promise.resolve(null),
-    clearProviderGroupBinding: async (sessionId) => {
-      if (readProviderGroupBinding(sessionId)) {
-        await writeProviderGroupBinding(sessionId, null);
+    clearProviderGroupBinding: async (sessionId, options) => {
+      const binding = readProviderGroupBinding(sessionId);
+      if (!binding) return;
+      const keep = options?.keepLocalBinding;
+      if (
+        keep
+        && binding.memberKey === 'local'
+        && binding.providerId === keep.providerId
+        && (binding.groupDeviceId ?? null) === keep.agentDeviceId
+      ) {
+        return;
       }
+      await writeProviderGroupBinding(sessionId, null);
     },
     withSessionLock: withSendToSessionLock,
     canSwitchCompletedAutomationSession: async (sessionId, returningToBuiltin) => {
@@ -13711,7 +13575,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   }
 
   async function sendUserMessageWithAwaitedGitBaseline(
-    session: Session & { sendToSessionHint?: AgentSendToSessionHint },
+    session: Session & {
+      sendToSessionHint?: AgentSendToSessionHint;
+      readSendToSessionHint?: () => Promise<AgentSendToSessionHint | undefined>;
+      sendToSessionInitiatorId?: string;
+    },
     message: string,
     anchorClientId: string,
     opts: SessionSendOptions,
@@ -13750,12 +13618,21 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             pendingHandoff,
           ) as UserMessage)
         : { type: 'user', content: message };
-      const sourceNote = source && shouldPrependMobileClientPromptNote(message, session.agentKind)
+      const shouldBuildSourceNote = Boolean(source && shouldPrependMobileClientPromptNote(message, session.agentKind));
+      const rawSourceSendHint = shouldBuildSourceNote
+        ? (session.readSendToSessionHint ? await session.readSendToSessionHint() : session.sendToSessionHint)
+        : undefined;
+      const sourceInitiatorId = session.sendToSessionInitiatorId ?? session.sendToSessionHint?.initiatorSessionId;
+      const resolvedSourceSendHint =
+        rawSourceSendHint && sourceInitiatorId && !rawSourceSendHint.initiatorSessionId
+          ? { ...rawSourceSendHint, initiatorSessionId: sourceInitiatorId }
+          : rawSourceSendHint;
+      const sourceNote = shouldBuildSourceNote
         ? buildWireMessageSourceNote(
-            { origin: source.origin, sourcePlugin: source.sourcePlugin, autoReviewUserText: source.autoReviewUserText },
+            { origin: source!.origin, sourcePlugin: source!.sourcePlugin, autoReviewUserText: source!.autoReviewUserText },
             {
-              visibleText: source.persistedText ?? message,
-              sendToSession: session.sendToSessionHint,
+              visibleText: source!.persistedText ?? message,
+              sendToSession: resolvedSourceSendHint,
             },
           )
         : null;
@@ -14010,19 +13887,48 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     };
 
     let dispatchCompanionLink: { role?: string | null; botId?: string | null } | undefined;
-    const rejectUnsupportedTarget = async (sessionId: string) => {
+    let groupTaskReturn: BotAuthorizationInputGuard | undefined;
+    const returnSender = localSessionTool && dispatcherSessionId ? maker.getSession(dispatcherSessionId) : undefined;
+    const readTargetLink = async (sessionId: string) => {
       const [link] = await getDbClient().drizzle
         .select({ role: botSessionLinks.role, botId: botSessionLinks.botId })
         .from(botSessionLinks).where(eq(botSessionLinks.sessionId, sessionId)).limit(1);
+      return link;
+    };
+    const rejectUnsupportedTarget = async (sessionId: string) => {
+      const link = await readTargetLink(sessionId);
       dispatchCompanionLink = link;
       if (link?.role === 'group' && !hostDispatch) {
-        return {
+        if (!groupTaskReturn && returnSender && dispatcherSessionId && link.botId && !origin && !sourcePlugin) {
+          const proof = botGroupChatServiceHolder?.captureTaskReturn?.(dispatcherSessionId, sessionId, link.botId);
+          if (proof) {
+            const previousGuard = params.authorizationGuard;
+            const assertCurrent = () => {
+              if (maker.getSession(dispatcherSessionId) !== returnSender || returnSender.getStatus() !== 'active' || returnSender.remoteHostId)
+                throw new Error('GROUP_TASK_RETURN_UNAVAILABLE');
+              previousGuard?.assertCurrent();
+              proof.assertCurrent();
+            };
+            groupTaskReturn = { assertCurrent, validate: async () => {
+              await assertTaskActionCurrent();
+              await previousGuard?.validate();
+              await proof.validate();
+              const fresh = await readTargetLink(sessionId);
+              if (fresh?.role !== 'group' || fresh.botId !== link.botId) throw new Error('GROUP_TASK_RETURN_UNAVAILABLE');
+              assertCurrent();
+            } };
+          }
+        }
+        const allowed = groupTaskReturn && await groupTaskReturn.validate().then(() => true, () => false);
+        if (!allowed) return {
           ok: false as const,
           errorCode: 'UNSUPPORTED_CAPABILITY' as const,
           message: 'This is an internal group session and does not accept external cross-task messages. '
             + 'The message was not delivered and would not appear in the group chat. '
             + 'Ask the user to send it in the group chat instead.',
         };
+        params = { ...params, forceQueue: true, resumeWithStoredPermissionMode: true,
+          autoReviewUserText: { kind: 'agent-request' }, authorizationGuard: groupTaskReturn };
       }
       if (!isShadowedCompanionSession(link, isCompanionShadowed)) return null;
       return {
@@ -14624,6 +14530,32 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               error: err instanceof Error ? err.message : String(err),
             });
           }
+        }
+        if (createdBySession && !createdBySession.deviceId && !createdBySession.botId) {
+          const initiatorSessionId = createdBySession.sessionId;
+          const runtimeSession = session as Session & {
+            sendToSessionHint?: AgentSendToSessionHint;
+            readSendToSessionHint?: () => Promise<AgentSendToSessionHint | undefined>;
+            sendToSessionInitiatorId?: string;
+          };
+          const baseReadHint =
+            runtimeSession.sendToSessionInitiatorId === initiatorSessionId
+              ? undefined
+              : runtimeSession.readSendToSessionHint;
+          Object.assign(session, {
+            sendToSessionInitiatorId: initiatorSessionId,
+            ...(runtimeSession.sendToSessionHint
+              ? { sendToSessionHint: { ...runtimeSession.sendToSessionHint, initiatorSessionId } }
+              : {}),
+            ...(baseReadHint
+              ? {
+                  readSendToSessionHint: async () => {
+                    const fresh = await baseReadHint();
+                    return fresh ? { ...fresh, initiatorSessionId } : undefined;
+                  },
+                }
+              : {}),
+          });
         }
         const clientId = createId();
         createdPreviewSessionId = session.id;
@@ -20195,7 +20127,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               localSubscriptionAccount: routedLocalAccountStep(sid, providerId, accountId, accountChanges === true, commitLocalRoute),
             } : {}),
           }),
-        pinLocalSource: (sid, { providerId, accountId }) => pinRoutedLocalSource(sid, providerId, accountId),
+        pinLocalSource: (sid, { providerId, accountId }) => pinRoutedLocalAccount(sid, providerId, accountId),
+        releaseLocalProviderGroup: releaseRoutedLocalProviderGroup,
         writeSwitchNote: async (sid, note, clientId) => {
           await createDbMessage(sid, {
             clientId,
@@ -21349,6 +21282,36 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           errorCode: 'INTERNAL',
           message: err instanceof Error ? err.message : String(err),
         };
+      }
+    },
+    readReport: async ({ leadSessionId, reportId, offset }) => {
+      try {
+        const { assertCurrent } = await captureOrcaTaskAuthority();
+        if (isAppSessionBoundaryPending()) {
+          return { ok: false, errorCode: 'HOST_NOT_READY', message: 'Account is switching' };
+        }
+        const row = await getSessionRowSnapshotStrict(leadSessionId);
+        await assertCurrent();
+        if (!row || row.status !== 'active' || row.orcaRole === 'worker' || row.orcaRemoteLead) {
+          return { ok: false, errorCode: 'LEAD_NOT_SUPPORTED', message: '当前 session 类型不支持作为 Lead。' };
+        }
+        const page = await readOrcaReportRecord({ leadSessionId, reportId, offset });
+        await assertCurrent();
+        if (isAppSessionBoundaryPending()) {
+          return { ok: false, errorCode: 'HOST_NOT_READY', message: 'Account is switching' };
+        }
+        return page
+          ? { ok: true, page: { ...page } }
+          : { ok: false, errorCode: 'REPORT_NOT_FOUND', message: '本任务里没有这个编号的回报。' };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        const code = err instanceof PluginTaskError ? err.code : undefined;
+        const errorCode = code === 'PERMISSION_DENIED'
+          ? 'PERMISSION_DENIED'
+          : code === 'HOST_NOT_READY' || isDbClientNotReadyError(err)
+            ? 'HOST_NOT_READY'
+            : 'INTERNAL';
+        return { ok: false, errorCode, message };
       }
     },
     switchFocus: async ({ leadSessionId, workerIdOrLabel }) => {
@@ -25247,6 +25210,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     async (_e, sessionId: unknown, opts?: unknown) => {
       const sid = requireSessionId(sessionId);
       await assertRemoteInputControlBoundary(sid, isDeviceLinkInvoke(), opts);
+      const expectedTailRecoveryId = readExpectedTailRecoveryId(opts);
+      if (expectedTailRecoveryId === null) throwIpcError('INVALID_PARAMS', 'expectedTailRecoveryId is invalid');
       const confirmedRecoveryClientId =
         opts && typeof opts === 'object' && 'confirmedRecoveryClientId' in opts
         && typeof opts.confirmedRecoveryClientId === 'string' && opts.confirmedRecoveryClientId.trim().length > 0
@@ -25265,16 +25230,18 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (!agentSwitchPending.get(sid) || agentSwitchPending.revision?.(sid) !== revision) {
           return inputCoordinator.getProjection(sid);
         }
-        return inputCoordinator.retryLastError(sid, expected, revision, { ownerConfirmed, confirmedRecoveryClientId });
+        return inputCoordinator.retryLastError(sid, expected, revision, { ownerConfirmed, confirmedRecoveryClientId, expectedTailRecoveryId });
       }
-      return inputCoordinator.retryLastError(sid, undefined, undefined, { ownerConfirmed, confirmedRecoveryClientId });
+      return inputCoordinator.retryLastError(sid, undefined, undefined, { ownerConfirmed, confirmedRecoveryClientId, expectedTailRecoveryId });
     },
   );
 
   ipcMain.handle(MAKER_INVOKE.INPUT_CLEAR_ERROR, async (_e, sessionId: unknown, opts?: unknown) => {
     const sid = requireSessionId(sessionId);
     await assertRemoteInputControlBoundary(sid, isDeviceLinkInvoke(), opts);
-    return inputCoordinator.clearError(sid);
+    const expectedTailRecoveryId = readExpectedTailRecoveryId(opts);
+    if (expectedTailRecoveryId === null) throwIpcError('INVALID_PARAMS', 'expectedTailRecoveryId is invalid');
+    return inputCoordinator.clearError(sid, { expectedTailRecoveryId });
   });
 
   ipcMain.handle(
@@ -27235,6 +27202,7 @@ function broadcastToAllWindows(
     if (getPendingInteractionsForSession(sessionId).length === 0) {
       dismissSessionInteractionNotifications(sessionId);
     }
+    queueMicrotask(() => agentInputCoordinatorHolder?.refreshTailRecovery(sessionId));
   }
   const ownerStamp = ownerScope ? ownerScope.ownerStamp : getActiveDataOwnerPushStamp();
   if (

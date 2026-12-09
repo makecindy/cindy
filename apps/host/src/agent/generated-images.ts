@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { AgentEvent } from '@cindy/maker-core';
 import { createGeneratedImageStorage } from '../../../desktop/src/main/cindy-media/generatedImageStorageCore.js';
 import {
@@ -30,8 +31,9 @@ export function createHostGeneratedImages(deps: {
   registerProfileRelease: (resumeRecovery: () => Promise<void>) => void;
 }) {
   const log = createLogger('generated-images');
+  const retryAdmission = new AsyncLocalStorage<() => void>();
   const delivery = createGeneratedImageDelivery({
-    captureGeneratedImageStorage: () => hostGeneratedImageStorage.captureGeneratedImageStorage(),
+    captureGeneratedImageStorage: () => hostGeneratedImageStorage.captureGeneratedImageStorage(retryAdmission.getStore()),
     releaseGeneratedImageUpstream: (storage, record, invoke) =>
       hostGeneratedImageStorage.releaseGeneratedImageUpstream(storage, record, invoke),
     createMessage: (sessionId, body, opts) => deps.createMessage(sessionId, body, opts),
@@ -91,5 +93,8 @@ export function createHostGeneratedImages(deps: {
       return Promise.resolve([]);
     }
   }
-  return { delivery, deliverCodexGeneratedImage };
+  function retry(sessionId: string, imageId: string, check: () => void) {
+    return retryAdmission.run(check, () => delivery.recover(sessionId, imageId));
+  }
+  return { delivery, deliverCodexGeneratedImage, retry };
 }

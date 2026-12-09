@@ -250,6 +250,7 @@ export interface ModelGroupSourceRoute {
   modelShown?: Record<string, boolean>;
   stoppedModels?: { model: string; name: string }[];
   auto?: true;
+  customName?: true;
   hidden?: true;
 }
 
@@ -257,12 +258,22 @@ export interface ModelGroupsConfig {
   routes: ModelGroupRoute[];
   sourceRoutes?: ModelGroupSourceRoute[];
   hiddenAuto?: string[];
+  autoName?: Record<string, string>;
   autoStrategy?: Record<string, ModelGroupStrategy>;
   autoSwitchOff?: string[];
   autoSources?: Record<string, ModelGroupSource[]>;
   autoExceptions?: Record<string, ModelGroupException[]>;
   autoModelPriorities?: Record<string, number>;
   autoModelShown?: Record<string, Record<string, boolean>>;
+}
+
+export interface ModelGroupSourceRouteEdit {
+  id: string;
+  change: 'metadata' | 'members' | 'remove';
+}
+
+export interface ModelGroupsSettingsUpdate extends ModelGroupsConfig {
+  sourceRouteEdits?: ModelGroupSourceRouteEdit[];
 }
 
 export function sourceRouteModelShown(route: Pick<ModelGroupSourceRoute, 'modelShown'>, child: Pick<ModelGroupRoute, 'parent'>, membersShow: boolean): boolean {
@@ -754,6 +765,7 @@ function normalizeSourceRoute(raw: unknown): ModelGroupSourceRoute | null {
     ...(exceptions.length > 0 ? { exceptions } : {}),
     ...(Object.keys(modelShown).length > 0 ? { modelShown } : {}),
     ...(auto ? { auto: true as const } : {}),
+    ...(auto && value.customName === true ? { customName: true as const } : {}),
     ...(auto && value.hidden === true ? { hidden: true as const } : {}),
   };
 }
@@ -829,6 +841,11 @@ export function normalizeModelGroupsConfig(raw: unknown): ModelGroupsConfig {
   );
   const hiddenAuto = [...new Set((Array.isArray(value.hiddenAuto) ? value.hiddenAuto : [])
     .map((id) => text(id, MODEL_GROUP_LIMITS.id)).filter(isAutoModelGroupId))].slice(0, MODEL_GROUP_HIDDEN_AUTO_LIMIT);
+  const autoName = Object.fromEntries(Object.entries(value.autoName && typeof value.autoName === 'object' ? value.autoName : {})
+    .filter(([id]) => isAutoModelGroupId(id) && id.length <= MODEL_GROUP_LIMITS.id)
+    .map(([id, name]) => [id, text(name, MODEL_GROUP_LIMITS.name)] as const)
+    .filter(([, name]) => name.length > 0)
+    .slice(0, MODEL_GROUP_HIDDEN_AUTO_LIMIT)) as Record<string, string>;
   const autoStrategy = Object.fromEntries(Object.entries(value.autoStrategy && typeof value.autoStrategy === 'object' ? value.autoStrategy : {})
     .filter(([id, strategy]) => isAutoModelGroupId(id) && id.length <= MODEL_GROUP_LIMITS.id && MODEL_GROUP_STRATEGIES.includes(strategy as ModelGroupStrategy))
     .slice(0, MODEL_GROUP_HIDDEN_AUTO_LIMIT)) as Record<string, ModelGroupStrategy>;
@@ -853,6 +870,7 @@ export function normalizeModelGroupsConfig(raw: unknown): ModelGroupsConfig {
     routes: routes.map((route) => pruneExceptions(route, routeIds)),
     ...(sourceRoutes.length > 0 ? { sourceRoutes: sourceRoutes.map((route) => pruneExceptions(route, routeIds)) } : {}),
     ...(hiddenAuto.length > 0 ? { hiddenAuto } : {}),
+    ...(Object.keys(autoName).length > 0 ? { autoName } : {}),
     ...(autoSwitchOff.length > 0 ? { autoSwitchOff } : {}),
     ...(Object.keys(autoStrategy).length > 0 ? { autoStrategy } : {}),
     ...(Object.keys(autoSources).length > 0 ? { autoSources } : {}),

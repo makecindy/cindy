@@ -214,7 +214,7 @@ describe('session IPC request parsing', () => {
     (opts.vendorOptions?.onStderrLine as (line: string) => void)(' failed ');
     (opts.vendorOptions?.onStderrLine as (line: string) => void)('   ');
     expect(warn).toHaveBeenCalledTimes(1);
-    expect(warn).toHaveBeenCalledWith('claude-code', ' failed ');
+    expect(warn).toHaveBeenCalledWith('claude-code', 'Received 8 bytes on stderr');
 
     const customHook = vi.fn();
     const withCustomHook = withCreateSessionStderr(
