@@ -14,7 +14,7 @@ import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { captureMobileRemoteControlScope } from '@/device-link/accessRevoked';
 import { humanizeRemoteError } from '@/device-link/remoteStatus';
-import { removeMissingHomeSession } from '@/session/mobileHomeListCache';
+import { cacheConfirmedHomeSessionStatus, removeMissingHomeSession } from '@/session/mobileHomeListCache';
 import {
   getMobileOfflineInboxIntent,
   isOfflineInboxTransientError,
@@ -161,7 +161,8 @@ export function useSessionListActions(options?: {
     const devices = resolveSessionWriteDevices(session.id, session, preferredRpcDeviceId);
     if (!devices) throw new Error(t('devices.list.error.sessionDeviceNotFound'));
     const { rpcDeviceId, shardId } = devices;
-    const cacheUserId = getMobileAuthOwner().accountId;
+    const cacheOwner = getMobileAuthOwner();
+    const cacheUserId = cacheOwner.accountId;
     const removing = patch.status === 'deleted' || patch.status === 'archived';
     const deletionCurrent = removing ? captureMobileRemoteControlScope(rpcDeviceId) : () => true;
     if (!deletionCurrent()) return false;
@@ -271,6 +272,10 @@ export function useSessionListActions(options?: {
           session.id,
           settled,
         );
+        if (settled.status === 'archived' || settled.status === 'active') {
+          void cacheConfirmedHomeSessionStatus(cacheUserId, shardId, session.id, settled,
+            () => isMobileAuthOwnerCurrent(cacheOwner) && write.isLatest() && deletionCurrent());
+        }
         if (sessionPendingWrites.consumeMaskedPush(session.id, fields) && patch.status !== 'deleted') {
           remoteSessionStore.requestReseed(shardId);
         }

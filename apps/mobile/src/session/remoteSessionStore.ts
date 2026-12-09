@@ -1,6 +1,8 @@
 import { mergeTruncatedToolPresentation, readAcpToolPresentation } from '@cindy/maker-shared/message-normalize';
 import { modelRetryCounts, readModelRequestRetry } from '@cindy/maker-shared/agent-input-projection';
 import { isTeammateTask } from './teammateTaskSource';
+import { cacheConfirmedHomeSessionStatus } from './mobileHomeListCache';
+import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { isMobileOverloadError } from './chatErrorExplain';
 import type { MobileLinkedTaskStatus } from './companionStartedTasks';
 import { applyMobileSessionRebalancePreferencePatch } from './sessionRebalanceCache';
@@ -5008,6 +5010,11 @@ export const remoteSessionStore = {
             ? { ...filtered, ...sessionAgentSwitchIntentPatch(filtered.agentSwitchIntent) }
             : filtered;
           this.applySessionPatch(deviceId, sessionId, split as Partial<RemoteSession>);
+          if (split.status === 'archived' || split.status === 'active') {
+            const owner = getMobileAuthOwner();
+            void cacheConfirmedHomeSessionStatus(owner.accountId, deviceId, sessionId, split,
+              () => isMobileAuthOwnerCurrent(owner));
+          }
         }
       }
       return;

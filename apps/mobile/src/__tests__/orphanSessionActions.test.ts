@@ -60,6 +60,7 @@ function fixture() {
     sessionMetaWriteQueue: { enqueue: vi.fn((_id, _fields, send) => send()) },
     invoke: () => pending, retryPatchWhileLatest, patchSessionWithDeleteTarget,
     getMobileAuthOwner: () => ({ accountId: 'owner' }), removeMissingHomeSession: vi.fn(),
+    cacheConfirmedHomeSessionStatus: vi.fn(), isMobileAuthOwnerCurrent: () => true,
     sessionPendingWrites: { track: () => release, consumeMaskedPush: () => false },
     remoteSessionStore: store, isExplicitRemoteNotFoundError, isMissingRemoteSessionRow, isRemoteSessionDeletionUnknown, pickWriteFields, writeGuardFields,
     captureMobileRemoteControlScope: () => () => true,
@@ -104,6 +105,13 @@ describe('orphan task status actions', () => {
       }
       await request;
       expect(f.store.beginSessionListRemovalPreview.mock.results[0].value).toHaveBeenCalledOnce();
+      if (outcome === 'confirm') {
+        expect(f.bindings.cacheConfirmedHomeSessionStatus).toHaveBeenCalledWith(
+          'owner', 'shard', 's1', expect.objectContaining({ status: 'archived' }), expect.any(Function),
+        );
+      } else {
+        expect(f.bindings.cacheConfirmedHomeSessionStatus).not.toHaveBeenCalled();
+      }
       if (outcome === 'fail') {
         expect(f.store.upsertDeviceSession).toHaveBeenCalledWith('shard', 'PC', session);
         expect(f.bindings.Alert.alert).toHaveBeenCalled();
