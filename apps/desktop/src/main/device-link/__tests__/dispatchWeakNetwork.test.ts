@@ -2723,3 +2723,58 @@ it.each(['abort', 'send'])('holds the next package block while a remote agent %s
     vi.unstubAllEnvs();
   }
 });
+
+it('shares socket pressure across devices but waits only for the target device’s foreground reply', async () => {
+  const channel = 'maker:mcp-apps:v1';
+  let firstDeviceBlocked = true;
+  let socketPressured = true;
+  const sendInvokeResult = vi.fn((_peer: string, id: string) => {
+    if (id === 'foreground' && firstDeviceBlocked) throw notConnected();
+  });
+  const client = Object.assign(mkClient({ sendInvokeResult }), {
+    onFrame: vi.fn((_frame: (env: Envelope) => void) => () => {}),
+    hasPendingInvokeResult: () => false,
+    hasReliableSendProgress: () => true,
+    hasBackgroundTransferPressure: () => socketPressured,
+  });
+  const readBlock = vi.fn(() => guardViewPackageReply({ offset: 0, data: 'YWJj' }, () => true));
+  vi.stubEnv('CINDY_ENABLE_VIEW_PACKAGES', '1');
+  invokeRegistry.register(channel, readBlock);
+  invokeRegistry.register('fs:stat-path', () => ({ exists: true, isDirectory: false }));
+  const unwire = wireInboundDispatch(client as never);
+  try {
+    await vi.advanceTimersByTimeAsync(500);
+    const frame = client.onFrame.mock.calls[0][0];
+    frame({ v: PROTOCOL_VERSION, kind: 'invoke', src: 'phone-one', id: 'foreground',
+      payload: { channel: 'fs:stat-path', args: ['/workspace/a.txt'] } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(__testing.remoteInvokeResultOutboxSize()).toBe(1);
+
+    const args = ['task', { op: 'package-read', viewId: 'view', ticket: 'ticket', offset: 0 }];
+    frame({ v: PROTOCOL_VERSION, kind: 'invoke', src: 'phone-one', id: 'block-one', payload: { channel, args } });
+    frame({ v: PROTOCOL_VERSION, kind: 'invoke', src: 'phone-two', id: 'block-two', payload: { channel, args } });
+    await vi.advanceTimersByTimeAsync(32);
+    expect(readBlock).not.toHaveBeenCalled();
+
+    socketPressured = false;
+    await vi.advanceTimersByTimeAsync(100);
+    expect(readBlock).toHaveBeenCalledOnce();
+    expect(sendInvokeResult.mock.calls.map(([, id]) => id)).toEqual(['foreground', 'block-two']);
+    expect(__testing.remoteInvokeResultOutboxSize()).toBe(1);
+
+    firstDeviceBlocked = false;
+    flushRemoteInvokeResultOutboxOnReconnect();
+    await vi.advanceTimersByTimeAsync(150);
+    expect(readBlock).toHaveBeenCalledTimes(2);
+    expect(sendInvokeResult.mock.calls.map(([, id]) => id)).toEqual([
+      'foreground', 'block-two', 'foreground', 'block-one',
+    ]);
+  } finally {
+    firstDeviceBlocked = false;
+    socketPressured = false;
+    await vi.advanceTimersByTimeAsync(2_000);
+    unwire();
+    invokeRegistry.reset();
+    vi.unstubAllEnvs();
+  }
+});

@@ -3685,7 +3685,7 @@ function packageSendPressured(client: PeerLinks, src: string): boolean {
     if (invoke.interactive) return true;
   }
   for (const result of remoteInvokeResultOutbox.values()) {
-    if (result.channel && !isBackgroundInvoke(result.channel, result.args)) return true;
+    if (result.src === src && result.channel && !isBackgroundInvoke(result.channel, result.args)) return true;
   }
   return false;
 }
