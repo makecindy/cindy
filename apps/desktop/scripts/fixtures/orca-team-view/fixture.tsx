@@ -134,8 +134,9 @@ function Fixture({ scenario }: { scenario: string }) {
     const seeds = scenario === 'many' ? large
       : scenario === 'limit' ? [...large, { role: 'tester', executionDeviceId: null }]
         : scenario === 'multiple-computers' || scenario === 'selected' || scenario === 'narrow' ? multi
-          : scenario === 'invalid' ? [...base, { role: 'developer', executionDeviceId: 'office' }]
-            : base;
+          : scenario === 'local-only' ? multi.map((seed) => ({ ...seed, executionDeviceId: null }))
+            : scenario === 'invalid' ? [...base, { role: 'developer', executionDeviceId: 'office' }]
+              : base;
     return {
       members: seeds.map((seed, index) => ({
         id: `fixture-${index}`,

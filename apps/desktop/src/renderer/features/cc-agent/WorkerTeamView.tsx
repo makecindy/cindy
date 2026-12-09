@@ -333,7 +333,7 @@ export function WorkerTeamView({
                   onValueChange={applyTemplate}
                 />
               </div>
-              <div className="grid min-h-0 min-w-0 grid-cols-1 overflow-y-auto min-[720px]:grid-cols-[minmax(0,1fr)_minmax(265px,304px)] min-[720px]:overflow-hidden">
+              <div className="grid min-h-0 min-w-0 grid-cols-1 overflow-y-auto min-[720px]:grid-cols-[minmax(0,1fr)_minmax(265px,304px)] min-[720px]:overflow-hidden min-[1080px]:grid-cols-[minmax(0,1fr)_340px]">
                 <div
                   data-testid="worker-team-canvas"
                   className="min-h-[280px] min-w-0 bg-[var(--surface)] p-4 min-[720px]:overflow-y-auto"
@@ -349,8 +349,8 @@ export function WorkerTeamView({
                         {lead.modelLabel && <div className="truncate text-12 text-[var(--text-secondary)]">{lead.modelLabel}</div>}
                       </div>
                     </div>
-                    <div aria-hidden className="h-5 w-px bg-[var(--border-default)]" />
-                    <section aria-label={t('orca.teamView.members')} className="w-full min-w-0 rounded-xl border border-dashed border-[var(--border-default)] p-3">
+                    <div aria-hidden className="h-5 w-px bg-[var(--text-tertiary)]" />
+                    <section aria-label={t('orca.teamView.members')} className="w-full min-w-0 rounded-xl border border-dashed border-[var(--text-tertiary)] p-3">
                       <div className="mb-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-12">
                         <h2 className="font-medium">{t('orca.teamView.members')}</h2>
                         <span className="text-[var(--text-secondary)]">{t('orca.teamView.memberCount', { count })}</span>
@@ -385,7 +385,7 @@ export function WorkerTeamView({
                           )}
                         </div>
                       ) : (
-                        <div className="grid gap-2">
+                        <div className="grid min-w-0 grid-cols-1 items-start gap-2 min-[870px]:grid-cols-2 min-[1180px]:grid-cols-3">
                           {cards.map(renderMember)}
                           {canAdd && renderAddMember(null)}
                         </div>
@@ -420,7 +420,9 @@ export function WorkerTeamView({
                     </>
                   ) : (
                     <div className="flex h-full min-h-[120px] flex-col items-center justify-center gap-2 text-center">
-                      <MousePointer2 size={24} className="text-[var(--text-secondary)]" aria-hidden />
+                      <span aria-hidden className="flex h-12 w-12 items-center justify-center rounded-full border border-dashed border-[var(--border-default)] text-[var(--text-secondary)]">
+                        <MousePointer2 size={22} />
+                      </span>
                       <h2 className="text-14 font-medium">{t('orca.teamView.selectMember')}</h2>
                       <p className="max-w-[230px] text-12 text-[var(--text-secondary)]">{t('orca.teamView.selectMemberHint')}</p>
                     </div>

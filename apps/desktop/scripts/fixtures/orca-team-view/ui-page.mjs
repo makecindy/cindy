@@ -87,12 +87,18 @@ export default {
     }
 
     if (ui.case === 'local-only') {
-      const reviewer = group.getByRole('button', { name: await role('reviewer'), exact: true });
-      await reviewer.waitFor();
+      const members = [
+        group.getByRole('button', { name: await role('developer'), exact: true }),
+        group.getByRole('button', { name: await role('tester'), exact: true }),
+        group.getByRole('button', { name: await role('reviewer'), exact: true }),
+      ];
+      const bounds = await Promise.all(members.map((member) => member.boundingBox()));
+      assert.equal(new Set(bounds.map(({ y }) => y)).size, 1);
+      assert.equal(new Set(bounds.map(({ x }) => x)).size, 3);
       assert.equal(await local.count(), 0);
       assert.equal(await group.getByText(await ui.t('orca.createWorker.deviceOnline'), { exact: true }).count(), 0);
       assert.equal(await group.getByText(await ui.t('orca.teamView.anotherComputer'), { exact: true }).count(), 0);
-      assert.equal(await (await start(1)).isEnabled(), true);
+      assert.equal(await (await start(3)).isEnabled(), true);
       return;
     }
 
@@ -109,6 +115,11 @@ export default {
       await dialog.getByRole('status').getByText(await ui.t('orca.teamView.hardLimit', { count: 8 }), { exact: true }).waitFor();
       assert.equal(await dialog.getByRole('button', { name: addLabel, exact: true }).count(), 0);
       assert.equal(await (await start(8)).isEnabled(), true);
+      const memberRows = await local.locator('button[aria-pressed="false"]').evaluateAll((members) =>
+        members.map((member) => member.getBoundingClientRect().toJSON()));
+      assert.equal(memberRows.length, 2);
+      assert.equal(memberRows[0].x, memberRows[1].x);
+      assert.ok(memberRows[0].bottom < memberRows[1].top);
       await group.getByRole('button', { name: await ui.t('orca.teamView.removeMember', { name: (await role('developer')) + ' 1' }), exact: true }).click();
       await add.waitFor();
       return;
