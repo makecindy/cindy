@@ -181,10 +181,19 @@ export function createOrcaTeamRosterNotes<Owner>(ports: RosterNotePorts<Owner>) 
     };
   }
 
+  function invalidateLeadReads(leadSessionId: string) {
+    for (const pending of pendingReads.get(leadSessionId) ?? []) pending.invalidated = true;
+    pendingReads.delete(leadSessionId);
+  }
+
   return {
     plan, captureReceipt, reset,
+    forgetLeadContext(leadSessionId: string) {
+      invalidateLeadReads(leadSessionId);
+      leads.delete(leadSessionId);
+    },
     forgetTeam(leadSessionId: string, teamId: string) {
-      for (const pending of pendingReads.get(leadSessionId) ?? []) pending.invalidated = true;
+      invalidateLeadReads(leadSessionId);
       if (leads.get(leadSessionId)?.teamId === teamId) leads.delete(leadSessionId);
     },
   };

@@ -128,6 +128,37 @@ describe('orcaTeamStore', () => {
     expect(removed?.note).toContain('当前团队共 1 位');
   });
 
+  it('replays the roster after clearing the Lead context and drops older confirmations', async () => {
+    const { orcaTeamRosterNotes } = await import('../orcaTeamStore.js');
+    const { noteSessionClearBoundary } = await import('../../messagePersistBroadcaster.desktop.js');
+    const client = createTestDbClient();
+    setCurrentDbClient(client, 'test-user');
+    await seedOrcaWorkers(client);
+    const leadId = 'lead-session-1';
+    const initial = await orcaTeamRosterNotes.plan(leadId);
+    initial!.accept();
+    await expect(orcaTeamRosterNotes.plan(leadId)).resolves.toBeNull();
+
+    const oldReceipt = await orcaTeamRosterNotes.captureReceipt(leadId);
+    const inFlightRead = orcaTeamRosterNotes.captureReceipt(leadId);
+    const clearedAt = Date.now();
+    noteSessionClearBoundary(leadId, clearedAt);
+    await expect(inFlightRead).resolves.toBeNull();
+    oldReceipt!.confirmRoster([
+      { workerId: 'worker-1', label: null, role: 'developer' },
+      { workerId: 'worker-2', label: null, role: 'developer' },
+    ], 'team-1');
+
+    const restored = await orcaTeamRosterNotes.plan(leadId);
+    expect(restored?.note).toContain('当前名单（尚未完整确认）');
+    expect(restored?.note).toContain('worker-1');
+    expect(restored?.note).toContain('worker-2');
+    restored!.accept();
+
+    noteSessionClearBoundary(leadId, clearedAt);
+    await expect(orcaTeamRosterNotes.plan(leadId)).resolves.toBeNull();
+  });
+
   it('updates worker identity and rewrites only the generated session title', async () => {
     const { updateWorkerIdentity } = await import('../orcaTeamStore.js');
     const client = createTestDbClient();

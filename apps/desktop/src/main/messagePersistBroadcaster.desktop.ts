@@ -2,6 +2,7 @@ import { BrowserWindow } from 'electron';
 import { materializeToolProcessMedia } from './cindy-media/toolProcessMedia.js';
 import * as broadcastTap from './device-link/broadcast-tap.js';
 import { createMessagePersistence } from './messagePersistBroadcaster.js';
+import { orcaTeamRosterNotes } from './localDb/orcaTeamStore.js';
 import { assistantSamplingSettlements } from './assistantSamplingSettlement.js';
 import { commitMessageMediaRefs } from './cindy-media/chatAttachments.js';
 export type { DeferredTurnErrorRow } from './messagePersistBroadcaster.js';
@@ -44,6 +45,12 @@ const persistence = createMessagePersistence({
   },
 });
 
+export function noteSessionClearBoundary(sessionId: string, clearedAt: string | number | null | undefined): boolean {
+  if (!persistence.noteSessionClearBoundary(sessionId, clearedAt)) return false;
+  orcaTeamRosterNotes.forgetLeadContext(sessionId);
+  return true;
+}
+
 export const {
   retryFailedWrites,
   hasFailedWrites,
@@ -55,7 +62,6 @@ export const {
   clearSessionThinkingSnapshots,
   getSessionThinkingSnapshots,
   getSessionTextSnapshot,
-  noteSessionClearBoundary,
   backgroundTurnPredatesSessionClear,
   noteSessionAgentKind,
   getSessionDbAgentKind,
