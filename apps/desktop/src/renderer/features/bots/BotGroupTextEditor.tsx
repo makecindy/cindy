@@ -224,7 +224,9 @@ export function BotGroupTextEditor({
         return true;
       },
     },
-    onUpdate: ({ editor: current, transaction, appendedTransactions }) => {
+    onTransaction: ({ editor: current, transaction, appendedTransactions }) => {
+      if (transaction.getMeta('preventUpdate') ||
+        (!transaction.docChanged && !appendedTransactions.some(tr => tr.docChanged))) return;
       const { doc, selection } = current.state;
       const next = botGroupEditorText(doc);
       if (latest.current.maxLength >= 0 && next.length > latest.current.maxLength) {
@@ -360,6 +362,7 @@ export function BotGroupTextEditor({
               if (
                 !editor ||
                 !editable ||
+                text === edit.text ||
                 (maxLength >= 0 && value.length - edit.text.length + text.length > maxLength)
               )
                 return;

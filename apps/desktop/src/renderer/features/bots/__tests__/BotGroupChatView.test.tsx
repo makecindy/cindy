@@ -2494,6 +2494,53 @@ describe('BotGroupChatView', () => {
     });
   });
 
+  it.each(['before', 'after', 'replace', 'delete', 'move'])('keeps only picks in the same recovered paste chip (%s)', async (operation) => {
+    const filler = 'line\n'.repeat(23) + 'last';
+    const draft = operation === 'before' ? `@Ann\n${filler}` : `${filler} @Ann`;
+    const picked = { ...detail().members[0]!, botId: 'picked', name: 'Ann' };
+    const namesake = { ...detail().members[1]!, botId: 'other', name: 'Ann' };
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ members: [picked, namesake] }) });
+    saveDraft(botGroupAttachmentScope('g1'), {
+      attachments: [],
+      text: botGroupDraftDoc(draft),
+      botGroupMentions: [{ botId: picked.botId, label: 'Ann', start: draft.indexOf('@') }],
+    });
+    renderView();
+    const input = await screen.findByRole('textbox') as HTMLElement & { editor: Editor };
+    const { editor } = input;
+    expect(input.querySelector('[data-pasted-text-chip]')?.getAttribute('data-pasted-text')).toBe(draft);
+    act(() => {
+      input.focus();
+      if (operation === 'replace') editor.commands.setNodeSelection(1);
+      else editor.commands.setTextSelection(operation === 'before' ? 1 : 2);
+    });
+    const pasted = operation === 'replace' ? draft
+      : operation === 'before' ? 'intro\n'
+      : operation === 'delete' ? ' @Ann stays' : ' suffix';
+    fireEvent.paste(input, { clipboardData: { items: [], getData: () => pasted } });
+    if (operation === 'move' || operation === 'delete') {
+      act(() => {
+        const chip = editor.state.doc.nodeAt(1)!;
+        const tr = editor.state.tr.delete(1, 1 + chip.nodeSize);
+        editor.view.dispatch(operation === 'move' ? tr.insert(tr.doc.content.size - 1, chip) : tr);
+      });
+    }
+    if (operation === 'delete') {
+      expect(input.querySelector('[data-pasted-text-chip]')).toBeNull();
+      expect(input.textContent).toBe(pasted);
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'bots.send' }));
+    if (operation !== 'before' && operation !== 'after') {
+      expect(mocks.toastError).toHaveBeenCalledWith('bots.groupChat.errors.mentionAmbiguous:Ann');
+      expect(mocks.sendBotGroupMessage).not.toHaveBeenCalled();
+    } else {
+      await waitFor(() => expect(mocks.sendBotGroupMessage.mock.calls[0]?.[0]).toMatchObject({
+        text: operation === 'before' ? pasted + draft : draft + pasted,
+        mentions: { all: false, botIds: [picked.botId] },
+      }));
+    }
+  });
+
   it('opens the full text from a long human message without folding bot answers', async () => {
     const text = Array.from({ length: 24 }, (_, i) => `line ${i}`).join('\n');
     mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ messages: [

@@ -104,6 +104,14 @@ export function botGroupTextOffset(doc: PMNode, pos: number): number {
   return text.length;
 }
 
+function rawChipOffset(text: string, offset: number, indent: string) {
+  if (!indent) return offset;
+  for (let at = text.indexOf('\n'); at !== -1 && at < offset; at = text.indexOf('\n', at + 1)) {
+    offset = Math.max(at + 1, offset - indent.length);
+  }
+  return offset;
+}
+
 export function locateBotGroupTextPosition(doc: PMNode, offset: number) {
   const { spans, end: docEnd } = projection(doc);
   for (const { start, end, from, to, chip, indent } of spans) {
@@ -112,13 +120,10 @@ export function locateBotGroupTextPosition(doc: PMNode, offset: number) {
     if (offset === end) return { pos: to };
     if (chip) {
       const text = chip.attrs.text as string;
-      let rawOffset = offset - start;
-      if (indent) {
-        for (let at = text.indexOf('\n'); at !== -1 && at < rawOffset; at = text.indexOf('\n', at + 1)) {
-          rawOffset = Math.max(at + 1, rawOffset - indent.length);
-        }
-      }
-      return { pos: from, insideChip: { text, offset: rawOffset, size: chip.nodeSize } };
+      return {
+        pos: from,
+        insideChip: { text, offset: rawChipOffset(text, offset - start, indent ?? ''), size: chip.nodeSize },
+      };
     }
     return { pos: Math.min(to, from + offset - start) };
   }
@@ -127,11 +132,12 @@ export function locateBotGroupTextPosition(doc: PMNode, offset: number) {
 
 export function mapBotGroupTextRange(transactions: readonly Transaction[], doc: PMNode, start: number, end: number) {
   const before = transactions[0]!.before;
-  const first = locateBotGroupTextPosition(before, start);
-  const last = locateBotGroupTextPosition(before, end);
-  if (first.insideChip || last.insideChip) return undefined;
-  let from = first.pos;
-  let to = last.pos;
+  const { spans } = projection(before);
+  const firstChip = spans.find(span => span.chip && span.start <= start && start < span.end);
+  const lastChip = spans.find(span => span.chip && span.start < end && end <= span.end);
+  const originalFrom = firstChip?.from ?? locateBotGroupTextPosition(before, start).pos;
+  let from = originalFrom;
+  let to = lastChip?.to ?? locateBotGroupTextPosition(before, end).pos;
   for (const { mapping } of transactions) {
     for (const step of mapping.maps) {
       let changed = false;
@@ -142,6 +148,26 @@ export function mapBotGroupTextRange(transactions: readonly Transaction[], doc: 
       from = step.map(from, 1);
       to = step.map(to, -1);
     }
+  }
+  const shift = from - originalFrom;
+  for (const span of spans) {
+    if (span.start >= end) break;
+    if (span.chip && span.end > start && doc.nodeAt(span.from + shift) !== span.chip) return undefined;
+  }
+  if (firstChip?.chip) {
+    const mapped = projection(doc).spans.find(span => span.from === from && span.chip === firstChip.chip);
+    if (!mapped) return undefined;
+    const offset = start - firstChip.start;
+    if (mapped.indent === firstChip.indent) return mapped.start + offset;
+    const text = firstChip.chip.attrs.text as string;
+    const raw = rawChipOffset(text, offset, firstChip.indent ?? '');
+    let projected = raw;
+    if (mapped.indent) {
+      for (let at = text.indexOf('\n'); at !== -1 && at < raw; at = text.indexOf('\n', at + 1)) {
+        projected += mapped.indent.length;
+      }
+    }
+    return mapped.start + projected;
   }
   return botGroupTextOffset(doc, from);
 }

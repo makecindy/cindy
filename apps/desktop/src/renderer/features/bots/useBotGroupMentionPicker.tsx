@@ -237,7 +237,7 @@ export function useBotGroupMentionPicker({
     const editEnd = range?.end ?? selectionRef.current.end;
     const previousText = textRef.current;
     textRef.current = value;
-    if (edit) pendingCaretRef.current = nextCaret;
+    if (edit && value !== previousText) pendingCaretRef.current = nextCaret;
     onTextChange(value);
     setTracked((current) =>
       retainBotGroupTrackedMentions(previousText, value, {
