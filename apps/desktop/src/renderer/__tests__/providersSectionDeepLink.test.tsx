@@ -2,7 +2,7 @@
 
 import { cleanup, fireEvent, act, isInaccessible, render, screen, waitFor, within } from '@testing-library/react';
 import React from 'react';
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { SettingsSearchNavigationContext } from '../components/settings/SettingsSearchNavigation';
@@ -2001,6 +2001,69 @@ describe('ProvidersSection — pluginEngine=<key>', () => {
       expect(screen.queryByText('Grok Ready')).toBeNull();
       expect(openedEngine()).toBeNull();
       expect(anthropicCurrent()).toBe('true');
+    } finally {
+      cleanup();
+      resetPluginEnginesStoreForTests();
+    }
+  });
+
+  /*
+   * 测试价值
+   * - 生产入口与可观察结果：ProvidersSection 在直接打开向导或从自定义连接表单搜索挂起进入向导时收到 ?pluginEngine=<key> 导航，收起向导与挂起的创建表单并展示目标插件引擎详情。
+   * - Bug／规则依据：OfficialModelPluginStep 内嵌插件设置页点击「在模型供应商里管理」会原位导航到 ?tab=providers&pluginEngine=<key>；仅清理 wizard 会让因 wizard 挂起的创建表单重新恢复遮挡（PR #14212 review）。
+   * - 现有覆盖缺口：上方用例均从空白页进入，未覆盖向导及挂起创建表单存在时的同页跳转。
+   * - 最小失败输入：向导打开（含从自定义表单 onSelectProvider 进入向导使创建表单处于 suspended）后导航到 ?tab=providers&pluginEngine=_root__cindy-antigravity-acp%3Aagy，wizard-stub 或 custom-provider-dialog-stub 仍挂载遮挡详情。
+   * - tier：unit（jsdom + 真实 ProvidersSection）。
+   * - 实测耗时：14.46s（整文件 105 条 jsdom 用例，新增两条用例分别 42ms / 45ms）。
+   */
+  it.each([
+    ['direct wizard', false],
+    ['wizard opened from a suspended custom form', true],
+  ] as const)('closes %s when navigating to a plugin engine from its setup step', async (_entry, fromCustomForm) => {
+    const rootAgy = engine('_root__cindy-antigravity-acp:agy', 'Antigravity');
+    providersState.providers = [makeProvider('anthropic', { name: 'Anthropic', connected: true })];
+    serveEngines(async () => [rootAgy]);
+    function NavigateButton() {
+      const navigate = useNavigate();
+      return (
+        <button
+          type="button"
+          onClick={() => navigate('/settings?tab=providers&pluginEngine=_root__cindy-antigravity-acp%3Aagy')}
+        >
+          open-agy-engine
+        </button>
+      );
+    }
+    try {
+      render(
+        <MemoryRouter initialEntries={['/settings?tab=providers&wizard=1']}>
+          <Routes>
+            <Route
+              path="/settings"
+              element={
+                <>
+                  <ProvidersSection />
+                  <NavigateButton />
+                  <SearchProbe />
+                </>
+              }
+            />
+          </Routes>
+        </MemoryRouter>,
+      );
+      expect(await screen.findByTestId('wizard-stub')).toBeTruthy();
+      if (fromCustomForm) {
+        act(() => wizardPropsSpy.mock.lastCall![0].onOpenCustomForm());
+        await screen.findByTestId('custom-provider-dialog-stub');
+        act(() => customDialogSpy.mock.lastCall![0].onSelectProvider({ kind: 'preset', presetId: 'deepseek' }));
+        expect(await screen.findByTestId('wizard-stub')).toBeTruthy();
+        expect(customDialogSpy.mock.lastCall![0].suspended).toBe(true);
+      }
+      fireEvent.click(screen.getByRole('button', { name: 'open-agy-engine' }));
+      await waitFor(() => expect(screen.getByTestId('search').textContent).toBe('?tab=providers'));
+      expect(screen.queryByTestId('wizard-stub')).toBeNull();
+      expect(screen.queryByTestId('custom-provider-dialog-stub')).toBeNull();
+      expect(within(openedEngine()!).getByText('Antigravity')).toBeTruthy();
     } finally {
       cleanup();
       resetPluginEnginesStoreForTests();
