@@ -146,6 +146,7 @@ export interface GoalControllerDeps {
   ensureInputReady?: (sessionId: string) => Promise<boolean>;
   isInputBlocked?: (sessionId: string) => boolean;
   sleepGate?: SleepWorkGate;
+  isLocalSleepExecution?(sessionId: string): boolean | Promise<boolean>;
   shouldAutoResumeDormantGoal?: (sessionId: string) => boolean | Promise<boolean>;
   stopActiveGoalTurn(sessionId: string): void;
   beforeDispatchUserTurn?: (sessionId: string, signal?: AbortSignal) => void | Promise<void>;

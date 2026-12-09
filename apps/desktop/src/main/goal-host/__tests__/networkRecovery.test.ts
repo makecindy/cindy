@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AgentEvent, SessionSendResult } from '@cindy/maker-core';
 import { GoalController } from '../controller.js';
+import { isLocalSleepExecution } from '../../sleepAware.js';
 import {
   GOAL_NETWORK_RECOVERY_BACKOFF_MS,
   GOAL_NETWORK_RECOVERY_MAX_WAIT_MS,
@@ -93,6 +94,62 @@ describe('classifyTurnNetworkOutage', () => {
 });
 
 describe('GoalController network outage auto-recovery', () => {
+  it.each([
+    ['local', {}, true],
+    ['SSH host', { remoteHostId: 'ssh-host' }, false],
+    ['another device', { agentDeviceId: 'other-device' }, false],
+    ['this device', { agentDeviceId: 'this-device' }, true],
+  ] as const)('scopes Goal continuation and recovery to the execution route (%s)', async (_label, route, local) => {
+    vi.useFakeTimers();
+    const now = () => Date.now();
+    let held = false;
+    const storage = createMemoryStorage();
+    const session = createFakeSession('goal-execution-route');
+    const probe = vi.fn(async () => true);
+    const controller = new GoalController({
+      storage,
+      sleepGate: { isHeld: () => held, isEnforcing: () => true, subscribeAwake: () => () => {} },
+      isLocalSleepExecution: async () => isLocalSleepExecution({ createOpts: route }, 'this-device'),
+      getSession: () => session,
+      ensureSession: async () => session,
+      isSessionInTurn: () => session.isTurnRunning(),
+      stopActiveGoalTurn: () => { void session.abort(); },
+      emitStatus: () => {},
+      getDefaults: () => ({ maxTurns: 5, budgetTokens: null, noProgressLimit: null }),
+      logger: { info() {}, warn() {}, error() {} },
+      now, continuationDebounceMs: 0,
+      probeConnectivity: probe,
+    });
+    try {
+      await controller.setGoal({ sessionId: session.id, objective: 'finish work' });
+      held = true;
+      session.emit({ type: 'text', source: 'codex', data: { text: 'One step completed' } } as AgentEvent);
+      session.emit({ type: 'done', source: 'codex', turnOrigin: { kind: 'goal' }, data: {} } as AgentEvent);
+      await vi.advanceTimersByTimeAsync(20);
+      expect(session.sendCount).toBe(local ? 1 : 2);
+      if (local) {
+        held = false;
+        await vi.advanceTimersByTimeAsync(1_500);
+        expect(session.sendCount).toBe(2);
+        held = true;
+      }
+
+      session.emit({ type: 'error', source: 'codex', turnOrigin: { kind: 'goal' },
+        data: { message: 'ECONNREFUSED', isTerminal: true } } as AgentEvent);
+      await vi.advanceTimersByTimeAsync(10);
+      const waiting = await storage.get(session.id);
+      expect(waiting).toMatchObject({ status: 'usageLimited', lastReason: NETWORK_OUTAGE_LAST_REASON });
+      if (local) expect(waiting?.networkFirstFailedAt).toBeNull();
+      else expect(waiting?.networkFirstFailedAt).toBeGreaterThan(0);
+      await controller.notifyConnectivityRecovered();
+      await vi.advanceTimersByTimeAsync(1_501);
+      expect(session.sendCount).toBe(local ? 2 : 3);
+      expect(probe).toHaveBeenCalledTimes(local ? 0 : 1);
+    } finally {
+      await controller.dispose();
+    }
+  });
+
   it.each([
     { message: 'ECONNREFUSED' },
     { errorStatus: 529, message: 'Overloaded' },
