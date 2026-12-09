@@ -370,6 +370,16 @@ describe('MessageStream focus cancellation wiring', () => {
     expect(loadedRequestIndex).toBeGreaterThan(unpinIndex);
   });
 
+  it('invalidates the nav index via makerChatStore.subscribeToMessageRemovals', () => {
+    const navIndexBlock = sourceBetween(
+      'const [navIndexRefreshTick, setNavIndexRefreshTick] = useState(0);',
+      'const navRailEntries = useMemo(',
+    );
+    expect(navIndexBlock).toContain('makerChatStore.subscribeToMessageRemovals(sessionId');
+    expect(navIndexBlock).toContain('setIndexedNavRailEntries');
+    expect(navIndexBlock).toContain('setNavIndexRefreshTick');
+  });
+
   it('re-resolves the saved target before consuming an earlier deferred deletion', () => {
     const settlement = sourceBetween(
       'const settleChipJump = useCallback(',

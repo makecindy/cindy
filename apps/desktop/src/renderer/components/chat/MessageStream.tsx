@@ -361,7 +361,6 @@ import { useTopRightChipSlot } from './TopRightChipStack';
 import { usePrevUserMessageInView } from './usePrevUserMessageInView';
 import { JumpToBottomChip } from './JumpToBottomChip';
 import { SCROLL_DIRECTION_DEAD_ZONE_PX, useJumpToBottomVisibility } from './useJumpToBottomVisibility';
-import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { navIndexFor } from '@/lib/makerTransport';
 import { MessageNavRail } from './MessageNavRail';
 import {
@@ -5873,35 +5872,17 @@ export function MessageStream({
 
   useEffect(() => {
     if (!navRailEnabled || !sessionId) return;
-    const unsubs: Array<() => void> = [];
-    const localMessages = window.electronAPI?.localDb?.messages;
-    if (localMessages?.onDeleted) {
-      unsubs.push(
-        localMessages.onDeleted((payload) => {
-          if (payload.sessionId === sessionId) {
-            setNavIndexRefreshTick((n) => n + 1);
-          }
-        }),
-      );
-    }
-    const onRemotePush = window.electronAPI?.deviceLink?.onRemotePush;
-    if (onRemotePush) {
-      unsubs.push(
-        onRemotePush((push) => {
-          if (push.channel !== 'local-db:messages:deleted') return;
-          const payload = push.payload as { sessionId?: string } | null;
-          if (payload?.sessionId !== sessionId) return;
-          const expectedDeviceId = ownerDeviceId ?? getStickySessionDeviceId(sessionId);
-          if (!expectedDeviceId || (push.deviceId && push.deviceId !== expectedDeviceId)) return;
-          setNavIndexRefreshTick((n) => n + 1);
-        }),
-      );
-    }
-    if (unsubs.length === 0) return;
-    return () => {
-      for (const unsub of unsubs) unsub();
-    };
-  }, [navRailEnabled, sessionId, ownerDeviceId]);
+    if (typeof makerChatStore.subscribeToMessageRemovals !== 'function') return;
+    return makerChatStore.subscribeToMessageRemovals(sessionId, (removedClientIds) => {
+      const removed = new Set(removedClientIds);
+      if (removed.size > 0) {
+        setIndexedNavRailEntries((prev) =>
+          prev ? prev.filter((entry) => !removed.has(entry.id)) : prev,
+        );
+      }
+      setNavIndexRefreshTick((n) => n + 1);
+    });
+  }, [navRailEnabled, sessionId]);
 
   useEffect(() => {
     if (!navRailEnabled || !sessionId || !historyLoaded) {

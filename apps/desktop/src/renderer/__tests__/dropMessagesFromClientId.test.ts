@@ -217,4 +217,19 @@ describe('makerChatStore.dropMessagesFromClientId', () => {
     expect(after).toBe(before);
     expect(after.messages.map((m) => m.clientId)).toEqual(['u1', 'a1', 'u2', 'a2']);
   });
+
+  it('编辑重发裁剪时通过 subscribeToMessageRemovals 通知被撤回的 clientIds', () => {
+    const sid = `drop-${Math.random().toString(36).slice(2, 8)}`;
+    seedConversation(sid);
+    const removedBatches: string[][] = [];
+    const unsubscribe = makerChatStore.subscribeToMessageRemovals(sid, (ids) => {
+      removedBatches.push(Array.from(ids));
+    });
+    try {
+      makerChatStore.dropMessagesFromClientId(sid, 'u2');
+      expect(removedBatches).toEqual([['u2', 'a2']]);
+    } finally {
+      unsubscribe();
+    }
+  });
 });
