@@ -1233,7 +1233,7 @@ import { readWorkflowProgressForSession } from '../workflow-progress/reader.js';
 import { readSessionBackgroundTaskOutputTail } from '../background-task-output/reader.js';
 import { AgentInputCoordinator, type DirectInputRecoveryReceipt, markManualSchedulerContinuation, SESSION_REWIND_INPUT_LOCK_ID } from './agent-input-coordinator.desktop.js';
 import { applyQueueHold } from './queueHoldHandler.js';
-import { createAutomaticContinueEligibility, createScheduledQuotaDispatchGuard, isQuotaScheduleCurrent, isActiveCompanionFailoverSession } from './automaticContinueEligibility.js';
+import { createAutomaticContinueEligibility, createScheduledQuotaDispatchGuard, isQuotaScheduleCurrent, isActiveCompanionFailoverSession, isStartupResumableBotSession } from './automaticContinueEligibility.js';
 import { bindSilentStopContinuationGeneration } from './silentStopContinuationBinding.js';
 import { notePromptPredictionSessionStopped } from './promptPredictionStopLedger.js';
 import {
@@ -2008,6 +2008,7 @@ import {
 } from './interruptedTurnAutoResume.js';
 import { isRemoteLocationUnavailableError, modelGroupFailureScope, modelGroupSwitchCause } from './botCandidateRecovery.js';
 import { readInterruptedTurnAutoResumeSettings } from '../maker-host/interrupted-turn-auto-resume-store.js';
+import { latchStartupInterruptedResumeMarker } from '../maker-host/startupInterruptedResume.js';
 
 import {
   broadcastGhostMessageBlocked,
@@ -2095,6 +2096,19 @@ export function setGoalOwnsUsageLimitProbe(
   probe: ((sessionId: string) => Promise<boolean>) | null,
 ): void {
   goalOwnsUsageLimitProbe = probe;
+}
+
+export interface GoalStartupResumeObserver {
+  whenSettled(): Promise<void>;
+  isCovering(sessionId: string): boolean;
+  countResumed(): number;
+}
+
+let goalStartupResumeObserver: GoalStartupResumeObserver | null = null;
+export function setGoalStartupResumeObserver(
+  observer: GoalStartupResumeObserver | null,
+): void {
+  goalStartupResumeObserver = observer;
 }
 
 async function readCompanionFailoverSnapshot(sessionId: string) {
@@ -2543,7 +2557,7 @@ const pendingNetworkRecoveryQuitSnapshots = new Set<Promise<unknown>>();
 let networkRecoverySuspended = false;
 
 async function isNetworkRecoveryAutoResumeEligible(sessionId: string): Promise<boolean> {
-  if (!readInterruptedTurnAutoResumeSettings().enabled) return false;
+  if (!isStartupInterruptedAutoResumeEnabled()) return false;
   const owner = activeOwnerScopeKey();
   if (agentInputCoordinatorHolder?.isExecutionPaused(sessionId)) return false;
   const row = await getSessionRowSnapshot(sessionId);
@@ -2553,7 +2567,7 @@ async function isNetworkRecoveryAutoResumeEligible(sessionId: string): Promise<b
   if (await goalOwnsUsageLimitProbe?.(sessionId).catch(() => false)) return false;
   if (row.source === 'bot') {
     const companion = await readCompanionFailoverSnapshot(sessionId);
-    if (!isActiveCompanionFailoverSession(companion)) return false;
+    if (!isStartupResumableBotSession(companion)) return false;
   }
   return activeOwnerScopeKey() === owner && !agentInputCoordinatorHolder?.isExecutionPaused(sessionId);
 }
@@ -2868,10 +2882,17 @@ let startupAutoResumeState: {
 } | null = null;
 let startupAutoResumeReadyScope: string | null = null;
 
+export function isStartupInterruptedAutoResumeEnabled(): boolean {
+  return (
+    readInterruptedTurnAutoResumeSettings().enabled ||
+    latchStartupInterruptedResumeMarker(app.getPath('userData'))
+  );
+}
+
 export const startupAutoContinuePending = new StartupAutoContinuePending({
   currentScope: activeOwnerScopeKey,
   isEnabled: () =>
-    readInterruptedTurnAutoResumeSettings().enabled &&
+    isStartupInterruptedAutoResumeEnabled() &&
     !(!app.isPackaged && process.env.XDT_SCHEDULER_PASSIVE === '1'),
   readBootInterruption: async (sessionId) => (await listInterruptedPendingRows({ sessionId }))[0]?.startedAt ?? null,
   broadcastPatch: (sessionId, patch) => broadcastSessionPatched(sessionId, patch),
@@ -2952,7 +2973,9 @@ async function isStartupContinuableOrcaWorker(sessionId: string): Promise<boolea
   const link = await getWorkerLink({ workerSessionId: sessionId });
   if (!link) return false;
   const worker = (await listWorkersByLead(link.leadSessionId)).find((candidate) => candidate.sessionId === sessionId);
-  return !!worker && !worker.executionDevice && !worker.session.agentDeviceId;
+  return !!worker && !worker.executionDevice && (
+    !worker.session.agentDeviceId || isDeviceLinkPeerOnline(worker.session.agentDeviceId)
+  );
 }
 
 async function isStartupInterruptedCandidateEligible(sessionId: string): Promise<boolean> {
@@ -2977,7 +3000,7 @@ async function isStartupInterruptedCandidateEligible(sessionId: string): Promise
   if (row.orcaRole === 'worker' && !(await isStartupContinuableOrcaWorker(sessionId))) return false;
   if (row.source === 'bot') {
     const companion = await readCompanionFailoverSnapshot(sessionId);
-    if (!isActiveCompanionFailoverSession(companion)) return false;
+    if (!isStartupResumableBotSession(companion)) return false;
   }
   return true;
 }
@@ -3153,7 +3176,7 @@ export function runStartupInterruptedAutoResumeForActiveOwner(): Promise<Startup
     return fallback;
   }
   const runner = new StartupInterruptedAutoResumeRunner({
-    isAutoResumeEnabled: () => readInterruptedTurnAutoResumeSettings().enabled,
+    isAutoResumeEnabled: () => isStartupInterruptedAutoResumeEnabled(),
     listCandidates: () =>
       listInterruptedResumeCandidateRows(
         ({ botId, role, profileStatus }) =>
@@ -3201,30 +3224,61 @@ export function runStartupInterruptedAutoResumeForActiveOwner(): Promise<Startup
 
 const STARTUP_AUTO_RESUME_WAIT_TIMEOUT_MS = 30_000;
 
-export async function getStartupInterruptedAutoResumeSummary(): Promise<StartupInterruptedAutoResumeSummary> {
-  const scope = activeOwnerScopeKey();
-  if (!readInterruptedTurnAutoResumeSettings().enabled) {
-    return { mode: 'disabled', count: 0 };
-  }
-  if (!app.isPackaged && process.env.XDT_SCHEDULER_PASSIVE === '1') {
-    return { mode: 'none', count: 0 };
-  }
-  if (startupAutoResumeState?.scope === scope) {
-    return startupAutoResumeState.promise;
-  }
-  const deferred = ensureStartupAutoResumeDeferred(scope);
+async function waitForGoalStartupResumeSettled(timeoutMs: number): Promise<void> {
+  const observer = goalStartupResumeObserver;
+  if (!observer) return;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    return await Promise.race([
-      deferred.promise,
-      new Promise<StartupInterruptedAutoResumeSummary>((resolve) => {
-        timer = setTimeout(() => resolve({ mode: 'none', count: 0 }), STARTUP_AUTO_RESUME_WAIT_TIMEOUT_MS);
+    await Promise.race([
+      observer.whenSettled().catch(() => undefined),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
         timer.unref?.();
       }),
     ]);
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
+}
+
+export async function getStartupInterruptedAutoResumeSummary(): Promise<StartupInterruptedAutoResumeSummary> {
+  const scope = activeOwnerScopeKey();
+  if (!isStartupInterruptedAutoResumeEnabled()) {
+    return { mode: 'disabled', count: 0 };
+  }
+  if (!app.isPackaged && process.env.XDT_SCHEDULER_PASSIVE === '1') {
+    return { mode: 'none', count: 0 };
+  }
+  let baseSummary: StartupInterruptedAutoResumeSummary;
+  if (startupAutoResumeState?.scope === scope) {
+    baseSummary = await startupAutoResumeState.promise;
+  } else {
+    const deferred = ensureStartupAutoResumeDeferred(scope);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      baseSummary = await Promise.race([
+        deferred.promise,
+        new Promise<StartupInterruptedAutoResumeSummary>((resolve) => {
+          timer = setTimeout(() => resolve({ mode: 'none', count: 0 }), STARTUP_AUTO_RESUME_WAIT_TIMEOUT_MS);
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+  if (scope !== activeOwnerScopeKey()) return { mode: 'none', count: 0 };
+  await waitForGoalStartupResumeSettled(STARTUP_AUTO_RESUME_WAIT_TIMEOUT_MS);
+  if (scope !== activeOwnerScopeKey()) return { mode: 'none', count: 0 };
+  const goalResumed = goalStartupResumeObserver?.countResumed() ?? 0;
+  if (goalResumed <= 0) return baseSummary;
+  if (baseSummary.mode === 'resumed') {
+    return { mode: 'resumed', count: baseSummary.count + goalResumed };
+  }
+  if (baseSummary.mode === 'none') {
+    return { mode: 'resumed', count: goalResumed };
+  }
+  return baseSummary;
 }
 
 const STARTUP_AUTO_RESUME_DISPATCH_SETTLE_TIMEOUT_MS = 45_000;
@@ -3253,8 +3307,14 @@ export async function listStartupAutoResumeCoveredSessionIds(
       if (timer !== undefined) clearTimeout(timer);
     }
   }
+  await waitForGoalStartupResumeSettled(STARTUP_AUTO_RESUME_DISPATCH_SETTLE_TIMEOUT_MS);
+  if (scope !== activeOwnerScopeKey()) return new Set(sessionIds);
   for (const sessionId of sessionIds) {
-    if (runner?.isCovering(sessionId) || hasSavedOrActiveNetworkRecoveryWait(sessionId)) {
+    if (
+      runner?.isCovering(sessionId)
+      || hasSavedOrActiveNetworkRecoveryWait(sessionId)
+      || goalStartupResumeObserver?.isCovering(sessionId)
+    ) {
       covered.add(sessionId);
     }
   }
