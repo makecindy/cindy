@@ -57,6 +57,12 @@ BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改�
 - `maker:input:resume` 沿用原通道，追加可选的 `options.resumeExecution`。Desktop 仅在显式传 `true` 且不属于共享任务协作者时解除任务暂停；Node Host 保留无参数的旧行为，传 `false` 时只恢复队列，不释放任务暂停或延迟交互。
 - 新客户端补交回答时，若入队回执已包含 `execution-pause`，不发送恢复请求，兼容忽略新选项的旧宿主；否则发送 `resumeExecution: false`，由支持该选项的宿主在提交时保留随后加上的任务暂停。不新增通道或往返。
 
+## 失败任务的收尾恢复
+
+- 输入投影追加可选的 `tailRecovery: { id, action, targetClientId? }`，由 Desktop 与 Node Host 共用的输入协调器声明。`action` 为 `retry`（`targetClientId` 指向待重试的输入）、`continue` 或 `dismiss`；需要改配置或换模型才能成功的失败只给 `dismiss`，投影里只要有协调器给出的 `error` 就带该字段（Node Host 用本地存储错误覆盖 `error` 时不带）。`id` 绑定失败的那一次发生：同一次失败在落库或补上重试目标后保持不变；错误清除或再次失败（即使文案相同）后重新生成。
+- `maker:input:retry-last-error` 与 `maker:input:clear-error` 沿用原通道，选项追加可选的 `expectedTailRecoveryId`。宿主在入口和修改队列前各核对一次，仅在它等于当前 `tailRecovery.id`（重试还要求仍有可重试的输入，因此改配置后对同一次失败重试仍被接受）时执行，否则原样返回投影，重试结果记为 `superseded`；值存在但格式不合法时返回 `INVALID_PARAMS`。
+- 旧宿主不发 `tailRecovery`，控制端不带该选项，沿用原行为；新手机端在字段存在时按 `action` 决定是否显示“重试”“继续”；旧控制端不带该选项，新宿主按原逻辑执行。“继续”仍由控制端入队续写提示，本字段只提供宿主判断，暂不按 `id` 去重。无新通道、无新 frame，relay 原样透传。
+
 ## 跨电脑任务窗口与退出智能路由
 
 - `DL_SESSION_HANDOFF_CHANNEL` 追加 `get-context-window` / `set-context-window` 动作（`window` 为 `default`、`max` 或整数 tokens），接收端在 `task-action-capability` 申报 `sessionControlContextWindow: 1`；`set-runtime` 的 `patch.modelGroup` 可为 `null`（退出智能路由，必须单独提交），接收端申报 `sessionControlModelGroupDetach: 1`。

@@ -42,6 +42,7 @@ import { sidebarPriorityContext } from '../lib/sidebarPriorityContext';
 export type TaskInboxProps = Omit<SessionEntryRowsProps, 'entries' | 'onAction'> & {
   localUrgentSessionIds?: ReadonlySet<string>;
   onAction: (id: string, action: InboxRowAction, session: Session) => ReturnType<SessionEntryRowsProps['onAction']>;
+  completionSettlement?: ReturnType<typeof useTaskInboxSettlement>;
   sessions: readonly Session[];
   now?: number;
   contentFiltered?: boolean;
@@ -84,6 +85,30 @@ function pendingInteractionKey(): string {
 
 const EMPTY_KEYS: ReadonlySet<string> = new Set();
 
+export function useTaskInboxSettlement(viewedId?: string) {
+  const [settlement, setSettlement] = useState<{ viewedId?: string; keys: ReadonlySet<string> }>(
+    () => ({ viewedId, keys: EMPTY_KEYS }),
+  );
+  const settledWhileOpen = settlement.viewedId === viewedId ? settlement.keys : EMPTY_KEYS;
+  useEffect(() => {
+    if (settlement.viewedId !== viewedId) setSettlement({ viewedId, keys: EMPTY_KEYS });
+  }, [viewedId, settlement.viewedId]);
+  const [explicitMoves, setExplicitMoves] = useState<ReadonlySet<string>>(EMPTY_KEYS);
+  const viewedIdRef = useRef(viewedId);
+  viewedIdRef.current = viewedId;
+  const settleMarkedRead = useCallback((session: Session, initialViewedId?: string) => {
+    const key = sessionRowKey(session);
+    if (viewedIdRef.current === initialViewedId) {
+      setSettlement(previous => ({
+        viewedId: initialViewedId,
+        keys: new Set([...(previous.viewedId === initialViewedId ? previous.keys : EMPTY_KEYS), key]),
+      }));
+    }
+    setExplicitMoves(previous => new Set(previous).add(key));
+  }, []);
+  return { settledWhileOpen, explicitMoves, setExplicitMoves, settleMarkedRead };
+}
+
 export function TaskInbox({
   sessions,
   now = Date.now(),
@@ -95,6 +120,7 @@ export function TaskInbox({
   onHealthAlertAction,
   onDismissHealthAlert,
   healthAlertsDefaultExpanded,
+  completionSettlement,
   ...rows
 }: TaskInboxProps) {
   const { t } = useTranslation();
@@ -115,16 +141,8 @@ export function TaskInbox({
       { projectRemotePhasesById: false });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- remoteActivityRevision 代表整表远程活动
   }, [priorityContext, sessions, pendingInteractions, remoteActivityRevision]);
-  const [settlement, setSettlement] = useState<{ viewedId?: string; keys: ReadonlySet<string> }>(
-    () => ({ viewedId: rows.activeSessionId, keys: EMPTY_KEYS }),
-  );
-  const settledWhileOpen = settlement.viewedId === rows.activeSessionId ? settlement.keys : EMPTY_KEYS;
-  useEffect(() => {
-    if (settlement.viewedId !== rows.activeSessionId) {
-      setSettlement({ viewedId: rows.activeSessionId, keys: EMPTY_KEYS });
-    }
-  }, [rows.activeSessionId, settlement.viewedId]);
-  const [explicitMoves, setExplicitMoves] = useState<ReadonlySet<string>>(EMPTY_KEYS);
+  const localSettlement = useTaskInboxSettlement(rows.activeSessionId);
+  const { settledWhileOpen, explicitMoves, setExplicitMoves, settleMarkedRead } = completionSettlement ?? localSettlement;
   const [completing, setCompleting] = useState<ReadonlySet<string>>(EMPTY_KEYS);
   const actionInputs = useRef({ onAction: rows.onAction, viewedId: rows.activeSessionId });
   actionInputs.current = { onAction: rows.onAction, viewedId: rows.activeSessionId };
@@ -136,13 +154,7 @@ export function TaskInbox({
     try {
       const result = await input.onAction(id, action, session);
       if (result === 'marked-read') {
-        if (actionInputs.current.viewedId === input.viewedId) {
-          setSettlement(previous => ({
-            viewedId: input.viewedId,
-            keys: new Set([...(previous.viewedId === input.viewedId ? previous.keys : EMPTY_KEYS), key]),
-          }));
-        }
-        setExplicitMoves(previous => new Set(previous).add(key));
+        settleMarkedRead(session, input.viewedId);
       }
       return result;
     } finally {
@@ -154,7 +166,7 @@ export function TaskInbox({
         });
       }
     }
-  }, []);
+  }, [settleMarkedRead]);
   const expansion = useTaskInboxSectionExpansion();
   const sortedSessions = useMemo(() => sortSessionsForMainList(sessions, 'recency'), [sessions]);
   const { groups, workingByRow } = useMemo(() => {
@@ -228,7 +240,7 @@ export function TaskInbox({
       const pending = new Set([...explicitMoves].filter(key => next.get('inbox')?.includes(key)));
       if (pending.size !== explicitMoves.size) setExplicitMoves(pending);
     }
-  }, [shown, frozen, explicitMoves]);
+  }, [shown, frozen, explicitMoves, setExplicitMoves]);
   useEffect(() => {
     const button = hoveredDone.current;
     const root = rootRef.current;

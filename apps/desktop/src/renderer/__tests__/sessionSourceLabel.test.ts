@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import { buildSessionSourceLabelMap } from '@/features/cc-agent/lib/sessionSourceLabel';
-import { projectIdentityKeyForSession, type ProjectNode } from '@/features/cc-agent/lib/projectGrouping';
+import { groupSessions, projectIdentityKeyForSession, type ProjectNode } from '@/features/cc-agent/lib/projectGrouping';
+import { sessionRowKey } from '@/features/cc-agent/sidebar/sessionRowKey';
 import type { Session } from '@/lib/ccAgent.types';
 
 let seq = 0;
@@ -79,6 +80,27 @@ describe('buildSessionSourceLabelMap', () => {
     const node = projectNodeFor(p, 'parent/repo-a');
     const map = buildSessionSourceLabelMap([p], [node]);
     expect(map.get('p1')).toBe('parent/repo-a');
+  });
+
+  it('can keep source labels separate for rows with the same session id on different devices', () => {
+    const local = s({ id: 'same-id', workingDir: '/repo/local' });
+    const remote = s({ id: 'same-id', workingDir: '/repo/remote', deviceLinkDeviceId: 'other-device' });
+    const map = buildSessionSourceLabelMap([local, remote], [], '', undefined, sessionRowKey);
+    expect(map.get(sessionRowKey(local))).toBe('local');
+    expect(map.get(sessionRowKey(remote))).toBe('remote');
+  });
+
+  it('uses the grouped project alias for every Windows path casing', () => {
+    const first = s({ id: 'first', workingDir: 'C:/Repo/Foo' });
+    const second = s({ id: 'second', workingDir: 'C:/repo/foo' });
+    const sessions = [first, second];
+    const { projects } = groupSessions(sessions, {
+      localPlatform: 'win32',
+      projectAliases: new Map([[projectIdentityKeyForSession(first)!, 'Shared Project']]),
+    });
+    expect(projects).toHaveLength(1);
+    const map = buildSessionSourceLabelMap(sessions, projects, '', undefined, sessionRowKey);
+    expect(sessions.map(row => map.get(sessionRowKey(row)))).toEqual(['Shared Project', 'Shared Project']);
   });
 
   it('falls back to POSIX workingDir basename when no ProjectNode matches', () => {

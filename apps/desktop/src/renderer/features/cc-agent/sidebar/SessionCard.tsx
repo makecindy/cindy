@@ -143,6 +143,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
   pinnedRow = false,
   inboxRemoteRank,
   inboxAttention,
+  taskInfoMode,
   hideInboxActions = false,
   session,
   isActive,
@@ -245,7 +246,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
   const remoteWritesBlocked = isRemoteSessionWriteBlocked(session);
   const isAutomationGenerated = isAutomationGeneratedSession(session);
   const boundSchedules = useSessionBoundSchedules(session.id, session.deviceLinkDeviceId);
-  const { fields: taskInfoFields } = useTaskInfoFields(inboxMode ? 'inbox' : undefined);
+  const { fields: taskInfoFields } = useTaskInfoFields(taskInfoMode);
   const rowIdentity = resolveSidebarRowIdentity({
     session,
     taskInfoFields,

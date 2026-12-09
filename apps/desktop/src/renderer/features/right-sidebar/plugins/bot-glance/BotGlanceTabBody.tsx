@@ -35,6 +35,9 @@ import {
 } from '@/features/bots/useBotWorkspaceData';
 import { useRemoteBots } from '@/features/bots/useRemoteBots';
 import { PR_STATUS_ICON, prStatusColor } from '@/features/cc-agent/gitContextPrVisuals';
+import { useAllProjectInfo } from '@/features/cc-agent/hooks/useProjectInfo';
+import { groupSessions } from '@/features/cc-agent/lib/projectGrouping';
+import { buildSessionSourceLabelMap } from '@/features/cc-agent/lib/sessionSourceLabel';
 import { SessionAction, SessionItem, type SessionItemProps } from '@/features/cc-agent/sidebar/SessionItem';
 import { SessionCard } from '@/features/cc-agent/sidebar/SessionCard';
 import { sessionRowKey } from '@/features/cc-agent/sidebar/sessionRowKey';
@@ -74,11 +77,13 @@ const ignoreTaskMutation = () => {};
 function TaskRow({
   item,
   variant,
+  sourceLabel,
   onDrillIn,
   onOpenInMain,
 }: {
   item: BotWorkspaceTaskItem;
   variant: SidebarMainViewMode;
+  sourceLabel?: string;
   onDrillIn: () => void;
   onOpenInMain: () => void;
 }) {
@@ -86,6 +91,8 @@ function TaskRow({
   const rowProps = {
     session: item.session,
     inboxMode: true,
+    taskInfoMode: 'inbox',
+    sourceLabel,
     navigationOnly: true,
     isActive: false,
     isRunning: item.isRunning,
@@ -311,6 +318,17 @@ function BotGlanceTabBodyInner({
     refreshRemote: viewVisible,
     subscribePrs: viewVisible,
   });
+  const { local: localProjectInfo, remote: remoteProjectInfo } = useAllProjectInfo();
+  const sourceLabels = useMemo(() => {
+    const sessions = data.allTasks.map(item => item.session);
+    const { projects } = groupSessions(sessions, {
+      projectAliases: new Map(localProjectInfo?.aliases.map(({ projectKey, alias }) => [projectKey, alias])),
+      remoteProjectAliases: remoteProjectInfo,
+      includePinnedInProjects: true,
+      localPlatform: window.electronAPI?.platform,
+    });
+    return buildSessionSourceLabelMap(sessions, projects, t('ccAgent.sidebar.dialogues'), t('settings.cindyMake.title'), sessionRowKey);
+  }, [data.allTasks, localProjectInfo, remoteProjectInfo, t]);
 
   const activeSubTab: BotGlanceSubTab = state.activeSubTab ?? 'overview';
 
@@ -647,6 +665,7 @@ function BotGlanceTabBodyInner({
                 <TaskRow
                   item={item}
                   variant={sessionVariant}
+                  sourceLabel={sourceLabels.get(taskRowKey(item))}
                   onDrillIn={() => selectTask(item.session.id, item.session.deviceLinkDeviceId ?? null)}
                   onOpenInMain={() => void openTaskInMain(item)}
                 />

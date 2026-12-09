@@ -265,6 +265,7 @@ export interface SessionItemProps {
   pinnedRow?: boolean;
   inboxRemoteRank?: number;
   inboxAttention?: AttentionKind;
+  taskInfoMode?: Parameters<typeof useTaskInfoFields>[0];
   hideInboxActions?: boolean;
   navigationOnly?: boolean;
   navigationAction?: ReactNode;
@@ -313,6 +314,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
   pinnedRow = false,
   inboxRemoteRank,
   inboxAttention,
+  taskInfoMode,
   hideInboxActions = false,
   session,
   isActive,
@@ -342,7 +344,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
   const cindyMakeActivity = useCindyMakeActivity(session);
   const cindyMakePreparing = cindyMakeActivity === 'building' ? undefined : cindyMakeActivity;
   const prRefs = usePrRefsForSession(session.id);
-  const { fields: taskInfoFields } = useTaskInfoFields(inboxMode ? 'inbox' : undefined);
+  const { fields: taskInfoFields } = useTaskInfoFields(taskInfoMode);
   const remoteIconKind = session.deviceLinkDeviceId
     ? 'device-link'
     : session.remoteHostId
