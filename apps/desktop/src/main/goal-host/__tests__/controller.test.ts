@@ -1123,6 +1123,61 @@ describe('GoalController', () => {
     }
   });
 
+  it('fences a rejection retry awaiting input readiness when the objective changes', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000);
+    let releasePreflight!: () => void;
+    const preflightGate = new Promise<boolean>((resolve) => {
+      releasePreflight = () => resolve(true);
+    });
+    let markPreflightStarted!: () => void;
+    const preflightStarted = new Promise<void>((resolve) => {
+      markPreflightStarted = resolve;
+    });
+    let gatePreflight = false;
+    const local = makeController({
+      now: () => Date.now(),
+      ensureInputReady: async () => {
+        if (!gatePreflight) return true;
+        markPreflightStarted();
+        return preflightGate;
+      },
+    });
+    let attempts = 0;
+    vi.spyOn(local.session, 'send').mockImplementation(async (
+      message: Parameters<FakeSession['send']>[0],
+      opts: Parameters<FakeSession['send']>[1],
+    ): Promise<SessionSendResult> => {
+      const content = typeof message === 'string' ? message : message.content;
+      local.session.sends.push({ content, originKind: opts?.origin?.kind });
+      attempts += 1;
+      opts?.onDispatching?.();
+      return attempts === 1
+        ? { accepted: false, reason: 'provider-rejected-before-dispatch' }
+        : { accepted: true };
+    });
+
+    try {
+      await local.controller.setGoal({ sessionId: 's1', objective: 'old objective' });
+      gatePreflight = true;
+      const retry = (local.controller as unknown as {
+        fireTurn(sessionId: string): Promise<void>;
+      }).fireTurn('s1');
+      await preflightStarted;
+
+      await local.controller.updateGoal('s1', { objective: 'replacement objective' });
+      releasePreflight();
+      await retry;
+      await vi.advanceTimersByTimeAsync(500);
+
+      expect(local.session.sends).toHaveLength(2);
+      expect(local.session.sends.at(-1)?.content).toContain('replacement objective');
+    } finally {
+      local.controller.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it('restores the old objective retry budget when its update fails before commit', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(1_000);

@@ -713,6 +713,7 @@ export class GoalController {
     if (ownsOperationBoundary) this.turns.set(sessionId, operationBoundary);
     let entryGeneration = operationBoundary.generation;
     let objectiveChanged = false;
+    let rejectionFence = false;
     const entryChanged = (): boolean => {
       const current = this.turns.get(sessionId);
       return current !== operationBoundary || current.generation !== entryGeneration;
@@ -763,9 +764,26 @@ export class GoalController {
             'current goal dispatch is still being accepted; retry the update after it settles',
           );
         }
+        if (rejectionRetry) {
+          operationBoundary.generation += 1;
+          entryGeneration = operationBoundary.generation;
+          rejectionFence = true;
+        }
       }
       const beforeTerminal = operationBoundary.terminalRevision;
-      const committed = await this.commitEdit(operationBoundary, state, normalized, noteCommitted, deadline);
+      let committed;
+      try {
+        committed = await this.commitEdit(operationBoundary, state, normalized, noteCommitted, deadline);
+      } catch (error) {
+        if (
+          rejectionFence &&
+          this.dispatchRejectionRetries.has(sessionId) &&
+          !this.timers.has(sessionId)
+        ) {
+          this.scheduleContinuation(sessionId);
+        }
+        throw error;
+      }
       if (operationBoundary.editTerminal || operationBoundary.terminalRevision !== beforeTerminal) {
         await operationBoundary.editTerminal;
         return reconcileLifecycleChange();
