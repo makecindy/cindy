@@ -148,6 +148,9 @@ vi.mock('../BotGroupTaskCard', () => ({
   BotGroupTaskCard: ({ task, owned }: { task: { title: string }; owned: boolean }) => (
     <div data-testid="bot-group-task" data-owned={String(owned)}>{task.title}</div>
   ),
+  BotGroupMessageTasks: ({ liveTasks }: { liveTasks?: Array<{ taskId: string; title: string }> }) => (
+    liveTasks?.length ? <div data-testid="bot-group-task-entries">{liveTasks.map(t => <div key={t.taskId} data-testid="bot-group-live-task">{t.title}</div>)}</div> : null
+  ),
 }));
 vi.mock('../BotAvatar', () => ({
   BotAvatar: ({ bot }: { bot: { name: string; avatarUrl?: string | null } }) => <span data-avatar={bot.name} data-avatar-url={bot.avatarUrl} />,

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { createGroupToolAuthorityRegistry, GroupToolDenial } from '../botGroupToolAuthorizationCore.js';
 import { buildChatExecutionContext } from '../chatExecutionCore.js';
 import { chatExecutionOperationId, createChatExecutionLifecycle } from '../chatExecutionLifecycle.js';
 import { createGroupTaskCards } from '../groupTaskCards.js';
@@ -218,5 +219,92 @@ describe('group task card refresh', () => {
     expect(post.mock.calls[0]).toEqual(post.mock.calls[1]);
     expect(post.mock.calls[1]?.[2]).toMatchObject({ mentions: ['requester-1'], content: [{ type: 'text', text: expected }] });
     expect(stored.card.outbox).toEqual([]);
+  });
+
+  it('batches embedded multi-task updates into one PATCH preserving text and media, and routes threads only for single-task replies', async () => {
+    const messageId = '70000000-0000-4000-8000-000000000021';
+    let stored: Record<string, ChatLiveTaskCardRecord> = {};
+    let serverRevision = 1;
+    let serverContent: unknown[] = [];
+    const edit = vi.fn(async (_room: string, _msg: string, _actor: string, body: { expectedRevision: number; content: unknown[] }) => {
+      serverContent = body.content;
+      serverRevision = body.expectedRevision + 1;
+      return { revision: serverRevision };
+    });
+    const states: Record<string, 'running' | 'idle'> = { 'child-a': 'running', 'child-b': 'running' };
+    const cards = createGroupTaskCards({
+      current: () => true,
+      store: () => ({ read: () => ({ ...stored }), save(value) { stored = value; } }),
+      deviceId: () => 'desktop',
+      post: vi.fn(async () => ({ id: 'unused' })),
+      competingMentionLabels: async () => [],
+      edit,
+      readMessage: async () => ({ content: serverContent, revision: serverRevision }),
+      refusal: () => ({ final: false, gone: false }),
+      readTask: async taskId => ({ title: `Title ${taskId}`, state: states[taskId] ?? 'running' }),
+      inputSender: async () => null,
+      storedReply: async () => null,
+      labels: () => ({ task: 'Task', untitled: 'Untitled', states: { running: 'Running', waiting: 'Waiting', idle: 'Idle', failed: 'Failed' } }),
+      changed() {},
+    });
+    const viewA = { taskId: 'child-a', deviceId: 'desktop', title: 'Title child-a', state: 'running' as const, requesterName: 'Owner', botName: 'Cindy' };
+    const viewB = { taskId: 'child-b', deviceId: 'desktop', title: 'Title child-b', state: 'running' as const, requesterName: 'Owner', botName: 'Cindy' };
+    serverContent = [
+      { type: 'text', text: 'Started two tasks' },
+      { type: 'media', mediaId: 'media-1', caption: 'report.pdf' },
+      cards.cardBlock(viewA),
+      cards.cardBlock(viewB),
+      { type: 'card', namespace: 'cindy.work-record', schemaRevision: 1, fallback: '', data: { groupId: 'room', executionId: 'exec-1', sessionId: 'opener', clientId: 'c1' } },
+    ];
+    await cards.attach({
+      messageId, revision: 1, roomId: 'room', botId: 'bot', threadRootId: null,
+      openerTaskId: 'opener', requesterId: 'req-1', tasks: [viewA, viewB],
+    });
+    expect(cards.ofThread('room', messageId)).toBeNull();
+    expect(cards.hasRecentCard('room', 'child-a')).toBe(true);
+    states['child-a'] = 'idle';
+    states['child-b'] = 'idle';
+    await cards.sync(true);
+    expect(edit).toHaveBeenCalledTimes(1);
+    expect(serverContent).toEqual([
+      { type: 'text', text: 'Started two tasks' },
+      { type: 'media', mediaId: 'media-1', caption: 'report.pdf' },
+      expect.objectContaining({ namespace: 'cindy.task', data: expect.objectContaining({ taskId: 'child-a', state: 'idle' }) }),
+      expect.objectContaining({ namespace: 'cindy.task', data: expect.objectContaining({ taskId: 'child-b', state: 'idle' }) }),
+      expect.objectContaining({ namespace: 'cindy.work-record' }),
+    ]);
+
+    const singleMessageId = '70000000-0000-4000-8000-000000000022';
+    await cards.attach({
+      messageId: singleMessageId, revision: 1, roomId: 'room', botId: 'bot', threadRootId: null,
+      openerTaskId: 'opener', requesterId: 'req-1', tasks: [viewA],
+    });
+    expect(cards.ofThread('room', singleMessageId)?.taskId).toBe('child-a');
+  });
+
+  it('keeps overlapping group tool authorities isolated by clientId without clobbering active runs', () => {
+    const registry = createGroupToolAuthorityRegistry(temporary => new GroupToolDenial('denied', temporary));
+    const firstTasks: string[] = [];
+    const secondTasks: string[] = [];
+    let firstActive = true;
+    let secondActive = true;
+    const releaseFirst = registry.registerGroupToolAuthority('lane-1', {
+      botId: 'bot-1', mode: 'owner', validate: async () => {}, isCurrent: () => firstActive,
+      onTaskCreated: task => firstTasks.push(task.taskId),
+    }, 'client-1');
+    const releaseSecond = registry.registerGroupToolAuthority('lane-1', {
+      botId: 'bot-1', mode: 'owner', validate: async () => {}, isCurrent: () => secondActive,
+      onTaskCreated: task => secondTasks.push(task.taskId),
+    }, 'client-2');
+    registry.reportGroupTaskCreated('lane-1', { taskId: 'task-1', deviceId: null, title: 'One' }, 'client-1');
+    secondActive = false;
+    registry.reportGroupTaskCreated('lane-1', { taskId: 'task-2', deviceId: null, title: 'Two' });
+    expect(firstTasks).toEqual(['task-1', 'task-2']);
+    expect(secondTasks).toEqual([]);
+    releaseSecond();
+    firstActive = true;
+    registry.reportGroupTaskCreated('lane-1', { taskId: 'task-3', deviceId: null, title: 'Three' });
+    expect(firstTasks).toEqual(['task-1', 'task-2', 'task-3']);
+    releaseFirst();
   });
 });

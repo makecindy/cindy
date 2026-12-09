@@ -2581,7 +2581,9 @@ describe('Chat Server result delivery and refresh', () => {
 
   const request = { messageId: '70000000-0000-4000-8000-0000000000aa', authorName: 'Owner', authorKind: 'user' as const,
     excerpt: 'Please fix the login', attachmentCount: 0, attachmentName: null, sequence: 3 };
-  it('posts a task card for a task opened from the group and keeps it in step with the task', async () => {
+  it('attaches a task entry to the group reply and keeps it in step with the task without overwriting text', async () => {
+    const replyId = '70000000-0000-4000-8000-000000000001';
+    const box: { message: { id: string; seq: string; authorId: string; author: { kind: string; name: string }; createdAt: string; deleted: boolean; threadRootId: null; revision: number; content: unknown[] } | null } = { message: null };
     const posted: unknown[] = [];
     const edits: Array<{ route: string; body: Record<string, unknown> }> = [];
     let state: 'running' | 'idle' = 'running';
@@ -2592,21 +2594,41 @@ describe('Chat Server result delivery and refresh', () => {
         { id: botId, kind: 'bot', name: 'Bot', displayName: 'Bot', nickname: null, state: 'joined', ownerActorId: selfId, ownerName: 'Owner', role: 'member', guestAccess: 'chat', accessRevision: 1, avatar: null },
         { id: selfId, kind: 'human', name: 'Owner', displayName: 'Owner', nickname: null, state: 'joined', ownerActorId: selfId, ownerName: 'Owner', role: 'owner', guestAccess: 'none', accessRevision: 1, avatar: null },
       ], messages: [], cursor: '1' } };
-      if (route === `/conversations/${roomId}/messages` && method === 'POST') { posted.push(body); return { body: { id: '70000000-0000-4000-8000-000000000001', revision: 1 } }; }
-      if (method === 'PATCH' && route.includes('/messages/')) { edits.push({ route, body }); return { body: { revision: edits.length + 1 } }; }
+      if (route === `/conversations/${roomId}/executions/${execution.id}` && method === 'POST' && body?.action === 'complete') {
+        box.message = { id: replyId, seq: '10', authorId: botId, author: { kind: 'bot', name: 'Bot' }, createdAt: new Date().toISOString(), deleted: false, threadRootId: null, revision: 1, content: body.content };
+        return { body: { message: { id: replyId, revision: 1 } } };
+      }
+      if (route === `/conversations/${roomId}/messages/${replyId}` && method === 'GET') return { body: box.message };
+      if (route === `/conversations/${roomId}/messages` && method === 'POST') { posted.push(body); return { body: { id: '70000000-0000-4000-8000-000000000002', revision: 1 } }; }
+      if (method === 'PATCH' && route === `/conversations/${roomId}/messages/${replyId}`) {
+        edits.push({ route, body });
+        if (box.message) { box.message.content = body.content; box.message.revision = edits.length + 1; }
+        return { body: { revision: edits.length + 1 } };
+      }
       return response(route);
     });
     await start();
     reportGroupTaskCreated('lane', { taskId: 'task-1', deviceId: null, title: 'Fix login' });
     await vi.advanceTimersByTimeAsync(0);
-    expect(posted).toEqual([expect.objectContaining({ mentions: [], content: [expect.objectContaining({ namespace: 'cindy.task', schemaRevision: 2,
-      data: { taskId: 'task-1', deviceId: null, title: 'Fix login', state: 'running', requesterName: 'Owner', botName: 'Bot (Owner)' } })] })]);
+    expect(posted).toEqual([]);
+    await service.settleLaneTurn({ ...terminal, resultText: 'Started working on login' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(box.message?.content).toEqual([
+      { type: 'text', text: 'Started working on login' },
+      expect.objectContaining({ namespace: 'cindy.task', schemaRevision: 2,
+        data: { taskId: 'task-1', deviceId: null, title: 'Fix login', state: 'running', requesterName: 'Owner', botName: 'Bot (Owner)' } }),
+      expect.objectContaining({ namespace: 'cindy.work-record' }),
+    ]);
     await vi.advanceTimersByTimeAsync(15_000);
     expect(edits).toHaveLength(0);
     state = 'idle';
     await vi.advanceTimersByTimeAsync(15_000);
-    expect(edits).toEqual([{ route: `/conversations/${roomId}/messages/70000000-0000-4000-8000-000000000001`, body: expect.objectContaining({ expectedRevision: 1,
-      content: [expect.objectContaining({ data: expect.objectContaining({ state: 'idle', prUrl: 'https://github.com/makecindy/cindy/pull/42' }) })] }) }]);
+    expect(edits).toEqual([{ route: `/conversations/${roomId}/messages/${replyId}`, body: expect.objectContaining({ expectedRevision: 1,
+      content: [
+        { type: 'text', text: 'Started working on login' },
+        expect.objectContaining({ data: expect.objectContaining({ state: 'idle', prUrl: 'https://github.com/makecindy/cindy/pull/42' }) }),
+        expect.objectContaining({ namespace: 'cindy.work-record' }),
+      ] }) }]);
     await vi.advanceTimersByTimeAsync(15_000);
     expect(edits).toHaveLength(1);
     vi.mocked(deps.readGroupTaskStatus!).mockClear();
@@ -2615,66 +2637,139 @@ describe('Chat Server result delivery and refresh', () => {
     expect(deps.readGroupTaskStatus).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(45_000);
     expect(edits).toHaveLength(2);
-    expect(edits[1]!.body).toMatchObject({ content: [expect.objectContaining({ data: expect.objectContaining({ state: 'running' }) })] });
+    expect(edits[1]!.body).toMatchObject({ content: [
+      { type: 'text', text: 'Started working on login' },
+      expect.objectContaining({ data: expect.objectContaining({ state: 'running' }) }),
+      expect.objectContaining({ namespace: 'cindy.work-record' }),
+    ] });
   });
 
   it('shows a turn started right after a turn end within the minute', async () => {
+    const replyId = '70000000-0000-4000-8000-000000000001';
+    let storedMessage: { id: string; seq: string; authorId: string; author: { kind: string; name: string }; createdAt: string; deleted: boolean; threadRootId: null; revision: number; content: unknown[] } | null = null;
     const posted: Array<{ operationId: string }> = [];
     const edits: Array<Record<string, unknown>> = [];
     let state: 'running' | 'idle' = 'running';
     deps.readGroupTaskStatus = vi.fn(async () => ({ title: 'Fix login', state }));
     fixture.handle.mockImplementation((route, method, body) => {
       if (route === '/executions/claim') { const next = claimed ? null : { ...execution, requester_id: selfId, access_mode: 'owner' }; claimed = true; return { body: { execution: next } }; }
-      if (route === `/conversations/${roomId}/messages` && method === 'POST') { posted.push(body); return { body: { id: '70000000-0000-4000-8000-000000000001', revision: 1 } }; }
-      if (method === 'PATCH' && route.includes('/messages/')) { edits.push(body); return { body: { revision: edits.length + 1 } }; }
+      if (route === `/conversations/${roomId}/executions/${execution.id}` && method === 'POST' && body?.action === 'complete') {
+        storedMessage = { id: replyId, seq: '10', authorId: botId, author: { kind: 'bot', name: 'Bot' }, createdAt: new Date().toISOString(), deleted: false, threadRootId: null, revision: 1, content: body.content };
+        return { body: { message: { id: replyId, revision: 1 } } };
+      }
+      if (route === `/conversations/${roomId}/messages/${replyId}` && method === 'GET') return { body: storedMessage };
+      if (route === `/conversations/${roomId}/messages` && method === 'POST') { posted.push(body); return { body: { id: '70000000-0000-4000-8000-000000000002', revision: 1 } }; }
+      if (method === 'PATCH' && route === `/conversations/${roomId}/messages/${replyId}`) {
+        edits.push(body);
+        if (storedMessage) { storedMessage.content = body.content; storedMessage.revision = edits.length + 1; }
+        return { body: { revision: edits.length + 1 } };
+      }
       return response(route);
     });
     await start();
     reportGroupTaskCreated('lane', { taskId: 'task-1', deviceId: null, title: 'Fix login' });
+    await service.settleLaneTurn({ ...terminal, resultText: 'Opened login fix' });
     await vi.advanceTimersByTimeAsync(0);
+    vi.mocked(deps.readGroupTaskStatus!).mockClear();
     for (let step = 0; step < 16 && !vi.mocked(deps.readGroupTaskStatus!).mock.calls.length; step++) await vi.advanceTimersByTimeAsync(1_000);
     expect(deps.readGroupTaskStatus).toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1_000);
     state = 'idle';
     await service.settleLaneTurn({ ...terminal, sessionId: 'task-1', activeInputClientId: 'created-with', resultMessageClientId: 'reply-1', resultText: 'Done' });
     await vi.advanceTimersByTimeAsync(0);
-    expect(edits.at(-1)).toMatchObject({ content: [expect.objectContaining({ data: expect.objectContaining({ state: 'idle', summary: 'Done' }) })] });
+    expect(edits.at(-1)).toMatchObject({ content: [
+      { type: 'text', text: 'Opened login fix' },
+      expect.objectContaining({ data: expect.objectContaining({ state: 'idle', summary: 'Done' }) }),
+      expect.objectContaining({ namespace: 'cindy.work-record' }),
+    ] });
     await vi.advanceTimersByTimeAsync(1_000);
     state = 'running';
     await vi.advanceTimersByTimeAsync(59_000);
     expect(edits).toHaveLength(2);
-    expect(edits[1]).toMatchObject({ content: [expect.objectContaining({ data: expect.objectContaining({ state: 'running' }) })] });
-    expect(posted.map(post => post.operationId.split(':')[0])).toEqual(['task-card', 'task-reply']);
+    expect(edits[1]).toMatchObject({ content: [
+      { type: 'text', text: 'Opened login fix' },
+      expect.objectContaining({ data: expect.objectContaining({ state: 'running' }) }),
+      expect.objectContaining({ namespace: 'cindy.work-record' }),
+    ] });
+    expect(posted.map(post => post.operationId.split(':')[0])).toEqual(['task-reply']);
   });
 
-  it('posts the first turn of a task that ends before its card is saved', async () => {
-    const cardId = '70000000-0000-4000-8000-000000000001';
+  it('posts the first turn of a task that ends before the parent group reply settles', async () => {
+    const replyId = '70000000-0000-4000-8000-000000000001';
+    let storedMessage: { id: string; seq: string; authorId: string; author: { kind: string; name: string }; createdAt: string; deleted: boolean; threadRootId: null; revision: number; content: unknown[] } | null = null;
     const posts: Array<{ operationId: string; threadRootId?: string; content: Array<{ text?: string }> }> = [];
-    let releaseCard!: () => void;
+    let releaseComplete!: () => void;
+    let completeAttempts = 0;
     deps.readGroupTaskStatus = vi.fn(async () => ({ title: 'Fix login', state: 'idle' as const }));
     fixture.handle.mockImplementation((route, method, body) => {
       if (route === '/executions/claim') { const next = claimed ? null : { ...execution, requester_id: selfId, access_mode: 'owner' }; claimed = true; return { body: { execution: next } }; }
+      if (route === `/conversations/${roomId}/executions/${execution.id}` && method === 'POST' && body?.action === 'complete') {
+        completeAttempts++;
+        if (completeAttempts === 1) return { status: 503, body: { error: { code: 'UNAVAILABLE' } } };
+        return new Promise(resolve => {
+          releaseComplete = () => {
+            storedMessage = { id: replyId, seq: '10', authorId: botId, author: { kind: 'bot', name: 'Bot' }, createdAt: new Date().toISOString(), deleted: false, threadRootId: null, revision: 1, content: body.content };
+            resolve({ body: { message: { id: replyId, revision: 1 } } });
+          };
+        });
+      }
+      if (route === `/conversations/${roomId}/messages/${replyId}` && method === 'GET') return { body: storedMessage };
       if (route === `/conversations/${roomId}/messages` && method === 'POST') {
         posts.push(body);
-        if (body.operationId.startsWith('task-card:') && posts.length === 1) return { status: 503, body: { error: { code: 'UNAVAILABLE' } } };
-        return body.operationId.startsWith('task-card:')
-          ? new Promise(resolve => { releaseCard = () => resolve({ body: { id: cardId, revision: 1 } }); })
-          : { body: { id: '70000000-0000-4000-8000-000000000002', revision: 1 } };
+        return { body: { id: '70000000-0000-4000-8000-000000000002', revision: 1 } };
       }
-      if (method === 'PATCH' && route.includes('/messages/')) return { body: { revision: 2 } };
+      if (method === 'PATCH' && route === `/conversations/${roomId}/messages/${replyId}`) return { body: { revision: 2 } };
       return response(route);
     });
     await start();
     reportGroupTaskCreated('lane', { taskId: 'task-1', deviceId: null, title: 'Fix login' });
     await vi.advanceTimersByTimeAsync(0);
     await service.settleLaneTurn({ ...terminal, sessionId: 'task-1', activeInputClientId: 'created-with', resultMessageClientId: 'reply-1', resultText: 'Done quickly' });
+    const settlingParent = service.settleLaneTurn({ ...terminal, resultText: 'Kicked off login fix' });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(posts).toEqual([]);
+    releaseComplete();
+    await settlingParent;
     await vi.advanceTimersByTimeAsync(15_000);
-    expect(posts.map(post => post.operationId)).toEqual([posts[0]!.operationId, posts[0]!.operationId]);
-    releaseCard();
-    await vi.advanceTimersByTimeAsync(15_000);
-    expect(posts.slice(2).map(post => [post.operationId.split(':')[0], post.threadRootId ?? null, post.content.at(-1)?.text]))
-      .toEqual([['task-reply', cardId, 'Done quickly']]);
-    expect(taskCardStore.value[cardId]).toMatchObject({ summary: 'Done quickly', outbox: [] });
+    expect(posts.map(post => [post.operationId.split(':')[0], post.threadRootId ?? null, post.content.at(-1)?.text]))
+      .toEqual([['task-reply', replyId, 'Done quickly']]);
+    expect(taskCardStore.value[`${replyId}:task-1`]).toMatchObject({ summary: 'Done quickly', outbox: [] });
+  });
+
+  it('attaches multiple tasks, allows NO_REPLY with public tasks, hides silent tasks from public blocks, and avoids duplicating resumed cards', async () => {
+    const replyId = '70000000-0000-4000-8000-000000000010';
+    let completedBody: Record<string, unknown> | null = null;
+    let storedMessage: { id: string; seq: string; authorId: string; author: { kind: string; name: string }; createdAt: string; deleted: boolean; threadRootId: null; revision: number; content: unknown[] } | null = null;
+    deps.readGroupTaskStatus = vi.fn(async (taskId) => ({ title: taskId, state: 'running' as const }));
+    taskCardStore.value = {
+      '70000000-0000-4000-8000-000000000099': {
+        roomId, botId, threadRootId: null, taskId: 'already-carded', openerTaskId: 'lane', deviceId: null,
+        title: 'Existing', requesterName: 'Owner', botName: 'Bot', state: 'running', revision: 1,
+        createdAt: Date.now(), requesterId: selfId,
+      },
+    };
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/executions/claim') { const next = claimed ? null : { ...execution, requester_id: selfId, access_mode: 'owner' }; claimed = true; return { body: { execution: next } }; }
+      if (route === `/conversations/${roomId}/executions/${execution.id}` && method === 'POST' && body?.action === 'complete') {
+        completedBody = body;
+        storedMessage = { id: replyId, seq: '20', authorId: botId, author: { kind: 'bot', name: 'Bot' }, createdAt: new Date().toISOString(), deleted: false, threadRootId: null, revision: 1, content: body.content };
+        return { body: { message: { id: replyId, revision: 1 } } };
+      }
+      if (route === `/conversations/${roomId}/messages/${replyId}` && method === 'GET') return { body: storedMessage };
+      return response(route);
+    });
+    await start();
+    reportGroupTaskCreated('lane', { taskId: 'task-a', deviceId: null, title: 'Task A' });
+    reportGroupTaskCreated('lane', { taskId: 'task-b', deviceId: null, title: 'Task B', resumed: true });
+    reportGroupTaskCreated('lane', { taskId: 'task-silent', deviceId: null, title: 'Secret', silent: true });
+    reportGroupTaskCreated('lane', { taskId: 'already-carded', deviceId: null, title: 'Existing', resumed: true });
+    await service.settleLaneTurn({ ...terminal, resultText: 'NO_REPLY' });
+    await vi.advanceTimersByTimeAsync(0);
+    const blocks = (completedBody as { content?: Array<Record<string, unknown>> } | null)?.content ?? [];
+    expect(blocks.some(b => b.type === 'text')).toBe(false);
+    expect(blocks.filter(b => b.namespace === 'cindy.task').map(b => (b.data as { taskId: string }).taskId)).toEqual(['task-a', 'task-b']);
+    const processBlock = blocks.find(b => b.namespace === 'cindy.work-record') as { data?: { startedTasks?: Array<{ taskId: string }> } } | undefined;
+    expect(processBlock?.data?.startedTasks?.map(t => t.taskId)).toEqual(['task-silent', 'already-carded']);
   });
 
   it.each([
@@ -3520,22 +3615,30 @@ describe('Chat Server result delivery and refresh', () => {
       expect(fixture.handle.mock.calls.some(([route, method, body]) => method === 'POST' && route.includes('/executions/') && body?.action === 'complete')).toBe(true);
     });
 
-    it('shows tasks it opens as cards from the group Cindy', async () => {
+    it('attaches tasks opened by the group Cindy to its reply and strips private task refs for non-owners', async () => {
       deps.readGroupTaskStatus = vi.fn(async () => ({ title: 'Fix CI', state: 'running' as const }));
       await ask(5, 'open a task');
       reportGroupTaskCreated('group-task-1', { taskId: 'task-9', deviceId: null, title: 'Fix CI' });
+      await service.settleLaneTurn({ ...terminal, sessionId: 'group-task-1', activeInputClientId: dispatched()[0]!.clientId, resultText: 'Fixing CI now' });
       await vi.advanceTimersByTimeAsync(0);
-      const card = fixture.handle.mock.calls.find(([route, method, body]) => route === `/conversations/${roomId}/messages` && method === 'POST'
-        && body?.content?.[0]?.namespace === 'cindy.task');
-      expect(card?.[2].content[0].data).toMatchObject({ taskId: 'task-9', title: 'Fix CI', requesterName: 'Chris', botName: 'Cindy' });
-      expect(fixture.requests.filter(r => r.url.endsWith(`/conversations/${roomId}/messages`)).every(r => r.actor === cindyId)).toBe(true);
+      const completed = fixture.handle.mock.calls.find(([route, method, body]) => method === 'POST'
+        && route.includes('/executions/') && body?.action === 'complete');
+      const taskBlock = completed?.[2]?.content?.find((b: { namespace?: string }) => b.namespace === 'cindy.task');
+      expect(taskBlock?.data).toMatchObject({ taskId: 'task-9', title: 'Fix CI', requesterName: 'Chris', botName: 'Cindy' });
+      expect(completed?.[2]?.content?.[0]).toEqual({ type: 'text', text: 'Fixing CI now' });
+      expect(fixture.handle.mock.calls.some(([route, method, body]) => route === `/conversations/${roomId}/messages` && method === 'POST'
+        && body?.content?.[0]?.namespace === 'cindy.task')).toBe(false);
     });
 
     it('keeps public Cindy replies visible with their real identity and task ownership', async () => {
       const card = (requester: string) => message(requester === selfId ? 40 : 41, cindyId, '', {
         actingFor: { actorId: requester, name: 'requester' },
-        content: [{ type: 'card', namespace: 'cindy.task', schemaRevision: 2,
-          data: { deviceId: null, taskId: 'task-9', title: 'Fix CI', state: 'running', requesterName: 'Chris', botName: 'Cindy' }, fallback: 'Fix CI' }],
+        content: [
+          { type: 'card', namespace: 'cindy.task', schemaRevision: 2,
+            data: { deviceId: null, taskId: 'task-9', title: 'Fix CI', state: 'running', requesterName: 'Chris', botName: 'Cindy' }, fallback: 'Fix CI' },
+          { type: 'card', namespace: 'cindy.work-record', schemaRevision: 1, fallback: '',
+            data: { groupId: roomId, executionId: `exec-${requester}`, sessionId: 'group-task-1', clientId: 'c1', startedTasks: [{ taskId: 'secret-task' }] } },
+        ],
       });
       const attribution = { ownerActorId: peerId, botActorId: teammateId, botName: 'Luna' };
       const replies = [message(39, cindyId, 'Public answer', { actingFor: { actorId: peerId, name: 'Ann' } }),
@@ -3552,7 +3655,10 @@ describe('Chat Server result delivery and refresh', () => {
       if (!result.ok) throw new Error(result.errorCode);
       expect(result.group.messages.map(m => m.authorName)).toEqual(['Cindy', 'Cindy', 'Cindy', 'Ann']);
       expect(result.group.messages[1].liveTask?.openable).toBe(true);
+      expect(result.group.messages[1].liveTasks).toHaveLength(1);
+      expect(result.group.messages[1].process?.startedTasks).toEqual([{ taskId: 'secret-task' }]);
       expect(result.group.messages[2].liveTask?.openable).toBeUndefined();
+      expect(result.group.messages[2].process?.startedTasks).toBeUndefined();
       expect(result.group.messages[3].maskAttribution).toEqual(attribution);
       expect(result.group.round.speakers.map(s => [s.executionId, s.executionStatus, s.sessionId])).toEqual([
         [request(39).id, 'running', null], [request(40).id, 'needs_input', null],

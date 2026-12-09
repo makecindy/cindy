@@ -144,9 +144,36 @@ export function createHostGroupTaskTool(ports: {
       const opening = created;
       const result = opening && input
         ? await handoff.sendFirstGroupTaskInput(delivery, () =>
-          ports.authority.reportTaskCreated(dispatcherSessionId, input,
-            { taskId: id, title: opening.targetTitle ?? normalizeAutoTitle(message), deviceId: null }))
+          ports.authority.reportTaskCreated(dispatcherSessionId, input, {
+            taskId: id,
+            title: opening.targetTitle ?? normalizeAutoTitle(message),
+            deviceId: null,
+            ...(options.silent === true ? { silent: true } : {}),
+          }))
         : await handoff.send(delivery);
+      if (result.ok && !opening && !returningResult && input && target) {
+        const [buddyLink] = dbDrizzle
+          ? await dbDrizzle
+            .select({ botId: botSessionLinks.botId })
+            .from(botSessionLinks)
+            .where(and(
+              eq(botSessionLinks.sessionId, id),
+              isNull(botSessionLinks.archivedAt),
+              inArray(botSessionLinks.role, ['canonical', 'thread', 'channel', 'group', 'routine', 'collab']),
+            ))
+            .limit(1)
+            .catch(() => [])
+          : [];
+        if (!buddyLink) {
+          ports.authority.reportTaskCreated(dispatcherSessionId, input, {
+            taskId: id,
+            title: result.targetTitle || options.title?.trim() || normalizeAutoTitle(message),
+            deviceId: null,
+            resumed: true,
+            ...(options.silent === true ? { silent: true } : {}),
+          });
+        }
+      }
       if (result.ok && created && input) {
         return { ...created, wakeKind: created.worktreeStatus === 'provisioning' ? 'provisioning' : 'created',
           targetLastUserSendAt: result.targetLastUserSendAt };

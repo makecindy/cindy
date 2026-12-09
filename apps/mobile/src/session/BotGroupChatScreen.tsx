@@ -130,7 +130,7 @@ import { BotGroupAuthorAvatar } from './BotGroupAuthorAvatar';
 import { BotGroupMessageAttachments } from './BotGroupMessageAttachments';
 import { ChatMediaTintColor } from './ChatMediaTint';
 import { MessageListVisibilityContext, useMessageListItemVisible, useScrollViewMessageVisibility } from './messageListVisibility';
-import { BotGroupLiveTaskCard, BotGroupTaskCard } from './BotGroupTaskCard';
+import { BotGroupMessageTasks, BotGroupTaskCard } from './BotGroupTaskCard';
 import { BotGroupMarkdownText, BotGroupUserText } from './BotGroupMessageText';
 import { SessionQuickSendProvider } from './SessionQuickSendContext';
 import { randomUUID } from 'expo-crypto';
@@ -2663,6 +2663,14 @@ function BotGroupTimelineItem({
             {content.trim() ? <BotGroupUserText selectable={false} content={content} mentionLabels={mentionLabels} mentionContext={contentMentionContext} /> : null}
           </View> : null}
         </BotGroupPressableMessage>
+        {message.maskAttribution ? (
+          <BotGroupMessageTasks
+            liveTasks={message.liveTasks ?? (message.liveTask ? [message.liveTask] : undefined)}
+            process={message.process}
+            groupId={groupId}
+            hostDeviceId={deviceId || undefined}
+          />
+        ) : null}
         {shareFooter}{footer}
       </View>
       {message.maskAttribution ? <GroupMaskAvatar {...message.maskAttribution} deviceId={deviceId} /> : null}
@@ -2744,8 +2752,13 @@ function BotGroupTimelineItem({
           </View>
           {message.task ? <BotGroupTaskCard task={message.task} owned={member !== undefined && member.isOwned !== false}
             deviceId={member?.homeDeviceId || deviceId || ''} /> : null}
-          {message.liveTask ? <BotGroupLiveTaskCard task={message.liveTask} /> : null}
           <BotGroupHandoffFiles files={message.files} />
+          <BotGroupMessageTasks
+            liveTasks={message.liveTasks ?? (message.liveTask ? [message.liveTask] : undefined)}
+            process={message.process}
+            groupId={groupId}
+            hostDeviceId={member?.homeDeviceId || deviceId || undefined}
+          />
           {shareFooter}
         </BotGroupPressableMessage>
       </View>

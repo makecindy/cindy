@@ -1980,7 +1980,12 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
             targetDeviceId: device,
             ...(result.agentDeviceId !== undefined ? { providerDeviceId: result.agentDeviceId } : {}),
           };
-          reportGroupTaskCreated(dispatcherSessionId, { taskId: id, deviceId: device, title: result.targetTitle || title?.trim() || normalizeAutoTitle(message) });
+          reportGroupTaskCreated(dispatcherSessionId, {
+            taskId: id,
+            deviceId: device,
+            title: result.targetTitle || title?.trim() || normalizeAutoTitle(message),
+            ...(silent === true ? { silent: true } : {}),
+          });
           if (recordCreation) {
             try { await (recordCreation as (sessionId: string) => Promise<void>)(qualifiedId); }
             catch { return { ...accepted, responsibilityRecorded: false }; }
@@ -2057,9 +2062,34 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
             finishCreation = beginTeammateTaskCreation(childId);
           } : undefined);
           const localCreated = result.ok && (result.wakeKind === 'created' || result.wakeKind === 'provisioning');
-          if (localCreated && dispatcherSessionId)
-            reportGroupTaskCreated(dispatcherSessionId, { taskId: result.targetSessionId, deviceId: null,
-              title: result.targetTitle || title?.trim() || normalizeAutoTitle(message) });
+          if (localCreated && dispatcherSessionId) {
+            reportGroupTaskCreated(dispatcherSessionId, {
+              taskId: result.targetSessionId,
+              deviceId: null,
+              title: result.targetTitle || title?.trim() || normalizeAutoTitle(message),
+              ...(silent === true ? { silent: true } : {}),
+            });
+          } else if (result.ok && targetSessionId && dispatcherSessionId && result.targetSessionId !== dispatcherSessionId) {
+            const [buddyLink] = await getDbClient().drizzle
+              .select({ botId: botSessionLinks.botId })
+              .from(botSessionLinks)
+              .where(and(
+                eq(botSessionLinks.sessionId, result.targetSessionId),
+                isNull(botSessionLinks.archivedAt),
+                inArray(botSessionLinks.role, ['canonical', 'thread', 'channel', 'group', 'routine', 'collab']),
+              ))
+              .limit(1)
+              .catch(() => []);
+            if (!buddyLink) {
+              reportGroupTaskCreated(dispatcherSessionId, {
+                taskId: result.targetSessionId,
+                deviceId: null,
+                title: result.targetTitle || title?.trim() || normalizeAutoTitle(message),
+                resumed: true,
+                ...(silent === true ? { silent: true } : {}),
+              });
+            }
+          }
           if (localCreated && recordCreation) {
             try { await recordCreation(result.targetSessionId); }
             catch { return { ...result, responsibilityRecorded: false }; }

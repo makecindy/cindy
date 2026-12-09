@@ -74,7 +74,7 @@ import {
 import { BotGroupMessageAttachments } from './BotGroupMessageAttachments';
 import { BotGroupQuoteBlock } from './BotGroupQuote';
 import { BotGroupInlineFailureNote, BotGroupRuntimeFailureNotice } from './BotGroupRuntimeFailureNotice';
-import { BotGroupLiveTaskCard, BotGroupTaskCard } from './BotGroupTaskCard';
+import { BotGroupMessageTasks, BotGroupTaskCard } from './BotGroupTaskCard';
 import type { BotGroupTimelineMessage } from './BotGroupTimelineModel';
 import { type ChatReactionReads, useChatReactions } from './useChatReactions';
 import { ChatMessageHoverActions, ChatMessageReactions } from './ChatServerControls';
@@ -897,9 +897,15 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
                     <BotGroupTaskCard task={message.task} owned={botGroupTaskOwned(message.authorBotId, members)}
                       botId={message.authorBotId} />
                   ) : null}
-                  {!share && message.liveTask ? <BotGroupLiveTaskCard task={message.liveTask} /> : null}
                   {!share && <BotGroupMessageAttachments attachments={message.attachments ?? []} align="start" onRetryAttachment={retryAttachment} />}
                   <BotGroupHandoffFiles files={message.files ?? []} workDir={props.plan?.workDir ?? null} />
+                  {!share && ((message.liveTasks?.length ?? 0) > 0 || message.liveTask || (message.process?.startedTasks?.length ?? 0) > 0) ? (
+                    <BotGroupMessageTasks
+                      liveTasks={message.liveTasks ?? (message.liveTask ? [message.liveTask] : undefined)}
+                      process={message.process}
+                      groupId={props.reactionGroupId}
+                    />
+                  ) : null}
                 </>
               )}
               {!thread ? actions : null}

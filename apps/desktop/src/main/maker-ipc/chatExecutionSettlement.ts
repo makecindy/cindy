@@ -2,13 +2,16 @@ import path from 'node:path';
 import { resolveBotGroupMentions } from '@cindy/maker-shared/botGroupMentions';
 import { splitRichAnswer } from '@cindy/maker-shared/rich-answer';
 import {
-  BOT_GROUP_ATTACHMENTS_MAX, botGroupProcessCard, buildBotGroupQuoteCard, isBotGroupNoReplyText, readBotGroupQuote,
-  type BotGroupLocalFailureDiagnostic, type BotGroupRuntimeFailureCode,
+  BOT_GROUP_ATTACHMENTS_MAX, botGroupProcessCard, buildBotGroupQuoteCard, isBotGroupNoReplyText,
+  readBotGroupLiveTaskCard, readBotGroupProcessCard, readBotGroupQuote,
+  type BotGroupLiveTaskView, type BotGroupLocalFailureDiagnostic, type BotGroupQuoteView, type BotGroupRuntimeFailureCode,
 } from '../../shared/botGroupChat.js';
 import type { BotGroupLaneTerminal } from './botGroupChatService.js';
 import { GroupToolDenial } from './botGroupToolAuthorizationCore.js';
 import { botGroupRuntimeFailureDetail, buildBotGroupLocalFailureDiagnostic } from './botGroupRuntimeFailure.js';
 import type { ChatExecutionCorePorts, ChatExecutionRun as Running, ChatExecutionTextProgress, ServerPlan } from './chatExecutionCore.js';
+import type { Message } from './chatServerGroupCore.js';
+import type { createGroupTaskCards } from './groupTaskCards.js';
 import {
   CHAT_AUTH_RETRY_MS, ChatResponseError, chatErrorDiagnostic, contentShapes, detailsDiagnostic,
   isPermanentAttachmentUploadError, recoverableAuth, retryableResponse,
@@ -31,6 +34,22 @@ interface SettlementState {
   updateExecution: (run: Running, action: string, extra?: Record<string, unknown>) => Promise<unknown>;
   validateExecutionAuthority: (run: Running) => Promise<void>;
   forgetRun: (run: Running) => void;
+  taskCards: Pick<ReturnType<typeof createGroupTaskCards>, 'attach' | 'cardBlock' | 'discardPending'>;
+}
+
+function parseSettledMessage(response: unknown): { messageId: string; revision: number } | null {
+  if (!response || typeof response !== 'object' || Array.isArray(response)) return null;
+  const row = response as Record<string, unknown>;
+  const nested = row.message && typeof row.message === 'object' && !Array.isArray(row.message)
+    ? row.message as Record<string, unknown> : null;
+  const nestedExecution = row.execution && typeof row.execution === 'object' && !Array.isArray(row.execution)
+    ? row.execution as Record<string, unknown> : null;
+  const rawId = nested?.id ?? row.messageId ?? row.resultMessageId ?? row.result_message_id
+    ?? nestedExecution?.result_message_id ?? (Array.isArray(row.content) ? row.id : undefined);
+  if (typeof rawId !== 'string' || !rawId) return null;
+  const rawRev = nested?.revision ?? row.revision;
+  const revision = typeof rawRev === 'number' && Number.isInteger(rawRev) && rawRev > 0 ? rawRev : 1;
+  return { messageId: rawId, revision };
 }
 
 class SettlementRefused extends Error {
@@ -41,7 +60,32 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
   const { request: api, changed, current, localBot, media, quoteSnapshot, runtime: deps, snapshot, translate: t,
     workspaces, prepareReplyFiles: prepareChatReplyFiles, prepareReplyImages: prepareChatReplyImages } = ports;
   const { running, textProgress, laneContext, failureCodes, recordLocalFailureDiagnostic,
-    updateExecution, validateExecutionAuthority, forgetRun } = state;
+    updateExecution, validateExecutionAuthority, forgetRun, taskCards } = state;
+
+  function discardPendingTasks(run: Running) {
+    for (const item of run.startedTasks ?? []) {
+      if (item.visibility === 'public') taskCards.discardPending(item.taskId);
+    }
+  }
+
+  async function findSettledMessage(
+    run: Running,
+    threadRootId: string | null,
+    taskIds: ReadonlySet<string>,
+  ): Promise<{ messageId: string; revision: number } | null> {
+    const query = threadRootId ? `threadRootId=${encodeURIComponent(threadRootId)}&limit=20` : 'limit=20';
+    const messages = await api<Message[]>(`/conversations/${run.execution.conversation_id}/messages?${query}`);
+    if (!Array.isArray(messages)) return null;
+    const candidates = messages.filter(msg => msg && !msg.deleted && msg.authorId === run.execution.bot_id && Array.isArray(msg.content));
+    const byExecution = candidates.find(msg => msg.content.some(block => readBotGroupProcessCard(block)?.executionId === run.execution.id));
+    const matched = byExecution ?? [...candidates].reverse().find(msg => msg.content.some(block => {
+      const card = readBotGroupLiveTaskCard(block);
+      return card !== null && taskIds.has(card.taskId);
+    }));
+    if (!matched) return null;
+    const revision = typeof matched.revision === 'number' && Number.isInteger(matched.revision) && matched.revision > 0 ? matched.revision : 1;
+    return { messageId: matched.id, revision };
+  }
 
   function stopRunSession(run: Running, explicit = false): Promise<void> {
     if (!run.sessionId || (run.inTask && !explicit)) return Promise.resolve();
@@ -74,32 +118,37 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
     await deliverSettlement(run);
   }
   type Settlement = NonNullable<Running['settlement']>;
-  async function settleRun(run: Running, action: string, pending: Settlement) {
+  async function settleRun(run: Running, action: string, pending: Settlement): Promise<unknown> {
     const payload = pending.payload!;
-    const attempt = () => updateExecution(run, action, payload).then(() => null, (error: unknown) => error);
-    let refusal = await attempt();
-    if (contentRefusal(action, refusal) && pending.autoQuote && Array.isArray(payload.content)
+    const attempt = (): Promise<{ ok: true; response: unknown } | { ok: false; error: unknown }> =>
+      updateExecution(run, action, payload).then(
+        response => ({ ok: true as const, response }),
+        (error: unknown) => ({ ok: false as const, error }),
+      );
+    let result = await attempt();
+    if (!result.ok && contentRefusal(action, result.error) && pending.autoQuote && Array.isArray(payload.content)
       && payload.content.includes(pending.autoQuote)) {
-      reportRefusal(run, action, refusal, payload.content, 1);
+      reportRefusal(run, action, result.error, payload.content, 1);
       payload.content = payload.content.filter(block => block !== pending.autoQuote);
-      refusal = await attempt();
+      result = await attempt();
     }
-    if (action === 'complete' && 'mentions' in payload && invalidInput(refusal)) {
+    if (!result.ok && action === 'complete' && 'mentions' in payload && invalidInput(result.error)) {
       deps.log?.warn('Group reply mentions refused', { groupId: run.execution.conversation_id,
-        ...chatErrorDiagnostic(refusal), ...refusalDetails(refusal) });
+        ...chatErrorDiagnostic(result.error), ...refusalDetails(result.error) });
       delete payload.mentions;
-      refusal = await attempt();
-      if (!invalidInput(refusal) && (!refusal || refusal instanceof ChatResponseError)) ports.disableTeammateMentions();
+      result = await attempt();
+      if (result.ok || (!invalidInput(result.error) && result.error instanceof ChatResponseError)) ports.disableTeammateMentions();
     }
-    if (!refusal) return;
+    if (result.ok) return result.response;
+    const refusal = result.error;
     if (!contentRefusal(action, refusal)) throw refusal;
     reportRefusal(run, action, refusal, payload.content, 1);
     if (!dropProcessLocator(payload)) throw new SettlementRefused(refusal);
     const retried = await attempt();
-    if (!retried) return;
-    if (!contentRefusal(action, retried)) throw retried;
-    reportRefusal(run, action, retried, payload.content, 2);
-    throw new SettlementRefused(retried);
+    if (retried.ok) return retried.response;
+    if (!contentRefusal(action, retried.error)) throw retried.error;
+    reportRefusal(run, action, retried.error, payload.content, 2);
+    throw new SettlementRefused(retried.error);
   }
   function invalidInput(error: unknown): error is ChatResponseError {
     return error instanceof ChatResponseError && error.status === 400 && error.message === 'INVALID_INPUT';
@@ -236,14 +285,61 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
               });
             }
           }
+          const startedTasks = terminal.outcome === 'error' ? [] : (run.startedTasks ?? []);
+          const publicTaskItems = startedTasks.filter(item => item.visibility === 'public');
+          const privateTaskRefs = startedTasks
+            .filter(item => item.visibility === 'owner-only')
+            .map(item => ({ taskId: item.taskId, ...(item.deviceId ? { deviceId: item.deviceId } : {}) }));
+          let publicTaskViews: BotGroupLiveTaskView[] = [];
+          if (publicTaskItems.length) {
+            if (!pending.attachedTasks) {
+              const views: BotGroupLiveTaskView[] = [];
+              for (const item of publicTaskItems) {
+                const live = await deps.readGroupTaskStatus?.(item.taskId).catch(() => null);
+                assertCurrent();
+                views.push({
+                  taskId: item.taskId,
+                  deviceId: item.deviceId ?? ports.selfDeviceId ?? null,
+                  title: live?.title || item.title,
+                  state: live?.state ?? 'running',
+                  requesterName: item.requesterName,
+                  botName: item.botName,
+                  ...(live?.prUrl ? { prUrl: live.prUrl } : {}),
+                });
+              }
+              const first = publicTaskItems[0]!;
+              const quote: BotGroupQuoteView | undefined = first.quote ? await first.quote.catch(() => undefined) : undefined;
+              assertCurrent();
+              pending.attachedTasks = {
+                views,
+                threadRootId: first.threadRootId,
+                requesterId: first.requesterId,
+                ...(quote ? { quote } : {}),
+              };
+            }
+            publicTaskViews = pending.attachedTasks.views;
+          }
+          const noReplyText = isBotGroupNoReplyText(text);
+          const hasPublicContent = !noReplyText || files.length > 0 || publicTaskViews.length > 0;
+          const textBlocks = noReplyText && !files.length ? [] : [{ type: 'text', text: trimGroupReplyText(contentText, 16000) || '已完成' }];
+          const taskBlocks = publicTaskViews.map(view => taskCards.cardBlock(view));
+          const processBlock = botGroupProcessCard({
+            groupId: run.execution.conversation_id,
+            executionId: run.execution.id,
+            sessionId: run.sessionId,
+            clientId: run.clientId,
+            durationMs: run.durationMs,
+            ...(ports.selfDeviceId ? { deviceId: ports.selfDeviceId } : {}),
+            ...(privateTaskRefs.length ? { startedTasks: privateTaskRefs } : {}),
+          });
           pending.payload = terminal.outcome === 'error' ? { detail: botGroupRuntimeFailureDetail(terminal.failureCode ?? 'RUNTIME_ERROR') }
-            : { ...(isBotGroupNoReplyText(text) && !files.length ? {} : {
+            : { ...(!hasPublicContent ? {} : {
               ...(() => {
-                const named = run.mentionable?.length ? resolveBotGroupMentions(contentText, { members: run.mentionable, allLabels: [] }).botIds.filter(target => target !== run.execution.bot_id) : [];
+                const named = !noReplyText && run.mentionable?.length ? resolveBotGroupMentions(contentText, { members: run.mentionable, allLabels: [] }).botIds.filter(target => target !== run.execution.bot_id) : [];
                 return named.length ? { mentions: named } : {};
               })(),
-              content: [{ type: 'text', text: trimGroupReplyText(contentText, 16000) || '已完成' }, ...files, botGroupProcessCard({ groupId: run.execution.conversation_id, executionId: run.execution.id, sessionId: run.sessionId, clientId: run.clientId, durationMs: run.durationMs, ...(ports.selfDeviceId ? { deviceId: ports.selfDeviceId } : {}) })] }),
-              ...(ports.singleSpeaker || run.execution.mask_owner_id ? {} : { continueDiscussion: !run.plan && !isBotGroupNoReplyText(text) }) };
+              content: [...textBlocks, ...files, ...taskBlocks, processBlock] }),
+              ...(ports.singleSpeaker || run.execution.mask_owner_id ? {} : { continueDiscussion: !run.plan && !noReplyText }) };
           const blocks = pending.payload.content;
           if (!pending.cancelled && run.replyQuote && Array.isArray(blocks) && !readBotGroupQuote(blocks)) {
             const { messageId, members, multiple } = run.replyQuote;
@@ -268,7 +364,34 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
         }
         if (!current() || running.get(run.execution.id) !== run || run.settlement !== pending) return;
         const action = pending.cancelled ? 'cancel' : pending.terminal.outcome === 'error' ? 'fail' : 'complete';
-        await settleRun(run, action, pending);
+        if (!pending.settled) {
+          const response = await settleRun(run, action, pending);
+          pending.settled = { response };
+        }
+        if (!current() || running.get(run.execution.id) !== run || run.settlement !== pending) return;
+        if (action === 'complete' && pending.attachedTasks?.views.length) {
+          const { views, threadRootId, requesterId, quote } = pending.attachedTasks;
+          const taskIds = new Set(views.map(view => view.taskId));
+          const settledMessage = parseSettledMessage(pending.settled.response)
+            ?? await findSettledMessage(run, threadRootId, taskIds);
+          if (settledMessage && current() && running.get(run.execution.id) === run) {
+            await taskCards.attach({
+              messageId: settledMessage.messageId,
+              revision: settledMessage.revision,
+              roomId: run.execution.conversation_id,
+              botId: run.execution.bot_id,
+              threadRootId,
+              openerTaskId: run.sessionId,
+              requesterId,
+              ...(quote ? { quote } : {}),
+              tasks: views,
+            });
+          } else {
+            discardPendingTasks(run);
+          }
+        } else {
+          discardPendingTasks(run);
+        }
         if (!current() || running.get(run.execution.id) !== run || run.settlement !== pending) return;
         run.lifecycle.markSettled();
         if (pending.cancelled || pending.terminal.outcome === 'error') textProgress.delete(run.sessionId);
@@ -346,6 +469,7 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
       } finally { run.delivery = undefined; }
       if (running.get(run.execution.id) === run && run.settlement === pending) {
         if (unpublishable !== undefined) {
+          discardPendingTasks(run);
           deps.log?.warn('Group turn ended without publishing a result', {
             groupId: run.execution.conversation_id, executionId: run.execution.id, outcome: pending.terminal.outcome,
             ...chatErrorDiagnostic(unpublishable),
