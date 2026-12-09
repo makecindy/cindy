@@ -111,11 +111,17 @@ function splitMarkdownLinkTarget(raw: string, workspace: ExecutorWorkspace): { t
   return { target: trimmedEnd, suffix: trailingSpace };
 }
 
+const MARKDOWN_PATH_DELIMITERS = /[()[\]<>\\]/;
+
 function markdownPathEnd(text: string, start: number, angled: boolean): number {
   let depth = 0;
   let end = start;
   for (; end < text.length; end++) {
     const ch = text[end];
+    if (ch === '\\' && MARKDOWN_PATH_DELIMITERS.test(text[end + 1] ?? '')) {
+      end++;
+      continue;
+    }
     if (ch === '\n' || ch === '\r' || ch === '<' || ch === '>') break;
     if (angled) continue;
     if (ch === ']' && text[end + 1] === '(') break;
@@ -166,7 +172,7 @@ function replaceEncodedMarkdownPaths(text: string, workspace: ExecutorWorkspace)
     const pathname = target.split(/[?#]/, 1)[0];
     if (!pathname.includes('%20') || /%(?:2f|5c|00)/i.test(pathname)) continue;
     let decoded: string;
-    try { decoded = decodeURIComponent(pathname); } catch { continue; }
+    try { decoded = decodeURIComponent(pathname.replace(/\\([()[\]<>\\])/g, '$1')); } catch { continue; }
     if (decoded.split(/[\\/]/).includes('..')) continue;
     const local = mappedAlias(decoded, workspace);
     if (local === null) continue;

@@ -319,6 +319,9 @@ describe('remote file references on the task computer', () => {
     const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+kDRsAAAAASUVORK5CYII=', 'base64');
     fs.writeFileSync(path.join(real, file), png);
     const dest = encodeURI(virtual + '/' + file);
+    const escapedFile = 'screen (1)).png';
+    fs.writeFileSync(path.join(real, escapedFile), png);
+    const escapedDest = encodeURI(virtual + '/' + escapedFile).replace(/[()]/g, '\\$&');
     const angledFile = 'screen ](1.png';
     fs.writeFileSync(path.join(real, angledFile), png);
     const angledDest = (virtual + '/' + angledFile).replaceAll(' ', '%20');
@@ -328,20 +331,20 @@ describe('remote file references on the task computer', () => {
       prefix + '-other/a.png', prefix + '/%2e%2e/out.png', prefix + '/a%2Fb.png', prefix + '/invalid%ZZ.png',
     ];
     const tail = controls.map(url => `[keep](${url})`).join('');
-    const reply = `前![a](${dest})![b](<${angledDest}> "图")[文件](${dest})后${tail}`;
+    const reply = `前![a](${dest})![b](<${angledDest}> "图")![c](${escapedDest})[文件](${dest})后${tail}`;
     const output = await eventsFrom(controller, (delivery === 'snapshot' ? [reply] : [...reply]).map(chunk => ({
       type: 'text', source: 'codex', data: { text: chunk, isFinal: delivery === 'snapshot' },
     })));
     const projected = output.map(text).join('');
     const images = taskImageReferences(projected);
-    expect(images).toHaveLength(2);
-    for (const image of images) {
+    expect(images).toHaveLength(3);
+    for (const [index, image] of images.entries()) {
       const local = localTaskImagePath(image.url);
-      expect(local && path.normalize(local)).toBe(path.join(real, image.alt === 'b' ? angledFile : file));
+      expect(local && path.normalize(local)).toBe(path.join(real, [file, angledFile, escapedFile][index]!));
       expect(fs.readFileSync(local!)).toEqual(png);
     }
     expect(images[1].title).toBe('图');
-    expect(projected).toBe(`前${images[0].raw}${images[1].raw}[文件](${images[0].url})后${tail}`);
+    expect(projected).toBe(`前${images.map(image => image.raw).join('')}[文件](${images[0].url})后${tail}`);
   });
 
   it('releases an unrelated streamed Markdown destination before its closing delimiter', () => {
