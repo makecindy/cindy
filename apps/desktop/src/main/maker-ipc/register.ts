@@ -6344,6 +6344,7 @@ async function pinRoutedLocalSource(sessionId: string, providerId: string, accou
       await bindSessionSubscriptionAccount(sessionId, providerId, accountId, { replace }).catch(() => false);
     }
   }
+  if (readProviderGroupBinding(sessionId)) await writeProviderGroupBinding(sessionId, null).catch(() => undefined);
   if (readProviderGroup(providerId)) await markProviderGroupReleased(sessionId, { providerId }).catch(() => undefined);
 }
 
@@ -12603,10 +12604,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     relocateNativeHistory: createNativeHistoryRelocator(app.getPath('userData'), remoteBackgroundInvoke),
     resolveProviderGroupTarget: (sessionId, target) =>
       providerGroupService ? providerGroupService.resolveSwitchTarget(sessionId, target) : Promise.resolve(null),
-    clearProviderGroupBinding: async (sessionId) => {
-      if (readProviderGroupBinding(sessionId)) {
-        await writeProviderGroupBinding(sessionId, null);
+    clearProviderGroupBinding: async (sessionId, options) => {
+      const binding = readProviderGroupBinding(sessionId);
+      if (!binding) return;
+      const keep = options?.keepLocalBinding;
+      if (
+        keep
+        && binding.memberKey === 'local'
+        && binding.providerId === keep.providerId
+        && (binding.groupDeviceId ?? null) === keep.agentDeviceId
+      ) {
+        return;
       }
+      await writeProviderGroupBinding(sessionId, null);
     },
     withSessionLock: withSendToSessionLock,
     canSwitchCompletedAutomationSession: async (sessionId, returningToBuiltin) => {
