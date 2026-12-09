@@ -780,6 +780,7 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
   },
 ];
 
+// hostTerminalClient 转发这两条读取，覆盖脚本通过 desktopChannel 属性将它们识别为 contract。
 export const HOST_TERMINAL_SHELL_READS = {
   list: { desktopChannel: 'terminal:list-available-shells', hostPath: '/api/terminal/list-available-shells' },
   preference: { desktopChannel: 'terminal:get-default-shell-pref', hostPath: '/api/terminal/get-default-shell-pref' },
