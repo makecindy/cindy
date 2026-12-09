@@ -6,10 +6,8 @@ import { useHeaderProjectMenu, useProjectSettings, setProjectSettings } from '@/
 import { rememberDeviceTaskWorkspace } from '@/state/lastCreatedTaskWorkspace';
 import { HeaderProjectDropdown } from './sidebar/HeaderProjectDropdown';
 import { InboxUnreadReporter, useTaskListMode } from '@/hooks/useTaskListMode';
-import {
-  useTaskCreatorIndex,
-  useTaskCreatorOptions,
-} from '@/features/bots/botFollowScopes';
+import { useTaskCreatorOptions } from '@/features/bots/botFollowScopes';
+import { useTaskCreatorIndexWithGroupTasks } from '@/features/bots/useBotWorkspaceData';
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { Button } from '@/components/ui/button';
@@ -1613,7 +1611,7 @@ function ExpandedView({
     [scopedSidebarSessions, hiddenProjectKeys, localPlatform],
   );
 
-  const taskCreatorIndex = useTaskCreatorIndex();
+  const taskCreatorIndex = useTaskCreatorIndexWithGroupTasks(projectAliasMembers);
   const { hideAutomations, hideIm, hideTaskCreated, creators, lastActivity } = filter;
   const [nestedTaskKeys, setNestedTaskKeys] = useState<ReadonlySet<string>>(() => new Set());
   const updateNestedTaskKeys = useCallback((next: ReadonlySet<string>) => {

@@ -2,6 +2,7 @@ import {
   HISTORY_WORK_LINE_TEXT_CHARS, isHistoryDetailTool, hasVisibleHistoryResult,
   type HistoryMessageSource, type HistoryViewPage, type HistoryWorkPatch,
 } from '@cindy/maker-shared/message-window';
+import { generatedImageStepImages } from '@cindy/maker-shared/tool-process-media';
 import type { HistoryPageShape } from '../localDb/ipc/historyViewReader';
 function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -15,8 +16,9 @@ export function isDeferredHistoryPush(channel: string, payload: unknown, toolNam
     if (row.role === 'thinking') return true;
     const content = record(row.content);
     if (row.role === 'tool_use') return isHistoryDetailTool(String(content?.toolName ?? ''));
-    if (row.role !== 'tool_result' || hasVisibleHistoryResult(row.content)) return false;
-    return typeof row.toolUseId === 'string' && isHistoryDetailTool(toolName(row.toolUseId));
+    if (row.role !== 'tool_result' || hasVisibleHistoryResult(row.content) || typeof row.toolUseId !== 'string') return false;
+    const name = toolName(row.toolUseId);
+    return isHistoryDetailTool(name) && !showsGeneratedImages(name, row.content);
   }
   if (channel !== 'maker:event') return false;
   const event = record(push.event);
@@ -27,7 +29,12 @@ export function isDeferredHistoryPush(channel: string, payload: unknown, toolNam
   if (event.type !== 'tool_result' && event.type !== 'tool_result_full') return false;
   if ([push.resolvedContent, data.summary, data.fullText].some(hasVisibleHistoryResult)) return false;
   const ids = typeof data.toolUseId === 'string' ? [data.toolUseId] : data.toolUseIds;
-  return Array.isArray(ids) && ids.length > 0 && ids.every((id) => typeof id === 'string' && isHistoryDetailTool(toolName(id)));
+  return Array.isArray(ids) && ids.length > 0 && ids.every((id) => typeof id === 'string' && isHistoryDetailTool(toolName(id))
+    && ![push.resolvedContent, data.summary, data.fullText].some((body) => showsGeneratedImages(toolName(id), body)));
+}
+
+function showsGeneratedImages(toolName: string, content: unknown): boolean {
+  return typeof content === 'string' && generatedImageStepImages(toolName, content).length > 0;
 }
 
 export function deferredToolBoundary(payload: unknown): unknown | null {

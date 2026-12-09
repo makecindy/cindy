@@ -1,10 +1,10 @@
+import { HOST_CLIENT_MODE_ARGUMENT } from '../../shared/windowSlashCommands.js';
+import { isHostClientMode } from '../host-client-mode.js';
 import { BrowserWindow, app, nativeTheme } from 'electron';
 import path from 'node:path';
 import windowStateKeeper from 'electron-window-state';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 
-import { HOST_CLIENT_MODE_ARGUMENT } from '../../shared/windowSlashCommands.js';
-import { isHostClientMode } from '../host-client-mode.js';
 import { createLogger } from '../logger.js';
 import { markAppContentWindow } from '../windowFocusClassifier.js';
 import { readWindowBehaviorSettings } from '../window-behavior-settings-store.js';

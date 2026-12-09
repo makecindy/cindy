@@ -83,6 +83,7 @@ export function createHostPluginGateway(options: GatewayOptions) {
   });
   const { host, assertSession, authorizeCall } = createMcpAppsService({
     ...options.cards,
+    localPluginEnvironment: () => undefined,
     currentOwner: () => runtime.current() ? getCurrentDbClientSnapshot() ?? undefined : undefined,
     readAppServer: apps.readAppServer,
     getMcpAppRevisionKey: revisionKey.get,

@@ -2421,7 +2421,7 @@ export function getMaker(): Maker {
             pendingBotRuntimeSnapshots.set(sessionId, botRuntimeSnapshot);
           }
           let ranAsyncPostLinkPrep = Boolean(botRuntimeSnapshot);
-          if (!createOpts.agentDeviceId && !createOpts.remoteHostId && !createOpts.botRuntimeProfile && isGroupCindyTask(sessionId)) {
+          if (!createOpts.remoteHostId && !createOpts.botRuntimeProfile && isGroupCindyTask(sessionId)) {
             ranAsyncPostLinkPrep = true;
             const mount = await collectGroupCollaborationSkillMount(app.getPath('userData')).catch((error) => {
               desktopMakerLogger.warn('Group collaboration Skill not mounted', { error: String(error) });

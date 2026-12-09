@@ -25,6 +25,7 @@ vi.mock('@/session/SessionRightSpinner', () => ({
   SessionRightSpinner: ({ testID }: any) => el('span', { 'data-testid': testID }),
 }));
 vi.mock('react-i18next', () => ({
+  initReactI18next: { type: '3rdParty', init: () => {} },
   useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'zh-CN' } }),
 }));
 vi.mock('@/components/AppText', () => ({
@@ -59,6 +60,7 @@ const {
 const { HomeTeammateNestedTasks, HomeTeammatesStripActiveTasks } = await import(
   '@/session/HomeTeammateTasks'
 );
+const { createHomeTaskContentPredicate } = await import('@/session/homeContentFilters');
 
 const BOT_WS = '/Users/chris/.config/Cindy/owners/owner-1/bots/cindy-default/workspace';
 
@@ -525,6 +527,43 @@ describe('HomeTeammateNestedTasks & HomeTeammatesStripActiveTasks', () => {
     const expired = classifyAt(Date.parse('2026-12-06T18:00:00Z'));
     expect(expired.byGroupId.get('group-1')?.sidebarTasks.map(({ session }) => session.id)).toContain('group-cindy-snoozed');
     expect(expired.claimedSessionKeys.has('mac-1:group-cindy-snoozed')).toBe(true);
+    expect(grouped.groupAssistantSessionKeys.has('mac-1:group-cindy-main')).toBe(true);
+    expect(grouped.groupAssistantSessionKeys.has('mac-1:group-cindy-child')).toBe(true);
+    expect(grouped.groupAssistantSessionKeys.has('mac-1:group-cindy-snoozed')).toBe(true);
+    expect(grouped.groupAssistantSessionKeys.has('mac-1:partner-group-child')).toBe(false);
 
+    const hidePartners = createHomeTaskContentPredicate({
+      projects: 'all',
+      vendor: 'all',
+      lastActivity: 'all',
+      teammates: 'none',
+    }, now);
+    expect(hidePartners(
+      { session: groupMain, lastActivityAt: groupMain.lastActivityAt ?? '' },
+      () => undefined,
+      () => grouped.groupAssistantSessionKeys.has('mac-1:group-cindy-main'),
+    )).toBe(false);
+    expect(hidePartners(
+      { session: groupChild, lastActivityAt: groupChild.lastActivityAt ?? '' },
+      () => undefined,
+      () => grouped.groupAssistantSessionKeys.has('mac-1:group-cindy-child'),
+    )).toBe(false);
+    expect(hidePartners(
+      {
+        session: makeSession({
+          id: 'group-direct-child',
+          title: 'Direct group child',
+          createdBySession: { kind: 'session', sessionId: 'group-cindy-main', groupId: 'group-1' },
+        }),
+        lastActivityAt: new Date(now).toISOString(),
+      },
+      () => undefined,
+      () => false,
+    )).toBe(false);
+    expect(hidePartners(
+      { session: makeSession({ id: 'own-1', title: 'Own' }), lastActivityAt: new Date(now).toISOString() },
+      () => undefined,
+      () => false,
+    )).toBe(true);
   });
 });
