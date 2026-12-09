@@ -5342,6 +5342,7 @@ export const remoteSessionStore = {
     const staleHostTurn = hostTurn === 'stale';
     if (staleHostTurn && !turnBoundaryEvent) return;
     const newHostTurn = hostTurn === 'replaced' || hostTurn === 'next';
+    const previousTurnEndSeen = sessionMakerTurnRunning.get(sessionId) !== true;
     const hostTurnReset = newHostTurn
       && resetRunStateForNewHostTurn(sessionId, hostTurn === 'replaced', isTurnContinuationBoundaryEvent(event));
     if (!staleHostTurn) markSessionMakerActivity(sessionId);
@@ -5467,7 +5468,7 @@ export const remoteSessionStore = {
         : null;
       const opensHostTurn = newHostTurn || hostTurn === 'first';
       const turnOpened = opensHostTurn && writeMakerTurnRunning(sessionId, true);
-      const taskUpdatesCleared = turnOpened && sweepStaleTaskUpdates(sessionId);
+      const taskUpdatesCleared = turnOpened && newHostTurn && previousTurnEndSeen && sweepStaleTaskUpdates(sessionId);
       const changed = writeSessionRunStatus(sessionId, {
         ...current,
         isRunning: true,
@@ -5610,7 +5611,7 @@ export const remoteSessionStore = {
       const tokenSpeed = receiveTokenSpeedSnapshot(data?.tokenSpeed, isTurnStart ? undefined : current.tokenSpeed)
         ?? (isTurnStart || data?.generationReliable === false ? undefined : current.tokenSpeed);
       let taskUpdatesCleared = false;
-      if (isTurnStart) {
+      if (isRunning && previousTurnEndSeen) {
         taskUpdatesCleared = sweepStaleTaskUpdates(sessionId);
       }
       let streamingChanged = false;

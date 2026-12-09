@@ -4093,6 +4093,15 @@ describe('remoteSessionStore', () => {
       expect(remoteSessionStore.getSessionTaskUpdates('s1').size).toBe(0);
     });
 
+    it('keeps task updates that arrive before the first status of a turn whose predecessor end was missed', () => {
+      remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1')]);
+      pushTurnEvent('status', 1, { isRunning: true });
+      pushMakerTaskUpdate('s1', 'task-new');
+      pushTurnEvent('status', 2, { isRunning: true, outputTokens: 4 });
+      expect(remoteSessionStore.getSessionTaskUpdates('s1').size).toBeGreaterThan(0);
+      expect(remoteSessionStore.getSessionRunStatus('s1')).toMatchObject({ isRunning: true, outputTokens: 4 });
+    });
+
     it('records a retry seen first after joining as the open turn', () => {
       remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1')]);
       pushTurnEvent('error', 3, { message: 'overloaded', willRetry: true });
