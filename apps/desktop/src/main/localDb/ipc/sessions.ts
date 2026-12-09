@@ -1771,9 +1771,11 @@ export async function updateSessionInDb(
     });
     let broadcastStatus = updated.status;
     let broadcastArchivedAt = updated.status === 'archived' ? updated.archivedAt : null;
+    let broadcastPinnedAt = updated.pinnedAt;
+    let broadcastSummary = updated.summary;
     if (p.status !== undefined) {
       const [currentRow] = await db
-        .select({ status: sessions.status, archivedAt: sessions.archivedAt })
+        .select({ status: sessions.status, archivedAt: sessions.archivedAt, pinnedAt: sessions.pinnedAt, summary: sessions.summary })
         .from(sessions)
         .where(eq(sessions.id, sid))
         .limit(1);
@@ -1783,6 +1785,8 @@ export async function updateSessionInDb(
           currentRow.status === 'archived' && currentRow.archivedAt != null
             ? new Date(currentRow.archivedAt).toISOString()
             : null;
+        broadcastPinnedAt = currentRow.pinnedAt == null ? null : new Date(currentRow.pinnedAt).toISOString();
+        broadcastSummary = currentRow.summary;
       }
     }
     const { inboxHandled, ...fieldPatch } = p;
@@ -1792,12 +1796,11 @@ export async function updateSessionInDb(
         : {
             ...fieldPatch,
             ...(setObj.projectDir !== undefined ? { projectDir: updated.projectDir } : {}),
-            ...(p.pinnedAt !== undefined ? { pinnedAt: updated.pinnedAt } : {}),
-            ...(p.status !== undefined ? { status: broadcastStatus, archivedAt: broadcastArchivedAt } : {}),
-            ...(p.pinnedAt !== undefined && updated.pinnedAt === null ? { summary: null } : {}),
-            ...(p.pinnedAt !== undefined && updated.pinnedAt !== null
-              ? { status: broadcastStatus }
+            ...(p.pinnedAt !== undefined
+              ? { pinnedAt: broadcastPinnedAt, ...(broadcastPinnedAt === null && { summary: broadcastSummary }) }
               : {}),
+            ...(p.status !== undefined ? { status: broadcastStatus, archivedAt: broadcastArchivedAt } : {}),
+            ...(p.pinnedAt !== undefined && broadcastPinnedAt !== null ? { status: broadcastStatus } : {}),
           };
     moveGuard?.assertCurrent();
     if (
@@ -2029,7 +2032,13 @@ export async function patchSessionMetaInDb(
       if (!isOwnerScopeCurrent(ownerScope) || options.signal?.aborted) throwIpcError('PRECONDITION_FAILED', 'Session send aborted');
       beforeWrite();
     };
-    const updated = await withStatusWriteLock(db, sessionId, patch.status, async () => {
+    const readUpdated = async () => {
+      const row = await selectSessionWithCount(db, sessionId);
+      if (!row) throwIpcError('NOT_FOUND', 'Session 不存在');
+      if (pinOnly && row.status === 'deleted') throwIpcError('PRECONDITION_FAILED', '已删除的任务不能置顶或取消置顶');
+      return sessionToCamel(row);
+    };
+    const written = await withStatusWriteLock(db, sessionId, patch.status, async () => {
       if (patch.status !== undefined) await assertGenericSessionLifecycleAllowed(db, sessionId);
       beforeWrite();
       const terminal = patch.status === 'archived' || patch.status === 'deleted';
@@ -2092,22 +2101,20 @@ export async function patchSessionMetaInDb(
         if (options.signal?.aborted) throwIpcError('PRECONDITION_FAILED', 'Session send aborted');
         await writeSessionPatch(db, sessionId, setObj, patch.status, assertPatchCurrent, patch.inboxHandled);
       }
-      const row = await selectSessionWithCount(db, sessionId);
-      if (!row) throwIpcError('NOT_FOUND', 'Session 不存在');
-      if (pinOnly && row.status === 'deleted') throwIpcError('PRECONDITION_FAILED', '已删除的任务不能置顶或取消置顶');
-      if (!pinOnly && patch.pinnedAt !== undefined && row.pinnedAt == null) {
-        await db.update(sessions).set({ summary: null }).where(eq(sessions.id, sessionId));
-        row.summary = null;
+      if (!pinOnly && setObj.pinnedAt === null && (patch.status !== 'archived' || typeof dbClient.tx === 'function')) {
+        await db.update(sessions).set({ summary: null }).where(and(eq(sessions.id, sessionId), isNull(sessions.pinnedAt)));
       }
+      const updated = patch.status === 'archived' ? undefined : await readUpdated();
       cleanupSessionRuntimeForTerminalStatus(sessionId, patch.status);
       if (terminal) {
         const { closeSharedTaskForTask } = await import('../../device-link/sharedTaskRuntime.js');
         await closeSharedTaskForTask(sessionId, dbClient);
       }
-      return sessionToCamel(row);
+      return updated;
     }, options.routeLockHeld, beforeWrite, options.idleArchiveCutoff !== undefined, options.unusedOnly, discardWorktreeChanges, options.preserveFiles, deleteTarget, Boolean(options.linkedArchive));
+    if (options.linkedArchive) await options.linkedArchive.finish();
+    const updated = written ?? await readUpdated();
     if (pinOnly && !pinChanged) return updated;
-    await options.linkedArchive?.finish();
     if (updated.status === 'deleted' && isOwnerScopeCurrent(ownerScope)) {
       clearSessionAttention(sessionId, 'explicit');
     }
@@ -2140,10 +2147,13 @@ export async function patchSessionMetaInDb(
       : {};
     const { inboxHandled, ...fieldPatch } = patch;
     const handledPatch = inboxHandled !== undefined ? { inboxHandledAt: updated.inboxHandledAt } : {};
-    const broadcastPatch =
-      fieldPatch.pinnedAt === undefined ? fieldPatch : {
-        ...fieldPatch, pinnedAt: updated.pinnedAt, ...(updated.pinnedAt == null && { summary: null }),
-      };
+    const broadcastPatch = {
+      ...fieldPatch,
+      ...(patch.status !== undefined && { status: updated.status }),
+      ...(fieldPatch.pinnedAt !== undefined && {
+        pinnedAt: updated.pinnedAt, ...(updated.pinnedAt == null && { summary: updated.summary }),
+      }),
+    };
     if (isOwnerScopeCurrent(ownerScope)) {
       broadcastSessionPatched(sessionId, { ...broadcastPatch, ...snoozePatch, ...archivePatch, ...handledPatch, ...(options.linkedArchive && { orcaRole: null }) }, ownerScope);
     }
@@ -2375,27 +2385,46 @@ export async function setSessionsStatusInDb(
       workingDir: item.workingDir,
       status: item.status,
     }));
-  for (const item of applied) {
-    notifyAgentIslandSessionPatch(item.sessionId, {
-      status: item.status,
-      title: item.title,
-      workingDir: item.workingDir,
-      workspaceKind: item.workspaceKind,
-    });
-    broadcastSessionPatched(item.sessionId, {
-      status: item.status,
-      snoozedUntil: null,
-      snoozedAt: null,
-      archivedAt: item.archivedAt == null ? null : new Date(item.archivedAt).toISOString(),
-      ...(item.status === 'archived' ? { pinnedAt: null } : {}),
-      ...(item.unpinned ? { summary: null } : {}),
-    }, ownerScope);
-    scheduleWorktreeRecycleForStatusChange(item.sessionId, item.status, {
-      ownerScope,
-      mediaDb: dbClient.drizzle,
-    });
-    notifyGhostSessionStatusChange(item.sessionId, item.status, item.workingDir);
-    cleanupSessionTerminalArtifacts(item.sessionId, item.status);
+  for (let offset = 0; offset < applied.length; offset += 256) {
+    const batch = applied.slice(offset, offset + 256);
+    const archivedRows = status === 'archived'
+      ? await dbClient.drizzle.select({
+        id: sessions.id,
+        status: sessions.status,
+        archivedAt: sessions.archivedAt,
+        pinnedAt: sessions.pinnedAt,
+        summary: sessions.summary,
+      }).from(sessions).where(inArray(sessions.id, batch.map(item => item.sessionId))).all()
+      : [];
+    if (!isOwnerScopeCurrent(ownerScope)) break;
+    const archivedById = new Map(archivedRows.map(row => [row.id, row]));
+    for (const item of batch) {
+      const current = archivedById.get(item.sessionId);
+      if (status !== 'archived' || current?.status === 'archived') {
+        notifyAgentIslandSessionPatch(item.sessionId, {
+          status: item.status,
+          title: item.title,
+          workingDir: item.workingDir,
+          workspaceKind: item.workspaceKind,
+        });
+        broadcastSessionPatched(item.sessionId, {
+          status: item.status,
+          snoozedUntil: null,
+          snoozedAt: null,
+          archivedAt: current?.archivedAt == null ? null : new Date(current.archivedAt).toISOString(),
+          ...(current && {
+            pinnedAt: current.pinnedAt == null ? null : new Date(current.pinnedAt).toISOString(),
+            ...(item.unpinned && { summary: current.summary }),
+          }),
+        }, ownerScope);
+      }
+      scheduleWorktreeRecycleForStatusChange(item.sessionId, item.status, {
+        ownerScope,
+        mediaDb: dbClient.drizzle,
+      });
+      notifyGhostSessionStatusChange(item.sessionId, item.status, item.workingDir);
+      cleanupSessionTerminalArtifacts(item.sessionId, item.status);
+    }
   }
   return applied.map((item) => ({
     sessionId: item.sessionId,

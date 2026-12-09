@@ -35,6 +35,7 @@ import type { HostWorktreeLifecycle } from './agent/worktree-lifecycle.js';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
 import { assertTaskNotBusyForArchive } from '../../desktop/src/main/localDb/archiveBusyGuard.js';
+import { withSendToSessionLock } from '../../desktop/src/main/maker-ipc/sendToSessionLock.js';
 import type { createInputQueue } from './agent/input-queue.mjs';
 import { hostBlobStore, hostMediaIngest, hostMediaJournal } from './media-store.js';
 import type { createHostMessageStore } from './message-store.js';
@@ -239,7 +240,7 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
             assertCurrent();
             await ports.input.stop(id, { keepQueue: false, pauseQueue: true });
           },
-          async archiveSessionRow(id) {
+          archiveSessionRow: id => withSendToSessionLock(id, async () => {
             assertCurrent();
             assertTaskNotBusyForArchive(id, ports.isBusyForArchive);
             const [archived] = await ports.owner.client.tx('sessions.setStatus', { sessionIds: [id], status: 'archived' });
@@ -247,7 +248,7 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
               type: 'session_changed', action: 'update', sessionId: id,
               patch: { status: 'archived', pinnedAt: null, ...(archived?.unpinned && { summary: null }) },
             });
-          },
+          }),
           resolveInteraction: resolveHookInteraction,
           accountInitiallyActive: false,
           log,

@@ -233,6 +233,7 @@ import {
   resumeDeletedPiSubagentCleanup,
   setSessionRuntimeCleanup,
   setSessionsSnoozeInDb,
+  setSessionsStatusInDb,
   setSessionWorktreeBindingLookup,
   setSessionWorktreeRecycle,
   updateSessionInDb,
@@ -367,9 +368,13 @@ function createDb(): void {
       created_at INTEGER NOT NULL,
       rewind_at INTEGER
     );
-    CREATE TABLE orca_teams (id TEXT PRIMARY KEY, lead_session_id TEXT, status TEXT);
+    CREATE TABLE orca_teams (id TEXT PRIMARY KEY, lead_session_id TEXT, status TEXT,
+      worker_permission_mode TEXT, completed_at INTEGER, created_at INTEGER, updated_at INTEGER);
     CREATE TABLE orca_workers (id TEXT PRIMARY KEY, team_id TEXT, session_id TEXT,
-      execution_device_id TEXT, remote_stop_confirmed_at INTEGER);
+      execution_device_id TEXT, remote_stop_confirmed_at INTEGER, status TEXT, label TEXT,
+      worktree_branch TEXT, role TEXT, focused INTEGER, idle_since INTEGER, remote_session_id TEXT,
+      last_bridged_message_id TEXT, remote_released_at INTEGER, pending_remote_report TEXT,
+      created_at INTEGER, updated_at INTEGER);
     CREATE TABLE recent_workdirs (
       path TEXT PRIMARY KEY NOT NULL,
       last_used_at INTEGER NOT NULL
@@ -607,7 +612,7 @@ it.each(['local', 'device-link'])('stops an ordinarily archived follow-up on exp
       PRIMARY KEY (shared_task_id, kind, revision));
     UPDATE sessions SET source = 'side-chat', parent_session_id = 'cc-local',
       side_chat_promoted = 1, orca_role = 'lead' WHERE id = 'codex-local';
-    INSERT INTO orca_teams VALUES ('team', 'codex-local', 'active');
+    INSERT INTO orca_teams (id, lead_session_id, status) VALUES ('team', 'codex-local', 'active');
     INSERT INTO orca_workers (id, team_id) VALUES ('worker', 'team');
   `);
   Object.assign(h.client!, { tx: async (name: string, args: unknown) => runDbTransaction(h.sqlite!, { name, args }) });
@@ -639,7 +644,7 @@ it.each(['active', 'archived'])('rejects a queued close retry after a replacemen
     UPDATE sessions SET source = 'side-chat', parent_session_id = 'cc-local',
       status = 'archived', side_chat_promoted = 1, side_chat_close_pending = 1, orca_role = 'lead'
       WHERE id = 'codex-local';
-    INSERT INTO orca_teams VALUES ('old-team', 'codex-local', 'active');
+    INSERT INTO orca_teams (id, lead_session_id, status) VALUES ('old-team', 'codex-local', 'active');
   `);
   const cleanup = vi.fn(async () => {});
   setSideChatArchiveCleanup(cleanup);
@@ -647,7 +652,7 @@ it.each(['active', 'archived'])('rejects a queued close retry after a replacemen
     h.sqlite!.exec(`
       UPDATE orca_teams SET status = 'completed' WHERE id = 'old-team';
       UPDATE sessions SET status = '${status}', side_chat_close_pending = 0 WHERE id = 'codex-local';
-      INSERT INTO orca_teams VALUES ('new-team', 'codex-local', 'active');
+      INSERT INTO orca_teams (id, lead_session_id, status) VALUES ('new-team', 'codex-local', 'active');
     `);
     return task();
   });
@@ -659,7 +664,7 @@ it.each(['active', 'archived'])('rejects a queued close retry after a replacemen
 
 it('makes a follow-up independently visible only when its worker exists', async () => {
   h.sqlite!.exec(`
-    INSERT INTO orca_teams VALUES ('team', 'codex-local', 'active');
+    INSERT INTO orca_teams (id, lead_session_id, status) VALUES ('team', 'codex-local', 'active');
     UPDATE sessions SET source = 'side-chat', parent_session_id = 'cc-local',
       sdk_session_id = 'native-fork', orca_role = 'lead' WHERE id = 'codex-local';
   `);
@@ -1908,6 +1913,59 @@ describe('local-db:sessions:update handler wiring', () => {
       },
     });
   });
+
+  it.each(['shared task close', 'linked follow-up close', 'batch archive', 'local archive move'] as const)(
+    'publishes a newer pin when it was written during %s', async (path) => {
+      const sqlite = h.sqlite!;
+      const sessionId = 'codex-local';
+      sqlite.exec(`CREATE TABLE shared_task_events (shared_task_id TEXT, session_id TEXT, revision INTEGER,
+        kind TEXT, terminal INTEGER, snapshot TEXT, recorded_at INTEGER,
+        PRIMARY KEY (shared_task_id, kind, revision))`);
+      sqlite.prepare('UPDATE sessions SET pinned_at = ?, summary = ? WHERE id = ?').run(1, 'Old card', sessionId);
+      Object.assign(h.client!, { tx: async (name: string, args: unknown) => runDbTransaction(sqlite, { name, args }) });
+      const closing = Promise.withResolvers<void>();
+      const finish = Promise.withResolvers<void>();
+      const pauseCleanup = async () => { closing.resolve(); await finish.promise; };
+      if (path === 'linked follow-up close') {
+        sqlite.prepare("UPDATE sessions SET source = 'side-chat', parent_session_id = 'cc-local', side_chat_promoted = 1 WHERE id = ?").run(sessionId);
+        setSideChatArchiveCleanup(pauseCleanup);
+      } else if (path === 'local archive move') {
+        h.touchRecentWorkdir.mockImplementationOnce(async () => { await pauseCleanup(); return true; });
+      } else {
+        h.closeSharedTask.mockImplementationOnce(pauseCleanup);
+      }
+      const archive = path === 'batch archive'
+        ? setSessionsStatusInDb([sessionId], 'archived', { isBusyForArchive: () => false })
+        : path === 'local archive move'
+          ? invokeUpdate(sessionId, { status: 'archived', pinnedAt: null, workspaceKind: 'project' })
+          : invokePatchMeta(sessionId, {
+            status: 'archived', ...(path === 'linked follow-up close' && { archiveSideChatParentId: 'cc-local' }),
+          });
+      const pinnedAt = '2026-12-09T16:45:00.000Z';
+      const patchCalls = () => h.tapWindowBroadcast.mock.calls
+        .filter(([channel, payload]) => channel === 'local-db:sessions:patched' && payload.sessionId === sessionId)
+        .map(([, payload]) => payload.patch);
+      try {
+        await Promise.race([closing.promise, archive]);
+        expect(patchCalls()).toEqual([]);
+        expect(sqlite.prepare('SELECT status, pinned_at AS pinnedAt, summary FROM sessions WHERE id = ?').get(sessionId))
+          .toEqual({ status: 'archived', pinnedAt: null, summary: null });
+        await expect(invokePatchMeta(sessionId, { pinnedAt })).resolves.toMatchObject({ pinnedAt });
+        expect(patchCalls()).toEqual([{ pinnedAt }]);
+      } finally {
+        finish.resolve();
+        await archive;
+      }
+      const result = await archive;
+      expect(sqlite.prepare('SELECT status, pinned_at AS pinnedAt, summary FROM sessions WHERE id = ?').get(sessionId))
+        .toEqual({ status: 'archived', pinnedAt: Date.parse(pinnedAt), summary: null });
+      expect(patchCalls()).toEqual([{ pinnedAt }, expect.objectContaining({ status: 'archived', pinnedAt })]);
+      if (path !== 'local archive move') expect(patchCalls().at(-1)).toHaveProperty('summary', null);
+      if (path === 'shared task close' || path === 'linked follow-up close') {
+        expect(result).toMatchObject({ status: 'archived', pinnedAt, summary: null });
+      }
+    },
+  );
 
   it.each([invokeUpdate, invokePatchMeta])('records inbox Done with the host clock through %o', async (invoke) => {
     h.sqlite!.prepare('UPDATE sessions SET updated_at = 1, last_activity_at = 2 WHERE id = ?').run('codex-local');

@@ -28,6 +28,7 @@ const h = vi.hoisted(() => ({
   captureOwnerScope: false,
   drizzle: {},
   readBindings: vi.fn(),
+  readArchivedRows: vi.fn(),
   getRemoteWorkerByProxySession: vi.fn(),
   requestRecycle: vi.fn(),
   userDataPath: '',
@@ -124,6 +125,7 @@ beforeEach(() => {
   h.upsertRecentWorkdir.mockResolvedValue(true);
   h.captureOwnerScope = false;
   h.readBindings.mockReset().mockResolvedValue([]);
+  h.readArchivedRows.mockReset().mockResolvedValue([]);
   h.getRemoteWorkerByProxySession.mockReset().mockResolvedValue(null);
   h.requestRecycle.mockReset().mockResolvedValue(undefined);
   h.isTurnRunning.mockReset().mockReturnValue(false);
@@ -133,7 +135,7 @@ beforeEach(() => {
     pending: async () => false,
   });
   Object.assign(h.drizzle, {
-    select: () => ({ from: () => ({ where: () => ({ limit: h.readBindings }) }) }),
+    select: () => ({ from: () => ({ where: () => ({ limit: h.readBindings, all: h.readArchivedRows }) }) }),
   });
   setSessionWorktreeRecycle(h.requestRecycle);
   setSessionRuntimeCleanup(h.runtimeCleanup);
@@ -265,6 +267,9 @@ describe('setSessionsStatusInDb', () => {
         archivedAt: archivedAtMs,
       })),
     );
+    h.readArchivedRows.mockResolvedValueOnce(ids.map(id => ({
+      id, status: 'archived', archivedAt: archivedAtMs, pinnedAt: null, summary: null,
+    })));
     let finish!: () => void;
     h.recycleWorktreeForRemovedSession.mockImplementationOnce(
       () =>
@@ -423,6 +428,7 @@ describe('setSessionsStatusInDb', () => {
         unpinned: true,
       },
     ]);
+    h.readArchivedRows.mockResolvedValueOnce([{ id: 's1', status: 'archived', archivedAt, pinnedAt: null, summary: null }]);
 
     await setSessionsStatusInDb(['s1'], 'archived');
 
