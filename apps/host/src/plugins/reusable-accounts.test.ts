@@ -128,7 +128,6 @@ test('account reuse list reads approved installations without changes and revali
     const expired = { ok: true, result: [{ key: 'login', label: 'Login', options: [], accounts: [{ ...linked, status: 'expired' }] },
       { key: 'pat', label: 'PAT', options: [], accounts: [] }] };
     assert.deepEqual((await read()).body, expired);
-    // At the authorization port an enabled flag alone never establishes approval.
     const roster = runtime.readOnlyRoster();
     const views = runtime.authorization.reuseViews({ ...roster, lookup(key) {
       const item = roster.lookup(key);
