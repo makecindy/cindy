@@ -265,6 +265,7 @@ async function prepareFixture(
   });
   return {
     opened, workspace, profileDir, ownerRoot, previousId,
+    addCleanup: after,
     invoke: (channel: string, ...args: unknown[]) => proxy.invoke(findHostIpcEntry(channel)!, args),
     renew: () => proxy.invoke(findHostIpcEntry(canonical)!, [{
       botId: 'fixture', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
@@ -437,19 +438,21 @@ test('legacy ownership claim publishes no owner after account switch', { timeout
   } finally { release.resolve(); await pending.catch(() => {}); }
 });
 
-async function secondDatabase(host: Awaited<ReturnType<typeof fixture>>, t: TestContext, secondOwner = ownerId) {
+async function secondDatabase(host: Awaited<ReturnType<typeof fixture>>, secondOwner = ownerId) {
   const layout = hostRuntimeLayout();
   const distinctProfile = fs.mkdtempSync(path.join(tmpdir(), 'independent-second-profile-'));
+  host.addCleanup(() => fs.rmSync(distinctProfile, { recursive: true, force: true }));
   const other = await openOwnerDatabase({ userDataDir: secondOwner === ownerId ? distinctProfile : host.profileDir, ownerId: secondOwner, isPackaged: false,
     drizzleDir: layout.drizzleDir, sqliteVecExtPath: layout.sqliteVecPath });
+  host.addCleanup(() => { other.db.close(); });
   const client = createDbClientForHandle({ db: other.db, drizzle: other.drizzle });
-  t.after(() => { clearCurrentDbClient(client); other.db.close(); fs.rmSync(distinctProfile, { recursive: true, force: true }); });
+  host.addCleanup(() => clearCurrentDbClient(client));
   return { client, other };
 }
 
 test('database switch rejects completed errors as well as successful replies', { timeout: 12_000 }, async t => {
   const host = await fixture(t);
-  const { client, other } = await secondDatabase(host, t);
+  const { client, other } = await secondDatabase(host);
   other.db.prepare('INSERT INTO bot_profiles (id, display_name, created_at, updated_at) VALUES (?, ?, 1, 1)').run('missing', 'present in reopened database');
   assert.equal(other.db.prepare('SELECT count(*) FROM bot_profiles WHERE id=?').pluck().get('missing'), 1);
   host.onReply(() => setCurrentDbClient(client, ownerId));
@@ -498,7 +501,7 @@ test('legacy skill migration resumes after hold and preserves edited content', {
 
 test('search on A issues no SQL against owner B after FTS returns', { timeout: 12_000 }, async t => {
   const host = await fixture(t, true);
-  const a = getDbClient(); const b = await secondDatabase(host, t, 'other-owner');
+  const a = getDbClient(); const b = await secondDatabase(host, 'other-owner');
   const sqlOnB: string[] = [];
   const prepare = b.other.db.prepare;
   t.mock.method(b.other.db, 'prepare', function (sql: string) {
