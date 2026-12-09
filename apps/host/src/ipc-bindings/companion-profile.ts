@@ -28,6 +28,7 @@ import type { createHostMessageStore } from '../message-store.js';
 
 export interface CompanionProfileIpcPorts extends HostTaskWriteAdmissionDeps {
   resolveTaskModel(route: BotModelRoute): Promise<BotModelRoute | null>;
+  ensureExecutionAuthority(botId: string, displayName: string, assertCurrent: () => void): Promise<void>;
   readonly onProjectAliasesChanged: HostCompanionProfilePorts['onProjectAliasesChanged'];
   readonly readEffectiveBotModelChain: HostCompanionProfilePorts['readEffectiveBotModelChain'];
   readonly closeSession: HostCompanionProfilePorts['closeSession'];
@@ -97,6 +98,9 @@ function enqueueCompanionInvitation(profileDir: string, ports: CompanionProfileI
         userContextSource: typeof userContextSource === 'string' ? userContextSource : '', config }, assertCurrent);
       await prepareBotProjectWorkspace({ botId, displayName, ownerRoot: owner.userDataDir, assertWritable: assertCurrent },
         createHostCompanionProjectNamer({ client: owner.client, assertCurrent }, ports.onProjectAliasesChanged));
+      assertCurrent();
+      await ports.ensureExecutionAuthority(botId, displayName, assertCurrent);
+      assertCurrent();
     },
     async createCanonicalSession({ config, ...input }) {
       try {

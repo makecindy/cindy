@@ -229,6 +229,7 @@ async function prepareFixture(
   const gate = createHostWriteAdmission(() => held ? 'Fixture hold' : null, () => false);
   const assertWritable = () => { gate.assertWritable(); onAdmission?.(); };
   const messageEvents: unknown[] = [];
+  const ensuredAuthorities: Array<{ botId: string; displayName: string }> = [];
   const ports = {
     readOwnerStamp: stamp, isOwnerBoundaryPending: () => false,
     profileHoldGeneration: () => generation, assertWritable,
@@ -238,6 +239,7 @@ async function prepareFixture(
     },
     insertMessage: createHostMessageStore({ getOwner: getCurrentDbClientSnapshot, publish: event => messageEvents.push(event) }),
     closeSession: async () => {}, onChanged(_id: string) {}, onProjectAliasesChanged() {},
+    async ensureExecutionAuthority(botId: string, displayName: string) { ensuredAuthorities.push({ botId, displayName }); },
     async validateTaskModel() { return true; },
     async resolveTaskModel(candidate: BotModelRoute) {
       if (candidate.modelGroup === staleGroupRoute.modelGroup) return activeGroupRoute;
@@ -279,7 +281,7 @@ async function prepareFixture(
     readOwner: () => ({ ...stamp(), canEnterApp: true }), applyAuthState() {},
   });
   return {
-    opened, workspace, profileDir, ownerRoot, previousId, ports, messageEvents,
+    opened, workspace, profileDir, ownerRoot, previousId, ports, messageEvents, ensuredAuthorities,
     addCleanup: after,
     invoke: (channel: string, ...args: unknown[]) => proxy.invoke(findHostIpcEntry(channel)!, args),
     renew: () => proxy.invoke(findHostIpcEntry(canonical)!, [{
@@ -459,6 +461,7 @@ test('retries a failed ordinary invitation through the Host IPC only while writa
   assert.equal(folder.identitySource, 'Edited identity');
   assert.equal(folder.userContextSource, 'Retry user context');
   assert.equal(folder.config.projectMode, true);
+  assert.deepEqual(host.ensuredAuthorities, [{ botId, displayName: 'Failed invitation' }]);
   assert.equal(host.messageEvents.length, 1);
 });
 

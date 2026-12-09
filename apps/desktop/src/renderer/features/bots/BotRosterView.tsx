@@ -88,7 +88,7 @@ function BotCreationForm({ onCreated, onClose, restoreFocus, inline = false }: B
   const duplicate = !target && !creating && bots.some(bot => bot.status !== 'archived' && normalizeBotName(bot.name) === normalizeBotName(name));
   const hostClientMode = window.electronAPI?.hostClientMode === true;
   const modelChain = (modelOverride ?? getEffectiveBotModelChain()).slice(0, 1);
-  const unsupportedModel = hostClientMode && modelChain[0]?.harness === 'acp';
+  const unsupportedModel = hostClientMode && modelChain[0]?.harness === 'acp' && !modelChain[0]?.modelGroup;
   const close = () => { if (onClose) onClose(); else navigate('/bots'); };
   const create = async () => {
     if (!name.trim() || duplicate || unavailable || submitting.current || !portrait) return;

@@ -24,6 +24,7 @@ const mocks = vi.hoisted(() => ({
   galleryPortrait: vi.fn(async (_index: number) => 'data:image/png;base64,cG9ydHJhaXQ='),
   defaultModel: 'cindy-selected-model',
   defaultHarness: 'codex',
+  defaultModelGroup: undefined as string | undefined,
   withDefaultBackup: false,
   navigate: vi.fn(),
   search: '',
@@ -51,7 +52,7 @@ vi.mock('../botStore', () => ({
   addBotProfileAndWait: mocks.addBotProfileAndWait,
   useBotProfiles: () => mocks.profiles,
   subscribeBotGlobalModel: () => () => {},
-  getEffectiveBotModelChain: () => mocks.defaultModel ? [{ harness: mocks.defaultHarness, model: mocks.defaultModel, providerId: 'openai', effort: 'high', fastMode: false }, ...(mocks.withDefaultBackup ? [{ harness: 'pi', model: 'hidden-backup', providerId: 'backup-provider', effort: 'high', fastMode: false }] : [])] : [],
+  getEffectiveBotModelChain: () => mocks.defaultModel ? [{ harness: mocks.defaultHarness, model: mocks.defaultModel, providerId: 'openai', effort: 'high', fastMode: false, ...(mocks.defaultModelGroup ? { modelGroup: mocks.defaultModelGroup } : {}) }, ...(mocks.withDefaultBackup ? [{ harness: 'pi', model: 'hidden-backup', providerId: 'backup-provider', effort: 'high', fastMode: false }] : [])] : [],
   refreshBotProfiles: vi.fn(),
   retryBotInvitation: vi.fn(),
   getEffectiveBotModelSettings: () => ({
@@ -136,6 +137,7 @@ beforeEach(() => {
   mocks.galleryPortrait.mockClear();
   mocks.defaultModel = 'cindy-selected-model';
   mocks.defaultHarness = 'codex';
+  mocks.defaultModelGroup = undefined;
   mocks.withDefaultBackup = false;
   mocks.generateDraft.mockReset();
   mocks.generateDraft.mockResolvedValue({
@@ -323,6 +325,21 @@ describe('name-only creation', () => {
     await waitFor(() => expect(mocks.addBotProfileAndWait).toHaveBeenCalledWith(expect.objectContaining({
       capabilities: expect.objectContaining({ harness: 'codex', model: 'custom-model' }),
     })));
+  });
+
+  it('passes a grouped ACP default to Host resolution in client mode', async () => {
+    Object.assign(window.electronAPI, { hostClientMode: true });
+    mocks.defaultHarness = 'acp';
+    mocks.defaultModelGroup = 'local-fallback';
+    render(<BotRosterView inline />);
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Grouped buddy' } });
+    const submit = screen.getByRole('button', { name: 'bots.guided.generate' });
+    await waitFor(() => expect((submit as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(submit);
+    await waitFor(() => expect(mocks.addBotProfileAndWait).toHaveBeenCalledWith(expect.objectContaining({
+      name: 'Grouped buddy', prepareInvitation: true,
+    })));
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 
   it('renders creation directly in the empty state and prevents duplicate names', async () => {
