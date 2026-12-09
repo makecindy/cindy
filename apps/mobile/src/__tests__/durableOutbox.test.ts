@@ -404,7 +404,7 @@ it.each([
   expect(store.getSnapshot()[0].historyConfirmation).toBe('unconfirmed');
 });
 
-it('retains the maintenance-refused draft on disk and sends its edits only on manual retry', async () => {
+it.each([false, true])('retains the maintenance-refused draft on disk and sends its edits only on manual retry (pasted=%s)', async pasted => {
   const dir = await fs.mkdtemp(path.join(tmpdir(), 'maintenance-mobile-'));
   const file = (key: string) => path.join(dir, encodeURIComponent(key));
   const storage = {
@@ -420,6 +420,9 @@ it('retains the maintenance-refused draft on disk and sends its edits only on ma
   try {
     const { store, deps } = await setup(storage);
     const original = message();
+    original.item.text = Array.from({ length: 24 }, (_, i) => `line-${i}`).join('\n');
+    if (pasted) original.item.pastedTextRanges = [{ start: 0, end: original.item.text.length, display: '24 lines' }];
+    const expected = original.item.text.replace('line-12', 'line-X2');
     original.uploads = [{ slot: 0, fileName: 'slot-0.png', name: 'photo.png', kind: 'image', size: 12 }];
     await store.add(original);
     const refusal = new Error('[PRECONDITION_FAILED] MAINTENANCE_RETRY: retry later');
@@ -434,19 +437,20 @@ it('retains the maintenance-refused draft on disk and sends its edits only on ma
     expect(isMaintenanceDraft(draft)).toBe(true);
     expect(isMaintenanceDraft({ ...draft, historyConfirmation: 'unconfirmed' })).toBe(false);
     expect(maintenanceDraftText(draft)).toBe(original.item.text);
-    const updated = editedMaintenanceDraft(draft, 'edited while waiting', () => undefined);
+    const updated = editedMaintenanceDraft(draft, expected, () => undefined);
     expect(updated).toHaveProperty('prepared', undefined);
     expect(updated).toHaveProperty('template', undefined);
     await reopened.store.update(draft, updated);
-    const [saved] = reopened.store.getSnapshot();
-    expect(saved).toMatchObject({ state: 'failed', item: { clientId: 'id-1', text: 'edited while waiting' },
+    const afterSave = await setup(storage);
+    const [saved] = afterSave.store.getSnapshot();
+    expect(saved).toMatchObject({ state: 'failed', item: { clientId: 'id-1', text: expected },
       uploads: original.uploads });
     expect(saved.item.attachmentSlots).toEqual(draft.item.attachmentSlots);
-    await reopened.runner.run();
-    expect(reopened.deps.enqueue).not.toHaveBeenCalled();
-    await reopened.store.update(saved, { state: 'queued', error: undefined });
-    await reopened.runner.run();
-    expect(reopened.deps.enqueue.mock.calls.map(([r]) => [r.item.clientId, r.prepared?.text])).toEqual([['id-1', 'edited while waiting']]);
+    await afterSave.runner.run();
+    expect(afterSave.deps.enqueue).not.toHaveBeenCalled();
+    await afterSave.store.update(saved, { state: 'queued', error: undefined });
+    await afterSave.runner.run();
+    expect(afterSave.deps.enqueue.mock.calls.map(([r]) => [r.item.clientId, r.prepared?.text])).toEqual([['id-1', expected]]);
   } finally { await fs.rm(dir, { recursive: true, force: true }); }
 });
 

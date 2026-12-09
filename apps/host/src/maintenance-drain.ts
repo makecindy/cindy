@@ -79,9 +79,9 @@ export function createMaintenanceDrain(
         ready = true;
         result.resolve('drained');
       }
-      timer = clock.schedule(ready ? cancel : check, Math.min(deadline - clock.now(), ready ? 15_000 : 100));
+      timer = clock.schedule(check, Math.min(deadline - clock.now(), 100));
     }
-    invalidate = cancel;
+    invalidate = () => { last = blockers(); cancel(); };
     signal.addEventListener('abort', cancel, { once: true });
     check();
     return {
@@ -104,12 +104,14 @@ export function createMaintenanceDrain(
   }
   return {
     prepare,
+    onHostEvent(event: { type: string }) { if (event.type === 'interaction_request') invalidate?.(); },
     assertAccepting,
     invalidate() { invalidate?.(); },
-    captureAdmission() {
-      assertAccepting();
+    captureAdmission(deferUntilNewInput = false) {
+      if (!deferUntilNewInput) assertAccepting();
+      const closedAtCapture = active !== undefined;
       const current = epoch;
-      return () => assertAccepting(current);
+      return () => assertAccepting(closedAtCapture ? -1 : current);
     },
     get closed() { return active !== undefined; },
   };
@@ -117,9 +119,14 @@ export function createMaintenanceDrain(
 
 export function hostMaintenanceSources(
   sources: Omit<MaintenanceActivity, 'ghost' | 'slot'>,
+  confirmations?: { orca(): number; files(): number; plugins(): number },
 ): MaintenanceActivity {
   return {
     ...sources,
+    interaction: () => {
+      const basic = sources.interaction();
+      return basic === null || !confirmations ? basic : basic + confirmations.orca() + confirmations.files() + confirmations.plugins();
+    },
     terminal: () => sources.terminal() || null,
     ghost: () => null,
     slot: () => null,

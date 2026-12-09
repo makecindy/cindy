@@ -7,7 +7,7 @@ import { recordTaskArchiveRestores } from '../../../desktop/src/main/task-manage
 import { restoreArchivedTaskForSend } from '../../../desktop/src/main/localDb/archivedTaskRestore.ts';
 
 type Publish = (event: Record<string, unknown>) => void;
-type RestoreAdmission = { signal?: AbortSignal; assertAdmitted?: () => void };
+type RestoreAdmission = { beforeRestoreWrite?: () => void; signal?: AbortSignal; assertAdmitted?: () => void };
 
 export function bindTaskRestoreRetention(): () => void {
   setSessionRestoreObserver(recordTaskArchiveRestores);
@@ -31,6 +31,7 @@ export function createHostTaskRestore(deps: { getOwner(): unknown; publish: Publ
       options.assertAdmitted?.();
     };
     assertCurrent();
+    options.beforeRestoreWrite?.();
     await noteSessionsRestoring([sessionId], database.drizzle);
     assertCurrent();
     await database.tx('sessions.setStatus', { sessionIds: [sessionId], status: 'active' });

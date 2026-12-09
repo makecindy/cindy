@@ -1245,8 +1245,11 @@ export function createTurnExecutor(deps) {
     }
   }
 
-  function send(sessionId, message, createOpts, sendOpts, lockSignal) {
-    return withSendToSessionLock(sessionId, () => sendUnlocked(sessionId, message, createOpts, sendOpts),
+  function send(sessionId, message, createOpts, sendOpts, lockSignal, checkNew) {
+    return withSendToSessionLock(sessionId, () => {
+      checkNew?.();
+      return sendUnlocked(sessionId, message, createOpts, sendOpts);
+    },
       undefined, lockSignal);
   }
 

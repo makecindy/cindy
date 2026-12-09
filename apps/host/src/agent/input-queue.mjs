@@ -6,7 +6,7 @@ import { markManualInterrupt, isKnownOrcaWorkerSession } from '../../../desktop/
 import { createDirectAbortReconcile, createHostSessionAbort } from './session-stop.ts';
 import { holdError, releaseFailure } from './profile-hold.ts';
 import { withSessionRouteLock } from '../../../desktop/src/main/localDb/sessionRouteLock.ts';
-import { AgentInputCoordinator } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
+import { AgentInputCoordinator, restoredInputAdmission } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
 import { markManualSchedulerContinuation } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
 import { CONTINUE_AFTER_APP_EXIT_PROMPT } from '../../../desktop/src/shared/interruptedTurn.ts';
 import { sanitizeSessionRefDevices } from '../../../desktop/src/shared/agentInputQueue.ts';
@@ -1371,14 +1371,17 @@ export function createInputQueue(deps) {
               return finishEnqueue();
             }
             const commitAutoTitle = deps.prepareDeviceLinkAutoTitle?.(id, prepared.item);
+            let restoreAdmitted = false;
+            const checkMaintenance = () => { if (!restoreAdmitted) checkNew?.(); };
             if (restore) {
               await deps.restoreArchivedSessionForSend(id, {
-                assertAdmitted: check,
+                assertAdmitted: () => { check(); checkMaintenance(); },
+                beforeRestoreWrite: () => { checkMaintenance(); restoreAdmitted = true; },
                 signal: routeSignal,
               });
               check();
             }
-            checkNew?.();
+            checkMaintenance();
             state.lastUserActionAt = Date.now();
             if (deps.isWorktreeProvisioningBlocked?.(id)) {
               coordinator.setInteractionLock(id, WORKTREE_PROVISIONING_LOCK_ID, true, { preserveOnStop: true });
@@ -1391,7 +1394,7 @@ export function createInputQueue(deps) {
             }
             assertSshAcceptance();
             if (ssh) sshInputs.set(prepared.item.createOpts, ssh.authority);
-            coordinator.enqueue(id, prepared.item, { resumeRestorePausedQueue: !!assertCompanionInput && !schedulerContinuation });
+            coordinator.enqueue(id, prepared.item, { ...(restoreAdmitted && { [restoredInputAdmission]: checkMaintenance }), resumeRestorePausedQueue: !!assertCompanionInput && !schedulerContinuation });
             accepted = true;
             if (prepared.ownerId) attachmentOwnership.activateCurrentOwner(id, item.clientId, prepared.ownerId);
             await flushed(id);
@@ -1462,6 +1465,7 @@ export function createInputQueue(deps) {
       },
       send(id, message, createOpts, sendOpts) {
         refuseWhileHeld();
+        const checkNew = deps.maintenance?.captureAdmission();
         assertLearnRevisionSendAvailable(id);
         const signal = inputRouteSignal(id);
         return command(id, () => {
@@ -1470,7 +1474,7 @@ export function createInputQueue(deps) {
           if (deps.isWorktreeProvisioningBlocked?.(id)) {
             throwIpcError('PRECONDITION_FAILED', 'Worktree is not ready yet; wait or retry worktree creation first');
           }
-          return executor.send(id, message, createOpts, sendOpts, signal);
+          return executor.send(id, message, createOpts, sendOpts, signal, checkNew);
         });
       },
       stop,

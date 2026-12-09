@@ -93,7 +93,7 @@ type Row = NonNullable<Awaited<ReturnType<typeof getSessionRowSnapshotStrict>>>;
 type CreatePorts = Parameters<typeof createOrcaWorkerCreationService>[0];
 
 interface HostOrcaPorts {
-  captureNewWork?: () => () => void;
+  captureNewWork?: (deferUntilNewInput?: boolean) => () => void;
   profileDir: string;
   ownerDir: string;
   current(): boolean;
@@ -317,11 +317,12 @@ export function createHostOrca(ports: HostOrcaPorts) {
     async reserveNextQueuedMessage(id, item, onReserved, beforeReserve) {
       const assertCurrent = captureAuthority();
       const queue = coordinator();
+      const beforeNewInput = ports.captureNewWork?.(true);
       await queue.ensureQueueRestored(id);
       if (!queue.isQueueRestored(id)) throw new Error('Worker input queue is unavailable');
       await beforeReserve?.();
       assertCurrent();
-      return controllerAuthority.exit(() => queue.reserveNextInput(id, item, { onReserved }).reserved);
+      return controllerAuthority.exit(() => queue.reserveNextInput(id, item, { onReserved, beforeNewInput }).reserved);
     },
     useHostSendTransaction: true,
     async sendToSessionInternal(params) {
@@ -1065,6 +1066,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
         team.forgetWorkerQueuedReports(item.origin.senderSessionId, [item.clientId]);
     },
     noteUserMessageQueryable: historyGate.notifyUserMessagePersisted,
+    maintenanceConfirmationCount: () => confirm.pendingSnapshots().length,
     pendingConfirmations(id?: string) {
       return getDeviceLinkInvokeContext()?.sharedTask ? [] : confirm.pendingSnapshots(id);
     },

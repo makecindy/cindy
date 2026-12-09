@@ -17,7 +17,7 @@ export function editedMaintenanceDraft(record: DurableOutboxRecord, text: string
   deviceForSession: Parameters<typeof extractMobileSessionReferences>[1]): Partial<DurableOutboxRecord> {
   if (!isMaintenanceDraft(record)) throw new Error('OUTBOX_STALE_WRITE');
   const before = composerDocumentFromSerializedMessage(record.item.text, record.item);
-  const edited = serializeComposerDocument(reconcileComposerProjectedText(before, text));
+  const edited = serializeComposerDocument(reconcileComposerProjectedText(before, text, true));
   return {
     item: { ...record.item, ...edited, sessionRefs: extractMobileSessionReferences(edited.text, deviceForSession, record.item.sessionRefs) },
     prepared: undefined,

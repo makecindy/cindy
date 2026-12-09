@@ -1,6 +1,6 @@
 import { createMaintenanceDrain } from '../maintenance-drain.ts';
 import { idleMaintenanceSources } from '../test-support/maintenance-activity.ts';
-import { promises as maintenanceFs } from 'node:fs';
+import { registerMakerSessionSendHandler } from '../../../desktop/src/main/maker-ipc/sessionSendHandler.ts';
 import { bindHostProfileServices } from './profile-services.ts';
 import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
 import { profileReleaseFixture } from '../test-support/profile-release-fixture.mjs';
@@ -10016,25 +10016,106 @@ test('L342 controller bridge fixture', { timeout: 60_000, skip: process.env.CIND
   lines.close();
 });
 
-test('maintenance holds the next claim until the admitted snapshot is durable and wakes the original work on release', { timeout: 10000 }, async t => {
-  const file = path.join(unitProfile, 'maintenance-queue-snapshot.json');
+test('maintenance rejects Device Link direct sends before opening a turn, including across its lock', { timeout: 10000 }, async t => {
+  const gate = createMaintenanceDrain(idleMaintenanceSources(), () => {});
+  const h = createHarness({ maintenance: gate });
+  t.after(() => h.queue.dispose());
+  const id = 'direct-maintenance';
+  let boundary = Promise.resolve();
+  let invoke;
+  registerMakerSessionSendHandler({ handle(_, handler) { invoke = () => handler(null, id, 'new', {}); } },
+    { captureNewInput: gate.captureAdmission, sendToAgentAccepted: h.queue.send,
+      assertRemoteInputControlBoundary: async (...args) => { await boundary; return h.queue.assertRemoteInputControlBoundary(...args); } });
+  const blocked = gate.prepare(new AbortController().signal);
+  await blocked.result;
+  const [refused] = await Promise.allSettled([invoke()]);
+  assert.deepEqual(h.maker.sessions.get(id)?.sent ?? [], []);
+  assert.match(String(refused.reason), /MAINTENANCE_RETRY/);
+  blocked.cancel();
+  const authorized = Promise.withResolvers();
+  boundary = authorized.promise;
+  const delayedAuthorization = invoke();
+  gate.prepare(new AbortController().signal).cancel();
+  authorized.resolve();
+  await assert.rejects(delayedAuthorization, /MAINTENANCE_RETRY/);
+  const lock = await holdSendLock(id);
+  const delayed = h.queue.send(id, 'late', {});
+  gate.prepare(new AbortController().signal).cancel();
+  await lock.release();
+  await assert.rejects(delayed, /MAINTENANCE_RETRY/);
+  assert.deepEqual(h.maker.sessions.get(id)?.sent ?? [], []);
+});
+
+test('maintenance rejects priority reservation before changing queue or interrupting a worker', async t => {
+  const gate = createMaintenanceDrain(idleMaintenanceSources(), () => {});
+  const h = createHarness({ maintenance: gate });
+  t.after(() => h.queue.dispose());
+  const queue = h.queue.orcaCoordinator();
+  const id = 'worker';
+  await queue.ensureQueueRestored(id);
+  const beforeNewInput = gate.captureAdmission(true);
+  const attempt = gate.prepare(new AbortController().signal);
+  await attempt.result;
+  let interrupted = 0;
+  const reserve = opts => queue.reserveNextInput(id, { clientId: 'interrupt', text: 'new', createdAt: 1,
+    chatMessage: { role: 'user', content: 'new' }, createOpts: {}, persistedContent: 'new' },
+    { onReserved() { interrupted++; }, ...opts });
+  const outcome = await Promise.allSettled([Promise.resolve().then(() => reserve({}))]);
+  assert.equal(interrupted, 0);
+  assert.deepEqual(h.queue.projection(id).pendingQueue, []);
+  assert.match(String(outcome[0].reason), /MAINTENANCE_RETRY/);
+  attempt.cancel();
+  assert.throws(() => reserve({ beforeNewInput }), /MAINTENANCE_RETRY/);
+  assert.equal(interrupted, 0);
+});
+
+test('maintenance refusal leaves the archived task, notifications and dispatch untouched', async t => {
+  const gate = createMaintenanceDrain(idleMaintenanceSources(), () => {});
+  const restoring = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  let status = 'archived';
+  let published = 0;
+  const h = createHarness({ maintenance: gate, readSession: async id => ({ id, status, agentKind: 'claude-code',
+    model: 'm', workingDir: os.tmpdir(), providerId: 'xd' }),
+    async restoreArchivedSessionForSend(_id, options) {
+      restoring.resolve();
+      await resume.promise;
+      options.assertAdmitted();
+      options.beforeRestoreWrite?.();
+      status = 'active';
+      published++;
+    },
+  });
+  t.after(() => h.queue.dispose());
+  const request = h.queue.enqueue('archived', { clientId: 'click', text: 'new' }, undefined, {});
+  await restoring.promise;
+  const attempt = gate.prepare(new AbortController().signal);
+  resume.resolve();
+  await assert.rejects(request, /MAINTENANCE_RETRY/);
+  assert.deepEqual([status, published, h.maker.sessions.get('archived')?.sent ?? []], ['archived', 0, []]);
+  attempt.cancel();
+});
+
+test('maintenance holds the next claim until the admitted snapshot is durable and dispatches the original work once after reopening SQLite', { timeout: 10000 }, async t => {
+  const database = await recoveryDatabase(t);
   const writing = Promise.withResolvers();
   const release = Promise.withResolvers();
   const sent = Promise.withResolvers();
   const job = 'maintenance-queue';
+  await database.createTask(job);
   const sources = idleMaintenanceSources();
   const gate = createMaintenanceDrain({ ...sources, turn: () => h.queue.maintenanceTurns([]),
     'queue-write': () => h.queue.maintenanceWrites() }, () => h.queue.wakeAfterMaintenance());
-  const h = createHarness({ maintenance: gate, loadQueueSnapshot: async () => [],
-    async persistQueueSnapshot(id, items) {
+  const h = createHarness({ maintenance: gate, loadQueueSnapshot: loadAgentInputQueueSnapshotState,
+    async persistQueueSnapshot(id, items, ...markers) {
       if (items.some(item => item.clientId === 'original')) {
         writing.resolve();
         await release.promise;
       }
-      await maintenanceFs.writeFile(file, JSON.stringify(items.map(item => item.clientId)));
+      await saveAgentInputQueueSnapshot(id, items, ...markers);
     },
   });
-  t.after(() => h.queue.dispose());
+
   t.after(h.maker.onSent(() => { if (h.maker.getSession(job)?.sent.includes('original')) sent.resolve(); }));
   await enqueue(h, job, { clientId: 'active', text: 'active' });
   const original = h.queue.enqueue(job, { clientId: 'original', text: 'original' });
@@ -10052,11 +10133,28 @@ test('maintenance holds the next claim until the admitted snapshot is durable an
   await h.queue.enqueue(job, { clientId: 'original', text: 'duplicate' });
   h.maker.getSession(job).emit({ type: 'done', data: {} });
   assert.equal(await Promise.race([attempt.result, sent.promise.then(() => 'dispatched')]), 'drained');
-  assert.deepEqual(JSON.parse(await maintenanceFs.readFile(file, 'utf8')), ['original']);
   assert.deepEqual(h.maker.getSession(job).sent, ['active']);
-  owner.abort();
-  await sent.promise;
-  assert.deepEqual(h.maker.getSession(job).sent, ['active', 'original']);
+  assert.equal(attempt.commitIfDrained(() => true), true);
+  await h.queue.dispose();
+  const reader = new Database(database.db.name);
+  const previous = getCurrentDbClientSnapshot();
+  setCurrentDbClient({ drizzle: drizzle(reader) }, 'owner-recovery');
+  const restarted = createHarness({ persistQueueSnapshot: saveAgentInputQueueSnapshot,
+    loadQueueSnapshot: loadAgentInputQueueSnapshotState });
+  try {
+    await restarted.queue.ensureQueueRestored(job);
+    assert.deepEqual(restarted.queue.projection(job).pendingQueue.map(item => item.clientId), ['original']);
+    const dispatch = Promise.withResolvers();
+    const off = restarted.maker.onSent(dispatch.resolve);
+    assert.equal(restarted.queue.resumeRestoredQueueForStartup(job), true);
+    await dispatch.promise;
+    off();
+    assert.deepEqual(restarted.maker.getSession(job).sent, ['original']);
+  } finally {
+    await restarted.queue.dispose();
+    setCurrentDbClient(previous.client, previous.userId);
+    reader.close();
+  }
 });
 
 test('maintenance refuses an input prepared before the fence even if admission reopened during preparation', { timeout: 10000 }, async t => {

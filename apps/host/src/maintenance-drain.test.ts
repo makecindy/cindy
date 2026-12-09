@@ -3,6 +3,11 @@ import test from 'node:test';
 import { createMaintenanceDrain, hostMaintenanceSources } from './maintenance-drain.ts';
 import { idleMaintenanceSources } from './test-support/maintenance-activity.ts';
 
+import { OrcaWorkerPermissionConfirmBridge } from '../../desktop/src/main/maker-ipc/orcaWorkerPermissionConfirmBridge.ts';
+import { GhostGrantConfirmBridge } from '../../desktop/src/main/cindy-brain/ghostGrantConfirmBridge.ts';
+import { GhostSetupInteractionBridge } from '../../desktop/src/main/cindy-brain/ghostSetupInteractionBridge.ts';
+import { MAKER_PUSH } from '../../desktop/src/main/maker-ipc/channels.ts';
+
 function manualClock() {
   let now = 0;
   let due = 0;
@@ -104,4 +109,52 @@ test('maintenance releases on a pending answer, a failed probe, a disconnected c
   assert.equal(await refused.result, 'drained');
   assert.equal(refused.commitIfDrained(() => false), false);
   assert.equal(gate.closed, false);
+});
+
+test('maintenance observes Orca, file and plugin confirmations before and after the first drained result', async () => {
+  const broadcast = (channel: string) => {
+    if (channel === MAKER_PUSH.INTERACTION_REQUEST) gate.onHostEvent?.({ type: 'interaction_request' });
+  };
+  const orca = new OrcaWorkerPermissionConfirmBridge({ broadcast });
+  const files = new GhostGrantConfirmBridge({ broadcast });
+  const plugins = new GhostSetupInteractionBridge({ broadcast });
+  const { interaction } = hostMaintenanceSources(idleMaintenanceSources(), {
+    orca: () => orca.pendingSnapshots().length, files: () => files.pendingSnapshots().length,
+    plugins: () => plugins.pendingSnapshots().length,
+  });
+  const gate = createMaintenanceDrain({ ...idleMaintenanceSources(), interaction }, () => {});
+  for (const request of [
+    () => { void orca.request('s', { title: 'test', description: 'test' }); },
+    () => { void files.request('s', { ghostId: 'test', ghostName: 'test', lane: 'attachments', items: [] }); },
+    () => plugins.open('s', { kind: 'plugin_setup', revision: 1, requestId: 'setup', ghost: { id: 'g', name: 'g' }, steps: [] }, () => {}),
+  ]) {
+    const ready = gate.prepare(new AbortController().signal);
+    assert.equal(await ready.result, 'drained');
+    try {
+      request();
+      assert.equal(interaction(), 1);
+      assert.equal(gate.closed, false);
+      const now = gate.prepare(new AbortController().signal);
+      assert.equal(await now.result, 'deferred');
+      assert.deepEqual(now.blockers, [{ category: 'interaction', count: 1 }]);
+    } finally {
+      orca.cleanupForSession('s', 'session_closed');
+      files.cleanupForSession('s', 'session_closed');
+      plugins.close('setup', 'closed');
+    }
+    assert.equal(ready.commitIfDrained(() => assert.fail()), false);
+  }
+});
+
+test('maintenance revokes drained attempts while an activity probe is temporarily unknown', async () => {
+  const clock = manualClock();
+  let count: number | null = 0;
+  const gate = createMaintenanceDrain({ ...idleMaintenanceSources(), terminal: () => count }, () => {}, clock);
+  const attempt = gate.prepare(new AbortController().signal);
+  await attempt.result;
+  count = null;
+  clock.advance(100);
+  count = 0;
+  assert.equal(gate.closed, false);
+  assert.equal(attempt.commitIfDrained(() => assert.fail()), false);
 });

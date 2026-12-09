@@ -2055,7 +2055,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
 const maintenance: MaintenanceDrain = createMaintenanceDrain(hostMaintenanceSources({
   turn: () => agentGraph ? inputQueue.maintenanceTurns(listHostInTurnSessionIds()) : null,
   'queue-write': () => inputQueue.maintenanceWrites(),
-  interaction: () => interactions.pendingCount(),
+  interaction: () => interactionBroker.pendingCount(),
   scheduler: () => hostScheduler.maintenanceActiveCount(),
   terminal: () => hostTools ? hostTools.terminal.maintenanceActiveCount() + windowTerminalAssembly.windowTerminal.service.maintenanceActiveCount() : null,
   background: () => {
@@ -2069,9 +2069,14 @@ const maintenance: MaintenanceDrain = createMaintenanceDrain(hostMaintenanceSour
   pi: () => hasActivePiSubagentRunsSync(path.join(resolveHostDataDir(), 'pi-agent-home'), { hostPid: process.pid }) ? null : 0,
   collaboration: () => orca?.maintenanceStarts() ?? null,
   remote: () => deviceLink ? null : 0,
+}, {
+  orca: () => orca?.maintenanceConfirmationCount() ?? 0,
+  files: () => fileConfirmation.pendingSnapshots().length,
+  plugins: () => plugins?.authorization.bridge.pendingSnapshots().length ?? 0,
 }), () => inputQueue.wakeAfterMaintenance());
 
 const eventHub = createEventHub();
+eventHub.subscribe(maintenance.onHostEvent);
 const windowTerminalAssembly = assembleWindowTerminal({
   profileDir,
   assertNewWork: maintenance.assertAccepting,
@@ -5496,6 +5501,7 @@ function startDeviceLink(): void {
     }), input);
     },
     send: (sessionId, message, createOpts, sendOpts) => inputQueue.send(sessionId, message, createOpts, sendOpts),
+    captureNewInput: maintenance.captureAdmission,
     assertRemoteInputControlBoundary: (sessionId, opts) => inputQueue.assertRemoteInputControlBoundary(sessionId, opts),
     setExtraDirs: setSessionExtraDirs,
     publish: event => eventHub.publish(event),

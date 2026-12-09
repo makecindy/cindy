@@ -1,3 +1,5 @@
+import { hostMaintenanceSources } from './maintenance-drain.ts';
+import { idleMaintenanceSources } from './test-support/maintenance-activity.ts';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -546,4 +548,14 @@ test('maintenance checks a window PTY at spawn, preserves existing PTYs and perm
   await call('stop', 'old');
   assert.equal(term.service.maintenanceActiveCount(), 0);
   await assert.rejects(call('restart', 'old'), /maintenance/);
+  closed = false;
+  await call('create', 'dying');
+  const retiring = [...fake.sessions.values()].at(-1)!;
+  let kills = 0;
+  retiring.kill = () => { kills++; };
+  term.service.disposeScoped();
+  assert.equal(kills, 1);
+  assert.equal(hostMaintenanceSources({ ...idleMaintenanceSources(),
+    terminal: () => term.service.maintenanceActiveCount() }).terminal(), null);
+  retiring.exit(0);
 });
