@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { checkDeviceInvokeOwnership, deviceInvokeRules } from './host-device-invoke-ownership.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -7,7 +8,8 @@ import { fileURLToPath } from 'node:url';
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const desktopRoot = path.join(repoRoot, 'apps/desktop');
 const mainRoot = path.join(desktopRoot, 'src/main');
-const ts = createRequire(path.join(desktopRoot, 'package.json'))('typescript');
+const desktopRequire = createRequire(path.join(desktopRoot, 'package.json'));
+const ts = desktopRequire('typescript');
 
 export const DOC_REL_PATH = 'docs/host/channel-coverage.md';
 export const USAGE_REL_PATH = 'docs/host/evidence/channel-usage-mock-tour.json';
@@ -17,6 +19,7 @@ export const DEBT_BASELINE_REL_PATH = 'docs/host/channel-debt-baseline.json';
 const DEVICE_LINK_DESKTOP_REASON = '过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端';
 
 export const OWNERSHIP_RULES = [
+  ...deviceInvokeRules,
   { owner: 'W', reason: '窗口草稿与默认项归窗口，Host 默认值只经显式 apply 更新', channel: /^maker:sync-new-maker-draft$/ },
   { owner: 'W', reason: '可信窗口按账号和端点读写对话展示缓存', channel: /^maker:chat:display-cache$/ },
   { owner: 'C', sub: 'two-phase', windowHalf: true, reason: '窗口一次领取桌面收到的安装文件路径，检查与安装另走插件通道', channel: /^ghosts:take-pending-install$/ },
@@ -1472,7 +1475,8 @@ export function classify(registration, contract) {
   if (!registration.proxyInput && registration.enclosing === 'installHostClientMode') return { category: 'client' };
   if (registration.perWebContents) return { category: 'B', reason: '单个窗口内的插件页面 IPC（webContents.ipc）', basis: 'rule' };
   const module = owningFile(registration).replace(MAIN_PREFIX, '');
-  const rule = OWNERSHIP_RULES.find((r) => r.channel?.test(registration.channel) || r.module?.test(module));
+  const rule = OWNERSHIP_RULES.find((r) => (!r.kind || r.kind === (registration.sync ? 'sync' : registration.kind ?? 'invoke'))
+    && (r.channel?.test(registration.channel) || r.module?.test(module)));
   if (rule?.owner === 'B') return { category: 'B', reason: rule.reason, basis: 'rule' };
   if (registration.sync) {
     if (!rule || rule.owner === 'W' || SYNC_LOCAL_DOMAINS.has(rule.reason)) {
@@ -1505,10 +1509,11 @@ export function moduleGroup(file) {
 }
 
 const CATEGORIES = ['contract', 'client', 'A', 'B', 'W', 'S', 'R', 'C'];
-const SUBS = ['S:local', 'S:mirror', 'C:backend', 'C:two-phase', 'C:two-phase-connected', 'C:window', 'C:special'];
+const SUBS = ['S:local', 'S:mirror', 'C:backend', 'C:two-phase', 'C:two-phase-connected', 'C:device-link', 'C:window', 'C:special'];
 export const SUB_LABELS = {
   'S:local': '同步·本地（窗口读 profile：界面设置与首帧提示）',
   'S:mirror': '同步·数据归 Host（需窗口缓存镜像）',
+  'C:device-link': 'C-设备互联（两半已接通）',
   'C:backend': 'C-后台',
   'C:two-phase': 'C-两段式（窗口做界面动作，数据调 Host）',
   'C:two-phase-connected': 'C-两段式（两半已接通）',
@@ -1772,7 +1777,7 @@ export function renderMarkdown(summary) {
   push('| **S** | 同步通道（给 `event.returnValue` 赋值）：不能转发给 Host |');
   push(`| 　S·本地 | ${SUB_LABELS['S:local']} |`, `| 　S·镜像 | ${SUB_LABELS['S:mirror']} |`);
   push('| **R** | 回执通道：主进程向界面要数据，界面回执；先不排期 |');
-  push('| **C** | 跨两边。两段式按接通状态区分，只有待接通的两段式计入 Host 待办 |');
+  push('| **C** | 跨两边。两段式按接通状态区分；已接通的两段式和设备互联入口不计入 Host 待办 |');
   for (const key of SUBS.filter((key) => key.startsWith('C:'))) push(`| 　${SUB_LABELS[key]} | |`);
   push('');
   push('**真正要 Host 做的 = A + C-后台 + C-两段式中需 Host 处理的通道。** 同步通道（S）与回执通道（R）单列，不在 A 里；C-窗口本地与 C-专项设计不计入。'
@@ -1795,7 +1800,7 @@ export function renderMarkdown(summary) {
   push('| 归属 | 原因 | 通道名 | 注册模块 |', '|---|---|---|---|');
   for (const rule of OWNERSHIP_RULES) {
     const owner = label({ ...rule, category: rule.owner });
-    push(`| ${owner} | ${rule.reason} | ${rule.channel ? code(rule.channel.source) : '—'} | ${rule.module ? code(rule.module.source) : '—'} |`);
+    push(`| ${owner} | ${rule.reason} | ${rule.channel ? code(rule.kind ? `${rule.kind}:${rule.channel.source}` : rule.channel.source) : '—'} | ${rule.module ? code(rule.module.source) : '—'} |`);
   }
   push('');
   push(`窗口 API：Electron 导出 ${[...GUI_EXPORTS].map(code).join('、')}；`
@@ -1924,6 +1929,17 @@ export function handleCoverageFiles(summary, { root = repoRoot, checkOnly, seed,
   return baseline.channels.length - updated.channels.length;
 }
 
+export function verifyDeviceInvokes(rows, read = (file) => fs.readFileSync(path.join(repoRoot, file), 'utf8')) {
+  const load = desktopRequire('tsx/cjs/api').require;
+  const protocol = load('../packages/device-link/src/index.ts', import.meta.url);
+  const sources = new Map();
+  function source(file) {
+    if (!sources.has(file)) sources.set(file, ts.createSourceFile(file, read(file), ts.ScriptTarget.Latest, true));
+    return sources.get(file);
+  }
+  return checkDeviceInvokeOwnership(ts, rows, source, protocol, protocol.REMOTE_INVOKE_ALLOWLIST);
+}
+
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
   const checkOnly = flag('--check');
@@ -1945,7 +1961,7 @@ if (isMain) {
   } catch (error) { debtIssue = error; }
   const { totals } = summary;
   console.error(`[host-channel-coverage] ${summary.rows.length} channels: contract=${totals.contract} client=${totals.client} A=${totals.A} B=${totals.B} W=${totals.W} S=${totals.S} R=${totals.R} C=${totals.C} hostWork=${summary.hostWork.total} unresolved=${summary.unresolved.length} (${Date.now() - started}ms)`);
-  const issues = checkOnly ? checkCoverageInvariants(summary) : [];
+  const issues = checkOnly ? [...checkCoverageInvariants(summary), ...verifyDeviceInvokes(summary.rows)] : [];
   if (debtIssue) issues.push(debtIssue.message);
   const failure = issues.length ? `\n### --check FAILED\n\n- ${issues.join('\n- ')}\n` : '';
   if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${report}${failure}`);

@@ -11,7 +11,7 @@ import {
   HOST_GHOST_MIRRORS_FILE, HOST_IPC_ENTRIES_PREFIX, OWNERSHIP_RULES, hostGhostMirrorChannels, SYNC_LOCAL_DOMAINS,
   checkCoverageInvariants, clientModeRegistrars, collectContractChannels, createConstResolver, createWindowApiScanner, classify, clientBehavior, embeddedOnlyRegistrars, isHostWork, isWindowClass,
   moduleGroup, owningFile, rankUsage, readContract, renderMarkdown, renderSummary, requireResolvedContract, scanIpcRegistrations, summarize,
-  handleCoverageFiles, DEBT_BASELINE_REL_PATH, DOC_REL_PATH, checkDebtBaseline, debtRows, debtKey, isDebt, updateDebtBaseline,
+  verifyDeviceInvokes, handleCoverageFiles, DEBT_BASELINE_REL_PATH, DOC_REL_PATH, checkDebtBaseline, debtRows, debtKey, isDebt, updateDebtBaseline,
 } from '../host-channel-coverage.mjs';
 
 const main = (file) => `apps/desktop/src/main/${file}`;
@@ -192,6 +192,36 @@ test('local window and device settings keep their real owner', () => {
     assert.deepEqual([row.category, row.sub, isWindowClass(row), isHostWork(row)], ['C', 'two-phase', true, false], channel);
   }
   assert.equal(owner({ channel: 'maker:issues:snapshot-mine', file: main('maker-ipc/my-issues.ts') }), 'A');
+});
+
+test('completed companion and draft device invokes require a bound provider and the complete argument list', () => {
+  const companion = ['caps', 'targets', 'hand-over', 'flush'].map(name => `maker:companion-cloud:${name}`);
+  const draft = 'maker:composer-draft:get';
+  const rows = [...companion, draft].map(channel => {
+    const registration = { channel, kind: 'invoke', file: main('maker-ipc/register.ts') };
+    const classification = classify(registration, contract);
+    assert.equal(classification.sub, 'device-link', channel);
+    assert.equal(isDebt(classification), false);
+    assert.notEqual(owner({ ...registration, kind: 'event' }), 'C:device-link');
+    return { ...registration, ...classification };
+  });
+  for (const neighbor of ['maker:companion-cloud:merge', 'maker:composer-draft:list', 'maker:composer-draft:mutate']) {
+    assert.notEqual(owner({ channel: neighbor, file: main('maker-ipc/register.ts') }), 'C:device-link');
+  }
+
+  assert.deepEqual(verifyDeviceInvokes(rows), []);
+  for (const [file, before, after, affected] of [
+    ['main.ts', 'companionControl: {', 'removedControl: {', companion],
+    ['device-link.ts', 'handler(undefined, ...args)', 'handler(undefined)', companion],
+    ['agent/companion-runtime.ts', 'active.transfer(botId, target, options)', 'active.transfer(botId, target)', ['maker:companion-cloud:hand-over']],
+    ['device-link.ts', 'getHostComposerDraft(sessionKey)', 'getHostComposerDraft(undefined)', [draft]],
+  ]) {
+    const issues = verifyDeviceInvokes(rows, source => {
+      const text = fs.readFileSync(new URL(`../../${source}`, import.meta.url), 'utf8');
+      return source === `apps/host/src/${file}` ? text.replace(before, after) : text;
+    });
+    assert.deepEqual(issues.map(issue => issue.slice(7, issue.indexOf(': '))), affected, before);
+  }
 });
 
 test('analytics settings with account reporting effects remain Host work', () => {
