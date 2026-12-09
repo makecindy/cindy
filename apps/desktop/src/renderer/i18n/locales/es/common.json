@@ -6720,6 +6720,7 @@
         "description": "Un navegador para los Agents, separado de tu Chrome habitual",
         "toggleAria": "Alternar automatización del navegador",
         "toggleHint": "El ajuste del navegador de este proyecto se aplica al iniciar o reiniciar sus sesiones de Agent.",
+        "userDefaultScopeHint": "Aquí cambias el valor predeterminado de este equipo. Para cambiar la configuración de un proyecto remoto, abre Ajustes en el equipo donde se ejecuta el proyecto.",
         "userDefaultToggleHint": "Al cambiar el valor predeterminado del navegador, Codex local se actualiza automáticamente cuando queda inactivo. Se conservan tus sesiones y el historial del chat. Codex vuelve a cargar los ajustes de todas las herramientas integradas y da prioridad a los del proyecto. Pi y los demás Agents aplican el valor predeterminado del navegador al iniciar o reiniciar sus sesiones.",
         "noProjectHint": "Abre Configuración desde una sesión de proyecto para activar o desactivar la automatización del navegador en ese proyecto.",
         "detected": "Detectado {{browser}}",

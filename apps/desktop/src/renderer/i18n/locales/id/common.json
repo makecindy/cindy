@@ -6626,6 +6626,7 @@
         "description": "Browser khusus untuk Agent, terpisah dari Chrome yang kamu pakai sehari-hari",
         "toggleAria": "Alihkan otomasi browser",
         "toggleHint": "Hanya berlaku untuk sesi Agent baru",
+        "userDefaultScopeHint": "Ini mengubah setelan default di komputer ini. Untuk mengubah setelan proyek jarak jauh, buka Pengaturan di komputer tempat proyek berjalan.",
         "userDefaultToggleHint": "Mengubah default Browser akan menyegarkan Codex lokal secara otomatis saat sedang menganggur. Tugas dan riwayat obrolanmu tetap. Codex memuat ulang semua pengaturan alat bawaan, dengan penggantian tingkat proyek sebagai prioritas. Pi dan Agent lain memakai default Browser saat mulai atau dimulai ulang berikutnya.",
         "noProjectHint": "Buka Pengaturan dari sesi proyek untuk mengaktifkan atau menonaktifkan otomasi browser bagi proyek itu.",
         "detected": "Terdeteksi {{browser}}",
