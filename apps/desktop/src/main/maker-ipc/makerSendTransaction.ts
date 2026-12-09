@@ -1,4 +1,5 @@
 import { ACP_BYOK_MODEL_RELAY_REVOKED_REASON } from '@cindy/maker-shared/error-redaction';
+import { getSessionRuntimeGeneration } from './sessionRuntimeControl.js';
 import { QUEUED_TURN_BATCH, QUEUED_TURN_BATCH_ATTEMPT, type QueuedTurnBatchAttempt } from './queuedTurnBatch.js';
 import { QUEUED_MESSAGE_PROJECTION, type QueuedMessageProjection } from './queuedMessageProjection.js';
 import { CodexAccountReadDeferred } from '../subscription-accounts/accountServiceError.js';
@@ -53,7 +54,7 @@ import { workdirDiagnosticContext, workdirDiagnosticErrorCode, workdirDiagnostic
 
 import {
   createHostSendFailure,
-  HOST_STARTUP_ERROR_REASON,
+  HOST_STARTUP_ERROR_REASON, LOCAL_ACP_STARTUP_RETRY_GENERATION,
   type DesktopMakerSendResult,
   toCompatibleMakerSendResult,
   toDesktopSessionDispatchOutcome,
@@ -984,6 +985,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
     assertStartupCurrent?: () => void,
     recovery?: SharedReconnectRecovery,
   ): Promise<ResolveSessionResult> {
+    const runtimeGeneration = createOpts.agentKind === 'acp' ? getSessionRuntimeGeneration(sessionId) : undefined;
     const okLazy = await ensureWorkDirWithDbFallback(sessionId, createOpts, {
       preferDbWorkingDir: true,
     });
@@ -1029,6 +1031,14 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       const revoked = byokRelayRevokedStartup(startupError, 'LAZY_CREATE_FAILED');
       if (revoked) return { kind: 'failure', result: revoked };
       const err = startupError instanceof AgentStartupStoppedError ? startupError.cause : startupError;
+      if (startupError instanceof AgentStartupStoppedError && runtimeGeneration !== undefined && createOpts.agentKind === 'acp'
+        && !createOpts.remoteHostId && (!createOpts.agentDeviceId || createOpts.agentDeviceId === 'local')
+        && err instanceof AcpConnectionClosedError && err.info.reason === 'peer-exited'
+        && !err.info.hostStopReason && err.info.startupFailure === 'shared-service-timeout') {
+        const outcome = createHostSendFailure('LAZY_CREATE_FAILED', err.message);
+        Object.defineProperty(outcome, LOCAL_ACP_STARTUP_RETRY_GENERATION, { value: runtimeGeneration });
+        return { kind: 'failure', result: toCompatibleMakerSendResult(outcome) };
+      }
       if (startupError instanceof AgentStartupStoppedError && err instanceof CodexAccountReadDeferred) {
         return { kind: 'failure', result: toCompatibleMakerSendResult(
           createHostSendFailure('LAZY_CREATE_FAILED', err.message, { accountReadRetryAt: err.retryAt }),

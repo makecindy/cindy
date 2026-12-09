@@ -1,4 +1,5 @@
 import { QUEUED_TURN_BATCH, queuedSendClientIds, retainQueuedBatchCallbacks } from '../queuedTurnBatch.js';
+import { recordUserSessionRuntimeMutation } from '../sessionRuntimeControl.js';
 import { createBotModelRouteApplier, createBotModelRouteReconciler } from '../botModelRouteReconciler.js';
 import { SHADOWED_COMPANION_INPUT_MESSAGE } from '../../../shared/companionCloud.js';
 import { BotCapabilityRefreshDeferredError } from '../botCompactRuntimeRefresh.js';
@@ -16998,6 +16999,51 @@ describe('Bot subscription startup admission', () => {
     return { ...h, sid, item, bootstrap, session, fallback, book, failure, attemptCurrent, networkRecovery, transaction,
       setAvailable: () => { backup = true; } };
   }
+
+  it.each(['recover', 'exhaust', 'stop', 'withdraw', 'switch', 'edit', 'remote', 'unknown-exit', 'cleanup-pending'] as const)(
+    'restores the original local ACP shared-service startup input: %s', async mode => {
+      vi.useFakeTimers();
+      try {
+        const cause = new AcpConnectionClosedError({
+          reason: 'peer-exited', detail: 'exit 3', ...(mode === 'unknown-exit' ? {} : { startupFailure: 'shared-service-timeout' }),
+        });
+        const failure = mode === 'cleanup-pending'
+          ? new AgentStartupCleanupPendingError(cause.message, { cause, whenStopped: Promise.resolve() })
+          : new AgentStartupStoppedError(cause);
+        const h = startupHarness(false, false, false, false, { failure, byokRelay: true, failingSources: mode === 'exhaust' ? 2 : 1 });
+        h.item.fromDeviceLinkClient = true;
+        if (mode === 'remote') h.item.createOpts.agentDeviceId = 'peer-device';
+        h.coordinator.enqueue(h.sid, h.item);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(h.coordinator.getProjection(h.sid).pendingQueue.map(i => i.clientId)).toEqual([h.item.clientId]);
+        expect(h.session.send).not.toHaveBeenCalled();
+        if (mode === 'stop') h.coordinator.stop(h.sid, { keepQueue: true, pauseQueue: true });
+        if (mode === 'withdraw') h.coordinator.remove(h.sid, h.item.clientId);
+        if (mode === 'switch') recordUserSessionRuntimeMutation(h.sid);
+        if (mode === 'edit') h.coordinator.setInteractionLock(h.sid, 'editing', true);
+        if (mode === 'recover') h.coordinator.enqueue(h.sid, makeItem('next', 'next message'));
+        await vi.advanceTimersByTimeAsync(20_000);
+        if (mode === 'exhaust') {
+          expect(h.bootstrap).toHaveBeenCalledTimes(2);
+          expect(h.coordinator.getProjection(h.sid)).toMatchObject({
+            recovery: { kind: 'queue-head', clientId: h.item.clientId }, errorRetryText: h.item.text,
+          });
+          await h.coordinator.retryLastError(h.sid, h.item.clientId);
+          await vi.advanceTimersByTimeAsync(0);
+        } else if (mode !== 'recover') {
+          expect(h.bootstrap).toHaveBeenCalledTimes(1);
+          expect(h.session.send).not.toHaveBeenCalled();
+          return;
+        }
+        expect(h.session.send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ content: h.item.text }), expect.anything());
+        expect(h.onAcceptedQueuedMessage.mock.calls.map(([, item]) => item.clientId)).toEqual([h.item.clientId]);
+        expect(mocks.createMessage).toHaveBeenCalledTimes(1);
+        expect(h.coordinator.getProjection(h.sid).pendingQueue.map(i => i.clientId)).toEqual(mode === 'recover' ? ['next'] : []);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it.each([false, true])('publishes terminal BYOK relay startup revocation (rehydrate=%s)', async rehydrate => {
     const cause = new AcpConnectionClosedError({ reason: 'closed-by-client', hostStopReason: 'byok-model-relay-revoked' });
