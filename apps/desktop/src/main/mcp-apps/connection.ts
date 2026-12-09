@@ -24,12 +24,9 @@ type AppServerNotification = Notification;
 import { RESOURCE_MIME_TYPE } from '@modelcontextprotocol/ext-apps/server';
 import { MCP_APPS_EXTENSION } from './protocol.js';
 
-/** Per-child environment only; never mutate the Desktop's process.env. */
 export function localMcpEnvironment(overrides: Record<string, string>, platform = process.platform): Record<string, string> {
   const defaults = getDefaultEnvironment();
   if (platform !== 'win32') return { ...defaults, ...overrides };
-  // The SDK adds its uppercase defaults once more inside start(). Canonicalize
-  // both layers so those defaults cannot shadow an explicit Path/Temp override.
   return Object.fromEntries([...Object.entries(defaults), ...Object.entries(overrides)]
     .map(([name, value]) => [name.toUpperCase(), value]));
 }
@@ -130,7 +127,6 @@ export class AppConnection {
               ...this.config.stdio!,
               env: localMcpEnvironment(this.config.stdio!.env),
               cwd: homedir(),
-              // Third-party stderr may contain credentials; never inherit Desktop logs.
               stderr: 'ignore',
             })
           : this.config.transport === 'sse'
@@ -169,7 +165,6 @@ export class AppConnection {
       }).catch(async (error) => {
         retire();
         await client.close().catch(() => {});
-        // Spawn errors can contain command arguments or environment values.
         if (local) throw new Error('MCP_STDIO_START_FAILED');
         throw error;
       });

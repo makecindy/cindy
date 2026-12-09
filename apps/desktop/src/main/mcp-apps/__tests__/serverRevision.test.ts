@@ -48,7 +48,6 @@ describe('private MCP App server revisions', () => {
   });
 });
 
-// Unit: changing a local command or its credentials must revoke an old facade.
 it('includes local command arguments and environment in the private revision', () => {
   const local: AppServerConfig = { id: 'local', url: '', transport: 'stdio',
     stdio: { command: 'node', args: ['fixture'], env: { KEY: 'fixture-secret' } } };

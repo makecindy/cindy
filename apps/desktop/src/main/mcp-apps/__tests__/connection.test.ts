@@ -105,7 +105,6 @@ describe.each(['http', 'sse'] as const)('MCP App %s discovery cancellation', (tr
   });
 });
 
-// Unit: a spawn failure must remain a load failure, without leaking command secrets.
 it('reports local startup failures without command arguments or environment values', async () => {
   vi.spyOn(Client.prototype, 'connect').mockRejectedValue(new Error('spawn fixture-secret'));
   vi.spyOn(Client.prototype, 'close').mockResolvedValue(undefined);
@@ -115,8 +114,6 @@ it('reports local startup failures without command arguments or environment valu
   await connection.close();
 });
 
-// Unit: Windows treats Path/PATH as one variable. The SDK merges inherited
-// uppercase keys again, so overrides must survive that second merge as well.
 it('preserves explicit environment overrides under Windows and POSIX semantics', () => {
   const inherited = process.env.PATH;
   const windows = localMcpEnvironment({ Path: 'fixture-path', tEmP: 'fixture-temp' }, 'win32');

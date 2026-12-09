@@ -348,8 +348,6 @@ describe('getBuiltinMcpServerNames', () => {
   });
 });
 
-// Unit: one persisted local server is registered for every engine without replacing
-// builtins; deletion refresh removes it from all arrays. No native config is read/written.
 it('registers one local configuration in all harness catalogs and removes it on refresh', async () => {
   const arrays = ['claude', 'codex', 'pi'].map(name => [builtin(name)]);
   registerCustomMcpArrays(...arrays);

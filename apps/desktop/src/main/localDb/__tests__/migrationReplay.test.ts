@@ -747,7 +747,6 @@ describeMigrationReplay('migration replay', () => {
         db.prepare("SELECT count(*) FROM task_tags WHERE id LIKE 'preset:%'").pluck().get(),
       ).toBe(6);
       expect(db.prepare('SELECT count(*) FROM task_tags').pluck().get()).toBe(12);
-      // 0177 的 SQL 只是占位，stdio 列由配套脚本按 PRAGMA 守卫幂等添加。
       expect(columnNames(db, 'custom_mcp_servers')).toContain('stdio');
     } finally {
       cleanup();

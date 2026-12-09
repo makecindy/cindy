@@ -126,8 +126,6 @@ it('retains existing token when saved before hydration and clears only after a l
   await waitFor(() => expect(api.update).toHaveBeenLastCalledWith(initial, '', true));
 });
 
-// 审查 P2：stdio 条目打开时不回填 token，用户的 token 框是空的；改回远程时若上一次改
-// stdio 的 safeStorageRemove 失败过，密钥会残留在本机，可能被 attach 到新端点上。
 it('clears a leftover secret when a local entry is switched back to a remote endpoint', async () => {
   const local = {
     id: 'custom_local',
@@ -137,7 +135,6 @@ it('clears a leftover secret when a local entry is switched back to a remote end
     headers: {},
     stdio: { command: 'npx', args: ['-y', 'example-mcp'], env: {} },
   };
-  // 打开时不回填 token：残留密钥读不出来，hasToken 始终是 false。
   api.read.mockResolvedValue(null);
   render(<McpServerDialog initial={local} onSaved={vi.fn()} onClose={vi.fn()} />);
   fireEvent.click(screen.getByRole('radio', { name: 'http' }));
@@ -207,7 +204,6 @@ it('embeds the same Settings form and uses its existing save path with user-edit
     url: 'http://example.test/mcp?key=public', headers: { 'X-Test': 'test-invalid-header' } }, 'test-invalid-token');
 });
 
-// Unit, real form: local setup previously could only save remote endpoints.
 it('saves a proposed local program without stale HTTP credentials and validates JSON', async () => {
   const onSaved = vi.fn();
   render(<McpServerDialog proposal={{ name: 'Local', transport: 'stdio', command: 'npx', args: ['-y', 'example-mcp'] }} onSaved={onSaved} onClose={vi.fn()} />);
@@ -223,8 +219,6 @@ it('saves a proposed local program without stale HTTP credentials and validates 
   expect(api.create).toHaveBeenCalledWith({ id: 'custom_local', name: 'Local', transport: 'stdio', url: '', headers: {}, stdio }, '');
 });
 
-// Codex P1: the managed-cloud persistence adapter only sends name/url/transport (HTTP or
-// SSE). Offering stdio there built a config it could never save, so the option stays local.
 it('offers the local command form only when this computer owns the configuration', () => {
   const { unmount } = render(<McpServerDialog onSaved={vi.fn()} onClose={vi.fn()} />);
   expect(screen.getByRole('radio', { name: 'stdio' })).toBeTruthy();

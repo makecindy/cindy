@@ -100,8 +100,6 @@ afterEach(() => {
 });
 
 describe('validateCustomMcpConfig', () => {
-  // Regression: a local MCP could only be configured in an engine's private file.
-  // Unit: the shared settings admission must accept a local command for all harnesses.
   it('accepts a local stdio server through the shared configuration boundary', () => {
     expect(validateCustomMcpConfig({
       ...valid, transport: 'stdio', url: '',
@@ -442,8 +440,6 @@ describe('stored MCP credentials versus transfer bounds', () => {
   });
 });
 
-// Unit: local command secrets must round-trip only through safeStorage; failures
-// must preserve the previous configuration, just as existing HTTP headers do.
 describe('local MCP persistence', () => {
   const local: CustomMcpConfig = { ...valid, transport: 'stdio', url: '',
     stdio: { command: 'node', args: ['fixture', 'fake-argument-secret'], env: { KEY: 'fake-env-secret' } } };
@@ -466,8 +462,6 @@ describe('local MCP persistence', () => {
     raw!.prepare('UPDATE custom_mcp_servers SET stdio = ?').run('corrupt');
     await expect(getCustomMcpServer(local.id)).rejects.toThrow('MCP local configuration is unreadable');
   });
-  // Review regression: an unavailable keychain must not hide healthy rows or
-  // prevent deletion of the unreadable local configuration from Settings.
   it.each(['keychain', 'corrupt'])('isolates an unreadable local row (%s) and permits deletion', async failure => {
     mountDb();
     await createCustomMcpServer(valid);

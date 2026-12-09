@@ -982,9 +982,6 @@ describe('official MCP Apps interoperability', () => {
   });
 });
 
-// Integration: the same saved stdio configuration must actually discover and call
-// through the SDK facade used by all three harness adapters. Real child process,
-// no user config, no network dependency, no sleeps and no generated disk files.
 it.each(['claude-code', 'codex', 'pi'] as const)('discovers and calls a local MCP through the %s adapter facade', async agentKind => {
   const program = String.raw`
     const readline = require('node:readline');

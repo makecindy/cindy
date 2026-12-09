@@ -24,7 +24,6 @@ const CUSTOM_MCP_CONFIG_INPUT: HostIpcSchema = {
       values: { type: 'string' },
       optional: true,
     },
-    // Local stdio definition; 远程条目不能带它，store 的校验会拒。
     stdio: {
       type: 'object',
       optional: true,
@@ -45,7 +44,6 @@ const CUSTOM_MCP_LIST_ENTRY: HostIpcSchema = {
     transport: MCP_TRANSPORT,
     url: { type: 'string' },
     headers: { type: 'record', values: { type: 'string' } },
-    // Local stdio definition;整组在落盘时加密，只有这条电脑自已执行。
     stdio: {
       type: 'object',
       optional: true,
@@ -55,7 +53,6 @@ const CUSTOM_MCP_LIST_ENTRY: HostIpcSchema = {
         env: { type: 'record', values: { type: 'string' } },
       },
     },
-    // Read-only Settings 投影：解密失败等不可用的 stdio 条目只带这个提示，不带秘密。
     readError: { type: 'string', enum: ['stdio-unreadable'], optional: true },
     available: { type: 'boolean', optional: true },
   },
