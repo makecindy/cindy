@@ -2,6 +2,9 @@ import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
 import fs from 'node:fs';
 import path from 'node:path';
 import { clearTimeout as clearNodeTimeout, setTimeout as setNodeTimeout } from 'node:timers';
+import { filterDisabledSkillEntries } from './agents/shared/skill-activation.js';
+import type { PluginEngineBriefingSkill } from './agents/acp/briefing.js';
+import { formatPluginEngineAgentSkills } from './agents/acp/skill-invocation.js';
 
 import type { AgentKind, EngineKind } from './types/common.js';
 import type { Capabilities } from './types/capabilities.js';
@@ -100,6 +103,7 @@ export interface MakerDeps {
     deviceId: string;
     options: StartSessionOptions;
   }) => Promise<AgentSessionHandle>;
+  listFallbackPluginEngineSkills?: (ctx: { workingDir?: string }) => Promise<readonly PluginEngineBriefingSkill[]>;
   storage: SessionStorage;
   logger: Logger;
   lifecycleHooks?: SessionLifecycleHooks;
@@ -419,6 +423,7 @@ export class Maker {
   public readonly makerMemory: MakerMemoryManager | undefined;
   private readonly toolLoopReviewer: import('./agents/shared/tool-loop-review.js').ToolLoopReviewer | undefined;
   private readonly startDeviceAgentSession: MakerDeps['startDeviceAgentSession'];
+  private readonly listFallbackPluginEngineSkills: MakerDeps['listFallbackPluginEngineSkills'];
   private readonly createOneShotUsageRecorder: MakerDeps['createOneShotUsageRecorder'];
 
   constructor(deps: MakerDeps) {
@@ -426,6 +431,7 @@ export class Maker {
     this.createOneShotUsageRecorder = deps.createOneShotUsageRecorder;
     this.storage = deps.storage;
     this.startDeviceAgentSession = deps.startDeviceAgentSession;
+    this.listFallbackPluginEngineSkills = deps.listFallbackPluginEngineSkills;
     this.toolLoopReviewer = deps.toolLoopReviewer;
     this.logger = deps.logger;
     this.lifecycleHooks = deps.lifecycleHooks ?? {};
@@ -905,7 +911,7 @@ export class Maker {
           workspaceKind: opts.workspaceKind,
           projectDir: opts.projectDir,
           effort: opts.effort,
-          permissionMode: opts.permissionMode,
+          permissionMode: opts[LOCAL_AGENT_CLIENT] ? 'ask' : opts.permissionMode,
           fastMode: opts.fastMode,
           ...(typeof opts.planMode === 'boolean' ? { planMode: opts.planMode } : {}),
           reviewMode: opts.reviewMode,
@@ -1495,18 +1501,27 @@ export class Maker {
         && sessionMeta.reviewMode !== true
         && !sessionMeta.remoteHostId
       ));
-    const agent = this.requireAgent(agentKind);
+    const fallbackPluginSkills = agentKind === 'acp' && !this.agents?.acp
+      ? this.listFallbackPluginEngineSkills
+      : undefined;
+    const agent = fallbackPluginSkills ? undefined : this.requireAgent(agentKind);
     const session = sessionId ? this.getSession(sessionId) : undefined;
+    const remoteHostId = agentOpts.remoteHostId ?? sessionMeta?.remoteHostId ?? undefined;
     const filter = async (result: ListAgentSkillsResult) => {
-      const remoteHostId = agentOpts.remoteHostId ?? sessionMeta?.remoteHostId ?? undefined;
       const snapshot = session?.agentKind === agentKind ? session.getDisabledSkillPaths() : undefined;
       const current = !remoteHostId && snapshot === undefined ? await readDisabledSkillPaths?.() : undefined;
-      return agent.filterActiveSkillCommands(result, remoteHostId, snapshot, current);
+      if (agent) return agent.filterActiveSkillCommands(result, remoteHostId, snapshot, current);
+      const disabled = remoteHostId ? [] : snapshot ?? current ?? [];
+      return disabled.length === 0
+        ? result
+        : { ...result, skills: await filterDisabledSkillEntries(result.skills, disabled, snapshot) };
     };
-    const result = await filter(await agent.listAgentSkills({
-      ...agentOpts,
-      includeManagedPiPackages,
-    }));
+    const raw = agent
+      ? await agent.listAgentSkills({ ...agentOpts, includeManagedPiPackages })
+      : remoteHostId
+        ? { skills: [] }
+        : formatPluginEngineAgentSkills(await fallbackPluginSkills!({ workingDir: agentOpts.workingDir }));
+    const result = await filter(raw);
     if (agentKind !== 'pi' || !sessionId) return result;
     if (
       session?.agentKind !== 'pi'

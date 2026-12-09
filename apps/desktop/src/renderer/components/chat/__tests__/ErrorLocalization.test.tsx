@@ -84,6 +84,33 @@ it('offers model selection until the refused window is reselected', async () => 
   expect(retry).toHaveBeenCalledWith('original');
 });
 
+
+it.each([
+  [undefined, zhCN.chat.errorBanner.upstreamServerError],
+  ['openai', zhCN.chat.errorBanner.upstreamServerErrorWithProvider.replace('{{provider}}', 'OpenAI')],
+] as const)('localizes a confirmed upstream server error and allows retry on both surfaces (%s)', async (providerId, expected) => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const message = 'The upstream model service returned a server error.';
+  const reason = 'upstream-server-error';
+  const retryBanner = vi.fn();
+  const retryCard = vi.fn();
+  const { rerender } = render(<I18nextProvider i18n={i18n}>
+    <ErrorBanner error={message} errorReason={reason} agentKind="codex" providerId={providerId}
+      retryText="original" onRetry={retryBanner} />
+  </I18nextProvider>);
+  expect(screen.getByText(expected)).toBeTruthy();
+  fireEvent.click(screen.getByTitle(zhCN.chat.errorBanner.retryTitle));
+  expect(retryBanner).toHaveBeenCalledWith('original');
+
+  rerender(<I18nextProvider i18n={i18n}>
+    <ErrorMessageCard message={message} reason={reason} providerId={providerId} onRetry={retryCard} />
+  </I18nextProvider>);
+  expect(screen.getByText(expected)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: zhCN.chat.errorBanner.retry }));
+  expect(retryCard).toHaveBeenCalledOnce();
+});
+
 const upstream550 = zhCN.chat.errorBanner.upstreamStatusError.replace('{{status}}', '550');
 it.each([
   ['550 status code (no body)', upstream550],
@@ -104,6 +131,24 @@ it.each([
 });
 
 const cleanupFailure = 'Codex runtime cleanup failed: app-server exit was not confirmed after SIGKILL';
+it.each(['cc', 'codex', 'pi', 'acp'] as const)('uses dispatch state for an unsent %s input', async agentKind => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const retry = vi.fn();
+  const error = '[REHYDRATE_FAILED] Could not complete the project operation.';
+  const banner = (inputNotDispatched: boolean) => <I18nextProvider i18n={i18n}>
+    <ErrorBanner error={error} agentKind={agentKind} inputNotDispatched={inputNotDispatched}
+      retryText="original input" getRecoveryClientId={() => 'original-client'} onRetry={retry} />
+  </I18nextProvider>;
+  const { rerender } = render(banner(true));
+  expect(screen.getByText(zhCN.chat.errorBanner.messageNotSent)).toBeTruthy();
+  expect(screen.queryByText(zhCN.chat.errorBanner.replyFailed)).toBeNull();
+  fireEvent.click(screen.getByTitle(zhCN.chat.errorBanner.retryTitle));
+  expect(retry).toHaveBeenCalledExactlyOnceWith('original input', 'original-client');
+  rerender(banner(false));
+  expect(screen.getByText(zhCN.chat.errorBanner.replyFailed)).toBeTruthy();
+  expect(screen.queryByText(zhCN.chat.errorBanner.messageNotSent)).toBeNull();
+});
 const remoteFailure = 'LAZY_CREATE_FAILED: [REMOTE_AGENT_UNAVAILABLE] not online within 1500ms';
 it.each([
   [remoteFailure, 'other-computer', true],
@@ -126,6 +171,28 @@ it.each([
   }
   fireEvent.click(screen.getByRole('button', { name: en.chat.errorBanner.retry }));
   expect(retry).toHaveBeenCalledExactlyOnceWith('original input');
+});
+
+it.each([
+  ['invalid configuration: invalid transport\nin `mcp_servers.fb0124_fixture`', 'mcp_servers.fb0124_fixture'],
+  ['codex app-server thread/resume error -32600: failed to load configuration: /fixture/project/.codex/config.toml:1:1: invalid transport', '.codex/config.toml:1:1: invalid transport'],
+])('reports a definite Codex MCP config failure and retries the retained input (%s)', async (cause, detail) => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const retry = vi.fn();
+  const error = `LAZY_CREATE_FAILED: Failed to resume Codex thread: ${cause}\nAuthorization: Bearer synthetic-fixture-secret`;
+  render(<I18nextProvider i18n={i18n}>
+    <ErrorBanner error={error} agentKind="codex" queuedSendRecovery inputNotDispatched
+      retryText="原消息" getRecoveryClientId={() => 'original-client'} onRetry={retry} />
+  </I18nextProvider>);
+  expect(screen.getByText(zhCN.chat.errorBanner.messageNotSent)).toBeTruthy();
+  expect(screen.queryByText(zhCN.newChat.pendingQueue.queued)).toBeNull();
+  expect(screen.getByText(zhCN.chat.errorBanner.queuedSendRecovery)).toBeTruthy();
+  fireEvent.click(screen.getByText(zhCN.chat.errorBanner.networkShowRaw));
+  expect(screen.getByText(text => text.includes(detail))).toBeTruthy();
+  expect(screen.queryByText(/synthetic-fixture-secret/)).toBeNull();
+  fireEvent.click(screen.getByTitle(zhCN.chat.errorBanner.retryTitle));
+  expect(retry).toHaveBeenCalledExactlyOnceWith('原消息', 'original-client');
 });
 
 it('shows the context-full notice on a skipped short input', async () => {
@@ -368,7 +435,7 @@ it('appends the diagnosis prompt to an unsent new-task draft instead of replacin
   const attachment = { id: 'a1', name: 'note.txt', path: '/tmp/note.txt' } as never;
   patchDraft({ workingDir: '/tmp/my-project', extraDirs: ['/tmp/extra'] });
   saveDraft(NEW_MAKER_DRAFT_KEY, { text: plainTextToTiptapDoc('我写到一半的内容'), attachments: [attachment], pendingGhostId: 'plugin-1' });
-  prefillErrorDiagnosisDraft('请帮我诊断这个错误');
+  const appendState = prefillErrorDiagnosisDraft('请帮我诊断这个错误');
   const draft = getDraft(NEW_MAKER_DRAFT_KEY)!;
   const text = JSON.stringify(draft.text);
   expect(text.indexOf('我写到一半的内容')).toBeGreaterThanOrEqual(0);
@@ -377,12 +444,29 @@ it('appends the diagnosis prompt to an unsent new-task draft instead of replacin
   expect(draft.pendingGhostId).toBe('plugin-1');
   expect(getNewMakerDraft().workingDir).toBe('/tmp/my-project');
   expect(getNewMakerDraft().extraDirs).toEqual(['/tmp/extra']);
+  expect(appendState).toMatchObject({
+    workspacePrompt: 'dialogue',
+    workspaceTargetRequest: {
+      deviceId: null,
+      workingDir: null,
+      explicitNoProject: true,
+      preserveWorkspaceIfSameDevice: true,
+    },
+  });
   clearDraft(NEW_MAKER_DRAFT_KEY);
   patchDraft({ workingDir: '/tmp/my-project', extraDirs: ['/tmp/extra'] });
   saveDraft(NEW_MAKER_DRAFT_KEY, { text: { type: 'doc', content: [{ type: 'paragraph' }] }, attachments: [] });
-  prefillErrorDiagnosisDraft('请帮我诊断这个错误');
-  expect(getNewMakerDraft().extraDirs).toEqual([]);
-  expect(getNewMakerDraft().workingDir).toBeNull();
+  const freshState = prefillErrorDiagnosisDraft('请帮我诊断这个错误');
+  expect(freshState).toMatchObject({
+    workspacePrompt: 'dialogue',
+    workspaceTargetRequest: {
+      deviceId: null,
+      workingDir: null,
+      explicitNoProject: true,
+    },
+  });
+  expect(freshState.workspaceTargetRequest?.preserveWorkspaceIfSameDevice).toBeUndefined();
+  expect(freshState.workspaceTargetRequest?.rememberDeviceWorkspace).toBeUndefined();
   clearDraft(NEW_MAKER_DRAFT_KEY);
 });
 

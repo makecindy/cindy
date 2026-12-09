@@ -1,6 +1,15 @@
 export const CONTROLLED_MODEL_CATALOG_CHANNEL = 'maker:model-catalog:read';
 export const CONTROLLED_MODEL_CATALOG_CHANGED = 'maker:model-catalog:changed';
 export const CONTROLLED_MODEL_CATALOG_RETRY_SHARE = 'retry-share-directory';
+
+export const LIVE_SHARE_CATALOG_REQUEST = { liveShareCatalog: true } as const;
+
+export function isLiveShareCatalogRead(channel: string, args: unknown[]): boolean {
+  if (channel !== 'maker:provider:list' || args.length !== 1) return false;
+  const option = args[0];
+  return !!option && typeof option === 'object' && !Array.isArray(option)
+    && Object.keys(option).length === 1 && (option as { liveShareCatalog?: unknown }).liveShareCatalog === true;
+}
 export function readReceivedCatalogChangeSequence(payload: unknown): number | undefined {
   if (!payload || typeof payload !== 'object') return undefined;
   const { receivedChangeSequence } = payload as { receivedChangeSequence?: unknown };

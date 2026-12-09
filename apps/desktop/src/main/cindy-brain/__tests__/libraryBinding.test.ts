@@ -370,6 +370,42 @@ describe('LibraryBindingStore', () => {
     expect(await fs.promises.readFile(bindingFile, 'utf8')).toBe(contents);
   });
 
+  it.each(['ready-mark lock acquisition', 'relocation recovery lock acquisition', 'location validation'] as const)(
+    'does not change either binding file if the owner changes during %s', async (phase) => {
+      const originalFile = bindingFile;
+      const otherFile = path.join(tmp, 'owners', 'k2', 'libraries-binding.json');
+      const store = new LibraryBindingStore(deps);
+      const otherStore = new LibraryBindingStore({ ...deps, getFile: () => otherFile });
+      expect((await store.setBinding(GHOST_ID, candidate)).ok).toBe(true);
+      expect((await otherStore.setBinding(GHOST_ID, candidate)).ok).toBe(true);
+      if (phase === 'relocation recovery lock acquisition') await interruptRelocation('folder');
+      const originalContents = await fs.promises.readFile(originalFile, 'utf8');
+      const otherContents = await fs.promises.readFile(otherFile, 'utf8');
+
+      if (phase === 'location validation') {
+        await expect(store.setBinding(GHOST_ID, candidate, async () => {
+          bindingFile = otherFile;
+          return null;
+        })).rejects.toThrow('library binding owner changed');
+      } else {
+        const open = fs.promises.open.bind(fs.promises);
+        vi.spyOn(fs.promises, 'open').mockImplementation(async (...args) => {
+          const handle = await open(...args);
+          if (args[0] === `${originalFile}.lock`) bindingFile = otherFile;
+          return handle;
+        });
+        const operation = phase === 'ready-mark lock acquisition'
+          ? store.markLibraryReady(GHOST_ID)
+          : store.getBinding('_ns__acme__hello');
+        await expect(operation).rejects.toThrow('library binding owner changed');
+      }
+
+      expect(await fs.promises.readFile(originalFile, 'utf8')).toBe(originalContents);
+      expect(await fs.promises.readFile(otherFile, 'utf8')).toBe(otherContents);
+      expect(fs.existsSync(`${originalFile}.lock`)).toBe(false);
+    },
+  );
+
   it('moves a library owner exactly once without losing other metadata or reassigning another plugin', async () => {
     const root = path.join(defaultRootBase, 'hello');
     const file = path.join(root, '.cindy-library', 'meta.json');

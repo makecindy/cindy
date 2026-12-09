@@ -45,6 +45,41 @@ function setup(
 }
 
 describe('task digest assembly', () => {
+  it('shows a private blocked head beside the finished turn on either device', async () => {
+    const { read, deps } = setup();
+    const block = { code: 'NOT_FOUND', queuedMessageId: 'first', nextAction: 'list_session_queue' } as const;
+    deps.local.readActivity = async () => ({ phase: 'completed', queueBlock: block });
+    const remote = deps.remote!;
+    remote.readActivity = async () => ({ phase: 'completed' });
+    remote.readQueueState = async () => ({ queuedCount: 2 });
+    remote.readQueueBlock = vi.fn(async () => block);
+    for (const sessionId of ['local-1', 'laptop::s-1']) {
+      expect(await read({ sessionId })).toMatchObject({ ok: true, digest: {
+        phase: 'finished', queue_block: block, queued_count: 2, error: null, suggested_route: null,
+      } });
+    }
+    remote.readSession = async () => ({ title: 'shared', status: 'active', shared: true, route });
+    for (const sessionId of ['shared-1', 'laptop::s-1']) {
+      expect(await read({ sessionId })).not.toHaveProperty('digest.queue_block');
+    }
+    expect(remote.readQueueBlock).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops the former queue head when delivery finishes during another digest read', async () => {
+    const { read, deps } = setup();
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<null>();
+    let blocked = true;
+    deps.local.readActivity = async () => ({ phase: 'completed', queueBlock: blocked
+      ? { code: 'NOT_FOUND', queuedMessageId: 'A', nextAction: 'list_session_queue' } : undefined });
+    deps.local.prStatus = () => { started.resolve(); return release.promise; };
+    const digest = read({ sessionId: 'local-1' });
+    await started.promise;
+    blocked = false;
+    release.resolve(null);
+    expect(await digest).not.toHaveProperty('digest.queue_block');
+  });
+
   it('leaves out the conversation text of a task shared with guests and flags it', async () => {
     const { read } = setup();
     const result = await read({ sessionId: 'shared-1', callerSessionId: 'bot-main' });

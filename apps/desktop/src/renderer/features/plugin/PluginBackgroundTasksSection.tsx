@@ -86,10 +86,10 @@ function PluginBackgroundTasksSectionInner({ ghostId, hiddenTasksDeclared }: Plu
           </Button>
         </Tip>
       </div>
-      <p className="mt-1 text-13 leading-5 text-[var(--text-secondary)]">
-        {t('settings.ghosts.backgroundTasks.description')}
-      </p>
       <SettingsCard className="mt-4">
+        <p className="plugin-wallpaper-note px-5 pt-4 text-13 leading-5 text-[var(--text-secondary)]">
+          {t('settings.ghosts.backgroundTasks.description')}
+        </p>
         {loadFailed ? (
           <p className="px-5 py-4 text-13 leading-5 text-[var(--warning-fg)]">
             {t('settings.ghosts.backgroundTasks.loadFailed')}

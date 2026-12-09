@@ -42,12 +42,13 @@ vi.mock('@/lib/memorySettingsStore', () => ({
   getMakerMemoryEnabled: () => true,
 }));
 
+const errorBannerLog = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/logger', () => ({
-  createLogger: () => ({
+  createLogger: (name: string) => ({
     debug: vi.fn(),
     info: vi.fn(),
     warn: vi.fn(),
-    error: vi.fn(),
+    error: name === 'maker/error-banner' ? errorBannerLog : vi.fn(),
   }),
 }));
 
@@ -4616,9 +4617,33 @@ describe('makerChatStore text delta batching', () => {
     );
   });
 
-  it('keeps remote auth retry side effects in the primary renderer', async () => {
+  it('logs the Claude exit diagnostic without logging the preceding user message', async () => {
+    makerChatStore.ensureInitialMessages(SESSION_ID);
+    await flushPromises();
+    emitDbMessageCreated({
+      id: 'private-user-row', clientId: 'private-user-client', role: 'user',
+      content: 'private prompt sentinel', createdAt: '2026-01-01T00:00:01.000Z',
+    });
+    const message = 'Claude Code process exited (exit code: 1, last event: message_delta). Cause unknown.';
+    onEvent?.({ sessionId: SESSION_ID, event: {
+      type: 'error', source: 'claude-code',
+      data: { reason: 'sdk_stream_crashed', sdkError: 'unknown', message, isTerminal: true },
+    } });
+    await flushPromises();
+    expect(errorBannerLog).toHaveBeenCalledWith('SDK error surfaced to user', expect.stringContaining(message));
+    expect(JSON.stringify(errorBannerLog.mock.lastCall)).not.toContain('private prompt sentinel');
+    expect(makerChatStore.getSnapshot(SESSION_ID).error).toBe(message);
+  });
+
+  it.each([
+    { ownsRemoteAuthRetry: false, data: { sdkError: 'authentication_failed', message: '401 expired' } },
+    { ownsRemoteAuthRetry: true, data: {
+      sdkError: 'unknown', message: 'Claude Code process exited (pid: 14012, last request ID: req_401). Cause unknown.',
+      processExit: { pid: 14012, lastRequestId: 'req_401', exitCode: 1 },
+    } },
+  ])('avoids remote auth retry for $data.message with retry ownership $ownsRemoteAuthRetry', async ({ ownsRemoteAuthRetry, data }) => {
     makerChatStore.__teardownGlobalListeners();
-    makerChatStore.initGlobalListeners({ ownsRemoteAuthRetry: false });
+    makerChatStore.initGlobalListeners({ ownsRemoteAuthRetry });
     vi.mocked(sessionService.get).mockResolvedValue({
       agentKind: 'cc',
       remoteHostId: 'remote-host',
@@ -4647,7 +4672,7 @@ describe('makerChatStore text delta batching', () => {
       event: {
         type: 'error',
         source: 'claude-code',
-        data: { sdkError: 'authentication_failed', message: '401 expired' },
+        data,
         agentMeta: { sdkSessionId: 'sdk-1' },
       },
     });
@@ -4657,7 +4682,7 @@ describe('makerChatStore text delta batching', () => {
     expect(window.electronAPI.maker.closeSession).not.toHaveBeenCalled();
     expect(input.enqueue).not.toHaveBeenCalled();
     expect(input.persistTurnErrorDeferred).not.toHaveBeenCalled();
-    expect(makerChatStore.getSnapshot(SESSION_ID).error).toBe('401 expired');
+    expect(makerChatStore.getSnapshot(SESSION_ID).error).toBe(data.message);
   });
 
   it('persists the original remote auth error when retry enqueue rejects asynchronously', async () => {

@@ -97,6 +97,10 @@ const GROUP = {
     organizerBotId: nullableText,
     supportsGroupAssistant: optionalFlag,
     assistantEnabled: optionalFlag,
+    supportsTopicMode: optionalFlag,
+    chatMode: { ...optionalText, enum: ['standard', 'topic'] },
+    topicPostPermission: { ...optionalText, enum: ['all', 'managers'] },
+    supportsMessageDelete: optionalFlag,
     lastMessage: LAST_MESSAGE,
     lastReplyAt: number,
     incomingMessageTimes: { type: 'array', items: text },
@@ -140,5 +144,20 @@ export const BOT_DIRECTORY_IPC: readonly HostIpcEntry[] = [
         },
       ],
     },
+  },
+  {
+    channel: 'maker:chat-server:hiddenGroups', contractVersion: 1, nativeOnly: true,
+    audience: ['local'], access: 'write', sender: 'trusted-app-renderer',
+    readActionField: 'type', readActions: ['list'], awaitsAcceptedWork: 'write',
+    params: [{ type: 'oneOf', variants: [
+      { type: 'object', properties: { type: { ...text, enum: ['list'] } } },
+      { type: 'object', properties: { type: { ...text, enum: ['restore'] }, id: text, revision: { ...number, integer: true } } },
+    ] }],
+    result: { type: 'oneOf', variants: [
+      { type: 'object', properties: { ok: { ...flag, literal: true }, groups: { type: 'array', items: {
+        type: 'object', properties: { id: text, name: text, revision: { ...number, integer: true } },
+      } } } },
+      { type: 'object', properties: { ok: { ...flag, literal: false }, errorCode: text, retryAt: { ...number, optional: true } } },
+    ] },
   },
 ];

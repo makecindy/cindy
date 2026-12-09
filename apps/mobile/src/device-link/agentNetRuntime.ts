@@ -1,7 +1,8 @@
 import * as Network from 'expo-network';
 import { subscribeAppForegroundState } from '@/platform/appForegroundState';
 import {
-  AgentNetMembership, AgentNetSocket, NativeTransport, isIpv4Literal, isUsableIpv6Candidate, resolveUdpServerPortable,
+  AgentNetMembership, AgentNetSocket, NativeTransport, isIpv4Literal, isUsableIpv6Candidate,
+  resolveUdpServerCandidatesPortable, resolveUdpServerPortable,
   type SessionConfig, type SessionHandle,
 } from '@cindy/agent-net/portable';
 import { agentNetStunServer } from '@cindy/agent-net-protocol';
@@ -134,7 +135,7 @@ export function mobileAgentNetPeerRoute(peer: string, mode?: 'passive') {
   };
 }
 export function mobileAgentNetRelayStalled(peer: string): void {
-  if (!isScopedPeer(peer)) live()?.relayStalled();
+  if (!isScopedPeer(peer)) live()?.relayStalled(peer);
 }
 export function mobileAgentNetPeerConnectedAt(peer: string): number | null { return peerConnectedAt.get(peer) ?? null; }
 export function notifyMobileAgentNetNetworkChanged(options?: { routeChanged?: boolean }): void {
@@ -574,6 +575,11 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
               systemLookup: (host) => MobileAgentNetEngine.resolveHost(host),
             })
             : undefined;
+          const resolveUdpServerCandidates = MobileAgentNetEngine.supportsResolveHost?.()
+            ? (server: string) => resolveUdpServerCandidatesPortable(server, {
+              systemLookup: (host) => MobileAgentNetEngine.resolveHost(host),
+            })
+            : undefined;
           const transport = await NativeTransport.create(
             engine,
             {
@@ -581,6 +587,7 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
               ...(rtc ? { webrtcRuntime: rtc, webrtcRole: 'initiator' } : {}),
               onLog,
               ...(resolveUdpServer ? { resolveUdpServer } : {}),
+              ...(resolveUdpServerCandidates ? { resolveUdpServerCandidates } : {}),
               ...(knownServer ? { relayUdpServer: knownServer } : {}),
               ...(initialStun.length ? { stunServers: initialStun } : {}),
             },

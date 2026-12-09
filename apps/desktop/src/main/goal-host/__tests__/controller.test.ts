@@ -3638,6 +3638,59 @@ describe('GoalController', () => {
     expect(local.updates).toHaveLength(0);
   });
 
+  it('auto-resumes dormant active goals on startup when shouldAutoResumeDormantGoal allows it and reports coverage', async () => {
+    const dormantSession = new FakeSession('s1', 'claude-code');
+    const liveSessions = new Map<string, FakeSession>();
+    const local = makeController({
+      getSession: (id) => liveSessions.get(id),
+      ensureSession: async (id) => {
+        if (id !== 's1') return undefined;
+        liveSessions.set(id, dormantSession);
+        return dormantSession;
+      },
+      shouldAutoResumeDormantGoal: async (id) => id === 's1',
+    });
+    await local.storage.set(seededGoal({ sessionId: 's1', status: 'active', objective: 'survive update' }));
+    await local.storage.set(seededGoal({ sessionId: 's2', status: 'active', objective: 'stay dormant' }));
+
+    await local.controller.resumeActiveGoals();
+    await local.controller.whenStartupResumeSettled();
+
+    expect(dormantSession.hasListener()).toBe(true);
+    await vi.waitFor(() => expect(dormantSession.sends).toHaveLength(1));
+    expect(local.controller.isCoveringStartupResume('s1')).toBe(true);
+    expect(local.controller.isCoveringStartupResume('s2')).toBe(false);
+    expect(local.controller.countStartupResumed()).toBe(1);
+    await local.controller.dispose();
+  });
+
+  it('keeps other dormant active goals resuming when one dormant restore fails', async () => {
+    const healthySession = new FakeSession('s2', 'claude-code');
+    const liveSessions = new Map<string, FakeSession>();
+    const local = makeController({
+      getSession: (id) => liveSessions.get(id),
+      ensureSession: async (id) => {
+        if (id === 's1') throw new Error('restore failed');
+        if (id !== 's2') return undefined;
+        liveSessions.set(id, healthySession);
+        return healthySession;
+      },
+      shouldAutoResumeDormantGoal: async () => true,
+    });
+    await local.storage.set(seededGoal({ sessionId: 's1', status: 'active', objective: 'broken goal' }));
+    await local.storage.set(seededGoal({ sessionId: 's2', status: 'active', objective: 'healthy goal' }));
+
+    await local.controller.resumeActiveGoals();
+
+    expect(healthySession.hasListener()).toBe(true);
+    expect(local.controller.isCoveringStartupResume('s1')).toBe(false);
+    expect(local.controller.isCoveringStartupResume('s2')).toBe(true);
+    expect(local.controller.countStartupResumed()).toBe(1);
+    await vi.waitFor(() => expect(healthySession.sends).toHaveLength(1));
+    expect((await local.storage.get('s1'))?.status).toBe('blocked');
+    await local.controller.dispose();
+  });
+
   it('resumeOnOpen 在释放 route 锁前挂 listener，并在会话随即关闭后迁移到重建会话', async () => {
     const firstSession = new FakeSession('s1', 'claude-code');
     const recreatedSession = new FakeSession('s1', 'claude-code');

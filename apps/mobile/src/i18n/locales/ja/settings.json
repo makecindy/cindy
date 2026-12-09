@@ -243,7 +243,10 @@
     "liveActivityHint": "進行中のタスクをロック画面とDynamic Islandに表示します。通知とは別の設定で、互いに影響しません。",
     "liveActivitySystemOff": "iOSの設定で{{appName}}のライブアクティビティがオフになっています。表示するには設定でオンにしてください。",
     "liveActivityOpenSystem": "設定を開く",
-    "liveActivitySaveFailed": "この設定は今回の使用中は有効ですが、保存できませんでした。"
+    "liveActivitySaveFailed": "この設定は今回の使用中は有効ですが、保存できませんでした。",
+    "liveUpdates": "ライブアップデート",
+    "liveUpdatesHint": "進行中のタスクをロック画面とステータスバーに表示します。通知とは別の設定で、互いに影響しません。",
+    "liveUpdatesSystemOff": "Androidの設定で{{appName}}のライブアップデートがオフになっています。表示するには設定でオンにしてください。"
   },
   "about": {
     "sectionTitle": "このスマートフォンについて",
@@ -690,5 +693,10 @@
   },
   "sharing": {
     "title": "共有とギフトカード"
+  },
+  "community": {
+    "sectionTitle": "コミュニティ",
+    "officialGroupLabel": "Cindy 公式コミュニティ",
+    "officialGroupHint": "Cindy 内の公式グループチャットに参加して、チームや他のユーザーとフィードバックや活用法を共有できます。"
   }
 }

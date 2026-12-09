@@ -1,3 +1,4 @@
+import { GROUP_FAILURE_READ_PREFIX } from '@cindy/maker-shared/teammate-status';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -33,11 +34,14 @@ function validBotReadStateEntries(value: unknown): Array<[string, number]> {
 
 export function normalizeBotReadState(value: unknown): BotReadStateMap {
   const entries = validBotReadStateEntries(value);
-  if (entries.length > MAX_BOT_READ_STATE_ENTRIES) {
-    entries.sort((left, right) => right[1] - left[1]);
-    entries.length = MAX_BOT_READ_STATE_ENTRIES;
+  if (entries.length <= MAX_BOT_READ_STATE_ENTRIES) return Object.fromEntries(entries);
+  const positions = entries.filter(([key]) => !key.startsWith(GROUP_FAILURE_READ_PREFIX));
+  if (positions.length > MAX_BOT_READ_STATE_ENTRIES) {
+    positions.sort((left, right) => right[1] - left[1]);
+    positions.length = MAX_BOT_READ_STATE_ENTRIES;
   }
-  return Object.fromEntries(entries);
+  const failures = entries.filter(([key]) => key.startsWith(GROUP_FAILURE_READ_PREFIX));
+  return Object.fromEntries([...positions, ...failures]);
 }
 
 function mergeBotReadPositions(

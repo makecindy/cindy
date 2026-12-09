@@ -1,3 +1,12 @@
+import { applyPluginGroupAssignmentBeforeStart, createPluginGroupSessionRouting } from '../../provider-group/pluginGroupSessionRouting.js';
+import { createProviderGroupDirectory } from '../../provider-group/directory.js';
+import { createProviderGroupRouter } from '../../provider-group/router.js';
+import { normalizeLocalProviderGroupConfig } from '../../../shared/providerGroup.js';
+import type { PluginGroupSessionRow } from '../../provider-group/pluginGroupSessionEligibility.js';
+import type { ProviderGroupBinding } from '../../provider-group/bindings.js';
+import type { PluginEngineView } from '../../../shared/pluginEngines.js';
+import { PLUGIN_ENGINE_ACCOUNT_MODEL_UNAVAILABLE, PluginEngineAccountModelUnavailableError } from '../../plugin-engine-accounts/accountSelectionFailure.js';
+import { PluginGroupStartNotDispatchedError } from '../../provider-group/pluginGroupStartFailure.js';
 import { QUEUED_TURN_BATCH } from '../../maker-ipc/queuedTurnBatch.js';
 import * as availability from '../../device-link/providerShareAvailability.js';
 import { runSessionCreationAttempt, captureSessionCreationCancellation } from '../../localDb/sessionRuntimeCleanup';
@@ -27,7 +36,7 @@ import type {
 import { AcpAgent, AcpAuthRequiredError, type AcpLineTransport, AgentStartupStoppedError, LOCAL_AGENT_CLIENT, MAIN_OWNED_SEND_CONTEXT, Maker, MakerMemoryManager, Session,
   type CreateSessionOptions, type SessionMeta } from '@cindy/maker-core';
 import { createServer } from 'node:http';
-import { DeviceLinkError, isProviderSharePeer, providerShareHostPeer, REMOTE_AGENT_CHANNEL } from '@cindy/device-link';
+import { DeviceLinkError, isProviderSharePeer, providerShareGuestPeer, providerShareHostPeer, REMOTE_AGENT_CHANNEL } from '@cindy/device-link';
 import { BREAKER_FAILURE_THRESHOLD, BREAKER_PROBE_BACKOFF_BASE_MS } from '@cindy/maker-shared/device-responsiveness';
 import { createResponsivenessTracker, isProviderShareHostProbeEligible, OPEN_LINK_OBSERVATION_CHANNEL } from '../../device-link/responsivenessTracker';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -47,6 +56,7 @@ import {
   type StartRemoteAgentDeps,
 } from '../controller/startRemote';
 import { createRemoteAgentHost, type HostedStartInput, type PluginEngineHostedStartInput } from '../host/runHost';
+import { relayKeyFor, relaySessionIdFor } from '../host/groupRelay';
 import { createNativeHistoryTransfer, NATIVE_HISTORY_CHECKPOINT } from '../nativeHistoryTransfer';
 import { hostedAttachmentPreservation } from '../../maker-host/attachmentPreservation';
 import { hostedStartOptions } from '../host/service';
@@ -64,7 +74,10 @@ import { MAKER_INVOKE } from '../../maker-ipc/channels';
 import { applyLeadVendorOptions, createAcpLeadBriefingHandoff } from '../../maker-ipc/orcaSessionStartOptions';
 import { createGroupFastPolicyStore } from '../../provider-group/fastPolicyStore';
 import { sharedTurnReceipt } from '../sharedTurnValue.js';
-import { PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL } from '../../../shared/providerShareCredentialConsent';
+import {
+  PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL,
+  PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE,
+} from '../../../shared/providerShareCredentialConsent';
 import { DEFAULT_REMOTE_AGENT_LIMITS, type RemoteAgentLimits } from '../../../shared/remoteAgentLimits';
 import { installDesktopInteractionHandler } from '../../maker-ipc/interactionRouter';
 import { sharedTaskRecoveryError } from '../../../shared/sharedTaskRecovery.js';
@@ -1488,6 +1501,103 @@ describe('remote agent round trip', () => {
     }
   });
 
+  it('trusts a shared provider directly from the credential prompt and resumes confirming once untrusted', async () => {
+    const env = path.join(project, '.env');
+    const envLocal = path.join(project, '.env.local');
+    fs.writeFileSync(env, 'SECRET=1');
+    fs.writeFileSync(envLocal, 'SECRET=2');
+    const host = createRemoteAgentHost({
+      isAgentAvailable: () => true,
+      startHosted: async (input) => fakeHostedAgent(input, [env, envLocal]),
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot: hostRoot,
+    });
+    let trusted = false;
+    const trustCalls: number[] = [];
+    const depsFor = () => ({
+      ...makeDeps(host),
+      credentialConsent: {
+        description: (ownerName?: string) => (ownerName ? `Shared by ${ownerName}.` : 'Shared.'),
+        skip: () => trusted,
+        trustInfo: () => ({ ownerName: 'Li Yi', providerLabel: 'Antigravity' }),
+        trust: async () => {
+          trustCalls.push(trustCalls.length + 1);
+          trusted = true;
+        },
+        grant: credentialGrantFor('trust-task', 'share:a'),
+      },
+    });
+    const runTask = async (
+      sessionId: string,
+      decide: (request: InteractionRequest) => InteractionDecision,
+    ) => {
+      const seen: InteractionRequest[] = [];
+      const outputs: string[] = [];
+      const handle = await startRemoteAgentSession('pi', {
+        sessionId,
+        workingDir: project,
+        model: 'spark/qwen',
+        providerId: 'spark',
+        permissionMode: 'bypassPermissions',
+      }, depsFor());
+      try {
+        handle.setInteractionResolver(async (request) => {
+          if (request.kind === 'permission'
+            && request.metadata?.hostOwnedConfirmation === 'shared_provider_credential') {
+            seen.push(request);
+          }
+          return decide(request);
+        });
+        const reader = (async () => {
+          for await (const event of handle.events()) {
+            if (event.type === 'text') {
+              const text = (event.data as { text?: unknown } | null)?.text;
+              if (typeof text === 'string') outputs.push(text);
+            }
+            if (event.type === 'done') return;
+          }
+        })();
+        await handle.send({ type: 'user', content: 'read credentials' });
+        await reader;
+        return { seen, outputs };
+      } finally {
+        await handle.close({ reason: 'navigation' });
+      }
+    };
+    try {
+      const first = await runTask('trust-task', () => ({
+        kind: 'permission',
+        behavior: 'allow',
+        permissionUpdates: [PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE],
+      }));
+      expect(trustCalls).toEqual([1]);
+      expect(first.seen).toHaveLength(1);
+      expect(first.seen[0]).toMatchObject({
+        description: 'Shared by Li Yi.',
+        metadata: {
+          hostOwnedConfirmation: 'shared_provider_credential',
+          sharedProviderOwnerName: 'Li Yi',
+          sharedProviderLabel: 'Antigravity',
+        },
+        suggestions: [PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL, PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE],
+      });
+      expect(first.outputs).toEqual(['credential:200', 'credential:200']);
+
+      const second = await runTask('trust-task-2', () => ({ kind: 'permission', behavior: 'deny' }));
+      expect(second.seen).toHaveLength(0);
+      expect(second.outputs).toEqual(['credential:200', 'credential:200']);
+
+      trusted = false;
+      const third = await runTask('trust-task', () => ({ kind: 'permission', behavior: 'deny' }));
+      expect(third.seen).toHaveLength(2);
+      expect(third.outputs).toEqual(['credential:403', 'credential:403']);
+    } finally {
+      host.dispose();
+    }
+  });
+
   it('runs a turn on the other computer while files, commands and confirmations stay here', async () => {
     const host = createHost();
     const handle = await startRemoteAgentSession('pi', {
@@ -1992,7 +2102,7 @@ describe('a plugin engine of another computer', () => {
   const ENGINE = 'acp-plugin:dsh-acp:dsh';
   const ENGINE_CAPABILITIES = { availableModels: [{ id: 'deepseek-v4', displayName: 'DeepSeek V4' }] };
 
-  function createPluginEngineHost(options: { offered?: () => boolean; supported?: boolean; guest?: boolean; provider?: string; hostToolsOnly?: boolean } = {}) {
+  function createPluginEngineHost(options: { offered?: () => boolean; supported?: boolean; guest?: boolean; provider?: string; hostToolsOnly?: boolean; failStart?: () => never } = {}) {
     const started: PluginEngineHostedStartInput[] = [];
     const host = createRemoteAgentHost({
       isAgentAvailable: () => true,
@@ -2007,6 +2117,7 @@ describe('a plugin engine of another computer', () => {
             supportsHostToolsOnly: () => options.hostToolsOnly === true, canUse: () => true,
           } : {}),
           start: async (input: PluginEngineHostedStartInput) => {
+            options.failStart?.();
             started.push(input);
             await connectStartupTools(input.tunnel, input.options.localApplication?.mcpName);
             return {
@@ -2029,6 +2140,269 @@ describe('a plugin engine of another computer', () => {
   const start = (host: ReturnType<typeof createRemoteAgentHost>) => startRemoteAgentSession('acp', {
     sessionId: 'plugin-task', workingDir: project, model: 'default', providerId: ENGINE, permissionMode: 'default',
   }, makeDeps(host));
+
+  it('starts an ordinary ACP task even if its stale builtin group binding cannot be cleared', async () => {
+    const { host, started } = createPluginEngineHost();
+    const log = { warn: vi.fn() };
+    const writeProviderGroupBinding = vi.fn(async () => { throw new Error('binding write failed'); });
+    const assignPluginGroup = vi.fn(async () => { throw new Error('unexpected group assignment'); });
+    let handle: AgentSessionHandle | undefined;
+    try {
+      expect(await applyPluginGroupAssignmentBeforeStart({ id: 'plugin-task' }, {
+        readProviderGroupBinding: () => ({ providerId: 'anthropic', memberKey: 'local', at: 1 }),
+        writeProviderGroupBinding, log,
+      }, assignPluginGroup)).toBeNull();
+      handle = await start(host);
+      expect(handle.agentKind).toBe('acp');
+      expect(started).toHaveLength(1);
+      expect(writeProviderGroupBinding).toHaveBeenCalledExactlyOnceWith('plugin-task', null);
+      expect(log.warn).toHaveBeenCalledExactlyOnceWith('provider group: failed to clear stale binding before plugin engine start', {
+        sessionId: 'plugin-task', error: 'binding write failed',
+      });
+      expect(assignPluginGroup).not.toHaveBeenCalled();
+    } finally {
+      await handle?.close();
+      await host.dispose();
+    }
+  });
+
+  it('refuses an older group execution peer before dispatching an ACP open', async () => {
+    const { host, started } = createPluginEngineHost();
+    const deps = makeDeps(host);
+    const invoke = deps.invoke;
+    const requests: string[] = [];
+    deps.invoke = async args => {
+      const op = (args[0] as { op: string }).op;
+      requests.push(op);
+      const result = await invoke(args);
+      if (op === 'caps') delete (result as { pluginEngineGroupAssigned?: boolean }).pluginEngineGroupAssigned;
+      return result;
+    };
+    try {
+      const error = await startRemoteAgentSession('acp', {
+        sessionId: 'old-group-peer', workingDir: project, model: 'default', providerId: ENGINE,
+      }, { ...deps, groupAssigned: true }).catch(error => error);
+      expect(error).toBeInstanceOf(PluginGroupStartNotDispatchedError);
+      expect(error.message).toContain('REMOTE_AGENT_PEER_TOO_OLD');
+      expect(requests).not.toContain('open');
+      expect(started).toEqual([]);
+    } finally { await host.dispose(); }
+  });
+
+  it('does not authorize a cross-computer retry when the open response is lost', async () => {
+    const { host, started } = createPluginEngineHost();
+    const deps = makeDeps(host);
+    const invoke = deps.invoke;
+    let opened = false;
+    deps.invoke = async args => {
+      const op = (args[0] as { op: string }).op;
+      if (op === 'open') {
+        opened = true;
+        await invoke(args);
+        throw new Error('lost open response');
+      }
+      return invoke(args);
+    };
+    try {
+      const error = await startRemoteAgentSession('acp', {
+        sessionId: 'group-unknown-open', workingDir: project, model: 'default', providerId: ENGINE,
+      }, { ...deps, groupAssigned: true }).catch(error => error);
+      expect(opened).toBe(true);
+      expect(error).toBeInstanceOf(Error);
+      expect(error).not.toBeInstanceOf(PluginGroupStartNotDispatchedError);
+      expect(started.length).toBeLessThanOrEqual(1);
+    } finally { await host.dispose(); }
+  });
+
+  it('tries the next group member when the executor rejects every account for the selected model before native startup', async () => {
+    const failed = createPluginEngineHost({ failStart: () => {
+      const cause = new PluginEngineAccountModelUnavailableError();
+      throw Object.assign(new AgentStartupStoppedError(cause), { code: PLUGIN_ENGINE_ACCOUNT_MODEL_UNAVAILABLE });
+    } });
+    const ready = createPluginEngineHost();
+    const hosts = new Map([['mini', failed.host], ['studio', ready.host]]);
+    const model = 'm';
+    const config = normalizeLocalProviderGroupConfig({ strategy: 'order', members: [
+      { kind: 'local' }, { kind: 'device', agentDeviceId: 'mini', providerId: ENGINE },
+      { kind: 'device', agentDeviceId: 'studio', providerId: ENGINE },
+    ] }, ENGINE)!;
+    const now = Date.now();
+    const engine = (local: boolean): PluginEngineView => ({
+      providerId: ENGINE, key: 'dsh-acp:dsh', ghostId: 'dsh-acp', harnessId: 'dsh', name: 'Fixture',
+      availability: { state: 'available' }, models: local ? [] : [{ id: model, displayName: 'Model M' }],
+      defaultModelAllowed: !local, remoteUse: { supported: true, enabled: true },
+      permissionModes: [], defaultPermissionMode: 'default',
+    });
+    const directory = createProviderGroupDirectory({
+      listLocalProviders: async () => [], localDeviceName: () => 'Local',
+      listDevices: async () => [...hosts.keys()].map(deviceId => ({ deviceId, name: deviceId,
+        platform: 'darwin', appVersion: '1.0.0', lastSeenAt: null, online: true, busy: false,
+        remoteControlEnabled: true, controlEnabled: true, isSelf: false })),
+      readDeviceProviders: async () => [], listReceivedShares: () => [], isMobilePlatform: () => false, now: () => now,
+      pluginGroups: {
+        listLocalEngines: async () => [engine(true)], readRemoteEngines: async () => [engine(false)],
+        readCaps: id => RemoteAgentRunClient.caps(makeDeps(hosts.get(id)!).invoke),
+        readQuota: async () => [{ eligible: true, usage: { updatedAt: now, windows: [{ label: 'quota', remainingPercent: 100, windowMinutes: 60 }] } }],
+        captureScope: () => () => true, captureLink: () => () => true,
+      },
+    });
+    let row: PluginGroupSessionRow = { agentKind: 'acp', providerId: ENGINE, model, sdkSessionId: null, agentDeviceId: null, remoteHostId: null };
+    let binding: ProviderGroupBinding | null = null;
+    const router = createProviderGroupRouter({ directory, readGroup: () => config, listBindings: (): Record<string, ProviderGroupBinding> => binding ? { task: binding } : {},
+      isTurnRunning: () => false, now: () => now });
+    const routing = createPluginGroupSessionRouting({
+      router, directory, readGroup: () => config, readBinding: () => binding,
+      writeBinding: async (_id, next) => { binding = next ? { ...next, at: now } : null; },
+      readRow: async () => row, persistRoute: async (_id, route) => { row = { ...row, ...route }; },
+      hasHistory: async () => false, isReleased: () => false, canSwitchAccount: async () => false,
+      hasExplicitRemoteAccountExhaustion: async () => false,
+      readStopError: async () => null, isRunning: () => false, switchRoute: async () => { throw new Error('unexpected switch'); },
+      ownerScope: () => 'owner', now: () => now,
+    });
+    const starter = createDeviceAgentStarter({
+      remoteInvoke: async (deviceId, _channel, args) => ({ ok: true, result: await makeDeps(hosts.get(deviceId)!).invoke(args) }),
+      rgPath: () => RG, mcpProviders: () => [], prepareMcpBridge: async () => ({
+        mcpBridge: { servers: [] }, disposeSessionCtx: async () => {}, closeSessionInstance: () => {},
+      }) as never, makerMemory: () => undefined, captureKnownFileBefore: async () => undefined, noteOpaqueTurnChange() {},
+      isPluginGroupAssigned: async (_id, device, provider) => row.agentDeviceId === device && row.providerId === provider,
+      logger: historyLogger,
+    });
+    const startMember = () => starter({ agentKind: 'acp', deviceId: row.agentDeviceId!, options: {
+      sessionId: 'task', workingDir: project, providerId: row.providerId, model, permissionMode: 'default',
+    } });
+    let handle: AgentSessionHandle | undefined;
+    try {
+      const assigned = (await routing.beforeStart({ sessionId: 'task', providerId: ENGINE, model, excluded: false }))!;
+      expect(assigned.route.agentDeviceId).toBe('mini');
+      const failure = await startMember().catch(error => error);
+      expect(failure).toBeInstanceOf(PluginGroupStartNotDispatchedError);
+      expect(failure.accountModelUnavailable).toBe(true);
+      expect(failed.started).toHaveLength(0);
+      expect(hostSends).toHaveLength(0);
+      const next = await routing.nextAfterStartFailure(assigned, failure);
+      expect(next?.route.agentDeviceId).toBe('studio');
+      handle = await startMember();
+      expect(ready.started).toHaveLength(1);
+      expect(handle.agentKind).toBe('acp');
+      expect(binding).toMatchObject({ providerId: ENGINE, memberKey: 'device:studio:' + ENGINE });
+      await handle.send({ type: 'user', content: 'group first message' });
+      expect(hostSends).toHaveLength(1);
+      expect(hostSends[0]?.message).toMatchObject({ type: 'user', content: 'group first message' });
+    } finally {
+      await handle?.close();
+      await failed.host.dispose();
+      await ready.host.dispose();
+    }
+  });
+
+  it('relays the current task history query from a group plugin engine to the controller helper', async () => {
+    const { host, started } = createPluginEngineHost();
+    const invoke = makeDeps(host).invoke;
+    const bridge = createPiEnvironment(createCodexHttpBridgeRuntime({ appServerIds: () => [], appBindingLogger: historyLogger }));
+    const sessionId = 'group-history';
+    const scope = vi.fn(async () => ({ ok: true as const, sessionIds: [sessionId] }));
+    const search = vi.fn(async () => ({ ok: true as const, result: {
+      hits: [{ messageId: 'm1', sessionId, role: 'assistant' as const, createdAt: 1000, snippet: 'fruit names',
+        score: 1, ftsRank: 1, vectorRank: null, vectorDistance: null, context: [] }],
+      sessions: {}, vectorUsed: false, vectorSkipReason: null, nextOffset: null, hasMore: false, poolSize: 1, poolCapped: false,
+    } }));
+    const providers = createLiziMcpProviders({ xdtHelper: {
+      history: {
+        resolveSessionScope: scope, searchChatHistory: search,
+        listWorkdirs: async () => ({ ok: true, page: { items: [], nextCursor: null, hasMore: false } }),
+        listSessions: async () => ({ ok: true, page: { items: [], nextCursor: null, hasMore: false } }),
+        getMessages: async () => ({ ok: true, page: { items: [], nextCursor: null, hasMore: false } }),
+      },
+    } });
+    const starter = createDeviceAgentStarter({
+      remoteInvoke: async (_deviceId, _channel, args) => ({ ok: true, result: await invoke(args) }),
+      rgPath: () => RG, mcpProviders: () => providers, prepareMcpBridge: bridge.getPiExtraSpawnConfig,
+      makerMemory: () => undefined, captureKnownFileBefore: async () => undefined, noteOpaqueTurnChange() {},
+      isPluginGroupAssigned: async (id, device, provider) => id === sessionId && device === 'mini' && provider === ENGINE,
+      logger: historyLogger,
+    });
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await starter({ agentKind: 'acp', deviceId: 'mini', options: {
+        sessionId, workingDir: project, providerId: ENGINE, model: 'default', permissionMode: 'default',
+      } });
+      const { url, token } = started[0]!.tunnel;
+      const client = new Client({ name: 'group-history-reader', version: '1' });
+      try {
+        await client.connect(new StreamableHTTPClientTransport(new URL(url + '/mcp/cindy_helper'), {
+          requestInit: { headers: { authorization: 'Bearer ' + token } },
+        }));
+        const reply = await client.callTool({ name: 'call_tool', arguments: {
+          name: 'search_chat_history', args: { query: 'fruit', session_ids: [sessionId], limit: 10 },
+        } });
+        expect(JSON.stringify(reply)).toContain('fruit names');
+        expect(scope).toHaveBeenCalledWith(expect.objectContaining({ callerSessionId: sessionId }));
+        expect(search).toHaveBeenCalledWith(expect.objectContaining({ query: 'fruit', sessionIds: [sessionId] }));
+      } finally { await client.close(); }
+    } finally {
+      await handle?.close();
+      await bridge.shutdownPiEnvironment();
+      await host.dispose();
+    }
+  });
+
+  it('declares and starts an offered group-assigned plugin engine for a same-account controller', async () => {
+    const { host, started } = createPluginEngineHost();
+    try {
+      expect(await RemoteAgentRunClient.caps(makeDeps(host).invoke)).toMatchObject({
+        pluginEngines: true, pluginEngineGroupAssigned: true,
+      });
+      const handle = await startRemoteAgentSession('acp', {
+        sessionId: 'group-plugin-task', workingDir: project, model: 'default', providerId: ENGINE, permissionMode: 'default',
+      }, { ...makeDeps(host), groupAssigned: true });
+      try {
+        expect(handle.agentKind).toBe('acp');
+        expect(started).toHaveLength(1);
+        expect(started[0]?.options.providerId).toBe(ENGINE);
+        expect(started[0]?.options.model).toBe('default');
+        expect(started[0]?.guestProvider).toBeUndefined();
+        expect(started[0]?.groupProviderId).toBeUndefined();
+        expect(hostInputs).toHaveLength(0);
+      } finally {
+        await handle.close();
+      }
+    } finally {
+      await host.dispose();
+    }
+  });
+
+  it.each([
+    { name: 'guest', guest: true, controller: CONTROLLER },
+    { name: 'direct share', guest: true, controller: providerShareGuestPeer('share', 'member', 'guest-device') },
+    { name: 'same-account relay', guest: false, controller: CONTROLLER, relay: true },
+    { name: 'guest relay', guest: true, controller: CONTROLLER, relay: true },
+    { name: 'unoffered source', guest: false, controller: CONTROLLER, offered: () => false },
+  ])('rejects group-assigned plugin engines for $name', async ({ guest, controller, relay, offered }) => {
+    const { host, started } = createPluginEngineHost({ guest, offered, hostToolsOnly: true });
+    try {
+      const caps = await host.handle(controller, { op: 'caps' });
+      if (guest) {
+        expect(caps).toMatchObject({ pluginEngines: true });
+        expect(caps).not.toHaveProperty('pluginEngineGroupAssigned');
+      }
+      await expect(host.handle(controller, {
+        op: 'open', runId: randomUUID(), agentKind: 'acp',
+        payload: { json: {
+          sessionId: relay ? relaySessionIdFor(controller, 'group-plugin-task') : 'group-plugin-task',
+          virtualWorkspace: true, groupAssigned: true,
+          ...(relay ? { relay: relayKeyFor(controller) } : {}),
+          options: { model: 'default', providerId: ENGINE },
+          workspace: { workingDir: project, platform: 'darwin', extraDirs: [], writableDirs: [], shell: 'bash', isGitRepo: false },
+          projectFiles: [], ancestorFiles: [], personal: { files: [] }, mcpServers: [],
+        } },
+      })).rejects.toThrow(offered ? 'REMOTE_AGENT_PROVIDER_NOT_ALLOWED' : 'REMOTE_AGENT_UNSUPPORTED');
+      expect(started).toHaveLength(0);
+      expect(hostInputs).toHaveLength(0);
+      expect(host.runCount()).toBe(0);
+    } finally {
+      await host.dispose();
+    }
+  });
 
   const application = {
     mcpName: 'hhh', hostToolsOnly: true, url: 'http://127.0.0.1:1/mcp', token: 'app-fixture',
@@ -2139,6 +2513,108 @@ describe('a plugin engine of another computer', () => {
     },
   );
 
+  it.skipIf(process.platform === 'win32')('returns overlapping plugin Bash searches to their callers in completion order', async () => {
+    fs.writeFileSync(path.join(project, 'match.txt'), 'CINDY_RG_PROBE');
+    const { host, started } = createPluginEngineHost();
+    const handle = await startRemoteAgentSession('acp', {
+      sessionId: 'search-task', workingDir: project, model: 'default', providerId: ENGINE, permissionMode: 'bypassPermissions',
+    }, makeDeps(host));
+    const { url, token } = started[0].tunnel;
+    const search = async (id: number, command: string) => {
+      const response = await fetch(`${url}/mcp/cindy_exec`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'Bash', arguments: { command, timeout: 5000 } } }),
+      });
+      return response.json();
+    };
+    const release = path.join(project, 'release');
+    const first = search(31, 'touch waiting; while [ ! -f release ]; do sleep 0.02; done; grep -rlF CINDY_RG_PROBE .');
+    try {
+      await vi.waitFor(() => expect(fs.existsSync(path.join(project, 'waiting'))).toBe(true));
+      const second = await search(32, 'cindy_absent_search_tool .');
+      expect(second).toMatchObject({ id: 32, result: { isError: true, content: [{ text: expect.stringContaining('Exit code 127') }] } });
+      fs.writeFileSync(release, '');
+      expect(await first).toMatchObject({ id: 31, result: { content: [{ text: './match.txt' }] } });
+    } finally {
+      fs.writeFileSync(release, '');
+      await Promise.allSettled([first]);
+      await handle.close({ reason: 'navigation' });
+      await host.dispose();
+    }
+  });
+
+  it('declares pluginEngineHostedSkills on new hosts and falls back to controller-side /skill expansion only on older hosts', async () => {
+    const skillDir = path.join(project, '.agents', 'skills', 'poteto-mode');
+    await fs.promises.mkdir(skillDir, { recursive: true });
+    const skillFile = path.join(skillDir, 'SKILL.md');
+    await fs.promises.writeFile(skillFile, '---\nname: poteto-mode\ndescription: Workflow\n---\n\nFollow align mode.');
+
+    const listPluginEngineSkills = vi.fn(async () => [
+      { name: 'poteto-mode', description: 'Workflow', path: skillFile, scope: 'repo' as const },
+    ]);
+
+    const newRun = createPluginEngineHost();
+    const sentToNew: string[] = [];
+    const origCaps = await newRun.host.handle(CONTROLLER, { op: 'caps' });
+    expect(origCaps).toMatchObject({ pluginEngines: true, pluginEngineHostedSkills: true });
+    const newDeps = makeDeps(newRun.host);
+    const newHandle = await startRemoteAgentSession('acp', {
+      sessionId: 'hosted-skills-new', workingDir: project, model: 'default', providerId: ENGINE,
+    }, {
+      ...newDeps,
+      listPluginEngineSkills,
+      invoke: async (args) => {
+        const req = args[0] as { op?: string; method?: string; payload?: { json?: unknown[] } };
+        if (req.op === 'call' && req.method === 'send' && req.payload?.json?.[0]) {
+          sentToNew.push(String((req.payload.json[0] as { content: string }).content));
+        }
+        return newDeps.invoke(args);
+      },
+    });
+    try {
+      await newHandle.send({ type: 'user', content: '/poteto-mode align this' });
+      expect(sentToNew).toEqual(['/poteto-mode align this']);
+      expect(listPluginEngineSkills).not.toHaveBeenCalled();
+    } finally {
+      await newHandle.close({ reason: 'navigation' });
+      newRun.host.dispose();
+    }
+
+    const oldRun = createPluginEngineHost();
+    const sentToOld: string[] = [];
+    const oldDeps = makeDeps(oldRun.host);
+    const oldHandle = await startRemoteAgentSession('acp', {
+      sessionId: 'hosted-skills-old', workingDir: project, model: 'default', providerId: ENGINE,
+    }, {
+      ...oldDeps,
+      listPluginEngineSkills,
+      invoke: async (args) => {
+        const req = args[0] as { op?: string; method?: string; payload?: { json?: unknown[] } };
+        if (req.op === 'call' && req.method === 'send' && req.payload?.json?.[0]) {
+          sentToOld.push(String((req.payload.json[0] as { content: string }).content));
+        }
+        const res = await oldDeps.invoke(args);
+        if (req.op === 'caps' && res && typeof res === 'object') {
+          const { pluginEngineHostedSkills: _omitted, ...legacy } = res as Record<string, unknown>;
+          return legacy;
+        }
+        return res;
+      },
+    });
+    try {
+      await oldHandle.send({ type: 'user', content: '/poteto-mode align this' });
+      expect(listPluginEngineSkills).toHaveBeenCalledWith({ workingDir: project });
+      expect(sentToOld).toHaveLength(1);
+      expect(sentToOld[0]).toContain('<skill name="poteto-mode"');
+      expect(sentToOld[0]).toContain('Follow align mode.');
+      expect(sentToOld[0]).toContain('align this');
+      expect(sentToOld[0]).not.toContain(project);
+    } finally {
+      await oldHandle.close({ reason: 'navigation' });
+      oldRun.host.dispose();
+    }
+  });
   it.each([['acp-plugin:_root__cindy-antigravity-acp:agy', true], [ENGINE, false]] as const)(
     'gates cindy_exec Read video resources for %s through the real reverse tunnel', async (provider, allowsVideo) => {
       const clipBytes = Buffer.from('00000018667479706d70343200000000', 'hex');
@@ -2318,6 +2794,7 @@ describe('a plugin engine of another computer', () => {
   it('omits stale provider-group assignment and switch flags when opening a remote plugin engine, while keeping them for built-in engines', async () => {
     const { host, started } = createPluginEngineHost();
     const openPayloads: Array<{ agentKind?: string; groupAssigned?: boolean; acceptsGroupSwitch?: boolean; groupSwitchToken?: string }> = [];
+    let verified = false;
     const starter = createDeviceAgentStarter({
       remoteInvoke: async (_deviceId, _channel, args) => {
         const req = JSON.parse(JSON.stringify(args[0])) as {
@@ -2353,6 +2830,7 @@ describe('a plugin engine of another computer', () => {
       captureKnownFileBefore: async () => undefined,
       noteOpaqueTurnChange() {},
       isGroupAssigned: () => true,
+      isPluginGroupAssigned: async (id, device, provider) => verified && id === 'verified-plugin-task' && device === 'studio-mac' && provider === ENGINE,
       groupSwitch: { takeForOpen: () => 'stale-group-switch-token', offer: vi.fn() },
       logger: historyLogger,
     });
@@ -2395,6 +2873,11 @@ describe('a plugin engine of another computer', () => {
       groupSwitchToken: 'stale-group-switch-token',
     });
     await builtinHandle.close({ reason: 'navigation' });
+    verified = true;
+    const grouped = await starter({ agentKind: 'acp', deviceId: 'studio-mac',
+      options: { sessionId: 'verified-plugin-task', workingDir: project, model: 'default', providerId: ENGINE, permissionMode: 'default' } });
+    expect(openPayloads[2]).toEqual({ agentKind: 'acp', groupAssigned: true, acceptsGroupSwitch: undefined, groupSwitchToken: undefined });
+    await grouped.close({ reason: 'navigation' });
     host.dispose();
   });
 
@@ -2403,6 +2886,9 @@ describe('a plugin engine of another computer', () => {
     ['the other computer cannot run plugin engines for others', { supported: false }, /REMOTE_AGENT_PEER_TOO_OLD/],
   ])('starts nothing when %s', async (_name, options, error) => {
     const { host, started } = createPluginEngineHost(options);
+    if ('supported' in options && options.supported === false) {
+      expect(await host.handle(CONTROLLER, { op: 'caps' })).not.toHaveProperty('pluginEngineGroupAssigned');
+    }
     await expect(start(host)).rejects.toThrow(error);
     expect(started).toHaveLength(0);
     expect(hostInputs).toHaveLength(0);

@@ -3,6 +3,7 @@ import { buildComposerPaletteCacheKey } from '@/session/composerPaletteCache';
 import { newSessionDraft } from './fixtures/newSession';
 import { modelNeedsReselection } from '../session/modelReselection';
 import { isCindyAutoModelId } from '@cindy/model-providers/provider-identity';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 import { parseHostProjectAliases } from '@cindy/maker-shared/mobile-home';
 import { buildMobileModelSections, flattenProviderSections, isFastRestorable } from '../session/providerModelSections';
 import { readFileSync } from 'node:fs';
@@ -35,6 +36,7 @@ import {
   shouldRetryRemoteBrowseDrives,
   defaultPermissionModeForNewSessionAgent,
   normalizeCreateSessionResult,
+  mergeLiveNewSessionDeviceOptions,
   parseNewSessionDeviceOptions,
   parseExtraDirsInput,
   pickAgentDefaultRuntime,
@@ -2495,10 +2497,12 @@ describe('new session worktree wiring (source locks)', () => {
   it('keeps delete available when back-to-edit cleanup fails', () => {
     const sessionSource = readTextLf(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8');
     const actionsStart = sessionSource.indexOf('const deleteAction = <ErrorNoticeAction');
-    const actionsEnd = sessionSource.indexOf('return (', actionsStart);
-    const interruptedEditActions = sessionSource.slice(actionsStart, actionsEnd);
-    expect(interruptedEditActions).toContain('removeOutboxItem(failedCreationRecord.item.clientId)');
-    expect(interruptedEditActions).toContain('{returningToEdit && deleteAction}');
+    const editStart = sessionSource.indexOf('if (isReturningOutboxCreationToEdit(failedCreationRecord))', actionsStart);
+    expect(editStart).toBeGreaterThan(actionsStart);
+    expect(sessionSource.slice(actionsStart, editStart)).toContain('removeOutboxItem(failedCreationRecord.item.clientId)');
+    const interruptedEditActions = sessionSource.slice(editStart, sessionSource.indexOf('return (', editStart));
+    expect(interruptedEditActions).toContain('returnFailedOutboxCreationToEdit()');
+    expect(interruptedEditActions).toContain('{deleteAction}');
   });
 
   it('picks a model group against the built-in draft instead of keeping the failed plugin', () => {
@@ -3086,5 +3090,182 @@ describe('plugin engine new-session helpers', () => {
     const resolvedRemote = await resolveNewSessionSkillDraft(remoteDraft, 'dev-a', maker);
     expect(maker.listAgentSkills).not.toHaveBeenCalled();
     expect(resolvedRemote.firstMessage).toBe('/review check');
+  });
+});
+
+describe('mergeLiveNewSessionDeviceOptions', () => {
+  const snap = (overrides: Partial<{
+    deviceId: string;
+    deviceName: string;
+    platform: string;
+    app: string;
+    online: boolean;
+    remoteControlEnabled: boolean;
+    busy: boolean;
+  }> = {}) => ({
+    deviceId: 'studio',
+    deviceName: 'Dash的Mac Studio',
+    platform: 'darwin',
+    app: 'cindy',
+    appVersion: '0.1.300',
+    online: true,
+    remoteControlEnabled: true,
+    busy: false,
+    lastSeenAt: 1000,
+    ...overrides,
+  });
+
+  it('appends newly online controllable desktops while preserving route order and updating names', () => {
+    const merged = mergeLiveNewSessionDeviceOptions({
+      routeOptions: [{ deviceId: 'mbp', name: 'Old MBP' }],
+      presenceSnapshots: [
+        snap({ deviceId: 'mbp', deviceName: 'Dash MBP' }),
+        snap({ deviceId: 'studio', deviceName: 'Dash的Mac Studio' }),
+        snap({ deviceId: 'mini', deviceName: 'Build Mini' }),
+      ],
+      selfDeviceId: 'iphone',
+      pinnedDeviceIds: ['mbp'],
+    });
+    expect(merged).toEqual([
+      { deviceId: 'mbp', name: 'Dash MBP' },
+      { deviceId: 'mini', name: 'Build Mini' },
+      { deviceId: 'studio', name: 'Dash的Mac Studio' },
+    ]);
+  });
+
+  it('drops offline, disabled, and revoked unpinned devices while keeping the pinned selected device', () => {
+    const merged = mergeLiveNewSessionDeviceOptions({
+      routeOptions: [
+        { deviceId: 'pinned-offline', name: 'Selected Mac' },
+        { deviceId: 'went-offline', name: 'Offline Mac' },
+        { deviceId: 'disabled-mac', name: 'Disabled Mac' },
+        { deviceId: 'revoked-mac', name: 'Revoked Mac' },
+      ],
+      presenceSnapshots: [
+        snap({ deviceId: 'pinned-offline', deviceName: 'Selected Mac', online: false }),
+        snap({ deviceId: 'went-offline', deviceName: 'Offline Mac', online: false }),
+        snap({ deviceId: 'disabled-mac', deviceName: 'Disabled Mac', remoteControlEnabled: false }),
+        snap({ deviceId: 'revoked-mac', deviceName: 'Revoked Mac', online: true }),
+      ],
+      revokedDeviceIds: new Set(['revoked-mac']),
+      pinnedDeviceIds: ['pinned-offline'],
+    });
+    expect(merged).toEqual([{ deviceId: 'pinned-offline', name: 'Selected Mac' }]);
+  });
+
+  it('ignores self, mobile, non-cindy, and shared-task peers', () => {
+    const merged = mergeLiveNewSessionDeviceOptions({
+      routeOptions: [{ deviceId: 'mbp', name: 'MBP' }],
+      presenceSnapshots: [
+        snap({ deviceId: 'iphone-self', deviceName: 'My iPhone', platform: 'darwin' }),
+        snap({ deviceId: 'ipad', deviceName: 'iPad', platform: 'ios' }),
+        snap({ deviceId: 'pixel', deviceName: 'Pixel', platform: 'android' }),
+        snap({ deviceId: 'other-app', deviceName: 'Other', app: 'other' }),
+        snap({ deviceId: sharedTaskHostPeer('task-1', 'host-1'), deviceName: 'Shared Peer' }),
+        snap({ deviceId: 'studio', deviceName: 'Mac Studio' }),
+      ],
+      selfDeviceId: 'iphone-self',
+      pinnedDeviceIds: ['mbp'],
+    });
+    expect(merged).toEqual([
+      { deviceId: 'mbp', name: 'MBP' },
+      { deviceId: 'studio', name: 'Mac Studio' },
+    ]);
+  });
+});
+
+describe('xAI Grok fallback-only default selection on mobile', () => {
+  const xaiProvider = {
+    id: 'xai',
+    name: 'xAI',
+    source: 'builtin',
+    connected: true,
+    agents: ['claude-code', 'codex', 'pi'],
+    auth: { method: 'oauth', native: 'xai' },
+    access: { kind: 'subscription', product: 'xai' },
+    models: {},
+  } as unknown as ProviderModelRow['provider'];
+  const xdProvider = {
+    id: 'xd',
+    name: 'Cindy Gateway',
+    source: 'builtin',
+    connected: true,
+    agents: ['claude-code', 'codex', 'pi'],
+    auth: { method: 'api-key' },
+    access: { kind: 'managed' },
+    models: {},
+  } as unknown as ProviderModelRow['provider'];
+
+  const makeRow = (
+    provider: ProviderModelRow['provider'],
+    id: string,
+    defaultEffort: 'medium' | 'high' = 'high',
+  ): ProviderModelRow => ({
+    provider,
+    model: {
+      id,
+      displayName: id,
+      efforts: ['low', 'medium', 'high'],
+      defaultEffort,
+      contextWindow: 200_000,
+    },
+  });
+
+  it('deprioritizes xAI behind Cindy Gateway when resolving auto default and recent fallback', () => {
+    const xaiRow = makeRow(xaiProvider, 'grok-4.6', 'medium');
+    const xdRow = makeRow(xdProvider, 'claude-sonnet-4-6', 'high');
+    const result = resolveNewSessionAutoDefault({
+      selectedDeviceId: 'dev-1',
+      appliedDeviceId: null,
+      userTouched: false,
+      hostDefaultsSettled: true,
+      catalogReady: true,
+      rowsAgentKind: 'claude-code',
+      currentEffort: '',
+      hostRuntime: null,
+      modelRows: [xaiRow, xdRow],
+      availableModels: [],
+      providers: [xaiProvider, xdProvider],
+    });
+    expect(result?.patch).toMatchObject({
+      providerId: 'xd',
+      model: 'claude-sonnet-4-6',
+      effort: 'high',
+    });
+
+    const recentFallback = resolveRecentModelAndProvider(
+      [xaiRow, xdRow],
+      { model: 'missing-model', providerId: 'removed-provider' },
+      'claude-code',
+      true,
+      [xaiProvider, xdProvider],
+    );
+    expect(recentFallback).toEqual({
+      model: 'claude-sonnet-4-6',
+      providerId: 'xd',
+    });
+  });
+
+  it('still falls back to xAI when xAI is the sole connected provider', () => {
+    const xaiLatest = makeRow(xaiProvider, 'grok-4.7', 'high');
+    const xaiOlder = makeRow(xaiProvider, 'grok-4.6', 'medium');
+    const result = resolveNewSessionAutoDefault({
+      selectedDeviceId: 'dev-1',
+      appliedDeviceId: null,
+      userTouched: false,
+      hostDefaultsSettled: true,
+      catalogReady: true,
+      rowsAgentKind: 'claude-code',
+      currentEffort: '',
+      hostRuntime: null,
+      modelRows: [xaiLatest, xaiOlder],
+      availableModels: [],
+      providers: [xaiProvider],
+    });
+    expect(result?.patch).toMatchObject({
+      providerId: 'xai',
+      model: 'grok-4.7',
+      effort: 'high',
+    });
   });
 });

@@ -5,7 +5,8 @@ import ts from 'typescript';
 import { i18n } from '@/i18n';
 import { projectScheduleEvent } from '@cindy/maker-shared/schedule-events';
 import { applyRemoteScheduleTimingsToIndex, type RemoteScheduleTimingPatch } from '@/scheduler/remoteScheduleEvents';
-import { replaceSessionScheduleIndexEntries } from '@/session/scheduleIndex';
+import { replaceSessionScheduleIndexEntries, scheduleIndexSessionIdsForDevice } from '@/session/scheduleIndex';
+import { reconcileMobileScheduleUnreadRuns } from '@/session/remoteReadReplay';
 import type { RemoteSessionScheduleInfo } from '@/session/sessionList';
 import { startBoundedStartupRead } from '@/session/mobileHomeStartup';
 import { resolveConnectionBannerSyncActionVisibility, resolveConnectionBannerVisibility, resolveHomeConnectionFeedback } from '@/components/connectionBannerVisibility';
@@ -1061,6 +1062,7 @@ describe('Home list sync wiring', () => {
       homeSyncTargetDeviceIdsRef: { current: new Set(['dev']) },
       scheduleEventVersionsRef: { current: new Map() },
       remoteSessionStore: { getSessions: () => session, requestReseed },
+      scheduleIndexSessionIdsForDevice,
       screenFocusedRef: { current: true },
       markHomeScheduleIndexDirty: vi.fn(),
       refreshDeviceScheduleIndex,
@@ -1077,7 +1079,34 @@ describe('Home list sync wiring', () => {
     expect(refreshDeviceScheduleIndex).toHaveBeenCalledExactlyOnceWith('dev', ['known']);
   });
 
-  it('keeps the newer skipped timing when the in-flight Home index read arrives', async () => {
+  it('refreshes replayed schedule reads only for the owning shard after a re-link', () => {
+    const effectStart = source.indexOf('useEffect(() => subscribeMobileReplayedScheduleReads(');
+    const effectEnd = source.indexOf('}), [refreshDeviceScheduleIndex]);', effectStart);
+    const effect = source.slice(effectStart, effectEnd + '}), [refreshDeviceScheduleIndex]);'.length);
+    const sessions = [
+      { id: 'local', deviceLinkDeviceId: 'current' },
+      { id: 'relinked', deviceLinkDeviceId: 'previous', canonicalDeviceId: 'current' },
+    ];
+    const unread: RemoteSessionScheduleInfo = {
+      scheduleId: 'schedule', scheduleName: 'Heartbeat', running: false, latestRunAt: 60_000, unreadRunIds: ['run'], unreadCount: 1,
+    };
+    const read = { ...unread, unreadRunIds: [], unreadCount: 0 };
+    let index = new Map<string, RemoteSessionScheduleInfo>([['local', unread], ['relinked', unread]]);
+    const bindings = {
+      useEffect: (subscribe: () => void) => subscribe(),
+      subscribeMobileReplayedScheduleReads: (notify: (deviceId: string) => void) => notify('current'),
+      remoteSessionStore: { getSessions: () => sessions },
+      scheduleIndexSessionIdsForDevice,
+      refreshDeviceScheduleIndex: (_deviceId: string, sessionIds: string[]) => {
+        index = replaceSessionScheduleIndexEntries(index, sessionIds, new Map([['local', read]]));
+      },
+    };
+    new Function(...Object.keys(bindings), effect)(...Object.values(bindings));
+    expect(index.get('local')).toEqual(read);
+    expect(index.get('relinked')).toEqual(unread);
+  });
+
+  it.each(['active', 'archived', 'all'])('applies current %s Home index reads with the newer skipped timing', async (requestedListFilter) => {
     const refresh = source.slice(source.indexOf('const refreshDeviceScheduleIndex = useCallback('), source.indexOf('const hydrateDeviceSessionsOnce = useCallback('));
     const code = ts.transpileModule(refresh, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
     const timing = new Map<string, RemoteScheduleTimingPatch>();
@@ -1094,11 +1123,13 @@ describe('Home list sync wiring', () => {
       homeSyncGenerationByDeviceRef: { current: new Map([['dev', 1]]) },
       screenFocusedRef: { current: true }, AppState: { currentState: 'active' },
       markHomeScheduleIndexDirty: () => 1, homeScheduleIndexDirtyRef: { current: new Map() },
-      isCurrentHomeSyncTarget: () => true, isCurrentSessionScheduleIndex: () => true,
+      requestedListFilter,
+      remoteSessionStore: { getHomeSessions: () => [] }, archivedPageNeedsScheduleHistory: () => true,
+      isCurrentHomeSyncTarget: () => true, isCurrentSessionScheduleIndex: vi.fn(() => true),
       homeDeviceSyncLimiterRef: { current: { run: (task: () => Promise<unknown>) => task() } },
-      loadDeviceSessionScheduleIndex: () => load, invoke: vi.fn(),
+      loadDeviceSessionScheduleIndex: vi.fn(() => load), invoke: vi.fn(),
       remoteScheduleEventStore: { getSnapshot: () => ({ scheduleTimings: timing }) },
-      applyRemoteScheduleTimingsToIndex, replaceSessionScheduleIndexEntries,
+      applyRemoteScheduleTimingsToIndex, replaceSessionScheduleIndexEntries, reconcileMobileScheduleUnreadRuns,
       setScheduleIndex: (apply: (value: typeof index) => typeof index) => { index = apply(index); },
     };
     const run = new Function(...Object.keys(bindings), code + '; return refreshDeviceScheduleIndex;')(...Object.values(bindings));
@@ -1106,6 +1137,9 @@ describe('Home list sync wiring', () => {
     timing.set('sched', { scheduleId: 'sched', lastFinishedAt: 61_000, nextFireAt: 120_000 });
     finish(stale);
     await vi.waitFor(() => expect(index.get('s1')).toMatchObject({ running: false, nextFireAt: 120_000 }));
+    const history = requestedListFilter === 'archived';
+    expect(bindings.loadDeviceSessionScheduleIndex).toHaveBeenCalledWith('dev', bindings.invoke, expect.any(Function), history);
+    expect(bindings.isCurrentSessionScheduleIndex).toHaveBeenCalledWith('dev', stale, history);
     expect(bindings.invoke).not.toHaveBeenCalled();
   });
 

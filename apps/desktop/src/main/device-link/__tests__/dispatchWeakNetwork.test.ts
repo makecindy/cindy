@@ -25,6 +25,7 @@ import {
   MAX_TRANSPORT_PENDING_MESSAGES,
   PROTOCOL_VERSION,
   ORCA_REMOTE_WORKER_MODELS_CHANNEL,
+  REMOTE_AGENT_CHANNEL,
   REMOTE_DESKTOP_CHANNEL,
   REMOTE_RESOURCE_LIST_CHANNEL,
   CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
@@ -81,6 +82,7 @@ import {
   noteDaemonInboundLinkClosed,
   pushToTopicSubscribers,
   setRemoteDesktopDelegatedCheck,
+  setRemoteAgentHandler,
   clearControllerDisplayNames,
   getControllerDisplayName,
   setControllerDisplayName,
@@ -103,6 +105,7 @@ import { registerRemoteResourceHandlers } from '../remoteResourcesCore.js';
 import { remoteResourceRegistry } from '../remoteResourceRegistry.js';
 import * as subscriptions from '../subscriptions';
 import { tapWindowBroadcast, tapRemoteModelCatalogChange } from '../broadcast-tap';
+import { guardViewPackageReply } from '../../mcp-apps/viewPackage.js';
 import { createOrcaCatalogAuthority } from '../orcaCatalogAuthority';
 import { beginAppSessionBoundary } from '../../appSessionState';
 import { remoteDesktop } from '../../remote-desktop';
@@ -2618,4 +2621,191 @@ describe('[7] 账号级状态快照不占满卡住对端的可靠窗口', () => 
       healthy.stop();
     }
   });
+});
+
+it('fences a delayed code package reply and never keeps its bytes in the completed cache', () => {
+  const channel = 'maker:mcp-apps:v1';
+  const args = ['task', { op: 'package-read', viewId: 'view', ticket: 'ticket', offset: 0 }];
+  const sendInvokeResult = vi.fn<DeviceLinkClient['sendInvokeResult']>();
+  const client = { sendInvokeResult, hasReliableSendProgress: () => true, hasPendingInvokeResult: () => false } as unknown as DeviceLinkClient;
+  let active = true;
+  const result = { ok: true as const, result: guardViewPackageReply({ offset: 0, data: 'YWJj' }, () => active) };
+  expect(__testing.sendInvokeResultSafe(client, 'phone', 'read', result, channel, args, 'read-fingerprint')).toBe(true);
+  const guard = sendInvokeResult.mock.calls[0]?.[3];
+  expect(sendInvokeResult.mock.calls[0]?.[2]).toBe(result);
+  expect(guard?.isAuthorized()).toBe(true);
+  expect(__testing.completedRemoteInvokeResultSnapshot('phone', 'read')).toBeUndefined();
+  active = false;
+  expect(guard?.isAuthorized()).toBe(false);
+  expect(guard?.revokedPayload).toMatchObject({ ok: false, error: { message: 'MCP_APP_VIEW_UNAVAILABLE' } });
+  expect(__testing.sendInvokeResultSafe(client, 'phone', 'retry', result, channel, args)).toBe(true);
+  expect(sendInvokeResult.mock.calls[1]?.[2]).toMatchObject({ ok: false, error: { message: 'MCP_APP_VIEW_UNAVAILABLE' } });
+});
+
+it('returns the local-only hint for reads and mount checks on a route that cannot acknowledge blocks', async () => {
+  const channel = 'maker:mcp-apps:v1';
+  const client = Object.assign(mkClient(), {
+    onFrame: vi.fn((_frame: (env: Envelope) => void) => () => {}),
+    hasPendingInvokeResult: () => false,
+    hasReliableSendProgress: () => false,
+  });
+  const packageOperation = vi.fn();
+  vi.stubEnv('CINDY_ENABLE_VIEW_PACKAGES', '1');
+  invokeRegistry.register(channel, packageOperation);
+  const unwire = wireInboundDispatch(client as never);
+  try {
+    const frame = client.onFrame.mock.calls[0][0];
+    for (const op of ['package-read', 'package-ready']) {
+      const args = ['task', { op, viewId: 'view', ticket: 'ticket', offset: 0 }];
+      frame({ v: PROTOCOL_VERSION, kind: 'invoke', src: 'phone', id: op, payload: { channel, args } });
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    expect(packageOperation).not.toHaveBeenCalled();
+    const rejected = { ok: false, error: { code: 'IPC_ERROR', message: 'MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY' } };
+    expect(client.sendInvokeResult.mock.calls).toEqual([
+      ['phone', 'package-read', rejected],
+      ['phone', 'package-ready', rejected],
+    ]);
+  } finally {
+    unwire();
+    invokeRegistry.reset();
+    vi.unstubAllEnvs();
+  }
+});
+
+it('holds the next device’s package read until the current reply is acknowledged while serving foreground calls', async () => {
+  const channel = 'maker:mcp-apps:v1';
+  let awaitingAck = true;
+  const client = Object.assign(mkClient(), {
+    onFrame: vi.fn((_frame: (env: Envelope) => void) => () => {}),
+    hasPendingInvokeResult: (_peer: string, id: string) => id === 'block-one' && awaitingAck,
+    hasReliableSendProgress: () => true,
+    hasBackgroundTransferPressure: () => false,
+  });
+  vi.stubEnv('CINDY_ENABLE_VIEW_PACKAGES', '1');
+  invokeRegistry.register(channel, () => guardViewPackageReply({ offset: 0, data: 'YWJj' }, () => true));
+  invokeRegistry.register('fs:stat-path', () => ({ exists: true, isDirectory: false }));
+  const unwire = wireInboundDispatch(client as never);
+  try {
+    const frame = client.onFrame.mock.calls[0][0];
+    const args = ['task', { op: 'package-read', viewId: 'view', ticket: 'ticket', offset: 0 }];
+    frame({ v: PROTOCOL_VERSION, kind: 'invoke', src: 'phone-one', id: 'block-one', payload: { channel, args } });
+    await vi.advanceTimersByTimeAsync(0);
+    frame({ v: PROTOCOL_VERSION, kind: 'invoke', src: 'phone-two', id: 'block-two', payload: { channel, args } });
+    frame({ v: PROTOCOL_VERSION, kind: 'invoke', src: 'phone-two', id: 'stat',
+      payload: { channel: 'fs:stat-path', args: ['/workspace/a.txt'] } });
+    await vi.advanceTimersByTimeAsync(32);
+    expect(client.sendInvokeResult.mock.calls.map(([, id]) => id)).toEqual(['block-one', 'stat']);
+    expect(client.sendInvokeResult.mock.calls[0][2]).toMatchObject({ ok: true, result: { data: 'YWJj' } });
+    awaitingAck = false;
+    await vi.advanceTimersByTimeAsync(32);
+    expect(client.sendInvokeResult.mock.calls.map(([, id]) => id)).toEqual(['block-one', 'stat', 'block-two']);
+  } finally {
+    awaitingAck = false;
+    await vi.advanceTimersByTimeAsync(2_000);
+    unwire();
+    invokeRegistry.reset();
+    vi.unstubAllEnvs();
+  }
+});
+
+it.each(['abort', 'send'])('holds the next package block while a remote agent %s is executing', async (method) => {
+  const channel = 'maker:mcp-apps:v1';
+  const client = Object.assign(mkClient(), {
+    onFrame: vi.fn((_frame: (env: Envelope) => void) => () => {}),
+    hasPendingInvokeResult: () => false,
+    hasReliableSendProgress: () => true,
+    hasBackgroundTransferPressure: () => false,
+  });
+  const pending = Promise.withResolvers<{ acknowledged: true }>();
+  const handle = vi.fn(() => pending.promise);
+  const readBlock = vi.fn(() => guardViewPackageReply({ offset: 0, data: 'YWJj' }, () => true));
+  vi.stubEnv('CINDY_ENABLE_VIEW_PACKAGES', '1');
+  invokeRegistry.register(channel, readBlock);
+  setRemoteAgentHandler({ handle, abortAll: vi.fn() });
+  const unwire = wireInboundDispatch(client as never);
+  try {
+    const frame = client.onFrame.mock.calls[0][0];
+    const operation = { op: 'call', method };
+    frame({ v: PROTOCOL_VERSION, kind: 'invoke', src: 'phone-one', id: 'interactive',
+      payload: { channel: REMOTE_AGENT_CHANNEL, args: [operation] } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(handle).toHaveBeenCalledWith('phone-one', operation);
+
+    const args = ['task', { op: 'package-read', viewId: 'view', ticket: 'ticket', offset: 0 }];
+    frame({ v: PROTOCOL_VERSION, kind: 'invoke', src: 'phone-two', id: 'block', payload: { channel, args } });
+    await vi.advanceTimersByTimeAsync(32);
+    expect(readBlock).not.toHaveBeenCalled();
+    expect(client.sendInvokeResult).not.toHaveBeenCalled();
+
+    pending.resolve({ acknowledged: true });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(readBlock).toHaveBeenCalledOnce();
+    expect(client.sendInvokeResult.mock.calls.map(([, id, result]) => [id, result])).toEqual([
+      ['interactive', { ok: true, result: { acknowledged: true } }],
+      ['block', { ok: true, result: { offset: 0, data: 'YWJj' } }],
+    ]);
+  } finally {
+    pending.resolve({ acknowledged: true });
+    await vi.advanceTimersByTimeAsync(2_000);
+    unwire();
+    setRemoteAgentHandler(null);
+    invokeRegistry.reset();
+    vi.unstubAllEnvs();
+  }
+});
+
+it('shares socket pressure across devices but waits only for the target device’s foreground reply', async () => {
+  const channel = 'maker:mcp-apps:v1';
+  let firstDeviceBlocked = true;
+  let socketPressured = true;
+  const sendInvokeResult = vi.fn((_peer: string, id: string) => {
+    if (id === 'foreground' && firstDeviceBlocked) throw notConnected();
+  });
+  const client = Object.assign(mkClient({ sendInvokeResult }), {
+    onFrame: vi.fn((_frame: (env: Envelope) => void) => () => {}),
+    hasPendingInvokeResult: () => false,
+    hasReliableSendProgress: () => true,
+    hasBackgroundTransferPressure: () => socketPressured,
+  });
+  const readBlock = vi.fn(() => guardViewPackageReply({ offset: 0, data: 'YWJj' }, () => true));
+  vi.stubEnv('CINDY_ENABLE_VIEW_PACKAGES', '1');
+  invokeRegistry.register(channel, readBlock);
+  invokeRegistry.register('fs:stat-path', () => ({ exists: true, isDirectory: false }));
+  const unwire = wireInboundDispatch(client as never);
+  try {
+    await vi.advanceTimersByTimeAsync(500);
+    const frame = client.onFrame.mock.calls[0][0];
+    frame({ v: PROTOCOL_VERSION, kind: 'invoke', src: 'phone-one', id: 'foreground',
+      payload: { channel: 'fs:stat-path', args: ['/workspace/a.txt'] } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(__testing.remoteInvokeResultOutboxSize()).toBe(1);
+
+    const args = ['task', { op: 'package-read', viewId: 'view', ticket: 'ticket', offset: 0 }];
+    frame({ v: PROTOCOL_VERSION, kind: 'invoke', src: 'phone-one', id: 'block-one', payload: { channel, args } });
+    frame({ v: PROTOCOL_VERSION, kind: 'invoke', src: 'phone-two', id: 'block-two', payload: { channel, args } });
+    await vi.advanceTimersByTimeAsync(32);
+    expect(readBlock).not.toHaveBeenCalled();
+
+    socketPressured = false;
+    await vi.advanceTimersByTimeAsync(100);
+    expect(readBlock).toHaveBeenCalledOnce();
+    expect(sendInvokeResult.mock.calls.map(([, id]) => id)).toEqual(['foreground', 'block-two']);
+    expect(__testing.remoteInvokeResultOutboxSize()).toBe(1);
+
+    firstDeviceBlocked = false;
+    flushRemoteInvokeResultOutboxOnReconnect();
+    await vi.advanceTimersByTimeAsync(150);
+    expect(readBlock).toHaveBeenCalledTimes(2);
+    expect(sendInvokeResult.mock.calls.map(([, id]) => id)).toEqual([
+      'foreground', 'block-two', 'foreground', 'block-one',
+    ]);
+  } finally {
+    firstDeviceBlocked = false;
+    socketPressured = false;
+    await vi.advanceTimersByTimeAsync(2_000);
+    unwire();
+    invokeRegistry.reset();
+    vi.unstubAllEnvs();
+  }
 });

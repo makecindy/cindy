@@ -148,7 +148,7 @@ export function InlineHtmlPreview({ workdir, relPath, deviceId, remoteHostId, se
       if (origin.kind !== 'local') void window.electronAPI.fileBrowser.cancelHtmlPreview(requestId).catch(() => {});
     };
   }, [absPath, localUrl, origin, relPath, sessionId, tabId, webview, workdir]);
-  return <div className="relative min-h-0 flex-1">
+  return <div className="relative min-h-0 flex-1" data-swipe-nav-ignore="">
     <div ref={host} className="absolute inset-0" />
     <SwipeNavigationIndicator state={swipeIndicator} scope="local" />
     {!browser.crash && status !== 'ready' && <div role="status" className="absolute inset-0 grid place-items-center bg-content-area p-3 text-sm text-muted-foreground">

@@ -33,6 +33,7 @@ export interface ModelGroupTurnCurrentRoute {
   effort?: string | null;
   fastMode?: boolean | 'ultrafast' | null;
   remoteHostId?: string | null;
+  readOnlyLocal?: boolean;
   sdkSessionId?: string | null;
   lastTurnEndedAt?: number | null;
   contextTokens?: number | null;
@@ -139,7 +140,7 @@ export async function evaluateModelGroupBeforeSend(
 
   const autoSwitchOn = modelGroupAutoSwitchFor(config, selection);
   const sshHostId = current.remoteHostId || undefined;
-  const route: ModelGroupRoute = sshHostId
+  const route: ModelGroupRoute = sshHostId || current.readOnlyLocal
     ? {
         ...target.route,
         candidates: target.route.candidates.map((c) => (c.agentDeviceId || c.agentKind === 'acp' ? { ...c, off: true } : c)),

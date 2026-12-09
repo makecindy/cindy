@@ -348,7 +348,9 @@ export class GhostCardService {
         callId: p.callId,
         error: err instanceof Error ? err.message : String(err),
       });
-    }).finally(() => this.pendingWrites.delete(pending));
+    }).finally(() => {
+      this.pendingWrites.delete(pending);
+    });
     this.pendingWrites.set(pending, senderGhostId);
     this.deps.broadcast({
       callId: p.callId,

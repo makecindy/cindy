@@ -3622,7 +3622,7 @@ describe('codex proxy host', () => {
     const requestScopedTransforms = proxyOpts.transformRequest.filter(
       (transform) => transform.onRequestSettled,
     );
-    expect(requestScopedTransforms).toHaveLength(2);
+    expect(requestScopedTransforms).toHaveLength(3);
     expect(requestScopedTransforms[0]?.errorMode).toBe('reject-request');
     const strip = mockState.createAnthropicCompatProxy.mock.calls[0][0].transformRequest.at(-4);
     const body = { model: 'gpt-5', input: [] };
@@ -11351,6 +11351,75 @@ it.each(['openai-chat', 'anthropic-messages'].flatMap(wireProtocol =>
     routing.setOAuthTokenReader(() => null);
     sessions.clearSessionProvider('refresh-refusal-session');
     setCustomProviders([]);
+    await host.disposeCodexProxy();
+  }
+});
+
+it('keeps SSE server failures scoped to a recent, unambiguous Responses attempt', async () => {
+  const host = await freshCodexProxyHost();
+  mockState.createAnthropicCompatProxy.mockResolvedValueOnce({ url: 'http://127.0.0.1:43211', dispose: vi.fn() });
+  await host.ensureCodexProxyReady();
+  host.registerComposed('session-a', 'thread-a', '');
+  host.registerComposed('session-b', 'thread-b', '');
+  const proxy = mockState.createAnthropicCompatProxy.mock.calls[0]![0];
+  let reqId = 0;
+  const start = async (threadId: string, turnId: string | null, status = 200) => {
+    const requestHeaders = { 'thread-id': threadId, 'x-codex-turn-metadata': JSON.stringify({
+      thread_id: threadId, turn_id: turnId, request_kind: 'turn',
+    }) };
+    const ctx = { method: 'POST', url: '/v1/responses', reqId: ++reqId };
+    await proxy.routingTransform({}, { ...ctx, headers: requestHeaders });
+    const sink = proxy.responseObserver({ ...ctx, status, requestHeaders, upstreamBase: 'https://example.test',
+      responseHeaders: { 'content-type': 'text/event-stream' }, requestBody: Buffer.from('{}') });
+    return { ...sink, settle: () => {
+      sink?.onEnd?.();
+      for (const transform of proxy.transformRequest) transform.onRequestSettled?.(ctx.reqId);
+    } };
+  };
+  const failure = Buffer.from('data: {"type":"response.failed","response":{"error":{"code":"server_error"}}}\n\n');
+  const observed = (turn: string) => host.hasCodexUpstreamServerError('session-a', 'thread-a', turn);
+  try {
+    const first = await start('thread-a', 'turn-1');
+    const nextTurn = await start('thread-a', 'turn-2');
+    const other = await start('thread-b', 'turn-1');
+    first?.onData?.(failure);
+    expect(observed('turn-1')).toBe(true);
+    expect(observed('turn-2')).toBe(false);
+    expect(host.hasCodexUpstreamServerError('session-b', 'thread-a', 'turn-1')).toBe(false);
+    expect(host.hasCodexUpstreamServerError('session-b', 'thread-b', 'turn-1')).toBe(false);
+    first.settle();
+    nextTurn.onData?.(failure);
+    nextTurn.settle();
+    expect(observed('turn-1')).toBe(true);
+    expect(observed('turn-2')).toBe(true);
+    other.settle();
+    const now = performance.now();
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(now + 60_000);
+    try { expect(observed('turn-1')).toBe(false); } finally { clock.mockRestore(); }
+    const older = await start('thread-a', 'turn-1');
+    const newer = await start('thread-a', 'turn-1');
+    newer?.onData?.(failure);
+    older?.onData?.(failure);
+    expect(observed('turn-1')).toBe(false);
+    older.settle();
+    newer.settle();
+    const unavailable = await start('thread-a', 'turn-1', 503);
+    unavailable.settle();
+    const recovered = await start('thread-a', 'turn-1');
+    recovered.onData?.(failure);
+    recovered.settle();
+    expect(observed('turn-1')).toBe(true);
+    const unknown = await start('thread-a', null);
+    unknown.onData?.(failure);
+    unknown.settle();
+    expect(observed('turn-1')).toBe(false);
+    const partial = await start('thread-a', 'turn-2');
+    partial?.onData?.(failure.subarray(0, -2));
+    partial.settle();
+    expect(observed('turn-2')).toBe(false);
+  } finally {
+    host.unregister('session-a');
+    host.unregister('session-b');
     await host.disposeCodexProxy();
   }
 });
