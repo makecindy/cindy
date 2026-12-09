@@ -321,7 +321,7 @@ describe('remote file references on the task computer', () => {
     const dest = encodeURI(virtual + '/' + file);
     const escapedFile = 'screen (1)).png';
     fs.writeFileSync(path.join(real, escapedFile), png);
-    const escapedDest = encodeURI(virtual + '/' + escapedFile).replace(/[()]/g, '\\$&');
+    const escapedDest = encodeURI(virtual) + '/screen%20\\(1\\)\\).png';
     const angledFile = 'screen ](1.png';
     fs.writeFileSync(path.join(real, angledFile), png);
     const angledDest = (virtual + '/' + angledFile).replaceAll(' ', '%20');
