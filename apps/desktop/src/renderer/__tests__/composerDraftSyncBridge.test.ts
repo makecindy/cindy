@@ -6,6 +6,7 @@ import {
   COMPOSER_DRAFT_GET_CHANNEL,
   COMPOSER_DRAFT_MUTATE_CHANNEL,
   COMPOSER_DRAFT_NEW_SESSION_KEY,
+  COMPOSER_DRAFT_UNSUPPORTED_PEER_TTL_MS,
   type ComposerDraftChangedEvent,
   type ComposerDraftMutation,
 } from '@cindy/device-link';
@@ -16,6 +17,7 @@ import {
 import {
   writePersistedComposerDraft,
   readPersistedComposerDrafts,
+  readPersistedRemoteComposerDrafts,
 } from '@/lib/composerDraftPersistence';
 import { NEW_MAKER_DRAFT_KEY, remoteNewMakerDraftKey } from '@/features/cc-agent/newMakerDraftKeys';
 import {
@@ -1222,5 +1224,140 @@ describe('composerDraftSyncBridge', () => {
       }),
     );
     expect(activeText.get(key)).toEqual(secondMentionDoc);
+  });
+
+  it('replays a reconnect backlog to a legacy peer serially and stops after its first CHANNEL_NOT_ALLOWED', async () => {
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
+    remoteInvoke.mockRejectedValue(new Error('[NOT_CONNECTED] offline'));
+    for (let index = 0; index < 10; index += 1) {
+      await bridge.pushText(`remote-sess-${index}`, plainTextToComposerDocument(`offline ${index}`));
+    }
+
+    remoteInvoke.mockReset();
+    remoteInvoke.mockRejectedValue(
+      new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] blocked non-allowlisted channel'),
+    );
+    await bridge.markRemoteDeviceReconnected('mac-mini');
+    await bridge.markRemoteDeviceReconnected('mac-mini');
+
+    expect(remoteInvoke).toHaveBeenCalledTimes(2);
+    const persisted = readPersistedRemoteComposerDrafts(currentOwnerPrefix());
+    expect(persisted.map(({ snapshot }) => composerDocumentToPlainText(snapshot.text)).sort()).toEqual(
+      Array.from({ length: 10 }, (_, index) => `offline ${index}`).sort(),
+    );
+    expect(persisted.every(({ snapshot }) => snapshot.dirtyText === true)).toBe(true);
+  });
+
+  it('keeps at most one draft call in flight while replaying a reconnect backlog to a supported peer', async () => {
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
+    remoteInvoke.mockRejectedValue(new Error('[NOT_CONNECTED] offline'));
+    for (let index = 0; index < 10; index += 1) {
+      await bridge.pushText(`remote-sess-${index}`, plainTextToComposerDocument(`offline ${index}`));
+    }
+
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const flushedTexts: string[] = [];
+    remoteInvoke.mockReset();
+    remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await Promise.resolve();
+      inFlight -= 1;
+      if (channel === COMPOSER_DRAFT_MUTATE_CHANNEL) {
+        const mutation = args[0] as Extract<ComposerDraftMutation, { sessionKey: string }>;
+        const text = mutation.op === 'setText' ? mutation.text : '';
+        flushedTexts.push(text);
+        return {
+          applied: true,
+          revision: 2,
+          draft: { sessionKey: mutation.sessionKey, text, attachments: [], revision: 2, updatedAt: 2000 },
+        };
+      }
+      return { sessionKey: (args as string[])[0], revision: 2, draft: null };
+    });
+
+    await bridge.markRemoteDeviceReconnected('mac-mini');
+
+    expect(maxInFlight).toBe(1);
+    expect(flushedTexts.sort()).toEqual(
+      Array.from({ length: 10 }, (_, index) => `offline ${index}`).sort(),
+    );
+    expect(readPersistedRemoteComposerDrafts(currentOwnerPrefix()).some(({ snapshot }) => snapshot.dirtyText)).toBe(false);
+  });
+
+  it('lets a legacy peer verdict expire so an upgraded peer resumes syncing without a reconnect signal', async () => {
+    vi.useFakeTimers({ now: new Date('2026-12-09T09:07:00Z') });
+    try {
+      const key = remoteNewMakerDraftKey('old-mac');
+      const bridge = createBridge();
+      await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
+
+      remoteInvoke.mockRejectedValue(new Error('[CHANNEL_NOT_ALLOWED] old host'));
+      await bridge.syncRemoteDraft('old-mac', COMPOSER_DRAFT_NEW_SESSION_KEY);
+      await bridge.pushText(key, plainTextToComposerDocument('kept locally'));
+      vi.setSystemTime(Date.now() + COMPOSER_DRAFT_UNSUPPORTED_PEER_TTL_MS - 1);
+      await bridge.pushText(key, plainTextToComposerDocument('still kept locally'));
+      expect(remoteInvoke).toHaveBeenCalledTimes(1);
+
+      vi.setSystemTime(Date.now() + 1);
+      remoteInvoke.mockReset();
+      remoteInvoke.mockResolvedValue({
+        applied: true,
+        revision: 3,
+        draft: {
+          sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+          text: 'after upgrade',
+          attachments: [],
+          revision: 3,
+          updatedAt: Date.now(),
+        },
+      });
+      await bridge.pushText(key, plainTextToComposerDocument('after upgrade'));
+
+      expect(remoteInvoke).toHaveBeenCalledWith('old-mac', COMPOSER_DRAFT_MUTATE_CHANNEL, [
+        expect.objectContaining({ op: 'setText', text: 'after upgrade' }),
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('ignores a CHANNEL_NOT_ALLOWED answer that arrives after the peer link was reopened', async () => {
+    const key = remoteNewMakerDraftKey('old-mac');
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
+
+    let rejectGet!: (error: Error) => void;
+    remoteInvoke.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectGet = reject;
+        }),
+    );
+    const staleSync = bridge.syncRemoteDraft('old-mac', COMPOSER_DRAFT_NEW_SESSION_KEY);
+    await bridge.markRemoteDeviceReconnected('old-mac');
+    rejectGet(new Error('[CHANNEL_NOT_ALLOWED] answered over the previous link'));
+    await staleSync;
+
+    remoteInvoke.mockResolvedValueOnce({
+      applied: true,
+      revision: 2,
+      draft: {
+        sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+        text: 'typed after reopen',
+        attachments: [],
+        revision: 2,
+        updatedAt: 2000,
+      },
+    });
+    await bridge.pushText(key, plainTextToComposerDocument('typed after reopen'));
+
+    expect(remoteInvoke).toHaveBeenCalledTimes(2);
+    expect(remoteInvoke).toHaveBeenLastCalledWith('old-mac', COMPOSER_DRAFT_MUTATE_CHANNEL, [
+      expect.objectContaining({ op: 'setText', text: 'typed after reopen' }),
+    ]);
   });
 });
