@@ -26,7 +26,11 @@ let cindyIds = new Set<string>();
 const listeners = new Set<() => void>();
 const publish = (next: RemoteBot[]) => {
   next = next.map(bot => cindyIds.has(bot.id) ? { ...bot, templateId: 'cindy' } : bot);
-  snapshot = next.map(bot => ({ ...bot, readAt: getRemoteBotReadAt(bot.deviceId, bot.id) }));
+  snapshot = next.map(bot => ({
+    ...bot,
+    ...(!bot.online ? { hasPendingChoice: undefined, teammateActivity: undefined, generation: undefined } : {}),
+    readAt: getRemoteBotReadAt(bot.deviceId, bot.id),
+  }));
   setRemoteBotsSnapshot(owner ? snapshot : empty, owner);
   const readStatus = getBotReadStateSyncStatus();
   if (owner && !isSecondaryWindow() && readStatus.phase === 'ready'

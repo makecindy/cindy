@@ -11,8 +11,6 @@ export interface PendingInteractionEntry extends PendingInteractionTimeoutEntry 
 
 export const pendingInteractionResolvers = new Map<string, PendingInteractionEntry>();
 
-// An async question outlives its originating turn. A newer running turn owns
-// the avatar until it finishes or opens another question.
 export function hasCurrentPendingChoice(sessionId: string, session: {
   instanceId: string;
   isTurnRunning(): boolean;
