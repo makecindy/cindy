@@ -74,8 +74,8 @@ export async function promptRemoteControlConsent(
     parent.on('close', cancel);
     contents.once('destroyed', cancel);
     contents.on('render-process-gone', cancel);
-    contents.on('did-start-navigation', (_event, _url, _sameDocument, mainFrame) => {
-      if (mainFrame) cancel();
+    contents.on('did-start-navigation', (_event, _url, sameDocument, mainFrame) => {
+      if (mainFrame && !sameDocument) cancel();
     });
   }
   const fields: Record<string, string> = {

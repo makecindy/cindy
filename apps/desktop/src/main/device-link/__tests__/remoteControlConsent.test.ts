@@ -212,7 +212,6 @@ describe('remote control consent', () => {
     'destroyed',
     'render-process-gone',
     'navigation',
-    'in-page',
     'session-invalidated',
     'cancel-all',
   ] as const)('retires a pending Cindy consent dialog on %s and rejects late approval', async reason => {
@@ -222,8 +221,8 @@ describe('remote control consent', () => {
     const payload = send.mock.calls[0]![1] as RemoteControlConsentPrompt;
     if (reason === 'abort') abort.abort();
     else if (reason === 'close') win.emit('close');
-    else if (reason === 'navigation' || reason === 'in-page') {
-      contents.emit('did-start-navigation', {}, 'http://localhost:5173/#/other', reason === 'in-page', true);
+    else if (reason === 'navigation') {
+      contents.emit('did-start-navigation', {}, 'http://localhost:5173/', false, true);
     } else if (reason === 'session-invalidated') {
       for (const listener of [...promptMocks.invalidatedListeners]) listener();
     } else if (reason === 'cancel-all') {
@@ -233,6 +232,67 @@ describe('remote control consent', () => {
     }
     expect(await pending).toBe(false);
     expect(send).toHaveBeenCalledWith(DEVICE_LINK_PUSH.REMOTE_CONTROL_CONSENT_DISMISSED, payload.requestId);
+    expect(answerPrompt(contents, payload.requestId, true)).toBe(false);
+  });
+  it.each([true, false, 'expire'] as const)(
+    'keeps same-document consent pending until the original request receives %s',
+    async decision => {
+      vi.useFakeTimers();
+      const { win, contents, send } = makeWindow();
+      const h = harness();
+      h.prompt.mockImplementation((_peer, purpose, signal) =>
+        promptRemoteControlConsent(win, 'Computer', purpose, signal),
+      );
+      const settled = vi.fn();
+      const pending = h.consent.receive('other', request()).then(settled);
+      const payload = send.mock.calls[0]![1] as RemoteControlConsentPrompt;
+      await vi.advanceTimersByTimeAsync(8_000);
+      contents.emit('did-start-navigation', {}, 'http://localhost:5173/#/other', true, true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settled).not.toHaveBeenCalled();
+      expect(send).toHaveBeenCalledExactlyOnceWith(
+        DEVICE_LINK_PUSH.REMOTE_CONTROL_CONSENT_REQUEST,
+        payload,
+      );
+      expect(h.send).not.toHaveBeenCalled();
+      expect(h.enable).not.toHaveBeenCalled();
+      if (decision === 'expire') {
+        await vi.advanceTimersByTimeAsync(36_999);
+        expect(settled).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+      } else {
+        expect(answerPrompt(contents, payload.requestId, decision)).toBe(true);
+      }
+      await pending;
+      expect(h.enable).toHaveBeenCalledTimes(decision === true ? 1 : 0);
+      expect(h.send).toHaveBeenCalledExactlyOnceWith(
+        'other',
+        expect.objectContaining({
+          id,
+          result: decision === 'expire' ? 'expired' : decision ? 'enabled' : 'declined',
+        }),
+      );
+      expect(send).toHaveBeenLastCalledWith(
+        DEVICE_LINK_PUSH.REMOTE_CONTROL_CONSENT_DISMISSED,
+        payload.requestId,
+      );
+      expect(answerPrompt(contents, payload.requestId, true)).toBe(false);
+    },
+  );
+  it('preserves consent across subframe navigation but cancels a later main-frame document navigation', async () => {
+    const { win, contents, send } = makeWindow();
+    const pending = promptRemoteControlConsent(win, 'Computer', 'Download', new AbortController().signal);
+    const settled = vi.fn();
+    void pending.then(settled);
+    const payload = send.mock.calls[0]![1] as RemoteControlConsentPrompt;
+    contents.emit('did-start-navigation', {}, 'http://localhost:5173/#/other', true, true);
+    contents.emit('did-start-navigation', {}, 'https://example.com/', false, false);
+    await Promise.resolve();
+    expect(settled).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledTimes(1);
+    contents.emit('did-start-navigation', {}, 'http://localhost:5173/', false, true);
+    expect(await pending).toBe(false);
+    expect(send).toHaveBeenLastCalledWith(DEVICE_LINK_PUSH.REMOTE_CONTROL_CONSENT_DISMISSED, payload.requestId);
     expect(answerPrompt(contents, payload.requestId, true)).toBe(false);
   });
   it('rejects subframe, foreign window, malformed, and boundary-pending consent answers', async () => {
