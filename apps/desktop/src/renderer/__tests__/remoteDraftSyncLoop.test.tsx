@@ -340,4 +340,81 @@ describe('remote draft sync loop regression with useAttachments', () => {
       stopWatching();
     },
   );
+
+  it.each(['addAttachment', 'removeAttachment'] as const)(
+    'keeps text awaiting save when the %s reply overtakes older snapshots',
+    async (op) => {
+      const sessionKey = COMPOSER_DRAFT_NEW_SESSION_KEY;
+      const localText = 'new local text';
+      const attachment = {
+        id: 'image', name: 'image.png', mimeType: 'image/png', size: 128,
+        ext: '.png', category: 'image' as const, mediaUrl: remoteMediaUrl, addedAt: 1000,
+      };
+      const oldDraft = {
+        sessionKey, text: 'last synced', revision: 1, updatedAt: 1000,
+        attachments: op === 'removeAttachment' ? [attachment] : [],
+      };
+      const staleDraft = { ...oldDraft, text: localText, revision: 2 };
+      const latestDraft = {
+        ...oldDraft, text: 'later host text', revision: 3, updatedAt: 3000,
+        attachments: op === 'addAttachment' ? [attachment] : [],
+      };
+      let publishHostDraft!: (event: unknown) => void;
+      let finishRead!: (result: unknown) => void;
+      const invoke = vi.fn()
+        .mockResolvedValueOnce({ sessionKey, draft: oldDraft, revision: 1 })
+        .mockImplementationOnce(() => new Promise((resolve) => { finishRead = resolve; }))
+        .mockResolvedValueOnce({ applied: true, draft: latestDraft, revision: 3 })
+        .mockResolvedValueOnce({ applied: true, draft: null, revision: 4 });
+      window.electronAPI = {
+        composerDraft: { list: vi.fn(async () => ({ drafts: [], revision: 0, clearedBySessionKey: {} })) },
+        deviceLink: {
+          invoke,
+          onRemotePush: (callback: typeof publishHostDraft) => {
+            publishHostDraft = callback;
+            return () => {};
+          },
+        },
+      } as unknown as typeof window.electronAPI;
+      setComposerDraftOwner('loop-owner');
+      const stopWatching = watchRemoteComposerDraft(deviceId, sessionKey);
+      await vi.advanceTimersByTimeAsync(0);
+      markRemoteDraftDeviceReconnected(deviceId);
+      await vi.advanceTimersByTimeAsync(0);
+
+      const text = plainTextToTiptapDoc(localText);
+      saveDraft(draftKey, {
+        text,
+        attachments: op === 'addAttachment' ? [{ ...attachment, path: '/tmp/image.png' }] : [],
+      }, { silent: true });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(invoke).toHaveBeenLastCalledWith(
+        deviceId, COMPOSER_DRAFT_MUTATE_CHANNEL, [expect.objectContaining({ op })],
+      );
+
+      finishRead({ sessionKey, draft: staleDraft, revision: 2 });
+      await vi.advanceTimersByTimeAsync(0);
+      publishHostDraft({
+        deviceId,
+        channel: COMPOSER_DRAFT_CHANGED_CHANNEL,
+        payload: { sessionKey, op: 'setText', draft: staleDraft, revision: 2, updatedAt: 2000 },
+      });
+      publishHostDraft({
+        deviceId,
+        channel: COMPOSER_DRAFT_CHANGED_CHANNEL,
+        payload: { sessionKey, op, draft: latestDraft, revision: 3, updatedAt: 3000 },
+      });
+
+      expect(getDraft(draftKey)?.text).toEqual(text);
+      await vi.advanceTimersByTimeAsync(450);
+      expect(invoke.mock.calls.filter(([, channel, args]) =>
+        channel === COMPOSER_DRAFT_MUTATE_CHANNEL && args[0].op === 'setText',
+      )).toEqual([
+        [deviceId, COMPOSER_DRAFT_MUTATE_CHANNEL, [
+          expect.objectContaining({ op: 'setText', sessionKey, text: localText, baseRevision: 3 }),
+        ]],
+      ]);
+      stopWatching();
+    },
+  );
 });

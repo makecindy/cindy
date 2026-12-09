@@ -1743,6 +1743,39 @@ describe('composerDraftSyncBridge', () => {
     },
   );
 
+  it('keeps an unconfirmed edit when its rejected write returns an obsolete snapshot', async () => {
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
+    const deviceId = 'mac-mini';
+    const sessionKey = COMPOSER_DRAFT_NEW_SESSION_KEY;
+    const key = remoteNewMakerDraftKey(deviceId);
+    const text = plainTextToComposerDocument('local edit');
+    activeText.set(key, text);
+    let finishWrite!: (result: unknown) => void;
+    remoteInvoke.mockImplementationOnce(() => new Promise((resolve) => { finishWrite = resolve; }));
+    const write = bridge.pushText(key, text);
+
+    const file = {
+      id: 'image', name: 'image.png', category: 'image' as const, mimeType: 'image/png',
+      size: 128, ext: '.png', path: '/tmp/image.png',
+    };
+    const attachment = { ...file, mediaUrl: `cindy-media://blobs/${'9'.repeat(64)}.png`, addedAt: 2000 };
+    const oldDraft = { sessionKey, text: 'old host text', attachments: [], revision: 1, updatedAt: 1000 };
+    remoteInvoke.mockResolvedValueOnce({
+      applied: true, revision: 2, attachment,
+      draft: { ...oldDraft, text: 'new host text', attachments: [attachment], revision: 2, updatedAt: 2000 },
+    });
+    await bridge.syncAttachmentDiff(key, [file]);
+    await vi.waitFor(() => expect(taggedCalls).toHaveLength(1));
+
+    finishWrite({ applied: false, revision: 1, draft: oldDraft });
+    await write;
+    expect(activeText.get(key)).toEqual(text);
+    expect(readPersistedRemoteComposerDrafts(currentOwnerPrefix())[0]?.snapshot).toMatchObject({
+      text, dirtyText: true,
+    });
+  });
+
   it.each([
     { entryPoint: 'save', op: 'addAttachment' },
     { entryPoint: 'save', op: 'removeAttachment' },
