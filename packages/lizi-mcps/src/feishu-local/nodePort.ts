@@ -67,6 +67,7 @@ export interface NodeFeishuLocalPortOptions {
   ): Promise<{ absPath: string; mimeType: string } | null>;
   managedBinaryPath?: string;
   additionalBinaryPaths?: readonly string[];
+  shellNvmBin?: string;
   requestSetup?: (input: FeishuLocalSetupInput) => Promise<{ ok: boolean; reasonCode?: FeishuLocalReasonCode; message?: string }>;
   spawnFn?: typeof spawn;
   nodeLauncher?: FeishuLocalNodeLauncher;
@@ -151,10 +152,10 @@ function platformOf(options: NodeFeishuLocalPortOptions): string {
   return options.platform ?? process.platform;
 }
 
-function selectedNvmBin(home: string): string | undefined {
+function selectedNvmBin(home: string, shellNvmBin?: string): string | undefined {
   const versions = path.resolve(home, '.nvm', 'versions', 'node');
   const runningNodeBin = path.basename(process.execPath) === 'node' ? path.dirname(process.execPath) : undefined;
-  for (const bin of [runningNodeBin, process.env.NVM_BIN]) {
+  for (const bin of [runningNodeBin, process.env.NVM_BIN, shellNvmBin]) {
     if (!bin || !path.isAbsolute(bin) || bin.includes(path.delimiter)) continue;
     const parts = path.relative(versions, bin).split(path.sep);
     if (parts.length === 2 && /^v\d+\.\d+\.\d+$/.test(parts[0]) && parts[1] === 'bin') {
@@ -310,7 +311,7 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
   const platform = platformOf(options);
   const spawnFn = options.spawnFn ?? spawn;
   const queueKey = path.resolve(options.profileDir);
-  const nvmBin = platform === 'darwin' || platform === 'linux' ? selectedNvmBin(options.homeDir) : undefined;
+  const nvmBin = platform === 'darwin' || platform === 'linux' ? selectedNvmBin(options.homeDir, options.shellNvmBin) : undefined;
   const nvmCli = nvmBin && path.join(nvmBin, 'lark-cli');
   let cachedProbe: { expiresAt: number; value: FeishuLocalBinaryProbe } | null = null;
 

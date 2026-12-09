@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createNodeFeishuLocalPort } from '@cindy/mcps/feishu-local';
 import type { FeishuLocalHostPort } from '@cindy/mcps/feishu-local';
+import { getDesktopShellNvmBin } from '../agentToolPath.js';
 import {
   activeOwnerScopeKey,
   getActiveAppSession,
@@ -129,6 +130,7 @@ export function getFeishuLocalDesktopPort(): FeishuLocalHostPort {
     credentials: { read: readCredential, write: writeCredential, bind: bindCredential },
     ownerBinding: bindOwnerOperation,
     managedBinaryPath: path.join(profileDir, 'managed-tools', 'lark-cli', 'current', process.platform === 'win32' ? 'lark-cli.exe' : 'lark-cli'),
+    shellNvmBin: getDesktopShellNvmBin(),
     nodeLauncher: launchFeishuLocalNodeWithUtilityProcess,
     resolveManagedImage: async (imageRef, operation) => {
       try {

@@ -44,6 +44,7 @@ async function createPort(options: {
   platform?: string;
   managedBinaryPath?: string | null;
   additionalBinaryPaths?: string[];
+  shellNvmBin?: (homeDir: string) => string;
   nodeLauncher?: NodeLauncher;
   resolveManagedImage?: NodeFeishuLocalPortOptions['resolveManagedImage'];
   configureHome?: (homeDir: string) => void;
@@ -89,6 +90,7 @@ async function createPort(options: {
     credentials,
     ...(options.managedBinaryPath === null ? {} : { managedBinaryPath: options.managedBinaryPath ?? binary }),
     ...(options.additionalBinaryPaths ? { additionalBinaryPaths: options.additionalBinaryPaths } : {}),
+    ...(options.shellNvmBin ? { shellNvmBin: options.shellNvmBin(homeDir) } : {}),
     ...(options.nodeLauncher ? { nodeLauncher: options.nodeLauncher } : {}),
     resolveManagedImage: options.resolveManagedImage ?? (async () => null),
     spawnFn: options.spawnFn as never,
@@ -355,7 +357,12 @@ describe('Feishu local CLI Node port', () => {
 
     afterEach(() => vi.unstubAllEnvs());
 
-    it.each(['darwin', 'linux'])('finds the selected CLI and uses its Node on %s', async (platform) => {
+    it.each([
+      { source: 'inherited NVM_BIN', platform: 'darwin' },
+      { source: 'Desktop shell PATH repair', platform: 'darwin' },
+      { source: 'Desktop shell PATH repair', platform: 'linux' },
+      { source: 'running Node', platform: 'linux' },
+    ])('finds the selected CLI and uses its Node with $source on $platform', async ({ source, platform }) => {
       const spawnFn = versionSpawn();
       const originalExecPath = process.execPath;
       try {
@@ -363,11 +370,14 @@ describe('Feishu local CLI Node port', () => {
           platform,
           spawnFn,
           managedBinaryPath: null,
+          shellNvmBin: home => nvmBin(home, source === 'Desktop shell PATH repair' ? undefined : 'v25.0.0'),
           initial: archive('fixture-managed-profile'),
           configureHome: (home) => {
             vi.stubEnv('PATH', path.join(home, 'unrelated-bin'));
-            vi.stubEnv('NVM_BIN', platform === 'darwin' ? nvmBin(home) : undefined);
-            if (platform === 'linux') process.execPath = path.join(nvmBin(home), 'node');
+            vi.stubEnv('NVM_BIN', source === 'inherited NVM_BIN' ? nvmBin(home) : undefined);
+            process.execPath = source === 'running Node'
+              ? path.join(nvmBin(home), 'node')
+              : path.join(home, 'Cindy.app', 'Contents', 'MacOS', 'Cindy');
           },
         });
         const binDir = nvmBin(homeDir);
@@ -395,7 +405,7 @@ describe('Feishu local CLI Node port', () => {
       }
     });
 
-    it.each(['another version', 'workspace prefix', 'escaped executable', 'missing Node'])(
+    it.each(['another version', 'workspace prefix', 'untrusted shell prefix', 'PATH-only prefix', 'escaped executable', 'missing Node'])(
       'ignores %s and does not fall back to PATH',
       async (scenario) => {
         const spawnFn = versionSpawn();
@@ -403,14 +413,17 @@ describe('Feishu local CLI Node port', () => {
           platform: 'linux',
           spawnFn,
           managedBinaryPath: null,
+          shellNvmBin: scenario === 'untrusted shell prefix' ? home => path.join(home, 'workspace', 'bin') : undefined,
           configureHome: (home) => {
             const workspaceBin = path.join(home, 'workspace', 'bin');
-            vi.stubEnv('PATH', workspaceBin);
-            vi.stubEnv('NVM_BIN', scenario === 'workspace prefix' ? workspaceBin : nvmBin(home));
+            vi.stubEnv('PATH', scenario === 'PATH-only prefix' ? nvmBin(home) : workspaceBin);
+            const inheritedBin = scenario === 'workspace prefix' ? workspaceBin : nvmBin(home);
+            vi.stubEnv('NVM_BIN', scenario === 'PATH-only prefix' || scenario === 'untrusted shell prefix' ? undefined : inheritedBin);
           },
         });
         const workspaceBin = path.join(homeDir, 'workspace', 'bin');
         await writeInstall(workspaceBin);
+        if (scenario === 'PATH-only prefix') await writeInstall(nvmBin(homeDir));
         if (scenario === 'another version') await writeInstall(nvmBin(homeDir, 'v25.0.0'));
         if (scenario === 'missing Node') {
           await fs.mkdir(nvmBin(homeDir), { recursive: true });

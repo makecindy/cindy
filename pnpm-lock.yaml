@@ -422,9 +422,6 @@ importers:
       exceljs:
         specifier: ^4.4.0
         version: 4.4.0
-      fix-path:
-        specifier: ^5.0.0
-        version: 5.0.0
       gifenc:
         specifier: 1.0.3
         version: 1.0.3
@@ -530,6 +527,9 @@ importers:
       sharp:
         specifier: ^0.35.0
         version: 0.35.3(@types/node@25.9.5)
+      shell-env:
+        specifier: ^4.0.3
+        version: 4.0.3
       sherpa-onnx-node:
         specifier: 1.13.8
         version: 1.13.8
@@ -542,6 +542,9 @@ importers:
       sortablejs:
         specifier: ^1.15.6
         version: 1.15.7
+      strip-ansi:
+        specifier: ^7.2.0
+        version: 7.2.0
       tailwind-merge:
         specifier: ^2.6.0
         version: 2.6.1
@@ -705,12 +708,12 @@ importers:
       '@cindy/browser-control-runtime':
         specifier: workspace:*
         version: link:../../packages/browser-control-runtime
-      '@cindy/file-browser-core':
-        specifier: workspace:*
-        version: link:../../packages/file-browser-core
       '@cindy/device-link':
         specifier: workspace:*
         version: link:../../packages/device-link
+      '@cindy/file-browser-core':
+        specifier: workspace:*
+        version: link:../../packages/file-browser-core
       '@cindy/maker-core':
         specifier: workspace:*
         version: link:../../packages/maker-core
@@ -8327,10 +8330,6 @@ packages:
   fix-dts-default-cjs-exports@1.0.1:
     resolution: {integrity: sha512-pVIECanWFC61Hzl2+oOCtoJ3F17kglZC/6N94eRWycFgBH35hHx0Li604ZIzhseh97mf2p0cv7vVrOZGoqhlEg==}
 
-  fix-path@5.0.0:
-    resolution: {integrity: sha512-erEWGGCN7RIu1bXTCfNVpVBdm0f5mwcbeja+4QXiEZzIQukP401sbpu8gd3Ny1vS34YNeswyMO0TdT2tP5OlHA==}
-    engines: {node: '>=20'}
-
   flat-cache@4.0.1:
     resolution: {integrity: sha512-f7ccFPK3SXFHpx15UIGyRJ/FJQctuKZ0zVuN3frBo4HnK3cay9VEW0R6yPYFHC0AgqhukPzKjq22t5DmAyqGyw==}
     engines: {node: '>=16'}
@@ -11211,10 +11210,6 @@ packages:
 
   shell-env@4.0.3:
     resolution: {integrity: sha512-Ioe5h+hCDZ7pKL5+JGzbtPvZ5ESMHePZ8nLxohlDL+twmlcmutttMhRkrQOed8DeLT8mkYBgbwZfohe8pqaA3g==}
-    engines: {node: ^12.20.0 || ^14.13.1 || >=16.0.0}
-
-  shell-path@3.1.0:
-    resolution: {integrity: sha512-s/9q9PEtcRmDTz69+cJ3yYBAe9yGrL7e46gm2bU4pQ9N48ecPK9QrGFnLwYgb4smOHskx4PL7wCNMktW2AoD+g==}
     engines: {node: ^12.20.0 || ^14.13.1 || >=16.0.0}
 
   shell-quote@1.10.0:
@@ -19916,11 +19911,6 @@ snapshots:
       mlly: 1.8.2
       rollup: 4.62.2(patch_hash=7ef53ca5a7e44d41cdbc0e10ea0475c928bddf13ad769cf15628579d0c4bfc98)
 
-  fix-path@5.0.0:
-    dependencies:
-      shell-path: 3.1.0
-      strip-ansi: 7.2.0
-
   flat-cache@4.0.1:
     dependencies:
       flatted: 3.4.2
@@ -23455,10 +23445,6 @@ snapshots:
       default-shell: 2.2.0
       execa: 5.1.1
       strip-ansi: 7.2.0
-
-  shell-path@3.1.0:
-    dependencies:
-      shell-env: 4.0.3
 
   shell-quote@1.10.0: {}
 
