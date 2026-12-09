@@ -10,6 +10,8 @@ import { evictDeviceProviders, fetchDeviceProviders, retainedProviderModelKey, t
 import { blockedSessionModelAtSend } from '@/session/sessionModelAtSend';
 import { isPendingPlainText } from '@/session/outboxBackgroundSend';
 import { buildOutboxItem } from '@/session/sessionOutbox';
+import { createComposerVoiceDictationMarks } from '@/session/composerVoiceDictation';
+import { captureOutboxTimelineAnchor, isDurableOutboxHandedOff } from '@/session/durableOutbox';
 import { incomingShareSlotOrder } from '@/session/mobileLocalAttachmentUpload';
 import { composerDocumentProjectedText, emptyComposerDocument, normalizeComposerDocument, reconcileComposerProjectedText, serializeComposerDocument, textComposerDocument } from '@/session/composerDocument';
 import { captureNewSessionOwner } from '@/session/newSessionForm';
@@ -110,13 +112,20 @@ function existingHarness(args = 'target') {
     params: {} as Record<string, string | string[] | undefined>,
     outboxSessionAliveRef: { current: 'existing-task' }, getMobileAuthOwner: () => ({}), isMobileAuthOwnerCurrent: () => true,
     maker: { goal: { set: vi.fn(async () => {}), clear: vi.fn(async () => {}), getStatus: vi.fn(async () => ({ status: 'active', objective: 'target' })) } },
-    remoteSessionStore: { setGoalStatus: vi.fn(), acquireSessionMessageWork: vi.fn(() => ({ release })), getSessionDeviceId: () => 'host' }, setContextSheetView: vi.fn(), setContextSheetOpen: vi.fn(),
+    remoteSessionStore: {
+      setGoalStatus: vi.fn(), acquireSessionMessageWork: vi.fn(() => ({ release })), getSessionDeviceId: () => 'host',
+      getInputProjection: () => ({ pendingQueue: [], steeringQueueClientIds: [], queueAbortPending: false }),
+      isSessionRunning: () => false, getPendingInteractions: () => [], isCurrentReplyStreaming: () => false,
+    }, setContextSheetView: vi.fn(), setContextSheetOpen: vi.fn(),
+    getCurrentMobileOutboxRecords: () => [], isDurableOutboxHandedOff, sideChatBoundary: null, messageHandoffActive: false,
+    captureOutboxTimelineAnchor, latestMessagesRef: { current: [] }, historyView: { view: { getSnapshot: () => null } },
     setGoalRestore: vi.fn(), router: { setParams: vi.fn() }, composerDocumentRef: { current: initial },
     composerInputRef: { current: { blur: vi.fn() } },
     setComposerVoiceHoldArmed: vi.fn(),
     Keyboard: { dismiss: vi.fn() },
     composerDocumentsEqual: (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b),
     applyComposerDocument: vi.fn(), normalizeComposerDocument, humanizeRemoteError,
+    voiceDictationMarks: createComposerVoiceDictationMarks(), voiceDictationScope: () => 'existing-task',
     composerDraftHydrated: true, voiceState: 'idle', slashCommandsRef: { current: [] }, queueEditingRef: { current: null }, messageEditingRef: { current: null }, messageEditSubmittingRef: { current: false },
     composerDocumentProjectedText, serializeComposerDocument, reconcileComposerProjectedText, emptyComposerDocument,
     canUseComposer: true, canConfigureSessionModel: true, attachments: [] as unknown[], attachmentsRef: { current: [] as unknown[] }, pendingUploads: [],

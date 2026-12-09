@@ -155,6 +155,9 @@
     }
   },
   "localAgent": {
+    "nativePermissions": "Lokale App · Vollzugriff",
+    "clientPermissions": "Lokale App · Nur App-Werkzeuge",
+    "permissionsManaged": "Die lokale App verwaltet die Berechtigungen für diese Aufgabe.",
     "createVisibleSessions": "Sichtbare Sitzungen in Cindy erstellen",
     "createVisibleSessionsHint": "Gilt für Sitzungen, die diese App ab sofort öffnet. Nachrichten werden in Cindy gespeichert; vorhandene Sitzungen bleiben beim Ausschalten erhalten.",
     "saveFailed": "Diese Einstellung konnte nicht gespeichert werden. Versuche es erneut.",
@@ -5990,59 +5993,66 @@
     "memory": {
       "migrationPending": "Die Speichereinstellungen warten auf die Migration.",
       "title": "Gedächtnis",
-      "description": "Ermöglicht arbeitsbereichsbezogene Erinnerungen. Nach einer Einstellungsänderung musst du normalerweise eine neue Agent-Sitzung starten, damit sie wirksam wird. Wenn die Erinnerungsfunktion Probleme macht, klicke auf „Zurücksetzen“ oder schalte sie aus.",
+      "description": "Damit merken sich Agents über Sitzungen hinweg, was dich und deine Projekte betrifft. Erinnerungen werden nur auf diesem Computer gespeichert. Änderungen am Schalter werden ab der nächsten Agent-Sitzung wirksam.",
+      "entries": {
+        "open": "Erinnerungen ansehen",
+        "title": "Gespeicherte Erinnerungen",
+        "description": "Erinnerungen unter „Über dich“ gelten in jedem Projekt. Die Erinnerungen eines Projekts gelten nur in diesem Repository oder Ordner. Änderungen und Löschungen werden ab der nächsten Agent-Sitzung wirksam.",
+        "disabledNotice": "Das Cindy-Gedächtnis ist aus. Erinnerungen werden weder gelesen noch gespeichert. Gespeicherte Erinnerungen kannst du weiterhin ansehen, bearbeiten und löschen.",
+        "scope": "Auswählen, welche Erinnerungen angezeigt werden",
+        "userScope": "Über dich",
+        "userScopeNote": "Gilt in jedem Projekt",
+        "deleteConfirm": "Cindy wird sich nicht mehr auf „{{title}}“ beziehen.",
+        "changed": "Cindy hat diese Erinnerung gerade aktualisiert"
+      },
       "maker": {
         "label": "Cindy",
-        "description": "Erinnerungen werden über den Agent-Eintrag verwaltet, nicht für jedes Modell einzeln. Claude Code- und Codex-Sitzungen können Erinnerungen im selben Arbeitsverzeichnis gemeinsam nutzen.",
+        "description": "Gemeinsam genutzt von Claude Code, Codex und Pi. Ein Gedächtnis über dich und eines für jedes Projekt.",
         "toggleAria": "Cindy-Gedächtnis umschalten",
-        "resetAria": "Cindy-Erinnerungen zurücksetzen",
+        "resetAria": "Cindy-Erinnerungen löschen",
         "resetConfirm": {
-          "title": "Cindy-Erinnerungen zurücksetzen?",
-          "description": "Dadurch werden alle Cindy-Erinnerungen in sämtlichen Projekten dauerhaft gelöscht (gespeichert unter user-data, nicht in deinen Repos). Diese Aktion kann nicht rückgängig gemacht werden.",
-          "confirm": "Zurücksetzen",
+          "title": "Cindy-Erinnerungen löschen?",
+          "description": "Dadurch werden die Erinnerungen über dich und die aller Projekte dauerhaft gelöscht. Sie lassen sich nicht wiederherstellen. Die Erinnerungen deiner Freunde und die Dateien in deinen Projekten bleiben unberührt.",
+          "confirm": "Erinnerungen löschen",
           "cancel": "Abbrechen"
         },
         "toast": {
-          "enabled": "Cindy-Gedächtnis aktiviert",
-          "disabled": "Cindy-Gedächtnis deaktiviert",
-          "deferredSuffix": " — laufende Codex-Sitzungen übernehmen dies nach Abschluss ihrer aktuellen Aufgabe",
-          "toggleFailed": "Cindy-Gedächtnis konnte nicht umgeschaltet werden",
-          "resetSuccess_one": "Cindy-Erinnerungen zurückgesetzt — {{count}} Arbeitsverzeichnis entfernt",
-          "resetSuccess_other": "Cindy-Erinnerungen zurückgesetzt — {{count}} Arbeitsverzeichnisse entfernt",
-          "resetFailed": "Cindy-Erinnerungen konnten nicht zurückgesetzt werden"
+          "enabled": "Cindy-Gedächtnis eingeschaltet",
+          "disabled": "Cindy-Gedächtnis ausgeschaltet",
+          "deferredSuffix": " — laufende Codex-Sitzungen übernehmen dies nach Abschluss ihres aktuellen Durchgangs",
+          "toggleFailed": "Der Schalter für das Cindy-Gedächtnis konnte nicht geändert werden",
+          "resetSuccess_one": "Cindy-Erinnerungen gelöscht",
+          "resetSuccess_other": "Cindy-Erinnerungen gelöscht",
+          "resetFailed": "Cindy-Erinnerungen konnten nicht gelöscht werden"
         }
       },
       "agents": {
         "claude-code": {
           "label": "Claude Code",
-          "description": "Alle Modelle, die über den Claude Code-Eintrag verwendet werden, teilen dasselbe Gedächtnis."
+          "description": "Wenn das Cindy-Gedächtnis aus ist, nutzt Claude Code sein eigenes, integriertes Gedächtnis."
         },
         "codex": {
           "label": "Codex",
-          "description": "Alle Modelle, die über den Codex-Eintrag verwendet werden, teilen dasselbe Gedächtnis."
-        },
-        "pi": {
-          "label": "Pi",
-          "description": "Speichert komprimierte Zusammenfassungen langer Sitzungen im Cindy-Gedächtnis für künftige Pi-Sitzungen."
+          "description": "Wenn das Cindy-Gedächtnis aus ist, nutzt Codex sein eigenes, integriertes Gedächtnis."
         }
       },
       "agent": {
         "toggleAria": "Gedächtnis für {{label}} umschalten",
-        "resetAria": "Erinnerungen für {{label}} zurücksetzen",
+        "resetAria": "Erinnerungen von {{label}} löschen",
         "toast": {
-          "enabled": "Gedächtnis für {{label}} aktiviert",
-          "disabled": "Gedächtnis für {{label}} deaktiviert",
+          "enabled": "Gedächtnis von {{label}} eingeschaltet",
+          "disabled": "Gedächtnis von {{label}} ausgeschaltet",
           "takesEffectSuffix": " – wird ab der nächsten Agent-Sitzung wirksam",
-          "toggleFailed": "Gedächtniseinstellung konnte nicht aktualisiert werden",
-          "resetSuccess_one": "Erinnerungen für {{label}} zurückgesetzt — {{count}} Eintrag entfernt",
-          "resetSuccess_other": "Erinnerungen für {{label}} zurückgesetzt — {{count}} Einträge entfernt",
-          "resetSuccessGeneric": "Erinnerungen für {{label}} zurückgesetzt",
-          "resetFailed": "Gedächtnis konnte nicht zurückgesetzt werden"
+          "toggleFailed": "Der Gedächtnisschalter konnte nicht geändert werden",
+          "resetSuccess_one": "Erinnerungen von {{label}} gelöscht — {{count}} Eintrag entfernt",
+          "resetSuccess_other": "Erinnerungen von {{label}} gelöscht — {{count}} Einträge entfernt",
+          "resetSuccessGeneric": "Erinnerungen von {{label}} gelöscht",
+          "resetFailed": "Erinnerungen konnten nicht gelöscht werden"
         },
         "resetConfirm": {
-          "title": "Erinnerungen für {{label}} zurücksetzen?",
-          "description": "Dadurch werden alle Erinnerungen, die {{label}} in jedem Projekt angesammelt hat, dauerhaft gelöscht. Diese Aktion kann nicht rückgängig gemacht werden.",
-          "confirm": "Zurücksetzen",
+          "title": "Erinnerungen von {{label}} löschen?",
+          "description": "Dadurch werden alle eigenen Erinnerungen von {{label}} dauerhaft gelöscht. Sie lassen sich nicht wiederherstellen. Erinnerungen, die {{label}} außerhalb von Cindy gespeichert hat, werden möglicherweise ebenfalls gelöscht.",
+          "confirm": "Erinnerungen löschen",
           "cancel": "Abbrechen"
         }
       },
@@ -7912,8 +7922,8 @@
             "selfTitle": "Cindy auf diesem Computer aktualisieren?",
             "description": "Cindy wird von {{from}} auf {{to}} aktualisiert und auf diesem Gerät neu gestartet. Fernverbindungen werden kurz unterbrochen.",
             "selfDescription": "Cindy wird von {{from}} auf {{to}} aktualisiert und auf diesem Computer neu gestartet.",
-            "busyWarning": "Laufende Aufgaben oder Hintergrundarbeiten auf diesem Gerät werden durch den Neustart unterbrochen.",
-            "selfBusyWarning": "Laufende Aufgaben oder Hintergrundarbeiten auf diesem Computer werden durch den Neustart unterbrochen.",
+            "busyWarning": "Auf diesem Gerät laufen Aufgaben oder Hintergrundarbeiten. Geeignete Gesprächsaufgaben werden nach dem Neustart automatisch fortgesetzt, während Hintergrundbefehle und laufende Generierungen beendet werden.",
+            "selfBusyWarning": "Auf diesem Computer laufen Aufgaben oder Hintergrundarbeiten. Geeignete Gesprächsaufgaben werden nach dem Neustart automatisch fortgesetzt, während Hintergrundbefehle und laufende Generierungen beendet werden.",
             "linuxPermissionHint": "Bei verwalteten Linux-Installationen ist auf dem Zielgerät möglicherweise ein Systempasswort erforderlich.",
             "windowsPermissionHint": "Bei einer Installation in einem geschützten Ordner ist auf dem Zielgerät möglicherweise eine Systemberechtigung erforderlich.",
             "action": "Jetzt aktualisieren"
@@ -8030,7 +8040,26 @@
         "refusedNeedsApproval": "Die Agent-Net-Identität dieses Geräts stimmt nicht mit dem Cloud-Eintrag überein; es wurde auf Device Link zurückgesetzt. Versuchen Sie unten erneut beizutreten oder entfernen Sie dieses Gerät zuerst unter Meine Geräte auf einem anderen Gerät.",
         "refusedRejoin": "Agent-Net erneut beitreten",
         "refusedRejoining": "Trete erneut bei…",
-        "refusedRejoinRequiresRemoval": "Eine ältere Agent-Net-Identität dieses Geräts ist noch aktiv. Entfernen Sie dieses Gerät zuerst auf einem anderen Gerät unter Meine Geräte und klicken Sie dann hier auf Agent-Net erneut beitreten."
+        "refusedRejoinRequiresRemoval": "Eine ältere Agent-Net-Identität dieses Geräts ist noch aktiv. Entfernen Sie dieses Gerät zuerst auf einem anderen Gerät unter Meine Geräte und klicken Sie dann hier auf Agent-Net erneut beitreten.",
+        "unreadableCredentials": {
+          "bannerMessage": "Die lokal verschlüsselten Agent-Net-Anmeldedaten dieses Computers können nicht entschlüsselt werden. Reguläre geteilte Anbieter laufen über Device Link weiter; verschlüsselte Agent-Net-Funktionen sind pausiert.",
+          "bannerMessageOnlyEncrypted": "Die lokal verschlüsselten Agent-Net-Anmeldedaten dieses Computers können nicht entschlüsselt werden. Reine verschlüsselte Verbindungen und Freigaben bleiben pausiert, bis die lokalen Daten zurückgesetzt werden.",
+          "bannerAction": "Sichern & zurücksetzen",
+          "bannerDismiss": "Hinweis schließen",
+          "cardHint": "Der sichere Systemspeicher kann die lokalen verschlüsselten Agent-Net-Dateien auf diesem Computer nicht entschlüsseln (z. B. nach einer Änderung der Windows-Anmeldedaten). Reguläre Device-Link-Verbindungen und geteilte Anbieter funktionieren weiter; sichere und setze die lokalen Daten zurück, um Agent-Net wiederherzustellen.",
+          "cardHintOnlyEncrypted": "Der sichere Systemspeicher kann die lokalen verschlüsselten Agent-Net-Dateien nicht entschlüsseln. Da der Modus für rein verschlüsselte Verbindungen aktiv ist, bleiben Verbindungen und Freigaben pausiert, bis du die lokalen Daten sicherst und zurücksetzt.",
+          "cardAction": "Lokale Anmeldedaten sichern & zurücksetzen",
+          "dialogTitle": "Lokale Agent-Net-Anmeldedaten sichern & zurücksetzen",
+          "dialogIntro": "Der sichere Systemspeicher kann die lokal verschlüsselten Agent-Net-Dateien auf diesem Computer nicht entschlüsseln.",
+          "dialogStepBackup": "Unlesbare verschlüsselte Dateien werden auf diesem Computer als .bak-Sicherungen umbenannt und nicht gelöscht.",
+          "dialogStepRegenerate": "Cindy erstellt neue lokale Agent-Net-Anmeldedaten und verbindet dieses Gerät automatisch neu.",
+          "dialogStepReshare": "Zuvor beigetretene private verschlüsselte Freigaben müssen eventuell erneut hinzugefügt werden; reguläre geteilte Anbieter funktionieren weiter.",
+          "dialogOnlyEncryptedNote": "Der Modus für rein verschlüsselte Verbindungen bleibt aktiv, bis die lokalen Anmeldedaten zurückgesetzt wurden.",
+          "confirmAction": "Anmeldedaten sichern & zurücksetzen",
+          "resetting": "Wird zurückgesetzt…",
+          "resetDone": "Unlesbare Anmeldedaten gesichert; Neuverbindung gestartet",
+          "resetFailed": "Lokale Agent-Net-Anmeldedaten konnten nicht zurückgesetzt werden"
+        }
       },
       "sshAccess": {
         "title": "Meinen anderen Geräten erlauben, sich per SSH mit diesem Computer zu verbinden",
@@ -8282,7 +8311,7 @@
         "hostNote": "Aktualisieren Sie den Cindy-Hintergrunddienst über den Paketmanager oder die Kommandozeile des Computers. Den Pi-Kernel verwalten Sie in den Remote-Einstellungen.",
         "openRemoteSettings": "Remote-Einstellungen öffnen",
         "availableNote": "Update von {{current}} auf {{target}} verfügbar. Jetzt aktualisieren lädt die Version herunter und startet Cindy neu.",
-        "busyHint": "Auf diesem Gerät laufen derzeit Aufgaben oder Hintergrundarbeiten. Ein sofortiges Update unterbricht sie; Gesprächsaufgaben lassen sich danach über „Aufgabe fortsetzen“ weiterführen.",
+        "busyHint": "Auf diesem Gerät laufen Aufgaben oder Hintergrundarbeiten. Geeignete Gesprächsaufgaben werden nach dem Update automatisch fortgesetzt, während Hintergrundbefehle und laufende Generierungen beendet werden.",
         "downloadingNote": "{{version}} wird auf diesem Gerät heruntergeladen. Cindy startet danach automatisch neu. Sie können dieses Fenster schließen.",
         "relaunchingNote": "Neustart zur Installation von {{version}}. Die Verbindung wird kurz unterbrochen.",
         "upToDateNote": "Version {{version}} ist bereits aktuell im Update-Kanal dieses Geräts.",
@@ -8297,11 +8326,11 @@
         "installNow": "Jetzt auf {{version}} aktualisieren",
         "done": "Fertig",
         "activityIdle": "Derzeit laufen keine Aufgaben. Bereit für das Update.",
-        "activityTasksOnly_one": "Derzeit ist {{count}} Aufgabe in Bearbeitung. Durch den Neustart wird sie kurz unterbrochen und lässt sich nach dem Update über „Aufgabe fortsetzen“ weiterführen.",
-        "activityTasksOnly_other": "Derzeit sind {{count}} Aufgaben in Bearbeitung. Durch den Neustart werden sie kurz unterbrochen und lassen sich nach dem Update jeweils über „Aufgabe fortsetzen“ weiterführen.",
-        "activityTasksAndBackground_one": "Derzeit laufen {{count}} Aufgabe sowie Hintergrundarbeit (Befehle, Generierung oder Zeitpläne). Die Aufgabe lässt sich nach dem Update fortsetzen; Hintergrundbefehle und laufende Generierungen werden beendet.",
-        "activityTasksAndBackground_other": "Derzeit laufen {{count}} Aufgaben sowie Hintergrundarbeit (Befehle, Generierung oder Zeitpläne). Aufgaben lassen sich nach dem Update fortsetzen; Hintergrundbefehle und laufende Generierungen werden beendet.",
-        "activityBackgroundOnly": "Es laufen keine Gesprächsaufgaben, aber Hintergrundbefehle, Generierungen oder geplante Läufe sind aktiv und werden beim Neustart beendet.",
+        "activityTasksOnly_one": "{{count}} aktive Aufgabe(n). Geeignete Aufgaben werden nach dem Neustart automatisch fortgesetzt.",
+        "activityTasksOnly_other": "{{count}} aktive Aufgabe(n). Geeignete Aufgaben werden nach dem Neustart automatisch fortgesetzt.",
+        "activityTasksAndBackground_one": "Derzeit laufen {{count}} Aufgabe sowie Hintergrundarbeit (Befehle, Generierung oder Hintergrundskripte). Geeignete Gesprächsaufgaben werden nach dem Update automatisch fortgesetzt, während Hintergrundbefehle und laufende Generierungen beendet werden.",
+        "activityTasksAndBackground_other": "Derzeit laufen {{count}} Aufgaben sowie Hintergrundarbeit (Befehle, Generierung oder Hintergrundskripte). Geeignete Gesprächsaufgaben werden nach dem Update automatisch fortgesetzt, während Hintergrundbefehle und laufende Generierungen beendet werden.",
+        "activityBackgroundOnly": "Es laufen keine Gesprächsaufgaben, aber Hintergrundbefehle, laufende Generierungen oder Hintergrundskripte sind aktiv und werden beim Neustart beendet.",
         "cloudHost": {
           "statusUpdating": "Wird aktualisiert",
           "statusBlocked": "Derzeit nicht möglich",
@@ -9042,6 +9071,10 @@
         "globalOccupied": "Bereits von einer anderen App verwendet. Wähle eine andere Kombination."
       },
       "items": {
+        "away-guard": {
+          "label": "Sichtschutz öffnen",
+          "description": "Verdeckt die Bildschirme nach 3 Sekunden, damit die Arbeit während deiner Abwesenheit weitergeht. Lokale Eingaben sperren den Mac. Ab macOS 14."
+        },
         "region-screenshot": {
           "label": "Screenshot",
           "description": "Erstelle in einer beliebigen App einen Screenshot, füge Anmerkungen hinzu, hefte ihn auf dem Bildschirm an oder sende ihn an {{appName}}"
@@ -10272,6 +10305,11 @@
         "mcpUi": "Interaktive Seiten in der Unterhaltung anzeigen",
         "mcpUiDomains": "Netzwerkdomains der Seiten: {{domains}}",
         "mcpAppOnly": "Nur Seite",
+        "pageBrowserFeatureSummary": "Einige Seiten verwenden folgende Funktionen: {{features}}.",
+        "pageBrowserFeatureDetail": "Diese Funktionen beschleunigen Berechnungen auf der Seite. Die bisherigen Berechtigungen bestimmen weiterhin, welche Dateien das Plugin lesen und welche Websites es erreichen kann.",
+        "pageBrowserFeatures": "{{page}}: {{features}}",
+        "pageWorker": "Hintergrundthreads",
+        "pageWasm": "WASM",
         "uiPageAccess": "Seiten: {{pages}}; Domains: {{domains}}; für Seiten verfügbare Tools: {{tools}}",
         "uiHost": "Oberflächen und Host-Aktionen in Cindy bereitstellen",
         "uiHostAccess": "{{subject}}: {{access}}",
@@ -10997,6 +11035,9 @@
           "CONTRIBUTION_REVISION_STALE": "Die Zielversion hat sich geändert. Aktualisiere die Ansicht, prüfe die Version und bereite sie dann ausdrücklich erneut vor.",
           "RELEASE_VERSION_CONFLICT": "Diese Version kann ihren bestehenden Laufzeitinhalt nicht ersetzen. Aktualisiere die Plugin-Version vor dem Einreichen.",
           "PLUGIN_GHOST_ID_CONFLICT": "Diese Plugin-Kennung wird bereits verwendet. Wähle für ein neues Plugin eine andere Kennung oder melde dich mit dem ursprünglichen Veröffentlichungskonto an, um das bestehende Plugin zu aktualisieren.",
+          "PLUGIN_GHOST_ID_RESERVED": "Diese Plugin-ID ist reserviert. Verwende in ghost.json eine ID ohne das Präfix cindy- und installiere das aktualisierte Paket erneut.",
+          "PUBLISH_GHOST_ID_INVALID": "Eine neue Plugin-ID muss mit einem Buchstaben beginnen. Ändere die ID in ghost.json und installiere das aktualisierte Paket erneut.",
+          "PLUGIN_AUTHOR_UNVERIFIED": "Die Autorenschaft des Plugins wurde noch nicht bestätigt. Wende dich vor dem Einreichen an die Administration.",
           "CONTRIBUTION_OPERATION_NOT_FOUND": "Dieses Konto kann diese Einreichung nicht anzeigen.",
           "PRECONDITION_FAILED": "Dieses Plugin kann derzeit nicht zur Prüfung eingereicht werden.",
           "PERSONAL_CONTEXT_REQUIRED": "Melde dich an, um Plugins zu verwalten, die du beim öffentlichen Marktplatz einreichst.",
@@ -11041,7 +11082,7 @@
         "releaseSha": "SHA-256 des Release-Pakets",
         "uploadedSha": "SHA-256 des hochgeladenen Pakets",
         "publishPlugin": "Plugin veröffentlichen",
-        "chooseLocal": "Wähle ein lokal installiertes Plugin, das du entwickelt hast, prüfe seine Version und reiche es zur Prüfung ein.",
+        "chooseLocal": "Wähle ein selbst entwickeltes Plugin auf diesem Gerät, prüfe die Version und reiche es zur Community-Prüfung ein.",
         "noLocalPlugins": "Noch keine Plugins installiert. Installiere und nutze zuerst ein Plugin, das du entwickelt hast.",
         "noPublishablePlugins": "Keine installierten Plugins zur Veröffentlichung verfügbar. Installiere und nutze ein Plugin, das du entwickelt hast, und prüfe dann in den Details seine Installationsidentität und die Freigabe der Berechtigungen.",
         "unavailable": {
@@ -11074,7 +11115,7 @@
         "loadMoreVersions": "Weitere Versionen laden",
         "notSubmitted": "Nicht zur Prüfung eingereicht",
         "publishingVersion": "Version zur Prüfung · {{version}}",
-        "refreshSummary": "Veröffentlichungsübersicht aktualisieren",
+        "refreshSummary": "Erneut prüfen",
         "versionConsumedHint": "Sobald eine Einreichung zur Prüfung angenommen wurde, kann ihre Versionsnummer nicht erneut verwendet werden, auch nicht nach Abbruch oder Ablehnung.",
         "cancelReview": "Diese Prüfung abbrechen",
         "cancelReviewTitle": "Prüfung von {{name}} {{version}} abbrechen?",
@@ -11808,6 +11849,9 @@
     "completeSignIn": "Anmeldung abschließen",
     "preparing": "Anmeldung wird vorbereitet",
     "preparingSubtitle": "Verfügbare Methoden für diese Region werden geladen",
+    "recoveringTitle": "Anmeldung wird wiederhergestellt",
+    "recoveringSubtitle": "Deine gespeicherte Anmeldung bleibt erhalten und wird bei Verbindung automatisch fortgesetzt",
+    "signInAnotherWay": "Anderes Konto verwenden",
     "unavailable": "Anmeldung derzeit nicht möglich",
     "hostUnavailable": {
       "title": "Cindy-Hintergrunddienst startet nicht",
@@ -13129,8 +13173,10 @@
       "preparingTooltip": "Neuere Version wird vorbereitet…",
       "preparingAria": "Neuere Version wird vorbereitet, bitte warten",
       "confirmTitle": "Eine Aufgabe läuft noch",
-      "confirmBusyHint": "Ein Neustart unterbricht sie",
-      "confirmBusyActivities": "Ein Neustart unterbricht {{activities}}.",
+      "confirmBusyHint": "Geeignete Gesprächsaufgaben werden nach dem Neustart automatisch fortgesetzt; Hintergrundbefehle und laufende Generierungen werden beendet",
+      "confirmBusyActivities": "Ein Neustart beendet {{activities}}.",
+      "confirmBusyResumable": "Nach dem Neustart wird geeignete Arbeit automatisch fortgesetzt: {{activities}}.",
+      "confirmBusyMixed": "Nach dem Neustart wird geeignete Arbeit automatisch fortgesetzt: {{resumable}}. Beendet wird: {{nonResumable}}.",
       "activityJoiner": ", ",
       "activityJoinerPair": " und ",
       "activityJoinerLast": " und ",
@@ -13149,9 +13195,9 @@
       },
       "confirmButton": "App trotzdem neu starten",
       "cancel": "Abbrechen",
-      "confirmTooltip": "Eine Aufgabe läuft noch – ein Neustart unterbricht sie",
+      "confirmTooltip": "Aufgaben laufen noch — Geeignete Gesprächsaufgaben werden nach dem Neustart automatisch fortgesetzt, Hintergrundarbeit wird beendet",
       "cancelTooltip": "Abbrechen",
-      "confirmAria": "Trotzdem neu starten und das Update anwenden; die laufende Aufgabe wird unterbrochen",
+      "confirmAria": "Neu starten und Update anwenden; Geeignete Gesprächsaufgaben werden automatisch fortgesetzt, Hintergrundarbeit wird beendet",
       "cancelAria": "Update abbrechen",
       "dismiss": "Später",
       "dismissAria": "Update-Banner vorerst schließen"
@@ -13199,8 +13245,8 @@
     "agentInstall": {
       "title": "{{appName}} auf {{version}} aktualisieren?",
       "versions": "Update von {{from}} auf {{to}}. Nach deiner Bestätigung lädt {{appName}} es mit dem integrierten Updater herunter, installiert es und startet neu.",
-      "otherTasks": "{{count}} weitere Aufgabe(n) laufen und werden durch den Neustart unterbrochen. Klicke danach in jeder Aufgabe auf „Fortsetzen“, um weiterzumachen.",
-      "backgroundWork": "Auch Hintergrundarbeit läuft (z. B. Hintergrundbefehle, Mediengenerierung, Subagents oder Automatisierungen) und wird durch den Neustart unterbrochen.",
+      "otherTasks": "{{count}} aktive Aufgabe(n). Geeignete Aufgaben werden nach dem Neustart automatisch fortgesetzt.",
+      "backgroundWork": "Hintergrundarbeit läuft ebenfalls (z. B. Hintergrundbefehle, Mediengenerierung, Subagents oder Hintergrundskripte) und wird durch den Neustart beendet.",
       "noOtherTasks": "Es laufen keine weiteren Aufgaben.",
       "thisTask": "Diese Aufgabe startet mit {{appName}} neu, sobald die aktuelle Antwort fertig ist.",
       "remote": "Smartphones und andere Remote-Verbindungen werden beim Neustart kurz getrennt. Verbinde dich erneut, um das Ergebnis in dieser Aufgabe zu sehen.",
@@ -13382,7 +13428,8 @@
       "unread": "Ungelesenes Ergebnis",
       "outputs": "Ergebnisse",
       "outputMeta": "{{time}} · {{task}}",
-      "openFailed": "Datei konnte nicht geöffnet werden"
+      "openFailed": "Datei konnte nicht geöffnet werden",
+      "tabTitle": "Überblick"
     },
     "remoteSettings": {
       "empty": "Hier ist noch nichts.",
@@ -14031,7 +14078,8 @@
           "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Einige Anhänge wurden {{name}} wegen eines Downloadfehlers und der maximalen Anzahl an Anhängen nicht übermittelt. Sende die für diese Anfrage benötigten Anhänge erneut.",
           "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}, verbinde dein Cindy, damit Cindy für dich arbeiten kann (gerade ist kein Cindy von dir online).",
           "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}}, wähle einen Computer für diese Gruppe, um die Anfrage fortzusetzen.",
-          "GROUP_ASSISTANT_DEVICE_OFFLINE": "Der von {{name}} für diese Gruppe gewählte Computer ist offline."
+          "GROUP_ASSISTANT_DEVICE_OFFLINE": "Der von {{name}} für diese Gruppe gewählte Computer ist offline.",
+          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} kann hier nicht antworten: Das aktuelle Modell unterstützt keinen schreibgeschützten Projektzugriff. Der Besitzer des Freundes kann es für diese Gruppe auf ein Codex-, Claude-Code- oder Pi-Modell auf seinem Computer umstellen."
         }
       },
       "settings": {
@@ -14612,6 +14660,15 @@
           "release": "Release",
           "repo": "Repository"
         }
+      },
+      "failureHint": {
+        "title": "Fehlgeschlagene Antworten",
+        "one": "{{name}} konnte nicht antworten",
+        "oneAnonymous": "1 fehlgeschlagene Antwort",
+        "many_one": "{{count}} fehlgeschlagene Antwort",
+        "many_other": "{{count}} fehlgeschlagene Antworten",
+        "inlineMany": "{{names}} und {{count}} Begleiter konnten nicht antworten",
+        "dismissAll": "Alle löschen"
       }
     },
     "joined": {
@@ -14667,6 +14724,7 @@
       "unavailableHint": "Auf diesem Computer oder Ausführungsziel nicht verfügbar. Richte zuerst die Verbindung oder den Systemzugriff ein.",
       "notOnThisComputer": "Auf diesem Computer nicht verfügbar",
       "empty_toolset": "Auf diesem Ausführungsziel sind keine integrierten Tools verfügbar.",
+      "mcpLoadFailed": "Die MCP-Serverliste konnte nicht geladen werden.",
       "empty_mcp": "Es wurden keine eigenen MCP-Server hinzugefügt.",
       "empty_skill": "Keine Skills zur Auswahl verfügbar.",
       "inputHandoff": {
@@ -14851,7 +14909,10 @@
     "learning": {
       "memory": "Gemerkt: {{title}}",
       "skillCreated": "Skill erstellt: {{title}}",
-      "skillUpdated": "Skill aktualisiert: {{title}}"
+      "skillUpdated": "Skill aktualisiert: {{title}}",
+      "memoryReads_one": "{{count}} Erinnerung gelesen",
+      "memoryReads_other": "{{count}} Erinnerungen gelesen",
+      "memoryScopeProject": "Projekt"
     },
     "cloud": {
       "homeLabel": "Hauptcomputer",
@@ -15249,7 +15310,8 @@
         "standardOptionHint": "Ca. {{price}}/Min. · Standard-Stufe, schnelle Antwort, nutzungsbasiert",
         "proOptionHint": "Ca. {{price}}/Min. · Pro-Stufe, besseres Verständnis, nutzungsbasiert",
         "byokHint": "Du kannst auch deinen eigenen API-Schlüssel nutzen (OpenAI, Alibaba Cloud Model Studio, Zhipu GLM oder kompatible Proxys).",
-        "manageByok": "Eigener API-Schlüssel"
+        "manageByok": "Eigener API-Schlüssel",
+        "repeatAfterReconnect": "Verbindung wiederhergestellt. Sag das eben Gesagte noch einmal."
       },
       "openConversation": "Gespräch öffnen",
       "dragFloatingBar": "Zum Verschieben ziehen, zum Zurücksetzen doppelklicken",
@@ -15350,7 +15412,10 @@
         "send": "Diese Nachricht wurde nicht angenommen. Dein Text bleibt unten erhalten.",
         "speech": "Die Antwort konnte nicht vorgelesen werden. Die Textantwort bleibt im Gespräch.",
         "guideOutdated": "Die Spracheinstellungen des Modells wurden geändert. Öffne die Spracheinstellungen und versuche es erneut.",
-        "speechTimeout": "Zeitüberschreitung bei der Sprachantwort"
+        "speechTimeout": "Zeitüberschreitung bei der Sprachantwort",
+        "modelUnavailable": "Auf dem entfernten Computer ist kein Sprachmodell eingerichtet. Prüfe dort Einstellungen → Sprache.",
+        "unsupportedHost": "Der entfernte Computer unterstützt keine entfernten Sprachanrufe. Aktualisiere dort die App und versuche es erneut.",
+        "hostOffline": "Der entfernte Computer ist offline oder getrennt. Stelle die Verbindung wieder her und versuche es erneut."
       },
       "voiceIdHint": "Gib eine Stimmen-ID ein, die für dieses Anbieterkonto verfügbar ist.",
       "speed": "Sprechgeschwindigkeit",
@@ -15443,6 +15508,55 @@
       "aria": "Auswahl des Hintergrundbilds für den Freund",
       "followApp": "Wie App",
       "followAppHint": "Folgt derzeit dem App-Hintergrundbild: {{name}}"
+    },
+    "workspace": {
+      "needsYou": "Benötigt dich",
+      "inProgress": "In Arbeit",
+      "openInMain": "In Hauptansicht öffnen",
+      "prevTask": "Vorherige Aufgabe",
+      "nextTask": "Nächste Aufgabe",
+      "summaryNeedsYou_one": "{{count}} benötigt dich",
+      "summaryNeedsYou_other": "{{count}} benötigen dich",
+      "summaryInProgress_one": "{{count}} in Arbeit",
+      "summaryInProgress_other": "{{count}} in Arbeit",
+      "summaryTotal_one": "{{count}} aktuelle Aufgabe",
+      "summaryTotal_other": "{{count}} aktuelle Aufgaben",
+      "summaryIdle": "Keine aktiven Aufgaben",
+      "emptyTitle": "Noch keine Aufgaben",
+      "emptyHint": "Aufgaben dieses Partners erscheinen hier, damit du Fortschritt verfolgen oder direkt antworten kannst.",
+      "showMoreCount_one": "{{count}} weitere anzeigen",
+      "showMoreCount_other": "{{count}} weitere anzeigen",
+      "nestedCount_one": "{{count}} Aufgabe",
+      "nestedCount_other": "{{count}} Aufgaben",
+      "viewAllTasks_one": "Alle {{count}} anzeigen",
+      "viewAllTasks_other": "Alle {{count}} anzeigen",
+      "collapseNested": "Partneraufgaben einklappen",
+      "separateWindowNotice": "Öffne diese Aufgabe im Hauptfenster für Live-Fortschritt.",
+      "addAutomation": "Neu",
+      "noAutomations": "Noch keine Automatisierungen",
+      "channelsSubtitle": "Verbundene Messaging-Plattformen für {{name}}",
+      "manage": "Verwalten",
+      "channelsEmptyTitle": "Keine Messaging-Plattformen verbunden",
+      "channelsEmptyHint": "Verbinde Feishu, WeChat, Telegram oder Discord für externe Chats.",
+      "connectChannel": "Verbinden",
+      "memorySubtitle": "Gemerkte Präferenzen und Kontext von {{name}}",
+      "memorySearchPlaceholder": "Erinnerungen durchsuchen…",
+      "memoryEmptyTitle": "Noch keine Erinnerungen",
+      "memoryEmptyHint": "Regeln und Kontext aus Gesprächen erscheinen hier.",
+      "outputsEmptyTitle": "Noch keine Ausgaben",
+      "outputsEmptyHint": "Verknüpfte Pull Requests und erzeugte Dateien erscheinen hier.",
+      "viewAllShort": "Alle",
+      "prevShort": "Zurück",
+      "nextShort": "Weiter",
+      "homeChat": "Hauptchat",
+      "homeChatWithPartner": "{{name}} Hauptchat",
+      "done": "Abgeschlossen",
+      "planned": "Geplant",
+      "summaryDone_one": "{{count}} abgeschlossen",
+      "summaryDone_other": "{{count}} abgeschlossen",
+      "metaSource": "Quelle",
+      "metaWorkspace": "Arbeitsbereich",
+      "metaGoal": "Ziel"
     }
   },
   "common": {
@@ -17435,7 +17549,13 @@
       "saveEdit": "Text speichern"
     },
     "sharedProviderCredential": {
-      "description": "Diese Aufgabe nutzt einen geteilten Anbieter. Was der Agent liest, läuft daher über den Computer der freigebenden Person oder einen anderen von ihr bereitgestellten Computer. Dieser Schritt kann Zugangsdaten (wie Schlüssel oder .env) betreffen und erfordert deine Bestätigung. „Für diese Sitzung immer erlauben“ überspringt weitere Bestätigungen für Zugangsdaten beim geteilten Anbieter in dieser Aufgabe. Wenn du den Berechtigungsmodus oder Planmodus änderst oder Cindy beendest, ist erneut eine Bestätigung erforderlich."
+      "description": "Diese Aufgabe nutzt einen geteilten Anbieter. Was der Agent liest, läuft daher über den Computer der freigebenden Person oder einen anderen von ihr bereitgestellten Computer. Dieser Schritt kann Zugangsdaten (wie Schlüssel oder .env) betreffen und erfordert deine Bestätigung. „Für diese Sitzung immer erlauben“ überspringt weitere Bestätigungen für Zugangsdaten beim geteilten Anbieter in dieser Aufgabe. Wenn du den Berechtigungsmodus oder Planmodus änderst oder Cindy beendest, ist erneut eine Bestätigung erforderlich.",
+      "descriptionWithOwner": "Diese Aufgabe nutzt einen von {{name}} geteilten Anbieter. Was der Agent liest, läuft daher über den Computer der freigebenden Person oder einen anderen von ihr bereitgestellten Computer. Dieser Schritt kann Zugangsdaten (wie Schlüssel oder .env) betreffen und erfordert deine Bestätigung.",
+      "sessionApprovalHint": "Überspringt weitere Bestätigungen für Zugangsdaten in dieser Aufgabe. Bei Wechsel des Berechtigungs- oder Planmodus oder nach dem Beenden von Cindy ist erneut eine Bestätigung erforderlich.",
+      "trustHint": "{{name}} vertrauen, um nicht jedes Mal zu fragen",
+      "trustHintWithProvider": "{{name}} ({{provider}}) vertrauen, um nicht jedes Mal zu fragen",
+      "trustScope": "Gilt nur für diese Freigabe auf diesem Computer. Jederzeit unter „Einstellungen → Anbieter“ änderbar.",
+      "trustAction": "Vertrauen & erlauben"
     },
     "mediaDownload": {
       "title": "Generierte Medien herunterladen?",
@@ -18225,6 +18345,7 @@
       "acpImagePromptTooLarge": "Die Nachricht wurde nicht gesendet. Sende weniger Bilder auf einmal oder verkleinere sie und versuche es erneut.",
       "piRetryHistoryTooLarge": "Deine Nachricht wurde nicht gesendet. Beim Lesen des Verlaufs für den erneuten Versuch wurde das lokale Limit von 16 MiB für einen Datenrahmen überschritten. Du kannst in einer neuen Aufgabe fortfahren.",
       "piRetryHistoryUnavailable": "Deine Nachricht wurde nicht gesendet. Pi konnte den Verlauf, der zum Senden nötig ist, nicht lesen. Du kannst es erneut versuchen oder in einer neuen Aufgabe fortfahren.",
+      "upstreamServerError": "Der Dienst des Modellanbieters meldete einen Fehler (server_error). Diese Antwort wurde nicht abgeschlossen.",
       "upstreamStatusError": "Der Dienst des Modellanbieters meldete einen Fehler (HTTP {{status}}). Diese Antwort wurde nicht abgeschlossen.",
       "messageNotSent": "Deine Nachricht wurde nicht gesendet.",
       "sharedTurnBusy": "Deine Nachricht wurde nicht gesendet. Der Computer, auf dem der Agent läuft, bearbeitet noch die vorherige Nachricht. Versuche es gleich noch einmal.",
@@ -18325,6 +18446,7 @@
       "overloadBusyNoRetryWithProvider": "{{provider}} ist vorübergehend ausgelastet und hat keine freie Kapazität. Versuche es später erneut oder wechsle das Modell.",
       "streamInterruptedWithProvider": "Die Antwortübertragung von {{provider}} wurde unterbrochen. Klicke auf „Erneut versuchen“.",
       "streamInterruptedNoRetryWithProvider": "Die Antwortübertragung von {{provider}} wurde unterbrochen. Bitte versuche es später erneut.",
+      "upstreamServerErrorWithProvider": "Der Dienst von {{provider}} meldete einen Fehler (server_error). Diese Antwort wurde nicht abgeschlossen.",
       "upstreamStatusErrorWithProvider": "Der Dienst von {{provider}} meldete einen Fehler (HTTP {{status}}). Diese Antwort wurde nicht abgeschlossen.",
       "modelAccessDeniedWithProvider": "Dein {{provider}}-Konto hat keinen Zugriff auf dieses Modell. Wechsle das Modell oder prüfe die Zugriffsrechte.",
       "providerQuotaExhaustedWithProvider": "Dein {{provider}}-Konto hat nicht genügend Kontingent oder Guthaben. Bitte prüfe dein Konto.",
@@ -19325,6 +19447,10 @@
       "expandFields": "Aufklappen",
       "collapseFields": "Einklappen",
       "formSyncFailed": "Kartenänderungen wurden nicht synchronisiert. Prüfe die Verbindung und bearbeite weiter; die Nachricht wurde nicht gesendet.",
+      "actionSlow": "Das Netzwerk ist langsam. Wird weiter bearbeitet…",
+      "actionUnconfirmed": "Der letzte Klick wurde nicht bestätigt. Du kannst es erneut versuchen.",
+      "actionRejected": "Diese Aktion wurde nicht ausgeführt. Versuche es erneut.",
+      "actionNotSent": "Diese Aktion konnte nicht gesendet werden. Prüfe die Verbindung und versuche es erneut.",
       "attachmentNotAdded": "Anhang wurde nicht hinzugefügt. Wähle die Datei erneut aus.",
       "linkOpenFailed": "Link konnte nicht geöffnet werden",
       "modelSelectFailed": "Das Modell wurde nicht geändert. Bitte erneut auswählen.",
@@ -19335,7 +19461,6 @@
       "mailRemoveAttachment": "{{name}} entfernen",
       "mailUpdated": "Entwurf aktualisiert (schreibgeschützt)",
       "mailLegacy": "Entwurfsverlauf (schreibgeschützt)",
-      "mailSending": "Wird gesendet…",
       "taskAutoArchived": "„{{title}}“ archiviert",
       "taskAutoArchivedUndo": "Rückgängig",
       "taskAutoArchivePending": "Wird beim Verlassen dieser Aufgabe archiviert",
@@ -19462,6 +19587,17 @@
         "needsAction": "Wartet auf dich",
         "error": "Fehler",
         "idle": "Inaktiv"
+      },
+      "replyAccess": {
+        "offSent": "Nachricht gesendet, aber dieser Computer erlaubt keine Steuerung durch Geräte mit demselben Konto, daher können keine Antworten zurückkommen.",
+        "offNotSent": "Nicht gesendet. Der andere Computer nutzt eine ältere Version und kann sie nur empfangen, wenn dieser Computer die Steuerung durch Geräte mit demselben Konto erlaubt.",
+        "revokedSent": "Nachricht gesendet, aber du hast diesem Computer die Steuerung entzogen, daher können keine Antworten zurückkommen.",
+        "revokedNotSent": "Nicht gesendet. Der andere Computer nutzt eine ältere Version und kann sie erst empfangen, wenn du seine Steuerung dieses Computers wiederherstellst.",
+        "allow": "Steuerung erlauben",
+        "restore": "Steuerung wiederherstellen",
+        "grantedSent": "Erlaubt. Antworten können jetzt hier ankommen.",
+        "grantedNotSent": "Erlaubt. Bitte diese Aufgabe, es erneut zu senden.",
+        "failed": "Die Einstellung konnte nicht geändert werden. Versuche es später erneut."
       }
     },
     "botTaskLetter": {
@@ -19972,10 +20108,11 @@
         "expand": "Dieses Gerät ausklappen"
       },
       "deviceView": {
-        "label": "Listenansicht",
-        "list": "Eine Liste",
         "devices": "Nach Gerät",
-        "moreDevices": "Weitere Geräte"
+        "moreDevices": "Weitere Geräte",
+        "deviceBar": "Geräteleiste",
+        "barShown": "Einblenden",
+        "barHidden": "Ausblenden"
       },
       "foldAll": {
         "collapseGroups": "Alle Gruppen einklappen",
@@ -21134,6 +21271,9 @@
     "remotePiNotFoundHint": "Die Pi-Sitzung auf dem ausgewählten Remotecomputer hat diesen Fehler während des Durchlaufs gemeldet. Prüfe dort die Pi-Protokolle und die Modellverbindung.",
     "billingWait": "Guthaben oder Abonnement noch nicht wieder verfügbar. Sende nach der Wiederherstellung über diese Verbindung eine Nachricht, damit geplante Aufgaben fortgesetzt werden.",
     "prTrigger": {
+      "githubReviewHint": "Review-Aktivität umfasst keine gewöhnlichen Kommentare in der PR-Unterhaltung. Ohne GitHub-App-Ereignisse können auch Antworten in bestehenden Review-Diskussionen fehlen.",
+      "githubHookTimedHint": "Geplante Prüfungen lesen nur den PR-Status. Das Prüfskript läuft bei der gewählten Änderung. Wähle Aktivität, um es bei jeder geplanten Prüfung auszuführen.",
+      "githubHookEventHint": "Das Prüfskript läuft nur bei der gewählten Änderung. Wähle Aktivität, damit das Skript PR-Ereignisse filtert, und aktiviere geplante Prüfungen für regelmäßige Durchläufe.",
       "fallback": "Ohne GitHub-App-Benachrichtigungen wird weiterhin regelmäßig geprüft.",
       "label": "PR / MR",
       "url": "PR- oder MR-URL",
@@ -21343,6 +21483,9 @@
       "manualTrigger": "Manueller Auslöser",
       "deferredBanner": "{{reason}} · seit {{since}} {{count}}× aufgeschoben",
       "recentRuns": "LETZTE AUSFÜHRUNGEN · {{count}}",
+      "runsBreakdown": "{{executed}} ausgeführt · {{skipped}} übersprungen",
+      "totalTokensSummary": "Gesamt {{tokens}} Tokens",
+      "highRoundsNotice": "Hohe Ausführungsfrequenz ({{count}})",
       "noRunsHeading": "Noch keine Ausführungen",
       "noRunsHint": "Klicke auf „Jetzt ausführen“ oder warte auf den nächsten geplanten Zeitpunkt.",
       "runsLoadFailed": "Laden fehlgeschlagen: {{error}}",
@@ -21375,6 +21518,7 @@
       "boundPluginEngineTaskLocationRecovery": "Die Automatisierung kann am Standort der Plug-in-Engine der verknüpften Aufgabe nicht ausgeführt werden. Verschiebe die Engine der Aufgabe auf einen unterstützten Computer oder verknüpfe eine kompatible Aufgabe.",
       "boundPluginEngineModelRecovery": "Die Modelleinstellungen der Automatisierung passen nicht zur Plug-in-Engine der verknüpften Aufgabe. Stelle die Automatisierung so ein, dass sie das Modell der Aufgabe verwendet.",
       "queueWaitTimeoutRecovery": "Die Wartezeit ist abgelaufen, bevor die Eingabe gesendet wurde. Sobald die Zielsitzung frei ist, wähle {{action}}, um sie auszuführen.",
+      "prHookStatusOnlyRecovery": "In diesem Durchlauf wurde nur der PR-Status geprüft; das Prüfskript wurde nicht ausgeführt. Es läuft bei der gewählten Änderung. Wähle Aktivität als Auslöser, um es in jedem Durchlauf auszuführen.",
       "automationHost": {
         "notSelected": "Für dieses Plugin wurde noch kein Automatisierungsrechner ausgewählt.",
         "mismatch": "Dieser Rechner ist nicht der ausgewählte Automatisierungsrechner.",
@@ -23630,10 +23774,10 @@
         "dirUnavailable": "Der Ordner auf {{device}} ist vorübergehend nicht verfügbar. Prüfe die Verbindung oder das Netzlaufwerk und versuche es erneut. Der Worker wurde nicht erstellt."
       },
       "memberLabel": "Mitglied",
-      "temporaryWorker": "Temporärer Worker",
+      "plainWorker": "Worker",
       "companionHint": "Nutzt Modell, Speicher, Skills und Fähigkeiten dieses Partners.",
       "enableBotCollabTitle": "Zusammenarbeit mit {{name}} starten",
-      "enableBotCollabDescription": "Erstellt eine eigene Zusammenarbeitsaufgabe unter Leitung von {{name}} mit einem Partner oder temporären Worker.",
+      "enableBotCollabDescription": "Erstellt eine eigene Zusammenarbeitsaufgabe unter Leitung von {{name}} mit einem Partner oder Worker.",
       "companionLeadDefaultTitle": "{{name}} · Zusammenarbeit",
       "companionGoalLabel": "Woran wollt ihr gemeinsam arbeiten?",
       "carrySourceContext": "Letzten Chat mit {{name}} mitnehmen ({{count}} Nachr.)",
@@ -25714,8 +25858,8 @@
     "sharedTaskReadOnly": "Nur der Besitzer der Sitzung kann mit dieser Karte interagieren.",
     "retry": "Neu laden",
     "loadFailed": "Die App konnte nicht geladen werden. Prüfe die Verbindung und lade sie neu.",
-    "updateRequired": "Dieser Computer unterstützt MCP Apps noch nicht. Aktualisiere Cindy auf diesem Computer und versuch es erneut.",
-    "appName": "MCP App",
+    "updateRequired": "Dieser Computer unterstützt interaktive Ansichten noch nicht. Aktualisiere Cindy auf diesem Computer und versuch es erneut.",
+    "appName": "Interaktive Ansicht",
     "cardTitle": "{{title}}",
     "messageSource": "Gesendet von $t(mcpApps.appName) „{{name}}“",
     "serverId": "MCP-Server-ID: {{id}}",
@@ -25730,6 +25874,7 @@
     "pluginRevoked": "Das Plugin wurde deaktiviert oder geändert. Diese Seite ist nicht mehr verfügbar.",
     "invalidCspDomain": "Die Vorschau wurde blockiert, weil die Inhaltssicherheitsrichtlinie der App eine ungültige Domain enthält.",
     "pluginCspRejected": "Die Seite hat eine nicht deklarierte Domain angefordert und wurde blockiert.",
+    "openOnPluginComputer": "Öffne diese Seite auf dem Computer, auf dem dieses Plugin läuft.",
     "filesOnExecutionComputer": "Dateiinhalt auf dem ausführenden Computer anzeigen",
     "awaitingApproval": "Wartet auf deine Genehmigung",
     "pendingApprovals": "{{count}} ausstehende Genehmigungen",

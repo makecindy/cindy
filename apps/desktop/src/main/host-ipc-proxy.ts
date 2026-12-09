@@ -90,6 +90,7 @@ const GROUP_SCHEDULE_CHANNELS = new Set([
 ]);
 
 const HOST_STOPPING = 'host_stopping';
+const STARTUP_AUTO_RESUME_SUMMARY = 'local-db:sessions:startup-auto-resume-summary';
 
 export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
   const doFetch = deps.fetch ?? fetch;
@@ -334,7 +335,14 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
   ): Promise<unknown> {
     const instance = explicitInstance ?? instanceId ?? (await attach());
     if (!instance) throw createIpcError('CONNECTION_FAILED', 'Host is not reachable');
-    const { entries: offered, focusConfirmation } = await negotiated(instance);
+    const { entries: offered, focusConfirmation } = await negotiated(instance).catch(error => {
+      if (entry.channel.startsWith('billing:') && entry.access === 'write') {
+        document?.signal.throwIfAborted();
+        if (error instanceof ReattachNeeded) forgetFailedWrite(error);
+        throw unsupported(entry);
+      }
+      throw error;
+    });
     if (GROUP_SCHEDULE_CHANNELS.has(entry.channel)) {
       const extended = findHostIpcEntry(`${entry.channel}:v2`);
       if (extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) {
@@ -349,7 +357,10 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     }
     const fingerprint = hostIpcFingerprint(entry);
     document?.signal.throwIfAborted();
-    if (offered.get(entry.channel) !== fingerprint || mismatched.has(entry.channel)) throw unsupported(entry);
+    if (offered.get(entry.channel) !== fingerprint || mismatched.has(entry.channel)) {
+      if (entry.channel === STARTUP_AUTO_RESUME_SUMMARY) return { mode: 'disabled', count: 0 };
+      throw unsupported(entry);
+    }
     let wireEnd = args.length;
     while (wireEnd > 0 && args[wireEnd - 1] === undefined) wireEnd -= 1;
     let trimmed = wireEnd === args.length ? args : args.slice(0, wireEnd);
@@ -536,7 +547,9 @@ export function registerHostIpcProxies(input: {
     return document;
   }
   for (const entry of entries) {
-    if (typeof input.admit[entry.sender] !== 'function') throw new Error(`No sender admission for ${entry.sender}`);
+    if (!Object.prototype.hasOwnProperty.call(input.admit, entry.sender) || typeof input.admit[entry.sender] !== 'function') {
+      throw new Error(`No sender admission for ${entry.sender}`);
+    }
     if (entry.ipcKind === 'event' && typeof input.ipcMain.on !== 'function') {
       throw new Error(`ipcMain.on is required for event entry ${entry.channel}`);
     }
@@ -590,6 +603,9 @@ export function registerHostIpcProxies(input: {
     input.ipcMain.removeHandler(entry.channel);
     rawHandle(entry.channel, async (event, ...args) => {
       admit(event);
+      if (entry.channel === 'maker:schedule:feishu-delivery' && (args[1] !== undefined || args.length > 2)) {
+        throw createIpcError('INVALID_PARAMS', 'Delivery confirmation is unavailable in Host client mode');
+      }
       const current = currentDocument(event.sender);
       if (entry === outboxCommand) {
         const command = args[0] as { action?: unknown; owner?: unknown } | undefined;

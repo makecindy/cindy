@@ -219,7 +219,8 @@ export function createHostSessionControl(ports: {
       const origin: AgentInputQueuedMessage['origin'] = params.remoteSender?.kind === 'session'
         ? { kind: 'session', senderSessionId: params.remoteSender.senderSessionId,
           ...(params.remoteSender.senderMessageClientId ? { senderMessageClientId: params.remoteSender.senderMessageClientId } : {}),
-          displayText: text, ...(params.remoteSender.senderSessionTitle ? { senderSessionTitle: params.remoteSender.senderSessionTitle } : {}) }
+          displayText: text, ...(params.remoteSender.senderSessionTitle ? { senderSessionTitle: params.remoteSender.senderSessionTitle } : {}),
+          ...(params.remoteSender.replyUnavailable ? { replyUnavailable: true as const } : {}) }
         : params.callerSessionId
           ? { kind: 'session', senderSessionId: params.callerSessionId,
             ...(localSenderMessageClientId ? { senderMessageClientId: localSenderMessageClientId } : {}),

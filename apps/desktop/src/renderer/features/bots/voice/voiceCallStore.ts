@@ -16,11 +16,18 @@ export type VoiceCallSlot = {
 export type VoiceCallSummary = {
   open: boolean;
   botName: string | null;
+  deviceId: string | null;
   sessionId: string | null;
   callId: string | null;
 };
 
-const CLOSED: VoiceCallSummary = { open: false, botName: null, sessionId: null, callId: null };
+const CLOSED: VoiceCallSummary = {
+  open: false,
+  botName: null,
+  deviceId: null,
+  sessionId: null,
+  callId: null,
+};
 
 export type FloatingVoiceSurfaceState = {
   popoverSide: FloatingVoicePopoverSide;
@@ -49,14 +56,22 @@ function notify(listeners: Set<() => void>): void {
 function setStatus(next: VoiceCallStatus | null): void {
   status = next;
   const open = next?.open ?? false;
+  const deviceId = next?.bot.deviceId ?? null;
   if (
     summary.open !== open ||
+    summary.deviceId !== deviceId ||
     summary.sessionId !== (next?.sessionId ?? null) ||
     summary.callId !== (next?.callId ?? null) ||
     summary.botName !== (next?.bot.name ?? null)
   )
     summary = next
-      ? { open, botName: next.bot.name, sessionId: next.sessionId, callId: next.callId }
+      ? {
+          open,
+          botName: next.bot.name,
+          deviceId,
+          sessionId: next.sessionId,
+          callId: next.callId,
+        }
       : CLOSED;
   notify(statusListeners);
 }

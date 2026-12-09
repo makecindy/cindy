@@ -492,6 +492,11 @@ describe('shared plugin engine quota & Claude cold/unavailable recovery', () => 
 
     state.owner++;
     state.group = { members: [{ kind: 'device', agentDeviceId: 'peer-1', providerId: 'acp-plugin:antigravity:agy' }] };
+    expect(await readProviderShareQuota('acp-plugin:antigravity:agy')).toEqual(quota);
+    expect(remote).not.toHaveBeenCalled();
+
+    state.owner++;
+    state.group = { members: [{ kind: 'device', agentDeviceId: 'peer-1', providerId: 'xd' }] };
     remote.mockResolvedValue({
       state: 'ready',
       updatedAt: now,
@@ -508,7 +513,7 @@ describe('shared plugin engine quota & Claude cold/unavailable recovery', () => 
         },
       ],
     });
-    const groupQuota = await readProviderShareQuota('acp-plugin:antigravity:agy');
+    const groupQuota = await readProviderShareQuota('xd');
     expect(groupQuota.accounts[0]?.windows).toEqual([
       {
         kind: 'week',

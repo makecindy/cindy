@@ -1,6 +1,7 @@
 import { assertSshInputFields, assertSshQueuedInput, currentSshEnqueue, runWithSshDispatch } from '../ssh/task-dispatch.ts';
 import { dispatchExclusiveTurn } from './exclusive-turn-dispatch.js';
 import { markManualInterrupt, isKnownOrcaWorkerSession } from '../../../desktop/src/main/maker-ipc/orcaManualInterrupt.ts';
+import { createHostSessionAbort } from './session-stop.ts';
 import { holdError, releaseFailure } from './profile-hold.ts';
 import { withSessionRouteLock } from '../../../desktop/src/main/localDb/sessionRouteLock.ts';
 import { AgentInputCoordinator } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
@@ -161,6 +162,7 @@ export function createInputQueue(deps) {
     const routeStartup = new AbortController();
     if (profileHold) routeStartup.abort(holdError(profileHold.reason));
     const states = new Map();
+    const companionResourceRefreshes = new Map();
     const schedulePreparations = new Map();
     const scheduleDiscardWatchers = new Map();
     const scheduleAdmissions = new Map();
@@ -258,6 +260,12 @@ export function createInputQueue(deps) {
     function refuseWhileHeld() {
       if (profileHold) throw holdError(profileHold.reason);
     }
+    function assertLearnRevisionAvailable(id) {
+      if (deps.isLearnRevisionIsolated?.(id)) {
+        throwIpcError('PRECONDITION_FAILED', 'Previous Learn work has not drained; retry shortly');
+      }
+    }
+    const assertLearnRevisionSendAvailable = deps.assertLearnRevisionSendAvailable ?? assertLearnRevisionAvailable;
     function holdIfHeld(id) {
       if (profileHold) holdTaskForProfile(coordinator, id);
       if (deps.isWorktreeProvisioningBlocked?.(id)) {
@@ -438,12 +446,19 @@ export function createInputQueue(deps) {
         return orcaTerminal ? autoResume.autoResumeBookkeeping.stashOrcaSuppressedTerminal(id, orcaTerminal) : false;
       },
       assertCurrent, isCurrent,
-      prepareUnhealthySession: deps.createContextRecoveryRollover ? async id => {
+      prepareUnhealthySession: async id => {
         assertCurrent();
-        const rebuilt = await rollover.prepareUnhealthySession(id);
+        const refresh = companionResourceRefreshes.get(id);
+        if (refresh) {
+          refuseWhileHeld();
+          const refreshed = await executor.refreshRuntimeIfIdle(id);
+          assertCurrent();
+          if (refreshed && companionResourceRefreshes.get(id) === refresh) companionResourceRefreshes.delete(id);
+        }
+        const rebuilt = await rollover?.prepareUnhealthySession(id);
         assertCurrent();
         return rebuilt;
-      } : undefined,
+      },
       getRecoveryRollover: deps.createContextRecoveryRollover ? () => rollover : deps.getRecoveryRollover,
       prepareUserMessage: attachments?.prepareUserMessage,
       isClearBoundaryCurrent: (id, boundary, generation) => coordinator.getClearBoundaryMs(id) === boundary
@@ -475,7 +490,7 @@ export function createInputQueue(deps) {
       },
     });
     const mayStartQueuedDispatch = id => !closing && !ownerStopping && !profileHold
-      && !states.get(id)?.removalHolds && deps.mayStartCompanionDispatch?.(id) !== false;
+      && !states.get(id)?.removalHolds && !deps.isLearnRevisionIsolated?.(id) && deps.mayStartCompanionDispatch?.(id) !== false;
     const remoteStartupRecovery = deps.supportsScheduledDeviceAgent === true
       ? {
           isEligible: async (id, signal) => {
@@ -660,6 +675,13 @@ export function createInputQueue(deps) {
       }
       return project(coordinator.getProjection(id));
     }
+    const abortSession = createHostSessionAbort({
+      markManualInterrupt: (id, reason) => { if (isKnownOrcaWorkerSession(id)) markManualInterrupt(id, reason); },
+      pauseGoal: id => profileHold ? undefined : deps.beforeGoalStop?.(id),
+      resetAutoResume: id => autoResume.resetForExplicitStop(id),
+      isLive: id => executor.isRunning(id) || Boolean(deps.getMaker()?.getSession(id)),
+      abortTurn: id => coordinatorDeps.abortSession(id),
+    });
     if (deps.createContextRecoveryRollover) {
       rollover = deps.createContextRecoveryRollover({
         assertCurrent,
@@ -822,6 +844,10 @@ export function createInputQueue(deps) {
       isTurnRecovering: executor.isRecovering,
       isTurnContinuationPending: id => executor.isRecovering(id) || isAutoResumeHeld(id),
       closeRuntime: id => { assertCurrent(); return executor.closeRuntime(id); },
+      refreshCompanionResources(id) {
+        assertCurrent();
+        companionResourceRefreshes.set(id, {});
+      },
       async withTaskInputSuspended(ids, work) {
         assertCurrent();
         const targets = ids.map(stateFor);
@@ -1107,6 +1133,7 @@ export function createInputQueue(deps) {
         forgetGroupInput(id, clientId);
       },
       async enqueue(id, item, handoff, userInputOptions, schedulerContinuation, assertCompanionInput) {
+        assertLearnRevisionAvailable(id);
         assertTaskNotBeingRemoved(id);
         assertTaskAcceptsInput(id);
         const continuationNotQueued = () => throwIpcError(
@@ -1160,6 +1187,7 @@ export function createInputQueue(deps) {
         const assertAdmitted = state => {
           assertCurrent();
           refuseWhileHeld();
+          assertLearnRevisionAvailable(id);
           assertTaskAcceptsInput(id);
           assertDeliveryAccess?.();
           if (closing || state.closed || admission !== state.admission
@@ -1357,9 +1385,12 @@ export function createInputQueue(deps) {
         });
       },
       send(id, message, createOpts, sendOpts) {
+        refuseWhileHeld();
+        assertLearnRevisionSendAvailable(id);
         const signal = inputRouteSignal(id);
         return command(id, () => {
           refuseWhileHeld();
+          assertLearnRevisionSendAvailable(id);
           if (deps.isWorktreeProvisioningBlocked?.(id)) {
             throwIpcError('PRECONDITION_FAILED', 'Worktree is not ready yet; wait or retry worktree creation first');
           }
@@ -1367,6 +1398,7 @@ export function createInputQueue(deps) {
         });
       },
       stop,
+      abortSession,
       stopCompanion: (id, assertAuthority) => stop(id, { keepQueue: false }, undefined, assertAuthority),
       async resume(id, options) {
         if (stateFor(id).closed) return api.projection(id);
@@ -1401,8 +1433,10 @@ export function createInputQueue(deps) {
       }),
       clearError: id => command(id, () => coordinator.clearError(id)),
       steer(id, item, control) {
+        assertLearnRevisionAvailable(id);
         return command(id, async (state, admission) => {
           refuseWhileHeld();
+          assertLearnRevisionAvailable(id);
           assertTaskAcceptsInput(id);
           if (deps.isWorktreeProvisioningBlocked?.(id)) {
             throwIpcError('PRECONDITION_FAILED', 'Worktree is not ready yet; wait or retry worktree creation first');
@@ -1511,6 +1545,7 @@ export function createInputQueue(deps) {
         const boundary = parseControlBoundary(id, opts);
         return mutate(id, () => {
           assertEditBoundary(id, boundary);
+          assertLearnRevisionAvailable(id);
           return coordinator.updateText(id, clientId, text, undefined, undefined, remote,
             remote ? updated => {
               const edited = stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, mobile), true, true);

@@ -16,6 +16,7 @@ import {
   plainTextToTiptapDoc,
   saveDraft,
   type ComposerDraft,
+  clearComposerVoiceDictation,
 } from '@/lib/composerDraftStore';
 import type { AttachedFile } from '@/lib/fileTypes';
 import type { RegionScreenshotComposeRequest } from '../../../shared/regionScreenshot';
@@ -191,6 +192,7 @@ export function applyScreenshotComposeRequest(
       ),
     })
     : i18n.t(`regionScreenshot.prompt.${request.action}`);
+  clearComposerVoiceDictation(NEW_MAKER_DRAFT_KEY);
   saveDraft(NEW_MAKER_DRAFT_KEY, {
     text: plainTextToTiptapDoc(prompt),
     attachments: [attachment],

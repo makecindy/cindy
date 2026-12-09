@@ -19,6 +19,7 @@ import {
   ORCA_REMOTE_WORKER_MODELS_CHANNEL, ORCA_REMOTE_WORKER_OPEN_CHANNEL, ORCA_REMOTE_WORKER_RELEASE_CHANNEL,
 } from '@cindy/device-link';
 import { toolAutoReviewAction } from '@cindy/maker-core';
+import { HOST_IPC_CONTRACT_HEADER, HOST_IPC_FAMILIES, hostIpcFingerprint } from '@cindy/maker-shared/host-ipc-registry';
 import { createOrcaMcpServer } from '@cindy/mcps';
 
 import { commitVolatileAppSession, getActiveAppSession } from '../../../desktop/src/main/appSessionState.ts';
@@ -49,10 +50,15 @@ import { createHostDeviceLink } from '../device-link.ts';
 import { createEventHub } from '../events.mjs';
 import { createHostMessageStore } from '../message-store.ts';
 import { createHostService } from '../service.mjs';
+import { createHostIpcRoute } from '../ipc-route.mjs';
+import { makerWorkerPermissionIpcBindings } from '../ipc-bindings/maker-worker-permission.ts';
 import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
+import { initializeOrcaAcrossDesktopRelease } from '../test-support/orca-permission-initialization.ts';
+import { assertTeamStartCancelledDuringPermissionReload } from '../test-support/orca-team-start-cancellation.ts';
 import { createInputQueue } from './input-queue.mjs';
 import { createHostOrca } from './orca.ts';
 import { createHostOrcaMcp } from './orca-mcp.ts';
+import { createHostProfileCoexistenceMonitor, createHostProfileHoldInput } from './profile-coexistence.ts';
 import { dispatchFactsForTurn, noteLeadDispatchFact } from '../../../desktop/src/main/maker-ipc/orcaDispatchClaims.ts';
 import { createHostRemoteWorker } from './orca-remote-worker.ts';
 import { createHostReviewContextResolver } from './review-context.ts';
@@ -781,6 +787,42 @@ test('controllers share the authoritative Orca team, permission decisions and pe
   });
   await assert.rejects(fs.stat(preferencePath), { code: 'ENOENT' });
 
+  await t.test('a client-mode auto preference seeds an empty Host file and the Lead then creates auto Workers', async () => {
+    const [entry] = HOST_IPC_FAMILIES['maker-worker-permission'];
+    const stamp = { dataOwnerId: ownerId, ownerGeneration: 3 };
+    const route = createHostIpcRoute({ instanceId: 'seed-host', entries: [entry], readOwnerStamp: () => stamp, assertWritable() {},
+      bindings: makerWorkerPermissionIpcBindings({ getWorkerPermissionSeed: () => runtime.orca }) });
+    const sync = async snapshot => {
+      const reply = await route.handle({ channel: entry.channel, caller: 'local-api:test', body: { args: [snapshot], owner: stamp },
+        headers: { 'x-cindy-host-instance': 'seed-host', [HOST_IPC_CONTRACT_HEADER]: hostIpcFingerprint(entry) } });
+      assert.equal(reply.body.ok, true, JSON.stringify(reply.body));
+    };
+    await sync({ workerPermissionMode: 'bypassPermissions', ownerStamp: stamp, selection: null, roles: null });
+    await sync({ workerPermissionMode: 'auto', ownerStamp: { ...stamp, dataOwnerId: 'other-owner' }, selection: null });
+    await sync({ workerPermissionMode: 'auto', ownerStamp: { ...stamp, ownerGeneration: 2 } });
+    await assert.rejects(fs.stat(preferencePath), { code: 'ENOENT' });
+    for (const existing of ['null\n', '"bypassPermissions"\n', '{"mode":"auto"}\n']) {
+      await fs.writeFile(preferencePath, existing);
+      await sync({ workerPermissionMode: 'auto', ownerStamp: stamp });
+      assert.equal(await fs.readFile(preferencePath, 'utf8'), existing);
+      await fs.rm(preferencePath);
+    }
+    await sync({ workerPermissionMode: 'auto', ownerStamp: stamp, selection: null, roles: null });
+    assert.equal(await fs.readFile(preferencePath, 'utf8'), '"auto"\n');
+    await insert('seed-lead');
+    const started = await fromAgent(runtime.mcp, 'seed-lead', 'start_team', {});
+    assert.equal(started.worker_permission_mode, 'auto', JSON.stringify(started));
+    const worker = await fromAgent(runtime.mcp, 'seed-lead', 'create_worker', {
+      role: 'developer', label: 'seed-w', agent: 'codex', model: model.id, provider_id: provider.id,
+    });
+    assert.equal(worker.ok, true, JSON.stringify(worker));
+    assert.equal(sql.prepare('SELECT permission_mode FROM sessions WHERE id = ?').get(worker.worker_session_id).permission_mode, 'auto');
+    await until(() => !runtime.input.isTurnRunning(worker.worker_session_id));
+    assert.equal((await call(desktop, MAKER_INVOKE.SESSION_DISABLE_ORCA, 'seed-lead')).ok, true);
+    await call(desktop, preferenceChannel, resetPreference);
+    await assert.rejects(fs.stat(preferencePath), { code: 'ENOENT' });
+  });
+
   await runtime.input.closeRuntime(second.workerSessionId);
   await t.test('set_worker_runtime rejects ACP Workers before staging a switch or resolving a model group', async () => {
     const before = sql.prepare('SELECT agent_kind, model, provider_id FROM sessions WHERE id = ?').get(second.workerSessionId);
@@ -927,6 +969,186 @@ test('controllers share the authoritative Orca team, permission decisions and pe
   await until(() => sql.prepare('SELECT count(*) AS count FROM messages WHERE client_id = ?').get(heldReportId).count === 1);
   runtime.terminal(runtime.maker.getSession('lead'), 'previous report settled');
   await until(() => !runtime.input.isTurnRunning('lead'));
+
+  await t.test('a profile hold that lands while the seed publishes still leaves this Host on auto after release', async () => {
+    const publishers = { link: fs.link, rename: fs.rename };
+    for (const resume of ['reseed', 'release']) {
+      const published = Promise.withResolvers();
+      const proceed = Promise.withResolvers();
+      const latches = Object.entries(publishers).map(([name, publish]) => t.mock.method(fs, name, async (from, to) => {
+        await publish(from, to);
+        if (to !== preferencePath) return;
+        published.resolve();
+        await proceed.promise;
+      }));
+      const seeding = runtime.orca.seedWorkerPermissionMode('auto');
+      await published.promise;
+      runtime.input.holdForDesktop('Fixture desktop took the profile while the seed published');
+      proceed.resolve();
+      await assert.rejects(seeding, { code: 'PRECONDITION_FAILED' });
+      for (const latch of latches) latch.mock.restore();
+      assert.equal(await runtime.input.releaseDesktopHold(), true);
+      if (resume === 'reseed') assert.equal(await runtime.orca.seedWorkerPermissionMode('auto'), false);
+      assert.equal(await fs.readFile(preferencePath, 'utf8'), '"auto"\n');
+      const lead = `held-seed-lead-${resume}`;
+      await insert(lead);
+      const started = await fromAgent(runtime.mcp, lead, 'start_team', {});
+      assert.equal(started.worker_permission_mode, 'auto', JSON.stringify(started));
+      const worker = await fromAgent(runtime.mcp, lead, 'create_worker', {
+        role: 'developer', label: `held-${resume}`, agent: 'codex', model: model.id, provider_id: provider.id,
+      });
+      assert.equal(worker.ok, true, JSON.stringify(worker));
+      assert.equal(sql.prepare('SELECT permission_mode FROM sessions WHERE id = ?').get(worker.worker_session_id).permission_mode, 'auto');
+      await until(() => !runtime.input.isTurnRunning(worker.worker_session_id));
+      assert.equal((await call(desktop, MAKER_INVOKE.SESSION_DISABLE_ORCA, lead)).ok, true);
+      await call(desktop, preferenceChannel, resetPreference);
+      await assert.rejects(fs.stat(preferencePath), { code: 'ENOENT' });
+    }
+  });
+
+  await t.test('after the desktop leaves, Worker creation waits for the reloaded permission and refuses when it cannot be read', async () => {
+    let desktops = [];
+    let reconciling = false;
+    let releasedCallbacks = 0;
+    const reconcile = Promise.withResolvers();
+    const monitor = createHostProfileCoexistenceMonitor({
+      scan: async () => desktops, registryDir: 'unused', watch: () => ({ close() {} }),
+      message: 'Fixture desktop owns the profile', isCurrent: () => true, log: { warn() {} },
+      input: createHostProfileHoldInput({
+        queue: { isHeldForDesktop: () => runtime.input.isHeldForDesktop(), releaseDesktopHold: () => runtime.input.releaseDesktopHold() },
+        hold: message => runtime.input.holdForDesktop(message),
+        holds: { notify() {} },
+        afterHold() {},
+        mayRelease: async () => true,
+      }),
+      async reconcileWorktreesAfterRelease() {
+        reconciling = true;
+        await reconcile.promise;
+      },
+      getPlugins: () => null,
+      refreshPlugins: () => undefined,
+      setState() {},
+      onInputReleased: () => { releasedCallbacks++; },
+    });
+    t.after(() => monitor.stop());
+    const teamLead = 'stale-permission-team-lead';
+    await insert(teamLead);
+    assert.equal((await fromAgent(runtime.mcp, teamLead, 'start_team', {})).worker_permission_mode, 'bypassPermissions');
+    await until(() => !runtime.input.isTurnRunning(teamLead));
+    const workerModes = () => sql.prepare(`SELECT s.permission_mode AS mode FROM orca_workers w JOIN orca_teams t ON t.id = w.team_id
+      JOIN sessions s ON s.id = w.session_id WHERE t.lead_session_id LIKE 'stale-permission-%'`).all().map(row => row.mode).sort();
+    assert.deepEqual(workerModes(), []);
+
+    const publishers = { link: fs.link, rename: fs.rename };
+    const published = Promise.withResolvers();
+    const proceed = Promise.withResolvers();
+    const publishLatches = Object.entries(publishers).map(([name, publish]) => t.mock.method(fs, name, async (from, to) => {
+      await publish(from, to);
+      if (to !== preferencePath) return;
+      published.resolve();
+      await proceed.promise;
+    }));
+    const seeding = runtime.orca.seedWorkerPermissionMode('auto');
+    await published.promise;
+    desktops = [4242];
+    await monitor.scanNow();
+    assert.equal(runtime.input.isHeldForDesktop(), true);
+    proceed.resolve();
+    await assert.rejects(seeding, { code: 'PRECONDITION_FAILED' });
+    for (const latch of publishLatches) latch.mock.restore();
+    assert.equal(await fs.readFile(preferencePath, 'utf8'), '"auto"\n');
+
+    const readFile = fs.readFile;
+    let reload = null;
+    const readLatch = t.mock.method(fs, 'readFile', async (file, ...rest) => {
+      if (file === preferencePath && reload) {
+        reload.reached.resolve();
+        await reload.gate.promise;
+      }
+      return readFile(file, ...rest);
+    });
+    const attempt = async round => {
+      reload = { reached: Promise.withResolvers(), gate: Promise.withResolvers() };
+      const lead = `stale-permission-new-lead-${round}`;
+      const enableLead = `stale-permission-enable-lead-${round}`;
+      await insert(lead);
+      await insert(enableLead);
+      const settled = [];
+      const requests = [
+        fromAgent(runtime.mcp, teamLead, 'create_worker', {
+          role: 'developer', label: `stale-${round}`, agent: 'codex', model: model.id, provider_id: provider.id,
+        }),
+        fromAgent(runtime.mcp, lead, 'start_team', {}),
+        desktop.invoke(MAKER_INVOKE.SESSION_ENABLE_ORCA, enableLead, {
+          workerAgent: 'codex', model: model.id, providerId: provider.id, label: `enabled-${round}`,
+        }),
+      ].map(request => request.finally(() => settled.push(request)));
+      await Promise.race([reload.reached.promise, Promise.allSettled(requests)]);
+      for (let i = 0; i < 20; i += 1) await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(workerModes(), [], 'no Worker is created from the stale permission');
+      assert.equal(settled.length, 0, 'Worker creation and start_team wait while the permission reloads');
+      return { leads: [lead, enableLead], requests, gate: reload.gate };
+    };
+
+    desktops = [];
+    await until(async () => {
+      await monitor.scanNow();
+      return !runtime.input.isHeldForDesktop() && reconciling;
+    });
+    assert.equal(releasedCallbacks, 0);
+
+    const failed = await attempt('failed');
+    failed.gate.reject(Object.assign(new Error('synthetic unreadable preference'), { code: 'EACCES' }));
+    for (const refused of await Promise.all(failed.requests)) {
+      assert.notEqual(refused.ok, true, JSON.stringify(refused));
+      assert.match(JSON.stringify(refused), /synthetic unreadable preference/);
+    }
+    assert.deepEqual(workerModes(), []);
+
+    const loaded = await attempt('loaded');
+    assert.deepEqual(workerModes(), []);
+    const [worker, started, enabled] = await Promise.all([
+      ...loaded.requests,
+      assertTeamStartCancelledDuringPermissionReload(runtime.orca, failed.leads[0], loaded.gate.resolve),
+    ]);
+    assert.equal(worker.ok, true, JSON.stringify(worker));
+    assert.equal(started.worker_permission_mode, 'auto', JSON.stringify(started));
+    assert.equal(enabled.ok, true, JSON.stringify(enabled));
+    assert.deepEqual(workerModes(), ['auto', 'auto']);
+    assert.equal(releasedCallbacks, 0);
+    readLatch.mock.restore();
+    reconcile.resolve();
+    await until(() => releasedCallbacks === 1);
+
+    await until(() => !runtime.input.isTurnRunning(worker.worker_session_id) && !runtime.input.isTurnRunning(enabled.result.workerSessionId));
+    for (const lead of [teamLead, ...failed.leads, ...loaded.leads]) await call(desktop, MAKER_INVOKE.SESSION_DISABLE_ORCA, lead);
+    await call(desktop, preferenceChannel, resetPreference);
+    await assert.rejects(fs.stat(preferencePath), { code: 'ENOENT' });
+  });
+
+  const verifyHeldStartupPermission = async lead => {
+    await insert(lead);
+    const started = await fromAgent(runtime.mcp, lead, 'start_team', {});
+    assert.equal(started.worker_permission_mode, 'auto', JSON.stringify(started));
+    await until(() => !runtime.input.isTurnRunning(lead));
+    assert.equal((await call(desktop, MAKER_INVOKE.SESSION_DISABLE_ORCA, lead)).ok, true);
+    await call(desktop, preferenceChannel, resetPreference);
+    await assert.rejects(fs.stat(preferencePath), { code: 'ENOENT' });
+  };
+  await t.test('a Host that starts while the desktop holds the profile reloads the Worker permission after release', async () => {
+    await assert.rejects(fs.stat(preferencePath), { code: 'ENOENT' });
+    runtime.input.holdForDesktop('Fixture desktop owned the profile when the Host started');
+    await runtime.orca.initialize();
+    await fs.writeFile(preferencePath, '"auto"\n');
+    assert.equal(await runtime.input.releaseDesktopHold(), true);
+    await verifyHeldStartupPermission('started-under-hold-lead');
+  });
+
+  await t.test('a Worker permission read started during the desktop hold is not authorized by a concurrent release', async t => {
+    runtime.input.holdForDesktop('Fixture desktop owned the profile when the Host started');
+    await initializeOrcaAcrossDesktopRelease(t, preferencePath, runtime.orca.initialize, runtime.input.releaseDesktopHold);
+    await verifyHeldStartupPermission('started-across-hold-release-lead');
+  });
 
   const tablet = await open('tablet', ['session:lead']);
   const desktopWorker = { sessionId: null, input: null, openCount: 0, enqueueCount: 0, inTurn: false, released: false, runtimeClosed: false };
