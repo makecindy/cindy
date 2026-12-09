@@ -59,6 +59,7 @@ function makeHost(
     managedSkills?: Parameters<typeof createRemoteAgentHost>[0]['managedSkills'];
     pluginEngines?: Parameters<typeof createRemoteAgentHost>[0]['pluginEngines'];
     sharedImage?: Pick<Parameters<typeof createRemoteAgentHost>[0], 'generateSharedImage' | 'groupRelay' | 'sharedImageMemberAllowed' | 'reshare'>;
+    decisions?: Pick<Parameters<typeof createRemoteAgentHost>[0], 'decisions' | 'groupRelay' | 'decisionMemberAllowed' | 'reshare'>;
   } = {},
 ) {
   const bindGuestProviderRoute = options.bindGuestProviderRoute === false
@@ -128,6 +129,7 @@ function makeHost(
     isOwnerCurrent: () => options.ownerCurrent?.() ?? true,
     runsRoot,
     ...options.sharedImage,
+    ...options.decisions,
   });
 }
 
@@ -236,6 +238,86 @@ describe('shared image authorization and relay', () => {
         action: 'start', providerId: 'openai-independent', model: 'openai-independent/gpt-image-2',
       })]);
       expect(generateSharedImage).not.toHaveBeenCalled();
+      memberAllowed = false;
+      await expect(host.handle(GUEST, read)).rejects.toThrow();
+    } finally {
+      await host.dispose();
+    }
+  });
+});
+
+describe('remote decisions authorization and relay', () => {
+  const start = {
+    op: 'decisions', action: 'start', requestId: RUN_1,
+    providerId: 'openai', model: 'gpt-6-luna',
+    questions: { q: { type: 'noul', instructions: 'Check' } }, state: 'hello',
+  };
+  const read = { op: 'decisions', action: 'read', requestId: RUN_1 };
+  const outcome = { ok: true as const, model: 'gpt-6-luna', providerId: 'openai', answers: { q: { type: 'noul', noul: 0.9 } } };
+
+  it('allows both same-account owner and authorized guest, and blocks read after revocation', async () => {
+    let allowed = false;
+    const run = vi.fn(async (_request, assertAllowed: () => void) => {
+      assertAllowed();
+      return outcome;
+    });
+    const list = vi.fn(async (_controller, isGuest, isAllowed: (p: string, m: string) => boolean) =>
+      isAllowed('openai', 'gpt-6-luna')
+        ? [{ id: 'gpt-6-luna', providerId: 'openai', name: isGuest ? 'GPT-6 Luna' : 'GPT-6 Luna · OpenAI', modelName: 'GPT-6 Luna', subscription: true }]
+        : []);
+    const host = makeHost([], { providerAllowed: () => allowed, decisions: { decisions: { list, run } } });
+    try {
+      expect(await host.handle(OWNER, { op: 'caps' })).toMatchObject({ decisions: true });
+      await expect(host.handle(OWNER, { op: 'decisions', action: 'list' })).resolves.toEqual({ models: [] });
+      await expect(host.handle(OWNER, start)).rejects.toThrow();
+      expect(run).not.toHaveBeenCalled();
+      allowed = true;
+      await expect(host.handle(OWNER, { op: 'decisions', action: 'list' })).resolves.toMatchObject({
+        models: [{ id: 'gpt-6-luna', name: 'GPT-6 Luna · OpenAI' }],
+      });
+      await expect(host.handle(GUEST, { op: 'decisions', action: 'list' })).resolves.toMatchObject({
+        models: [{ id: 'gpt-6-luna', name: 'GPT-6 Luna' }],
+      });
+      await expect(host.handle(OWNER, start)).resolves.toEqual({ accepted: true });
+      await vi.waitFor(async () => expect(await host.handle(OWNER, read)).toMatchObject({ state: 'complete', model: 'gpt-6-luna' }));
+      allowed = false;
+      await expect(host.handle(OWNER, read)).rejects.toThrow();
+      expect(run).toHaveBeenCalledTimes(1);
+    } finally {
+      await host.dispose();
+    }
+  });
+
+  it('relays guest decision requests across provider-group members that support decisions', async () => {
+    const run = vi.fn(async () => outcome);
+    const invoke = vi.fn(async ([request]) => {
+      if (request.op === 'caps') return { version: 1, maxRuns: 8, uploadChunkBytes: 1024, maxPayloadBytes: 8192, decisions: true };
+      if (request.action === 'start') return { accepted: true };
+      if (request.action === 'release') return {};
+      return { state: 'complete', model: 'gpt-6-luna', providerId: 'member-openai', answers: outcome.answers };
+    });
+    const member = {
+      kind: 'member' as const, sameAccount: true, memberKey: 'member-key', agentDeviceId: 'remote',
+      providerId: 'member-openai',
+    };
+    const plan = vi.fn(async () => member);
+    const groupRelay: NonNullable<Parameters<typeof createRemoteAgentHost>[0]['groupRelay']> = {
+      plan, connect: () => ({ invoke, poller: {} as never }), noteStartFailure: () => false,
+      noteRunFailure: () => false, trackRun: () => ({ setRunning() {}, release() {} }), async forget() {},
+    };
+    let memberAllowed = true;
+    const host = makeHost([], {
+      decisions: {
+        decisions: { list: async () => [], run },
+        groupRelay,
+        decisionMemberAllowed: () => memberAllowed,
+      },
+    });
+    try {
+      await expect(host.handle(GUEST, start)).resolves.toEqual({ accepted: true });
+      await vi.waitFor(async () => expect(await host.handle(GUEST, read)).toMatchObject({ state: 'complete', providerId: 'member-openai' }));
+      expect(invoke).toHaveBeenCalledWith([expect.objectContaining({ op: 'decisions', action: 'start', providerId: 'member-openai', model: 'gpt-6-luna' })]);
+      expect(run).not.toHaveBeenCalled();
       memberAllowed = false;
       await expect(host.handle(GUEST, read)).rejects.toThrow();
     } finally {

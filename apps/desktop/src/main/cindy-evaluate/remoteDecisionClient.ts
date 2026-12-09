@@ -1,0 +1,137 @@
+import { setTimeout as delay } from 'node:timers/promises';
+import { remoteAgentErrorCode, type RemoteAgentRequest } from '@cindy/device-link';
+import { isMemberBudgetPaused } from '../../shared/providerShareBudget.js';
+import type { RemoteDecisionOutcome } from './remoteDecisionJobs.js';
+
+type DecisionsRequest = Extract<RemoteAgentRequest, { op: 'decisions' }>;
+export type RemoteDecisionStart = Extract<DecisionsRequest, { action: 'start' }>;
+type Invoke = (request: DecisionsRequest) => Promise<unknown>;
+
+export interface RemoteHostedDecisionModel {
+  id: string;
+  providerId: string;
+  name: string;
+  modelName: string;
+  subscription: boolean;
+}
+
+const POLL_INTERVAL_MS = 250;
+const MAX_REMOTE_MODELS = 200;
+const KNOWN_BEFORE_SEND_CODES = new Set([
+  'REMOTE_AGENT_PROVIDER_NOT_ALLOWED',
+  'REMOTE_AGENT_RESHARE_NOT_ALLOWED',
+  'REMOTE_AGENT_UNSUPPORTED',
+  'REMOTE_AGENT_PEER_TOO_OLD',
+  'REMOTE_AGENT_BUSY',
+  'REMOTE_AGENT_INVALID',
+  'REMOTE_AGENT_UNAVAILABLE',
+]);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function cleanText(value: unknown, max: number): string {
+  return typeof value === 'string' ? value.trim().slice(0, max) : '';
+}
+
+export async function listRemoteHostedDecisions(
+  invoke: Invoke,
+  options: { relay?: string; reshareKey?: string } = {},
+): Promise<RemoteHostedDecisionModel[]> {
+  const reply = await invoke({
+    op: 'decisions',
+    action: 'list',
+    ...(options.relay ? { relay: options.relay } : {}),
+    ...(options.reshareKey ? { reshareKey: options.reshareKey } : {}),
+  });
+  if (!isRecord(reply) || !Array.isArray(reply.models)) return [];
+  const models: RemoteHostedDecisionModel[] = [];
+  for (const raw of reply.models) {
+    if (models.length >= MAX_REMOTE_MODELS) break;
+    if (!isRecord(raw)) continue;
+    const id = cleanText(raw.id, 512);
+    const providerId = cleanText(raw.providerId, 512);
+    if (!id || !providerId) continue;
+    const modelName = cleanText(raw.modelName, 200) || cleanText(raw.name, 200) || id;
+    const name = cleanText(raw.name, 200) || modelName;
+    models.push({ id, providerId, name, modelName, subscription: raw.subscription === true });
+  }
+  return models;
+}
+
+function failureFromStartError(error: unknown): Extract<RemoteDecisionOutcome, { ok: false }> {
+  if (isMemberBudgetPaused(error)) {
+    return { ok: false, errorCode: 'UPSTREAM_UNAVAILABLE', message: '该共享供应商的模型额度已达上限', retryable: false, outcomeKnown: true };
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  const code = remoteAgentErrorCode(message);
+  if (code === 'REMOTE_AGENT_PROVIDER_NOT_ALLOWED' || code === 'REMOTE_AGENT_RESHARE_NOT_ALLOWED') {
+    return { ok: false, errorCode: 'MODEL_NOT_AUTHORIZED', message: '模型不可用或已停用', retryable: false, outcomeKnown: true };
+  }
+  if (code === 'REMOTE_AGENT_BUSY') {
+    return { ok: false, errorCode: 'BUSY', message: '远程供应商同时处理的判断过多，请稍后再试', retryable: true, outcomeKnown: true };
+  }
+  if (code && KNOWN_BEFORE_SEND_CODES.has(code)) {
+    return { ok: false, errorCode: 'CONNECTION_UNAVAILABLE', message: '远程供应商当前不可用', retryable: false, outcomeKnown: true };
+  }
+  return { ok: false, errorCode: 'SUBMISSION_OUTCOME_UNKNOWN', message: '远程模型的调用结果无法确认，请勿自动重提', retryable: false, outcomeKnown: false };
+}
+
+export async function runRemoteHostedDecision(
+  invoke: Invoke,
+  request: RemoteDecisionStart,
+  signal: AbortSignal,
+): Promise<RemoteDecisionOutcome> {
+  const { requestId } = request;
+  signal.throwIfAborted();
+  let started = false;
+  try {
+    let start: unknown;
+    try {
+      start = await invoke(request);
+    } catch (error) {
+      return failureFromStartError(error);
+    }
+    if (!isRecord(start) || start.accepted !== true) {
+      return { ok: false, errorCode: 'CONNECTION_UNAVAILABLE', message: '远程供应商当前不可用', retryable: false, outcomeKnown: true };
+    }
+    started = true;
+    while (true) {
+      signal.throwIfAborted();
+      let reply: unknown;
+      try {
+        reply = await invoke({ op: 'decisions', action: 'read', requestId });
+      } catch {
+        return { ok: false, errorCode: 'SUBMISSION_OUTCOME_UNKNOWN', message: '远程模型的调用结果无法确认，请勿自动重提', retryable: false, outcomeKnown: false };
+      }
+      signal.throwIfAborted();
+      if (!isRecord(reply)) {
+        return { ok: false, errorCode: 'SUBMISSION_OUTCOME_UNKNOWN', message: '远程模型的调用结果无法确认，请勿自动重提', retryable: false, outcomeKnown: false };
+      }
+      if (reply.state === 'pending') {
+        await delay(POLL_INTERVAL_MS, undefined, { signal });
+        continue;
+      }
+      if (reply.state === 'complete' && isRecord(reply.answers)) {
+        const model = cleanText(reply.model, 512) || request.model;
+        const providerId = cleanText(reply.providerId, 512) || request.providerId;
+        return { ok: true, model, providerId, answers: reply.answers };
+      }
+      if (reply.state === 'failed') {
+        const errorCode = cleanText(reply.errorCode, 64) || 'UPSTREAM_UNAVAILABLE';
+        const message = cleanText(reply.message, 300) || '远程模型出错';
+        const retryable = reply.retryable === true;
+        const outcomeKnown = reply.outcomeKnown === true;
+        return { ok: false, errorCode, message, retryable, outcomeKnown };
+      }
+      return { ok: false, errorCode: 'SUBMISSION_OUTCOME_UNKNOWN', message: '远程模型的调用结果无法确认，请勿自动重提', retryable: false, outcomeKnown: false };
+    }
+  } finally {
+    if (started) {
+      void Promise.resolve()
+        .then(() => invoke({ op: 'decisions', action: 'release', requestId }))
+        .catch(() => undefined);
+    }
+  }
+}
