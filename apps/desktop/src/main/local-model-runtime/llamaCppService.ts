@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createServer } from 'node:net';
+import type { createWindowsLlamaRecovery } from './windowsLlamaRecovery.js';
 import { llamaCppProcessCommand } from './llamaCppProcess.js';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import {
@@ -85,6 +86,7 @@ export function createLlamaCppService(
   contextLimits: () => Record<string, number> = () => ({}),
   validateConnection: () => Promise<void> = async () => {},
   port: number = LLAMACPP_MANAGED_PORT,
+  windowsRecovery?: ReturnType<typeof createWindowsLlamaRecovery>,
 ) {
   const origin = `http://127.0.0.1:${port}`;
   const root = path.join(userDataDir, 'llamacpp-runtime');
@@ -458,7 +460,7 @@ export function createLlamaCppService(
       owner = JSON.parse(await readFile(path.join(root, 'server-owner.json'), 'utf8'));
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
-      throw new Error('BUSY');
+      throw new Error(windowsRecovery ? 'PORT_CONFLICT' : 'BUSY');
     }
     if (
       owner?.identity?.version !== 1 ||
@@ -467,10 +469,10 @@ export function createLlamaCppService(
       owner.identity.port >= 65536 ||
       typeof owner.identity.token !== 'string'
     )
-      throw new Error('BUSY');
+      throw new Error(windowsRecovery ? 'PORT_CONFLICT' : 'BUSY');
     const status = await probeReviewOwnerLiveness(owner.identity);
     if (status === 'ended') return false;
-    if (status !== 'alive') throw new Error('BUSY');
+    if (status !== 'alive') throw new Error(windowsRecovery ? 'PORT_CONFLICT' : 'BUSY');
     if (reload) throw new Error('BUSY');
     const health = await fetch(`${origin}/health`, {
       signal: AbortSignal.any([signal, AbortSignal.timeout(3000)]),
@@ -517,11 +519,19 @@ export function createLlamaCppService(
           const presets = path.join(root, 'models.ini');
           assertWritable();
           await writeFile(presets, preset);
-          await new Promise<void>((resolve, reject) => {
+          const checkPort = () => new Promise<void>((resolve, reject) => {
             const probe = createServer();
-            probe.once('error', () => reject(new Error('PORT_CONFLICT')));
+            probe.once('error', reject);
             probe.listen(port, '127.0.0.1', () => probe.close(() => resolve()));
           });
+          try {
+            await checkPort();
+          } catch (error) {
+            if (!windowsRecovery || (error as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw new Error('PORT_CONFLICT');
+            const record = await readFile(path.join(root, 'server-owner.json'), 'utf8').then(text => JSON.parse(text)).catch(() => null);
+            await windowsRecovery.reclaim(port, record, signal, assertWritable);
+            await checkPort().catch(() => { throw new Error('PORT_CONFLICT'); });
+          }
           signal.throwIfAborted();
           const env = Object.fromEntries(
             Object.entries(process.env).filter(([key]) => {
@@ -597,10 +607,13 @@ export function createLlamaCppService(
                   const ownerFile = path.join(root, 'server-owner.json');
                   const temporary = `${ownerFile}.${randomUUID()}.tmp`;
                   try {
+                    const windowsListener = await windowsRecovery?.capture(port, running.pid, signal);
+                    signal.throwIfAborted();
+                    if (failed || child !== running) throw new Error('START_FAILED');
                     assertWritable();
                     await writeFile(
                       temporary,
-                      JSON.stringify({ identity: proof.identity, preset }),
+                      JSON.stringify({ identity: proof.identity, preset, windowsListener }),
                       {
                         mode: 0o600,
                         flag: 'wx',

@@ -3,6 +3,7 @@ import { lstat, mkdir } from 'node:fs/promises';
 import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { MANAGED_LLAMACPP_PROVIDER_ID } from '../../../desktop/src/shared/llamaCpp.js';
 import { withCrossProcessLock } from '../../../desktop/src/main/device-link/crossProcessLock.js';
+import { createWindowsLlamaRecovery } from '../../../desktop/src/main/local-model-runtime/windowsLlamaRecovery.js';
 import { createLlamaCppService } from '../../../desktop/src/main/local-model-runtime/llamaCppService.js';
 import { createLlamaCppActions } from '../../../desktop/src/main/local-model-runtime/llamaCppIpcCore.js';
 import { assertManagedLlamaCppProvider, ensureManagedLlamaCppProvider } from '../../../desktop/src/main/local-model-runtime/managedLlamaCppProvider.js';
@@ -29,7 +30,8 @@ interface RuntimePorts {
 export function createHostLlamaCppRuntime(ports: RuntimePorts) {
   const root = path.join(ports.profileDir, 'llamacpp-runtime');
   const validate = ports.validateProvider ?? assertManagedLlamaCppProvider;
-  const make = ports.createService ?? (() => createLlamaCppService(ports.profileDir, readModelContextLimits, validate));
+  const make = ports.createService ?? (() => createLlamaCppService(ports.profileDir, readModelContextLimits, validate,
+    undefined, process.platform === 'win32' ? createWindowsLlamaRecovery() : undefined));
   let service: ReturnType<typeof make> | undefined;
   let cleanup: Promise<void> | undefined;
   let generation = 0;
