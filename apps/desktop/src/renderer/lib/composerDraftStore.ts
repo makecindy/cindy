@@ -521,6 +521,13 @@ function cancelPersistDraft(key: string): void {
   persistTimers.delete(key);
 }
 
+export function syncDraftAttachments(sessionId: string): void {
+  const key = draftKey(sessionId);
+  if (isHostComposerDraftBridgeAvailable() && isPersistableDraftKey(sessionId, key)) {
+    void syncBridge.syncAttachmentDiff(sessionId, drafts.get(key)?.attachments ?? []);
+  }
+}
+
 function schedulePersistDraft(sessionId: string, key: string): void {
   if (!isPersistableDraftKey(sessionId, key)) return;
   if (isHostComposerDraftBridgeAvailable()) {

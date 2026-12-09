@@ -51,11 +51,16 @@ describe('remote draft sync loop regression with useAttachments', () => {
     localStorage.clear();
   });
 
-  it('does not loop setText RPCs or re-notify listeners when pasting an image on a remote draft', async () => {
+  it.each([
+    { offlineAtPaste: false },
+    { offlineAtPaste: true },
+  ])('syncs an image without looping setText or re-notifying listeners (offline at paste: $offlineAtPaste)', async ({ offlineAtPaste }) => {
     const remoteListeners = new Set<(push: { deviceId: string; channel: string; payload: unknown }) => void>();
     let remoteRecord: ComposerDraftRecord | null = null;
     let nextRev = 1;
     const setTextCalls: string[] = [];
+    let failAttachmentUpload = offlineAtPaste;
+    let attachmentUploads = 0;
 
     const remoteInvoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
       if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
@@ -80,6 +85,8 @@ describe('remote draft sync loop regression with useAttachments', () => {
           };
         };
         if (mut.op === 'addAttachment' && mut.attachment) {
+          attachmentUploads += 1;
+          if (failAttachmentUpload) throw new Error('Device offline');
           const rev = nextRev++;
           const materialized = {
             ...mut.attachment,
@@ -173,11 +180,12 @@ describe('remote draft sync loop regression with useAttachments', () => {
     });
 
     let renderCount = 0;
-    const { result } = renderHook(() => {
+    const mountComposer = () => renderHook(() => {
       renderCount += 1;
       return useAttachments(undefined, draftKey);
     });
 
+    let composer = mountComposer();
     const draftEvents = vi.fn();
     const unsubscribe = subscribeDraft(draftKey, draftEvents);
 
@@ -185,8 +193,16 @@ describe('remote draft sync loop regression with useAttachments', () => {
     Object.defineProperty(file, 'path', { value: '/tmp/screenshot.png' });
 
     await act(async () => {
-      await result.current.addFiles([file]);
+      await composer.result.current.addFiles([file]);
     });
+
+    expect(attachmentUploads).toBe(1);
+    if (offlineAtPaste) {
+      expect(composer.result.current.attachments[0]?.remoteMediaUrl).toBeUndefined();
+      composer.unmount();
+      failAttachmentUpload = false;
+      composer = mountComposer();
+    }
 
     for (let step = 0; step < 8; step += 1) {
       await act(async () => {
@@ -196,12 +212,14 @@ describe('remote draft sync loop regression with useAttachments', () => {
       });
     }
 
+    expect(composer.result.current.attachments[0]?.remoteMediaUrl).toBe(remoteMediaUrl);
+    expect(attachmentUploads).toBe(offlineAtPaste ? 2 : 1);
     expect(setTextCalls).toEqual([]);
     const eventsAfterImage = draftEvents.mock.calls.length;
     const rendersAfterImage = renderCount;
 
     await act(async () => {
-      saveDraft(draftKey, { text: plainTextToTiptapDoc('ship fix'), attachments: result.current.attachments }, { silent: true });
+      saveDraft(draftKey, { text: plainTextToTiptapDoc('ship fix'), attachments: composer.result.current.attachments }, { silent: true });
     });
 
     for (let step = 0; step < 8; step += 1) {
@@ -213,6 +231,7 @@ describe('remote draft sync loop regression with useAttachments', () => {
     }
 
     expect(setTextCalls).toEqual(['ship fix']);
+    expect(attachmentUploads).toBe(offlineAtPaste ? 2 : 1);
     expect(draftEvents.mock.calls.length).toBe(eventsAfterImage);
     expect(renderCount).toBe(rendersAfterImage);
 

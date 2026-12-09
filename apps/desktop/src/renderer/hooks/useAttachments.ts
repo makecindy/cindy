@@ -28,6 +28,7 @@ import {
   saveDraft as saveComposerDraft,
   subscribeDraft as subscribeComposerDraft,
   subscribeDraftContent,
+  syncDraftAttachments,
   type ComposerDraftDiscardToken,
 } from '@/lib/composerDraftStore';
 import { cleanupStagedChatAttachmentFiles } from '@/lib/chatAttachmentStageCleanup';
@@ -363,8 +364,11 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
     };
     const unsubscribeExternal = subscribeComposerDraft(storageKey, () => refresh(true));
     const unsubscribeContent = subscribeDraftContent(storageKey, () => refresh(false));
+    if (observed.length > 0 && isAttachmentDraftScopeActive({ storageKey, dataOwner, discardToken })) {
+      syncDraftAttachments(storageKey);
+    }
     return () => { unsubscribeExternal(); unsubscribeContent(); };
-  }, [dataOwner, storageKey]);
+  }, [dataOwner, discardToken, storageKey]);
 
   const lastSyncedDraftScopeRef = useRef<AttachmentDraftScope | undefined>(undefined);
   useEffect(() => {
