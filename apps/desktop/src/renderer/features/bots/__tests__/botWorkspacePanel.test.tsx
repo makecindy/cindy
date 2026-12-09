@@ -8,6 +8,7 @@ import type { Session } from '@/lib/ccAgent.types';
 import * as sessionService from '@/lib/sessionService';
 import { botTaskLiveDetail, classifyBotWorkspaceTasks, collectGroupAssistantSessions } from '../useBotWorkspaceData';
 import { useTaskSnoozeClock } from '@/features/cc-agent/sidebar/useInboxUnread';
+import { SidebarOverlayVisibilityContext } from '@/components/sidebar/sidebarOverlayVisibility';
 import { PEEK_CLOSE_ANIM_MS, PEEK_CLOSE_GRACE_MS, PEEK_OPEN_DELAY_MS, useSidebarPeek } from '@/hooks/useSidebarPeek';
 import { parseQualifiedSessionRef } from '../botFollowScopes';
 import { isTabKindDetachable } from '@/features/right-sidebar/registry';
@@ -488,13 +489,24 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
 });
 
 describe('BotSidebarNestedTasks', () => {
-  it.each(['list', 'avatar'] as const)('layers the %s task menu outside the sidebar and keeps the drawer open while using it', (mode) => {
+  it.each([
+    { mode: 'list', keepMounted: true },
+    { mode: 'avatar', keepMounted: true },
+    { mode: 'list', keepMounted: false },
+    { mode: 'avatar', keepMounted: false },
+  ])('keeps the $mode task menu usable during peek and dismisses it on close (keepMounted=$keepMounted)', ({ mode, keepMounted }) => {
     function PeekSidebar({ children }: { children: ReactNode }) {
-      const { triggerProps, drawerProps, isPeekVisible } = useSidebarPeek({ isCollapsed: true, enabled: true });
+      const { triggerProps, drawerProps, isPeekVisible, peekState } = useSidebarPeek({ isCollapsed: true, enabled: true });
       return (
         <>
           <button type="button" {...triggerProps}>Show sidebar</button>
-          {isPeekVisible ? <aside {...drawerProps}>{children}</aside> : null}
+          {keepMounted || isPeekVisible ? (
+            <aside hidden={!isPeekVisible} {...(isPeekVisible ? drawerProps : undefined)}>
+              <SidebarOverlayVisibilityContext.Provider value={peekState === 'peeking'}>
+                {children}
+              </SidebarOverlayVisibilityContext.Provider>
+            </aside>
+          ) : null}
         </>
       );
     }
@@ -542,9 +554,16 @@ describe('BotSidebarNestedTasks', () => {
       openMenu();
       fireEvent.pointerMove(document.body);
       act(() => vi.advanceTimersByTime(PEEK_CLOSE_GRACE_MS));
-      act(() => vi.advanceTimersByTime(PEEK_CLOSE_ANIM_MS));
       expect(screen.queryByRole('menu')).toBeNull();
+      act(() => vi.advanceTimersByTime(PEEK_CLOSE_ANIM_MS));
       expect(screen.queryByRole('button', { name: /Pending report/ })).toBeNull();
+      expect(container.contains(taskButton)).toBe(keepMounted);
+
+      fireEvent.mouseEnter(screen.getByRole('button', { name: 'Show sidebar' }));
+      act(() => vi.advanceTimersByTime(PEEK_OPEN_DELAY_MS));
+      expect(screen.queryByRole('menu')).toBeNull();
+      fireEvent.contextMenu(screen.getByRole('button', { name: /Pending report/ }));
+      expect(screen.getByRole('menu')).toBeTruthy();
     } finally {
       vi.useRealTimers();
     }

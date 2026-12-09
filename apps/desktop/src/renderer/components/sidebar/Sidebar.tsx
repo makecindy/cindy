@@ -13,6 +13,7 @@ import { ConversationSearchProvider } from '@/features/cc-agent/sidebar/conversa
 import { isSecondaryWindow } from '@/lib/secondaryWindow';
 import { CHROME_ACTIONS_GEOMETRY } from '@/components/layout/chromeActionsGeometry';
 import { SidebarTopNav } from './SidebarTopNav';
+import { SidebarOverlayVisibilityContext } from './sidebarOverlayVisibility';
 import { InboxUnreadReporter } from '@/hooks/useTaskListMode';
 import { TaskListModeToggle } from './TaskListModeToggle';
 import { PluginUiSidebarSections, type PluginUiEntry } from '@/cindy-brain/PluginUiContributions';
@@ -74,6 +75,7 @@ export function Sidebar({
       : CHROME_ACTIONS_GEOMETRY.defaultLeft;
 
   const isPeek = peekState != null;
+  const isContentHidden = isCollapsed && !isPeek;
   const headerProjectMenu = useHeaderProjectMenu();
   const projectSettings = useProjectSettings();
   const shouldMountFeatureContent =
@@ -110,7 +112,7 @@ export function Sidebar({
       {...THEME_DECOR_PANE_PROPS}
       {...(isPeek ? peekDrawerProps : undefined)}
       aria-label={t('sidebar.ariaLabel')}
-      aria-hidden={isCollapsed && !isPeek}
+      aria-hidden={isContentHidden}
       className={cn(
         'flex flex-col bg-sidebar overflow-hidden',
         isPeek
@@ -143,7 +145,7 @@ export function Sidebar({
         className={cn(
           'absolute inset-y-0 left-0 flex flex-col [contain:size_layout_style]',
           'transition-[opacity,visibility] duration-[200ms] ease-[cubic-bezier(0.4,0,0.2,1)] motion-reduce:duration-0',
-          isCollapsed && !isPeek ? 'invisible opacity-0' : 'visible opacity-100',
+          isContentHidden ? 'invisible opacity-0' : 'visible opacity-100',
         )}
         style={{ width: contentWidth, maxWidth }}
       >
@@ -173,7 +175,7 @@ export function Sidebar({
         </div>
 
         {shouldMountFeatureContent && (
-          <ConversationSearchProvider isRail={isRail} isHidden={isCollapsed && !isPeek}>
+          <ConversationSearchProvider isRail={isRail} isHidden={isContentHidden}>
             {isRail ? (
               !ownsTopNavScrollableRows && <SidebarTopNav section="rail" />
             ) : (
@@ -186,7 +188,9 @@ export function Sidebar({
                 resetKey={contentErrorResetKey ?? (isRail ? 'rail' : 'full')}
                 compact
               >
-                <InboxUnreadReporter.Provider value={setInboxUnread}>{upperContent}</InboxUnreadReporter.Provider>
+                <SidebarOverlayVisibilityContext.Provider value={!isContentHidden && peekState !== 'peekClosing'}>
+                  <InboxUnreadReporter.Provider value={setInboxUnread}>{upperContent}</InboxUnreadReporter.Provider>
+                </SidebarOverlayVisibilityContext.Provider>
               </SectionErrorBoundary>
             </div>
             {!!pluginSections?.length && !isRail && (!isCollapsed || isPeek) &&

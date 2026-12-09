@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { useMemo, type ReactNode } from 'react';
+import { useContext, useMemo, type ReactNode } from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -11,6 +11,7 @@ import {
 } from '@/features/feature-context';
 import type { SidebarPeekState } from '@/hooks/useSidebarPeek';
 import { Sidebar } from '../Sidebar';
+import { SidebarOverlayVisibilityContext } from '../sidebarOverlayVisibility';
 
 const mocks = vi.hoisted(() => ({
   isSecondaryWindow: true,
@@ -53,7 +54,8 @@ vi.mock('@/components/title-bar/ChromeIconButton', () => ({
 }));
 
 function UpperProbe() {
-  return <div data-testid="sidebar-upper" />;
+  const showOverlays = useContext(SidebarOverlayVisibilityContext);
+  return <div data-testid="sidebar-upper">{showOverlays ? 'Overlays visible' : 'Overlays hidden'}</div>;
 }
 
 function RegisterUpper({ ownsTopNav = false }: { ownsTopNav?: boolean }) {
@@ -94,6 +96,24 @@ function Harness({
 describe('Sidebar secondary-window lazy feature content', () => {
   beforeEach(() => {
     mocks.isSecondaryWindow = true;
+  });
+
+  it('hides overlays while the main sidebar closes and restores eligibility when docked', () => {
+    mocks.isSecondaryWindow = false;
+    const view = render(<Harness isCollapsed peekState="peeking" />);
+    const upper = screen.getByTestId('sidebar-upper');
+    expect(upper.textContent).toBe('Overlays visible');
+
+    view.rerender(<Harness isCollapsed peekState="peekClosing" />);
+    expect(upper.textContent).toBe('Overlays hidden');
+    view.rerender(<Harness isCollapsed />);
+    expect(screen.getByTestId('sidebar-upper')).toBe(upper);
+    expect(upper.textContent).toBe('Overlays hidden');
+
+    view.rerender(<Harness isCollapsed={false} peekState="pinning" />);
+    expect(upper.textContent).toBe('Overlays visible');
+    view.rerender(<Harness isCollapsed={false} />);
+    expect(upper.textContent).toBe('Overlays visible');
   });
 
   it('does not mount hidden task-list content until a secondary sidebar expands', () => {

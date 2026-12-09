@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type MouseEvent } from 'react';
+import { useCallback, useContext, useEffect, useState, type MouseEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowUpRight, Check, ChevronDown, ChevronRight, Users } from 'lucide-react';
 import { isSharedTaskPeer } from '@cindy/device-link';
@@ -6,6 +6,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
+import { SidebarOverlayVisibilityContext } from '@/components/sidebar/sidebarOverlayVisibility';
 import { Tip } from '@/components/ui/tooltip';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { useSessionLifecycleActions } from '@/features/cc-agent/hooks/useSessionLifecycleActions';
@@ -96,9 +97,14 @@ function NestedTaskContextMenu({
   const { confirm } = useConfirmDialog();
   const { patchLocal } = useCCSessions({ includeArchived: 'all' });
   const { runSessionAction } = useSessionLifecycleActions({ includeArchived: 'all' });
+  const sidebarAllowsOverlays = useContext(SidebarOverlayVisibilityContext);
 
   useEffect(() => {
     if (!state) return;
+    if (!sidebarAllowsOverlays) {
+      onClose();
+      return;
+    }
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as HTMLElement | null;
       if (target?.closest('[data-testid="bot-nested-task-context-menu"]')) return;
@@ -113,9 +119,9 @@ function NestedTaskContextMenu({
       window.removeEventListener('pointerdown', onPointerDown, true);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [onClose, state]);
+  }, [onClose, sidebarAllowsOverlays, state]);
 
-  if (!state) return null;
+  if (!state || !sidebarAllowsOverlays) return null;
   const { item, x, y } = state;
   const session = item.session;
   const isPinned = Boolean(session.pinnedAt);
