@@ -17,8 +17,10 @@ import { makerTitlePromptAssembly as family } from '../assembly/maker-title-prom
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { testAssemblyContext } from '../test-support/assembly-context.mjs';
+import { lifoCleanup } from '../test-support/cleanup.mjs';
 
-async function fixture(t: TestContext) {
+async function fixture(context: TestContext) {
+  const t = lifoCleanup(context);
   const profileDir = mkdtempSync(path.join(os.tmpdir(), 'title-prompt-'));
   t.after(() => rmSync(profileDir, { recursive: true, force: true }));
   configureUserDataDir(profileDir);
