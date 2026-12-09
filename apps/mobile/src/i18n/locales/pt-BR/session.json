@@ -1097,6 +1097,7 @@
     "failures": {
       "gone": "A branch de restauração não existe mais, então não é possível restaurar pelo aplicativo",
       "noWorktree": "Esta sessão não tem um worktree restaurável",
+      "referencesUnverified": "Não foi possível verificar se outra tarefa ainda usa este worktree",
       "gitError": "O Git não conseguiu recriar este worktree",
       "unknown": "Erro desconhecido"
     },

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef } from 'react';
 import {
   COMPOSER_DRAFT_GET_CHANNEL,
   COMPOSER_DRAFT_MUTATE_CHANNEL,
+  createComposerDraftUnsupportedPeers,
   isValidComposerDraftRemoteRef,
   parseComposerDraftGetResult,
   parseComposerDraftMutateResult,
@@ -35,7 +36,7 @@ import type {
 
 const TEXT_SYNC_DEBOUNCE_MS = 400;
 
-const unsupportedDraftSyncDevices = new Set<string>();
+const unsupportedDraftSyncDevices = createComposerDraftUnsupportedPeers();
 
 interface LocalComposerClearNotice {
   owner: ReturnType<typeof authOwnerGeneration.getMobileAuthOwner>;
@@ -321,7 +322,9 @@ export function useSyncedComposerDraft(
         lastSyncedTextRef.current = record.text;
 
         if (!hasUnsyncedLocalText || currentText === record.text) {
-          optionsRef.current.onApplyRemoteText(record.text);
+          if (op !== 'setText' || currentText !== record.text) {
+            optionsRef.current.onApplyRemoteText(record.text);
+          }
           persistLocalSnapshot(
             targetDeviceId,
             targetSessionKey,
