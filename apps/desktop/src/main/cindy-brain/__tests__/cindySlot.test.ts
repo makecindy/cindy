@@ -2853,7 +2853,9 @@ it('requires declared model API and shares the existing inflight limit', async (
 });
 
 it('passes the decision model source and the own-model provider to plugins in camelCase', async () => {
-  const getGhost = () => ({ ...fakeGhost({ model: { models: ['decisions'] } }), approvedCindyModelActions: ['decisions'] });
+  const ghost = fakeGhost({ model: { models: ['decisions'] } });
+  ghost.approvedCindyModelActions = ['decisions'];
+  const getGhost = () => ghost;
   const listed = makeSlot({ getGhost, readEvaluationImage: async () => Buffer.alloc(0), evaluate: vi.fn(async () => ({ ok: true, models: [
     { id: 'example-decision', provider_id: 'xd', name: 'Example Decision', source: 'cindy' },
     { id: 'example-chat', provider_id: 'example-subscription', name: 'Example Chat · Plan', source: 'own', subscription: true },
@@ -2866,7 +2868,7 @@ it('passes the decision model source and the own-model provider to plugins in ca
   const answered = makeSlot({ getGhost, evaluate, readEvaluationImage: async () => Buffer.alloc(0) });
   expect(await answered.slot.handleModelRequest('art', { kind: 'decisions', model: 'example-chat', providerId: 'example-subscription', questions: { q: { type: 'noul', instructions: 'Check' } }, state: 's' }))
     .toEqual({ ok: true, model: 'example-chat', providerId: 'example-subscription', source: 'own', answers: { q: { type: 'noul', noul: 0.4 } }, usage: null, estimatedCost: null });
-  expect(evaluate.mock.calls[0][0]).toMatchObject({ action: 'decisions', model_id: 'example-chat', provider_id: 'example-subscription' });
+  expect(evaluate).toHaveBeenCalledWith(expect.objectContaining({ action: 'decisions', model_id: 'example-chat', provider_id: 'example-subscription' }), expect.anything());
 });
 
 describe('plugin direct media request', () => {

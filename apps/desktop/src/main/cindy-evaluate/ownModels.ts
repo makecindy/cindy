@@ -1,5 +1,5 @@
 import { isModelVisible, type AgentKind } from '@cindy/model-providers';
-import { getActiveCatalog } from '../maker-host/active-catalog.js';
+import { getDesktopSelectableCatalog } from '../maker-host/createDesktopProviderService.js';
 import { readModelDisableOverrides } from '../maker-host/model-disable-store.js';
 import { getModelVisibilityOverride } from '../maker-host/model-visibility-mirror.js';
 import { readProviderOrder } from '../maker-host/provider-order-store.js';
@@ -18,7 +18,7 @@ export interface OwnDecisionModel {
 export function listOwnDecisionModels(): OwnDecisionModel[] {
   const seen = new Set<string>();
   const models: OwnDecisionModel[] = [];
-  const options = buildTextOneshotPinOptions(getActiveCatalog(), readModelDisableOverrides(), readProviderOrder(), hasOneshotProviderCredential);
+  const options = buildTextOneshotPinOptions(getDesktopSelectableCatalog(), readModelDisableOverrides(), readProviderOrder(), hasOneshotProviderCredential);
   for (const option of options) {
     if (option.providerId === 'xd') continue;
     const key = `${option.providerId}\n${option.modelId}`;

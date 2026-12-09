@@ -28,6 +28,16 @@ describe('planTextDecisions', () => {
   it('serializes structured material', () => {
     expect(plan(questions, { chat: 'team', lines: ['hi'] }).prompt).toContain('{"chat":"team","lines":["hi"]}');
   });
+  it('leaves room in the reply for long ids and accepts the largest short-id request', () => {
+    const options = (prefix: string) => Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`${prefix}${i}`, `Option ${i}`]));
+    const short = plan({ kind: { type: 'choice', instructions: 'Pick', criteria: options('o') } }).maxTokens;
+    const long = plan({ kind: { type: 'choice', instructions: 'Pick', criteria: options('业务分类'.repeat(30)) } }).maxTokens;
+    expect(long).toBeGreaterThan(short + 20 * 120);
+    const widest = Object.fromEntries(Array.from({ length: TEXT_DECISION_MAX_QUESTIONS }, (_, i) => [`question_${i}`, { type: 'choice', instructions: 'Pick', criteria: options('matter_') }]));
+    expect(plan(widest).maxTokens).toBe(8192);
+    const tooLong = Object.fromEntries(Array.from({ length: 4 }, (_, i) => [`q${i}`, { type: 'choice', instructions: 'Pick', criteria: options(`${i}`.repeat(400)) }]));
+    expect(planTextDecisions(tooLong, 'state')).toContain('ID 太长');
+  });
   it.each([
     [{ b: { type: 'box', instructions: 'Find' } }, 'state', 'box'],
     [{ k: { type: 'choice', instructions: 'Pick' } }, 'state', 'choice'],
@@ -67,5 +77,13 @@ describe('readTextDecisionAnswers', () => {
     '{"ask":0.5,"kind":{"task":"high"},"urgency":[1,0,0]}',
   ])('rejects replies that do not answer every question: %s', text => {
     expect(readTextDecisionAnswers(text, plan())).toBeNull();
+  });
+  it('keeps question and option ids that collide with object prototype keys', () => {
+    const special = plan(JSON.parse('{"__proto__":{"type":"noul","instructions":"Check"},"constructor":{"type":"choice","instructions":"Pick","criteria":{"__proto__":"A","toString":"B"}}}'));
+    expect(special.prompt).toContain('{"__proto__":{"p":0.5},"constructor":{"__proto__":0,"toString":0}}');
+    const answers = readTextDecisionAnswers('{"__proto__":{"p":0.3},"constructor":{"__proto__":1,"toString":3}}', special);
+    expect(answers && Object.keys(answers)).toEqual(['__proto__', 'constructor']);
+    expect(JSON.stringify(answers)).toBe('{"__proto__":{"type":"noul","noul":0.3},"constructor":{"type":"choice","choice":"toString","confidence":0.75,"probabilities":{"__proto__":0.25,"toString":0.75}}}');
+    expect(readTextDecisionAnswers('{"constructor":{"toString":1}}', special)).toBeNull();
   });
 });

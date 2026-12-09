@@ -107,8 +107,23 @@ describe('decisions with the user\'s own models', () => {
     expect(await callEvaluate(request, context)).toMatchObject({ ok: false, errorCode: 'BAD_MODEL_OUTPUT', retryable: true, outcomeKnown: true });
     mocks.utility.mockResolvedValue({ ok: false, reason: 'no_candidate', attempts: [] });
     expect(await callEvaluate(request, context)).toMatchObject({ ok: false, errorCode: 'CONNECTION_UNAVAILABLE', retryable: false });
-    mocks.utility.mockResolvedValue({ ok: false, reason: 'timeout', attempts: [] });
-    expect(await callEvaluate(request, context)).toMatchObject({ ok: false, errorCode: 'UPSTREAM_UNAVAILABLE', retryable: true, outcomeKnown: false });
+    const attempt = { providerId: 'example-subscription', model: 'example-chat', transport: 'http', status: 'failed' };
+    mocks.utility.mockResolvedValue({ ok: false, reason: 'all_candidates_failed', attempts: [{ ...attempt, status: 'skipped', reason: 'not_authenticated' }] });
+    expect(await callEvaluate(request, context)).toMatchObject({ ok: false, errorCode: 'CONNECTION_UNAVAILABLE', retryable: false, outcomeKnown: true });
+    mocks.utility.mockResolvedValue({ ok: false, reason: 'all_candidates_failed', attempts: [{ ...attempt, reason: 'http_error', httpStatus: 429 }] });
+    expect(await callEvaluate(request, context)).toMatchObject({ ok: false, errorCode: 'UPSTREAM_UNAVAILABLE', retryable: true, outcomeKnown: true });
+    mocks.utility.mockResolvedValue({ ok: false, reason: 'all_candidates_failed', attempts: [{ ...attempt, reason: 'http_error', httpStatus: 400 }] });
+    expect(await callEvaluate(request, context)).toMatchObject({ ok: false, errorCode: 'UPSTREAM_UNAVAILABLE', retryable: false, outcomeKnown: true });
+    mocks.utility.mockResolvedValue({ ok: false, reason: 'all_candidates_failed', attempts: [{ ...attempt, reason: 'http_error', httpStatus: 429, quotaExhausted: true }] });
+    expect(await callEvaluate(request, context)).toMatchObject({ ok: false, errorCode: 'UPSTREAM_UNAVAILABLE', retryable: false, outcomeKnown: true });
+    for (const failure of [
+      { reason: 'timeout', attempts: [] },
+      { reason: 'all_candidates_failed', attempts: [{ ...attempt, reason: 'http_error', httpStatus: 502 }] },
+      { reason: 'all_candidates_failed', attempts: [{ ...attempt, reason: 'request_failed' }] },
+    ]) {
+      mocks.utility.mockResolvedValue({ ok: false, ...failure });
+      expect(await callEvaluate(request, context)).toMatchObject({ ok: false, errorCode: 'SUBMISSION_OUTCOME_UNKNOWN', retryable: false, outcomeKnown: false });
+    }
   });
 });
 describe('evaluate', () => {
