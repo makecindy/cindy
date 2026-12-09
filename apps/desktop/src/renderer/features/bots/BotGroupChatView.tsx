@@ -169,7 +169,7 @@ import {
 } from './chatError';
 import { preloadBotGroupSettingsDrawer } from './botRoutePreload';
 import { botGroupReadKey, getBotLastReadAt, markBotRead } from './botReadState';
-import { useGroupMentionHistory, useReadLocatedMention, type GroupMaskMention } from './groupMaskPresentation';
+import { useGroupMentionHistory, type GroupMaskMention } from './groupMaskPresentation';
 import {
   enqueueBotGroupSend, botGroupSendSignature, beginBotGroupTimelineRead, discardBotGroupOutbox, getBotGroupOutboxClaims,
   getBotGroupOutboxPreviews, interleaveBotGroupOutbox, mergeBotGroupLocalAttachments,
@@ -1357,7 +1357,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     round: { ...headerGroup.round!, speakers: mainHeaderSpeakers },
   } : headerGroup, displayName, t) : null;
   const mentionHistory = useGroupMentionHistory(groupId);
-  const readLocatedMention = useReadLocatedMention(groupId);
   const showInviteMenu = !!headerGroup?.serverBacked && !direct && !headerGroup.dissolvedAt && !headerGroup.archived;
   const onOpenThread = useCallback((messageId: string, focusMessageId?: string) => {
     if (useNativeSidebar && stateRef.current.kind === 'ready' && stateRef.current.group.serverBacked) {
@@ -1831,8 +1830,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     viewportRef.current?.reconcileViewport(target.closest<HTMLElement>('[data-render-item-key]') ?? undefined);
     target.focus({ preventScroll: true });
     setHighlightId(jumpTarget);
-    readLocatedMention(jumpTarget, target);
-  }, [jumpTarget, rows, readLocatedMention]);
+  }, [jumpTarget, rows]);
   useEffect(() => {
     if (!highlightId) return;
     const timer = window.setTimeout(() => setHighlightId(null), QUOTE_HIGHLIGHT_MS);
@@ -2292,6 +2290,8 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
                 {rowLayout?.dateDivider != null ? <BotGroupDateDivider timestamp={rowLayout.dateDivider} locale={locale} timelineDay={timelineDay} /> : null}
                 {message.id === firstUnreadId ? <BotGroupUnreadDivider ref={unreadDividerRef} /> : null}
                 <BotGroupTimelineItem
+                  mentionReadGroupId={group.serverBacked && !direct && focused && mainFailurePaneFocused && !sharing && !waitingForServerRead
+                    && isDataOwnerGenerationCurrent(readOwner.current) ? group.id : undefined}
                   failureReadGroupId={group.serverBacked && !direct && focused && mainFailurePaneFocused && !sharing && !waitingForServerRead
                     && isDataOwnerGenerationCurrent(readOwner.current) ? group.id : undefined}
                   pluginUi={pluginUi}
@@ -2373,7 +2373,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
           {(group.threads?.length || mentionHistory || pendingFailures.length > 0) && !sharing && !group.archived ? (
             <div className="relative h-0 shrink-0">
               <div className="pointer-events-none relative mx-auto h-0 w-full max-w-[var(--cindy-message-width)] px-2">
-                <BotGroupThreadHint suppressed={messageNavigationVisible || (effectiveThreadListOpen && !pendingFailures.length && !mentionHistory?.unreadMentions.length && !mentionHistory?.retryRead)} key={group.id} threads={group.threads ?? []} openRootId={effectiveThreadRootId}
+                <BotGroupThreadHint groupId={group.id} suppressed={messageNavigationVisible || (effectiveThreadListOpen && !pendingFailures.length && !mentionHistory?.unreadMentions.length && !mentionHistory?.retryRead)} key={group.id} threads={group.threads ?? []} openRootId={effectiveThreadRootId}
                   onOpen={(rootId, focusMessageId) => onOpenThread(rootId, focusMessageId)}
                   onOpenList={group.serverBacked && !direct ? openThreadList : undefined}
                   mentions={mentionHistory?.unreadMentions} onLocateMention={locateMention}

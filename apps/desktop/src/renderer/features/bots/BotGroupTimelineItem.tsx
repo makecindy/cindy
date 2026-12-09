@@ -58,7 +58,7 @@ import type {
 } from '../../../shared/botGroupChat';
 import { isBotGroupCapabilityNoticeCode, isBotGroupRuntimeFailureCode } from '../../../shared/botGroupChat';
 import { GroupMaskMessageAvatar } from './GroupMaskControls';
-import { useGroupMask, maskIdentity } from './groupMaskPresentation';
+import { useGroupMask, maskIdentity, useReadVisibleMention } from './groupMaskPresentation';
 import { BotAvatar } from './BotAvatar';
 import { BotGroupExternalBadge } from './BotGroupExternalBadge';
 import { BotGroupMentionCard, botGroupMentionMember } from './BotGroupMentionCard';
@@ -328,6 +328,8 @@ export interface BotGroupTimelineItemProps {
   reactionGroupId?: string;
   attachmentGroupId?: string;
   failureReadGroupId?: string;
+  mentionReadGroupId?: string;
+  mentionReadThreadRootId?: string;
   readersEnabled?: boolean;
   readReceiptMessageId?: string;
   readReceiptRead?: boolean;
@@ -453,6 +455,9 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
   const mask = useGroupMask();
   const { t } = useTranslation();
   const { message, authorName, members, mentionLabels, locale, shareScope, sharing } = props;
+  const mentionTarget = useRef<HTMLDivElement>(null);
+  useReadVisibleMention(message.kind === 'message' && !message.pending && !message.deleted ? props.mentionReadGroupId : undefined,
+    props.mentionReadThreadRootId, message.id, mentionTarget);
   const controls = useChatReactions(props.reactionGroupId, message, props.onChanged, props.reactionReads);
   const attribution = message.maskAttribution ? { self: maskIdentity(message.maskAttribution.self), companion: maskIdentity(message.maskAttribution.companion) }
     : mask?.attributions[message.id];
@@ -663,7 +668,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
               {!share && (hasText || hasAttachments) ? (
                 <div className={cn("flex min-w-0 max-w-full flex-col", threadPreview ? "w-full" : "w-fit")}>
                   <div className="relative min-w-0 max-w-full">
-                    <ChatBubble speaker="user"
+                    <ChatBubble ref={mentionTarget} speaker="user"
                       data-testid="bot-group-self-bubble"
                       className="flex flex-col gap-2"
                     >
@@ -864,7 +869,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
             !thread && message.authorKind === 'bot' && hasRichAnswer(share?.content ?? message.content) && 'w-full')}>
             {message.process && message.process.groupId === props.reactionGroupId ? <BotGroupProcess process={message.process}
               member={members.find(member => member.botId === message.authorBotId)} /> : null}
-            <ChatBubble bare={thread} data-reaction-anchor={thread ? undefined : ''} data-thread-bare={thread ? '' : undefined} data-testid={self ? 'bot-group-self-bubble' : 'bot-group-bubble'} className="flex flex-col gap-2">
+            <ChatBubble ref={mentionTarget} bare={thread} data-reaction-anchor={thread ? undefined : ''} data-thread-bare={thread ? '' : undefined} data-testid={self ? 'bot-group-self-bubble' : 'bot-group-bubble'} className="flex flex-col gap-2">
               {isPlanCard ? (
                 <div>
                   <BotGroupPlanCard

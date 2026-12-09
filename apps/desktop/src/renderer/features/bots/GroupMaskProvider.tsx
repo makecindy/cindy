@@ -389,7 +389,7 @@ function ServerMaskProvider({ groupId, children, visible, readerKey }: {
     attributions:{},
   };
   },[state,drafts,history,error,connectionLost,act,reload]);
-  return <GroupMentionContext.Provider value={history.unreadMentions.length || readFailed ? history : null}>
+  return <GroupMentionContext.Provider value={history.unreadMentions.length || readFailed || saving || desktopMentionReads.hasPending(groupId) ? history : null}>
     <GroupMaskContext.Provider value={value}>{children}</GroupMaskContext.Provider>
   </GroupMentionContext.Provider>;
 }

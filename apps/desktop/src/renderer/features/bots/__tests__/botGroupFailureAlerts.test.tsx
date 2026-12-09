@@ -120,7 +120,7 @@ describe('BotGroupThreadHint failure locate pill', () => {
     const single = makeAlert({ key: 't1:1', botName: '小满', threadRootId: 'root-1' });
 
     const { rerender } = render(
-      <BotGroupThreadHint
+      <BotGroupThreadHint groupId="failure-test"
         threads={[]}
         openRootId={null}
         onOpen={vi.fn()}
@@ -137,7 +137,7 @@ describe('BotGroupThreadHint failure locate pill', () => {
 
     const second = makeAlert({ key: 'm1:1', botName: 'Cindy', threadRootId: null, code: 'AUTH_REQUIRED' });
     rerender(
-      <BotGroupThreadHint
+      <BotGroupThreadHint groupId="failure-test"
         threads={[]}
         openRootId={null}
         onOpen={vi.fn()}

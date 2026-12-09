@@ -6,11 +6,12 @@ import { BotGroupChatView } from '../../../src/renderer/features/bots/BotGroupCh
 import { GroupMaskProvider } from '../../../src/renderer/features/bots/GroupMaskProvider';
 import { BotGroupSettingsDrawer } from '../../../src/renderer/features/bots/BotGroupSettingsDrawer';
 import { refreshBotGroups } from '../../../src/renderer/features/bots/botGroupStore';
-import { GroupMaskContext, type GroupMaskSettings, type GroupMaskStatus, type GroupMaskPresentation, type GroupMaskMention } from '../../../src/renderer/features/bots/groupMaskPresentation';
+import { GroupMaskContext, useGroupMentionHistory, type GroupMaskSettings, type GroupMaskStatus, type GroupMaskPresentation, type GroupMaskMention } from '../../../src/renderer/features/bots/groupMaskPresentation';
 import { getDefaultVoiceInputSettings } from '../../../src/shared/voiceInputData';
 
 const groupId = 'mask-preview-group';
-const hasMentionHistory = ['mention-history', 'header-icons'].includes(ctx.case);
+const mentionVisibility = ctx.case === 'mention-visibility';
+const hasMentionHistory = mentionVisibility || ['mention-history', 'header-icons'].includes(ctx.case);
 const self = { id: 'self', name: 'Alex', avatar: '', avatarUrl: ctx.data.selfAvatar ? 'https://avatar.example.test/self.jpg' : undefined, avatarColor: 'gray' };
 const companions = [{ id: 'personal-cindy', name: 'Cindy', avatar: 'cindy://avatar/preset/cindy', avatarColor: 'gray' },
   { id: 'personal-vela', name: 'Vela', avatar: '🦉', avatarColor: 'gray' }];
@@ -24,8 +25,8 @@ const message = (id: string, author: 'self' | 'nana', content: string, sequence:
   mentions: { all: false, botIds: author === 'nana' ? ['self'] : [] }, noticeCode: null, planId: null, attachments: [],
   createdAt: baseTime - (6 - sequence) * 60_000, ...extra,
 });
-const threadReplies = [message('reply-1', 'self', '我先把问题记下，等确认时间后再回复。', 4),
-  message('reply-2', 'nana', '@Alex 好，今天确定下来就可以。', 5)];
+const threadReplies = [message('reply-1', 'self', '我先把问题记下，等确认时间后再回复。', 4, { threadRootId: 'question' }),
+  message('reply-2', 'nana', '@Alex 好，今天确定下来就可以。', 5, { threadRootId: 'question' })];
 const root = message('question', 'nana', '@Alex 社区开始迁移的时间定了吗？', 2, {
   replyCount: 2, threadPreview: { replies: threadReplies.map(m => ({ ...m, text: m.content })) },
 });
@@ -45,20 +46,34 @@ if (ctx.case === 'human-direct') {
   group.name = 'Nana';
   group.members = group.members.filter(member => ['self', 'nana'].includes(member.botId));
 }
+const otherReply = message('new-reply', 'nana', '@Alex 新的单独提醒', 50, { threadRootId: 'other-root' });
+const otherRoot = message('other-root', 'self', '另一个独立话题', 6, { replyCount: 1, threadPreview: { replies: [{ ...otherReply, text: otherReply.content }] } });
+if (mentionVisibility) group.messages.push(message(otherRoot.id, 'self', otherRoot.content, otherRoot.sequence));
+if (mentionVisibility || ctx.case === 'mention-read-error') {
+  group.messages.push(...Array.from({ length: 16 }, (_, i) => message(`main-filler-${i}`, 'self', `主群中的普通消息 ${i + 1}。`.repeat(4), i + 10)));
+  if (mentionVisibility) threadReplies.push(...Array.from({ length: 16 }, (_, i) => message(`thread-filler-${i}`, 'self', `话题中的普通消息 ${i + 1}。`.repeat(4), i + 30, { threadRootId: root.id })));
+}
 const listeners = new Set<(event: { groupId: string; change: string }) => void>();
 function changed() { for (const notify of listeners) notify({ groupId, change: 'message' }); void refreshBotGroups(); }
 let sendPresence: (() => void) | undefined;
 let counter = 10;
-if (ctx.case === 'mention-read-error' && !crypto.randomUUID) {
+if ((mentionVisibility || ctx.case === 'mention-read-error') && !crypto.randomUUID) {
   let mockId = 0;
   Object.defineProperty(crypto, 'randomUUID', { value: () => `00000000-0000-4000-8000-${String(++mockId).padStart(12, '0')}` });
 }
 let failMentionRead = true;
-let fixtureMentions = [{ messageId: root.id, sequence: '2', authorName: root.authorName, text: root.content }];
+let fixtureMentions: Array<GroupMaskMention & { sequence: string }> = [{ messageId: root.id, sequence: '2', authorName: root.authorName, text: root.content }];
+if (mentionVisibility) {
+  fixtureMentions[0] = { ...fixtureMentions[0]!, reply: { companion: companions[0], text: group.messages.find(m => m.id === 'answer')!.content } };
+  fixtureMentions.push({ messageId: 'reply-2', sequence: '5', threadRootId: root.id, authorName: 'Nana', text: threadReplies[1].content });
+}
+let fixtureMentionHistory = [...fixtureMentions];
+const fixtureReadBatches: string[][] = [];
 
 void mountPage({
   route: `/bots/groups/${groupId}${ctx.case === 'human-direct' ? '?conversationKind=direct' : ''}`,
   host: () => ({
+    onWindowHiddenChange: subscription('mention-window-hidden'),
     voiceInput: {
       getDataSnapshot: () => ({ settings: { ...getDefaultVoiceInputSettings('win32'), fastActivationEnabled: false }, history: [] }),
       onDataChanged: subscription('voiceDataChanged'),
@@ -97,15 +112,18 @@ void mountPage({
               text: '@Alex 旧群聊记录\n发布安排已确认，周五开始邀请。', deleted: false } } : {}),
           }),
         } : {}),
-        ...(ctx.case !== 'mention-read-error' ? {} : {
+        ...(!mentionVisibility && ctx.case !== 'mention-read-error' ? {} : {
           mask: forbid('chatServer.mask'),
-          mentions: async ({ readIds }: { readIds?: string[] }) => {
-            if (readIds && failMentionRead) {
+          mentions: async ({ readIds, history }: { readIds?: string[]; history?: boolean }) => {
+            if (readIds && ctx.case === 'mention-read-error' && failMentionRead) {
               failMentionRead = false;
               return { ok: false, errorCode: 'SERVER_ERROR' };
             }
-            if (readIds) fixtureMentions = fixtureMentions.filter(entry => !readIds.includes(entry.messageId));
-            return { ok: true, mentions: fixtureMentions, hasMore: false };
+            if (readIds) {
+              fixtureReadBatches.push([...readIds]);
+              fixtureMentions = fixtureMentions.filter(entry => !readIds.includes(entry.messageId));
+            }
+            return { ok: true, mentions: history ? fixtureMentionHistory : fixtureMentions, hasMore: false };
           },
         }),
         ownedBots: async () => ({ ok: true, bots: [] }),
@@ -116,7 +134,7 @@ void mountPage({
           else if (action.type === 'update') group = { ...group, name: action.name || group.name, revision: group.revision + 1 };
           changed(); return { ok: true };
         },
-        thread: async () => ({ ok: true, root, replies: [...threadReplies], following: false, hasMore: false }),
+        thread: async ({ rootId }: { rootId: string }) => ({ ok: true, root: rootId === otherRoot.id ? otherRoot : root, replies: rootId === otherRoot.id ? [otherReply] : [...threadReplies], following: false, hasMore: false }),
         followThread: async (input: { following: boolean }) => ({ ok: true, following: input.following }),
         reply: async (input: { text: string }) => { sendPresence?.(); const row = message(`reply-${++counter}`, 'self', input.text, counter); threadReplies.push(row); return { ok: true, messageId: row.id }; },
         react: forbid('chatServer.react'),
@@ -124,12 +142,42 @@ void mountPage({
     },
     deviceLink: { getState: async () => ({ controlledBy: [] }), onControlledState: subscription('controlledState') },
   }),
-  render: () => ctx.case === 'mention-read-error'
+  render: () => mentionVisibility ? <MentionVisibilityFixture /> : ctx.case === 'mention-read-error'
     ? <GroupMaskProvider groupId={groupId}><AppFrame><FadeSwitcher><Routes>
         <Route path="/bots/groups/:groupId" element={<BotGroupChatView />} />
       </Routes></FadeSwitcher></AppFrame></GroupMaskProvider>
     : <Fixture />,
 });
+
+function MentionVisibilityFixture() {
+  const [showGroup, setShowGroup] = useState(true);
+  const [sent, setSent] = useState(false);
+  const newMention = () => {
+    setSent(true);
+    const entry = { messageId: otherReply.id, threadRootId: otherRoot.id, sequence: String(otherReply.sequence), authorName: otherReply.authorName, text: otherReply.content };
+    fixtureMentions = [...fixtureMentions, entry];
+    fixtureMentionHistory = [...fixtureMentionHistory, entry];
+    group.messages = group.messages.map(row => row.id === otherRoot.id ? otherRoot : row);
+    changed();
+  };
+  return <div className="flex h-screen min-h-0 flex-col">
+    <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-b border-[var(--border-default)] px-4 py-2 text-12 text-[var(--text-secondary)]" data-ui-page-control>
+      <span>测试版 · 示例群，不发送真实消息</span>
+      <button type="button" data-testid="mention-group-toggle" onClick={() => setShowGroup(value => !value)}>{showGroup ? '离开群聊' : '重新进入群聊'}</button>
+      <button type="button" data-testid="mention-new" disabled={sent} onClick={newMention}>模拟其他话题新 @</button>
+    </div>
+    {showGroup ? <GroupMaskProvider groupId={groupId}>
+      <MentionUnreadProbe />
+      <div className="min-h-0 flex-1 [&_[data-ui-frame=window]]:h-full"><AppFrame><FadeSwitcher><Routes><Route path="/bots/groups/:groupId" element={<BotGroupChatView />} /></Routes></FadeSwitcher></AppFrame></div>
+    </GroupMaskProvider> : <div>已离开示例群聊</div>}
+  </div>;
+}
+
+function MentionUnreadProbe() {
+  const history = useGroupMentionHistory(groupId);
+  return <span data-ui-page-control data-testid="mention-unread-ids"
+    data-server-unread={fixtureMentions.map(entry => entry.messageId).join(',')} data-read-batches={fixtureReadBatches.map(batch => batch.join(',')).join(';')} className="px-4 text-12 text-[var(--text-secondary)]">{history?.unreadMentions.map(entry => entry.messageId).join(',') ?? ''}</span>;
+}
 
 function Fixture() {
   const [settings, setSettings] = useState<GroupMaskSettings>({ companionId: ctx.case === 'unbound' ? null : companions[0].id,
@@ -205,6 +253,7 @@ function Fixture() {
     <div className="flex h-screen min-h-0 flex-col">
       <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-b border-[var(--border-default)] px-4 py-2 text-12 text-[var(--text-secondary)]" data-testid="mask-preview-controls" data-ui-page-control>
         <span>测试版 · 示例群，不发送真实消息</span>
+
         <button type="button" onClick={request}>模拟 @ 我</button>
         <button type="button" onClick={advance}>模拟离开 {settings.resumeMinutes} 分钟</button>
         <button type="button" onClick={() => setOnline(v => !v)}>{online ? '模拟离线' : '恢复在线'}</button>

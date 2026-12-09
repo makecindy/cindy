@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import { AtSign, ArrowUpRight, ChevronRight, MessagesSquare, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
@@ -6,6 +6,7 @@ import { ErrorNotice } from '@/components/ui/error-notice';
 import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover';
 import { Tip } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { isBotGroupRuntimeFailureCode, readBotGroupRuntimeFailureReason, type BotGroupFailureAlert, type BotGroupThreadSummary } from '../../../shared/botGroupChat';
 import { BotAvatar } from './BotAvatar';
 import type { GroupMaskMention } from './groupMaskPresentation';
@@ -17,7 +18,39 @@ export function botGroupHintThreads(threads: readonly BotGroupThreadSummary[], o
   return threads.filter(thread => thread.rootId !== openRootId && thread.unread.count > 0 && (thread.unread.mentioned || thread.following === true));
 }
 
-const seen = (threads: readonly BotGroupThreadSummary[]) => new Map(threads.map(thread => [thread.rootId, thread.unread.latest ?? 0]));
+interface HintDismissal {
+  threads: ReadonlyMap<string, number>;
+  mentions: ReadonlySet<string>;
+}
+const EMPTY_DISMISSAL: HintDismissal = { threads: new Map(), mentions: new Set() };
+const hintDismissals = new Map<string, HintDismissal>();
+const dismissalListeners = new Set<() => void>();
+const MAX_DISMISSED_GROUPS = 200;
+
+function subscribeDismissals(listener: () => void) {
+  dismissalListeners.add(listener);
+  return () => { dismissalListeners.delete(listener); };
+}
+
+function useHintDismissal(groupId: string) {
+  const owner = getDataOwnerGeneration();
+  const scope = JSON.stringify([owner.dataOwnerId, owner.generation, groupId]);
+  const current = useSyncExternalStore(subscribeDismissals, () => hintDismissals.get(scope) ?? EMPTY_DISMISSAL);
+  const dismiss = (threads: readonly BotGroupThreadSummary[], mentions: readonly GroupMaskMention[]) => {
+    if (!isDataOwnerGenerationCurrent(owner)) return;
+    const previous = hintDismissals.get(scope) ?? EMPTY_DISMISSAL;
+    const next = {
+      threads: new Map([...previous.threads, ...threads.map(thread => [thread.rootId, thread.unread.latest ?? 0] as const)]),
+      mentions: new Set(mentions.map(entry => entry.messageId)),
+    };
+    hintDismissals.delete(scope);
+    hintDismissals.set(scope, next);
+    if (hintDismissals.size > MAX_DISMISSED_GROUPS) hintDismissals.delete(hintDismissals.keys().next().value!);
+    for (const listener of dismissalListeners) listener();
+  };
+  return { current, dismiss };
+}
+
 const hasNews = (threads: readonly BotGroupThreadSummary[], dismissed: ReadonlyMap<string, number>) =>
   threads.some(thread => (thread.unread.latest ?? 0) > (dismissed.get(thread.rootId) ?? -1));
 
@@ -91,7 +124,8 @@ export function MentionRow({ entry, onLocate, unread = true }: { entry: GroupMas
   );
 }
 
-export function BotGroupThreadHint({ threads, openRootId, onOpen, onOpenList, mentions = [], onLocateMention, onReadMentions, onRetryMentionRead, failures = [], onLocateFailure, onDismissFailures, saving = false, suppressed = false }: {
+export function BotGroupThreadHint({ groupId, threads, openRootId, onOpen, onOpenList, mentions = [], onLocateMention, onReadMentions, onRetryMentionRead, failures = [], onLocateFailure, onDismissFailures, saving = false, suppressed = false }: {
+  groupId: string;
   threads: readonly BotGroupThreadSummary[];
   openRootId: string | null;
   onOpen: (rootId: string, focusMessageId?: string) => void;
@@ -109,8 +143,7 @@ export function BotGroupThreadHint({ threads, openRootId, onOpen, onOpenList, me
   const { t } = useTranslation();
   const [listOpen, setListOpen] = useState(false);
   useEffect(() => { if (suppressed) setListOpen(false); }, [suppressed]);
-  const [dismissed, setDismissed] = useState<ReadonlyMap<string, number>>(new Map());
-  const [dismissedMentions, setDismissedMentions] = useState<ReadonlySet<string>>(new Set());
+  const { current: dismissed, dismiss } = useHintDismissal(groupId);
   const [dismissedReadError, setDismissedReadError] = useState(false);
   useEffect(() => { if (!onRetryMentionRead) setDismissedReadError(false); }, [onRetryMentionRead]);
   const hasFailures = failures.length > 0;
@@ -119,10 +152,10 @@ export function BotGroupThreadHint({ threads, openRootId, onOpen, onOpenList, me
     if (prevHasFailures.current && !hasFailures) setListOpen(false);
     prevHasFailures.current = hasFailures;
   }, [hasFailures]);
-  const hasMentionInbox = !hasFailures && (mentions.length > 0 || !!onRetryMentionRead);
+  const hasMentionInbox = !hasFailures && (mentions.length > 0 || !!onRetryMentionRead || (listOpen && !!onReadMentions));
   const hinted = botGroupHintThreads(threads, openRootId);
-  const newMentions = mentions.some(entry => !dismissedMentions.has(entry.messageId));
-  if (!hasFailures && !hasNews(hinted, dismissed) && !newMentions && !(onRetryMentionRead && !dismissedReadError) && !listOpen) return null;
+  const newMentions = mentions.some(entry => !dismissed.mentions.has(entry.messageId));
+  if (!hasFailures && !hasNews(hinted, dismissed.threads) && !newMentions && !(onRetryMentionRead && !dismissedReadError) && !listOpen) return null;
   const mentioned = hinted.some(thread => thread.unread.mentioned);
   const singleFailure = failures.length === 1 ? failures[0]! : null;
   const label = hasFailures
@@ -168,8 +201,7 @@ export function BotGroupThreadHint({ threads, openRootId, onOpen, onOpenList, me
       setListOpen(false);
       return;
     }
-    setDismissed(new Map([...dismissed, ...seen(hinted)]));
-    setDismissedMentions(new Set(mentions.map(entry => entry.messageId)));
+    dismiss(hinted, mentions);
     setDismissedReadError(!!onRetryMentionRead);
     setListOpen(false);
   };

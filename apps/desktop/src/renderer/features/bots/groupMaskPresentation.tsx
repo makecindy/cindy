@@ -1,5 +1,7 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useRef, type RefObject } from 'react';
 import { BOT_GROUP_PERSONAL_REPLIES_ENABLED } from '@cindy/maker-shared/botGroupChat';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { isWindowHidden } from '@/lib/hiddenAnimationGate';
 import type { BotAvatarProps } from './BotAvatar';
 
 export type GroupMaskTrigger = 'scheduled' | 'manual' | 'always';
@@ -71,32 +73,54 @@ export function useGroupMaskControls(groupId?: string) {
 
 export const GROUP_MASK_SETTINGS_PARAM = 'groupMask';
 
-export function useReadLocatedMention(groupId: string) {
-  const mask = useGroupMentionHistory(groupId);
-  const maskRef = useRef(mask); maskRef.current = mask;
-  const [located, setLocated] = useState<{ groupId: string; messageId: string; element: HTMLElement } | null>(null);
+export function useReadVisibleMention(groupId: string | undefined, threadRootId: string | undefined, messageId: string, target: RefObject<HTMLElement | null>) {
+  const history = useGroupMentionHistory(groupId ?? '');
+  const unread = !!groupId && !history?.retryRead && !!history?.unreadMentions.some(entry =>
+    entry.messageId === messageId && (entry.threadRootId ?? undefined) === threadRootId);
+  const latest = useRef({ history, unread });
+  latest.current = { history, unread };
   useEffect(() => {
-    if (!located || located.groupId !== groupId || typeof IntersectionObserver === 'undefined') return;
-    let visible = false, done = false;
-    const acknowledge = () => {
-      if (done || !visible || !located.element.isConnected || document.visibilityState !== 'visible' || !document.hasFocus()) return;
-      done = true;
-      const current = maskRef.current;
-      if (current?.unreadMentions.some(entry => entry.messageId === located.messageId)) current.markMentionsRead([located.messageId]);
-      setLocated(null);
+    const element = target.current;
+    if (!unread || !element || typeof IntersectionObserver === 'undefined') return;
+    const owner = getDataOwnerGeneration();
+    let hidden = isWindowHidden();
+    let active = true, done = false;
+    let observer: IntersectionObserver | undefined;
+    const foreground = () => active && !hidden && document.visibilityState === 'visible' && document.hasFocus()
+      && isDataOwnerGenerationCurrent(owner);
+    const exposed = () => element.isConnected && !element.closest('[aria-hidden="true"], [inert], [hidden]');
+    const observe = () => {
+      observer?.disconnect();
+      observer = undefined;
+      if (done || !foreground() || !exposed()) return;
+      const next = new IntersectionObserver(entries => {
+        if (observer !== next || done || !foreground() || !exposed() || !latest.current.unread) return;
+        if (!entries.some(entry => entry.target === element && entry.isIntersecting && entry.intersectionRect.height > 0 && entry.intersectionRect.width > 0)
+          || getComputedStyle(element).visibility !== 'visible') return;
+        done = true;
+        next.disconnect();
+        latest.current.history?.markMentionsRead([messageId]);
+      }, { threshold: [0, 0.01] });
+      observer = next;
+      next.observe(element);
     };
-    const observer = new IntersectionObserver(entries => {
-      visible = entries.some(entry => entry.isIntersecting && entry.intersectionRect.height > 0);
-      acknowledge();
-    });
-    observer.observe(located.element);
-    window.addEventListener('focus', acknowledge);
-    document.addEventListener('visibilitychange', acknowledge);
+    const visibility = new MutationObserver(observe);
+    for (let ancestor: HTMLElement | null = element; ancestor; ancestor = ancestor.parentElement) {
+      visibility.observe(ancestor, { attributes: true, attributeFilter: ['aria-hidden', 'inert', 'hidden'] });
+    }
+    const offHidden = window.electronAPI?.onWindowHiddenChange?.(value => { hidden = value; observe(); });
+    window.addEventListener('focus', observe);
+    window.addEventListener('blur', observe);
+    document.addEventListener('visibilitychange', observe);
+    observe();
     return () => {
-      observer.disconnect();
-      window.removeEventListener('focus', acknowledge);
-      document.removeEventListener('visibilitychange', acknowledge);
+      active = false;
+      observer?.disconnect();
+      visibility.disconnect();
+      offHidden?.();
+      window.removeEventListener('focus', observe);
+      window.removeEventListener('blur', observe);
+      document.removeEventListener('visibilitychange', observe);
     };
-  }, [located, groupId]);
-  return useCallback((messageId: string, element: HTMLElement) => setLocated({ groupId, messageId, element }), [groupId]);
+  }, [groupId, threadRootId, messageId, target, unread]);
 }

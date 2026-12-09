@@ -13,7 +13,7 @@ import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { flashThreadTarget } from './BotGroupThreadViews';
-import { useGroupMask, useReadLocatedMention } from './groupMaskPresentation';
+import { useGroupMask } from './groupMaskPresentation';
 import { Button } from '@/components/ui/button';
 import { Tip } from '@/components/ui/tooltip';
 import { useAttachments } from '@/hooks/useAttachments';
@@ -182,7 +182,6 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   const locale = i18n.language;
   const shareScope = `bot-group:${group.id}:thread:${rootId}`;
   const mask = useGroupMask(group.id);
-  const readLocatedMention = useReadLocatedMention(group.id);
   const paneFocused = useSplitPaneFocus();
   const sharing = useShareSelectionActive(shareScope);
   const readOnly = Boolean(group.archived || group.dissolvedAt);
@@ -606,11 +605,10 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
     }
     void readRef.current(pageBefore ?? replies[0]?.sequence, false, () => { search.pages += 1; });
   }, [visible, focus, replies, hasMore, pageBefore, root, error, hasRead, t]);
-  const onLocated = useCallback((messageId: string, target: HTMLElement) => {
+  const onLocated = useCallback((_messageId: string, target: HTMLElement) => {
     stickToBottomRef.current = false;
     flashThreadTarget(target);
-    if (!repliesRef.current.find(reply => reply.id === messageId)?.deleted) readLocatedMention(messageId, target);
-  }, [readLocatedMention]);
+  }, []);
 
   async function postToMain(messageId: string, fromComposer: boolean, acceptedSource?: BotGroupMessageView) {
     if (readOnly || postingRef.current.has(messageId)) return false;
@@ -731,6 +729,8 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
       : { key: 'post-to-main', label: t(key('thread.postToMain')), disabled: posting.has(message.id), icon: <MessageSquareShare size={14} strokeWidth={2} className="shrink-0" />, onSelect: () => void postToMain(message.id, false) };
     return (
       <BotGroupTimelineItem
+        mentionReadGroupId={paneFocused && visible && threadFailurePaneFocused && hasRead && !sharing && isDataOwnerGenerationCurrent(windowOwner.current) ? group.id : undefined}
+        mentionReadThreadRootId={isRoot ? undefined : rootId}
         failureReadGroupId={paneFocused && visible && threadFailurePaneFocused && hasRead && !sharing && isDataOwnerGenerationCurrent(windowOwner.current) ? group.id : undefined}
         firstRow={isRoot}
         presentation="thread"
