@@ -29,6 +29,7 @@ import { peekGoalInactiveNote } from '../../../desktop/src/main/goal-host/inacti
 import { createTurnModelAttribution } from '../../../desktop/src/main/maker-ipc/turnModelAttribution.ts';
 import { patchMessageAgentMetaWithResultRow } from '../../../desktop/src/main/localDb/messageMutations.ts';
 import { getDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
+import { orcaTeamRosterNotes } from '../../../desktop/src/main/localDb/orcaTeamStore.ts';
 import { latestVisiblePreview } from '../../../desktop/src/main/localDb/latestMessageText.ts';
 import { sessionListPreviewPatch } from '../../../desktop/src/main/sessionTaskSummary.logic.ts';
 import { sessions } from '../../../desktop/src/main/localDb/schema.ts';
@@ -933,6 +934,7 @@ export function createTurnExecutor(deps) {
   });
   const statDirectory = workingDirectory.statDirectory;
   const transactionDeps = {
+    planOrcaRosterNote: id => orcaTeamRosterNotes.plan(id),
     applyPendingAgentSwitch: deps.applyPendingAgentSwitch,
     readDispatchRoute: deps.readDispatchRoute,
     prepareUnhealthySession: deps.prepareUnhealthySession,
