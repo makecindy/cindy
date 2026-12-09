@@ -1422,7 +1422,7 @@ export class GhostNodeRuntimeBroker {
     },
   ): Promise<NodeWorkerProcess> {
     const blocked = this.deps.startBlockedReason?.(ghostId);
-    if (blocked) throw new Error(blocked);
+    if (blocked) throw new AgentStartupStoppedError(new Error(blocked));
     const readGhostSafely = (): InstalledGhost | null => {
       try {
         return this.deps.getGhost(ghostId);

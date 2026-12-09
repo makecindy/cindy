@@ -1,3 +1,4 @@
+import { getGhostGrantConfirmBridge } from '../ghostGrantConfirmBridge.js';
 import { PluginLifecycleInvalidated, PluginRetirement } from '../pluginRetirement.js';
 import fs from 'node:fs';
 import ts from 'typescript';
@@ -89,6 +90,7 @@ const productionIdentityDeps = {
   noteGhostAutonomousActivity: (): void => {},
   noteGhostInteractiveActivity: (): void => {},
   getGhostConfirmDialogBridge: () => null,
+  getGhostGrantConfirmBridge,
   mobilePluginPages: null,
 };
 
