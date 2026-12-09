@@ -11,7 +11,7 @@ import { assertLibraryMetaOwner, isLibraryBindingRecord, isLibraryOwnerId, reloc
 import { holdBothLibrarySlots } from './libraryDrain.js';
 import { isLegacyLibraryReattachJournal, type LegacyLibraryReattachJournal } from './libraryLegacyReattach.js';
 import { type LibraryOperationRequest, type LibraryOperationStore } from '../localDb/libraryOperationStore.js';
-import { relocateLibraryStagingOwner } from './libraryStaging.js';
+import { assertLibraryStagingRelocatable, relocateLibraryStagingOwner } from './libraryStaging.js';
 import { tryAcquirePluginStorageLock, type PluginStorageResources, type PluginStorageWriter } from './pluginStorageLock.js';
 
 type Pending = NonNullable<LibraryBindingFileData['pendingRelocation']>;
@@ -298,8 +298,25 @@ async function executeLocked(deps: RecoveryPorts, view: View, ownerScopeKey: str
     }
     if (!witnessed) requireEvidence(!target.newStaging && !await read(deps.stagingRoot(from)) &&
       !await read(deps.stagingRoot(to)) && !await read(trash + '-staging'));
-    else moves.push(...await planMoves(read,deps.stagingRoot(from),deps.stagingRoot(to),trash + '-staging',
-      exact(witnessed.staging),exact(target.newStaging)));
+    else {
+      const oldStaging = deps.stagingRoot(from);
+      const newStaging = deps.stagingRoot(to);
+      const stagingTrash = trash + '-staging';
+      const sourceIdentity = exact(witnessed.staging);
+      const displacedIdentity = exact(target.newStaging);
+      const stagingMoves = await planMoves(read,oldStaging,newStaging,stagingTrash,sourceIdentity,displacedIdentity);
+      if (sourceIdentity) {
+        const source = stagingMoves.some(move => move.from === oldStaging) ? oldStaging : newStaging;
+        await assertLibraryStagingRelocatable(source,from,to,ownerScopeKey,check);
+        requireEvidence(equal(await read(source),sourceIdentity));
+      }
+      if (displacedIdentity) {
+        const displaced = stagingMoves.some(move => move.from === newStaging) ? newStaging : stagingTrash;
+        await assertLibraryStagingRelocatable(displaced,to,to,ownerScopeKey,check);
+        requireEvidence(equal(await read(displaced),displacedIdentity));
+      }
+      moves.push(...stagingMoves);
+    }
   }
   await protectOtherLibraries(deps,view,moves);
   for (const move of moves) {
@@ -355,11 +372,14 @@ async function executeLocked(deps: RecoveryPorts, view: View, ownerScopeKey: str
 }
 
 export function beginLibraryRecovery(deps: RecoveryPorts, discovered: View) {
+  const writer = { ...deps.writer };
+  const ownerScopeKey = deps.captureOwnerScope();
+  if (!ownerScopeKey) return null;
+  const isCurrent = () => equal(writer,deps.currentWriter()) && deps.captureOwnerScope() === ownerScopeKey;
   if (!discovered.ids.length) {
     const id = deps.operations.nextCommittedCleanup();
     if (!id) return null;
-    const writer = { ...deps.writer };
-    const check = () => requireEvidence(equal(writer,deps.currentWriter()));
+    const check = () => requireEvidence(isCurrent());
     return { finish: (signal?: AbortSignal) => withCrossProcessLock(deps.bindingFile + '.lock',
       { label: 'library-binding', waitMs: 0, beforeAttempt: check },async status => {
         requireEvidence(status.held && !(await discoverLibraryRecovery(deps)).ids.length);
@@ -369,10 +389,6 @@ export function beginLibraryRecovery(deps: RecoveryPorts, discovered: View) {
       },signal) };
   }
   const ids = [...discovered.ids];
-  const writer = { ...deps.writer };
-  const ownerScopeKey = deps.captureOwnerScope();
-  if (!ownerScopeKey) return null;
-  const isCurrent = () => equal(writer,deps.currentWriter()) && deps.captureOwnerScope() === ownerScopeKey;
   const resources = (): PluginStorageResources => ({ bindings: { storageParts: ids.filter(id => !isArchiveInstanceKey(id)),
     records: deps.records() }, archiveIds: ids.filter(isArchiveInstanceKey) });
   const lock = tryAcquirePluginStorageLock(writer,deps.currentWriter,resources());

@@ -11,6 +11,7 @@ export function fixtureIdentityKey(identity: { dev: bigint; ino: bigint }): stri
 }
 
 export function fixtureIdentityReader(keys: readonly string[]): typeof readLibraryDirectoryIdentity {
+  if (!keys.length) return readLibraryDirectoryIdentity;
   return async dir => {
     const identity = await readLibraryDirectoryIdentity(dir);
     if (!identity) return null;

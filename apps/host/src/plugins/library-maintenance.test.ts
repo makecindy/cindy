@@ -635,18 +635,24 @@ async function recoveryFixture(t: TestContext, thirdBinding?: 'nested' | 'alias'
       customRoot: async id => path.join(custom,id), relocateMeta: unused, relocateStaging: unused, assertCurrent() {},
     }), /fixture interruption before source move/);
   } finally { cut.mock.restore(); }
-  const identityKeys = await Promise.all([custom,source].map(async dir => {
+  const nativeIdentities = await Promise.all([custom,source].map(async dir => {
     const identity = await readLibraryDirectoryIdentity(dir);
     assert.ok(identity);
-    return fixtureIdentityKey(identity);
+    return identity;
   }));
-  const data = JSON.parse(fs.readFileSync(paths.bindingFile,'utf8'));
-  const pending = data.pendingRelocation;
-  pending.rootIdentity = { dev: 0, ino: 1 };
-  pending.libraryIdentity = { dev: 0, ino: 2 };
-  pending.record.identity = pending.rootIdentity;
-  data.bindings[from] = pending.record;
-  fs.writeFileSync(paths.bindingFile,JSON.stringify(data));
+  const needsIdentityMapping = nativeIdentities.some(identity =>
+    !Number.isSafeInteger(Number(identity.dev)) || !Number.isSafeInteger(Number(identity.ino)));
+  const identityKeys = needsIdentityMapping ? nativeIdentities.map(fixtureIdentityKey) : [];
+  const nativeBindings = fs.readFileSync(paths.bindingFile,'utf8');
+  if (needsIdentityMapping) {
+    const data = JSON.parse(nativeBindings);
+    const pending = data.pendingRelocation;
+    pending.rootIdentity = { dev: 0, ino: 1 };
+    pending.libraryIdentity = { dev: 0, ino: 2 };
+    pending.record.identity = pending.rootIdentity;
+    data.bindings[from] = pending.record;
+    fs.writeFileSync(paths.bindingFile,JSON.stringify(data));
+  }
   const operations = new LibraryOperationStore(path.join(fixture.root, 'receipts.db'), writer.ownerId,
     () => ({ owner: writer.ownerId, generation: writer.generation }));
   openOperations = operations;
@@ -665,11 +671,26 @@ async function recoveryFixture(t: TestContext, thirdBinding?: 'nested' | 'alias'
     desktop: createLibraryDrainEndpoint(slot, generation => generation === writer.generation),
     host: createLibraryDrainEndpoint(slot, generation => generation === writer.generation),
     readIdentity: fixtureIdentityReader(identityKeys) };
-  return { fixture, deps, source, target, from, to, identityKeys };
+  return { fixture, deps, source, target, from, to, identityKeys, nativeBindings };
 }
 
 test('legacy custom recovery requires both endpoint locks and preserves the installed plugin artwork', async t => {
-  const { fixture, deps, source, target, from, to } = await recoveryFixture(t);
+  const { fixture, deps, source, target, from, to, nativeBindings } = await recoveryFixture(t);
+  const nativeStats = [path.dirname(source),source].map(dir => fs.statSync(dir,{ bigint: true }));
+  if (nativeStats.every(stat => stat.dev <= BigInt(Number.MAX_SAFE_INTEGER) && stat.ino <= BigInt(Number.MAX_SAFE_INTEGER))) {
+    assert.equal(deps.readIdentity,readLibraryDirectoryIdentity);
+    assert.equal(fs.readFileSync(deps.bindingFile,'utf8'),nativeBindings);
+  } else {
+    const mappedBindings = fs.readFileSync(deps.bindingFile,'utf8');
+    fs.writeFileSync(deps.bindingFile,nativeBindings);
+    const nativeDeps = { ...deps, readIdentity: readLibraryDirectoryIdentity };
+    const unsafeView = await discoverLibraryRecovery(nativeDeps);
+    await assert.rejects(beginLibraryRecovery(nativeDeps,unsafeView)!.finish(),/evidence/);
+    assert.deepEqual(await discoverLibraryRecovery(nativeDeps),unsafeView);
+    assert.deepEqual(fs.readFileSync(path.join(source,'art.bin')),content);
+    assert.equal(fs.existsSync(target),false);
+    fs.writeFileSync(deps.bindingFile,mappedBindings);
+  }
   const view = await discoverLibraryRecovery(deps);
   for (const id of [from,to]) {
     using occupied = tryAcquirePluginStorageLock(deps.writer,deps.currentWriter,{ installRelIds: [id] });
@@ -860,6 +881,30 @@ test('default recovery uses its accepted operation and checks both source identi
   assert.ok(fs.existsSync(library));
   assert.equal(fs.existsSync(deps.defaultRoot(to)),false);
   write(exactSource);
+  const taskRoot = path.join(staging,'tasks',stagingId);
+  const manifestFile = path.join(taskRoot,'manifest.json');
+  const intentFile = path.join(taskRoot,'intent.json');
+  const manifest = fs.readFileSync(manifestFile);
+  const assertForeignScopeUntouched = async (record: string, reason: RegExp) => {
+    const lockedInput = await discoverLibraryRecovery(deps);
+    const files = [deps.bindingFile,deps.reattachFile,path.join(library,'art.bin'),
+      path.join(library,'.cindy-library/meta.json'),path.join(staging,'.cindy-library/meta.json'),record];
+    const before = files.map(file => fs.readFileSync(file));
+    const foreign = { ...deps, captureOwnerScope: () => 'cloud:owner:7' };
+    await assert.rejects(beginLibraryRecovery(foreign,lockedInput)!.finish(),reason);
+    assert.ok(fs.existsSync(library),'foreign staging scope must not move the library');
+    assert.ok(fs.existsSync(staging),'foreign staging scope must not move staging');
+    assert.equal(fs.existsSync(deps.defaultRoot(to)),false);
+    assert.equal(fs.existsSync(deps.stagingRoot(to)),false);
+    assert.deepEqual(files.map(file => fs.readFileSync(file)),before);
+    assert.equal(deps.operations.recovery(lockedInput.reattachStamp!),undefined);
+  };
+  await assertForeignScopeUntouched(manifestFile,/staging manifest/);
+  fs.writeFileSync(intentFile,JSON.stringify({ ...JSON.parse(manifest.toString('utf8')), durable: false,intent: true }));
+  fs.unlinkSync(manifestFile);
+  await assertForeignScopeUntouched(intentFile,/staging intent/);
+  fs.unlinkSync(intentFile);
+  fs.writeFileSync(manifestFile,manifest);
   assert.equal(await recover(),operationId);
   const outcome = deps.operations.getOutcome(operationId,request);
   assert.ok(outcome !== 'unknown' && outcome.status === 'committed');
@@ -939,7 +984,22 @@ test('restart retires committed evidence left after journal removal without repe
   const open = () => new LibraryOperationStore(path.join(fixture.root,'receipts.db'),deps.writer.ownerId,
     () => ({owner:deps.writer.ownerId,generation:deps.writer.generation}),() => now);
   using reopened = open();
-  const restart = beginLibraryRecovery({ ...deps,operations:reopened },empty);
+  let ownerScopeKey: string | null = null;
+  const cleanup = { ...deps, operations: reopened, captureOwnerScope: () => ownerScopeKey };
+  assert.equal(beginLibraryRecovery(cleanup,empty),null,'cleanup requires an active owner scope');
+  ownerScopeKey = deps.captureOwnerScope();
+  const stale = beginLibraryRecovery(cleanup,empty)!;
+  const originalOpen = fs.promises.open;
+  const switchScope = t.mock.method(fs.promises,'open',async (...args: Parameters<typeof originalOpen>) => {
+    try { return await originalOpen(...args); }
+    finally { if (args[0] === deps.bindingFile) ownerScopeKey = 'cloud:owner:7'; }
+  });
+  try {
+    await assert.rejects(stale.finish(),/evidence/);
+    assert.deepEqual(reopened.recovery(view.reattachStamp!),original);
+  } finally { switchScope.mock.restore(); }
+  ownerScopeKey = deps.captureOwnerScope();
+  const restart = beginLibraryRecovery(cleanup,empty);
   assert.ok(restart,'orphaned SQLite evidence must have a cleanup entry');
   assert.equal(await restart.finish(),original.id);
   assert.equal(reopened.recovery(view.reattachStamp!),undefined);
