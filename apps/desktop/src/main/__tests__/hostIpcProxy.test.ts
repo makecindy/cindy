@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createServer } from 'node:http';
 
@@ -70,15 +71,44 @@ function fakeHost(preconditionMessage?: () => string) {
   let view: HostIpcOwnerView = { ...host.auth };
   const applied: unknown[] = [];
   const logs: string[] = [];
-  const proxy = (pinned: string | null = 'host-a') => createHostIpcProxy({
+  const proxy = (pinned: string | null = 'host-a', isOwnerBoundaryPending?: () => boolean) => createHostIpcProxy({
     baseUrl: 'http://127.0.0.1:1', token: 'tok', instanceId: pinned ?? undefined, fetch: fetch as unknown as typeof globalThis.fetch,
     readOwner: () => view,
+    isOwnerBoundaryPending,
     preconditionMessage,
     applyAuthState: (state) => { applied.push(state); view = state as HostIpcOwnerView; },
     log: (message) => { logs.push(message); },
   });
   return { host, fetch, proxy, applied, logs, setView: (next: HostIpcOwnerView) => { view = next; } };
 }
+
+it('refuses a delayed local queue move before forwarding into a different account generation', async () => {
+  const { host, proxy, setView } = fakeHost();
+  const client = proxy();
+  const entry = findHostIpcEntry('maker:input:move')!;
+  host.offered.set(entry.channel, hostIpcFingerprint(entry));
+  const original = { dataOwnerId: 'owner-1', ownerGeneration: 1 };
+  const args = ['task', 'b', 0, undefined, original];
+  const accounts = [new Database(':memory:'), new Database(':memory:')];
+  try {
+    for (const db of accounts) db.exec("CREATE TABLE queue(task, item, pos); INSERT INTO queue VALUES ('task','a',1),('task','b',2)");
+    for (const next of [{ dataOwnerId: 'owner-2', ownerGeneration: 2 }, { dataOwnerId: 'owner-1', ownerGeneration: 3 }]) {
+      setView({ ...next, canEnterApp: true });
+      const db = accounts[next.dataOwnerId === 'owner-1' ? 0 : 1];
+      host.replies.splice(0, host.replies.length, call => {
+        const [task, item] = call.body.args;
+        db.prepare('UPDATE queue SET pos=0 WHERE task=? AND item=?').run(task, item);
+        return { status: 200, body: { ok: true, result: {} } };
+      });
+      if (process.env.F03_SLOW_FS === '1') await new Promise(resolve => setTimeout(resolve, 8));
+      await expect(client.invoke(entry, args)).rejects.toThrow(/OWNER_CHANGED/);
+      for (const account of accounts) expect(account.prepare('SELECT item FROM queue ORDER BY pos').pluck().all()).toEqual(['a', 'b']);
+    }
+    await client.invoke(entry, [...args.slice(0, 4), { ...original, ownerGeneration: 3 }]);
+    expect(host.ipc.map(call => call.body.args)).toEqual([['task', 'b', 0]]);
+    expect(accounts[0].prepare('SELECT item FROM queue ORDER BY pos').pluck().all()).toEqual(['b', 'a']);
+  } finally { for (const db of accounts) db.close(); }
+});
 
 const NULLABLE_ENTRY: HostIpcEntry = {
   channel: 'maker:test:nullable-undefined:v1',
@@ -1165,4 +1195,35 @@ describe('host IPC proxy · chat embedding settings in client mode', () => {
     expect(host.ipc[0]!.headers).toMatchObject({ 'x-cindy-ipc-contract': hostIpcFingerprint(entries[1]!) });
     expect(host.ipc[0]!.body).toEqual({ args: [false, stamp], owner: stamp });
   });
+});
+
+it.each([false, true])('drops a breakdown after owner ABA at delivery, reattach=%s', async reattach => {
+  const { host, proxy, setView } = fakeHost();
+  const entry = findHostIpcEntry('maker:get-context-breakdown')!;
+  host.offered.set(entry.channel, hostIpcFingerprint(entry));
+  if (reattach) host.replies.push(() => ({ status: 409, body: { error: 'host_instance_changed' } }));
+  host.replies.push(() => {
+    setView({ ...host.auth, ownerGeneration: host.auth.ownerGeneration + 2 });
+    return { status: 200, body: { ok: true, result: null } };
+  });
+  await expect(proxy().invoke(entry, ['task'])).rejects.toMatchObject({ code: 'OWNER_CHANGED' });
+});
+
+it.each([false, true])('drops a breakdown during a pending owner boundary at delivery, reattach=%s', async reattach => {
+  const { host, proxy } = fakeHost();
+  const entry = findHostIpcEntry('maker:get-context-breakdown')!;
+  host.offered.set(entry.channel, hostIpcFingerprint(entry));
+  const requested = Promise.withResolvers<void>();
+  const reply = Promise.withResolvers<Reply>();
+  let boundaryPending = false;
+  if (reattach) host.replies.push(() => ({ status: 409, body: { error: 'host_instance_changed' } }));
+  host.replies.push(() => {
+    requested.resolve();
+    return reply.promise;
+  });
+  const result = expect(proxy('host-a', () => boundaryPending).invoke(entry, ['task'])).rejects.toMatchObject({ code: 'OWNER_CHANGED' });
+  await requested.promise;
+  boundaryPending = true;
+  reply.resolve({ status: 200, body: { ok: true, result: null } });
+  await result;
 });

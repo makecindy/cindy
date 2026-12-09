@@ -4133,6 +4133,153 @@ describe('GhostManager · uninstall', () => {
     expect(onChanged).not.toHaveBeenCalled();
   });
 
+  it('preserves a replacement installed at the original path during confirmed uninstall cleanup', async () => {
+    const cleanupEntered = vi.fn();
+    const replacement = { ...goodManifest(), version: '2.0.0' };
+    let installDir = '';
+    manager = new GhostManager({ getRootDir: () => rootDir, onUninstallSourceState: async () => {
+      cleanupEntered(fs.existsSync(installDir));
+      await fs.promises.mkdir(installDir, { recursive: true });
+      await fs.promises.writeFile(path.join(installDir, 'ghost.json'), JSON.stringify(replacement));
+    } });
+    const installed = await manager.install(await makeCindy('original.cindy', goodManifest()), { namespace: 'acme' });
+    if (!('ghost' in installed)) throw new Error('expected installation');
+    const { ghost } = installed;
+    installDir = ghost.dir;
+    const relId = installedGhostPhysicalRelId(ghost);
+    const manifestFile = path.join(installDir, 'ghost.json');
+    const original = fs.readFileSync(manifestFile, 'utf8');
+    const result = await manager.uninstall(relId, {
+      cleanupPrivateState: true,
+      confirmedPackage: { approval: ghostInstallApprovalToken(ghost.approval), assertCurrent: () => {
+        expect(fs.readFileSync(manifestFile, 'utf8')).toBe(original);
+      } },
+    });
+
+    expect(result).toEqual({ ok: true });
+    expect(fs.existsSync(manifestFile)).toBe(true);
+    expect(JSON.parse(fs.readFileSync(manifestFile, 'utf8'))).toEqual(replacement);
+    expect(cleanupEntered).toHaveBeenCalledExactlyOnceWith(false);
+    expect(fs.readdirSync(path.dirname(installDir))).toEqual(['hello']);
+    const store = new GhostInstallReceiptStore(() => manager.approvalStateRoot());
+    expect(store.readPendingMutationSync(relId).state).toBe('missing');
+  });
+
+  it('preserves the replacement receipt and skill snapshot across two managers during uninstall cleanup', async () => {
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    let paused = false;
+    const pause = () => { paused = true; entered.resolve(); return resume.promise; };
+    const options: GhostManagerOptions = { getRootDir: () => rootDir, mutateSnapshot: async ({ parentDir, ...request }) => {
+      await runGhostSnapshotWorkerRequest(request, parentDir);
+    } };
+    manager = new GhostManager({ ...options, onUninstallSourceState: pause });
+    const install = async (target: GhostManager, version: string) => target.install(await makeCindy(version + '.cindy', {
+      ...goodManifest(), version, slots: ['tool', 'skill'], skill: { items: [{ dir: 'skills/demo', name: 'demo', description: 'Demo' }] },
+    }, { 'skills/demo/SKILL.md': '---\nname: demo\ndescription: Demo\n---\n\nApproved instructions\n' }), { namespace: 'acme' });
+    const original = await install(manager, '1.0.0');
+    if (!('ghost' in original)) throw new Error('expected original installation');
+    const relId = installedGhostPhysicalRelId(original.ghost);
+    const actualRemove = fs.promises.rm;
+    const remove = vi.spyOn(fs.promises, 'rm').mockImplementation(async (file, opts) => {
+      if (file === path.join(manager.approvalStateRoot(), relId + '.json')) await pause();
+      return actualRemove(file, opts);
+    });
+    const actualLstat = fs.promises.lstat;
+    const snapshotParent = path.dirname(original.ghost.approvedSkillRoot!);
+    const stat = vi.spyOn(fs.promises, 'lstat').mockImplementation(async (file, opts) => {
+      if (file === snapshotParent && !paused) await pause();
+      return actualLstat(file, opts);
+    });
+    const uninstall = manager.uninstall(relId, { cleanupPrivateState: true, confirmedPackage: {
+      approval: ghostInstallApprovalToken(original.ghost.approval), assertCurrent: vi.fn(),
+    } });
+    const replacement = await (async () => {
+      try {
+        await Promise.race([entered.promise, uninstall.then(() => { throw new Error('uninstall did not pause'); })]);
+        expect(fs.existsSync(original.ghost.dir)).toBe(false);
+        const other = new GhostManager({ ...options, onUninstallSourceState: async () => true });
+        await other.retryInterruptedMutationsAfterDbReady();
+        return await install(other, '2.0.0');
+      } finally { resume.resolve(); await uninstall.finally(() => { remove.mockRestore(); stat.mockRestore(); }); }
+    })();
+    expect(await uninstall).toEqual({ ok: true });
+    if (!('ghost' in replacement)) throw new Error('expected replacement installation');
+    expect(replacement.ghost.approval.state).toBe('approved');
+    expect(JSON.parse(fs.readFileSync(path.join(replacement.ghost.dir, 'ghost.json'), 'utf8')).version).toBe('2.0.0');
+    expect(new GhostInstallReceiptStore(() => manager.approvalStateRoot()).read(relId)).toMatchObject({ state: 'approved', receipt: { manifest: { version: '2.0.0' } } });
+    expect(fs.existsSync(replacement.ghost.approvedSkillRoot!)).toBe(true);
+    expect(fs.existsSync(original.ghost.approvedSkillRoot!)).toBe(false);
+  });
+
+  it('keeps the approved package and retries when confirmed uninstall cannot rename it', async () => {
+    const cleanup = vi.fn(async () => true);
+    manager = new GhostManager({ getRootDir: () => rootDir, onUninstallSourceState: cleanup });
+    const installed = await manager.install(await makeCindy('original.cindy', goodManifest()), { namespace: 'acme' });
+    if (!('ghost' in installed)) throw new Error('expected installation');
+    const { ghost } = installed;
+    const relId = installedGhostPhysicalRelId(ghost);
+    const store = new GhostInstallReceiptStore(() => manager.approvalStateRoot());
+    const before = store.readForRecovery(relId);
+    const options = { cleanupPrivateState: true as const,
+      confirmedPackage: { approval: ghostInstallApprovalToken(ghost.approval), assertCurrent: vi.fn() } };
+    const actualRename = fs.renameSync;
+    const rename = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (from === ghost.dir) throw Object.assign(new Error('synthetic rename refused'), { code: 'EXDEV' });
+      actualRename(from, to);
+    });
+    try {
+      expect(await manager.uninstall(relId, options)).toEqual({ rejection: { code: 'io', reason: 'synthetic rename refused' } });
+    } finally {
+      rename.mockRestore();
+    }
+    expect(cleanup).not.toHaveBeenCalled();
+    expect(fs.existsSync(path.join(ghost.dir, 'ghost.json'))).toBe(true);
+    expect(store.readForRecovery(relId)).toEqual(before);
+    expect(store.readPendingMutationSync(relId).state).toBe('missing');
+
+    await expect(manager.uninstall(relId, options)).resolves.toEqual({ ok: true });
+    expect(fs.existsSync(ghost.dir)).toBe(false);
+    expect(cleanup).toHaveBeenCalledOnce();
+  });
+
+  it.each(['before rename', 'after rename', 'after replacement'] as const)(
+    'recovers a confirmed uninstall interrupted %s without deleting from the installation path', async phase => {
+      const installed = await manager.install(await makeCindy('original.cindy', goodManifest()), { namespace: 'acme' });
+      if (!('ghost' in installed)) throw new Error('expected installation');
+      const { ghost } = installed;
+      const relId = installedGhostPhysicalRelId(ghost);
+      const store = new GhostInstallReceiptStore(() => manager.approvalStateRoot());
+      const before = store.readForRecovery(relId);
+      const trashId = '00000000-0000-4000-8000-000000000001';
+      const trashDir = path.join(path.dirname(ghost.dir), '.cindy-uninstall-' + trashId);
+      await store.writePendingMutation(relId, { kind: 'uninstall', trashId,
+        privateStateStoragePart: installedGhostStoragePart(ghost) });
+      if (phase !== 'before rename') fs.renameSync(ghost.dir, trashDir);
+      const manifestFile = path.join(ghost.dir, 'ghost.json');
+      const replacement = { ...goodManifest(), version: '2.0.0' };
+      if (phase === 'after replacement') {
+        fs.mkdirSync(ghost.dir);
+        fs.writeFileSync(manifestFile, JSON.stringify(replacement));
+      }
+      const cleanup = vi.fn(async () => true);
+      manager = new GhostManager({ getRootDir: () => rootDir, onUninstallSourceState: cleanup });
+      await manager.retryInterruptedMutationsAfterDbReady();
+
+      expect(fs.existsSync(trashDir)).toBe(false);
+      expect(store.readPendingMutationSync(relId).state).toBe('missing');
+      expect(fs.existsSync(manifestFile)).toBe(phase !== 'after rename');
+      if (phase === 'after rename') {
+        expect(cleanup).toHaveBeenCalledOnce();
+        expect(store.readForRecovery(relId).state).toBe('missing');
+      } else {
+        expect(cleanup).not.toHaveBeenCalled();
+        expect(store.readForRecovery(relId)).toEqual(before);
+        if (phase === 'after replacement') expect(JSON.parse(fs.readFileSync(manifestFile, 'utf8'))).toEqual(replacement);
+      }
+    },
+  );
+
   it('persists builtin tombstone intent before removing approval or installed bytes', async () => {
     await manager.install(await makeCindy('a.cindy', goodManifest()));
     trustedBundledIds.add('hello');

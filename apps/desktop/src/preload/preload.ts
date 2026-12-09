@@ -1,6 +1,7 @@
 import { HOST_CLIENT_MODE_ARGUMENT } from '../shared/windowSlashCommands';
 import { parseSettingsNavigationTarget, type SettingsNavigationTarget } from '@cindy/maker-shared/settings-navigation';
 import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
+import type { InterruptedAwaitingAnswer } from '../shared/interruptedTurn';
 import { APP_PREFERENCE_REQUEST, APP_PREFERENCE_REPLY, APP_SETTINGS_CHANGED, type AppPreferenceControlBridge } from '../shared/appPreferenceControl.js';
 import { cloudWindowBridges } from './cloudBridges';
 import type { VoiceConversationApi } from '../shared/voiceConversation';
@@ -1836,9 +1837,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('ghosts:reusable-accounts', id),
     reuseAccount: (id: string, request: import('../shared/pluginAccountReuse').GhostAccountReuseAction): Promise<import('../shared/pluginAccountReuse').GhostAccountReuseResult> =>
       ipcRenderer.invoke('ghosts:reuse-account', id, request),
-    handoffList: (id: string): Promise<import('../shared/ghost').GhostHandoffFile[]> =>
-      ipcRenderer.invoke('ghosts:handoff-list', id),
-    handoffFolder: (id: string): Promise<string | null> => ipcRenderer.invoke('ghosts:handoff-folder', id),
+    handoffList: (id: string, withSource?: true | string) => ipcRenderer.invoke('ghosts:handoff-list', id, withSource),
+    handoffFolder: (id: string, source?: string, open?: true): Promise<string | null> =>
+      ipcRenderer.invoke('ghosts:handoff-folder', id, source, open),
     handoffDelete: (id: string, ref: string): Promise<{ existed: boolean }> =>
       ipcRenderer.invoke('ghosts:handoff-delete', id, ref),
     libraryPickLocation: (
@@ -6360,6 +6361,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('local-db:sessions:set-pinned-card-summaries', enabled),
       interruptedPending: (): Promise<string[]> =>
         ipcRenderer.invoke('local-db:sessions:interrupted-pending'),
+      interruptedAwaitingAnswer: (): Promise<InterruptedAwaitingAnswer[]> =>
+        ipcRenderer.invoke('local-db:sessions:interrupted-awaiting-answer'),
       interruptedResumeCandidates: (): Promise<
         { sessionId: string; interruptedAt: number; activity: string | null }[]
       > => ipcRenderer.invoke('local-db:sessions:interrupted-resume-candidates'),
@@ -8460,8 +8463,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
         clientId: string,
         targetIndex: number,
         opts?: { expectedClearBoundaryMs?: number | null },
+        windowOwner?: import('../shared/dataOwnerPush').DataOwnerPushStamp,
       ): Promise<import('../shared/agentInputQueue').AgentInputProjection> =>
-        ipcRenderer.invoke('maker:input:move', sessionId, clientId, targetIndex, opts),
+        ipcRenderer.invoke('maker:input:move', sessionId, clientId, targetIndex, opts, ...(windowOwner ? [windowOwner] : [])),
       setExpanded: (
         sessionId: string,
         expanded: boolean,

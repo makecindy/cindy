@@ -413,8 +413,12 @@ describe('market Ghost session boundary', () => {
     expect(markRemovedStart).toBeGreaterThan(-1);
     expect(markRemovedEnd).toBeGreaterThan(markRemovedStart);
     const markRemovedBody = ledgerSource.slice(markRemovedStart, markRemovedEnd);
-    const optOutGuard = markRemovedBody.indexOf('if (userId) {');
-    const optOutWrite = markRemovedBody.indexOf('data.defaultInstallOptOuts[userId]');
+    expect(markRemovedBody).toContain('this.publishRemoval(record, userId)');
+    const publishStart = ledgerSource.indexOf('private publishRemoval(');
+    expect(publishStart).toBeGreaterThan(-1);
+    const publishBody = ledgerSource.slice(publishStart, ledgerSource.indexOf('\n  }\n', publishStart));
+    const optOutGuard = publishBody.indexOf('if (userId) {');
+    const optOutWrite = publishBody.indexOf('data.defaultInstallOptOuts[userId]');
     expect(optOutGuard).toBeGreaterThan(-1);
     expect(optOutWrite).toBeGreaterThan(optOutGuard);
     expect(helperBody).toContain('onPackagePlaced: () => {');

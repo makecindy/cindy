@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import syncFs, { type PathLike } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -30,9 +33,59 @@ import { planInputs, plugin, snapshot } from '../../../desktop/src/main/setup-mi
 import { createHostClient } from '../../../desktop/src/main/host-delegation.ts';
 import { createHostPluginRuntime } from './runtime.ts';
 
+import { PluginMarketLedger } from '../../../desktop/src/main/plugin-market/ledger.ts';
+import { createGhostKvStore } from '../../../desktop/src/main/cindy-brain/ghostKvStore.ts';
+import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
+
 type Runtime = Awaited<ReturnType<typeof createHostPluginRuntime>>;
 
 const bounded = { timeout: 20_000 };
+
+function testUninstallPublicationFailure(name: string, rosterFailure?: Error) {
+  test(name, bounded, async t => {
+    const f = await fixture(t);
+    const ghost = f.current();
+    const sha256 = f.manager.approvedInstallEvidence(f.id)?.packageSha256;
+    assert.ok(sha256);
+    const row = { ghostId: ghost.manifest.id, pluginId: 'market-' + ghost.manifest.id, releaseId: 'original-release',
+      sha256, version: ghost.manifest.version, source: 'market', scope: 'public', organizationId: null,
+      installed: true, updatedAt: '2026-01-01T00:00:00Z' };
+    const marketFile = ownerScopedPath(f.profile, LOCAL_DATA_OWNER_ID, 'plugin-market', 'ledger.v1.json');
+    await fs.mkdir(path.dirname(marketFile), { recursive: true });
+    await fs.writeFile(marketFile, JSON.stringify({ schemaVersion: 1,
+      installations: { [row.ghostId]: row }, defaultInstallOptOuts: {} }));
+    const db = { drizzle: {
+      select: () => ({ from: () => ({ innerJoin: () => ({ where: () => ({ orderBy: () => ({ limit: async () => [] }) }) }) }) }),
+      update: () => ({ set: () => ({ where: async () => undefined }) }),
+    } } as unknown as Parameters<typeof setCurrentDbClient>[0];
+    setCurrentDbClient(db, LOCAL_DATA_OWNER_ID);
+    t.after(() => clearCurrentDbClient(db));
+    markGhostUnread(f.id, 'existing', 1234);
+    assert.ok(readGhostUnread(f.id));
+    const failure = new Error('synthetic market ledger publication failure');
+    const rename = syncFs.renameSync;
+    const renameMock = t.mock.method(syncFs, 'renameSync', (from: PathLike, to: PathLike) => {
+      if (to === marketFile) throw failure;
+      rename(from, to);
+    });
+    const notify = rosterFailure && t.mock.method(f.manager, 'notifyRosterChanged', () => { throw rosterFailure; });
+    try {
+      await assert.rejects(f.runtime.uninstall(f.id, ghostInstallApprovalToken(ghost.approval), () => {}), error => error === failure);
+    } finally {
+      renameMock.mock.restore();
+    }
+    if (notify) assert.equal(notify.mock.callCount(), 1);
+    await assert.rejects(fs.stat(ghost.dir), { code: 'ENOENT' });
+    assert.equal(readGhostUnread(f.id), null);
+    const ledger = new PluginMarketLedger(marketFile);
+    ledger.recoverInterruptedWrite();
+    assert.equal(ledger.installationForGhost(row.ghostId)?.installed, false);
+  });
+}
+
+testUninstallPublicationFailure('a failed market ledger publication still cleans up the removed plugin');
+testUninstallPublicationFailure('a failed roster notification does not mask a market ledger publication error',
+  new Error('synthetic roster notification failure'));
 
 const silentLog = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return silentLog; } };
 
@@ -807,5 +860,91 @@ test('configuration import re-enables an installed resident through the Host and
   assert.ok(starts.mock.calls.length);
   await starts.mock.calls.at(-1)!.result;
   assert.ok(f.runtime.node.isRunningInstall(f.current()));
+  assert.deepEqual(await f.request('version'), { ok: true, result: '1.0.0' });
+});
+
+test('an approved legacy market installation keeps its worker, receipt and settings after a sibling uninstall', bounded, async t => {
+  const f = await fixture(t, { badge: true, panel: { html: 'panel.html' } });
+  const original = f.current();
+  const other = await f.manager.install(await f.writePackage('1.0.0', { id: 'market-sibling' }),
+    { namespace: null, uiCapabilityApproved: true });
+  assert.ok('ghost' in other);
+  const rows = [original, other.ghost].map(ghost => {
+    const sha256 = f.manager.approvedInstallEvidence(installedGhostStoragePart(ghost))?.packageSha256;
+    assert.ok(sha256);
+    return { ghostId: ghost.manifest.id, pluginId: 'market-' + ghost.manifest.id, releaseId: 'original-release',
+      sha256, version: ghost.manifest.version, source: 'market', scope: 'public', organizationId: null,
+      installed: true, updatedAt: '2026-01-01T00:00:00Z' };
+  });
+  const ownerPath = (...parts: string[]) => ownerScopedPath(f.profile, LOCAL_DATA_OWNER_ID, ...parts);
+  const marketFile = ownerPath('plugin-market', 'ledger.v1.json');
+  await fs.mkdir(path.dirname(marketFile), { recursive: true });
+  const initial = JSON.stringify({ schemaVersion: 1,
+    installations: Object.fromEntries(rows.map(row => [row.ghostId, row])), defaultInstallOptOuts: {} });
+  await fs.writeFile(marketFile, initial);
+  const ledger = new PluginMarketLedger(marketFile);
+  const kv = createGhostKvStore({ getRootDir: () => ownerPath('ghost-kv') });
+  kv.write(f.id, { language: 'zh' });
+  const receipt = path.join(f.manager.approvalStateRoot(), installedGhostPhysicalRelId(original) + '.json');
+  const readBytes = () => Promise.all([receipt, path.join(original.dir, 'worker.cjs'), ownerPath('ghost-kv', f.id + '.json')]
+    .map(file => fs.readFile(file)));
+  markGhostUnread(f.id, 'existing', 1234);
+  const unread = readGhostUnread(f.id);
+  assert.ok(unread);
+  const before = await readBytes();
+  await f.runtime.reconcile();
+  assert.equal(await fs.readFile(marketFile, 'utf8'), initial);
+  assert.deepEqual(await f.request('version'), { ok: true, result: '1.0.0' });
+  const identity = await f.request('identity');
+  const db = { drizzle: {
+    select: () => ({ from: () => ({ innerJoin: () => ({ where: () => ({ orderBy: () => ({ limit: async () => [] }) }) }) }) }),
+    update: () => ({ set: () => ({ where: async () => undefined }) }),
+  } } as unknown as Parameters<typeof setCurrentDbClient>[0];
+  setCurrentDbClient(db, LOCAL_DATA_OWNER_ID);
+  t.after(() => clearCurrentDbClient(db));
+  const uninstall = () => f.runtime.uninstall(installedGhostStoragePart(other.ghost),
+    ghostInstallApprovalToken(other.ghost.approval), () => {});
+  const holder = spawn(process.execPath, ['--input-type=module', '-e', `
+    import { DatabaseSync } from 'node:sqlite';
+    const db = new DatabaseSync(process.argv[1]);
+    db.exec('BEGIN IMMEDIATE');
+    process.send('locked');
+    process.once('disconnect', () => db.close());
+  `, path.join(path.dirname(marketFile), 'ledger-write-lock.sqlite')], { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
+  const closed = once(holder, 'exit');
+  try {
+    await Promise.race([once(holder, 'message'), closed.then(() => { throw new Error('Lock holder exited'); })]);
+    const siblingsBefore = await fs.readdir(path.dirname(marketFile));
+    const stops = t.mock.method(f.runtime.node, 'stopAndWait');
+    const start = performance.now();
+    let last = start;
+    let largestGap = 0;
+    const sample = () => { const now = performance.now(); largestGap = Math.max(largestGap, now - last); last = now; };
+    const pulse = setInterval(sample, 5);
+    try {
+      await assert.rejects(uninstall(), /market ledger is busy/);
+      sample();
+    } finally { clearInterval(pulse); }
+    t.diagnostic(`contention ${Math.round(last - start)} ms, largest Host event-loop gap ${largestGap.toFixed(2)} ms`);
+    assert.ok(last - start >= 3000);
+    assert.equal(stops.mock.callCount(), 0);
+    assert.deepEqual((await fs.readdir(path.dirname(marketFile))).sort(), siblingsBefore.sort());
+    assert.ok(largestGap < 50, `Host event-loop delay ${largestGap} ms`);
+    assert.ok((await fs.stat(other.ghost.dir)).isDirectory());
+    assert.equal(await fs.readFile(marketFile, 'utf8'), initial);
+    assert.equal(ledger.isDefaultInstallSuppressed(LOCAL_DATA_OWNER_ID, rows[1]!.pluginId), false);
+  } finally {
+    if (holder.connected) holder.disconnect();
+    await closed;
+  }
+  await uninstall();
+  assert.equal(ledger.isDefaultInstallSuppressed(LOCAL_DATA_OWNER_ID, rows[1]!.pluginId), true);
+  assert.equal(ledger.installationForGhost(other.ghost.manifest.id)?.installed, false);
+  assert.deepEqual(ledger.installationForGhost(original.manifest.id), rows[0]);
+  assert.equal(f.current().enabled, true);
+  assert.equal(f.current().approval.state, 'approved');
+  assert.deepEqual(await readBytes(), before);
+  assert.deepEqual(readGhostUnread(f.id), unread);
+  assert.deepEqual(await f.request('identity'), identity);
   assert.deepEqual(await f.request('version'), { ok: true, result: '1.0.0' });
 });

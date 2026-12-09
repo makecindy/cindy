@@ -770,6 +770,7 @@ import {
   readLibraryOverviewCold,
   readLibraryUsageSnapshot,
 } from './libraryVault.js';
+import { createHandoffFolderReceipts, handoffDirectory } from './handoffFolder.js';
 import { getGhostHandoffStore, isGhostHandoffBusy } from './handoffStore.desktop.js';
 export { getGhostHandoffStore } from './handoffStore.desktop.js';
 import { LibraryStagingStore, relocateLibraryStagingOwner } from './libraryStaging.js';
@@ -1524,6 +1525,40 @@ function findAvailableGhost(id: string, namespace?: string | null): InstalledGho
 
 export function findGhostForInstanceId(id: string, namespace?: string | null): InstalledGhost | null {
   return findGhostForInstanceIdIn({ getGhostManager, isGhostAvailableForActiveSession, availableGhosts }, id, namespace);
+}
+
+function readHandoffKey(id: string) {
+  if (!getActiveDataOwnerPushStamp().dataOwnerId || isGhostBoundaryPending()) return null;
+  return managerSingleton?.readHandoffStorageKey(id, manifest =>
+    getAppCapabilities().canUseCindyAccountServices || !ghostRequiresCindyAccount(manifest)) ?? null;
+}
+
+export const handoffFolders = createHandoffFolderReceipts({
+  store: getGhostHandoffStore,
+  key: readHandoffKey,
+  localOwner: () => getActiveDataOwnerPushStamp().dataOwnerId && !isGhostBoundaryPending() ? activeOwnerScopeKey() : null,
+  owner: () => {
+    const local = getActiveDataOwnerPushStamp();
+    if (!local.dataOwnerId || isGhostBoundaryPending()) return null;
+    if (!isHostClientMode()) return activeOwnerScopeKey();
+    const host = getAuthState();
+    return host.canEnterApp && !host.ownerBoundaryPending && host.dataOwnerId === local.dataOwnerId
+      ? JSON.stringify([activeOwnerScopeKey(), host.ownerGeneration]) : null;
+  },
+  open: dir => shell.openPath(dir),
+});
+
+const handoffWindows = new WeakSet<WebContents>();
+function trackHandoffWindow(sender: WebContents) {
+  if (handoffWindows.has(sender)) return;
+  handoffWindows.add(sender);
+  const revoke = () => handoffFolders.revoke(sender);
+  sender.once('destroyed', revoke);
+  sender.on('render-process-gone', revoke);
+  sender.on('did-start-navigation', (details, _url, inPlace, mainFrame) => {
+    if ((details.isMainFrame ?? mainFrame) && !(details.isSameDocument ?? inPlace)) revoke();
+  });
+  sender.on('did-navigate', revoke);
 }
 
 function libraryStorageKeyFor(id: string): string | null {
@@ -2297,6 +2332,10 @@ function getNamespaceMigrationHost(): NamespaceMigrationHost {
   return namespaceMigrationHost;
 }
 
+export function readInitializedGhostUninstallRoster(): InstalledGhost[] | null {
+  return managerSingleton?.readUninstallRoster() ?? null;
+}
+
 export function getGhostManager(): GhostManager {
   if (!managerSingleton) {
     const trustedBundledIds = createTrustedBundledIdMatcher({
@@ -2306,6 +2345,7 @@ export function getGhostManager(): GhostManager {
     });
     managerSingleton = new GhostManager({
       getRootDir: brainRootDir,
+      getRootDirForRead: () => brainRootCache?.ownerScopeKey === activeOwnerScopeKey() ? brainRootCache.rootDir : null,
       getStateDir: () => ownerScopedUserDataPath('ghost-install-state'),
       getOwnerContextKey: activeOwnerScopeKey,
       onChanged: broadcastGhostsChanged,
@@ -9016,7 +9056,7 @@ async function installOrUpdateMarketGhostPackageLocked(
   }
 }
 
-type GhostUninstallLedgerCompletion = () => Promise<void>;
+type GhostUninstallLedgerCompletion = (remove: (commit: () => void) => Promise<void>) => Promise<void>;
 type GhostUninstallLedgerPreparer = (target: string | InstalledGhost) => GhostUninstallLedgerCompletion | null;
 
 let prepareGhostUninstallLedgerCompletion: GhostUninstallLedgerPreparer | null = null;
@@ -9028,6 +9068,7 @@ export function setGhostUninstallLedgerPreparer(preparer: GhostUninstallLedgerPr
 export async function uninstallGhostAndCleanup(
   id: string,
   options?: { skipMarketLedger?: boolean; assertCurrent?: () => void; confirmed?: ConfirmedGhostUninstall },
+  withMarketRemoval?: GhostUninstallLedgerCompletion,
 ): Promise<void> {
   const identity = parsePluginInstanceId(id);
   if (!identity) {
@@ -9037,7 +9078,11 @@ export async function uninstallGhostAndCleanup(
     options?.assertCurrent?.();
     const { confirmed } = options ?? {};
     if (confirmed) assertConfirmedGhostUninstallOwner(confirmed);
-    const ghost = findGhostForInstanceId(id);
+    const roster = withMarketRemoval ? readInitializedGhostUninstallRoster() : undefined;
+    if (roster === null) throwIpcError('PRECONDITION_FAILED', 'Plugin installation roster is unavailable');
+    const ghost = roster
+      ? findInstalledGhostByInstanceId(availableGhostsIn(getGhostManager, { roster }), id)
+      : findGhostForInstanceId(id);
     if (!ghost) throwIpcError('NOT_FOUND', '目标插件实例已不存在');
     if (confirmed && (installedGhostPhysicalRelId(ghost) !== confirmed.physicalId ||
         ghostInstallApprovalToken(ghost.approval) !== confirmed.approval || ghost.manifest.version !== confirmed.version)) {
@@ -9045,7 +9090,7 @@ export async function uninstallGhostAndCleanup(
     }
     const release = beginGhostMutation();
     try {
-      await uninstallGhostAndCleanupLocked(id, options);
+      await uninstallGhostAndCleanupLocked(id, options, withMarketRemoval, roster ? ghost : undefined);
     } finally { release(); }
   });
 }
@@ -9072,101 +9117,117 @@ const cleanupUninstalledGhostData = createDesktopGhostUninstallDataCleanup({
 
 async function uninstallGhostAndCleanupLocked(
   id: string,
-  options?: { skipMarketLedger?: boolean; assertCurrent?: () => void },
+  options?: { skipMarketLedger?: boolean; assertCurrent?: () => void; confirmed?: ConfirmedGhostUninstall },
+  withMarketRemoval?: GhostUninstallLedgerCompletion,
+  marketTarget?: InstalledGhost,
 ): Promise<void> {
   const releaseMutation = beginGhostMutation();
   let releaseSync: (() => void) | undefined;
   let releaseAdmission: (() => void) | undefined;
   try {
     options?.assertCurrent?.();
-    requireGhostAvailableForActiveSession(id);
-    const ghost = findGhostForInstanceId(id);
+    if (!marketTarget) requireGhostAvailableForActiveSession(id);
+    const ghost = marketTarget ?? findGhostForInstanceId(id);
     if (!ghost) throwIpcError('NOT_FOUND', '目标插件实例已不存在');
     const relId = installedGhostPhysicalRelId(ghost);
     const storagePart = installedGhostStoragePart(ghost);
     const reportRemoval = captureManagedPluginOperation(ghost);
-    getBotAuthorizationService()?.invalidatePlugin(storagePart);
-    const completeLedger =
-      options?.skipMarketLedger === true
-        ? null
-        : (prepareGhostUninstallLedgerCompletion?.(ghost) ?? null);
+    const withLedger = withMarketRemoval ?? (options?.skipMarketLedger ? null : prepareGhostUninstallLedgerCompletion?.(ghost));
     const manager = getGhostManager();
     const runtime = getGhostRuntime();
     const libraryDisplayName = ghost.manifest.name;
-    releaseSync = pluginDeviceSync.beginMutation(storagePart);
-    releaseAdmission = pluginRetirement.holdAdmission(storagePart);
-    runtime.stop(storagePart);
-    await pluginRetirement.retire(storagePart);
-    await stopPluginAppInstance(storagePart);
-    await getGhostNodeRuntimeBroker().stopAndWait(storagePart);
-    getGhostAgentSlot().clearGhost(storagePart);
-    getGhostErrandSlot().clearGhost(storagePart);
-    getGhostSubscriptionGateway().dropGhost(storagePart);
-    const uninstallTasks = pluginTaskUninstaller;
-    if (!uninstallTasks) throw new Error('Plugin task storage is not ready for uninstall');
-    const pageSourceKey = getPluginSessionCleanupKey(ghost);
-    await manager.runExclusiveMutation(mutation => uninstallTasks(storagePart, async () => {
-      options?.assertCurrent?.();
-      const result = await mutation.uninstall(relId, { notify: false, cleanupPrivateState: true });
-      if ('rejection' in result) throwUninstallError(result.rejection);
+    let packageRemoved = false;
+    let removalFailure: { error: unknown } | undefined;
+    await manager.runExclusiveMutation(async mutation => {
+      const remove = async (commitMarketRemoval?: () => void) => {
+        options?.assertCurrent?.();
+        getBotAuthorizationService()?.invalidatePlugin(storagePart);
+        releaseSync = pluginDeviceSync.beginMutation(storagePart);
+        releaseAdmission = pluginRetirement.holdAdmission(storagePart);
+        runtime.stop(storagePart);
+        await pluginRetirement.retire(storagePart);
+        await stopPluginAppInstance(storagePart);
+        await getGhostNodeRuntimeBroker().stopAndWait(storagePart);
+        getGhostAgentSlot().clearGhost(storagePart);
+        getGhostErrandSlot().clearGhost(storagePart);
+        getGhostSubscriptionGateway().dropGhost(storagePart);
+        const uninstallTasks = pluginTaskUninstaller;
+        if (!uninstallTasks) throw new Error('Plugin task storage is not ready for uninstall');
+        const pageSourceKey = getPluginSessionCleanupKey(ghost);
+        await uninstallTasks(storagePart, async () => {
+          options?.assertCurrent?.();
+          const confirmedPackage = marketTarget && options?.confirmed && options.assertCurrent
+            ? { approval: options.confirmed.approval, assertCurrent: options.assertCurrent }
+            : undefined;
+          const result = await mutation.uninstall(relId, {
+            notify: false, cleanupPrivateState: true, ...(confirmedPackage ? { confirmedPackage } : {}),
+          });
+          if ('rejection' in result) throwUninstallError(result.rejection);
+          packageRemoved = true;
+          commitMarketRemoval?.();
+        }, pageSourceKey);
+      };
+      if (withLedger) await withLedger(remove);
+      else await remove();
+    }).catch((error: unknown) => {
+      if (!packageRemoved) throw error;
+      removalFailure = { error };
+    });
+    try {
       reportRemoval?.({ kind: 'uninstall' });
-    }, pageSourceKey));
-    try { await currentPluginUsageService()?.detach(storagePart); }
-    catch { log.warn('plugin usage uninstall binding unavailable'); }
-    try {
-      await getGhostLibrarySlot().disposeGhost(storagePart);
-      await refreshMivoLibraryExtraDirGrant();
-      const vault = new LibraryVault({
-        rootDir: () => ownerScopedUserDataPath('libraries', storagePart),
-        ghostId: storagePart,
-        log,
-      });
-      await vault.open();
-      const orphanFailure = await vault.markOrphaned(libraryDisplayName);
-      if (orphanFailure) {
-        log.warn('library 卸载标记失败', { id, errorCode: orphanFailure.errorCode });
+      try { await currentPluginUsageService()?.detach(storagePart); }
+      catch { log.warn('plugin usage uninstall binding unavailable'); }
+      try {
+        await getGhostLibrarySlot().disposeGhost(storagePart);
+        await refreshMivoLibraryExtraDirGrant();
+        const vault = new LibraryVault({
+          rootDir: () => ownerScopedUserDataPath('libraries', storagePart),
+          ghostId: storagePart,
+          log,
+        });
+        await vault.open();
+        const orphanFailure = await vault.markOrphaned(libraryDisplayName);
+        if (orphanFailure) {
+          log.warn('library 卸载标记失败', { id, errorCode: orphanFailure.errorCode });
+        }
+      } catch (err) {
+        log.warn('library 卸载收口失败(数据不受影响)', {
+          id,
+          error: err instanceof Error ? err.message : String(err),
+        });
       }
-    } catch (err) {
-      log.warn('library 卸载收口失败(数据不受影响)', {
-        id,
-        error: err instanceof Error ? err.message : String(err),
-      });
-    }
-    try {
-      const removed = await ledger.removeRefs({ refKind: 'ghost-deposit', refId: storagePart });
-      if (removed > 0) log.info('ghost deposit media refs removed', { id, removed });
-    } catch (err) {
-      log.warn('ghost deposit media refs 清理失败', {
-        id,
-        error: err instanceof Error ? err.message : String(err),
-      });
-    }
-    let recentIds: string[] | null = null;
-    try {
-      recentIds = forgetGhostRecentUsage(storagePart);
+      try {
+        const removed = await ledger.removeRefs({ refKind: 'ghost-deposit', refId: storagePart });
+        if (removed > 0) log.info('ghost deposit media refs removed', { id, removed });
+      } catch (err) {
+        log.warn('ghost deposit media refs 清理失败', {
+          id,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+      let recentIds: string[] | null = null;
+      try {
+        recentIds = forgetGhostRecentUsage(storagePart);
+      } catch (error) {
+        log.warn('ghost recent usage 清理失败', {
+          id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+      try {
+        forgetGhostRecommendations(storagePart);
+      } catch {
+        log.warn('ghost recommendation cleanup unavailable', { id });
+      }
+      extinguishGhostUnread(storagePart);
+      badgeSlotSingleton?.forget(storagePart);
+      broadcastGhostsChanged(manager.list(), true);
+      if (recentIds) broadcastGhostRecentUsageChanged(recentIds);
     } catch (error) {
-      log.warn('ghost recent usage 清理失败', {
-        id,
-        error: error instanceof Error ? error.message : String(error),
-      });
+      if (!removalFailure) throw error;
+      log.warn('plugin uninstall cleanup failed after removal error', { id });
     }
-    try {
-      forgetGhostRecommendations(storagePart);
-    } catch {
-      log.warn('ghost recommendation cleanup unavailable', { id });
-    }
-    extinguishGhostUnread(storagePart);
-    badgeSlotSingleton?.forget(storagePart);
-    broadcastGhostsChanged(manager.list(), true);
-    if (recentIds) broadcastGhostRecentUsageChanged(recentIds);
-    try {
-      await completeLedger?.();
-    } catch (error) {
-      log.warn('market ledger uninstall reconciliation deferred', {
-        id,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
+    if (removalFailure) throw removalFailure.error;
   } finally {
     releaseAdmission?.();
     releaseSync?.();
@@ -11746,13 +11807,22 @@ export function registerGhostIpc(
     if (!key) throwIpcError('INVALID_PARAMS', '非法插件 id');
     return key;
   };
-  ipcMain.handle('ghosts:handoff-list', async (event, id: unknown) => {
+  ipcMain.handle('ghosts:handoff-list', async (event, id: unknown, withSource?: unknown) => {
     assertTrustedAppRendererEvent(event);
+    if (!isGhostInstanceId(id)) throwIpcError('INVALID_PARAMS', '非法插件 id');
+    if (typeof withSource === 'string') return handoffFolders.revoke(event.sender, withSource);
+    if (withSource === true) {
+      trackHandoffWindow(event.sender);
+      return handoffFolders.list(event.sender, id, () => handoffStorageKey(id));
+    }
     return getGhostHandoffStore().list(handoffStorageKey(id));
   });
-  ipcMain.handle('ghosts:handoff-folder', async (event, id: unknown) => {
+  ipcMain.handle('ghosts:handoff-folder', async (event, id: unknown, source?: unknown, open?: unknown) => {
     assertTrustedAppRendererEvent(event);
-    return getGhostHandoffStore().folder(handoffStorageKey(id));
+    if (!isGhostInstanceId(id)) throwIpcError('INVALID_PARAMS', '非法插件 id');
+    if (source !== undefined) return handoffFolders.folder(event.sender, id, source, open === true);
+    const key = readHandoffKey(id);
+    return key ? handoffDirectory(getGhostHandoffStore().currentRoot(), key)?.dir ?? null : null;
   });
   ipcMain.handle('ghosts:handoff-delete', async (event, id: unknown, ref: unknown) => {
     assertTrustedAppRendererEvent(event);
