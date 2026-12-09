@@ -6,6 +6,7 @@ import { isStrictBase64Chars } from '@cindy/maker-shared';
 import type { GhostLibraryErrorReason } from '../../shared/ghost.js';
 import { durableOwnerScopeKey } from './ghostOwnerScope.js';
 import { relocateLibraryMetaOwner, syncDirectory } from './libraryBinding.js';
+import { sameLibraryFilesystemEntry } from './libraryFilesystemIdentity.js';
 
 import {
   LibraryVault,
@@ -413,10 +414,6 @@ export interface LibraryStagingTmpPlan {
   streams: { name: string; identity: BigIntStats }[];
 }
 
-function sameStagingEntry(actual: BigIntStats, expected: BigIntStats) {
-  return actual.dev === expected.dev && actual.ino === expected.ino && actual.birthtimeNs === expected.birthtimeNs;
-}
-
 export async function assertLibraryStagingRelocatable(
   root: string, fromId: string, toId: string, ownerScopeKey: string, assertCurrent: () => void,
 ): Promise<LibraryStagingTmpPlan | null> {
@@ -429,7 +426,7 @@ export async function assertLibraryStagingRelocatable(
   });
   const assertUnchanged = async (directory: string, expected: typeof rootStat) => {
     const actual = await lstat(directory, { bigint: true });
-    if (!actual.isDirectory() || !sameStagingEntry(actual, expected) ||
+    if (!actual.isDirectory() || !sameLibraryFilesystemEntry(actual, expected) ||
       actual.mtimeNs !== expected.mtimeNs || actual.ctimeNs !== expected.ctimeNs) {
       throw new Error('staging relocation directory changed');
     }
@@ -508,7 +505,7 @@ export async function detachLibraryStagingTmp(plan: LibraryStagingTmpPlan, quara
   assertCurrent: () => void): Promise<void> {
   const assertTmp = async () => {
     const named = await lstat(plan.path, { bigint: true });
-    if (!named.isDirectory() || !sameStagingEntry(named, plan.identity)) {
+    if (!named.isDirectory() || !sameLibraryFilesystemEntry(named, plan.identity)) {
       throw new Error('staging temporary directory changed');
     }
     assertCurrent();
@@ -518,7 +515,7 @@ export async function detachLibraryStagingTmp(plan: LibraryStagingTmpPlan, quara
     await assertTmp();
     const file = path.join(plan.path, stream.name);
     const named = await lstat(file, { bigint: true });
-    if (!named.isFile() || named.nlink !== 1n || !sameStagingEntry(named, stream.identity)) {
+    if (!named.isFile() || named.nlink !== 1n || !sameLibraryFilesystemEntry(named, stream.identity)) {
       throw new Error('staging temporary stream changed');
     }
     assertCurrent();

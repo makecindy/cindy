@@ -10,6 +10,7 @@ import { assertLibraryMetaOwner, isLibraryBindingRecord, isLibraryOwnerId, reloc
   type LibraryBindingFileData } from './libraryBinding.js';
 import { durableOwnerScopeKey } from './ghostOwnerScope.js';
 import { holdBothLibrarySlots } from './libraryDrain.js';
+import { sameLibraryFilesystemEntry } from './libraryFilesystemIdentity.js';
 import { isLegacyLibraryReattachJournal, type LegacyLibraryReattachJournal } from './libraryLegacyReattach.js';
 import { type LibraryOperationRequest, type LibraryOperationStore } from '../localDb/libraryOperationStore.js';
 import { assertLibraryStagingRelocatable, detachLibraryStagingTmp, relocateLibraryStagingOwner, stagingRelocationEntryKind,
@@ -106,7 +107,7 @@ export async function readLibraryDirectoryIdentity(dir: string): Promise<Identit
       const stat = await handle.stat({ bigint: true });
       const named = await fs.promises.lstat(dir, { bigint: true });
       requireEvidence(stat.isDirectory() && named.isDirectory() && stat.ino > 0n && stat.dev >= 0n &&
-        stat.ino === named.ino && stat.dev === named.dev && stat.birthtimeNs === named.birthtimeNs);
+        sameLibraryFilesystemEntry(stat,named));
       return { dev: stat.dev, ino: stat.ino };
     } finally { await handle.close(); }
   } catch (error) {
