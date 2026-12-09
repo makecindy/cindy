@@ -561,11 +561,11 @@ export interface CapturedConflictState {
   conflictCommit: string;
 }
 
-const HEAD_HISTORY_PATHS = ['logs/HEAD', 'ORIG_HEAD'] as const;
+export const WORKTREE_HEAD_HISTORY_PATHS = ['logs/HEAD', 'ORIG_HEAD', 'FETCH_HEAD'] as const;
 const MAX_HEAD_HISTORY_BYTES = 2 * 1024 * 1024;
 const MAX_HEAD_HISTORY_COMMITS = 4096;
 
-type HeadHistoryPath = (typeof HEAD_HISTORY_PATHS)[number];
+type HeadHistoryPath = (typeof WORKTREE_HEAD_HISTORY_PATHS)[number];
 export type WorktreeHeadHistory = ReadonlyMap<HeadHistoryPath, Buffer>;
 
 function sameHistoryFile(before: BigIntStats, after: BigIntStats): boolean {
@@ -608,7 +608,7 @@ async function readHeadHistoryFile(gitDir: string, name: HeadHistoryPath): Promi
 
 export async function readWorktreeHeadHistory(gitDir: string): Promise<WorktreeHeadHistory> {
   const history = new Map<HeadHistoryPath, Buffer>();
-  for (const name of HEAD_HISTORY_PATHS) {
+  for (const name of WORKTREE_HEAD_HISTORY_PATHS) {
     const bytes = await readHeadHistoryFile(gitDir, name);
     if (bytes !== null) history.set(name, bytes);
   }
@@ -651,8 +651,20 @@ export async function captureWorktreeHeadHistory(
       remember(newHead);
     }
   }
+  const fetchedHead = history.get('FETCH_HEAD');
+  if (fetchedHead?.length) {
+    const lines = fetchedHead.toString('latin1').split('\n');
+    if (lines.pop() !== '') throw new WorktreeHeadHistoryError('incomplete worktree FETCH_HEAD');
+    for (const line of lines) {
+      const [oid, marker, source] = line.split('\t', 3);
+      if (!source || (marker !== '' && marker !== 'not-for-merge') || /^0+$/.test(oid)) {
+        throw new WorktreeHeadHistoryError('invalid worktree FETCH_HEAD entry');
+      }
+      remember(oid);
+    }
+  }
   const { pinnedCommits } = await resolvePinnedObjects(worktreePath, [...commits], commits, null).catch((error: unknown) => {
-    if (error instanceof WorktreeUnmergedIndexError) throw new WorktreeHeadHistoryError('missing worktree history commit');
+    if (error instanceof WorktreeUnmergedIndexError) throw new WorktreeHeadHistoryError('worktree history references a missing or unsupported commit object');
     throw error;
   });
   const encoded = new Map([...history].map(([name, bytes]) => [name, Buffer.from(bytes.toString('base64'), 'ascii')]));
@@ -676,7 +688,7 @@ export async function restoreWorktreeHeadHistory(
   const gitDir = await resolveWorktreeGitDir(worktreePath);
   const expected = new Map<HeadHistoryPath, Buffer>();
   for (const item of await listSubtreeBlobs(worktreePath, tree)) {
-    const name = HEAD_HISTORY_PATHS.find((candidate) => candidate === item.path);
+    const name = WORKTREE_HEAD_HISTORY_PATHS.find((candidate) => candidate === item.path);
     if (!name || item.mode !== '100644' || item.type !== 'blob') return false;
     const { stdout: base64 } = await gitExec(['cat-file', 'blob', item.sha], worktreePath, { maxBuffer: MAX_HEAD_HISTORY_BYTES * 2 });
     const bytes = Buffer.from(base64, 'base64');

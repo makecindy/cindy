@@ -205,9 +205,16 @@ describe('hibernateWorktreeCore real-Git integration', () => {
     const undoCommit = git(f.worktreePath, 'rev-parse', 'HEAD');
     git(f.worktreePath, 'reset', '--soft', 'HEAD~1');
     git(f.repoDir, 'reflog', 'expire', '--expire=all', 'refs/heads/' + f.branch);
+    const fetchSource = await createWorktreeFixture('fetch-source');
+    git(fetchSource.repoDir, 'commit', '--allow-empty', '-m', 'fetch-only commit');
+    const fetchedCommit = git(fetchSource.repoDir, 'rev-parse', 'HEAD');
+    git(f.worktreePath, 'fetch', '--no-tags', fetchSource.repoDir, 'refs/heads/main');
+    expect(git(f.worktreePath, 'rev-parse', 'FETCH_HEAD')).toBe(fetchedCommit);
+    expect(git(f.repoDir, 'for-each-ref', '--contains', fetchedCommit)).toBe('');
     const gitDir = git(f.worktreePath, 'rev-parse', '--absolute-git-dir');
     const headLog = await fs.readFile(path.join(gitDir, 'logs', 'HEAD'));
     const origHead = await fs.readFile(path.join(gitDir, 'ORIG_HEAD'));
+    const fetchHead = await fs.readFile(path.join(gitDir, 'FETCH_HEAD'));
     expect(git(f.worktreePath, 'rev-parse', 'HEAD@{1}', 'ORIG_HEAD')).toBe([undoCommit, undoCommit].join('\n'));
 
     expect(await runHibernate(f.meta, { requireClean: true })).toMatchObject({ ok: true, dirtyArchived: false });
@@ -223,8 +230,41 @@ describe('hibernateWorktreeCore real-Git integration', () => {
     const restoredGitDir = git(f.worktreePath, 'rev-parse', '--absolute-git-dir');
     expect(await fs.readFile(path.join(restoredGitDir, 'logs', 'HEAD'))).toEqual(headLog);
     expect(await fs.readFile(path.join(restoredGitDir, 'ORIG_HEAD'))).toEqual(origHead);
+    expect(await fs.readFile(path.join(restoredGitDir, 'FETCH_HEAD'))).toEqual(fetchHead);
     expect(git(f.worktreePath, 'rev-parse', 'HEAD@{1}', 'ORIG_HEAD')).toBe([undoCommit, undoCommit].join('\n'));
+    expect(git(f.worktreePath, 'rev-parse', 'FETCH_HEAD')).toBe(fetchedCommit);
+    expect(git(f.worktreePath, 'cat-file', '-t', fetchedCommit)).toBe('commit');
     expect(git(f.worktreePath, 'cat-file', '-t', undoCommit)).toBe('commit');
+    expect((await listSnapshotRefs(f.repoDir)).size).toBe(0);
+  }, 20_000);
+
+  it('keeps the checkout when FETCH_HEAD contains an object the snapshot cannot pin', async () => {
+    const f = await createWorktreeFixture('fetch-unsupported');
+    const fetchSource = await createWorktreeFixture('fetch-tag-source');
+    git(fetchSource.repoDir, 'tag', '-a', 'annotated', '-m', 'annotation');
+    git(f.worktreePath, 'fetch', '--no-tags', fetchSource.repoDir, 'refs/tags/annotated');
+    expect(git(f.worktreePath, 'cat-file', '-t', 'FETCH_HEAD')).toBe('tag');
+    const gitDir = git(f.worktreePath, 'rev-parse', '--absolute-git-dir');
+    const fetchedHeadPath = path.join(gitDir, 'FETCH_HEAD');
+    const fetchedHead = await fs.readFile(fetchedHeadPath);
+    expect(await runHibernate(f.meta)).toMatchObject({
+      ok: false, code: 'WORKTREE_UNSUPPORTED_STATE', reason: 'uncaptured-git-state',
+    });
+    expect(await fs.readFile(fetchedHeadPath)).toEqual(fetchedHead);
+    expect(await readRecycleRecord(f.worktreePath, f.sessionId)).toBeNull();
+    expect((await listSnapshotRefs(f.repoDir)).size).toBe(0);
+    expect(await fs.readFile(path.join(f.worktreePath, 'README.md'), 'utf8')).toBe('base\n');
+  }, 20_000);
+
+  it('keeps the checkout when an orphan AUTO_MERGE tree is not in the snapshot', async () => {
+    const f = await createWorktreeFixture('orphan-auto-merge');
+    const tree = git(f.worktreePath, 'rev-parse', 'HEAD^{tree}');
+    git(f.worktreePath, 'update-ref', 'AUTO_MERGE', tree);
+    expect(await runHibernate(f.meta)).toMatchObject({
+      ok: false, code: 'WORKTREE_UNSUPPORTED_STATE', reason: 'uncaptured-git-state',
+    });
+    expect(git(f.worktreePath, 'rev-parse', 'AUTO_MERGE')).toBe(tree);
+    expect(await readRecycleRecord(f.worktreePath, f.sessionId)).toBeNull();
     expect((await listSnapshotRefs(f.repoDir)).size).toBe(0);
   }, 20_000);
 
@@ -342,6 +382,7 @@ describe('hibernateWorktreeCore real-Git integration', () => {
     await fs.rm(path.join(wtGitDir, 'MERGE_HEAD'), { force: true });
     await fs.rm(path.join(wtGitDir, 'MERGE_MSG'), { force: true });
     await fs.rm(path.join(wtGitDir, 'MERGE_MODE'), { force: true });
+    await fs.rm(path.join(wtGitDir, 'AUTO_MERGE'), { force: true });
     expect(await runHibernate(fConflict.meta)).toMatchObject({ ok: false, reason: 'unmerged-index' });
   }, 20_000);
 
@@ -737,20 +778,21 @@ describe('hibernateWorktreeCore real-Git integration', () => {
     expect(await readRecycleRecord(fLateWalkIndex.worktreePath, fLateWalkIndex.sessionId)).toBeNull();
   }, 20_000);
 
-  it('preserves new HEAD reflog entries written after journaling even when HEAD and checkout bytes did not change', async () => {
+  it.each(['logs/HEAD', 'FETCH_HEAD'])('preserves late %s entries even when HEAD and checkout bytes did not change', async (historyPath) => {
     const f = await createWorktreeFixture('late-undo-history');
     const gitDir = git(f.worktreePath, 'rev-parse', '--absolute-git-dir');
-    const logPath = path.join(gitDir, 'logs', 'HEAD');
-    const original = await fs.readFile(logPath, 'utf8');
+    const historyFile = path.join(gitDir, historyPath);
+    const original = historyPath === 'FETCH_HEAD' ? '' : await fs.readFile(historyFile, 'utf8');
     const head = git(f.worktreePath, 'rev-parse', 'HEAD');
-    const addition = head + ' ' + head + ' Cindy Test <test@example.invalid> 1800000000 +0000\tlate edit\n';
+    const addition = historyPath === 'FETCH_HEAD' ? head + '\t\tlate fetch\n'
+      : head + ' ' + head + ' Cindy Test <test@example.invalid> 1800000000 +0000\tlate edit\n';
     let historyChanged = false;
     const wrappedFs: HibernateFsOps = {
       ...fs,
       readdir: (async (...args: Parameters<typeof fs.readdir>) => {
         if (!historyChanged && String(args[0]) === gitDir
           && (await readRecycleRecord(f.worktreePath, f.sessionId))?.phase === 'removing') {
-          await fs.appendFile(logPath, addition);
+          await fs.appendFile(historyFile, addition);
           historyChanged = true;
         }
         return (fs.readdir as (...a: Parameters<typeof fs.readdir>) => ReturnType<typeof fs.readdir>)(...args);
@@ -765,7 +807,7 @@ describe('hibernateWorktreeCore real-Git integration', () => {
       canHibernate: async () => ({ ok: true }),
     })).toMatchObject({ ok: false, code: 'WORKTREE_BUSY', reason: 'worktree-changed-before-removal' });
     expect(historyChanged).toBe(true);
-    expect(await fs.readFile(logPath, 'utf8')).toBe(original + addition);
+    expect(await fs.readFile(historyFile, 'utf8')).toBe(original + addition);
     expect(await readRecycleRecord(f.worktreePath, f.sessionId)).toBeNull();
     expect((await listSnapshotRefs(f.repoDir)).size).toBe(0);
   }, 20_000);

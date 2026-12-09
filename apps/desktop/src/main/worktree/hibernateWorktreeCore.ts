@@ -15,7 +15,7 @@ import {
 } from './contentSnapshot';
 import {
   readUnmergedIndexEntries, readWorktreeHeadHistory, worktreeHeadHistoryMatches,
-  WorktreeGitStateLockedError, WorktreeHeadHistoryError, type WorktreeHeadHistory,
+  WorktreeGitStateLockedError, WorktreeHeadHistoryError, WORKTREE_HEAD_HISTORY_PATHS, type WorktreeHeadHistory,
 } from './conflictSnapshot';
 import { gitExec, GitExecError, withWorktreeGitAdmission } from './gitExec';
 import { GIT_LISTING_MAX_BUFFER } from './gitOutputLimits';
@@ -140,9 +140,7 @@ const ALLOWED_WORKTREE_GITDIR_ENTRIES_EXACT = new Set([
   'refs',
   'info',
   'COMMIT_EDITMSG',
-  'FETCH_HEAD',
-  'ORIG_HEAD',
-  'AUTO_MERGE',
+  ...WORKTREE_HEAD_HISTORY_PATHS.filter((name) => !name.includes('/')),
   'MERGE_RR',
   'multibox.json',
   'fsmonitor--daemon',
