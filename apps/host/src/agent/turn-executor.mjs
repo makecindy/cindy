@@ -1536,7 +1536,8 @@ export function createTurnExecutor(deps) {
         log.warn('failed to close unhealthy PI session after prompt timeout', { sessionId: id, error: errorText(error) });
       });
     },
-    recordRuntimeControlError(id, data, agentMeta = null) { historyFor(id).onTurnErrorEvent(id, data, agentMeta); },
+    recordRuntimeControlError(id, data) { historyFor(id).onTurnErrorEvent(id, data, null); },
+    recordStartupError(id, message, requestId) { historyFor(id).recordStartupError(id, message, requestId); },
     isRunning(id) { return turns.get(id)?.running === true; },
     isSettling(id) { const turn = turns.get(id); return turn?.terminal === true && turn.running === true; },
     isInputRunning(id, clientId) {

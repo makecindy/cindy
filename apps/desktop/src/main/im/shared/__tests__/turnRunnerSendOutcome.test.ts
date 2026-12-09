@@ -32,7 +32,7 @@ import { withGuestMemoryConfirmation } from '../channelToolPolicy';
 import { forgetNotedChannelSessionsForTest, noteSessionStartAccountIndex } from '../channelSessionLanes';
 import { enqueueAskCardPatch } from '../askCardPatchQueue';
 import * as messages from '../../../localDb/ipc/messages';
-import { drainPersistQueue, onTurnErrorEvent } from '../../../messagePersistBroadcaster.desktop';
+import { drainPersistQueue, recordStartupError } from '../../../messagePersistBroadcaster.desktop';
 import { readImRuntimePorts } from '../runtimePorts';
 import { createMessageHandler } from '../messageHandler';
 import type { ImSlashHandlers } from '../slashCommands';
@@ -225,8 +225,7 @@ bindImRuntimeFixture({
   sessionControl: control,
   listProviders: mocks.listProviders,
   persistUserMessage,
-  recordStartupError: (id, message, requestId) =>
-    onTurnErrorEvent(id, { message }, { requestId }),
+  recordStartupError,
   readGatewayKey: readXdGatewayApiKey,
   interruptedTurnsResume: () => mocks.interruptedTurnsResume(),
   pendingHandoff: { peek: mocks.peekPendingHandoff, consume: mocks.consumePendingHandoff },
@@ -683,6 +682,9 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
       speaker: { id: 'ou_owner', name: '', isOwner: true }, attachments: [], unsupported: [] });
     try {
       mocks.persistUserMessage.mockResolvedValue({ clientId: 'user-row' });
+      mocks.readXdGatewayApiKey.mockReturnValue(null);
+      await mention('om_missing_auth');
+      mocks.readXdGatewayApiKey.mockReturnValue('xd-gateway-key');
       for (const messageId of ['om_first', 'om_second']) {
         h.send.mockRejectedValueOnce(failure);
         await mention(messageId);
@@ -695,16 +697,22 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
       await waitForAssertion(() => expect(stream.finalize).toHaveBeenCalledWith('normal answer'));
       await drainPersistQueue();
       expect(h.send).toHaveBeenCalledTimes(4);
-      expect(mocks.persistUserMessage.mock.calls.filter(([input]) => !input.existingClientId)).toHaveLength(4);
+      expect(mocks.persistUserMessage.mock.calls.filter(([input]) => !input.existingClientId)).toHaveLength(5);
       const notices = im.sendText.mock.calls.map(([lane, text]) => [lane, text]);
       const expectedNotice = '❌ 启动 Agent 失败：SESSION_CLOSING';
       const quotaNotice = '此任务使用的订阅账号用量已达上限。可等用量重置后重试，或选择其他模型来源。';
-      expect(notices).toEqual([[topic, expectedNotice], [topic, expectedNotice], [topic, quotaNotice]]);
+      const authNotice = ui.agent.authMissing!({
+        agentKind: 'claude-code', model: 'claude-opus-4-7', providerId: 'xd', providerLabel: 'XD',
+        missing: 'gateway-key', attached: false,
+      });
+      expect(notices).toEqual([[topic, authNotice], [topic, expectedNotice], [topic, expectedNotice], [topic, quotaNotice]]);
       expect(createMessage.mock.calls.map(([id, row]) => [id, row.role, row.content])).toEqual([
+        [sessionId, 'error', { message: authNotice }],
         [sessionId, 'error', { message: expectedNotice }],
         [sessionId, 'error', { message: expectedNotice }],
         [sessionId, 'error', { message: quotaNotice }],
       ]);
+      expect(createMessage.mock.calls.map(([, , options]) => options?.shouldBroadcast?.())).toEqual([true, true, true, true]);
       expect(JSON.stringify(mocks.logger.error.mock.calls)).not.toContain('private provider detail');
     } finally {
       detach();

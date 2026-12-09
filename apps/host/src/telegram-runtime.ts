@@ -243,7 +243,7 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
     persistUserMessage: persistence,
     recordStartupError(id, message, requestId) {
       assertCurrent();
-      input.recordRuntimeControlError(id, { message }, { requestId });
+      input.recordStartupError(id, message, requestId);
     },
     readAutoReviewHistory: id => input.readAutoReviewHistory(id),
     enqueueDurableWrite: writeBehind,

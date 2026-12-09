@@ -252,6 +252,7 @@ import {
   flushOrphanToolResults,
   isSuccessfulCodexDoneEventData,
   onTurnErrorEvent,
+  recordStartupError,
   captureDeferredTurnError,
   persistDeferredTurnError,
   reserveTurnErrorPersistId,
@@ -4218,6 +4219,22 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
       { sessionId: SESSION, persistId },
       undefined,
     );
+  });
+
+  it('publishes one independent startup receipt without settling another active turn', async () => {
+    noteTurnStarted(SESSION);
+    onAssistantTextEvent(SESSION, { text: 'partial reply', isFinal: false }, null);
+    recordStartupError(SESSION, 'missing credentials', 'failed-mention');
+    recordStartupError(SESSION, 'missing credentials', 'failed-mention');
+    await flushWrites();
+    expect(vi.mocked(createMessage).mock.calls.map(([, row]) => row.role)).toEqual(['error']);
+    expect(mockSend).not.toHaveBeenCalled();
+    onTurnErrorEvent(SESSION, { message: 'live turn failed' });
+    await flushWrites();
+    expect(vi.mocked(createMessage).mock.calls.map(([, row]) => row.role)).toEqual(['error', 'assistant', 'error']);
+    expect(mockSend).toHaveBeenCalledWith('local-db:session:error-persisted', {
+      sessionId: SESSION, persistId: vi.mocked(createMessage).mock.calls[2]![1].clientId,
+    }, undefined);
   });
 
   it('message 为空 → 不落库也不发脏信号', async () => {

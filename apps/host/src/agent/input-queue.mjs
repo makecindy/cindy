@@ -876,7 +876,8 @@ export function createInputQueue(deps) {
         return 'rebuilt';
       }),
       sessionDbAgentKind: id => executor.sessionDbAgentKind(id),
-      recordRuntimeControlError: (id, data, agentMeta = null) => executor.recordRuntimeControlError(id, data, agentMeta),
+      recordRuntimeControlError: (id, data) => executor.recordRuntimeControlError(id, data),
+      recordStartupError: (id, message, requestId) => executor.recordStartupError(id, message, requestId),
       discardWorkingDirectoryRecovery: id => executor.discardWorkingDirectoryRecovery(id),
       liveHistory: id => executor.liveHistory(id),
       startPorts: () => executor.startPorts,

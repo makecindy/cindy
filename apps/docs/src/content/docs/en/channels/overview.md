@@ -30,7 +30,7 @@ Save the connection, then send the bot a direct message such as “Reply: connec
 
 ## Where can I find a Feishu topic startup error?
 
-Open the task for that topic in the Cindy desktop app and check its message history. When Cindy has a reason it can share, such as a subscription usage limit, the topic reply and the task history both show it.
+Open the task for that topic in the Cindy desktop app and check its message history. If the task is already open, the error appears there as soon as it is saved. When Cindy has a reason it can share, such as a subscription usage limit, the topic reply and the task history both show it.
 
 ## What if a queued WeChat message expires?
 

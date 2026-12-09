@@ -4,7 +4,7 @@ import { resolveSafe as resolveMedia } from '../../cindy-media/blobStore.desktop
 import { getMaker } from '../../maker-host/index.js';
 import { getDesktopProviderService } from '../../maker-host/createDesktopProviderService.js';
 import * as sessionControl from '../../maker-ipc/register.js';
-import { enqueueDurableWrite, onTurnErrorEvent, redactToolInputForUntrustedBoundary } from '../../messagePersistBroadcaster.desktop.js';
+import { enqueueDurableWrite, recordStartupError, redactToolInputForUntrustedBoundary } from '../../messagePersistBroadcaster.desktop.js';
 import { readImDefaultSettings } from '../defaultSettingsStore.js';
 import { persistUserMessage } from '../messagePersistence.js';
 import { getDesktopCcPrefs } from '../index.js';
@@ -40,7 +40,7 @@ export function bindDesktopImRuntime(): void {
     readDefaults: channel => readImDefaultSettings(channel),
     sessionControl,
     persistUserMessage: input => persistUserMessage(input),
-    recordStartupError: (id, message, requestId) => onTurnErrorEvent(id, { message }, { requestId }),
+    recordStartupError: (...args) => recordStartupError(...args),
     readAutoReviewHistory: async (sessionId) => {
       if (!tryGetDbClient()) return [];
       return readAutoReviewHistoryPage(sessionId);
