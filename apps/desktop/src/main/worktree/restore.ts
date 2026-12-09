@@ -13,7 +13,7 @@ import {
 } from './restoreLock';
 import { refreshMergedTaskBranch } from './mergedBranchRefresh';
 import { restoreRecordedWorktreeOutcome } from './restoreRecovery';
-import { readRecycleRecord } from './recycleJournal';
+import { readRecycleRecord, worktreeGeneration } from './recycleJournal';
 import {
   getWorktreeRestorePlan,
   localBranchRef,
@@ -384,6 +384,32 @@ export async function getManagedWorktreeReadinessForSession(
   const ready = await ensureOwnedWorktreeReady(ownerSessionId, worktreePath);
   if (ready !== 'ready' || !(await pathIsDirectory(expectedWorkingDir))) return ready === 'ready' ? 'retry' : ready;
   return 'ready';
+}
+
+export async function restoreHibernatedAttachedWorktreeForSession(
+  sessionId: string,
+  expectedWorkingDir: string,
+): Promise<boolean> {
+  const binding = await readSessionWorktreeBinding(sessionId).catch(() => null);
+  const worktreePath = binding?.worktreePath;
+  if (!worktreePath || pathKey(binding.workingDir) !== pathKey(expectedWorkingDir)
+    || !parseManagedWorktreePath(worktreePath)) return true;
+
+  const record = await readRecycleRecord(worktreePath).catch(() => null);
+  if (record?.meta.sessionId !== sessionId || record.losslessVerify?.preserveBranch !== true
+    || (record.phase !== 'removed' && record.phase !== 'removing' && record.phase !== 'restoring')) return true;
+
+  const registered = store.get(sessionId);
+  if (registered && (pathKey(registered.path) !== pathKey(worktreePath)
+    || ![record.generation, record.restoredGeneration].includes(worktreeGeneration(registered)))) return true;
+
+  try {
+    return await ensureOwnedWorktreeReady(sessionId, worktreePath) === 'ready';
+  } catch (error) {
+    log.warn('[restore] attached worktree auto-restore failed:', error instanceof Error ? error.message : String(error));
+    noteAutoRestoreOutcome(sessionId, { ok: false, reason: 'git-error' });
+    return false;
+  }
 }
 
 export async function restoreMissingManagedWorktreeForSession(sessionId: string, expectedWorkingDir: string): Promise<boolean> {

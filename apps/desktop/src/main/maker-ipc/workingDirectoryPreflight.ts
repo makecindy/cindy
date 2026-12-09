@@ -21,7 +21,10 @@ export interface WorkingDirectoryPreflightDeps {
   log: Pick<Logger, 'debug' | 'warn'>;
 }
 
-export function createWorkingDirectoryPreflight(deps: WorkingDirectoryPreflightDeps) {
+export function createWorkingDirectoryPreflight(
+  deps: WorkingDirectoryPreflightDeps,
+  restoreAttachedWorktree?: (sessionId: string, workingDir: string) => Promise<boolean>,
+) {
   const {
     workingDirectoryRecovery, statWorkingDirectory, readBoundWorkingDir, getUserDataPath,
     isCindyMakeWorktreePath, assertCindyMakeWorkspace, getManagedWorktreeBasePath,
@@ -63,6 +66,9 @@ export function createWorkingDirectoryPreflight(deps: WorkingDirectoryPreflightD
       }
       const normalizedWorkingDir = path.resolve(workingDir).replace(/\\/g, '/');
       const managedWorktree = getManagedWorktreeBasePath(normalizedWorkingDir) !== null;
+      const ensureAttachedWorktreeReady = () => !restoreAttachedWorktree || cindyMakeWorkspace || managedWorktree
+        || workingDirectoryRecovery.isFallback(sessionId, workingDir)
+        || restoreAttachedWorktree(sessionId, workingDir);
       const ensureManagedWorktreeReady = async (allowRecovery: boolean): Promise<boolean> => {
         if (!managedWorktree) return true;
         const ready = await getManagedWorktreeReadinessForSession(sessionId, workingDir);
@@ -93,7 +99,7 @@ export function createWorkingDirectoryPreflight(deps: WorkingDirectoryPreflightD
         },
       });
       if (probe.kind === 'bound-timeout') {
-        if (!await ensureManagedWorktreeReady(false)) return false;
+        if (!await ensureManagedWorktreeReady(false) || !await ensureAttachedWorktreeReady()) return false;
         workingDirectoryRecovery.deferObservationUntilNextProbe(sessionId, workingDir);
         workdirLog.debug('workdir preflight timeout tolerated for bound session', {
           ...diagnosticContext, code: 'WORKDIR_PROBE_TIMEOUT', reason: 'bound-directory',
@@ -114,8 +120,8 @@ export function createWorkingDirectoryPreflight(deps: WorkingDirectoryPreflightD
         }
         return false;
       }
-      if (!await ensureManagedWorktreeReady(true)) return false;
-      if (!cindyMakeWorkspace && getManagedWorktreeBasePath(normalizedWorkingDir) === null) {
+      if (!await ensureManagedWorktreeReady(true) || !await ensureAttachedWorktreeReady()) return false;
+      if (!cindyMakeWorkspace && !managedWorktree) {
         if (!await workingDirectoryRecovery.recover(sessionId, workingDir)) {
           (suppress ? workdirLog.debug : workdirLog.warn)('workdir preflight rejected', { ...diagnosticContext, reason: 'recovery-failed-after-stat' });
           return false;

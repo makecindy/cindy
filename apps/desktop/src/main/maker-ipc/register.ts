@@ -1317,6 +1317,7 @@ import {
   resolveExplicitSourceRef,
   resolveFreshSourceBranch,
   getManagedWorktreeReadinessForSession,
+  restoreHibernatedAttachedWorktreeForSession,
   setWorktreeFreshStartListener,
   WorktreeManager as worktreeManager,
   worktreeStore,
@@ -21966,7 +21967,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     ensureRemoteReadyForSessionStart: async (params) => {
       await ensureRemoteReadyForSessionStart(params);
     },
-    checkWorkDirExists,
+    checkWorkDirExists: checkSendWorkDirExists,
     resolveRecoveredWorkingDir: (sessionId, dir) => workingDirectoryRecovery.resolve(sessionId, dir),
     statDirectory: (dir) => statWorkingDirectory(dir),
     isPersistedWorktreeFallback: (dir) => dialogueWorkspaceRoots().some((root) =>
@@ -27159,7 +27160,7 @@ function broadcastSyntheticToolEvent(
 }
 
 
-const checkWorkDirExists = createWorkingDirectoryPreflight({
+const workingDirectoryPreflightDeps: Parameters<typeof createWorkingDirectoryPreflight>[0] = {
   workingDirectoryRecovery,
   statWorkingDirectory,
   readBoundWorkingDir: async (sessionId) => {
@@ -27177,7 +27178,12 @@ const checkWorkDirExists = createWorkingDirectoryPreflight({
   emitWorkDirMissingError,
   workdirLog,
   log,
-});
+};
+const checkWorkDirExists = createWorkingDirectoryPreflight(workingDirectoryPreflightDeps);
+const checkSendWorkDirExists = createWorkingDirectoryPreflight(
+  workingDirectoryPreflightDeps,
+  restoreHibernatedAttachedWorktreeForSession,
+);
 setWorktreeFreshStartListener((sessionId, workingDir, notice) =>
   workingDirectoryRecovery.attachNote(sessionId, workingDir, worktreeFreshStartNote(notice)));
 async function findSimilarDirOnDisk(workingDir: string): Promise<string | null> {
