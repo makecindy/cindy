@@ -37,6 +37,12 @@ export function pluginPresentationOrigin(
   return 'local';
 }
 
+export function isOrganizationAdoptedPlugin(
+  item: Pick<PluginMarketItem, 'scope' | 'sourceType' | 'organizationAdopted'> | null | undefined,
+): boolean {
+  return item?.sourceType === 'server' && item.scope === 'public' && item.organizationAdopted === true;
+}
+
 export function pluginUpdateForInstalledVersion(
   item: PluginMarketItem | null | undefined,
 ): PluginMarketItem | null {
