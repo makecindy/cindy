@@ -172,6 +172,9 @@ export function getDesktopMcpToolApprovalPolicy(
   if (serverName === 'cindy_discord') {
     return toolName === 'status' || toolName === 'list_tools' ? 'auto-approve' : 'prompt-each-time';
   }
+  if (serverName === 'cindy_im') {
+    return toolName === 'list_targets' ? 'auto-approve' : 'prompt-each-time';
+  }
   if (serverName === 'cindy_browser') {
     const params = readJsonObject(toolParams);
     if (!toolName && (!params || Object.keys(params).some(key => key !== 'name' && key !== 'args'))) {

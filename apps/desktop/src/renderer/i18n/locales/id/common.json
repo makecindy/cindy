@@ -15547,6 +15547,7 @@
       }
     },
     "dmThread": {
+      "clientUnavailable": "Topik dalam chat pribadi dengan rekan tidak tersedia dalam mode klien.",
       "newReply": "Ada balasan baru",
       "you": "Kamu",
       "rootNotLoaded": "Pesan asli tidak ada di riwayat yang dimuat",
@@ -18674,6 +18675,7 @@
       "failures": {
         "gone": "Branch pemulihan sudah tidak ada, jadi tidak bisa dipulihkan di aplikasi",
         "noWorktree": "Tugas ini tidak punya worktree yang bisa dipulihkan",
+        "referencesUnverified": "Tidak dapat memastikan apakah tugas lain masih menggunakan worktree ini",
         "gitError": "Git tidak bisa membuat ulang worktree ini",
         "unknown": "Error tidak dikenal"
       },
