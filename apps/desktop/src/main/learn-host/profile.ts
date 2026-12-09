@@ -105,8 +105,9 @@ export async function collectLearnProfile(
   ownerDirectory: () => string | null,
 ): Promise<ProfileBundle> {
   try {
-    const root = ownerDirectory();
-    if (!root) return { block: '', used: false };
+    const configuredRoot = ownerDirectory();
+    if (!configuredRoot) return { block: '', used: false };
+    const root = await fs.realpath(configuredRoot);
     const userFiles = await listShardFiles(path.join(root, 'user-memory'), ['user', 'feedback']);
 
     const scopedFiles: Array<{ file: string; mtime: number }> = [];

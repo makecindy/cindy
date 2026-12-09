@@ -18,6 +18,7 @@ vi.mock('../../maker-host/memory-settings-store', () => ({
 }));
 
 import {
+  collectLearnProfile,
   collectUserProfile,
   formatProfileBlock,
   PROFILE_TOTAL_CHAR_BUDGET,
@@ -98,6 +99,9 @@ describe('collectUserProfile', () => {
     const pref = path.join(account, 'feedback_tone.md');
     await fs.promises.writeFile(pref, 'updated preference');
     const current = await collectUserProfile(project);
+    const alias = path.join(TEST_ROOT, 'linked-owner');
+    await fs.promises.symlink(path.resolve(owner), alias, process.platform === 'win32' ? 'junction' : 'dir');
+    expect(await collectLearnProfile(project, () => alias)).toEqual(current);
     expect(current.block).toContain('origin rule');
     expect(current.block).toContain('updated preference');
     expect(current.block).toContain('project-only preference');
