@@ -190,8 +190,8 @@ export function createHostPluginGateway(options: GatewayOptions) {
       runtime.assertCurrent();
       return providers;
     },
-    async refresh() {
-      const ghosts = await runtime.list(); runtime.assertCurrent();
+    async refresh(settled?: Awaited<ReturnType<typeof runtime.list>>) {
+      const ghosts = settled ?? await runtime.list(); runtime.assertCurrent();
       registry.refreshPluginApps(ghosts, { find: runtime.getGhost, available: runtime.current,
         evidence: id => runtime.manager.approvedInstallEvidence(id),
         ...(runtime.verifyPluginApp ? { verify: runtime.verifyPluginApp } : {}) });

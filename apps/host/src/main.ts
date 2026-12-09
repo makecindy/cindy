@@ -30,6 +30,7 @@ import { resolveSessionExecutionSelection, SessionModelUnavailableError } from '
 import { buildLocalProviderRoutingContext } from '../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
 import { configureProvisionalSessions, isProvisionalSession, forgetProvisionalSession, sweepLeftoverProvisionalSessions } from '../../desktop/src/main/localDb/provisionalSessions.js';
 import { commitProvisionalSession, discardProvisionalSessionRow } from '../../desktop/src/main/localDb/sessionDraftLifecycle.js';
+import { createRosterChanged } from './plugins/roster-changed.ts';
 import { activeOwnerScopeKey, beginAppSessionBoundary, commitVolatileAppSession, getActiveAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../desktop/src/main/appSessionState.js';
 import { statWorkingDirectory, workdirProbeHostClient } from '../../desktop/src/main/workdir-probe-host/index.js';
 import { mapMembershipToAuthUser, type User as AccountUser } from '../../desktop/src/shared/authUser.js';
@@ -1172,6 +1173,10 @@ let stopPluginAuthorization: (() => void) | null = null;
 let hostSsh: ReturnType<typeof createHostSshRuntime> | null = null;
 let platformClient: ReturnType<typeof createPlatformClientBridge> | null = null;
 let platformTools: ReturnType<typeof createHostPlatformTools> | null = null;
+function publishGhostRoster(ghosts: Awaited<ReturnType<NonNullable<typeof plugins>['list']>>) {
+  eventHub.publish({ type: 'plugin_push', channel: 'ghosts:changed', payload: { ghosts },
+    ownerStamp: getActiveDataOwnerPushStamp() });
+}
 let plugins: Awaited<ReturnType<typeof createHostPluginRuntime>> | null = null;
 let pluginEngines: ReturnType<typeof createHostPluginEngines> | null = null;
 let pluginGateway: ReturnType<typeof createHostPluginGateway> | null = null;
@@ -1359,8 +1364,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     onChanged: ghosts => {
       if (activeOwnerScopeKey() !== pluginOwner || isAppSessionBoundaryPending()) return;
       if (inputQueue.isHeldForDesktop() || plugins?.pluginPauseFailure()) return;
-      eventHub.publish({ type: 'plugin_push', channel: 'ghosts:changed', payload: { ghosts },
-        ownerStamp: getActiveDataOwnerPushStamp() });
+      publishGhostRoster(ghosts);
       void plugins?.reconcile().then(() => pluginGateway?.refresh())
         .catch(error => console.warn('[host] plugin reconciliation failed:', error.message));
     },
@@ -4068,6 +4072,8 @@ const serverDeps = {
     return listTurnChangeSets(sessionId);
   },
   ghosts: () => plugins?.list() ?? [],
+  ghostRosterChanged: createRosterChanged({ owner: getActiveDataOwnerPushStamp, runtime: () => pluginGateway ? plugins : null,
+    held: () => inputQueue.isHeldForDesktop(), publish: publishGhostRoster, refresh: ghosts => pluginGateway?.refresh(ghosts) }),
   ghostMirrors: () => ({ ownerStamp: getActiveDataOwnerPushStamp(), ...ghostsIpcService.readMirrorsSnapshot() }),
   ghostComposerList: async (workingDir?: unknown, requested?: { ownerId?: unknown; ownerGeneration?: unknown }) => {
     const at = getActiveDataOwnerPushStamp();
