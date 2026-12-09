@@ -114,6 +114,9 @@
     },
     "openDashboard": "Buka halaman penggunaan DeepSeek",
     "deepSeek": {
+      "refresh": "Muat ulang saldo",
+      "lastSuccessfulRead": "Pemeriksaan terakhir berhasil: {{time}}",
+      "refreshFailed": "Gagal memuat ulang. Saldo sebelumnya ditampilkan.",
       "balanceLine": "Saldo {{total}} (isi ulang {{toppedUp}} / bonus {{granted}})",
       "chipBalance": "Saldo {{balance}}",
       "unavailable": "Akun DeepSeek saat ini tidak dapat digunakan untuk pemakaian berbayar. Buka halaman penggunaan untuk memeriksa status akun."

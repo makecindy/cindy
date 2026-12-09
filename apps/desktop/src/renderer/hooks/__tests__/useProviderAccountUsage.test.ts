@@ -83,6 +83,32 @@ it.each([
   expect(hook.result.current.result).toEqual({ status: 'unavailable', error: 'auth' });
 });
 
+it.each([
+  { outcome: 'new balance', response: { ...ready, snapshot: { ...ready.snapshot, fetchedAt: 99 } } },
+  { outcome: 'rejected credentials', response: { status: 'unavailable', error: 'auth' } as const },
+])('keeps the manual DeepSeek result ($outcome) when the polling interval elapses', async ({ response }) => {
+  let finishRefresh!: (result: ProviderAccountUsageResult) => void;
+  fetchUsage.mockResolvedValueOnce(ready)
+    .mockImplementationOnce(() => new Promise(resolve => { finishRefresh = resolve; }))
+    .mockResolvedValue(ready);
+  const hook = renderHook(() => useProviderAccountUsage(provider));
+  await act(async () => {});
+  await act(async () => vi.advanceTimersByTimeAsync(59_000));
+  act(() => hook.result.current.refresh());
+  expect(fetchUsage).toHaveBeenLastCalledWith({ providerId: 'deepseek', forceRefresh: true });
+  await act(async () => vi.advanceTimersByTimeAsync(1_000));
+  expect(fetchUsage).toHaveBeenCalledTimes(2);
+  expect(hook.result.current.busy).toBe(true);
+  expect(hook.result.current.result).toEqual(ready);
+  await act(async () => finishRefresh(response));
+  expect(hook.result.current.result).toEqual(response);
+  expect(hook.result.current.busy).toBe(false);
+
+  await act(async () => vi.advanceTimersByTimeAsync(60_000));
+  expect(fetchUsage).toHaveBeenCalledTimes(3);
+  expect(fetchUsage).toHaveBeenLastCalledWith({ providerId: 'deepseek', forceRefresh: false });
+});
+
 it('supports the official Zhipu Anthropic upstream with a trailing slash and fetches usage', async () => {
   const zhipuProvider = {
     ...provider,

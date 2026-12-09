@@ -114,6 +114,9 @@
     },
     "openDashboard": "DeepSeek 사용량 페이지 열기",
     "deepSeek": {
+      "refresh": "잔액 새로고침",
+      "lastSuccessfulRead": "마지막으로 조회한 시간: {{time}}",
+      "refreshFailed": "새로고침에 실패했습니다. 이전 잔액을 표시합니다.",
       "balanceLine": "잔액 {{total}} (충전 {{toppedUp}} / 무료 지급 {{granted}})",
       "chipBalance": "잔액 {{balance}}",
       "unavailable": "이 DeepSeek 계정은 현재 사용할 수 없습니다. 사용량 페이지에서 계정을 확인하세요."
