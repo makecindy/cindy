@@ -1,4 +1,5 @@
 import type { ModelGroupBindSessionResult, ModelGroupDeferredChoice } from '../../../shared/modelGroups';
+import { modelGroupSettingsWrite } from '../../../shared/modelGroupSettingsWrite';
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
@@ -207,7 +208,7 @@ export function saveModelGroups(change: (latest: ModelGroupsConfig) => ModelGrou
     }
     const next = change(cached.config);
     if (next === cached.config) return cached.config;
-    const saved = await window.electronAPI.modelGroups.set(next);
+    const saved = await window.electronAPI.modelGroups.set(modelGroupSettingsWrite(cached.config, next));
     publish(owner, generation, saved);
     return saved;
   });

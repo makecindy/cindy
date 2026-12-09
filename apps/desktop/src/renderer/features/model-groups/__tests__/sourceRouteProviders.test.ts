@@ -1040,10 +1040,11 @@ describe('modelGroupsClient refresh/save race', () => {
         { providerId: agyCandidate.providerId, agentDeviceId: agyCandidate.agentDeviceId },
       ],
     };
-    const get = vi.fn(async (): Promise<ModelGroupsConfig> => ({ ...persisted, sourceRoutes: [discoveredRoute] }))
+    const effective = () => ({ ...persisted, sourceRoutes: [discoveredRoute] });
+    const get = vi.fn(async (): Promise<ModelGroupsConfig> => effective())
       .mockResolvedValueOnce(initial)
       .mockImplementationOnce(() => new Promise<ModelGroupsConfig>((resolve) => { resolveStaleGet = resolve; }));
-    const set = vi.fn(async (next: ModelGroupsConfig) => { persisted = next; return next; });
+    const set = vi.fn(async (next: ModelGroupsConfig) => { persisted = next; return effective(); });
     const prevWindow = (globalThis as { window?: unknown }).window;
     Object.assign(globalThis, { window: { electronAPI: { modelGroups: { get, set } } } });
     try {
