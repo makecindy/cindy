@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { AssistantMessage } from '@/components/chat/AssistantMessage';
 import { UserMessage } from '@/components/chat/UserMessage';
 import { usePluginUiMessageCandidates } from '@/cindy-brain/PluginUiContributions';
+import { subagentControlRejectionReason } from '@cindy/maker-shared/subagent-conversation';
 import type { SubagentConversationItem } from './subagentConversation';
 import { SubagentToolCard } from './SubagentToolCard';
 import { Badge } from '@/components/ui/badge';
@@ -55,7 +56,7 @@ export function ConversationStream({
             </details>
           ) : (
             <p key={item.id} className="select-text whitespace-pre-wrap break-words text-12 text-[var(--error-fg)]">
-              {entry.systemEvent?.kind === 'command-refused' ? t('rightSidebar.subagents.systemEvents.command-refused') : entry.content}
+              {subagentControlRejectionReason(entry) ? t('rightSidebar.subagents.controlFailed') : entry.systemEvent?.kind === 'command-refused' ? t('rightSidebar.subagents.systemEvents.command-refused') : entry.content}
             </p>
           );
         }

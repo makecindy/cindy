@@ -107,12 +107,15 @@ it('keeps control requests collapsed and shows their contents on demand', async 
     { id: 'request', sequence: 1, role: 'parent', content: 'inspect again', occurredAt: 1, controlAction: 'steer', systemEvent: { kind: 'control-message-requested' } },
     { id: 'user', sequence: 2, role: 'parent', content: 'inspect again', occurredAt: 2 },
     { id: 'failure', sequence: 3, role: 'system', content: 'delivery failed', occurredAt: 3, systemEvent: { kind: 'control-error' } },
+    { id: 'rejected', sequence: 3.5, role: 'system', content: 'Control request rejected: stopped', occurredAt: 3, systemEvent: { kind: 'control-error' } },
     { id: 'retry', sequence: 4, role: 'parent', content: 'inspect again', occurredAt: 4, controlAction: 'follow_up', systemEvent: { kind: 'control-message-requested' } },
     { id: 'refused', sequence: 5, role: 'system', content: 'PI rejected a child command.', occurredAt: 5, systemEvent: { kind: 'command-refused' } },
     { id: 'resumed', sequence: 6, role: 'parent', content: 'resumed task', occurredAt: 6 },
   ]} />));
   expect(host.textContent?.match(/inspect again/g)).toHaveLength(1);
   expect(host.textContent).toContain('delivery failed');
+  expect(host.textContent).toContain('message.piSubagentControl.controlFailed');
+  expect(host.textContent).not.toContain('Control request rejected: stopped');
   const body = host.textContent!;
   expect(body.indexOf('requestRecorded')).toBeLessThan(body.indexOf('inspect again'));
   expect(body.indexOf('inspect again')).toBeLessThan(body.indexOf('delivery failed'));

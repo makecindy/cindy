@@ -7,6 +7,7 @@ import type { SubagentTranscriptEntry } from '@cindy/maker-shared/subagent-works
 const STRINGS: Record<string, string> = {
   'rightSidebar.subagents.systemEvents.stop-requested': '父任务请求了停止。',
   'rightSidebar.subagents.systemEvents.turn-ended': 'Subagent 本轮已结束。',
+  'rightSidebar.subagents.controlFailed': '指令未送达。',
 };
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -34,6 +35,12 @@ describe('SystemLogRow localization', () => {
     })} />);
     expect(screen.getByText('父任务请求了停止。')).toBeTruthy();
     expect(screen.queryByText('A stop was requested from the parent task.')).toBeNull();
+  });
+
+  it('localizes a rejected control in the runtime log', () => {
+    render(<SystemLogRow entry={entry({ id: 'rejected', content: 'Control request rejected: stopped', systemEvent: { kind: 'control-error' } })} />);
+    expect(screen.getByText('指令未送达。')).toBeTruthy();
+    expect(screen.queryByText(/target-terminal|Control request rejected/)).toBeNull();
   });
 
   it('shows runtime output verbatim', () => {

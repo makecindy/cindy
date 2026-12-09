@@ -32,6 +32,11 @@ export interface SubagentSystemItem {
 
 export type SubagentConversationItem = SubagentMessageItem | SubagentToolItem | SubagentSystemItem;
 
+export function subagentControlRejectionReason(entry: SubagentTranscriptEntry): string | undefined {
+  if (entry.systemEvent?.kind !== 'control-error') return undefined;
+  return /^Control request rejected: ([a-z][a-z-]*)$/.exec(entry.content)?.[1];
+}
+
 export function presentSubagentTool(item: Pick<SubagentToolItem, 'toolName' | 'summary' | 'inputJson'>) {
   const name = item.toolName?.toLowerCase();
   const command = name === 'exec' || name === 'bash';

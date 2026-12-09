@@ -2858,6 +2858,23 @@ describe('PI durable subagent run store', () => {
     });
   });
 
+  it('normalizes string content in child messages and tool results', async () => {
+    const root = await makeRoot();
+    const runId = '123e4567-e89b-42d3-a456-426614174004';
+    await writeStatus(root, status(runId));
+    const transcript = [
+      { type: 'message_end', message: { role: 'user', content: 'question' } },
+      { type: 'message_end', message: { role: 'assistant', content: 'answer' } },
+      { type: 'tool_execution_end', toolName: 'read', result: { content: 'file body' } },
+      { type: 'message_end', message: { role: 'assistant', content: { text: 'invalid' } } },
+    ].map((event) => JSON.stringify({ type: 'cindy.subagent.child_event', event })).join('\n') + '\n';
+    await writeFile(path.join(root, runId, 'transcript.jsonl'), transcript);
+    const page = await readPiSubagentTranscriptPage(root, runId, { limit: 20 });
+    expect(page.entries.map((entry) => [entry.role, entry.content])).toEqual([
+      ['parent', 'question'], ['subagent', 'answer'], ['tool', 'file body'],
+    ]);
+  });
+
   it('preserves ambiguous historical controls and user events across byte-offset pages', async () => {
     const root = await makeRoot();
     const runId = '123e4567-e89b-42d3-a456-426614174004';

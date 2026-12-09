@@ -148,7 +148,9 @@ function deriveRouteProxySessionToken(task) {
 }
 
 function textOf(message) {
-  if (!message || typeof message !== 'object' || !Array.isArray(message.content)) return '';
+  if (!message || typeof message !== 'object') return '';
+  if (typeof message.content === 'string') return message.content;
+  if (!Array.isArray(message.content)) return '';
   const out = [];
   for (const block of message.content) {
     if (block && block.type === 'text' && typeof block.text === 'string') out.push(block.text);

@@ -1187,6 +1187,7 @@ function clampTranscriptContent(value: string): string {
 function transcriptText(message: unknown): string {
   if (!message || typeof message !== 'object' || Array.isArray(message)) return '';
   const content = (message as { content?: unknown }).content;
+  if (typeof content === 'string') return content;
   if (!Array.isArray(content)) return '';
   return content
     .map((block) => {
@@ -1201,7 +1202,7 @@ function toolResultText(result: unknown): string {
   if (typeof result === 'string') return result;
   if (!result || typeof result !== 'object' || Array.isArray(result)) return '';
   const record = result as Record<string, unknown>;
-  if (Array.isArray(record.content)) return transcriptText(record);
+  if (typeof record.content === 'string' || Array.isArray(record.content)) return transcriptText(record);
   if (typeof record.text === 'string') return record.text;
   if (typeof record.output === 'string') return record.output;
   return '';

@@ -148,6 +148,7 @@ async function makeFixture(options: {
   concurrency?: number;
   timeoutMs?: number;
   outputText?: string;
+  stringContent?: boolean;
   chain?: boolean;
   approval?: boolean;
   cacheQueries?: boolean;
@@ -262,6 +263,7 @@ setTimeout(() => process.exit(0), 60000).unref();
   await writeFile(bridgeFile, 'export default function () {}\n');
   await writeFile(permissionFile, '{"mode":"ask"}\n');
   const fixtureOutput = JSON.stringify(options.outputText ?? 'fixture result');
+  const fixtureContent = options.stringContent ? fixtureOutput : `[{ type: 'text', text: ${fixtureOutput} }]`;
   const approvalMethod = options.approvalMethod ?? 'confirm';
   const approvalIds = options.approvalIds ?? (options.approval ? ['approval-1'] : []);
   const fixtureLifecycle = options.commentaryThenHang
@@ -281,7 +283,7 @@ setTimeout(() => process.exit(0), 60000).unref();
       ${options.retryThenHang ? '' : `process.stdout.write(JSON.stringify({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: ${fixtureOutput} }], usage: { input: 3, output: 2, cost: { total: 0.01 } } } }) + '\\n');
       process.stdout.write(JSON.stringify({ type: 'agent_end' }) + '\\n');
       process.stdout.write(JSON.stringify({ type: 'agent_settled' }) + '\\n');`}`
-        : `process.stdout.write(JSON.stringify({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: ${fixtureOutput} }], usage: { input: 3, output: 2, cost: { total: 0.01 } } } }) + '\\n');
+        : `process.stdout.write(JSON.stringify({ type: 'message_end', message: { role: 'assistant', content: ${fixtureContent}, usage: { input: 3, output: 2, cost: { total: 0.01 } } } }) + '\\n');
       process.stdout.write(JSON.stringify({ type: 'agent_end' }) + '\\n');
       process.stdout.write(JSON.stringify({ type: 'agent_settled' }) + '\\n');`;
   await writeFile(fakePiFile, `
@@ -681,6 +683,16 @@ describe('Cindy durable PI Subagent runner', () => {
       expect(completed.tasks[0]?.observedThinking).toBe('high');
     },
   );
+
+  it('persists a string-content child result', async () => {
+    const fixture = await makeFixture({ stringContent: true });
+    const completed = await waitFor(async () => {
+      const [run] = await listPiSubagentRuns(fixture.root);
+      return run?.state === 'completed' ? run : null;
+    });
+    expect(completed.tasks[0]?.output).toBe('fixture result');
+    expect(await readFile(path.join(fixture.runDir, 'result.json'), 'utf8')).toContain('fixture result');
+  });
 
   it('uses unique exact child session ids and persists terminal output/usage', async () => {
     const fixture = await makeFixture({ tasks: 2 });
