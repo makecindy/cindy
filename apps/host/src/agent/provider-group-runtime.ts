@@ -46,7 +46,7 @@ export interface HostProviderGroupRuntimeDeps {
     accessEpoch(shareId: string): number;
     state(): HostReceivedShareState;
   };
-  shareDirectory?: Pick<HostShareDirectory, 'readCatalog'>;
+  shareDirectory?: Pick<HostShareDirectory, 'readCatalog' | 'captureShareGuestAccess'>;
 }
 
 export interface HostProviderGroupRuntime extends ProviderGroupRuntime {
@@ -131,6 +131,10 @@ export function createHostProviderGroupRuntime(deps: HostProviderGroupRuntimeDep
     readSubscriptionPoolModelAvailability: async () => null,
     getReceivedShares: options => deps.receivedShares?.list(options) ?? [],
     providerShareAccessEpoch: shareId => deps.receivedShares?.accessEpoch(shareId) ?? 0,
+    captureCatalogAccess: deps.shareDirectory ? agentDeviceId => {
+      const shareId = parseProviderShareAgentDeviceId(agentDeviceId);
+      return shareId ? deps.shareDirectory!.captureShareGuestAccess(shareId).assertCurrent : undefined;
+    } : null,
     listLocalProviders: deps.listLocalProviders,
     pluginGroups: deps.pluginGroups,
     localDeviceName: deps.localDeviceName,

@@ -474,6 +474,25 @@ describe('resolveMembers', () => {
     expect(d.readDeviceProviders).toHaveBeenCalledTimes(2);
   });
 
+  it('retains catalog reads only for their captured generation', async () => {
+    let generation = 0;
+    const readDeviceProviderCatalog = vi.fn(async () => ({ views: [view('anthropic', String(generation))], stale: false }));
+    const directory = createProviderGroupDirectory(deps({
+      readDeviceProviderCatalog,
+      captureCatalogAccess: () => {
+        const captured = generation;
+        return () => {
+          if (captured !== generation) throw new Error('catalog generation changed');
+        };
+      },
+    }));
+    expect(await directory.readDeviceCatalogState!('mini')).toMatchObject({ views: [view('anthropic', '0')], freshRead: true });
+    expect(await directory.readDeviceCatalogState!('mini')).toMatchObject({ views: [view('anthropic', '0')], freshRead: false });
+    generation++;
+    expect(await directory.readDeviceCatalogState!('mini')).toMatchObject({ views: [view('anthropic', '1')], freshRead: true });
+    expect(readDeviceProviderCatalog).toHaveBeenCalledTimes(2);
+  });
+
   it('reports fresh vs cached reads and a stale reply separately', async () => {
     const readDeviceProviderCatalog = vi.fn(async () => ({ views: [view('anthropic-1a2b3c4d', 'Claude')], stale: true }));
     const directory = createProviderGroupDirectory(deps({ readDeviceProviderCatalog }));

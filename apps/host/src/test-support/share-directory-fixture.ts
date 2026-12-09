@@ -147,7 +147,10 @@ export async function shareDirectoryFixture(t: TestContext, settingsAuthority: '
   let directory: ReturnType<typeof createHostShareDirectory> | undefined;
   const group = await providerGroupFixture(t, {
     receivedShares: received.guest, profileHold: received.profileHold,
-    shareDirectory: { readCatalog: (...args) => directory!.readCatalog(...args) },
+    shareDirectory: {
+      readCatalog: (...args) => directory!.readCatalog(...args),
+      captureShareGuestAccess: shareId => directory!.captureShareGuestAccess(shareId),
+    },
   });
   const settings = createDeviceLinkSettingsStore({ getUserDataDir: () => group.profile, ...createAvailabilityPolicy(async () => {}), preserveUnreadable: false });
   await settings.writeDeviceLinkSetting('agentNetEnabled', false);

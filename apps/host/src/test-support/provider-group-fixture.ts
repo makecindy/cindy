@@ -247,6 +247,7 @@ export async function providerGroupFixture(context: TestContext, options: Fixtur
     readSubscriptionPoolUsage: async () => undefined,
     readSubscriptionPoolScheduling: async () => null, readSubscriptionPoolModelAvailability: async () => null,
     getReceivedShares: () => options.receivedShares?.list() ?? [], providerShareAccessEpoch: () => 0,
+    captureCatalogAccess: null,
     listLocalProviders: async () => views, localDeviceName: () => 'This Mac', localAppVersion: () => '9.9.9',
     listDevices: async () => devices, deviceLinkEndpoint: () => 'https://device-link.invalid',
     prepareGroup: async () => {},
