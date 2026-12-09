@@ -104,5 +104,14 @@
   "returnToTasks": "返回任務清單",
   "closeAllLabel": "關閉全部共享",
   "closeAllDescription": "所有訪客將無法繼續存取，任務記錄保留。",
-  "joinedManageIntro": "離開後將無法繼續存取此共享；房主和其他成員不受影響。"
+  "joinedManageIntro": "離開後將無法繼續存取此共享；房主和其他成員不受影響。",
+  "agentNetRequired": "此共享任務使用 Agent-Net 通道，目前手機尚未開啟 Agent-Net，請先在「設定 → 連線」中開啟後再進入。",
+  "agentNetUpdateRequired": "此共享任務使用 Agent-Net 通道，請先安裝新版應用程式後再進入。",
+  "agentNetIdentityRequired": "目前手機尚未完成 Agent-Net 身分連線，請前往「設定 → 連線」檢查或重新加入 Agent-Net 後重試。",
+  "onlyEncryptedBlocksLegacy": "此共享任務使用舊版通道，目前已開啟「僅使用加密連線」。請關閉該選項或請房主啟用 Agent-Net 後重試。",
+  "relayBlocksLegacy": "此共享任務使用舊版通道，但目前中繼伺服器僅允許 Agent-Net 加密連線。請在「設定 → 連線」切換中繼伺服器，或請房主啟用 Agent-Net 後重試。",
+  "legacyChannelBlocked": "此共享任務使用舊版通道，目前的連線設定或中繼伺服器僅允許 Agent-Net 加密連線。請檢查「設定 → 連線」，或請房主啟用 Agent-Net 後重試。",
+  "hostOffline": "房主電腦目前離線，暫時無法進入任務，請待其上線後重試。",
+  "hostRemoteDisabled": "房主電腦未開啟遠端控制，暫時無法進入任務。",
+  "openConnectionSettings": "前往連線設定"
 }

@@ -48,6 +48,7 @@ import {
   PROVIDER_SHARE_RELAY_CAPABILITY,
   sharedTaskTopics,
   SHARED_TASK_CAPABILITY,
+  SHARED_TASK_EXTENDED_GUESTS_CAPABILITY,
   CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1,
   CONTROLLER_CAPABILITY_PLUGIN_ENGINE_SWITCH_INTENT_V1,
   CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1,
@@ -1463,7 +1464,12 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
   const hello = (busy: boolean): HelloPayload => {
     const settings = readDeviceLinkSettings();
     return {
-      capabilities: [SHARED_TASK_CAPABILITY, PROVIDER_SHARE_RELAY_CAPABILITY, PROVIDER_SHARE_AVAILABILITY_CAPABILITY],
+      capabilities: [
+        SHARED_TASK_CAPABILITY,
+        SHARED_TASK_EXTENDED_GUESTS_CAPABILITY,
+        PROVIDER_SHARE_RELAY_CAPABILITY,
+        PROVIDER_SHARE_AVAILABILITY_CAPABILITY,
+      ],
       deviceName: normalizeAgentNetReportedName(deviceName(), 'Cindy'),
       platform: process.platform,
       app: 'cindy',
@@ -3346,7 +3352,7 @@ export async function remoteInvoke(
   deviceId: string,
   channel: string,
   args: unknown[],
-  options?: { preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main'; liveProviderMetadata?: true },
+  options?: { onRequestWritten?: () => void; preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main'; liveProviderMetadata?: true },
 ): Promise<InvokeResultPayload> {
   if (options?.liveProviderMetadata) return remoteInvokeLive(deviceId, channel, args, { ...options, noResultCache: true });
   const closeEpoch = getRemoteLinkCloseEpoch(deviceId);
@@ -3360,7 +3366,7 @@ export async function remoteInvoke(
 
 async function remoteInvokeLive(
   deviceId: string, channel: string, args: unknown[],
-  options?: { preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main' },
+  options?: { onRequestWritten?: () => void; preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main' },
 ): Promise<InvokeResultPayload> {
   options?.preSend?.();
   assertNotStandby();
@@ -3399,7 +3405,8 @@ async function remoteInvokeLive(
         deviceId,
         { channel, args },
         resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'),
-        options?.preSend ? { preSend } : undefined,
+        options?.preSend || options?.onRequestWritten
+          ? { ...(options?.preSend ? { preSend } : {}), ...(options?.onRequestWritten ? { onRequestWritten: options.onRequestWritten } : {}) } : undefined,
       );
     }
     if (!client?.isLinkReady(deviceId))
@@ -3421,7 +3428,8 @@ async function remoteInvokeLive(
           deviceId,
           { channel, args },
           resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'),
-          options?.preSend ? { preSend } : undefined,
+          options?.preSend || options?.onRequestWritten
+          ? { ...(options?.preSend ? { preSend } : {}), ...(options?.onRequestWritten ? { onRequestWritten: options.onRequestWritten } : {}) } : undefined,
         );
       } catch (err) {
         if (err instanceof DeviceLinkError && err.code === 'LINK_NOT_OPEN') {

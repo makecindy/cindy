@@ -72,6 +72,7 @@ import { createAvailabilityPolicy } from '../../desktop/src/main/device-link/pro
 import * as botBoundary from '../../desktop/src/main/device-link/remoteBotSessionBoundary.js';
 import * as sharedTasks from '../../desktop/src/main/device-link/sharedTaskDispatch.js';
 import { admitSharedTaskFsWatchTopics } from '../../desktop/src/main/device-link/sharedTaskFileAccess.js';
+import { workerChangeOwner } from './agent/orcaWorkerIndex.js';
 import * as broadcastTap from '../../desktop/src/main/device-link/broadcast-tap.js';
 import { isExecutionDeviceCandidate } from '../../desktop/src/main/maker-ipc/orcaRemoteWorkers.js';
 import {
@@ -108,6 +109,7 @@ import { createLogger } from '../../desktop/src/main/logger.js';
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../desktop/src/main/appSessionState.js';
 import { MAKER_INVOKE, MAKER_PUSH } from '../../desktop/src/main/maker-ipc/channels.js';
 import { MCP_APPS_INVOKE } from '../../desktop/src/shared/mcpApps.js';
+import { readMobileWorktreeBranches } from '../../desktop/src/main/device-link/mobileWorktreeBranches.js';
 import { deviceLinkInvokeControllerSupports, getDeviceLinkInvokeContext, isDeviceLinkInvoke, readDeviceLinkModelSelectionOrigin, readDeviceLinkInvokeSourceDevice, runDeviceLinkInvokeContext } from '../../desktop/src/main/device-link/invoke-context.js';
 import { explicitPorts } from './agent/explicit-ports.js';
 import { listDir, mkdirP, statPath } from '../../desktop/src/main/fsBrowse/core.js';
@@ -764,9 +766,11 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   registry.register('worktree:list-branches', async ([raw]) => {
     assertCurrent();
     const body = requireObject(raw);
-    const result = await worktrees.listBranches(requireString(body.baseRepo, 'baseRepo'));
+    const baseRepo = requireString(body.baseRepo, 'baseRepo');
+    const result = await worktrees.listBranches(baseRepo);
+    const remote = await readMobileWorktreeBranches(baseRepo);
     assertCurrent();
-    return result;
+    return { ...result, ...remote };
   });
   registry.register('worktree:suggest-name', async ([raw]) => {
     assertCurrent();
@@ -2190,7 +2194,9 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     };
     const id = event.sessionId;
     switch (event.type) {
-      case 'orca_worker_changed': emit(MAKER_PUSH.ORCA_WORKER_CHANGED, { leadSessionId: id }); break;
+      case 'orca_worker_changed':
+        if (workerChangeOwner(event, scope.ownerStamp)) emit(MAKER_PUSH.ORCA_WORKER_CHANGED, { leadSessionId: id });
+        break;
       case 'companion_roster_changed': emit(REMOTE_RESOURCE_CHANGED_CHANNEL, { collectionId: 'teammates' }); break;
       case 'group_resource_changed': emit(REMOTE_RESOURCE_CHANGED_CHANNEL, {
         collectionId: BOT_GROUP_REMOTE_COLLECTION_ID,

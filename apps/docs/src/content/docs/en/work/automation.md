@@ -17,3 +17,5 @@ Open Automation on the computer that should do the work, or ask Cindy “Summari
 3. After it runs, open its history to inspect the execution device and output. Pause the automation when you need a break.
 
 Keep Cindy running and the computer online. When traveling, check the time zone saved with the automation.
+
+When binding an ACP companion's main conversation, leave the model override empty to use the companion's current model. Saving an explicit override is rejected. If the companion later switches to ACP, ask Cindy to check its bound automations: `schedule_get` and `schedule_list` return `modelSelectionWarning` for incompatible overrides. To repair one, use `schedule_update` to clear `modelAgentKind`, `model`, `providerId`, `effort` and `modelAgentDeviceId` with `null`, and set `fastMode` to `false`. This restriction applies to companion main conversations; ordinary desktop ACP tasks still support temporary model selection.

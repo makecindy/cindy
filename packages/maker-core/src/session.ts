@@ -162,7 +162,7 @@ function redactEventForListeners(event: AgentEvent): AgentEvent {
   const data = event.data as Record<string, unknown>;
   const safeData = { ...data };
   let changed = false;
-  if (event.type === 'error' && typeof safeData.message === 'string') {
+  if (event.type === 'error' && !safeData.processExit && typeof safeData.message === 'string') {
     const signals = extractNonSecretErrorSignals(safeData.message);
     if (safeData.errorStatus == null && signals.errorStatus !== undefined) {
       safeData.errorStatus = signals.errorStatus;
