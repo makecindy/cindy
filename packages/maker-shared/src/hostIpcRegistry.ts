@@ -29,6 +29,7 @@ import { MAKER_COMPACTION_IPC } from './hostIpcEntries/makerCompaction.js';
 import { MAKER_CONTEXT_WINDOW_IPC } from './hostIpcEntries/makerContextWindow.js';
 import { MAKER_CORE_SETTINGS_IPC } from './hostIpcEntries/makerCoreSettings.js';
 import { MAKER_GOAL_IPC } from './hostIpcEntries/makerGoal.js';
+import { MAKER_INPUT_EDIT_IPC } from './hostIpcEntries/makerInputEdit.js';
 import { MAKER_MCP_IPC } from './hostIpcEntries/makerMcp.js';
 import { MAKER_MEMORY_IPC } from './hostIpcEntries/makerMemory.js';
 import { MAKER_MEMORY_ENTRIES_IPC } from './hostIpcEntries/makerMemoryEntries.js';
@@ -131,6 +132,7 @@ export interface HostIpcEntry {
   readonly audience: readonly HostIpcAudience[];
   readonly access: HostIpcAccess;
   readonly ipcKind?: 'invoke' | 'event';
+  readonly readActionField?: 'type';
   readonly readActions?: readonly string[];
   readonly readWhenFalseAt?: number;
   readonly sender: HostIpcSenderKind;
@@ -138,7 +140,7 @@ export interface HostIpcEntry {
   readonly params: readonly HostIpcSchema[];
   readonly result: HostIpcSchema;
   readonly timeoutMs?: number;
-  readonly awaitsAcceptedWork?: true;
+  readonly awaitsAcceptedWork?: true | 'write';
 }
 
 export const HOST_IPC_PROTOCOL = 1;
@@ -235,6 +237,7 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'maker-context-window': MAKER_CONTEXT_WINDOW_IPC,
   'maker-core-settings': MAKER_CORE_SETTINGS_IPC,
   'maker-goal': MAKER_GOAL_IPC,
+  'maker-input-edit': MAKER_INPUT_EDIT_IPC,
   'maker-mcp': MAKER_MCP_IPC,
   'maker-memory': MAKER_MEMORY_IPC,
   'maker-memory-entries': MAKER_MEMORY_ENTRIES_IPC,
@@ -319,7 +322,7 @@ export function hostIpcAccessForArgs(entry: HostIpcEntry, args: readonly unknown
   if (entry.access === 'write' && entry.readWhenFalseAt !== undefined && args[entry.readWhenFalseAt] === false) return 'read';
   if (entry.access === 'write' && entry.readActions?.length) {
     const action = args[0] && typeof args[0] === 'object' && !Array.isArray(args[0])
-      ? (args[0] as { action?: unknown }).action : undefined;
+      ? (args[0] as Record<string, unknown>)[entry.readActionField ?? 'action'] : undefined;
     if (typeof action === 'string' && entry.readActions.includes(action)) return 'read';
   }
   return entry.access;

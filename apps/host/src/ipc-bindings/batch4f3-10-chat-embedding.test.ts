@@ -155,14 +155,26 @@ test('a hold before the locked commit refuses both writes, and a hold after comm
   assert.equal(f.pushes.length, 1);
 });
 
-test('reads never migrate a shared legacy opt-out, which the Host cannot claim exclusively', { timeout: 8000 }, async t => {
-  const f = await fixture(t);
-  fs.writeFileSync(path.join(f.root, SETTINGS), JSON.stringify({ enabled: false }));
-  const before = fs.readdirSync(f.root).sort();
-  assert.deepEqual(await f.call(GET, []), { enabled: false, isCustomized: true, defaultEnabled: false, configuredEnabled: false, available: false });
-  await assert.rejects(f.call(RESET, [f.stamp()]), { code: 'INTERNAL' });
-  assert.deepEqual(fs.readdirSync(f.root).sort(), before);
-  assert.equal(fs.existsSync(f.ownerFile), false);
+test('reset identifies only an unclaimed legacy opt-out and preserves the profile on refusal', { timeout: 8000 }, async t => {
+  for (const [name, original, code] of [
+    ['unclaimed opt-out', '{ "enabled": false }\n', 'CHAT_EMBEDDING_LEGACY_OPT_OUT_UNCLAIMED'],
+    ['unreadable legacy setting', '{broken', 'INTERNAL'],
+  ]) {
+    await t.test(name, async t => {
+      const f = await fixture(t);
+      const file = path.join(f.root, SETTINGS);
+      fs.writeFileSync(file, original);
+      const before = fs.readdirSync(f.root).sort();
+      const settings = { enabled: false, isCustomized: true, defaultEnabled: false, configuredEnabled: false, available: false };
+      assert.deepEqual(await f.call(GET, []), settings);
+      await assert.rejects(f.call(RESET, [f.stamp()]), { code });
+      assert.deepEqual(await f.call(GET, []), settings);
+      assert.deepEqual(fs.readFileSync(file), Buffer.from(original));
+      assert.deepEqual(fs.readdirSync(f.root).sort(), before);
+      assert.equal(fs.existsSync(f.ownerFile), false);
+      assert.deepEqual(f.pushes, []);
+    });
+  }
 });
 
 test('writes run one at a time and a write queued across an account switch is refused before it starts', { timeout: 8000 }, async () => {
