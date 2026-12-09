@@ -964,6 +964,44 @@ describe('task runtime plugin control', () => {
   });
 
   it.each(['allow', 'skip-optimization', 'skip', 'block'] as const)(
+    'applies will-model-request policy when the engine has no runtime route: %s',
+    async onFailure => {
+      const settings = { 'will-model-request': [{ pluginId: 'folder', onFailure }] };
+      const f = fixture(settings);
+      const skipped = vi.fn();
+      const requestSupported = vi.fn();
+      const service = createTaskRuntimePlugins({
+        control: f.control, readSettings: () => settings, readRoute: async () => null,
+        requestSupported, routeAvailable: vi.fn(), applyRoute: vi.fn(), changed: vi.fn(), skipped,
+      });
+      const result = service.prepare('task-acp', 'hello');
+      if (onFailure === 'allow' || onFailure === 'skip-optimization') {
+        await expect(result).resolves.toEqual({});
+        expect(skipped).toHaveBeenCalledExactlyOnceWith('task-acp', 'folder', 'unsupported-engine');
+      } else {
+        await expect(result).rejects.toMatchObject({ action: onFailure, failure: true, reason: 'unsupported-engine' });
+        expect(skipped).not.toHaveBeenCalled();
+      }
+      expect(requestSupported).not.toHaveBeenCalled();
+      expect(f.screen).not.toHaveBeenCalled();
+    },
+  );
+
+  it('does not treat a runtime route lookup exception as an unsupported engine', async () => {
+    const settings = { 'will-model-request': [{ pluginId: 'folder', onFailure: 'skip-optimization' as const }] };
+    const f = fixture(settings);
+    const error = new Error('Account changed');
+    const skipped = vi.fn();
+    const service = createTaskRuntimePlugins({
+      control: f.control, readSettings: () => settings, readRoute: async () => { throw error; },
+      routeAvailable: vi.fn(), applyRoute: vi.fn(), changed: vi.fn(), skipped,
+    });
+    await expect(service.prepare('task', 'hello')).rejects.toBe(error);
+    expect(skipped).not.toHaveBeenCalled();
+    expect(f.screen).not.toHaveBeenCalled();
+  });
+
+  it.each(['allow', 'skip-optimization', 'skip', 'block'] as const)(
     'enforces will-model-request policy on direct Claude Code subscription routes: %s',
     async onFailure => {
       const settings = { 'will-model-request': [{ pluginId: 'guard', onFailure }] };

@@ -105,7 +105,7 @@ export function createPrepareTaskRuntimePluginTurn({
     },
     readRoute: async sessionId => {
       const profiles = await readSessionRuntimeProfiles(sessionId);
-      if (!profiles) throw new Error('Task runtime unavailable');
+      if (!profiles) return null;
       const route = profiles.pendingMutation?.profile ?? profiles.effective;
       return { agentKind: route.agentKind === 'claude-code' ? 'cc' : route.agentKind,
         model: route.model, providerId: route.providerId ?? 'xd',
@@ -115,6 +115,7 @@ export function createPrepareTaskRuntimePluginTurn({
     routeAvailable: route => isPluginModelRouteAvailableNow({ ...route, effort: route.effort ?? '', fastMode: route.fastMode ?? false }),
     applyRoute,
     changed: (sessionId, pluginId, phase) => log.info('runtime plugin changed model request', { sessionId, pluginId, phase }),
+    skipped: (sessionId, pluginId, reason) => log.info('runtime plugin skipped model request control', { sessionId, pluginId, reason }),
   });
   return (sessionId, message, signal, onPreparation) => {
     const prepared = taskRuntimePlugins.prepare(sessionId, message, signal, onPreparation);

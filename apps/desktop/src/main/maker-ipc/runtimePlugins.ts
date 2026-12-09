@@ -22,11 +22,12 @@ export function createTaskRuntimePlugins(deps: {
   readSettings(sessionId: string): RuntimePluginSettings | undefined;
   hasCompanionPayloadPlugins?(): boolean;
   readCompanionPayloadTargets?(sessionId: string, signal?: AbortSignal): Promise<readonly CompanionPayloadTarget[]>;
-  readRoute(sessionId: string): Promise<GhostModelRoute>;
+  readRoute(sessionId: string): Promise<GhostModelRoute | null>;
   routeAvailable(route: GhostModelRoute): Promise<boolean>;
   applyRoute(sessionId: string, route: GhostModelRoute, assertCurrent: () => void): Promise<void>;
   requestSupported?(sessionId: string, route: GhostModelRoute): boolean | Promise<boolean>;
   changed(sessionId: string, pluginId: string, phase: string): void;
+  skipped?(sessionId: string, pluginId: string, reason: 'unsupported-engine'): void;
 }) {
   return {
     prepare(sessionId: string, message: unknown, signal?: AbortSignal,
@@ -47,9 +48,11 @@ export function createTaskRuntimePlugins(deps: {
       if (!checkCompanion && !settings?.['will-start-turn']?.length && !ordinaryTargets?.length) return Promise.resolve({});
       return (async () => {
         const text = runtimePluginInputText(message);
-        const turn = deps.control.run<GhostRuntimePointData>('will-start-turn', sessionId, async () => ({ sessionId,
-          route: await deps.readRoute(sessionId), text,
-        }), async (result, data, assertCurrent) => {
+        const turn = deps.control.run<GhostRuntimePointData>('will-start-turn', sessionId, async () => {
+          const route = await deps.readRoute(sessionId);
+          if (!route) throw new Error('Task runtime unavailable');
+          return { sessionId, route, text };
+        }, async (result, data, assertCurrent) => {
           if (result.action !== 'route') return;
           if (!await deps.routeAvailable(result.route)) throw new Error('Unavailable model route');
           assertCurrent();
@@ -64,7 +67,17 @@ export function createTaskRuntimePlugins(deps: {
         const selected = ordinaryTargets?.length
           ? await deps.readRoute(sessionId)
           : await deps.readRoute(sessionId).catch(() => undefined);
-        if (!selected || (!ordinaryTargets?.length && selected.agentKind !== 'pi')) return {};
+        const skipUnsupportedRequest = () => {
+          for (const target of ordinaryTargets ?? []) {
+            if (target.onFailure !== 'allow' && target.onFailure !== 'skip-optimization') {
+              throw new RuntimePluginControlError(target.onFailure, target.pluginId, true, 'unsupported-engine');
+            }
+            deps.skipped?.(sessionId, target.pluginId, 'unsupported-engine');
+          }
+          return {};
+        };
+        if (!selected) return skipUnsupportedRequest();
+        if (!ordinaryTargets?.length && selected.agentKind !== 'pi') return {};
         const supportsPayloadHarness = selected.agentKind === 'pi' || selected.agentKind === 'cc' || selected.agentKind === 'codex';
         const directClaudeSubscription = selected.agentKind === 'cc'
           && resolveAgentCredentialMode({
@@ -80,14 +93,7 @@ export function createTaskRuntimePlugins(deps: {
             if (ordinaryTargets?.length) throw error;
           }
         }
-        if (!requestSupported) {
-          for (const target of ordinaryTargets ?? []) {
-            if (target.onFailure !== 'allow' && target.onFailure !== 'skip-optimization') {
-              throw new RuntimePluginControlError(target.onFailure, target.pluginId, true, 'unsupported-engine');
-            }
-          }
-          return {};
-        }
+        if (!requestSupported) return skipUnsupportedRequest();
         if (selected.agentKind !== 'pi') return {};
         if (!ordinaryPreparation) deps.control.beginTurn(sessionId);
         const payloadRunner = createModelRequestPayloadRunner({
