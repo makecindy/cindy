@@ -20539,15 +20539,15 @@
         "removedArchived": "{{count}} tugas akan dipindahkan ke 'Diarsipkan'.",
         "removeAndArchive": "Hapus proyek & arsipkan tugas",
         "removeKeepFiles": "Pin, nama kustom, dan ikon proyek akan dihapus. Berkas dan folder di komputer tetap ada.",
-        "showFiles": "Tampilkan berkas",
+        "showFiles": "Lihat berkas tugas",
         "archivedAll": "Arsipkan semua",
         "unarchiveAll": "Pulihkan semua",
-        "openInFinder": "Buka folder proyek di Finder",
-        "openInExplorer": "Buka di pengelola berkas",
-        "openInFileManager": "Buka folder proyek di file manager",
+        "openInFinder": "Buka di Finder",
+        "openInExplorer": "Buka di File Explorer",
+        "openInFileManager": "Buka di pengelola berkas",
         "newInDirectory": "Sesi baru di direktori ini",
         "copyDeepLink": "Salin tautan proyek",
-        "search": "Cari sesi di proyek ini"
+        "search": "Cari sesi"
       },
       "deepLink": {
         "copied": "Tautan disalin",

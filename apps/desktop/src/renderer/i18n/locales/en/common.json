@@ -20555,15 +20555,15 @@
         "removedArchived": "Tasks to move to Archived: {{count}}.",
         "removeAndArchive": "Remove project and archive tasks",
         "removeKeepFiles": "The project pin, custom name and icon will be cleared. Files and folders will stay on disk.",
-        "showFiles": "View task files in sidebar",
+        "showFiles": "View task files",
         "archivedAll": "Archive all tasks",
         "unarchiveAll": "Restore all tasks",
-        "openInFinder": "Open project folder in Finder",
-        "openInExplorer": "Open project folder in File Explorer",
-        "openInFileManager": "Open project folder in file manager",
+        "openInFinder": "Open in Finder",
+        "openInExplorer": "Open in File Explorer",
+        "openInFileManager": "Open in file manager",
         "newInDirectory": "New session in this directory",
         "copyDeepLink": "Copy Project Link",
-        "search": "Search sessions in this project"
+        "search": "Search sessions"
       },
       "deepLink": {
         "copied": "Link copied",

@@ -20783,15 +20783,15 @@
         "removedArchived": "Tareas que se moverán a Archivadas: {{count}}.",
         "removeAndArchive": "Quitar proyecto y archivar tareas",
         "removeKeepFiles": "Se borrarán el anclaje, el nombre personalizado y el icono del proyecto. Los archivos y carpetas se conservarán.",
-        "showFiles": "Ver los archivos de la tarea en la barra lateral",
+        "showFiles": "Ver archivos de la tarea",
         "archivedAll": "Archivar todas las tareas",
         "unarchiveAll": "Restaurar todas las tareas",
-        "openInFinder": "Abrir la carpeta del proyecto en Finder",
-        "openInExplorer": "Abrir la carpeta del proyecto en el Explorador de archivos",
-        "openInFileManager": "Abrir la carpeta del proyecto en el gestor de archivos",
+        "openInFinder": "Abrir en Finder",
+        "openInExplorer": "Abrir en el Explorador de archivos",
+        "openInFileManager": "Abrir en el gestor de archivos",
         "newInDirectory": "Nueva sesión en este directorio",
         "copyDeepLink": "Copiar enlace del proyecto",
-        "search": "Buscar sesiones en este proyecto"
+        "search": "Buscar sesiones"
       },
       "deepLink": {
         "copied": "Enlace copiado",

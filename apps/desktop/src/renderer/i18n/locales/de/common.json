@@ -20557,15 +20557,15 @@
         "removedArchived": "Aufgaben, die ins Archiv verschoben werden: {{count}}.",
         "removeAndArchive": "Projekt entfernen und Aufgaben archivieren",
         "removeKeepFiles": "Anheftung, eigener Name und Symbol werden entfernt. Dateien und Ordner bleiben erhalten.",
-        "showFiles": "Aufgabendateien in der Seitenleiste anzeigen",
+        "showFiles": "Aufgabendateien anzeigen",
         "archivedAll": "Alle Aufgaben archivieren",
         "unarchiveAll": "Alle Aufgaben wiederherstellen",
-        "openInFinder": "Projektordner im Finder öffnen",
-        "openInExplorer": "Projektordner im Explorer öffnen",
-        "openInFileManager": "Projektordner im Dateimanager öffnen",
+        "openInFinder": "Im Finder öffnen",
+        "openInExplorer": "Im Datei-Explorer öffnen",
+        "openInFileManager": "Im Dateimanager öffnen",
         "newInDirectory": "Neue Sitzung in diesem Verzeichnis",
         "copyDeepLink": "Projektlink kopieren",
-        "search": "Sitzungen in diesem Projekt durchsuchen"
+        "search": "Sitzungen durchsuchen"
       },
       "deepLink": {
         "copied": "Link kopiert",
