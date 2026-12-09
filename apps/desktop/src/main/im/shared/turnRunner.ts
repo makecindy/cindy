@@ -934,14 +934,6 @@ export function createTurnRunner(
     });
   }
 
-  function expectAgentSwitchClose(sessionId: string, cachedSession: MakerSession): void {
-    // An out-of-band runtime refresh can leave the queue wired to the retired
-    // instance. The switch closes Maker's live instance, not the cached one.
-    expectedSessionCloses.set(sessionId, {
-      expectedSession: getMaker().getSession(sessionId) ?? cachedSession,
-    });
-  }
-
   async function resolveNotificationTarget(sessionId: string, scopeKey?: string): Promise<RouteTarget> {
     const [row] = await getDbClient().drizzle.select().from(sessionsTable)
       .where(eq(sessionsTable.id, sessionId)).limit(1);
@@ -1950,7 +1942,7 @@ export function createTurnRunner(
         // 后面的 refreshSessionAfterPendingAgentSwitch 原地换绑。
         let blocked: string | null;
         if (deps.acquirePendingAgentSwitch) {
-          expectAgentSwitchClose(rowId, state.makerSession);
+          expectedSessionCloses.set(rowId, { expectedSession: state.makerSession });
           try {
             blocked = await deps.companion.prepareSend(rowId);
           } finally {
@@ -2002,7 +1994,10 @@ export function createTurnRunner(
       // deferred 切换会关闭旧 session。apply 成功后重新读取 maker 里的 live
       // session 并原地换绑 IM listener,确保当前这条消息发给目标引擎且队列不丢。
       if (deps.acquirePendingAgentSwitch) {
-        expectAgentSwitchClose(rowId, state.makerSession);
+        const suppression = {
+          expectedSession: state.makerSession,
+        };
+        expectedSessionCloses.set(rowId, suppression);
         try {
           releaseAgentSwitchLock = await deps.acquirePendingAgentSwitch(rowId, {
             // 伙伴任务跟随伙伴模型链, 不对齐渠道默认。
@@ -4566,7 +4561,8 @@ export function createTurnRunner(
         if (!isStillCurrent()) return;
       }
       if (deps.acquirePendingAgentSwitch) {
-        expectAgentSwitchClose(rowId, state.makerSession);
+        const suppression = { expectedSession: state.makerSession };
+        expectedSessionCloses.set(rowId, suppression);
         try {
           releaseAgentSwitchLock = await deps.acquirePendingAgentSwitch(rowId, {
             channelOwned: false,
