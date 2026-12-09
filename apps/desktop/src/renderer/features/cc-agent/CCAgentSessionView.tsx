@@ -456,8 +456,12 @@ import {
   getDraftPresence as getComposerDraftPresence,
   plainTextToTiptapDoc,
   restoreRemoteOptimisticDraft,
+  syncRemoteComposerDraft,
   type BuiltInSkillDraftIntent,
+  clearComposerVoiceDictation,
+  hasComposerVoiceDictation,
 } from '@/lib/composerDraftStore';
+import { hasPendingRemoteCreation } from '@/lib/desktopRemoteOutbox';
 import { setLastWorkingDir } from '@/state/lastWorkingDir';
 import { consumeComposerMentionDrop, isComposerAttachmentDrag } from '@/lib/composerDrop';
 import { hasSplitGroupSessionType } from './splitGroupDnd';
@@ -630,6 +634,7 @@ interface CCAgentSessionViewProps {
   compact?: boolean;
   orcaMode?: boolean;
   compactToolbar?: boolean;
+  embeddedDetail?: boolean;
   hideRuntimeControls?: boolean;
   showRsbToggle?: boolean;
   viewVisible?: boolean;
@@ -821,7 +826,13 @@ function computeSideChatVisibleMessages(
       : deferredCreationOptimisticMessage;
     return [clamped, ...visible];
   }
-  if (!sideChatCreatedAt && firstMessagePreview && !visible.some(m => m.role === 'user') && pendingQueueLength === 0) {
+  if (
+    !sideChatCreatedAt &&
+    firstMessagePreview &&
+    !visible.some(m => m.clientId === firstMessagePreview.clientId) &&
+    ((!visible.some(m => m.role === 'user') && pendingQueueLength === 0) ||
+      visible.every(m => m.isPendingPersist))
+  ) {
     return [
       firstMessagePreview.isPendingPersist ? firstMessagePreview : { ...firstMessagePreview, isPendingPersist: true },
       ...visible,
@@ -953,6 +964,7 @@ function CCAgentSessionContent({
   compact,
   orcaMode,
   compactToolbar = false,
+  embeddedDetail = false,
   hideRuntimeControls = false,
   showRsbToggle = false,
   viewVisible = true,
@@ -1584,6 +1596,10 @@ function CCAgentSessionContent({
     files: readonly AttachedFile[];
   } | null>(null);
   const composerDraftKey = activeQueueComposerEdit?.draftKey ?? draftKeyProp ?? sessionId;
+  useEffect(() => {
+    if (!remoteDeviceId || !sessionId || activeQueueComposerEdit || draftKeyProp) return;
+    void syncRemoteComposerDraft(remoteDeviceId, sessionId);
+  }, [remoteDeviceId, sessionId, activeQueueComposerEdit, draftKeyProp]);
   const attachmentState = useAttachments(confirmedSessionId ?? sidebarTargetSessionId ?? sessionId, composerDraftKey);
   const queueComposerEditAttachmentsRef = useRef<readonly AttachedFile[]>([]);
   queueComposerEditAttachmentsRef.current = attachmentState.attachments;
@@ -1775,6 +1791,7 @@ function CCAgentSessionContent({
     vendorOptions?: Record<string, unknown>;
     quotesEncoded?: boolean;
     agentReferences?: AgentInputReference[];
+    voiceDictation?: boolean;
     pastedTextRanges?: PastedTextRange[];
     slashCommandRanges?: SlashCommandRange[];
     onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
@@ -3602,7 +3619,7 @@ function CCAgentSessionContent({
             throw enableErr;
           }
           if (composerDraftKey && companionLaunchContext?.initialDraft) {
-            clearComposerDraftAndNotify(composerDraftKey);
+            clearComposerDraftAndNotify(composerDraftKey, { reason: 'sent' });
           }
           void sessionsStore.forceRefresh('active');
           if (!isCompactRail) {
@@ -4231,7 +4248,11 @@ function CCAgentSessionContent({
           content,
           slashDispatch.message,
         );
-        const updated = await updateQueueItemContent(clientId, { content: contentForSave, files });
+        const updated = await updateQueueItemContent(clientId, {
+          content: contentForSave,
+          files,
+          ...(hasComposerVoiceDictation(edit.draftKey) ? { voiceDictation: true } : {}),
+        });
         if (!updated) {
           rowDisappeared = !makerChatStore
             .getSnapshot(edit.sessionId)
@@ -4239,7 +4260,7 @@ function CCAgentSessionContent({
           return false;
         }
         updateSucceeded = true;
-        clearComposerDraftAndNotify(edit.draftKey);
+        clearComposerDraftAndNotify(edit.draftKey, { reason: 'sent' });
         if (!isCurrentQueueComposerEdit(edit)) return true;
         attachmentState.clearFiles();
         queueComposerEditRef.current = null;
@@ -4365,6 +4386,7 @@ function CCAgentSessionContent({
             pending.files,
             pending.mentions,
             pending.quotesEncoded ||
+              pending.voiceDictation ||
               pending.vendorOptions !== undefined ||
               pendingAgentReferences?.length ||
               pendingPastedTextRanges?.length ||
@@ -4374,6 +4396,7 @@ function CCAgentSessionContent({
               ? {
                   ...(pending.vendorOptions ? { vendorOptions: pending.vendorOptions } : {}),
                   ...(pending.quotesEncoded ? { quotesEncoded: true } : {}),
+                  ...(pending.voiceDictation ? { voiceDictation: true } : {}),
                   ...(pendingAgentReferences?.length
                     ? { agentReferences: pendingAgentReferences }
                     : {}),
@@ -4537,6 +4560,7 @@ function CCAgentSessionContent({
       builtInSkillIntent?: BuiltInSkillDraftIntent;
       quotesEncoded?: boolean;
       agentReferences?: AgentInputReference[];
+      voiceDictation?: boolean;
       pastedTextRanges?: PastedTextRange[];
       slashCommandRanges?: SlashCommandRange[];
       onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
@@ -4601,6 +4625,7 @@ function CCAgentSessionContent({
         builtInSkillIntent?: BuiltInSkillDraftIntent;
         quotesEncoded?: boolean;
         agentReferences?: AgentInputReference[];
+        voiceDictation?: boolean;
         pastedTextRanges?: PastedTextRange[];
         slashCommandRanges?: SlashCommandRange[];
         onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
@@ -4615,10 +4640,29 @@ function CCAgentSessionContent({
       if (cindyMakeInputLocked) return false;
       if (creationFailed) return false;
       if (awaitingSessionCreation) {
+        if (remoteDeviceId && sessionId && hasPendingRemoteCreation(sessionId)) {
+          const pendingWorkingDir =
+            session?.workingDir ?? remoteProjectsStore.getCreationPreview(sessionId)?.row.workingDir ?? '';
+          const accepted = await sendMessage(
+            message,
+            model,
+            effort,
+            permissionMode,
+            pendingWorkingDir,
+            files,
+            mentions,
+            opts,
+          );
+          if (accepted) {
+            typedWhileAwaitingCreationRef.current = false;
+            opts?.onDeferredAccepted?.();
+          }
+          return accepted;
+        }
         if (deferredCreationSendRef.current || onPendingSendStateChange?.(true) === false) return false;
         const owner = getDataOwnerGeneration();
         const nowIso = new Date().toISOString();
-        const attachmentPayload = buildUserMessageAttachmentPayload(files);
+        const attachmentPayload = buildUserMessageAttachmentPayload(files, remoteDeviceId);
         const optimisticMessage: ChatMessage = {
           clientId: crypto.randomUUID(),
           role: 'user',
@@ -4903,6 +4947,7 @@ function CCAgentSessionContent({
           mentions,
           ...orcaLeadVendorOptions,
           ...(opts?.quotesEncoded ? { quotesEncoded: true } : {}),
+          ...(opts?.voiceDictation ? { voiceDictation: true } : {}),
           ...(opts?.agentReferences?.length ? { agentReferences: opts.agentReferences } : {}),
           ...(opts?.pastedTextRanges?.length ? { pastedTextRanges: opts.pastedTextRanges } : {}),
           ...(opts?.slashCommandRanges !== undefined
@@ -4982,6 +5027,7 @@ function CCAgentSessionContent({
         } : opts?.onInputCreated,
         ...orcaLeadVendorOptions,
         ...(opts?.quotesEncoded ? { quotesEncoded: true } : {}),
+        ...(opts?.voiceDictation ? { voiceDictation: true } : {}),
         ...(opts?.agentReferences?.length ? { agentReferences: opts.agentReferences } : {}),
         ...(opts?.pastedTextRanges?.length ? { pastedTextRanges: opts.pastedTextRanges } : {}),
         ...(opts?.slashCommandRanges !== undefined
@@ -5557,6 +5603,7 @@ function CCAgentSessionContent({
       const payload = takeRecoverableHandoffPayload(sessionId, kind);
       if (payload === null) return;
       handoffRestoredRef.current = restoreKey;
+      clearComposerVoiceDictation(sessionId);
       saveComposerDraft(sessionId, {
         text: plainTextToTiptapDoc(payload.text),
         attachments: [],
@@ -5695,6 +5742,7 @@ function CCAgentSessionContent({
             pending.mentions,
             creationPreview || pending.vendorOptions ||
               pending.quotesEncoded ||
+              pending.voiceDictation ||
               pendingAgentReferences?.length ||
               pendingPastedTextRanges?.length ||
               pendingSlashCommandRanges !== undefined
@@ -5702,6 +5750,7 @@ function CCAgentSessionContent({
                   ...(creationPreview ? { firstMessageIdentity: { clientId: creationPreview.message.clientId, createdAt: creationPreview.row.createdAt } } : {}),
                   ...(pending.vendorOptions ? { vendorOptions: pending.vendorOptions } : {}),
                   ...(pending.quotesEncoded ? { quotesEncoded: true } : {}),
+                  ...(pending.voiceDictation ? { voiceDictation: true } : {}),
                   ...(pendingAgentReferences?.length
                     ? { agentReferences: pendingAgentReferences }
                     : {}),
@@ -6978,7 +7027,7 @@ function CCAgentSessionContent({
                     writableDirsChangeSupported ? handleWritableDirRemove : undefined
                   }
                   compactToolbar={compactToolbar}
-                  denseToolbar={isCompactRail}
+                  denseToolbar={isCompactRail || embeddedDetail}
                   disableAutofocus={(isCompactRail && !focusComposerOnOpen) || disableAutofocus || !paneFocused}
                   focusOnStorageKeyChange={ownsRoute || focusComposerOnOpen}
                   collaboration={

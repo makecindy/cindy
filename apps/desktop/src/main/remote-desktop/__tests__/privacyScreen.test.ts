@@ -2,7 +2,6 @@ import { EventEmitter } from 'node:events';
 import { release } from 'node:os';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-vi.mock('node:os', { spy: true });
 const state = vi.hoisted(() => ({
   windows: [] as any[],
   displays: [] as any[],
@@ -25,6 +24,8 @@ const away = vi.hoisted(() => ({
   lock: vi.fn<() => Promise<void>>(),
   helperLock: vi.fn<() => Promise<boolean>>(),
 }));
+vi.mock('../awayGuardShortcut', () => ({ installAwayGuardShortcut: () => () => {} }));
+vi.mock('node:os', async (original) => ({ ...await original<typeof import('node:os')>(), release: vi.fn(() => '24.0.0') }));
 vi.mock('../../i18n.desktop', () => ({ t: (key: string) => key }));
 vi.mock('../../logger', () => ({
   createLogger: () => ({ debug: vi.fn(), warn: vi.fn(), info: vi.fn(), error: vi.fn() }),

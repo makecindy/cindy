@@ -1,4 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { IpcMain, IpcMainInvokeEvent } from 'electron';
+import { registerLightboxMediaIpc } from '../lightboxMediaIpc';
+import { markAppContentWindow } from '../windowFocusClassifier';
 import * as path from 'node:path';
 import { buildRemoteMediaUrl } from '../../shared/remoteMediaUrl';
 
@@ -590,4 +593,64 @@ describe('cacheForSession', () => {
       ).cacheForSession({ url: 'xdt-image://s/i.png', sessionId: 'target' }),
     ).rejects.toThrow(/\[INTERNAL\] cache dir gone/);
   });
+});
+
+const { windows, handlers, ingestPath, ingestBuffer } = vi.hoisted(() => ({
+  ingestPath: vi.fn(async () => ({ url: 'cindy-media://fixture/path', filename: 'photo.png' })),
+  ingestBuffer: vi.fn(async () => ({ url: 'cindy-media://fixture/bytes', filename: 'remote.webp' })),
+  windows: new WeakMap<object, object>(),
+  handlers: new Map<string, Parameters<IpcMain['handle']>[1]>(),
+}));
+vi.mock('../cindy-media/chatAttachments', () => ({ ingestChatImageFromPath: ingestPath, ingestChatImageBuffer: ingestBuffer }));
+vi.mock('electron', () => ({
+  BrowserWindow: { fromWebContents: (sender: object) => windows.get(sender) },
+  ipcMain: { handle: (name: string, handler: Parameters<IpcMain['handle']>[1]) => handlers.set(name, handler) },
+}));
+
+function senderEvent(route: string, frame: 'top' | 'child' = 'top', registered = true): IpcMainInvokeEvent {
+  const mainFrame = { url: new URL(route, 'http://127.0.0.1:5173').href, parent: null };
+  const sender = { mainFrame };
+  const window = { isDestroyed: () => false };
+  windows.set(sender, window);
+  if (registered) markAppContentWindow(window as never);
+  return { sender, senderFrame: frame === 'child' ? { ...mainFrame, parent: mainFrame } : mainFrame } as unknown as IpcMainInvokeEvent;
+}
+
+function mediaIpc(deps: LightboxMediaDeps) {
+  registerLightboxMediaIpc(deps);
+  return (name: string, event: IpcMainInvokeEvent, params: unknown) => handlers.get(name)!(event, params);
+}
+
+it('admit media reads and cache writes only from the content window that owns the top frame', async () => {
+  vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', 'http://127.0.0.1:5173');
+  vi.stubGlobal('MAIN_WINDOW_VITE_NAME', 'main_window');
+  try {
+    const deps = makeDeps();
+    const invoke = mediaIpc(deps);
+    const params = { url: localFileUrl('/fixture/photo.png'), sessionId: 'chat' };
+    for (const event of [senderEvent('/', 'child'), senderEvent('https://foreign.invalid'), senderEvent('/', 'top', false)]) {
+      for (const channel of ['media:cache-for-session', 'media:read-image-bytes']) {
+        await expect(async () => invoke(channel, event, params)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+      }
+    }
+    expect(deps.realpath).not.toHaveBeenCalled();
+    expect(deps.readFile).not.toHaveBeenCalled();
+    expect(ingestPath).not.toHaveBeenCalled();
+    for (const route of ['/', '/?secondaryWindow=1#/cc-agent/boot', '/#/sidebar-window']) {
+      const event = senderEvent(route);
+      await expect(invoke('media:read-image-bytes', event, params)).resolves.toMatchObject({ mimeType: 'image/png' });
+      await expect(invoke('media:cache-for-session', event, params)).resolves.toMatchObject({ name: 'photo.png' });
+    }
+    expect(deps.readFile).toHaveBeenCalledTimes(3);
+    expect(ingestPath).toHaveBeenCalledTimes(3);
+    expect(ingestPath).toHaveBeenLastCalledWith({
+      sessionId: 'chat', lifecycle: 'draft', sourcePath: path.resolve('/fixture/photo.png'), originalName: 'photo.png',
+    });
+    await invoke('media:cache-for-session', senderEvent('/'), { sessionId: 'other-chat', url: 'https://image.example/remote.webp' });
+    expect(ingestBuffer).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: 'other-chat', lifecycle: 'draft', mimeType: 'image/webp', buffer: Buffer.from('remote-bytes'),
+    }));
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

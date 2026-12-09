@@ -5993,59 +5993,66 @@
     "memory": {
       "migrationPending": "Die Speichereinstellungen warten auf die Migration.",
       "title": "Gedächtnis",
-      "description": "Ermöglicht arbeitsbereichsbezogene Erinnerungen. Nach einer Einstellungsänderung musst du normalerweise eine neue Agent-Sitzung starten, damit sie wirksam wird. Wenn die Erinnerungsfunktion Probleme macht, klicke auf „Zurücksetzen“ oder schalte sie aus.",
+      "description": "Damit merken sich Agents über Sitzungen hinweg, was dich und deine Projekte betrifft. Erinnerungen werden nur auf diesem Computer gespeichert. Änderungen am Schalter werden ab der nächsten Agent-Sitzung wirksam.",
+      "entries": {
+        "open": "Erinnerungen ansehen",
+        "title": "Gespeicherte Erinnerungen",
+        "description": "Erinnerungen unter „Über dich“ gelten in jedem Projekt. Die Erinnerungen eines Projekts gelten nur in diesem Repository oder Ordner. Änderungen und Löschungen werden ab der nächsten Agent-Sitzung wirksam.",
+        "disabledNotice": "Das Cindy-Gedächtnis ist aus. Erinnerungen werden weder gelesen noch gespeichert. Gespeicherte Erinnerungen kannst du weiterhin ansehen, bearbeiten und löschen.",
+        "scope": "Auswählen, welche Erinnerungen angezeigt werden",
+        "userScope": "Über dich",
+        "userScopeNote": "Gilt in jedem Projekt",
+        "deleteConfirm": "Cindy wird sich nicht mehr auf „{{title}}“ beziehen.",
+        "changed": "Cindy hat diese Erinnerung gerade aktualisiert"
+      },
       "maker": {
         "label": "Cindy",
-        "description": "Erinnerungen werden über den Agent-Eintrag verwaltet, nicht für jedes Modell einzeln. Claude Code- und Codex-Sitzungen können Erinnerungen im selben Arbeitsverzeichnis gemeinsam nutzen.",
+        "description": "Gemeinsam genutzt von Claude Code, Codex und Pi. Ein Gedächtnis über dich und eines für jedes Projekt.",
         "toggleAria": "Cindy-Gedächtnis umschalten",
-        "resetAria": "Cindy-Erinnerungen zurücksetzen",
+        "resetAria": "Cindy-Erinnerungen löschen",
         "resetConfirm": {
-          "title": "Cindy-Erinnerungen zurücksetzen?",
-          "description": "Dadurch werden alle Cindy-Erinnerungen in sämtlichen Projekten dauerhaft gelöscht (gespeichert unter user-data, nicht in deinen Repos). Diese Aktion kann nicht rückgängig gemacht werden.",
-          "confirm": "Zurücksetzen",
+          "title": "Cindy-Erinnerungen löschen?",
+          "description": "Dadurch werden die Erinnerungen über dich und die aller Projekte dauerhaft gelöscht. Sie lassen sich nicht wiederherstellen. Die Erinnerungen deiner Freunde und die Dateien in deinen Projekten bleiben unberührt.",
+          "confirm": "Erinnerungen löschen",
           "cancel": "Abbrechen"
         },
         "toast": {
-          "enabled": "Cindy-Gedächtnis aktiviert",
-          "disabled": "Cindy-Gedächtnis deaktiviert",
-          "deferredSuffix": " — laufende Codex-Sitzungen übernehmen dies nach Abschluss ihrer aktuellen Aufgabe",
-          "toggleFailed": "Cindy-Gedächtnis konnte nicht umgeschaltet werden",
-          "resetSuccess_one": "Cindy-Erinnerungen zurückgesetzt — {{count}} Arbeitsverzeichnis entfernt",
-          "resetSuccess_other": "Cindy-Erinnerungen zurückgesetzt — {{count}} Arbeitsverzeichnisse entfernt",
-          "resetFailed": "Cindy-Erinnerungen konnten nicht zurückgesetzt werden"
+          "enabled": "Cindy-Gedächtnis eingeschaltet",
+          "disabled": "Cindy-Gedächtnis ausgeschaltet",
+          "deferredSuffix": " — laufende Codex-Sitzungen übernehmen dies nach Abschluss ihres aktuellen Durchgangs",
+          "toggleFailed": "Der Schalter für das Cindy-Gedächtnis konnte nicht geändert werden",
+          "resetSuccess_one": "Cindy-Erinnerungen gelöscht",
+          "resetSuccess_other": "Cindy-Erinnerungen gelöscht",
+          "resetFailed": "Cindy-Erinnerungen konnten nicht gelöscht werden"
         }
       },
       "agents": {
         "claude-code": {
           "label": "Claude Code",
-          "description": "Alle Modelle, die über den Claude Code-Eintrag verwendet werden, teilen dasselbe Gedächtnis."
+          "description": "Wenn das Cindy-Gedächtnis aus ist, nutzt Claude Code sein eigenes, integriertes Gedächtnis."
         },
         "codex": {
           "label": "Codex",
-          "description": "Alle Modelle, die über den Codex-Eintrag verwendet werden, teilen dasselbe Gedächtnis."
-        },
-        "pi": {
-          "label": "Pi",
-          "description": "Speichert komprimierte Zusammenfassungen langer Sitzungen im Cindy-Gedächtnis für künftige Pi-Sitzungen."
+          "description": "Wenn das Cindy-Gedächtnis aus ist, nutzt Codex sein eigenes, integriertes Gedächtnis."
         }
       },
       "agent": {
         "toggleAria": "Gedächtnis für {{label}} umschalten",
-        "resetAria": "Erinnerungen für {{label}} zurücksetzen",
+        "resetAria": "Erinnerungen von {{label}} löschen",
         "toast": {
-          "enabled": "Gedächtnis für {{label}} aktiviert",
-          "disabled": "Gedächtnis für {{label}} deaktiviert",
+          "enabled": "Gedächtnis von {{label}} eingeschaltet",
+          "disabled": "Gedächtnis von {{label}} ausgeschaltet",
           "takesEffectSuffix": " – wird ab der nächsten Agent-Sitzung wirksam",
-          "toggleFailed": "Gedächtniseinstellung konnte nicht aktualisiert werden",
-          "resetSuccess_one": "Erinnerungen für {{label}} zurückgesetzt — {{count}} Eintrag entfernt",
-          "resetSuccess_other": "Erinnerungen für {{label}} zurückgesetzt — {{count}} Einträge entfernt",
-          "resetSuccessGeneric": "Erinnerungen für {{label}} zurückgesetzt",
-          "resetFailed": "Gedächtnis konnte nicht zurückgesetzt werden"
+          "toggleFailed": "Der Gedächtnisschalter konnte nicht geändert werden",
+          "resetSuccess_one": "Erinnerungen von {{label}} gelöscht — {{count}} Eintrag entfernt",
+          "resetSuccess_other": "Erinnerungen von {{label}} gelöscht — {{count}} Einträge entfernt",
+          "resetSuccessGeneric": "Erinnerungen von {{label}} gelöscht",
+          "resetFailed": "Erinnerungen konnten nicht gelöscht werden"
         },
         "resetConfirm": {
-          "title": "Erinnerungen für {{label}} zurücksetzen?",
-          "description": "Dadurch werden alle Erinnerungen, die {{label}} in jedem Projekt angesammelt hat, dauerhaft gelöscht. Diese Aktion kann nicht rückgängig gemacht werden.",
-          "confirm": "Zurücksetzen",
+          "title": "Erinnerungen von {{label}} löschen?",
+          "description": "Dadurch werden alle eigenen Erinnerungen von {{label}} dauerhaft gelöscht. Sie lassen sich nicht wiederherstellen. Erinnerungen, die {{label}} außerhalb von Cindy gespeichert hat, werden möglicherweise ebenfalls gelöscht.",
+          "confirm": "Erinnerungen löschen",
           "cancel": "Abbrechen"
         }
       },
@@ -9064,6 +9071,10 @@
         "globalOccupied": "Bereits von einer anderen App verwendet. Wähle eine andere Kombination."
       },
       "items": {
+        "away-guard": {
+          "label": "Sichtschutz öffnen",
+          "description": "Verdeckt die Bildschirme nach 3 Sekunden, damit die Arbeit während deiner Abwesenheit weitergeht. Lokale Eingaben sperren den Mac. Ab macOS 14."
+        },
         "region-screenshot": {
           "label": "Screenshot",
           "description": "Erstelle in einer beliebigen App einen Screenshot, füge Anmerkungen hinzu, hefte ihn auf dem Bildschirm an oder sende ihn an {{appName}}"
@@ -13404,7 +13415,8 @@
       "unread": "Ungelesenes Ergebnis",
       "outputs": "Ergebnisse",
       "outputMeta": "{{time}} · {{task}}",
-      "openFailed": "Datei konnte nicht geöffnet werden"
+      "openFailed": "Datei konnte nicht geöffnet werden",
+      "tabTitle": "Überblick"
     },
     "remoteSettings": {
       "empty": "Hier ist noch nichts.",
@@ -14053,7 +14065,8 @@
           "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Einige Anhänge wurden {{name}} wegen eines Downloadfehlers und der maximalen Anzahl an Anhängen nicht übermittelt. Sende die für diese Anfrage benötigten Anhänge erneut.",
           "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}, verbinde dein Cindy, damit Cindy für dich arbeiten kann (gerade ist kein Cindy von dir online).",
           "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}}, wähle einen Computer für diese Gruppe, um die Anfrage fortzusetzen.",
-          "GROUP_ASSISTANT_DEVICE_OFFLINE": "Der von {{name}} für diese Gruppe gewählte Computer ist offline."
+          "GROUP_ASSISTANT_DEVICE_OFFLINE": "Der von {{name}} für diese Gruppe gewählte Computer ist offline.",
+          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} kann hier nicht antworten: Das aktuelle Modell unterstützt keinen schreibgeschützten Projektzugriff. Der Besitzer des Freundes kann es für diese Gruppe auf ein Codex-, Claude-Code- oder Pi-Modell auf seinem Computer umstellen."
         }
       },
       "settings": {
@@ -14880,7 +14893,10 @@
     "learning": {
       "memory": "Gemerkt: {{title}}",
       "skillCreated": "Skill erstellt: {{title}}",
-      "skillUpdated": "Skill aktualisiert: {{title}}"
+      "skillUpdated": "Skill aktualisiert: {{title}}",
+      "memoryReads_one": "{{count}} Erinnerung gelesen",
+      "memoryReads_other": "{{count}} Erinnerungen gelesen",
+      "memoryScopeProject": "Projekt"
     },
     "cloud": {
       "homeLabel": "Hauptcomputer",
@@ -15473,6 +15489,55 @@
       "aria": "Auswahl des Hintergrundbilds für den Freund",
       "followApp": "Wie App",
       "followAppHint": "Folgt derzeit dem App-Hintergrundbild: {{name}}"
+    },
+    "workspace": {
+      "needsYou": "Benötigt dich",
+      "inProgress": "In Arbeit",
+      "openInMain": "In Hauptansicht öffnen",
+      "prevTask": "Vorherige Aufgabe",
+      "nextTask": "Nächste Aufgabe",
+      "summaryNeedsYou_one": "{{count}} benötigt dich",
+      "summaryNeedsYou_other": "{{count}} benötigen dich",
+      "summaryInProgress_one": "{{count}} in Arbeit",
+      "summaryInProgress_other": "{{count}} in Arbeit",
+      "summaryTotal_one": "{{count}} aktuelle Aufgabe",
+      "summaryTotal_other": "{{count}} aktuelle Aufgaben",
+      "summaryIdle": "Keine aktiven Aufgaben",
+      "emptyTitle": "Noch keine Aufgaben",
+      "emptyHint": "Aufgaben dieses Partners erscheinen hier, damit du Fortschritt verfolgen oder direkt antworten kannst.",
+      "showMoreCount_one": "{{count}} weitere anzeigen",
+      "showMoreCount_other": "{{count}} weitere anzeigen",
+      "nestedCount_one": "{{count}} Aufgabe",
+      "nestedCount_other": "{{count}} Aufgaben",
+      "viewAllTasks_one": "Alle {{count}} anzeigen",
+      "viewAllTasks_other": "Alle {{count}} anzeigen",
+      "collapseNested": "Partneraufgaben einklappen",
+      "separateWindowNotice": "Öffne diese Aufgabe im Hauptfenster für Live-Fortschritt.",
+      "addAutomation": "Neu",
+      "noAutomations": "Noch keine Automatisierungen",
+      "channelsSubtitle": "Verbundene Messaging-Plattformen für {{name}}",
+      "manage": "Verwalten",
+      "channelsEmptyTitle": "Keine Messaging-Plattformen verbunden",
+      "channelsEmptyHint": "Verbinde Feishu, WeChat, Telegram oder Discord für externe Chats.",
+      "connectChannel": "Verbinden",
+      "memorySubtitle": "Gemerkte Präferenzen und Kontext von {{name}}",
+      "memorySearchPlaceholder": "Erinnerungen durchsuchen…",
+      "memoryEmptyTitle": "Noch keine Erinnerungen",
+      "memoryEmptyHint": "Regeln und Kontext aus Gesprächen erscheinen hier.",
+      "outputsEmptyTitle": "Noch keine Ausgaben",
+      "outputsEmptyHint": "Verknüpfte Pull Requests und erzeugte Dateien erscheinen hier.",
+      "viewAllShort": "Alle",
+      "prevShort": "Zurück",
+      "nextShort": "Weiter",
+      "homeChat": "Hauptchat",
+      "homeChatWithPartner": "{{name}} Hauptchat",
+      "done": "Abgeschlossen",
+      "planned": "Geplant",
+      "summaryDone_one": "{{count}} abgeschlossen",
+      "summaryDone_other": "{{count}} abgeschlossen",
+      "metaSource": "Quelle",
+      "metaWorkspace": "Arbeitsbereich",
+      "metaGoal": "Ziel"
     }
   },
   "common": {
@@ -19363,6 +19428,10 @@
       "expandFields": "Aufklappen",
       "collapseFields": "Einklappen",
       "formSyncFailed": "Kartenänderungen wurden nicht synchronisiert. Prüfe die Verbindung und bearbeite weiter; die Nachricht wurde nicht gesendet.",
+      "actionSlow": "Das Netzwerk ist langsam. Wird weiter bearbeitet…",
+      "actionUnconfirmed": "Der letzte Klick wurde nicht bestätigt. Du kannst es erneut versuchen.",
+      "actionRejected": "Diese Aktion wurde nicht ausgeführt. Versuche es erneut.",
+      "actionNotSent": "Diese Aktion konnte nicht gesendet werden. Prüfe die Verbindung und versuche es erneut.",
       "attachmentNotAdded": "Anhang wurde nicht hinzugefügt. Wähle die Datei erneut aus.",
       "linkOpenFailed": "Link konnte nicht geöffnet werden",
       "modelSelectFailed": "Das Modell wurde nicht geändert. Bitte erneut auswählen.",
@@ -19373,7 +19442,6 @@
       "mailRemoveAttachment": "{{name}} entfernen",
       "mailUpdated": "Entwurf aktualisiert (schreibgeschützt)",
       "mailLegacy": "Entwurfsverlauf (schreibgeschützt)",
-      "mailSending": "Wird gesendet…",
       "taskAutoArchived": "„{{title}}“ archiviert",
       "taskAutoArchivedUndo": "Rückgängig",
       "taskAutoArchivePending": "Wird beim Verlassen dieser Aufgabe archiviert",
@@ -19500,6 +19568,17 @@
         "needsAction": "Wartet auf dich",
         "error": "Fehler",
         "idle": "Inaktiv"
+      },
+      "replyAccess": {
+        "offSent": "Nachricht gesendet, aber dieser Computer erlaubt keine Steuerung durch Geräte mit demselben Konto, daher können keine Antworten zurückkommen.",
+        "offNotSent": "Nicht gesendet. Der andere Computer nutzt eine ältere Version und kann sie nur empfangen, wenn dieser Computer die Steuerung durch Geräte mit demselben Konto erlaubt.",
+        "revokedSent": "Nachricht gesendet, aber du hast diesem Computer die Steuerung entzogen, daher können keine Antworten zurückkommen.",
+        "revokedNotSent": "Nicht gesendet. Der andere Computer nutzt eine ältere Version und kann sie erst empfangen, wenn du seine Steuerung dieses Computers wiederherstellst.",
+        "allow": "Steuerung erlauben",
+        "restore": "Steuerung wiederherstellen",
+        "grantedSent": "Erlaubt. Antworten können jetzt hier ankommen.",
+        "grantedNotSent": "Erlaubt. Bitte diese Aufgabe, es erneut zu senden.",
+        "failed": "Die Einstellung konnte nicht geändert werden. Versuche es später erneut."
       }
     },
     "botTaskLetter": {
@@ -20010,10 +20089,11 @@
         "expand": "Dieses Gerät ausklappen"
       },
       "deviceView": {
-        "label": "Listenansicht",
-        "list": "Eine Liste",
         "devices": "Nach Gerät",
-        "moreDevices": "Weitere Geräte"
+        "moreDevices": "Weitere Geräte",
+        "deviceBar": "Geräteleiste",
+        "barShown": "Einblenden",
+        "barHidden": "Ausblenden"
       },
       "foldAll": {
         "collapseGroups": "Alle Gruppen einklappen",
@@ -21172,6 +21252,9 @@
     "remotePiNotFoundHint": "Die Pi-Sitzung auf dem ausgewählten Remotecomputer hat diesen Fehler während des Durchlaufs gemeldet. Prüfe dort die Pi-Protokolle und die Modellverbindung.",
     "billingWait": "Guthaben oder Abonnement noch nicht wieder verfügbar. Sende nach der Wiederherstellung über diese Verbindung eine Nachricht, damit geplante Aufgaben fortgesetzt werden.",
     "prTrigger": {
+      "githubReviewHint": "Review-Aktivität umfasst keine gewöhnlichen Kommentare in der PR-Unterhaltung. Ohne GitHub-App-Ereignisse können auch Antworten in bestehenden Review-Diskussionen fehlen.",
+      "githubHookTimedHint": "Geplante Prüfungen lesen nur den PR-Status. Das Prüfskript läuft bei der gewählten Änderung. Wähle Aktivität, um es bei jeder geplanten Prüfung auszuführen.",
+      "githubHookEventHint": "Das Prüfskript läuft nur bei der gewählten Änderung. Wähle Aktivität, damit das Skript PR-Ereignisse filtert, und aktiviere geplante Prüfungen für regelmäßige Durchläufe.",
       "fallback": "Ohne GitHub-App-Benachrichtigungen wird weiterhin regelmäßig geprüft.",
       "label": "PR / MR",
       "url": "PR- oder MR-URL",
@@ -21381,6 +21464,9 @@
       "manualTrigger": "Manueller Auslöser",
       "deferredBanner": "{{reason}} · seit {{since}} {{count}}× aufgeschoben",
       "recentRuns": "LETZTE AUSFÜHRUNGEN · {{count}}",
+      "runsBreakdown": "{{executed}} ausgeführt · {{skipped}} übersprungen",
+      "totalTokensSummary": "Gesamt {{tokens}} Tokens",
+      "highRoundsNotice": "Hohe Ausführungsfrequenz ({{count}})",
       "noRunsHeading": "Noch keine Ausführungen",
       "noRunsHint": "Klicke auf „Jetzt ausführen“ oder warte auf den nächsten geplanten Zeitpunkt.",
       "runsLoadFailed": "Laden fehlgeschlagen: {{error}}",
@@ -21413,6 +21499,7 @@
       "boundPluginEngineTaskLocationRecovery": "Die Automatisierung kann am Standort der Plug-in-Engine der verknüpften Aufgabe nicht ausgeführt werden. Verschiebe die Engine der Aufgabe auf einen unterstützten Computer oder verknüpfe eine kompatible Aufgabe.",
       "boundPluginEngineModelRecovery": "Die Modelleinstellungen der Automatisierung passen nicht zur Plug-in-Engine der verknüpften Aufgabe. Stelle die Automatisierung so ein, dass sie das Modell der Aufgabe verwendet.",
       "queueWaitTimeoutRecovery": "Die Wartezeit ist abgelaufen, bevor die Eingabe gesendet wurde. Sobald die Zielsitzung frei ist, wähle {{action}}, um sie auszuführen.",
+      "prHookStatusOnlyRecovery": "In diesem Durchlauf wurde nur der PR-Status geprüft; das Prüfskript wurde nicht ausgeführt. Es läuft bei der gewählten Änderung. Wähle Aktivität als Auslöser, um es in jedem Durchlauf auszuführen.",
       "automationHost": {
         "notSelected": "Für dieses Plugin wurde noch kein Automatisierungsrechner ausgewählt.",
         "mismatch": "Dieser Rechner ist nicht der ausgewählte Automatisierungsrechner.",
@@ -23668,10 +23755,10 @@
         "dirUnavailable": "Der Ordner auf {{device}} ist vorübergehend nicht verfügbar. Prüfe die Verbindung oder das Netzlaufwerk und versuche es erneut. Der Worker wurde nicht erstellt."
       },
       "memberLabel": "Mitglied",
-      "temporaryWorker": "Temporärer Worker",
+      "plainWorker": "Worker",
       "companionHint": "Nutzt Modell, Speicher, Skills und Fähigkeiten dieses Partners.",
       "enableBotCollabTitle": "Zusammenarbeit mit {{name}} starten",
-      "enableBotCollabDescription": "Erstellt eine eigene Zusammenarbeitsaufgabe unter Leitung von {{name}} mit einem Partner oder temporären Worker.",
+      "enableBotCollabDescription": "Erstellt eine eigene Zusammenarbeitsaufgabe unter Leitung von {{name}} mit einem Partner oder Worker.",
       "companionLeadDefaultTitle": "{{name}} · Zusammenarbeit",
       "companionGoalLabel": "Woran wollt ihr gemeinsam arbeiten?",
       "carrySourceContext": "Letzten Chat mit {{name}} mitnehmen ({{count}} Nachr.)",
@@ -25752,8 +25839,8 @@
     "sharedTaskReadOnly": "Nur der Besitzer der Sitzung kann mit dieser Karte interagieren.",
     "retry": "Neu laden",
     "loadFailed": "Die App konnte nicht geladen werden. Prüfe die Verbindung und lade sie neu.",
-    "updateRequired": "Dieser Computer unterstützt MCP Apps noch nicht. Aktualisiere Cindy auf diesem Computer und versuch es erneut.",
-    "appName": "MCP App",
+    "updateRequired": "Dieser Computer unterstützt interaktive Ansichten noch nicht. Aktualisiere Cindy auf diesem Computer und versuch es erneut.",
+    "appName": "Interaktive Ansicht",
     "cardTitle": "{{title}}",
     "messageSource": "Gesendet von $t(mcpApps.appName) „{{name}}“",
     "serverId": "MCP-Server-ID: {{id}}",
@@ -25768,6 +25855,7 @@
     "pluginRevoked": "Das Plugin wurde deaktiviert oder geändert. Diese Seite ist nicht mehr verfügbar.",
     "invalidCspDomain": "Die Vorschau wurde blockiert, weil die Inhaltssicherheitsrichtlinie der App eine ungültige Domain enthält.",
     "pluginCspRejected": "Die Seite hat eine nicht deklarierte Domain angefordert und wurde blockiert.",
+    "openOnPluginComputer": "Öffne diese Seite auf dem Computer, auf dem dieses Plugin läuft.",
     "filesOnExecutionComputer": "Dateiinhalt auf dem ausführenden Computer anzeigen",
     "awaitingApproval": "Wartet auf deine Genehmigung",
     "pendingApprovals": "{{count}} ausstehende Genehmigungen",

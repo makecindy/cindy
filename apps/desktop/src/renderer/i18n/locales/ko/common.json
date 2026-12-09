@@ -5931,59 +5931,66 @@
     "memory": {
       "migrationPending": "메모리 설정을 마이그레이션할 때까지 기다리는 중입니다.",
       "title": "메모리",
-      "description": "워크스페이스 단위 메모리를 구현합니다. 설정 변경 후에는 일반적으로 새 Agent 세션을 시작해야 적용됩니다. 메모리에 문제가 있다면 재설정하거나 끄세요.",
+      "description": "Agent가 세션이 바뀌어도 나와 프로젝트에 관한 내용을 기억하게 합니다. 메모리는 이 컴퓨터에만 저장됩니다. 스위치 변경은 다음 Agent 세션부터 적용됩니다.",
+      "entries": {
+        "open": "메모리 보기",
+        "title": "저장된 메모리",
+        "description": "“나에 대해”의 메모리는 모든 프로젝트에 적용됩니다. 프로젝트의 메모리는 해당 리포지토리 또는 폴더에만 적용됩니다. 수정과 삭제는 다음 Agent 세션부터 적용됩니다.",
+        "disabledNotice": "Cindy 메모리가 꺼져 있어 메모리를 읽거나 저장하지 않습니다. 저장된 메모리는 계속 보고, 수정하고, 삭제할 수 있습니다.",
+        "scope": "볼 메모리 선택",
+        "userScope": "나에 대해",
+        "userScopeNote": "모든 프로젝트에 적용됩니다",
+        "deleteConfirm": "Cindy는 앞으로 “{{title}}”을(를) 참고하지 않습니다.",
+        "changed": "Cindy가 방금 이 메모리를 업데이트했습니다"
+      },
       "maker": {
         "label": "Cindy",
-        "description": "메모리는 개별 모델이 아니라 Agent 진입점별로 관리됩니다. 동일한 작업 디렉터리에서 Claude Code와 Codex 진입점으로 시작한 세션은 메모리를 공유할 수 있습니다",
+        "description": "Claude Code, Codex, Pi가 함께 사용합니다. 나에 대한 메모리 하나와 프로젝트마다 하나씩 있습니다",
         "toggleAria": "Cindy 메모리 전환",
-        "resetAria": "Cindy 메모리 재설정",
+        "resetAria": "Cindy 메모리 비우기",
         "resetConfirm": {
-          "title": "Cindy 메모리를 재설정하시겠습니까?",
-          "description": "모든 프로젝트의 Cindy 메모리를 영구적으로 삭제합니다(user-data 아래에 저장되며 리포지토리 안에는 없습니다). 이 작업은 취소할 수 없습니다.",
-          "confirm": "재설정",
+          "title": "Cindy 메모리를 비우시겠습니까?",
+          "description": "나에 대한 메모리와 모든 프로젝트의 메모리를 영구적으로 삭제합니다. 복구할 수 없습니다. 동반자의 메모리와 프로젝트의 파일은 영향을 받지 않습니다.",
+          "confirm": "메모리 비우기",
           "cancel": "취소"
         },
         "toast": {
-          "enabled": "Cindy 메모리가 활성화되었습니다",
-          "disabled": "Cindy 메모리가 비활성화되었습니다",
-          "deferredSuffix": " — 실행 중인 Codex 세션에는 현재 작업이 끝난 후 적용됩니다",
-          "toggleFailed": "Cindy 메모리 전환 실패",
-          "resetSuccess_one": "Cindy 메모리가 재설정되었습니다 — {{count}}개의 작업 디렉터리가 제거됨",
-          "resetSuccess_other": "Cindy 메모리가 재설정되었습니다 — {{count}}개의 작업 디렉터리가 제거됨",
-          "resetFailed": "Cindy 메모리 재설정 실패"
+          "enabled": "Cindy 메모리를 켰습니다",
+          "disabled": "Cindy 메모리를 껐습니다",
+          "deferredSuffix": " — 실행 중인 Codex 세션에는 현재 턴이 끝난 후 적용됩니다",
+          "toggleFailed": "Cindy 메모리 스위치를 변경하지 못했습니다",
+          "resetSuccess_one": "Cindy 메모리를 비웠습니다",
+          "resetSuccess_other": "Cindy 메모리를 비웠습니다",
+          "resetFailed": "Cindy 메모리를 비우지 못했습니다"
         }
       },
       "agents": {
         "claude-code": {
           "label": "Claude Code",
-          "description": "Claude Code 진입점을 통해 사용하는 모든 모델이 같은 메모리를 공유합니다"
+          "description": "Cindy 메모리가 꺼져 있으면 Claude Code는 자체 내장 메모리를 사용합니다"
         },
         "codex": {
           "label": "Codex",
-          "description": "Codex 진입점을 통해 사용하는 모든 모델이 같은 메모리를 공유합니다"
-        },
-        "pi": {
-          "label": "Pi",
-          "description": "긴 세션의 압축 요약을 Cindy 메모리에 저장해 이후 Pi 세션에서 사용합니다"
+          "description": "Cindy 메모리가 꺼져 있으면 Codex는 자체 내장 메모리를 사용합니다"
         }
       },
       "agent": {
         "toggleAria": "{{label}} 메모리 전환",
-        "resetAria": "{{label}} 메모리 재설정",
+        "resetAria": "{{label}} 메모리 비우기",
         "toast": {
-          "enabled": "{{label}} 메모리가 활성화되었습니다",
-          "disabled": "{{label}} 메모리가 비활성화되었습니다",
+          "enabled": "{{label}} 메모리를 켰습니다",
+          "disabled": "{{label}} 메모리를 껐습니다",
           "takesEffectSuffix": " — 다음 Agent 세션부터 적용됩니다",
-          "toggleFailed": "메모리 설정 업데이트 실패",
-          "resetSuccess_one": "{{label}} 메모리가 재설정되었습니다 — {{count}}개 항목 제거됨",
-          "resetSuccess_other": "{{label}} 메모리가 재설정되었습니다 — {{count}}개 항목 제거됨",
-          "resetSuccessGeneric": "{{label}} 메모리가 재설정되었습니다",
-          "resetFailed": "메모리 재설정 실패"
+          "toggleFailed": "메모리 스위치를 변경하지 못했습니다",
+          "resetSuccess_one": "{{label}} 메모리를 비웠습니다 — {{count}}개 항목 제거됨",
+          "resetSuccess_other": "{{label}} 메모리를 비웠습니다 — {{count}}개 항목 제거됨",
+          "resetSuccessGeneric": "{{label}} 메모리를 비웠습니다",
+          "resetFailed": "메모리를 비우지 못했습니다"
         },
         "resetConfirm": {
-          "title": "{{label}} 메모리를 재설정하시겠습니까?",
-          "description": "모든 프로젝트에서 {{label}}이(가) 누적한 모든 메모리를 영구적으로 삭제합니다. 이 작업은 취소할 수 없습니다.",
-          "confirm": "재설정",
+          "title": "{{label}} 메모리를 비우시겠습니까?",
+          "description": "{{label}}의 자체 메모리를 모두 영구적으로 삭제합니다. 복구할 수 없습니다. Cindy 밖에서 {{label}}을(를) 사용할 때 저장된 메모리도 함께 삭제될 수 있습니다.",
+          "confirm": "메모리 비우기",
           "cancel": "취소"
         }
       },
@@ -9002,6 +9009,10 @@
         "globalOccupied": "다른 앱에서 사용 중입니다. 다른 조합을 선택하세요"
       },
       "items": {
+        "away-guard": {
+          "label": "프라이버시 화면 열기",
+          "description": "3초 후 화면을 가리고 자리를 비운 동안 작업을 계속합니다. 이 Mac에서 입력하면 화면이 잠깁니다. macOS 14 이상이 필요합니다."
+        },
         "region-screenshot": {
           "label": "스크린샷",
           "description": "어떤 앱에서든 스크린샷을 찍고 주석을 달거나, 화면에 고정하거나, {{appName}}에 보낼 수 있습니다"
@@ -13335,7 +13346,8 @@
       "unread": "읽지 않은 결과",
       "outputs": "결과물",
       "outputMeta": "{{time}} · {{task}}",
-      "openFailed": "파일을 열지 못했습니다"
+      "openFailed": "파일을 열지 못했습니다",
+      "tabTitle": "근황"
     },
     "remoteSettings": {
       "empty": "아직 항목이 없습니다.",
@@ -13984,7 +13996,8 @@
           "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "다운로드 실패 및 첨부 개수 제한으로 일부 첨부 파일이 {{name}}에게 전달되지 않았습니다. 이번 요청에 필요한 파일을 다시 보내 주세요.",
           "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}님, Cindy가 대신 일하게 하려면 내 Cindy를 연결하세요(지금 온라인인 Cindy가 없습니다).",
           "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}}님, 이 요청을 계속하려면 이 그룹에서 사용할 컴퓨터를 선택하세요.",
-          "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}}님이 이 그룹에서 선택한 컴퓨터가 오프라인입니다."
+          "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}}님이 이 그룹에서 선택한 컴퓨터가 오프라인입니다.",
+          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}}님은 이번에 답할 수 없습니다. 현재 모델은 프로젝트 읽기 전용 접근을 지원하지 않습니다. 동반자 소유자가 이 그룹에서 자기 컴퓨터의 Codex, Claude Code 또는 Pi 모델로 바꿔 주세요."
         }
       },
       "settings": {
@@ -14811,7 +14824,9 @@
     "learning": {
       "memory": "기억했어요: {{title}}",
       "skillCreated": "스킬 생성: {{title}}",
-      "skillUpdated": "스킬 업데이트: {{title}}"
+      "skillUpdated": "스킬 업데이트: {{title}}",
+      "memoryReads_other": "메모리 {{count}}개를 읽었어요",
+      "memoryScopeProject": "프로젝트"
     },
     "cloud": {
       "homeLabel": "주 컴퓨터",
@@ -15403,6 +15418,48 @@
       "aria": "동반자 배경화면 선택",
       "followApp": "앱 따르기",
       "followAppHint": "현재 앱 배경화면을 따르는 중: {{name}}"
+    },
+    "workspace": {
+      "needsYou": "확인 필요",
+      "inProgress": "진행 중",
+      "openInMain": "메인 화면에서 열기",
+      "prevTask": "이전 작업",
+      "nextTask": "다음 작업",
+      "summaryNeedsYou_other": "확인 필요 {{count}}건",
+      "summaryInProgress_other": "진행 중 {{count}}건",
+      "summaryTotal_other": "최근 작업 {{count}}건",
+      "summaryIdle": "진행 중인 작업 없음",
+      "emptyTitle": "연결된 작업이 없습니다",
+      "emptyHint": "대화에서 맡긴 작업이 여기에 모여, 채팅을 떠나지 않고 진행 상황을 보거나 답장할 수 있습니다.",
+      "showMoreCount_other": "{{count}}개 더 보기",
+      "nestedCount_other": "작업 {{count}}개",
+      "viewAllTasks_other": "전체 {{count}}개 보기",
+      "collapseNested": "작업 접기",
+      "separateWindowNotice": "실시간 진행 상황은 메인 창에서 확인해 주세요.",
+      "addAutomation": "새로 만들기",
+      "noAutomations": "연결된 자동화가 없습니다",
+      "channelsSubtitle": "{{name}}에 연결된 메시징 플랫폼",
+      "manage": "관리",
+      "channelsEmptyTitle": "연결된 메시징 플랫폼 없음",
+      "channelsEmptyHint": "Feishu, WeChat, Telegram 또는 Discord를 연결해 외부 채팅에서 협업할 수 있습니다.",
+      "connectChannel": "연결하기",
+      "memorySubtitle": "{{name}}이(가) 기억하는 선호와 맥락",
+      "memorySearchPlaceholder": "기억 검색…",
+      "memoryEmptyTitle": "저장된 기억이 없습니다",
+      "memoryEmptyHint": "대화에서 쌓인 규칙과 선호가 여기에 저장됩니다.",
+      "outputsEmptyTitle": "출력 내용이 없습니다",
+      "outputsEmptyHint": "연결된 PR과 생성된 파일이 여기에 모입니다.",
+      "viewAllShort": "전체",
+      "prevShort": "이전",
+      "nextShort": "다음",
+      "homeChat": "메인 대화",
+      "homeChatWithPartner": "{{name}} 메인 대화",
+      "done": "완료됨",
+      "planned": "예정됨",
+      "summaryDone_other": "{{count}}개 완료됨",
+      "metaSource": "출처",
+      "metaWorkspace": "작업 공간",
+      "metaGoal": "목표"
     }
   },
   "common": {
@@ -19297,6 +19354,10 @@
       "expandFields": "펼치기",
       "collapseFields": "접기",
       "formSyncFailed": "카드 변경 사항이 동기화되지 않았습니다. 연결을 확인한 후 편집을 계속하세요. 메시지는 전송되지 않았습니다.",
+      "actionSlow": "네트워크가 느립니다. 계속 처리하는 중…",
+      "actionUnconfirmed": "지난번 클릭을 확인하지 못했습니다. 다시 시도할 수 있습니다.",
+      "actionRejected": "이 작업이 실행되지 않았습니다. 다시 시도하세요.",
+      "actionNotSent": "이 작업을 보내지 못했습니다. 연결을 확인한 후 다시 시도하세요.",
       "attachmentNotAdded": "첨부 파일을 추가하지 못했습니다. 파일을 다시 선택하세요.",
       "linkOpenFailed": "링크를 열지 못했습니다",
       "modelSelectFailed": "모델을 바꾸지 못했습니다. 다시 선택하세요.",
@@ -19307,7 +19368,6 @@
       "mailRemoveAttachment": "{{name}} 삭제",
       "mailUpdated": "업데이트된 초안 (읽기 전용)",
       "mailLegacy": "초안 기록 (읽기 전용)",
-      "mailSending": "전송 중…",
       "taskAutoArchived": "\"{{title}}\"을(를) 보관했습니다",
       "taskAutoArchivedUndo": "실행 취소",
       "taskAutoArchivePending": "이 작업을 나가면 자동으로 보관됩니다",
@@ -19397,6 +19457,17 @@
         "needsAction": "확인 대기 중",
         "error": "오류",
         "idle": "대기 중"
+      },
+      "replyAccess": {
+        "offSent": "메시지를 보냈지만 이 컴퓨터가 같은 계정 기기의 제어를 허용하지 않아 답장을 받을 수 없습니다.",
+        "offNotSent": "보내지 못했습니다. 상대 컴퓨터의 버전이 오래되어 이 컴퓨터에서 같은 계정 기기의 제어를 먼저 허용해야 합니다.",
+        "revokedSent": "메시지를 보냈지만 상대 컴퓨터의 이 컴퓨터 제어 권한을 취소해 두어 답장을 받을 수 없습니다.",
+        "revokedNotSent": "보내지 못했습니다. 상대 컴퓨터의 버전이 오래되어 이 컴퓨터 제어 권한을 먼저 복원해야 합니다.",
+        "allow": "제어 허용",
+        "restore": "제어 복원",
+        "grantedSent": "허용했습니다. 이제 답장을 여기서 받을 수 있습니다.",
+        "grantedNotSent": "허용했습니다. 이 작업에 다시 보내 달라고 요청하세요.",
+        "failed": "설정을 변경하지 못했습니다. 잠시 후 다시 시도하세요."
       }
     },
     "botTaskLetter": {
@@ -19907,10 +19978,11 @@
         "expand": "이 기기 펼치기"
       },
       "deviceView": {
-        "label": "리스트 표시 방식",
-        "list": "하나의 리스트",
         "devices": "기기별로 보기",
-        "moreDevices": "기기 더 보기"
+        "moreDevices": "기기 더 보기",
+        "deviceBar": "기기 탭 바",
+        "barShown": "표시",
+        "barHidden": "숨기기"
       },
       "foldAll": {
         "collapseGroups": "모든 그룹 접기",
@@ -21044,6 +21116,9 @@
     "remotePiNotFoundHint": "선택한 원격 컴퓨터의 Pi 세션이 이번 실행 중에 이 오류를 보고했습니다. 해당 컴퓨터에서 Pi 로그와 모델 연결을 확인하세요.",
     "billingWait": "크레딧 또는 구독 복구를 기다리는 중입니다. 복구 후 이 연결로 메시지를 보내면 예약 작업이 재개됩니다.",
     "prTrigger": {
+      "githubReviewHint": "리뷰 활동에는 PR 대화의 일반 댓글이 포함되지 않습니다. GitHub App 이벤트가 없으면 기존 리뷰 스레드의 새 답글도 놓칠 수 있습니다.",
+      "githubHookTimedHint": "예약 확인에서는 PR 상태만 확인합니다. 선택한 변경이 발생할 때 사전 확인 스크립트를 실행합니다. 매번 실행하려면 새 활동을 선택하세요.",
+      "githubHookEventHint": "선택한 변경이 발생할 때만 사전 확인 스크립트를 실행합니다. 새 활동을 선택하면 스크립트로 PR 이벤트를 필터링할 수 있으며, 주기적으로 실행하려면 예약 확인도 켜세요.",
       "fallback": "GitHub App 알림을 받을 수 없어도 정기 확인은 계속됩니다.",
       "label": "PR / MR",
       "url": "PR 또는 MR URL",
@@ -21253,6 +21328,9 @@
       "manualTrigger": "수동 트리거",
       "deferredBanner": "{{reason}} · {{since}}부터 {{count}}회 연기",
       "recentRuns": "최근 실행 · {{count}}",
+      "runsBreakdown": "실행 {{executed}}회 · 건너뜀 {{skipped}}회",
+      "totalTokensSummary": "누적 토큰 {{tokens}}",
+      "highRoundsNotice": "고빈도 실행 ({{count}}회)",
       "noRunsHeading": "실행 기록이 아직 없습니다",
       "noRunsHint": "지금 실행을 트리거하거나 다음 예약 실행을 기다려 주세요.",
       "runsLoadFailed": "로드 실패: {{error}}",
@@ -21285,6 +21363,7 @@
       "boundPluginEngineTaskLocationRecovery": "연결된 작업의 플러그인 엔진 위치에서는 이 자동화를 실행할 수 없습니다. 작업의 엔진을 지원되는 컴퓨터로 옮기거나 지원되는 작업을 연결하세요.",
       "boundPluginEngineModelRecovery": "자동화의 모델 설정이 연결된 작업의 플러그인 엔진과 맞지 않습니다. 자동화가 작업의 모델을 따르도록 설정하세요.",
       "queueWaitTimeoutRecovery": "대기 시간이 초과되어 프롬프트가 전송되지 않았습니다. 대상 세션이 유휴 상태가 되면 {{action}}을 선택하여 실행하세요.",
+      "prHookStatusOnlyRecovery": "이번에는 PR 상태만 확인했으며 사전 확인 스크립트는 실행하지 않았습니다. 선택한 변경이 발생할 때 실행됩니다. 매번 실행하려면 트리거 조건을 새 활동으로 변경하세요.",
       "automationHost": {
         "notSelected": "이 플러그인의 자동화 호스트를 아직 선택하지 않았습니다.",
         "mismatch": "실행을 시도한 컴퓨터가 선택된 자동화 호스트가 아닙니다.",
@@ -23538,10 +23617,10 @@
         "dirUnavailable": "{{device}}의 폴더를 일시적으로 사용할 수 없습니다. 연결 또는 네트워크 드라이브를 확인한 후 다시 시도하세요. Worker가 생성되지 않았습니다."
       },
       "memberLabel": "멤버",
-      "temporaryWorker": "임시 Worker",
+      "plainWorker": "Worker",
       "companionHint": "이 동반자의 모델, 메모리, 스킬 및 기능을 그대로 사용합니다.",
       "enableBotCollabTitle": "{{name}}와 협업 시작",
-      "enableBotCollabDescription": "{{name}}님이 이끄는 독립 협업 작업을 만들고, 참여할 동반자 또는 임시 Worker를 선택하세요.",
+      "enableBotCollabDescription": "{{name}}님이 이끄는 독립 협업 작업을 만들고, 참여할 동반자 또는 Worker를 선택하세요.",
       "companionLeadDefaultTitle": "{{name}} · 협업",
       "companionGoalLabel": "함께 진행할 작업",
       "carrySourceContext": "{{name}}님과의 최근 대화 맥락 포함 ({{count}}개)",
@@ -25610,8 +25689,8 @@
     "sharedTaskReadOnly": "이 카드는 세션 소유자만 조작할 수 있습니다.",
     "retry": "다시 불러오기",
     "loadFailed": "앱을 불러오지 못했습니다. 연결을 확인한 후 다시 불러오세요.",
-    "updateRequired": "이 컴퓨터는 아직 MCP Apps를 지원하지 않습니다. 해당 컴퓨터의 Cindy를 업데이트한 후 다시 시도하세요.",
-    "appName": "MCP App",
+    "updateRequired": "이 컴퓨터는 아직 대화형 보기를 지원하지 않습니다. 해당 컴퓨터의 Cindy를 업데이트한 후 다시 시도하세요.",
+    "appName": "대화형 보기",
     "cardTitle": "{{title}}",
     "messageSource": "$t(mcpApps.appName) “{{name}}”에서 전송",
     "serverId": "MCP 서버 ID: {{id}}",
@@ -25626,6 +25705,7 @@
     "pluginRevoked": "플러그인이 비활성화되거나 변경되어 이 페이지를 사용할 수 없습니다.",
     "invalidCspDomain": "앱의 콘텐츠 보안 정책에 잘못된 도메인이 포함되어 있어 미리보기가 차단되었습니다.",
     "pluginCspRejected": "페이지에서 선언되지 않은 도메인을 요청하여 로드를 차단했습니다.",
+    "openOnPluginComputer": "이 플러그인이 실행 중인 컴퓨터에서 이 페이지를 여세요.",
     "filesOnExecutionComputer": "파일 내용은 실행 컴퓨터에서 확인하세요",
     "awaitingApproval": "승인을 기다리고 있어요",
     "pendingApprovals": "승인 대기 {{count}}개",

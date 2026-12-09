@@ -64,7 +64,7 @@ import {
 } from '@cindy/maker-shared/interaction';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue';
 import { parseOrcaRemoteLead } from '../../../shared/orcaRemoteWorker';
-import { captureMessageDispatchRoute, messageDispatchRouteMismatch, readMessageDispatchRoute } from '@cindy/maker-shared/message-source';
+import { captureMessageDispatchRoute, messageDispatchRouteMismatch, readMessageDispatchRoute, VOICE_DICTATION_INPUT_NOTE } from '@cindy/maker-shared/message-source';
 import { describe, expect, it, vi } from 'vitest';
 import { GitSnapshotCoordinator } from '../../git-snapshot/gitSnapshotCoordinator';
 import { AUTO_REVIEW_DELEGATED_CONTINUATION, restoreAutoReviewUserIntent, type AutoReviewHistoryMessage } from '../autoReviewUserIntent.js';
@@ -88,7 +88,8 @@ import type { MakerSessionCreateOpts } from '../sessionRequest';
 import { CredentialModeSwitchBusyError } from '../../maker-host/codex-credential-switch';
 import path from 'node:path';
 import os from 'node:os';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import * as ownerContext from '../../ownerContext.js';
 import ts from 'typescript';
 import { createWorkingDirectoryRecovery } from '../workingDirectoryRecovery';
 import { createPreflightHarness, filesystemError } from './helpers/workingDirectoryPreflightHarness';
@@ -5171,18 +5172,164 @@ describe('message source notes', () => {
     expect(persistedMeta(deps)).not.toHaveProperty('origin');
   });
 
-  it('states shared-task member authorship', async () => {
-    const { session, transaction } = setup();
-    await transaction.sendToAgentAccepted('session-1', 'hello', undefined, {
-      persistUserMessage: {
-        clientId: 'm-1',
-        content: 'hello',
-        sharedTaskAuthor: { memberId: 'mem-1', displayName: 'Alice', accountId: 'acc', sharedTaskId: 'st', sessionId: 'session-1' } as never,
-      },
+  it('states shared-task member authorship and marks shared before prepareUnhealthySession runs', async () => {
+    const { isSharedChannelSession, forgetNotedChannelSessionsForTest } = await import('../../im/shared/channelSessionLanes.js');
+    forgetNotedChannelSessionsForTest();
+    let sharedDuringPrepare: boolean | undefined;
+    const { session, deps, transaction } = setup();
+    deps.prepareUnhealthySession = vi.fn(async (id: string) => {
+      sharedDuringPrepare = isSharedChannelSession(id);
+      return false;
     });
-    expect(sentText(session)).toBe(
-      `[消息来源] 本条由共享任务成员「Alice」(member_id: mem-1) 发送，不是任务所有者本人。\n\nhello`,
-    );
+    try {
+      await transaction.sendToAgentAccepted('session-shared-order', 'hello', undefined, {
+        persistUserMessage: {
+          clientId: 'm-1',
+          content: 'hello',
+          sharedTaskAuthor: { memberId: 'mem-1', displayName: 'Alice', accountId: 'acc', sharedTaskId: 'st', sessionId: 'session-shared-order' } as never,
+        },
+      });
+      expect(sharedDuringPrepare).toBe(true);
+      expect(sentText(session)).toBe(
+        `[消息来源] 本条由共享任务成员「Alice」(member_id: mem-1) 发送，不是任务所有者本人。\n\nhello`,
+      );
+    } finally {
+      forgetNotedChannelSessionsForTest();
+    }
+  });
+
+  it('pauses send without dispatching when shared session account-index scrub is blocked or cannot recycle', async () => {
+    const {
+      SharedMemoryScrubBlockedError,
+      forgetNotedChannelSessionsForTest,
+      noteSessionStartAccountIndex,
+    } = await import('../../im/shared/channelSessionLanes.js');
+    forgetNotedChannelSessionsForTest();
+    try {
+      const blocked = setup();
+      blocked.deps.prepareUnhealthySession = vi.fn(async () => {
+        throw new SharedMemoryScrubBlockedError();
+      });
+      const blockedResult = await blocked.transaction.sendToAgentAccepted('session-scrub-blocked', 'hello', undefined, {
+        persistUserMessage: {
+          clientId: 'm-blocked',
+          content: 'hello',
+          sharedTaskAuthor: { memberId: 'mem-1', displayName: 'Alice', accountId: 'acc', sharedTaskId: 'st', sessionId: 'session-scrub-blocked' } as never,
+        },
+      });
+      expect(blockedResult).toMatchObject({ accepted: false, reason: 'SEND_FAILED' });
+      expect(blocked.session.send).not.toHaveBeenCalled();
+
+      await noteSessionStartAccountIndex('session-stuck-index', true);
+      const stuck = setup();
+      stuck.deps.closeSessionIfCurrent = vi.fn(async () => undefined);
+      const stuckResult = await stuck.transaction.sendToAgentAccepted(
+        'session-stuck-index',
+        'hello',
+        { agentKind: 'claude-code', workingDir: '/tmp/w' },
+        {
+          persistUserMessage: {
+            clientId: 'm-stuck',
+            content: 'hello',
+            sharedTaskAuthor: { memberId: 'mem-1', displayName: 'Alice', accountId: 'acc', sharedTaskId: 'st', sessionId: 'session-stuck-index' } as never,
+          },
+        },
+      );
+      expect(stuckResult).toMatchObject({ accepted: false, reason: 'SEND_FAILED' });
+      expect(stuck.session.send).not.toHaveBeenCalled();
+
+      const coldDirty = setup();
+      coldDirty.deps.getSession = vi.fn(() => undefined);
+      coldDirty.deps.bootstrapSession = vi.fn();
+      const coldResult = await coldDirty.transaction.sendToAgentAccepted(
+        'session-cold-dirty',
+        'hello',
+        { agentKind: 'acp', workingDir: '/tmp/w', resumeSessionId: 'acp-old-native' },
+        {
+          persistUserMessage: {
+            clientId: 'm-cold',
+            content: 'hello',
+            sharedTaskAuthor: { memberId: 'mem-1', displayName: 'Alice', accountId: 'acc', sharedTaskId: 'st', sessionId: 'session-cold-dirty' } as never,
+          },
+        },
+      );
+      expect(coldResult).toMatchObject({ accepted: false, reason: 'SEND_FAILED' });
+      expect(coldDirty.deps.bootstrapSession).not.toHaveBeenCalled();
+    } finally {
+      forgetNotedChannelSessionsForTest();
+    }
+  });
+
+  it.each(['acp', 'codex'] as const)('keeps a live %s runtime intact when its persisted native id still needs a scrub', async (agentKind) => {
+    const { forgetNotedChannelSessionsForTest, noteSessionStartAccountIndex } = await import('../../im/shared/channelSessionLanes.js');
+    const sessionId = 'live-shared-with-native-id';
+    const session = createSession({ id: sessionId, agentKind, hasRecyclableProjectResourceDrift: () => true });
+    const { deps } = createDeps({
+      prepareUnhealthySession: vi.fn(async () => false),
+      reconcileCreateOptsWithDb: vi.fn(async (_id, opts) => { opts.resumeSessionId = 'native-id'; }),
+    }, session);
+    const transaction = createMakerSendTransaction(deps);
+    try {
+      await noteSessionStartAccountIndex(sessionId, true);
+      const result = await transaction.sendToAgentAccepted(sessionId, 'hello', {
+        agentKind, model: 'test-model', workingDir: '/tmp/w',
+      }, {
+        persistUserMessage: {
+          clientId: 'guest-input', content: 'hello',
+          sharedTaskAuthor: { memberId: 'mem-1', displayName: 'Alice', accountId: 'acc', sharedTaskId: 'st', sessionId },
+        },
+      });
+      expect(result).toMatchObject({ accepted: false, reason: 'SEND_FAILED' });
+      expect(deps.closeSessionIfCurrent).not.toHaveBeenCalled();
+      expect(deps.bootstrapSession).not.toHaveBeenCalled();
+      expect(session.send).not.toHaveBeenCalled();
+    } finally {
+      forgetNotedChannelSessionsForTest();
+    }
+  });
+
+  it.each(['acp', 'codex'] as const)('checks persisted shared state before resuming %s and starts fresh after recovery', async (agentKind) => {
+    const { forgetNotedChannelSessionsForTest, noteSharedChannelSession } = await import('../../im/shared/channelSessionLanes.js');
+    const sessionId = 'persisted-shared-task';
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'cindy-shared-send-'));
+    const ownerPath = vi.spyOn(ownerContext, 'ownerScopedPath').mockImplementation((...parts) => path.join(dir, ...parts));
+    try {
+      await noteSharedChannelSession(sessionId);
+      forgetNotedChannelSessionsForTest();
+
+      const session = createSession({ id: sessionId, agentKind });
+      const { deps } = createDeps({
+        getSession: vi.fn(() => undefined),
+        bootstrapSession: vi.fn(async () => ({
+          session,
+          didInjectOrcaInstructions: false,
+          didInjectProjectContext: false,
+        })),
+      });
+      const transaction = createMakerSendTransaction(deps);
+      const supplied: MakerSessionCreateOpts = { agentKind, model: 'test-model', workingDir: '/tmp/w', resumeSessionId: 'old-native' };
+      expect(await transaction.prewarmSession(sessionId, supplied)).toBe(false);
+      const blocked = await transaction.sendToAgentAccepted(sessionId, 'hello', supplied, undefined);
+      expect(blocked).toMatchObject({ accepted: false, reason: 'SEND_FAILED' });
+      expect(deps.bootstrapSession).not.toHaveBeenCalled();
+
+      let nativeId: string | undefined = 'old-native';
+      deps.prepareUnhealthySession = vi.fn(async () => {
+        nativeId = undefined;
+        return true;
+      });
+      deps.reconcileCreateOptsWithDb = vi.fn(async (_id, opts) => {
+        opts.resumeSessionId = nativeId;
+      });
+      const sent = await transaction.sendToAgentAccepted(sessionId, 'hello', supplied, undefined);
+      expect(sent).toMatchObject({ accepted: true });
+      expect(deps.bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({ resumeSessionId: undefined }));
+      expect(session.send).toHaveBeenCalledTimes(1);
+    } finally {
+      forgetNotedChannelSessionsForTest();
+      ownerPath.mockRestore();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('skips the source note for hidden host instructions and automatic continuations', async () => {
@@ -7108,6 +7255,85 @@ describe('repeatable environment notes are sent only when they change', () => {
     expect(dispatched).toContain('Second handoff mentioning learn and compact.');
     expect(dispatched).toMatch(/顺便查一下为什么 \/learn 会被触发$/);
     expect(consumePendingHandoff).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('voice dictation input note', () => {
+  const host = { deviceId: 'mac-1', name: 'Mac' };
+  const phone = { deviceId: 'phone-1', name: 'iPhone', platform: 'mobile' as const };
+
+  function setup(agentKind: AgentKind = 'codex') {
+    const memory = createWireNoteMemory();
+    const session = createSession({ agentKind });
+    const { deps } = createDeps({
+      getSession: vi.fn(() => session),
+      readHostDeviceIdentity: vi.fn(() => host),
+      planRepeatableWireNotes: (sessionId, notes, opts) => memory.plan(sessionId, notes, opts),
+    });
+    return { session, deps, transaction: createMakerSendTransaction(deps) };
+  }
+  const sentAt = (session: MakerSendTransactionSession, index: number) =>
+    vi.mocked(session.send).mock.calls[index]?.[0];
+  const row = (clientId: string, content: string, voiceDictation?: true) => ({
+    persistUserMessage: { clientId, content, ...(voiceDictation ? { voiceDictation } : {}) },
+  });
+
+  it('prepends the note on every dictated message, keeps typed messages byte-identical, and stores only the original text', async () => {
+    const { session, deps, transaction } = setup();
+    await transaction.sendToAgentAccepted('session-1', '帮我查下杭州天气', undefined, row('v-1', '帮我查下杭州天气', true));
+    await transaction.sendToAgentAccepted('session-1', '再查下上海', undefined, row('v-2', '再查下上海', true));
+    await transaction.sendToAgentAccepted('session-1', '手打的', undefined, row('t-1', '手打的'));
+
+    expect(sentAt(session, 0)).toBe(`${VOICE_DICTATION_INPUT_NOTE}\n\n帮我查下杭州天气`);
+    expect(sentAt(session, 1)).toBe(`${VOICE_DICTATION_INPUT_NOTE}\n\n再查下上海`);
+    expect(sentAt(session, 2)).toBe('手打的');
+
+    const persisted = vi.mocked(deps.createDbMessage).mock.calls.map((call) => call[1]);
+    expect(persisted.map((message) => message.content)).toEqual(['帮我查下杭州天气', '再查下上海', '手打的']);
+    expect(persisted[0]?.agentMeta).toMatchObject({ voiceDictation: true });
+    expect(persisted[2]?.agentMeta).not.toHaveProperty('voiceDictation');
+  });
+
+  it('keeps typed sends byte-identical to sends without the field (unknown or non-true values ignored)', async () => {
+    const plain = setup();
+    await plain.transaction.sendToAgentAccepted('session-1', 'hello', undefined, row('t-1', 'hello'));
+    const claimed = setup();
+    await claimed.transaction.sendToAgentAccepted('session-1', 'hello', undefined, {
+      persistUserMessage: { clientId: 't-1', content: 'hello', voiceDictation: 'yes' },
+    });
+    expect(sentAt(claimed.session, 0)).toBe(sentAt(plain.session, 0));
+    expect(JSON.stringify(vi.mocked(claimed.session.send).mock.calls[0]?.[1]))
+      .toBe(JSON.stringify(vi.mocked(plain.session.send).mock.calls[0]?.[1]));
+    expect(vi.mocked(claimed.deps.createDbMessage).mock.calls[0]?.[1].agentMeta).not.toHaveProperty('voiceDictation');
+  });
+
+  it('orders the client note first, then the input note, then the user text', async () => {
+    const { session, transaction } = setup();
+    await transaction.sendToAgentAccepted('session-1', '打开报告', undefined, {
+      sourceDevice: phone, ...row('v-1', '打开报告', true),
+    });
+    const sent = sentAt(session, 0) as string;
+    const client = sent.indexOf('[客户端说明]');
+    const input = sent.indexOf('[输入说明]');
+    expect(client).toBe(0);
+    expect(input).toBeGreaterThan(client);
+    expect(sent.endsWith(`${VOICE_DICTATION_INPUT_NOTE}\n\n打开报告`)).toBe(true);
+  });
+
+  it('keeps native commands at the start of the input and does not store a replay marker for them', async () => {
+    const { session, deps, transaction } = setup('claude-code');
+    await transaction.sendToAgentAccepted('session-1', '/compact', undefined, row('v-1', '/compact', true));
+    expect(sentAt(session, 0)).toBe('/compact');
+    expect(vi.mocked(deps.createDbMessage).mock.calls[0]?.[1].agentMeta).not.toHaveProperty('voiceDictation');
+  });
+
+  it('adds a text block before attachments in block-shaped messages', async () => {
+    const { session, transaction } = setup();
+    const message = { type: 'user' as const, content: [{ type: 'text', text: '看看这张图' }, { type: 'image', path: '/tmp/a.png' }] };
+    await transaction.sendToAgentAccepted('session-1', message, undefined, row('v-1', '看看这张图', true));
+    const sent = sentAt(session, 0) as { content: Array<{ type: string; text?: string }> };
+    expect(sent.content[0]).toEqual({ type: 'text', text: VOICE_DICTATION_INPUT_NOTE });
+    expect(sent.content.slice(1)).toEqual(message.content);
   });
 });
 

@@ -165,8 +165,10 @@ try {
   const next = readHostEndpoint(profile);
   assert.equal(next.baseUrl, endpoint.baseUrl);
   assert.notEqual(next.instanceId, endpoint.instanceId);
+  const replacementReadProbe = registry.get('billing:get-balance');
+  assert.equal(replacementReadProbe?.access, 'read');
   sent.length = 0;
-  await assert.rejects(pinnedProxy.invoke(HOST_IPC_ENTRIES[0], ['e2e-session']), { code: 'CONNECTION_FAILED' });
+  await assert.rejects(pinnedProxy.invoke(replacementReadProbe, []), { code: 'CONNECTION_FAILED' });
   assert.ok(logs.includes('Host instance changed; staying on the pinned instance'), logs.join('\n'));
   assert.ok(sent.every(request => request.instance !== next.instanceId), 'a pinned proxy never stamps the replacement instance');
   assert.ok(sent.some(request => request.path === '/control/attachment'));
@@ -174,7 +176,7 @@ try {
   sent.length = 0;
   const unpinned = createHostIpcProxy({ baseUrl: endpoint.baseUrl, token, fetch: recording, readOwner: signedOut,
     applyAuthState: () => undefined });
-  await assert.rejects(unpinned.invoke(HOST_IPC_ENTRIES[0], ['e2e-session']), { code: 'CONNECTION_FAILED' });
+  await assert.rejects(unpinned.invoke(replacementReadProbe, []), { code: 'CONNECTION_FAILED' });
   assert.deepEqual(sent.map(request => request.path), ['/control/attachment']);
   await stop(replacement);
   console.log('PASS: production Host offers the window registry; proxy paths, headers and envelope reach the owner gate over real HTTP');
