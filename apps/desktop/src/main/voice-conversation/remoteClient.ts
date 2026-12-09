@@ -88,6 +88,7 @@ type ActiveRemoteCall = {
   reconnecting: boolean;
   ended: boolean;
   started: boolean;
+  submitRetainedText: boolean;
   gate?: AudioGate;
   uplinkQueue: Uint8Array[];
   uplinkQueuedBytes: number;
@@ -281,6 +282,7 @@ export class DesktopRemoteVoiceClient {
       reconnecting: false,
       ended: false,
       started: false,
+      submitRetainedText: false,
       uplinkQueue: [],
       uplinkQueuedBytes: 0,
       uplinkInFlight: false,
@@ -356,6 +358,7 @@ export class DesktopRemoteVoiceClient {
         ? started.inputGeneration
         : 0;
     call.mode = started?.mode === 'speech' ? 'speech' : 'realtime';
+    call.submitRetainedText = started?.submitRetainedText === true;
     call.started = true;
     this.attachAudioGate(call);
     this.startKeepalive(call);
@@ -370,6 +373,7 @@ export class DesktopRemoteVoiceClient {
       mode: call.mode,
       openingGreeting: started?.openingGreeting === true,
       playInteractionSound: started?.playInteractionSound !== false,
+      ...(call.submitRetainedText ? { submitRetainedText: true as const } : {}),
     };
   }
 
@@ -467,6 +471,17 @@ export class DesktopRemoteVoiceClient {
       ...(position ? { position } : {}),
       ...(throughResponse !== undefined ? { throughResponse } : {}),
     });
+  }
+
+  async submitTurn(sender: number, callId: string, inputId: string, text: string): Promise<boolean> {
+    const call = this.requireCall(sender, callId);
+    if (!call.submitRetainedText) return false;
+    const transport = this.deps.getTransport();
+    if (!transport) throw new Error('remote_host_offline');
+    const accepted = await this.invokeRemote<boolean>(transport, call.deviceId, {
+      op: 'submit-turn', callId, inputId, text,
+    });
+    return accepted === true;
   }
 
   async finishUtterance(sender: number, callId: string): Promise<void> {

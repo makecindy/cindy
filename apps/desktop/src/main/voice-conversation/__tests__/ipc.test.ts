@@ -925,6 +925,7 @@ it('routes remote voice calls, typed IPC errors, audio/readSpeech, dictation sus
       voice: 'alloy',
       openingGreeting: true,
       playInteractionSound: true,
+      submitRetainedText: true,
     },
   }));
   const transport: DesktopRemoteVoiceTransport = {
@@ -995,7 +996,14 @@ it('routes remote voice calls, typed IPC errors, audio/readSpeech, dictation sus
     mode: 'speech',
     openingGreeting: true,
     playInteractionSound: true,
+    submitRetainedText: true,
   });
+
+  invoke.mockResolvedValueOnce({ ok: true, result: true });
+  await expect(call('submit-turn', 'remote-1', 'retained-1', '恢复保留文字', false)).resolves.toBe(true);
+  expect(invoke).toHaveBeenLastCalledWith('mac-studio', DL_VOICE_CALL_CHANNEL, [
+    { op: 'submit-turn', callId: 'remote-1', inputId: 'retained-1', text: '恢复保留文字' },
+  ]);
 
   for (const listener of eventListeners) {
     listener('mac-studio', {

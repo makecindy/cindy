@@ -244,6 +244,7 @@ export type VoiceConversationStartResult = {
   mode?: VoiceCallMode;
   openingGreeting?: boolean;
   playInteractionSound?: boolean;
+  submitRetainedText?: true;
 };
 export interface VoiceConversationApi {
   realtimeCustomVoices?(route: Pick<RealtimeVoiceSelection, 'providerId' | 'agent' | 'modelId'>, requestId: string): Promise<SpeechVoiceCatalog>;

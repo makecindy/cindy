@@ -777,7 +777,7 @@ describe('DesktopRemoteVoiceClient', () => {
       sessionId: 'ordinary-session-1',
       locale: 'zh-CN',
     });
-    expect(started.mode).toBe('realtime');
+    expect(started).toMatchObject({ mode: 'realtime', submitRetainedText: true });
     expect(hostService.isBusy()).toBe(true);
 
     caller.audio(1, 'loopback-rt', makePcm(3_200, 0x33), started.inputGeneration ?? 0);
@@ -824,6 +824,14 @@ describe('DesktopRemoteVoiceClient', () => {
       if (chunk.done) break;
     }
     expect(collected).toEqual([10, 20, 30, 40, 50, 60]);
+
+    await expect(caller.submitTurn(1, 'loopback-rt', 'retained-2', '继续任务')).resolves.toBe(true);
+    await vi.waitFor(() => {
+      expect(upstreamMessages).toContainEqual(expect.objectContaining({
+        type: 'conversation.item.create',
+        item: expect.objectContaining({ role: 'user', content: [{ type: 'input_text', text: '继续任务' }] }),
+      }));
+    });
 
     await caller.end(1, 'loopback-rt');
     await vi.waitFor(() => expect(hostService.isBusy()).toBe(false));
@@ -986,14 +994,11 @@ describe('DesktopRemoteVoiceClient', () => {
       callId: 'loopback-sp',
       sessionId: 'ordinary-session-2',
     });
-    expect(started.mode).toBe('speech');
+    expect(started).toMatchObject({ mode: 'speech', submitRetainedText: true });
+    expect(await caller.submitTurn(1, 'loopback-sp', 'retained-1', '恢复保留文字')).toBe(true);
+    expect(fakeDialogue.submit).toHaveBeenCalledWith('retained-1', '恢复保留文字', false);
+    await vi.waitFor(() => expect(callerEvents.some((e) => e.event.type === 'realtime-audio')).toBe(true));
 
-    asrSegmentListener!({ id: 'seg-1', text: '帮我看看进度', final: true });
-    await caller.finishUtterance(1, 'loopback-sp');
-
-    await vi.waitFor(() => {
-      expect(callerEvents.some((e) => e.event.type === 'realtime-audio')).toBe(true);
-    });
     const audioEvent = callerEvents.find((e) => e.event.type === 'realtime-audio')!;
     if (audioEvent.event.type !== 'realtime-audio') throw new Error('expected audio');
     expect(audioEvent.event.sampleRate).toBe(24_000);

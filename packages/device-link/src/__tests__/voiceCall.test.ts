@@ -43,6 +43,11 @@ describe('remote voice call device-link contract', () => {
   });
 
   it('validates and rejects malformed voice call requests', () => {
+    const retained = { op: 'submit-turn', callId: 'c1', inputId: 'i1', text: '继续任务' };
+    expect(parseRemoteVoiceCallRequest(retained)).toEqual(retained);
+    expect(parseRemoteVoiceCallRequest({ ...retained, text: '' })).toBeNull();
+    expect(parseRemoteVoiceCallRequest({ ...retained, text: 'x'.repeat(32_001) })).toBeNull();
+    expect(parseRemoteVoiceCallRequest({ ...retained, inputId: '' })).toBeNull();
     expect(parseRemoteVoiceCallRequest({ op: 'probe', botId: 'bot-1', sessionId: 'sess-1' })).toEqual({
       op: 'probe',
       botId: 'bot-1',

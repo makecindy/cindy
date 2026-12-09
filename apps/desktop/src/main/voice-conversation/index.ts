@@ -807,8 +807,13 @@ export function registerVoiceConversationIpc(deps: {
   handle('promote-turn', (event, id, inputId) => service.promoteTurn(event.sender.id, boundedString(id, 'callId', 64), boundedString(inputId, 'inputId', 128)));
   handle('submit-turn', (event, id, inputId, text, forceHandoff) => {
     if (typeof forceHandoff !== 'boolean') throw new Error('invalid_handoff');
-    return service.submitTurn(event.sender.id, boundedString(id, 'callId', 64),
-      boundedString(inputId, 'inputId', 128), boundedString(text, 'text', 32000), forceHandoff);
+    const callId = boundedString(id, 'callId', 64);
+    const turnId = boundedString(inputId, 'inputId', 128);
+    const utterance = boundedString(text, 'text', 32000);
+    if (remoteClient.ownsCall(event.sender.id, callId)) {
+      return remoteClient.submitTurn(event.sender.id, callId, turnId, utterance);
+    }
+    return service.submitTurn(event.sender.id, callId, turnId, utterance, forceHandoff);
   });
   handle('finish-utterance', (event, id) => {
     const callId = boundedString(id, 'callId', 64);

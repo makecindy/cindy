@@ -77,6 +77,7 @@ export class VoiceConversationController {
   private unsubscribe?: () => void;
   private selection?: VoiceCallSelection;
   private remoteMode: VoiceCallMode | null = null;
+  private remoteSubmitRetainedText = false;
   private realtimeItem: string | null = null;
   private realtimeQueue: Array<{ itemId: string; sampleRate?: number }> = [];
   private realtimeThinking = false;
@@ -384,6 +385,7 @@ export class VoiceConversationController {
     if (this.blocked || this.callId || this.state.phase === 'connecting') return;
     this.selection = config.remote ? undefined : config.selection;
     this.remoteMode = null;
+    this.remoteSubmitRetainedText = false;
     this.sentencePlayback = config.remote ? true : config.sentencePlayback;
     this.openingGreeting = config.remote ? false : config.openingGreeting;
     this.enabled = true;
@@ -574,7 +576,7 @@ export class VoiceConversationController {
           this.capturedQuestion = undefined;
           const matchExitIntent = this.deps.remoteDeviceId ? remoteVoiceExitIntent : voiceExitIntent;
           const intent =
-            !this.state.unsent && !this.queued.length ? matchExitIntent(event.text) : null;
+            (this.deps.remoteDeviceId || (!this.state.unsent && !this.queued.length)) ? matchExitIntent(event.text) : null;
           if (intent === 'command') {
             this.speechCandidate = false;
             this.patch({ transcript: '', level: 0 });
@@ -665,6 +667,7 @@ export class VoiceConversationController {
       }
       if (config.remote) {
         this.remoteMode = result.mode ?? 'realtime';
+        this.remoteSubmitRetainedText = result.submitRetainedText === true;
         this.openingGreeting = result.openingGreeting === true;
       }
       if (this.streamManaged) await this.deps.api.setRealtimeQuestion?.(result.callId, this.deps.isQuestionPending?.() ?? false);
@@ -1062,7 +1065,7 @@ export class VoiceConversationController {
     if (!current()) return false;
     const candidate = this.speechCandidate;
     const transcript = this.state.transcript;
-    this.interrupt('new_utterance');
+    this.interrupt('new_utterance', undefined, !this.deps.remoteDeviceId);
     if (preserveCurrentSpeech) this.speechCandidate = candidate;
     this.setReplyPhase('thinking');
     this.patch({ transcript: preserveCurrentSpeech ? transcript : '', unsent: '' });
@@ -1624,6 +1627,10 @@ export class VoiceConversationController {
     }
     if (!this.state.unsent) return;
     if (this.deps.isQuestionPending?.()) return;
+    if (this.deps.remoteDeviceId && (!this.remoteSubmitRetainedText || !this.deps.api.submitTurn)) {
+      this.patch({ error: 'unsupportedHost' });
+      return;
+    }
     this.cancelCountdown('control');
     const text = this.state.unsent;
     this.patch({ unsent: '' });
@@ -1662,6 +1669,7 @@ export class VoiceConversationController {
     this.clearEntryCueGuard();
     this.suspendedForDictation = false;
     this.remoteMode = null;
+    this.remoteSubmitRetainedText = false;
     this.realtimeInputs.clear();
     this.realtimeItem = null;
     this.realtimeQueue = [];

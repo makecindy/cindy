@@ -1781,6 +1781,16 @@ export class VoiceConversationService {
     return this.requireCall(sender, id).dialogue?.promote(inputId) ?? false;
   }
 
+  submitRealtimeText(sender: VoiceCallSender, id: string, text: string): boolean {
+    const call = this.requireCall(sender, id);
+    if (call.kind !== 'conversation' || call.selection.mode !== 'realtime' ||
+      call.realtimeQuestion || call.realtimeReconnecting || call.suspendedForDictation) return false;
+    call.realtime?.interrupt();
+    const accepted = call.realtime?.sendTextTurn(text) != null;
+    if (accepted) call.userSpoke = true;
+    return accepted;
+  }
+
   async submitTurn(sender: VoiceCallSender, id: string, inputId: string, text: string, forceHandoff: boolean): Promise<boolean> {
     const call = this.requireCall(sender, id);
     if (call.selection.mode === 'realtime') return false;

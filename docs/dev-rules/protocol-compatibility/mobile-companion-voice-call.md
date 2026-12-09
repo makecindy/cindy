@@ -62,6 +62,8 @@ In speech/TTS mode, the phone and bridge use the same whole-utterance matcher fo
 | Any | New Desktop | **Unupgraded Self-Hosted Relay** | Relay forwards opaque `invoke` / `push` envelopes blindly without channel inspection; verified via `@cindy/device-link-relay` `interop`. |
 | New Desktop (`DesktopRemoteVoiceClient`) | New Desktop (`RemoteVoiceCallBridge`) | Official Relay, Self-Hosted Relay, Direct Link, Agent-Net, or `remote-daemon` | Full Desktop → Desktop remote voice call (ordinary tasks and companions, `realtime` and `speech` modes) reusing the existing wire protocol with local speaker filter, dictation suspend/resume, and shared voice lease; Cloud Host (`VOICE_CALL_UNAVAILABLE`) and older Desktop hosts (`CHANNEL_NOT_ALLOWED` / `invalid_request`) classify cleanly as `unsupportedHost`. |
 
+Desktop hosts optionally advertise 'submitRetainedText: true' in the call start response. A desktop caller may then send 'submit-turn' with its active call ID, an input ID and bounded text to recover a retained transcript. The host checks call ownership and routes the text within its current voice mode. Older hosts keep the retained draft visible with an upgrade prompt and receive no new operation. Older callers ignore the capability.
+
 ## Cold-Update Boundary & Rollout Order
 
 - Native full-duplex AEC capture and 24 kHz streaming playback live in `apps/mobile/modules/xdt-mobile-realtime-audio` (iOS & Android) and therefore require a native app store / build update (cold update). JS OTA bundles check `isMobileVoiceCallAudioSupported()` at runtime and degrade cleanly on older native binaries.

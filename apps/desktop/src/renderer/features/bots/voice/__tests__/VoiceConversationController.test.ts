@@ -556,6 +556,32 @@ describe('automatic voice exit', () => {
     },
   );
 
+  it.each([true, false])('retains remote draft across permission pause and retries only with host capability %s', async (supported) => {
+    const f = fixture('mac-studio');
+    const submitTurn = vi.fn(async () => true);
+    Object.assign(f.api, { submitTurn });
+    const start = { callId: 'call-1', mode: 'speech' as const, ...(supported ? { submitRetainedText: true as const } : {}) };
+    f.api.start.mockResolvedValueOnce(start).mockResolvedValueOnce({ ...start, callId: 'call-2' });
+    await f.controller.startRemote();
+    f.emit({ type: 'draft', text: '保留这句话' }, 'call-1');
+    f.controller.setBlocked(true);
+    expect(f.controller.getSnapshot().unsent).toBe('保留这句话');
+    f.controller.setBlocked(false);
+    await f.controller.startRemote();
+    f.controller.retryUnsent();
+    await vi.advanceTimersByTimeAsync(0);
+    if (supported) {
+      expect(submitTurn).toHaveBeenCalledExactlyOnceWith('call-2', expect.any(String), '保留这句话', false);
+      expect(f.controller.getSnapshot().unsent).toBe('');
+    } else {
+      expect(submitTurn).not.toHaveBeenCalled();
+      expect(f.controller.getSnapshot()).toMatchObject({ unsent: '保留这句话', error: 'unsupportedHost' });
+    }
+    expect(f.api.end).toHaveBeenCalledExactlyOnceWith('call-1');
+    expect(f.send).not.toHaveBeenCalled();
+    f.controller.end();
+  });
+
   it('uses the shared remote farewell matcher and allows cancelling the countdown', async () => {
     const f = fixture('mac-studio');
     f.api.start.mockResolvedValueOnce({ callId: 'call-1', mode: 'speech' });
