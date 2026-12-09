@@ -2614,6 +2614,27 @@ it('writes equivalent view declarations for old and new clients without changing
   }
 });
 
+it('reports the first differing field when packing conflicting view declarations', async () => {
+  const dir = await makeSrcDir({ 'main.js': '', 'planner.html': '<p>Planner</p>' });
+  const views = (options: { prefersBorder?: boolean; initialHeight?: number }) => ({
+    ui: { resources: [{ uri: 'ui://planner', file: 'planner.html', ...options }], tools: {} },
+  });
+  const withBorder = views({ prefersBorder: false });
+  const withoutBorder = views({});
+  for (const [interactiveViews, mcpApps, message] of [
+    [withBorder, withoutBorder, 'interactiveViews.ui.resources[0].prefersBorder 仅在 interactiveViews 中存在'],
+    [withoutBorder, withBorder, 'mcpApps.ui.resources[0].prefersBorder 仅在 mcpApps 中存在'],
+    [withBorder, views({ prefersBorder: true, initialHeight: 200 }), 'interactiveViews.ui.resources[0].prefersBorder 在两边的取值不同'],
+  ] as const) {
+    await fs.promises.writeFile(path.join(dir, 'ghost.json'), JSON.stringify({
+      ...GOOD_MANIFEST, schemaVersion: 3, slots: undefined, interactiveViews, mcpApps,
+    }));
+    expect(await packGhostDir(dir)).toMatchObject({
+      ok: false, errorCode: 'MANIFEST_INVALID', message: expect.stringContaining(message),
+    });
+  }
+});
+
 it('packs the named Host UI author example through the original packer', async () => {
   const dir = path.join(workDir, 'host-ui-example');
   await fs.promises.cp(new URL('../../../../resources/system-skills/cindy-plugin-creator/references/examples/interactive-pages/host-ui/', import.meta.url), dir, { recursive: true });
