@@ -1,3 +1,4 @@
+import { HOST_CLIENT_MODE_ARGUMENT } from '../shared/windowSlashCommands';
 import { createAccessibilitySupportBridge } from './accessibilitySupport';
 import { invokeOpenPath } from './openPath';
 import {
@@ -112,6 +113,7 @@ const fanOutFullscreenChange = (cb: (isFullscreen: boolean) => void): (() => voi
   onPayload('fullscreen-change', cb);
 
 contextBridge.exposeInMainWorld('electronAPI', {
+  hostClientMode: process.argv.includes(HOST_CLIENT_MODE_ARGUMENT),
   platform: process.platform,
   mainConfirmation: {
     onRequest: (listener: (request: MainConfirmationRequest) => void): (() => void) =>
@@ -702,6 +704,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('maker:collaboration-settings:get'),
       listExecutionDevices: (): Promise<unknown> =>
         ipcRenderer.invoke('maker:orca:execution-devices'),
+      ...(process.argv.includes(HOST_CLIENT_MODE_ARGUMENT) && {
+        onHostMembersChanged: (cb: (leads: string[] | null, stamp?: unknown) => void) =>
+          onPayloadWithMetadata('host-client:orca-members-changed', cb),
+      }),
       onOrcaWorkerChanged: (cb: (payload: unknown) => void): (() => void) => onPayload('maker:orca:worker-changed', cb),
     },
   },

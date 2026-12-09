@@ -110,6 +110,8 @@ CREATE TABLE sessions (
   writable_dirs TEXT NOT NULL DEFAULT '[]',
   im_bot_context_id TEXT,
   im_user_id TEXT,
+  feishu_bot_app_id TEXT,
+  feishu_open_id TEXT,
   im_default_route TEXT,
   remote_host_id TEXT,
   active_turn_started_at INTEGER,
@@ -3510,6 +3512,59 @@ describe('db worker tx handlers', () => {
       await expect(
         client.queryOne('SELECT status FROM sessions WHERE id = ?', ['telegram-deleted']),
       ).resolves.toEqual({ status: 'deleted' });
+    });
+  });
+
+  it('im.rotateSession supports Feishu routing columns and retires the previous Feishu task', async () => {
+    await withClient(async (client) => {
+      await seedSession(client, 'feishu-old');
+      await client.exec(
+        `UPDATE sessions
+         SET source = 'feishu', feishu_bot_app_id = 'cli_app', feishu_open_id = 'ou_owner'
+         WHERE id = 'feishu-old'`,
+      );
+
+      const result = await client.tx('im.rotateSession', {
+        previousSessionId: 'feishu-old',
+        detachBinding: null,
+        session: {
+          id: 'feishu-new',
+          title: '[飞书·DM] owner',
+          workingDir: '/tmp/feishu',
+          workspaceKind: 'dialogue',
+          model: 'claude-opus-4-8',
+          effort: 'high',
+          permissionMode: 'auto',
+          fastMode: false,
+          agentKind: 'cc',
+          providerId: null,
+          source: 'feishu',
+          feishuBotAppId: 'cli_app',
+          feishuOpenId: 'ou_owner',
+        },
+        now: 700,
+      });
+
+      expect(result).toEqual({ previousStatus: 'active' });
+      await expect(
+        client.query(
+          `SELECT id, status, feishu_bot_app_id, feishu_open_id
+           FROM sessions WHERE id IN ('feishu-old', 'feishu-new') ORDER BY id`,
+        ),
+      ).resolves.toEqual([
+        {
+          id: 'feishu-new',
+          status: 'active',
+          feishu_bot_app_id: 'cli_app',
+          feishu_open_id: 'ou_owner',
+        },
+        {
+          id: 'feishu-old',
+          status: 'archived',
+          feishu_bot_app_id: null,
+          feishu_open_id: null,
+        },
+      ]);
     });
   });
 

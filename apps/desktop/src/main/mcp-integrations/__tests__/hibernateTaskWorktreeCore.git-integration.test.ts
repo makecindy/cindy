@@ -27,16 +27,21 @@ vi.mock('../../worktree/liveSessionRefs', async () => {
 
 vi.mock('../../worktree/restoreRecovery', async () => {
   const { restoreRecordedWorktreeWith } = await import('../../worktree/restoreRecoveryCore');
+  const restoreRecordedWorktreeOutcome = (sessionId: string, worktreePath: string) =>
+    restoreRecordedWorktreeWith(sessionId, worktreePath, {
+      extractRecoveryArchive: async () => {
+        throw new Error('unexpected archive');
+      },
+      inventoryWorktree: async () => ({}),
+      verifyRecoveryArchive: async () => {},
+      withRuntimeGuard: (task) => task(() => true),
+    });
   return {
-    restoreRecordedWorktree: (sessionId: string, worktreePath: string) =>
-      restoreRecordedWorktreeWith(sessionId, worktreePath, {
-        extractRecoveryArchive: async () => {
-          throw new Error('unexpected archive');
-        },
-        inventoryWorktree: async () => ({}),
-        verifyRecoveryArchive: async () => {},
-        withRuntimeGuard: (task) => task(() => true),
-      }),
+    restoreRecordedWorktreeOutcome,
+    restoreRecordedWorktree: async (sessionId: string, worktreePath: string) => {
+      const result = await restoreRecordedWorktreeOutcome(sessionId, worktreePath);
+      return result === 'references-unverified' ? false : result;
+    },
   };
 });
 

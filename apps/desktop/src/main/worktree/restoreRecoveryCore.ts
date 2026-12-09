@@ -16,6 +16,7 @@ import {
 } from './multibox';
 import { withMultiboxHeavyOpQueue } from './worktreeConcurrency';
 import { readRecycleRecord, writeRecycleRecord, worktreeGeneration } from './recycleJournal';
+import type { WorktreeMeta } from './types';
 import { hasRecordedRecovery } from './recycleRecordCore';
 import { sameWorktreeFiles } from './recoveryArchiveIO';
 import type * as archive from './recoveryArchive';
@@ -170,12 +171,20 @@ async function restoreMultiboxSnapshot(record: RecycleRecord, worktreePath: stri
   return true;
 }
 
+export type RecordedWorktreeRestoreResult = boolean | null | 'references-unverified';
+
+async function checkRestoreReferences(meta: WorktreeMeta, sessionId: string) {
+  const paths = await loadLiveSessionPathKeys({ excludeSessionId: sessionId });
+  if (!hasLiveSessionReference(meta, paths)) return true;
+  return paths === null ? 'references-unverified' : false;
+}
+
 export async function restoreRecordedWorktreeWith(
   sessionId: string, worktreePath: string,
   { extractRecoveryArchive, inventoryWorktree, verifyRecoveryArchive, withRuntimeGuard }: Pick<typeof archive,
     'extractRecoveryArchive' | 'inventoryWorktree' | 'verifyRecoveryArchive'
   > & { withRuntimeGuard: typeof withLegacyWorktreeRuntimeGuard },
-): Promise<boolean | null> {
+): Promise<RecordedWorktreeRestoreResult> {
   const pending = await readRecycleRecord(worktreePath, sessionId);
   if (!restorableRecord(pending)) return null;
   return withWorktreeResourceLock(worktreePath, () => withRuntimeGuard(async (legacyGuardHeld) => {
@@ -240,7 +249,8 @@ export async function restoreRecordedWorktreeWith(
         return false;
       }
     }
-    if (hasLiveSessionReference(record.meta, await loadLiveSessionPathKeys({ excludeSessionId: sessionId }))) return false;
+    const beforeRestore = await checkRestoreReferences(record.meta, sessionId);
+    if (beforeRestore !== true) return beforeRestore;
     if (record.archive) await verifyRecoveryArchive(record.archive);
     if (!legacyGuardHeld()) return false;
     if (headRef) {
@@ -357,7 +367,8 @@ export async function restoreRecordedWorktreeWith(
         if (!verified.ok) return false;
       }
     }
-    if (hasLiveSessionReference(record.meta, await loadLiveSessionPathKeys({ excludeSessionId: sessionId }))) return false;
+    const beforeIndexRestore = await checkRestoreReferences(record.meta, sessionId);
+    if (beforeIndexRestore !== true) return beforeIndexRestore;
     await assertManagedResourcePath(record.meta, [worktreePath]);
     await assertWorktreeGitIdentity(record.meta);
     if (!legacyGuardHeld()) return false;

@@ -444,7 +444,13 @@ function registerBotMessagingEntries(
       const callerSessionId = resolveLiziMcpSessionContext(sessionCtx).sessionId;
       if (!callerSessionId) return errorPayload('NOT_A_BOT_SESSION', 'An active Cindy task is required');
       const result = await deps.botMessaging!.listAgents!({ callerSessionId });
-      return result.ok ? okPayload(result) : errorPayload(result.errorCode, result.message);
+      if (!result.ok) return errorPayload(result.errorCode, result.message);
+      return okPayload({
+        ...result,
+        hint: '若当前任务可用 send_to_session，将所选行的完整 session_id 原样传给 target_session_id（保留远端设备前缀），消息填入 message。' +
+          '缺少 session_id 或工具不可用时停止投递，省略 target_session_id 会新建任务。' +
+          '原生 SendMessage 的收件人请查原生 ListAgents，勿用本名单的 name 或 id 猜地址。',
+      });
     },
   });
 }

@@ -13,6 +13,7 @@ import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
 import { parseSessionDeepLinkHref } from '@/lib/deepLink';
 import { getSessionRouteOwnerId, resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import { resolveSessionMessageText } from '@/lib/sessionMessageText';
+import { ApiError } from '@/lib/httpClient';
 import * as sessionService from '@/lib/sessionService';
 import { remoteProjectsStore, useRemoteProjectSessions } from '@/features/device-link/remoteProjectsStore';
 import {
@@ -38,7 +39,13 @@ function compactMessageLinkLabel(text: string): string {
   return `${compact.slice(0, MESSAGE_LINK_LABEL_MAX - 1)}…`;
 }
 
+function isSessionNotFoundError(err: unknown): boolean {
+  if (err instanceof ApiError && err.code === 'NOT_FOUND') return true;
+  return err instanceof Error && err.message.includes('[NOT_FOUND]');
+}
+
 export function useSessionLinkTarget(href: string) {
+  const { t } = useTranslation();
   const navigate = useNavigate();
   const localDeviceId = useOptionalAuthDeviceId();
   const navigationMode = useSessionNavigationMode();
@@ -72,6 +79,23 @@ export function useSessionLinkTarget(href: string) {
           throw new Error('Conflicting remote session origin');
         }
       }
+      let localSession: Awaited<ReturnType<typeof sessionService.get>> | null = null;
+      if (!deviceId) {
+        try {
+          localSession = await sessionService.get(sessionId);
+        } catch (err) {
+          if (!active()) return null;
+          if (isSessionNotFoundError(err)) {
+            toast.error(t('ccAgent.jumpSession.notFound'));
+            return null;
+          }
+        }
+        if (!active()) return null;
+        if (localSession?.status === 'deleted') {
+          toast.error(t('ccAgent.jumpSession.notFound'));
+          return null;
+        }
+      }
       let remoteSession = null;
       if (!separate && deviceId) {
         if (!targetDeviceId) {
@@ -85,7 +109,7 @@ export function useSessionLinkTarget(href: string) {
         await window.electronAPI.maker.openSessionInNewWindow(sessionId, deviceId, messageClientId);
         return null;
       }
-      return resolveSessionRoute(sessionId, remoteSession, { remote: !!deviceId });
+      return resolveSessionRoute(sessionId, localSession ?? remoteSession, { remote: !!deviceId });
     };
     await resolveTargetRoute().then((route) => {
       if (!route || !active()) return;

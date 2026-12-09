@@ -19,6 +19,8 @@ import { stageHostBuiltinGhostSeeds } from '../src/runtime-layout.mjs';
 
 const { HOST_PACKAGE_ENDPOINTS, HOST_PACKAGE_MAIN, HOST_PACKAGE_SHIM, isElectronPackage } = await tsImport('./host-package-inputs.ts', import.meta.url);
 
+const { buildReviewPdfEntries } = await tsImport('./host-package-pdf.ts', import.meta.url);
+
 const repo = fileURLToPath(new URL('../../..', import.meta.url));
 const host = path.join(repo, 'apps/host');
 const desktop = path.join(repo, 'apps/desktop');
@@ -244,6 +246,7 @@ try {
       await fs.copyFile(commonPath, path.join(hostLocalesOut, `${entry.name}.json`));
     }
   }
+  await buildReviewPdfEntries(bin, common);
   for (const [entry, name] of [
     ['apps/host/src/plugins/node-worker.ts', 'node-worker.cjs'],
     ['apps/desktop/src/main/cindy-brain/libraryDbWorker.ts', 'library-worker.mjs'],
