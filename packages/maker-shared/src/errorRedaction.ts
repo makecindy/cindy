@@ -739,7 +739,19 @@ export function localizeSubscriptionAccountError(
       const resetAt = new Intl.DateTimeFormat(locale?.replace(/-x-lzh$/, ''), { timeStyle: 'medium' }).format(at);
       return translate('chat.subscriptionAccountError.rechecking', { resetAt });
     }
-    case 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE': return translate('chat.subscriptionAccountError.unavailable');
+    case 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE': {
+      const detail = parsed.fallback.trim();
+      if (/^the assigned provider group member is paused and no replacement is available$/i.test(detail)) {
+        return translate('chat.subscriptionAccountError.providerGroupMemberPaused');
+      }
+      if (/^the assigned provider group member was removed from the group and no replacement is available$/i.test(detail)) {
+        return translate('chat.subscriptionAccountError.providerGroupMemberRemoved');
+      }
+      if (/^the assigned provider group member is paused or no longer available$/i.test(detail)) {
+        return translate('chat.subscriptionAccountError.providerGroupMemberUnavailable');
+      }
+      return translate('chat.subscriptionAccountError.unavailable');
+    }
     case 'SUBSCRIPTION_ACCOUNT_LIMITED': {
       const resetAt = subscriptionRetryTime(parsed.fallback, locale);
       return resetAt ? translate('chat.subscriptionAccountError.limitedUntil', { resetAt })

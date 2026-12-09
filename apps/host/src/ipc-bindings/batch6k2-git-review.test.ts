@@ -13,7 +13,7 @@ import { getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessio
 import { readDiffs } from '../../../desktop/src/main/git-review/diffReader.ts';
 import {
   readReviewBranchDiff, readReviewCommitDiff, readReviewCommits, readReviewData, readReviewFileDiff,
-  readReviewImagePreview, readReviewMarkdownPreview, readReviewSummary,
+  readReviewImagePreview, readReviewMarkdownPreview, readReviewSummary, parseOpenFilePayload, resolveReviewOpenTarget,
 } from '../../../desktop/src/main/git-review/readCore.ts';
 import { defaultScopeResolverDeps, resolveReviewScope } from '../../../desktop/src/main/git-review/scopeResolver.ts';
 import { readStatus } from '../../../desktop/src/main/git-review/statusReader.ts';
@@ -51,7 +51,11 @@ async function fixture(context: TestContext) {
   const git = (cwd: string, ...args: string[]) => execFileSync('git', [
     '-c', 'user.email=fixture@example.invalid', '-c', 'user.name=Fixture', '-c', 'commit.gpgsign=false', ...args,
   ], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-  const init = (repo: string) => git(repo, 'init', '-q', '-b', 'main');
+  const init = (repo: string) => {
+    git(repo, 'init', '-q', '-b', 'main');
+    git(repo, 'config', '--local', 'core.autocrlf', 'false');
+    git(repo, 'config', '--local', 'core.eol', 'lf');
+  };
   const scratch = dir('tmp');
   const previousTemp = (['TMPDIR', 'TEMP', 'TMP'] as const).map(name => [name, process.env[name]] as const);
   for (const [name] of previousTemp) process.env[name] = scratch;
@@ -254,18 +258,65 @@ test('every panel read over the Host route equals the direct Desktop reader on t
   assert.deepEqual(f.events.filter(event => event.outcome !== 'ok'), []);
 });
 
-test('a session outside this account or on an SSH host reveals no path and never dials', async t => {
+test('a session outside this account, or an SSH session on a Host without SSH, reveals no path and never dials', async t => {
   const f = await fixture(t);
   const missing = await f.read('git-review:get', { sessionId: 'session-of-another-account' });
   assert.equal(missing.scope.disabledReason, 'no-session');
   assert.doesNotMatch(JSON.stringify(missing), new RegExp(f.root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
-  const remote = await f.read('git-review:get', { sessionId: 'session-remote' });
-  assert.equal(remote.scope.disabledReason, 'remote-session');
-  assert.deepEqual(remote.scope.resolutionChain, [{ source: 'remote', path: '/srv/remote-repo', ok: false, reason: 'ssh-fixture' }]);
+  const remote = await f.call('git-review:get', { sessionId: 'session-remote' });
+  assert.equal(remote.error?.code, 'SSH_NOT_CONNECTED');
+  assert.doesNotMatch(JSON.stringify(remote), /remote-repo|ssh-fixture/);
   const previewed = await f.call('git-review:markdown-preview', {
     sessionId: 'session-remote', diff: { id: 'unstaged:a.md', source: 'unstaged', path: 'a.md', index: {} },
   });
-  assert.equal(previewed.error?.code, 'PRECONDITION_FAILED');
+  assert.equal(previewed.error?.code, 'SSH_NOT_CONNECTED');
+});
+
+test('open-target answers the real path the direct reader would open and refuses what it refuses, without the path', async t => {
+  const f = await fixture(t);
+  fs.symlinkSync(path.join(f.root, 'outside', 'secret.txt'), path.join(f.repo, 'escape.txt'));
+  fs.symlinkSync('tracked.txt', path.join(f.repo, 'alias.txt'));
+  const codeOf = (error: unknown) => /^\[([A-Z_]+)\]/.exec((error as Error).message)?.[1];
+  const direct = async (sessionId: string, gitPath: string) => {
+    const parsed = parseOpenFilePayload({ sessionId, path: gitPath });
+    return resolveReviewOpenTarget(parsed.sessionId, parsed.path, f.gitOnly);
+  };
+  const leaksRoot = (body: unknown) => [f.root, fs.realpathSync.native(f.root)]
+    .some(root => JSON.stringify(body).includes(JSON.stringify(root).slice(1, -1)));
+  const target = await f.read('git-review:open-target', { sessionId: 'session-a', path: 'docs/guide.md' });
+  assert.deepEqual(target, { targetReal: await direct('session-a', 'docs/guide.md') });
+  assert.ok(path.isAbsolute(target.targetReal) && target.targetReal.endsWith(path.join('docs', 'guide.md')), target.targetReal);
+  assert.equal(fs.realpathSync.native(target.targetReal), fs.realpathSync.native(path.join(f.repo, 'docs', 'guide.md')));
+  assert.deepEqual(await f.read('git-review:open-target', { sessionId: 'session-a', path: 'alias.txt' }),
+    { targetReal: await direct('session-a', 'alias.txt') });
+  for (const [sessionId, gitPath, code] of [
+    ['session-a', 'docs', 'PRECONDITION_FAILED'],
+    ['session-a', 'missing.txt', 'PRECONDITION_FAILED'],
+    ['session-a', 'escape.txt', 'PRECONDITION_FAILED'],
+    ['session-a', '../outside/secret.txt', 'INVALID_PARAMS'],
+    ['session-of-another-account', 'tracked.txt', 'PRECONDITION_FAILED'],
+  ] as const) {
+    const body = await f.call('git-review:open-target', { sessionId, path: gitPath });
+    assert.equal(body.error?.code, code, `${sessionId} ${gitPath} ${JSON.stringify(body)}`);
+    assert.equal(codeOf(await direct(sessionId, gitPath).catch(error => error)), code, `${sessionId} ${gitPath} direct`);
+    assert.equal(leaksRoot(body), false, `${sessionId} ${gitPath} leaks a path`);
+  }
+  assert.match((await f.call('git-review:open-target', { sessionId: 'session-a', path: 'docs' })).error!.message, /Path is not a file/);
+  for (const sessionId of ['session-gitfile', 'session-symlink', 'session-common']) {
+    const body = await f.call('git-review:open-target', { sessionId, path: 'secret.txt' });
+    assert.equal(body.error?.code, 'PERMISSION_DENIED', sessionId);
+  }
+
+  f.flipOwnerAt(0);
+  await f.read('git-review:open-target', { sessionId: 'session-a', path: 'tracked.txt' });
+  const checks = f.countOwnerChecks();
+  for (const at of [1, checks]) {
+    f.resetOwner();
+    f.flipOwnerAt(at);
+    const body = await f.call('git-review:open-target', { sessionId: 'session-a', path: 'tracked.txt' });
+    assert.match(body.error?.code ?? '', /^(OWNER_CHANGED|owner_scope_changed)$/, `owner flipped at check ${at} of ${checks}`);
+    assert.equal(body.result, undefined);
+  }
 });
 
 test('a gitfile, a symlinked .git or a common dir outside the account projects is refused, not shown as non-git', async t => {

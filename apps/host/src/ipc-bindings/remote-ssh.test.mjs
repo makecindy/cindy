@@ -74,7 +74,7 @@ async function profileFingerprint(dir) {
   return records.sort();
 }
 
-async function fixture(t, { encrypted = false, onRemoteExec, beforeRemoteExec, afterRoute, onRuntimeRequest, onInstallResponse, taskFixture, ipcDiagnostics = false } = {}) {
+async function fixture(t, { encrypted = false, beforeAuthenticate, onRemoteExec, beforeRemoteExec, afterRoute, onRuntimeRequest, onInstallResponse, taskFixture, ipcDiagnostics = false } = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-ssh-pool-'));
   const profileDir = path.join(root, 'profile');
   await fs.mkdir(profileDir);
@@ -125,7 +125,8 @@ async function fixture(t, { encrypted = false, onRemoteExec, beforeRemoteExec, a
         ctx.reject();
         return;
       }
-      ctx.accept();
+      if (!beforeAuthenticate) return ctx.accept();
+      void beforeAuthenticate().then(() => ctx.accept(), () => ctx.reject());
     });
     client.on('session', accept => accept().on('exec', (allow, _deny, info) => {
       if (info.command !== 'fixture-action' && onRemoteExec) {
@@ -832,6 +833,32 @@ test('Host SSH Codex catalog reads a ready daemon and the embedded model project
   assert.deepEqual(await profileFingerprint(f.profileDir), before);
   assert.equal(f.connects.length, 1);
   assert.ok(!f.logs.some(item => item.outcome === 'result_mismatch'));
+});
+
+test('pending non-interactive SSH reads share one dial without sharing caller cancellation', { timeout: 20_000 }, async t => {
+  const authenticating = Promise.withResolvers();
+  const releaseAuth = Promise.withResolvers();
+  const f = await fixture(t, { async beforeAuthenticate() { authenticating.resolve(); await releaseAuth.promise; } });
+  await f.pinHost();
+  const cancelled = new AbortController();
+  const first = assert.rejects(f.pool.connectForCatalog('fixture', cancelled.signal), { name: 'AbortError' });
+  try {
+    await authenticating.promise;
+    const remaining = Promise.all([f.pool.connectForCatalog('fixture'), f.pool.connectForCatalog('fixture')]);
+    void remaining.catch(() => {});
+    await assert.rejects(f.pool.connect('fixture'), { code: 'PRECONDITION_FAILED' });
+    cancelled.abort();
+    await first;
+    releaseAuth.resolve();
+    const [second, third] = await remaining;
+    assert.equal(second, third);
+    assert.equal(second, f.pool.get('fixture'));
+    assert.equal(second.getStatus(), 'ready');
+    assert.equal(f.connects.length, 1);
+  } finally {
+    cancelled.abort();
+    releaseAuth.resolve();
+  }
 });
 
 test('SSH catalog reports a client start failure as an execution error', { timeout: 20_000 }, async t => {

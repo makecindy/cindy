@@ -3525,11 +3525,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
       remoteHostId?: string | null;
       workdir: string;
       relPath: string;
+      canonicalDirectory?: boolean;
     }): Promise<{
       relPath: string;
       type: 'file' | 'directory';
       size: number;
       mtimeMs: number;
+      resolvedPath?: string;
     }> => ipcRenderer.invoke('maker:file-browser:stat', params),
     startWatch: (params: {
       remoteHostId?: string | null;
@@ -8535,6 +8537,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         }
     > => ipcRenderer.invoke('maker:issues:list-mine', options ?? {}),
     writePlanFile: (params: {
+      sessionId?: string;
       requestId: string;
       planFilePath: string;
       content: string;

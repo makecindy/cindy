@@ -248,6 +248,9 @@
     "licenseRequired": "The Google account used by this task has no license for this service. For a work or school account, ask your administrator to assign a license. For a personal account, update Antigravity to the latest version, sign in again, then retry. You can also switch to another account in the model provider settings.",
     "signingIn": "The subscription account used by this task is signing in. Retry after sign-in finishes.",
     "unavailable": "The subscription account assigned to this task is unavailable for this request. Check the account in model provider settings on the computer running the task, or choose another model source.",
+    "providerGroupMemberPaused": "The computer assigned to this task is paused in its computer group, and no replacement is available. Check the computer group settings or choose another model source.",
+    "providerGroupMemberRemoved": "The computer assigned to this task was removed from its computer group, and no replacement is available. Check the computer group settings or choose another model source.",
+    "providerGroupMemberUnavailable": "The computer assigned to this task is paused or no longer available in its computer group. Check the computer group settings or choose another model source.",
     "legacy": "The subscription account assigned to this task is unavailable. Check its sign-in and usage status on the computer running the task, or choose another model source. This task does not switch accounts automatically."
   }
 }

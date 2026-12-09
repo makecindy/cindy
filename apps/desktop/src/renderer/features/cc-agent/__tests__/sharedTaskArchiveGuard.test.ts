@@ -197,6 +197,8 @@ describe('sidebar inbox Done with a bound automation', () => {
     const markCompletedTaskHandled = vi.fn(async (_id: string, _session: unknown) => true);
     const toast = { warning: vi.fn(), error: vi.fn() };
     const session = { id: 'task', deviceLinkDeviceId: undefined, pinnedAt: null as string | null };
+    const settleMarkedRead = vi.fn();
+    const inboxCompletionSettlement = { settleMarkedRead };
     const targets = (ids: string[]) => new Map<string, { sessionId: string }>(
       ids.map(id => [`session:${id}`, { sessionId: id }] as const),
     );
@@ -212,10 +214,12 @@ describe('sidebar inbox Done with a bound automation', () => {
       isSessionRemovalRouteCurrent: () => current,
       runSessionAction: (id: string, action: string) => runSessionAction(id, action),
     });
-    return { session, run: () => {
+    return { session, run: (fromPartner = false) => {
       vi.mocked(loadActiveBoundScheduleNames).mockResolvedValue(names);
-      return handler('task', 'complete');
-    }, runSessionAction, markSessionsRead, markCompletedTaskHandled, toast, handleSessionClick, navigate };
+      return fromPartner
+        ? callback('handlePartnerTaskComplete', { handleActionClick: handler, inboxCompletionSettlement, activeSessionIdRef: { current: 'task' } })(session)
+        : handler('task', 'complete');
+    }, runSessionAction, markSessionsRead, markCompletedTaskHandled, toast, handleSessionClick, navigate, settleMarkedRead };
   }
   it('marks the task read and keeps it when an active automation is bound', async () => {
     const h = done(new Map([['task', ['Nightly check']]]));
@@ -253,6 +257,27 @@ describe('sidebar inbox Done with a bound automation', () => {
     expect(h.markSessionsRead).not.toHaveBeenCalled();
     expect(h.runSessionAction).toHaveBeenCalledWith('task', 'archive');
     expect(h.handleSessionClick).toHaveBeenCalledWith('after');
+  });
+  it('completes a partner task without advancing the unrelated main inbox', async () => {
+    const ordinary = done(new Map());
+    expect(await ordinary.run(true)).toBe('handled');
+    expect(ordinary.runSessionAction).toHaveBeenCalledWith('task', 'archive');
+    expect(ordinary.handleSessionClick).not.toHaveBeenCalled();
+    expect(ordinary.navigate).not.toHaveBeenCalled();
+    expect(ordinary.settleMarkedRead).not.toHaveBeenCalled();
+
+    const scheduled = done(new Map([['task', ['Follow-up']]]));
+    expect(await scheduled.run(true)).toBe('marked-read');
+    expect(scheduled.markCompletedTaskHandled).toHaveBeenCalledWith('task', scheduled.session);
+    expect(scheduled.runSessionAction).not.toHaveBeenCalled();
+    expect(scheduled.handleSessionClick).not.toHaveBeenCalled();
+    expect(scheduled.navigate).not.toHaveBeenCalled();
+    expect(scheduled.settleMarkedRead).toHaveBeenCalledExactlyOnceWith(scheduled.session, 'task');
+
+    const blocked = done(new Map([['task', ['Follow-up']]]));
+    blocked.markCompletedTaskHandled.mockResolvedValue(false);
+    expect(await blocked.run(true)).toBeUndefined();
+    expect(blocked.settleMarkedRead).not.toHaveBeenCalled();
   });
   it('selects the preceding task at the end and clears the detail when the queue is empty', async () => {
     const last = done(new Map(), true, ['before', 'task']);
