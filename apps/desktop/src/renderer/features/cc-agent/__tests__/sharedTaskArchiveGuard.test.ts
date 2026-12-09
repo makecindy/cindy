@@ -212,9 +212,11 @@ describe('sidebar inbox Done with a bound automation', () => {
       isSessionRemovalRouteCurrent: () => current,
       runSessionAction: (id: string, action: string) => runSessionAction(id, action),
     });
-    return { session, run: () => {
+    return { session, run: (fromPartner = false) => {
       vi.mocked(loadActiveBoundScheduleNames).mockResolvedValue(names);
-      return handler('task', 'complete');
+      return fromPartner
+        ? callback('handlePartnerTaskComplete', { handleActionClick: handler })(session)
+        : handler('task', 'complete');
     }, runSessionAction, markSessionsRead, markCompletedTaskHandled, toast, handleSessionClick, navigate };
   }
   it('marks the task read and keeps it when an active automation is bound', async () => {
@@ -253,6 +255,20 @@ describe('sidebar inbox Done with a bound automation', () => {
     expect(h.markSessionsRead).not.toHaveBeenCalled();
     expect(h.runSessionAction).toHaveBeenCalledWith('task', 'archive');
     expect(h.handleSessionClick).toHaveBeenCalledWith('after');
+  });
+  it('completes a partner task without advancing the unrelated main inbox', async () => {
+    const ordinary = done(new Map());
+    expect(await ordinary.run(true)).toBe('handled');
+    expect(ordinary.runSessionAction).toHaveBeenCalledWith('task', 'archive');
+    expect(ordinary.handleSessionClick).not.toHaveBeenCalled();
+    expect(ordinary.navigate).not.toHaveBeenCalled();
+
+    const scheduled = done(new Map([['task', ['Follow-up']]]));
+    expect(await scheduled.run(true)).toBe('marked-read');
+    expect(scheduled.markCompletedTaskHandled).toHaveBeenCalledWith('task', scheduled.session);
+    expect(scheduled.runSessionAction).not.toHaveBeenCalled();
+    expect(scheduled.handleSessionClick).not.toHaveBeenCalled();
+    expect(scheduled.navigate).not.toHaveBeenCalled();
   });
   it('selects the preceding task at the end and clears the detail when the queue is empty', async () => {
     const last = done(new Map(), true, ['before', 'task']);

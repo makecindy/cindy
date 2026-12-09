@@ -3077,6 +3077,7 @@ function ExpandedView({
       action: 'delete' | 'archive' | 'archive-now' | 'complete' | 'unarchive',
       sharedTaskId?: string,
       sessionOverride?: Session,
+      advanceInInbox = true,
     ) => {
       const session = sessionOverride ?? sessionsByIdRef.current.get(sessionId);
       const offlineDeviceId = session?.deviceLinkDeviceId;
@@ -3105,7 +3106,7 @@ function ExpandedView({
         toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
         return;
       }
-      const inbox = action === 'complete' && viewedSessionIdRef.current === sessionId
+      const inbox = advanceInInbox && action === 'complete' && viewedSessionIdRef.current === sessionId
         ? sidebarScrollRef.current?.querySelector('[data-task-inbox-section="inbox"]')
         : null;
       const anchor = `session:${sessionId}`;
@@ -3227,6 +3228,10 @@ function ExpandedView({
   const handleInboxAction = useStableCallback(
     (id: string, action: Parameters<typeof handleActionClick>[1], session: Session) =>
       handleActionClick(id, action, undefined, session),
+  );
+
+  const handlePartnerTaskComplete = useStableCallback((session: Session) =>
+    handleActionClick(session.id, 'complete', undefined, session, false),
   );
 
   const taskListModeRef = useRef(taskListMode);
@@ -3726,7 +3731,7 @@ function ExpandedView({
             </div>
           ) : null}
           <div hidden={searchActive} className="flex flex-col gap-2">
-            <TeammatesSection onNestedTaskKeys={updateNestedTaskKeys} inboxNow={inboxNow} />
+            <TeammatesSection onNestedTaskKeys={updateNestedTaskKeys} inboxNow={inboxNow} onCompleteTask={handlePartnerTaskComplete} />
             <SharedTasksSection activeSessionId={activeSessionId} localSessions={sessions}
               runningSessionIds={displayRunningSessionIds} attachedSessionIds={attachedSessionIds} notifications={sidebarNotifications}
               onAction={handleActionClick} onRename={handleRename} onTogglePin={handleTogglePin}
