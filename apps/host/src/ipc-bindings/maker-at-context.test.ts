@@ -167,35 +167,40 @@ test('guards the skill parent at publication and rolls back its own link after r
   assert.equal(await fs.realpath(file), source);
 });
 
-test('a read-only skill directory reports a warning and still lists readable project files', {
-  skip: process.platform === 'win32' || process.getuid?.() === 0,
-}, async t => {
-  const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-at-readonly-')));
-  t.after(() => fs.rm(profile, { recursive: true, force: true }));
-  configureUserDataDir(profile);
-  configureAppDataDir(profile);
-  const root = path.join(profile, 'project');
-  const source = path.join(root, '.claude', 'skills', 'example');
-  const destination = path.join(root, '.agents', 'skills');
-  await fs.mkdir(source, { recursive: true });
-  await fs.mkdir(destination, { recursive: true });
-  await fs.writeFile(path.join(source, 'SKILL.md'), '---\nname: example\ndescription: Local example\n---\n');
-  await fs.writeFile(path.join(root, 'readme.txt'), 'project note');
-  const identity = await captureProjectRoot(root);
-  await fs.chmod(destination, 0o555);
-  try {
-    const warnings: string[] = [];
-    const result = await scanAtResourceCatalog('pi', { workingDir: root, query: 'readme' }, async () => [identity],
-      check, async (registered, assertCurrent) => {
-        const writes = await projectSkillLinkWrites(registered, assertCurrent);
-        const links = await prepareSharedProjectSkillLinks({ workingDir: registered.canonical, writes });
-        warnings.push(...links.warningsToReport);
-      });
-    assert.equal(result.success, true, result.error);
-    assert.deepEqual(result.items.map(item => item.relPath), ['readme.txt']);
-    assert.match(warnings.join('\n'), /cannot link skill example.*(?:EACCES|EPERM|EROFS)/);
-    assert.deepEqual(await fs.readdir(destination), []);
-  } finally {
-    await fs.chmod(destination, 0o755);
-  }
-});
+for (const destinationExists of [true, false]) {
+  const readOnlyDirectory = destinationExists ? 'skill directory' : 'project root with no skill destination';
+  test(`a read-only ${readOnlyDirectory} reports a warning and still lists readable project files`, {
+    skip: process.platform === 'win32' || process.getuid?.() === 0,
+  }, async t => {
+    const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-at-readonly-')));
+    t.after(() => fs.rm(profile, { recursive: true, force: true }));
+    configureUserDataDir(profile);
+    configureAppDataDir(profile);
+    const root = path.join(profile, 'project');
+    const source = path.join(root, '.claude', 'skills', 'example');
+    const destination = path.join(root, '.agents', 'skills');
+    await fs.mkdir(source, { recursive: true });
+    if (destinationExists) await fs.mkdir(destination, { recursive: true });
+    await fs.writeFile(path.join(source, 'SKILL.md'), '---\nname: example\ndescription: Local example\n---\n');
+    await fs.writeFile(path.join(root, 'readme.txt'), 'project note');
+    const identity = await captureProjectRoot(root);
+    const deniedDirectory = destinationExists ? destination : root;
+    await fs.chmod(deniedDirectory, 0o555);
+    try {
+      const warnings: string[] = [];
+      const result = await scanAtResourceCatalog('pi', { workingDir: root, query: 'readme' }, async () => [identity],
+        check, async (registered, assertCurrent) => {
+          const writes = await projectSkillLinkWrites(registered, assertCurrent);
+          const links = await prepareSharedProjectSkillLinks({ workingDir: registered.canonical, writes });
+          warnings.push(...links.warningsToReport);
+        });
+      assert.equal(result.success, true, result.error);
+      assert.deepEqual(result.items.map(item => item.relPath), ['readme.txt']);
+      assert.match(warnings.join('\n'), /cannot link skill example.*(?:EACCES|EPERM|EROFS)/);
+      if (destinationExists) assert.deepEqual(await fs.readdir(destination), []);
+      else await assert.rejects(fs.lstat(path.dirname(destination)), { code: 'ENOENT' });
+    } finally {
+      await fs.chmod(deniedDirectory, 0o755);
+    }
+  });
+}

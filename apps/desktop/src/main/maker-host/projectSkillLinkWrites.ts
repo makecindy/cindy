@@ -2,6 +2,11 @@ import { constants, lstatSync, readlinkSync, symlinkSync, unlinkSync, promises a
 import path from 'node:path';
 import { assertProjectRoot, captureProjectRoot, type ProjectRootIdentity } from '@cindy/maker-core/at-resources';
 
+function writePermissionWarning(error: unknown): string | undefined {
+  const err = error as NodeJS.ErrnoException;
+  if (err.code === 'EACCES' || err.code === 'EPERM' || err.code === 'EROFS') return err.message;
+}
+
 export async function projectSkillLinkWrites(root: ProjectRootIdentity, check: () => void) {
   const parents = new Map<string, ProjectRootIdentity | null>([[root.canonical, root]]);
   for (const adapter of ['.agents', '.claude']) {
@@ -20,12 +25,23 @@ export async function projectSkillLinkWrites(root: ProjectRootIdentity, check: (
     await assertProjectRoot(expected);
     check();
   }
-  async function ensureParent(dir: string): Promise<void> {
+  async function ensureParent(dir: string): Promise<string | undefined> {
     if (!parents.has(dir)) throw changed();
-    if (parents.get(dir)) return verify(dir);
+    if (parents.get(dir)) {
+      await verify(dir);
+      return;
+    }
     const parent = path.dirname(dir);
-    await ensureParent(parent);
-    await fs.mkdir(dir);
+    const parentWarning = await ensureParent(parent);
+    if (parentWarning !== undefined) return parentWarning;
+    try {
+      await fs.mkdir(dir);
+    } catch (error) {
+      const warning = writePermissionWarning(error);
+      if (warning === undefined) throw error;
+      await verify(parent);
+      return warning;
+    }
     const created = await fs.lstat(dir, { bigint: true });
     await verify(parent);
     const identity = await captureProjectRoot(dir);
@@ -33,10 +49,8 @@ export async function projectSkillLinkWrites(root: ProjectRootIdentity, check: (
     parents.set(dir, identity);
     await verify(dir);
   }
-  async function withParent<T>(file: string, create: boolean, operation: (name: string, verifyParent: () => Promise<void>) => Promise<T>) {
+  async function withParent<T>(file: string, operation: (name: string, verifyParent: () => Promise<void>) => Promise<T>) {
     const dir = path.dirname(file);
-    if (create) await ensureParent(dir);
-    else await verify(dir);
     const expected = parents.get(dir)!;
     const fd = process.platform === 'win32' ? undefined : await fs.open(dir,
       constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
@@ -54,16 +68,21 @@ export async function projectSkillLinkWrites(root: ProjectRootIdentity, check: (
   }
   return {
     async create(file: string, target: string, assertSource: () => void) {
-      return withParent(file, true, async (name, verifyParent) => {
+      const parentWarning = await ensureParent(path.dirname(file));
+      if (parentWarning !== undefined) {
+        assertSource();
+        return parentWarning;
+      }
+      return withParent(file, async (name, verifyParent) => {
         assertSource();
         try {
           symlinkSync(target, name, process.platform === 'win32' ? 'junction' : 'dir');
         } catch (error) {
-          const err = error as NodeJS.ErrnoException;
-          if (err.code !== 'EACCES' && err.code !== 'EPERM' && err.code !== 'EROFS') throw error;
+          const warning = writePermissionWarning(error);
+          if (warning === undefined) throw error;
           await verifyParent();
           assertSource();
-          return err.message;
+          return warning;
         }
         const created = lstatSync(name, { bigint: true });
         const matches = () => {
@@ -87,7 +106,8 @@ export async function projectSkillLinkWrites(root: ProjectRootIdentity, check: (
       });
     },
     async remove(file: string, stillManaged: (file: string) => boolean) {
-      return withParent(file, false, async (name, verifyParent) => {
+      await verify(path.dirname(file));
+      return withParent(file, async (name, verifyParent) => {
         if (!stillManaged(name)) return false;
         await fs.unlink(name);
         await verifyParent();
