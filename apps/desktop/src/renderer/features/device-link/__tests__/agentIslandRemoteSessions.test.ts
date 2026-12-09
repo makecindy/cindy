@@ -280,8 +280,8 @@ describe('buildAgentIslandRemoteSessionInputs', () => {
       providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
     });
     const overriddenToCodex = remoteSession('b-1', 'device-b', {
-      agentKind: 'acp' as Session['agentKind'],
-      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      agentKind: 'cc',
+      providerId: 'anthropic',
       runtimeEffective: {
         agentKind: 'codex',
         model: 'gpt-6.2-astra',
@@ -317,6 +317,108 @@ describe('buildAgentIslandRemoteSessionInputs', () => {
       agentKind: 'codex',
     });
     expect(display.sessions.find((s) => s.sessionId === 'b-1')?.vendorIcon).toBeUndefined();
+  });
+
+  it('ignores stale runtimeEffective left after remoteProjectsStore.applyPatch switches a remote task to ACP', () => {
+    remoteProjectsStore.clear();
+    try {
+      remoteProjectsStore.setDeviceSessions('device-a', 'Mac Mini', [
+        remoteSession('a-1', 'device-a', {
+          status: 'active',
+          agentKind: 'codex',
+          providerId: 'openai',
+          runtimeEffective: {
+            agentKind: 'codex',
+            model: 'gpt-6.2-astra',
+            providerId: 'openai',
+            effort: null,
+            fastMode: false,
+          },
+        }),
+        remoteSession('b-1', 'device-a', {
+          status: 'active',
+          agentKind: 'cc',
+          providerId: 'anthropic',
+          runtimeEffective: {
+            agentKind: 'claude-code',
+            model: 'claude-sonnet-5',
+            providerId: 'anthropic',
+            effort: null,
+            fastMode: false,
+          },
+        }),
+      ]);
+
+      remoteProjectsStore.applyPatch('device-a', 'a-1', {
+        agentKind: 'acp',
+        model: 'gemini-4-neon',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      });
+      remoteProjectsStore.applyPatch('device-a', 'b-1', {
+        agentKind: 'acp',
+        model: 'custom-model',
+        providerId: 'acp-plugin:other:harness',
+      });
+
+      const merged = remoteProjectsStore.getVisibleMergedRemoteSessions();
+      expect(merged.find((s) => s.id === 'a-1')?.runtimeEffective?.agentKind).toBe('codex');
+
+      const inputs = parseAgentIslandRemoteSessions(
+        buildAgentIslandRemoteSessionInputs(merged, MACHINE_ALL, readActivity),
+      )!;
+      expect(inputs).toEqual([
+        expect.objectContaining({
+          sessionId: 'a-1',
+          agentKind: 'acp',
+          providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        }),
+        expect.objectContaining({
+          sessionId: 'b-1',
+          agentKind: 'acp',
+          providerId: 'acp-plugin:other:harness',
+        }),
+      ]);
+
+      const state = createAgentIslandState();
+      syncAgentIslandDeviceSessions(state, inputs, 1_000);
+      let display = buildAgentIslandDisplayState(state, 1_000);
+      expect(display.sessions.find((s) => s.sessionId === 'a-1')).toMatchObject({
+        agentKind: 'acp',
+        vendorIcon: 'antigravity',
+      });
+      expect(display.sessions.find((s) => s.sessionId === 'b-1')).toMatchObject({
+        agentKind: 'acp',
+      });
+      expect(display.sessions.find((s) => s.sessionId === 'b-1')?.vendorIcon).toBeUndefined();
+
+      remoteProjectsStore.applyPatch('device-a', 'a-1', {
+        agentKind: 'codex',
+        model: 'gpt-6.2-astra',
+        providerId: 'openai',
+        runtimeEffective: {
+          agentKind: 'codex',
+          model: 'gpt-6.2-astra',
+          providerId: 'openai',
+          effort: null,
+          fastMode: false,
+        },
+      });
+      const switchedBackInputs = parseAgentIslandRemoteSessions(
+        buildAgentIslandRemoteSessionInputs(
+          remoteProjectsStore.getVisibleMergedRemoteSessions(),
+          MACHINE_ALL,
+          readActivity,
+        ),
+      )!;
+      syncAgentIslandDeviceSessions(state, switchedBackInputs, 2_000);
+      display = buildAgentIslandDisplayState(state, 2_000);
+      expect(display.sessions.find((s) => s.sessionId === 'a-1')).toMatchObject({
+        agentKind: 'codex',
+      });
+      expect(display.sessions.find((s) => s.sessionId === 'a-1')?.vendorIcon).toBeUndefined();
+    } finally {
+      remoteProjectsStore.clear();
+    }
   });
 
   it('shows a remote companion chat as the companion, whatever the task scope', () => {

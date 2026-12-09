@@ -6,6 +6,7 @@ import {
   type AgentIslandRemoteSessionInput,
   type AgentIslandSidebarVisibilityInput,
 } from '../../../shared/agentIsland';
+import { isPluginEngineKind } from '../../../shared/agentKindConversion';
 import type { DataOwnerPushStamp } from '../../../shared/dataOwnerPush';
 import { isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
 import { useTaskCreatorIndex, useTaskCreatorOptions } from '@/features/bots/botFollowScopes';
@@ -81,7 +82,7 @@ export function buildAgentIslandRemoteSessionInputs(
     const activity = readActivity(session.id, deviceId);
     if (!activity) continue;
     const sidebarHidden = isSessionSidebarHidden?.(session) === true;
-    const effective = session.runtimeEffective;
+    const effective = isPluginEngineKind(session.agentKind) ? null : session.runtimeEffective;
     const agentKind = effective ? effective.agentKind : session.agentKind;
     const providerId = effective ? (effective.providerId ?? null) : (session.providerId ?? null);
     inputs.push({
