@@ -907,6 +907,7 @@ import {
   registerGitContextIpc,
 } from './git-context';
 import { registerGitReviewDeviceOp, registerGitReviewIpc } from './git-review';
+import { createHostClientOpenFile } from './git-review/hostClientOpenFile.js';
 import { registerProjectOrderIpc } from './projectOrderStore';
 import { broadcastSidebarSettingsFromFile, registerSidebarSettingsIpc, loadSidebarSettingsSnapshot, setLocalMainViewHidden } from './sidebarSettingsStore';
 import { registerTaskManagementIpc } from './task-management/ipc.desktop.js';
@@ -10561,6 +10562,13 @@ app.on('ready', async () => {
   registerGitContextIpc({ readGitlabPluginToken });
   registerGitReviewIpc({
     hostClientMode,
+    hostOpenFile: hostClientMode ? createHostClientOpenFile({
+      proxy: () => hostManagementIpcProxy,
+      readOwner: projectWindowOwnerStamp,
+      boundaryPending: () => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending === true,
+      windowOf: sender => BrowserWindow.fromWebContents(sender),
+      openPath: target => shell.openPath(target),
+    }) : undefined,
     isSessionRunning: (sessionId) => {
       try {
         return getMakerIfReady()?.getSession(sessionId)?.isTurnRunning() === true;
