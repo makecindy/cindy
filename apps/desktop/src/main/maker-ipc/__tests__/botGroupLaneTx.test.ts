@@ -406,13 +406,16 @@ describe('Bot group lane transactions', () => {
       expect(db.prepare("SELECT COUNT(*) AS n FROM sessions WHERE id LIKE 'im-%'").get()).toEqual({ n: 0 });
     });
 
-    it('starts a channel lane in the Bot Home workspace', async () => {
+    it.each([
+      { label: 'without write admission', assertWritable: undefined },
+      { label: 'with write admission', assertWritable: () => undefined },
+    ])('starts a channel lane in the Bot Home workspace $label', async ({ assertWritable }) => {
       tx(db, { name: 'bots.createChannelLane', args: { botId: 'mimi', routeKey: groupKey, session: laneSession('im-lane-1') } });
       const ensureWorkspaceDir = vi.fn(async () => '/bots/mimi/workspace');
       const opts: MakerSessionCreateOpts = { id: 'im-lane-1', agentKind: 'claude-code', model: 'model-a', workingDir: '/stale', workspaceKind: 'project', remoteHostId: 'stale-host' };
-      await prepareBotWorkspaceRuntime(opts, { ownerUserDataPath: () => ownerRoot, ensureWorkspaceDir, legacyUserDataPath: () => '/legacy' });
+      await prepareBotWorkspaceRuntime(opts, { ownerUserDataPath: () => ownerRoot, ensureWorkspaceDir, legacyUserDataPath: () => '/legacy', assertWritable });
       expect(opts).toMatchObject({ workingDir: '/bots/mimi/workspace', workspaceKind: 'dialogue', remoteHostId: undefined });
-      expect(ensureWorkspaceDir).toHaveBeenCalledWith(ownerRoot, 'mimi', '/legacy');
+      expect(ensureWorkspaceDir).toHaveBeenCalledWith(ownerRoot, 'mimi', '/legacy', assertWritable);
     });
 
     it('deletes channel lanes instead of keeping them as task history when a Bot is deleted', () => {

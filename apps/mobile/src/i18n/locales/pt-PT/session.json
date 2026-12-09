@@ -1042,6 +1042,8 @@
     "restore": "Repor predefinições"
   },
   "providerGroupRebalance": {
+    "pluginSwitchContinue": "Mudar para {{label}} e continuar",
+    "pluginSwitchUnavailable": "Este computador já não está disponível. Tenta novamente.",
     "title": "Continuar em {{label}}?",
     "body": "Para usar a quota de todas as contas de forma equilibrada, envie esta mensagem a partir de {{label}} ({{quota}}). O contexto desta conversa será levado para o outro computador. As mensagens mais antigas poderão ser condensadas e o histórico completo continuará disponível.",
     "quota": "{{left}}% restante",

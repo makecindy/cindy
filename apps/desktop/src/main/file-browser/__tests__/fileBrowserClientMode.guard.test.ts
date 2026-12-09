@@ -97,6 +97,8 @@ vi.mock('../../appSessionState.js', () => ({
   isAppSessionBoundaryPending: () => false,
 }));
 
+import { registerChatDisplayCacheIpc } from '../../maker-ipc/chatDisplayCacheIpc.js';
+import { MAKER_INVOKE } from '../../maker-ipc/channels.js';
 import { installUnsupportedMakerFallbacks } from '../../host-delegation.js';
 import { FILE_BROWSER_INVOKE, registerFileBrowserTreeIpc } from '../index.js';
 
@@ -135,6 +137,7 @@ function runClientBranch(consoleError = vi.fn()): boolean {
     ipcMain: fake.ipcMain,
     console: { error: consoleError },
     registerClientDesktopCommands: vi.fn(),
+    registerChatDisplayCacheIpc,
     registerComputerUseIpc: vi.fn(),
     registerFileBrowserTreeIpc,
     isAppSessionBoundaryPending: () => false,
@@ -205,7 +208,7 @@ describe('file browser in host client mode', () => {
     expect(outcomes).toEqual(Object.fromEntries(TREE_CHANNELS.map((channel) => [channel, 'served'])));
     await rm(path.join(workdir, 'probe-dir'), { recursive: true, force: true });
     expect(consoleError).not.toHaveBeenCalled();
-    expect([...fake.registered].sort()).toEqual([...TREE_CHANNELS].sort());
+    expect([...fake.registered].sort()).toEqual([...TREE_CHANNELS, MAKER_INVOKE.CHAT_DISPLAY_CACHE].sort());
 
     const listed = await invoke(FILE_BROWSER_INVOKE.LIST_DIR, { workdir, relPath: '', hideMetaFiles: true });
     expect(listed).toEqual([expect.objectContaining({ name: 'a.txt', type: 'file', size: 5 })]);
@@ -263,6 +266,7 @@ describe('file browser in host client mode', () => {
 
     await expect(invoke(FILE_BROWSER_INVOKE.WRITE_FILE, { workdir, relPath: 'a.txt', content: 'evil' }))
       .rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    await expect(invoke(MAKER_INVOKE.CHAT_DISPLAY_CACHE, {})).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
     await expect(invoke(FILE_BROWSER_INVOKE.DELETE_ENTRY, { workdir, relPath: 'a.txt' }))
       .rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
     expect(await fsReadFile(path.join(workdir, 'a.txt'), 'utf8')).toBe('hello');
