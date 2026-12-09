@@ -173,6 +173,28 @@ it.each([
   expect(retry).toHaveBeenCalledExactlyOnceWith('original input');
 });
 
+it.each([
+  ['invalid configuration: invalid transport\nin `mcp_servers.fb0124_fixture`', 'mcp_servers.fb0124_fixture'],
+  ['codex app-server thread/resume error -32600: failed to load configuration: /fixture/project/.codex/config.toml:1:1: invalid transport', '.codex/config.toml:1:1: invalid transport'],
+])('reports a definite Codex MCP config failure and retries the retained input (%s)', async (cause, detail) => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const retry = vi.fn();
+  const error = `LAZY_CREATE_FAILED: Failed to resume Codex thread: ${cause}\nAuthorization: Bearer synthetic-fixture-secret`;
+  render(<I18nextProvider i18n={i18n}>
+    <ErrorBanner error={error} agentKind="codex" queuedSendRecovery inputNotDispatched
+      retryText="原消息" getRecoveryClientId={() => 'original-client'} onRetry={retry} />
+  </I18nextProvider>);
+  expect(screen.getByText(zhCN.chat.errorBanner.messageNotSent)).toBeTruthy();
+  expect(screen.queryByText(zhCN.newChat.pendingQueue.queued)).toBeNull();
+  expect(screen.getByText(zhCN.chat.errorBanner.queuedSendRecovery)).toBeTruthy();
+  fireEvent.click(screen.getByText(zhCN.chat.errorBanner.networkShowRaw));
+  expect(screen.getByText(text => text.includes(detail))).toBeTruthy();
+  expect(screen.queryByText(/synthetic-fixture-secret/)).toBeNull();
+  fireEvent.click(screen.getByTitle(zhCN.chat.errorBanner.retryTitle));
+  expect(retry).toHaveBeenCalledExactlyOnceWith('原消息', 'original-client');
+});
+
 it('shows the context-full notice on a skipped short input', async () => {
   const i18n = createInstance();
   await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });

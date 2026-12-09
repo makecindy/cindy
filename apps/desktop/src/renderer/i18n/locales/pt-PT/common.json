@@ -11693,6 +11693,8 @@
       "cleanedToast": "Limpos {{count}} Worktree(s), libertados ~{{size}}",
       "nothingCleanedToast": "Sem Worktrees seguros para limpar",
       "cleanFailed": "Não foi possível limpar os Worktrees",
+      "cleanFailedFileLocked": "Não foi possível limpar o Worktree: existem ficheiros em utilização por outra aplicação. Feche-a e tente novamente.",
+      "cleanFailedBusy": "Este Worktree já está a ser limpo em segundo plano. Tente novamente dentro de momentos.",
       "policySaveFailed": "Não foi possível guardar a limpeza automática"
     }
   },
@@ -12560,6 +12562,7 @@
         "hook-generation": "Scripts de automatização",
         "automation-verification": "Verificação de importação",
         "plugin-text": "Texto de plugins",
+        "decisions": "Modelos de decisão",
         "voice-dialogue": "Conversas de voz",
         "voice-exit": "Decisões de fim de chamada",
         "voice-refinement": "Revisão do texto de voz",
@@ -14205,7 +14208,15 @@
         "placeholderQueueRunning": "O que disser será enviado a {{name}}, que está a falar…",
         "tooManyAttachments": "Demasiados anexos. O limite é de {{max}} por mensagem.",
         "attachmentsFailed": "Os anexos não foram enviados. Verifique se os ficheiros ainda existem ou remova-os e tente novamente.",
-        "folderNotSupported": "Não é possível anexar pastas. Escolha os ficheiros no seu interior."
+        "folderNotSupported": "Não é possível anexar pastas. Escolha os ficheiros no seu interior.",
+        "topicPlaceholder": "Iniciar um novo tópico…",
+        "topicTitlePlaceholder": "Título do tópico (opcional)",
+        "topicTitleLabel": "Título do tópico",
+        "addTopicTitle": "Adicionar título do tópico",
+        "removeTopicTitle": "Remover título do tópico",
+        "topicPostManagersOnly": "Apenas o proprietário e os administradores podem criar novos tópicos. Abra um tópico existente para participar.",
+        "newTopic": "Novo tópico",
+        "closeNewTopic": "Fechar editor de tópico"
       },
       "outbox": {
         "sending": "A enviar…",
@@ -14244,7 +14255,11 @@
         "planDone_other": "Todos os {{count}} passos estão concluídos",
         "planDoneGeneric": "Divisão do trabalho concluída",
         "endTalk": "Terminar",
-        "planDone_many": "Todos os {{count}} passos estão concluídos"
+        "planDone_many": "Todos os {{count}} passos estão concluídos",
+        "deleteMessage": "Eliminar",
+        "deleteMessageTitle": "Eliminar esta mensagem?",
+        "deleteMessageHint": "Esta mensagem será removida para todos os membros do grupo.",
+        "deleteMessageFailed": "Não foi possível eliminar a mensagem."
       },
       "notice": {
         "memberJoined": "{{name}} juntou-se ao grupo",
@@ -14374,7 +14389,11 @@
         "lastOwner": "Transfira a propriedade ou dissolva este grupo antes de sair.",
         "allBotsMentionDisabled": "O proprietário do grupo ainda não ativou @Todos os amigos.",
         "allHumansMentionForbidden": "Apenas o proprietário do grupo e os administradores podem usar @todos.",
-        "turnAlreadyStarted": "Este amigo já começou e não pode ser ignorado"
+        "turnAlreadyStarted": "Este amigo já começou e não pode ser ignorado",
+        "topicPostForbidden": "Apenas o proprietário e os administradores podem criar novos tópicos.",
+        "threadShareForbidden": "No modo de tópicos, as respostas não podem ser partilhadas na cronologia principal.",
+        "topicRootDeleted": "Este tópico foi eliminado. Não é possível adicionar novas respostas.",
+        "messageDeleteForbidden": "Não tem permissão para eliminar esta mensagem."
       },
       "organizer": "Organizador",
       "plan": {
@@ -14853,7 +14872,19 @@
               "pausedNotice": "Member replies paused after {{count}} consecutive replies without you.",
               "resume": "Resume"
             }
-          }
+          },
+          "topicModeSection": "Modo de tópicos",
+          "topicMode": "Modo de tópicos",
+          "topicModeHint": "Cada publicação principal inicia um tópico e as respostas ficam dentro dele. O proprietário e os administradores podem alternar a qualquer momento.",
+          "topicModeSwitchTitle": "Mudar para o modo de tópicos?",
+          "topicModeSwitchHint": "Para evitar respostas automáticas em excesso em grupos grandes, as respostas sem @menção passarão a ocorrer apenas quando mencionadas. Pode alterar depois.",
+          "topicModeSwitchConfirm": "Ativar modo de tópicos",
+          "topicPostPermission": "Quem pode criar novos tópicos",
+          "topicPostPermissionAll": "Todos os membros",
+          "topicPostPermissionManagers": "Apenas proprietário e administradores",
+          "topicPostPermissionAllHint": "Todos os membros do grupo podem criar novos tópicos.",
+          "topicPostPermissionManagersHint": "Apenas o proprietário e os administradores podem criar novos tópicos; os restantes membros podem responder nos tópicos existentes.",
+          "replyModeTopicAllNote": "No modo de tópicos, as respostas automáticas sem @menção aplicam-se apenas a novos tópicos; dentro do tópico continua a ser necessária @menção ou citação."
         },
         "replyCount_many": "{{count}} respostas",
         "reactorsUnavailable_many": "Nomes indisponíveis para mais {{count}} membros",
@@ -14897,6 +14928,11 @@
         "many_other": "{{count}} respostas falhadas",
         "inlineMany": "{{names}} e {{count}} companheiros falharam ao responder",
         "dismissAll": "Limpar tudo"
+      },
+      "topicCard": {
+        "replyTopic": "Responder ao tópico",
+        "expand": "Expandir",
+        "collapse": "Recolher"
       }
     },
     "joined": {
@@ -16312,6 +16348,7 @@
         },
         "turn": {
           "groupApprovalOwnerDm": "🔐 Uma tarefa numa conversa de grupo precisa da sua autorização. O cartão de autorização não é publicado no grupo: confirme aqui.",
+          "dispatchFailed": "Não foi possível iniciar o agente ({{reason}}). Reenvie a mensagem. Se voltar a falhar, abra a tarefa no Cindy para consultar o erro.",
           "agentStartFailed": "❌ Não foi possível iniciar o Agent: {{reason}}",
           "personalBotLabel": "bot pessoal do {{channel}}",
           "error": "❌ Erro: {{message}}"
@@ -16379,7 +16416,9 @@
           "telegramOfficialBot": "bot oficial do Telegram"
         },
         "dispatch": {
-          "dirUnmapped": "O diretório desta tarefa já não pertence a nenhum projeto, pelo que esta mensagem não foi executada. Adicione o diretório como projeto na barra lateral e, depois, envie-a novamente."
+          "dirUnmapped": "O diretório desta tarefa já não pertence a nenhum projeto, pelo que esta mensagem não foi executada. Adicione o diretório como projeto na barra lateral e, depois, envie-a novamente.",
+          "preparingWorktree": "A preparar Worktree…",
+          "preparingWorktreeProgress": "A preparar Worktree ({{percent}}%)…"
         }
       },
       "wecom": {
@@ -21573,6 +21612,102 @@
         "help": "Escolha todas as palavras-chave e separe-as com espaços para exigi-las na mesma mensagem. Use “frase exata” para texto consecutivo. Os títulos são comparados separadamente.",
         "partial": "Os resultados podem estar incompletos. Use palavras mais específicas ou limite a pesquisa a um projeto."
       }
+    },
+    "worktreeStorage": {
+      "triggerAria": "Ver espaço ocupado por worktrees",
+      "currentSummary": "Atual {{name}} ocupa {{size}}",
+      "repoCountSummary": "{{count}} worktrees no total",
+      "openDir": "Abrir pasta",
+      "tabInUse": "Em utilização ({{count}})",
+      "tabReclaimable": "Limpáveis ({{count}})",
+      "currentBadge": "Atual",
+      "cleanOne": "Limpar",
+      "emptyReclaimable": "Sem worktrees inativos para limpar",
+      "emptyInUse": "Sem worktrees em utilização",
+      "archiveRelease": "Arquivar e limpar worktree",
+      "cleanedDone": "{{count}} worktree(s) limpo(s), {{size}} libertados",
+      "archivedDone": "Arquivado e libertação de {{size}} agendada (conversa mantida)",
+      "reasonMerged": "Integrado",
+      "reasonPushed": "Enviado",
+      "reasonClean": "Arquivado",
+      "reasonResidual": "Limpeza pendente",
+      "daysAgo": "há {{days}} d",
+      "inactiveDays": "{{days}} d inativo",
+      "activeRecently": "Hoje",
+      "statusRunning": "Em execução",
+      "lockRunning": "Protegido enquanto a tarefa está em execução",
+      "lockDirty": "Protegido: {{count}} alteração(ões) por guardar",
+      "lockUnpushed": "Protegido: {{count}} commit(s) locais por enviar",
+      "lockLocked": "Worktree bloqueado, ignorado na limpeza",
+      "lockKeep": "Marcado para manter, ignorado na limpeza",
+      "lockUnmanaged": "Worktree externo, protegido",
+      "lockUnavailable": "Estado ilegível, protegido",
+      "autoCleanPrefix": "Limpar após",
+      "autoCleanSuffix": "inativo",
+      "infoAria": "Detalhes de espaço e limpeza",
+      "infoMultibox": "Compatível com git multibox (usa multibox remove). As caches partilhadas são estimadas; só remove worktrees inativos integrados ou enviados sem alterações locais.",
+      "infoGit": "Remove apenas worktrees inativos integrados ou enviados sem alterações locais. As tarefas ativas permanecem protegidas.",
+      "infoMacOsNote": "No macOS APFS, os tamanhos são estimativas máximas devido a blocos partilhados.",
+      "loadingTip": "A verificar espaço dos worktrees…",
+      "diskLowSummary": "Disco livre: {{free}} ({{percent}}%)",
+      "shortDirty": "{{count}} alteração(ões) por guardar",
+      "shortUnpushed": "{{count}} commit(s) locais por enviar",
+      "shortLocked": "Bloqueado",
+      "shortKeep": "Mantido",
+      "shortUnmanaged": "Worktree externo",
+      "shortUnavailable": "Estado ilegível",
+      "confirmUnpushedSingle": "{{name}} tem commits locais por enviar (seguro eliminar se o código já foi integrado). É guardada automaticamente uma cópia de segurança antes da remoção.",
+      "confirmUnpushedBatch": "Estas {{count}} cópias antigas não têm tarefas ativas nem alterações de ficheiros, apenas commits locais por enviar (comum após integração de código). É guardada uma cópia de segurança antes de libertar {{size}}.",
+      "confirmUnpushedAction": "Limpar mesmo assim",
+      "tipCurrent": "Worktree atual: {{size}}",
+      "tipProjectTotal": "Worktrees em uso: {{size}} ({{count}})",
+      "tipReclaimable": "Limpável: {{size}} ({{count}})",
+      "tipDiskLow": "Disco livre: {{free}} ({{percent}}%)",
+      "riskLinkedTask": "Associado à tarefa {{title}}",
+      "lockClickForceHint": "Clique para forçar a eliminação",
+      "forceConfirmTitle": "Forçar eliminação · {{name}}",
+      "forceConfirmSnapshotNote": "{{reasons}}. A eliminação forçada remove esta pasta (será tentada uma cópia de segurança antes e as branches locais mantêm-se intactas).",
+      "forceConfirmWarningNote": "{{reasons}}. A eliminação forçada remove esta pasta e não pode ser anulada.",
+      "forceDeleteAction": "Forçar eliminação",
+      "runningBlockedNotice": "{{name}} está em execução. Pare a tarefa antes de eliminar o diretório.",
+      "cleanUnpushedTip": "Limpar (pede confirmação)",
+      "confirmUnpushedTitleSingle": "Limpar worktree · {{name}}",
+      "confirmUnpushedTitleBatch": "Limpar {{count}} cópias antigas",
+      "runningBlockedTitle": "Tarefa em execução",
+      "jumpSessionTip": "Clique para abrir esta tarefa",
+      "jumpSessionTitle": "Ir para tarefa · {{title}}",
+      "jumpSessionDesc": "Mudar para a tarefa {{title}} que usa este worktree?",
+      "jumpSessionAction": "Ir para tarefa",
+      "batchSafeSummary": "Limpar tudo · {{size}}",
+      "cleanAllTip": "Limpar todas as cópias inativas",
+      "confirmSafeBatchTitle": "Limpar {{count}} worktrees inativos",
+      "confirmSafeBatchDesc": "Remover estas {{count}} cópias antigas sem uso e libertar {{size}}?",
+      "confirmMixedBatchDesc": "Remover estas {{count}} cópias sem uso e libertar {{size}}? ({{unpushedCount}} têm commits locais por enviar e será guardada automaticamente uma cópia de segurança antes da remoção.)",
+      "cleaning": "A limpar…",
+      "archiveCurrentTip": "Arquivar tarefa atual e limpar worktree",
+      "archiveReleaseConfirmDesc": "A tarefa será removida da lista e o respetivo worktree será limpo automaticamente (libertando {{size}}).",
+      "archiveReleaseConfirmDescPlain": "A tarefa será removida da lista e o respetivo worktree será limpo automaticamente.",
+      "openMultiboxUiTip": "Abrir janela do Multibox",
+      "openMultiboxUiMissing": "A janela do Multibox ainda não está instalada. Atualiza o Multibox e tenta novamente.",
+      "openMultiboxUiFailed": "Não foi possível abrir a janela do Multibox",
+      "mainBranchSummary": "Pasta principal em {{branch}}",
+      "cleanResidualTip": "Limpar cópia residual (pede confirmação)",
+      "confirmResidualTitleSingle": "Limpar cópia residual · {{name}}",
+      "confirmResidualSingle": "{{name}} é uma pasta restante de um arquivo anterior (existe cópia de segurança e será tentada outra antes da remoção). Confirma para eliminar a pasta.",
+      "confirmResidualBatchDesc": "Estas {{count}} pastas restaram de arquivos anteriores (será tentada cópia de segurança antes da remoção). Confirmar eliminação e libertar {{size}}?",
+      "confirmMixedResidualBatchDesc": "Remover estas {{count}} cópias inativas (incluindo {{residualCount}} residual(is) de arquivo; será tentada cópia de segurança) e libertar {{size}}?",
+      "archiveMainBranchTip": "Arquivar tarefa atual e voltar para {{branch}}",
+      "archiveMainAutoDesc": "A tarefa será removida da lista e a pasta principal voltará automaticamente de {{current}} para {{branch}}.",
+      "archiveMainOptionalCarryDesc": "A pasta principal tem {{count}} alteração(ões) por confirmar. Por predefinição a branch atual mantém-se e apenas a tarefa é arquivada.",
+      "archiveMainCarrySwitchCheckbox": "Manter alterações e voltar para {{branch}}",
+      "archiveMainCarrySwitchDesc": "Manter estas {{count}} alteração(ões), voltar a pasta principal para {{branch}} e arquivar esta tarefa.",
+      "archiveMainBlockedSessionsDesc": "Outra tarefa não arquivada ainda usa a pasta principal. A branch atual mantém-se e apenas esta tarefa será arquivada.",
+      "archiveMainBlockedOccupiedDesc": "A branch {{branch}} está em uso noutro worktree e não pode ser alternada automaticamente. Apenas esta tarefa será arquivada.",
+      "archiveMainBlockedDirtyDesc": "A pasta principal tem {{count}} alteração(ões) em conflito com {{branch}}. A branch atual mantém-se e apenas esta tarefa será arquivada.",
+      "archiveMainBlockedOtherDesc": "A pasta principal não pode voltar automaticamente para {{branch}} agora. Apenas esta tarefa será arquivada.",
+      "archiveMainConfirmSwitch": "Arquivar e voltar para {{branch}}",
+      "archiveMainConfirmOnly": "Apenas arquivar tarefa",
+      "archiveMainSwitchFallback": "Tarefa arquivada, mas a pasta principal não conseguiu voltar para {{branch}}"
     }
   },
   "effortLevels": {

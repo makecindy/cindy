@@ -11528,6 +11528,8 @@
       "cleanedToast": "已清理 {{count}} 個 worktree，釋放約 {{size}}",
       "nothingCleanedToast": "沒有可安全清理的 worktree",
       "cleanFailed": "清理 worktree 失敗",
+      "cleanFailedFileLocked": "清理失敗，目錄中的檔案正被其他程式佔用，關閉後再試",
+      "cleanFailedBusy": "此副本正在背景清理中，稍後再試",
       "policySaveFailed": "儲存自動清理設定失敗"
     }
   },
@@ -12394,6 +12396,7 @@
         "hook-generation": "自動化指令碼",
         "automation-verification": "匯入驗證",
         "plugin-text": "插件文字請求",
+        "decisions": "決策模型",
         "voice-dialogue": "語音對話",
         "voice-exit": "語音結束判斷",
         "voice-refinement": "語音潤飾",
@@ -14013,7 +14016,15 @@
         "placeholderQueueRunning": "說的話會帶給正在說的{{name}}…",
         "tooManyAttachments": "附件太多了，一則訊息最多 {{max}} 個",
         "attachmentsFailed": "附件沒能送出，請檢查檔案是否還在，或移除後重試",
-        "folderNotSupported": "資料夾不能作為附件，請選擇其中的檔案"
+        "folderNotSupported": "資料夾不能作為附件，請選擇其中的檔案",
+        "topicPlaceholder": "發布新話題…",
+        "topicTitlePlaceholder": "話題標題（選填）",
+        "topicTitleLabel": "話題標題",
+        "addTopicTitle": "新增話題標題",
+        "removeTopicTitle": "移除話題標題",
+        "topicPostManagersOnly": "僅群主和管理員可發布新話題，點進已有話題即可參與討論。",
+        "newTopic": "新增話題",
+        "closeNewTopic": "收合發文框"
       },
       "outbox": {
         "sending": "傳送中…",
@@ -14051,7 +14062,11 @@
         "planDone_one": "{{count}} 步都做完了",
         "planDone_other": "{{count}} 步都做完了",
         "planDoneGeneric": "分工做完了",
-        "endTalk": "結束"
+        "endTalk": "結束",
+        "deleteMessage": "刪除",
+        "deleteMessageTitle": "刪除此訊息？",
+        "deleteMessageHint": "刪除後群內所有成員都將不再看到這則訊息的內容。",
+        "deleteMessageFailed": "無法刪除訊息。"
       },
       "notice": {
         "memberJoined": "{{name}} 加入了群聊",
@@ -14181,7 +14196,11 @@
         "lastOwner": "請先轉讓群主或解散群聊，再退出。",
         "allBotsMentionDisabled": "群主尚未開啟 @所有夥伴。",
         "allHumansMentionForbidden": "僅群主和管理員可以 @所有人。",
-        "turnAlreadyStarted": "這位夥伴已開始執行，不能略過"
+        "turnAlreadyStarted": "這位夥伴已開始執行，不能略過",
+        "topicPostForbidden": "僅群主和管理員可以發布新話題。",
+        "threadShareForbidden": "話題模式下不支援將話題回覆貼回主群。",
+        "topicRootDeleted": "原話題已刪除，無法繼續回覆。",
+        "messageDeleteForbidden": "無權刪除這則訊息。"
       },
       "organizer": "負責人",
       "plan": {
@@ -14654,7 +14673,19 @@
               "pausedNotice": "已連續回覆群友 {{count}} 次，目前暫停回覆群友。",
               "resume": "恢復"
             }
-          }
+          },
+          "topicModeSection": "話題模式",
+          "topicMode": "話題模式",
+          "topicModeHint": "主時間軸每則訊息作為一個話題，所有討論留在對應話題內。群主和管理員可隨時切換。",
+          "topicModeSwitchTitle": "切換為話題模式？",
+          "topicModeSwitchHint": "為避免大群產生過多自動回覆，切換後將同時把無 @ 接話改為「只有被 @ 的回答」。後續可隨時在群管理中調整。",
+          "topicModeSwitchConfirm": "切為話題模式",
+          "topicPostPermission": "誰可以發布新話題",
+          "topicPostPermissionAll": "所有成員",
+          "topicPostPermissionManagers": "僅群主和管理員",
+          "topicPostPermissionAllHint": "所有群成員都可以發布新話題。",
+          "topicPostPermissionManagersHint": "僅群主和管理員可發布新話題；其他成員仍可在已有話題內回覆。",
+          "replyModeTopicAllNote": "話題模式下，無 @ 自動回覆僅對新話題首帖生效；話題內追問仍需 @ 或引用夥伴。"
         }
       },
       "lifecycle": {
@@ -14693,6 +14724,11 @@
         "many_other": "{{count}} 則回覆失敗",
         "inlineMany": "{{names}} 等 {{count}} 位夥伴未能回覆",
         "dismissAll": "全部清除"
+      },
+      "topicCard": {
+        "replyTopic": "回覆話題",
+        "expand": "展開",
+        "collapse": "收合"
       }
     },
     "joined": {
@@ -16076,6 +16112,7 @@
         },
         "turn": {
           "groupApprovalOwnerDm": "🔐 群聊裡的任務需要你授權。授權卡不會發到群裡，在這裡確認即可。",
+          "dispatchFailed": "啟動 Agent 失敗（{{reason}}）。請重新傳送。若仍然失敗，請在 Cindy 開啟原任務查看錯誤。",
           "agentStartFailed": "❌ 啟動 Agent 失敗：{{reason}}",
           "personalBotLabel": "{{channel}} 個人 bot",
           "error": "❌ 錯誤：{{message}}"
@@ -16139,7 +16176,9 @@
           "telegramOfficialBot": "Telegram 官方 bot"
         },
         "dispatch": {
-          "dirUnmapped": "這個任務所在的目錄已不屬於任何專案，本則訊息沒有執行。在側邊欄把它所在的目錄新增為專案後再傳一次。"
+          "dirUnmapped": "這個任務所在的目錄已不屬於任何專案，本則訊息沒有執行。在側邊欄把它所在的目錄新增為專案後再傳一次。",
+          "preparingWorktree": "正在準備 worktree…",
+          "preparingWorktreeProgress": "正在準備 worktree（{{percent}}%）…"
         }
       },
       "wecom": {
@@ -21182,6 +21221,102 @@
         "help": "選擇「全部關鍵詞」後，用空格分開關鍵詞，要求同一則訊息全部包含。用 “精確短語” 比對連續文字。標題單獨比對。",
         "partial": "結果可能不完整，請使用更具體的關鍵詞或限定專案。"
       }
+    },
+    "worktreeStorage": {
+      "triggerAria": "檢視 worktree 空間佔用",
+      "currentSummary": "目前 {{name}} 佔 {{size}}",
+      "repoCountSummary": "共 {{count}} 個 worktree",
+      "openDir": "開啟資料夾",
+      "tabInUse": "使用中 ({{count}})",
+      "tabReclaimable": "可清理 ({{count}})",
+      "currentBadge": "目前",
+      "cleanOne": "清理",
+      "emptyReclaimable": "沒有可清理的閒置副本",
+      "emptyInUse": "目前沒有使用中的 worktree",
+      "archiveRelease": "封存並清理 worktree",
+      "cleanedDone": "已清理 {{count}} 個副本，釋放 {{size}}",
+      "archivedDone": "已歸檔並安排釋放 {{size}}（對話已保留）",
+      "reasonMerged": "已合併",
+      "reasonPushed": "已推送",
+      "reasonClean": "已歸檔",
+      "reasonResidual": "回收殘留",
+      "daysAgo": "{{days}} 天前",
+      "inactiveDays": "{{days}} 天未動",
+      "activeRecently": "今天",
+      "statusRunning": "執行中",
+      "lockRunning": "任務正在執行中，已保護",
+      "lockDirty": "有 {{count}} 處未提交改動，已保護",
+      "lockUnpushed": "有 {{count}} 筆本機提交未上傳，已保護",
+      "lockLocked": "已鎖定，不會自動清理",
+      "lockKeep": "已標記保留，不會自動清理",
+      "lockUnmanaged": "外部手動建立的 worktree，已保護",
+      "lockUnavailable": "狀態暫不可讀，已保護",
+      "autoCleanPrefix": "閒置",
+      "autoCleanSuffix": "自動清理",
+      "infoAria": "空間與清理說明",
+      "infoMultibox": "已相容 git multibox：刪除走 multibox remove；共享快取按估算顯示，僅自動清理已合併或已推送且無改動的閒置副本。",
+      "infoGit": "僅清理已合併或已推送且無改動的閒置副本，不會動未歸檔或有本機改動的任務。",
+      "infoMacOsNote": "macOS APFS 共享區塊下空間為上限估算。",
+      "loadingTip": "正在統計 worktree 空間…",
+      "diskLowSummary": "所在磁碟剩餘 {{free}}（{{percent}}%）",
+      "shortDirty": "有 {{count}} 處未提交改動",
+      "shortUnpushed": "有 {{count}} 筆提交未上傳",
+      "shortLocked": "已鎖定",
+      "shortKeep": "已標記保留",
+      "shortUnmanaged": "外部 worktree",
+      "shortUnavailable": "狀態暫不可讀",
+      "confirmUnpushedSingle": "「{{name}}」還有未上傳到遠端的本機提交（如果程式碼已經合併過了，可以放心刪）。刪除前會自動留一份還原備份。",
+      "confirmUnpushedBatch": "這 {{count}} 個舊副本已經沒有執行中的任務，也沒有未儲存的檔案改動，只是還有未上傳的本機提交（程式碼合併後常見這種情況）。刪除前會自動留一份還原備份，預計釋放 {{size}}。",
+      "confirmUnpushedAction": "確認清理",
+      "tipCurrent": "目前 worktree {{size}}",
+      "tipProjectTotal": "使用中 worktree {{size}}（{{count}} 個）",
+      "tipReclaimable": "可清理 {{size}}（{{count}} 個）",
+      "tipDiskLow": "磁碟僅剩 {{free}}（{{percent}}%）",
+      "riskLinkedTask": "關聯任務「{{title}}」",
+      "lockClickForceHint": "點擊可強制刪除",
+      "forceConfirmTitle": "強制刪除 · {{name}}",
+      "forceConfirmSnapshotNote": "{{reasons}}。強制刪除會刪掉這個目錄；刪除前會盡量保留一份還原備份，不會刪除本機分支。",
+      "forceConfirmWarningNote": "{{reasons}}。強制刪除會直接刪掉這個目錄，刪完無法直接復原。",
+      "forceDeleteAction": "強制刪除",
+      "runningBlockedNotice": "「{{name}}」正在執行中，請先停止該任務後再刪除。",
+      "cleanUnpushedTip": "清理舊副本（需確認）",
+      "confirmUnpushedTitleSingle": "清理舊副本 · {{name}}",
+      "confirmUnpushedTitleBatch": "清理 {{count}} 個舊副本",
+      "runningBlockedTitle": "任務正在執行中",
+      "jumpSessionTip": "點擊切換到該任務",
+      "jumpSessionTitle": "跳轉任務 · {{title}}",
+      "jumpSessionDesc": "是否跳轉到該 worktree 對應的任務「{{title}}」？",
+      "jumpSessionAction": "跳轉過去",
+      "batchSafeSummary": "清理全部 · {{size}}",
+      "cleanAllTip": "一鍵清理全部閒置副本",
+      "confirmSafeBatchTitle": "清理 {{count}} 個閒置副本",
+      "confirmSafeBatchDesc": "將清理這 {{count}} 個不再使用的舊副本，預計釋放 {{size}}。",
+      "confirmMixedBatchDesc": "將清理這 {{count}} 個閒置副本（其中 {{unpushedCount}} 個還有未上傳的本機提交，刪除前會自動留一份還原備份），預計釋放 {{size}}。",
+      "cleaning": "正在清理…",
+      "archiveCurrentTip": "封存目前任務並清理 worktree",
+      "archiveReleaseConfirmDesc": "封存後任務將移出清單，並自動清理此 worktree（釋放 {{size}}）。",
+      "archiveReleaseConfirmDescPlain": "封存後任務將移出清單，並自動清理此 worktree。",
+      "openMultiboxUiTip": "開啟 Multibox 視窗",
+      "openMultiboxUiMissing": "目前未安裝 Multibox 視窗程式，請先更新 Multibox 後重試",
+      "openMultiboxUiFailed": "開啟 Multibox 視窗失敗",
+      "mainBranchSummary": "主目錄在 {{branch}}",
+      "cleanResidualTip": "清理封存殘留副本（需確認）",
+      "confirmResidualTitleSingle": "清理殘留副本 · {{name}}",
+      "confirmResidualSingle": "「{{name}}」是上次封存後未能清理完的殘留目錄（已有恢復備份，刪除前也會盡量再留備份），確認後會徹底刪掉這個目錄。",
+      "confirmResidualBatchDesc": "這 {{count}} 個都是上次封存後未能清理完的殘留目錄（刪除前會盡量保留恢復備份），確認後將徹底刪除並釋放 {{size}}。",
+      "confirmMixedResidualBatchDesc": "將清理這 {{count}} 個閒置副本（其中 {{residualCount}} 個是上次封存後的殘留目錄，刪除前會盡量保留恢復備份），預計釋放 {{size}}。",
+      "archiveMainBranchTip": "封存目前任務並切回 {{branch}}",
+      "archiveMainAutoDesc": "封存後任務將移出清單，並自動把主目錄從 {{current}} 切回 {{branch}} 分支。",
+      "archiveMainOptionalCarryDesc": "主目錄目前有 {{count}} 處未提交更動，預設保留目前分支並僅封存此任務。",
+      "archiveMainCarrySwitchCheckbox": "保留這些更動並切回 {{branch}}",
+      "archiveMainCarrySwitchDesc": "將保留這 {{count}} 處未提交更動，把主目錄切回 {{branch}} 分支並封存此任務。",
+      "archiveMainBlockedSessionsDesc": "還有其他未封存任務正在使用主目錄，將保留目前分支並僅封存此任務。",
+      "archiveMainBlockedOccupiedDesc": "{{branch}} 分支目前被其他 worktree 佔用，無法自動切回，將保留目前分支並僅封存此任務。",
+      "archiveMainBlockedDirtyDesc": "主目錄目前有 {{count}} 處未提交更動且與 {{branch}} 分支衝突，將保留目前分支並僅封存此任務。",
+      "archiveMainBlockedOtherDesc": "主目錄暫不適合自動切回 {{branch}} 分支，將保留目前分支並僅封存此任務。",
+      "archiveMainConfirmSwitch": "封存並切回 {{branch}}",
+      "archiveMainConfirmOnly": "僅封存任務",
+      "archiveMainSwitchFallback": "任務已封存，但主目錄未能自動切回 {{branch}} 分支"
     }
   },
   "effortLevels": {

@@ -6229,6 +6229,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       },
     ): Promise<boolean | undefined> => {
       if (sendInFlightRef.current || directoryRecoveryRef.current?.isSelecting()) return false;
+      const dataOwnerAtSend = getDataOwnerGeneration();
       const clientCommand = window.electronAPI?.hostClientMode && !opts?.literalText
         ? matchWindowSlashCommandName(message) : null;
       let selectedAgentCommand: UnifiedCommand | undefined;
@@ -6385,7 +6386,6 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           return false;
         }
       }
-      const dataOwnerAtSend = getDataOwnerGeneration();
       const submittingPage = activeDraftPage.current;
       if (!isDeviceLinkDraft && effectiveWritableDirs.length === 0) {
         flushDraft(NEW_MAKER_DRAFT_KEY);
@@ -7050,6 +7050,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             }
             if (!name) name = `auto-${Date.now().toString(36).slice(-6)}`;
 
+            if (!dataOwnerAtSend.dataOwnerId || !isCurrentDataOwner()) return;
             let branchName = getBranchName(name);
             const newSession = await createSession({
               id: sessionId,
@@ -7067,6 +7068,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               ...(routeAgentDeviceId ? { agentDeviceId: routeAgentDeviceId } : {}),
               providerId,
             });
+            if (!isCurrentDataOwner()) return;
             if (!newSession) {
               if (optimisticTitleSessionId) emitAutoTitlePreviewCleared(optimisticTitleSessionId);
               toastCreateSessionFailed();
@@ -7085,7 +7087,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             });
             markSessionStarting(newSession.id);
             markedStartingSessionId = newSession.id;
-            sessionService.touchUserSend(newSession.id, sendAt.getTime()).catch((err) => {
+            sessionService.touchUserSend(newSession.id, sendAt.getTime(), dataOwnerAtSend).catch((err) => {
               log.warn('[draft worktree send] touchUserSend failed', err);
             });
             makerChatStore.setSessionRuntime(newSession.id, {
