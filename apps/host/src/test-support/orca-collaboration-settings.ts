@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { rm } from 'node:fs/promises';
+import { mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { HOST_INSTANCE_HEADER, HOST_IPC_CONTRACT_HEADER, HOST_IPC_FAMILIES, hostIpcFingerprint } from '@cindy/maker-shared/host-ipc-registry';
@@ -22,8 +22,8 @@ export async function checkImportedWorkerLimit(profileDir: string, ownerId: stri
     assertWritable() { assert.fail('a read must also work during hold'); },
     captureReplyScope: () => family.replyScope(),
   });
-  const get = () => route.handle({
-    channel: entry.channel, caller: 'local-api:desktop', body: { owner, args: [] },
+  const get = (requestOwner = owner) => route.handle({
+    channel: entry.channel, caller: 'local-api:desktop', body: { owner: requestOwner, args: [] },
     headers: { [HOST_INSTANCE_HEADER]: 'fixture', [HOST_IPC_CONTRACT_HEADER]: hostIpcFingerprint(entry) },
   });
   const defaults = { workerSoftLimit: 5, workerHardLimit: 8, workerIdleReleaseMinutes: 0 };
@@ -41,10 +41,22 @@ export async function checkImportedWorkerLimit(profileDir: string, ownerId: stri
     });
     assert.equal(refused.ok, false);
     assert.match(refused.error?.message ?? '', /hard limit 1 reached/i);
+    await rm(file);
+    await mkdir(file);
+    const unreadable = await get();
+    assert.equal(unreadable.status, 500);
+    assert.equal(unreadable.body.error.code, 'INTERNAL');
+    const blocked = await controller.invoke(MAKER_INVOKE.WORKER_CREATE, {
+      leadSessionId: 'lead', agent: 'codex', model, providerId, role: 'reviewer', label: 'unreadable',
+    });
+    assert.equal(blocked.ok, false);
+    assert.match(blocked.error?.message ?? '', /EISDIR|directory/i);
     currentOwner = { dataOwnerId: 'other', ownerGeneration: 2 };
     assert.equal((await get()).status, 409);
+    const mismatch = await get(currentOwner);
+    assert.equal(mismatch.body.error.code, 'OWNER_CHANGED');
     assert.equal((await reply.prepareReply!())().status, 409);
   } finally {
-    await rm(file, { force: true });
+    await rm(file, { recursive: true, force: true });
   }
 }

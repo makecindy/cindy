@@ -10,7 +10,7 @@ vi.mock('electron', () => ({ app: { getPath: () => paths.profile } }));
 
 afterEach(async () => { await fs.rm(paths.profile, { recursive: true, force: true }); });
 
-it.each([{}, { workerHardLimit: 8 }, { workerSoftLimit: 9.5, workerHardLimit: 3, workerIdleReleaseMinutes: 200 }])(
+it.each([{}, { workerHardLimit: 8 }, { workerHardLimit: 3, futureOption: 1 }, { workerSoftLimit: 9.5, workerHardLimit: 3, workerIdleReleaseMinutes: 200 }])(
   'returns the Desktop effective values, explicit override keys and defaults for %j', async overrides => {
     paths.profile = await fs.mkdtemp(path.join(os.tmpdir(), 'collaboration-read-'));
     await fs.writeFile(path.join(paths.profile, 'collaboration-settings.json'), JSON.stringify(overrides));
