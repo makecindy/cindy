@@ -2581,6 +2581,57 @@ describe('Chat Server result delivery and refresh', () => {
 
   const request = { messageId: '70000000-0000-4000-8000-0000000000aa', authorName: 'Owner', authorKind: 'user' as const,
     excerpt: 'Please fix the login', attachmentCount: 0, attachmentName: null, sequence: 3 };
+  it.each([null, '70000000-0000-4000-8000-000000000009'])('accepts only the created card return and posts the opener answer at its origin (%s)', async threadRootId => {
+    const cardId = '70000000-0000-4000-8000-000000000001';
+    const members = [
+      { id: botId, kind: 'bot', name: 'Bot', state: 'joined', ownerActorId: selfId, accessRevision: 1 },
+      { id: selfId, kind: 'human', name: 'Owner', state: 'joined', ownerActorId: selfId },
+    ];
+    const posts: Array<{ operationId: string; threadRootId?: string; mentions: string[]; content: unknown[] }> = [];
+    deps.readGroupTaskStatus = vi.fn(async () => ({ title: 'Fix login', state: 'idle' as const }));
+    deps.readInputSenderTask = vi.fn(async (_id, clientId) => clientId === 'return-input' ? 'task-1' : null);
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/executions/claim') { const next = claimed ? null : { ...execution, requester_id: selfId, access_mode: 'owner' }; claimed = true; return { body: { execution: next } }; }
+      if (route.endsWith('/snapshot')) return { body: { room: room(roomId), members, messages: [], cursor: '1' } };
+      if (route === `/conversations/${roomId}/messages/${execution.source_message_id}`) return { body: {
+        id: execution.source_message_id, seq: '1', authorId: selfId, author: { kind: 'human', name: 'Owner' },
+        origin: 'user', deleted: false, threadRootId, content: [{ type: 'text', text: request.excerpt }],
+      } };
+      if (route.endsWith('/members')) return { body: members };
+      if (route === `/conversations/${roomId}/messages` && method === 'POST') {
+        posts.push(body); return { body: { id: cardId, revision: 1 } };
+      }
+      return response(route);
+    });
+    await start();
+    expect(service.captureTaskReturn?.('task-1', 'lane', 'local-bot')).toBeNull();
+    reportGroupTaskCreated('lane', { taskId: 'task-1', deviceId: null, title: 'Fix login' });
+    await vi.advanceTimersByTimeAsync(0);
+    const proof = service.captureTaskReturn!('task-1', 'lane', 'local-bot');
+    expect(proof).not.toBeNull();
+    await proof!.validate();
+    expect(service.captureTaskReturn!('unrelated', 'lane', 'local-bot')).toBeNull();
+    expect(service.captureTaskReturn!('task-1', 'other-opener', 'local-bot')).toBeNull();
+    expect(service.captureTaskReturn!('task-1', 'lane', 'other-bot')).toBeNull();
+    await service.settleLaneTurn({ ...terminal, resultText: 'Working' });
+    await service.settleLaneTurn({ ...terminal, sessionId: 'task-1', activeInputClientId: 'child-input', resultMessageClientId: 'child-reply', resultText: 'Fixed' });
+    const answer = { ...terminal, activeInputClientId: 'return-input', resultMessageClientId: 'opener-reply', resultText: 'Login fixed' };
+    await service.settleLaneTurn(answer);
+    await service.settleLaneTurn(answer);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(posts.filter(p => p.operationId.startsWith('task-reply:'))).toEqual([
+      expect.objectContaining({ threadRootId: threadRootId ?? cardId, content: [{ type: 'text', text: 'Fixed' }] }),
+    ]);
+    expect(posts.filter(p => p.operationId.startsWith('task-result:'))).toEqual([
+      expect.objectContaining({ ...(threadRootId ? { threadRootId } : {}), mentions: [selfId], content: [
+        expect.objectContaining({ namespace: 'cindy.quote', data: expect.objectContaining({ messageId: execution.source_message_id }) }),
+        { type: 'text', text: '@Owner Login fixed' },
+      ] }),
+    ]);
+    members[0]!.state = 'left';
+    await expect(proof!.validate()).rejects.toThrow('GROUP_TASK_RETURN_UNAVAILABLE');
+  });
+
   it('posts a task card for a task opened from the group and keeps it in step with the task', async () => {
     const posted: unknown[] = [];
     const edits: Array<{ route: string; body: Record<string, unknown> }> = [];
