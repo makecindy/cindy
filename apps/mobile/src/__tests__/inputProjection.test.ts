@@ -132,6 +132,13 @@ describe('inputProjection', () => {
     }
   });
 
+  it('keeps the host tail recovery only when it is well formed', () => {
+    expect(normalizeInputProjection({ error: 'x', tailRecovery: { id: 't1', action: 'retry', targetClientId: 'c1' } }).tailRecovery)
+      .toEqual({ id: 't1', action: 'retry', targetClientId: 'c1' });
+    expect(normalizeInputProjection({ error: 'x', tailRecovery: { id: 't1', action: 'later' } }).tailRecovery).toBeNull();
+    expect(normalizeInputProjection({ error: 'x' }).tailRecovery).toBeNull();
+  });
+
   it('builds a text-only queued message that matches the desktop coordinator payload shape', () => {
     vi.setSystemTime(new Date('2026-01-01T00:00:03.000Z'));
     const queued = buildQueuedTextMessage(session(), '  hello mobile  ', new Date(), 'q-1');
