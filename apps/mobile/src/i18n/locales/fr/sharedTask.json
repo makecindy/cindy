@@ -104,5 +104,14 @@
   "returnToTasks": "Retour aux tâches",
   "closeAllLabel": "Arrêter tous les partages",
   "closeAllDescription": "Les invités perdront l'accès. L'historique des tâches est conservé.",
-  "joinedManageIntro": "Quitter une tâche supprime votre accès. L'hôte et les autres membres ne sont pas affectés."
+  "joinedManageIntro": "Quitter une tâche supprime votre accès. L'hôte et les autres membres ne sont pas affectés.",
+  "agentNetRequired": "Cette tâche partagée utilise Agent-Net, qui est désactivé sur ce téléphone. Activez Agent-Net dans Paramètres → Connexion, puis réessayez.",
+  "agentNetUpdateRequired": "Cette tâche partagée utilise Agent-Net. Mettez l’app à jour pour ouvrir cette tâche.",
+  "agentNetIdentityRequired": "La connexion Agent-Net de ce téléphone n’est pas prête. Vérifiez ou rejoignez à nouveau Agent-Net dans Paramètres → Connexion, puis réessayez.",
+  "onlyEncryptedBlocksLegacy": "Cette tâche partagée utilise l’ancien canal, bloqué lorsque « Connexions chiffrées uniquement » est activé. Désactivez cette option ou demandez à l’hôte d’activer Agent-Net.",
+  "relayBlocksLegacy": "Cette tâche partagée utilise l’ancien canal, bloqué car le relais actuel impose les connexions chiffrées Agent-Net. Changez de relais dans Paramètres → Connexion ou demandez à l’hôte d’activer Agent-Net.",
+  "legacyChannelBlocked": "Cette tâche partagée utilise l’ancien canal, bloqué par votre relais ou vos réglages de connexion chiffrée actuels. Vérifiez Paramètres → Connexion ou demandez à l’hôte d’activer Agent-Net.",
+  "hostOffline": "L’ordinateur de l’hôte est hors ligne. Réessayez lorsqu’il sera de nouveau en ligne.",
+  "hostRemoteDisabled": "Le contrôle à distance est désactivé sur l’ordinateur de l’hôte, cette tâche ne peut donc pas être ouverte pour le moment.",
+  "openConnectionSettings": "Ouvrir les paramètres de connexion"
 }
