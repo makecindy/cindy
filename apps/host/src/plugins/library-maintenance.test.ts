@@ -597,6 +597,50 @@ test('panel file resolution revokes readonly access only when the library root i
   assert.equal(f.state.grant, '');
 });
 
+for (const recursive of [false, true]) {
+  test(`listing with recursive=${recursive} distinguishes a missing folder from an unavailable library root`, async t => {
+    const customParent = path.join(profile(t), 'custom');
+    const f = await routed(t, customParent);
+    assert.equal((await f.dispatch({ op: 'open' }) as { authorizedReadonly?: boolean }).authorizedReadonly, true);
+    const root = path.dirname(f.source);
+    const missing = await f.endpoint.library(f.id, { op: 'list', path: 'missing', recursive });
+    assert.ok(missing.ok && 'op' in missing && missing.op === 'list');
+    assert.deepEqual(missing.entries, []);
+    assert.equal(f.state.grant, root);
+
+    fs.renameSync(root, path.join(customParent, 'offline'));
+    const unavailable = await f.endpoint.library(f.id, { op: 'list', path: 'missing', recursive });
+    assert.ok(!unavailable.ok && unavailable.errorCode === 'LIBRARY_UNAVAILABLE');
+    assert.equal(f.state.grant, '');
+  });
+}
+
+test('status cannot restore a readonly grant after the library root is lost', async t => {
+  const customParent = path.join(profile(t), 'custom');
+  const f = await routed(t, customParent);
+  assert.equal((await f.dispatch({ op: 'open' }) as { authorizedReadonly?: boolean }).authorizedReadonly, true);
+  fs.renameSync(path.dirname(f.source), path.join(customParent, 'offline'));
+  const status = await f.dispatch({ op: 'status' });
+  assert.ok(status && typeof status === 'object' && 'ok' in status && !status.ok &&
+    'errorCode' in status && status.errorCode === 'LIBRARY_UNAVAILABLE');
+  assert.equal(f.state.grant, '');
+});
+
+test('a library root lost during save as revokes readonly access without exporting', async t => {
+  const customParent = path.join(profile(t), 'custom');
+  const f = await routed(t, customParent);
+  assert.equal((await f.dispatch({ op: 'open' }) as { authorizedReadonly?: boolean }).authorizedReadonly, true);
+  f.ports.showSaveDialog = async () => {
+    fs.renameSync(path.dirname(f.source), path.join(customParent, 'offline'));
+    return f.destination;
+  };
+  const result = await f.dispatch({ op: 'saveAs', path: 'work.bin' });
+  assert.ok(result && typeof result === 'object' && 'ok' in result && !result.ok &&
+    'errorCode' in result && result.errorCode === 'LIBRARY_UNAVAILABLE');
+  assert.equal(f.state.grant, '');
+  assert.equal(fs.existsSync(f.destination), false);
+});
+
 test('only the registered window manager can issue a readonly grant and strict close revokes it', async t => {
   const f = await routed(t);
   assert.equal((await f.dispatch({ op: 'open' }) as { authorizedReadonly?: boolean }).authorizedReadonly, true);

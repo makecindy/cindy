@@ -1102,6 +1102,10 @@ export class LibraryVault {
       const o = await this.open();
       if (!o.ok) return o;
     }
+    if (this.effectiveState() !== 'unavailable') {
+      const root = await this.resolveLibraryRoot();
+      if (typeof root !== 'string') return root;
+    }
     let diskFree: number | null = null;
     if (this.deps.getDiskFreeBytes) {
       try {
@@ -1153,14 +1157,21 @@ export class LibraryVault {
     return null;
   }
 
-  private async resolveTarget(relPath: string): Promise<{ target: string; realBase: string; usageTarget: string } | LibraryFailure> {
-    const base = this.root;
-    let realBase: string;
+  private async resolveLibraryRoot(): Promise<string | LibraryFailure> {
     try {
-      realBase = await fs.promises.realpath(base);
+      if (!(await fs.promises.lstat(this.root, { bigint: true })).isDirectory()) {
+        return fail('LIBRARY_UNAVAILABLE', 'Library 根目录不是普通目录');
+      }
+      return await fs.promises.realpath(this.root);
     } catch {
       return fail('LIBRARY_UNAVAILABLE', 'Library 根目录不可访问');
     }
+  }
+
+  private async resolveTarget(relPath: string): Promise<{ target: string; realBase: string; usageTarget: string } | LibraryFailure> {
+    const base = this.root;
+    const realBase = await this.resolveLibraryRoot();
+    if (typeof realBase !== 'string') return realBase;
     const target = path.join(base, ...relPath.split('/'));
     if (!isInsideDir(base, target)) return fail('PATH_INVALID', 'path 越界');
     const realTarget = await resolvePathThroughAncestor(realBase, target);
@@ -2213,6 +2224,11 @@ export class LibraryVault {
           try {
             dirents = await fs.promises.readdir(dir, { withFileTypes: true });
           } catch {
+            if (dir === listRoot) {
+              if (dir === base) return fail('LIBRARY_UNAVAILABLE', 'Library 根目录不可访问');
+              const root = await this.resolveLibraryRoot();
+              if (typeof root !== 'string') return root;
+            }
             continue;
           }
           for (const entry of dirents) {
@@ -2246,6 +2262,9 @@ export class LibraryVault {
         }
       }
     } catch (err) {
+      if (listRoot === base) return fail('LIBRARY_UNAVAILABLE', 'Library 根目录不可访问');
+      const root = await this.resolveLibraryRoot();
+      if (typeof root !== 'string') return root;
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
         return { ok: true as const, entries: [], hasMore: false, nextCursor: null };
       }

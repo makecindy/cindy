@@ -1,4 +1,4 @@
-import type { AuthorizedLibraryWindow, LibraryWindowTarget } from './libraryWindowRoute.js';
+import { LibraryWindowRootUnavailable, type AuthorizedLibraryWindow, type LibraryWindowTarget } from './libraryWindowRoute.js';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -517,7 +517,8 @@ export class GhostLibrarySlot {
             this.assertRequestCurrent(ghostId, target, session);
           }
           if (session.vault.getMeta()?.orphaned) {
-            await session.vault.clearOrphaned().catch(() => {});
+            const failed = await session.vault.clearOrphaned().catch(() => null);
+            if (failed) this.observeLibraryAvailability(session, failed);
             this.assertRequestCurrent(ghostId, target, session);
           }
         }
@@ -1395,8 +1396,15 @@ export class GhostLibrarySlot {
           '账号已切换,在文件夹中显示已取消',
         );
         if (stale) return stale;
-        if (window) await window.reveal(abs, req.path, vault.getRootDir());
-        else this.deps.showItemInFolder!(abs);
+        try {
+          if (window) await window.reveal(abs, req.path, vault.getRootDir());
+          else this.deps.showItemInFolder!(abs);
+        } catch (error) {
+          if (error instanceof LibraryWindowRootUnavailable) {
+            return this.vaultFailure(session, { ok: false, errorCode: 'LIBRARY_UNAVAILABLE', message: error.message });
+          }
+          throw error;
+        }
         return { ok: true, op: 'reveal', path: req.path };
       }
       case 'saveAs': {
@@ -1435,6 +1443,9 @@ export class GhostLibrarySlot {
             ghostName: ghost.manifest.name,
           });
         } catch (error) {
+          if (error instanceof LibraryWindowRootUnavailable) {
+            return this.vaultFailure(session, { ok: false, errorCode: 'LIBRARY_UNAVAILABLE', message: error.message });
+          }
           const message = error instanceof Error ? error.message : String(error);
           this.deps.log?.warn('ghost library saveAs dialog failed', {
             ghostId,
