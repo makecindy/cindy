@@ -1,3 +1,4 @@
+import { isSleepWorkHeld } from './sleepAware.js';
 import { app, BrowserWindow, ipcMain, powerMonitor } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -386,6 +387,7 @@ async function hasBusyTasks(): Promise<boolean> {
 }
 
 async function getAutoRelaunchBlockReasonForCurrentState(): Promise<AutoRelaunchBlockReason | null> {
+  if (isSleepWorkHeld()) return 'busy';
   const initialSettings = readAutoUpdateSettings();
   if (!initialSettings.autoRelaunchOnIdle) return 'disabled';
   if (isDev()) return 'dev';
@@ -399,6 +401,7 @@ async function getAutoRelaunchBlockReasonForCurrentState(): Promise<AutoRelaunch
     return 'outside-update-window';
   }
   const hasBusyTasksNow = await hasBusyTasks();
+  if (isSleepWorkHeld()) return 'busy';
 
   const currentSettings = readAutoUpdateSettings();
   const enabled = currentSettings.autoRelaunchOnIdle;
@@ -443,6 +446,7 @@ function getScheduledRelaunchBlockReasonForCurrentState(): AutoRelaunchBlockReas
 }
 
 async function getStartupRelaunchBlockReason(): Promise<AutoRelaunchBlockReason | null> {
+  if (isSleepWorkHeld()) return 'busy';
   if (isDev()) return 'dev';
   if (currentStatus !== 'ready') return 'not-ready';
   if (hasUserActionInstallBlocker()) return 'not-ready';
@@ -523,13 +527,15 @@ async function requestAutoRelaunch(
       return { accepted: false, blockReason: 'not-ready' };
     }
 
+    if (isSleepWorkHeld()) return { accepted: false, blockReason: 'busy' };
     lastAutoRelaunchBlockReason = null;
     autoRelaunchInProgress = true;
     log.info('auto relaunch conditions met (%s), applying update v%s', reason, readyVersion ?? '<unknown>');
+    const shouldProceed = () => !isSleepWorkHeld();
     if (policy === 'idle') {
-      void executeRelaunch(theme, { deferIfSubagentActive: true });
+      void executeRelaunch(theme, { deferIfSubagentActive: true, shouldProceed });
     } else {
-      void executeRelaunch(theme);
+      void executeRelaunch(theme, { shouldProceed });
     }
     return { accepted: true };
   } finally {

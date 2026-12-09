@@ -1,3 +1,4 @@
+import { DESKTOP_SLEEP_WORK_GATE } from '../sleepAware.js';
 import { randomUUID } from 'node:crypto';
 
 import type { Maker } from '@cindy/maker-core';
@@ -63,6 +64,7 @@ export function startGoalController(deps: StartGoalControllerDeps): GoalControll
   const logger = createLogger('goal-host');
   const storage = new GoalStorage(deps.getDb);
   const controller = new GoalController({
+    sleepGate: DESKTOP_SLEEP_WORK_GATE,
     storage,
     pendingHandoff: agentHandoffPending,
     onIntervention: onUiSessionIntervention,

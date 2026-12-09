@@ -885,6 +885,32 @@ describe('binary version checks after an applied update', () => {
     }
   });
 
+  it('blocks automatic apply during confirmed system sleep but keeps the staged update ready for wake', async () => {
+    const service = await freshUpdateService('darwin');
+    const { installSleepAware } = await import('../sleepAware.js');
+    const events = new Map<string, () => void>();
+    const dispose = installSleepAware({
+      platform: 'darwin', mode: 'enforce',
+      subscribe(event, listener) { events.set(event, listener); return () => { events.delete(event); }; },
+      now: Date.now, getSystemIdleTime: () => 600, startSampling: () => () => {},
+      log: () => {},
+    });
+    service.initUpdateService();
+    try {
+      events.get('suspend')?.();
+      await expect(service.checkForUpdate(updateManifest())).resolves.toBe('ready');
+      const request = ipcHandlers.get('update-relaunch-auto');
+      await expect(request?.({}, 'dark')).resolves.toEqual({ accepted: false, blockReason: 'busy' });
+      events.get('resume')?.();
+      await expect(request?.({}, 'dark')).resolves.toEqual({ accepted: false, blockReason: 'busy' });
+      expect(spawnProcess).not.toHaveBeenCalled();
+      expect(fs.existsSync(path.join(TEST_USER_DATA, 'resume-interrupted-tasks-on-startup.json'))).toBe(false);
+    } finally {
+      dispose();
+      service.stopUpdateService();
+    }
+  });
+
   it('writes the same marker for an automatic update relaunch', async () => {
     const service = await freshUpdateService('darwin');
     const { consumeStartupBinaryUpdateMarker } = await import('../agent-binaries/startup-update');

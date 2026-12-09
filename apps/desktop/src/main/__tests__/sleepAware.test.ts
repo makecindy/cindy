@@ -3,12 +3,16 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import {
   createSleepAware,
+  createSleepSchedulerGate,
+  installSleepAware,
+  resolveSleepAwareMode,
+  type SleepAwareMode,
   SLEEP_CLOCK_FALLBACK_MS,
   SLEEP_SAMPLE_INTERVAL_MS,
   SLEEP_WAKE_STABLE_MS,
 } from '../sleepAware.js';
 
-function harness(platform: NodeJS.Platform = 'darwin') {
+function harness(platform: NodeJS.Platform = 'darwin', mode?: SleepAwareMode) {
   let now = 0;
   let idleSeconds = Number.POSITIVE_INFINITY;
   let sample: (() => void) | undefined;
@@ -16,6 +20,7 @@ function harness(platform: NodeJS.Platform = 'darwin') {
   const log = vi.fn();
   const tracker = createSleepAware({
     platform,
+    mode,
     subscribe(event, listener) {
       events.on(event, listener);
       return () => { events.off(event, listener); };
@@ -118,6 +123,7 @@ describe('sleep-aware shadow state', () => {
     h.advance(3_000);
     h.emit('suspend');
     expect(h.tracker.getState()).toBe('asleep');
+    expect(h.log).toHaveBeenCalledWith('possible false wake', { reason: 'user-input', durationMs: 3_000 });
   });
 
   it('accepts a stable unattended wake and does not count wall clock gaps toward stability', () => {
@@ -131,7 +137,7 @@ describe('sleep-aware shadow state', () => {
     expect(h.tracker.getState()).toBe('waking');
     h.advance(SLEEP_SAMPLE_INTERVAL_MS);
     expect(h.tracker.getState()).toBe('awake');
-    expect(h.log).toHaveBeenLastCalledWith('state changed', { from: 'waking', to: 'awake', reason: 'stable', sinceResumeMs: 150_000 });
+    expect(h.log).toHaveBeenLastCalledWith('state changed', { from: 'waking', to: 'awake', reason: 'stable', sinceResumeMs: 125_000 });
   });
 
   it('records short wake segments without resume and falls back only after ten continuously awake minutes', () => {
@@ -186,6 +192,81 @@ describe('sleep-aware shadow state', () => {
   });
 });
 
+describe('sleep-aware enforcement', () => {
+  it.each([
+    ['darwin', 'enforce', true], ['darwin', 'shadow', false], ['darwin', 'off', false], ['linux', 'enforce', false],
+  ] as const)('holds only for actual sleep in %s %s', (platform, mode, holds) => {
+    const h = harness(platform, mode);
+    const listener = vi.fn();
+    h.tracker.subscribe(listener);
+    h.emit('lock-screen');
+    expect(h.tracker.hold('would-hold')).toBe(false);
+    h.emit('suspend');
+    expect(h.tracker.hold('would-hold')).toBe(holds);
+    if (holds) expect(h.log).toHaveBeenLastCalledWith('hold', { state: 'asleep' });
+    h.emit('unlock-screen');
+    expect(h.tracker.getState()).toBe('awake');
+    expect(h.tracker.hold('would-hold')).toBe(false);
+    if (h.tracker.getMode() !== 'off') expect(listener.mock.calls).toEqual([['asleep'], ['awake']]);
+    else expect(listener).not.toHaveBeenCalled();
+  });
+
+  it('keeps device-link as an observation only in the local enforcement stage', () => {
+    const h = harness('darwin', 'enforce');
+    h.emit('suspend');
+    expect(h.tracker.observe('would-keep-holding')).toBeUndefined();
+    expect(h.log).toHaveBeenLastCalledWith('would-keep-holding', { state: 'asleep' });
+  });
+
+  it('confirms missed resume on observed user input, not stale idle time or a gap', () => {
+    const h = harness('darwin', 'enforce');
+    h.emit('suspend');
+    h.jump(60_000);
+    h.setIdle(300);
+    h.advance(5_000);
+    expect(h.tracker.isHeld()).toBe(true);
+    h.setIdle(0);
+    h.advance(1_000);
+    expect(h.tracker.isHeld()).toBe(false);
+    expect(h.log).toHaveBeenLastCalledWith('state changed', {
+      from: 'asleep', to: 'awake', reason: 'user-input', idleSeconds: 0,
+    });
+  });
+
+  it('stays shadow on macOS by default and off outside macOS', () => {
+    expect(resolveSleepAwareMode('darwin')).toBe('shadow');
+    expect(resolveSleepAwareMode('darwin', 'enforce')).toBe('enforce');
+    expect(resolveSleepAwareMode('win32', 'enforce')).toBe('off');
+  });
+
+  it('allows overdue schedule dispatches one at a time after confirmed wake', () => {
+    let now = 1_000;
+    const events = new EventEmitter();
+    const dispose = installSleepAware({
+      platform: 'darwin', mode: 'enforce',
+      subscribe(event, listener) { events.on(event, listener); return () => { events.off(event, listener); }; },
+      now: () => now, getSystemIdleTime: () => 100, startSampling: () => () => {},
+      log: vi.fn(),
+    });
+    try {
+      const canTick = createSleepSchedulerGate(() => now);
+      const due = { scheduleId: 'one', plannedFireAt: 1_500, lateMs: 500 };
+      events.emit('suspend');
+      now = 2_000;
+      expect(canTick()).toBe(false);
+      expect(canTick(due)).toBe(false);
+      events.emit('resume');
+      expect(canTick(due)).toBe(false);
+      events.emit('unlock-screen');
+      expect(canTick(due)).toBe(true);
+      expect(canTick({ ...due, scheduleId: 'two' })).toBe(false);
+      now += 3_000;
+      expect(canTick({ ...due, scheduleId: 'two' })).toBe(true);
+      expect(canTick({ ...due, plannedFireAt: now })).toBe(true);
+    } finally { dispose(); }
+  });
+});
+
 describe('sleep-aware chronological replay', () => {
   it('keeps genuine sleeps asleep and brief bounces unconfirmed, but recognizes unlocks and unattended stable wakes', () => {
     const h = harness();
@@ -193,6 +274,7 @@ describe('sleep-aware chronological replay', () => {
     const lockOnlyStartMs = 2_506_566_436;
     const lockOnlyEndMs = 2_533_719_780;
     let resumes = 0;
+    let unlockBeforeResume = 0;
     let bounces = 0;
     let resumeAt: number | undefined;
     let unlocked = false;
@@ -215,19 +297,21 @@ describe('sleep-aware chronological replay', () => {
       h.emit(event);
       if (event === 'suspend') expect(h.tracker.getState()).toBe('asleep');
       if (event === 'resume') {
-        expect(h.tracker.getState()).toBe('waking');
+        expect(h.tracker.getState()).toBe(before === 'awake' && unlocked ? 'awake' : 'waking');
         resumes++;
         resumeAt = at;
       }
       if (event === 'unlock-screen') {
         unlocked = true;
-        if (before !== 'asleep') expect(h.tracker.getState()).toBe('awake');
+        if (before === 'asleep') unlockBeforeResume++;
+        expect(h.tracker.getState()).toBe('awake');
       }
       if (at >= lockOnlyStartMs && at <= lockOnlyEndMs) {
         expect(h.tracker.getState()).toBe('awake');
       }
     }
     expect(resumes).toBe(213);
+    expect(unlockBeforeResume).toBe(2);
     expect(bounces).toBe(147);
     expect(h.log.mock.calls.filter(([message, fields]) => message === 'state changed' && fields.reason === 'unlock').length).toBeGreaterThan(0);
   });

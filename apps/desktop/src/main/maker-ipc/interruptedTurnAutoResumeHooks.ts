@@ -27,7 +27,7 @@ import {
 import { isProviderSafetyRefusalError, PROVIDER_SAFETY_REFUSAL_REASON } from '@cindy/maker-shared/error-redaction';
 import { isAccountUsageLimitError } from './usageLimitAutoResume.js';
 import { sanitizeRouteChangeReason } from './sessionRuntimeControl.js';
-import type { ObserveSleepDecision } from '../sleepAware.js';
+import type { ObserveSleepDecision, SleepWorkGate } from '../sleepAware.js';
 
 type Hook<K extends keyof AgentInputCoordinatorDeps> = NonNullable<AgentInputCoordinatorDeps[K]>;
 
@@ -58,6 +58,7 @@ export interface InterruptedTurnAutoResumeHookPorts<RuntimeSession extends objec
   workerInputs?: { has(createOpts: object): boolean };
   scheduledQuotaInputs?: { has(createOpts: object): boolean };
   observeSleepDecision?: ObserveSleepDecision;
+  sleepGate?: SleepWorkGate;
   canSwitchAccountNow?(sessionId: string): Promise<boolean>;
   saveTurnStartedAtForDeferred(sessionId: string): void;
   beginSchedulerAutoResume(sessionId: string, runId: string, attemptToken: number, error?: string): void;
@@ -100,7 +101,7 @@ export interface InterruptedTurnAutoResumeHookPorts<RuntimeSession extends objec
 
 export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends object>({
   inputCoordinator, interruptedTurnAutoResumeGuard, autoResumeBookkeeping, resumeQuotaWait, resumeNetworkWait, botFallbackInputs, modelGroupInputs, scheduledQuotaInputs, workerInputs,
-  canSwitchAccountNow, observeSleepDecision,
+  canSwitchAccountNow, observeSleepDecision, sleepGate,
   settlePausedResumeIntoHistory,
   saveTurnStartedAtForDeferred, beginSchedulerAutoResume, getStableSessionForTurnBoundary,
   pendingContinuationOnlyAutoResumeRebuilds, pendingRuntimeRebuildAutoResumes, closeSessionForRebuild,
@@ -278,7 +279,16 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
               autoResumeBookkeeping.finalizeSuppressedError(sessionId, decision.attemptToken, { surfaceBanner: false });
               return false;
             } : isCurrent;
+            const waitUntilAwake = async () => {
+              while (sleepGate?.isHeld() && mayContinue()) {
+                await new Promise<void>(resolve => {
+                  const off = sleepGate.subscribeAwake(() => { off(); resolve(); });
+                });
+              }
+              return mayContinue();
+            };
             try {
+              if (sleepGate?.isHeld()) { if (!await waitUntilAwake()) return; }
               if (!mayContinue()) return;
               const fallbackReason = isProviderSafetyRefusalError(signals.message ?? '', signals.reason)
                 ? PROVIDER_SAFETY_REFUSAL_REASON
@@ -337,6 +347,8 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
                 await closeSessionForRebuild(sessionId);
                 if (!mayContinue()) return;
               }
+              if (sleepGate?.isHeld()) { if (!await waitUntilAwake()) return; }
+              if (!mayContinue()) return;
               const outcome = await inputCoordinator.autoRetryLastError(
                 sessionId,
                 decision.attemptToken,

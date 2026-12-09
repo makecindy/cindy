@@ -1,3 +1,4 @@
+import type { SleepWorkGate } from '../sleepAware.js';
 import type {
   AgentEvent,
   EngineKind,
@@ -144,6 +145,7 @@ export interface GoalControllerDeps {
   isSessionInTurn(sessionId: string): boolean;
   ensureInputReady?: (sessionId: string) => Promise<boolean>;
   isInputBlocked?: (sessionId: string) => boolean;
+  sleepGate?: SleepWorkGate;
   shouldAutoResumeDormantGoal?: (sessionId: string) => boolean | Promise<boolean>;
   stopActiveGoalTurn(sessionId: string): void;
   beforeDispatchUserTurn?: (sessionId: string, signal?: AbortSignal) => void | Promise<void>;

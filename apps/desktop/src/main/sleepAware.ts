@@ -7,8 +7,9 @@ export const SLEEP_AWARE_MODE: Readonly<Record<'darwin' | 'other', SleepAwareMod
   darwin: 'shadow',
   other: 'off',
 };
-export const SLEEP_WAKE_STABLE_MS = 45_000;
+export const SLEEP_WAKE_STABLE_MS = 20_000;
 export const SLEEP_CLOCK_FALLBACK_MS = 10 * 60_000;
+export const SLEEP_FALSE_WAKE_WINDOW_MS = 60_000;
 export const SLEEP_SAMPLE_INTERVAL_MS = 1_000;
 const CLOCK_GAP_MS = 3 * SLEEP_SAMPLE_INTERVAL_MS;
 const IDLE_TIME_PRECISION_MS = 1000;
@@ -25,6 +26,7 @@ export type ObserveSleepDecision = (decision: SleepDecision, fields?: SleepLogFi
 
 export interface SleepAwareDeps {
   platform: NodeJS.Platform;
+  mode?: SleepAwareMode;
   subscribe(event: SleepEvent, listener: () => void): () => void;
   now(): number;
   getSystemIdleTime(): number;
@@ -32,12 +34,29 @@ export interface SleepAwareDeps {
   log(message: string, fields: SleepLogFields): void;
 }
 
+export function resolveSleepAwareMode(platform: NodeJS.Platform, requested?: string): SleepAwareMode {
+  if (platform !== 'darwin') return SLEEP_AWARE_MODE.other;
+  return requested === 'enforce' || requested === 'off' ? requested : SLEEP_AWARE_MODE.darwin;
+}
+
+export interface SleepWorkGate {
+  isHeld(): boolean;
+  subscribeAwake(listener: () => void): () => void;
+}
+
+export const OFF_SLEEP_WORK_GATE: SleepWorkGate = {
+  isHeld: () => false,
+  subscribeAwake: () => () => {},
+};
+
 export function createSleepAware(deps: SleepAwareDeps) {
-  const mode = SLEEP_AWARE_MODE[deps.platform === 'darwin' ? 'darwin' : 'other'];
+  const mode = resolveSleepAwareMode(deps.platform, deps.mode);
   let state: SleepState = 'awake';
   let lastSampleAt = 0;
   let continuousSince = 0;
   let resumedAt = 0;
+  let confirmedWake: { at: number; reason: TransitionReason } | undefined;
+  const listeners = new Set<(state: SleepState) => void>();
   let asleepSegmentStartedAt: number | undefined;
   let stopSampling: (() => void) | undefined;
 
@@ -56,6 +75,13 @@ export function createSleepAware(deps: SleepAwareDeps) {
     if (state === next) return;
     const previous = state;
     closeAsleepSample();
+    if (next === 'asleep' && previous === 'awake' && confirmedWake) {
+      const sinceAwakeMs = deps.now() - confirmedWake.at;
+      if (sinceAwakeMs >= 0 && sinceAwakeMs <= SLEEP_FALSE_WAKE_WINDOW_MS) {
+        log('possible false wake', { reason: confirmedWake.reason, durationMs: sinceAwakeMs });
+      }
+      confirmedWake = undefined;
+    }
     if (previous === 'waking' && next === 'asleep') {
       log('interrupted wake segment', { durationMs: Math.max(0, deps.now() - resumedAt) });
     }
@@ -67,10 +93,14 @@ export function createSleepAware(deps: SleepAwareDeps) {
       ...(reason === 'user-input' && idleSeconds !== undefined ? { idleSeconds } : {}),
     });
     if (next === 'awake') {
+      confirmedWake = { at: lastSampleAt, reason };
       stopSampling?.();
       stopSampling = undefined;
     } else if (!stopSampling) {
       stopSampling = deps.startSampling(sample, SLEEP_SAMPLE_INTERVAL_MS);
+    }
+    for (const listener of [...listeners]) {
+      try { listener(state); } catch {}
     }
   }
 
@@ -85,15 +115,15 @@ export function createSleepAware(deps: SleepAwareDeps) {
     lastSampleAt = now;
     if (state === 'asleep') {
       asleepSegmentStartedAt ??= now;
-      if (now - continuousSince >= SLEEP_CLOCK_FALLBACK_MS) transition('awake', 'clock-fallback');
-      return;
     }
     let idleSeconds = Number.POSITIVE_INFINITY;
     try { idleSeconds = deps.getSystemIdleTime(); } catch {}
     if (idleSeconds >= 0 && idleSeconds * 1000 + IDLE_TIME_PRECISION_MS < now - continuousSince) {
       transition('awake', 'user-input', idleSeconds);
-    } else if (now - continuousSince >= SLEEP_WAKE_STABLE_MS) {
+    } else if (state === 'waking' && now - continuousSince >= SLEEP_WAKE_STABLE_MS) {
       transition('awake', 'stable');
+    } else if (state === 'asleep' && now - continuousSince >= SLEEP_CLOCK_FALLBACK_MS) {
+      transition('awake', 'clock-fallback');
     }
   }
 
@@ -112,21 +142,39 @@ export function createSleepAware(deps: SleepAwareDeps) {
       transition('waking', 'resume');
     }),
     deps.subscribe('unlock-screen', () => {
-      if (state === 'waking') transition('awake', 'unlock');
+      if (state !== 'awake') transition('awake', 'unlock');
     }),
   ];
 
   const observe: ObserveSleepDecision = (decision, fields) => {
-    if (mode === 'shadow' && state !== 'awake') log(decision, { ...fields, state });
+    if (state !== 'awake' && (mode === 'shadow' || (mode === 'enforce' && decision === 'would-keep-holding'))) {
+      log(decision, { ...fields, state });
+    }
   };
 
   return {
+    getMode: () => mode,
     getState: () => state,
+    getWakeAt: () => confirmedWake?.at,
+    isHeld: () => mode === 'enforce' && state !== 'awake',
+    subscribe(listener: (state: SleepState) => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    hold(decision: SleepDecision, fields?: SleepLogFields): boolean {
+      if (mode === 'enforce' && state !== 'awake') {
+        log(decision.slice('would-'.length), { ...fields, state });
+        return true;
+      }
+      observe(decision, fields);
+      return false;
+    },
     observe,
     dispose() {
       for (const stop of stops) stop();
       stopSampling?.();
       stopSampling = undefined;
+      listeners.clear();
       state = 'awake';
     },
   };
@@ -145,3 +193,47 @@ export function installSleepAware(deps: SleepAwareDeps): () => void {
 
 export const observeSleepDecision: ObserveSleepDecision = (decision, fields) =>
   activeSleepAware?.observe(decision, fields);
+
+export function isSleepWorkHeld(): boolean {
+  return activeSleepAware?.isHeld() ?? false;
+}
+
+export function subscribeSleepState(listener: (state: SleepState) => void): () => void {
+  return activeSleepAware?.subscribe(listener) ?? (() => {});
+}
+
+export const DESKTOP_SLEEP_WORK_GATE: SleepWorkGate = {
+  isHeld: isSleepWorkHeld,
+  subscribeAwake(listener) {
+    return subscribeSleepState(state => { if (state === 'awake') listener(); });
+  },
+};
+
+export function holdSleepDecision(decision: SleepDecision, fields?: SleepLogFields): boolean {
+  return activeSleepAware?.hold(decision, fields) ?? false;
+}
+
+export function createSleepSchedulerGate(now = Date.now) {
+  let lastWakeAt: number | undefined;
+  let nextSlotAt = 0;
+  let loggedHold = false;
+  return (due?: { scheduleId: string; plannedFireAt: number; lateMs: number }): boolean => {
+    if (due ? holdSleepDecision('would-hold', due) : isSleepWorkHeld()) {
+      if (!due && !loggedHold) holdSleepDecision('would-hold', { source: 'scheduler' });
+      loggedHold = true;
+      return false;
+    }
+    loggedHold = false;
+    if (!due || activeSleepAware?.getMode() !== 'enforce') return true;
+    const wakeAt = activeSleepAware.getWakeAt();
+    if (wakeAt === undefined || due.plannedFireAt > wakeAt) return true;
+    if (lastWakeAt !== wakeAt) {
+      lastWakeAt = wakeAt;
+      nextSlotAt = 0;
+    }
+    const at = now();
+    if (at < nextSlotAt) return false;
+    nextSlotAt = at + 3_000;
+    return true;
+  };
+}

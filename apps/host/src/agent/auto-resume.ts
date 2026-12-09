@@ -1,3 +1,4 @@
+import { OFF_SLEEP_WORK_GATE } from '../../../desktop/src/main/sleepAware.js';
 import type { Session } from '@cindy/maker-core';
 import type { AgentInputCoordinator } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
 import { createAutoResumeRuntime, type AutoResumeRuntimePorts } from '../../../desktop/src/main/maker-ipc/autoResumeRuntime.ts';
@@ -131,6 +132,7 @@ export function createHostAutoResume(ports: HostAutoResumePorts) {
     workerInputs: ports.workerInputs,
     scheduledQuotaInputs: undefined,
     observeSleepDecision: undefined,
+    sleepGate: OFF_SLEEP_WORK_GATE,
     canSwitchAccountNow: undefined,
     saveTurnStartedAtForDeferred: sessionId => ports.history(sessionId).saveTurnStartedAtForDeferred(sessionId),
     beginSchedulerAutoResume: () => {},

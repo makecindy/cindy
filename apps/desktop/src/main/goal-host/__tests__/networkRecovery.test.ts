@@ -93,6 +93,51 @@ describe('classifyTurnNetworkOutage', () => {
 });
 
 describe('GoalController network outage auto-recovery', () => {
+  it('parks Goal during system sleep without probing or switching model sources until confirmed awake', async () => {
+    vi.useFakeTimers();
+    let now = 1_000_000;
+    let held = false;
+    const storage = createMemoryStorage();
+    const session = createFakeSession('goal-sleep');
+    const probe = vi.fn(async () => true);
+    const switchModel = vi.fn(async () => false);
+    const controller = new GoalController({
+      storage,
+      sleepGate: { isHeld: () => held, subscribeAwake: () => () => {} },
+      getSession: () => session,
+      ensureSession: async () => session,
+      isSessionInTurn: () => session.isTurnRunning(),
+      stopActiveGoalTurn: () => { void session.abort(); },
+      emitStatus: () => {},
+      getDefaults: () => ({ maxTurns: 5, budgetTokens: null, noProgressLimit: null }),
+      logger: { info() {}, warn() {}, error() {} },
+      now: () => now, continuationDebounceMs: 0,
+      probeConnectivity: probe,
+      tryModelGroupRecovery: switchModel,
+    });
+    await controller.setGoal({ sessionId: session.id, objective: 'finish work' });
+    held = true;
+    session.emit({ type: 'error', source: 'codex', turnOrigin: { kind: 'goal' },
+      data: { message: 'ECONNREFUSED', isTerminal: true } } as AgentEvent);
+    await vi.advanceTimersByTimeAsync(10);
+    expect((await storage.get(session.id))?.status).toBe('usageLimited');
+    expect(switchModel).not.toHaveBeenCalled();
+    now += GOAL_NETWORK_RECOVERY_BACKOFF_MS[0];
+    await vi.advanceTimersByTimeAsync(GOAL_NETWORK_RECOVERY_BACKOFF_MS[0]);
+    await controller.notifyConnectivityRecovered();
+    expect(probe).not.toHaveBeenCalled();
+    expect(session.sendCount).toBe(1);
+    expect((await storage.get(session.id))?.networkOnlineAttempts).toBe(0);
+    held = false;
+    await controller.notifyConnectivityRecovered();
+    now += 1500;
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(session.sendCount).toBe(2);
+    expect(probe).toHaveBeenCalledOnce();
+    expect((await storage.get(session.id))?.networkOnlineAttempts).toBe(1);
+    await controller.dispose();
+  });
+
   it('parks Goal in usageLimited on network turn error, gates resume on connectivity probe, and wakes on recovery', async () => {
     vi.useFakeTimers();
     let now = 1_000_000;
