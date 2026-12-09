@@ -12523,6 +12523,7 @@
         "hook-generation": "Scripts de automatização",
         "automation-verification": "Verificação de importação",
         "plugin-text": "Texto de plugins",
+        "decisions": "Modelos de decisão",
         "voice-dialogue": "Conversas de voz",
         "voice-exit": "Decisões de fim de chamada",
         "voice-refinement": "Revisão do texto de voz",

@@ -168,7 +168,7 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
         const archivedRowStaysInList = listFilter === 'all';
         const leaveArchivedSession = () => {
           if (sessionId === activeSessionId && isSessionRemovalRouteCurrent(sessionId)) {
-            navigate('/cc-agent/new', { state: { workspacePrompt: 'generic' } });
+            navigate('/cc-agent/new', { state: makeGenericNewMakerRouteState('/cc-agent/new') });
           }
         };
         statusTransition = await sessionsStore.beginStatusTransitionWhenReady(

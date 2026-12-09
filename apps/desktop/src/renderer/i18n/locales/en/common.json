@@ -12419,6 +12419,7 @@
         "hook-generation": "Automation scripts",
         "automation-verification": "Import verification",
         "plugin-text": "Plugin text",
+        "decisions": "Decision models",
         "voice-dialogue": "Voice conversations",
         "voice-exit": "Voice exit decisions",
         "voice-refinement": "Voice refinement",

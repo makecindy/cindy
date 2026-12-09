@@ -12357,6 +12357,7 @@
         "hook-generation": "자동화 스크립트",
         "automation-verification": "가져오기 검증",
         "plugin-text": "플러그인 텍스트",
+        "decisions": "의사결정 모델",
         "voice-dialogue": "음성 대화",
         "voice-exit": "음성 종료 판단",
         "voice-refinement": "음성 텍스트 다듬기",

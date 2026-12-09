@@ -12357,6 +12357,7 @@
         "hook-generation": "自动化脚本",
         "automation-verification": "导入验证",
         "plugin-text": "法器文字请求",
+        "decisions": "决策模型",
         "voice-dialogue": "语音交谈",
         "voice-exit": "判断结束语音",
         "voice-refinement": "语音润饰",

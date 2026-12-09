@@ -12420,6 +12420,7 @@
         "hook-generation": "Automatisierungsskripte",
         "automation-verification": "Importprüfung",
         "plugin-text": "Plugin-Text",
+        "decisions": "Entscheidungsmodelle",
         "voice-dialogue": "Sprachgespräche",
         "voice-exit": "Entscheidungen zum Gesprächsende",
         "voice-refinement": "Überarbeitung von Sprachtext",

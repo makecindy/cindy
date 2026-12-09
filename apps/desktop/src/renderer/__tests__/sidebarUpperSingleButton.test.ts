@@ -22,7 +22,7 @@ describe('sidebar 顶部 + New 单按钮(delayed-create)', () => {
     const matches = sidebarSource.match(/guardedNavigate\(['`]\/cc-agent\/new['`],\s*\{\s*state:\s*makeGenericNewMakerRouteState\(location.pathname\)\s*\}\)/g);
     expect(matches).not.toBeNull();
     expect(matches!.length).toBeGreaterThanOrEqual(1);
-    expect(sidebarSource).toContain("function makeNewMakerRouteState(workspacePrompt: 'generic' | 'dialogue')");
+    expect(sidebarSource).toContain('makeProjectNewMakerRouteState');
     expect(sidebarSource).not.toContain('requestId: Date.now()');
   });
 
@@ -69,10 +69,15 @@ describe('Project 行内 + 也对标统一 New(delayed-create)', () => {
     expect(projectNodeSource).toContain('<SquarePen size={14} strokeWidth={2} />');
   });
 
-  it('handleCreateInProject 调用 patchDraft({workingDir}) 后 navigate /cc-agent/new', () => {
-    expect(sidebarSource).toContain('workingDir: project.workingDir');
-    expect(sidebarSource).toContain('deviceLinkDeviceId: project.deviceLinkDeviceId');
-    expect(sidebarSource).toMatch(/guardedNavigate\(['`]\/cc-agent\/new['`],\s*\{\s*state:\s*makeNewMakerRouteState\('dialogue'\)\s*\}\)/);
+  it('已有项目和新建项目均通过带保护的统一路由进入 /cc-agent/new', () => {
+    const routes = sidebarSource.match(/guardedNavigate\('\/cc-agent\/new',\s*\{\s*state: makeProjectNewMakerRouteState\(\{[^}]+\}\)/g) ?? [];
+    expect(routes).toHaveLength(2);
+    expect(routes[0]).toContain('deviceId: project.deviceLinkDeviceId ?? null');
+    expect(routes[0]).toContain('workingDir: project.workingDir');
+    expect(routes[1]).toContain('deviceId: targetDeviceId');
+    expect(routes[1]).toContain('workingDir: directory');
+    expect(sidebarSource).not.toMatch(/\bnavigate\('\/cc-agent\/new',\s*\{\s*state: makeProjectNewMakerRouteState\(/);
+    expect(sidebarSource).not.toContain('patchNewMakerDraft');
   });
 
 

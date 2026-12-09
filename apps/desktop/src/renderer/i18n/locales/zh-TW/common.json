@@ -12357,6 +12357,7 @@
         "hook-generation": "自動化指令碼",
         "automation-verification": "匯入驗證",
         "plugin-text": "插件文字請求",
+        "decisions": "決策模型",
         "voice-dialogue": "語音對話",
         "voice-exit": "語音結束判斷",
         "voice-refinement": "語音潤飾",
