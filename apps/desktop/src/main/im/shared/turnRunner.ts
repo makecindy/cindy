@@ -2683,7 +2683,6 @@ export function createTurnRunner(
       ? {}
       : getSessionRuntimeStartOverride(sessionId, rowAgentKind, row.agentDeviceId);
     state.providerId = rowStartOverride.providerId === undefined ? row.providerId ?? null : rowStartOverride.providerId;
-    if (row.sdkSessionId) state.hasObservedProgress = true;
     let current = maker.getSession(sessionId);
     if (current && options?.forceRebuildSession === current && describeUnusableRuntime(current) === null) {
       rebuildingRuntimeCloses.add(current);
@@ -4646,7 +4645,7 @@ export function createTurnRunner(
       const dbRow = persisted
         ? null
         : await getDbClient()
-            .drizzle.select({ providerId: sessionsTable.providerId, sdkSessionId: sessionsTable.sdkSessionId })
+            .drizzle.select({ providerId: sessionsTable.providerId })
             .from(sessionsTable)
             .where(eq(sessionsTable.id, rowId))
             .limit(1)
@@ -4663,7 +4662,6 @@ export function createTurnRunner(
       }
       resolvedProviderId = persisted?.providerId ?? dbRow?.providerId ?? null;
       state.providerId = resolvedProviderId;
-      if (persisted?.sdkSessionId || dbRow?.sdkSessionId) state.hasObservedProgress = true;
     }
     const decision = decideChannelFallbackRecovery({
       errorData: errData,
