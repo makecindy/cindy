@@ -127,7 +127,7 @@ export function createTurnExecutor(deps) {
       turn.silentStopPending = true;
     },
     finalizeChangeSet: (id, turn) => { if (turn.changeRecordStarted) void finalizeTurnChangeSet(id, null, 'complete'); },
-    endTurn: (id, turn, reason) => endSilentStopTurn(id, turn, reason),
+    endTurn: endSilentStopTurn,
     usageTrackers: () => deps.usage ?? null,
     log,
   }) : null;
@@ -417,10 +417,14 @@ export function createTurnExecutor(deps) {
   }
 
   const silentStopSettled = new EventEmitter();
-  function endSilentStopTurn(sessionId, turn, reason) {
+  function endSilentStopTurn(sessionId, turn, reason, error) {
     turn.silentStopPending = false;
     if (turn.resumeOf !== undefined) deps.resumeAnswered?.(sessionId, turn.resumeOf);
-    void finish(sessionId, turn).then(() => {
+    if (error && !turn.direct && deps.handTerminal) {
+      deps.handTerminal(sessionId, 'error', error, { reason: 'silent-stop-exhausted' }, turn.terminalMeta);
+      turn.terminalHandedOver = true;
+    }
+    void finish(sessionId, turn, error, undefined, Boolean(error)).then(() => {
       if (deps.isCurrent()) {
         for (const listener of silentStopSettled.listeners('task:' + sessionId)) {
           try {
@@ -430,7 +434,7 @@ export function createTurnExecutor(deps) {
           }
         }
       }
-      if (reason === 'exhausted' || turn.abortRequested || turn.interruptedByShutdown
+      if (error || reason === 'exhausted' || turn.abortRequested || turn.interruptedByShutdown
         || typeof turn.clientId !== 'string' || !deps.isCurrent()) return;
       deps.hub.publish({ type: 'input_receipt', sessionId, ...turnStreamFields(turn), clientId: turn.clientId, status: 'recorded' });
     }, () => {});

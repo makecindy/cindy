@@ -1823,7 +1823,7 @@ import {
   codexCustomProviderConfigSignature,
   hasCodexAppliedCustomProviderCapability,
 } from '../maker-host/codex-custom-provider-route.js';
-import { runSchedulerQueuedPreparation } from './schedulerQueuedPreparation.js';
+import { runSchedulerQueuedPreparation, type SchedulerQueuedPreparation } from './schedulerQueuedPreparation.js';
 import {
   captureSessionRuntimeControlOwnerEpoch,
   clearSessionRuntimeRouteChange,
@@ -6596,10 +6596,7 @@ export type { SchedulerQueuedPromptRequest, SchedulerEnqueueResult } from './sch
 
 let schedulerQueueBridgeHolder: SchedulerQueueBridge | null = null;
 const schedulerQueuedPromptDiscardWatchers = new Map<string, SchedulerQueuedPromptObserver>();
-const schedulerQueuedPromptPreparations = new Map<string, {
-  onPreparing: () => Promise<void>;
-  onPreparationFailed?: (error: unknown) => void;
-}>();
+const schedulerQueuedPromptPreparations = new Map<string, SchedulerQueuedPreparation>();
 
 export async function ensureSchedulerQueueRestored(sessionId: string): Promise<boolean> {
   return schedulerQueueBridgeHolder?.ensureQueueRestored(sessionId) ?? false;
@@ -22440,8 +22437,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }
       const queuedClientId = (args[3] as { persistUserMessage?: { clientId?: string } } | undefined)
         ?.persistUserMessage?.clientId;
-      await runSchedulerQueuedPreparation(queuedClientId, schedulerQueuedPromptPreparations,
-        () => { if (queuedClientId) schedulerQueuedPromptDiscardWatchers.delete(queuedClientId); });
+      args[1] = await runSchedulerQueuedPreparation(queuedClientId, schedulerQueuedPromptPreparations,
+        () => { if (queuedClientId) schedulerQueuedPromptDiscardWatchers.delete(queuedClientId); }, args[1]);
       const isAutoResumeSend =
         (args[3] as { persistUserMessage?: { autoResume?: boolean } } | undefined)
           ?.persistUserMessage?.autoResume === true;

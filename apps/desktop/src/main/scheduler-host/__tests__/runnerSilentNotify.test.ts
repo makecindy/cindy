@@ -5,6 +5,12 @@ import type { AgentEvent, Maker, Session, SessionSendResult } from '@cindy/maker
 import type { Scheduler } from '@cindy/maker-scheduler';
 import { SCHEDULER_RUN_ID_VENDOR_OPTION } from '@cindy/maker-scheduler';
 import type { FireContext, Logger, Notifier, Schedule } from '@cindy/maker-scheduler';
+import { Session as RuntimeSession } from '../../../../../../packages/maker-core/src/session.js';
+import type { AgentSessionHandle } from '../../../../../../packages/maker-core/src/agents/base-agent.js';
+import { createAsyncQueue } from '../../../../../../packages/maker-core/src/agents/shared/async-queue.js';
+import { createPiTranslateContext, disposePiTranslateContext, translatePiEvent } from '../../../../../../packages/maker-core/src/agents/pi/translator.js';
+import { SchedulerToolRegistry } from '../../../../../../packages/lizi-mcps/src/cindy_schedulerToolRegistry.js';
+import { registerScheduleSilenceCurrentRunTool } from '../../../../../../packages/lizi-mcps/src/scheduler/silenceCurrentRun.js';
 
 const mocks = vi.hoisted(() => ({
   executePreRunHook: vi.fn(),
@@ -17,6 +23,7 @@ const mocks = vi.hoisted(() => ({
   resolveWorkingDir: vi.fn(),
   backfillSessionMeta: vi.fn(),
   ownerCurrent: vi.fn(() => true),
+  onSilentStopSettled: vi.fn((_id: string, _cb: (id: string, reason: string) => void) => () => {}),
 }));
 
 vi.mock('../../device-link/broadcast-tap.js', () => ({
@@ -48,7 +55,7 @@ vi.mock('../../maker-ipc/register.js', () => ({
   wireSessionToIpc: mocks.wireSessionToIpc,
   isSessionInTurn: () => false,
   noteSilentStopUserSend: vi.fn(),
-  onSilentStopSettled: vi.fn(() => () => {}),
+  onSilentStopSettled: mocks.onSilentStopSettled,
 }));
 
 vi.mock('../workdir-resolver', () => ({
@@ -204,6 +211,66 @@ describe('MakerScheduleRunner silent-run notification skip', () => {
     mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active' });
     mocks.touchUserSendInDb.mockResolvedValue(undefined);
   });
+
+  it.each(['completed', 'empty', 'dispatch-failed', 'failed-tool', 'cancelled', 'output-limit'] as const)(
+    'settles Pi scheduled work from the registry receipt and native events: %s', async scenario => {
+      const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return this; } };
+      const queue = createAsyncQueue<AgentEvent>();
+      const ctx = createPiTranslateContext(logger);
+      const { promise: outbound, resolve: sent } = Promise.withResolvers<unknown>();
+      const send = vi.fn(async (message: unknown) => { sent(message); });
+      const handle = {
+        id: 'pi-scheduled', agentKind: 'pi', model: 'test-model', send,
+        events: () => queue, setInteractionResolver() {}, isTurnRunning: () => ctx.isStreaming,
+        close: async () => { disposePiTranslateContext(ctx); queue.end(); },
+      } as unknown as AgentSessionHandle;
+      const session = new RuntimeSession({ id: 'scheduler-session', agentKind: 'pi',
+        workDir: '/repo/project', handle, capabilities: {} as never, logger, turnStallMs: 0 });
+      const { runner, notifier } = createRunnerHarness(session, { silenced: true });
+      const registry = new SchedulerToolRegistry();
+      registerScheduleSilenceCurrentRunTool(registry, {
+        getScheduler: () => ({ resolveInflightRunForSession: () => 'run-1', silenceRun: () => true }) as never,
+      }, () => ({ agentKind: 'pi', workingDir: '/repo/project', sessionId: session.id }));
+      const outcome = runner.fire(baseSchedule({ agentKind: 'pi', silentWhenIdle: true }), createFireContext())
+        .then(value => ({ value, error: undefined }), (error: Error) => ({ value: undefined, error }));
+      try {
+        expect(JSON.stringify(await Promise.race([outbound, outcome]))).toContain('schedule_silence_current_run');
+        expect(mocks.createMessage.mock.calls[0][1].content).toBe('check the PR status');
+        const emit = (frame: Parameters<typeof translatePiEvent>[0]) => translatePiEvent(frame, queue, ctx);
+        emit({ type: 'agent_start' });
+        emit({ type: 'tool_execution_start', toolCallId: 'check', toolName: 'read' });
+        emit({ type: 'tool_execution_end', toolCallId: 'check', toolName: 'read', isError: scenario === 'failed-tool' });
+        const args = scenario === 'empty' || scenario === 'dispatch-failed' ? {} : { completed: true };
+        emit({ type: 'tool_execution_start', toolCallId: 'finish', toolName: 'cindy_mcp_call_tool',
+          args: { server: 'cindy_scheduler', tool: 'call_tool', args: { name: 'schedule_silence_current_run', args } } });
+        emit({ type: 'tool_execution_end', toolCallId: 'finish', toolName: 'cindy_mcp_call_tool',
+          result: await registry.call('schedule_silence_current_run', args), isError: false });
+        emit({ type: 'message_end', message: { role: 'assistant', content: [],
+          stopReason: scenario === 'cancelled' ? 'aborted' : scenario === 'output-limit' ? 'length' : 'stop',
+          usage: { input: 20, output: 0 } } });
+        emit({ type: 'agent_settled' });
+        if (scenario === 'empty' || scenario === 'dispatch-failed' || scenario === 'failed-tool') {
+          await vi.waitFor(() => expect(mocks.onSilentStopSettled).toHaveBeenCalledOnce());
+          mocks.onSilentStopSettled.mock.calls[0][1](session.id, scenario === 'dispatch-failed' ? 'send-failed' : 'exhausted');
+        }
+        const result = await outcome;
+        expect(session.isTurnRunning()).toBe(false);
+        expect(send).toHaveBeenCalledOnce();
+        if (scenario === 'completed') {
+          expect(result.value).toMatchObject({ sessionId: session.id });
+          expect(notifier.notify).not.toHaveBeenCalled();
+          expect(mocks.onSilentStopSettled).not.toHaveBeenCalled();
+        } else {
+          expect(result.error).toBeInstanceOf(Error);
+          expect(notifier.notify).toHaveBeenCalledWith(expect.anything(),
+            expect.objectContaining({ status: 'failed', sessionId: session.id }));
+          if (scenario === 'dispatch-failed') expect(result.error?.message).toContain('dispatch failed');
+        }
+      } finally {
+        await session.close();
+      }
+    },
+  );
 
   it.each([true, false])('adds the checkpoint guidance only to recurring teammate work (%s)', async (recurring) => {
     const h = createSessionHarness(acceptingSend());

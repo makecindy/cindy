@@ -5633,6 +5633,19 @@ describe('watchContinuation: 观察桌面端续跑并回流', () => {
     } finally { read?.mockRestore(); realpath?.mockRestore(); materialize?.mockRestore(); }
   });
 
+  it.each(['exhausted', 'send-failed'])('does not report a failed silent-stop recovery as hook success: %s', async reason => {
+    const session = makeManualSession('sess-silent-stop-failure');
+    const off = vi.fn();
+    let settled!: (id: string, reason: string) => void;
+    const observer = observeHookTurn(session as never, {
+      onSilentStopSettled: (_id, cb) => { settled = cb; return off; }, log,
+    });
+    h.eventCbs.get('sess-silent-stop-failure')!({ type: 'done', data: { silentStop: true } });
+    settled('sess-silent-stop-failure', reason);
+    await expect(observer.finished).rejects.toThrow(reason === 'send-failed' ? 'dispatch failed' : 'exhausted');
+    expect(off).toHaveBeenCalledOnce();
+  });
+
   it.each([false, true].flatMap((isFinal) => [false, true].map((background) => ({ isFinal, background }))))(
     'isolates out-of-turn events (isFinal=$isFinal, background=$background)', async ({ isFinal, background }) => {
     const session = makeManualSession('sess-subagent-output');

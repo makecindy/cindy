@@ -800,10 +800,10 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     let attempts = 0;
     let scheduledItem: AgentInputQueuedMessage;
     const coordinator: AgentInputCoordinator = new AgentInputCoordinator({
-      sendToAgent: async (id, _text, _opts, sendOpts) => {
+      sendToAgent: async (id, text, _opts, sendOpts) => {
         const clientId = sendOpts.persistUserMessage!.clientId;
         try {
-          await runSchedulerQueuedPreparation(clientId, preparations, () => discarded.delete(clientId));
+          await runSchedulerQueuedPreparation(clientId, preparations, () => discarded.delete(clientId), text);
           await sendOpts.persistUserMessage!.onPersisted?.();
           expect(session.vendorOptions[SCHEDULER_RUN_ID_VENDOR_OPTION]).toBe('run-q1');
           dispatched.push(sendOpts.origin);
@@ -1142,6 +1142,94 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID });
     expect(opts.prepareModelPreferences).toHaveBeenCalledTimes(1);
   });
+
+  it.each([
+    { selected: 'pi', explicit: false, retry: false },
+    { selected: 'pi', explicit: true, retry: false },
+    { selected: 'pi', explicit: false, retry: true },
+    { selected: 'claude-code', explicit: false, retry: false },
+  ] as const)('dispatches silent completion guidance on the final $selected route (override=$explicit, retry=$retry)',
+    async ({ selected, explicit, retry }) => {
+      const h = createSessionHarness(async () => ({ accepted: true }));
+      const previous = explicit ? selected : selected === 'pi' ? 'claude-code' : 'pi';
+      const session = Object.assign(h.session, { agentKind: previous, model: 'owner-model' });
+      const preparations = new Map<string, SchedulerQueuedPreparation>();
+      let accepted: (() => void | Promise<void>) | undefined;
+      let busy = true;
+      const persisted: string[] = [];
+      const outbound: string[] = [];
+      const coordinator = new AgentInputCoordinator({
+        sendToAgent: async (_id, message, _opts, sendOpts) => {
+          const wire = await runSchedulerQueuedPreparation(sendOpts.persistUserMessage?.clientId, preparations, () => {}, message);
+          const text = typeof wire === 'string' ? wire : wire.content;
+          if (typeof text !== 'string') throw new Error('Expected a text-only schedule');
+          outbound.push(text);
+          if (retry && outbound.length === 1) throw new Error('executor failed before persistence');
+          if (sendOpts.persistUserMessage) persisted.push(sendOpts.persistUserMessage.content);
+          await sendOpts.persistUserMessage?.onPersisted?.();
+          await h.session.send(text);
+          return { kind: 'session-dispatch', source: 'test', dispatched: true };
+        },
+        onAcceptedQueuedMessage: async () => { await accepted?.(); },
+        steerToAgent: async () => {}, abortSession: async () => {},
+        isTurnRunning: () => busy, hasPendingInteraction: () => false,
+        getAgentKind: () => session.agentKind, getSdkSessionId: async () => 'sdk-1', emitProjection: () => {},
+      });
+      const bridge = createSchedulerQueueBridge({
+        coordinator, isSessionBusy: () => busy, getSessionMeta: async () => ({}),
+        getSessionRowSnapshot: mocks.getSessionRowSnapshot, createId: () => 'queued-guidance',
+        discardWatchers: new Map(), preparations,
+        enqueue: async req => {
+          accepted = () => req.onAccepted({ permissionMode: 'ask', planMode: false });
+          coordinator.enqueue(req.targetSessionId, {
+            clientId: req.clientId, text: req.message, persistedContent: req.persistedContent,
+            origin: req.origin, model: 'owner-model', effort: '', permissionMode: 'ask', workingDir: '/tmp/bound',
+            createOpts: { agentKind: session.agentKind, model: 'owner-model', workingDir: '/tmp/bound',
+              permissionMode: 'ask', planMode: false, userPrompt: '', makerMemoryEnabled: true, displayReasoning: 'summarized' },
+            chatMessage: { clientId: req.clientId, role: 'user', content: req.persistedContent, createdAt: new Date().toISOString() },
+          });
+        },
+      });
+      const prepareModelPreferences = vi.fn(async (_id: string, override: boolean) => {
+        expect(override).toBe(explicit);
+        if (!override) Object.assign(session, { agentKind: selected });
+      });
+      const { runner } = createRunnerHarness(session, bridge, { metaModel: 'owner-model', prepareModelPreferences });
+      const schedule = heartbeatSchedule({ silentWhenIdle: true, ...(explicit ? { agentKind: selected, model: 'owner-model' } : {}) });
+      const ctx = createFireContext();
+      const fire = runner.fire(schedule, ctx);
+      void fire.catch(() => {});
+      try {
+        await vi.waitFor(() => expect(coordinator.getProjection(SESSION_ID).pendingQueue).toHaveLength(1));
+        const original = coordinator.getProjection(SESSION_ID).pendingQueue[0]!.text;
+        expect(original).not.toContain('completed: true');
+        busy = false;
+        coordinator.wakeSession(SESSION_ID, 'test-dispatch');
+        if (retry) {
+          await vi.waitFor(() => expect(coordinator.getProjection(SESSION_ID).error).toBeTruthy());
+          expect(coordinator.getProjection(SESSION_ID).pendingQueue[0]!.text).toBe(original);
+          expect(persisted).toEqual([]);
+          await coordinator.retryLastError(SESSION_ID);
+        }
+        await vi.waitFor(() => expect(h.send).toHaveBeenCalledOnce());
+        expect(outbound).toHaveLength(retry ? 2 : 1);
+        for (const message of outbound) {
+          expect(message).toContain(schedule.prompt);
+          expect(message.match(/completed: true/g)?.length ?? 0).toBe(selected === 'pi' ? 1 : 0);
+        }
+        expect(persisted).toEqual([schedule.prompt]);
+        expect(prepareModelPreferences).toHaveBeenCalledOnce();
+        expect(preparations.size).toBe(0);
+        h.emit({ type: 'done', source: selected, data: { status: 'completed', result: '' } });
+        coordinator.onTurnEvent(SESSION_ID, 'done');
+        await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID });
+      } finally {
+        ctx.abortController.abort();
+        coordinator.clearSession(SESSION_ID);
+        await fire.catch(() => {});
+      }
+    },
+  );
 
   it.each([
     { effort: 'high' as const },
@@ -3858,10 +3946,10 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       const discarded = new Map<string, SchedulerQueuedPromptObserver>();
       const accepted = createQueuedAcceptedCallbacks();
       const coordinator = new AgentInputCoordinator({
-        sendToAgent: async (id, _text, _opts, sendOpts) => {
+        sendToAgent: async (id, text, _opts, sendOpts) => {
           const clientId = sendOpts.persistUserMessage!.clientId;
           try {
-            await runSchedulerQueuedPreparation(clientId, preparation, () => discarded.delete(clientId));
+            await runSchedulerQueuedPreparation(clientId, preparation, () => discarded.delete(clientId), text);
             await sendOpts.persistUserMessage!.onPersisted?.();
             await h.send({ type: 'user', content: 'scheduled heartbeat' });
             const result = { kind: 'session-dispatch', source: 'test', dispatched: true } as const;

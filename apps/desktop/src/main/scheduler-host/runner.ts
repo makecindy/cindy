@@ -116,6 +116,7 @@ import {
 
 
 import type { SchedulerDrizzleDb } from './storage.desktop';
+import type { SchedulerQueuedPreparation } from '../maker-ipc/schedulerQueuedPreparation.js';
 import { backfillSessionMeta } from './runners/_shared';
 import { canDeferScheduledFire, skippedInvalidatedProjectFire } from './fireAdmissionCore';
 import { buildSkipResultText, executePreRunHook, formatPreRunHookFailure } from './pre-run-hook';
@@ -272,7 +273,7 @@ export interface SchedulerQueueDeps {
     persistedContent: string;
     inheritTargetPlanMode?: boolean;
     origin: { kind: 'scheduler'; scheduleId: string; scheduleName: string; runId: string; replyRequest?: ChannelReplyRequest };
-    onPreparing?: () => Promise<void>;
+    onPreparing?: SchedulerQueuedPreparation['onPreparing'];
     onPreparationFailed?: (error: unknown) => void;
     onPersistedFailure?: (message: string, recovering: boolean) => void;
     onAccepted: (queuedPermissions?: {
@@ -2574,7 +2575,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
 
     const promptToSend = buildScheduledRunPrompt(schedule, ctx, holder.preRunHookOutput, {
       cindyGroupDelivery: holder.cindyGroupDelivery?.hasTarget === true,
-    });
+    }) + (shouldGuidePiSilentCompletion(schedule, holder) && session.agentKind === 'pi'
+      ? `\n\n${PI_SILENT_COMPLETION_INSTRUCTION}` : '');
     let sendError: string | undefined;
     const sendContext = buildSchedulerSendContext(schedule, ctx, session.id);
     const sendLogBase = {
@@ -3203,10 +3205,17 @@ export class MakerScheduleRunner implements ScheduleRunner {
         }
         if (preparingLocalCodexRebuild) return;
         const preparingLive = this.deps.maker.getSession(sessionId);
-        if ((preparingLive?.agentKind ?? routingBaseline.agentKind ?? schedule.agentKind) !== 'pi') return;
-        preparedPiRoute = await this.prepareQueuedPiRouting(
-          schedule, sessionId, preparingLive, routingBaseline,
-        );
+        if ((preparingLive?.agentKind ?? routingBaseline.agentKind ?? schedule.agentKind) === 'pi') {
+          preparedPiRoute = await this.prepareQueuedPiRouting(schedule, sessionId, preparingLive, routingBaseline);
+        }
+        if (shouldGuidePiSilentCompletion(schedule, holder)) {
+          return async () => {
+            const dispatchAgentKind = this.deps.maker.getSession(sessionId)?.agentKind
+              ?? (await this.deps.maker.getSessionMeta(sessionId))?.agentKind
+              ?? routingBaseline.agentKind ?? schedule.agentKind;
+            return dispatchAgentKind === 'pi' ? PI_SILENT_COMPLETION_INSTRUCTION : undefined;
+          };
+        }
       },
       onPreparationFailed: (error) => {
         if (error instanceof TaskMoveDispatchBlocked) failAfterAccept(error);
@@ -4401,8 +4410,9 @@ export class MakerScheduleRunner implements ScheduleRunner {
             pendingSettleUnsub = this.runtime.onSilentStopSettled(sessionId, (_sid, reason) => {
               pendingSettleUnsub?.();
               pendingSettleUnsub = undefined;
-              if (reason === 'exhausted') {
-                fail(new Error('silent-stop auto-resume exhausted'));
+              if (reason === 'exhausted' || reason === 'send-failed') {
+                fail(new Error(reason === 'send-failed'
+                  ? 'silent-stop continuation dispatch failed' : 'silent-stop auto-resume exhausted'));
               } else {
                 finish();
               }
@@ -4605,6 +4615,13 @@ export class MakerScheduleRunner implements ScheduleRunner {
       swallowNotifyError: true,
     });
   }
+}
+
+const PI_SILENT_COMPLETION_INSTRUCTION =
+  'If all work is complete, no report is required, and you intend to end without a final reply, inspect the cindy_scheduler call_tool schema, then call cindy_mcp_call_tool({ server: "cindy_scheduler", tool: "call_tool", args: { name: "schedule_silence_current_run", args: { completed: true } } }). Omit the reply only after successful acknowledgement. Do not use this for failed or unfinished work.';
+
+function shouldGuidePiSilentCompletion(schedule: Schedule, holder: EphemeralSessionHolder): boolean {
+  return schedule.silentWhenIdle === true && holder.cindyGroupDelivery?.hasTarget !== true;
 }
 
 export function buildScheduledRunPrompt(
