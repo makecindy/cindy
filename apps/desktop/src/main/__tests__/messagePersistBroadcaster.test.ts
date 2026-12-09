@@ -4223,18 +4223,22 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
 
   it('publishes one independent startup receipt without settling another active turn', async () => {
     noteTurnStarted(SESSION);
-    onAssistantTextEvent(SESSION, { text: 'partial reply', isFinal: false }, null);
+    noteSessionAgentKind(SESSION, 'pi');
+    const first = onAssistantTextEvent(SESSION, { text: 'Hello ', isFinal: false }, null);
     recordStartupError(SESSION, 'missing credentials', 'failed-mention');
     recordStartupError(SESSION, 'missing credentials', 'failed-mention');
     await flushWrites();
     expect(vi.mocked(createMessage).mock.calls.map(([, row]) => row.role)).toEqual(['error']);
     expect(mockSend).not.toHaveBeenCalled();
-    onTurnErrorEvent(SESSION, { message: 'live turn failed' });
+    const final = onAssistantTextEvent(SESSION, { text: 'Hello world', isFinal: true, isFullText: true }, null);
+    flushAssistantBlock(SESSION);
     await flushWrites();
-    expect(vi.mocked(createMessage).mock.calls.map(([, row]) => row.role)).toEqual(['error', 'assistant', 'error']);
-    expect(mockSend).toHaveBeenCalledWith('local-db:session:error-persisted', {
-      sessionId: SESSION, persistId: vi.mocked(createMessage).mock.calls[2]![1].clientId,
-    }, undefined);
+    expect(first).toBeTruthy();
+    expect(final).toBe(first);
+    expect(vi.mocked(createMessage).mock.calls.map(([, row]) => [row.role, row.content])).toEqual([
+      ['error', { message: 'missing credentials' }],
+      ['assistant', 'Hello world'],
+    ]);
   });
 
   it('message 为空 → 不落库也不发脏信号', async () => {
