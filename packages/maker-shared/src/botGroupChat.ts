@@ -1623,7 +1623,6 @@ export function resolveBotGroupEffectiveThreadRootId(input: {
   return input.sourceThreadRootId ?? null;
 }
 
-/** Missing source metadata is an unknown scope, distinct from a confirmed main-timeline run. */
 export function botGroupExecutionThreadScope(
   chatMode: BotGroupChatMode | undefined,
   execution: { source_message_id: string; plan_id?: string | null; target_thread_root_id?: string | null },
