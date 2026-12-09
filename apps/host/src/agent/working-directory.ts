@@ -2,8 +2,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { canRecreateOwnerWorkingDirectory, createWorkingDirectoryRecovery, isUnavailableFilesystemError } from '../../../desktop/src/main/maker-ipc/workingDirectoryRecovery.ts';
 import {
-  probeLinkedGitWorktree,
   probeMissingExternalWorktree,
+  resolveLinkedGitWorktreeRoot,
   type ExternalWorktreeSessionMeta,
 } from '../../../desktop/src/main/maker-ipc/externalWorktreeDetection.ts';
 import { isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.ts';
@@ -11,7 +11,8 @@ import { ownerScopedPath } from '../../../desktop/src/main/ownerContext.ts';
 import { createWorkingDirectoryPreflight } from '../../../desktop/src/main/maker-ipc/workingDirectoryPreflight.ts';
 import {
   allocateDialogueRecoveryWorkspace, findDialogueRecoveryWorkspace,
-  findMissingDirectoryRecoveryWorkspace, requiredDialogueRecoveryRoot,
+  findMissingDirectoryRecoveryWorkspace, readExternalWorktreeMarker,
+  recordExternalWorktreeMarker, requiredDialogueRecoveryRoot,
 } from '../../../desktop/src/main/maker-ipc/dialogueRecoveryWorkspace.ts';
 import { dialogueWorkspaceRoots } from '../../../desktop/src/main/dialogue-workspace-settings.ts';
 import {
@@ -82,10 +83,17 @@ export function createHostWorkingDirectory(deps: {
     stat, mkdir: mkdirWorkingDirectory, realpath: realpathWorkingDirectory,
     requiredRoot: requiredDialogueRecoveryRoot, findFallback: findDialogueRecoveryWorkspace,
     findMissingFallback: findMissingDirectoryRecoveryWorkspace,
-    isLinkedGitWorktree: probeLinkedGitWorktree,
+    isLinkedGitWorktree: undefined,
+    resolveLinkedGitWorktreeRoot: (dir) => resolveLinkedGitWorktreeRoot(dir),
+    recordExternalWorktreeMarker: (sessionId, worktreeRoot, observedWorkingDir, assertWritable) =>
+      recordExternalWorktreeMarker(sessionId, worktreeRoot, observedWorkingDir, () => {
+        assertWritable?.();
+        if (!canWriteNow()) throw new Error('Working directory recovery admission lost');
+      }),
     probeExternalWorktree: (sessionId, workingDir) =>
       probeMissingExternalWorktree(sessionId, workingDir, {
         readSessionMeta: deps.readSessionWorktreeMeta,
+        readWorktreeMarker: (sid) => readExternalWorktreeMarker(sid),
       }),
     canRecreateDirectory: (dir: string) => canWriteNow()
       && canRecreateOwnerWorkingDirectory(getUserDataDir(), ownerScopedPath(), dir),

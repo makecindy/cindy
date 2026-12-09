@@ -20,6 +20,10 @@ import {
 } from '../../../desktop/src/main/localDb/schema.ts';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { worktreeConversationFallbackDir } from '../../../desktop/src/main/maker-ipc/workingDirectoryRecovery.ts';
+import {
+  externalWorktreeMarkerPath,
+  readExternalWorktreeMarker,
+} from '../../../desktop/src/main/maker-ipc/dialogueRecoveryWorkspace.ts';
 import { ownerScopedPath } from '../../../desktop/src/main/ownerContext.ts';
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { configureHostOwner } from './claude-auth.mjs';
@@ -763,4 +767,73 @@ test('Host ordinary interactive send uses fallback without mkdir for a missing e
     /does not exist on disk and was not recreated at the original path/,
   );
   await assert.rejects(fs.stat(externalWorktree), { code: 'ENOENT' });
+});
+
+test('Host persists linked worktree markers across restart, blocks writes while profile is held, and preserves ordinary project recreation', async (t) => {
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-marker-restart-'));
+  t.after(async () => {
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  });
+  const gitDir = path.join(tempRoot, 'separate-repo', '.git', 'worktrees', 'direct-wt');
+  const directWorktree = path.join(tempRoot, 'projects', 'direct-wt');
+  const heldWorktree = path.join(tempRoot, 'projects', 'held-wt');
+  const ordinaryProject = path.join(tempRoot, 'projects', 'ordinary-dir');
+  await Promise.all([
+    fs.mkdir(gitDir, { recursive: true }),
+    fs.mkdir(directWorktree, { recursive: true }),
+    fs.mkdir(heldWorktree, { recursive: true }),
+    fs.mkdir(ordinaryProject, { recursive: true }),
+  ]);
+  await fs.writeFile(path.join(directWorktree, '.git'), `gitdir: ${gitDir}\n`);
+  await fs.writeFile(path.join(heldWorktree, '.git'), `gitdir: ${gitDir}\n`);
+
+  const fixture = await setupHostFixture(t, { sessionId: 'host-wt-direct', workingDir: directWorktree });
+  const expectedFallback = worktreeConversationFallbackDir(
+    fixture.ownerDialoguesRoot,
+    'host-wt-direct',
+    directWorktree,
+  );
+
+  let held = false;
+  const makeHostWd = () => createHostWorkingDirectory({
+    readBoundWorkingDir: async (sid) => [
+      sid === 'host-wt-direct' ? directWorktree : sid === 'host-wt-held' ? heldWorktree : ordinaryProject,
+    ],
+    readSessionWorktreeMeta: async (sid) => ({
+      worktreePath: null,
+      projectDir: sid === 'host-wt-direct' ? directWorktree : sid === 'host-wt-held' ? heldWorktree : ordinaryProject,
+    }),
+    listActiveSessions: () => [],
+    isProfileHeld: () => held,
+    log: { debug() {}, info() {}, warn() {} },
+  });
+
+  const beforeRestart = makeHostWd();
+  assert.equal(await beforeRestart.checkWorkDirExists('host-wt-direct', directWorktree, 'codex'), true);
+  assert.deepEqual(await readExternalWorktreeMarker('host-wt-direct'), {
+    status: 'ok',
+    worktreeRoot: await fs.realpath(directWorktree),
+    observedWorkingDir: path.resolve(directWorktree),
+  });
+
+  held = true;
+  assert.equal(await beforeRestart.checkWorkDirExists('host-wt-held', heldWorktree, 'codex'), true);
+  assert.deepEqual(await readExternalWorktreeMarker('host-wt-held'), { status: 'missing' });
+  await assert.rejects(fs.stat(externalWorktreeMarkerPath('host-wt-held')), { code: 'ENOENT' });
+  held = false;
+
+  assert.equal(await beforeRestart.checkWorkDirExists('host-ordinary', ordinaryProject, 'codex'), true);
+  assert.deepEqual(await readExternalWorktreeMarker('host-ordinary'), { status: 'missing' });
+
+  await fs.rm(directWorktree, { recursive: true, force: true });
+  await fs.rm(ordinaryProject, { recursive: true, force: true });
+
+  const afterRestart = makeHostWd();
+  assert.equal(await afterRestart.checkWorkDirExists('host-wt-direct', directWorktree, 'codex'), true);
+  assert.equal(afterRestart.resolveRecoveredWorkingDir('host-wt-direct', directWorktree), expectedFallback);
+  await assert.rejects(fs.stat(directWorktree), { code: 'ENOENT' });
+
+  assert.equal(await afterRestart.checkWorkDirExists('host-ordinary', ordinaryProject, 'codex'), true);
+  assert.equal(afterRestart.isWorkingDirectoryFallback('host-ordinary', ordinaryProject), false);
+  assert.equal((await fs.stat(ordinaryProject)).isDirectory(), true);
 });

@@ -13,11 +13,13 @@ import {
   allocateDialogueRecoveryWorkspace,
   findDialogueRecoveryWorkspace,
   findMissingDirectoryRecoveryWorkspace,
+  readExternalWorktreeMarker,
+  recordExternalWorktreeMarker,
   requiredDialogueRecoveryRoot,
 } from './dialogueRecoveryWorkspace.js';
 import {
-  probeLinkedGitWorktree,
   probeMissingExternalWorktree,
+  resolveLinkedGitWorktreeRoot,
   type ExternalWorktreeSessionMeta,
 } from './externalWorktreeDetection.js';
 import {
@@ -46,10 +48,18 @@ export const workingDirectoryRecovery = createWorkingDirectoryRecovery(
     requiredRoot: (dir) => requiredDialogueRecoveryRoot(dir),
     findFallback: (sessionId, workingDir) => findDialogueRecoveryWorkspace(sessionId, workingDir),
     findMissingFallback: (sessionId, workingDir) => findMissingDirectoryRecoveryWorkspace(sessionId, workingDir),
-    isLinkedGitWorktree: (dir) => probeLinkedGitWorktree(dir),
+    resolveLinkedGitWorktreeRoot: (dir) => resolveLinkedGitWorktreeRoot(dir),
+    recordExternalWorktreeMarker: (sessionId, worktreeRoot, observedWorkingDir, assertWritable) =>
+      recordExternalWorktreeMarker(sessionId, worktreeRoot, observedWorkingDir, () => {
+        assertWritable?.();
+        if (isAppSessionBoundaryPending()) {
+          throw new Error('Working directory recovery admission lost');
+        }
+      }),
     probeExternalWorktree: (sessionId, workingDir) =>
       probeMissingExternalWorktree(sessionId, workingDir, {
         readSessionMeta: readDesktopSessionWorktreeMeta,
+        readWorktreeMarker: (sid) => readExternalWorktreeMarker(sid),
       }),
     canRecreateDirectory: (dir) =>
       !isAppSessionBoundaryPending() &&

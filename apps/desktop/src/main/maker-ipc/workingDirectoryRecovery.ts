@@ -61,6 +61,13 @@ export function createWorkingDirectoryRecovery(io: {
   findFallback?(sessionId: string, workingDir: string): Promise<string | undefined>;
   findMissingFallback?(sessionId: string, workingDir: string): Promise<string | undefined>;
   isLinkedGitWorktree?(dir: string): Promise<boolean>;
+  resolveLinkedGitWorktreeRoot?(dir: string): Promise<string | null>;
+  recordExternalWorktreeMarker?(
+    sessionId: string,
+    worktreeRoot: string,
+    observedWorkingDir: string,
+    assertWritable?: () => void,
+  ): Promise<void>;
   probeExternalWorktree?(sessionId: string, workingDir: string): Promise<'worktree-missing' | 'ordinary' | 'unavailable'>;
   canRecreateDirectory?(dir: string): boolean;
 } = fsp, allocateFallback?: (
@@ -76,6 +83,7 @@ export function createWorkingDirectoryRecovery(io: {
     fallback?: string;
     observationDeferred?: boolean;
     wasLinkedWorktree?: boolean;
+    linkedWorktreeRoot?: string;
   }>();
   function entryFor(sessionId: string, dir: string) {
     const entry = pending.get(sessionId);
@@ -166,12 +174,33 @@ export function createWorkingDirectoryRecovery(io: {
         note: existing?.note ?? null,
         device: stat.dev,
         ...(existing?.wasLinkedWorktree ? { wasLinkedWorktree: true } : {}),
+        ...(existing?.linkedWorktreeRoot ? { linkedWorktreeRoot: existing.linkedWorktreeRoot } : {}),
       };
       pending.set(sessionId, observed);
-      if (stat.isDirectory() && !observed.wasLinkedWorktree && io.isLinkedGitWorktree) {
-        const linked = await io.isLinkedGitWorktree(workingDir).catch(() => false);
-        if (linked && pending.get(sessionId) === observed) {
-          pending.set(sessionId, { ...observed, wasLinkedWorktree: true });
+      if (stat.isDirectory() && !observed.wasLinkedWorktree) {
+        if (io.resolveLinkedGitWorktreeRoot) {
+          const worktreeRoot = await io.resolveLinkedGitWorktreeRoot(workingDir).catch(() => null);
+          if (worktreeRoot && pending.get(sessionId) === observed) {
+            const updated = { ...observed, wasLinkedWorktree: true, linkedWorktreeRoot: worktreeRoot };
+            pending.set(sessionId, updated);
+            if (io.recordExternalWorktreeMarker && io.canRecreateDirectory?.(workingDir) !== false) {
+              await io.recordExternalWorktreeMarker(
+                sessionId,
+                worktreeRoot,
+                observed.workingDir,
+                () => {
+                  if (pending.get(sessionId) !== updated || io.canRecreateDirectory?.(workingDir) === false) {
+                    throw new Error('Working directory recovery admission lost');
+                  }
+                },
+              ).catch(() => undefined);
+            }
+          }
+        } else if (io.isLinkedGitWorktree) {
+          const linked = await io.isLinkedGitWorktree(workingDir).catch(() => false);
+          if (linked && pending.get(sessionId) === observed) {
+            pending.set(sessionId, { ...observed, wasLinkedWorktree: true });
+          }
         }
       }
     },
@@ -346,11 +375,28 @@ export function createWorkingDirectoryRecovery(io: {
           if (!canRecreate(workingDir)) return false;
           return await useFallback(existingMissingFallback, 'missing-directory');
         }
-        if (options?.preferFallbackOnMissing || own?.wasLinkedWorktree) {
+        if (options?.preferFallbackOnMissing) {
           stage = 'fallback-allocation';
           assertAdmitted();
           if (!canRecreate(workingDir)) return false;
           return await useFallback(undefined, 'missing-directory');
+        }
+        if (own?.wasLinkedWorktree) {
+          let linkedRootSurvives = false;
+          if (own.linkedWorktreeRoot && path.resolve(workingDir) !== path.resolve(own.linkedWorktreeRoot)) {
+            stage = 'linked-worktree-root-stat';
+            try {
+              linkedRootSurvives = (await io.stat(own.linkedWorktreeRoot)).isDirectory();
+            } catch {
+              linkedRootSurvives = false;
+            }
+          }
+          if (!linkedRootSurvives) {
+            stage = 'fallback-allocation';
+            assertAdmitted();
+            if (!canRecreate(workingDir)) return false;
+            return await useFallback(undefined, 'missing-directory');
+          }
         }
         if (io.probeExternalWorktree) {
           stage = 'external-worktree-probe';
