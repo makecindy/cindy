@@ -181,6 +181,7 @@ import {
   persistentProjectMatchesVendor,
   withProjectSessions,
   type PersistentLocalProject,
+  type PersistentRemoteProject,
   type ProjectNode,
 } from './lib/projectGrouping';
 import { projectDisplayLabelWithMachine } from './lib/remoteProjectIdentity';
@@ -347,6 +348,7 @@ import {
   useRemoteArchivedLoadingDeviceIds,
   useRemoteDevices,
   useRemoteProjectSessions,
+  useRemoteRecentWorkdirs,
 } from '@/features/device-link/remoteProjectsStore';
 import {
   selectVisibleSessions,
@@ -1440,7 +1442,27 @@ function ExpandedView({
       : remoteProjectSessionsRaw.filter((session) => !isCindyMakeSource(session.source)),
     [remoteProjectSessionsRaw],
   );
+  const remoteDevices = useRemoteDevices();
+  const remoteRecentWorkdirs = useRemoteRecentWorkdirs();
+  const persistentRemoteProjects = useMemo<readonly PersistentRemoteProject[]>(
+    () => remoteDevices.flatMap(device => (remoteRecentWorkdirs.get(device.deviceId) ?? [])
+      .filter(row => row.exists !== false)
+      .map(row => ({
+        workingDir: row.path,
+        lastUsedAt: row.lastUsedAt,
+        knownAgentKinds: row.knownAgentKinds ?? [],
+        deviceLinkDeviceId: device.deviceId,
+        deviceLinkDeviceName: device.deviceName,
+        deviceLinkConnectionStatus: device.connected ? 'connected' : 'disconnected',
+      }))),
+    [remoteDevices, remoteRecentWorkdirs],
+  );
   const selectedMachineId = useEffectiveSelectedMachineId();
+  const visiblePersistentRemoteProjects = useMemo(
+    () => selectedMachineId === MACHINE_ALL ? persistentRemoteProjects
+      : persistentRemoteProjects.filter(project => selectedMachineId.includes(project.deviceLinkDeviceId)),
+    [persistentRemoteProjects, selectedMachineId],
+  );
   const visiblePersistentLocalProjects = useMemo(
     () =>
       selectedMachineId === MACHINE_ALL || selectedMachineId.includes(MACHINE_LOCAL)
@@ -1745,6 +1767,7 @@ function ExpandedView({
       ),
     [filter.lastActivity, filter.creators, visiblePersistentLocalProjects],
   );
+  const includeEmptyRemoteProjects = filter.creators === 'all' && cutoffForLastActivity(filter.lastActivity) === null;
 
   const { mode: taskListMode } = useTaskListMode();
   const pinnedSourceSessions = taskListMode === 'inbox' ? statusIndependentSidebarSessions : sidebarSessions;
@@ -1760,6 +1783,7 @@ function ExpandedView({
     localPlatform,
     undefined,
     projectAliasMembers,
+    visiblePersistentRemoteProjects,
   );
   const allProjectGroups = useProjectGroups(
     pinnedSourceSessions,
@@ -1769,6 +1793,7 @@ function ExpandedView({
     localPlatform,
     undefined,
     projectAliasMembers,
+    visiblePersistentRemoteProjects,
   );
   const groups = useProjectGroups(
     activityFilteredSessions,
@@ -1777,10 +1802,13 @@ function ExpandedView({
     activityFilteredPersistentLocalProjects,
     localPlatform,
     activityFilteredSessions === sidebarSessions &&
-      activityFilteredPersistentLocalProjects === visiblePersistentLocalProjects
+      activityFilteredPersistentLocalProjects === visiblePersistentLocalProjects &&
+      (includeEmptyRemoteProjects || visiblePersistentRemoteProjects.length === 0)
       ? allGroups
       : undefined,
     projectAliasMembers,
+    visiblePersistentRemoteProjects,
+    includeEmptyRemoteProjects,
   );
   const groupsWithPinnedProjects = useProjectGroups(
     activityFilteredSessions,
@@ -1789,10 +1817,13 @@ function ExpandedView({
     activityFilteredPersistentLocalProjects,
     localPlatform,
     activityFilteredSessions === sidebarSessions &&
-      activityFilteredPersistentLocalProjects === visiblePersistentLocalProjects
+      activityFilteredPersistentLocalProjects === visiblePersistentLocalProjects &&
+      (includeEmptyRemoteProjects || visiblePersistentRemoteProjects.length === 0)
       ? allProjectGroups
       : undefined,
     projectAliasMembers,
+    visiblePersistentRemoteProjects,
+    includeEmptyRemoteProjects,
   );
   const activeWorkingDirs = useMemo(
     () => allProjectGroups.projects.map((p) => p.projectKey),
@@ -1820,6 +1851,7 @@ function ExpandedView({
     localPlatform,
     undefined,
     projectAliasMembers,
+    persistentRemoteProjects,
   );
   const visibleProjectUniverse = useMemo(
     () => visibleSidebarProjects(projectUniverse.projects, hiddenProjectKeys, localPlatform),
@@ -2167,7 +2199,7 @@ function ExpandedView({
         : project.sessions;
       if (
         matchingSessions.length === 0 &&
-        (!project.isPersistentLocal ||
+        ((!project.isPersistentLocal && !project.isPersistentRemote) ||
           (vendorPredicate && !persistentProjectMatchesVendor(project, vendorPredicate)))
       )
         return [];
@@ -2268,7 +2300,7 @@ function ExpandedView({
         : project.sessions;
       if (
         matchingSessions.length === 0 &&
-        (!project.isPersistentLocal ||
+        ((!project.isPersistentLocal && !project.isPersistentRemote) ||
           (vendorPredicate && !persistentProjectMatchesVendor(project, vendorPredicate)))
       )
         return [];

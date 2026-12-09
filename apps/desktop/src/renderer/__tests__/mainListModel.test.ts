@@ -1704,6 +1704,25 @@ describe('properties from fix history', () => {
 });
 
 describe('IM sidebar group (groupIm)', () => {
+  it('preserves a cloud project row when its only task is moved into the IM section', () => {
+    const task = session({ id: 'cloud-im', source: 'desktop', imChannel: 'slack',
+      deviceLinkDeviceId: 'cloud', updatedAt: '2026-12-03T08:00:00Z' });
+    const cloud = {
+      ...project('Cloud workspace', [task]),
+      projectKey: 'device:cloud:/workspace',
+      scope: 'remote' as const,
+      deviceLinkDeviceId: 'cloud',
+      isPersistentRemote: true,
+    };
+    const entries = buildMainListEntries({
+      projects: [cloud], dialogues: [], groupBy: 'project', groupDialogue: true,
+      groupIm: true, sortBy: 'recency', manualProjectOrder: [],
+    });
+    expect(entries.find(entry => entry.kind === 'project')).toMatchObject({
+      project: { projectKey: cloud.projectKey, sessions: [] },
+    });
+  });
+
   it('groups IM sessions from projects and dialogues while leaving desktop, ordinary plugin, and bot groups intact', () => {
     const wechatPlugin = session({ id: 'im-plugin', title: 'WeChat group', source: 'plugin', imChannel: 'wechat', updatedAt: '2026-12-03T10:00:00Z' });
     const officialX = session({ id: 'im-x', title: 'X mention', source: 'x', updatedAt: '2026-12-03T09:00:00Z' });

@@ -309,7 +309,7 @@ export function partitionAutomationSessions({
   const regularProjects = projects.flatMap((project) => {
     const sessions = regular(project.sessions);
     if (sessions.length === project.sessions.length) return [project];
-    return sessions.length || project.isPersistentLocal ? [{ ...project, sessions }] : [];
+    return sessions.length || project.isPersistentLocal || project.isPersistentRemote ? [{ ...project, sessions }] : [];
   });
   return {
     projects: regularProjects,
@@ -345,7 +345,7 @@ export function partitionImSessions({
   const regularProjects = projects.flatMap((project) => {
     const sessions = regular(project.sessions, groupByProject);
     if (sessions.length === project.sessions.length) return [project];
-    return sessions.length || project.isPersistentLocal ? [{ ...project, sessions }] : [];
+    return sessions.length || project.isPersistentLocal || project.isPersistentRemote ? [{ ...project, sessions }] : [];
   });
   return {
     projects: regularProjects,

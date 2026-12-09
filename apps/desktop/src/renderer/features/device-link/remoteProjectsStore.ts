@@ -16,6 +16,7 @@ import { useCallback, useSyncExternalStore } from 'react';
 import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
 import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
 import type { DeviceLinkConnectionStatus, Session } from '@/lib/ccAgent.types';
+import type { RecentWorkdirRow } from './remoteRecentWorkdirs';
 import { areSessionsStructurallyEqual } from '@/lib/reconcileSessionIdentity';
 import { sessionRowKey } from '@/features/cc-agent/sidebar/sessionRowKey';
 import type { ListStatusFilter } from '@/lib/sessionService';
@@ -53,6 +54,7 @@ export type CreationPreview = {
 };
 const creationPreviews = new Map<string, CreationPreview>();
 const shards = new Map<string, DeviceShard>();
+let recentWorkdirsByDevice: ReadonlyMap<string, readonly RecentWorkdirRow[]> = new Map();
 const pendingScheduleIndexTimings = new Map<string, Map<string, number>>();
 const remoteScheduleReadQueue = createPendingRemoteReadQueue({
   current: () => getDataOwnerGeneration(),
@@ -140,6 +142,11 @@ function applyScheduleTimings(
   return next ?? index;
 }
 const subs = new Set<() => void>();
+subscribeDataOwnerGeneration(() => {
+  if (recentWorkdirsByDevice.size === 0) return;
+  recentWorkdirsByDevice = new Map();
+  subs.forEach(fn => fn());
+});
 let initialDiscoverySettled = false;
 let initialDiscoveryGeneration = 0;
 let bootstrapLoadingDeviceIds: ReadonlySet<string> = new Set();
@@ -625,6 +632,11 @@ function removeDeviceInternal(deviceId: string, markExplicitlyRemoved: boolean):
     if (entry.token.deviceId === deviceId) pendingStatuses.delete(sessionId);
   }
   const shardDeleted = shards.delete(deviceId);
+  if (recentWorkdirsByDevice.has(deviceId)) {
+    const next = new Map(recentWorkdirsByDevice);
+    next.delete(deviceId);
+    recentWorkdirsByDevice = next;
+  }
   const bootstrapStateCleared = setBootstrapState(deviceId, 'idle');
   const archivedLoadingCleared = setSessionStatusLoading(deviceId, 'archived', false);
   const archivedFailureCleared = setSessionStatusFailed(deviceId, 'archived', false);
@@ -1083,6 +1095,7 @@ const actions = {
       return;
     }
     pendingScheduleIndexTimings.clear();
+    if (recentWorkdirsByDevice.size > 0) recentWorkdirsByDevice = new Map();
     remoteScheduleReadQueue.reset();
     const explicitRemovalCleared = explicitlyRemovedDevices.size > 0;
     explicitlyRemovedDevices.clear();
@@ -1379,6 +1392,18 @@ const actions = {
     return deviceListSnapshot;
   },
 
+  getRecentWorkdirs(): ReadonlyMap<string, readonly RecentWorkdirRow[]> {
+    return recentWorkdirsByDevice;
+  },
+
+  setRecentWorkdirs(deviceId: string, rows: readonly RecentWorkdirRow[]): void {
+    if (!shards.has(deviceId) || explicitlyRemovedDevices.has(deviceId)) return;
+    const previous = recentWorkdirsByDevice.get(deviceId);
+    if (JSON.stringify(previous) === JSON.stringify(rows)) return;
+    recentWorkdirsByDevice = new Map(recentWorkdirsByDevice).set(deviceId, rows);
+    subs.forEach(fn => fn());
+  },
+
   getBootstrapLoadingDeviceIds(): ReadonlySet<string> {
     return bootstrapLoadingDeviceIds;
   },
@@ -1496,6 +1521,10 @@ export function useRemoteSessionTitle(sessionId: string | undefined, deviceId?: 
 
 export function useRemoteProjectSessions(): Session[] {
   return useSyncExternalStore(subscribe, actions.getVisibleMergedRemoteSessions);
+}
+
+export function useRemoteRecentWorkdirs(): ReadonlyMap<string, readonly RecentWorkdirRow[]> {
+  return useSyncExternalStore(subscribe, actions.getRecentWorkdirs);
 }
 
 export function useRemoteProjectSessionById(sessionId: string | undefined): Session | null {

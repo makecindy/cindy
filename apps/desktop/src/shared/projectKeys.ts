@@ -47,6 +47,13 @@ export function projectKeyComparisonKey(
   localPlatform: string,
 ): string | null {
   const projectKey = normalizeProjectKey(raw);
+  if (projectKey?.startsWith('device:')) {
+    const separator = projectKey.indexOf(':', 'device:'.length);
+    const workingDir = projectKey.slice(separator + 1);
+    return /^[A-Za-z]:\//.test(workingDir)
+      ? projectKey.slice(0, separator + 1) + workingDir.toLowerCase()
+      : projectKey;
+  }
   if (projectKey == null || !projectKey.startsWith('local:')) return projectKey;
 
   const workingDir = projectKey.slice('local:'.length);

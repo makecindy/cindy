@@ -12,6 +12,8 @@ const h = vi.hoisted(() => ({
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
   webContentsSend: null as ReturnType<typeof vi.fn> | null,
   tx: null as ((name: string, args: unknown) => Promise<unknown>) | null,
+  catalogPush: vi.fn(),
+  ownerStamp: { dataOwnerId: 'test-owner', ownerGeneration: 1 },
 }));
 
 vi.mock('electron', () => ({
@@ -29,6 +31,11 @@ vi.mock('../../../logger', () => ({
 }));
 vi.mock('../../client/current', () => ({
   getDbClient: () => ({ drizzle: h.db, tx: h.tx }),
+}));
+vi.mock('../../../device-link/broadcast-tap.js', () => ({
+  captureDataOwnerBroadcastScope: () => ({ ownerStamp: h.ownerStamp }),
+  isDataOwnerBroadcastScopeCurrent: () => true,
+  tapWindowBroadcast: h.catalogPush,
 }));
 
 import { tx as runDbTx } from '../../worker/opHandlers/tx';
@@ -88,6 +95,7 @@ afterAll(() => {
 describe('local-db:recent-workdirs:remove', () => {
   beforeEach(() => {
     h.handlers.clear();
+    h.catalogPush.mockClear();
     h.webContentsSend = vi.fn();
     createDb();
     registerRecentWorkdirsIpc();
@@ -106,6 +114,7 @@ describe('local-db:recent-workdirs:remove', () => {
     expect(h.webContentsSend).toHaveBeenCalledWith('local-db:recent-workdirs:changed', {
       path: '/repo/project-a',
     });
+    expect(h.catalogPush).toHaveBeenCalledExactlyOnceWith('local-db:recent-workdirs:changed', {}, h.ownerStamp);
   });
 
   it('normalizes separators and trailing slashes before deleting', async () => {
@@ -155,6 +164,7 @@ describe('local-db:recent-workdirs:remove', () => {
     })) as { deleted: boolean };
     expect(res.deleted).toBe(false);
     expect(h.webContentsSend).not.toHaveBeenCalled();
+    expect(h.catalogPush).not.toHaveBeenCalled();
   });
 
   it('rejects non-string / blank path with INVALID_PARAMS', async () => {
