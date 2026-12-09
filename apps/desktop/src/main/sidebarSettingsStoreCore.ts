@@ -42,6 +42,7 @@ interface SidebarSettingsPlatform {
     owner: DataOwnerPushStamp,
     target: 'app' | 'trusted',
   ): void;
+  projectVisibilityChanged?(owner: DataOwnerPushStamp): void;
   refreshInputDeviceTaskSlots(): Promise<unknown>;
 }
 let platform: SidebarSettingsPlatform = {
@@ -447,7 +448,10 @@ function broadcastHiddenProjectKeysChanged(
   catalogChanged = true,
 ): void {
   pushedHiddenProjectKeys = { scopeKey: activeOwnerScopeKey(), projectKeys: Array.from(projectKeys) };
-  if (catalogChanged) emitProjectCatalogChanged();
+  if (catalogChanged) {
+    emitProjectCatalogChanged();
+    platform.projectVisibilityChanged?.(ownerStamp);
+  }
   platform.broadcast(
     'sidebar-settings:hidden-project-keys-changed',
     projectKeys,
