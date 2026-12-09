@@ -6,6 +6,7 @@ import { capAppend as capAppendBase, killProcessTree } from './proc-util';
 import { PRE_RUN_HOOK_SKIP_EXIT_CODE } from './pre-run-hook-protocol.js';
 import { readPrCheckDiagnosis } from '@cindy/maker-shared/schedule-model';
 import { deviceName } from '../device-link/deviceName.js';
+import { runBoundedWorkdirOperation } from '../workdir-probe-host/index.js';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -308,7 +309,12 @@ const SPAWN_CWD_DIAGNOSIS_TIMEOUT_MS = 2_000;
 
 export async function probeSpawnWorkingDir(
   cwd: string | undefined,
-  options: { timeoutMs?: number; signal?: AbortSignal } = {},
+  options: {
+    timeoutMs?: number;
+    signal?: AbortSignal;
+    statDir?: (dir: string) => Promise<{ isDirectory(): boolean }>;
+    runBounded?: typeof runBoundedWorkdirOperation;
+  } = {},
 ): Promise<string | undefined> {
   if (!cwd?.trim() || options.signal?.aborted) return undefined;
   const target = cwd;
@@ -316,20 +322,20 @@ export async function probeSpawnWorkingDir(
     ? SPAWN_CWD_DIAGNOSIS_TIMEOUT_MS
     : Math.min(SPAWN_CWD_DIAGNOSIS_TIMEOUT_MS, Math.max(0, options.timeoutMs));
   if (budgetMs <= 0) return undefined;
+  const statDir = options.statDir ?? stat;
+  const runBounded = options.runBounded ?? runBoundedWorkdirOperation;
+  const probeKey = `pre-run-hook-spawn-cwd:${target}`;
   return new Promise<string | undefined>((resolve) => {
     let settled = false;
     const finish = (value: string | undefined): void => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
       options.signal?.removeEventListener('abort', onAbort);
       resolve(value);
     };
     const onAbort = (): void => finish(undefined);
-    const timer = setTimeout(() => finish(undefined), budgetMs);
-    timer.unref?.();
     options.signal?.addEventListener('abort', onAbort, { once: true });
-    void stat(target).then(
+    void runBounded(target, probeKey, budgetMs, () => statDir(target)).then(
       (entry) => finish(entry.isDirectory() ? undefined : `working directory is not a directory: ${target}`),
       (error: unknown) => {
         const code = (error as NodeJS.ErrnoException | null)?.code;

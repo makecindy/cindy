@@ -820,6 +820,63 @@ describe('working directory conversation recovery', () => {
     })).toBe('ordinary');
   });
 
+  it('detects a missing external worktree accessed through a symlinked parent alias without creating an empty directory', async () => {
+    const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'cindy-ext-wt-symlink-'));
+    roots.push(root);
+    const physicalBase = path.join(root, 'physical');
+    const aliasBase = path.join(root, 'alias');
+    const physicalRepo = path.join(physicalBase, 'repo');
+    const physicalWt = path.join(physicalBase, 'wt-aliased');
+    const physicalSurvivingWt = path.join(physicalBase, 'wt-surviving');
+    await fsp.mkdir(path.join(physicalRepo, '.git', 'worktrees', 'wt-aliased'), { recursive: true });
+    await fsp.mkdir(path.join(physicalRepo, '.git', 'worktrees', 'wt-surviving'), { recursive: true });
+    await fsp.mkdir(physicalSurvivingWt, { recursive: true });
+    const realBase = await fsp.realpath(physicalBase);
+    await fsp.writeFile(
+      path.join(physicalRepo, '.git', 'worktrees', 'wt-aliased', 'gitdir'),
+      `${path.join(realBase, 'wt-aliased', '.git')}\n`,
+    );
+    await fsp.writeFile(
+      path.join(physicalRepo, '.git', 'worktrees', 'wt-surviving', 'gitdir'),
+      `${path.join(realBase, 'wt-surviving', '.git')}\n`,
+    );
+    await fsp.symlink(physicalBase, aliasBase, process.platform === 'win32' ? 'junction' : 'dir');
+
+    const aliasedMissingWt = path.join(aliasBase, 'wt-aliased');
+    const aliasedMissingChild = path.join(aliasedMissingWt, 'packages', 'app');
+    const aliasedSurvivingChild = path.join(aliasBase, 'wt-surviving', 'sub', 'deleted-dir');
+
+    expect(await probeMissingExternalWorktree('sym-1', aliasedMissingWt, {
+      readSessionMeta: async () => ({ worktreePath: null, projectDir: path.join(aliasBase, 'repo') }),
+    })).toBe('worktree-missing');
+
+    expect(await probeMissingExternalWorktree('sym-2', aliasedMissingChild, {
+      readSessionMeta: async () => ({ worktreePath: null, projectDir: path.join(aliasBase, 'repo') }),
+    })).toBe('worktree-missing');
+
+    expect(await probeMissingExternalWorktree('sym-3', aliasedSurvivingChild, {
+      readSessionMeta: async () => ({ worktreePath: null, projectDir: path.join(aliasBase, 'repo') }),
+    })).toBe('ordinary');
+
+    const fallback = path.join(root, 'dialogues', 'worktree-recovery', 'sym-fallback');
+    const mkdir = vi.fn();
+    const allocate = vi.fn(async () => fallback);
+    const recovery = createWorkingDirectoryRecovery({
+      stat: (dir) => fsp.stat(dir),
+      mkdir,
+      probeExternalWorktree: (sid, dir) =>
+        probeMissingExternalWorktree(sid, dir, {
+          readSessionMeta: async () => ({ worktreePath: null, projectDir: path.join(aliasBase, 'repo') }),
+        }),
+    }, allocate);
+
+    expect(await recovery.recover('sym-task', aliasedMissingWt)).toBe(true);
+    expect(mkdir).not.toHaveBeenCalled();
+    expect(recovery.resolve('sym-task', aliasedMissingWt)).toBe(fallback);
+    await expect(fsp.stat(physicalWt)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(fsp.stat(aliasedMissingWt)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
   it('keeps concurrent worktree probes isolated across different directories and start orders', async () => {
     const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'cindy-ext-wt-concurrent-'));
     roots.push(root);

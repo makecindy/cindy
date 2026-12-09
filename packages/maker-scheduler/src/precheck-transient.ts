@@ -57,16 +57,48 @@ export const TRANSIENT_PR_CHECK_DIAGNOSIS_KINDS = ['dns', 'timeout', 'rate-limit
 const DECISIVE_PR_CHECK_DIAGNOSIS_KIND_SET: ReadonlySet<string> = new Set(DECISIVE_PR_CHECK_DIAGNOSIS_KINDS);
 const TRANSIENT_PR_CHECK_DIAGNOSIS_KIND_SET: ReadonlySet<string> = new Set(TRANSIENT_PR_CHECK_DIAGNOSIS_KINDS);
 
+export const TRANSIENT_PRECHECK_SPAWN_ERROR_CODES = [
+  'etimedout',
+  'eagain',
+  'ebusy',
+  'emfile',
+  'enfile',
+  'enomem',
+  'econnreset',
+  'epipe',
+] as const;
+
+const TRANSIENT_SPAWN_TAIL_PREFIXES = [' ', '(', '[', '=', ':'] as const;
+
+const WORKDIR_UNAVAILABLE_RE =
+  /(?:working directory does not exist|working directory is not a directory|working directory is not accessible|cannot access [\s\S]*working directory)/i;
+
+export function isTransientPrecheckSpawnError(spawnError: string | null | undefined): boolean {
+  if (typeof spawnError !== 'string' || !spawnError) return false;
+  if (WORKDIR_UNAVAILABLE_RE.test(spawnError)) return false;
+  const trimmed = spawnError.toLowerCase().replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '');
+  if (!trimmed) return false;
+  const tail = trimmed.replace(/[ .)\]]+$/, '');
+  for (const code of TRANSIENT_PRECHECK_SPAWN_ERROR_CODES) {
+    if (tail === code) return true;
+    if (trimmed.startsWith(`${code}:`) || trimmed.startsWith(`error: ${code}:`)) return true;
+    for (const prefix of TRANSIENT_SPAWN_TAIL_PREFIXES) {
+      if (tail.endsWith(`${prefix}${code}`)) return true;
+    }
+  }
+  return false;
+}
+
 export interface TransientPrecheckOutageState {
   firstUnrecoveredFiredAt: number | null;
   lastEscalatedFiredAt: number | null;
 }
 
 export function isTransientPrecheckHookFailure(
-  result: Pick<
+  result: (Pick<
     PreRunHookRunResult,
     'status' | 'aborted' | 'decision' | 'prCheckDiagnosis' | 'missingPlugin' | 'stderr'
-  > | null | undefined,
+  > & Partial<Pick<PreRunHookRunResult, 'spawnError'>>) | null | undefined,
 ): boolean {
   if (!result || result.decision !== 'block') return false;
   if (result.status === 'aborted' || result.aborted) return false;
@@ -77,6 +109,9 @@ export function isTransientPrecheckHookFailure(
     if (typeof kind === 'string' && DECISIVE_PR_CHECK_DIAGNOSIS_KIND_SET.has(kind)) {
       return TRANSIENT_PR_CHECK_DIAGNOSIS_KIND_SET.has(kind);
     }
+  }
+  if (isTransientPrecheckSpawnError(result.spawnError)) {
+    return true;
   }
   if (typeof result.stderr !== 'string' || !result.stderr) return false;
   const lower = result.stderr.toLowerCase();
@@ -110,8 +145,6 @@ export type PersistentPrecheckFailureCategory =
   | 'command-not-found'
   | 'auth-config';
 
-const WORKDIR_UNAVAILABLE_RE =
-  /(?:working directory does not exist|working directory is not a directory|working directory is not accessible|cannot access .*working directory)/i;
 const SHELL_SYNTAX_ERROR_RE = /shell syntax error in command:/i;
 const COMMAND_NOT_FOUND_RE =
   /(?:command not found|not recognized as an internal or external command|cannot find module|err_module_not_found|no such file or directory)/i;

@@ -42,10 +42,12 @@ import {
   executePreRunHook,
   findShellSyntaxError,
   formatPreRunHookFailure,
+  probeSpawnWorkingDir,
   resolveHookNodeEnv,
   resolvePreRunHookTimeoutMs,
   type PreRunHookStdinPayload,
 } from '../pre-run-hook';
+import { MainProcessWorkdirProbeClient } from '../../workdir-probe-host/MainProcessWorkdirProbeClient';
 
 const payload: PreRunHookStdinPayload = {
   event: 'schedule-pre-run',
@@ -632,6 +634,72 @@ describe('CINDY_NEXT_CHECK_AT, CINDY_PR_WEBHOOK_HEALTHY and fallback Node PATH',
       expect(preserved.env.PATH).toBe(dir);
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('probeSpawnWorkingDir bounded concurrency', () => {
+  it('deduplicates repeated hung probes for the same path and caps concurrent underlying stat calls via shared probe pool', async () => {
+    const client = new MainProcessWorkdirProbeClient({
+      log: { warn: vi.fn() },
+      maxInFlight: 2,
+    });
+    const runBounded = client.runBounded.bind(client);
+    const pendingResolvers: Array<() => void> = [];
+    let samePathStatCalls = 0;
+    const hungSameStat = () => {
+      samePathStatCalls += 1;
+      return new Promise<{ isDirectory(): boolean }>((resolve) => {
+        pendingResolvers.push(() => resolve({ isDirectory: () => true }));
+      });
+    };
+
+    try {
+      const sameTarget = '/mnt/hung-nfs/project';
+      const sameResults = await Promise.all([
+        probeSpawnWorkingDir(sameTarget, { timeoutMs: 25, statDir: hungSameStat, runBounded }),
+        probeSpawnWorkingDir(sameTarget, { timeoutMs: 25, statDir: hungSameStat, runBounded }),
+        probeSpawnWorkingDir(sameTarget, { timeoutMs: 25, statDir: hungSameStat, runBounded }),
+      ]);
+      expect(sameResults).toEqual([undefined, undefined, undefined]);
+      expect(samePathStatCalls).toBe(1);
+
+      const retryAfterTimeout = await probeSpawnWorkingDir(sameTarget, {
+        timeoutMs: 25,
+        statDir: hungSameStat,
+        runBounded,
+      });
+      expect(retryAfterTimeout).toBeUndefined();
+      expect(samePathStatCalls).toBe(1);
+
+      let distinctStatCalls = 0;
+      const hungDistinctStat = () => {
+        distinctStatCalls += 1;
+        return new Promise<{ isDirectory(): boolean }>((resolve) => {
+          pendingResolvers.push(() => resolve({ isDirectory: () => true }));
+        });
+      };
+      const distinctResults = await Promise.all([
+        probeSpawnWorkingDir('/mnt/hung-nfs/dir-a', { timeoutMs: 25, statDir: hungDistinctStat, runBounded }),
+        probeSpawnWorkingDir('/mnt/hung-nfs/dir-b', { timeoutMs: 25, statDir: hungDistinctStat, runBounded }),
+        probeSpawnWorkingDir('/mnt/hung-nfs/dir-c', { timeoutMs: 25, statDir: hungDistinctStat, runBounded }),
+      ]);
+      expect(distinctResults).toEqual([undefined, undefined, undefined]);
+      expect(samePathStatCalls + distinctStatCalls).toBeLessThanOrEqual(2);
+
+      for (const release of pendingResolvers) release();
+      await Promise.resolve();
+      const missingResult = await probeSpawnWorkingDir('/missing/recovered-check', {
+        timeoutMs: 200,
+        statDir: async () => {
+          throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+        },
+        runBounded,
+      });
+      expect(missingResult).toBe('working directory does not exist: /missing/recovered-check');
+    } finally {
+      for (const release of pendingResolvers) release();
+      client.dispose();
     }
   });
 });

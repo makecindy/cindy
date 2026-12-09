@@ -131,32 +131,45 @@ import {
   takeUnattendedPlanReviewDeclines,
 } from '../mcp-integrations/unattendedTurn.js';
 import type { ModelGroupSessionStart } from '../model-groups/sessionStart.js';
+import { runBoundedWorkdirOperation } from '../workdir-probe-host/index.js';
 
 
 const NEUTRAL_HOOK_CWD_PROBE_TIMEOUT_MS = 1_000;
 
-async function resolveNeutralPreRunHookCwd(signal?: AbortSignal): Promise<string> {
-  const candidate = os.tmpdir();
-  if (!candidate || signal?.aborted) return os.homedir();
+export async function resolveNeutralPreRunHookCwd(
+  signal?: AbortSignal,
+  options: {
+    candidateDir?: string;
+    fallbackDir?: string;
+    timeoutMs?: number;
+    statDir?: (dir: string) => Promise<{ isDirectory(): boolean }>;
+    runBounded?: typeof runBoundedWorkdirOperation;
+  } = {},
+): Promise<string> {
+  const fallback = options.fallbackDir ?? os.homedir();
+  const candidate = options.candidateDir ?? os.tmpdir();
+  if (!candidate || signal?.aborted) return fallback;
+  const timeoutMs = options.timeoutMs ?? NEUTRAL_HOOK_CWD_PROBE_TIMEOUT_MS;
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return fallback;
+  const statDir = options.statDir ?? fsStat;
+  const runBounded = options.runBounded ?? runBoundedWorkdirOperation;
+  const probeKey = `pre-run-hook-neutral-cwd:${candidate}`;
   const ok = await new Promise<boolean>((resolve) => {
     let settled = false;
     const finish = (value: boolean): void => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
       signal?.removeEventListener('abort', onAbort);
       resolve(value);
     };
     const onAbort = (): void => finish(false);
-    const timer = setTimeout(() => finish(false), NEUTRAL_HOOK_CWD_PROBE_TIMEOUT_MS);
-    timer.unref?.();
     signal?.addEventListener('abort', onAbort, { once: true });
-    void fsStat(candidate).then(
+    void runBounded(candidate, probeKey, timeoutMs, () => statDir(candidate)).then(
       (entry) => finish(entry.isDirectory()),
       () => finish(false),
     );
   });
-  return ok ? candidate : os.homedir();
+  return ok ? candidate : fallback;
 }
 
 const ALLOWED_EFFORT = new Set<string>([

@@ -59,6 +59,8 @@ vi.mock('../runners/_shared', () => ({
 }));
 
 import { MakerScheduleRunner } from '../runner.desktop';
+import { resolveNeutralPreRunHookCwd } from '../runner';
+import { MainProcessWorkdirProbeClient } from '../../workdir-probe-host/MainProcessWorkdirProbeClient';
 
 function baseSchedule(overrides: Partial<Schedule> = {}): Schedule {
   return {
@@ -885,6 +887,9 @@ describe('MakerScheduleRunner pre-run hook cwd 解析', () => {
     });
 
     it('decouples cwd-independent PR gate hooks from missing bound workdirs on skip and restores target only after exit 0', async () => {
+      const savedNodeOptions = process.env.NODE_OPTIONS;
+      delete process.env.NODE_OPTIONS;
+      try {
       const { tempRoot, ownerRoot } = await setupOwnerRoot();
       const sessionId = 'pr-decoupled-owner';
       const missingExternalDir = path.join(tempRoot, 'removed-pr-worktree-17287');
@@ -937,9 +942,16 @@ describe('MakerScheduleRunner pre-run hook cwd 解析', () => {
         expect.objectContaining({ cwd: expectedFallback }),
       );
       expect(maker.createSession).not.toHaveBeenCalled();
+      } finally {
+        if (savedNodeOptions === undefined) delete process.env.NODE_OPTIONS;
+        else process.env.NODE_OPTIONS = savedNodeOptions;
+      }
     });
 
     it('re-validates decoupled PR target admission after hook exit 0 before restoring or waking the bound session', async () => {
+      const savedNodeOptions = process.env.NODE_OPTIONS;
+      delete process.env.NODE_OPTIONS;
+      try {
       const { tempRoot } = await setupOwnerRoot();
       const sessionId = 'pr-decoupled-retired-mid-hook';
       const missingExternalDir = path.join(tempRoot, 'removed-pr-worktree-mid-hook');
@@ -982,6 +994,76 @@ describe('MakerScheduleRunner pre-run hook cwd 解析', () => {
       await expect(runner.fire(prSchedule, createFireContext())).resolves.toMatchObject({ skipped: true });
       expect(workingDirectoryRecovery.isFallback(sessionId, missingExternalDir)).toBe(false);
       expect(maker.createSession).not.toHaveBeenCalled();
+      } finally {
+        if (savedNodeOptions === undefined) delete process.env.NODE_OPTIONS;
+        else process.env.NODE_OPTIONS = savedNodeOptions;
+      }
+    });
+
+    it('bounds and deduplicates neutral hook cwd stat probes across aborted and timed-out callers', async () => {
+      const client = new MainProcessWorkdirProbeClient({
+        log: { warn: vi.fn() },
+        maxInFlight: 2,
+      });
+      const runBounded = client.runBounded.bind(client);
+      const pendingResolvers: Array<() => void> = [];
+      let statCalls = 0;
+      const hungStat = () => {
+        statCalls += 1;
+        return new Promise<{ isDirectory(): boolean }>((resolve) => {
+          pendingResolvers.push(() => resolve({ isDirectory: () => true }));
+        });
+      };
+
+      try {
+        for (let batch = 0; batch < 3; batch += 1) {
+          const controller = new AbortController();
+          const pending = Promise.all(
+            Array.from({ length: 8 }, () =>
+              resolveNeutralPreRunHookCwd(controller.signal, {
+                candidateDir: '/mnt/hung-tmpdir',
+                fallbackDir: '/fallback/home',
+                timeoutMs: 25,
+                statDir: hungStat,
+                runBounded,
+              }),
+            ),
+          );
+          controller.abort();
+          const resolved = await pending;
+          expect(resolved).toEqual(Array(8).fill('/fallback/home'));
+        }
+        expect(statCalls).toBe(1);
+
+        const distinct = await Promise.all([
+          resolveNeutralPreRunHookCwd(undefined, {
+            candidateDir: '/mnt/hung-tmpdir-a',
+            fallbackDir: '/fallback/home',
+            timeoutMs: 25,
+            statDir: hungStat,
+            runBounded,
+          }),
+          resolveNeutralPreRunHookCwd(undefined, {
+            candidateDir: '/mnt/hung-tmpdir-b',
+            fallbackDir: '/fallback/home',
+            timeoutMs: 25,
+            statDir: hungStat,
+            runBounded,
+          }),
+          resolveNeutralPreRunHookCwd(undefined, {
+            candidateDir: '/mnt/hung-tmpdir-c',
+            fallbackDir: '/fallback/home',
+            timeoutMs: 25,
+            statDir: hungStat,
+            runBounded,
+          }),
+        ]);
+        expect(distinct).toEqual(['/fallback/home', '/fallback/home', '/fallback/home']);
+        expect(statCalls).toBeLessThanOrEqual(2);
+      } finally {
+        for (const release of pendingResolvers) release();
+        client.dispose();
+      }
     });
   });
 });

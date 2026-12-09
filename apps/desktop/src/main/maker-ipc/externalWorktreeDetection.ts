@@ -31,18 +31,41 @@ function normalizeComparablePath(dir: string): string {
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
-function sameNormalizedPath(a: string, b: string): boolean {
-  return normalizeComparablePath(a) === normalizeComparablePath(b);
-}
-
-function isStrictDescendantPath(candidate: string, ancestor: string): boolean {
-  const rel = path.relative(normalizeComparablePath(ancestor), normalizeComparablePath(candidate));
+function isStrictDescendantComparable(candidateComparable: string, ancestorComparable: string): boolean {
+  const rel = path.relative(ancestorComparable, candidateComparable);
   return rel !== '' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
 }
 
 function isMissingFsError(error: unknown): boolean {
   const code = (error as NodeJS.ErrnoException | null)?.code;
   return code === 'ENOENT' || code === 'ENOTDIR';
+}
+
+async function resolveCanonicalComparablePath(
+  rawPath: string,
+  deadline: number,
+): Promise<{ status: 'ok'; canonicalPath: string; comparablePath: string } | { status: 'unavailable' }> {
+  let probe = path.resolve(rawPath);
+  const missingSegments: string[] = [];
+  for (;;) {
+    if (Date.now() >= deadline) return { status: 'unavailable' };
+    try {
+      const real = await fsp.realpath(probe);
+      const canonicalPath = missingSegments.length > 0
+        ? path.join(real, ...missingSegments.reverse())
+        : real;
+      const comparablePath = process.platform === 'win32'
+        ? canonicalPath.toLowerCase()
+        : canonicalPath;
+      return { status: 'ok', canonicalPath, comparablePath };
+    } catch (error) {
+      if (!isMissingFsError(error)) return { status: 'unavailable' };
+      const parent = path.dirname(probe);
+      if (parent === probe) return { status: 'unavailable' };
+      missingSegments.push(path.basename(probe));
+      probe = parent;
+    }
+  }
 }
 
 async function readPrefixUtf8(
@@ -191,19 +214,26 @@ export async function probeMissingExternalWorktree(
   try {
     return await runBounded(resolvedTarget, Symbol('external-git-worktree-probe'), remainingMs, async () => {
       if (Date.now() >= deadline) return 'unavailable';
+      const canonicalTarget = await resolveCanonicalComparablePath(resolvedTarget, deadline);
+      if (canonicalTarget.status !== 'ok') return 'unavailable';
+
       if (meta?.worktreePath?.trim()) {
         const wtRoot = path.resolve(meta.worktreePath);
-        if (sameNormalizedPath(resolvedTarget, wtRoot)) return 'worktree-missing';
-        if (isStrictDescendantPath(resolvedTarget, wtRoot)) {
-          return await checkWorktreeRootMissing(wtRoot, deadline);
+        const canonicalWt = await resolveCanonicalComparablePath(wtRoot, deadline);
+        if (canonicalWt.status !== 'ok') return 'unavailable';
+        if (canonicalTarget.comparablePath === canonicalWt.comparablePath) return 'worktree-missing';
+        if (isStrictDescendantComparable(canonicalTarget.comparablePath, canonicalWt.comparablePath)) {
+          return await checkWorktreeRootMissing(canonicalWt.canonicalPath, deadline);
         }
       }
 
       const parent1 = path.dirname(resolvedTarget);
       const parent2 = path.dirname(parent1);
+      const canonicalParent1 = path.dirname(canonicalTarget.canonicalPath);
+      const canonicalParent2 = path.dirname(canonicalParent1);
       const candidateRepos: string[] = [];
       const seenRepos = new Set<string>();
-      for (const raw of [meta?.projectDir, parent1, parent2]) {
+      for (const raw of [meta?.projectDir, parent1, parent2, canonicalParent1, canonicalParent2]) {
         if (!raw?.trim()) continue;
         const resolved = path.resolve(raw);
         if (path.dirname(resolved) === resolved) continue;
@@ -223,11 +253,15 @@ export async function probeMissingExternalWorktree(
           continue;
         }
         if (resolvedGit.status !== 'ok') continue;
-        const commonKey = normalizeComparablePath(resolvedGit.commonGitDir);
-        if (seenCommonGitDirs.has(commonKey)) continue;
-        seenCommonGitDirs.add(commonKey);
+        const canonicalCommon = await resolveCanonicalComparablePath(resolvedGit.commonGitDir, deadline);
+        if (canonicalCommon.status !== 'ok') {
+          sawIncomplete = true;
+          continue;
+        }
+        if (seenCommonGitDirs.has(canonicalCommon.comparablePath)) continue;
+        seenCommonGitDirs.add(canonicalCommon.comparablePath);
 
-        const worktreesDir = path.join(resolvedGit.commonGitDir, 'worktrees');
+        const worktreesDir = path.join(canonicalCommon.canonicalPath, 'worktrees');
         let entries: string[];
         try {
           entries = await fsp.readdir(worktreesDir);
@@ -253,9 +287,14 @@ export async function probeMissingExternalWorktree(
           const registeredRoot = path.basename(resolvedGitFile).toLowerCase() === '.git'
             ? path.dirname(resolvedGitFile)
             : resolvedGitFile;
-          if (sameNormalizedPath(resolvedTarget, registeredRoot)) return 'worktree-missing';
-          if (isStrictDescendantPath(resolvedTarget, registeredRoot)) {
-            return await checkWorktreeRootMissing(registeredRoot, deadline);
+          const canonicalRegistered = await resolveCanonicalComparablePath(registeredRoot, deadline);
+          if (canonicalRegistered.status !== 'ok') {
+            sawIncomplete = true;
+            continue;
+          }
+          if (canonicalTarget.comparablePath === canonicalRegistered.comparablePath) return 'worktree-missing';
+          if (isStrictDescendantComparable(canonicalTarget.comparablePath, canonicalRegistered.comparablePath)) {
+            return await checkWorktreeRootMissing(canonicalRegistered.canonicalPath, deadline);
           }
         }
       }

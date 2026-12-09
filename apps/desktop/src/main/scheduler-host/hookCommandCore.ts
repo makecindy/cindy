@@ -303,8 +303,12 @@ const PR_GATE_NUMERIC_FLAGS = new Set([
   '--max-silence-hours',
 ]);
 
-function tokenizeSimpleHookCommand(command: string): string[] | null {
+function tokenizeSimpleHookCommand(
+  command: string,
+  platform: NodeJS.Platform = process.platform,
+): string[] | null {
   if (!command || /[\r\n$`]/.test(command)) return null;
+  if (platform === 'win32' && command.includes('%')) return null;
   const tokens: string[] = [];
   let current = '';
   let inToken = false;
@@ -322,6 +326,9 @@ function tokenizeSimpleHookCommand(command: string): string[] | null {
     if (quote === '"') {
       if (ch === '"') {
         quote = null;
+      } else if (platform === 'win32') {
+        if (ch === '\\' && command[i + 1] === '"') return null;
+        current += ch;
       } else if (ch === '\\' && i + 1 < command.length && (command[i + 1] === '"' || command[i + 1] === '\\')) {
         current += command[i + 1]!;
         i += 1;
@@ -339,12 +346,19 @@ function tokenizeSimpleHookCommand(command: string): string[] | null {
       continue;
     }
     if (';|&<>()'.includes(ch)) return null;
-    if (ch === "'" || ch === '"') {
+    if (platform === 'win32' && ch === '^') return null;
+    if (ch === "'") {
+      if (platform === 'win32') return null;
       quote = ch;
       inToken = true;
       continue;
     }
-    if (ch === '\\' && process.platform !== 'win32') {
+    if (ch === '"') {
+      quote = ch;
+      inToken = true;
+      continue;
+    }
+    if (ch === '\\' && platform !== 'win32') {
       if (i + 1 >= command.length) return null;
       current += command[i + 1]!;
       i += 1;
@@ -359,26 +373,51 @@ function tokenizeSimpleHookCommand(command: string): string[] | null {
   return tokens;
 }
 
-function pathBasenameAny(filePath: string): string {
-  const parts = filePath.split(/[\\/]/).filter(Boolean);
+function isCwdIndependentAbsolutePath(value: string, platform: NodeJS.Platform): boolean {
+  if (platform === 'win32') {
+    return /^[A-Za-z]:[\\/]/.test(value) || /^\\\\[^\\/]+[\\/][^\\/]+/.test(value);
+  }
+  return value.startsWith('/');
+}
+
+function pathBasenameForPlatform(filePath: string, platform: NodeJS.Platform): string {
+  const parts = (platform === 'win32' ? filePath.split(/[\\/]/) : filePath.split('/')).filter(Boolean);
   return (parts[parts.length - 1] ?? '').toLowerCase();
+}
+
+function readEnvValue(
+  env: NodeJS.ProcessEnv,
+  name: string,
+  platform: NodeJS.Platform,
+): string | undefined {
+  const direct = env[name];
+  if (typeof direct === 'string') return direct;
+  if (platform !== 'win32') return undefined;
+  const upper = name.toUpperCase();
+  for (const [key, value] of Object.entries(env)) {
+    if (key.toUpperCase() === upper && typeof value === 'string') return value;
+  }
+  return undefined;
 }
 
 export function isCwdIndependentPrGateCommand(
   command: string,
   env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
 ): boolean {
-  if (env.PR_SNAPSHOT_SCRIPT?.trim()) return false;
-  const envStateDir = env.CINDY_PR_STATE_DIR?.trim();
-  if (envStateDir && !isAbsoluteHookPath(envStateDir)) return false;
+  if (readEnvValue(env, 'PR_SNAPSHOT_SCRIPT', platform)?.trim()) return false;
+  const envStateDir = readEnvValue(env, 'CINDY_PR_STATE_DIR', platform)?.trim();
+  if (envStateDir && !isCwdIndependentAbsolutePath(envStateDir, platform)) return false;
+  if (readEnvValue(env, 'NODE_OPTIONS', platform)?.trim()) return false;
 
-  const tokens = tokenizeSimpleHookCommand(command.trim());
+  const tokens = tokenizeSimpleHookCommand(command.trim(), platform);
   if (!tokens || tokens.length < 3) return false;
   if (!/^(?:node|xdt-node)$/i.test(tokens[0]!)) return false;
 
   const firstScript = tokens[1]!;
-  if (!isAbsoluteHookPath(firstScript)) return false;
-  const firstBase = pathBasenameAny(firstScript);
+  if (!isCwdIndependentAbsolutePath(firstScript, platform)) return false;
+  if (platform === 'win32' ? /[\\/]$/.test(firstScript) : firstScript.endsWith('/')) return false;
+  const firstBase = pathBasenameForPlatform(firstScript, platform);
   let argIndex: number;
   if (firstBase === 'pr-node.cjs') {
     if (tokens.length < 4 || tokens[2] !== 'pr-heartbeat-gate.mjs') return false;
@@ -408,7 +447,7 @@ export function isCwdIndependentPrGateCommand(
     }
     if (token === '--state-dir') {
       const value = tokens[++i];
-      if (!value || !isAbsoluteHookPath(value)) return false;
+      if (!value || !isCwdIndependentAbsolutePath(value, platform)) return false;
       continue;
     }
     if (PR_GATE_NUMERIC_FLAGS.has(token)) {

@@ -547,6 +547,12 @@ test('Host real createInputQueue assembly recovers missing non-managed dir on fr
 });
 
 test('Host decouples cwd-independent PR gate hooks from missing bound workdirs without allocating fallback on skip', async (t) => {
+  const savedNodeOptions = process.env.NODE_OPTIONS;
+  delete process.env.NODE_OPTIONS;
+  t.after(() => {
+    if (savedNodeOptions === undefined) delete process.env.NODE_OPTIONS;
+    else process.env.NODE_OPTIONS = savedNodeOptions;
+  });
   const sessionId = 'host-decoupled-pr-1';
   const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-decoupled-pr-'));
   t.after(async () => {

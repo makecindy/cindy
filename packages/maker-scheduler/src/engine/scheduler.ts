@@ -3630,7 +3630,14 @@ export class Scheduler extends EventEmitter {
     excludeRunId?: string,
   ): Promise<boolean> {
     try {
-      const runs = await this.storage.listRuns(scheduleId, 10);
+      if (this.storage.ownsPersistedPersistentBackoff) {
+        return await this.storage.ownsPersistedPersistentBackoff(
+          scheduleId,
+          expectedNextFireAt,
+          excludeRunId,
+        );
+      }
+      const runs = await this.storage.listRuns(scheduleId, Number.MAX_SAFE_INTEGER);
       for (const run of runs) {
         if (excludeRunId && run.id === excludeRunId) continue;
         const hook = run.preRunHookResult;

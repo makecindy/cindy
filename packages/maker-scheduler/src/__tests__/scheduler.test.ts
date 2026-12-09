@@ -10381,6 +10381,53 @@ describe('persistent pre-run hook failure bounded exponential backoff', () => {
       exitCode: 2,
     })).toBeNull();
 
+    for (const code of ['ETIMEDOUT', 'EAGAIN', 'EBUSY', 'EMFILE', 'ENFILE', 'ENOMEM', 'ECONNRESET', 'EPIPE']) {
+      const transientSpawn = { ...base, exitCode: null, spawnError: `spawn /bin/sh ${code}` };
+      expect(isTransientPrecheckHookFailure(transientSpawn)).toBe(true);
+      expect(classifyPersistentPrecheckHookFailure(transientSpawn)).toBeNull();
+      const uvTransientSpawn = {
+        ...base,
+        exitCode: null,
+        spawnError: `${code}: resource temporarily unavailable, spawn '/bin/sh'`,
+      };
+      expect(isTransientPrecheckHookFailure(uvTransientSpawn)).toBe(true);
+      expect(classifyPersistentPrecheckHookFailure(uvTransientSpawn)).toBeNull();
+    }
+    const workdirNamedLikeErrno = {
+      ...base,
+      exitCode: null,
+      spawnError: 'working directory does not exist: /tmp/EAGAIN',
+    };
+    expect(isTransientPrecheckHookFailure(workdirNamedLikeErrno)).toBe(false);
+    expect(classifyPersistentPrecheckHookFailure(workdirNamedLikeErrno)).toBe('workdir-unavailable');
+    const multilineWorkdirNamedLikeErrno = {
+      ...base,
+      exitCode: null,
+      spawnError: 'cannot access /foo\nworking directory EAGAIN',
+    };
+    expect(isTransientPrecheckHookFailure(multilineWorkdirNamedLikeErrno)).toBe(false);
+    expect(classifyPersistentPrecheckHookFailure(multilineWorkdirNamedLikeErrno)).toBe('workdir-unavailable');
+    const hyphenPathSpawn = {
+      ...base,
+      exitCode: null,
+      spawnError: 'spawn /tmp/cannot access-working directory EAGAIN',
+    };
+    expect(isTransientPrecheckHookFailure(hyphenPathSpawn)).toBe(true);
+    expect(classifyPersistentPrecheckHookFailure(hyphenPathSpawn)).toBeNull();
+    for (const nonTransientSpawnError of [
+      'spawn /tmp/EAGAIN/nonexistent-review-shell ENOENT',
+      'spawn /tmp/my EAGAIN ENOENT',
+      'spawn /tmp/EAGAIN',
+    ]) {
+      const exeNamedLikeErrno = {
+        ...base,
+        exitCode: null,
+        spawnError: nonTransientSpawnError,
+      };
+      expect(isTransientPrecheckHookFailure(exeNamedLikeErrno)).toBe(false);
+      expect(classifyPersistentPrecheckHookFailure(exeNamedLikeErrno)).toBe('spawn-error');
+    }
+
     expect(computePersistentPrecheckBackoffMs(1)).toBeUndefined();
     expect(computePersistentPrecheckBackoffMs(2)).toBeUndefined();
     expect(computePersistentPrecheckBackoffMs(3)).toBe(15 * 60_000);
@@ -10732,6 +10779,135 @@ describe('persistent pre-run hook failure bounded exponential backoff', () => {
       expect(runs[0]?.preRunHookResult?.persistentBackoffUntil).toBeUndefined();
     } finally {
       await h.scheduler.stop();
+    }
+  });
+
+  it('does not trigger persistent backoff for transient spawnError errnos like ETIMEDOUT or EAGAIN', async () => {
+    const startMs = Date.UTC(2026, 0, 1, 0, 0, 0);
+    const errors = ['spawn /bin/sh ETIMEDOUT', 'spawn /bin/sh ETIMEDOUT', 'spawn /bin/sh ETIMEDOUT', 'spawn /bin/sh EAGAIN'];
+    let idx = 0;
+    const h = makeHarness({
+      runnerImpl: async (_sch, ctx) => {
+        const spawnError = errors[idx % errors.length]!;
+        idx += 1;
+        await ctx.onPreRunHookCompleted?.({
+          status: 'failed',
+          decision: 'block',
+          exitCode: null,
+          durationMs: 10,
+          stdout: '',
+          stderr: '',
+          stdoutTruncated: false,
+          stderrTruncated: false,
+          timedOut: false,
+          aborted: false,
+          spawnError,
+          error: spawnError,
+        });
+        throw new Error(`pre-run hook failed: ${spawnError}`);
+      },
+    });
+    h.clock.setTo(startMs);
+    await h.scheduler.start();
+    try {
+      const sch = await h.scheduler.create({
+        ...baseInput,
+        intervalMs: 5 * 60_000,
+        preRunHook: { command: 'node /skills/check.mjs' },
+      });
+      for (let i = 0; i < 4; i += 1) {
+        const cur = (await h.storage.get(sch.id))!;
+        h.clock.setTo(cur.nextFireAt!);
+        await h.scheduler.tick();
+        const after = (await h.storage.get(sch.id))!;
+        expect(after.nextFireAt! - after.lastFinishedAt!).toBe(5 * 60_000);
+      }
+    } finally {
+      await h.scheduler.stop();
+    }
+  });
+
+  it('rearms persisted persistent backoff across restart even after 12 intervening hostOnly runs', async () => {
+    const startMs = Date.UTC(2026, 0, 1, 0, 0, 0);
+    const storage = new InMemoryStorage();
+    const clock = new FakeClock();
+    clock.setTo(startMs);
+    let mode: 'fail' | 'hostOnly' | 'skip' = 'fail';
+    const baseHook = {
+      durationMs: 10,
+      stdout: '',
+      stderr: '',
+      stdoutTruncated: false,
+      stderrTruncated: false,
+      timedOut: false,
+      aborted: false,
+    };
+    const runner: ScheduleRunner = {
+      fire: async (_sch, ctx) => {
+        if (mode === 'fail') {
+          await ctx.onPreRunHookCompleted?.({
+            ...baseHook,
+            status: 'failed',
+            decision: 'block',
+            exitCode: null,
+            spawnError: 'working directory does not exist: /removed',
+            error: 'working directory does not exist: /removed',
+          });
+          throw new Error('pre-run hook failed: working directory does not exist');
+        }
+        if (mode === 'hostOnly') {
+          await ctx.onPreRunHookCompleted?.({
+            ...baseHook,
+            status: 'failed',
+            decision: 'block',
+            exitCode: null,
+            automationHost: { reason: 'HOST_UNAVAILABLE', hostOnly: true },
+          });
+          throw new Error('host unavailable');
+        }
+        await ctx.onPreRunHookCompleted?.({
+          ...baseHook,
+          status: 'skipped',
+          decision: 'skip',
+          exitCode: 2,
+          checkSucceeded: true,
+        });
+        return { sessionId: '', skipped: true };
+      },
+    };
+
+    const s1 = new Scheduler({ storage, runner, clock });
+    await s1.start();
+    const sch = await s1.create({
+      ...baseInput,
+      intervalMs: 5 * 60_000,
+      preRunHook: { command: 'node /skills/check.mjs' },
+    });
+    for (let i = 0; i < 3; i += 1) {
+      const cur = (await storage.get(sch.id))!;
+      clock.setTo(cur.nextFireAt!);
+      await s1.tick();
+    }
+    const backedOff = (await storage.get(sch.id))!;
+    expect(backedOff.nextFireAt! - backedOff.lastFinishedAt!).toBe(15 * 60_000);
+
+    mode = 'hostOnly';
+    for (let i = 0; i < 12; i += 1) {
+      clock.advance(1_000);
+      await s1.runNow(sch.id);
+    }
+    await s1.stop();
+
+    const s2 = new Scheduler({ storage, runner, clock });
+    await s2.start();
+    try {
+      expect((await storage.get(sch.id))!.nextFireAt).toBe(backedOff.nextFireAt);
+      mode = 'skip';
+      await s2.runNow(sch.id);
+      const recovered = (await storage.get(sch.id))!;
+      expect(recovered.nextFireAt! - clock.now()).toBe(5 * 60_000);
+    } finally {
+      await s2.stop();
     }
   });
 });
