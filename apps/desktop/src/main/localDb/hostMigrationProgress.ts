@@ -20,12 +20,11 @@ export async function readHostMigration(config: MigrationConfig, signal: AbortSi
     const instanceId = instance();
     if (!instanceId) {
       if (!config.waitForAttachment) throw new UnsupportedMigrationProgress('Migration attachment unavailable');
-      const fallback = receive && setTimeout(() => receive({ seq: 0, progress: null, done: false, waiting: true }), 5000);
       try { await config.waitForAttachment(signal); }
       catch (error) {
         if (signal.reason?.name === 'TimeoutError') throw new UnsupportedMigrationProgress('Migration attachment unavailable after timeout');
         throw error;
-      } finally { if (fallback) clearTimeout(fallback); }
+      }
       continue;
     }
     const lifetime = config.instanceId ? undefined : config.attachmentSignal?.();
@@ -34,13 +33,15 @@ export async function readHostMigration(config: MigrationConfig, signal: AbortSi
       signal.throwIfAborted();
       if (!attached()) throw new Error('Host attachment changed');
     };
+    let sawProgress = false;
     try {
       const result = await readBoundMigration(config, instanceId, lifetime ? AbortSignal.any([signal, lifetime]) : signal,
-        check, current, receive);
+        check, current, receive && (frame => { sawProgress ||= !!frame.progress; receive(frame); }));
       if (!receive) check();
       return result;
     } catch (error) {
       if (signal.aborted || attached()) throw error;
+      if (receive && !sawProgress) throw new Error('Migration attachment lost before first progress');
       receive?.({ seq: 0, progress: null, done: false });
     }
   }
@@ -108,16 +109,36 @@ async function readBoundMigration(config: MigrationConfig, instanceId: string, s
 export async function observeHostMigration(config: MigrationConfig, signal: AbortSignal,
   current: (scope: MigrationScope) => boolean, send: (frame: MigrationFrame) => void) {
   let seq = 0;
+  let waiting = false;
+  const release = () => {
+    waiting = true;
+    if (!signal.aborted) send({ progress: null, done: false, waiting, seq: ++seq });
+  };
+  let deadline: ReturnType<typeof setTimeout> | undefined = setTimeout(release, 5000);
+  try {
+    await observeFrames(config, signal, current, frame => {
+      if (frame.progress || frame.done || frame.unavailable) {
+        clearTimeout(deadline);
+        deadline = undefined;
+        waiting = false;
+      } else deadline ??= setTimeout(release, 5000);
+      send({ ...frame, waiting, seq: ++seq });
+    });
+  } finally { clearTimeout(deadline); }
+}
+
+async function observeFrames(config: MigrationConfig, signal: AbortSignal, current: (scope: MigrationScope) => boolean,
+  send: (frame: MigrationFrame) => void) {
   for (let attempt = 1; !signal.aborted; attempt++) {
     try {
-      await readHostMigration(config, signal, current, frame => send({ ...frame, seq: ++seq }));
+      await readHostMigration(config, signal, current, send);
       return;
     } catch (error) {
       if (signal.aborted) return;
       if (attempt >= 5 || error instanceof UnsupportedMigrationProgress) break;
-      send({ progress: null, done: false, seq: ++seq });
+      send({ progress: null, done: false, seq: 0 });
       await delay(250 * attempt, undefined, { signal });
     }
   }
-  if (!signal.aborted) send({ progress: null, done: false, unavailable: true, seq: ++seq });
+  if (!signal.aborted) send({ progress: null, done: false, unavailable: true, seq: 0 });
 }

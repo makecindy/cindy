@@ -127,12 +127,14 @@ it('drops a queued old progress or finish after the receiving Splash changes sub
   expect(screen.queryByTestId('splash-panel')).toBeNull();
 });
 
-it.each([false, 'false', 503])('releases failed streams and bind errors (fixture=%j)', async done => {
+it.each([false, 'false', 503, 'detach'])('releases failed streams and bind errors (fixture=%j)', async done => {
   let binds = 0;
   let open = 0;
+  let lifetime = new AbortController();
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
     if (String(url).endsWith(route.bind)) {
       if (++binds > 5) return new Response(null, { status: 204 });
+      if (done === 'detach') { lifetime.abort(); lifetime = new AbortController(); }
       if (done === 503) {
         open++;
         return new Response(new ReadableStream({ cancel() { open--; } }), { status: 503 });
@@ -143,7 +145,7 @@ it.each([false, 'false', 503])('releases failed streams and bind errors (fixture
     return new Response('data: ' + JSON.stringify({ seq: 1, progress: null, done }) + '\n\n');
   });
   const send = vi.fn();
-  await observeHostMigration({ baseUrl: 'http://127.0.0.1', token: 'fixture', instanceId: 'pinned' },
+  await observeHostMigration({ baseUrl: 'http://127.0.0.1', token: 'fixture', confirmedInstance: () => 'pinned', attachmentSignal: () => lifetime.signal },
     new AbortController().signal, () => true, send);
   expect(binds).toBe(5);
   expect(open).toBe(0);
