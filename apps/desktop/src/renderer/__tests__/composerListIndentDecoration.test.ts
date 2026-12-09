@@ -188,6 +188,22 @@ describe('buildListIndentDecorations', () => {
     expect(found[1].to).toBe(18);
   });
 
+  it.each(['\n', '\r\n', '\r'])('keeps literal %j breaks outside hanging indents', (separator) => {
+    const pasted = ['1、清单 2026/12/11', '  （1）甲', '  （2)乙', '', '2、验收'].join(separator);
+    const ed = makeEditor([pasted]);
+    expect(buildListIndentDecorations(ed.state.doc).find()).toHaveLength(0);
+    expect(ed.state.doc.textContent).toBe(pasted);
+
+    ed.commands.setContent({
+      type: 'doc',
+      content: [{
+        type: 'paragraph',
+        content: [{ type: 'text', text: pasted }, { type: 'hardBreak' }, { type: 'text', text: '- next' }],
+      }],
+    });
+    expect(indentSpans(ed)).toEqual(['- next']);
+  });
+
   it('decorates a prefix-only line (即时反馈:刚打完 `1. ` 就缩进)', () => {
     const ed = makeEditor(['1. ']);
     expect(buildListIndentDecorations(ed.state.doc).find()).toHaveLength(1);

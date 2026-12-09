@@ -12357,6 +12357,7 @@
         "hook-generation": "自动化脚本",
         "automation-verification": "导入验证",
         "plugin-text": "法器文字请求",
+        "decisions": "决策模型",
         "voice-dialogue": "语音交谈",
         "voice-exit": "判断结束语音",
         "voice-refinement": "语音润饰",
@@ -13976,7 +13977,15 @@
         "placeholderQueueRunning": "所言将带予方发言之{{name}}…",
         "tooManyAttachments": "附件过多，每讯至多 {{max}} 件",
         "attachmentsFailed": "附件未能遣出，请察其卷尚存否，或去之再试",
-        "folderNotSupported": "卷匣不可作附件，请择其中之卷"
+        "folderNotSupported": "卷匣不可作附件，请择其中之卷",
+        "topicPlaceholder": "启一新题…",
+        "topicTitlePlaceholder": "题名（可选）",
+        "topicTitleLabel": "题名",
+        "addTopicTitle": "增题名",
+        "removeTopicTitle": "去题名",
+        "topicPostManagersOnly": "唯群长与管事可启新题，可入既有之题与议。",
+        "newTopic": "新启一题",
+        "closeNewTopic": "敛此撰框"
       },
       "outbox": {
         "sending": "方遣…",
@@ -14014,7 +14023,11 @@
         "planDone_one": "{{count}} 步皆毕，大功告成",
         "planDone_other": "{{count}} 步皆毕，大功告成",
         "planDoneGeneric": "分工告成",
-        "endTalk": "终"
+        "endTalk": "终",
+        "deleteMessage": "删去",
+        "deleteMessageTitle": "删去此言？",
+        "deleteMessageHint": "删后合群皆不见此言。",
+        "deleteMessageFailed": "删言未果。"
       },
       "notice": {
         "memberJoined": "{{name}}入群议",
@@ -14144,7 +14157,11 @@
         "lastOwner": "请先转让群主或解散群议，再退出。",
         "allBotsMentionDisabled": "群主尚未启 @诸同伴。",
         "allHumansMentionForbidden": "惟群主与管事可 @所有人。",
-        "turnAlreadyStarted": "此同伴已始行，不可略过"
+        "turnAlreadyStarted": "此同伴已始行，不可略过",
+        "topicPostForbidden": "唯群长与管事可启新题。",
+        "threadShareForbidden": "既为话题之制，不可复贴回主堂。",
+        "topicRootDeleted": "原题已删，不可续言。",
+        "messageDeleteForbidden": "无权删此一言。"
       },
       "organizer": "主事",
       "plan": {
@@ -14617,7 +14634,19 @@
               "pausedNotice": "已连续回复群友 {{count}} 次，当前暂停回复群友。",
               "resume": "恢复"
             }
-          }
+          },
+          "topicModeSection": "话题之制",
+          "topicMode": "话题之制",
+          "topicModeHint": "主堂每一发皆成一题，诸议尽归其内。群长与管事可随时改易。",
+          "topicModeSwitchTitle": "改作话题之制？",
+          "topicModeSwitchHint": "为免大群应答纷繁，改制之时并设无 @ 唯点名乃应。日后仍可改之。",
+          "topicModeSwitchConfirm": "改作话题之制",
+          "topicPostPermission": "孰可启新题",
+          "topicPostPermissionAll": "合群皆可",
+          "topicPostPermissionManagers": "唯群长与管事",
+          "topicPostPermissionAllHint": "合群皆可启新题。",
+          "topicPostPermissionManagersHint": "唯群长与管事可启新题，余者仍可于既成之题内答议。",
+          "replyModeTopicAllNote": "话题之制下，无 @ 自动应答唯施于新题首帖；题内续议仍须点名或引语。"
         }
       },
       "lifecycle": {
@@ -14656,6 +14685,11 @@
         "many_other": "{{count}} 语未复",
         "inlineMany": "{{names}} 等 {{count}} 伴未克作复",
         "dismissAll": "尽释"
+      },
+      "topicCard": {
+        "replyTopic": "续议此题",
+        "expand": "展阅",
+        "collapse": "收卷"
       }
     },
     "joined": {
@@ -16102,7 +16136,9 @@
           "telegramOfficialBot": "Telegram 官方 bot"
         },
         "dispatch": {
-          "dirUnmapped": "此差事所在之目录已不属任何一案，此讯未行。请于侧栏将其目录增为一案，再遣一次。"
+          "dirUnmapped": "此差事所在之目录已不属任何一案，此讯未行。请于侧栏将其目录增为一案，再遣一次。",
+          "preparingWorktree": "方备 worktree…",
+          "preparingWorktreeProgress": "方备 worktree（{{percent}}%）…"
         }
       },
       "wecom": {
