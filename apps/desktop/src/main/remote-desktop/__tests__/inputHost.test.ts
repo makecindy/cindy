@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DesktopInputHost, readDesktopLockState } from '../inputHost';
 import { x11InputGeometry, isX11Desktop } from '../linuxInput';
 import { HUMAN_INPUT_QUIET_MS, withAgentDesktopInput } from '../inputOwnership';
-import { openWindowsDesktopConnection } from '../windowsHost';
+import { openWindowsDesktopConnection, readWindowsDesktopSupport } from '../windowsHost';
 
 const platform = process.platform;
 afterEach(() => {
@@ -192,7 +192,6 @@ describe('native input lifecycle', () => {
   });
   it('keeps the Windows service path on the lock screen instead of an unelevated helper', async () => {
     Object.defineProperty(process, 'platform', { value: 'win32' });
-    const { readWindowsDesktopSupport } = await import('../windowsHost');
     vi.mocked(readWindowsDesktopSupport).mockResolvedValueOnce('missing');
     vi.mocked(openWindowsDesktopConnection).mockRejectedValue(
       new Error('DESKTOP_SYSTEM_SERVICE_UNAVAILABLE'),
@@ -221,7 +220,6 @@ describe('native input lifecycle', () => {
   });
   it('never falls back to an unelevated helper when the lock state cannot be read', async () => {
     Object.defineProperty(process, 'platform', { value: 'win32' });
-    const { readWindowsDesktopSupport } = await import('../windowsHost');
     vi.mocked(readWindowsDesktopSupport).mockResolvedValueOnce('missing');
     vi.mocked(openWindowsDesktopConnection).mockRejectedValue(
       new Error('DESKTOP_SYSTEM_SERVICE_UNAVAILABLE'),
@@ -248,9 +246,106 @@ describe('native input lifecycle', () => {
       await host.release();
     }
   });
+  it('does not start an unelevated helper when the service input channel fails on the lock screen', async () => {
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    vi.mocked(readWindowsDesktopSupport).mockResolvedValueOnce('ready');
+    vi.mocked(openWindowsDesktopConnection).mockRejectedValue(
+      new Error('DESKTOP_SYSTEM_SERVICE_UNAVAILABLE'),
+    );
+    const spawn = vi.fn();
+    const host = new DesktopInputHost(vi.fn(), {
+      resolveBinary: async () => '/test/helper',
+      readLockState: async () => 'locked',
+      spawn,
+    });
+    const before = vi.mocked(openWindowsDesktopConnection).mock.calls.length;
+    try {
+      await expect(host.start('1')).rejects.toThrow('DESKTOP_INPUT_UNAVAILABLE');
+      expect(vi.mocked(openWindowsDesktopConnection).mock.calls.length - before).toBe(1);
+      expect(spawn).not.toHaveBeenCalled();
+    } finally {
+      vi.mocked(openWindowsDesktopConnection).mockReset();
+      host.stop();
+      await host.release();
+    }
+  });
+  it('keeps the unelevated helper fallback when the desktop is confirmed unlocked', async () => {
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    vi.mocked(readWindowsDesktopSupport).mockResolvedValueOnce('ready');
+    vi.mocked(openWindowsDesktopConnection).mockRejectedValue(
+      new Error('DESKTOP_SYSTEM_SERVICE_UNAVAILABLE'),
+    );
+    const c = childProcess();
+    const spawn = vi.fn(() => {
+      void Promise.resolve().then(() => c.child.stdout.emit('data', Buffer.from('ready\n')));
+      return c.typed;
+    });
+    const host = new DesktopInputHost(vi.fn(), {
+      resolveBinary: async () => '/test/helper',
+      readLockState: async () => 'unlocked',
+      spawn,
+    });
+    try {
+      await expect(host.start('1')).resolves.toBeUndefined();
+      expect(spawn).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.mocked(openWindowsDesktopConnection).mockReset();
+      host.stop();
+      c.exit();
+      await host.release();
+    }
+  });
+  it('treats an unreadable lock state as locked when the service input channel fails', async () => {
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    vi.mocked(readWindowsDesktopSupport).mockResolvedValueOnce('ready');
+    vi.mocked(openWindowsDesktopConnection).mockRejectedValue(
+      new Error('DESKTOP_SYSTEM_SERVICE_UNAVAILABLE'),
+    );
+    const spawn = vi.fn();
+    const host = new DesktopInputHost(vi.fn(), {
+      resolveBinary: async () => '/test/helper',
+      readLockState: async () => 'unavailable',
+      spawn,
+    });
+    try {
+      await expect(host.start('1')).rejects.toThrow('DESKTOP_INPUT_UNAVAILABLE');
+      expect(spawn).not.toHaveBeenCalled();
+    } finally {
+      vi.mocked(openWindowsDesktopConnection).mockReset();
+      host.stop();
+      await host.release();
+    }
+  });
+  it('does not start an unelevated helper when the support probe times out on the lock screen', async () => {
+    vi.useFakeTimers();
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    vi.mocked(readWindowsDesktopSupport).mockResolvedValueOnce('unavailable');
+    vi.mocked(openWindowsDesktopConnection).mockRejectedValue(
+      new Error('DESKTOP_SYSTEM_SERVICE_UNAVAILABLE'),
+    );
+    const spawn = vi.fn();
+    const host = new DesktopInputHost(vi.fn(), {
+      resolveBinary: async () => '/test/helper',
+      readLockState: async () => 'locked',
+      spawn,
+    });
+    const before = vi.mocked(openWindowsDesktopConnection).mock.calls.length;
+    try {
+      const starting = host.start('1');
+      const rejected = expect(starting).rejects.toThrow('DESKTOP_INPUT_UNAVAILABLE');
+      await vi.advanceTimersByTimeAsync(400);
+      await flush();
+      await rejected;
+      expect(vi.mocked(openWindowsDesktopConnection).mock.calls.length - before).toBe(2);
+      expect(spawn).not.toHaveBeenCalled();
+    } finally {
+      vi.mocked(openWindowsDesktopConnection).mockReset();
+      host.stop();
+      await host.release();
+    }
+  });
   it('keeps a service input channel that arrives after a slow support probe', async () => {
     Object.defineProperty(process, 'platform', { value: 'win32' });
-    const { readWindowsDesktopSupport } = await import('../windowsHost');
     vi.mocked(readWindowsDesktopSupport).mockResolvedValueOnce('missing');
     let now = 1_000;
     const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
@@ -286,7 +381,6 @@ describe('native input lifecycle', () => {
   });
   it('does not keep retrying the service input channel past its retry window', async () => {
     Object.defineProperty(process, 'platform', { value: 'win32' });
-    const { readWindowsDesktopSupport } = await import('../windowsHost');
     vi.mocked(readWindowsDesktopSupport).mockResolvedValueOnce('unavailable');
     let now = 1_000;
     const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
@@ -299,6 +393,7 @@ describe('native input lifecycle', () => {
     });
     const host = new DesktopInputHost(vi.fn(), {
       resolveBinary: async () => '/test/helper',
+      readLockState: async () => 'unlocked',
       spawn,
     });
     const before = vi.mocked(openWindowsDesktopConnection).mock.calls.length;

@@ -2110,7 +2110,7 @@ it('refuses a control start that waited through a revoke instead of switching co
   expect(h.controller.state?.controlling).toBe(false);
 });
 
-it('rejects a queued control start whose caller already gave up waiting', async () => {
+it('rejects a queued media control start whose caller already gave up waiting', async () => {
   const h = harness(),
     { lease } = await h.start();
   let now = 1_000;
@@ -2124,6 +2124,37 @@ it('rejects a queued control start whose caller already gave up waiting', async 
   );
   h.deps.videoBackground = vi.fn();
   try {
+    const starting = h.controller.request('phone', { op: 'control', lease, enabled: true }, 'media');
+    await Promise.resolve();
+    const waiting = h.controller.request('phone', { op: 'control', lease, enabled: true }, 'media');
+    await Promise.resolve();
+    now = 1_000 + 8_001;
+    fail(new Error('DESKTOP_INPUT_UNAVAILABLE'));
+    await expect(starting).rejects.toThrow('DESKTOP_INPUT_UNAVAILABLE');
+    await expect(waiting).rejects.toThrow('DESKTOP_INPUT_UNAVAILABLE');
+    expect(vi.mocked(h.deps.startInput).mock.calls.length).toBe(1);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it('keeps a queued relay control start waiting past the media channel budget', async () => {
+  const h = harness(),
+    { lease } = await h.start();
+  let now = 1_000;
+  const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+  let fail!: (error: Error) => void;
+  let attempts = 0;
+  h.deps.startInput = vi.fn(() => {
+    attempts += 1;
+    if (attempts === 1)
+      return new Promise<void>((_resolve, reject) => {
+        fail = reject;
+      });
+    return Promise.resolve();
+  });
+  h.deps.videoBackground = vi.fn();
+  try {
     const starting = h.controller.request('phone', { op: 'control', lease, enabled: true });
     await Promise.resolve();
     const waiting = h.controller.request('phone', { op: 'control', lease, enabled: true });
@@ -2131,8 +2162,8 @@ it('rejects a queued control start whose caller already gave up waiting', async 
     now = 1_000 + 8_001;
     fail(new Error('DESKTOP_INPUT_UNAVAILABLE'));
     await expect(starting).rejects.toThrow('DESKTOP_INPUT_UNAVAILABLE');
-    await expect(waiting).rejects.toThrow('DESKTOP_INPUT_UNAVAILABLE');
-    expect(vi.mocked(h.deps.startInput).mock.calls.length).toBe(1);
+    await expect(waiting).resolves.toMatchObject({ controlling: true });
+    expect(vi.mocked(h.deps.startInput).mock.calls.length).toBe(2);
   } finally {
     clock.mockRestore();
   }

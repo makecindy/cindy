@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import os from 'node:os';
 import path from 'node:path';
+import type { createRequire } from 'node:module';
+
+type NodeModuleActual = {
+  createRequire: typeof createRequire;
+};
 
 const execFile = vi.hoisted(() => vi.fn());
 const desktopOpen = vi.hoisted(() => vi.fn());
@@ -14,7 +19,7 @@ vi.mock('node:child_process', async (importOriginal) => ({
   execFile,
 }));
 vi.mock('node:module', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('node:module')>();
+  const actual = await importOriginal<NodeModuleActual>();
   const realRequire = actual.createRequire(import.meta.url);
   return {
     ...actual,
