@@ -1,3 +1,4 @@
+import { GHOST_HARNESS_MODELS_MAX, isGhostHarnessModelId } from '@cindy/plugin-protocol';
 import { z } from 'zod';
 
 const accountId = z.string().regex(/^(?:default|cindy-[a-f0-9]{12}-[a-f0-9-]{36})$/);
@@ -9,6 +10,7 @@ const timestamp = z.number().int().positive().nullable();
 const window = z.object({
   kind: z.enum(['session', 'week', 'scoped', 'period', 'custom']),
   label: z.string().max(256).nullable(),
+  models: z.array(z.custom<string>(isGhostHarnessModelId)).max(GHOST_HARNESS_MODELS_MAX).optional(),
   usedPercent: z.number().min(0).max(100).nullable(),
   windowMinutes: z.number().positive().nullable(),
   resetsAtMs: timestamp,

@@ -4,14 +4,11 @@ import { ADAPTIVE_QUOTA_TIERS } from '../usage/adaptiveQuotaRefresh.js';
 import { SUBSCRIPTION_USAGE_TTL_MS } from '../subscription-accounts/usageView.js';
 import { isLiveQuotaWindow, type MenubarSourceInput, type MenubarSubscriptionInput, type MenubarWindowInput } from '../menubar/snapshot.js';
 
-function quotaUpdatedAt(source: MenubarSubscriptionInput, liveWindows: MenubarWindowInput[]): number | null {
-  if (source.family !== 'codex' || !liveWindows.length) return source.updatedAtMs;
-  let latest = source.credits !== null || source.creditsUnlimited ? source.updatedAtMs : null;
-  for (const window of liveWindows) {
-    const at = window.observedAtMs === undefined ? source.updatedAtMs : window.observedAtMs;
-    if (at !== null && Number.isSafeInteger(at) && at > (latest ?? 0)) latest = at;
-  }
-  return latest;
+function quotaObservationTimes(source: MenubarSubscriptionInput, liveWindows: readonly MenubarWindowInput[]) {
+  if (source.family !== 'codex' || !liveWindows.length) return [source.updatedAtMs];
+  const times = liveWindows.map(window => window.observedAtMs === undefined ? source.updatedAtMs : window.observedAtMs);
+  if (source.credits !== null || source.creditsUnlimited) times.push(source.updatedAtMs);
+  return times;
 }
 
 export function projectProviderAccountUsage(
@@ -32,6 +29,7 @@ export function projectProviderAccountUsage(
     const windows = liveWindows.map(window => ({
       kind: window.kind,
       label: window.displayLabel ?? window.label ?? null,
+      ...(window.models !== undefined ? { models: [...window.models] } : {}),
       usedPercent: Math.max(0, Math.min(100, window.usedPercent)),
       windowMinutes: window.windowMinutes > 0 ? window.windowMinutes : null,
       resetsAtMs: window.resetsAtMs,
@@ -49,8 +47,9 @@ export function projectProviderAccountUsage(
       : source.family === 'grok' ? ADAPTIVE_QUOTA_TIERS.xaiSubscription.idleThrottleMs
       : source.family === 'plugin' ? ADAPTIVE_QUOTA_TIERS.pluginHarness.idleThrottleMs
       : ADAPTIVE_QUOTA_TIERS.officialProviderApi.idleThrottleMs;
-    const updatedAtMs = quotaUpdatedAt(source, liveWindows);
-    const oldReading = updatedAtMs !== null && nowMs - updatedAtMs >= maxAgeMs;
+    const observed = quotaObservationTimes(source, liveWindows).filter((at): at is number => at !== null && Number.isSafeInteger(at) && at > 0);
+    const updatedAtMs = observed.reduce<number | null>((latest, at) => Math.max(latest ?? 0, at), null);
+    const oldReading = observed.some(at => nowMs - at >= maxAgeMs);
     let status: ProviderAccountQuotaResult['accounts'][number]['status'] = 'unavailable';
     if (source.quotaReadStatus === 'stale' || (measured && (stale || oldReading))
       || (!measured && windows.length < allWindows.length)) status = 'stale';

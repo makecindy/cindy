@@ -312,6 +312,8 @@ const usage = await cindy.host.call('cindy_helper', 'get_provider_account_usage'
 
 读取沿用宿主菜单栏的额度采集和缓存。供应商或声明了 `reportsUsage` 的插件引擎提供读数后，插件可以直接展示其额度窗口、已用百分比、重置时间或余额，无需另配密钥。
 成功结果的 `accounts` 每项有 `providerId`、`status`、`windows`、`balances` 和 `updatedAtMs`。窗口的 `usedPercent` 是已用百分比，`resetsAtMs` 和 `updatedAtMs` 均为 Unix 毫秒。货币余额使用 `{ currency, amount }`，零是有效读数。
+插件引擎声明了窗口的适用模型时，`windows[].models` 返回对应的模型 ID 列表。展示同名窗口时可据此区分模型各自的余量。
+Codex 账号的 `updatedAtMs` 取返回窗口和 credits 中最新的已知观测时间。任一返回读数已过期时，账号状态为 `stale`。
 账号状态为 `available`、`unlimited`、`stale` 或 `unavailable`。空列表时也要检查顶层的 `status`。缺失值表示未知，展示过期读数时应标明状态。
 指定 `device` 时，目标必须是已授权的同账号电脑；旧端不支持时应显示不可用。分享来源的任务额度仍通过下文的任务查询获取。
 

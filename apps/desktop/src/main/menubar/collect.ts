@@ -696,7 +696,7 @@ export function subscriptionPoolSources(provider: ProviderView, pool: Subscripti
     const view = { ...provider, customName: undefined, openAiAccount: undefined, subscriptionAccount: undefined };
     const { label: _inheritedLabel, providerName: _inheritedProviderName, ...source } =
       (pool.kind ?? provider.subscriptionAccountPool ?? provider.subscriptionPool ?? provider.id) === 'openai'
-        ? codexSource(view, codexPoolPayload(usage?.codex), nowMs)
+        ? codexSource(view, codexPoolPayload(usage?.codex, account.usageUpdatedAt), nowMs)
         : claudeSource(view, usage?.claude ?? null, nowMs);
     const identity = account.identity?.trim() || null;
     const label = account.label?.trim() || (active.length === 1 ? providerName : null) || null;
@@ -720,7 +720,7 @@ export function subscriptionPoolSources(provider: ProviderView, pool: Subscripti
   });
 }
 
-function codexPoolPayload(usage: SubscriptionAccountUsage['codex']): CodexAccountUsagePayload | null {
+function codexPoolPayload(usage: SubscriptionAccountUsage['codex'], usageUpdatedAt?: number): CodexAccountUsagePayload | null {
   if (!usage) return null;
   const window = (value: NonNullable<SubscriptionAccountUsage['codex']>['buckets'][string]['primary']): RateLimitWindow | null =>
     value && typeof value.usedPercent === 'number' && Number.isFinite(value.usedPercent)
@@ -731,6 +731,7 @@ function codexPoolPayload(usage: SubscriptionAccountUsage['codex']): CodexAccoun
       ...bucket, primary: window(bucket.primary), secondary: window(bucket.secondary),
     }])),
     credits: usage.credits,
+    updatedAt: usageUpdatedAt,
   };
 }
 

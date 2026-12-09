@@ -7415,15 +7415,27 @@ describe('native account assignment on the executing computer', () => {
       codexCredits: { hasCredits: true, unlimited: false, balance: '12.50' },
     });
     const lease = await acquireSubscriptionAccount('openai', 'gpt-6', []);
-    observeSubscriptionAccountUsage(lease!.account, {
-      limitId: 'codex',
-      primary: { usedPercent: 55, windowMinutes: 300, resetsAt: Date.now() / 1000 + 600 },
-    });
-    lease!.release();
-    expect((await readSubscriptionPool('openai')).accounts[0].usage?.codex).toMatchObject({
-      buckets: { codex: { primary: { usedPercent: 55 } } },
-      credits: { balance: '12.50' },
-    });
+    const initial = (await readSubscriptionPool('openai')).accounts[0];
+    expect(initial.usageUpdatedAt).toEqual(expect.any(Number));
+    const eventAt = Date.now() + 600_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(eventAt);
+    try {
+      observeSubscriptionAccountUsage(lease!.account, {
+        limitId: 'codex',
+        primary: { usedPercent: 55, windowMinutes: 300, resetsAt: eventAt / 1000 },
+      });
+      const reads = h.usage.mock.calls.length;
+      h.usage.mockRejectedValueOnce(new Error('quota refresh unavailable'));
+      const [refreshed] = (await refreshSubscriptionPool('openai', true)).accounts;
+      expect(h.usage).toHaveBeenCalledTimes(reads + 1);
+      expect(refreshed).toMatchObject({
+        usageUpdatedAt: initial.usageUpdatedAt,
+        usage: { codex: {
+          buckets: { codex: { updatedAt: eventAt, primary: { usedPercent: 55 } } },
+          credits: { balance: '12.50' },
+        } },
+      });
+    } finally { lease!.release(); clock.mockRestore(); }
   });
 
   describe('starting while an account quota read is still running', () => {

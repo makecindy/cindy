@@ -2715,7 +2715,8 @@ async function readSubscriptionPoolView(
                   ? ('limited' as const)
                   : ('ready' as const),
         running: state.running.get(keyOf(provider, account.id))?.size ?? 0,
-        ...(!disconnectedFor(pool, provider, account.id) && info.auth.authenticated ? accountUsage(info.usage) : {}),
+        ...(!disconnectedFor(pool, provider, account.id) && info.auth.authenticated
+          ? { ...accountUsage(info.usage), usageUpdatedAt: info.usageAt } : {}),
         ...(!preview && !disconnectedFor(pool, provider, account.id) && info.auth.authenticated && info.usage
           ? (() => {
               const capacity = provider === 'anthropic'

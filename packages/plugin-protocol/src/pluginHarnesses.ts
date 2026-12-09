@@ -254,12 +254,16 @@ export function parseGhostHarnessUsage(raw: unknown): GhostHarnessUsage | undefi
   return usage.windows?.length || usage.balances?.length ? usage : undefined;
 }
 
+export function isGhostHarnessModelId(value: unknown): value is string {
+  return plainText(value, GHOST_HARNESS_MODEL_ID_MAX);
+}
+
 function parseModelIdList(raw: unknown): string[] | undefined | null {
   if (raw === undefined) return undefined;
   if (!Array.isArray(raw) || raw.length > GHOST_HARNESS_MODELS_MAX) return null;
   const ids: string[] = [];
   for (const id of raw) {
-    if (!plainText(id, GHOST_HARNESS_MODEL_ID_MAX)) return null;
+    if (!isGhostHarnessModelId(id)) return null;
     if (!ids.includes(id)) ids.push(id);
   }
   return ids;
@@ -489,7 +493,7 @@ function parseHarnessModels(raw: unknown): { ok: true; models: GhostHarnessModel
   const models: GhostHarnessModel[] = [];
   const seen = new Set<string>();
   for (const entry of raw) {
-    if (!isRecord(entry) || !plainText(entry.id, GHOST_HARNESS_MODEL_ID_MAX) || !plainText(entry.name, MODEL_TEXT_MAX)) {
+    if (!isRecord(entry) || !isGhostHarnessModelId(entry.id) || !plainText(entry.name, MODEL_TEXT_MAX)) {
       return { ok: false, reason: `each model needs an id (1–${GHOST_HARNESS_MODEL_ID_MAX}) and a name (1–${MODEL_TEXT_MAX})` };
     }
     if (seen.has(entry.id)) return { ok: false, reason: `duplicate model id ${entry.id}` };

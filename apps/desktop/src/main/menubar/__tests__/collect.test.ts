@@ -152,14 +152,33 @@ describe('source mapping', () => {
     });
   });
 
-  it('uses the remaining Codex window timestamp when its fresh sibling resets in the cache', () => {
+  it('evaluates each live Codex window before and after the fresh sibling resets', () => {
     const old = NOW - 600_000;
     const source = codexSource(provider({ id: 'openai' }), { appServerBuckets: {
       codex: { updatedAt: NOW, primary: { usedPercent: 20, windowMinutes: 300, resetsAt: nowSec + 1 } },
       codex_bengalfox: { updatedAt: old, secondary: { usedPercent: 45, windowMinutes: 10_080, resetsAt: nowSec + 600 } },
     } }, NOW);
+    expect(projectProviderAccountUsage([source], 'openai', NOW)).toMatchObject({
+      status: 'stale', accounts: [{ status: 'stale', updatedAtMs: NOW, windows: [{ usedPercent: 20 }, { usedPercent: 45 }] }],
+    });
     expect(projectProviderAccountUsage([source], 'openai', NOW + 1000)).toMatchObject({
       status: 'stale', accounts: [{ status: 'stale', updatedAtMs: old, windows: [{ usedPercent: 45 }] }],
+    });
+  });
+
+  it.each([
+    { windowAt: NOW, creditsAt: NOW - 600_000 },
+    { windowAt: NOW - 600_000, creditsAt: NOW },
+  ])('keeps mixed-age Codex credits and windows stale with windowAt=$windowAt', ({ windowAt, creditsAt }) => {
+    const source = codexSource(provider({ id: 'openai' }), {
+      updatedAt: creditsAt,
+      credits: { hasCredits: true, unlimited: false, balance: '21' },
+      appServerBuckets: { codex: {
+        updatedAt: windowAt, primary: { usedPercent: 35, windowMinutes: 300, resetsAt: nowSec + 600 },
+      } },
+    }, NOW);
+    expect(projectProviderAccountUsage([source], 'openai', NOW)).toMatchObject({
+      status: 'stale', accounts: [{ status: 'stale', updatedAtMs: NOW, credits: 21, windows: [{ usedPercent: 35 }] }],
     });
   });
 
@@ -883,6 +902,26 @@ describe('collectMenubarInputs', () => {
       } } } },
     })),
   };
+
+  it.each([
+    { balance: '0', unlimited: false, amount: 0 },
+    { balance: '21', unlimited: false, amount: 21 },
+    { balance: null, unlimited: true, amount: null },
+  ])('retains pooled Codex credits observed at their original time after reset ($balance, unlimited=$unlimited)', ({ balance, unlimited, amount }) => {
+    const creditsAt = NOW - 600_000;
+    const account = pool.accounts[1];
+    const usage = { codex: {
+      credits: { hasCredits: balance !== '0', unlimited, balance },
+      buckets: { codex: { limitId: 'codex', limitName: null, updatedAt: NOW, primary: null,
+        secondary: { usedPercent: 45, windowMinutes: 10_080, resetsAt: nowSec + 1 } } },
+    } };
+    const sources = subscriptionPoolSources(provider({ id: pool.providerId }), {
+      ...pool, accounts: [{ ...account, usage, usageUpdatedAt: creditsAt }],
+    }, NOW);
+    expect(projectProviderAccountUsage(sources, pool.providerId, NOW + 1000)).toMatchObject({
+      status: 'stale', accounts: [{ status: 'stale', updatedAtMs: creditsAt, credits: amount, creditsUnlimited: unlimited, windows: [] }],
+    });
+  });
 
   it.each(['disabled members', 'removed model', 'removed merged provider'] as const)(
     'keeps an unreadable route row without counting its saved account when it has %s',
