@@ -2936,7 +2936,7 @@ describe('Chat Server result delivery and refresh', () => {
     deps.readGroupTaskStatus = vi.fn(async (taskId) => ({ title: taskId, state: 'running' as const }));
     taskCardStore.value = {
       '70000000-0000-4000-8000-000000000099': {
-        roomId, botId, threadRootId: null, taskId: 'already-carded', openerTaskId: 'lane', deviceId: null,
+        roomId, botId, threadRootId: null, taskId: 'already-carded', openerTaskId: 'lane', deviceId: 'remote-device',
         title: 'Existing', requesterName: 'Owner', botName: 'Bot', state: 'running', revision: 1,
         createdAt: Date.now(), requesterId: selfId,
       },
@@ -2955,7 +2955,7 @@ describe('Chat Server result delivery and refresh', () => {
     reportGroupTaskCreated('lane', { taskId: 'task-a', deviceId: null, title: 'Task A' });
     reportGroupTaskCreated('lane', { taskId: 'task-b', deviceId: null, title: 'Task B', resumed: true });
     reportGroupTaskCreated('lane', { taskId: 'task-silent', deviceId: null, title: 'Secret', silent: true });
-    reportGroupTaskCreated('lane', { taskId: 'already-carded', deviceId: null, title: 'Existing', resumed: true });
+    reportGroupTaskCreated('lane', { taskId: 'already-carded', deviceId: 'remote-device', title: 'Existing', resumed: true });
     await service.settleLaneTurn({ ...terminal, resultText: 'NO_REPLY' });
     await vi.advanceTimersByTimeAsync(0);
     const blocks = (completedBody as { content?: Array<Record<string, unknown>> } | null)?.content ?? [];
@@ -2963,6 +2963,37 @@ describe('Chat Server result delivery and refresh', () => {
     expect(blocks.filter(b => b.namespace === 'cindy.task').map(b => (b.data as { taskId: string }).taskId)).toEqual(['task-a', 'task-b']);
     const processBlock = blocks.find(b => b.namespace === 'cindy.work-record') as { data?: { startedTasks?: Array<{ taskId: string }> } } | undefined;
     expect(processBlock?.data?.startedTasks?.map(t => t.taskId)).toEqual(['task-silent', 'already-carded']);
+  });
+
+  it('lets a silent local task return to its Desktop opener without tracking a public card', async () => {
+    const members = [
+      { id: botId, kind: 'bot', name: 'Bot', state: 'joined', ownerActorId: selfId, accessRevision: 1 },
+      { id: selfId, kind: 'human', name: 'Owner', state: 'joined' },
+    ];
+    fixture.handle.mockImplementation(route => {
+      if (route === '/executions/claim') {
+        const next = claimed ? null : { ...execution, requester_id: selfId, access_mode: 'owner' };
+        claimed = true;
+        return { body: { execution: next } };
+      }
+      if (route.endsWith('/snapshot')) return { body: { room: room(roomId), members, messages: [], cursor: '1' } };
+      if (route.endsWith('/members')) return { body: members };
+      return response(route);
+    });
+    await start();
+    reportGroupTaskCreated('lane', { taskId: 'private-local', deviceId: null, title: 'Local', silent: true });
+    reportGroupTaskCreated('lane', { taskId: 'private-remote', deviceId: 'remote-device', title: 'Remote', silent: true });
+    await service.settleLaneTurn({ ...terminal, resultText: 'Task started' });
+
+    const proof = service.captureTaskReturn!('private-local', 'lane', 'local-bot');
+    expect(proof).not.toBeNull();
+    await proof!.validate();
+    expect(service.captureTaskReturn!('private-local', 'other-lane', 'local-bot')).toBeNull();
+    expect(service.captureTaskReturn!('private-remote', 'lane', 'local-bot')).toBeNull();
+    expect(taskCardStore.value).toEqual({});
+    expect(deliveries()[0][2].content).not.toContainEqual(expect.objectContaining({ namespace: 'cindy.task' }));
+    members[0]!.state = 'left';
+    await expect(proof!.validate()).rejects.toThrow('GROUP_TASK_RETURN_UNAVAILABLE');
   });
 
   it.each([

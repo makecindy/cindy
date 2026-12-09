@@ -60,6 +60,45 @@ describe('chat execution core', () => {
 
 
 describe('group task card refresh', () => {
+  it('retains the original opener and queued delivery across resume and attachment retries', async () => {
+    let stored: Record<string, ChatLiveTaskCardRecord> = {};
+    const cards = createGroupTaskCards({
+      current: () => true, store: () => ({ read: () => ({ ...stored }), save: value => { stored = value; } }),
+      deviceId: () => 'desktop', post: async () => ({ id: 'posted' }), edit: async () => ({ revision: 2 }),
+      competingMentionLabels: async () => [], refusal: () => ({ final: false, gone: false }),
+      inputSender: async () => 'child', storedReply: async () => null,
+      labels: () => ({ task: 'Task', untitled: 'Untitled', states: { running: 'Running', waiting: 'Waiting', idle: 'Idle', failed: 'Failed' } }),
+      changed() {},
+    });
+    const target = { roomId: 'room', botId: 'bot', requesterId: 'user' };
+    const original = {
+      ...target, openerTaskId: 'opener', messageId: 'original', revision: 1, threadRootId: null,
+      tasks: [{ taskId: 'child', deviceId: 'desktop', title: 'Fix', state: 'running' as const, requesterName: 'User', botName: 'Buddy' }],
+    };
+    cards.trackPending('child', 'opener', 'desktop', target);
+    cards.trackPending('child', 'resumer', 'desktop', null);
+    cards.discardPending('child', 'resumer');
+    await cards.attach({ ...original, openerTaskId: 'resumer', messageId: 'resumed' });
+    expect(cards.taskReturnTarget('child', 'resumer')).toBeNull();
+    expect(cards.taskReturnTarget('child', 'opener')).toEqual(target);
+
+    await cards.attach(original);
+    expect(cards.taskReturnTarget('child', 'opener')).toMatchObject(target);
+    const reply = { sessionId: 'child', activeInputClientId: 'work', outcome: 'done' as const, resultText: 'Work complete' };
+    const answer = { ...reply, sessionId: 'opener', activeInputClientId: 'return', resultText: 'Result ready' };
+    await cards.noteTurn(reply, false);
+    await cards.noteTurn(answer, false);
+    cards.update('original:child', card => ({ ...card, revision: 4, state: 'idle' }));
+    const delivered = structuredClone(stored['original:child']);
+    expect(delivered).toMatchObject({
+      lastLine: 'Work complete', turns: ['work'], answers: [expect.any(String)],
+      outbox: [expect.objectContaining({ kind: 'reply' }), expect.objectContaining({ kind: 'result' })],
+    });
+
+    await cards.attach(original);
+    expect(stored['original:child']).toEqual(delivered);
+  });
+
   it.each([null, 'desktop', 'another-device'])('keeps the return relationship scoped to its creating device (%s)', async deviceId => {
     let current = true;
     let stored: Record<string, ChatLiveTaskCardRecord> = {};

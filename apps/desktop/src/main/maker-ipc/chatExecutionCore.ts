@@ -410,9 +410,13 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     const existing = run.startedTasks?.find(item => item.taskId === task.taskId);
     if (existing && (existing.visibility === 'public' || visibility !== 'public')) return;
     const { execution } = run;
+    const member = (actorId?: string) => s.members.find(m => m.id === actorId);
+    const requester = member(execution.requester_id);
+    const requesterId = requester?.kind === 'human' && requester.state === 'joined' ? requester.id : null;
+    const returnTarget = { roomId: execution.conversation_id, botId: execution.bot_id, requesterId };
     if (visibility === 'owner-only') {
       if (task.resumed) void taskCards.sync(true);
-      else if (!task.deviceId || task.deviceId === ports.selfDeviceId) taskCards.trackPrivateOpener(task.taskId, run.sessionId);
+      else if (!task.deviceId || task.deviceId === ports.selfDeviceId) taskCards.trackPrivateOpener(task.taskId, run.sessionId, returnTarget);
       run.startedTasks = [...(run.startedTasks ?? []), {
         taskId: task.taskId,
         deviceId: task.deviceId ?? ports.selfDeviceId ?? null,
@@ -425,9 +429,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       }];
       return;
     }
-    const member = (actorId?: string) => s.members.find(m => m.id === actorId);
     const name = (actorId?: string) => { const m = member(actorId); return m ? publicMemberName(m, s.members) : ''; };
-    const requester = member(execution.requester_id);
     const quote = readMessage(execution.conversation_id, execution.source_message_id).catch(() => undefined)
       .then(source => source && !source.deleted && source.origin !== 'system' ? botGroupQuoteFromMessage({
         ...messageView(source, s.members), ...(member(source.authorId) ? { authorName: name(source.authorId) } : {}), content: quotedText(source), attachments: quotedAttachments(source) }) : undefined);
@@ -438,13 +440,11 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       visibility: 'public',
       requesterName: name(execution.requester_id),
       botName: name(execution.bot_id) || ports.actors.find(actor => actor.id === execution.bot_id)?.name || '',
-      requesterId: requester?.kind === 'human' && requester.state === 'joined' ? requester.id : null,
+      requesterId,
       threadRootId: threadRootId ?? null,
       quote,
     };
-    taskCards.trackPending(task.taskId, run.sessionId, nextEntry.deviceId, task.resumed ? null : {
-      roomId: execution.conversation_id, botId: execution.bot_id, requesterId: nextEntry.requesterId,
-    });
+    taskCards.trackPending(task.taskId, run.sessionId, nextEntry.deviceId, task.resumed ? null : returnTarget);
     if (existing) {
       Object.assign(existing, nextEntry);
       return;

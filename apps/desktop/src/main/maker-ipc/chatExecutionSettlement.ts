@@ -64,7 +64,7 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
 
   function discardPendingTasks(run: Running) {
     for (const item of run.startedTasks ?? []) {
-      if (item.visibility === 'public') taskCards.discardPending(item.taskId);
+      if (item.visibility === 'public') taskCards.discardPending(item.taskId, run.sessionId);
     }
   }
 
