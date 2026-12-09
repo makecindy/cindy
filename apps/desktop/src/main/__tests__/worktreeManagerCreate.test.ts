@@ -927,6 +927,160 @@ describe('createWorktree naming authority', () => {
       ]);
     });
 
+    it.each([
+      { registration: 'listed', removes: true },
+      { registration: 'unavailable', removes: false },
+    ])('rolls back an aborted multibox worktree in a Unicode path when registration is $registration (removes=$removes)', async ({ registration, removes }) => {
+      const unicodeRepo = path.join(tmpRoot, '中文仓库');
+      fs.renameSync(baseRepo, unicodeRepo);
+      baseRepo = unicodeRepo;
+      useMultiboxRepo();
+      const wtPath = path.join(baseRepo, '.cindy-worktrees', 'mb-aborted');
+      const sourceCommit = '1111111111111111111111111111111111111111';
+      let branchTip: string | null = null;
+      let registered = false;
+      const previousGit = gitExecMock.getMockImplementation()!;
+      const { GitExecError } = await import('../worktree/gitExec');
+
+      gitExecMock.mockImplementation(async (args: string[], cwd?: string, opts?: unknown) => {
+        if (args[0] === 'rev-parse' && args[1] === '--verify' && args[2] === '--quiet') {
+          return { stdout: branchTip ? `${branchTip}\n` : '', stderr: '' };
+        }
+        if (args[0] === 'rev-parse' && args[1] === '--verify' && args[2] === 'main^{commit}') {
+          return { stdout: `${sourceCommit}\n`, stderr: '' };
+        }
+        if (args[0] === 'worktree' && args[1] === 'list' && args[2] === '--porcelain') {
+          if (registration === 'unavailable') throw new Error('worktree registration lookup failed');
+          return {
+            stdout: registered ? `worktree ${baseRepo}\0\0worktree ${wtPath}\0\0` : `worktree ${baseRepo}\0\0`,
+            stderr: '',
+          };
+        }
+        if (isMultiboxAdd(args)) {
+          fs.mkdirSync(wtPath, { recursive: true });
+          fs.writeFileSync(path.join(wtPath, '.git'), 'gitdir: /fake/.git/worktrees/mb-aborted\n');
+          registered = true;
+          branchTip = sourceCommit;
+          throw new GitExecError({
+            args,
+            exitCode: null,
+            stdout: '',
+            stderr: 'cancelled; process tree terminated',
+            aborted: true,
+            cleanupUnconfirmed: false,
+          });
+        }
+        if (args.includes('multibox') && args.includes('remove')) {
+          registered = false;
+          fs.rmSync(wtPath, { recursive: true, force: true });
+          return { stdout: '', stderr: '' };
+        }
+        if (args[0] === 'update-ref' && args[1] === '-d' && args[2] === 'refs/heads/cindy/mb-aborted') {
+          if (args[3] === branchTip) branchTip = null;
+          return { stdout: '', stderr: '' };
+        }
+        return previousGit(args, cwd, opts);
+      });
+
+      await expect(create('mb-aborted')).resolves.toMatchObject({ ok: false });
+
+      const removeCall = gitExecMock.mock.calls.find(
+        ([args, cwd]) =>
+          Array.isArray(args) &&
+          args.join(' ') === `-c core.longpaths=true multibox remove -f ${wtPath}` &&
+          cwd === baseRepo,
+      );
+      if (!removes) {
+        expect(removeCall).toBeUndefined();
+        expect(fs.existsSync(wtPath)).toBe(true);
+        expect(registered).toBe(true);
+        expect(branchTip).toBe(sourceCommit);
+        return;
+      }
+      expect(removeCall).toBeDefined();
+      expect(gitExecMock.mock.calls.some(([args, cwd]) =>
+        Array.isArray(args) && args.join(' ') === 'worktree list --porcelain -z' && cwd === baseRepo,
+      )).toBe(true);
+      const removeEnv = (removeCall?.[2] as { extraEnv?: Record<string, string> } | undefined)?.extraEnv;
+      const removeCount = Number.parseInt(removeEnv?.GIT_CONFIG_COUNT ?? '', 10);
+      expect(removeEnv?.[`GIT_CONFIG_KEY_${removeCount - 1}`]).toBe('core.fsmonitor');
+      expect(removeEnv?.[`GIT_CONFIG_VALUE_${removeCount - 1}`]).toBe('false');
+      expect(fs.existsSync(wtPath)).toBe(false);
+      expect(registered).toBe(false);
+      expect(branchTip).toBeNull();
+    });
+
+    it('preserves partial multibox worktree and branch when child process cleanup is unconfirmed', async () => {
+      useMultiboxRepo();
+      const wtPath = path.join(baseRepo, '.cindy-worktrees', 'mb-unconfirmed');
+      const sourceCommit = '2222222222222222222222222222222222222222';
+      let branchTip: string | null = null;
+      const previousGit = gitExecMock.getMockImplementation()!;
+      const { GitExecError } = await import('../worktree/gitExec');
+
+      gitExecMock.mockImplementation(async (args: string[], cwd?: string, opts?: unknown) => {
+        if (args[0] === 'rev-parse' && args[1] === '--verify' && args[2] === '--quiet') {
+          return { stdout: branchTip ? `${branchTip}\n` : '', stderr: '' };
+        }
+        if (args[0] === 'rev-parse' && args[1] === '--verify' && args[2] === 'main^{commit}') {
+          return { stdout: `${sourceCommit}\n`, stderr: '' };
+        }
+        if (isMultiboxAdd(args)) {
+          fs.mkdirSync(wtPath, { recursive: true });
+          branchTip = sourceCommit;
+          throw new GitExecError({
+            args,
+            exitCode: null,
+            stdout: '',
+            stderr: 'cancelled',
+            aborted: true,
+            cleanupUnconfirmed: true,
+          });
+        }
+        return previousGit(args, cwd, opts);
+      });
+
+      await expect(create('mb-unconfirmed')).resolves.toMatchObject({ ok: false });
+
+      expect(gitExecMock.mock.calls.some(([args]) => Array.isArray(args) && args.includes('remove'))).toBe(false);
+      expect(fs.existsSync(wtPath)).toBe(true);
+      expect(branchTip).toBe(sourceCommit);
+    });
+
+    it('removes an unregistered partial directory left by failed multibox add unless .worktree-keep exists', async () => {
+      useMultiboxRepo();
+      const removablePath = path.join(baseRepo, '.cindy-worktrees', 'mb-unregistered');
+      const keptPath = path.join(baseRepo, '.cindy-worktrees', 'mb-kept');
+      const previousGit = gitExecMock.getMockImplementation()!;
+      const { GitExecError } = await import('../worktree/gitExec');
+
+      gitExecMock.mockImplementation(async (args: string[], cwd?: string, opts?: unknown) => {
+        if (isMultiboxAdd(args)) {
+          const targetPath = args[args.length - 2]!;
+          fs.mkdirSync(targetPath, { recursive: true });
+          fs.writeFileSync(path.join(targetPath, 'partial.txt'), 'half-cloned');
+          if (targetPath === keptPath) {
+            fs.writeFileSync(path.join(targetPath, '.worktree-keep'), '');
+          }
+          throw new GitExecError({
+            args,
+            exitCode: null,
+            stdout: '',
+            stderr: 'cancelled',
+            aborted: true,
+            cleanupUnconfirmed: false,
+          });
+        }
+        return previousGit(args, cwd, opts);
+      });
+
+      await expect(create('mb-unregistered')).resolves.toMatchObject({ ok: false });
+      expect(fs.existsSync(removablePath)).toBe(false);
+
+      await expect(create('mb-kept', 'session-2')).resolves.toMatchObject({ ok: false });
+      expect(fs.existsSync(keptPath)).toBe(true);
+    });
+
     it('copyClaudeSiviDirs preserves relative symlinks verbatim and protects tracked directories from symlink clobber', async () => {
       const worktreePath = path.join(baseRepo, '.cindy-worktrees', 'symlink-check');
       const expectedSharedTarget = path.join('..', '..', '.agents', 'skills', 'shared-skill');

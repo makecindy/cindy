@@ -16221,7 +16221,9 @@
           "telegramOfficialBot": "offizieller Telegram-Bot"
         },
         "dispatch": {
-          "dirUnmapped": "Das Verzeichnis dieser Aufgabe gehört zu keinem Projekt mehr, daher wurde diese Nachricht nicht ausgeführt. Füge das Verzeichnis in der Seitenleiste als Projekt hinzu und sende die Nachricht dann erneut."
+          "dirUnmapped": "Das Verzeichnis dieser Aufgabe gehört zu keinem Projekt mehr, daher wurde diese Nachricht nicht ausgeführt. Füge das Verzeichnis in der Seitenleiste als Projekt hinzu und sende die Nachricht dann erneut.",
+          "preparingWorktree": "Worktree wird vorbereitet…",
+          "preparingWorktreeProgress": "Worktree wird vorbereitet ({{percent}} %)…"
         }
       },
       "wecom": {

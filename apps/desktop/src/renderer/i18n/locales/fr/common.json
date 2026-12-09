@@ -16376,7 +16376,9 @@
           "telegramOfficialBot": "bot officiel Telegram"
         },
         "dispatch": {
-          "dirUnmapped": "Le répertoire de cette tâche n'appartient plus à aucun projet : ce message n'a pas été exécuté. Ajoutez son répertoire comme projet dans la barre latérale, puis renvoyez-le."
+          "dirUnmapped": "Le répertoire de cette tâche n'appartient plus à aucun projet : ce message n'a pas été exécuté. Ajoutez son répertoire comme projet dans la barre latérale, puis renvoyez-le.",
+          "preparingWorktree": "Préparation du worktree…",
+          "preparingWorktreeProgress": "Préparation du worktree ({{percent}} %)…"
         }
       },
       "wecom": {
