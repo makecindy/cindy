@@ -46,23 +46,23 @@ export function resolveVerifiedContextWindow(
   modelId: string,
   workingBudget?: number | null,
 ): number | null {
-  const candidates: CatalogModel[] = [];
+  const candidates: { providerId: string; model: CatalogModel }[] = [];
   for (const provider of catalog.providers) {
     if (provider.routing[agent]?.disabled === true) continue;
     if (providerId && provider.id !== providerId) continue;
     for (const model of provider.models[agent] ?? []) {
-      if (model.id === modelId) candidates.push(model);
+      if (model.id === modelId) candidates.push({ providerId: provider.id, model });
     }
   }
   if (candidates.length !== 1) return null;
-  const only = candidates[0];
+  const { providerId: sourceProviderId, model: only } = candidates[0];
   if (only.contextWindowVerified !== true) return null;
   if (!Number.isFinite(only.contextWindow) || only.contextWindow <= 0) return null;
   // The working default may be deliberately below the verified route maximum.
   // An explicit budget can raise that default, but cannot raise physical capacity.
   // Ollama's model maximum is informational: requests still run with the configured
   // num_ctx window. Keep task budgets within that effective request window.
-  const maximum = providerId === MANAGED_OLLAMA_PROVIDER_ID
+  const maximum = sourceProviderId === MANAGED_OLLAMA_PROVIDER_ID
     ? only.contextWindow
     : typeof only.contextWindowMax === 'number' &&
       Number.isFinite(only.contextWindowMax) && only.contextWindowMax > 0
