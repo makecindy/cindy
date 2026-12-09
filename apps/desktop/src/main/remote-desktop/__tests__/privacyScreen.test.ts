@@ -23,8 +23,17 @@ const away = vi.hoisted(() => ({
   quit: () => {},
   lock: vi.fn<() => Promise<void>>(),
   helperLock: vi.fn<() => Promise<boolean>>(),
+  shortcut: async () => {},
+  shortcutEnabled: (() => false) as () => boolean,
 }));
-vi.mock('../awayGuardShortcut', () => ({ installAwayGuardShortcut: () => () => {} }));
+vi.mock('../awayGuardShortcut', () => ({
+  installAwayGuardShortcut: (enabled: () => boolean, activate: () => Promise<void>) => {
+    away.shortcutEnabled = enabled;
+    away.shortcut = activate;
+    return { sync: () => {}, stop: () => {} };
+  },
+}));
+vi.mock('../awayGuardLockKeys', () => ({ installAwayGuardLockKeys: () => ({ sync: () => {}, stop: () => {} }) }));
 vi.mock('node:os', async (original) => ({ ...await original<typeof import('node:os')>(), release: vi.fn(() => '24.0.0') }));
 vi.mock('../../i18n.desktop', () => ({ t: (key: string) => key }));
 vi.mock('../../logger', () => ({
@@ -139,7 +148,6 @@ import {
 import {
   AWAY_GUARD_GET_STATE_CHANNEL,
   AWAY_GUARD_PREVIEW_CHANNEL,
-  AWAY_GUARD_PREVIEW_DELAY_MS,
   AWAY_GUARD_SET_EXTERNAL_REMOTE_CHANNEL,
   type ExternalRemoteProviderId,
 } from '../../../shared/awayGuard';
@@ -732,7 +740,7 @@ it('retries from a held mask click when the native watcher cannot re-arm', async
   expect(retry).toHaveBeenCalledOnce();
 });
 
-it('recovers away-guard failure masks after OS unlock, including late lock failures', async () => {
+it('ties the shortcut to the toggle, reports refused access, and recovers failure masks after OS unlock, including late lock failures', async () => {
   vi.useFakeTimers();
   vi.stubGlobal(
     'process',
@@ -745,12 +753,13 @@ it('recovers away-guard failure masks after OS unlock, including late lock failu
   let enabled = true;
   let externalRemoteEnabled = false;
   let externalProviders: ExternalRemoteProviderId[] = [];
+  const notifyFailure = vi.fn();
   away.lock.mockRejectedValue(new Error('DESKTOP_LOCK_FAILED'));
   away.helperLock.mockResolvedValue(false);
   try {
     startAwayGuard({
       excludedWindows: () => {},
-      notifyFailure: vi.fn(),
+      notifyFailure,
       needsDisplay: () => false,
       enabled: () => enabled,
       delaySeconds: () => 30,
@@ -774,8 +783,16 @@ it('recovers away-guard failure masks after OS unlock, including late lock failu
       ([key]) => key === AWAY_GUARD_SET_EXTERNAL_REMOTE_CHANNEL,
     )![1];
     const event = {} as Electron.IpcMainInvokeEvent;
-    away.permission.mockResolvedValue('unknown');
     const readState = vi.mocked(ipcMain.handle).mock.calls.find(([key]) => key === AWAY_GUARD_GET_STATE_CHANNEL)![1];
+    expect(away.shortcutEnabled()).toBe(true);
+    enabled = false;
+    expect(away.shortcutEnabled()).toBe(false);
+    enabled = true;
+    away.permission.mockResolvedValue('missing');
+    await away.shortcut();
+    expect(notifyFailure.mock.calls).toEqual([['permission']]);
+    expect(state.windows.filter((window) => !window.destroyed)).toHaveLength(0);
+    away.permission.mockResolvedValue('unknown');
     await expect(readState(event)).resolves.toMatchObject({
       permission: 'unknown',
       permissionAppPath: '/Applications/Cindy Personal.app',
@@ -789,7 +806,6 @@ it('recovers away-guard failure masks after OS unlock, including late lock failu
     const displays = state.displays;
     state.displays = [];
     const result = preview(event);
-    await vi.advanceTimersByTimeAsync(AWAY_GUARD_PREVIEW_DELAY_MS);
     expect(await result).toEqual({ ok: false, reason: 'unavailable' });
     state.displays = displays;
     await vi.advanceTimersByTimeAsync(30_000);
@@ -882,9 +898,7 @@ it('recovers away-guard failure masks after OS unlock, including late lock failu
     powerMonitor.emit('lock-screen');
     powerMonitor.emit('unlock-screen');
 
-    const previewDuringRemote = preview(event);
-    await vi.advanceTimersByTimeAsync(AWAY_GUARD_PREVIEW_DELAY_MS);
-    await expect(previewDuringRemote).resolves.toEqual({ ok: true });
+    await expect(preview(event)).resolves.toEqual({ ok: true });
     const promotedMask = state.windows.at(-1);
     externalProviders = ['apple-screen-sharing'];
     await vi.advanceTimersByTimeAsync(4_000);
@@ -904,9 +918,7 @@ it('recovers away-guard failure masks after OS unlock, including late lock failu
       backgroundFailure: 'unavailable',
     });
     state.createFails = false;
-    const recoveryPreview = preview(event);
-    await vi.advanceTimersByTimeAsync(AWAY_GUARD_PREVIEW_DELAY_MS);
-    await expect(recoveryPreview).resolves.toEqual({ ok: true });
+    await expect(preview(event)).resolves.toEqual({ ok: true });
     await expect(readState(event)).resolves.toMatchObject({
       backgroundFailure: undefined,
     });

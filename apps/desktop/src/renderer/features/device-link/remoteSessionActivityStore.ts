@@ -1,6 +1,10 @@
 import { useMemo, useSyncExternalStore } from 'react';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import {
+  isSessionRightStatusWaitingOrError,
+  resolveSessionRightStatus,
+} from '@cindy/maker-shared/session-activity';
+import {
   createRemoteAttentionSuppression,
   isRemoteActivitySuppressed,
   type OptimisticRemoteAttentionSuppression,
@@ -29,10 +33,41 @@ export function isRemoteSessionActivityActive(
 }
 
 const listeners = new Set<(deviceId?: string, sessionId?: string) => void>();
+const actionableListeners = new Set<() => void>();
 const activityByDevice = new Map<string, Map<string, RemoteSessionActivity>>();
+const EMPTY_ACTIONABLE_REMOTE_ACTIVITIES: ReadonlyMap<string, RemoteSessionActivity> = new Map();
+let actionableRemoteActivities: ReadonlyMap<string, RemoteSessionActivity> = EMPTY_ACTIONABLE_REMOTE_ACTIVITIES;
 type StoredRemoteAttention = OptimisticRemoteAttentionSuppression & { confirmed: boolean };
 const suppressedByDevice = new Map<string, Map<string, StoredRemoteAttention>>();
 let revision = 0;
+
+export function remoteActionableActivityKey(sessionId: string, deviceId: string): string {
+  return `${deviceId}\0${sessionId}`;
+}
+
+function syncActionableRemoteActivities(): boolean {
+  const next = new Map<string, RemoteSessionActivity>();
+  for (const [deviceId, entries] of activityByDevice) {
+    for (const [sessionId] of entries) {
+      const visible = getRemoteSessionActivity(sessionId, deviceId);
+      if (!visible) continue;
+      if (isSessionRightStatusWaitingOrError(resolveSessionRightStatus(visible))) {
+        next.set(remoteActionableActivityKey(sessionId, deviceId), visible);
+      }
+    }
+  }
+  if (
+    next.size === actionableRemoteActivities.size
+    && [...next].every(([key, value]) => {
+      const prev = actionableRemoteActivities.get(key);
+      return prev !== undefined && prev.phase === value.phase && prev.attention === value.attention;
+    })
+  ) {
+    return false;
+  }
+  actionableRemoteActivities = next.size === 0 ? EMPTY_ACTIONABLE_REMOTE_ACTIVITIES : next;
+  return true;
+}
 
 function clearSuppressionEntry(deviceId: string, sessionId: string): void {
   const map = suppressedByDevice.get(deviceId);
@@ -42,7 +77,11 @@ function clearSuppressionEntry(deviceId: string, sessionId: string): void {
 
 function emit(deviceId?: string, sessionId?: string): void {
   revision++;
+  const actionableChanged = syncActionableRemoteActivities();
   for (const l of listeners) l(deviceId, sessionId);
+  if (actionableChanged) {
+    for (const l of actionableListeners) l();
+  }
 }
 
 function isPhase(value: unknown): value is RemoteSessionActivityPhase {
@@ -181,6 +220,33 @@ export function useRemoteSessionsPhaseMap(
 
 export function getRemoteSessionActivityRevision(): number {
   return revision;
+}
+
+const subscribeNever = () => () => {};
+
+function subscribeActionableRemoteActivities(listener: () => void): () => void {
+  actionableListeners.add(listener);
+  return () => {
+    actionableListeners.delete(listener);
+  };
+}
+
+function getActionableRemoteActivities(): ReadonlyMap<string, RemoteSessionActivity> {
+  return actionableRemoteActivities;
+}
+
+function getEmptyActionableRemoteActivities(): ReadonlyMap<string, RemoteSessionActivity> {
+  return EMPTY_ACTIONABLE_REMOTE_ACTIVITIES;
+}
+
+export function useActionableRemoteSessionActivities(
+  enabled = true,
+): ReadonlyMap<string, RemoteSessionActivity> {
+  return useSyncExternalStore(
+    enabled ? subscribeActionableRemoteActivities : subscribeNever,
+    enabled ? getActionableRemoteActivities : getEmptyActionableRemoteActivities,
+    enabled ? getActionableRemoteActivities : getEmptyActionableRemoteActivities,
+  );
 }
 
 export function useRemoteSessionActivityRevision(): number {

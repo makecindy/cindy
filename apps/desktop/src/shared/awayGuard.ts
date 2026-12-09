@@ -23,7 +23,6 @@ export const AWAY_GUARD_SET_DELAY_CHANNEL = 'away-guard:set-delay';
 export const AWAY_GUARD_SET_ENABLED_CHANNEL = 'away-guard:set-enabled';
 export const AWAY_GUARD_SET_EXTERNAL_REMOTE_CHANNEL = 'away-guard:set-external-remote';
 export const AWAY_GUARD_PREVIEW_CHANNEL = 'away-guard:preview';
-export const AWAY_GUARD_PREVIEW_DELAY_MS = 3_000;
 
 export type AwayGuardPreviewResult = { ok: true } | { ok: false; reason: AwayGuardFailure | 'checkFailed' };
 

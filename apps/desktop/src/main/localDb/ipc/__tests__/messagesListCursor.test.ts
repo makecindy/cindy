@@ -1600,6 +1600,102 @@ describe('findParkedEngineSession context rebuild boundary', () => {
     });
   });
 
+  it('matches parked ACP sessions by exact providerId, honors fromNativeResumeSupported=false, and isolates plugins/accounts', async () => {
+    const sqlite = createDb();
+    const insertBoundary = sqlite.prepare(
+      `
+      INSERT INTO messages (
+        id, client_id, session_id, role, content, tool_use_id, agent_meta,
+        agent_kind, created_at, rewind_at
+      ) VALUES (?, ?, ?, 'agent_switch', ?, NULL, NULL, 'acp', ?, NULL)
+    `,
+    );
+    const AGY = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const AGY_ACCT2 = 'acp-plugin:_root__cindy-antigravity-acp:agy~00000002';
+    const DSH = 'acp-plugin:_ns__local__dsh-acp:dsh';
+    sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, NULL)').run('acp-park');
+    insertBoundary.run('b-agy', 'b-agy', 'acp-park', JSON.stringify({
+      fromAgentKind: 'acp',
+      toAgentKind: 'acp',
+      fromProviderId: AGY,
+      toProviderId: DSH,
+      fromSdkSessionId: 'agy-native-1',
+      fromContextTokens: 42_000,
+      fromAgentDeviceId: null,
+      fromNativeResumeSupported: true,
+    }), 1000);
+    insertBoundary.run('b-dsh', 'b-dsh', 'acp-park', JSON.stringify({
+      fromAgentKind: 'acp',
+      toAgentKind: 'cc',
+      fromProviderId: DSH,
+      toProviderId: 'xd',
+      fromSdkSessionId: 'dsh-native-1',
+      fromAgentDeviceId: null,
+      fromNativeResumeSupported: false,
+    }), 2000);
+
+    await expect(findParkedEngineSession('acp-park', 'acp', null)).resolves.toBeNull();
+    await expect(findParkedEngineSession('acp-park', 'acp', null, AGY)).resolves.toMatchObject({
+      sdkSessionId: 'agy-native-1',
+      parkedContextTokens: 42_000,
+      parkedProviderId: AGY,
+      parkedNativeResumeSupported: true,
+    });
+    await expect(findParkedEngineSession('acp-park', 'acp', null, AGY_ACCT2)).resolves.toBeNull();
+    await expect(findParkedEngineSession('acp-park', 'acp', null, DSH)).resolves.toBeNull();
+
+    insertBoundary.run('b-agy-fresh-leave', 'b-agy-fresh-leave', 'acp-park', JSON.stringify({
+      fromAgentKind: 'acp',
+      toAgentKind: 'codex',
+      fromProviderId: AGY,
+      fromSdkSessionId: null,
+      fromAgentDeviceId: null,
+    }), 3000);
+    await expect(findParkedEngineSession('acp-park', 'acp', null, AGY)).resolves.toBeNull();
+  });
+
+  it.each([false, true])('replays intervening turns after repeated ACP switches only if the previous delta was not consumed (%s)', async consumed => {
+    const sqlite = createDb();
+    const providerId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const sessionId = 'acp-repark';
+    const sdkSessionId = 'native-1';
+    sqlite.prepare('INSERT INTO sessions (id) VALUES (?)').run(sessionId);
+    const insert = sqlite.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)');
+    const writeBoundary = (id: string, createdAt: number, body: object) =>
+      Number(insert.run(id, id, sessionId, 'agent_switch', JSON.stringify(body), createdAt).lastInsertRowid);
+    const leaveAcp = { fromAgentKind: 'acp', toAgentKind: 'codex', fromProviderId: providerId, fromSdkSessionId: sdkSessionId };
+    const originalRowid = writeBoundary('first-leave', 1000, { ...leaveAcp, fromContextTokens: 42_000 });
+    insert.run('first-request', 'first-request', sessionId, 'user', 'Request from the first Codex interval', 1000);
+    const resumeAcp = { fromAgentKind: 'codex', toAgentKind: 'acp', toProviderId: providerId, resumed: true };
+    writeBoundary('first-resume', 2000, {
+      ...resumeAcp, consumed: false, parkedReplayWatermark: { sdkSessionId, createdAt: 1000, rowid: originalRowid, contextTokens: 42_000 },
+    });
+    writeBoundary('second-leave', 3000, leaveAcp);
+    const firstRepark = await findParkedEngineSession(sessionId, 'acp', null, providerId);
+    expect(firstRepark).toMatchObject({ sdkSessionId, watermarkCreatedAt: 1000, watermarkRowid: originalRowid, parkedContextTokens: 42_000 });
+    writeBoundary('second-resume', 4000, {
+      ...resumeAcp, consumed,
+      parkedReplayWatermark: { sdkSessionId, createdAt: firstRepark?.watermarkCreatedAt, rowid: firstRepark?.watermarkRowid, contextTokens: firstRepark?.parkedContextTokens },
+    });
+    const latestRowid = writeBoundary('third-leave', 5000, { ...leaveAcp, fromContextTokens: 55_000 });
+    insert.run('latest-request', 'latest-request', sessionId, 'user', 'Request from the latest Codex interval', 5000);
+    const reparked = await findParkedEngineSession(sessionId, 'acp', null, providerId);
+    expect(reparked).toMatchObject(consumed
+      ? { sdkSessionId, watermarkCreatedAt: 5000, watermarkRowid: latestRowid, parkedContextTokens: 55_000 }
+      : { sdkSessionId, watermarkCreatedAt: 1000, watermarkRowid: originalRowid, parkedContextTokens: 42_000 });
+    const delta = await readAgentHandoffHistoryPage(sessionId, {
+      limit: 2000, role: 'replay', after: { createdAt: reparked!.watermarkCreatedAt, rowid: reparked!.watermarkRowid },
+    });
+    expect(delta.messages.map(message => message.clientId)).toEqual(consumed
+      ? ['latest-request'] : ['first-request', 'latest-request']);
+    insert.run('rebuild', 'rebuild', sessionId, 'context_rebuild', '{}', 1500);
+    if (consumed) {
+      await expect(findParkedEngineSession(sessionId, 'acp', null, providerId)).resolves.toMatchObject({ watermarkRowid: latestRowid });
+    } else {
+      await expect(findParkedEngineSession(sessionId, 'acp', null, providerId)).resolves.toBeNull();
+    }
+  });
+
   it('reads latest un-rewound post-clear agent_switch attribution and sanitizes reasons', async () => {
     const sqlite = createDb();
     const insertBoundary = sqlite.prepare(

@@ -69,7 +69,6 @@ import { preparePinnedClaudeSkillInvocation } from './pinned-skill-invocation.js
 import { isBotMcpServerAllowed } from '../shared/bot-runtime-policy.js';
 import { SYSTEM_PROMPT_APPEND as MAKER_SYSTEM_PROMPT_APPEND } from './system-prompt-append.js';
 import { loadMemoryContext } from '../../memory/context.js';
-import { MemoryFlushController } from '../../memory/flush-controller.js';
 import { resolveMemoryScopeKey } from '../../memory/scope-resolver.js';
 import type {
   Capabilities,
@@ -211,6 +210,7 @@ import {
 } from '../shared/sensitive-credential-paths.js';
 import {
   assertReviewMessageContentPaths,
+  confineReadOnlyMessageContent,
   buildReviewReadGrants,
   resolveReviewReadPath,
   type ReviewReadGrant,
@@ -1527,7 +1527,6 @@ export class ClaudeCodeAgent extends BaseAgent {
 
     let makerMemoryRules = '';
     let makerMemoryIndex = '';
-    let memoryFlushController: MemoryFlushController | null = null;
     let mutableModel = opts.model;
     let mutableProviderId = opts.providerId ?? null;
     let midConversationSystemProviderId = opts.providerId;
@@ -1583,11 +1582,6 @@ export class ClaudeCodeAgent extends BaseAgent {
         });
         makerMemoryRules = memoryContext.rules;
         makerMemoryIndex = memoryContext.index;
-        memoryFlushController = new MemoryFlushController({
-          logger: log.child('memory-flush'),
-          workdir: memoryScopeKey,
-          agentKind: 'claude-code',
-        });
         log.debug('maker memory loaded for session', {
           rulesBytes: makerMemoryRules.length,
           indexBytes: makerMemoryIndex.length,
@@ -5189,16 +5183,14 @@ export class ClaudeCodeAgent extends BaseAgent {
                 }
                 if (pendingToolIds.size === 0) armUpstreamResponseIdle();
               },
-              ...(memoryFlushController || autoCompactController
+              ...(autoCompactController
                 ? {
                     onUsageUpdate: (used, window) => {
-                      memoryFlushController?.onUsageUpdate(used, window);
-                      autoCompactController?.onUsageUpdate(used, window);
+                      autoCompactController.onUsageUpdate(used, window);
                     },
                     onCompactBoundary: () => {
                       hostAutoCompactInFlight = false;
-                      memoryFlushController?.onCompactBoundary();
-                      autoCompactController?.onCompactBoundary();
+                      autoCompactController.onCompactBoundary();
                     },
                   }
                 : {}),
@@ -6042,6 +6034,11 @@ export class ClaudeCodeAgent extends BaseAgent {
               opts.workingDir,
               reviewReadGrants,
             );
+          } else if (readOnlyTools) {
+            message = {
+              ...message,
+              content: await confineReadOnlyMessageContent(message.content, opts.workingDir, reviewReadGrants),
+            };
           }
           const pinnedSkill = sendOpts?.[PINNED_SKILL_INVOCATION];
           let providerContent = message.content;
@@ -6124,6 +6121,11 @@ export class ClaudeCodeAgent extends BaseAgent {
             opts.workingDir,
             reviewReadGrants,
           );
+        } else if (readOnlyTools) {
+          message = {
+            ...message,
+            content: await confineReadOnlyMessageContent(message.content, opts.workingDir, reviewReadGrants),
+          };
         }
         const content = await toClaudeSdkContent(
           message.content,

@@ -5,7 +5,6 @@ import { companionFailureCode, registerCompanionCloudControl, type CompanionClou
 import type { CompanionSwitchOptions } from '../../desktop/src/shared/companionCloud.js';
 import type { HostOrca } from './agent/orca.js';
 import { controllerHasTopic, getControllersForTopic } from '../../desktop/src/main/device-link/subscriptions.js';
-import { addAbortListener } from 'node:events';
 import type { AccountDeviceDirectory, DeviceDirectoryReadGuard } from './server-api.js';
 import { randomUUID } from 'node:crypto';
 import { statfs } from 'node:fs/promises';
@@ -31,6 +30,7 @@ import {
   COMPOSER_DRAFT_CHANGED_CHANNEL, COMPOSER_DRAFT_GET_CHANNEL, COMPOSER_DRAFT_LIST_CHANNEL, COMPOSER_DRAFT_MUTATE_CHANNEL,
   PLUGIN_COLLECTION, PLUGIN_ENGINES_CHANGED_CHANNEL, REMOTE_RESOURCE_CHANGED_CHANNEL,
   DeviceLinkClient, DeviceLinkError, RoutedDeviceLinkClient, isProviderSharePeer, isScopedPeer, resolveRemoteInvokeTimeoutMs, SSH_ACCESS_ANNOUNCE_CHANNEL,
+  DEVICE_LINK_CAPABILITY_AGENT_STATUS_BINARY_ONLY_V1, parseProviderSharePeer,
   type DeviceInfo, type DeviceLinkClientOptions, type DeviceLinkPeerRouteStateChanged, type DeviceView, type LinkAcceptPayload, type MachineStatus,
   REMOTE_RESOURCE_MANIFEST_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_GET_CHANNEL, REMOTE_RESOURCE_INVOKE_CHANNEL,
   parseRemoteResourceManifestRequest, parseRemoteCollectionListRequest, parseRemoteResourceGetRequest, parseRemoteActionInvokeRequest,
@@ -53,6 +53,14 @@ import { createInvokeRegistry } from '../../desktop/src/main/device-link/invokeR
 import { RemoteResourceRegistry, RemoteResourceRegistryError, type RemoteResourceProvider } from '../../desktop/src/main/device-link/remoteResourceRegistry.js';
 import { toLegacyUsdModelPricing } from '../../desktop/src/main/maker-ipc/usageHandlers.js';
 import { createDeviceLinkSettingsStore } from '../../desktop/src/main/device-link/settings-store.js';
+import { createDesktopOwnedSettings, refuseDesktopOwnedSetting, type HostDeviceLinkSettingsAuthority } from './device-link/desktop-owned-settings.ts';
+import {
+  createAcceptedLinks, createGuardedReadFlights, guardedReadFlightPartition, sameAccountReadFlightKey, type GuardedDeviceRead,
+} from './device-link/guarded-read.ts';
+import {
+  DeviceLinkRevocationError, deviceLinkRevocationKey, recordAuthenticatedSharePeerClose, shareHostRevocationTarget,
+  type DeviceLinkCloseEpochs, type DeviceLinkRevocationEvidence,
+} from '@cindy/maker-shared/device-link-revocation';
 import {
   createWolService,
   isWolProfileProxyAuthorizedForAccount,
@@ -134,6 +142,7 @@ import { DEVICE_LINK_PUSH, type DeviceLinkDeviceView } from '../../desktop/src/s
 import { assertBackgroundLinkAccepted, linkOpenCapabilities } from '../../desktop/src/main/device-link/backgroundLink.js';
 import type { CreateWorktreeReq } from '../../desktop/src/main/worktree/types.js';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
+import type { HostSessionAbort } from './agent/session-stop.js';
 import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { captureReplyIdentity } from './assembly/reply-scope.js';
 import { isIpcError } from '../../desktop/src/shared/ipc-errors.js';
@@ -235,6 +244,9 @@ import { normalizeDeviceLinkSetModelWireArgs } from '../../desktop/src/main/make
 type ServiceResult = { status: number; body: any };
 const TRANSPORT_STATEMENT_WAIT_MS = 2_000;
 export interface HostDeviceLinkPorts {
+  settingsAuthority?: HostDeviceLinkSettingsAuthority;
+  revocationEvidence?(): DeviceLinkRevocationEvidence | undefined;
+  receivedShareHost?(shareId: string): string | null;
   getOrca?(): HostOrca | null;
   remoteWorker?(request: HostRemoteWorkerRequest): OrcaRemoteWorkerHost | null;
   inputDelivery?(id: string, clientIds?: string[], supportsUnsentInputs?: boolean): Promise<InputDeliveryProjection | undefined>;
@@ -267,6 +279,7 @@ export interface HostDeviceLinkPorts {
   preparePiSkillRuntime(id: string, workingDir: string, route?: { model: string; nextInputChars?: number }): Promise<void>;
   createRuntimeSession(input: unknown): Promise<unknown>;
   closeRuntimeSession(sessionId: string, opts?: unknown): Promise<void>;
+  abortRuntimeSession: HostSessionAbort;
   send(sessionId: string, message: unknown, createOpts?: unknown, sendOpts?: unknown): Promise<unknown>;
   assertRemoteInputControlBoundary(sessionId: string, opts: unknown): Promise<MainOwnedInputBoundaryStamp>;
   setExtraDirs(sessionId: string, dirs: string[]): Promise<string[] | { dirs: string[] } | void>;
@@ -357,7 +370,17 @@ const REMOTE_EDITABLE_META = new Set(['status', 'title', 'pinnedAt', 'snoozedUnt
 export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const log = createLogger('host-device-link');
   const policy = deps.availabilityPolicy ?? createAvailabilityPolicy(deps.disableShareAvailability);
-  const settings = createDeviceLinkSettingsStore({ getUserDataDir: () => deps.profileDir, ...policy });
+  const desktopOwnsSettings = deps.settingsAuthority === 'desktop';
+  const settingsStore = createDeviceLinkSettingsStore({ getUserDataDir: () => deps.profileDir, ...policy, preserveUnreadable: desktopOwnsSettings });
+  let sharePeerCloseEpochs: DeviceLinkCloseEpochs = new Map();
+  const committedSettings = desktopOwnsSettings
+    ? createDesktopOwnedSettings(settingsStore, {
+      profileDir: deps.profileDir, ownerId: () => (isAppSessionBoundaryPending() ? null : activeOwnerScopeKey()),
+      evidence: () => deps.revocationEvidence?.(), closeEpochs: () => sharePeerCloseEpochs,
+    })
+    : null;
+  const settings = committedSettings?.store ?? settingsStore;
+  const refuseHostSettingWrite = () => { if (desktopOwnsSettings) refuseDesktopOwnedSetting(); };
   const access = createRemoteControlAccess(settings);
   const registry = createInvokeRegistry();
   const resources = new RemoteResourceRegistry();
@@ -800,6 +823,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       stopDetachedTask: deps.piSubagent.stopDetachedTask,
     });
   }
+  const acceptedLinks = createAcceptedLinks(peer => ({
+    connection: client.connectionFor(peer), connectionEpoch: client.connectionFor(peer).getConnectionEpoch(),
+    linkGeneration: client.getPeerLinkGeneration(peer),
+  }));
   async function openBackgroundLink(peer: string, preSend?: () => void): Promise<void> {
     const accepted = await client.openLink(peer, {
       controllerName: deviceName(),
@@ -812,6 +839,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       hasOutboundSubscriptions: () => false,
       closeLink: () => client.closeLink(peer, 'user', 'outbound'),
     });
+    acceptedLinks.record(peer, accepted.capabilities);
   }
 
   const receiptLinks = new Map<string, Promise<void>>();
@@ -824,34 +852,47 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     try { await work; }
     finally { receiptLinks.delete(peer); }
   }
-  const guardedLinkFlights = new Map<string, { waiters: Set<() => void>; work: Promise<void> }>();
-  async function openGuardedReadLink(peer: string, signal: AbortSignal, check: () => void): Promise<void> {
-    if (client.isLinkReady(peer) && !client.needsLinkRecovery(peer)) return;
-    const key = JSON.stringify([peer, deps.profileHoldGeneration?.(), access.deviceAccessGeneration(peer),
-      remoteLinkCloseEpochs.get(peer) ?? 0]);
-    let flight = guardedLinkFlights.get(key);
-    if (!flight) {
-      const waiters = new Set<() => void>();
-      const preSend = () => {
-        for (const waiter of waiters) {
-          try { waiter(); return; } catch { }
-        }
-        throwIpcError('PERMISSION_DENIED', 'No current request is waiting for the execution computer');
-      };
-      const work = Promise.resolve().then(() => openBackgroundLink(peer, preSend))
-        .finally(() => guardedLinkFlights.delete(key));
-      flight = { waiters, work };
-      guardedLinkFlights.set(key, flight);
+  const guardedReads = createGuardedReadFlights(openBackgroundLink);
+  function readCloseEpoch(peer: string): number {
+    const share = parseProviderSharePeer(peer);
+    if (share?.role !== 'host') return remoteLinkCloseEpochs.get(peer) ?? 0;
+    return sharePeerCloseEpochs.get(deviceLinkRevocationKey(shareHostRevocationTarget({ shareId: share.shareId, hostDeviceId: share.deviceId }))) ?? 0;
+  }
+  async function invokeGuardedDeviceRead(read: GuardedDeviceRead, requireLink?: () => void) {
+    const check = () => { read.signal.throwIfAborted(); read.assertCurrent(); };
+    const ready = () => { check(); requireLink?.(); };
+    check();
+    if (!client.isLinkReady(read.peer) || client.needsLinkRecovery(read.peer)) {
+      const scope = { owner: activeOwnerScopeKey(), holdGeneration: deps.profileHoldGeneration?.(), closeEpoch: readCloseEpoch(read.peer) };
+      await guardedReads.join(read.peer, guardedReadFlightPartition(scope, read), read.signal, check);
     }
-    flight.waiters.add(check);
-    const cancelled = Promise.withResolvers<never>();
-    const subscription = addAbortListener(signal, () => cancelled.reject(signal.reason));
-    try {
-      await Promise.race([flight.work, cancelled.promise]);
-    } finally {
-      subscription[Symbol.dispose]();
-      flight.waiters.delete(check);
-    }
+    ready();
+    const result = await client.invoke(read.peer, { channel: read.channel, args: read.args },
+      resolveRemoteInvokeTimeoutMs(read.channel, read.args, 'desktop'), { preSend: ready, background: true, noResultCache: true });
+    ready();
+    return result;
+  }
+  function sameAccountRevocation(peer: string): { stamp: string; assert(): void } {
+    if (!committedSettings) return { stamp: '', assert() {} };
+    const capture = committedSettings.capture(['device', peer]);
+    if (capture.state !== 'current') throw new DeviceLinkRevocationError(capture);
+    return { stamp: capture.stamp, assert: () => committedSettings.assertCurrent(capture) };
+  }
+  async function invokeSameAccountRead(peer: string, channel: string, args: unknown[], guard: DeviceDirectoryReadGuard, requireLink?: () => void) {
+    const revocation = sameAccountRevocation(peer);
+    return invokeGuardedDeviceRead({
+      peer, channel, args, signal: guard.signal, revocationStamp: revocation.stamp,
+      flightKey: sameAccountReadFlightKey(peer, deps.profileHoldGeneration?.(), access.deviceAccessGeneration(peer), remoteLinkCloseEpochs.get(peer)),
+      assertCurrent: () => { guard.assertCurrent(); revocation.assert(); },
+    }, requireLink);
+  }
+  function noteSharePeerClose(src: string, reason: unknown): void {
+    const peer = parseProviderSharePeer(src);
+    if (peer?.role !== 'host' || !acceptedLinks.has(src) || deps.receivedShareHost?.(peer.shareId) !== peer.deviceId) return;
+    if (reason === 'transport-timeout') return;
+    acceptedLinks.forget(src);
+    sharePeerCloseEpochs = recordAuthenticatedSharePeerClose(sharePeerCloseEpochs,
+      { shareId: peer.shareId, hostDeviceId: peer.deviceId }, typeof reason === 'string' ? reason : 'unknown');
   }
 
   function readControlForGuardedRequest() {
@@ -1243,6 +1284,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     await deps.closeRuntimeSession(sessionId, opts);
     assertCurrent();
   });
+  registry.register(MAKER_INVOKE.ABORT_SESSION, ([sessionId]) => deps.abortRuntimeSession(sessionId));
   registry.register(SESSION_DELETE_STATUS_CHANNEL, async args => {
     assertCurrent();
     const result = await readRemoteSessionDeletionStatus(args);
@@ -1442,6 +1484,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
       ...(readMachineStatus || agentNetActive() ? [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1] : []),
       CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1,
+      DEVICE_LINK_CAPABILITY_AGENT_STATUS_BINARY_ONLY_V1,
     ],
     app: { getVersion: () => deps.version },
     ...tags, TASK_TAG_CHANNEL,
@@ -2054,7 +2097,11 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     }
   };
   const offControllerFrames = client.onFrame(env => {
-    if (!env.src || isScopedPeer(env.src) || !current()) return;
+    if (!env.src || !current()) return;
+    if (isScopedPeer(env.src)) {
+      if (env.kind === 'link-close') noteSharePeerClose(env.src, (env.payload as { reason?: unknown } | undefined)?.reason);
+      return;
+    }
     if (env.kind === 'link-close') {
       const reason = (env.payload as { reason?: unknown } | undefined)?.reason;
       if (reason === 'transport-timeout') return;
@@ -2236,6 +2283,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   }) : null;
   async function revoke(deviceId: string) {
     assertCurrent();
+    refuseHostSettingWrite();
     if (!deviceId || deviceId.length > 256) throw new Error('Invalid controller device ID');
     await settings.updateDeviceLinkSetting('revokedControllers', ids => [...new Set([...ids, deviceId])]);
     access.noteControllerAccessDenied(deviceId); dispatch.purgeRevokedController(deviceId);
@@ -2303,6 +2351,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   sync();
   void sshAccess?.activate();
   return {
+    settingsRevocation: committedSettings && { capture: committedSettings.capture, assertCurrent: committedSettings.assertCurrent },
     async listCompanionDevices() {
       assertCurrent();
       if (!companionControl || !deps.canRegister()) return [];
@@ -2403,19 +2452,20 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         undefined, undefined, guards.beforeDispatch);
     },
     captureRemoteAgentAccess: (peer: string, readOnly = false) => captureSameAccountDeviceAccess(peer, true, readOnly),
-    async invokeGuardedProviderCatalog(peer: string, args: unknown[], guard: DeviceDirectoryReadGuard) {
-      const check = () => { guard.signal.throwIfAborted(); guard.assertCurrent(); };
-      check();
-      await openGuardedReadLink(peer, guard.signal, check);
-      check();
-      const channel = 'maker:provider:list';
-      const result = await client.invoke(peer, { channel, args }, resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'),
-        { preSend: check, background: true, noResultCache: true });
-      check();
-      return result;
+    invokeGuardedProviderCatalog(peer: string, args: unknown[], guard: DeviceDirectoryReadGuard) {
+      return invokeSameAccountRead(peer, 'maker:provider:list', args, guard);
     },
+    async invokeGuardedAgentStatus(peer: string, agentKind: string, guard: DeviceDirectoryReadGuard) {
+      if (!committedSettings) throw new DeviceLinkRevocationError({ state: 'unknown', target: ['device', peer], reason: 'evidence-unavailable' });
+      return invokeSameAccountRead(peer, 'maker:agent:status', [agentKind, { binaryOnly: true }], guard, () => {
+        if (!acceptedLinks.declares(peer, DEVICE_LINK_CAPABILITY_AGENT_STATUS_BINARY_ONLY_V1))
+          throwIpcError('UNSUPPORTED_CAPABILITY', 'Read-only agent status is unknown for this link');
+      });
+    },
+    invokeGuardedDeviceRead: (read: GuardedDeviceRead) => invokeGuardedDeviceRead(read),
+    guardedReadPartitions: () => guardedReads.partitions(),
     async drainGuardedDeviceReads() {
-      await Promise.allSettled([...guardedLinkFlights.values()].map(flight => flight.work));
+      await Promise.allSettled(guardedReads.works());
     },
     invokeRemoteAgent(peer: string, channel: string, args: unknown[], options?: { beforeDispatch?: () => void; noResultCache?: boolean; cancelBeforeWrite?: AbortSignal }) {
       return invokeSameAccountDevice(peer, channel, args, true, options?.beforeDispatch, options?.noResultCache, options?.cancelBeforeWrite);
@@ -2542,6 +2592,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     },
     async setEnabled(enabled: boolean) {
       assertCurrent();
+      refuseHostSettingWrite();
       if (enabled) refuseControlWhileHeld();
       if (enabled && !deps.canRegister()) throw new Error('Sign in with cindy-host login to register an independent Host device.');
       if (enabled) {
@@ -2555,6 +2606,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     },
     async setAgentNetEnabled(enabled: boolean) {
       assertCurrent();
+      refuseHostSettingWrite();
       refuseControlWhileHeld();
       if (!agentNet) throw new Error('Agent-Net is not available on this Host.');
       const removed = enabled && settings.readDeviceLinkSettings().agentNetEnabled !== true && await agentNet.removedFromAccount();
@@ -2606,6 +2658,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     },
     async sshAccess(action: string, body: { publicKey?: unknown; label?: unknown; fingerprint?: unknown }) {
       assertCurrent();
+      if (action.startsWith('ssh-access-') && action !== 'ssh-access-status') refuseHostSettingWrite();
       if (!sshAccess) throw new Error('SSH access is not available on this Host');
       return runSshAccessCommand(sshAccess, action, body);
     },
@@ -2642,7 +2695,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       await Promise.allSettled([releaseApps(), remoteAgentHost?.dispose()]);
       remoteAgentHost = null;
       await Promise.allSettled([
-        ...pending, ...[...guardedLinkFlights.values()].map(flight => flight.work),
+        ...pending, ...guardedReads.works(),
         dispatch.drainInboundExecutions(), packagePeer?.drain(), pluginManagement?.drain(),
       ]);
       botBoundary.setRemoteBotSessionLookup(null);

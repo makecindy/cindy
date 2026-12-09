@@ -1,5 +1,6 @@
-import { ipcMain, shell } from 'electron';
+import { ipcMain, shell, type IpcMainInvokeEvent } from 'electron';
 
+import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
 import { enqueueGitRepoWrite } from '../git-snapshot/gitRepoWriteQueue.js';
 import { commitStagedChanges, GitReviewCommitError } from './commitOps.js';
@@ -106,7 +107,24 @@ export const panelReadDeps: GitReviewDeps = {
     ? readSvnDiffs(scope, status, options) : readDiffs(scope, status, options),
 };
 
-type GitReviewIpcOptions = Pick<GitReviewDeps, 'isSessionRunning'>;
+type GitReviewIpcOptions = Pick<GitReviewDeps, 'isSessionRunning'> & {
+  hostClientMode?: boolean;
+  hostOpenFile?: (event: IpcMainInvokeEvent, payload: unknown) => Promise<void>;
+};
+
+export const GIT_REVIEW_HOST_CLIENT_UNSUPPORTED = [
+  GIT_REVIEW_INVOKE.STAGE_FILE,
+  GIT_REVIEW_INVOKE.UNSTAGE_FILE,
+  GIT_REVIEW_INVOKE.DISCARD_FILE,
+  GIT_REVIEW_INVOKE.STAGE_HUNK,
+  GIT_REVIEW_INVOKE.UNSTAGE_HUNK,
+  GIT_REVIEW_INVOKE.DISCARD_HUNK,
+  GIT_REVIEW_INVOKE.STAGE_ALL,
+  GIT_REVIEW_INVOKE.UNSTAGE_ALL,
+  GIT_REVIEW_INVOKE.DISCARD_ALL,
+  GIT_REVIEW_INVOKE.COMMIT,
+  GIT_REVIEW_INVOKE.PUSH,
+] as const;
 
 function isGitReviewDeps(value: unknown): value is GitReviewDeps {
   return Boolean(value) &&
@@ -476,6 +494,22 @@ export function registerGitReviewIpc(options: GitReviewIpcOptions = {}): void {
       rethrowReviewIpcError(err);
     }
   });
+
+  if (options.hostClientMode) {
+    const hostOpenFile = options.hostOpenFile;
+    ipcMain.handle(GIT_REVIEW_INVOKE.OPEN_FILE, (event, payload: unknown) => {
+      if (hostOpenFile) return hostOpenFile(event, payload);
+      assertTrustedAppRendererEvent(event);
+      throwIpcError('UNSUPPORTED_CAPABILITY', `Capability ${GIT_REVIEW_INVOKE.OPEN_FILE} is not supported in host client mode`);
+    });
+    for (const channel of GIT_REVIEW_HOST_CLIENT_UNSUPPORTED) {
+      ipcMain.handle(channel, (event) => {
+        assertTrustedAppRendererEvent(event);
+        throwIpcError('UNSUPPORTED_CAPABILITY', `Capability ${channel} is not supported in host client mode`);
+      });
+    }
+    return;
+  }
 
   ipcMain.handle(GIT_REVIEW_INVOKE.OPEN_FILE, async (_event, payload: unknown) => {
     try {

@@ -157,3 +157,22 @@ test('get, candidates and remote-view are reads: answered during a hold, nothing
   assert.deepEqual(f.writes, []);
   assert.deepEqual(f.snapshot(), before);
 });
+
+test('the read-only Host keeps ordinary and plugin group configuration without enabling plugin group mutations', async t => {
+  const f = await fixture(t);
+  const providerId = 'acp-plugin:example:engine';
+  f.desktopReplace(f.files.groups, { groups: { anthropic: { members: [LOCAL, MINI] },
+    [providerId]: { members: [{ kind: 'local' }] } } });
+  const before = f.snapshot();
+  assert.deepEqual(await f.command({ action: 'list' }), {
+    anthropic: { strategy: 'expiring', autoSwitch: true, members: [LOCAL, MINI] },
+    [providerId]: { strategy: 'expiring', autoSwitch: true, members: [
+      { kind: 'local', key: 'local', providerId, agentDeviceId: null, limit: 4, weight: 1, paused: false },
+    ] },
+  });
+  await assert.rejects(f.command({ action: 'candidates', providerId }), { code: 'UNSUPPORTED_CAPABILITY' });
+  f.release();
+  await assert.rejects(f.command({ action: 'save', providerId, config: { members: [{ kind: 'local' }] } }), { code: 'UNSUPPORTED_CAPABILITY' });
+  assert.deepEqual(f.snapshot(), before);
+  assert.deepEqual(f.writes, []);
+});

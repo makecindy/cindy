@@ -2,6 +2,8 @@
 import { act, useState, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
+import { parseOrcaTeamWorkers } from '@cindy/maker-shared/orca-team';
+import { normalizePluginEngines, setCachedPluginEngines } from '@/session/pluginEngines';
 import {
   OrcaTeamPanelView,
   OrcaWorkerDispatchView,
@@ -79,6 +81,7 @@ vi.mock('@/session/ContextSheet', () => {
       value,
       valueTestID,
       label,
+      detail,
     }: {
       testID?: string;
       onPress?(): void;
@@ -88,9 +91,10 @@ vi.mock('@/session/ContextSheet', () => {
       value?: string;
       valueTestID?: string;
       label?: string;
+      detail?: string;
     }) => (
       <div>
-        <button data-testid={testID} disabled={disabled} onClick={onPress}>{label}</button>
+        <button data-testid={testID} disabled={disabled} onClick={onPress}>{label}{detail}</button>
         {value ? <span data-testid={valueTestID}>{value}</span> : null}
         {trailingAction ? (
           <button
@@ -147,6 +151,42 @@ it.each([false, true])('keeps the work computer editable after choosing a model 
     expect(changed).toHaveBeenLastCalledWith({ executionDeviceId: undefined });
     expect(container.querySelector<HTMLSelectElement>('[data-testid="collab.executionDevice"]')?.value).toBe('__lead__');
   } finally { await act(async () => root.unmount()); }
+});
+
+it.each([false, true])('shows the effective Worker model in the team list and management card (remote=%s)', async remote => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const providerId = 'acp-plugin:example:engine';
+  const lead = 'summary-lead';
+  const execution = 'summary-worker';
+  for (const device of [lead, execution]) {
+    setCachedPluginEngines(device, normalizePluginEngines([{
+      providerId, name: 'Engine', models: [{ id: 'active', displayName: device + ' model' }],
+    }]), true);
+  }
+  const [worker] = parseOrcaTeamWorkers([{
+    id: 'w', sessionId: 's', session: { agentKind: 'codex', model: 'old' },
+    modelIdentity: { agentKind: 'acp', providerId, model: 'active', effort: null },
+    ...(remote && { executionDevice: { deviceId: execution, remoteSessionId: 'remote-s', reachable: true } }),
+  }]);
+  const expected = 'Engine · ' + (remote ? execution : lead) + ' model';
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(
+      <OrcaTeamPanelView deviceId={lead} busy={false} loading={false} workers={[worker!]}
+        settings={{ workerSoftLimit: 3, workerHardLimit: 6, workerIdleReleaseMinutes: 10 }}
+        onCreateWorker={vi.fn()} onEndTeam={vi.fn()} onWorkerPress={vi.fn()} onWorkerLongPress={vi.fn()} />,
+    ));
+    expect(container.querySelector('[data-testid="collab.worker.w"]')?.textContent).toContain(expected);
+    await act(async () => root.render(
+      <OrcaWorkerManageView deviceId={lead} worker={worker!} busy={false} canUpdateWorker
+        onOpen={vi.fn()} onArchive={vi.fn()} onDispatch={vi.fn()} onEdit={vi.fn()} onIdle={vi.fn()} />,
+    ));
+    expect(container.querySelector('[data-testid="collab.workerInfoCard"]')?.textContent).toContain(expected);
+  } finally {
+    await act(async () => root.unmount());
+    for (const device of [lead, execution]) setCachedPluginEngines(device, [], false);
+  }
 });
 
 it('exposes explicit Worker management controls and enforces capability/reachability gates', async () => {

@@ -2227,6 +2227,48 @@ describe('Desktop recovery assembly ordering and fences', () => {
     expect(registerSource).toMatch(/new AgentInputCoordinator\(\{\s*sendToSessionHint: confirmedSendToSessionHint,/);
   });
 
+  it('preserves initiatorSessionId when confirmedSendToSessionHint dynamically reads an ACP session hint', async () => {
+    const h = recoveryFixture(); const deps = await recoveryAssembly(h.bindings);
+    let helperEnabled = true;
+    const acpSession = {
+      sendToSessionInitiatorId: 'initiator-1',
+      sendToSessionHint: { agentKind: 'acp', supportsRemote: false, initiatorSessionId: 'initiator-1' },
+      readSendToSessionHint: vi.fn(async () => helperEnabled ? { agentKind: 'acp', supportsRemote: false } : undefined),
+    };
+    const getSession = (h.bindings.maker as { getSession: ReturnType<typeof vi.fn> }).getSession;
+    getSession.mockReturnValue(acpSession);
+
+    expect(await deps.sendToSessionHint('s', 'send')).toEqual({
+      agentKind: 'acp',
+      supportsRemote: false,
+      initiatorSessionId: 'initiator-1',
+    });
+    expect(await deps.sendToSessionHint('s', 'live')).toEqual({
+      agentKind: 'acp',
+      supportsRemote: false,
+      initiatorSessionId: 'initiator-1',
+    });
+
+    helperEnabled = false;
+    expect(await deps.sendToSessionHint('s', 'send')).toBeUndefined();
+
+    helperEnabled = true;
+    h.pendingSwitch.set('s', { targetAgentKind: 'codex' });
+    expect(await deps.sendToSessionHint('s', 'send')).toBeUndefined();
+    expect(await deps.sendToSessionHint('s', 'live')).toEqual({
+      agentKind: 'acp',
+      supportsRemote: false,
+      initiatorSessionId: 'initiator-1',
+    });
+    h.pendingSwitch.clear();
+
+    acpSession.readSendToSessionHint.mockImplementationOnce(async () => {
+      getSession.mockReturnValue({ id: 'replacement' });
+      return { agentKind: 'acp', supportsRemote: false };
+    });
+    expect(await deps.sendToSessionHint('s', 'send')).toBeUndefined();
+  });
+
   it('reads an active companion role only while its link and profile are active', async () => {
     const h = recoveryFixture(); const deps = await recoveryAssembly(h.bindings);
     expect(await deps.getSessionRow('s')).toMatchObject({ botRole: 'canonical' });

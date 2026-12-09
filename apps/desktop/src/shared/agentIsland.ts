@@ -789,6 +789,7 @@ export interface AgentIslandSidebarVisibilityFallbackRules {
 export interface AgentIslandSidebarVisibilitySnapshot {
   hiddenSessionIds: string[];
   knownSessionIds: string[];
+  taskCreatedOnlyHiddenSessionIds?: string[];
   fallbackRules: AgentIslandSidebarVisibilityFallbackRules;
 }
 
@@ -815,6 +816,16 @@ export function parseAgentIslandSidebarVisibility(
     AGENT_ISLAND_REMOTE_ID_MAX_LENGTH,
   );
   if (!hiddenSessionIds || !knownSessionIds) return null;
+  let taskCreatedOnlyHiddenSessionIds: string[] | undefined;
+  if (record.taskCreatedOnlyHiddenSessionIds !== undefined) {
+    const parsedTaskCreatedOnly = readBoundedUniqueStringArray(
+      record.taskCreatedOnlyHiddenSessionIds,
+      AGENT_ISLAND_SIDEBAR_VISIBILITY_MAX_SESSIONS,
+      AGENT_ISLAND_REMOTE_ID_MAX_LENGTH,
+    );
+    if (!parsedTaskCreatedOnly) return null;
+    if (parsedTaskCreatedOnly.length > 0) taskCreatedOnlyHiddenSessionIds = parsedTaskCreatedOnly;
+  }
   if (!record.fallbackRules || typeof record.fallbackRules !== 'object') return null;
   const rules = record.fallbackRules as Record<string, unknown>;
   if (
@@ -828,6 +839,7 @@ export function parseAgentIslandSidebarVisibility(
   return {
     hiddenSessionIds,
     knownSessionIds,
+    ...(taskCreatedOnlyHiddenSessionIds ? { taskCreatedOnlyHiddenSessionIds } : {}),
     fallbackRules: {
       hideAutomations: rules.hideAutomations,
       hideIm: rules.hideIm === true,

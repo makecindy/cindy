@@ -4,6 +4,7 @@
 > **适用路径**：`apps/desktop/src/main/secrets/**`、`apps/desktop/src/main/**/*{C,c}redential*.ts`、`apps/desktop/src/main/{devKeychain,safeStorage,authManager}.ts`、`apps/mobile/src/auth/secureStorage.ts`
 
 - 凭证/令牌/私钥不得入仓、入日志、入 Renderer store；持久化秘密必须经 `safeStorage` / 系统钥匙串，加密不可用（含 Linux `basic_text`）时 fail-closed 不降级明文。
+- **超时与瞬态故障不丢登录态（全平台）**：Desktop（macOS / Windows / Linux）与 Mobile 冷启动及运行时遇到启动闸超时、网络未就绪、DNS/代理失败、服务端 5xx/429 或凭证锁/对账暂不可用时，既不得删除持久化凭证，也不得将用户静默踢回空白登录页重走验证码；仅用户主动登出或认证服务返回明确确定性拒绝（如 `INVALID_REFRESH_TOKEN`、`REFRESH_TOKEN_EXPIRED`、`DEVICE_MISMATCH`、`MEMBERSHIP_DISABLED`、`ACCOUNT_UNAVAILABLE`）才退出登录。Desktop 启动闸（20 秒）超时只释放启动画面并保持隔离边界 fail-closed，存在已保存会话或凭证对账重试期间进入「正在恢复登录状态」（`recoveringSession`）并在后台持续恢复：纯本地网络失败（`status=0` 且无 `retryAt`）冷启动先经短随机阶梯（1.5–3s → 3–6s → 6–12s）再并入 1–2m → 2–4m → 4–8m → 5–10m 随机指数退避，网络变更、系统恢复或登录页真实连上认证服务时按有界随机抖动（1–3s 起步，指数封顶 60s）唤醒恢复；服务端 429/503/5xx 与 `Retry-After` 始终遵守长退避与冷却期限防惊群。凭证文件（`cindy_auth_session_v1.enc` 与账号库）一律原子写入并 `fsync` 落盘，启动读取自动从 `.bak` 恢复；macOS 与 Windows 打包版均启用锁屏后加密后端单次进程恢复（`authCredentialRecovery`）。
 - Claude 订阅只经未修改官方 CLI 登录与直连 Anthropic，不设 `ANTHROPIC_BASE_URL` / `CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST`，不剥除 workspace settings guard，始终剥离继承的 `CLAUDE_SECURESTORAGE_CONFIG_DIR`。
 + Codex 共享登录仅用软链接（禁硬链接），Windows 无软链权限时回退独立 OAuth。
 + 测试仅用明显无效的假凭证，不读真实 `HOME`/userData。只验证不外泄时用普通文本；仅测试脱敏或识别逻辑时才用完整令牌格式。

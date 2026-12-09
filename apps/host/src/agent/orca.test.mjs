@@ -53,6 +53,7 @@ import { createHostService } from '../service.mjs';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { makerWorkerPermissionIpcBindings } from '../ipc-bindings/maker-worker-permission.ts';
 import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
+import { checkImportedWorkerLimit } from '../test-support/orca-collaboration-settings.ts';
 import { initializeOrcaAcrossDesktopRelease } from '../test-support/orca-permission-initialization.ts';
 import { assertTeamStartCancelledDuringPermissionReload } from '../test-support/orca-team-start-cancellation.ts';
 import { createInputQueue } from './input-queue.mjs';
@@ -620,6 +621,7 @@ test('controllers share the authoritative Orca team, permission decisions and pe
   const first = await call(desktop, MAKER_INVOKE.SESSION_ENABLE_ORCA, 'lead', {
     workerAgent: 'codex', model: model.id, providerId: provider.id, label: 'first', workerPermissionMode: 'auto',
   });
+  await checkImportedWorkerLimit(profile, ownerId, desktop, model.id, provider.id);
   const second = await call(phone, MAKER_INVOKE.WORKER_CREATE, {
     leadSessionId: 'lead', agent: 'codex', model: model.id, providerId: provider.id, role: 'reviewer', label: 'second',
   });
@@ -692,6 +694,59 @@ test('controllers share the authoritative Orca team, permission decisions and pe
   });
   runtime.terminal(runtime.maker.getSession(first.workerSessionId), 'checked the fixture');
   await until(() => runtime.maker.getSession('lead')?.sent.some(text => typeof text === 'string' && text.includes('checked the fixture')));
+
+  await t.test('Host read_report and read_lead_history(report_id) page active Worker reports and reject rewound or worker callers', async () => {
+    const longReport = `${'报'.repeat(16_000)}尾`;
+    const reportMeta = JSON.stringify({ origin: { kind: 'orca', senderLabel: 'first', displayText: longReport } });
+    const reportBody = JSON.stringify({ orcaSource: 'worker', content: longReport });
+    await db.drizzle.insert(messages).values([
+      { id: 'host-report-1', clientId: 'host-report-id-1', sessionId: 'lead', role: 'user', content: reportBody, agentMeta: reportMeta, createdAt: Date.now() },
+      { id: 'host-report-rewound', clientId: 'host-report-rewound-id', sessionId: 'lead', role: 'user', content: reportBody, agentMeta: reportMeta, createdAt: Date.now(), rewindAt: Date.now() },
+    ]);
+
+    const leadPage1 = await fromAgent(runtime.mcp, 'lead', 'read_report', { report_id: 'host-report-id-1' });
+    assert.equal(leadPage1.ok, true, JSON.stringify(leadPage1));
+    assert.equal(leadPage1.report_id, 'host-report-id-1');
+    assert.equal(leadPage1.from, 'first');
+    assert.equal(leadPage1.total_chars, 16_001);
+    assert.equal(leadPage1.next_offset, 16_000);
+    const leadPage2 = await fromAgent(runtime.mcp, 'lead', 'read_report', { report_id: 'host-report-id-1', offset: leadPage1.next_offset });
+    assert.equal(leadPage2.ok, true, JSON.stringify(leadPage2));
+    assert.equal(leadPage2.text, '尾');
+    assert.equal(leadPage2.next_offset, null);
+
+    const rewoundLead = await fromAgent(runtime.mcp, 'lead', 'read_report', { report_id: 'host-report-rewound-id' });
+    assert.equal(rewoundLead.ok, false);
+    assert.equal(rewoundLead.errorCode, 'REPORT_NOT_FOUND');
+
+    const workerCallingLeadTool = await fromAgent(runtime.mcp, first.workerSessionId, 'read_report', { report_id: 'host-report-id-1' });
+    assert.equal(workerCallingLeadTool.ok, false);
+
+    const workerCtx = {
+      sessionId: second.workerSessionId,
+      agentKind: 'codex',
+      workingDir: profile,
+      mcpCallerAttested: true,
+      mcpCallerKind: 'root',
+      vendorOptions: { orcaRole: 'worker', orcaWorkerId: second.workerId, orcaWorkerSessionId: second.workerSessionId },
+    };
+    const bridgePage1 = JSON.parse((await runtime.mcp.bridge.invokeTool(workerCtx, 'read_lead_history', {
+      worker_id: second.workerId, report_id: 'host-report-id-1',
+    })).content[0].text);
+    assert.equal(bridgePage1.worker_id, second.workerId);
+    assert.equal(bridgePage1.report_id, 'host-report-id-1');
+    assert.equal(bridgePage1.next_offset, 16_000);
+    const bridgePage2 = JSON.parse((await runtime.mcp.bridge.invokeTool(workerCtx, 'read_lead_history', {
+      worker_id: second.workerId, report_id: 'host-report-id-1', offset: bridgePage1.next_offset,
+    })).content[0].text);
+    assert.equal(bridgePage2.text, '尾');
+    assert.equal(bridgePage2.next_offset, null);
+
+    const bridgeRewound = await runtime.mcp.bridge.invokeTool(workerCtx, 'read_lead_history', {
+      worker_id: second.workerId, report_id: 'host-report-rewound-id',
+    });
+    assert.equal(bridgeRewound.isError, true);
+  });
 
   const before = sql.prepare('SELECT count(*) AS count FROM orca_teams').get().count;
   const ignored = await fromAgent(runtime.mcp, 'unattended', 'start_team', { worker_permission_mode: 'bypassPermissions' });
