@@ -267,6 +267,15 @@ export interface ModelGroupsConfig {
   autoModelShown?: Record<string, Record<string, boolean>>;
 }
 
+export interface ModelGroupSourceRouteEdit {
+  id: string;
+  change: 'metadata' | 'members' | 'remove';
+}
+
+export interface ModelGroupsSettingsUpdate extends ModelGroupsConfig {
+  sourceRouteEdits?: ModelGroupSourceRouteEdit[];
+}
+
 export function sourceRouteModelShown(route: Pick<ModelGroupSourceRoute, 'modelShown'>, child: Pick<ModelGroupRoute, 'parent'>, membersShow: boolean): boolean {
   const model = child.parent?.model;
   return (model ? route.modelShown?.[model] : undefined) ?? membersShow;
