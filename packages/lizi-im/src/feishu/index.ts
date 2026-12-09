@@ -452,6 +452,14 @@ export class FeishuIM extends BaseIM implements ChannelIM {
     );
   }
 
+  sendProactiveText(
+    userId: string,
+    text: string,
+    opts: outbound.FeishuProactiveTextOptions,
+  ): Promise<{ messageId: string }> {
+    return outbound.sendProactiveText(userId, text, opts);
+  }
+
   startStreamingText(
     userId: string,
     initial?: string,

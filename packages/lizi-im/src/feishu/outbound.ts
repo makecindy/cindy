@@ -824,6 +824,34 @@ export async function sendText(userId: string, text: string, opts?: { threadTs?:
   return withSendTarget(userId, opts, (target) => createMessage(target, 'text', JSON.stringify({ text })));
 }
 
+export interface FeishuProactiveTextOptions {
+  plain: boolean;
+  replyToMessageId?: string;
+  assertCurrent: () => void;
+}
+
+export async function sendProactiveText(
+  userId: string,
+  text: string,
+  opts: FeishuProactiveTextOptions,
+): Promise<{ messageId: string }> {
+  opts.assertCurrent();
+  const msgType = opts.plain ? 'text' : 'interactive';
+  const content = JSON.stringify(opts.plain ? { text } : buildMarkdownCardV2(text));
+  const send = (target: SendTarget) => createMessage(target, msgType, content, undefined, opts.assertCurrent);
+  const replyToMessageId = opts.replyToMessageId;
+  if (replyToMessageId) {
+    return runWithPinnedAccount({ client: ensureClient(), epoch: S().accountEpoch }, () =>
+      send({ kind: 'reply', messageId: replyToMessageId }),
+    );
+  }
+  return withSendTarget(userId, undefined, async (target) => {
+    const result = await send(target);
+    if (!opts.plain && isPinnedAccountCurrent()) registerCardLane(userId, result.messageId);
+    return result;
+  });
+}
+
 export function sendDirectText(userId: string, text: string): Promise<{ messageId: string }> {
   return createMessage({ kind: 'open_id', id: userId }, 'text', JSON.stringify({ text }));
 }

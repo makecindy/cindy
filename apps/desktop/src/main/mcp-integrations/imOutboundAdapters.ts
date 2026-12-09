@@ -1190,30 +1190,24 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
           case 'feishu': {
             const resolved = resolvePersonalFeishuLane(target, params.threadId);
             if (!resolved.ok) return resolved;
+            const assertTargetCurrent = () => {
+              assertCurrent();
+              resolved.assertBot();
+            };
             if (params.replyToMessageId) {
               const verified = await verifyPersonalFeishuMessageInTarget(target, params.replyToMessageId, false);
-              assertCurrent();
+              assertTargetCurrent();
               if (!verified.ok) return verified;
-              resolved.assertBot();
-              const sent =
-                params.format === 'plain'
-                  ? await feishuIm.replyText(params.replyToMessageId, params.text)
-                  : await feishuIm.replyMarkdownText(params.replyToMessageId, params.text);
-              assertCurrent();
-              return {
-                ok: true,
-                deliveryState: 'sent',
-                messageId: sent.messageId,
-                target_id: targetId,
-                channel: 'feishu',
-                transport: 'personal',
-                renderedMode: params.format === 'plain' ? 'plain_text' : 'card_v2',
-              };
             }
-            const sent =
-              params.format === 'plain'
-                ? await feishuIm.sendText(resolved.lane, params.text)
-                : await feishuIm.sendMarkdownText(resolved.lane, params.text);
+            const plain = params.format === 'plain';
+            const sent = await feishuIm.sendProactiveText(resolved.lane, params.text, {
+              plain,
+              replyToMessageId: params.replyToMessageId,
+              assertCurrent: assertTargetCurrent,
+            }).catch((error: unknown) => {
+              assertTargetCurrent();
+              throw error;
+            });
             assertCurrent();
             return {
               ok: true,
@@ -1222,7 +1216,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
               target_id: targetId,
               channel: 'feishu',
               transport: 'personal',
-              renderedMode: params.format === 'plain' ? 'plain_text' : 'card_v2',
+              renderedMode: plain ? 'plain_text' : 'card_v2',
             };
           }
           case 'discord': {
@@ -1464,12 +1458,11 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
             let warning: string | undefined;
             if (params.caption) {
               try {
-                assertTargetCurrent();
-                if (params.replyToMessageId) {
-                  await feishuIm.replyMarkdownText(params.replyToMessageId, params.caption);
-                } else {
-                  await feishuIm.sendMarkdownText(resolved.lane, params.caption);
-                }
+                await feishuIm.sendProactiveText(resolved.lane, params.caption, {
+                  plain: false,
+                  replyToMessageId: params.replyToMessageId,
+                  assertCurrent: assertTargetCurrent,
+                });
                 captionDelivered = true;
               } catch {
                 captionDelivered = false;
