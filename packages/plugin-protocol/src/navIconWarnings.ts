@@ -131,6 +131,23 @@ function opacityValue(computed: Map<string, Declared>, prop: string) {
   return Math.min(1, Math.max(0, n));
 }
 
+function localGradient(value: string, byId: Map<string, Element>, withStops: Set<Element>) {
+  const tokens = tokenize({ css: value }).filter(t => t[0] !== TokenType.Whitespace && t[0] !== TokenType.Comment);
+  const first = tokens[0];
+  const href = first?.[0] === TokenType.URL ? first[4].value
+    : first?.[0] === TokenType.Function && first[4].value.toLowerCase() === 'url' &&
+      tokens[1]?.[0] === TokenType.String && tokens[2]?.[0] === TokenType.CloseParen ? tokens[1][4].value : undefined;
+  if (!href?.startsWith('#')) return;
+  let target = byId.get(href.slice(1));
+  const seen = new Set<Element>();
+  while (target && (target.tagName === 'linearGradient' || target.tagName === 'radialGradient') && !seen.has(target)) {
+    if (withStops.has(target)) return target;
+    seen.add(target);
+    const link = target.getAttribute('href') ?? target.getAttribute('xlink:href');
+    target = link?.startsWith('#') ? byId.get(link.slice(1)) : undefined;
+  }
+}
+
 function measure(value: string, scheme: Scheme, opacity: number) {
   const paint = color(value);
   if (!paint) return;
@@ -148,10 +165,19 @@ function measure(value: string, scheme: Scheme, opacity: number) {
 export function navIconWarnings(elements: Element[], file: string, changes: Set<string>, mayMaterializeStopPaint: boolean) {
   const { hasDark, rules } = readRules(elements);
   const findings = new Map<string, Finding>();
+  const byId = new Map<string, Element>();
+  const withStops = new Set<Element>();
+  for (const el of elements) {
+    const id = el.getAttribute('id');
+    if (id && !byId.has(id)) byId.set(id, el);
+    if (el.tagName === 'stop') withStops.add(el.parentNode as Element);
+  }
   for (const scheme of ['light', 'dark'] as const) {
     const inherited = new Map<Element, Map<string, Declared>>();
     const hidden = new Map<Element, boolean>();
     const groupOpacity = new Map<Element, number>();
+    const gradientOpacity = new Map<Element, number>();
+    const samples: { el: Element; prop: string; finding: Pick<Finding, 'color' | 'source' | 'origin'>; paintOpacity: number }[] = [];
     for (const el of elements) {
       const parent = el.parentNode as Element;
       const computed = new Map(inherited.get(parent));
@@ -189,7 +215,7 @@ export function navIconWarnings(elements: Element[], file: string, changes: Set<
       inherited.set(el, computed);
       const opacity = (groupOpacity.get(parent) ?? 1) * opacityValue(computed, 'opacity');
       groupOpacity.set(el, opacity);
-      const skip = !!hidden.get(parent) || unpainted.has(el.tagName.toLowerCase()) || opacity === 0;
+      const skip = !!hidden.get(parent) || unpainted.has(el.tagName.toLowerCase());
       hidden.set(el, skip);
       if (mayMaterializeStopPaint && el.tagName === 'stop' && scheme === 'light' && defaultStopPaint && !style) {
         const paint = computed.get('stop-color')!.value;
@@ -204,7 +230,9 @@ export function navIconWarnings(elements: Element[], file: string, changes: Set<
       else if (shapes.has(el.tagName)) props = el.tagName === 'line' ? ['stroke'] : ['stroke', 'fill'];
       else continue;
       for (const prop of props) {
-        const paintOpacity = opacity * opacityValue(computed, prop === 'stop-color' ? 'stop-opacity' : prop + '-opacity');
+        const paintOpacity = prop === 'stop-color'
+          ? opacityValue(computed, 'stop-opacity')
+          : opacity * opacityValue(computed, prop + '-opacity');
         if (paintOpacity === 0) continue;
         const declared = computed.get(prop);
         let finding: Pick<Finding, 'color' | 'source' | 'origin'>;
@@ -218,12 +246,19 @@ export function navIconWarnings(elements: Element[], file: string, changes: Set<
             finding = current ? { color: current.value, source: current.source, origin: 'explicit' } : { color: '#000000', source: declared.source, origin: 'currentColor' };
           } else finding = { color: value, source: declared.source, origin: 'explicit' };
         }
-        const measurement = measure(finding.color, scheme, paintOpacity);
-        if (!measurement) continue;
-        const key = [scheme, finding.origin, finding.origin === 'explicit' ? finding.color.toLowerCase() : '', finding.source].join('\n');
-        const previous = findings.get(key);
-        if (!previous || measurement.ratio < previous.ratio) findings.set(key, { ...finding, ...measurement, scheme, prop, text: el.tagName === 'text' || el.tagName === 'tspan' });
+        const gradient = prop !== 'stop-color' && localGradient(finding.color, byId, withStops);
+        if (gradient) {
+          gradientOpacity.set(gradient, Math.min(gradientOpacity.get(gradient) ?? 1, paintOpacity));
+        } else samples.push({ el, prop, finding, paintOpacity });
       }
+    }
+    for (const { el, prop, finding, paintOpacity } of samples) {
+      const opacity = prop === 'stop-color' ? paintOpacity * (gradientOpacity.get(el.parentNode as Element) ?? 0) : paintOpacity;
+      const measurement = measure(finding.color, scheme, opacity);
+      if (!measurement) continue;
+      const key = [scheme, finding.origin, finding.origin === 'explicit' ? finding.color.toLowerCase() : '', finding.source].join('\n');
+      const previous = findings.get(key);
+      if (!previous || measurement.ratio < previous.ratio) findings.set(key, { ...finding, ...measurement, scheme, prop, text: el.tagName === 'text' || el.tagName === 'tspan' });
     }
   }
   const warnings: NavIconWarning[] = [];

@@ -593,5 +593,67 @@
     "ok": true,
     "unchanged": true,
     "warnings": []
+  },
+  "gradient-consumer-opacity.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warningCodes": [
+      "NAV_ICON_NO_DARK_SCHEME",
+      "NAV_ICON_LOW_CONTRAST",
+      "NAV_ICON_LOW_CONTRAST"
+    ],
+    "expectedWarnings": [
+      {
+        "code": "NAV_ICON_NO_DARK_SCHEME"
+      },
+      {
+        "code": "NAV_ICON_LOW_CONTRAST",
+        "color": "#767676",
+        "scheme": "light",
+        "source": "<stop offset=\"0\"> 的 stop-color"
+      },
+      {
+        "code": "NAV_ICON_LOW_CONTRAST",
+        "color": "#767676",
+        "scheme": "light",
+        "source": "<stop offset=\"1\"> 的 stop-color"
+      }
+    ],
+    "messagesContain": [
+      "有效不透明度为 1%",
+      "1.01:1"
+    ]
+  },
+  "gradient-consumer-stroke.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warningCodes": [
+      "NAV_ICON_NO_DARK_SCHEME",
+      "NAV_ICON_LOW_CONTRAST"
+    ],
+    "expectedWarnings": [
+      {
+        "code": "NAV_ICON_NO_DARK_SCHEME"
+      },
+      {
+        "code": "NAV_ICON_LOW_CONTRAST",
+        "color": "rgba(118,118,118,.8)",
+        "scheme": "light",
+        "source": "<stop offset=\"0\"> 的 stop-color"
+      }
+    ],
+    "messagesContain": [
+      "有效不透明度为 2.5%",
+      "1.03:1",
+      "1.02:1"
+    ]
+  },
+  "gradient-consumer-sufficient.svg": {
+    "ok": true,
+    "warnings": [],
+    "contains": [
+      "stop-color=\"#000\"",
+      "href=\"#cycle2\""
+    ]
   }
 }
