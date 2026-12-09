@@ -385,7 +385,11 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
         dropFailureSequence = null;
         if (deletedIds.has(message.id)) {
           dropFailureSequence = message.sequence;
-          changed = true;
+          const tombstone = updates.get(message.id)!;
+          if (latestGroup.chatMode === 'topic' && !tombstone.threadRootId && (tombstone.replyCount ?? 0) > 0) {
+            next.push({ ...tombstone, sequence: message.sequence });
+            if (!message.deleted || message.replyCount !== tombstone.replyCount) changed = true;
+          } else changed = true;
           continue;
         }
         let current = message;
@@ -855,11 +859,12 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     pauseReadUntilInteraction.current = true;
   }, [floatingHeader, headerHeight, viewportOwner]);
   const openThread = useCallback((message: BotGroupMessageView) => {
-    if (deviceId || threadRootId || !chat.server || message.threadRootId || message.deleted) return;
+    if (deviceId || threadRootId || !chat.server || message.threadRootId) return;
+    if (message.deleted && (group?.chatMode !== 'topic' || (message.replyCount ?? 0) <= 0)) return;
     rememberGroupPosition(message.id);
     const route = botGroupRoute(host, groupId);
     router.push({ ...route, params: { ...route.params, threadRootId: message.id } });
-  }, [deviceId, threadRootId, chat.server, rememberGroupPosition, host, groupId, router]);
+  }, [deviceId, threadRootId, chat.server, group?.chatMode, rememberGroupPosition, host, groupId, router]);
   const groupMessagesRef = useRef(group?.messages);
   groupMessagesRef.current = group?.messages;
   const openTopic = useCallback((rootId: string, target?: string) => {
@@ -1592,7 +1597,8 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     </View>;
   } else {
     const groupExecutionAvailable = group.supportsGroupExecution !== false;
-    const composerEditable = groupExecutionAvailable && (chat.online || !!chat.canQueue) && !group.archived && !group.dissolvedAt
+    const postingRestricted = !threadRootId && topicMode && !canPostTopic;
+    const composerEditable = !postingRestricted && groupExecutionAvailable && (chat.online || !!chat.canQueue) && !group.archived && !group.dissolvedAt
       && (!threadRootId || group.messages.some(message => message.id === threadRootId && !message.deleted));
     const onMentionMember = composerEditable && focused && foreground && !direct && !imageSelectionActive ? mentionMember : undefined;
     const readingTimelineScroll: GroupTimelineScrollConfig = {
@@ -1857,10 +1863,10 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       <BotGroupTopicImageShare key={shareScope} selectionScope={shareScope} messages={selectedMessages} allIds={shareableIds}
         members={group.members} identityFor={identityFor} resolveMedia={chat.media} onBusyChange={setImageShareBusy} />
       {groupExecutionAvailable && !imageSelectionActive && !threadRootId && group.assistantDeviceWaits?.length ? <BotGroupAssistantDeviceCard group={group} online={composerEditable} act={chat.act} /> : null}
-      {groupExecutionAvailable ? (!threadRootId && topicMode && !canPostTopic ? <Text style={styles.offline} testID="botGroup.topicManagersOnly">{t('groupChat.composer.managersOnlyTopicNotice')}</Text>
-        : threadRootId && rootDeleted ? <Text style={styles.offline} testID="botGroup.topicRootDeleted">{t('groupChat.thread.rootDeletedReadOnly')}</Text>
+      {groupExecutionAvailable ? (threadRootId && rootDeleted ? <Text style={styles.offline} testID="botGroup.topicRootDeleted">{t('groupChat.thread.rootDeletedReadOnly')}</Text>
         : <View style={selectedImages ? styles.hiddenComposer : undefined} testID="botGroup.composerContainer">
         <BotGroupComposer ref={composerRef} assistantEnabled={group.assistantEnabled} conversationKind={direct ? 'direct' : undefined} pullThrough={composerPullThrough} allowMentionAll={canMentionAllInBotGroup(group)} allowMentionAllBots={group.supportsMentionAudiences === true && group.allowMentionAllBots === true} key={`${viewportOwner}:composer`} topic={!!threadRootId} topicMode={topicMode && !threadRootId} allowAlsoSend={!topicMode} onParticipate={replyControls?.participate} maskIndicator={replyControls?.state?.settings.companionId ? <GroupMaskStatus mask={mask} deviceId={deviceId} onPress={() => setMaskSettings(true)} /> : undefined} members={group.members} identityFor={identityFor} deviceId={deviceId} online={composerEditable}
+        postingNotice={postingRestricted ? <Text style={styles.offline} testID="botGroup.topicManagersOnly">{t('groupChat.composer.managersOnlyTopicNotice')}</Text> : undefined}
         quoteMessageId={replyTo?.messageId}
         incomingShareDestination={threadRootId ? undefined : incomingShareGroupDestination(deviceId, groupId)}
         placeholder={threadRootId ? t('groupChat.thread.placeholder') : topicMode ? t('groupChat.composer.topicPlaceholder') : undefined}
@@ -2427,7 +2433,7 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
       const itemNode = (
         <BotGroupTimelineItem onChooseComputer={group.assistantComputers && !group.assistantDeviceId ? onChooseComputer : undefined} groupId={group.id} historyRevision={group.historyRevision}
           topicCardMode={topicCardMode}
-          onOpenTopicCard={topicCardMode && canActionMessage && onOpenThread ? () => onOpenThread(message) : undefined}
+          onOpenTopicCard={topicCardMode && !selectedImages && !queued && onOpenThread ? () => onOpenThread(message) : undefined}
           footer={messageFooter}
           shareThreadHeader={shareThreadHeaderNode}
           onLongPressMessage={canActionMessage ? openMessageMenu : undefined}
@@ -2658,6 +2664,13 @@ function BotGroupTimelineItem({
   const { colors: userBubbleColors } = useUserBubbleAppearance();
   const { selected: wallpaper, appearance: paperAppearance } = useWallpaper();
   const { colors, mode } = useTheme();
+  if (topicCardMode && message.deleted) {
+    return <Pressable style={styles.topicCardFooter} accessibilityRole="button" onPress={onOpenTopicCard}
+      disabled={!onOpenTopicCard} testID="botGroup.topicCard.deleted">
+      <Text style={styles.threadCaption}>{t('groupChat.thread.rootDeletedReadOnly')}</Text>
+      <ChevronRight size={iconSize.sm} color={colors.textTertiary} />
+    </Pressable>;
+  }
   if (message.kind === 'round-end') {
     return <BotGroupDivider testID="botGroup.roundEnd">
       <Text style={styles.dividerText}>{t('groupChat.timeline.roundEnded')}</Text>

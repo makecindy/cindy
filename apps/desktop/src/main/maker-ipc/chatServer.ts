@@ -7,7 +7,7 @@ import {
 } from './chatServerGroupCore.js';
 import { hostname } from 'node:os';
 import { createChatWorkPolling, createWorkRequestGate, WorkRequestDeferred } from './chatWorkPolling.js';
-import { BOT_GROUP_PERSONAL_REPLIES_ENABLED, botGroupStopRunEpoch, botGroupThreadMutationSignature, botGroupThreadReadSignature, canStopBotGroupPlan, patchBotGroupMessageAttachments } from '@cindy/maker-shared/botGroupChat';
+import { BOT_GROUP_PERSONAL_REPLIES_ENABLED, botGroupStopRunEpoch, botGroupExecutionThreadScope, botGroupThreadMutationSignature, botGroupThreadReadSignature, canStopBotGroupPlan, patchBotGroupMessageAttachments } from '@cindy/maker-shared/botGroupChat';
 import { extractPlainText } from './agentHandoff.js';
 import { groupFailureReadKey, isRelevantBotGroupFailure, selectActiveOwnGroupFailures, teammateChatActivity } from '@cindy/maker-shared/teammate-status';
 import type { ChatUploadAttachment } from './chatServerMedia.js';
@@ -2469,11 +2469,12 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       const run = executionCore.runLocation(e.id);
       const timelineAt = e.created_at ? Date.parse(e.created_at) : NaN;
       const startedAt = run?.started;
+      const threadRootId = botGroupExecutionThreadScope(s.room.chat_mode, e, source);
       const speaker: BotGroupSpeaker = { botId: localBot(e.bot_id)?.id ?? e.bot_id, sessionId: run?.sessionId || null,
         ...(run?.accepted ? { inputClientId: run.clientId } : {}),
         executionId: e.id, sourceMessageId: e.source_message_id, isSelfRequested: e.requester_id === selfId,
         ...speakerRequesterName(e.bot_id, e.requester_id),
-        ...(e.plan_id || source ? { threadRootId: e.plan_id ? null : source!.threadRootId ?? null } : {}),
+        ...(threadRootId !== undefined ? { threadRootId } : {}),
         ...(Number.isFinite(timelineAt) ? { timelineAt } : {}),
         ...(Number.isFinite(startedAt) ? { startedAt } : {}), stopping: e.status === 'stopping',
         executionStatus: e.status as BotGroupSpeaker['executionStatus'],
@@ -2654,7 +2655,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         if (!summaryOnly && !parsed.planId && !source) continue;
         seenKeys.add(alertKey);
         const member = s.members.find(value => value.id === parsed.botId);
-        const resolvedThreadRootId = parsed.planId ? null : source ? (source.threadRootId ?? null) : undefined;
+        const resolvedThreadRootId = botGroupExecutionThreadScope(s.room.chat_mode, execution, source);
         failureAlerts.push({
           key: alertKey,
           executionId: parsed.executionId,

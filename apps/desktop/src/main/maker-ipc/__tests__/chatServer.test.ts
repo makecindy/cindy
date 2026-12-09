@@ -8780,6 +8780,7 @@ describe('Chat Server result delivery and refresh', () => {
         if (route === '/me') return { body: { actor: { id: selfId, kind: 'human' }, capabilities: { groupTopicMode: 1, groupMessageDelete: 1 } } };
         if (route === '/conversations?limit=100') return { body: [topicRoom] };
         if (route.endsWith('/snapshot')) return { body: { room: topicRoom, members, messages: [...msgs].reverse(), cursor: '4' } };
+        if (route.endsWith('/executions')) return { body: [{ ...execution, source_message_id: rootMsgId }] };
         if (route.startsWith(`/conversations/${roomId}/messages?limit=`)) return { body: [msgs[3], msgs[1], msgs[0]] };
         if (route === `/conversations/${roomId}/messages/${rootMsgId}` && method === 'DELETE') return { body: { deleted: true } };
         return response(route);
@@ -8791,6 +8792,7 @@ describe('Chat Server result delivery and refresh', () => {
       expect(detail.group.supportsMessageDelete).toBe(true);
       expect(detail.group.chatMode).toBe('topic');
       expect(detail.group.topicPostPermission).toBe('managers');
+      expect(detail.group.round.speakers).toEqual([expect.objectContaining({ sourceMessageId: rootMsgId, threadRootId: rootMsgId })]);
       const byId = new Map(detail.group.messages.map(m => [m.id, m]));
       expect(byId.get(ownerMsgId)?.title).toBe('Launch Checklist');
       expect(byId.get(ownerMsgId)?.canDelete).toBeUndefined();

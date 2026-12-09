@@ -360,6 +360,7 @@ export type BotGroupThreadRootKind = 'task' | 'image' | 'video' | 'audio' | 'fil
 
 export interface BotGroupThreadSummary {
   rootId: string;
+  rootDeleted?: true;
   rootAuthorName: string;
   rootAuthorBotId: string | null;
   rootText: string;
@@ -455,7 +456,7 @@ export function mergeBotGroupServerThreadHeadPage(
     ? new Set([...options.deletedRootIds].map(id => id.toLowerCase()))
     : null;
   const freshThreads = deletedLower
-    ? fresh.threads.filter(item => !deletedLower.has(item.rootId.toLowerCase()))
+    ? fresh.threads.filter(item => item.rootDeleted || !deletedLower.has(item.rootId.toLowerCase()))
     : fresh.threads;
   if (options?.resetPagination || !fresh.hasMore || (previous.olderItems.length === 0 && !previous.loadingMore)) {
     return {
@@ -688,6 +689,13 @@ export function mergeBotGroupLiveThreadOverlay(
   const seen = new Set<string>();
   const merged: BotGroupThreadSummary[] = [];
   for (const item of serverItems) {
+    const live = liveById.get(item.rootId);
+    const tombstone = live?.rootDeleted ? live : item.rootDeleted ? item : undefined;
+    if (tombstone) {
+      seen.add(item.rootId);
+      merged.push(tombstone);
+      continue;
+    }
     if (deletedRootIds.has(item.rootId.toLowerCase())) continue;
     seen.add(item.rootId);
     const read = parsedReads?.get(item.rootId.toLowerCase());
@@ -698,7 +706,6 @@ export function mergeBotGroupLiveThreadOverlay(
       : item.following !== undefined && read !== undefined
         ? read.following
         : item.following;
-    const live = liveById.get(item.rootId);
     if (!live) {
       if (reconciledUnread === item.unread && reconciledFollowing === item.following) {
         merged.push(item);
@@ -740,7 +747,7 @@ export function mergeBotGroupLiveThreadOverlay(
   }
   if (includeLiveOnly) {
     for (const live of liveThreads) {
-      if (seen.has(live.rootId) || deletedRootIds.has(live.rootId.toLowerCase())) continue;
+      if (seen.has(live.rootId) || (!live.rootDeleted && deletedRootIds.has(live.rootId.toLowerCase()))) continue;
       if (filter === 'mine' && !(live.participated || live.mentionedMe || live.following || live.unread.mentioned)) continue;
       merged.unshift(live);
     }
@@ -1614,6 +1621,20 @@ export function resolveBotGroupEffectiveThreadRootId(input: {
   if (input.targetThreadRootId !== undefined) return input.targetThreadRootId;
   if (input.chatMode === 'topic') return input.sourceThreadRootId ?? input.sourceMessageId;
   return input.sourceThreadRootId ?? null;
+}
+
+/** Missing source metadata is an unknown scope, distinct from a confirmed main-timeline run. */
+export function botGroupExecutionThreadScope(
+  chatMode: BotGroupChatMode | undefined,
+  execution: { source_message_id: string; plan_id?: string | null; target_thread_root_id?: string | null },
+  source?: { threadRootId?: string | null } | null,
+): string | null | undefined {
+  if (execution.plan_id) return null;
+  if (!source && execution.target_thread_root_id === undefined) return undefined;
+  return resolveBotGroupEffectiveThreadRootId({
+    chatMode, sourceMessageId: execution.source_message_id, sourceThreadRootId: source?.threadRootId,
+    targetThreadRootId: execution.target_thread_root_id,
+  });
 }
 
 export function canPostNewBotGroupTopic(input: {

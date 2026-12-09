@@ -599,6 +599,7 @@ export function createBotGroupRemoteResourceProvider(
           result = await execution('sendMessage')({
             groupId,
             text: input.text,
+            ...(input.title !== undefined ? { title: input.title } : {}),
             mentions: input.mentions,
             clientId: input.clientId,
             division: input.division === true,

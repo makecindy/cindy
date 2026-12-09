@@ -1516,8 +1516,8 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
     if (waitMs > 0) {
       throw Object.assign(new Error('RATE_LIMITED'), { status: 429, code: 'RATE_LIMITED', retryAt: Date.now() + waitMs });
     }
-    const members = page.current?.identity === identity ? page.current.page.snapshot.members : undefined;
-    return api.client.listThreads(groupId, { ...options, ...(members ? { members } : {}) }, signal);
+    const snapshot = page.current?.identity === identity ? page.current.page.snapshot : undefined;
+    return api.client.listThreads(groupId, { ...options, members: snapshot?.members, chatMode: snapshot?.room.chat_mode }, signal);
   }, [valid, enabled, identity, api, groupId]);
   const backfillThreads = useCallback((mentions: readonly ChatMessage[] = []) => {
     const current = page.current;

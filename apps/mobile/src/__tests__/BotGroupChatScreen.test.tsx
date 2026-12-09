@@ -6427,6 +6427,14 @@ describe('Topic Mode interactive UI flows', () => {
       h.inputs['botGroup.composer.titleInput'].onChangeText('  v1.8\n回归  ');
       h.row.onChangeText('建议加指数退避');
     });
+    await click('botGroup.composer.titleClear');
+    expect(byId('botGroup.composer.titleInput')).toBeNull();
+    await click('botGroup.composer.newTopic');
+    const editable = h.chat.state.group;
+    await render({ ...editable, topicPostPermission: 'managers' }, 'ready', undefined, '');
+    expect(byId('botGroup.topicManagersOnly')).not.toBeNull();
+    expect(byId('botGroup.composer.send')).toBeNull();
+    await render(editable, 'ready', undefined, '');
     await click('botGroup.composer.send');
 
     expect(h.chat.act).toHaveBeenCalledWith('send', expect.objectContaining({
@@ -6475,6 +6483,9 @@ describe('Topic Mode interactive UI flows', () => {
         message('reply-1', 2, { authorKind: 'user', authorBotId: 'u-member', authorName: 'Leo', threadRootId: 'root-1', content: '成员回复', canDelete: true }),
       ],
     });
+    await render({ ...baseData, messages: [message('root-1', 1, { deleted: true, replyCount: 1 })] }, 'ready', undefined, '');
+    await click('botGroup.topicCard.deleted');
+    expect(h.push).toHaveBeenCalledWith(expect.objectContaining({ params: expect.objectContaining({ threadRootId: 'root-1' }) }));
     await render(baseData, 'ready', 'root-1', '');
 
     expect(byId('botGroup.thread.alsoSend')).toBeNull();

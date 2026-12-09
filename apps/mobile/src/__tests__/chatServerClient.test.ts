@@ -1933,6 +1933,33 @@ it('does not count local ChatHistory cache hits toward the load() network backfi
 });
 
 describe('topic mode projection, optional title send, and delete capability', () => {
+  it.each([false, true])('keeps a redacted deleted topic with replies after load or update (incremental=%s)', incremental => {
+    const root = { ...message(1), title: 'removed headline', content: [{ type: 'text', text: 'removed body' }], replyCount: 2 };
+    const deleted = { ...root, deleted: true };
+    const empty = { ...message(3), deleted: true, replyCount: 0 };
+    const snap = { ...snapshot(), room: { ...room(), chat_mode: 'topic' as const }, reads: [] };
+    const page = { snapshot: snap, before: null, messages: [incremental ? root : deleted, empty],
+      messageUpdates: incremental ? [deleted] : [] };
+    const view = chatGroupView(page, id(2));
+    expect(view.messages).toHaveLength(1);
+    expect(view.messages[0]).toMatchObject({ id: root.id, deleted: true, content: '', replyCount: 2, attachments: [] });
+    expect(view.threads?.map(thread => thread.rootId)).toEqual([root.id]);
+    expect(JSON.stringify(view)).not.toMatch(/removed (headline|body)/);
+    expect(chatGroupView({ ...page, snapshot: snapshot() }, id(2)).messages).toHaveLength(0);
+  });
+
+  it('places bot activity under its topic, honoring an explicit main or thread target', () => {
+    const root = message(1);
+    const run = { id: id(7), status: 'running', bot_id: id(5), source_message_id: root.id, epoch: 1 };
+    const page = { snapshot: { ...snapshot(), room: { ...room(), chat_mode: 'topic' as const } },
+      before: null, messages: [root], executions: [run] };
+    expect(chatGroupView(page, id(2)).round.speakers).toHaveLength(0);
+    expect(chatGroupView({ ...page, threadRootId: root.id }, id(2)).round.speakers[0]?.threadRootId).toBe(root.id);
+    expect(chatGroupView({ ...page, executions: [{ ...run, target_thread_root_id: null }] }, id(2)).round.speakers[0]?.threadRootId).toBeNull();
+    expect(chatGroupView({ ...page, messages: [], snapshot: snapshot(), threadRootId: root.id,
+      executions: [{ ...run, target_thread_root_id: root.id }] }, id(2)).round.speakers[0]?.threadRootId).toBe(root.id);
+  });
+
   it('projects chatMode, topicPostPermission, normalized title, and role-scoped canDelete in chatGroupView', () => {
     const ownerId = id(2);
     const adminId = id(10);

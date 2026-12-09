@@ -94,11 +94,12 @@ function focusFromTimeline(input: TextInputInstance | null) {
 }
 
 export function BotGroupComposer({
-  ref, pullThrough, members, assistantEnabled = false, conversationKind, identityFor, deviceId, online, allowMentionAll = true, allowMentionAllBots = false, running, canStop = true, stopPending = false, planState, attachmentsSupported, uploadAttachment, quoteMessageId, incomingShareDestination, onSend, onStop, topic = false, topicMode = false, allowAlsoSend = true, placeholder: placeholderOverride, maskIndicator, onParticipate,
+  ref, pullThrough, members, assistantEnabled = false, conversationKind, identityFor, deviceId, online, allowMentionAll = true, allowMentionAllBots = false, running, canStop = true, stopPending = false, planState, attachmentsSupported, uploadAttachment, quoteMessageId, incomingShareDestination, onSend, onStop, topic = false, topicMode = false, allowAlsoSend = true, placeholder: placeholderOverride, maskIndicator, postingNotice, onParticipate,
 }: {
   ref?: Ref<BotGroupComposerHandle>;
   pullThrough?: ComposerPullThroughBridge;
   maskIndicator?: import('react').ReactNode;
+  postingNotice?: import('react').ReactNode;
   onParticipate?(): void;
   members: readonly BotGroupMemberView[];
   assistantEnabled?: boolean;
@@ -257,11 +258,15 @@ export function BotGroupComposer({
     ready: Boolean(incomingShareDestination) && online && !topic && hasMembers && !sending,
     attachmentsSupported,
     appendText: (incoming) => {
+      if (showTopicTitleControls) setTopicComposerOpen(true);
       const next = [textRef.current, incoming].filter(Boolean).join('\n\n');
       applyTextAndCaret({ text: next, caret: next.length });
     },
     attachmentCount: tray.attachments.length,
-    enqueueUploads: tray.enqueueUploads,
+    enqueueUploads: (...args) => {
+      if (showTopicTitleControls) setTopicComposerOpen(true);
+      return tray.enqueueUploads(...args);
+    },
     getPendingUploadCount: tray.getPendingUploadCount,
     onError: tray.setError,
   });
@@ -436,7 +441,8 @@ export function BotGroupComposer({
       : <PaperPlaneIcon color={actionDisabled ? colors.textSecondary : colors.ctaText} size={iconSize.lg} />}
   </Pressable>;
 
-  const topicComposerExpanded = !showTopicTitleControls || topicComposerOpen || Boolean(text.trim() || title.trim() || hasAttachments || sending || waitingUploads);
+  if (postingNotice) return postingNotice;
+  const topicComposerExpanded = !showTopicTitleControls || topicComposerOpen;
   if (!topicComposerExpanded) {
     return <View style={styles.wrap} testID="botGroup.composer">
       <View style={styles.newTopicDock}>
@@ -559,8 +565,6 @@ export function BotGroupComposer({
             hitSlop={CONTROL_HIT_SLOP}
             disabled={sending}
             onPress={() => {
-              updateTitle('');
-              updateText('');
               setTopicComposerOpen(false);
               setFocused(false);
               Keyboard.dismiss();

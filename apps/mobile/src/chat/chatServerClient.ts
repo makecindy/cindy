@@ -1,5 +1,5 @@
 import { botGroupMentionAudience } from '@cindy/maker-shared/botGroupMentions';
-import { BOT_GROUP_PERSONAL_REPLIES_ENABLED, botGroupMessageHeadline, canDeleteBotGroupMessage, chatGroupNotificationPreference, botGroupStopRunEpoch, canStopBotGroupWork, canStopBotGroupPlan, isBotGroupThreadShareAllowed, normalizeBotGroupTopicTitle, type BotGroupChatMode, type BotGroupTopicPostPermission } from '@cindy/maker-shared/botGroupChat';
+import { BOT_GROUP_PERSONAL_REPLIES_ENABLED, botGroupMessageHeadline, canDeleteBotGroupMessage, chatGroupNotificationPreference, botGroupStopRunEpoch, botGroupExecutionThreadScope, canStopBotGroupWork, canStopBotGroupPlan, isBotGroupThreadShareAllowed, normalizeBotGroupTopicTitle, type BotGroupChatMode, type BotGroupTopicPostPermission } from '@cindy/maker-shared/botGroupChat';
 import { botGroupPictureAvatar, botGroupPictureUrl, readBotGroupProcessCard, type BotGroupMention } from '@cindy/maker-shared/botGroupChat';
 import type { ChatMaskAction, ChatMaskState, ChatMaskMention, ChatGroupNotificationMode } from '@cindy/maker-shared/botGroupChat';
 import { isRelevantBotGroupFailure, selectActiveOwnGroupFailures, teammateChatActivityEvidence, type ChatActivityEvidence, type TeammateActivity } from '@cindy/maker-shared/teammate-status';
@@ -95,7 +95,7 @@ export interface ChatExecutionFailure {
   failure_code?: unknown; failure_reason?: unknown; updated_at?: string; plan_id?: string | null;
   requester_id?: string; mask_owner_id?: string;
 }
-export interface ChatExecution extends ChatExecutionFailure { threadRootId?: string | null; sourceDeleted?: boolean; requester_id?: string; mask_owner_id?: string; created_at?: string; status: string;
+export interface ChatExecution extends ChatExecutionFailure { target_thread_root_id?: string | null; threadRootId?: string | null; sourceDeleted?: boolean; requester_id?: string; mask_owner_id?: string; created_at?: string; status: string;
   executor?: { deviceId?: string } | null }
 function mayStopWork(members: ChatMember[], selfId: string, botId: string, requesterId?: string) {
   const member = members.find(member => member.id === botId && member.kind === 'bot');
@@ -430,9 +430,25 @@ export function chatGroupView(
     status: 'active',
   }));
   const deletedIds = new Set([...page.messages, ...(page.messageUpdates ?? [])].filter(message => message.deleted).map(message => message.id));
-  const sorted = [...new Map(page.messages.map(message => [message.id, message])).values()].filter(message => !message.deleted)
+  const retainedRoot = (message: ChatMessage) => room.kind === 'group' && room.chat_mode === 'topic'
+    && !message.threadRootId && ((message.replyCount ?? 0) > 0 || page.threadRootId === message.id);
+  const timelineById = new Map(page.messages.map(message => [message.id, message]));
+  for (const update of [...page.snapshot.messages, ...(page.messageUpdates ?? [])]) {
+    if (update.deleted && timelineById.has(update.id)) timelineById.set(update.id, update);
+  }
+  const sorted = [...timelineById.values()].filter(message => !message.deleted || retainedRoot(message))
     .sort((a, b) => BigInt(chatCursor(a.seq)) < BigInt(chatCursor(b.seq)) ? -1 : BigInt(a.seq) > BigInt(b.seq) ? 1 : 0);
   const projectMessage = (message: ChatMessage, sequence: number): BotGroupMessageView => {
+    if (message.deleted) {
+      return {
+        id: message.id, sequence, serverSequence: chatCursor(message.seq), kind: 'message',
+        authorKind: message.origin === 'system' ? 'system' : message.author.kind === 'human' ? 'user' : 'bot',
+        authorBotId: message.authorId, authorName: '', isSelf: message.authorId === selfId,
+        threadRootId: message.threadRootId, replyCount: message.replyCount ?? 0,
+        content: '', deleted: true, mentions: { all: false, botIds: [] },
+        noticeCode: null, planId: null, files: [], attachments: [], createdAt: Date.parse(message.createdAt) || 0,
+      };
+    }
     const assistantNotice = page.snapshot.members.some(candidate => candidate.id === message.authorId && candidate.assistant) ? readBotGroupAssistantNotice(message) : null;
     const noticeReason = assistantNotice ? groupAssistantNoticeReason(assistantNotice, room.assistant_device_id ?? null) : undefined;
     const capabilityNoticeCode = assistantNotice ? groupAssistantNoticeCode(noticeReason) : readBotGroupCapabilityNotice(message);
@@ -537,6 +553,7 @@ export function chatGroupView(
         if (!existing || (root.revision ?? 0) >= (existing.revision ?? 0)) poolById.set(root.id, root);
       }
     }
+    for (const update of page.messageUpdates ?? []) if (update.deleted) poolById.set(update.id, update);
     const rootIds = new Set<string>();
     const repliesByRoot = new Map<string, ChatMessage[]>();
     for (const message of poolById.values()) {
@@ -547,7 +564,7 @@ export function chatGroupView(
           list.push(message);
           repliesByRoot.set(message.threadRootId, list);
         }
-      } else if (!message.deleted && (message.replyCount ?? 0) > 0) {
+      } else if ((!message.deleted || retainedRoot(message)) && (message.replyCount ?? 0) > 0) {
         rootIds.add(message.id);
       }
     }
@@ -579,7 +596,7 @@ export function chatGroupView(
     for (const rootId of rootIds) {
       if (page.threadRoots?.[rootId] === null) continue;
       const root = poolById.get(rootId);
-      if (root?.deleted) continue;
+      if (root?.deleted && !retainedRoot(root)) continue;
       const replies = (repliesByRoot.get(rootId) ?? []).sort(compareSeqDesc);
       if (root && (root.replyCount ?? 0) === 0 && replies.length === 0) continue;
       const latest = replies[0];
@@ -614,6 +631,7 @@ export function chatGroupView(
         rootAuthorName: root ? authorName(root) : '',
         rootAuthorBotId: root ? root.authorId : null,
         rootText: rootPlainText || rootFallback?.text || '',
+        ...(root?.deleted ? { rootDeleted: true as const } : {}),
         ...(rootFallback ? { rootKind: rootFallback.kind } : {}),
         ...(rootCreatedAt !== undefined && Number.isFinite(rootCreatedAt) ? { rootCreatedAt } : {}),
         replyCount: Math.max(root?.replyCount ?? 0, replies.length),
@@ -647,6 +665,7 @@ export function chatGroupView(
     return [...relevant, ...others].sort(sortSummaries);
   })();
   const decorateMessage = (view: BotGroupMessageView, message: ChatMessage) => {
+    if (view.deleted || message.deleted) return;
     if (!message.threadRootId && message.replyCount) {
       view.threadPreview = threadPreviewFor(message.id);
     }
@@ -673,15 +692,6 @@ export function chatGroupView(
   const projectedMessageUpdates: BotGroupMessageView[] = (page.messageUpdates ?? []).map(message => {
     const seq = chatCursor(message.seq);
     const numericSeq = Number.isSafeInteger(Number(seq)) ? Number(seq) : 0;
-    if (message.deleted) {
-      return {
-        id: message.id, sequence: numericSeq, serverSequence: seq, kind: 'message',
-        authorKind: message.origin === 'system' ? 'system' : message.author.kind === 'human' ? 'user' : 'bot',
-        authorBotId: message.authorId, authorName: '', isSelf: message.authorId === selfId,
-        content: '', deleted: true, mentions: { all: false, botIds: [] },
-        noticeCode: null, planId: null, files: [], attachments: [], createdAt: Date.parse(message.createdAt) || 0,
-      };
-    }
     const view = projectMessage(message, numericSeq);
     decorateMessage(view, message);
     return view;
@@ -718,7 +728,7 @@ export function chatGroupView(
     const bot = page.snapshot.members.find(member => member.id === row.bot_id);
     const requester = page.snapshot.members.find(member => member.id === row.requester_id);
     const source = [...page.messages, ...page.snapshot.messages].find(message => message.id === row.source_message_id);
-    const threadRootId = row.plan_id ? null : row.threadRootId !== undefined ? row.threadRootId : source ? source.threadRootId ?? null : undefined;
+    const threadRootId = botGroupExecutionThreadScope(room.chat_mode, row, source ?? (row.threadRootId !== undefined ? row : undefined));
     return { sourceMessageId: row.source_message_id, ...(threadRootId !== undefined ? { threadRootId } : {}), botId: row.bot_id, sessionId: null, executionId: row.id,
     isSelfRequested: row.requester_id === selfId,
     ...(bot?.kind === 'bot' && bot.assistant === true && requester ? { requesterName: memberName(requester, ownerMembers, selfId) } : {}),
@@ -769,13 +779,7 @@ export function chatGroupView(
           const parsed = failureView ? null : readBotGroupExecutionFailure(row, room.id);
           const code = failureView?.code ?? parsed?.code ?? 'RUNTIME_ERROR';
           const reason = failureView?.reason ?? parsed?.reason;
-          const resolvedThreadRootId = row.plan_id
-            ? null
-            : row.threadRootId !== undefined
-              ? row.threadRootId
-              : source !== undefined
-                ? (source.threadRootId ?? null)
-                : undefined;
+          const resolvedThreadRootId = botGroupExecutionThreadScope(room.chat_mode, row, source ?? (row.threadRootId !== undefined ? row : undefined));
           return [{
             key: `${row.id}:${epoch}`,
             executionId: row.id,
@@ -841,6 +845,7 @@ export function chatGroupView(
 type ChatMe = { actor: { id: string; kind: string }; groupAssistantActorId?: unknown; capabilities?: { groupLifecycleVersion?: number; conversationListStateVersion?: number; groupSingleSpeaker?: number; independentReplies?: number; personalMentionHistory?: number; personalMask?: number; groupMemberAvatar?: number; groupAvatar?: number; groupMentionAudiences?: number; groupMemberMentionAll?: number; groupMemberInvites?: number; groupNotificationSettings?: number; groupAssistant?: number; groupThreadIndex?: number; groupTopicMode?: number; groupMessageDelete?: number } };
 
 export interface ChatThreadListOptions {
+  chatMode?: BotGroupChatMode;
   scope?: BotGroupThreadFilter;
   before?: string;
   limit?: number;
@@ -2088,10 +2093,10 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       const threads: BotGroupThreadSummary[] = [];
       for (const row of page.threads ?? []) {
         const root = row.root;
-        if (!root || root.deleted) continue;
+        if (!root || (root.deleted && (options.chatMode !== 'topic' || row.replyCount <= 0))) continue;
         const rootCreatedAt = Date.parse(root.createdAt);
         const rootPlainText = plainTextFor(root);
-        const rootFallback = !rootPlainText ? describeBotGroupThreadRootFallback(root) : null;
+        const rootFallback = !root.deleted && !rootPlainText ? describeBotGroupThreadRootFallback(root) : null;
         const latest = row.latestReply;
         const mention = row.lastMention;
         const unreadCount = Math.max(0, Number(row.unread?.count ?? 0));
@@ -2108,14 +2113,15 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
           : latest ? [{ id: latest.id, authorBotId: latest.authorId, authorName: authorName(latest) }] : [];
         const refs = extractBotGroupThreadCodeRefsFromMessages([
           ...(latest ? [latest] : []),
-          ...(row.codeRefUrls ?? []).map(url => ({ content: [{ type: 'text', text: url }] })),
-          ...(root.origin !== 'system' ? [root] : []),
+          ...(root.deleted ? [] : row.codeRefUrls ?? []).map(url => ({ content: [{ type: 'text', text: url }] })),
+          ...(!root.deleted && root.origin !== 'system' ? [root] : []),
         ]);
         threads.push({
           rootId: root.id,
           rootAuthorName: authorName(root),
           rootAuthorBotId: root.authorId,
           rootText: rootPlainText || rootFallback?.text || '',
+          ...(root.deleted ? { rootDeleted: true as const } : {}),
           ...(rootFallback ? { rootKind: rootFallback.kind } : {}),
           ...(Number.isFinite(rootCreatedAt) ? { rootCreatedAt } : {}),
           replyCount: Math.max(0, Number(row.replyCount ?? 0)),

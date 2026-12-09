@@ -251,6 +251,10 @@ export default {
       await titleInput.fill('新话题：弱网重试策略讨论');
       const bodyInput = page.getByRole('textbox').last();
       await bodyInput.fill('建议把话题重发超时调整为指数退避。');
+      await page.getByTestId('bot-group-topic-composer-close').click();
+      await newTopicButton.click();
+      assert.equal(await titleInput.inputValue(), '新话题：弱网重试策略讨论');
+      assert.equal(await bodyInput.inputValue(), '建议把话题重发超时调整为指数退避。');
       await ui.capture('topic-mode-composer');
       await page.getByRole('button', { name: await ui.t('bots.send'), exact: true }).click();
       await page.getByTestId('bot-group-timeline').getByText('新话题：弱网重试策略讨论').waitFor();

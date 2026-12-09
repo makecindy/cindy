@@ -57,7 +57,7 @@ function ThreadRow({
   const activityAt = botGroupThreadActivityAt(thread);
   const timeText = formatCompactTime(activityAt, t);
   const { issue, pr } = pickBotGroupThreadDisplayRefs(thread.refs);
-  const rootTitle = formatBotGroupThreadRootTitle(thread, {
+  const rootTitle = thread.rootDeleted ? t('groupChat.thread.rootDeletedReadOnly') : formatBotGroupThreadRootTitle(thread, {
     kinds: {
       task: t(key('rootKind.task')),
       image: t(key('rootKind.image')),

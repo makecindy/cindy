@@ -1219,6 +1219,11 @@ it('evicts deleted historical thread roots from preserved older pages and live o
 
   const overlaid = mergeBotGroupLiveThreadOverlay([...head, ...tail], [], 'all', false, undefined, undefined, mutSig);
   expect(overlaid.map(item => item.rootId)).toEqual(['root-100', 'root-81', 'root-61']);
+
+  const tombstone = { ...row(70), rootDeleted: true as const, rootText: '' };
+  const refreshed = mergeBotGroupServerThreadHeadPage(merged, { threads: [tombstone], hasMore: false, nextBefore: null }, { deletedRootIds: deleted });
+  expect(refreshed.items).toEqual([tombstone]);
+  expect(mergeBotGroupLiveThreadOverlay([row(70)], [tombstone], 'all', true, undefined, undefined, mutSig)).toEqual([tombstone]);
 });
 
 it('groups only viewer-relevant runtime failures onto live source messages', () => {
