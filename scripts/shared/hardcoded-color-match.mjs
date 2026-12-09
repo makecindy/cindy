@@ -485,7 +485,7 @@ function markdownLinkLabels(source, { plainMarkdown = false } = {}) {
     let fence = '';
     let lineStart = 0;
     while (lineStart < source.length) {
-      let lineEnd = source.indexOf('\\n', lineStart);
+      let lineEnd = source.indexOf('\n', lineStart);
       if (lineEnd < 0) lineEnd = source.length;
       const line = source.slice(lineStart, lineEnd);
       const marker = /^\s{0,3}(`{3,}|~{3,})/.exec(line)?.[1];
