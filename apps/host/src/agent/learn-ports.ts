@@ -147,7 +147,7 @@ export function createLearnPorts(
       scope.assertRead();
       const ownerDir = path.dirname(scope.root);
       const settings = readHostMemorySettings(ownerDir, scope.ownerId);
-      return settings?.maker ? path.join(ownerDir, 'maker-memory') : null;
+      return settings?.maker ? ownerDir : null;
     }),
     async getSessionWorkdir(id) {
       scope.assertRead();

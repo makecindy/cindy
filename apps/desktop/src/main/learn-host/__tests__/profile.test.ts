@@ -6,6 +6,7 @@ vi.mock('electron', () => ({
   app: { getPath: vi.fn(() => '/tmp/xdt-learn-profile-test/userData') },
 }));
 vi.mock('../../appSessionState', () => ({
+  activeOwnerScopeKey: () => 'test-owner',
   ownerScopedUserDataPath: (...parts: string[]) =>
     `/tmp/xdt-learn-profile-test/userData/owners/test-owner/${parts.join('/')}`,
 }));
@@ -84,14 +85,36 @@ describe('collectUserProfile', () => {
     expect(profile).toEqual({ block: '', used: false });
   });
 
+  it('uses current preferences and only the originating project context after edits and deletions', async () => {
+    const owner = path.join(TEST_ROOT, 'userData', 'owners', 'test-owner');
+    const project = path.join(TEST_ROOT, 'project');
+    const { memoryScopeDirName, resolveMemoryScopeKey } = await import('@cindy/maker-core');
+    const projectRoot = path.join(owner, 'maker-memory', memoryScopeDirName(await resolveMemoryScopeKey(project)));
+    const account = path.join(owner, 'user-memory');
+    await fs.promises.mkdir(projectRoot, { recursive: true });
+    await fs.promises.mkdir(account, { recursive: true });
+    await fs.promises.writeFile(path.join(projectRoot, 'user_tone.md'), 'stale preference');
+    await fs.promises.writeFile(path.join(projectRoot, 'project_rule.md'), 'origin rule');
+    const pref = path.join(account, 'feedback_tone.md');
+    await fs.promises.writeFile(pref, 'updated preference');
+    const current = await collectUserProfile(project);
+    expect(current.block).toContain('origin rule');
+    expect(current.block).toContain('updated preference');
+    expect(current.block).not.toContain('stale preference');
+    await fs.promises.unlink(pref);
+    const after = await collectUserProfile(project);
+    expect(after.block).toContain('origin rule');
+    expect(after.block).not.toContain('preference');
+    expect((await collectUserProfile(null)).used).toBe(false);
+  });
+
   it('redacts shard frontmatter titles before building the prompt block', async () => {
     const dir = path.join(
       TEST_ROOT,
       'userData',
       'owners',
       'test-owner',
-      'maker-memory',
-      'workdir',
+      'user-memory',
     );
     await fs.promises.mkdir(dir, { recursive: true });
     await fs.promises.writeFile(

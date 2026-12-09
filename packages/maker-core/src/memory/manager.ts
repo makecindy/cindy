@@ -1,5 +1,6 @@
 import * as path from 'node:path';
 import * as fsSync from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
 
 import { MakerMemoryStore, memoryScopeDirName, parseFilename } from './store.js';
@@ -115,6 +116,28 @@ function removeLinkedDatabaseFilesSync(dbPath: string): void {
 
 const MAX_LEGACY_NAME_ATTEMPTS = 10_000;
 
+function publishLegacyShardSync(staged: string, target: string): void {
+  try {
+    fsSync.linkSync(staged, target);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== 'ENOTSUP' && code !== 'EPERM' && code !== 'ENOSYS') throw error;
+    fsSync.copyFileSync(staged, target, fsSync.constants.COPYFILE_EXCL);
+  }
+}
+
+function matchesRegularShardSync(file: string, content: Buffer): boolean {
+  const stat = fsSync.lstatSync(file, { bigint: true });
+  if (!stat.isFile() || stat.size !== BigInt(content.length)) return false;
+  const fd = fsSync.openSync(file, fsSync.constants.O_RDONLY | (fsSync.constants.O_NOFOLLOW ?? 0));
+  try {
+    const opened = fsSync.fstatSync(fd, { bigint: true });
+    return opened.isFile() && opened.dev === stat.dev && opened.ino === stat.ino && fsSync.readFileSync(fd).equals(content);
+  } finally {
+    fsSync.closeSync(fd);
+  }
+}
+
 function mergeLegacyShardsSync(sourceDir: string, targetDir: string): number {
   let merged = 0;
   for (const entry of fsSync.readdirSync(sourceDir, { withFileTypes: true })) {
@@ -123,23 +146,28 @@ function mergeLegacyShardsSync(sourceDir: string, targetDir: string): number {
     const source = path.join(sourceDir, entry.name);
     if (fsSync.lstatSync(source).isSymbolicLink()) continue;
     const content = fsSync.readFileSync(source);
-    let settled = false;
-    for (let n = 1; n <= MAX_LEGACY_NAME_ATTEMPTS; n += 1) {
-      const suffix = n === 1 ? '' : `-${n}`;
-      const name = `${parsed.type}_${parsed.slug.slice(0, 64 - suffix.length)}${suffix}.md`;
-      const target = path.join(targetDir, name);
-      if (!fsSync.existsSync(target)) {
-        fsSync.writeFileSync(target, content);
-        merged += 1;
+    const staged = path.join(targetDir, `.cindy-merge-${randomUUID()}.tmp`);
+    fsSync.writeFileSync(staged, content, { flag: 'wx', mode: 0o600 });
+    try {
+      let settled = false;
+      for (let n = 1; n <= MAX_LEGACY_NAME_ATTEMPTS; n += 1) {
+        const suffix = n === 1 ? '' : `-${n}`;
+        const name = `${parsed.type}_${parsed.slug.slice(0, 64 - suffix.length)}${suffix}.md`;
+        const target = path.join(targetDir, name);
+        try {
+          publishLegacyShardSync(staged, target);
+          merged += 1;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+          if (!matchesRegularShardSync(target, content)) continue;
+        }
         settled = true;
         break;
       }
-      if (fsSync.readFileSync(target).equals(content)) {
-        settled = true;
-        break;
-      }
+      if (!settled) throw new Error(`no free filename to preserve legacy memory shard ${entry.name}`);
+    } finally {
+      fsSync.unlinkSync(staged);
     }
-    if (!settled) throw new Error(`no free filename to preserve legacy memory shard ${entry.name}`);
   }
   return merged;
 }

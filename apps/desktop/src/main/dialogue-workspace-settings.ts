@@ -1,5 +1,7 @@
 import path from 'node:path';
 
+import { isManagedDialogueWorkspacePath } from './localDb/dialogueWorkdirSelfHeal.js';
+
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from './appSessionState.js';
 import { createLogger } from './logger.js';
 import { createWorkspaceDirectoryStore, DIALOGUE_WORKSPACE_SETTINGS_FILE, writeWorkspaceDirectory } from './ownerDirectorySettingsCore.js';
@@ -32,6 +34,8 @@ export function isDialogueWorkdir(scopeKey: string): boolean {
   const target = path.normalize(scopeKey);
   return dialogueWorkspaceRoots().some((root) => {
     const rel = path.relative(path.normalize(root), target);
-    return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return false;
+    const [parent, session] = rel.split(path.sep);
+    return !!session && isManagedDialogueWorkspacePath(path.join(root, parent, session), root);
   });
 }

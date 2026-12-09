@@ -2,9 +2,10 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import matter from 'gray-matter';
 
-import { sanitizeWorkdir } from '@cindy/maker-core';
+import { memoryScopeDirName, resolveMemoryScopeKey } from '@cindy/maker-core';
 
 import { ownerScopedUserDataPath } from '../appSessionState';
+import { isDialogueWorkdir } from '../dialogue-workspace-settings';
 import { createLogger } from '../logger';
 import { readMemorySettings } from '../maker-host/memory-settings-store';
 import { redactSensitive } from './redaction';
@@ -25,10 +26,6 @@ export interface ProfileShard {
 export interface ProfileBundle {
   block: string;
   used: boolean;
-}
-
-function memoryRoot(): string {
-  return ownerScopedUserDataPath('maker-memory');
 }
 
 function redactProfileLabel(value: string): string {
@@ -97,35 +94,23 @@ export function formatProfileBlock(shards: ProfileShard[]): string {
 }
 
 export async function collectUserProfile(originWorkdir: string | null): Promise<ProfileBundle> {
-  return collectLearnProfile(originWorkdir, () => readMemorySettings().maker ? memoryRoot() : null);
+  return collectLearnProfile(originWorkdir, () => readMemorySettings().maker ? ownerScopedUserDataPath() : null);
 }
 
 export async function collectLearnProfile(
   originWorkdir: string | null,
-  memoryDirectory: () => string | null,
+  ownerDirectory: () => string | null,
 ): Promise<ProfileBundle> {
   try {
-    const root = memoryDirectory();
+    const root = ownerDirectory();
     if (!root) return { block: '', used: false };
-    let dirs: string[];
-    try {
-      dirs = (await fs.readdir(root, { withFileTypes: true }))
-        .filter((e) => e.isDirectory())
-        .map((e) => path.join(root, e.name));
-    } catch {
-      return { block: '', used: false };
-    }
-
-    const userFiles: Array<{ file: string; mtime: number }> = [];
-    for (const dir of dirs) {
-      userFiles.push(...(await listShardFiles(dir, ['user'])));
-    }
-    userFiles.sort((a, b) => b.mtime - a.mtime);
+    const userFiles = await listShardFiles(path.join(root, 'user-memory'), ['user', 'feedback']);
 
     const scopedFiles: Array<{ file: string; mtime: number }> = [];
     let scopedLabel = '';
-    if (originWorkdir) {
-      const scopedDir = path.join(root, sanitizeWorkdir(originWorkdir));
+    if (originWorkdir && !isDialogueWorkdir(originWorkdir)) {
+      const key = await resolveMemoryScopeKey(originWorkdir);
+      const scopedDir = path.join(root, 'maker-memory', memoryScopeDirName(key));
       scopedLabel = path.basename(originWorkdir);
       scopedFiles.push(...(await listShardFiles(scopedDir, ['feedback', 'project'])));
     }
@@ -133,7 +118,8 @@ export async function collectLearnProfile(
     const shards: ProfileShard[] = [];
     for (const { file } of userFiles) {
       if (shards.length >= PROFILE_MAX_SHARDS) break;
-      const shard = await readShard(file, 'user', '');
+      const type = path.basename(file).startsWith('feedback_') ? 'feedback' : 'user';
+      const shard = await readShard(file, type, '');
       if (shard) shards.push(shard);
     }
     for (const { file } of scopedFiles) {
