@@ -3,6 +3,7 @@ import { withWorkspaceMaintenanceLaunch, type WorkspaceMaintenanceCheck } from '
 import type { MaintenanceTarget } from './maintenance-restart.js';
 import type { createMaintenanceEvidenceStore, MaintenanceGeneration, MaintenanceMachine } from './maintenance-exit-proof.js';
 import { launchObservedGeneration, watchObservedExit, type MaintenanceTreePlatform } from './maintenance-observer.js';
+import { claimManagedLaunch, type LaunchContext, type LaunchIdentity } from './maintenance-launch-claim.js';
 
 type Store = ReturnType<typeof createMaintenanceEvidenceStore>;
 type Observation = Parameters<MaintenanceTreePlatform['arm']>[0];
@@ -17,6 +18,7 @@ export type BoundReceipt = { target: MaintenanceTarget; stamp: MaintenanceGenera
 export function createMaintenanceSpawn(options: {
   store: Store;
   ownerRoot: string;
+  hasExited: (host: LaunchIdentity) => Promise<boolean>;
   machine: MaintenanceMachine;
   prior: readonly BoundReceipt[];
   arm: (command: string, args: readonly string[], options: SpawnOptions, observation: Observation) => Promise<SuspendedMaintenanceChild>;
@@ -26,7 +28,8 @@ export function createMaintenanceSpawn(options: {
   onBound: (bound: BoundReceipt, observation: Observation, retirement: Promise<boolean>) => void;
 }) {
   const { store, prior, machine } = options;
-  return async (command: string, args: readonly string[], spawnOptions: SpawnOptions) => {
+  async function launch(command: string, args: readonly string[], spawnOptions: SpawnOptions,
+    record: (host: LaunchIdentity) => Promise<void>) {
     let child: ChildProcess | undefined;
     const platform = {
       async arm(observation: Observation) {
@@ -44,10 +47,12 @@ export function createMaintenanceSpawn(options: {
       }
       if (!prior.length) {
         await store.launchInitial(() => launchObservedGeneration(platform, async (tree, obs) => {
+          await record(tree.host);
           options.onObservedHost(tree.host, obs);
         }));
       } else {
         await store.launchSuccessors(prior, machine, bind => launchObservedGeneration(platform, async (tree, observation) => {
+          await record(tree.host);
           options.onObservedHost(tree.host, observation);
           const ownerGeneration = options.ownerGeneration(tree.host);
           const successors = prior.map(original => ({ ...original.target, host: tree.host, ownerGeneration }));
@@ -65,7 +70,9 @@ export function createMaintenanceSpawn(options: {
     });
     if (!child) throw new Error('Missing maintenance child');
     return child;
-  };
+  }
+  return (command: string, args: readonly string[], spawnOptions: SpawnOptions, context: LaunchContext) =>
+    claimManagedLaunch(context, options.hasExited, record => launch(command, args, spawnOptions, record));
 }
 
 function assertRegistrar(bound: BoundReceipt, receipt: Parameters<WorkspaceMaintenanceCheck>[0]) {

@@ -289,7 +289,13 @@ export function createHostServer(input) {
         };
         if (!currentOwner()) { send(response, 409, { error: 'owner_runtime_unavailable' }); return; }
         const body = await readJson(request, 1024);
-        const result = await deps.maintenanceControl(body, deps.instanceId, response, currentOwner);
+        const replyAccepted = onCommitted => {
+          response.writeHead(202, JSON_HEADERS);
+          onCommitted();
+          response.end(JSON.stringify({ accepted: true }));
+        };
+        const result = await deps.maintenanceControl(body, deps.instanceId, response, currentOwner, replyAccepted);
+        if (response.headersSent) return;
         if (!result || !currentOwner()) { send(response, 409, { error: 'maintenance_scope_changed' }); return; }
         send(response, result.status, result.body);
         return;

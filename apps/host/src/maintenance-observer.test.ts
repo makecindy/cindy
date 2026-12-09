@@ -13,6 +13,8 @@ import type { MaintenanceTarget } from './maintenance-restart.ts';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { ensureBackgroundHost } from './background.mjs';
+import { withWorkspaceMaintenanceReceipt } from '../../desktop/src/main/workspace-migration/service.js';
+import { createHostServer } from './server.mjs';
 
 const machine = { machineId: 'test-machine', bootId: 'same-boot' };
 const token = 'maintenance-v1:private-registrar-token';
@@ -69,7 +71,7 @@ test('ordinary exit after registration preserves early descendants and permits o
   let resumed = 0;
   let spawns = 0;
   const maintenanceSpawn = createMaintenanceSpawn({
-    store, ownerRoot: directory, machine, prior: [{ target: first, stamp }], ownerGeneration: () => second.ownerGeneration,
+    store, ownerRoot: directory, hasExited: async () => true, machine, prior: [{ target: first, stamp }], ownerGeneration: () => second.ownerGeneration,
     async arm(_command, _args, _opts, obs) {
       spawns++;
       const child = Object.assign(new EventEmitter(), { pid: next.pid, unref() {} }) as ChildProcess;
@@ -119,7 +121,7 @@ test('ordinary launcher arms coverage before the first Host runs and cannot reus
   let observation: ReturnType<typeof prepareTreeObservation> | undefined;
   const events: string[] = [];
   const launch = createMaintenanceSpawn({
-    store, ownerRoot: directory, machine, prior: [], ownerGeneration: () => 3,
+    store, ownerRoot: directory, hasExited: async () => true, machine, prior: [], ownerGeneration: () => 3,
     async arm(_command, _args, _opts, obs) {
       events.push('armed');
       return {
@@ -135,14 +137,14 @@ test('ordinary launcher arms coverage before the first Host runs and cannot reus
     onObservedHost(_host, obs) { observation = obs; events.push('bound'); },
     waitForEndpointRevocation: async () => true, onBound() { assert.fail('no prior receipt'); },
   });
-  await launch('/fixture', [], {});
+  await launch('/fixture', [], {}, { profile: directory, inspect: async () => null, timeoutMs: 3000 });
   assert.deepEqual(events, ['armed', 'bound', 'running']);
   assert.ok(observation);
   await registerObservedReceipt(store, observation, first, machine, token);
-  await assert.rejects(launch('/fixture', [], {}), /Outstanding/);
+  await assert.rejects(launch('/fixture', [], {}, { profile: directory, inspect: async () => null, timeoutMs: 3000 }), /Outstanding/);
   await writeOriginalReceipt(directory, token);
   await fs.unlink(join(directory, 'maintenance-generations.json'));
-  await assert.rejects(launch('/fixture', [], {}), /Missing maintenance handover/);
+  await assert.rejects(launch('/fixture', [], {}, { profile: directory, inspect: async () => null, timeoutMs: 3000 }), /Missing maintenance handover/);
   assert.deepEqual(events, ['armed', 'bound', 'running']);
 });
 
@@ -298,7 +300,7 @@ test('fixed control consumes one verified receipt on finish or early close and c
   }, () => now);
   const response = Object.assign(new EventEmitter(), { destroyed: false });
   const invoke = (action: string, ticket?: string) => control({ action, ticket, receiptId: first.receipt.receiptId },
-    root.instanceId, response, () => allowed);
+    root.instanceId, response, () => allowed, onCommitted => onCommitted());
   const prepared = await invoke('prepare');
   const ticket = prepared?.body.ticket;
   assert.ok(ticket);
@@ -321,4 +323,99 @@ test('fixed control consumes one verified receipt on finish or early close and c
   response.emit('finish');
   assert.equal(await invoke('commit', ticket), null);
   assert.equal(stops, 1);
+});
+
+test('two first launchers waiting before endpoint publication arm and resume exactly one instance', { timeout: 10000 }, async t => {
+  const directory = await fs.realpath(await fs.mkdtemp(join(tmpdir(), 'maintenance-proof-')));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const bothWaiting = Promise.withResolvers<void>();
+  const publish = Promise.withResolvers<void>();
+  let arms = 0, resumes = 0, waiting = 0;
+  let ready = false;
+  let advertised = root.instanceId;
+  const open = () => ensureBackgroundHost({ profile: directory, cwd: directory, command: '/fixture', args: [] }, {
+    existingHost: async () => ready ? { pid: root.pid, instanceId: advertised } : null,
+    wait: async () => { if (++waiting === 2) bothWaiting.resolve(); await publish.promise; },
+    maintenanceSpawn: createMaintenanceSpawn({
+      store: createMaintenanceEvidenceStore(directory, async () => {}), ownerRoot: directory, hasExited: async () => false, machine, prior: [],
+      ownerGeneration: () => 1, waitForEndpointRevocation: async () => false,
+      onObservedHost() {}, onBound() {},
+      async arm(_command, _args, _opts, obs) {
+        const host = { ...root, pid: root.pid + arms, instanceId: arms ? 'duplicate' : root.instanceId };
+        arms++;
+        return { child: Object.assign(new EventEmitter(), { pid: host.pid, exitCode: null, signalCode: null, unref() {} }) as ChildProcess,
+          tree: { observerId: obs.observerId, rootMember: 0, host, resume() { resumes++; }, abandonSuspended() {} } };
+      },
+    }),
+  });
+  const results = Promise.all([open(), open()]);
+  await bothWaiting.promise;
+  ready = true;
+  publish.resolve();
+  const endpoints = await results;
+  assert.deepEqual(endpoints.map(x => x.started).sort(), [false, true]);
+  assert.ok(endpoints.every(x => x.instanceId === root.instanceId && x.pid === root.pid));
+  assert.deepEqual({ arms, resumes }, { arms: 1, resumes: 1 });
+  advertised = 'different-instance-at-the-same-pid';
+  await assert.rejects(open, /differs from claimed/);
+  assert.equal(arms, 1);
+});
+
+test('loopback maintenance commit agrees with the stop count across receipt lock release', { timeout: 10000 }, async t => {
+  const { store, stamp, directory } = await fixture(t);
+  await writeOriginalReceipt(directory, token);
+  let generation = 1, stops = 0;
+  let turn: 'failure' | 'before' | 'after' | undefined;
+  const releasing = Promise.withResolvers<void>();
+  const released = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  t.after(() => release.resolve());
+  let now = 0;
+  const control = createFixedMaintenanceControl({ store,
+    withVerifiedReceipt(id, act) {
+      return withWorkspaceMaintenanceReceipt(directory, first.receipt.botId, id, async () => {
+        if (turn === 'failure') throw new Error('Receipt unavailable');
+        if (turn === 'before') generation++;
+        const reply = await act(stamp, () => ({ target: { ...first, ownerGeneration: generation }, check: {
+          phase: 'pending', activity: 'drained', admissionClosed: true, writableControl: true,
+        } }));
+        if (turn === 'after') { releasing.resolve(); await release.promise; }
+        return reply;
+      }).finally(() => { if (turn === 'after') released.resolve(); });
+    },
+    stopThisInstance() { stops++; },
+  }, () => now);
+  const server = createHostServer({ token, instanceId: root.instanceId, probe: () => ({}), maintenanceControl: control,
+    readOwnerStamp: () => ({ dataOwnerId: first.receipt.ownerId, ownerGeneration: generation }) });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.close(); });
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const post = async (action: string, ticket?: string) => {
+    const result = await fetch('http://127.0.0.1:' + address.port + '/control/maintenance-restart', {
+      method: 'POST', headers: { authorization: 'Bearer ' + token, 'x-cindy-host-instance': root.instanceId },
+      body: JSON.stringify({ action, receiptId: first.receipt.receiptId, ticket }),
+    });
+    return { status: result.status, body: await result.json() };
+  };
+  const prepared = await post('prepare');
+  assert.equal(prepared.status, 200);
+  turn = 'failure';
+  assert.deepEqual([(await post('commit', prepared.body.ticket)).status, stops], [500, 0]);
+  turn = 'before';
+  assert.deepEqual([(await post('commit', prepared.body.ticket)).status, stops], [409, 0]);
+  turn = undefined;
+  assert.equal((await post('commit', prepared.body.ticket)).status, 409);
+  now = 15001;
+  const fresh = await post('prepare');
+  assert.equal(fresh.status, 200);
+  turn = 'after';
+  const pending = post('commit', fresh.body.ticket);
+  await releasing.promise;
+  generation++;
+  release.resolve();
+  const accepted = await pending;
+  await released.promise;
+  assert.deepEqual([accepted.status, stops], [202, 1]);
+  assert.deepEqual(accepted.body, { accepted: true });
 });

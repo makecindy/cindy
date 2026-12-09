@@ -24,7 +24,7 @@ export function createFixedMaintenanceControl(ports: MaintenanceControlPorts, no
   const coordinator = createMaintenanceRestartCoordinator();
   let current: { ticket: string; expiresAt: number; targetKey: string; attempt: Attempt } | undefined;
   return async (
-    body: unknown, pinnedInstance: string, response: { destroyed: boolean; once(event: 'close' | 'finish', cb: () => void): unknown }, currentOwner: () => boolean,
+    body: unknown, pinnedInstance: string, response: { destroyed: boolean; once(event: 'close' | 'finish', cb: () => void): unknown }, currentOwner: () => boolean, replyAccepted: (onCommitted: () => void) => void,
   ) => {
     if (!body || typeof body !== 'object' || !('receiptId' in body) || typeof body.receiptId !== 'string'
       || !('action' in body)) return null;
@@ -59,8 +59,10 @@ export function createFixedMaintenanceControl(ports: MaintenanceControlPorts, no
         consumed = true;
         ports.stopThisInstance();
       };
-      response.once('finish', stop);
-      response.once('close', stop);
+      replyAccepted(() => {
+        response.once('finish', stop);
+        response.once('close', stop);
+      });
       return { status: 202, body: { accepted: true } };
     });
   };
