@@ -1,5 +1,5 @@
-import type { AuthorizedLibraryWindow, LibraryReadonlyTarget } from './libraryWindowRoute.js';
-import { createHash, randomBytes } from 'node:crypto';
+import type { AuthorizedLibraryWindow, LibraryWindowTarget } from './libraryWindowRoute.js';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { crc32 } from 'node:zlib';
@@ -151,6 +151,8 @@ interface GhostLibrarySession {
   drift: 'binding-moved' | 'disk-missing' | null;
   generation: number;
   identity: string;
+  readonlySessionId: string;
+  readonlySessionState: 'active' | 'invalidated' | 'closing';
 }
 
 interface GhostLibraryRequestTarget {
@@ -170,7 +172,7 @@ class GhostLibraryRequestCancelled extends Error {}
 export interface GhostLibrarySlotDeps {
   getGhost(id: string): InstalledGhost | null;
   routedWindows?: boolean;
-  invalidateLibraryReadonly?(target: LibraryReadonlyTarget): void;
+  invalidateLibraryReadonly?(sessionId: string): void;
   assertAdmitted?(ghostId: string): void;
   prepareRequest?(ghostId: string): Promise<void> | undefined;
   bindingStore: LibraryBindingStore;
@@ -694,6 +696,8 @@ export class GhostLibrarySlot {
       drift,
       generation,
       identity,
+      readonlySessionId: randomUUID(),
+      readonlySessionState: 'active',
     };
     return createdSession;
   }
@@ -716,15 +720,19 @@ export class GhostLibrarySlot {
     };
   }
 
-  private libraryReadonlyTarget(session: GhostLibrarySession): LibraryReadonlyTarget | null {
+  private libraryWindowTarget(session: GhostLibrarySession): LibraryWindowTarget | null {
     const target = session.requestTarget.ghostTarget;
     return target ? { pluginId: session.ghostId, owner: session.ownerScopeKey,
       installation: target.installation, approval: target.approval, ...this.epochFields(session) } : null;
   }
 
-  private invalidateRoutedReadonly(session: GhostLibrarySession): void {
-    const target = this.libraryReadonlyTarget(session);
-    if (target) this.deps.invalidateLibraryReadonly?.(target);
+  private invalidateRoutedReadonly(session: GhostLibrarySession, closing = false): void {
+    session.readonlySessionState = closing || session.readonlySessionState === 'closing' ? 'closing' : 'invalidated';
+    this.deps.invalidateLibraryReadonly?.(session.readonlySessionId);
+    if (session.readonlySessionState === 'invalidated') {
+      session.readonlySessionId = randomUUID();
+      session.readonlySessionState = 'active';
+    }
   }
 
   private observeLibraryAvailability<Result extends { ok: true; state?: string } | { ok: false; errorCode: string }>(
@@ -741,8 +749,12 @@ export class GhostLibrarySlot {
     return this.observeLibraryAvailability(session, await session.vault.open());
   }
 
-  private async grantRoutedReadonly(window: AuthorizedLibraryWindow | undefined, root: string, state: string) {
-    return !!this.deps.invalidateLibraryReadonly && state !== 'unavailable' && (await window?.readonly(root) ?? false);
+  private async grantRoutedReadonly(session: GhostLibrarySession, sessionId: string,
+    window: AuthorizedLibraryWindow | undefined, state: string) {
+    if (!window || !this.deps.invalidateLibraryReadonly || state === 'unavailable' ||
+        session.readonlySessionId !== sessionId || session.readonlySessionState !== 'active') return false;
+    const granted = await window.readonly(session.vault.getRootDir(), sessionId);
+    return granted && session.readonlySessionId === sessionId && session.readonlySessionState === 'active';
   }
 
   private epochFields(
@@ -1031,7 +1043,7 @@ export class GhostLibrarySlot {
       if (epoch.ghostId === ghostId) this.writeEpochByStream.delete(streamId);
     }
     const teardown = (async () => {
-      this.invalidateRoutedReadonly(session);
+      this.invalidateRoutedReadonly(session, true);
       const sqlClosed = await session.sql.dispose().then(() => true, () => false);
       await session.vault.invalidate(sqlClosed).catch(() => {});
       if (this.extraDirGrant?.ghostId === ghostId) {
@@ -1053,7 +1065,7 @@ export class GhostLibrarySlot {
       if (this.sessions.get(id) !== session) throw new Error('Library session changed during close');
     };
     assertSession();
-    this.invalidateRoutedReadonly(session);
+    this.invalidateRoutedReadonly(session, true);
     await session.sql.disposeStrict(signal);
     await session.vault.invalidateStrict();
     assertSession();
@@ -1217,7 +1229,7 @@ export class GhostLibrarySlot {
   ): Promise<GhostPipeLibraryResult> {
     if (window) {
       this.assertRequestCurrent(ghostId, session.requestTarget, session);
-      const target = this.libraryReadonlyTarget(session);
+      const target = this.libraryWindowTarget(session);
       if (!target) throw new GhostLibraryRequestCancelled('Library 插件已变化');
       window.assertTarget(target);
     }
@@ -1236,6 +1248,7 @@ export class GhostLibrarySlot {
       return { ...drifted, ...this.handshakeFields(session, 'unavailable') } as GhostPipeLibraryResult;
     }
     const vault = session.vault;
+    const readonlySessionId = session.readonlySessionId;
     const assertCurrent = () => {
       this.assertRequestCurrent(ghostId, requestTarget, session);
       this.assertRequestCurrent(ghostId, session.requestTarget, session);
@@ -1273,7 +1286,7 @@ export class GhostLibrarySlot {
         }
         this.extraDirOpenerGhostId = ghostId;
         let authorizedReadonly: boolean | undefined;
-        if (this.deps.routedWindows) authorizedReadonly = await this.grantRoutedReadonly(window, vault.getRootDir(), r.state);
+        if (this.deps.routedWindows) authorizedReadonly = await this.grantRoutedReadonly(session, readonlySessionId, window, r.state);
         else await this.syncAgentReadonlyExtraDir(ghostId, vault.getRootDir());
         const body = {
           ok: true as const, op: 'open' as const, state: r.state, reason: r.reason ?? undefined,
@@ -1288,7 +1301,7 @@ export class GhostLibrarySlot {
         if (!r.ok) return vaultFail(r);
         let authorizedReadonly: boolean | undefined = this.deps.routedWindows ? false : undefined;
         if (this.extraDirOpenerGhostId === ghostId) {
-          if (this.deps.routedWindows) authorizedReadonly = await this.grantRoutedReadonly(window, vault.getRootDir(), r.state);
+          if (this.deps.routedWindows) authorizedReadonly = await this.grantRoutedReadonly(session, readonlySessionId, window, r.state);
           else await this.syncAgentReadonlyExtraDir(ghostId, vault.getRootDir());
         }
         const body = {

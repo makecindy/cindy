@@ -18,10 +18,10 @@ export interface LibraryDocument {
   readonly window: string;
 }
 
-export type LibraryReadonlyTarget = Pick<LibraryDocument,
+export type LibraryWindowTarget = Pick<LibraryDocument,
   'pluginId' | 'installation' | 'approval' | 'libraryIdentity' | 'libraryGeneration'> & { owner: string | null };
 
-function matchesLibraryTarget(document: LibraryDocument, target: LibraryReadonlyTarget): boolean {
+function matchesLibraryTarget(document: LibraryDocument, target: LibraryWindowTarget): boolean {
   return document.pluginId === target.pluginId && document.owner === target.owner &&
     document.installation === target.installation && document.approval === target.approval &&
     document.libraryIdentity === target.libraryIdentity && document.libraryGeneration === target.libraryGeneration;
@@ -32,7 +32,7 @@ type WindowAction =
   | { op: 'reveal'; relative: string; artifact: Artifact }
   | { op: 'saveAs'; relative: string; artifact: Artifact; defaultName: string; ghostName: string }
   | { op: 'clipboardWrite'; bytes: number; digest: string }
-  | { op: 'readonly'; root: string }
+  | { op: 'readonly'; root: string; sessionId: string }
   | { op: 'revokeReadonly' };
 type WindowReply = { op: 'reveal' | 'clipboardWrite' | 'revokeReadonly' } | { op: 'readonly'; granted: boolean } |
   { op: 'saveAs'; bytes: number } | { op: 'saveAs'; cancelled: true };
@@ -115,15 +115,22 @@ async function exportFile(artifact: Artifact, destination: string, assertCurrent
 }
 
 export class DesktopLibraryWindows {
-  private grant: { requestId: string; document: LibraryDocument; handle: LibraryReadonlyGrant } | undefined;
+  private grant: { requestId: string; document: LibraryDocument; sessionId: string; handle: LibraryReadonlyGrant } | undefined;
   private latestGrant: symbol | undefined;
+  private requestSequence = 0;
+  private readonly revokedSessions = new Map<string, number>();
 
-  invalidateLibraryReadonly(target: LibraryReadonlyTarget) {
-    for (const [requestId, entry] of this.pending) {
-      if (matchesLibraryTarget(entry.document, target)) this.revokeAttempt(requestId, entry.document);
-    }
+  invalidateLibraryReadonly(sessionId: string) {
+    if (this.pending.size) this.revokedSessions.set(sessionId, this.requestSequence);
     const grant = this.grant;
-    if (grant && matchesLibraryTarget(grant.document, target)) this.revokeAttempt(grant.requestId, grant.document);
+    if (grant?.sessionId === sessionId) this.revokeAttempt(grant.requestId, grant.document);
+  }
+
+  private pruneRevokedSessions() {
+    const earliest = this.pending.values().next().value?.sequence ?? Infinity;
+    for (const [sessionId, through] of this.revokedSessions) {
+      if (through < earliest) this.revokedSessions.delete(sessionId);
+    }
   }
 
   invalidateInstallation(pluginId: string) {
@@ -137,6 +144,7 @@ export class DesktopLibraryWindows {
     for (const [id, entry] of this.pending) {
       if (isDeepStrictEqual(entry.document, document)) this.pending.delete(id);
     }
+    this.pruneRevokedSessions();
     if (this.grant && isDeepStrictEqual(this.grant.document, document)) {
       this.grant.handle.revoke();
       this.grant = undefined;
@@ -145,6 +153,7 @@ export class DesktopLibraryWindows {
 
   private readonly pending = new Map<string, {
     document: LibraryDocument;
+    sequence: number;
     request: { op?: unknown; path?: unknown; content?: unknown };
     ports: LibraryWindowPorts;
     consumed: boolean;
@@ -156,17 +165,23 @@ export class DesktopLibraryWindows {
     ports.assertCurrent();
     const requestId = randomUUID();
     const binding = { ...document };
-    this.pending.set(requestId, { document: binding, ports, request: { ...request }, consumed: false, readonlyRevoked: false });
+    this.pending.set(requestId, { document: binding, sequence: ++this.requestSequence,
+      ports, request: { ...request }, consumed: false, readonlyRevoked: false });
     let confirmed = false;
     try {
       const reply = await send({ requestId, document: { ...binding } });
       ports.assertCurrent();
       confirmed = typeof reply === 'object' && reply !== null &&
         'ok' in reply && reply.ok === true && 'authorizedReadonly' in reply && reply.authorizedReadonly === true;
+      if (confirmed && (this.grant?.requestId !== requestId || !this.grant.handle.isGranted())) {
+        confirmed = false;
+        throw new Error('Library readonly grant expired before reply');
+      }
       return reply;
     } finally {
       if (!confirmed) this.revokeAttempt(requestId,binding);
       this.pending.delete(requestId);
+      this.pruneRevokedSessions();
     }
   }
 
@@ -190,7 +205,10 @@ export class DesktopLibraryWindows {
     }
     const { request, ports } = entry;
     const assertCurrent = () => {
-      if (action.op === 'readonly' && entry.readonlyRevoked) throw new Error('Library readonly grant revoked');
+      if (action.op === 'readonly' && (!action.sessionId || entry.readonlyRevoked ||
+          entry.sequence <= (this.revokedSessions.get(action.sessionId) ?? 0))) {
+        throw new Error('Library readonly grant revoked');
+      }
       if (this.pending.get(ticket.requestId) !== entry) throw new Error('Library window document expired');
       ports.assertCurrent();
     };
@@ -220,7 +238,7 @@ export class DesktopLibraryWindows {
           handle?.revoke();
           return { op: 'readonly', granted: false };
         }
-        this.grant = { requestId: ticket.requestId, document: entry.document, handle };
+        this.grant = { requestId: ticket.requestId, document: entry.document, sessionId: action.sessionId, handle };
         return { op: 'readonly', granted: true };
       } catch (error) {
         handle?.revoke();
@@ -270,7 +288,7 @@ export function authorizeLibraryWindow(ticket: LibraryWindowTicket, assertCurren
     return reference;
   };
   return {
-    assertTarget(target: LibraryReadonlyTarget) {
+    assertTarget(target: LibraryWindowTarget) {
       const doc = captured.document;
       assertCurrent(doc);
       if (!matchesLibraryTarget(doc, target)) throw new Error('Library window target changed');
@@ -287,9 +305,9 @@ export function authorizeLibraryWindow(ticket: LibraryWindowTicket, assertCurren
     async clipboardWrite(bytes: Buffer) {
       await route({ op: 'clipboardWrite', bytes: bytes.length, digest: hash(bytes) });
     },
-    async readonly(root: string) {
+    async readonly(root: string, sessionId: string) {
       try {
-        const reply = await route({ op: 'readonly', root });
+        const reply = await route({ op: 'readonly', root, sessionId });
         return reply.op === 'readonly' && reply.granted === true;
       } catch (error) {
         await deliver(captured,{ op: 'revokeReadonly' });
