@@ -366,7 +366,7 @@ export class GoalController {
   private readonly consecutiveOverloadTurns = new Map<string, number>();
   private readonly networkOutageState = new Map<
     string,
-    { firstFailedAt: number; step: number; onlineAttempts: number }
+    { firstFailedAt: number | null; step: number; onlineAttempts: number }
   >();
   private readonly now: () => number;
   private readonly debounceMs: number;
@@ -1473,10 +1473,8 @@ export class GoalController {
       if (this.disposed || this.disposing) return;
       if (g.usageResetAt == null) continue;
       if (g.lastReason === NETWORK_OUTAGE_LAST_REASON) {
-        const originAt = g.networkFirstFailedAt
-          ?? (Number.isFinite(g.updatedAt) && g.updatedAt > 0 ? g.updatedAt : this.now());
         this.networkOutageState.set(g.sessionId, {
-          firstFailedAt: originAt,
+          firstFailedAt: this.readNetworkOutageStart(g, this.now()),
           step: 0,
           onlineAttempts: Math.max(0, g.networkOnlineAttempts ?? 0),
         });
@@ -1799,7 +1797,7 @@ export class GoalController {
     const heldForSleep = errored && (sleepInterrupted || this.deps.sleepGate?.isHeld() === true) &&
       (classifyTurnNetworkOutage(event.data) || classifyTurnOverload(event.data));
     const isOverloadTurn = errored && !heldForSleep && classifyTurnOverload(event.data);
-    const isUsageLimitTurn = errored && !isOverloadTurn && classifyTurnUsageLimit(event.data);
+    const isUsageLimitTurn = errored && !heldForSleep && !isOverloadTurn && classifyTurnUsageLimit(event.data);
     const isNetworkOutageTurn =
       heldForSleep || (errored && !isOverloadTurn && !isUsageLimitTurn && classifyTurnNetworkOutage(event.data));
     if (!isOverloadTurn) {
@@ -1822,14 +1820,12 @@ export class GoalController {
     }
     let networkOutageResetAt: number | null = null;
     let networkOutageExhausted = false;
-    let networkOutageTrack: { firstFailedAt: number; onlineAttempts: number } | null = null;
+    let networkOutageTrack: { firstFailedAt: number | null; onlineAttempts: number } | null = null;
     if (isNetworkOutageTurn) {
       const now = this.now();
       const prevNet = this.networkOutageState.get(sessionId);
       const sawProgress = Boolean(turn?.sawToolUse || turn?.text.trim());
-      const firstFailedAt = sawProgress
-        ? now
-        : prevNet?.firstFailedAt ?? state.networkFirstFailedAt ?? now;
+      const firstFailedAt = sawProgress ? now : prevNet?.firstFailedAt ?? state.networkFirstFailedAt ?? now;
       const onlineAttempts = sawProgress
         ? 0
         : prevNet?.onlineAttempts ?? Math.max(0, state.networkOnlineAttempts ?? 0);
@@ -1850,12 +1846,13 @@ export class GoalController {
           GOAL_NETWORK_RECOVERY_BACKOFF_MS[
             Math.min(step, GOAL_NETWORK_RECOVERY_BACKOFF_MS.length - 1)
           ];
+        const outageStart = heldForSleep ? null : firstFailedAt;
         this.networkOutageState.set(sessionId, {
-          firstFailedAt,
+          firstFailedAt: outageStart,
           step: Math.min(step + 1, GOAL_NETWORK_RECOVERY_BACKOFF_MS.length - 1),
           onlineAttempts,
         });
-        networkOutageTrack = { firstFailedAt, onlineAttempts };
+        networkOutageTrack = { firstFailedAt: outageStart, onlineAttempts };
         networkOutageResetAt = now + delay;
       }
     }
@@ -2308,6 +2305,12 @@ export class GoalController {
     }
   }
 
+  private readNetworkOutageStart(state: GoalState, now: number): number | null {
+    if (state.networkFirstFailedAt != null) return state.networkFirstFailedAt;
+    if (this.deps.sleepGate?.isEnforcing?.()) return null;
+    return Number.isFinite(state.updatedAt) && state.updatedAt > 0 ? state.updatedAt : now;
+  }
+
   private async autoResumeFromUsageLimit(sessionId: string): Promise<void> {
     if (this.deps.sleepGate?.isHeld()) {
       this.scheduleUsageResume(sessionId, this.now() + 1_500);
@@ -2356,11 +2359,12 @@ export class GoalController {
       };
       if (state.lastReason === NETWORK_OUTAGE_LAST_REASON) {
         const now = this.now();
-        networkOutageTrack = this.networkOutageState.get(sessionId) ?? {
-          firstFailedAt: state.networkFirstFailedAt
-            ?? (Number.isFinite(state.updatedAt) && state.updatedAt > 0 ? state.updatedAt : now),
-          step: 0,
-          onlineAttempts: Math.max(0, state.networkOnlineAttempts ?? 0),
+        const previous = this.networkOutageState.get(sessionId);
+        const firstFailedAt = previous ? previous.firstFailedAt : this.readNetworkOutageStart(state, now);
+        networkOutageTrack = {
+          firstFailedAt: firstFailedAt ?? now,
+          step: previous?.step ?? 0,
+          onlineAttempts: previous?.onlineAttempts ?? Math.max(0, state.networkOnlineAttempts ?? 0),
         };
         if (now - networkOutageTrack.firstFailedAt >= GOAL_NETWORK_RECOVERY_MAX_WAIT_MS) {
           this.networkOutageState.delete(sessionId);

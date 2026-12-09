@@ -45,7 +45,19 @@ export function resolveSleepAwareMode(platform: NodeJS.Platform, requested?: str
 
 export interface SleepWorkGate {
   isHeld(): boolean;
+  isEnforcing?(): boolean;
   subscribeAwake(listener: () => void): () => void;
+}
+
+export function isLocalSleepExecution(
+  { createOpts, sharedTaskAuthor }: {
+    createOpts: { remoteHostId?: string | null; agentDeviceId?: string | null };
+    sharedTaskAuthor?: unknown;
+  },
+  selfDeviceId: string | null | undefined,
+): boolean {
+  return !sharedTaskAuthor && !createOpts.remoteHostId &&
+    (!createOpts.agentDeviceId || createOpts.agentDeviceId === selfDeviceId);
 }
 
 export const OFF_SLEEP_WORK_GATE: SleepWorkGate = {
@@ -258,6 +270,7 @@ export function subscribeSleepState(listener: (state: SleepState) => void): () =
 
 export const DESKTOP_SLEEP_WORK_GATE: SleepWorkGate = {
   isHeld: isSleepWorkHeld,
+  isEnforcing: () => activeSleepAware?.getMode() === 'enforce',
   subscribeAwake(listener) {
     return subscribeSleepState(state => { if (state === 'awake') listener(); });
   },

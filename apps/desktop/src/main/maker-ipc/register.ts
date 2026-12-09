@@ -446,7 +446,7 @@ import { pluginTokenAttribution } from '../product-token-usage/pluginAttribution
 import { createTurnModelAttribution } from './turnModelAttribution.js';
 import { createUserMessageDurableWrite } from './userMessageDurableWrite.js';
 import { createInterruptedTurnAutoResumeHooks } from './interruptedTurnAutoResumeHooks.js';
-import { DESKTOP_SLEEP_WORK_GATE, holdSleepDecision, isSleepWorkHeld, observeSleepDecision } from '../sleepAware.js';
+import { DESKTOP_SLEEP_WORK_GATE, holdSleepDecision, isLocalSleepExecution, isSleepWorkHeld, observeSleepDecision } from '../sleepAware.js';
 import { createAutoResumeRuntime } from './autoResumeRuntime.js';
 import { createSessionRuntimeFallback } from './sessionRuntimeFallback.js';
 import { handleDesktopSilentStopTurnEnd } from './silentStopTurnEnd.desktop.js';
@@ -2549,6 +2549,14 @@ const networkRecoveryStore = createNetworkRecoveryStore({
   log,
 });
 const savedNetworkRecoveryWaits = new Map<string, { token: number; record: SavedNetworkRecoveryWait }>();
+
+function isLocalSleepItem(item: AgentInputQueuedMessage): boolean {
+  return isLocalSleepExecution(item, getSelfDeviceId());
+}
+
+function isLocalSleepWait(record: SavedNetworkRecoveryWait): boolean {
+  return record.reason !== 'remote-device' && isLocalSleepItem(record.item);
+}
 const pendingNetworkRecoveryQuitSnapshots = new Set<Promise<unknown>>();
 let networkRecoverySuspended = false;
 
@@ -2564,7 +2572,7 @@ async function isNetworkRecoveryAutoResumeEligible(sessionId: string, waitToken?
   if (!row || row.status !== 'active') return false;
   if (!sleepHeld && (row.orcaRole === 'worker' || !!parseOrcaRemoteLead(row.orcaRemoteLead))) return false;
   if (!sleepHeld && isSessionSharedTaskActive(sessionId)) return false;
-  if (sleepHeld && (row.remoteHostId || (row.agentDeviceId && row.agentDeviceId !== getSelfDeviceId()))) return false;
+  if (sleepHeld && !isLocalSleepExecution({ createOpts: row }, getSelfDeviceId())) return false;
   if (await goalOwnsUsageLimitProbe?.(sessionId).catch(() => false)) return false;
   if (row.source === 'bot') {
     const companion = await readCompanionFailoverSnapshot(sessionId);
@@ -3284,6 +3292,10 @@ export async function listStartupAutoResumeCoveredSessionIds(
 const networkRecoveryAutoResume = new NetworkRecoveryAutoResume({
   observeSleepDecision: (decision, fields) => { holdSleepDecision(decision, fields); },
   sleepGate: DESKTOP_SLEEP_WORK_GATE,
+  isLocalSleepExecution: (sessionId, waitToken) => {
+    const saved = savedNetworkRecoveryWaits.get(sessionId);
+    return !saved || saved.token !== waitToken || isLocalSleepWait(saved.record);
+  },
   now: () => Date.now(),
   random: () => Math.random(),
   setTimer: (fn, delayMs) => {
@@ -3379,7 +3391,8 @@ const networkRecoveryAutoResume = new NetworkRecoveryAutoResume({
     if (startupInterrupted && (!getSchedulerIfInitialized() || !schedulerQueueBridgeHolder || !orcaInterAgentDispatcherHolder)) {
       return 'capacity-wait';
     }
-    if (isSleepWorkHeld()) return 'capacity-wait';
+    const holdForSleep = () => isSleepWorkHeld() && isLocalSleepWait(saved.record);
+    if (holdForSleep()) return 'capacity-wait';
     const pending = pendingSchedulerAutoResumeRunBySession.get(sessionId);
     if (pending?.networkRecoveryToken === token) {
       const listeners = schedulerAutoResumeFailureListeners.get(
@@ -3391,7 +3404,7 @@ const networkRecoveryAutoResume = new NetworkRecoveryAutoResume({
     }
     if (!(await networkRecoveryStore.take(sessionId, saved.record.id))) return 'superseded';
     if (!isCurrent()) return 'superseded';
-    if (isSleepWorkHeld()) {
+    if (holdForSleep()) {
       if (await networkRecoveryStore.save(saved.record, isCurrent)) return 'capacity-wait';
       return 'superseded';
     }
@@ -22358,6 +22371,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const interruptedTurnAutoResumeHooks = createInterruptedTurnAutoResumeHooks<Session>({
     observeSleepDecision,
     sleepGate: DESKTOP_SLEEP_WORK_GATE,
+    isLocalSleepExecution: isLocalSleepItem,
     inputCoordinator: {
       isExecutionPaused: (sessionId) => inputCoordinator.isExecutionPaused(sessionId),
       isAutoResumeAttemptCurrent: (sessionId, attemptToken) => inputCoordinator.isAutoResumeAttemptCurrent(sessionId, attemptToken),
@@ -23488,9 +23502,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     isResumableTurnErrorCandidate: canRecoverTurn,
     shouldHoldTurnForSleep: (sessionId, item, signals) =>
-      isSleepWorkHeld() && !item.sharedTaskAuthor
-      && !item.createOpts.remoteHostId
-      && (!item.createOpts.agentDeviceId || item.createOpts.agentDeviceId === getSelfDeviceId())
+      isSleepWorkHeld() && isLocalSleepItem(item)
       && (canRecoverTurn(signals, item)
         || classifyNetworkRecoveryReason({ ...signals, isOffline: true }) === 'network'
         || (mixedProviderCanRetryTurn(sessionId, signals, workerInputs.has(item.createOpts))

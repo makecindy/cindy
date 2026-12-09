@@ -24,6 +24,7 @@ import {
 import { AgentInputCoordinator, markManualSchedulerContinuation } from '../agent-input-coordinator.js';
 import { isStartupResumableBotSession } from '../automaticContinueEligibility.js';
 import { readHostAutoContinueInterruption } from '../../localDb/sessionInterruptionBoot.js';
+import { isLocalSleepExecution } from '../../sleepAware.js';
 import type { SchedulerQueuedPromptRequest } from '../schedulerQueueBridge.js';
 import {
   NETWORK_RECOVERY_AUTO_RESUME_REASON,
@@ -410,6 +411,53 @@ describe('NetworkRecoveryAutoResume', () => {
     await h.advanceBy(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
     expect(h.service.getRecoveryBudget('ordinary')?.onlineAttempts).toBe(1);
     expect(h.deps.continueSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps remote-device recovery armed during local sleep and wakes it on the peer signal', async () => {
+    let asleep = false;
+    let remoteOnline = false;
+    const h = createHarness({
+      sleepGate: { isHeld: () => asleep, subscribeAwake: () => () => {} },
+      getAgentDeviceId: async () => 'peer',
+      isRemoteDeviceReachable: device => device === 'peer' && remoteOnline,
+      probeConnectivity: vi.fn(async () => true),
+    });
+    const local = h.nextToken();
+    const remote = h.nextToken();
+    await h.service.onRecoverableError('local', { message: 'ECONNREFUSED' }, local);
+    await h.service.onRecoverableError('remote', { code: 'REMOTE_AGENT_DEVICE_UNREACHABLE' }, remote);
+    const [existingProbe] = h.activeTimers();
+    asleep = true;
+    h.service.notifySleepHeld();
+    expect(h.activeTimers()).toEqual([existingProbe]);
+    remoteOnline = true;
+    h.service.notifyRemoteDeviceOnline('peer');
+    await h.advanceBy(500);
+    expect(h.deps.continueSession).toHaveBeenCalledExactlyOnceWith('remote', remote, expect.anything());
+    expect(h.deps.probeConnectivity).not.toHaveBeenCalled();
+    expect(h.service.getRecoveryBudget('local')?.onlineAttempts).toBe(0);
+
+    asleep = false;
+    h.service.notifyNetworkChanged('system-resume');
+    await h.advanceBy(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
+    expect(h.deps.continueSession).toHaveBeenLastCalledWith('local', local, expect.anything());
+  });
+
+  it('uses the execution route to exempt restored remote waits classified as a network error', async () => {
+    const route = { createOpts: { remoteHostId: 'remote-host' } };
+    const h = createHarness({
+      sleepGate: { isHeld: () => true, subscribeAwake: () => () => {} },
+      isLocalSleepExecution: sessionId => isLocalSleepExecution(sessionId === 'remote' ? route : { createOpts: {} }, 'self'),
+      probeConnectivity: vi.fn(async () => true),
+    });
+    const local = h.nextToken();
+    const remote = h.nextToken();
+    const budget = { reason: 'network' as const, firstFailedAt: h.getNow(), expiresAt: h.getNow() + NETWORK_RECOVERY_MAX_WAIT_MS, onlineAttempts: 0 };
+    expect(h.service.restore('local', local, budget)).toBe(true);
+    expect(h.service.restore('remote', remote, budget)).toBe(true);
+    await h.advanceBy(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
+    expect(h.deps.continueSession).toHaveBeenCalledExactlyOnceWith('remote', remote, expect.anything());
+    expect(h.service.getRecoveryBudget('local')?.onlineAttempts).toBe(0);
   });
 
   it('wakes immediately on network change or remote device online signal', async () => {

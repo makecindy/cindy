@@ -93,7 +93,10 @@ describe('classifyTurnNetworkOutage', () => {
 });
 
 describe('GoalController network outage auto-recovery', () => {
-  it('parks Goal during system sleep without probing or switching model sources until confirmed awake', async () => {
+  it.each([
+    { message: 'ECONNREFUSED' },
+    { errorStatus: 529, message: 'Overloaded' },
+  ])('parks Goal network errors during system sleep without counting them as quota (%j)', async data => {
     vi.useFakeTimers();
     let now = 1_000_000;
     let held = false;
@@ -103,7 +106,7 @@ describe('GoalController network outage auto-recovery', () => {
     const switchModel = vi.fn(async () => false);
     const controller = new GoalController({
       storage,
-      sleepGate: { isHeld: () => held, subscribeAwake: () => () => {} },
+      sleepGate: { isHeld: () => held, isEnforcing: () => true, subscribeAwake: () => () => {} },
       getSession: () => session,
       ensureSession: async () => session,
       isSessionInTurn: () => session.isTurnRunning(),
@@ -118,9 +121,11 @@ describe('GoalController network outage auto-recovery', () => {
     await controller.setGoal({ sessionId: session.id, objective: 'finish work' });
     held = true;
     session.emit({ type: 'error', source: 'codex', turnOrigin: { kind: 'goal' },
-      data: { message: 'ECONNREFUSED', isTerminal: true } } as AgentEvent);
+      data: { ...data, isTerminal: true } } as AgentEvent);
     await vi.advanceTimersByTimeAsync(10);
-    expect((await storage.get(session.id))?.status).toBe('usageLimited');
+    expect(await storage.get(session.id)).toMatchObject({
+      status: 'usageLimited', lastReason: NETWORK_OUTAGE_LAST_REASON, networkFirstFailedAt: null,
+    });
     expect(switchModel).not.toHaveBeenCalled();
     now += GOAL_NETWORK_RECOVERY_BACKOFF_MS[0];
     await vi.advanceTimersByTimeAsync(GOAL_NETWORK_RECOVERY_BACKOFF_MS[0]);
@@ -136,6 +141,70 @@ describe('GoalController network outage auto-recovery', () => {
     expect(probe).toHaveBeenCalledOnce();
     expect((await storage.get(session.id))?.networkOnlineAttempts).toBe(1);
     await controller.dispose();
+  });
+
+  it.each([false, true])('begins the Goal outage deadline on the first retry after a sleep over 24h (restart: %s)', async restart => {
+    vi.useFakeTimers();
+    let now = 1_000_000;
+    let held = false;
+    const storage = createMemoryStorage();
+    const session = createFakeSession('goal-long-sleep');
+    const probe = vi.fn(async () => true);
+    const createController = () => new GoalController({
+      storage,
+      sleepGate: { isHeld: () => held, isEnforcing: () => true, subscribeAwake: () => () => {} },
+      getSession: () => session,
+      ensureSession: async () => session,
+      isSessionInTurn: () => session.isTurnRunning(),
+      stopActiveGoalTurn: () => { void session.abort(); },
+      emitStatus: () => {},
+      getDefaults: () => ({ maxTurns: null, budgetTokens: null, noProgressLimit: null }),
+      logger: { info() {}, warn() {}, error() {} },
+      now: () => now, continuationDebounceMs: 0,
+      probeConnectivity: probe,
+    });
+    const failTurn = () => session.emit({
+      type: 'error', source: 'codex', turnOrigin: { kind: 'goal' },
+      data: { message: 'ECONNREFUSED', isTerminal: true },
+    } as AgentEvent);
+    let controller = createController();
+    try {
+      await controller.setGoal({ sessionId: session.id, objective: 'survive sleep' });
+      held = true;
+      failTurn();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(await storage.get(session.id)).toMatchObject({ networkFirstFailedAt: null, networkOnlineAttempts: 0 });
+
+      now += GOAL_NETWORK_RECOVERY_MAX_WAIT_MS + 10_000;
+      if (restart) {
+        await controller.dispose();
+        controller = createController();
+        await controller.resumeActiveGoals();
+      }
+      await vi.advanceTimersByTimeAsync(GOAL_NETWORK_RECOVERY_BACKOFF_MS[0]);
+      expect(session.sendCount).toBe(1);
+      expect(probe).not.toHaveBeenCalled();
+      held = false;
+      await controller.notifyConnectivityRecovered();
+      now += 1_500;
+      await vi.advanceTimersByTimeAsync(1_501);
+      const firstAwakeAttempt = now;
+      expect(session.sendCount).toBe(2);
+      expect(await storage.get(session.id)).toMatchObject({ status: 'active', networkFirstFailedAt: firstAwakeAttempt, networkOnlineAttempts: 1 });
+
+      failTurn();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(await storage.get(session.id)).toMatchObject({ status: 'usageLimited', networkFirstFailedAt: firstAwakeAttempt });
+      now = firstAwakeAttempt + GOAL_NETWORK_RECOVERY_MAX_WAIT_MS;
+      await controller.notifyConnectivityRecovered();
+      now += 1_500;
+      await vi.advanceTimersByTimeAsync(1_501);
+      expect(await storage.get(session.id)).toMatchObject({ status: 'blocked', lastReason: 'network unavailable (24h wait expired)' });
+      expect(probe).toHaveBeenCalledOnce();
+      expect(session.sendCount).toBe(2);
+    } finally {
+      await controller.dispose();
+    }
   });
 
   it('parks Goal in usageLimited on network turn error, gates resume on connectivity probe, and wakes on recovery', async () => {
@@ -303,7 +372,7 @@ describe('GoalController network outage auto-recovery', () => {
     await controller.dispose();
   });
 
-  it('keeps the network recovery first failure and online attempts across a restart', async () => {
+  it.each([false, true])('keeps the ordinary recovery deadline and attempts across a restart (legacy row: %s)', async legacy => {
     vi.useFakeTimers();
     const firstFailedAt = 5_000_000;
     let now = firstFailedAt;
@@ -347,6 +416,7 @@ describe('GoalController network outage auto-recovery', () => {
       networkOnlineAttempts: 1,
     });
     await first.dispose();
+    if (legacy) await storage.update(session.id, { networkFirstFailedAt: null, updatedAt: firstFailedAt });
 
     now = firstFailedAt + 23 * 60 * 60 * 1000;
     online = false;
@@ -354,7 +424,7 @@ describe('GoalController network outage auto-recovery', () => {
     await second.resumeActiveGoals();
     expect(await storage.get(session.id)).toMatchObject({
       status: 'usageLimited',
-      networkFirstFailedAt: firstFailedAt,
+      networkFirstFailedAt: legacy ? null : firstFailedAt,
       networkOnlineAttempts: 1,
     });
 

@@ -59,6 +59,7 @@ export interface InterruptedTurnAutoResumeHookPorts<RuntimeSession extends objec
   scheduledQuotaInputs?: { has(createOpts: object): boolean };
   observeSleepDecision?: ObserveSleepDecision;
   sleepGate?: SleepWorkGate;
+  isLocalSleepExecution?(item: AgentInputQueuedMessage): boolean;
   canSwitchAccountNow?(sessionId: string): Promise<boolean>;
   saveTurnStartedAtForDeferred(sessionId: string): void;
   beginSchedulerAutoResume(sessionId: string, runId: string, attemptToken: number, error?: string): void;
@@ -101,7 +102,7 @@ export interface InterruptedTurnAutoResumeHookPorts<RuntimeSession extends objec
 
 export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends object>({
   inputCoordinator, interruptedTurnAutoResumeGuard, autoResumeBookkeeping, resumeQuotaWait, resumeNetworkWait, botFallbackInputs, modelGroupInputs, scheduledQuotaInputs, workerInputs,
-  canSwitchAccountNow, observeSleepDecision, sleepGate,
+  canSwitchAccountNow, observeSleepDecision, sleepGate, isLocalSleepExecution,
   settlePausedResumeIntoHistory,
   saveTurnStartedAtForDeferred, beginSchedulerAutoResume, getStableSessionForTurnBoundary,
   pendingContinuationOnlyAutoResumeRebuilds, pendingRuntimeRebuildAutoResumes, closeSessionForRebuild,
@@ -279,8 +280,9 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
               autoResumeBookkeeping.finalizeSuppressedError(sessionId, decision.attemptToken, { surfaceBanner: false });
               return false;
             } : isCurrent;
+            const holdForSleep = () => sleepGate?.isHeld() === true && isLocalSleepExecution?.(item) !== false;
             const waitUntilAwake = async () => {
-              while (sleepGate?.isHeld() && mayContinue()) {
+              while (sleepGate && holdForSleep() && mayContinue()) {
                 await new Promise<void>(resolve => {
                   const off = sleepGate.subscribeAwake(() => { off(); resolve(); });
                 });
@@ -288,7 +290,7 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
               return mayContinue();
             };
             try {
-              if (sleepGate?.isHeld()) { if (!await waitUntilAwake()) return; }
+              if (holdForSleep() && !await waitUntilAwake()) return;
               if (!mayContinue()) return;
               const fallbackReason = isProviderSafetyRefusalError(signals.message ?? '', signals.reason)
                 ? PROVIDER_SAFETY_REFUSAL_REASON
@@ -347,7 +349,7 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
                 await closeSessionForRebuild(sessionId);
                 if (!mayContinue()) return;
               }
-              if (sleepGate?.isHeld()) { if (!await waitUntilAwake()) return; }
+              if (holdForSleep() && !await waitUntilAwake()) return;
               if (!mayContinue()) return;
               const outcome = await inputCoordinator.autoRetryLastError(
                 sessionId,
