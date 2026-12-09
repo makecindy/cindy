@@ -16075,6 +16075,7 @@
         },
         "turn": {
           "groupApprovalOwnerDm": "🔐 그룹 채팅의 작업에 승인이 필요합니다. 승인 카드는 그룹에 올라가지 않으니 여기서 확인하세요.",
+          "dispatchFailed": "Agent를 시작할 수 없습니다({{reason}}). 다시 보내 주세요. 계속 실패하면 Cindy에서 원래 작업을 열어 오류를 확인하세요.",
           "agentStartFailed": "❌ Agent를 시작하지 못했습니다: {{reason}}",
           "personalBotLabel": "{{channel}} 개인 bot",
           "error": "❌ 오류: {{message}}"

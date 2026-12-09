@@ -16311,6 +16311,7 @@
         },
         "turn": {
           "groupApprovalOwnerDm": "🔐 Una tarea de un chat grupal necesita tu aprobación. La tarjeta de aprobación no se publica en el grupo: confírmala aquí.",
+          "dispatchFailed": "No se pudo iniciar el agente ({{reason}}). Envía el mensaje de nuevo. Si vuelve a fallar, abre la tarea en Cindy para ver el error.",
           "agentStartFailed": "❌ No se pudo iniciar el Agent: {{reason}}",
           "personalBotLabel": "bot personal de {{channel}}",
           "error": "❌ Error: {{message}}"

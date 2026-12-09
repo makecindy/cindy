@@ -16159,6 +16159,7 @@
         },
         "turn": {
           "groupApprovalOwnerDm": "🔐 A task in a group chat needs your approval. The approval card isn't posted in the group — confirm it here.",
+          "dispatchFailed": "Couldn't start the Agent ({{reason}}). Try sending again. If it happens again, open the task in Cindy to check the error.",
           "agentStartFailed": "❌ Couldn't start the Agent: {{reason}}",
           "personalBotLabel": "{{channel}} personal bot",
           "error": "❌ Error: {{message}}"

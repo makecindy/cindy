@@ -16075,6 +16075,7 @@
         },
         "turn": {
           "groupApprovalOwnerDm": "🔐 グループチャットのタスクがあなたの承認を待っています。承認カードはグループには送られないので、ここで確認してください。",
+          "dispatchFailed": "Agent を起動できませんでした（{{reason}}）。再送信してください。再び失敗する場合は、Cindy で元のタスクを開いてエラーを確認してください。",
           "agentStartFailed": "❌ Agent を起動できませんでした: {{reason}}",
           "personalBotLabel": "{{channel}} 個人 bot",
           "error": "❌ エラー: {{message}}"
