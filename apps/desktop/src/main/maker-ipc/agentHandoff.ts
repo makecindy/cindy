@@ -983,7 +983,7 @@ function replayBudgetClass(rawMeta: unknown, meta: Record<string, unknown> | und
   if (typeof input !== 'string') {
     if (!direct || meta?.hookSource || meta?.imSource || asRecord(input.answeredBy)?.kind === 'shared_member') return;
     const accepted = asRecord(receipt);
-    if (input.status === 'cancelled' && accepted?.planCancellationSource !== 'user') return;
+    if (accepted?.planCancellationSource === 'system' || (input.status === 'cancelled' && accepted?.planCancellationSource !== 'user')) return;
     if (receipt === undefined || (typeof accepted?.text === 'string' && Number.isFinite(accepted.acceptedAt))) return 'direct';
     return;
   }

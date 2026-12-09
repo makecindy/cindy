@@ -642,7 +642,7 @@ import {
   sessionQueueOriginForDispatcher,
   type SessionControlRemotePluginCaller,
 } from './sessionControlService.js';
-import { applySessionExecutionPause, runSessionExecutionAction } from './sessionExecutionActions.js';
+import { applySessionExecutionPause, migratedDecisionResolver, runSessionExecutionAction, type MigratedDecisionResolver, type PlanDecisionSource } from './sessionExecutionActions.js';
 import {
   createQueueReorderAdapter,
   type SessionQueueControlResult,
@@ -4834,6 +4834,7 @@ interface PendingInteractionEntry extends PendingInteractionTimeoutEntry {
   persistId?: string;
   asyncReplyClientId?: string;
   deferredDecision?: InteractionDecision;
+  deferredPlanSource?: PlanDecisionSource;
 }
 
 const pendingInteractionResolvers = new Map<string, PendingInteractionEntry>();
@@ -5327,7 +5328,7 @@ function cancelPendingInteraction(requestId: string, decision: InteractionDecisi
   return resolvePendingInteraction(requestId, decision, true);
 }
 
-function resolvePendingInteraction(requestId: string, decision: InteractionDecision, fromShared = false, planCancellationSource?: 'user'): boolean {
+function resolvePendingInteraction(requestId: string, decision: InteractionDecision, fromShared = false, planCancellationSource?: PlanDecisionSource): boolean {
   const resolver = pendingInteractionResolvers.get(requestId);
   if (!resolver || (!fromShared && agentInputCoordinatorHolder?.isExecutionPaused(resolver.sessionId))) return false;
   if (decision.kind === 'ask_user_question' && decision.inProgress === true) {
@@ -5476,7 +5477,7 @@ export function takePendingInteractionsForSession(sessionId: string): Array<{
   sharedPermission?: SharedPermission;
   requestId: string;
   request: InteractionRequest;
-  resolve: (decision: InteractionDecision) => void;
+  resolve: MigratedDecisionResolver;
 }> {
   const entries = Array.from(pendingInteractionResolvers.entries()).filter(
     ([, entry]) => entry.sessionId === sessionId && !entry.migrated && !entry.sharedPermission,
@@ -5485,7 +5486,7 @@ export function takePendingInteractionsForSession(sessionId: string): Array<{
     sharedPermission?: SharedPermission;
     requestId: string;
     request: InteractionRequest;
-    resolve: (decision: InteractionDecision) => void;
+    resolve: MigratedDecisionResolver;
   }> = [];
   for (const [requestId, entry] of entries) {
     if (entry.kind === 'permission') {
@@ -5500,14 +5501,9 @@ export function takePendingInteractionsForSession(sessionId: string): Array<{
     entry.timeoutId = undefined;
     entry.migrated = true;
     publishWorkerQuestionState(entry);
-    taken.push({ requestId, request: entry.request, resolve: decision => {
-      if (pendingInteractionResolvers.get(requestId) !== entry || entry.deferredDecision) return;
-      if (agentInputCoordinatorHolder?.isExecutionPaused(sessionId)) {
-        entry.deferredDecision = decision;
-        return;
-      }
-      resolvePendingInteraction(requestId, decision);
-    } });
+    taken.push({ requestId, request: entry.request, resolve: migratedDecisionResolver(entry,
+      () => pendingInteractionResolvers.get(requestId) === entry, () => !!agentInputCoordinatorHolder?.isExecutionPaused(sessionId),
+      (decision, source) => resolvePendingInteraction(requestId, decision, false, source)) });
     handleAgentIslandInteractionDismissed(entry.sessionId, requestId);
     broadcastToAllWindows(MAKER_PUSH.INTERACTION_DISMISSED, {
       sessionId: entry.sessionId,
@@ -20870,8 +20866,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   });
   const sessionExecutionInteractions = {
     pending: pendingInteractionResolvers,
-    resolve: (requestId: string, decision: InteractionDecision) => {
-      resolvePendingInteraction(requestId, decision, true);
+    resolve: (requestId: string, decision: InteractionDecision, source?: PlanDecisionSource) => {
+      resolvePendingInteraction(requestId, decision, true, source);
     },
     resumeTimeout: (requestId: string) => {
       const entry = pendingInteractionResolvers.get(requestId);

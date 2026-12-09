@@ -1348,6 +1348,7 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     }
 
     event.actorId = i.user.id;
+    event.actorIsOwner = i.user.id === this.ownerUserId;
     for (const h of this.cardActionHandlers) {
       try {
         h(event);

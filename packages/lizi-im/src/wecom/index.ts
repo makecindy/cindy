@@ -1372,6 +1372,7 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     record.pendingEventFrame = { frame, receivedAt: this.now() };
     const event: IMCardActionEvent = {
       actorId,
+      actorIsOwner: isOwner,
       channelName: this.name,
       senderId: record.lane,
       chatId: record.chatId,

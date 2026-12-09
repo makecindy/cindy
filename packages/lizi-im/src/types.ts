@@ -159,6 +159,7 @@ export interface IMMessageEvent {
 }
 
 export interface IMCardActionEvent {
+  actorIsOwner?: boolean;
   actorId?: string;
   channelName: string;
   senderId: string;

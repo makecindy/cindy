@@ -120,9 +120,10 @@ import { listMessagesForAgentHandoff } from '../../localDb/agentHandoffHistory.j
 import {
   cancelPending,
   registerPending,
-  registerPendingExternal,
   rejectAllPending,
 } from './pendingInteractions';
+import { publishMigratedCard, resolveMigratedFailure } from './migratedInteractionCard';
+import type { MigratedDecisionResolver } from '../../maker-ipc/sessionExecutionActions';
 import { checkChannelDestructiveToolCall, withGuestMemoryConfirmation } from './channelToolPolicy';
 import {
   SharedMemoryScrubBlockedError,
@@ -3237,7 +3238,7 @@ export function createTurnRunner(
       sharedPermission?: SharedPermission;
       requestId: string;
       request: InteractionRequest;
-      resolve: (decision: InteractionDecision) => void;
+      resolve: MigratedDecisionResolver;
     },
     userId: string,
     localSessionId: string,
@@ -3259,20 +3260,12 @@ export function createTurnRunner(
           resolve(await adapter.handleTextInteraction(userId, req));
         } else {
           const kind = req.kind as InteractionDecision['kind'];
-          resolve(
-            kind === 'ask_user_question'
-              ? { kind, answers: {} }
-              : { kind, behavior: 'deny', reason: 'rich_output_not_supported' },
-          );
+          resolveMigratedFailure(kind, 'rich_output_not_supported', resolve);
         }
       } catch (err) {
         const kind = req.kind as InteractionDecision['kind'];
         const msg = err instanceof Error ? err.message : String(err);
-        resolve(
-          kind === 'ask_user_question'
-            ? { kind, answers: {} }
-            : { kind, behavior: 'deny', reason: `text interaction failed: ${msg}` },
-        );
+        resolveMigratedFailure(kind, `text interaction failed: ${msg}`, resolve);
       }
       return;
     }
@@ -3296,84 +3289,35 @@ export function createTurnRunner(
     }
     if (!spec) {
       const kind = req.kind as InteractionDecision['kind'];
-      resolve(
-        kind === 'ask_user_question'
-          ? { kind, answers: {} }
-          : { kind, behavior: 'deny', reason: 'no_card' },
-      );
+      resolveMigratedFailure(kind, 'no_card', resolve);
       return;
     }
 
     const migratedSourceMessageId =
       sessionStates.get(localSessionId)?.queue[0]?.userMessageId ?? undefined;
-    let messageId: string;
-    try {
-      const result = await richIm.sendInteractiveCard(userId, spec, {
-        threadTs: scopeKey,
-        ...(req.kind === 'permission'
-          ? groupApprovalOwnerDmOptions(migratedSourceMessageId)
-          : {}),
-      });
-      messageId = result.messageId;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      log.error(`publishMigrated sendInteractiveCard failed: ${msg}`);
-      const kind = req.kind as InteractionDecision['kind'];
-      resolve(
-        kind === 'ask_user_question'
-          ? { kind, answers: {} }
-          : { kind, behavior: 'deny', reason: `card send failed: ${msg}` },
-      );
-      return;
-    }
-
-    try {
-      if (
-        req.kind === 'permission' &&
-        userId.startsWith('g/') &&
-        adapter.ui.cards.permission.dmRoutedNotice
-      ) {
-        try {
-          const notice = adapter.ui.cards.permission.dmRoutedNotice;
-          const text = typeof notice === 'function' ? notice(req.toolName) : notice;
-          await im.sendText(userId, text, {
-            threadTs: scopeKey,
-          });
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          log.warn(`dm routed notice send failed (non-fatal): ${msg}`);
+    await publishMigratedCard(req.requestId, req.kind, resolve,
+      () => richIm.sendInteractiveCard(userId, spec, { threadTs: scopeKey,
+        ...(req.kind === 'permission' ? groupApprovalOwnerDmOptions(migratedSourceMessageId) : {}) }),
+      { owner: pendingOwner, ...(req.kind === 'permission'
+        ? { permissionRequest: req, permissionCard: { title: spec.title ?? '', body: spec.body } } : askMultiExtras(req)) },
+      message => log.error(message), async () => {
+        if (
+          req.kind === 'permission' &&
+          userId.startsWith('g/') &&
+          adapter.ui.cards.permission.dmRoutedNotice
+        ) {
+          try {
+            const notice = adapter.ui.cards.permission.dmRoutedNotice;
+            const text = typeof notice === 'function' ? notice(req.toolName) : notice;
+            await im.sendText(userId, text, {
+              threadTs: scopeKey,
+            });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            log.warn(`dm routed notice send failed (non-fatal): ${msg}`);
+          }
         }
-      }
-      registerPendingExternal(
-        req.requestId,
-        req.kind as InteractionDecision['kind'],
-        messageId,
-        resolve,
-        (err) => {
-          const kind = req.kind as InteractionDecision['kind'];
-          resolve(
-            kind === 'ask_user_question'
-              ? { kind, answers: {} }
-              : { kind, behavior: 'deny', reason: err.message },
-          );
-        },
-        {
-          owner: pendingOwner,
-          ...(req.kind === 'permission'
-            ? { permissionRequest: req, permissionCard: { title: spec.title ?? '', body: spec.body } }
-            : askMultiExtras(req)),
-        },
-      );
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      log.error(`publishMigrated registerPendingExternal failed: ${msg}`);
-      const kind = req.kind as InteractionDecision['kind'];
-      resolve(
-        kind === 'ask_user_question'
-          ? { kind, answers: {} }
-          : { kind, behavior: 'deny', reason: `register failed: ${msg}` },
-      );
-    }
+      });
   }
 
   async function composeOrGenerateTitle(

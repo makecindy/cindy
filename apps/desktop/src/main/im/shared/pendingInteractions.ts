@@ -1,5 +1,7 @@
 import type { AskUserQuestionItem, InteractionDecision } from '@cindy/maker-core';
 import type { SharedPermission } from '../../maker-ipc/sharedPermission';
+import type { MigratedDecisionResolver } from '../../maker-ipc/sessionExecutionActions';
+import type { IMCardActionEvent } from '@cindy/im';
 
 import {
   buildAskNoAnswerDecision,
@@ -11,7 +13,7 @@ import {
 interface PendingEntry {
   sharedPermission?: SharedPermission;
   owner?: symbol;
-  resolve: (decision: InteractionDecision) => void;
+  resolve: MigratedDecisionResolver;
   reject: (err: Error) => void;
   messageId: string;
   kind: InteractionDecision['kind'];
@@ -49,7 +51,7 @@ export function registerPendingExternal(
   requestId: string,
   kind: InteractionDecision['kind'],
   messageId: string,
-  resolve: (decision: InteractionDecision) => void,
+  resolve: MigratedDecisionResolver,
   reject: (err: Error) => void,
   extras?: {
     sharedPermission?: SharedPermission;
@@ -84,6 +86,7 @@ export function lookupPending(requestId: string): PendingEntry | null {
 export function resolvePending(
   requestId: string,
   decision: InteractionDecision,
+  press?: Pick<IMCardActionEvent, 'actorIsOwner'>,
 ): { messageId: string; permissionCard?: { title: string; body: string }; shared?: boolean } | null {
   const entry = pending.get(requestId);
   if (!entry) return null;
@@ -92,7 +95,8 @@ export function resolvePending(
     return { messageId: entry.messageId, shared: true };
   }
   pending.delete(requestId);
-  entry.resolve(decision);
+  if (entry.kind === 'plan_review' && decision.kind === 'plan_review' && press?.actorIsOwner === true) entry.resolve(decision, 'user');
+  else entry.resolve(decision);
   return { messageId: entry.messageId, permissionCard: entry.permissionCard };
 }
 
@@ -107,7 +111,7 @@ export function cancelPending(requestId: string, reason: string): { messageId: s
   if (entry.kind === 'ask_user_question') {
     entry.resolve(buildAskNoAnswerDecision());
   } else if (entry.kind === 'plan_review') {
-    entry.resolve(buildPlanDenyDecision(reason));
+    entry.resolve(buildPlanDenyDecision(reason), 'system');
   } else {
     entry.resolve(buildPermissionDenyDecision(reason));
   }

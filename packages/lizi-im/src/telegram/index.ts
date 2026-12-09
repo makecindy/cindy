@@ -2383,6 +2383,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     }
     answer();
     if (question) event.actorId = String(q.from.id);
+    event.actorIsOwner = String(q.from.id) === this.ownerUserId;
     for (const h of this.cardActionHandlers) {
       try {
         h(event);

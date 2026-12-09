@@ -6,6 +6,9 @@ import type { BrowserWindow } from 'electron';
 import { buildHandoff, buildHandoffText, estimateHandoffTokens } from '../../../maker-ipc/agentHandoff';
 import { defaultDecisionForPending, handleInteractionDismissedEvent, submittedPlanCancellationSource } from '../../../maker-ipc/sessionEventPreparationSteps';
 import { buildPlanDenyDecision } from '../../../im/shared/interactionCardModel';
+import { publishMigratedCard } from '../../../im/shared/migratedInteractionCard';
+import { resolvePending } from '../../../im/shared/pendingInteractions';
+import { applySessionExecutionPause, migratedDecisionResolver, type MigratedDecisionResolver, type SessionExecutionPauseInteractions } from '../../../maker-ipc/sessionExecutionActions';
 import { drainPersistQueue, onInteractionResolved } from '../../../messagePersistBroadcaster.desktop';
 import { messages, sessions } from '../../schema';
 import * as taskImages from '../../../cindy-media/taskImageDelivery';
@@ -448,6 +451,48 @@ describe('local-db:messages:list cursor', () => {
       if (source === 'user') expect(text.indexOf(label)).toBeGreaterThanOrEqual(0);
       expect(text.indexOf(source === 'user' ? label : previous)).toBeLessThan(text.indexOf('Latest report'));
       expect(text.includes(previous)).toBe(source !== 'user');
+    } finally { sqlite.close(); }
+  });
+
+  it.each(['clicked', 'paused-click', 'send-failed'] as const)('replays a migrated IM plan after %s', async arm => {
+    const sqlite = createDb();
+    try {
+      const { previous } = seedHandoffRows(sqlite);
+      const id = 'migrated-plan-' + arm;
+      const request = { kind: 'plan_review' as const, requestId: id, plan: 'Plan body', planFilePath: '' };
+      insertCostMessage(sqlite, { id, role: request.kind, createdAt: 2 });
+      const entry = { sessionId: 's1', deferredDecision: undefined };
+      let paused = false;
+      const coordinator = { setExecutionPaused: (_id: string, value: boolean) => { paused = value; }, isExecutionPaused: () => paused };
+      const persist: MigratedDecisionResolver = (decision, source) =>
+        onInteractionResolved('s1', id, request.kind, request, decision, undefined, source);
+      const interactions: SessionExecutionPauseInteractions = { pending: new Map([[id, entry]]),
+        resolve: (_id, decision, source) => persist(decision, source), resumeTimeout: vi.fn() };
+      const resolve = migratedDecisionResolver(entry, () => true, () => paused, persist);
+      await publishMigratedCard(id, request.kind, resolve, async () => {
+        if (arm === 'send-failed') throw new Error('delivery unavailable');
+        return { messageId: 'im-card' };
+      }, {}, vi.fn());
+      if (arm !== 'send-failed') {
+        if (arm === 'paused-click') applySessionExecutionPause('s1', true, { coordinator, interactions });
+        expect(resolvePending(id, buildPlanDenyDecision('user_rejected'), { actorIsOwner: true })).toMatchObject({ messageId: 'im-card' });
+        if (paused) {
+          await drainPersistQueue();
+          expect(sqlite.prepare('SELECT agent_meta FROM messages WHERE id = ?').get(id)).toMatchObject({ agent_meta: null });
+          applySessionExecutionPause('s1', false, { coordinator, interactions });
+        }
+      }
+      await drainPersistQueue();
+      const { messages } = await readAgentHandoffHistoryPage('s1', { limit: null, role: 'replay' });
+      const row = messages.find(message => message.clientId === id)!;
+      const system = arm === 'send-failed';
+      expect(row.content).toMatchObject({ status: system ? 'revised' : 'cancelled' });
+      expect(row.agentMeta?.autoReviewUserText).toMatchObject({ planCancellationSource: system ? 'system' : 'user' });
+      const replay = boundedReplay(messages, 8000);
+      const protectedText = system ? previous : '[Plan review: cancelled; historical decision only, no permission to execute]';
+      expect(replay).toContain(protectedText);
+      expect(replay.indexOf(protectedText)).toBeLessThan(replay.indexOf('Latest report'));
+      expect(replay.includes(previous)).toBe(system);
     } finally { sqlite.close(); }
   });
 

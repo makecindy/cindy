@@ -1,9 +1,28 @@
 import type { InteractionDecision } from '@cindy/maker-core';
 
+export type PlanDecisionSource = 'user' | 'system';
+export type MigratedDecisionResolver = (decision: InteractionDecision, source?: PlanDecisionSource) => void;
+
+interface DeferredInteraction {
+  deferredDecision?: InteractionDecision;
+  deferredPlanSource?: PlanDecisionSource;
+}
+
+export function migratedDecisionResolver(entry: DeferredInteraction, isCurrent: () => boolean,
+  isPaused: () => boolean, resolve: MigratedDecisionResolver): MigratedDecisionResolver {
+  return (decision, source) => {
+    if (!isCurrent() || entry.deferredDecision) return;
+    if (isPaused()) {
+      entry.deferredDecision = decision;
+      entry.deferredPlanSource = source;
+    } else resolve(decision, source);
+  };
+}
+
 export interface SessionExecutionPauseInteractions {
-  pending: ReadonlyMap<string, { sessionId: string; deferredDecision?: InteractionDecision;
+  pending: ReadonlyMap<string, DeferredInteraction & { sessionId: string;
     timeoutId?: ReturnType<typeof setTimeout>; timeoutDeadlineAt?: number; timeoutRemainingMs?: number }>;
-  resolve(requestId: string, decision: InteractionDecision): void;
+  resolve(requestId: string, decision: InteractionDecision, source?: PlanDecisionSource): void;
   resumeTimeout(requestId: string): void;
 }
 
@@ -29,8 +48,11 @@ export function applySessionExecutionPause(
     } else if (!deps.coordinator.isExecutionPaused?.(id)) {
       if (entry.deferredDecision) {
         const decision = entry.deferredDecision;
+        const source = entry.deferredPlanSource;
         entry.deferredDecision = undefined;
-        deps.interactions!.resolve(requestId, decision);
+        entry.deferredPlanSource = undefined;
+        if (source) deps.interactions!.resolve(requestId, decision, source);
+        else deps.interactions!.resolve(requestId, decision);
       } else deps.interactions!.resumeTimeout(requestId);
     }
   }
