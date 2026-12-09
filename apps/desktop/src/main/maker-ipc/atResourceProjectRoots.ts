@@ -1,4 +1,4 @@
-import { assertProjectRoot, type ProjectRootIdentity } from '@cindy/maker-core/at-resources';
+import { assertProjectRoot, assertProjectRootSync, type ProjectRootIdentity } from '@cindy/maker-core/at-resources';
 import { listRegisteredProjectPaths } from '../localDb/ipc/recentWorkdirsCore.js';
 import { readAtResourceRootGrants, resolveAtResourceRoot, withProjectRootLock } from '../projectDirectoryStore.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -33,6 +33,11 @@ function findGrant(projects: readonly string[], requested: string) {
         } catch {
         }
         if (!stillGranted) throwIpcError('PERMISSION_DENIED', 'Project registration changed');
+        try {
+          assertProjectRootSync(grant.root);
+        } catch {
+          throwIpcError('PERMISSION_DENIED', 'Project directory changed');
+        }
       };
     },
   }];

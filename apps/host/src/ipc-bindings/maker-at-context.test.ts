@@ -78,7 +78,7 @@ async function worktreeFixture(context: TestContext) {
     caller: 'local', owner: getActiveDataOwnerPushStamp(), signal: new AbortController().signal, checkBeforeReply,
   } : undefined).scan('claude-code', { workingDir });
   await write();
-  return { profileDir, tree, registry, meta, scan, write,
+  return { profileDir, tree, registry, meta, scan, write, client,
     addProject: (root: string) => sqlite.prepare('INSERT INTO recent_workdirs (path, last_used_at) VALUES (?, ?)').run(root, 1),
     setState: (value: string | null) => { state = value; },
     hold: () => { held = true; },
@@ -141,6 +141,59 @@ for (const kind of ['project root', 'attachment'] as const) {
       await assert.rejects(pending, { code: 'PERMISSION_DENIED' });
       assert.equal(revoked, true);
       assert.ok((await fs.stat(path.join(target, 'private.txt'))).isFile());
+    });
+    test('rejects a replaced ' + kind + ' during reply registration lookup (' + speed + ' fs)', async t => {
+      const fixture = await projectGrantFixture(t, kind);
+      const { target, agents } = fixture;
+      const reply: { prepare?: () => Promise<() => void> } = {};
+      const fsReading = Promise.withResolvers<void>();
+      const fsResume = Promise.withResolvers<void>();
+      if (speed === 'slow') {
+        const readdir = fs.readdir;
+        t.mock.method(fs, 'readdir', async (...args: Parameters<typeof readdir>) => {
+          if (args[0] === agents) {
+            fsReading.resolve();
+            await fsResume.promise;
+          }
+          return readdir(...args);
+        });
+      }
+      const pending = fixture.scan(target, true, prepare => { reply.prepare = prepare; });
+      if (speed === 'slow') {
+        await Promise.race([fsReading.promise, pending.then(() => assert.fail('Scan finished before the paused read'))]);
+        fsResume.resolve();
+      }
+      const allowed = await pending;
+      assert.equal(allowed.success, true, allowed.error);
+      assert.ok(allowed.items.some(item => item.relPath === 'private.txt'));
+      assert.ok(reply.prepare);
+      const db = fixture.client.drizzle;
+      const lookup = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const select = db.select.bind(db);
+      t.mock.method(db, 'select', (...args: Parameters<typeof select>) => {
+        const query = select(...args);
+        const from = query.from.bind(query);
+        return { from: (...fromArgs: Parameters<typeof from>) => {
+          const table = from(...fromArgs);
+          const orderBy = table.orderBy.bind(table);
+          return { orderBy: async (...orderArgs: Parameters<typeof orderBy>) => {
+            const rows = await orderBy(...orderArgs);
+            lookup.resolve();
+            await resume.promise;
+            return rows;
+          } };
+        } };
+      });
+      const prepared = reply.prepare();
+      await Promise.race([lookup.promise, prepared.then(() => assert.fail('Reply prepared before the paused lookup'))]);
+      try {
+        await fs.rename(target, target + '-original');
+        await fs.mkdir(target);
+      } finally {
+        resume.resolve();
+      }
+      assert.throws(await prepared, { code: 'PERMISSION_DENIED' });
     });
   }
   test('rejects a revoked ' + kind + ' grant at local Host delivery', async t => {

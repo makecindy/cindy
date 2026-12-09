@@ -11,7 +11,7 @@ import { parseFrontmatter } from './customization-scanner.js';
 import { shouldPruneSkillScanDirectory } from './skill-scan-limits.js';
 
 import { assertProjectRoot, type ProjectRootIdentity } from './project-root-identity.js';
-export { assertProjectRoot, captureProjectRoot, type ProjectRootIdentity } from './project-root-identity.js';
+export { assertProjectRoot, assertProjectRootSync, captureProjectRoot, type ProjectRootIdentity } from './project-root-identity.js';
 
 const MAX_SCAN_ITEMS = 2_000;
 const IGNORE_DIRS = new Set([
