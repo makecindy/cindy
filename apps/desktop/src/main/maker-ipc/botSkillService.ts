@@ -102,7 +102,8 @@ async function skillHomeOf(
     () => assertOwnerBoundary(deps, boundary),
   ).catch(error => {
     assertOwnerBoundary(deps, boundary);
-    if (error instanceof BotSkillMigrationAdmissionError) throw error;
+    if (error instanceof BotSkillMigrationAdmissionError
+      || (error instanceof Error && /^MIGRATION_(BUSY|LOCK_UNAVAILABLE)$/.test(error.message))) throw error;
   });
   const readProjectMode = deps.readProjectMode ?? (deps.userDataDir ? undefined : readTeammateProjectMode);
   if (readProjectMode) {
