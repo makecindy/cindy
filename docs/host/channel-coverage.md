@@ -714,9 +714,9 @@
 | `local-db:messages:work-details` | invoke | contract | — | 0 | `localDb/ipc/messages.ts` |
 | `local-db:migration:startup-progress` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `bootstrap-electron.ts` |
 | `local-db:orca-workflows:get-by-lead` | invoke | A（Orca） | — | 0 | `localDb/ipc/orcaTeams.ts` |
-| `local-db:orca-workflows:get-by-worker-session` | invoke | A（Orca） | — | 0 | `localDb/ipc/orcaTeams.ts` |
-| `local-db:orca-workflows:list-workers-by-lead` | invoke | A（Orca） | — | 0 | `localDb/ipc/orcaTeams.ts` |
-| `local-db:orca-workflows:list-workers-by-leads` | invoke | A（Orca） | — | 0 | `localDb/ipc/orcaTeams.ts` |
+| `local-db:orca-workflows:get-by-worker-session` | invoke | contract | — | 0 | `localDb/ipc/orcaTeams.ts` 等 2 个文件 |
+| `local-db:orca-workflows:list-workers-by-lead` | invoke | contract | — | 0 | `localDb/ipc/orcaTeams.ts` 等 2 个文件 |
+| `local-db:orca-workflows:list-workers-by-leads` | invoke | contract | — | 0 | `localDb/ipc/orcaTeams.ts` 等 2 个文件 |
 | `local-db:orca-workflows:update-worker-status` | invoke | A（Orca） | — | 0 | `localDb/ipc/orcaTeams.ts` |
 | `local-db:project-aliases:delete` | invoke | contract | — | 0 | `localDb/ipc/projectAliases.ts` |
 | `local-db:project-aliases:list` | invoke | contract | — | 15 | `localDb/ipc/projectAliases.ts` |
