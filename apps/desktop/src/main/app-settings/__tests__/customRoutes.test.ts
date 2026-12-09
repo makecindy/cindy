@@ -18,8 +18,9 @@ vi.mock('../../ownerContext.js', async (importOriginal) => {
   return { ...actual, ownerScopedPath: () => paths.file };
 });
 
+import { modelGroupSourceKey } from '../../../shared/modelGroups.js';
 import type { PluginEngineView } from '../../../shared/pluginEngines.js';
-import { readModelGroupsConfig, setModelGroupSourceCatalog, writeModelGroupsConfig } from '../../model-groups/store.js';
+import { readModelGroupsConfig, readStoredModelGroupsConfig, setModelGroupSourceCatalog, writeModelGroupsConfig } from '../../model-groups/store.js';
 import { configureModelSettingsActions, manageAppModels } from '../models.js';
 
 afterEach(() => {
@@ -320,6 +321,23 @@ describe('manageAppModels customRoutes editing', () => {
     });
     expect(await call({ action: 'deleteMerged', routeId: mine.route.id })).toMatchObject({ deleted: true });
     expect(readModelGroupsConfig().sourceRoutes?.some((route) => route.id === mine.route.id)).toBe(false);
+  });
+
+  it('keeps row preferences on rename and clears them when replacing merged members', async () => {
+    setup();
+    const a = { providerId: 'openai', accountId: 'acct-a' };
+    const b = { providerId: 'openai', accountId: 'acct-b' };
+    const route = { id: 'pool-route', name: 'Pool', strategy: 'order' as const, sources: [{ providerId: 'openai' }],
+      accountSettings: [{ ...b, off: true }], sourceOrder: [b, a].map(modelGroupSourceKey) };
+    writeModelGroupsConfig({ routes: [], sourceRoutes: [route] });
+    setModelGroupSourceCatalog({ views: providers, agents: ['codex'], available: () => true,
+      localAccounts: new Map([['openai', [a, b].map(source => ({ id: source.accountId, label: source.accountId }))]]) });
+    const update = { action: 'updateMerged' as const, routeId: route.id };
+    expect(await call({ ...update, name: 'Renamed' })).toMatchObject({ updated: true });
+    expect(readModelGroupsConfig().sourceRoutes![0]!.sources).toEqual([{ ...b, off: true }, a]);
+    expect(await call({ ...update, sources: [a, b] })).toMatchObject({ updated: true });
+    expect(readStoredModelGroupsConfig().sourceRoutes![0]).toEqual({ id: route.id, name: 'Renamed', strategy: 'order', sources: [a, b] });
+    expect(readModelGroupsConfig().sourceRoutes![0]!.sources).toEqual([a, b]);
   });
 
   it('keeps a whole-provider member stored when editing other routes while one of its accounts is paused', async () => {

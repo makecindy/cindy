@@ -6112,7 +6112,11 @@
         "userScope": "Sobre si",
         "userScopeNote": "Aplica-se a todos os projetos",
         "deleteConfirm": "A Cindy deixará de consultar «{{title}}».",
-        "changed": "A Cindy acabou de atualizar esta memória"
+        "changed": "A Cindy acabou de atualizar esta memória",
+        "openInSettings": "Ver em Memórias guardadas",
+        "missing": "Esta memória foi eliminada ou já não existe.",
+        "remoteUnsupported": "O Cindy neste computador ainda não suporta ver memórias guardadas remotamente. Atualize-o para ver e editar memórias aqui.",
+        "remoteScopeNote": "Guardada noutro computador"
       },
       "maker": {
         "label": "Cindy",
@@ -14863,6 +14867,8 @@
         "hide": "Remover da minha lista",
         "hiddenGroups": "Conversas de grupo ocultas",
         "hiddenGroupsEmpty": "Sem conversas de grupo ocultas",
+        "checkingRestore": "A conversa de grupo pode já ter sido restaurada. A verificar a lista atual…",
+        "restoreUnverified": "Não foi possível verificar se a conversa de grupo foi restaurada. Tente novamente para atualizar a lista.",
         "unhide": "Mostrar",
         "hideNote": "Remover esta conversa da sua lista em todos os seus dispositivos. Esta ação não altera os membros, não elimina o histórico, não interrompe o trabalho em curso nem afeta os outros membros.",
         "leave": "Sair do grupo",
@@ -15705,6 +15711,7 @@
       }
     },
     "dmThread": {
+      "clientUnavailable": "Os tópicos das conversas privadas com amigos estão indisponíveis no modo cliente.",
       "newReply": "Nova resposta",
       "you": "Eu",
       "rootNotLoaded": "A mensagem original não está no histórico carregado",

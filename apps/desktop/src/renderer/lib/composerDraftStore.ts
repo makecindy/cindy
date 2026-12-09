@@ -29,6 +29,7 @@ import {
 import {
   createComposerDraftSyncBridge,
   isHostComposerDraftBridgeAvailable,
+  type RemoteDraftDevicePresence,
 } from './composerDraftSyncBridge';
 import { parseRemoteNewMakerDraftKey } from '@/features/cc-agent/newMakerDraftKeys';
 import type { ComposerDraftClearReason } from '@cindy/device-link';
@@ -372,16 +373,24 @@ export function syncRemoteComposerDraft(deviceId: string, sessionKey: string): P
   return syncBridge.syncRemoteDraft(deviceId, sessionKey);
 }
 
-export function setComposerDraftImeComposing(active: boolean): void {
-  syncBridge.setImeComposing(active);
+export function setComposerDraftImeComposing(active: boolean, sessionId?: string | null): void {
+  syncBridge.setImeComposing(active, sessionId);
 }
 
 export function onRemoteNewSessionDraftCleared(listener: () => void): () => void {
   return syncBridge.onRemoteNewSessionDraftCleared(listener);
 }
 
-export function markRemoteDraftDeviceReconnected(deviceId: string): void {
-  syncBridge.markRemoteDeviceReconnected(deviceId);
+export function observeRemoteDraftDevicePresence(presence: RemoteDraftDevicePresence): void {
+  syncBridge.observeRemoteDevicePresence(presence);
+}
+
+export function forgetRemoteDraftDevicePresence(): void {
+  syncBridge.forgetRemoteDevicePresence();
+}
+
+export function markRemoteDraftDeviceReconnected(deviceId: string): Promise<void> {
+  return syncBridge.markRemoteDeviceReconnected(deviceId);
 }
 
 function isPersistableDraftKey(sessionId: string, key: string): boolean {
@@ -522,6 +531,7 @@ export function flushComposerDraftPersistence(): void {
       log.warn('draft flush threw:', err);
     }
   }
+  if (isHostComposerDraftBridgeAvailable()) syncBridge.flushImeDeferredText();
   const prefix = ownerPrefix();
   for (const key of [...persistTimers.keys()]) {
     cancelPersistDraft(key);

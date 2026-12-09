@@ -5973,7 +5973,11 @@
         "userScope": "关于君",
         "userScopeNote": "诸案皆用",
         "deleteConfirm": "此后 Cindy 不复参「{{title}}」。",
-        "changed": "Cindy 方更此记忆"
+        "changed": "Cindy 方更此记忆",
+        "openInSettings": "于忆录页览之",
+        "missing": "此条记忆已删或已不存。",
+        "remoteUnsupported": "此机上 Cindy 版本暂未支持遥览所存记忆，更新后即可径直阅修。",
+        "remoteScopeNote": "存诸他机"
       },
       "maker": {
         "label": "Cindy",
@@ -14661,6 +14665,8 @@
         "hide": "自我列表移除",
         "hiddenGroups": "已隐群聊",
         "hiddenGroupsEmpty": "并无已隐群聊",
+        "checkingRestore": "群聊或已复，正核其表。",
+        "restoreUnverified": "群聊复否未明，可再取其表。",
         "unhide": "复显",
         "hideNote": "自君所有设备之列表移除此群议。不改成员之属，不删旧讯、不止进行中之役，亦不涉他成员。",
         "leave": "退出群议",
@@ -15497,6 +15503,7 @@
       }
     },
     "dmThread": {
+      "clientUnavailable": "客端之下，同伴私谈话题不可用。",
       "newReply": "有新答",
       "you": "君",
       "rootNotLoaded": "原讯不在已载之录中",

@@ -6112,7 +6112,11 @@
         "userScope": "À votre sujet",
         "userScopeNote": "S'applique à tous les projets",
         "deleteConfirm": "Cindy ne fera plus référence à « {{title}} ».",
-        "changed": "Cindy vient de mettre à jour cette mémoire"
+        "changed": "Cindy vient de mettre à jour cette mémoire",
+        "openInSettings": "Ouvrir dans Souvenirs enregistrés",
+        "missing": "Ce souvenir a été supprimé ou n’existe plus.",
+        "remoteUnsupported": "Cindy sur cet ordinateur ne prend pas encore en charge l’affichage à distance des souvenirs enregistrés. Mettez-le à jour pour les consulter et les modifier ici.",
+        "remoteScopeNote": "Enregistré sur un autre ordinateur"
       },
       "maker": {
         "label": "Cindy",
@@ -14863,6 +14867,8 @@
         "hide": "Retirer de ma liste",
         "hiddenGroups": "Discussions de groupe masquées",
         "hiddenGroupsEmpty": "Aucune discussion de groupe masquée",
+        "checkingRestore": "La discussion de groupe a peut-être déjà été restaurée. Vérification de la liste en cours…",
+        "restoreUnverified": "Impossible de vérifier si la discussion de groupe a été restaurée. Réessayez pour actualiser la liste.",
         "unhide": "Afficher",
         "hideNote": "Retire cette conversation de votre liste sur tous vos appareils. Cela ne modifie pas l'appartenance au groupe, ne supprime pas l'historique, n'arrête pas le travail en cours et n'affecte pas les autres membres.",
         "leave": "Quitter le groupe",
@@ -15705,6 +15711,7 @@
       }
     },
     "dmThread": {
+      "clientUnavailable": "Les fils de discussion des conversations privées avec des amis sont indisponibles en mode client.",
       "newReply": "Nouvelle réponse",
       "you": "Vous",
       "rootNotLoaded": "Le message d'origine ne figure pas dans l'historique chargé",

@@ -6034,7 +6034,11 @@
         "userScope": "About you",
         "userScopeNote": "Applies in every project",
         "deleteConfirm": "Cindy will no longer refer to “{{title}}”.",
-        "changed": "Cindy just updated this memory"
+        "changed": "Cindy just updated this memory",
+        "openInSettings": "View in Saved Memories",
+        "missing": "This memory was deleted or no longer exists.",
+        "remoteUnsupported": "Cindy on this computer doesn’t support viewing saved memories remotely yet. Update it to view and edit memories here.",
+        "remoteScopeNote": "Stored on another computer"
       },
       "maker": {
         "label": "Cindy",
@@ -14729,6 +14733,8 @@
         "hide": "Remove from my list",
         "hiddenGroups": "Hidden group chats",
         "hiddenGroupsEmpty": "No hidden group chats",
+        "checkingRestore": "The group chat may already be restored. Checking the latest list…",
+        "restoreUnverified": "Couldn’t verify whether the group chat was restored. Retry to refresh the list.",
         "unhide": "Unhide",
         "hideNote": "Remove this chat from your list on all your devices. This does not change membership, delete history, stop ongoing work, or affect other members.",
         "leave": "Leave group",
@@ -15567,6 +15573,7 @@
       }
     },
     "dmThread": {
+      "clientUnavailable": "Threads in buddy chats are unavailable in client mode.",
       "newReply": "New reply",
       "you": "You",
       "rootNotLoaded": "The original message is not in the loaded history",

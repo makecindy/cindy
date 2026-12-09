@@ -5973,7 +5973,11 @@
         "userScope": "关于你",
         "userScopeNote": "在每个项目里都生效",
         "deleteConfirm": "Cindy 之后不会再参考「{{title}}」。",
-        "changed": "Cindy 刚更新了这条记忆"
+        "changed": "Cindy 刚更新了这条记忆",
+        "openInSettings": "在记忆页中查看",
+        "missing": "这条记忆已被删除或不再存在。",
+        "remoteUnsupported": "这台电脑上的 Cindy 版本暂不支持远程查看已存记忆，更新后即可直接查看与编辑。",
+        "remoteScopeNote": "位于另一台电脑"
       },
       "maker": {
         "label": "Cindy",
@@ -14661,6 +14665,8 @@
         "hide": "从我的列表移除",
         "hiddenGroups": "已隐藏的群聊",
         "hiddenGroupsEmpty": "没有已隐藏的群聊",
+        "checkingRestore": "群聊可能已恢复，正在核对最新列表。",
+        "restoreUnverified": "暂时无法核对群聊是否已恢复。请重试以刷新列表。",
         "unhide": "取消隐藏",
         "hideNote": "从你所有设备的列表中移除此群聊。不改变成员关系，不删除历史消息、不停止进行中的工作，也不影响其他成员。",
         "leave": "退出群聊",
@@ -15497,6 +15503,7 @@
       }
     },
     "dmThread": {
+      "clientUnavailable": "客户端模式下无法使用伙伴私聊话题。",
       "newReply": "有新回复",
       "you": "你",
       "rootNotLoaded": "原消息不在已加载的记录里",

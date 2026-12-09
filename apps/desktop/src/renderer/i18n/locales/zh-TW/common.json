@@ -5973,7 +5973,11 @@
         "userScope": "關於你",
         "userScopeNote": "在每個專案裡都生效",
         "deleteConfirm": "Cindy 之後不會再參考「{{title}}」。",
-        "changed": "Cindy 剛更新了這條記憶"
+        "changed": "Cindy 剛更新了這條記憶",
+        "openInSettings": "在記憶頁中查看",
+        "missing": "這條記憶已被刪除或不再存在。",
+        "remoteUnsupported": "這台電腦上的 Cindy 版本暫不支援遠端查看已存記憶，更新後即可直接查看與編輯。",
+        "remoteScopeNote": "位於另一台電腦"
       },
       "maker": {
         "label": "Cindy",
@@ -14661,6 +14665,8 @@
         "hide": "從我的列表移除",
         "hiddenGroups": "已隱藏的群聊",
         "hiddenGroupsEmpty": "沒有已隱藏的群聊",
+        "checkingRestore": "群聊可能已恢復，正在核對最新清單。",
+        "restoreUnverified": "暫時無法確認群聊是否已恢復。請重試以重新整理清單。",
         "unhide": "取消隱藏",
         "hideNote": "從你所有裝置的列表中移除此群聊。不改變成員關係，不刪除歷史訊息、不停止進行中的工作，也不影響其他成員。",
         "leave": "退出群組",
@@ -15497,6 +15503,7 @@
       }
     },
     "dmThread": {
+      "clientUnavailable": "用戶端模式下無法使用夥伴私聊話題。",
       "newReply": "有新回覆",
       "you": "你",
       "rootNotLoaded": "原訊息不在已載入的紀錄裡",
