@@ -1188,3 +1188,18 @@ test('JSX siblings with unmatched parenthesized text avoid quadratic generic-arr
   assert.deepEqual(matchBareColors(source), []);
   assert.ok(performance.now() - started < 1500, '108 KiB of JSX siblings should scan in under 1.5 seconds');
 });
+
+
+// Test value
+// - Production entry: unquoted PR markers alone can establish the raw Markdown exclusion.
+// - Bug basis: PR #8543 review; the original source slice counted a marker inside a masked JS string.
+// - Existing coverage gap: raw Markdown links in mixed code had no computed-call false-positive case.
+// - Minimal input: a computed call-shaped range wrapping a style assignment and string arguments.
+// - Tier: unit; matcher and added-line inspector must retain the renderer HEX block.
+test('masked JavaScript strings cannot supply PR markers for raw Markdown exclusions', () => {
+  const source = `handlers[(node.style.color = '#123', 'done')](result);`;
+  assert.deepEqual(matchBareColors(source), ['#123']);
+  const finding = inspect(`${renderer}components/Example.tsx`, source).find(hit => hit.rule === 'bare-color');
+  assert.equal(finding?.value, '#123');
+  assert.equal(finding?.disposition, 'block');
+});
