@@ -493,6 +493,33 @@ describe('resolveMembers', () => {
     expect(readDeviceProviderCatalog).toHaveBeenCalledTimes(2);
   });
 
+  it('rejects both waiters on a stale in-flight catalog without evicting its replacement', async () => {
+    let generation = 0;
+    const oldCatalog = Promise.withResolvers<{ views: ProviderView[]; stale: boolean }>();
+    const replacement = { views: [view('anthropic', 'new generation')], stale: false };
+    const readDeviceProviderCatalog = vi.fn(async () => replacement).mockImplementationOnce(() => oldCatalog.promise);
+    const directory = createProviderGroupDirectory(deps({
+      readDeviceProviderCatalog,
+      captureCatalogAccess: () => {
+        const captured = generation;
+        return () => {
+          if (captured !== generation) throw new Error('catalog generation changed');
+        };
+      },
+    }));
+    const pending = Promise.allSettled([directory.readDeviceCatalog('mini'), directory.readDeviceCatalog('mini')]);
+    expect(readDeviceProviderCatalog).toHaveBeenCalledTimes(1);
+    generation++;
+    expect(await directory.readDeviceCatalogState!('mini')).toMatchObject({ ...replacement, freshRead: true });
+    oldCatalog.resolve({ views: [view('anthropic', 'old generation')], stale: false });
+    expect(await pending).toEqual([
+      { status: 'rejected', reason: new Error('catalog generation changed') },
+      { status: 'rejected', reason: new Error('catalog generation changed') },
+    ]);
+    expect(await directory.readDeviceCatalogState!('mini')).toMatchObject({ ...replacement, freshRead: false });
+    expect(readDeviceProviderCatalog).toHaveBeenCalledTimes(2);
+  });
+
   it('reports fresh vs cached reads and a stale reply separately', async () => {
     const readDeviceProviderCatalog = vi.fn(async () => ({ views: [view('anthropic-1a2b3c4d', 'Claude')], stale: true }));
     const directory = createProviderGroupDirectory(deps({ readDeviceProviderCatalog }));

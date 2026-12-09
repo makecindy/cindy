@@ -64,6 +64,35 @@ test('get reads each shared computer once through the guarded link and reports t
   await assert.rejects(f.directory.readCatalog('a', [{ capabilities: [CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2], extra: true }], guard), { code: 'INVALID_PARAMS' });
 });
 
+test('get does not reuse the shared catalog after closing access while the share is still listed', { timeout: 15_000 }, async t => {
+  for (const [label, target] of Object.entries(CLOSES)) {
+    await t.test(label, async t => {
+      const fixture = await confirmed(t);
+      fixture.desktopReplace(fixture.files.groups, { groups: { anthropic: { members: [LOCAL, shareMember('a')] } } });
+      const getSharedState = async () => {
+        const view = await fixture.command({ action: 'get', providerId: 'anthropic' }) as { members: { key: string; state: string }[] };
+        const member = view.members.find(entry => entry.key === 'share:a:anthropic');
+        assert.ok(member);
+        return member.state;
+      };
+      const frameCounts = () => [fixture.opened(), fixture.relay.frames('invoke')];
+      if (!fixture.trusted) {
+        assert.notEqual(await getSharedState(), 'available');
+        assert.deepEqual(frameCounts(), [0, 0]);
+        return;
+      }
+      assert.equal(await getSharedState(), 'available');
+      assert.equal(await getSharedState(), 'available');
+      assert.deepEqual(frameCounts(), [1, 1]);
+      await fixture.closeSetting(target);
+      assert.equal(fixture.received.guest.list().find(row => row.shareId === 'a')?.status, 'active');
+      assert.notEqual(await getSharedState(), 'available');
+      await fixture.drain();
+      assert.deepEqual(frameCounts(), [1, 1]);
+    });
+  }
+});
+
 test('persistent closes refuse new reads with zero frames, even after a list refresh still shows the share active', { timeout: 30_000 }, async t => {
   for (const [label, target] of Object.entries(CLOSES)) {
     await t.test(label, async t => {
