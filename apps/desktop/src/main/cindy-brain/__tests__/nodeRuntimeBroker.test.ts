@@ -1,4 +1,6 @@
 import { PluginRetirement } from '../pluginRetirement.js';
+import { GhostIdleReaper } from '../ghostIdleReaper.js';
+import { GhostRuntime } from '../runtime/GhostRuntime.js';
 import { session, utilityProcess } from 'electron';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -3634,6 +3636,64 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
       expect(broker.listHarnessProcessPids()).toEqual([]);
     } finally { operation.release(); await retirement; broker.destroyAll(); }
   });
+
+  it.each(['before-start', 'starting', 'running', 'exited'] as const)(
+    'preserves harness admission across browser idle sweeps while %s but still retires explicit stops',
+    async stage => {
+      const ghost = harnessGhost();
+      const { broker, spawned } = setupHarness(ghost, stage !== 'starting');
+      let now = 1_000_000;
+      const gate = new PluginRetirement({
+        identity: () => ({ owner: 'anonymous', revision: 'r1' }),
+        invalidate() {},
+        revoke: async id => { runtime.stop(id); await broker.stopAndWait(id); },
+      });
+      const runtime = new GhostRuntime({
+        adapter: { create: () => ({ load: async () => {}, destroy() {}, crashForTest() {}, onGone() {} }) },
+        startBlockedReason: id => gate.admit(id),
+        onStateChanged: (id, state) => {
+          reaper.onRuntimeStateChanged(id, state);
+          if (state !== 'running' && state !== 'starting') void gate.retire(id);
+        },
+      });
+      const reaper = new GhostIdleReaper({
+        listRuntimeStates: () => runtime.listStates(), getGhost: () => ghost,
+        stopRuntime: id => runtime.stop(id), isEventSubscribed: () => false,
+        hasActivePanel: () => false, isBusy: id => broker.hasPendingRequestsFor(id),
+        getLastActivityAt: () => null, now: () => now,
+      });
+      let starting: Promise<NodeWorkerProcess> | undefined;
+      try {
+        await expect(runtime.spawn(ghost)).resolves.toMatchObject({ ok: true });
+        if (stage !== 'before-start') {
+          starting = broker.spawnHarness('node-ghost', 'dsh');
+          void starting.catch(() => {});
+          if (stage !== 'starting') await starting;
+          if (stage === 'exited') spawned[0]!.proc.emit('exit', 0, null);
+        }
+        expect(broker.hasPendingRequestsFor('node-ghost')).toBe(false);
+        for (let sweep = 0; sweep < 2; sweep++) {
+          now += 6 * 60_000;
+          expect(reaper.sweep()).toEqual([]);
+          expect(runtime.stateOf('node-ghost')).toBe('running');
+          expect(spawned.every(({ proc }) => !proc.killed)).toBe(true);
+        }
+        if (stage === 'starting') {
+          spawned[0]!.proc.emit('spawn');
+          await starting;
+        }
+        const next = broker.spawnHarness('node-ghost', 'dsh');
+        if (stage === 'starting') spawned.at(-1)!.proc.emit('spawn');
+        await next;
+        expect(broker.harnessProcessCount('node-ghost')).toBeGreaterThan(0);
+        await gate.retire('node-ghost');
+        expect(runtime.stateOf('node-ghost')).toBe('off');
+        expect(broker.harnessProcessCount('node-ghost')).toBe(0);
+        expect(gate.read('node-ghost').retirement?.state).toBe('retired');
+        await expect(broker.spawnHarness('node-ghost', 'dsh')).rejects.toBeInstanceOf(AgentStartupStoppedError);
+      } finally { reaper.dispose(); broker.destroyAll(); }
+    },
+  );
 
   it('seals a harness whose proxy preparation completed just before retirement queued process revocation', async () => {
     let release!: () => void;

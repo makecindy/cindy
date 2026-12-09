@@ -44,7 +44,10 @@ describe('GhostIdleReaper', () => {
       'recent-plugin': 'running',
     };
     const ghosts: Record<string, InstalledGhost> = {
-      'idle-plugin': makeGhost('idle-plugin'),
+      'idle-plugin': makeGhost('idle-plugin', {
+        node: { entry: 'worker.js', protocol: 'json-rpc-stdio', lifecycle: 'on-demand' },
+        harnesses: [],
+      }),
       'resident-plugin': makeGhost('resident-plugin', { launch: 'resident' }),
       'resident-node-plugin': makeGhost('resident-node-plugin', { node: { entry: 'worker.js', protocol: 'json-rpc-stdio', lifecycle: 'resident' } }),
       'panel-plugin': makeGhost('panel-plugin'),
