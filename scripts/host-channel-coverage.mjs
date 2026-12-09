@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
+import { checkHostDeviceRegistrations, checkRegisteredOwners } from './host-device-link-coverage.mjs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
@@ -27,6 +28,17 @@ export const OWNERSHIP_RULES = [
   { owner: 'W', reason: '可信窗口按白名单解密本机凭据，不给 Host 第二个读取原始秘密的入口', channel: /^safe-storage-read$/ },
   { owner: 'C', sub: 'two-phase', windowHalf: true, reason: '窗口读取实际执行设置迁移的向导状态，进度由同一服务送回发起窗口', channel: /^setup-migration:state$/ },
   { owner: 'W', reason: '客户端仅在窗口进程记录用户并返回就绪，启动流程无需额外的 Host 握手', channel: /^local-db:ensure-ready$/ },
+  {
+    owner: 'C', sub: 'device-link',
+    reason: '远端调用由 Host 的 device-link 注册并执行',
+    channel: /^maker:(session:handoff|session-in-turn|machine:status|model-catalog:read)$/,
+  },
+  { owner: 'legacy', reason: '旧版任务转向入口留作兼容，窗口现用 input:steer', channel: /^maker:steer$/ },
+  { owner: 'legacy', reason: '预留的 MetaAgent 入口固定返回错误', channel: /^maker:run$/ },
+  { owner: 'legacy', reason: '旧的桌面自定义项查询保留兼容', channel: /^maker:list-customizations$/ },
+  { owner: 'legacy', reason: '旧的窗口导出入口保留本地保存对话框', channel: /^maker:export-session-html$/ },
+  { owner: 'legacy', reason: '旧工作区扫描入口保留在 Desktop', channel: /^workspace:scan-(at-resources|slash-commands)$/ },
+  { owner: 'B', reason: '窗口标注和邮件预览通过可信的桌面图片读取入口取得字节', channel: /^media:read-image-bytes$/ },
   {
     owner: 'B',
     reason: '插件 UI 提示的稍后状态随桌面进程退出清空',
@@ -1059,11 +1071,12 @@ export function moduleGroup(file) {
   return parts.length > 1 ? parts[0] : inner.replace(/\.tsx?$/, '');
 }
 
-const CATEGORIES = ['contract', 'client', 'A', 'B', 'W', 'S', 'R', 'C'];
-const SUBS = ['S:local', 'S:mirror', 'C:backend', 'C:two-phase', 'C:window', 'C:special'];
+const CATEGORIES = ['contract', 'client', 'legacy', 'A', 'B', 'W', 'S', 'R', 'C'];
+const SUBS = ['S:local', 'S:mirror', 'C:backend', 'C:two-phase', 'C:device-link', 'C:window', 'C:special'];
 export const SUB_LABELS = {
   'S:local': '同步·本地（窗口读 profile：界面设置与首帧提示）',
   'S:mirror': '同步·数据归 Host（需窗口缓存镜像）',
+  'C:device-link': 'C-设备互联（两半已接通）',
   'C:backend': 'C-后台',
   'C:two-phase': 'C-两段式（窗口做界面动作，数据调 Host）',
   'C:window': 'C-窗口本地',
@@ -1283,6 +1296,7 @@ export function renderMarkdown(summary) {
   push('## 分类', '');
   push('| 分类 | 含义 |', '|---|---|');
   push('| contract | 按通道名及调用类型匹配 Host 合同、通用路由或预取登记；客户端窗口转发给 Host，或从 Host 预取后同步回答 |');
+  push('| legacy | 旧版桌面兼容或预留入口，保留原处理器，当前客户端界面不依赖它 |');
   push('| client | 客户端模式自己的通道（连接状态、重连） |');
   push('| **A** | 必须由后台处理：读写后台持有的数据或运行状态 |');
   push('| **B** | 由 Desktop 承担：窗口能力及明确保留的过渡期通道 |');
@@ -1290,8 +1304,8 @@ export function renderMarkdown(summary) {
   push('| **S** | 同步通道（给 `event.returnValue` 赋值）：不能转发给 Host |');
   push(`| 　S·本地 | ${SUB_LABELS['S:local']} |`, `| 　S·镜像 | ${SUB_LABELS['S:mirror']} |`);
   push('| **R** | 回执通道：主进程向界面要数据，界面回执；先不排期 |');
-  push('| **C** | 跨两边，按处理方式分四种 |');
-  for (const key of ['C:backend', 'C:two-phase', 'C:window', 'C:special']) push(`| 　${SUB_LABELS[key]} | |`);
+  push('| **C** | 跨两边。设备互联已接通的入口不计入待迁 |');
+  for (const key of ['C:backend', 'C:two-phase', 'C:device-link', 'C:window', 'C:special']) push(`| 　${SUB_LABELS[key]} | |`);
   push('');
   push('**真正要 Host 做的 = A + C-后台 + C-两段式中需 Host 处理的通道。** 同步通道（S）与回执通道（R）单列，不在 A 里；C-窗口本地与 C-专项设计不计入。'
     + '**窗口类** = B + W + S·本地 + C-窗口本地 + C-两段式的纯窗口半段，客户端模式下应由窗口本地照常处理。', '');
@@ -1390,9 +1404,9 @@ export function renderSummary(summary, { usageSource, clientSource } = {}) {
     push('');
   }
   push('### 按注册模块', '');
-  push('| 模块 | 已代理 | A | B | W | S | R | C | 合计 |', '|---|---:|---:|---:|---:|---:|---:|---:|---:|');
+  push('| 模块 | 已代理 | legacy | A | B | W | S | R | C | 合计 |', '|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|');
   for (const group of groups) {
-    push(`| ${group.group} | ${group.contract + group.client} | ${group.A} | ${group.B} | ${group.W} | ${group.S} | ${group.R} | ${group.C} | ${group.total} |`);
+    push(`| ${group.group} | ${group.contract + group.client} | ${group.legacy} | ${group.A} | ${group.B} | ${group.W} | ${group.S} | ${group.R} | ${group.C} | ${group.total} |`);
   }
   return `${lines.join('\n')}\n`;
 }
@@ -1427,6 +1441,18 @@ export function checkCoverageInvariants(summary) {
   return issues;
 }
 
+function checkDeviceLinkCoverage(rows) {
+  const service = createService([path.join(repoRoot, 'apps/host/src/main.ts')]);
+  try {
+    const program = service.getProgram();
+    const { constValues } = createConstResolver(program.getTypeChecker());
+    return [...checkRegisteredOwners(rows), ...checkHostDeviceRegistrations(ts,
+      file => program.getSourceFile(path.join(repoRoot, file)), constValues)];
+  } finally {
+    service.dispose();
+  }
+}
+
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
   const started = Date.now();
@@ -1444,8 +1470,8 @@ if (isMain) {
     process.stdout.write(report);
   }
   const { totals } = summary;
-  console.error(`[host-channel-coverage] ${summary.rows.length} channels: contract=${totals.contract} client=${totals.client} A=${totals.A} B=${totals.B} W=${totals.W} S=${totals.S} R=${totals.R} C=${totals.C} hostWork=${summary.hostWork.total} unresolved=${summary.unresolved.length} (${Date.now() - started}ms)`);
-  const issues = checkOnly ? checkCoverageInvariants(summary) : [];
+  console.error(`[host-channel-coverage] ${summary.rows.length} channels: contract=${totals.contract} client=${totals.client} legacy=${totals.legacy} A=${totals.A} B=${totals.B} W=${totals.W} S=${totals.S} R=${totals.R} C=${totals.C} hostWork=${summary.hostWork.total} unresolved=${summary.unresolved.length} (${Date.now() - started}ms)`);
+  const issues = checkOnly ? [...checkCoverageInvariants(summary), ...checkDeviceLinkCoverage(summary.rows)] : [];
   const failure = issues.length ? `\n### --check FAILED\n\n- ${issues.join('\n- ')}\n` : '';
   if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${report}${failure}`);
   if (failure) {
