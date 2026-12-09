@@ -155,13 +155,30 @@ export function companionConversationItems(items: readonly MobileMessageRenderIt
 }
 
 function itemStart(item: MobileMessageRenderItem): number | null {
-  if (item.type === 'work_group') return item.startedAtMs ?? null;
+  if (item.type === 'work_group') {
+    if (typeof item.startedAtMs === 'number' && Number.isFinite(item.startedAtMs)) return item.startedAtMs;
+    for (const child of item.children) {
+      const childStart = itemStart(child);
+      if (childStart !== null) return childStart;
+    }
+    return null;
+  }
   const at = 'message' in item ? Date.parse(item.message.createdAt) : 'createdAt' in item && typeof item.createdAt === 'string' ? Date.parse(item.createdAt) : NaN;
   return Number.isFinite(at) ? at : null;
 }
 
 function itemEnd(item: MobileMessageRenderItem, start: number | null): number | null {
-  return item.type === 'work_group' && start !== null ? start + (item.durationMs ?? 0) : start;
+  if (item.type !== 'work_group') return start;
+  const recordedEnd = start !== null && typeof item.durationMs === 'number' && Number.isFinite(item.durationMs)
+    ? start + Math.max(0, item.durationMs)
+    : null;
+  let childLatest: number | null = null;
+  for (const child of item.children) {
+    const childEnd = itemEnd(child, itemStart(child));
+    if (childEnd !== null) childLatest = childLatest === null ? childEnd : Math.max(childLatest, childEnd);
+  }
+  if (recordedEnd !== null && childLatest !== null) return Math.max(recordedEnd, childLatest);
+  return recordedEnd ?? childLatest;
 }
 
 export function companionProcessItems(items: readonly MobileMessageRenderItem[], isStreaming: boolean): MobileMessageRenderItem[] {
@@ -187,6 +204,9 @@ export function companionProcessItems(items: readonly MobileMessageRenderItem[],
     isRecovery: item => item.type === 'message' && ['auto-resume', 'context-rebuild'].includes(item.message.systemCardType ?? ''),
     start: itemStart,
     end: item => itemEnd(item, itemStart(item)),
+    isReply: item => item.type === 'message' && item.message.kind === 'assistant' && !item.message.systemCardType,
+    isBoundaryStart: item => item.type === 'message' && item.message.kind === 'user'
+      && !isSteerUserRow(item.message.source) && !item.message.systemCardType,
     streaming: item => item.type === 'work_group' ? item.isStreaming === true : liveItems.has(item),
     create: (children, key, streaming, start, end): MobileMessageRenderItem => ({ type: 'work_group', teammateJournal: true, key,
       children: collapseLegacyIdleGapCards(children as MobileWorkChildItem[], child => child.type === 'message' ? {

@@ -16,6 +16,30 @@ import {
 
 type WorkGroupItem = Extract<RenderItem, { type: 'work_group' }>;
 
+function itemSpanStartMs(item: RenderItem): number | null {
+  if (item.type === 'work_group') {
+    if (typeof item.startedAtMs === 'number' && Number.isFinite(item.startedAtMs)) {
+      return item.startedAtMs;
+    }
+    return renderItemStartMs(item);
+  }
+  return renderItemStartMs(item);
+}
+
+function itemSpanEndMs(item: RenderItem): number | null {
+  if (item.type === 'work_group') {
+    const childEnd = renderItemEndMs(item);
+    const recordedEnd =
+      typeof item.startedAtMs === 'number' && Number.isFinite(item.startedAtMs)
+      && typeof item.durationMs === 'number' && Number.isFinite(item.durationMs)
+        ? item.startedAtMs + Math.max(0, item.durationMs)
+        : null;
+    if (recordedEnd !== null && childEnd !== null) return Math.max(recordedEnd, childEnd);
+    return recordedEnd ?? childEnd;
+  }
+  return renderItemEndMs(item);
+}
+
 export function botTurnContinuations(items: readonly RenderItem[]): ReadonlySet<string> {
   return collectBotTurnContinuations(items, item => ({
     kind: item.type === 'work_group' ? 'process'
@@ -24,8 +48,8 @@ export function botTurnContinuations(items: readonly RenderItem[]): ReadonlySet<
           .includes(item.message.systemCardType ?? '') ? 'artifact' : 'boundary'
       : item.type === 'fork_origin' ? 'boundary' : 'artifact',
     completed: isProse(item) && item.message.turnCompleted === true,
-    start: renderItemStartMs(item),
-    end: renderItemEndMs(item),
+    start: itemSpanStartMs(item),
+    end: itemSpanEndMs(item),
   }));
 }
 
@@ -112,8 +136,8 @@ export function simplifyBotRenderItems(
   let window: RenderItem[] = [];
   let previousEnd: number | null = null;
   for (const item of withoutPrivateProse(withoutProcessFolds(items))) {
-    const start = renderItemStartMs(item);
-    const end = renderItemEndMs(item);
+    const start = itemSpanStartMs(item);
+    const end = itemSpanEndMs(item);
     const userBoundary = item.type === 'message' && item.message.role === 'user';
     if (!userBoundary && previousEnd !== null && start !== null
       && start - previousEnd > HISTORY_GAP_SPLIT_MS) {
@@ -169,7 +193,10 @@ export function botProcessItems(
       && !item.message.sourceGroup && !hasRichAnswer(item.message.content)
       && (item.message.assistantPhase === 'commentary' || (liveItems.has(item))),
     isRecovery: item => item.type === 'message' && ['auto-resume', 'context-rebuild'].includes(item.message.systemCardType ?? ''),
-    start: renderItemStartMs, end: renderItemEndMs,
+    start: itemSpanStartMs, end: itemSpanEndMs,
+    isReply: isProse,
+    isBoundaryStart: item => item.type === 'message' && item.message.role === 'user'
+      && !isSteerUserRow(item.message) && !item.message.systemCardType,
     streaming: item => item.type === 'work_group' ? item.isStreaming === true
       : liveItems.has(item),
     create: (children, key, streaming, start, end) => ({ type: 'work_group', teammateJournal: true, key,
@@ -214,8 +241,8 @@ function liftRepliesFromWorkGroup(
     if (!group.deferred && pending.length === 1 && pending[0].type === 'work_group') {
       out.push(pending[0]);
     } else {
-      const starts = pending.map(renderItemStartMs).filter((ms): ms is number => ms !== null);
-      const ends = pending.map(renderItemEndMs).filter((ms): ms is number => ms !== null);
+      const starts = pending.map(itemSpanStartMs).filter((ms): ms is number => ms !== null);
+      const ends = pending.map(itemSpanEndMs).filter((ms): ms is number => ms !== null);
       const start = chunk === 0
         ? group.startedAtMs ?? (starts.length ? Math.min(...starts) : null)
         : previousReplyEnd ?? (starts.length ? Math.min(...starts) : null);
