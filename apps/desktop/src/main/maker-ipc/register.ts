@@ -5896,7 +5896,7 @@ export async function tryGoalModelGroupRecovery(
   sessionId: string,
   signals: { message?: string; errorKind?: string; usageLimit?: boolean; reason?: string; errorData?: unknown },
 ): Promise<boolean> {
-  if (isSleepWorkHeld() || !tryGoalModelGroupRecoveryHolder) return false;
+  if (!tryGoalModelGroupRecoveryHolder) return false;
   return tryGoalModelGroupRecoveryHolder(sessionId, signals);
 }
 

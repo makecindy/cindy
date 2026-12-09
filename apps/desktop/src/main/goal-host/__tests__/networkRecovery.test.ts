@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { ScriptTarget, transpileModule } from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AgentEvent, SessionSendResult } from '@cindy/maker-core';
 import { GoalController } from '../controller.js';
@@ -8,7 +10,7 @@ import {
   NETWORK_OUTAGE_LAST_REASON,
   classifyTurnNetworkOutage,
 } from '../usageLimit.js';
-import type { GoalState, GoalStorageLike, SessionLike } from '../types.js';
+import type { GoalControllerDeps, GoalState, GoalStorageLike, SessionLike } from '../types.js';
 
 function createMemoryStorage(): GoalStorageLike {
   const rows = new Map<string, GoalState>();
@@ -76,6 +78,20 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+type GoalModelRecovery = NonNullable<GoalControllerDeps['tryModelGroupRecovery']>;
+
+function loadGoalModelRecovery(switchModel: GoalModelRecovery, isSleepHeld: () => boolean): GoalModelRecovery {
+  const source = readFileSync(new URL('../../maker-ipc/register.ts', import.meta.url), 'utf8');
+  const start = source.indexOf('export async function tryGoalModelGroupRecovery(');
+  const end = source.indexOf('export { startSessionRuntimeFallbackTurn };', start);
+  if (start < 0 || end < 0) throw new Error('Goal model-group recovery wiring not found');
+  const code = transpileModule(source.slice(start + 'export '.length, end), {
+    compilerOptions: { target: ScriptTarget.ES2022 },
+  }).outputText;
+  return new Function('tryGoalModelGroupRecoveryHolder', 'isSleepWorkHeld',
+    `${code}\nreturn tryGoalModelGroupRecovery;`)(switchModel, isSleepHeld) as GoalModelRecovery;
+}
+
 describe('classifyTurnNetworkOutage', () => {
   it('classifies proxy outage, transport failures, and 503 while excluding auth/quota errors', () => {
     expect(
@@ -94,6 +110,93 @@ describe('classifyTurnNetworkOutage', () => {
 });
 
 describe('GoalController network outage auto-recovery', () => {
+  it.each([
+    { name: 'local auth', route: {}, data: { errorStatus: 401, message: 'Invalid key' }, action: 'wake' },
+    { name: 'local quota', route: {}, data: { errorStatus: 429, message: 'Quota exceeded' }, action: 'wake' },
+    { name: 'SSH quota', route: { remoteHostId: 'ssh-host' }, data: { errorStatus: 429, message: 'Quota exceeded' }, action: 'remote' },
+    { name: 'remote device auth', route: { agentDeviceId: 'other-device' }, data: { errorStatus: 401, message: 'Invalid key' }, action: 'remote' },
+    { name: 'local pause', route: {}, data: { errorStatus: 429, message: 'Quota exceeded' }, action: 'pause' },
+    { name: 'local restart', route: {}, data: { errorStatus: 401, message: 'Invalid key' }, action: 'restart' },
+  ])('keeps one model-group recovery attempt for $name', async ({ route, data, action }) => {
+    vi.useFakeTimers();
+    const storage = createMemoryStorage();
+    const session = createFakeSession('goal-model-group');
+    const listeners = new Set<() => void>();
+    const switchModel = vi.fn<GoalModelRecovery>().mockResolvedValue(true);
+    let held = false;
+    const wake = () => {
+      held = false;
+      for (const listener of listeners) listener();
+    };
+    const createController = () => new GoalController({
+      storage,
+      sleepGate: {
+        isHeld: () => held,
+        isEnforcing: () => true,
+        subscribeAwake(listener) {
+          listeners.add(listener);
+          return () => { listeners.delete(listener); };
+        },
+      },
+      isLocalSleepExecution: () => isLocalSleepExecution({ createOpts: route }, 'this-device'),
+      getSession: () => session,
+      ensureSession: async () => session,
+      isSessionInTurn: () => session.isTurnRunning(),
+      stopActiveGoalTurn: () => { void session.abort(); },
+      emitStatus: () => {},
+      getDefaults: () => ({ maxTurns: 5, budgetTokens: null, noProgressLimit: null }),
+      logger: { info() {}, warn() {}, error() {} },
+      continuationDebounceMs: 0,
+      tryModelGroupRecovery: loadGoalModelRecovery(switchModel, () => held),
+    });
+    const failTurn = () => session.emit({
+      type: 'error', source: 'codex', turnOrigin: { kind: 'goal' },
+      data: { ...data, isTerminal: true },
+    } as AgentEvent);
+    let controller = createController();
+    try {
+      await controller.setGoal({ sessionId: session.id, objective: 'finish work' });
+      held = true;
+      failTurn();
+      await vi.advanceTimersByTimeAsync(10);
+      if (action !== 'remote') {
+        expect(switchModel).not.toHaveBeenCalled();
+        expect((await storage.get(session.id))?.status).toBe('active');
+        expect(listeners.size).toBe(1);
+        if (action === 'pause') await controller.pauseGoal(session.id);
+        if (action === 'restart') {
+          await controller.dispose();
+          expect(listeners.size).toBe(0);
+          held = false;
+          controller = createController();
+          await controller.resumeActiveGoals();
+          await vi.advanceTimersByTimeAsync(10);
+          expect(session.sendCount).toBe(2);
+          expect(switchModel).not.toHaveBeenCalled();
+          failTurn();
+        }
+        wake();
+        wake();
+        await vi.advanceTimersByTimeAsync(10);
+      }
+      expect(listeners.size).toBe(0);
+      if (action === 'pause') {
+        expect(switchModel).not.toHaveBeenCalled();
+        expect(session.sendCount).toBe(1);
+        expect((await storage.get(session.id))?.status).toBe('paused');
+      } else {
+        expect(switchModel).toHaveBeenCalledExactlyOnceWith(session.id, expect.objectContaining({
+          errorData: expect.objectContaining(data),
+          usageLimit: data.errorStatus === 429,
+        }));
+        expect(session.sendCount).toBe(action === 'restart' ? 3 : 2);
+        expect(await storage.get(session.id)).toMatchObject({ status: 'active', lastReason: 'model group switched source' });
+      }
+    } finally {
+      await controller.dispose();
+    }
+  });
+
   it.each([
     ['local', {}, true],
     ['SSH host', { remoteHostId: 'ssh-host' }, false],

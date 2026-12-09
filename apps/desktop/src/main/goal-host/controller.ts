@@ -308,6 +308,7 @@ interface TurnAccumulator {
   cancelled: boolean;
   pendingPersistence: Promise<void> | null;
   pendingCompletion: Promise<void> | null;
+  cancelModelRecoveryWakeWait?: () => void;
 }
 
 function freshTurn(
@@ -1530,6 +1531,7 @@ export class GoalController {
   }
 
   private stopSession(sessionId: string): void {
+    this.turns.get(sessionId)?.cancelModelRecoveryWakeWait?.();
     const off = this.unsubscribers.get(sessionId);
     if (off) {
       try { off(); } catch { }
@@ -1556,6 +1558,7 @@ export class GoalController {
   private resetTurn(sessionId: string): void {
     const turn = this.turns.get(sessionId);
     if (!turn || turn.cancelled) return;
+    turn.cancelModelRecoveryWakeWait?.();
     turn.reservation = undefined;
     turn.terminalSubmitted = false;
     turn.text = '';
@@ -1968,12 +1971,25 @@ export class GoalController {
       usageResetAt = null;
     }
 
-    const canSwitchModelGroup = !heldForSleep && this.deps.tryModelGroupRecovery &&
-      (status === 'usageLimited' || (status === 'blocked' && outcome.errored)) &&
-      !await this.isSleepHeldFor(sessionId);
-    if (!isCurrentTurn()) return;
     let switchedByModelGroup = false;
-    if (canSwitchModelGroup && this.deps.tryModelGroupRecovery) {
+    if (!heldForSleep && (status === 'usageLimited' || (status === 'blocked' && outcome.errored)) &&
+      this.deps.tryModelGroupRecovery) {
+      const sleepGate = this.deps.sleepGate;
+      while (sleepGate?.isHeld() && await this.isSleepHeldFor(sessionId)) {
+        if (!isCurrentTurn()) return;
+        await new Promise<void>(resolve => {
+          const finishWait = () => {
+            unsubscribe();
+            turn.cancelModelRecoveryWakeWait = undefined;
+            resolve();
+          };
+          const unsubscribe = sleepGate.subscribeAwake(finishWait);
+          turn.cancelModelRecoveryWakeWait = finishWait;
+          if (!sleepGate.isHeld()) finishWait();
+        });
+        if (!isCurrentTurn()) return;
+      }
+      if (!isCurrentTurn()) return;
       const recovered = await this.deps
         .tryModelGroupRecovery(sessionId, {
           message: lastReason ?? undefined,
