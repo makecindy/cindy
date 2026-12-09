@@ -315,6 +315,10 @@ export function runTaskActionRequest<T>(operation: () => Promise<T>): Promise<T>
   return actionContext.exit(operation);
 }
 
+export function runOutsideTaskActionContext<T>(operation: () => T): T {
+  return actionContext.exit(operation);
+}
+
 export function isolateTaskActionAuthorizer(authorize: ToolCallAuthorizer): ToolCallAuthorizer {
   return (call) => runTaskActionRequest(async () => {
     const decision = await authorize(call);

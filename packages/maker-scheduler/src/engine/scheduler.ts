@@ -277,6 +277,7 @@ export interface SchedulerOptions {
   runner: ScheduleRunner;
   captureFireContext?: () => () => void;
   createBackgroundInterval?: (callback: () => void, delayMs: number) => ReturnType<typeof setInterval>;
+  runInBackground?: <T>(work: () => T) => T;
   canTick?: (due?: { scheduleId: string; plannedFireAt: number; lateMs: number }) => boolean;
   assertScheduleAvailable?: (schedule: Schedule) => void;
   assertMutationAdmitted?: () => void;
@@ -474,6 +475,7 @@ export class Scheduler extends EventEmitter {
   private readonly runner: ScheduleRunner;
   private readonly captureFireContext?: () => () => void;
   private readonly createBackgroundInterval: NonNullable<SchedulerOptions['createBackgroundInterval']>;
+  private readonly runInBackground: NonNullable<SchedulerOptions['runInBackground']>;
   private readonly canTick?: SchedulerOptions['canTick'];
   private readonly assertScheduleAvailable?: SchedulerOptions['assertScheduleAvailable'];
   private readonly assertMutationAdmitted?: SchedulerOptions['assertMutationAdmitted'];
@@ -578,7 +580,10 @@ export class Scheduler extends EventEmitter {
     this.replanStorage = replanRowStorage(opts.storage);
     this.runner = opts.runner;
     this.captureFireContext = opts.captureFireContext;
-    this.createBackgroundInterval = opts.createBackgroundInterval ?? ((callback, delayMs) => setInterval(callback, delayMs));
+    this.runInBackground = opts.runInBackground ?? ((work) => work());
+    this.createBackgroundInterval = opts.createBackgroundInterval
+      ? (callback, delayMs) => this.runInBackground(() => opts.createBackgroundInterval!(callback, delayMs))
+      : (callback, delayMs) => this.runInBackground(() => setInterval(callback, delayMs));
     this.canTick = opts.canTick;
     this.assertScheduleAvailable = opts.assertScheduleAvailable;
     this.assertMutationAdmitted = opts.assertMutationAdmitted;
@@ -3079,6 +3084,10 @@ export class Scheduler extends EventEmitter {
   }
 
   async rearmDeferredPrSchedules(urls?: readonly string[]): Promise<number> {
+    return this.runInBackground(() => this.rearmDeferredPrSchedulesDetached(urls));
+  }
+
+  private async rearmDeferredPrSchedulesDetached(urls?: readonly string[]): Promise<number> {
     if (this.passive || this.stopRequested || !this.started) return 0;
     const filter = urls && urls.length > 0 ? new Set(urls.map((u) => u.toLowerCase())) : null;
     for (const attempt of this.inflightAttempts.values()) {
@@ -3624,12 +3633,12 @@ export class Scheduler extends EventEmitter {
     for (const row of snapshots) {
       if (row?.source === 'project' && row.workingDir) dirs.add(row.workingDir);
     }
-    if (dirs.size) this.emit(event.type, event, [...dirs]);
+    if (dirs.size) this.runInBackground(() => this.emit(event.type, event, [...dirs]));
     else this.emitEvent(event);
   }
 
   private emitEvent(e: SchedulerEvent): void {
-    this.emit(e.type, e);
+    this.runInBackground(() => this.emit(e.type, e));
   }
 
   private resolveTerminalSessionId(
@@ -4534,7 +4543,7 @@ export class Scheduler extends EventEmitter {
   ): Promise<void> {
     if (!this.notifyForcedFailureHook) return;
     try {
-      await this.notifyForcedFailureHook({ scheduleId, runId, errorMsg });
+      await this.runInBackground(() => this.notifyForcedFailureHook!({ scheduleId, runId, errorMsg }));
     } catch (err) {
       this.logger?.warn?.('scheduler: notifyForcedFailure hook threw', {
         scheduleId,
