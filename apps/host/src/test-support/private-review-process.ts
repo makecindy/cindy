@@ -1,3 +1,4 @@
+import Database from 'better-sqlite3';
 import { appendFileSync } from 'node:fs';
 import path from 'node:path';
 import { once } from 'node:events';
@@ -55,10 +56,18 @@ async function main() {
   const write = db.tx.bind(db);
   const abort = new AbortController();
   let replaced = false;
+  let busyOnce = pause === 'busy-terminal';
   const released = Promise.withResolvers<void>();
   db.tx = (async (...args: Parameters<typeof db.tx>) => {
     const command = args[1] as { action?: string; command?: { step: string } };
     if (pause === 'replaced-at-commit' && command.command?.step === 'finish') replaced = true;
+    if (busyOnce && command.command?.step === 'finish') {
+      busyOnce = false;
+      const locker = new Database(sqlite.name);
+      locker.exec('BEGIN IMMEDIATE');
+      sqlite.pragma('busy_timeout=30');
+      try { return await write(...args); } finally { locker.close(); }
+    }
     const out = await write(...args);
     if (args[0] === 'reviewStart.receipt' && out) {
       const step = command.command?.step ?? command.action;
@@ -106,6 +115,7 @@ async function main() {
   const ports = { processOwner, userDataDir: profile, runtime, currentSession: (id: string) => replaced ? undefined : maker.getSession(id),
     admission: { readOwnerStamp: () => owner, isOwnerBoundaryPending: () => false, profileHoldGeneration: () => holdGeneration, assertWritable() {} },
     readResult: async () => {
+      if (pause === 'hold-terminal') holdGeneration += 2;
       if (pause === 'replaced-at-publish') replaced = true;
       return 'Finding in the fixture\n<review-findings count="1"/>';
     }, drain: async () => {}, warn(message: string, fields: unknown) { console.error(message, fields); } };
@@ -115,7 +125,7 @@ async function main() {
     return;
   }
   const opts = { id: childId, agentKind: 'pi' as const, workingDir: profile, workspaceKind: 'project' as const,
-    model: 'fixture', reviewMode: true as const, permissionMode: 'ask' as const, makerMemoryEnabled: false };
+    title: 'Named review', fastMode: true, model: 'fixture', reviewMode: true as const, permissionMode: 'ask' as const, makerMemoryEnabled: false };
   const prepare = async (): Promise<PreparedReviewRun> => ({
     prompt: 'review the fixture', sourceAgentKind: 'pi', targetKind: 'task',
     prepareLaunch: async () => { await checkpoint('card-created'); return { message: { type: 'user', content: 'review the fixture' },
@@ -126,8 +136,14 @@ async function main() {
       assertSource() { if (pause === 'unauthorized') throw new Error('source denied'); }, basis: { version: 1, source } }, abort.signal);
     if (pause === 'owner') owner.ownerGeneration += 2;
     if (pause === 'hold') holdGeneration += 2;
-    const observed = await run.start();
-    if (mode === 'observe') { process.send!({ phase: observed?.phase }); return; }
+    const observed = await run.start().catch(error => {
+      if (pause !== 'hold-terminal' || error.code !== 'PRECONDITION_FAILED') throw error;
+    });
+    if (pause === 'hold-terminal') {
+      await closed.promise;
+      await reconcilePrivateReview(ports, owner, source, operationId);
+    }
+    if (mode === 'observe') { process.send!({ phase: observed && observed.phase }); return; }
   } else {
     let start!: IpcHandler;
     registerReviewStartHandler({ handle(_, handler) { start = handler; } }, {
@@ -157,7 +173,7 @@ async function main() {
     });
     await start(undefined, { sourceSessionId: source });
   }
-  if (pause === 'replaced-at-commit') {
+  if (pause === 'replaced-at-commit' || pause === 'busy-terminal') {
     // Keep the synthetic participant alive while the terminal-card retry is pending.
     process.channel!.ref();
     await released.promise;

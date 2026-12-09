@@ -51,6 +51,7 @@ for (const winner of ['host','desktop']) test('the ' + winner + ' process wins t
   assert.deepEqual(rows(db, "SELECT client_id FROM messages WHERE client_id LIKE 'review-prompt:%'"), ['review-prompt:' + winner]);
   assert.deepEqual(rows(db, "SELECT content FROM messages WHERE session_id='source'"), ['Finding in the fixture']);
   assert.deepEqual(invocations(dir), [winner + ' prompt']);
+  assert.deepEqual(db.prepare("SELECT title, fast_mode FROM sessions WHERE source='review'").get(), { title: 'Named review', fast_mode: 1 });
   if (winner === 'host') {
     const meta = db.prepare("SELECT agent_meta FROM messages WHERE client_id='review-prompt:host'").pluck().get() as string;
     assert.equal(JSON.parse(meta).origin.senderMessageClientId, 'host-review-card:host');
@@ -194,7 +195,7 @@ test('document cancellation ends at prompt acceptance and a replaced reviewer or
   const db = new Database(file);
   t.after(() => db.close());
   for (const [point, expected, sent] of [
-    ['cancel-before','failed',0], ['cancel-after','completed',1],
+    ['busy-terminal','completed',1], ['cancel-before','failed',0], ['hold-terminal','completed',1], ['cancel-after','completed',1],
     ['replaced','failed',0], ['stale','failed',1], ['replaced-at-publish','failed',1], ['replaced-at-commit','failed',1],
   ] as const) {
     const live = actor(t, dir, 'host', point, point);
@@ -205,6 +206,7 @@ test('document cancellation ends at prompt acceptance and a replaced reviewer or
     const card = db.prepare('SELECT content,agent_meta FROM messages WHERE client_id=?').get('host-review-card:' + point) as
       { content: string; agent_meta: string };
     assert.equal(JSON.parse(card.agent_meta).reviewRun.status, expected);
+    if (expected === 'completed') assert.equal(card.content, 'Finding in the fixture');
     if (point.startsWith('replaced-at-')) assert.equal(card.content, '');
     if (point === 'stale') {
       assert.equal(card.content, 'Finding in the fixture');
