@@ -913,6 +913,7 @@ test('approval contention reconciles the current installation on rescan', bounde
   const id = installedGhostPhysicalRelId(f.current());
   const receipts = new GhostInstallReceiptStore(() => f.manager.approvalStateRoot());
   await receipts.writePendingMutation(id, { kind: 'uninstall', approval: ghostInstallApprovalToken(f.current().approval) });
+  const enumerationBeforeRemoval = receipts.listPendingMutationIdsSync();
   let cold!: ReturnType<typeof createHostGhostManager>;
   await holdApproval(f, async () => {
     cold = createHostGhostManager({ userDataDir: f.profile, ownerId: LOCAL_DATA_OWNER_ID });
@@ -925,6 +926,8 @@ test('approval contention reconciles the current installation on rescan', bounde
     await cold.retryInterruptedMutationsAfterDbReady();
     assert.equal(cold.hasPendingMutationRecovery(), true);
   });
+  // The writer finished uninstalling v1 and publishing v2 after this directory enumeration.
+  t.mock.method(GhostInstallReceiptStore.prototype, 'listPendingMutationIdsSync', () => enumerationBeforeRemoval, { times: 1 });
   await cold.retryInterruptedMutationsAfterDbReady();
   assert.equal(cold.hasPendingMutationRecovery(), false);
   assert.deepEqual(cold.list().find(item => item.dir === next.dir)?.approval, next.approval);
