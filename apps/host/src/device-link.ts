@@ -72,6 +72,7 @@ import { createAvailabilityPolicy } from '../../desktop/src/main/device-link/pro
 import * as botBoundary from '../../desktop/src/main/device-link/remoteBotSessionBoundary.js';
 import * as sharedTasks from '../../desktop/src/main/device-link/sharedTaskDispatch.js';
 import { admitSharedTaskFsWatchTopics } from '../../desktop/src/main/device-link/sharedTaskFileAccess.js';
+import { workerChangeOwner } from './agent/orcaWorkerIndex.js';
 import * as broadcastTap from '../../desktop/src/main/device-link/broadcast-tap.js';
 import { isExecutionDeviceCandidate } from '../../desktop/src/main/maker-ipc/orcaRemoteWorkers.js';
 import {
@@ -2196,7 +2197,9 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     };
     const id = event.sessionId;
     switch (event.type) {
-      case 'orca_worker_changed': emit(MAKER_PUSH.ORCA_WORKER_CHANGED, { leadSessionId: id }); break;
+      case 'orca_worker_changed':
+        if (workerChangeOwner(event, scope.ownerStamp)) emit(MAKER_PUSH.ORCA_WORKER_CHANGED, { leadSessionId: id });
+        break;
       case 'companion_roster_changed': emit(REMOTE_RESOURCE_CHANGED_CHANNEL, { collectionId: 'teammates' }); break;
       case 'group_resource_changed': emit(REMOTE_RESOURCE_CHANGED_CHANNEL, {
         collectionId: BOT_GROUP_REMOTE_COLLECTION_ID,

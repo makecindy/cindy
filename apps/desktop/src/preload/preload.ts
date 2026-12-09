@@ -667,6 +667,7 @@ const fanOutUpdateChannelSettings = createIpcFanOut('update-channel-settings');
 const fanOutWindowBackdropMaterialChanged = createIpcFanOut(
   WINDOW_BACKDROP_MATERIAL_CHANGED_CHANNEL,
 );
+const fanOutHostOrcaMembers = createIpcFanOut('host-client:orca-members-changed');
 const fanOutOrcaWorkerChanged = createIpcFanOut('maker:orca:worker-changed');
 const fanOutRsbWindowStateChanged = createIpcFanOut(RSB_WINDOW_STATE_CHANGED_CHANNEL);
 const fanOutRsbWindowContextChanged = createIpcFanOut(RSB_WINDOW_CONTEXT_CHANGED_CHANNEL);
@@ -1481,8 +1482,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     getStateSync: (): { layout: unknown } => ipcRenderer.sendSync('layout:get'),
     set: (layout: unknown): Promise<{ layout: unknown; persisted: boolean }> =>
       ipcRenderer.invoke('layout:set', layout),
-    reset: (): Promise<{ layout: unknown; persisted: boolean }> =>
-      ipcRenderer.invoke('layout:reset'),
+    reset: (tabGroupResetToken?: string): Promise<{ layout: unknown; persisted: boolean }> =>
+      ipcRenderer.invoke('layout:reset', tabGroupResetToken),
     onChanged: fanOutLayoutChanged,
   },
 
@@ -6639,6 +6640,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('local-db:orca-workflows:list-workers-by-leads', leadSessionIds),
       updateWorkerStatus: (workerId: string, status: string): Promise<void> =>
         ipcRenderer.invoke('local-db:orca-workflows:update-worker-status', workerId, status),
+      ...(process.argv.includes(HOST_CLIENT_MODE_ARGUMENT) && {
+        onHostMembersChanged: (cb: IpcCallback) => fanOutHostOrcaMembers(cb),
+      }),
       onOrcaWorkerChanged: (cb: (payload: unknown) => void) =>
         fanOutOrcaWorkerChanged(cb as IpcCallback),
       createWorker: (input: Record<string, unknown>): Promise<unknown> =>

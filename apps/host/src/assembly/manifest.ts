@@ -23,8 +23,10 @@ import { makerCollaborationSettingsFamily } from './maker-collaboration-settings
 import { makerGoalAssembly } from './maker-goal.js';
 import { makerProjectAutomationAssembly } from './maker-project-automation.js';
 import { makerProviderAuthFamily } from './maker-provider-auth.js';
+import { makerSessionStopAssembly } from './maker-session-stop.js';
 import { makerSubscriptionPoolFamily } from './maker-subscription-pool.js';
 import { mediaPlanAssembly } from './media-plan.js';
+import { orcaWorkerIndexAssembly } from './orca-worker-index.js';
 import { ownerLocationResetAssembly } from './owner-location-resets.js';
 import { pluginAuthorFamily } from './plugin-author.js';
 import { profileFamily } from './profile.js';
@@ -55,8 +57,10 @@ const families = [
   makerGoalAssembly,
   makerProjectAutomationAssembly,
   makerProviderAuthFamily,
+  makerSessionStopAssembly,
   makerSubscriptionPoolFamily,
   mediaPlanAssembly,
+  orcaWorkerIndexAssembly,
   ownerLocationResetAssembly,
   pluginAuthorFamily,
   profileFamily,
