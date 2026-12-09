@@ -741,6 +741,72 @@ it('partitions popover height cache by dynamic item discriminator even during sl
     setDataOwnerGeneration(null);
   }
 });
+
+it('partitions popover and sidebar heights by plugin revision and avoids delayed blank popover spinner', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+  vi.stubGlobal('matchMedia', () => ({ matches: false }));
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(private callback: (entries: Array<{ isIntersecting: boolean }>) => void) {}
+    observe(element: Element) { state.intersections.set(element, this.callback); }
+    disconnect() {}
+  });
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const height = () => container.querySelector<HTMLElement>('dialog > div:last-child')?.style.height;
+  const spinner = () => container.querySelector('[data-testid="spinner"]');
+  setDataOwnerGeneration('revision-partition-owner');
+  try {
+    const renderPopover = (revision: string, initialHeight?: number, onRevealStateChange?: (state: 'loading' | 'ready' | 'error') => void) => (
+      <McpAppCard key={`pop:${revision}`} sessionId="task-a" clientId="demo:popover" title="Quota"
+        chrome="panel" sizing="popover" composerPlacement='["open",null]' revision={revision}
+        initialHeight={initialHeight} onRevealStateChange={onRevealStateChange}
+        source={{ instanceId: 'demo', viewId: 'popover' }} />
+    );
+
+    await act(async () => root.render(renderPopover('rev-1', 120, vi.fn())));
+    await act(async () => state.intersections.get(container.querySelector('dialog')!)!([{ isIntersecting: true }]));
+    expect(spinner()).toBeNull();
+    const popV1 = state.controllers.at(-1)!;
+    await act(async () => {
+      popV1.message({ method: 'ui/notifications/initialized' });
+      popV1.message({ method: 'ui/notifications/size-changed', params: { height: 280 } });
+    });
+    expect(height()).toBe('280px');
+
+    await act(async () => root.render(renderPopover('rev-2', 140)));
+    expect(height()).toBe('140px');
+    await act(async () => state.intersections.get(container.querySelector('dialog')!)!([{ isIntersecting: true }]));
+    expect(spinner()).not.toBeNull();
+
+    await act(async () => root.render(renderPopover('rev-3')));
+    expect(height()).toBe('48px');
+
+    const renderSidebar = (revision: string) => (
+      <McpAppCard key={`side:${revision}`} sessionId="task-a" clientId="demo:section" title="Section"
+        chrome="panel" sizing="sidebar-section" composerPlacement='["section"]' revision={revision}
+        source={{ instanceId: 'demo', viewId: 'section' }} />
+    );
+    await act(async () => root.render(renderSidebar('rev-1')));
+    await act(async () => state.intersections.get(container.querySelector('dialog')!)!([{ isIntersecting: true }]));
+    const sideV1 = state.controllers.at(-1)!;
+    await act(async () => {
+      sideV1.message({ method: 'ui/notifications/initialized' });
+      sideV1.message({ method: 'ui/notifications/size-changed', params: { height: 260 } });
+    });
+    expect(height()).toBe('260px');
+
+    await act(async () => root.render(renderSidebar('rev-2')));
+    expect(height()).toBe('48px');
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    setDataOwnerGeneration(null);
+  }
+});
 it('restores the measured height before opening a historical card in a fresh renderer at a matching width', async () => {
   vi.useFakeTimers();
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);

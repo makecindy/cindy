@@ -12,6 +12,7 @@ const presenter = vi.hoisted(() => ({
 vi.mock('@/components/chat/McpAppCard', () => ({ McpAppCard: (props: {
   contextSource: { read(): Record<string, unknown>; subscribe(changed: () => void): () => void };
   initialHeight?: unknown;
+  revision?: string;
   panelHeightDiscriminator?: string;
   sizing?: string;
   onRevealStateChange?: (state: 'loading' | 'ready' | 'error') => void;
@@ -91,12 +92,12 @@ it('forwards declared resource initialHeight, sizing, and reveal callback to Mcp
     />,
   );
   expect(presenter.lastProps?.initialHeight).toBe(184);
+  expect(presenter.lastProps?.revision).toBe('one');
   expect(presenter.lastProps?.sizing).toBe('popover');
   expect(presenter.lastProps?.onRevealStateChange).toBe(onRevealStateChange);
   const keyA = presenter.lastProps?.panelHeightDiscriminator;
   expect(keyA).toBe('{"fixed":"same","value":"item-a"}');
 
-  // Key order does not change the discriminator, while a different dynamic item produces a distinct key.
   view.rerender(
     <PluginUiView
       ghost={withInitialHeight}
@@ -112,7 +113,7 @@ it('forwards declared resource initialHeight, sizing, and reveal callback to Mcp
 
   view.rerender(
     <PluginUiView
-      ghost={withInitialHeight}
+      ghost={{ ...withInitialHeight, approval: { state: 'approved', revision: 'two' } }}
       viewId="view"
       sessionId="task"
       chrome="panel"
@@ -121,6 +122,7 @@ it('forwards declared resource initialHeight, sizing, and reveal callback to Mcp
       onRevealStateChange={onRevealStateChange}
     />,
   );
+  expect(presenter.lastProps?.revision).toBe('two');
   expect(presenter.lastProps?.panelHeightDiscriminator).toBe('{"fixed":"same","value":"item-b"}');
   expect(presenter.lastProps?.panelHeightDiscriminator).not.toBe(keyA);
 });

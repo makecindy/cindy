@@ -90,9 +90,11 @@ export function PluginUiView({ ghost, viewId, composerPlacement, composerAction,
     },
   }), [sessionId, hasContext]);
   if (!view) return null;
+  const revision = ghost.approval.state === 'approved' ? ghost.approval.revision : undefined;
   const panelHeightDiscriminator = inputCacheKey(input);
-  return <McpAppCard key={`${instanceId}:${viewId}:${ghost.approval.state === 'approved' ? ghost.approval.revision : ''}`}
+  return <McpAppCard key={`${instanceId}:${viewId}:${revision ?? ''}`}
     source={{ instanceId, viewId, ...(composerAction ? { composerAction } : {}) }} composerPlacement={composerPlacement}
+    revision={revision}
     panelHeightDiscriminator={panelHeightDiscriminator}
     contextSource={contextSource} onUnavailable={onUnavailable} onRevealStateChange={onRevealStateChange}
     initialHeight={resource?.initialHeight}

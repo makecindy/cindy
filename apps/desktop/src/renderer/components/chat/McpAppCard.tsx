@@ -47,7 +47,6 @@ const appFailureCodes = new Set([
 const MCP_APP_DEFAULT_HEIGHT = 320;
 const MCP_APP_SIDEBAR_LOADING_HEIGHT = 48;
 const MCP_APP_LOADING_INDICATOR_DELAY_MS = 400;
-const MCP_APP_POPOVER_LOADING_INDICATOR_DELAY_MS = 250;
 const MCP_APP_HEIGHT_FALLBACK_DELAY_MS = 500;
 const MCP_APP_RESTORED_SHRINK_GRACE_MS = 2_000;
 const MCP_APP_INITIAL_TOOL_LAYOUT_LIMIT_MS = 15_000;
@@ -191,7 +190,7 @@ interface McpAppCardProps {
   plugin?: unknown;
   customMcp?: unknown;
   composerPlacement?: string;
-  /** Optional discriminator (e.g. dynamic item / input key) to partition compact panel height caches. */
+  revision?: string;
   panelHeightDiscriminator?: string;
   chrome?: 'card' | 'panel';
   sizing?: 'content' | 'fill' | 'sidebar-section' | 'popover';
@@ -239,7 +238,7 @@ export function McpAppCard(props: McpAppCardProps) {
   return <InteractiveMcpAppCard {...props} deviceId={deviceId} />;
 }
 
-function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, deviceId, plugin, source, composerPlacement, panelHeightDiscriminator, contextSource, onUnavailable, onPageReady, onRevealStateChange, onManagePlugin, customMcp, initialHeight, chrome = 'card', sizing = 'content' }: McpAppCardProps & { deviceId?: string }) {
+function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, deviceId, plugin, source, composerPlacement, revision, panelHeightDiscriminator, contextSource, onUnavailable, onPageReady, onRevealStateChange, onManagePlugin, customMcp, initialHeight, chrome = 'card', sizing = 'content' }: McpAppCardProps & { deviceId?: string }) {
   const { t, i18n } = useTranslation();
   const [canFullscreen, setCanFullscreen] = useState(false);
   const appTitle = title || t('mcpApps.appName');
@@ -267,7 +266,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       ? desktopPopoverMcpAppHeights
       : undefined;
   const panelHeightKey = compactPanel
-    ? JSON.stringify([deviceId ?? null, sessionId, clientId, declaredSource?.instanceId, declaredSource?.viewId, composerPlacement, panelHeightDiscriminator ?? null])
+    ? JSON.stringify([deviceId ?? null, sessionId, clientId, declaredSource?.instanceId, declaredSource?.viewId, revision ?? null, composerPlacement, panelHeightDiscriminator ?? null])
     : undefined;
   const declaredInitialHeight = mcpAppInitialHeight(initialHeight);
   const [height, setHeight] = useState<number | undefined>(() => (panelHeightKey ? panelHeights?.get(panelHeightKey) : undefined));
@@ -500,11 +499,15 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       } : undefined,
     );
     controllerRef.current = controller;
-    setLoading(false);
-    loadingTimer = setTimeout(
-      () => { if (!disposed && !revealedFrame) setLoading(true); },
-      popoverPanel ? MCP_APP_POPOVER_LOADING_INDICATOR_DELAY_MS : MCP_APP_LOADING_INDICATOR_DELAY_MS,
-    );
+    if (popoverPanel) {
+      setLoading(!revealStateChange.current);
+    } else {
+      setLoading(false);
+      loadingTimer = setTimeout(
+        () => { if (!disposed && !revealedFrame) setLoading(true); },
+        MCP_APP_LOADING_INDICATOR_DELAY_MS,
+      );
+    }
     setError(undefined);
     setMode('inline');
     const receive = (event: MessageEvent) => {
@@ -764,7 +767,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
     setMode('inline');
     void controllerRef.current?.displayMode('inline').catch((error) => logAppFailure(error, 'exit-fullscreen', sessionId, clientId));
   };
-  const showSpinner = loading && visible && !revealed;
+  const showSpinner = loading && visible && !revealed && !(popoverPanel && Boolean(onRevealStateChange));
   const pluginUnavailable = isPageSession &&
     (error === 'mcpApps.sessionDisabled' || error === 'mcpApps.sessionUninstalled');
   const canRetryHere = error && error !== 'mcpApps.openOnPluginComputer';

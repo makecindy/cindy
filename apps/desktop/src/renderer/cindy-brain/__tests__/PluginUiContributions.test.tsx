@@ -835,10 +835,7 @@ it.each([100, 1000])('subscribes only visible native controls among %i mounted h
   expect(disconnect).toHaveBeenCalledTimes(1);
 });
 
-// Unit, plugin popover reveal: keep PopoverContent concealed until the iframe page
-// reveals (preventing a blank white box flash) while still falling back after 250ms
-// so slow pages show their loading state.
-it('keeps plugin popover concealed until ready and falls back to visible for slow loads', async () => {
+it('keeps plugin popover concealed until ready and renders wrapper spinner synchronously at 250ms fallback', async () => {
   vi.useFakeTimers();
   try {
     const ghost: InstalledGhost = {
@@ -866,32 +863,35 @@ it('keeps plugin popover concealed until ready and falls back to visible for slo
     render(<PluginUiProvider><PluginUiSlot position="statusbar" sessionId="task-a" /></PluginUiProvider>);
     const trigger = screen.getByRole('button', { name: '剩余 60%' });
 
-    // 1. Open -> concealed while loading, revealed immediately upon onRevealStateChange('ready').
     await act(async () => { fireEvent.click(trigger); });
     const dialog = screen.getByRole('dialog', { name: '剩余 60%' });
     expect(page.sizings.at(-1)).toBe('popover');
     expect(dialog.getAttribute('data-popover-reveal-state')).toBe('pending');
     expect(dialog.className).toContain('opacity-0');
+    expect(dialog.querySelector('[data-popover-loading-fallback]')).toBeNull();
     await act(async () => { page.revealCallbacks.at(-1)?.('ready'); });
     expect(dialog.getAttribute('data-popover-reveal-state')).toBe('ready');
     expect(dialog.className).toContain('opacity-100');
+    expect(dialog.querySelector('[data-popover-loading-fallback]')).toBeNull();
 
-    // 2. Close and reopen -> if page does not settle within 250ms, bounded fallback reveals it.
     await act(async () => { fireEvent.click(trigger); });
     await act(async () => { fireEvent.click(trigger); });
     const reopened = screen.getByRole('dialog', { name: '剩余 60%' });
     expect(reopened.getAttribute('data-popover-reveal-state')).toBe('pending');
+    expect(reopened.querySelector('[data-popover-loading-fallback]')).toBeNull();
     await act(async () => { vi.advanceTimersByTime(250); });
     expect(reopened.getAttribute('data-popover-reveal-state')).toBe('loading');
     expect(reopened.className).toContain('opacity-100');
+    expect(reopened.querySelector('[data-popover-loading-fallback]')).not.toBeNull();
+
+    await act(async () => { page.revealCallbacks.at(-1)?.('ready'); });
+    expect(reopened.getAttribute('data-popover-reveal-state')).toBe('ready');
+    expect(reopened.querySelector('[data-popover-loading-fallback]')).toBeNull();
   } finally {
     vi.useRealTimers();
   }
 });
 
-// Unit, dynamicItems popover isolation: switching from one dynamic item to a
-// slow-loading sibling item must pass distinct placement/input keys and keep
-// the slow sibling concealed until ready or the 250ms fallback elapses.
 it('partitions composerPlacement and reveal lifecycle across dynamicItems popovers', async () => {
   vi.useFakeTimers();
   const editor = new Editor({ extensions: [Document, Paragraph, Text] });
@@ -937,15 +937,14 @@ it('partitions composerPlacement and reveal lifecycle across dynamicItems popove
       }));
     });
 
-    // Open Item A and reveal it.
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Item A' })); });
     const dialogA = screen.getByRole('dialog', { name: 'Item A' });
     expect(dialogA.getAttribute('data-popover-reveal-state')).toBe('pending');
     await act(async () => { page.revealCallbacks.at(-1)?.('ready'); });
     expect(dialogA.getAttribute('data-popover-reveal-state')).toBe('ready');
 
-    // Close Item A and open slow-loading Item B: distinct placement + input, concealed until 250ms fallback.
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Item A' })); });
+    await act(async () => { vi.advanceTimersByTime(0); });
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Item B' })); });
     const dialogB = screen.getByRole('dialog', { name: 'Item B' });
     expect(dialogB.getAttribute('data-popover-reveal-state')).toBe('pending');
@@ -953,6 +952,7 @@ it('partitions composerPlacement and reveal lifecycle across dynamicItems popove
     await act(async () => { vi.advanceTimersByTime(250); });
     expect(dialogB.getAttribute('data-popover-reveal-state')).toBe('loading');
     expect(dialogB.className).toContain('opacity-100');
+    expect(dialogB.querySelector('[data-popover-loading-fallback]')).not.toBeNull();
 
     expect(page.inputs).toEqual([{ fixed: 'same', value: 'item-a' }, { fixed: 'same', value: 'item-b' }]);
     expect(page.placements).toEqual(['["actions",null,"item-a"]', '["actions",null,"item-b"]']);

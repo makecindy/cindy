@@ -443,11 +443,6 @@ function InlineComposerActionButton({ entry, active, disabled, title, controlTit
 
 const POPOVER_REVEAL_FALLBACK_MS = 250;
 
-/**
- * Delay painting the popover container until the sandboxed plugin page reveals
- * (or until a short bounded fallback for slow pages), preventing an empty blank
- * box from flashing before the first frame is ready.
- */
 function PluginUiPopoverContent({ open, side, title, onCloseAutoFocus, children }: {
   open: boolean;
   side: 'top' | 'bottom';
@@ -473,6 +468,7 @@ function PluginUiPopoverContent({ open, side, title, onCloseAutoFocus, children 
   }, [open, phase]);
 
   const visible = phase !== 'loading' || fallbackVisible;
+  const showFallbackSpinner = open && phase === 'loading' && fallbackVisible;
   return (
     <PopoverContent
       align="start"
@@ -480,9 +476,17 @@ function PluginUiPopoverContent({ open, side, title, onCloseAutoFocus, children 
       aria-label={title}
       data-popover-reveal-state={visible ? phase : 'pending'}
       onCloseAutoFocus={onCloseAutoFocus}
-      className={`w-[min(26rem,calc(100vw-2rem))] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto p-2 transition-opacity duration-[var(--motion-fast)] motion-reduce:transition-none ${visible ? 'opacity-100' : 'pointer-events-none opacity-0 data-[state=open]:animate-none'}`}
+      className={`relative w-[min(26rem,calc(100vw-2rem))] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto p-2 transition-opacity duration-[var(--motion-fast)] motion-reduce:transition-none ${visible ? 'opacity-100' : 'pointer-events-none opacity-0 data-[state=open]:animate-none'}`}
     >
       {open ? children(setPhase) : null}
+      {showFallbackSpinner && (
+        <div
+          data-popover-loading-fallback=""
+          className="pointer-events-none absolute inset-0 grid place-items-center"
+        >
+          <Spinner size={16} />
+        </div>
+      )}
     </PopoverContent>
   );
 }
@@ -498,7 +502,7 @@ function WorkdirPopoverPage({ entry, sessionId, path, close, onRevealStateChange
   const unavailable = !view || state?.disabled || state?.visible === false;
   useEffect(() => { if (unavailable) close(); }, [unavailable, close]);
   if (unavailable) return null;
-  return <Suspense fallback={<Spinner size={16} />}><PluginUiView chrome="panel" sizing="popover" ghost={entry.ghost} viewId={view}
+  return <Suspense fallback={<div className="h-12" />}><PluginUiView chrome="panel" sizing="popover" ghost={entry.ghost} viewId={view}
     sessionId={sessionId} composerPlacement={JSON.stringify([id, ...(entry.item ? [entry.item.id] : [])])} input={input} context={context}
     onUnavailable={close} onRevealStateChange={onRevealStateChange} /></Suspense>;
 }
@@ -605,7 +609,7 @@ function EntryControl({ entry, sessionId, clientId, active, appearance }: { entr
     </Tip></PopoverTrigger>
     <PluginUiPopoverContent open={open && active} side={action.position === 'composer.header' || action.position === 'composer.toolbar' || action.position === 'statusbar' ? 'top' : 'bottom'}
       title={title}>
-      {onRevealStateChange => <Suspense fallback={<Spinner size={16} />}><PluginUiView chrome="panel" sizing="popover" ghost={entry.ghost} viewId={action.view!}
+      {onRevealStateChange => <Suspense fallback={<div className="h-12" />}><PluginUiView chrome="panel" sizing="popover" ghost={entry.ghost} viewId={action.view!}
         sessionId={sessionId} composerPlacement={JSON.stringify([action.id, clientId, ...(entry.item ? [entry.item.id] : [])])}
         input={{ ...action.arguments, ...(entry.item ? { value: entry.item.id } : {}) }}
         onUnavailable={() => setOpen(false)} onRevealStateChange={onRevealStateChange} /></Suspense>}
