@@ -199,6 +199,7 @@ export async function presentFilesMatchSnapshotTree(
   worktreePath: string,
   tree: string,
   allowExtraFile?: (relative: string) => Promise<boolean>,
+  allowModifiedFile?: (relative: string) => Promise<boolean>,
 ): Promise<boolean> {
   return withTemporaryIndex(async (extraEnv) => {
     await gitExec(['read-tree', tree], worktreePath, { extraEnv });
@@ -206,7 +207,11 @@ export async function presentFilesMatchSnapshotTree(
     const { stdout: changed } = await gitExec(['diff-files', '--name-status', '-z'], worktreePath, { extraEnv, maxBuffer: GIT_LISTING_MAX_BUFFER });
     const fields = changed.split('\0').filter(Boolean);
     for (let index = 0; index < fields.length; index += 2) {
-      if (fields[index] !== 'D') return false;
+      const status = fields[index];
+      const filePath = fields[index + 1];
+      if (status === 'D') continue;
+      if (status === 'M' && filePath && allowModifiedFile && await allowModifiedFile(filePath)) continue;
+      return false;
     }
     const { stdout: extra } = await gitExec(['ls-files', '--others', '--exclude-standard', '-z'], worktreePath, { extraEnv, maxBuffer: GIT_LISTING_MAX_BUFFER });
     for (const entry of extra.split('\0')) {
@@ -217,8 +222,15 @@ export async function presentFilesMatchSnapshotTree(
   });
 }
 
-export async function checkoutMissingSnapshotFiles(worktreePath: string, tree: string): Promise<void> {
-  await withTemporaryIndex(async (extraEnv) => {
+export async function checkoutMissingSnapshotFiles(
+  worktreePath: string,
+  tree: string,
+  options?: { skipLfsSmudge?: boolean },
+): Promise<void> {
+  await withTemporaryIndex(async (baseEnv) => {
+    const extraEnv = options?.skipLfsSmudge
+      ? { ...baseEnv, GIT_LFS_SKIP_SMUDGE: '1' }
+      : baseEnv;
     await gitExec(['read-tree', tree], worktreePath, { extraEnv });
     await gitExec(['checkout-index', '--all', '--quiet'], worktreePath, { extraEnv }).catch(() => undefined);
     await gitExec(['update-index', '-q', '--refresh'], worktreePath, { extraEnv }).catch(() => undefined);

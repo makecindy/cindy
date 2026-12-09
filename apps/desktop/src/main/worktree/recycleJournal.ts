@@ -56,6 +56,10 @@ export interface WorktreeRecycleRecord {
   emptiedTreeRetry?: true;
   removingSince?: number;
   removalDiscardable?: string[];
+  losslessVerify?: {
+    lfsMaterialized?: string[];
+    preserveBranch?: true;
+  };
 }
 
 export function recycleJournalRoot(): string {
@@ -86,6 +90,25 @@ function hasRestoredHeadPin(record: WorktreeRecycleRecord): boolean {
   return discardedSnapshot.ref.startsWith(prefix)
     && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(discardedSnapshot.ref.slice(prefix.length))
     && snapshot.ref === `${discardedSnapshot.ref}-head` && snapshot.commit === snapshot.head;
+}
+
+export function isValidLosslessVerifyManifestPath(entry: string): boolean {
+  return typeof entry === 'string'
+    && entry.length > 0
+    && !entry.includes('\0')
+    && !entry.startsWith('/')
+    && !entry.includes('\\')
+    && !entry.split('/').some((part) => part === '' || part === '.' || part === '..');
+}
+
+function isValidLosslessVerify(value: unknown): boolean {
+  if (value === undefined) return true;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const { lfsMaterialized, preserveBranch } = value as { lfsMaterialized?: unknown; preserveBranch?: unknown };
+  if (preserveBranch !== undefined && preserveBranch !== true) return false;
+  if (lfsMaterialized === undefined) return true;
+  if (!Array.isArray(lfsMaterialized)) return false;
+  return lfsMaterialized.every((entry) => typeof entry === 'string' && isValidLosslessVerifyManifestPath(entry));
 }
 
 function parseRecord(raw: string, id: string): WorktreeRecycleRecord {
@@ -125,6 +148,7 @@ function parseRecord(raw: string, id: string): WorktreeRecycleRecord {
       || typeof record.discardedSnapshot.ref !== 'string'
       || typeof record.discardedSnapshot.commit !== 'string'))
     || (record.multiboxRestore !== undefined && record.multiboxRestore !== true)
+    || !isValidLosslessVerify(record.losslessVerify)
     || typeof record.requestedAt !== 'string' || !Number.isFinite(Date.parse(record.requestedAt))
     || !Number.isInteger(record.attempts) || record.attempts < 0
     || (record.retryPolicy !== undefined && (!record.retryPolicy
@@ -184,6 +208,7 @@ export async function readRecycleRecordFrom(
 
 export async function writeRecycleRecord(record: WorktreeRecycleRecord): Promise<void> {
   if (!/^[a-f0-9]{64}$/.test(record.id)) throw new Error('invalid worktree resource id');
+  if (!isValidLosslessVerify(record.losslessVerify)) throw new Error('invalid worktree lossless verification manifest');
   const root = recycleJournalRoot();
   await fs.mkdir(root, { recursive: true });
   await publishJournalLocation(root);

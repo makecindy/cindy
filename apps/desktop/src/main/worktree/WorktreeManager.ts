@@ -211,7 +211,7 @@ async function resolveSafeDirectorySpellings(
   return [...spellings];
 }
 
-async function removeWorktreeSafeDirectory(
+export async function removeWorktreeSafeDirectory(
   baseRepo: string,
   ...paths: (string | null | undefined)[]
 ): Promise<void> {
@@ -1105,6 +1105,10 @@ function createAbortError(reason?: unknown): Error {
   const err = new Error(typeof reason === 'string' && reason.length > 0 ? reason : 'Operation aborted');
   err.name = 'AbortError';
   return err;
+}
+
+export function hasActiveBackgroundCheckout(sessionId: string): boolean {
+  return activeBackgroundCheckouts.has(sessionId);
 }
 
 export async function awaitBackgroundCheckout(sessionId: string): Promise<void> {

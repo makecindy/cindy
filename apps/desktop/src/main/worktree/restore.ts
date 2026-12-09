@@ -215,11 +215,21 @@ export function restoreWorktreeForSession(
   }
   const tracked = withWorktreeRestoreMutation(sessionId, async () => {
     const worktreePath = store.get(sessionId)?.path ?? (await readSessionWorktreeBinding(sessionId))?.worktreePath;
+    let preserveBranch = false;
+    const runRestoreOnce = async () => {
+      if (worktreePath) {
+        const pendingRecord = await readRecycleRecord(worktreePath, sessionId).catch(() => null);
+        if (pendingRecord?.losslessVerify?.preserveBranch === true) {
+          preserveBranch = true;
+        }
+      }
+      return restoreWorktreeForSessionOnce(sessionId);
+    };
     const { rebuilt, ...result } = await (worktreePath
-      ? withWorktreeResourceLock(worktreePath, () => restoreWorktreeForSessionOnce(sessionId))
-      : restoreWorktreeForSessionOnce(sessionId));
+      ? withWorktreeResourceLock(worktreePath, runRestoreOnce)
+      : runRestoreOnce());
     if (result.ok) autoRestoreFailedSessions.delete(sessionId);
-    if (attempt.allowFreshStart && result.ok && rebuilt && result.snapshotApplied !== false) {
+    if (!preserveBranch && attempt.allowFreshStart && result.ok && rebuilt && result.snapshotApplied !== false) {
       await startFreshIfMerged(sessionId, () => attempt.allowFreshStart).catch((error) => {
         log.warn('[restore] fresh start check failed:', error instanceof Error ? error.message : String(error));
       });

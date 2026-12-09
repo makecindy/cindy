@@ -563,6 +563,13 @@ describe('helper task workspace and SkillHub publication authorization', () => {
     }
   });
 
+  it('reviews hibernating a task worktree through the task permission mode', () => {
+    for (const args of [{ session_id: 'target-1' }, { session_id: 'target-1', require_clean: true }]) {
+      expect(policy('call_tool', { name: 'hibernate_task_worktree', args })).toBe('prompt-each-time');
+      expect(policy(undefined, { name: 'hibernate_task_worktree', args })).toBe('prompt-each-time');
+    }
+  });
+
   it('lets the task permission mode decide moving a teammate to another computer, but not reading its home', () => {
     const move = { name: 'move_teammate_home', args: { teammate_id: 'mia', target_device_id: 'laptop' } };
     expect(policy('call_tool', move)).toBe('prompt-each-time');
