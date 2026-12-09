@@ -33,7 +33,7 @@ import { isOwnerOwnMessage } from '../input-handoff/ownerMessage.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
 import { isHiddenPendingQueueClientId, visibleSessionQueueBlock } from '@cindy/maker-shared/queue';
 
-import { ACP_BYOK_MODEL_RELAY_REVOKED_REASON, parseAgentErrorCode, redactSensitiveText } from '@cindy/maker-shared/error-redaction';
+import { ACP_BYOK_MODEL_RELAY_REVOKED_REASON, parseAgentErrorCode, redactSensitiveText, requiresAgentErrorConfigurationChange } from '@cindy/maker-shared/error-redaction';
 import { isUnsupportedResponsesImageErrorPayload } from '@cindy/responses-chat-bridge';
 import { isPiImageInputUnsupportedError } from '../../shared/inputError.js';
 import { isAccountUsageLimitError } from './usageLimitAutoResume.js';
@@ -108,9 +108,10 @@ import {
   USAGE_LIMIT_RESET_AUTO_RESUME_REASON,
 } from '../../shared/agentInputQueue.js';
 import { CONTINUE_AFTER_ERROR_PROMPT, syntheticTriggerKind } from '../../shared/interruptedTurn.js';
-import { isRemoteExecBackgroundWakeupClientId, isSyntheticTriggerText } from '@cindy/maker-shared/synthetic-trigger';
+import { canContinueFailedTurn, isRemoteExecBackgroundWakeupClientId, isSyntheticTriggerText } from '@cindy/maker-shared/synthetic-trigger';
 import { attachSessionReferenceMetadata } from '../../shared/sessionReferenceMetadata.js';
 import type {
+  AgentInputTailRecovery,
   AgentSendToSessionHint,
   AgentSessionReadHint,
 } from '@cindy/maker-shared/agent-input-projection';
@@ -987,6 +988,15 @@ function recordPendingTerminalEvent(active: ActiveTurn, event: ActiveTurnTermina
   }
 }
 
+function tailRecoveryKey(tail: AgentInputTailRecovery | undefined): string {
+  return tail ? `${tail.id}:${tail.action}` : '';
+}
+
+function requiresTailRecoveryChange(error: string): boolean {
+  return requiresAgentErrorConfigurationChange(error) || error.includes('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED]')
+    || isPiImageInputUnsupportedError(error);
+}
+
 function clearErrorProjectionSignals(
   state: Pick<SessionInputState, 'errorReason' | 'errorPersistBinding' | 'toolLoop' | 'outputLimit' | 'errorCanContinue'>,
 ): void {
@@ -1218,6 +1228,11 @@ export class AgentInputCoordinator {
 
   private readonly states = new Map<string, SessionInputState>();
   private readonly accountWaits = new WeakMap<NonNullable<AgentInputRecovery>, string | null>();
+  private readonly tailFailureEpochs = new WeakMap<SessionInputState, number>();
+  private readonly emittedTailRecoveries = new WeakMap<SessionInputState, string>();
+  private readonly tailRecoveryIds = new WeakMap<SessionInputState, {
+    epoch: number; queueHead: AgentInputRecovery; detached: object | null; error: string; id: string;
+  }>();
   private readonly workerSubscriptionRetryUsed = new WeakSet<AgentInputQueuedMessage>();
   private readonly voiceDictationNoteAppliedItems = new WeakSet<AgentInputQueuedMessage>();
   private readonly remoteAccountFallbackUsed = new WeakSet<AgentInputQueuedMessage>();
@@ -1456,7 +1471,19 @@ export class AgentInputCoordinator {
   }
 
   refreshProjection(sessionId: string): void {
-    this.deps.emitProjection(this.getProjection(sessionId));
+    this.emitProjection(sessionId);
+  }
+
+  private emitProjection(sessionId: string): void {
+    const projection = this.getProjection(sessionId);
+    this.emittedTailRecoveries.set(this.getState(sessionId), tailRecoveryKey(projection.tailRecovery));
+    this.deps.emitProjection(projection);
+  }
+
+  private republishTailRecoveryIfChanged(sessionId: string, state: SessionInputState): void {
+    if (this.states.get(sessionId) !== state) return;
+    const tail = tailRecoveryKey(this.getProjection(sessionId).tailRecovery);
+    if (tail !== (this.emittedTailRecoveries.get(state) ?? '')) this.emitProjection(sessionId);
   }
 
   retryQueueSnapshotPersistence(sessionId: string): void {
@@ -3470,8 +3497,15 @@ export class AgentInputCoordinator {
       beforeDelivery?: () => Promise<void>;
       ownerConfirmed?: boolean;
       confirmedRecoveryClientId?: string;
+      expectedTailRecoveryId?: string;
+      tailRecoveryVisible?: () => boolean;
     },
   ): Promise<{ projection: AgentInputProjection; outcome: AutoRetryOutcome }> {
+    const expectedTailRecoveryId = guards?.expectedTailRecoveryId;
+    if (expectedTailRecoveryId !== undefined
+      && (!this.isTailRecoveryCurrent(sessionId, expectedTailRecoveryId, true) || guards?.tailRecoveryVisible?.() === false)) {
+      return { projection: this.getProjection(sessionId), outcome: 'superseded' };
+    }
     const confirmedRecoveryClientId = typeof guards?.confirmedRecoveryClientId === 'string'
       && guards.confirmedRecoveryClientId.trim().length > 0
       ? guards.confirmedRecoveryClientId.trim()
@@ -3534,6 +3568,8 @@ export class AgentInputCoordinator {
       forceContinuationOnly?: boolean;
       beforeRecoveryDispatch?: () => Promise<void>;
       resumeExtra?: Pick<AutoResumeInfo, 'agentSwitch'>;
+      expectedTailRecoveryId?: string;
+      tailRecoveryVisible?: () => boolean;
     },
   ): Promise<{ projection: AgentInputProjection; outcome: AutoRetryOutcome }> {
     const state = this.getState(sessionId);
@@ -3740,6 +3776,10 @@ export class AgentInputCoordinator {
       if (this.getState(sessionId).recovery !== recovery)
         return { projection: this.getProjection(sessionId), outcome: 'superseded' };
     }
+    if (opts?.expectedTailRecoveryId !== undefined
+      && (!this.isTailRecoveryCurrent(sessionId, opts.expectedTailRecoveryId, true) || opts.tailRecoveryVisible?.() === false)) {
+      return { projection: this.getProjection(sessionId), outcome: 'superseded' };
+    }
     const continuation = networkWait?.scheduledContinuation;
     if (continuation) {
       if (!waitingQueueHead || state.pendingQueue[0]?.clientId !== continuation.clientId || usageWaitSuperseded()) {
@@ -3909,7 +3949,10 @@ export class AgentInputCoordinator {
     }
   }
 
-  clearError(sessionId: string): AgentInputProjection {
+  clearError(sessionId: string, opts?: { expectedTailRecoveryId?: string }): AgentInputProjection {
+    if (opts?.expectedTailRecoveryId !== undefined && !this.isTailRecoveryCurrent(sessionId, opts.expectedTailRecoveryId)) {
+      return this.getProjection(sessionId);
+    }
     const state = this.getState(sessionId);
     if (state.error === null && state.detachedSteerPersistenceError !== null &&
         this.toProjection(sessionId, state).error === state.detachedSteerPersistenceError.message) {
@@ -4686,6 +4729,7 @@ export class AgentInputCoordinator {
       });
       return;
     }
+    if (type === 'error') this.tailFailureEpochs.set(state, (this.tailFailureEpochs.get(state) ?? 0) + 1);
     const active = state.activeTurn;
     let directItem: AgentInputQueuedMessage | undefined;
     let directGroupOnlyItem: AgentInputQueuedMessage | undefined;
@@ -5154,7 +5198,7 @@ export class AgentInputCoordinator {
   }
 
   private emit(sessionId: string): void {
-    this.deps.emitProjection(this.getProjection(sessionId));
+    this.emitProjection(sessionId);
     this.maybePersistQueueSnapshot(sessionId);
   }
 
@@ -5257,6 +5301,8 @@ export class AgentInputCoordinator {
         ? { ...state.recovery, item: this.toProjectedItem(state.recovery.item) }
         : state.recovery;
     const pendingSteers = this.steerRequestLineages.get(sessionId);
+    const turnInProgress = this.isDispatchBoundaryBusy(sessionId, state);
+    const tailRecovery = this.toTailRecovery(state, error, turnError, turnInProgress);
     return {
       sessionId,
       pendingQueue,
@@ -5265,7 +5311,7 @@ export class AgentInputCoordinator {
           item: this.toProjectedItem(item), generation, receivedAt: item.hostAcceptedAtMs,
         })),
       } : {}),
-      turnInProgress: this.isDispatchBoundaryBusy(sessionId, state),
+      turnInProgress,
       queueSnapshot: {
         host: this.projectionHost,
         sequence: ++this.projectionSequence,
@@ -5291,6 +5337,7 @@ export class AgentInputCoordinator {
         ? { errorPersistId: state.errorPersistBinding.persistId }
         : {}),
       ...(turnError && state.errorCanContinue ? { errorCanContinue: true } : {}),
+      ...(tailRecovery ? { tailRecovery } : {}),
       ...(reconnectHandoff && reconnectHandoff !== 'accepted' ? { reconnectHandoff } : {}),
       ...(turnError && state.errorReason ? { errorReason: state.errorReason } : {}),
       ...(turnError && state.toolLoop ? { toolLoop: state.toolLoop } : {}),
@@ -5314,6 +5361,45 @@ export class AgentInputCoordinator {
           }
         : null,
     };
+  }
+
+  private isTailRecoveryCurrent(sessionId: string, id: string, retry = false): boolean {
+    const projection = this.getProjection(sessionId);
+    return projection.tailRecovery?.id === id && (!retry || projection.errorRetryText !== null);
+  }
+
+  private toTailRecovery(
+    state: SessionInputState,
+    error: string | null,
+    turnError: string | null,
+    turnInProgress: boolean,
+  ): AgentInputTailRecovery | undefined {
+    if (!error) {
+      this.tailRecoveryIds.delete(state);
+      return undefined;
+    }
+    const recovery = turnError ? state.recovery : null;
+    const epoch = this.tailFailureEpochs.get(state) ?? 0;
+    const queueHead = recovery?.kind === 'queue-head' ? recovery : null;
+    const detached = turnError ? null : state.detachedSteerPersistenceError;
+    const known = this.tailRecoveryIds.get(state);
+    const id = known && known.epoch === epoch && known.queueHead === queueHead && known.detached === detached
+      && known.error === error ? known.id : crypto.randomUUID();
+    if (id !== known?.id) this.tailRecoveryIds.set(state, { epoch, queueHead, detached, error, id });
+    if (!turnError) return { id, action: 'dismiss' };
+    if (recovery && projectionRetryText(state.pendingQueue, recovery) !== null) {
+      return requiresTailRecoveryChange(turnError)
+        ? { id, action: 'dismiss' }
+        : { id, action: 'retry', targetClientId: recovery.kind === 'active-turn' ? recovery.item.clientId : recovery.clientId };
+    }
+    if (requiresTailRecoveryChange(turnError)) return { id, action: 'dismiss' };
+    const canContinue = canContinueFailedTurn({
+      error: turnError,
+      retryText: null,
+      running: turnInProgress || state.queueAbortPending || state.credentialSwitchWait !== null || state.pendingQueue.length > 0,
+      hostCanContinue: state.errorCanContinue,
+    });
+    return { id, action: canContinue ? 'continue' : 'dismiss' };
   }
 
   private toProjectedItem(item: AgentInputQueuedMessage): AgentInputQueuedMessage {
@@ -7047,7 +7133,13 @@ export class AgentInputCoordinator {
     this.scheduleCredentialSwitchRetry(sessionId);
   }
 
+  refreshTailRecovery(sessionId: string): void {
+    const state = this.states.get(sessionId);
+    if (state) this.republishTailRecoveryIfChanged(sessionId, state);
+  }
+
   onExternalTurnSettled(settledSessionId: string): void {
+    this.refreshTailRecovery(settledSessionId);
     for (const [sessionId, state] of this.states) {
       if (sessionId === settledSessionId) continue;
       const wait = state.credentialSwitchWait;

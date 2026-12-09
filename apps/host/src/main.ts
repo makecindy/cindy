@@ -219,6 +219,7 @@ import { createOrcaWorkerApprovalContext, readOrcaWorkerApprovalInput } from '..
 import { createHostGitSnapshot, type HostGitSnapshot } from './agent/git-snapshot.js';
 import { removeTurnChangeSetsForSession } from '../../desktop/src/main/turn-change-set/store.js';
 import { removeSessionModelInterface } from '../../desktop/src/main/maker-host/session-model-interface.js';
+import { cleanExpiredSessionImageTransfers } from '../../desktop/src/main/cindy-media/sessionImageTransferCore.js';
 import { cleanupSessionRuntimeForTerminalStatus } from '../../desktop/src/main/localDb/sessionRuntimeCleanup.js';
 import { reconcileSavepointRefsForDeletedSessions } from '../../desktop/src/main/git-snapshot/savepointCleanup.js';
 import { createHostMcpRuntime } from './agent/mcp-runtime.js';
@@ -2365,6 +2366,12 @@ const inputQueue = createInputQueue({
   },
   sent: (sessionId: string) => commitProvisionalSession(sessionId, sessionDraftPorts),
 });
+eventHub.subscribe((event: { type?: string; sessionId?: unknown }) => {
+  const sessionId = event.sessionId;
+  if (event.type === 'interaction_dismissed' && typeof sessionId === 'string') {
+    queueMicrotask(() => inputQueue.refreshTailRecovery(sessionId));
+  }
+});
 const scheduleAgentLocation = createHostScheduleAgentLocation(() => deviceLink);
 const hostScheduler = createHostScheduler({
   agentLocation: scheduleAgentLocation,
@@ -3012,6 +3019,10 @@ const hostAssemblyContext = createHostAssemblyContext({
     getImBindingWrites: () => telegram?.bindingWrites,
   },
   remoteSsh: { getSshRuntime: () => hostSsh },
+  mediaPlan: {
+    recover: generatedImages.retry, pending: interactionBroker.pending,
+    readSession: readSessionForRun, control: inputQueue.assertRemoteInputControlBoundary,
+  },
   sessionReads: {
     startupResumeSummary: () => startupResume.summary(),
     resolveContextWindow: session => resolveSessionContextWindow(getActiveCatalog(), session),
@@ -5426,6 +5437,7 @@ server.listen(PORT, '127.0.0.1', () => {
     if (shuttingDown) return;
     let owner = process.env.CINDY_HOST_OWNER?.trim() || null;
     const dataDir = resolveHostDataDir();
+    void cleanExpiredSessionImageTransfers(dataDir).catch(() => hostLog.warn('Image transfer cleanup deferred'));
     const resolved = await resolveHostStartupOwner({
       explicitOwner: owner ?? undefined,
       userDataDir: dataDir,

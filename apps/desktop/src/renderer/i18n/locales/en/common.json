@@ -260,7 +260,8 @@
     "uploaded": "Logs uploaded. Upload code: {{code}}. Include this code when reporting the problem.",
     "close": "Close",
     "uploadDescription": "Include the upload code when reporting the problem.",
-    "uploadDetails": "What gets uploaded"
+    "uploadDetails": "What gets uploaded",
+    "openOfficialGroup": "Open Cindy Community"
   },
   "taskMove": {
     "sourceProjects": "Projects on the task’s computer",
@@ -443,7 +444,7 @@
     "title": "Share Task",
     "hostLimit": "You've reached the current limit for hosted shared tasks. Close shared tasks until you're below the limit, then try again.",
     "joinLimit": "You've reached the current limit for joined shared tasks. Leave shared tasks until you're below the limit, then try again.",
-    "guestLimit": "This shared task already has 2 guests. You cannot join it yet.",
+    "guestLimit": "This shared task has reached the current guest limit. You cannot join it yet.",
     "invitationUnavailable": "This invitation link is invalid or expired. Ask the host for a new link.",
     "invitationRenew": "This invitation link cannot be used to rejoin. Ask the host for a new link.",
     "unavailable": "Sharing has ended or you no longer have access. Ask the host for a new invitation link.",
@@ -464,7 +465,7 @@
     "offlineAutoClose": "Sharing ends automatically if the host computer stays offline.",
     "inviteBoxHint": "Send the link to your collaborator. They can open it to join, or paste it into Join Shared Task in Cindy.",
     "invitationMessage": "You’re invited to join “{{title}}”\n{{link}}\nOpen the link to join. If Cindy doesn’t open, choose Join Shared Task in Cindy and paste this link.",
-    "membersWithLimit": "Members · {{count}} (up to 2 guests)",
+    "members": "Members · {{count}}",
     "me": "Me",
     "thisDevice": "This device",
     "roleHost": "Host",
@@ -2821,10 +2822,10 @@
       "macRestartNote": "On macOS, restart the app for changes to take effect.",
       "awayGuard": {
         "label": "Use privacy screen instead of locking",
-        "hint": "While this is on, this computer won’t turn off its display or lock automatically. A privacy screen covers it while you’re away so AI can work behind it anytime. Pressing a key or clicking locks it right away; unlock with Touch ID or your password. After a remote session ends, the privacy screen protects this computer too.",
+        "hint": "The system stops turning off and locking the screen on its own. A privacy screen covers it while you’re away so AI can keep working; a key press or click locks it.",
         "permission": "Allow Cindy in System Settings > Privacy & Security > Accessibility so it can lock the screen as soon as someone touches this Mac. Until then, the screen sleeps and locks as usual.",
         "preview": "Try it now",
-        "previewStarting": "Preparing the privacy screen. Let go of the mouse and keyboard. Once the screen is covered, press a key to test locking.",
+        "previewStarting": "Opening the privacy screen. Once it covers the screen, press any key to test locking.",
         "previewUnavailable": "Couldn't turn on the privacy screen. The computer's screen may still be visible.",
         "delay": {
           "30": "30 sec",
@@ -2833,13 +2834,22 @@
           "300": "5 min",
           "label": "Show privacy screen after",
           "hint": "How long nobody touches the keyboard or mouse before the privacy screen appears. Defaults to the system’s display-off time.",
-          "system": "System"
+          "system": "Display-off time"
         },
-        "hintWindows": "While this is on, this computer won’t turn off its display or lock automatically. A privacy screen covers it while you’re away so AI can work behind it anytime. Pressing a key or clicking locks it right away; unlock with Windows Hello or your password. After a remote session ends, the privacy screen protects this computer too.",
-        "hintLinux": "While this is on, this computer won’t turn off its display or lock automatically. A privacy screen covers it while you’re away so AI can work behind it anytime. Pressing a key or clicking locks it right away; unlock with your password. After a remote session ends, the privacy screen protects this computer too.",
+        "hintWindows": "The system stops turning off and locking the screen on its own. A privacy screen covers it while you’re away so AI can keep working; a key press or click locks it.",
+        "hintLinux": "The system stops turning off and locking the screen on its own. A privacy screen covers it while you’re away so AI can keep working; a key press or click locks it.",
         "permissionMissing": "The privacy screen is off. Cindy needs permission to lock the Mac when someone clicks or presses a key.",
         "checkFailed": "Cindy couldn’t check the privacy screen permissions on this computer.",
-        "saveFailed": "Could not save the privacy screen setting."
+        "saveFailed": "Could not save the privacy screen setting.",
+        "shortcut": {
+          "label": "Privacy screen shortcut",
+          "hint": "The Touch ID button and ⌃⌘Q also open the privacy screen first. Press again to lock.",
+          "change": "Change",
+          "set": "Set shortcut",
+          "permissionMissing": "The privacy screen needs Accessibility permission.",
+          "grant": "Grant access",
+          "inactive": "Works while “Use privacy screen instead of locking” is on."
+        }
       }
     },
     "agentIsland": {
@@ -3136,7 +3146,10 @@
       "panelAriaLabel": "Help Assistant panel",
       "newSession": "New session",
       "threadEmptyTitle": "Ask me anything",
-      "threadEmptyHint": "Tell me what you want to do. You can ask follow-up questions."
+      "threadEmptyHint": "Tell me what you want to do. You can ask follow-up questions.",
+      "communityTitle": "Cindy Community",
+      "communityDescription": "Join the official group chat to report issues, share suggestions, and exchange tips with the team and other users.",
+      "joinCommunity": "Join Group"
     },
     "about": {
       "title": "About",
@@ -8188,7 +8201,6 @@
       "allowControl": "Allow same-account devices to control this machine",
       "allowControlHint": "When enabled, other devices signed in with the same account can control this machine without per-connection approval. A visible indicator is shown while being controlled, and you can disconnect at any time.",
       "keepAwake": "Keep computer awake",
-      "keepAwakeHint": "When enabled, this machine won't go to sleep, so background agents and scheduled tasks keep running (you can still turn off the display or lock the screen).",
       "linkStatus": {
         "stopped": "Not connected",
         "connecting": "Connecting…",
@@ -8277,7 +8289,6 @@
         "cindy": "Cindy",
         "cindyFriend": "Cindy Friend"
       },
-      "keepAwakeIncluded": "Included in the privacy screen: this computer won't sleep.",
       "localNetwork": {
         "label": "Local network",
         "deniedHint": "Without this permission, computers and phones on the same network can't connect to this computer directly. They go through the relay, which is slower.",
@@ -8362,7 +8373,7 @@
         }
       },
       "remotePowerControl": "Allow remote sleep and restart",
-      "remotePowerControlHint": "Off by default to prevent accidental power interruption. When enabled, other devices on your account can request this computer to sleep or restart after confirmation. Wake-on-LAN works without enabling this.",
+      "remotePowerControlHint": "Other devices on your account can put this computer to sleep or restart it after confirmation. Wake-on-LAN doesn’t need this.",
       "wol": {
         "wakeButton": "Wake",
         "wakeAria": "Wake {{name}} over LAN",
@@ -9074,7 +9085,7 @@
       "items": {
         "away-guard": {
           "label": "Open privacy screen",
-          "description": "Cover the displays so work can continue while you are away. Starts after 3 seconds; local input locks the Mac. macOS 14+."
+          "description": "Cover every display right away. AI keeps working; a key press or click locks the Mac."
         },
         "region-screenshot": {
           "label": "Screenshot",
@@ -11487,7 +11498,17 @@
       }
     },
     "awayFromComputer": {
-      "title": "When You're Away"
+      "title": "When You're Away",
+      "mode": {
+        "system": {
+          "label": "Follow system",
+          "hint": "The screen turns off, locks and sleeps per your system settings. AI tasks pause while the computer sleeps."
+        },
+        "awake": {
+          "label": "Screen off, stay awake",
+          "hint": "The computer doesn’t sleep, so AI keeps running in the background. The screen still turns off and locks, and AI can’t use it while it’s locked."
+        }
+      }
     },
     "navigation": {
       "unavailable": "Could not open settings on the target computer. Check that it is online and allows remote control; update Cindy if it is an older version."
@@ -19631,6 +19652,9 @@
       "licenseRequired": "The Google account used by this task has no license for this service. For a work or school account, ask your administrator to assign a license. For a personal account, update Antigravity to the latest version, sign in again, then retry. You can also switch to another account in the model provider settings.",
       "signingIn": "The subscription account used by this task is signing in. Retry after sign-in finishes.",
       "unavailable": "The subscription account assigned to this task is unavailable for this request. Check the account in model provider settings on the computer running the task, or choose another model source.",
+      "providerGroupMemberPaused": "The computer assigned to this task is paused in its computer group, and no replacement is available. Check the computer group settings or choose another model source.",
+      "providerGroupMemberRemoved": "The computer assigned to this task was removed from its computer group, and no replacement is available. Check the computer group settings or choose another model source.",
+      "providerGroupMemberUnavailable": "The computer assigned to this task is paused or no longer available in its computer group. Check the computer group settings or choose another model source.",
       "legacy": "The subscription account assigned to this task is unavailable. Check its sign-in and usage status on the computer running the task, or choose another model source. This task does not switch accounts automatically."
     },
     "forkRecovery": {

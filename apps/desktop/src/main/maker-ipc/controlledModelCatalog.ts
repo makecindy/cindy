@@ -29,6 +29,7 @@ function temporarySourceFailure(code: unknown, message: unknown): IpcErrorCode |
 }
 
 export interface ControlledModelCatalogDeps {
+  assertReceivedShareNotRemoved: ((shareId: string) => void) | null;
   isAccessRevokedByPeer?(deviceId: string): boolean;
   assertCaller(): void;
   captureOwner(): () => void;
@@ -122,7 +123,9 @@ export function createControlledModelCatalogReader(deps: ControlledModelCatalogD
     const snapshot = await admissionLocations(deviceId, assertOwner);
     const assertSourceAccess = () => {
       assertOwner();
-      if (!isProviderShareAgentDeviceId(deviceId) && deps.isAccessRevokedByPeer?.(deviceId)) {
+      const shareId = providerShareIdOfAgentDeviceId(deviceId);
+      if (shareId) deps.assertReceivedShareNotRemoved?.(shareId);
+      else if (!isProviderShareAgentDeviceId(deviceId) && deps.isAccessRevokedByPeer?.(deviceId)) {
         throwIpcError('DEVICE_LINK_ACCESS_REVOKED', 'The model computer has revoked access from the task computer');
       }
     };
