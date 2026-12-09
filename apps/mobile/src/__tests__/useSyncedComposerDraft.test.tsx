@@ -242,6 +242,65 @@ describe('useSyncedComposerDraft', () => {
     expect(document).toEqual(textComposerDocument(changed.text));
   });
 
+  it.each([
+    ['timeout', 'local edit'],
+    ['late receipt', 'local edit'],
+    ['timeout', ''],
+    ['late receipt', ''],
+  ] as const)('accepts a newer peer draft after an echoed edit (%s, text: %j)', async (receipt, editedText) => {
+    const deviceId = 'mac-mini';
+    const sessionKey = 'echoed-edit';
+    const initial = { sessionKey, text: 'initial', attachments: [], revision: 1, updatedAt: 1000 };
+    const echoed = { ...initial, text: editedText, revision: 2, updatedAt: 2000 };
+    const peer = { ...initial, text: 'newer peer draft', revision: 3, updatedAt: 3000 };
+    const echoedDraft = editedText ? echoed : null;
+    let hostDraft = initial;
+    let text = '';
+    let settleWrite!: () => void;
+    const invoke = vi.fn(async (_deviceId: string, channel: string) => {
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) return { draft: hostDraft, revision: hostDraft.revision };
+      return new Promise((resolve, reject) => {
+        settleWrite = () => {
+          if (receipt === 'timeout') reject(new Error('timeout'));
+          else resolve({ applied: true, revision: echoed.revision, draft: echoedDraft });
+        };
+      });
+    });
+    const hook = mountHook({
+      deviceId, sessionKey, connected: true, invoke: invoke as RemoteInvoke,
+      getCurrentText: () => text,
+      getCurrentAttachments: () => [],
+      onApplyRemoteText: (next) => { text = next; },
+      onApplyRemoteAttachments: () => {},
+      onRemoteCleared: vi.fn(),
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+
+    text = editedText;
+    hook.current.syncText(editedText);
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    act(() => emitPush(deviceId, {
+      sessionKey, op: 'setText', draft: echoedDraft, revision: echoed.revision, updatedAt: echoed.updatedAt,
+    }));
+    if (receipt === 'timeout') await act(async () => { settleWrite(); });
+
+    hostDraft = peer;
+    act(() => emitPush(deviceId, {
+      sessionKey, op: 'setText', draft: peer, revision: peer.revision, updatedAt: peer.updatedAt,
+    }));
+    if (receipt === 'late receipt') await act(async () => { settleWrite(); });
+    expect.soft(text).toBe(peer.text);
+    expect.soft(readSyncedComposerDraftSync(deviceId, sessionKey)).toMatchObject({
+      text: peer.text, revision: peer.revision,
+    });
+    expect.soft(readSyncedComposerDraftSync(deviceId, sessionKey)?.dirtyText).toBeUndefined();
+
+    hook.rerender({ connected: false });
+    hook.rerender({ connected: true });
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(invoke.mock.calls.filter(([, channel]) => channel === COMPOSER_DRAFT_MUTATE_CHANNEL)).toHaveLength(1);
+  });
+
   it('pre-uploads small attachments via addAttachment and skips non-image files over 20 MiB', async () => {
     const text = 'check attachments';
     const attachments: RemoteSerializedAttachment[] = [];
