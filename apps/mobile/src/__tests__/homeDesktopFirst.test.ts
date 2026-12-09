@@ -1106,7 +1106,7 @@ describe('Home list sync wiring', () => {
     expect(index.get('relinked')).toEqual(unread);
   });
 
-  it('keeps the newer skipped timing when the in-flight Home index read arrives', async () => {
+  it.each(['active', 'archived', 'all'])('applies current %s Home index reads with the newer skipped timing', async (requestedListFilter) => {
     const refresh = source.slice(source.indexOf('const refreshDeviceScheduleIndex = useCallback('), source.indexOf('const hydrateDeviceSessionsOnce = useCallback('));
     const code = ts.transpileModule(refresh, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
     const timing = new Map<string, RemoteScheduleTimingPatch>();
@@ -1123,10 +1123,11 @@ describe('Home list sync wiring', () => {
       homeSyncGenerationByDeviceRef: { current: new Map([['dev', 1]]) },
       screenFocusedRef: { current: true }, AppState: { currentState: 'active' },
       markHomeScheduleIndexDirty: () => 1, homeScheduleIndexDirtyRef: { current: new Map() },
-      refreshDeviceScheduleIndexRef: { current: null },
-      isCurrentHomeSyncTarget: () => true, isCurrentSessionScheduleIndex: () => true,
+      requestedListFilter,
+      remoteSessionStore: { getHomeSessions: () => [] }, archivedPageNeedsScheduleHistory: () => true,
+      isCurrentHomeSyncTarget: () => true, isCurrentSessionScheduleIndex: vi.fn(() => true),
       homeDeviceSyncLimiterRef: { current: { run: (task: () => Promise<unknown>) => task() } },
-      loadDeviceSessionScheduleIndex: () => load, invoke: vi.fn(),
+      loadDeviceSessionScheduleIndex: vi.fn(() => load), invoke: vi.fn(),
       remoteScheduleEventStore: { getSnapshot: () => ({ scheduleTimings: timing }) },
       applyRemoteScheduleTimingsToIndex, replaceSessionScheduleIndexEntries, reconcileMobileScheduleUnreadRuns,
       setScheduleIndex: (apply: (value: typeof index) => typeof index) => { index = apply(index); },
@@ -1136,6 +1137,9 @@ describe('Home list sync wiring', () => {
     timing.set('sched', { scheduleId: 'sched', lastFinishedAt: 61_000, nextFireAt: 120_000 });
     finish(stale);
     await vi.waitFor(() => expect(index.get('s1')).toMatchObject({ running: false, nextFireAt: 120_000 }));
+    const history = requestedListFilter === 'archived';
+    expect(bindings.loadDeviceSessionScheduleIndex).toHaveBeenCalledWith('dev', bindings.invoke, expect.any(Function), history);
+    expect(bindings.isCurrentSessionScheduleIndex).toHaveBeenCalledWith('dev', stale, history);
     expect(bindings.invoke).not.toHaveBeenCalled();
   });
 

@@ -262,6 +262,9 @@ import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { useSilentEncryptedRetry } from '@/hooks/useSilentEncryptedRetry';
 import { PluginEngineUsageChip } from '@/components/status/PluginEngineUsageChip';
 import { TodaySpendChip } from '@/components/status/TodaySpendChip';
+import { WorktreeStorageChip } from '@/components/status/WorktreeStorageChip';
+import { useWorktreeForSession } from '@/contexts/WorktreeContext';
+import { groupingWorktreeBaseRepo } from '@cindy/maker-shared/worktree-paths';
 import type { SessionQuotaRoutingContext } from '@/components/status/useSessionQuotaInsights';
 import { ContextCapacityRing, formatTokenCount, getModelContextWindow } from '@/components/status/ContextCapacityRing';
 import { TopRightChipStack, TopRightChipStackProvider } from '@/components/chat/TopRightChipStack';
@@ -328,6 +331,7 @@ import { RemoteSessionBanner } from './RemoteSessionBanner';
 import { AuxiliaryModelHealthBanner } from './AuxiliaryModelHealthBanner';
 import { WorkingDirectoryTip } from './WorkingDirectoryTip';
 import { useRemoteSessionExit } from './hooks/useRemoteSessionExit';
+import { useClearSessionRouteIntent, useDeletedSessionExit } from './lib/sessionRemovalNavigation';
 import { RemoteSessionLoading } from './RemoteSessionLoading';
 import {
   commandsForHelpCard,
@@ -1098,26 +1102,14 @@ function CCAgentSessionContent({
       requestId: (current?.requestId ?? 0) + 1,
     }));
   }, []);
+  const clearRouteIntent = useClearSessionRouteIntent();
   const clearSearchJumpState = useCallback(() => {
     if (searchJumpProp !== undefined) {
       onSearchJumpConsumed?.();
       return;
     }
-    navigate(`${location.pathname}${location.search}`, {
-      replace: true,
-      state: {
-        ...((location.state as Record<string, unknown> | null) ?? {}),
-        searchJump: undefined,
-      },
-    });
-  }, [
-    location.pathname,
-    location.search,
-    location.state,
-    navigate,
-    onSearchJumpConsumed,
-    searchJumpProp,
-  ]);
+    clearRouteIntent(location.search, { searchJump: undefined });
+  }, [clearRouteIntent, location.search, onSearchJumpConsumed, searchJumpProp]);
   const [handoffPillDismissed, setHandoffPillDismissed] = useState(false);
   useEffect(() => {
     setHandoffPillDismissed(false);
@@ -1213,6 +1205,7 @@ function CCAgentSessionContent({
   );
 
   const worktreeCreation = useWorktreeCreation(sessionId);
+  const officialWorktree = useWorktreeForSession(sessionId);
   const liveWorktree = useTaskInfoWorktree(
     session ?? {
       id: sessionId ?? '',
@@ -1398,6 +1391,7 @@ function CCAgentSessionContent({
     });
   }, [remoteDeviceId, remoteModelMemoryScopeKey]);
 
+  const exitDeletedSession = useDeletedSessionExit();
   useRemoteSessionExit({
     sessionId,
     storeRemoteDeviceId,
@@ -1405,6 +1399,7 @@ function CCAgentSessionContent({
     mirroredSession: sessionFromList,
     remoteConn,
     ownsWindowRoute,
+    onDeleted: exitDeletedSession,
     onToastEnded: () => {
       toast.warning(t('settings.devices.toast.remoteSessionEnded'));
     },
@@ -1448,13 +1443,12 @@ function CCAgentSessionContent({
     if (session?.status === 'deleted') {
       makerChatStore.purgeSession(sessionId);
       splitGroupStore.removeSession(sessionId);
+      exitDeletedSession({ sessionId, ownsWindowRoute });
       if (!ownsWindowRoute) {
         log.info('deleted session navigation ignored by embedded sidebar view', { sessionId });
-        return;
       }
-      navigate('/cc-agent', { replace: true });
     }
-  }, [session?.status, sessionId, navigate, ownsWindowRoute]);
+  }, [session?.status, sessionId, exitDeletedSession, ownsWindowRoute]);
   const vendorAuthGate = useVendorAuthGate();
   const { confirm: confirmRebalance } = useConfirmDialog();
   const [workerRouteChecked, setWorkerRouteChecked] = useState<string | null>(null);
@@ -1668,6 +1662,15 @@ function CCAgentSessionContent({
       toast.error(t('ccAgent.common.openFolderFailed'));
     }
   }, [session?.workingDir, isRemoteWorktreeSession, liveWorktree, t]);
+
+  const handleNavigateWorktreeSession = useCallback(
+    async (targetSession: Session) => {
+      if (!ownsWindowRoute || targetSession.id === sessionId) return;
+      const target = await resolveSessionRoute(targetSession.id, targetSession);
+      navigate(target);
+    },
+    [navigate, ownsWindowRoute, sessionId],
+  );
 
   const handleReturnToDispatcher = useCallback(() => {
     if (!ownsWindowRoute) {
@@ -2682,7 +2685,7 @@ function CCAgentSessionContent({
 
   const unreadFailedScheduleRunIds =
     scheduleSessionInfo?.unreadFailedRunIds ?? EMPTY_UNREAD_FAILED_RUN_IDS;
-  useReadFailedScheduleRuns(unreadFailedScheduleRunIds, viewVisible && historyLoaded, remoteDeviceId ?? undefined);
+  useReadFailedScheduleRuns(unreadFailedScheduleRunIds, viewVisible && historyLoaded, remoteDeviceId ?? undefined, sessionId);
   const currentUnreadFailedRunId =
     scheduleSessionInfo?.latestUnreadFailedRunId ?? unreadFailedScheduleRunIds[0];
   const markCurrentUnreadFailedScheduleRun = useCallback(async (): Promise<boolean> => {
@@ -3408,14 +3411,9 @@ function CCAgentSessionContent({
       const params = new URLSearchParams(location.search);
       params.delete('worker');
       params.delete('workerAgent');
-      const nextSearch = params.toString();
-      navigate(`${location.pathname}${nextSearch ? `?${nextSearch}` : ''}`, {
-        replace: true,
-        state: {
-          ...((location.state as Record<string, unknown> | null) ?? {}),
-          orcaWorkersReveal: undefined,
-          ...(workerSearchJump ? { searchJump: undefined } : {}),
-        },
+      clearRouteIntent(params.toString(), {
+        orcaWorkersReveal: undefined,
+        ...(workerSearchJump ? { searchJump: undefined } : {}),
       });
     };
     const runAction = async (attempt = 0): Promise<void> => {
@@ -3451,14 +3449,12 @@ function CCAgentSessionContent({
       if (retryTimer !== null) window.clearTimeout(retryTimer);
     };
   }, [
+    clearRouteIntent,
     collabEnabled,
     hasExplicitOrcaWorkersReveal,
     hasWorkerSearchJump,
     isCompactRail,
-    location.pathname,
     location.search,
-    location.state,
-    navigate,
     orcaWorkersReveal,
     ownsRoute,
     rightSidebarCollapsedRecord,
@@ -5983,6 +5979,38 @@ function CCAgentSessionContent({
       : liveWorktree
         ? formatWorktreeChipText(liveWorktree)
         : basename(composerDir ?? session.workingDir);
+  const worktreeStorageBaseRepo =
+    !isRemoteWorktreeSession &&
+    !remoteDeviceId &&
+    !session?.remoteHostId &&
+    session?.workspaceKind !== 'dialogue'
+      ? (officialWorktree?.baseRepo ??
+          (liveWorktree ? (groupingWorktreeBaseRepo(liveWorktree.path) ?? liveWorktree.path) : composerDir))
+      : null;
+  const worktreeStorageRunning = Boolean(
+    isAgentBusy ||
+    waitingRemoteStart ||
+    activeReconnect !== null ||
+    backgroundTasksActive ||
+    runningWorkflow !== null ||
+    remoteTurnActive ||
+    syntheticContinuationPending ||
+    mainTurnActiveForSession === true ||
+    credentialSwitchWait ||
+    usageLimitWait ||
+    networkRecoveryWait,
+  );
+  const worktreeSessionClearedAtMs = session?.clearedAt ? Date.parse(session.clearedAt) : 0;
+  const worktreeSessionHasUnclosedTurn = Boolean(
+    activeTurnStartedAt &&
+    activeTurnStartedAt > (session?.lastTurnEndedAt ?? 0) &&
+    activeTurnStartedAt > (Number.isFinite(worktreeSessionClearedAtMs) ? worktreeSessionClearedAtMs : 0),
+  );
+  const worktreeArchiveStatusPending = Boolean(
+    (worktreeSessionHasUnclosedTurn && mainTurnActiveForSession === null) ||
+    (session?.worktreePath && !liveWorktree),
+  );
+
   const workingDirChipContent = (
     <>
       <Monitor size={12} className="shrink-0 text-[var(--workingdir-icon)]" />
@@ -7214,33 +7242,50 @@ function CCAgentSessionContent({
                         )}
                       </div>
                     </Tip>
-                  ) : hasWorkdirMenu && sessionId && composerDir && !isRemoteWorktreeSession && !remoteDeviceId ? (
-                    <PluginUiWorkdirButton key={JSON.stringify([sessionId, composerDir])}
-                      sessionId={sessionId} path={composerDir} onOpenDirectory={handleOpenWorkingDir}>
-                      {workingDirChipContent}
-                    </PluginUiWorkdirButton>
                   ) : (
-                    <WorkingDirectoryTip
-                      path={composerDir}
-                      deviceId={remoteDeviceId ?? session?.deviceLinkDeviceId}
-                      deviceName={session?.deviceLinkDeviceName}
-                      remoteHostId={session?.remoteHostId}
-                    >
-                      {isRemoteWorktreeSession ? (
-                        <div className="flex min-w-0 items-center gap-1.5">
+                    <div className="flex min-w-0 items-center gap-2">
+                      {hasWorkdirMenu && sessionId && composerDir && !isRemoteWorktreeSession && !remoteDeviceId ? (
+                        <PluginUiWorkdirButton key={JSON.stringify([sessionId, composerDir])}
+                          sessionId={sessionId} path={composerDir} onOpenDirectory={handleOpenWorkingDir}>
                           {workingDirChipContent}
-                        </div>
+                        </PluginUiWorkdirButton>
                       ) : (
-                        <button
-                          type="button"
-                          className="flex min-w-0 cursor-pointer items-center gap-1.5 text-left transition-opacity active:opacity-60"
-                          onClick={handleOpenWorkingDir}
-                          aria-label={t('ccAgent.layout.openWorkingDirAria')}
+                        <WorkingDirectoryTip
+                          path={composerDir}
+                          deviceId={remoteDeviceId ?? session?.deviceLinkDeviceId}
+                          deviceName={session?.deviceLinkDeviceName}
+                          remoteHostId={session?.remoteHostId}
                         >
-                          {workingDirChipContent}
-                        </button>
+                          {isRemoteWorktreeSession ? (
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              {workingDirChipContent}
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              className="flex min-w-0 cursor-pointer items-center gap-1.5 text-left transition-opacity active:opacity-60"
+                              onClick={handleOpenWorkingDir}
+                              aria-label={t('ccAgent.layout.openWorkingDirAria')}
+                            >
+                              {workingDirChipContent}
+                            </button>
+                          )}
+                        </WorkingDirectoryTip>
                       )}
-                    </WorkingDirectoryTip>
+                      {worktreeStorageBaseRepo && (
+                        <WorktreeStorageChip
+                          baseRepo={worktreeStorageBaseRepo}
+                          isWorktreeSession={Boolean(liveWorktree)}
+                          currentWorktreePath={liveWorktree?.path ?? null}
+                          currentSessionId={sessionId ?? null}
+                          isRunning={worktreeStorageRunning}
+                          archiveStatusPending={worktreeArchiveStatusPending}
+                          enabled={viewVisible && !awaitingCreation}
+                          onOpenCurrentDir={handleOpenWorkingDir}
+                          onNavigateSession={ownsWindowRoute ? handleNavigateWorktreeSession : undefined}
+                        />
+                      )}
+                    </div>
                   )}
 
                   {hasPluginStatusbar && (

@@ -28,7 +28,10 @@ sources:
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/TaskMoveSubmenu.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/runningTaskMove.ts"
   - "apps/desktop/src/main/task-migration/service.ts"
+  - "apps/desktop/src/renderer/components/chat/errorReasonI18n.ts"
   - "apps/desktop/src/main/task-migration/moveBindings.ts"
+  - "apps/desktop/src/renderer/components/chat/WorktreeRestoreBanner.tsx"
+  - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "docs/faq.md"
 verified: 2026-12-09
 verifiedRevision: a558bcf403ab3814d21bfde6d9b0368b10800ac2
@@ -43,6 +46,10 @@ verifiedRevision: a558bcf403ab3814d21bfde6d9b0368b10800ac2
 ## 让项目和任务更容易区分
 
 在桌面侧栏，打开任务列表标题旁的显示设置，勾选 **加强层级**。项目/分组与对话任务会以更清晰的缩进树状结构呈现（当有已连接的远程设备且开启按设备分组时，顶部会展示电脑分组形成三级树；收件箱模式下则按各收件箱分组缩进），项目行在已配置或自动识别到图标时直接展示对应图标，任务行（含开启时显示的行首模型图标）清晰归属在对应分组下；开启后还可在 **树形引导线** 中自定义选择 **无 / 柔和 / 明显**。这个选项默认关闭，任务列表和收件箱分别记住你的选择。
+
+## 恢复已归档任务的 worktree
+
+打开已归档的任务，在回收提示中点 **恢复 worktree**。如果提示无法核实其他任务是否仍在使用此 worktree，恢复会暂停，归档时保存的草稿仍在快照中。稍后可以从同一按钮重试。恢复成功后，打开原 worktree 即可继续编辑草稿。
 
 ## 回到之前的一轮提问
 
@@ -63,6 +70,7 @@ verifiedRevision: a558bcf403ab3814d21bfde6d9b0368b10800ac2
 在任务菜单中打开 **移动任务**，在 **在另一台电脑继续** 下选一台电脑，核对弹窗内容后点击 **移到 <电脑名>**。任务会带着对话和项目文件移到那台电脑，并在那里接着做。原电脑上的任务变为只读，顶部提示它现在在哪台电脑，点击 **在 <电脑名> 打开** 即可过去。
 
 - 默认到达后自动继续。不需要时，在弹窗里取消勾选 **到达后自动继续**，Cindy 会记住这个选择。
+- 如果 Pi 任务提示模型来源已断开，在新电脑上打开该任务，从模型选择器换到已连接的来源，再点 **重试**。队首保留着原来的续跑消息，无需重新输入。
 - 任务正在运行时，可以选择等这一轮结束再移，或立即停止并移走。等待期间发了新消息，任务会留在原电脑。
 - 模型、推理强度和权限模式沿用原任务。那台电脑上没有同一模型时，会改用可用的模型，并在对话里的分隔线上注明。
 - 绑定在任务上的自动化和目标会跟着移过去，在新电脑上继续生效；原电脑上的这些自动化会删除，目标会停止。脚本自动化，以及配置了预运行命令、自定义 Webhook 或将结果发到指定 Cindy 群聊的自动化，会留在原电脑并暂停。伙伴的例行任务也留在原电脑，运行时会跳过已移走的任务。弹窗会分别列出跟着移走和留在原处的内容。

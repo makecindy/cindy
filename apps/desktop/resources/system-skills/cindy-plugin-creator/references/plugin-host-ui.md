@@ -332,6 +332,25 @@ MCP App 页面可调用 `cindy.ui.settings({operation:"get"|"update"|"reset",pat
 
 页面在 `connect()` 前注册 `onhostcontextchanged`，通过 `app.getHostContext()` 读取 `cindy`：
 
+本机执行电脑上的插件对话卡片和具名页面都可以读取以下可选字段，无需声明能力。
+
+- `cindy.region` 是宿主的公开发行地区，值为 `cn` 或 `global`。内部 `dev` 构建对插件返回 `cn`。界面语言可以和发行地区不同。
+- `cindy.window` 包含两个布尔值。`visible` 表示承载页面的窗口已显示且未最小化；`focused` 表示该窗口当前获得焦点。切换到其他应用时窗口可以仍然可见。页面初始化时会取得当时的窗口状态；初始化完成后，用 `onhostcontextchanged` 接收后续变化。窗口隐藏后宿主可能直接释放页面，保存进度时不要依赖最后一次隐藏通知。
+
+这些字段只供读取。远程电脑、手机和自定义 MCP 页面均不提供，旧版 Cindy 也可能缺少这些字段。如果页面必须依赖地区或窗口状态，请核实哪个正式发行版本首次提供所需字段，再把该版本号填入 `ghost.json` 的 `minCindyVersion`。
+
+旧客户端仍可能允许手动安装或更新插件，页面应在使用前检查所需字段。缺少必需字段时，页面可以提示「需要升级 Cindy」；如果页面有通用界面，地区缺失时就使用页面自己的通用文案。下面的 `cnCopy` 和 `defaultCopy` 都由页面定义。窗口状态缺失时，示例按可见、未聚焦处理。
+
+```ts
+import type { PluginHostContext } from '@cindy/ext-apps';
+const cindy = (app.getHostContext() as PluginHostContext | undefined)?.cindy;
+const copy = cindy?.region === 'cn' ? cnCopy : defaultCopy;
+const visible = cindy?.window?.visible ?? true;
+const focused = cindy?.window?.focused ?? false;
+```
+
+具名页面还可以读取与其入口和已声明能力有关的字段。
+
 - `source:{instanceId,viewId,sessionId}`：Host 绑定的来源，全局页面的 sessionId 为 null。
 - `input`：开页输入，不需要 context 权限。
 - `capabilities`：已安装版本声明且宿主支持的能力，用于探测支持情况。

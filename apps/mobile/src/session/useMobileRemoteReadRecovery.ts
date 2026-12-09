@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { AppState } from 'react-native';
+import { unresponsiveDevicesStore } from '@/device-link/unresponsiveDevicesStore';
 import {
   getMobilePendingRemoteReadDevices,
   publishMobileReplayedScheduleReads,
@@ -43,10 +44,21 @@ export function useMobileRemoteReadRecovery(
       for (const deviceId of getMobilePendingRemoteReadDevices()) recover(deviceId);
     };
     const removeQueuedListener = subscribeMobileRemoteReadsQueued(recover);
+    let prevUnresponsive = unresponsiveDevicesStore.getSnapshot();
+    const removeUnresponsiveListener = unresponsiveDevicesStore.subscribe(() => {
+      const next = unresponsiveDevicesStore.getSnapshot();
+      const recovered: string[] = [];
+      for (const deviceId of prevUnresponsive) {
+        if (!next.has(deviceId)) recovered.push(deviceId);
+      }
+      prevUnresponsive = next;
+      for (const deviceId of recovered) recover(deviceId);
+    });
     recoverPending();
     return () => {
       disposed = true;
       removeQueuedListener();
+      removeUnresponsiveListener();
     };
   }, [connectionVersion, getReadyGeneration, invoke]);
 }

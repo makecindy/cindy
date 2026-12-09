@@ -5838,15 +5838,20 @@ it('enforces >= 44pt touch targets across reaction pills, quick reactions, and t
   expect(effectiveTarget('botGroup.messageMenu.react.more')).toEqual({ height: 44, width: 44 });
 });
 
-it('draws a teammate live task card with who asked, its state and its pull request link', async () => {
-  const data = group();
+it.each([false, true])('draws teammate task cards with their state and pull request link (topic mode: %s)', async topicMode => {
+  h.chat.server = topicMode;
+  const data = topicMode ? group({ serverBacked: true, supportsTopicMode: true, chatMode: 'topic', topicPostPermission: 'all' }) : group();
   const liveTask = { taskId: 't1', deviceId: null, title: '修登录', state: 'waiting' as const, requesterName: '小满', botName: '阿布',
     summary: '等你确认改法', prUrl: 'https://github.com/makecindy/cindy/pull/14252' };
-  await render({ ...data, messages: [...data.messages, message('m10', 10, { authorBotId: 'abu', authorName: '阿布', content: '', liveTask })] });
+  const liveTasks = [liveTask, { ...liveTask, taskId: 't2', title: '补回归用例', prUrl: undefined }];
+  await render({ ...data, messages: [...data.messages, message('m10', 10, { authorBotId: 'abu', authorName: '阿布', content: '', liveTasks })] });
   const card = byId('botGroup.liveTask')!;
   expect(card.textContent).toContain('修登录');
   expect(card.textContent).toContain('等你确认改法');
   expect(card.textContent).not.toContain('[');
+  expect(all('botGroup.liveTask').map(task => task.textContent)).toEqual([
+    expect.stringContaining('修登录'), expect.stringContaining('补回归用例'),
+  ]);
   await act(async () => (byId('botGroup.liveTask.pr') as HTMLElement).click());
   expect(h.linkingOpenURL).toHaveBeenCalledWith('https://github.com/makecindy/cindy/pull/14252');
 });

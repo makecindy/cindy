@@ -900,6 +900,10 @@ export function useDeviceLinkRemoteProjects(
           && scheduleEventsMissed.get(deviceId) === missed) {
           scheduleEventsMissed.delete(deviceId);
         }
+        if (result === 'ok' && !disposed) {
+          flushPendingRemoteReceiptsForDevice(deviceId);
+          void flushPendingRemoteScheduleRunReads(deviceId);
+        }
         if (result === 'revoked' && !disposed) handleRevoked(deviceId);
         return result;
       },

@@ -6,6 +6,7 @@ import {
   COMPOSER_DRAFT_GET_CHANNEL,
   COMPOSER_DRAFT_MUTATE_CHANNEL,
   COMPOSER_DRAFT_NEW_SESSION_KEY,
+  COMPOSER_DRAFT_UNSUPPORTED_PEER_TTL_MS,
   buildAttachmentOssRef,
   type ComposerDraftChangedEvent,
 } from '@cindy/device-link';
@@ -377,6 +378,54 @@ describe('useSyncedComposerDraft', () => {
 
     expect(invoke).toHaveBeenCalledTimes(1);
     expect(hasSyncedComposerDraftSync('sess-legacy', 'legacy-mac')).toBe(true);
+  });
+
+  it('re-probes a legacy host once its unsupported verdict expires so an upgraded host resumes syncing', async () => {
+    let hostUpgraded = false;
+    const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (!hostUpgraded) throw new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] old host');
+      if (channel === COMPOSER_DRAFT_MUTATE_CHANNEL) {
+        const text = (args[0] as { text?: string }).text ?? '';
+        return {
+          applied: true,
+          revision: 2,
+          draft: { sessionKey: 'sess-legacy', text, attachments: [], revision: 2, updatedAt: 2000 },
+        };
+      }
+      return { sessionKey: 'sess-legacy', revision: 1, draft: null };
+    });
+    const settle = async () => {
+      await act(async () => {
+        for (let round = 0; round < 20; round += 1) await Promise.resolve();
+      });
+    };
+
+    const hook = mountHook({
+      deviceId: 'legacy-mac',
+      sessionKey: 'sess-legacy',
+      invoke: invoke as unknown as RemoteInvoke,
+      connected: true,
+      getCurrentText: () => '',
+      getCurrentAttachments: () => [],
+      onApplyRemoteText: () => undefined,
+      onApplyRemoteAttachments: () => undefined,
+      onRemoteCleared: () => undefined,
+    });
+    await settle();
+    hook.current.syncText('typed while the host is legacy');
+    vi.advanceTimersByTime(500);
+    await settle();
+    expect(invoke).toHaveBeenCalledTimes(1);
+
+    hostUpgraded = true;
+    vi.advanceTimersByTime(COMPOSER_DRAFT_UNSUPPORTED_PEER_TTL_MS);
+    hook.current.syncText('typed after the host upgraded');
+    vi.advanceTimersByTime(500);
+    await settle();
+
+    expect(invoke).toHaveBeenLastCalledWith('legacy-mac', COMPOSER_DRAFT_MUTATE_CHANNEL, [
+      expect.objectContaining({ op: 'setText', text: 'typed after the host upgraded' }),
+    ]);
   });
 
   it('persists offline attachment removals, preserves dirtyText, and replays removals before get on reconnect', async () => {
