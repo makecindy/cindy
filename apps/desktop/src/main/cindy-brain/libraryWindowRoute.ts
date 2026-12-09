@@ -109,6 +109,16 @@ export class DesktopLibraryWindows {
   private grant: { requestId: string; document: LibraryDocument; handle: LibraryReadonlyGrant } | undefined;
   private latestGrant: symbol | undefined;
 
+  invalidateLibraryReadonly(pluginId: string, owner: string | null, libraryIdentity: string, libraryGeneration: number) {
+    const matches = (document: LibraryDocument) => document.pluginId === pluginId && document.owner === owner &&
+      document.libraryIdentity === libraryIdentity && document.libraryGeneration === libraryGeneration;
+    for (const [requestId, entry] of this.pending) {
+      if (matches(entry.document)) this.revokeAttempt(requestId, entry.document);
+    }
+    const grant = this.grant;
+    if (grant && matches(grant.document)) this.revokeAttempt(grant.requestId, grant.document);
+  }
+
   invalidateInstallation(pluginId: string) {
     for (const { document } of this.pending.values()) {
       if (document.pluginId === pluginId) this.invalidateDocument(document);
