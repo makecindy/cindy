@@ -28,6 +28,10 @@ export default {
     pinned: {
       about: 'Pinned items in inbox mode share inbox display rules without Snooze or Done buttons',
     },
+    'pinned-icons': {
+      about: 'Pinned tasks show project or dialogue icons by default while tasks inside pinned folders follow the checkbox',
+      storage: { 'cc-agent.sidebar.filter.taskInfo': '{"version":2,"fields":["time"]}' },
+    },
     intro: {
       about: 'The first switch into the inbox on this computer introduces it once; later switches do not',
       viewport: { width: 1040, height: 760 },
@@ -188,14 +192,28 @@ export default {
       await ui.capture('offline-undo');
       return;
     }
-    if (ui.case === 'pinned') {
+    if (ui.case === 'pinned' || ui.case === 'pinned-icons') {
       const pinnedScope = page.locator('[data-sortable-scope="pinned"]');
       const pinnedRow = pinnedScope.locator('[data-session-id="pinned-ready"]');
+      const dialogueRow = pinnedScope.locator('[data-session-id="pinned-dialogue"]');
       const pinnedChild = pinnedScope.locator('[data-session-id="pinned-project-child"]');
       const inboxRow = page.locator('[data-task-inbox-section="inbox"] [data-session-id="ready"]');
       await pinnedRow.waitFor();
       await pinnedChild.waitFor();
       await inboxRow.waitFor();
+      if (ui.case === 'pinned-icons') {
+        assert.equal(await pinnedRow.locator('svg').count(), 1);
+        assert.equal(await dialogueRow.locator('svg.lucide-message-square').count(), 1);
+        assert.equal(await pinnedChild.locator('svg').count(), 0);
+        const folderIcon = await pinnedScope.locator('[data-project-header] svg').first().boundingBox();
+        const taskIcon = await pinnedRow.locator('svg').first().boundingBox();
+        assert.ok(folderIcon && taskIcon && Math.abs(folderIcon.x - taskIcon.x) <= 2);
+        const folderName = await pinnedScope.locator('[data-project-header] span.truncate').first().boundingBox();
+        const taskTitle = await pinnedRow.locator('.sidebar-title-marquee').boundingBox();
+        assert.ok(folderName && taskTitle && Math.abs(folderName.x - taskTitle.x) <= 2);
+        await ui.capture('pinned-default-icons');
+        return;
+      }
       assert.equal(await pinnedScope.locator('[data-project-source]').count(), 0, 'No project name beside pinned titles in inbox mode');
       assert.equal(await pinnedScope.locator('.lucide-timer').count(), 0, 'No automation mark in pinned rows in inbox mode');
       await pinnedRow.hover();

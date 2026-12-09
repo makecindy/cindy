@@ -690,5 +690,10 @@
   },
   "sharing": {
     "title": "Compartir y tarjetas regalo"
+  },
+  "community": {
+    "sectionTitle": "Comunidad",
+    "officialGroupLabel": "Comunidad de Cindy",
+    "officialGroupHint": "Únete al grupo oficial en Cindy para compartir comentarios y consejos con el equipo y otros usuarios."
   }
 }

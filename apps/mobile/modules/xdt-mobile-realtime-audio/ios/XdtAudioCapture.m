@@ -75,6 +75,15 @@ static void MixCueTone(float *out, NSUInteger totalFrames, double sampleRate,
   }
 }
 
+static NSError *AudioCaptureExceptionError(NSException *exception) {
+  NSString *reason = exception.reason.length > 0 ? exception.reason : exception.name;
+  return [NSError errorWithDomain:@"XdtAudioCapture"
+                             code:4
+                         userInfo:@{
+                           NSLocalizedDescriptionKey: reason ?: @"AVAudioEngine exception."
+                         }];
+}
+
 @implementation XdtAudioCapture {
   AudioRing *_ring;
   AVAudioSinkNode *_sink;
@@ -176,80 +185,80 @@ static void MixCueTone(float *out, NSUInteger totalFrames, double sampleRate,
                playbackSampleRate:(double)playbackSampleRate
                             error:(NSError **)error {
   [self stop];
-  // A graph whose input unit survived session deactivation can accept start()
-  // yet deliver no frames after a route/configuration change. Create it only
-  // after the caller has activated the current session.
-  _engine = [AVAudioEngine new];
-  AVAudioInputNode *input = _engine.inputNode;
-  _voiceProcessingActive = NO;
-  if (enableVoiceProcessing) {
-    NSError *vpError = nil;
-    if ([input setVoiceProcessingEnabled:YES error:&vpError]) {
-      _voiceProcessingActive = YES;
+  @try {
+    _engine = [AVAudioEngine new];
+    AVAudioInputNode *input = _engine.inputNode;
+    _voiceProcessingActive = NO;
+    if (enableVoiceProcessing) {
+      NSError *vpError = nil;
+      if ([input setVoiceProcessingEnabled:YES error:&vpError]) {
+        _voiceProcessingActive = YES;
+      }
     }
-  }
-  AVAudioFormat *format = [input outputFormatForBus:0];
-  if (format.commonFormat != AVAudioPCMFormatFloat32 || format.sampleRate <= 0 || format.channelCount == 0 ||
-      !isfinite(sampleRate) || sampleRate < 8000 || sampleRate > 192000) {
-    if (error) *error = [NSError errorWithDomain:@"XdtAudioCapture" code:1
-      userInfo:@{NSLocalizedDescriptionKey: @"Microphone did not provide a supported PCM format."}];
+    AVAudioFormat *format = [input outputFormatForBus:0];
+    if (format.commonFormat != AVAudioPCMFormatFloat32 || format.sampleRate <= 0 || format.channelCount == 0 ||
+        !isfinite(sampleRate) || sampleRate < 8000 || sampleRate > 192000) {
+      if (error) *error = [NSError errorWithDomain:@"XdtAudioCapture" code:1
+        userInfo:@{NSLocalizedDescriptionKey: @"Microphone did not provide a supported PCM format."}];
+      [self stop];
+      return NO;
+    }
+    atomic_store(&_ring->written, 0);
+    atomic_store(&_ring->read, 0);
+    atomic_store(&_ring->overflow, false);
+    _inputSampleRate = format.sampleRate;
+    _targetRate = sampleRate;
+    _playbackRate = (isfinite(playbackSampleRate) && playbackSampleRate >= 8000 && playbackSampleRate <= 48000)
+      ? playbackSampleRate : 24000.0;
+    _sourceFrames = _outputFrames = 0;
+    _chunkIndex = 0;
+    _pending = [NSMutableData new];
+    _hostAnchor = mach_absolute_time();
+    _wallAnchor = NSDate.date.timeIntervalSince1970 * 1000;
+    _captureMuted = NO;
+    _activePlaybackItemId = nil;
+    _activePlaybackStartMs = 0;
+    _activePlaybackQueuedMs = 0;
+    _lastLevelEmitMs = 0;
+    _playbackGeneration++;
+
+    AudioRing *ring = _ring;
+    _sink = [[AVAudioSinkNode alloc] initWithReceiverBlock:^OSStatus(
+      const AudioTimeStamp *time, AVAudioFrameCount frames, const AudioBufferList *data) {
+        return Capture(ring, time, frames, data);
+    }];
+    [_engine attachNode:_sink];
+    [_engine connect:input to:_sink format:format];
+
+    if (fullDuplex) {
+      _playbackFormat = [[AVAudioFormat alloc] initWithCommonFormat:AVAudioPCMFormatFloat32
+                                                         sampleRate:_playbackRate
+                                                           channels:1
+                                                        interleaved:NO];
+      _player = [AVAudioPlayerNode new];
+      _cuePlayer = [AVAudioPlayerNode new];
+      [_engine attachNode:_player];
+      [_engine attachNode:_cuePlayer];
+      [_engine connect:_player to:_engine.mainMixerNode format:_playbackFormat];
+      [_engine connect:_cuePlayer to:_engine.mainMixerNode format:_playbackFormat];
+    }
+
+    [_engine prepare];
+    if ([_engine startAndReturnError:error]) return YES;
+    [self stop];
+    return NO;
+  } @catch (NSException *exception) {
+    if (error) *error = AudioCaptureExceptionError(exception);
     [self stop];
     return NO;
   }
-  atomic_store(&_ring->written, 0);
-  atomic_store(&_ring->read, 0);
-  atomic_store(&_ring->overflow, false);
-  _inputSampleRate = format.sampleRate;
-  _targetRate = sampleRate;
-  _playbackRate = (isfinite(playbackSampleRate) && playbackSampleRate >= 8000 && playbackSampleRate <= 48000)
-    ? playbackSampleRate : 24000.0;
-  _sourceFrames = _outputFrames = 0;
-  _chunkIndex = 0;
-  _pending = [NSMutableData new];
-  _hostAnchor = mach_absolute_time();
-  _wallAnchor = NSDate.date.timeIntervalSince1970 * 1000;
-  _captureMuted = NO;
-  _activePlaybackItemId = nil;
-  _activePlaybackStartMs = 0;
-  _activePlaybackQueuedMs = 0;
-  _lastLevelEmitMs = 0;
-  _playbackGeneration++;
-
-  AudioRing *ring = _ring;
-  // No ObjC/Swift calls, allocation, dispatch or locks in this receiver.
-  _sink = [[AVAudioSinkNode alloc] initWithReceiverBlock:^OSStatus(
-    const AudioTimeStamp *time, AVAudioFrameCount frames, const AudioBufferList *data) {
-      return Capture(ring, time, frames, data);
-  }];
-  [_engine attachNode:_sink];
-  [_engine connect:input to:_sink format:format];
-
-  if (fullDuplex) {
-    // Attach full-duplex streaming speech & cue players on the SAME AVAudioEngine
-    // so hardware VoiceProcessingIO (when active) receives the exact downlink echo reference.
-    _playbackFormat = [[AVAudioFormat alloc] initWithCommonFormat:AVAudioPCMFormatFloat32
-                                                       sampleRate:_playbackRate
-                                                         channels:1
-                                                      interleaved:NO];
-    _player = [AVAudioPlayerNode new];
-    _cuePlayer = [AVAudioPlayerNode new];
-    [_engine attachNode:_player];
-    [_engine attachNode:_cuePlayer];
-    [_engine connect:_player to:_engine.mainMixerNode format:_playbackFormat];
-    [_engine connect:_cuePlayer to:_engine.mainMixerNode format:_playbackFormat];
-  }
-
-  [_engine prepare];
-  if ([_engine startAndReturnError:error]) return YES;
-  [self stop];
-  return NO;
 }
 
 - (BOOL)enqueuePlaybackItemId:(NSString *)itemId
                         pcm16:(NSData *)pcm16
                    sampleRate:(double)sampleRate
                          done:(BOOL)done {
-  if (!_player || !_playbackFormat || !_engine.isRunning || itemId.length == 0) {
+  if (!_player || !_playbackFormat || !_engine.isRunning || _player.engine != _engine || itemId.length == 0) {
     return NO;
   }
   const double effectiveRate = (isfinite(sampleRate) && sampleRate >= 8000 && sampleRate <= 48000)
@@ -300,47 +309,56 @@ static void MixCueTone(float *out, NSUInteger totalFrames, double sampleRate,
     __weak typeof(self) weakSelf = self;
     NSString *capturedItem = [itemId copy];
     const double queuedTotalMs = _activePlaybackQueuedMs;
-    [_player scheduleBuffer:buffer
-          completionCallbackType:AVAudioPlayerNodeCompletionDataPlayedBack
-               completionHandler:^(AVAudioPlayerNodeCompletionCallbackType callbackType) {
-      (void)callbackType;
-      if (!done) return;
-      __strong typeof(self) strongSelf = weakSelf;
-      if (!strongSelf || strongSelf->_playbackGeneration != generation) return;
-      void (^finishCb)(NSString *, double) = strongSelf.onPlaybackFinished;
-      if (finishCb) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-          finishCb(capturedItem, queuedTotalMs);
-        });
+    @try {
+      [_player scheduleBuffer:buffer
+            completionCallbackType:AVAudioPlayerNodeCompletionDataPlayedBack
+                 completionHandler:^(AVAudioPlayerNodeCompletionCallbackType callbackType) {
+        (void)callbackType;
+        if (!done) return;
+        __strong typeof(self) strongSelf = weakSelf;
+        if (!strongSelf || strongSelf->_playbackGeneration != generation) return;
+        void (^finishCb)(NSString *, double) = strongSelf.onPlaybackFinished;
+        if (finishCb) {
+          dispatch_async(dispatch_get_main_queue(), ^{
+            finishCb(capturedItem, queuedTotalMs);
+          });
+        }
+      }];
+      if (!_player.isPlaying) {
+        [_player play];
       }
-    }];
-    if (!_player.isPlaying) {
-      [_player play];
+    } @catch (NSException *exception) {
+      (void)exception;
+      return NO;
     }
   } else if (done) {
-    // Empty terminal chunk: schedule a 1-frame silent marker so completion fires
-    // strictly after all previously queued buffers have played out.
     AVAudioPCMBuffer *marker = [[AVAudioPCMBuffer alloc] initWithPCMFormat:_playbackFormat frameCapacity:1];
+    if (!marker) return NO;
     marker.frameLength = 1;
     marker.floatChannelData[0][0] = 0.0f;
     __weak typeof(self) weakSelf = self;
     NSString *capturedItem = [itemId copy];
     const double queuedTotalMs = _activePlaybackQueuedMs;
-    [_player scheduleBuffer:marker
-          completionCallbackType:AVAudioPlayerNodeCompletionDataPlayedBack
-               completionHandler:^(AVAudioPlayerNodeCompletionCallbackType callbackType) {
-      (void)callbackType;
-      __strong typeof(self) strongSelf = weakSelf;
-      if (!strongSelf || strongSelf->_playbackGeneration != generation) return;
-      void (^finishCb)(NSString *, double) = strongSelf.onPlaybackFinished;
-      if (finishCb) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-          finishCb(capturedItem, queuedTotalMs);
-        });
+    @try {
+      [_player scheduleBuffer:marker
+            completionCallbackType:AVAudioPlayerNodeCompletionDataPlayedBack
+                 completionHandler:^(AVAudioPlayerNodeCompletionCallbackType callbackType) {
+        (void)callbackType;
+        __strong typeof(self) strongSelf = weakSelf;
+        if (!strongSelf || strongSelf->_playbackGeneration != generation) return;
+        void (^finishCb)(NSString *, double) = strongSelf.onPlaybackFinished;
+        if (finishCb) {
+          dispatch_async(dispatch_get_main_queue(), ^{
+            finishCb(capturedItem, queuedTotalMs);
+          });
+        }
+      }];
+      if (!_player.isPlaying) {
+        [_player play];
       }
-    }];
-    if (!_player.isPlaying) {
-      [_player play];
+    } @catch (NSException *exception) {
+      (void)exception;
+      return NO;
     }
   }
   return YES;
@@ -348,13 +366,17 @@ static void MixCueTone(float *out, NSUInteger totalFrames, double sampleRate,
 
 - (double)currentPlayedMsLocked {
   if (!_player || !_activePlaybackItemId) return 0.0;
-  AVAudioTime *nodeTime = _player.lastRenderTime;
-  if (nodeTime) {
-    AVAudioTime *playerTime = [_player playerTimeForNodeTime:nodeTime];
-    if (playerTime && playerTime.sampleRate > 0 && playerTime.sampleTime >= 0) {
-      double ms = ((double)playerTime.sampleTime / playerTime.sampleRate) * 1000.0;
-      return fmin(_activePlaybackQueuedMs, fmax(0.0, ms));
+  @try {
+    AVAudioTime *nodeTime = _player.lastRenderTime;
+    if (nodeTime) {
+      AVAudioTime *playerTime = [_player playerTimeForNodeTime:nodeTime];
+      if (playerTime && playerTime.sampleRate > 0 && playerTime.sampleTime >= 0) {
+        double ms = ((double)playerTime.sampleTime / playerTime.sampleRate) * 1000.0;
+        return fmin(_activePlaybackQueuedMs, fmax(0.0, ms));
+      }
     }
+  } @catch (NSException *exception) {
+    (void)exception;
   }
   double elapsed = (NSDate.date.timeIntervalSince1970 * 1000.0) - _activePlaybackStartMs;
   return fmin(_activePlaybackQueuedMs, fmax(0.0, elapsed));
@@ -368,8 +390,12 @@ static void MixCueTone(float *out, NSUInteger totalFrames, double sampleRate,
   _activePlaybackStartMs = 0;
   _activePlaybackQueuedMs = 0;
   if (_player) {
-    [_player stop];
-    [_player reset];
+    @try {
+      [_player stop];
+      [_player reset];
+    } @catch (NSException *exception) {
+      (void)exception;
+    }
   }
   if (itemId) {
     return @{ @"itemId": itemId, @"playedMs": @(floor(playedMs)) };
@@ -378,7 +404,7 @@ static void MixCueTone(float *out, NSUInteger totalFrames, double sampleRate,
 }
 
 - (void)playCueKind:(NSString *)kind {
-  if (!_cuePlayer || !_playbackFormat || !_engine.isRunning) return;
+  if (!_cuePlayer || !_playbackFormat || !_engine.isRunning || _cuePlayer.engine != _engine) return;
   const BOOL isDisconnect = [kind isEqualToString:@"disconnect"];
   const double totalSec = isDisconnect ? 0.36 : 0.16;
   const NSUInteger totalFrames = (NSUInteger)ceil(totalSec * _playbackRate);
@@ -389,16 +415,18 @@ static void MixCueTone(float *out, NSUInteger totalFrames, double sampleRate,
   float *samples = buffer.floatChannelData[0];
   memset(samples, 0, totalFrames * sizeof(float));
   if (isDisconnect) {
-    // Descending double tone matching Desktop playVoiceDisconnectCue.
     MixCueTone(samples, totalFrames, _playbackRate, 0.0, 740.0, 659.25, 0.032, 0.11, 0.22, 0.08, 0.04, 0.008);
     MixCueTone(samples, totalFrames, _playbackRate, 0.14, 587.33, 523.25, 0.032, 0.13, 0.22, 0.08, 0.04, 0.008);
   } else {
-    // Soft bell interaction note matching Desktop startCue.ts.
     MixCueTone(samples, totalFrames, _playbackRate, 0.0, 880.0, 987.77, 0.032, 0.11, 0.18, 0.065, 0.04, 0.008);
   }
-  [_cuePlayer stop];
-  [_cuePlayer scheduleBuffer:buffer completionHandler:nil];
-  [_cuePlayer play];
+  @try {
+    [_cuePlayer stop];
+    [_cuePlayer scheduleBuffer:buffer completionHandler:nil];
+    [_cuePlayer play];
+  } @catch (NSException *exception) {
+    (void)exception;
+  }
 }
 
 - (NSDictionary *)takePending {
@@ -454,20 +482,44 @@ static void MixCueTone(float *out, NSUInteger totalFrames, double sampleRate,
   _activePlaybackStartMs = 0;
   _activePlaybackQueuedMs = 0;
   _voiceProcessingActive = NO;
-  [_player stop];
-  [_cuePlayer stop];
-  [_engine stop];
+  @try {
+    [_player stop];
+  } @catch (NSException *exception) {
+    (void)exception;
+  }
+  @try {
+    [_cuePlayer stop];
+  } @catch (NSException *exception) {
+    (void)exception;
+  }
+  @try {
+    [_engine stop];
+  } @catch (NSException *exception) {
+    (void)exception;
+  }
   if (_sink) {
-    [_engine disconnectNodeInput:_sink];
-    [_engine detachNode:_sink];
+    @try {
+      [_engine disconnectNodeInput:_sink];
+      [_engine detachNode:_sink];
+    } @catch (NSException *exception) {
+      (void)exception;
+    }
     _sink = nil;
   }
   if (_player) {
-    [_engine detachNode:_player];
+    @try {
+      [_engine detachNode:_player];
+    } @catch (NSException *exception) {
+      (void)exception;
+    }
     _player = nil;
   }
   if (_cuePlayer) {
-    [_engine detachNode:_cuePlayer];
+    @try {
+      [_engine detachNode:_cuePlayer];
+    } @catch (NSException *exception) {
+      (void)exception;
+    }
     _cuePlayer = nil;
   }
   _playbackFormat = nil;

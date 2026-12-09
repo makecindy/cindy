@@ -55,7 +55,7 @@ function desktopGroupSummary(
   snapshot: Snapshot,
   mainChat: readonly Message[],
 ) {
-  const summary = projection.summary(snapshot, false, capabilities, mainChat);
+  const { avatarUrl: _avatarUrl, supportsGroupAvatar: _supportsGroupAvatar, ...summary } = projection.summary(snapshot, false, capabilities, mainChat);
   return {
     ...summary,
     ...(inactiveRoom(snapshot.room) ? {
@@ -622,7 +622,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
   function management(person: Identity, profiles: Awaited<ReturnType<typeof readLocalProfiles>> = []) {
     const statuses = new Map(profiles.map(profile => [profile.id, profile.status]));
     return createChatGroupManagement({
-      request, snapshot, recentSnapshot: snapshot, selfId: () => person.self,
+      request, snapshot, recentSnapshot: snapshot, cachedSnapshot: () => undefined, selfId: () => person.self,
       selfDeviceId: () => person.selfDeviceId, assistantActorId: () => person.assistant,
       actors: () => [...person.directory.values()], localStatus: actor => statuses.get(actor.externalId),
       capabilities: () => ({ ...person.capabilities, groupAssistant: execution?.current() === true && person.assistant !== null }),

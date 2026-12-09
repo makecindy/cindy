@@ -10,7 +10,7 @@ import { getClientEndpoint } from '../clientEndpointsService.js';
 import { getActiveAuthRealm, getCurrentUserId, getDeviceId, getRetiredDeviceIds } from '../authManager.js';
 import { serverApiFetch } from '../serverApiClient.desktop.js';
 import { outboundFetch } from '../maker-host/outbound-fetch.desktop.js';
-import { readRelaySecrets, writeRelaySecrets, relayDataPath, type RelaySecrets } from './selfHostedRelayConfig.js';
+import { readRelaySecrets, writeRelaySecrets, relayDataPath, secureStorageAvailable, invalidateRelayConfigCache, type RelaySecrets } from './selfHostedRelayConfig.js';
 import { activeSelfHostedRelay } from './selfHostedRelayRouting.js';
 import { withCrossProcessLock } from './crossProcessLock.js';
 import { isTemporaryProviderMetadataFailure } from './providerMetadataContinuity.js';
@@ -125,4 +125,29 @@ export function ensureOfficialAgentNetClient(name: string, options: { rejoin?: b
   inflight.set(key, work);
   void work.finally(() => { if (inflight.get(key) === work) inflight.delete(key); }).catch(() => undefined);
   return work;
+}
+export async function backupUnreadableOfficialAgentNetIdentity(): Promise<boolean> {
+  if (isAppSessionBoundaryPending() || activeSelfHostedRelay() || !getCurrentUserId() || !secureStorageAvailable()) return false;
+  const base = officialAgentNetBase();
+  if (!base) return false;
+  const scope = activeOwnerScopeKey(), subject = getCurrentUserId(), slot = officialAgentNetSlot(base);
+  const assertCurrent = () => {
+    if (!base || !subject || activeOwnerScopeKey() !== scope || getCurrentUserId() !== subject || isAppSessionBoundaryPending()
+      || activeSelfHostedRelay() || officialAgentNetBase() !== base) throw new Error('AGENT_NET_OWNER_CHANGED');
+  };
+  const lock = relayDataPath('secrets', slot + '.initialize.lock');
+  await fs.mkdir(path.dirname(lock), { recursive: true, mode: 0o700 });
+  assertCurrent();
+  return withCrossProcessLock(lock, { label: 'agent-net-identity', waitMs: 3000 }, async (status) => {
+    assertCurrent();
+    if (!status.held) throw new Error('AGENT_NET_IDENTITY_BUSY');
+    if (!secureStorageAvailable()) return false;
+    const file = relayDataPath('secrets', slot + '.enc');
+    if (!existsSync(file)) return false;
+    if (readRelaySecrets(slot, { fresh: true })) return false;
+    const backup = `${file}.unreadable-${Date.now()}-${randomBytes(4).toString('hex')}.bak`;
+    await fs.rename(file, backup);
+    invalidateRelayConfigCache();
+    return true;
+  });
 }

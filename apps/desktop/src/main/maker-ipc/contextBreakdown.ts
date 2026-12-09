@@ -1,4 +1,5 @@
-import { tryGetDbClient, isDbClientNotReadyError } from '../localDb/client/current.js';
+import { activeOwnerScopeKey, getActiveAppSession, isAppSessionBoundaryPending } from '../appSessionState.js';
+import { getCurrentDbClientSnapshot, tryGetDbClient, isDbClientNotReadyError } from '../localDb/client/current.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { isDeviceLinkInvoke } from '../device-link/invoke-context.js';
 import { requireString } from '../utils/ipcValidate.js';
@@ -84,7 +85,11 @@ export function registerContextBreakdownIpc(ipcMain: {
           ? (opts as ReadSessionContextBreakdownOptions)
           : undefined;
 
-      return await readSessionContextBreakdown(validSessionId, validOpts);
+      const db = getCurrentDbClientSnapshot();
+      if (isAppSessionBoundaryPending() || !db || db.userId !== getActiveAppSession().dataOwnerId) return null;
+      const owner = activeOwnerScopeKey();
+      const breakdown = await readSessionContextBreakdown(validSessionId, validOpts);
+      return isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner || getCurrentDbClientSnapshot() !== db ? null : breakdown;
     },
   );
 }

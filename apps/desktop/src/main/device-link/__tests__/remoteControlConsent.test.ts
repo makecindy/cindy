@@ -1,12 +1,120 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { RemoteControlConsent, consentDeviceName } from '../remoteControlConsent.js';
-import { promptRemoteControlConsent } from '../remoteControlConsentPrompt.js';
-import { clearControllerPlatforms, getControllerApp, setControllerPlatform } from '../controllerPlatform.js';
+import { EventEmitter } from 'node:events';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserWindow } from 'electron';
+import { REMOTE_INVOKE_ALLOWLIST } from '@cindy/device-link';
+import {
+  DEVICE_LINK_INVOKE,
+  DEVICE_LINK_PUSH,
+  type RemoteControlConsentPrompt,
+} from '../../../shared/deviceLinkIpc.js';
+import { RemoteControlConsent, consentDeviceName } from '../remoteControlConsent.js';
+import {
+  cancelRemoteControlConsentPrompts,
+  promptRemoteControlConsent,
+  registerRemoteControlConsentIpc,
+} from '../remoteControlConsentPrompt.js';
+import { clearControllerPlatforms, getControllerApp, setControllerPlatform } from '../controllerPlatform.js';
 
-const nativeDialog = vi.hoisted(() => vi.fn());
-vi.mock('electron', () => ({ dialog: { showMessageBox: nativeDialog } }));
-vi.mock('../../i18n.desktop.js', () => ({ t: (key: string) => key }));
+const promptMocks = vi.hoisted(() => ({
+  handlers: new Map<string, (event: unknown, ...args: unknown[]) => unknown>(),
+  owner: 'owner-a',
+  boundaryPending: false,
+  trustedWindow: true,
+  trustedEvent: true,
+  invalidatedListeners: new Set<() => void>(),
+}));
+
+vi.mock('electron', () => ({
+  ipcMain: {
+    handle: (channel: string, handler: (event: unknown, ...args: unknown[]) => unknown) => {
+      promptMocks.handlers.set(channel, handler);
+    },
+  },
+}));
+
+vi.mock('../../i18n.desktop.js', () => ({
+  t: (key: string) =>
+    key === 'remoteControlConsent.detail' ? '{{device}}::{{purpose}}' : key,
+}));
+
+vi.mock('../../appSessionState.js', () => ({
+  activeOwnerScopeKey: () => promptMocks.owner,
+  isAppSessionBoundaryPending: () => promptMocks.boundaryPending,
+  onAppSessionInvalidated: (listener: () => void) => {
+    promptMocks.invalidatedListeners.add(listener);
+    return () => {
+      promptMocks.invalidatedListeners.delete(listener);
+    };
+  },
+}));
+
+vi.mock('../../security/trustedAppRenderer.js', () => ({
+  isTrustedAppRendererWindow: (win: { isDestroyed?: () => boolean } | null | undefined) =>
+    Boolean(win && !win.isDestroyed?.() && promptMocks.trustedWindow),
+  assertTrustedAppRendererEvent: (event: {
+    sender?: { id?: number; mainFrame?: unknown };
+    senderFrame?: { parent?: unknown };
+  }) => {
+    if (
+      !promptMocks.trustedEvent ||
+      !event?.sender ||
+      !event.senderFrame ||
+      event.senderFrame !== event.sender.mainFrame ||
+      event.senderFrame.parent !== null
+    ) {
+      throw new Error('PERMISSION_DENIED');
+    }
+  },
+}));
+
+function makeWindow(options: { id?: number; minimized?: boolean; loading?: boolean } = {}) {
+  const send = vi.fn();
+  const mainFrame = { url: 'http://localhost:5173', parent: null as unknown };
+  const contents = Object.assign(new EventEmitter(), {
+    id: options.id ?? 10,
+    send,
+    isDestroyed: () => false,
+    isLoadingMainFrame: () => options.loading ?? false,
+    mainFrame,
+  });
+  let destroyed = false;
+  const win = Object.assign(new EventEmitter(), {
+    webContents: contents,
+    isDestroyed: () => destroyed,
+    isMinimized: () => options.minimized ?? false,
+    restore: vi.fn(),
+    show: vi.fn(),
+    focus: vi.fn(),
+    markDestroyed: () => {
+      destroyed = true;
+    },
+  });
+  return {
+    win: win as unknown as BrowserWindow & EventEmitter & {
+      restore: ReturnType<typeof vi.fn>;
+      show: ReturnType<typeof vi.fn>;
+      focus: ReturnType<typeof vi.fn>;
+      markDestroyed: () => void;
+    },
+    contents,
+    send,
+  };
+}
+
+function answerPrompt(
+  contents: { id: number; mainFrame: unknown },
+  requestId: unknown,
+  confirmed: unknown,
+  overrideEvent?: unknown,
+) {
+  const handler = promptMocks.handlers.get(DEVICE_LINK_INVOKE.REMOTE_CONTROL_CONSENT_ANSWER);
+  if (!handler) throw new Error('Consent answer IPC handler is not registered');
+  return handler(
+    overrideEvent ?? { sender: contents, senderFrame: contents.mainFrame },
+    requestId,
+    confirmed,
+  );
+}
 
 const id = '12345678-1234-1234-1234-123456789abc';
 function harness(app?: string | (() => string | undefined)) {
@@ -19,7 +127,22 @@ function harness(app?: string | (() => string | undefined)) {
   return { consent, send, prompt, enable, revoke: () => { eligible = false; }, switchAccount: () => { scope = 'owner-b'; } };
 }
 const request = () => ({ version: 1, kind: 'request', id, purpose: 'Download source', ttlMs: 45_000 });
-afterEach(() => vi.useRealTimers());
+
+beforeEach(() => {
+  promptMocks.handlers.clear();
+  promptMocks.owner = 'owner-a';
+  promptMocks.boundaryPending = false;
+  promptMocks.trustedWindow = true;
+  promptMocks.trustedEvent = true;
+  promptMocks.invalidatedListeners.clear();
+  registerRemoteControlConsentIpc();
+});
+
+afterEach(() => {
+  cancelRemoteControlConsentPrompts();
+  vi.useRealTimers();
+});
+
 describe('remote control consent', () => {
   it('retains a known App across old presence until explicitly replaced or the owner cache resets', async () => {
     clearControllerPlatforms();
@@ -45,15 +168,154 @@ describe('remote control consent', () => {
     expect(h.prompt).not.toHaveBeenCalled();
     expect(h.enable).not.toHaveBeenCalled();
   });
-  it('always parents the native dialog and never falls back to an unparented prompt', async () => {
-    const parent = { isDestroyed: () => false, isMinimized: () => false, show: vi.fn(), focus: vi.fn() } as unknown as BrowserWindow;
+  it('routes consent through WindowConfirmationBridge to the trusted main window and keeps answer IPC local-only', async () => {
+    expect(REMOTE_INVOKE_ALLOWLIST.has(DEVICE_LINK_INVOKE.REMOTE_CONTROL_CONSENT_ANSWER)).toBe(false);
+    const { win, contents, send } = makeWindow({ minimized: true });
     const abort = new AbortController();
-    nativeDialog.mockResolvedValueOnce({ response: 0 });
-    expect(await promptRemoteControlConsent(parent, 'Computer', 'Download', abort.signal)).toBe(false);
-    expect(nativeDialog).toHaveBeenCalledWith(parent, expect.objectContaining({ signal: abort.signal, cancelId: 0 }));
-    const calls = nativeDialog.mock.calls.length;
+    const pending = promptRemoteControlConsent(win, 'A-AAA-202603-22', 'Verify\nPR #16694', abort.signal);
+    expect(win.restore).toHaveBeenCalledOnce();
+    expect(win.show).toHaveBeenCalledOnce();
+    expect(win.focus).toHaveBeenCalledOnce();
+    expect(send).toHaveBeenCalledWith(
+      DEVICE_LINK_PUSH.REMOTE_CONTROL_CONSENT_REQUEST,
+      expect.objectContaining({
+        title: 'remoteControlConsent.title',
+        detail: 'A-AAA-202603-22::Verify PR #16694',
+        confirmText: 'remoteControlConsent.enable',
+        cancelText: 'remoteControlConsent.decline',
+      }),
+    );
+    const payload = send.mock.calls[0]![1] as RemoteControlConsentPrompt;
+    expect(answerPrompt(contents, payload.requestId, true)).toBe(true);
+    expect(await pending).toBe(true);
+    expect(send).toHaveBeenCalledWith(DEVICE_LINK_PUSH.REMOTE_CONTROL_CONSENT_DISMISSED, payload.requestId);
+    expect(answerPrompt(contents, payload.requestId, true)).toBe(false);
+  });
+  it('fails closed when the main window is unavailable, loading, untrusted, or switching accounts', async () => {
+    const abort = new AbortController();
     await expect(promptRemoteControlConsent(null, 'Computer', 'Download', abort.signal)).rejects.toThrow('unavailable');
-    expect(nativeDialog).toHaveBeenCalledTimes(calls);
+    const loading = makeWindow({ loading: true });
+    await expect(promptRemoteControlConsent(loading.win, 'Computer', 'Download', abort.signal)).rejects.toThrow('unavailable');
+    expect(loading.send).not.toHaveBeenCalled();
+    const untrusted = makeWindow();
+    promptMocks.trustedWindow = false;
+    await expect(promptRemoteControlConsent(untrusted.win, 'Computer', 'Download', abort.signal)).rejects.toThrow('unavailable');
+    expect(untrusted.send).not.toHaveBeenCalled();
+    promptMocks.trustedWindow = true;
+    promptMocks.boundaryPending = true;
+    await expect(promptRemoteControlConsent(untrusted.win, 'Computer', 'Download', abort.signal)).rejects.toThrow('unavailable');
+    expect(untrusted.send).not.toHaveBeenCalled();
+  });
+  it.each([
+    'abort',
+    'close',
+    'destroyed',
+    'render-process-gone',
+    'navigation',
+    'session-invalidated',
+    'cancel-all',
+  ] as const)('retires a pending Cindy consent dialog on %s and rejects late approval', async reason => {
+    const { win, contents, send } = makeWindow({ id: 21 });
+    const abort = new AbortController();
+    const pending = promptRemoteControlConsent(win, 'Computer', 'Download', abort.signal);
+    const payload = send.mock.calls[0]![1] as RemoteControlConsentPrompt;
+    if (reason === 'abort') abort.abort();
+    else if (reason === 'close') win.emit('close');
+    else if (reason === 'navigation') {
+      contents.emit('did-start-navigation', {}, 'http://localhost:5173/', false, true);
+    } else if (reason === 'session-invalidated') {
+      for (const listener of [...promptMocks.invalidatedListeners]) listener();
+    } else if (reason === 'cancel-all') {
+      cancelRemoteControlConsentPrompts();
+    } else {
+      contents.emit(reason);
+    }
+    expect(await pending).toBe(false);
+    expect(send).toHaveBeenCalledWith(DEVICE_LINK_PUSH.REMOTE_CONTROL_CONSENT_DISMISSED, payload.requestId);
+    expect(answerPrompt(contents, payload.requestId, true)).toBe(false);
+  });
+  it.each([true, false, 'expire'] as const)(
+    'keeps same-document consent pending until the original request receives %s',
+    async decision => {
+      vi.useFakeTimers();
+      const { win, contents, send } = makeWindow();
+      const h = harness();
+      h.prompt.mockImplementation((_peer, purpose, signal) =>
+        promptRemoteControlConsent(win, 'Computer', purpose, signal),
+      );
+      const settled = vi.fn();
+      const pending = h.consent.receive('other', request()).then(settled);
+      const payload = send.mock.calls[0]![1] as RemoteControlConsentPrompt;
+      await vi.advanceTimersByTimeAsync(8_000);
+      contents.emit('did-start-navigation', {}, 'http://localhost:5173/#/other', true, true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settled).not.toHaveBeenCalled();
+      expect(send).toHaveBeenCalledExactlyOnceWith(
+        DEVICE_LINK_PUSH.REMOTE_CONTROL_CONSENT_REQUEST,
+        payload,
+      );
+      expect(h.send).not.toHaveBeenCalled();
+      expect(h.enable).not.toHaveBeenCalled();
+      if (decision === 'expire') {
+        await vi.advanceTimersByTimeAsync(36_999);
+        expect(settled).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+      } else {
+        expect(answerPrompt(contents, payload.requestId, decision)).toBe(true);
+      }
+      await pending;
+      expect(h.enable).toHaveBeenCalledTimes(decision === true ? 1 : 0);
+      expect(h.send).toHaveBeenCalledExactlyOnceWith(
+        'other',
+        expect.objectContaining({
+          id,
+          result: decision === 'expire' ? 'expired' : decision ? 'enabled' : 'declined',
+        }),
+      );
+      expect(send).toHaveBeenLastCalledWith(
+        DEVICE_LINK_PUSH.REMOTE_CONTROL_CONSENT_DISMISSED,
+        payload.requestId,
+      );
+      expect(answerPrompt(contents, payload.requestId, true)).toBe(false);
+    },
+  );
+  it('preserves consent across subframe navigation but cancels a later main-frame document navigation', async () => {
+    const { win, contents, send } = makeWindow();
+    const pending = promptRemoteControlConsent(win, 'Computer', 'Download', new AbortController().signal);
+    const settled = vi.fn();
+    void pending.then(settled);
+    const payload = send.mock.calls[0]![1] as RemoteControlConsentPrompt;
+    contents.emit('did-start-navigation', {}, 'http://localhost:5173/#/other', true, true);
+    contents.emit('did-start-navigation', {}, 'https://example.com/', false, false);
+    await Promise.resolve();
+    expect(settled).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledTimes(1);
+    contents.emit('did-start-navigation', {}, 'http://localhost:5173/', false, true);
+    expect(await pending).toBe(false);
+    expect(send).toHaveBeenLastCalledWith(DEVICE_LINK_PUSH.REMOTE_CONTROL_CONSENT_DISMISSED, payload.requestId);
+    expect(answerPrompt(contents, payload.requestId, true)).toBe(false);
+  });
+  it('rejects subframe, foreign window, malformed, and boundary-pending consent answers', async () => {
+    const { win, contents, send } = makeWindow({ id: 31 });
+    const foreign = makeWindow({ id: 99 });
+    const abort = new AbortController();
+    const pending = promptRemoteControlConsent(win, 'Computer', 'Download', abort.signal);
+    const payload = send.mock.calls[0]![1] as RemoteControlConsentPrompt;
+    expect(() =>
+      answerPrompt(contents, payload.requestId, true, {
+        sender: contents,
+        senderFrame: { ...contents.mainFrame, parent: contents.mainFrame },
+      }),
+    ).toThrow('PERMISSION_DENIED');
+    expect(answerPrompt(foreign.contents, payload.requestId, true)).toBe(false);
+    expect(answerPrompt(contents, payload.requestId, 'true')).toBe(false);
+    expect(answerPrompt(contents, '', true)).toBe(false);
+    expect(answerPrompt(contents, 'unknown-request', true)).toBe(false);
+    promptMocks.boundaryPending = true;
+    expect(answerPrompt(contents, payload.requestId, true)).toBe(false);
+    promptMocks.boundaryPending = false;
+    expect(answerPrompt(contents, payload.requestId, false)).toBe(true);
+    expect(await pending).toBe(false);
   });
   it('uses the device ID when the received name is missing or empty after sanitizing', () => {
     for (const name of [undefined, '', ' \n\u202e\u200b ']) {
@@ -88,7 +350,7 @@ describe('remote control consent', () => {
     decide(true); await pending;
     expect(h.enable).not.toHaveBeenCalled();
   });
-  it('expires and admits another computer even when the native dialog never settles', async () => {
+  it('expires and admits another computer even when the consent prompt never settles', async () => {
     vi.useFakeTimers(); const h = harness();
     h.prompt.mockImplementationOnce(() => new Promise(() => {}));
     const pending = h.consent.receive('other', request());

@@ -7,6 +7,7 @@ import { remoteProjectsStore } from '../../../device-link/remoteProjectsStore';
 vi.mock('../../../device-link/refreshRemoteSessions', { spy: true });
 
 import {
+  flushPendingRemoteScheduleRunReads,
   formatScheduleReadSyncError,
   markAllScheduleRunsReadAndSync,
   markScheduleRunReadAndSync,
@@ -14,6 +15,7 @@ import {
   subscribeDeviceScheduleRunReadSync,
   subscribeScheduleRunReadSync,
 } from '../scheduleRunReadSync';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
 function stubScheduleApi(overrides: {
   markRunRead?: ReturnType<typeof vi.fn>;
@@ -28,6 +30,7 @@ function stubScheduleApi(overrides: {
 }
 
 afterEach(() => {
+  remoteProjectsStore.resetScheduleRunReadQueueForTests();
   remoteProjectsStore.clear();
   delete (window as unknown as { electronAPI?: unknown }).electronAPI;
 });
@@ -196,6 +199,57 @@ it('reports a rejected refresh without losing a prior write error', async () => 
   await expect(markScheduleRunsReadAndSync(['remote-run'], 'remote-device')).resolves.toEqual({
     processed: [], failed: ['remote-run'], firstError: 'write failed',
   });
+});
+
+it('optimistically clears remote schedule unread rows at 0ms, queues transient offline errors for reconnect replay, and reverts permanent errors', async () => {
+  setDataOwnerGeneration('acct-sched', 1);
+  remoteProjectsStore.setDeviceSessions('remote-device', 'Studio', [{ id: 'sched-sess' } as never]);
+  const readHandle = remoteProjectsStore.beginDeviceScheduleIndexRead('remote-device');
+  readHandle.commit(new Map([
+    ['sched-sess', {
+      scheduleId: 'sched-1',
+      scheduleName: 'Daily',
+      unreadRunIds: ['run-offline', 'run-perm'],
+      hasUnreadRun: true,
+      unreadFailedRunIds: [],
+      hasUnreadFailedRun: false,
+    }],
+  ]));
+  readHandle.release();
+
+  let resolveOffline!: () => void;
+  let rejectOffline!: (err: Error) => void;
+  let rejectPerm!: (err: Error) => void;
+  const invoke = vi.fn((_device: string, channel: string, args: unknown[]) => {
+    if (channel === 'maker:schedule:mark-run-read' && args[0] === 'run-offline') {
+      return new Promise<void>((resolve, reject) => { resolveOffline = resolve; rejectOffline = reject; });
+    }
+    if (channel === 'maker:schedule:mark-run-read' && args[0] === 'run-perm') {
+      return new Promise<void>((_resolve, reject) => { rejectPerm = reject; });
+    }
+    return Promise.resolve({ runs: [] });
+  });
+  stubScheduleApi({});
+  Object.assign(window.electronAPI, { deviceLink: { invoke } });
+  vi.mocked(refreshRemoteScheduleMirror).mockResolvedValue({ result: 'ok' });
+
+  const pendingPromise = markScheduleRunsReadAndSync(['run-offline', 'run-perm'], 'remote-device');
+  expect(remoteProjectsStore.getSessionScheduleInfo('sched-sess', 'remote-device')?.unreadRunIds).toEqual([]);
+  expect(remoteProjectsStore.getSessionScheduleInfo('sched-sess', 'remote-device')?.hasUnreadRun).toBe(false);
+
+  rejectOffline(new Error('[DEVICE_OFFLINE] studio offline'));
+  rejectPerm(new Error('permission denied'));
+  await pendingPromise;
+
+  expect(remoteProjectsStore.getSessionScheduleInfo('sched-sess', 'remote-device')?.unreadRunIds).toEqual(['run-perm']);
+  expect(remoteProjectsStore.getPendingScheduleRunReads('remote-device')).toEqual(['run-offline']);
+
+  invoke.mockClear();
+  invoke.mockResolvedValue(undefined);
+  await flushPendingRemoteScheduleRunReads('remote-device');
+  expect(invoke).toHaveBeenCalledWith('remote-device', 'maker:schedule:mark-run-read', ['run-offline']);
+  expect(remoteProjectsStore.getPendingScheduleRunReads('remote-device')).toEqual([]);
+  void resolveOffline;
 });
 
 it('notifies device-scoped subscribers with owning deviceId without waking local listeners on remote reads', async () => {

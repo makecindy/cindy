@@ -12,6 +12,11 @@ import {
 } from '../../shared/navigationGestures';
 
 const SIDE_BUTTON_DEDUP_MS = 120;
+const MODIFIER_ONLY_KEYS = new Set(['Meta', 'Control', 'Alt', 'Shift']);
+
+function isInterruptingShortcut(event: KeyboardEvent): boolean {
+  return (event.ctrlKey || event.metaKey || event.altKey) && !MODIFIER_ONLY_KEYS.has(event.key);
+}
 
 export interface UseHorizontalSwipeNavigationOptions {
   enabled?: boolean;
@@ -98,6 +103,10 @@ export function useHorizontalSwipeNavigation(
     const onMouseDownOrAuxClick = (event: MouseEvent): void => {
       if (mouseButtonToNavigationDirection(event.button) !== null) {
         event.preventDefault();
+        return;
+      }
+      if (event.type === 'mousedown') {
+        gesture.interrupt();
       }
     };
 
@@ -109,12 +118,22 @@ export function useHorizontalSwipeNavigation(
     };
 
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.defaultPrevented) return;
-      const direction = hardwareKeyToNavigationDirection(event.key);
-      if (!direction) return;
-      if (trigger(direction, true)) {
-        event.preventDefault();
+      if (!event.defaultPrevented) {
+        const direction = hardwareKeyToNavigationDirection(event.key);
+        if (direction) {
+          if (trigger(direction, true)) {
+            event.preventDefault();
+          }
+          return;
+        }
       }
+      if (isInterruptingShortcut(event)) {
+        gesture.interrupt();
+      }
+    };
+
+    const onInterrupt = (): void => {
+      gesture.interrupt();
     };
 
     const onBlur = (): void => {
@@ -157,6 +176,10 @@ export function useHorizontalSwipeNavigation(
     window.addEventListener('auxclick', onMouseDownOrAuxClick, true);
     window.addEventListener('mouseup', onMouseUp, true);
     window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('paste', onInterrupt, true);
+    window.addEventListener('cut', onInterrupt, true);
+    window.addEventListener('copy', onInterrupt, true);
+    window.addEventListener('compositionstart', onInterrupt, true);
     window.addEventListener('blur', onBlur);
 
     return () => {
@@ -168,6 +191,10 @@ export function useHorizontalSwipeNavigation(
       window.removeEventListener('auxclick', onMouseDownOrAuxClick, true);
       window.removeEventListener('mouseup', onMouseUp, true);
       window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('paste', onInterrupt, true);
+      window.removeEventListener('cut', onInterrupt, true);
+      window.removeEventListener('copy', onInterrupt, true);
+      window.removeEventListener('compositionstart', onInterrupt, true);
       window.removeEventListener('blur', onBlur);
       setIndicator(null);
     };

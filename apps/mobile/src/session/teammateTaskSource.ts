@@ -27,8 +27,10 @@ export function taskTeammateOptions(rows: readonly HostedRemoteCollectionItem[],
   return [...options.values()];
 }
 
-export function taskTeammateId(session: Pick<RemoteSession, 'taskTeammate' | 'companion'>): string | undefined {
-  return session.taskTeammate?.id ?? session.companion?.id ?? undefined;
+export function taskTeammateId(
+  session: Pick<RemoteSession, 'taskTeammate' | 'companion' | 'createdBySession'>,
+): string | undefined {
+  return session.taskTeammate?.id ?? session.companion?.id ?? session.createdBySession?.botId ?? undefined;
 }
 
 export function isTeammateTask(session: Pick<RemoteSession, 'source' | 'companion'>): boolean {

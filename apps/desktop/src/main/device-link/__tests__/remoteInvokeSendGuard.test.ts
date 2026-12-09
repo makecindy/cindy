@@ -2,12 +2,13 @@ import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
-import { DL_REMOTE_TERMINAL_CHANNEL, DeviceLinkError, FILE_PEER_CHANNEL, ProviderShareScopeChangedError, parseProviderSharePeer, providerShareHostPeer, type DeviceLinkClient } from '@cindy/device-link';
+import { DL_REMOTE_TERMINAL_CHANNEL, DL_VOICE_CALL_CHANNEL, DeviceLinkError, FILE_PEER_CHANNEL, ProviderShareScopeChangedError, parseProviderSharePeer, providerShareHostPeer, type DeviceLinkClient, type InvokeResultPayload } from '@cindy/device-link';
 import { routeSessionPeers, type AgentNetSessionLinks } from '@cindy/agent-net';
 import { ServerApiError } from '../../serverApiClient';
 import { ensureInvokeLinkReady, invokeWithClosedLinkRecovery } from '../linkRecovery';
 import { RemoteAgentRunClient, RemoteAgentPoller, remoteAgentInvoker } from '../../remote-agent/controller/runClient';
-import { isTemporaryProviderMetadataFailure } from '../providerMetadataContinuity';
+import { invalidateProviderMetadataContinuity, invokeProviderMetadataContinuity, isTemporaryProviderMetadataFailure } from '../providerMetadataContinuity';
+import { LIVE_SHARE_CATALOG_REQUEST, isLiveShareCatalogRead } from '../../../shared/controlledModelCatalog';
 import { isShareAvailabilityRead, projectShareAvailabilityRead } from '../providerShareAvailabilityModels';
 import { createOrcaCatalogAuthority } from '../orcaCatalogAuthority.js';
 import { DEVICE_LINK_PUSH } from '../../../shared/deviceLinkIpc';
@@ -28,8 +29,9 @@ type PeerInvoke = (peer: string, channel: string, args: unknown[]) => Promise<un
 function loadAdapters(overrides: Record<string, unknown>) {
   const epochs = overrides.openLinkCloseEpochs as Map<string, number> ?? new Map<string, number>();
   const dependencies = {
-    DeviceLinkError, ServerApiError, DL_REMOTE_TERMINAL_CHANNEL, FILE_PEER_CHANNEL, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
+    DeviceLinkError, ServerApiError, DL_REMOTE_TERMINAL_CHANNEL, DL_VOICE_CALL_CHANNEL, FILE_PEER_CHANNEL, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
     parseProviderSharePeer, providerShareHostPeer,
+    isLiveShareCatalogRead,
     parseProviderShareAgentDeviceId: (id: string) => id.startsWith('share:') ? id.slice(6) : null,
     findReceivedShareForExecution: () => null,
     activeOwnerScopeKey: () => 'owner', isAppSessionBoundaryPending: () => false,
@@ -72,6 +74,26 @@ function loadAdapters(overrides: Record<string, unknown>) {
 
 const loadRemoteInvoke = (overrides: Record<string, unknown>) => loadAdapters(overrides).remoteInvoke;
 const loadBackgroundInvoke = (overrides: Record<string, unknown>) => loadAdapters(overrides).remoteBackgroundInvoke;
+
+it.each(['direct', 'daemon'] as const)('forwards handoff write receipts through remoteInvoke (%s)', async transport => {
+  const written = vi.fn();
+  const invoke = vi.fn<DeviceLinkClient['invoke']>(async (_peer, _payload, _timeout, options) => {
+    options?.preSend?.();
+    options?.onRequestWritten?.();
+    throw Object.assign(new DeviceLinkError('LINK_NOT_OPEN', 'lost after write'), { inFlight: true });
+  });
+  const reopen = vi.fn();
+  const remoteInvoke = loadRemoteInvoke({
+    client: { invoke }, invokeOutboundViaRemoteDaemon: invoke,
+    isDelegatedToLiveDaemon: () => transport === 'daemon', daemonOutboundLinks: new Set(['peer']), openRemoteLink: reopen,
+  });
+  await expect(remoteInvoke('peer', 'maker:session:handoff', [{}], {
+    preSend: () => {}, onRequestWritten: written,
+  })).rejects.toMatchObject({ inFlight: true });
+  expect(written).toHaveBeenCalledOnce();
+  expect(invoke).toHaveBeenCalledOnce();
+  expect(reopen).not.toHaveBeenCalled();
+});
 
 it.each(['signal', 'stop'] as const)('preserves shared input delivery across %s at the dispatch boundary', async cancel => {
   for (const phase of ['queued', 'sent'] as const) {
@@ -196,6 +218,36 @@ it.each(['result', 'throw', 'cross-region'])(
     expect(read).toHaveBeenCalledExactlyOnceWith('share');
   },
 );
+
+it.each(['same-region', 'cross-region'])('reaches the standby instead of a warm owner snapshot (%s)', async region => {
+  invalidateProviderMetadataContinuity();
+  const marked = { ...standbyCatalog, providerContinuity: { stale: false, remainingMs: 60_000 } };
+  const offline = new DeviceLinkError('DEVICE_OFFLINE', 'owner unreachable');
+  const owner = vi.fn<(args: unknown[]) => Promise<InvokeResultPayload>>()
+    .mockResolvedValueOnce({ ok: true, result: marked })
+    .mockRejectedValue(offline);
+  const standby = vi.fn(async () => standbyCatalog);
+  const send = vi.fn((_peer: string, { args }: { args: unknown[] }) => owner(args));
+  const crossRegionInvoke = (peer: string, channel: string, args: unknown[], _timeout: number,
+    options?: { liveProviderMetadata?: true }) => options?.liveProviderMetadata
+    ? owner(args)
+    : invokeProviderMetadataContinuity(peer, channel, args, () => owner(args));
+  const read = loadBackgroundInvoke({
+    getReceivedShares: () => [receivedShare], invokeProviderMetadataContinuity, readShareAvailabilityCatalog: standby,
+    client: { invoke: send }, crossRegionInvoke, isCrossRegionProviderShareTarget: () => region === 'cross-region',
+  });
+  try {
+    await expect(read(sharePeer, 'maker:provider:list', [])).resolves.toMatchObject({ result: { providerContinuity: { stale: false } } });
+    await expect(read(sharePeer, 'maker:agent:status', ['codex'])).rejects.toBe(offline);
+    await expect(read(sharePeer, 'maker:provider:list', [])).resolves.toMatchObject({ result: { providerContinuity: { stale: false } } });
+    expect(standby).not.toHaveBeenCalled();
+    await expect(read(sharePeer, 'maker:provider:list', [LIVE_SHARE_CATALOG_REQUEST])).resolves.toEqual({ ok: true, result: standbyCatalog });
+    expect(owner.mock.calls).toEqual([[[]], [['codex']], [[]]]);
+    expect(standby).toHaveBeenCalledExactlyOnceWith('share');
+  } finally {
+    invalidateProviderMetadataContinuity();
+  }
+});
 
 it.each(['maker:get-capabilities', 'maker:list-available-agents'])(
   'keeps the picker usable after its companion read fails (%s)', async channel => {
@@ -538,7 +590,7 @@ it.each([
     const epochs = new Map<string, number>();
     let onlineWaitCount = 0;
     const dependencies = {
-      DeviceLinkError, ServerApiError, DL_REMOTE_TERMINAL_CHANNEL, FILE_PEER_CHANNEL, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
+      DeviceLinkError, ServerApiError, DL_REMOTE_TERMINAL_CHANNEL, DL_VOICE_CALL_CHANNEL, FILE_PEER_CHANNEL, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
       parseProviderSharePeer, providerShareHostPeer,
       parseProviderShareAgentDeviceId: () => null,
       findReceivedShareForExecution: () => null,
@@ -733,7 +785,7 @@ it.each(['revoked', 'closed', 'valid'] as const)(
     const epochs = new Map<string, number>();
     let authorized = true;
     const dependencies = {
-      DeviceLinkError, ServerApiError, DL_REMOTE_TERMINAL_CHANNEL, FILE_PEER_CHANNEL, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
+      DeviceLinkError, ServerApiError, DL_REMOTE_TERMINAL_CHANNEL, DL_VOICE_CALL_CHANNEL, FILE_PEER_CHANNEL, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
       parseProviderSharePeer, providerShareHostPeer,
       parseProviderShareAgentDeviceId: () => null,
       findReceivedShareForExecution: () => null,
@@ -845,7 +897,7 @@ it.each(['both-valid', 'first-revoked', 'both-revoked'] as const)(
     const epochs = new Map<string, number>();
     let waitCalls = 0;
     const dependencies = {
-      DeviceLinkError, ServerApiError, DL_REMOTE_TERMINAL_CHANNEL, FILE_PEER_CHANNEL, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
+      DeviceLinkError, ServerApiError, DL_REMOTE_TERMINAL_CHANNEL, DL_VOICE_CALL_CHANNEL, FILE_PEER_CHANNEL, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
       parseProviderSharePeer, providerShareHostPeer,
       parseProviderShareAgentDeviceId: () => null,
       findReceivedShareForExecution: () => null,
@@ -985,7 +1037,7 @@ it.each(['open-revoked', 'invoke-revoked', 'valid'] as const)(
 
     const epochs = new Map<string, number>();
     const dependencies = {
-      DeviceLinkError, ServerApiError, DL_REMOTE_TERMINAL_CHANNEL, FILE_PEER_CHANNEL, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
+      DeviceLinkError, ServerApiError, DL_REMOTE_TERMINAL_CHANNEL, DL_VOICE_CALL_CHANNEL, FILE_PEER_CHANNEL, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
       parseProviderSharePeer, providerShareHostPeer,
       parseProviderShareAgentDeviceId: () => null,
       findReceivedShareForExecution: () => null,
@@ -1062,3 +1114,22 @@ it.each(['open-revoked', 'invoke-revoked', 'valid'] as const)(
     }
   },
 );
+
+it('refuses to reopen a closed link for remote voice call end cleanup', async () => {
+  const openRemoteLink = vi.fn();
+  const invoke = vi.fn();
+  const remoteInvoke = loadRemoteInvoke({
+    openRemoteLink,
+    client: {
+      isLinkReady: () => false,
+      needsLinkRecovery: () => true,
+      invoke,
+    },
+  });
+
+  await expect(
+    remoteInvoke('peer-voice', DL_VOICE_CALL_CHANNEL, [{ op: 'end', callId: 'call-1' }]),
+  ).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+  expect(openRemoteLink).not.toHaveBeenCalled();
+  expect(invoke).not.toHaveBeenCalled();
+});

@@ -31,6 +31,7 @@ export interface PluginDetailHeroProps {
   onReviews?: MouseEventHandler<HTMLButtonElement>;
   origin?: PluginPresentationOrigin;
   publisherKind?: PluginMarketItem['publisherKind'];
+  organizationAdopted?: boolean;
   installationPending?: boolean;
   iconContainerRef?: Ref<HTMLSpanElement>;
   iconDataUrl?: string;
@@ -55,6 +56,7 @@ export function PluginDetailHero({
   onReviews,
   origin,
   publisherKind,
+  organizationAdopted,
   installationPending,
   iconContainerRef,
   iconDataUrl,
@@ -177,7 +179,7 @@ export function PluginDetailHero({
               {identityLabel ? (
                 <span className="min-w-0 text-15 leading-[1.467] text-[var(--text-secondary)] [overflow-wrap:anywhere]">{identityLabel}</span>
               ) : null}
-              <PluginPublisherBadge origin={origin} kind={publisherKind} />
+              <PluginPublisherBadge origin={origin} kind={publisherKind} organizationAdopted={organizationAdopted} />
             </div>
           </div>
           <div className="plugin-detail-identity-controls" style={WINDOW_NO_DRAG_STYLE}>

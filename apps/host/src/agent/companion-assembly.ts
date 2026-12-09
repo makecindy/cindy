@@ -70,6 +70,7 @@ export function createHostCompanionAssembly(ports: {
   onProfileChanged?(botId: string): void;
   changed(): void;
   accountPreferenceChanged: RuntimePorts['accountPreferenceChanged'];
+  accountChangesResumed: RuntimePorts['accountChangesResumed'];
   log: CompanionLog;
   media?: RuntimePorts['media'];
 }) {
@@ -215,6 +216,7 @@ export function createHostCompanionAssembly(ports: {
         readDelivery: local.readDelivery,
         changed: ports.changed,
         accountPreferenceChanged: key => { if (current()) ports.accountPreferenceChanged(key); },
+        accountChangesResumed: missed => { if (current()) ports.accountChangesResumed(missed); },
         async removeRetired(botId, assertRetired) {
           await local.removeRetired(botId, assertRetired);
           if (!current()) return;

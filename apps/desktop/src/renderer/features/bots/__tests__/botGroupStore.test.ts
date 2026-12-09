@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { BotGroupChangedPayload, BotGroupDetail, BotGroupSummary } from '../../../../shared/botGroupChat';
-import { getBotGroupListSnapshot, refreshBotGroups, resetBotGroupStoreForTests, startBotGroupSync, subscribeBotGroups, syncBotGroupSummaryFromDetail } from '../botGroupStore';
+import type { BotGroupChangedPayload, BotGroupDetail, BotGroupSummary, BotGroupThreadSummary } from '../../../../shared/botGroupChat';
+import { applyOptimisticBotGroupMainRead, applyOptimisticBotGroupThreadRead, getBotGroupListSnapshot, refreshBotGroups, resetBotGroupStoreForTests, startBotGroupSync, subscribeBotGroups, subscribeOptimisticBotGroupThreadRead, syncBotGroupSummaryFromDetail } from '../botGroupStore';
+import { beginBotGroupDetailRead, cachedBotGroupDetail } from '../botGroupDetailCache';
 import { getAllDraftAttachmentUrls, getDraft, saveDraft } from '@/lib/composerDraftStore';
 import { botGroupThreadDraftKey } from '../botGroupAttachments';
 import { getBotLastReadAt, markBotRead, resetBotReadStateForTests, startBotReadStateSync, getBotReadStateSyncStatus } from '../botReadState';
@@ -13,6 +14,7 @@ vi.mock('@/contexts/dataOwnerGeneration', () => ({
   getDataOwnerGeneration: () => ({ dataOwnerId: 'owner', generation: dataOwner.generation }),
   isDataOwnerGenerationCurrent: (owner: { generation: number }) => owner.generation === dataOwner.generation,
   isDataOwnerPushCurrent: () => true,
+  subscribeDataOwnerGeneration: () => () => {},
 }));
 
 const summary = (name: string): BotGroupSummary => ({
@@ -52,6 +54,38 @@ afterEach(() => {
 });
 
 describe('group list mirror', () => {
+  it.each([6, 99])('updates read markers without guessing the group count from a partial thread and a count of %s', async count => {
+    const group = { ...summary('Group'), serverUnread: { count, mentioned: true } };
+    const thread: BotGroupThreadSummary = {
+      rootId: 'thread', rootAuthorName: 'Peer', rootAuthorBotId: null, rootText: 'Topic',
+      replyCount: 10, unread: { count: 10, mentioned: true }, following: false, lastReply: null,
+    };
+    const detail: BotGroupDetail = { ...group, messages: [], hasMoreBefore: true, readSequence: '1',
+      round: { status: 'idle', speakers: [], canContinue: false }, plans: [], threads: [thread] };
+    listBotGroups.mockResolvedValue({ ok: true, groups: [group] });
+    refreshBotGroups();
+    await vi.advanceTimersByTimeAsync(0);
+    beginBotGroupDetailRead({ dataOwnerId: 'owner', generation: 1 }, 'g1', false)(detail);
+    const cleared = vi.fn();
+    const stop = subscribeOptimisticBotGroupThreadRead(cleared);
+    try {
+      const settle = applyOptimisticBotGroupMainRead('g1', '3');
+      expect(cachedBotGroupDetail('g1', false)?.readSequence).toBe('3');
+      expect(getBotGroupListSnapshot().groups[0]?.serverUnread).toEqual(group.serverUnread);
+      settle(false);
+      expect(cachedBotGroupDetail('g1', false)?.readSequence).toBe('1');
+      applyOptimisticBotGroupThreadRead('g1', 'thread');
+      expect(cleared).toHaveBeenCalledExactlyOnceWith('g1', 'thread');
+      expect(cachedBotGroupDetail('g1', false)?.threads?.[0]?.unread).toEqual({ count: 0, mentioned: false });
+      expect(getBotGroupListSnapshot().groups[0]?.serverUnread).toEqual(group.serverUnread);
+      const projected = { count: count === 99 ? 99 : 5, mentioned: false };
+      listBotGroups.mockResolvedValue({ ok: true, groups: [{ ...group, serverUnread: projected }] });
+      refreshBotGroups();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getBotGroupListSnapshot().groups[0]?.serverUnread).toEqual(projected);
+    } finally { stop(); }
+  });
+
   it('retains a newly discovered group acknowledgement across a stale list and hiding another group', async () => {
     resetBotReadStateForTests();
     const reads = botReadStateFixture();

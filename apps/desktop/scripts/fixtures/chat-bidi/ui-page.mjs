@@ -41,6 +41,10 @@ export default {
     'src/renderer/contexts/AuthContext': { partial: 'export const useAuth = () => ({ user: { id: "bidi-fixture" } }); export const useOptionalDataOwnerGeneration = () => 0;' },
   },
   cases: {
+    'numbered-paste': {
+      about: '#17090: keep sibling markers aligned when pasting a sent message into a task composer',
+      data: { source: '1、交付清单 2026/12/11\n  （1）第一项 2026/12/11\n  （2)第二项 2026/12/11\n\n2、验收 2026/12/11' },
+    },
     default: { about: '#10114: independent RTL/LTR paragraphs, code, stream and editable text' },
     sources: { about: '#10188: expanded teammate letters and long IM message bodies retain paragraph direction and selection' },
     lists: { about: '#10188: typed/restored composer lists keep each marker beside its mixed-direction item' },
@@ -52,6 +56,56 @@ export default {
     },
   },
   async check(page, ui) {
+    if (ui.case === 'numbered-paste') {
+      const source = ui.data.source;
+      const body = page.locator('[data-selection-quote-body]');
+      const editor = page.locator('.ProseMirror');
+      await editor.evaluate(node => node.addEventListener('paste', event => {
+        node.dataset.pastedPlain = event.clipboardData.getData('text/plain');
+      }, { once: true, capture: true }));
+      const selected = await body.evaluate(node => {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        const selection = getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+        return selection.toString();
+      });
+      assert.equal(selected, source);
+      const modifier = process.platform === 'darwin' ? 'Meta' : 'Control';
+      await page.keyboard.press(modifier + '+c');
+      await editor.focus();
+      await page.keyboard.press(modifier + '+v');
+      assert.equal(await editor.getAttribute('data-pasted-plain'), source);
+      await page.waitForFunction(expected => document.querySelector('[data-testid="draft"]').textContent === expected, source);
+      const columns = await editor.evaluate(node => {
+        const markers = [...node.textContent.matchAll(/[12]、|（[12][）)]/g)];
+        const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+        const positions = [];
+        let start = 0;
+        while (walker.nextNode()) {
+          const leaf = walker.currentNode;
+          for (const marker of markers) {
+            const offset = marker.index - start;
+            if (offset < 0 || offset >= leaf.length) continue;
+            const range = document.createRange();
+            range.setStart(leaf, offset);
+            range.setEnd(leaf, offset + 1);
+            positions.push(range.getBoundingClientRect().left);
+          }
+          start += leaf.length;
+        }
+        return positions;
+      });
+      await ui.capture('paste');
+      await editor.press('Enter');
+      await page.waitForFunction(expected => document.querySelector('[data-testid="sent"]').textContent === expected, source);
+      assert.equal(columns.length, 4);
+      assert.equal(columns[0], columns[3], 'Top-level items should start in the same column');
+      assert.equal(columns[1], columns[2], 'Nested items should start in the same column');
+      assert.ok(columns[1] > columns[0], 'Nested items should retain their leading spaces');
+      return;
+    }
     const rtl = 'سلام، فایل index.html با API 123 آماده است.';
     const english = 'English paragraph: API 123 and https://example.com/docs.';
     if (ui.case === 'long-inline-code') {

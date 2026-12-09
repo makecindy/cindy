@@ -3,7 +3,10 @@ import { describe, expect, it } from 'vitest';
 import {
   authorizeSharedTaskOperation as authorize,
   parseSharedTaskSnapshot as parse,
-  isSharedTaskAttachment, sharedTaskTopics,
+  isSharedTaskAttachment,
+  SHARED_TASK_MAX_GUESTS,
+  SHARED_TASK_MAX_SNAPSHOT_GUESTS,
+  sharedTaskTopics,
 } from '../sharedTask.js';
 import { buildAttachmentOssRef } from '../attachmentOssRef.js';
 
@@ -122,13 +125,25 @@ describe('sharedTask authority decoding', () => {
       .toMatchObject({ allowed: true, memberId: 'member-b' });
     expect(authorize(parsed, { accountId: 'outsider', deviceId: 'phone-a' }, 'session-1', 'history.read').allowed).toBe(false);
   });
-  it('counts members by account while permitting multiple devices for a member', () => {
-    expect(parse(snapshot()).guests).toHaveLength(2);
-    const input = snapshot();
-    input.guests.push(
-      { memberId: 'member-c', accountId: 'guest-c', version: 1, deviceIds: [] },
-      { memberId: 'member-d', accountId: 'guest-d', version: 1, deviceIds: [] },
-    );
-    expect(() => parse(input)).toThrow();
+  it('accepts up to 10 guests and decouples the snapshot anti-DoS cap from the admission quota', () => {
+    expect(SHARED_TASK_MAX_GUESTS).toBe(10);
+    expect(SHARED_TASK_MAX_SNAPSHOT_GUESTS).toBe(64);
+    const makeGuests = (count: number) => Array.from({ length: count }, (_, index) => ({
+      memberId: `member-${index + 1}`,
+      accountId: `guest-${index + 1}`,
+      version: 1,
+      deviceIds: [`phone-${index + 1}`, `desktop-${index + 1}`],
+    }));
+
+    const tenGuestSnapshot = parse({ ...snapshot(), guests: makeGuests(SHARED_TASK_MAX_GUESTS) });
+    expect(tenGuestSnapshot.guests).toHaveLength(10);
+    expect(authorize(tenGuestSnapshot, { accountId: 'guest-10', deviceId: 'desktop-10' }, 'session-1', 'history.read'))
+      .toMatchObject({ allowed: true, role: 'guest', memberId: 'member-10' });
+
+    const maxSnapshot = parse({ ...snapshot(), guests: makeGuests(SHARED_TASK_MAX_SNAPSHOT_GUESTS) });
+    expect(maxSnapshot.guests).toHaveLength(SHARED_TASK_MAX_SNAPSHOT_GUESTS);
+
+    expect(() => parse({ ...snapshot(), guests: makeGuests(SHARED_TASK_MAX_SNAPSHOT_GUESTS + 1) }))
+      .toThrow('Invalid sharedTask guests');
   });
 });

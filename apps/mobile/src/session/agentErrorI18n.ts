@@ -1,6 +1,7 @@
 import { parseOutputLimitDetails, isReasoningDominatedOutputLimit } from '@cindy/maker-shared';
 import { isContextOverflowErrorMessage, isContextOverflowReason } from '@cindy/maker-shared/context-overflow-error';
 import {
+  UPSTREAM_SERVER_ERROR_REASON,
   isAcpAccountLicenseRequiredError,
   isAcpPluginUpdateInterruption,
   isAcpAccountVerificationRequiredError,
@@ -49,7 +50,7 @@ export function isTransientRetryableAgentError(message: string, reason?: unknown
   if (isProviderSafetyRefusalError(message, reasonStr)) return false;
   if (parseGeminiInputRateLimit(message) !== null) return false;
   if (localizeSubscriptionAccountError(message, i18n.t, i18n.resolvedLanguage ?? i18n.language)) return false;
-  return reasonStr === 'UPSTREAM_OVERLOADED' || reasonStr === 'acp-overloaded'
+  return reasonStr === UPSTREAM_SERVER_ERROR_REASON || reasonStr === 'UPSTREAM_OVERLOADED' || reasonStr === 'acp-overloaded'
     || isTlsCertificateError(message, reasonStr)
     || isMobileStreamInterruptedError(message, reasonStr)
     || isMobileOverloadError(message, reasonStr)
@@ -194,6 +195,10 @@ export function localizeAgentError(
   }
   if (message.startsWith('provider-rejected-before-dispatch:')) return null;
   if (isTlsCertificateError(message, reason)) return i18n.t('session.tail.certificateError');
+  if (reason === UPSTREAM_SERVER_ERROR_REASON) {
+    return provider ? i18n.t('session.tail.upstreamServerErrorWithProvider', { provider })
+      : i18n.t('session.tail.upstreamServerError');
+  }
   if (isMobileStreamInterruptedError(message, reason)) {
     return provider
       ? i18n.t(retry ? 'session.tail.streamInterruptedRetryWithProvider' : 'session.tail.streamInterruptedWithProvider', { provider })

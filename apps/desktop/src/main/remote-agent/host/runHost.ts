@@ -187,7 +187,7 @@ export interface HostedStartInput {
   guest?: boolean;
   guestHome?: string;
   guestProvider?: { providerId: string; modelIds: string[]; routeToken: string };
-  controllerManagedSkills?: { claudePluginRoots: string[] };
+  controllerManagedSkills?: { claudePluginRoots: string[]; hostedManagedSkillDirs?: string[] };
   onClaudeConfigDir?: (configDir: string) => void;
 }
 
@@ -1639,7 +1639,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     hostSessionId: string,
     trust: RemoteAgentControllerTrust,
     kind: RemoteAgentEngineKind,
-  ): Promise<{ shadowDir: string; mirrorRoot: string; shortcutLayout: ExecServerShortcutLayout; sessionRoot: string; extraDirs: string[]; writableDirs: string[]; projectText(text: string): string; controllerManagedSkills?: { claudePluginRoots: string[] } }> {
+  ): Promise<{ shadowDir: string; mirrorRoot: string; shortcutLayout: ExecServerShortcutLayout; sessionRoot: string; extraDirs: string[]; writableDirs: string[]; projectText(text: string): string; controllerManagedSkills?: { claudePluginRoots: string[]; hostedManagedSkillDirs?: string[] } }> {
     const sessionRoot = shadowSessionRoot(controller, hostSessionId);
     const instructionBytes = (data: Buffer, fileDir: string): Buffer => (
       trust === 'guest'
@@ -1783,9 +1783,12 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       if (!allowed) continue;
       await writeNew(target, markdownBytes(projectBytes(Buffer.from(file.data, 'base64')), target));
     }
-    let controllerManagedSkills: { claudePluginRoots: string[] } | undefined;
+    let controllerManagedSkills: { claudePluginRoots: string[]; hostedManagedSkillDirs?: string[] } | undefined;
     if (personal.managedSkills) {
       const pluginRoots = new Set<string>();
+      const hostedManagedSkillDirs = kind === 'acp'
+        ? personal.managedSkills.map((skill) => skill.dir).filter(Boolean)
+        : undefined;
       for (const skill of kind === 'claude-code' ? personal.managedSkills : []) {
         const parts = parseManagedSkillCommand(skill.command);
         const layout = managedSkillPluginLayout(skill.command);
@@ -1805,7 +1808,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         }
         await fsp.rename(from, path.join(shadowDir, ...layout.dir.split('/')));
       }
-      controllerManagedSkills = { claudePluginRoots: [...pluginRoots] };
+      controllerManagedSkills = {
+        claudePluginRoots: [...pluginRoots],
+        ...(hostedManagedSkillDirs?.length ? { hostedManagedSkillDirs } : {}),
+      };
     }
     if (personal.permissions) await mergeLocalPermissions(path.join(shadowDir, '.claude', 'settings.local.json'), Object.fromEntries(Object.entries(personal.permissions).map(([key, rules]) => [key, rules?.map(projectText)])));
     const shortcutLayout: ExecServerShortcutLayout = { mirrorRoot, mappedRoot: virtualParent, ancestorAbsence, taskAncestorAbsence };
@@ -4355,8 +4361,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           ...(!guest && deps.nativeHistory ? { nativeHistoryTransfer: true, nativeHistoryBackup: true } : {}),
           ...(deps.imageArtifacts ? { imageRecovery: true, imageRecoveryRelay: true } : {}),
           ...(deps.generateSharedImage ? { sharedImageGeneration: true, sharedBuiltinOpenAiImage: true as const } : {}),
-          ...(deps.pluginEngines && (!guest || deps.pluginEngines.canUse?.(controller) === true) ? { pluginEngines: true as const } : {}),
+          ...(deps.pluginEngines && (!guest || deps.pluginEngines.canUse?.(controller) === true)
+            ? { pluginEngines: true as const, pluginEngineHostedSkills: true as const } : {}),
           ...(!guest && deps.pluginEngines?.supportsHostToolsOnly ? { pluginEngineLocalApplication: true as const } : {}),
+          ...(!guest && deps.pluginEngines ? { pluginEngineGroupAssigned: true as const } : {}),
           ...(deps.providerAccess && deps.bindGuestProviderRoute ? { guestRelay: true } : {}),
           ...(deps.directGuestExecution && deps.providerAccess && deps.bindGuestProviderRoute
             ? { directGuestExecution: true, linkedShareExecutor: true as const } : {}),
@@ -4509,7 +4517,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         if (relayKey && (pluginEngine || guestUnsupported)) {
           fail('REMOTE_AGENT_UNSUPPORTED', `${request.agentKind} is not available to shared users on this computer`);
         }
-        if (pluginEngine && (payload.virtualWorkspace !== true || payload.groupAssigned || !payload.options.providerId)) {
+        if (pluginEngine && (payload.virtualWorkspace !== true || !payload.options.providerId
+          || (payload.groupAssigned && (controllerTrust !== 'owner' || !!relayKey || !!payload.options.localApplication)))) {
           fail('REMOTE_AGENT_UNSUPPORTED', 'plugin engines only run ordinary tasks of your own computers or direct shares');
         }
         if (pluginEngine && payload.options.localApplication) {

@@ -60,7 +60,10 @@ export function createRealtimeVoiceGuides(
           if (synced() !== active) return;
           const parsed = guideResponse.safeParse(payload);
           if (parsed.success && parsed.data.modelId === modelId) {
-            const value = parsed.data.guide.realtimeVoice;
+            const value: RealtimeVoiceGuide = {
+              ...parsed.data.guide.realtimeVoice,
+              ...(parsed.data.guide.revision ? { revision: parsed.data.guide.revision } : {}),
+            };
             active.entries.get(modelId)!.value = value;
             return value;
           }

@@ -63,7 +63,13 @@
       "auto": "AI モデルが操作を承認するため、追加の待ち時間が生じる場合があります。必要に応じてあなたが確認します。",
       "bypass": "通常の操作はそのまま許可し、ワークスペース外のファイルやネットワークを使うコマンドも利用できます。",
       "plan": "分析と計画のみで、ファイルは変更しません。"
-    }
+    },
+    "trustShareTitle": "{{name}} を信頼",
+    "trustShareTitleWithProvider": "{{name}}（{{provider}}）を信頼",
+    "trustShareScope": "タスク実行パソコンのこの共有に適用され、以降は確認を省略します。",
+    "trustShareAction": "信頼して許可",
+    "trustShareConfirm": "もう一度タップして信頼して許可",
+    "trustShareAccessibility": "{{name}} のこの共有を信頼して許可"
   },
   "planMode": {
     "label": "プランモード",

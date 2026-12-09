@@ -2,10 +2,12 @@ import { HomeReadingRow } from './HomeReadingRow';
 import { TEAMMATE_AVATAR } from '@cindy/maker-shared/teammate-status';
 import type { ReactElement, ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { StyleSheet, View } from 'react-native';
+import { Pressable, StyleSheet, View } from 'react-native';
 import { Text } from '@/components/AppText';
 import { StatusDot } from '@/components/MobilePrimitives';
 import { fontWeight, lineHeight, radius, spacing, typeScale, useThemedStyles, type ThemeColors } from '@/theme';
+import { useWallpaper } from '@/theme/wallpaper';
+import { useWallpaperReadingSurface } from '@/theme/useWallpaperReadingSurface';
 import { useMinuteNow } from '@/utils/useMinuteNow';
 import { formatRemoteSessionSidebarTime } from './sessionList';
 import { SessionRightSpinner } from './SessionRightSpinner';
@@ -18,7 +20,7 @@ const LEFT_INSET = spacing.lg;
 export type CompanionRowTrailing = { kind: 'time'; timestamp?: number } | { kind: 'working' };
 
 export function CompanionListRow({
-  avatar, title, titleBadge, device, trailing, preview, previewTone = 'secondary', previewPrefix, previewPrefixTestID,
+  avatar, title, titleBadge, device, trailing, trailingAction, preview, previewTone = 'secondary', previewPrefix, previewPrefixTestID,
   unread = false, unreadCount, mentioned = false, unreadLabel, disabled = false, last = false, accessibilityLabel, onPress, testID,
 }: {
   avatar: ReactNode;
@@ -26,6 +28,7 @@ export function CompanionListRow({
   titleBadge?: ReactNode;
   device?: string;
   trailing: CompanionRowTrailing;
+  trailingAction?: ReactNode;
   preview: string | ReactElement;
   previewTone?: 'secondary' | 'tertiary';
   previewPrefix?: string;
@@ -41,16 +44,15 @@ export function CompanionListRow({
   testID?: string;
 }) {
   const styles = useThemedStyles(makeStyles);
+  const readingSurface = useWallpaperReadingSurface(useWallpaper());
   const { i18n } = useTranslation();
   const date = trailing.kind === 'time' && trailing.timestamp !== undefined ? new Date(trailing.timestamp) : undefined;
   const validDate = date && Number.isFinite(date.getTime()) ? date : undefined;
   const spokenLabel = validDate ? [accessibilityLabel, validDate.toLocaleString(i18n.language)].filter(Boolean).join(', ') : accessibilityLabel;
   const hasInlineSuffix = Boolean(titleBadge || device);
   const fillsTitleRow = !titleBadge || Boolean(device);
-  return <HomeReadingRow accessibilityRole="button" accessibilityLabel={spokenLabel} accessibilityState={{ disabled }}
-    disabled={disabled} onPress={onPress} rowStyle={styles.row} style={({ pressed }) => pressed && !disabled && styles.pressed} testID={testID}>
-    <View style={styles.avatar}>{avatar}</View>
-    <View style={[styles.body, !last && styles.divider]}>
+  const bodyContent = (
+    <>
       <View style={styles.titleRow}>
         <Text numberOfLines={1} style={[styles.title, !hasInlineSuffix && styles.titleFill]}>{title}</Text>
         {titleBadge}
@@ -75,8 +77,27 @@ export function CompanionListRow({
           </Text>
           : <View style={styles.unread} accessibilityLabel={unreadLabel} testID="companion.row.unread" /> : null}
       </View>
+    </>
+  );
+  if (!trailingAction) {
+    return <HomeReadingRow accessibilityRole="button" accessibilityLabel={spokenLabel} accessibilityState={{ disabled }}
+      disabled={disabled} onPress={onPress} rowStyle={styles.row} style={({ pressed }) => pressed && !disabled && styles.pressed} testID={testID}>
+      <View style={styles.avatar}>{avatar}</View>
+      <View style={[styles.body, !last && styles.divider]}>{bodyContent}</View>
+    </HomeReadingRow>;
+  }
+  return (
+    <View style={[styles.rowWithAction, readingSurface]}>
+      <Pressable accessibilityRole="button" accessibilityLabel={spokenLabel} accessibilityState={{ disabled }}
+        disabled={disabled} onPress={onPress} style={({ pressed }) => [styles.rowMain, pressed && !disabled && styles.pressed]} testID={testID}>
+        <View style={styles.avatar}>{avatar}</View>
+        <View style={[styles.bodyWithAction, !last && styles.divider]}>{bodyContent}</View>
+      </Pressable>
+      <View style={[styles.trailingActionSlot, !last && styles.divider]}>
+        {trailingAction}
+      </View>
     </View>
-  </HomeReadingRow>;
+  );
 }
 
 function CompanionTime({ iso }: { iso: string }) {
@@ -96,9 +117,13 @@ export function CompanionPresenceDot({ connected, testID = 'teammate.connection'
 
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, height: COMPANION_ROW_HEIGHT, paddingLeft: LEFT_INSET },
+  rowWithAction: { flexDirection: 'row', alignItems: 'stretch', height: COMPANION_ROW_HEIGHT },
+  rowMain: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: spacing.md, paddingLeft: LEFT_INSET },
   pressed: { opacity: 0.72 },
   avatar: { width: COMPANION_ROW_AVATAR_SIZE, height: COMPANION_ROW_AVATAR_SIZE },
   body: { flex: 1, minWidth: 0, alignSelf: 'stretch', justifyContent: 'center', paddingRight: spacing.lg },
+  bodyWithAction: { flex: 1, minWidth: 0, alignSelf: 'stretch', justifyContent: 'center', paddingRight: spacing.xs },
+  trailingActionSlot: { alignSelf: 'stretch', justifyContent: 'center', alignItems: 'center', paddingRight: spacing.sm },
   divider: { borderBottomColor: colors.border, borderBottomWidth: StyleSheet.hairlineWidth },
   titleRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, height: lineHeight.listTitle },
   title: { flexShrink: 1, color: colors.textPrimary, fontSize: typeScale.subtitle, lineHeight: lineHeight.listTitle, fontWeight: fontWeight.medium },

@@ -1,0 +1,365 @@
+import { constants, type BigIntStats } from 'node:fs';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+
+import { GitExecError, gitExec } from './gitExec';
+import { ensureManagedWorktreeExcluded } from './managedWorktreeExclude';
+import {
+  buildMultiboxGitEnv,
+  buildMultiboxRestoreArgs,
+  isCarriedMultiboxConfig,
+  logMultiboxAddResult,
+  parseMultiboxAddResult,
+  shouldUseMultibox,
+} from './multibox';
+import { withMultiboxHeavyOpQueue } from './worktreeConcurrency';
+import { readRecycleRecord, writeRecycleRecord, worktreeGeneration } from './recycleJournal';
+import { hasRecordedRecovery } from './recycleRecordCore';
+import { sameWorktreeFiles } from './recoveryArchiveIO';
+import type * as archive from './recoveryArchive';
+import { physicalWorktreeKey, withWorktreeResourceLock } from './resourceLock';
+import { hasLiveSessionReference, loadLiveSessionPathKeys } from './liveSessionRefs';
+import {
+  assertManagedResourceLocation, assertManagedResourcePath, assertWorktreeGitIdentity,
+  formatDirectoryIdentity, formatLegacyDirectoryIdentity, gitMetadataUsable, isSameDirectoryIdentity,
+  isUnprovableLegacyDirectoryIdentity,
+} from './resourceSafety';
+import * as store from './worktreeStore';
+import type { withLegacyWorktreeRuntimeGuard } from './legacyRuntimeGuard';
+import {
+  checkoutMissingSnapshotFiles, liveConflictStateMatches,
+  presentFilesMatchSnapshotTree, readWorktreeHeadRef, releaseSnapshotRef,
+  restoreWorktreeConflictState, worktreeContentMatches,
+} from './contentSnapshot';
+
+function restoreCheckoutPathIsSafe(value: string): boolean {
+  if (!path.isAbsolute(value)) return false;
+  const root = path.resolve(os.tmpdir());
+  const relative = path.relative(root, value);
+  const parts = relative.split(path.sep);
+  return parts.length === 2
+    && parts[0].startsWith('cindy-worktree-restore-')
+    && /^[0-9a-f-]{36}$/i.test(parts[0].slice('cindy-worktree-restore-'.length))
+    && parts[1] === 'checkout';
+}
+
+async function indexIsRestorable(
+  worktreePath: string,
+  indexTree: string,
+  conflictTree?: string,
+  { allowPartialRestore = false }: { allowPartialRestore?: boolean } = {},
+): Promise<boolean> {
+  const { stdout } = await gitExec(['rev-parse', '--path-format=absolute', '--git-path', 'index'], worktreePath);
+  try { await fs.lstat(stdout.trim()); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true;
+    throw error;
+  }
+  if (conflictTree) {
+    return liveConflictStateMatches(worktreePath, indexTree, conflictTree, conflictTree.length, {
+      allowPartialRestore,
+    });
+  }
+  try {
+    await gitExec(['diff', '--cached', '--quiet', indexTree, '--'], worktreePath, { extraEnv: { GIT_OPTIONAL_LOCKS: '0' } });
+    return true;
+  } catch { return false; }
+}
+
+type RecycleRecord = NonNullable<Awaited<ReturnType<typeof readRecycleRecord>>>;
+
+async function finishRestore(record: RecycleRecord, guardHeld: () => boolean): Promise<boolean> {
+  if (!guardHeld()) return false;
+  record.phase = 'restored';
+  delete record.multiboxRestore;
+  await writeRecycleRecord(record);
+  if (!guardHeld()) return false;
+  if (record.snapshot) await releaseSnapshotRef(record.meta.baseRepo, record.snapshot);
+  return true;
+}
+
+function restorableRecord(record: RecycleRecord | null): record is RecycleRecord {
+  return hasRecordedRecovery(record) && record.phase !== 'restored' && record.phase !== 'pending';
+}
+
+function recordedFilesMatch(record: RecycleRecord, worktreePath: string): Promise<boolean> {
+  return presentFilesMatchSnapshotTree(worktreePath, record.snapshot!.tree,
+    record.multiboxRestore
+      ? (relative) => isCarriedMultiboxConfig(record.meta.baseRepo, worktreePath, relative)
+      : undefined);
+}
+
+function matchesLegacyRestoreIdentity(recorded: string, stat: BigIntStats): boolean {
+  return isUnprovableLegacyDirectoryIdentity(recorded) && recorded === formatLegacyDirectoryIdentity(stat);
+}
+
+async function restoreMultiboxSnapshot(record: RecycleRecord, worktreePath: string, guardHeld: () => boolean): Promise<boolean> {
+  const snapshot = record.snapshot!;
+  if (!(await gitMetadataUsable(worktreePath))) {
+    if ((await fs.readdir(worktreePath)).length !== 0 || !guardHeld()) return false;
+    await gitExec(['worktree', 'prune'], record.meta.baseRepo);
+    const added = await withMultiboxHeavyOpQueue(
+      () => guardHeld()
+        ? gitExec(buildMultiboxRestoreArgs(worktreePath, snapshot.commit, { detach: true }), record.meta.baseRepo, { extraEnv: buildMultiboxGitEnv() })
+        : Promise.resolve(null),
+      { baseRepo: record.meta.baseRepo },
+    );
+    if (!added) return false;
+    const { stdout } = added;
+    const parsed = parseMultiboxAddResult(stdout);
+    logMultiboxAddResult(worktreePath, stdout, parsed);
+    const multiboxWarnings = parsed
+      ? (parsed.warnings.length ? parsed.warnings : undefined)
+      : record.meta.multiboxWarnings;
+    if (parsed && Object.keys(parsed.environment).length > 0) {
+      record.meta = {
+        ...record.meta,
+        multibox: true,
+        multiboxEnv: parsed.environment,
+        multiboxWarnings,
+      };
+    } else {
+      record.meta = {
+        ...record.meta,
+        multibox: true,
+        multiboxWarnings,
+      };
+    }
+    if (!guardHeld()) return false;
+    await writeRecycleRecord(record);
+  }
+  const identity = await fs.lstat(worktreePath, { bigint: true });
+  const currentIdentity = formatDirectoryIdentity(identity);
+  if (!identity.isDirectory() || identity.isSymbolicLink()
+    || !record.directoryIdentity
+    || (!matchesLegacyRestoreIdentity(record.directoryIdentity, identity)
+      && !(await isSameDirectoryIdentity(record.directoryIdentity, currentIdentity, record.meta.baseRepo)))) {
+    return false;
+  }
+  await assertWorktreeGitIdentity(record.meta);
+  if (!(await recordedFilesMatch(record, worktreePath))) return false;
+  let headRef = await readWorktreeHeadRef(worktreePath);
+  const { stdout: headOutput } = await gitExec(['rev-parse', 'HEAD'], worktreePath);
+  const head = headOutput.trim();
+  if (headRef !== null && headRef !== snapshot.headRef) return false;
+  if (head !== snapshot.commit && head !== snapshot.head) return false;
+  const indexReadyForTarget = await indexIsRestorable(
+    worktreePath, snapshot.indexTree, snapshot.conflictTree, { allowPartialRestore: true },
+  );
+  if (!indexReadyForTarget && !(await indexIsRestorable(worktreePath, snapshot.tree))) return false;
+  if (!guardHeld()) return false;
+  if (head === snapshot.commit && snapshot.commit !== snapshot.head) {
+    if (headRef !== null || await readWorktreeHeadRef(worktreePath) !== null) return false;
+    if (!guardHeld()) return false;
+    await gitExec(['update-ref', '--no-deref', 'HEAD', snapshot.head, snapshot.commit], worktreePath);
+  }
+  if (!indexReadyForTarget) {
+    if (!guardHeld()) return false;
+    await gitExec(['read-tree', snapshot.indexTree], worktreePath);
+  }
+  if (snapshot.headRef && headRef === null) {
+    const { stdout: branchHead } = await gitExec(['rev-parse', '--verify', `${snapshot.headRef}^{commit}`], record.meta.baseRepo);
+    if (branchHead.trim() !== snapshot.head || !guardHeld()) return false;
+    await gitExec(['switch', '--no-guess', snapshot.headRef.slice('refs/heads/'.length)], worktreePath);
+    headRef = await readWorktreeHeadRef(worktreePath);
+  }
+  if (snapshot.headRef !== undefined && headRef !== snapshot.headRef) return false;
+  record.directoryIdentity = currentIdentity;
+  return true;
+}
+
+export async function restoreRecordedWorktreeWith(
+  sessionId: string, worktreePath: string,
+  { extractRecoveryArchive, inventoryWorktree, verifyRecoveryArchive, withRuntimeGuard }: Pick<typeof archive,
+    'extractRecoveryArchive' | 'inventoryWorktree' | 'verifyRecoveryArchive'
+  > & { withRuntimeGuard: typeof withLegacyWorktreeRuntimeGuard },
+): Promise<boolean | null> {
+  const pending = await readRecycleRecord(worktreePath, sessionId);
+  if (!restorableRecord(pending)) return null;
+  return withWorktreeResourceLock(worktreePath, () => withRuntimeGuard(async (legacyGuardHeld) => {
+    const record = await readRecycleRecord(worktreePath, sessionId);
+    if (!record?.snapshot || !restorableRecord(record)) return null;
+    if ([record.snapshot.head, record.snapshot.tree, record.snapshot.indexTree, record.snapshot.commit]
+      .some((value) => typeof value !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value))
+      || (record.snapshot.conflictTree !== undefined
+        && (typeof record.snapshot.conflictTree !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(record.snapshot.conflictTree)))) return false;
+    const headRef = record.snapshot.headRef;
+    if (headRef != null && (typeof headRef !== 'string' || !headRef.startsWith('refs/heads/'))) return false;
+    if (await physicalWorktreeKey(record.meta.path) !== await physicalWorktreeKey(worktreePath)) return false;
+    const registered = store.get(sessionId);
+    if (registered && worktreeGeneration(registered) === record.restoredGeneration) {
+      return finishRestore(record, legacyGuardHeld);
+    }
+    if (registered && worktreeGeneration(registered) !== record.generation) return false;
+    for (const entry of store.getAll()) {
+      if (await physicalWorktreeKey(entry.path) === await physicalWorktreeKey(worktreePath)
+        && worktreeGeneration(entry) !== record.generation) return false;
+    }
+    await assertManagedResourceLocation(record.meta, [worktreePath]);
+    let identity: string | null = null;
+    let legacyIdentityMatched = false;
+    try {
+      const stat = await fs.lstat(worktreePath, { bigint: true });
+      if (!stat.isDirectory() || stat.isSymbolicLink()) return false;
+      identity = formatDirectoryIdentity(stat);
+      legacyIdentityMatched = !!record.directoryIdentity && matchesLegacyRestoreIdentity(record.directoryIdentity, stat);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+    const reservedRecoveryDirectory = record.phase === 'restoring' && record.directoryIdentity == null;
+    if (identity !== null && !reservedRecoveryDirectory
+      && !legacyIdentityMatched
+      && (!record.directoryIdentity || !(await isSameDirectoryIdentity(record.directoryIdentity, identity, record.meta.baseRepo)))) {
+      return false;
+    }
+    if (identity !== null && !reservedRecoveryDirectory && record.directoryIdentity && identity !== record.directoryIdentity) {
+      record.directoryIdentity = identity;
+    }
+    if (identity !== null && reservedRecoveryDirectory) {
+      if ((await fs.readdir(worktreePath)).length !== 0) return false;
+      record.directoryIdentity = identity;
+      if (!legacyGuardHeld()) return false;
+      await writeRecycleRecord(record);
+    }
+    if (identity !== null) {
+      if (record.phase === 'snapshotted') {
+        await assertWorktreeGitIdentity(record.meta);
+        const sameContent = record.archive
+          ? sameWorktreeFiles(await inventoryWorktree(worktreePath), record.archive.files)
+          : await worktreeContentMatches(worktreePath, record.snapshot);
+        if (!sameContent) return false;
+        return finishRestore(record, legacyGuardHeld);
+      }
+      await assertManagedResourcePath(record.meta, [worktreePath]);
+      if (record.archive) {
+        if (!sameWorktreeFiles(await inventoryWorktree(worktreePath), record.archive.files, true)) return false;
+      } else if (await gitMetadataUsable(worktreePath)
+        && !(await recordedFilesMatch(record, worktreePath))) {
+        return false;
+      }
+    }
+    if (hasLiveSessionReference(record.meta, await loadLiveSessionPathKeys({ excludeSessionId: sessionId }))) return false;
+    if (record.archive) await verifyRecoveryArchive(record.archive);
+    if (!legacyGuardHeld()) return false;
+    if (headRef) {
+      try {
+        await gitExec(['show-ref', '--verify', '--quiet', headRef], record.meta.baseRepo);
+      } catch (error) {
+        if (!(error instanceof GitExecError) || error.exitCode !== 1) throw error;
+        if (!legacyGuardHeld()) return false;
+        await gitExec(['update-ref', '--no-deref', headRef, record.snapshot.head, '0'.repeat(record.snapshot.head.length)], record.meta.baseRepo);
+      }
+      const { stdout: branchHead } = await gitExec(['rev-parse', '--verify', `${headRef}^{commit}`], record.meta.baseRepo);
+      if (branchHead.trim() !== record.snapshot.head) return false;
+    }
+    if (identity === null) {
+      if (!legacyGuardHeld()) return false;
+      await ensureManagedWorktreeExcluded(record.meta.baseRepo, worktreePath);
+      record.phase = 'restoring';
+      record.restoredGeneration ??= randomUUID();
+      record.directoryIdentity = null;
+      if (!record.archive && !record.restoreCheckoutPath && await shouldUseMultibox(record.meta.baseRepo, { purpose: 'restore' })) {
+        record.multiboxRestore = true;
+      }
+      if (!legacyGuardHeld()) return false;
+      await writeRecycleRecord(record);
+      if (!legacyGuardHeld()) return false;
+      await fs.mkdir(worktreePath, { recursive: false });
+      const stat = await fs.lstat(worktreePath, { bigint: true });
+      record.directoryIdentity = formatDirectoryIdentity(stat);
+    }
+    record.phase = 'restoring';
+    record.restoredGeneration ??= randomUUID();
+    if (!legacyGuardHeld()) return false;
+    await writeRecycleRecord(record);
+    if (record.multiboxRestore && !(await restoreMultiboxSnapshot(record, worktreePath, legacyGuardHeld))) return false;
+    const gitLink = path.join(worktreePath, '.git');
+    if (!(await gitMetadataUsable(worktreePath)) || record.restoreCheckoutPath) {
+      const checkout = record.restoreCheckoutPath ?? path.join(
+        os.tmpdir(), `cindy-worktree-restore-${randomUUID()}`, 'checkout',
+      );
+      if (!restoreCheckoutPathIsSafe(checkout)) return false;
+      if (record.restoreCheckoutPath !== checkout) {
+        record.restoreCheckoutPath = checkout;
+        if (!legacyGuardHeld()) return false;
+        await writeRecycleRecord(record);
+      }
+      const checkoutRoot = path.dirname(checkout);
+      let checkoutEntries: string[] | null = null;
+      try {
+        const stat = await fs.lstat(checkout);
+        if (!stat.isDirectory() || stat.isSymbolicLink()) return false;
+        checkoutEntries = await fs.readdir(checkout);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
+      if (!legacyGuardHeld()) return false;
+      await gitExec(['worktree', 'prune'], record.meta.baseRepo);
+      const target = headRef ? headRef.slice('refs/heads/'.length) : record.snapshot.head;
+      if (checkoutEntries === null || checkoutEntries.length === 0) {
+        if (!legacyGuardHeld()) return false;
+        await fs.mkdir(checkoutRoot, { recursive: true });
+        if (!legacyGuardHeld()) return false;
+        await gitExec(['worktree', 'add', '--no-checkout', ...(headRef ? [] : ['--detach']), checkout, target], record.meta.baseRepo);
+      } else if (!checkoutEntries.includes('.git')) {
+        return false;
+      }
+      if (!(await gitMetadataUsable(worktreePath))) {
+        if (!legacyGuardHeld()) return false;
+        await fs.rm(gitLink, { force: true });
+      }
+      try {
+        if (!legacyGuardHeld()) return false;
+        await fs.copyFile(path.join(checkout, '.git'), gitLink, constants.COPYFILE_EXCL);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      }
+      if (!legacyGuardHeld()) return false;
+      await gitExec(['worktree', 'repair', worktreePath], record.meta.baseRepo);
+      if (!legacyGuardHeld()) return false;
+      await fs.rm(checkoutRoot, { recursive: true, force: true });
+      record.restoreCheckoutPath = undefined;
+      if (!legacyGuardHeld()) return false;
+      await writeRecycleRecord(record);
+    }
+    await assertManagedResourcePath(record.meta, [worktreePath]);
+    await assertWorktreeGitIdentity(record.meta);
+    if (!legacyGuardHeld()) return false;
+    const { stdout: head } = await gitExec(['rev-parse', 'HEAD'], worktreePath);
+    if (head.trim() !== record.snapshot.head) return false;
+    if (headRef !== undefined && await readWorktreeHeadRef(worktreePath) !== headRef) return false;
+    const allowPartialRestore = record.phase === 'restoring';
+    if (!(await indexIsRestorable(worktreePath, record.snapshot.indexTree, record.snapshot.conflictTree, { allowPartialRestore }))) return false;
+    if (record.archive) {
+      if (!legacyGuardHeld()) return false;
+      await extractRecoveryArchive(record.archive, worktreePath, true);
+    } else {
+      if (!(await recordedFilesMatch(record, worktreePath))) return false;
+      if (!legacyGuardHeld()) return false;
+      await checkoutMissingSnapshotFiles(worktreePath, record.snapshot.tree);
+    }
+    if (hasLiveSessionReference(record.meta, await loadLiveSessionPathKeys({ excludeSessionId: sessionId }))) return false;
+    await assertManagedResourcePath(record.meta, [worktreePath]);
+    await assertWorktreeGitIdentity(record.meta);
+    if (!legacyGuardHeld()) return false;
+    const { stdout: currentHead } = await gitExec(['rev-parse', 'HEAD'], worktreePath);
+    if (currentHead.trim() !== record.snapshot.head) return false;
+    if (headRef !== undefined && await readWorktreeHeadRef(worktreePath) !== headRef) return false;
+    if (!(await indexIsRestorable(worktreePath, record.snapshot.indexTree, record.snapshot.conflictTree, { allowPartialRestore }))) return false;
+    if (record.snapshot.conflictTree) {
+      if (!legacyGuardHeld()) return false;
+      await restoreWorktreeConflictState(worktreePath, record.snapshot.indexTree, record.snapshot.conflictTree);
+    } else {
+      if (!legacyGuardHeld()) return false;
+      await gitExec(['read-tree', record.snapshot.indexTree], worktreePath);
+    }
+    if (!legacyGuardHeld()) return false;
+    await store.set(sessionId, { ...record.meta, sessionId,
+      ...(headRef ? { branch: headRef.slice('refs/heads/'.length) } : {}),
+      generation: record.restoredGeneration, quarantinePath: undefined }, () => {
+      if (!legacyGuardHeld()) throw new Error('Worktree recovery lost write admission');
+    });
+    return finishRestore(record, legacyGuardHeld);
+  }));
+}

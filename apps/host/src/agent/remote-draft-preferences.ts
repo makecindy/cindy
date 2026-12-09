@@ -160,6 +160,9 @@ function requireAgent(value: unknown): 'claude-code' | 'codex' | 'pi' {
 
 export async function applyHostNewMakerDraftPref(raw: unknown) {
   const pref = requireObject(raw);
+  if (pref.agentDeviceId !== undefined) {
+    throwIpcError('INVALID_PARAMS', 'agentDeviceId requires a desktop draft');
+  }
   const hasModelGroup = 'modelGroup' in pref && pref.modelGroup !== undefined;
   let modelGroup: { type: 'route'; id: string } | null | undefined;
   if (hasModelGroup) {

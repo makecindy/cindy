@@ -19,7 +19,8 @@ import type {
   SessionSendResult,
   TurnPermissionPolicy,
 } from '@cindy/maker-core';
-import { DiscordIM, type ChannelIM, type DiscordIMOptions, type IMHost, type IMMessageEvent } from '@cindy/im';
+import { BlueBubblesIM, DiscordIM, type ChannelIM, type DiscordIMOptions, type IMHost, type IMMessageEvent } from '@cindy/im';
+import { wireIMessageOrchestrator } from '../../imessage/adapter';
 import { setMainLocale } from '../../../i18n.desktop';
 import { desktopDiscordAdapterPorts } from '../../discord/adapter.desktop';
 import { buildDiscordAdapterCore } from '../../discord/adapterCore';
@@ -27,7 +28,14 @@ import { createTelegramGuestTurnPermissionPolicy } from '../../telegram/permissi
 import { createDingTalkTurnPermissionPolicy } from '../../dingtalk/permissionPolicy';
 import { createFeishuGroupTurnPermissionPolicy } from '../../feishu/permissionPolicy';
 import { createWechatTurnPermissionPolicy } from '../../wechat/permissionPolicy';
+import { withGuestMemoryConfirmation } from '../channelToolPolicy';
+import { forgetNotedChannelSessionsForTest, noteSessionStartAccountIndex } from '../channelSessionLanes';
 import { enqueueAskCardPatch } from '../askCardPatchQueue';
+import * as messages from '../../../localDb/ipc/messages';
+import { drainPersistQueue, recordStartupError } from '../../../messagePersistBroadcaster.desktop';
+import { readImRuntimePorts } from '../runtimePorts';
+import { createMessageHandler } from '../messageHandler';
+import type { ImSlashHandlers } from '../slashCommands';
 import { createSerializedConnectionLifecycle } from '../../connectionLifecycle';
 
 const mocks = vi.hoisted(() => ({
@@ -62,6 +70,7 @@ const mocks = vi.hoisted(() => ({
   findActiveSession: vi.fn(),
   createSession: vi.fn(),
   touchUserSent: vi.fn(),
+  persistDispatchError: vi.fn(async () => {}),
   persistUserMessage: vi.fn(),
   persistAssistantMessage: vi.fn(),
   wireSessionToIpcExternal: vi.fn(),
@@ -99,6 +108,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 const taskMove = vi.hoisted(() => ({ notice: vi.fn((_sessionId: string): string | null => null) }));
+vi.mock('../orchestrator', () => ({ createImOrchestrator: (adapter: ImChannelAdapter) => adapter }));
 vi.mock('../taskMoveNotice.js', () => ({ taskMoveImNotice: taskMove.notice }));
 vi.mock('../../../logger', () => ({
   createLogger: () => mocks.logger,
@@ -215,7 +225,9 @@ bindImRuntimeFixture({
   createSession: options => getMaker().createSession(options),
   sessionControl: control,
   listProviders: mocks.listProviders,
+  persistDispatchError: mocks.persistDispatchError,
   persistUserMessage,
+  recordStartupError,
   readGatewayKey: readXdGatewayApiKey,
   interruptedTurnsResume: () => mocks.interruptedTurnsResume(),
   pendingHandoff: { peek: mocks.peekPendingHandoff, consume: mocks.consumePendingHandoff },
@@ -441,6 +453,7 @@ function setupAttachedSession(
   mocks.desktopSessionRows.mockResolvedValue([
     {
       id: sessionId,
+      status: 'active',
       agentKind: 'claude-code',
       workingDir: 'F:\\XDMaker',
       model: 'claude-opus-4-7',
@@ -646,6 +659,134 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
   afterEach(async () => {
     await runner?.disposeAllSessions();
     runner = null;
+  });
+
+  it('records one safe startup error for each failed Feishu topic mention and accepts the next send', async () => {
+    const createMessage = vi.spyOn(messages, 'createMessage').mockImplementation(async (sessionId, row) => ({
+      id: row.clientId, clientId: row.clientId, sessionId, role: row.role, content: row.content,
+      agentMeta: row.agentMeta ?? null, toolUseId: null, createdAt: new Date().toISOString(),
+    }));
+    const topic = 'g/oc_chat/omt_original';
+    const sessionId = 'feishu-session';
+    const failure = Object.assign(new Error('private provider detail /private/fixture'), { code: 'SESSION_CLOSING' });
+    const h = setupSession(async () => ({ accepted: true }));
+    const stream = { messageId: 'om_reply', append: vi.fn(), replace: vi.fn(), finalize: vi.fn(), close: vi.fn() };
+    mocks.feishuIm.startStreamingText.mockResolvedValue(stream);
+    const im = {
+      ...mocks.feishuIm,
+      onMessage: vi.fn((_handler: (event: IMMessageEvent) => void) => () => {}),
+    };
+    const adapter = { ...fakeAdapter, im: im as unknown as ChannelIM, prepareAgentTurnText: async () => null };
+    runner = createTurnRunner(adapter, fakeRepo, fakeCards);
+    const detach = createMessageHandler(adapter, {} as ImSlashHandlers, runner)(adapter.im);
+    const deliver = im.onMessage.mock.calls[0]![0];
+    const mention = (messageId: string) => deliver({ channelName: 'feishu', chatId: 'oc_chat',
+      senderId: topic, contextId: 'cli_bot', invoked: true, messageId, text: 'test question',
+      speaker: { id: 'ou_owner', name: '', isOwner: true }, attachments: [], unsupported: [] });
+    try {
+      mocks.persistUserMessage.mockResolvedValue({ clientId: 'user-row' });
+      mocks.readXdGatewayApiKey.mockReturnValue(null);
+      await mention('om_missing_auth');
+      mocks.readXdGatewayApiKey.mockReturnValue('xd-gateway-key');
+      for (const messageId of ['om_first', 'om_second']) {
+        h.send.mockRejectedValueOnce(failure);
+        await mention(messageId);
+      }
+      h.send.mockRejectedValueOnce(new Error('[SUBSCRIPTION_ACCOUNT_LIMITED] private provider detail'));
+      await mention('om_quota');
+      await mention('om_success');
+      h.emit({ type: 'text', data: { text: 'normal answer', isFinal: true } });
+      h.emit({ type: 'done', data: {} });
+      await waitForAssertion(() => expect(stream.finalize).toHaveBeenCalledWith('normal answer'));
+      await drainPersistQueue();
+      expect(h.send).toHaveBeenCalledTimes(4);
+      expect(mocks.persistUserMessage.mock.calls.filter(([input]) => !input.existingClientId)).toHaveLength(5);
+      const notices = im.sendText.mock.calls.map(([lane, text]) => [lane, text]);
+      const expectedNotice = '❌ 启动 Agent 失败：SESSION_CLOSING';
+      const quotaNotice = '此任务使用的订阅账号用量已达上限。可等用量重置后重试，或选择其他模型来源。';
+      const authNotice = ui.agent.authMissing!({
+        agentKind: 'claude-code', model: 'claude-opus-4-7', providerId: 'xd', providerLabel: 'XD',
+        missing: 'gateway-key', attached: false,
+      });
+      expect(notices).toEqual([[topic, authNotice], [topic, expectedNotice], [topic, expectedNotice], [topic, quotaNotice]]);
+      expect(mocks.persistDispatchError).not.toHaveBeenCalled();
+      expect(createMessage.mock.calls.map(([id, row]) => [id, row.role, row.content])).toEqual([
+        [sessionId, 'error', { message: authNotice }],
+        [sessionId, 'error', { message: expectedNotice }],
+        [sessionId, 'error', { message: expectedNotice }],
+        [sessionId, 'error', { message: quotaNotice, source: 'session.send', reason: 'SUBSCRIPTION_ACCOUNT_LIMITED' }],
+      ]);
+      expect(createMessage.mock.calls.map(([, , options]) => options?.shouldBroadcast?.())).toEqual([true, true, true, true]);
+      expect(JSON.stringify(mocks.logger.error.mock.calls)).not.toContain('private provider detail');
+    } finally {
+      detach();
+      createMessage.mockRestore();
+    }
+  });
+
+  it('keeps private wiring diagnostics out of the Feishu topic opener and its error receipt', async () => {
+    const topic = 'g/oc_chat/omt_wire';
+    mocks.getMaker.mockReturnValue({
+      ...createMakerCreateSessionFailureHarness(new Error('private provider diagnostic')),
+      getSession: () => undefined,
+    });
+    const record = vi.spyOn(readImRuntimePorts(), 'recordStartupError').mockImplementation(() => {});
+    const opener = vi.fn(() => true);
+    try {
+      await getRunner().runAgentTurn({ botContextId: 'cli_bot', userId: topic, userMessageId: 'om_wire',
+        text: 'test question', attachments: [], onEarlyReject: opener });
+      const notice = expect.stringContaining('未知错误');
+      expect(opener.mock.calls).toEqual([['unknown_startup_failure', notice]]);
+      expect(record.mock.calls).toEqual([['feishu-session', notice, expect.any(String),
+        { source: 'session.wire', reason: 'unknown_startup_failure' }]]);
+      expect(mocks.feishuIm.sendText).not.toHaveBeenCalled();
+      expect(JSON.stringify(mocks.logger.error.mock.calls)).not.toContain('private provider diagnostic');
+    } finally {
+      record.mockRestore();
+    }
+  });
+
+  it('explains an iMessage image budget rejection, retains input and accepts the next small image', async () => {
+    const im = new BlueBubblesIM({} as never, {} as never);
+    const sendText = vi.spyOn(im, 'sendText').mockResolvedValue({ messageId: 'fixture-reply' });
+    vi.spyOn(im, 'isGroup').mockReturnValue(false);
+    const adapter = wireIMessageOrchestrator(im, {} as never, {
+      instanceKey: 'fixture', companionBotId: 'fixture-bot', connectionId: 'fixture-connection',
+    }) as unknown as ImChannelAdapter;
+    const h = setupSession(async () => ({
+      accepted: false, reason: 'provider-rejected-before-dispatch', diagnostic: 'acp-image-prompt-too-large',
+    }));
+    mocks.persistUserMessage.mockResolvedValue({ clientId: 'large-input' });
+    const localRunner = createTurnRunner(adapter, fakeRepo, fakeCards);
+    const complete = vi.fn();
+    const chat = 'any;-;fixture@example.test';
+    const image = { kind: 'image' as const, absPath: '/fixture/large.jpg', originalName: 'large.jpg', mimeType: 'image/jpeg' };
+    const args = { botContextId: 'fixture-bot', userId: chat, userMessageId: 'large',
+      text: 'large input', attachments: [image, image], requesterIsOwner: true, onTurnComplete: complete };
+    try {
+      const persisted = await localRunner.persistInboundUserMessageEarly!(args);
+      await localRunner.runAgentTurn({ ...args, prePersistedUserMessage: persisted! });
+      expect(sendText).toHaveBeenCalledExactlyOnceWith(chat,
+        '消息未发送。请减少本次发送的图片数量，或缩小图片后重试。', { threadTs: undefined });
+      expect(mocks.persistUserMessage).toHaveBeenCalledWith(expect.objectContaining({ text: args.text, attachments: args.attachments }));
+      expect(mocks.logger.error).toHaveBeenCalledWith('imessage session send failed before dispatch',
+        expect.objectContaining({ reason: 'provider-rejected-before-dispatch', diagnostic: 'acp-image-prompt-too-large' }));
+      expect(complete).toHaveBeenCalledTimes(1);
+      h.send.mockImplementation(async (_message, opts) => {
+        await opts?.afterTurnReserved?.();
+        await opts?.beforeProviderStart?.();
+        await opts?.onAccepted?.();
+        return { accepted: true };
+      });
+      await localRunner.runAgentTurn({ ...args, userMessageId: 'small', text: 'small input', attachments: [image] });
+      h.emit({ type: 'text', data: { text: 'small image accepted', isFinal: true } });
+      h.emit({ type: 'done', data: {} });
+      await vi.waitFor(() => expect(complete).toHaveBeenCalledTimes(2));
+      expect(sendText).toHaveBeenCalledWith(chat, 'small image accepted');
+    } finally {
+      await localRunner.disposeAllSessions();
+      await im.dispose();
+    }
   });
 
   it('keeps child events out of personal IM streaming, attachments and completion', async () => {
@@ -1847,10 +1988,14 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
         turnPermissionPolicy: policy,
       });
       expect(h.session.send).toHaveBeenCalledTimes(1);
-      expect(h.session.send).toHaveBeenCalledWith(
-        expect.anything(),
-        expect.objectContaining({ turnPermissionPolicy: policy }),
-      );
+      const sent = h.send.mock.calls[0]?.[1]?.turnPermissionPolicy;
+      expect(sent).toMatchObject({
+        origin: policy.origin,
+        autoReviewContext: policy.autoReviewContext,
+        confirmationSurface: policy.confirmationSurface,
+      });
+      expect(sent?.forceConfirmToolCall('mcp__cindy_memory__call_tool', { name: 'memory_read', args: {} })).toBe(true);
+      expect(sent?.forceConfirmToolCall('Read', {})).toBe(false);
 
       await localRunner.runAgentTurn({
         botContextId: 'cli_test_bot',
@@ -1907,7 +2052,9 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
         } else {
           expect(result.kind).toBe('accepted');
           expect(runtime.mode).toBe('auto');
-          expect(h.send.mock.calls[0]?.[1]?.turnPermissionPolicy).toBe(policy);
+          const sentPolicy = h.send.mock.calls[0]?.[1]?.turnPermissionPolicy;
+          expect(sentPolicy).toEqual({ ...policy, forceConfirmToolCall: expect.any(Function) });
+          expect(sentPolicy?.forceConfirmToolCall('Read', {})).toBe(true);
           expect(h.releaseTurnLease).not.toHaveBeenCalled();
           if (ending === 'user-change') runtime = { mode: 'ask', generation: runtime.generation + 1 };
           if (ending === 'dispose') localRunner.disposeAllSessions();
@@ -1924,12 +2071,12 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
   );
 
   it.each([
-    ['telegram', () => createTelegramGuestTurnPermissionPolicy('guest', false)],
-    ['dingtalk', () => createDingTalkTurnPermissionPolicy('guest', false)],
-    ['dingtalk-owner', () => createDingTalkTurnPermissionPolicy('owner', true)],
-    ['feishu', () => createFeishuGroupTurnPermissionPolicy('guest', false)],
-    ['wechat', () => createWechatTurnPermissionPolicy('unknown')],
-  ] as const)('retains the %s policy and keeps the real Session occupied through Auto restoration', async (_channel, makePolicy) => {
+    ['telegram', () => createTelegramGuestTurnPermissionPolicy('guest', false), true],
+    ['dingtalk', () => createDingTalkTurnPermissionPolicy('guest', false), true],
+    ['dingtalk-owner', () => createDingTalkTurnPermissionPolicy('owner', true), false],
+    ['feishu', () => createFeishuGroupTurnPermissionPolicy('guest', false), true],
+    ['wechat', () => createWechatTurnPermissionPolicy('unknown'), false],
+  ] as const)('retains the %s policy and keeps the real Session occupied through Auto restoration', async (_channel, makePolicy, memoryNeedsOwner) => {
     const terminal = deferred<void>();
     const ended = deferred<void>();
     const restoreStarted = deferred<void>();
@@ -1980,7 +2127,13 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
       });
       expect(result.kind).toBe('accepted');
       expect(handle.send).toHaveBeenCalledOnce();
-      expect(handle.validateSendOptions).toHaveBeenCalledWith(expect.objectContaining({ turnPermissionPolicy: policy }));
+      expect(handle.validateSendOptions).toHaveBeenCalledWith(
+        expect.objectContaining({ turnPermissionPolicy: withGuestMemoryConfirmation(policy) }),
+      );
+      const sentPolicy = vi.mocked(handle.validateSendOptions!).mock.calls[0]![0]!.turnPermissionPolicy!;
+      expect(sentPolicy.forceConfirmToolCall('mcp__cindy_memory__call_tool', { name: 'memory_read', args: {} }))
+        .toBe(memoryNeedsOwner);
+      if (!memoryNeedsOwner) expect(sentPolicy).toBe(policy);
       expect(mode).toBe('auto');
       terminal.resolve();
       await restoreStarted.promise;
@@ -2140,6 +2293,104 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
       expect.objectContaining({ title: expect.any(String) }),
       { deliverToOwnerDm: true },
     );
+  });
+
+  it.each([
+    { label: 'a task that started with the account memory index', startedWithIndex: true, restarted: true },
+    { label: 'a task that started without it', startedWithIndex: false, restarted: false },
+  ])('restarts $label before a shared-conversation turn is sent', async ({ startedWithIndex, restarted }) => {
+    const order: string[] = [];
+    const oldSession = createSessionHarness(async () => {
+      order.push('send-old');
+      return { accepted: true };
+    });
+    const rebuilt = createSessionHarness(async () => {
+      order.push('send-rebuilt');
+      return { accepted: true };
+    });
+    let live: Session | undefined = oldSession.session;
+    const maker = {
+      createSession: vi.fn(async () => {
+        if (live) return live;
+        order.push('recreate');
+        live = rebuilt.session;
+        return rebuilt.session;
+      }),
+      recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
+      closeSessionIfCurrent: vi.fn(async (session: Session, reason: string) => {
+        order.push(`close:${reason}`);
+        live = undefined;
+        emitMakerEvent({ type: 'session:closed', sessionId: 'feishu-session', session, reason: 'runtime-refresh' });
+        return 'closed' as const;
+      }),
+      getSession: vi.fn(() => live),
+      on: vi.fn((listener: (event: MakerEvent) => void) => {
+        makerEventListeners.push(listener);
+        return () => {
+          makerEventListeners = makerEventListeners.filter((candidate) => candidate !== listener);
+        };
+      }),
+    };
+    mocks.getMaker.mockReturnValue(maker);
+    forgetNotedChannelSessionsForTest();
+    await noteSessionStartAccountIndex('feishu-session', startedWithIndex);
+    const localRunner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards, {
+      acquirePendingAgentSwitch: vi.fn(async () => vi.fn()),
+    });
+
+    try {
+      await localRunner.runAgentTurn({
+        botContextId: 'cli_test_bot',
+        userId: 'ou_user',
+        userMessageId: `msg-shared-${startedWithIndex}`,
+        text: 'what do you know about the owner?',
+        attachments: [],
+        channelNoteSource: { chatKind: 'group' },
+      });
+
+      if (restarted) {
+        expect(maker.closeSessionIfCurrent).toHaveBeenCalledWith(oldSession.session, 'runtime-refresh');
+        expect(order).toEqual(['close:runtime-refresh', 'recreate', 'send-rebuilt']);
+      } else {
+        expect(maker.closeSessionIfCurrent).not.toHaveBeenCalled();
+        expect(order).toEqual(['send-old']);
+      }
+    } finally {
+      localRunner.disposeAllSessions();
+      forgetNotedChannelSessionsForTest();
+    }
+  });
+
+  it('refuses to send a shared channel turn when a running session carrying the account index cannot be recycled', async () => {
+    const oldSession = createSessionHarness(async () => ({ accepted: true }));
+    const maker = {
+      createSession: vi.fn(async () => oldSession.session),
+      recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
+      closeSessionIfCurrent: vi.fn(async () => { throw new Error('close failed'); }),
+      getSession: vi.fn(() => oldSession.session),
+      on: vi.fn(() => () => {}),
+    };
+    mocks.getMaker.mockReturnValue(maker);
+    forgetNotedChannelSessionsForTest();
+    await noteSessionStartAccountIndex('feishu-session', true);
+    const localRunner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards, {
+      acquirePendingAgentSwitch: vi.fn(async () => vi.fn()),
+    });
+
+    try {
+      await localRunner.runAgentTurn({
+        botContextId: 'cli_test_bot',
+        userId: 'ou_user',
+        userMessageId: 'msg-shared-close-failed',
+        text: 'what do you know about the owner?',
+        attachments: [],
+        channelNoteSource: { chatKind: 'group' },
+      });
+      expect(oldSession.session.send).not.toHaveBeenCalled();
+    } finally {
+      localRunner.disposeAllSessions();
+      forgetNotedChannelSessionsForTest();
+    }
   });
 
   it('does not suppress a requested close during no-op switch acquisition', async () => {
@@ -2525,6 +2776,7 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
       source: 'feishu-runner',
       reason: 'cancelled-before-dispatch',
     });
+    expect(mocks.persistDispatchError).not.toHaveBeenCalled();
 
     h.emit({ type: 'done', data: {} });
     await flushMicrotasks();
@@ -2626,9 +2878,14 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     expect(mocks.feishuIm.sendText).toHaveBeenCalledTimes(1);
     expectSafeSendOutcomeLog({
       source: 'session.send',
-      reason: 'Error',
+      reason: 'unknown_startup_failure',
     });
     const notificationText = String(mocks.feishuIm.sendText.mock.calls[0][1]);
+    expect(notificationText).toContain('未知错误');
+    expect(notificationText).toContain('重新发送');
+    expect(mocks.persistDispatchError).toHaveBeenCalledExactlyOnceWith('feishu-session', {
+      source: 'session.send', reason: 'unknown_startup_failure', message: notificationText,
+    });
     expect(notificationText).not.toContain('PROMPT_SECRET');
     expect(notificationText).not.toContain('full user message');
     expect(notificationText).not.toContain('TOKEN_VALUE');
@@ -2664,7 +2921,7 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
       },
     });
 
-    expect(failed).toMatchObject({ kind: 'rejected', reason: 'Error' });
+    expect(failed).toMatchObject({ kind: 'rejected', reason: 'unknown_startup_failure' });
     expect(h.acquireTurnLease).toHaveBeenCalledOnce();
     expect(h.releaseTurnLease).toHaveBeenCalledOnce();
 
@@ -2872,6 +3129,36 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it.each([
+    ['[SUBSCRIPTION_ACCOUNT_LIMITED] PROMPT_SECRET', 'SUBSCRIPTION_ACCOUNT_LIMITED'],
+    ['PROMPT_SECRET /private/model', 'unknown_startup_failure'],
+    ['The agent needs you to sign in before it can start a session', 'sign_in_required'],
+    ['The task subscription account requires login or quota reset', 'subscription_account_error'],
+  ])('records one safe cold startup failure and accepts the next send (%s)', async (message, reason) => {
+    mocks.getMaker.mockReturnValue(createMakerCreateSessionFailureHarness(new Error(message)));
+    await runDefaultTurn();
+    const notice = String(mocks.feishuIm.sendText.mock.calls[0]?.[1]);
+    expect(mocks.persistDispatchError).toHaveBeenCalledExactlyOnceWith('feishu-session',
+      { source: 'session.wire', reason, message: notice });
+    if (reason === 'sign_in_required') expect(notice).toContain('登录');
+    expect(mocks.feishuIm.sendText).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify([mocks.persistDispatchError.mock.calls, mocks.feishuIm.sendText.mock.calls,
+      mocks.logger.error.mock.calls])).not.toContain('PROMPT_SECRET');
+    const next = setupSession(async () => ({ accepted: true }));
+    await runDefaultTurn();
+    expect(next.send).toHaveBeenCalledTimes(1);
+    expect(mocks.persistDispatchError).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps an unconfirmed provider dispatch out of terminal startup records', async () => {
+    setupSession(async () => {
+      throw Object.assign(new Error('PROMPT_SECRET'), { code: 'TURN_DISPATCH_UNCONFIRMED' });
+    });
+    await runDefaultTurn();
+    expect(mocks.persistDispatchError).not.toHaveBeenCalled();
+    expect(String(mocks.feishuIm.sendText.mock.calls[0]?.[1])).not.toContain('重新发送');
   });
 
   it('reports credential busy during session wiring without leaking as internal error', async () => {
@@ -5540,7 +5827,8 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
           const failure = mocks.logger.error.mock.calls.find(call => call[0] === 'feishu session send failed before dispatch');
           expect(failure?.[1]).toMatchObject({ source, reason: code, error: { errorCode: code, safeMessage: code } });
           expect(JSON.stringify(failure)).not.toContain('PROMPT_SECRET');
-          expect(mocks.feishuIm.sendText.mock.calls.map(call => String(call[1]))).toContain(`❌ 启动 Agent 失败：${code}`);
+          const expectedMessage = mode === 'startup' ? expect.stringContaining(code) : `❌ 启动 Agent 失败：${code}`;
+          expect(mocks.feishuIm.sendText.mock.calls.map(call => String(call[1]))).toContainEqual(expectedMessage);
           expect(JSON.stringify(mocks.feishuIm.sendText.mock.calls)).not.toContain('PROMPT_SECRET');
         } finally {
           statusProbe?.mockRestore();
@@ -7170,6 +7458,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       );
       expect(mocks.peekPendingHandoff).toHaveBeenCalledWith(SESSION_ID, 'early-client-42');
       expect(sentOnSecond).toHaveLength(1);
+      expect(mocks.persistDispatchError).not.toHaveBeenCalled();
 
       secondHarness.emit({
         type: 'error',
@@ -7793,6 +8082,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
         sessionControl: control,
         listProviders: mocks.listProviders,
         persistUserMessage,
+        persistDispatchError: mocks.persistDispatchError,
         readGatewayKey: readXdGatewayApiKey,
         interruptedTurnsResume: () => mocks.interruptedTurnsResume(),
         pendingHandoff: { peek: mocks.peekPendingHandoff, consume: mocks.consumePendingHandoff },
@@ -7963,6 +8253,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
         await switchRunner.disposeAllSessions();
       }
 
+      mocks.persistDispatchError.mockClear();
       mocks.readRemoteProviderRoute.mockRejectedValueOnce(offlineErr);
       const authOfflineRunner = createTurnRunner(fakeAdapter, pinnedRepo, fakeCards, {
         prepareUnhealthySession: vi.fn(async () => false),
@@ -7978,6 +8269,8 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
           queueMode: 'external',
           beforeProviderStart: async () => undefined,
         });
+        expect(mocks.persistDispatchError).toHaveBeenCalledExactlyOnceWith(baseOfflineRow.id,
+          expect.objectContaining({ source: 'session.remote-auth', reason: 'remote_agent_offline', message: expect.stringContaining('离线') }));
         expect(dispatch.kind).toBe('rejected');
         if (dispatch.kind === 'rejected') {
           expect(dispatch.reason).toBe('remote_agent_offline');
@@ -8010,7 +8303,9 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
         createSession: options => getMaker().createSession(options),
         sessionControl: control,
         listProviders: mocks.listProviders,
+        persistDispatchError: mocks.persistDispatchError,
         persistUserMessage,
+        recordStartupError,
         readGatewayKey: readXdGatewayApiKey,
         interruptedTurnsResume: () => mocks.interruptedTurnsResume(),
         pendingHandoff: { peek: mocks.peekPendingHandoff, consume: mocks.consumePendingHandoff },
@@ -8424,7 +8719,9 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
           createSession: options => getMaker().createSession(options),
           sessionControl: control,
           listProviders: mocks.listProviders,
+          persistDispatchError: mocks.persistDispatchError,
           persistUserMessage,
+          recordStartupError,
           readGatewayKey: readXdGatewayApiKey,
           interruptedTurnsResume: () => mocks.interruptedTurnsResume(),
           pendingHandoff: { peek: mocks.peekPendingHandoff, consume: mocks.consumePendingHandoff },
@@ -8441,7 +8738,9 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
         createSession: options => getMaker().createSession(options),
         sessionControl: control,
         listProviders: mocks.listProviders,
+        persistDispatchError: mocks.persistDispatchError,
         persistUserMessage,
+        recordStartupError,
         readGatewayKey: readXdGatewayApiKey,
         interruptedTurnsResume: () => mocks.interruptedTurnsResume(),
         pendingHandoff: { peek: mocks.peekPendingHandoff, consume: mocks.consumePendingHandoff },
@@ -8606,7 +8905,9 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
           createSession: options => getMaker().createSession(options),
           sessionControl: control,
           listProviders: mocks.listProviders,
+          persistDispatchError: mocks.persistDispatchError,
           persistUserMessage,
+          recordStartupError,
           readGatewayKey: readXdGatewayApiKey,
           interruptedTurnsResume: () => mocks.interruptedTurnsResume(),
           pendingHandoff: { peek: mocks.peekPendingHandoff, consume: mocks.consumePendingHandoff },

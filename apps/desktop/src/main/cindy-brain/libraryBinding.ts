@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { libraryOrphanStateFile, readBoundedSettingsFileStrict, readEffectiveLibraryOrphanedStrict } from './libraryVault.js';
 
 import { isArchiveInstanceKey, isPluginInstanceKey } from '../../shared/pluginIdentity.js';
+import { withCrossProcessLock } from '../device-link/crossProcessLock.js';
 
 export function isLibraryOwnerId(value: unknown): value is string {
   return isPluginInstanceKey(value) || isArchiveInstanceKey(value);
@@ -327,6 +328,13 @@ export async function validateLibraryCandidateLocation(req: {
   return { ok: true, libraryRoot, warnings };
 }
 
+class RelocationNeedsLock extends Error {}
+
+interface BindingFileAccess {
+  file: string;
+  lockHeld: boolean;
+}
+
 export class LibraryBindingStore {
   private static writeChain: Promise<unknown> = Promise.resolve();
 
@@ -336,14 +344,38 @@ export class LibraryBindingStore {
     return this.deps.now?.() ?? Date.now();
   }
 
-  private runSerialized<T>(fn: () => Promise<T>): Promise<T> {
-    const next = LibraryBindingStore.writeChain.then(fn, fn);
+  private assertOwnerFile(file: string): void {
+    if (file !== this.deps.getFile()) throw new Error('library binding owner changed');
+  }
+
+  private async runSerialized<T>(fn: (access: BindingFileAccess) => Promise<T>, mutates = true): Promise<T> {
+    const file = this.deps.getFile();
+    const assertOwner = () => this.assertOwnerFile(file);
+    const locked = async (): Promise<T> => {
+      assertOwner();
+      if (!mutates) {
+        try {
+          return await fn({ file, lockHeld: false });
+        } catch (error) {
+          if (!(error instanceof RelocationNeedsLock)) throw error;
+        }
+        assertOwner();
+      }
+      await fs.promises.mkdir(path.dirname(file), { recursive: true });
+      return withCrossProcessLock(`${file}.lock`, {
+        label: 'library-binding', waitMs: 12_000, beforeAttempt: assertOwner,
+      }, async (lock) => {
+        if (!lock.held) throw new Error('library binding file is busy');
+        return fn({ file, lockHeld: true });
+      });
+    };
+    const next = LibraryBindingStore.writeChain.then(locked, locked);
     LibraryBindingStore.writeChain = next.catch(() => {});
     return next;
   }
 
-  private async readData(strict = false): Promise<LibraryBindingFileData> {
-    const file = this.deps.getFile();
+  private async readData({ file, lockHeld }: BindingFileAccess, strict = false): Promise<LibraryBindingFileData> {
+    this.assertOwnerFile(file);
     let data: LibraryBindingFileData;
     let hasRelocation = false;
     try {
@@ -369,13 +401,15 @@ export class LibraryBindingStore {
       }
       data = { version: 1, bindings: {} };
     }
-    if (file !== this.deps.getFile()) throw new Error('library binding owner changed');
+    this.assertOwnerFile(file);
+    if (data.pendingRelocation !== undefined && !lockHeld) throw new RelocationNeedsLock();
     return this.recoverRelocation(data, file);
   }
 
-  private async writeData(data: LibraryBindingFileData, file = this.deps.getFile()): Promise<void> {
-    if (file !== this.deps.getFile()) throw new Error('library binding owner changed');
+  private async writeData(data: LibraryBindingFileData, file: string): Promise<void> {
+    this.assertOwnerFile(file);
     await fs.promises.mkdir(path.dirname(file), { recursive: true });
+    this.assertOwnerFile(file);
     const tmp = `${file}.${randomUUID()}.tmp`;
     const handle = await fs.promises.open(tmp, 'wx', 0o600);
     try {
@@ -384,7 +418,7 @@ export class LibraryBindingStore {
     } finally {
       await handle.close();
     }
-    if (file !== this.deps.getFile()) throw new Error('library binding owner changed');
+    this.assertOwnerFile(file);
     await fs.promises.rename(tmp, file);
     await syncDirectory(path.dirname(file));
   }
@@ -401,6 +435,7 @@ export class LibraryBindingStore {
 
   private async recoverRelocation(data: LibraryBindingFileData, file: string): Promise<LibraryBindingFileData> {
     if (data.pendingRelocation === undefined) return data;
+    this.assertOwnerFile(file);
     const pending = data.pendingRelocation;
     if (!pending || pending.version !== 1 || pending.ownerFile !== path.resolve(file) ||
         !isLibraryOwnerId(pending.fromGhostId) || !isLibraryOwnerId(pending.toGhostId) ||
@@ -429,7 +464,7 @@ export class LibraryBindingStore {
         throw new Error('library relocation directory identity changed');
       }
     } else if (beforeCommit && isDeepStrictEqual(sourceIdentity, pending.libraryIdentity) && targetIdentity === null) {
-      if (file !== this.deps.getFile()) throw new Error('library binding owner changed');
+      this.assertOwnerFile(file);
       await fs.promises.rename(fromRoot, toRoot);
     } else if (sourceIdentity !== null || !isDeepStrictEqual(targetIdentity, pending.libraryIdentity)) {
       throw new Error('library relocation directory identity changed');
@@ -459,7 +494,7 @@ export class LibraryBindingStore {
     if (!isLibraryOwnerId(ghostId)) {
       return { ok: false, errorCode: 'PATH_INVALID', message: 'ghostId 非法' };
     }
-    return this.runSerialized(async () => {
+    return this.runSerialized(async (access) => {
       const validation = await validateLibraryCandidateLocation({
         candidate,
         ghostId,
@@ -481,7 +516,7 @@ export class LibraryBindingStore {
           message: `无法确认目录身份(${err instanceof Error ? err.message : String(err)})`,
         };
       }
-      const data = await this.readData();
+      const data = await this.readData(access);
       const prev = data.bindings[ghostId];
       const record: LibraryBindingRecord = {
         root: candidate,
@@ -492,24 +527,24 @@ export class LibraryBindingStore {
         libraryReady: false,
       };
       data.bindings[ghostId] = record;
-      await this.writeData(data);
+      await this.writeData(data, access.file);
       this.deps.log?.info('library binding set', { ghostId, generation: record.generation });
       return { ok: true, record, warnings: validation.warnings };
     });
   }
 
   async removeBinding(ghostId: string): Promise<void> {
-    await this.runSerialized(async () => {
-      const data = await this.readData();
+    await this.runSerialized(async (access) => {
+      const data = await this.readData(access);
       if (!(ghostId in data.bindings)) return;
       delete data.bindings[ghostId];
-      await this.writeData(data);
+      await this.writeData(data, access.file);
       this.deps.log?.info('library binding removed', { ghostId });
     });
   }
 
   getBinding(ghostId: string, opts?: { strict?: boolean }): Promise<LibraryBindingRecord | null> {
-    return this.runSerialized(async () => (await this.readData(opts?.strict)).bindings[ghostId] ?? null);
+    return this.runSerialized(async (access) => (await this.readData(access, opts?.strict)).bindings[ghostId] ?? null, false);
   }
 
   async assertCanRelocateBinding(fromGhostId: string, toGhostId: string): Promise<void> {
@@ -517,10 +552,10 @@ export class LibraryBindingStore {
       throw new Error('library relocate ids are invalid');
     }
     if (fromGhostId === toGhostId) return;
-    await this.runSerialized(async () => {
-      const data = await this.readData(true);
+    await this.runSerialized(async (access) => {
+      const data = await this.readData(access, true);
       this.assertRelocationDestination(data, fromGhostId, toGhostId);
-    });
+    }, false);
   }
 
   private assertRelocationDestination(data: LibraryBindingFileData, fromGhostId: string, toGhostId: string): void {
@@ -540,9 +575,9 @@ export class LibraryBindingStore {
     if (!isLibraryOwnerId(fromGhostId) || !isLibraryOwnerId(toGhostId)) {
       throw new Error('library relocate ids are invalid');
     }
-    await this.runSerialized(async () => {
-      const file = this.deps.getFile();
-      const data = await this.readData(true);
+    await this.runSerialized(async (access) => {
+      const { file } = access;
+      const data = await this.readData(access, true);
       const record = data.bindings[fromGhostId];
       if (!record) return;
       this.assertRelocationDestination(data, fromGhostId, toGhostId);
@@ -568,12 +603,12 @@ export class LibraryBindingStore {
   }
 
   async markLibraryReady(ghostId: string): Promise<void> {
-    await this.runSerialized(async () => {
-      const data = await this.readData();
+    await this.runSerialized(async (access) => {
+      const data = await this.readData(access);
       const rec = data.bindings[ghostId];
       if (!rec || rec.libraryReady === true) return;
       data.bindings[ghostId] = { ...rec, libraryReady: true };
-      await this.writeData(data);
+      await this.writeData(data, access.file);
     });
   }
 

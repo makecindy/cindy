@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { ChevronRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -7,6 +7,7 @@ import {
   type SharedTaskHostState,
 } from '@cindy/device-link';
 import type { Session } from '@/lib/ccAgent.types';
+import { isArchivedOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
 import { clearSessionAttention } from '@/lib/sessionAttentionStore';
 import { SharedTaskButton } from '@/features/device-link/SharedTaskButton';
 import {
@@ -78,6 +79,10 @@ interface Props {
   copy: ReactNode | ((shortcut: string | undefined) => ReactNode);
   exportShare: ReactNode;
   statusNotice?: ReactNode;
+  teammateTask?: boolean;
+  contextItems?: ReactNode;
+  contextMenuEvents?: Pick<ComponentProps<typeof DropdownMenuContent>,
+    'onPointerDownCapture' | 'onPointerUpCapture' | 'onClickCapture' | 'onCloseAutoFocus'>;
 }
 
 type TaskMenuDialog =
@@ -120,6 +125,9 @@ function ActiveSessionTaskMenu({
   copy,
   exportShare,
   statusNotice,
+  teammateTask = false,
+  contextItems,
+  contextMenuEvents,
   dialog,
   setDialog,
 }: Props & {
@@ -256,7 +264,7 @@ function ActiveSessionTaskMenu({
   const taskProjectInfo = session.deviceLinkDeviceId
     ? remoteProjectInfo.get(session.deviceLinkDeviceId)
     : localProjectInfo;
-  const showProjectSettings = session.workspaceKind === 'project' && !peer &&
+  const showProjectSettings = !teammateTask && session.workspaceKind === 'project' && !peer &&
     (taskProjectInfo?.settingsVersion ?? 0) >= 6;
   const pinShortcut = useAppShortcutDisplay('toggle-task-pin');
   const snoozeShortcut = useAppShortcutDisplay('snooze-task');
@@ -299,6 +307,11 @@ function ActiveSessionTaskMenu({
         return undefined;
     }
   };
+  const suppressCloseAutoFocusRef = useRef(false);
+  const handleRenameSelect = () => {
+    suppressCloseAutoFocusRef.current = true;
+    onRename();
+  };
   const item = (key: string, action: () => void, disabled = false) => {
     const shortcut = shortcutForKey(key);
     return (
@@ -317,20 +330,28 @@ function ActiveSessionTaskMenu({
       onContextMenu={(event) => event.stopPropagation()}
     >
       <DropdownMenuContent
+        {...contextMenuEvents}
+        data-testid={teammateTask && contextMenuEvents ? 'bot-nested-task-context-menu' : undefined}
         align="start"
         sideOffset={sideOffset}
         collisionPadding={TASK_MENU_COLLISION_PADDING}
         className="flex max-h-[var(--radix-dropdown-menu-content-available-height)] min-w-32 flex-col"
         onClick={(event) => event.stopPropagation()}
         onCloseAutoFocus={(event) => {
-          if (dialog) event.preventDefault();
+          if (dialog || suppressCloseAutoFocusRef.current) {
+            event.preventDefault();
+            suppressCloseAutoFocusRef.current = false;
+          } else {
+            contextMenuEvents?.onCloseAutoFocus?.(event);
+          }
         }}
       >
         <div className="-mx-1 min-h-0 overflow-x-hidden overflow-y-auto px-1" data-task-menu-scroll>
           {statusNotice}
+          {contextItems}
           {!guest && (
             <>
-              {!empty && (!archived || pinned) &&
+              {!teammateTask && !empty && (!archived || pinned) &&
                 item(pinned ? 'unpin' : 'pin', onPin, ownerActionsBlocked)}
               {canSnooze && (
                 <SessionSnoozeSubmenu
@@ -340,7 +361,7 @@ function ActiveSessionTaskMenu({
                   onCustom={() => setDialog({ kind: 'custom-snooze' })}
                 />
               )}
-              {item('rename', onRename, ownerActionsBlocked)}
+              {item('rename', handleRenameSelect, ownerActionsBlocked)}
               {!archived && !empty && !session.deviceLinkDeviceId && (
                 <DropdownMenuItem
                   className={MENU_ITEM_CLASS}
@@ -369,7 +390,7 @@ function ActiveSessionTaskMenu({
                   ) : null}
                 </DropdownMenuItem>
               )}
-              {typeof tags === 'function' ? tags(effectiveTagsShortcut) : tags}
+              {!teammateTask && (typeof tags === 'function' ? tags(effectiveTagsShortcut) : tags)}
               {showRuntimePlugins && <DropdownMenuItem className={MENU_ITEM_CLASS}
                 disabled={ownerActionsBlocked} onSelect={() => setDialog({ kind: 'runtime-plugins' })}>
                 {t('runtimePlugins.title')}
@@ -473,7 +494,7 @@ function ActiveSessionTaskMenu({
           <div className="shrink-0" data-task-menu-footer>
             {separator}
             {archived
-              ? item('unarchive', onUnarchive, ownerActionsBlocked && !allowUnarchiveWhenWriteBlocked)
+              ? !isArchivedOrcaWorkerSession(session) && item('unarchive', onUnarchive, ownerActionsBlocked && !allowUnarchiveWhenWriteBlocked)
               : !empty && item('archived', onArchive, ownerActionsBlocked && !(allowArchiveWhenWriteBlocked && !guest))}
             {item('delete', onDelete, ownerActionsBlocked)}
           </div>

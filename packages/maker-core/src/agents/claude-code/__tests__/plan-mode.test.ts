@@ -24,6 +24,7 @@ vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
 }));
 
 import { ClaudeCodeAgent, setClaudeRateLimitInfoListener, toClaudeSdkContent } from '../index.js';
+import { readOnlyOmittedAttachmentsNotice } from '../../shared/review-read-scope.js';
 
 const tempDirs: string[] = [];
 const originalClaudeConfigDir = process.env.CLAUDE_CONFIG_DIR;
@@ -427,6 +428,48 @@ describe('ClaudeCodeAgent plan mode', () => {
       },
     });
     await handle.close();
+  });
+
+  it('answers a read-only group turn that carries Host media and drops attachments outside its scope', async () => {
+    process.env.CLAUDE_CONFIG_DIR = await makeTempDir();
+    const workingDir = await makeTempDir();
+    const mediaRoot = await makeTempDir();
+    const hash = '12'.repeat(32);
+    const blob = path.join(mediaRoot, hash.slice(0, 2), `${hash}.png`);
+    const ownerFile = path.join(mediaRoot, 'owner-private.txt');
+    await fs.mkdir(path.dirname(blob));
+    await fs.writeFile(
+      blob,
+      Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'),
+    );
+    await fs.writeFile(ownerFile, 'private');
+    sdkMock.query.mockReturnValue(createFakeQuery());
+    const handle = await new ClaudeCodeAgent(createDeps()).startSession({
+      sessionId: 'session-read-only-group-media',
+      model: 'claude-opus-4-6',
+      workingDir,
+      permissionMode: 'ask',
+      readOnlyTools: true,
+    });
+    try {
+      const queryPrompt = sdkMock.query.mock.calls.at(-1)?.[0]?.prompt as AsyncIterable<{ message?: { content?: unknown } }>;
+      const nextInput = queryPrompt[Symbol.asyncIterator]().next();
+      await handle.send({
+        type: 'user',
+        content: [
+          { type: 'text', text: 'What does this screenshot show?' },
+          { type: 'image', path: blob, managedUrl: `cindy-media://blobs/${hash}.png`, mimeType: 'image/png', pathOrigin: 'desktop-host' },
+          { type: 'file', path: ownerFile },
+        ],
+      });
+      const content = (await nextInput).value?.message?.content as Array<{ type: string; text?: string }>;
+      expect(content.filter((block) => block.type === 'image')).toHaveLength(1);
+      const text = content.filter((block) => block.type === 'text').map((block) => block.text).join('\n');
+      expect(text).toContain(readOnlyOmittedAttachmentsNotice(1));
+      expect(text).not.toContain(ownerFile);
+    } finally {
+      await handle.close();
+    }
   });
 
   it('locks Review sessions to fresh read-only SDK settings and ignores later widening', async () => {

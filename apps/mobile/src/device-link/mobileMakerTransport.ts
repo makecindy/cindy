@@ -419,6 +419,7 @@ export interface MobileWorktreeListBranchesResult {
   branches: string[];
   current: string;
   remoteDefaultBranch?: string;
+  remoteBranches?: string[];
 }
 
 export interface MobileWorktreeMeta {
@@ -780,9 +781,9 @@ export interface MobileMakerTransport {
     retryImageDelivery(sessionId: string, imageId: string): Promise<void>;
     retryLastError(
       sessionId: string,
-      opts?: { ownerConfirmed?: boolean; confirmedRecoveryClientId?: string },
+      opts?: { ownerConfirmed?: boolean; confirmedRecoveryClientId?: string; expectedTailRecoveryId?: string },
     ): Promise<InputProjection>;
-    clearError(sessionId: string): Promise<InputProjection>;
+    clearError(sessionId: string, opts?: { expectedTailRecoveryId?: string }): Promise<InputProjection>;
     cancelUsageLimitWait(sessionId: string): Promise<InputProjection>;
     remove(sessionId: string, clientId: string): Promise<InputProjection>;
     mutateUnsent(sessionId: string, mutation: UnsentInputMutation): Promise<InputProjection>;
@@ -942,6 +943,10 @@ export type SessionMetaPatch = Partial<
 export const MOBILE_MAKER_CHANNELS = MOBILE_REMOTE_INVOKE_CHANNELS;
 const fileReferences = new Map<string, string>();
 let fileReferencesOwner = '';
+
+function tailRecoveryGuard(opts?: { expectedTailRecoveryId?: string }): { expectedTailRecoveryId?: string } {
+  return opts?.expectedTailRecoveryId === undefined ? {} : { expectedTailRecoveryId: opts.expectedTailRecoveryId };
+}
 
 export function createMobileMakerTransport({
   deviceId,
@@ -1599,14 +1604,16 @@ export function createMobileMakerTransport({
         const confirmedRecoveryClientId = typeof opts?.confirmedRecoveryClientId === "string"
           ? opts.confirmedRecoveryClientId.trim()
           : undefined;
-        return call(
-          "maker:input:retry-last-error",
-          opts?.ownerConfirmed === true && confirmedRecoveryClientId
-            ? [sessionId, { ownerConfirmed: true, confirmedRecoveryClientId }]
-            : [sessionId],
-        );
+        const retryOpts = {
+          ...(opts?.ownerConfirmed === true && confirmedRecoveryClientId ? { ownerConfirmed: true, confirmedRecoveryClientId } : {}),
+          ...tailRecoveryGuard(opts),
+        };
+        return call("maker:input:retry-last-error", Object.keys(retryOpts).length ? [sessionId, retryOpts] : [sessionId]);
       },
-      clearError: (sessionId) => call("maker:input:clear-error", [sessionId]),
+      clearError: (sessionId, opts) => {
+        const guard = tailRecoveryGuard(opts);
+        return call("maker:input:clear-error", "expectedTailRecoveryId" in guard ? [sessionId, guard] : [sessionId]);
+      },
       cancelUsageLimitWait: (sessionId) =>
         call("maker:input:cancel-usage-limit-wait", [sessionId]),
       remove: (sessionId, clientId) =>

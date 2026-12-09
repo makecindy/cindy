@@ -35,6 +35,7 @@ function makeMessage(overrides: Partial<RemoteMessage> & { createdAt: string }):
     toolUseId: overrides.toolUseId ?? null,
     agentMeta: overrides.agentMeta ?? null,
     createdAt: overrides.createdAt,
+    ...(overrides.rowid !== undefined ? { rowid: overrides.rowid } : {}),
     ...(overrides.systemCardType ? { systemCardType: overrides.systemCardType } : {}),
     ...(overrides.systemCardData ? { systemCardData: overrides.systemCardData } : {}),
   };
@@ -741,5 +742,25 @@ describe('mobileSessionMessageCache', () => {
     remoteSessionStore.removeMessages('s0', ['deleted-row'], 'host-a');
 
     await expect(getCachedSessionMessages('host-a', 's0')).resolves.toEqual([]);
+  });
+
+  it('orders same-millisecond cached messages by host rowid rather than arrival order', async () => {
+    const { cacheSessionListMessage, getCachedSessionMessages } =
+      await import('@/session/mobileSessionMessageCache');
+    const sameMs = isoAt(10);
+    await cacheSessionListMessage(
+      'host-a',
+      'same-ms-order',
+      makeMessage({ id: 'reply', clientId: 'reply', role: 'assistant', createdAt: sameMs, rowid: 2 }),
+    );
+    await cacheSessionListMessage(
+      'host-a',
+      'same-ms-order',
+      makeMessage({ id: 'user', clientId: 'user', role: 'user', createdAt: sameMs, rowid: 1 }),
+    );
+    expect((await getCachedSessionMessages('host-a', 'same-ms-order')).map((row) => row.id)).toEqual([
+      'user',
+      'reply',
+    ]);
   });
 });

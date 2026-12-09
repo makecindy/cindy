@@ -444,7 +444,13 @@ export function AgentActivityBridge() {
           return projectOrcaQuestionRows(rows, remoteSessionStore).visibleWorkers;
         };
         let cachedVisibleWorkers: ReadonlySet<string> | undefined;
-        const matchesScope = createMobileLiveActivityScopeMatcher(currentScope, filterInputs);
+        const matchesScope = createMobileLiveActivityScopeMatcher(currentScope, {
+          ...filterInputs,
+          readActivity: (session) =>
+            remoteSessionStore.getSessionLiveActivity(session.id, session.deviceLinkDeviceId),
+          pendingInteractionCount: (session) =>
+            remoteSessionStore.getPendingInteractions(session.id, session.deviceLinkDeviceId).length,
+        });
         if (sessions.some((session) => {
           if (onlineRows.has(session) || (narrowed && !isLastLiveRow(session))) return false;
           if (session.orcaRole === "worker") {

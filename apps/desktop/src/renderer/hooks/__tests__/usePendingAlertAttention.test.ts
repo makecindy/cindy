@@ -194,6 +194,26 @@ describe('usePendingAlertAttention (派生收敛)', () => {
     expect(addMock).toHaveBeenCalledWith('s-boot-tail', 'error');
   });
 
+  it('启动查询重试期间收到新消息会复查，即使普通刷新已经成功', async () => {
+    vi.useFakeTimers();
+    try {
+      errorTailPendingMock.mockRejectedValueOnce(new Error('db not ready'));
+      renderHook(() => usePendingAlertAttention());
+      await vi.advanceTimersByTimeAsync(0);
+      await reconcile([]);
+      let finishRetry!: (ids: string[]) => void;
+      errorTailPendingMock.mockReturnValueOnce(new Promise((resolve) => { finishRetry = resolve; }));
+      await vi.advanceTimersByTimeAsync(2000);
+      createdListeners[0]!({ sessionId: 'recovered', message: { role: 'user' } });
+      await vi.advanceTimersByTimeAsync(0);
+      finishRetry(['recovered']);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(addMock).not.toHaveBeenCalledWith('recovered', 'error');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('认领了错误尾行时,该会话的 user 行触发重算;告警已消失则 explicit 清点', async () => {
     await reconcile(['s1']);
     interruptedPendingMock.mockResolvedValue([]);
@@ -235,6 +255,27 @@ describe('usePendingAlertAttention (派生收敛)', () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(errorTailPendingMock).not.toHaveBeenCalled();
+  });
+
+  it.each(['user', 'start', 'stop'] as const)('尚未认领的查询进行中，%s 会合并一次复查，只清除已过期的红点', async (event) => {
+    renderHook(() => usePendingAlertAttention());
+    await reconcile([]);
+    let finishOld!: (ids: string[]) => void;
+    errorTailPendingMock.mockClear().mockReturnValueOnce(new Promise((resolve) => { finishOld = resolve; }));
+    errorTailPendingMock.mockResolvedValue(['still-failed']);
+
+    const settled = refreshPendingAlerts();
+    for (const sessionId of ['recovered', 'still-failed', 'other']) {
+      if (event === 'user') createdListeners[0]!({ sessionId, message: { role: 'user' } });
+      if (event === 'start') noteSessionTurnStartedForAlerts(sessionId);
+      if (event === 'stop') patchedListeners[0]!({ sessionId, patch: { lastTurnEndedAt: 2000 } });
+    }
+    finishOld(['recovered', 'still-failed']);
+    await settled;
+
+    expect(errorTailPendingMock).toHaveBeenCalledTimes(2);
+    expect(clearMock.mock.calls).toEqual([['recovered', { intent: 'explicit' }]]);
+    expect(addMock).toHaveBeenCalledWith('still-failed', 'error');
   });
 
   it('Make 失败和重试的元数据更新会重算红点，同时保留未处理的中断', async () => {

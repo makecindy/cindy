@@ -350,7 +350,10 @@ export function queueBotInvitation(
               role: 'assistant',
               content: text,
               agentKind: null,
-              ...(options.length ? { agentMeta: { botStarterOptions: options } } : {}),
+              agentMeta: {
+                botOpening: { botId, invitationId, text },
+                ...(options.length ? { botStarterOptions: options } : {}),
+              },
             },
             {
               broadcastOwnerScope: captureDataOwnerBroadcastScope(),
