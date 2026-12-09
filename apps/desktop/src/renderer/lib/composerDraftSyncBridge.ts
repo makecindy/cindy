@@ -14,6 +14,7 @@ import {
   type ComposerDraftAttachmentInput,
   type ComposerDraftChangedEvent,
   type ComposerDraftClearReason,
+  type ComposerDraftMutateResult,
   type ComposerDraftMutation,
   type ComposerDraftRecord,
 } from '@cindy/device-link';
@@ -290,6 +291,11 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
 
   function hostRevisionKey(key: string, remoteDeviceId?: string): string {
     return remoteDeviceId ? `${key}\u0000remote:${remoteDeviceId}` : `${key}\u0000local`;
+  }
+
+  function isCurrentRemoteTextResponse(revKey: string, response: ComposerDraftMutateResult): boolean {
+    return response.revision >= (lastRevisionByKey.get(revKey) ?? 0) &&
+      (response.applied || !response.draft || response.draft.revision >= response.revision);
   }
 
   function targetRemoteDeviceId(target: DraftSyncTarget): string | undefined {
@@ -722,8 +728,8 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         ) {
           return false;
         }
-        if (res) {
-          lastRevisionByKey.set(revKey, Math.max(lastRevisionByKey.get(revKey) ?? 0, res.revision));
+        if (res && isCurrentRemoteTextResponse(revKey, res)) {
+          lastRevisionByKey.set(revKey, res.revision);
           if (res.applied) {
             lastSyncedTextByKey.set(key, dirty.plain);
             lastSyncedRichByKey.set(key, dirty.richKey);
@@ -1095,7 +1101,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       });
       if (!isOwnerGenerationCurrent(ownerAtStart, generation)) return;
       if (!isClearEpochCurrent(key, clearEpochAtStart)) return;
-      if (!res) return;
+      if (!res || (target.kind === 'remote' && !isCurrentRemoteTextResponse(revKey, res))) return;
       lastRevisionByKey.set(revKey, Math.max(lastRevisionByKey.get(revKey) ?? 0, res.revision));
       if (res.applied) {
         lastSyncedTextByKey.set(key, plain);

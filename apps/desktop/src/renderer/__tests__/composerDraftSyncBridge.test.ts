@@ -1276,6 +1276,76 @@ describe('composerDraftSyncBridge', () => {
     expect(remoteInvoke).toHaveBeenCalledTimes(3);
   });
 
+  it.each([
+    { entryPoint: 'save', applied: true },
+    { entryPoint: 'save', applied: false },
+    { entryPoint: 'reopen', applied: true },
+    { entryPoint: 'reopen', applied: false },
+  ])(
+    'preserves the local draft when an older remote text response follows a newer push ($entryPoint, applied: $applied)',
+    async ({ entryPoint, applied }) => {
+      const key = remoteNewMakerDraftKey('mac-mini');
+      const bridge = createBridge();
+      await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
+
+      const localDoc = plainTextToComposerDocument('local edit');
+      const remoteDraft = {
+        sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+        text: 'edit from another device',
+        attachments: [],
+        revision: 2,
+        updatedAt: 2000,
+      };
+      let acknowledgeFirst!: (value: unknown) => void;
+      const firstResponse = new Promise((resolve) => { acknowledgeFirst = resolve; });
+      if (entryPoint === 'reopen') {
+        remoteInvoke.mockRejectedValueOnce(new Error('[NOT_CONNECTED] offline'));
+        activeText.set(key, localDoc);
+        await bridge.pushText(key, localDoc);
+      }
+      remoteInvoke.mockReturnValueOnce(firstResponse);
+      remoteInvoke.mockResolvedValueOnce({
+        sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+        revision: 2,
+        draft: remoteDraft,
+      });
+      activeText.set(key, localDoc);
+      const firstWrite = entryPoint === 'save'
+        ? bridge.pushText(key, localDoc)
+        : bridge.syncRemoteDraft('mac-mini', COMPOSER_DRAFT_NEW_SESSION_KEY);
+
+      remotePushCb?.({
+        deviceId: 'mac-mini',
+        channel: COMPOSER_DRAFT_CHANGED_CHANNEL,
+        payload: {
+          op: 'setText',
+          sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+          draft: remoteDraft,
+          revision: 2,
+          updatedAt: 2000,
+        },
+      });
+      acknowledgeFirst({
+        applied,
+        draft: { ...remoteDraft, text: 'local edit', revision: 1, updatedAt: 1000 },
+        revision: 1,
+      });
+      await firstWrite;
+      expect(activeText.get(key)).toEqual(localDoc);
+
+      remoteInvoke.mockReset();
+      remoteInvoke.mockResolvedValue({ applied: true, draft: null, revision: 3 });
+      await bridge.pushText(key, localDoc);
+      expect(remoteInvoke).toHaveBeenCalledExactlyOnceWith(
+        'mac-mini',
+        COMPOSER_DRAFT_MUTATE_CHANNEL,
+        [expect.objectContaining({ op: 'setText', text: 'local edit', baseRevision: 2 })],
+      );
+      await bridge.pushText(key, localDoc);
+      expect(remoteInvoke).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it('clears dirty remote state when empty pushText receives applied=false with draft=null', async () => {
     const key = remoteNewMakerDraftKey('mac-mini');
     const bridge = createBridge();
