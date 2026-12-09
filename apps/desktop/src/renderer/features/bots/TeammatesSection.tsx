@@ -5,7 +5,7 @@ import { aggregateTeammateStatus, type TeammateStatus } from '@cindy/maker-share
 import { localTeammateStatus, remoteTeammateStatus, groupTeammateStatus } from './teammateRosterStatus';
 import { BotGenerationLabel } from './BotGenerationLabel';
 import { botRosterLabel } from '../../../shared/botCreation';
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react';
 import {
   BotIconStripActiveTasks,
   BotNestedExpandToggle,
@@ -119,7 +119,7 @@ import {
 } from './teammatesSectionPrefs';
 import { toast } from '@/lib/toast';
 import { BuddySetGroups, BuddySetNameDialog, buddySetCopy, createBuddySet, labelBuddySetCandidates, renameBuddySet, toBuddySetRosterItem } from './BuddySetGroups';
-import { partitionBuddyRoster, BUDDY_SET_LIMIT } from '@cindy/maker-shared/buddy-sets';
+import { partitionBuddyRoster, BUDDY_SET_LIMIT, type BuddySetsState } from '@cindy/maker-shared/buddy-sets';
 import { useBuddySets, type BuddySetsChange } from './useBuddySets';
 import {
   BotModelSelectionRequiredError,
@@ -165,6 +165,10 @@ function useAvatarRowCapacity(element: HTMLDivElement | null): number {
 type BuddySetNameRequest =
   | { kind: 'new'; buddySetId: string }
   | { kind: 'rename'; buddySetId: string; name: string };
+
+function isMissingBuddySetRenameTarget(request: BuddySetNameRequest | null, state: BuddySetsState): boolean {
+  return request?.kind === 'rename' && !state.sets.some((set) => set.buddySetId === request.buddySetId);
+}
 
 function newBuddySetRequest(): BuddySetNameRequest {
   return {
@@ -216,13 +220,21 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow }: {
       ? { message: buddySetText.saveFailed, retryLabel: buddySetText.retrySave }
       : null;
   const [buddySetNameRequest, setBuddySetNameRequest] = useState<BuddySetNameRequest | null>(null);
+  const dismissBuddySetName = useCallback(() => {
+    if (buddySetNameRequest) cancelBuddySetChange(buddySetNameRequest.buddySetId);
+    setBuddySetNameRequest(null);
+  }, [buddySetNameRequest, cancelBuddySetChange]);
+  const renameTargetMissing = buddySetsStatus === 'ready' && isMissingBuddySetRenameTarget(buddySetNameRequest, buddySets);
+  useEffect(() => {
+    if (renameTargetMissing) dismissBuddySetName();
+  }, [dismissBuddySetName, renameTargetMissing]);
   const buddySetNameAtLimit = buddySetNameRequest?.kind === 'new'
     && buddySetsStatus === 'ready'
     && buddySets.sets.length >= BUDDY_SET_LIMIT
     && !buddySets.sets.some((set) => set.buddySetId === buddySetNameRequest.buddySetId);
   const submitBuddySetName = (name: string) => {
     const request = buddySetNameRequest;
-    if (!request) return;
+    if (!request || renameTargetMissing) return;
     const change: BuddySetsChange = (current) => {
       const exists = current.sets.some((set) => set.buddySetId === request.buddySetId);
       return exists || request.kind === 'rename'
@@ -231,7 +243,10 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow }: {
     };
     change.requestId = request.buddySetId;
     const saved = updateBuddySets(change);
-    if (saved?.sets.some((set) => set.buddySetId === request.buddySetId && set.name === name)) {
+    if (!saved) return;
+    if (isMissingBuddySetRenameTarget(request, saved)) {
+      dismissBuddySetName();
+    } else if (saved.sets.some((set) => set.buddySetId === request.buddySetId && set.name === name)) {
       setBuddySetNameRequest(null);
     }
   };
@@ -2074,14 +2089,12 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow }: {
       })() : null}
       <BuddySetNameDialog
         key={buddySetNameDialogKeyRef.current}
-        open={buddySetNameRequest !== null}
+        open={buddySetNameRequest !== null && !renameTargetMissing}
         initialName={buddySetNameRequest?.kind === 'rename' ? buddySetNameRequest.name : ''}
         failure={buddySetNameRequest ? buddySetNameFailure : null}
         atLimit={buddySetNameAtLimit}
         onOpenChange={(open) => {
-          if (open) return;
-          if (buddySetNameRequest) cancelBuddySetChange(buddySetNameRequest.buddySetId);
-          setBuddySetNameRequest(null);
+          if (!open) dismissBuddySetName();
         }}
         onSubmit={submitBuddySetName}
         onCloseAutoFocus={restoreBuddySetNameFocus}

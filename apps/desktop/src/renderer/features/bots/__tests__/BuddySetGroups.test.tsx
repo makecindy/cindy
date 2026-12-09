@@ -69,6 +69,10 @@ it('exposes buddy-set membership through controlled checkbox menu items', () => 
   fireEvent.click(rows[1]!);
   const addChange = onChange.mock.calls[1]![0] as (current: BuddySetsState) => BuddySetsState;
   expect(addChange(state).sets[0]?.buddyIds).toEqual(['buddy-a', 'buddy-b']);
+
+  const moved = assignBuddyToSet(createBuddySet(emptyBuddySets(), 'set-2', 'New set'), 'buddy-a', 'set-2');
+  expect(removeChange(moved)).toBe(moved);
+  expect(addChange(moved)).toBe(moved);
 });
 
 it('only allows removals until a full set has room for another buddy', () => {

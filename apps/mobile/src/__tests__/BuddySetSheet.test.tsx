@@ -9,7 +9,7 @@ const h = vi.hoisted(() => ({
   form: null as any,
   input: null as any,
   changes: [] as Array<BuddySetsState | ((current: BuddySetsState) => BuddySetsState)>,
-  setLiveState: (_state: BuddySetsState) => {},
+  setLiveState: (_state: BuddySetsState, _publish?: boolean) => {},
   readLiveState: () => ({} as BuddySetsState),
 }));
 
@@ -78,7 +78,10 @@ const Harness: FunctionComponent<{
   const [visible, setVisible] = useState(true);
   const [state, setState] = useState(initialState ?? emptyBuddySets);
   const live = useRef(state);
-  h.setLiveState = (next) => { live.current = next; };
+  h.setLiveState = (next, publish) => {
+    live.current = next;
+    if (publish) setState(next);
+  };
   h.readLiveState = () => live.current;
   return el(BuddySetSheet, {
     visible,
@@ -132,6 +135,24 @@ it('fences Save against a second activation while the sheet is closing', async (
   const persisted = typeof change === 'function' ? change(emptyBuddySets()) : change;
   expect(persisted.sets).toHaveLength(1);
   expect(persisted.sets[0]?.name).toBe('Writers');
+});
+
+it.each(['published state', 'save'] as const)('dismisses a deleted edit target on %s without touching other sets', async (delivery) => {
+  const target = { buddySetId: 'target', name: 'Writers', buddyIds: ['buddy'] };
+  const other = { buddySetId: 'other', name: 'Other set', buddyIds: [] };
+  const initialState: BuddySetsState = { version: 1, sets: [target, other] };
+  const deleted: BuddySetsState = { version: 1, sets: [{ ...other, buddyIds: ['buddy'] }] };
+  await act(async () => root!.render(el(Harness, { buddySetId: 'target', initialState })));
+  await act(async () => h.input.onChangeText('Draft name'));
+  expect(h.form.trailingAction.disabled).toBe(false);
+
+  await act(async () => h.setLiveState(deleted, delivery === 'published state'));
+  if (delivery === 'save') await act(async () => h.form.trailingAction.onPress());
+
+  expect(h.form.visible).toBe(false);
+  expect(h.form.trailingAction.disabled).toBe(true);
+  expect(h.changes).toHaveLength(delivery === 'save' ? 1 : 0);
+  expect(h.readLiveState()).toBe(deleted);
 });
 
 it('keeps the draft when the live session reaches the cap before the sheet updates', async () => {

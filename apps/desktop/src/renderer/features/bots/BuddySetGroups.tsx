@@ -183,9 +183,12 @@ export function BuddySetGroups<T extends BuddySetChatEntry>({
                             aria-label={label}
                             checked={checked}
                             disabled={full && !checked}
-                            onCheckedChange={() => onChange((current) => checked
-                              ? removeBuddyFromSet(current, buddy.id)
-                              : assignBuddyToSet(current, buddy.id, set.buddySetId))}
+                            onCheckedChange={() => onChange((current) => {
+                              if (!checked) return assignBuddyToSet(current, buddy.id, set.buddySetId);
+                              return current.sets.some((target) => target.buddySetId === set.buddySetId && target.buddyIds.includes(buddy.id))
+                                ? removeBuddyFromSet(current, buddy.id)
+                                : current;
+                            })}
                           >
                             <span className="min-w-0 flex-1">
                               <span className="block truncate" title={buddy.name}>{buddy.name}</span>

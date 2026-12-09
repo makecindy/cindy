@@ -30,23 +30,29 @@ export function BuddySetSheet({ visible, buddySetId, buddySets, candidates, onCh
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const current = buddySets.sets.find((set) => set.buddySetId === buddySetId) ?? null;
+  const editing = buddySetId !== null;
+  const editTargetMissing = editing && current === null;
+  const open = visible && !editTargetMissing;
   const [name, setName] = useState('');
   const [selected, setSelected] = useState<string[]>([]);
   const [saveError, setSaveError] = useState<'members' | 'save' | null>(null);
   const submitted = useRef(false);
 
   useEffect(() => {
-    if (!visible) return;
+    if (!open) return;
     submitted.current = false;
     setName(current?.name ?? '');
     setSelected(current?.buddyIds ?? []);
     setSaveError(null);
-  }, [visible, current?.buddySetId]);
+  }, [open, current?.buddySetId]);
+  useEffect(() => {
+    if (visible && editTargetMissing) onClose();
+  }, [editTargetMissing, onClose, visible]);
 
   const atLimit = !buddySetId && buddySets.sets.length >= BUDDY_SET_LIMIT;
   const error = atLimit ? copy.limitReached : saveError === 'members' ? copy.memberLimitReached : saveError ? copy.saveFailed : null;
   const save = () => {
-    if (submitted.current || !visible) return;
+    if (submitted.current || !open) return;
     const trimmed = name.trim();
     if (!trimmed || atLimit) return;
     submitted.current = true;
@@ -63,7 +69,12 @@ export function BuddySetSheet({ visible, buddySetId, buddySets, candidates, onCh
       memberLimitReached = reconciled === null;
       return reconciled ?? state;
     });
-    if (memberLimitReached || !updated?.sets.some((set) => set.buddySetId === targetId && set.name === trimmed)) {
+    const savedSet = updated?.sets.find((set) => set.buddySetId === targetId);
+    if (editing && updated && !savedSet) {
+      onClose();
+      return;
+    }
+    if (memberLimitReached || savedSet?.name !== trimmed) {
       submitted.current = false;
       setSaveError(memberLimitReached ? 'members' : 'save');
       return;
@@ -77,15 +88,15 @@ export function BuddySetSheet({ visible, buddySetId, buddySets, candidates, onCh
   };
 
   const remove = () => {
-    if (submitted.current || !visible) return;
+    if (submitted.current || !open) return;
     submitted.current = true;
     if (buddySetId) onChange((state) => deleteBuddySet(state, buddySetId));
     onClose();
   };
 
-  return <FormSheet visible={visible} title={current ? copy.renameTitle : copy.createTitle} onClose={onClose}
+  return <FormSheet visible={open} title={editing ? copy.renameTitle : copy.createTitle} onClose={onClose}
     leadingAction={{ label: copy.close, onPress: onClose, testID: 'buddySet.cancel' }}
-    trailingAction={{ label: copy.save, disabled: !visible || !name.trim() || atLimit, onPress: save, testID: 'buddySet.save' }}
+    trailingAction={{ label: copy.save, disabled: !open || !name.trim() || atLimit, onPress: save, testID: 'buddySet.save' }}
     testID="buddySet.sheet">
     {error ? <Text accessibilityRole="alert" accessibilityLiveRegion="polite" style={styles.error}>{error}</Text> : null}
     <ScrollView style={styles.content} keyboardShouldPersistTaps="handled">

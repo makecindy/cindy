@@ -1461,6 +1461,37 @@ describe('buddy-set persistence feedback', () => {
     expect((screen.getByRole('textbox', { name: /bots\.buddySets\.nameLabel/ }) as HTMLInputElement).value).toBe('Writers');
   });
 
+  it.each(['storage refresh', 'save'] as const)('dismisses a deleted rename target on %s', async (delivery) => {
+    const deleted = emptyBuddySets();
+    mocks.buddySets = { version: 1, sets: [{ buddySetId: 'rename-target', name: 'Writers', buddyIds: [] }] };
+    const view = await renderSidebar();
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Writers, bots.buddySets.actions' }), { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.buddySets.rename' }));
+    const input = await screen.findByRole('textbox', { name: /bots\.buddySets\.nameLabel/ }) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: 'Draft name' } });
+
+    if (delivery === 'storage refresh') {
+      mocks.buddySets = deleted;
+      mocks.buddySetsStatus = 'error';
+      view.rerender(<TeammatesSection />);
+      expect(input.value).toBe('Draft name');
+      expect(screen.getByRole('dialog')).toBeTruthy();
+      mocks.buddySetsStatus = 'ready';
+      view.rerender(<TeammatesSection />);
+      expect(mocks.updateBuddySets).not.toHaveBeenCalled();
+    } else {
+      mocks.updateBuddySets.mockImplementationOnce((change: (state: BuddySetsState) => BuddySetsState) => change(deleted));
+      fireEvent.click(screen.getByRole('button', { name: 'bots.buddySets.saveAction' }));
+      expect(mocks.updateBuddySets.mock.results[0]?.value).toBe(deleted);
+    }
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(mocks.cancelBuddySetChange).toHaveBeenCalledOnce();
+    expect(mocks.cancelBuddySetChange).toHaveBeenCalledWith('rename-target');
+    if (delivery === 'storage refresh') {
+      await waitFor(() => expect(document.activeElement).toBe(view.container.querySelector('[data-sidebar-section="teammates"]')));
+    }
+  });
+
   it('keeps the name draft when another window fills the set limit before submit', async () => {
     const full: BuddySetsState = { version: 1, sets: Array.from({ length: BUDDY_SET_LIMIT }, (_, index) => ({
       buddySetId: `existing-${index}`, name: `Existing ${index}`, buddyIds: [],
