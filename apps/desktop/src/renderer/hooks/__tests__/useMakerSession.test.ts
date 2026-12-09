@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { webcrypto } from 'node:crypto';
+import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
 import { afterEach, expect, it, vi } from 'vitest';
 import { setDataOwnerGeneration } from '../../contexts/dataOwnerGeneration';
 import { sessionCreateIntent } from '../sessionCreateIntent';
@@ -118,4 +119,83 @@ it('rejects a dispatched Host creation response when the scope changes', async (
   scope = 'scope-b';
   reply.resolve();
   await rejected;
+});
+
+function controlledHostCreate() {
+  vi.stubGlobal('crypto', webcrypto);
+  const subscribe = () => () => {};
+  const send = vi.fn().mockResolvedValue({ accepted: true });
+  let notifyConnection: (state: HostConnectionState) => void = () => {};
+  const respond = ['/project-a', '/project-b'].map(() => ({
+    entered: Promise.withResolvers<string>(),
+    reply: Promise.withResolvers<void>(),
+  }));
+  let dispatch = 0;
+  const createSession = vi.fn(async (input: { id: string; workingDir: string }) => {
+    const { entered, reply } = respond[dispatch++];
+    entered.resolve(input.id);
+    await reply.promise;
+    return { sessionId: input.id, workDir: input.workingDir, agentKind: 'pi', capabilities: {} };
+  });
+  const connectionState = (status: HostConnectionState['status'], connection: number) =>
+    notifyConnection({ status, instanceId: 'fixture', connection, recovery: 0 });
+  vi.stubGlobal('electronAPI', { hostClientMode: true, hostConnection: {
+    onStateChanged(callback: typeof notifyConnection) {
+      notifyConnection = callback;
+      connectionState('connected', 1);
+      return subscribe();
+    },
+  }, maker: { send, createSession, resolveWorkspaceKind: async () => 'project',
+    onEvent: subscribe, onStatusChanged: subscribe, onInteractionRequest: subscribe }, });
+  setDataOwnerGeneration('scope-a', 10);
+  const view = renderHook(useMakerSession);
+  const start = (workingDir: string) => {
+    const result = Promise.withResolvers<Awaited<ReturnType<typeof view.result.current.createSession>>>();
+    act(() => {
+      void view.result.current.createSession({ agentKind: 'pi', workingDir, model: 'fixture' }).then(result.resolve, result.reject);
+    });
+    return result.promise;
+  };
+  return { view, send, createSession, respond, connectionState, start };
+}
+
+it('keeps the newest displayed task as the send target even when the older creation succeeds last', async () => {
+  const { view, send, respond, start } = controlledHostCreate();
+  const [first, second] = respond;
+  const olderResult = start('/project-a').then(result => ({ result }), error => ({ error }));
+  const olderId = await first.entered.promise;
+  const newerResult = start('/project-b');
+  const newerId = await second.entered.promise;
+  await act(async () => { second.reply.resolve(); await newerResult; });
+  expect(view.result.current.session?.sessionId).toBe(newerId);
+  await act(async () => { first.reply.resolve(); await olderResult; });
+  await act(async () => { await view.result.current.send('input for the newer project'); });
+  expect(send).toHaveBeenCalledExactlyOnceWith(newerId, { type: 'user', content: 'input for the newer project' });
+  expect(await olderResult).toMatchObject({ result: { sessionId: olderId } });
+});
+
+it.each(['attachment', 'owner'] as const)('rejects an old creation after %s returns to the original scope and reuses its intent', async boundary => {
+  const { view, createSession, respond, start, connectionState } = controlledHostCreate();
+  const [first, retry] = respond;
+  const expired = start('/project-a').then(result => ({ result }), error => ({ error }));
+  const taskId = await first.entered.promise;
+  const storageKey = 'maker.experimental.pending-create';
+  const saved = sessionStorage.getItem(storageKey);
+  if (boundary === 'attachment') {
+    connectionState('disconnected', 1);
+    connectionState('connected', 2);
+  } else {
+    setDataOwnerGeneration(null);
+    setDataOwnerGeneration('scope-a', 10);
+  }
+  const next = start('/project-a');
+  expect(await retry.entered.promise).toBe(taskId);
+  await act(async () => { first.reply.resolve(); await expired; });
+  expect(await expired).toMatchObject({ error: new Error('[OWNER_CHANGED] Task creation scope changed') });
+  expect(view.result.current.session).toBeNull();
+  expect(sessionStorage.getItem(storageKey)).toBe(saved);
+  await act(async () => { retry.reply.resolve(); await next; });
+  expect(createSession).toHaveBeenCalledTimes(2);
+  expect(view.result.current.session?.sessionId).toBe(taskId);
+  expect(sessionStorage.getItem(storageKey)).toBeNull();
 });

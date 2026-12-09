@@ -11,11 +11,12 @@ const storageKey = 'maker.experimental.pending-create';
 export function sessionCreateIntent<T>(ports: {
   storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
   scope(): string;
+  captureValidity?(): () => boolean;
   newId(): string;
   workspaceKind(workingDir: string): Promise<NonNullable<CreateIntent['workspaceKind']>>;
   digest(value: string): Promise<string>;
 }) {
-  let pending: { scope: string; params: string; promise: Promise<T> } | undefined;
+  let pending: { isScopeCurrent: () => boolean; params: string; promise: Promise<T> } | undefined;
 
   function read(): Partial<CreateIntent> {
     try { return JSON.parse(ports.storage.getItem(storageKey) ?? '{}') ?? {}; }
@@ -24,10 +25,12 @@ export function sessionCreateIntent<T>(ports: {
 
   return (params: { workingDir: string }, send: (id: string, startedAt: number, workspaceKind: CreateIntent['workspaceKind']) => Promise<T>): Promise<T> => {
     const scope = ports.scope();
+    const isValid = ports.captureValidity?.();
+    const isScopeCurrent = () => ports.scope() === scope && (isValid?.() ?? true);
     const serialized = JSON.stringify(Object.entries(params).sort(([a], [b]) => a.localeCompare(b)));
-    if (pending?.scope === scope && pending.params === serialized) return pending.promise;
+    if (pending?.params === serialized && pending.isScopeCurrent()) return pending.promise;
     const assertScope = () => {
-      if (ports.scope() !== scope) throw new Error('[OWNER_CHANGED] Task creation scope changed');
+      if (!isScopeCurrent()) throw new Error('[OWNER_CHANGED] Task creation scope changed');
     };
     const assertCurrent = () => {
       assertScope();
@@ -49,7 +52,7 @@ export function sessionCreateIntent<T>(ports: {
     }).finally(() => {
       if (pending?.promise === promise) pending = undefined;
     });
-    pending = { scope, params: serialized, promise };
+    pending = { isScopeCurrent, params: serialized, promise };
     return promise;
   };
 }

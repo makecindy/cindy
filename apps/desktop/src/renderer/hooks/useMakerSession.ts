@@ -1,16 +1,26 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { HostConnectionApi, HostConnectionState } from '@cindy/maker-shared/host-event-stream';
 
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '../contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration } from '../contexts/dataOwnerGeneration';
 import { sessionCreateIntent } from './sessionCreateIntent';
 
 let createOnHost: ReturnType<typeof sessionCreateIntent<SessionInfo>> | undefined;
 
-let attachedInstance: string | undefined;
+let attachment: HostConnectionState | undefined;
+let observedHost: HostConnectionApi | undefined;
+let unsubscribeHost: (() => void) | undefined;
+
+function captureCreationValidity() {
+  const startedOn = attachment;
+  const owner = getDataOwnerGeneration();
+  return () => attachment === startedOn && getDataOwnerGeneration() === owner;
+}
 
 function hostCreateIntent() {
   return createOnHost ??= sessionCreateIntent<SessionInfo>({
     storage: window.sessionStorage,
-    scope: () => JSON.stringify([attachedInstance, getDataOwnerGeneration()]),
+    scope: () => JSON.stringify([attachment?.instanceId, getDataOwnerGeneration()]),
+    captureValidity: captureCreationValidity,
     newId: () => crypto.randomUUID(),
     workspaceKind: directory => window.electronAPI.maker.resolveWorkspaceKind(directory),
     digest: async value => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))),
@@ -50,7 +60,7 @@ export interface UseMakerSession {
   status: string;
   error: string | null;
   isReady: boolean;
-  createSession: (params: CreateSessionParams) => Promise<void>;
+  createSession: (params: CreateSessionParams) => Promise<SessionInfo>;
   send: (text: string, attachments?: Array<{ type: 'image' | 'file'; path: string; mimeType?: string }>) => Promise<MakerSendResult>;
   abort: () => Promise<void>;
   close: () => Promise<void>;
@@ -84,13 +94,20 @@ export function useMakerSession(): UseMakerSession {
   const [error, setError] = useState<string | null>(null);
   const eventIdRef = useRef(0);
   const sessionIdRef = useRef<string | null>(null);
+  const latestCreation = useRef(0);
 
   const api = getMakerApi();
   const isReady = api !== null;
 
   useEffect(() => {
-    if (window.electronAPI.hostClientMode) return window.electronAPI.hostConnection?.onStateChanged(state => {
-      attachedInstance = state.status === 'connected' ? state.instanceId : undefined;
+    const host = window.electronAPI.hostClientMode ? window.electronAPI.hostConnection : undefined;
+    if (host === observedHost) return;
+    unsubscribeHost?.();
+    observedHost = host;
+    attachment = undefined;
+    unsubscribeHost = host?.onStateChanged(state => {
+      const next = state.status === 'connected' ? state : undefined;
+      if (next?.instanceId !== attachment?.instanceId || next?.connection !== attachment?.connection) attachment = next;
     });
   }, []);
 
@@ -131,24 +148,30 @@ export function useMakerSession(): UseMakerSession {
 
   const createSession = useCallback(async (params: CreateSessionParams) => {
     if (!api) throw new Error('window.electronAPI.maker not available');
+    const sequence = ++latestCreation.current;
+    const isValid = window.electronAPI.hostClientMode ? captureCreationValidity() : () => true;
     setError(null);
     setEvents([]);
     eventIdRef.current = 0;
     const owner = getDataOwnerGeneration();
     try {
       const opts = { ...params, title: 'Maker Experimental' };
-      if (window.electronAPI.hostClientMode && (!owner.dataOwnerId || !attachedInstance))
+      const instance = attachment?.instanceId;
+      if (window.electronAPI.hostClientMode && (!owner.dataOwnerId || !instance))
         throw new Error('[PRECONDITION_FAILED] Host session is not ready');
-      const intentScope = { instance: attachedInstance, dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation };
+      const intentScope = { instance, dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation };
       const info = window.electronAPI.hostClientMode
         ? await hostCreateIntent()(opts, (id, intentStartedAt, workspaceKind) => api.createSession({ ...opts, id, intentStartedAt, workspaceKind, intentScope }))
         : await api.createSession(opts);
-      if (window.electronAPI.hostClientMode && !isDataOwnerGenerationCurrent(owner)) return;
-      sessionIdRef.current = info.sessionId;
-      setSession(info);
-      setStatus('active');
+      if (!isValid()) throw new Error('[OWNER_CHANGED] Task creation scope changed');
+      if (latestCreation.current === sequence) {
+        sessionIdRef.current = info.sessionId;
+        setSession(info);
+        setStatus('active');
+      }
+      return info;
     } catch (e) {
-      if (!window.electronAPI.hostClientMode || isDataOwnerGenerationCurrent(owner)) setError(String(e));
+      if (latestCreation.current === sequence && isValid()) setError(String(e));
       throw e;
     }
   }, [api]);
