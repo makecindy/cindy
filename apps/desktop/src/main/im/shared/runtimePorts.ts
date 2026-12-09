@@ -20,9 +20,10 @@ export interface ImRuntimePorts {
   maker(): Maker;
   createSession(options: Parameters<Maker['createSession']>[0]): ReturnType<Maker['createSession']>;
   withInputAttempt?<T>(run: () => Promise<T>): Promise<T>;
+  rejectClaimedInput?(sessionId: string, clientId: string, startedAt?: number): void;
   claimQueuedInput?(): (() => boolean) | undefined;
   captureNewInput?: () => (() => void) | undefined;
-  prepareDirectTurn?(sessionId: string, checkNew?: () => void): Promise<(() => Promise<void>) | void>;
+  prepareDirectTurn?(sessionId: string, checkNew?: () => void, markerWritten?: (startedAt: number) => void): Promise<(() => Promise<void>) | void>;
   listProviders(allowSideEffects: boolean): Promise<ProviderView[]>;
   prepareModelVisibility(): Promise<typeof getModelVisibilityOverride>;
   readDefaults(channel?: ImDefaultSettingsChannel): ImDefaultSettings;

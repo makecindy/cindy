@@ -1,3 +1,5 @@
+import { createId } from '@paralleldrive/cuid2';
+import { sql } from 'drizzle-orm';
 import { createMessageClearRecovery } from '../../desktop/src/main/localDb/messageClearRecovery.js';
 import { supersedeRetriedUserTurnWithPorts } from '../../desktop/src/main/localDb/retriedUserTurnSupersede.js';
 import { readVisiblePiUserEntry, patchMessageAgentMetaWithResultRow } from '../../desktop/src/main/localDb/messageMutations.js';
@@ -13,6 +15,23 @@ import {
 import type { CurrentDbClientSnapshot } from "../../desktop/src/main/localDb/client/current.js";
 import type { AgentMeta } from "../../desktop/src/renderer/lib/ccAgent.types.js";
 import { hostChatAttachments } from "./media-store.js";
+
+export function imClaimPersistence(db: CurrentDbClientSnapshot['client']['drizzle']) {
+  return {
+    rejected: (id: string, clientId: string) => !!db.get(sql`SELECT 1 FROM messages
+      WHERE session_id = ${id} AND client_id = ${clientId} AND role = 'message_tombstone'`),
+    reject(id: string, clientId: string, startedAt?: number) {
+      const now = Date.now();
+      db.transaction(tx => {
+        tx.run(sql`INSERT INTO messages (id, session_id, client_id, role, content, created_at, rewind_at)
+          SELECT ${createId()}, id, ${clientId}, 'message_tombstone', '{}', ${now}, ${now} FROM sessions WHERE id = ${id}
+          ON CONFLICT(session_id, client_id) DO UPDATE SET role = 'message_tombstone', rewind_at = excluded.rewind_at`);
+        if (startedAt !== undefined) tx.run(sql`UPDATE sessions SET last_turn_ended_at = MAX(${startedAt}, COALESCE(last_turn_ended_at, 0))
+          WHERE id = ${id} AND active_turn_started_at = ${startedAt}`);
+      });
+    },
+  };
+}
 
 export function createHostMessageStore(deps: {
   getOwner: () => CurrentDbClientSnapshot | null;

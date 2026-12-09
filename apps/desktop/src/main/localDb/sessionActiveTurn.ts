@@ -164,11 +164,11 @@ export function markSessionTurnStarted(sessionId: string): void {
   void queueSessionTurnStarted(sessionId, false);
 }
 
-export function markSessionTurnStartedDurable(sessionId: string, assertAdmission?: () => void): Promise<void> {
-  return queueSessionTurnStarted(sessionId, true, assertAdmission);
+export function markSessionTurnStartedDurable(sessionId: string, assertAdmission?: () => void, markerWritten?: (startedAt: number) => void): Promise<void> {
+  return queueSessionTurnStarted(sessionId, true, assertAdmission, markerWritten);
 }
 
-function queueSessionTurnStarted(sessionId: string, durable: boolean, assertAdmission?: () => void): Promise<void> {
+function queueSessionTurnStarted(sessionId: string, durable: boolean, assertAdmission?: () => void, markerWritten?: (startedAt: number) => void): Promise<void> {
   if (_quitFrozen) return durable ? Promise.reject(new Error('Turn markers are frozen')) : Promise.resolve();
   const startedAt = Date.now();
   const db = captureMarkerDb();
@@ -186,6 +186,7 @@ function queueSessionTurnStarted(sessionId: string, durable: boolean, assertAdmi
       if (assertAdmission) {
         assertAdmission();
         update.run();
+        markerWritten?.(startedAt);
       } else {
         await update;
       }

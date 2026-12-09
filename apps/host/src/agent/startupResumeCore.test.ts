@@ -18,6 +18,8 @@ import {
   createStartupResumeCore, hostStartupResumePorts, listHostInterruptedCandidates, STARTUP_RESUME_SUMMARY_WAIT_MS,
   type StartupResumeDispatcher, type StartupResumeOutcome, type StartupResumeReceipt,
 } from './startupResumeCore.js';
+import { imClaimPersistence } from '../message-store.js';
+import { createImUserMessagePersistence } from '../../../desktop/src/main/im/messagePersistenceCore.js';
 import { goalOwnsAutomaticRecovery } from './goal-runtime.js';
 
 const quiet = { info() {} };
@@ -257,6 +259,34 @@ function harness(root: string, store: Map<string, StartupResumeReceipt>) {
   };
   return { state, timers, patches, logs, calls, control, create };
 }
+
+test('a rejected IM claim survives writer loss before or after its message insert', async t => {
+  const { root, open } = await fixture(t);
+  const client = await open('owner-a');
+  for (const id of ['saved', 'saving']) {
+    seed(client, id, 2_000);
+    const clientId = id === 'saved' ? 'saved-user' : 'not-yet-inserted';
+    assert.ok((await mainCandidates()).some(row => row.sessionId === id));
+    imClaimPersistence(client.drizzle).reject(id, clientId, 2_000);
+  }
+  await client.dispose();
+  const reopened = await open('owner-a');
+  const claims = imClaimPersistence(reopened.drizzle);
+  const unexpected = () => assert.fail('late persistence must not publish a rejected input');
+  const persist = createImUserMessagePersistence({ ...claims, createMessage: unexpected,
+    patchMessageAgentMeta: unexpected, broadcastMessageAgentMetaUpdate: unexpected, enqueueDurableWrite: unexpected });
+  for (const [id, clientId] of [['saved', 'saved-user'], ['saving', 'not-yet-inserted']]) {
+    assert.ok(claims.rejected(id, clientId));
+    assert.equal(await persist({ sessionId: id, text: 'late', existingClientId: clientId, claimIsNew: true }), null);
+  }
+  const h = harness(root, new Map());
+  const core = h.create();
+  core.start();
+  await core.settled();
+  assert.deepEqual(await core.candidates(), []);
+  assert.deepEqual(h.calls.resume, []);
+  assert.deepEqual(h.patches, []);
+});
 
 test('production assembly leaves candidates and the summary as on main and dispatches nothing', async (t) => {
   const { root, open } = await fixture(t);

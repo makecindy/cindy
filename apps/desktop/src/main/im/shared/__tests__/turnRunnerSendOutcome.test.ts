@@ -284,6 +284,7 @@ function createSessionHarness(
     if (result.accepted) {
       await opts?.beforeProviderStart?.();
       await opts?.onAccepted?.();
+      opts?.onDispatching?.();
     }
     return result;
   });
@@ -4715,7 +4716,7 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     );
   });
 
-  it.each(['between turns', 'during preparation', 'runtime drain', 'session close', 'claimed close'])('keeps the queued IM input through maintenance %s', async timing => {
+  it.each(['between turns', 'during preparation', 'runtime drain', 'session close', 'claimed close', 'persistence close', 'fallback close'])('keeps the queued IM input through maintenance %s', async timing => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'maintenance-im-'));
     const receipt = path.join(dir, 'accepted');
@@ -4732,11 +4733,20 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
       if (++preparations === 2 && timing === 'during preparation') { entered.resolve(); await resume.promise; }
       check?.();
     };
+    let failPreparation = false;
+    if (timing === 'fallback close') runner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards, {
+      prepareUnhealthySession: async () => { if (failPreparation) throw Error('401: invalid api key'); },
+      canUseModelGroupOverloadFallback: async () => { entered.resolve(); await resume.promise; return false; },
+    });
+    let savedId: string | undefined;
+    const rejectedClaim = vi.fn();
+    runtime.rejectClaimedInput = rejectedClaim;
     const h = setupSession(async () => ({ accepted: true }));
     h.send.mockImplementation(async (msg, opts) => {
       await opts?.afterTurnReserved?.();
       await opts?.beforeProviderStart?.();
       await opts?.onAccepted?.();
+      opts?.onDispatching?.();
       const origin = opts?.[MAIN_OWNED_SEND_CONTEXT]?.origin;
       const record = [origin?.kind === 'im' ? origin.taskId : null, typeof msg === 'string' ? msg : msg.content];
       fs.appendFileSync(receipt, JSON.stringify(record) + '\n');
@@ -4762,8 +4772,15 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
       await vi.advanceTimersByTimeAsync(1_500);
       expect(accepted()).toEqual([['original-1', 'first']]);
       if (retiring) {
-        if (timing === 'claimed close') {
-          mocks.peekGoalInactiveNote.mockImplementationOnce(async () => { entered.resolve(); await resume.promise; return null; });
+        if (timing === 'persistence close' || timing === 'fallback close' || timing === 'claimed close') {
+          if (timing === 'persistence close') mocks.persistUserMessage.mockImplementationOnce(async args => {
+            savedId = args.existingClientId;
+            entered.resolve();
+            await resume.promise;
+            return null;
+          });
+          else if (timing === 'fallback close') failPreparation = true;
+          else mocks.peekGoalInactiveNote.mockImplementationOnce(async () => { entered.resolve(); await resume.promise; return null; });
           closed = false;
           await vi.advanceTimersByTimeAsync(550);
           await entered.promise;
@@ -4771,7 +4788,14 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
         mocks.feishuIm.sendText.mockClear();
         if (timing === 'runtime drain') await getRunner().disposeAllSessions();
         else emitMakerEvent({ type: 'session:closed', sessionId: h.session.id, session: h.session, reason: 'requested' });
-        if (timing === 'claimed close') expect(reject).toHaveBeenCalledTimes(1);
+        if (timing.endsWith(' close') && timing !== 'session close') {
+          expect(reject).toHaveBeenCalledTimes(1);
+          expect(rejectedClaim).toHaveBeenCalledTimes(1);
+          if (timing === 'persistence close') {
+            expect(savedId).toEqual(expect.any(String));
+            expect(rejectedClaim.mock.calls[0].slice(0, 2)).toEqual([h.session.id, savedId]);
+          }
+        }
         resume.resolve();
         const replacement = setupSession(async () => ({ accepted: true }));
         closed = false;
@@ -4792,7 +4816,7 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
       await vi.advanceTimersByTimeAsync(1_500);
       expect(accepted()).toEqual(expected);
     } finally {
-      resume.resolve(); delete runtime.captureNewInput; delete runtime.claimQueuedInput; delete runtime.prepareDirectTurn;
+      resume.resolve(); delete runtime.rejectClaimedInput; delete runtime.captureNewInput; delete runtime.claimQueuedInput; delete runtime.prepareDirectTurn;
       vi.useRealTimers();
       fs.rmSync(dir, { recursive: true, force: true });
     }

@@ -293,6 +293,7 @@ interface TurnState {
 
 interface QueuedSend {
   queuedFor?: MakerSession;
+  claim?: { clientId: string; phase: 'claimed' | 'dispatched' | 'settled'; startedAt?: number };
   checkNew?: () => void;
   contextSnapshot?: ImContextSnapshot;
   wecomDirectReply?: ImMessageSource['wecomDirectReply'];
@@ -570,20 +571,21 @@ export function createTurnRunner(
     deps.startSessionRuntimeFallbackTurn ?? runtime.sessionControl.startSessionRuntimeFallbackTurn;
   const pendingOwner = Symbol('im-runner-pending');
   const pendingQueueNotices = new Set<() => void>();
-  const rejectedQueuedInputs = new WeakSet<QueuedSend>();
+  const claimedInputs = new Map<QueuedSend, SessionState>();
   const cardExpirations = new Set<{ done: Promise<void>; cancel(): void }>();
   const richIm = output.kind === 'rich-card' ? output.im : null;
 
   async function sendWithDirectTurn<T extends { accepted: boolean }>(
-    sessionId: string,
-    checkNew: (() => void) | undefined,
+    item: QueuedSend,
     send: (prepare: () => Promise<void>) => Promise<T>,
   ): Promise<T> {
     const prepared: { abandon?: () => Promise<void> } = {};
     let accepted = false;
     try {
       const result = await send(async () => {
-        prepared.abandon = (await runtime.prepareDirectTurn?.(sessionId, checkNew)) || undefined;
+        const claim = item.claim;
+        prepared.abandon = (await runtime.prepareDirectTurn?.(item.rowId, item.checkNew,
+          claim && (startedAt => { claim.startedAt = startedAt; }))) || undefined;
       });
       accepted = result.accepted;
       return result;
@@ -1714,7 +1716,8 @@ export function createTurnRunner(
               ownerId: item.channelToolScope.im.getOwnerOpenId()!, scopeKey: item.turn.scopeKey,
               ...(item.channelToolScope.parentMessageId ? { parentMessageId: item.channelToolScope.parentMessageId } : {}) } } : {}) },
           ...(item.requesterIsOwner === true ? { autoReviewOwnerTurn: true } : {}),
-          existingClientId: prePersisted?.clientId,
+          existingClientId: prePersisted?.clientId ?? item.claim?.clientId,
+          claimIsNew: !!item.claim && !prePersisted,
         });
     await adapter.onUserMessagePersisted?.({
       sessionId: rowId,
@@ -1853,17 +1856,10 @@ export function createTurnRunner(
     let releaseAgentSwitchLock = (): void => {};
     const permissionWait = new AbortController();
     item.turn.permissionWait = permissionWait;
-    const checkClaim = item.queuedFor ? item.checkNew : undefined;
-    const retired = () => !acceptedAt && item.queuedFor &&
-      (state.disposalIntent || sessionStates.get(rowId) !== state || item.queuedFor !== state.makerSession);
-    const settleIfRetired = () => { if (retired()) void rejectRetiredInput(item); };
-    if (checkClaim) permissionWait.signal.addEventListener('abort', settleIfRetired);
     try {
       if (item.turn.notificationReply) {
         await item.turn.revalidateNotificationReply?.();
-        checkClaim?.();
         await resolveNotificationTarget(rowId, item.turn.scopeKey);
-        checkClaim?.();
       }
       if (state.botLane && deps.companion?.prepareSend) {
         let blocked: string | null;
@@ -1882,8 +1878,8 @@ export function createTurnRunner(
         } else {
           blocked = await deps.companion.prepareSend(rowId, permissionWait.signal);
         }
-        checkClaim?.();
         if (blocked) {
+          if (!transitionClaim(item, 'settled')) return { kind: 'rejected', reason: 'SESSION_CLOSED' };
           item.queuedFor = undefined;
           const text = ui.agent.companionUnavailable?.(blocked) ?? ui.agent.runtimeError(blocked);
           if (item.turn.queueMode === 'internal') {
@@ -1902,13 +1898,13 @@ export function createTurnRunner(
             reason: 'companion_unavailable',
             context: buildSendContext(rowId),
             onEarlyReject: async () => true,
+            claimSettled: true,
           });
           return { kind: 'rejected', reason: 'companion_unavailable' };
         }
       }
       if (deps.prepareUnhealthySession) {
         await deps.prepareUnhealthySession(rowId);
-        checkClaim?.();
         if (sessionStates.get(rowId) !== state) {
           throw createSessionUnavailableError(
             'SESSION_CLOSED', `session ${rowId} closed while checking its context before send`,
@@ -1928,7 +1924,6 @@ export function createTurnRunner(
         } finally {
           expectedSessionCloses.delete(rowId);
         }
-        checkClaim?.();
         if (sessionStates.get(rowId) !== state) {
           throw createSessionUnavailableError(
             'SESSION_CLOSED', `session ${rowId} closed while refreshing deferred agent switch`,
@@ -1938,7 +1933,6 @@ export function createTurnRunner(
       } else {
         await refreshSessionAfterPendingAgentSwitch(state, rowId, userId);
       }
-      checkClaim?.();
       if (sessionStates.get(rowId) !== state) {
         throw createSessionUnavailableError(
           'SESSION_CLOSED', `session ${rowId} closed while preparing the runtime for send`,
@@ -1947,7 +1941,6 @@ export function createTurnRunner(
       const followAuthRoute = item.turn.followAuthRoute;
       if (followAuthRoute || state.botLane || item.turn.deferAuthToModelGroup) {
         const landed = await repo.peekSessionById(rowId);
-        checkClaim?.();
         if (state.botLane && !landed) {
           throw new Error(`companion session ${rowId} missing before route authentication`);
         }
@@ -1958,8 +1951,8 @@ export function createTurnRunner(
             (followAuthRoute && !sameImDefaultRoute(routeOfRow(landed), followAuthRoute)))
         ) {
           const auth = await checkImRouteAuthDetailed(effectiveRuntimeAuthRow(landed), undefined, authCheckDeps());
-          checkClaim?.();
           if (!auth.ok) {
+            if (!transitionClaim(item, 'settled')) return { kind: 'rejected', reason: 'SESSION_CLOSED' };
             item.queuedFor = undefined;
             const attached = state.attached || !!state.botLane;
             const authStatus = { ...auth, agentKind: landed.agentKind as AgentKind, model: landed.model };
@@ -1976,6 +1969,7 @@ export function createTurnRunner(
               reason: 'missing_auth',
               context: buildSendContext(rowId),
               onEarlyReject: async () => true,
+              claimSettled: true,
             });
             return { kind: 'rejected', reason: 'missing_auth' };
           }
@@ -1983,12 +1977,11 @@ export function createTurnRunner(
       }
 
       await beginChunkedReply(item.turn);
-      checkClaim?.();
+
 
       const pendingHandoff = item.prePersistedUserMessage?.clientId
         ? await agentHandoffPending.peek(rowId, item.prePersistedUserMessage.clientId)
         : await agentHandoffPending.peek(rowId);
-      checkClaim?.();
       const withHandoff = pendingHandoff
         ? prependHandoffToUserMessage(
             item.userMessage as Parameters<typeof prependHandoffToUserMessage>[0],
@@ -2006,7 +1999,6 @@ export function createTurnRunner(
           return null;
         }
       })();
-      checkClaim?.();
       const withPlanReconcile = planReconcileNote
         ? prependNoteToWireUserMessage(
             withHandoff as Parameters<typeof prependNoteToWireUserMessage>[0],
@@ -2016,7 +2008,6 @@ export function createTurnRunner(
       const goalInactiveNote = await enqueueDurableWrite(rowId, `goal-inactive-read:${rowId}`, () =>
         peekGoalInactiveNote(rowId),
       ).catch(() => null);
-      checkClaim?.();
       const outgoingMessage = goalInactiveNote
         ? prependNoteToWireUserMessage(
             withPlanReconcile as Parameters<typeof prependNoteToWireUserMessage>[0],
@@ -2025,7 +2016,7 @@ export function createTurnRunner(
         : withPlanReconcile;
 
       const effectiveTurnPolicy = await resolveEffectiveTurnPolicy(item);
-      checkClaim?.();
+
 
       if (item.turn.terminalKind === 'aborted') {
         const index = state.queue.indexOf(item.turn);
@@ -2057,12 +2048,10 @@ export function createTurnRunner(
         log.warn('im send: resource-drift recycle failed',
           err instanceof Error ? err.message : String(err));
       }
-      checkClaim?.();
       if (driftRecycled) {
         await refreshSessionAfterPendingAgentSwitch(state, state.makerSession.id, userId);
         log.info('im send: project resources drifted, recycled runtime before dispatch');
       }
-      checkClaim?.();
       if (sharedSessionCarriesAccountIndex(state.makerSession.id)) {
         if (!deps.acquirePendingAgentSwitch) {
           throw new SharedMemoryScrubBlockedError();
@@ -2076,7 +2065,6 @@ export function createTurnRunner(
           log.warn('im send: could not restart a shared conversation task without the account memory index',
             err instanceof Error ? err.message : String(err));
         }
-        checkClaim?.();
         if (!indexRecycled) {
           throw new SharedMemoryScrubBlockedError();
         }
@@ -2086,7 +2074,6 @@ export function createTurnRunner(
         }
         log.info('im send: restarted task without the account memory index before dispatch');
       }
-      checkClaim?.();
       const turnTerminalNow = (): 'done' | 'aborted' | 'error' => item.turn.terminalKind;
       if (turnTerminalNow() === 'aborted') {
         const index = state.queue.indexOf(item.turn);
@@ -2116,7 +2103,7 @@ export function createTurnRunner(
         runtime.readAutoReviewHistory,
       );
       failureSource = 'session.send';
-      const sendResult = await sendWithDirectTurn(rowId, item.checkNew, prepare => state.makerSession.send(outgoingMessage as typeof item.userMessage, {
+      const sendResult = await sendWithDirectTurn(item, prepare => state.makerSession.send(outgoingMessage as typeof item.userMessage, {
         planMode: false,
         origin: channel === 'telegram' && ownsChannelOutput(state) && !item.turn.notificationReply
           ? telegramOriginForTurn(state, userId, item.turn.scopeKey, item.requesterIsOwner === true, effectiveTurnPolicy) : { kind: 'user', surface: 'im' },
@@ -2136,7 +2123,6 @@ export function createTurnRunner(
           });
         },
         beforeProviderStart: async () => {
-          checkClaim?.();
           const noticeSession = state.makerSession;
           const noticeScope = item.turn.scopeKey;
           bindRuntimeRecoveryNotice(noticeSession, async (text) => {
@@ -2241,9 +2227,11 @@ export function createTurnRunner(
                     ),
                 });
           await item.beforeProviderStart?.();
-          checkClaim?.();
           await prepare();
-          checkClaim?.();
+        },
+        onDispatching: () => {
+          if (item.claim) item.checkNew?.();
+          if (!transitionClaim(item, 'dispatched')) throw new Error('SESSION_CLOSED');
           acceptedAt = Date.now();
         },
         onAccepted: async () => {
@@ -2251,6 +2239,7 @@ export function createTurnRunner(
           noteSilentStopUserSend(rowId);
           startSessionRuntimeFallbackTurn?.(rowId);
           const persisted = await persistAcceptedInput(item);
+          if (item.claim?.phase === 'settled') return;
           if (persisted) {
             getModelGroupStartBridge()?.dispatched(rowId, persisted.clientId);
             item.prePersistedUserMessage = { sessionId: rowId, clientId: persisted.clientId };
@@ -2368,7 +2357,7 @@ export function createTurnRunner(
         if (await tryStartupFallback(startupErrorData, outcome.reason)) {
           return await dispatchQueuedSend(state, userId, item);
         }
-        if (!acceptedAt) checkClaim?.();
+        if (item.claim && !acceptedAt) item.checkNew?.();
         item.queuedFor = undefined;
         const localizedStartupError = subscriptionAccountErrorNotice(startupErrorData);
         const rejectedBeforeDispatch = outcome.reason === 'provider-rejected-before-dispatch';
@@ -2395,10 +2384,9 @@ export function createTurnRunner(
       return { kind: 'accepted', acceptedAt: acceptedAt || Date.now() };
     } catch (err) {
       if (turnChangeSetStarted) clearPendingTurnChangeSets(rowId);
-      if (retired()) {
+      if (item.claim?.phase === 'settled') {
         const index = state.queue.indexOf(item.turn);
         if (index >= 0) state.queue.splice(index, 1);
-        await rejectRetiredInput(item);
         return { kind: 'rejected', reason: 'SESSION_CLOSED' };
       }
       if (isImAccountScopeClosedError(err)) {
@@ -2466,6 +2454,8 @@ export function createTurnRunner(
           return { kind: 'busy', reason: 'session_running' };
         }
         if (runtime.claimQueuedInput) item.queuedFor ??= state.makerSession;
+        claimedInputs.delete(item);
+        if (item.claim) delete item.claim.startedAt;
         state.sendQueue.unshift(item);
         log.info(
           `${deferredByMaintenance ? 'maintenance claim expired' : 'SESSION_RUNNING race'} for session=${rowId.slice(-8)} — requeued at head (pendingSends=${state.sendQueue.length})`,
@@ -2611,9 +2601,9 @@ export function createTurnRunner(
       });
       return { kind: 'rejected', reason: rejection.reason };
     } finally {
-      permissionWait.signal.removeEventListener('abort', settleIfRetired);
       if (item.turn.permissionWait === permissionWait) item.turn.permissionWait = undefined;
       releaseAgentSwitchLock();
+      if (claimedInputs.has(item)) transitionClaim(item, 'settled');
     }
   }
 
@@ -2859,8 +2849,16 @@ export function createTurnRunner(
     if (runtime.claimQueuedInput) {
       const current = runtime.claimQueuedInput();
       if (!current) { armDispatchRetry(state, userId); return; }
+      const claim = next.claim ??= { clientId: next.prePersistedUserMessage?.sessionId === next.rowId
+        ? next.prePersistedUserMessage.clientId : next.turn.turnId, phase: 'claimed' };
+      claimedInputs.set(next, state);
       next.checkNew = () => {
-        if (next.queuedFor !== state.makerSession || sessionStates.get(next.rowId) !== state || !current()) throw new DeferredImQueueClaim();
+        if (claim.phase === 'settled') throw new Error('SESSION_CLOSED');
+        if (next.queuedFor !== state.makerSession || sessionStates.get(next.rowId) !== state) {
+          void rejectRetiredInput(next);
+          throw new Error('SESSION_CLOSED');
+        }
+        if (!current()) throw new DeferredImQueueClaim();
       };
     }
     state.sendQueue.shift();
@@ -4126,6 +4124,7 @@ export function createTurnRunner(
     state: SessionState,
     userId: string,
     failure: {
+      claimSettled?: boolean;
       turn: TurnState;
       source: string;
       reason: string;
@@ -4139,6 +4138,8 @@ export function createTurnRunner(
       onEarlyReject?: (reason: string, text: string) => Promise<boolean> | boolean;
     },
   ): Promise<void> {
+    const item = failure.turn.overloadRetryItem;
+    if (!failure.claimSettled && item?.claim && item.claim.phase !== 'dispatched' && !transitionClaim(item, 'settled')) return;
     userId = failure.turn.userId;
     log.error(`${channel} session send failed before dispatch`, {
       kind: 'session-dispatch',
@@ -4853,7 +4854,7 @@ export function createTurnRunner(
         runtime.readAutoReviewHistory,
         { hadOutput: useContinuationPrompt },
       );
-      const sendResult = await sendWithDirectTurn(rowId, item.checkNew, prepare => state.makerSession.send(retryOutgoing as typeof item.userMessage, {
+      const sendResult = await sendWithDirectTurn(item, prepare => state.makerSession.send(retryOutgoing as typeof item.userMessage, {
         planMode: false,
         origin: channel === 'telegram' && ownsChannelOutput(state) && !turn.notificationReply
           ? telegramOriginForTurn(state, userId, turn.scopeKey, item.requesterIsOwner === true, effectiveTurnPolicy)
@@ -5557,9 +5558,23 @@ export function createTurnRunner(
     }
   }
 
+  function transitionClaim(item: QueuedSend, phase: 'dispatched' | 'settled'): boolean {
+    const claim = item.claim;
+    if (!claim) return true;
+    if (claim.phase !== 'claimed') return false;
+    claim.phase = phase;
+    try {
+      if (phase === 'settled') runtime.rejectClaimedInput?.(item.rowId, claim.clientId, claim.startedAt);
+    } catch (error) {
+      claim.phase = 'claimed';
+      throw error;
+    }
+    claimedInputs.delete(item);
+    return true;
+  }
+
   function rejectRetiredInput(item: QueuedSend): Promise<void> {
-    if (rejectedQueuedInputs.has(item)) return Promise.resolve();
-    rejectedQueuedInputs.add(item);
+    if (!transitionClaim(item, 'settled')) return Promise.resolve();
     const { turn } = item;
     turn.terminalKind = 'error';
     turn.terminalErrorCode = 'SESSION_CLOSED';
@@ -5861,6 +5876,7 @@ export function createTurnRunner(
   }
 
   function cleanupSessionState(state: SessionState): void {
+    for (const [item, owner] of claimedInputs) if (owner === state) void rejectRetiredInput(item);
     clearPendingSends(state, true);
     clearQueuedTurnTimers(state);
     if (state.scheduledTranspond) {

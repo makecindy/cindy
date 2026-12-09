@@ -873,13 +873,13 @@ export function createInputQueue(deps) {
       cancelUndispatchedHostTurn: id => executor.cancelUndispatchedHostTurn(id),
       noteSilentStopUserSend: id => executor.noteSilentStopUserSend(id),
       onSilentStopSettled: (id, listener) => executor.onSilentStopSettled(id, listener),
-      async beginImTurnUnderSendLock(id, checkNew = deps.maintenance?.captureAdmission()) {
+      async beginImTurnUnderSendLock(id, checkNew = deps.maintenance?.captureAdmission(), markerWritten) {
         refuseWhileHeld();
         assertCurrent();
         assertTaskNotBeingRemoved(id);
         if (closing || stateFor(id).closed) throw new Error('session is closed');
         checkNew?.();
-        return executor.beginHostTurn(id);
+        return executor.beginHostTurn(id, checkNew, undefined, undefined, markerWritten);
       },
       noteSilentStopUserSend: id => autoResume.silentStopAutoResumeGuard.noteUserSend(id),
       onSilentStopSettled: (...args) => executor.onSilentStopSettled(...args),

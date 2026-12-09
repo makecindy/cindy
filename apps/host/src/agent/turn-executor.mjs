@@ -1408,7 +1408,7 @@ export function createTurnExecutor(deps) {
       pendingExclusiveTurns.delete(id);
       turn.confirmExclusiveSettlement?.();
     },
-    async beginHostTurn(id, assertAdmission, assertMarkerCurrent, exclusiveKind) {
+    async beginHostTurn(id, assertAdmission, assertMarkerCurrent, exclusiveKind, markerWritten) {
       deps.assertCurrent();
       assertTaskAcceptsInput(id);
       const session = deps.getMaker()?.getSession(id);
@@ -1446,7 +1446,7 @@ export function createTurnExecutor(deps) {
       turn.preparing = (async () => {
         listen(id, session);
         historyFor(id).noteTurnStarted(id);
-        await deps.markStarted?.(id, assertAdmission);
+        await deps.markStarted?.(id, assertAdmission, markerWritten);
         if (turns.get(id) !== turn) throw new Error('Host turn was replaced');
         if (assertMarkerCurrent) pendingExclusiveTurns.set(id, turn);
         deps.assertCurrent();
