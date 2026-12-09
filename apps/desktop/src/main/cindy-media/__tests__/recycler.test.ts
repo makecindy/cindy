@@ -3,6 +3,7 @@ import Database from 'better-sqlite3';
 import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { LedgerDb } from '../ledger';
@@ -305,4 +306,117 @@ it('scopes automatic remote-file cleanup to its own unpinned cache, rechecking n
   for (const entry of [own, shared, pinned]) expect(fs.existsSync(blobPath(entry.hash, entry.ext))).toBe(true);
   await ledger.removeRefs({ refKind: 'integration-cache', refId: 'other:key' }, db);
   expect((await recycler.evictCacheBlobs({ hashes: [own.hash], live: new Set(), integration: 'remote-file' }, db)).deleted).toBe(1);
+});
+
+describe('shared outbox blob protection', () => {
+  it.each(['zero-ref', 'cache'] as const)('%s retains the other account’s committed bytes until removal succeeds', async mode => {
+    const { createDesktopRemoteOutboxStore } = await import('../../maker-host/remoteOutboxStoreCore.js');
+    const { withOutboxMediaLock, assertOutboxMediaAvailable } = await import('../outboxProtection.js');
+    const { ownerScopedPath } = await import('../../dataOwnerPath.js');
+    const file = (owner: string) => ownerScopedPath(tmpUserData, owner, 'desktop-remote-outbox.json');
+    const store = (owner: string) => createDesktopRemoteOutboxStore({ resolveOwnerScope: () => owner,
+      resolveFilePath: () => file(owner), withMediaLock: withOutboxMediaLock, assertMediaAvailable: assertOutboxMediaAvailable });
+    const b = await seedBlob('pending-image', { ageMs: OLD, isCache: mode === 'cache' });
+    const { url, deduplicated } = await blobStore.writeBlob({ buffer: Buffer.from('pending-image'), mimeType: 'image/png' });
+    expect(deduplicated).toBe(true);
+    const attachment = { id: 'att', name: 'pending.png', category: 'image', [mode === 'cache' ? 'annotationSourceUrl' : 'url']: url };
+    const message = { clientId: 'c', content: '', createdAt: new Date().toISOString(), attachments: [attachment] };
+    const item = { sessionId: 's', clientId: 'c', deviceId: 'peer', createdAt: Date.now(), updatedAt: Date.now(),
+      ...(mode === 'cache' ? { kind: 'creation', firstMessage: message, createArgs: {} } : { kind: 'message', queued: message }) };
+    const clean = () => (mode === 'cache' ? recycler.evictCacheBlobs : recycler.deleteZeroRefBlobs)({ hashes: [b.hash], live: new Set() }, db);
+    const scan = mode === 'cache'
+      ? (await recycler.scanCache({ live: new Set(), limitBytes: 0 }, db)).evictable.map(row => row.hash)
+      : (await recycler.scanZeroRef({ live: new Set() }, db)).hashes;
+    expect(scan).toContain(b.hash);
+    await store('a').upsert(item);
+    const saved = fs.readFileSync(file('a'));
+    expect(await store('b').list()).toEqual([]);
+    const verifyRetained = async () => {
+      const result = await clean();
+      expect(fs.readFileSync(blobPath(b.hash, b.ext))).toEqual(Buffer.from('pending-image'));
+      expect(await ledger.getBlobInfo(b.hash, db)).not.toBeNull();
+      expect(result.deleted).toBe(0);
+    };
+    await verifyRetained();
+    expect(store('a').getAllProtectedMediaUrlsSync()).toEqual([url]);
+    const rename = vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => { throw new Error('rename failed'); });
+    try { await expect(store('a').removeSession('s')).rejects.toThrow('rename failed'); }
+    finally { rename.mockRestore(); }
+    expect(fs.readFileSync(file('a'))).toEqual(saved);
+    await verifyRetained();
+    const read = fsp.readFile.bind(fsp);
+    const denial = vi.spyOn(fsp, 'readFile').mockImplementation((source, options) => {
+      if (source === file('a')) throw Object.assign(new Error('unavailable'), { code: 'EACCES' });
+      return read(source, options);
+    });
+    try { await verifyRetained(); } finally { denial.mockRestore(); }
+    fs.writeFileSync(file('a'), '{');
+    fs.utimesSync(file('a'), 1, 1);
+    await verifyRetained();
+    await expect(store('a').list()).rejects.toThrow();
+    const legacy = path.join(tmpUserData, 'desktop-remote-outbox.json');
+    fs.writeFileSync(legacy, JSON.stringify({ version: 1, nextSeq: 2, records: [{ ...item, localSeq: 1, updatedAt: 1 }] }));
+    fs.writeFileSync(file('a'), saved);
+    expect(await store('a').removeSession('s')).toBe(1);
+    await verifyRetained();
+    fs.unlinkSync(legacy);
+    const realRm = fsp.rm.bind(fsp);
+    let attempted: Promise<void> | undefined;
+    const rm = vi.spyOn(fsp, 'rm').mockImplementation(async (target, options) => {
+      if (String(target) === blobPath(b.hash, b.ext)) {
+        expect(await ledger.getBlobInfo(b.hash, db)).toBeNull();
+        attempted = expect(store('a').upsert(item)).rejects.toThrow('attachment is unavailable');
+        await new Promise<void>(resolve => setImmediate(resolve));
+      }
+      return realRm(target, options);
+    });
+    try {
+      expect((await clean()).deleted).toBe(1);
+      expect(attempted).toBeDefined();
+      await attempted;
+    } finally { rm.mockRestore(); }
+    expect(await ledger.getBlobInfo(b.hash, db)).toBeNull();
+    expect(fs.existsSync(blobPath(b.hash, b.ext))).toBe(false);
+    expect(await store('a').list()).toEqual([]);
+  });
+});
+
+it('reuses complete snapshots for 64 candidates and admits a waiting publisher between batches', async () => {
+  const { filterOutboxCandidates, withOutboxMediaLock } = await import('../outboxProtection.js');
+  const root = path.join(tmpUserData, 'owners');
+  fs.rmSync(root, { recursive: true, force: true });
+  const filename = 'desktop-remote-outbox.json';
+  const files = Array.from({ length: 32 }, (_, i) => path.join(root, String(i), filename));
+  const empty = JSON.stringify({ version: 1, nextSeq: 1, records: [] });
+  for (const file of files) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, empty);
+  }
+  const hashes = Array.from({ length: 64 }, (_, i) => i.toString(16).padStart(64, '0'));
+  const reads = vi.spyOn(fsp, 'readFile');
+  let consumed = 0;
+  let publishedAt = -1;
+  let writer: Promise<void> | undefined;
+  try {
+    const skipped = await filterOutboxCandidates(hashes, async () => {
+      consumed++;
+      if (consumed === 1) writer = withOutboxMediaLock(async () => {
+        publishedAt = consumed;
+        const payload = { clientId: 'c', content: '', createdAt: 'now', attachments: [{
+          id: 'a', category: 'image', name: 'n', url: `cindy-media://blobs/${hashes[63]}.png`,
+        }] };
+        fs.writeFileSync(files[0]!, JSON.stringify({ version: 1, nextSeq: 2, records: [{
+          kind: 'message', deviceId: 'd', sessionId: 's', createdAt: 1, clientId: 'c', queued: payload,
+        }] }));
+      });
+    });
+    await writer;
+    expect(publishedAt).toBe(8);
+    expect(skipped).toBe(1);
+    expect(consumed).toBe(63);
+    expect(reads.mock.calls.filter(([file]) => String(file).endsWith(filename))).toHaveLength(33);
+  } finally {
+    reads.mockRestore();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
