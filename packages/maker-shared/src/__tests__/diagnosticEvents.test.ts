@@ -140,13 +140,14 @@ function entry(id: string, overrides: Partial<StructuredDiagnosticQueueEntry> = 
 
 describe('diagnostic redaction', () => {
   it('strips credentials, emails, home directories and URL query or hash', () => {
+    const syntheticApiKey = `sk-ant-${'0'.repeat(32)}`;
     const input = [
       'Authorization: Bearer abcdefghijklmnopqrstuvwxyz0123',
       'retry with Bearer zyxwvutsrqponmlkjih0987',
       'header Basic dXNlcjpwYXNzd29yZA==',
       'relay AgentNetGuest eyJuZXR3b3JrSWQiOiJhYmMifQ',
       'jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U',
-      'key sk-ant-REALKEY1234567890abcdef',
+      `key ${syntheticApiKey}`,
       'Cookie: sid=abc; other=1',
       '{"password":"hunter2","ok":true}',
       'client_secret=s3cr3tvalue',
@@ -172,7 +173,7 @@ describe('diagnostic redaction', () => {
       'dXNlcjpwYXNzd29yZA==',
       'eyJuZXR3b3JrSWQiOiJhYmMifQ',
       'eyJhbGciOiJIUzI1NiJ9',
-      'REALKEY1234567890abcdef',
+      syntheticApiKey,
       'sid=abc',
       'hunter2',
       's3cr3tvalue',
@@ -198,6 +199,7 @@ describe('diagnostic redaction', () => {
       expect(output).not.toContain(secret);
     }
     expect(output).toContain('https://api.example.com/v1/items');
+    expect(output).toContain('key <redacted:api-key>');
     expect(output).toContain('/Users/<user>/Code/app.ts');
   });
 
