@@ -444,7 +444,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   const ownerScope = { capture: () => owner, isCurrent: (value: unknown) => value === owner && current(), isStable: (value: unknown) => value === owner && current() };
   const retirement = new PluginRetirement({
     scopeOwner: () => current() ? owner : null,
-    identity: id => { const ghost = getGhost(id); return current() && ghost?.approval.state === 'approved'
+    identity: id => { const ghost = getGhost(id); return current() && !suspended.has(id) && ghost?.approval.state === 'approved'
       ? { owner, revision: ghost.approval.revision } : null; },
     invalidate: id => options.invalidateFileConfirmations(id),
     revoke: async (id, reason) => { runtime.stop(id); await node.stopAndWait(id, reason); },

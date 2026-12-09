@@ -24,10 +24,23 @@ export interface PluginRetirementDeps {
 
 export class PluginRetirement {
   private readonly runs = new Map<string, Run>();
+  private readonly admissionHolds = new Map<string, Set<symbol>>();
 
   constructor(private readonly deps: PluginRetirementDeps) {}
 
+  holdAdmission(id: string): () => void {
+    const holds = this.admissionHolds.get(id) ?? new Set<symbol>();
+    const token = Symbol();
+    holds.add(token);
+    this.admissionHolds.set(id, holds);
+    return () => {
+      if (!holds.delete(token)) return;
+      if (holds.size === 0) this.admissionHolds.delete(id);
+    };
+  }
+
   admit(id: string): string | null {
+    if (this.admissionHolds.has(id)) return PLUGIN_LIFECYCLE_INVALIDATED;
     const identity = this.deps.identity(id);
     if (!identity) return PLUGIN_LIFECYCLE_INVALIDATED;
     const key = id;

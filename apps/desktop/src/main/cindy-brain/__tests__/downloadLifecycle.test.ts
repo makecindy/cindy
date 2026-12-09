@@ -1,3 +1,4 @@
+import { PluginLifecycleInvalidated, PluginRetirement } from '../pluginRetirement.js';
 import { it, expect, onTestFinished, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -135,12 +136,19 @@ it.each([false, true])('uninstall cannot delete private data before MCP exits (f
   const ghost = { manifest: { id: 'fixture', name: 'Fixture' }, dir: '/plugins/fixture' };
   const manager = { list: () => [], runExclusiveMutation: async (run: (m: unknown) => Promise<void>) =>
     run({ uninstall: async (_id: string, options: { cleanupPrivateState?: boolean }) => {
+      expect(gate.admit('fixture')).not.toBeNull();
+      expect(() => gate.begin('fixture')).toThrow(PluginLifecycleInvalidated);
+      expect(old.generationCurrent()).toBe(false);
       expect(options.cleanupPrivateState).toBe(true);
       await cleanup('fixture', noop);
       events.push('package-removed');
       return { ok: true };
     } }) };
+  const gate = new PluginRetirement({ identity: () => ({ owner: 'owner', revision: 'r1' }),
+    invalidate() {}, revoke: async () => {} });
+  const old = gate.begin('fixture'); old.release();
   const { uninstallGhostAndCleanupLocked } = createUninstall({
+    pluginRetirement: gate,
     beginGhostMutation: () => noop, requireGhostAvailableForActiveSession: noop,
     withActiveOwnerGhostOauthMutationLock: async (_id: string, task: () => unknown) => task(),
     findGhostForInstanceId: () => ghost, getBotAuthorizationService: () => null,
@@ -164,7 +172,9 @@ it.each([false, true])('uninstall cannot delete private data before MCP exits (f
   const result = failed ? expect(work).rejects.toThrow('stop failed') : expect(work).resolves.toBeUndefined();
   await Promise.resolve(); expect(events).toEqual([]);
   expect(fs.existsSync(privateDir)).toBe(true);
+  expect(gate.admit('fixture')).not.toBeNull();
   finish(); await result;
+  expect(old.generationCurrent()).toBe(false);
   expect(fs.existsSync(privateDir)).toBe(failed);
   expect(events).toEqual(failed ? [] : ['ui-revoked', 'downloads-removed', 'handoff-removed', 'engine-accounts-removed', 'package-removed', 'uninstall-reported']);
 });

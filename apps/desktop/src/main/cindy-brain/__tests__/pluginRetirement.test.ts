@@ -1,3 +1,4 @@
+import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PluginLifecycleInvalidated, PluginRetirement } from '../pluginRetirement.js';
 import { GhostConfirmDialogBridge } from '../ghostConfirmDialogBridge.js';
@@ -21,6 +22,49 @@ function setup(revoke = async (_id: string) => {}) {
 afterEach(() => vi.useRealTimers());
 
 describe('instance retirement', () => {
+  it('keeps Host suspended installations unavailable after draining until commit or rollback', async () => {
+    const suspended = new Set<string>();
+    let revision = 'r1';
+    const currentGhost = () => ({ ...ghost, enabled: !suspended.has('anonymous'), approval: { state: 'approved', revision } });
+    const fixture = createGhostProductionCallbacks<{ retirement: PluginRetirement; stopInstallation(id: string): Promise<void> }>({
+      source: new URL('../../../../../host/src/plugins/runtime.ts', import.meta.url),
+      variables: ['retirement'], functions: ['stopInstallation'],
+    })({
+      PluginRetirement, suspended, owner: 'owner', current: () => true, getGhost: currentGhost,
+      options: { invalidateFileConfirmations() {}, manager: { list: () => [ghost] } },
+      runtime: { stop() {} }, node: { stopAndWait: async () => {} },
+      taskPlugins: { dropGhost() {} }, network: { disposeGhost() {} },
+      browserExtensions: { reconcile() {} }, reconcilePluginHarnesses() {},
+      library: { disposeGhost: async () => {} }, sandbox: { revokeStale: async () => {} },
+    });
+    const old = fixture.retirement.begin('anonymous'); old.release();
+    await fixture.stopInstallation('anonymous');
+    expect(fixture.retirement.admit('anonymous')).not.toBeNull();
+    expect(() => fixture.retirement.begin('anonymous')).toThrow(PluginLifecycleInvalidated);
+    revision = 'r2'; suspended.delete('anonymous');
+    const next = fixture.retirement.begin('anonymous');
+    expect(next.current()).toBe(true); next.release();
+    expect(old.generationCurrent()).toBe(false);
+  });
+
+  it.each([false, true])('holds admission across retirement and receipt replacement (existing run: %s)', async existing => {
+    const f = setup();
+    const old = existing ? f.gate.begin('A') : undefined;
+    old?.release();
+    const release = f.gate.holdAdmission('A');
+    const nested = f.gate.holdAdmission('A');
+    expect(f.gate.admit('B')).toBeNull();
+    await f.gate.retire('A');
+    expect(f.gate.admit('A')).not.toBeNull();
+    expect(() => f.gate.begin('A')).toThrow(PluginLifecycleInvalidated);
+    f.revision('r2'); release(); release();
+    expect(f.gate.admit('A')).not.toBeNull();
+    nested();
+    const next = f.gate.begin('A');
+    expect(next.current()).toBe(true); next.release();
+    expect(old?.generationCurrent() ?? false).toBe(false);
+  });
+
   it.each(['confirm', 'form', 'host-tool'] as const)('accepts a fresh %s after successful retirement without a runtime startup', async kind => {
     const f = setup();
     const old = f.gate.begin('anonymous');

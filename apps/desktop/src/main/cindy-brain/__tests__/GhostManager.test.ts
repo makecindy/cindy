@@ -1,3 +1,4 @@
+import { PluginLifecycleInvalidated, PluginRetirement } from '../pluginRetirement.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -4619,7 +4620,7 @@ describe('GhostManager · list', () => {
     }).getGhostManager();
   }
 
-  it('first publishes market installs and updates with the committed sidebar policy, then respects an account opt-out', async () => {
+  it.each(['commit', 'rollback', 'post-commit-error'] as const)('keeps market update admission closed until %s, preserving sidebar policy and opt-out', async outcome => {
     const owner = 'market-user';
     const pluginId = `c${'a'.repeat(24)}`;
     const namespace = 'acme';
@@ -4629,6 +4630,22 @@ describe('GhostManager · list', () => {
     const recordGhostAdded = vi.fn();
     manager = listingManager(ledger, owner, broadcast);
     const log = { warn: vi.fn() };
+    const gate = new PluginRetirement({ identity: id => {
+      const ghost = manager.list().find(item => installedGhostStoragePart(item) === id);
+      return ghost?.approval.state === 'approved' ? { owner, revision: ghost.approval.revision } : null;
+    }, invalidate() {}, revoke: async () => {} });
+    const blocked = (id: string) => {
+      expect(gate.admit(id)).not.toBeNull();
+      expect(() => gate.begin(id)).toThrow(PluginLifecycleInvalidated);
+    };
+    const originalUpdate = manager.update.bind(manager);
+    vi.spyOn(manager, 'update').mockImplementation(async (...args) => {
+      const id = installedGhostStoragePart(manager.list()[0]!);
+      blocked(id); await Promise.resolve(); blocked(id);
+      if (outcome === 'rollback') throw new Error('rolled back');
+      const result = await originalUpdate(...args); blocked(id); return result;
+    });
+    spawnIfResident.mockImplementation((ghost: InstalledGhost) => { expect(gate.admit(installedGhostStoragePart(ghost))).toBeNull(); });
     const { installOrUpdateMarketGhostPackage } = productionMarketInstaller({
       ...ghostInstallConsent, withGhostInstallLock, bindPendingMarketRecordToInspectedPackage,
       createDesktopGhostPackageInstaller,
@@ -4643,7 +4660,8 @@ describe('GhostManager · list', () => {
       getGhostRuntime: () => ({ stop() {}, resetFuse() {} }),
       pluginDeviceSync: { beginMutation: () => () => {} },
       stopPluginAppInstance: async () => {},
-      stopGhostNodeRuntimeForUpdate: async () => {},
+      pluginRetirement: gate,
+      stopGhostNodeRuntimeForUpdate: async (ghost: InstalledGhost) => gate.retire(installedGhostStoragePart(ghost)),
       getGhostAgentSlot: () => ({ clearGhost() {} }),
       getGhostErrandSlot: () => ({ clearGhost() {} }),
       withActiveOwnerGhostOauthMutationLock: (_id: string, run: () => unknown) => run(),
@@ -4662,16 +4680,26 @@ describe('GhostManager · list', () => {
         updatedAt: '2026-01-01T00:00:00.000Z',
       };
       broadcast.mockClear();
-      installed = await installOrUpdateMarketGhostPackage(file, {
+      const updating = installOrUpdateMarketGhostPackage(file, {
         ghostId: 'hello', pluginId, namespace, version, pendingMarketRecord: record,
         consent: { mode: 'exempt', reason: 'server-default-install' },
         ...(installed ? { expectedInstalledApproval: ghostInstallApprovalToken(installed.approval) } : {}),
         afterCommitInLock: async () => {
           await Promise.resolve();
           expect(broadcast).not.toHaveBeenCalled();
+          if (version === '2.0.0') blocked(installedGhostStoragePart(installed!));
           ledger.upsertInstallation(record);
+          if (version === '2.0.0' && outcome === 'post-commit-error') throw new Error('after commit failed');
         },
       });
+      if (version === '2.0.0' && outcome !== 'commit') {
+        await expect(updating).rejects.toThrow(outcome === 'rollback' ? 'rolled back' : 'after commit failed');
+        const current = manager.list()[0]!;
+        expect(current.manifest.version).toBe(outcome === 'rollback' ? '1.0.0' : '2.0.0');
+        expect(gate.admit(installedGhostStoragePart(current))).toBeNull();
+        continue;
+      }
+      installed = await updating;
       expect(broadcast).toHaveBeenCalledExactlyOnceWith([
         expect.objectContaining({ manifest: expect.objectContaining({ version }), defaultSidebarPlacement: 'top' }),
       ]);

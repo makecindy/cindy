@@ -8270,18 +8270,21 @@ async function updateLocalGhostPackageLocked(
   rejectUnauthorizedTokenBroker(inspected.canonicalManifest, authorizationOverrides);
   const releaseSync = pluginDeviceSync.beginMutation(instanceId);
   let releaseBrowserUpdate: (() => void) | undefined;
+  let releaseAdmission: (() => void) | undefined;
+  const resumeAfterUpdate = (ghost: InstalledGhost) => { releaseAdmission?.(); spawnIfResident(ghost); };
   try {
     releaseBrowserUpdate = await getGhostBrowserExtensionSlot().prepareUpdate(instanceId);
     const recheckOwner = beginGhostMutation(mutationOwner);
     recheckOwner();
     if (isCurrent?.() === false) throwIpcError('PRECONDITION_FAILED', 'Plugin install authorization changed');
     assertGhostEngineInterruptionConsent(consent, previousGhost);
+    releaseAdmission = pluginRetirement.holdAdmission(instanceId);
     await stopGhostNodeRuntimeForUpdate(previousGhost, mutationOwner, 'plugin-update');
     runtime.stop(instanceId);
     try {
       await stopPluginAppInstance(instanceId);
     } catch (error) {
-      spawnIfResident(previousGhost);
+      resumeAfterUpdate(previousGhost);
       throw error;
     }
     const previousPageSourceKey = getPluginSessionCleanupKey(previousGhost);
@@ -8302,7 +8305,7 @@ async function updateLocalGhostPackageLocked(
         marketLedger.markRemovedRecord(marketRecord, null);
       } catch (error) {
         restoreMarketRecord();
-        spawnIfResident(previousGhost);
+        resumeAfterUpdate(previousGhost);
         log.warn('failed to detach Plugin market provenance before local update', {
           ghostId: inspected.manifest.id,
           error: error instanceof Error ? error.message : String(error),
@@ -8338,7 +8341,7 @@ async function updateLocalGhostPackageLocked(
     } catch (err) {
       if (!packagePlaced) {
         restoreMarketRecord();
-        spawnIfResident(previousGhost);
+        resumeAfterUpdate(previousGhost);
         throw err;
       }
       const placed = findInstalledGhostByInstanceId(manager.list(), instanceId) ??
@@ -8353,7 +8356,7 @@ async function updateLocalGhostPackageLocked(
     if ('rejection' in result) {
       if (!(result.rejection.code === 'io' && result.rejection.rollbackFailed)) {
         restoreMarketRecord();
-        spawnIfResident(previousGhost);
+        resumeAfterUpdate(previousGhost);
       }
       throwInstallError(result.rejection);
     }
@@ -8382,11 +8385,12 @@ async function updateLocalGhostPackageLocked(
     } catch {
       log.warn('Could not clear stale activity for updated plugin pages', { id: archiveUpdateOption.sourceStateArchiveId ?? instanceId });
     }
-    spawnIfResident(result.ghost);
+    resumeAfterUpdate(result.ghost);
     await bindPluginUsage(result.ghost,
       !detachMarketRecord && previousGhost?.approval.state === 'approved' ? previousGhost.approval.revision : undefined);
     return result.ghost;
   } finally {
+    releaseAdmission?.();
     releaseBrowserUpdate?.();
     try { broadcastGhostsChanged(manager.list()); }
     finally { releaseSync(); }
@@ -8704,6 +8708,8 @@ async function installOrUpdateMarketGhostPackageLocked(
   const mutationOwner = captureGhostMutationOwner();
   let releaseMutation: (() => void) | null = null;
   let releaseBrowserUpdate: (() => void) | undefined;
+  let releaseAdmission: (() => void) | undefined;
+  const resumeAfterUpdate = (ghost: InstalledGhost) => { releaseAdmission?.(); spawnIfResident(ghost); };
   let releaseSync: (() => void) | undefined;
   try {
     const manager = getGhostManager();
@@ -8842,12 +8848,13 @@ async function installOrUpdateMarketGhostPackageLocked(
     releaseSync = pluginDeviceSync.beginMutation(installedGhostStoragePart(installed));
     expected.beforeRuntimeStopInLock?.();
     assertGhostEngineInterruptionConsent(expected.consent, installed);
+    releaseAdmission = pluginRetirement.holdAdmission(installedGhostStoragePart(installed));
     await stopGhostNodeRuntimeForUpdate(installed, mutationOwner, 'plugin-update');
     runtime.stop(installedGhostStoragePart(installed));
     try {
       await stopPluginAppInstance(installedGhostStoragePart(installed));
     } catch (error) {
-      spawnIfResident(installed);
+      resumeAfterUpdate(installed);
       throw error;
     }
     const archiveUpdateOption = expected.sourceChanged ? { sourceStateArchiveId: ghostSourceStateArchiveId(installed) } : {};
@@ -8891,7 +8898,7 @@ async function installOrUpdateMarketGhostPackageLocked(
         });
     } catch (error) {
       if (!packagePlaced) {
-        spawnIfResident(installed);
+        resumeAfterUpdate(installed);
         throw error;
       }
       const placed = findInstalledGhostByIdentity(manager.list(), installIdentity);
@@ -8904,7 +8911,7 @@ async function installOrUpdateMarketGhostPackageLocked(
     }
     if ('rejection' in result) {
       if (!(result.rejection.code === 'io' && result.rejection.rollbackFailed)) {
-        spawnIfResident(installed);
+        resumeAfterUpdate(installed);
       }
       throwInstallError(result.rejection);
     }
@@ -8939,7 +8946,7 @@ async function installOrUpdateMarketGhostPackageLocked(
       } catch {
         log.warn('Could not clear stale activity for updated plugin pages', { id: archiveUpdateOption.sourceStateArchiveId ?? previousStoragePart });
       }
-      spawnIfResident(result.ghost);
+      resumeAfterUpdate(result.ghost);
       resumedAfterCommit = true;
       await bindPluginUsage(result.ghost);
       return result.ghost;
@@ -8961,12 +8968,13 @@ async function installOrUpdateMarketGhostPackageLocked(
           }
         }
         if (result.ghost.namespaceState !== 'unconfirmed') {
-          spawnIfResident(result.ghost);
+          resumeAfterUpdate(result.ghost);
         }
       }
       throw error;
     }
   } finally {
+    releaseAdmission?.();
     releaseBrowserUpdate?.();
     try { if (releaseMutation) broadcastGhostsChanged(getGhostManager().list()); }
     finally {
@@ -9036,6 +9044,7 @@ async function uninstallGhostAndCleanupLocked(
 ): Promise<void> {
   const releaseMutation = beginGhostMutation();
   let releaseSync: (() => void) | undefined;
+  let releaseAdmission: (() => void) | undefined;
   try {
     options?.assertCurrent?.();
     requireGhostAvailableForActiveSession(id);
@@ -9053,9 +9062,10 @@ async function uninstallGhostAndCleanupLocked(
     const runtime = getGhostRuntime();
     const libraryDisplayName = ghost.manifest.name;
     releaseSync = pluginDeviceSync.beginMutation(storagePart);
+    releaseAdmission = pluginRetirement.holdAdmission(storagePart);
     runtime.stop(storagePart);
-    await stopPluginAppInstance(storagePart);
     await pluginRetirement.retire(storagePart);
+    await stopPluginAppInstance(storagePart);
     await getGhostNodeRuntimeBroker().stopAndWait(storagePart);
     getGhostAgentSlot().clearGhost(storagePart);
     getGhostErrandSlot().clearGhost(storagePart);
@@ -9126,6 +9136,7 @@ async function uninstallGhostAndCleanupLocked(
       });
     }
   } finally {
+    releaseAdmission?.();
     releaseSync?.();
     releaseMutation();
   }
@@ -9223,7 +9234,8 @@ export async function setGhostEnabledForUser(id: string, enabled: boolean, expec
       const releaseMutation = beginGhostMutation(captureGhostMutationOwner());
       try {
         const releaseSync = pluginDeviceSync.beginMutation(storagePart);
-        return () => { try { releaseMutation(); } finally { releaseSync(); } };
+        const releaseAdmission = enabled ? undefined : pluginRetirement.holdAdmission(storagePart);
+        return () => { releaseAdmission?.(); try { releaseMutation(); } finally { releaseSync(); } };
       } catch (error) { releaseMutation(); throw error; }
     },
     stop: async storagePart => {
