@@ -2273,6 +2273,7 @@ export interface SessionChatState {
   activeTurnRetryText: string | null;
   errorRetryText: string | null;
   errorCanContinue?: boolean;
+  hostProjectionVersion?: AgentInputProjection['hostProjectionVersion'];
   errorInstanceId?: string;
   errorPersistId: string | null;
   disposedErrorPersistId: string | null;
@@ -3784,7 +3785,7 @@ function enterView(sessionId: string): () => void {
 }
 
 function hostErrorReceiptRequired(sessionId: string): boolean {
-  return window.electronAPI?.hostClientMode === true && !isRemoteSessionSticky(sessionId);
+  return typeof window !== 'undefined' && window.electronAPI?.hostClientMode === true && !isRemoteSessionSticky(sessionId);
 }
 
 function persistTurnErrorDeferredTracked(
@@ -4452,9 +4453,19 @@ function applyInputProjection(
   opts: { supersedeQueries?: boolean } = {},
 ): void {
   if (!projection.sessionId) return;
-  const currentError = sessions.get(projection.sessionId)?.errorInstanceId;
-  if (hostErrorReceiptRequired(projection.sessionId) && projection.error && currentError &&
-      currentError !== projection.errorInstanceId) return;
+  if (hostErrorReceiptRequired(projection.sessionId)) {
+    const current = sessions.get(projection.sessionId);
+    const previous = current?.hostProjectionVersion;
+    const next = projection.hostProjectionVersion;
+    if (next && previous?.host === next.host && next.sequence <= previous.sequence) return;
+    const hostRestarted = next && previous && next.host !== previous.host;
+    const unversionedConflict = !next && current?.errorInstanceId && projection.error &&
+      current.errorInstanceId !== projection.errorInstanceId;
+    if (opts.supersedeQueries !== false && (hostRestarted || unversionedConflict)) {
+      void requestInputProjection(projection.sessionId).catch(() => undefined);
+      return;
+    }
+  }
   const snapshot = isRemoteSessionSticky(projection.sessionId) ? projection.queueSnapshot : undefined;
   const previous = sessions.get(projection.sessionId)?.remoteQueueSnapshot;
   if (snapshot && previous?.host === snapshot.host && previous.sequence >= snapshot.sequence) return;
@@ -4708,7 +4719,7 @@ function applyInputProjection(
       recoverableError,
       errorRetryText: projection.errorRetryText,
       errorCanContinue: projection.errorCanContinue === true,
-      ...(hostErrorReceiptRequired(projection.sessionId) ? { errorInstanceId: projection.errorInstanceId } : {}),
+      ...(hostErrorReceiptRequired(projection.sessionId) ? { errorInstanceId: projection.errorInstanceId, hostProjectionVersion: projection.hostProjectionVersion } : {}),
       errorPersistId: hostErrorReceiptRequired(projection.sessionId)
         ? (projection.error && projection.errorInstanceId
           ? projection.errorPersistId ?? (s.errorInstanceId === projection.errorInstanceId ? s.errorPersistId : null) : null)
@@ -5390,6 +5401,11 @@ export function handleStreamEvent(
 ): SessionChatState {
   if (isRetiredVisionNotice(event) || isBackgroundErrorNotice(event)) return inputState;
   const errorData = event.type === 'error' ? event.data as Record<string, unknown> | null : null;
+  const eventVersion = errorData && hostErrorReceiptRequired(event.sessionId)
+    ? errorData?.hostProjectionVersion as AgentInputProjection['hostProjectionVersion'] : undefined;
+  const previousVersion = inputState.hostProjectionVersion;
+  if (eventVersion && previousVersion?.host === eventVersion.host && eventVersion.sequence < previousVersion.sequence
+      && errorData?.errorInstanceId !== inputState.errorInstanceId) return inputState;
   const retryMessage = typeof errorData?.message === 'string' ? errorData.message : '';
   const retryReason = typeof errorData?.reason === 'string' ? errorData.reason : undefined;
   const nativeRetry = readModelRequestRetry(errorData);
@@ -6108,9 +6124,12 @@ export function handleStreamEvent(
           isPlannedUpgradeClose || suppressAutoResumeBroadcastError ? null : (outputLimit ?? null),
         recoverableError: null,
         errorRetryText: derivedRetryText ?? preservedRetryText,
+        ...(eventVersion ? { hostProjectionVersion: previousVersion?.host === eventVersion.host && previousVersion.sequence > eventVersion.sequence
+          ? previousVersion : eventVersion } : {}),
         ...(hostErrorReceiptRequired(event.sessionId) ? { errorInstanceId:
           (event.data as { errorInstanceId?: string } | undefined)?.errorInstanceId } : {}),
-        errorPersistId: hostErrorReceiptRequired(event.sessionId) ? null :
+        errorPersistId: hostErrorReceiptRequired(event.sessionId)
+          ? (state.errorInstanceId && state.errorInstanceId === errorData?.errorInstanceId ? state.errorPersistId : null) :
           isPlannedUpgradeClose || suppressAutoResumeBroadcastError
             ? null
             : typeof event.persistId === 'string' && event.persistId

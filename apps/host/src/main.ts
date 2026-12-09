@@ -3818,7 +3818,7 @@ const serverDeps = {
   }),
   commitProvisionalSession: commitClientProvisionalSession,
   createSession: async (input: Record<string, unknown>, guard?: {
-    assertCurrent(): void; beforeInsert(): void; didInsert(): void;
+    assertCurrent(): void; beforeInsert(): void; didInsert(): void; expectedWorkspaceKind?: 'project' | 'dialogue';
   }) => {
     guard?.assertCurrent();
     assertHostSshTaskUnsupported(input);
@@ -3841,7 +3841,7 @@ const serverDeps = {
     guard?.assertCurrent();
     const row = await createUserSession({ ...input, agentKind: input.agentKind === 'claude-code' ? 'cc' : input.agentKind }, {
       senderId: 0, userDataDir: profileDir, assertCurrent: guard?.assertCurrent,
-      assertBeforeInsert: guard?.beforeInsert, didInsert: guard?.didInsert,
+      expectedWorkspaceKind: guard?.expectedWorkspaceKind, assertBeforeInsert: guard?.beforeInsert, didInsert: guard?.didInsert,
       notifyPluginSessionCreated: sessionDraftPorts.notifyPluginSessionCreated,
     });
     guard?.assertCurrent();

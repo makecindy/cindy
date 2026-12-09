@@ -3,6 +3,7 @@ interface CreateIntent {
   digest: string;
   id: string;
   startedAt: number;
+  workspaceKind?: 'dialogue' | 'project';
 }
 
 const storageKey = 'maker.experimental.pending-create';
@@ -11,6 +12,7 @@ export function sessionCreateIntent<T>(ports: {
   storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
   scope(): string;
   newId(): string;
+  workspaceKind(workingDir: string): Promise<NonNullable<CreateIntent['workspaceKind']>>;
   digest(value: string): Promise<string>;
 }) {
   let pending: { scope: string; params: string; promise: Promise<T> } | undefined;
@@ -20,7 +22,7 @@ export function sessionCreateIntent<T>(ports: {
     catch { return {}; }
   }
 
-  return (params: Record<string, unknown>, send: (id: string, startedAt: number) => Promise<T>): Promise<T> => {
+  return (params: { workingDir: string }, send: (id: string, startedAt: number, workspaceKind: CreateIntent['workspaceKind']) => Promise<T>): Promise<T> => {
     const scope = ports.scope();
     const serialized = JSON.stringify(Object.entries(params).sort(([a], [b]) => a.localeCompare(b)));
     if (pending?.scope === scope && pending.params === serialized) return pending.promise;
@@ -33,8 +35,10 @@ export function sessionCreateIntent<T>(ports: {
       const reuse = saved.scope === scope && saved.digest === digest && typeof saved.id === 'string' && typeof saved.startedAt === 'number';
       const id = reuse ? saved.id! : ports.newId();
       const startedAt = reuse ? saved.startedAt! : Date.now();
-      ports.storage.setItem(storageKey, JSON.stringify({ scope, digest, id, startedAt } satisfies CreateIntent));
-      const result = await send(id, startedAt);
+      const workspaceKind = reuse ? saved.workspaceKind : await ports.workspaceKind(params.workingDir);
+      assertCurrent();
+      ports.storage.setItem(storageKey, JSON.stringify({ scope, digest, id, startedAt, workspaceKind } satisfies CreateIntent));
+      const result = await send(id, startedAt, workspaceKind);
       assertCurrent();
       if (read().id === id) ports.storage.removeItem(storageKey);
       return result;

@@ -62,7 +62,7 @@ import { isForegroundRunningStatus, noteAutoResumeProgress, noteForegroundTurnSt
   settleAutoResumeAttemptOnTerminalError } from '../../../desktop/src/main/maker-ipc/sessionEventAutoResumeSteps.ts';
 import { applySessionRuntimeOverrideForStart } from '../../../desktop/src/main/maker-ipc/sessionRuntimeControl.ts';
 import { isSuccessfulAssistantReplyDoneData } from '../../../desktop/src/main/cindy-brain/assistantReplyHook.ts';
-import { HostTurnErrorReceipts } from './turn-error-receipts.ts';
+import { HostTurnErrorReceipts, nextHostProjectionVersion } from './turn-error-receipts.ts';
 import { botGroupRuntimeFailureCode, buildBotGroupLocalFailureDiagnostic } from '../../../desktop/src/main/maker-ipc/botGroupRuntimeFailure.ts';
 
 const makerKind = kind => kind === 'cc' ? 'claude-code' : kind;
@@ -591,7 +591,7 @@ export function createTurnExecutor(deps) {
         event.sessionTurnGeneration === session.getTurnGeneration();
       if (prepared && currentGeneration && event.turnScope !== 'background' && isTerminalTurnErrorEvent(event)) {
         const data = typeof event.data === 'object' && event.data ? event.data : { message: event.message ?? event.data };
-        event = { ...event, data: { ...data, errorInstanceId: errorReceipts.observe(session) } };
+        event = { ...event, data: { ...data, errorInstanceId: errorReceipts.observe(session), hostProjectionVersion: nextHostProjectionVersion() } };
       } else if (prepared && currentGeneration && event.type === 'status' && isForegroundRunningStatus(event.data, event)) {
         errorReceipts.clear(session);
       }

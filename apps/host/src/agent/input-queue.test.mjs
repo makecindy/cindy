@@ -218,7 +218,12 @@ test('a terminal stream error can be queried only after its own writer commits',
     sessionTurnGeneration: runtime.generation, sessionInstanceId: runtime.instanceId });
   try {
     await writing.promise;
-    const instance = h.events.find(e => e.type === 'error' && e.sessionId === id)?.event.data.errorInstanceId;
+    const data = h.events.find(e => e.type === 'error' && e.sessionId === id)?.event.data;
+    const instance = data?.errorInstanceId;
+    const projectionVersion = h.queue.projection(id).hostProjectionVersion;
+    assert.ok(data?.hostProjectionVersion);
+    assert.equal(projectionVersion.host, data.hostProjectionVersion.host);
+    assert.ok(projectionVersion.sequence > data.hostProjectionVersion.sequence);
     assert.equal(typeof instance, 'string');
     assert.equal(h.queue.readErrorBinding(id, instance), undefined);
     release.resolve();

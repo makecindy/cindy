@@ -4175,6 +4175,32 @@ describe('makerChatStore text delta batching', () => {
     expect(makerChatStore.getSnapshot(SESSION_ID).errorPersistId).toBe('row-b');
   });
 
+  it('Host snapshots repair missed terminal events and keep the newest complete projection', () => {
+    Object.assign(window.electronAPI, { hostClientMode: true });
+    const version = (sequence: number) => ({ host: 'fixture', sequence });
+    onEvent?.({ sessionId: SESSION_ID, event: { type: 'error', source: 'claude-code',
+      data: { isTerminal: true, message: 'previous error', errorInstanceId: 'first', hostProjectionVersion: version(1) } } });
+    const show = (sequence: number, instance: string, error: string, persistId: string) =>
+      onInputProjection?.({ ...projection(SESSION_ID, { error }), errorInstanceId: instance,
+        errorPersistId: persistId, hostProjectionVersion: version(sequence) });
+    show(3, 'second', 'current error', 'row-b');
+    show(2, 'first', 'previous error', 'row-a');
+    expect(makerChatStore.getSnapshot(SESSION_ID)).toMatchObject({
+      error: 'current error', errorInstanceId: 'second', errorPersistId: 'row-b',
+    });
+  });
+
+  it('Host snapshots publish a queue pause without an error instance', () => {
+    Object.assign(window.electronAPI, { hostClientMode: true });
+    onInputProjection?.({ ...projection(SESSION_ID, { error: 'provider failed' }), errorInstanceId: 'first',
+      errorPersistId: 'row-a', hostProjectionVersion: { host: 'fixture', sequence: 4 } });
+    onInputProjection?.({ ...projection(SESSION_ID, { error: 'write failed', queuePaused: true }),
+      hostProjectionVersion: { host: 'fixture', sequence: 5 } });
+    expect(makerChatStore.getSnapshot(SESSION_ID)).toMatchObject({
+      error: 'write failed', queuePaused: true, errorPersistId: null, errorInstanceId: undefined,
+    });
+  });
+
   async function closeSameTextErrorBeforeItPersists(
     message: string,
     extra: Partial<AgentInputProjection> = {},

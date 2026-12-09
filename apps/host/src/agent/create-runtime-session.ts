@@ -36,7 +36,7 @@ export interface StoredTaskRow {
 
 export interface HostRuntimeSessionCreatePorts {
   serverDeps: { createSession(input: Record<string, unknown>, guard?: {
-    assertCurrent(): void; beforeInsert(): void; didInsert(): void;
+    assertCurrent(): void; beforeInsert(): void; didInsert(): void; expectedWorkspaceKind?: 'project' | 'dialogue';
   }): Promise<{ id: string; workingDir?: string | null }> };
   getAgentGraph(): {
     maker: Pick<Maker, 'createSession'> & Partial<Pick<Maker, 'closeSessionIfCurrent'>> & { listAvailableAgents?: Maker['listAvailableAgents'] };
@@ -109,12 +109,13 @@ export async function createHostSessionUnderLock(ports: HostRuntimeSessionCreate
     if (opts.remoteHostId || opts.agentDeviceId || opts.orcaRole)
       throw new Error('[NOT_SUPPORTED] This execution route is not assembled in the Host yet');
     if (stored && (!sameDir(stored.workingDir, opts.workingDir) || stored.orcaRole || stored.parentSessionId ||
-        (stored.workspaceKind && stored.workspaceKind !== (opts.workspaceKind ?? 'project')) ||
+        (stored.workspaceKind && opts.workspaceKind && stored.workspaceKind !== opts.workspaceKind) ||
         (stored.agentKind === 'cc' ? 'claude-code' : stored.agentKind) !== opts.agentKind))
       throwIpcError('PRECONDITION_FAILED', 'This task id already belongs to a different task');
     ports.assertProviderExecutionSupported(id, stored ? stored.providerId : opts.providerId, stored?.sdkSessionId);
     const startOpts = stored ? {
       ...opts, ...storedSessionOptions(stored), extraDirs: stored.extraDirs, writableDirs: stored.writableDirs, id,
+      workspaceKind: stored.workspaceKind === 'dialogue' ? 'dialogue' as const : opts.workspaceKind ?? 'project' as const,
     } : opts;
     await ports.admitLocalRoute(startOpts);
     assertCurrent();
@@ -126,7 +127,11 @@ export async function createHostSessionUnderLock(ports: HostRuntimeSessionCreate
       id, title: opts.title, agentKind: opts.agentKind, workingDir: opts.workingDir, workspaceKind: opts.workspaceKind,
       model: opts.model, permissionMode: opts.permissionMode, effort: opts.effort, providerId: opts.providerId,
       fastMode: opts.fastMode, planModeEnabled: opts.planMode, extraDirs: opts.extraDirs, writableDirs: opts.writableDirs,
-    }, { assertCurrent, beforeInsert() { assertCurrent(); rowState = 'unknown'; }, didInsert() { rowState = 'inserted'; } });
+    }, {
+      assertCurrent, expectedWorkspaceKind: input.intentStartedAt !== undefined ? opts.workspaceKind : undefined,
+      beforeInsert() { assertCurrent(); rowState = 'unknown'; },
+      didInsert() { rowState = 'inserted'; },
+    });
 
     if (!stored && opts.deferRuntimeStart === true && opts.workspaceKind === 'dialogue' &&
         !opts.resumeSessionId && opts.agentKind !== 'acp') {

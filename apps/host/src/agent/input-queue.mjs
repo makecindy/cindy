@@ -11,6 +11,7 @@ import { sanitizeSessionRefDevices } from '../../../desktop/src/shared/agentInpu
 import { getDeviceLinkInvokeContext, isDeviceLinkInvoke, isMobileControllerInvoke, readDeviceLinkInvokeSourceDevice, runOutsideDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.ts';
 import { stampTrustedDeviceLinkQueuedOrigin, stampTrustedDesktopQueuedOrigin } from '../../../desktop/src/main/maker-ipc/queuedInputOrigin.ts';
 import { stampMobileClientOrigin } from '../../../desktop/src/main/maker-ipc/mobileClientPromptNote.ts';
+import { nextHostProjectionVersion } from './turn-error-receipts.ts';
 import { createTurnExecutor } from './turn-executor.mjs';
 import { assertTaskAcceptsInput } from '../../../desktop/src/main/task-migration/moveFence.ts';
 import { assertHostTaskExecutionSupported, isScheduledDeviceAgentTask } from './send-preflight.ts';
@@ -316,7 +317,8 @@ export function createInputQueue(deps) {
     function assertTaskNotBeingRemoved(id) {
       if (states.get(id)?.removalHolds) throwIpcError('PRECONDITION_FAILED', 'Session is not active');
     }
-    function project(value) {
+    function project(projection) {
+      const value = { ...projection, hostProjectionVersion: nextHostProjectionVersion() };
       const error = states.get(value.sessionId)?.persistenceError;
       if (!error) return value.error ? { ...value,
         errorPersistId: executor.readErrorBinding(value.sessionId, value.errorInstanceId) ?? null } : value;

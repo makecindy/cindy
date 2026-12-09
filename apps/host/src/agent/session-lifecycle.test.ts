@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
-import type { Maker, Session } from '@cindy/maker-core';
+import { Maker, type BaseAgent, type Session } from '@cindy/maker-core';
 import { eq } from 'drizzle-orm';
 import { configureHostOwner } from './claude-auth.mjs';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
@@ -14,6 +14,7 @@ import { createHostMessageStore } from '../message-store.js';
 import { clearCurrentDbClient, setCurrentDbClient, getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
+import { OwnerSessionStorage } from '../../../desktop/src/main/localDb/sessionStorageAdapter.js';
 import { sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { createUserSession } from '../../../desktop/src/main/localDb/ipc/createUserSession.js';
 import { setSessionOpeningModelAdmission } from '../../../desktop/src/main/localDb/sessionOpening.js';
@@ -63,7 +64,7 @@ async function fixture(t: TestContext) {
     isPiSelectionInvalid: () => false, assertProviderExecutionSupported() {}, admitLocalRoute: async () => {},
     serverDeps: { async createSession(body, guard) {
       return createUserSession(body, { senderId: 0, userDataDir: profile,
-        assertCurrent: guard?.assertCurrent,
+        assertCurrent: guard?.assertCurrent, expectedWorkspaceKind: guard?.expectedWorkspaceKind,
         assertBeforeInsert() { state.beforeInsert(); guard?.beforeInsert(); },
         didInsert() { guard?.didInsert(); state.afterInsert(); },
         notifyPluginSessionCreated() { state.notifications++; },
@@ -96,6 +97,52 @@ test('Host create retries the committed row after engine failure and reply loss'
   await f.db.drizzle.update(sessions).set({ source: 'review' }).where(eq(sessions.id, f.input.id));
   await assert.rejects(f.create(), /different task/);
   assert.equal(f.state.starts, 4);
+});
+
+test('Host create reuses the first workspace placement after an engine failure or missing reply', async t => {
+  const f = await fixture(t);
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'experimental-directory-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const request = { workingDir: directory, workspaceKind: undefined };
+  f.state.failStart = true;
+  await assert.rejects(f.create(request), /engine offline/);
+  const [row] = await f.db.drizzle.select().from(sessions);
+  assert.equal(row.workspaceKind, 'dialogue');
+  f.state.failStart = false;
+  const result = await f.create(request);
+  assert.deepEqual(await f.create(request), result);
+  assert.equal(f.state.spawns, 1);
+  assert.equal(f.state.notifications, 1);
+  await assert.rejects(f.create({ ...request, workspaceKind: 'project' }), /different task/);
+  await assert.rejects(f.create({ ...request, id: 'changed-project', workspaceKind: 'project' }), /membership changed/);
+  assert.equal((await f.db.drizzle.select().from(sessions)).length, 1);
+});
+
+test('Host create releases the engine and leaves SDK identity untouched when admission expires during start', async t => {
+  const f = await fixture(t);
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  let closed = 0;
+  const agent = { kind: 'pi', capabilities: {},
+    async startSession() {
+      started.resolve();
+      await finish.promise;
+      return { id: 'fixture-native', agentKind: 'pi', model: 'fixture-model', async close() { closed++; },
+        async *events() {}, setInteractionResolver() {}, isTurnRunning: () => false };
+    },
+  } as unknown as BaseAgent;
+  const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return this; } };
+  const maker = new Maker({ agents: { pi: agent }, storage: new OwnerSessionStorage({ db: () => f.db }), logger });
+  f.ports.getAgentGraph = () => ({ maker, hasEngine: () => true });
+  const creating = f.create();
+  await started.promise;
+  f.state.holds += 2;
+  finish.resolve();
+  await assert.rejects(creating, /ownership changed/);
+  const rows = await f.db.drizzle.select().from(sessions);
+  assert.deepEqual(rows.map(r => [r.id, r.sdkSessionId]), [[f.input.id, null]]);
+  assert.equal(closed, 1);
+  assert.equal(maker.getSession(f.input.id), undefined);
 });
 
 test('Host create checks full hold cycles and account changes at each write boundary', async t => {

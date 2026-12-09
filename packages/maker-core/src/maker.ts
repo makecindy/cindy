@@ -899,6 +899,7 @@ export class Maker {
       existingRowBeforePersistence = opts.id ? await this.storage.get(opts.id) : null;
       signal?.throwIfAborted();
       checkPluginOwner(existingRowBeforePersistence);
+      observer?.assertStartCurrent();
       if (existingRowBeforePersistence) {
         if (opts.agentKind !== 'acp') nativeOwner.sdkSessionId = existingRowBeforePersistence.sdkSessionId;
         updatedSdkSessionId = handle.id !== '<pending>'

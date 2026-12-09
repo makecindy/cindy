@@ -1,5 +1,12 @@
 import { randomUUID } from 'node:crypto';
 
+const host = randomUUID();
+let sequence = 0;
+
+export function nextHostProjectionVersion() {
+  return { host, sequence: ++sequence };
+}
+
 export class HostTurnErrorReceipts {
   private readonly current = new WeakMap<object, { instance: string; persistId?: string }>();
 

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '../contexts/dataOwnerGeneration';
+import { projectKeyComparisonKey } from '../../shared/projectKeys';
+import { workingDirComparisonKey } from '../../shared/workingDir';
 import { sessionCreateIntent } from './sessionCreateIntent';
 
 let createOnHost: ReturnType<typeof sessionCreateIntent<SessionInfo>> | undefined;
@@ -12,6 +14,18 @@ function hostCreateIntent() {
     storage: window.sessionStorage,
     scope: () => JSON.stringify([attachedInstance, getDataOwnerGeneration()]),
     newId: () => crypto.randomUUID(),
+    workspaceKind: async directory => {
+      const api = window.electronAPI;
+      const projects = await api.localDb.recentWorkdirs.list();
+      const hidden = new Set(api.sidebarSettings.loadSnapshot().hiddenProjectKeys.map(key => projectKeyComparisonKey(key, api.platform)));
+      const windows = api.platform === 'win32';
+      const dir = workingDirComparisonKey(directory, { windows });
+      return projects.some(project => {
+        const root = workingDirComparisonKey(project.path, { windows });
+        return project.exists && root && dir && !hidden.has(projectKeyComparisonKey(project.path, api.platform))
+          && (dir === root || dir.startsWith(root.endsWith('/') ? root : root + '/'));
+      }) ? 'project' : 'dialogue';
+    },
     digest: async value => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))),
       byte => byte.toString(16).padStart(2, '0')).join(''),
   });
@@ -57,7 +71,7 @@ export interface UseMakerSession {
 }
 
 interface MakerApi {
-  createSession: (opts: CreateSessionParams & { title?: string; id?: string; intentStartedAt?: number; intentScope?: { instance?: string; dataOwnerId: string | null; ownerGeneration: number } }) => Promise<SessionInfo>;
+  createSession: (opts: CreateSessionParams & { title?: string; workspaceKind?: 'project' | 'dialogue'; id?: string; intentStartedAt?: number; intentScope?: { instance?: string; dataOwnerId: string | null; ownerGeneration: number } }) => Promise<SessionInfo>;
   send: (sid: string, message: { type: 'user'; content: unknown }) => Promise<MakerSendResult>;
   abortSession: (sid: string) => Promise<void>;
   closeSession: (sid: string) => Promise<void>;
@@ -140,7 +154,7 @@ export function useMakerSession(): UseMakerSession {
         throw new Error('[PRECONDITION_FAILED] Host session is not ready');
       const intentScope = { instance: attachedInstance, dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation };
       const info = window.electronAPI.hostClientMode
-        ? await hostCreateIntent()(opts, (id, intentStartedAt) => api.createSession({ ...opts, id, intentStartedAt, intentScope }))
+        ? await hostCreateIntent()(opts, (id, intentStartedAt, workspaceKind) => api.createSession({ ...opts, id, intentStartedAt, workspaceKind, intentScope }))
         : await api.createSession(opts);
       if (window.electronAPI.hostClientMode && !isDataOwnerGenerationCurrent(owner)) return;
       sessionIdRef.current = info.sessionId;
