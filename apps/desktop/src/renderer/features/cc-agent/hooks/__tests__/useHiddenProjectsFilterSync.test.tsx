@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { PROJECTS_KEY, useSidebarFilter } from '../useSidebarFilter';
 import { useHiddenProjects } from '../useHiddenProjects';
 import { useNewMakerWorkspaceVisibility } from '../useNewMakerWorkspaceVisibility';
+import { getLastTaskScope, setLastTaskScope } from '@/state/lastWorkingDir';
 import { getDraft, patchDraft, setNewMakerDraftOwner } from '@/state/newMakerDraft';
 import { getLastCreatedTaskWorkspace, rememberCreatedTaskWorkspace, resolveDeviceSwitchWorkspace } from '@/state/lastCreatedTaskWorkspace';
 import { getDraft as getComposerDraft, saveDraft as saveComposerDraft } from '@/lib/composerDraftStore';
@@ -76,6 +77,22 @@ beforeEach(() => {
 });
 
 describe('hidden-project filter synchronization', () => {
+  it('publishes the visible unsent draft scope when entering and changing computers', () => {
+    setNewMakerDraftOwner('owner-a');
+    setLastTaskScope('previous-mac', { kind: 'remote' });
+    patchDraft({ workingDir: null, deviceLinkDeviceId: null, remoteHostId: null });
+    const view = renderHook(() => useNewMakerWorkspaceVisibility(NEW_MAKER_DRAFT_KEY));
+    expect(getLastTaskScope()).toEqual({ sessionId: undefined, scope: { kind: 'device' } });
+    act(() => patchDraft({ workingDir: 'D:/work/sample' }));
+    expect(getLastTaskScope().scope).toEqual({ kind: 'project', workingDir: 'D:/work/sample' });
+    act(() => patchDraft({ deviceLinkDeviceId: 'mac', workingDir: '/Volumes/work/sample' }));
+    expect(getLastTaskScope().scope).toEqual({ kind: 'remote' });
+    act(() => patchDraft({ deviceLinkDeviceId: null, remoteHostId: 'ssh' }));
+    expect(getLastTaskScope().scope).toEqual({ kind: 'device' });
+    act(() => patchDraft({ workingDir: null, remoteHostId: null }));
+    view.unmount();
+  });
+
   it('drops only the removed local workspace on first render, reopen and device fallback', () => {
     Object.assign(window.electronAPI, { platform: 'win32' });
     const path = 'C:\\Work\\Game';

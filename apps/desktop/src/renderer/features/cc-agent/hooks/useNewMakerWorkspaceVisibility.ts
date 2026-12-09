@@ -1,5 +1,6 @@
 import { useCallback, useLayoutEffect, useMemo } from 'react';
 import { isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
+import { resolveTaskSettingsScope, setLastTaskScope } from '@/state/lastWorkingDir';
 import { getDraft, resetDraftWorkspaceTargets, useNewMakerDraft } from '@/state/newMakerDraft';
 import { projectIdentityKey } from '../lib/projectGrouping';
 import { buildProjectKeyComparisonSet, projectKeyComparisonSetHas } from '../lib/sidebarProjectVisibility';
@@ -34,5 +35,12 @@ export function useNewMakerWorkspaceVisibility(composerKey: string) {
       resetDraftWorkspaceTargets();
     }
   }, [removed, storedDraft, initialSnapshot, composerKey]);
+  const { workingDir, remoteHostId, deviceLinkDeviceId } = savedDraft;
+  useLayoutEffect(() => {
+    setLastTaskScope(undefined, resolveTaskSettingsScope({
+      workingDir, remoteHostId, deviceLinkDeviceId: deviceLinkDeviceId ?? undefined,
+      workspaceKind: workingDir ? 'project' : 'dialogue',
+    }, deviceLinkDeviceId ? 'remote' : 'local'));
+  }, [workingDir, remoteHostId, deviceLinkDeviceId]);
   return { savedDraft, visibleWorkingDir };
 }
