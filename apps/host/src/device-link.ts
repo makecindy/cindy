@@ -2417,7 +2417,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     },
     captureOrcaCatalogAuthority: orcaCatalogAuthority.capture,
     getSelfDeviceId: () => client.getSelfDeviceId(),
-    async listAccountDevices(guard?: DeviceDirectoryReadGuard): Promise<{ devices: DeviceLinkDeviceView[] }> {
+    async listAccountDevices(guard?: DeviceDirectoryReadGuard): Promise<{ devices: DeviceLinkDeviceView[]; accountDirectory?: true }> {
       assertCurrent();
       const holdGeneration = deps.profileHoldGeneration?.();
       const guarded = guard && { signal: guard.signal, assertCurrent() {
@@ -2442,7 +2442,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         name: device.name?.trim() || device.selfName?.trim() || device.deviceId.slice(0, 8),
         controlEnabled: !disabled.has(device.deviceId),
         isSelf: device.deviceId === client.getSelfDeviceId(),
-      })) };
+      })), ...(result.encryptedOnly !== true && result.accountDirectory !== false && deps.canRegister()
+        ? { accountDirectory: true as const } : {}) };
     },
     async invokeRemoteWorker(peer: string, channel: string, args: unknown[], assertRequestCurrent?: () => void, noResultCache?: boolean) {
       return invokeSameAccountDevice(peer, channel, args, false, assertRequestCurrent, noResultCache);
