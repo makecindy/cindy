@@ -3267,11 +3267,17 @@ interface ElectronAPI {
         }
       | { ok: false; message: string }
     >;
-    stat: (params: { remoteHostId?: string | null; workdir: string; relPath: string }) => Promise<{
+    stat: (params: {
+      remoteHostId?: string | null;
+      workdir: string;
+      relPath: string;
+      canonicalDirectory?: boolean;
+    }) => Promise<{
       relPath: string;
       type: 'file' | 'directory';
       size: number;
       mtimeMs: number;
+      resolvedPath?: string;
     }>;
     startWatch: (params: {
       remoteHostId?: string | null;

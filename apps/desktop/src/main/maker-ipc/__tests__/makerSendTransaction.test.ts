@@ -659,6 +659,44 @@ it('does not dispatch a buddy projection after capability discovery outlives its
   expect(current.send).not.toHaveBeenCalled();
 });
 
+it('uses dynamic readSendToSessionHint with initiatorSessionId for ACP direct sends with source origin', async () => {
+  const { deps, session } = createDeps();
+  let helperEnabled = true;
+  const readHint = vi.fn(async () => (helperEnabled ? { agentKind: 'acp' as const, supportsRemote: false } : undefined));
+  Object.assign(session, {
+    agentKind: 'acp',
+    sendToSessionInitiatorId: 'initiator-1',
+    sendToSessionHint: undefined,
+    readSendToSessionHint: readHint,
+  });
+  const transaction = createMakerSendTransaction(deps);
+
+  await transaction.sendToAgentAccepted(session.id, 'Please inspect logs', undefined, {
+    persistUserMessage: {
+      clientId: 'c-1',
+      content: 'Please inspect logs',
+      origin: { kind: 'session', senderSessionId: 'initiator-1', senderLabel: 'Lead' },
+    },
+  });
+  expect(readHint).toHaveBeenCalledTimes(1);
+  expect(JSON.stringify(vi.mocked(session.send).mock.calls[0]![0])).toContain(
+    '发起方能在派出任务一览里看到你的状态，进度不用发回。',
+  );
+
+  helperEnabled = false;
+  await transaction.sendToAgentAccepted(session.id, 'Second check', undefined, {
+    persistUserMessage: {
+      clientId: 'c-2',
+      content: 'Second check',
+      origin: { kind: 'session', senderSessionId: 'initiator-1', senderLabel: 'Lead' },
+    },
+  });
+  expect(readHint).toHaveBeenCalledTimes(2);
+  expect(JSON.stringify(vi.mocked(session.send).mock.calls[1]![0])).not.toContain(
+    '发起方能在派出任务一览里看到你的状态，进度不用发回。',
+  );
+});
+
 it.each([
   { kind: 'pi', recipients: 1 }, { kind: 'pi', recipients: 2 }, { kind: 'pi', recipients: 0 },
   { kind: 'acp', recipients: 1 }, { kind: 'acp', recipients: 2 }, { kind: 'acp', recipients: 0 },

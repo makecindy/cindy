@@ -13814,7 +13814,7 @@
         "hours": "代答时段",
         "ownerOnly": "只有你自己能看到和修改这里的设置。"
       },
-      "migrationPending": "部分旧记录尚未上传完成，将自动重试。当前群聊可继续使用。",
+      "migrationPending": "部分旧记录还在同步上传，稍后会自动重试。\n现在可以照常使用这个群聊。",
       "memberSeparator": "、",
       "ownerOf": "带了 {{name}}",
       "elapsed": {
@@ -13847,7 +13847,7 @@
       "memberCount_one": "{{count}} 位成员",
       "memberCount_other": "{{count}} 位成员",
       "nameLabel": "群名称",
-      "waitingConfirm": "{{name}}在等你确认",
+      "waitingConfirm": "{{name}} 正在等你确认",
       "assistantDevice": {
         "title": "群里的 Cindy 在等你选电脑",
         "onlyYou": "只有你能看到",
@@ -13962,7 +13962,7 @@
         "nextStep": "下一步：",
         "continuePlan": "继续",
         "continuePlanFailed": "没能继续下一步，请再试一次",
-        "stepFailed": "{{name}}没做完",
+        "stepFailed": "{{name}} 没做完",
         "retryStep": "重试",
         "retryFailed": "没能重试这一步，请再试一次",
         "endPlan": "结束分工",
@@ -13972,20 +13972,20 @@
         "endTalk": "结束"
       },
       "notice": {
-        "memberJoined": "{{name}}加入了群聊",
-        "memberJoinedList": "{{names}}加入了群聊",
+        "memberJoined": "{{name}} 加入了群聊",
+        "memberJoinedList": "{{names}} 加入了群聊",
         "memberJoinedSummary": "{{names}} 及另外 {{others}} 人加入了群聊",
-        "memberFailed": "{{name}}这次没能回复",
-        "memberTimeout": "{{name}}太久没有回复，这次先跳过",
-        "memberUnavailable": "{{name}}现在不可用，这次没有发言",
-        "planFailed": "{{name}}没排出分工，可以再试一次",
+        "memberFailed": "{{name}} 这次没能回复",
+        "memberTimeout": "{{name}} 很久没回复，这次先跳过",
+        "memberUnavailable": "{{name}} 暂时不可用，这次没有发言",
+        "planFailed": "{{name}} 没排好分工，可以再试一次",
         "planStopped": "分工已停止",
-        "workdirUnavailable": "{{name}}找不到工作目录",
-        "stepFailed": "{{name}}这一步出错了，没做完",
-        "stepTimeout": "{{name}}太久没做完，这一步先停下",
-        "stepUnavailable": "{{name}}现在不可用，这一步没法做",
+        "workdirUnavailable": "{{name}} 找不到工作目录",
+        "stepFailed": "{{name}} 这一步出错了，没做完",
+        "stepTimeout": "{{name}} 这一步超时了，先停下",
+        "stepUnavailable": "{{name}} 暂时不可用，这一步没法做",
         "runtimeFailureReason": {
-          "unclaimed_timeout": "{{name}}未能在等待期限内开始处理，本次请求已结束。\n请该伙伴的所属成员检查对应电脑上的 Cindy 是否正常运行、网络是否连接。"
+          "unclaimed_timeout": "{{name}} 未能在等待期限内开始处理，这次请求已结束。\n请这位伙伴的所属成员检查电脑上的 Cindy 是否正常运行、网络是否连接。"
         },
         "modelUnavailableRecovery": {
           "assistant": "请发起请求的成员在群设置中确认自己的执行电脑，在那台电脑的「新建任务」中选择可用模型或智能路由，然后到新话题重试。",
@@ -13993,17 +13993,17 @@
           "unknown": "请确认是哪位成员在回复，检查该成员的模型可用后再发送。"
         },
         "runtimeFailure": {
-          "REMOTE_DEVICE_LIMIT": "{{name}}无法回复：伙伴所在设备保留的远程任务数已达上限。\n请该伙伴的所属成员归档暂时不用的任务，或请远程电脑的拥有者在「远程与分享」中提高上限。",
-          "REMOTE_TOTAL_LIMIT": "{{name}}无法回复：远程电脑保留的任务总数已达上限。\n请那台电脑的拥有者释放暂时不用的任务，或在「远程与分享」中提高上限。",
-          "IMAGE_INPUT_UNSUPPORTED": "{{name}}无法回复：当前模型不支持图片。\n请切换到支持图片的模型。",
-          "MODEL_UNAVAILABLE": "{{name}}无法回复：当前没有可用模型。",
-          "AUTH_REQUIRED": "{{name}}无法回复：模型连接需要重新认证。\n请在设置中重新连接对应的模型供应商后重新发送。",
-          "RATE_LIMITED": "{{name}}无法回复：模型请求过于频繁。\n请稍后重新发送，或选择其他可用模型。",
-          "UPSTREAM_OVERLOADED": "{{name}}无法回复：模型服务暂时繁忙。\n请稍后重新发送，或选择其他可用模型。",
-          "QUOTA_EXCEEDED": "{{name}}无法回复：模型用量已达上限。\n请检查对应供应商的配额，或选择其他可用模型。",
-          "NETWORK_ERROR": "{{name}}无法回复：网络连接失败。\n请检查网络或 Proxy 后重新发送。",
-          "RUNTIME_TIMEOUT": "{{name}}本次回复超时。\n请重新发送消息，或选择其他可用模型。",
-          "RUNTIME_ERROR": "{{name}}这次没能回复。\n请重新发送消息；如果仍失败，请查看日志并反馈问题。"
+          "REMOTE_DEVICE_LIMIT": "{{name}} 暂时无法回复，伙伴所在设备保留的远程任务数已达上限。\n请该伙伴的所属成员归档暂时不用的任务，或请远程电脑的拥有者在「远程与分享」里调高上限。",
+          "REMOTE_TOTAL_LIMIT": "{{name}} 暂时无法回复，远程电脑保留的任务总数已达上限。\n请那台电脑的拥有者清理暂时不用的任务，或在「远程与分享」里调高上限。",
+          "IMAGE_INPUT_UNSUPPORTED": "{{name}} 暂时无法回复，当前模型不支持图片。\n请切换到支持图片的模型后再试。",
+          "MODEL_UNAVAILABLE": "{{name}} 暂时无法回复，当前没有可用模型。",
+          "AUTH_REQUIRED": "{{name}} 暂时无法回复，模型连接需要重新认证。\n请在设置里重新连接对应的模型供应商，再重新发送。",
+          "RATE_LIMITED": "{{name}} 暂时无法回复，模型请求太频繁了。\n稍后再试，或换一个其他可用模型。",
+          "UPSTREAM_OVERLOADED": "{{name}} 暂时无法回复，模型服务暂时繁忙。\n请稍后重新发送，或换一个其他可用模型。",
+          "QUOTA_EXCEEDED": "{{name}} 暂时无法回复，模型用量已达上限。\n请检查对应供应商的配额，或换一个其他可用模型。",
+          "NETWORK_ERROR": "{{name}} 暂时无法回复，网络连接失败。\n请检查网络或 Proxy 设置后再重新发送。",
+          "RUNTIME_TIMEOUT": "{{name}} 这次回复超时了。\n请重新发送消息，或换一个其他可用模型。",
+          "RUNTIME_ERROR": "{{name}} 这次没能回复。\n请重新发送试试；如果仍然失败，可以展开错误详情或反馈问题。"
         },
         "runtimeFailureDiagnostic": {
           "show": "查看错误详情",
@@ -14012,15 +14012,15 @@
           "copied": "已复制"
         },
         "capability": {
-          "GROUP_AUTHORIZATION_REQUIRED": "{{name}} 的工具调用未执行：群内授权已失效或不允许此操作。请由该伙伴的所属成员在当前群重新发起。",
-          "GROUP_AUTHORIZATION_UNAVAILABLE": "暂时无法核验 {{name}} 的群聊授权，这次工具调用未执行。请在连接恢复后重试。",
-          "ATTACHMENTS_UNAVAILABLE": "部分附件未交给 {{name}}（下载失败或数量限制）。请重新发送本次需要的附件。",
-          "ATTACHMENTS_DOWNLOAD_FAILED": "部分附件下载失败，未能交给 {{name}}。请重新发送需要的附件。",
-          "ATTACHMENTS_LIMIT_REACHED": "本轮附件数量超过上限，部分附件未能交给 {{name}}。请分批发送需要的附件。",
-          "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "部分附件下载失败，另一些超出本轮数量上限，未能交给 {{name}}。请分批重新发送需要的附件。",
-          "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}，连接你的 Cindy 后才能让 Cindy 替你干活（你的电脑上现在没有在线的 Cindy）。",
-          "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}}，请先选择本群的执行电脑，选好后会继续这条请求。",
-          "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}} 在本群选的执行电脑已离线。",
+          "GROUP_AUTHORIZATION_REQUIRED": "{{name}} 没能执行这个操作，群内授权已失效或未开启。\n请由该伙伴的所属成员在群里重新发起。",
+          "GROUP_AUTHORIZATION_UNAVAILABLE": "暂时无法核验 {{name}} 的群聊授权，这次操作没有执行。\n请等连接恢复后再试。",
+          "ATTACHMENTS_UNAVAILABLE": "部分附件未交给 {{name}}，可能是下载失败或超过数量限制。\n请重新发送这次需要的附件。",
+          "ATTACHMENTS_DOWNLOAD_FAILED": "部分附件下载失败，未能交给 {{name}}。\n请重新发送需要的附件。",
+          "ATTACHMENTS_LIMIT_REACHED": "本轮附件数量超过上限，部分附件未能交给 {{name}}。\n请分批发送需要的附件。",
+          "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "部分附件下载失败，另一些超出数量上限，未能交给 {{name}}。\n请分批重新发送需要的附件。",
+          "GROUP_ASSISTANT_UNAVAILABLE": "{{name}} 的电脑上现在没有在线的 Cindy，暂时没法替你干活。\n打开并连接电脑上的 Cindy 后再试。",
+          "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}} 还没选定这个群的执行电脑。\n先选一台电脑，选好后会自动继续处理。",
+          "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}} 为这个群选的执行电脑已离线。\n请先确认那台电脑上的 Cindy 已上线，或改选其他电脑。",
           "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} 当前的模型不支持只读查阅项目，这次无法回复。请该伙伴的所属成员在本群为它改用其电脑上的 Codex、Claude Code 或 Pi 模型。"
         }
       },

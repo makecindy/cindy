@@ -484,7 +484,7 @@ describe('group list activity', () => {
       expect(display).toMatchObject({
         timestamp: Date.parse(joined.createdAt), lastReplyAt: Date.parse(reply.createdAt),
       });
-      expect(resolveRemoteText(display.preview!, 'zh-CN')).toBe('Taylor加入了群聊');
+      expect(resolveRemoteText(display.preview!, 'zh-CN')).toBe('Taylor 加入了群聊');
     }
     const later = { ...message(22), createdAt: '2026-10-12T12:00:00Z' };
     const afterJoin = chatRoomRow(room(), { ...value, messages: [reply, joined, later] }).item.display;

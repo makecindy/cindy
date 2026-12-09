@@ -29,8 +29,10 @@ import {
 import { projectKeyFromPinnedEntryId } from '@/features/cc-agent/lib/pinnedSidebarOrder';
 import {
   createSidebarVisibilityMatcher,
+  type SidebarTaskAttentionSignals,
   type SidebarVisibilityContext,
 } from '@/features/cc-agent/lib/sidebarTaskFilters';
+import { useTaskCreatedHideAttentionSignals } from '@/features/cc-agent/lib/useTaskCreatedHideAttentionSignals';
 import { useCCSessionsAllStatuses } from '@/hooks/useCCSessions';
 import { useTaskListMode } from '@/hooks/useTaskListMode';
 import type { Session } from '@/lib/ccAgent.types';
@@ -96,13 +98,39 @@ export function buildAgentIslandRemoteSessionInputs(
   return inputs;
 }
 
+function rendererOnlyLocalAttentionSignals(
+  attention?: SidebarTaskAttentionSignals,
+): SidebarTaskAttentionSignals | undefined {
+  if (!attention) return undefined;
+  return {
+    ...(attention.orcaLeadAttentionKinds ? { attentionKinds: attention.orcaLeadAttentionKinds } : {}),
+    ...(attention.urgentSessionIds ? { urgentSessionIds: attention.urgentSessionIds } : {}),
+    ...(attention.failedWorktreeSessionIds ? { failedWorktreeSessionIds: attention.failedWorktreeSessionIds } : {}),
+    ...(attention.pendingIssueConfirmSessionIds
+      ? { pendingIssueConfirmSessionIds: attention.pendingIssueConfirmSessionIds }
+      : {}),
+  };
+}
+
 export function buildAgentIslandSidebarVisibilityInput(
   localSessions: readonly Session[],
   context: SidebarVisibilityContext,
   ownerStamp: DataOwnerPushStamp,
 ): AgentIslandSidebarVisibilityInput {
-  const isHidden = createSidebarVisibilityMatcher(context);
+  const localAttention = rendererOnlyLocalAttentionSignals(context.attention);
+  const isHidden = createSidebarVisibilityMatcher({
+    ...context,
+    attention: localAttention,
+  });
+  const isHiddenWithoutTaskCreated = context.rules.hideTaskCreated
+    ? createSidebarVisibilityMatcher({
+      ...context,
+      attention: undefined,
+      rules: { ...context.rules, hideTaskCreated: false },
+    })
+    : null;
   const hiddenSessionIds: string[] = [];
+  const taskCreatedOnlyHiddenSessionIds: string[] = [];
   const knownSessionIds: string[] = [];
   const seen = new Set<string>();
   for (const session of localSessions) {
@@ -113,6 +141,9 @@ export function buildAgentIslandSidebarVisibilityInput(
     knownSessionIds.push(session.id);
     if (isHidden(session)) {
       hiddenSessionIds.push(session.id);
+      if (isHiddenWithoutTaskCreated && !isHiddenWithoutTaskCreated(session)) {
+        taskCreatedOnlyHiddenSessionIds.push(session.id);
+      }
     }
   }
   return {
@@ -120,6 +151,7 @@ export function buildAgentIslandSidebarVisibilityInput(
     ownerGeneration: ownerStamp.ownerGeneration,
     hiddenSessionIds,
     knownSessionIds,
+    ...(taskCreatedOnlyHiddenSessionIds.length > 0 ? { taskCreatedOnlyHiddenSessionIds } : {}),
     fallbackRules: {
       hideAutomations: context.rules.hideAutomations,
       hideIm: context.rules.hideIm === true,
@@ -211,6 +243,11 @@ export function useAgentIslandRemoteSessionsSync(): void {
   const taskCreatorIndex = useTaskCreatorIndexWithGroupTasks(taskCreatorSessions);
   const creatorOptions = useTaskCreatorOptions();
   const teammatesElsewhere = useCompanionCloud().demotedBotIds;
+  const hideTaskCreated = useMemo(() => {
+    void filterRevision;
+    return loadHideTaskCreated(taskListMode);
+  }, [filterRevision, taskListMode]);
+  const taskCreatedAttention = useTaskCreatedHideAttentionSignals(hideTaskCreated);
   const [snoozeTick, setSnoozeTick] = useState(0);
 
   useEffect(() => {
@@ -240,7 +277,7 @@ export function useAgentIslandRemoteSessionsSync(): void {
         mode: taskListMode,
         hideAutomations: loadHideAutomations(taskListMode),
         hideIm: loadHideIm(taskListMode),
-        hideTaskCreated: loadHideTaskCreated(taskListMode),
+        hideTaskCreated,
         creators: normalizeTaskCreators(loadCreators(ownerId, taskListMode), creatorOptions),
         projects: loadProjects(ownerId, taskListMode),
         vendor: loadVendor(taskListMode),
@@ -252,17 +289,20 @@ export function useAgentIslandRemoteSessionsSync(): void {
       teammatesElsewhere,
       localPlatform,
       now: Date.now(),
+      ...(taskCreatedAttention ? { attention: taskCreatedAttention } : {}),
     };
   }, [
     filterRevision,
     snoozeTick,
     ownerStamp.dataOwnerId,
     taskListMode,
+    hideTaskCreated,
     creatorOptions,
     hiddenProjectKeys,
     pinnedProjectKeys,
     taskCreatorIndex,
     teammatesElsewhere,
+    taskCreatedAttention,
   ]);
 
   const lastRemoteSignatureRef = useRef<string | null>(null);
