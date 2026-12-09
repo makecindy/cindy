@@ -201,6 +201,34 @@ describe('requesting the first Orca member', () => {
     expect(updateSession).not.toHaveBeenCalled();
   });
 
+  it('dispatches companion compensation in the account that passed the final authorization check', async () => {
+    const { createSession, enableOrca, updateSession } = stubIpc();
+    createSession.mockResolvedValue({ id: 'companion-lead-1' });
+    setDataOwnerGeneration('owner-a');
+    const owner = getDataOwnerGeneration();
+    const ownersAtUpdate: (string | null)[] = [];
+    updateSession.mockImplementation(async () => {
+      ownersAtUpdate.push(getDataOwnerGeneration().dataOwnerId);
+      return { id: 'companion-lead-1', status: 'archived' };
+    });
+    enableOrca.mockRejectedValueOnce(new Error('[INVALID_PARAMS] unsupported collaboration settings'));
+    const shouldProceed = vi.fn(() => isDataOwnerGenerationCurrent(owner))
+      .mockImplementationOnce(() => true)
+      .mockImplementationOnce(() => true)
+      .mockImplementationOnce(() => {
+        queueMicrotask(() => setDataOwnerGeneration('owner-b'));
+        return isDataOwnerGenerationCurrent(owner);
+      });
+    const companion = { botId: 'bot-1', defaultContinueTask: 'Continue', fallbackTitle: 'Collaboration' };
+
+    await expect(createOrcaEnableRequest()({ ...input, companion, shouldProceed })).resolves.toMatchObject({
+      status: 'not-created', leadSessionId: 'companion-lead-1',
+    });
+    expect(getDataOwnerGeneration().dataOwnerId).toBe('owner-b');
+    expect(updateSession).toHaveBeenCalledExactlyOnceWith('companion-lead-1', { status: 'archived', pinnedAt: null });
+    expect(ownersAtUpdate).toEqual(['owner-a']);
+  });
+
   it.each([
     ['DEVICE_LINK_NOT_CONNECTED', 'uncertain'],
     ['INVALID_PARAMS', 'not-created'],

@@ -316,7 +316,10 @@ export function createOrcaEnableRequest() {
           failure.status === 'not-created' && failure.error.code !== 'CANCELLED' && shouldProceed?.() !== false
         )
       )) {
-        await sessionService.setStatus(leadSessionId, 'archived').catch(() => undefined);
+        const archive = beforeSingleRequest
+          ? sessionService.setStatus(leadSessionId, 'archived')
+          : sessionService.setStatus(leadSessionId, 'archived', { kind: 'local' });
+        await archive.catch(() => undefined);
       }
       return failure;
     } finally {
