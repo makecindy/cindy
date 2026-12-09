@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState, type MouseEvent } from 'react';
-import { createPortal } from 'react-dom';
+import { useCallback, useState, type MouseEvent } from 'react';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuFixedAnchor, DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu';
 import { ArrowUpRight, Check, ChevronDown, ChevronRight, Users } from 'lucide-react';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { useLocation, useNavigate } from 'react-router-dom';
@@ -97,23 +97,6 @@ function NestedTaskContextMenu({
   const { patchLocal } = useCCSessions({ includeArchived: 'all' });
   const { runSessionAction } = useSessionLifecycleActions({ includeArchived: 'all' });
 
-  useEffect(() => {
-    if (!state) return;
-    const onPointerDown = (event: PointerEvent) => {
-      const target = event.target as HTMLElement | null;
-      if (target?.closest('[data-testid="bot-nested-task-context-menu"]')) return;
-      onClose();
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose();
-    };
-    window.addEventListener('pointerdown', onPointerDown, true);
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      window.removeEventListener('pointerdown', onPointerDown, true);
-      window.removeEventListener('keydown', onKeyDown);
-    };
-  }, [onClose, state]);
 
   if (!state) return null;
   const { item, x, y } = state;
@@ -127,7 +110,6 @@ function NestedTaskContextMenu({
   const canMarkRead = item.unreadDone && item.attention === 'done';
 
   const handlePin = async () => {
-    onClose();
     if (remoteBlocked) return;
     const oldPinnedAt = session.pinnedAt;
     const nextPinnedAt = oldPinnedAt != null ? null : new Date().toISOString();
@@ -141,20 +123,17 @@ function NestedTaskContextMenu({
   };
 
   const handleMarkRead = () => {
-    onClose();
     if (!clearSessionAttention(session.id, { intent: 'passive' }) && session.deviceLinkDeviceId) {
       clearSystemSessionAttention(session.id);
     }
   };
 
   const handleArchive = async () => {
-    onClose();
     if (remoteBlocked) return;
     await runSessionAction(session.id, 'archive', { activeSessionId: undefined });
   };
 
   const handleDelete = async () => {
-    onClose();
     if (remoteBlocked) return;
     const confirmed = await confirm({
       title: t('ccAgent.sidebar.confirmDelete.title'),
@@ -167,47 +146,41 @@ function NestedTaskContextMenu({
     await runSessionAction(session.id, 'delete', { activeSessionId: undefined });
   };
 
-  const left = Math.max(8, Math.min(x, (typeof window !== 'undefined' ? window.innerWidth : 1200) - 208));
-  const top = Math.max(8, Math.min(y, (typeof window !== 'undefined' ? window.innerHeight : 800) - 240));
-  const itemClass =
-    'flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-12 text-[var(--text-primary)] transition-colors hover:bg-[var(--surface-hover)] focus-visible:bg-[var(--surface-hover)] focus-visible:outline-none disabled:opacity-40';
-
-  return createPortal(
-    <div
-      role="menu"
-      data-testid="bot-nested-task-context-menu"
-      style={{ left, top }}
-      className="fixed z-popover w-48 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] p-1"
-    >
-      <button type="button" role="menuitem" className={itemClass} onClick={() => { onClose(); onOpenInMain(item); }}>
-        {t('bots.workspace.openInMain')}
-      </button>
-      <button type="button" role="menuitem" className={itemClass} onClick={() => { onClose(); onOpenInNewWindow(item); }}>
-        {t('ccAgent.sidebar.sessionMenu.openInNewWindow')}
-      </button>
-      {canMarkRead ? (
-        <button type="button" role="menuitem" className={itemClass} onClick={handleMarkRead}>
-          {t('agentIsland.native.markRead')}
-        </button>
-      ) : null}
-      <div className="my-1 h-px bg-[var(--border-default)]" />
-      <button type="button" role="menuitem" disabled={remoteBlocked} className={itemClass} onClick={() => void handlePin()}>
-        {isPinned ? t('ccAgent.sidebar.sessionMenu.unpin') : t('ccAgent.sidebar.sessionMenu.pin')}
-      </button>
-      <button type="button" role="menuitem" disabled={remoteBlocked} className={itemClass} onClick={() => void handleArchive()}>
-        {t('ccAgent.sidebar.sessionMenu.archived')}
-      </button>
-      <button
-        type="button"
-        role="menuitem"
-        disabled={remoteBlocked}
-        className={cn(itemClass, 'text-[var(--status-error)]')}
-        onClick={() => void handleDelete()}
+  return (
+    <DropdownMenu open onOpenChange={(open) => { if (!open) onClose(); }}>
+      <DropdownMenuFixedAnchor x={x} y={y} />
+      <DropdownMenuContent
+        data-testid="bot-nested-task-context-menu"
+        align="start"
+        sideOffset={2}
+        collisionPadding={8}
+        className="w-48"
+        onClick={(event) => event.stopPropagation()}
+        onContextMenu={(event) => event.stopPropagation()}
       >
-        {t('ccAgent.sidebar.sessionMenu.delete')}
-      </button>
-    </div>,
-    document.body,
+        <DropdownMenuItem onSelect={() => onOpenInMain(item)}>
+          {t('bots.workspace.openInMain')}
+        </DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => onOpenInNewWindow(item)}>
+          {t('ccAgent.sidebar.sessionMenu.openInNewWindow')}
+        </DropdownMenuItem>
+        {canMarkRead && (
+          <DropdownMenuItem onSelect={handleMarkRead}>
+            {t('agentIsland.native.markRead')}
+          </DropdownMenuItem>
+        )}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem disabled={remoteBlocked} onSelect={() => void handlePin()}>
+          {isPinned ? t('ccAgent.sidebar.sessionMenu.unpin') : t('ccAgent.sidebar.sessionMenu.pin')}
+        </DropdownMenuItem>
+        <DropdownMenuItem disabled={remoteBlocked} onSelect={() => void handleArchive()}>
+          {t('ccAgent.sidebar.sessionMenu.archived')}
+        </DropdownMenuItem>
+        <DropdownMenuItem variant="danger" disabled={remoteBlocked} onSelect={() => void handleDelete()}>
+          {t('ccAgent.sidebar.sessionMenu.delete')}
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 

@@ -18,6 +18,7 @@ import { buildSessionCreatedBy, parseSessionCreatedBy } from '../../../../shared
 import { resolveEmbeddedSidebarHost } from '@/features/right-sidebar/lib/embeddedSidebarHost';
 
 const h = vi.hoisted(() => ({
+  runSessionAction: vi.fn(async () => undefined),
   navigate: vi.fn(),
   openBotGlanceTab: vi.fn(async () => 'tab-1'),
   patchState: vi.fn(),
@@ -103,7 +104,7 @@ vi.mock('@/components/ui/confirm-dialog-provider', () => ({
 }));
 vi.mock('@/features/cc-agent/hooks/useSessionLifecycleActions', () => ({
   useSessionLifecycleActions: () => ({
-    runSessionAction: vi.fn(async () => undefined),
+    runSessionAction: h.runSessionAction,
     unarchiveSession: vi.fn(async () => undefined),
   }),
 }));
@@ -786,8 +787,13 @@ describe('BotSidebarNestedTasks', () => {
     const menu = screen.getByRole('menu');
     expect(document.body.contains(menu)).toBe(true);
     expect(container.contains(menu)).toBe(false);
-    fireEvent.keyDown(window, { key: 'Escape' });
+    fireEvent.keyDown(menu, { key: 'Escape' });
     expect(screen.queryByRole('menu')).toBeNull();
+
+    fireEvent.contextMenu(screen.getByText('Continue reviewing the draft'));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'ccAgent.sidebar.sessionMenu.archived' }));
+    expect(h.runSessionAction).toHaveBeenCalledWith('t-2', 'archive', { activeSessionId: undefined });
+    expect(h.openBotGlanceTab).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByText('Continue reviewing the draft'));
     expect(h.navigate).not.toHaveBeenCalled();
