@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
-import { AppState, Linking, View, useWindowDimensions } from 'react-native';
+import { AppState, Linking, Platform, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '@/auth/AuthContext';
@@ -174,6 +174,7 @@ export default function NotificationSettingsScreen() {
 
 function LiveActivitySettingsGroup() {
   const { t } = useTranslation();
+  const isAndroid = Platform.OS === 'android';
   const preference = useLiveActivityPreference();
   const [saveFailed, setSaveFailed] = useState(false);
   const [systemDisabled, setSystemDisabled] = useState(false);
@@ -190,34 +191,49 @@ function LiveActivitySettingsGroup() {
     };
     refresh();
     const foreground = AppState.addEventListener('change', state => { if (state === 'active') refresh(); });
+    const nativeSub = agentActivityNative?.addListener?.('pushRegistrationChanged', refresh);
     return () => {
       cancelled = true;
       foreground.remove();
+      nativeSub?.remove();
     };
   }, []);
 
+  const titleKey = isAndroid ? 'settings.notifications.liveUpdates' : 'settings.notifications.liveActivity';
+  const hintKey = isAndroid ? 'settings.notifications.liveUpdatesHint' : 'settings.notifications.liveActivityHint';
+  const systemOffKey = isAndroid ? 'settings.notifications.liveUpdatesSystemOff' : 'settings.notifications.liveActivitySystemOff';
+
   return (
     <SettingsGroup
-      footer={t('settings.notifications.liveActivityHint')}
+      footer={t(hintKey)}
       footerAction={preference.enabled && systemDisabled ? {
         accessibilityLabel: t('settings.notifications.liveActivityOpenSystem'),
         accessibilityRole: 'link',
         label: t('settings.notifications.liveActivityOpenSystem'),
-        onPress: () => { void Linking.openSettings().catch(() => undefined); },
+        onPress: () => {
+          const openNative = agentActivityNative?.openSystemSettings?.bind(agentActivityNative);
+          if (openNative) {
+            void openNative().then(opened => {
+              if (!opened) return Linking.openSettings();
+            }).catch(() => Linking.openSettings().catch(() => undefined));
+            return;
+          }
+          void Linking.openSettings().catch(() => undefined);
+        },
         testID: 'settings.liveActivity.openSystem',
       } : null}
       messages={[
         preference.enabled && systemDisabled
-          ? { text: t('settings.notifications.liveActivitySystemOff'), testID: 'settings.liveActivity.systemOff' }
+          ? { text: t(systemOffKey), testID: 'settings.liveActivity.systemOff' }
           : null,
         saveFailed ? { text: t('settings.notifications.liveActivitySaveFailed'), testID: 'settings.liveActivity.saveFailed' } : null,
       ]}
       testID="settings.liveActivity"
     >
       <SettingsSwitchRow
-        accessibilityLabel={t('settings.notifications.liveActivity')}
+        accessibilityLabel={t(titleKey)}
         disabled={!preference.ready}
-        label={t('settings.notifications.liveActivity')}
+        label={t(titleKey)}
         onValueChange={(next) => {
           setSaveFailed(false);
           void saveLiveActivityPreference(next).catch(() => setSaveFailed(true));
