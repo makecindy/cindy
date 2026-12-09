@@ -8,6 +8,7 @@ import {
   isMobileAgentNetPrivateOwnedTask,
   joinMobileAgentNetSharedTask,
   mobileAgentNetSharedTaskTransportBlocker,
+  mobileAgentNetSharedTaskTransportPolicy,
   requestMobileAgentNetSharedTask,
 } from './agentNetSharing';
 
@@ -38,6 +39,9 @@ export function useSharedTaskApi() {
       transportBlockReason: MOBILE_VISUAL_MOCK_ENABLED
         ? visualMockSharedTaskTransportBlocker
         : mobileAgentNetSharedTaskTransportBlocker,
+      transportPolicy: MOBILE_VISUAL_MOCK_ENABLED
+        ? undefined
+        : mobileAgentNetSharedTaskTransportPolicy,
       async join(invitation: string, displayName: string) {
         return await joinMobileAgentNetSharedTask(invitation, displayName, context) ?? api.join(invitation, displayName);
       },

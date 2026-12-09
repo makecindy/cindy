@@ -15,6 +15,7 @@ import { currentMobileAgentNetIdentity } from './agentNetIdentity';
 import { MobileAgentNetEngine, type NativeAgentNetOptions } from './agentNetNative';
 import { getMobileAgentNetPreferences, mobileAgentNetAllowsLegacy, subscribeMobileAgentNetPreferences } from './agentNetPreferences';
 import { verifyMobileAgentNetCertificate, verifyMobileAgentNetDelegation, verifyMobileAgentNetSignature } from './agentNetProtocol';
+import { getActiveSelfHostedRelay, isAgentNetOnlyRoute } from './selfHostedRelayRouting';
 
 export interface MobileSharingContext {
   deviceId: string;
@@ -58,7 +59,16 @@ export function isMobileAgentNetPrivateOwnedTask(sharedTaskId: string): boolean 
 export type MobileAgentNetSharedTaskTransportBlocker =
   | 'agent-net-disabled'
   | 'agent-net-update-required'
-  | 'only-encrypted-blocks-legacy';
+  | 'only-encrypted-blocks-legacy'
+  | 'relay-blocks-legacy';
+
+export function mobileAgentNetSharedTaskTransportPolicy(): { relayEnforcesAgentNet: boolean; onlyEncrypted: boolean } {
+  const preferences = getMobileAgentNetPreferences();
+  return {
+    relayEnforcesAgentNet: isAgentNetOnlyRoute(getActiveSelfHostedRelay()),
+    onlyEncrypted: preferences.ready && preferences.enabled && preferences.onlyEncrypted,
+  };
+}
 
 export function mobileAgentNetSharingEnabled(): boolean {
   const p = getMobileAgentNetPreferences(); return p.ready && p.enabled && MobileAgentNetEngine.available();
@@ -82,8 +92,10 @@ export function mobileAgentNetSharedTaskTransportBlocker(
     if (!preferences.ready || !preferences.enabled) return 'agent-net-disabled';
     return null;
   }
-  if (!options?.isOwner && preferences.ready && preferences.enabled && preferences.onlyEncrypted) {
-    return 'only-encrypted-blocks-legacy';
+  if (!options?.isOwner) {
+    const policy = mobileAgentNetSharedTaskTransportPolicy();
+    if (policy.relayEnforcesAgentNet) return 'relay-blocks-legacy';
+    if (policy.onlyEncrypted) return 'only-encrypted-blocks-legacy';
   }
   return null;
 }

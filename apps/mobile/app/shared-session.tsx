@@ -163,7 +163,7 @@ export default function SharedSessionScreen() {
       try { await load(() => !disposed); if (!disposed && isMobileAuthOwnerCurrent(owner)) setLoadError(''); }
       catch (error) {
         if (!disposed && isMobileAuthOwnerCurrent(owner)) {
-          const key = sharedTaskErrorKey(error);
+          const key = sharedTaskErrorKey(error, 'operation', api.transportPolicy?.());
           if (key === 'sharedTask.upgrade' && sessionId) setState({ available: false, detail: null });
           else setLoadError(t(key));
         }
@@ -172,7 +172,7 @@ export default function SharedSessionScreen() {
     void poll();
     const timer = setInterval(() => void poll(), 5_000);
     return () => { disposed = true; clearInterval(timer); };
-  }, [accountGeneration, load, sessionId, t]));
+  }, [accountGeneration, api, load, sessionId, t]));
   const run = async (work: (current: () => boolean) => Promise<void>, reload = true, context: 'join' | 'operation' = 'operation') => {
     if (pending.current) return;
     pending.current = true; setBusy(true); setNotice('');
@@ -188,7 +188,7 @@ export default function SharedSessionScreen() {
       if (current()) {
         if (guestId && isSharedTaskGone(error)) endAccess();
         else {
-          const key = sharedTaskErrorKey(error, context);
+          const key = sharedTaskErrorKey(error, context, api.transportPolicy?.());
           setNotice(t(key), sharedTaskErrorNeedsConnectionSettings(key) ? 'connection-settings' : null);
         }
       }
@@ -222,6 +222,10 @@ export default function SharedSessionScreen() {
     }
     if (blocker === 'only-encrypted-blocks-legacy') {
       setNotice(t('sharedTask.onlyEncryptedBlocksLegacy'), 'connection-settings');
+      return true;
+    }
+    if (blocker === 'relay-blocks-legacy') {
+      setNotice(t('sharedTask.relayBlocksLegacy'), 'connection-settings');
       return true;
     }
     return false;

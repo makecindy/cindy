@@ -1,4 +1,13 @@
-export function sharedTaskErrorKey(error: unknown, context: 'join' | 'operation' = 'operation') {
+export interface SharedTaskTransportPolicy {
+  relayEnforcesAgentNet?: boolean;
+  onlyEncrypted?: boolean;
+}
+
+export function sharedTaskErrorKey(
+  error: unknown,
+  context: 'join' | 'operation' = 'operation',
+  policy?: SharedTaskTransportPolicy,
+) {
   let code = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
   if (code === undefined || code === 'IPC_ERROR') {
     const message = error instanceof Error ? error.message : '';
@@ -14,7 +23,11 @@ export function sharedTaskErrorKey(error: unknown, context: 'join' | 'operation'
   if (code === 'DEVICE_OFFLINE') return 'sharedTask.hostOffline';
   if (code === 'REMOTE_DISABLED') return 'sharedTask.hostRemoteDisabled';
   if (code === 'AGENT_NET_SHARING_RETIRED') return 'sharedTask.agentNetRequired';
-  if (code === 'AGENT_NET_SHARING_ROUTE_REQUIRED') return 'sharedTask.onlyEncryptedBlocksLegacy';
+  if (code === 'AGENT_NET_SHARING_ROUTE_REQUIRED') {
+    if (policy?.relayEnforcesAgentNet) return 'sharedTask.relayBlocksLegacy';
+    if (policy?.onlyEncrypted) return 'sharedTask.onlyEncryptedBlocksLegacy';
+    return 'sharedTask.legacyChannelBlocked';
+  }
   if (code === 'AGENT_NET_ENCRYPTED_IDENTITY_REQUIRED' || code === 'AGENT_NET_IDENTITY_REFUSED') return 'sharedTask.agentNetIdentityRequired';
   if (code === 'NETWORK_UNAVAILABLE' || code === 'NETWORK_ERROR' || code === 'NOT_CONNECTED' || code === 'DEVICE_LINK_NOT_CONNECTED' || code === 'AGENT_NET_SHARING_SERVICES_UNAVAILABLE') return 'sharedTask.connectionFailed';
   if (code === 'REQUEST_TIMEOUT' || code === 'INVOKE_TIMEOUT' || code === 'DEVICE_LINK_TIMEOUT') return 'sharedTask.requestTimedOut';
@@ -29,5 +42,7 @@ export function sharedTaskErrorKey(error: unknown, context: 'join' | 'operation'
 export function sharedTaskErrorNeedsConnectionSettings(key: string): boolean {
   return key === 'sharedTask.agentNetRequired'
     || key === 'sharedTask.agentNetIdentityRequired'
-    || key === 'sharedTask.onlyEncryptedBlocksLegacy';
+    || key === 'sharedTask.onlyEncryptedBlocksLegacy'
+    || key === 'sharedTask.relayBlocksLegacy'
+    || key === 'sharedTask.legacyChannelBlocked';
 }

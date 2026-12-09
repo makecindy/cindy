@@ -110,6 +110,8 @@
   "agentNetUpdateRequired": "Diese geteilte Aufgabe nutzt Agent-Net. Aktualisiere die App, um die Aufgabe zu öffnen.",
   "agentNetIdentityRequired": "Die Agent-Net-Verbindung dieses Telefons ist nicht bereit. Prüfe Agent-Net unter Einstellungen → Verbindung oder tritt erneut bei und versuche es erneut.",
   "onlyEncryptedBlocksLegacy": "Diese geteilte Aufgabe nutzt den alten Kanal, der bei aktiviertem „Nur verschlüsselte Verbindungen“ blockiert ist. Schalte die Option aus oder bitte den Host, Agent-Net zu aktivieren.",
+  "relayBlocksLegacy": "Diese geteilte Aufgabe nutzt den alten Kanal, aber der aktuelle Relay-Server erzwingt verschlüsselte Agent-Net-Verbindungen. Wechsle das Relay unter Einstellungen → Verbindung oder bitte den Host, Agent-Net zu aktivieren.",
+  "legacyChannelBlocked": "Diese geteilte Aufgabe nutzt den alten Kanal, der durch die aktuellen Verbindungseinstellungen oder das Relay blockiert ist. Prüfe Einstellungen → Verbindung oder bitte den Host, Agent-Net zu aktivieren.",
   "hostOffline": "Der Computer des Hosts ist offline. Versuche es erneut, sobald er wieder online ist.",
   "hostRemoteDisabled": "Die Fernsteuerung ist auf dem Computer des Hosts deaktiviert, daher kann diese Aufgabe derzeit nicht geöffnet werden.",
   "openConnectionSettings": "Verbindungseinstellungen öffnen"
