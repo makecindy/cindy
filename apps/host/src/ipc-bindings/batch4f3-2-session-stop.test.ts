@@ -16,6 +16,7 @@ import {
 } from '../../../desktop/src/main/localDb/provisionalSessions.js';
 import * as schema from '../../../desktop/src/main/localDb/schema.js';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
+import { setSessionRouteLockImplementation } from '../../../desktop/src/main/localDb/sessionRouteLock.js';
 import {
   clearClaudeSessionBackgroundActivity, getClaudeSessionBackgroundActivity, noteClaudeSessionTurnState,
   observePluginEngineEvent, resetClaudeBackgroundActivityForTests,
@@ -61,7 +62,7 @@ async function until(condition: () => boolean) {
   }
 }
 
-async function fixture(input: TestContext, hooks: { beforeGoalStop?: (id: string) => Promise<void>; readSession?: (id: string) => Promise<void> } = {}) {
+async function fixture(input: TestContext, hooks: { beforeGoalStop?: (id: string) => Promise<void>; readSession?: (id: string) => Promise<void>; afterClose?: (id: string) => Promise<void> } = {}) {
   const t = lifoCleanup(input);
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-session-stop-'));
   t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
@@ -101,6 +102,7 @@ async function fixture(input: TestContext, hooks: { beforeGoalStop?: (id: string
   maker.closeSession = async (id: string) => {
     if (closeFailure) throw closeFailure;
     await closeSession(id);
+    await hooks.afterClose?.(id);
   };
   const hub = createEventHub();
   const broker = createInteractionBroker({ hub });
@@ -149,7 +151,7 @@ async function fixture(input: TestContext, hooks: { beforeGoalStop?: (id: string
     hasPendingInteraction: id => broker.hasPending(id),
     hasBackgroundActivity: getClaudeSessionBackgroundActivity,
     clearBackgroundActivity: clearClaudeSessionBackgroundActivity,
-    detachInteractions: id => broker.detach(id, 'session_closed'),
+    captureInteractionCleanup: id => broker.captureDetach(id, 'session_closed'),
     captureCurrent: () => {
       const owner = activeOwnerScopeKey();
       return () => {
@@ -459,6 +461,47 @@ test('an owner change during the goal pause stops background work from closing t
   await assert.rejects(f.call(STOP_ALL, ['work']), { code: 'OWNER_CHANGED' });
   assert.ok(f.maker.getSession('work'));
 });
+
+for (const channel of [CLOSE, STOP_ALL]) {
+  test(
+    channel + ' leaves a new binding intact when the previous close settles late',
+    { timeout: 20_000 },
+    async t => {
+      const closed = Promise.withResolvers<void>();
+      const reply = Promise.withResolvers<void>();
+      const f = await fixture(t, { afterClose: async () => { closed.resolve(); await reply.promise; } });
+      setSessionRouteLockImplementation(withSendToSessionLock);
+      t.after(() => setSessionRouteLockImplementation(null));
+      const old = await f.idle('work');
+      f.broker.attach(old as never, 'work');
+      let expireLock: (() => void) | undefined;
+      const originalTimer = globalThis.setTimeout;
+      const timer = t.mock.method(globalThis, 'setTimeout', ((callback: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
+        if (delay === 5 * 60_000 && !expireLock) expireLock = () => callback(...args);
+        return originalTimer(callback, delay, ...args);
+      }) as typeof setTimeout);
+
+      const closing = f.call(channel, ['work']);
+      try {
+        await closed.promise;
+        assert.ok(expireLock);
+        timer.mock.restore();
+        expireLock();
+        const next = await f.started('work');
+        const newPending = ask(next, 'after-budget');
+        await until(() => f.broker.pending('work').some(entry => entry.requestId === 'after-budget'));
+        reply.resolve();
+        await closing;
+        assert.deepEqual(f.broker.pending('work').map(entry => entry.requestId), ['after-budget']);
+        f.broker.detach('work');
+        assert.equal((await newPending).reason, 'session_closed');
+      } finally {
+        reply.resolve();
+        await closing.catch(() => {});
+      }
+    },
+  );
+}
 
 test('discard removes an idle draft and its runtime, and keeps a draft whose turn is running', { timeout: 20_000 }, async t => {
   const f = await fixture(t);

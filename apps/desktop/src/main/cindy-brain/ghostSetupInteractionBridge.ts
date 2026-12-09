@@ -220,23 +220,30 @@ export class GhostSetupInteractionBridge {
   }
 
   cleanupForSession(sessionId: string, reason: 'session_closed' | 'session_aborted'): void {
-    for (const [requestId, entry] of Array.from(this.pending.entries())) {
-      if (entry.sessionId !== sessionId || entry.completed) continue;
-      void Promise.resolve(
-        entry.onCommand({
-          kind: 'plugin_setup',
-          action: 'cancel',
-          expectedRevision: entry.snapshot.revision,
-          cleanupReason: reason,
-        }),
-      ).catch((error) => {
-        this.deps.logger?.warn('plugin setup session cleanup failed', {
-          requestId,
-          reason,
-          error: error instanceof Error ? error.message : String(error),
+    this.captureCleanupForSession(sessionId, reason)();
+  }
+
+  captureCleanupForSession(sessionId: string, reason: 'session_closed' | 'session_aborted'): () => void {
+    const entries = Array.from(this.pending.entries()).filter(([, entry]) => entry.sessionId === sessionId);
+    return () => {
+      for (const [requestId, entry] of entries) {
+        if (this.pending.get(requestId) !== entry || entry.completed) continue;
+        void Promise.resolve(
+          entry.onCommand({
+            kind: 'plugin_setup',
+            action: 'cancel',
+            expectedRevision: entry.snapshot.revision,
+            cleanupReason: reason,
+          }),
+        ).catch((error) => {
+          this.deps.logger?.warn('plugin setup session cleanup failed', {
+            requestId,
+            reason,
+            error: error instanceof Error ? error.message : String(error),
+          });
         });
-      });
-    }
+      }
+    };
   }
 
   cleanupAll(reason: 'session_closed' | 'session_aborted'): void {

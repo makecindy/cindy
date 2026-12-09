@@ -1071,6 +1071,16 @@ export function createHostOrca(ports: HostOrcaPorts) {
       cancelTeamStarts(id);
       clearOrcaMcpHydrated(id);
     },
+    captureDetach(id: string) {
+      const scope = pendingTeamStarts.get(id);
+      const cleanup = confirm.captureCleanupForSession(id, 'session_closed');
+      return () => {
+        if (!current() || pendingTeamStarts.get(id) !== scope) return;
+        pendingTeamStarts.delete(id);
+        cleanup();
+        clearOrcaMcpHydrated(id);
+      };
+    },
     async close() {
       for (const id of pendingTeamStarts.keys()) cancelTeamStarts(id);
       if (!closed && ownerDbIsCurrent()) store.setRemoteWorkerStatusProvider(null);

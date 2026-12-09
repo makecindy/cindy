@@ -1,4 +1,5 @@
 import type { SessionDraftPorts } from '../../../desktop/src/main/localDb/sessionDraftLifecycle.js';
+import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import {
   createHostProvisionalSessionDiscard, type HostTaskWriteAdmissionDeps,
 } from '../agent/provisional-session-commit.js';
@@ -39,7 +40,7 @@ export interface HostSessionStopPorts {
   readonly hasPendingInteraction: (sessionId: string) => boolean;
   readonly hasBackgroundActivity: (sessionId: string) => boolean;
   readonly clearBackgroundActivity: (sessionId: string) => void;
-  readonly detachInteractions: (sessionId: string) => void;
+  readonly captureInteractionCleanup: (sessionId: string) => () => void;
   readonly captureCurrent: () => () => void;
   readonly drafts: SessionDraftPorts;
   readonly forgetRuntimeIntent: (sessionId: string) => void;
@@ -57,7 +58,15 @@ export function createHostSessionStop(ports: HostSessionStopPorts) {
     maker: ports.maker,
     captureCurrent: ports.captureCurrent,
     isBusyForIdleClose: busy.forIdleClose,
-    detachInteractions: ports.detachInteractions,
+    captureInteractionCleanup: id => {
+      const owner = ports.admission.readOwnerStamp();
+      const cleanup = ports.captureInteractionCleanup(id);
+      return () => {
+        if (ports.admission.isOwnerBoundaryPending()
+          || !matchesHostIpcOwnerStamp(owner, ports.admission.readOwnerStamp())) return;
+        cleanup();
+      };
+    },
   });
   const anySessionInTurn = (): boolean => {
     const maker = ports.maker();

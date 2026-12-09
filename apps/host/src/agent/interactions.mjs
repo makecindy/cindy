@@ -194,6 +194,15 @@ export function createInteractionBroker(deps) {
       return bindings.get(sessionId);
     },
 
+    captureDetach(sessionId, reason = 'session_closed') {
+      const binding = bindings.get(sessionId);
+      return () => {
+        if (bindings.get(sessionId) !== binding) return false;
+        detach(sessionId, reason);
+        return true;
+      };
+    },
+
     settlePendingForBinding(binding, reason) {
       for (const entry of [...pending.values()]) {
         if (entry.binding !== binding) continue;

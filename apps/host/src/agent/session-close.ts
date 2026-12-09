@@ -58,7 +58,7 @@ export interface HostSessionClosePorts {
   readonly maker: () => Pick<HostCloseMaker, 'closeSession'> | null | undefined;
   readonly captureCurrent: () => () => void;
   readonly isBusyForIdleClose: (sessionId: string) => boolean;
-  readonly detachInteractions: (sessionId: string) => void;
+  readonly captureInteractionCleanup: (sessionId: string) => () => void;
 }
 
 export function createHostSessionClose(ports: HostSessionClosePorts) {
@@ -67,10 +67,11 @@ export function createHostSessionClose(ports: HostSessionClosePorts) {
     return withSendToSessionLock(sessionId, async () => {
       assertAuthority?.();
       assertCurrent();
+      const cleanupInteractions = ports.captureInteractionCleanup(sessionId);
       await handleCloseSessionRequest({
         closeSession: async id => { await ports.maker()?.closeSession(id); },
         withRehydrateCloseSuppressed,
-        cleanupPendingInteractions: ports.detachInteractions,
+        cleanupPendingInteractions: cleanupInteractions,
         isBusyForIdleClose: ports.isBusyForIdleClose,
       }, sessionId, rawOpts);
     });

@@ -2897,7 +2897,18 @@ const hostSessionStop = createHostSessionStop({
   hasPendingInteraction: hostHasPendingInteraction,
   hasBackgroundActivity: getClaudeSessionBackgroundActivity,
   clearBackgroundActivity: clearClaudeSessionBackgroundActivity,
-  detachInteractions: id => interactions.detach(id, 'session_closed'),
+  captureInteractionCleanup: id => {
+    const detach = interactionBroker.captureDetach(id, 'session_closed');
+    const detachOrca = orca?.captureDetach(id);
+    const cleanupFileConfirmation = fileConfirmation.captureCleanupForSession(id, 'session_aborted');
+    const cleanupSetup = plugins?.authorization.bridge.captureCleanupForSession(id, 'session_aborted');
+    return () => {
+      if (!detach()) return;
+      detachOrca?.();
+      cleanupFileConfirmation();
+      cleanupSetup?.();
+    };
+  },
   captureCurrent: () => {
     const owner = activeOwnerScopeKey();
     return () => {
