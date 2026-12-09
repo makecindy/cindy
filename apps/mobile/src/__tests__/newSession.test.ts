@@ -3090,3 +3090,99 @@ describe('plugin engine new-session helpers', () => {
     expect(resolvedRemote.firstMessage).toBe('/review check');
   });
 });
+
+describe('xAI Grok fallback-only default selection on mobile', () => {
+  const xaiProvider = {
+    id: 'xai',
+    name: 'xAI',
+    source: 'builtin',
+    connected: true,
+    agents: ['claude-code', 'codex', 'pi'],
+    auth: { method: 'oauth', native: 'xai' },
+    access: { kind: 'subscription', product: 'xai' },
+    models: {},
+  } as unknown as ProviderModelRow['provider'];
+  const xdProvider = {
+    id: 'xd',
+    name: 'Cindy Gateway',
+    source: 'builtin',
+    connected: true,
+    agents: ['claude-code', 'codex', 'pi'],
+    auth: { method: 'api-key' },
+    access: { kind: 'managed' },
+    models: {},
+  } as unknown as ProviderModelRow['provider'];
+
+  const makeRow = (
+    provider: ProviderModelRow['provider'],
+    id: string,
+    defaultEffort: 'medium' | 'high' = 'high',
+  ): ProviderModelRow => ({
+    provider,
+    model: {
+      id,
+      displayName: id,
+      efforts: ['low', 'medium', 'high'],
+      defaultEffort,
+      contextWindow: 200_000,
+    },
+  });
+
+  it('deprioritizes xAI behind Cindy Gateway when resolving auto default and recent fallback', () => {
+    const xaiRow = makeRow(xaiProvider, 'grok-4.6', 'medium');
+    const xdRow = makeRow(xdProvider, 'claude-sonnet-4-6', 'high');
+    const result = resolveNewSessionAutoDefault({
+      selectedDeviceId: 'dev-1',
+      appliedDeviceId: null,
+      userTouched: false,
+      hostDefaultsSettled: true,
+      catalogReady: true,
+      rowsAgentKind: 'claude-code',
+      currentEffort: '',
+      hostRuntime: null,
+      modelRows: [xaiRow, xdRow],
+      availableModels: [],
+      providers: [xaiProvider, xdProvider],
+    });
+    expect(result?.patch).toMatchObject({
+      providerId: 'xd',
+      model: 'claude-sonnet-4-6',
+      effort: 'high',
+    });
+
+    const recentFallback = resolveRecentModelAndProvider(
+      [xaiRow, xdRow],
+      { model: 'missing-model', providerId: 'removed-provider' },
+      'claude-code',
+      true,
+      [xaiProvider, xdProvider],
+    );
+    expect(recentFallback).toEqual({
+      model: 'claude-sonnet-4-6',
+      providerId: 'xd',
+    });
+  });
+
+  it('still falls back to xAI when xAI is the sole connected provider', () => {
+    const xaiLatest = makeRow(xaiProvider, 'grok-4.7', 'high');
+    const xaiOlder = makeRow(xaiProvider, 'grok-4.6', 'medium');
+    const result = resolveNewSessionAutoDefault({
+      selectedDeviceId: 'dev-1',
+      appliedDeviceId: null,
+      userTouched: false,
+      hostDefaultsSettled: true,
+      catalogReady: true,
+      rowsAgentKind: 'claude-code',
+      currentEffort: '',
+      hostRuntime: null,
+      modelRows: [xaiLatest, xaiOlder],
+      availableModels: [],
+      providers: [xaiProvider],
+    });
+    expect(result?.patch).toMatchObject({
+      providerId: 'xai',
+      model: 'grok-4.7',
+      effort: 'high',
+    });
+  });
+});

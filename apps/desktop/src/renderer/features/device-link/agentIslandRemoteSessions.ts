@@ -14,7 +14,7 @@ import {
   type SidebarTaskAttentionSignals,
   type SidebarVisibilityContext,
 } from '@/features/cc-agent/lib/sidebarTaskFilters';
-import { useCCSessions } from '@/hooks/useCCSessions';
+import { useCCSessionsAllStatuses } from '@/hooks/useCCSessions';
 import type { Session } from '@/lib/ccAgent.types';
 import { isOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
 import { useRemoteProjectSessions } from './remoteProjectsStore';
@@ -162,16 +162,16 @@ function remoteActivityInput(activity: RemoteSessionActivity): Pick<
 }
 
 export function useAgentIslandRemoteSessionsSync(): void {
-  const { sessions: localSessions } = useCCSessions({ includeArchived: 'active' });
+  const localSessions = useCCSessionsAllStatuses();
   const remoteSessions = useRemoteProjectSessions();
   const remoteBots = useRemoteBots();
   const selection = useEffectiveSelectedMachineId();
   const activityRevision = useRemoteSessionActivityRevision();
-  const snoozeSessions = useMemo(
+  const allVisibilitySessions = useMemo(
     () => [...localSessions, ...remoteSessions],
     [localSessions, remoteSessions],
   );
-  const { visibilityContext, ownerStamp } = useSidebarVisibilityContext(snoozeSessions);
+  const { visibilityContext, ownerStamp } = useSidebarVisibilityContext(allVisibilitySessions);
 
   const lastRemoteSignatureRef = useRef<string | null>(null);
   const lastVisibilitySignatureRef = useRef<string | null>(null);

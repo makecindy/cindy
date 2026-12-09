@@ -3,7 +3,8 @@ import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 
 import type { DataOwnerPushStamp } from '../../../../shared/dataOwnerPush';
 import { isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
-import { useTaskCreatorIndex, useTaskCreatorOptions } from '@/features/bots/botFollowScopes';
+import { useTaskCreatorOptions } from '@/features/bots/botFollowScopes';
+import { useTaskCreatorIndexWithGroupTasks } from '@/features/bots/useBotWorkspaceData';
 import { useCompanionCloud } from '@/features/bots/companionCloudStore';
 import { useTaskListMode, type TaskListMode } from '@/hooks/useTaskListMode';
 import type { Session } from '@/lib/ccAgent.types';
@@ -33,6 +34,7 @@ export interface UseSidebarVisibilityContextResult {
 
 export function useSidebarVisibilityContext(
   snoozeSessions: readonly Session[],
+  creatorSessions: readonly Session[] = snoozeSessions,
 ): UseSidebarVisibilityContextResult {
   const { mode: taskListMode } = useTaskListMode();
   const filterRevision = useSyncExternalStore(
@@ -86,7 +88,7 @@ export function useSidebarVisibilityContext(
     return keys;
   }, [pinnedOrder]);
 
-  const taskCreatorIndex = useTaskCreatorIndex();
+  const taskCreatorIndex = useTaskCreatorIndexWithGroupTasks(creatorSessions);
   const creatorOptions = useTaskCreatorOptions();
   const teammatesElsewhere = useCompanionCloud().demotedBotIds;
   const hideTaskCreated = useMemo(() => {

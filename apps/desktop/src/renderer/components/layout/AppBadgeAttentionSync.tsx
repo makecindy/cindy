@@ -100,7 +100,11 @@ export function AppBadgeAttentionSync() {
   const attentionKinds = useSessionAttentionKinds();
   const orcaLeadWorkerAttention = useOrcaLeadWorkerAttention();
   const localActivities = useAgentIslandActivityMap();
-  const { visibilityContext } = useSidebarVisibilityContext(sessions);
+  const creatorSessions = useMemo(
+    () => [...sessions, ...remoteSessions, ...history.sessions],
+    [sessions, remoteSessions, history.sessions],
+  );
+  const { visibilityContext } = useSidebarVisibilityContext(sessions, creatorSessions);
   const badgeVisibilityContext = useMemo<SidebarVisibilityContext>(() => {
     if (!visibilityContext.rules.hideTaskCreated) return visibilityContext;
     const mergedAttentionKinds = new Map<string, AttentionKind>(
