@@ -20,6 +20,7 @@ const PYTHON_SCRIPT_EXTENSIONS = new Set(['.py']);
 const SHELL_SCRIPT_EXTENSIONS = new Set(['.sh']);
 const POWERSHELL_SCRIPT_EXTENSIONS = new Set(['.ps1']);
 const DIRECT_SCRIPT_EXTENSIONS = new Set(['.bat', '.cmd', '.exe']);
+const POSIX_LITERAL_COMMAND = /^[ \t]*(?:[\p{L}\p{M}\p{N}./_@+-]+|'[^'\r\n]+'|"[^"$`\\\r\n]+")[ \t]*$/u;
 
 function parsedPath(match: RegExpExecArray, offset: number): string {
   return match[offset] ?? match[offset + 1] ?? match[offset + 2];
@@ -271,6 +272,13 @@ export function stabilizeHookCommand(
   const parsed = parseSingleFileHookCommand(command);
   if (!parsed) return command;
   const extension = path.extname(parsed.scriptPath).toLowerCase();
+  if (process.platform !== 'win32' && !parsed.prefix && extension === '.mjs') {
+    if (!workingDir || !path.isAbsolute(workingDir) || !parsed.scriptPath.startsWith('./') ||
+        !POSIX_LITERAL_COMMAND.test(command)) return command;
+    const directory = workingDir.endsWith('/') ? workingDir : workingDir + '/';
+    const absolutePath = directory + parsed.scriptPath.slice(2);
+    return exists(absolutePath) ? shellQuotePath(absolutePath) : command;
+  }
   if (!parsed.extensions.has(extension)) return command;
   if (path.isAbsolute(parsed.scriptPath)) return command;
   if (!workingDir?.trim()) {

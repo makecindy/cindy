@@ -122,6 +122,7 @@ import {
   DL_USAGE_WIDGET_SNAPSHOT_CHANNEL,
   SESSION_ACTIVITY_CHANNEL,
   SESSION_SYNC_CHANNEL,
+  RECENT_WORKDIRS_CHANGED_CHANNEL,
   MAKER_EVENT_BATCH_CHANNEL,
   CONTROLLER_CAPABILITY_HISTORY_RELINK_FOLDED_V1,
   CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1,
@@ -2792,6 +2793,13 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
   if (!activeClient) return;
   const topic = topicForPush(channel, payload);
   if (!topic) return;
+  const recentWorkdirsChanged = channel === RECENT_WORKDIRS_CHANGED_CHANNEL;
+  if (recentWorkdirsChanged) {
+    const scope = broadcastTap.captureDataOwnerBroadcastScope();
+    if (!ownerStamp?.dataOwnerId || !broadcastTap.isDataOwnerBroadcastScopeCurrent(scope)
+      || ownerStamp.dataOwnerId !== scope.ownerStamp?.dataOwnerId
+      || ownerStamp.ownerGeneration !== scope.ownerStamp?.ownerGeneration) return;
+  }
   const backgroundCatalogChange = BACKGROUND_CATALOG_CHANNELS.has(channel);
   if (channel === PROVIDER_GROUP_CHANGED_CHANNEL || backgroundCatalogChange) {
     const scope = broadcastTap.captureDataOwnerBroadcastScope();
@@ -2805,7 +2813,7 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
   }
   const catalogSource = (channel === CONTROLLED_MODEL_CATALOG_CHANGED || channel === CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL)
     ? (payload as { sourcePeer?: string } | null)?.sourcePeer : undefined;
-  let remotePayload = channel === PLUGIN_ENGINES_CHANGED_CHANNEL
+  let remotePayload = recentWorkdirsChanged || channel === PLUGIN_ENGINES_CHANGED_CHANNEL
     ? {}
     : channel === CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL
       ? (typeof catalogSource === 'string' && catalogSource && !isScopedPeer(catalogSource)
@@ -2847,6 +2855,7 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
     const lookup = known ? subscriptions.getKnownControllersForTopic : subscriptions.getControllersForTopic;
     const ordinary = [...new Set([...lookup(topic), ...(listMessage
       ? lookup('sessions').filter(receivesListMessages) : [])])];
+    if (recentWorkdirsChanged) return ordinary.filter(dst => !isScopedPeer(dst) && captureInboundController(dst)());
     if (catalogSource !== undefined) {
       const sourceIndex = ordinary.indexOf(catalogSource);
       if (sourceIndex !== -1) ordinary.splice(sourceIndex, 1);

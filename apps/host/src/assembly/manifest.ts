@@ -25,6 +25,7 @@ import { makerInputEditAssembly } from './maker-input-edit.js';
 import { makerMessageTurnAssembly } from './maker-message-turn.js';
 import { makerProjectAutomationAssembly } from './maker-project-automation.js';
 import { makerProviderAuthFamily } from './maker-provider-auth.js';
+import { makerSessionLifecycleFamily } from './maker-session-lifecycle.js';
 import { makerSessionStopAssembly } from './maker-session-stop.js';
 import { makerSubscriptionPoolFamily } from './maker-subscription-pool.js';
 import { makerTitlePromptAssembly } from './maker-title-prompt.js';
@@ -63,6 +64,7 @@ const families = [
   makerMessageTurnAssembly,
   makerProjectAutomationAssembly,
   makerProviderAuthFamily,
+  makerSessionLifecycleFamily,
   makerSessionStopAssembly,
   makerSubscriptionPoolFamily,
   makerTitlePromptAssembly,

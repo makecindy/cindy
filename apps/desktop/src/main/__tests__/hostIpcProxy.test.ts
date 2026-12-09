@@ -185,6 +185,35 @@ describe('host IPC proxy', () => {
     expect(host.ipc).toHaveLength(3);
   });
 
+  it.each(['maker:create-session', 'maker:persist-turn-error-deferred'])(
+    'session lifecycle negotiation rejects unavailable %s before dispatch', async channel => {
+      const entry = findHostIpcEntry(channel)!;
+      for (const reason of ['absent', 'mismatch', 'manifest failure']) {
+        const { proxy, host } = fakeHost();
+        if (reason === 'mismatch') host.offered.set(channel, 'stale');
+        if (reason === 'manifest failure') host.manifestOnce.push(() => { throw new Error('lost'); });
+        await expect(proxy().invoke(entry, [])).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+        expect(host.ipc).toHaveLength(0);
+      }
+    },
+  );
+
+  it('checks the originating instance and account before experimental create, and decodes an unbound receipt', async () => {
+    const { host, proxy } = fakeHost();
+    const create = findHostIpcEntry('maker:create-session')!;
+    const read = findHostIpcEntry('maker:persist-turn-error-deferred')!;
+    for (const entry of [create, read]) host.offered.set(entry.channel, hostIpcFingerprint(entry));
+    const client = proxy();
+    const scope = { instance: host.instanceId, dataOwnerId: 'owner-1', ownerGeneration: 1 };
+    for (const changes of [{ instance: 'retired' }, { ownerGeneration: 3 }]) {
+      await expect(client.invoke(create, [{ intentScope: { ...scope, ...changes } }])).rejects.toMatchObject({ code: 'OWNER_CHANGED' });
+    }
+    expect(host.ipc).toHaveLength(0);
+    host.replies.push(() => ({ status: 200, body: { ok: true, result: null } }));
+    expect(await client.invoke(read, ['task', null])).toBeUndefined();
+    expect(host.ipc).toHaveLength(1);
+  });
+
   it('waits past the default deadline for a sent SkillHub install and never replays its unknown result', async () => {
     vi.useFakeTimers();
     try {
