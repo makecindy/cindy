@@ -142,6 +142,8 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
   inboxMode = false,
   pinnedRow = false,
   inboxRemoteRank,
+  inboxAttention,
+  taskInfoMode,
   hideInboxActions = false,
   session,
   isActive,
@@ -164,6 +166,8 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
   isFirst = false,
   hideBottomDivider = false,
   navigationOnly = false,
+  navigationAction,
+  registerPrInfo = true,
   sharedTaskRole,
 }: SessionCardProps & SidebarNavigationProps) {
   const { t } = useTranslation();
@@ -196,7 +200,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
     title: session.title,
     recordStatus: session.status,
     liveActivity,
-    attentionKind: inboxRemoteRank === undefined ? attentionKind : inboxRemoteRank === LIVE_TASK_PRIORITY.waiting ? 'awaiting' : undefined,
+    attentionKind: inboxAttention ?? (inboxRemoteRank === undefined ? attentionKind : inboxRemoteRank === LIVE_TASK_PRIORITY.waiting ? 'awaiting' : undefined),
     isUrgentFromContext:
       (inboxRemoteRank === undefined && isUrgentFromContext) ||
       remoteSchedule?.hasUnreadFailedRun === true ||
@@ -242,7 +246,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
   const remoteWritesBlocked = isRemoteSessionWriteBlocked(session);
   const isAutomationGenerated = isAutomationGeneratedSession(session);
   const boundSchedules = useSessionBoundSchedules(session.id, session.deviceLinkDeviceId);
-  const { fields: taskInfoFields } = useTaskInfoFields();
+  const { fields: taskInfoFields } = useTaskInfoFields(taskInfoMode);
   const rowIdentity = resolveSidebarRowIdentity({
     session,
     taskInfoFields,
@@ -351,7 +355,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
     cardInfoWorktree != null,
   );
   const { registerPrConsumer } = usePrActions();
-  const wantsPrInfo = taskInfoFields.includes('pr');
+  const wantsPrInfo = registerPrInfo && taskInfoFields.includes('pr');
   const remoteDeviceId = session.deviceLinkDeviceId;
   useEffect(() => {
     if (!wantsPrInfo) return undefined;
@@ -947,6 +951,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
                 inboxMode={inboxMode}
                 hideInboxActions={hideInboxActions}
                 navigationOnly={navigationOnly}
+                navigationAction={navigationAction}
                 pieces={cardInfoPieces}
                 prRef={cardInfoPrRef}
                 worktree={cardInfoWorktree ?? undefined}
@@ -1320,6 +1325,7 @@ function TimeActionsSlot({
   inboxMode = false,
   hideInboxActions = false,
   navigationOnly = false,
+  navigationAction,
   pieces,
   prRef,
   worktree,
@@ -1344,6 +1350,7 @@ function TimeActionsSlot({
   inboxMode?: boolean;
   hideInboxActions?: boolean;
   navigationOnly?: boolean;
+  navigationAction?: ReactNode;
   snoozeAction?: SnoozeAction;
   pieces: readonly SessionInfoPiece[];
   prRef?: SessionPrRef;
@@ -1373,8 +1380,8 @@ function TimeActionsSlot({
   const showCompleteAction = canInboxComplete && inboxMode && !hideInboxActions;
   const showArchiveAction = canQuickArchive && !inboxMode;
   const hasHoverActions =
-    !navigationOnly &&
-    (!inboxMode || canSnooze || showUnarchiveAction || showCompleteAction);
+    navigationAction != null ||
+    (!navigationOnly && (!inboxMode || canSnooze || showUnarchiveAction || showCompleteAction));
   return (
     <div className="group/slot relative ml-auto flex h-[22px] shrink-0 items-center justify-end">
       <div className="grid h-[22px] grid-cols-[max-content] items-center justify-items-end">
@@ -1446,10 +1453,14 @@ function TimeActionsSlot({
                 actionsOpen ? 'flex' : 'hidden group-hover/card:flex group-focus-within/slot:flex',
               )}
             >
-              {(!inboxMode || canSnooze) && <span className="size-5 shrink-0" />}
-              {showUnarchiveAction || showCompleteAction || showArchiveAction ? (
-                <span className="size-5 shrink-0" />
-              ) : null}
+              {navigationAction != null ? <span className="size-5 shrink-0" /> : (
+                <>
+                  {(!inboxMode || canSnooze) && <span className="size-5 shrink-0" />}
+                  {showUnarchiveAction || showCompleteAction || showArchiveAction ? (
+                    <span className="size-5 shrink-0" />
+                  ) : null}
+                </>
+              )}
             </div>
             <div
               className={cn(
@@ -1459,6 +1470,7 @@ function TimeActionsSlot({
                   : 'pointer-events-none opacity-0 group-hover/card:pointer-events-auto group-hover/card:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100',
               )}
             >
+              {navigationAction ?? <>
               {inboxMode ? (
                 canSnooze && (
                   <SessionSnoozeAction
@@ -1507,6 +1519,7 @@ function TimeActionsSlot({
                   <Archive size={14} strokeWidth={2} />
                 </CardAction>
               ) : null}
+              </>}
             </div>
           </>
         )}

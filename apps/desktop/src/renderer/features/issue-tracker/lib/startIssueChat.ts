@@ -1,14 +1,15 @@
-import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
+import { resolveContextualDialogueTarget } from '@/features/cc-agent/lib/newTaskEntry';
+import type { NewMakerRouteState } from '@/features/cc-agent/lib/newMakerRouteState';
 import { clearComposerVoiceDictation, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
-import { resetDraftWorkspaceTargets } from '@/state/newMakerDraft';
 
 export const ISSUE_COMMAND_DRAFT_TEXT = '/issue ';
 
-export function prefillIssueCommandDraft(): void {
-  clearComposerVoiceDictation(NEW_MAKER_DRAFT_KEY);
-  saveDraft(NEW_MAKER_DRAFT_KEY, {
+export function prefillIssueCommandDraft(): NewMakerRouteState {
+  const resolved = resolveContextualDialogueTarget();
+  clearComposerVoiceDictation(resolved.draftKey);
+  saveDraft(resolved.draftKey, {
     text: plainTextToTiptapDoc(ISSUE_COMMAND_DRAFT_TEXT),
     attachments: [],
   });
-  resetDraftWorkspaceTargets();
+  return resolved.routeState;
 }

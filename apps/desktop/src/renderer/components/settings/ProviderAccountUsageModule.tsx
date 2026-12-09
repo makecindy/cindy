@@ -78,6 +78,9 @@ export function ProviderAccountUsageModule({
   const dashboardUrl = usage.result?.dashboardUrl ?? getProviderAccountUsageDashboardUrlView(provider);
   if (!copilot && !qianfan && !bailianCoding && !bailian && !deepSeek && !zhipu && !mimo && !kimi && !opencodeGo && !commandCode && !stepFun) return null;
   const snapshot = usage.result?.status === 'ready' ? usage.result.snapshot : null;
+  const deepSeekFetchedAt = deepSeek && snapshot?.kind === 'deepseek-balance' ? new Date(snapshot.fetchedAt) : null;
+  const showDeepSeekRefreshError = deepSeek && usage.result?.status === 'ready'
+    && usage.result.stale && usage.result.error !== undefined;
   const codingBinding = usage.result?.bailianCodingBinding;
   const codingError = bailianFailure ?? (usage.result?.status === 'unavailable' ? usage.result.error : null);
   const qianfanError = qianfanFailure ?? (usage.result?.status === 'unavailable' ? usage.result.error : null);
@@ -163,6 +166,30 @@ export function ProviderAccountUsageModule({
               <Button data-settings-search-action="Disconnect the Bailian account quota session after a failed read" variant="secondary" tone="quiet" size="sm" disabled={bailianBusy} onClick={() => void setBailianConnection('disconnect')}>{t('providerAccountUsage.bailian.disconnect')}</Button>}
           </>}
         </div>}
+        {deepSeek && usage.supported && (
+          <div className="flex flex-wrap items-center gap-2 px-4 pb-2">
+            <Button
+              data-settings-search-action="Refresh the connected DeepSeek account balance"
+              variant="secondary"
+              tone="quiet"
+              size="sm"
+              disabled={usage.busy}
+              onClick={usage.refresh}
+            >
+              {t('providerAccountUsage.deepSeek.refresh')}
+            </Button>
+            <div role="status" className="text-xs text-muted-foreground">
+              {deepSeekFetchedAt && (
+                <time dateTime={deepSeekFetchedAt.toISOString()} className="tabular-nums">
+                  {t('providerAccountUsage.deepSeek.lastSuccessfulRead', {
+                    time: new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'medium' }).format(deepSeekFetchedAt),
+                  })}
+                </time>
+              )}
+              {showDeepSeekRefreshError && <div>{t('providerAccountUsage.deepSeek.refreshFailed')}</div>}
+            </div>
+          </div>
+        )}
         {((copilot && (usage.result?.status === 'unavailable' || (usage.result?.status === 'ready' && usage.result.stale))) || mimo || kimi || opencodeGo || commandCode || stepFun) && <div className="px-4 pb-2"><Button variant="secondary" tone="quiet" size="sm" disabled={usage.busy} onClick={usage.refresh}>{t('providerAccountUsage.kimi.refresh')}</Button></div>}
         {bailianCoding && <div className="flex flex-wrap items-center gap-2 px-4 pb-2">
           <p className="w-full text-xs text-muted-foreground">{t('providerAccountUsage.bailianCodingNote')}</p>

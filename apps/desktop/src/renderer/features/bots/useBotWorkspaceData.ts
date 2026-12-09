@@ -221,6 +221,7 @@ function buildTaskInput(
     },
     meta: {
       automatic: session.companion?.role === 'routine' || session.source === 'scheduler',
+      isRunning,
       workingPhase,
       compactDetail,
       startedAtMs,
@@ -242,10 +243,7 @@ export function classifyBotWorkspaceTasks(
   inboxContext?: BotWorkspaceInboxContext,
   options?: { groupAssistant?: boolean; nowMs?: number },
 ): BotWorkspaceTasksSummary {
-  const metaBySession = new Map<
-    Session,
-    { automatic: boolean; workingPhase: string | null; compactDetail: string | null; startedAtMs: number | null }
-  >();
+  const metaBySession = new Map<Session, ReturnType<typeof buildTaskInput>['meta']>();
   const inputs = sessions.map((session) => {
     const built = buildTaskInput(
       session,
@@ -280,7 +278,7 @@ export function classifyBotWorkspaceTasks(
       inboxSection: classified.inboxSection,
       attention,
       unreadDone: classified.unreadDone,
-      isRunning: classified.isRunning,
+      isRunning: meta.isRunning,
       automatic: meta.automatic,
       activityAt: classified.activityAtMs,
       workingPhase: meta.workingPhase,

@@ -5,6 +5,7 @@ sidebar:
   order: 1
 sources:
   - "apps/mobile/app/sessions/new.tsx"
+  - "apps/desktop/src/renderer/components/chat/MessageStream.tsx"
   - "apps/desktop/src/renderer/hooks/useSidebarHierarchy.ts"
   - "apps/desktop/src/renderer/features/cc-agent/CCAgentSidebarUpper.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/SidebarFilterPopover.tsx"
@@ -12,6 +13,7 @@ sources:
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/sections/ProjectsSection.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/sections/ProjectNode.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/TaskInbox.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/TaskInboxSectionList.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/SessionItem.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/SessionCard.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/SessionInfoMeta.tsx"
@@ -28,7 +30,7 @@ sources:
   - "apps/desktop/src/main/task-migration/moveBindings.ts"
   - "docs/faq.md"
 verified: 2026-12-09
-verifiedRevision: bcc0e9bc0f9d63a93db362136ecaa6bdc9b484d9
+verifiedRevision: 464695ff3cb8799334fcc8fec28f7b03f62918ef
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
@@ -40,6 +42,10 @@ For independent pieces of work, ask Cindy to create Workers and give each a scop
 ## Make projects and tasks easier to tell apart
 
 On desktop, open the display settings beside the sidebar task list heading and turn on **Stronger hierarchy**. Devices, projects, and tasks separate into a three-level tree, project rows display their configured icons, and tasks (including leading model icons) indent cleanly under each group. You can also adjust **Tree guide lines** (**None**, **Subtle**, or **Clear**) once Stronger hierarchy is on. The option is off by default. Tasks and Inbox remember your choice separately.
+
+## Return to an earlier question
+
+In a desktop task or a private conversation with a buddy, tick marks appear to the left of the messages when at least four questions are loaded and there is room in the margin. Hover over a tick to preview the turn, or click it to jump to the original message. To hide the ticks in both places, search Settings for **Show question navigation rail** and turn it off.
 
 ## See where a message came from
 

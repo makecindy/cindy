@@ -2963,12 +2963,25 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     agentMeta: AgentMeta | null = null,
     reservedPersistId?: string,
   ): string | undefined {
+    return persistTurnError(sessionId, data, agentMeta, { reservedPersistId });
+  }
+
+  function recordStartupError(sessionId: string, message: string, requestId: string): void {
+    persistTurnError(sessionId, { message }, { requestId }, { standalone: true });
+  }
+
+  function persistTurnError(
+    sessionId: string,
+    data: TurnErrorData | null | undefined,
+    agentMeta: AgentMeta | null,
+    { reservedPersistId, standalone = false }: { reservedPersistId?: string; standalone?: boolean },
+  ): string | undefined {
     const message = typeof data?.message === 'string' ? redactSensitiveText(data.message) : '';
     if (!message) return undefined;
     const capturedAt = Date.now();
     const recordedTurnStartedAt =
       _turnStartedAtBySession.get(sessionId) ?? _savedTurnStartedAtForDeferred.get(sessionId);
-    const turnStartedAtSnapshot = recordedTurnStartedAt ?? capturedAt;
+    const turnStartedAtSnapshot = standalone ? capturedAt : recordedTurnStartedAt ?? capturedAt;
 
     let persistId: string;
     if (reservedPersistId) {
@@ -2989,8 +3002,8 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       createTurnErrorWaiter(sessionId, persistId);
     }
 
-    const blockCreatedAt = assistantBlocks.get(sessionId)?.createdAt;
-    flushAssistantBlock(sessionId, agentMeta);
+    const blockCreatedAt = standalone ? undefined : assistantBlocks.get(sessionId)?.createdAt;
+    if (!standalone) flushAssistantBlock(sessionId, agentMeta);
     enqueueTurnErrorRow(sessionId, persistId, {
       content: buildTurnErrorContent(sessionId, data, message),
       agentMeta: agentMeta ?? lastAgentMetaBySession.get(sessionId) ?? null,
@@ -2998,8 +3011,9 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       orderedAt: capturedAt,
       turnStartedAt: turnStartedAtSnapshot,
       blockCreatedAt,
+      standalone,
     });
-    notePersistedMessage(sessionId, 'error', persistId);
+    if (!standalone) notePersistedMessage(sessionId, 'error', persistId);
     return persistId;
   }
 
@@ -3036,6 +3050,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       orderedAt: number;
       turnStartedAt: number;
       blockCreatedAt?: number;
+      standalone?: boolean;
     },
   ): void {
     const {
@@ -3065,9 +3080,9 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
           agentKind: dbAgentKindSnapshot,
           createdAt,
         },
-        { shouldBroadcast: () => false },
+        { shouldBroadcast: () => row.standalone === true && isOwnerScopeCurrent(ownerScope) },
       );
-      if (!isOwnerScopeCurrent(ownerScope)) return;
+      if (row.standalone || !isOwnerScopeCurrent(ownerScope)) return;
       deps.onErrorPersisted(sessionId, persistId, ownerScope);
     });
   }
@@ -3199,6 +3214,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     releaseReservedTurnErrorPersistId,
     whenTurnErrorPersisted,
     onTurnErrorEvent,
+    recordStartupError,
     captureDeferredTurnError,
     persistDeferredTurnError,
     clearCodexPlanRowsForSession,

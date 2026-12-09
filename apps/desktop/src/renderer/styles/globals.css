@@ -2496,6 +2496,7 @@ body.resizing-pane [data-ghost-webview] {
 .folder-picker-fade-top {
   mask-image: linear-gradient(to bottom, transparent, currentColor 24px);
 }
+.folded-body-fade-bottom,
 .folder-picker-fade-bottom {
   mask-image: linear-gradient(to bottom, currentColor calc(100% - 24px), transparent);
 }

@@ -5,6 +5,7 @@ sidebar:
   order: 1
 sources:
   - "apps/mobile/app/sessions/new.tsx"
+  - "apps/desktop/src/renderer/components/chat/MessageStream.tsx"
   - "apps/desktop/src/renderer/hooks/useSidebarHierarchy.ts"
   - "apps/desktop/src/renderer/features/cc-agent/CCAgentSidebarUpper.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/SidebarFilterPopover.tsx"
@@ -12,6 +13,7 @@ sources:
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/sections/ProjectsSection.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/sections/ProjectNode.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/TaskInbox.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/TaskInboxSectionList.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/SessionItem.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/SessionCard.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/SessionInfoMeta.tsx"
@@ -28,7 +30,7 @@ sources:
   - "apps/desktop/src/main/task-migration/moveBindings.ts"
   - "docs/faq.md"
 verified: 2026-12-09
-verifiedRevision: bcc0e9bc0f9d63a93db362136ecaa6bdc9b484d9
+verifiedRevision: 464695ff3cb8799334fcc8fec28f7b03f62918ef
 ---
 
 1. 新建任务，选择包含文件的项目目录。告诉 Cindy 要改哪个文件、希望得到什么结果。
@@ -40,6 +42,10 @@ verifiedRevision: bcc0e9bc0f9d63a93db362136ecaa6bdc9b484d9
 ## 让项目和任务更容易区分
 
 在桌面侧栏，打开任务列表标题旁的显示设置，勾选 **加强层级**。电脑、项目文件夹与对话任务会以三级树状结构逐级缩进，项目行会直接展示在项目设置中配置的自定义图标，任务行（含行首模型图标）清晰归属在对应分组下；开启后还可在 **树形引导线** 中自定义选择 **无 / 柔和 / 明显**。这个选项默认关闭，任务列表和收件箱分别记住你的选择。
+
+## 回到之前的一轮提问
+
+在桌面端的任务或伙伴私聊中，当已加载至少四轮提问且左侧空间足够时，消息区左边会显示一列刻度。悬停可预览该轮内容，点击可跳到原消息。要对两类对话一起关闭刻度，请在设置中搜索「显示提问导航条」并关闭开关。
 
 ## 查看消息从哪里发出
 

@@ -114,6 +114,9 @@
     },
     "openDashboard": "Abrir painel de utilização do DeepSeek",
     "deepSeek": {
+      "refresh": "Atualizar saldo",
+      "lastSuccessfulRead": "Última consulta bem-sucedida: {{time}}",
+      "refreshFailed": "Não foi possível atualizar. É apresentado o saldo anterior.",
       "balanceLine": "Saldo {{total}} (carregado {{toppedUp}} / atribuído {{granted}})",
       "chipBalance": "Saldo {{balance}}",
       "unavailable": "Esta conta DeepSeek não está atualmente disponível para efetuar despesas. Abra o painel de utilização para verificar a conta."
@@ -12520,6 +12523,7 @@
         "hook-generation": "Scripts de automatização",
         "automation-verification": "Verificação de importação",
         "plugin-text": "Texto de plugins",
+        "decisions": "Modelos de decisão",
         "voice-dialogue": "Conversas de voz",
         "voice-exit": "Decisões de fim de chamada",
         "voice-refinement": "Revisão do texto de voz",
@@ -14165,7 +14169,15 @@
         "placeholderQueueRunning": "O que disser será enviado a {{name}}, que está a falar…",
         "tooManyAttachments": "Demasiados anexos. O limite é de {{max}} por mensagem.",
         "attachmentsFailed": "Os anexos não foram enviados. Verifique se os ficheiros ainda existem ou remova-os e tente novamente.",
-        "folderNotSupported": "Não é possível anexar pastas. Escolha os ficheiros no seu interior."
+        "folderNotSupported": "Não é possível anexar pastas. Escolha os ficheiros no seu interior.",
+        "topicPlaceholder": "Iniciar um novo tópico…",
+        "topicTitlePlaceholder": "Título do tópico (opcional)",
+        "topicTitleLabel": "Título do tópico",
+        "addTopicTitle": "Adicionar título do tópico",
+        "removeTopicTitle": "Remover título do tópico",
+        "topicPostManagersOnly": "Apenas o proprietário e os administradores podem criar novos tópicos. Abra um tópico existente para participar.",
+        "newTopic": "Novo tópico",
+        "closeNewTopic": "Fechar editor de tópico"
       },
       "outbox": {
         "sending": "A enviar…",
@@ -14204,7 +14216,11 @@
         "planDone_other": "Todos os {{count}} passos estão concluídos",
         "planDoneGeneric": "Divisão do trabalho concluída",
         "endTalk": "Terminar",
-        "planDone_many": "Todos os {{count}} passos estão concluídos"
+        "planDone_many": "Todos os {{count}} passos estão concluídos",
+        "deleteMessage": "Eliminar",
+        "deleteMessageTitle": "Eliminar esta mensagem?",
+        "deleteMessageHint": "Esta mensagem será removida para todos os membros do grupo.",
+        "deleteMessageFailed": "Não foi possível eliminar a mensagem."
       },
       "notice": {
         "memberJoined": "{{name}} juntou-se ao grupo",
@@ -14334,7 +14350,11 @@
         "lastOwner": "Transfira a propriedade ou dissolva este grupo antes de sair.",
         "allBotsMentionDisabled": "O proprietário do grupo ainda não ativou @Todos os amigos.",
         "allHumansMentionForbidden": "Apenas o proprietário do grupo e os administradores podem usar @todos.",
-        "turnAlreadyStarted": "Este amigo já começou e não pode ser ignorado"
+        "turnAlreadyStarted": "Este amigo já começou e não pode ser ignorado",
+        "topicPostForbidden": "Apenas o proprietário e os administradores podem criar novos tópicos.",
+        "threadShareForbidden": "No modo de tópicos, as respostas não podem ser partilhadas na cronologia principal.",
+        "topicRootDeleted": "Este tópico foi eliminado. Não é possível adicionar novas respostas.",
+        "messageDeleteForbidden": "Não tem permissão para eliminar esta mensagem."
       },
       "organizer": "Organizador",
       "plan": {
@@ -14813,7 +14833,19 @@
               "pausedNotice": "Member replies paused after {{count}} consecutive replies without you.",
               "resume": "Resume"
             }
-          }
+          },
+          "topicModeSection": "Modo de tópicos",
+          "topicMode": "Modo de tópicos",
+          "topicModeHint": "Cada publicação principal inicia um tópico e as respostas ficam dentro dele. O proprietário e os administradores podem alternar a qualquer momento.",
+          "topicModeSwitchTitle": "Mudar para o modo de tópicos?",
+          "topicModeSwitchHint": "Para evitar respostas automáticas em excesso em grupos grandes, as respostas sem @menção passarão a ocorrer apenas quando mencionadas. Pode alterar depois.",
+          "topicModeSwitchConfirm": "Ativar modo de tópicos",
+          "topicPostPermission": "Quem pode criar novos tópicos",
+          "topicPostPermissionAll": "Todos os membros",
+          "topicPostPermissionManagers": "Apenas proprietário e administradores",
+          "topicPostPermissionAllHint": "Todos os membros do grupo podem criar novos tópicos.",
+          "topicPostPermissionManagersHint": "Apenas o proprietário e os administradores podem criar novos tópicos; os restantes membros podem responder nos tópicos existentes.",
+          "replyModeTopicAllNote": "No modo de tópicos, as respostas automáticas sem @menção aplicam-se apenas a novos tópicos; dentro do tópico continua a ser necessária @menção ou citação."
         },
         "replyCount_many": "{{count}} respostas",
         "reactorsUnavailable_many": "Nomes indisponíveis para mais {{count}} membros",
@@ -14857,6 +14889,11 @@
         "many_other": "{{count}} respostas falhadas",
         "inlineMany": "{{names}} e {{count}} companheiros falharam ao responder",
         "dismissAll": "Limpar tudo"
+      },
+      "topicCard": {
+        "replyTopic": "Responder ao tópico",
+        "expand": "Expandir",
+        "collapse": "Recolher"
       }
     },
     "joined": {

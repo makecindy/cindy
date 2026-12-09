@@ -38,6 +38,7 @@ import {
   type ModelGroupSelection,
   type ModelGroupSessionBindingView,
   type ModelGroupsConfig,
+  type ModelGroupSourceRouteEdit,
   type ModelGroupSourceRoute,
   type ModelGroupSwitchOffer,
   type ModelGroupTraceEntry,
@@ -194,6 +195,20 @@ function retainModelGroupsSubscription(): () => void {
   };
 }
 
+function sourceRouteEdits(previous: ModelGroupsConfig, next: ModelGroupsConfig): ModelGroupSourceRouteEdit[] {
+  if (!next.sourceRoutes || next.sourceRoutes === previous.sourceRoutes) return [];
+  const before = new Map((previous.sourceRoutes ?? []).filter(route => !route.auto).map(route => [route.id, route]));
+  const edits: ModelGroupSourceRouteEdit[] = [];
+  for (const route of next.sourceRoutes) {
+    if (route.auto) continue;
+    const original = before.get(route.id);
+    before.delete(route.id);
+    if (route !== original) edits.push({ id: route.id, change: route.sources === original?.sources ? 'metadata' : 'members' });
+  }
+  for (const id of before.keys()) edits.push({ id, change: 'remove' });
+  return edits;
+}
+
 export function saveModelGroups(change: (latest: ModelGroupsConfig) => ModelGroupsConfig): Promise<ModelGroupsConfig> {
   const { dataOwnerId: owner, generation } = getDataOwnerGeneration();
   const run = saving.then(async () => {
@@ -205,9 +220,10 @@ export function saveModelGroups(change: (latest: ModelGroupsConfig) => ModelGrou
     ) {
       throw new Error('model groups are not loaded for this account');
     }
-    const next = change(cached.config);
-    if (next === cached.config) return cached.config;
-    const saved = await window.electronAPI.modelGroups.set(next);
+    const previous = cached.config;
+    const next = change(previous);
+    if (next === previous) return previous;
+    const saved = await window.electronAPI.modelGroups.set({ ...next, sourceRouteEdits: sourceRouteEdits(previous, next) });
     publish(owner, generation, saved);
     return saved;
   });
