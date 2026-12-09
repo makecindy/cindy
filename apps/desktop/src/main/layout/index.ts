@@ -43,9 +43,9 @@ export function registerLayoutIpc(): void {
   ipcMain.handle('layout:reset', () => store.reset());
 }
 
-function broadcastLayoutChanged(layout: Layout): void {
+function broadcastLayoutChanged(layout: Layout, reset?: true): void {
   BrowserWindow.getAllWindows().forEach((window) => {
     if (window.isDestroyed()) return;
-    window.webContents.send('layout:changed', { layout });
+    window.webContents.send('layout:changed', { layout, ...(reset && { reset }) });
   });
 }

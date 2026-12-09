@@ -146,6 +146,7 @@ describe('LayoutStore · reset 与 ensurePersisted', () => {
     expect(result).toEqual({ layout: createDefaultLayout(), persisted: true });
     expect(readFileJson()).toEqual(createDefaultLayout());
     expect(onChanged).toHaveBeenCalledTimes(2);
+    expect(onChanged).toHaveBeenLastCalledWith(result.layout, true);
   });
 
   it('reset 不保留树里的额外 pane(页签组由 renderer 按需重新插入)', () => {

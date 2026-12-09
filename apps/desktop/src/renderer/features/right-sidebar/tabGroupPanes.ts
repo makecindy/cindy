@@ -21,7 +21,7 @@ import { useGlobalTabs, type PluginViewTabState } from './globalTabs';
 import { getBucket, subscribe } from './store';
 import { projectAvailableTabs, buildTabAvailabilities } from './tabAvailability';
 import { tabGroupPanelComponent } from './TabGroupPanel';
-import { tabGroupOf, useTabGroupAssignments } from './tabGroups';
+import { getTabGroupAssignments, tabGroupOf, useTabGroupAssignments, type TabGroupAssignments } from './tabGroups';
 
 const log = createLogger('rightSidebar.tabGroupPanes');
 
@@ -129,10 +129,14 @@ export function useTabGroupPanes(input: TabGroupPanesInput): boolean {
   const presentKey = [...present].sort().join(',');
 
   const [layoutRevision, setLayoutRevision] = useState(0);
+  const assignmentsAtReset = useRef<TabGroupAssignments | null>(null);
   useEffect(() => {
     const api = window.electronAPI?.layout;
     if (!api?.onChanged) return;
-    return api.onChanged(() => setLayoutRevision((revision) => revision + 1));
+    return api.onChanged(({ reset }) => {
+      if (reset) assignmentsAtReset.current = getTabGroupAssignments();
+      setLayoutRevision((revision) => revision + 1);
+    });
   }, []);
 
   const mountedOnChatRef = useRef(new Set<EdgeTabGroupId>());
@@ -140,6 +144,8 @@ export function useTabGroupPanes(input: TabGroupPanesInput): boolean {
 
   useEffect(() => {
     const mountedOnChat = mountedOnChatRef.current;
+    const preResetAssignments = assignmentsAtReset.current === assignments;
+    if (!preResetAssignments) assignmentsAtReset.current = null;
     for (const groupId of EDGE_TAB_GROUP_IDS) {
       const kind = tabGroupPanelKind(groupId);
       const availableOnRoute = onChatRoute || globalViewGroups.has(groupId);
@@ -157,9 +163,9 @@ export function useTabGroupPanes(input: TabGroupPanesInput): boolean {
         });
       }
       setPanelKindParked(kind, !availableOnRoute || !regions.workspace || !regions.tools);
-      ensurePaneInTree(groupId);
+      if (!preResetAssignments) ensurePaneInTree(groupId);
     }
-  }, [present, presentKey, globalViewGroups, onChatRoute, layoutRevision, regions.workspace, regions.tools]);
+  }, [assignments, present, presentKey, globalViewGroups, onChatRoute, layoutRevision, regions.workspace, regions.tools]);
 
   useEffect(() => {
     const mountedOnChat = mountedOnChatRef.current;

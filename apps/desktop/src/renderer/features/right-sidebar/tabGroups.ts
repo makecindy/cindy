@@ -27,6 +27,23 @@ function ownerKey(): string {
   return STORAGE_KEY_PREFIX + (getDataOwnerGeneration().dataOwnerId ?? 'none');
 }
 
+export function prepareTabGroupReset(): () => boolean {
+  const key = ownerKey();
+  return () => {
+    try {
+      window.localStorage.removeItem(key);
+    } catch (err) {
+      log.warn('reset tab group assignments failed', { err });
+      return false;
+    }
+    if (cacheOwnerKey === key) {
+      cache = EMPTY;
+      notify();
+    }
+    return true;
+  };
+}
+
 export function sanitizeTabGroupAssignments(raw: unknown): TabGroupAssignments {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return EMPTY;
   const out: Record<string, TabGroupId> = {};

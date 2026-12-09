@@ -1479,7 +1479,7 @@ interface ElectronAPI {
       persisted: boolean;
     }>;
     onChanged: (
-      callback: (payload: { layout: import('../shared/layoutTree').Layout }) => void,
+      callback: (payload: { layout: import('../shared/layoutTree').Layout; reset?: true }) => void,
     ) => () => void;
   };
 

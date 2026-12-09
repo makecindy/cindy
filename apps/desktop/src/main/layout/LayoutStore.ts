@@ -16,7 +16,7 @@ export interface LayoutStoreLogger {
 
 export interface LayoutStoreOptions {
   getFilePath: () => string;
-  onChanged?: (layout: Layout) => void;
+  onChanged?: (layout: Layout, reset?: true) => void;
   log?: LayoutStoreLogger;
 }
 
@@ -92,7 +92,8 @@ export class LayoutStore {
     const layout = createDefaultLayout();
     this.cached = layout;
     const persisted = this.persist(layout);
-    this.options.onChanged?.(layout);
+    if (persisted) this.options.onChanged?.(layout, true);
+    else this.options.onChanged?.(layout);
     return { layout, persisted };
   }
 

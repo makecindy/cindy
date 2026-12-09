@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next';
 
 import { toast } from '@/lib/toast';
 import { SettingsRow } from '@/components/ui/settings-rows';
+import { prepareTabGroupReset } from '@/features/right-sidebar/tabGroups';
 
 export function LayoutResetControl() {
   const setting = useSettingDefinition(additionalSettings.layout);
@@ -15,10 +16,11 @@ export function LayoutResetControl() {
 
   const handleReset = async (): Promise<void> => {
     if (resetting) return;
+    const resetTabGroups = prepareTabGroupReset();
     setResetting(true);
     try {
       const result = await window.electronAPI.layout.reset();
-      if (result.persisted) {
+      if (result.persisted && resetTabGroups()) {
         toast.success(t('settings.appearance.layout.resetSuccess'));
       } else {
         toast.error(t('settings.appearance.layout.resetFailed'));

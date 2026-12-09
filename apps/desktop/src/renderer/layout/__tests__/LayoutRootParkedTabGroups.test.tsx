@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const probe = vi.hoisted(() => ({
@@ -37,6 +37,7 @@ vi.mock('@/features/right-sidebar/TabGroupPanel', async () => {
 });
 
 import { createDefaultLayout, type Layout } from '../../../shared/layoutTree';
+import { LayoutResetControl } from '@/components/settings/LayoutResetControl';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import {
   __resetGlobalTabsForTest,
@@ -46,6 +47,7 @@ import { _resetStore } from '@/features/right-sidebar/store';
 import { useTabGroupPanes } from '@/features/right-sidebar/tabGroupPanes';
 import {
   __resetTabGroupsForTest,
+  getTabGroup,
   setTabGroup,
 } from '@/features/right-sidebar/tabGroups';
 import { __resetSidebarTabWindowsStateForTest } from '@/lib/sidebarTabWindowState';
@@ -58,7 +60,7 @@ import { __resetPanelRegistryForTest } from '../../panels/registry';
 import { LayoutRoot } from '../LayoutRoot';
 
 let currentLayout: Layout;
-let changedListeners: Array<(payload: { layout: Layout }) => void>;
+let changedListeners: Array<(payload: { layout: Layout; reset?: true }) => void>;
 const setLayoutMock = vi.fn(async (layout: Layout) => {
   currentLayout = layout;
   changedListeners.forEach((cb) => cb({ layout }));
@@ -98,13 +100,17 @@ beforeEach(() => {
   (window as unknown as { electronAPI: unknown }).electronAPI = {
     layout: {
       getStateSync: () => ({ layout: currentLayout }),
-      onChanged: (cb: (payload: { layout: Layout }) => void) => {
+      onChanged: (cb: (payload: { layout: Layout; reset?: true }) => void) => {
         changedListeners.push(cb);
         return () => {
           changedListeners = changedListeners.filter((l) => l !== cb);
         };
       },
       set: setLayoutMock,
+      reset: async () => {
+        broadcastReset();
+        return { layout: createDefaultLayout(), persisted: true };
+      },
     },
     sidebarTabWindow: {},
   };
@@ -133,6 +139,52 @@ function columnCell(group: 'top' | 'bottom'): HTMLElement {
 function dividerCount(): number {
   return document.querySelectorAll('[data-testid="layout-divider"]').length;
 }
+
+function broadcastReset(): void {
+  currentLayout = createDefaultLayout();
+  changedListeners.forEach((cb) => cb({ layout: currentLayout, reset: true }));
+}
+
+it('恢复默认布局后，已停靠到左侧的标签回右侧且重开后不再生成左面板', async () => {
+  const tab = addGlobalPluginTab('alpha')!;
+  setTabGroup(tab.id, 'left');
+  const { rerender, unmount } = render(<Harness onChatRoute />);
+  expect(rootChild('left')).toBeTruthy();
+  expect(screen.getByTestId('tab-body-left')).toBeTruthy();
+
+  rerender(<Harness onChatRoute={false} />);
+  const settings = render(<LayoutResetControl />);
+  const reset = settings.container.querySelector<HTMLButtonElement>('#settings-layout-reset button')!;
+  fireEvent.click(reset);
+  await waitFor(() => expect(reset.disabled).toBe(false));
+  settings.unmount();
+  rerender(<Harness onChatRoute />);
+
+  expect(screen.queryByTestId('tab-body-left')).toBeNull();
+  expect(getTabGroup(tab.id)).toBe('right');
+  unmount();
+  __resetTabGroupsForTest();
+  render(<Harness onChatRoute />);
+  expect(screen.queryByTestId('tab-body-left')).toBeNull();
+  expect(getTabGroup(tab.id)).toBe('right');
+});
+
+it('聊天窗口先收到恢复通知时，不用旧标签位置重写默认布局', () => {
+  const tab = addGlobalPluginTab('alpha')!;
+  setTabGroup(tab.id, 'left');
+  render(<Harness onChatRoute />);
+  expect(rootChild('left')).toBeTruthy();
+  setLayoutMock.mockClear();
+
+  act(broadcastReset);
+  expect(getTabGroup(tab.id)).toBe('left');
+  expect(setLayoutMock).not.toHaveBeenCalled();
+  expect(currentLayout).toEqual(createDefaultLayout());
+
+  act(() => setTabGroup(tab.id, 'bottom'));
+  expect(setLayoutMock).toHaveBeenCalledOnce();
+  expect(columnCell('bottom')).toBeTruthy();
+});
 
 describe('边组 pane 往返不重建(#8081)', () => {
   it.each(GROUPS)('%s 组:聊天页 → /plugins → 聊天页,TabBody 挂载 1 次、卸载 0 次', (group) => {
