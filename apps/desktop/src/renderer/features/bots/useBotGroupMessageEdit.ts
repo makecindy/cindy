@@ -113,7 +113,7 @@ export function useBotGroupMessageEdit(options: {
     const liveRevision = typeof liveMessage.revision === 'number' && liveMessage.revision > 0
       ? liveMessage.revision
       : 1;
-    if (liveRevision <= current.expectedRevision) return;
+    if (liveRevision <= current.expectedRevision || liveRevision < (current.conflict?.latestRevision ?? 0)) return;
     const dirty = draftTextRef.current.trim() !== current.baselineText.trim();
     if (!dirty) {
       const nonce = ++nextNonceRef.current;

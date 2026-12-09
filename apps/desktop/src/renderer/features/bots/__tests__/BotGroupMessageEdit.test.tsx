@@ -358,27 +358,30 @@ describe('BotGroupMessageEdit', () => {
     expect(mocks.toastWarning).toHaveBeenCalledWith('bots.groupChat.server.edit.deleted');
   });
 
-  it('handles 409 REVISION_CONFLICT on save and lets the user load latest text', async () => {
-    mocks.editMessage.mockResolvedValueOnce({
-      ok: false,
-      errorCode: 'REVISION_CONFLICT',
-      latestRevision: 5,
-      latestText: 'Server latest text',
-    });
-    render(<Harness messages={[makeMessage({ content: 'V1', revision: 1 })]} />);
+  it.each(['reloadLatest', 'overwrite'])('uses the newest conflict revision for %s after a delayed save', async action => {
+    const save = Promise.withResolvers<unknown>();
+    mocks.editMessage.mockReturnValueOnce(save.promise);
+    const { rerender } = render(<Harness messages={[makeMessage({ content: 'V1', revision: 1 })]} />);
 
     fireEvent.click(screen.getByTestId(`trigger-edit-${MSG_ID}`));
     const editInput = await screen.findByTestId('bot-group-edit-input') as HTMLTextAreaElement;
-    expect(editInput.value).toBe('V1');
     fireEvent.change(editInput, { target: { value: 'Local draft' } });
     fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.server.edit.save' }));
+    await waitFor(() => expect(mocks.editMessage).toHaveBeenCalledTimes(1));
+    rerender(<Harness messages={[makeMessage({ content: 'Earlier update', revision: 2 })]} />);
+    save.resolve({ ok: false, errorCode: 'REVISION_CONFLICT', latestRevision: 3, latestText: 'Server latest text' });
 
     await waitFor(() => expect(screen.getByTestId('bot-group-edit-conflict')).toBeTruthy());
     expect(editInput.value).toBe('Local draft');
-
-    fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.server.edit.reloadLatest' }));
-    await waitFor(() => expect(editInput.value).toBe('Server latest text'));
-    expect(screen.queryByTestId('bot-group-edit-conflict')).toBeNull();
+    if (action === 'overwrite') mocks.editMessage.mockResolvedValueOnce({ ok: true, revision: 4 });
+    fireEvent.click(screen.getByRole('button', { name: `bots.groupChat.server.edit.${action}` }));
+    if (action === 'reloadLatest') {
+      await waitFor(() => expect(editInput.value).toBe('Server latest text'));
+    } else {
+      await waitFor(() => expect(mocks.editMessage).toHaveBeenCalledTimes(2));
+      expect(mocks.editMessage.mock.calls[1]![0]).toMatchObject({ text: 'Local draft', expectedRevision: 3 });
+    }
+    await waitFor(() => expect(screen.queryByTestId('bot-group-edit-conflict')).toBeNull());
   });
 
   it('overwrites latest revision with a fresh clientId when remote content differs after a failed save', async () => {
