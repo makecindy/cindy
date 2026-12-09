@@ -5268,8 +5268,8 @@ export class ClaudeCodeAgent extends BaseAgent {
           }
         } catch (e) {
           const expectedResumeSessionId = resumeValidationPending ? configuredResumeSessionId : undefined;
-          const processExit = exitDiagnostics?.describe(e, turnState.generation);
-          const errorMessage = processExit?.message ?? String(e);
+          const diagnostic = exitDiagnostics?.describe(e, turnState.generation) ?? { message: String(e) };
+          const errorMessage = diagnostic.message;
           const invalidConversationId =
             expectedResumeSessionId ??
             (freshSessionValidationPending ? sdkSessionId : undefined);
@@ -5312,7 +5312,7 @@ export class ClaudeCodeAgent extends BaseAgent {
             clearBridgeState();
             eventQueue.push({
               type: 'error',
-              data: { message: errorMessage, isTerminal: true, reason: 'bridge_sdk_stream_crashed' },
+              data: { ...diagnostic, isTerminal: true, reason: 'bridge_sdk_stream_crashed' },
               source: 'claude-code',
             });
             if (turnInFlight) {
@@ -5332,7 +5332,6 @@ export class ClaudeCodeAgent extends BaseAgent {
               });
               teardownDeadHandle('idle crash teardown');
             } else {
-              const diagnostic = processExit ?? { message: errorMessage };
               log.error('event loop crashed', diagnostic);
               eventQueue.push({
                 type: 'error',
