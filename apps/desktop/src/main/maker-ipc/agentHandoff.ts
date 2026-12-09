@@ -10,6 +10,7 @@ import { isEditableVisibleUserRow } from '../../shared/interruptedTurn.js';
 import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
 import { richAnswerText } from '@cindy/maker-shared/rich-answer';
 import { isRemoteExecBackgroundWakeupClientId, isSyntheticTriggerText } from '@cindy/maker-shared/synthetic-trigger';
+import { formatOrcaReportNoticeBody, normalizeOrcaReportOutcome, shouldSendOrcaReportNotice } from '@cindy/orca-workflow';
 import {
   describeMessageSourceSender,
   formatSourceRef,
@@ -340,6 +341,29 @@ function userAttachmentMarker(content: unknown, hasCindyHelper = true): string {
   return `[Attachment references: ${shown.join('; ')}]`;
 }
 
+function orcaReportNoticeForReplay(
+  msg: Pick<HandoffSourceMessage, 'clientId' | 'agentMeta'>,
+  content: Record<string, unknown> | undefined,
+): string | null {
+  if (!content || !isOrcaCommunicationRecord(content) || content.orcaSource !== 'worker') return null;
+  const meta = asRecord(parseJsonObjectString(msg.agentMeta));
+  const origin = asRecord(meta?.origin);
+  if (origin && origin.kind !== 'orca') return null;
+  const stableReportId = typeof meta?.orcaReportId === 'string' && meta.orcaReportId.trim()
+    ? meta.orcaReportId.trim()
+    : typeof msg.clientId === 'string' && msg.clientId.trim()
+      ? msg.clientId.trim()
+      : null;
+  if (!stableReportId) return null;
+  const raw = typeof origin?.displayText === 'string' ? origin.displayText : content.content;
+  if (!shouldSendOrcaReportNotice(raw)) return null;
+  return formatOrcaReportNoticeBody({
+    rawContent: raw,
+    reportId: stableReportId,
+    ...(typeof origin?.reportSummary === 'string' ? { summary: origin.reportSummary } : {}),
+    ...(normalizeOrcaReportOutcome(origin?.reportOutcome) ? { outcome: normalizeOrcaReportOutcome(origin?.reportOutcome) } : {}),
+  });
+}
 function isOrcaCommunicationRecord(
   value: Record<string, unknown>,
 ): value is { orcaSource: 'lead' | 'worker'; content: string } {
@@ -783,6 +807,14 @@ function replayRecord(
         }
       }
       const content = asRecord(body);
+      const notice = orcaReportNoticeForReplay(msg, content);
+      if (notice !== null) {
+        const source = describeHandoffUserSource(msg);
+        return {
+          label: source ? `[User · ${source}]` : '[User]',
+          text: notice,
+        };
+      }
       let raw = typeof body === 'string'
         ? body
         : typeof content?.text === 'string'

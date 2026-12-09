@@ -1429,16 +1429,16 @@ export function clearPendingTurnChangeSets(sessionId: string): void {
   cancelPendingBegin(sessionId);
 }
 
-async function validAnchorIds(sessionId: string, summaries: readonly TurnChangeSetSummary[]): Promise<Set<string>> {
+async function validAnchorIds(sessionId: string, summaries: readonly TurnChangeSetSummary[], readDb = getDbClient): Promise<Set<string>> {
   if (summaries.length === 0) return new Set();
-  const sessionRows = await getDbClient().query<{ id: string }>(
+  const sessionRows = await readDb().query<{ id: string }>(
     'SELECT id FROM sessions WHERE id = ? LIMIT 1',
     [sessionId],
   );
   if (sessionRows.length === 0) return new Set();
   const ids = [...new Set(summaries.map((summary) => summary.anchorClientId))];
   const placeholders = ids.map(() => '?').join(', ');
-  const rows = await getDbClient().query<{ clientId: string }>(
+  const rows = await readDb().query<{ clientId: string }>(
     `SELECT client_id AS clientId FROM messages
       WHERE session_id = ? AND role = 'user' AND rewind_at IS NULL
         AND client_id IN (${placeholders})`,
@@ -1452,9 +1452,9 @@ function isEmptyFailedTurnEntry(summary: TurnChangeSetSummary): boolean {
     && summary.incompleteReasons.every((reason) => reason === 'turn-failed');
 }
 
-export async function listTurnChangeSets(sessionId: string): Promise<TurnChangeSetSummary[]> {
+export async function listTurnChangeSets(sessionId: string, readDb = getDbClient): Promise<TurnChangeSetSummary[]> {
   const summaries = await readIndex(sessionId);
-  const anchors = await validAnchorIds(sessionId, summaries);
+  const anchors = await validAnchorIds(sessionId, summaries, readDb);
   return summaries.filter((summary) =>
     anchors.has(summary.anchorClientId) && !isEmptyFailedTurnEntry(summary));
 }
@@ -1462,10 +1462,11 @@ export async function listTurnChangeSets(sessionId: string): Promise<TurnChangeS
 export async function getTurnChangeSets(
   sessionId: string,
   ids: string[],
+  readDb = getDbClient,
 ): Promise<TurnChangeSetDetail[]> {
   if (ids.length === 0) return [];
   if (ids.length > MAX_DETAIL_IDS) throw new Error('Too many turn change sets requested');
-  const summaries = await listTurnChangeSets(sessionId);
+  const summaries = await listTurnChangeSets(sessionId, readDb);
   const allowed = new Map(summaries.map((summary) => [summary.id, summary]));
   const details: TurnChangeSetDetail[] = [];
   for (const id of ids) {

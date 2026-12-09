@@ -15,6 +15,7 @@ import {
   checkHostIpcValue,
   findHostIpcEntry,
   hostIpcFingerprint,
+  hostIpcPath,
   HOST_IPC_FAMILIES,
 } from '@cindy/maker-shared/host-ipc-registry';
 import { BUILTIN_TEMPLATES, Scheduler } from '@cindy/maker-scheduler';
@@ -22,13 +23,14 @@ import { createScheduleOperations, subscribeSchedulerEvents } from '../../../des
 import { captureScheduledOwnerGuard } from '../../../desktop/src/main/maker-ipc/scheduledSessionBootstrap.ts';
 import { DrizzleScheduleStorage } from '../../../desktop/src/main/scheduler-host/storage.ts';
 import { getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.ts';
-import { readScheduleGrant, saveRunDelivery, writeScheduleGrant } from '../../../desktop/src/main/scheduler-host/feishuDeliveryStore.ts';
+import { registerOfficialBoundTasks, registerScheduledOfficial } from '../../../desktop/src/main/hook-control/taskCards.ts';
+import { deliveryFingerprint, readScheduleGrant, saveRunDelivery, writeScheduleGrant } from '../../../desktop/src/main/scheduler-host/feishuDeliveryStore.ts';
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { atomicWriteFileSync } from '../../../desktop/src/main/utils/atomicWriteFile.ts';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import {
-  sessions,
+  botProfiles, botSessionLinks, imBindings, sessions,
   messages,
   schedules,
   scheduleRuns,
@@ -704,6 +706,62 @@ test('maker-schedule: the production scheduler lists built-in templates under ho
   assert.deepEqual(production.preparedSql(), []);
   await production.runtime.stop();
   await assert.rejects(list(), /Host scheduler is not ready/);
+});
+
+test('Feishu status refuses an authorized HTTP reply after only its local grant generation changes', async t => {
+  const production = await createProductionSchedulerHarness(t);
+  const task = 'delivery-task';
+  for (const table of [botProfiles, botSessionLinks, imBindings]) createTableFromSchema(production.sqlite, table);
+  production.sqlite.prepare('INSERT INTO sessions (id, status, agent_kind, working_dir) VALUES (?, ?, ?, ?)')
+    .run(task, 'active', 'claude-code', production.profileDir);
+  const plan = await createGuardSchedule(production, { targetSessionId: task });
+  const route = { channel: 'official', scopeId: 'app', respondent: 'owner', bindingId: 'binding', conversation: 'conversation', group: false };
+  registerOfficialBoundTasks(id => id === task);
+  registerScheduledOfficial(() => ({ route, bindingGeneration: 1, assertCurrent() {} }));
+  const saved = await production.runtime.localOperations['maker:schedule:get'](plan.id);
+  const fingerprint = deliveryFingerprint(saved, route, 1);
+  const renew = () => writeScheduleGrant(plan.id, fingerprint, () => {}, task);
+  const channel = 'maker:schedule:feishu-delivery';
+  const entry = findHostIpcEntry(channel);
+  const owner = { ...getActiveDataOwnerPushStamp(), canEnterApp: true };
+  const ipc = createHostIpcRoute({
+    instanceId: 'delivery', entries: MAKER_SCHEDULE_IPC, readOwnerStamp: () => owner, assertWritable: () => assert.fail('unexpected write'),
+    bindings: makerScheduleIpcBindings({ isOwnerCurrent: () => true, isOwnerBoundaryPending: () => false,
+      getScheduleOperations: () => production.runtime.localOperations, assertWritable: () => assert.fail('unexpected write') }),
+  });
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  let paused = false;
+  const server = createHostServer({ token: TOKEN, instanceId: 'delivery', isOwnerReady: () => true,
+    probe: () => ({ runtime: { state: 'ready' } }), ipcRoute: { ...ipc, async handle(request) {
+      const reply = await ipc.handle(request);
+      if (paused) { entered.resolve(reply.body); await release.promise; }
+      return reply;
+    } } });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const invoke = () => fetch('http://127.0.0.1:' + server.address().port + hostIpcPath(channel), {
+    method: 'POST', headers: { authorization: 'Bearer ' + TOKEN, 'content-type': 'application/json',
+      [HOST_INSTANCE_HEADER]: 'delivery', [HOST_IPC_CONTRACT_HEADER]: hostIpcFingerprint(entry) },
+    body: JSON.stringify({ args: [plan.id], owner }),
+  });
+  let pending;
+  try {
+    assert.deepEqual(await (await invoke()).json(), { ok: true, result: null });
+    await renew();
+    paused = true;
+    pending = invoke();
+    assert.deepEqual(await Promise.race([entered.promise, pending.then(() => assert.fail('writeout bypassed latch'))]),
+      { ok: true, result: { state: 'authorized' } });
+    const before = readScheduleGrant(plan.id);
+    await renew();
+    assert.notEqual(readScheduleGrant(plan.id).generation, before.generation);
+    release.resolve();
+    assert.equal((await pending).status, 409);
+  } finally {
+    release.resolve();
+    await Promise.allSettled([pending]);
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  }
 });
 
 test('maker-schedule: production localWriteOperations stops a delete that crosses a profileHold', { timeout: TEST_TIMEOUT_MS }, async t => {

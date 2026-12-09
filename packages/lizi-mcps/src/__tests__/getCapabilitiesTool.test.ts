@@ -89,6 +89,20 @@ describe('capabilities data source', () => {
     } finally { await server.close(); }
   });
 
+  it('points Feishu data requests at the public plugin first and the internal plugin as its fallback', async () => {
+    const server = createXdtHelperMcpServer({}, sessionCtx);
+    try {
+      const read = async (key: string) =>
+        parsePayload(await server.hostTools.call('get_capabilities', { key })).capability as { detail: string; oneLiner: string };
+      const feishu = await read('feishu-integration');
+      expect(feishu.oneLiner).toContain('由 feishu 插件(未安装时为企业档 xd-feishu)经 ghost 网关提供');
+      expect(feishu.detail).toContain('有 feishu 就用 feishu,否则用 xd-feishu');
+      expect(feishu.detail).toContain('以 ghost_list 里已安装并启用的为准');
+      expect(feishu.detail).not.toContain('ghost_info({ghost_id:"xd-feishu"})');
+      expect((await read('plugins')).detail).toContain('feishu(飞书数据;未安装时为企业档 xd-feishu)');
+    } finally { await server.close(); }
+  });
+
   it('issue-tracker 不套固定问卷,并说明自动附加环境含 Harness / 模型 ID', () => {
     const entry = findCapability('issue-tracker');
     expect(entry).toBeDefined();

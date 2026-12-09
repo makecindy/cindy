@@ -690,5 +690,10 @@
   },
   "sharing": {
     "title": "Partilha e cartões-oferta"
+  },
+  "community": {
+    "sectionTitle": "Comunidade",
+    "officialGroupLabel": "Comunidade Cindy",
+    "officialGroupHint": "Adira ao grupo oficial no Cindy para partilhar feedback e dicas com a equipa e outros utilizadores."
   }
 }

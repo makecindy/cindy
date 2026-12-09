@@ -76,7 +76,7 @@ describe('voice input app shortcut conflicts', () => {
 it('refreshes renderer arbitration on auth changes without a voice settings write', async () => {
   const { getAppShortcutCombos, subscribeAppShortcuts, matchesPluginAppShortcut } = await import('../../lib/appShortcutStore');
   let authChanged = () => {};
-  let shortcut: VoiceInputShortcut | null = voiceShortcut('KeyL', { ctrl: true, shift: true });
+  let shortcut: VoiceInputShortcut | null = voiceShortcut('KeyL', { ctrl: true, meta: true });
   const api = {
     platform: 'darwin', osRelease: '23.0.0',
     appShortcuts: { getState: () => ({ platform: 'darwin', overrides: {}, globalFailures: [] }), onChanged: () => () => {} },
@@ -91,7 +91,7 @@ it('refreshes renderer arbitration on auth changes without a voice settings writ
     shortcut = null;
     authChanged();
     expect(getAppShortcutCombos('away-guard')).toHaveLength(1);
-    shortcut = voiceShortcut('KeyL', { ctrl: true, shift: true });
+    shortcut = voiceShortcut('KeyL', { ctrl: true, meta: true });
     authChanged();
     expect(getAppShortcutCombos('away-guard')).toEqual([]);
     expect(changed).toHaveBeenCalledTimes(2);

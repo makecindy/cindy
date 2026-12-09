@@ -6,7 +6,7 @@ import { eq } from 'drizzle-orm';
 import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { GoalController, toPayload } from '../../../desktop/src/main/goal-host/controller.js';
-import { GoalStorage } from '../../../desktop/src/main/goal-host/storage.js';
+import { GoalStorage, type GoalDrizzleDb } from '../../../desktop/src/main/goal-host/storage.js';
 import type {
   GoalControllerDeps, GoalLimits, GoalStatusUpdate, SessionLike, SetGoalInput,
 } from '../../../desktop/src/main/goal-host/types.js';
@@ -15,6 +15,11 @@ import { sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { holdError, type ProfileHold } from './profile-hold.js';
 import type { createHostMessageStore } from '../message-store.js';
+
+export async function goalOwnsAutomaticRecovery(db: () => GoalDrizzleDb, sessionId: string): Promise<boolean> {
+  const state = await new GoalStorage(db).get(sessionId);
+  return state?.status === 'active' || state?.status === 'usageLimited';
+}
 
 export function createHostGoalDefaults(profileDir: string, log: GoalControllerDeps['logger']) {
   const store = createOverrideSettingsFile({
@@ -144,6 +149,10 @@ export function createHostGoalRuntime(deps: {
   }
 
   return {
+    async ownsAutomaticRecovery(id: string) {
+      const owner = deps.getOwner();
+      return owner ? goalOwnsAutomaticRecovery(() => owner.client.drizzle, id) : false;
+    },
     async getStatus(id: string, ingress: HostIpcOwnerStamp) {
       const owner = readOwner(ingress);
       const state = await new GoalStorage(() => owner.client.drizzle).get(id);
@@ -184,3 +193,7 @@ export function createHostGoalRuntime(deps: {
 }
 
 export type HostGoalRuntime = ReturnType<typeof createHostGoalRuntime>;
+
+export function startupResumeGoalPorts(getGoal: () => Pick<HostGoalRuntime, 'ownsAutomaticRecovery'>) {
+  return { goalOwnsProbe: (id: string) => getGoal().ownsAutomaticRecovery(id) };
+}

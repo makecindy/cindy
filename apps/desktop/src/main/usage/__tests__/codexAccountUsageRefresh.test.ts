@@ -292,17 +292,29 @@ describe('createCodexAccountUsageSnapshotReader', () => {
       accountId: 'account-b',
     }));
 
-    accountADeferred.resolve(makeSnapshot('openai-web-a', 'account-a'));
-    await accountADeferred.promise;
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(recordSnapshot).not.toHaveBeenCalledWith(makeSnapshot('openai-web-a', 'account-a'));
-
     accountBDeferred.resolve(makeSnapshot('openai-web-b', 'account-b'));
     await accountBDeferred.promise;
     await vi.waitFor(() =>
       expect(recordSnapshot).toHaveBeenCalledWith(makeSnapshot('openai-web-b', 'account-b')),
     );
+    accountADeferred.resolve(makeSnapshot('openai-web-a', 'account-a'));
+    await accountADeferred.promise;
+    await new Promise((resolve) => setTimeout(resolve, 0));
     expect(recordSnapshot).toHaveBeenCalledTimes(1);
+  });
+
+  it('invalidates a nested web identity that conflicts with the active account', async () => {
+    const reconcileCapacityAccount = vi.fn(() => true);
+    const clearSnapshot = vi.fn(async () => {});
+    const reader = createCodexAccountUsageSnapshotReader({
+      readCredentials: async () => ({ accessToken: 'fixture', accountId: 'account-a' }),
+      readCachedSnapshot: async () => ({ ...makeSnapshot('codex-app-server', null), webSnapshot: makeSnapshot('openai-web', 'account-b') }),
+      fetchWebUsageSnapshot: async () => null, recordSnapshot: async () => {},
+      reconcileCapacityAccount, clearSnapshot, now: () => 10_000, onRefreshError: vi.fn(),
+    });
+    await expect(reader()).resolves.toBeNull();
+    expect(reconcileCapacityAccount).toHaveBeenCalledWith('account-a', 'account-b');
+    expect(clearSnapshot).toHaveBeenCalledOnce();
   });
 
   it('clears cached usage when the background refresh reports unauthorized', async () => {

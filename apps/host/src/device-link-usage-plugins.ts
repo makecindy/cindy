@@ -167,6 +167,7 @@ export interface HostSubscriptionAccountsPorts {
 }
 
 export interface HostModelCatalogPorts {
+  assertReceivedShareNotRemoved(shareId: string): void;
   locations?(): Promise<{ status: 'complete' | 'degraded'; locations: ControlledModelLocation[] }>;
   retryShareDirectory?(agentDeviceId: string): Promise<{ receivedChangeSequence?: number }>;
   invoke?(deviceId: string, channel: string, args: unknown[], assertOwner: () => void): Promise<InvokeResultPayload>;
@@ -1076,6 +1077,7 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
   } | undefined;
 
   const readControlledCatalog = createControlledModelCatalogReader({
+    assertReceivedShareNotRemoved: args.modelCatalog ? shareId => args.modelCatalog!.assertReceivedShareNotRemoved(shareId) : null,
     assertCaller: () => {
       const caller = getDeviceLinkInvokeContext();
       if (!caller || caller.sharedTask || isScopedPeer(caller.controllerDeviceId)) {
