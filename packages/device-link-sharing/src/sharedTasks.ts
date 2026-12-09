@@ -3,7 +3,7 @@ import { AppError, conflict, invalidParams, notFound, permissionDenied } from '.
 
 const MAX_SHARED_TASKS = 5;
 const MAX_JOINED_SHARED_TASKS = 5;
-const MAX_GUESTS = 2;
+const MAX_GUESTS = 10;
 
 export interface SharedTaskActor { accountId: string; deviceId: string }
 export interface SharedTaskGuest {
@@ -140,7 +140,7 @@ export function createSharedTaskService(repo: SharedTaskRepository, now: () => n
           return { sharedTaskId: sharedTask.sharedTaskId, memberId: member.memberId, status: member.status, created: false };
         }
         if (sharedTask.guests.filter((item) => item.status === 'joined').length >= MAX_GUESTS) {
-          throw new AppError('SHARED_TASK_GUEST_LIMIT', 409, 'At most two guests per shared task');
+          throw new AppError('SHARED_TASK_GUEST_LIMIT', 409, 'Shared task guest limit reached');
         }
         if (await tx.countJoinedActive() >= MAX_JOINED_SHARED_TASKS) {
           throw new AppError('SHARED_TASK_JOIN_LIMIT', 409, 'Joined shared task limit reached');
