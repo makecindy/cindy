@@ -10,7 +10,7 @@ import type { DbClient } from './client/DbClient.js';
 import { dbToMakerEngineKind } from '../../shared/agentKindConversion.js';
 import { orcaWorkerModelSessionIds, type OrcaRemoteWorkerModelIdentity } from '@cindy/device-link';
 import { projectSessionRuntimeFields } from './mapper.js';
-import { getDbClient, getCurrentDbClientSnapshot, onCurrentDbClientInstalled, type CurrentDbClientSnapshot } from './client/current.js';
+import { getDbClient, getCurrentDbClientSnapshot, type CurrentDbClientSnapshot } from './client/current.js';
 import type { OrcaRemoteWorkerProxySessionSeed } from './client/tx/types.js';
 import { botProfiles, botSessionLinks, orcaWorkers, orcaTeams, orcaWorkerCreationReservations, orcaRemoteOpens, sessions } from './schema.js';
 import { createLogger } from '../logger.js';
@@ -249,7 +249,7 @@ function selectActiveRosterTeam(owner: CurrentDbClientSnapshot, leadSessionId: s
 }
 
 export const orcaTeamRosterNotes = createOrcaTeamRosterNotes({
-  getOwner: getCurrentDbClientSnapshot,
+  getOwner: () => getCurrentDbClientSnapshot(),
   async readTeamId(owner, leadSessionId) {
     const [team] = await selectActiveRosterTeam(owner, leadSessionId);
     return team?.id ?? null;
@@ -276,8 +276,6 @@ export const orcaTeamRosterNotes = createOrcaTeamRosterNotes({
     };
   },
 });
-
-onCurrentDbClientInstalled(orcaTeamRosterNotes.reset);
 
 const ORPHAN_TEAM_MIN_AGE_MS = 60_000;
 

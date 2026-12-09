@@ -14,7 +14,7 @@ import type { AgentInputQueuedMessage } from '../../../desktop/src/shared/agentI
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { DEFAULT_ORCA_WORKER_PERMISSION_MODE, isOrcaWorkerPermissionMode, resolveOrcaWorkerPermissionMode, type OrcaWorkerPermissionMode } from '../../../desktop/src/shared/orca-worker-permission-mode.js';
 import { parseOrcaRemoteLead } from '../../../desktop/src/shared/orcaRemoteWorker.js';
-import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
+import { getCurrentDbClientSnapshot, onCurrentDbClientInstalled } from '../../../desktop/src/main/localDb/client/current.js';
 import { listQueuedOrcaReportSessionIds } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.js';
 import { isManagedDialogueWorkspace } from '../../../desktop/src/main/localDb/dialogueWorkspace.js';
 import { getSessionRowSnapshotStrict } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
@@ -290,6 +290,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
 
   const resolveAttachment = createGhostAttachmentResolver(hostBlobStore, createImageCacheStore(() => ports.profileDir));
   let restoredReportAcceptance: Parameters<typeof createOrcaInterAgentDispatcher>[0]['prepareRestoredReportAcceptance'];
+  onCurrentDbClientInstalled(store.orcaTeamRosterNotes.reset);
   const dispatcher = createOrcaInterAgentDispatcher({
     planOrcaRosterNote: id => store.orcaTeamRosterNotes.plan(id),
     directWorkerRecovery: {

@@ -1013,17 +1013,19 @@ async function sendPersistedUserMessageToSession<TSessionMeta>(
   let rejected = false;
   const humanIntent = restoreAutoReviewUserIntent(await deps.readAutoReviewHistory?.(session.id) ?? []);
   const pendingHandoff = await deps.peekPendingHandoff?.(session.id);
-  const outgoingMessage = pendingHandoff
+  const handoffMessage = pendingHandoff
     ? prependHandoffToUserMessage(agentMessage, pendingHandoff) as UserMessage
     : agentMessage;
   const rosterNote = params.includeRosterNote ? await deps.planOrcaRosterNote(session.id) : null;
   if (params.shouldDefer?.()) return null;
-  const vendorInput = rosterNote ? prependNoteToWireUserMessage(outgoingMessage, rosterNote.note) as UserMessage : outgoingMessage;
+  const outgoingMessage = rosterNote
+    ? prependNoteToWireUserMessage(handoffMessage, rosterNote.note) as UserMessage
+    : handoffMessage;
   const interruptedAckAt = Math.max(0, Date.now() - 1);
   const result = await resolveCollabDispatchResult(
     async () => {
       params.onSendAttempt();
-      const sendResult = await session.send(vendorInput, {
+      const sendResult = await session.send(outgoingMessage, {
         planMode: false,
         throwOnStartFailure: true,
         [AUTO_REVIEW_SOURCE_CONTENT]: '',

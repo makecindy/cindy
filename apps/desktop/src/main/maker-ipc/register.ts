@@ -676,6 +676,7 @@ import {
   getCurrentDbClientSnapshot,
   getDbClient,
   isDbClientNotReadyError,
+  onCurrentDbClientInstalled,
   tryGetDbClient,
 } from '../localDb/client/current.js';
 import { isUnavailableFilesystemError, worktreeFreshStartNote } from './workingDirectoryRecovery.js';
@@ -18335,6 +18336,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return queued;
   }
 
+  onCurrentDbClientInstalled(orcaTeamRosterNotes.reset);
   const workerInputs = new WeakSet<object>();
   const orcaInterAgentDispatcher: OrcaInterAgentDispatcher = createOrcaInterAgentDispatcher({
     planOrcaRosterNote: id => orcaTeamRosterNotes.plan(id),
