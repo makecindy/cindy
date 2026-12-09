@@ -10972,6 +10972,9 @@
           "CONTRIBUTION_REVISION_STALE": "対象のバージョンが変わりました。更新して確認後に再準備してください。",
           "RELEASE_VERSION_CONFLICT": "このバージョンの実行内容は上書きできません。バージョンを更新してください。",
           "PLUGIN_GHOST_ID_CONFLICT": "このプラグインの識別子は使用済みです。新しいプラグインは識別子を変更し、既存プラグインの更新は公開時のアカウントで行ってください。",
+          "PLUGIN_GHOST_ID_RESERVED": "このプラグイン ID は予約されています。ghost.json で cindy- から始まらない ID に変更し、更新したパッケージを再インストールしてください。",
+          "PUBLISH_GHOST_ID_INVALID": "新しいプラグイン ID は英字で始めてください。ghost.json で ID を変更し、更新したパッケージを再インストールしてください。",
+          "PLUGIN_AUTHOR_UNVERIFIED": "プラグインの作者が確認されていません。提出前に管理者に確認してください。",
           "CONTRIBUTION_OPERATION_NOT_FOUND": "このアカウントでは、この提出を確認できません。",
           "PRECONDITION_FAILED": "現在、このプラグインは審査に提出できません。",
           "PERSONAL_CONTEXT_REQUIRED": "ログインすると、公開マーケットに提出したプラグインを管理できます。",
@@ -11016,7 +11019,7 @@
         "releaseSha": "リリースパッケージの SHA-256",
         "uploadedSha": "アップロードしたパッケージの SHA-256",
         "publishPlugin": "プラグインを公開",
-        "chooseLocal": "自分で開発したローカルプラグインを選び、バージョンを確認して審査に提出してください。",
+        "chooseLocal": "この端末で開発したプラグインを選び、バージョンを確認してコミュニティ審査に提出します。",
         "noLocalPlugins": "インストール済みのプラグインはありません。自分で開発したプラグインをインストールして使用してください。",
         "noPublishablePlugins": "公開できるインストール済みプラグインはありません。自分で開発したプラグインをインストールして使用し、詳細画面でインストール元の識別情報と権限の承認状態を確認してください。",
         "unavailable": {
@@ -11049,7 +11052,7 @@
         "loadMoreVersions": "さらにバージョンを読み込む",
         "notSubmitted": "審査未提出",
         "publishingVersion": "審査に提出するバージョン · {{version}}",
-        "refreshSummary": "公開内容を再読み込み",
+        "refreshSummary": "再確認",
         "versionConsumedHint": "審査への提出が受理されると、そのバージョン番号は再利用できません。取消・差し戻し後も新しい番号が必要です。",
         "cancelReview": "この審査を取り消す",
         "cancelReviewTitle": "{{name}} {{version}} の審査を取り消しますか？",
@@ -12887,7 +12890,11 @@
       "touchCountAria_one": "{{count}} 回編集",
       "touchCountAria_other": "{{count}} 回編集",
       "expandAllAria": "すべてのファイルを展開",
-      "collapseAllAria": "すべてのファイルを折りたたむ"
+      "collapseAllAria": "すべてのファイルを折りたたむ",
+      "sshError": {
+        "SSH_HOST_UNVERIFIED": "このサーバーのフィンガープリントはまだ確認されていません。設定の「リモート接続」から一度接続してフィンガープリントを確認してから、ここに戻って変更を確認してください。",
+        "SSH_PASSPHRASE_REQUIRED": "このサーバーの鍵には passphrase が必要です。設定の「リモート接続」から一度接続して passphrase を入力してから、ここに戻って変更を確認してください。"
+      }
     },
     "subagents": {
       "running": "実行中",

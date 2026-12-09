@@ -11137,6 +11137,9 @@
           "CONTRIBUTION_REVISION_STALE": "A versão de destino mudou. Atualize e confira-a, depois prepare novamente de forma explícita.",
           "RELEASE_VERSION_CONFLICT": "Esta versão não pode substituir seu conteúdo de execução existente. Atualize a versão do plugin antes de enviar.",
           "PLUGIN_GHOST_ID_CONFLICT": "Este identificador de plugin já está em uso. Escolha outro identificador para um novo plugin ou entre com a conta de publicação original para atualizar o plugin existente.",
+          "PLUGIN_GHOST_ID_RESERVED": "Este ID de plugin é reservado. Use um ID sem o prefixo cindy- em ghost.json e reinstale o pacote atualizado.",
+          "PUBLISH_GHOST_ID_INVALID": "O ID de um novo plugin deve começar com uma letra. Altere o ID em ghost.json e reinstale o pacote atualizado.",
+          "PLUGIN_AUTHOR_UNVERIFIED": "A autoria do plugin ainda não foi verificada. Fale com um administrador antes de enviar.",
           "CONTRIBUTION_OPERATION_NOT_FOUND": "Esta conta não pode visualizar este envio.",
           "PRECONDITION_FAILED": "Este plugin não pode ser enviado para análise no momento.",
           "PERSONAL_CONTEXT_REQUIRED": "Entre para gerenciar os plugins que você envia ao marketplace público.",
@@ -11181,7 +11184,7 @@
         "releaseSha": "SHA-256 do pacote da versão",
         "uploadedSha": "SHA-256 do pacote carregado",
         "publishPlugin": "Publicar plugin",
-        "chooseLocal": "Escolha um plugin local que você desenvolveu, confira a versão e envie-o para análise.",
+        "chooseLocal": "Escolha um plugin desenvolvido neste dispositivo, confira a versão e envie para análise da comunidade.",
         "noLocalPlugins": "Nenhum plugin instalado ainda. Primeiro, instale e use um plugin que você desenvolveu.",
         "noPublishablePlugins": "Nenhum plugin instalado está disponível para publicação. Instale e use um plugin que você desenvolveu e confira a identidade da instalação e a aprovação das permissões nos detalhes.",
         "unavailable": {
@@ -11214,7 +11217,7 @@
         "loadMoreVersions": "Carregar mais versões",
         "notSubmitted": "Não enviado para análise",
         "publishingVersion": "Versão para análise · {{version}}",
-        "refreshSummary": "Atualizar resumo de publicação",
+        "refreshSummary": "Verificar de novo",
         "versionConsumedHint": "Após um envio ser aceito para análise, seu número de versão não poderá ser reutilizado, mesmo após cancelamento ou rejeição.",
         "cancelReview": "Cancelar esta análise",
         "cancelReviewTitle": "Cancelar a análise de {{name}} {{version}}?",
@@ -13068,7 +13071,11 @@
       "collapseAllAria": "Recolher todos os arquivos",
       "fileCount_many": "{{count}} arquivos",
       "unmodifiedLines_many": "{{count}} linhas não modificadas",
-      "touchCountAria_many": "Editado {{count}} vezes"
+      "touchCountAria_many": "Editado {{count}} vezes",
+      "sshError": {
+        "SSH_HOST_UNVERIFIED": "A impressão digital deste servidor ainda não foi confirmada. Conecte-se uma vez em Conexão remota, nas Configurações, e confirme a impressão digital; depois volte aqui para revisar as alterações.",
+        "SSH_PASSPHRASE_REQUIRED": "A chave deste servidor precisa da frase secreta. Conecte-se uma vez em Conexão remota, nas Configurações, e digite a frase secreta; depois volte aqui para revisar as alterações."
+      }
     },
     "subagents": {
       "running": "Em execução",

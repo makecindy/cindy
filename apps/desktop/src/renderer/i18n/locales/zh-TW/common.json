@@ -10972,6 +10972,9 @@
           "CONTRIBUTION_REVISION_STALE": "目標版本已變更，請重新整理並核對內容後重新準備。",
           "RELEASE_VERSION_CONFLICT": "此版本不能覆寫既有執行內容，請修改插件版本後再提交。",
           "PLUGIN_GHOST_ID_CONFLICT": "這個插件識別碼已被使用。發佈新插件請更換識別碼；更新既有插件請使用原發佈帳號。",
+          "PLUGIN_GHOST_ID_RESERVED": "此插件 ID 使用了保留名稱。請在 ghost.json 中改用不以 cindy- 開頭的 ID，再重新打包安裝。",
+          "PUBLISH_GHOST_ID_INVALID": "新插件 ID 必須以字母開頭。請在 ghost.json 中修改 ID，再重新打包安裝。",
+          "PLUGIN_AUTHOR_UNVERIFIED": "插件作者身分尚未驗證，請聯絡管理員確認後再提交。",
           "CONTRIBUTION_OPERATION_NOT_FOUND": "目前帳號無法查看這次提交。",
           "PRECONDITION_FAILED": "目前插件無法提交審核。",
           "PERSONAL_CONTEXT_REQUIRED": "登入後即可管理你向公開市場提交的插件。",
@@ -11016,7 +11019,7 @@
         "releaseSha": "實際版本套件 SHA-256",
         "uploadedSha": "本次上傳套件 SHA-256",
         "publishPlugin": "發佈插件",
-        "chooseLocal": "選擇自己開發的本機插件，核對版本後提交審核。",
+        "chooseLocal": "選擇在本機開發的插件，核對版本後提交社群審核。",
         "noLocalPlugins": "還沒有已安裝插件。請先安裝並使用自己開發的插件。",
         "noPublishablePlugins": "沒有可發佈的已安裝插件。請先安裝並使用自己開發的插件，並在詳情確認安裝身分和權限核准狀態。",
         "unavailable": {
@@ -11049,7 +11052,7 @@
         "loadMoreVersions": "載入更多版本",
         "notSubmitted": "尚未送審",
         "publishingVersion": "本次送審 · {{version}}",
-        "refreshSummary": "重新整理發佈摘要",
+        "refreshSummary": "重新檢查",
         "versionConsumedHint": "送審成功受理後，此版本號無法再次使用；取消或退回後也需要更改版本號。",
         "cancelReview": "取消本次審核",
         "cancelReviewTitle": "取消 {{name}} {{version}} 的審核？",
@@ -12887,7 +12890,11 @@
       "touchCountAria_one": "已修改 {{count}} 次",
       "touchCountAria_other": "已修改 {{count}} 次",
       "expandAllAria": "展開所有檔案",
-      "collapseAllAria": "收起所有檔案"
+      "collapseAllAria": "收起所有檔案",
+      "sshError": {
+        "SSH_HOST_UNVERIFIED": "還沒確認這台伺服器的指紋。請先在設定的「遠端連線」裡連線一次並確認指紋，再回來查看變更。",
+        "SSH_PASSPHRASE_REQUIRED": "這台伺服器使用的金鑰需要 passphrase。請先在設定的「遠端連線」裡連線一次並輸入 passphrase，再回來查看變更。"
+      }
     },
     "subagents": {
       "running": "執行中",

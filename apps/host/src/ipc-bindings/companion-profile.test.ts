@@ -1,0 +1,523 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { once } from 'node:events';
+import fs from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import test, { type TestContext } from 'node:test';
+import { eq } from 'drizzle-orm';
+import { HOST_IPC_FAMILIES, findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
+import type { BotModelRoute } from '../../../desktop/src/shared/botModelChain.js';
+import { getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
+import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.js';
+import { clearCurrentDbClient, getDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
+import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
+import { createBotCanonicalSessionCore } from '../../../desktop/src/main/localDb/ipc/botCanonicalSessionCore.js';
+import { setSessionOpeningModelAdmission } from '../../../desktop/src/main/localDb/sessionOpening.js';
+import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
+import { sessions } from '../../../desktop/src/main/localDb/schema.js';
+import { botProfileDir, migrateBotSkillsIntoProfileFolder, migrateLegacyBotProfileFolder, readBotProfileFolder } from '../../../desktop/src/main/maker-ipc/botProfileFolder.js';
+import { listBotSkillsForBot } from '../../../desktop/src/main/maker-ipc/botSkillService.js';
+import { setBotSkillMigrationWriteAdmission } from '../../../desktop/src/main/maker-ipc/botSkillMigrationAdmission.js';
+import { withSecurityBoundaryLock } from '../../../desktop/src/main/device-link/crossProcessLock.js';
+import { ensureWorkspaceRepository, readWorkspaceRepositoryStatus } from '../../../desktop/src/main/maker-ipc/botProjectMode.js';
+import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { configureHostOwner } from '../agent/claude-auth.mjs';
+import { createHostCompanionProfileWriter } from '../agent/companion-local.js';
+import { createHostWriteAdmission } from '../agent/profile-hold.js';
+import { captureHostTaskWriteAdmission } from '../agent/provisional-session-commit.js';
+import { companionProfileFamily } from '../assembly/companion-profile.js';
+import { createHostReplyScopes } from '../assembly/manifest.js';
+import { createHostIpcRoute } from '../ipc-route.mjs';
+import { hostRuntimeLayout } from '../runtime-layout.mjs';
+import { createHostServer } from '../server.mjs';
+import { testAssemblyContext } from '../test-support/assembly-context.mjs';
+
+const ownerId = 'companion-profile-fixture';
+const instanceId = 'companion-profile-instance';
+const token = 'fixture-only';
+const route: BotModelRoute = { harness: 'claude', model: 'fixture-model', providerId: null, effort: '', fastMode: false };
+const log = { info() {}, debug() {}, warn() {}, error() {} };
+const canonical = 'local-db:bots:create-canonical-session';
+const search = 'local-db:bots:search-history';
+const history = 'local-db:bots:history';
+const ownsProject = 'local-db:bots:owns-project';
+const repo = 'local-db:bots:project-repository';
+
+for (const transition of ['owner', 'database', 'hold', 'hold cycle'] as const) {
+  test(`skill settings do not publish after ${transition} changes while waiting`, { timeout: 20_000 }, async t => {
+    const host = await fixture(t);
+    const home = botProfileDir(host.ownerRoot, 'fixture');
+    const legacy = path.join(host.profileDir, 'bot-skills', path.basename(home), 'skills', 'bravo');
+    await fs.promises.mkdir(legacy, { recursive: true });
+    await fs.promises.writeFile(path.join(legacy, 'SKILL.md'), '---\nname: Bravo\ndescription: fixture\n---\nfixture');
+    const lockName = createHash('sha256').update(JSON.stringify([ownerId, 'fixture'])).digest('hex') + '.lock';
+    const directory = path.join(host.profileDir, '.cindy-bot-skills-locks');
+    const lockPath = path.join(directory, lockName);
+    await fs.promises.mkdir(directory, { recursive: true });
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const holder = withSecurityBoundaryLock(lockPath, { label: 'fixture holder', waitMs: 0 }, async status => {
+      assert.ok(status.held);
+      entered.resolve();
+      await release.promise;
+    });
+    const link = fs.promises.link;
+    let collisions = 0;
+    try {
+      await Promise.race([entered.promise, holder.then(() => assert.fail('Fixture did not acquire the lock'))]);
+      t.mock.method(fs.promises, 'link', async (...args: Parameters<typeof link>) => {
+        try {
+          await link(...args);
+        } catch (cause) {
+          if (args[1] === lockPath && (cause as NodeJS.ErrnoException).code === 'EEXIST' && ++collisions === 1) {
+            switch (transition) {
+              case 'owner': host.switchOwner(); break;
+              case 'database': setCurrentDbClient(getDbClient(), ownerId); break;
+              case 'hold': host.hold(true); break;
+              case 'hold cycle': host.hold(true); host.hold(false); break;
+            }
+            release.resolve();
+          }
+          throw cause;
+        }
+      });
+      await assert.rejects(listBotSkillsForBot('fixture', { readProjectMode: async () => false }),
+        transition === 'owner' ? { errorCode: 'OWNER_SCOPE_CHANGED' }
+          : transition === 'database' ? /MIGRATION_OWNER_CHANGED/ : /MIGRATION_PROFILE_UNAVAILABLE/);
+      assert.equal(collisions, 1);
+      assert.equal(fs.existsSync(path.join(home, 'skills')), false);
+      assert.equal(fs.existsSync(path.join(home, '.cindy-bot-skill-global-v1.json')), false);
+      assert.equal(fs.existsSync(path.join(path.dirname(path.dirname(legacy)), '.cindy-owner-claim-v1.json')), false);
+    } finally {
+      release.resolve();
+      await holder;
+    }
+  });
+}
+
+test('a skill list read during a short migration includes the legacy skill on its first reply', { timeout: 20_000 }, async t => {
+  const host = await fixture(t);
+  const home = botProfileDir(host.ownerRoot, 'fixture');
+  const original = path.join(host.profileDir, 'bot-skills', path.basename(home), 'skills', 'bravo');
+  await fs.promises.mkdir(original, { recursive: true });
+  await fs.promises.writeFile(path.join(original, 'SKILL.md'), '---\nname: Bravo\ndescription: fixture\n---\nfixture');
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const copy = fs.promises.copyFile;
+  const link = fs.promises.link;
+  let paused = false;
+  let collisions = 0;
+  t.mock.method(fs.promises, 'copyFile', async (...args: Parameters<typeof copy>) => {
+    if (!paused && String(args[1]).includes('.skill-migration-')) {
+      paused = true;
+      entered.resolve();
+      await release.promise;
+    }
+    return copy(...args);
+  });
+  t.mock.method(fs.promises, 'link', async (...args: Parameters<typeof link>) => {
+    try {
+      return await link(...args);
+    } catch (error) {
+      if (String(args[1]).endsWith('.lock') && (error as NodeJS.ErrnoException).code === 'EEXIST') {
+        if (++collisions === 2) release.resolve();
+      }
+      throw error;
+    }
+  });
+  const first = migrateBotSkillsIntoProfileFolder(host.ownerRoot, 'fixture', host.profileDir);
+  try {
+    await Promise.race([entered.promise, first.then(() => assert.fail('Migration did not pause at copy'))]);
+    const list = await listBotSkillsForBot('fixture', { readProjectMode: async () => false }).finally(release.resolve);
+    assert.equal(await first, true);
+    const after = await listBotSkillsForBot('fixture', { readProjectMode: async () => false });
+    t.diagnostic(JSON.stringify({ collisions, first: list.map(skill => skill.slug), after: after.map(skill => skill.slug) }));
+    assert.deepEqual(list.map(skill => skill.slug), ['bravo']);
+    assert.deepEqual(after.map(skill => skill.slug), ['bravo']);
+  } finally {
+    release.resolve();
+    await first.catch(() => undefined);
+  }
+});
+
+function fixture(t: TestContext, legacy = false, options?: {
+  signal: AbortSignal;
+  beforeListen(profileDir: string): Promise<void>;
+}) {
+  const signal = options ? AbortSignal.any([t.signal, options.signal]) : t.signal;
+  const cleanups: Array<() => void | Promise<void>> = [];
+  const start = prepareFixture(step => cleanups.push(step), signal, legacy, options?.beforeListen);
+  t.after(async () => {
+    await start.catch(() => {});
+    let failure: unknown;
+    for (const cleanup of cleanups.reverse()) {
+      try { await cleanup(); } catch (error) { failure ??= error; }
+    }
+    if (failure) throw failure;
+  });
+  return start;
+}
+
+async function prepareFixture(
+  after: (step: () => void | Promise<void>) => void,
+  signal: AbortSignal,
+  legacy: boolean,
+  beforeListen?: (profileDir: string) => Promise<void>,
+) {
+  signal.throwIfAborted();
+  const profileDir = fs.mkdtempSync(path.join(tmpdir(), 'cindy-companion-profile-'));
+  after(() => fs.rmSync(profileDir, { recursive: true, force: true }));
+  configureUserDataDir(profileDir);
+  configureAppDataDir(profileDir);
+  configureHostOwner({ userDataDir: profileDir, ownerId });
+  after(() => { configureHostOwner({ userDataDir: profileDir, ownerId: null }); });
+  const ownerRoot = ownerScopedUserDataPath();
+  const layout = hostRuntimeLayout();
+  const opened = await openOwnerDatabase({ userDataDir: profileDir, ownerId, isPackaged: false,
+    drizzleDir: layout.drizzleDir, sqliteVecExtPath: layout.sqliteVecPath });
+  after(() => { opened.db.close(); });
+  signal.throwIfAborted();
+  const client = createDbClientForHandle({ db: opened.db, drizzle: opened.drizzle });
+  setCurrentDbClient(client, ownerId);
+  after(() => { clearCurrentDbClient(client); });
+  setSessionOpeningModelAdmission(async body => body);
+  const owner = { client, userDataDir: ownerRoot, assertCurrent() {} };
+  const writer = createHostCompanionProfileWriter({ profileDir, captureOwner: () => owner,
+    readEffectiveBotModelChain: async () => [route], validateTaskModel: async () => true,
+    closeSession: async () => {}, onChanged() {}, onProjectAliasesChanged() {}, log });
+  await writer.createBotProfile({ id: 'fixture', name: 'Fixture', identitySource: 'Fixture SOUL',
+    userContextSource: 'Fixture USER', capabilities: { projectMode: false } });
+  signal.throwIfAborted();
+  const workspace = path.join(botProfileDir(ownerRoot, 'fixture'), 'workspace');
+  fs.mkdirSync(workspace, { recursive: true });
+  fs.writeFileSync(path.join(workspace, 'notes.md'), 'Existing project');
+  let previousId: string | undefined;
+  if (legacy) {
+    execFileSync('git', ['init', '-q'], { cwd: workspace });
+    execFileSync('git', ['config', 'user.name', 'Fixture'], { cwd: workspace });
+    execFileSync('git', ['config', 'user.email', 'fixture@example.invalid'], { cwd: workspace });
+    await ensureWorkspaceRepository(workspace);
+    signal.throwIfAborted();
+    const oldCanonical = createBotCanonicalSessionCore({
+      captureOwner: () => owner, readPrimaryRoute: async () => route, reconcileProfileFolder: async () => null,
+      closeSession: async () => {}, warn() {}, onChanged() {},
+    });
+    const previous = await oldCanonical({ botId: 'fixture', expectedCanonicalSessionId: null, expectedProfileVersion: 1 });
+    signal.throwIfAborted();
+    previousId = previous.canonicalSessionId;
+    await client.drizzle.update(sessions).set({ title: 'Fixture historical session' })
+      .where(eq(sessions.id, previousId)).run();
+    await client.tx('bots.archiveLifecycle', {
+      botId: 'fixture', at: Date.now(), expectedProfileStatus: 'active', eventId: 'fixture-archive',
+      canonicalSessionId: previousId, worktreeDisposition: 'keep',
+    });
+  }
+
+  let held = false;
+  let generation = 0;
+  let onAdmission: (() => void) | undefined;
+  let onModelRead: (() => Promise<void>) | undefined;
+  let onReply: (() => void) | undefined;
+  const stamp = () => getActiveDataOwnerPushStamp();
+  const gate = createHostWriteAdmission(() => held ? 'Fixture hold' : null, () => false);
+  const assertWritable = () => { gate.assertWritable(); onAdmission?.(); };
+  const ports = {
+    readOwnerStamp: stamp, isOwnerBoundaryPending: () => false,
+    profileHoldGeneration: () => generation, assertWritable,
+    async readEffectiveBotModelChain() { await onModelRead?.(); return [route]; },
+    closeSession: async () => {}, onChanged() {}, log,
+  };
+  setBotSkillMigrationWriteAdmission(() => captureHostTaskWriteAdmission(ports));
+  after(() => setBotSkillMigrationWriteAdmission());
+  const context = testAssemblyContext({ profileDir, assertWritable, companionProfile: ports });
+  const mismatches: string[] = [];
+  after(() => { assert.deepEqual(mismatches, []); });
+  const ipc = createHostIpcRoute({
+    instanceId, entries: HOST_IPC_FAMILIES['companion-profile'], readOwnerStamp: stamp, assertWritable,
+    bindings: companionProfileFamily.bind(context),
+    captureReplyScope: createHostReplyScopes(context),
+    log: event => { if (event.outcome === 'result_mismatch') mismatches.push(event.detail ?? event.channel); },
+  });
+  await beforeListen?.(profileDir);
+  signal.throwIfAborted();
+  const server = createHostServer({ token, instanceId, isOwnerReady: () => true,
+    probe: () => ({ runtime: { state: 'ready' } }),
+    ipcRoute: { ...ipc, async handle(request: Parameters<typeof ipc.handle>[0]) {
+      const result = await ipc.handle(request);
+      onReply?.();
+      return result;
+    } },
+  });
+  after(async () => {
+    await new Promise<void>(resolve => {
+      server.close(() => resolve());
+      server.closeAllConnections();
+    });
+  });
+  await once(server.listen({ port: 0, host: '127.0.0.1', signal }), 'listening', { signal });
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const proxy = createHostIpcProxy({
+    baseUrl: 'http://127.0.0.1:' + address.port, token, instanceId,
+    readOwner: () => ({ ...stamp(), canEnterApp: true }), applyAuthState() {},
+  });
+  return {
+    opened, workspace, profileDir, ownerRoot, previousId,
+    addCleanup: after,
+    invoke: (channel: string, ...args: unknown[]) => proxy.invoke(findHostIpcEntry(channel)!, args),
+    renew: () => proxy.invoke(findHostIpcEntry(canonical)!, [{
+      botId: 'fixture', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
+    }]),
+    hold(value: boolean) { held = value; generation++; },
+    onAdmission(fn: () => void) { onAdmission = fn; },
+    onModelRead(fn: () => Promise<void>) { onModelRead = fn; },
+    onReply(fn: () => void) { onReply = fn; },
+    writes: () => opened.db.prepare('SELECT total_changes() AS count').pluck().get(),
+    switchOwner() { configureHostOwner({ userDataDir: profileDir, ownerId: 'other-owner' }); },
+  };
+}
+
+test('cancelling fixture setup prevents a late listener and removes the profile', { timeout: 12_000 }, async t => {
+  const abort = new AbortController();
+  const setupReady = Promise.withResolvers<string>();
+  const release = Promise.withResolvers<void>();
+  const subtest = t.test('abort while setup is paused before listening', async child => {
+    const pending = fixture(child, false, {
+      signal: abort.signal,
+      beforeListen(profileDir) {
+        setupReady.resolve(profileDir);
+        return release.promise;
+      },
+    });
+    await assert.rejects(pending, { name: 'AbortError' });
+  });
+  const profileDir = await Promise.race([
+    setupReady.promise, subtest.then(() => assert.fail('setup did not reach the listen boundary')),
+  ]);
+  abort.abort();
+  release.resolve();
+  await subtest;
+  assert.equal(fs.existsSync(profileDir), false);
+});
+
+test('legacy teammate files, history and repository are readable in hold without writes', { timeout: 12_000 }, async t => {
+  const host = await fixture(t, true);
+  const snapshot = () => fs.readdirSync(host.ownerRoot, { recursive: true, withFileTypes: true })
+    .filter(entry => entry.isFile() && !entry.name.endsWith('-shm'))
+    .map(entry => path.join(entry.parentPath, entry.name)).sort()
+    .map(file => [file, fs.readFileSync(file).toString('base64')]);
+  const before = snapshot();
+  const folderBefore = await readBotProfileFolder(host.ownerRoot, 'fixture');
+  const headBefore = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: host.workspace }).toString();
+  const writes = host.writes();
+  host.hold(true);
+  const rows = await host.invoke(history, 'fixture') as Array<{ id: string }>;
+  assert.deepEqual(rows.map(row => row.id), [host.previousId]);
+  const result = await host.invoke(search, { botId: 'fixture', query: '"Fixture historical"' }) as { results: Array<{ session: { id: string } }> };
+  assert.deepEqual(result.results.map(row => row.session.id), [host.previousId]);
+  assert.equal(await host.invoke(ownsProject, host.workspace), true);
+  assert.equal(await host.invoke(repo, 'fixture', false), 'ready');
+  await assert.rejects(host.invoke(repo, 'fixture', true), /PRECONDITION_FAILED|hold/i);
+  assert.deepEqual(snapshot(), before);
+  assert.equal(host.writes(), writes);
+  assert.equal(folderBefore.identitySource, 'Fixture SOUL');
+  assert.deepEqual(await readBotProfileFolder(host.ownerRoot, 'fixture'), folderBefore);
+  assert.equal(await readWorkspaceRepositoryStatus(host.workspace), 'ready');
+  assert.equal(execFileSync('git', ['rev-parse', 'HEAD'], { cwd: host.workspace }).toString(), headBefore);
+});
+
+test('hold during model resolution fences the pending canonical write', { timeout: 12_000 }, async t => {
+  const modelRead = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  t.after(() => { release.resolve(); });
+  const host = await fixture(t);
+  host.onModelRead(async () => { modelRead.resolve(); await release.promise; });
+  const pending = host.renew();
+  const settled = assert.rejects(pending, /PRECONDITION_FAILED|hold/i);
+  await Promise.race([modelRead.promise, settled.then(() => assert.fail('model resolution was never reached'))]);
+  host.hold(true);
+  release.resolve();
+  await settled;
+  const id = host.opened.db.prepare('SELECT canonical_session_id FROM bot_profiles WHERE id = ?').pluck().get('fixture');
+  assert.equal(id, null);
+});
+
+test('a hold queued at SQLite admission runs after the canonical transaction', { timeout: 12_000 }, async t => {
+  const host = await fixture(t);
+  let held = false;
+  let inspections = 0;
+  const seen: boolean[] = [];
+  host.onModelRead(async () => {
+    host.onAdmission(() => {
+      inspections++;
+      queueMicrotask(() => { held = true; host.hold(true); });
+    });
+  });
+  host.opened.db.function('record_hold', () => { seen.push(held); return 0; });
+  host.opened.db.exec('CREATE TEMP TRIGGER record_replacement BEFORE UPDATE OF canonical_session_id ON bot_profiles BEGIN SELECT record_hold(); END');
+  const reply = await host.renew() as { created: boolean };
+  assert.equal(inspections, 1);
+  assert.deepEqual(seen, [false]);
+  assert.equal(reply.created, true);
+});
+
+test('same owner hold still delivers the commit but a different owner cannot read the old reply', { timeout: 12_000 }, async t => {
+  const host = await fixture(t);
+  host.onReply(() => host.hold(true));
+  const result = await host.renew() as { created: boolean };
+  assert.equal(result.created, true);
+  host.onReply(() => host.switchOwner());
+  await assert.rejects(host.invoke(history, 'fixture'), /OWNER|account changed/i);
+});
+
+async function atLatch<T>(signal: Promise<T>, pending: Promise<unknown>, name: string): Promise<T> {
+  return Promise.race([signal, pending.then(
+    result => { throw new Error(name + ' not reached, returned ' + JSON.stringify(result)); },
+    cause => { throw new Error(name + ' not reached: ' + String(cause)); },
+  )]);
+}
+
+test('custom workspace preserves another writer’s new document at hold', { timeout: 12_000 }, async t => {
+  const host = await fixture(t);
+  const custom = fs.mkdtempSync(path.join(tmpdir(), 'review-custom-buddy-'));
+  t.after(() => fs.rmSync(custom, { recursive: true, force: true }));
+  fs.renameSync(host.workspace, path.join(host.ownerRoot, 'original-fixture-workspace'));
+  fs.writeFileSync(path.join(host.ownerRoot, 'buddy-workspace-settings.json'), JSON.stringify({ directory: custom }));
+  const linked = Promise.withResolvers<string>();
+  const release = Promise.withResolvers<void>();
+  const symlink = fs.promises.symlink;
+  t.mock.method(fs.promises, 'symlink', async function (...args: Parameters<typeof symlink>) {
+    const result = await symlink(...args);
+    if (String(args[1]) === host.workspace) { linked.resolve(String(args[0])); await release.promise; }
+    return result;
+  });
+  const pending = host.renew();
+  try {
+    const target = await atLatch(linked.promise, pending, 'publish workspace link');
+    const file = path.join(target, 'user-document.txt');
+    fs.writeFileSync(path.join(host.workspace, 'user-document.txt'), 'separate fixture writer');
+    assert.equal(fs.readFileSync(file, 'utf8'), 'separate fixture writer');
+    host.hold(true);
+    release.resolve();
+    await assert.rejects(pending, /PRECONDITION_FAILED|hold/i);
+    const canonicalId = host.opened.db.prepare('SELECT canonical_session_id FROM bot_profiles WHERE id=?').pluck().get('fixture');
+    assert.equal(canonicalId, null);
+    assert.equal(fs.readFileSync(file, 'utf8'), 'separate fixture writer');
+    host.hold(false);
+    assert.equal((await host.renew() as { created: boolean }).created, true);
+    assert.equal(fs.realpathSync(host.workspace), target);
+    assert.equal(fs.readFileSync(path.join(host.workspace, 'user-document.txt'), 'utf8'), 'separate fixture writer');
+  } finally { release.resolve(); await pending.catch(() => {}); }
+});
+
+test('legacy ownership claim publishes no owner after account switch', { timeout: 12_000 }, async t => {
+  const host = await fixture(t);
+  const legacy = botProfileDir(host.profileDir, 'fixture');
+  fs.mkdirSync(legacy, { recursive: true });
+  fs.writeFileSync(path.join(legacy, 'SOUL.md'), 'legacy fixture');
+  const claim = path.join(legacy, '.cindy-owner-claim-v1.json');
+  const reserved = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const lstat = fs.promises.lstat;
+  let paused = false;
+  t.mock.method(fs.promises, 'lstat', async function (...args: Parameters<typeof lstat>) {
+    if (!paused && String(args[0]) === claim) { paused = true; reserved.resolve(); await release.promise; }
+    return lstat(...args);
+  });
+  const pending = host.renew();
+  try {
+    await atLatch(reserved.promise, pending, 'inspect the ownership claim before reserving it');
+    host.switchOwner();
+    release.resolve();
+    await assert.rejects(pending, /OWNER|account changed/i);
+    assert.equal(fs.existsSync(claim), false);
+    const bRoot = ownerScopedUserDataPath();
+    assert.equal(await migrateLegacyBotProfileFolder(bRoot, host.profileDir, 'fixture'), true);
+  } finally { release.resolve(); await pending.catch(() => {}); }
+});
+
+async function secondDatabase(host: Awaited<ReturnType<typeof fixture>>, secondOwner = ownerId) {
+  const layout = hostRuntimeLayout();
+  const distinctProfile = fs.mkdtempSync(path.join(tmpdir(), 'independent-second-profile-'));
+  host.addCleanup(() => fs.rmSync(distinctProfile, { recursive: true, force: true }));
+  const other = await openOwnerDatabase({ userDataDir: secondOwner === ownerId ? distinctProfile : host.profileDir, ownerId: secondOwner, isPackaged: false,
+    drizzleDir: layout.drizzleDir, sqliteVecExtPath: layout.sqliteVecPath });
+  host.addCleanup(() => { other.db.close(); });
+  const client = createDbClientForHandle({ db: other.db, drizzle: other.drizzle });
+  host.addCleanup(() => clearCurrentDbClient(client));
+  return { client, other };
+}
+
+test('database switch rejects completed errors as well as successful replies', { timeout: 12_000 }, async t => {
+  const host = await fixture(t);
+  const { client, other } = await secondDatabase(host);
+  other.db.prepare('INSERT INTO bot_profiles (id, display_name, created_at, updated_at) VALUES (?, ?, 1, 1)').run('missing', 'present in reopened database');
+  assert.equal(other.db.prepare('SELECT count(*) FROM bot_profiles WHERE id=?').pluck().get('missing'), 1);
+  host.onReply(() => setCurrentDbClient(client, ownerId));
+  await assert.rejects(host.invoke(repo, 'missing', false), /OWNER_CHANGED|account changed/i);
+});
+
+test('legacy skill migration resumes after hold and preserves edited content', { timeout: 12_000 }, async t => {
+  const host = await fixture(t);
+  const folder = botProfileDir(host.ownerRoot, 'fixture');
+  const old = path.join(host.profileDir, 'bot-skills', path.basename(folder));
+  const targetSkills = path.join(folder, 'skills');
+  if (fs.existsSync(targetSkills)) fs.renameSync(targetSkills, path.join(host.ownerRoot, 'saved-fixture-skills'));
+  const soul = path.join(folder, 'SOUL.md');
+  if (fs.existsSync(soul)) fs.renameSync(soul, path.join(host.ownerRoot, 'saved-fixture-soul'));
+  for (const name of ['alpha', 'bravo']) {
+    fs.mkdirSync(path.join(old, 'skills', name), { recursive: true });
+    fs.writeFileSync(path.join(old, 'skills', name, 'SKILL.md'), '---\nname: ' + name + '\ndescription: Fixture skill\n---\nBody for ' + name + '\n');
+  }
+  const first = Promise.withResolvers<void>(); const release = Promise.withResolvers<void>();
+  const copy = fs.promises.copyFile; let stopped = false;
+  t.mock.method(fs.promises, 'copyFile', async function (...args: Parameters<typeof copy>) {
+    await copy(...args);
+    if (!stopped && String(args[0]).startsWith(path.join(old, 'skills') + path.sep)) {
+      stopped = true; first.resolve(); await release.promise;
+    }
+  });
+  const pending = host.renew();
+  try {
+    await atLatch(first.promise, pending, 'first legacy skill copied');
+    host.hold(true);
+    release.resolve();
+    await assert.rejects(pending, /PRECONDITION_FAILED|hold/i);
+    const alpha = path.join(targetSkills, 'alpha', 'SKILL.md');
+    fs.mkdirSync(path.dirname(alpha), { recursive: true });
+    const edited = fs.readFileSync(path.join(old, 'skills', 'alpha', 'SKILL.md'), 'utf8') + 'User edit\n';
+    fs.writeFileSync(alpha, edited);
+    host.hold(false);
+    const result = await host.renew() as { created: boolean };
+    assert.equal(result.created, true);
+    const available = (await listBotSkillsForBot('fixture')).map(skill => skill.slug)
+      .filter(slug => slug === 'alpha' || slug === 'bravo').sort();
+    assert.deepEqual(available, ['alpha', 'bravo']);
+    assert.equal(fs.readFileSync(alpha, 'utf8'), edited);
+  } finally { release.resolve(); await pending.catch(() => {}); }
+});
+
+test('search on A issues no SQL against owner B after FTS returns', { timeout: 12_000 }, async t => {
+  const host = await fixture(t, true);
+  const a = getDbClient(); const b = await secondDatabase(host, 'other-owner');
+  const sqlOnB: string[] = [];
+  const prepare = b.other.db.prepare;
+  t.mock.method(b.other.db, 'prepare', function (sql: string) {
+    if (/^\s*select/i.test(sql)) sqlOnB.push(sql);
+    return prepare.call(b.other.db, sql);
+  });
+  const query = a.query.bind(a); let changed = false;
+  t.mock.method(a, 'query', function (sql: string, args: unknown[]) {
+    const result = query(sql, args);
+    if (!changed && /FROM messages_fts/i.test(sql)) {
+      changed = true;
+      queueMicrotask(() => { host.switchOwner(); setCurrentDbClient(b.client, 'other-owner'); });
+    }
+    return result;
+  });
+  await assert.rejects(host.invoke(search, { botId: 'fixture', query: 'Fixture historical' }), /OWNER|account changed/i);
+  assert.equal(changed, true);
+  assert.equal(sqlOnB.length, 0, 'search dispatched SQL on the new owner’s handle');
+});

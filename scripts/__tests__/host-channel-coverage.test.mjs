@@ -169,7 +169,15 @@ test('local window and device settings keep their real owner', () => {
   assert.equal(owner({ channel: 'process-monitor:unsubscribe', file: main('process-monitor/ipc.ts') }), 'C:window');
   assert.equal(owner({ channel: 'maker:settings:navigate', file: main('settingsNavigationIpc.ts') }), 'C:two-phase');
   assert.equal(owner({ channel: 'local-agent:connections', file: main('bootstrap-electron.ts') }), 'A');
-  assert.equal(owner({ channel: 'check-environment', file: main('bootstrap-electron.ts') }), 'A');
+  for (const channel of ['maker:chat:display-cache', 'maker:sync-new-maker-draft', 'appearance-settings:get', 'check-environment',
+    'legacy-migration:get-state', 'local-themes:list', 'app:ready-for-bot', 'safe-storage-read', 'local-db:ensure-ready']) {
+    assert.equal(owner({ channel, file: main('bootstrap-electron.ts') }), 'W', channel);
+  }
+  for (const channel of ['ghosts:take-pending-install', 'setup-migration:state']) {
+    const row = classify({ channel, file: main('bootstrap-electron.ts') }, contract);
+    assert.deepEqual([row.category, row.sub, isWindowClass(row), isHostWork(row)], ['C', 'two-phase', true, false], channel);
+  }
+  assert.equal(owner({ channel: 'maker:issues:snapshot-mine', file: main('maker-ipc/my-issues.ts') }), 'A');
 });
 
 test('analytics settings with account reporting effects remain Host work', () => {
@@ -187,6 +195,7 @@ test('sync channels form their own class: local settings or Host data behind a w
   assert.equal(sync('ghosts:unread', 'cindy-brain/index.ts'), 'S:mirror');
   assert.equal(sync('auth:has-persisted-session-hint-sync', 'bootstrap-electron.ts'), 'S:local');
   assert.equal(sync('voice-input:history:get', 'voice-input/index.ts'), 'B');
+  assert.equal(owner({ channel: 'desktop:cc-prefs-changed', kind: 'event', file: main('im/index.ts') }), 'W');
   assert.equal(owner({ channel: 'sidebar-settings:get-project-order', file: main('projectOrderStore.ts') }), 'W');
 });
 
@@ -505,6 +514,14 @@ test('real host channel contract resolves every desktopChannel, including Object
   }
   assert.ok(values.includes('invoke:local-db:right-sidebar-tabs:ensure-singleton'));
   assert.ok(values.includes('invoke:local-db:subagent-runs:transcript'));
+  const contract = new Set(values);
+  for (const channel of ['telegramBot:get-status', 'feishuBot:get-state', 'discordBot:get-status']) {
+    assert.equal(owner({ channel, file: main('im/host.ts') }, contract), 'contract', channel);
+  }
+  for (const channel of ['wechatBot:get-state', 'wechatBot:get-channel-settings', 'wecomGroupNotification:get-state',
+    'dingtalkBot:get-state', 'wecomBot:get-status']) {
+    assert.equal(owner({ channel, file: main('im/host.ts') }, contract), 'A', channel);
+  }
 });
 
 test('an unresolvable contract channel fails generation instead of being dropped', () => {
@@ -865,6 +882,11 @@ test('structural IPC provenance survives two different interfaces and refuses op
   const namespace = scanDesktopFixture(body.replace("import { ipcMain } from 'electron'", "import * as electron from 'electron'").replace('forward(ipcMain)', 'forward(electron.ipcMain)'));
   assert.deepEqual(namespace.unresolved, []);
   assert.deepEqual(namespace.rows.filter(isDebt).map(debtKey), ['invoke:review:inner']);
+  for (const receiver of ['(ipcMain)', 'ipcMain!', 'ipcMain satisfies Outer']) {
+    const wrapped = scanDesktopFixture(body.replace('forward(ipcMain)', `forward(${receiver})`));
+    assert.deepEqual(wrapped.unresolved, [], receiver);
+    assert.deepEqual(wrapped.rows.filter(isDebt).map(debtKey), ['invoke:review:inner'], receiver);
+  }
 });
 
 test('Electron namespace imports support direct, aliased and destructured IPC registrations', () => {

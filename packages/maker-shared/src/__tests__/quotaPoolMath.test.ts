@@ -24,6 +24,7 @@ import {
   shouldShowRecoveryPreview,
   summarizePoolExpiring,
 } from '../quotaPoolMath';
+import { accountRemainingPercent, accountResetSoon } from '../mixedBalance';
 import { willLeaveQuotaUnused } from '../quotaLevel';
 
 const NOW = Date.UTC(2026, 11, 5, 9, 30, 0);
@@ -1265,5 +1266,45 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
     expect(shouldShowRecoveryPreview(shortBlocked, NOW)).toBe(true);
     expect(poolRecoveryTargetPercent(shortBlocked, NOW)).toBe(80);
     expect(memberRecoveryTargetPercent(shortBlocked.members[0], NOW)).toBe(80);
+  });
+
+  it('rejects a lone legacy Claude and GPT window when querying a Gemini model on Antigravity', () => {
+    const claudeOnlyUsage = {
+      plugin: {
+        windows: [
+          {
+            label: 'Claude and GPT models · weekly',
+            remainingPercent: 0,
+            resetsAt: NOW + 2 * DAY,
+            windowMinutes: 10_080,
+          },
+        ],
+      },
+    };
+    const claudeExpiringUsage = {
+      plugin: {
+        windows: [
+          {
+            label: 'Claude and GPT models · weekly',
+            remainingPercent: 55,
+            resetsAt: NOW + 6 * HOUR,
+            windowMinutes: 10_080,
+          },
+        ],
+      },
+    };
+    const gemini = { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' };
+    const claude = { id: 'claude-opus-4-6-thinking', displayName: 'Claude Opus 4.6' };
+    const agyFamily = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+
+    expect(accountRemainingPercent(claudeOnlyUsage, NOW, gemini, { strictModelMatch: true, knownMultiPool: true })).toBeNull();
+    expect(accountRemainingPercent(claudeOnlyUsage, NOW, claude, { strictModelMatch: true, knownMultiPool: true })).toBe(0);
+    expect(accountResetSoon(claudeExpiringUsage, NOW, gemini, undefined, { strictModelMatch: true, knownMultiPool: true })).toBeNull();
+    expect(accountResetSoon(claudeExpiringUsage, NOW, claude, undefined, { strictModelMatch: true, knownMultiPool: true })).not.toBeNull();
+    expect(extractAccountQuotaState({ family: agyFamily, usage: claudeOnlyUsage, model: gemini }, NOW)).toBeNull();
+    expect(extractAccountQuotaState({ family: agyFamily, usage: claudeOnlyUsage, model: claude }, NOW)).toMatchObject({
+      usableNowPercent: 0,
+      cycleRemainingPercent: 0,
+    });
   });
 });

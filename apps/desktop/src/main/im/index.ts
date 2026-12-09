@@ -1,3 +1,4 @@
+import type { DesktopCcPrefs } from '../../shared/imTaskDefaultsCore.js';
 import { wireIMessageOrchestrator } from './imessage/adapter';
 import { configureCloudWechatManagement } from '../host-settings/managementBots.js';
 
@@ -138,13 +139,7 @@ export function getWechatSettingsApi(): WechatSettingsApi | null {
   return wechatSettingsApi;
 }
 
-export interface DesktopCcPrefs {
-  model: string;
-  providerId?: string | null;
-  effort: string;
-  permissionMode: string;
-  fastMode: boolean | 'ultrafast';
-}
+export type { DesktopCcPrefs } from '../../shared/imTaskDefaultsCore.js';
 
 let _desktopCcPrefs: DesktopCcPrefs | null = null;
 
