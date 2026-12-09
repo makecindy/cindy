@@ -17563,6 +17563,7 @@
       "inputNotSupported": "Este computador não oferece suporte ao envio deste tipo de mensagem para a tarefa.",
       "taskClearedBeforeSend": "A tarefa foi limpa ou está sendo limpa. A mensagem continua salva neste dispositivo.",
       "invalidInput": "O computador recusou a mensagem porque o conteúdo é inválido.",
+      "maintenanceRetry": "O host está se preparando para manutenção. Seu rascunho foi mantido. Tente novamente mais tarde.",
       "profileInUseByDesktop": "Estes dados estão sendo usados pelo aplicativo para desktop da Cindy, que está rodando sozinho. Feche-o e envie novamente.",
       "other": "Esta ação não foi concluída. Tente novamente em instantes.",
       "deleteConfirmTitle": "Excluir esta mensagem?",

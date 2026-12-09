@@ -17386,6 +17386,7 @@
       "inputNotSupported": "Komputer ini tidak mendukung pengiriman jenis pesan ini ke tugas.",
       "taskClearedBeforeSend": "Tugas dibersihkan atau sedang dibersihkan. Pesan tetap tersimpan di perangkat ini.",
       "invalidInput": "Komputer menolak pesan karena isinya tidak valid.",
+      "maintenanceRetry": "Host sedang bersiap untuk pemeliharaan. Draf Anda disimpan. Coba lagi nanti.",
       "profileInUseByDesktop": "Data ini sedang dipakai aplikasi Cindy desktop yang berjalan sendiri. Tutup aplikasi itu, lalu kirim lagi.",
       "other": "Tindakan ini tidak selesai. Coba lagi sebentar.",
       "deleteConfirmTitle": "Hapus pesan ini?",

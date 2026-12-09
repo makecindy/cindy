@@ -118,5 +118,10 @@ export function createMaintenanceDrain(
 export function hostMaintenanceSources(
   sources: Omit<MaintenanceActivity, 'ghost' | 'slot'>,
 ): MaintenanceActivity {
-  return { ...sources, ghost: () => null, slot: () => null };
+  return {
+    ...sources,
+    terminal: () => sources.terminal() || null,
+    ghost: () => null,
+    slot: () => null,
+  };
 }

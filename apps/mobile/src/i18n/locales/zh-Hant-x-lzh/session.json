@@ -782,6 +782,7 @@
     "legacyPlanRecovery": "此機暫不支援於計畫模式下復原待遣之訊。請闔計畫模式，或更新機上之 Cindy 後再試",
     "creationRecoveryRequired": "請先重試立差事，再刪首訊；此訊尚存後續諸訊所需之差事復原資訊。",
     "confirmationRequired": "此機暫不能確認是否收得此訊。請核對訊之記錄，或更新機上之 Cindy 後再試。",
+    "maintenanceRetry": "主機將修，稿已留存，請稍後再試。",
     "profileInUseByDesktop": "此資料為獨行之 Cindy 電腦端所用。先退其程，再傳訊。",
     "taskInactive": "此差事今不能收訊。",
     "inputNotSupported": "此機尚不能向此差事傳此類之訊。",

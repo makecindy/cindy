@@ -784,6 +784,7 @@
     "legacyPlanRecovery": "Komputer ini belum bisa memulihkan pesan tersimpan dalam mode rencana. Matikan mode rencana, atau perbarui Cindy di komputer lalu coba lagi",
     "creationRecoveryRequired": "Coba lagi membuat sesi ini sebelum menghapus pesan pertamanya; pesan itu menyimpan info pemulihan untuk pesan berikutnya.",
     "confirmationRequired": "Komputer ini belum bisa memastikan pesannya diterima. Periksa riwayat pesan, atau perbarui Cindy di komputer lalu coba lagi.",
+    "maintenanceRetry": "Host sedang bersiap untuk pemeliharaan. Draf Anda disimpan. Coba lagi nanti.",
     "profileInUseByDesktop": "Data ini sedang dipakai aplikasi Cindy desktop yang berjalan sendiri. Tutup aplikasi itu, lalu kirim lagi.",
     "taskInactive": "Tugas ini belum bisa menerima pesan saat ini.",
     "inputNotSupported": "Komputer ini tidak mendukung pengiriman jenis pesan ini ke tugas.",

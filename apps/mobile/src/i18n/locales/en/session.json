@@ -782,6 +782,7 @@
     "legacyPlanRecovery": "This computer cannot restore saved messages in Plan mode. Turn off Plan mode or update Cindy on the computer, then retry.",
     "creationRecoveryRequired": "Retry creating this task before deleting its first message. That message keeps the recovery details for your later messages.",
     "confirmationRequired": "This computer cannot confirm whether the message was received. Check its history or update Cindy before retrying.",
+    "maintenanceRetry": "The host is preparing for maintenance. Your draft was kept. Please retry later.",
     "profileInUseByDesktop": "This data is in use by the Cindy desktop app running on its own. Quit it, then send again.",
     "taskInactive": "This task cannot receive messages right now.",
     "inputNotSupported": "This computer does not support sending this type of message to the task.",

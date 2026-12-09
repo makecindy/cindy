@@ -32,7 +32,10 @@ test('maintenance treats both unavailable Host plugin activity sources as unknow
   const gate = createMaintenanceDrain(sources, () => {});
   const attempt = gate.prepare(new AbortController().signal);
   assert.equal(await attempt.result, 'deferred');
-  assert.deepEqual(attempt.blockers, [{ category: 'ghost', count: null }, { category: 'slot', count: null }]);
+  assert.deepEqual(attempt.blockers, [
+    { category: 'terminal', count: null }, { category: 'ghost', count: null }, { category: 'slot', count: null },
+  ]);
+  assert.equal(hostMaintenanceSources({ ...idleMaintenanceSources(), terminal: () => 2 }).terminal(), 2);
   assert.equal(gate.closed, false);
   assert.equal(attempt.commitIfDrained(() => assert.fail('must not stop')), false);
 });

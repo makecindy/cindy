@@ -17318,6 +17318,7 @@
       "inputNotSupported": "此机尚不能向此差事传此类之讯。",
       "taskClearedBeforeSend": "差事已清或方清，讯犹存于此机。",
       "invalidInput": "此讯有误，此机未收。",
+      "maintenanceRetry": "主机将修，稿已留存，请稍后再试。",
       "profileInUseByDesktop": "此资料为独行之 Cindy 电脑端所用。先退其程，再传讯。",
       "other": "此操作未毕。请稍后再试。",
       "deleteConfirmTitle": "删此讯？",

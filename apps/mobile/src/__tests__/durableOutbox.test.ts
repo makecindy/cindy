@@ -1,7 +1,12 @@
+import fs from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { editedMaintenanceDraft, isMaintenanceDraft, maintenanceDraftText } from '../session/maintenanceOutboxDraft';
 import { DeviceLinkError } from '@cindy/device-link';
 import { describe, expect, it, vi } from "vitest";
 import {
   classifyOutboxCreationFailure,
+  describeOutboxEnqueueRefusal,
   formatRemoteError,
   isAutoRecoveringRemoteError,
   OutboxCreationError,
@@ -397,6 +402,52 @@ it.each([
   expect(deps.enqueue).not.toHaveBeenCalled();
   expect(store.getSnapshot()[0]).toMatchObject({ state: 'failed' });
   expect(store.getSnapshot()[0].historyConfirmation).toBe('unconfirmed');
+});
+
+it('retains the maintenance-refused draft on disk and sends its edits only on manual retry', async () => {
+  const dir = await fs.mkdtemp(path.join(tmpdir(), 'maintenance-mobile-'));
+  const file = (key: string) => path.join(dir, encodeURIComponent(key));
+  const storage = {
+    ...disk(),
+    getAllKeys: async () => (await fs.readdir(dir)).map(decodeURIComponent),
+    getItem: async key => {
+      try { return await fs.readFile(file(key), 'utf8'); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error; }
+    },
+    setItem: (key, value) => fs.writeFile(file(key), value),
+    removeItem: key => fs.rm(file(key), { force: true }),
+  } satisfies OutboxStorage & { data: Map<string, string> };
+  try {
+    const { store, deps } = await setup(storage);
+    const original = message();
+    original.uploads = [{ slot: 0, fileName: 'slot-0.png', name: 'photo.png', kind: 'image', size: 12 }];
+    await store.add(original);
+    const refusal = new Error('[PRECONDITION_FAILED] MAINTENANCE_RETRY: retry later');
+    deps.enqueue.mockRejectedValueOnce(refusal);
+    const runner = createDurableOutboxDelivery({ ...deps, describe: formatRemoteError,
+      isEnqueueRefusal: error => !!describeOutboxEnqueueRefusal(error) });
+    await runner.run();
+    const reopened = await setup(storage);
+    await reopened.runner.run();
+    expect(reopened.deps.enqueue).not.toHaveBeenCalled();
+    const [draft] = reopened.store.getSnapshot();
+    expect(isMaintenanceDraft(draft)).toBe(true);
+    expect(isMaintenanceDraft({ ...draft, historyConfirmation: 'unconfirmed' })).toBe(false);
+    expect(maintenanceDraftText(draft)).toBe(original.item.text);
+    const updated = editedMaintenanceDraft(draft, 'edited while waiting', () => undefined);
+    expect(updated).toHaveProperty('prepared', undefined);
+    expect(updated).toHaveProperty('template', undefined);
+    await reopened.store.update(draft, updated);
+    const [saved] = reopened.store.getSnapshot();
+    expect(saved).toMatchObject({ state: 'failed', item: { clientId: 'id-1', text: 'edited while waiting' },
+      uploads: original.uploads });
+    expect(saved.item.attachmentSlots).toEqual(draft.item.attachmentSlots);
+    await reopened.runner.run();
+    expect(reopened.deps.enqueue).not.toHaveBeenCalled();
+    await reopened.store.update(saved, { state: 'queued', error: undefined });
+    await reopened.runner.run();
+    expect(reopened.deps.enqueue.mock.calls.map(([r]) => [r.item.clientId, r.prepared?.text])).toEqual([['id-1', 'edited while waiting']]);
+  } finally { await fs.rm(dir, { recursive: true, force: true }); }
 });
 
 it('stops at a known refusal and does not dispatch the next message', async () => {
