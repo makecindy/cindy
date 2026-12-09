@@ -88,6 +88,16 @@ describe('plugin delivery contract', () => {
     expect(() => parsePluginCatalogPage({ ...page, removals: [] })).toThrow();
     expect(() => parsePluginCatalogPage({ ...page, counts: { ...page.counts, all: 1 } })).toThrow();
   });
+  it('reads the separate count of marketplace plugins an organization added as a subset of public', () => {
+    const page = { schemaVersion: 2, plugins: [candidate], nextCursor: null,
+      counts: { all: 4, public: 3, organization: 1, personal: 0 } };
+    expect(parsePluginCatalogPage(page).counts).not.toHaveProperty('organizationAdopted');
+    for (const organizationAdopted of [0, 3])
+      expect(parsePluginCatalogPage({ ...page, counts: { ...page.counts, organizationAdopted } }).counts)
+        .toEqual({ ...page.counts, organizationAdopted });
+    for (const organizationAdopted of [-1, 1.5, '1', null, 4])
+      expect(() => parsePluginCatalogPage({ ...page, counts: { ...page.counts, organizationAdopted } })).toThrow();
+  });
   it('reads all eligible public recommendations only with public publisher opt-in', () => {
     const response = { schemaVersion: 2, windowStart: '2026-11-08T08:35:00.000Z', windowEnd: '2026-11-09T08:35:00.000Z', plugins: [candidate] };
     const community = { ...candidate, id: `c${'q'.repeat(24)}`, ghostId: 'community-helper', publisherKind: 'personal' };

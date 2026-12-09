@@ -5169,6 +5169,34 @@ describe('PluginMarketService migration and defaultInstall', () => {
       .toEqual([['cindy-test', 'public', null, true]]);
   });
 
+  it('keeps the organization-added count next to the scope counts and deducts installed ones from it', async () => {
+    const adopted = summary({ publisherKind: 'official', organizationAdopted: true });
+    const other = summary({ id: `c${'b'.repeat(24)}`, ghostId: 'other-added', publisherKind: 'official', organizationAdopted: true });
+    const plain = summary({ id: `c${'d'.repeat(24)}`, ghostId: 'plain-helper', publisherKind: 'official' });
+    const h = harness([adopted, other, plain]);
+    const serverPage = async () => ({ ...(await h.api.catalog({ scope: 'organization' })), plugins: [adopted, other],
+      counts: { all: 3, public: 3, organization: 0, personal: 0, official: 3, community: 0, organizationAdopted: 2 } });
+    const first = await serverPage();
+    h.api.catalog.mockClear();
+    h.api.catalog.mockResolvedValue(first);
+    const team = await h.service.query({ scope: 'organization', limit: 10 });
+    expect(team.items.map(item => item.ghostId)).toEqual(['cindy-test', 'other-added']);
+    expect(team.counts).toMatchObject({ all: 3, public: 3, organization: 0, organizationAdopted: 2, custom: 0 });
+
+    runtime.ghosts = [{ ...ghostEntry(adopted.ghostId), namespace: null }];
+    h.ledger.upsertInstallation(recordForTest(adopted, { namespace: null }));
+    const remaining = await h.service.query({ scope: 'organization', limit: 10, excludeInstalled: true });
+    expect(remaining.items.map(item => item.ghostId)).toEqual(['other-added']);
+    expect(remaining.counts).toMatchObject({ all: 2, public: 2, official: 2, organization: 0, organizationAdopted: 1 });
+
+    const older = { ...first.counts, organizationAdopted: undefined };
+    delete older.organizationAdopted;
+    h.api.catalog.mockResolvedValue({ ...first, plugins: [], counts: older });
+    const olderServer = await h.service.query({ scope: 'organization', limit: 10, excludeInstalled: true });
+    expect(olderServer.counts).toMatchObject({ all: 2, public: 2, organization: 0 });
+    expect(olderServer.counts).not.toHaveProperty('organizationAdopted');
+  });
+
   it('does not re-enable an installed defaultInstall package disabled by the user', async () => {
     const item = summary({ defaultInstall: true });
     runtime.ghosts = [

@@ -1993,8 +1993,10 @@ export class PluginMarketService {
       const visible = owner ? visiblePluginsForOwner(owner, page.plugins) : page.plugins.filter(item => item.scope === 'public');
       if (scope !== 'custom') items.push(...visible.map(plugin => this.toItem(plugin, local)).filter(item => !input.excludeInstalled || !isInstalled(item)));
       if (includeCounts && page.counts) {
+        const publicCounts = { ...page.counts };
+        delete publicCounts.organizationAdopted;
         const queryCounts: PluginMarketCounts = !owner || owner.mode !== 'cloud'
-          ? { ...page.counts, all: page.counts.public + custom.length, organization: 0, personal: 0, custom: custom.length }
+          ? { ...publicCounts, all: page.counts.public + custom.length, organization: 0, personal: 0, custom: custom.length }
           : { ...page.counts, custom: custom.length, all: page.counts.all + custom.length };
         counts = queryCounts;
         if (input.excludeInstalled && owner) {
@@ -2012,6 +2014,7 @@ export class PluginMarketService {
                 queryCounts[plugin.scope]--; queryCounts.all--;
                 const group = pluginCatalogPublisherGroup(plugin.scope, plugin.publisherKind);
                 if (group && queryCounts[group] !== undefined) queryCounts[group]--;
+                if (plugin.organizationAdopted && queryCounts.organizationAdopted !== undefined) queryCounts.organizationAdopted--;
               }
             };
             if (page.legacyQueryPlugins) {
@@ -2025,7 +2028,8 @@ export class PluginMarketService {
                 for (const row of result.results) if (row.status === 'available' && row.matchesQuery) deduct(row.plugin);
               }
             }
-            if (Object.values(queryCounts).some(value => value < 0) || (queryCounts.official ?? 0) + (queryCounts.community ?? 0) > queryCounts.public)
+            if (Object.values(queryCounts).some(value => value < 0) || (queryCounts.official ?? 0) + (queryCounts.community ?? 0) > queryCounts.public
+              || (queryCounts.organizationAdopted ?? 0) > queryCounts.public)
               throwIpcError('PLUGIN_LIST_CHANGED', 'Plugin query changed while counting installed matches');
           }
         }
