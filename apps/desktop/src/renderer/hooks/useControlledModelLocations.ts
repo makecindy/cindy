@@ -52,6 +52,7 @@ import {
 } from '@/lib/remoteCatalogSnapshot';
 
 const EMPTY_LOCATIONS: ControlledModelLocation[] = [];
+const DETACH_GRACE_MS = 5_000;
 
 type DeviceLinkApi = NonNullable<NonNullable<typeof window.electronAPI>['deviceLink']>;
 
@@ -162,6 +163,7 @@ function createEntry(
   let supported = false;
   let hasResolved = false;
   let detached = false;
+  let detachTimer: ReturnType<typeof setTimeout> | null = null;
   let lastConfirmedAt = 0;
   let completeLocations: ControlledModelLocation[] = [];
   let sourceIds = new Set<string>();
@@ -190,7 +192,23 @@ function createEntry(
     notify();
   };
 
+  const clearDetachTimer = (): void => {
+    if (detachTimer !== null) {
+      clearTimeout(detachTimer);
+      detachTimer = null;
+    }
+  };
+
+  const performDetach = (): void => {
+    clearDetachTimer();
+    revision += 1;
+    queuedRequest = null;
+    detached = true;
+    detachListeners?.();
+  };
+
   const resetLocalState = (): void => {
+    clearDetachTimer();
     revision += 1;
     activeRequest = null;
     queuedRequest = null;
@@ -342,7 +360,9 @@ function createEntry(
     } finally {
       if (activeRequest === request) {
         activeRequest = null;
-        if (queuedRequest !== null && subscribers.size > 0) {
+        if (subscribers.size === 0 && detachTimer !== null) {
+          performDetach();
+        } else if (queuedRequest !== null && subscribers.size > 0) {
           const next = queuedRequest;
           queuedRequest = null;
           void refresh(next);
@@ -393,6 +413,10 @@ function createEntry(
   };
 
   const revalidate = (refreshCachedRoutes: RefreshRequest['refreshCachedRoutes'] = 'none'): void => {
+    if (subscribers.size === 0) {
+      performDetach();
+      return;
+    }
     const next: RefreshRequest = { destructive: false, refreshCachedRoutes };
     if (activeRequest !== null) {
       queuedRequest = mergeRefreshRequest(queuedRequest, next);
@@ -403,6 +427,11 @@ function createEntry(
 
   const reload = (catalogChanged = false, receivedChangeSequence?: number): void => {
     invalidate(catalogChanged, receivedChangeSequence);
+    if (subscribers.size === 0) {
+      hasResolved = false;
+      performDetach();
+      return;
+    }
     const next: RefreshRequest = { destructive: true, refreshCachedRoutes: 'none' };
     if (activeRequest !== null) {
       queuedRequest = mergeRefreshRequest(queuedRequest, next);
@@ -530,7 +559,12 @@ function createEntry(
       setCurrent(EMPTY_LOCATIONS);
     });
     const reloadLocalSource = (): void => {
-      if (!isDataOwnerGenerationCurrent(owner) || selfDeviceIds.size === 0) return;
+      if (!isDataOwnerGenerationCurrent(owner)) return;
+      if (subscribers.size === 0) {
+        reload(true);
+        return;
+      }
+      if (selfDeviceIds.size === 0) return;
       if (!supported || [...selfDeviceIds.keys()].some((id) => sourceIds.has(id))) reload(true);
     };
     const projectLocalRemoteEngines = (list: readonly unknown[]): string => JSON.stringify(
@@ -549,7 +583,12 @@ function createEntry(
       })
       .catch(() => undefined);
     const reloadLocalPluginEngines = (list?: readonly unknown[]): void => {
-      if (!isDataOwnerGenerationCurrent(owner) || selfDeviceIds.size === 0) return;
+      if (!isDataOwnerGenerationCurrent(owner)) return;
+      if (subscribers.size === 0) {
+        performDetach();
+        return;
+      }
+      if (selfDeviceIds.size === 0) return;
       if (Array.isArray(list)) {
         const nextProjection = projectLocalRemoteEngines(list);
         if (lastLocalRemoteProjection !== undefined && nextProjection === lastLocalRemoteProjection) return;
@@ -603,6 +642,7 @@ function createEntry(
       const wasEmpty = subscribers.size === 0;
       subscribers.add(listener);
       if (wasEmpty) {
+        clearDetachTimer();
         const currentRoutedGen = getRoutedProviderGeneration(deviceId);
         if (entry.routedGen !== currentRoutedGen) {
           resetLocalState();
@@ -620,10 +660,15 @@ function createEntry(
       return () => {
         subscribers.delete(listener);
         if (subscribers.size === 0) {
-          revision += 1;
-          queuedRequest = null;
-          detached = true;
-          detachListeners?.();
+          if (hasResolved && globalCatalogPushWatchers > 0) {
+            clearDetachTimer();
+            detachTimer = setTimeout(() => {
+              detachTimer = null;
+              if (subscribers.size === 0) performDetach();
+            }, DETACH_GRACE_MS);
+          } else {
+            performDetach();
+          }
         }
       };
     },

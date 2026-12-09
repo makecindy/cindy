@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
-import { DL_REMOTE_TERMINAL_CHANNEL, DeviceLinkError, FILE_PEER_CHANNEL, ProviderShareScopeChangedError, isRemoteUtilityCancelInvoke, parseProviderSharePeer, providerShareHostPeer, type DeviceLinkClient, type InvokeResultPayload } from '@cindy/device-link';
+import { DL_REMOTE_TERMINAL_CHANNEL, DL_VOICE_CALL_CHANNEL, DeviceLinkError, FILE_PEER_CHANNEL, ProviderShareScopeChangedError, isRemoteUtilityCancelInvoke, parseProviderSharePeer, providerShareHostPeer, type DeviceLinkClient, type InvokeResultPayload } from '@cindy/device-link';
 import { routeSessionPeers, type AgentNetSessionLinks } from '@cindy/agent-net';
 import { ServerApiError } from '../../serverApiClient';
 import { ensureInvokeLinkReady, invokeWithClosedLinkRecovery } from '../linkRecovery';
@@ -29,7 +29,7 @@ type PeerInvoke = (peer: string, channel: string, args: unknown[]) => Promise<un
 function loadAdapters(overrides: Record<string, unknown>) {
   const epochs = overrides.openLinkCloseEpochs as Map<string, number> ?? new Map<string, number>();
   const dependencies = {
-    DeviceLinkError, ServerApiError, DL_REMOTE_TERMINAL_CHANNEL, FILE_PEER_CHANNEL,
+    DeviceLinkError, ServerApiError, DL_REMOTE_TERMINAL_CHANNEL, DL_VOICE_CALL_CHANNEL, FILE_PEER_CHANNEL,
     isRemoteUtilityCancelInvoke, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
     parseProviderSharePeer, providerShareHostPeer,
     isLiveShareCatalogRead,
@@ -576,7 +576,7 @@ it.each([
     const epochs = new Map<string, number>();
     let onlineWaitCount = 0;
     const dependencies = {
-      DeviceLinkError, ServerApiError, DL_REMOTE_TERMINAL_CHANNEL, FILE_PEER_CHANNEL,
+      DeviceLinkError, ServerApiError, DL_REMOTE_TERMINAL_CHANNEL, DL_VOICE_CALL_CHANNEL, FILE_PEER_CHANNEL,
       isRemoteUtilityCancelInvoke, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
       parseProviderSharePeer, providerShareHostPeer,
       parseProviderShareAgentDeviceId: () => null,
@@ -772,7 +772,7 @@ it.each(['revoked', 'closed', 'valid'] as const)(
     const epochs = new Map<string, number>();
     let authorized = true;
     const dependencies = {
-      DeviceLinkError, ServerApiError, DL_REMOTE_TERMINAL_CHANNEL, FILE_PEER_CHANNEL,
+      DeviceLinkError, ServerApiError, DL_REMOTE_TERMINAL_CHANNEL, DL_VOICE_CALL_CHANNEL, FILE_PEER_CHANNEL,
       isRemoteUtilityCancelInvoke, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
       parseProviderSharePeer, providerShareHostPeer,
       parseProviderShareAgentDeviceId: () => null,
@@ -885,7 +885,7 @@ it.each(['both-valid', 'first-revoked', 'both-revoked'] as const)(
     const epochs = new Map<string, number>();
     let waitCalls = 0;
     const dependencies = {
-      DeviceLinkError, ServerApiError, DL_REMOTE_TERMINAL_CHANNEL, FILE_PEER_CHANNEL,
+      DeviceLinkError, ServerApiError, DL_REMOTE_TERMINAL_CHANNEL, DL_VOICE_CALL_CHANNEL, FILE_PEER_CHANNEL,
       isRemoteUtilityCancelInvoke, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
       parseProviderSharePeer, providerShareHostPeer,
       parseProviderShareAgentDeviceId: () => null,
@@ -1026,7 +1026,7 @@ it.each(['open-revoked', 'invoke-revoked', 'valid'] as const)(
 
     const epochs = new Map<string, number>();
     const dependencies = {
-      DeviceLinkError, ServerApiError, DL_REMOTE_TERMINAL_CHANNEL, FILE_PEER_CHANNEL,
+      DeviceLinkError, ServerApiError, DL_REMOTE_TERMINAL_CHANNEL, DL_VOICE_CALL_CHANNEL, FILE_PEER_CHANNEL,
       isRemoteUtilityCancelInvoke, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
       parseProviderSharePeer, providerShareHostPeer,
       parseProviderShareAgentDeviceId: () => null,
@@ -1104,3 +1104,22 @@ it.each(['open-revoked', 'invoke-revoked', 'valid'] as const)(
     }
   },
 );
+
+it('refuses to reopen a closed link for remote voice call end cleanup', async () => {
+  const openRemoteLink = vi.fn();
+  const invoke = vi.fn();
+  const remoteInvoke = loadRemoteInvoke({
+    openRemoteLink,
+    client: {
+      isLinkReady: () => false,
+      needsLinkRecovery: () => true,
+      invoke,
+    },
+  });
+
+  await expect(
+    remoteInvoke('peer-voice', DL_VOICE_CALL_CHANNEL, [{ op: 'end', callId: 'call-1' }]),
+  ).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+  expect(openRemoteLink).not.toHaveBeenCalled();
+  expect(invoke).not.toHaveBeenCalled();
+});

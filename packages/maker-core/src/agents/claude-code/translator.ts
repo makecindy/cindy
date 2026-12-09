@@ -55,6 +55,7 @@ export interface TurnState {
   subagentTasks?: Map<string, { startedAt: number; taskId?: string }>;
   messageIdBySegment?: Map<string, string>;
   assistantOnlyUsage?: Set<string>;
+  mainAssistantCachePresence?: { segmentId: string; read: boolean; create: boolean };
   text: string;
   toolUses: number;
   apiCalls: number;
@@ -407,6 +408,7 @@ function resetTurnState(turn: TurnState): void {
   turn.subagentTasks?.clear();
   turn.messageIdBySegment?.clear();
   turn.assistantOnlyUsage?.clear();
+  turn.mainAssistantCachePresence = undefined;
   turn.text = '';
   turn.toolUses = 0;
   turn.apiCalls = 0;
@@ -1494,6 +1496,16 @@ function handleAssistant(
         'output_tokens',
         'cache_read_input_tokens',
       ].every((field) => Object.prototype.hasOwnProperty.call(rawAssistantUsage, field));
+      if (!parentToolUseId && assistantRequestId) {
+        const previous = ctx.turn.mainAssistantCachePresence;
+        ctx.turn.mainAssistantCachePresence = {
+          segmentId,
+          read: (previous?.segmentId === segmentId && previous.read)
+            || typeof rawAssistantUsage.cache_read_input_tokens === 'number',
+          create: (previous?.segmentId === segmentId && previous.create)
+            || typeof rawAssistantUsage.cache_creation_input_tokens === 'number',
+        };
+      }
       ctx.tracker.upsertApiCallUsage(
         segmentId,
         {
@@ -2154,6 +2166,28 @@ function handleResult(
     ctx.turn.apiCalls <= 1 && (msg.num_turns ?? 1) <= 1 &&
     turnUsageSegments.length <= 1 && !ctx.rt.generation.sawSubagent &&
     !ctx.turn.sawCompactBoundary && !isEmptyResponseTurn && !isContextOverflowTurn;
+  const mainSegment = sdkSegments.length === 1 && isMainUsageSegmentId(sdkSegments[0]?.id)
+    ? sdkSegments[0] : undefined;
+  const cachePresence = ctx.turn.mainAssistantCachePresence;
+  let lastApiCacheCompletion: { inputTokens: number; cacheReadTokens: number; cacheCreateTokens: number } | undefined;
+  if (resultCanDescribeParentPrompt && ctx.turn.apiCalls === 0
+    && msg.num_turns === 1 && mainSegment && cachePresence && cachePresence.segmentId === mainSegment.id
+    && msg.usage?.input_tokens === mainSegment.inputTokens
+    && msg.usage?.output_tokens === mainSegment.outputTokens) {
+    const read = msg.usage.cache_read_input_tokens;
+    const create = msg.usage.cache_creation_input_tokens;
+    const lateRead = !cachePresence.read && typeof read === 'number' && Number.isFinite(read) && read >= 0
+      ? read : undefined;
+    const lateCreate = !cachePresence.create && typeof create === 'number' && Number.isFinite(create) && create >= 0
+      ? create : undefined;
+    if (lateRead !== undefined || lateCreate !== undefined) {
+      lastApiCacheCompletion = {
+        inputTokens: mainSegment.inputTokens,
+        cacheReadTokens: lateRead ?? mainSegment.cacheReadTokens ?? 0,
+        cacheCreateTokens: lateCreate ?? mainSegment.cacheCreateTokens ?? 0,
+      };
+    }
+  }
   const endSnapshot = ctx.tracker.endTurn(
     resultUsage
       ? {
@@ -2162,6 +2196,7 @@ function handleResult(
           cacheReadTokens: resultUsage.cacheReadTokens,
           cacheCreateTokens: resultUsage.cacheCreateTokens,
           costUsd: msg.total_cost_usd,
+          lastApiCacheCompletion,
           replaceLastApi: resultCanDescribeParentPrompt
             ? (ctx.turn.apiCalls === 1 || undefined)
             : false,

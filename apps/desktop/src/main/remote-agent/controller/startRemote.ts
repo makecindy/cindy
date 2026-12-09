@@ -36,7 +36,11 @@ import { LATEST_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS } from '@modelcont
 import { withTransientRemoteRetry } from '@cindy/maker-shared/device-link-contract';
 import { ACP_SIGN_IN_REQUIRED_MESSAGE } from '@cindy/maker-shared/error-redaction';
 
-import { PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL } from '../../../shared/providerShareCredentialConsent';
+import {
+  PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL,
+  PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE,
+  type SharedProviderCredentialTrustInfo,
+} from '../../../shared/providerShareCredentialConsent';
 import { credentialGrantPermission, type CredentialGrantRecord } from '../executor/credentialGrants';
 import { RemoteExecutor, type ExecutorCaptureHooks } from '../executor/executor';
 import type { PdfTextExtractor } from '../executor/files';
@@ -175,9 +179,11 @@ export interface StartRemoteAgentDeps {
   onRemotePluginEngineReset?(sessionId: string): void;
   webFetch?: GuardedFetch;
   credentialConsent?: {
-    description: string;
+    description: string | ((ownerName?: string) => string);
     grant?: CredentialGrantRecord;
     skip?: () => boolean;
+    trustInfo?: () => SharedProviderCredentialTrustInfo | null;
+    trust?: () => Promise<void>;
   };
   mapEvent?: (kind: RemoteAgentKind) => ((event: AgentEvent) => AgentEvent) | undefined;
   codexPath?: () => string | undefined;
@@ -272,11 +278,26 @@ export function shadowAliases(
 
 const sharedGitCredentials = new GitCredentialHistory();
 
-export function credentialConfirmation(action: ExecutorAction, description: string): LocalConfirmation {
+export function credentialConfirmation(
+  action: ExecutorAction,
+  description: string,
+  trust?: { info: SharedProviderCredentialTrustInfo; onTrustShare: () => Promise<void> },
+): LocalConfirmation {
   return confirmationFor(action, {
     description,
-    metadata: { hostOwnedConfirmation: 'shared_provider_credential' },
-    suggestions: [PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL],
+    metadata: {
+      hostOwnedConfirmation: 'shared_provider_credential',
+      ...(trust
+        ? {
+            sharedProviderOwnerName: trust.info.ownerName,
+            ...(trust.info.providerLabel ? { sharedProviderLabel: trust.info.providerLabel } : {}),
+          }
+        : {}),
+    },
+    suggestions: trust
+      ? [PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL, PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE]
+      : [PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL],
+    ...(trust ? { onTrustShare: trust.onTrustShare } : {}),
   });
 }
 
@@ -530,10 +551,25 @@ async function prepareAndStartRemoteAgentSession(
     },
     ...(deps.extractPdfText ? { extractPdfText: deps.extractPdfText } : {}),
     ...(kind === 'claude-code' && deps.webFetch ? { webFetch: deps.webFetch } : {}),
-    confirm: async (action, signal, credential) =>
-      controller?.confirm(credentialConsent && credential
-        ? credentialConfirmation(action, credentialConsent.description)
-        : approvalConfirmation(action), signal) ?? false,
+    confirm: async (action, signal, credential) => {
+      if (credentialConsent && credential) {
+        const trustInfo = credentialConsent.trustInfo?.() ?? null;
+        const description = typeof credentialConsent.description === 'function'
+          ? credentialConsent.description(trustInfo?.ownerName)
+          : credentialConsent.description;
+        return controller?.confirm(
+          credentialConfirmation(
+            action,
+            description,
+            trustInfo && credentialConsent.trust
+              ? { info: trustInfo, onTrustShare: credentialConsent.trust }
+              : undefined,
+          ),
+          signal,
+        ) ?? false;
+      }
+      return controller?.confirm(approvalConfirmation(action), signal) ?? false;
+    },
     ...(credentialConsent
       ? {
           gitCredentials: sharedGitCredentials,

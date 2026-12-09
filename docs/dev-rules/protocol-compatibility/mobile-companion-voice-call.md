@@ -1,7 +1,7 @@
 # Mobile Companion Realtime Voice Call Protocol Compatibility
 
-**Date:** 2026-11-30 (Updated 2026-12-05: universal task sessions, global voice settings, companion overrides, remote speech/TTS mode, BYOK `gemini-live`, voice call opening prompt cue/greeting, and append-only v3 transparent 2-tier recommended realtime defaults + Custom mode)
-**Scope:** Mobile voice calls (companions and ordinary local tasks; realtime and speech/TTS modes) over Device-Link (official + self-hosted relay) and Agent-Net encrypted peer sessions.
+**Date:** 2026-11-30 (Updated 2026-12-09: Desktop → Desktop same-account remote voice calls over the existing wire protocol; prior 2026-12-05 update: universal task sessions, global voice settings, companion overrides, remote speech/TTS mode, BYOK `gemini-live`, voice call opening prompt cue/greeting, and append-only v3 transparent 2-tier recommended realtime defaults + Custom mode)
+**Scope:** Remote voice calls from Mobile or another same-account Desktop (companions and ordinary local tasks; realtime and speech/TTS modes) over Device-Link (official + self-hosted relay) and Agent-Net encrypted peer sessions.
 
 ## Wire Surface
 
@@ -33,12 +33,12 @@
      - `isInteractiveInvoke` returns `true` for live voice ops (`start`/`play-opening-greeting`/`audio`/`finish-utterance`/`set-muted`/`interrupt`/`set-question`/`ping`/`end`), automatically mapping them to Agent-Net's highest-priority `'control'` lane (`agentNetSessionLane`).
      - `bypassInvokeScheduling` returns `true` for `ping`, `interrupt`, and `end` so keepalives, barge-ins, and hangups never queue behind background reads.
      - `AgentNetSessionLinks` excludes ephemeral `audio` and `ping` frames from stale replay on session interruption (`continuable = false`), preventing stale PCM audio from being replayed after a network handover.
-   - Timeout overrides: `start` = 30 s, `audio` / `ping` = 8 s; channel is marked circuit-breaker neutral (`BREAKER_NEUTRAL_INVOKE_CHANNELS`) on both Desktop and Mobile.
+   - Timeout overrides: `start` = 30 s, `audio` / `ping` = 8 s, `read-segment` = 45 s on both Desktop and Mobile (`resolveRemoteInvokeTimeoutMs`); `end` cleanup never reopens a closed link on either platform; channel is marked circuit-breaker neutral (`BREAKER_NEUTRAL_INVOKE_CHANNELS`) on both Desktop and Mobile.
 
 2. **Push event channel:** `device-link:voice:call:event` (`DL_VOICE_CALL_EVENT_CHANNEL`)
    - Payload shape (`RemoteVoiceCallPushPayload`): `{ callId, event }`, carrying `call-record`, `draft`, `utterance`, `realtime-input-start`, `realtime-utterance`, `realtime-thinking`, `realtime-interrupt`, `realtime-audio-chunk` (coalesced 24 kHz mono PCM16, ~100 ms chunks), `realtime-reconnecting`, `realtime-reconnected`, `speaker-filtered`, `error`, and `ended`.
    - `encodePushTransfer` skips synchronous raw-DEFLATE compression for `realtime-audio-chunk` frames so streaming PCM stays low-latency and low-CPU on both Device-Link and Agent-Net.
-   - Mobile `routeFrame` restricts `DL_VOICE_CALL_EVENT_CHANNEL` to same-account peers (`!isScopedPeer`) and dispatches before diagnostic push recording so raw audio and transcripts never enter push logs.
+   - Both Mobile `routeFrame` and Desktop `handleInboundControlFrame` restrict `DL_VOICE_CALL_EVENT_CHANNEL` to same-account non-revoked peers (`!isScopedPeer`) and intercept it before generic push broadcast or diagnostic push recording so raw audio and transcripts never enter push logs or broadcast to unrelated renderers.
 
 Remote speech/TTS keeps playback running through acoustic onset and empty recognition. A finalized non-empty conversational utterance stops the prior reply and starts a new turn. Question-card answers still follow the question-card route.
 
@@ -60,6 +60,9 @@ In speech/TTS mode, the phone and bridge use the same whole-utterance matcher fo
 | Older Mobile (pre-opening-prompt) | New Desktop | Any | Older Mobile ignores append-only `openingGreeting`/`playInteractionSound` response fields and never invokes `play-opening-greeting`; existing calls behave unchanged. |
 | Older Mobile (pre-voice-call) | New Desktop | Any | Older Mobile never invokes `DL_VOICE_CALL_CHANNEL`; zero impact on existing sessions or dictation. |
 | Any | New Desktop | **Unupgraded Self-Hosted Relay** | Relay forwards opaque `invoke` / `push` envelopes blindly without channel inspection; verified via `@cindy/device-link-relay` `interop`. |
+| New Desktop (`DesktopRemoteVoiceClient`) | New Desktop (`RemoteVoiceCallBridge`) | Official Relay, Self-Hosted Relay, Direct Link, Agent-Net, or `remote-daemon` | Full Desktop → Desktop remote voice call (ordinary tasks and companions, `realtime` and `speech` modes) reusing the existing wire protocol with local speaker filter, dictation suspend/resume, and shared voice lease; Cloud Host (`VOICE_CALL_UNAVAILABLE`) and older Desktop hosts (`CHANNEL_NOT_ALLOWED` / `invalid_request`) classify cleanly as `unsupportedHost`. |
+
+Desktop hosts optionally advertise 'submitRetainedText: true' in the call start response. A desktop caller may then send 'submit-turn' with its active call ID, an input ID and bounded text to recover a retained transcript. The host checks call ownership and routes the text within its current voice mode. Older hosts keep the retained draft visible with an upgrade prompt and receive no new operation. Older callers ignore the capability.
 
 ## Cold-Update Boundary & Rollout Order
 

@@ -125,7 +125,8 @@ describe('MCP App result PR associations after backfill', () => {
     await write(completed(url(1)));
     expect(await refs()).toEqual([1]);
     expect(h.changed).toHaveBeenCalledTimes(1);
-    expect(h.changed).toHaveBeenLastCalledWith('task');
+    expect(h.changed.mock.lastCall?.[0]).toBe('task');
+    expect(h.changed.mock.lastCall?.[1] === client).toBe(true);
     await write(completed(`Completed: ${url(1)}`));
     expect(h.changed).toHaveBeenCalledTimes(1);
     expect(h.broadcast).toHaveBeenCalledWith('local-db:messages:created',

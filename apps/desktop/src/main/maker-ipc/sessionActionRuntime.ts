@@ -9,12 +9,14 @@ interface StoredSession {
   sdkSessionId: string | null;
   agentDeviceId?: string | null;
   remoteHostId?: string | null;
+  clearedAt?: number | null;
 }
 
 export function createSessionActionRuntime<Row extends StoredSession, Live>(deps: {
   getLive(sessionId: string): Live | undefined;
   load(sessionId: string): Promise<Row | undefined>;
   ownerGeneration(): number;
+  hasPendingMessageRewind(sessionId: string, clearedAt: number | null): Promise<boolean>;
   resume(sessionId: string, row: Row, assertCurrent: () => void): Promise<Live>;
   close(sessionId: string, live: Live): Promise<void>;
   holdsPendingRewind(live: Live): boolean;
@@ -45,6 +47,11 @@ export function createSessionActionRuntime<Row extends StoredSession, Live>(deps
       if (action === 'rewind' && row.agentKind === 'acp') return null;
       if (!row.sdkSessionId || row.sdkSessionId === '<pending>') {
         if (action === 'rewind' && row.agentKind === 'cc') return null;
+        if (action === 'rewind' && row.sdkSessionId === null && (row.agentKind === 'codex' || row.agentKind === 'pi')) {
+          const pendingRewind = await deps.hasPendingMessageRewind(sessionId, row.clearedAt ?? null);
+          assertCurrent();
+          if (pendingRewind) return null;
+        }
         throwIpcError('PRECONDITION_FAILED', 'Task has no native history to restore');
       }
       const resumed = await deps.resume(sessionId, row, assertCurrent);

@@ -13,6 +13,12 @@ export interface HostChannelDef {
   readonly ownerBound?: boolean;
 }
 
+export const HOST_IM_STATUS_ROUTES = {
+  telegram: { desktopChannel: 'telegramBot:get-status' },
+  feishu: { desktopChannel: 'feishuBot:get-state' },
+  discord: { desktopChannel: 'discordBot:get-status' },
+} as const;
+
 export const HOST_BROWSER_SETTINGS_ACTIONS = {
   'get-state': 'getState', 'set-kind': 'setKind', 'set-use-real-profile': 'setUseRealProfile',
   reset: 'reset', 'get-health': 'getHealth', recover: 'recover',
@@ -324,7 +330,8 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     desktopChannel: 'maker:agent:status',
     webPath: 'maker.agent.getStatus',
     hostPath: '/api/agents/status',
-    body: ([agentKind]) => ({ agentKind }),
+    body: ([agentKind, options]) => (options && typeof options === 'object' && (options as { binaryOnly?: unknown }).binaryOnly === true
+      ? { agentKind, binaryOnly: true } : { agentKind }),
   },
   {
     desktopChannel: 'maker:auth:trigger-login',

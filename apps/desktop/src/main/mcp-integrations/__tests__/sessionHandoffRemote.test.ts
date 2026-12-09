@@ -7,9 +7,10 @@ import {
   type InvokeResultPayload,
 } from '@cindy/device-link';
 import { creationOperation } from '../../../shared/remoteSessionCreation.js';
-import { createRemoteSessionHandoff } from '../sessionHandoffRemote.js';
-import { releaseRemoteTaskActionReceipt, validateRemoteTaskActionReceipt } from '../../maker-ipc/remoteTaskActionReceipt.js';
+import { createRemoteSessionHandoff, LEGACY_TARGET_NEEDS_INBOUND_MESSAGE } from '../sessionHandoffRemote.js';
+import { assertRemoteTaskActionReceiptCurrent, releaseRemoteTaskActionReceipt, renewTaskActionLeases, setTaskActionLeaseTransport, validateRemoteTaskActionReceipt } from '../../maker-ipc/remoteTaskActionReceipt.js';
 import { captureAgentRequest } from '../../maker-ipc/forwardedRequest.js';
+import { admitPluginTaskAction } from '../../maker-ipc/taskActionAuthorization.js';
 import { matchesForwardedRequest } from '../../../shared/forwardedRequest.js';
 
 const issued: string[] = [];
@@ -41,6 +42,69 @@ function setup(outcome: unknown = { ok: true, result: accepted }) {
 }
 
 describe('cross-device send_to_session sender', () => {
+  it('does not write a leased message when the task action loses authorization while waiting to send', async () => {
+    let approved = true;
+    let written = false;
+    const send = createRemoteSessionHandoff({
+      captureAccess: () => () => {},
+      invoke: async (_device, _channel, args, options) => {
+        const wire = args[0] as { action?: string; taskActionReceipt: string };
+        if (wire.action === 'task-action-capability') return { ok: true, result: { taskActionVersion: 1, taskActionLease: 1 } };
+        issued.push(wire.taskActionReceipt);
+        approved = false;
+        options?.preSend?.();
+        written = true;
+        return { ok: true, result: accepted };
+      },
+    });
+    const admission = admitPluginTaskAction({
+      sessionId: undefined, caller: { kind: 'plugin', pluginId: 'fixture', dataOwnerId: 'owner', ownerGeneration: 1 },
+      server: 'cindy_helper', tool: 'send_to_session', args: {},
+    }, () => { if (!approved) throw new Error('Plugin approval revoked'); });
+    if (!admission.ok || !admission.run) throw new Error('Expected plugin admission');
+    const result = await admission.run(() => send({ deviceId: 'mbp', sessionId: 's9' }, {
+      message: 'hi', sender: async () => ({ sessionId: 'me' }),
+    }));
+    expect(result).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+    expect(written).toBe(false);
+    approved = true;
+    await expect(assertRemoteTaskActionReceiptCurrent(issued.at(-1)!)).rejects.toThrow('TASK_ACTION_AUTHORIZATION_EXPIRED');
+  });
+
+  it.each(['send', 'create'] as const)('can revoke a leased %s that timed out before admission', async action => {
+    let authorized = true;
+    let receiptId = '';
+    const deviceId = 'timeout-' + action;
+    const send = createRemoteSessionHandoff({
+      captureAccess: () => () => { if (!authorized) throw new Error('signed out'); },
+      invoke: async (_device, _channel, args) => {
+        const wire = args[0] as { action?: string; taskActionReceipt: string };
+        if (wire.action === 'task-action-capability') {
+          return { ok: true, result: { taskActionVersion: 1, taskActionLease: 1, ordinaryCreateVersion: 1 } };
+        }
+        receiptId = wire.taskActionReceipt;
+        issued.push(receiptId);
+        throw Object.assign(new DeviceLinkError('INVOKE_TIMEOUT', 'timed out before admission'), { inFlight: true });
+      },
+    });
+    const updateLease = vi.fn(async (_device: string, request: Record<string, unknown>): Promise<InvokeResultPayload> =>
+      ({ ok: true, result: { unknown: request.renew } }));
+    try {
+      expect(await send({ deviceId, sessionId: 'b79f8186-1a97-4bcf-98e7-43048c9ecfb4' }, {
+        message: 'hi', sender: async () => ({ sessionId: 'me' }),
+        ...(action === 'create' ? { create: async () => ({ permissionMode: 'ask' as const }) } : {}),
+      })).toMatchObject({ ok: false, errorCode: 'DELIVERY_UNKNOWN' });
+      setTaskActionLeaseTransport(updateLease);
+      await renewTaskActionLeases();
+      expect(updateLease).toHaveBeenCalledWith(deviceId, { action: 'task-action-lease', renew: [receiptId], revoke: [] });
+      authorized = false;
+      await renewTaskActionLeases();
+      expect(updateLease).toHaveBeenCalledWith(deviceId, { action: 'task-action-lease', renew: [], revoke: [receiptId] });
+    } finally {
+      setTaskActionLeaseTransport(null);
+    }
+  });
+
   it.each(['probe-return', 'probe-throw', 'create-return'] as const)(
     'classifies creation failure at the actual send phase (%s)', async phase => {
       const failure = { ok: false as const, error: { code: 'IPC_ERROR' as const, message: 'Error: [PRECONDITION_FAILED] Task visibility is not ready' } };
@@ -290,6 +354,33 @@ describe('cross-device send_to_session sender', () => {
       [{ sessionId: 's9', message: 'hi', sender: { sessionId: 'me', title: 'T' }, taskActionReceipt: expect.any(String) }],
       { preSend: expect.any(Function) },
     );
+  });
+
+  function oneWay(capability: Record<string, number>) {
+    const invoke = vi.fn(async (_device: string, _channel: string, args: unknown[]): Promise<InvokeResultPayload> => {
+      if ((args[0] as { action?: string }).action === 'task-action-capability') return { ok: true, result: capability };
+      issued.push((args[0] as { taskActionReceipt: string }).taskActionReceipt);
+      return { ok: true, result: accepted };
+    });
+    const send = createRemoteSessionHandoff({ invoke, captureAccess: () => () => {}, inboundAccessBlock: () => 'remote-control' });
+    return { invoke, send: () => send({ deviceId: 'mbp', sessionId: 's9' }, { message: 'hi', sender: async () => ({ sessionId: 'me', title: 'T' }) }) };
+  }
+
+  it('sends one way under a lease when this computer does not accept replies, and tells the target', async () => {
+    const s = oneWay({ taskActionVersion: 1, taskActionLease: 1 });
+    expect(await s.send()).toEqual({ ...accepted, replyAccess: 'remote-control' });
+    expect(s.invoke.mock.calls[1]![2][0]).toMatchObject({
+      taskActionLease: 1,
+      sender: { sessionId: 'me', title: 'T', replyUnavailable: true },
+    });
+    expect(await validateRemoteTaskActionReceipt('mbp', { receiptId: issued.at(-1)!, sessionId: 'me', targetSessionId: 's9', message: 'hi' }))
+      .toBe(false);
+  });
+
+  it('stops before sending to an older target that would have to call this computer back', async () => {
+    const s = oneWay({ taskActionVersion: 1 });
+    expect(await s.send()).toEqual({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: LEGACY_TARGET_NEEDS_INBOUND_MESSAGE, replyAccess: 'remote-control' });
+    expect(s.invoke).toHaveBeenCalledOnce();
   });
 
   it('says an older computer does not support it instead of failing silently', async () => {

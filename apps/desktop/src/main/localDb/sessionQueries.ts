@@ -1,3 +1,4 @@
+import { localAppToolPolicy } from '../local-agent/visibleSessions.js';
 import { historyCompanionJson, parseHistoryCompanion } from './historyCompanion';
 import { normalizeTaskTags } from '@cindy/maker-shared';
 import { and, desc, eq, inArray, isNotNull, isNull, ne, or, sql, type SQL } from 'drizzle-orm';
@@ -111,7 +112,7 @@ export function projectSessionReadResult(
   row: SessionRowWithCount,
   resolve?: (session: ContextWindowSession) => number | null,
 ) {
-  return sessionToCamel(projectSessionContextWindow(row, resolve));
+  return { ...sessionToCamel(projectSessionContextWindow(row, resolve)), localAppToolPolicy: localAppToolPolicy(row.id) };
 }
 
 export function projectSessionDetail(

@@ -1,3 +1,4 @@
+import { isPluginGroupProviderId } from '../../shared/pluginGroupIdentity.js';
 import type { ProviderManagementReply, ProviderManagementRequest } from '../../shared/providerManagement.js';
 import type { ProviderGroupManagementCommand, ProviderShareManagementCommand } from '../../shared/providerManagement.js';
 import { isProviderManagementRequest } from '../../shared/providerManagement.js';
@@ -18,6 +19,9 @@ export function parseProviderManagementRequest(raw: unknown): ProviderManagement
   if (!isProviderManagementRequest(raw)) throwIpcError('INVALID_PARAMS', 'Invalid provider management request');
   if (raw.action === 'manage-group') {
     const command = parseProviderGroupCommand(raw.command);
+    if ('providerId' in command && isPluginGroupProviderId(command.providerId)) {
+      throwIpcError('UNSUPPORTED_CAPABILITY', 'Plugin engine groups are local computer groups');
+    }
     if (command.action === 'save' || command.action === 'delete') {
       throwIpcError('UNSUPPORTED_CAPABILITY', 'Update the managing computer to save provider groups with conflict checks');
     }

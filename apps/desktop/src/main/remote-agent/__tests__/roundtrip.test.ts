@@ -27,7 +27,7 @@ import type {
 import { AcpAgent, AcpAuthRequiredError, type AcpLineTransport, AgentStartupStoppedError, LOCAL_AGENT_CLIENT, MAIN_OWNED_SEND_CONTEXT, Maker, MakerMemoryManager, Session,
   type CreateSessionOptions, type SessionMeta } from '@cindy/maker-core';
 import { createServer } from 'node:http';
-import { DeviceLinkError, isProviderSharePeer, providerShareHostPeer, REMOTE_AGENT_CHANNEL } from '@cindy/device-link';
+import { DeviceLinkError, isProviderSharePeer, providerShareGuestPeer, providerShareHostPeer, REMOTE_AGENT_CHANNEL } from '@cindy/device-link';
 import { BREAKER_FAILURE_THRESHOLD, BREAKER_PROBE_BACKOFF_BASE_MS } from '@cindy/maker-shared/device-responsiveness';
 import { createResponsivenessTracker, isProviderShareHostProbeEligible, OPEN_LINK_OBSERVATION_CHANNEL } from '../../device-link/responsivenessTracker';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -47,6 +47,7 @@ import {
   type StartRemoteAgentDeps,
 } from '../controller/startRemote';
 import { createRemoteAgentHost, type HostedStartInput, type PluginEngineHostedStartInput } from '../host/runHost';
+import { relayKeyFor, relaySessionIdFor } from '../host/groupRelay';
 import { createNativeHistoryTransfer, NATIVE_HISTORY_CHECKPOINT } from '../nativeHistoryTransfer';
 import { hostedAttachmentPreservation } from '../../maker-host/attachmentPreservation';
 import { hostedStartOptions } from '../host/service';
@@ -64,7 +65,10 @@ import { MAKER_INVOKE } from '../../maker-ipc/channels';
 import { applyLeadVendorOptions, createAcpLeadBriefingHandoff } from '../../maker-ipc/orcaSessionStartOptions';
 import { createGroupFastPolicyStore } from '../../provider-group/fastPolicyStore';
 import { sharedTurnReceipt } from '../sharedTurnValue.js';
-import { PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL } from '../../../shared/providerShareCredentialConsent';
+import {
+  PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL,
+  PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE,
+} from '../../../shared/providerShareCredentialConsent';
 import { DEFAULT_REMOTE_AGENT_LIMITS, type RemoteAgentLimits } from '../../../shared/remoteAgentLimits';
 import { installDesktopInteractionHandler } from '../../maker-ipc/interactionRouter';
 import { sharedTaskRecoveryError } from '../../../shared/sharedTaskRecovery.js';
@@ -1488,6 +1492,103 @@ describe('remote agent round trip', () => {
     }
   });
 
+  it('trusts a shared provider directly from the credential prompt and resumes confirming once untrusted', async () => {
+    const env = path.join(project, '.env');
+    const envLocal = path.join(project, '.env.local');
+    fs.writeFileSync(env, 'SECRET=1');
+    fs.writeFileSync(envLocal, 'SECRET=2');
+    const host = createRemoteAgentHost({
+      isAgentAvailable: () => true,
+      startHosted: async (input) => fakeHostedAgent(input, [env, envLocal]),
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot: hostRoot,
+    });
+    let trusted = false;
+    const trustCalls: number[] = [];
+    const depsFor = () => ({
+      ...makeDeps(host),
+      credentialConsent: {
+        description: (ownerName?: string) => (ownerName ? `Shared by ${ownerName}.` : 'Shared.'),
+        skip: () => trusted,
+        trustInfo: () => ({ ownerName: 'Li Yi', providerLabel: 'Antigravity' }),
+        trust: async () => {
+          trustCalls.push(trustCalls.length + 1);
+          trusted = true;
+        },
+        grant: credentialGrantFor('trust-task', 'share:a'),
+      },
+    });
+    const runTask = async (
+      sessionId: string,
+      decide: (request: InteractionRequest) => InteractionDecision,
+    ) => {
+      const seen: InteractionRequest[] = [];
+      const outputs: string[] = [];
+      const handle = await startRemoteAgentSession('pi', {
+        sessionId,
+        workingDir: project,
+        model: 'spark/qwen',
+        providerId: 'spark',
+        permissionMode: 'bypassPermissions',
+      }, depsFor());
+      try {
+        handle.setInteractionResolver(async (request) => {
+          if (request.kind === 'permission'
+            && request.metadata?.hostOwnedConfirmation === 'shared_provider_credential') {
+            seen.push(request);
+          }
+          return decide(request);
+        });
+        const reader = (async () => {
+          for await (const event of handle.events()) {
+            if (event.type === 'text') {
+              const text = (event.data as { text?: unknown } | null)?.text;
+              if (typeof text === 'string') outputs.push(text);
+            }
+            if (event.type === 'done') return;
+          }
+        })();
+        await handle.send({ type: 'user', content: 'read credentials' });
+        await reader;
+        return { seen, outputs };
+      } finally {
+        await handle.close({ reason: 'navigation' });
+      }
+    };
+    try {
+      const first = await runTask('trust-task', () => ({
+        kind: 'permission',
+        behavior: 'allow',
+        permissionUpdates: [PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE],
+      }));
+      expect(trustCalls).toEqual([1]);
+      expect(first.seen).toHaveLength(1);
+      expect(first.seen[0]).toMatchObject({
+        description: 'Shared by Li Yi.',
+        metadata: {
+          hostOwnedConfirmation: 'shared_provider_credential',
+          sharedProviderOwnerName: 'Li Yi',
+          sharedProviderLabel: 'Antigravity',
+        },
+        suggestions: [PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL, PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE],
+      });
+      expect(first.outputs).toEqual(['credential:200', 'credential:200']);
+
+      const second = await runTask('trust-task-2', () => ({ kind: 'permission', behavior: 'deny' }));
+      expect(second.seen).toHaveLength(0);
+      expect(second.outputs).toEqual(['credential:200', 'credential:200']);
+
+      trusted = false;
+      const third = await runTask('trust-task', () => ({ kind: 'permission', behavior: 'deny' }));
+      expect(third.seen).toHaveLength(2);
+      expect(third.outputs).toEqual(['credential:403', 'credential:403']);
+    } finally {
+      host.dispose();
+    }
+  });
+
   it('runs a turn on the other computer while files, commands and confirmations stay here', async () => {
     const host = createHost();
     const handle = await startRemoteAgentSession('pi', {
@@ -2030,6 +2131,64 @@ describe('a plugin engine of another computer', () => {
     sessionId: 'plugin-task', workingDir: project, model: 'default', providerId: ENGINE, permissionMode: 'default',
   }, makeDeps(host));
 
+  it('declares and starts an offered group-assigned plugin engine for a same-account controller', async () => {
+    const { host, started } = createPluginEngineHost();
+    try {
+      expect(await RemoteAgentRunClient.caps(makeDeps(host).invoke)).toMatchObject({
+        pluginEngines: true, pluginEngineGroupAssigned: true,
+      });
+      const handle = await startRemoteAgentSession('acp', {
+        sessionId: 'group-plugin-task', workingDir: project, model: 'default', providerId: ENGINE, permissionMode: 'default',
+      }, { ...makeDeps(host), groupAssigned: true });
+      try {
+        expect(handle.agentKind).toBe('acp');
+        expect(started).toHaveLength(1);
+        expect(started[0]?.options.providerId).toBe(ENGINE);
+        expect(started[0]?.options.model).toBe('default');
+        expect(started[0]?.guestProvider).toBeUndefined();
+        expect(started[0]?.groupProviderId).toBeUndefined();
+        expect(hostInputs).toHaveLength(0);
+      } finally {
+        await handle.close();
+      }
+    } finally {
+      await host.dispose();
+    }
+  });
+
+  it.each([
+    { name: 'guest', guest: true, controller: CONTROLLER },
+    { name: 'direct share', guest: true, controller: providerShareGuestPeer('share', 'member', 'guest-device') },
+    { name: 'same-account relay', guest: false, controller: CONTROLLER, relay: true },
+    { name: 'guest relay', guest: true, controller: CONTROLLER, relay: true },
+    { name: 'unoffered source', guest: false, controller: CONTROLLER, offered: () => false },
+  ])('rejects group-assigned plugin engines for $name', async ({ guest, controller, relay, offered }) => {
+    const { host, started } = createPluginEngineHost({ guest, offered, hostToolsOnly: true });
+    try {
+      const caps = await host.handle(controller, { op: 'caps' });
+      if (guest) {
+        expect(caps).toMatchObject({ pluginEngines: true });
+        expect(caps).not.toHaveProperty('pluginEngineGroupAssigned');
+      }
+      await expect(host.handle(controller, {
+        op: 'open', runId: randomUUID(), agentKind: 'acp',
+        payload: { json: {
+          sessionId: relay ? relaySessionIdFor(controller, 'group-plugin-task') : 'group-plugin-task',
+          virtualWorkspace: true, groupAssigned: true,
+          ...(relay ? { relay: relayKeyFor(controller) } : {}),
+          options: { model: 'default', providerId: ENGINE },
+          workspace: { workingDir: project, platform: 'darwin', extraDirs: [], writableDirs: [], shell: 'bash', isGitRepo: false },
+          projectFiles: [], ancestorFiles: [], personal: { files: [] }, mcpServers: [],
+        } },
+      })).rejects.toThrow(offered ? 'REMOTE_AGENT_PROVIDER_NOT_ALLOWED' : 'REMOTE_AGENT_UNSUPPORTED');
+      expect(started).toHaveLength(0);
+      expect(hostInputs).toHaveLength(0);
+      expect(host.runCount()).toBe(0);
+    } finally {
+      await host.dispose();
+    }
+  });
+
   const application = {
     mcpName: 'hhh', hostToolsOnly: true, url: 'http://127.0.0.1:1/mcp', token: 'app-fixture',
   };
@@ -2474,6 +2633,9 @@ describe('a plugin engine of another computer', () => {
     ['the other computer cannot run plugin engines for others', { supported: false }, /REMOTE_AGENT_PEER_TOO_OLD/],
   ])('starts nothing when %s', async (_name, options, error) => {
     const { host, started } = createPluginEngineHost(options);
+    if ('supported' in options && options.supported === false) {
+      expect(await host.handle(CONTROLLER, { op: 'caps' })).not.toHaveProperty('pluginEngineGroupAssigned');
+    }
     await expect(start(host)).rejects.toThrow(error);
     expect(started).toHaveLength(0);
     expect(hostInputs).toHaveLength(0);
