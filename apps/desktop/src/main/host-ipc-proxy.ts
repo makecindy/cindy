@@ -447,10 +447,19 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
   return {
     async invoke(entry, args, document) {
       document?.signal.throwIfAborted();
-      const before = { instanceId, owner: deps.readOwner() };
+      const before = { instanceId, owner: { ...deps.readOwner() } };
+      const deliver = (result: unknown) => {
+        if (entry.channel === 'maker:get-context-breakdown') {
+          document?.signal.throwIfAborted();
+          const current = deps.readOwner();
+          if (!current.canEnterApp || !matchesHostIpcOwnerStamp(before.owner, current))
+            throw createIpcError('OWNER_CHANGED', 'The active account changed; try again');
+        }
+        return result;
+      };
       const access = hostIpcAccessForArgs(entry, args);
       try {
-        return await attempt(entry, args, before.owner, document);
+        return deliver(await attempt(entry, args, before.owner, document));
       } catch (error) {
         if (!(error instanceof ReattachNeeded)) throw error;
         if (access !== 'read') {
@@ -467,7 +476,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
           && (attached !== previousInstance || after.ownerGeneration === before.owner.ownerGeneration);
         if (!sameAccount) throw createIpcError('OWNER_CHANGED', 'The active account changed; try again');
         try {
-          return await attempt(entry, args, after, document, attached);
+          return deliver(await attempt(entry, args, after, document, attached));
         } catch (retryError) {
           if (retryError instanceof ReattachNeeded) {
             throw createIpcError('CONNECTION_FAILED', 'Lost the connection to the Host; try again');

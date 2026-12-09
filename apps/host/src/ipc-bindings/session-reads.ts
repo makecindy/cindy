@@ -1,6 +1,7 @@
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { projectSessionBatch, readSessionBatch, resolveSessionReferences } from '../../../desktop/src/main/localDb/sessionBatchReads.js';
+import { readContextBreakdown, type ReadSessionContextBreakdownOptions } from '../../../desktop/src/main/maker-ipc/contextBreakdownReadCore.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { ContextWindowSession } from '../../../desktop/src/shared/sessionContextWindow.js';
 import type { SessionReference } from '../../../desktop/src/shared/sessionReference.js';
@@ -13,6 +14,7 @@ export interface HostSessionReadPorts {
 }
 
 export const SESSION_READ_CHANNELS = [
+  'maker:get-context-breakdown',
   'local-db:sessions:get-many', 'local-db:sessions:resolve-references', 'local-db:sessions:startup-auto-resume-summary',
 ] as const;
 
@@ -22,28 +24,39 @@ function ownerDb(ctx: HostIpcHandlerContext) {
     throwIpcError('PRECONDITION_FAILED', 'The session database is not ready');
   }
   ctx.registerReplyCheck?.(() => getCurrentDbClientSnapshot() === snapshot);
-  return snapshot.client.drizzle;
+  return snapshot.client;
 }
 
 const unique = (value: unknown) => [...new Set(value as string[])];
 
 export function createSessionReadBindings(ports: HostSessionReadPorts) {
   return {
+    'maker:get-context-breakdown': ([id, opts], ctx) =>
+      readContextBreakdown(ownerDb(ctx), id as string, opts as ReadSessionContextBreakdownOptions | undefined),
     async 'local-db:sessions:get-many'([value], ctx) {
       const ids = unique(value);
       if (!ids.length) return [];
-      return projectSessionBatch(await readSessionBatch(ownerDb(ctx), ids), ports.resolveContextWindow);
+      return projectSessionBatch(await readSessionBatch(ownerDb(ctx).drizzle, ids), ports.resolveContextWindow);
     },
     async 'local-db:sessions:resolve-references'([value], ctx) {
       const ids = unique(value);
       if (!ids.length) return [];
-      return resolveSessionReferences(ownerDb(ctx), ids);
+      return resolveSessionReferences(ownerDb(ctx).drizzle, ids);
     },
     'local-db:sessions:startup-auto-resume-summary': () => ports.startupResumeSummary(),
   } satisfies Record<(typeof SESSION_READ_CHANNELS)[number], HostIpcBinding>;
 }
 
 export const SESSION_READS_RESULT_FIELDS = {
+  'maker:get-context-breakdown': {
+    result: { sessionId: 'required', reportedContextTokens: 'required', reportedContextWindow: 'required',
+      estimatedVisibleTokens: 'required', totalBasisTokens: 'required', messageCount: 'required', categories: 'required',
+      topItems: 'required', hasTruncatedToolResults: 'required', hasContextRebuild: 'required', computedAt: 'required' },
+    'result.categories[]': { key: 'required', estimatedTokens: 'required', share: 'required', itemCount: 'required' },
+    'result.topItems[]': { clientId: 'required', category: 'required', role: 'required', label: 'required',
+      preview: 'required', estimatedTokens: 'required', share: 'required', createdAt: 'required',
+      mediaCount: 'optional', truncated: 'optional' },
+  },
   'local-db:sessions:resolve-references': { 'result[]': {
     sessionId: 'required', state: 'required', status: 'optional', title: 'optional', agentKind: 'optional', agentDeviceId: 'optional',
   } satisfies ResultFields<SessionReference> },
