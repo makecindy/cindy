@@ -7,7 +7,7 @@ import { isHostClientMode } from '../host-client-mode.js';
 import { isCindyPersonalRuntime } from '../cindy-make/versionRuntimeIdentity.js';
 import fs from 'node:fs';
 import { ownerScopedPath } from '../dataOwnerPath.js';
-import { recoverWorkspaceMovesAtStartup } from '../workspace-migration/service.js';
+import { recoverDesktopWorkspaceMoves } from './workspaceMoveRecovery.js';
 
 import { createBetterSqliteDatabase } from './betterSqliteFactory';
 import { isSqliteCorruption } from './client/sqliteCorruption.js';
@@ -196,7 +196,7 @@ export async function ensureReady(userId: string): Promise<EnsureReadyResult> {
   );
 
   try {
-    await recoverWorkspaceMovesAtStartup(ownerScopedPath(userDataPath(), userId), startupLease.kind === 'writer');
+    await recoverDesktopWorkspaceMoves(ownerScopedPath(userDataPath(), userId), filePath, startupLease.kind === 'writer');
   } catch (error) {
     releaseSchemaLeasesAfterFailure();
     const reason = error instanceof Error ? error.message : 'WORKSPACE_MOVE_RECOVERY_REQUIRED';

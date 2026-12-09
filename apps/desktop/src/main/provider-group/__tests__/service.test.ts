@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { readTurnUsageResetAt } from '../../goal-host/usageLimit';
 import { createAutomaticContinueEligibility, type CompanionFailoverSnapshot } from '../../maker-ipc/automaticContinueEligibility';
 
-import type { ProviderGroupConfig, ProviderGroupMember } from '../../../shared/providerGroup';
+import { normalizeLocalProviderGroupConfig, type ProviderGroupConfig, type ProviderGroupMember } from '../../../shared/providerGroup';
 import type { ClaudeSubscriptionUsageSnapshot } from '../../../shared/claudeSubscriptionUsage';
 import type { ProviderGroupBinding, ProviderGroupRef } from '../bindings.desktop';
 import type { ProviderGroupDirectory, ResolvedMemberState, ResolvedProviderGroupMember } from '../directory';
@@ -2558,5 +2558,32 @@ describe('unbound remote & plugin-engine provider restart silent wait', () => {
     await pendingTurn;
     expect(h.deps.continueSession).toHaveBeenCalledOnce();
     restarting = false;
+  });
+});
+
+describe('plugin group automatic recovery stays on the assigned computer', () => {
+  const providerId = 'acp-plugin:example:ag';
+  const remoteEngine = 'acp-plugin:_root__example:ag';
+  const remoteKey = 'device:mini:' + remoteEngine;
+  it.each(['back', 'gone'])('does not move an existing native ACP task after a restart (%s)', async outcome => {
+    const h = harness();
+    const cfg = normalizeLocalProviderGroupConfig({ members: [{ kind: 'local' }, { kind: 'device', agentDeviceId: 'mini', providerId: remoteEngine }] }, providerId)!;
+    const row = { agentKind: 'acp' as const, model: 'test', providerId: remoteEngine, agentDeviceId: 'mini', remoteHostId: null, sdkSessionId: 'native' };
+    h.bindings.set('task', { providerId, memberKey: remoteKey, at: 1 });
+    const service = createProviderGroupService({
+      ...h.deps, readGroup: () => cfg, readSessionRow: async () => null,
+      readPluginSessionRow: async () => row, readRemoteSessionRow: async () => row,
+    });
+    await service.beforeSend('task');
+    const signals = { reason: 'acp-auth-required' };
+    expect(service.mayHandleTurnError('task', signals)).toBe(false);
+    await service.onTurnError('task', signals, 1);
+    expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
+    expect(await service.rebalanceSuggestion('task')).toBeNull();
+    h.probe.mockResolvedValue(outcome === 'back' ? 'ok' : 'unavailable');
+    await service.onTurnError('task', { reason: 'remote_agent_restarted' }, 2);
+    expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
+    expect(h.bindings.get('task')?.memberKey).toBe(remoteKey);
+    expect(h.deps.continueSession).toHaveBeenCalledTimes(outcome === 'back' ? 1 : 0);
   });
 });

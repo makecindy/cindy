@@ -12,7 +12,6 @@ import { getDbClient } from '../../localDb/client/current';
 import { makerToDbEngineKind } from '../../../shared/agentKindConversion';
 import { sessions } from '../../localDb/schema';
 import { withSessionRouteLock } from '../../localDb/sessionRouteLock';
-import { retireDeletedPiSubagentState } from '../../localDb/ipc/piSubagentDeletion';
 import { createLogger, maskPath } from '../../logger';
 import { setSessionProvider } from '../../maker-host/session-provider-store';
 import {
@@ -127,30 +126,51 @@ export function createImSessionRepo(
     return workingDir === ns.ensureWorkingDir(botContextId) ? 'dialogue' : 'project';
   }
 
-  async function selectChannelRow(
+  function channelRouteWhere(
+    botContextId: string,
+    userId: string,
+    scopeKey?: string,
+  ) {
+    const markers = ns.extraInsertColumns(botContextId, userId, scopeKey);
+    if (typeof markers.feishuBotAppId === 'string' && typeof markers.feishuOpenId === 'string') {
+      return and(
+        eq(sessions.source, ns.source),
+        eq(sessions.feishuBotAppId, markers.feishuBotAppId),
+        eq(sessions.feishuOpenId, markers.feishuOpenId),
+        typeof markers.imUserId === 'string' ? eq(sessions.imUserId, markers.imUserId) : undefined,
+        eq(sessions.status, 'active'),
+      );
+    }
+    if (typeof markers.imBotContextId === 'string' && typeof markers.imUserId === 'string') {
+      return and(
+        eq(sessions.source, ns.source),
+        eq(sessions.imBotContextId, markers.imBotContextId),
+        eq(sessions.imUserId, markers.imUserId),
+        eq(sessions.status, 'active'),
+      );
+    }
+    return null;
+  }
+
+  async function selectActiveChannelRow(
     botContextId: string,
     userId: string,
     scopeKey?: string,
   ): Promise<typeof sessions.$inferSelect | null> {
     const db = getDbClient().drizzle;
-    if (ns.createTaskOnNew) {
+    const routeWhere = channelRouteWhere(botContextId, userId, scopeKey);
+    if (routeWhere) {
       const rows = await db
         .select()
         .from(sessions)
-        .where(
-          and(
-            eq(sessions.source, ns.source),
-            eq(sessions.imBotContextId, botContextId),
-            eq(sessions.imUserId, userId),
-          ),
-        )
+        .where(routeWhere)
         .orderBy(desc(sessions.createdAt), desc(sessions.id))
         .limit(1);
-      if (rows[0]) return rows[0];
+      if (rows[0]?.status === 'active') return rows[0];
     }
     const legacyId = ns.sessionIdFor(botContextId, userId, scopeKey);
     const rows = await db.select().from(sessions).where(eq(sessions.id, legacyId)).limit(1);
-    return rows[0] ?? null;
+    return rows[0]?.status === 'active' ? rows[0] : null;
   }
 
   return {
@@ -159,7 +179,7 @@ export function createImSessionRepo(
     getDefaultEffortFor: defaultEffortFor,
 
     async peekSession(botContextId, userId, scopeKey) {
-      const row = await selectChannelRow(botContextId, userId, scopeKey);
+      const row = await selectActiveChannelRow(botContextId, userId, scopeKey);
       if (!row) return null;
       return {
         id: row.id,
@@ -181,47 +201,26 @@ export function createImSessionRepo(
       const routeId = ns.sessionIdFor(botContextId, userId, scopeKey);
       const db = getDbClient().drizzle;
       const result = await withSessionRouteLock(routeId, async () => {
-        const row = await selectChannelRow(botContextId, userId, scopeKey);
+        const row = await selectActiveChannelRow(botContextId, userId, scopeKey);
         if (!row) return null;
         const workspaceKind = readWorkspaceKind(
           row.workingDir,
           row.workspaceKind ?? null,
           botContextId,
         );
-        let revivedFrom: string | null = null;
         let workspaceKindCorrected = false;
-        if (row.status !== 'active') {
-          if (row.status === 'deleted') {
-            await retireDeletedPiSubagentState(row.id);
-          }
-          const now = Date.now();
-          await db
-            .update(sessions)
-            .set({
-              status: 'active',
-              userSendAt: now,
-              updatedAt: now,
-              ...correctedWorkspaceKind(botContextId),
-            })
-            .where(eq(sessions.id, row.id));
-          revivedFrom = row.status;
-        } else if (workspaceKind !== null && workspaceKind !== row.workspaceKind) {
+        if (workspaceKind !== null && workspaceKind !== row.workspaceKind) {
           await db
             .update(sessions)
             .set({ ...correctedWorkspaceKind(botContextId), updatedAt: Date.now() })
             .where(eq(sessions.id, row.id));
           workspaceKindCorrected = true;
         }
-        return { row, workspaceKind, revivedFrom, workspaceKindCorrected };
+        return { row, workspaceKind, workspaceKindCorrected };
       });
       if (!result) return null;
       const { row, workspaceKind } = result;
-      if (result.revivedFrom) {
-        log.info(
-          `revived soft-deleted ${ns.source} session id=${row.id} (was ${result.revivedFrom})`,
-        );
-        readImRuntimePorts().sessionCreated(row.id);
-      } else if (result.workspaceKindCorrected) {
+      if (result.workspaceKindCorrected) {
         log.info(`corrected ${ns.source} session workspaceKind id=${row.id} -> ${workspaceKind}`);
         readImRuntimePorts().sessionCreated(row.id);
       }
@@ -289,10 +288,22 @@ export function createImSessionRepo(
     },
 
     async createSession(botContextId, userId, scopeKey, prepared) {
-      const defaults = prepared ?? (await this.prepareNewSession(botContextId, userId, scopeKey));
+      let defaults = prepared ?? (await this.prepareNewSession(botContextId, userId, scopeKey));
       const assertAccount = preparedAccounts.get(defaults) ?? captureChannelAccount();
       assertAccount();
       const db = getDbClient().drizzle;
+      const routeId = ns.sessionIdFor(botContextId, userId, scopeKey);
+      if (defaults.id === routeId) {
+        const priorRows = await db
+          .select({ status: sessions.status })
+          .from(sessions)
+          .where(eq(sessions.id, routeId))
+          .limit(1);
+        assertAccount();
+        if (priorRows[0] && priorRows[0].status !== 'active') {
+          defaults = { ...defaults, id: randomUUID() };
+        }
+      }
       const now = Date.now();
       const initialTitle = ns.defaultTitle(userId);
       let row = defaults;
@@ -311,17 +322,21 @@ export function createImSessionRepo(
         title: initialTitle,
       }, (admitted, assertCurrent) => {
         row = { ...defaults, ...admitted };
-        return withSessionRouteLock(row.id, async () => {
+        return withSessionRouteLock(routeId, async () => {
           assertCurrent();
+          const activeRow = await selectActiveChannelRow(botContextId, userId, scopeKey);
+          if (activeRow) {
+            return { row: activeRow, isFreshInsert: false };
+          }
           const priorRows = await db
             .select({ status: sessions.status })
             .from(sessions)
             .where(eq(sessions.id, row.id))
             .limit(1);
-          if (priorRows[0]?.status === 'deleted') {
-            await retireDeletedPiSubagentState(row.id);
+          if (priorRows[0] && priorRows[0].status !== 'active') {
+            row = { ...row, id: randomUUID() };
           }
-          const isFreshInsert = priorRows.length === 0;
+          const isFreshInsert = !priorRows[0] || priorRows[0].status !== 'active';
           await db
             .insert(sessions)
             .values({
@@ -415,7 +430,7 @@ export function createImSessionRepo(
     },
 
     async createFreshSession(botContextId, userId, scopeKey, prepared, detachBinding) {
-      if (!ns.createTaskOnNew) {
+      if (ns.createTaskOnNew === false) {
         throw new Error(`${ns.source} does not create a new task for /new`);
       }
       const routeId = ns.sessionIdFor(botContextId, userId, scopeKey);
@@ -459,9 +474,11 @@ export function createImSessionRepo(
           const client = getDbClient();
           const now = Date.now();
           const markers = ns.extraInsertColumns(botContextId, userId, scopeKey);
-          const imBotContextId = markers.imBotContextId;
-          const imUserId = markers.imUserId;
-          if (typeof imBotContextId !== 'string' || typeof imUserId !== 'string') {
+          const imBotContextId = typeof markers.imBotContextId === 'string' ? markers.imBotContextId : null;
+          const imUserId = typeof markers.imUserId === 'string' ? markers.imUserId : null;
+          const feishuBotAppId = typeof markers.feishuBotAppId === 'string' ? markers.feishuBotAppId : null;
+          const feishuOpenId = typeof markers.feishuOpenId === 'string' ? markers.feishuOpenId : null;
+          if (!(imBotContextId && imUserId) && !(feishuBotAppId && feishuOpenId)) {
             throw new Error(`${ns.source} fresh-task routing markers are invalid`);
           }
           const result = await client.tx('im.rotateSession', {
@@ -489,8 +506,10 @@ export function createImSessionRepo(
               agentDeviceId: fresh.agentDeviceId ?? null,
               imDefaultRoute: defaultRouteRecordFor(fresh),
               source: ns.source,
-              imBotContextId,
-              imUserId,
+              ...(imBotContextId ? { imBotContextId } : {}),
+              ...(imUserId ? { imUserId } : {}),
+              ...(feishuBotAppId ? { feishuBotAppId } : {}),
+              ...(feishuOpenId ? { feishuOpenId } : {}),
             },
             now,
           });

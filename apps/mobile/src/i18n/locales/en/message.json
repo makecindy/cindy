@@ -600,7 +600,11 @@
   "learning": {
     "memory": "Remembered: {{title}}",
     "skillCreated": "Created skill: {{title}}",
-    "skillUpdated": "Updated skill: {{title}}"
+    "skillUpdated": "Updated skill: {{title}}",
+    "memoryReads_one": "Read {{count}} memory",
+    "memoryReads_other": "Read {{count}} memories",
+    "memoryScopeUser": "About you",
+    "memoryScopeProject": "Project"
   },
   "richAnswer": {
     "send": "Send Message",

@@ -600,7 +600,11 @@
   "learning": {
     "memory": "已记之：{{title}}",
     "skillCreated": "已立技艺：{{title}}",
-    "skillUpdated": "已更技艺：{{title}}"
+    "skillUpdated": "已更技艺：{{title}}",
+    "memoryReads_other": "已阅记忆 {{count}} 则",
+    "memoryScopeUser": "关于君",
+    "memoryScopeProject": "案",
+    "memoryReads_one": "已阅记忆 {{count}} 则"
   },
   "richAnswer": {
     "send": "遣讯",

@@ -1,3 +1,4 @@
+import { isAntigravityProviderId } from './branding.js';
 import { codexScopedQuotaGroupKey, matchCodexBucketEntryForModel, type BucketSnapshotLike } from './codexUsageBuckets.js';
 import {
   effectivePluginWindowMinutes,
@@ -77,6 +78,7 @@ export function quotaUsageBucketKey(
   usage: BalanceAccountUsage | null | undefined,
   model: PluginQuotaModelRef | null | undefined,
   nowMs: number,
+  options?: { strictModelMatch?: boolean; knownMultiPool?: boolean },
 ): string | null {
   const buckets = usage?.codex?.buckets;
   if (buckets && model?.id) {
@@ -85,7 +87,13 @@ export function quotaUsageBucketKey(
   }
   const windows = usage?.plugin?.windows;
   if (!windows?.length) return null;
-  const selected = model ? selectPluginWindowsForModel(windows, model, nowMs, { includeExpired: false }).windows : windows;
+  const selected = model
+    ? selectPluginWindowsForModel(windows, model, nowMs, {
+        includeExpired: false,
+        ...(options?.strictModelMatch ? { strictModelMatch: true } : {}),
+        ...(options?.knownMultiPool ? { knownMultiPool: true } : {}),
+      }).windows
+    : windows;
   const groups = [...new Set(selected.map(quotaWindowGroupKey).filter(Boolean))];
   return groups.length > 0 ? JSON.stringify(['plugin', groups.sort()]) : null;
 }
@@ -246,13 +254,18 @@ function extractWindowsFromUsage(
   usage: BalanceAccountUsage,
   nowMs: number,
   model?: PluginQuotaModelRef | null,
+  knownMultiPool = false,
 ): { windows: QuotaPoolWindow[]; pluginGroupName: string | null; capacityPerGroup: boolean; quotaGroupKey?: string | null; canReadCapacityAmounts?: boolean } {
   const reported = usage.plugin?.windows;
   if (reported?.length) {
     const isLive = (w: PluginQuotaWindow): boolean =>
       finite(w.remainingPercent) && (w.resetsAt === undefined || w.resetsAt > nowMs);
     const selected = model
-      ? selectPluginWindowsForModel(reported, model, nowMs, { strictModelMatch: false, includeExpired: false })
+      ? selectPluginWindowsForModel(reported, model, nowMs, {
+          strictModelMatch: knownMultiPool,
+          includeExpired: false,
+          ...(knownMultiPool ? { knownMultiPool: true } : {}),
+        })
       : { windows: reported, groupName: null };
     const accountWindows = reported.filter(isLive);
     const capacityGroups = accountWindows.map((w) => parsePluginQuotaWindowLabel(w.label).groupName);
@@ -349,7 +362,7 @@ function selectAccountCapacityPair(
 }
 
 export function extractAccountQuotaState(
-  input: Pick<QuotaPoolMemberInput, 'usage' | 'windows' | 'remainingPercent' | 'resetsAtMs' | 'windowMinutes' | 'capacity' | 'capacityGroupName' | 'quotaGroupKey' | 'model'>,
+  input: Pick<QuotaPoolMemberInput, 'family' | 'usage' | 'windows' | 'remainingPercent' | 'resetsAtMs' | 'windowMinutes' | 'capacity' | 'capacityGroupName' | 'quotaGroupKey' | 'model'>,
   nowMs: number,
 ): ExtractedAccountQuotaState | null {
   let rawWindows: QuotaPoolWindow[] = [];
@@ -363,7 +376,7 @@ export function extractAccountQuotaState(
       (w) => finite(w.remainingPercent) && (w.resetsAtMs === null || w.resetsAtMs > nowMs),
     );
   } else if (input.usage) {
-    const extracted = extractWindowsFromUsage(input.usage, nowMs, input.model);
+    const extracted = extractWindowsFromUsage(input.usage, nowMs, input.model, isAntigravityProviderId(input.family));
     rawWindows = extracted.windows;
     pluginGroupName = extracted.pluginGroupName;
     scopedQuotaGroupKey = extracted.quotaGroupKey ?? null;

@@ -114,6 +114,13 @@ import type { TFunction } from 'i18next';
 import { useAuth } from '@/auth/AuthContext';
 import { dismissStackToRoot } from '@/utils/navigationReset';
 import { HomeTeammatesSection, useHomeTeammatesSectionContext } from './HomeTeammatesSection';
+import {
+  createMobileTeammateKeyResolver,
+  collectMobileOrcaLeadFollowingKeys,
+  groupHomeTeammateTasks,
+  mobileSessionIdentityKey,
+  omitClaimedTeammateTasks,
+} from './teammateWorkspaceTasks';
 import { HomeRosterProvider } from './HomeRosterContext';
 import { createDisclosureListCell, DisclosureGroupView, DisclosureItem, ListDisclosureScope, useDisclosurePrepare, useListDisclosureTransition } from './listDisclosureTransition';
 import { DisclosureChevron, StatusSwap } from './listMotion';
@@ -302,8 +309,6 @@ import {
   startHostProjectOrderLoad,
 } from '@/session/remoteProjectOrder';
 import {
-  getActiveOrcaWorkersForLead,
-  indexActiveOrcaWorkersByLead,
   orcaLeadSessionKey,
 } from '@cindy/maker-shared/orca-team';
 import { collectOrcaLeadsWithRunningWorkers, createOrcaWorkerRunningReader } from '@/session/orcaLeadRunning';
@@ -384,6 +389,7 @@ import {
   invalidateRunningSessionScheduleEntries,
   invalidateScheduleIndexForDevice,
   isCurrentSessionScheduleIndex,
+  archivedPageNeedsScheduleHistory,
   loadDeviceSessionScheduleIndex,
   replaceSessionScheduleIndexEntries,
   scheduleIndexSessionIdsForDevice,
@@ -1323,6 +1329,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     if (!homeSyncTargetDeviceIdsRef.current.has(deviceId)) return;
     const pendingSeq = markHomeScheduleIndexDirty(deviceId);
     if (!screenFocusedRef.current || AppState.currentState !== 'active') return;
+    const includeHistory = requestedListFilter === 'archived'
+      && archivedPageNeedsScheduleHistory(deviceId, sessionIds, remoteSessionStore.getHomeSessions());
     const expectedHomeSyncGeneration = options?.homeSyncGeneration
       ?? homeSyncGenerationByDeviceRef.current.get(deviceId);
     if (
@@ -1338,13 +1346,13 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       return loadDeviceSessionScheduleIndex(deviceId, invoke,
         () => screenFocusedRef.current && AppState.currentState === 'active'
           && homeAccountGenerationRef.current === expectedAccountGeneration
-          && isCurrentHomeSyncTarget(deviceId, expectedHomeSyncGeneration));
+          && isCurrentHomeSyncTarget(deviceId, expectedHomeSyncGeneration), includeHistory);
     })
       .then((nextIndex) => {
         if (!nextIndex) return;
         if (homeAccountGenerationRef.current !== expectedAccountGeneration) return;
         if (!isCurrentHomeSyncTarget(deviceId, expectedHomeSyncGeneration)) return;
-        if (!isCurrentSessionScheduleIndex(deviceId, nextIndex)) return;
+        if (!isCurrentSessionScheduleIndex(deviceId, nextIndex, includeHistory)) return;
         const timings = remoteScheduleEventStore.getSnapshot(deviceId).scheduleTimings;
         reconcileMobileScheduleUnreadRuns(deviceId, nextIndex);
         setScheduleIndex((current) => replaceSessionScheduleIndexEntries(
@@ -1358,7 +1366,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       })
       .catch(() => {
       });
-  }, [accountGeneration, invoke, isCurrentHomeSyncTarget, markHomeScheduleIndexDirty]);
+  }, [accountGeneration, invoke, isCurrentHomeSyncTarget, markHomeScheduleIndexDirty, requestedListFilter]);
 
   const hydrateDeviceSessionsOnce = useCallback((
     device: DeviceView,
@@ -2653,21 +2661,10 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   }, [messageSearchVersion, normalizedSearchQuery, sessions]);
   const messagePreviewIndex = useStableValue(messagePreviewIndexRaw, mapContentEqual);
   const { pendingInteractionIndex, visibleWorkerIds, workerTargets } = useOrcaQuestionRows(sessions, homeStatusVersion);
-  const orcaLeadFollowingKeysRaw = useMemo(() => {
-    const keys = new Set<string>();
-    const workerIndex = indexActiveOrcaWorkersByLead(sessions);
-    for (const session of sessions) {
-      if (session.status !== 'active' || session.orcaRole !== 'lead') continue;
-      const workers = getActiveOrcaWorkersForLead(workerIndex, session);
-      if (workers.some((worker) => scheduleIndex.get(worker.sessionId)?.hasActiveFollowUp === true)) {
-        keys.add(orcaLeadSessionKey(session.id, session.deviceLinkDeviceId));
-        if (session.canonicalDeviceId && session.canonicalDeviceId !== session.deviceLinkDeviceId) {
-          keys.add(orcaLeadSessionKey(session.id, session.canonicalDeviceId));
-        }
-      }
-    }
-    return keys;
-  }, [sessions, scheduleIndex]);
+  const orcaLeadFollowingKeysRaw = useMemo(
+    () => collectMobileOrcaLeadFollowingKeys(sessions, id => scheduleIndex.get(id)?.hasActiveFollowUp === true),
+    [sessions, scheduleIndex],
+  );
   const orcaLeadFollowingKeys = useStableValue(
     orcaLeadFollowingKeysRaw,
     (a, b) => a.size === b.size && [...a].every((key) => b.has(key)),
@@ -2924,10 +2921,77 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const cloudTeammateIds = useMemo(() => new Set(cloudTeammates.actors.filter(actor => actor.kind === 'bot').map(actor => actor.externalId)), [cloudTeammates.actors]);
   const cindyTeammateIds = useMemo(() => new Set(cloudTeammates.cindyIds), [cloudTeammates.cindyIds]);
   const effectiveTeammateFilter = useMemo(() => normalizeTaskTeammateSelection(teammateFilter, cloudTeammateIds, cindyTeammateIds), [teammateFilter, cloudTeammateIds, cindyTeammateIds]);
+  const visibleTeammateRows = useMemo(
+    () =>
+      cloudCompanionRows(
+        teammatesSectionContext.shared?.roster.items ?? [],
+        cloudTeammates.actors,
+        cloudTeammates.deviceNames,
+      ),
+    [teammatesSectionContext.shared?.roster.items, cloudTeammates.actors, cloudTeammates.deviceNames],
+  );
   const teammateOptions = useMemo(() => taskTeammateOptions(
-    cloudCompanionRows(teammatesSectionContext.shared?.roster.items ?? [], cloudTeammates.actors, cloudTeammates.deviceNames),
+    visibleTeammateRows,
     cloudTeammateIds, i18nInstance.language, cindyTeammateIds,
-  ), [teammatesSectionContext.shared?.roster.items, cloudTeammates.actors, cloudTeammates.deviceNames, cloudTeammateIds, i18nInstance.language, cindyTeammateIds]);
+  ), [visibleTeammateRows, cloudTeammateIds, i18nInstance.language, cindyTeammateIds]);
+  const onlineDeviceIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const device of deviceModels) {
+      if (device.state !== 'offline') ids.add(device.deviceId);
+    }
+    return ids;
+  }, [deviceModels]);
+  const visibleGroupRows = teammatesSectionContext.shared?.groups.items ?? [];
+  const teammateTaskGrouping = useMemo(
+    () => {
+      void homeStatusVersion;
+      return groupHomeTeammateTasks({
+        sessions: homeSessions,
+        teammates: visibleTeammateRows,
+        groups: visibleGroupRows,
+        cloudIds: cloudTeammateIds,
+        cindyIds: cindyTeammateIds,
+        signals: {
+          runningSessionIds,
+          getLiveActivity: (sessionId, deviceId) =>
+            liveActivityIndex.get(sessionId) ??
+            remoteSessionStore.getSessionLiveActivity(sessionId, deviceId),
+          hasPendingInteraction: (sessionId) =>
+            (pendingInteractionIndex.get(sessionId) ?? 0) > 0 ||
+            remoteSessionStore.getPendingInteractions(sessionId).length > 0,
+          isDeviceOnline: (deviceId) => onlineDeviceIds.size === 0 || onlineDeviceIds.has(deviceId),
+          isFollowing: (session) => scheduleIndex.get(session.id)?.hasActiveFollowUp === true,
+          inboxContext: { projectAliases, orcaLeadFollowingKeys },
+        },
+        nowMs: inboxNow,
+      });
+    },
+    [
+      homeSessions,
+      visibleTeammateRows,
+      visibleGroupRows,
+      cloudTeammateIds,
+      cindyTeammateIds,
+      runningSessionIds,
+      liveActivityIndex,
+      pendingInteractionIndex,
+      onlineDeviceIds,
+      scheduleIndex,
+      orcaLeadFollowingKeys,
+      projectAliases,
+      homeStatusVersion,
+      inboxNow,
+    ],
+  );
+  const teammateKeyResolver = useMemo(
+    () =>
+      createMobileTeammateKeyResolver({
+        teammates: visibleTeammateRows,
+        cloudIds: cloudTeammateIds,
+        cindyIds: cindyTeammateIds,
+      }),
+    [visibleTeammateRows, cloudTeammateIds, cindyTeammateIds],
+  );
   const contentFilters = useMemo<HomeContentFilters>(() => ({
     hideAutomations,
     hideIm,
@@ -2938,11 +3002,19 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     teammates: effectiveTeammateFilter,
     teammateKey: item => {
       const session = item.session as RemoteSession;
+      const resolved = teammateKeyResolver.resolveKey(session);
+      if (resolved) return resolved;
       const id = taskTeammateId(session);
-      return id ? taskTeammateKey(id, session.deviceLinkDeviceId ?? '', cloudTeammateIds, cindyTeammateIds) : undefined;
+      if (!id) return undefined;
+      const ownerDeviceId = session.createdBySession?.deviceId ?? session.deviceLinkDeviceId ?? '';
+      return taskTeammateKey(id, ownerDeviceId, cloudTeammateIds, cindyTeammateIds);
     },
+    isGroupAssistantSession: item =>
+      teammateTaskGrouping.groupAssistantSessionKeys.has(
+        mobileSessionIdentityKey(item.session as RemoteSession),
+      ),
     vendor: vendorFilter,
-  }), [hideAutomations, hideIm, hideTaskCreated, lastActivityFilter, projectFilter, pluginFilter, effectiveTeammateFilter, cloudTeammateIds, cindyTeammateIds, vendorFilter]);
+  }), [hideAutomations, hideIm, hideTaskCreated, lastActivityFilter, projectFilter, pluginFilter, effectiveTeammateFilter, teammateKeyResolver, teammateTaskGrouping.groupAssistantSessionKeys, cloudTeammateIds, cindyTeammateIds, vendorFilter]);
   const filterTick = useHomeFilterClock(lastActivityFilter !== 'all' && screenFocused);
   const filteredSharedRows = useMemo(
     () => filterSharedHomeRows(sharedGroup.rows, contentFilters, filterTick || Date.now()),
@@ -2953,6 +3025,36 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const filteredHome = useMemo(
     () => applyHomeContentFilters(sharedGroup.home, contentFilters, filterTick || Date.now()),
     [contentFilters, filterTick, sharedGroup.home],
+  );
+  const teammatesSectionVisible = indexedSearch.activeFilterCount === 0 && displayedStatus !== 'archived';
+  const dedupeTeammateTasksInHome =
+    teammatesSectionVisible &&
+    !searchQuery.trim() &&
+    contentFilterCount === 0 &&
+    effectiveTeammateFilter === 'all' &&
+    (visibleTeammateRows.length > 0 || visibleGroupRows.length > 0);
+  const [nestedTaskKeys, setNestedTaskKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const updateNestedTaskKeys = useCallback((next: ReadonlySet<string>) => {
+    setNestedTaskKeys((prev) => {
+      if (prev.size === next.size) {
+        let same = true;
+        for (const key of next) {
+          if (!prev.has(key)) {
+            same = false;
+            break;
+          }
+        }
+        if (same) return prev;
+      }
+      return next;
+    });
+  }, []);
+  const homeForTaskList = useMemo(
+    () =>
+      dedupeTeammateTasksInHome
+        ? omitClaimedTeammateTasks(filteredHome, nestedTaskKeys)
+        : filteredHome,
+    [dedupeTeammateTasksInHome, filteredHome, nestedTaskKeys],
   );
   useEffect(() => {
     if (!screenFocused) return;
@@ -2971,7 +3073,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const inboxSectionsRaw = useMemo(
     () => (taskListMode === 'inbox'
       ? buildInboxHomeSections(
-          filteredHome,
+          homeForTaskList,
           EMPTY_INBOX_COLLAPSED,
           priorityContext,
           inboxNow,
@@ -2980,12 +3082,12 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           inboxCompletePreviewIds,
         )
       : null),
-    [taskListMode, filteredHome, priorityContext, inboxNow, orcaLeadFollowingKeys, projectAliases, inboxCompletePreviewIds],
+    [taskListMode, homeForTaskList, priorityContext, inboxNow, orcaLeadFollowingKeys, projectAliases, inboxCompletePreviewIds],
   );
   const inboxPendingCount = inboxSectionsRaw?.find(section => section.key === 'inbox-inbox')?.data.length ?? 0;
   const sortedHomeSections = useMemo(
     () => {
-      const regular = buildHomeSections(filteredHome, groupByProject, pinnedCollapsed, {
+      const regular = buildHomeSections(homeForTaskList, groupByProject, pinnedCollapsed, {
         groupDevice: groupByDevice,
         pinnedSort,
         pinnedOrder,
@@ -3008,7 +3110,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         : regular;
     },
     [inboxSectionsRaw, inboxCollapsed, displayedManualProjectOrder, displayedProjectOrder,
-      filteredHome, groupByDevice, pinnedSort, pinnedOrder, groupAutomation, groupIm, groupByProject, groupDialogue, pinnedCollapsed,
+      homeForTaskList, groupByDevice, pinnedSort, pinnedOrder, groupAutomation, groupIm, groupByProject, groupDialogue, pinnedCollapsed,
       sortPriorityContext, sortBy, t],
   );
   const collapsedDeviceStatusBySection = useMemo(() => {
@@ -3279,6 +3381,36 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     rememberTask(href);
     guardedPush(href);
   }, [guardedPush, rememberTask, swipeRegistry, t, workerTargets]);
+
+  const homePriorityItemsRef = useRef(homePriorityItems);
+  homePriorityItemsRef.current = homePriorityItems;
+  const openTeammateTask = useCallback((session: RemoteSession) => {
+    const matched = homePriorityItemsRef.current.find(
+      (item) =>
+        item.session.id === session.id &&
+        (item.session.deviceLinkDeviceId ?? '') === (session.deviceLinkDeviceId ?? ''),
+    );
+    if (matched) {
+      openSession(matched);
+      return;
+    }
+    const deviceId =
+      session.deviceLinkDeviceId ?? remoteSessionStore.getSessionDeviceId(session.id);
+    if (!deviceId) {
+      setError(t('devices.list.error.sessionDeviceNotFound'));
+      return;
+    }
+    const resolvedName =
+      session.deviceLinkDeviceName?.trim() ||
+      deviceModels.find((device) => device.deviceId === deviceId)?.name ||
+      '';
+    const hydrated: RemoteSession = {
+      ...session,
+      deviceLinkDeviceId: deviceId,
+      deviceLinkDeviceName: resolvedName,
+    };
+    openSession(toRemoteSessionListItem(hydrated));
+  }, [deviceModels, openSession, t]);
 
   const newSessionTargetRef = useRef({ primaryDevice: home.primaryDevice, newSessionDeviceOptions, selectedDeviceId });
   newSessionTargetRef.current = { primaryDevice: home.primaryDevice, newSessionDeviceOptions, selectedDeviceId };
@@ -4261,11 +4393,17 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           refreshKey={teammatesRefreshKey}
           push={guardedPush}
           swipeRegistry={swipeRegistry}
-          visible={indexedSearch.activeFilterCount === 0 && displayedStatus !== 'archived'}
+          visible={teammatesSectionVisible}
           query={searchQuery}
           showFooter={sharedRows.length === 0 && !isBlockHomeRow(sections[0]?.data[0])}
           runDisclosure={runDisclosure}
           prepareDisclosure={prepareListDisclosure}
+          activeTasksByTeammate={teammateTaskGrouping.byTeammateKey}
+          activeTasksByGroup={teammateTaskGrouping.byGroupId}
+          cloudTeammateIds={cloudTeammateIds}
+          cindyTeammateIds={cindyTeammateIds}
+          onOpenTask={openTeammateTask}
+          onNestedTaskKeys={updateNestedTaskKeys}
         />
         {sharedRows.length > 0 ? <DisclosureItem clip style={styles.projectGroup} testID="home.sharedGroup">
           <HomeReadingRow
@@ -4537,7 +4675,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
                 padding: windowLayout.emptyPadding,
               }}
             />
-          ) : !shouldReplaceListWithSearchResults(searchQuery, indexedSearch.status) && (filteredHome.pinned.length > 0 || hasDeviceSections) ? (
+          ) : !shouldReplaceListWithSearchResults(searchQuery, indexedSearch.status) && (filteredHome.pinned.length > 0 || hasDeviceSections || (dedupeTeammateTasksInHome && nestedTaskKeys.size > 0)) ? (
             null
           ) : showRemoteGuide && home.emptyNoDevice ? (
             <RemoteAccessGuide

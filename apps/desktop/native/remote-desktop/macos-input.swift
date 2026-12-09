@@ -354,6 +354,58 @@ func privacyEventMask() -> CGEventMask {
   return mask
 }
 
+struct LockKeyGate {
+  static let touchIDSubtype: Int16 = 16
+  static let debounce = 0.8
+  static let ackTimeout = 2.0
+  private var lastPress = -Double.infinity
+  private var pendingSince: Double?
+
+  static func isTouchIDTap(rawType: UInt32, subtype: Int16) -> Bool {
+    rawType == PrivacyExtraEvent.systemDefined && subtype == touchIDSubtype
+  }
+
+  mutating func press(now: Double) -> Bool {
+    defer { lastPress = now }
+    guard now - lastPress > Self.debounce else { return false }
+    if pendingSince == nil { pendingSince = now }
+    return true
+  }
+
+  mutating func acknowledge() {
+    pendingSince = nil
+  }
+
+  mutating func takePending() -> Bool {
+    guard pendingSince != nil else { return false }
+    pendingSince = nil
+    return true
+  }
+
+  mutating func overdue(now: Double) -> Bool {
+    guard let since = pendingSince, now - since > Self.ackTimeout else { return false }
+    pendingSince = nil
+    return true
+  }
+}
+
+final class LockKeys {
+  var tap: CFMachPort?
+  var gate = LockKeyGate()
+  private(set) var ended = false
+  private let onFinish: (Bool, Int32) -> Void
+  init(onFinish: @escaping (Bool, Int32) -> Void) {
+    self.onFinish = onFinish
+  }
+  func finish(code: Int32, fallback: Bool = false) {
+    if ended { return }
+    ended = true
+    let shouldLock = fallback || gate.takePending()
+    if let tap = tap { CGEvent.tapEnable(tap: tap, enable: false) }
+    onFinish(shouldLock, code)
+  }
+}
+
 func isPhysicalPrivacyEvent(_ type: CGEventType, _ event: CGEvent) -> Bool {
   if event.getIntegerValueField(.eventSourceUnixProcessID) != 0 { return false }
   let raw = type.rawValue
@@ -402,14 +454,26 @@ struct PrivacyInputGate {
 
 struct AwayInputGate {
   static let scrollPoints = 30.0
+  static let modifiers: CGEventFlags = [.maskCommand, .maskShift, .maskControl, .maskAlternate]
   private var scrollSum = 0.0
   private var scrollStart = -Double.infinity
-  mutating func isPresence(_ type: CGEventType, flags: CGEventFlags, scroll: Double, now: Double) -> Bool {
+  private var heldModifiers: CGEventFlags
+  init(heldModifiers: CGEventFlags = []) {
+    self.heldModifiers = heldModifiers.intersection(Self.modifiers)
+  }
+  mutating func isPresence(
+    _ type: CGEventType, flags: CGEventFlags, scroll: Double, now: Double, autorepeat: Bool = false
+  ) -> Bool {
     switch type {
-    case .keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown:
+    case .keyDown:
+      return !autorepeat
+    case .leftMouseDown, .rightMouseDown, .otherMouseDown:
       return true
     case .flagsChanged:
-      return !flags.intersection([.maskCommand, .maskShift, .maskControl, .maskAlternate]).isEmpty
+      let held = flags.intersection(Self.modifiers)
+      let pressed = !held.subtracting(heldModifiers).isEmpty
+      heldModifiers = held
+      return pressed
     case .scrollWheel:
       if now - scrollStart > 1 { scrollStart = now; scrollSum = 0 }
       scrollSum += abs(scroll)
@@ -1301,6 +1365,7 @@ if CommandLine.arguments == [CommandLine.arguments[0], "--away-guard"] {
     source.resume()
     terminations.append(source)
   }
+  away.gate = AwayInputGate(heldModifiers: CGEventSource.flagsState(.combinedSessionState))
   let mask = privacyEventMask()
   guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap,
     options: .defaultTap, eventsOfInterest: mask, callback: { _, type, event, info in
@@ -1337,7 +1402,8 @@ if CommandLine.arguments == [CommandLine.arguments[0], "--away-guard"] {
         + abs(event.getIntegerValueField(.scrollWheelEventPointDeltaAxis2)))
       let now = ProcessInfo.processInfo.systemUptime
       if PointerNotice.isMove(type) && away.pointer.due(now) { print("pointer"); fflush(stdout) }
-      if away.gate.isPresence(type, flags: event.flags, scroll: scroll, now: now) {
+      let autorepeat = type == .keyDown && event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+      if away.gate.isPresence(type, flags: event.flags, scroll: scroll, now: now, autorepeat: autorepeat) {
         let reason = type == .scrollWheel ? "scroll" : type == .flagsChanged ? "modifier"
           : type == .keyDown ? "key" : "click"
         away.finish(lock: true, reason: reason)
@@ -1369,6 +1435,89 @@ if CommandLine.arguments == [CommandLine.arguments[0], "--away-guard"] {
     if inputCaller.code() == nil { away.finish(lock: true, reason: "main-gone") }
   }
   timer.resume()
+  CFRunLoopRun()
+  exit(0)
+}
+func sessionScreenLocked() -> Bool {
+  (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool == true
+}
+if CommandLine.arguments == [CommandLine.arguments[0], "--lock-keys"] {
+  guard AXIsProcessTrusted() else { print("permission"); fflush(stdout); exit(2) }
+  signal(SIGPIPE, SIG_IGN)
+  let keys = LockKeys { shouldLock, code in
+    if shouldLock {
+      print("fallback-lock"); fflush(stdout)
+      DispatchQueue.global().async { _ = lockOwnedSession(requireCaller: false); exit(code) }
+      return
+    }
+    exit(code)
+  }
+  var terminations: [DispatchSourceSignal] = []
+  for number in [SIGTERM, SIGHUP, SIGINT] {
+    signal(number, SIG_IGN)
+    let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
+    source.setEventHandler { keys.finish(code: 0) }
+    source.resume()
+    terminations.append(source)
+  }
+  var heartbeat = ProcessInfo.processInfo.systemUptime
+  let mask = CGEventMask(1) << CGEventMask(PrivacyExtraEvent.systemDefined)
+  guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap,
+    options: .defaultTap, eventsOfInterest: mask, callback: { _, type, event, info in
+      let keys = Unmanaged<LockKeys>.fromOpaque(info!).takeUnretainedValue()
+      if keys.ended { return Unmanaged.passUnretained(event) }
+      if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+        if let tap = keys.tap {
+          CGEvent.tapEnable(tap: tap, enable: true)
+          if CGEvent.tapIsEnabled(tap: tap) { return Unmanaged.passUnretained(event) }
+        }
+        print("error"); fflush(stdout)
+        keys.finish(code: 2)
+        return Unmanaged.passUnretained(event)
+      }
+      guard isPhysicalPrivacyEvent(type, event), let nsEvent = NSEvent(cgEvent: event),
+        LockKeyGate.isTouchIDTap(rawType: type.rawValue, subtype: nsEvent.subtype.rawValue),
+        !sessionScreenLocked() else { return Unmanaged.passUnretained(event) }
+      if keys.gate.press(now: ProcessInfo.processInfo.systemUptime) { print("touch-id"); fflush(stdout) }
+      return nil
+    }, userInfo: Unmanaged.passUnretained(keys).toOpaque()), let runSource = CFMachPortCreateRunLoopSource(nil, tap, 0) else {
+      print("error"); fflush(stdout); exit(2)
+    }
+  keys.tap = tap
+  CFRunLoopAddSource(CFRunLoopGetMain(), runSource, .commonModes)
+  CGEvent.tapEnable(tap: tap, enable: true)
+  print("ready"); fflush(stdout)
+  DispatchQueue.global().async {
+    while let command = readLine() {
+      guard command.utf8.count <= 16 else {
+        DispatchQueue.main.async { keys.finish(code: 2) }
+        return
+      }
+      DispatchQueue.main.async {
+        heartbeat = ProcessInfo.processInfo.systemUptime
+        switch command {
+        case "ping": break
+        case "ack": keys.gate.acknowledge()
+        default: keys.finish(code: 2)
+        }
+      }
+    }
+    DispatchQueue.main.async { keys.finish(code: 0) }
+  }
+  let timer = DispatchSource.makeTimerSource(queue: .main)
+  timer.schedule(deadline: .now() + 0.25, repeating: 0.25)
+  timer.setEventHandler {
+    let now = ProcessInfo.processInfo.systemUptime
+    if keys.gate.overdue(now: now) {
+      keys.finish(code: 0, fallback: true)
+      return
+    }
+    if now - heartbeat > 10 || inputCaller.code() == nil || !AXIsProcessTrusted() {
+      keys.finish(code: 2)
+    }
+  }
+  timer.resume()
+  _ = terminations
   CFRunLoopRun()
   exit(0)
 }

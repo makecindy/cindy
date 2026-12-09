@@ -484,7 +484,7 @@ describe('group list activity', () => {
       expect(display).toMatchObject({
         timestamp: Date.parse(joined.createdAt), lastReplyAt: Date.parse(reply.createdAt),
       });
-      expect(resolveRemoteText(display.preview!, 'zh-CN')).toBe('Taylor加入了群聊');
+      expect(resolveRemoteText(display.preview!, 'zh-CN')).toBe('Taylor 加入了群聊');
     }
     const later = { ...message(22), createdAt: '2026-10-12T12:00:00Z' };
     const afterJoin = chatRoomRow(room(), { ...value, messages: [reply, joined, later] }).item.display;
@@ -723,7 +723,7 @@ describe('direct Chat Server client', () => {
       expect(view.messages[0]).toMatchObject({ kind: 'message', authorKind: 'user' });
       expect(view.messages[0].runtimeFailureCode).toBeUndefined();
     } else {
-      expect(view.messages[0]).toMatchObject({ kind: 'notice', authorKind: 'system', authorName: 'Bot', runtimeFailureCode: 'AUTH_REQUIRED', content: '' });
+      expect(view.messages[0]).toMatchObject({ kind: 'notice', authorKind: 'system', authorBotId: null, authorName: 'Bot', runtimeFailureCode: 'AUTH_REQUIRED', content: '' });
       expect(JSON.stringify(view.messages)).not.toContain('cindy-runtime-error:');
       expect(chatRoomRow(room(), { ...snapshot(), messages: [source] }, id(11)).item.display.preview).not.toContain('cindy-runtime-error:');
     }
@@ -785,6 +785,67 @@ describe('direct Chat Server client', () => {
     expect(view.hasMoreBefore).toBe(true);
     expect(view.lastMessage?.preview).toBe('21');
     expect(JSON.stringify(view.messages)).not.toContain('private diagnostic');
+  });
+  it('populates failureAlerts only for active own failures, skips deleted sources, and preserves threadRootId', () => {
+    const mainSource = message(20);
+    const threadSource = { ...message(21), threadRootId: mainSource.id };
+    const deletedSource = { ...message(22), deleted: true };
+    const snap = snapshot();
+    const view = chatGroupView({
+      snapshot: { ...snap, messages: [mainSource, threadSource, deletedSource] },
+      messages: [mainSource, threadSource, deletedSource],
+      before: null,
+      executions: [
+        { id: id(30), source_message_id: mainSource.id, bot_id: id(10), requester_id: id(11), epoch: 1, status: 'failed', failure_code: 'AUTH_REQUIRED', updated_at: '2026-04-01T00:01:00Z' },
+        { id: id(31), source_message_id: mainSource.id, bot_id: id(10), requester_id: id(11), epoch: 2, status: 'succeeded', updated_at: '2026-04-01T00:02:00Z' },
+        { id: id(32), source_message_id: threadSource.id, bot_id: id(10), requester_id: id(11), epoch: 1, status: 'failed', failure_code: 'RATE_LIMITED', updated_at: '2026-04-01T00:03:00Z' },
+        { id: id(33), source_message_id: deletedSource.id, bot_id: id(10), requester_id: id(11), epoch: 1, status: 'failed', failure_code: 'RUNTIME_ERROR', updated_at: '2026-04-01T00:04:00Z' },
+        { id: id(34), source_message_id: mainSource.id, bot_id: id(99), requester_id: id(98), epoch: 1, status: 'failed', failure_code: 'RUNTIME_ERROR', updated_at: '2026-04-01T00:05:00Z' },
+      ],
+      failures: [
+        { id: id(32), source_message_id: threadSource.id, bot_id: id(10), requester_id: id(11), epoch: 1, status: 'failed', failure_code: 'RATE_LIMITED', updated_at: '2026-04-01T00:03:00Z' },
+      ],
+    }, id(11));
+    expect(view.executionFailures).toHaveLength(1);
+    expect(view.failureAlerts).toEqual([
+      expect.objectContaining({
+        key: `${id(32)}:1`,
+        sourceMessageId: threadSource.id,
+        threadRootId: mainSource.id,
+        botId: id(10),
+        code: 'RATE_LIMITED',
+        planId: null,
+        updatedAt: Date.parse('2026-04-01T00:03:00Z'),
+      }),
+    ]);
+  });
+  it('resolves off-window failed source threadRootId in load() and leaves unknown targets undefined instead of null', async () => {
+    const mainMsg = message(20);
+    const offWindowThreadMsg = { ...message(25), threadRootId: mainMsg.id };
+    const missingMsgId = id(26);
+    const transientMsgId = id(27);
+    const snap = { ...snapshot(), messages: [mainMsg] };
+    const request = vi.fn(async (path: string) => {
+      if (path.endsWith('/snapshot')) return snap;
+      if (path.includes('/messages?')) return [mainMsg];
+      if (path.endsWith('/executions')) return [
+        { id: id(40), source_message_id: offWindowThreadMsg.id, bot_id: id(10), requester_id: id(11), epoch: 1, status: 'failed', failure_code: 'RUNTIME_TIMEOUT', updated_at: '2026-04-01T00:02:00Z' },
+        { id: id(41), source_message_id: missingMsgId, bot_id: id(10), requester_id: id(11), epoch: 1, status: 'failed', failure_code: 'RATE_LIMITED', updated_at: '2026-04-01T00:03:00Z' },
+        { id: id(42), source_message_id: transientMsgId, bot_id: id(10), requester_id: id(11), epoch: 1, status: 'failed', failure_code: 'NETWORK_ERROR', updated_at: '2026-04-01T00:04:00Z' },
+      ];
+      if (path.includes('/execution-failures?') || path.endsWith('/plans')) return [];
+      if (path.endsWith(`/messages/${offWindowThreadMsg.id}`)) return offWindowThreadMsg;
+      if (path.endsWith(`/messages/${missingMsgId}`)) throw Object.assign(new Error('NOT_FOUND'), { status: 404 });
+      if (path.endsWith(`/messages/${transientMsgId}`)) throw Object.assign(new Error('BUSY'), { status: 503 });
+      throw new Error(`unexpected route: ${path}`);
+    });
+    const page = await createChatServerClient(request as never).load(id(1));
+    const view = chatGroupView(page, id(11));
+    expect(view.failureAlerts).toEqual([
+      expect.objectContaining({ sourceMessageId: transientMsgId, code: 'NETWORK_ERROR' }),
+      expect.objectContaining({ sourceMessageId: offWindowThreadMsg.id, threadRootId: mainMsg.id, code: 'RUNTIME_TIMEOUT' }),
+    ]);
+    expect(view.failureAlerts?.[0]?.threadRootId).toBeUndefined();
   });
   it('falls back only for a missing endpoint on an older server', async () => {
     const source = message(20);
@@ -1869,4 +1930,91 @@ it('does not count local ChatHistory cache hits toward the load() network backfi
   expect(page.messages).toHaveLength(600);
   expect(historyApi).not.toHaveBeenCalled();
   expect(request.mock.calls.filter(([route]) => route.includes('/messages?'))).toHaveLength(0);
+});
+
+describe('topic mode projection, optional title send, and delete capability', () => {
+  it.each([false, true])('keeps a redacted deleted topic with replies after load or update (incremental=%s)', incremental => {
+    const root = { ...message(1), title: 'removed headline', content: [{ type: 'text', text: 'removed body' }], replyCount: 2 };
+    const deleted = { ...root, deleted: true };
+    const empty = { ...message(3), deleted: true, replyCount: 0 };
+    const snap = { ...snapshot(), room: { ...room(), chat_mode: 'topic' as const }, reads: [] };
+    const page = { snapshot: snap, before: null, messages: [incremental ? root : deleted, empty],
+      messageUpdates: incremental ? [deleted] : [] };
+    const view = chatGroupView(page, id(2));
+    expect(view.messages).toHaveLength(1);
+    expect(view.messages[0]).toMatchObject({ id: root.id, deleted: true, content: '', replyCount: 2, attachments: [] });
+    expect(view.threads?.map(thread => thread.rootId)).toEqual([root.id]);
+    expect(JSON.stringify(view)).not.toMatch(/removed (headline|body)/);
+    expect(chatGroupView({ ...page, snapshot: snapshot() }, id(2)).messages).toHaveLength(0);
+  });
+
+  it('places bot activity under its topic, honoring an explicit main or thread target', () => {
+    const root = message(1);
+    const run = { id: id(7), status: 'running', bot_id: id(5), source_message_id: root.id, epoch: 1 };
+    const page = { snapshot: { ...snapshot(), room: { ...room(), chat_mode: 'topic' as const } },
+      before: null, messages: [root], executions: [run] };
+    expect(chatGroupView(page, id(2)).round.speakers).toHaveLength(0);
+    expect(chatGroupView({ ...page, threadRootId: root.id }, id(2)).round.speakers[0]?.threadRootId).toBe(root.id);
+    expect(chatGroupView({ ...page, executions: [{ ...run, target_thread_root_id: null }] }, id(2)).round.speakers[0]?.threadRootId).toBeNull();
+    expect(chatGroupView({ ...page, messages: [], snapshot: snapshot(), threadRootId: root.id,
+      executions: [{ ...run, target_thread_root_id: root.id }] }, id(2)).round.speakers[0]?.threadRootId).toBe(root.id);
+  });
+
+  it('projects chatMode, topicPostPermission, normalized title, and role-scoped canDelete in chatGroupView', () => {
+    const ownerId = id(2);
+    const adminId = id(10);
+    const peerId = id(11);
+    const botActorId = id(12);
+    const snap: ChatSnapshot = {
+      ...snapshot(),
+      room: { ...snapshot().room, chat_mode: 'topic', topic_post_permission: 'managers' },
+      members: [
+        { id: ownerId, kind: 'human', name: 'Owner', state: 'joined', role: 'owner', ownerActorId: ownerId, ownerName: 'Owner', avatar: null },
+        { id: adminId, kind: 'human', name: 'Admin', state: 'joined', role: 'admin', ownerActorId: adminId, ownerName: 'Admin', avatar: null },
+        { id: peerId, kind: 'human', name: 'Peer', state: 'joined', role: 'member', ownerActorId: peerId, ownerName: 'Peer', avatar: null },
+        { id: botActorId, kind: 'bot', name: 'Bot', state: 'joined', role: 'member', ownerActorId: ownerId, ownerName: 'Owner', avatar: null },
+      ],
+    };
+    const ownerRoot: ChatMessage = { ...message(1), id: id(21), authorId: ownerId, title: '  Release  Notes  ', author: { kind: 'human', name: 'Owner' } };
+    const peerRoot: ChatMessage = { ...message(2), id: id(22), authorId: peerId, title: 'Peer Topic', author: { kind: 'human', name: 'Peer' } };
+    const botMsg: ChatMessage = { ...message(3), id: id(23), authorId: botActorId, author: { kind: 'bot', name: 'Bot' } };
+    const view = chatGroupView({ snapshot: snap, messages: [botMsg, peerRoot, ownerRoot], before: null }, adminId, [], 'group', { supportsMessageDelete: true });
+    expect(view.chatMode).toBe('topic');
+    expect(view.topicPostPermission).toBe('managers');
+    const byId = new Map(view.messages.map(m => [m.id, m]));
+    expect(byId.get(id(21))?.title).toBe('Release Notes');
+    expect(byId.get(id(21))?.canDelete).toBeUndefined();
+    expect(byId.get(id(22))?.canDelete).toBe(true);
+    expect(byId.get(id(23))?.canDelete).toBe(true);
+
+    const previewView = chatGroupView({ snapshot: snap, messages: [ownerRoot], before: null }, adminId);
+    expect(previewView.lastMessage?.preview).toBe('Release Notes');
+    expect(previewView.messages[0]?.canDelete).toBeUndefined();
+  });
+
+  it('sends normalized title on root messages only and enforces topicMode/deleteMessage capabilities in manageGroup', async () => {
+    let caps: Record<string, number> = {};
+    const request = vi.fn(async (route: string, method = 'GET', body?: unknown) => {
+      if (route === '/me') return { actor: { id: id(10), kind: 'human' }, capabilities: caps };
+      if (route === `/conversations/${id(1)}/messages` && method === 'POST') return { id: id(30), seq: '1', body };
+      if (route === `/conversations/${id(1)}/messages/${id(30)}` && method === 'DELETE') return { deleted: true };
+      return {};
+    });
+    const client = createChatServerClient(request as never);
+    await client.send(id(1), { clientId: 'op-root', text: 'Body', title: '  Topic\nTitle  ', mentions: { all: false, botIds: [] } });
+    await client.send(id(1), { clientId: 'op-reply', text: 'Reply', title: 'Ignored', threadRootId: id(30), mentions: { all: false, botIds: [] } });
+    const posts = request.mock.calls.filter(([route, method]) => route === `/conversations/${id(1)}/messages` && method === 'POST');
+    expect(posts[0]?.[2]).toMatchObject({ title: 'Topic Title' });
+    expect((posts[1]?.[2] as Record<string, unknown>).title).toBeUndefined();
+
+    await expect(client.manageGroup(id(1), id(10), { type: 'update', expectedRevision: 1, chatMode: 'topic' }, 'op-1')).rejects.toThrow('CHAT_UNAVAILABLE');
+    await expect(client.manageGroup(id(1), undefined, { type: 'deleteMessage', messageId: id(30) }, 'op-2')).rejects.toThrow('CHAT_UNAVAILABLE');
+
+    caps = { groupTopicMode: 1, groupMessageDelete: 1 };
+    const client2 = createChatServerClient(request as never);
+    await client2.manageGroup(id(1), id(10), { type: 'update', expectedRevision: 1, chatMode: 'topic', topicPostPermission: 'managers' }, 'op-3');
+    await client2.manageGroup(id(1), undefined, { type: 'deleteMessage', messageId: id(30) }, 'op-4');
+    expect(request).toHaveBeenCalledWith(`/conversations/${id(1)}`, 'PATCH', expect.objectContaining({ chatMode: 'topic', topicPostPermission: 'managers' }), id(10));
+    expect(request).toHaveBeenCalledWith(`/conversations/${id(1)}/messages/${id(30)}`, 'DELETE', { operationId: 'op-4' }, undefined);
+  });
 });

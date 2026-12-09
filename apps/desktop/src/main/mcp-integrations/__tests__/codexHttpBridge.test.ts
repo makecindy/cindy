@@ -413,6 +413,8 @@ describe('codexHttpBridge', () => {
         resolveSurface: async () => surface,
         machines: { list: listMachines },
         botMessaging: { listAgents: start },
+        askUserQuestionAsync: () => ({ request_id: 'q1', questions: [{ request_id: 'q1', question: 'Which scope?' }], pending_count: 1 }),
+        manageUserQuestions: () => ({ questions: [] }),
       }, { agentKind, workingDir: '', getSessionContext: getLiziMcpSessionContext }) },
       pluginIdByServerName: { cindy_helper: 'xdt_helper' },
       additionalBearerTokens: () => ['remote-test-token'],
@@ -447,7 +449,7 @@ describe('codexHttpBridge', () => {
     const request = (method: string, params: unknown = {}, target = url) => fetch(target, {
       method: 'POST', headers, body: JSON.stringify({ jsonrpc: '2.0', id: id++, method, params }),
     });
-    const list = async () => readRpcResponse(await request('tools/list')) as Promise<{ result: { tools: Array<{ name: string }> } }>;
+    const list = async () => readRpcResponse(await request('tools/list')) as Promise<{ result: { tools: Array<{ name: string; _meta?: Record<string, unknown> }> } }>;
     await current.withDiscoveryContext(ctx, async () => {
       expect((await list()).result.tools.map(t => t.name)).toEqual(expect.arrayContaining(['list_agents']));
       if (agentKind === 'codex') {
@@ -466,7 +468,13 @@ describe('codexHttpBridge', () => {
     expect(result).toMatchObject({ result: { content: [{ type: 'text', text: expect.stringContaining('remote-task') }] } });
     expect(start).toHaveBeenCalledWith({ callerSessionId: 'remote-bot' });
     surface = 'default';
-    expect((await list()).result.tools.map(t => t.name).sort()).toEqual(['call_tool', 'list_machines', 'list_tools']);
+    const normalTools = (await list()).result.tools;
+    expect(normalTools.map(t => t.name).sort()).toEqual([
+      ...(agentKind === 'claude-code' ? ['ask_user_question_async'] : []),
+      'call_tool', 'list_machines', 'list_tools', 'manage_user_questions',
+    ]);
+    expect(normalTools.filter(t => t._meta?.['anthropic/alwaysLoad'] === true).map(t => t.name))
+      .toEqual(agentKind === 'claude-code' ? ['ask_user_question_async'] : []);
     const machineResult = await readRpcResponse(await request('tools/call', {
       name: 'list_machines', arguments: {},
       ...(agentKind === 'codex' ? { _meta: { threadId: 'remote-thread' } } : {}),

@@ -6,6 +6,7 @@ import type { MutableRefObject } from 'react';
 
 import { createIpcError } from '../../../../shared/ipc-errors';
 import { BOT_MEMORY_CHANGED, type BotMemoryDetail, type BotMemorySummary } from '../../../../shared/botMemory';
+import type { MakerMemoryTaskLocation } from '../../../../shared/makerMemoryEntries';
 
 const translate = (key: string, opts?: Record<string, unknown>) =>
   opts ? `${key}:${JSON.stringify(opts)}` : key;
@@ -17,15 +18,19 @@ const mocks = vi.hoisted(() => ({
   confirm: vi.fn(async () => true),
   toastSuccess: vi.fn(),
   toastError: vi.fn(),
+  toastInfo: vi.fn(),
 }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({ confirm: mocks.confirm }),
 }));
 vi.mock('@/components/ui/toast', () => ({
-  toast: { success: mocks.toastSuccess, error: mocks.toastError },
+  toast: { success: mocks.toastSuccess, error: mocks.toastError, info: mocks.toastInfo },
 }));
 
 import { BotMemorySettings } from '../BotMemorySettings';
+import { MemoryEntriesPanel } from '@/components/settings/MemoryEntriesPanel';
+import { MemoryEntriesView, type MemoryEntriesSource } from '@/components/memory/MemoryEntriesView';
+import { setMakerMemoryEnabled } from '@/lib/memorySettingsStore';
 
 const summaries: BotMemorySummary[] = [
   { filename: 'user_quiet.md', type: 'user', title: '检查没事不说话', preview: '无变化时不播报。', updatedAt: '2026-09-23T09:35:33.152Z' },
@@ -40,7 +45,7 @@ const detail: BotMemoryDetail = {
 };
 
 const api = {
-  list: vi.fn(async (_botId: string, _query?: string) => summaries),
+  list: vi.fn<(botId: string, query?: string) => Promise<BotMemorySummary[]>>(async () => summaries),
   read: vi.fn(async () => detail),
   update: vi.fn(async (input: { title: string; body: string }) => ({
     ...detail,
@@ -80,6 +85,7 @@ beforeEach(() => {
   mocks.confirm.mockReset().mockResolvedValue(true);
   mocks.toastSuccess.mockReset();
   mocks.toastError.mockReset();
+  mocks.toastInfo.mockReset();
   (window as unknown as { electronAPI: unknown }).electronAPI = { localDb: { bots: { memory: api } } };
 });
 
@@ -323,5 +329,105 @@ describe('BotMemorySettings', () => {
     fireEvent.click(screen.getByRole('button', { name: 'bots.memory.delete' }));
     await waitFor(() => expect(mocks.confirm).toHaveBeenCalled());
     expect(api.delete).not.toHaveBeenCalled();
+  });
+});
+
+describe('MemoryEntriesPanel (Cindy memory)', () => {
+  const TASK: MakerMemoryTaskLocation = { workingDir: '/repo/packages/app' };
+  const entries = {
+    scopes: vi.fn(async (task?: MakerMemoryTaskLocation) => ({
+      scopes: [
+        { scopeKey: 'user:account', kind: 'user' as const, count: 0 },
+        { scopeKey: '/repo', kind: 'project' as const, count: 2, name: 'repo', path: '/repo' },
+      ],
+      taskScopeKey: task?.workingDir.startsWith('/repo') ? '/repo' : null,
+    })),
+    list: vi.fn<(scopeKey: string, query?: string) => Promise<BotMemorySummary[]>>(async () => summaries),
+    read: vi.fn(async () => detail),
+    update: vi.fn(),
+    delete: vi.fn(async () => undefined),
+  };
+  const renderPanel = (initialTask: MakerMemoryTaskLocation | null, initialEntry: string | null = null) =>
+    render(
+      <MemoryEntriesPanel
+        initialTask={initialTask}
+        initialEntry={initialEntry}
+        onBack={vi.fn()}
+        backRef={{ current: null }}
+        leaveRef={{ current: null }}
+      />,
+    );
+
+  beforeEach(() => {
+    for (const fn of Object.values(entries)) fn.mockClear();
+    entries.list.mockImplementation(async () => summaries);
+    setMakerMemoryEnabled(true);
+    (window as unknown as { electronAPI: unknown }).electronAPI = { maker: { memoryEntries: entries } };
+  });
+
+  it('opens on the project of the task a receipt came from and deletes with that scope and the opened version', async () => {
+    renderPanel(TASK);
+    await openDetail();
+    expect(entries.scopes).toHaveBeenCalledWith(TASK);
+    expect(entries.list).toHaveBeenCalledWith('/repo', undefined);
+    expect(entries.read).toHaveBeenCalledWith('/repo', 'feedback_verify.md');
+    fireEvent.click(screen.getByRole('button', { name: 'bots.memory.delete' }));
+    await waitFor(() => expect(entries.delete).toHaveBeenCalledWith({
+      scopeKey: '/repo',
+      filename: 'feedback_verify.md',
+      expectedUpdatedAt: detail.updatedAt,
+    }));
+    expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({
+      description: 'settings.memory.entries.deleteConfirm:{"title":"说结论前核实"}',
+    }));
+    await waitFor(() => expect(entries.scopes).toHaveBeenCalledTimes(2));
+    expect(entries.scopes).toHaveBeenLastCalledWith(undefined);
+  });
+
+  it('falls back to About you when the task has no project memory yet and shows an emptied scope as empty', async () => {
+    entries.list.mockRejectedValue(createIpcError('NOT_FOUND', 'Memory scope not found'));
+    renderPanel({ workingDir: '/gone' });
+    expect(await screen.findByText('bots.memory.empty')).toBeTruthy();
+    expect(entries.list).toHaveBeenCalledWith('user:account', undefined);
+    expect(screen.getByText('settings.memory.entries.userScopeNote')).toBeTruthy();
+  });
+
+  it('opens directly on initialEntry detail when deep-linked from a read receipt and falls back to list if missing', async () => {
+    renderPanel(TASK, 'feedback_verify.md');
+    expect(await screen.findByText('说结论前核实')).toBeTruthy();
+    expect(entries.read).toHaveBeenCalledWith('/repo', 'feedback_verify.md');
+  });
+
+  it('falls back to list when initialEntry no longer exists', async () => {
+    entries.read.mockRejectedValueOnce(createIpcError('NOT_FOUND', 'Memory not found'));
+    renderPanel(TASK, 'deleted_entry.md');
+    expect(await screen.findByText('说结论前核实')).toBeTruthy();
+    expect(entries.list).toHaveBeenCalledWith('/repo', undefined);
+  });
+});
+
+describe('MemoryEntriesView switching to another memory', () => {
+  const entry = (filename: string, title: string): BotMemorySummary => ({
+    filename, type: 'feedback', title, preview: '', updatedAt: '2026-09-17T05:01:04.387Z',
+  });
+  const sourceOf = (key: string, list: MemoryEntriesSource['list']): MemoryEntriesSource => ({
+    key, list, read: vi.fn(), update: vi.fn(), delete: vi.fn(),
+  });
+  const refs = { backRef: { current: null }, leaveRef: { current: null } };
+  const texts = { deleteDescription: () => '', changed: '' };
+
+  it('does not keep showing (or opening) the previous memory while the new one loads', async () => {
+    let finishB!: (items: BotMemorySummary[]) => void;
+    const a = sourceOf('scope-a', async () => [entry('feedback_only-in-a.md', '只在 A 里')]);
+    const b = sourceOf('scope-b', () => new Promise((resolve) => { finishB = resolve; }));
+    const view = render(<MemoryEntriesView source={a} texts={texts} {...refs} />);
+    expect(await screen.findByText('只在 A 里')).toBeTruthy();
+
+    view.rerender(<MemoryEntriesView source={b} texts={texts} {...refs} />);
+    expect(screen.queryByText('只在 A 里')).toBeNull();
+
+    await act(async () => finishB([entry('feedback_only-in-b.md', '只在 B 里')]));
+    expect(await screen.findByText('只在 B 里')).toBeTruthy();
+    expect(screen.queryByText('只在 A 里')).toBeNull();
   });
 });

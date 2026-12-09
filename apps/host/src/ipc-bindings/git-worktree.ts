@@ -111,7 +111,9 @@ export const GIT_WORKTREE_RESULT_FIELDS = {
   'worktree:cleanup-candidates': {
     result: {
       baseRepo: 'required', items: 'required', totalIdleBytes: 'required',
-      safeReclaimableBytes: 'required', isMacOs: 'required',
+      safeReclaimableBytes: 'required', isMacOs: 'required', usesMultibox: 'optional',
+      diskFreeBytes: 'optional', diskTotalBytes: 'optional', mainBranch: 'optional',
+      defaultBranch: 'optional',
     } satisfies ResultFields<WorktreeCleanupCandidatesResponse>,
     'result.items[]': {
       path: 'required', name: 'required', branch: 'optional', managed: 'required', category: 'required',
@@ -200,6 +202,15 @@ function normalizePrRefs(rows: SessionPrRef[]): SessionPrRef[] {
 }
 
 export function gitWorktreeIpcBindings(deps: GitWorktreeDeps): Record<string, HostIpcBinding> {
+  return gitWorktreeAccess(deps).bindings;
+}
+
+export function gitWorktreeRepositoryAccess(deps: GitWorktreeDeps) {
+  const { withRepository, authorizeGitDir } = gitWorktreeAccess(deps);
+  return { withRepository, authorizeGitDir };
+}
+
+function gitWorktreeAccess(deps: GitWorktreeDeps) {
   const isOwnerCurrent = deps.isOwnerCurrent ?? (stamp => {
     const now = getActiveDataOwnerPushStamp();
     return now.dataOwnerId === stamp.dataOwnerId && now.ownerGeneration === stamp.ownerGeneration;
@@ -415,7 +426,7 @@ export function gitWorktreeIpcBindings(deps: GitWorktreeDeps): Record<string, Ho
     };
   }
 
-  return {
+  const bindings: Record<string, HostIpcBinding> = {
     'git-context:find-linked-worktree': (args, ctx) => read(ctx, async (admission) => {
       const body = (args[0] ?? {}) as { sessionId?: unknown };
       const sessionId = requireSessionId(body.sessionId);
@@ -552,6 +563,9 @@ export function gitWorktreeIpcBindings(deps: GitWorktreeDeps): Record<string, Ho
         if (getCurrentDbClientSnapshot() !== admission.client) throw new HostIpcOwnerScopeChangedError();
       });
       const { ok, snapshotApplied, reason } = result;
+      if (reason === 'references-unverified') {
+        throwIpcError('WORKTREE_REFERENCES_UNVERIFIED', 'Could not verify worktree references');
+      }
       return { ok, ...(snapshotApplied === undefined ? {} : { snapshotApplied }), ...(reason ? { reason } : {}) };
     }),
     'worktree:restore-status': async (args, ctx) => {
@@ -593,4 +607,5 @@ export function gitWorktreeIpcBindings(deps: GitWorktreeDeps): Record<string, Ho
     'worktree:list-all': (_args, ctx) => read(ctx, (admission) =>
       deps.getWorktree().listAll(admission.owner, admission.client)),
   };
+  return { bindings, withRepository, authorizeGitDir };
 }

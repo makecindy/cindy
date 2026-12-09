@@ -79,6 +79,10 @@ const sessionViewSource = readTextLf(
   resolve(__dirname, '..', 'features', 'cc-agent', 'CCAgentSessionView.tsx'),
   'utf8',
 );
+const rightSidebarRegistrationSource = readTextLf(
+  resolve(__dirname, '..', 'features', 'cc-agent', 'SessionRightSidebarRegistration.tsx'),
+  'utf8',
+);
 const chatInputSource = readTextLf(
   resolve(__dirname, '..', 'components', 'new-chat', 'ChatInput.tsx'),
   'utf8',
@@ -344,8 +348,9 @@ describe('OrcaWorkflowRoute source invariants', () => {
   });
 
   it('sets passive collaboration sidebar collapsed state during the route layout declaration', () => {
-    expect(sessionViewSource).toContain('useLayoutEffect(() => {');
-    expect(sessionViewSource).toContain(
+    expect(sessionViewSource).toContain('<SessionRightSidebarRegistration');
+    expect(rightSidebarRegistrationSource).toContain('useLayoutEffect(() => {');
+    expect(rightSidebarRegistrationSource).toContain(
       'declare(sessionId, { initialCollapsed, writeInitialCollapsedRecord, subagentsAvailable });',
     );
     expect(sessionViewSource).toContain('subagentsAvailable={');

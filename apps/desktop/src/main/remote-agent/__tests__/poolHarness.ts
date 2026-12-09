@@ -149,9 +149,10 @@ export function sharedAccountSessionTool(dispatcherSessionId: string, ports: Rec
     ${directSend}
     ${compiledEnqueueSessionMessage}
     ${compiledCollabSendToSession}`)(...Object.values(bindings));
-  const sendToSession: SendToSessionCallback = new Function('tryGetOrcaCollabService', 'movedTaskRejection', compiledToolAdapter)(
+  const sendToSession: SendToSessionCallback = new Function('tryGetOrcaCollabService', 'movedTaskRejection', 'reportGroupTaskResumed', compiledToolAdapter)(
     () => collab,
     () => null,
+    none,
   );
   const registry = new XdtHelperToolRegistry();
   registerSendToSessionTool(registry, {
@@ -259,6 +260,16 @@ export function sharedAccountRegisterWiring(ports: Record<string, unknown> & {
     createAgentSwitchBoundaryInsert, relocateForFreshStart,
     parseProviderShareAgentDeviceId: providerShareIdOfAgentDeviceId,
     takeStoppedSharedReconnectOffer, withSharedReconnectOfferCapture,
+    readAgentHandoffHistoryPage: async (
+      id: string,
+      opts?: { limit?: number | null; after?: unknown; role?: string },
+    ) => {
+      const list = ports.listMessagesForAgentHandoff as ((...args: unknown[]) => Promise<unknown[]>) | undefined;
+      return {
+        messages: list ? await list(id, opts?.limit ?? 2000, opts?.after, opts?.role ?? 'replay') : [],
+        complete: true,
+      };
+    },
     ...ports,
   };
   const load = (body: string) => new Function(...Object.keys(bindings), body)(...Object.values(bindings));

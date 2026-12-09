@@ -24,7 +24,7 @@ import { RightSidebarToggle } from '@/components/layout/RightSidebarToggle';
 import { CHROME_ACTIONS_GEOMETRY } from '@/components/layout/chromeActionsGeometry';
 import { TabBar, TabStrip, TabTitleLabel, type PopoutWindowOption } from './TabBar';
 import { EmptyState } from './EmptyState';
-import { getTabKind, hydrateTabState } from './registry';
+import { getTabKind, hydrateTabState, isTabKindDetachable } from './registry';
 import {
   addOrFocusSingletonTab,
   addTab,
@@ -699,9 +699,16 @@ export const RightSidebarShell = memo(function RightSidebarShell({
     return off;
   }, [handleCycleTab, isPrimaryGroup, sessionId, soloMode]);
 
+  const activeTab = useMemo(
+    () => (activeTabId ? tabs.find((tab) => tab.id === activeTabId) ?? null : null),
+    [activeTabId, tabs],
+  );
   const handleDetachActiveTab = useMemo(
-    () => (onDetachTab && activeTabId ? () => onDetachTab(activeTabId) : undefined),
-    [activeTabId, onDetachTab],
+    () =>
+      onDetachTab && activeTab && isTabKindDetachable(activeTab.kind)
+        ? () => onDetachTab(activeTab.id)
+        : undefined,
+    [activeTab, onDetachTab],
   );
 
   const retainedHosts = useRetainedBrowserTabHosts(

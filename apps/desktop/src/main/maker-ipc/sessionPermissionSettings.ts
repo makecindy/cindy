@@ -18,7 +18,7 @@ type PersistSessionFields = typeof import('../localDb/ipc/sessions.js').persistS
 export async function commitSessionPermissionModeWith(
   ports: {
     maker: Pick<Maker, 'getSession'>;
-    assertReviewSettingsUnlocked: (sessionId: string) => Promise<void>;
+    assertPermissionSettingsEditable: (sessionId: string) => Promise<void>;
     broadcastSessionPatched: BroadcastSessionPatched;
     syncBotLinkedLanePermissions: (canonicalSessionId: string) => Promise<void>;
     markRemoteSettingPersistedInsideHandler: MarkRemoteSettingPersistedInsideHandler;
@@ -30,7 +30,7 @@ export async function commitSessionPermissionModeWith(
   beforeMutation?: () => Promise<void>,
 ) {
   const {
-    maker, assertReviewSettingsUnlocked, broadcastSessionPatched, syncBotLinkedLanePermissions,
+    maker, assertPermissionSettingsEditable, broadcastSessionPatched, syncBotLinkedLanePermissions,
     markRemoteSettingPersistedInsideHandler, log,
   } = ports;
   const snapshot = getCurrentDbClientSnapshot();
@@ -42,7 +42,7 @@ export async function commitSessionPermissionModeWith(
   return withBotPermissionChange(sessionId, () => withSessionPermissionChange(sessionId, async () => {
     await beforeMutation?.();
     assertOwnerCurrent();
-    await assertReviewSettingsUnlocked(sessionId);
+    await assertPermissionSettingsEditable(sessionId);
     await beforeMutation?.();
     assertOwnerCurrent();
     const [row] = await snapshot!.client.drizzle.select({
@@ -105,12 +105,12 @@ export function createSetSessionPermissionMode(ports: {
 
 export function createSetSessionPlanMode(ports: {
   maker: Pick<Maker, 'getSession'>;
-  assertReviewSettingsUnlocked: (sessionId: string) => Promise<void>;
+  assertPermissionSettingsEditable: (sessionId: string) => Promise<void>;
   persistSessionFields: PersistSessionFields;
   markRemoteSettingPersistedInsideHandler: MarkRemoteSettingPersistedInsideHandler;
   log: Logger;
 }) {
-  const { maker, assertReviewSettingsUnlocked, persistSessionFields, markRemoteSettingPersistedInsideHandler, log } = ports;
+  const { maker, assertPermissionSettingsEditable, persistSessionFields, markRemoteSettingPersistedInsideHandler, log } = ports;
   return async (sessionId: unknown, enabled: unknown) => {
     if (typeof sessionId !== 'string' || typeof enabled !== 'boolean') {
       throwIpcError('INVALID_PARAMS', 'sessionId + enabled required');
@@ -123,7 +123,7 @@ export function createSetSessionPlanMode(ports: {
     };
     return withSessionPermissionChange(sessionId, async () => {
       assertOwnerCurrent();
-      await assertReviewSettingsUnlocked(sessionId);
+      await assertPermissionSettingsEditable(sessionId);
       assertOwnerCurrent();
       const [row] = await snapshot!.client.drizzle.select({planModeEnabled: sessions.planModeEnabled})
         .from(sessions).where(eq(sessions.id, sessionId)).limit(1);

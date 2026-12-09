@@ -21,6 +21,7 @@ import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
 import { SessionQuickSendProvider } from '@/components/chat/SessionQuickSendContext';
 import { usePrActions, usePrRefsForSession, usePrStatuses } from '@/contexts/PrRefsContext';
 import { prStatusColor, PR_STATUS_ICON } from '@/features/cc-agent/gitContextPrVisuals';
+import { useActiveBotGlanceTaskId } from '@/features/right-sidebar/lib/openBotGlanceTab';
 import { cn } from '@/lib/utils';
 import { readWorkingPhase, WORKING_PHASE_KEYS } from '../../../shared/workingStatus';
 import type { BotCollaborationMeta } from '../../../shared/botCollaboration';
@@ -151,6 +152,8 @@ export function BotTaskCard({
   const frozen = card.role === 'delegation-result' ? card.result : undefined;
   const parentSessionId = sessionId ?? card.parentSessionId ?? null;
   const childSessionId = ref.targetId;
+  const peekingTaskId = useActiveBotGlanceTaskId(parentSessionId);
+  const isPeeking = Boolean(childSessionId && peekingTaskId === childSessionId);
   const remoteBots = useRemoteBots();
   const online =
     !ref.sourceDeviceId || remoteBots.some((bot) => bot.deviceId === ref.sourceDeviceId && bot.online);
@@ -301,10 +304,9 @@ export function BotTaskCard({
       data-bot-task-card={state}
       className={inset
         ? 'w-full min-w-0 rounded-lg bg-[var(--surface)] px-3 py-2.5'
-        : 'my-2 w-full min-w-0 max-w-[560px] rounded-xl border border-[var(--msg-tool-card-border)] bg-[var(--msg-tool-card-bg)] px-3 py-2.5'}
+        : 'my-1.5 w-full min-w-0 max-w-[620px] py-0.5'}
     >
-      <div className="flex min-w-0 items-center gap-2">
-        <StatusGlyph state={state} />
+      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
         <span className="sr-only">{statusLabel}</span>
         <button
           data-chat-copy-content
@@ -312,14 +314,21 @@ export function BotTaskCard({
           disabled={!canOpen}
           onClick={ref.open}
           title={statusLabel}
-          className="min-w-0 flex-1 truncate text-left text-13 font-medium text-[var(--text-primary)] underline-offset-[3px] enabled:hover:underline disabled:cursor-default"
+          className={cn(
+            'inline-flex h-6 max-w-full items-center gap-1.5 rounded-lg border px-2 text-left text-12 font-medium text-[var(--text-primary)] transition-colors',
+            'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:cursor-default',
+            isPeeking
+              ? 'border-[var(--text-tertiary)] bg-[var(--surface-chip)]'
+              : 'border-[var(--border-default)] bg-[var(--surface-elevated)] enabled:hover:border-[var(--border-default)] enabled:hover:bg-[var(--surface-chip)]',
+          )}
         >
-          {title}
+          <StatusGlyph state={state} />
+          <span className="min-w-0 truncate">{title}</span>
         </button>
         <span className="min-w-0 max-w-[55%] shrink truncate text-11 text-[var(--text-tertiary)]">{meta}</span>
       </div>
       {line2 ? (
-        <div className="mt-1 flex min-w-0 items-center gap-1.5 text-12 text-[var(--text-secondary)]">
+        <div className="mt-1 flex min-w-0 items-center gap-1.5 pl-0.5 text-12 text-[var(--text-secondary)]">
           {line2}
         </div>
       ) : null}

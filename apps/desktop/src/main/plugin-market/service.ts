@@ -186,6 +186,7 @@ import {
   pluginMarketLedgerRevision,
   ghostManifestDigest,
   type PluginMarketInstallationRecord,
+  withOrganizationAdopted,
 } from './ledger.js';
 import {
   installedMarketManifestIdentity,
@@ -481,6 +482,8 @@ function recordFrom(
     organizationId: plugin.organizationId,
     source,
     ...(['market', 'legacy-adopted'].includes(source) ? { defaultInstall: plugin.defaultInstall } : {}),
+    ...(['market', 'legacy-adopted'].includes(source) && plugin.scope === 'public' && plugin.organizationAdopted === true
+      ? { organizationAdopted: true as const } : {}),
     installed: true,
     updatedAt: new Date().toISOString(),
     manifestDigest: identity.legacyManifestDigest,
@@ -1143,7 +1146,8 @@ function catalogReconciliationFingerprint(catalog: MarketCatalog): string {
     plugins: catalog.plugins.map((plugin) => ({
       id: plugin.id, ghostId: plugin.ghostId, namespace: plugin.namespace,
       scope: plugin.scope, organizationId: plugin.organizationId,
-      defaultInstall: plugin.defaultInstall, release: { ...plugin.currentRelease, icon: undefined },
+      defaultInstall: plugin.defaultInstall, organizationAdopted: plugin.organizationAdopted === true,
+      release: { ...plugin.currentRelease, icon: undefined },
     })).sort((a, b) => a.id.localeCompare(b.id)),
     removals: [...catalog.removals].sort((a, b) => a.pluginId.localeCompare(b.pluginId)),
     organization: catalog.currentOrganization,
@@ -1989,8 +1993,10 @@ export class PluginMarketService {
       const visible = owner ? visiblePluginsForOwner(owner, page.plugins) : page.plugins.filter(item => item.scope === 'public');
       if (scope !== 'custom') items.push(...visible.map(plugin => this.toItem(plugin, local)).filter(item => !input.excludeInstalled || !isInstalled(item)));
       if (includeCounts && page.counts) {
+        const publicCounts = { ...page.counts };
+        delete publicCounts.organizationAdopted;
         const queryCounts: PluginMarketCounts = !owner || owner.mode !== 'cloud'
-          ? { ...page.counts, all: page.counts.public + custom.length, organization: 0, personal: 0, custom: custom.length }
+          ? { ...publicCounts, all: page.counts.public + custom.length, organization: 0, personal: 0, custom: custom.length }
           : { ...page.counts, custom: custom.length, all: page.counts.all + custom.length };
         counts = queryCounts;
         if (input.excludeInstalled && owner) {
@@ -2008,6 +2014,7 @@ export class PluginMarketService {
                 queryCounts[plugin.scope]--; queryCounts.all--;
                 const group = pluginCatalogPublisherGroup(plugin.scope, plugin.publisherKind);
                 if (group && queryCounts[group] !== undefined) queryCounts[group]--;
+                if (plugin.organizationAdopted && queryCounts.organizationAdopted !== undefined) queryCounts.organizationAdopted--;
               }
             };
             if (page.legacyQueryPlugins) {
@@ -2021,7 +2028,8 @@ export class PluginMarketService {
                 for (const row of result.results) if (row.status === 'available' && row.matchesQuery) deduct(row.plugin);
               }
             }
-            if (Object.values(queryCounts).some(value => value < 0) || (queryCounts.official ?? 0) + (queryCounts.community ?? 0) > queryCounts.public)
+            if (Object.values(queryCounts).some(value => value < 0) || (queryCounts.official ?? 0) + (queryCounts.community ?? 0) > queryCounts.public
+              || (queryCounts.organizationAdopted ?? 0) > queryCounts.public)
               throwIpcError('PLUGIN_LIST_CHANGED', 'Plugin query changed while counting installed matches');
           }
         }
@@ -2433,10 +2441,16 @@ export class PluginMarketService {
               const plugin = pluginsById.get(record.pluginId);
               if (!plugin || !record.installed || (record.source !== 'market' && record.source !== 'legacy-adopted')
                 || record.ghostId !== plugin.ghostId || record.scope !== plugin.scope || record.organizationId !== plugin.organizationId
-                || (record.serverRoot && record.serverRoot !== catalogServerRoot) || knownDeliveryNamespacesDiffer(record, plugin)
-                || record.defaultInstall === plugin.defaultInstall) continue;
-              if (ledger.updateDefaultInstall(record, plugin.defaultInstall)) {
-                installations[key] = { ...record, defaultInstall: plugin.defaultInstall };
+                || (record.serverRoot && record.serverRoot !== catalogServerRoot) || knownDeliveryNamespacesDiffer(record, plugin)) continue;
+              let current = record;
+              if (current.defaultInstall !== plugin.defaultInstall && ledger.updateDefaultInstall(current, plugin.defaultInstall)) {
+                current = { ...current, defaultInstall: plugin.defaultInstall };
+                installations[key] = current;
+                placementChanged = true;
+              }
+              const adopted = plugin.organizationAdopted === true;
+              if ((current.organizationAdopted === true) !== adopted && ledger.updateOrganizationAdopted(current, adopted)) {
+                installations[key] = withOrganizationAdopted(current, adopted);
                 placementChanged = true;
               }
             }
@@ -4504,6 +4518,7 @@ export class PluginMarketService {
       scope: plugin.scope,
       organizationId: plugin.organizationId,
       defaultInstall: plugin.defaultInstall,
+      ...(plugin.scope === 'public' && plugin.organizationAdopted === true ? { organizationAdopted: true as const } : {}),
       releaseId: plugin.currentRelease.id,
       version: plugin.currentRelease.version,
       sizeBytes: plugin.currentRelease.sizeBytes,

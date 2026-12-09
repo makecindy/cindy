@@ -52,7 +52,7 @@ export function isTeammateOwnInboxTask(session: {
 }): boolean {
   const role = session.companion?.role;
   return (session.source === 'bot' && (role === 'routine' || role === 'channel' || role === 'group'))
-    || isTeammateProjectPath(sessionProjectDirectory(session));
+    || (session.source === 'scheduler' && isTeammateProjectPath(sessionProjectDirectory(session)));
 }
 
 export function taskInboxSection(

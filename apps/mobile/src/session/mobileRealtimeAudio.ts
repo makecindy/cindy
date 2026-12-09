@@ -26,6 +26,7 @@ type NativeAudioChunkEvent = {
 };
 
 type NativeAudioErrorEvent = {
+  playbackFailed?: boolean;
   interruptionOutcome?: string;
   interruptionReason?: number;
   message: string;
@@ -648,7 +649,7 @@ export async function startMobileVoiceCallAudio(options: {
   allowBackground?: boolean;
   canStart?: () => boolean;
   onChunk: (chunk: MobileRealtimeAudioChunk) => void;
-  onError?: (error: Error, recovery?: { canRetry: boolean }) => void;
+  onError?: (error: Error, recovery?: { canRetry: boolean; playbackFailed?: boolean }) => void;
   onPlaybackLevel?: (event: NativePlaybackLevelEvent) => void;
   onPlaybackFinished?: (event: NativePlaybackFinishedEvent) => void;
 }): Promise<MobileVoiceCallAudioHandle> {
@@ -753,6 +754,7 @@ export async function startMobileVoiceCallAudio(options: {
         }
         options.onError?.(new Error(event.message), {
           canRetry: outcome !== 'timed_out' && outcome !== 'resume_denied',
+          ...(event.playbackFailed ? { playbackFailed: true } : {}),
         });
       }),
     );

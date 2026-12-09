@@ -1324,3 +1324,41 @@ it('does not dismiss the keyboard when iOS picker mounts hidden', async () => {
   } as any)));
   expect(Keyboard.dismiss).not.toHaveBeenCalled();
 });
+
+it('suppresses iOS initialScrollTargetId while hidden, searching, pending, or after filter resets', async () => {
+  const makeRow = (i: number, selected = false) => ({
+    key: `m-${i}`, selected,
+    entry: { displayName: `Model ${i}`, capabilities: { codex: { wireModelId: `m-${i}`, efforts: [] } } },
+    config: { agent: 'codex', providerId: 'openai', modelId: `m-${i}`, effort: '', fast: false },
+    subtitle: 'OpenAI', providerMark: {},
+  });
+  const baseProps = {
+    visible: true,
+    testID: 'picker',
+    title: 'Models',
+    query: '',
+    queryPending: false,
+    filter: 'openai',
+    filters: [{ id: 'all', label: 'All' }, { id: 'openai', label: 'OpenAI' }],
+    groups: [{ key: 'openai', title: 'OpenAI', rows: [makeRow(0), makeRow(1), makeRow(2), makeRow(3), makeRow(4, true)] }],
+    onClose: vi.fn(),
+    onQuery: vi.fn(),
+    onFilter: vi.fn(),
+  };
+  const target = () => host.querySelector('[data-testid="picker.list"]')?.getAttribute('data-initial-scroll') ?? null;
+
+  await act(async () => root.render(createElement(IosModelPickerView, { ...baseProps, visible: false } as any)));
+  expect(target()).toBeNull();
+
+  await act(async () => root.render(createElement(IosModelPickerView, baseProps as any)));
+  expect(target()).toBe('openai:m-4');
+
+  await act(async () => root.render(createElement(IosModelPickerView, { ...baseProps, query: 'model' } as any)));
+  expect(target()).toBeNull();
+
+  await act(async () => root.render(createElement(IosModelPickerView, { ...baseProps, queryPending: true } as any)));
+  expect(target()).toBeNull();
+
+  await act(async () => root.render(createElement(IosModelPickerView, { ...baseProps, filter: 'all' } as any)));
+  expect(target()).toBeNull();
+});
