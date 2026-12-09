@@ -84,7 +84,7 @@ import type {
   StreamingProcessRecord,
   StreamingTextHandle,
 } from '@cindy/im';
-import { transformXdtRefs } from '@cindy/im';
+import { decodeFeishuLaneUserId, transformXdtRefs } from '@cindy/im';
 import type { AutoReviewUserReferences } from '@cindy/maker-shared/auto-review-intent';
 
 import { readImPluginEngine } from './pluginEngineCatalog';
@@ -230,7 +230,10 @@ function resolveTurnFileRoots(
   return remoteHostId ? [] : [workingDir];
 }
 
+type RecordTopicError = (message: string, category?: { source: string; reason: string }) => void;
+
 interface TurnState {
+  recordTopicError?: RecordTopicError;
   turnId: string;
   imInputGeneration?: number;
   questionRespondentId?: string;
@@ -878,6 +881,10 @@ export function createTurnRunner(
     return found ? { row: found, attached: false, scopeKey, created: false } : null;
   }
 
+  function isFeishuGroupTopic(userId: string): boolean {
+    return channel === 'feishu' && Boolean(decodeFeishuLaneUserId(userId)?.threadId);
+  }
+
   async function runAgentTurn(args: ImRunAgentTurnArgs): Promise<void> {
     await dispatchAgentTurnInternal({ ...args, queueMode: 'internal' });
   }
@@ -898,6 +905,7 @@ export function createTurnRunner(
 
   async function dispatchAgentTurnInternal(
     args: ImRunAgentTurnArgs & {
+      recordTopicError?: RecordTopicError;
       queueMode: 'internal' | 'external';
       beforeProviderStart?: () => Promise<void>;
     },
@@ -956,6 +964,30 @@ export function createTurnRunner(
       && !wiringInFlight.has(target.row.id) && !getMaker().getSession(target.row.id);
     const turnHasImages = attachments.some((att) => att.kind === 'image');
     const id = target.row.id;
+    if (isFeishuGroupTopic(userId) && args.queueMode === 'internal' && !args.protectedContent && !args.notificationSessionId) {
+      const consumeNotice = args.onEarlyReject;
+      const requestId = `feishu-start:${createHash('sha256').update(userMessageId).digest('hex')}`;
+      const recordTopicError: RecordTopicError = (message, category) => {
+        if (account === null || !isImAccountGenerationCurrent(account)) return;
+        try {
+          runtime.recordStartupError(id, message, requestId, category);
+        } catch {
+          log.warn('Feishu topic startup error could not be recorded');
+        }
+      };
+      args = {
+        ...args,
+        recordTopicError,
+        onEarlyReject: (reason, message) => {
+          // Classified dispatch failures are recorded before notifying the channel.
+          if (reason === 'missing_auth' || reason === 'companion_unavailable' || sessionUnavailable(reason)
+            || reason === 'SESSION_RUNNING' || reason.startsWith('TURN_PERMISSION_POLICY_UNSUPPORTED')) {
+            recordTopicError(message);
+          }
+          return consumeNotice?.(reason, message) ?? false;
+        },
+      };
+    }
     const preWireTurn = { sessionId: id, userId, scopeKey, attached: target.attached, cancelled: false };
     const isCurrent = () => !preWireTurn.cancelled && account !== null && isImAccountGenerationCurrent(account)
       && args.isInputCurrent?.() !== false;
@@ -1240,7 +1272,7 @@ export function createTurnRunner(
           log.error(`${channel} remote authorization failed before dispatch`, {
             kind: 'session-dispatch', source, sessionId: hashLogSessionId(row.id), reason,
           });
-          if (!args.protectedContent) await recordDispatchError(row.id, source, reason, auth.remoteError);
+          if (!args.protectedContent) await recordDispatchError(row.id, source, reason, auth.remoteError, args.recordTopicError);
           if (!preWire.isCurrent()) return abortBeforeWiring();
           if (args.queueMode === 'internal') {
             const consumed = (await args.onEarlyReject?.(reason, friendlyRemote)) ?? false;
@@ -1334,6 +1366,7 @@ export function createTurnRunner(
       outputCardMessageId: args.outputCardMessageId ?? null,
       outputCardPrefix: args.outputCardPrefix ?? '',
       onTurnComplete: args.onTurnComplete ?? null,
+      recordTopicError: args.recordTopicError,
       userMessageId: userMessageId ?? null,
       ackReactionIdPromise,
       silentStopSettleUnsub: null,
@@ -4068,7 +4101,7 @@ export function createTurnRunner(
       state.queue.splice(index, 1);
     }
     if (failure.recordFailure) {
-      await recordDispatchError(state.makerSession.id, failure.source, failure.category ?? failure.reason, failure.rawError);
+      await recordDispatchError(state.makerSession.id, failure.source, failure.category ?? failure.reason, failure.rawError, failure.turn.recordTopicError);
     }
     await completeTurnCallbackAfterAck(failure.turn);
     if (failure.turn.queueMode === 'internal') {
@@ -4175,7 +4208,8 @@ export function createTurnRunner(
     });
     if (!isCurrent()) return { kind: 'rejected', reason: 'aborted' };
     const unavailable = sessionUnavailable(normalized.reason) || normalized.reason === 'SESSION_RUNNING';
-    if (source === 'session.wire' && !friendly && unavailable) throw err;
+    const topic = isFeishuGroupTopic(args.userId) && !args.notificationSessionId;
+    if (source === 'session.wire' && !friendly && unavailable && !topic) throw err;
     const { reason, text } = formatPreDispatchRejection(err, normalized);
     const notice = friendly ?? (unavailable ? ui.agent.sendInternalError(reason) : text);
     const stage = source === 'session.wire' ? 'session wiring'
@@ -4183,7 +4217,7 @@ export function createTurnRunner(
     log.error(`${channel} ${stage} failed before dispatch`, {
       kind: 'session-dispatch', source, sessionId: hashLogSessionId(row.id), reason, error: normalized.error,
     });
-    if (!args.protectedContent && !unavailable) await recordDispatchError(row.id, source, reason, err);
+    if (!args.protectedContent && !unavailable) await recordDispatchError(row.id, source, reason, err, args.recordTopicError);
     if (!isCurrent()) return { kind: 'rejected', reason: 'aborted' };
     if (args.queueMode === 'internal') {
       try {
@@ -4191,7 +4225,7 @@ export function createTurnRunner(
         if (!consumed) await sendTextClaimingOpener(args.userId, notice, scopeKey);
       } catch {}
     }
-    return { kind: 'rejected', reason, ...(!unavailable || friendly ? { notice } : {}) };
+    return { kind: 'rejected', reason, ...(!unavailable || friendly || topic ? { notice } : {}) };
   }
 
   function dispatchFailureNotice(reason: string): string {
@@ -4200,12 +4234,13 @@ export function createTurnRunner(
     });
   }
 
-  async function recordDispatchError(sessionId: string, source: string, reason: string, error: unknown): Promise<void> {
+  async function recordDispatchError(sessionId: string, source: string, reason: string, error: unknown, recordTopicError?: RecordTopicError): Promise<void> {
     try {
       const remoteCode = extractRemoteAgentErrorCode(error);
       const message = terminalErrorNotice(remoteCode ? `[${remoteCode}]` : error, {
         surface: 'personal', supportsModelCommand: richIm !== null,
       }) ?? dispatchFailureNotice(reason);
+      if (recordTopicError) return recordTopicError(message, { source, reason });
       await runtime.persistDispatchError(sessionId, { source, reason, message });
     } catch {
       log.warn('IM dispatch error could not be persisted', { sessionId: hashLogSessionId(sessionId), source, reason });

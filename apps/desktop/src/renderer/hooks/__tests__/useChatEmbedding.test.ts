@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
-import { act, renderHook, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, waitFor } from '@testing-library/react';
+import { createElement } from 'react';
+import { ChatEmbeddingCell } from '../../components/settings/ChatEmbeddingCell';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -27,6 +29,30 @@ describe('useChatEmbedding', () => {
     setChatEmbeddingSettingsOwner(null, 2, false);
     localStorage.clear();
     delete (window as unknown as { electronAPI?: unknown }).electronAPI;
+  });
+
+  it('shows a saved enabled preference with the unavailable hint and lets the user turn it off', async () => {
+    setChatEmbeddingSettingsOwner('owner-a', 3, false);
+    const saved = { enabled: false, defaultEnabled: false, isCustomized: true, configuredEnabled: true, available: false };
+    const maker = {
+      chatEmbeddingGet: vi.fn().mockResolvedValue(saved),
+      chatEmbeddingSet: vi.fn().mockResolvedValue({ ...saved, configuredEnabled: false }),
+      onProvidersChanged: vi.fn(() => () => undefined),
+      onChatEmbeddingChanged: vi.fn(() => () => undefined),
+    };
+    (window as unknown as { electronAPI: { maker: typeof maker } }).electronAPI = { maker };
+    const page = render(createElement(ChatEmbeddingCell));
+    const toggle = page.getByRole('switch') as HTMLButtonElement;
+    await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('true'));
+    expect(page.getByText('settings.chatEmbedding.cell.runtimeUnavailable')).toBeTruthy();
+    expect(toggle.disabled).toBe(false);
+    fireEvent.click(toggle);
+    await waitFor(() => expect(maker.chatEmbeddingSet).toHaveBeenCalledWith(false, { dataOwnerId: 'owner-a', ownerGeneration: 3 }));
+    const restoreDefault = page.getByRole('button') as HTMLButtonElement;
+    await waitFor(() => expect(restoreDefault.disabled).toBe(false));
+    expect(toggle.disabled).toBe(true);
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    page.unmount();
   });
 
   it('subscribes before loading and ignores a stale availability snapshot', async () => {

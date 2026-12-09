@@ -248,6 +248,10 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
           { beforePublish: async () => assertCurrent(), shouldBroadcast: ports.isCurrent });
       });
     },
+    recordStartupError(id, message, requestId, category) {
+      assertCurrent();
+      input.recordStartupError(id, message, requestId, category);
+    },
     readAutoReviewHistory: id => input.readAutoReviewHistory(id),
     enqueueDurableWrite: writeBehind,
     redactToolInputForUntrustedBoundary,

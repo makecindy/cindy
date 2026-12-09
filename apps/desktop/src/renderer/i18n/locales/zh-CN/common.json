@@ -3424,7 +3424,21 @@
       "autoUpdateWindowDescriptionWithTimezone": "按本机时间（{{timeZone}}）计算，仅在时段内且空闲无任务时自动重启更新。",
       "autoUpdateWindowAnytime": "不限时段（空闲时更新）",
       "autoUpdateWindowDailyRange": "每天 {{range}}",
-      "autoUpdateWindowSavedToast": "自动更新时段已保存"
+      "autoUpdateWindowSavedToast": "自动更新时段已保存",
+      "scheduledRelaunchConfirm": "开启",
+      "scheduledRelaunchLabel": "定时强制安装更新",
+      "scheduledRelaunchDescription": "到设定时间时，如有已下载的更新，提醒 1 分钟后重启安装，不等空闲，也不等任务结束。",
+      "scheduledRelaunchEnabledToast": "已开启定时强制安装更新",
+      "scheduledRelaunchDisabledToast": "已关闭定时强制安装更新",
+      "scheduledRelaunchConfirmTitle": "开启定时强制安装更新？",
+      "scheduledRelaunchConfirmDescription": "开启后，到设定时间（默认每天 {{time}}，可修改）如果有已下载好的更新，即使你正在使用电脑或有任务在运行，{{appName}} 也会在提醒 1 分钟后重启安装，提醒时可以选择今天跳过。运行中的任务会在重启后自动继续，但后台命令、正在生成的内容等会被中断。此选项只能在本机设置中关闭。",
+      "scheduledRelaunchTimeLabel": "安装时间",
+      "scheduledRelaunchTimeSavedToast": "安装时间已保存",
+      "scheduledRelaunchDaysLabel": "重复",
+      "scheduledRelaunchDaysDescription": "至少选择一天。",
+      "scheduledRelaunchDaysSavedToast": "重复设置已保存",
+      "scheduledRelaunchTimeDescription": "按本机时间计算，至少选一天；错过设定时间（如电脑在睡眠）时，当天不再补装。",
+      "scheduledRelaunchTimeDescriptionWithTimezone": "按本机时间（{{timeZone}}）计算，至少选一天；错过设定时间（如电脑在睡眠）时，当天不再补装。"
     },
     "apiKey": {
       "showKey": "显示密钥",
@@ -6357,6 +6371,7 @@
     },
     "chatEmbedding": {
       "cell": {
+        "runtimeUnavailable": "当前模式无法建立对话语义索引。你的开关设置会保留。",
         "label": "启用对话记录语义索引",
         "description": "新消息和语义搜索查询会发送给向量模型（voyage-4）生成向量；消息向量保存在本机索引中。仅索引启用后的消息，不会为既有对话记录补建索引。"
       },
@@ -13234,6 +13249,12 @@
       "enableDescription": "开启后，更新下载完成时，如果这台电脑已空闲 10 分钟且没有正在运行的任务，{{appName}} 会自动重启完成安装。",
       "disableDescription": "关闭后，更新下载完成时需要你手动重启才会安装。",
       "settingsHint": "也可以随时在「设置 → 关于」中修改。"
+    },
+    "scheduledRelaunch": {
+      "title": "即将重启以安装更新",
+      "message": "{{appName}} 将在 1 分钟后重启以安装更新，运行中的任务会在重启后自动继续。",
+      "restartNow": "立即重启",
+      "skipToday": "今天跳过"
     }
   },
   "sidebar": {
@@ -20427,15 +20448,15 @@
         "removedArchived": "{{count}} 个任务将移入「已归档」。",
         "removeAndArchive": "移除项目并归档任务",
         "removeKeepFiles": "项目的置顶、自定义名称和图标会清除。电脑上的文件和文件夹会保留。",
-        "showFiles": "在侧边栏查看任务文件",
+        "showFiles": "查看任务文件",
         "archivedAll": "归档所有任务",
         "unarchiveAll": "恢复所有任务",
-        "openInFinder": "在访达中打开项目文件夹",
-        "openInExplorer": "在文件资源管理器中打开项目文件夹",
-        "openInFileManager": "在文件管理器中打开项目文件夹",
+        "openInFinder": "在访达中打开",
+        "openInExplorer": "在资源管理器中打开",
+        "openInFileManager": "在文件管理器中打开",
         "newInDirectory": "在此目录新建任务",
         "copyDeepLink": "复制项目链接",
-        "search": "在项目内搜索任务"
+        "search": "搜索任务"
       },
       "deepLink": {
         "copied": "链接已复制",
