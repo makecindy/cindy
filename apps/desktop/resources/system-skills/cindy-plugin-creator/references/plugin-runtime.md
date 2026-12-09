@@ -422,7 +422,7 @@ const r = await cindy.send({
 
 在 `cindy.models` 声明 `decisions` 或 `rerank`，并在安装或更新时确认相应权限后，可通过 `cindy.send` 同步调用。
 旧版本中作为未知字段保存的声明不会随宿主升级自动获得权限，插件原有能力照常可用。
-这些接口使用用户的 Cindy AI 模型额度，不经过媒体生成 Guide，也不创建媒体任务。
+重排和 Cindy AI 的决策模型使用用户的 Cindy AI 模型额度，不经过媒体生成 Guide，也不创建媒体任务。
 请用 `minCindyVersion` 声明完成验收的最低客户端版本，并处理旧客户端不支持的响应。
 
 ```js
@@ -456,5 +456,14 @@ const ranked = await cindy.send({
 `{ ok: false, errorCode, message }`；模型提交的失败还带 `retryable` 和 `outcomeKnown`。
 超时或断网后的 `SUBMISSION_OUTCOME_UNKNOWN`，以及 HTTP 5xx 返回的 `outcomeKnown: false`，
 表示请求可能已执行，不得自动重提付费请求。HTTP 429 表示明确限流，可稍后重试。
+
+`list_models` 的决策模型还带 `source`：`cindy` 是 Cindy AI 的决策模型；`own` 是用户自己的供应商
+（ChatGPT 等订阅、API Key、本机模型）里的文本模型，`subscription: true` 表示订阅。清单先列 `cindy`，
+再列 `own`（订阅在前）；省略 `model` 时只在恰好一个 `cindy` 模型可用时自动选择。调用 `own` 模型须
+原样传 `model` 和 `providerId`：主机让该模型按题目估计概率，返回与上面相同的 `answers`，另带
+`providerId` 和 `source: 'own'`；`usage` 与 `estimatedCost` 为 `null`，不使用 Cindy AI 额度。
+`own` 模型不支持图片和 `box`，单次最多 40 题、材料不超过 48000 字符，超限在发出前返回
+`INVALID_INPUT`；没按题目作答返回 `BAD_MODEL_OUTPUT`，凭证或登录不可用返回 `CONNECTION_UNAVAILABLE`。
+旧客户端的清单没有 `source`，其中都是 Cindy AI 的模型。
 
 `media_request`：见 [§4.0.4](plugin-media.md)。
