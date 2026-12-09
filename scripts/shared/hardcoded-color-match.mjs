@@ -480,6 +480,32 @@ function hasCallExpression(source) {
 
 function markdownLinkLabels(source, { plainMarkdown = false } = {}) {
   const ranges = [];
+  if (plainMarkdown) {
+    let inFence = false;
+    let fence = '';
+    let lineStart = 0;
+    while (lineStart < source.length) {
+      let lineEnd = source.indexOf('\\n', lineStart);
+      if (lineEnd < 0) lineEnd = source.length;
+      const line = source.slice(lineStart, lineEnd);
+      const marker = /^\\s{0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+      if (marker) {
+        if (!inFence) { inFence = true; fence = marker[0].repeat(marker.length); }
+        else if (marker[0] === fence[0] && marker.length >= fence.length) inFence = false;
+      } else if (!inFence) {
+        appendRanges(ranges, markdownLinksInText(source, lineStart, lineEnd));
+      }
+      lineStart = lineEnd + 1;
+    }
+    ranges.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+    const merged = [];
+    for (const range of ranges) {
+      const previous = merged[merged.length - 1];
+      if (previous && range[0] <= previous[1]) previous[1] = Math.max(previous[1], range[1]);
+      else merged.push([...range]);
+    }
+    return merged;
+  }
   // Bare Markdown input is also passed directly to this matcher. Avoid running
   // the prose parser over obvious program text; source strings are handled by
   // the lexical loop below and JSX text by the markup branch. The call check
@@ -723,7 +749,7 @@ export function findBareColors(text, options = {}) {
     return source[cursor] === '{';
   };
   const add = (value, index, end = index + value.length) => hits.push({ value, index, end });
-  const linkLabels = markdownLinkLabels(source, options);
+  const linkLabels = markdownLinkLabels(options.plainMarkdown ? String(text) : source, options);
   let labelCursor = 0;
   const inMarkdownLinkLabel = (index) => {
     while (labelCursor < linkLabels.length && linkLabels[labelCursor][1] <= index) labelCursor++;
