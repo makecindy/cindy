@@ -10,7 +10,7 @@ import type { DbClient } from './client/DbClient.js';
 import { dbToMakerEngineKind } from '../../shared/agentKindConversion.js';
 import { orcaWorkerModelSessionIds, type OrcaRemoteWorkerModelIdentity } from '@cindy/device-link';
 import { projectSessionRuntimeFields } from './mapper.js';
-import { getDbClient, getCurrentDbClientSnapshot, type CurrentDbClientSnapshot } from './client/current.js';
+import { getDbClient, getCurrentDbClientSnapshot, onCurrentDbClientInstalled, type CurrentDbClientSnapshot } from './client/current.js';
 import type { OrcaRemoteWorkerProxySessionSeed } from './client/tx/types.js';
 import { botProfiles, botSessionLinks, orcaWorkers, orcaTeams, orcaWorkerCreationReservations, orcaRemoteOpens, sessions } from './schema.js';
 import { createLogger } from '../logger.js';
@@ -248,8 +248,16 @@ function selectActiveRosterTeam(owner: CurrentDbClientSnapshot, leadSessionId: s
     .limit(1);
 }
 
+let rosterOwnerResetRegistered = false;
+
 export const orcaTeamRosterNotes = createOrcaTeamRosterNotes({
-  getOwner: () => getCurrentDbClientSnapshot(),
+  getOwner(): CurrentDbClientSnapshot | null {
+    if (!rosterOwnerResetRegistered) {
+      onCurrentDbClientInstalled(orcaTeamRosterNotes.reset);
+      rosterOwnerResetRegistered = true;
+    }
+    return getCurrentDbClientSnapshot();
+  },
   async readTeamId(owner, leadSessionId) {
     const [team] = await selectActiveRosterTeam(owner, leadSessionId);
     return team?.id ?? null;
