@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
 import {
   _resetPendingAlertAttentionForTests,
@@ -12,12 +13,14 @@ import {
 import type { InterruptedAwaitingAnswer } from '../../../shared/interruptedTurn';
 import {
   addSessionAttention,
+  applyMainSessionAttentionCleared,
   clearSessionAttention,
   getSessionAttentionKind,
 } from '@/lib/sessionAttentionStore';
 
 vi.mock('@/lib/sessionAttentionStore', () => ({
   addSessionAttention: vi.fn(),
+  applyMainSessionAttentionCleared: vi.fn(),
   clearSessionAttention: vi.fn(() => true),
   getSessionAttentionKind: vi.fn(() => 'error'),
 }));
@@ -40,6 +43,7 @@ async function reconcile(ids: string[]): Promise<void> {
 
 describe('usePendingAlertAttention (派生收敛)', () => {
   beforeEach(() => {
+    setDataOwnerGeneration('owner-a');
     _resetPendingAlertAttentionForTests();
     createdListeners.length = 0;
     patchedListeners.length = 0;
@@ -414,6 +418,65 @@ describe('usePendingAlertAttention (派生收敛)', () => {
     renderHook(() => usePendingAlertAttention());
     await vi.waitFor(() => expect(addMock).toHaveBeenCalledWith('asking', 'error'));
     expect(addMock).not.toHaveBeenCalledWith('asking', 'awaiting');
+  });
+
+  it.each(['owner-a', 'owner-b'])('账号代次变更后重新读取原问题卡（%s）', async (nextOwner) => {
+    kindMock.mockReturnValue('awaiting');
+    interruptedAwaitingAnswerMock.mockResolvedValue([{ sessionId: 'asking', askClientId: 'previous-card' }]);
+    const { result } = renderHook(() => {
+      usePendingAlertAttention();
+      return useInterruptedAskClientId('asking');
+    });
+    await act(async () => {});
+    expect(result.current).toBe('previous-card');
+
+    interruptedAwaitingAnswerMock.mockResolvedValue([{ sessionId: 'asking', askClientId: 'current-card' }]);
+    await act(async () => { setDataOwnerGeneration(nextOwner); });
+    expect(interruptedAwaitingAnswerMock).toHaveBeenCalledTimes(2);
+    expect(applyMainSessionAttentionCleared).toHaveBeenCalledWith('asking', 'passive');
+    expect(result.current).toBe('current-card');
+  });
+
+  it('退出及重新登录后，旧账号延迟返回的提问和告警都不应用', async () => {
+    let finishOldQuestions!: (rows: InterruptedAwaitingAnswer[]) => void;
+    let finishOldErrors!: (ids: string[]) => void;
+    interruptedAwaitingAnswerMock.mockReturnValueOnce(new Promise(resolve => { finishOldQuestions = resolve; }));
+    errorTailPendingMock.mockReturnValueOnce(new Promise(resolve => { finishOldErrors = resolve; }));
+    const { result } = renderHook(() => {
+      usePendingAlertAttention();
+      return useInterruptedAskClientId('asking');
+    });
+
+    await act(async () => { setDataOwnerGeneration(null); });
+    expect(interruptedAwaitingAnswerMock).toHaveBeenCalledTimes(1);
+    interruptedAwaitingAnswerMock.mockResolvedValue([{ sessionId: 'asking', askClientId: 'current-card' }]);
+    await act(async () => { setDataOwnerGeneration('owner-a'); });
+
+    await act(async () => {
+      finishOldQuestions([{ sessionId: 'asking', askClientId: 'stale-card' }]);
+      finishOldErrors(['stale-error']);
+    });
+    expect(result.current).toBe('current-card');
+    expect(addMock).not.toHaveBeenCalledWith('stale-error', 'error');
+  });
+
+  it('新账号的提问查询尚未就绪时重试', async () => {
+    vi.useFakeTimers();
+    try {
+      const { result } = renderHook(() => {
+        usePendingAlertAttention();
+        return useInterruptedAskClientId('asking');
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      interruptedAwaitingAnswerMock.mockRejectedValueOnce(new Error('PRECONDITION_FAILED: database not ready'));
+      interruptedAwaitingAnswerMock.mockResolvedValue([{ sessionId: 'asking', askClientId: 'ready-card' }]);
+      await act(async () => { setDataOwnerGeneration('owner-b'); });
+      expect(result.current).toBeNull();
+      await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+      expect(result.current).toBe('ready-card');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('自动继续放弃时按中断补丁补上红点，之后的续跑确认照常清点', async () => {

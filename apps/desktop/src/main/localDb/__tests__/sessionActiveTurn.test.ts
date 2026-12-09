@@ -1257,7 +1257,8 @@ describe('sessionActiveTurn', () => {
   });
 
   it('offers interrupted companion tasks for resume but keeps hidden lanes and red dots out', async () => {
-    const { listInterruptedResumeCandidateRows } = await import('../interruptedResumeCandidates.js');
+    const { listInterruptedAwaitingAnswer, listInterruptedResumeCandidateRows } =
+      await import('../interruptedResumeCandidates.js');
     const { listInterruptedPendingSessionIds } = await import('../sessionActiveTurn.js');
     const { botSessionInputBlockReason, isShadowedCompanionSession } = await import('../../maker-ipc/botSessionInputGuard.js');
     const canResume = ({ botId, role, profileStatus }: { botId: string; role: string; profileStatus: string }) =>
@@ -1285,13 +1286,24 @@ describe('sessionActiveTurn', () => {
       ['link-shadowed', 'bot-shadowed', 'bot-shadowed-canonical', 'canonical', startedAt],
     );
     await seedSession(client, 'bot-unlinked', { startedAt, source: 'bot' });
+    await seedSession(client, 'bot-hidden', { startedAt, source: 'bot' });
+    await client.exec("INSERT INTO bot_session_links (id, bot_id, session_id, role, created_at) VALUES ('link-hidden', 'bot-1', 'bot-hidden', 'routine', ?)", [startedAt]);
+    await client.exec("UPDATE sessions SET hidden_at = ? WHERE id = 'bot-hidden'", [startedAt + 1]);
+    for (const sessionId of ['bot-channel', 'bot-history', 'bot-hidden', 'bot-unlinked']) {
+      await client.exec(
+        'INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+        [`card-${sessionId}`, `card-${sessionId}`, sessionId, 'ask_user', '{"status":"pending"}', startedAt + 100],
+      );
+    }
 
     expect((await listInterruptedResumeCandidateRows(canResume)).map((r) => r.sessionId).sort()).toEqual([
       'bot-canonical',
-      'bot-channel',
       'bot-delegation',
       'bot-routine',
       's-desktop',
+    ]);
+    expect(await listInterruptedAwaitingAnswer(client)).toEqual([
+      { sessionId: 'bot-channel', askClientId: 'card-bot-channel' },
     ]);
     expect(await listInterruptedPendingSessionIds()).toEqual(['s-desktop']);
   });

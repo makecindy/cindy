@@ -105,7 +105,7 @@ export async function findInterruptedAwaitingAnswerCards(
 }
 
 export async function listInterruptedAwaitingAnswer(client: DbClient): Promise<InterruptedAwaitingAnswer[]> {
-  const rows = await listInterruptedPendingRows({ client });
+  const rows = await listInterruptedPendingRows({ client, includeBotTasks: true });
   const cards = await findInterruptedAwaitingAnswerCards(rows, client);
   return Array.from(cards, ([sessionId, askClientId]) => ({ sessionId, askClientId }));
 }
