@@ -425,8 +425,10 @@ export async function prepareShareAvailability(
   try { await pending; } finally { if (preparations.get(key) === pending) preparations.delete(key); }
 }
 
-export async function reportShareAvailabilityStatus(shareId: string, sessionId: string, generation: string, running: boolean): Promise<void> {
-  await shareAvailabilityRequest(shareId, 'status', { sessionId, generation, running }, true);
+export async function reportShareAvailabilityStatus(
+  shareId: string, sessionId: string, generation: string, running: boolean, preSend?: () => void,
+): Promise<void> {
+  await shareAvailabilityRequest(shareId, 'status', { sessionId, generation, running }, true, { preSend });
 }
 
 export async function lookupShareAvailability(shareId: string, sessionId: string): Promise<Assignment | null> {

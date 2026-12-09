@@ -148,17 +148,19 @@ export function sharedTaskLeaseDeadline(value: unknown, requestedAt: number): nu
   return deadline;
 }
 
-export async function releaseSharedTaskAuthorization(ownerRoute: string, sessionId: string, generation?: string): Promise<void> {
+export async function releaseSharedTaskAuthorization(
+  ownerRoute: string, sessionId: string, generation?: string, preSend?: () => void,
+): Promise<void> {
   const retained = retainedTasks.get(taskKey(ownerRoute, sessionId));
   if (retained?.generation === generation) forgetSharedTaskAuthorization(ownerRoute, sessionId);
   if (generation && retained?.availability) {
     const shareId = parseProviderShareAgentDeviceId(ownerRoute);
-    if (shareId) await reportShareAvailabilityStatus(shareId, sessionId, generation, false);
+    if (shareId) await reportShareAvailabilityStatus(shareId, sessionId, generation, false, preSend);
     return;
   }
   if (generation) await remoteAgentInvoker(ownerRoute, remoteBackgroundInvoke)([{
     op: 'direct-release', sessionId, generation,
-  }]);
+  }], preSend ? { preSend } : undefined);
 }
 
 export async function authorizeSharedTaskExecutor(
@@ -293,12 +295,13 @@ export async function authorizeSharedTaskExecutor(
     rememberSharedTaskAuthorization(ownerRoute, sessionId, agentKind, model, grant);
     return grant;
   } catch (error) {
-    if (typeof releaseOnFailure === 'function') releaseOnFailure();
+    const preSend = typeof releaseOnFailure === 'function' ? releaseOnFailure : undefined;
+    preSend?.();
     if (signal?.aborted) {
-      void releaseSharedTaskAuthorization(ownerRoute, sessionId, generation).catch(() => undefined);
+      void releaseSharedTaskAuthorization(ownerRoute, sessionId, generation, preSend).catch(() => undefined);
       signal.throwIfAborted();
     }
-    if (releaseOnFailure) await releaseSharedTaskAuthorization(ownerRoute, sessionId, generation).catch(() => undefined);
+    if (releaseOnFailure) await releaseSharedTaskAuthorization(ownerRoute, sessionId, generation, preSend).catch(() => undefined);
     if (error instanceof Error) attachStartupReplayScope(error, 'none');
     throw error;
   }

@@ -1197,7 +1197,7 @@ async function forkSessionAtMessage(
       } catch (error) {
         if (location.direct) {
           options.beforeEffect?.();
-          await ports.sharedTask.release(ownerRoute, newSessionId, childGeneration).catch(() => undefined);
+          await ports.sharedTask.release(ownerRoute, newSessionId, childGeneration, options.beforeEffect).catch(() => undefined);
         }
         throw error;
       }

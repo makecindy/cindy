@@ -365,7 +365,12 @@ test('shared fork releases its child grant only while the original writer is cur
       });
       assert.equal(receipt.state, 'unknown');
       assert.equal(queries, 1);
-      assert.deepEqual(released, revoke ? [] : [['device-b', childId, 'child-grant']]);
+      assert.deepEqual(released.map(args => args.slice(0, 3)), revoke ? [] : [['device-b', childId, 'child-grant']]);
+      if (!revoke) {
+        const preSend = released[0]![3];
+        current = false;
+        assert.throws(() => (preSend as () => void)(), /retired admission/);
+      }
     } finally { await f.close(); }
   }
 });

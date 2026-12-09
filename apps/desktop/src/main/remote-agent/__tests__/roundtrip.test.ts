@@ -9,6 +9,8 @@ import { PLUGIN_ENGINE_ACCOUNT_MODEL_UNAVAILABLE, PluginEngineAccountModelUnavai
 import { PluginGroupStartNotDispatchedError } from '../../provider-group/pluginGroupStartFailure.js';
 import { QUEUED_TURN_BATCH } from '../../maker-ipc/queuedTurnBatch.js';
 import * as availability from '../../device-link/providerShareAvailability.js';
+import { createServerApiClient } from '../../serverApiClient.js';
+import * as desktopApi from '../../serverApiClient.desktop.js';
 import { runSessionCreationAttempt, captureSessionCreationCancellation } from '../../localDb/sessionRuntimeCleanup';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -82,7 +84,7 @@ import { DEFAULT_REMOTE_AGENT_LIMITS, type RemoteAgentLimits } from '../../../sh
 import { installDesktopInteractionHandler } from '../../maker-ipc/interactionRouter';
 import { sharedTaskRecoveryError } from '../../../shared/sharedTaskRecovery.js';
 import { authorizeSharedTaskExecutor, authorizeSharedTaskHistory, hasActiveSharedTaskTarget, liveSharedTaskTarget,
-  forgetSharedTaskAuthorization } from '../controller/providerShareTaskLocation';
+  forgetSharedTaskAuthorization, rememberSharedTaskAuthorization, releaseSharedTaskAuthorization } from '../controller/providerShareTaskLocation';
 import { isPeerRestarting as mockIsPeerRestarting, onPeerRestartRecovered as mockOnPeerRestartRecovered } from '../../device-link/index.js';
 import { commitVolatileAppSession, getActiveAppSession } from '../../appSessionState.js';
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://continuity.test.invalid' }));
@@ -125,6 +127,7 @@ vi.mock('../../device-link/index.js', () => ({
 }));
 vi.mock('../../device-link/providerShareCrossRegion.js', () => ({
   isCrossRegionProviderShareTarget: () => historyCrossRegion(),
+  isCrossRegionShare: () => false,
   renewCrossRegionProviderShareLink: (...args: unknown[]) => historyOpenLink(...args),
 }));
 const guestPermission = vi.hoisted(() => ({ epoch: 0, status: 'active', unavailable: false, left: false,
@@ -5951,6 +5954,75 @@ describe('shared startup lease budget', () => {
       .rejects.toThrow('fork writer retired');
     expect(f.calls.filter(call => call.op === 'allocate')).toHaveLength(1);
     expect(f.calls.filter(call => call.op === 'direct-release')).toEqual([]);
+  });
+
+  it.each([false, true])('rechecks fork release admission after a cold link opens (retired=%s)', async retired => {
+    const f = fixture();
+    const opening = deferred(), ready = deferred();
+    const writer = new AbortController();
+    const sent = vi.fn();
+    historyOpenLink.mockRejectedValueOnce(Object.assign(new Error('failed link'), { code: 'ACCESS_REVOKED' }));
+    const invoke = historyInvoke.getMockImplementation()!;
+    historyInvoke.mockImplementation(async (device, channel, [request], options) => {
+      if (request.op !== 'direct-release') return invoke(device, channel, [request], options);
+      opening.resolve();
+      await ready.promise;
+      options?.preSend?.();
+      sent(device, request);
+      return { ok: true, result: {} };
+    });
+
+    const pending = authorizeSharedTaskExecutor(f.owner, 'child', 'codex', 'm', 'executor-m', () => writer.signal.throwIfAborted());
+    const failure = expect(pending).rejects.toThrow();
+    await opening.promise;
+    if (retired) writer.abort(new Error('fork writer retired'));
+    ready.resolve();
+    await failure;
+    expect(sent.mock.calls).toEqual(retired ? [] : [[f.owner, {
+      op: 'direct-release', sessionId: 'child', generation: f.generation,
+    }]]);
+  });
+
+  it.each([
+    { retry: false, retired: true }, { retry: false, retired: false },
+    { retry: true, retired: true }, { retry: true, retired: false },
+  ])('rechecks fork release admission on availability dispatch (retry=$retry, retired=$retired)', async ({ retry, retired }) => {
+    const f = fixture();
+    rememberSharedTaskAuthorization(f.owner, 'child', 'codex', 'm', {
+      target: f.target, direct: true, availability: true, generation: f.generation,
+      leaseDeadline: performance.now() + 30_000, wallDeadline: Date.now() + 30_000, authorizedUntil: Date.now() + 30_000,
+    });
+    const preparing = deferred(), ready = deferred();
+    const writer = new AbortController();
+    let attempts = 0;
+    const writes = vi.fn();
+    const http = createServerApiClient({
+      auth: { getAccessToken: () => 'fixture', refresh: async () => true, invalidateSession: vi.fn() },
+      log: historyLogger, locale: () => 'zh-CN',
+      fetch: async (url, init) => {
+        attempts++;
+        if (retry && attempts === 1) return Response.json({ error: { code: 'TOKEN_EXPIRED' } }, { status: 401 });
+        writes(new URL(String(url)).pathname, JSON.parse(String(init?.body)));
+        return Response.json({});
+      },
+    });
+    vi.spyOn(desktopApi, 'serverApiFetch').mockImplementation((path, options) => http(path, {
+      ...options, prepareHop: async () => {
+        if (retry && attempts === 0) return;
+        preparing.resolve();
+        await ready.promise;
+      },
+    }));
+
+    const pending = releaseSharedTaskAuthorization(f.owner, 'child', f.generation, () => writer.signal.throwIfAborted());
+    await preparing.promise;
+    if (retired) writer.abort(new Error('fork writer retired'));
+    ready.resolve();
+    await (retired ? pending.catch(() => undefined) : pending);
+    expect(attempts).toBe(Number(retry) + Number(!retired));
+    expect(writes.mock.calls).toEqual(retired ? [] : [['/api/device-link/provider-shares/availability/startup-budget/status', {
+      sessionId: 'child', generation: f.generation, running: false,
+    }]]);
   });
 
   it.each(['TIMEOUT', 'ACCESS_REVOKED'] as const)('bounds pinned history handshake recovery for %s', async code => {
