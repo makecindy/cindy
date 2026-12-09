@@ -5,6 +5,7 @@ import {
   subscribeDataOwnerGeneration,
   type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
+import { extractIpcError } from '@/utils/ipcError';
 import { getCindyMakeMessageAttention } from '../../shared/cindyMakeAttention';
 import {
   addSessionAttention,
@@ -170,7 +171,11 @@ async function initialFetch(state: PendingAlerts): Promise<void> {
     sessions.errorTailPending(),
     sessions.interruptedAwaitingAnswer?.().catch((error: unknown) => {
       const message = error instanceof Error ? error.message : String(error);
-      if (message.includes('No handler registered') || message.includes('CHANNEL_NOT_ALLOWED')) return [];
+      if (
+        extractIpcError(error)?.code === 'UNSUPPORTED_CAPABILITY'
+        || message.includes('No handler registered')
+        || message.includes('CHANNEL_NOT_ALLOWED')
+      ) return [];
       throw error;
     }),
   ]);

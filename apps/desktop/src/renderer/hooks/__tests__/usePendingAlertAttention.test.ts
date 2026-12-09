@@ -412,12 +412,22 @@ describe('usePendingAlertAttention (派生收敛)', () => {
     expect(result.current).toBeNull();
   });
 
-  it('旧宿主没有等回答查询时退回中断红点', async () => {
+  it.each([
+    new Error('No handler registered'),
+    new Error('[CHANNEL_NOT_ALLOWED] Channel unavailable'),
+    new Error("Error invoking remote method 'local-db:sessions:interrupted-awaiting-answer': Error: [UNSUPPORTED_CAPABILITY] Capability is not supported in host client mode"),
+    Object.assign(new Error('Capability is not supported by this Host'), { code: 'UNSUPPORTED_CAPABILITY' }),
+  ])('旧宿主没有等回答查询时保留中断和错误红点（%s）', async (error) => {
     interruptedPendingMock.mockResolvedValue(['asking']);
-    interruptedAwaitingAnswerMock.mockRejectedValue(new Error('No handler registered'));
+    errorTailPendingMock.mockResolvedValue(['failed']);
+    interruptedAwaitingAnswerMock.mockRejectedValue(error);
     renderHook(() => usePendingAlertAttention());
-    await vi.waitFor(() => expect(addMock).toHaveBeenCalledWith('asking', 'error'));
+    await vi.waitFor(() => {
+      expect(addMock).toHaveBeenCalledWith('asking', 'error');
+      expect(addMock).toHaveBeenCalledWith('failed', 'error');
+    });
     expect(addMock).not.toHaveBeenCalledWith('asking', 'awaiting');
+    expect(interruptedAwaitingAnswerMock).toHaveBeenCalledTimes(1);
   });
 
   it.each(['owner-a', 'owner-b'])('账号代次变更后重新读取原问题卡（%s）', async (nextOwner) => {

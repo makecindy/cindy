@@ -268,10 +268,11 @@ test('a Host that confirmed startup resume answers none, never disabled, when it
 
 test('an older Host without these contracts keeps the base disabled summary and refuses the session reads', { timeout: 60_000 }, async t => {
   const h = await fixture(t);
-  const older = h.olderHost([getMany, references, summary]);
+  const older = h.olderHost([getMany, references, summary, awaitingAnswer]);
   assert.deepEqual(await older.invoke(h.entry(summary), []), { mode: 'disabled', count: 0 });
   for (const channel of [getMany, references]) {
     await assert.rejects(older.invoke(h.entry(channel), [['wide']]), { code: 'UNSUPPORTED_CAPABILITY' });
   }
+  await assert.rejects(older.invoke(h.entry(awaitingAnswer), []), { code: 'UNSUPPORTED_CAPABILITY' });
   assert.deepEqual(h.requests.filter(at => at.startsWith('/api/ipc/')), []);
 });
