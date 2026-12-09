@@ -72,6 +72,7 @@ import { physicalWorktreeKey, withWorktreeResourceLock } from './resourceLock';
 import { withCheckoutQueue, withMultiboxHeavyOpQueue, withRepoWorktreeQueue } from './worktreeConcurrency';
 import {
   acquireWorktreeRuntimeLease,
+  reapAbandonedWorktreeRuntimeLeases,
   recordWorktreeRuntimeLeaseChild,
   reclaimOrphanedWorktreeRuntimeLeases,
   releaseWorktreeRuntimeLease,
@@ -211,7 +212,7 @@ async function resolveSafeDirectorySpellings(
   return [...spellings];
 }
 
-async function removeWorktreeSafeDirectory(
+export async function removeWorktreeSafeDirectory(
   baseRepo: string,
   ...paths: (string | null | undefined)[]
 ): Promise<void> {
@@ -770,6 +771,7 @@ async function rollbackPartialCreate(snap: CreatedSnapshot, assertWriteAllowed?:
           }
         }
         if (multibox) {
+          await reapAbandonedWorktreeRuntimeLeases(wp, assertWriteAllowed);
           await gitExec(buildMultiboxRemoveArgs(wp), baseRepo, { extraEnv: buildMultiboxGitEnv() });
         } else {
           await gitExec(['worktree', 'remove', wp], baseRepo);
@@ -1105,6 +1107,10 @@ function createAbortError(reason?: unknown): Error {
   const err = new Error(typeof reason === 'string' && reason.length > 0 ? reason : 'Operation aborted');
   err.name = 'AbortError';
   return err;
+}
+
+export function hasActiveBackgroundCheckout(sessionId: string): boolean {
+  return activeBackgroundCheckouts.has(sessionId);
 }
 
 export async function awaitBackgroundCheckout(sessionId: string): Promise<void> {
@@ -1762,7 +1768,7 @@ async function createWorktreeInner(
   }
 }
 
-export const REMOVAL_PREVIEW_BUDGET_MS = 2_000;
+export const REMOVAL_PREVIEW_BUDGET_MS = 5_000;
 
 export interface RemovalPreviewOptions {
   budgetMs?: number;
@@ -2240,6 +2246,7 @@ async function removeWorktreeForSessionInner(
           ? ['worktree', 'remove', '--force', removalPath]
           : ['worktree', 'remove', removalPath];
       if (useMultibox) {
+        await reapAbandonedWorktreeRuntimeLeases(removalPath, assertWrite);
         await gitExec(removeArgs, meta.baseRepo, { extraEnv: buildMultiboxGitEnv() });
       } else {
         await gitExec(removeArgs, meta.baseRepo);

@@ -20,6 +20,7 @@ export interface DeviceLinkInvokeContext {
   supportsUnsentInputs?: boolean;
   assertWorkerAssignmentAccess?: () => void;
   assertInputDeliveryAccess?: () => void;
+  assertMessageDeleteAccess?: () => void;
   assertSessionDeleteAccess?: () => void;
   assertSessionModelSelectionAccess?: () => void;
   prepareMemberReply?: (prepare: () => Promise<() => void>) => void;

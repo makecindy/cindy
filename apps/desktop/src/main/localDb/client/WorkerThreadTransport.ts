@@ -1,5 +1,6 @@
 import { memberWriter, assertMemberFence, memberFenceVersion } from '../../device-link/memberWriteFence.js';
 import { updateOrcaIdentity, markOrcaMemberRole } from '../worker/opHandlers/orcaMemberTx.js';
+import { planMessageDelete } from '../worker/opHandlers/messageDeletePlan.js';
 import { scanWorktreeReferenceFiles } from '../worker/worktreeReferences.js';
 import { installDeletedTaskVectorCleanup } from '../deletedTaskVectors.js';
 import { installHistorySessionWriteCounters } from '../historySessionWrites.js';
@@ -48,6 +49,7 @@ import { currentReplanRpcLimit, isBackgroundDbRpc, type ReplanRpcLimit } from '.
 const WORKER_CODE = `
 const updateOrcaIdentity = ${updateOrcaIdentity.toString()};
 const markOrcaMemberRole = ${markOrcaMemberRole.toString()};
+const planMessageDelete = ${planMessageDelete.toString()};
 const scanWorktreeReferenceFiles = ${scanWorktreeReferenceFiles.toString()};
 const admitWorkerTransaction = ${admitWorkerTransaction.toString()};
 const memberFenceVersion = ${memberFenceVersion.toString()};
@@ -590,6 +592,11 @@ function dispatchTransaction(readyDb, payload) {
       return messageRewindUserAfterClear(readyDb, request.args);
     case 'message.purgeRewoundSchedulerPrompts':
       return messagePurgeRewoundSchedulerPrompts(readyDb, request.args);
+    case 'message.deleteTarget': {
+      const req = asRecord(request.args, 'message.deleteTarget');
+      return planMessageDelete(readyDb, expectString(req.sessionId, 'sessionId'), expectString(req.clientId, 'clientId'),
+        tool => crypto.createHash('sha256').update(tool).digest('hex'), UI_ACTION_TRIGGER_PREFIX)?.target ?? null;
+    }
     case 'message.delete':
       return messageDelete(readyDb, request.args);
     case 'im.deleteBindings':
@@ -1096,6 +1103,13 @@ function messageDelete(readyDb, args) {
       })();
 
   return readyDb.transaction(() => {
+    const scoped = payload.requestedClientId !== undefined;
+    const proof = scoped ? planMessageDelete(readyDb, sessionId, expectString(payload.requestedClientId, 'requestedClientId'),
+      tool => crypto.createHash('sha256').update(tool).digest('hex'), UI_ACTION_TRIGGER_PREFIX) : null;
+    if (scoped && (!proof || subagentTurnWindow || proof.target.deletedClientIds.length !== clientIds.length
+      || proof.target.deletedClientIds.some((id, index) => id !== clientIds[index]))) {
+      throw Object.assign(new Error('Deletion targets changed'), { code: 'PRECONDITION_FAILED' });
+    }
     const selectTarget = readyDb.prepare(
       "SELECT id, client_id AS clientId, tool_use_id AS toolUseId FROM messages WHERE session_id = ? AND client_id = ? AND role IN ('user', 'assistant', 'tool_use', 'tool_result', 'ask_user', 'plan_review', 'thinking', 'error') AND rewind_at IS NULL LIMIT 1",
     );
@@ -1143,6 +1157,7 @@ function messageDelete(readyDb, args) {
         targets.flatMap((target) => target.toolUseId ? [target.toolUseId] : []),
       );
       for (const toolUseId of parentToolUseIds) {
+        if (proof && !proof.allowedTools.has(toolUseId)) continue;
         const linkedRows = selectLinkedSubagents.all(sessionId, toolUseId);
         for (const row of linkedRows) subagentRunIds.add(row.id);
       }
@@ -1179,10 +1194,10 @@ function messageDelete(readyDb, args) {
     // 消息内容已物理清空，普通历史读取因 rewind_at 非空完全不可见。
     const deleteState = readyDb.prepare('DELETE FROM mcp_app_view_states WHERE message_id = ?');
     const scrubTarget = readyDb.prepare(
-      "UPDATE messages SET role = 'message_tombstone', content = 'null', tool_use_id = NULL, agent_meta = NULL, agent_kind = NULL, rewind_at = ? WHERE id = ? AND session_id = ? AND client_id = ? AND role IN ('user', 'assistant', 'tool_use', 'tool_result', 'ask_user', 'plan_review', 'thinking', 'error') AND rewind_at IS NULL",
+      "UPDATE messages SET role = 'message_tombstone', content = 'null', tool_use_id = NULL, agent_meta = ?, agent_kind = NULL, rewind_at = ? WHERE id = ? AND session_id = ? AND client_id = ? AND role IN ('user', 'assistant', 'tool_use', 'tool_result', 'ask_user', 'plan_review', 'thinking', 'error') AND rewind_at IS NULL",
     );
     for (const target of targets) {
-      const scrubbed = scrubTarget.run(updatedAt, target.id, sessionId, target.clientId);
+      const scrubbed = scrubTarget.run(proof?.evidence.get(target.id) ?? null, updatedAt, target.id, sessionId, target.clientId);
       deleteState.run(target.id);
       if (scrubbed.changes !== 1) {
         throw Object.assign(new Error('Message 删除竞态: ' + target.clientId), {

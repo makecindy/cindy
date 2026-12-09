@@ -1,3 +1,5 @@
+import { MCP_APPS_INVOKE, MCP_APP_VIEW_PACKAGE_CAPABILITY, isMcpAppPackageInvoke } from '@cindy/maker-shared/mcp-apps';
+import { viewPackageReplyGuard, viewPackagesEnabled } from '../mcp-apps/viewPackage.js';
 import { createHash } from 'node:crypto';
 import { isOrcaWorkerActivityPayload } from '../agent-island/sessionActivityRelay.js';
 import {
@@ -451,6 +453,7 @@ export interface InboundDispatchPorts {
   requestPluginOauth?: typeof requestPluginOauth;
   invalidatePluginOauth?: typeof invalidatePluginOauth;
   hasLocalChannel?: (channel: string, args?: readonly unknown[]) => boolean | undefined;
+  captureMessageDeleteAccess?(peer: string): () => void;
   dispatchLocalInvoke: typeof dispatchLocalInvoke;
   assertRemoteBotInvocationAllowed: typeof assertRemoteBotInvocationAllowed;
   projectRemoteSessionResult: typeof projectRemoteSessionResult;
@@ -3632,7 +3635,8 @@ function handleLinkOpen(
     replayedAccept = client.sendLinkAccept(src, requestId, {
       appVersion: app.getVersion(),
       allowlistHash: computeAllowlistHash(),
-      capabilities: sameAccountCapabilities(),
+      capabilities: viewPackagesEnabled()
+        ? [...sameAccountCapabilities(), MCP_APP_VIEW_PACKAGE_CAPABILITY] : sameAccountCapabilities(),
     });
   } catch (err) {
     log.warn(
@@ -4466,6 +4470,7 @@ function sendInvokeResultSafe(
     fingerprint !== undefined
     && channel !== REMOTE_AGENT_CHANNEL
     && channel !== PROVIDER_SHARE_INSIGHTS_CHANNEL
+    && !isMcpAppPackageInvoke(channel, args)
     && !isFilePeerStreamTransfer({ channel, args })
     && !(
       channel === DL_REMOTE_TERMINAL_CHANNEL
@@ -4557,8 +4562,21 @@ function trySendInvokeResult(
   if (memberGuard && !memberGuard.isAuthorized()) return { sent: true, result: { ok: false,
     error: { code: 'ACCESS_REVOKED', message: 'Member reply is no longer authorized' } } };
   let candidate = result;
+  let sendGuard = memberGuard ?? terminalSendGuard;
+  if (candidate.ok && isMcpAppPackageInvoke(channel, args)) {
+    const packageGuard = viewPackageReplyGuard(candidate.result);
+    const linkEpoch = remoteInvokeLinkEpoch.get(src) ?? 0;
+    const isAuthorized = () => (remoteInvokeLinkEpoch.get(src) ?? 0) === linkEpoch &&
+      isSameAccountController(src) && readDeviceLinkSettings().remoteControlEnabled &&
+      !isControllerRevoked(src) && packageGuard?.() === true;
+    const denied: InvokeResultPayload = { ok: false, error: {
+      code: 'IPC_ERROR', message: 'MCP_APP_VIEW_UNAVAILABLE',
+    } };
+    if (isAuthorized()) sendGuard = { isAuthorized, revokedPayload: denied };
+    else candidate = denied;
+  }
   try {
-    if (memberGuard || terminalSendGuard) client.sendInvokeResult(src, requestId, candidate, memberGuard ?? terminalSendGuard);
+    if (sendGuard) client.sendInvokeResult(src, requestId, candidate, sendGuard);
     else client.sendInvokeResult(src, requestId, candidate);
     return { sent: true, result: candidate };
   } catch (err) {
@@ -5538,6 +5556,12 @@ async function dispatchDaemonBusinessInvoke(src: string, channel: string, args: 
   }
   if (channel === DL_REMOTE_TERMINAL_CHANNEL) {
     throw new Error('[REMOTE_TERMINAL_UNAVAILABLE] remote terminal is not available in remote daemon mode');
+  }
+  if (channel === MCP_APPS_INVOKE) {
+    const operation = args[1];
+    if (isMcpAppPackageInvoke(channel, args) || (operation && typeof operation === 'object' &&
+        'viewPackage' in operation && operation.viewPackage === 1))
+      throw new Error('MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY');
   }
   const owner = broadcastTap.captureDataOwnerBroadcastScope();
   const ownerIsCurrent = () => broadcastTap.isDataOwnerBroadcastScopeCurrent(owner);
@@ -6648,6 +6672,8 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
     let args = payload.args ?? [];
     const invocationOwner = broadcastTap.captureDataOwnerBroadcastScope();
     const memberNotification = isOrcaMemberWrite(payload.channel) ? ports.captureMemberNotification?.() : undefined;
+    const assertMessageDeleteAccess = payload.channel === 'maker:message:delete'
+      ? ports.captureMessageDeleteAccess?.(src) : undefined;
     const workerPreferenceLink = payload.channel === ORCA_WORKER_PERMISSION_PREFERENCE
       ? captureInboundController(src) : undefined;
     const githubPluginLink = ordinaryPeer && isGithubPluginWriteInvoke(payload.channel, args)
@@ -6722,6 +6748,7 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
         memberNotification,
         assertOrcaMemberAccess: getDeviceLinkInvokeContext()?.assertOrcaMemberAccess,
         prepareMemberReply: getDeviceLinkInvokeContext()?.prepareMemberReply,
+        ...(assertMessageDeleteAccess ? { assertMessageDeleteAccess } : {}),
         ...(workerPreferenceLink ? { assertWorkerPreferenceAccess: () => {
           if (!isSameAccountController(src) || !workerPreferenceLink() ||
               !broadcastTap.isDataOwnerBroadcastScopeCurrent(invocationOwner) ||

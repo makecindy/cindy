@@ -1,4 +1,5 @@
 import { createOrcaMemberRefresh, deliverOrcaMemberRead } from './orcaMemberReadCore.js';
+import { deliverPluginUsageHistory } from './plugin-usage/historyDelivery.js';
 import { runHostSkillhubUninstallRequest, runNativeSkillUninstall } from './skillhub/nativeTrash.js';
 import { runNativeSkillDestinationPicker, runNativeSkillPicker } from './skillhub/nativeLocalPick.js';
 import { configureUndiciHttp1GlobalDispatcher } from './maker-host/undiciHttp1Policy.js';
@@ -13,7 +14,7 @@ import { createHostRosterSync } from './host-roster-sync.js';
 import { registerHostGhostMirrors, selectHostGhostMirrors, type HostGhostMirrorsHandle } from './host-ghost-mirrors.js';
 import { applyMacWindowBackdrop, setMacSidebarWidth } from './macosDesktopBlur';
 import { createPersonalBuildMonitor, createPersonalRendererProbe, personalMonitorEnvironment } from './personalBuildMonitor.js';
-import { bindPluginUsageForegroundInput, setPrPublishFallbackGoalActiveProvider, updatePersonalLocalPlugins } from './cindy-brain/index.js';
+import { handoffFolders, bindPluginUsageForegroundInput, setPrPublishFallbackGoalActiveProvider, updatePersonalLocalPlugins } from './cindy-brain/index.js';
 import { observeDesktopStartupResult } from './devStartupStatus.js';
 import { getClaudeSessionBackgroundActivity } from './maker-host/claude-session-background-activity';
 import { registerRuntimeSettingsSection } from './app-settings/runtime.js';
@@ -531,6 +532,7 @@ import { SKILLHUB_LOCAL_STATE_CHANGED, SKILLHUB_PUBLISH_PROGRESS } from '@cindy/
 import { runOwnerLocationPicker } from './owner-location-picker.js';
 import { createHostIpcProxy, registerHostIpcProxies, type HostIpcProxy } from './host-ipc-proxy';
 import { createHostGitWatchClient } from './host-git-watch';
+import { createPinnedCardModeRelay, SET_PINNED_CARD_SUMMARIES_CHANNEL } from './hostPinnedCardModeRelay.js';
 import type { IpcHandlerRegistry } from './maker-ipc/ipcHandlerRegistry.js';
 import { createIpcChannelUsage, registeredIpcChannels, tapIpcChannelUsage } from './ipcChannelUsage';
 import { registerHostTerminalLifecycle, registerHostTerminalClient } from './terminal/hostTerminalClient.js';
@@ -1264,6 +1266,7 @@ import { registerFileBrowserIpc, registerFileBrowserTreeIpc } from './file-brows
 import { disposeHtmlPreviews } from './file-browser/html-preview-ipc.js';
 import { disposeRemoteFileBrowser } from './file-browser/remote-deps.js';
 import { registerFileBrowserDeviceOp } from './file-browser/device-op.js';
+import { registerHostProjectSearch } from './file-browser/search/hostProjectSearch.js';
 import { registerSearchIpc } from './file-browser/search/index.js';
 import { registerVoiceInputIpc } from './voice-input/index.js';
 import { initRegionScreenshot, setRegionScreenshotLocale, stopRegionScreenshot } from './region-screenshot/index.js';
@@ -1522,6 +1525,7 @@ import { registerDesktopSshCodexProvidersReader } from './model-groups/desktopRe
 import { registerModelGroupsIpc } from './model-groups/ipc.js';
 import { registerImChatSettingsIpc } from './im/shared/chatSettingsIpc.js';
 import { wireFeishuGroupProjectPorts } from './im/feishu/groupProjectPortsWiring.js';
+import { isGhostInstanceId } from '../shared/pluginIdentity.js';
 import { requireObject, requireString, throwIpcError } from './utils/ipcValidate.js';
 import { pickNativeAtResource } from './nativeAtResourcePicker.js';
 import {
@@ -1584,6 +1588,14 @@ const memberProjectPicks = new WeakMap<AbortSignal, {
 }>();
 let syncHostMirrorOwner: ((auth: authManager.AuthState) => void) | null = null;
 let hostGhostComposerRead: ReturnType<typeof createHostGhostComposerRead> | undefined;
+function sendStampedSessionEvent(channel: string, payload: unknown, stamp: unknown) {
+  if (!isDataOwnerPushStamp(stamp) || !stamp.dataOwnerId || isAppSessionBoundaryPending()
+    || authManager.getAuthState().ownerBoundaryPending || !matchesHostIpcOwnerStamp(stamp, projectWindowOwnerStamp())) return;
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (isTrustedAppRendererWindow(win)) win.webContents.send(channel, payload, stamp);
+  }
+}
+
 function projectWindowOwnerStamp() {
   if (!hostClientMode) return getActiveDataOwnerPushStamp();
   const { dataOwnerId, ownerGeneration } = authManager.getAuthState();
@@ -1637,6 +1649,13 @@ function installHostClientMode(): boolean {
     for (const win of BrowserWindow.getAllWindows()) {
       if (isTrustedAppRendererWindow(win)) win.webContents.send(channel, snapshot);
     }
+  });
+  const projectSearch = registerHostProjectSearch({
+    ipc: ipcMain,
+    owner: () => isAppSessionBoundaryPending() ? null : projectWindowOwnerStamp(),
+    assertTrusted: assertTrustedAppRendererEvent,
+    trusted: sender => !sender.isDestroyed() && isTrustedAppRendererWindow(BrowserWindow.fromWebContents(sender)),
+    reconnect: () => eventBridge.reconnect(),
   });
   const hostTerminalClient = registerHostTerminalClient({
     client: hostClient,
@@ -1720,6 +1739,7 @@ function installHostClientMode(): boolean {
   const installed = registerHostDelegatedIpc(delegatedIpcDeps);
   const hostIpcLog = createLogger('host-ipc');
   const ipcProxy = createHostIpcProxy({
+    isOwnerBoundaryPending: () => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending === true,
     preconditionMessage: () => t('ipcError.PRECONDITION_FAILED'),
     readUiLocale: getResolvedMainLocale,
     baseUrl: delegation.baseUrl,
@@ -1737,6 +1757,13 @@ function installHostClientMode(): boolean {
   });
   hostManagementIpcProxy = ipcProxy;
   const gitWatchClient = createHostGitWatchClient(ipcProxy, projectWindowOwnerStamp, () => eventBridge.reconnect());
+  const pinnedCardMode = createPinnedCardModeRelay({
+    send: async enabled => {
+      const entry = findHostIpcEntry(SET_PINNED_CARD_SUMMARIES_CHANNEL);
+      if (!entry) throw new Error('Pinned card summaries entry is not registered');
+      return ipcProxy.invoke(entry, [enabled]);
+    },
+  });
   const forwardSkillhubRefresh = (
     channel: typeof SKILLHUB_LOCAL_STATE_CHANGED | 'skillhub:usage-analytics-refreshed',
     ownerStamp: unknown,
@@ -1781,6 +1808,15 @@ function installHostClientMode(): boolean {
           ? pick.root : undefined;
         return deliverOrcaMemberRead(readMemberOwner, document.signal, () => ipcProxy.invoke(entry, args, { ...document, pickedProject }));
       }
+      if (entry.channel === 'ghosts:handoff-folder') {
+        if (!isGhostInstanceId(args[0])) throwIpcError('INVALID_PARAMS', '非法插件 id');
+        return handoffFolders.folder(event.sender, args[0], args[1], args[2] === true,
+          (key, identity) => ipcProxy.invoke(entry, [args[0], key, identity], document));
+      }
+      if (entry.channel === SET_PINNED_CARD_SUMMARIES_CHANNEL) {
+        pinnedCardMode.remember(args[0]);
+        return ipcProxy.invoke(entry, args, document);
+      }
       if (entry.channel === 'local-db:orca-workflows:get-by-worker-session'
         || entry.channel === 'local-db:orca-workflows:list-workers-by-lead' || entry.channel === 'local-db:orca-workflows:list-workers-by-leads') {
         if (entry.channel !== 'local-db:orca-workflows:get-by-worker-session') {
@@ -1810,6 +1846,11 @@ function installHostClientMode(): boolean {
           admit: () => admitBillingMainWindowFrame(() => mainWindowRef)(event),
           signal: document.signal, openExternal: url => shell.openExternal(url),
         });
+      }
+      if (entry.channel === 'ghosts:usage-history' || entry.channel === 'ghosts:usage-history-summary') {
+        return deliverPluginUsageHistory(document.signal, () =>
+          isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending ? null : projectWindowOwnerStamp(),
+        () => ipcProxy.invoke(entry, args, document));
       }
       if (entry.channel === 'ghosts:ui-prompts') {
         const owner = projectWindowOwnerStamp();
@@ -2106,7 +2147,8 @@ function installHostClientMode(): boolean {
     instanceId: delegation.instanceId,
     owner: projectWindowOwnerStamp,
     orcaMemberRefresh: memberRefresh,
-    onGitWatchStream: gitWatchClient.update,
+    onGitWatchStream: stream => { gitWatchClient.update(stream); projectSearch.update(stream); },
+    onProjectSearch: projectSearch.forward,
     beforeEvents: async (signal, instanceId) => {
       ipcProxy.invalidate();
       const eventClient = instanceId === delegation.instanceId ? hostClient : createHostClient({ ...delegation, instanceId });
@@ -2117,6 +2159,8 @@ function installHostClientMode(): boolean {
         await applyHostAuthStateImpl(auth);
         if (signal.aborted) return;
         finishRosterAttach(auth);
+        await pinnedCardMode.replay();
+        if (signal.aborted) return;
         if (!ownerWillChange && auth.dataOwnerId !== null) {
           void ghostsSync?.refresh().catch(() => undefined);
           void ghostMirrors?.refresh({ broadcast: true }).catch(() => undefined);
@@ -2338,6 +2382,10 @@ function installHostClientMode(): boolean {
       }
     },
     onSessionChanged: (event: any) => {
+      if (event?.sessionAction === true) {
+        sendStampedSessionEvent('local-db:sessions:patched', { sessionId: event.sessionId, patch: event.patch }, event.ownerStamp);
+        return;
+      }
       if (event?.action === 'create') {
         sendToAllWindows('local-db:sessions:created', {
           sessionId: event.sessionId,
@@ -2351,6 +2399,10 @@ function installHostClientMode(): boolean {
       }
     },
     onMessageCreated: (event: any) => {
+      if (event?.sessionAction === true) {
+        sendStampedSessionEvent('local-db:messages:created', { sessionId: event.sessionId, message: event.message }, event.ownerStamp);
+        return;
+      }
       sendToAllWindows('local-db:messages:created', { sessionId: event?.sessionId, message: event?.message });
     },
     onMessageDeleted: event => sendToAllWindows('local-db:messages:deleted', event),

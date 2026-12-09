@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { checkDeviceInvokeOwnership, deviceInvokeRules } from './host-device-invoke-ownership.mjs';
 import fs from 'node:fs';
+import { invokeOwnership, checkInvokeOwnership, deviceRouteFiles } from './host-channel-ownership.mjs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
@@ -20,6 +21,7 @@ export const DEBT_BASELINE_REL_PATH = 'docs/host/channel-debt-baseline.json';
 const DEVICE_LINK_DESKTOP_REASON = '过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端';
 
 export const OWNERSHIP_RULES = [
+  ...invokeOwnership,
   ...deviceInvokeRules,
   { owner: 'W', reason: '窗口草稿与默认项归窗口，Host 默认值只经显式 apply 更新', channel: /^maker:sync-new-maker-draft$/ },
   { owner: 'W', reason: '当前可信窗口的浏览器标签与桌面窗口目录', channel: /^maker:at-context:list$/ },
@@ -72,7 +74,7 @@ export const OWNERSHIP_RULES = [
   {
     owner: 'B',
     reason: '原生对话框、剪贴板、系统外壳与通知',
-    channel: /^(dialog:|show-open-directory-dialog|clipboard:|shell:|open-with:|notification:|media:copy-(png-)?to-clipboard|media:open-with-default-app|media:save-as|chat-attachment:save-as|login-item:|accessibility-support)/,
+    channel: /^(dialog:|show-open-directory-dialog|clipboard:|shell:|open-with:|notification:|media:copy-(png-)?to-clipboard|media:open-with-default-app|media:save-as|chat-attachment:save-as|login-item:|accessibility-support|worktree:open-multibox-ui$)/,
     module: /^(notificationService|appBadgeService|login-item-ipc|accessibility-support-ipc)\b/,
   },
   {
@@ -1542,7 +1544,7 @@ export function moduleGroup(file) {
   return parts.length > 1 ? parts[0] : inner.replace(/\.tsx?$/, '');
 }
 
-const CATEGORIES = ['contract', 'client', 'A', 'B', 'W', 'S', 'R', 'C'];
+const CATEGORIES = ['contract', 'client', 'legacy', 'A', 'B', 'W', 'S', 'R', 'C'];
 const SUBS = ['S:local', 'S:mirror', 'C:backend', 'C:two-phase', 'C:two-phase-connected', 'C:device-link', 'C:window', 'C:special'];
 export const SUB_LABELS = {
   'S:local': '同步·本地（窗口读 profile：界面设置与首帧提示）',
@@ -1804,6 +1806,7 @@ export function renderMarkdown(summary) {
   push('## 分类', '');
   push('| 分类 | 含义 |', '|---|---|');
   push('| contract | 按通道名及调用类型匹配 Host 合同、通用路由或预取登记；客户端窗口转发给 Host，或从 Host 预取后同步回答 |');
+  push('| legacy | 旧版桌面兼容或预留入口，保留原处理器，当前客户端界面不依赖它 |');
   push('| client | 客户端模式自己的通道（连接状态、重连） |');
   push('| **A** | 必须由后台处理：读写后台持有的数据或运行状态 |');
   push('| **B** | 由 Desktop 承担：窗口能力及明确保留的过渡期通道 |');
@@ -1828,7 +1831,7 @@ export function renderMarkdown(summary) {
   push('按顺序匹配，先中先得；通道名或注册模块（`apps/desktop/src/main` 下的路径）命中即算。');
   push('1. B 规则直接定类。');
   push(`2. 处理函数给 \`event.returnValue\` 赋值的同步通道判 S：命中 W 规则、领域为${[...SYNC_LOCAL_DOMAINS].join('、')}或未登记前缀的为 S·本地，其余为 S·镜像。`);
-  push('3. W、R、C 规则直接定类（C 规则带细分）。');
+  push('3. 限定调用类型的规则只匹配对应类型；legacy、W、R、C 规则直接定类（C 规则带细分）。');
   push('4. A 规则只标领域；处理函数及其调用的两层桌面源码函数（含参数默认值，不含被调函数里的嵌套回调）若用到下面的窗口 API，改判 C-两段式。');
   push('5. 没有命中任何规则：用到窗口 API 判 C-两段式，否则判 A（默认）。', '');
   push('| 归属 | 原因 | 通道名 | 注册模块 |', '|---|---|---|---|');
@@ -1911,9 +1914,9 @@ export function renderSummary(summary, { usageSource, clientSource } = {}) {
     push('');
   }
   push('### 按注册模块', '');
-  push('| 模块 | 已代理 | A | B | W | S | R | C | 合计 |', '|---|---:|---:|---:|---:|---:|---:|---:|---:|');
+  push('| 模块 | 已代理 | legacy | A | B | W | S | R | C | 合计 |', '|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|');
   for (const group of groups) {
-    push(`| ${group.group} | ${group.contract + group.client} | ${group.A} | ${group.B} | ${group.W} | ${group.S} | ${group.R} | ${group.C} | ${group.total} |`);
+    push(`| ${group.group} | ${group.contract + group.client} | ${group.legacy} | ${group.A} | ${group.B} | ${group.W} | ${group.S} | ${group.R} | ${group.C} | ${group.total} |`);
   }
   return `${lines.join('\n')}\n`;
 }
@@ -1963,6 +1966,24 @@ export function handleCoverageFiles(summary, { root = repoRoot, checkOnly, seed,
   return baseline.channels.length - updated.channels.length;
 }
 
+function verifyInvokeOwnership(rows) {
+  const rendererRoot = path.join(desktopRoot, 'src/renderer');
+  const rendererFiles = ts.sys.readDirectory(rendererRoot, ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs'],
+    ['**/__tests__/**', '**/vendor/**']).filter(file => !isTestFile(file));
+  const roots = [...deviceRouteFiles, 'apps/desktop/src/preload/preload.ts', 'apps/desktop/src/preload/sidebarWindowPreload.ts',
+    'apps/desktop/src/renderer/vite-env.d.ts',
+    'apps/desktop/src/shared/pluginContributions.ts', 'apps/desktop/src/shared/botGroupChat.ts'].map(file => path.join(repoRoot, file));
+  const program = ts.createProgram([...roots, ...rendererFiles], {
+    noLib: true, noResolve: true, allowJs: true, types: [], target: ts.ScriptTarget.ESNext,
+    module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler, jsx: ts.JsxEmit.Preserve,
+  });
+  const checker = program.getTypeChecker();
+  const { constValues } = createConstResolver(checker);
+  const { REMOTE_INVOKE_ALLOWLIST } = desktopRequire('tsx/cjs/api').require('../packages/device-link/src/allowlist.ts', import.meta.url);
+  return checkInvokeOwnership(ts, rows, file => program.getSourceFile(path.join(repoRoot, file)),
+    rendererFiles.map(file => program.getSourceFile(file)), checker, constValues, REMOTE_INVOKE_ALLOWLIST);
+}
+
 export function verifyDeviceInvokes(rows, read = (file) => fs.readFileSync(path.join(repoRoot, file), 'utf8')) {
   const load = desktopRequire('tsx/cjs/api').require;
   const protocol = load('../packages/device-link/src/index.ts', import.meta.url);
@@ -1994,8 +2015,8 @@ if (isMain) {
     else if (!checkOnly) process.stdout.write(report);
   } catch (error) { debtIssue = error; }
   const { totals } = summary;
-  console.error(`[host-channel-coverage] ${summary.rows.length} channels: contract=${totals.contract} client=${totals.client} A=${totals.A} B=${totals.B} W=${totals.W} S=${totals.S} R=${totals.R} C=${totals.C} hostWork=${summary.hostWork.total} unresolved=${summary.unresolved.length} (${Date.now() - started}ms)`);
-  const issues = checkOnly ? [...checkCoverageInvariants(summary), ...verifyDeviceInvokes(summary.rows)] : [];
+  console.error(`[host-channel-coverage] ${summary.rows.length} channels: contract=${totals.contract} client=${totals.client} legacy=${totals.legacy} A=${totals.A} B=${totals.B} W=${totals.W} S=${totals.S} R=${totals.R} C=${totals.C} hostWork=${summary.hostWork.total} unresolved=${summary.unresolved.length} (${Date.now() - started}ms)`);
+  const issues = checkOnly ? [...checkCoverageInvariants(summary), ...verifyInvokeOwnership(summary.rows), ...verifyDeviceInvokes(summary.rows)] : [];
   if (debtIssue) issues.push(debtIssue.message);
   const failure = issues.length ? `\n### --check FAILED\n\n- ${issues.join('\n- ')}\n` : '';
   if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${report}${failure}`);

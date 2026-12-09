@@ -319,6 +319,77 @@ describe('codexHttpBridge', () => {
     }
   });
 
+  it('normalizes hidden run_tool JSON objects without losing concurrent inputs or receipts', async () => {
+    const received = vi.fn(async (input: { name: string; args: Record<string, unknown> }) => ({
+      content: [{ type: 'text' as const, text: JSON.stringify(input) }],
+    }));
+    const noargs = vi.fn(async () => ({ content: [{ type: 'text' as const, text: 'noargs' }] }));
+    const serverNames = ['cindy_helper', ...Array.from({ length: 39 }, (_, i) => `extra_${i}`)];
+    const serverFactories = Object.fromEntries(serverNames.map(name => [name, () => {
+      const server = new McpServer({ name, version: '1' });
+      server.registerTool('list_tools', { inputSchema: {} }, noargs);
+      server.registerTool('call_tool', {
+        description: 'Call a helper operation. '.repeat(80),
+        inputSchema: { name: z.string(), args: z.record(z.string(), z.unknown()) },
+      }, received);
+      server.registerTool('noargs', { inputSchema: {} }, noargs);
+      return server;
+    }]));
+    bridge = await startCodexHttpBridge({ serverFactories, logger: noopLogger() });
+    bridge.registerSessionCtx('normalization', {
+      agentKind: 'pi', sessionId: 'normalization', sessionInstanceId: 'instance', workingDir: '/repo',
+    });
+    bridge.registerSessionToken('normalization', 'normalization-token');
+    const recorder = bridge.enableMcpToolResultRecording!('normalization', 'instance');
+    const client = new Client({ name: 'antigravity-client', version: '1' });
+    await client.connect(new StreamableHTTPClientTransport(new URL(withMcpRouteIdentity(bridge.url('cindy_helper'), {
+      sessionId: 'normalization', sessionInstanceId: 'instance',
+    })), { requestInit: { headers: { Authorization: 'Bearer normalization-token' } } }));
+    try {
+      const listed = (await client.listTools()).tools.map(tool => tool.name);
+      expect(listed).toContain('run_tool');
+      expect(listed).not.toContain('call_tool');
+      const invoke = (input: unknown) => client.callTool({
+        name: 'run_tool', arguments: { name: 'call_tool', arguments: input },
+      });
+      const object = { name: 'send_to_session', args: { target_session_id: 'synthetic-object', message: 'control' } };
+      expect((await invoke(object)).content).toEqual([{ type: 'text', text: JSON.stringify(object) }]);
+      const inputs = [0, 1].map(i => ({
+        name: 'send_to_session', args: { target_session_id: `synthetic-${i}`, message: `# QA${i}\n${'测试文本\n'.repeat(160)}` },
+      }));
+      const encoded = inputs.map(input => JSON.stringify(input));
+      const results = await Promise.all(encoded.map(invoke));
+      for (const [i, input] of inputs.entries()) {
+        expect(results[i]?.content).toEqual([{ type: 'text', text: JSON.stringify(input) }]);
+        expect(received.mock.calls.map(call => call[0])).toContainEqual(input);
+        expect(recorder.take({
+          serverName: 'cindy_helper', toolName: 'run_tool',
+          input: { name: 'call_tool', arguments: encoded[i] }, requireExactInput: true,
+        })).toEqual({ fullText: JSON.stringify(input), isError: false });
+      }
+      expect(received).toHaveBeenCalledTimes(3);
+      for (const invalid of [null, [], 0, false, 'null', '[]', '42', 'true', '"text"', '{bad', JSON.stringify(encoded[0])]) {
+        const result = await invoke(invalid);
+        expect(result).toMatchObject({ isError: true, content: [{ type: 'text', text: expect.stringContaining('run_tool.arguments') }] });
+        expect(recorder.take({
+          serverName: 'cindy_helper', toolName: 'run_tool',
+          input: { name: 'call_tool', arguments: invalid }, requireExactInput: true,
+        })).toMatchObject({ isError: true, fullText: expect.stringContaining('run_tool.arguments') });
+      }
+      expect(received).toHaveBeenCalledTimes(3);
+      expect((await client.callTool({ name: 'run_tool', arguments: { name: 'noargs' } })).content)
+        .toEqual([{ type: 'text', text: 'noargs' }]);
+      expect(noargs).toHaveBeenCalledOnce();
+      const downstreamError = await invoke('{}');
+      expect(downstreamError.isError).toBe(true);
+      expect(JSON.stringify(downstreamError)).toContain('call_tool');
+      expect(received).toHaveBeenCalledTimes(3);
+    } finally {
+      recorder.dispose();
+      await client.close();
+    }
+  });
+
   it('scopes startup tools/list before thread registration without authorizing execution', async () => {
     bridge = await startCodexHttpBridge({
       serverFactories: { cindy_helper: () => {
