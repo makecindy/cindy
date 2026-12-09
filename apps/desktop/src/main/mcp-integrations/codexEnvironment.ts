@@ -280,9 +280,8 @@ async function doStart(
       return cfg.instance as McpServer;
     };
 
-    let firstInstance: McpServer | null;
     try {
-      firstInstance = createServer();
+      createServer();
     } catch (err) {
       log.warn('skipping provider - toClaudeSdkConfig did not return SDK instance', {
         providerName: provider.name,
@@ -291,15 +290,7 @@ async function doStart(
       continue;
     }
 
-    serverFactories[provider.name] = (startup) => {
-      if (startup) return createServer(startup);
-      if (firstInstance) {
-        const instance = firstInstance;
-        firstInstance = null;
-        return instance;
-      }
-      return createServer();
-    };
+    serverFactories[provider.name] = (startup) => createServer(startup);
     const pluginId = pluginIdForKnownProviderName(provider.name);
     if (pluginId) pluginIdByServerName[provider.name] = pluginId;
   }
