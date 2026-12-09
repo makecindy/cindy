@@ -53,6 +53,7 @@ import {
   type MachineStatus,
   type ModelFavoriteMutation,
   type OrcaExecutionDeviceView,
+  type OrcaRemoteWorkerModelIdentity,
   type PeerAppUpdateStatus,
   type RemoteModelFavorite,
   type RemoteResource,
@@ -340,6 +341,7 @@ interface VisualMockOrcaWorker {
   label: string;
   agentKind: 'claude-code' | 'codex' | 'pi';
   model: string;
+  modelIdentity?: OrcaRemoteWorkerModelIdentity;
   status: 'idle' | 'running' | 'done' | 'error';
   executionDevice?: {
     deviceId: string;
@@ -358,6 +360,7 @@ let visualOrcaWorkers: VisualMockOrcaWorker[] = [
     label: 'frontend',
     agentKind: 'codex',
     model: 'gpt-5.5',
+    modelIdentity: { agentKind: 'codex', model: 'gpt-6.2-astra', effort: 'high' },
     status: 'running',
   },
   {
@@ -367,6 +370,7 @@ let visualOrcaWorkers: VisualMockOrcaWorker[] = [
     label: 'win-e2e',
     agentKind: 'claude-code',
     model: 'claude-sonnet-4-6',
+    modelIdentity: { agentKind: 'claude-code', model: 'claude-opus-4-7', effort: 'high' },
     status: 'done',
     executionDevice: {
       deviceId: VISUAL_ORCA_REMOTE_DEVICE_ID,
