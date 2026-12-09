@@ -1,10 +1,3 @@
-/**
- * remarkHtmlImages.test.ts
- * ---------------------------------------------------------------------------
- * Regression coverage for model-authored HTML thumbnails like
- * `<img src="..." width="150">` in Markdown tables.
- */
-
 import { describe, expect, it } from 'vitest';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -112,9 +105,6 @@ describe('remarkHtmlImages', () => {
     expect(htmlNodesFromMarkdown(markdown)).toHaveLength(0);
   });
 
-  // Value: Markdown READMEs and reports use relative/absolute local <img src>
-  // and centered <p align="center"><img .../></p> blocks; unsafe schemes and
-  // mixed HTML must remain rejected.
   it('converts safe local img tags and image-only <p> blocks while keeping mixed HTML rejected', () => {
     const localImages = imagesFromMarkdown(
       [
@@ -138,15 +128,6 @@ describe('remarkHtmlImages', () => {
   });
 });
 
-/**
- * #10888 — complete production remark chains + react-markdown/skipHtml output.
- * Existing thumbnail tests did not cover swallowed prose, post-recovery link
- * discovery, large blocks, or per-paragraph source positions (PR #10982 review).
- * Minimal inputs: <div>正文</div>, <div>cindy://session/abc</div>, two <p> lines;
- * argument-limit regression uses the reported 200,000-paragraph input.
- * Unit tier; parser/AST/rendered output, no host I/O. The real preview's line
- * jump and inert DOM are additionally checked in attachment-preview-frame.
- */
 function renderHtmlContent(markdown: string, plugins: PluggableList = REMARK_PLUGINS_PRIVILEGED): string {
   return renderToStaticMarkup(createElement(ReactMarkdown, {
     remarkPlugins: plugins,

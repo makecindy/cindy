@@ -1,10 +1,3 @@
-/**
- * Preserve HTML-block prose without enabling HTML rendering (#10888).
- * parse5 builds an inert tree: no DOM, resource loading, CSS or script execution.
- * Only text, paragraph boundaries and explicit line breaks survive; attributes
- * never become Markdown links/images or React properties. Run last, after image,
- * path and session-link transforms, so recovered prose stays inert.
- */
 import type { Html, PhrasingContent, Root, RootContent } from 'mdast';
 import { parseFragment, type DefaultTreeAdapterTypes } from 'parse5';
 import type { Plugin } from 'unified';
@@ -25,8 +18,6 @@ function lineStarts(source: string): number[] {
   return starts;
 }
 
-/** HTML values omit Markdown container prefixes (quotes/list indentation).
- * Match each value line to its original source line once, not per paragraph. */
 function sourcePoints(node: Html, source: string, documentLines: number[]) {
   const lines = lineStarts(node.value);
   const origins = lines.map((start, index) => {
@@ -38,7 +29,6 @@ function sourcePoints(node: Html, source: string, documentLines: number[]) {
     const originalLine = source.slice(originalStart, originalEnd).replace(/[\r\n]+$/, '');
     const firstColumn = index === 0 ? (node.position?.start.column ?? 1) - 1 : 0;
     let column = originalStart == null ? -1 : originalLine.indexOf(valueLine, firstColumn);
-    // Some Markdown HTML values retain indentation before position.start.
     if (column < 0 && originalStart != null) column = originalLine.indexOf(valueLine);
     if (column < 0) column = firstColumn;
     return { line, column, offset: originalStart == null ? undefined : originalStart + column };
@@ -84,8 +74,6 @@ function htmlText(
     hasText = false;
     boundaryStart = start = end = undefined;
   };
-  // Iterative traversal also handles deeply nested untrusted containers without
-  // growing the JavaScript call stack. Exit frames preserve block boundaries.
   const stack: { node: HtmlNode; exit?: boolean }[] = [
     { node: parseFragment(node.value, { sourceCodeLocationInfo: !inline }) },
   ];
@@ -137,9 +125,6 @@ function htmlText(
 const remarkHtmlText: Plugin<[], Root> = () => (tree, file) => {
   const source = String(file);
   let documentLines: number[] | undefined;
-  // Walk only original nodes. unist-util-visit computes each sibling's index
-  // with indexOf; revisiting a wide recovered block would become quadratic.
-  // Replacements contain final text/break nodes, never more HTML to transform.
   const pending: (Root | RootContent)[] = [tree];
   while (pending.length) {
     const parent = pending.pop()!;
@@ -164,8 +149,6 @@ const remarkHtmlText: Plugin<[], Root> = () => (tree, file) => {
       const replacement = htmlText(child, inline, point);
       for (const node of replacement) next.push(node);
     }
-    // Rebuild each affected parent's array once: no variadic argument limit and
-    // no repeated suffix copies when siblings contain multiple HTML nodes.
     if (next) parent.children = next as typeof parent.children;
   }
 };

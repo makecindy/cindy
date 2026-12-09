@@ -11,7 +11,6 @@ import { ToastContainer } from '../../../src/renderer/components/ui/toast/ToastC
 const ARCHIVE = '/fixture/2026-11-03-发票归档.zip';
 const ARCHIVE_CACHE = '/fixture/cache-473d6dd49fb70e80510e-internal-name.zip';
 const MARKDOWN = '/fixture/2026-11-03-发票核对说明.md';
-// 远端取回后的本地副本路径(stale 场景:远端不可达,只剩这份历史副本)。
 const CACHED_ARCHIVE = '/fixture/cached/2026-11-03-发票归档.zip';
 
 const markdown = [
@@ -23,8 +22,6 @@ const markdown = [
   ...Array.from({ length: 8 }, (_, i) => `第 ${i + 1} 段：用于检查长文档在预览窗里的滚动与留白。`),
 ].join('\n\n');
 
-// #10888: one CommonMark HTML node used to swallow all of these visible runs.
-// Resource-bearing HTML is deliberately nested, not an existing standalone img.
 const htmlMarkdown = [
   '# HTML 正文核对',
   '<div>容器正文<span>与嵌套文字</span></div>',
@@ -60,7 +57,6 @@ function sampleImage() {
   return canvas.toDataURL('image/png');
 }
 
-/** 被预览窗盖住的对话,只用来看清遮罩后面还露出原界面。 */
 function Conversation() {
   const bubble = 'rounded-2xl bg-[var(--surface-chip)] px-4 py-3 text-14 leading-relaxed';
   return (
@@ -86,7 +82,6 @@ function Fixture({ kind, initialLine }: {
 }) {
   const [open, setOpen] = useState(true);
   const [image] = useState(sampleImage);
-  // stale 场景是远程会话:取回只拿到历史副本,面板上要标出来。
   const remote = kind === 'stale';
   return (
     <ChatSessionFileProvider
@@ -125,7 +120,6 @@ mountPage({
     platform: 'win32',
     openSystemPreview: async () => true,
     fileBrowser: {
-      // 远程取回:只拿到历史副本(stale),面板上要标出来。
       chatFetch: async () => ({
         ok: true,
         cachePath: CACHED_ARCHIVE,

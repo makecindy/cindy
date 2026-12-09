@@ -2,8 +2,6 @@ import assert from 'node:assert/strict';
 
 const MARGIN = 40;
 
-// PR #10982 source-position regression: later nested content after an omitted
-// multiline script must align to its own source line, not the outer div.
 const lineDocument = [
   '# HTML 行号核对',
   '',
@@ -61,7 +59,6 @@ export default {
           document.body.innerText.includes('HTML 行号核对') ||
           document.querySelector('[role=dialog]')?.innerText.includes('59.7 KB')),
     );
-    // 入场淡入结束后再截图。
     await page.waitForTimeout(300);
   },
   async check(page, ui) {
@@ -77,13 +74,11 @@ export default {
     });
     assert.equal(panel.radius, '12px');
     if (ui.case === 'default' || ui.case === 'stale') {
-      // 打不开的文件用居中小窗。
       assert.equal(panel.right - panel.left, 480);
       assert.equal(panel.bottom - panel.top, 360);
       assert(Math.abs(panel.left - (viewport.width - panel.right)) <= 1);
       assert(Math.abs(panel.top - (viewport.height - panel.bottom)) <= 1);
     } else {
-      // 预览窗四周露出原界面,顶部让出标题栏(红绿灯 / 拖动窗口)。
       assert.equal(panel.top, MARGIN);
       assert.equal(panel.left, MARGIN);
       assert.equal(viewport.width - panel.right, MARGIN);
@@ -127,12 +122,10 @@ export default {
       return;
     }
     if (ui.case === 'stale') {
-      // 远端不可达:手上只有历史副本,头部标出来,别让人以为是最新版。
       const stale = page.getByText(await ui.t('chat.remoteFile.staleBadge'));
       assert.equal(await stale.count(), 1);
     }
     if (ui.case === 'changed') {
-      // 预览期间文件被改动:右上角给出「文件已变更」,点一下才刷新内容。
       const badge = page.getByRole('button', { name: await ui.t('chat.filePreview.changed') });
       assert.equal(await badge.count(), 1);
       const header = page.locator('header').filter({ has: badge });
@@ -146,10 +139,8 @@ export default {
     await page.getByRole('button', { name: await ui.t('attachmentPreview.more') }).click();
     assert.equal(await page.getByRole('menuitem', { name: await ui.t('ccAgent.workdirBrowse.systemPreview') }).count(), 1);
     await page.getByRole('menuitem', { name: await ui.t('chat.lightbox.openInExplorer') }).click();
-    // The menu replaced the button that reported a failed reveal.
     const revealError = await ui.t('ccAgent.common.openFolderFailed');
     await page.getByText(revealError, { exact: true }).waitFor({ state: 'visible', timeout: 3000 });
-    // 点遮罩关闭预览。
     await page.mouse.click(viewport.width / 2, viewport.height - 12);
     await page.waitForFunction(() => !document.querySelector('[data-preview-scrim]'));
   },
