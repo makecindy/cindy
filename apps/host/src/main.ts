@@ -244,7 +244,7 @@ import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { deriveSkillhubIdentityPolicy } from '../../desktop/src/shared/skillhubIdentityPolicy.js';
 import { createSkillhubHostIpcRoute } from './skills/skillhub-ipc-route.js';
 import { createSkillhubMarketFetcher } from './skills/skillhub-ipc-service.js';
-import { createHostGoalDefaults, createHostGoalRuntime } from './agent/goal-runtime.js';
+import { createHostGoalDefaults, createHostGoalRuntime, startupResumeGoalPorts } from './agent/goal-runtime.js';
 import { BUILTIN_API_KEY_SILENT_CHANNELS } from './ipc-bindings/builtin-api-key.js';
 import { connectAssembledGitWatch, resumeAssembledGitWatches } from './assembly/git-github.js';
 import { requiresNativeOwnerEvent } from './assembly/native-owner-events.js';
@@ -2595,7 +2595,7 @@ const startupResume = createStartupResumeCore(hostStartupResumePorts({
     networkWaits: () => startupNetworkWaits,
     usageLimitWaits: () => startupUsageLimitWaits,
     isSharedTaskActive: isSessionSharedTaskActive,
-    goalOwnsProbe: id => hostGoal.ownsAutomaticRecovery(id),
+    ...startupResumeGoalPorts(() => hostGoal),
     companionShadow: hostCompanionShadow,
     readCompanion: readCompanionFailoverSnapshot,
     readQueue: async id => (await loadAgentInputQueueSnapshotState(id, { repair: false })).items,

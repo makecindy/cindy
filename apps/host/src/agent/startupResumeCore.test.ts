@@ -66,6 +66,10 @@ async function drain() {
   for (let round = 0; round < 5; round += 1) await new Promise<void>(resolve => setImmediate(resolve));
 }
 
+function settledBeforeDrain<T>(result: Promise<T>): Promise<T> {
+  return Promise.race([result, drain().then(() => assert.fail('expected the startup summary to settle'))]);
+}
+
 async function patchArrives(patches: Array<{ sessionId: string; patch: Record<string, unknown> }>, sessionId: string, patch: Record<string, unknown>) {
   const deadline = Date.now() + 2_000;
   while (!patches.some(event => event.sessionId === sessionId && isDeepStrictEqual(event.patch, patch))) {
@@ -266,7 +270,7 @@ test('production assembly leaves candidates and the summary as on main and dispa
   assert.deepEqual(published, []);
 });
 
-test('with the resume switch off a test dispatcher is never consulted', async (t) => {
+test('with the resume switch off a test dispatcher is never consulted', { timeout: 10_000 }, async (t) => {
   const { root, open } = await fixture(t);
   const client = await open('owner-a');
   seed(client, 'task', 1_000);
@@ -274,7 +278,7 @@ test('with the resume switch off a test dispatcher is never consulted', async (t
   const h = harness(root, new Map());
   const core = h.create();
   core.start();
-  assert.deepEqual(await core.summary(), { mode: 'disabled', count: 0 });
+  assert.deepEqual(await settledBeforeDrain(core.summary()), { mode: 'disabled', count: 0 });
   assert.deepEqual(await core.candidates(), await mainCandidates());
   h.timers.flushStagger();
   await core.settled();
@@ -529,7 +533,7 @@ test('a queued receipt on restart releases the paused continuation, and a refuse
   assert.deepEqual(h.calls.resume, []);
 });
 
-test('a declared Host answers the summary from the batch once it starts, within the budget and never as disabled', async (t) => {
+test('a declared Host answers the summary from the batch once it starts, within the budget and never as disabled', { timeout: 10_000 }, async (t) => {
   const { root, open } = await fixture(t);
   seed(await open('owner-a'), 'task', 1_000);
   const h = harness(root, new Map());
@@ -539,56 +543,76 @@ test('a declared Host answers the summary from the batch once it starts, within 
   assert.equal(h.timers.pending(STARTUP_RESUME_SUMMARY_WAIT_MS), 1);
   assert.ok(STARTUP_RESUME_SUMMARY_WAIT_MS < HOST_IPC_DEFAULT_TIMEOUT_MS);
   core.start();
-  assert.deepEqual(await early, { mode: 'resumed', count: 1 });
+  assert.deepEqual(await settledBeforeDrain(early), { mode: 'resumed', count: 1 });
 
   const late = harness(root, new Map());
   const idle = late.create();
   const waiting = idle.summary();
   await drain();
   late.timers.flushSummaryBudget();
-  assert.deepEqual(await waiting, { mode: 'none', count: 0 });
+  assert.deepEqual(await settledBeforeDrain(waiting), { mode: 'none', count: 0 });
   idle.start();
-  assert.deepEqual(await idle.summary(), { mode: 'resumed', count: 1 });
+  assert.deepEqual(await settledBeforeDrain(idle.summary()), { mode: 'resumed', count: 1 });
 });
 
-test('any disabled answer latches the owner scope against a later batch', async (t) => {
+test('a started batch with a pending probe answers none when the summary budget expires', { timeout: 10_000 }, async t => {
+  const { root, open } = await fixture(t);
+  seed(await open('owner-a'), 'task', 1_000);
+  const h = harness(root, new Map());
+  const probe = Promise.withResolvers<void>();
+  h.control.probeGate = probe.promise;
+  const core = h.create();
+  core.start();
+  try {
+    await drain();
+    assert.equal(h.calls.probe, 1);
+    const waiting = core.summary();
+    h.timers.flushSummaryBudget();
+    assert.deepEqual(await settledBeforeDrain(waiting), { mode: 'none', count: 0 });
+  } finally {
+    probe.resolve();
+    core.cancel();
+  }
+});
+
+test('any disabled answer latches the owner scope against a later batch', { timeout: 10_000 }, async (t) => {
   const { root, open } = await fixture(t);
   seed(await open('owner-a'), 'task', 1_000);
   const undeclared = harness(root, new Map());
   undeclared.state.declared = false;
   const first = undeclared.create();
-  assert.deepEqual(await first.summary(), { mode: 'disabled', count: 0 });
+  assert.deepEqual(await settledBeforeDrain(first.summary()), { mode: 'disabled', count: 0 });
   undeclared.state.declared = true;
   first.start();
   await first.settled();
-  assert.deepEqual(await first.summary(), { mode: 'disabled', count: 0 });
+  assert.deepEqual(await settledBeforeDrain(first.summary()), { mode: 'disabled', count: 0 });
   assert.equal(undeclared.calls.receipt, 0);
 
   const settings = path.join(root, 'interrupted-turn-auto-resume-settings.json');
   fs.writeFileSync(settings, JSON.stringify({ enabled: false }));
   const switchedOff = harness(root, new Map());
   const second = switchedOff.create();
-  assert.deepEqual(await second.summary(), { mode: 'disabled', count: 0 });
+  assert.deepEqual(await settledBeforeDrain(second.summary()), { mode: 'disabled', count: 0 });
   fs.writeFileSync(settings, JSON.stringify({ enabled: true }));
   second.start();
   await second.settled();
-  assert.deepEqual(await second.summary(), { mode: 'disabled', count: 0 });
+  assert.deepEqual(await settledBeforeDrain(second.summary()), { mode: 'disabled', count: 0 });
   assert.equal(switchedOff.calls.receipt, 0);
   assert.deepEqual(switchedOff.patches, []);
 });
 
-test('turning the switch off mid-batch keeps the batch result for the summary and the manual candidates', async (t) => {
+test('turning the switch off mid-batch keeps the batch result for the summary and the manual candidates', { timeout: 10_000 }, async (t) => {
   const { root, open } = await fixture(t);
   seed(await open('owner-a'), 'task', 1_000);
   const h = harness(root, new Map());
   const core = h.create();
   core.start();
-  assert.deepEqual(await core.summary(), { mode: 'resumed', count: 1 });
+  assert.deepEqual(await settledBeforeDrain(core.summary()), { mode: 'resumed', count: 1 });
   h.timers.flushStagger();
   await core.settled();
   fs.writeFileSync(path.join(root, 'interrupted-turn-auto-resume-settings.json'), JSON.stringify({ enabled: false }));
 
-  assert.deepEqual(await core.summary(), { mode: 'resumed', count: 1 });
+  assert.deepEqual(await settledBeforeDrain(core.summary()), { mode: 'resumed', count: 1 });
   assert.deepEqual(await core.candidates(), []);
   assert.equal(h.calls.resume.length, 1);
 });

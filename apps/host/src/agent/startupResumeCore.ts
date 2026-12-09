@@ -374,14 +374,20 @@ export function createStartupResumeCore(ports: StartupResumeCorePorts) {
     async summary(): Promise<StartupResumeSummary> {
       const scope = ports.scope();
       const b = current();
-      if (b) return withinBudget(b.summary);
+      if (b) {
+        const reply = await withinBudget(b.summary);
+        if (reply.mode === 'disabled') latched.add(scope);
+        return reply;
+      }
       if (!enabled() || !ports.isDeclared() || latched.has(scope)) {
         latched.add(scope);
         return DISABLED;
       }
       const waiting = nextBatch(scope);
       try {
-        return await withinBudget(waiting.batch.then(started => started.summary));
+        const reply = await withinBudget(waiting.batch.then(started => started.summary));
+        if (reply.mode === 'disabled') latched.add(scope);
+        return reply;
       } finally {
         waiting.stop();
       }

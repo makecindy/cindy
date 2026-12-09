@@ -686,6 +686,28 @@ test('a startup continuation is queued only while its batch is current and is se
   assert.equal(h.maker.getSession(id).sent.length, 1);
 });
 
+test('a startup continuation superseded behind another command never enters the queue', { timeout: 10_000 }, async t => {
+  t = lifoCleanup(t);
+  const h = createHarness();
+  t.after(() => h.queue.dispose());
+  const id = 'startup-task';
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const busy = h.queue.enqueueDurableWrite(id, 'hold task command', async () => {
+    entered.resolve();
+    await release.promise;
+  });
+  await entered.promise;
+  let current = true;
+  const pending = startupResumeQueuePorts(h.queue).enqueue(id, startupContinueQueuedItem(startupRow, 'superseded'), () => current);
+  current = false;
+  release.resolve();
+  await busy;
+  assert.equal(await pending, false);
+  assert.equal(h.queue.projection(id)?.pendingQueue?.length ?? 0, 0);
+  assert.deepEqual(h.maker.getSession(id)?.sent ?? [], []);
+});
+
 test('a startup scheduled continuation keeps its run origin, accepts once and releases the run when superseded', async t => {
   t = lifoCleanup(t);
   const requests = [];

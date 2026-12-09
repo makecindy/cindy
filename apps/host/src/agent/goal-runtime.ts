@@ -193,3 +193,7 @@ export function createHostGoalRuntime(deps: {
 }
 
 export type HostGoalRuntime = ReturnType<typeof createHostGoalRuntime>;
+
+export function startupResumeGoalPorts(getGoal: () => Pick<HostGoalRuntime, 'ownsAutomaticRecovery'>) {
+  return { goalOwnsProbe: (id: string) => getGoal().ownsAutomaticRecovery(id) };
+}
