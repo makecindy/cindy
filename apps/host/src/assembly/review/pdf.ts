@@ -4,12 +4,13 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { isReviewPdfTextProcessResult, type ReviewPdfTextProcessResult } from '../../../../desktop/src/main/reviewer/reviewPdfProcessProtocol.js';
 import type { ReviewPdfTextExtractor } from '../../../../desktop/src/main/reviewer/reviewArtifactContent.js';
-import { collectRetiredPdfWorkspaces, createPdfWorkspace, pdfEnvironment, waitForPdfParserStop } from './pdf-workspace.js';
+import { collectRetiredPdfWorkspaces, createPdfWorkspace, pdfEnvironment } from './pdf-workspace.js';
+import { isPdfParserCreationId, readPdfParserState, waitForPdfParserStop, type PdfParserIdentity, type ReadPdfParserState } from './pdf-process.js';
 
 type Workspace = Awaited<ReturnType<typeof createPdfWorkspace>>;
 
 function runJob(workspace: Workspace, entry: URL, signal: AbortSignal, data: Uint8Array, maxChars: number, maxPages: number,
-  timeoutMs: number, recordParser: (pid: number) => void, assertCurrent?: () => void) {
+  timeoutMs: number, recordParser: (identity: PdfParserIdentity) => void, assertCurrent?: () => void) {
   signal.throwIfAborted();
   const deadline = Date.now() + Math.min(5_000, timeoutMs);
   const child = spawn(process.execPath, ['--max-old-space-size=128', '--max-semi-space-size=8', fileURLToPath(entry),
@@ -52,11 +53,12 @@ function runJob(workspace: Workspace, entry: URL, signal: AbortSignal, data: Uin
       if (failure || !message || typeof message !== 'object') return;
       if ('ready' in message && message.ready === true) {
         if (!sent) {
-          if (!('parserPid' in message) || typeof message.parserPid !== 'number' || !Number.isSafeInteger(message.parserPid) || message.parserPid < 1) {
+          if (!('parserPid' in message) || typeof message.parserPid !== 'number' || !Number.isSafeInteger(message.parserPid) || message.parserPid < 1 ||
+              !('creationId' in message) || !isPdfParserCreationId(message.creationId)) {
             cancel(new Error('Invalid PDF parser identity'));
             return;
           }
-          recordParser(message.parserPid);
+          recordParser({ pid: message.parserPid, creationId: message.creationId });
           try { assertCurrent?.(); } catch {
             cancel(new Error('PDF source is no longer current'));
             return;
@@ -76,25 +78,28 @@ function runJob(workspace: Workspace, entry: URL, signal: AbortSignal, data: Uin
   });
 }
 
-export function createHostReviewPdf(supervisor = new URL(import.meta.url.endsWith('.ts') ? './pdf-supervisor.ts' : './review-pdf-supervisor.mjs', import.meta.url)) {
+export function createHostReviewPdf(
+  supervisor = new URL(import.meta.url.endsWith('.ts') ? './pdf-supervisor.ts' : './review-pdf-supervisor.mjs', import.meta.url),
+  readParserState: ReadPdfParserState = readPdfParserState,
+) {
   const lifetime = new AbortController();
   let active: Promise<unknown> | undefined;
   let queued = false;
   let collected = false;
   let workspace: Workspace | undefined;
-  let parserPid: number | undefined;
+  let parser: PdfParserIdentity | undefined;
 
   async function releaseWorkspace() {
     if (!workspace) return;
-    if (parserPid !== undefined) await waitForPdfParserStop(parserPid);
+    if (parser) await waitForPdfParserStop(parser, readParserState);
     try {
       await workspace.remove();
     } catch (error) {
-      await workspace.recordCleanupFailure(parserPid, error).catch(() => {});
+      await workspace.recordCleanupFailure(parser?.pid, error).catch(() => {});
       throw error;
     }
     workspace = undefined;
-    parserPid = undefined;
+    parser = undefined;
   }
 
   function extractor(signal: AbortSignal, assertCurrent?: () => void): ReviewPdfTextExtractor {
@@ -146,7 +151,7 @@ export function createHostReviewPdf(supervisor = new URL(import.meta.url.endsWit
         workspace = await createPdfWorkspace();
         try {
           return await runJob(workspace, supervisor, current, data, maxChars, options.maxPages, options.timeoutMs,
-            pid => { parserPid = pid; }, assertCurrent);
+            identity => { parser = identity; }, assertCurrent);
         } finally {
           await releaseWorkspace();
         }

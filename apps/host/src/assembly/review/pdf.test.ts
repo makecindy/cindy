@@ -11,6 +11,7 @@ import { after, before, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 import { createHostReviewPdf } from './pdf.js';
+import { readPdfParserState } from './pdf-process.js';
 import { collectRetiredPdfWorkspaces } from './pdf-workspace.js';
 
 const limits = { maxInputBytes: 1024, maxPages: 1, timeoutMs: 5000 };
@@ -273,6 +274,33 @@ test('supervisor loss waits for the original parser to stop before admitting the
     await writeFile(release, '');
     await pool.dispose();
   }
+});
+
+test('a live replacement with the retired parser PID does not hold the PDF slot', async () => {
+  let reusedPid: number | undefined;
+  let replacementQueries = 0;
+  let snapshots = 0;
+  const pool = createHostReviewPdf(pathToFileURL(supervisor), async pid => {
+    if (reusedPid === undefined) {
+      const original = await observation('ok');
+      assert.equal(pid, original.pid);
+      const state = await readPdfParserState(pid);
+      assert.ok(state === 'gone' || state?.stopped);
+      assert.equal(await workspaceMissing(original.cwd), true);
+      reusedPid = pid;
+    }
+    if (pid !== reusedPid) return readPdfParserState(pid);
+    replacementQueries++;
+    return { creationId: 'replacement-instance', stopped: false };
+  });
+  const run = pool.extractor(new AbortController().signal);
+  const read = async () => { snapshots++; return Buffer.from('ok'); };
+  try {
+    assert.deepEqual((await run(read, 500, limits)).sections, ['ok']);
+    assert.deepEqual((await run(read, 500, limits)).sections, ['ok']);
+    assert.equal(snapshots, 2);
+    assert.ok(replacementQueries >= 1);
+  } finally { await pool.dispose(); }
 });
 
 test('cancel releases a hung snapshot and shutdown discards a late read', async () => {

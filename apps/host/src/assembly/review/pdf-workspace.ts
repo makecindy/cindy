@@ -1,35 +1,16 @@
 import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, rmdir, writeFile } from 'node:fs/promises';
-import { execFile } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { promisify } from 'node:util';
 
 const ownerName = 'owner.json';
 const cleanupFailureName = 'cleanup-failed.json';
 const transientRemovalErrors = new Set(['EACCES', 'EBUSY', 'ENOTEMPTY', 'EPERM']);
-const exec = promisify(execFile);
 
 function retired(pid: number) {
   if (!Number.isSafeInteger(pid) || pid < 1) return false;
   try { process.kill(pid, 0); } catch (error) { return (error as NodeJS.ErrnoException).code === 'ESRCH'; }
   return false;
-}
-
-export async function waitForPdfParserStop(pid: number) {
-  const deadline = performance.now() + 1_000;
-  do {
-    if (retired(pid)) return;
-    if (process.platform === 'darwin') {
-      const status = await exec('/bin/ps', ['-p', String(pid), '-o', 'stat='], { timeout: 200 }).catch(() => null);
-      if (status?.stdout.trim().startsWith('Z')) return;
-    } else if (process.platform === 'linux') {
-      const status = await readFile('/proc/' + pid + '/stat', 'utf8').catch(() => '');
-      if (status.slice(status.lastIndexOf(')') + 1).startsWith(' Z ')) return;
-    }
-    await delay(25);
-  } while (performance.now() < deadline);
-  throw new Error('PDF parser exit could not be confirmed');
 }
 
 async function rootDirectory() {

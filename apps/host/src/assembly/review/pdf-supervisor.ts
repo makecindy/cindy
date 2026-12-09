@@ -1,8 +1,8 @@
 import { execFile, fork, spawn } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
-import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { createPdfWorkspace, pdfEnvironment, pdfWorkspace } from './pdf-workspace.ts';
+import { pdfWindowsCommand, pdfWindowsProcessScript, readPdfParserState } from './pdf-process.ts';
 import { Worker } from 'node:worker_threads';
 import { promisify } from 'node:util';
 
@@ -43,6 +43,7 @@ async function supervise() {
   let finished = false;
   let delivered = false;
   let ready = false;
+  let creationId: string | undefined;
   let stopSampler: (() => void) | undefined;
   let samplerClosed: Promise<void> | undefined;
   let recorded: Promise<void> | undefined;
@@ -92,16 +93,16 @@ async function supervise() {
       return;
     }
     if (!ready && process.connected) {
+      if (!creationId) { stop('PDF worker identity unavailable'); return; }
       ready = true;
-      process.send?.({ ready: true, parserPid: worker.pid }, (error: Error | null) => { if (error) stop('Review owner exited'); });
+      process.send?.({ ready: true, parserPid: worker.pid, creationId }, (error: Error | null) => { if (error) stop('Review owner exited'); });
     }
   }
 
   function sampleWindows(pid: number) {
-    const shell = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-    const script = "$ErrorActionPreference='Stop'; $parser=[Diagnostics.Process]::GetProcessById(" + pid +
-      '); $null=$parser.Handle; while(!$parser.HasExited){$parser.Refresh(); [Console]::WriteLine($parser.WorkingSet64); [Threading.Thread]::Sleep(100)}';
-    const sampler = spawn(shell, ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], {
+    const { shell, args } = pdfWindowsCommand(pdfWindowsProcessScript(pid) +
+      'while(!$parser.HasExited){$parser.Refresh(); [Console]::WriteLine("$created " + $parser.WorkingSet64); [Threading.Thread]::Sleep(100)}');
+    const sampler = spawn(shell, args, {
       stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true,
     });
     stopSampler = () => { sampler.kill('SIGKILL'); };
@@ -112,7 +113,10 @@ async function supervise() {
       if (finished) return;
       clearTimeout(next);
       next = setTimeout(unavailable, 500);
-      acceptSample(Number(line));
+      const match = /^(\d{1,19}) (\d+)$/.exec(line);
+      if (!match || (creationId && match[1] !== creationId)) { stop('PDF worker identity unavailable'); return; }
+      creationId = match[1];
+      acceptSample(Number(match[2]));
     });
   }
 
@@ -140,6 +144,13 @@ async function supervise() {
 
   if (!process.connected) stop('Review owner exited');
   else worker.once('spawn', () => {
-    recorded = recordWorker(worker.pid!).then(() => { if (!finished) void sample(); }, () => stop('PDF worker identity unavailable'));
+    recorded = recordWorker(worker.pid!).then(async () => {
+      if (process.platform === 'darwin' || process.platform === 'linux') {
+        const state = await readPdfParserState(worker.pid!);
+        if (!state || state === 'gone' || state.stopped) { stop('PDF worker identity unavailable'); return; }
+        creationId = state.creationId;
+      }
+      if (!finished) void sample();
+    }).catch(() => stop('PDF worker identity unavailable'));
   });
 }
