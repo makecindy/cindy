@@ -881,6 +881,8 @@
     }
   },
   "providerGroup": {
+    "pluginSwitchContinue": "Switch to {{label}} and continue",
+    "pluginSwitchUnavailable": "This computer is no longer available. Try again.",
     "management": {
       "note": "Managing the computer group on {{device}}. Changes are saved on that computer; keep it online.",
       "unsupported": "The Cindy version on the computer with this group does not support remote management yet. Update Cindy on that computer first."
@@ -3238,8 +3240,8 @@
       },
       "social": {
         "title": "Connect with Cindy",
-        "discordLabel": "Discord",
-        "discordDescription": "Join the community",
+        "officialGroupLabel": "Cindy Community",
+        "officialGroupDescription": "Join the official feedback group",
         "xLabel": "X",
         "xDescription": "Follow updates",
         "xiaohongshuLabel": "Xiaohongshu",
@@ -11034,6 +11036,9 @@
           "CONTRIBUTION_REVISION_STALE": "The target version changed. Refresh and review it, then prepare again explicitly.",
           "RELEASE_VERSION_CONFLICT": "This version cannot replace its existing runtime content. Update the plugin version before submitting.",
           "PLUGIN_GHOST_ID_CONFLICT": "This plugin identifier is already in use. Choose a different identifier for a new plugin, or sign in with the original publishing account to update the existing plugin.",
+          "PLUGIN_GHOST_ID_RESERVED": "This plugin ID is reserved. Choose an ID without the cindy- prefix in ghost.json, then reinstall the plugin from your updated package.",
+          "PUBLISH_GHOST_ID_INVALID": "A new plugin ID must start with a letter. Update the ID in ghost.json and reinstall the plugin from your updated package.",
+          "PLUGIN_AUTHOR_UNVERIFIED": "The plugin’s author has not been verified. Contact an administrator before submitting.",
           "CONTRIBUTION_OPERATION_NOT_FOUND": "This account cannot view this submission.",
           "PRECONDITION_FAILED": "This plugin cannot currently be submitted for review.",
           "PERSONAL_CONTEXT_REQUIRED": "Sign in to manage plugins you submit to the public marketplace.",
@@ -11078,7 +11083,7 @@
         "releaseSha": "Release package SHA-256",
         "uploadedSha": "Uploaded package SHA-256",
         "publishPlugin": "Publish Plugin",
-        "chooseLocal": "Choose a local plugin you developed, check its version, and submit it for review.",
+        "chooseLocal": "Choose a plugin you developed on this device, check its version, then submit it for community review.",
         "noLocalPlugins": "No installed plugins yet. Install and use a plugin you developed first.",
         "noPublishablePlugins": "No installed plugins are available to publish. Install and use a plugin you developed, then check its installation identity and permission approval in the details.",
         "unavailable": {
@@ -11111,7 +11116,7 @@
         "loadMoreVersions": "Load more versions",
         "notSubmitted": "Not submitted for review",
         "publishingVersion": "Version for Review · {{version}}",
-        "refreshSummary": "Refresh publishing summary",
+        "refreshSummary": "Check again",
         "versionConsumedHint": "Once a submission is accepted for review, its version number cannot be reused, even after cancellation or rejection.",
         "cancelReview": "Cancel this review",
         "cancelReviewTitle": "Cancel review of {{name}} {{version}}?",
@@ -12953,7 +12958,11 @@
       "touchCountAria_one": "Edited {{count}} time",
       "touchCountAria_other": "Edited {{count}} times",
       "expandAllAria": "Expand all files",
-      "collapseAllAria": "Collapse all files"
+      "collapseAllAria": "Collapse all files",
+      "sshError": {
+        "SSH_HOST_UNVERIFIED": "This server’s fingerprint hasn’t been confirmed yet. Connect to it once in Remote Connection settings and confirm the fingerprint, then come back to review the changes.",
+        "SSH_PASSPHRASE_REQUIRED": "The key for this server needs its passphrase. Connect to it once in Remote Connection settings and enter the passphrase, then come back to review the changes."
+      }
     },
     "subagents": {
       "running": "Running",
@@ -14046,11 +14055,16 @@
         "runtimeFailureReason": {
           "unclaimed_timeout": "{{name}} did not start processing within the waiting period. This request has ended.\nAsk the buddy’s owner to check that Cindy is running and the network is connected on its computer."
         },
+        "modelUnavailableRecovery": {
+          "assistant": "If you sent the request, check the execution computer in group settings. On that computer, choose an available model or smart route in New task, then try a new topic.",
+          "buddy": "Choose a connected, available model in the buddy settings, then send your message again.",
+          "unknown": "Identify which member was replying and check that its model is available before resending."
+        },
         "runtimeFailure": {
           "REMOTE_DEVICE_LIMIT": "{{name}} can’t reply: the buddy’s device has reached its remote session limit.\nAsk the buddy’s owner to archive unused sessions, or ask the remote computer’s owner to raise the limit in Remote & sharing.",
           "REMOTE_TOTAL_LIMIT": "{{name}} can’t reply: the remote computer has reached its total remote session limit.\nAsk that computer’s owner to release unused sessions or raise the limit in Remote & sharing.",
           "IMAGE_INPUT_UNSUPPORTED": "{{name}} could not reply: the current model does not support images.\nChoose an image-capable model.",
-          "MODEL_UNAVAILABLE": "{{name}} could not reply: no model is available.\nChoose a connected, available model in the buddy settings, then send your message again.",
+          "MODEL_UNAVAILABLE": "{{name}} could not reply: no model is available.",
           "AUTH_REQUIRED": "{{name}} could not reply: the model connection needs authentication.\nReconnect the model provider in Settings, then send your message again.",
           "RATE_LIMITED": "{{name}} could not reply: too many model requests.\nSend your message again later, or choose another available model.",
           "UPSTREAM_OVERLOADED": "{{name}} could not reply: the model service is temporarily overloaded.\nTry sending again later, or choose another available model.",
@@ -15405,7 +15419,10 @@
         "send": "This message was not accepted. Your text is kept below.",
         "speech": "Could not read the reply aloud. The text reply remains in the conversation.",
         "guideOutdated": "The model’s voice settings changed. Open Voice settings and try again.",
-        "speechTimeout": "Speech response timed out"
+        "speechTimeout": "Speech response timed out",
+        "modelUnavailable": "No voice model is configured on the remote computer. Check Settings → Voice on that computer.",
+        "unsupportedHost": "The remote computer does not support remote voice calls. Update it and try again.",
+        "hostOffline": "The remote computer is offline or disconnected. Reconnect and try again."
       },
       "voiceIdHint": "Enter a voice ID available to this provider account.",
       "speed": "Speech speed",

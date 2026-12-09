@@ -877,6 +877,8 @@
     }
   },
   "providerGroup": {
+    "pluginSwitchContinue": "切換到群組中的 {{label}} 繼續",
+    "pluginSwitchUnavailable": "這台電腦暫時無法使用，請重試。",
     "management": {
       "note": "正在管理 {{device}} 上的電腦組。修改會儲存到那台電腦，請保持它在線。",
       "unsupported": "此供應商組所在電腦的 Cindy 版本暫不支援遠端管理。請先更新那台電腦上的 Cindy。"
@@ -3200,8 +3202,8 @@
       },
       "social": {
         "title": "和 Cindy 聯絡",
-        "discordLabel": "Discord",
-        "discordDescription": "加入社群",
+        "officialGroupLabel": "Cindy 回饋交流群",
+        "officialGroupDescription": "在 Cindy 內加入官方群聊",
         "xLabel": "X",
         "xDescription": "關注動態",
         "xiaohongshuLabel": "小紅書",
@@ -10972,6 +10974,9 @@
           "CONTRIBUTION_REVISION_STALE": "目標版本已變更，請重新整理並核對內容後重新準備。",
           "RELEASE_VERSION_CONFLICT": "此版本不能覆寫既有執行內容，請修改插件版本後再提交。",
           "PLUGIN_GHOST_ID_CONFLICT": "這個插件識別碼已被使用。發佈新插件請更換識別碼；更新既有插件請使用原發佈帳號。",
+          "PLUGIN_GHOST_ID_RESERVED": "此插件 ID 使用了保留名稱。請在 ghost.json 中改用不以 cindy- 開頭的 ID，再重新打包安裝。",
+          "PUBLISH_GHOST_ID_INVALID": "新插件 ID 必須以字母開頭。請在 ghost.json 中修改 ID，再重新打包安裝。",
+          "PLUGIN_AUTHOR_UNVERIFIED": "插件作者身分尚未驗證，請聯絡管理員確認後再提交。",
           "CONTRIBUTION_OPERATION_NOT_FOUND": "目前帳號無法查看這次提交。",
           "PRECONDITION_FAILED": "目前插件無法提交審核。",
           "PERSONAL_CONTEXT_REQUIRED": "登入後即可管理你向公開市場提交的插件。",
@@ -11016,7 +11021,7 @@
         "releaseSha": "實際版本套件 SHA-256",
         "uploadedSha": "本次上傳套件 SHA-256",
         "publishPlugin": "發佈插件",
-        "chooseLocal": "選擇自己開發的本機插件，核對版本後提交審核。",
+        "chooseLocal": "選擇在本機開發的插件，核對版本後提交社群審核。",
         "noLocalPlugins": "還沒有已安裝插件。請先安裝並使用自己開發的插件。",
         "noPublishablePlugins": "沒有可發佈的已安裝插件。請先安裝並使用自己開發的插件，並在詳情確認安裝身分和權限核准狀態。",
         "unavailable": {
@@ -11049,7 +11054,7 @@
         "loadMoreVersions": "載入更多版本",
         "notSubmitted": "尚未送審",
         "publishingVersion": "本次送審 · {{version}}",
-        "refreshSummary": "重新整理發佈摘要",
+        "refreshSummary": "重新檢查",
         "versionConsumedHint": "送審成功受理後，此版本號無法再次使用；取消或退回後也需要更改版本號。",
         "cancelReview": "取消本次審核",
         "cancelReviewTitle": "取消 {{name}} {{version}} 的審核？",
@@ -12887,7 +12892,11 @@
       "touchCountAria_one": "已修改 {{count}} 次",
       "touchCountAria_other": "已修改 {{count}} 次",
       "expandAllAria": "展開所有檔案",
-      "collapseAllAria": "收起所有檔案"
+      "collapseAllAria": "收起所有檔案",
+      "sshError": {
+        "SSH_HOST_UNVERIFIED": "還沒確認這台伺服器的指紋。請先在設定的「遠端連線」裡連線一次並確認指紋，再回來查看變更。",
+        "SSH_PASSPHRASE_REQUIRED": "這台伺服器使用的金鑰需要 passphrase。請先在設定的「遠端連線」裡連線一次並輸入 passphrase，再回來查看變更。"
+      }
     },
     "subagents": {
       "running": "執行中",
@@ -13978,11 +13987,16 @@
         "runtimeFailureReason": {
           "unclaimed_timeout": "{{name}}未能在等待期限內開始處理，本次請求已結束。\n請該夥伴的所屬成員檢查對應電腦上的 Cindy 是否正常執行、網路是否連線。"
         },
+        "modelUnavailableRecovery": {
+          "assistant": "請發起請求的成員在群組設定中確認自己的執行電腦，在該電腦的「新建任務」中選擇可用模型或智慧路由，再到新話題重試。",
+          "buddy": "請在夥伴設定中選擇已連線的可用模型後重新傳送。",
+          "unknown": "請確認是哪位成員在回覆，檢查該成員的模型可用後再傳送。"
+        },
         "runtimeFailure": {
           "REMOTE_DEVICE_LIMIT": "{{name}}無法回覆：夥伴所在裝置保留的遠端任務數已達上限。\n請該夥伴的所屬成員封存暫時不用的任務，或請遠端電腦的擁有者在「遠端與分享」中提高上限。",
           "REMOTE_TOTAL_LIMIT": "{{name}}無法回覆：遠端電腦保留的任務總數已達上限。\n請那台電腦的擁有者釋放暫時不用的任務，或在「遠端與分享」中提高上限。",
           "IMAGE_INPUT_UNSUPPORTED": "{{name}}無法回覆：目前模型不支援圖片。\n請切換至支援圖片的模型。",
-          "MODEL_UNAVAILABLE": "{{name}}無法回覆：目前沒有可用模型。\n請在夥伴設定中選擇已連線的可用模型後重新傳送。",
+          "MODEL_UNAVAILABLE": "{{name}}無法回覆：目前沒有可用模型。",
           "AUTH_REQUIRED": "{{name}}無法回覆：模型連線需要重新驗證。\n請在設定中重新連線對應的模型來源後重新傳送。",
           "RATE_LIMITED": "{{name}}無法回覆：模型請求過於頻繁。\n請稍後重新傳送，或選擇其他可用模型。",
           "UPSTREAM_OVERLOADED": "{{name}}無法回覆：模型服務暫時繁忙。\n請稍後重新傳送，或選擇其他可用模型。",
@@ -15335,7 +15349,10 @@
         "send": "這則訊息未被接收，文字已保留。",
         "speech": "回覆朗讀失敗，文字回覆仍保留在對話中。",
         "guideOutdated": "模型的語音設定已變更，請開啟語音設定後再試一次。",
-        "speechTimeout": "語音回應逾時"
+        "speechTimeout": "語音回應逾時",
+        "modelUnavailable": "對方電腦尚未設定可用的語音模型，請在該電腦的「設定 → 語音」中檢查。",
+        "unsupportedHost": "對方電腦暫不支援遠端語音對話，請升級對方電腦上的應用程式後重試。",
+        "hostOffline": "對方電腦已離線或連線中斷，恢復連線後可重新開始。"
       },
       "voiceIdHint": "填寫該供應商帳號可用的音色 ID。",
       "speed": "語速",

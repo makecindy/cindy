@@ -877,6 +877,8 @@
     }
   },
   "providerGroup": {
+    "pluginSwitchContinue": "切到组里的 {{label}} 继续",
+    "pluginSwitchUnavailable": "这台电脑暂不可用，请重试。",
     "management": {
       "note": "正在管理 {{device}} 上的电脑组。修改会保存到那台电脑，请保持它在线。",
       "unsupported": "建组电脑的 Cindy 版本暂不支持远程管理。请先更新那台电脑上的 Cindy。"
@@ -3200,8 +3202,8 @@
       },
       "social": {
         "title": "和 Cindy 联系",
-        "discordLabel": "Discord",
-        "discordDescription": "加入社区",
+        "officialGroupLabel": "Cindy 反馈交流群",
+        "officialGroupDescription": "在 Cindy 内加入官方群聊",
         "xLabel": "X",
         "xDescription": "关注动态",
         "xiaohongshuLabel": "小红书",
@@ -10972,6 +10974,9 @@
           "CONTRIBUTION_REVISION_STALE": "目标版本已变化，请刷新并核对内容后重新准备。",
           "RELEASE_VERSION_CONFLICT": "此版本不能覆盖已有运行内容，请修改插件版本后再提交。",
           "PLUGIN_GHOST_ID_CONFLICT": "这个插件标识已被使用。发布新插件请更换标识；更新已有插件请使用原发布账号。",
+          "PLUGIN_GHOST_ID_RESERVED": "这个插件 ID 使用了保留名称。请在 ghost.json 中换用不以 cindy- 开头的 ID，然后重新打包安装。",
+          "PUBLISH_GHOST_ID_INVALID": "新插件 ID 必须以字母开头。请在 ghost.json 中修改 ID，然后重新打包安装。",
+          "PLUGIN_AUTHOR_UNVERIFIED": "插件作者身份尚未核实，请联系管理员核对后再提交。",
           "CONTRIBUTION_OPERATION_NOT_FOUND": "当前账号无法查看这次提交。",
           "PRECONDITION_FAILED": "当前插件无法提交审核。",
           "PERSONAL_CONTEXT_REQUIRED": "登录后即可管理你向公开市场提交的插件。",
@@ -11016,7 +11021,7 @@
         "releaseSha": "实际版本包 SHA-256",
         "uploadedSha": "本次上传包 SHA-256",
         "publishPlugin": "发布插件",
-        "chooseLocal": "选择自己开发的本地插件，核对版本后提交审核。",
+        "chooseLocal": "选择在本机开发的插件，核对版本后提交社区审核。",
         "noLocalPlugins": "还没有已安装插件。请先安装并使用自己开发的插件。",
         "noPublishablePlugins": "没有可发布的已安装插件。请先安装并使用自己开发的插件，并在详情中确认安装身份和权限批准状态。",
         "unavailable": {
@@ -11049,7 +11054,7 @@
         "loadMoreVersions": "加载更多版本",
         "notSubmitted": "尚未提审",
         "publishingVersion": "本次提审 · {{version}}",
-        "refreshSummary": "刷新发布摘要",
+        "refreshSummary": "重新检查",
         "versionConsumedHint": "提审成功受理后，此版本号不能再次使用；取消或退回后也需要更改版本号。",
         "cancelReview": "取消本次提审",
         "cancelReviewTitle": "取消 {{name}} {{version}} 的提审？",
@@ -12887,7 +12892,11 @@
       "touchCountAria_one": "已修改 {{count}} 次",
       "touchCountAria_other": "已修改 {{count}} 次",
       "expandAllAria": "展开所有文件",
-      "collapseAllAria": "收起所有文件"
+      "collapseAllAria": "收起所有文件",
+      "sshError": {
+        "SSH_HOST_UNVERIFIED": "还没确认这台服务器的指纹。请先在设置的「远程连接」里连接一次并确认指纹，再回来查看改动。",
+        "SSH_PASSPHRASE_REQUIRED": "这台服务器用的密钥需要 passphrase。请先在设置的「远程连接」里连接一次并输入 passphrase，再回来查看改动。"
+      }
     },
     "subagents": {
       "running": "运行中",
@@ -13978,11 +13987,16 @@
         "runtimeFailureReason": {
           "unclaimed_timeout": "{{name}}未能在等待期限内开始处理，本次请求已结束。\n请该伙伴的所属成员检查对应电脑上的 Cindy 是否正常运行、网络是否连接。"
         },
+        "modelUnavailableRecovery": {
+          "assistant": "请发起请求的成员在群设置中确认自己的执行电脑，在那台电脑的「新建任务」中选择可用模型或智能路由，然后到新话题重试。",
+          "buddy": "请在伙伴设置中选择已连接的可用模型后重新发送。",
+          "unknown": "请确认是哪位成员在回复，检查该成员的模型可用后再发送。"
+        },
         "runtimeFailure": {
           "REMOTE_DEVICE_LIMIT": "{{name}}无法回复：伙伴所在设备保留的远程任务数已达上限。\n请该伙伴的所属成员归档暂时不用的任务，或请远程电脑的拥有者在「远程与分享」中提高上限。",
           "REMOTE_TOTAL_LIMIT": "{{name}}无法回复：远程电脑保留的任务总数已达上限。\n请那台电脑的拥有者释放暂时不用的任务，或在「远程与分享」中提高上限。",
           "IMAGE_INPUT_UNSUPPORTED": "{{name}}无法回复：当前模型不支持图片。\n请切换到支持图片的模型。",
-          "MODEL_UNAVAILABLE": "{{name}}无法回复：当前没有可用模型。\n请在伙伴设置中选择已连接的可用模型后重新发送。",
+          "MODEL_UNAVAILABLE": "{{name}}无法回复：当前没有可用模型。",
           "AUTH_REQUIRED": "{{name}}无法回复：模型连接需要重新认证。\n请在设置中重新连接对应的模型供应商后重新发送。",
           "RATE_LIMITED": "{{name}}无法回复：模型请求过于频繁。\n请稍后重新发送，或选择其他可用模型。",
           "UPSTREAM_OVERLOADED": "{{name}}无法回复：模型服务暂时繁忙。\n请稍后重新发送，或选择其他可用模型。",
@@ -15335,7 +15349,10 @@
         "send": "这条消息未被接收，文字已保留。",
         "speech": "回复朗读失败，文字回复仍保留在对话中。",
         "guideOutdated": "模型的语音设置已变化，请打开语音设置后重试。",
-        "speechTimeout": "语音响应超时"
+        "speechTimeout": "语音响应超时",
+        "modelUnavailable": "对方电脑尚未配置可用的语音模型，请在该电脑的「设置 → 语音」中检查。",
+        "unsupportedHost": "对方电脑暂不支持远程语音对话，请升级对方电脑上的应用后重试。",
+        "hostOffline": "对方电脑已离线或连接中断，恢复连接后可重新开始。"
       },
       "voiceIdHint": "填写该供应商账号可用的音色 ID。",
       "speed": "语速",

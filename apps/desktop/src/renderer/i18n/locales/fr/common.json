@@ -891,6 +891,8 @@
     }
   },
   "providerGroup": {
+    "pluginSwitchContinue": "Passer à {{label}} et continuer",
+    "pluginSwitchUnavailable": "Cet ordinateur n’est plus disponible. Réessaie.",
     "management": {
       "note": "Gestion du groupe d'ordinateurs sur {{device}}. Les modifications sont enregistrées sur cet ordinateur ; gardez-le en ligne.",
       "unsupported": "La version de Cindy sur l'ordinateur qui héberge ce groupe ne prend pas encore en charge la gestion à distance. Mettez d'abord à jour Cindy sur cet ordinateur."
@@ -3286,8 +3288,8 @@
       },
       "social": {
         "title": "Suivre Cindy",
-        "discordLabel": "Discord",
-        "discordDescription": "Rejoindre la communauté",
+        "officialGroupLabel": "Communauté Cindy",
+        "officialGroupDescription": "Rejoindre le groupe officiel dans Cindy",
         "xLabel": "X",
         "xDescription": "Suivre l'actualité",
         "xiaohongshuLabel": "Xiaohongshu",
@@ -11137,6 +11139,9 @@
           "CONTRIBUTION_REVISION_STALE": "La version cible a changé. Actualisez et vérifiez-la, puis relancez explicitement la préparation.",
           "RELEASE_VERSION_CONFLICT": "Cette version ne peut pas remplacer son contenu d'exécution existant. Changez la version du plugin avant de le soumettre.",
           "PLUGIN_GHOST_ID_CONFLICT": "Cet identifiant de plugin est déjà utilisé. Choisissez un autre identifiant pour un nouveau plugin, ou connectez-vous avec le compte de publication d'origine pour mettre à jour le plugin existant.",
+          "PLUGIN_GHOST_ID_RESERVED": "Cet identifiant est réservé. Utilisez un identifiant sans le préfixe cindy- dans ghost.json, puis réinstallez le paquet mis à jour.",
+          "PUBLISH_GHOST_ID_INVALID": "Un nouvel identifiant de plugin doit commencer par une lettre. Modifiez-le dans ghost.json, puis réinstallez le paquet mis à jour.",
+          "PLUGIN_AUTHOR_UNVERIFIED": "L’auteur du plugin n’a pas encore été vérifié. Contactez un administrateur avant de soumettre le plugin.",
           "CONTRIBUTION_OPERATION_NOT_FOUND": "Ce compte ne peut pas voir cette soumission.",
           "PRECONDITION_FAILED": "Ce plugin ne peut pas être soumis pour revue pour le moment.",
           "PERSONAL_CONTEXT_REQUIRED": "Connectez-vous pour gérer les plugins que vous soumettez au marketplace public.",
@@ -11181,7 +11186,7 @@
         "releaseSha": "SHA-256 du paquet de version",
         "uploadedSha": "SHA-256 du paquet envoyé",
         "publishPlugin": "Publier un plugin",
-        "chooseLocal": "Choisissez un plugin local que vous avez développé, vérifiez sa version et soumettez-le pour revue.",
+        "chooseLocal": "Choisissez un plugin développé sur cet appareil, vérifiez sa version et soumettez-le à l’examen de la communauté.",
         "noLocalPlugins": "Aucun plugin installé pour l'instant. Installez et utilisez d'abord un plugin que vous avez développé.",
         "noPublishablePlugins": "Aucun plugin installé n'est publiable. Installez et utilisez un plugin que vous avez développé, puis vérifiez son identité d'installation et l'approbation de ses autorisations dans les détails.",
         "unavailable": {
@@ -11214,7 +11219,7 @@
         "loadMoreVersions": "Charger plus de versions",
         "notSubmitted": "Non soumis pour revue",
         "publishingVersion": "Version soumise à la revue · {{version}}",
-        "refreshSummary": "Actualiser le récapitulatif de publication",
+        "refreshSummary": "Vérifier à nouveau",
         "versionConsumedHint": "Une fois une soumission acceptée pour revue, son numéro de version ne peut plus être réutilisé, même après annulation ou refus.",
         "cancelReview": "Annuler cette revue",
         "cancelReviewTitle": "Annuler la revue de {{name}} {{version}} ?",
@@ -13068,7 +13073,11 @@
       "collapseAllAria": "Réduire tous les fichiers",
       "fileCount_many": "{{count}} de fichiers",
       "unmodifiedLines_many": "{{count}} de lignes non modifiées",
-      "touchCountAria_many": "Modifié {{count}} fois"
+      "touchCountAria_many": "Modifié {{count}} fois",
+      "sshError": {
+        "SSH_HOST_UNVERIFIED": "L’empreinte de ce serveur n’a pas encore été confirmée. Connectez-vous une fois depuis Connexion à distance dans les paramètres et confirmez l’empreinte, puis revenez ici pour consulter les modifications.",
+        "SSH_PASSPHRASE_REQUIRED": "La clé de ce serveur nécessite sa phrase secrète. Connectez-vous une fois depuis Connexion à distance dans les paramètres et saisissez la phrase secrète, puis revenez ici pour consulter les modifications."
+      }
     },
     "subagents": {
       "running": "En cours",
@@ -14171,11 +14180,16 @@
         "runtimeFailureReason": {
           "unclaimed_timeout": "{{name}} n’a pas commencé le traitement dans le délai d’attente. Cette demande est terminée.\nDemandez au propriétaire de l’ami de vérifier que Cindy fonctionne et que son ordinateur est connecté au réseau."
         },
+        "modelUnavailableRecovery": {
+          "assistant": "Si vous avez envoyé la demande, vérifiez dans les paramètres du groupe quel ordinateur vous avez choisi pour l’assistant. Sur cet ordinateur, choisissez un modèle disponible ou un routage intelligent dans Nouvelle tâche, puis réessayez dans un nouveau sujet.",
+          "buddy": "Choisissez un modèle connecté et disponible dans les paramètres de l’ami, puis renvoyez votre message.",
+          "unknown": "Vérifiez quel membre devait répondre et si son modèle est disponible, puis renvoyez le message."
+        },
         "runtimeFailure": {
           "REMOTE_DEVICE_LIMIT": "{{name}} ne peut pas répondre : l'appareil de l’ami a atteint sa limite de sessions distantes.\nDemandez au propriétaire de l’ami d'archiver les sessions inutilisées, ou au propriétaire de l'ordinateur distant d'augmenter la limite dans Accès distant et partage.",
           "REMOTE_TOTAL_LIMIT": "{{name}} ne peut pas répondre : l'ordinateur distant a atteint sa limite totale de sessions distantes.\nDemandez au propriétaire de cet ordinateur de libérer les sessions inutilisées ou d'augmenter la limite dans Accès distant et partage.",
           "IMAGE_INPUT_UNSUPPORTED": "{{name}} n'a pas pu répondre : le modèle actuel ne prend pas en charge les images.\nChoisissez un modèle compatible avec les images.",
-          "MODEL_UNAVAILABLE": "{{name}} n'a pas pu répondre : aucun modèle n'est disponible.\nChoisissez un modèle connecté et disponible dans les paramètres de l’ami, puis renvoyez votre message.",
+          "MODEL_UNAVAILABLE": "{{name}} n'a pas pu répondre : aucun modèle n'est disponible.",
           "AUTH_REQUIRED": "{{name}} n'a pas pu répondre : la connexion au modèle nécessite une authentification.\nReconnectez le fournisseur de modèles dans les Paramètres, puis renvoyez votre message.",
           "RATE_LIMITED": "{{name}} n'a pas pu répondre : trop de requêtes au modèle.\nRenvoyez votre message plus tard, ou choisissez un autre modèle disponible.",
           "UPSTREAM_OVERLOADED": "{{name}} n'a pas pu répondre : le service du modèle est temporairement surchargé.\nRéessayez plus tard, ou choisissez un autre modèle disponible.",
@@ -15543,7 +15557,10 @@
         "send": "Ce message n'a pas été accepté. Votre texte est conservé ci-dessous.",
         "speech": "Impossible de lire la réponse à voix haute. La réponse écrite reste dans la conversation.",
         "guideOutdated": "Les paramètres vocaux du modèle ont changé. Ouvrez les paramètres vocaux et réessayez.",
-        "speechTimeout": "Délai de réponse vocale dépassé"
+        "speechTimeout": "Délai de réponse vocale dépassé",
+        "modelUnavailable": "Aucun modèle vocal n’est configuré sur l’ordinateur distant. Vérifiez Paramètres → Voix sur cet ordinateur.",
+        "unsupportedHost": "L’ordinateur distant ne prend pas en charge les appels vocaux à distance. Mettez l’application à jour puis réessayez.",
+        "hostOffline": "L’ordinateur distant est hors ligne ou déconnecté. Reconnectez-vous puis réessayez."
       },
       "voiceIdHint": "Saisissez un ID de voix disponible pour ce compte fournisseur.",
       "speed": "Vitesse de lecture",
