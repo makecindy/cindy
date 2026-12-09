@@ -47,6 +47,7 @@ Use when implementing plugin code, calling host APIs or declaring access to reso
 - [插件处理 Agent 在途调用：网络与工作目录（§4.2）](references/plugin-agent-call-context.md)
 - [插件读取可用 Agent 模型列表（§4.0.3a）](references/plugin-agent-models.md)
 - [插件打开宿主统一模型选择器 pickModel（§4.0.3b）](references/plugin-agent-models.md)
+- [插件调用决策与重排模型 decisions / rerank（§4.0.3c）](references/plugin-decisions-rerank.md)
 - [插件接入媒体模型与生成结果（§4.0.4）](references/plugin-media.md)
 - [插件联网与凭证代发 network（§4.7）](references/plugin-network.md)
 - [插件文件操作、持久作品库与对话文件交接 fs / library / cindy_handoff_files（§4.10）](references/plugin-files-and-library.md)

@@ -1,4 +1,5 @@
 import { ACP_BYOK_MODEL_RELAY_REVOKED_REASON } from '@cindy/maker-shared/error-redaction';
+import { getSessionRuntimeGeneration, sessionRuntimeGenerationMatches } from './sessionRuntimeControl.js';
 import { QUEUED_TURN_BATCH, QUEUED_TURN_BATCH_ATTEMPT, type QueuedTurnBatchAttempt } from './queuedTurnBatch.js';
 import { QUEUED_MESSAGE_PROJECTION, type QueuedMessageProjection } from './queuedMessageProjection.js';
 import { CodexAccountReadDeferred } from '../subscription-accounts/accountServiceError.js';
@@ -53,7 +54,7 @@ import { workdirDiagnosticContext, workdirDiagnosticErrorCode, workdirDiagnostic
 
 import {
   createHostSendFailure,
-  HOST_STARTUP_ERROR_REASON,
+  HOST_STARTUP_ERROR_REASON, LOCAL_ACP_STARTUP_RETRY_GENERATION,
   type DesktopMakerSendResult,
   toCompatibleMakerSendResult,
   toDesktopSessionDispatchOutcome,
@@ -172,6 +173,7 @@ type IpcUserMessage =
 
 
 type MakerSendOptions = {
+  [LOCAL_ACP_STARTUP_RETRY_GENERATION]?: number;
   readonly [QUEUED_MESSAGE_PROJECTION]?: QueuedMessageProjection;
   feishuGuestScope?: AgentInputQueuedMessage['feishuGuestScope'];
   [FEISHU_CARD_REPLY]?: AgentInputQueuedMessage['feishuCardReply'];
@@ -643,6 +645,10 @@ export function containsManagedAttachment(value: unknown): boolean {
   );
 }
 
+function supersededAcpRetry() {
+  return toCompatibleMakerSendResult(createHostSendFailure('LAZY_CREATE_FAILED', 'Session route changed before ACP startup retry'));
+}
+
 function byokRelayRevokedStartup(error: unknown, code: 'LAZY_CREATE_FAILED' | 'REHYDRATE_FAILED') {
   if (!(error instanceof AgentStartupStoppedError) && !(error instanceof AgentStartupCleanupPendingError)) return;
   const cause = error.cause;
@@ -984,6 +990,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
     assertStartupCurrent?: () => void,
     recovery?: SharedReconnectRecovery,
   ): Promise<ResolveSessionResult> {
+    const runtimeGeneration = createOpts.agentKind === 'acp' ? getSessionRuntimeGeneration(sessionId) : undefined;
     const okLazy = await ensureWorkDirWithDbFallback(sessionId, createOpts, {
       preferDbWorkingDir: true,
     });
@@ -1029,6 +1036,14 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       const revoked = byokRelayRevokedStartup(startupError, 'LAZY_CREATE_FAILED');
       if (revoked) return { kind: 'failure', result: revoked };
       const err = startupError instanceof AgentStartupStoppedError ? startupError.cause : startupError;
+      if (startupError instanceof AgentStartupStoppedError && runtimeGeneration !== undefined && createOpts.agentKind === 'acp'
+        && !createOpts.remoteHostId && (!createOpts.agentDeviceId || createOpts.agentDeviceId === 'local')
+        && err instanceof AcpConnectionClosedError && err.info.reason === 'peer-exited'
+        && !err.info.hostStopReason && err.info.startupFailure === 'shared-service-timeout') {
+        const outcome = createHostSendFailure('LAZY_CREATE_FAILED', err.message);
+        Object.defineProperty(outcome, LOCAL_ACP_STARTUP_RETRY_GENERATION, { value: runtimeGeneration });
+        return { kind: 'failure', result: toCompatibleMakerSendResult(outcome) };
+      }
       if (startupError instanceof AgentStartupStoppedError && err instanceof CodexAccountReadDeferred) {
         return { kind: 'failure', result: toCompatibleMakerSendResult(
           createHostSendFailure('LAZY_CREATE_FAILED', err.message, { accountReadRetryAt: err.retryAt }),
@@ -1184,6 +1199,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       const nextInputChars = (typeof nextInput === 'string' ? nextInput : extractPlainText(nextInput)).length;
       const hasImages = messageContainsImage(message, requestedSendOpts.persistUserMessage?.content);
       const isAutoResume = requestedSendOpts.persistUserMessage?.autoResume === true;
+      if (!sessionRuntimeGenerationMatches(sessionId, requestedSendOpts[LOCAL_ACP_STARTUP_RETRY_GENERATION])) return supersededAcpRetry();
       try {
         await deps.applyPendingAgentSwitch?.(
           sessionId,
@@ -1441,12 +1457,16 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
     retryHandoff?: { full: string; forRetry: string },
     closingRetry = false,
   ): Promise<DesktopMakerSendResult> {
+      const retryGeneration = requestedSendOpts[LOCAL_ACP_STARTUP_RETRY_GENERATION];
+      const retryCurrent = () => sessionRuntimeGenerationMatches(sessionId, retryGeneration);
+      if (!retryCurrent()) return supersededAcpRetry();
       recovery?.assertCurrent();
       if (!sess) {
         if (!createOpts)
           throwIpcError('NOT_FOUND', `Session ${sessionId} not found and no createOpts provided`);
         const co = deps.buildCreateOptsWithStderr({ ...(createOpts as CreateOpts), id: sessionId });
         await deps.reconcileCreateOptsWithDb?.(sessionId, co);
+        if (!retryCurrent()) return supersededAcpRetry();
         const lazy = await lazyCreateSession(sessionId, co, recovery?.assertCurrent, recovery);
         if (lazy.kind === 'failure') {
           if (recovery) throw recovery.error;
@@ -1456,6 +1476,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         recovery?.onReplacementSession(sess);
       }
 
+      if (!retryCurrent() || (retryGeneration !== undefined && sess.agentKind !== 'acp')) return supersededAcpRetry();
       if (sess.isTurnRunning()) {
         throwIpcError('SESSION_RUNNING', `Session ${sessionId} is already running a turn`);
       }
@@ -1980,13 +2001,18 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           : undefined;
         const transcriptUserClientId = persistUserMessage?.clientId
           ?? (so[PI_CACHE_RECOVERY_EXPECTATION] ? so.retryUserClientId : undefined);
-        const beforeProviderStart = deps.beforeProviderStart
+        const assertRetryCurrent = () => {
+          if (!retryCurrent()) throw new Error('Session route changed before ACP startup retry');
+        };
+        const beforeProviderStart = deps.beforeProviderStart || retryGeneration !== undefined
           ? async () => {
               so.signal?.throwIfAborted();
               await assertAppCurrent?.();
-              await deps.beforeProviderStart!(sessionId, finalFenceSendOpts);
+              assertRetryCurrent();
+              await deps.beforeProviderStart?.(sessionId, finalFenceSendOpts);
               so.signal?.throwIfAborted();
               await assertAppCurrent?.();
+              assertRetryCurrent();
             }
           : assertAppCurrent;
         const withInputPolicy = (dispatch: Parameters<typeof withImTurnPermissions>[1]) => {
@@ -2111,6 +2137,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             : {}),
           onAccepted: persistUserMessage
             ? async (signal) => {
+              assertRetryCurrent();
               for (const row of [persistUserMessage, ...additionalPersistRows]) {
                 const persistUserMessage = row;
                 const rowAuthoredText = Object.hasOwn(row, AUTO_REVIEW_SOURCE_CONTENT)
@@ -2212,6 +2239,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                 directPreDispatchHookStarted = true;
               } : undefined,
           onDispatching: () => {
+            assertRetryCurrent();
             recovery?.assertCurrent();
             if (resolveScheduledIntent) assertScheduledModes();
             const original = so.directSessionRecovery;

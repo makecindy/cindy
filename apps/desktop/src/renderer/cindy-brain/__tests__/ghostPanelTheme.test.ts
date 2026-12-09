@@ -194,6 +194,30 @@ describe('注入基线 CSS(幽灵 token 防线 + 设置区卡片色对齐)', () 
     );
   });
 
+  it('向插件沙箱页透传 --focus-ring-soft，使插件表单可复用柔和聚焦环', () => {
+    withDomStubs(
+      () => {
+        for (const css of [
+          buildGhostThemeVarsBlock(),
+          buildGhostThemeCss(),
+          buildGhostSettingsThemeCss(),
+          buildGhostPluginSettingsThemeCss(),
+        ]) {
+          expect(css).toContain('--focus-ring: #417CDD;');
+          expect(css).toContain('--focus-ring-soft: rgba(65, 124, 221, 0.5);');
+        }
+      },
+      {
+        tokenValue: (token) =>
+          token === '--focus-ring'
+            ? '#417CDD'
+            : token === '--focus-ring-soft'
+              ? 'rgba(65, 124, 221, 0.5)'
+              : '',
+      },
+    );
+  });
+
   it('设置区基线:背景 = 宿主设置卡片色(与相邻卡片无缝),fallback --surface', () => {
     withDomStubs(() => {
       expect(buildGhostSettingsThemeCss()).toContain(

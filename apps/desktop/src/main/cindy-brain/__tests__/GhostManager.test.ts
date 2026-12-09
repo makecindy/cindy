@@ -40,7 +40,7 @@ import { blockedInstanceRegistryMarketError, createPluginLogicalIdentity, findIn
 import { runGhostSnapshotWorkerRequest } from '../ghostSnapshotWorkerProcess';
 import { writeTestCindyPackage } from './cindyPackageFixture';
 import { PluginMarketLedger, ghostManifestDigest } from '../../plugin-market/ledger';
-import { projectPluginPublishingSource, projectPluginInstallationSource, projectPluginDefaultSidebarPlacement } from '../pluginPublishingSource';
+import { projectPluginPublishingSource, projectPluginInstallationSource, projectPluginDefaultSidebarPlacement, projectPluginOrganizationAdopted } from '../pluginPublishingSource';
 import * as pluginInstanceRegistry from '../pluginInstanceRegistry';
 import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture';
 import { hasPluginHostToolGroupApproval } from '../taskCapability';
@@ -4653,6 +4653,7 @@ describe('GhostManager · list', () => {
       projectPluginPublishingSource,
       projectPluginInstallationSource,
       projectPluginDefaultSidebarPlacement,
+      projectPluginOrganizationAdopted,
     }).getGhostManager();
   }
 
@@ -4672,7 +4673,7 @@ describe('GhostManager · list', () => {
       blockedInstanceRegistryMarketError, createPluginLogicalIdentity,
       findInstalledGhostByIdentity, organizationMarketPlacementError, hasDeliveryNamespace,
       ghostManifestDigest, throwIpcError, log, broadcastGhostsChanged: broadcast, spawnIfResident, recordGhostAdded,
-      getGhostManager: () => manager,
+      getGhostManager: () => manager, getActiveAppSession: () => ({ dataOwnerId: owner }),
       captureGhostMutationOwner: () => owner, isSameGhostMutationOwner: () => true, beginGhostMutation: () => () => {},
       rejectReservedPublisherSlug() {}, requireGhostAvailableForActiveSession() {},
       rejectUnauthorizedTokenBroker() {}, bindPluginUsage: async () => {},
@@ -4747,6 +4748,32 @@ describe('GhostManager · list', () => {
     const ghosts = await manager.listAsync();
     expect(ghosts).toMatchObject([expected]);
     expect(ghosts[0]?.defaultSidebarPlacement).toBeUndefined();
+  });
+
+  it('lists a public market install with the organization-added mark the ledger holds, and drops it with the ledger', async () => {
+    const pluginId = `c${'a'.repeat(24)}`;
+    const file = await makeCindy('market.cindy', goodManifest());
+    const ledger = new PluginMarketLedger(path.join(workDir, 'market', 'ledger.v1.json'));
+    const record = {
+      ghostId: 'hello', pluginId, namespace: null, scope: 'public' as const, organizationId: null,
+      releaseId: 'release', version: '1.0.0', source: 'market' as const, installed: true,
+      sha256: crypto.createHash('sha256').update(await fs.promises.readFile(file)).digest('hex'),
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    };
+    ledger.upsertInstallation(record);
+    manager = listingManager(ledger);
+    const installed = await manager.install(file, { namespace: null, registrySource: 'market', pluginId });
+    if (!('ghost' in installed)) throw new Error('market fixture did not install');
+    expect((await manager.listAsync())[0]?.organizationAdopted).toBeUndefined();
+    expect(ledger.updateOrganizationAdopted(record, true)).toBe(true);
+    const adopted = (await manager.listAsync())[0];
+    expect(adopted).toMatchObject({
+      organizationAdopted: true, namespace: null,
+      installationSource: { kind: 'market' }, publishingSource: { kind: 'public-market', pluginId },
+    });
+    expect(adopted?.defaultSidebarPlacement).toBeUndefined();
+    expect(ledger.updateOrganizationAdopted({ ...record, organizationAdopted: true }, false)).toBe(true);
+    expect((await manager.listAsync())[0]?.organizationAdopted).toBeUndefined();
   });
 
   it('shows unknown in installed plugin lists while the approval revision stays out of sync', async () => {

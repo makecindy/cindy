@@ -1066,6 +1066,7 @@ export interface InstalledGhost {
   navIconDataUrl?: string;
   navIconStaticDataUrl?: string;
   defaultSidebarPlacement?: 'top';
+  organizationAdopted?: true;
   installationSource?: import('@cindy/maker-shared/mcp-apps').PluginInstallationSource;
   publishingSource?:
     | { kind: 'local'; source: 'manual' | 'agent-forge' }
@@ -6977,8 +6978,8 @@ interface GhostCindyEmbedResultMeta {
 
 export type GhostPipeModelResult =
   | GhostDirectMediaResponse
-  | { ok: true; models: Array<{ model: string; providerId: string; name: string }> }
-  | { ok: true; model: string; answers?: unknown; results?: Array<{ index: number; relevance_score: number }>;
+  | { ok: true; models: Array<{ model: string; providerId: string; name: string; source?: 'cindy' | 'own'; subscription?: boolean }> }
+  | { ok: true; model: string; providerId?: string; source?: 'own'; answers?: unknown; results?: Array<{ index: number; relevance_score: number }>;
       usage: unknown; estimatedCost: { amount: number; currency: 'USD' | 'CNY' } | null }
 
   | {

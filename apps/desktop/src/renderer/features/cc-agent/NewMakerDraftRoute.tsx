@@ -242,7 +242,9 @@ import { base64ToUint8Array } from '@/lib/fileTypeInference';
 import {
   calibrateDraftModel,
   filterHealthyDraftProviders,
+  isFallbackOnlyDefaultProvider,
   pickDraftProviderForModel,
+  resolveCalibratedDraftProviderPreference,
   resolveDraftFastProviderId,
   resolveDraftProviderForModel,
   resolveDraftSessionProviderId,
@@ -280,9 +282,11 @@ import { crossAgentConvertService } from '@/lib/crossAgentConvertService';
 import {
   consumeNewMakerDialogueTargetRequest,
   consumeNewMakerFolderPickerRequest,
+  consumeNewMakerWorkspaceTargetRequest,
   isSameNewMakerDevice,
   readNewMakerDialogueTargetRequest,
   readNewMakerFolderPickerRequest,
+  readNewMakerWorkspaceTargetRequest,
   shouldPrefillDefaultNewTaskWorkingDir,
 } from './lib/newMakerRouteState';
 import { useCrossAgentMigrationDialog } from '@/hooks/useCrossAgentConvertPrompt';
@@ -759,6 +763,7 @@ interface DraftTargetRequest {
   workingDir: string | null;
   remoteHostId?: string | null;
   explicitNoProject?: boolean;
+  clearExtraDirs?: boolean;
   remoteSnapshot?: {
     capabilities: AgentCapabilities;
     defaults: RemoteDraftDefaults | null;
@@ -833,11 +838,16 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     () => readNewMakerDialogueTargetRequest(location.state),
     [location.state],
   );
+  const workspaceTargetRequest = useMemo(
+    () => readNewMakerWorkspaceTargetRequest(location.state),
+    [location.state],
+  );
   const folderPickerRequest = useMemo(
     () => readNewMakerFolderPickerRequest(location.state),
     [location.state],
   );
   const handledDialogueTargetRequestRef = useRef<string | null>(null);
+  const handledWorkspaceTargetRequestRef = useRef<string | null>(null);
   const handledGenericDefaultLocationRef = useRef<string | null>(null);
   const modePickerSelectionSeqRef = useRef(0);
   const handledFolderPickerRequestRef = useRef<string | null>(null);
@@ -2133,7 +2143,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       wantedModel,
       capabilityAgentKind,
     );
-    if (wantedSources.length > 0) {
+    if (wantedSources.length > 0 && (
+      remembered?.modelChosenByUser === true ||
+      (!remembered?.model && draftModelChosenByUser) ||
+      wantedSources.some((provider) => !isFallbackOnlyDefaultProvider(provider))
+    )) {
       return {
         model: wantedModel,
         providerId: pickDraftProviderForModel(wantedSources, rememberedProviderId),
@@ -2159,6 +2173,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     effectiveAgentDeviceId,
     chatPrefs.model,
     deviceProvidersLoading,
+    draftModelChosenByUser,
   ]);
   const draftCalibration = useMemo<DraftModelCalibrationResult>(() => {
     if (usesDeviceCatalog && remoteCatalogCalibration) return remoteCatalogCalibration;
@@ -2184,12 +2199,15 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     defaultVisibilityVersion,
   ]);
   const calibratedDraftModel = draftCalibration.model;
+  const localDraftExplicitProviderId = resolveCalibratedDraftProviderPreference(
+    calibrationProviders, draftPreferredProviderId, draftCalibration.providerId,
+  );
 
   const effectiveSourceId = useMemo<string | null>(() => {
     const source = usesDeviceCatalog ? providers : autoCalibrationProviders;
     return effectiveSourceIdForModel(
       source,
-      draftPreferredProviderId ?? draftCalibration.providerId ?? null,
+      localDraftExplicitProviderId ?? draftCalibration.providerId ?? null,
       calibratedDraftModel,
       capabilityAgentKind,
     );
@@ -2198,7 +2216,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     providers,
     autoCalibrationProviders,
     capabilityAgentKind,
-    draftPreferredProviderId,
+    localDraftExplicitProviderId,
     draftCalibration.providerId,
     calibratedDraftModel,
   ]);
@@ -2786,11 +2804,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       providers: draftLocalProviders,
       agent: capabilityAgentKind,
       model: calibratedDraftModel,
-      explicitProviderId: draftPreferredProviderId,
+      explicitProviderId: localDraftExplicitProviderId,
       effectiveProviderId: effectiveSourceId,
     });
   }, [
-    draftPreferredProviderId,
+    localDraftExplicitProviderId,
     effectiveSourceId,
     draftLocalProviders,
     calibratedDraftModel,
@@ -3764,7 +3782,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         workingDir: req.workingDir,
         explicitNoProject: req.workingDir == null && req.explicitNoProject === true,
         remoteHostId: req.remoteHostId ?? null,
-        ...(deviceChanged || req.workingDir == null ? { extraDirs: [], writableDirs: [] } : {}),
+        ...(deviceChanged || req.workingDir == null || req.clearExtraDirs ? { extraDirs: [], writableDirs: [] } : {}),
         ...localWorkdirRestore.draftFields,
       });
 
@@ -3839,7 +3857,53 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   }, [applyDraftTarget, dataOwnerId, dialogueTargetRequest, location, navigate, visibleWorkingDir]);
 
   useLayoutEffect(() => {
-    if (!dataOwnerId || dialogueTargetRequest) return;
+    if (
+      !workspaceTargetRequest ||
+      handledWorkspaceTargetRequestRef.current === workspaceTargetRequest.requestId
+    ) {
+      return;
+    }
+    handledWorkspaceTargetRequestRef.current = workspaceTargetRequest.requestId;
+    if (!alternateModel?.agentDevice) setAlternateModel(null);
+    modePickerSelectionSeqRef.current += 1;
+    const currentDraft = getDraft();
+    const targetRemoteHostId = workspaceTargetRequest.remoteHostId ?? null;
+    const sameDevice = isSameNewMakerDevice(
+      workspaceTargetRequest.deviceId,
+      currentDraft,
+      targetRemoteHostId,
+    );
+    if (!workspaceTargetRequest.preserveWorkspaceIfSameDevice || !sameDevice) {
+      const workingDir = visibleWorkingDir(
+        workspaceTargetRequest.workingDir,
+        workspaceTargetRequest.deviceId,
+        targetRemoteHostId,
+      );
+      const remoteHostId = workingDir ? targetRemoteHostId : null;
+      if (workspaceTargetRequest.rememberDeviceWorkspace && dataOwnerId) {
+        rememberDeviceTaskWorkspace(dataOwnerId, workspaceTargetRequest.deviceId, {
+          remoteHostId,
+          workingDir,
+        });
+      }
+      patchCollab({ enabled: false });
+      applyDraftTarget({
+        deviceId: workspaceTargetRequest.deviceId,
+        deviceName: workspaceTargetRequest.deviceName,
+        remoteHostId,
+        workingDir,
+        explicitNoProject: workingDir === null && workspaceTargetRequest.explicitNoProject,
+        clearExtraDirs: true,
+      });
+    }
+    navigate(`${location.pathname}${location.search}${location.hash}`, {
+      replace: true,
+      state: consumeNewMakerWorkspaceTargetRequest(location.state),
+    });
+  }, [applyDraftTarget, dataOwnerId, workspaceTargetRequest, location, navigate, visibleWorkingDir]);
+
+  useLayoutEffect(() => {
+    if (!dataOwnerId || dialogueTargetRequest || workspaceTargetRequest) return;
     const token = `${dataOwnerId}:${location.key}`;
     if (handledGenericDefaultLocationRef.current === token) return;
     handledGenericDefaultLocationRef.current = token;
@@ -3859,11 +3923,32 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       navigate(`${location.pathname}${location.search}${location.hash}`, { replace: true, state });
       return;
     }
+    const currentDraft = getDraft();
+    if (
+      location.state == null &&
+      !currentDraft.deviceLinkDeviceId &&
+      !currentDraft.remoteHostId &&
+      !currentDraft.workingDir &&
+      !currentDraft.explicitNoProject
+    ) {
+      const workspace = getLastCreatedTaskWorkspace(dataOwnerId);
+      if (workspace) {
+        modePickerSelectionSeqRef.current += 1;
+        const workingDir = visibleWorkingDir(workspace.workingDir, workspace.deviceId, workspace.remoteHostId);
+        applyDraftTarget({ ...workspace, workingDir, explicitNoProject: workingDir === null });
+        return;
+      }
+      const defaultDir = visibleWorkingDir(getDefaultNewTaskWorkingDir(dataOwnerId), null);
+      if (defaultDir) {
+        applyDraftTarget({ deviceId: null, deviceName: null, workingDir: defaultDir });
+      }
+      return;
+    }
     const defaultDir = visibleWorkingDir(getDefaultNewTaskWorkingDir(dataOwnerId), null);
-    if (defaultDir && shouldPrefillDefaultNewTaskWorkingDir(location.state, getDraft())) {
+    if (defaultDir && shouldPrefillDefaultNewTaskWorkingDir(location.state, currentDraft)) {
       applyDraftTarget({ deviceId: null, deviceName: null, workingDir: defaultDir });
     }
-  }, [applyDraftTarget, dataOwnerId, dialogueTargetRequest, location, navigate, visibleWorkingDir]);
+  }, [applyDraftTarget, dataOwnerId, dialogueTargetRequest, workspaceTargetRequest, location, navigate, visibleWorkingDir]);
 
   const handleRemoteProjectAdded = useCallback(
     async (target: RemoteProjectTarget) => {

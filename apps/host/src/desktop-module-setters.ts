@@ -63,7 +63,6 @@ export const DESKTOP_MODULE_SETTERS: Readonly<Record<string, DesktopModuleSetter
   'apps/desktop/src/main/local-agent/visibleSessions.ts#installLocalAgentVisibleSessionHost': { status: 'not-applicable', reason: 'Only Desktop installs the Local Agent API visible session host.' },
   'apps/desktop/src/main/local-agent/visibleSessions.ts#registerLocalAgentVisibleRuntime': { status: 'not-applicable', reason: 'Only Desktop starts visible local app runtimes. The headless Host reads session projections without owning these runtimes.' },
   'apps/desktop/src/main/localDb/client/current.ts#setCurrentDbClient': { status: 'bound', where: 'apps/host/src/main.ts' },
-  'apps/desktop/src/main/localDb/ipc/piSubagentDeletion.ts#bindDeletedPiSubagentCleanupCancel': { status: 'not-applicable', reason: 'Cancels the desktop subagent resume queue. Host task retirement closes its own runtime through input-queue.mjs.' },
   'apps/desktop/src/main/localDb/mapper.ts#setSessionRuntimeProjector': { status: 'bound', where: 'apps/host/src/agent/runtime-selection.ts' },
   'apps/desktop/src/main/localDb/migrationRuntime.ts#configureMigrationRuntime': { status: 'internal', reason: 'Called by localDb/startupCore.ts when the owner database opens' },
   'apps/desktop/src/main/localDb/orcaTeamStore.ts#bindOrcaTeamStoreOutput': { status: 'bound', where: 'apps/host/src/main.ts' },

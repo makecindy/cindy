@@ -83,6 +83,7 @@ export function createHostPluginGateway(options: GatewayOptions) {
   });
   const { host, assertSession, authorizeCall } = createMcpAppsService({
     ...options.cards,
+    localPluginEnvironment: () => undefined,
     currentOwner: () => runtime.current() ? getCurrentDbClientSnapshot() ?? undefined : undefined,
     readAppServer: apps.readAppServer,
     getMcpAppRevisionKey: revisionKey.get,
@@ -168,6 +169,7 @@ export function createHostPluginGateway(options: GatewayOptions) {
     provider, host, modelContext: apps.mcpAppModelContext, appServerIds: apps.appServerIds,
     rosterPrompt: (ctx: { workingDir?: string }) => (runtime.current() ? gateway.getGhostRosterPrompt(ctx) : ''),
     managedSkills: () => runtime.listManagedSkills(),
+    installedPlugins: () => runtime.availableGhosts().map(ghost => ({ id: ghost.manifest.id, enabled: ghost.enabled })),
     customMcp: {
       getBuiltinMcpServerNames: () => custom.getBuiltinMcpServerNames(),
       listRegistrableCustomMcpServers: () => custom.listRegistrableCustomMcpServers(),
@@ -189,8 +191,8 @@ export function createHostPluginGateway(options: GatewayOptions) {
       runtime.assertCurrent();
       return providers;
     },
-    async refresh() {
-      const ghosts = await runtime.list(); runtime.assertCurrent();
+    async refresh(settled?: Awaited<ReturnType<typeof runtime.list>>) {
+      const ghosts = settled ?? await runtime.list(); runtime.assertCurrent();
       registry.refreshPluginApps(ghosts, { find: runtime.getGhost, available: runtime.current,
         evidence: id => runtime.manager.approvedInstallEvidence(id),
         ...(runtime.verifyPluginApp ? { verify: runtime.verifyPluginApp } : {}) });
