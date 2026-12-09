@@ -718,6 +718,8 @@ export async function performSessionAgentSwitch(
     runtimeSource?: 'agent';
     /** 系统配置对齐(IM 渠道默认跟随 / 伙伴模型对齐)登记: 落地时不打「脱离跟随」标记。 */
     configStaged?: boolean;
+    /** Internal: a baseline recovery owns final scheduled baseline cleanup. */
+    preserveScheduledBaseline?: boolean;
     /** Recheck caller CAS after asynchronous validation, before staging any intent. */
     assertSelectionCurrent?: () => void;
     beforeMutation?: () => Promise<void>;
@@ -923,6 +925,7 @@ export async function performSessionAgentSwitch(
         ...(confirmedContextWindow !== undefined ? { confirmedContextWindow } : {}),
         ...(params.runtimeSource ? { runtimeSource: params.runtimeSource } : {}),
         ...(params.configStaged === true ? { configStaged: true } : {}),
+      ...(params.preserveScheduledBaseline === true ? { preserveScheduledBaseline: true } : {}),
       }, params.applyNow === true, params.assertSelectionCurrent, params.beforeMutation);
       // 组选回当前位置并且模型应用真正成功(非 deferred/superseded)时才持久化新绑定；
       // 没落地的调用不应该殊到已纳入组(chatgpt-codex-connector P2, PR #5792 review)。
@@ -995,6 +998,7 @@ export async function performSessionAgentSwitch(
     const intent: PendingAgentSwitchIntent = {
       ...(params.runtimeSource ? { runtimeSource: params.runtimeSource } : {}),
       ...(params.configStaged === true ? { configStaged: true } : {}),
+      ...(params.preserveScheduledBaseline === true ? { preserveScheduledBaseline: true } : {}),
       targetAgentKind,
       model,
       providerId: normalizedProviderId,
@@ -1334,6 +1338,7 @@ export async function performSessionAgentSwitch(
               deps.pendingSwitches?.set(sessionId, {
                 ...(params.runtimeSource ? { runtimeSource: params.runtimeSource } : {}),
                 ...(params.configStaged === true ? { configStaged: true } : {}),
+      ...(params.preserveScheduledBaseline === true ? { preserveScheduledBaseline: true } : {}),
                 targetAgentKind,
                 model,
                 providerId: normalizedProviderId,
@@ -1359,6 +1364,7 @@ export async function performSessionAgentSwitch(
             deps.pendingSwitches?.set(sessionId, {
               ...(params.runtimeSource ? { runtimeSource: params.runtimeSource } : {}),
               ...(params.configStaged === true ? { configStaged: true } : {}),
+      ...(params.preserveScheduledBaseline === true ? { preserveScheduledBaseline: true } : {}),
               targetAgentKind,
               model,
               providerId: normalizedProviderId,
@@ -1605,6 +1611,7 @@ export function applyPendingAgentSwitchIfIdle(
         // 当成用户选择打上 manual 墓碑, 任务永久脱离跟随(chatgpt-codex-connector P2,
         // PR #5155)。
         configStaged: intent.configStaged,
+        preserveScheduledBaseline: intent.preserveScheduledBaseline,
         model: intent.model,
         providerId: intent.providerId,
         effort: intent.effort,
