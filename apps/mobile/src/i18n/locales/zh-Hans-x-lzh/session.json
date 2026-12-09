@@ -1033,6 +1033,8 @@
     "restore": "复预设"
   },
   "providerGroupRebalance": {
+    "pluginSwitchContinue": "移至组中 {{label}} 续行",
+    "pluginSwitchUnavailable": "此机暂不可用，请复试。",
     "title": "改至 {{label}} 续之？",
     "body": "为均耗各名籍之限额，宜将此讯改由 {{label}} 遣出（{{quota}}）。改则承其言谈之脉，旧讯或约，原录犹存。",
     "quota": "尚余 {{left}}%",

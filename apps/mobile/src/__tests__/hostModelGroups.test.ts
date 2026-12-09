@@ -1263,3 +1263,34 @@ it('formats mobile switch-offer labels with remote computer or share location na
     deviceName,
   )).toBe('Fable 5.2 · Anthropic · 来自 Dash 的分享');
 });
+
+it('preserves custom automatic smart provider names on mobile without scrubbing suffixes', () => {
+  const payload = parseHostModelGroupsPayload({
+    routes: [],
+    sourceRoutes: [{
+      id: 'auto:openai',
+      name: '主力池 (2)',
+      customName: true,
+      sources: [{ providerId: 'openai' }],
+    }],
+    expandedRoutes: [{
+      id: 'src:gpt-6',
+      name: 'GPT-6',
+      parent: { id: 'auto:openai', name: '主力池 (2)' },
+      candidates: [{ agentKind: 'codex', providerId: 'openai', model: 'gpt-6' }],
+    }],
+  });
+  expect(payload?.sourceRoutes[0]?.customName).toBe(true);
+  const listed = withMobileSourceRouteProviders([
+    {
+      id: 'openai',
+      name: 'OpenAI',
+      logoKind: 'openai',
+      agents: ['codex'],
+      connected: true,
+      models: { codex: [{ id: 'gpt-6', name: 'GPT-6', efforts: ['high'] }] },
+      routing: { codex: {} },
+    } as never,
+  ], payload);
+  expect(listed.providers.find((item) => item.id === 'sroute:auto:openai')?.name).toBe('主力池 (2)');
+});
