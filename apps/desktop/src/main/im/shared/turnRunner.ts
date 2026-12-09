@@ -628,6 +628,7 @@ export function createTurnRunner(
   const rebuildingRuntimeCloses = new WeakSet<MakerSession>();
   const observedCloses = new WeakMap<MakerSession, MakerSessionCloseReason>();
   const runtimeReplacements = new WeakMap<MakerSession, { next: MakerSession; account: number; reason: MakerSessionCloseReason }>();
+  const latestClosedSessions = new Map<string, MakerSession>();
   const sessionsWithUnpersistedInput = new Set<string>();
   const liveUnpersistedMakerSessions = new WeakSet<MakerSession>();
   const coldWiringVendorOptions = new Map<string, Record<string, unknown>>();
@@ -646,6 +647,7 @@ export function createTurnRunner(
     unsubscribeMakerEvents = maker.on((event) => {
       if (event.type !== 'session:closed') return;
       const state = sessionStates.get(event.sessionId);
+      latestClosedSessions.set(event.sessionId, event.session);
       observedCloses.set(event.session, event.reason);
       if (runtime.claimQueuedInput && state?.makerSession === event.session && event.reason === 'requested') {
         forgetClosedSession(event.sessionId, 'maker session retired');
@@ -2806,7 +2808,7 @@ export function createTurnRunner(
 
     const account = captureImAccountGeneration();
     const reason = observedCloses.get(previous);
-    if (runtime.claimQueuedInput && account !== null && subscribedMaker === maker && maker.getSession(sessionId) === current &&
+    if (runtime.claimQueuedInput && latestClosedSessions.get(sessionId) === previous && account !== null && subscribedMaker === maker && maker.getSession(sessionId) === current &&
         (reason === 'agent-switch' || reason === 'runtime-refresh') && maker.getSessionCloseReason(previous) === reason) {
       runtimeReplacements.set(previous, { next: current, account, reason });
     }
@@ -2889,6 +2891,20 @@ export function createTurnRunner(
     });
   }
 
+  function followsControlledReplacements(from: MakerSession, to: MakerSession, account: number | null, maker: MakerInstance): boolean {
+    const visited = new Set<MakerSession>();
+    let at = from;
+    while (at !== to) {
+      if (visited.has(at)) return false;
+      visited.add(at);
+      const hop = runtimeReplacements.get(at);
+      if (!hop || hop.account !== account || observedCloses.get(at) !== hop.reason ||
+          maker.getSessionCloseReason(at) !== hop.reason) return false;
+      at = hop.next;
+    }
+    return true;
+  }
+
   function rebindSessionOutput(state: SessionState, current: MakerSession, userId: string): void {
     for (const unsubscribe of state.unsubscribers) {
       try {
@@ -2930,10 +2946,8 @@ export function createTurnRunner(
       next.checkNew = () => {
         if (claim.phase === 'settled') throw new Error('SESSION_CLOSED');
         const binding = next.queuedFor;
-        const replacement = binding && runtimeReplacements.get(binding.session);
         const maker = getMaker();
-        const matchesReplacement = binding && replacement && replacement.next === state.makerSession && replacement.account === binding.account &&
-          observedCloses.get(binding.session) === replacement.reason && maker.getSessionCloseReason(binding.session) === replacement.reason;
+        const matchesReplacement = binding !== undefined && followsControlledReplacements(binding.session, state.makerSession, binding.account, maker);
         if (!binding || (binding.session !== state.makerSession && !matchesReplacement) || binding.account === null ||
             maker !== subscribedMaker || maker.getSession(next.rowId) !== state.makerSession ||
             !isImAccountGenerationCurrent(binding.account) || sessionStates.get(next.rowId) !== state) {

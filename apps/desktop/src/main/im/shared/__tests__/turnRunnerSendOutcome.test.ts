@@ -4949,6 +4949,154 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     }
   });
 
+  it.each(['send lock', 'runtime preparation'] as const)(
+    'rejects queued IM input when an intermediate replacement retires during a retry at the %s',
+    async breakpoint => {
+      vi.useFakeTimers();
+      const runtime = readImRuntimePorts();
+      runtime.claimQueuedInput = () => () => true;
+      runtime.persistQueuedClaim = () => vi.fn();
+      runtime.prepareDirectTurn = async (_id, check) => { check?.(); };
+      const first = setupSession(async () => ({ accepted: true }));
+      const intermediate = createSessionHarness(async () => ({ accepted: true }), first.session.id);
+      const replacement = createSessionHarness(async () => ({ accepted: true }), first.session.id);
+      const provider: string[] = [];
+      replacement.send.mockImplementation(async (message, options) => {
+        await options?.afterTurnReserved?.();
+        await options?.beforeProviderStart?.();
+        await options?.onAccepted?.();
+        options?.onDispatching?.();
+        provider.push(JSON.stringify(message));
+        return { accepted: true };
+      });
+      const reasons = new Map<Session, string>();
+      const maker = {
+        ...createMakerHarness(first.session),
+        getSessionCloseReason: (session: Session) => reasons.get(session) ?? 'unexpected',
+      };
+      mocks.getMaker.mockReturnValue(maker);
+      const entered = deferred<void>();
+      const release = deferred<void>();
+      let pendingRetry = false;
+      runner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards, {
+        acquirePendingAgentSwitch: async () => {
+          if (breakpoint === 'send lock' && pendingRetry) {
+            pendingRetry = false; entered.resolve(); await release.promise;
+          }
+          return () => {};
+        },
+        prepareUnhealthySession: async () => {
+          if (breakpoint === 'runtime preparation' && pendingRetry) {
+            pendingRetry = false; entered.resolve(); await release.promise;
+          }
+          return false;
+        },
+      });
+      const reject = vi.fn((_reason?: string) => true);
+      try {
+        await runDefaultTurn(vi.fn(), { userMessageId: 'one', text: 'original-first' });
+        await runDefaultTurn(vi.fn(), { userMessageId: 'two', text: 'queued-second', onEarlyReject: reject });
+        pendingRetry = true;
+        first.emit({ type: 'error', data: { message: 'Selected model is at capacity.', reason: 'upstream-overload', isTerminal: true } });
+        const tick = vi.advanceTimersByTimeAsync(4_000);
+        await entered.promise;
+        maker.getSession.mockReturnValue(undefined as unknown as Session);
+        reasons.set(first.session, 'runtime-refresh');
+        emitMakerEvent({ type: 'session:closed', sessionId: first.session.id, session: first.session, reason: 'runtime-refresh' });
+        maker.getSession.mockReturnValue(intermediate.session);
+        emitMakerEvent({ type: 'session:created', session: intermediate.session });
+        maker.getSession.mockReturnValue(undefined as unknown as Session);
+        reasons.set(intermediate.session, 'requested');
+        emitMakerEvent({ type: 'session:closed', sessionId: first.session.id, session: intermediate.session, reason: 'requested' });
+        maker.getSession.mockReturnValue(replacement.session);
+        emitMakerEvent({ type: 'session:created', session: replacement.session });
+        release.resolve();
+        await tick;
+        replacement.emit({ type: 'done', data: {} });
+        await vi.advanceTimersByTimeAsync(2_500);
+        expect(provider.some(entry => entry.includes('queued-second'))).toBe(false);
+        expect(reject).toHaveBeenCalledTimes(1);
+      } finally {
+        release.resolve();
+        await getRunner().disposeAllSessions();
+        delete runtime.claimQueuedInput;
+        delete runtime.persistQueuedClaim;
+        delete runtime.prepareDirectTurn;
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each([[false, ['second', 'third']], [true, ['second']]] as const)(
+    'validates a queued tail across controlled replacements (retire recorded replacement: %s)',
+    async (retire, expected) => {
+      vi.useFakeTimers();
+      const runtime = readImRuntimePorts();
+      runtime.claimQueuedInput = () => () => true;
+      runtime.persistQueuedClaim = () => vi.fn();
+      runtime.prepareDirectTurn = async (_id, check) => { check?.(); };
+      const first = setupSession(async () => ({ accepted: true }));
+      const second = createSessionHarness(async () => ({ accepted: true }), first.session.id);
+      const third = createSessionHarness(async () => ({ accepted: true }), first.session.id);
+      const maker = { ...createMakerHarness(first.session), getSessionCloseReason: () => 'agent-switch' };
+      mocks.getMaker.mockReturnValue(maker);
+      const seen: string[] = [];
+      const reject = vi.fn((_reason?: string) => true);
+      let next: SessionHarness | undefined;
+      let live = first;
+      for (const [instance, name] of [[second, 'second'], [third, 'third']] as const) {
+        instance.send.mockImplementation(async (_message, options) => {
+          await options?.afterTurnReserved?.();
+          await options?.beforeProviderStart?.();
+          await options?.onAccepted?.();
+          options?.onDispatching?.();
+          seen.push(name);
+          return { accepted: true };
+        });
+      }
+      runner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards, {
+        acquirePendingAgentSwitch: async () => {
+          if (next) {
+            const previous = live;
+            live = next;
+            next = undefined;
+            maker.getSession.mockReturnValue(undefined as unknown as Session);
+            emitMakerEvent({ type: 'session:closed', sessionId: previous.session.id, session: previous.session, reason: 'agent-switch' });
+            maker.getSession.mockReturnValue(live.session);
+            emitMakerEvent({ type: 'session:created', session: live.session });
+          }
+          return () => {};
+        },
+      });
+      try {
+        for (const text of ['one', 'two', 'three']) {
+          await runDefaultTurn(vi.fn(), { userMessageId: text, text, onEarlyReject: reject });
+        }
+        next = second;
+        first.emit({ type: 'done', data: {} });
+        await vi.advanceTimersByTimeAsync(1_500);
+        if (retire) {
+          maker.getSession.mockReturnValue(undefined as unknown as Session);
+          emitMakerEvent({ type: 'session:closed', sessionId: second.session.id, session: second.session, reason: 'requested' });
+          maker.getSession.mockReturnValue(third.session);
+          emitMakerEvent({ type: 'session:created', session: third.session });
+        } else {
+          next = third;
+        }
+        second.emit({ type: 'done', data: {} });
+        await vi.advanceTimersByTimeAsync(1_500);
+        expect(seen).toEqual([...expected]);
+        expect(reject).toHaveBeenCalledTimes(retire ? 1 : 0);
+      } finally {
+        await getRunner().disposeAllSessions();
+        delete runtime.claimQueuedInput;
+        delete runtime.persistQueuedClaim;
+        delete runtime.prepareDirectTurn;
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it('stopActiveTurn aborts the running turn and drops queued sends without dispatching them', async () => {
     mocks.feishuIm.reactToMessage.mockImplementation(
       async (messageId: string) => `reaction-${messageId}`,
