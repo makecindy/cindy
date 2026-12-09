@@ -4061,9 +4061,12 @@ describe('remoteSessionStore', () => {
     it.each([
       ['status', { isRunning: false }],
       ['done', {}],
-    ] as const)('notifies subscribers when a continuation %s first reveals the newer turn', (type, data) => {
+    ] as const)('keeps the newer turn open when a continuation %s first reveals it', (type, data) => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
       remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1')]);
       pushTurnEvent('status', 1, { isRunning: true, outputTokens: 99 });
+      vi.setSystemTime(new Date('2026-01-01T00:05:00.000Z'));
       const notify = vi.fn();
       const unsubscribe = remoteSessionStore.subscribe(notify);
       try {
@@ -4071,9 +4074,11 @@ describe('remoteSessionStore', () => {
           sessionId: 's1',
           event: { type, data, turnContinuationId: 1, hostTurn: { runtime: 'rt-1', seq: 2 } },
         });
-        expect(remoteSessionStore.getSessionRunStatus('s1').outputTokens).toBe(0);
+        expect(remoteSessionStore.getSessionRunStatus('s1')).toMatchObject({ isRunning: true, outputTokens: 0 });
+        expect(remoteSessionStore.getSessionRunStatus('s1').startedAt).toBe(Date.parse('2026-01-01T00:05:00.000Z'));
+        expect(remoteSessionStore.isSessionMakerTurnRunning('s1')).toBe(true);
         expect(notify).toHaveBeenCalled();
-      } finally { unsubscribe(); }
+      } finally { unsubscribe(); vi.useRealTimers(); }
     });
 
     it('clears the previous turn task cards when a retry opens the next turn', () => {
@@ -4086,6 +4091,13 @@ describe('remoteSessionStore', () => {
       expect(remoteSessionStore.getSessionTaskUpdates('s1').size).toBe(0);
       pushTurnEvent('status', 2, { isRunning: true });
       expect(remoteSessionStore.getSessionTaskUpdates('s1').size).toBe(0);
+    });
+
+    it('records a retry seen first after joining as the open turn', () => {
+      remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1')]);
+      pushTurnEvent('error', 3, { message: 'overloaded', willRetry: true });
+      expect(remoteSessionStore.getSessionRunStatus('s1')).toMatchObject({ isRunning: true, runtimeTurnRunning: true });
+      expect(remoteSessionStore.isSessionMakerTurnRunning('s1')).toBe(true);
     });
 
     it('drops the previous turn failure when a newer turn reports first', () => {

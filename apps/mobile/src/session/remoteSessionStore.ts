@@ -3446,6 +3446,7 @@ function cleanupRemovedSession(deviceId: string, sessionId: string): void {
   let messageStateChanged = invalidateSessionMessageWindowState(sessionId, false);
   messageStateChanged = releaseSessionDetailProjections(sessionId) || messageStateChanged;
   sessionMessageLifecycle.forget(sessionId);
+  sessionHostTurns.forget(sessionId);
   sessionsOpenedInDetail.delete(sessionId);
   clearSessionMessageCache(sessionId, deviceId);
   if (messageStateChanged) bumpMessageVersion(sessionId);
@@ -5341,7 +5342,8 @@ export const remoteSessionStore = {
     const staleHostTurn = hostTurn === 'stale';
     if (staleHostTurn && !turnBoundaryEvent) return;
     const newHostTurn = hostTurn === 'replaced' || hostTurn === 'next';
-    const hostTurnReset = newHostTurn && resetRunStateForNewHostTurn(sessionId, hostTurn === 'replaced');
+    const hostTurnReset = newHostTurn
+      && resetRunStateForNewHostTurn(sessionId, hostTurn === 'replaced', isTurnContinuationBoundaryEvent(event));
     if (!staleHostTurn) markSessionMakerActivity(sessionId);
     const hasRetryRecoveryOutput = readSessionRunStatus(sessionId).reconnectAttempt && event.turnScope !== 'background' && (
       ((type === 'text' || type === 'thinking') && !!readString(event.data, 'text')?.trim())
@@ -5463,12 +5465,13 @@ export const remoteSessionStore = {
         ? parseReconnectAttemptMessage(readString(data, 'message') ?? '', readString(data, 'reason'), counts)
           ?? (retry ? { kind: 'retry' as const, ...retry } : null)
         : null;
-      const turnOpened = newHostTurn && writeMakerTurnRunning(sessionId, true);
+      const opensHostTurn = newHostTurn || hostTurn === 'first';
+      const turnOpened = opensHostTurn && writeMakerTurnRunning(sessionId, true);
       const taskUpdatesCleared = turnOpened && sweepStaleTaskUpdates(sessionId);
       const changed = writeSessionRunStatus(sessionId, {
         ...current,
         isRunning: true,
-        ...(newHostTurn ? { runtimeTurnRunning: true } : {}),
+        ...(opensHostTurn ? { runtimeTurnRunning: true } : {}),
         reconnectAttempt,
         startedAt: current.startedAt ?? Date.now(),
       });
@@ -6270,10 +6273,14 @@ function clearLiveGenerationOnWideRunStart(
   };
 }
 
-function resetRunStateForNewHostTurn(sessionId: string, previousEndMissed: boolean): boolean {
+function resetRunStateForNewHostTurn(
+  sessionId: string,
+  previousEndMissed: boolean,
+  continuesTurn: boolean,
+): boolean {
   const previousStillOpen = previousEndMissed && sessionMakerTurnRunning.get(sessionId) === true;
   const streamsClosed = previousStillOpen && flushAndFinalizeRemoteStreamingMessages(sessionId);
-  const turnClosed = previousStillOpen && writeMakerTurnRunning(sessionId, false);
+  const turnClosed = previousStillOpen && !continuesTurn && writeMakerTurnRunning(sessionId, false);
   const { tokenSpeed: _previousTokenSpeed, ...current } = readSessionRunStatus(sessionId);
   return writeSessionRunStatus(sessionId, {
     ...current,
@@ -6284,7 +6291,7 @@ function resetRunStateForNewHostTurn(sessionId: string, previousEndMissed: boole
     generationDurationMs: 0,
     generationActive: false,
     generationReliable: true,
-    startedAt: previousStillOpen ? null : current.startedAt,
+    startedAt: previousStillOpen ? (continuesTurn ? Date.now() : null) : current.startedAt,
   }) || streamsClosed || turnClosed;
 }
 
