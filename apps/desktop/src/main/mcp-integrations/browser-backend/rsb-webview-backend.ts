@@ -305,6 +305,9 @@ export class RsbWebviewBackend implements BrowserBackend {
           const sessionId = this.recipeSessions.begin(scope, {
             send: async (method, params) => {
               this.assertActive();
+              if (method === 'Input.dispatchKeyEvent' || method === 'Input.insertText') {
+                throw new Error('CDP keyboard input is unsupported by rsb-webview; use act press or act type and read back the result');
+              }
               const result = await debuggerTransport.sendCommand(method, params);
               this.assertActive();
               return result;
@@ -926,13 +929,13 @@ export class RsbWebviewBackend implements BrowserBackend {
             this.assertActive();
             const sendInputEvent = (wc as unknown as {
               sendInputEvent?: (event: {
-                type: 'keyDown' | 'keyUp';
+                type: 'keyDown' | 'keyUp' | 'char';
                 keyCode: string;
                 modifiers?: string[];
               }) => void;
             }).sendInputEvent;
             if (!sendInputEvent) throw new Error('native keyboard input is unavailable');
-            sendInputEvent({ type, keyCode, modifiers });
+            sendInputEvent.call(wc, { type, keyCode, modifiers });
             this.assertActive();
           },
           waitForNetworkIdle: (timeoutMs) => this.network.waitForIdle(wc, { timeoutMs }),

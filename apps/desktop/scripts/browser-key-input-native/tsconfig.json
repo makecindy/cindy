@@ -1,0 +1,4 @@
+{
+  "extends": "../../tsconfig.main.json",
+  "files": ["main.ts"]
+}

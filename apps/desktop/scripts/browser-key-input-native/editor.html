@@ -1,0 +1,20 @@
+<!doctype html><meta charset="utf-8"><title>Anonymous editor</title>
+<style>html,body{background:white;color:black;font:18px system-ui}#editor{margin-top:16px;padding:12px}</style>
+<button id="bullets" onmousedown="event.preventDefault()" onclick="document.execCommand('insertUnorderedList')">Bulleted list</button>
+<button id="numbers" onmousedown="event.preventDefault()" onclick="document.execCommand('insertOrderedList')">Numbered list</button>
+<div id="editor" role="textbox" aria-label="Anonymous editor" contenteditable="true" style="border:1px solid;min-height:100px"><p>Original</p></div>
+<script>
+window.events = [];
+for (const name of ['keydown', 'keypress', 'keyup', 'beforeinput', 'input']) {
+  editor.addEventListener(name, event => {
+    events.push({type:event.type,key:event.key,inputType:event.inputType,isTrusted:event.isTrusted});
+    if (name === 'keydown' && event.key === 'Enter' && location.search.includes('cancel-key')) event.preventDefault();
+    if (name === 'beforeinput' && location.search.includes('cancel-input')) event.preventDefault();
+    if (name === 'keydown' && event.key === 'Enter' && location.search.includes('replace-key')) {
+      const replacement = editor.cloneNode(true);
+      editor.replaceWith(replacement);
+      replacement.focus();
+    }
+  });
+}
+</script>
