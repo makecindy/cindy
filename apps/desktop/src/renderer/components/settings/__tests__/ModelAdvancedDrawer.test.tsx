@@ -147,9 +147,13 @@ describe('model advanced editor', () => {
       return { ok: true };
     });
     const previous = window.electronAPI;
-    const listProviders = vi.fn(async () => ({ providers: [buildUserProvider(
-      update.mock.calls.at(-1)![0] as Parameters<typeof buildUserProvider>[0],
-    )] }));
+    let releaseProviderReread!: () => void;
+    const listProviders = vi.fn(async () => {
+      await new Promise<void>((resolve) => { releaseProviderReread = resolve; });
+      return { providers: [buildUserProvider(
+        update.mock.calls.at(-1)![0] as Parameters<typeof buildUserProvider>[0],
+      )] };
+    });
     Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: {
       updateCustomProvider: update,
       listProviders,
@@ -168,9 +172,13 @@ describe('model advanced editor', () => {
       if (value !== 'default') expect(source.imageModels).toBeUndefined();
       render(<ModelAdvancedDrawer provider={source} row={{ id: 'private-image', name: 'Image', avail: ['pi', 'codex'], byAgent: { pi: source.models.pi![0], codex: source.models.codex![0] } }} open
         onOpenChange={vi.fn()} pricePresentationOf={() => null} onDisable={vi.fn()} disabled={false} paymentRequired={false} />);
-      fireEvent.keyDown(screen.getByRole('button', { name: 'settings.providers.models.advanced.imageCapability.label' }), { key: 'ArrowDown' });
+      const trigger = screen.getByRole('button', { name: 'settings.providers.models.advanced.imageCapability.label' });
+      fireEvent.keyDown(trigger, { key: 'ArrowDown' });
       fireEvent.click(await screen.findByRole('menuitemradio', { name: `settings.providers.models.advanced.imageCapability.${value}` }));
       await waitFor(() => expect(listProviders).toHaveBeenCalledOnce());
+      await waitFor(() => expect((trigger as HTMLButtonElement).disabled).toBe(true));
+      releaseProviderReread();
+      await waitFor(() => expect((trigger as HTMLButtonElement).disabled).toBe(false));
       expect(update).toHaveBeenCalledOnce();
       const config = update.mock.calls[0]![0] as Parameters<typeof buildUserProvider>[0];
       const saved = config.runtimes.codex!.models[0]!;
@@ -198,9 +206,13 @@ describe('model advanced editor', () => {
       return { ok: true };
     });
     const previous = window.electronAPI;
-    const listProviders = vi.fn(async () => ({ providers: [buildUserProvider(
-      update.mock.calls.at(-1)![0] as Parameters<typeof buildUserProvider>[0],
-    )] }));
+    let releaseProviderReread!: () => void;
+    const listProviders = vi.fn(async () => {
+      await new Promise<void>((resolve) => { releaseProviderReread = resolve; });
+      return { providers: [buildUserProvider(
+        update.mock.calls.at(-1)![0] as Parameters<typeof buildUserProvider>[0],
+      )] };
+    });
     Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: {
       updateCustomProvider: update,
       listProviders,
@@ -218,9 +230,13 @@ describe('model advanced editor', () => {
       if (value !== 'default') expect(source.videoModels).toBeUndefined();
       render(<ModelAdvancedDrawer provider={source} row={{ id: 'private-video', name: 'Image', avail: ['pi', 'codex'], byAgent: { pi: source.models.pi![0], codex: source.models.codex![0] } }} open
         onOpenChange={vi.fn()} pricePresentationOf={() => null} onDisable={vi.fn()} disabled={false} paymentRequired={false} />);
-      fireEvent.keyDown(screen.getByRole('button', { name: 'settings.providers.models.advanced.videoCapability.label' }), { key: 'ArrowDown' });
+      const trigger = screen.getByRole('button', { name: 'settings.providers.models.advanced.videoCapability.label' });
+      fireEvent.keyDown(trigger, { key: 'ArrowDown' });
       fireEvent.click(await screen.findByRole('menuitemradio', { name: `settings.providers.models.advanced.videoCapability.${value}` }));
       await waitFor(() => expect(listProviders).toHaveBeenCalledOnce());
+      await waitFor(() => expect((trigger as HTMLButtonElement).disabled).toBe(true));
+      releaseProviderReread();
+      await waitFor(() => expect((trigger as HTMLButtonElement).disabled).toBe(false));
       expect(update).toHaveBeenCalledOnce();
       const config = update.mock.calls[0]![0] as Parameters<typeof buildUserProvider>[0];
       const saved = config.runtimes.codex!.models[0]!;
@@ -308,9 +324,13 @@ describe('model advanced editor', () => {
       return { ok: true };
     });
     const previous = window.electronAPI;
-    const listProviders = vi.fn(async () => ({ providers: [buildUserProvider(
-      update.mock.calls.at(-1)![0] as Parameters<typeof buildUserProvider>[0],
-    )] }));
+    let releaseProviderReread!: () => void;
+    const listProviders = vi.fn(async () => {
+      await new Promise<void>((resolve) => { releaseProviderReread = resolve; });
+      return { providers: [buildUserProvider(
+        update.mock.calls.at(-1)![0] as Parameters<typeof buildUserProvider>[0],
+      )] };
+    });
     Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: {
       updateCustomProvider: update,
       listProviders,
@@ -321,11 +341,15 @@ describe('model advanced editor', () => {
     } }), connected: true } as ProviderView;
     try {
       render(drawer(source.models.codex![0], 'high', ['high'], source));
-      fireEvent.keyDown(screen.getByRole('button', { name: 'Codex · settings.providers.custom.fields.wireProtocol' }), { key: 'ArrowDown' });
+      const trigger = screen.getByRole('button', { name: 'Codex · settings.providers.custom.fields.wireProtocol' });
+      fireEvent.keyDown(trigger, { key: 'ArrowDown' });
       await screen.findByRole('menuitemradio', { name: 'Chat Completions' });
       expect(screen.getAllByRole('menuitemradio').map(item => item.textContent)).toEqual(['Messages', 'Responses', 'Chat Completions', 'Google Gemini']);
       fireEvent.click(await screen.findByRole('menuitemradio', { name: 'Chat Completions' }));
       await waitFor(() => expect(listProviders).toHaveBeenCalledOnce());
+      await waitFor(() => expect((trigger as HTMLButtonElement).disabled).toBe(true));
+      releaseProviderReread();
+      await waitFor(() => expect((trigger as HTMLButtonElement).disabled).toBe(false));
       expect(update).toHaveBeenCalledOnce();
       const config = update.mock.calls[0]![0] as unknown as { runtimes: { codex: { models: Array<Record<string, unknown>> } } };
       expect(config.runtimes.codex.models[0]).toEqual({ id: 'gpt-6', name: 'GPT-6', api: 'openai-completions',
