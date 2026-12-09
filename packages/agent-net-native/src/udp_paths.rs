@@ -503,12 +503,13 @@ const MAX_PENDING_REGISTRATIONS: usize = 16;
 fn select_relay_server(current: Option<SocketAddr>, candidates: &[SocketAddr], prefer_alternate: bool) -> Option<SocketAddr> {
     let first = *candidates.first()?;
     let Some(cur) = current else { return Some(first); };
-    let Some(idx) = candidates.iter().position(|addr| *addr == cur) else { return Some(first); };
-    if prefer_alternate {
-        Some(candidates[(idx + 1) % candidates.len()])
-    } else {
-        Some(cur)
-    }
+    if !candidates.contains(&cur) { return Some(first); }
+    if !prefer_alternate { return Some(cur); }
+    let mut ordered: Vec<SocketAddr> = candidates.to_vec();
+    ordered.sort_unstable();
+    ordered.dedup();
+    let idx = ordered.iter().position(|addr| *addr == cur).unwrap_or(0);
+    Some(ordered[(idx + 1) % ordered.len()])
 }
 
 pub(crate) fn peer_hash(device_id: &str) -> [u8; HASH_BYTES] {
@@ -1595,9 +1596,13 @@ mod tests {
 
         assert_eq!(select_relay_server(None, &[addr_a, addr_b, addr_c], false), Some(addr_a));
         assert_eq!(select_relay_server(Some(addr_a), &[addr_b, addr_a, addr_c], false), Some(addr_a));
-        assert_eq!(select_relay_server(Some(addr_a), &[addr_a, addr_b, addr_c], true), Some(addr_b));
-        assert_eq!(select_relay_server(Some(addr_b), &[addr_a, addr_b, addr_c], true), Some(addr_c));
-        assert_eq!(select_relay_server(Some(addr_c), &[addr_a, addr_b, addr_c], true), Some(addr_a));
+        let next1 = select_relay_server(Some(addr_a), &[addr_a, addr_b, addr_c], true).unwrap();
+        let next2 = select_relay_server(Some(next1), &[addr_b, addr_a, addr_c], true).unwrap();
+        let next3 = select_relay_server(Some(next2), &[addr_c, addr_b, addr_a], true).unwrap();
+        assert_ne!(next1, addr_a);
+        assert_ne!(next2, next1);
+        assert_ne!(next2, addr_a);
+        assert_eq!(next3, addr_a);
         assert_eq!(select_relay_server(Some(addr_a), &[addr_c], false), Some(addr_c));
         assert_eq!(select_relay_server(Some(addr_a), &[], false), None);
 

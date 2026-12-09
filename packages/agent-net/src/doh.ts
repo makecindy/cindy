@@ -74,11 +74,11 @@ export function selectRelayServerAddress(
   preferAlternate = false,
 ): string | null {
   if (candidates.length === 0) return null;
-  if (current === null) return candidates[0] ?? null;
-  const idx = candidates.indexOf(current);
-  if (idx < 0) return candidates[0] ?? null;
+  if (current === null || !candidates.includes(current)) return candidates[0] ?? null;
   if (!preferAlternate) return current;
-  return candidates[(idx + 1) % candidates.length] ?? current;
+  const ordered = [...new Set(candidates)].sort();
+  const idx = ordered.indexOf(current);
+  return ordered[(idx + 1) % ordered.length] ?? current;
 }
 
 export interface FetchDohOptions {

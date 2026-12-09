@@ -84,8 +84,8 @@ describe('portable Fake-IP and DoH UDP server resolution', () => {
     expect(fetchMock).toHaveBeenCalled();
 
     expect(selectRelayServerAddress('A', ['A', 'B', 'C'], true)).toBe('B');
-    expect(selectRelayServerAddress('B', ['A', 'B', 'C'], true)).toBe('C');
-    expect(selectRelayServerAddress('C', ['A', 'B', 'C'], true)).toBe('A');
+    expect(selectRelayServerAddress('B', ['B', 'A', 'C'], true)).toBe('C');
+    expect(selectRelayServerAddress('C', ['C', 'B', 'A'], true)).toBe('A');
 
     expect(await resolveUdpServerPortable('relay.example.com:3478', {
       systemLookup: async () => '198.19.0.12',

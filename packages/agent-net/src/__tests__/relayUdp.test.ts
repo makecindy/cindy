@@ -1248,9 +1248,11 @@ it('does not let tiny keepalives or one healthy peer veto multi-peer stalls on l
 it('keeps a healthy multi-IP relay UDP address across DNS round-robin and rotates to an alternate after suspension', async () => {
   expect(selectRelayServerAddress(null, ['106.15.77.85', '47.102.146.103'], false)).toBe('106.15.77.85');
   expect(selectRelayServerAddress('106.15.77.85', ['47.102.146.103', '106.15.77.85'], false)).toBe('106.15.77.85');
-  expect(selectRelayServerAddress('106.15.77.85', ['106.15.77.85', '47.102.146.103', '198.51.100.7'], true)).toBe('47.102.146.103');
-  expect(selectRelayServerAddress('47.102.146.103', ['106.15.77.85', '47.102.146.103', '198.51.100.7'], true)).toBe('198.51.100.7');
-  expect(selectRelayServerAddress('198.51.100.7', ['106.15.77.85', '47.102.146.103', '198.51.100.7'], true)).toBe('106.15.77.85');
+  const step1 = selectRelayServerAddress('106.15.77.85', ['106.15.77.85', '47.102.146.103', '198.51.100.7'], true);
+  const step2 = selectRelayServerAddress(step1, ['47.102.146.103', '106.15.77.85', '198.51.100.7'], true);
+  const step3 = selectRelayServerAddress(step2, ['198.51.100.7', '47.102.146.103', '106.15.77.85'], true);
+  expect(new Set([step1, step2, step3])).toEqual(new Set(['106.15.77.85', '47.102.146.103', '198.51.100.7']));
+  expect(step3).toBe('106.15.77.85');
   expect(selectRelayServerAddress('106.15.77.85', ['198.51.100.7'], false)).toBe('198.51.100.7');
 
   expect(await resolveUdpHosts('relay.example.test', {
