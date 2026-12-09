@@ -174,6 +174,7 @@ export async function createHostSessionUnderLock(ports: HostRuntimeSessionCreate
 
 export async function createHostRuntimeSession(ports: HostRuntimeSessionCreatePorts, input: unknown,
   guard?: CreateSignal, locked = false) {
+  assertHostSshTaskUnsupported(input);
   const raw = input as Record<string, unknown>;
   const id = resolveBusinessSessionId(raw?.id);
   const scope = activeOwnerScopeKey();

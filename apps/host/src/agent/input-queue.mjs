@@ -443,6 +443,8 @@ export function createInputQueue(deps) {
         noteHostTurnContinuationFailed: (id, generation) => coordinator.noteHostTurnContinuationFailed(id, generation),
       },
       isProfileHeld: () => profileHold !== null,
+      isCoordinatorErrorCurrent: (id, instance) => !states.get(id)?.persistenceError &&
+        coordinator.getProjection(id).errorInstanceId === instance,
       resumeOriginOf: id => resumeOrigins.get(id),
       resumeAnswered: (id, origin) => { if (resumeOrigins.get(id) === origin) resumeOrigins.delete(id); },
       autoResumePendingOf: (id, origin) => {

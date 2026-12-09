@@ -6067,10 +6067,13 @@ test('a dispatched user turn records its model, and a changed model adds one mod
   assert.equal(db.db.prepare("SELECT count(*) AS n FROM messages WHERE session_id = 'model-task' AND client_id LIKE 'model-change:%'").get().n, 1);
 });
 
-async function undispatchedFixture(t, failure) {
+async function undispatchedFixture(t, failure, beforeErrorWrite) {
   t = lifoCleanup(t);
   const db = await recoveryDatabase(t);
-  const h = createHarness({ persistMessage: db.persistMessage, getOwner: getCurrentDbClientSnapshot,
+  const h = createHarness({ async persistMessage(id, row, options) {
+    if (row.role === 'error') await beforeErrorWrite?.();
+    return db.persistMessage(id, row, options);
+  }, getOwner: getCurrentDbClientSnapshot,
     readSession: async id => ({ id, status: 'active', agentKind: 'claude-code', model: 'm', workingDir: db.root,
       providerId: 'xd', permissionMode: 'ask', planModeEnabled: false }) });
   t.after(() => h.queue.dispose());
@@ -6089,15 +6092,42 @@ async function undispatchedFixture(t, failure) {
 }
 
 test('a stored user turn that fails to dispatch leaves a retryable error row', { timeout: 30_000 }, async t => {
-  const { db, h } = await undispatchedFixture(t, 'vendor failed');
+  const writing = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const committed = Promise.withResolvers();
+  const { db, h } = await undispatchedFixture(t, 'vendor failed', async () => {
+    writing.resolve();
+    await release.promise;
+  });
+  t.after(h.onHubEvent(event => {
+    if (event.type === 'error_persisted' && event.sessionId === 'undispatched') committed.resolve(event);
+  }));
   await db.createTask('undispatched');
-  await h.queue.enqueue('undispatched', { clientId: 'lost', text: 'hello' });
-  await waitFor(() => db.errorRows('undispatched').length > 0);
-  const rows = db.db.prepare("SELECT role, content FROM messages WHERE session_id = 'undispatched' ORDER BY rowid").all();
+  const id = 'undispatched';
+  const otherId = 'other-task';
+  await h.queue.enqueue(id, { clientId: 'lost', text: 'hello' });
+  let instance;
+  try {
+    await writing.promise;
+    const projection = h.queue.projection(id);
+    instance = projection.errorInstanceId;
+    assert.equal(typeof instance, 'string');
+    assert.equal(projection.errorPersistId, null);
+    assert.equal(h.queue.readErrorBinding(id, instance), undefined);
+  } finally { release.resolve(); }
+  const event = await committed.promise;
+  assert.equal(event.errorInstanceId, instance);
+  assert.equal(h.queue.projection(id).errorPersistId, event.persistId);
+  assert.equal(h.queue.readErrorBinding(id, instance), event.persistId);
+  assert.equal(h.queue.readErrorBinding(otherId, instance), undefined);
+  const rows = db.db.prepare("SELECT role, content, client_id FROM messages WHERE session_id = 'undispatched' ORDER BY rowid").all();
   assert.deepEqual(rows.map(row => row.role), ['user', 'error']);
   assert.match(rows[1].content, /vendor failed/);
-  assert.match(h.queue.projection('undispatched').error, /vendor failed/);
-  assert.ok(h.maker.getSession('undispatched'), 'an ordinary failure keeps the runtime');
+  assert.equal(rows[1].client_id, event.persistId);
+  assert.match(h.queue.projection(id).error, /vendor failed/);
+  assert.ok(h.maker.getSession(id), 'an ordinary failure keeps the runtime');
+  await h.queue.clearError(id);
+  assert.equal(h.queue.readErrorBinding(id, instance), undefined);
 });
 
 test('a Pi prompt timeout after the user turn is stored also closes the stuck runtime', { timeout: 30_000 }, async t => {

@@ -481,7 +481,8 @@ export interface AgentInputCoordinatorDeps {
     opts: { retainForRetry: boolean },
   ) => void;
   onRejectedUserTurn?: (sessionId: string, item: AgentInputQueuedMessage) => void;
-  persistTerminalSendError?: (sessionId: string, message: string, attemptToken?: number) => string | void;
+  persistTerminalSendError?: (sessionId: string, message: string, attemptToken?: number) =>
+    string | { persistId: string; errorInstanceId: string } | void;
   onPersistedSendRejected?: (
     sessionId: string, message: string, item?: AgentInputQueuedMessage, recovering?: boolean,
   ) => void;
@@ -6731,15 +6732,15 @@ export class AgentInputCoordinator {
         }
       }
       this.notifyRejectedUserTurn(sessionId, item);
+      latest.error = result.message;
+      latest.stickyError = null;
+      clearErrorProjectionSignals(latest);
+      setErrorProjectionSignals(latest, { reason: ACP_BYOK_MODEL_RELAY_REVOKED_REASON });
       if (active.persisted) {
         this.notifyUndispatchedUserTurn(sessionId, item, 'failed', result.message);
         this.persistTerminalSendError(sessionId, result.message);
         this.notifyPersistedSendRejected(sessionId, result.message, item);
       }
-      latest.error = result.message;
-      latest.stickyError = null;
-      clearErrorProjectionSignals(latest);
-      setErrorProjectionSignals(latest, { reason: ACP_BYOK_MODEL_RELAY_REVOKED_REASON });
       latest.recovery = originalRecovery ? { ...originalRecovery } : null;
       this.emit(sessionId);
       this.deps.onQueueEmptied?.(sessionId);
@@ -9510,12 +9511,16 @@ export class AgentInputCoordinator {
   private persistTerminalSendError(sessionId: string, message: string, attemptToken?: number): void {
     if (!message.trim()) return;
     try {
-      const persistId =
+      const state = this.states.get(sessionId);
+      const receipt =
         attemptToken === undefined
           ? this.deps.persistTerminalSendError?.(sessionId, message)
           : this.deps.persistTerminalSendError?.(sessionId, message, attemptToken);
-      if (typeof persistId === 'string' && persistId) {
-        this.bindErrorPersistId(sessionId, persistId, message);
+      if (typeof receipt === 'string') {
+        this.bindErrorPersistId(sessionId, receipt, message);
+      } else if (receipt && state?.error === message && this.states.get(sessionId) === state) {
+        state.errorInstanceId = receipt.errorInstanceId;
+        this.bindErrorPersistId(sessionId, receipt.persistId, message);
       }
     } catch (err) {
       log.warn('persistTerminalSendError failed', {

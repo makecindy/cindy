@@ -145,8 +145,10 @@ export function createTurnExecutor(deps) {
     if (!history) {
       history = createHostEventPersistence({ getOwner: deps.getOwner, isCurrent: deps.isCurrent,
         persistMessage: deps.persistMessage, publish: event => deps.hub.publish(event),
-        bindErrorReceipt: (id, instance, persistId) => deps.isCurrent() &&
-          errorReceipts.commit(deps.getMaker()?.getSession(id), instance, persistId),
+        bindErrorReceipt: (id, instance, persistId) => deps.isCurrent() && (
+          errorReceipts.commit(deps.getMaker()?.getSession(id), instance, persistId) ||
+          (deps.isCoordinatorErrorCurrent(id, instance) && errorReceipts.commit(histories.get(id), instance, persistId))
+        ),
         getOrcaTeam: () => deps.getOrca?.()?.team,
         onPersistenceError: error => {
           const turn = turns.get(id);
@@ -1530,20 +1532,25 @@ export function createTurnExecutor(deps) {
     enqueueDurableWrite(id, label, fn) { return historyFor(id).enqueueDurableWrite(label, fn); },
     autoResumeHistory: id => historyFor(id),
     readErrorBinding(id, instance) {
-      return deps.isCurrent() ? errorReceipts.read(deps.getMaker()?.getSession(id), instance) : undefined;
+      if (!deps.isCurrent() || !instance) return undefined;
+      return errorReceipts.read(deps.getMaker()?.getSession(id), instance) ??
+        (deps.isCoordinatorErrorCurrent(id, instance) ? errorReceipts.read(histories.get(id), instance) : undefined);
     },
     persistTerminalSendError(id, message, inputClientId) {
       const history = historyFor(id);
-      const persistId = history.onTurnErrorEvent(id, {
+      const data = {
         message, ...(isPiPromptRpcTimeoutError({ message }) ? { reason: 'pi-prompt-timeout' } : {}),
-      }, null);
+      };
+      const persistId = history.reserveTurnErrorPersistId(id, data);
+      const errorInstanceId = persistId ? errorReceipts.observe(history) : undefined;
+      if (persistId && errorInstanceId) history.onTurnErrorEvent(id, { ...data, errorInstanceId }, null, persistId);
       if (typeof inputClientId === 'string') {
         void history.drain().then(() => {
           if (history.hasFailedWrites() || !deps.isCurrent()) return;
           deps.hub.publish({ type: 'input_receipt', sessionId: id, inputClientId, clientId: inputClientId, status: 'interrupted' });
         });
       }
-      return persistId;
+      if (persistId && errorInstanceId) return { persistId, errorInstanceId };
     },
     onPersistedSendRejected(id, message) {
       if (!isPiPromptRpcTimeoutError({ message })) return;
