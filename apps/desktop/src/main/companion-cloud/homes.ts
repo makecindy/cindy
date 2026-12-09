@@ -92,8 +92,18 @@ export function companionShadowIdsForLocalNameCheck(): string[] {
   try {
     const ids = companionHomes.snapshot().demotedBotIds;
     if (!Array.isArray(ids) || ids.length > 10_000) return [];
-    return [...new Set(ids.filter(id => typeof id === 'string' && id.length > 0 && id.length <= 128
-      && id.trim() === id && !/[\u0000-\u001f\u007f]/u.test(id)))];
+    const valid: string[] = [];
+    const seen = new Set<string>();
+    for (const id of ids) {
+      if (typeof id !== 'string' || id.length === 0 || id.length > 128 || id.trim() !== id
+        || /[\u0000-\u001f\u007f]/u.test(id) || seen.has(id)) {
+        // A partial allowlist would still exempt some names from the normal duplicate check.
+        return [];
+      }
+      seen.add(id);
+      valid.push(id);
+    }
+    return valid;
   } catch {
     return [];
   }
