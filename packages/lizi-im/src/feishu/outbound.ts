@@ -608,17 +608,29 @@ async function createMessage(
   msgType: string,
   content: string,
   uuid?: string,
+  assertCurrent?: () => void | Promise<void>,
 ): Promise<{ messageId: string; chatId?: string }> {
-  const c = ensureClient();
+  const post = async <T>(request: (client: Lark.Client) => Promise<T>): Promise<T> => {
+    try {
+      const validation = assertCurrent?.();
+      if (validation) await validation;
+    } catch {
+      throw new UnsentMessageReceipt();
+    }
+    return request(ensureClient());
+  };
   if (target.kind === 'reply') {
-    const sendReply = (inThread: boolean) => ensureClient().im.v1.message.reply({
-      path: { message_id: target.messageId },
-      data: {
-        content,
-        msg_type: msgType,
-        ...(inThread ? { reply_in_thread: true } : {}),
-      },
-    });
+    ensureClient();
+    const sendReply = (inThread: boolean) => post((client) =>
+      client.im.v1.message.reply({
+        path: { message_id: target.messageId },
+        data: {
+          content,
+          msg_type: msgType,
+          ...(inThread ? { reply_in_thread: true } : {}),
+        },
+      }),
+    );
     const topicKey = target.expectedThread ? target.messageId + ':' + target.expectedThread.threadId + ':' + target.expectedThread.chatId : undefined;
     const topicReceipts = topicKey ? unknownTopicReceipts() : undefined;
     const digest = createHash("sha256").update(JSON.stringify([msgType, content, uuid])).digest("hex");
@@ -656,7 +668,7 @@ async function createMessage(
     try {
       res = await sendReply(inThread);
     } catch (err) {
-      if (topicKey && rejectedMessagePost(err)) {
+      if (topicKey && (err instanceof UnsentMessageReceipt || rejectedMessagePost(err))) {
         ensureClient();
         topicReceipts!.remove(receiptKey!);
       }
@@ -706,10 +718,10 @@ async function createMessage(
     }
     return { messageId: id };
   }
-  const res = await c.im.v1.message.create({
+  const res = await post((client) => client.im.v1.message.create({
     params: { receive_id_type: target.kind },
     data: { receive_id: target.id, msg_type: msgType, content, ...(uuid ? { uuid } : {}) },
-  });
+  }));
   if (res.code && res.code !== 0) {
     if (!res.data?.message_id) throw new RejectedMessagePost(res.code, '[feishu/outbound] create: no message_id in response');
     throw new UnverifiedMessageReceipt(res.data.message_id);
@@ -1410,21 +1422,18 @@ export async function sendFile(
   userId: string,
   absPath: string,
   displayName?: string,
-  opts?: { threadTs?: string; replyToMessageId?: string; asDocument?: boolean },
+  opts?: { threadTs?: string; replyToMessageId?: string; asDocument?: boolean; assertCurrent?: () => void },
 ): Promise<FeishuSendFileResult> {
   try {
-    if (opts?.replyToMessageId) {
-      return await sendFileToTarget(
-        { kind: 'reply', messageId: opts.replyToMessageId },
-        absPath,
-        displayName,
-        undefined,
-        opts.asDocument === true,
+    const send = (target: SendTarget) =>
+      sendFileToTarget(target, absPath, displayName, opts?.asDocument === true, opts?.assertCurrent);
+    const replyToMessageId = opts?.replyToMessageId;
+    if (replyToMessageId) {
+      return await runWithPinnedAccount({ client: ensureClient(), epoch: S().accountEpoch }, () =>
+        send({ kind: 'reply', messageId: replyToMessageId }),
       );
     }
-    return await withSendTarget(userId, opts, (target) =>
-      sendFileToTarget(target, absPath, displayName, undefined, opts?.asDocument === true),
-    );
+    return await withSendTarget(userId, opts, send);
   } catch {
     getLog().error('[feishu/outbound] sendFile: target or delivery unavailable');
     return { ok: false, reason: 'SEND_FAIL' };
@@ -1744,8 +1753,8 @@ async function sendFileToTarget(
   target: SendTarget,
   absPath: string,
   displayName?: string,
-  uuid?: string,
   asDocument = false,
+  assertCurrent?: () => void,
 ): Promise<FeishuSendFileResult> {
   const c = ensureClient();
 
@@ -1760,6 +1769,8 @@ async function sendFileToTarget(
     const stat = await handle.stat({ bigint: true });
     const identity = { dev: String(stat.dev), ino: String(stat.ino) };
     const realPath = await attestedRealPath(handle.fd, identity);
+    assertCurrent?.();
+    ensureClient();
     const result = await sendFileSourceToTarget(
       c,
       target,
@@ -1767,9 +1778,10 @@ async function sendFileToTarget(
         absPath,
         size: Number(stat.size),
         createReadStream: () => handle.createReadStream({ autoClose: false }),
+        ...(assertCurrent ? { assertCurrent } : {}),
       },
       displayName,
-      uuid,
+      undefined,
       asDocument,
     );
     if (result.ok) {
@@ -1823,11 +1835,9 @@ async function sendFileSourceToTarget(
     return { ok: false, reason: 'UPLOAD_FAIL' };
   }
 
-  try { await source.assertCurrent?.(); }
-  catch { return { ok: false, reason: 'UPLOAD_FAIL' }; }
   try {
     const content = JSON.stringify({ file_key: fileKey });
-    const res = await createMessage(target, 'file', content, uuid);
+    const res = await createMessage(target, 'file', content, uuid, source.assertCurrent);
     return {
       ok: true,
       messageId: res.messageId,
@@ -2256,11 +2266,9 @@ async function sendImageMessage(
     const imageKey = (upRes as { image_key?: string }).image_key;
     if (!imageKey) return { ok: false, reason: 'UPLOAD_FAIL' };
 
-    try { await assertCurrent?.(); }
-    catch { return { ok: false, reason: 'UPLOAD_FAIL' }; }
     const content = JSON.stringify({ image_key: imageKey });
     posting = true;
-    const res = await createMessage(target, 'image', content, uuid);
+    const res = await createMessage(target, 'image', content, uuid, assertCurrent);
     return {
       ok: true,
       messageId: res.messageId,

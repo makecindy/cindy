@@ -1412,24 +1412,29 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
           case 'feishu': {
             const resolved = resolvePersonalFeishuLane(target, params.threadId);
             if (!resolved.ok) return resolved;
+            const assertTargetCurrent = () => {
+              assertCurrent();
+              resolved.assertBot();
+            };
             if (params.replyToMessageId) {
               const verified = await verifyPersonalFeishuMessageInTarget(target, params.replyToMessageId, false);
-              assertCurrent();
+              assertTargetCurrent();
               if (!verified.ok) return verified;
             }
             const sent = await withTempFile(
               params.bytes,
               params.fileName,
-              () => {
-                assertCurrent();
-                resolved.assertBot();
-              },
+              assertTargetCurrent,
               async (tempPath) => {
                 const res = await feishuIm.sendFile(resolved.lane, tempPath, params.fileName, {
+                  assertCurrent: assertTargetCurrent,
                   ...(params.replyToMessageId ? { replyToMessageId: params.replyToMessageId } : {}),
                   ...(params.asDocument !== undefined ? { asDocument: params.asDocument } : {}),
                 });
-                if (!res.ok) throw new Error(res.reason ?? 'SEND_FAIL');
+                if (!res.ok) {
+                  assertTargetCurrent();
+                  throw new Error(res.reason ?? 'SEND_FAIL');
+                }
                 return res;
               },
             );
@@ -1437,8 +1442,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
             let warning: string | undefined;
             if (params.caption) {
               try {
-                assertCurrent();
-                resolved.assertBot();
+                assertTargetCurrent();
                 if (params.replyToMessageId) {
                   await feishuIm.replyMarkdownText(params.replyToMessageId, params.caption);
                 } else {

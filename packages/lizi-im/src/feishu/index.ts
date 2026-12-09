@@ -743,7 +743,7 @@ export class FeishuIM extends BaseIM implements ChannelIM {
     userId: string,
     absPath: string,
     displayName?: string,
-    opts?: { threadTs?: string; replyToMessageId?: string; asDocument?: boolean },
+    opts?: Parameters<typeof outbound.sendFile>[3],
   ): Promise<SendFileResult> {
     return outbound.sendFile(userId, absPath, displayName, opts);
   }
