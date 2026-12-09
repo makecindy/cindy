@@ -608,7 +608,7 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
   ipcMain.handle(GIT_CONTEXT_INVOKE.PR_REFS_LIST_ALL, async () => {
     if (getCurrentDbClientUserId() === null) return null;
     void ensurePrRefsBackfill();
-    return listAllPrRefs();
+    return listAllPrRefs(undefined, isDeviceLinkInvoke());
   });
 
   ipcMain.handle(GIT_CONTEXT_INVOKE.PR_REFS_MANAGE, async (event, payload: unknown) => {

@@ -192,6 +192,44 @@ describe('manual PR management', () => {
     }
   });
 
+  it('lists remote PR references only for tasks the remote sidebar lists, before the row limit', async () => {
+    for (const [id, status, hiddenAt, source, sideChatPromoted] of [
+      ['archived', 'archived', null, 'desktop', false],
+      ['companion-task', 'active', null, 'bot', false],
+      ['deleted', 'deleted', null, 'desktop', false],
+      ['hidden', 'active', 2, 'desktop', false],
+      ['internal-review', 'active', null, 'review', false],
+      ['side-chat', 'active', null, 'side-chat', false],
+      ['promoted-side-chat', 'active', null, 'side-chat', true],
+      ['draft', 'active', null, 'desktop', false],
+    ] as const) {
+      db.insert(sessions).values({ id, title: id, source, status, hiddenAt, sideChatPromoted, workingDir: '/fixture', createdAt: 1, updatedAt: 1 }).run();
+    }
+    db.insert(botProfiles).values({
+      id: 'archived-companion', displayName: 'Archived companion', status: 'archived', createdAt: 1, updatedAt: 1,
+    }).run();
+    db.insert(botSessionLinks).values({
+      id: 'companion-link', botId: 'archived-companion', sessionId: 'companion-task', role: 'routine', createdAt: 1,
+    }).run();
+    const ref = (sessionId: string, prNumber: number, lastSeenAt: number) => ({
+      id: `${sessionId}-${prNumber}`, sessionId, owner: 'example', repo: 'repo', prNumber,
+      url: `https://github.com/example/repo/pull/${prNumber}`, firstSeenAt: 1, lastSeenAt, associationSource: 'explicit',
+    });
+    db.insert(sessionPrRefs).values(['s', 'archived', 'companion-task', 'hidden', 'internal-review', 'side-chat', 'promoted-side-chat', 'draft']
+      .map((id, index) => ref(id, index + 1, 1))).run();
+    for (let offset = 0; offset < 2000; offset += 500) {
+      db.insert(sessionPrRefs).values(Array.from({ length: 500 }, (_, index) => ref('deleted', 100 + offset + index, 10))).run();
+    }
+    markProvisionalSession('draft');
+    try {
+      expect((await listAllPrRefs()).every(row => row.sessionId === 'deleted')).toBe(true);
+      expect((await listAllPrRefs(undefined, true)).map(row => row.sessionId).sort())
+        .toEqual(['archived', 'promoted-side-chat', 's']);
+    } finally {
+      forgetProvisionalSession('draft');
+    }
+  });
+
   it('reports an unsupported PR lookup on an older computer', async () => {
     await expect(callGithubHelper('find_pr_sessions', { pr: { repo: 'o/r', number: 1 }, device: 'old' }, { sessionId: 's' }, {
       deviceId: 'this-device',

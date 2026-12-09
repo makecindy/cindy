@@ -275,3 +275,43 @@ it.each(['list', 'ensure'])('checks private-topic %s ownership on every delivery
   await expect(assertRemoteBotInvocationAllowed([{ ...args[0], rootSessionId: ['root'] }], channel)).rejects.toThrow('INVALID_PARAMS');
   expect(lookup).not.toHaveBeenCalled();
 });
+
+it.each([false, true])('lists task PR references only for tasks the remote sidebar can list (batch=%s)', async (useBatch) => {
+  const channel = 'git-context:pr-refs:list-all';
+  const refs = [
+    { id: 'r1', sessionId: 'task', url: 'https://github.com/o/r/pull/1' },
+    { id: 'r2', sessionId: 'companion', url: 'https://github.com/o/r/pull/2' },
+    { id: 'r3', sessionId: 'background', url: 'https://github.com/o/r/pull/3' },
+    { id: 'r4', sessionId: 'private-bot', url: 'https://github.com/o/r/pull/4' },
+    { id: 'r5', sessionId: 'deleted', url: 'https://github.com/o/r/pull/5' },
+    { id: 'r6', sessionId: 'task', url: 'https://github.com/o/r/pull/6' },
+  ];
+  await expect(projectRemoteSessionResult(channel, refs)).rejects.toThrow('HOST_NOT_READY');
+  const access: Record<string, 'ordinary' | 'visible' | 'background' | 'hidden' | 'missing'> = {
+    task: 'ordinary', companion: 'visible', background: 'background', 'private-bot': 'hidden', deleted: 'missing',
+  };
+  const single = vi.fn(async (id: string) => access[id] ?? 'hidden');
+  const batch = vi.fn(async (ids: readonly string[]) => new Map(ids.map(id => [id, access[id] ?? 'hidden' as const])));
+  setRemoteBotSessionLookup(single, useBatch ? batch : null);
+  expect(await projectRemoteSessionResult(channel, refs)).toEqual([refs[0], refs[1], refs[5]]);
+  if (useBatch) {
+    expect(batch).toHaveBeenCalledWith(['task', 'companion', 'background', 'private-bot', 'deleted'], 'session');
+    expect(single).not.toHaveBeenCalled();
+  }
+  expect(await projectRemoteSessionResult(channel, null)).toBeNull();
+  expect(await projectRemoteSessionResult(channel, [{ id: 'orphan' }])).toEqual([]);
+});
+
+it('keeps the highest ranked task PR references within the remote reply budget', async () => {
+  setRemoteBotSessionLookup(async () => 'ordinary');
+  const namespace = 'group/'.repeat(80);
+  const refs = Array.from({ length: 3000 }, (_, index) => ({
+    id: `ref-${index}`, sessionId: `task-${index % 50}`, owner: namespace, repo: 'repo', prNumber: index,
+    url: `https://gitlab.example.com/${namespace}repo/-/merge_requests/${index}`,
+  }));
+  const result = await projectRemoteSessionResult('git-context:pr-refs:list-all', refs) as typeof refs;
+  expect(result.length).toBeGreaterThan(0);
+  expect(result.length).toBeLessThan(refs.length);
+  expect(result).toEqual(refs.slice(0, result.length));
+  expect(new TextEncoder().encode(JSON.stringify(result)).length).toBeLessThanOrEqual(1024 * 1024);
+});
