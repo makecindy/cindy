@@ -25,6 +25,7 @@ import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer';
 import { getDeviceLinkInvokeContext, isDeviceLinkInvoke } from '../device-link/invoke-context';
 import { registerDeviceLinkInvokeHandler } from '../device-link/invoke-registry';
 import { isHostClientMode } from '../host-client-mode';
+import { readMobileWorktreeBranches } from '../device-link/mobileWorktreeBranches';
 import { isDesktopPlatform } from '../device-link/controllerPlatform';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current';
 
@@ -308,7 +309,8 @@ export function registerWorktreeIpc(
   ipcMain.handle('worktree:list-branches', async (_e, req: ListBranchesReq) => {
     const branches = await WorktreeManager.listBranches(req.baseRepo);
     const remoteDefaultBranch = await readOriginDefaultBranch(req.baseRepo).catch(() => undefined);
-    return { ...branches, remoteDefaultBranch };
+    const remote = await readMobileWorktreeBranches(req.baseRepo);
+    return { ...branches, remoteDefaultBranch, ...remote };
   });
 
   ipcMain.handle('worktree:removal-preview', (_e, sessionId: unknown) => {
