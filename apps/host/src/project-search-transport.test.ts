@@ -3,13 +3,16 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { EventEmitter } from 'node:events';
 import type { AddressInfo } from 'node:net';
-import type { IpcMain, IpcMainInvokeEvent, WebContents } from 'electron';
 import type { SearchEvent } from '@cindy/file-browser-core';
 import { HOST_PROJECT_SEARCH } from '@cindy/maker-shared/host-channel-contract';
 import { createHostClient, startHostEventBridge } from '../../desktop/src/main/host-delegation.ts';
 import { registerHostProjectSearch } from '../../desktop/src/main/file-browser/search/hostProjectSearch.ts';
 import { createEventHub } from './events.mjs';
 import { createHostServer } from './server.mjs';
+
+type SearchRegistration = Parameters<typeof registerHostProjectSearch>[0];
+type SearchInvokeEvent = Parameters<SearchRegistration['assertTrusted']>[0];
+type SearchWindow = Parameters<SearchRegistration['trusted']>[0];
 
 const stamp = { dataOwnerId: 'user', ownerGeneration: 1 };
 class WindowSender extends EventEmitter {
@@ -22,17 +25,17 @@ class WindowSender extends EventEmitter {
   }
 }
 function handlers() {
-  const listeners = new Map<string, (e: IpcMainInvokeEvent, a: unknown) => Promise<unknown>>();
-  const ipc = { handle: listeners.set.bind(listeners), removeHandler: listeners.delete.bind(listeners) } as unknown as IpcMain;
+  const listeners = new Map<string, (event: SearchInvokeEvent, args: unknown) => Promise<unknown>>();
+  const ipc = { handle: listeners.set.bind(listeners), removeHandler: listeners.delete.bind(listeners) } as unknown as SearchRegistration['ipc'];
   const invoke = (sender: WindowSender, action: keyof typeof HOST_PROJECT_SEARCH, args: unknown) => {
     const cb = listeners.get(HOST_PROJECT_SEARCH[action].desktopChannel);
     assert.ok(cb);
-    return cb({ sender } as unknown as IpcMainInvokeEvent, args);
+    return cb({ sender } as unknown as SearchInvokeEvent, args);
   };
   return { ipc, invoke };
 }
-function trusted(wc: WebContents) { return (wc as unknown as WindowSender).trusted; }
-function assertTrusted(event: IpcMainInvokeEvent) { assert.ok(trusted(event.sender), 'untrusted sender'); }
+function trusted(window: SearchWindow) { return (window as unknown as WindowSender).trusted; }
+function assertTrusted(event: SearchInvokeEvent) { assert.ok(trusted(event.sender), 'untrusted sender'); }
 const end = (searchId: string): SearchEvent => ({ type: 'end', searchId, totalFiles: 0, totalMatches: 0, truncated: false });
 test('Desktop binds start, result and cancellation to the initiating document and account', async () => {
   const h = handlers();
