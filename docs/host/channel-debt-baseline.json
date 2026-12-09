@@ -208,7 +208,6 @@
     "invoke:ghosts:resolve-panel-media",
     "invoke:ghosts:restore-builtin",
     "invoke:ghosts:retry-legacy-recovery",
-    "invoke:ghosts:reusable-accounts",
     "invoke:ghosts:reuse-account",
     "invoke:ghosts:start-task:route",
     "invoke:ghosts:task-archive-status",

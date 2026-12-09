@@ -545,6 +545,7 @@ import { handleGhostConnectionsRequest } from './runtime/ghostConnectionsEndpoin
 import { GhostOauthAccountManager, type GhostOauthDecl } from './ghostOauthAccounts.js';
 import { GhostSavedCredentialManager } from './ghostSavedCredentials.js';
 import { isReusableSavedSecret } from '../../shared/pluginAccountReuse.js';
+import { listReusableAccounts } from './listReusableAccounts.js';
 import { withGhostOauthMutationLock } from './ghostOauthMutationLock.js';
 import { createGhostOauthOwnerReconciliationGate } from './ghostOauthOwnerReconciliation.js';
 import { cancelActiveGhostOauthFlow } from './ghostOauthFlow.js';
@@ -10868,16 +10869,7 @@ export function registerGhostIpc(
     requireGhostAvailableForActiveSession(id);
     const ghost = findGhostForInstanceId(id);
     if (!ghost) throwIpcError('NOT_FOUND', 'Plugin not found');
-    return (ghost.manifest.network?.secrets ?? []).flatMap(secret => {
-      if (isReusableSavedSecret(secret)) return [{ ...getGhostSavedCredentialManager().list(id, secret.key), label: secret.label }];
-      if (secret.source !== 'oauth' || !secret.oauth) return [];
-      const manager = getGhostOauthAccountManager();
-      return [{ key: secret.key, label: secret.label,
-        options: ghost.enabled && ghost.approval?.state === 'approved' ? manager.listReusableAccounts(id, secret.key, secret.oauth) : [],
-        accounts: manager.listAccounts(id, secret.key, secret.oauth).filter(account => account.reused)
-          .map(({ id, label, status }) => ({ id, label, status })),
-      }];
-    });
+    return listReusableAccounts(id, ghost, getGhostSavedCredentialManager, getGhostOauthAccountManager);
   });
   ipcMain.handle('ghosts:reuse-account', async (event, id: unknown, payload: unknown) => {
     assertTrustedAppRendererEvent(event);

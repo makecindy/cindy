@@ -289,6 +289,13 @@ describe('host IPC proxy', () => {
     expect(host.counts.manifest).toBe(2);
   });
 
+  it('refuses the account reuse list when the attached Host does not offer it', async () => {
+    const { host, proxy } = fakeHost();
+    await expect(proxy().invoke(findHostIpcEntry('ghosts:reusable-accounts')!, ['target']))
+      .rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    expect(host.ipc).toHaveLength(0);
+  });
+
   it('stops forwarding a channel the Host reports as a contract mismatch', async () => {
     const { host, proxy } = fakeHost();
     const client = proxy();

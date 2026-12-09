@@ -1,4 +1,7 @@
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
+import { listReusableAccounts } from '../../../desktop/src/main/cindy-brain/listReusableAccounts.js';
+import { ghostInstallApprovalToken } from '../../../desktop/src/shared/ghost.js';
 import { randomUUID } from 'node:crypto';
 
 import type { GhostReadmeContent } from '@cindy/plugin-protocol';
@@ -685,6 +688,33 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
         state.prepared = { ticket, sessionId: normalized, commit };
       }));
       return ticket;
+    },
+
+    reusableAccounts(id: string, locale: SupportedLocale | undefined, registerReplyCheck: (check: () => boolean) => void) {
+      if (!isGhostInstanceId(id)) throwIpcError('INVALID_PARAMS', 'Invalid plugin instance');
+      const runtime = requireRuntime();
+      const read = () => {
+        runtime.assertCurrent();
+        const roster = runtime.readOnlyRoster(locale);
+        const available = (key: string) => runtime.isAvailableForSessionReadOnly(key, roster.ghosts);
+        if (!available(id)) throwIpcError('PERMISSION_DENIED', 'This Plugin requires a Cindy account.');
+        const ghost = roster.lookup(id);
+        if (!ghost) throwIpcError('NOT_FOUND', 'Plugin not found');
+        const visible = runtime.availableGhostsReadOnly({ roster: roster.ghosts });
+        const views = runtime.authorization.reuseViews({
+          lookup: key => available(key) ? roster.lookup(key) : null, readFacts: roster.readFacts,
+        }, visible.map(installedGhostStoragePart));
+        const groups = listReusableAccounts(id, ghost, () => views.saved, () => views.oauth);
+        const ids = new Set([id, ...groups.flatMap(group => group.options.map(option => option.instanceKey))]);
+        const revisions = Array.from(ids, key => {
+          const item = roster.lookup(key)!;
+          return [installedGhostStoragePart(item), item.dir, item.enabled, ghostInstallApprovalToken(item.approval)];
+        });
+        return { groups, revisions };
+      };
+      const captured = read();
+      registerReplyCheck(() => isDeepStrictEqual(captured, read()));
+      return captured.groups;
     },
 
     getSetupStatus(id: string, locale?: SupportedLocale): GhostSetupStatus {
