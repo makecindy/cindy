@@ -1,7 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 export type WorktreeRestoreBannerVariant = 'missing' | 'pending';
-export type WorktreeRestoreFailureReason = 'gone' | 'no-worktree' | 'git-error' | 'unknown';
+export type WorktreeRestoreFailureReason = 'gone' | 'no-worktree' | 'git-error' | 'references-unverified' | 'unknown';
 
 export type MobileWorktreeRestoreStatus =
   | { state: 'present'; worktreePath: string; hasSnapshot?: boolean }
@@ -11,13 +11,14 @@ export type MobileWorktreeRestoreStatus =
       worktreePath: string;
       hasSnapshot: boolean;
       autoRestoreFailed?: boolean;
+      autoRestoreFailureReason?: 'git-error' | 'references-unverified';
     }
   | { state: 'gone'; worktreePath: string };
 
 export interface MobileWorktreeRestoreResult {
   ok: boolean;
   snapshotApplied?: boolean;
-  reason?: 'gone' | 'no-worktree' | 'git-error';
+  reason?: 'gone' | 'no-worktree' | 'git-error' | 'references-unverified';
   detail?: string;
 }
 
@@ -64,6 +65,8 @@ export function worktreeRestoreFailureI18nKey(reason: string | undefined): strin
       return 'session.worktreeRestore.failures.gone';
     case 'no-worktree':
       return 'session.worktreeRestore.failures.noWorktree';
+    case 'references-unverified':
+      return 'session.worktreeRestore.failures.referencesUnverified';
     case 'git-error':
       return 'session.worktreeRestore.failures.gitError';
     default:

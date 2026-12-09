@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { toast } from '@/lib/toast';
 import { worktreeRestoreRecheckKey } from '@cindy/maker-shared/agent-input-projection';
 
@@ -85,6 +85,38 @@ describe('WorktreeRestoreBanner', () => {
       ['home-pc', 'worktree:restore-for-session', ['s1']],
     ]);
     expect(mocks.restoreStatus).not.toHaveBeenCalled();
+  });
+
+  it('delivers reversed restore replies to their original task banners', async () => {
+    const first = Promise.withResolvers<{ ok: false; reason: string }>();
+    const second = Promise.withResolvers<{ ok: true }>();
+    mocks.restoreForSession.mockImplementation((id: string) => id === 'first' ? first.promise : second.promise);
+    const a = mountBanner('first');
+    const b = mountBanner('second');
+    for (const view of [a, b]) {
+      fireEvent.click(await within(view.container).findByText('chat.worktreeRestoreBanner.restoreAction'));
+    }
+    await act(async () => second.resolve({ ok: true }));
+    expect(within(b.container).queryByTestId('worktree-restore-banner')).toBeNull();
+    await act(async () => first.resolve({ ok: false, reason: 'references-unverified' }));
+    expect(within(a.container).getByText('chat.worktreeRestoreBanner.restoreAction')).toBeTruthy();
+    expect(toast.error).toHaveBeenCalledWith(
+      'chat.worktreeRestoreBanner.failed|chat.worktreeRestoreBanner.failures.referencesUnverified',
+    );
+    expect(mocks.refreshWorktreeForSession.mock.calls).toEqual([['second']]);
+    expect(mocks.restoreForSession.mock.calls).toEqual([['first'], ['second']]);
+  });
+
+  it('reports the Host reference check after Electron serializes the IPC error', async () => {
+    mocks.restoreForSession.mockRejectedValueOnce(new Error(
+      "Error invoking remote method 'worktree:restore-for-session': Error: [WORKTREE_REFERENCES_UNVERIFIED] Could not verify worktree references",
+    ));
+    mountBanner();
+    fireEvent.click(await screen.findByText('chat.worktreeRestoreBanner.restoreAction'));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(
+      'chat.worktreeRestoreBanner.failed|chat.worktreeRestoreBanner.failures.referencesUnverified',
+    ));
+    expect(screen.getByText('chat.worktreeRestoreBanner.restoreAction')).toBeTruthy();
   });
 
   it('shows the restore action when the device reconnects with the same session open', async () => {

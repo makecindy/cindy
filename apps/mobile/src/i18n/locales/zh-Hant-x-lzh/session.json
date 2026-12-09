@@ -1088,6 +1088,7 @@
     "failures": {
       "gone": "所復之分支已不存，不能於產品內復之",
       "noWorktree": "此差事無可復之 worktree",
+      "referencesUnverified": "未能查明他務是否仍用此 worktree",
       "gitError": "Git 不能重建此 worktree",
       "unknown": "未知之謬"
     },
