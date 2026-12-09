@@ -4,7 +4,8 @@
 
 In `apps/desktop/src/main/maker-host/background-commands.ts`:
 
-- Disposed commands leave the active/status inventory, but remain in the same ownership inventory until release. Existing per-command governance continues bounded termination retries even if the service reference has been reset. No second disposal inventory is required.
+- Disposed commands leave the active/status inventory, but remain governed in the same ownership inventory while the managed process is alive. Existing per-command governance continues bounded termination retries even if the service reference has been reset. No second disposal inventory is required.
+- The current Windows background-command adapter has no retained Job scope. Root exit retires PID-based governance, not proof of descendant release; do not retry tree termination using an exited root PID. A bounded termination attempt is observed separately before persisting the real exit report.
 - The synchronous receipt describes the observed child result, not confirmation of process-tree termination.
 - Only a durable handoff (a persisted report flag or transfer to a queued row) suppresses the later physical-exit report.
 
@@ -23,6 +24,14 @@ The background command integration tests wait for the descendant's readiness mar
 - `packages/maker-scheduler/src/engine/scheduler.ts`: keep the pre-run hook registration until the hook itself settles, even if its caller aborts the wait. The resident release timeout must account for pending start, graceful exit and kill confirmation.
 
 The resident ownership transition fixture in `apps/host/scripts/scheduler-runtime.e2e.mjs` injects only the stop-confirmation failure; the child and lease remain real.
+
+### Resident admission
+
+Desktop and Host configure `SchedulerOptions.residentDeliveryOwner` as `runner`. Scheduler still warms and releases residents; delivery enters the existing guarded fire path, executes the pre-run hook, and only then asks the supervisor to ensure a ready executor. Other scheduler runners retain scheduler-owned delivery by default.
+
+The supervisor checks generation admission once, before taking over a lease. Warmup, cold delivery, automatic and explicit restart, and Host profile resume all use that entry point. The check uses the captured owner, local teammate ownership, primary-computer selection, and script target eligibility. Existing per-event fire checks and notification semantics remain independent of generation admission. No successful admission is cached across generations.
+
+Admission denial preserves the skipped or deferred result for delivery and does not take over a lease. A restart following a real failure retains its existing backoff and restart history while admission remains denied; repeated denial does not spend additional failure budget or extend the failure history. A denied circuit recovery waits for the next cooldown without another circuit-open notification.
 
 ### Platform release evidence
 

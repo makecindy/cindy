@@ -280,7 +280,7 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
       !input.exit.timedOut &&
       input.exit.code !== null;
     const logLine = input.logTruncated
-      ? `输出超过 ${BACKGROUND_COMMAND_LOG_CAP_BYTES} 字节上限，${input.exit.hostTerminated || input.exit.treeUnconfirmed ? '已请求终止，进程树终止未确认' : '进程树已被终止'}。日志文件（终止前的记录）：${input.logPath}`
+      ? `输出超过 ${BACKGROUND_COMMAND_LOG_CAP_BYTES} 字节上限，${input.exit.hostTerminated || input.exit.treeUnconfirmed ? '已请求终止，进程树终止未确认' : '已执行进程树终止，无法保证所有后代进程均已退出'}。日志文件（终止前的记录）：${input.logPath}`
       : `完整日志：${input.logPath}`;
     const intro = input.exit.hostTerminated
       ? `〔后台命令观察中断〕宿主退出/重启/崩溃，不再观察这条命令：它可能仍在运行、可能已完成、也可能已终止。不要凭空重跑；先核实副作用（读日志尾部、查进程或产物），确认已停止且未完成才重新启动。`
@@ -634,8 +634,9 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
           message: error instanceof Error ? error.message : String(error),
         };
       }
+      const windows = process.platform === 'win32';
       const owner = ownChildProcess(child, {
-        requireTreeConfirmation: true,
+        requireTreeConfirmation: !windows,
         terminate: (settled) => {
           const deadline = Date.now() + TERMINATION_WAIT_MS;
           let finished = false;
@@ -659,7 +660,8 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
             }
             finish(groupGone());
           };
-          if (groupGone()) void confirm(true);
+          if (windows && (owner.exit || child.exitCode !== null || child.signalCode !== null)) finish(false);
+          else if (groupGone()) void confirm(true);
           else killProcessTree(child.pid, child, delivered => { void confirm(delivered); });
         },
       });
@@ -834,7 +836,6 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
       void owner.physicalCompletion.then((physical) => {
         if (physical.kind === 'exit') {
           releaseSlot();
-          if (process.platform === 'win32' && terminationDeadline === undefined) owner.confirmTree();
           return;
         }
         deps.logger.warn?.('[background-command] spawn error', { runId, error: physical.error.message });
@@ -844,7 +845,8 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
         const exit = result.kind === 'exit'
           ? { code: result.code, signal: result.signal, timedOut, outputCapped }
           : { code: null, signal: null, timedOut, outputCapped, spawnError: result.error.message };
-        if (terminationDeadline !== undefined) await owner.waitForRelease(Math.max(0, terminationDeadline - Date.now()));
+        if (terminationAttempt) await terminationAttempt;
+        if (terminationDeadline !== undefined && !windows) await owner.waitForRelease(Math.max(0, terminationDeadline - Date.now()));
         await settle(exit);
       });
       const graceMs = Math.min(
@@ -882,7 +884,7 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
       }
       return {
         entries: [...running.values()]
-          .filter((entry) => entry.active || pendingReports.has(entry.runId))
+          .filter((entry) => !disposed && (entry.active || pendingReports.has(entry.runId)))
           .map((entry) => ({
             runId: entry.runId,
             sessionId: entry.sessionId,
