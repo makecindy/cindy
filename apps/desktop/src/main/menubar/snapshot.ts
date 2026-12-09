@@ -144,6 +144,7 @@ export interface QuotaRoutingPoolAccount {
   windows: MenubarWindowInput[];
   balances?: readonly MenubarCurrencyBalance[];
   coolingScopes?: Record<string, number>;
+  routingModelIds?: string[];
   payAsYouGo?: boolean;
 }
 

@@ -394,6 +394,7 @@ import { fetchRemoteMediaImageBytes, openRemoteMediaForSave } from './device-lin
 import { saveMediaStream } from './mediaSaveStream';
 import * as imageCacheStore from './imageCacheStore.desktop';
 import { readCachedImage } from './cindy-media/readCachedImage';
+import { captureSessionImageOwner, forwardSessionImage } from './cindy-media/sessionImageClient.js';
 import { registerLightboxMediaIpc } from './lightboxMediaIpc';
 import { collectStreamWithLimit, REMOTE_IMAGE_MAX_BYTES } from './lightboxMediaActions';
 import { createChatAttachmentSaveHandler } from './chatAttachmentSave';
@@ -909,6 +910,7 @@ import {
   registerGitContextIpc,
 } from './git-context';
 import { registerGitReviewDeviceOp, registerGitReviewIpc } from './git-review';
+import { createHostClientOpenFile } from './git-review/hostClientOpenFile.js';
 import { registerProjectOrderIpc } from './projectOrderStore';
 import { broadcastSidebarSettingsFromFile, registerSidebarSettingsIpc, loadSidebarSettingsSnapshot, setLocalMainViewHidden } from './sidebarSettingsStore';
 import { registerTaskManagementIpc } from './task-management/ipc.desktop.js';
@@ -1755,6 +1757,15 @@ function installHostClientMode(): boolean {
     },
     proxy: ipcProxy,
     async invoke(event, entry, args, document) {
+      if (entry.channel === 'media:cache-for-session') {
+        return forwardSessionImage(args, {
+          check: captureSessionImageOwner(() => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending
+            ? null : projectWindowOwnerStamp(), document.signal),
+          profileDir: app.getPath('userData'), resolveLegacy: url => imageCacheStore.resolveSafe(url).absPath,
+          fetchRemoteImage: fetchLightboxImage, fetchRemoteMediaImage: fetchRemoteMediaImageBytes, now: Date.now,
+          invoke: input => ipcProxy.invoke(entry, [input], document),
+        });
+      }
       if (entry.channel === 'billing:open-subscription-portal') {
         return openHostBillingPortal({
           request: () => ipcProxy.invoke(entry, args, document),
@@ -4058,6 +4069,35 @@ ipcMain.handle('app-menu:set-locale', (_event, locale: unknown): { ok: true } =>
 function posixToWin32(p: string): string {
   if (process.platform !== 'win32' || !p) return p;
   return posixDrivePathToWin32(p);
+}
+
+async function fetchLightboxImage(url: string) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 30_000);
+  try {
+    const response = await net.fetch(url, { signal: controller.signal });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const contentLength = Number(response.headers.get('content-length') ?? '0');
+    if (contentLength > REMOTE_IMAGE_MAX_BYTES) throw new Error('图片过大,无法下载');
+    if (!response.body) throw new Error('empty response body');
+    let buffer: Buffer;
+    try {
+      buffer = await collectStreamWithLimit(
+        response.body.getReader(),
+        REMOTE_IMAGE_MAX_BYTES,
+      );
+    } catch (err) {
+      controller.abort();
+      throw err;
+    }
+    const rawContentType = response.headers.get('content-type')?.split(';')[0]?.trim();
+    return {
+      buffer,
+      mimeType: rawContentType?.startsWith('image/') ? rawContentType : undefined,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function isPathAllowed(filePath: string): boolean {
@@ -9157,34 +9197,7 @@ const registerIpcHandlers = () => {
         return { canceled: result.canceled, filePath: result.filePath || undefined };
       },
       openPath: (absPath) => shell.openPath(absPath),
-      fetchRemoteImage: async (url) => {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 30_000);
-        try {
-          const response = await net.fetch(url, { signal: controller.signal });
-          if (!response.ok) throw new Error(`HTTP ${response.status}`);
-          const contentLength = Number(response.headers.get('content-length') ?? '0');
-          if (contentLength > REMOTE_IMAGE_MAX_BYTES) throw new Error('图片过大,无法下载');
-          if (!response.body) throw new Error('empty response body');
-          let buffer: Buffer;
-          try {
-            buffer = await collectStreamWithLimit(
-              response.body.getReader(),
-              REMOTE_IMAGE_MAX_BYTES,
-            );
-          } catch (err) {
-            controller.abort();
-            throw err;
-          }
-          const rawContentType = response.headers.get('content-type')?.split(';')[0]?.trim();
-          return {
-            buffer,
-            mimeType: rawContentType?.startsWith('image/') ? rawContentType : undefined,
-          };
-        } finally {
-          clearTimeout(timer);
-        }
-      },
+      fetchRemoteImage: fetchLightboxImage,
       fetchRemoteMediaImage: (url) => fetchRemoteMediaImageBytes(url),
       saveRemoteMedia: (source, destination) => saveMediaStream(source, destination, {
         fetchHttp: (url, signal) => net.fetch(url, { signal }),
@@ -10581,6 +10594,13 @@ app.on('ready', async () => {
   registerGitContextIpc({ readGitlabPluginToken });
   registerGitReviewIpc({
     hostClientMode,
+    hostOpenFile: hostClientMode ? createHostClientOpenFile({
+      proxy: () => hostManagementIpcProxy,
+      readOwner: projectWindowOwnerStamp,
+      boundaryPending: () => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending === true,
+      windowOf: sender => BrowserWindow.fromWebContents(sender),
+      openPath: target => shell.openPath(target),
+    }) : undefined,
     isSessionRunning: (sessionId) => {
       try {
         return getMakerIfReady()?.getSession(sessionId)?.isTurnRunning() === true;
