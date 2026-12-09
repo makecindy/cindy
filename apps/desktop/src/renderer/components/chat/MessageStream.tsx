@@ -5852,8 +5852,7 @@ export function MessageStream({
 
   const prevUserMsgVisible = prevUserMsgId !== null;
 
-  const { enabled: navRailPreferenceEnabled } = useMessageNavRailPreference();
-  const navRailEnabled = navRailPreferenceEnabled && !simplifiedBotConversation;
+  const { enabled: navRailEnabled } = useMessageNavRailPreference();
   const navRailEntries = useMemo(
     () => navigationProjection(visibleMessages, navRailEnabled),
     [navigationProjection, visibleMessages, navRailEnabled],
@@ -5862,8 +5861,7 @@ export function MessageStream({
   const [navRailCoversNav, setNavRailCoversNav] = useState(false);
 
   useEffect(() => {
-    if (!navRailEnabled) return;
-    if (!onLoadMore) return;
+    if (!navRailEnabled || simplifiedBotConversation || !onLoadMore) return;
     if (
       !shouldBackfillForNavRail({
         entryCount: navRailEntries.length,
@@ -5891,6 +5889,7 @@ export function MessageStream({
   }, [
     sessionId,
     navRailEnabled,
+    simplifiedBotConversation,
     navRailEntries.length,
     hasMoreMessages,
     isLoadingMore,
