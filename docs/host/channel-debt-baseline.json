@@ -219,8 +219,6 @@
     "invoke:ghosts:uninstall",
     "invoke:ghosts:update",
     "invoke:ghosts:usage-clear",
-    "invoke:ghosts:usage-history",
-    "invoke:ghosts:usage-history-summary",
     "invoke:ghosts:usage-summary",
     "invoke:git-context:get-for-ssh-draft",
     "invoke:git-review:commit",

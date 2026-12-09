@@ -555,8 +555,8 @@
 | `ghosts:unread` | event | 同步·数据归 Host（需窗口缓存镜像）（同步通道·插件、技能与 MCP：数据归 Host，需窗口缓存镜像（Host 经事件流推送，窗口同步回答缓存）或改界面为异步，放进对应小批单独设计） | — | 1 | `cindy-brain/index.ts` 等 2 个文件 |
 | `ghosts:update` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:usage-clear` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-usage/ipc.ts` |
-| `ghosts:usage-history` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-usage/ipc.ts` |
-| `ghosts:usage-history-summary` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-usage/ipc.ts` |
+| `ghosts:usage-history` | invoke | contract | — | 0 | `plugin-usage/ipc.ts` 等 2 个文件 |
+| `ghosts:usage-history-summary` | invoke | contract | — | 0 | `plugin-usage/ipc.ts` 等 2 个文件 |
 | `ghosts:usage-summary` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-usage/ipc.ts` |
 | `ghosts:workdir-prefs` | event | contract | — | 0 | `cindy-brain/index.ts` 等 2 个文件 |
 | `ghosts:workdir-prefs` | invoke | contract | — | 0 | `cindy-brain/index.ts` 等 2 个文件 |
