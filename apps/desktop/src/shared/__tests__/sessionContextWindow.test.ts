@@ -184,10 +184,14 @@ describe('route context window bounds', () => {
   });
 
   it('keeps Pi native Ollama capacity separate from its num_ctx work budget', () => {
+    // Ollama's default request window can be 4K even when the model supports 1M.
     const nativeCapacity = resolvePiNativeModelContextCapacity(
-      MANAGED_OLLAMA_PROVIDER_ID, 4_096, 128_000,
+      MANAGED_OLLAMA_PROVIDER_ID, 4_096, 1_048_576,
     );
-    expect(nativeCapacity).toBe(128_000);
+    expect(nativeCapacity).toBe(1_048_576);
+    // Pi reserves 4K from native capacity for output, while context compaction
+    // still uses the smaller request window.
+    expect(nativeCapacity! - 4_096).toBeGreaterThan(4_096);
     expect(clampManagedOllamaContextWindow(
       MANAGED_OLLAMA_PROVIDER_ID, nativeCapacity ?? null, 4_096,
     )).toBe(4_096);
