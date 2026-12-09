@@ -108,6 +108,31 @@ describe('hookScriptSlug / parseGeneratedScriptPath / buildHookCommand', () => {
     ).toBe(`node ${shellQuote(script)}`);
   });
 
+  it('按任务目录固化直接执行的 POSIX 模块路径，保留 shell 的执行方式', () => {
+    const wd = path.join(tmpdir(), "user's project");
+    for (const [command, filename] of [
+      ['./check.mjs', 'check.mjs'],
+      ["'./my checks/检查.mjs'", 'my checks/检查.mjs'],
+      ['"./my checks/检查.mjs"', 'my checks/检查.mjs'],
+    ]) {
+      const file = path.join(wd, filename);
+      expect(stabilizeHookCommand(command, wd, candidate => candidate === file))
+        .toBe(process.platform === 'win32' ? command : shellQuotePath(file));
+    }
+  });
+
+  it('保留依赖 shell、工作目录或尚未落盘的直接命令', () => {
+    const wd = tmpdir();
+    for (const command of [
+      'check.mjs', './check.mjs --verbose', './*.mjs', './check.mjs||./other.mjs',
+      '"./$CHECK.mjs"', './check.mjs\u00a0', 'pnpm check', shellQuotePath(path.join(wd, 'check.mjs')),
+    ]) {
+      expect(stabilizeHookCommand(command, wd, () => true)).toBe(command);
+    }
+    expect(stabilizeHookCommand('./check.mjs', undefined, () => true)).toBe('./check.mjs');
+    expect(stabilizeHookCommand('./check.mjs', wd, () => false)).toBe('./check.mjs');
+  });
+
   it('stabilizeHookCommand 把 Claude 临时技能链接换成技能的稳定 .active 路径', () => {
     const link = path.join(tmpdir(), 'cindy-claude-skills-AbC123', 'cindy', 'skills', 'pr');
     const versioned = path.join(tmpdir(), 'shared-system-skills', '.versions', 'v26-abc', 'pr');
