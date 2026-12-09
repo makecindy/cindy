@@ -1,8 +1,10 @@
+import { waitForViewPackagePressure } from './viewPackageTransfer.js';
 import {
   isPeerResetRetryableInvoke,
   isPeerResetRetryableReadChannel,
   bypassInvokeScheduling,
   resolveInvokePriority,
+  isViewPackageBlockRequest,
   invokeIntendedHoldMs,
 } from './invokePolicy.js';
 import { REMOTE_AGENT_CHANNEL } from './remoteAgent.js';
@@ -1772,7 +1774,8 @@ export class DeviceLinkClient {
       throw new DeviceLinkError('NOT_CONNECTED', 'not connected to relay');
     }
     this.admitPeerRequest(dst);
-    const priority = resolveInvokePriority(payload.channel, options?.background, payload.args);
+    const packageBlock = isViewPackageBlockRequest(payload.channel, payload.args);
+    const priority = resolveInvokePriority(payload.channel, packageBlock || options?.background, payload.args);
     const effectiveTimeoutMs = timeoutMs ?? this.effectiveRequestTimeoutMs(dst);
     const queuedAt = this.monotonicNow();
     const slotBudgetMs = Math.min(effectiveTimeoutMs, 30_000);
@@ -1790,6 +1793,11 @@ export class DeviceLinkClient {
     ): Promise<InvokeResultPayload> => {
       const requestId = createRequestId();
       const effectiveSlotBudgetMs = Math.min(wireTimeoutMs ?? this.effectiveRequestTimeoutMs(dst), 30_000);
+      const remainingPackageMs = () => Math.floor(effectiveSlotBudgetMs - (this.monotonicNow() - queuedAt));
+      if (packageBlock) {
+        await waitForViewPackagePressure(() => this.hasBackgroundTransferPressure(dst), remainingPackageMs,
+          options?.cancelBeforeWrite ?? new AbortController().signal);
+      }
       const admissionMs = Math.round(this.monotonicNow() - queuedAt);
       hooks.checkBeforeSend();
       if (hooks.checkBeforeSendAsync) {
@@ -1832,7 +1840,7 @@ export class DeviceLinkClient {
         const reuse = this.messageReuse.prepare(dst, wirePayload);
         const delta = isScopedPeer(dst) ? null : this.historyViewDelta.prepare(dst, reuse.payload, fullHistory);
         const tagged = requestSessionTagCatalog(delta?.payload ?? reuse.payload);
-        const transfer = isScopedPeer(dst) ? null : this.invokeResultCache.prepare(dst, tagged, options?.noResultCache);
+        const transfer = isScopedPeer(dst) ? null : this.invokeResultCache.prepare(dst, tagged, packageBlock || options?.noResultCache);
         const retired = isScopedPeer(dst) ? undefined : this.retiredReadInvokes.peek(dst);
         let outboundPayload = transfer?.payload ?? tagged;
         if (retired && retired.length > 0) {
@@ -1853,7 +1861,7 @@ export class DeviceLinkClient {
             } : undefined,
             onCreatedControls: hooks.setUnderlyingControls,
             cancelBeforeWrite: options?.cancelBeforeWrite,
-            ...(options?.preSend ? { preSend: hooks.checkBeforeSend } : {}),
+            ...(options?.preSend || packageBlock ? { preSend: hooks.checkBeforeSend } : {}),
             ...(hooks.checkBeforeSendAsync ? { preSendAsync: hooks.checkBeforeSendAsync } : {}),
             beforeFirstWrite: id === requestId ? scheduledGuard : scheduledGuard && checkModelRetry,
             allowClosedTargetTransport: options?.allowClosedTargetTransport === true,
@@ -1877,7 +1885,10 @@ export class DeviceLinkClient {
       };
       let outcome: InvokeAttempt;
       try {
-        outcome = await attempt(requestId, false, wireTimeoutMs);
+        const attemptTimeout = packageBlock ? remainingPackageMs() : wireTimeoutMs;
+        if (packageBlock && attemptTimeout !== undefined && attemptTimeout <= 0)
+          throw new DeviceLinkError('BACKPRESSURE', 'view package block expired before write');
+        outcome = await attempt(requestId, false, attemptTimeout);
       } catch (error) {
         if (!(error instanceof RetiredUnwrittenRequest) || !scheduledGuard || options?.skipScheduledModelRetry) throw error;
         await new Promise<void>(resolve => setTimeout(resolve, SCHEDULED_MODEL_RETRY_DELAY_MS));
@@ -1942,6 +1953,8 @@ export class DeviceLinkClient {
       if (coalesced) return coalesced.catch(logAdmissionError);
     }
     const directGuards = () => {
+      if (packageBlock && this.hasBackgroundTransferPressure(dst))
+        throw new DeviceLinkError('BACKPRESSURE', 'view package block deferred for foreground traffic');
       options?.preSend?.();
       options?.beforeDispatch?.();
     };
@@ -2145,6 +2158,23 @@ export class DeviceLinkClient {
       undefined,
       sendGuard,
     );
+  }
+
+  hasBackgroundTransferPressure(dst: string): boolean {
+    const direct = this.directPaths.get(dst);
+    return Math.max(direct?.bufferedAmount ?? 0, this.ws?.bufferedAmount ?? 0) >= 64 * 1024 ||
+      (this.peerTransport.get(dst)?.pendingBytes ?? 0) >= 64 * 1024 ||
+      this.invokeScheduler.hasForegroundBacklog(dst);
+  }
+
+  hasPendingInvokeResult(dst: string, requestId: string): boolean {
+    const peer = this.peerTransport.get(dst);
+    if (!peer) return false;
+    for (const { envelope } of peer.pending.values()) {
+      if (envelope.kind === 'invoke-result' && envelope.id === requestId &&
+          !isTransportSkipPayload(envelope.payload)) return true;
+    }
+    return false;
   }
 
   getReliableSendQueueDepth(dst: string): number {
