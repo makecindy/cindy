@@ -347,6 +347,56 @@ it('keeps the composer document when cancellation begins during the native input
   expect(scope.sendInFlightRef.current).toBe(false);
 });
 
+it('does not save or clear a follow-up when cancellation starts during message reference hydration', async () => {
+  let sendNode: ts.FunctionDeclaration | undefined;
+  const visit = (node: ts.Node) => {
+    if (ts.isFunctionDeclaration(node) && node.name?.text === 'send') sendNode = node;
+    ts.forEachChild(node, visit);
+  };
+  visit(screen);
+  const code = ts.transpileModule(sendNode!.getText(screen), { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
+  const document = { version: 1, nodes: [{ type: 'session-link', messageClientId: 'quoted-message' }] };
+  let finishHydration!: (document: object) => void;
+  const hydrate = vi.fn(() => new Promise<object>(resolve => { finishHydration = resolve; }));
+  let records: object[] = [];
+  const release = vi.fn(), applyComposerDocument = vi.fn(), add = vi.fn();
+  const scope = {
+    deviceId: 'host', sessionId: 'task', getCurrentMobileOutboxRecords: () => records,
+    hasUncreatedHostSession, messageEditSubmittingRef: { current: false }, composerDraftHydrated: true,
+    voiceState: 'idle', messageEditingRef: { current: null }, sendInFlightRef: { current: false },
+    sending: false, setSending: vi.fn(), remoteSessionStore: { acquireSessionMessageWork: () => ({ release }) },
+    getMobileAuthOwner: () => ({}), isMobileAuthOwnerCurrent: () => true, beginSendHandoff: () => vi.fn(() => false),
+    composerInputRef: { current: { blur: vi.fn() } }, queueEditingRef: { current: null },
+    outboxSessionAliveRef: { current: 'task' }, slashCommandsRef: { current: [] },
+    composerDocumentProjectedText: () => 'Keep this quoted follow-up',
+    serializeComposerDocument: () => ({ text: 'Keep this quoted follow-up' }),
+    voiceDictationScope: () => 'scope', voiceDictationMarks: { has: () => false }, canUseComposer: true,
+    attachments: [], pendingUploads: [], currentSession: { id: 'task', permissionMode: 'auto' },
+    outboxConnectionBlockedNow: () => true, invalidateHistoryRecoveryNavigation: vi.fn(),
+    getPendingCompanionReplyQuote: () => null, pendingReplyScope: 'scope', getPendingUploadCount: () => 0,
+    attachmentsRef: { current: [] }, pendingSkillSelectionRef: { current: null },
+    parseMobileLocalSystemCommand: () => null, parseMobileDesktopCommand: () => null, hasPastePlaceholders: () => false,
+    readSessionRowNow: () => null, canConfigureSessionModel: false, commandNeedsRemoteSession: () => false,
+    extractMobileSessionReferences: () => [], outboxDispatchBlockedNow: () => true, runtimeOptions: null,
+    permissionModeOrAsk: () => 'auto', setComposerVoiceHoldArmed: vi.fn(), Keyboard: { dismiss: vi.fn() },
+    createOutboxClientId: () => 'follow-up', dismissPromptRecommendation: vi.fn(), taskAutoArchive: { cancelPending: vi.fn() },
+    emptyComposerDocument: () => ({ version: 1, nodes: [] }), hydrateComposerMessageReferenceBodies: hydrate,
+    composerDocumentsEqual: (left: unknown, right: unknown) => left === right,
+    resolvePastedSessionLinkLabel: vi.fn(), applyComposerDocument, mobileDurableOutbox: { add },
+    requestMessageListFollowLatest: () => { throw new Error('send-continued-after-cancellation'); },
+  };
+  const send = new Function(...Object.keys(scope), `${code}; return send;`)(...Object.values(scope));
+  const sending = send({ documentOverride: document });
+  expect(hydrate).toHaveBeenCalledOnce();
+  records = [{ deviceId: 'host', item: { sessionId: 'task' }, state: 'confirming', cancelRequested: true, creation: {} }];
+  finishHydration(document);
+  await expect(sending).resolves.toBeUndefined();
+  expect(add).not.toHaveBeenCalled();
+  expect(applyComposerDocument).not.toHaveBeenCalled();
+  expect(release).toHaveBeenCalledOnce();
+  expect(scope.sendInFlightRef.current).toBe(false);
+});
+
 it('closes controls immediately on a resource push, keeps the title, and coalesces revalidation', async () => {
   vi.useFakeTimers();
   try {

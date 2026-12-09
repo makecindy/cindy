@@ -6899,7 +6899,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         },
         ask: askMobileSessionRebalance,
       });
-      if (leftBeforeRebalance || outboxSessionAliveRef.current !== sessionId || !isMobileAuthOwnerCurrent(ownerAtSend)) return;
+      if (leftBeforeRebalance || outboxSessionAliveRef.current !== sessionId || !isMobileAuthOwnerCurrent(ownerAtSend)
+        || cancellationPending()) return;
       if (rearmAfterRebalance && !willHaveAttachments && !hasPastePlaceholders()) {
         finishHandoff = beginSendHandoff();
       }
@@ -6977,7 +6978,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       if (voiceDictationAtSend) voiceDictationMarks.mark(voiceDictationScopeAtSend);
     };
     let scopeExitDraftRecovered = false;
-    const sendScopeStillAlive = () => outboxSessionAliveRef.current === sessionId;
+    const sendScopeStillAlive = () => outboxSessionAliveRef.current === sessionId && !cancellationPending();
     const recoverCapturedDraftForScopeExit = () => {
       if (independent || scopeExitDraftRecovered || !outboxEligible || useDurableOutbox) return;
       scopeExitDraftRecovered = true;
