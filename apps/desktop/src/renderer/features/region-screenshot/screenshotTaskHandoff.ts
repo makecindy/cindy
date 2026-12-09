@@ -2,6 +2,7 @@ import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
 import {
   NEW_TASK_ROUTE,
   resolveGenericNewTaskNavigation,
+  resolveLocalDialogueTarget,
   type NewTaskNavigate,
 } from '@/features/cc-agent/lib/newTaskEntry';
 import { isComposerDraftLocked, resolveVisibleComposerDraftKey } from './composerScreenshot';
@@ -116,7 +117,7 @@ function resolveRemoteTargetDraftKey(
 ): {
   storageKey: string;
   targetPath: string;
-  routeState?: ReturnType<typeof resolveGenericNewTaskNavigation>['routeState'];
+  routeState?: ReturnType<typeof resolveLocalDialogueTarget>['routeState'];
 } {
   if (request.targetSessionId && request.targetSessionId.trim()) {
     const id = request.targetSessionId.trim();
@@ -130,7 +131,7 @@ function resolveRemoteTargetDraftKey(
       targetPath: `/cc-agent/${encodeURIComponent(routeSessionId)}`,
     };
   }
-  const target = resolveGenericNewTaskNavigation(currentPathname ?? '');
+  const target = resolveLocalDialogueTarget();
   return { storageKey: target.draftKey, targetPath: NEW_TASK_ROUTE, routeState: target.routeState };
 }
 

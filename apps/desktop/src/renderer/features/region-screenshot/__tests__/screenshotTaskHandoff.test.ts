@@ -436,4 +436,102 @@ describe('screenshot draft restoration', () => {
       clearDraft(remoteKey);
     }
   });
+
+  it('keeps monitor-wall unbound remote-frame and remote-hand-back on local new task instead of unrelated last-created remote workspace C, while keeping bound task B routed once', () => {
+    const remoteKeyC = remoteNewMakerDraftKey('remote-dev-c');
+    const token = beginPendingCreatedTaskWorkspace('owner-a', {
+      deviceId: 'remote-dev-c',
+      deviceName: 'Remote Dev C',
+      remoteHostId: null,
+      workingDir: '/srv/device-c',
+    });
+    const navigate = vi.fn();
+    const taskBSubmissions: Array<{ independentText?: string }> = [];
+    const unsubscribeB = subscribeComposerSubmitRequest('task-b', () => {
+      const submitReq = takeComposerSubmitRequest('task-b');
+      if (submitReq) taskBSubmissions.push({ independentText: submitReq.independentText });
+    });
+
+    try {
+      applyScreenshotComposeRequest(
+        {
+          ...request('monitor-wall-frame-a', 'remote-frame'),
+          url: 'cindy-media://blobs/device-a.png',
+          filename: 'device-a.png',
+        },
+        navigate,
+        '/settings',
+      );
+      expect(getDraft(remoteKeyC)).toBeUndefined();
+      expect(getDraft(NEW_MAKER_DRAFT_KEY)?.attachments.map((file) => file.url)).toEqual([
+        'cindy-media://blobs/device-a.png',
+      ]);
+      expect(navigate).toHaveBeenLastCalledWith(
+        '/cc-agent/new',
+        expect.objectContaining({
+          state: expect.objectContaining({
+            workspacePrompt: 'dialogue',
+            workspaceTargetRequest: expect.objectContaining({
+              deviceId: null,
+              workingDir: null,
+              explicitNoProject: true,
+            }),
+          }),
+        }),
+      );
+      const frameNavState = navigate.mock.calls.at(-1)?.[1]?.state as Record<string, unknown>;
+      expect(frameNavState.restoreLastCreatedWorkspace).toBeUndefined();
+
+      applyScreenshotComposeRequest(
+        {
+          ...request('monitor-wall-handback-a', 'remote-hand-back'),
+          url: '',
+          filename: '',
+          bytes: 0,
+          width: 0,
+          height: 0,
+        },
+        navigate,
+        '/settings',
+      );
+      expect(takeComposerSubmitRequest(remoteKeyC)).toBeNull();
+      expect(takeComposerSubmitRequest(NEW_MAKER_DRAFT_KEY)?.independentText).toBe(
+        i18n.t('remoteDesktop.aiBar.handBackPrompt'),
+      );
+      const handBackNavState = navigate.mock.calls.at(-1)?.[1]?.state as Record<string, unknown>;
+      expect(handBackNavState.restoreLastCreatedWorkspace).toBeUndefined();
+      expect(
+        (handBackNavState.workspaceTargetRequest as { deviceId?: string | null } | undefined)?.deviceId,
+      ).toBeNull();
+
+      applyScreenshotComposeRequest(
+        {
+          ...request('bound-handback-b', 'remote-hand-back'),
+          url: '',
+          filename: '',
+          bytes: 0,
+          width: 0,
+          height: 0,
+          targetSessionId: 'task-b',
+        },
+        navigate,
+        '/settings',
+      );
+      expect(navigate).toHaveBeenLastCalledWith('/cc-agent/task-b');
+      expect(taskBSubmissions).toEqual([
+        { independentText: i18n.t('remoteDesktop.aiBar.handBackPrompt') },
+      ]);
+      expect(takeComposerSubmitRequest(remoteKeyC)).toBeNull();
+      expect(takeComposerSubmitRequest(NEW_MAKER_DRAFT_KEY)).toBeNull();
+    } finally {
+      unsubscribeB();
+      endPendingCreatedTaskWorkspace(token);
+      resetPendingCreatedTaskWorkspacesForTests();
+      clearDraft(remoteKeyC);
+      clearDraft(NEW_MAKER_DRAFT_KEY);
+      takeComposerSubmitRequest(remoteKeyC);
+      takeComposerSubmitRequest(NEW_MAKER_DRAFT_KEY);
+      takeComposerSubmitRequest('task-b');
+    }
+  });
 });
