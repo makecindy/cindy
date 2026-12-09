@@ -583,6 +583,7 @@ export function useDeviceLinkRemoteProjects(
       }
       if (!canContinue()) return;
       await refreshAliases(deviceId);
+      if (!canContinue()) return;
       const finishInitialCatalog = isScopedPeer(deviceId)
         ? () => {}
         : remoteProjectsStore.beginInitialRecentWorkdirsLoad(deviceId);
