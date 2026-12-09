@@ -16,9 +16,11 @@ sources:
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/runningTaskMove.ts"
   - "apps/desktop/src/main/task-migration/service.ts"
   - "apps/desktop/src/main/task-migration/moveBindings.ts"
+  - "apps/desktop/src/renderer/components/chat/WorktreeRestoreBanner.tsx"
+  - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "docs/faq.md"
 verified: 2026-12-09
-verifiedRevision: 464695ff3cb8799334fcc8fec28f7b03f62918ef
+verifiedRevision: b8577c2c50688045bc335b05c89a13a7276a5045
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
@@ -26,6 +28,10 @@ verifiedRevision: 464695ff3cb8799334fcc8fec28f7b03f62918ef
 3. Review the result in the task and send follow-up instructions there. For work with several steps, give a completion condition, such as “continue until these three tests pass”.
 
 For independent pieces of work, ask Cindy to create Workers and give each a scope. Open a Worker's task to see progress or add a request. With the GitHub or GitLab plugin connected, you can also ask Cindy to follow a particular PR or MR.
+
+## Restore an archived task’s worktree
+
+Open the archived task and select **Restore worktree** in the banner. If Cindy cannot verify whether another task still uses the worktree, recovery pauses and the saved draft stays in the snapshot. You can retry from the same button later. After recovery, open the original worktree to continue editing the draft.
 
 ## Return to an earlier question
 

@@ -1443,11 +1443,10 @@ function CCAgentSessionContent({
     if (session?.status === 'deleted') {
       makerChatStore.purgeSession(sessionId);
       splitGroupStore.removeSession(sessionId);
+      exitDeletedSession({ sessionId, ownsWindowRoute });
       if (!ownsWindowRoute) {
         log.info('deleted session navigation ignored by embedded sidebar view', { sessionId });
-        return;
       }
-      exitDeletedSession();
     }
   }, [session?.status, sessionId, exitDeletedSession, ownsWindowRoute]);
   const vendorAuthGate = useVendorAuthGate();

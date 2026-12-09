@@ -1088,6 +1088,7 @@
     "failures": {
       "gone": "恢復分支已不存在，無法在產品內恢復",
       "noWorktree": "該任務沒有可恢復的 worktree",
+      "referencesUnverified": "無法確認其他任務是否仍在使用此 worktree",
       "gitError": "Git 無法重建該 worktree",
       "unknown": "未知錯誤"
     },

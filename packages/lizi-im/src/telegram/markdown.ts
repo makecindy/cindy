@@ -69,18 +69,184 @@ function renderFence(fence: string): string {
   return `<pre><code${langAttr}>${escapeHtml(body.replace(/\n$/, ''))}</code></pre>`;
 }
 
+function splitTableCells(line: string): string[] {
+  let trimmed = line.trim();
+  if (trimmed.startsWith('|')) trimmed = trimmed.slice(1);
+  if (trimmed.endsWith('|') && !trimmed.endsWith('\\|')) trimmed = trimmed.slice(0, -1);
+  const cells: string[] = [];
+  let current = '';
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const ch = trimmed[i]!;
+    if (ch === '\\' && trimmed[i + 1] === '|') {
+      current += '|';
+      i += 1;
+      continue;
+    }
+    if (ch === '|') {
+      cells.push(current.trim());
+      current = '';
+      continue;
+    }
+    current += ch;
+  }
+  cells.push(current.trim());
+  return cells;
+}
+
+export function isGfmTableBodyLine(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed || !trimmed.includes('|')) return false;
+  if (trimmed.startsWith('```') || trimmed.startsWith('>')) return false;
+  return splitTableCells(trimmed).length >= 2;
+}
+
+export function isGfmTableSeparatorLine(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed || !trimmed.includes('|')) return false;
+  const cells = splitTableCells(trimmed);
+  if (cells.length < 2) return false;
+  return cells.every((cell) => /^:?-{1,128}:?$/.test(cell));
+}
+
+export function isGfmTableStart(lines: readonly string[], index: number): boolean {
+  const header = lines[index];
+  const separator = lines[index + 1];
+  if (header === undefined || separator === undefined) return false;
+  if (!isGfmTableBodyLine(header) || !isGfmTableSeparatorLine(separator)) return false;
+  return splitTableCells(header).length === splitTableCells(separator).length;
+}
+
+function cleanTableCellText(raw: string): string {
+  let out = raw.replace(/<br\s*\/?>/gi, ' / ');
+  out = out.replace(/!?\[([^\]]{1,512})\]\((?:<(https?:\/\/[^>\s]{1,2048})>|(https?:\/\/[^)\s]{1,2048}))\)/g, '$1');
+  out = out.replace(/`([^`]+)`/g, '$1');
+  out = out.replace(/\*\*([^*]+)\*\*/g, '$1');
+  out = out.replace(/__([^_]+)__/g, '$1');
+  out = out.replace(/~~([^~]+)~~/g, '$1');
+  return out.replace(/[ \t]+/g, ' ').trim();
+}
+
+function charDisplayWidth(codePoint: number): number {
+  if (
+    (codePoint >= 0x0300 && codePoint <= 0x036f) ||
+    codePoint === 0x200d ||
+    (codePoint >= 0xfe00 && codePoint <= 0xfe0f)
+  ) {
+    return 0;
+  }
+  if (
+    codePoint >= 0x1100 &&
+    (codePoint <= 0x115f ||
+      codePoint === 0x2329 ||
+      codePoint === 0x232a ||
+      (codePoint >= 0x2e80 && codePoint <= 0xa4cf && codePoint !== 0x303f) ||
+      (codePoint >= 0xac00 && codePoint <= 0xd7a3) ||
+      (codePoint >= 0xf900 && codePoint <= 0xfaff) ||
+      (codePoint >= 0xfe10 && codePoint <= 0xfe19) ||
+      (codePoint >= 0xfe30 && codePoint <= 0xfe6f) ||
+      (codePoint >= 0xff00 && codePoint <= 0xff60) ||
+      (codePoint >= 0xffe0 && codePoint <= 0xffe6) ||
+      (codePoint >= 0x1f300 && codePoint <= 0x1f9ff) ||
+      (codePoint >= 0x20000 && codePoint <= 0x3fffd))
+  ) {
+    return 2;
+  }
+  return 1;
+}
+
+function displayWidth(text: string): number {
+  let width = 0;
+  for (const ch of text) {
+    const cp = ch.codePointAt(0);
+    if (cp !== undefined) width += charDisplayWidth(cp);
+  }
+  return width;
+}
+
+function parseTableAlignments(separatorLine: string): Array<'left' | 'right' | 'center'> {
+  return splitTableCells(separatorLine).map((cell) => {
+    const starts = cell.startsWith(':');
+    const ends = cell.endsWith(':');
+    if (starts && ends) return 'center';
+    if (ends) return 'right';
+    return 'left';
+  });
+}
+
+function padCell(text: string, targetWidth: number, align: 'left' | 'right' | 'center'): string {
+  const pad = Math.max(0, targetWidth - displayWidth(text));
+  if (pad === 0) return text;
+  if (align === 'right') return `${' '.repeat(pad)}${text}`;
+  if (align === 'center') {
+    const left = Math.floor(pad / 2);
+    return `${' '.repeat(left)}${text}${' '.repeat(pad - left)}`;
+  }
+  return `${text}${' '.repeat(pad)}`;
+}
+
+function renderGfmTableAsPre(tableLines: readonly string[]): string {
+  const headerCells = splitTableCells(tableLines[0] ?? '').map(cleanTableCellText);
+  const alignments = parseTableAlignments(tableLines[1] ?? '');
+  const bodyRows = tableLines.slice(2).map((line) => splitTableCells(line).map(cleanTableCellText));
+  const colCount = Math.max(
+    headerCells.length,
+    alignments.length,
+    ...bodyRows.map((row) => row.length),
+  );
+  if (colCount === 0) return `<pre>${escapeHtml(tableLines.join('\n'))}</pre>`;
+
+  const normalizeRow = (cells: readonly string[]): string[] =>
+    Array.from({ length: colCount }, (_, idx) => cells[idx] ?? '');
+
+  const normHeader = normalizeRow(headerCells);
+  const normBody = bodyRows.map(normalizeRow);
+  const widths = Array.from({ length: colCount }, (_, col) => {
+    let max = Math.max(1, displayWidth(normHeader[col] ?? ''));
+    for (const row of normBody) {
+      max = Math.max(max, displayWidth(row[col] ?? ''));
+    }
+    return max;
+  });
+
+  const formatRow = (row: readonly string[]): string =>
+    row.map((cell, col) => padCell(cell, widths[col]!, alignments[col] ?? 'left')).join(' | ');
+
+  const divider = widths.map((w) => '-'.repeat(w)).join('-+-');
+  const renderedLines = [formatRow(normHeader), divider, ...normBody.map(formatRow)];
+  return `<pre>${escapeHtml(renderedLines.join('\n'))}</pre>`;
+}
+
 function renderTextSegment(segment: string, imageUrls: string[]): string {
   const lines = segment.split('\n');
   const rendered: string[] = [];
-  for (const line of lines) {
+  for (let i = 0; i < lines.length; ) {
+    if (isGfmTableStart(lines, i)) {
+      let end = i + 2;
+      while (end < lines.length && isGfmTableBodyLine(lines[end]!)) {
+        end += 1;
+      }
+      const tableLines = lines.slice(i, end).map((rawLine) => {
+        const { text: withoutImages } = extractImageTokens(rawLine, (url) => imageUrls.push(url));
+        return withoutImages;
+      });
+      rendered.push(renderGfmTableAsPre(tableLines));
+      i = end;
+      continue;
+    }
+    const line = lines[i]!;
     const { text: withoutImages, found } = extractImageTokens(line, (url) => imageUrls.push(url));
     if (found) {
       const cleaned = withoutImages.replace(/[ \t]{2,}/g, ' ').trim();
-      if (cleaned.length === 0) continue;
+      if (cleaned.length === 0) {
+        i += 1;
+        continue;
+      }
       rendered.push(renderInline(cleaned));
+      i += 1;
       continue;
     }
     rendered.push(renderLine(line));
+    i += 1;
   }
   return rendered.join('\n');
 }
