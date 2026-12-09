@@ -149,8 +149,7 @@ describe('ChatInput session switch focus contract', () => {
     );
 
     expect(projectScopeEffect).toContain('if (!ownsRoute) return;');
-    expect(projectScopeEffect).toContain('setLastWorkingDir(session.workingDir);');
-    expect(projectScopeEffect).toContain('setLastWorkingDir(null);');
+    expect(projectScopeEffect).toContain('setLastTaskScope(sessionId, resolveTaskSettingsScope(');
   });
 
   it('keeps deferred editor mount autofocus at the draft end', () => {

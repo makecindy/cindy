@@ -6641,6 +6641,8 @@
         "description": "Ein eigener Browser für Agents – getrennt von deinem alltäglichen Chrome",
         "toggleAria": "Browserautomatisierung umschalten",
         "toggleHint": "Die Browser-Einstellung dieses Projekts gilt ab dem Start oder Neustart seiner Agent-Sitzungen.",
+        "remoteProjectHint": "Dieses Projekt liegt auf einem anderen Computer. Öffne dort die Automatisierungseinstellungen, um die Browsereinstellung des Projekts zu ändern.",
+        "pendingScopeHint": "Der Computer für diese Aufgabe wird ermittelt…",
         "userDefaultToggleHint": "Wenn du den Browser-Standard änderst, wird der lokale Codex automatisch aktualisiert, sobald er nichts mehr ausführt. Deine Sitzungen und der Chatverlauf bleiben erhalten. Codex lädt alle Einstellungen für integrierte Werkzeuge neu. Projekteinstellungen haben Vorrang. Pi und andere Agents übernehmen den Browser-Standard beim Start oder Neustart ihrer Sitzungen.",
         "noProjectHint": "Öffne die Einstellungen in einer Projektsitzung, um die Browserautomatisierung für dieses Projekt umzuschalten.",
         "detected": "{{browser}} erkannt",

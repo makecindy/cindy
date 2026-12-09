@@ -101,7 +101,7 @@ describe('ComputerUseSection android disabled gate (#1806)', () => {
   it('does not probe adb on mount while the android plugin is disabled', async () => {
     const api = installElectronApi({ androidEnabled: false });
 
-    render(<ComputerUseSection workingDir="/repo" />);
+    render(<ComputerUseSection scope={{ kind: 'project', workingDir: '/repo' }} />);
 
     await waitFor(() => {
       expect(api.pluginsGetState).toHaveBeenCalledWith('android');
@@ -120,7 +120,7 @@ describe('ComputerUseSection android disabled gate (#1806)', () => {
   it('keeps prepareAdb → status probing on mount when the android plugin is enabled', async () => {
     const api = installElectronApi({ androidEnabled: true });
 
-    render(<ComputerUseSection workingDir="/repo" />);
+    render(<ComputerUseSection scope={{ kind: 'project', workingDir: '/repo' }} />);
 
     await waitFor(() => {
       expect(api.androidStatus).toHaveBeenCalledOnce();
@@ -137,7 +137,7 @@ describe('ComputerUseSection android disabled gate (#1806)', () => {
   it('clears the stale probe result when the android plugin is toggled off', async () => {
     const api = installElectronApi({ androidEnabled: true });
 
-    render(<ComputerUseSection workingDir="/repo" />);
+    render(<ComputerUseSection scope={{ kind: 'project', workingDir: '/repo' }} />);
 
     await waitFor(() => {
       expect(api.androidStatus).toHaveBeenCalledOnce();

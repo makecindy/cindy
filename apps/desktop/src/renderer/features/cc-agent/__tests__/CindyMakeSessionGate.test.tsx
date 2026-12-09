@@ -3,6 +3,7 @@ import { act, cleanup, render, screen, fireEvent } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CindyMakeSessionGate } from '../CindyMakeSessionGate';
+import { getLastTaskScope, setLastTaskScope } from '@/state/lastWorkingDir';
 import { SessionRouteOriginGate } from '../SessionRouteOriginGate';
 import { sideChatTaskRoute } from '../../right-sidebar/plugins/side-chat/state';
 import { __resetStickySessionOriginForTest } from '../../device-link/stickySessionOrigin';
@@ -200,10 +201,12 @@ describe('remote task route origin', () => {
   });
 
   it('rejects a conflicting route host without reading or changing its known owner', async () => {
+    setLastTaskScope('last-local', { kind: 'project', workingDir: 'D:/local' });
     state.origins.set('child', 'real-host');
     await act(async () => { mountRoute(sideChatTaskRoute('child', 'wrong-host')); });
     expect(screen.getByText('ccAgent.sessionEntry.denied')).toBeTruthy();
     expect(state.origins.get('child')).toBe('real-host');
+    expect(getLastTaskScope()).toEqual({ sessionId: 'child', scope: { kind: 'remote' } });
     expect(state.getSession).not.toHaveBeenCalled();
     expect(screen.queryByText('Remote composer')).toBeNull();
   });

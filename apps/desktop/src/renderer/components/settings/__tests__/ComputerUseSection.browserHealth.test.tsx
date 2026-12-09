@@ -36,6 +36,9 @@ vi.mock('@/lib/toast', () => ({
   toast: { warning: api.warningToast, success: api.successToast, error: api.errorToast },
 }));
 
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { resolveTaskSettingsScope, setLastTaskScope } from '@/state/lastWorkingDir';
+import { useLastTaskSettingsScope } from '@/state/useLastTaskSettingsScope';
 import { ComputerUseSection } from '../ComputerUseSection';
 import { makePluginUsableInPlace } from '@/features/plugin/lib/pluginInPlace';
 
@@ -142,7 +145,7 @@ describe('ComputerUseSection browser backend health loading', () => {
     const initialBrowser = deferred<BrowserAvailability>();
     api.getBrowserStatus.mockReturnValueOnce(initialBrowser.promise);
     api.getBackendState.mockResolvedValue({ active: 'external' });
-    render(<ComputerUseSection workingDir="/tmp/project" />);
+    render(<ComputerUseSection scope={{ kind: 'project', workingDir: '/tmp/project' }} />);
     expect(await screen.findByText('settings.computerUse.title')).toBeTruthy();
     expect(await screen.findByText('settings.computerUse.android.title')).toBeTruthy();
     expect(screen.getByText('settings.computerUse.configurationRead.loading')).toBeTruthy();
@@ -171,7 +174,7 @@ describe('ComputerUseSection browser backend health loading', () => {
         );
 
       await act(async () => {
-        render(<ComputerUseSection workingDir="/tmp/project" />);
+        render(<ComputerUseSection scope={{ kind: 'project', workingDir: '/tmp/project' }} />);
       });
 
       expect(screen.getByText('settings.computerUse.title')).toBeTruthy();
@@ -208,7 +211,7 @@ describe('ComputerUseSection browser backend health loading', () => {
       return Promise.resolve({ effectiveEnabled: id === 'browser' });
     });
     await act(async () => {
-      render(<ComputerUseSection workingDir="/tmp/project" />);
+      render(<ComputerUseSection scope={{ kind: 'project', workingDir: '/tmp/project' }} />);
     });
     const toggle = screen.getByRole('switch', {
       name: 'settings.computerUse.browser.toggleAria',
@@ -231,7 +234,7 @@ describe('ComputerUseSection browser backend health loading', () => {
     api.getBackendState.mockResolvedValue({ active: 'external' });
     api.getBrowserStatus.mockReturnValue(initialDetection.promise);
     await act(async () => {
-      render(<ComputerUseSection workingDir="/tmp/project" />);
+      render(<ComputerUseSection scope={{ kind: 'project', workingDir: '/tmp/project' }} />);
     });
     expect(screen.queryByText('settings.computerUse.browser.notDetected')).toBeNull();
     expect(screen.queryByText('settings.computerUse.browser.download')).toBeNull();
@@ -270,6 +273,46 @@ describe('ComputerUseSection browser backend health loading', () => {
     expect(screen.queryByText('settings.computerUse.browser.download')).toBeNull();
   });
 
+  it('keeps Browser reads and writes on the confirmed task owner across route changes', async () => {
+    function AutomationSettings() {
+      return <ComputerUseSection scope={useLastTaskSettingsScope()} />;
+    }
+    const localProject = { workingDir: 'D:/work/sample', workspaceKind: 'project' as const };
+    const macProject = { workingDir: '/Volumes/work/sample', workspaceKind: 'project' as const };
+    const toggle = () => screen.queryByRole('switch', { name: 'settings.computerUse.browser.toggleAria' }) as HTMLButtonElement | null;
+    setLastTaskScope('win-project', resolveTaskSettingsScope(localProject, 'local'));
+    const view = render(<AutomationSettings />);
+    await waitFor(() => expect(toggle()?.disabled).toBe(false));
+    expect(screen.getByText('settings.computerUse.browser.toggleHint')).toBeTruthy();
+    expect(api.getPluginState).toHaveBeenCalledWith('browser', localProject.workingDir);
+    fireEvent.click(toggle()!);
+    const projectWrite = window.electronAPI.maker.plugins.setProjectEnabled;
+    expect(projectWrite).toHaveBeenCalledWith(localProject.workingDir, 'browser', false);
+
+    api.getPluginState.mockClear();
+    await act(async () => setLastTaskScope('mac-project', resolveTaskSettingsScope(macProject, 'pending')));
+    expect(screen.getByText('settings.computerUse.browser.pendingScopeHint')).toBeTruthy();
+    expect(toggle()).toBeNull();
+    await act(async () => remoteProjectsStore.pinSessionOrigin('mac', 'mac-project'));
+    expect(screen.getByText('settings.computerUse.browser.remoteProjectHint')).toBeTruthy();
+    expect(toggle()).toBeNull();
+    expect(api.getPluginState.mock.calls.filter(([id]) => id === 'browser')).toEqual([]);
+    expect(api.setPluginEnabled).not.toHaveBeenCalled();
+    expect(projectWrite).toHaveBeenCalledTimes(1);
+
+    await act(async () => setLastTaskScope('win-dialogue', resolveTaskSettingsScope({
+      workspaceKind: 'dialogue', workingDir: 'D:/managed/task',
+    }, 'local')));
+    expect(screen.getByText('settings.computerUse.browser.userDefaultToggleHint')).toBeTruthy();
+    await waitFor(() => expect(toggle()?.disabled).toBe(false));
+    expect(api.getPluginState).toHaveBeenCalledWith('browser', undefined);
+    fireEvent.click(toggle()!);
+    expect(api.setPluginEnabled).toHaveBeenCalledWith('browser', false);
+    expect(projectWrite).toHaveBeenCalledTimes(1);
+    view.unmount();
+    setLastTaskScope(undefined, { kind: 'device' });
+  });
+
   it('ignores the previous project read after switching projects', async () => {
     const previous = deferred<{ effectiveEnabled: boolean }>();
     api.getPluginState.mockImplementation(async (id: string, directory?: string) =>
@@ -277,9 +320,9 @@ describe('ComputerUseSection browser backend health loading', () => {
         ? previous.promise
         : { effectiveEnabled: false },
     );
-    const { rerender } = render(<ComputerUseSection workingDir="/tmp/previous" />);
+    const { rerender } = render(<ComputerUseSection scope={{ kind: 'project', workingDir: '/tmp/previous' }} />);
     await act(async () => {
-      rerender(<ComputerUseSection workingDir="/tmp/current" />);
+      rerender(<ComputerUseSection scope={{ kind: 'project', workingDir: '/tmp/current' }} />);
     });
     const toggle = screen.getByRole('switch', {
       name: 'settings.computerUse.browser.toggleAria',
@@ -301,14 +344,14 @@ describe('ComputerUseSection browser backend health loading', () => {
         ? current.promise
         : { effectiveEnabled: id === 'browser' },
     );
-    const { rerender } = render(<ComputerUseSection workingDir="/tmp/previous" />);
+    const { rerender } = render(<ComputerUseSection scope={{ kind: 'project', workingDir: '/tmp/previous' }} />);
     const toggle = (await screen.findByRole('switch', {
       name: 'settings.computerUse.browser.toggleAria',
     })) as HTMLButtonElement;
     await waitFor(() => expect(toggle.disabled).toBe(false));
     fireEvent.click(toggle);
     await act(async () => {
-      rerender(<ComputerUseSection workingDir="/tmp/current" />);
+      rerender(<ComputerUseSection scope={{ kind: 'project', workingDir: '/tmp/current' }} />);
     });
     await act(async () => {
       save.resolve();
@@ -324,7 +367,7 @@ describe('ComputerUseSection browser backend health loading', () => {
   it('cancels pending recovery when the panel is closed', async () => {
     vi.useFakeTimers();
     api.getBackendState.mockRejectedValue(new Error('unavailable'));
-    const { unmount } = render(<ComputerUseSection workingDir="/tmp/project" />);
+    const { unmount } = render(<ComputerUseSection scope={{ kind: 'project', workingDir: '/tmp/project' }} />);
     await act(async () => {});
     expect(screen.getByText('settings.computerUse.configurationRead.retrying')).toBeTruthy();
     unmount();
@@ -337,7 +380,7 @@ describe('ComputerUseSection browser backend health loading', () => {
   it('renders other settings while computer permission detection is pending', async () => {
     const initialComputer = deferred<ComputerDriverStatus>();
     api.getComputerStatus.mockReturnValueOnce(initialComputer.promise);
-    const { rerender } = render(<ComputerUseSection workingDir="/tmp/project" />);
+    const { rerender } = render(<ComputerUseSection scope={{ kind: 'project', workingDir: '/tmp/project' }} />);
 
     expect(await screen.findByText('settings.computerUse.title')).toBeTruthy();
     expect(await screen.findByText('settings.computerUse.android.title')).toBeTruthy();
@@ -362,7 +405,7 @@ describe('ComputerUseSection browser backend health loading', () => {
       }),
     );
     await waitFor(() => expect(api.setBackendKind).toHaveBeenCalledWith('external'));
-    rerender(<ComputerUseSection workingDir="/tmp/other-project" />);
+    rerender(<ComputerUseSection scope={{ kind: 'project', workingDir: '/tmp/other-project' }} />);
     expect(api.getComputerStatus).toHaveBeenCalledTimes(1);
 
     await act(async () => {
@@ -377,7 +420,7 @@ describe('ComputerUseSection browser backend health loading', () => {
   it('settles a failed computer probe without hiding the settings', async () => {
     api.getComputerStatus.mockRejectedValueOnce(new Error('probe failed'));
     await act(async () => {
-      render(<ComputerUseSection workingDir="/tmp/project" />);
+      render(<ComputerUseSection scope={{ kind: 'project', workingDir: '/tmp/project' }} />);
     });
     expect(await screen.findByText('settings.computerUse.title')).toBeTruthy();
     expect(
@@ -411,7 +454,7 @@ describe('ComputerUseSection browser backend health loading', () => {
       updateAvailable: false,
       updating: false,
     });
-    render(<ComputerUseSection workingDir="/tmp/project" />);
+    render(<ComputerUseSection scope={{ kind: 'project', workingDir: '/tmp/project' }} />);
     await screen.findByText('settings.computerUse.title');
     const onStatus = vi
       .mocked(window.electronAPI.maker.computer.onPermissionGuideStatusChanged)
@@ -447,7 +490,7 @@ describe('ComputerUseSection browser backend health loading', () => {
         { database: 'Web Data', reason: 'permission-denied' },
       ],
     });
-    render(<ComputerUseSection workingDir="/tmp/project" />);
+    render(<ComputerUseSection scope={{ kind: 'project', workingDir: '/tmp/project' }} />);
     fireEvent.click(
       await screen.findByRole('button', { name: 'settings.computerUse.browser.openForLogin' }),
     );
@@ -464,7 +507,7 @@ describe('ComputerUseSection browser backend health loading', () => {
     const initialHealth = deferred<BrowserBackendHealth>();
     api.getBackendHealth.mockReturnValueOnce(initialHealth.promise);
 
-    render(<ComputerUseSection workingDir="/tmp/project" />);
+    render(<ComputerUseSection scope={{ kind: 'project', workingDir: '/tmp/project' }} />);
 
     expect(await screen.findByText('settings.computerUse.title')).toBeTruthy();
     expect(
@@ -495,7 +538,7 @@ describe('ComputerUseSection browser backend health loading', () => {
       .mockResolvedValueOnce({ active: 'external', status: 'ready', canRecover: false })
       .mockResolvedValueOnce({ active: 'rsb-webview', status: 'ready', canRecover: true });
 
-    render(<ComputerUseSection workingDir="/tmp/project" />);
+    render(<ComputerUseSection scope={{ kind: 'project', workingDir: '/tmp/project' }} />);
 
     fireEvent.click(
       await screen.findByRole('radio', {
@@ -568,7 +611,7 @@ describe('ComputerUseSection browser backend health loading', () => {
         canRecover: false,
       });
 
-    render(<ComputerUseSection workingDir="/tmp/project" />);
+    render(<ComputerUseSection scope={{ kind: 'project', workingDir: '/tmp/project' }} />);
     fireEvent.click(
       await screen.findByRole('button', {
         name: 'settings.computerUse.browserBackend.userBrowserSetup.installPlugin',
@@ -603,21 +646,21 @@ describe('ComputerUseSection browser backend health loading', () => {
   it('shows the login copy switch only on the standalone browser', async () => {
     api.getBackendHealth.mockResolvedValue({ active: 'user-browser', status: 'ready', canRecover: false });
     api.getBackendState.mockResolvedValue({ active: 'user-browser', useRealProfile: true });
-    const first = render(<ComputerUseSection workingDir="/tmp/project" />);
+    const first = render(<ComputerUseSection scope={{ kind: 'project', workingDir: '/tmp/project' }} />);
     await screen.findByRole('radio', { name: 'settings.computerUse.browserBackend.userBrowser.title' });
     expect(screen.queryByRole('switch', { name: 'settings.computerUse.realProfile.toggleAria' })).toBeNull();
     first.unmount();
 
     api.getBackendHealth.mockResolvedValue({ active: 'rsb-webview', status: 'ready', canRecover: false });
     api.getBackendState.mockResolvedValue({ active: 'rsb-webview', useRealProfile: true });
-    const second = render(<ComputerUseSection workingDir="/tmp/project" />);
+    const second = render(<ComputerUseSection scope={{ kind: 'project', workingDir: '/tmp/project' }} />);
     await screen.findByRole('radio', { name: 'settings.computerUse.browserBackend.userBrowser.title' });
     expect(screen.queryByRole('switch', { name: 'settings.computerUse.realProfile.toggleAria' })).toBeNull();
     second.unmount();
 
     api.getBackendHealth.mockResolvedValue({ active: 'external', status: 'ready', canRecover: false });
     api.getBackendState.mockResolvedValue({ active: 'external', useRealProfile: true });
-    render(<ComputerUseSection workingDir="/tmp/project" />);
+    render(<ComputerUseSection scope={{ kind: 'project', workingDir: '/tmp/project' }} />);
     expect(
       await screen.findByRole('switch', { name: 'settings.computerUse.realProfile.toggleAria' }),
     ).toBeTruthy();
@@ -634,7 +677,7 @@ describe('ComputerUseSection browser backend health loading', () => {
       canRecover: false,
     });
 
-    render(<ComputerUseSection workingDir="/tmp/project" />);
+    render(<ComputerUseSection scope={{ kind: 'project', workingDir: '/tmp/project' }} />);
     fireEvent.click(
       await screen.findByRole('button', {
         name: 'settings.computerUse.browserBackend.userBrowserSetup.openExtensionStore',
@@ -660,7 +703,7 @@ describe('ComputerUseSection browser backend health loading', () => {
       canRecover: false,
     });
 
-    render(<ComputerUseSection workingDir="/tmp/project" />);
+    render(<ComputerUseSection scope={{ kind: 'project', workingDir: '/tmp/project' }} />);
     expect(
       await screen.findByText('settings.computerUse.browserBackend.userBrowserSetup.installBrowserTitle'),
     ).toBeTruthy();
@@ -679,7 +722,7 @@ describe('ComputerUseSection browser backend health loading', () => {
       snapPackaged: true,
     });
 
-    render(<ComputerUseSection workingDir="/tmp/project" />);
+    render(<ComputerUseSection scope={{ kind: 'project', workingDir: '/tmp/project' }} />);
 
     expect(await screen.findByText('settings.computerUse.browser.snapDetected')).toBeTruthy();
     expect(screen.queryByText('settings.computerUse.browser.openForLogin')).toBeNull();
@@ -713,7 +756,7 @@ describe('ComputerUseSection browser backend health loading', () => {
         executablePath: '/usr/bin/microsoft-edge',
       });
 
-    render(<ComputerUseSection workingDir="/tmp/project" />);
+    render(<ComputerUseSection scope={{ kind: 'project', workingDir: '/tmp/project' }} />);
 
     expect(await screen.findByText('settings.computerUse.browser.snapDetected')).toBeTruthy();
     expect(screen.queryByText('settings.computerUse.browser.openForLogin')).toBeNull();
@@ -740,7 +783,7 @@ describe('ComputerUseSection browser backend health loading', () => {
       })
       .mockReturnValueOnce(recheck.promise);
 
-    render(<ComputerUseSection workingDir="/tmp/project" />);
+    render(<ComputerUseSection scope={{ kind: 'project', workingDir: '/tmp/project' }} />);
 
     expect(await screen.findByText('settings.computerUse.browser.snapDetected')).toBeTruthy();
     expect(screen.queryByText('settings.computerUse.browser.openForLogin')).toBeNull();
@@ -785,7 +828,7 @@ describe('ComputerUseSection browser backend health loading', () => {
         executablePath: '/usr/bin/google-chrome',
       });
 
-    render(<ComputerUseSection workingDir="/tmp/project" />);
+    render(<ComputerUseSection scope={{ kind: 'project', workingDir: '/tmp/project' }} />);
 
     expect(await screen.findByText('settings.computerUse.browser.snapDetected')).toBeTruthy();
     fireEvent.click(

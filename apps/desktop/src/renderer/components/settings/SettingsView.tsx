@@ -69,7 +69,7 @@ import { useLocale } from '@/hooks/useLocale';
 import { useWallpaperSettings } from '@/hooks/useWallpaperSettings';
 import { isSceneWallpaper } from '@/lib/wallpaper';
 import { isCustomWallpaperVideo } from '../../../shared/appearanceSettings';
-import { getLastWorkingDir, subscribeToLastWorkingDir } from '@/state/lastWorkingDir';
+import { useLastTaskSettingsScope } from '@/state/useLastTaskSettingsScope';
 import { BotsGlobalSettingsSection } from '@/features/bots/BotsGlobalSettingsSection';
 import { canAccessBillingSettings } from './billingVisibility';
 import { canAccessUsageSettings } from './usageVisibility';
@@ -168,11 +168,8 @@ function SettingsViewContent() {
   const isMac = window.electronAPI?.platform === 'darwin';
   const linuxTrayCard = useMenubarSetting(window.electronAPI?.platform === 'linux');
   const [helpAssistantOpen, setHelpAssistantOpen] = useState(false);
-  const workingDir = useSyncExternalStore(
-    subscribeToLastWorkingDir,
-    getLastWorkingDir,
-    getLastWorkingDir,
-  );
+  const scope = useLastTaskSettingsScope();
+  const workingDir = scope.kind === 'project' ? scope.workingDir : undefined;
   const rawTab = searchParams.get('tab');
   const rawSection = searchParams.get('section');
   const pluginSettings = outletContext?.pluginSettings ?? NO_PLUGIN_SETTINGS;
@@ -790,7 +787,7 @@ function SettingsViewContent() {
                 aria-labelledby="settings-tab-computer-use"
               >
                 <section className="pb-[18px]" aria-label={t(computerUseSettings.computerUse.sectionKey)}>
-                  <ComputerUseSection workingDir={workingDir ?? undefined} />
+                  <ComputerUseSection scope={scope} />
                 </section>
               </div>
             )}

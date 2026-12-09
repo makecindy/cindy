@@ -466,7 +466,7 @@ import {
   hasComposerVoiceDictation,
 } from '@/lib/composerDraftStore';
 import { hasPendingRemoteCreation } from '@/lib/desktopRemoteOutbox';
-import { setLastWorkingDir } from '@/state/lastWorkingDir';
+import { resolveTaskSettingsScope, setLastTaskScope } from '@/state/lastWorkingDir';
 import { consumeComposerMentionDrop, isComposerAttachmentDrag } from '@/lib/composerDrop';
 import { hasSplitGroupSessionType } from './splitGroupDnd';
 import { splitGroupStore } from './splitGroupStore';
@@ -1768,14 +1768,13 @@ function CCAgentSessionContent({
     };
   }, [awaitingCreation, session?.id, session?.agentKind, session?.agentDeviceId, session?.workingDir, isRemoteSession, remoteDeviceId]);
 
-  useEffect(() => {
+  const settingsScopeOrigin = remoteDeviceId || remoteSessionFromList || remoteCreationPreview
+    ? 'remote'
+    : currentServerSession || localSessionFromList || localCreationPreview ? 'local' : 'pending';
+  useLayoutEffect(() => {
     if (!ownsRoute) return;
-    if (session?.workspaceKind === 'project' && session.workingDir && !isRemoteSession) {
-      setLastWorkingDir(session.workingDir);
-      return;
-    }
-    setLastWorkingDir(null);
-  }, [ownsRoute, session?.workingDir, session?.workspaceKind, isRemoteSession]);
+    setLastTaskScope(sessionId, resolveTaskSettingsScope(session, settingsScopeOrigin));
+  }, [ownsRoute, sessionId, session, settingsScopeOrigin]);
 
   const pendingSendRef = useRef<{
     deliveryMode: MessageDeliveryMode;

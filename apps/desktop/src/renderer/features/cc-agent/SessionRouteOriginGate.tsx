@@ -1,8 +1,9 @@
-import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { useLocation, useParams } from 'react-router-dom';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { getLastTaskScope, setLastTaskScope } from '@/state/lastWorkingDir';
 import { confirmSessionOrigin } from '@/features/device-link/confirmSessionOrigin';
 import { SessionEntryError, sessionEntryFailure } from './SessionEntryError';
 
@@ -30,6 +31,16 @@ export function SessionRouteOriginGate({ sessionId, ownsWindowRoute, children }:
     }).catch(error => { if (valid()) setRegistered({ key, failure: sessionEntryFailure(error) }); });
     return () => { disposed = true; };
   }, [key, sessionId, deviceId, retry]);
+
+  const awaitingRemoteOrigin = key !== null && (registered?.key !== key || !!registered.failure);
+  useLayoutEffect(() => {
+    if (!ownsWindowRoute || !sessionId || sessionId !== routeSessionId) return;
+    if (localConflict || awaitingRemoteOrigin) {
+      setLastTaskScope(sessionId, { kind: 'remote' });
+    } else if (getLastTaskScope().sessionId !== sessionId) {
+      setLastTaskScope(sessionId, { kind: 'pending' });
+    }
+  }, [ownsWindowRoute, routeSessionId, sessionId, localConflict, awaitingRemoteOrigin]);
 
   if (localConflict) return <SessionEntryError reason="denied" />;
   if (key && registered?.key !== key) return null;

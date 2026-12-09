@@ -37,6 +37,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { createLogger } from '@/lib/logger';
 import { BrowserBackendSubsection } from './BrowserBackendSubsection';
+import type { TaskSettingsScope } from '@/state/lastWorkingDir';
 import { useAutomationSettingsRead } from './useAutomationSettingsRead';
 import { ComputerPermissionRow } from './ComputerPermissionRow';
 import { BrowserRealProfileSubsection } from './BrowserRealProfileSubsection';
@@ -145,9 +146,7 @@ function getComputerPermissionLogSummary(status: ComputerDriverStatus | null) {
   };
 }
 
-interface ComputerUseSectionProps {
-  workingDir?: string;
-}
+type ComputerUseSectionProps = { scope: TaskSettingsScope };
 
 function ConfigurationReadStatus({
   label,
@@ -177,16 +176,18 @@ function ConfigurationReadStatus({
   );
 }
 
-export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
+export function ComputerUseSection({ scope }: ComputerUseSectionProps) {
+  const workingDir = scope.kind === 'project' ? scope.workingDir : undefined;
+  const browserEditable = scope.kind === 'device' || scope.kind === 'project';
   const { t, i18n } = useTranslation();
   const modernPermissions = usesMacProtectionOverride(window.electronAPI.platform, window.electronAPI.osRelease);
   const browserRead = useAutomationSettingsRead(
     'browser enable state',
     useCallback(
-      async () =>
-        (await window.electronAPI.maker.plugins.getState(BROWSER_PLUGIN_ID, workingDir))
-          .effectiveEnabled,
-      [workingDir],
+      async () => browserEditable
+        ? (await window.electronAPI.maker.plugins.getState(BROWSER_PLUGIN_ID, workingDir)).effectiveEnabled
+        : null,
+      [browserEditable, workingDir],
     ),
   );
   const { value: browserEnabled, setValue: setBrowserEnabled } = browserRead;
@@ -1036,6 +1037,7 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
 
   const handleToggleBrowser = useCallback(
     async (next: boolean) => {
+      if (!browserEditable) return;
       setTogglePending(true);
       try {
         if (workingDir) {
@@ -1060,7 +1062,7 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
         setTogglePending(false);
       }
     },
-    [setBrowserEnabled, t, workingDir],
+    [browserEditable, setBrowserEnabled, t, workingDir],
   );
 
   const handleRefreshAndroidStatus = useCallback(
@@ -1499,8 +1501,10 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
                 {t(computerUseSettings.browserTitle.titleKey)}
               </span>
             }
-            hint={t(computerUseSettings.browserTitle.descriptionKey)}
-            trailing={
+            hint={t(scope.kind === 'remote' ? 'settings.computerUse.browser.remoteProjectHint'
+              : scope.kind === 'pending' ? 'settings.computerUse.browser.pendingScopeHint'
+              : computerUseSettings.browserTitle.descriptionKey)}
+            trailing={browserEditable &&
               <Switch data-setting-id={computerUseSettings.browserTitle.id}
                 checked={browserEnabled ?? false}
                 disabled={browserEnabled === null || togglePending}
@@ -1511,7 +1515,7 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
           />
           <ConfigurationReadStatus
             label={t(computerUseSettings.browserTitle.titleKey)}
-            status={browserRead.status}
+            status={browserEditable ? browserRead.status : 'ready'}
             retry={browserRead.retry}
           />
           <ConfigurationReadStatus
@@ -1626,13 +1630,13 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
             {t('settings.computerUse.browser.openForLoginHint')}
           </p>
         ) : null}
-        <p className={SETTINGS_HINT}>
+        {browserEditable && <p className={SETTINGS_HINT}>
           {t(
             workingDir
               ? 'settings.computerUse.browser.toggleHint'
               : 'settings.computerUse.browser.userDefaultToggleHint',
           )}
-        </p>
+        </p>}
       </SettingsSection>
 
       <SettingsSection>

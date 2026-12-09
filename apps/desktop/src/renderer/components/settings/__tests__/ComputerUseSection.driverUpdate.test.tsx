@@ -129,7 +129,7 @@ describe('ComputerUseSection driver update completion', () => {
     const openExternal = vi.fn(async () => ({ success: true }));
     Object.assign(computer, { grantPermissions });
     Object.assign(window.electronAPI, { openExternal });
-    const view = render(<ComputerUseSection />);
+    const view = render(<ComputerUseSection scope={{ kind: 'device' }} />);
     await screen.findByText(`${updateKey}.available: ${newVersion}`);
     fireEvent.click(screen.getByRole('switch', { name: 'settings.computerUse.directControl.toggleAria' }));
     await waitFor(() => expect(grantPermissions).toHaveBeenCalledOnce());
@@ -159,7 +159,7 @@ describe('ComputerUseSection driver update completion', () => {
     Object.assign(computer, { grantPermissions });
     Object.assign(window.electronAPI, { openExternal });
 
-    render(<ComputerUseSection />);
+    render(<ComputerUseSection scope={{ kind: 'device' }} />);
     fireEvent.click(await screen.findByRole('button', { name: /permissions.accessibilityLabel/ }));
     await waitFor(() => expect(grantPermissions).toHaveBeenCalledOnce());
     fireEvent.click(screen.getByRole('button', { name: /permissions.screenRecordingLabel/ }));
@@ -172,7 +172,7 @@ describe('ComputerUseSection driver update completion', () => {
 
   it.each([false, true])('shows macOS permission guidance only on macOS (%s)', async (macos) => {
     installApi(macos);
-    render(<ComputerUseSection />);
+    render(<ComputerUseSection scope={{ kind: 'device' }} />);
     await screen.findByText(`${updateKey}.available: ${newVersion}`);
     expect(screen.queryByText('settings.computerUse.directControl.permissions.title') !== null).toBe(macos);
     expect(screen.queryByText('settings.computerUse.directControl.permissions.accessibilityLabel') !== null).toBe(macos);
@@ -188,7 +188,7 @@ describe('ComputerUseSection driver update completion', () => {
         id === 'computer' ? optIn.promise : Promise.resolve({ effectiveEnabled: false }),
       );
       setEnabled.mockReturnValue(disabling.promise);
-      render(<ComputerUseSection />);
+      render(<ComputerUseSection scope={{ kind: 'device' }} />);
       await screen.findByText(`${updateKey}.available: ${newVersion}`);
       computer.status.mockRejectedValue(new Error('permission probe unavailable'));
       await clickUpdate();
@@ -212,7 +212,7 @@ describe('ComputerUseSection driver update completion', () => {
     'labels a retained offer after a failed recheck (%s)',
     async (failure) => {
       const { computer } = installApi();
-      render(<ComputerUseSection />);
+      render(<ComputerUseSection scope={{ kind: 'device' }} />);
       await screen.findByText(`${updateKey}.available: ${newVersion}`);
       if (failure === 'response')
         computer.checkUpdate.mockResolvedValue({ ...offer, checkStatus: 'error' });
@@ -231,7 +231,7 @@ describe('ComputerUseSection driver update completion', () => {
   it('finishes local permission recovery even when the post-install network check is slow', async () => {
     const { computer, setEnabled } = installApi(true);
     const check = deferred<ComputerDriverUpdateCheck>();
-    render(<ComputerUseSection />);
+    render(<ComputerUseSection scope={{ kind: 'device' }} />);
     await screen.findByText(`${updateKey}.available: ${newVersion}`);
     computer.checkUpdate.mockReturnValue(check.promise);
     computer.status.mockRejectedValue(new Error('permission probe unavailable'));
@@ -258,7 +258,7 @@ describe('ComputerUseSection driver update completion', () => {
     const check = deferred<ComputerDriverUpdateCheck>();
     computer.status.mockReturnValue(status.promise);
     computer.checkUpdate.mockReset().mockReturnValue(check.promise);
-    render(<ComputerUseSection />);
+    render(<ComputerUseSection scope={{ kind: 'device' }} />);
     await screen.findByText(`${updateKey}.readingVersion`);
     expect(computer.checkUpdate).not.toHaveBeenCalled();
     await act(async () => {
@@ -294,7 +294,7 @@ describe('ComputerUseSection driver update completion', () => {
       }
       const retry = deferred<ComputerDriverUpdateCheck>();
       computer.checkUpdate.mockReturnValue(retry.promise);
-      render(<ComputerUseSection />);
+      render(<ComputerUseSection scope={{ kind: 'device' }} />);
       await screen.findByText(`${updateKey}.checkFailed`);
       expect(screen.queryByText(`${updateKey}.upToDate`)).toBeNull();
       fireEvent.click(screen.getByRole('button', { name: `${updateKey}.retry` }));
@@ -317,7 +317,7 @@ describe('ComputerUseSection driver update completion', () => {
       checkStatus: 'error',
       checkError: { kind: 'rate_limited' },
     });
-    render(<ComputerUseSection />);
+    render(<ComputerUseSection scope={{ kind: 'device' }} />);
     await screen.findByText(`${updateKey}.rateLimited`);
     expect(screen.queryByText(`${updateKey}.checkFailed`)).toBeNull();
     expect(screen.getByRole('button', { name: `${updateKey}.retry` })).toBeTruthy();
@@ -326,7 +326,7 @@ describe('ComputerUseSection driver update completion', () => {
   it('keeps manual checking available when up to date and displays a newly found update', async () => {
     const { computer } = installApi();
     computer.checkUpdate.mockReset().mockResolvedValueOnce(upToDate).mockResolvedValue(offer);
-    render(<ComputerUseSection />);
+    render(<ComputerUseSection scope={{ kind: 'device' }} />);
     await screen.findByText(`${updateKey}.upToDate`);
     fireEvent.click(screen.getByRole('button', { name: `${updateKey}.check` }));
     await screen.findByText(`${updateKey}.available: ${newVersion}`);
@@ -341,7 +341,7 @@ describe('ComputerUseSection driver update completion', () => {
       pluginId === 'computer' ? optIn.promise : Promise.resolve({ effectiveEnabled: false }),
     );
     computer.checkUpdate.mockReset().mockReturnValue(check.promise);
-    render(<ComputerUseSection />);
+    render(<ComputerUseSection scope={{ kind: 'device' }} />);
     await waitFor(() => expect(computer.checkUpdate).toHaveBeenCalledOnce());
     await act(async () => {
       optIn.resolve({ effectiveEnabled: true });
@@ -374,7 +374,7 @@ describe('ComputerUseSection driver update completion', () => {
       listeners.push(callback);
       return () => {};
     });
-    render(<ComputerUseSection />);
+    render(<ComputerUseSection scope={{ kind: 'device' }} />);
     await screen.findByText(`${updateKey}.upToDate`);
     act(() => listeners.at(-1)!({ phase: 'downloading', downloadedBytes: 1, totalBytes: 10 }));
     await screen.findByText(`${updateKey}.autoUpdated: ${newVersion}`);
@@ -392,7 +392,7 @@ describe('ComputerUseSection driver update completion', () => {
     };
     computer.updateDriver.mockResolvedValue(result);
     computer.checkUpdate.mockReset().mockResolvedValue(offer);
-    render(<ComputerUseSection />);
+    render(<ComputerUseSection scope={{ kind: 'device' }} />);
     const update = await screen.findByRole('button', { name: `${updateKey}.action` });
     if (intent === 'manual') {
       fireEvent.click(update);
@@ -420,7 +420,7 @@ describe('ComputerUseSection driver update completion', () => {
       .mockResolvedValue(upToDate);
     computer.updateDriver.mockResolvedValue({ ...result, updateSource: 'status-only' });
     computer.status.mockResolvedValueOnce(driverStatus(oldVersion, true)).mockResolvedValue(missing);
-    render(<ComputerUseSection />);
+    render(<ComputerUseSection scope={{ kind: 'device' }} />);
     await screen.findByText(`${updateKey}.upToDate`);
     expect(computer.updateDriver).toHaveBeenCalledExactlyOnceWith({ joinOnly: true });
     const fresh = { forcePermissionProbe: true, freshPermissionProbe: true };
@@ -445,7 +445,7 @@ describe('ComputerUseSection driver update completion', () => {
       listeners.push(callback);
       return () => {};
     });
-    render(<ComputerUseSection />);
+    render(<ComputerUseSection scope={{ kind: 'device' }} />);
     await waitFor(() => expect(computer.checkUpdate).toHaveBeenCalledOnce());
     await waitFor(() => expect(listeners).not.toHaveLength(0));
     act(() => listeners.at(-1)!({ phase: 'downloading', downloadedBytes: null, totalBytes: null }));
@@ -462,7 +462,7 @@ describe('ComputerUseSection driver update completion', () => {
       listeners.push(callback);
       return () => {};
     });
-    render(<ComputerUseSection />);
+    render(<ComputerUseSection scope={{ kind: 'device' }} />);
     await screen.findByRole('button', { name: `${updateKey}.action` });
     act(() => listeners.at(-1)!({ phase: 'done', downloadedBytes: null, totalBytes: null }));
     await screen.findByText(`${updateKey}.upToDate`);
@@ -479,7 +479,7 @@ describe('ComputerUseSection driver update completion', () => {
       push = callback;
       return () => {};
     });
-    render(<ComputerUseSection />);
+    render(<ComputerUseSection scope={{ kind: 'device' }} />);
     await clickUpdate();
     await waitFor(() => expect(computer.onUpdateProgress).toHaveBeenCalled());
     act(() =>
@@ -506,7 +506,7 @@ describe('ComputerUseSection driver update completion', () => {
 
   it('shows the installed version and clears the offer on success', async () => {
     installApi();
-    render(<ComputerUseSection />);
+    render(<ComputerUseSection scope={{ kind: 'device' }} />);
     await clickUpdate();
     await screen.findByText(`${versionKey}: ${newVersion}`);
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith(`${updateKey}.toast.success`));
@@ -519,7 +519,7 @@ describe('ComputerUseSection driver update completion', () => {
     async (replaced) => {
       const { computer } = installApi();
       computer.updateDriver.mockRejectedValue(new Error('installer cleanup failed'));
-      render(<ComputerUseSection />);
+      render(<ComputerUseSection scope={{ kind: 'device' }} />);
       await screen.findByText(`${versionKey}: ${oldVersion}`);
       computer.status.mockResolvedValue(driverStatus(replaced ? newVersion : oldVersion));
       computer.checkUpdate.mockResolvedValue(replaced ? upToDate : offer);
@@ -541,7 +541,7 @@ describe('ComputerUseSection driver update completion', () => {
   it('publishes the new version before a slow permission check and reports its failure separately', async () => {
     const { computer, setEnabled } = installApi(true);
     const permissions = deferred<ComputerDriverStatus>();
-    render(<ComputerUseSection />);
+    render(<ComputerUseSection scope={{ kind: 'device' }} />);
     await screen.findByText(`${versionKey}: ${oldVersion}`);
     computer.status.mockReturnValue(permissions.promise);
     await clickUpdate();
@@ -563,7 +563,7 @@ describe('ComputerUseSection driver update completion', () => {
 
   it('keeps the verified version when the permission probe returns an unavailable status', async () => {
     const { computer } = installApi(true);
-    render(<ComputerUseSection />);
+    render(<ComputerUseSection scope={{ kind: 'device' }} />);
     await screen.findByText(`${versionKey}: ${oldVersion}`);
     computer.status.mockResolvedValue({
       ...driverStatus(newVersion, true),
@@ -583,11 +583,11 @@ describe('ComputerUseSection driver update completion', () => {
       const { computer } = installApi();
       const installation = deferred<ComputerDriverInstallResult>();
       computer.updateDriver.mockReturnValue(installation.promise);
-      const first = render(<ComputerUseSection />);
+      const first = render(<ComputerUseSection scope={{ kind: 'device' }} />);
       await clickUpdate();
       first.unmount();
       computer.checkUpdate.mockResolvedValue({ ...offer, updating: true });
-      render(<ComputerUseSection />);
+      render(<ComputerUseSection scope={{ kind: 'device' }} />);
       await waitFor(() =>
         expect(computer.updateDriver).toHaveBeenLastCalledWith({ joinOnly: true }),
       );
