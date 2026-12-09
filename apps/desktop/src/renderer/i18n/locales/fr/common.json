@@ -1531,7 +1531,7 @@
     "openPermissionInNewWindow": "Ouvrir dans une autre fenêtre"
   },
   "ipcError": {
-    "CHAT_EMBEDDING_LEGACY_OPT_OUT_UNCLAIMED": "L’ancien réglage de désactivation n’est associé à aucun compte. Déconnectez-vous du Host, puis rétablissez la valeur par défaut avec le même compte dans l’application de bureau ayant un accès exclusif à ce profil.",
+    "CHAT_EMBEDDING_LEGACY_OPT_OUT_UNCLAIMED": "L’ancien réglage de désactivation n’est associé à aucun compte. Déconnectez-vous du service d’arrière-plan de Cindy, puis rétablissez la valeur par défaut avec le même compte dans l’application de bureau ayant un accès exclusif à ce profil.",
     "TERMINAL_JOB_LIMIT": "La limite de terminaux en cours d’exécution est atteinte. Fermez-en un et réessayez.",
     "taskActionSourceControlOff": "Le contrôle à distance est désactivé sur l’ordinateur qui a lancé cette action. Ouvrez la tâche cible et effectuez l’action directement dans celle-ci.",
     "DEVICE_LINK_STANDBY": "Une autre instance de Cindy sur cet ordinateur utilise la connexion à distance. Fermez-la et cette instance prendra automatiquement le relais.",

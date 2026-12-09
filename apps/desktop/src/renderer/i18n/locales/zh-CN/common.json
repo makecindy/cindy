@@ -1499,7 +1499,7 @@
     "openPermissionInNewWindow": "在新窗口打开"
   },
   "ipcError": {
-    "CHAT_EMBEDDING_LEGACY_OPT_OUT_UNCLAIMED": "旧版关闭设置尚未归属账号。请退出连接 Host 的模式，用同一账号在独占这份配置的桌面端恢复默认。",
+    "CHAT_EMBEDDING_LEGACY_OPT_OUT_UNCLAIMED": "旧版关闭设置尚未归属账号。请退出连接 Cindy 后台服务的模式，用同一账号在独占这份配置的桌面端恢复默认。",
     "TERMINAL_JOB_LIMIT": "同时运行的终端数已达上限。请关闭一个运行中的终端后重试。",
     "taskActionSourceControlOff": "发起操作的电脑关闭了远程控制。请打开目标任务，直接在任务里操作。",
     "DEVICE_LINK_STANDBY": "本机另一 Cindy 实例正在使用远程连接。关闭它后，本实例会自动接管。",

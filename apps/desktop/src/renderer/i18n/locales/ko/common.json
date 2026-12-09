@@ -1499,7 +1499,7 @@
     "openPermissionInNewWindow": "새 윈도우에서 열기"
   },
   "ipcError": {
-    "CHAT_EMBEDDING_LEGACY_OPT_OUT_UNCLAIMED": "이전 버전의 끄기 설정이 계정에 연결되어 있지 않습니다. Host 연결을 끊고 이 프로필을 단독으로 사용하는 데스크톱 앱에서 같은 계정으로 기본값을 복원하세요.",
+    "CHAT_EMBEDDING_LEGACY_OPT_OUT_UNCLAIMED": "이전 버전의 끄기 설정이 계정에 연결되어 있지 않습니다. Cindy 백그라운드 서비스 연결을 끊고 이 프로필을 단독으로 사용하는 데스크톱 앱에서 같은 계정으로 기본값을 복원하세요.",
     "TERMINAL_JOB_LIMIT": "동시에 실행할 수 있는 터미널 수에 도달했습니다. 실행 중인 터미널 하나를 닫고 다시 시도하세요.",
     "taskActionSourceControlOff": "이 작업을 시작한 컴퓨터에서 원격 제어가 꺼져 있습니다. 대상 작업을 열고 거기에서 직접 조작하세요.",
     "DEVICE_LINK_STANDBY": "이 컴퓨터의 다른 Cindy 인스턴스가 원격 연결을 사용하고 있습니다. 그것을 닫으면 이 인스턴스가 자동으로 이어받습니다.",
