@@ -979,7 +979,6 @@ export function createTurnRunner(
         ...args,
         recordTopicError,
         onEarlyReject: (reason, message) => {
-          // Classified dispatch failures are recorded before notifying the channel.
           if (reason === 'missing_auth' || reason === 'companion_unavailable' || sessionUnavailable(reason)
             || reason === 'SESSION_RUNNING' || reason.startsWith('TURN_PERMISSION_POLICY_UNSUPPORTED')) {
             recordTopicError(message);

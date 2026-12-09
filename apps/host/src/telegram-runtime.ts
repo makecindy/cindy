@@ -244,7 +244,7 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
     persistDispatchError: (id, content) => {
       const clientId = createId();
       return writeBehind(id, 'im-dispatch-error', async () => {
-        await ports.createMessage(id, { clientId, role: 'error', content },
+        await ports.createMessage(id, { clientId, role: 'error', content: { ...content, diagnosticOnly: true } },
           { beforePublish: async () => assertCurrent(), shouldBroadcast: ports.isCurrent });
       });
     },
