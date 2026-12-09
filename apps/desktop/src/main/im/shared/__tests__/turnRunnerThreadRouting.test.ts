@@ -455,6 +455,7 @@ describe('turnRunner thread = session 路由(slack threadScoped)', () => {
           limit: async () => [
             {
               id: 'desktop-sess-1',
+              status: 'active',
               agentKind: 'cc',
               workingDir: '/tmp/desktop-wd',
               model: 'claude-opus-4-7',
@@ -483,6 +484,21 @@ describe('turnRunner thread = session 路由(slack threadScoped)', () => {
     );
   });
 
+  it.each(['archived', 'deleted'])('detaches a %s binding and creates a new task for the thread', async (status) => {
+    const scopeKey = '300.3';
+    mocks.bindingGet.mockReturnValue('desktop-sess-1');
+    mocks.dbSelect.mockReturnValue({
+      from: () => ({ where: () => ({ limit: async () => [{ ...rowFor('desktop-sess-1'), status }] }) }),
+    });
+
+    await runTurn(scopeKey);
+
+    expect(mocks.bindingDetach).toHaveBeenCalledWith({ channel: 'slack', botContextId: 'T1', userId: 'U1', scopeKey });
+    expect(fakeRepo.createSession).toHaveBeenCalledTimes(1);
+    expect(harnesses.has('desktop-sess-1')).toBe(false);
+    expect(harnesses.get('slack_T1_U1_300_3')?.send).toHaveBeenCalledTimes(1);
+  });
+
   it('replacement detach keeps the old listener until its active turn drains', async () => {
     mocks.bindingGet.mockImplementation(
       (id: { scopeKey?: string }) =>
@@ -494,6 +510,7 @@ describe('turnRunner thread = session 路由(slack threadScoped)', () => {
           limit: async () => [
             {
               id: 'desktop-sess-1',
+              status: 'active',
               agentKind: 'cc',
               workingDir: '/tmp/desktop-wd',
               model: 'claude-opus-4-7',
@@ -582,6 +599,7 @@ describe('turnRunner thread = session 路由(slack threadScoped)', () => {
           limit: async () => [
             {
               id: 'desktop-new-1',
+              status: 'active',
               agentKind: 'cc',
               workingDir: '/tmp/desktop-wd',
               model: 'claude-opus-4-7',
@@ -1414,6 +1432,7 @@ describe('turnRunner 自动任务转播(scheduler turn → 远程控制 thread)'
           limit: async () => [
             {
               id: 'desktop-sess-1',
+              status: 'active',
               agentKind: 'cc',
               workingDir: '/tmp/desktop-wd',
               model: 'claude-opus-4-7',

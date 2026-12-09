@@ -131,7 +131,13 @@ async function readResourceBytes(result: unknown, uri: string): Promise<{ bytes:
   throw new Error('MCP_APP_COMPOSER_ATTACHMENT_INVALID_RESOURCE');
 }
 
+export interface LocalPluginEnvironment {
+  read(): { region: 'cn' | 'global'; window: { visible: boolean; focused: boolean } };
+  subscribe(changed: () => void): () => void;
+}
+
 export interface McpAppsHostDeps {
+  localPluginEnvironment(caller: string): LocalPluginEnvironment | undefined;
   pluginFiles?: PluginFileAccess;
   owner(): object | undefined;
   config(id: string): AppServerConfig | undefined;
@@ -324,6 +330,7 @@ interface View {
   lastUsed: number;
   unlisten: (() => void)[];
   stopContext?: () => void;
+  localEnvironment?: LocalPluginEnvironment;
   links: Map<string, { url: string; claim: () => void; resolve: (success: boolean) => void }>;
   parseCindyLink?: (url: string) => string | undefined;
   composerDrag?: ComposerDragTickets;
@@ -652,9 +659,13 @@ export class McpAppsHost {
       }, signal);
       signal.throwIfAborted();
       const { toolInfo: _untrustedToolInfo, cindy: _untrustedCindy, ...environmentContext } = hostContext;
+      const localEnvironment = config.plugin && caller.startsWith('renderer:')
+        ? this.deps.localPluginEnvironment(caller) : undefined;
       const context: McpUiHostContext = {
         ...environmentContext,
-        ...(resourceBinding?.projectContext ? { cindy: resourceBinding.projectContext(hostContext) } : {}),
+        ...(resourceBinding?.projectContext || localEnvironment ? {
+          cindy: { ...resourceBinding?.projectContext?.(hostContext), ...localEnvironment?.read() },
+        } : {}),
         ...(tool ? { toolInfo: { tool, id: clientId } } : {}),
         displayMode: 'inline',
         availableDisplayModes:
@@ -727,6 +738,7 @@ export class McpAppsHost {
         resultSent: false,
         lastUsed: Date.now(),
         unlisten: [],
+        localEnvironment,
         stopContext,
         links: new Map(),
         composerDrag: allowComposerDrag ? new ComposerDragTickets() : undefined,
@@ -740,6 +752,17 @@ export class McpAppsHost {
       this.views.set(viewId, view);
       liveView = view;
       stopContext = undefined;
+      if (localEnvironment) {
+        const stopBinding = view.stopContext;
+        const stopWindow = localEnvironment.subscribe(() => {
+          if (!view.closing && this.views.get(viewId) === view && view.owner === this.deps.owner()) {
+            this.applyContext(view, { ...view.context, cindy: {
+              ...(view.context.cindy as Record<string, unknown>), ...localEnvironment.read(),
+            } });
+          }
+        });
+        view.stopContext = () => { stopWindow(); stopBinding?.(); };
+      }
       if (!this.sweepTimer) {
         this.sweepTimer = setInterval(() => {
           void this.sweep().catch(() => {});
@@ -821,6 +844,7 @@ export class McpAppsHost {
           async start() {},
           send: async (message) => {
             if (this.views.get(viewId) !== view || view.generation !== generation) return;
+            if (!view.initialized && 'method' in message && message.method === 'ui/notifications/host-context-changed') return;
             if ('id' in message && message.id === initializeId && 'result' in message && restored) {
               const result = message.result as Record<string, unknown>;
               const capabilities = result.hostCapabilities as Record<string, unknown>;
@@ -1623,6 +1647,7 @@ export class McpAppsHost {
       await view.initializeState(message.id);
       if (view.generation !== generation) return;
       this.view(caller, sessionId, id);
+      if (view.localEnvironment) view.bridge.setHostContext(view.context);
     }
     if ('method' in message && message.method.startsWith('ui/notifications/sandbox-')) return;
     if ('method' in message && 'id' in message) {
@@ -1661,13 +1686,16 @@ export class McpAppsHost {
       'safeAreaInsets',
       'deviceCapabilities',
     ] as const;
-    const update = Object.fromEntries(
+    const update: McpUiHostContext = Object.fromEntries(
       allowed.filter((key) => Object.hasOwn(patch, key)).map((key) => [key, patch[key]]),
     );
     if (view.resourceBinding?.projectContext && Object.hasOwn(patch, 'cindy'))
-      update.cindy = view.resourceBinding.projectContext(patch);
-    const next = { ...old, ...update };
-    const changed = JSON.stringify(next) !== JSON.stringify(old);
+      update.cindy = { ...view.resourceBinding.projectContext(patch), ...view.localEnvironment?.read() };
+    this.applyContext(view, { ...old, ...update });
+  }
+
+  private applyContext(view: View, next: McpUiHostContext): void {
+    const changed = JSON.stringify(next) !== JSON.stringify(view.context);
     view.context = next;
     if (!changed) return;
     if (view.suspended || view.resuming) { view.contextDirty = true; return; }

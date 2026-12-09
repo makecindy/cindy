@@ -279,11 +279,11 @@ describe('classifyBotWorkspaceTasks', () => {
     const runTask = makeSession({ id: 't-run', title: 'Run Pi analysis', agentKind: 'pi', userSendAt: '2026-12-06T09:45:00Z', updatedAt: '2026-12-06T09:45:00Z' });
     const pendingTask = makeSession({ id: 't-pending', title: 'Draft notes', agentKind: 'cc', workingDir: '/repo/cindy', userSendAt: '2026-12-06T09:20:00Z', lastTurnEndedAt: 1765012800000, updatedAt: '2026-12-06T09:20:00Z' });
     const snoozedTask = makeSession({ id: 't-snooze', title: 'Later follow-up', agentKind: 'cc', snoozedUntil: '2099-12-07T00:00:00Z', snoozedAt: '2026-12-06T09:10:00Z', updatedAt: '2026-12-06T09:10:00Z' });
-    const ownSettledTask = makeSession({ id: 't-own-settled', title: 'Bot workspace summary', agentKind: 'cc', workingDir: botWorkspace, userSendAt: '2026-12-06T09:05:00Z', updatedAt: '2026-12-06T09:05:00Z' });
+    const ownPendingTask = makeSession({ id: 't-own-pending', title: 'Bot workspace summary', agentKind: 'cc', workingDir: botWorkspace, userSendAt: '2026-12-06T09:05:00Z', updatedAt: '2026-12-06T09:05:00Z' });
     const archivedTask = makeSession({ id: 't-arch', title: 'Old sync', status: 'archived', userSendAt: '2026-12-06T10:05:00Z', updatedAt: '2026-12-06T10:05:00Z' });
 
     const summary = classifyBotWorkspaceTasks(
-      [archivedTask, ownSettledTask, snoozedTask, pendingTask, runTask, waitTask, errTask],
+      [archivedTask, ownPendingTask, snoozedTask, pendingTask, runTask, waitTask, errTask],
       new Set(['t-run']),
       new Map([
         ['t-err', 'error'],
@@ -298,6 +298,7 @@ describe('classifyBotWorkspaceTasks', () => {
       ['t-wait', 'awaiting'],
       ['t-err', 'error'],
       ['t-pending', 'pending'],
+      ['t-own-pending', 'pending'],
     ]);
     expect(summary.working.map((item) => [item.session.id, item.status])).toEqual([
       ['t-run', 'running'],
@@ -308,34 +309,37 @@ describe('classifyBotWorkspaceTasks', () => {
     ]);
     expect(summary.archived.map((item) => [item.session.id, item.status])).toEqual([
       ['t-arch', 'done'],
-      ['t-own-settled', 'done'],
     ]);
     expect(summary.unreadDoneCount).toBe(1);
   });
 
-  it('derives sidebarTasks strictly from Inbox 待处理 + 进行中 so settled teammate tasks and archived tasks recede from the left sidebar', () => {
+  it('keeps a read collaboration in the left sidebar of its partner until it is archived', () => {
     const botWorkspace = '/Users/alice/.config/Cindy/owners/owner-1/bots/bot-1/workspace';
     const runningTask = makeSession({ id: 't-run', title: 'Running check', workingDir: botWorkspace, userSendAt: '2026-12-06T09:50:00Z' });
     const waitingTask = makeSession({ id: 't-wait', title: 'Waiting confirmation', workingDir: botWorkspace, userSendAt: '2026-12-06T09:48:00Z' });
-    const settledTeammateTask = makeSession({ id: 't-settled', title: 'Old read summary', workingDir: botWorkspace, userSendAt: '2026-12-01T09:00:00Z', lastTurnEndedAt: 1764580000000 });
+    const collaboration = makeSession({ id: 't-collab', title: 'Revise the draft', source: 'desktop', workingDir: botWorkspace, userSendAt: '2026-12-01T09:00:00Z', lastTurnEndedAt: 1764580000000 });
     const userProjectTask = makeSession({ id: 't-proj', title: 'Repo PR task', workingDir: '/Users/alice/projects/cindy', userSendAt: '2026-12-05T09:00:00Z', lastTurnEndedAt: 1764920000000 });
     const archivedProjectTask = makeSession({ id: 't-arch', title: 'Archived repo task', status: 'archived', workingDir: '/Users/alice/projects/cindy', userSendAt: '2026-12-04T09:00:00Z' });
 
-    const summary = classifyBotWorkspaceTasks(
-      [runningTask, waitingTask, settledTeammateTask, userProjectTask, archivedProjectTask],
+    const classify = (task: Session) => classifyBotWorkspaceTasks(
+      [runningTask, waitingTask, task, userProjectTask, archivedProjectTask],
       new Set(['t-run']),
       new Map([['t-wait', 'awaiting']]),
       new Map(),
       () => null,
     );
+    const summary = classify(collaboration);
 
     expect(summary.sidebarTasks.map((item) => item.session.id)).toEqual([
       't-wait',
       't-proj',
+      't-collab',
       't-run',
     ]);
-    expect(summary.archived.map((item) => item.session.id)).toContain('t-settled');
-    expect(summary.archived.map((item) => item.session.id)).toContain('t-arch');
+    expect(summary.archived.map((item) => item.session.id)).toEqual(['t-arch']);
+    const archived = classify({ ...collaboration, status: 'archived' });
+    expect(archived.sidebarTasks.map((item) => item.session.id)).not.toContain('t-collab');
+    expect(archived.archived.map((item) => item.session.id)).toContain('t-collab');
   });
 
   it('classifies live local pending interactions (AskUser / Permission / PlanReview / local needs-interaction) as awaiting even while running or without attention store entry', () => {
@@ -609,6 +613,25 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
     expect(h.patchState).toHaveBeenCalledWith(expect.objectContaining({ selectedTaskId: null }));
   });
 
+  it('keeps the open detail and task menu when a background task leaves the Inbox', () => {
+    h.sessions = [makeSession({
+      id: 't-routine', title: 'Quiet partner routine', source: 'scheduler',
+      workingDir: '/Users/alice/.config/Cindy/owners/owner-1/bots/bot-1/workspace',
+    })];
+    h.runningSnapshot = new Map([['t-routine', { isRunning: true }]]);
+    const pane = <BotGlanceTabBody state={{ botId: 'bot-1', botName: 'Cindy', selectedTaskId: 't-routine' }} ctx={ctx} active shellVisible />;
+    const { rerender } = render(pane);
+    expect(screen.getByText('ccAgent.sidebar.inbox.working')).toBeTruthy();
+
+    h.sessions = [{ ...h.sessions[0]!, lastTurnEndedAt: 1765012000000 }];
+    h.runningSnapshot = new Map();
+    rerender(<BotGlanceTabBody {...pane.props} />);
+    expect(screen.getByText('Quiet partner routine')).toBeTruthy();
+    expect(screen.getByTestId('bot-glance-task-menu')).toBeTruthy();
+    expect(screen.queryByText('ccAgent.sidebar.inbox.archived')).toBeNull();
+    expect(screen.queryByText('ccAgent.sidebar.inbox.working')).toBeNull();
+  });
+
   it('clears passive done attention when viewing a completed task in Level-2, but preserves awaiting/error and blocks Esc during awaiting prompts', () => {
     h.sessions = [
       makeSession({ id: 't-done', title: 'Completed task', agentKind: 'codex', userSendAt: '2026-12-06T09:40:00Z', lastTurnEndedAt: 1765012000000 }),
@@ -730,7 +753,7 @@ describe('BotSidebarNestedTasks', () => {
   it('renders only active Inbox sidebarTasks (inbox + working) without a redundant home-chat row, and opens tasks in Level-2', () => {
     const botWorkspace = '/Users/alice/.config/Cindy/owners/owner-1/bots/bot-1/workspace';
     const t1 = makeSession({ id: 't-1', title: 'Fix checkout button', agentKind: 'cc', workingDir: botWorkspace, userSendAt: '2026-12-06T09:40:00Z' });
-    const t2 = makeSession({ id: 't-2', title: 'Settled summary', agentKind: 'codex', workingDir: botWorkspace, userSendAt: '2026-12-06T09:10:00Z', lastTurnEndedAt: 1765012000000 });
+    const t2 = makeSession({ id: 't-2', title: 'Continue reviewing the draft', agentKind: 'codex', workingDir: botWorkspace, userSendAt: '2026-12-06T09:10:00Z', lastTurnEndedAt: 1765012000000 });
     const t3 = makeSession({ id: 't-3', title: 'Fresh unread report', agentKind: 'codex', workingDir: '/Users/alice/projects/app', userSendAt: '2026-12-06T09:20:00Z', lastTurnEndedAt: 1765012500000 });
     const summary = classifyBotWorkspaceTasks(
       [t1, t2, t3],
@@ -757,22 +780,21 @@ describe('BotSidebarNestedTasks', () => {
     expect(container.innerHTML).not.toContain('border-l');
 
     const rows = screen.getAllByTestId('bot-nested-task-row');
-    expect(rows.map((el) => el.getAttribute('data-task-status'))).toEqual(['pending', 'running']);
-    expect(screen.queryByText('Settled summary')).toBeNull();
+    expect(rows.map((el) => el.getAttribute('data-task-status'))).toEqual(['pending', 'pending', 'running']);
 
-    fireEvent.click(screen.getByText('Fix checkout button'));
+    fireEvent.click(screen.getByText('Continue reviewing the draft'));
     expect(h.navigate).not.toHaveBeenCalled();
     expect(h.openBotGlanceTab).toHaveBeenCalledWith(
       expect.objectContaining({
         sessionId: 'root-s1',
-        selectedTaskId: 't-1',
+        selectedTaskId: 't-2',
       }),
     );
   });
 
   it('returns null when all partner tasks are settled (idle partner remains a single clean row)', () => {
     const botWorkspace = '/Users/chris/.config/Cindy/owners/owner-1/bots/bot-1/workspace';
-    const settled = makeSession({ id: 't-settled', title: 'Old done task', workingDir: botWorkspace, userSendAt: '2026-12-01T09:00:00Z', lastTurnEndedAt: 1764580000000 });
+    const settled = makeSession({ id: 't-settled', title: 'Old done task', status: 'archived', workingDir: botWorkspace, userSendAt: '2026-12-01T09:00:00Z', lastTurnEndedAt: 1764580000000 });
     const summary = classifyBotWorkspaceTasks([settled], new Set(), new Map(), new Map(), () => null);
 
     const { container } = render(

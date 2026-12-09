@@ -2,6 +2,13 @@ import { composerSlashInvocationName, leadingSlashInvocation } from '@cindy/make
 import { resolvePermissionModeForOptions } from '@cindy/maker-shared/permission-mode';
 import { buildComposerPaletteCacheKey } from './composerPaletteCache';
 import { deviceDisplayName } from '@/device-link/deviceName';
+import { isSharedTaskPeer, type PresenceSnapshot } from '@cindy/device-link';
+import {
+  compareDevicesByName,
+  isCindyApp,
+  isControllableDevice,
+  isMobilePlatform,
+} from '@cindy/maker-shared/device-list';
 import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
 import { modelNeedsReselection } from './modelReselection';
 import { stripTrailingPathSeparators } from '@cindy/maker-shared/path-text';
@@ -252,6 +259,67 @@ export function parseNewSessionDeviceOptions(
     ...readNewSessionDeviceOptionsParam(value),
     ...(fallback ? [fallback] : []),
   ]);
+}
+
+export function mergeLiveNewSessionDeviceOptions(input: {
+  routeOptions: readonly NewSessionDeviceOption[];
+  presenceSnapshots: readonly PresenceSnapshot[];
+  revokedDeviceIds?: ReadonlySet<string>;
+  selfDeviceId?: string | null;
+  pinnedDeviceIds?: readonly (string | null | undefined)[];
+}): NewSessionDeviceOption[] {
+  const pinned = new Set<string>();
+  for (const id of input.pinnedDeviceIds ?? []) {
+    const trimmed = id?.trim();
+    if (trimmed) pinned.add(trimmed);
+  }
+  const revoked = input.revokedDeviceIds ?? new Set<string>();
+  const selfId = input.selfDeviceId?.trim() || null;
+  const snapshotsById = new Map<string, PresenceSnapshot>();
+  for (const snap of input.presenceSnapshots) {
+    const id = snap.deviceId.trim();
+    if (id) snapshotsById.set(id, snap);
+  }
+  const isControllablePeer = (snap: PresenceSnapshot): boolean => {
+    const id = snap.deviceId.trim();
+    if (!id || id === selfId || isSharedTaskPeer(id)) return false;
+    return isCindyApp(snap.app) && !isMobilePlatform(snap.platform || null);
+  };
+  const isLiveControllable = (snap: PresenceSnapshot): boolean => {
+    const id = snap.deviceId.trim();
+    if (!isControllablePeer(snap) || revoked.has(id)) return false;
+    return isControllableDevice({
+      deviceId: id,
+      name: snap.deviceName,
+      platform: snap.platform || null,
+      app: snap.app,
+      online: snap.online,
+      remoteControlEnabled: snap.remoteControlEnabled,
+      busy: snap.busy,
+      lastSeenAt: null,
+      isSelf: false,
+    });
+  };
+  const merged: NewSessionDeviceOption[] = [];
+  const seen = new Set<string>();
+  for (const option of normalizeNewSessionDeviceOptions(input.routeOptions)) {
+    const id = option.deviceId;
+    const snap = snapshotsById.get(id);
+    if (revoked.has(id) && !pinned.has(id)) continue;
+    if (snap && !isLiveControllable(snap) && !pinned.has(id)) continue;
+    const liveName = snap?.deviceName?.trim();
+    const resolvedName = liveName && liveName !== id ? liveName : option.name;
+    merged.push({ deviceId: id, name: deviceDisplayName(id, resolvedName) });
+    seen.add(id);
+  }
+  const additions: NewSessionDeviceOption[] = [];
+  for (const [id, snap] of snapshotsById) {
+    if (seen.has(id)) continue;
+    if (!isLiveControllable(snap) && !(pinned.has(id) && isControllablePeer(snap))) continue;
+    additions.push({ deviceId: id, name: deviceDisplayName(id, snap.deviceName) });
+  }
+  additions.sort(compareDevicesByName);
+  return normalizeNewSessionDeviceOptions([...merged, ...additions]);
 }
 
 export function normalizeNewSessionAgentKind(value: unknown): NewSessionAgentKind | null {

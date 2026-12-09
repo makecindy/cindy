@@ -16136,7 +16136,9 @@
           "telegramOfficialBot": "Telegram 공식 bot"
         },
         "dispatch": {
-          "dirUnmapped": "이 작업의 디렉터리가 더 이상 어떤 프로젝트에도 속하지 않아 이 메시지는 실행되지 않았습니다. 사이드바에서 해당 디렉터리를 프로젝트로 추가한 뒤 다시 보내세요."
+          "dirUnmapped": "이 작업의 디렉터리가 더 이상 어떤 프로젝트에도 속하지 않아 이 메시지는 실행되지 않았습니다. 사이드바에서 해당 디렉터리를 프로젝트로 추가한 뒤 다시 보내세요.",
+          "preparingWorktree": "worktree 준비 중…",
+          "preparingWorktreeProgress": "worktree 준비 중({{percent}}%)…"
         }
       },
       "wecom": {

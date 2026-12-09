@@ -16376,7 +16376,9 @@
           "telegramOfficialBot": "bot oficial de Telegram"
         },
         "dispatch": {
-          "dirUnmapped": "El directorio de esta tarea ya no pertenece a ningún proyecto, así que este mensaje no se ejecutó. Añade su directorio como proyecto en la barra lateral y vuelve a enviarlo."
+          "dirUnmapped": "El directorio de esta tarea ya no pertenece a ningún proyecto, así que este mensaje no se ejecutó. Añade su directorio como proyecto en la barra lateral y vuelve a enviarlo.",
+          "preparingWorktree": "Preparando worktree…",
+          "preparingWorktreeProgress": "Preparando worktree ({{percent}}%)…"
         }
       },
       "wecom": {

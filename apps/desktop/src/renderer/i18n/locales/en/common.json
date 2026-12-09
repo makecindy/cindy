@@ -16220,7 +16220,9 @@
           "telegramOfficialBot": "Telegram official bot"
         },
         "dispatch": {
-          "dirUnmapped": "This task's directory no longer belongs to any project, so this message was not run. Add its directory as a project in the sidebar, then send it again."
+          "dirUnmapped": "This task's directory no longer belongs to any project, so this message was not run. Add its directory as a project in the sidebar, then send it again.",
+          "preparingWorktree": "Preparing worktree…",
+          "preparingWorktreeProgress": "Preparing worktree ({{percent}}%)…"
         }
       },
       "wecom": {
