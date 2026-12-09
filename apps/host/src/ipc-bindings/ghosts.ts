@@ -1,3 +1,8 @@
+import { hostname } from 'node:os';
+import type { PluginUsageSummary } from '../../../desktop/src/shared/pluginUsage.js';
+import { readUsageHistory, readUsageHistorySummary, usageHistoryId, type PluginUsageHistoryItem } from '../../../desktop/src/main/plugin-usage/historyReadCore.js';
+import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
+import type { HostIpcHandlerContext } from './index.js';
 import type { GhostReadmeContent } from '@cindy/plugin-protocol';
 import type {
   GhostControlPointCandidate,
@@ -135,6 +140,14 @@ export const GHOSTS_RESULT_FIELDS: HostIpcResultFields = {
     'result.missingGroups[][]': GHOST_SETUP_STATUS_ITEM_FIELDS,
     'result.reauth[]': GHOST_SETUP_STATUS_ITEM_FIELDS,
   },
+  'ghosts:usage-history': {
+    'result[]': { subjectId: 'required', ghostId: 'required', displayName: 'required', sourceKind: 'required' } satisfies ResultFields<PluginUsageHistoryItem>,
+  },
+  'ghosts:usage-history-summary': {
+    result: { subjectId: 'required', deviceName: 'required', until: 'required', recordingStartedAt: 'required',
+      lastUsedAt: 'required', totalCalls: 'required', callsLast7Days: 'required', recentTasks: 'required' } satisfies ResultFields<PluginUsageSummary>,
+    'result.recentTasks[]': { sessionId: 'required', title: 'required', lastUsedAt: 'required' } satisfies ResultFields<PluginUsageSummary['recentTasks'][number]>,
+  },
   'ghosts:ui-prompts': {
     'result[]': GHOST_UI_PROMPT_FIELDS,
   },
@@ -145,6 +158,13 @@ export const GHOSTS_RESULT_FIELDS: HostIpcResultFields = {
     result: { disabled: 'required' },
   },
 };
+
+function historyDb(ctx: HostIpcHandlerContext) {
+  const snapshot = getCurrentDbClientSnapshot();
+  if (!snapshot || snapshot.userId !== ctx.owner.dataOwnerId) throwIpcError('PRECONDITION_FAILED', 'Plugin usage unavailable');
+  ctx.registerReplyCheck?.(() => getCurrentDbClientSnapshot() === snapshot);
+  return snapshot.client;
+}
 
 export function ghostsIpcBindings(deps: GhostsIpcDeps): Record<string, HostIpcBinding> {
   const service = () => {
@@ -178,6 +198,10 @@ export function ghostsIpcBindings(deps: GhostsIpcDeps): Record<string, HostIpcBi
       service().markUsed(id as string, ctx.owner),
     'ghosts:models:list': async (_args, ctx) =>
       service().listPickerModels(ctx.uiLocale),
+    'ghosts:handoff-folder': ([id, key, identity], ctx) => {
+      if (!ctx.callerDocument) return null;
+      return service().handoffFolder(id as string, key as string, identity as string, ctx.owner, ctx.registerReplyCheck);
+    },
     'ghosts:readme': async ([id, locale]) =>
       service().readReadme(id as string, locale as string | null | undefined),
     'ghosts:reload': async ([id], ctx) =>
@@ -186,6 +210,8 @@ export function ghostsIpcBindings(deps: GhostsIpcDeps): Record<string, HostIpcBi
       service().noteSessionFocused(sessionId as string | null | undefined, ctx.owner, ctx.signal, ctx.callerDocument, ctx.focus),
     'ghosts:setup-status': async ([id], ctx) =>
       service().getSetupStatus(id as string, ctx.uiLocale),
+    'ghosts:usage-history': (_args, ctx) => readUsageHistory(historyDb(ctx)),
+    'ghosts:usage-history-summary': ([id], ctx) => readUsageHistorySummary(historyDb(ctx), usageHistoryId(id), hostname(), Date.now()),
     'ghosts:ui-prompts': async (_args, ctx) =>
       service().listUiPrompts(ctx.uiLocale),
     'ghosts:workdir-prefs': async ([workdir]) =>

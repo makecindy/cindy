@@ -212,7 +212,7 @@ async function resolveSafeDirectorySpellings(
   return [...spellings];
 }
 
-async function removeWorktreeSafeDirectory(
+export async function removeWorktreeSafeDirectory(
   baseRepo: string,
   ...paths: (string | null | undefined)[]
 ): Promise<void> {
@@ -1109,6 +1109,10 @@ function createAbortError(reason?: unknown): Error {
   return err;
 }
 
+export function hasActiveBackgroundCheckout(sessionId: string): boolean {
+  return activeBackgroundCheckouts.has(sessionId);
+}
+
 export async function awaitBackgroundCheckout(sessionId: string): Promise<void> {
   await activeBackgroundCheckouts.get(sessionId)?.done;
 }
@@ -1764,7 +1768,7 @@ async function createWorktreeInner(
   }
 }
 
-export const REMOVAL_PREVIEW_BUDGET_MS = 2_000;
+export const REMOVAL_PREVIEW_BUDGET_MS = 5_000;
 
 export interface RemovalPreviewOptions {
   budgetMs?: number;

@@ -250,7 +250,7 @@ import {
   CONTINUE_AFTER_ERROR_PROMPT,
 } from '../../../shared/interruptedTurn';
 import { CLAUDE_SUBSCRIPTION_OPUS_PLAN_MISMATCH_REASON } from '../../../shared/claudeGatewayError';
-import { refreshPendingAlerts } from '@/hooks/usePendingAlertAttention';
+import { refreshPendingAlerts, useInterruptedAskClientId } from '@/hooks/usePendingAlertAttention';
 import { CredentialSwitchWaitBanner } from '@/components/chat/CredentialSwitchWaitBanner';
 import { UpgradeBanner } from '@/components/chat/UpgradeBanner';
 import { WorktreeRestoreBanner } from '@/components/chat/WorktreeRestoreBanner';
@@ -1443,11 +1443,10 @@ function CCAgentSessionContent({
     if (session?.status === 'deleted') {
       makerChatStore.purgeSession(sessionId);
       splitGroupStore.removeSession(sessionId);
+      exitDeletedSession({ sessionId, ownsWindowRoute });
       if (!ownsWindowRoute) {
         log.info('deleted session navigation ignored by embedded sidebar view', { sessionId });
-        return;
       }
-      exitDeletedSession();
     }
   }, [session?.status, sessionId, exitDeletedSession, ownsWindowRoute]);
   const vendorAuthGate = useVendorAuthGate();
@@ -2686,7 +2685,7 @@ function CCAgentSessionContent({
 
   const unreadFailedScheduleRunIds =
     scheduleSessionInfo?.unreadFailedRunIds ?? EMPTY_UNREAD_FAILED_RUN_IDS;
-  useReadFailedScheduleRuns(unreadFailedScheduleRunIds, viewVisible && historyLoaded, remoteDeviceId ?? undefined);
+  useReadFailedScheduleRuns(unreadFailedScheduleRunIds, viewVisible && historyLoaded, remoteDeviceId ?? undefined, sessionId);
   const currentUnreadFailedRunId =
     scheduleSessionInfo?.latestUnreadFailedRunId ?? unreadFailedScheduleRunIds[0];
   const markCurrentUnreadFailedScheduleRun = useCallback(async (): Promise<boolean> => {
@@ -3104,6 +3103,9 @@ function CCAgentSessionContent({
       remoteTurnActive,
       mainTurnActiveForSession,
     ],
+  );
+  const interruptedAwaitingAskClientId = useInterruptedAskClientId(
+    interruptedFromSession && !turnActiveDeviceId ? sessionId : undefined,
   );
   useEffect(() => {
     if (sessionId && session && !interruptedFromSession) refreshPendingAlerts();
@@ -6120,6 +6122,10 @@ function CCAgentSessionContent({
   ], [pendingQueue, unsentInputs]);
   const queueStopIndex = findStopIndex(visiblePendingQueue);
   const pendingQueueClientIds = useMemo(() => pendingQueue.map((entry) => entry.clientId), [pendingQueue]);
+  const pendingAskUserRequestIds = useMemo(() => {
+    if (!pendingAskUserQueue || pendingAskUserQueue.length === 0) return undefined;
+    return new Set(pendingAskUserQueue.map((question) => question.requestId));
+  }, [pendingAskUserQueue]);
   const pendingAskSourceTarget = useMemo(() => {
     if (!pendingAskUser) return null;
     return findAskQuestionContextTarget(toAskQuestionContextMessages(timelineMessages), {
@@ -6242,6 +6248,7 @@ function CCAgentSessionContent({
               !errorTailMsg &&
               interruptedFromSession &&
               !recoveryPending &&
+              !interruptedAwaitingAskClientId &&
               !error &&
               !credentialSwitchWait &&
               !isStreaming &&
@@ -6434,7 +6441,9 @@ function CCAgentSessionContent({
       focusMessageClientId={focusedMessageTarget?.clientId ?? null}
       focusMessageRequestId={focusedMessageTarget?.requestId ?? 0}
       onJumpToMessage={requestFocusMessage}
+      reopenAskClientId={interruptedAwaitingAskClientId}
       pendingQueueClientIds={pendingQueueClientIds}
+      pendingAskUserRequestIds={pendingAskUserRequestIds}
       forkOrigin={sideChatCreatedAt ? undefined : forkOrigin}
       onOpenForkOrigin={handleOpenForkOrigin}
       isLocalUserSend={isLocalUserSend}

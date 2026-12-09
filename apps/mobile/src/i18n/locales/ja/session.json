@@ -1089,6 +1089,7 @@
     "failures": {
       "gone": "復元用ブランチが存在しないため、アプリ内では復元できません",
       "noWorktree": "このセッションには復元できる worktree がありません",
+      "referencesUnverified": "他のタスクがこの worktree を使用中か確認できませんでした",
       "gitError": "Git がこの worktree を再作成できませんでした",
       "unknown": "不明なエラー"
     },

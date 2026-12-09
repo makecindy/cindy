@@ -1091,6 +1091,7 @@
     "failures": {
       "gone": "Branch pemulihan tidak lagi ada sehingga tidak dapat dipulihkan di aplikasi",
       "noWorktree": "Tugas ini tidak memiliki worktree yang dapat dipulihkan",
+      "referencesUnverified": "Tidak dapat memastikan apakah tugas lain masih menggunakan worktree ini",
       "gitError": "Git tidak dapat membuat ulang worktree ini",
       "unknown": "Kesalahan tidak diketahui"
     },

@@ -8,7 +8,6 @@ import {
 import type { GroupChatAgentService } from '../../../desktop/src/main/maker-ipc/chatServerAgentTools.js';
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import fs from 'node:fs/promises';
 import { formatScheduleUnsupportedMessage } from '@cindy/maker-shared/schedule-errors';
 import type { SchedulerMcpDeps } from '@cindy/mcps';
 import { BUILTIN_TEMPLATES, type CreateScheduleInput, type Schedule, type ScheduleRunner, type SchedulerEvent } from '@cindy/maker-scheduler';
@@ -98,6 +97,7 @@ export interface HostSchedulerPorts extends TaskPorts {
   }): Promise<boolean>;
   scriptBroker: ScriptCapabilityBroker;
   restoreArchivedSessionForSend: Parameters<typeof createScheduledTargetRestorer>[0]['restoreArchivedSessionForSend'];
+  getManagedWorktreeReadinessForSession: Parameters<typeof createScheduledTargetRestorer>[0]['getManagedWorktreeReadinessForSession'];
   teammateProjects?: {
     readModelChain: Parameters<typeof ownTeammateProjectPrimaryModel>[1];
     captureHome(botId: string): Promise<{ assertCurrent(): void } | 'elsewhere' | null>;
@@ -161,10 +161,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
   const restoreScheduledTarget = createScheduledTargetRestorer({
     getSessionRowSnapshotStrict,
     restoreArchivedSessionForSend: ports.restoreArchivedSessionForSend,
-    async getManagedWorktreeReadinessForSession(_id, workingDir) {
-      try { return (await fs.stat(workingDir)).isDirectory() ? 'ready' : 'retry'; }
-      catch { return 'retry'; }
-    },
+    getManagedWorktreeReadinessForSession: ports.getManagedWorktreeReadinessForSession,
   });
   const assertActive = () => {
     if (stopping) throwIpcError('PRECONDITION_FAILED', 'Host scheduler is not ready');
@@ -716,6 +713,10 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         pause: (id: string) => importingCompanionAutomation.run(true, () => scheduler.pause(id)),
         resume: (id: string) => importingCompanionAutomation.run(true, () => scheduler.resume(id)),
       };
+    },
+    getSchedulerIfInitialized() {
+      if (stopping || ports.profileHold()) return null;
+      return host.getSchedulerIfInitialized();
     },
     mcp: {
       getScheduler, listModels, supportsScheduleDesktopNotification, hookScript,

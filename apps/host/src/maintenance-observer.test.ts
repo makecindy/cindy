@@ -458,11 +458,16 @@ test('creator killed after a durable claim loses only its parked child and two r
       exit.then(() => { throw new Error('Launcher exited before its reply'); })]);
     return { child, result, exit };
   };
+  const parkedConnection = once(server, 'connection');
   const creator = start('crash');
   const original = await creator.result;
   const claim = JSON.parse(await fs.readFile(join(profile, 'host-maintenance-launch.json'), 'utf8'));
   assert.deepEqual(claim, { instanceId: original.instanceId, startedAtMs: original.startedAtMs, pid: original.pid });
   assert.equal(await fs.readFile(join(profile, 'probe-events'), 'utf8'), 'arm\n');
+  const [parkedSocket] = await parkedConnection as [Socket];
+  parkedSocket.once('error', (error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ECONNRESET') throw error;
+  });
   creator.child.kill('SIGKILL');
   await creator.exit;
   const successor = start('open');
