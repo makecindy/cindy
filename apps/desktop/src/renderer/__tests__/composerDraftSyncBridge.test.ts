@@ -601,7 +601,7 @@ describe('composerDraftSyncBridge', () => {
       remoteInvoke.mockResolvedValue({ applied: true, revision: 1, draft: null });
       if (mode === 'offline') remoteInvoke.mockRejectedValueOnce(new Error('offline before write'));
       edit('D');
-      if (mode === 'ordinary online') await new Promise(resolve => setTimeout(resolve, 650));
+      if (mode === 'ordinary online') await vi.waitFor(() => expect(remoteInvoke).toHaveBeenCalledTimes(1));
       setRoute(null);
       await vi.waitFor(() => expect(localMutate).toHaveBeenCalledTimes(2));
       if (mode === 'offline') await markRemoteDraftDeviceReconnected('mac-mini');
