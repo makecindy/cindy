@@ -27,7 +27,7 @@ async function transferDirectory(profileDir: string, create: boolean) {
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
   }
   const stat = await fs.lstat(directory, { bigint: true });
-  if (!stat.isDirectory() || await fs.realpath(directory) !== directory) {
+  if (stat.isSymbolicLink() || !stat.isDirectory() || await fs.realpath(directory) !== directory) {
     throwIpcError('PRECONDITION_FAILED', 'Image transfer directory unavailable');
   }
   return { path: directory, stat };
@@ -35,7 +35,9 @@ async function transferDirectory(profileDir: string, create: boolean) {
 
 type TransferDirectory = Awaited<ReturnType<typeof transferDirectory>>;
 
-function privateToCurrentUser(stat: BigIntStats) {
+function canCleanDirectory(stat: BigIntStats) {
+  if (!stat.isDirectory() || stat.isSymbolicLink()) return false;
+  if (process.platform === 'win32') return true;
   const uid = process.getuid?.();
   return uid !== undefined && stat.uid === BigInt(uid) && (stat.mode & 0o7077n) === 0n;
 }
@@ -45,11 +47,9 @@ function sameIdentity(first: BigIntStats, second: BigIntStats) {
 }
 
 async function removeTransfer(directory: TransferDirectory, file: string, expected: BigIntStats, kind: 'created' | 'expired') {
-  const requirePrivate = kind === 'expired' || typeof process.getuid === 'function';
   try {
     const parent = await fs.lstat(directory.path, { bigint: true });
-    if (!parent.isDirectory() || !sameIdentity(directory.stat, parent)
-      || (requirePrivate && !privateToCurrentUser(parent))) {
+    if (!canCleanDirectory(parent) || !sameIdentity(directory.stat, parent)) {
       log.warn('Image transfer directory changed; cleanup deferred');
       return false;
     }
@@ -59,7 +59,7 @@ async function removeTransfer(directory: TransferDirectory, file: string, expect
   }
   try {
     const current = await fs.lstat(file, { bigint: true });
-    if (current.isFile() && current.nlink === 1n && sameIdentity(expected, current)
+    if (!current.isSymbolicLink() && current.isFile() && current.nlink === 1n && sameIdentity(expected, current)
       && (kind === 'created' || (expected.size === current.size && expected.mtimeNs === current.mtimeNs))) {
       await fs.unlink(file);
     }
@@ -76,17 +76,17 @@ export async function cleanExpiredSessionImageTransfers(profileDir: string) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') log.warn('Image transfer directory unavailable; cleanup deferred');
     return;
   }
-  if (!privateToCurrentUser(directory.stat) || directory.stat.ino === 0n) {
+  if (!canCleanDirectory(directory.stat) || directory.stat.ino === 0n) {
     log.warn('Cannot confirm private image transfer directory; cleanup deferred');
     return;
   }
   const cutoff = BigInt(Date.now() - maxAgeMs);
   for await (const entry of await fs.opendir(directory.path)) {
-    if (!entry.isFile() || !transferIdPattern.test(entry.name)) continue;
+    if (entry.isSymbolicLink() || !entry.isFile() || !transferIdPattern.test(entry.name)) continue;
     const file = path.join(directory.path, entry.name);
     try {
       const stat = await fs.lstat(file, { bigint: true });
-      if (stat.isFile() && stat.nlink === 1n && stat.mtimeMs < cutoff
+      if (!stat.isSymbolicLink() && stat.isFile() && stat.nlink === 1n && stat.mtimeMs < cutoff
         && !await removeTransfer(directory, file, stat, 'expired')) return;
     } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
   }

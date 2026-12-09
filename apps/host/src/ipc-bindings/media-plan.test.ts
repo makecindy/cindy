@@ -219,8 +219,7 @@ test('the shared profile holds exact image bytes only until success or error, an
   for (const item of [stale, fresh, 'keep']) await fs.writeFile(path.join(directory, item), 'fixture');
   for (const item of [stale, 'keep']) await fs.utimes(path.join(directory, item), 1, 1);
   await cleanExpiredSessionImageTransfers(profile);
-  const survivors = process.getuid ? [fresh, 'keep'] : [stale, fresh, 'keep'];
-  assert.deepEqual((await fs.readdir(directory)).sort(), survivors.sort());
+  assert.deepEqual((await fs.readdir(directory)).sort(), [fresh, 'keep'].sort());
 });
 
 test('Desktop captures the owner before fetching and refuses to hand over after an account switch', async t => {
@@ -285,4 +284,62 @@ test('handover completion retains a replacement at its former filename', async t
   });
   assert.equal(await fs.readFile(file, 'utf8'), 'replacement');
   assert.deepEqual(await fs.readFile(file + '.original'), image.buffer);
+});
+
+test('successive startups collect abandoned UUID files older than one day', async t => {
+  const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'handover-age-'));
+  t.after(() => fs.rm(profile, { recursive: true, force: true }));
+  const directory = path.join(profile, 'media-handover');
+  await fs.mkdir(directory, { mode: 0o700 });
+  const hoursAgo = (hours: number) => new Date(Date.now() - hours * 3_600_000);
+  const fresh = randomUUID();
+  const keep = randomUUID() + '.part';
+  for (const [name, hours] of [[fresh, 23], [keep, 25]] as const) {
+    const file = path.join(directory, name);
+    await fs.writeFile(file, 'keep');
+    await fs.utimes(file, hoursAgo(hours), hoursAgo(hours));
+  }
+  for (let startup = 0; startup < 2; startup++) {
+    for (let copy = 0; copy < 2; copy++) {
+      const file = path.join(directory, randomUUID());
+      await fs.writeFile(file, 'abandoned');
+      await fs.utimes(file, hoursAgo(25), hoursAgo(25));
+    }
+    await cleanExpiredSessionImageTransfers(profile);
+    assert.deepEqual((await fs.readdir(directory)).sort(), [fresh, keep].sort());
+  }
+});
+
+test('startup leaves a linked handover directory and a linked entry untouched', async t => {
+  const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'handover-links-')));
+  t.after(() => fs.rm(profile, { recursive: true, force: true }));
+  const directory = path.join(profile, 'media-handover');
+  const saved = path.join(profile, 'original');
+  await fs.mkdir(directory, { mode: 0o700 });
+  const id = randomUUID();
+  const target = path.join(saved, id);
+  await fs.writeFile(path.join(directory, id), 'original');
+  await fs.utimes(path.join(directory, id), 1, 1);
+  await fs.rename(directory, saved);
+  const entry = path.join(directory, id);
+  const fileLink = path.join(profile, 'fixture-link');
+  try {
+    await fs.symlink(target, fileLink, 'file');
+    await fs.symlink(saved, directory, process.platform === 'win32' ? 'junction' : 'dir');
+  } catch (error) {
+    if (process.platform !== 'win32' || !['EPERM', 'EACCES'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+    return t.skip('Creating the Windows test symlink requires symlink privileges');
+  }
+  const realpath = t.mock.method(fs, 'realpath');
+  await cleanExpiredSessionImageTransfers(profile);
+  assert.ok(!realpath.mock.calls.some(call => call.arguments[0] === directory));
+  assert.equal((await fs.lstat(directory)).isSymbolicLink(), true);
+  assert.equal(await fs.readFile(target, 'utf8'), 'original');
+  await fs.unlink(directory);
+  await fs.mkdir(directory, { mode: 0o700 });
+  await fs.rename(fileLink, entry);
+  await cleanExpiredSessionImageTransfers(profile);
+  assert.ok(!realpath.mock.calls.some(call => call.arguments[0] === entry));
+  assert.equal((await fs.lstat(entry)).isSymbolicLink(), true);
+  assert.equal(await fs.readFile(target, 'utf8'), 'original');
 });
