@@ -2274,6 +2274,7 @@ export interface SessionChatState {
   errorRetryText: string | null;
   errorCanContinue?: boolean;
   hostProjectionVersion?: AgentInputProjection['hostProjectionVersion'];
+  hostErrorTailRecoveryId?: string;
   errorInstanceId?: string;
   errorPersistId: string | null;
   disposedErrorPersistId: string | null;
@@ -4198,7 +4199,9 @@ function setState(
       || !liveErrorTextMatchesRow(next.error, prev.error, next.errorReason ?? undefined))))) {
     next = { ...next, errorCanContinue: false };
   }
-  if (!next.error && next.errorInstanceId) next = { ...next, errorInstanceId: undefined };
+  if (!next.error && (next.errorInstanceId || next.hostErrorTailRecoveryId)) {
+    next = { ...next, errorInstanceId: undefined, hostErrorTailRecoveryId: undefined };
+  }
   if (prev.error !== next.error || prev.errorInstanceId !== next.errorInstanceId) {
     if (next.error) next = { ...next, sharedTaskRecoveryAcknowledged: undefined };
     _liveErrorEpoch.set(sessionId, (_liveErrorEpoch.get(sessionId) ?? 0) + 1);
@@ -4725,7 +4728,11 @@ function applyInputProjection(
       recoverableError,
       errorRetryText: projection.errorRetryText,
       errorCanContinue: projection.errorCanContinue === true,
-      ...(hostErrorReceiptRequired(projection.sessionId) ? { errorInstanceId: projection.errorInstanceId, hostProjectionVersion: projection.hostProjectionVersion } : {}),
+      ...(hostErrorReceiptRequired(projection.sessionId) ? {
+        errorInstanceId: projection.errorInstanceId,
+        hostProjectionVersion: projection.hostProjectionVersion,
+        hostErrorTailRecoveryId: projection.tailRecovery?.id,
+      } : {}),
       errorPersistId: hostErrorReceiptRequired(projection.sessionId)
         ? (projection.error && projection.errorInstanceId
           ? projection.errorPersistId ?? (s.errorInstanceId === projection.errorInstanceId ? s.errorPersistId : null) : null)
@@ -6132,8 +6139,11 @@ export function handleStreamEvent(
         errorRetryText: derivedRetryText ?? preservedRetryText,
         ...(eventVersion ? { hostProjectionVersion: previousVersion?.host === eventVersion.host && previousVersion.sequence > eventVersion.sequence
           ? previousVersion : eventVersion } : {}),
-        ...(hostErrorReceiptRequired(event.sessionId) ? { errorInstanceId:
-          (event.data as { errorInstanceId?: string } | undefined)?.errorInstanceId } : {}),
+        ...(hostErrorReceiptRequired(event.sessionId) ? {
+          errorInstanceId: (event.data as { errorInstanceId?: string } | undefined)?.errorInstanceId,
+          hostErrorTailRecoveryId: state.errorInstanceId && state.errorInstanceId === errorData?.errorInstanceId
+            ? state.hostErrorTailRecoveryId : undefined,
+        } : {}),
         errorPersistId: hostErrorReceiptRequired(event.sessionId)
           ? (state.errorInstanceId && state.errorInstanceId === errorData?.errorInstanceId ? state.errorPersistId : null) :
           isPlannedUpgradeClose || suppressAutoResumeBroadcastError
@@ -15180,9 +15190,12 @@ function cancelUsageLimitWait(sessionId: string): void {
 
 function clearError(sessionId: string): Promise<boolean> {
   if (!sessionId) return Promise.resolve(false);
-  const disposed = disposeLiveErrorPersist(sessionId);
-  const boundaryOpts = getRemoteInputClearBoundaryOpts(sessionId);
-  runInputProjectionOperation(sessionId, (input) =>
+  const state = sessions.get(sessionId);
+  const expectedTailRecoveryId = hostErrorReceiptRequired(sessionId) && !state?.errorPersistId
+    ? state?.hostErrorTailRecoveryId : undefined;
+  const disposed = expectedTailRecoveryId ? undefined : disposeLiveErrorPersist(sessionId);
+  const boundaryOpts = expectedTailRecoveryId ? { expectedTailRecoveryId } : getRemoteInputClearBoundaryOpts(sessionId);
+  const cleared = runInputProjectionOperation(sessionId, (input) =>
     boundaryOpts ? input.clearError(sessionId, boundaryOpts) : input.clearError(sessionId),
   ).catch((err) => log.warn('clearError failed:', err));
   setState(sessionId, (s) => {
@@ -15208,7 +15221,7 @@ function clearError(sessionId: string): Promise<boolean> {
       errorPersistId: null,
     };
   });
-  return disposed;
+  return disposed ?? cleared.then(() => false);
 }
 
 function retryLastError(
@@ -15218,13 +15231,15 @@ function retryLastError(
 ): Promise<void> {
   if (!sessionId) return Promise.resolve();
   const clickedState = sessions.get(sessionId);
+  const hostReceipt = hostErrorReceiptRequired(sessionId);
+  const expectedTailRecoveryId = hostReceipt && !clickedState?.errorPersistId
+    ? clickedState?.hostErrorTailRecoveryId : undefined;
   const preRetryRecovery = clickedState?.inputRecovery ?? null;
-  const clickedErrorRow = clickedState?.error
+  const clickedErrorRow = clickedState?.error && !expectedTailRecoveryId
     ? clickedState.errorPersistId ?? currentPendingErrorRow(sessionId)
       ?? (hostErrorReceiptRequired(sessionId) ? null : getLiveErrorMessageClientId(clickedState))
     : null;
   const incarnation = sessionIncarnations.get(sessionId);
-  const hostReceipt = hostErrorReceiptRequired(sessionId);
   const dataOwner = getDataOwnerGeneration();
   const preRetryQueueHeadClientId =
     preRetryRecovery?.kind === 'queue-head' ? preRetryRecovery.clientId : null;
@@ -15244,10 +15259,11 @@ function retryLastError(
     ? opts.confirmedRecoveryClientId.trim()
     : undefined;
   const ownerConfirmed = opts?.ownerConfirmed === true && Boolean(confirmedRecoveryClientId);
-  const retryOpts = expected || ownerConfirmed
+  const retryOpts = expected || ownerConfirmed || expectedTailRecoveryId
     ? {
         ...boundaryOpts,
         ...expected,
+        ...(expectedTailRecoveryId ? { expectedTailRecoveryId } : {}),
         ...(ownerConfirmed ? { ownerConfirmed: true, confirmedRecoveryClientId } : {}),
       }
     : boundaryOpts;

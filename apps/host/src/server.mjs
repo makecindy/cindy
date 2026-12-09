@@ -1,6 +1,6 @@
 import { captureSshTaskRequest } from './ipc-bindings/ssh-task-request.ts';
 import { createHostService } from './service.mjs';
-import { isOwnerScopedInputProjection } from './events.mjs';
+import { isOwnerScopedHostEvent } from './events.mjs';
 
 import { createServer } from 'node:http';
 import { WebSocketServer } from 'ws';
@@ -429,18 +429,18 @@ export function createHostServer(input) {
           : undefined;
         const writeEvent = (event, live = false) => {
           const owner = event.ownerStamp;
-          const scopedInputProjection = isOwnerScopedInputProjection(event);
-          const scopedWebProjection = scopedInputProjection && !native;
-          const privateEvent = scopedInputProjection || deps.requiresNativeOwnerEvent?.(event) === true
+          const scopedEvent = isOwnerScopedHostEvent(event);
+          const scopedWebEvent = scopedEvent && !native;
+          const privateEvent = scopedEvent || deps.requiresNativeOwnerEvent?.(event) === true
             || (event.type === 'plugin_push' && event.channel === 'maker:companion-cloud:changed');
-          const current = privateEvent && (native || scopedWebProjection) ? deps.readSessionOwnerStamp?.() : undefined;
+          const current = privateEvent && (native || scopedWebEvent) ? deps.readSessionOwnerStamp?.() : undefined;
           const matchesCurrent = !!current?.dataOwnerId && owner?.dataOwnerId === current.dataOwnerId
             && owner.ownerGeneration === current.ownerGeneration;
-          const matchesSubscription = scopedWebProjection
+          const matchesSubscription = scopedWebEvent
             ? webOwner?.dataOwnerId === current?.dataOwnerId && webOwner?.ownerGeneration === current?.ownerGeneration
             : typeof requestedOwner === 'string' && current?.dataOwnerId === requestedOwner
               && current?.ownerGeneration === requestedGeneration;
-          if (live && versioned && matchesCurrent && !matchesSubscription && (scopedWebProjection
+          if (live && versioned && matchesCurrent && !matchesSubscription && (scopedWebEvent
             || (typeof requestedOwner === 'string' && Number.isSafeInteger(requestedGeneration)))) {
             response.end();
             return;
@@ -453,7 +453,7 @@ export function createHostServer(input) {
             && (isHostGhostMirrorPush(event.channel) || event.channel === HOST_IM_STATUS_INVALIDATED || event.channel === 'maker:goal:status-changed'
               || event.channel === SKILLHUB_PUBLISH_PROGRESS || event.channel === 'worktree:create-progress'))
             ? { type: 'host_event_hidden', seq: event.seq }
-            : scopedWebProjection || (!native && event.type === 'plugin_push' && event.channel === SKILLHUB_LOCAL_STATE_CHANGED)
+            : scopedWebEvent || (!native && event.type === 'plugin_push' && event.channel === SKILLHUB_LOCAL_STATE_CHANGED)
               ? { ...event, ownerStamp: undefined } : event;
           const idLine = event.seq != null ? `id: ${event.seq}\n` : '';
           response.write(`${idLine}data: ${JSON.stringify(visible)}\n\n`);

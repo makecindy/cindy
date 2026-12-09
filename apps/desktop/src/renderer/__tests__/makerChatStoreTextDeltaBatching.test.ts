@@ -4176,6 +4176,29 @@ describe('makerChatStore text delta batching', () => {
     expect(makerChatStore.getSnapshot(SESSION_ID).errorPersistId).toBe('row-b');
   });
 
+  it.each(['native', 'coordinator'] as const)('dismisses an unbound %s error through its Host recovery ID', async (source) => {
+    Object.assign(window.electronAPI, { hostClientMode: true });
+    const message = 'ordinary terminal error';
+    const emit = (errorInstanceId: string) => onEvent?.({ sessionId: SESSION_ID,
+      event: { type: 'error', source: 'claude-code', data: { isTerminal: true, message, errorInstanceId } } });
+    onInputProjection?.({ ...projection(SESSION_ID, { error: message }),
+      errorInstanceId: source === 'native' ? 'first' : undefined,
+      tailRecovery: { id: 'first-recovery', action: 'dismiss' },
+    });
+    if (source === 'native') emit('first');
+    expect(makerChatStore.getSnapshot(SESSION_ID)).toMatchObject({ error: message, errorPersistId: null });
+    expect(input.persistTurnErrorDeferred).not.toHaveBeenCalled();
+    const dismissal = makerChatStore.clearError(SESSION_ID);
+    expect(makerChatStore.getSnapshot(SESSION_ID).error).toBeNull();
+    await dismissal;
+    expect(input.clearError).toHaveBeenCalledExactlyOnceWith(SESSION_ID, { expectedTailRecoveryId: 'first-recovery' });
+    emit('second');
+    onErrorPersisted?.({ sessionId: SESSION_ID, persistId: 'row-a', errorInstanceId: 'first' });
+    await flushPromises();
+    expect(makerChatStore.getSnapshot(SESSION_ID)).toMatchObject({ error: message, errorInstanceId: 'second', errorPersistId: null });
+    expect(messageService.dismissError).not.toHaveBeenCalled();
+  });
+
   it.each(['same session', 'new owner generation', 'reopened session'] as const)(
     'keeps a late Host receipt for the clicked error only in the %s',
     async (boundary) => {

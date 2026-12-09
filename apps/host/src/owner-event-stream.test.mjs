@@ -208,7 +208,8 @@ test('rechecks the owner after subscribing and before reporting ready', { timeou
   assert.deepEqual(owner, authoritative);
 });
 
-test('Desktop forwards a stamped input projection only while its owner and subscription agree', { timeout: 5000 }, async t => {
+for (const type of ['input_projection', 'message_created']) {
+test('Desktop fences stamped ' + type + ' to its owner and subscription', { timeout: 5000 }, async t => {
   let owner = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
   let stream;
   let seq = 0;
@@ -220,7 +221,7 @@ test('Desktop forwards a stamped input projection only while its owner and subsc
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => { server.closeAllConnections(); server.close(); });
   const send = event => stream.write('data: ' + JSON.stringify({ ...event, seq: ++seq }) + '\n\n');
-  const project = (label, ownerStamp) => send({ type: 'input_projection', projection: { label }, ownerStamp });
+  const project = (label, ownerStamp) => send({ type, label, projection: { label }, ownerStamp });
   const observed = [];
   const done = Promise.withResolvers();
   const stop = startHostEventBridge({
@@ -231,7 +232,10 @@ test('Desktop forwards a stamped input projection only while its owner and subsc
     onConnectionState: state => {
       if (state.status === 'connected') project('current', owner);
     },
-    onInputProjection: projection => {
+    onInputProjection: deliver,
+    onMessageCreated: deliver,
+  });
+  function deliver(projection) {
       observed.push(projection.label);
       if (projection.label !== 'current') return;
       const previous = owner;
@@ -239,12 +243,12 @@ test('Desktop forwards a stamped input projection only while its owner and subsc
       project('stale-owner-generation', previous);
       project('current-owner-on-stale-subscription', owner);
       send({ type: 'fixture_fence' });
-    },
-  });
+  }
   t.after(stop);
   await done.promise;
   assert.deepEqual(observed, ['current']);
 });
+}
 
 test('reports authorization required when the owner preflight returns 401', { timeout: 5000 }, async t => {
   const server = createHostServer({ token: 'fixture-bearer', instanceId: 'fixture-host', events: createEventHub() });

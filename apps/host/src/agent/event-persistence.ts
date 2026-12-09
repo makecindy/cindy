@@ -41,6 +41,7 @@ export function createHostEventPersistence(deps: {
   getOwner?: () => CurrentDbClientSnapshot | null;
   readOwnerStamp?: () => HostIpcOwnerStamp;
   isCurrent: () => boolean;
+  onTurnErrorQueued?: MessagePersistencePorts["onTurnErrorQueued"];
   bindErrorReceipt?(id: string, instance: string, persistId: string, ownerStamp?: HostIpcOwnerStamp): boolean;
   getOrcaTeam?: () => import("../../../desktop/src/main/maker-ipc/orcaTeamService.js").OrcaTeamService | undefined;
   persistMessage: MessagePersistencePorts["createDbMessage"];
@@ -238,6 +239,7 @@ export function createHostEventPersistence(deps: {
       broadcastMessageRow(sessionId, messageToCamel(row), scope);
       return true;
     },
+    onTurnErrorQueued: deps.onTurnErrorQueued,
     onErrorPersisted: (sessionId, persistId, scope, instance) => {
       const bound = instance && deps.bindErrorReceipt?.(sessionId, instance, persistId, scope?.ownerStamp);
       publish({ type: "error_persisted", sessionId, persistId, ...(bound ? { errorInstanceId: instance } : {}) });

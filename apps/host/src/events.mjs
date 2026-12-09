@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto';
 
 export const MESSAGE_METADATA_REFRESH = Symbol('message metadata refresh');
 
-export function isOwnerScopedInputProjection(event) {
-  return event.type === 'input_projection' && Object.hasOwn(event, 'ownerStamp');
+export function isOwnerScopedHostEvent(event) {
+  return (event.type === 'input_projection' || event.type === 'message_created') && Object.hasOwn(event, 'ownerStamp');
 }
 
 export function createEventHub() {

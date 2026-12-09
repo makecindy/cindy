@@ -2305,7 +2305,9 @@ function installHostClientMode(): boolean {
       }
     },
     onMessageCreated: (event: any) => {
-      sendToAllWindows('local-db:messages:created', { sessionId: event?.sessionId, message: event?.message });
+      const payload = { sessionId: event?.sessionId, message: event?.message };
+      if (isDataOwnerPushStamp(event?.ownerStamp)) sendToAllWindows('local-db:messages:created', payload, event.ownerStamp);
+      else sendToAllWindows('local-db:messages:created', payload);
     },
     onMessageDeleted: event => sendToAllWindows('local-db:messages:deleted', event),
     onErrorPersisted: event => sendToAllWindows('local-db:session:error-persisted', event),

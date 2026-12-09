@@ -14,6 +14,7 @@ import { stampMobileClientOrigin } from '../../../desktop/src/main/maker-ipc/mob
 import { nextHostProjectionVersion } from './turn-error-receipts.ts';
 import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { createTurnExecutor } from './turn-executor.mjs';
+import { dismissHostErrorMessage } from './history.ts';
 import { assertTaskAcceptsInput } from '../../../desktop/src/main/task-migration/moveFence.ts';
 import { assertHostTaskExecutionSupported, isScheduledDeviceAgentTask } from './send-preflight.ts';
 import { hostCoordinatorDeps } from './coordinator-deps.ts';
@@ -636,6 +637,35 @@ export function createInputQueue(deps) {
       });
       state.commands = result;
       return result;
+    }
+    function captureErrorDismissal(id, expectedTailRecoveryId, state, admission) {
+      if (expectedTailRecoveryId === undefined || state.persistenceError || isDeviceLinkInvoke()) return;
+      const handle = coordinator.getProjection(id);
+      if (handle.tailRecovery?.id !== expectedTailRecoveryId) return;
+      const ownerStamp = deps.readOwnerStamp?.();
+      if (!ownerStamp?.dataOwnerId) return;
+      const persistId = executor.reservedErrorRow(id, handle.errorInstanceId, ownerStamp);
+      if (!persistId) return;
+      const holdGeneration = profileHoldGeneration;
+      const clearBoundary = coordinator.getClearBoundaryMs(id);
+      const isDismissalOwnerCurrent = () => isCurrent() && matchesHostIpcOwnerStamp(deps.readOwnerStamp?.(), ownerStamp);
+      const isDismissalCurrent = () => isDismissalOwnerCurrent() && !closing && !ownerStopping && !profileHold
+        && profileHoldGeneration === holdGeneration && states.get(id) === state && !state.deleted && !state.closed
+        && state.admission === admission && coordinator.getClearBoundaryMs(id) === clearBoundary;
+      return async () => {
+        try {
+          await executor.whenTurnErrorPersisted(id, persistId);
+          if (!isDismissalCurrent()) return;
+          await dismissHostErrorMessage(id, persistId, message => {
+            if (isDismissalOwnerCurrent()) deps.hub?.publish({ type: 'message_created', sessionId: id,
+              messageId: message.id, message, ownerStamp });
+          }, undefined, () => {
+            if (!isDismissalCurrent()) throwIpcError('PRECONDITION_FAILED', 'Error dismissal was superseded');
+          });
+        } catch (error) {
+          if (isDismissalCurrent()) log.warn('Host error dismissal did not commit', { sessionId: id, error: errorText(error) });
+        }
+      };
     }
     function parseControlBoundary(id, opts) {
       return {
@@ -1457,24 +1487,33 @@ export function createInputQueue(deps) {
           return api.projection(id);
         });
       },
-      retryLastError: (id, opts) => command(id, async () => {
+      retryLastError: (id, opts) => command(id, async (state, admission) => {
         refuseWhileHeld();
         const expectedTailRecoveryId = requireTailRecoveryGuard(opts);
         if (expectedTailRecoveryId !== undefined && stateFor(id).persistenceError) return api.projection(id);
         const confirmedRecoveryClientId = typeof opts?.confirmedRecoveryClientId === 'string' && opts.confirmedRecoveryClientId.trim().length > 0
           ? opts.confirmedRecoveryClientId.trim() : undefined;
-        return project(await coordinator.retryLastError(id, undefined, undefined, {
+        const dismiss = captureErrorDismissal(id, expectedTailRecoveryId, state, admission);
+        const projection = await coordinator.retryLastError(id, undefined, undefined, {
           ownerConfirmed: opts?.ownerConfirmed === true && Boolean(confirmedRecoveryClientId),
           confirmedRecoveryClientId,
           expectedTailRecoveryId,
           ...(expectedTailRecoveryId === undefined ? {} : { tailRecoveryVisible: () => !stateFor(id).persistenceError }),
-        }));
+        });
+        if (dismiss && projection.error === null && projection.recovery === null) void dismiss();
+        return project(projection);
       }),
-      clearError: (id, opts) => command(id, () => {
-        const expectedTailRecoveryId = requireTailRecoveryGuard(opts);
-        if (expectedTailRecoveryId !== undefined && stateFor(id).persistenceError) return api.projection(id);
-        return project(coordinator.clearError(id, { expectedTailRecoveryId }));
-      }),
+      async clearError(id, opts) {
+        let dismiss;
+        const projection = await command(id, (state, admission) => {
+          const expectedTailRecoveryId = requireTailRecoveryGuard(opts);
+          if (expectedTailRecoveryId !== undefined && state.persistenceError) return api.projection(id);
+          dismiss = captureErrorDismissal(id, expectedTailRecoveryId, state, admission);
+          return project(coordinator.clearError(id, { expectedTailRecoveryId }));
+        });
+        await dismiss?.();
+        return projection;
+      },
       steer(id, item, control, options) {
         assertLearnRevisionAvailable(id);
         const expectedClearBoundary = readExpectedClearBoundary(options);

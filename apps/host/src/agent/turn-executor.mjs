@@ -145,6 +145,13 @@ export function createTurnExecutor(deps) {
     if (!history) {
       history = createHostEventPersistence({ getOwner: deps.getOwner, readOwnerStamp: deps.readOwnerStamp, isCurrent: deps.isCurrent,
         persistMessage: deps.persistMessage, publish: event => deps.hub.publish(event),
+        onTurnErrorQueued: (id, persistId, instance) => {
+          const ownerStamp = deps.readOwnerStamp?.();
+          if (!ownerStamp?.dataOwnerId) return;
+          if (!errorReceipts.reserve(deps.getMaker()?.getSession(id), instance, persistId, ownerStamp)) {
+            errorReceipts.reserve(histories.get(id), instance, persistId, ownerStamp);
+          }
+        },
         bindErrorReceipt: (id, instance, persistId, ownerStamp) => {
           if (!deps.isCurrent()) return false;
           if (errorReceipts.commit(deps.getMaker()?.getSession(id), instance, persistId)) return true;
@@ -1535,6 +1542,8 @@ export function createTurnExecutor(deps) {
     enqueueDurableWrite(id, label, fn) { return historyFor(id).enqueueDurableWrite(label, fn); },
     autoResumeHistory: id => historyFor(id),
     isCoordinatorErrorReceipt: (id, instance) => errorReceipts.has(histories.get(id), instance),
+    reservedErrorRow: (id, instance, ownerStamp) => errorReceipts.reservedRow(deps.getMaker()?.getSession(id), instance, ownerStamp)
+      ?? errorReceipts.reservedRow(histories.get(id), instance, ownerStamp),
     readErrorBinding(id, instance) {
       if (!deps.isCurrent() || !instance) return undefined;
       return errorReceipts.read(deps.getMaker()?.getSession(id), instance) ??

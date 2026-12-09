@@ -6163,16 +6163,17 @@ test('a dispatched user turn records its model, and a changed model adds one mod
   assert.equal(db.db.prepare("SELECT count(*) AS n FROM messages WHERE session_id = 'model-task' AND client_id LIKE 'model-change:%'").get().n, 1);
 });
 
-async function undispatchedFixture(t, failure, beforeErrorWrite) {
+async function undispatchedFixture(t, failure, beforeErrorWrite, readOwnerStamp = getActiveDataOwnerPushStamp) {
   t = lifoCleanup(t);
   const db = await recoveryDatabase(t);
   const h = createHarness({ async persistMessage(id, row, options) {
     if (row.role === 'error') await beforeErrorWrite?.();
     return db.persistMessage(id, row, options);
-  }, getOwner: getCurrentDbClientSnapshot, readOwnerStamp: getActiveDataOwnerPushStamp,
+  }, getOwner: getCurrentDbClientSnapshot, readOwnerStamp,
     readSession: async id => ({ id, status: 'active', agentKind: 'claude-code', model: 'm', workingDir: db.root,
       providerId: 'xd', permissionMode: 'ask', planModeEnabled: false }) });
   t.after(() => h.queue.dispose());
+  if (!failure) return { db, h };
   const create = h.maker.createSession.bind(h.maker);
   h.maker.createSession = async opts => {
     const session = await create(opts);
@@ -6185,6 +6186,63 @@ async function undispatchedFixture(t, failure, beforeErrorWrite) {
     return session;
   };
   return { db, h };
+}
+
+for (const { source, change } of [
+  { source: 'native', change: 'none' },
+  { source: 'coordinator', change: 'none' },
+  { source: 'coordinator', change: 'owner generation' },
+  { source: 'coordinator', change: 'profile hold' },
+]) {
+  test('accepted tail recovery settles the committed ' + source + ' error with boundary ' + change, { timeout: 30_000 }, async t => {
+    const writing = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const cleared = Promise.withResolvers();
+    let generationBump = 0;
+    const readStamp = () => {
+      const stamp = getActiveDataOwnerPushStamp();
+      return { ...stamp, ownerGeneration: stamp.ownerGeneration + generationBump };
+    };
+    const { db, h } = await undispatchedFixture(t, source === 'coordinator' && 'vendor failed', async () => {
+      writing.resolve();
+      await release.promise;
+    }, readStamp);
+    const id = 'dismiss-before-commit';
+    await db.createTask(id);
+    try {
+      if (source === 'native') {
+        await enqueue(h, id, { clientId: 'first', text: 'hello' });
+        const session = h.maker.getSession(id);
+        session.emit({ type: 'error', data: { isTerminal: true, message: 'vendor failed' },
+          sessionTurnGeneration: session.generation, sessionInstanceId: session.instanceId });
+      } else await h.queue.enqueue(id, { clientId: 'first', text: 'hello' });
+      await writing.promise;
+      const before = h.queue.projection(id);
+      assert.equal(before.errorPersistId, null);
+      if (source === 'coordinator') assert.equal(before.errorInstanceId, undefined);
+      assert.deepEqual(db.errorRows(id), []);
+      const invoke = createHostService({ input: h.queue });
+      const stale = await invoke('/api/input/clear-error', { sessionId: id, expectedTailRecoveryId: 'stale' });
+      assert.equal(stale.body.tailRecovery.id, before.tailRecovery.id);
+      t.after(h.onHubEvent(event => {
+        if (event.type === 'input_projection' && event.sessionId === id && event.projection.error === null) cleared.resolve();
+      }));
+      const response = invoke('/api/input/clear-error', { sessionId: id, expectedTailRecoveryId: before.tailRecovery.id });
+      await cleared.promise;
+      assert.equal(h.queue.projection(id).error, null);
+      if (change === 'owner generation') generationBump++;
+      if (change === 'profile hold') h.queue.holdForDesktop('fixture hold');
+      release.resolve();
+      assert.equal((await response).status, 200);
+      const row = db.db.prepare("SELECT content FROM messages WHERE session_id = ? AND role = 'error'").get(id);
+      assert.equal(Boolean(JSON.parse(row.content).dismissed), change === 'none');
+      const updates = h.events.filter(event => event.type === 'message_created' && event.message?.role === 'error');
+      assert.equal(updates.length, change === 'none' ? 1 : 0);
+      if (change === 'none') assert.deepEqual(updates[0].ownerStamp, readStamp());
+    } finally {
+      release.resolve();
+    }
+  });
 }
 
 test('a stored user turn that fails to dispatch exposes only a committed error receipt in Host projections', { timeout: 30_000 }, async t => {

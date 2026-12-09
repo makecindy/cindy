@@ -707,12 +707,12 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
     },
     onError: input.onError,
     onEvent: payload => {
+      if ((payload?.type === 'input_projection' || payload?.type === 'message_created') && Object.hasOwn(payload, 'ownerStamp')) {
+        const owner = input.owner?.();
+        if (!owner?.dataOwnerId || !subscribedOwner || !matchesHostIpcOwnerStamp(payload.ownerStamp, subscribedOwner)
+          || !matchesHostIpcOwnerStamp(payload.ownerStamp, owner)) return;
+      }
       if (payload?.type === 'input_projection') {
-        if (Object.hasOwn(payload, 'ownerStamp')) {
-          const owner = input.owner?.();
-          if (!owner?.dataOwnerId || !subscribedOwner || !matchesHostIpcOwnerStamp(payload.ownerStamp, subscribedOwner)
-            || !matchesHostIpcOwnerStamp(payload.ownerStamp, owner)) return;
-        }
         input.onInputProjection?.(payload.projection);
       } else if (payload?.type === 'interaction_request') {
         input.onInteractionRequest?.({ sessionId: payload.sessionId, request: payload.request });
