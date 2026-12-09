@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { sharedTaskGuestPeer } from '@cindy/device-link';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '@/lib/ccAgent.types';
+import * as sessionService from '@/lib/sessionService';
 import { botTaskLiveDetail, classifyBotWorkspaceTasks, collectGroupAssistantSessions } from '../useBotWorkspaceData';
 import { useTaskSnoozeClock } from '@/features/cc-agent/sidebar/useInboxUnread';
 import { parseQualifiedSessionRef } from '../botFollowScopes';
@@ -483,6 +486,56 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
 });
 
 describe('BotSidebarNestedTasks', () => {
+  it.each(['list', 'avatar'] as const)('restores inbox actions in %s mode without opening the task or affecting working rows', (mode) => {
+    const pending = makeSession({ id: 'pending', title: 'Pending report', userSendAt: '2026-12-06T09:40:00Z', deviceLinkDeviceId: 'other-device', deviceLinkConnectionStatus: 'disconnected' });
+    const running = makeSession({ id: 'running', title: 'Working report', userSendAt: '2026-12-06T09:40:00Z' });
+    const summary = classifyBotWorkspaceTasks([pending, running], new Set(['running']), new Map([['pending', 'done']]), new Map(), () => null);
+    const onCompleteTask = vi.fn();
+    const props = { expanded: true, activeTaskId: null, now: Date.now(), onCompleteTask };
+    render(mode === 'list' ? (
+      <BotSidebarNestedTasks {...props} partnerRoute={null} partnerSelected={false} cloudHome={false} summary={summary} />
+    ) : (
+      <BotIconStripActiveTasks {...props} onToggleExpand={() => {}} entries={summary.sidebarTasks.map(item => ({
+        partnerKey: 'local:bot-1', partnerRoute: null, partnerSelected: false, cloudHome: false, item,
+      }))} />
+    ));
+
+    const pendingRow = screen.getByText('Pending report').closest('[data-task-bucket]')! as HTMLElement;
+    const workingRow = screen.getByText('Working report').closest('[data-task-bucket]')! as HTMLElement;
+    expect(within(pendingRow).getByRole('button', { name: 'ccAgent.sidebar.inbox.snooze' })).toBeTruthy();
+    fireEvent.click(within(pendingRow).getByRole('button', { name: 'ccAgent.sidebar.inbox.complete' }));
+    expect(onCompleteTask).toHaveBeenCalledExactlyOnceWith(pending);
+    expect(h.navigate).not.toHaveBeenCalled();
+    expect(h.openBotGlanceTab).not.toHaveBeenCalled();
+    expect(within(workingRow).queryByRole('button', { name: 'ccAgent.sidebar.inbox.complete' })).toBeNull();
+    expect(within(workingRow).queryByRole('button', { name: 'ccAgent.sidebar.inbox.snooze' })).toBeNull();
+    expect(within(workingRow).getByRole('button', { name: 'bots.workspace.openInMain' })).toBeTruthy();
+  });
+
+  it('uses the existing snooze menu and write target for a local pending task, without exposing shared task writes', async () => {
+    const pending = makeSession({ id: 'local-pending', title: 'Local report', userSendAt: '2026-12-06T09:40:00Z' });
+    const shared = makeSession({ id: 'shared-pending', title: 'Shared report', userSendAt: '2026-12-06T09:40:00Z', deviceLinkDeviceId: sharedTaskGuestPeer('task', 'member', 'other-device'), deviceLinkConnectionStatus: 'connected' });
+    const summary = classifyBotWorkspaceTasks([pending, shared], new Set(), new Map([[pending.id, 'done'], [shared.id, 'done']]), new Map(), () => null);
+    const patch = vi.spyOn(sessionService, 'patchMeta').mockImplementation(async (_id, meta) => ({ ...pending, ...meta } as Session));
+    const onCompleteTask = vi.fn();
+    try {
+      render(<BotSidebarNestedTasks partnerRoute={null} partnerSelected={false} cloudHome={false} summary={summary} expanded activeTaskId={null} now={Date.now()} onCompleteTask={onCompleteTask} />);
+      const localRow = screen.getByText('Local report').closest('[data-task-bucket]')! as HTMLElement;
+      const sharedRow = screen.getByText('Shared report').closest('[data-task-bucket]')! as HTMLElement;
+      expect(within(sharedRow).queryByRole('button', { name: 'ccAgent.sidebar.inbox.complete' })).toBeNull();
+      expect(within(sharedRow).queryByRole('button', { name: 'ccAgent.sidebar.inbox.snooze' })).toBeNull();
+      const user = userEvent.setup();
+      await user.click(within(localRow).getByRole('button', { name: 'ccAgent.sidebar.inbox.snooze' }));
+      await user.click(screen.getByRole('menuitem', { name: 'ccAgent.sidebar.inbox.indefinite' }));
+      expect(patch).toHaveBeenCalledExactlyOnceWith(pending.id, { snoozedUntil: expect.any(String) }, { kind: 'local' });
+      expect(onCompleteTask).not.toHaveBeenCalled();
+      expect(h.navigate).not.toHaveBeenCalled();
+      expect(h.openBotGlanceTab).not.toHaveBeenCalled();
+    } finally {
+      patch.mockRestore();
+    }
+  });
+
   it('renders only active Inbox sidebarTasks (inbox + working) without a redundant home-chat row, and opens tasks in Level-2', () => {
     const botWorkspace = '/Users/alice/.config/Cindy/owners/owner-1/bots/bot-1/workspace';
     const t1 = makeSession({ id: 't-1', title: 'Fix checkout button', agentKind: 'cc', workingDir: botWorkspace, userSendAt: '2026-12-06T09:40:00Z' });

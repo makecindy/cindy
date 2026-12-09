@@ -514,7 +514,7 @@ describe('Host copies of desktop expressions', () => {
   it('starts a live generated-image delivery with the desktop function, line for line', () => {
     const signature = 'function deliverCodexGeneratedImage(sessionId: string, event: AgentEvent): Promise<readonly AgentEvent[]> {';
     const desktop = between(read(path.join(desktopMain, 'maker-ipc/register.ts')), signature, '\nfunction broadcastSyntheticToolEvent(');
-    const host = between(read(path.join(hostAgent, 'generated-images.ts')), signature, 'return { delivery, deliverCodexGeneratedImage };');
+    const host = between(read(path.join(hostAgent, 'generated-images.ts')), signature, '\n  function retry(');
     assert.ok(desktop.split('\n').length > 8);
     expect(host, 'compare apps/host/src/agent/generated-images.ts with register.ts deliverCodexGeneratedImage '
       + '(release table section 7, item 32)').toBe(desktop.replaceAll('generatedImageDelivery.start(', 'delivery.start('));
