@@ -18,6 +18,7 @@ import { modelCatalogKey } from '../../../../shared/controlledModelCatalog';
 import {
   calibrateDraftModel,
   filterHealthyDraftProviders,
+  isFallbackOnlyDefaultProvider,
   pickDraftProviderForModel,
   resolveDraftFastProviderId,
   resolveDraftProviderForModel,
@@ -538,6 +539,7 @@ describe('new task model resolves against the catalog it will use', () => {
       calibrateDraftModel,
       chatEligibleSourcesForModel,
       filterHealthyDraftProviders,
+      isFallbackOnlyDefaultProvider,
       pickDraftProviderForModel,
       isModelEnabled: () => true,
       sshCodexDraftHostId: null,
@@ -577,6 +579,20 @@ describe('new task model resolves against the catalog it will use', () => {
       rememberedModel: 'shared-model',
     });
     expect(result.model).toBe('shared-model');
+  });
+
+  it.each([false, true])('keeps remembered xAI on the target only when chosen by the user (%s)', (rememberedChosenByUser) => {
+    const result = calibrate({
+      targetProviders: [providerWithModel('xai', 'grok-4.6'), providerWithModel('shared-source', 'shared-model')],
+      localProviders: [providerWithModel('local-source', 'local-model')],
+      draftModel: 'local-model',
+      rememberedModel: 'grok-4.6',
+      rememberedProviderId: 'xai',
+      rememberedChosenByUser,
+    });
+    expect(result).toEqual(rememberedChosenByUser
+      ? { model: 'grok-4.6', providerId: 'xai' }
+      : { model: 'shared-model', providerId: 'shared-source' });
   });
 
   it('yields an automatically seeded source that failed discovery to a healthy source', () => {

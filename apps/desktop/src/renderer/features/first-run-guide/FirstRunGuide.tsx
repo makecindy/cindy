@@ -30,6 +30,7 @@ import { canAccessBillingSettings } from '@/components/settings/billingVisibilit
 import { estimateMinutes, useFormatSize } from '@/components/settings/SessionImportSection';
 import { useProviderSubscriptionCard } from '@/components/settings/useProviderSubscriptionCard';
 import { Badge } from '@/components/ui/badge';
+import { openNewTaskEntry } from '@/features/cc-agent/lib/newTaskEntry';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
@@ -375,7 +376,7 @@ function FirstRunGuideBody({
 
   const finish = () => {
     closeFirstRunGuide();
-    navigate('/cc-agent/new');
+    openNewTaskEntry(navigate);
   };
 
   const openImportedSession = (sessionId: string) => {
