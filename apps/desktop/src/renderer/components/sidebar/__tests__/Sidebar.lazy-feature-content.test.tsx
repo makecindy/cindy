@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { useContext, useMemo, type ReactNode } from 'react';
+import { useMemo, type ReactNode } from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -11,7 +11,6 @@ import {
 } from '@/features/feature-context';
 import type { SidebarPeekState } from '@/hooks/useSidebarPeek';
 import { Sidebar } from '../Sidebar';
-import { SidebarOverlayVisibilityContext } from '../sidebarOverlayVisibility';
 
 const mocks = vi.hoisted(() => ({
   isSecondaryWindow: true,
@@ -54,8 +53,7 @@ vi.mock('@/components/title-bar/ChromeIconButton', () => ({
 }));
 
 function UpperProbe() {
-  const showOverlays = useContext(SidebarOverlayVisibilityContext);
-  return <div data-testid="sidebar-upper">{showOverlays ? 'Overlays visible' : 'Overlays hidden'}</div>;
+  return <div data-testid="sidebar-upper" />;
 }
 
 function RegisterUpper({ ownsTopNav = false }: { ownsTopNav?: boolean }) {
@@ -98,22 +96,22 @@ describe('Sidebar secondary-window lazy feature content', () => {
     mocks.isSecondaryWindow = true;
   });
 
-  it('hides overlays while the main sidebar closes and restores eligibility when docked', () => {
+  it('marks the closing drawer even when the main sidebar keeps task content mounted', () => {
     mocks.isSecondaryWindow = false;
     const view = render(<Harness isCollapsed peekState="peeking" />);
     const upper = screen.getByTestId('sidebar-upper');
-    expect(upper.textContent).toBe('Overlays visible');
+    const sidebar = screen.getByRole('complementary');
+    expect(sidebar.hasAttribute('data-sidebar-peek-closing')).toBe(false);
 
     view.rerender(<Harness isCollapsed peekState="peekClosing" />);
-    expect(upper.textContent).toBe('Overlays hidden');
+    expect(sidebar.hasAttribute('data-sidebar-peek-closing')).toBe(true);
     view.rerender(<Harness isCollapsed />);
     expect(screen.getByTestId('sidebar-upper')).toBe(upper);
-    expect(upper.textContent).toBe('Overlays hidden');
+    expect(sidebar.getAttribute('aria-hidden')).toBe('true');
 
     view.rerender(<Harness isCollapsed={false} peekState="pinning" />);
-    expect(upper.textContent).toBe('Overlays visible');
-    view.rerender(<Harness isCollapsed={false} />);
-    expect(upper.textContent).toBe('Overlays visible');
+    expect(sidebar.hasAttribute('data-sidebar-peek-closing')).toBe(false);
+    expect(sidebar.getAttribute('aria-hidden')).toBe('false');
   });
 
   it('does not mount hidden task-list content until a secondary sidebar expands', () => {

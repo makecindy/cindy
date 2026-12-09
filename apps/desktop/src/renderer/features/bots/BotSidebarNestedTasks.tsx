@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useState, type MouseEvent } from 'react';
+import { useCallback, useLayoutEffect, useState, type MouseEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowUpRight, Check, ChevronDown, ChevronRight, Users } from 'lucide-react';
 import { isSharedTaskPeer } from '@cindy/device-link';
@@ -6,7 +6,6 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
-import { SidebarOverlayVisibilityContext } from '@/components/sidebar/sidebarOverlayVisibility';
 import { Tip } from '@/components/ui/tooltip';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { useSessionLifecycleActions } from '@/features/cc-agent/hooks/useSessionLifecycleActions';
@@ -77,9 +76,20 @@ function NestedTaskRowActions({ item, isActive, onCompleteTask, onOpen }: {
 }
 
 interface NestedTaskContextMenuState {
+  anchor: HTMLDivElement;
   item: BotWorkspaceTaskItem;
   x: number;
   y: number;
+}
+
+function isTaskMenuAnchorAvailable(anchor: HTMLDivElement): boolean {
+  if (!anchor.isConnected || anchor.closest('[hidden], [aria-hidden="true"], [inert], [data-sidebar-peek-closing]')) {
+    return false;
+  }
+  if (typeof anchor.checkVisibility === 'function' && !anchor.checkVisibility({ visibilityProperty: true })) {
+    return false;
+  }
+  return anchor.ownerDocument.defaultView?.getComputedStyle(anchor).pointerEvents !== 'none';
 }
 
 function NestedTaskContextMenu({
@@ -97,17 +107,24 @@ function NestedTaskContextMenu({
   const { confirm } = useConfirmDialog();
   const { patchLocal } = useCCSessions({ includeArchived: 'all' });
   const { runSessionAction } = useSessionLifecycleActions({ includeArchived: 'all' });
-  const sidebarAllowsOverlays = useContext(SidebarOverlayVisibilityContext);
-
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!state) return;
-    if (!sidebarAllowsOverlays) {
+    const { anchor } = state;
+    if (!isTaskMenuAnchorAvailable(anchor)) {
       onClose();
       return;
     }
+    const observer = new MutationObserver(() => {
+      if (!isTaskMenuAnchorAvailable(anchor)) onClose();
+    });
+    for (let node: HTMLElement | null = anchor; node; node = node.parentElement) {
+      observer.observe(node, {
+        attributeFilter: ['hidden', 'aria-hidden', 'inert', 'data-sidebar-peek-closing', 'class', 'style'],
+        childList: true,
+      });
+    }
     const onPointerDown = (event: PointerEvent) => {
-      const target = event.target as HTMLElement | null;
-      if (target?.closest('[data-testid="bot-nested-task-context-menu"]')) return;
+      if (event.target instanceof Element && event.target.closest('[data-testid="bot-nested-task-context-menu"]')) return;
       onClose();
     };
     const onKeyDown = (event: KeyboardEvent) => {
@@ -116,13 +133,14 @@ function NestedTaskContextMenu({
     window.addEventListener('pointerdown', onPointerDown, true);
     window.addEventListener('keydown', onKeyDown);
     return () => {
+      observer.disconnect();
       window.removeEventListener('pointerdown', onPointerDown, true);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [onClose, sidebarAllowsOverlays, state]);
+  }, [onClose, state]);
 
-  if (!state || !sidebarAllowsOverlays) return null;
-  const { item, x, y } = state;
+  if (!state) return null;
+  const { anchor, item, x, y } = state;
   const session = item.session;
   const isPinned = Boolean(session.pinnedAt);
   const remoteBlocked = Boolean(
@@ -183,6 +201,11 @@ function NestedTaskContextMenu({
       role="menu"
       data-testid="bot-nested-task-context-menu"
       data-sidebar-peek-keepalive="true"
+      onClickCapture={(event) => {
+        if (isTaskMenuAnchorAvailable(anchor)) return;
+        event.stopPropagation();
+        onClose();
+      }}
       style={{ left, top }}
       className="fixed z-dropdown w-48 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] p-1 shadow-[shadow:var(--shadow-menu)]"
     >
@@ -350,10 +373,10 @@ export function BotSidebarNestedTasks({
     });
   };
 
-  const handleRowContextMenu = (event: MouseEvent, item: BotWorkspaceTaskItem) => {
+  const handleRowContextMenu = (event: MouseEvent<HTMLDivElement>, item: BotWorkspaceTaskItem) => {
     event.preventDefault();
     event.stopPropagation();
-    setContextMenu({ item, x: event.clientX, y: event.clientY });
+    setContextMenu({ anchor: event.currentTarget, item, x: event.clientX, y: event.clientY });
   };
 
   const canOpenGlanceOverview = Boolean(bot && partnerSessionId && partnerRoute && !rightSidebarHost?.isDetached?.());
@@ -609,7 +632,7 @@ export function BotIconStripActiveTasks({
               onContextMenu={(event) => {
                 event.preventDefault();
                 event.stopPropagation();
-                setContextMenu({ item, x: event.clientX, y: event.clientY });
+                setContextMenu({ anchor: event.currentTarget, item, x: event.clientX, y: event.clientY });
               }}
               onDragStart={(event) =>
                 startSessionDrag(event, {

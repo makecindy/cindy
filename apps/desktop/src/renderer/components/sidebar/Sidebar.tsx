@@ -13,7 +13,6 @@ import { ConversationSearchProvider } from '@/features/cc-agent/sidebar/conversa
 import { isSecondaryWindow } from '@/lib/secondaryWindow';
 import { CHROME_ACTIONS_GEOMETRY } from '@/components/layout/chromeActionsGeometry';
 import { SidebarTopNav } from './SidebarTopNav';
-import { SidebarOverlayVisibilityContext } from './sidebarOverlayVisibility';
 import { InboxUnreadReporter } from '@/hooks/useTaskListMode';
 import { TaskListModeToggle } from './TaskListModeToggle';
 import { PluginUiSidebarSections, type PluginUiEntry } from '@/cindy-brain/PluginUiContributions';
@@ -113,6 +112,7 @@ export function Sidebar({
       {...(isPeek ? peekDrawerProps : undefined)}
       aria-label={t('sidebar.ariaLabel')}
       aria-hidden={isContentHidden}
+      data-sidebar-peek-closing={peekState === 'peekClosing' ? 'true' : undefined}
       className={cn(
         'flex flex-col bg-sidebar overflow-hidden',
         isPeek
@@ -188,9 +188,7 @@ export function Sidebar({
                 resetKey={contentErrorResetKey ?? (isRail ? 'rail' : 'full')}
                 compact
               >
-                <SidebarOverlayVisibilityContext.Provider value={!isContentHidden && peekState !== 'peekClosing'}>
-                  <InboxUnreadReporter.Provider value={setInboxUnread}>{upperContent}</InboxUnreadReporter.Provider>
-                </SidebarOverlayVisibilityContext.Provider>
+                <InboxUnreadReporter.Provider value={setInboxUnread}>{upperContent}</InboxUnreadReporter.Provider>
               </SectionErrorBoundary>
             </div>
             {!!pluginSections?.length && !isRail && (!isCollapsed || isPeek) &&

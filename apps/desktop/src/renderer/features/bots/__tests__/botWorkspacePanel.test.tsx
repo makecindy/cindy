@@ -8,7 +8,6 @@ import type { Session } from '@/lib/ccAgent.types';
 import * as sessionService from '@/lib/sessionService';
 import { botTaskLiveDetail, classifyBotWorkspaceTasks, collectGroupAssistantSessions } from '../useBotWorkspaceData';
 import { useTaskSnoozeClock } from '@/features/cc-agent/sidebar/useInboxUnread';
-import { SidebarOverlayVisibilityContext } from '@/components/sidebar/sidebarOverlayVisibility';
 import { PEEK_CLOSE_ANIM_MS, PEEK_CLOSE_GRACE_MS, PEEK_OPEN_DELAY_MS, useSidebarPeek } from '@/hooks/useSidebarPeek';
 import { parseQualifiedSessionRef } from '../botFollowScopes';
 import { isTabKindDetachable } from '@/features/right-sidebar/registry';
@@ -494,17 +493,16 @@ describe('BotSidebarNestedTasks', () => {
     { mode: 'avatar', keepMounted: true },
     { mode: 'list', keepMounted: false },
     { mode: 'avatar', keepMounted: false },
-  ])('keeps the $mode task menu usable during peek and dismisses it on close (keepMounted=$keepMounted)', ({ mode, keepMounted }) => {
+  ])('keeps the $mode task menu usable during peek and dismisses it on close (keepMounted=$keepMounted)', async ({ mode, keepMounted }) => {
     function PeekSidebar({ children }: { children: ReactNode }) {
       const { triggerProps, drawerProps, isPeekVisible, peekState } = useSidebarPeek({ isCollapsed: true, enabled: true });
       return (
         <>
           <button type="button" {...triggerProps}>Show sidebar</button>
           {keepMounted || isPeekVisible ? (
-            <aside hidden={!isPeekVisible} {...(isPeekVisible ? drawerProps : undefined)}>
-              <SidebarOverlayVisibilityContext.Provider value={peekState === 'peeking'}>
-                {children}
-              </SidebarOverlayVisibilityContext.Provider>
+            <aside hidden={!isPeekVisible} data-sidebar-peek-closing={peekState === 'peekClosing' ? 'true' : undefined}
+              {...(isPeekVisible ? drawerProps : undefined)}>
+              {children}
             </aside>
           ) : null}
         </>
@@ -553,7 +551,7 @@ describe('BotSidebarNestedTasks', () => {
 
       openMenu();
       fireEvent.pointerMove(document.body);
-      act(() => vi.advanceTimersByTime(PEEK_CLOSE_GRACE_MS));
+      await act(async () => vi.advanceTimersByTime(PEEK_CLOSE_GRACE_MS));
       expect(screen.queryByRole('menu')).toBeNull();
       act(() => vi.advanceTimersByTime(PEEK_CLOSE_ANIM_MS));
       expect(screen.queryByRole('button', { name: /Pending report/ })).toBeNull();
@@ -566,6 +564,39 @@ describe('BotSidebarNestedTasks', () => {
       expect(screen.getByRole('menu')).toBeTruthy();
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it.each(['list', 'avatar'] as const)('closes the %s task menu when its task row is hidden or removed', async (mode) => {
+    const task = makeSession({ id: 'hidden-menu', title: 'Pending report', userSendAt: '2026-12-06T09:40:00Z' });
+    const other = makeSession({ id: 'other-task', title: 'Other report', userSendAt: '2026-12-06T09:40:00Z' });
+    const summary = classifyBotWorkspaceTasks([task, other], new Set(), new Map([[task.id, 'done'], [other.id, 'done']]), new Map(), () => null);
+    const withoutTask = { ...summary, sidebarTasks: summary.sidebarTasks.filter(({ session }) => session.id !== task.id) };
+    const now = Date.now();
+    const tree = ({ hidden = false, expanded = true, source = summary } = {}) => (
+      <div hidden={hidden}>
+        {mode === 'list' ? (
+          <BotSidebarNestedTasks partnerRoute={null} partnerSelected={false} cloudHome={false} summary={source}
+            activeTaskId={null} expanded={expanded} now={now} />
+        ) : (
+          <BotIconStripActiveTasks entries={source.sidebarTasks.map(item => ({
+            partnerKey: 'local:bot-1', partnerRoute: null, partnerSelected: false, cloudHome: false, item,
+          }))} activeTaskId={null} expanded={expanded} now={now} onToggleExpand={() => {}} />
+        )}
+      </div>
+    );
+    const { rerender } = render(tree());
+    const openMenu = () => {
+      fireEvent.contextMenu(screen.getByRole('button', { name: /Pending report/ }));
+      expect(screen.getByRole('menu')).toBeTruthy();
+    };
+
+    for (const changes of [{ hidden: true }, { expanded: false }, { source: withoutTask }]) {
+      openMenu();
+      await act(async () => rerender(tree(changes)));
+      expect(screen.queryByRole('menu')).toBeNull();
+      await act(async () => rerender(tree()));
+      expect(screen.queryByRole('menu')).toBeNull();
     }
   });
 
