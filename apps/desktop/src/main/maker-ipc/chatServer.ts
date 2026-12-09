@@ -822,7 +822,10 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   const inFlightEditPatches = new Map<string, Map<Promise<void>, string>>();
   type ManualContinueSource = { messageId: string; revision?: number };
   const inFlightManualContinues = new Map<string, Set<Promise<ManualContinueSource | undefined>>>();
-  const manualContinuedRevisions = new Map<string, number>();
+  const handledEditRerunRevisions = new Map<string, number>();
+  const markEditRerunHandled = (key: string, revision: number) => {
+    if (revision > (handledEditRerunRevisions.get(key) ?? 0)) handledEditRerunRevisions.set(key, revision);
+  };
   const latestObservedEditRevisions = new Map<string, number>();
   const roomEditStopGenerations = new Map<string, number>();
   const messageEditStopGenerations = new Map<string, number>();
@@ -2864,9 +2867,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     trackAutoContinueRoom,
     onManualContinue: (roomId, sourceMessageId, revision) => {
       if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision <= 0) return;
-      const key = messageEditKey(roomId, sourceMessageId);
-      const prev = manualContinuedRevisions.get(key) ?? 0;
-      if (revision > prev) manualContinuedRevisions.set(key, revision);
+      markEditRerunHandled(messageEditKey(roomId, sourceMessageId), revision);
       for (const [pendingKey, entry] of pendingEditReruns) {
         if (
           entry.room === roomId
@@ -3377,13 +3378,12 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         const runPendingEditRerun = async (
           continueOpId: string,
           targetRev: number,
-          stopGen: { room: number; message: number },
+          needsExecutionCheck = true,
         ) => {
           const isRerunSuperseded = () => {
-            if ((roomEditStopGenerations.get(room) ?? 0) !== stopGen.room) return true;
-            if ((messageEditStopGenerations.get(msgKey) ?? 0) !== stopGen.message) return true;
+            if (stoppedSinceCheck()) return true;
             if ((latestObservedEditRevisions.get(msgKey) ?? 0) > targetRev) return true;
-            if ((manualContinuedRevisions.get(msgKey) ?? 0) >= targetRev) return true;
+            if ((handledEditRerunRevisions.get(msgKey) ?? 0) >= targetRev) return true;
             const entry = pendingEditReruns.get(rerunKey);
             if (!entry || entry.continueOpId !== continueOpId || entry.targetRevision !== targetRev) return true;
             const cached = history()?.cachedMessages<Message>(room).find(m => m.id === i.messageId);
@@ -3396,7 +3396,6 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
           const deadline = Date.now() + 12_000;
           const delays = [150, 250, 400, 500];
           let attempt = 0;
-          let reconcileBeforeRetry = false;
           let rerun: 'restarted' | 'stop_timeout' | 'blocked_by_plan' | 'failed' | 'skipped' = 'stop_timeout';
           while (current()) {
             while (current()) {
@@ -3424,13 +3423,13 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
             let waitMs = 0;
             let done = false;
             try {
-              if (reconcileBeforeRetry) {
+              if (needsExecutionCheck) {
                 const executions = await api<Execution[]>(`/conversations/${room}/executions`);
                 if (executions.some(e => matchesExecution(e) && !activeEntry.knownExecutionIds.has(e.id))) {
                   rerun = 'skipped';
                   break;
                 }
-                reconcileBeforeRetry = false;
+                needsExecutionCheck = false;
                 continue;
               }
               continueDone = Promise.withResolvers<void>();
@@ -3498,7 +3497,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
               }
             }
             if (done) break;
-            reconcileBeforeRetry = true;
+            needsExecutionCheck = true;
             await new Promise(resolve => setTimeout(resolve, waitMs));
           }
           if (!current() && rerun !== 'restarted') rerun = 'skipped';
@@ -3544,7 +3543,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
           changed(room);
           if (currentRevision > i.expectedRevision && built.ok && built.unchanged) {
             if (i.rerunIfActive === false) {
-              if (currentRevision === i.expectedRevision + 1) {
+              if (currentRevision === i.expectedRevision + 1 && latestObservedEditRevisions.get(msgKey) === currentRevision) {
                 const continuations = atStopRequest.concat(inFlightContinuations(currentRevision));
                 const preContinueExecutionIds = baselineAtStopRequest ?? uncertainContinueBaseline(currentRevision);
                 if ((continuations.length || preContinueExecutionIds) && !pendingEditStops.has(rerunKey)) {
@@ -3553,7 +3552,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
                   });
                 }
                 retirePlanning(room, i.messageId);
-                cancelMessagePendingEditReruns(room, i.messageId);
+                markEditRerunHandled(msgKey, currentRevision);
+                retirePendingEditReruns(room, i.messageId, currentRevision + 1);
                 const stop = pendingEditStops.get(rerunKey);
                 if (stop?.revision === currentRevision && await stop.appliesToSource) {
                   const executions = await api<Execution[]>(`/conversations/${room}/executions`);
@@ -3588,11 +3588,11 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
                 const executions = await api<Execution[]>(`/conversations/${room}/executions`);
                 if (inFlightContinuations(currentRevision).length) continue;
                 if (!current() || stoppedSinceCheck() || pendingEditReruns.get(rerunKey) !== pending
-                  || (manualContinuedRevisions.get(msgKey) ?? 0) >= currentRevision
+                  || (handledEditRerunRevisions.get(msgKey) ?? 0) >= currentRevision
                   || executions.some(e => matchesExecution(e) && !pending.knownExecutionIds.has(e.id))) break;
                 pending.phase = 'waiting_stop';
                 executionCore.checkRoomLeases(room);
-                const rerun = await runPendingEditRerun(pending.continueOpId, currentRevision, stopGenAtCheck);
+                const rerun = await runPendingEditRerun(pending.continueOpId, currentRevision, false);
                 if (pendingEditReruns.get(rerunKey) === pending) pendingEditReruns.delete(rerunKey);
                 return { ok: true, revision: currentRevision, unchanged: true, rerun };
               }
@@ -3627,7 +3627,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
           for (const [key, entry] of pendingEditReruns) {
             if (entry.room !== room || entry.messageId !== i.messageId || entry.targetRevision !== currentRevision
               || entry.phase === 'continuing') continue;
-            if (entry.patchInFlight || ((manualContinuedRevisions.get(msgKey) ?? 0) < currentRevision
+            if (entry.patchInFlight || ((handledEditRerunRevisions.get(msgKey) ?? 0) < currentRevision
               && !executions.some(e => !entry.knownExecutionIds.has(e.id)))) {
               shouldRerun = true;
             } else {
@@ -3708,7 +3708,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
           while (current() && inFlightManualContinues.get(room)?.size) {
             await Promise.all(Array.from(inFlightManualContinues.get(room)!));
           }
-          if ((manualContinuedRevisions.get(msgKey) ?? 0) >= patched.revision) {
+          if ((handledEditRerunRevisions.get(msgKey) ?? 0) >= patched.revision) {
             if (pendingEditReruns.get(rerunKey)?.continueOpId === continueOpId) pendingEditReruns.delete(rerunKey);
             return { ok: true, revision: patched.revision, rerun: 'skipped' };
           }
@@ -3717,7 +3717,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
             pendingEntry.targetRevision = patched.revision;
             pendingEntry.phase = 'waiting_stop';
           }
-          const rerun = await runPendingEditRerun(continueOpId, patched.revision, stopGenAtCheck);
+          const rerun = await runPendingEditRerun(continueOpId, patched.revision);
           if (pendingEditReruns.get(rerunKey)?.continueOpId === continueOpId) pendingEditReruns.delete(rerunKey);
           return { ok: true, revision: patched.revision, rerun };
         } catch (error) {
@@ -4341,7 +4341,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       attentionInFlight.clear();
       pendingChangeAttention.clear();
       autoContinueRooms.clear();
-      threads.dispose(); threadIndexCache.dispose(); threadIndexRevisions.clear(); mentionThreadMessages.clear(); backfilledThreadMessages.clear(); threadBackfillState.clear(); pendingEditReruns.clear(); pendingEditStops.clear(); inFlightEditContinues.clear(); inFlightEditPatches.clear(); inFlightManualContinues.clear(); manualContinuedRevisions.clear(); latestObservedEditRevisions.clear(); roomEditStopGenerations.clear(); messageEditStopGenerations.clear();
+      threads.dispose(); threadIndexCache.dispose(); threadIndexRevisions.clear(); mentionThreadMessages.clear(); backfilledThreadMessages.clear(); threadBackfillState.clear(); pendingEditReruns.clear(); pendingEditStops.clear(); inFlightEditContinues.clear(); inFlightEditPatches.clear(); inFlightManualContinues.clear(); handledEditRerunRevisions.clear(); latestObservedEditRevisions.clear(); roomEditStopGenerations.clear(); messageEditStopGenerations.clear();
       clearInterval(timer); clearInterval(heartbeat); clearTimeout(reconnect); stopConnectivityWatch?.(); socketLiveness?.dispose(); workPolling.dispose(); socket?.close();
       companion?.dispose(); companion = undefined; deps.companionCloud?.homes.reset();
       for (const refresh of attachmentRefreshes.values()) clearTimeout(refresh);

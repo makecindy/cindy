@@ -1710,6 +1710,94 @@ describe('server group feature parity', () => {
     expect(continuedSources).toEqual([msgAId, msgBId]);
   });
 
+  it.each(['same message', 'another message', 'plan'])('checks for a remote run of %s before the first edit continuation', async scope => {
+    arrange();
+    const msgId = execution.source_message_id;
+    const message = { id: msgId, seq: '10', authorId: selfId, revision: 1, origin: 'user',
+      content: [{ type: 'text', text: 'Original' }], createdAt: '2026-10-03T00:00:00Z' };
+    const route = `/conversations/${roomId}/messages/${msgId}`;
+    const runs = [{ ...execution, plan_id: null as string | null }];
+    const patchResponse = Promise.withResolvers<void>();
+    const continued = vi.fn();
+    const base = fixture.handle.getMockImplementation()!;
+    fixture.handle.mockImplementation(async (path, method, body) => {
+      if (path === route && method === 'GET') return { body: message };
+      if (path === route && method === 'PATCH') {
+        message.content = body.content;
+        message.revision++;
+        runs[0]!.status = 'cancelled';
+        await patchResponse.promise;
+        return { body: { id: msgId, revision: message.revision } };
+      }
+      if (path.endsWith('/executions')) return { body: runs };
+      if (path === `${route}/continue` && method === 'POST') {
+        continued();
+        return { body: { round: 2 } };
+      }
+      return base(path, method, body);
+    });
+    const edit = service.chatServer!.editMessage!({ groupId: roomId, messageId: msgId,
+      text: 'Edited', expectedRevision: 1, clientId: 'edit-before-first-continue' });
+    await flush();
+    expect(message.revision).toBe(2);
+    runs.push({ ...execution, id: '40000000-0000-4000-8000-000000000099', status: 'succeeded',
+      source_message_id: scope === 'another message' ? '50000000-0000-4000-8000-000000000099' : msgId,
+      plan_id: scope === 'plan' ? '60000000-0000-4000-8000-000000000099' : null });
+    patchResponse.resolve();
+    expect(await edit).toEqual({ ok: true, revision: 2, rerun: scope === 'same message' ? 'skipped' : 'restarted' });
+    expect(continued).toHaveBeenCalledTimes(scope === 'same message' ? 0 : 1);
+  });
+
+  it.each(['patch response', 'continue backoff'])('preserves a newer edit during stale stop-only recovery at %s', async phase => {
+    arrange();
+    const msgId = execution.source_message_id;
+    const route = `/conversations/${roomId}/messages/${msgId}`;
+    let message = { id: msgId, seq: '10', authorId: selfId, revision: 2, origin: 'user',
+      content: [{ type: 'text', text: 'Previous edit' }], createdAt: '2026-10-03T00:00:00Z' };
+    const stopRead = Promise.withResolvers<void>();
+    const patchResponse = Promise.withResolvers<void>();
+    const base = fixture.handle.getMockImplementation()!;
+    let delayRead = true;
+    let posts = 0;
+    fixture.handle.mockImplementation(async (path, method, body) => {
+      if (path === route && method === 'GET') {
+        const snapshot = message;
+        if (delayRead) {
+          delayRead = false;
+          await stopRead.promise;
+        }
+        return { body: snapshot };
+      }
+      if (path === route && method === 'PATCH') {
+        message = { ...message, revision: 3, content: body.content };
+        if (phase === 'patch response') await patchResponse.promise;
+        return { body: { id: msgId, revision: 3 } };
+      }
+      if (path.endsWith('/executions')) return { body: [execution] };
+      if (path === `${route}/continue` && method === 'POST') {
+        posts++;
+        if (phase === 'continue backoff' && posts === 1) return { status: 409, body: { error: { code: 'DISCUSSION_ACTIVE' } } };
+        return { body: { round: 2 } };
+      }
+      return base(path, method, body);
+    });
+    const staleStop = service.chatServer!.editMessage!({ groupId: roomId, messageId: msgId, text: 'Previous edit',
+      expectedRevision: 1, clientId: 'edit-stale-stop', rerunIfActive: false });
+    await flush();
+    expect(delayRead).toBe(false);
+    const newer = service.chatServer!.editMessage!({ groupId: roomId, messageId: msgId, text: 'New edit',
+      expectedRevision: 2, clientId: 'edit-after-stale-stop' });
+    await flush();
+    expect(message.revision).toBe(3);
+    expect(posts).toBe(phase === 'patch response' ? 0 : 1);
+    stopRead.resolve();
+    expect(await staleStop).toMatchObject({ ok: true, unchanged: true });
+    patchResponse.resolve();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(await newer).toEqual({ ok: true, revision: 3, rerun: 'restarted' });
+    expect(posts).toBe(phase === 'patch response' ? 1 : 2);
+  });
+
   it.each([
     { sameSource: true, newEdit: false, readFails: false },
     { sameSource: true, newEdit: false, readFails: true },
