@@ -1755,11 +1755,11 @@ describe('Chat Server result delivery and refresh', () => {
         buildBotGroupQuoteCard({ messageId: '70000000-0000-4000-8000-000000000009', authorName: 'Someone', authorKind: 'user',
           excerpt: 'nested quote', attachmentCount: 0, attachmentName: null, sequence: 3 }),
         { type: 'text', text: 'Original\n\nwords' }, { type: 'media', mediaId, caption: 'plan.pdf' }], ...overrides });
-    function quoteResponse(original: unknown, responseMode = 'all') {
+    function quoteResponse(original: unknown, responseMode = 'all', chatMode = 'standard') {
       return (route: string, method: string) => {
         if (route === `/conversations/${roomId}/messages/${quotedId}`) return original ? { body: original } : { status: 404, body: { error: { code: 'MESSAGE_NOT_FOUND' } } };
         if (route.endsWith('/members')) return { body: [botMember] };
-        if (route.endsWith('/snapshot')) return { body: { room: { ...room(roomId), response_mode: responseMode }, members: [botMember], messages: [], cursor: '1' } };
+        if (route.endsWith('/snapshot')) return { body: { room: { ...room(roomId), response_mode: responseMode, chat_mode: chatMode }, members: [botMember], messages: [], cursor: '1' } };
         if (route.endsWith('/messages') && method === 'POST') return { body: { id: 'saved-quote' } };
         return response(route);
       };
@@ -1793,6 +1793,40 @@ describe('Chat Server result delivery and refresh', () => {
         : await service.sendMessage({ ...input, quote: { messageId: quotedId } });
       expect(result).toMatchObject({ ok: true });
       expect(posts()[0]![2].mentions).toEqual([botId]);
+    });
+
+    it.each(['all', 'mentioned'])('keeps an undirected topic reply quiet in %s mode', async responseMode => {
+      fixture.handle.mockImplementation(quoteResponse(quoted(), responseMode, 'topic'));
+      expect(await service.chatServer!.reply({ groupId: roomId, rootId: quotedId, text: 'Following along', clientId: 'topic-plain',
+        mentions: { all: false, botIds: [] } })).toMatchObject({ ok: true });
+      expect(posts().map(([, , body]) => [body.threadRootId, body.mentions])).toEqual([[quotedId, []]]);
+    });
+
+    it.each(['all', 'mentioned'])('keeps each addressed topic reply with its recipient across reversed receipts in %s mode', async responseMode => {
+      const secondRoot = '70000000-0000-4000-8000-000000000002';
+      const secondBot = '70000000-0000-4000-8000-000000000003';
+      const firstPosted = Promise.withResolvers<void>();
+      const firstReceipt = Promise.withResolvers<{ body: { id: string } }>();
+      const respond = quoteResponse(quoted(), responseMode, 'topic');
+      fixture.handle.mockImplementation((route, method, body) => {
+        if (route.endsWith('/members')) return { body: [botMember, { ...botMember, id: secondBot }] };
+        if (route.endsWith('/messages') && method === 'POST') {
+          if (body.operationId === 'first-topic') { firstPosted.resolve(); return firstReceipt.promise; }
+          return { body: { id: 'second-message' } };
+        }
+        return respond(route, method);
+      });
+      const reply = (rootId: string, clientId: string, recipient: string) => service.chatServer!.reply({
+        groupId: roomId, rootId, text: 'Please check', clientId, mentions: { all: false, botIds: [recipient] },
+      });
+      const first = reply(quotedId, 'first-topic', secondBot);
+      await firstPosted.promise;
+      expect(await reply(secondRoot, 'second-topic', botId)).toEqual({ ok: true, messageId: 'second-message' });
+      firstReceipt.resolve({ body: { id: 'first-message' } });
+      expect(await first).toEqual({ ok: true, messageId: 'first-message' });
+      expect(posts().map(([, , body]) => [body.operationId, body.threadRootId, body.mentions])).toEqual([
+        ['first-topic', quotedId, [secondBot]], ['second-topic', secondRoot, [botId]],
+      ]);
     });
 
     it('sends a directed thread reply only to the selected companion', async () => {
@@ -3819,6 +3853,52 @@ describe('Chat Server result delivery and refresh', () => {
         ? ['Long work in group A', 'Quick question in group B'] : ['Long work in group A']);
       expect(fixture.handle.mock.calls.filter(([route, , body]) => route === '/executions/claim' && body?.executionId === other.id)).toHaveLength(claims);
       if (!granted) expect(fixture.handle.mock.calls.filter(([route]) => route === `/conversations/${otherRoom}/executions`)).toHaveLength(reads);
+    });
+
+    it.each(['bound here', 'just moved here', 'moved during a reset'] as const)('takes own request in another group (%s) while busy when only the availability probe reports it', async binding => {
+      const disk = new Map<string, ChatHistoryState>();
+      deps.chatHistoryStore = () => ({ read: async room => structuredClone(disk.get(room)),
+        write: async (room, state) => { if (state) disk.set(room, structuredClone(state)); else disk.delete(room); } });
+      const [roomB, roomC] = ['10000000-0000-4000-8000-000000000002', '10000000-0000-4000-8000-000000000003'];
+      const other = { ...request(7), conversation_id: roomB, source_message_id: '50000000-0000-4000-8000-000000000777' };
+      const followUp = request(6);
+      const devices: Record<string, string> = { [roomB]: binding === 'bound here' ? 'studio-device' : 'laptop-device', [roomC]: 'laptop-device' };
+      let queuedB = false, queuedA = false;
+      const base = fixture.handle.getMockImplementation()!;
+      fixture.handle.mockImplementation((route, method, body) => {
+        if (route === '/me') return { body: { actor: { id: selfId }, deviceId: 'studio-device',
+          capabilities: { groupAssistant: 1, groupAssistantDevice: 1, workAvailabilityVersion: 1 }, groupAssistantActorId: cindyId } };
+        if (route === '/executions/availability') return { body: { items: body.botIds.map((botId: string) => ({ botId, enabled: true, pending: queue.length > 0 || queuedA || queuedB })) } };
+        if (route === `/conversations/${roomId}/executions`) return { body: queuedA ? [roomExecution(followUp, 'queued')] : [] };
+        if (route === `/conversations/${roomB}/executions`) return { body: queuedB ? [roomExecution(other, 'queued')] : [] };
+        if (route === '/executions/claim' && body?.executionId === other.id) { queuedB = false; return { body: { execution: other } }; }
+        if (route === `/conversations/${roomB}/messages/${other.source_message_id}`) return { body: { ...message(7, selfId, 'Quick question in group B'), id: other.source_message_id } };
+        for (const id of [roomB, roomC])
+          if (route === `/conversations/${id}/snapshot`) return { body: { room: { ...room(id), project: null, assistant_device_id: devices[id] }, members, messages: [], cursor: '1' } };
+        return base(route, method, body);
+      });
+      await vi.advanceTimersByTimeAsync(2000);
+      await ask(5, 'Long work in group A');
+      for (const id of [roomB, roomC]) if (!(await service.getGroup(id)).ok) throw new Error(`group ${id} unreadable`);
+      if (binding !== 'bound here') {
+        devices[roomB] = 'studio-device';
+        const socket = fixture.sockets.at(-1)!;
+        Object.defineProperty(socket, 'readyState', { value: 1 });
+        socket.emit('message', JSON.stringify(binding === 'just moved here'
+          ? { type: 'changes', scope: `actor:${selfId}`, cursor: '9', changes: [{ type: 'membership.changed', entityId: roomB, data: { state: 'joined' } }] }
+          : { type: 'scope_error', scope: `actor:${selfId}`, error: { code: 'RESET_REQUIRED', details: { head: '20' } } }));
+      }
+      const calls = (match: (route: string, body?: Record<string, unknown>) => boolean) => fixture.handle.mock.calls.filter(([route, , body]) => match(route, body)).length;
+      const broadClaims = () => calls((route, body) => route === '/executions/claim' && !body?.executionId);
+      const readsC = () => calls(route => route === `/conversations/${roomC}/executions`);
+      const [claimsBefore, readsCBefore] = [broadClaims(), readsC()];
+      history.push(message(6, selfId, 'Follow-up in group A'));
+      queuedA = true; queuedB = true;
+      await vi.advanceTimersByTimeAsync(40_000);
+      expect(dispatched().map(input => input.message.split('\n')[0])).toEqual(['Long work in group A', 'Quick question in group B']);
+      expect(calls((route, body) => route === '/executions/claim' && body?.executionId === followUp.id)).toBe(0);
+      expect(broadClaims()).toBe(claimsBefore);
+      if (binding !== 'moved during a reset') expect(readsC()).toBe(readsCBefore);
     });
 
     it.each(['main to thread', 'thread to main'] as const)('claims own group Cindy request across %s in the same group when /executions omits conversation_id', async direction => {

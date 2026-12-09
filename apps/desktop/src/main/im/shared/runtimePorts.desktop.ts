@@ -31,7 +31,7 @@ import { readAutoReviewHistoryPage } from '../../localDb/ipc/messages.js';
 export function bindDesktopImRuntime(): void {
   bindImRuntimePorts({
     maker: () => getMaker(),
-    createSession: options => getMaker().createSession(options),
+    createSession: options => sessionControl.bootstrapImSession(options),
     listProviders: allowSideEffects => getDesktopProviderService().listProviders({ allowSideEffects }),
     async prepareModelVisibility() {
       await waitForModelVisibilityMirror();
