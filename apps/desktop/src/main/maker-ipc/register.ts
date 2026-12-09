@@ -410,6 +410,7 @@ import {
 import {
   DL_SESSION_REFERENCE_CAPABILITY_CHANNEL,
   PLUGIN_ENGINES_CHANGED_CHANNEL,
+  REMOTE_AGENT_CHANNEL,
   readInputDeliveryClientIds,
   readUnsentInputMutation,
 } from '@cindy/device-link';
@@ -1602,6 +1603,7 @@ import {
   StartupInterruptedAutoResumeRunner,
   type StartupInterruptedAutoResumeSummary,
 } from './startupInterruptedAutoResume.js';
+import { createStartupWorkerProviderReachability } from './startupWorkerProviderReachability.js';
 import { StartupAutoContinuePending } from './startupAutoContinuePending.js';
 import { type MakerSessionCreateOpts, createSessionStderrOptions, isSessionRunningError } from './sessionRequest.js';
 import { createScheduledSessionBootstrap, type ScheduledSessionBootstrap } from './scheduledSessionBootstrap.js';
@@ -2898,6 +2900,18 @@ export const startupAutoContinuePending = new StartupAutoContinuePending({
   log: (message, fields) => log.info(message, fields),
 });
 
+const isStartupWorkerProviderReachable = createStartupWorkerProviderReachability({
+  isPeerOnline: isDeviceLinkPeerOnline,
+  probe: async (agentDeviceId) => (await remoteBackgroundInvoke(agentDeviceId, REMOTE_AGENT_CHANNEL, [{ op: 'caps' }])).ok,
+  now: () => Date.now(),
+  setTimer: (fn, delayMs) => {
+    const timer = setTimeout(fn, delayMs);
+    timer.unref?.();
+    return timer;
+  },
+  clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+});
+
 let startupAutoResumeReadyDeferred: {
   promise: Promise<StartupInterruptedAutoResumeSummary>;
   resolve: (summary: StartupInterruptedAutoResumeSummary) => void;
@@ -2934,7 +2948,7 @@ async function isStartupContinuableOrcaWorker(sessionId: string): Promise<boolea
   if (!link) return false;
   const worker = (await listWorkersByLead(link.leadSessionId)).find((candidate) => candidate.sessionId === sessionId);
   return !!worker && !worker.executionDevice && (
-    !worker.session.agentDeviceId || isDeviceLinkPeerOnline(worker.session.agentDeviceId)
+    !worker.session.agentDeviceId || await isStartupWorkerProviderReachable(worker.session.agentDeviceId)
   );
 }
 

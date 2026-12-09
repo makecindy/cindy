@@ -767,6 +767,8 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     'local',
     'local remote-provider online',
     'local remote-provider offline',
+    'local shared-provider reachable',
+    'local shared-provider unreachable',
     'held after enqueue',
     'user took over',
     'rejected',
@@ -794,7 +796,9 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
       session: {
         agentDeviceId: placement === 'local remote-provider online' || placement === 'local remote-provider offline'
           ? 'provider-mac'
-          : null,
+          : placement === 'local shared-provider reachable' || placement === 'local shared-provider unreachable'
+            ? 'share:shared-openai'
+            : null,
       },
     };
     const noteDispatchStarting = vi.fn();
@@ -821,7 +825,9 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
       getSessionRowSnapshot: async () => row, parseOrcaRemoteLead: () => null,
       readHostAutoContinueInterruption, startupAutoContinuePending: { noteDispatchStarting },
       isSessionSharedTaskActive: () => false, goalOwnsUsageLimitProbe: undefined,
-      isDeviceLinkPeerOnline: () => placement === 'local remote-provider online',
+      isStartupWorkerProviderReachable: async (agentDeviceId: string) =>
+        (agentDeviceId === 'provider-mac' && placement === 'local remote-provider online')
+        || (agentDeviceId === 'share:shared-openai' && placement === 'local shared-provider reachable'),
       isStartupResumableBotSession,
       getWorkerLink: async () => ({ workerSessionId: sessionId, leadSessionId: 'lead' }),
       listWorkersByLead: async () => (placement === 'ended team' ? [] : [worker]),
@@ -838,6 +844,7 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     expect(saved.size).toBe(0);
     const admitted = placement === 'local'
       || placement === 'local remote-provider online'
+      || placement === 'local shared-provider reachable'
       || placement === 'held after enqueue';
     expect(await entry.online(sessionId)).toBe(admitted);
     if (!admitted) expect(dispatched.mock.calls.flat()).not.toContain(CONTINUE_AFTER_APP_EXIT_PROMPT);
