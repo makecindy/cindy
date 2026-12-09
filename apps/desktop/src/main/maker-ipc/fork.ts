@@ -6,7 +6,7 @@ import type { Session } from '../../renderer/lib/ccAgent.types';
 import { forkRequestCapabilities, runForkRequest } from '../maker-orchestration/fork-request';
 
 import { createLogger } from '../logger.js';
-import { createSideChat, listSideChats, forkSessionAtMessage, forkSessionStripEncrypted } from '../maker-orchestration/fork.js';
+import { createSideChat, listSideChats, forkSessionAtMessage, forkSessionStripEncrypted } from '../maker-orchestration/fork.desktop.js';
 import { requireString, throwIpcError } from '../utils/ipcValidate.js';
 import { emitSessionCreated } from '../localDb/ipc/sessionCreatedBroadcast.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';

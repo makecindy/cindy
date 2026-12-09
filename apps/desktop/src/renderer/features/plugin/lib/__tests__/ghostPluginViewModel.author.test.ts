@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import path from 'node:path';
 import os from 'node:os';
 import type { InstalledGhost } from '../../../../../shared/ghost';
-import { marketPresentationForInstalledGhost, toGhostPluginDetail } from '../ghostPluginViewModel';
+import { marketPresentationForInstalledGhost, toGhostPluginDetail, toGhostPluginListItem } from '../ghostPluginViewModel';
 import type { PluginMarketItem } from '../../../../../shared/pluginMarket';
 
 const installed: InstalledGhost = {
@@ -27,6 +27,14 @@ describe('workflow-owned author presentation', () => {
   });
   it('does not display a public package author when verified market attribution is absent', () => {
     expect(toGhostPluginDetail({ ...installed, publishingSource: { kind: 'public-market', pluginId: 'public-1' } }).author).toBeNull();
+  });
+  it('keeps the team mark the host decided, with or without the publishing source a peer snapshot omits', () => {
+    const adopted = { ...installed, organizationAdopted: true as const };
+    expect(toGhostPluginListItem({ ...adopted, publishingSource: { kind: 'public-market', pluginId: 'public-1' } }).organizationAdopted).toBe(true);
+    expect(toGhostPluginListItem(adopted).organizationAdopted).toBe(true);
+    expect(toGhostPluginListItem(installed)).not.toHaveProperty('organizationAdopted');
+    expect(toGhostPluginListItem({ ...adopted, publishingSource: { kind: 'local', source: 'manual' } })).not.toHaveProperty('organizationAdopted');
+    expect(toGhostPluginListItem({ ...adopted, publishingSource: { kind: 'unavailable' } })).not.toHaveProperty('organizationAdopted');
   });
   it('preserves package attribution for local and legacy installations', () => {
     expect(toGhostPluginDetail(installed).author).toBe('Package claim');

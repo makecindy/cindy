@@ -134,6 +134,7 @@ describe('provider group runtime', () => {
       readSubscriptionPoolUsage: async () => undefined,
       readSubscriptionPoolScheduling: async () => null, readSubscriptionPoolModelAvailability: async () => null,
       getReceivedShares: () => [], providerShareAccessEpoch: () => 0,
+      captureCatalogAccess: null,
       listLocalProviders: async () => ordinary, localDeviceName: () => 'This computer', localAppVersion: () => '1.0.0',
       pluginGroups: { listEngines: async () => [engine], readQuota: async () => null },
       listDevices: async () => [{ deviceId: 'mini', name: 'Mini', platform: 'darwin', appVersion: '1.0.0',
