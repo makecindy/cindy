@@ -1986,7 +1986,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       profileDir: dataDir, ownerId, credentials, owner: telegramOwner,
       ownerRoot: ownerScopedPath(dataDir, ownerId), maker: telegramGraph.maker, input: inputQueue,
       selection: runtimeSelection, autoReview: telegramGraph.autoReview, interactions,
-      feishuCompanions: hostFeishuCompanionPorts(() => companionAssembly, id => taskRestore.restoreArchivedSessionForSend(id)),
+      feishuCompanions: hostFeishuCompanionPorts(() => companionAssembly),
       isCurrent: telegramCurrent,
       taskDefaults: { owner: getActiveDataOwnerPushStamp, read: (signal, register) => platformClient?.readImTaskDefaults(signal, register) },
       onStatusInvalidated: provider => {
@@ -2016,7 +2016,6 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         deviceInfo: () => ({ deviceId: officialIdentity, deviceName: readHostDeviceName() }),
         createDraft: draft => telegramStorage.create(draft),
         touchUserSendInDb: touchUserSend,
-        restoreArchivedSession: taskRestore.restoreArchivedSessionForSend,
         isBusyForArchive: isHostTaskBusyForArchive,
         readHiddenProjects: () => currentProfileSettings().sidebar.hiddenProjectKeys,
         worktree: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(dataDir),

@@ -228,7 +228,6 @@ function makeDispatcher(overrides?: {
   dialogue?: HookDispatcherDeps['dialogue'];
   abortSession?: HookDispatcherDeps['abortSession'];
   archiveSessionRow?: HookDispatcherDeps['archiveSessionRow'];
-  restoreArchivedSession?: HookDispatcherDeps['restoreArchivedSession'];
   subscribeUiContinuation?: HookDispatcherDeps['subscribeUiContinuation'];
   subscribeUiSessionIntervention?: HookDispatcherDeps['subscribeUiSessionIntervention'];
   subscribeUiTurnDispatching?: HookDispatcherDeps['subscribeUiTurnDispatching'];
@@ -258,7 +257,6 @@ function makeDispatcher(overrides?: {
     dialogue: overrides?.dialogue,
     abortSession: overrides?.abortSession,
     archiveSessionRow: overrides?.archiveSessionRow,
-    restoreArchivedSession: overrides?.restoreArchivedSession,
     subscribeUiContinuation: overrides?.subscribeUiContinuation,
     subscribeUiSessionIntervention: overrides?.subscribeUiSessionIntervention,
     subscribeUiTurnDispatching: overrides?.subscribeUiTurnDispatching,
@@ -1719,38 +1717,34 @@ describe('dispatcher 核心语义', () => {
     fr2.finish();
   });
 
-  it.each([null, 'previous'])('Done 后同一绑定接回原任务（指定任务 %s）', async (sessionId) => {
+  it.each([null, 'previous'])('归档后同一绑定新建任务而非复活原任务（指定任务 %s）', async (sessionId) => {
     const bindings = memoryBindings();
     const message = telegramDispatch({ sessionId });
     bindings.set('conn-1', message.externalKey, 'previous');
-    const previous = { workingDir: WS_DIR, usable: false, resumableArchive: true };
+    const previous = { workingDir: WS_DIR, usable: false };
     const fr = fakeRunner({ sessions: { previous } });
-    const { d } = makeDispatcher({
-      runner: fr.runner, bindings,
-      restoreArchivedSession: async () => { previous.usable = true; },
-    });
+    const { d } = makeDispatcher({ runner: fr.runner, bindings });
     const c = collector();
     d.handleDispatch('conn-1', message, c.send);
     await tick();
-    expect(c.last('task.ack')!.payload.sessionId).toBe('previous');
-    expect(fr.calls[0]).toMatchObject({ sessionId: 'previous', isNew: false });
+    expect(c.last('task.ack')!.payload.sessionId).not.toBe('previous');
+    expect(fr.calls[0]).toMatchObject({ isNew: true });
     fr.finish();
     await tick();
   });
 
   it.each([
-    { sessionId: 'takeover', resumableArchive: false },
-    { sessionId: null, resumableArchive: true },
-  ])('等待会话检查时取消，不接管或恢复任务（指定任务 $sessionId）', async ({ sessionId, resumableArchive }) => {
+    { sessionId: 'takeover', usable: true },
+    { sessionId: null, usable: false },
+  ])('等待会话检查时取消，不接管也不新建任务（指定任务 $sessionId）', async ({ sessionId, usable }) => {
     const message = telegramDispatch({ sessionId });
     const bindings = memoryBindings();
     bindings.set('conn-1', message.externalKey, 'previous');
     const fr = fakeRunner();
-    const info = { workingDir: WS_DIR, usable: !resumableArchive, resumableArchive };
+    const info = { workingDir: WS_DIR, usable };
     let finishInspect!: (value: typeof info) => void;
     const inspect = vi.fn(() => new Promise<typeof info>((resolve) => { finishInspect = resolve; }));
-    const restoreArchivedSession = vi.fn(async () => { info.usable = true; });
-    const { d } = makeDispatcher({ runner: { ...fr.runner, inspect }, bindings, restoreArchivedSession });
+    const { d } = makeDispatcher({ runner: { ...fr.runner, inspect }, bindings });
     const c = collector();
 
     d.handleDispatch('conn-1', message, c.send);
@@ -1761,7 +1755,6 @@ describe('dispatcher 核心语义', () => {
     await tick();
 
     expect(bindings.get('conn-1', message.externalKey)).toBe('previous');
-    expect(restoreArchivedSession).not.toHaveBeenCalled();
     expect(fr.calls).toHaveLength(0);
     expect(c.ofType('task.ack')).toEqual([]);
     d.dispose();
@@ -1770,49 +1763,16 @@ describe('dispatcher 核心语义', () => {
   it.each([
     { sessionId: 'other-task', workingDir: WS_DIR },
     { sessionId: null, workingDir: path.resolve('/outside-the-project') },
-  ])('未绑定或已移出项目的归档任务保持归档 ($sessionId)', async ({ sessionId, workingDir }) => {
+  ])('未绑定或已移出项目的归档任务同样创建新任务 ($sessionId)', async ({ sessionId, workingDir }) => {
     const bindings = memoryBindings();
     const message = telegramDispatch({ sessionId });
     bindings.set('conn-1', message.externalKey, 'previous');
-    const archived = { workingDir, usable: false, resumableArchive: true };
+    const archived = { workingDir, usable: false };
     const fr = fakeRunner({ sessions: { previous: archived, 'other-task': archived } });
-    const restoreArchivedSession = vi.fn(async () => { archived.usable = true; });
-    const { d } = makeDispatcher({ runner: fr.runner, bindings, restoreArchivedSession });
+    const { d } = makeDispatcher({ runner: fr.runner, bindings });
     const c = collector();
     d.handleDispatch('conn-1', message, c.send);
     await tick();
-    expect(restoreArchivedSession).not.toHaveBeenCalled();
-    expect(fr.calls[0]).toMatchObject({ isNew: true });
-    fr.finish();
-    await tick();
-  });
-
-  it('Done 回收与新消息同时到达时，在恢复锁内重新检查目录', async () => {
-    setSessionRouteLockImplementation(withSendToSessionLock);
-    const bindings = memoryBindings();
-    const message = telegramDispatch();
-    bindings.set('conn-1', message.externalKey, 'archiving');
-    const previous = { workingDir: WS_DIR, usable: false, resumableArchive: true };
-    const fr = fakeRunner({ sessions: { archiving: previous } });
-    const restoreArchivedSession = vi.fn(async () => { previous.usable = true; });
-    const { d } = makeDispatcher({ runner: fr.runner, bindings, restoreArchivedSession });
-    const c = collector();
-    let finishCleanup!: () => void;
-    let cleanupStarted!: () => void;
-    const started = new Promise<void>((resolve) => { cleanupStarted = resolve; });
-    const cleanup = withSessionRouteLock('archiving', async () => {
-      cleanupStarted();
-      await new Promise<void>((resolve) => { finishCleanup = resolve; });
-      previous.resumableArchive = false;
-    });
-    await started;
-    d.handleDispatch('conn-1', message, c.send);
-    await tick();
-    finishCleanup();
-    await cleanup;
-    await tick(30);
-    expect(restoreArchivedSession).not.toHaveBeenCalled();
-    expect(c.last('task.ack')!.payload.sessionId).not.toBe('archiving');
     expect(fr.calls[0]).toMatchObject({ isNew: true });
     fr.finish();
     await tick();

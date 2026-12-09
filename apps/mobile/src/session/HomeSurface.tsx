@@ -118,6 +118,7 @@ import {
   createMobileTeammateKeyResolver,
   collectMobileOrcaLeadFollowingKeys,
   groupHomeTeammateTasks,
+  mobileSessionIdentityKey,
   omitClaimedTeammateTasks,
 } from './teammateWorkspaceTasks';
 import { HomeRosterProvider } from './HomeRosterContext';
@@ -3008,8 +3009,12 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       const ownerDeviceId = session.createdBySession?.deviceId ?? session.deviceLinkDeviceId ?? '';
       return taskTeammateKey(id, ownerDeviceId, cloudTeammateIds, cindyTeammateIds);
     },
+    isGroupAssistantSession: item =>
+      teammateTaskGrouping.groupAssistantSessionKeys.has(
+        mobileSessionIdentityKey(item.session as RemoteSession),
+      ),
     vendor: vendorFilter,
-  }), [hideAutomations, hideIm, hideTaskCreated, lastActivityFilter, projectFilter, pluginFilter, effectiveTeammateFilter, teammateKeyResolver, cloudTeammateIds, cindyTeammateIds, vendorFilter]);
+  }), [hideAutomations, hideIm, hideTaskCreated, lastActivityFilter, projectFilter, pluginFilter, effectiveTeammateFilter, teammateKeyResolver, teammateTaskGrouping.groupAssistantSessionKeys, cloudTeammateIds, cindyTeammateIds, vendorFilter]);
   const filterTick = useHomeFilterClock(lastActivityFilter !== 'all' && screenFocused);
   const filteredSharedRows = useMemo(
     () => filterSharedHomeRows(sharedGroup.rows, contentFilters, filterTick || Date.now()),

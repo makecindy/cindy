@@ -835,7 +835,7 @@ export function createTurnRunner(
         .where(eq(sessionsTable.id, targetSessionId))
         .limit(1);
       const row = rows[0];
-      if (row?.workingDir) {
+      if (row?.workingDir && row.status === 'active') {
         return {
           row: {
             id: row.id,
