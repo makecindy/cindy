@@ -277,7 +277,9 @@ export function useSyncedComposerDraft(
         lastSyncedTextRef.current = record.text;
 
         if (!hasUnsyncedLocalText || currentText === record.text) {
-          optionsRef.current.onApplyRemoteText(record.text);
+          if (op !== 'setText' || currentText !== record.text) {
+            optionsRef.current.onApplyRemoteText(record.text);
+          }
           persistLocalSnapshot(
             targetDeviceId,
             targetSessionKey,

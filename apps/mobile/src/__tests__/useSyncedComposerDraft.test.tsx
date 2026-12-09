@@ -55,6 +55,12 @@ import {
   type UseSyncedComposerDraftOptions,
   type UseSyncedComposerDraftResult,
 } from '@/session/useSyncedComposerDraft';
+import {
+  appendComposerNode,
+  composerDocumentProjectedText,
+  composerDocumentQuotes,
+  textComposerDocument,
+} from '@/session/composerDocument';
 import type { RemoteSerializedAttachment } from '@/session/types';
 
 function emitPush(deviceId: string, event: ComposerDraftChangedEvent) {
@@ -189,6 +195,51 @@ describe('useSyncedComposerDraft', () => {
     expect(text).toBe('draft from desktop + phone edits');
     expect(attachments).toHaveLength(1);
     expect(attachments[0].url).toBe(`cindy-media://blobs/${'d'.repeat(64)}.png`);
+  });
+
+  it.each(['push-first', 'ack-first'])('keeps inline quotes on a matching text echo (%s)', async (order) => {
+    const deviceId = 'phone-host';
+    const sessionKey = 'quote-session';
+    const quote = { text: '原回复' };
+    let document = appendComposerNode(textComposerDocument(''), { type: 'quote', quote });
+    let acknowledge!: () => void;
+    const draft = { sessionKey, text: '你好', attachments: [], revision: 1, updatedAt: 1000 };
+    const invoke = vi.fn(async (_deviceId: string, channel: string) => {
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) return { sessionKey, revision: 0, draft: null };
+      await new Promise<void>((resolve) => { acknowledge = resolve; });
+      return { applied: true, revision: draft.revision, draft };
+    });
+    const hook = mountHook({
+      deviceId, sessionKey, connected: true, invoke: invoke as RemoteInvoke,
+      getCurrentText: () => composerDocumentProjectedText(document),
+      getCurrentAttachments: () => [],
+      onApplyRemoteText: (text) => { document = textComposerDocument(text); },
+      onApplyRemoteAttachments: () => {},
+      onRemoteCleared: () => { document = textComposerDocument(''); },
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    document = appendComposerNode(document, { type: 'text', text: draft.text });
+    hook.current.syncText(composerDocumentProjectedText(document));
+    await act(async () => { await vi.runOnlyPendingTimersAsync(); });
+    expect(invoke).toHaveBeenCalledWith(deviceId, COMPOSER_DRAFT_MUTATE_CHANNEL, [
+      expect.objectContaining({ op: 'setText', sessionKey, text: draft.text }),
+    ]);
+
+    const push = () => emitPush(deviceId, {
+      sessionKey, op: 'setText', revision: draft.revision, updatedAt: draft.updatedAt, draft,
+    });
+    if (order === 'push-first') act(push);
+    await act(async () => { acknowledge(); });
+    if (order === 'ack-first') act(push);
+    expect(composerDocumentQuotes(document)).toEqual([quote]);
+    expect(composerDocumentProjectedText(document)).toBe('你好');
+    expect(readSyncedComposerDraftSync(deviceId, sessionKey)?.revision).toBe(draft.revision);
+
+    const changed = { ...draft, text: '来自另一台设备', revision: 2, updatedAt: 2000 };
+    act(() => emitPush(deviceId, {
+      sessionKey, op: 'setText', revision: changed.revision, updatedAt: changed.updatedAt, draft: changed,
+    }));
+    expect(document).toEqual(textComposerDocument(changed.text));
   });
 
   it('pre-uploads small attachments via addAttachment and skips non-image files over 20 MiB', async () => {

@@ -417,8 +417,8 @@ export function watchRemoteComposerDraft(deviceId: string, sessionKey: string): 
   return syncBridge.watchRemoteDraft(deviceId, sessionKey);
 }
 
-export function setComposerDraftImeComposing(active: boolean): void {
-  syncBridge.setImeComposing(active);
+export function setComposerDraftImeComposing(active: boolean, sessionId?: string | null): void {
+  syncBridge.setImeComposing(active, sessionId);
 }
 
 export function onRemoteNewSessionDraftCleared(listener: () => void): () => void {
@@ -582,6 +582,7 @@ export function flushComposerDraftPersistence(): void {
       log.warn('draft flush threw:', err);
     }
   }
+  if (isHostComposerDraftBridgeAvailable()) syncBridge.flushImeDeferredText();
   const prefix = ownerPrefix();
   for (const key of [...persistTimers.keys()]) {
     cancelPersistDraft(key);
