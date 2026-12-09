@@ -211,7 +211,8 @@
       "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Einige Anhänge wurden {{name}} wegen eines Downloadfehlers und der maximalen Anzahl an Anhängen nicht übermittelt. Sende die für diese Anfrage benötigten Anhänge erneut.",
       "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}, verbinde dein Cindy, damit Cindy für dich arbeiten kann (gerade ist kein Cindy von dir online).",
       "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}}, wähle einen Computer für diese Gruppe, um die Anfrage fortzusetzen.",
-      "GROUP_ASSISTANT_DEVICE_OFFLINE": "Der von {{name}} für diese Gruppe gewählte Computer ist offline."
+      "GROUP_ASSISTANT_DEVICE_OFFLINE": "Der von {{name}} für diese Gruppe gewählte Computer ist offline.",
+      "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} kann hier nicht antworten: Das aktuelle Modell unterstützt keinen schreibgeschützten Projektzugriff. Der Besitzer des Freundes kann es für diese Gruppe auf ein Codex-, Claude-Code- oder Pi-Modell auf seinem Computer umstellen."
     }
   },
   "plan": {

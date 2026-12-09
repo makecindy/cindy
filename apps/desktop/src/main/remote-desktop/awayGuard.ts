@@ -90,6 +90,16 @@ export class AwayGuardController {
     return true;
   }
 
+  async activate(): Promise<void> {
+    try {
+      await this.coverRemoteExit();
+      if (this.inputShielded) this.deps.log('manual cover shown');
+    } catch (error) {
+      this.deps.keepDisplayAwake(false);
+      throw error;
+    }
+  }
+
   async coverRemoteExit(): Promise<void> {
     if (this.deps.screenLocked()) return;
     if (this.mask === 'ending') throw new Error('DESKTOP_LOCK_PENDING');

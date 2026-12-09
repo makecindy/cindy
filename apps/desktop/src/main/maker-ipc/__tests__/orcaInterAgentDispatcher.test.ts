@@ -324,7 +324,7 @@ describe('sender-chosen steering into an active turn', () => {
     await h.store.write(h.sessionId, { kind: 'route', selection, options: {} }, previous);
     await h.coordinator.retryLastError(h.sessionId, 'client-1');
     await vi.waitFor(() => expect(h.upstream).toHaveBeenCalledExactlyOnceWith('B', 'client-1'));
-    expect(h.resolve).toHaveBeenLastCalledWith(expect.objectContaining({ selection }));
+    expect(h.resolve).toHaveBeenLastCalledWith(expect.objectContaining({ selection }), undefined);
     expect(h.coordinator.getProjection(h.sessionId).pendingQueue).toHaveLength(0);
     expect(await h.store.read(h.sessionId)).toBeNull();
   });

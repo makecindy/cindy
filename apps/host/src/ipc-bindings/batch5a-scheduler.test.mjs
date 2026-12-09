@@ -12,12 +12,13 @@ import { getTableConfig } from 'drizzle-orm/sqlite-core';
 import {
   HOST_INSTANCE_HEADER,
   HOST_IPC_CONTRACT_HEADER,
+  checkHostIpcValue,
   findHostIpcEntry,
   hostIpcFingerprint,
   HOST_IPC_FAMILIES,
 } from '@cindy/maker-shared/host-ipc-registry';
-import { Scheduler } from '@cindy/maker-scheduler';
-import { createScheduleOperations } from '../../../desktop/src/main/maker-ipc/scheduleOperationsCore.ts';
+import { BUILTIN_TEMPLATES, Scheduler } from '@cindy/maker-scheduler';
+import { createScheduleOperations, subscribeSchedulerEvents } from '../../../desktop/src/main/maker-ipc/scheduleOperationsCore.ts';
 import { captureScheduledOwnerGuard } from '../../../desktop/src/main/maker-ipc/scheduledSessionBootstrap.ts';
 import { DrizzleScheduleStorage } from '../../../desktop/src/main/scheduler-host/storage.ts';
 import { getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.ts';
@@ -71,7 +72,7 @@ function fingerprint(dir) {
   return hash.digest('hex');
 }
 
-async function createBatch5aHarness(t) {
+async function createBatch5aHarness(t, runPrecheck) {
   t = lifoCleanup(t);
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-batch5a-'));
   const sqlite = new Database(path.join(profileDir, 'scheduler.db'));
@@ -97,6 +98,7 @@ async function createBatch5aHarness(t) {
     runner: {
       async fire(schedule, ctx) {
         fires.push({ scheduleId: schedule.id, runId: ctx.runId });
+        if (schedule.preRunHook && runPrecheck) return runPrecheck();
         return { sessionId: 'sess-' + schedule.id, resultText: 'done' };
       },
     },
@@ -112,6 +114,7 @@ async function createBatch5aHarness(t) {
     event,
     ownerStamp: getActiveDataOwnerPushStamp(),
   });
+  subscribeSchedulerEvents(scheduler, publish);
   const operations = createScheduleOperations({
     withScheduler: async operation => operation({ scheduler, storage, broadcast: publish }),
     isRemoteInvoke: () => false,
@@ -540,6 +543,42 @@ test('maker-schedule: real scheduler and SQLite serve CRUD, runs and unread chan
   h.assertNoResultMismatch();
 });
 
+test('maker-schedule: runtime reads and pushes both preserve the existing wire shape during a precheck', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const h = await createBatch5aHarness(t, async () => {
+    started.resolve();
+    await release.promise;
+    return { sessionId: '', skipped: true };
+  });
+  const schedule = await h.scheduler.create({ ...CREATE_INPUT, preRunHook: { command: 'gate' } });
+  const otherSchedule = await h.scheduler.create(CREATE_INPUT);
+  const running = h.scheduler.runNow(schedule.id);
+  try {
+    await Promise.race([started.promise, running.then(() => assert.fail('Run finished before reaching precheck'))]);
+    const internal = h.scheduler.getRuntimeSnapshot();
+    assert.equal(internal.prechecksInUse, 1);
+    assert.equal(internal.inFlightRuns[0].phase, 'precheck');
+
+    const channel = 'maker:schedule:get-runtime-state';
+    const read = await h.invoke(channel);
+    await h.scheduler.runNow(otherSchedule.id);
+    const pushed = h.hub.getEventsSince(0).map(entry => entry.event)
+      .findLast(event => event?.type === 'runtime-state' && event.snapshot.inFlightRuns[0]?.scheduleId === schedule.id);
+    assert.ok(pushed);
+    const { result } = findHostIpcEntry(channel, MAKER_SCHEDULE_IPC);
+    for (const snapshot of [read, pushed.snapshot]) {
+      assert.equal(checkHostIpcValue(result, snapshot), null);
+      assert.equal(snapshot.inFlightRuns[0].phase, 'persisting');
+      assert.equal(snapshot.slotsInUse, 0);
+    }
+    h.assertNoResultMismatch();
+  } finally {
+    release.resolve();
+    await running;
+  }
+});
+
 test('maker-schedule: profileHold keeps reads available and writes typed with zero disk/SQLite writes', { timeout: TEST_TIMEOUT_MS }, async t => {
   const h = await createBatch5aHarness(t);
   const created = await h.invoke('maker:schedule:create', CREATE_INPUT);
@@ -655,6 +694,17 @@ async function settleUntil(predicate, tries = 50) {
     await new Promise(resolve => setImmediate(resolve));
   }
 }
+
+test('maker-schedule: the production scheduler lists built-in templates under hold and refuses after stop', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const production = await createProductionSchedulerHarness(t);
+  production.setHeld(true);
+  production.clearPreparedSql();
+  const list = production.runtime.localOperations['maker:schedule:list-templates'];
+  assert.deepEqual(await list(), BUILTIN_TEMPLATES);
+  assert.deepEqual(production.preparedSql(), []);
+  await production.runtime.stop();
+  await assert.rejects(list(), /Host scheduler is not ready/);
+});
 
 test('maker-schedule: production localWriteOperations stops a delete that crosses a profileHold', { timeout: TEST_TIMEOUT_MS }, async t => {
   const production = await createProductionSchedulerHarness(t);
