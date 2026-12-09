@@ -141,6 +141,34 @@ describe('buildDeliveryReceipt', () => {
     expect(judgeCommandOutcome({ text: 'Process exited with code 0' })).toBe('exit 0');
   });
 
+  it('keeps a failed ACP execute command and ignores a display title', () => {
+    const receipt = buildDeliveryReceipt({
+      title: 'Plugin task',
+      messages: [
+        {
+          role: 'tool_use',
+          toolUseId: 'acp',
+          content: {
+            toolName: 'Run command',
+            toolUseId: 'acp',
+            acpKind: 'execute',
+            input: { CommandLine: 'false' },
+          },
+        },
+        { role: 'tool_result', toolUseId: 'acp', content: 'Process exited with code 1' },
+        {
+          role: 'tool_use',
+          toolUseId: 'title',
+          content: { toolName: 'Run npm test', toolUseId: 'title', input: { command: 'pnpm test' } },
+        },
+      ],
+    });
+    expect(receipt.verification.items).toEqual([
+      { command: 'false', outcome: 'exit 1', failed: true },
+    ]);
+    expect(receipt.conversationOnly).toBe(false);
+  });
+
   it('keeps a failed imported Codex shell_command', () => {
     const receipt = buildDeliveryReceipt({
       title: 'Imported history',

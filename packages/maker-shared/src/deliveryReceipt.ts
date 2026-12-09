@@ -1,4 +1,5 @@
 import { isBotDeliverableFile, type BotDeliverableFile } from './botDeliverable.js';
+import { readAcpToolPresentation } from './messageNormalize.js';
 import { describeToolUse } from './toolUseDescriptor.js';
 import { extractToolResultDiagnostics, parseToolResultCompactionMarker } from './toolResultCompaction.js';
 
@@ -353,7 +354,9 @@ export function recordedCommandsFromMessages(
       if (!content) continue;
       const name = typeof content.toolName === 'string' ? content.toolName : '';
       const input = asRecord(content.input) ?? {};
-      const described = name ? describeToolUse(name, input) : null;
+      const described = name
+        ? describeToolUse(name, input, { acp: readAcpToolPresentation(content) })
+        : null;
       const command = described?.kind === 'command'
         ? described.command
         : isDeliveryCommandTool(name)

@@ -16,7 +16,6 @@ import { TextLightbox } from '@/components/chat/lazyPreviewLightboxes';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { useDialogExit } from '@/hooks/useDialogExit';
-import { hasOpenLightboxLayer } from '@/lib/lightboxLayer';
 import { useRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
 import { useSessionAttentionKind } from '@/lib/sessionAttentionStore';
 import type { Session } from '@/lib/ccAgent.types';
@@ -258,7 +257,7 @@ export function DeliveryReceiptDialog({
           onPointerDownOutside={(event) => event.preventDefault()}
           onFocusOutside={(event) => event.preventDefault()}
           onEscapeKeyDown={(event) => {
-            if (!preview && !hasOpenLightboxLayer()) return;
+            if (!preview) return;
             event.preventDefault();
             setPreview(null);
           }}
