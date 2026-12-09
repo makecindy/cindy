@@ -46,6 +46,7 @@ vi.mock('@/state/modelVisibilityPrefs', () => ({
 import { preloadLocalCatalogSnapshot, refreshLocalCatalogSnapshot, startLocalCatalogRecovery, withSubscriptionDisplayModels } from '@/lib/localCatalogSnapshot';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { getLocalCatalogFailure, setLocalCatalogFailure } from '@/lib/localCatalogLoadState';
+import { installHiddenAnimationGate } from '@/lib/hiddenAnimationGate';
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -78,7 +79,10 @@ describe('local catalog recovery lifecycle', () => {
     mocks.cachedProviders.mockReturnValue(null);
     events = new EventTarget();
     vi.stubGlobal('window', events);
-    vi.stubGlobal('document', Object.assign(new EventTarget(), { visibilityState: 'visible' }));
+    vi.stubGlobal('document', Object.assign(new EventTarget(), {
+      visibilityState: 'visible',
+      documentElement: { hasAttribute: () => false, setAttribute: vi.fn(), removeAttribute: vi.fn() },
+    }));
     stop = startLocalCatalogRecovery();
   });
 
@@ -267,6 +271,44 @@ describe('local catalog recovery lifecycle', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(mocks.commitProviders).toHaveBeenLastCalledWith(1, snapshot);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('pauses BYOK recovery on native hide even when the document stays visible', async () => {
+    stop();
+    const listeners = new Set<(hidden: boolean) => void>();
+    const emitHidden = (hidden: boolean) => listeners.forEach(listener => listener(hidden));
+    Object.assign(events, { electronAPI: { onWindowHiddenChange: (listener: (hidden: boolean) => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    } } });
+    const disposeGate = installHiddenAnimationGate();
+    try {
+      const partial = { ...snapshot, byokReadUnavailable: true };
+      mocks.cachedProviders.mockReturnValue(partial);
+      mocks.initializeVisibility.mockResolvedValue(true);
+      mocks.loadProviders.mockResolvedValue(partial);
+      stop = startLocalCatalogRecovery();
+      await refreshLocalCatalogSnapshot();
+      expect(vi.getTimerCount()).toBe(1);
+      emitHidden(true);
+      events.dispatchEvent(new Event('focus'));
+      events.dispatchEvent(new Event('online'));
+      expect(document.visibilityState).toBe('visible');
+      expect(vi.getTimerCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(mocks.loadProviders).toHaveBeenCalledTimes(1);
+      expect(mocks.loadCapabilities).toHaveBeenCalledTimes(1);
+      mocks.loadProviders.mockResolvedValue(snapshot);
+      emitHidden(false);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mocks.loadProviders).toHaveBeenCalledTimes(2);
+      expect(mocks.loadCapabilities).toHaveBeenCalledTimes(2);
+      stop();
+      stop = () => {};
+      expect(listeners.size).toBe(1);
+    } finally {
+      disposeGate();
+    }
   });
 
   it('does not subscribe catalog recovery to ordinary account activity', async () => {

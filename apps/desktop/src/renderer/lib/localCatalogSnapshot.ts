@@ -1,6 +1,7 @@
 import type { ProviderView } from '@cindy/model-providers';
 import { createLogger } from '@/lib/logger';
 import { createCoalescedRefresh } from '@/lib/coalescedRefresh';
+import { isWindowHidden } from '@/lib/hiddenAnimationGate';
 import {
   getModelVisibilityInitializationFailure,
   migrateModelVisibilityDefaults,
@@ -51,8 +52,12 @@ let recoveryOwners = 0;
 let byokRetryAt = 0;
 let recoveringOwner: DataOwnerGeneration | undefined;
 
+function isRecoveryVisible(): boolean {
+  return document.visibilityState === 'visible' && !isWindowHidden();
+}
+
 function mayRecover(owner: DataOwnerGeneration): boolean {
-  return recoveryOwners > 0 && isDataOwnerGenerationCurrent(owner) && document.visibilityState === 'visible';
+  return recoveryOwners > 0 && isDataOwnerGenerationCurrent(owner) && isRecoveryVisible();
 }
 
 async function recover(owner: DataOwnerGeneration): Promise<void> {
@@ -72,19 +77,18 @@ function cancelRecovery(): void {
 
 function scheduleRecovery(owner: DataOwnerGeneration, network: boolean): void {
   const delays: readonly number[] = network ? NETWORK_RECOVERY_DELAYS_MS : RECOVERY_DELAYS_MS;
-  if (!recoveryOwners || document.visibilityState !== 'visible'
-    || recoveryAttempt >= delays.length) return;
+  if (!mayRecover(owner) || recoveryAttempt >= delays.length) return;
   cancelRecovery();
   recoveryTimer = setTimeout(() => {
     recoveryTimer = undefined;
-    if (!isDataOwnerGenerationCurrent(owner) || document.visibilityState !== 'visible') return;
+    if (!mayRecover(owner)) return;
     recoveryAttempt += 1;
     void recover(owner);
   }, delays[recoveryAttempt]);
 }
 
 function scheduleByokRecovery(owner: DataOwnerGeneration): void {
-  if (recoveryTimer !== undefined || !recoveryOwners || document.visibilityState !== 'visible') return;
+  if (recoveryTimer !== undefined || !mayRecover(owner)) return;
   recoveryTimer = setTimeout(() => {
     recoveryTimer = undefined;
     void recover(owner);
@@ -130,7 +134,7 @@ export function startLocalCatalogRecovery(): () => void {
   if (!recoveryOwners) recoveryAttempt = 0;
   recoveryOwners += 1;
   const retry = (): void => {
-    if (document.visibilityState !== 'visible') return;
+    if (!isRecoveryVisible()) return;
     const owner = getDataOwnerGeneration();
     if (recoveringOwner === owner) return;
     const snapshot = getCachedProvidersSnapshot();
@@ -144,17 +148,19 @@ export function startLocalCatalogRecovery(): () => void {
       void recover(owner);
     }
   };
-  const onVisible = (): void => {
-    if (document.visibilityState === 'visible') retry();
+  const onVisibilityChange = (): void => {
+    if (isRecoveryVisible()) retry();
     else cancelRecovery();
   };
   const onOnline = (): void => {
+    if (!isRecoveryVisible()) return;
     requestNetworkRestoredRefresh();
     retry();
   };
   window.addEventListener('focus', retry);
   window.addEventListener('online', onOnline);
-  document.addEventListener('visibilitychange', onVisible);
+  document.addEventListener('visibilitychange', onVisibilityChange);
+  const offNativeVisibility = window.electronAPI?.onWindowHiddenChange?.(onVisibilityChange);
   const cached = getCachedProvidersSnapshot();
   if (cached?.byokReadUnavailable && cached.ownerGeneration === getDataOwnerGeneration().generation) scheduleByokRecovery(getDataOwnerGeneration());
   else if (hasUnavailableSubscription(cached)) scheduleRecovery(getDataOwnerGeneration(), true);
@@ -162,7 +168,8 @@ export function startLocalCatalogRecovery(): () => void {
     recoveryOwners -= 1;
     window.removeEventListener('focus', retry);
     window.removeEventListener('online', onOnline);
-    document.removeEventListener('visibilitychange', onVisible);
+    document.removeEventListener('visibilitychange', onVisibilityChange);
+    offNativeVisibility?.();
     if (!recoveryOwners) cancelRecovery();
   };
 }
@@ -229,7 +236,7 @@ async function refreshSnapshot(automatic = false): Promise<boolean> {
         scheduleByokRecovery(owner);
       } else if (hasUnavailableSubscription(providers)) scheduleRecovery(owner, true);
       else recoveryAttempt = 0;
-      if (recovered) requestNetworkRestoredRefresh();
+      if (recovered && (!automatic || isRecoveryVisible())) requestNetworkRestoredRefresh();
       return true;
     } catch (error) {
       if (refreshGeneration === generation) {
