@@ -89,7 +89,7 @@ describe('settings read catalog independent coverage anchors', () => {
   });
   it('keeps every published field of the core native interfaces backed by the interface', () => {
     const interfaces = [
-      ['collaboration', 'main/maker-host/collaboration-settings-store.ts', 'CollaborationSettings'],
+      ['collaboration', '../../../packages/maker-shared/src/orcaTeam.ts', 'OrcaCollaborationSettings'],
       ['agentResource', 'main/maker-host/agent-resource-settings-store.ts', 'AgentResourceSettings'],
       ['gitSafety', 'main/maker-host/git-safety-settings-store.ts', 'GitSafetySettings'],
       ['memory', 'main/maker-host/memory-settings-store.ts', 'MemorySettings'],

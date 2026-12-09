@@ -167,12 +167,22 @@ export function windowsRemainingPercent(
   return tightestRemainingPercent([...groups.values()].map(({ longs, shorts }) => cycleOrBlockedShortRemaining(longs, shorts)));
 }
 
+export interface PluginWindowMatchOptions {
+  strictModelMatch?: boolean;
+  knownMultiPool?: boolean;
+}
+
 export function accountRemainingPercent(
   usage: BalanceAccountUsage | null | undefined, nowMs: number, model?: PluginQuotaModelRef | null,
+  options?: PluginWindowMatchOptions,
 ): number | null {
   const reported = usage?.plugin?.windows;
   const plugin = (model && reported?.length
-    ? selectPluginWindowsForModel(reported, model, nowMs, { strictModelMatch: false, includeExpired: false }).windows
+    ? selectPluginWindowsForModel(reported, model, nowMs, {
+        strictModelMatch: options?.strictModelMatch ?? false,
+        includeExpired: false,
+        ...(options?.knownMultiPool ? { knownMultiPool: true } : {}),
+      }).windows
     : reported
   )?.filter((window) => window.resetsAt === undefined || window.resetsAt > nowMs);
   if (plugin?.length) {
@@ -234,12 +244,17 @@ export interface AccountResetSoon {
 export function accountResetSoon(
   usage: BalanceAccountUsage | null | undefined, nowMs: number, model?: PluginQuotaModelRef | null,
   onRefreshAt?: (atMs: number) => void,
+  options?: PluginWindowMatchOptions,
 ): AccountResetSoon | null {
   const codex = usage?.codex ? matchCodexBucketForModel(usage.codex.buckets, codexModelIdOf(model), nowMs) : null;
   const claude = usage?.claude;
   const pluginWindows = usage?.plugin?.windows?.length
     ? (model
-        ? selectPluginWindowsForModel(usage.plugin.windows, model, nowMs, { strictModelMatch: false, includeExpired: false }).windows
+        ? selectPluginWindowsForModel(usage.plugin.windows, model, nowMs, {
+            strictModelMatch: options?.strictModelMatch ?? false,
+            includeExpired: false,
+            ...(options?.knownMultiPool ? { knownMultiPool: true } : {}),
+          }).windows
         : usage.plugin.windows)
     : [];
   const windows: { usedPercent: number | null | undefined; resetsAtMs: number | null | undefined; minutes: number | null | undefined }[] = [

@@ -30,7 +30,7 @@ import { PluginReadmeSection, usePluginReadme } from './PluginReadmeSection';
 import { PluginDetailDisclosure, PluginRecentUpdates, usePluginTextLines } from './PluginRecentUpdates';
 import { PluginPublisherDescription } from './PluginPublisherBadge';
 import { PluginDetailEnableControl, PluginDetailHero, type PluginDetailHeroProps } from './PluginDetailHero';
-import { pluginPresentationOrigin } from './lib/pluginMarketPresentation';
+import { isOrganizationAdoptedPlugin, pluginPresentationOrigin } from './lib/pluginMarketPresentation';
 import type { PluginMarketItem, PluginMarketUpdate } from '../../../shared/pluginMarket';
 import { PluginDetailReviewNavigation } from './PluginReviewPage';
 import { GhostLibrarySection } from './GhostLibrarySection';
@@ -179,6 +179,7 @@ export function GhostPluginDetailView({
   const { t, i18n } = useTranslation();
   const uiLanguage = i18n.resolvedLanguage ?? i18n.language;
   const presentationOrigin = marketItem ? pluginPresentationOrigin(marketItem) : detail.origin;
+  const organizationAdopted = marketItem ? isOrganizationAdoptedPlugin(marketItem) : detail.organizationAdopted === true;
   const publisherKind = marketItem?.sourceType === 'server' && marketItem.scope === 'public'
     ? marketItem.publisherKind : detail.publisherKind;
   const installationLabel = detail.installationLabelKey
@@ -353,6 +354,7 @@ export function GhostPluginDetailView({
           marketItem={marketItem}
           origin={presentationOrigin}
           publisherKind={publisherKind}
+          organizationAdopted={organizationAdopted}
           installationPending={installationPending}
           versionLabel={updateVersion ? 'installed' : 'current'}
           iconDataUrl={detail.iconDataUrl}
@@ -690,7 +692,7 @@ export function GhostPluginDetailView({
             marketItem={marketItem}
             panelStatus={panelStatus}
             installationLabel={installationLabel}
-            publisherDescription={<PluginPublisherDescription origin={presentationOrigin} kind={publisherKind} />}
+            publisherDescription={<PluginPublisherDescription origin={presentationOrigin} kind={publisherKind} organizationAdopted={organizationAdopted} />}
           />
         </PluginDetailRecord>
         {!remote && !needsReapproval && !ghost?.retirement ? (

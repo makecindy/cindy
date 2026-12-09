@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 
+import path from 'node:path';
 import { createElement, type ReactNode } from 'react';
-import { renderHook, waitFor } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { Session } from '@/lib/ccAgent.types';
@@ -17,6 +18,8 @@ vi.mock('@/contexts/AuthContext', () => ({
 }));
 
 import { useSessionGitContext } from '../useSessionGitContext';
+import { createHostGitWatchClient } from '../../../main/host-git-watch';
+import type { HostIpcProxy } from '../../../main/host-ipc-proxy';
 import { PrRefsProvider } from '@/contexts/PrRefsContext';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 
@@ -67,6 +70,99 @@ afterEach(() => {
 });
 
 describe('useSessionGitContext remote routing', () => {
+  it('keeps the resolved branch and renews the same watch on focus', async () => {
+    const gitContext = makeGitContext();
+    gitContext.getForSession.mockResolvedValue({
+      workdir: '/local/project',
+      head: { kind: 'branch', branch: 'main', shortSha: null },
+      source: 'local',
+    });
+    gitContext.watch.mockRejectedValueOnce(new Error('Git watch stream is unavailable'));
+    window.electronAPI = { gitContext, deviceLink: { invoke: vi.fn() } } as never;
+    const { result, unmount } = renderHook(() => useSessionGitContext(sessionBase), { wrapper });
+    await waitFor(() => {
+      expect(gitContext.watch).toHaveBeenCalledTimes(1);
+      expect(result.current.head?.branch).toBe('main');
+      expect(result.current.branchSource).toBe('local');
+    });
+    window.dispatchEvent(new Event('focus'));
+    await waitFor(() => {
+      expect(gitContext.watch).toHaveBeenCalledTimes(2);
+      expect(result.current.head?.branch).toBe('main');
+    });
+    window.dispatchEvent(new Event('focus'));
+    await waitFor(() => expect(gitContext.watch).toHaveBeenCalledTimes(3));
+    const [directory, consumer] = gitContext.watch.mock.calls[0];
+    expect(gitContext.watch.mock.calls).toEqual(Array.from({ length: 3 }, () => [directory, consumer]));
+    unmount();
+    expect(gitContext.unwatch).toHaveBeenCalledExactlyOnceWith('/local/project', consumer);
+  });
+
+  it('counts Host watch renewals on focus and on the timer, then stops on unmount', async () => {
+    const directory = path.resolve('watch-budget-project');
+    const session = { ...sessionBase, id: 'watch-budget', workingDir: directory };
+    const owner = { dataOwnerId: 'owner-1', ownerGeneration: 1 };
+    const document = { id: 'watch-document', signal: new AbortController().signal };
+    const stream = { id: 'watch-stream', owner, signal: new AbortController().signal };
+    const reconnect = vi.fn();
+    const invoke = vi.fn<HostIpcProxy['invoke']>().mockResolvedValue(undefined);
+    const watchClient = createHostGitWatchClient({ invoke }, () => owner, reconnect);
+    watchClient.update(stream);
+
+    const gitContext = makeGitContext();
+    gitContext.getForSession.mockResolvedValue({
+      workdir: directory,
+      head: { kind: 'branch', branch: 'main', shortSha: null },
+      source: 'local',
+    });
+    gitContext.listPrRefs.mockResolvedValue([]);
+    gitContext.watch.mockImplementation((workdir, consumer) => watchClient.change(document, workdir, consumer, true));
+    gitContext.unwatch.mockImplementation((workdir, consumer) => watchClient.change(document, workdir, consumer, false));
+    window.electronAPI = { gitContext, deviceLink: { invoke: vi.fn() } } as never;
+
+    const expectedRead = { sessionId: session.id, workingDir: directory, worktreePath: null };
+    const expectedWatch = [expect.objectContaining({ channel: 'git-context:watch' }), [directory, stream.id], {
+      id: document.id, signal: stream.signal,
+    }];
+    const expectBudget = (count: number) => {
+      expect(gitContext.getForSession.mock.calls).toEqual(Array.from({ length: count }, () => [expectedRead]));
+      expect(invoke.mock.calls).toEqual(Array.from({ length: count }, () => expectedWatch));
+    };
+    const advance = (milliseconds: number) => act(async () => { await vi.advanceTimersByTimeAsync(milliseconds); });
+
+    vi.useFakeTimers();
+    try {
+      const { unmount } = renderHook(() => useSessionGitContext(session), { wrapper });
+      try {
+        await advance(0);
+        expectBudget(1);
+        for (const count of [2, 3]) {
+          await act(async () => { window.dispatchEvent(new Event('focus')); });
+          expectBudget(count);
+        }
+        for (const count of [4, 5]) {
+          await advance(60_000);
+          expectBudget(count);
+        }
+      } finally {
+        unmount();
+      }
+      await advance(0);
+      expect(invoke).toHaveBeenCalledTimes(6);
+      expect(invoke).toHaveBeenLastCalledWith(
+        expect.objectContaining({ channel: 'git-context:unwatch' }), [directory, stream.id],
+        { id: document.id, signal: stream.signal },
+      );
+      await act(async () => { window.dispatchEvent(new Event('focus')); });
+      await advance(120_000);
+      expect(gitContext.getForSession).toHaveBeenCalledTimes(5);
+      expect(invoke).toHaveBeenCalledTimes(6);
+      expect(reconnect).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('SSH 会话在本机 main 侧解析远端 HEAD,不注册本地 watcher', async () => {
     const gitContext = makeGitContext();
     gitContext.getForSession.mockResolvedValue({
@@ -286,7 +382,7 @@ describe('useSessionGitContext remote routing', () => {
     });
     await waitFor(() => expect(result.current.head).toEqual(dir.head));
     if (dir.workdir) {
-      expect(gitContext.watch).toHaveBeenCalledWith(dir.workdir);
+      expect(gitContext.watch).toHaveBeenCalledWith(dir.workdir, expect.any(String));
     } else {
       expect(gitContext.watch).not.toHaveBeenCalled();
     }

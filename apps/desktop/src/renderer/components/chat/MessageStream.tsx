@@ -321,8 +321,10 @@ import {
   extractAnchorCardId,
   extractGhostCardId,
   extractToolResultMedia,
+  GeneratedImagesShownOutsideContext,
   type ToolMediaItem,
 } from './AgentActionRow';
+import { generatedImageStepImages } from '@cindy/maker-shared/tool-process-media';
 import { CARD_EXPAND_TOGGLE_EVENT, GhostToolCard } from './GhostToolCard';
 import {
   ensureCard,
@@ -606,18 +608,18 @@ function ForkOriginMarker({
 }) {
   const { t } = useTranslation();
   return (
-    <div data-render-item-key={renderItemKey} className="flex items-center gap-4 py-3">
-      <div className="h-px flex-1 bg-[var(--border-default)]" />
+    <div data-render-item-key={renderItemKey} className="flex select-none items-center gap-3 py-3 text-12 leading-[1.667] text-[var(--text-tertiary)]">
+      <div className="h-px min-w-6 flex-1 bg-[var(--border-default)]" />
       <button
         type="button"
         onClick={onClick}
         disabled={!onClick}
-        className="group inline-flex shrink-0 items-center gap-2 bg-transparent p-0 text-13 font-medium leading-5 text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)] hover:underline hover:underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:cursor-default disabled:text-[var(--text-tertiary)] disabled:hover:no-underline"
+        className="group inline-flex shrink-0 items-center gap-1.5 bg-transparent p-0 text-12 font-medium leading-[1.667] text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)] hover:underline hover:underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:cursor-default disabled:text-[var(--text-tertiary)] disabled:hover:no-underline"
       >
-        <GitFork size={15} strokeWidth={2} className="shrink-0" aria-hidden="true" />
+        <GitFork size={13} strokeWidth={1.75} className="shrink-0" aria-hidden="true" />
         <span>{t('chat.forkOrigin.label')}</span>
       </button>
-      <div className="h-px flex-1 bg-[var(--border-default)]" />
+      <div className="h-px min-w-6 flex-1 bg-[var(--border-default)]" />
     </div>
   );
 }
@@ -625,12 +627,12 @@ function ForkOriginMarker({
 function HistoryClearedMarker() {
   const { t } = useTranslation();
   return (
-    <div className="flex items-center gap-4 py-3" role="status">
-      <div className="h-px flex-1 bg-[var(--border-default)]" />
-      <span className="shrink-0 text-12 text-[var(--text-tertiary)]">
+    <div className="flex select-none items-center gap-3 py-3 text-12 leading-[1.667] text-[var(--text-tertiary)]" role="status">
+      <div className="h-px min-w-6 flex-1 bg-[var(--border-default)]" />
+      <span className="shrink-0">
         {t('settings.about.storage.dbSlimmingHistoryCleared')}
       </span>
-      <div className="h-px flex-1 bg-[var(--border-default)]" />
+      <div className="h-px min-w-6 flex-1 bg-[var(--border-default)]" />
     </div>
   );
 }
@@ -2017,7 +2019,7 @@ export function buildRenderItems(
         ghostCardItemByCallId.set(live.callId, liveCardItem);
       };
       const collectResultMedia = (result: string): void => {
-        let media = extractToolResultMedia(result);
+        let media: ToolMediaItem[] = [...extractToolResultMedia(result), ...generatedImageStepImages(toolName, result)];
         const inlineMediaUrls = inlineMediaUrlsByTurnStart.get(turnStartIdx);
         if (inlineMediaUrls?.size) {
           media = media.filter((item) => !inlineMediaUrls.has(item.url));
@@ -5852,8 +5854,7 @@ export function MessageStream({
 
   const prevUserMsgVisible = prevUserMsgId !== null;
 
-  const { enabled: navRailPreferenceEnabled } = useMessageNavRailPreference();
-  const navRailEnabled = navRailPreferenceEnabled && !simplifiedBotConversation;
+  const { enabled: navRailEnabled } = useMessageNavRailPreference();
   const navRailEntries = useMemo(
     () => navigationProjection(visibleMessages, navRailEnabled),
     [navigationProjection, visibleMessages, navRailEnabled],
@@ -5862,8 +5863,7 @@ export function MessageStream({
   const [navRailCoversNav, setNavRailCoversNav] = useState(false);
 
   useEffect(() => {
-    if (!navRailEnabled) return;
-    if (!onLoadMore) return;
+    if (!navRailEnabled || simplifiedBotConversation || !onLoadMore) return;
     if (
       !shouldBackfillForNavRail({
         entryCount: navRailEntries.length,
@@ -5891,6 +5891,7 @@ export function MessageStream({
   }, [
     sessionId,
     navRailEnabled,
+    simplifiedBotConversation,
     navRailEntries.length,
     hasMoreMessages,
     isLoadingMore,
@@ -6172,6 +6173,7 @@ export function MessageStream({
                   </div>
                 )}
 
+                <GeneratedImagesShownOutsideContext.Provider value>
                 <MessageViewport apiRef={messageViewportRef} options={{
                   entries: viewportEntries, scrollRef, itemsRef, followRef: isNearBottomRef,
                   initialAnchor: restoringRef.current ? restoreSnapshotRef.current?.viewportTopKey : undefined,
@@ -6523,6 +6525,7 @@ export function MessageStream({
                       ))}
                 </div>
                   )}</MessageViewport>
+                </GeneratedImagesShownOutsideContext.Provider>
                 {footer ? (
                   <div className="mt-3.5" data-message-stream-footer>{footer}</div>
                 ) : null}

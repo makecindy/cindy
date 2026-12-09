@@ -690,5 +690,10 @@
   },
   "sharing": {
     "title": "Berbagi & Kartu Hadiah"
+  },
+  "community": {
+    "sectionTitle": "Komunitas",
+    "officialGroupLabel": "Komunitas Cindy",
+    "officialGroupHint": "Gabung grup obrolan resmi di Cindy untuk berbagi masukan dan tips bersama tim serta pengguna lain."
   }
 }

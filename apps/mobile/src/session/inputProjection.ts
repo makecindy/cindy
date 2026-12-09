@@ -11,6 +11,7 @@ import {
 import { stripChatQuoteMarkerLines } from '@cindy/maker-shared/chat-quotes';
 import {
   readAgentInputReferences,
+  readAgentInputTailRecovery,
   type AgentInputReference,
 } from '@cindy/maker-shared/agent-input-projection';
 import type { InputProjection, QueuedRemoteMessage, RemoteImageRef, RemoteSession } from '@/session/types';
@@ -126,6 +127,7 @@ export function normalizeInputProjection(value: unknown, fallbackSessionId = '')
     recovery: record?.recovery,
     errorRetryText: readString(record?.errorRetryText),
     errorCanContinue: record?.errorCanContinue === true,
+    tailRecovery: readAgentInputTailRecovery(record?.tailRecovery),
     autoResumePending: readRecord(record?.autoResumePending),
     continuationTurnClientId: readString(record?.continuationTurnClientId),
     continuationInFlightProjectionCapability,

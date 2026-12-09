@@ -81,6 +81,10 @@ describe('send_to_session tool', () => {
     expect(parse(await registry.call('send_to_session', { target_session_id: receipt.task_link, device: 'owner', message: 'x' }))).toMatchObject({ errorCode: 'INVALID_ARGS' });
     sendToSharedTask.mockResolvedValueOnce({ ok: false, errorCode: 'DELIVERY_UNKNOWN', message: 'Reconcile first', task_link: receipt.task_link, delivery_id: 'delivery' });
     expect(parse(await registry.call('send_to_session', { target_session_id: receipt.task_link, message: 'x' }))).toMatchObject({ errorCode: 'DELIVERY_UNKNOWN', data: { target_session_id: receipt.task_link, delivery_id: 'delivery' } });
+    sendToSharedTask.mockResolvedValueOnce({ ok: false, errorCode: 'NOT_FOUND', message: 'Not permitted', task_link: receipt.task_link });
+    const denied = await registry.call('send_to_session', { target_session_id: receipt.task_link, message: 'x' });
+    expect(denied.isError).toBe(true);
+    expect(parse(denied)).toEqual({ ok: false, errorCode: 'NOT_FOUND', data: { hint: 'Not permitted', task_link: receipt.task_link, target_session_id: receipt.task_link } });
   });
 
   it('tells the agent when replies cannot come back and when a send to an older computer did not go out', async () => {
@@ -726,17 +730,49 @@ describe('send_to_session tool', () => {
     expect(parse(res)).toMatchObject({ ok: false, errorCode: 'LEAD_NOT_SUPPORTED' });
   });
 
-  it('host 错误码透传 (NOT_FOUND / ARCHIVED / BUSY), isError=true', async () => {
-    for (const errorCode of ['NOT_FOUND', 'ARCHIVED', 'BUSY'] as const) {
-      const { registry } = setup({
-        result: { ok: false, errorCode, message: `msg:${errorCode}` },
-      });
-      const res = await registry.call('send_to_session', {
-        target_session_id: UUID,
-        message: 'x',
-      });
-      expect(res.isError).toBe(true);
-      expect(parse(res)).toMatchObject({ ok: false, errorCode });
+  it('only adds the host clarification to a definite local jump NOT_FOUND', async () => {
+    const hint = 'Session does not exist';
+    const s = setup({ result: { ok: false, errorCode: 'NOT_FOUND', message: hint } });
+    for (const target_session_id of [UUID, `local::${UUID}`]) {
+      const response = await s.registry.call('send_to_session', { target_session_id, message: 'x' });
+      expect(response.isError).toBe(true);
+      expect(parse(response)).toEqual({ ok: false, errorCode: 'NOT_FOUND', data: {
+        hint: hint + '\nBare task IDs and local:: IDs are resolved by the Cindy host handling this call. The message was not sent.',
+      } });
+      expect(s.sendToSession).toHaveBeenLastCalledWith(expect.objectContaining({ targetSessionId: UUID }));
+    }
+    for (const args of [{}, { device: 'remote' }]) {
+      const response = await s.registry.call('send_to_session', { ...args, message: 'x' });
+      expect(response.isError).toBe(true);
+      expect(parse(response)).toEqual({ ok: false, errorCode: 'NOT_FOUND', data: { hint } });
+      expect(s.sendToSession).toHaveBeenLastCalledWith(expect.objectContaining({ targetSessionId: undefined }));
+    }
+    for (const errorCode of ['ARCHIVED', 'BUSY', 'DELETED', 'DELIVERY_UNKNOWN', 'CREATED_NOT_DELIVERED', 'TASK_MOVED'] as const) {
+      const { registry } = setup({ result: { ok: false, errorCode, message: hint } });
+      const response = await registry.call('send_to_session', { target_session_id: UUID, message: 'x' });
+      expect(response.isError).toBe(true);
+      expect(parse(response)).toEqual({ ok: false, errorCode, data: { hint } });
+    }
+    const recovered = setup({ result: { ok: false, errorCode: 'NOT_FOUND', message: hint, recoverySessionId: 'recovery' } });
+    const response = await recovered.registry.call('send_to_session', { target_session_id: UUID, message: 'x' });
+    expect(response.isError).toBe(true);
+    expect(parse(response)).toEqual({ ok: false, errorCode: 'NOT_FOUND', data: { hint, target_session_id: 'recovery' } });
+  });
+
+  it('preserves a moved address on NOT_FOUND from either jump route', async () => {
+    const failure = { ok: false as const, errorCode: 'NOT_FOUND' as const, message: 'Last hop missing',
+      movedTo: { targetSessionId: 'studio::continued' } };
+    const registry = new XdtHelperToolRegistry();
+    registerSendToSessionTool(registry, {
+      getSessionContext: () => ({ sessionId: 'source', workingDir: '/fixture', agentKind: 'codex' }),
+      sendToSession: async () => failure, sendToRemoteSession: async () => failure,
+    });
+    for (const target_session_id of [UUID, `spare::${UUID}`]) {
+      const response = await registry.call('send_to_session', { target_session_id, message: 'hi' });
+      expect(response.isError).toBe(true);
+      expect(parse(response)).toEqual({ ok: false, errorCode: 'NOT_FOUND', data: {
+        hint: failure.message, moved_to: 'studio::continued', moved_note: expect.stringContaining('这条消息没有送达'),
+      } });
     }
   });
 
@@ -863,11 +899,15 @@ describe('send_to_session → 另一台电脑上的任务', () => {
   });
 
   it('投递错误如实透传, 区分没有发出与结果未知', async () => {
-    for (const errorCode of ['REMOTE_UNSUPPORTED', 'REMOTE_DEVICE_OFFLINE', 'DELIVERY_UNKNOWN', 'ARCHIVED']) {
+    for (const errorCode of ['NOT_FOUND', 'REMOTE_UNSUPPORTED', 'REMOTE_DEVICE_OFFLINE', 'REMOTE_DISABLED', 'REMOTE_UNAVAILABLE', 'DELIVERY_UNKNOWN', 'ARCHIVED', 'DELETED']) {
       const s = remoteSetup({ result: { ok: false, errorCode, message: errorCode } });
       const result = await s.registry.call('send_to_session', { target_session_id: remoteId, message: 'hi' });
       expect(result.isError).toBe(true);
-      expect(parse(result)).toMatchObject({ ok: false, errorCode });
+      expect(parse(result)).toEqual({ ok: false, errorCode, data: {
+        hint: errorCode === 'NOT_FOUND' ? 'NOT_FOUND\nThis request targeted computer mbp. The message was not sent.' : errorCode,
+      } });
+      expect(s.sendToRemoteSession).toHaveBeenCalledOnce();
+      expect(s.sendToSession).not.toHaveBeenCalled();
     }
   });
 
@@ -905,6 +945,27 @@ describe('send_to_session → 另一台电脑上的任务', () => {
       expect(s.sendToRemoteSession).not.toHaveBeenCalled();
       expect(s.sendToSession).not.toHaveBeenCalled();
     }
+  });
+
+  it('clarifies the lookup for an authorized plugin call with no source task', async () => {
+    const registry = new XdtHelperToolRegistry();
+    const sendToSession = vi.fn<SendToSessionCallback>(async () => ({ ok: false, errorCode: 'NOT_FOUND', message: 'missing' }));
+    const sendToRemoteSession = vi.fn<SendToRemoteSessionCallback>(async () => ({ ok: false, errorCode: 'NOT_FOUND', message: 'missing' }));
+    registerSendToSessionTool(registry, {
+      getSessionContext: () => ({ agentKind: 'codex', workingDir: '/fixture',
+        hostCaller: { kind: 'plugin', pluginId: 'fixture', dataOwnerId: 'owner', ownerGeneration: 1 } }),
+      sendToSession, sendToRemoteSession,
+    });
+    for (const [target_session_id, hint] of [
+      [UUID, 'missing\nBare task IDs and local:: IDs are resolved by the Cindy host handling this call. The message was not sent.'],
+      [remoteId, 'missing\nThis request targeted computer mbp. The message was not sent.'],
+    ]) {
+      const response = await registry.call('send_to_session', { target_session_id, message: 'hi' });
+      expect(response.isError).toBe(true);
+      expect(parse(response)).toEqual({ ok: false, errorCode: 'NOT_FOUND', data: { hint } });
+    }
+    expect(sendToSession).toHaveBeenCalledWith(expect.objectContaining({ dispatcherSessionId: undefined }));
+    expect(sendToRemoteSession).toHaveBeenCalledWith(expect.objectContaining({ dispatcherSessionId: undefined }));
   });
 
   it('local::<id> 是本机任务; 残缺前缀按本机 id 原样处理', async () => {

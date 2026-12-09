@@ -71,7 +71,7 @@ describe('AppShortcutStore', () => {
 
   it('persists a manual-away binding and lets existing user bindings take its default', () => {
     const store = makeStore();
-    expect(store.setOverride('toggle-sidebar', combo('KeyL', { ctrl: true, shift: true }))).toBeNull();
+    expect(store.setOverride('toggle-sidebar', combo('KeyL', { ctrl: true, meta: true }))).toBeNull();
     expect(store.getEffectiveMap().get('away-guard')).toEqual([]);
     const custom = combo('KeyK', { ctrl: true, shift: true });
     expect(store.setOverride('away-guard', custom)).toBeNull();

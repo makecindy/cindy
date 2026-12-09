@@ -9,7 +9,7 @@ summary: Share a task with other Cindy accounts through an invitation link (Shar
 
 - Open the task's menu (the **⋯** next to the task title, or right-click it in the sidebar) and choose **Share Task**, then **Start Sharing**. You must be signed in, and the task must be active (not archived). Tasks running on your other computers can be shared too.
 - **Copy invitation** copies a message with the invitation link. Send it to your teammate. Anyone holding the link can join after signing in, with the same Agent access as you, and without needing your approval.
-- A task can have up to **2 guests**. There's also a limit on how many tasks you can host or join at once.
+- There's a limit on how many guests can join a task, and on how many tasks you can host or join at once.
 - Sharing ends automatically if the host computer stays offline. To resume, start sharing again and send a new invitation link.
 
 **Managing a shared task (host):**
