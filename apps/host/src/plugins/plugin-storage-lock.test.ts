@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -90,11 +91,21 @@ test('registry and journal evidence identifies historical directories without gu
   assert.ok(rename);
   assert.equal(f.acquire(install(bare.contentRelId)), null);
   assert.equal(f.acquire(install(migrated.contentRelId)), null);
-  const oldArchive = '_ns__cindy-archive-00000000-0000-4000-8000-000000000002__painter';
-  using arch = f.acquire({ archiveIds: [oldArchive] });
-  assert.ok(arch);
-  using similarlyNamedInstall = f.acquire(install('_ns/cindy-archive-00000000-0000-4000-8000-000000000002/painter'));
-  assert.ok(similarlyNamedInstall);
+});
+
+test('a legacy archive and a registered installation in the same data slot exclude each other in both directions', async t => {
+  const f = fixture(t);
+  const part = '_ns__cindy-archive-00000000-0000-4000-8000-000000000002__painter';
+  const rel = '_ns/cindy-archive-00000000-0000-4000-8000-000000000002/painter';
+  const archived = { archiveIds: [part] };
+  const holder = await childHolder(t, f.writer, archived);
+  using independent = f.acquire(install('_ns/other/painter'));
+  assert.ok(independent);
+  assert.equal(f.acquire(install(rel)), null);
+  await holder.stop();
+  const installed = await childHolder(t, f.writer, install(rel));
+  assert.equal(f.acquire(archived), null);
+  await installed.stop();
 });
 
 test('incomplete groups release partial ownership immediately, including after a file check fails', async t => {
@@ -192,4 +203,41 @@ test('a redirected lock directory or hard-linked database cannot claim a user fi
   fs.linkSync(untouched, path.join(f.dir, 'install-a.db'));
   assert.throws(() => f.acquire(install('a')), /Invalid plugin storage lock file/);
   assert.equal(fs.readFileSync(untouched).length, 0);
+});
+
+test('first creation rejects replacement before the SQLite connection is registered', t => {
+  const f = fixture(t);
+  const file = path.join(f.dir, 'install-alpha.db');
+  const read = fs.lstatSync;
+  let replaced = false;
+  t.mock.method(fs, 'lstatSync', (...args: Parameters<typeof fs.lstatSync>) => {
+    if (!replaced && args[0] === file && fs.existsSync(file)) {
+      fs.renameSync(file, file + '.old');
+      fs.writeFileSync(file, '');
+      replaced = true;
+    }
+    return read(...args);
+  });
+  assert.throws(() => f.acquire(install('alpha')), /identity changed/);
+  assert.equal(replaced, true);
+  using fresh = f.acquire(install('alpha'));
+  assert.ok(fresh);
+});
+
+test('two first applicants released together grant exactly one exclusive lock', async t => {
+  const f = fixture(t);
+  const children = await Promise.all([0, 1].map(async () => {
+    const child = fork(new URL('../test-support/plugin-storage-lock-holder.ts', import.meta.url),
+      [JSON.stringify(f.writer), JSON.stringify(install('alpha')), 'wait'], { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
+    const exit = once(child, 'exit');
+    t.after(async () => {
+      if (child.exitCode === null && child.signalCode === null) child.kill();
+      await exit;
+    });
+    assert.deepEqual(await Promise.race([once(child, 'message'), exit]), ['ready', undefined]);
+    return child;
+  }));
+  const replies = children.map(child => Promise.race([once(child, 'message'), once(child, 'exit')]));
+  for (const child of children) child.send('go');
+  assert.deepEqual((await Promise.all(replies)).map(reply => reply[0]).sort(), ['busy', 'held']);
 });

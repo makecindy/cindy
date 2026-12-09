@@ -2,10 +2,16 @@ import { tryAcquirePluginStorageLock, type PluginStorageResources, type PluginSt
 
 const writer: PluginStorageWriter = JSON.parse(process.argv[2]!);
 const resources: PluginStorageResources = JSON.parse(process.argv[3]!);
-const lock = tryAcquirePluginStorageLock(writer, () => writer, resources);
-if (!lock) throw new Error('Fixture could not acquire plugin storage lock');
-process.once('message', () => {
-  lock.release();
-  process.disconnect!();
-});
-process.send!('held');
+function acquire() {
+  const lock = tryAcquirePluginStorageLock(writer, () => writer, resources);
+  process.once('message', () => {
+    lock?.release();
+    process.disconnect!();
+  });
+  process.send!(lock ? 'held' : 'busy');
+}
+
+if (process.argv[4] === 'wait') {
+  process.once('message', acquire);
+  process.send!('ready');
+} else acquire();

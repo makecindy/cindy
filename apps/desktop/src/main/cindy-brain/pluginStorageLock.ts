@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import Database from 'better-sqlite3';
-import { createSqliteExclusiveFileLock, type SqliteExclusiveFileLock } from '@cindy/maker-core/runtime-owner-lock';
+import { isSqliteLockContention } from '@cindy/maker-core/runtime-owner-lock';
 
 import { isValidPluginStoragePart, pluginInstallStoragePart } from '../../shared/pluginIdentity.js';
 import { resolveBetterSqliteNativeBinding } from '../localDb/betterSqliteFactory.js';
@@ -27,7 +27,14 @@ export interface PluginStorageResources {
 
 function resourceKeys(resources: PluginStorageResources): string[] {
   const keys = new Set<string>();
-  const addInstallation = (relId: string) => keys.add('install-' + pluginInstallStoragePart(relId));
+  const addDataSlot = (part: string) => {
+    if (isValidGhostSourceStateArchiveId(part)) keys.add('slot-' + part);
+  };
+  const addInstallation = (relId: string) => {
+    const part = pluginInstallStoragePart(relId);
+    keys.add('install-' + part);
+    addDataSlot(part);
+  };
   for (const relId of resources.installRelIds ?? []) addInstallation(relId);
   if (resources.bindings) {
     const { storageParts, records } = resources.bindings;
@@ -35,12 +42,14 @@ function resourceKeys(resources: PluginStorageResources): string[] {
       if (!isValidPluginStoragePart(part)) throw new Error('Invalid plugin storage key');
       const matches = new Set(records.filter(record => record.instanceKey === part).map(record => record.contentRelId));
       if (matches.size !== 1) throw new Error('Plugin storage key has no unique physical installation');
+      addDataSlot(part);
       for (const relId of matches) addInstallation(relId);
     }
   }
   for (const id of resources.archiveIds ?? []) {
     if (!isValidGhostSourceStateArchiveId(id)) throw new Error('Invalid plugin archive key');
     keys.add('archive-' + id);
+    addDataSlot(id);
   }
   if (!keys.size) throw new Error('No plugin storage resources requested');
   return [...keys].sort();
@@ -90,7 +99,7 @@ export function tryAcquirePluginStorageLock(
       !path.isAbsolute(expected.contentRoot) || path.resolve(expected.contentRoot) !== expected.contentRoot) {
     throw new Error('Invalid plugin storage writer');
   }
-  const locks: SqliteExclusiveFileLock[] = [];
+  const locks: Database.Database[] = [];
   const identities: Identity[] = [];
   let active = true;
   const assertCurrent = () => {
@@ -104,7 +113,7 @@ export function tryAcquirePluginStorageLock(
   };
   const release = () => {
     active = false;
-    while (locks.length) locks.pop()!.release();
+    while (locks.length) locks.pop()!.close();
   };
 
   assertCurrent();
@@ -124,35 +133,36 @@ export function tryAcquirePluginStorageLock(
     for (const key of keys) {
       assertCurrent();
       const file = path.join(dir, key + '.db');
-      const before = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
-      if (before) {
-        checkLockFile(before, directory);
-        identities.push({ file, stats: before });
+      let before = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+      if (!before) {
+        let fd: number | undefined;
+        try {
+          fd = fs.openSync(file, 'wx', 0o600);
+          before = fs.fstatSync(fd, { bigint: true });
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+          before = fs.lstatSync(file, { bigint: true });
+        } finally {
+          if (fd !== undefined) fs.closeSync(fd);
+        }
       }
+      checkLockFile(before, directory);
+      identities.push({ file, stats: before });
+      assertCurrent();
       for (const suffix of ['-journal', '-wal', '-shm']) {
         const sidecar = fs.lstatSync(file + suffix, { bigint: true, throwIfNoEntry: false });
         if (sidecar) checkLockFile(sidecar, directory);
       }
-      const lock = createSqliteExclusiveFileLock(file, name => {
-        const db = new Database(name, { timeout: 0, nativeBinding: resolveBetterSqliteNativeBinding() });
-        try {
-          if (!before) {
-            const created = fs.lstatSync(name, { bigint: true });
-            checkLockFile(created, directory);
-            identities.push({ file: name, stats: created });
-          }
-          assertCurrent();
-          return db;
-        } catch (error) {
-          db.close();
-          throw error;
-        }
-      });
-      if (!lock.tryAcquire()) {
+      const db = new Database(file, { timeout: 0, fileMustExist: true, nativeBinding: resolveBetterSqliteNativeBinding() });
+      locks.push(db);
+      assertCurrent();
+      try {
+        db.exec('BEGIN IMMEDIATE');
+      } catch (error) {
+        if (!isSqliteLockContention(error)) throw error;
         release();
         return null;
       }
-      locks.push(lock);
       assertCurrent();
     }
     return {
