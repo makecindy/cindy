@@ -61,6 +61,18 @@ export interface RemoteDaemonBridgeClientOptions {
   onDisconnected?: (reason: string) => void;
 }
 
+interface OutboundDeliveryState {
+  requestWritten?: boolean;
+  preSendApproved?: boolean;
+  preSendRefusedBeforeApproval?: boolean;
+}
+
+function outboundRequestInFlight(state: OutboundDeliveryState, reportedWrite?: boolean): boolean {
+  if (state.requestWritten || reportedWrite) return true;
+  if (reportedWrite === false) return false;
+  return !(state.preSendRefusedBeforeApproval && !state.preSendApproved);
+}
+
 function assertLoopbackUrl(rawUrl: string): URL {
   const parsed = new URL(rawUrl);
   if (!['127.0.0.1', 'localhost', '::1', '[::1]'].includes(parsed.hostname)) {
@@ -128,10 +140,7 @@ export class RemoteDaemonBridgeClient {
       timer: ReturnType<typeof setTimeout>;
       preSend?: () => void;
       onRequestWritten?: () => void;
-      requestWritten?: boolean;
-      preSendApproved?: boolean;
-      preSendRefusedBeforeApproval?: boolean;
-    }
+    } & OutboundDeliveryState
   >();
   private intentionalDisconnect = false;
 
@@ -350,9 +359,7 @@ export class RemoteDaemonBridgeClient {
           this.pendingOutbound.delete(msg.id);
           clearTimeout(waiter.timer);
           if (msg.type === 'outbound-invoke-result' && msg.requestWritten === true) waiter.onRequestWritten?.();
-          const inFlight = waiter.requestWritten === true || msg.type !== 'outbound-invoke-result'
-            || (msg.requestWritten !== false && !(msg.requestWritten === undefined
-              && waiter.preSendRefusedBeforeApproval && !waiter.preSendApproved));
+          const inFlight = msg.type !== 'outbound-invoke-result' || outboundRequestInFlight(waiter, msg.requestWritten);
           if (msg.ok) {
             waiter.resolve(msg.result);
           } else if (typeof msg.errorCode === 'string' && msg.errorCode) {
@@ -447,7 +454,8 @@ export class RemoteDaemonBridgeClient {
     for (const [id, waiter] of this.pendingOutbound) {
       this.pendingOutbound.delete(id);
       clearTimeout(waiter.timer);
-      waiter.reject(Object.assign(new DeviceLinkError('NOT_CONNECTED', message), waiter.onRequestWritten ? { inFlight: true } : {}));
+      waiter.reject(Object.assign(new DeviceLinkError('NOT_CONNECTED', message),
+        waiter.onRequestWritten ? { inFlight: outboundRequestInFlight(waiter) } : {}));
     }
   }
 
@@ -479,8 +487,11 @@ export class RemoteDaemonBridgeClient {
     return new Promise<T>((resolve, reject) => {
       const waitMs = Math.max(timeoutMs + 2_000, 10_000);
       const timer = setTimeout(() => {
-        if (!this.pendingOutbound.delete(outboundMessage.id)) return;
-        reject(Object.assign(new DeviceLinkError('INVOKE_TIMEOUT', 'Remote daemon outbound request timed out'), onRequestWritten ? { inFlight: true } : {}));
+          const waiter = this.pendingOutbound.get(outboundMessage.id);
+          if (!waiter) return;
+          this.pendingOutbound.delete(outboundMessage.id);
+          reject(Object.assign(new DeviceLinkError('INVOKE_TIMEOUT', 'Remote daemon outbound request timed out'),
+            onRequestWritten ? { inFlight: outboundRequestInFlight(waiter) } : {}));
       }, waitMs);
       timer.unref?.();
       this.pendingOutbound.set(outboundMessage.id, {
@@ -504,7 +515,8 @@ export class RemoteDaemonBridgeClient {
           if (!waiter) return;
           this.pendingOutbound.delete(outboundMessage.id);
           clearTimeout(waiter.timer);
-          waiter.reject(Object.assign(new DeviceLinkError('NOT_CONNECTED', err.message), onRequestWritten ? { inFlight: true } : {}));
+          waiter.reject(Object.assign(new DeviceLinkError('NOT_CONNECTED', err.message),
+            onRequestWritten ? { inFlight: outboundRequestInFlight(waiter) } : {}));
         });
       } catch (err) {
         const waiter = this.pendingOutbound.get(outboundMessage.id);
@@ -512,7 +524,8 @@ export class RemoteDaemonBridgeClient {
           this.pendingOutbound.delete(outboundMessage.id);
           clearTimeout(waiter.timer);
           waiter.reject(
-            Object.assign(new DeviceLinkError('NOT_CONNECTED', err instanceof Error ? err.message : String(err)), onRequestWritten ? { inFlight: true } : {}),
+            Object.assign(new DeviceLinkError('NOT_CONNECTED', err instanceof Error ? err.message : String(err)),
+              onRequestWritten ? { inFlight: outboundRequestInFlight(waiter) } : {}),
           );
         }
       }

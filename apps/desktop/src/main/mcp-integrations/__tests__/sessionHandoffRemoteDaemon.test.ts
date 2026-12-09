@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { WebSocketServer } from 'ws';
 import { RemoteDaemonBridgeClient } from '../../../../../remote-daemon/src/bridgeClient.js';
 import { buildRemoteDaemonPaths } from '../../../../../remote-daemon/src/paths.js';
@@ -9,7 +9,8 @@ import { createRemoteSessionHandoff } from '../sessionHandoffRemote.js';
 import { admitPluginTaskAction } from '../../maker-ipc/taskActionAuthorization.js';
 import { assertRemoteTaskActionReceiptCurrent, releaseRemoteTaskActionReceipt } from '../../maker-ipc/remoteTaskActionReceipt.js';
 
-it.each([false, true])('classifies old daemon authorization refusal with prior approval=%s', async priorApproval => {
+it.each((['result', 'close', 'timeout'] as const).flatMap(exit => [false, true].map(priorApproval => ({ exit, priorApproval }))))(
+  'classifies old daemon authorization refusal ($exit, prior approval=$priorApproval)', async ({ exit, priorApproval }) => {
   const rootDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-handoff-legacy-'));
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   await new Promise<void>(resolve => server.once('listening', resolve));
@@ -19,6 +20,8 @@ it.each([false, true])('classifies old daemon authorization refusal with prior a
   let mutationId = '';
   let successfulChecks = 0;
   let writeNotifications = 0;
+  let reportRefusal!: () => void;
+  const refusal = new Promise<void>(resolve => { reportRefusal = resolve; });
   server.on('connection', socket => socket.on('message', raw => {
     const message = JSON.parse(String(raw)) as {
       type: string; id: string; ok?: boolean;
@@ -48,8 +51,12 @@ it.each([false, true])('classifies old daemon authorization refusal with prior a
         approved = false;
         socket.send(JSON.stringify({ type: 'outbound-pre-send-check', id: mutationId, checkId: 'second' }));
       } else {
-        socket.send(JSON.stringify({ type: 'outbound-invoke-result', id: mutationId, ok: false,
-          errorCode: 'LINK_NOT_OPEN', error: 'Plugin approval revoked' }));
+        reportRefusal();
+        if (exit === 'close') socket.close();
+        if (exit === 'result') {
+          socket.send(JSON.stringify({ type: 'outbound-invoke-result', id: mutationId, ok: false,
+            errorCode: 'LINK_NOT_OPEN', error: 'Plugin approval revoked' }));
+        }
       }
     }
   }));
@@ -62,6 +69,7 @@ it.each([false, true])('classifies old daemon authorization refusal with prior a
   const bridge = new RemoteDaemonBridgeClient({ rootDir, kind: 'desktop', appVersion: '2.0.0', onInvoke: async () => null });
   try {
     await bridge.connect();
+    if (exit === 'timeout') vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const send = createRemoteSessionHandoff({ captureAccess: () => () => {},
       invoke: (device, channel, args, options) => bridge.invokeOutbound(device, { channel, args }, 1000, {
         ...options, onRequestWritten: () => { writeNotifications += 1; options?.onRequestWritten?.(); },
@@ -71,9 +79,12 @@ it.each([false, true])('classifies old daemon authorization refusal with prior a
       server: 'cindy_helper', tool: 'send_to_session', args: {},
     }, () => { if (!approved) throw new Error('Plugin approval revoked'); });
     if (!admission.ok || !admission.run) throw new Error('Expected plugin admission');
-    const result = await admission.run(() => send({ deviceId: 'peer', sessionId: 'target' }, {
+    const pendingResult = admission.run(() => send({ deviceId: 'peer', sessionId: 'target' }, {
       message: 'hi', sender: async () => ({ kind: 'plugin', pluginId: 'legacy-fixture' }),
     }));
+    await refusal;
+    if (exit === 'timeout') await vi.advanceTimersByTimeAsync(10_001);
+    const result = await pendingResult;
     expect(result).toMatchObject({ ok: false,
       errorCode: priorApproval ? 'DELIVERY_UNKNOWN' : 'UNSUPPORTED_CAPABILITY' });
     expect(successfulChecks).toBe(priorApproval ? 1 : 0);
@@ -83,6 +94,7 @@ it.each([false, true])('classifies old daemon authorization refusal with prior a
     if (priorApproval) await expect(assertRemoteTaskActionReceiptCurrent(receiptId)).resolves.toBeUndefined();
     else await expect(assertRemoteTaskActionReceiptCurrent(receiptId)).rejects.toThrow('TASK_ACTION_AUTHORIZATION_EXPIRED');
   } finally {
+    vi.useRealTimers();
     releaseRemoteTaskActionReceipt(receiptId);
     bridge.disconnect();
     await new Promise<void>(resolve => server.close(() => resolve()));
