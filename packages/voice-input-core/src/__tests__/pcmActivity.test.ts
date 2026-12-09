@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { hasPcmSound, StopSoundActivity } from '../pcmActivity';
+import {
+  AdaptiveVoicedDetector,
+  hasPcmSound,
+  RecordingSoundDetector,
+  StopSoundActivity,
+} from '../pcmActivity';
 
 const rate = 16000;
 const silence = (ms: number): Uint8Array => new Uint8Array(((ms * rate) / 1000) * 2);
@@ -11,6 +16,42 @@ function tone(ms: number, peak: number): Uint8Array {
   for (let i = 0; i < pcm.length / 2; i++)
     writeSample(pcm, i, Math.round(peak * Math.sin((2 * Math.PI * i) / 16)));
   return pcm;
+}
+function gaussianNoise(ms: number, rms: number, seed: number): Uint8Array {
+  const sampleCount = Math.round((ms * rate) / 1000);
+  const pcm = new Uint8Array(sampleCount * 2);
+  const view = new DataView(pcm.buffer);
+  let state = seed >>> 0;
+  const nextUniform = (): number => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  for (let i = 0; i < sampleCount; i += 2) {
+    const u1 = Math.max(1e-12, nextUniform());
+    const u2 = nextUniform();
+    const mag = Math.sqrt(-2 * Math.log(u1));
+    const s0 = Math.max(-32768, Math.min(32767, Math.round(mag * Math.cos(2 * Math.PI * u2) * rms)));
+    view.setInt16(i * 2, s0, true);
+    if (i + 1 < sampleCount) {
+      const s1 = Math.max(-32768, Math.min(32767, Math.round(mag * Math.sin(2 * Math.PI * u2) * rms)));
+      view.setInt16((i + 1) * 2, s1, true);
+    }
+  }
+  return pcm;
+}
+function mixPcm(a: Uint8Array, b: Uint8Array): Uint8Array {
+  const len = Math.min(a.length, b.length);
+  const out = new Uint8Array(len);
+  const viewA = new DataView(a.buffer, a.byteOffset, len);
+  const viewB = new DataView(b.buffer, b.byteOffset, len);
+  const viewOut = new DataView(out.buffer);
+  for (let offset = 0; offset + 1 < len; offset += 2) {
+    const sum = viewA.getInt16(offset, true) + viewB.getInt16(offset, true);
+    viewOut.setInt16(offset, Math.max(-32768, Math.min(32767, sum)), true);
+  }
+  return out;
 }
 function concat(...parts: Uint8Array[]): Uint8Array {
   const out = new Uint8Array(parts.reduce((total, part) => total + part.length, 0));
@@ -62,7 +103,7 @@ describe('stop-time sound activity', () => {
   it.each([1, 2, 3])('ignores an isolated %s ms burst after the uncertainty window', (ms) => {
     const detector = new StopSoundActivity(rate);
     detector.append(tone(ms, 20000));
-    expect(detector.lastSoundEndMs).toBe(ms); // immediate stop stays conservative
+    expect(detector.lastSoundEndMs).toBe(ms);
     detector.append(silence(30));
     expect(detector.lastSoundEndMs).toBe(0);
   });
@@ -114,5 +155,126 @@ describe('stop-time sound activity', () => {
     detector.reset();
     detector.append(silence(100));
     expect(detector.lastSoundEndMs).toBe(0);
+  });
+
+  it('adapts to steady ambient room noise so stop-time fast finish stops at speech end', () => {
+    const detector = new StopSoundActivity(rate);
+    detector.append(tone(600, 180));
+    detector.append(tone(300, 2000));
+    detector.append(tone(2200, 180));
+
+    expect(detector.lastSoundEndMs).toBeGreaterThanOrEqual(890);
+    expect(detector.lastSoundEndMs).toBeLessThan(1200);
+  });
+});
+
+describe('RecordingSoundDetector', () => {
+  it('ignores steady background noise while detecting real speech above the floor', () => {
+    const detector = new RecordingSoundDetector();
+    for (let i = 0; i < 15; i += 1) {
+      expect(detector.append(tone(40, 180).buffer as ArrayBuffer)).toBe(false);
+    }
+    expect(detector.append(tone(40, 1800).buffer as ArrayBuffer)).toBe(true);
+    expect(detector.hasSound).toBe(true);
+  });
+
+  it('suppresses brief start-cue echo (<300ms) while accepting continuous speech (>=300ms) during the cue window', () => {
+    const detector = new RecordingSoundDetector();
+    for (let i = 0; i < 5; i += 1) {
+      expect(detector.append(tone(40, 2500).buffer as ArrayBuffer, { startCueEchoWindow: true, durationMs: 40 })).toBe(false);
+    }
+    expect(detector.append(silence(80).buffer as ArrayBuffer, { startCueEchoWindow: false, durationMs: 80 })).toBe(false);
+    expect(detector.hasSound).toBe(false);
+
+    detector.reset();
+    let triggered = false;
+    for (let i = 0; i < 9; i += 1) {
+      if (detector.append(tone(40, 2500).buffer as ArrayBuffer, { startCueEchoWindow: true, durationMs: 40 })) {
+        triggered = true;
+      }
+    }
+    expect(triggered).toBe(true);
+  });
+
+  it.each([120, 300])('ignores 1.6s steady broadband Gaussian noise (RMS=%s) while recalling speech mixed above it', (noiseRms) => {
+    for (const seed of [101, 202, 303, 404, 505]) {
+      const detector = new RecordingSoundDetector();
+      const noiseStream = gaussianNoise(1600, noiseRms, seed);
+      const chunkBytes = 40 * (rate / 1000) * 2;
+      for (let offset = 0; offset < noiseStream.length; offset += chunkBytes) {
+        const chunk = noiseStream.slice(offset, offset + chunkBytes);
+        expect(detector.append(chunk.buffer as ArrayBuffer, { durationMs: 40 })).toBe(false);
+      }
+      expect(detector.hasSound).toBe(false);
+
+      const speechOverNoise = mixPcm(
+        gaussianNoise(40, noiseRms, seed + 999),
+        tone(40, Math.round(2200 * Math.SQRT2)),
+      );
+      expect(detector.append(speechOverNoise.buffer as ArrayBuffer, { durationMs: 40 })).toBe(true);
+      expect(detector.hasSound).toBe(true);
+    }
+  });
+
+  it('preserves -60 dBFS quiet-room sensitivity, soft speech (RMS 420), and cue-window barge-in recall', () => {
+    const quietFloor = Int16Array.from({ length: 640 }, (_, i) => (i % 2 ? 12 : -12));
+    const rmsDetector = new RecordingSoundDetector();
+    expect(rmsDetector.append(quietFloor.buffer as ArrayBuffer, { durationMs: 40 })).toBe(false);
+    expect(rmsDetector.append(tone(40, 46).buffer as ArrayBuffer, { durationMs: 40 })).toBe(true);
+
+    const peakDetector = new RecordingSoundDetector();
+    expect(peakDetector.append(quietFloor.buffer as ArrayBuffer, { durationMs: 40 })).toBe(false);
+    const briefPeak = new Int16Array(640);
+    briefPeak[300] = 128;
+    expect(peakDetector.append(briefPeak.buffer as ArrayBuffer, { durationMs: 40 })).toBe(true);
+
+    const openingSoftSpeech = new RecordingSoundDetector();
+    for (let i = 0; i < 4; i += 1) {
+      openingSoftSpeech.append(tone(40, Math.round(420 * Math.SQRT2)).buffer as ArrayBuffer, { durationMs: 40 });
+    }
+    for (let i = 0; i < 4; i += 1) {
+      openingSoftSpeech.append(quietFloor.buffer as ArrayBuffer, { durationMs: 40 });
+    }
+    expect(openingSoftSpeech.hasSound).toBe(true);
+
+    const acDetector = new RecordingSoundDetector();
+    const acNoise = gaussianNoise(1600, 120, 777);
+    const chunkBytes = 40 * (rate / 1000) * 2;
+    for (let offset = 0; offset < acNoise.length; offset += chunkBytes) {
+      const chunk = acNoise.slice(offset, offset + chunkBytes);
+      expect(acDetector.append(chunk.buffer as ArrayBuffer, { durationMs: 40 })).toBe(false);
+    }
+    const softOverAc = mixPcm(gaussianNoise(40, 120, 888), tone(40, Math.round(420 * Math.SQRT2)));
+    expect(acDetector.append(softOverAc.buffer as ArrayBuffer, { durationMs: 40 })).toBe(true);
+    expect(acDetector.hasSound).toBe(true);
+
+    const bargeInDetector = new RecordingSoundDetector();
+    for (let i = 0; i < 8; i += 1) {
+      bargeInDetector.append(tone(40, Math.round(420 * Math.SQRT2)).buffer as ArrayBuffer, {
+        startCueEchoWindow: true,
+        durationMs: 40,
+      });
+    }
+    expect(bargeInDetector.hasSound).toBe(true);
+  });
+});
+
+describe('AdaptiveVoicedDetector', () => {
+  it('raises threshold in steady noisy rooms so quiet pauses are still detected', () => {
+    const detector = new AdaptiveVoicedDetector();
+    let lastVoiced = true;
+    for (let i = 0; i < 30; i += 1) {
+      lastVoiced = detector.observe(tone(40, 500).buffer as ArrayBuffer, { durationMs: 40 }).voiced;
+    }
+    expect(lastVoiced).toBe(false);
+    expect(detector.observe(tone(40, 2400).buffer as ArrayBuffer, { durationMs: 40 }).voiced).toBe(true);
+  });
+
+  it('lowers threshold in quiet rooms so soft speakers remain voiced', () => {
+    const detector = new AdaptiveVoicedDetector();
+    for (let i = 0; i < 15; i += 1) {
+      expect(detector.observe(silence(40).buffer as ArrayBuffer, { durationMs: 40 }).voiced).toBe(false);
+    }
+    expect(detector.observe(tone(40, 280).buffer as ArrayBuffer, { durationMs: 40 }).voiced).toBe(true);
   });
 });

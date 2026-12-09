@@ -1,7 +1,6 @@
 import { TAB_LABEL_KEY } from '@/lib/tabLabels';
 import { defineSettings, type SettingsSearchModule } from './settingsSearchTypes';
 
-/** Static search metadata owned by this settings module; no component mounting or IPC. */
 export const generalSettings = defineSettings({
   general: {
     id: 'general',
@@ -16,6 +15,40 @@ export const generalSettings = defineSettings({
     targetId: 'settings-search-target-general-user',
     titleKey: 'settings.sections.user',
     sectionKey: 'settings.sections.user',
+  },
+  contactChange: {
+    id: 'general.contactChange',
+    tab: 'general',
+    targetId: 'settings-search-target-general-contact-change',
+    fallbackTargetId: 'settings-search-target-general-user',
+    titleKey:
+      import.meta.env.VITE_CINDY_AUTH_REGION === 'global'
+        ? 'settings.contactChange.email.rowTitle'
+        : 'settings.contactChange.phone.rowTitle',
+    sectionKey: 'settings.sections.user',
+    descriptionKey:
+      import.meta.env.VITE_CINDY_AUTH_REGION === 'global'
+        ? 'settings.contactChange.email.rowHint'
+        : 'settings.contactChange.phone.rowHint',
+    keywordKeys: ['settings.contactChange.codeLabel'],
+  },
+  myQrCode: {
+    id: 'general.myQrCode',
+    tab: 'general',
+    targetId: 'settings-search-target-general-my-qr-code',
+    fallbackTargetId: 'settings-search-target-general-user',
+    titleKey: 'settings.userProfile.myQrCode',
+    sectionKey: 'settings.sections.user',
+    keywordKeys: ['sidebar.mobileDownload.scanToLogin', 'sidebar.mobileDownload.scanAnotherToLogin'],
+    aliases: ['qr', 'qr code', 'scan to sign in', '二维码', '扫码', '扫码登录'],
+  },
+  firstRunGuide: {
+    id: 'general.firstRunGuide',
+    tab: 'general',
+    targetId: 'settings-first-run-guide',
+    titleKey: 'firstRunGuide.settings.title',
+    sectionKey: 'firstRunGuide.settings.title',
+    aliases: ['guide', 'onboarding', 'get started', 'welcome', '引导', '新手', '开始使用'],
   },
   setupMigration: {
     id: 'general.setupMigration',
@@ -53,12 +86,28 @@ export const generalSettings = defineSettings({
     titleKey: 'settings.sections.windowBehavior',
     sectionKey: 'settings.sections.windowBehavior',
   },
+  awayFromComputer: {
+    id: 'general.awayFromComputer',
+    tab: 'general',
+    targetId: 'settings-away-from-computer',
+    titleKey: 'settings.sections.awayFromComputer',
+    sectionKey: 'settings.sections.awayFromComputer',
+  },
   composer: {
     id: 'general.composer',
     tab: 'general',
     targetId: 'settings-composer',
     titleKey: 'settings.sections.composer',
     sectionKey: 'settings.sections.composer',
+  },
+  defaultNewTaskWorkingDir: {
+    id: 'general.defaultNewTaskWorkingDir',
+    tab: 'general',
+    targetId: 'settings-default-new-task-working-dir',
+    titleKey: 'settings.defaultNewTaskWorkingDir.title',
+    sectionKey: 'settings.tabs.general',
+    descriptionKey: 'settings.defaultNewTaskWorkingDir.hint',
+    keywordKeys: ['settings.defaultNewTaskWorkingDir.label'],
   },
   collaboration: {
     id: 'general.collaboration',

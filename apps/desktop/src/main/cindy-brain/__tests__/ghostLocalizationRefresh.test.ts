@@ -1,50 +1,61 @@
 import { describe, expect, it, vi } from 'vitest';
+import { PLUGIN_COLLECTION, REMOTE_RESOURCE_CHANGED_CHANNEL } from '@cindy/device-link';
 
 import { refreshGhostLocalizationIfChanged } from '../ghostLocalizationRefresh';
-import type { InstalledGhost } from '../../../shared/ghost.js';
+import { GhostTaskEventIndex } from '../taskEventIndex.js';
+import { hasPluginHostToolGroupApproval } from '../taskCapability.js';
+import {
+  ghostAppContextLanguages,
+  ghostAppContextOrganization,
+  ghostAppContextSessionUser,
+  ghostInstallApprovalToken,
+  type GhostAppContextOrganization,
+  type InstalledGhost,
+} from '../../../shared/ghost.js';
+import { findInstalledGhostByInstanceId } from '../../../shared/pluginIdentity.js';
+import { GHOST_UI_PROMPTS_CHANGED } from '../pluginUiPreferences.js';
 import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture.js';
 
 const GHOSTS = ['plugin-a', 'plugin-b'];
 
-// Unit: exercise the production refresh routing. The localization helper alone
-// cannot catch a caller accidentally scheduling installation work on every push.
 const refreshCallbacks = createGhostProductionCallbacks<{
   refreshGhostLocalization(locale: string): void;
   broadcastGhostsChanged(ghosts: InstalledGhost[]): void;
   setGhostWorkdirDisabledAndNotify(dir: string, id: string, disabled: boolean): string[];
 }>({ functions: ['refreshGhostLocalization', 'broadcastGhostsChanged', 'setGhostWorkdirDisabledAndNotify'] });
 
-function routing() {
-  const ghosts = [{ manifest: { id: 'plugin-a' }, enabled: true }] as InstalledGhost[];
+function routing(activeComputer = true) {
+  const ghosts: InstalledGhost[] = [{ dir: '/fixture/plugin-a',
+    manifest: { schemaVersion: 3, id: 'plugin-a', name: 'Plugin A', version: '1.0.0', kind: 'chip', entry: 'main.js',
+      agent: { hostTools: ['computer'] } }, enabled: true, approval: { state: 'approved', revision: 'fixture' } }];
+  const taskEventIndex = new GhostTaskEventIndex();
   const installation = {
-    apps: vi.fn(), manifest: vi.fn(), unread: vi.fn(), browser: vi.fn(), skills: vi.fn(), index: vi.fn(),
-    appearance: vi.fn().mockResolvedValue(undefined), nativeUi: vi.fn(), tabs: vi.fn(),
-    visibility: vi.fn(), shortcuts: vi.fn(),
+    apps: vi.fn(), manifest: vi.fn(), unread: vi.fn(), browser: vi.fn(), computer: vi.fn(), skills: vi.fn(), index: vi.fn(),
+    taskEvents: vi.spyOn(taskEventIndex, 'replace'),
   };
-  const push = vi.fn(), remote = vi.fn(), setupChanged = vi.fn(), contextChanged = vi.fn();
+  const push = vi.fn(), remote = vi.fn(), setupChanged = vi.fn(), contextChanged = vi.fn(), harnesses = vi.fn();
   const list = vi.fn(() => ghosts);
   const manager = { list, invalidateNotificationCandidates: installation.index };
   let disabled = false;
   const callbacks = refreshCallbacks({
     managerSingleton: manager, getGhostManager: () => manager,
+    taskEventIndex, getGhostOwnerPushStamp: () => ({ dataOwnerId: 'owner', ownerGeneration: 1 }),
     currentGhostAppContext: () => ({ context: { region: 'global' } }), getResolvedMainLocale: () => 'en',
     refreshGhostLocalizationIfChanged, sendToGhostLogic: contextChanged,
     refreshPluginApps: installation.apps, getGhostSetupManifestTracker: () => ({ note: installation.manifest }),
     sweepRevokedGhostUnread: installation.unread, getGhostBrowserExtensionSlot: () => ({ reconcile: installation.browser }),
+    hasPluginHostTools: () => activeComputer,
+    reconcilePluginHostTools: installation.computer, hasPluginHostToolGroupApproval, ghostInstallApprovalToken,
     scheduleGhostSkillReconcile: installation.skills,
-    getPluginAppearanceService: () => ({ reconcile: installation.appearance }),
-    nativeUiInstances: () => [], pluginUiServiceSingleton: { reconcile: installation.nativeUi },
-    pluginTabViewHostSingleton: { reconcile: installation.tabs },
-    pluginUiVisibilityServiceSingleton: { reconcile: installation.visibility },
-    pluginCommandShortcuts: () => [], getAppShortcutStore: () => ({ setPluginShortcuts: installation.shortcuts }),
     isGhostAvailableForActiveSession: () => true, projectGhostForRenderer: (ghost: InstalledGhost) => ghost,
     findGhostForInstanceId: () => ghosts[0], isGhostBoundaryPending: () => false,
     broadcastGhostWindowPush: push, notifyMobilePluginsChanged: remote, ghostsChangedObserver: null,
     isGhostDisabledForWorkdir: () => disabled,
     setGhostDisabledForWorkdir: (_dir: string, id: string, value: boolean) => { disabled = value; return value ? [id] : []; },
     normalizeWorkdirKey: () => '/project', getGhostSetupChangeBus: () => ({ emit: setupChanged }),
+    reconcilePluginHarnesses: harnesses,
   });
-  return { callbacks, ghosts, installation, push, remote, setupChanged, contextChanged, list };
+  return { callbacks, ghosts, installation, push, remote, setupChanged, contextChanged, list, harnesses };
 }
 
 it('projects a locale change without installation effects, while real roster changes still reconcile', () => {
@@ -56,9 +67,20 @@ it('projects a locale change without installation effects, while real roster cha
   const { apps, ...installation } = r.installation;
   expect(apps).toHaveBeenCalledOnce();
   for (const effect of Object.values(installation)) expect(effect).not.toHaveBeenCalled();
+  expect(r.harnesses).toHaveBeenCalledOnce();
   r.callbacks.broadcastGhostsChanged(r.ghosts);
   expect(apps).toHaveBeenCalledTimes(2);
   for (const effect of Object.values(installation)) expect(effect).toHaveBeenCalledOnce();
+  expect(r.harnesses).toHaveBeenCalledTimes(2);
+  expect(installation.computer).toHaveBeenCalledWith(new Map([['plugin-a', 'approved:fixture']]));
+});
+
+it('skips computer approval reconciliation when no plugin has a live computer runtime', () => {
+  const r = routing(false);
+  r.callbacks.broadcastGhostsChanged(r.ghosts);
+  expect(r.installation.computer).not.toHaveBeenCalled();
+  expect(r.installation.apps).toHaveBeenCalledOnce();
+  expect(r.push).toHaveBeenCalledWith('ghosts:changed', { ghosts: r.ghosts });
 });
 
 it('publishes only the changed directory policy and retains setup and remote invalidation', () => {
@@ -74,12 +96,95 @@ it('publishes only the changed directory policy and retains setup and remote inv
   expect(r.remote).toHaveBeenCalledOnce();
 });
 
-function setup() {
+const promptCallbacks = createGhostProductionCallbacks<{
+  defer(event: unknown, id: string, version: string): void;
+}>({
+  callbacks: { defer: ['ipcMain.handle', 'ghosts:defer-ui-prompt'] },
+  functions: ['notifyMobilePluginsChanged'],
+});
+
+it.each([false, true])('routes deferral invalidation for hostClientMode=%s', hostClientMode => {
+  const ghost: InstalledGhost = {
+    dir: '/fixture/plugin-a', enabled: true, approval: { state: 'approved', revision: 'fixture' },
+    manifest: { schemaVersion: 3, id: 'plugin-a', name: 'Plugin A', version: '1.0.0', kind: 'chip', entry: 'main.js' },
+  };
+  const owner = { dataOwnerId: 'owner', ownerGeneration: 1 };
+  const deferPluginUiPrompt = vi.fn();
+  const sendGhostTrustedWindowPush = vi.fn();
+  const tapWindowBroadcast = vi.fn();
+  const listReadOnly = () => [ghost];
+  const callbacks = promptCallbacks({
+    hostClientMode, getGhostManager: () => ({ listReadOnly }), findInstalledGhostByInstanceId,
+    availableGhostsIn: (_manager: unknown, options: { readOnly: boolean }) => {
+      expect(options.readOnly).toBe(true);
+      return listReadOnly();
+    },
+    assertTrustedAppRendererEvent() {}, GHOST_UI_PROMPTS_CHANGED,
+    deferPluginUiPrompt, sendGhostTrustedWindowPush,
+    mobilePluginPages: null, remotePluginManagement: null, tapWindowBroadcast,
+    REMOTE_RESOURCE_CHANGED_CHANNEL, PLUGIN_COLLECTION, getSafeDataOwnerPushStamp: () => owner,
+  });
+  callbacks.defer({}, 'plugin-a', '1.0.0');
+  expect(deferPluginUiPrompt).toHaveBeenCalledExactlyOnceWith('plugin-a', '1.0.0');
+  expect(sendGhostTrustedWindowPush).toHaveBeenCalledExactlyOnceWith(GHOST_UI_PROMPTS_CHANGED, {});
+  if (hostClientMode) expect(tapWindowBroadcast).not.toHaveBeenCalled();
+  else expect(tapWindowBroadcast).toHaveBeenCalledExactlyOnceWith(
+    REMOTE_RESOURCE_CHANGED_CHANNEL, { collectionId: PLUGIN_COLLECTION }, owner,
+  );
+});
+
+const appContextCallbacks = createGhostProductionCallbacks<{
+  currentGhostAppContext(): { ok: true; context: Record<string, unknown> };
+}>({ functions: ['currentGhostAppContext', 'currentGhostAppContextUser'] });
+
+const ORG_USER = { id: 'membership-org', membershipKind: 'org', orgId: 'org-1', orgSlug: 'acme', orgName: 'Acme' };
+
+function appContextFor(options: {
+  user?: Record<string, unknown> | null;
+  isAuthenticated?: boolean;
+  session?: { mode: string; dataOwnerId: string | null };
+  boundaryPending?: boolean;
+}) {
+  const user = options.user === undefined ? ORG_USER : options.user;
+  return appContextCallbacks({
+    CURRENT_CINDY_REGION: 'global', getResolvedMainLocale: () => 'en',
+    ghostAppContextLanguages, ghostAppContextOrganization, ghostAppContextSessionUser,
+    isAppSessionBoundaryPending: () => options.boundaryPending ?? false,
+    getAuthState: () => ({ isAuthenticated: options.isAuthenticated ?? true, user }),
+    getActiveAppSession: () => options.session ?? { mode: 'cloud', dataOwnerId: 'membership-org' },
+  }).currentGhostAppContext();
+}
+
+describe('currentGhostAppContext', () => {
+  it('exposes only the organization id for the organization identity that owns the running plugins', () => {
+    expect(appContextFor({})).toEqual({
+      ok: true,
+      context: { region: 'global', locale: 'en', uiLocale: 'en', organization: { id: 'org-1' } },
+    });
+  });
+
+  it.each([
+    ['personal identity', { user: { id: 'membership-org', membershipKind: 'personal', orgId: null } }],
+    ['signed out', { user: null, isAuthenticated: false, session: { mode: 'signed-out', dataOwnerId: null } }],
+    ['stale user after sign-out', { isAuthenticated: false }],
+    ['local mode', { session: { mode: 'local', dataOwnerId: 'membership-org' } }],
+    ['identity switch in flight', { boundaryPending: true }],
+    ['plugins still owned by the previous identity', { session: { mode: 'cloud', dataOwnerId: 'membership-personal' } }],
+  ] as const)('omits organization for %s', (_label, options) => {
+    expect(appContextFor(options)).toEqual({
+      ok: true,
+      context: { region: 'global', locale: 'en', uiLocale: 'en' },
+    });
+  });
+});
+
+function setup(organization?: GhostAppContextOrganization) {
   const broadcastChanged = vi.fn();
   const sendContextChanged = vi.fn();
   const refresh = (previousLocale: 'zh-CN' | 'en' | 'zh-TW' | 'ja', currentLocale: 'zh-CN' | 'en' | 'zh-TW' | 'ja') =>
     refreshGhostLocalizationIfChanged({
       region: 'global',
+      ...(organization ? { organization } : {}),
       previousLocale,
       currentLocale,
       list: () => GHOSTS,
@@ -122,5 +227,15 @@ describe('refreshGhostLocalizationIfChanged', () => {
     expect(sendContextChanged).toHaveBeenCalledWith('plugin-a', expect.objectContaining({
       context: { region: 'global', locale: 'en', uiLocale: 'zh-TW' },
     }));
+  });
+
+  it('keeps the organization in the context pushed on a locale change', () => {
+    const { refresh, sendContextChanged } = setup({ id: 'org-1' });
+    refresh('zh-CN', 'en');
+    expect(sendContextChanged).toHaveBeenCalledWith('plugin-a', {
+      type: 'host-context-changed',
+      ok: true,
+      context: { region: 'global', locale: 'en', uiLocale: 'en', organization: { id: 'org-1' } },
+    });
   });
 });

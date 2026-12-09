@@ -10,6 +10,8 @@ import type {
 } from '../../shared/botLifecycle.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { deleteBotProfileAndDetachSessionsInDb } from '../localDb/ipc/sessions.js';
+import { removeRecentWorkdir } from '../localDb/ipc/recentWorkdirsCore.js';
+import { readBotDeletionSessions } from '../localDb/botDeletionSessions.js';
 import {
   botLifecycleEvents,
   botProfiles,
@@ -17,14 +19,16 @@ import {
 } from '../localDb/schema.js';
 import { removeBotProfileFolder } from './botProfileFolder.js';
 import { withBotProfileLocks } from './botProfileLock.js';
+import { withWorkspaceMoveDeletion } from '../workspace-migration/service.js';
+import { broadcastCompanionWallpapers } from '../appearance-settings-ipc.js';
+import { deleteCompanionWallpaper } from '../custom-wallpaper.js';
 import { createLogger } from '../logger.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
 import { MAKER_INVOKE, MAKER_PUSH } from './channels.js';
-import type { BotDelegationService } from './botDelegationService.js';
 import { resolveBotCanonicalSession } from './botCanonicalSessionRegistry.js';
 import { broadcastBotRemoteResourceChanged } from './botRemoteResourceInvalidation.js';
-import { signalBotAutonomyBotsChanged } from '../bot-autonomy/botsChangedSignal.js';
+import { signalBotProfilesChanged } from './botProfilesChangedSignal.js';
 import {
   activeOwnerScopeKey,
   isAppSessionBoundaryPending,
@@ -35,23 +39,18 @@ const log = createLogger('maker-ipc:bot-lifecycle');
 
 export interface BotLifecycleServiceDeps {
   maker: Maker;
-  getDelegationService: () => BotDelegationService | null;
   deleteProfileAndDetachSessions?: (
     botId: string,
     sessionIds: string[],
     keepTaskHistory: boolean,
+    projectSessionIds?: string[],
   ) => Promise<void>;
-  /** Rebuild only the canonical runtime; retain the product task and all Bot data. */
   restartRuntime?: (sessionId: string, assertOwnerCurrent: () => void) => Promise<void>;
   now?: () => number;
   onPaused?: (botId: string) => void | Promise<void>;
-  /** Stop external work and stage cleanup before deletion; retain data until the DB commits. */
   onBeforeDelete?: (botId: string) => void | Promise<void>;
-  /** Runs only after profile deletion; failures must retain a durable cleanup intent. */
   onDeleted?: (botId: string, assertOwnerCurrent: () => void) => void | Promise<void>;
-  /** Resume durable work owned by the Bot after lifecycle state is active. */
   onResumed?: (botId: string) => void | Promise<void>;
-  /** Refresh hidden runtime services after any lifecycle ownership change. */
   onLifecycleChanged?: (botId: string) => void | Promise<void>;
 }
 
@@ -80,8 +79,7 @@ function broadcastBotLifecycleChanged(payload: {
   botId: string;
   action: BotLifecycleActionRequest['action'];
 }): void {
-  // 伙伴自主跟进：暂停 / 恢复 / 归档后立即重算跟进者。
-  signalBotAutonomyBotsChanged();
+  signalBotProfilesChanged();
   for (const win of BrowserWindow.getAllWindows()) {
     if (win.isDestroyed()) continue;
     try {
@@ -174,12 +172,7 @@ export function createBotLifecycleService(deps: BotLifecycleServiceDeps) {
       eventId: randomUUID(),
     });
 
-    const delegationService = deps.getDelegationService();
-    const [delegations, closed] = await Promise.all([
-      delegationService?.cancelDelegationsForBot(
-        botId,
-        'The Bot was paused by the user.',
-      ) ?? Promise.resolve(0),
+    const [closed] = await Promise.all([
       closeBotSessions(botId),
       deps.onPaused?.(botId),
     ]);
@@ -197,10 +190,7 @@ export function createBotLifecycleService(deps: BotLifecycleServiceDeps) {
       botId,
       'pause',
       'paused',
-      {
-        sessions: closed.count,
-        delegations,
-      },
+      { sessions: closed.count },
       warnings,
     );
     await notifyLifecycleChanged(botId, 'pause');
@@ -263,10 +253,6 @@ export function createBotLifecycleService(deps: BotLifecycleServiceDeps) {
     return lifecycleResult(botId, 'restart', 'active', { sessions: 1 });
   };
 
-  /**
-   * Permanent deletion still needs the existing fail-closed shutdown transaction.
-   * This is deliberately private: v1 does not expose Bot archive/restore as a product lifecycle.
-   */
   const prepareForDeletion = async (request: {
     botId: string;
     worktreeDisposition?: BotLifecycleActionRequest['worktreeDisposition'];
@@ -309,87 +295,104 @@ export function createBotLifecycleService(deps: BotLifecycleServiceDeps) {
         throwIpcError('PRECONDITION_FAILED', '账号已切换，请重新发起删除');
       }
     };
-    const profile = await readProfile(request.botId);
-    assertOwnerUnchanged();
-    if (request.confirmName !== profile.displayName) {
-      throwIpcError('INVALID_PARAMS', '请输入完整 Bot 名称以确认永久删除');
-    }
-    if (profile.status === 'deleting') {
-      throwIpcError('PRECONDITION_FAILED', 'Bot 已在永久删除流程中');
-    }
-    // Hold the profile lock before pausing so a concurrent message cannot land halfway.
-    // Active delegations are cancelled while their target id is still intact. Historical
-    // foreign keys are detached only inside the final delete transaction.
-    await getDbClient().tx('bots.prepareProfileDeletion', { botId: request.botId });
-    assertOwnerUnchanged();
-    let preparationWarnings: string[] = [];
-    if (profile.status !== 'archived') {
-      const prepared = await prepareForDeletion({
-        botId: request.botId,
-        worktreeDisposition: request.worktreeDisposition ?? 'retain',
-      });
-      preparationWarnings = prepared.warnings;
-    }
-
-    const db = getDbClient().drizzle;
-    const links = await db
-      .select({ sessionId: botSessionLinks.sessionId })
-      .from(botSessionLinks)
-      .where(eq(botSessionLinks.botId, request.botId));
-    const sessionIds = [...new Set(links.map((row) => row.sessionId))];
-    const [delegations, closed] = await Promise.all([
-      deps.getDelegationService()?.cancelDelegationsForBot(
-        request.botId,
-        'The Bot was permanently deleted by the user.',
-      ) ?? Promise.resolve(0),
-      closeBotSessions(request.botId),
-    ]);
-
-    assertOwnerUnchanged();
-    await deps.onBeforeDelete?.(request.botId);
-    assertOwnerUnchanged();
-    await deleteProfileAndDetachSessions(
-      request.botId,
-      sessionIds,
-      request.keepTaskHistory === true,
-    );
-    try {
+    return withWorkspaceMoveDeletion(ownerRootAtEntry, request.botId, assertOwnerUnchanged, async (cancelPending) => {
+      const profile = await readProfile(request.botId);
       assertOwnerUnchanged();
-      await deps.onDeleted?.(request.botId, assertOwnerUnchanged);
-    } catch {
-      // The DB is already committed. Keep the deletion result truthful; the
-      // owner-scoped cleanup journal retries credential removal after restart.
-      preparationWarnings.push('IMPORTED_ENVIRONMENT_CLEANUP_PENDING');
-      log.warn('Imported companion environment cleanup remains pending', { botId: request.botId });
-    }
+      if (request.confirmName !== profile.displayName) {
+        throwIpcError('INVALID_PARAMS', '请输入完整 Bot 名称以确认永久删除');
+      }
+      if (profile.status === 'deleting') {
+        throwIpcError('PRECONDITION_FAILED', 'Bot 已在永久删除流程中');
+      }
+      await getDbClient().tx('bots.prepareProfileDeletion', { botId: request.botId });
+      assertOwnerUnchanged();
+      let preparationWarnings: string[] = [];
+      if (profile.status !== 'archived') {
+        const prepared = await prepareForDeletion({
+          botId: request.botId,
+          worktreeDisposition: request.worktreeDisposition ?? 'retain',
+        });
+        preparationWarnings = prepared.warnings;
+      }
 
-    /*
-      伙伴的家一起走 —— `<userData>/bots/<botId>/` 里躺着 SOUL.md、用户画像、
-      技能正文,全是用户内容。数据库行删了却把它留在盘上,就是一份没人管得着、
-      也没人看得见的残留。
-
-      删失败不改变「已删除」这个结论(数据库那边已经是终态了),但要记一笔:
-      沉默地留下用户内容是隐私问题,不是小事。
-    */
-    try {
-      await removeBotProfileFolder(
-        ownerRootAtEntry,
-        request.botId,
-        app.getPath('userData'),
+      const { sessionIds, projectSessionIds, projectDir } = await readBotDeletionSessions(
+        getDbClient().drizzle, ownerRootAtEntry, request.botId,
       );
-    } catch (cause) {
-      log.warn('remove bot profile folder failed', {
-        botId: request.botId,
-        error: String(cause),
-      });
-    }
+      const closed = await closeBotSessions(request.botId);
+      const projectClosed = await Promise.allSettled(projectSessionIds.map((sessionId) => deps.maker.closeSession(sessionId)));
+      closed.warnings.push(...projectClosed.flatMap((result, index) => result.status === 'rejected'
+        ? [`SESSION_CLOSE_FAILED:${projectSessionIds[index]}:${String(result.reason)}`] : []));
 
-    const result = lifecycleResult(request.botId, 'delete', 'deleted', {
-      sessions: sessionIds.length,
-      delegations,
-    }, [...preparationWarnings, ...closed.warnings]);
-    await notifyLifecycleChanged(request.botId, 'delete');
-    return result;
+      assertOwnerUnchanged();
+      await deps.onBeforeDelete?.(request.botId);
+      assertOwnerUnchanged();
+      try {
+        await deleteProfileAndDetachSessions(
+          request.botId,
+          sessionIds,
+          request.keepTaskHistory === true,
+          projectSessionIds,
+        );
+      } catch (error) {
+        assertOwnerUnchanged();
+        const remaining = await getDbClient().drizzle.select({ id: botProfiles.id })
+          .from(botProfiles).where(eq(botProfiles.id, request.botId)).limit(1)
+          .catch(() => { throw error; });
+        assertOwnerUnchanged();
+        if (remaining.length) throw error;
+        preparationWarnings.push('DELETED_BOT_TASK_CLEANUP_PENDING');
+        log.warn('Bot task cleanup failed after committed deletion', { botId: request.botId, error: String(error) });
+      }
+      try {
+        await cancelPending();
+      } catch {
+        preparationWarnings.push('WORKSPACE_MOVE_CANCELLATION_PENDING');
+        log.warn('Deleted companion workspace move cancellation remains pending', { botId: request.botId });
+      }
+      try {
+        assertOwnerUnchanged();
+        await deps.onDeleted?.(request.botId, assertOwnerUnchanged);
+      } catch {
+        preparationWarnings.push('IMPORTED_ENVIRONMENT_CLEANUP_PENDING');
+        log.warn('Imported companion environment cleanup remains pending', { botId: request.botId });
+      }
+
+      try {
+        await removeBotProfileFolder(
+          ownerRootAtEntry,
+          request.botId,
+          app.getPath('userData'),
+        );
+      } catch (cause) {
+        log.warn('remove bot profile folder failed', {
+          botId: request.botId,
+          error: String(cause),
+        });
+      }
+
+      try {
+        if ((await removeRecentWorkdir(projectDir)).deleted) {
+          for (const win of BrowserWindow.getAllWindows()) {
+            if (!win.isDestroyed()) win.webContents.send('local-db:recent-workdirs:changed', { path: projectDir });
+          }
+        }
+      } catch (cause) {
+        log.warn('remove teammate project from project list failed', { botId: request.botId, error: String(cause) });
+      }
+
+      try {
+        const nextWallpapers = await deleteCompanionWallpaper(request.botId);
+        broadcastCompanionWallpapers(nextWallpapers);
+      } catch (cause) {
+        log.warn('remove companion wallpaper failed', { botId: request.botId, error: String(cause) });
+      }
+
+      const result = lifecycleResult(request.botId, 'delete', 'deleted', {
+        sessions: sessionIds.length + projectSessionIds.length,
+      }, [...preparationWarnings, ...closed.warnings]);
+      await notifyLifecycleChanged(request.botId, 'delete');
+      return result;
+    });
   };
 
   const run = (request: BotLifecycleActionRequest, beforeRun?: () => Promise<void>): Promise<BotLifecycleActionResult> => {
@@ -410,7 +413,6 @@ export function createBotLifecycleService(deps: BotLifecycleServiceDeps) {
 }
 
 let registeredLifecycleService: ReturnType<typeof createBotLifecycleService> | null = null;
-/** Remote settings use the same coordinator and preserve task history/worktrees. */
 export function runRegisteredBotLifecycleAction(request: BotLifecycleActionRequest, beforeRun: () => Promise<void>) {
   if (!registeredLifecycleService) throwIpcError('PRECONDITION_FAILED', 'Lifecycle unavailable');
   return registeredLifecycleService.run(request, beforeRun);

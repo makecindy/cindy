@@ -7,7 +7,6 @@ import {
   type BotSkillSummary,
 } from './botSkillStore.js';
 
-/** A startup/output byte budget, never a limit on stored or discoverable Skills. */
 export const BOT_SKILL_RUNTIME_INDEX_BYTES = 16 * 1024;
 
 export function botSkillRuntimeSummary(item: BotSkillSummary):
@@ -22,13 +21,8 @@ export function botSkillRuntimeSummary(item: BotSkillSummary):
   };
 }
 
-/**
- * All three harnesses consume this same projection. Small shelves retain native
- * mounts. Large shelves (or headers) mount one discovery Skill instead of passing
- * every path on argv / injecting every raw YAML description into the prompt.
- * Originals and relative resources stay in place; nothing is truncated on disk.
- */
-export async function projectBotSkillMounts(root: string, skills: Iterable<BotSkillSummary> | AsyncIterable<BotSkillSummary>) {
+export async function projectBotSkillMounts(root: string, skills: Iterable<BotSkillSummary> | AsyncIterable<BotSkillSummary>,
+  options: { native?: boolean } = {}) {
   const pluginRoot = path.join(root, '.runtime-skills');
   const catalogPath = path.join(pluginRoot, 'catalog.jsonl');
   const hadCatalog = !!await fs.stat(catalogPath).catch(() => null);
@@ -36,8 +30,9 @@ export async function projectBotSkillMounts(root: string, skills: Iterable<BotSk
   let handle: Awaited<ReturnType<typeof fs.open>> | undefined;
   let chunk = '';
   let bytes = 0;
-  let direct = true;
+  let direct = options.native !== false;
   let small: BotSkillSummary[] = [];
+  let seen = false;
   const write = async (item: BotSkillSummary) => {
     if (!handle) {
       await fs.mkdir(pluginRoot, { recursive: true });
@@ -50,9 +45,9 @@ export async function projectBotSkillMounts(root: string, skills: Iterable<BotSk
     }
   };
   try {
-    // Refresh even an empty catalog when a formerly large shelf shrinks.
     if (hadCatalog) handle = await fs.open(temporary, 'wx', 0o600);
     for await (const item of skills) {
+      seen = true;
       if (direct) {
         bytes += item.frontmatterBytes + Buffer.byteLength(JSON.stringify(botSkillRuntimeSummary(item)));
         direct = bytes <= BOT_SKILL_RUNTIME_INDEX_BYTES && !item.requiresDiscovery
@@ -75,9 +70,9 @@ export async function projectBotSkillMounts(root: string, skills: Iterable<BotSk
     try { await handle?.close(); }
     finally { await fs.rm(temporary, { force: true }); }
   }
+  if (!seen && !direct) return { pluginRoot: root, skills: [], artifacts: [] };
   if (direct) return {
     pluginRoot: root,
-    // Only the byte-bounded native prefix is sorted/retained in memory.
     skills: small.sort((a, b) => a.name.localeCompare(b.name)).map(item => ({
       name: item.name, description: item.description, path: item.dirPath, filePath: item.filePath, updatedAt: item.updatedAt,
     })),

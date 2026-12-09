@@ -1,7 +1,16 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { NOTIFY_TITLE_MAX_LENGTH, NOTIFY_BODY_MAX_LENGTH, NOTIFY_DEEP_LINK_MAX_LENGTH } from '@cindy/device-link';
-import { MobileNotifyDeduper, buildBotGroupNotifyPayload, buildSessionNotifyPayload } from '../mobileNotify';
+import { mobileNotificationIdentity, MobileNotifyDeduper, buildBotGroupNotifyPayload, buildPermissionAlert, buildQuestionAlert, buildSessionNotifyPayload, shouldSuppressForActivity } from '../mobileNotify';
+
+describe('shouldSuppressForActivity', () => {
+  it('keeps explicit schedule alerts even when the task activity projection has no attention', () => {
+    expect(shouldSuppressForActivity('done', { phase: 'completed', attention: false }, true)).toBe(false);
+    expect(shouldSuppressForActivity('done', { phase: 'completed', attention: false })).toBe(true);
+    expect(shouldSuppressForActivity('needs-reply', { phase: 'running', attention: true })).toBe(true);
+    expect(shouldSuppressForActivity('needs-reply', { phase: 'needs-interaction', attention: true })).toBe(false);
+  });
+});
 
 describe('buildSessionNotifyPayload', () => {
   it('identifies only teammate replies and isolates the same bot on different hosts', () => {
@@ -40,6 +49,15 @@ describe('buildSessionNotifyPayload', () => {
     );
   });
 
+  it('routes a remote task to its execution host and scopes collapse/sender to that host', () => {
+    const remote = buildSessionNotifyPayload({ ...base, targetDeviceId: 'execution-host', teammateBotId: 'bot-1' });
+    const local = buildSessionNotifyPayload({ ...base, teammateBotId: 'bot-1' });
+    expect(remote.deepLink).toBe('/sessions/session-1234?deviceId=execution-host&resourceCollectionId=teammates&resourceId=bot-1&resourceKind=bot');
+    expect(remote.collapseId).toBe(createHash('sha256').update('execution-host:session-1234').digest('hex').slice(0, 32));
+    expect(remote.collapseId).not.toBe(local.collapseId);
+    expect(remote.sender?.id).not.toBe(local.sender?.id);
+  });
+
   it('detail 摘要作为正文:折叠空白、超协议上限截断;缺省回退终态文案', () => {
     const withDetail = buildSessionNotifyPayload({
       ...base,
@@ -68,7 +86,6 @@ describe('buildSessionNotifyPayload', () => {
     expect(a).toMatch(/^[0-9a-f]{32}$/);
     expect(Buffer.byteLength(a, 'utf8')).toBeLessThanOrEqual(64);
     expect(a).not.toBe(b);
-    // 同输入确定性(轮换/重发时系统层才能正确合并)
     expect(buildSessionNotifyPayload(longDevice).collapseId).toBe(a);
   });
 
@@ -87,7 +104,6 @@ describe('buildSessionNotifyPayload', () => {
     expect(Object.fromEntries(query)).toEqual({
       deviceId: 'desktop-abcd', resourceCollectionId: 'teammates', resourceId: 'bot/1', resourceKind: 'bot',
     });
-    // Ordinary tasks keep the original link.
     expect(buildSessionNotifyPayload(base).deepLink).toBe('/sessions/session-1234?deviceId=desktop-abcd');
   });
 
@@ -144,7 +160,6 @@ describe('MobileNotifyDeduper', () => {
 it('uses final-message identity for completed replies, allowing distinct replies within five seconds', () => {
   const dedupe = new MobileNotifyDeduper();
   expect(dedupe.shouldSend('bot', 'done', 100, 'answer-1')).toBe(true);
-  // A relay rejection leaves the first answer eligible for a later attempt.
   expect(dedupe.shouldSend('bot', 'done', 101, 'answer-1')).toBe(true);
   dedupe.recordSent('bot', 'done', 101, 'answer-1');
   expect(dedupe.shouldSend('bot', 'done', 102, 'answer-1')).toBe(false);
@@ -176,5 +191,117 @@ describe('buildBotGroupNotifyPayload', () => {
     expect(buildBotGroupNotifyPayload({ groupId: 'g', title: ' ', body: 'x', selfDeviceId: 'd' }).title).toBe('g');
     expect(buildBotGroupNotifyPayload({ groupId: 'g', title: 'x'.repeat(500), body: 'y', selfDeviceId: 'd' }).title)
       .toHaveLength(NOTIFY_TITLE_MAX_LENGTH);
+  });
+});
+
+it('shares one exact event identity across mirrored senders but not newer events or another execution host', () => {
+  const id = mobileNotificationIdentity('host', 'task', 'done', 'turn:1:2');
+  expect(mobileNotificationIdentity('host', 'task', 'done', 'turn:1:2')).toBe(id);
+  expect(mobileNotificationIdentity('other-host', 'task', 'done', 'turn:1:2')).not.toBe(id);
+  expect(mobileNotificationIdentity('host', 'task', 'done', 'turn:1:3')).not.toBe(id);
+});
+
+describe('buildPermissionAlert', () => {
+  const question = (kind: string, plugin?: string) => `Q:${kind}${plugin ? `:${plugin}` : ''}`;
+  const request = (toolName: string, input: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
+    ({ kind: 'permission', requestId: 'req-1', toolName, input, ...extra });
+
+  it('写出完整操作并绑定到这一次请求', () => {
+    expect(buildPermissionAlert(request('Bash', { command: 'pnpm test', cwd: '/repo' }), question)).toEqual({
+      requestId: 'req-1',
+      body: 'Q:command\npnpm test\n# cwd: /repo',
+    });
+    expect(buildPermissionAlert(request('Edit', { file_path: '/repo/a.ts' }), question)?.body).toBe('Q:file-write\n/repo/a.ts');
+    expect(buildPermissionAlert(request('ghost_call', { ghost_id: 'mail', tool: 'send' }), question)?.body).toBe('Q:plugin:mail\nmail \u00b7 send');
+  });
+
+  it.each([
+    ['放不进通知的操作', request('Bash', { command: `echo ${'x'.repeat(NOTIFY_BODY_MAX_LENGTH)}` })],
+    ['高风险命令(卡片上要二次确认)', request('Bash', { command: 'git push origin main' })],
+    ['原始 MCP 参数', request('mcp__srv__tool', { a: 1 })],
+    ['认不出的工具', request('SomethingElse', { a: 1 })],
+    ['不是权限请求', { kind: 'ask_user_question', requestId: 'req-1', questions: [] }],
+    ['缺请求标识', request('Bash', { command: 'ls' }, { requestId: '' })],
+    ['请求标识超出协议上限', request('Bash', { command: 'ls' }, { requestId: 'r'.repeat(129) })],
+  ])('不提供批准:%s', (_label, input) => {
+    expect(buildPermissionAlert(input, question)).toBeUndefined();
+  });
+
+  it('正文恰好占满通知上限时仍可批准,多一个字符就不行', () => {
+    const fits = 'x'.repeat(NOTIFY_BODY_MAX_LENGTH - 'Q:command\n'.length);
+    expect(buildPermissionAlert(request('Bash', { command: fits }), question)?.body).toHaveLength(NOTIFY_BODY_MAX_LENGTH);
+    expect(buildPermissionAlert(request('Bash', { command: `${fits}x` }), question)).toBeUndefined();
+  });
+});
+
+describe('buildSessionNotifyPayload 的通知按钮', () => {
+  const base = { sessionId: 's1', title: 'T', selfDeviceId: 'd1', fallbackBody: 'Reply needed' };
+  const permission = { requestId: 'req-1', body: 'Allow?\nrm *.log && echo `date`' };
+
+  it('等批准:正文逐字保留(不做 Markdown 投影),按钮绑定请求', () => {
+    expect(buildSessionNotifyPayload({ ...base, kind: 'needs-reply', permission, detail: 'older assistant text' })).toMatchObject({
+      category: 'session-needs-reply',
+      body: permission.body,
+      action: { kind: 'permission', requestId: 'req-1' },
+    });
+  });
+
+  it('已完成可回复;失败与普通的等回复没有按钮;权限信息不会挂到别的事件上', () => {
+    expect(buildSessionNotifyPayload({ ...base, kind: 'done', reply: true }).action).toEqual({ kind: 'reply' });
+    expect(buildSessionNotifyPayload({ ...base, kind: 'needs-reply' })).not.toHaveProperty('action');
+    expect(buildSessionNotifyPayload({ ...base, kind: 'error' })).not.toHaveProperty('action');
+    const done = buildSessionNotifyPayload({ ...base, kind: 'done', permission });
+    expect(done).not.toHaveProperty('action');
+    expect(done.body).toBe('Reply needed');
+  });
+});
+
+describe('buildQuestionAlert', () => {
+  const ask = (question: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
+    ({ kind: 'ask_user_question', requestId: 'q-1', questions: [question], ...extra });
+  const database = { question: '用哪个数据库？', options: [{ label: 'Postgres', description: '需要服务器' }, { label: 'SQLite' }, { label: '其他（回复说明）' }] };
+
+  it('正文是问题加编号选项,按钮与编号同序;模型自带的「其他」不占按钮', () => {
+    expect(buildQuestionAlert(ask(database))).toEqual({
+      requestId: 'q-1',
+      body: '用哪个数据库？\n1. Postgres\n2. SQLite',
+      options: ['Postgres', 'SQLite'],
+      details: ['需要服务器', ''],
+    });
+    expect(buildQuestionAlert(ask({ question: '发布说明怎么写？' }))).toEqual({ requestId: 'q-1', body: '发布说明怎么写？' });
+  });
+
+  it('放不下时正文截断,完整问题随通知另带;选项太多或太长时只留文字回复', () => {
+    const long = buildQuestionAlert(ask({ question: '问'.repeat(300), options: [{ label: 'A' }] }));
+    expect(long?.body).toHaveLength(NOTIFY_BODY_MAX_LENGTH);
+    expect(long?.question).toBe('问'.repeat(300));
+    expect(long?.options).toEqual(['A']);
+    const many = buildQuestionAlert(ask({ question: '选一个', options: Array.from({ length: 9 }, (_, i) => ({ label: `选项${i}` })) }));
+    expect(many).not.toHaveProperty('options');
+    expect(many?.body.startsWith('选一个\n1. 选项0')).toBe(true);
+  });
+
+  it.each([
+    ['一次问了多道', { kind: 'ask_user_question', requestId: 'q-1', questions: [database, { question: '第二道' }] }],
+    ['多选题', ask({ ...database, multiSelect: true })],
+    ['只通知不等待的提问', ask(database, { delivery: 'async' })],
+    ['只接受固定选项但给不出按钮', ask({ question: '选一个', options: Array.from({ length: 9 }, (_, i) => ({ label: `选项${i}` })),
+      answerConstraints: { required: true, choices: Array.from({ length: 9 }, (_, i) => `选项${i}`) } })],
+    ['不是提问', { kind: 'plan_review', requestId: 'q-1', plan: 'x' }],
+    ['缺请求标识', ask(database, { requestId: '' })],
+  ])('留在 App 里回答:%s', (_label, request) => {
+    expect(buildQuestionAlert(request)).toBeUndefined();
+  });
+
+  it('通知负载带上请求标识与选项;权限与提问同时给出时以权限为准', () => {
+    const base = { sessionId: 's1', title: 'T', selfDeviceId: 'd1', fallbackBody: 'Reply needed', kind: 'needs-reply' as const };
+    const question = buildQuestionAlert(ask(database))!;
+    expect(buildSessionNotifyPayload({ ...base, question })).toMatchObject({
+      body: '用哪个数据库？\n1. Postgres\n2. SQLite',
+      action: { kind: 'question', requestId: 'q-1', options: ['Postgres', 'SQLite'], details: ['需要服务器', ''] },
+    });
+    expect(buildSessionNotifyPayload({ ...base, question, permission: { requestId: 'req-1', body: 'Allow?\nls' } }).action)
+      .toEqual({ kind: 'permission', requestId: 'req-1' });
+    expect(buildSessionNotifyPayload({ ...base, kind: 'done', question })).not.toHaveProperty('action');
   });
 });

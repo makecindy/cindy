@@ -24,8 +24,6 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-// #8591: official selections must transition to their preview immediately,
-// then to the decoded original. Unit tier; real canvas hook, no network.
 it('fades to the selected preview and then to its ready original', () => {
   const { rerender } = renderHook(useWallpaperBackground, { initialProps: initial });
   rerender({ ...initial, background: 'url("thumbnail.webp")' });

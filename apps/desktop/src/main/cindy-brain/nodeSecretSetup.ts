@@ -12,7 +12,6 @@ export interface NodeSecretSetupInput {
   sessionId: string;
   signal: AbortSignal;
   force: boolean;
-  /** Captures the exact live call, owner, package and runtime generation. */
   assertCurrent(): void;
 }
 
@@ -24,12 +23,6 @@ export interface NodeSecretSetupDeps {
   storeSecret(ghostId: string, key: string, value: string): boolean;
 }
 
-/**
- * On-demand configuration of the exact Node RPC's declared manual credentials.
- * Reuses the existing password card, signed remote bridge and vault executor.
- * The temporary assessment never changes the plugin's ordinary setup policy;
- * existing CLI logins and unrelated tools therefore remain usable.
- */
 export async function requestNodeSecretSetup(
   deps: NodeSecretSetupDeps,
   input: NodeSecretSetupInput,
@@ -100,8 +93,6 @@ export async function requestNodeSecretSetup(
           storeSecret: (ghostId, key, value) => {
             currentManifest();
             const saved = deps.storeSecret(ghostId, key, value);
-            // Seal a forced replacement before synchronous change listeners run.
-            // Cancellation / failed writes keep the previous credential untouched.
             if (saved) submitted.add(key);
             return saved;
           },

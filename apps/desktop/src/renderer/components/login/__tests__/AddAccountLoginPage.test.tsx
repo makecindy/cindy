@@ -28,6 +28,9 @@ vi.mock('@/lib/toast', () => ({
 vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => auth,
 }));
+vi.mock('@/contexts/EnvCheckContext', () => ({
+  useEnvCheck: () => ({ status: 'passed' }),
+}));
 
 vi.mock('@/lib/secondaryWindow', () => ({
   isSecondaryWindow: () => false,

@@ -1,8 +1,4 @@
 import { resolveUserDisplayText } from '@/components/chat/userMessageDisplayText';
-/**
- * messageNavRailModel 纯逻辑单测:条目派生过滤 / 当前提问判定 / 空间与截断规划。
- * 全部 node 环境,无 DOM(组件侧几何测量不在此覆盖,见 MessageNavRail.tsx 注释)。
- */
 import { describe, expect, it } from 'vitest';
 
 import type { ChatMessage } from '@/hooks/useCCAgentChat';
@@ -12,19 +8,24 @@ import {
   NAV_RAIL_BACKFILL_TARGET_ENTRIES,
   NAV_RAIL_EXCERPT_MAX_CHARS,
   NAV_RAIL_JUMP_TOP_OFFSET_PX,
+  NAV_RAIL_MAX_TICKS,
+  NAV_RAIL_MIN_ENTRIES,
   NAV_RAIL_MIN_GUTTER_PX,
-  NAV_RAIL_TICK_MIN_PITCH_PX,
   NAV_RAIL_TICK_PITCH_PX,
   deriveNavRailEntries,
   hasNavRailRoom,
   normalizeExcerpt,
   pickActiveNavId,
+  pickScrubEdgeDirection,
   pickVisibleNavRange,
-  planNavRailTicks,
+  planNavRailWindow,
   planNavRailTickWidth,
   planNavRailTickProgress,
   promptPreviewLine,
+  nearestOwnNavIndex,
+  previousOwnNavIndex,
   shouldBackfillForNavRail,
+  stepNavRailWindow,
 } from '@/components/chat/messageNavRailModel';
 import { forwardNavRailWheel } from '@/components/chat/messageNavRailWheel';
 
@@ -46,7 +47,38 @@ describe('deriveNavRailEntries', () => {
     ];
     const entries = deriveNavRailEntries(messages);
     expect(entries.map((e) => e.id)).toEqual(['u1', 'u4']);
-    expect(entries[1].preview).toBe('第三问');
+    expect(entries[1].preview).toBe('第三问 补充');
+  });
+
+  it('按聊天来源判定本人，兼容只有设备或缺少发送人的旧 IM 消息', () => {
+    const hook = { im: 'slack' };
+    const remote = { deviceId: 'phone', platform: 'mobile' as const };
+    const cases: [Partial<ChatMessage>, boolean][] = [
+      [{}, true], [{ sourceDevice: remote }, true], [{ hookSource: hook }, true],
+      [{ hookSource: { ...hook, origin: { sender: { isOwner: true } } },
+        automationOrigin: { kind: 'scheduler', scheduleId: 'hook:slack' } }, true],
+      [{ hookSource: { ...hook, origin: { sender: { isOwner: false } } } }, false],
+      [{ sourcePlugin: { pluginId: 'relay' }, hookSource: hook }, false],
+      [{ automationOrigin: { kind: 'session', senderBotId: 'bot' } }, false],
+      [{ automationOrigin: { kind: 'session', groupRequest: { groupId: 'g', speakerId: 'teammate' } } }, false],
+      [{ automationOrigin: { kind: 'session', senderBotId: 'bot', groupThread: { groupId: 'g', speakerId: 'member' } } }, false],
+      [{ sharedAuthorName: 'Alex', sourceDevice: remote }, false],
+      [{ content: '{"orcaSource":"lead","content":"Review"}' }, false],
+    ];
+    for (const [source, own] of cases) {
+      const [entry] = deriveNavRailEntries([msg({ role: 'user', clientId: 'u', content: '问题', ...source })]);
+      expect(entry.isOwn).toBe(own);
+    }
+  });
+
+  it('本人合并非引用行并限制预览长度，其他来源仍只取第一行', () => {
+    const content = '第一问  \n> 引用内容\n\n 第二问\t补充';
+    const entries = deriveNavRailEntries([
+      msg({ role: 'user', clientId: 'own', content }),
+      msg({ role: 'user', clientId: 'guest', content, sharedAuthorName: 'guest' }),
+      msg({ role: 'user', clientId: 'long', content: '长'.repeat(200) }),
+    ]);
+    expect(entries.map(e => e.preview)).toEqual(['第一问 第二问 补充', '第一问', '长'.repeat(160)]);
   });
 
   it('空输入返回空数组', () => {
@@ -63,14 +95,12 @@ describe('deriveNavRailEntries', () => {
         automationOrigin: { kind: 'scheduler', scheduleId: 'schedule-1' },
       }),
       msg({ clientId: 'u3', role: 'user', content: '普通提问', automationOrigin: undefined }),
-      // 其他任务经工具发来的消息不是每轮重复的调度 prompt,保持普通刻度。
       msg({
         clientId: 'u4',
         role: 'user',
         content: '任务发来',
         automationOrigin: { kind: 'session', senderSessionId: 'caller' },
       }),
-      // Hook 渠道(IM)提问复用 scheduler 来源,但它是真人提问,不是自动化。
       msg({
         clientId: 'u5',
         role: 'user',
@@ -89,7 +119,6 @@ describe('deriveNavRailEntries', () => {
     ];
     const entries = deriveNavRailEntries(messages);
     expect(entries.map((e) => e.id)).toEqual(['u1']);
-    // 回答摘要仍归属真实提问,不被插话截走。
     expect(entries[0].answerExcerpt).toBe('继续回答第一问');
   });
 
@@ -357,8 +386,6 @@ describe('deriveNavRailEntries', () => {
   });
 
   it('JSON 数组字面量提问不被二次解析,保留刻度与原文预览', () => {
-    // store 入库已把 content 归一成可见正文;这里再 parseUserContent 会把
-    // 数组当 SDK content blocks 解空、丢刻度(PR #830 review)。
     const messages = [msg({ clientId: 'u1', role: 'user', content: '[1,2,3]' })];
     const entries = deriveNavRailEntries(messages);
     expect(entries).toHaveLength(1);
@@ -380,7 +407,17 @@ describe('deriveNavRailEntries', () => {
         hookSource: { im: 'feishu' },
       }),
     ];
-    expect(deriveNavRailEntries(messages)[0].preview).toBe('看看这段配置');
+    expect(deriveNavRailEntries(messages)[0].preview).toBe('看看这段配置 <thread_context>foo</thread_context> 有什么问题');
+  });
+});
+
+describe('own question navigation', () => {
+  const entries = deriveNavRailEntries([true, false, false, false, true].map((own, index) =>
+    msg({ role: 'user', clientId: String(index), content: '问题', ...(!own && { sharedAuthorName: 'Guest' }) })));
+  it('吸附到最近本人刻度，等距取较早者；阅读位置仍取较早的本人轮次', () => {
+    expect(entries.map((_, index) => nearestOwnNavIndex(entries, index))).toEqual([0, 0, 0, 4, 4]);
+    expect(entries.map((_, index) => previousOwnNavIndex(entries, index))).toEqual([0, 0, 0, 0, 4]);
+    expect(nearestOwnNavIndex(entries.slice(1, 4), 1)).toBe(-1);
   });
 });
 
@@ -421,6 +458,19 @@ describe('normalizeExcerpt', () => {
   it('行首负号数字不是列表符,不剥', () => {
     expect(normalizeExcerpt('-5度 是正文')).toBe('-5度 是正文');
   });
+
+  it('剥掉 HTML 注释,含剥一层后才拼出的隐藏注释', () => {
+    const nested = (depth: number) => '<!'.repeat(depth) + '<!---->' + '-- hidden -->'.repeat(depth);
+    expect(normalizeExcerpt('<!-- cindy:marker -->\n正文')).toBe('正文');
+    expect(normalizeExcerpt(nested(1) + '可见')).toBe('可见');
+    expect(normalizeExcerpt(nested(3) + '可见')).toBe('可见');
+  });
+
+  it('深层嵌套注释只扫有限轮,不随层数平方变慢', () => {
+    const depth = 20_000;
+    const nested = '<!'.repeat(depth) + '<!---->' + '-- hidden -->'.repeat(depth) + '可见';
+    expect(normalizeExcerpt(nested).length).toBeLessThanOrEqual(NAV_RAIL_EXCERPT_MAX_CHARS);
+  }, 2_000);
 
   it('截断到摘要上限', () => {
     expect(normalizeExcerpt('长'.repeat(500))).toHaveLength(NAV_RAIL_EXCERPT_MAX_CHARS);
@@ -468,13 +518,11 @@ describe('pickActiveNavId', () => {
   const ids = ['u1', 'u2', 'u3', 'u4'];
 
   it('取最后一条顶边已越过阈值线的提问', () => {
-    // 阈值 100:u1/u2 已滚出(顶边在阈值上方),u3/u4 还在下方。
     const tops = [-500, 40, 300, 900];
     expect(pickActiveNavId(ids, 100, (i) => tops[i])).toBe('u2');
   });
 
   it('未挂载(渲染窗口外)视作已越过阈值', () => {
-    // u3 未挂载 → 它必然在视口上方,当前项就是 u3(u4 还在视口下方)。
     const tops: Array<number | null> = [null, null, null, 900];
     expect(pickActiveNavId(ids, 100, (i) => tops[i])).toBe('u3');
   });
@@ -494,8 +542,6 @@ describe('pickActiveNavId', () => {
   });
 
   it('二分查找:千级条目单次判定只测 O(log n) 个锚点', () => {
-    // 每次 topAt = querySelector + getBoundingClientRect(强制布局读),
-    // 且在 rAF 里逐帧调用 — 访问次数必须是对数级(PR #830 review)。
     const n = 1024;
     const bigIds = Array.from({ length: n }, (_, i) => `u${i}`);
     let touched = 0;
@@ -503,7 +549,7 @@ describe('pickActiveNavId', () => {
       touched += 1;
       return i * 100;
     });
-    expect(active).toBe('u1'); // 顶边 100 恰好压线
+    expect(active).toBe('u1');
     expect(touched).toBeLessThanOrEqual(Math.ceil(Math.log2(n)) + 2);
   });
 });
@@ -514,7 +560,6 @@ describe('pickVisibleNavRange', () => {
     pickVisibleNavRange(ids, viewTop, viewBottom, (i) => tops[i]);
 
   it('视口横跨两轮:两轮都在范围里', () => {
-    // 轮次区间:u1=[-500,-100) u2=[-100,200) u3=[200,900) u4=[900,∞)
     expect(rangeOf([-500, -100, 200, 900], 0, 700)).toEqual({ startIndex: 1, endIndex: 2 });
   });
 
@@ -527,7 +572,6 @@ describe('pickVisibleNavRange', () => {
   });
 
   it('未挂载(渲染窗口外)的轮次内容在视口上方,其自身可跨进视口', () => {
-    // u1/u2 未挂载;u3 顶边 400 → u2 的轮次 [-∞,400) 与视口相交。
     expect(rangeOf([null, null, 400, 900], 0, 700)).toEqual({ startIndex: 1, endIndex: 2 });
   });
 
@@ -536,15 +580,11 @@ describe('pickVisibleNavRange', () => {
   });
 
   it('回归:视口顶只剩上一轮的空白余量(调用方已按容差抬高顶边)→ 上一轮不亮', () => {
-    // 实拍缺陷(2026-07-28):当前轮顶边在视口顶下方 ~30px,那 30px 全是
-    // 消息间距/落点偏移的空白,上一轮却被点亮。调用方把顶边抬高
-    // NAV_RAIL_ACTIVE_FUDGE_PX(40) 后,30 < 40 → 上一轮出局。
     const tops = [-800, -300, 30, 900];
     expect(rangeOf(tops, 0 + NAV_RAIL_ACTIVE_FUDGE_PX, 700)).toEqual({
       startIndex: 2,
       endIndex: 2,
     });
-    // 反例:当前轮顶边压过阈值线(60 > 40),上一轮的正文确实还在屏上 → 亮。
     const tops2 = [-800, -300, 60, 900];
     expect(rangeOf(tops2, 0 + NAV_RAIL_ACTIVE_FUDGE_PX, 700)).toEqual({
       startIndex: 1,
@@ -557,33 +597,168 @@ describe('pickVisibleNavRange', () => {
   });
 });
 
-describe('planNavRailTicks', () => {
-  it('空间充裕:标准纵距,全量展示', () => {
-    const plan = planNavRailTicks(10, 10 * NAV_RAIL_TICK_PITCH_PX);
-    expect(plan).toEqual({ startIndex: 0, pitchPx: NAV_RAIL_TICK_PITCH_PX, hiddenCount: 0 });
-  });
+describe('planNavRailWindow', () => {
+  const BAND_PX = 1030;
 
-  it('略挤:压缩纵距但不截断', () => {
-    const plan = planNavRailTicks(20, 20 * 7);
+  it('空间充裕、条目不足一窗:从头铺满,不截断', () => {
+    const plan = planNavRailWindow({
+      entryCount: 10,
+      availableHeightPx: BAND_PX,
+      activeIndex: 4,
+      anchorStart: null,
+    });
     expect(plan.startIndex).toBe(0);
-    expect(plan.hiddenCount).toBe(0);
-    expect(plan.pitchPx).toBe(7);
-    expect(plan.pitchPx).toBeGreaterThanOrEqual(NAV_RAIL_TICK_MIN_PITCH_PX);
+    expect(plan.hiddenBefore).toBe(0);
+    expect(plan.pitchPx).toBe(NAV_RAIL_TICK_PITCH_PX);
   });
 
-  it('最小纵距也放不下:截掉最早的一段,预留占位刻度', () => {
-    const availableHeight = 100; // 最小纵距 5px → 20 格,留 1 格占位 → 展示 19 条
-    const plan = planNavRailTicks(50, availableHeight);
-    expect(plan.pitchPx).toBe(NAV_RAIL_TICK_MIN_PITCH_PX);
-    expect(plan.hiddenCount).toBe(50 - 19);
-    expect(plan.startIndex).toBe(plan.hiddenCount);
-    // 展示条数 + 占位 1 格不超过可用空间
-    expect((50 - plan.startIndex + 1) * plan.pitchPx).toBeLessThanOrEqual(availableHeight);
+  it('条目超过一窗:纵距恒为标准值,窗口在阅读位置居中', () => {
+    const plan = planNavRailWindow({
+      entryCount: 2405,
+      availableHeightPx: BAND_PX,
+      activeIndex: 1200,
+      anchorStart: null,
+    });
+    expect(plan.pitchPx).toBe(NAV_RAIL_TICK_PITCH_PX);
+    expect(plan.capacity).toBe(NAV_RAIL_MAX_TICKS);
+    expect(plan.startIndex).toBe(1200 - Math.floor((NAV_RAIL_MAX_TICKS - 1) / 2));
+    expect(plan.hiddenBefore).toBe(1200 - Math.floor((NAV_RAIL_MAX_TICKS - 1) / 2));
+    expect(plan.slotCount).toBe(NAV_RAIL_MAX_TICKS - 1);
+  });
+
+  it('一窗上限:视口再高也不超过 50 根', () => {
+    const plan = planNavRailWindow({
+      entryCount: 2405,
+      availableHeightPx: 4000,
+      activeIndex: 1200,
+      anchorStart: null,
+    });
+    expect(plan.capacity).toBe(NAV_RAIL_MAX_TICKS);
+  });
+
+  it('滞回:阅读位置留在窗内就不搬窗口', () => {
+    const anchored = planNavRailWindow({
+      entryCount: 2405,
+      availableHeightPx: BAND_PX,
+      activeIndex: 1200,
+      anchorStart: 1175,
+    });
+    expect(anchored.startIndex).toBe(1175);
+    const escaped = planNavRailWindow({
+      entryCount: 2405,
+      availableHeightPx: BAND_PX,
+      activeIndex: 1250,
+      anchorStart: 1175,
+    });
+    expect(escaped.startIndex).toBe(1250 - Math.floor((NAV_RAIL_MAX_TICKS - 1) / 2));
+  });
+
+  it('贴尾部:起点夹在末尾一窗内,不越界', () => {
+    const plan = planNavRailWindow({
+      entryCount: 2405,
+      availableHeightPx: BAND_PX,
+      activeIndex: 2404,
+      anchorStart: null,
+    });
+    expect(plan.startIndex).toBe(2405 - (NAV_RAIL_MAX_TICKS - 1));
+    expect(plan.startIndex + plan.slotCount).toBe(2405);
+  });
+
+  it('末窗不会被占位刻度挤掉最新一条(回归:51 条 / 窗 50)', () => {
+    const plan = planNavRailWindow({
+      entryCount: 51,
+      availableHeightPx: BAND_PX,
+      activeIndex: 50,
+      anchorStart: null,
+    });
+    expect(plan.hiddenBefore).toBe(2);
+    expect(plan.slotCount).toBe(NAV_RAIL_MAX_TICKS - 1);
+    expect(plan.startIndex + plan.slotCount).toBe(51);
+  });
+
+  it('位置未知:贴尾部(刚打开会话先看最新一轮)', () => {
+    const plan = planNavRailWindow({
+      entryCount: 2405,
+      availableHeightPx: BAND_PX,
+      activeIndex: null,
+      anchorStart: null,
+    });
+    expect(plan.startIndex).toBe(2405 - (NAV_RAIL_MAX_TICKS - 1));
+    expect(plan.startIndex + plan.slotCount).toBe(2405);
+  });
+
+  it('拖动扫描:冻结窗口不跟随阅读位置', () => {
+    const plan = planNavRailWindow({
+      entryCount: 2405,
+      availableHeightPx: BAND_PX,
+      activeIndex: 2000,
+      anchorStart: 1175,
+      frozenStart: 400,
+    });
+    expect(plan.startIndex).toBe(400);
+    expect(plan.hiddenBefore).toBe(400);
+  });
+
+  it('最小容量居中:阅读位置的下一条提问仍在窗内', () => {
+    const plan = planNavRailWindow({
+      entryCount: 40,
+      availableHeightPx: 36,
+      activeIndex: 3,
+      anchorStart: null,
+    });
+    expect(plan.capacity).toBe(NAV_RAIL_MIN_ENTRIES);
+    expect(plan.startIndex).toBe(2);
+    expect(plan.slotCount).toBe(3);
+    expect(plan.startIndex + plan.slotCount - 1).toBeGreaterThan(3);
+  });
+
+  it('最小容量居中:起点仍在第一条时不出现占位', () => {
+    const plan = planNavRailWindow({
+      entryCount: 40,
+      availableHeightPx: 36,
+      activeIndex: 0,
+      anchorStart: null,
+    });
+    expect(plan.startIndex).toBe(0);
+    expect(plan.slotCount).toBe(NAV_RAIL_MIN_ENTRIES);
   });
 
   it('零条目 / 零空间不炸', () => {
-    expect(planNavRailTicks(0, 500).hiddenCount).toBe(0);
-    expect(planNavRailTicks(10, 0).hiddenCount).toBe(0);
+    expect(planNavRailWindow({ entryCount: 0, availableHeightPx: 0, activeIndex: null }).capacity).toBe(
+      NAV_RAIL_MIN_ENTRIES,
+    );
+    expect(
+      planNavRailWindow({ entryCount: 10, availableHeightPx: 0, activeIndex: 0 }).startIndex,
+    ).toBe(0);
+  });
+});
+
+describe('stepNavRailWindow', () => {
+  it('首次从 0 向下推进:目标按出现占位后的刻度数算', () => {
+    expect(
+      stepNavRailWindow({ start: 0, dir: 1, entryCount: 60, capacity: NAV_RAIL_MAX_TICKS }),
+    ).toEqual({ start: 1, targetIndex: NAV_RAIL_MAX_TICKS - 1 });
+  });
+
+  it('末窗不再推进,也不会跳过最后一条', () => {
+    const atEnd = stepNavRailWindow({ start: 11, dir: 1, entryCount: 60, capacity: NAV_RAIL_MAX_TICKS });
+    expect(atEnd).toBeNull();
+    const clampToEnd = stepNavRailWindow({
+      start: 10,
+      dir: 1,
+      entryCount: 55,
+      capacity: NAV_RAIL_MAX_TICKS,
+    });
+    expect(clampToEnd).toEqual({ start: 6, targetIndex: 54 });
+  });
+
+  it('向上推进回到起点,不足一窗时不推进', () => {
+    expect(
+      stepNavRailWindow({ start: 1, dir: -1, entryCount: 60, capacity: NAV_RAIL_MAX_TICKS }),
+    ).toEqual({ start: 0, targetIndex: 0 });
+    expect(
+      stepNavRailWindow({ start: 0, dir: 1, entryCount: 30, capacity: NAV_RAIL_MAX_TICKS }),
+    ).toBeNull();
   });
 });
 
@@ -606,7 +781,6 @@ describe('planNavRailTickWidth', () => {
 
 describe('hasNavRailRoom', () => {
   it('内容列两侧留白足够才有空间', () => {
-    // 容器 880 + 两侧各 44 = 968 恰好够
     expect(hasNavRailRoom(880 + NAV_RAIL_MIN_GUTTER_PX * 2, 880)).toBe(true);
     expect(hasNavRailRoom(880 + NAV_RAIL_MIN_GUTTER_PX * 2 - 1, 880)).toBe(false);
   });
@@ -630,11 +804,60 @@ describe('forwardNavRailWheel', () => {
 });
 
 
-// Unit regression: bubble and navigation share this projection, which formerly
-// returned JSON-quoted history verbatim. Human examples must remain literal.
 it('shows readable delegated history only on attributed task messages', () => {
   const content = '[来源] 用户原话由宿主从已接收的输入原样保留。\n用户原话："只检查"\nagent补充："第一段\\n\\n保留 `\\\\n`"';
   expect(resolveUserDisplayText({ content, automationOrigin: { kind: 'session' } }))
     .toContain('第一段\n\n保留 `\\n`');
   expect(resolveUserDisplayText({ content })).toBe(content);
+});
+
+it('keeps IM code examples literal and strips the legacy thread hint', () => {
+  const hook = (content: string) => resolveUserDisplayText({ content, hookSource: { im: 'feishu' } });
+  const code = '<p>Example: `<b>text</b>`</p>';
+  expect(hook(code)).toBe(code);
+  expect(hook('<p><b>text</b></p>')).toBe('text');
+  expect(hook('<thread_context>Earlier message</thread_context>\n(thread 历史中的消息)\nActual question')).toBe('Actual question');
+  expect(hook('<thread_context>Earlier message')).toBe('<thread_context>Earlier message');
+  expect(hook('<thread_context>Earlier message</thread_context>\n(thread 历史中的消息')).toBe('(thread 历史中的消息');
+});
+
+describe('pickScrubEdgeDirection', () => {
+  const base = {
+    clientX: 40,
+    railLeft: 30,
+    railRight: 56,
+    bandTop: 100,
+    bandBottom: 700,
+    startIndex: 100,
+    slotCount: 50,
+    entryCount: 2405,
+  };
+
+  it('刻度带中间不推进', () => {
+    expect(pickScrubEdgeDirection({ ...base, clientY: 400 })).toBe(0);
+  });
+
+  it('上缘:只有还留着更早的条目才推进', () => {
+    expect(pickScrubEdgeDirection({ ...base, clientY: 105 })).toBe(-1);
+    expect(pickScrubEdgeDirection({ ...base, clientY: 105, startIndex: 0 })).toBe(0);
+  });
+
+  it('下缘:只有还留着后面条目才推进', () => {
+    expect(pickScrubEdgeDirection({ ...base, clientY: 695 })).toBe(1);
+    expect(
+      pickScrubEdgeDirection({ ...base, clientY: 695, startIndex: 2355 }),
+    ).toBe(0);
+  });
+
+  it('指针横向离开刻度带就停 — 抓着的刻度可能已被推进移出窗口', () => {
+    expect(
+      pickScrubEdgeDirection({ ...base, clientY: 695, clientX: base.railLeft - 25 }),
+    ).toBe(0);
+    expect(
+      pickScrubEdgeDirection({ ...base, clientY: 695, clientX: base.railRight + 25 }),
+    ).toBe(0);
+    expect(
+      pickScrubEdgeDirection({ ...base, clientY: 695, clientX: base.railLeft - 24 }),
+    ).toBe(1);
+  });
 });

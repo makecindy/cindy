@@ -1,6 +1,14 @@
 // @vitest-environment jsdom
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+const startup = vi.hoisted(() => {
+  const list = vi.fn(async () => []);
+  Object.defineProperty(window, 'electronAPI', { configurable: true, value: { localDb: { bots: { list } } } });
+  return { list };
+});
+
+import * as store from '../botStore';
+import * as owner from '@/contexts/dataOwnerGeneration';
 
 vi.mock('@/state/newMakerDraft', () => {
   const snapshot = () => ({
@@ -44,10 +52,14 @@ const bot = {
   createdAt: 1,
 };
 
+let fixtureGeneration = 0;
+beforeEach(() => {
+  window.localStorage.clear();
+  owner.setDataOwnerGeneration(`bot-lifecycle-${++fixtureGeneration}`);
+});
+
 describe('Bot lifecycle deletion during database hydration', () => {
   beforeEach(() => {
-    vi.resetModules();
-    window.localStorage.clear();
     window.localStorage.setItem('cindy.bots.v1', JSON.stringify([bot]));
   });
 
@@ -90,7 +102,7 @@ describe('Bot lifecycle deletion during database hydration', () => {
       },
     });
 
-    const store = await import('../botStore');
+    const hydrating = store.ensureBotProfilesLoaded();
     await vi.waitFor(() => expect(list).toHaveBeenCalledOnce());
     expect(store.getBotProfiles()).toEqual([]);
 
@@ -103,41 +115,95 @@ describe('Bot lifecycle deletion during database hydration', () => {
     expect(runBotLifecycleAction).not.toHaveBeenCalled();
 
     releaseHydration();
-    await deletion;
+    await Promise.all([hydrating, deletion]);
 
     expect(runBotLifecycleAction).toHaveBeenCalledOnce();
     expect(store.getBotProfiles()).toEqual([]);
-    // Obsolete renderer snapshots are neither read nor used as a writable store.
     expect(JSON.parse(window.localStorage.getItem('cindy.bots.v1') ?? '[]')).toEqual([bot]);
   });
 });
 
 
 describe('Bot profile snapshot ownership', () => {
-  beforeEach(() => {
-    vi.resetModules();
-    window.localStorage.clear();
+  it('defers module-import hydration to the ready-window consumer', () => {
+    expect(startup.list).not.toHaveBeenCalled();
   });
 
-  it('ignores an older list response after a newer refresh has completed', async () => {
+  it('coalesces refresh bursts into one successor and publishes the final profile', async () => {
     let release!: (rows: typeof bot[]) => void;
+    let releaseNext!: (rows: typeof bot[]) => void;
     const list = vi.fn()
       .mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }))
-      .mockResolvedValueOnce([{ ...bot, name: 'Newer profile' }]);
+      .mockImplementationOnce(() => new Promise((resolve) => { releaseNext = resolve; }))
+      .mockResolvedValueOnce([{ ...bot, name: 'Final profile' }]);
     Object.defineProperty(window, 'electronAPI', {
       configurable: true,
       value: { localDb: { bots: { list } } },
     });
-    const store = await import('../botStore');
-    store.refreshBotProfiles();
-    await vi.waitFor(() => expect(store.getBotProfiles()[0]?.name).toBe('Newer profile'));
+    const hydrating = store.ensureBotProfilesLoaded();
+    await vi.waitFor(() => expect(list).toHaveBeenCalledOnce());
+    for (let i = 0; i < 20; i++) store.refreshBotProfiles();
+    expect(list).toHaveBeenCalledOnce();
     release([bot]);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(store.getBotProfiles()[0]?.name).toBe('Newer profile');
+    await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+    expect(store.getBotProfiles()).toEqual([]);
+    for (let i = 0; i < 20; i++) store.refreshBotProfiles();
+    expect(list).toHaveBeenCalledTimes(2);
+    releaseNext([{ ...bot, name: 'Intermediate profile' }]);
+    await hydrating;
+    expect(list).toHaveBeenCalledTimes(3);
+    expect(store.getBotProfiles()[0]?.name).toBe('Final profile');
+  });
+
+  it('does not retry a failed read without a new refresh', async () => {
+    const list = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce([bot]);
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true, value: { localDb: { bots: { list } } },
+    });
+    await store.ensureBotProfilesLoaded();
+    await Promise.resolve();
+    expect(list).toHaveBeenCalledOnce();
+    expect(store.getBotProfiles()).toEqual([]);
+    expect(store.hasLoadedBotProfiles()).toBe(false);
+    await store.ensureBotProfilesLoaded(true);
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(store.getBotProfiles()[0]?.id).toBe(bot.id);
+  });
+
+  it('preserves a successful snapshot when a later refresh fails', async () => {
+    const list = vi.fn().mockResolvedValueOnce([bot]).mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce([]);
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true, value: { localDb: { bots: { list } } },
+    });
+    await store.ensureBotProfilesLoaded();
+    await store.ensureBotProfilesLoaded(true);
+    expect(store.hasLoadedBotProfiles()).toBe(true);
+    expect(store.getBotProfiles().map(row => row.id)).toEqual([bot.id]);
+    await store.ensureBotProfilesLoaded(true);
+    expect(store.getBotProfiles()).toEqual([]);
+    expect(store.hasLoadedBotProfiles()).toBe(true);
+  });
+
+  it('ignores a late failure from the previous owner after the new roster is loaded', async () => {
+    let reject!: (error: Error) => void;
+    const list = vi.fn().mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = fail; }))
+      .mockResolvedValueOnce([bot]);
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true, value: { localDb: { bots: { list } } },
+    });
+    const oldRead = store.ensureBotProfilesLoaded();
+    owner.setDataOwnerGeneration('new-owner');
+    expect(store.hasLoadedBotProfiles()).toBe(false);
+    await store.ensureBotProfilesLoaded();
+    reject(new Error('old owner failed'));
+    await oldRead;
+    expect(store.hasLoadedBotProfiles()).toBe(true);
+    expect(store.getBotProfiles().map(row => row.id)).toEqual([bot.id]);
+    expect(list).toHaveBeenCalledTimes(2);
   });
 
   it('clears prior-owner data immediately and ignores its late list response', async () => {
-    const owner = await import('@/contexts/dataOwnerGeneration');
     owner.setDataOwnerGeneration('owner-a');
     let release!: (rows: typeof bot[]) => void;
     const list = vi.fn()
@@ -148,20 +214,22 @@ describe('Bot profile snapshot ownership', () => {
       configurable: true,
       value: { localDb: { bots: { list } } },
     });
-    const store = await import('../botStore');
-    await vi.waitFor(() => expect(store.getBotProfiles()).toHaveLength(1));
+    await store.ensureBotProfilesLoaded();
+    expect(store.getBotProfiles()).toHaveLength(1);
+    const previousHydration = store.ensureBotProfilesLoaded(true);
     store.refreshBotProfiles();
+    expect(list).toHaveBeenCalledTimes(2);
     owner.setDataOwnerGeneration('owner-b');
     expect(store.getBotProfiles()).toEqual([]);
     store.refreshBotProfiles();
     await vi.waitFor(() => expect(store.getBotProfiles()[0]?.name).toBe('Owner B'));
     release([bot]);
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await previousHydration;
+    expect(list).toHaveBeenCalledTimes(3);
     expect(store.getBotProfiles().map((row) => row.id)).toEqual(['bot-b']);
   });
 
   it('loads the signed-in owner projection on demand after the startup hydration missed it', async () => {
-    const owner = await import('@/contexts/dataOwnerGeneration');
     owner.setDataOwnerGeneration(null);
     const list = vi.fn()
       .mockRejectedValueOnce(new Error('database not ready'))
@@ -170,14 +238,12 @@ describe('Bot profile snapshot ownership', () => {
       configurable: true,
       value: { localDb: { bots: { list } } },
     });
-    const store = await import('../botStore');
-    await vi.waitFor(() => expect(list).toHaveBeenCalledOnce());
+    await store.ensureBotProfilesLoaded();
+    expect(list).toHaveBeenCalledOnce();
     owner.setDataOwnerGeneration('owner-a');
-    // Sign-in clears the projection without reloading it; nothing is listening outside Bots views.
     expect(store.getBotProfiles()).toEqual([]);
     await expect(store.ensureBotProfilesLoaded()).resolves.toMatchObject([{ id: 'bot-1' }]);
     expect(list).toHaveBeenCalledTimes(2);
-    // Already loaded: a plain entry does not re-read, an explicit refresh does.
     await store.ensureBotProfilesLoaded();
     expect(list).toHaveBeenCalledTimes(2);
     await store.ensureBotProfilesLoaded(true);
@@ -185,7 +251,6 @@ describe('Bot profile snapshot ownership', () => {
   });
 
   it('rejects a prior-owner update without changing the new owner projection', async () => {
-    const owner = await import('@/contexts/dataOwnerGeneration');
     owner.setDataOwnerGeneration('owner-a');
     let release!: (row: typeof bot) => void;
     const list = vi.fn().mockResolvedValue([bot]);
@@ -194,8 +259,8 @@ describe('Bot profile snapshot ownership', () => {
       configurable: true,
       value: { localDb: { bots: { list, update } } },
     });
-    const store = await import('../botStore');
-    await vi.waitFor(() => expect(store.getBotProfiles()).toHaveLength(1));
+    await store.ensureBotProfilesLoaded();
+    expect(store.getBotProfiles()).toHaveLength(1);
     const pending = store.updateBotProfile(bot.id, { name: 'Old owner edit' });
     const rejected = expect(pending).rejects.toThrow('Bot data owner changed');
     owner.setDataOwnerGeneration('owner-b');

@@ -1,20 +1,17 @@
-/** The same authorized device/share directory used by Cindy's model picker. */
 import type { AgentKind } from '@cindy/maker-core';
 import { readDeviceProviderViews } from '../remote-agent/controller/deviceCatalog.js';
 import { remoteBackgroundInvoke } from '../device-link/index.js';
-import { deviceLinkApiFetch } from '../device-link/deviceLinkApi.js';
+import { deviceLinkApiFetch } from '../device-link/deviceLinkApi.desktop.js';
 import { getReceivedShares } from '../device-link/providerShareGuest.js';
-import { readDeviceLinkSettings } from '../device-link/settings-store.js';
+import { readDeviceLinkSettings } from '../device-link/settings-store.desktop.js';
 import type { DeviceLinkDeviceView } from '../../shared/deviceLinkIpc.js';
-import { t } from '../i18n.js';
+import { t } from '../i18n.desktop.js';
 import { LOCAL_AGENT_ROUTE, localAgentModels, type LocalAgentModel } from './catalog.js';
 import type { ProviderGroupConfig } from '../../shared/providerGroup.js';
 import { collectRemoteProviderGroups, remoteProviderEntryKey } from '../../shared/remoteProviderGroups.js';
 
 export interface RemoteCatalogSource { deviceId: string; label: string; providerId?: string }
 
-// A sleeping/offline peer must not prevent using a local supplier. No cache: open
-// re-reads the same directory, and the remote host enforces live authorization.
 async function bounded<T>(read: Promise<T>, fallback: T): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -38,7 +35,6 @@ export async function readRemoteCatalog(
       if (!available.ok || !Array.isArray(available.result)) return null;
       const engines = available.result.filter((kind): kind is AgentKind => kind === 'pi' || kind === 'codex' || kind === 'claude-code');
       const providers = catalog.filter(provider => !source.providerId || provider.id === source.providerId);
-      // Only a group with a usable application model may hide other sources.
       const models = localAgentModels(providers, engines, source);
       return { source, engines, providers: providers.filter(provider =>
         models.some(model => model[LOCAL_AGENT_ROUTE]?.providerId === provider.id)), models };
@@ -47,9 +43,6 @@ export async function readRemoteCatalog(
   const catalogs = lists.filter(entry => entry !== null);
   const groupCatalogs = catalogs.map(({ source, providers }) => ({ deviceId: source.deviceId, providers }));
   const { hidden } = collectRemoteProviderGroups(groupCatalogs);
-  // A configured local group can only replace choices actually advertised by
-  // /models. A disconnected provider or missing engine/model must not erase
-  // otherwise usable device/share choices.
   const choiceKey = (model: LocalAgentModel) => JSON.stringify([model.engine, model.model]);
   const represented = new Map<string, Record<string, ProviderGroupConfig>>();
   for (const model of localModels) {

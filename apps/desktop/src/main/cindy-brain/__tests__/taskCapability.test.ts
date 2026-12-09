@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { ensurePluginTaskApproval, hasPluginCompanionsApproval, hasPluginTaskApproval, hasPluginTargetApproval, hasPluginDelegationApproval, hasPluginObserveApproval, PluginTaskApprovalGate } from '../taskCapability.js';
+import { ensurePluginTaskApproval, hasPluginCompanionsApproval, hasPluginTaskApproval, hasPluginTargetApproval, hasPluginDelegationApproval, hasPluginObserveApproval, hasPluginHostToolGroupApproval, PluginTaskApprovalGate } from '../taskCapability.js';
 import { handlePluginTaskRequest } from '../taskSlot.js';
 import type { InstalledGhost } from '../../../shared/ghost.js';
 import type { GhostInstallConsentFacts } from '../../../shared/ghostInstallConsent.js';
@@ -31,6 +31,18 @@ describe('explicit task capability approval', () => {
     const retry = vi.fn(async () => true);
     expect(await gate.request('p', 'owner:revision', true, retry)).toBe(true);
     expect(retry).toHaveBeenCalledOnce();
+  });
+
+  it.each(['installed', 'undeclared', 'disabled', 'unapproved', 'uninstalled'] as const)('checks installed Host authority: %s', scenario => {
+    const ghost = legacy();
+    ghost.manifest.agent = { hostTools: ['history', 'control'] };
+    if (scenario === 'undeclared') ghost.manifest.agent.hostTools = [];
+    if (scenario === 'disabled') ghost.enabled = false;
+    if (scenario === 'unapproved') ghost.approval = { state: 'legacy-unapproved' };
+    const selected = scenario === 'uninstalled' ? null : ghost;
+    expect(hasPluginHostToolGroupApproval(selected, 'history')).toBe(scenario === 'installed');
+    expect(hasPluginHostToolGroupApproval(selected, 'control')).toBe(scenario === 'installed');
+    expect(hasPluginHostToolGroupApproval(selected, 'settings')).toBe(false);
   });
   it('does not bypass pending confirmation, and isolates owner/revision and plugin identities', async () => {
     const gate = new PluginTaskApprovalGate();
@@ -121,7 +133,6 @@ describe('explicit task capability approval', () => {
   });
 });
 
-// Missing independent consent is the minimal failing input; no provider or Desktop UI needed.
 it.each(['missing-declaration', 'old-receipt', 'deny', 'account-change', 'write-failure', 'approve'] as const)(
   'keeps target access separate from old tasks approval: %s', async scenario => {
     const ghost = legacy();
@@ -156,7 +167,6 @@ it.each(['missing-declaration', 'old-receipt', 'deny', 'account-change', 'write-
   },
 );
 
-// unit: old target approval must remain valid without becoming delegated execution consent.
 it.each(['missing-declaration', 'old-receipt', 'deny', 'account-change', 'approve'] as const)(
   'keeps delegation independently approved: %s', async scenario => {
     const ghost = legacy(); ghost.taskCapabilityApproved = true; ghost.targetCapabilityApproved = true;
@@ -180,7 +190,6 @@ it.each(['missing-declaration', 'old-receipt', 'deny', 'account-change', 'approv
   },
 );
 
-// unit: read-only observation needs its own receipt fact; tasks/targets grants and declarations alone never imply it.
 it.each(['missing-declaration', 'old-receipt', 'deny', 'account-change', 'approve'] as const)(
   'keeps observe independently approved without requiring tasks: %s', async scenario => {
     const ghost = legacy();
@@ -210,7 +219,6 @@ it.each(['missing-declaration', 'old-receipt', 'deny', 'account-change', 'approv
   },
 );
 
-// unit: companion viewing needs its own receipt fact; tasks, targets or observe grants never imply it.
 it.each(['missing-declaration', 'deny', 'account-change', 'approve'] as const)(
   'keeps companions independently approved without requiring tasks: %s', async scenario => {
     const ghost = legacy();

@@ -1,12 +1,6 @@
-/**
- * ProviderLogoMark —— 模型供应商的单色官方 Logo。
- *
- * 品牌路径与 provider id/upstream 识别由 @cindy/model-providers/branding 在 Desktop / Mobile
- * 间共享；本组件只负责把共享品牌数据渲染成 currentColor SVG。
- */
-
 import {
   hasProviderLogo,
+  CONNECTION_BRANDS, isConnectionBrand,
   isProviderLogoKind,
   PROVIDER_LOGO_PATHS,
   resolveProviderLogoKind,
@@ -15,6 +9,7 @@ import {
 } from '@cindy/model-providers/branding';
 
 import { AnthropicMark } from './AnthropicMark';
+import { OpenAISpectrumMark } from './OpenAISpectrumMark';
 import { OpenAIMark } from './OpenAIMark';
 import { XDIncMark } from './XDIncMark';
 import { CindyMark } from './CindyMark';
@@ -25,13 +20,11 @@ export type { ProviderLogoRouting };
 interface ProviderLogoMarkProps {
   providerId: string;
   routing?: ProviderLogoRouting;
-  /** Device-link projection resolved this before stripping private routing details. */
   logoKind?: ProviderLogoKind;
   size?: number;
   className?: string;
 }
 
-/** 按稳定 provider / preset id 渲染供应商 Logo；未知 id 返回 null，由调用方决定兜底。 */
 export function ProviderLogoMark({
   providerId,
   routing,
@@ -39,11 +32,13 @@ export function ProviderLogoMark({
   size = 14,
   className,
 }: ProviderLogoMarkProps) {
-  const kind = isProviderLogoKind(logoKind)
+  const selected = isProviderLogoKind(logoKind)
     ? logoKind
     : resolveProviderLogoKind(providerId, routing);
+  const kind = isConnectionBrand(selected) ? CONNECTION_BRANDS[selected] : selected;
   if (!kind) return null;
   if (kind === 'anthropic') return <AnthropicMark size={size} className={className} />;
+  if (kind === 'openai-spectrum') return <OpenAISpectrumMark size={size} className={className} />;
   if (kind === 'openai') return <OpenAIMark size={size} className={className} />;
   if (kind === 'cindy') return <CindyMark size={size} className={className} />;
   if (kind === 'xd') return <XDIncMark size={size} className={className} />;

@@ -21,5 +21,7 @@ export function groupTeammateStatus(group: BotGroupSummary, bots: readonly BotPr
   activities: ReadonlyMap<string, AgentIslandSessionActivity>, unread: boolean) {
   return resolveTeammateStatus({ unread, activities: [teammateGroupActivity(group),
     ...(!group.archived ? bots.flatMap(bot => bot.sessions.filter(session => session.groupId === group.id)
-      .map(session => activities.get(session.id))) : [])] });
+      .map(session => activities.get(session.id))
+      .filter(activity => activity?.phase !== 'running'
+        && !(group.serverBacked && group.teammateActivity && activity?.phase === 'error'))) : [])] });
 }

@@ -1,15 +1,3 @@
-/**
- * Classical reply styles: while a classical UI edition is shown (文言 for the Chinese
- * editions today; Japanese 古文 / Korean 한문 editions can add their own family later)
- * the AI answers in that register, shaped by the output style the user picked next to
- * the language.
- *
- * The choice belongs to the client the user is typing on, the same way the UI language
- * does: Desktop keeps it locally and Mobile sends it with each turn. Only a known style
- * id survives normalization, so wire values never become prompt text.
- */
-
-/** Classical UI editions by literary family. */
 export const CLASSICAL_FAMILY_BY_LOCALE = {
   'zh-Hant-x-lzh': 'lzh',
   'zh-Hans-x-lzh': 'lzh',
@@ -17,12 +5,6 @@ export const CLASSICAL_FAMILY_BY_LOCALE = {
 
 export type ClassicalFamily = (typeof CLASSICAL_FAMILY_BY_LOCALE)[keyof typeof CLASSICAL_FAMILY_BY_LOCALE];
 
-/**
- * Output styles a family offers, in menu order. The first one is the default; `plain`
- * keeps the classical interface but lets replies follow the user's own language.
- * `prompt` defines the form of the whole answer; the shared per-turn note enforces
- * that choice for every style. Adding a style is one entry here plus its label.
- */
 export const CLASSICAL_REPLY_STYLES = {
   lzh: [
     { id: 'prose', prompt: 'elegant, readable classical prose (文言): use concise literary syntax and natural classical diction throughout, not modern Chinese with a few archaic particles; keep it prose, without forced verse' },
@@ -42,11 +24,32 @@ export type ClassicalReplyStyleId = (typeof CLASSICAL_REPLY_STYLES)[ClassicalFam
 
 export const DEFAULT_CLASSICAL_REPLY_STYLE: ClassicalReplyStyleId = 'prose';
 
+export const REPLY_STYLE_FAMILY_BY_LOCALE = CLASSICAL_FAMILY_BY_LOCALE;
+
 export function classicalFamilyOf(locale: string | null | undefined): ClassicalFamily | null {
   if (typeof locale !== 'string') return null;
   return Object.prototype.hasOwnProperty.call(CLASSICAL_FAMILY_BY_LOCALE, locale)
     ? CLASSICAL_FAMILY_BY_LOCALE[locale as keyof typeof CLASSICAL_FAMILY_BY_LOCALE]
     : null;
+}
+
+export function replyStyleFamilyOf(locale: string | null | undefined): ClassicalFamily | null {
+  if (typeof locale !== 'string') return null;
+  return Object.prototype.hasOwnProperty.call(REPLY_STYLE_FAMILY_BY_LOCALE, locale)
+    ? REPLY_STYLE_FAMILY_BY_LOCALE[locale as keyof typeof REPLY_STYLE_FAMILY_BY_LOCALE]
+    : null;
+}
+
+export function defaultClassicalReplyStyleFor(locale: string | null | undefined): ClassicalReplyStyleId {
+  return classicalFamilyOf(locale) ? DEFAULT_CLASSICAL_REPLY_STYLE : 'plain';
+}
+
+export type ClassicalReplyStyleContext = 'classical' | 'modern';
+
+export function classicalReplyStyleContextOf(
+  locale: string | null | undefined,
+): ClassicalReplyStyleContext {
+  return classicalFamilyOf(locale) ? 'classical' : 'modern';
 }
 
 const ALL_STYLE_IDS: ReadonlySet<string> = new Set(
@@ -57,7 +60,6 @@ export function isClassicalReplyStyle(value: unknown): value is ClassicalReplySt
   return typeof value === 'string' && ALL_STYLE_IDS.has(value);
 }
 
-/** The style's instruction within a family, or null when replies keep their usual language. */
 export function classicalStylePrompt(family: ClassicalFamily, style: ClassicalReplyStyleId): string | null {
   const entry = CLASSICAL_REPLY_STYLES[family].find((candidate) => candidate.id === style)
     ?? CLASSICAL_REPLY_STYLES[family][0];

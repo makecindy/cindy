@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -31,7 +32,6 @@ describe("mobile:sim:logcheck analysis", () => {
     expect(logcheckExitCode(result)).toBe(0);
   });
 
-  // Regression 2026-11-02: a remote-desktop TypeError sat unnoticed in the Metro log.
   it("fails on an error after the latest bundle and reports its log line", () => {
     const result = analyzeMetroLog(
       [
@@ -113,7 +113,6 @@ describe("mobile:sim:logcheck analysis", () => {
     expect(result.knownWarningCount).toBe(3);
   });
 
-  // Review #8560: device-link warnings (including relay auth failures) and other missing listeners stay visible.
   it("still reports device-link warnings and unlisted missing listeners as new warnings", () => {
     const result = analyzeMetroLog(
       [
@@ -144,7 +143,6 @@ describe("Metro log preload", () => {
       try {
         log = readFileSync(logPath, "utf8");
       } catch {
-        // 预加载没有生效时不会创建文件。
       }
       return { output, log };
     } finally {
@@ -159,6 +157,28 @@ describe("Metro log preload", () => {
     });
   });
 
+  it("exits before serving a replacement checkout even when logging is unavailable", () => {
+    const cwd = mkdtempSync(join(tmpdir(), "metro-recycled-"));
+    try {
+      const replacement = join(cwd, "replacement");
+      mkdirSync(replacement);
+      const script = join(cwd, "expo.cjs");
+      writeFileSync(script, "console.log('serving')");
+      const output = execFileSync(process.execPath, [script, "start"], {
+        cwd,
+        env: {
+          ...process.env,
+          ...metroLogEnv(null),
+          CINDY_METRO_PROJECT_DIR: replacement,
+        },
+        encoding: "utf8",
+      });
+      expect(output).toBe("");
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
   it("leaves pnpm and other processes that inherit NODE_OPTIONS alone", () => {
     expect(run(["exec", "expo", "start"])).toEqual({
       output: "out\n",
@@ -167,7 +187,6 @@ describe("Metro log preload", () => {
   });
 });
 
-// 日志丢了一段后留下的是不完整内容,logcheck 读到它可能漏掉后面的 ERROR 而误判通过。
 describe("incomplete Metro log", () => {
   const { installTee } = createRequire(import.meta.url)(
     "../../scripts/lib/metro-log-tee.cjs",
@@ -190,7 +209,6 @@ describe("incomplete Metro log", () => {
     installTee({ logPath: "/logs/metro.log", streams: [stream], fsImpl });
     stream.write("first");
     stream.write("second");
-    // Review #8560: the directory may forbid deleting, so the open file is emptied first.
     expect(fsImpl.ftruncateSync).toHaveBeenCalledExactlyOnceWith(7, 0);
     expect(fsImpl.unlinkSync).toHaveBeenCalledExactlyOnceWith(
       "/logs/metro.log",
@@ -199,7 +217,6 @@ describe("incomplete Metro log", () => {
     expect(original).toHaveBeenCalledTimes(2);
   });
 
-  // Review #8560: writeSync can return a partial count without throwing when the disk fills.
   it("discards the log when a write is cut short without an error", () => {
     const stream = { write: vi.fn((_chunk: string) => true) };
     const fsImpl = {
@@ -235,7 +252,6 @@ describe("incomplete Metro log", () => {
     );
   });
 
-  // Review #8560: each launch gets its own private, unpredictable directory under the system temp dir.
   it("creates each log in a fresh private directory outside the worktree and removes it with Metro", () => {
     const first = prepareMetroLog(8081, { source: "s", region: "global" });
     const second = prepareMetroLog(8081, { source: "s", region: "global" });
@@ -243,7 +259,6 @@ describe("incomplete Metro log", () => {
       expect(first).not.toBeNull();
       expect(dirname(first!)).not.toBe(dirname(second!));
       expect(relative(tmpdir(), first!).startsWith("..")).toBe(false);
-      // POSIX permission bits only; Windows reports synthetic modes and protects temp dirs by ACL.
       if (process.platform !== "win32") {
         expect(statSync(dirname(first!)).mode & 0o777).toBe(0o700);
       }

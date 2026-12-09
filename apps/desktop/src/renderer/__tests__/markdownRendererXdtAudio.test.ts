@@ -1,20 +1,3 @@
-/**
- * markdownRendererXdtAudio.test.ts
- * ---------------------------------------------------------------------------
- * Source-contract regression test for chat-audio-inline-playback.
- *
- * `MarkdownRenderer.tsx` has two cooperating edits that together make
- * `xdt-audio://` markdown links render as inline `<audio>` players in
- * the chat bubble. Either edit alone is silently broken: removing the
- * urlTransform allowlist makes react-markdown's defaultUrlTransform
- * sanitize the href to "" (audio loses src, controls show as broken);
- * removing the `<a>` audio branch reverts to a plain link that opens
- * the file externally via openExternal. Both regressions would pass
- * normal unit tests because the renderer is harness-mounted with React
- * and we don't have a JSDom snapshot. This test grep-anchors the source
- * so the contract can't drift unnoticed.
- */
-
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -28,15 +11,11 @@ const sourcePath = resolve(
 );
 const source = readFileSync(sourcePath, 'utf8');
 
-// ── 改动 1: urlTransform 白名单透传 xdt-audio:// ─────────────────────────
-
 describe('MarkdownRenderer — urlTransform allows xdt-audio://', () => {
   it("urlTransform whitelists 'xdt-audio://' (else react-markdown sanitizes href to empty)", () => {
     expect(source).toContain("url.startsWith('xdt-audio://')");
   });
 });
-
-// ── 改动 2: <a> 渲染分支识别 xdt-audio:// → <audio controls> ─────────────
 
 describe('MarkdownRenderer — <a> renderer routes xdt-audio:// to <audio>', () => {
   const linkComponentMatch = source.match(
@@ -47,8 +26,7 @@ describe('MarkdownRenderer — <a> renderer routes xdt-audio:// to <audio>', () 
     expect(linkComponentMatch).not.toBeNull();
     const branch = linkComponentMatch![0];
     expect(branch).toContain("target.kind === 'audio'");
-    // device-link 入方向:远程会话把 xdt-audio:// 改写到 cindy-remote-media://(本地会话 no-op)。
-    expect(branch).toContain('<InlineXdtAudioPlayer src={rewriteToRemoteMediaOrigin(target.href, remoteMediaOrigin)} />');
+    expect(branch).toContain('<InlineXdtAudioPlayer src={rewriteToRemoteMediaOrigin(normalized, remoteMediaOrigin)} />');
   });
 
   it('renders <audio controls> with preload="metadata" controlsList="nodownload" src={href}', () => {

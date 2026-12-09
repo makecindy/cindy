@@ -41,13 +41,13 @@ describe("task menu usage presentation", () => {
     expect(result.mixed).toBe(true);
     expect(formatSessionUsageMoney(result.estimate!)).toBe("≈ $12.00");
   });
-  it("prefers structured money over legacy USD and preserves small nonzero values", () => {
+  it("keeps both session currencies and preserves small nonzero values", () => {
     expect(
       sessionUsageAmounts(
-        { totalMoney: money(3, "CNY"), totalCostUsd: 10 },
+        { totalMoney: money(3, "CNY"), totalCostUsd: 10, totalCostUsdIsApproximate: true },
         null,
-      ).total,
-    ).toEqual(money(3, "CNY"));
+      ).actualAmounts,
+    ).toEqual([money(3, "CNY"), { ...money(10, "USD"), approximate: true }]);
     expect(formatSessionUsageMoney(money(0.001))).toBe("<$0.01");
     expect(sessionUsageAmounts({ totalCostUsd: NaN }, null).total).toBeNull();
   });
@@ -144,7 +144,6 @@ describe("task menu usage presentation", () => {
       amounts: [],
       windows: [window(resetsAt)],
     });
-    // resetsAt lands 30s past now + 7 days (server rounding / clock skew).
     expect(accountUsageRows(account("claude", at(7 * 86_400_000 + 30_000)), i18n.t, "zh-CN", now)[0].label).toBe("7天");
     expect(accountUsageRows(account("xai", at(25 * 86_400_000)), i18n.t, "zh-CN", now)[0].label).toBe("25天");
     expect(formatQuotaResetCountdown(at(7 * 86_400_000 + 30_000), now, i18n.t, 10080)).toBe("7天");

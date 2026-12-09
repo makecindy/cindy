@@ -1,13 +1,15 @@
-/** Live work preview parity and replay-safety tests for remote channels. */
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { setMainLocale } from '../../../i18n.desktop';
 
 import {
   applyStatusTokenRate,
+  buildActivityRecord,
   clearRunningIndicators,
   createTurnActivity,
   formatThinkingStep,
   formatToolStep,
   markActivityWriting,
+  MAX_RECORD_STEPS,
   MAX_VISIBLE_STEPS,
   pushThinkingStep,
   pushToolStep,
@@ -16,6 +18,10 @@ import {
   setActivityTokenRate,
   setInteractionNotice,
 } from '../turnActivity';
+
+
+beforeEach(() => setMainLocale('zh-CN'));
+afterEach(() => setMainLocale('en'));
 
 describe('formatToolStep — shared friendly wording', () => {
   it('humanizes files, searches, commands and Codex file changes', () => {
@@ -124,7 +130,6 @@ describe('rolling window and replay de-duplication', () => {
     expect(setInteractionNotice(activity, '等待授权 · 需要你确认')).toBe(true);
     setActivityNotice(activity, '模型服务繁忙，正在自动重试（1/4）…');
 
-    // 挂起期间 agent 的其它子任务照样吐事件: 瞬态 notice 该被清掉, 等待提示必须留着
     pushThinkingStep(activity, { stage: 'final', blockId: 't1', text: '再查一处引用' });
     pushToolStep(activity, 'Read', { file_path: '/x/bg.ts' }, 'bg-1');
     markActivityWriting(activity);
@@ -132,7 +137,6 @@ describe('rolling window and replay de-duplication', () => {
     expect(activity.interactionNotice).toBe('等待授权 · 需要你确认');
     expect(renderActivity(activity, 3_000)).toContain('> ⏳ 等待授权 · 需要你确认');
 
-    // 只由交互收口显式摘掉; 重复内容不算变化(同 setActivityNotice 的配额语义)
     expect(setInteractionNotice(activity, '等待授权 · 需要你确认')).toBe(false);
     expect(setInteractionNotice(activity, null)).toBe(true);
     expect(renderActivity(activity, 3_000)).not.toContain('等待授权');
@@ -156,6 +160,45 @@ describe('rolling window and replay de-duplication', () => {
   });
 });
 
+describe('buildActivityRecord — reviewable record after completion', () => {
+  it('lists every step in order, including rows that rolled out of the running preview', () => {
+    const activity = createTurnActivity(0);
+    pushThinkingStep(activity, { stage: 'final', blockId: 't1', text: '**先看**入口' });
+    for (let index = 1; index <= MAX_VISIBLE_STEPS + 1; index += 1) {
+      pushToolStep(activity, 'Grep', { pattern: `p${index}` }, `tool-${index}`);
+    }
+    setActivityNotice(activity, '上游过载, 正在自动重试');
+    setActivityTokenRate(activity, 120);
+
+    expect(buildActivityRecord(activity, 83_000)).toEqual({
+      title: `过程记录 · ${MAX_VISIBLE_STEPS + 2} 项 · 1m23s`,
+      lines: [
+        '✓ ✦ 先看入口',
+        ...Array.from({ length: MAX_VISIBLE_STEPS + 1 }, (_, index) => `✓ 搜索 p${index + 1}`),
+      ],
+    });
+  });
+
+  it('counts the earliest steps instead of listing them once the record is full', () => {
+    const activity = createTurnActivity(0);
+    for (let index = 1; index <= MAX_RECORD_STEPS + 3; index += 1) {
+      pushToolStep(activity, 'Grep', { pattern: `p${index}` }, `tool-${index}`);
+    }
+    const record = buildActivityRecord(activity, 1_000);
+    expect(record?.title).toBe(`过程记录 · ${MAX_RECORD_STEPS + 3} 项 · 1s`);
+    expect(record?.lines).toHaveLength(MAX_RECORD_STEPS + 1);
+    expect(record?.lines[0]).toBe('… 更早的 3 项未列出');
+    expect(record?.lines[1]).toBe('✓ 搜索 p4');
+    expect(record?.lines.at(-1)).toBe(`✓ 搜索 p${MAX_RECORD_STEPS + 3}`);
+  });
+
+  it('has no record for a text-only quick answer', () => {
+    const activity = createTurnActivity(0);
+    markActivityWriting(activity);
+    expect(buildActivityRecord(activity, 5_000)).toBeNull();
+  });
+});
+
 describe('renderActivity', () => {
   it('renders the current activity without a redundant writing row', () => {
     const activity = createTurnActivity(0);
@@ -173,7 +216,6 @@ describe('renderActivity', () => {
     expect(writingView).toContain('> ✓ 读取 relay.ts');
     expect(writingView).not.toContain('正在书写回复');
 
-    // A later tool becomes current even though earlier progress text exists.
     pushToolStep(activity, 'Bash', { command: 'pnpm test' }, 'test-1');
     expect(renderActivity(activity, 91_000)).toContain('> ▸ 运行测试');
   });
@@ -201,14 +243,17 @@ describe('renderActivity', () => {
     pushToolStep(activity, 'Read', { file_path: '/x/relay.ts' }, 'read-1');
     const speed = { rate: 54.6, average: 50, tokens: 200, elapsedMs: 4_000, streaming: true };
 
+    const measurement = { average: 42, latest: { rate: 42, atMs: 5000, kind: 'request', measuredAt: Date.now() } };
+    applyStatusTokenRate(activity, { tokenSpeed: { ...speed, measurement } });
+    expect(activity.tokenRate).toBe(42);
+    applyStatusTokenRate(activity, { tokenSpeed: { ...speed, measurement: { latest: null, average: null } } });
+    expect(activity.tokenRate).toBeNull();
     expect(applyStatusTokenRate(activity, { tokenSpeed: speed })).toBe(true);
     expect(activity.tokenRate).toBe(55);
-    // 占位帧 / 0 读数 / 非对象: 保留上一个值。
     expect(applyStatusTokenRate(activity, {})).toBe(false);
     expect(applyStatusTokenRate(activity, { tokenSpeed: { ...speed, rate: 0 } })).toBe(false);
     expect(applyStatusTokenRate(activity, null)).toBe(false);
     expect(activity.tokenRate).toBe(55);
-    // 不可靠读数: 隐藏。
     expect(applyStatusTokenRate(activity, { generationReliable: false, tokenSpeed: speed })).toBe(true);
     expect(activity.tokenRate).toBeNull();
 
@@ -229,8 +274,6 @@ describe('renderActivity', () => {
 
 describe('activity notice — 自动重试期间的单行状态', () => {
   it('零工作项时也渲染, 且省掉没有信息量的「0 项」', () => {
-    // 这条是本机制存在的理由: 过载自动重试只发生在零产出的 turn 上, 若此时
-    // renderActivity 仍返回空串, 渠道那条消息在整个退避窗口里一个字都不变。
     const activity = createTurnActivity(0);
     expect(renderActivity(activity, 8_000)).toBe('');
 
@@ -265,9 +308,6 @@ describe('activity notice — 自动重试期间的单行状态', () => {
   });
 
   it('清掉状态行后渲染里不再残留它(终态收口依赖这条)', () => {
-    // handleTurnErrorAsync 在 finalize 前会 setActivityNotice(null)：重试耗尽走到
-    // 终态时，notice 还挂着「正在自动重试」，而 finalize 的正文由 composeStreamingView
-    // 拼出——不清就会在失败说明的正上方永久显示"仍在重试"（review #844 codex P1）。
     const activity = createTurnActivity(0);
     pushToolStep(activity, 'Read', { file_path: '/x/relay.ts' }, 'read-1');
     setActivityNotice(activity, '模型服务繁忙，正在自动重试（4/4）…');
@@ -276,7 +316,6 @@ describe('activity notice — 自动重试期间的单行状态', () => {
     setActivityNotice(activity, null);
     const finalView = renderActivity(activity, 5_000);
     expect(finalView).not.toContain('正在自动重试');
-    // 已完成的工作项照常保留，只有瞬态状态行消失。
     expect(finalView).toContain('读取 relay.ts');
   });
 
@@ -295,7 +334,21 @@ describe('activity notice — 自动重试期间的单行状态', () => {
     setActivityNotice(withText, '模型服务繁忙，正在自动重试（1/4）…');
     markActivityWriting(withText);
     expect(withText.notice).toBeNull();
-    // 正文已在流, 过程区回到"无内容"→ 与旧行为逐字一致(纯文本快答无 chrome)。
     expect(renderActivity(withText, 1_000)).toBe('');
+  });
+});
+
+describe('activity copy follows the UI language', () => {
+  beforeEach(() => setMainLocale('en'));
+
+  it('uses English plural forms for the step count', () => {
+    const one = createTurnActivity(0);
+    pushToolStep(one, 'Read', { file_path: '/repo/a.ts' }, 'a');
+    expect(renderActivity(one, 2_000).split('\n')[0]).toMatch(/^⚙️ Working · 1 step · /);
+    const two = createTurnActivity(0);
+    pushToolStep(two, 'Read', { file_path: '/repo/a.ts' }, 'a');
+    pushToolStep(two, 'Read', { file_path: '/repo/b.ts' }, 'b');
+    expect(renderActivity(two, 2_000).split('\n')[0]).toMatch(/^⚙️ Working · 2 steps · /);
+    expect(buildActivityRecord(two, 2_000)?.title).toMatch(/^Activity log · 2 steps · /);
   });
 });

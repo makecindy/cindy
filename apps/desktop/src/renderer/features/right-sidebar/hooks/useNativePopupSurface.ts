@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 
 import { createLogger } from '@/lib/logger';
 
@@ -21,6 +21,25 @@ const EMPTY_SNAPSHOT: RsbNativePopupSnapshot = {
   crash: null,
 };
 
+function isCoveredByGlobalOverlay(slot: HTMLElement, x: number, y: number): boolean {
+  for (const hit of document.elementsFromPoint(x, y)) {
+    if (hit.contains(slot) || slot.contains(hit)) return false;
+    let element: Element | null = hit;
+    while (element && !element.contains(slot)) {
+      if (element === document.fullscreenElement) return true;
+      if (getComputedStyle(element).position === 'fixed') {
+        const rect = element.getBoundingClientRect();
+        if (
+          rect.left <= 0 && rect.top <= 0 &&
+          rect.right >= window.innerWidth && rect.bottom >= window.innerHeight
+        ) return true;
+      }
+      element = element.parentElement;
+    }
+  }
+  return false;
+}
+
 export interface UseNativePopupSurfaceResult extends UseBrowserWebviewResult {
   closed: boolean;
 }
@@ -31,9 +50,11 @@ export function useNativePopupSurface(
   tabId: string,
   slotRef: RefObject<HTMLDivElement | null>,
   visible: boolean,
+  focusRequest = 0,
 ): UseNativePopupSurfaceResult {
   const [snapshot, setSnapshot] = useState<RsbNativePopupSnapshot>(EMPTY_SNAPSHOT);
   const [closed, setClosed] = useState(false);
+  const consumedFocusRequest = useRef(focusRequest);
 
   useEffect(() => {
     if (!surfaceId || !sessionId) return;
@@ -69,6 +90,11 @@ export function useNativePopupSurface(
     if (!surfaceId) return;
     const slot = slotRef.current;
     let frame = 0;
+    let lastUpdate: {
+      surfaceId: string;
+      bounds: { x: number; y: number; width: number; height: number };
+      visible: boolean;
+    } | undefined;
     const sync = () => {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
@@ -85,20 +111,41 @@ export function useNativePopupSurface(
           rect!.width > 0 &&
           rect!.height > 0 &&
           right > left &&
-          bottom > top;
+          bottom > top &&
+          !isCoveredByGlobalOverlay(slot!, (left + right) / 2, (top + bottom) / 2);
+        const focus = actuallyVisible && consumedFocusRequest.current !== focusRequest;
+        consumedFocusRequest.current = focusRequest;
+        if (
+          !focus && lastUpdate?.visible === actuallyVisible &&
+          lastUpdate.bounds.x === left && lastUpdate.bounds.y === top &&
+          lastUpdate.bounds.width === width && lastUpdate.bounds.height === height
+        ) return;
+        const update = {
+          surfaceId,
+          bounds: { x: left, y: top, width, height },
+          visible: actuallyVisible,
+          ...(focus ? { focus: true } : {}),
+        };
+        lastUpdate = update;
         void window.electronAPI.rsbNativePopup
-          .setBounds({
-            surfaceId,
-            bounds: { x: left, y: top, width, height },
-            visible: actuallyVisible,
-          })
-          .catch(() => undefined);
+          .setBounds(update)
+          .catch(() => { if (lastUpdate === update) lastUpdate = undefined; });
       });
     };
     const resizeObserver = slot ? new ResizeObserver(sync) : null;
     if (slot) resizeObserver?.observe(slot);
     const intersectionObserver = slot ? new IntersectionObserver(sync) : null;
     if (slot) intersectionObserver?.observe(slot);
+    const overlayObserver = visible ? new MutationObserver(sync) : null;
+    overlayObserver?.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['class', 'style', 'hidden', 'open', 'data-state'],
+    });
+    document.addEventListener('fullscreenchange', sync);
+    document.addEventListener('transitionend', sync, true);
+    document.addEventListener('animationend', sync, true);
     window.addEventListener('resize', sync);
     window.addEventListener('scroll', sync, true);
     sync();
@@ -106,6 +153,10 @@ export function useNativePopupSurface(
       cancelAnimationFrame(frame);
       resizeObserver?.disconnect();
       intersectionObserver?.disconnect();
+      overlayObserver?.disconnect();
+      document.removeEventListener('fullscreenchange', sync);
+      document.removeEventListener('transitionend', sync, true);
+      document.removeEventListener('animationend', sync, true);
       window.removeEventListener('resize', sync);
       window.removeEventListener('scroll', sync, true);
       void window.electronAPI.rsbNativePopup
@@ -116,7 +167,7 @@ export function useNativePopupSurface(
         })
         .catch(() => undefined);
     };
-  }, [slotRef, surfaceId, visible]);
+  }, [slotRef, surfaceId, visible, focusRequest]);
 
   const command = useCallback(
     (input: RsbNativePopupCommand) => {

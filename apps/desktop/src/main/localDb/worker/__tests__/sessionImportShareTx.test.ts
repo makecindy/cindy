@@ -5,7 +5,6 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { tx } from '../opHandlers/tx.js';
 
-/** 覆盖 session.importShare 用到的最小表结构(列名与真实 schema 对齐)。 */
 function createTables(db: Database.Database): void {
   db.exec(`
     CREATE TABLE sessions (
@@ -23,6 +22,7 @@ function createTables(db: Database.Database): void {
       sdk_session_id TEXT,
       total_token_usage INTEGER NOT NULL DEFAULT 0,
       total_cost_usd REAL NOT NULL DEFAULT 0,
+      total_cost_usd_is_approximate INTEGER DEFAULT 0,
       total_cost_amount REAL NOT NULL DEFAULT 0,
       total_cost_currency TEXT,
       total_cost_is_approximate INTEGER NOT NULL DEFAULT 0,
@@ -39,6 +39,12 @@ function createTables(db: Database.Database): void {
       user_send_at INTEGER,
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL
+    );
+    CREATE TABLE mcp_app_view_states (
+      message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+      session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+      server_id TEXT NOT NULL, server_revision TEXT NOT NULL, plugin_instance TEXT,
+      state_json TEXT NOT NULL, byte_length INTEGER NOT NULL
     );
     CREATE TABLE messages (
       id TEXT PRIMARY KEY,
@@ -195,7 +201,6 @@ describe('tx session.importShare', () => {
 
   it('mid-batch invalid row → zero writes (transaction rollback)', () => {
     const args = validArgs();
-    // 第二条消息缺 content(类型错) → 事务体校验抛错
     (args.args.messages[1] as Record<string, unknown>).content = 42;
     expect(() => tx(db, args)).toThrow();
     expect(db.prepare('SELECT COUNT(*) AS n FROM sessions').get()).toEqual({ n: 0 });

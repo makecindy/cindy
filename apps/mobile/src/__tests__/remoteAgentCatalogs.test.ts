@@ -74,7 +74,6 @@ describe('remote Agent catalogs', () => {
     expect(remoteAgentProviders(providers).map((provider) => provider.id)).toEqual(['allowed']);
   });
 
-  // Remote-only policy must narrow the picker without mutating the catalog used by same-account remote control.
   it('applies model grants only to remote Agent choices and keeps old hosts compatible', () => {
     const localModels = [{ id: 'small' }, { id: 'large' }];
     const provider = { id: 'allowed', remoteInvocationEnabled: true, models: { codex: localModels } } as unknown as ProviderView;
@@ -100,14 +99,25 @@ describe('remote Agent catalogs', () => {
       remote('studio', 'Studio Mac', 'openrouter'),
     ];
     const groups = groupSourceFilters(filters);
-    expect(groups.local.map((item) => item.id)).toEqual(['all', 'favorites', 'local-provider']);
+    expect(groups.pinned.map((item) => item.id)).toEqual(['all', 'favorites']);
+    expect(groups.local.map((item) => item.id)).toEqual(['local-provider']);
     expect(groups.devices.map((item) => [item.deviceId, item.name, item.filters.map((f) => f.id)])).toEqual([
       ['studio', 'Studio Mac', [remoteFilterId('studio', 'claude'), remoteFilterId('studio', 'openrouter')]],
       ['office', 'Office PC', [remoteFilterId('office', 'codex')]],
     ]);
-    // 远程格 id 不会和本机供应商 id 撞,哪怕供应商 id 相同。
     expect(remoteFilterId('studio', 'local-provider')).not.toBe('local-provider');
     expect(remoteFilterId('a:b', 'c')).not.toBe(remoteFilterId('a', 'b:c'));
+  });
+
+  it('puts model groups and merged providers in their own routing block, apart from ordinary providers', () => {
+    const groups = groupSourceFilters([
+      { id: 'all' }, { id: 'favorites' },
+      { id: 'model-groups', routeBlock: true as const }, { id: 'sroute:auto:openai', routeBlock: true as const },
+      { id: 'openai' }, { id: 'byok' },
+    ]);
+    expect(groups.pinned.map((item) => item.id)).toEqual(['all', 'favorites']);
+    expect(groups.routes.map((item) => item.id)).toEqual(['model-groups', 'sroute:auto:openai']);
+    expect(groups.local.map((item) => item.id)).toEqual(['openai', 'byok']);
   });
 });
 
@@ -139,6 +149,7 @@ describe('provider shares in the remote Agent catalogs', () => {
     keepDeviceIds: input.keepDeviceIds ?? [],
     keepOnly: input.keepOnly,
     deviceName: (item) => `来自 ${item.ownerName} 的分享`,
+    offlineName: (name) => `${name} · 暂时离线`,
     unavailableName: '已不可用的分享',
   });
 
@@ -149,25 +160,37 @@ describe('provider shares in the remote Agent catalogs', () => {
     expect(isProviderShareAgentDeviceId(null)).toBe(false);
   });
 
+  it('carries the share and member identity used to favorite the shared provider', () => {
+    const favoriteSource = {
+      shareId: 'one', memberId: 'member-1', providerId: 'anthropic', owner: { region: 'global' as const },
+    };
+    const [catalog] = build({ shares: [share('one', { favoriteSource })] });
+    expect(catalog.favoriteSource).toEqual(favoriteSource);
+    expect(build({ shares: [share('one')] })[0].favoriteSource).toBeUndefined();
+  });
+
   it('lists each reachable share as one more computer with only the shared provider', () => {
     const [catalog] = build({ shares: [share('one')] });
     expect(catalog).toEqual({
       deviceId: 'share:one',
       name: "来自 Magi 的分享",
       status: 'ready',
+      shareSource: { providerId: 'anthropic', providerLabel: 'Anthropic', offline: false },
       providers: [providers[0]],
       modelVisibilityOverrides: { 'claude-code:anthropic:claude-x': true },
     });
   });
 
-  it('omits paused shares and offline owners like unreachable computers, unless the task uses them', () => {
+  it('omits paused shares unless the task uses them, and keeps offline owners listed and marked', () => {
     const shares = [
       share('paused', { status: 'paused' }),
       share('offline', { hostOnline: false, payload: null }),
       share('ready'),
     ];
-    expect(build({ shares }).map((item) => item.deviceId)).toEqual(['share:ready']);
-    // 留下来的不可用分享标 offline:恢复出来的新建任务选择据此退回被控电脑默认，收藏也先不显示。
+    expect(build({ shares }).map((item) => [item.deviceId, item.name, item.offline ?? false])).toEqual([
+      ['share:offline', '来自 Magi 的分享 · 暂时离线', true],
+      ['share:ready', '来自 Magi 的分享', false],
+    ]);
     expect(build({ shares, keepDeviceIds: ['share:paused', 'share:offline'] })
       .map((item) => [item.deviceId, item.status, item.offline ?? false]))
       .toEqual([['share:paused', 'ready', true], ['share:offline', 'error', true], ['share:ready', 'ready', false]]);
@@ -178,13 +201,15 @@ describe('provider shares in the remote Agent catalogs', () => {
       .map((item) => item.deviceId)).toEqual(['share:two']);
     expect(build({ shares: [share('one')], keepOnly: true })).toEqual([]);
   });
-  it('keeps an active share with a host-verified bounded catalog visible while signaling is offline, but never a paused share', () => {
+  it('keeps an active share with a host-verified bounded catalog selectable while signaling is offline, but never a paused share', () => {
     const cached = { providers, providerContinuity: { stale: true, remainingMs: 60_000 } };
     const catalogs = build({ shares: [share('cached', { hostOnline: false, payload: cached }),
       share('paused', { status: 'paused', hostOnline: false, payload: cached })] });
     expect(catalogs.map(row => row.deviceId)).toEqual(['share:cached']);
     expect(catalogs[0].offline).not.toBe(true);
-    expect(build({ shares: [share('expired', { hostOnline: false, payload: null })] })).toEqual([]);
+    expect(catalogs[0].name).toBe('来自 Magi 的分享 · 暂时离线');
+    expect(build({ shares: [share('expired', { hostOnline: false, payload: null })] })
+      .map(row => [row.deviceId, row.offline])).toEqual([['share:expired', true]]);
   });
 
   it('keeps a removed share the task still points at, once the list is authoritative', () => {
@@ -202,7 +227,6 @@ describe('provider shares in the remote Agent catalogs', () => {
   });
 });
 
-// 回归(#6415 review):按记忆恢复的远程选择只检查模型 id 存在、或没读到目录就保留，创建时才失败。
 describe('restoredRemoteAgentUnusable', () => {
   const pick = { deviceId: 'studio', agentKind: 'codex' as const, model: 'gpt-x', providerId: 'openai', effort: '', fastMode: false };
   const ready = { deviceId: 'studio', name: 'Studio', status: 'ready' as const, providers: [] };

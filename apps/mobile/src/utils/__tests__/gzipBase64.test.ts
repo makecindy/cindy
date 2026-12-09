@@ -1,6 +1,8 @@
 import { gzip } from 'pako';
 import { describe, expect, it } from 'vitest';
-import { decodeGzipBase64Text, decodeGzipBase64TextBounded } from '../gzipBase64';
+import { PUSH_TRANSFER_DICTIONARY_V1 } from '@cindy/device-link';
+import { deflateRawBase64Sync } from '@cindy/device-link/node-compression';
+import { decodeDeflateRawBase64TextBounded, decodeGzipBase64Text, decodeGzipBase64TextBounded } from '../gzipBase64';
 
 const toBase64 = (bytes: Uint8Array): string => Buffer.from(bytes).toString('base64');
 
@@ -20,5 +22,16 @@ describe('gzip base64 decoding', () => {
 
   it('rejects corrupt input', () => {
     expect(() => decodeGzipBase64TextBounded(toBase64(new Uint8Array([1, 2, 3, 4])), 1_000)).toThrow();
+  });
+});
+
+describe('push-deflate decoding', () => {
+  const text = JSON.stringify({ sessionId: 's', events: [{ event: { type: 'text', data: { text: '弱网下的流式正文 ✓', isFinal: false } } }] });
+  const encoded = deflateRawBase64Sync(text, 4, PUSH_TRANSFER_DICTIONARY_V1).compressed.toString('base64');
+
+  it('decodes the Desktop encoder output with the shared dictionary and keeps the output limit', () => {
+    expect(decodeDeflateRawBase64TextBounded(encoded, text.length, PUSH_TRANSFER_DICTIONARY_V1)).toBe(text);
+    expect(() => decodeDeflateRawBase64TextBounded(encoded, text.length - 1, PUSH_TRANSFER_DICTIONARY_V1)).toThrow(RangeError);
+    expect(() => decodeDeflateRawBase64TextBounded(encoded, text.length, '')).toThrow();
   });
 });

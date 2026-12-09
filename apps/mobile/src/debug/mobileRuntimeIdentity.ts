@@ -1,7 +1,6 @@
 import * as Application from 'expo-application';
 import * as Updates from 'expo-updates';
 
-/** Native binary identity stays valid after OTA; the bundle commit is separate. */
 export function mobileRuntimeIdentity() {
   return {
     commit: /^[a-f0-9]{7,40}$/i.test(process.env.EXPO_PUBLIC_XDT_GIT_COMMIT ?? '')

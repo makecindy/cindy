@@ -1,23 +1,85 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  USAGE_LIMIT_ACCOUNT_SWITCH_DELAY_MS,
   USAGE_LIMIT_MAX_CONSECUTIVE_RESUMES,
   USAGE_LIMIT_RESUME_BUFFER_MS,
   UsageLimitAutoResume,
   isAccountUsageLimitError,
   type UsageLimitAutoResumeDeps,
 } from '../usageLimitAutoResume';
+import { readTurnUsageResetAt } from '../../goal-host/usageLimit';
 import { USAGE_LIMIT_RESET_AUTO_RESUME_REASON } from '../../../shared/agentInputQueue';
+import type { ProviderView } from '@cindy/model-providers';
+import { resolveSessionUsageReset, type SessionUsageRoute, type SessionUsageResetDeps } from '../sessionUsageReset';
+import { createAutomaticContinueEligibility } from '../automaticContinueEligibility';
 
 const NOW = 1_000_000;
 const RESET_AT = NOW + 60 * 60 * 1000;
 const LIMIT = { sdkError: 'rate_limit', message: "You've hit your session limit" };
 
+function remoteResetHarness() {
+  const provider = { id: 'remote-claude', auth: { method: 'oauth', native: 'claude' }, connected: true,
+    agents: ['claude-code'], models: { 'claude-code': [{ id: 'claude-opus-5-5' }] }, routing: { 'claude-code': {} },
+  } as ProviderView;
+  const route: SessionUsageRoute = { agentKind: 'claude-code', providerId: null, modelId: 'claude-opus-5-5',
+    agentDeviceId: 'target', remoteHostId: null, sdkSessionId: 'native-1' };
+  let owner = 'owner';
+  const deps = {
+    now: () => NOW, scopeKey: () => owner, localFamilyOf: vi.fn<SessionUsageResetDeps['localFamilyOf']>(() => null),
+    readRemoteProviders: vi.fn(async () => [provider]),
+    readLocalLimit: vi.fn(async () => ({ limited: true, resetAtMs: RESET_AT + 9999 })),
+    readRemoteLimit: vi.fn<SessionUsageResetDeps['readRemoteLimit']>(async () => ({ limited: true, resetAtMs: RESET_AT })),
+    unavailable: vi.fn(),
+  } satisfies SessionUsageResetDeps;
+  return { provider, route, deps, changeOwner: () => { owner = 'new-owner'; } };
+}
+
+describe('remote companion scheduled quota wait', () => {
+  it.each(['resume', 'pause', 'takeover', 'shared', 'owner', 'local', 'no-run'] as const)('%s', async action => {
+    let paused = false; let owns = action !== 'no-run'; let shared = false; let owner = 'a';
+    const eligibility = createAutomaticContinueEligibility({
+      ownerEpoch: () => owner, isPaused: () => paused,
+      readSession: async () => ({ source: 'bot', status: 'active', agentDeviceId: action === 'local' ? null : 'remote' }),
+      isShared: () => shared, goalOwnsRecovery: async () => false,
+      readCompanion: async () => ({ role: 'canonical', profileStatus: 'active', hiddenAt: null, shadowed: false }),
+      ownsCompanionInput: () => false, ownsScheduledQuotaInput: () => owns,
+    });
+    const h = harness({ isEligible: eligibility.usageLimit });
+    expect(await h.guard.onTurnError('s', LIMIT)).toBe(action !== 'local' && action !== 'no-run');
+    if (action === 'local' || action === 'no-run') { expect(h.timers).toHaveLength(0); return; }
+    if (action === 'pause') paused = true;
+    if (action === 'takeover') owns = false;
+    if (action === 'shared') shared = true;
+    if (action === 'owner') { owner = 'b'; owns = false; }
+    await h.fireLast();
+    expect(h.deps.continueSession).toHaveBeenCalledTimes(action === 'resume' ? 1 : 0);
+    expect(await eligibility.providerGroup('s', { kind: 'before-send', clientId: 'retry', scheduled: true }))
+      .toBe(action === 'resume');
+    expect(await eligibility.providerGroup('s', { kind: 'failure', token: 1 }))
+      .toBe(action === 'resume');
+  });
+});
+
+it.each(['local', 'execution-device'] as const)('does not schedule a quota reset wait for a %s Orca Worker', async kind => {
+  const eligibility = createAutomaticContinueEligibility({
+    ownerEpoch: () => 'owner', isPaused: () => false,
+    readSession: async () => kind === 'local' ? { orcaRole: 'worker' } : {
+      orcaRemoteLead: JSON.stringify({ leadSessionId: 'lead', leadDeviceId: 'device', workerLabel: 'worker' }),
+    },
+    isShared: () => false, goalOwnsRecovery: async () => false, readCompanion: async () => null,
+    ownsCompanionInput: () => false,
+  });
+  const h = harness({ isEligible: eligibility.usageLimit });
+  expect(await h.guard.onTurnError('worker', LIMIT)).toBe(false);
+  expect(h.timers).toHaveLength(0);
+  expect(await eligibility.providerGroup('worker', { kind: 'failure', token: 1 })).toBe(true);
+});
+
 function harness(overrides: Partial<UsageLimitAutoResumeDeps> = {}) {
   const timers: Array<{ fn: () => void; delayMs: number; cleared: boolean }> = [];
   let tokenSeq = 0;
   const current = new Set<number>();
-  // coordinator 在终态错误时下发候选令牌;测试里每次 onTurnError 用新令牌。
   const nextCandidate = () => ++tokenSeq;
   const deps: UsageLimitAutoResumeDeps = {
     now: () => NOW,
@@ -45,7 +107,6 @@ function harness(overrides: Partial<UsageLimitAutoResumeDeps> = {}) {
     ...overrides,
   };
   const raw = new UsageLimitAutoResume(deps);
-  // 测试里省掉候选令牌参数:每次报错自动取一个新令牌。
   const guard = Object.assign(raw, {
     onTurnError: (sessionId: string, signals: Parameters<UsageLimitAutoResume['onTurnError']>[1]) =>
       UsageLimitAutoResume.prototype.onTurnError.call(raw, sessionId, signals, nextCandidate()),
@@ -64,6 +125,8 @@ describe('isAccountUsageLimitError', () => {
   it('accepts account limits and rejects overload or unrelated errors', () => {
     expect(isAccountUsageLimitError(LIMIT)).toBe(true);
     expect(isAccountUsageLimitError({ codexErrorInfo: 'usageLimitExceeded', message: 'x' })).toBe(true);
+    expect(isAccountUsageLimitError({ reason: 'acp-usage-limit', message: 'Individual quota reached.' })).toBe(true);
+    expect(isAccountUsageLimitError({ reason: 'acp-overloaded', message: 'The plugin engine service is temporarily busy.' })).toBe(false);
     expect(isAccountUsageLimitError({ errorStatus: 529, message: 'overloaded_error' })).toBe(false);
     expect(isAccountUsageLimitError({ sdkError: 'billing_error', message: 'credit balance too low' })).toBe(false);
     expect(isAccountUsageLimitError({ sdkError: 'billing_error', message: 'quota exceeded' })).toBe(false);
@@ -73,6 +136,138 @@ describe('isAccountUsageLimitError', () => {
 });
 
 describe('UsageLimitAutoResume', () => {
+  it('waits and resumes a remote implicit Claude route using its target account', async () => {
+    const { route, provider, deps: resetDeps } = remoteResetHarness();
+    const h = harness({ resolveResetAt: (_id, signals) => resolveSessionUsageReset(route, signals, resetDeps) });
+    expect(await h.guard.onTurnError('remote-implicit', LIMIT)).toBe(true);
+    expect(resetDeps.readRemoteLimit).toHaveBeenCalledWith({ ...route, providerId: provider.id }, 'claude');
+    expect(resetDeps.readLocalLimit).not.toHaveBeenCalled();
+    expect(h.deps.arm).toHaveBeenCalledWith('remote-implicit', 1, RESET_AT + USAGE_LIMIT_RESUME_BUFFER_MS);
+    await h.fireLast();
+    expect(h.deps.continueSession).toHaveBeenCalledOnce();
+  });
+
+  it.each(['structured', 'zoned-text', 'bare-clock', 'unknown'] as const)(
+    'uses only trustworthy remote reset hints: %s', async (kind) => {
+      const { route, deps } = remoteResetHarness();
+      deps.now = () => Date.parse('2026-11-17T10:00:00Z');
+      const reset = Date.parse('2026-11-17T11:00:00Z');
+      deps.readRemoteLimit.mockResolvedValue(null);
+      const signals = kind === 'structured' ? { ...LIMIT, usageResetAt: reset }
+        : { ...LIMIT, message: kind === 'zoned-text' ? "You've hit your limit · resets 7pm (Asia/Shanghai)"
+          : kind === 'bare-clock' ? "You've hit your limit · resets 7pm" : LIMIT.message };
+      expect(await resolveSessionUsageReset(route, signals, deps)).toBe(
+        kind === 'structured' || kind === 'zoned-text' ? reset : null,
+      );
+      expect(deps.readLocalLimit).not.toHaveBeenCalled();
+      if (kind === 'structured') expect(deps.readRemoteLimit).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['gateway', 'missing', 'unavailable', 'owner-changed', 'same-id-local-subscription'] as const)(
+    'does not acquire local subscription semantics for a remote %s', async (kind) => {
+      const h = remoteResetHarness();
+      h.deps.localFamilyOf.mockReturnValue('claude');
+      if (kind === 'gateway' || kind === 'same-id-local-subscription') h.provider.auth = { method: 'apiKey' };
+      if (kind === 'same-id-local-subscription') h.route.providerId = h.provider.id;
+      if (kind === 'missing') h.deps.readRemoteProviders.mockResolvedValue([]);
+      if (kind === 'unavailable') h.deps.readRemoteProviders.mockRejectedValue(new Error('offline'));
+      if (kind === 'owner-changed') h.deps.readRemoteProviders.mockImplementation(async () => { h.changeOwner(); return [h.provider]; });
+      expect(await resolveSessionUsageReset(h.route, { ...LIMIT, usageResetAt: RESET_AT }, h.deps)).toBeNull();
+      expect(h.deps.readLocalLimit).not.toHaveBeenCalled();
+      expect(h.deps.readRemoteLimit).not.toHaveBeenCalled();
+    },
+  );
+
+  it('retains explicit remote builtin hints offline and never queries local quota for SSH', async () => {
+    const h = remoteResetHarness();
+    h.route.providerId = 'anthropic';
+    expect(await resolveSessionUsageReset(h.route, { ...LIMIT, usageResetAt: RESET_AT }, h.deps)).toBe(RESET_AT);
+    expect(h.deps.readRemoteProviders).not.toHaveBeenCalled();
+    h.route.remoteHostId = 'ssh';
+    h.deps.localFamilyOf.mockReturnValue('claude');
+    expect(await resolveSessionUsageReset(h.route, LIMIT, h.deps)).toBeNull();
+    expect(h.deps.readLocalLimit).not.toHaveBeenCalled();
+    expect(h.deps.readRemoteLimit).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { method: 'apiKey', access: 'api' },
+    { method: 'apiKey', access: 'subscription' },
+    { method: 'oauth', access: 'api' },
+    { method: 'oauth', access: 'subscription' },
+  ] as const)('checks auth and access before scheduling $method/$access native routes', async ({ method, access }) => {
+    const reset = remoteResetHarness();
+    reset.provider.auth = { method, native: 'codex' };
+    reset.provider.access = access === 'subscription' ? { kind: access, product: 'ChatGPT' } : { kind: access };
+    const h = harness({ resolveResetAt: (_id, signals) => resolveSessionUsageReset(reset.route, signals, reset.deps) });
+    const subscription = method === 'oauth' && access === 'subscription';
+    expect(await h.guard.onTurnError('remote-auth', { ...LIMIT, usageResetAt: RESET_AT })).toBe(subscription);
+    expect(h.timers).toHaveLength(subscription ? 1 : 0);
+    expect(reset.deps.readRemoteLimit).not.toHaveBeenCalled();
+    expect(reset.deps.readLocalLimit).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { pool: 'anthropic' as const, expectedFamily: 'claude' as const, id: 'anthropic-sub-a1b2c3d4' },
+    { pool: 'openai' as const, expectedFamily: 'codex' as const, id: 'openai-sub-12345678' },
+  ])('resolves remote reset limit for created $pool subscription provider', async ({ pool, expectedFamily, id }) => {
+    const reset = remoteResetHarness();
+    reset.route.providerId = id;
+    reset.provider.id = id;
+    reset.provider.auth = { method: 'oauth' };
+    reset.provider.subscriptionPool = pool;
+    reset.provider.access = { kind: 'subscription', product: pool === 'anthropic' ? 'Claude' : 'ChatGPT' };
+    reset.deps.readRemoteLimit.mockResolvedValue({ limited: true, resetAtMs: RESET_AT });
+    expect(await resolveSessionUsageReset(reset.route, LIMIT, reset.deps)).toBe(RESET_AT);
+    expect(reset.deps.readRemoteLimit).toHaveBeenCalledWith(
+      expect.objectContaining({ providerId: id }),
+      expectedFamily,
+    );
+  });
+
+  it.each(['stop', 'new-input'] as const)('discards remote directory results after %s', async (action) => {
+    const reset = remoteResetHarness();
+    let finish!: (views: ProviderView[]) => void;
+    reset.deps.readRemoteProviders.mockReturnValue(new Promise(r => { finish = r; }));
+    const h = harness({ resolveResetAt: (_id, signals) => resolveSessionUsageReset(reset.route, signals, reset.deps) });
+    const pending = h.guard.onTurnError('remote-implicit', LIMIT);
+    await Promise.resolve();
+    if (action === 'stop') h.guard.noteSessionClosed('remote-implicit');
+    else h.guard.noteUserAction('remote-implicit');
+    finish([reset.provider]);
+    await pending;
+    expect(h.deps.arm).not.toHaveBeenCalled();
+    expect(h.timers).toHaveLength(0);
+  });
+
+  it('schedules and continues a text-only five-hour limit at the stated reset time', async () => {
+    const now = Date.parse('2026-11-11T10:00:00Z');
+    const resumeAt = Date.parse('2026-11-11T13:30:00Z') + USAGE_LIMIT_RESUME_BUFFER_MS;
+    const h = harness({ now: () => now, resolveResetAt: async (_id, signals) => readTurnUsageResetAt(signals, now) });
+    expect(await h.guard.onTurnError('five-hour', {
+      message: "You've hit your 5-hour limit · resets 2:30am (Pacific/Auckland)",
+    })).toBe(true);
+    expect(h.deps.arm).toHaveBeenCalledWith('five-hour', 1, resumeAt);
+    expect(h.timers.at(-1)?.delayMs).toBe(resumeAt - now);
+    expect(h.deps.continueSession).not.toHaveBeenCalled();
+    await h.fireLast();
+    expect(h.deps.continueSession).toHaveBeenCalledOnce();
+  });
+
+  it('waits for the structured Fable deadline and continues once when its timer fires', async () => {
+    const h = harness({ resolveResetAt: async (_id, signals) => readTurnUsageResetAt(signals, NOW) });
+    await h.guard.onTurnError('fable', {
+      sdkError: 'rate_limit', usageResetAt: RESET_AT,
+      message: "You've reached your Fable limit. Switch to another model to continue.",
+    });
+    expect(h.deps.arm).toHaveBeenCalledWith('fable', 1, RESET_AT + USAGE_LIMIT_RESUME_BUFFER_MS);
+    expect(h.deps.continueSession).not.toHaveBeenCalled();
+    expect(h.timers.at(-1)?.delayMs).toBe(RESET_AT - NOW + USAGE_LIMIT_RESUME_BUFFER_MS);
+    await h.fireLast();
+    expect(h.deps.continueSession).toHaveBeenCalledOnce();
+  });
+
   it('restores the saved deadline and attempt budget; overdue startup waits buffer once', async () => {
     const h = harness();
     expect(h.guard.restore('restarted', 42, RESET_AT, 2)).toBe(true);
@@ -122,7 +317,6 @@ describe('UsageLimitAutoResume', () => {
     expect(h.timers).toHaveLength(0);
   });
 
-  // Unit regression: a failed disk write while capacity is full must not leave a dead countdown.
   it('cancels the wait if persisting a capacity deferral fails', async () => {
     const saveWait = vi.fn(async () => true);
     const h = harness({ saveWait, continueSession: vi.fn(async () => 'capacity-wait' as const) });
@@ -133,8 +327,6 @@ describe('UsageLimitAutoResume', () => {
     expect(h.timers).toHaveLength(1);
     expect(h.current.size).toBe(0);
   });
-  // Unit regression: a pending group switch can still have the previous local route saved.
-  // Resetting that local account must not wake the group's wait or consume its retry budget.
   it('keeps a group quota wait until its timer even when the old account resets', async () => {
     const h = harness();
     h.guard.onTurnError('group', { usageLimit: true, providerGroupUsageLimit: { resetAtMs: RESET_AT } });
@@ -177,6 +369,22 @@ describe('UsageLimitAutoResume', () => {
     });
   });
 
+  it('continues almost at once when another subscription account can take the task', async () => {
+    const h = harness({ canSwitchAccount: vi.fn(async () => true) });
+    h.guard.onTurnError('s1', LIMIT);
+    await h.flush();
+    expect(h.deps.resolveResetAt).not.toHaveBeenCalled();
+    expect(h.deps.arm).toHaveBeenCalledWith('s1', 1, NOW + USAGE_LIMIT_ACCOUNT_SWITCH_DELAY_MS);
+    await h.fireLast();
+    expect(h.deps.continueSession).toHaveBeenCalledTimes(1);
+
+    const group = harness({ canSwitchAccount: vi.fn(async () => true) });
+    group.guard.onTurnError('s1', { ...LIMIT, providerGroupUsageLimit: { resetAtMs: RESET_AT } });
+    await group.flush();
+    expect(group.deps.canSwitchAccount).not.toHaveBeenCalled();
+    expect(group.deps.arm).toHaveBeenCalledWith('s1', 1, RESET_AT + USAGE_LIMIT_RESUME_BUFFER_MS);
+  });
+
   it('does not wait without a usable reset time or for an ineligible session', async () => {
     const noReset = harness({ resolveResetAt: vi.fn(async () => null) });
     noReset.guard.onTurnError('s1', LIMIT);
@@ -204,7 +412,7 @@ describe('UsageLimitAutoResume', () => {
     const h = harness();
     h.guard.onTurnError('s1', LIMIT);
     await h.flush();
-    h.current.clear(); // coordinator 侧 recovery 已被用户动作替换
+    h.current.clear();
     await h.fireLast();
     expect(h.deps.continueSession).not.toHaveBeenCalled();
   });
@@ -217,7 +425,6 @@ describe('UsageLimitAutoResume', () => {
     isEligible.mockResolvedValue(false);
     await h.fireLast();
     expect(h.deps.continueSession).not.toHaveBeenCalled();
-    // 放弃时撤掉横幅上的自动继续提示。
     expect(h.deps.cancel).toHaveBeenCalledWith('s1', 1);
   });
 
@@ -292,5 +499,45 @@ describe('UsageLimitAutoResume', () => {
       await h.flush();
       expect(h.deps.arm).not.toHaveBeenCalled();
     }
+  });
+});
+
+describe('Gemini paid input tokens per minute (#11719)', () => {
+  const metric = 'generativelanguage.googleapis.com/generate_content_paid_tier_input_token_count';
+  const error = { code: 429, status: 'RESOURCE_EXHAUSTED',
+    message: `Quota exceeded for metric: ${metric}, limit: 2000000. Generate content input tokens per minute limit exceeded on Tier 1. Please retry in 56.598211013s.`,
+    details: [{ '@type': 'type.googleapis.com/google.rpc.RetryInfo', retryDelay: '56s' }] };
+  const message = JSON.stringify({ error: { message: JSON.stringify({ error }) } });
+
+  it('staggers minute-limit waits and preserves future deadlines across restart', async () => {
+    const random = vi.fn().mockReturnValueOnce(0).mockReturnValueOnce(0.5).mockReturnValue(0.25);
+    const h = harness({ random });
+    await Promise.all(['first', 'second'].map(id => h.guard.onTurnError(id, { message })));
+    expect(h.timers.map(timer => timer.delayMs)).toEqual([56_599, 71_599]);
+    expect(h.deps.arm).toHaveBeenCalledWith('second', 2, NOW + 71_599);
+    h.guard.suspend();
+    expect(h.guard.restore('second', 3, NOW + 71_599, 0, false, true)).toBe(true);
+    expect(h.guard.restore('first', 4, NOW - 1, 0, false, true)).toBe(true);
+    expect(h.timers.slice(-2).map(timer => timer.delayMs)).toEqual([71_599, 7_500]);
+  });
+
+  it('uses the later Google hint, bypasses subscription checks and retries once', async () => {
+    const h = harness();
+    expect(await h.guard.onTurnError('api', { message })).toBe(true);
+    expect(h.deps.resolveResetAt).not.toHaveBeenCalled();
+    expect(h.timers[0]?.delayMs).toBe(56_599);
+    await h.fireLast();
+    expect(h.deps.continueSession).toHaveBeenCalledWith('api', 1, expect.objectContaining({ attempt: 1, maxAttempts: 1 }));
+    expect(await h.guard.onTurnError('api', { message })).toBe(false);
+    expect(h.timers).toHaveLength(1);
+  });
+
+  it('invalidates a due callback when the user takes over', async () => {
+    const h = harness();
+    await h.guard.onTurnError('api', { message });
+    h.guard.noteUserAction('api');
+    h.timers[0]!.fn();
+    await h.flush();
+    expect(h.deps.continueSession).not.toHaveBeenCalled();
   });
 });

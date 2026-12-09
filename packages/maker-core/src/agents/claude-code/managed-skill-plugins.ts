@@ -7,14 +7,16 @@ type ManagedSkills = Awaited<
   ReturnType<NonNullable<AgentDeps["getManagedSkills"]>>
 >;
 
-/** Claude ignores skillOverrides for plugins. Mount only this session's allowed skills. */
+export interface ManagedSkillPlugins {
+  stagingDir?: string;
+  roots: string[];
+  dispose: () => Promise<void>;
+}
+
 export async function prepareManagedSkillPlugins(
   skills: ManagedSkills,
   onUnavailable?: (name: string) => void,
-): Promise<{
-  roots: string[];
-  dispose: () => Promise<void>;
-}> {
+): Promise<ManagedSkillPlugins> {
   if (!skills.length) return { roots: [], dispose: async () => {} };
   const staging = await fs.mkdtemp(
     path.join(os.tmpdir(), "cindy-claude-skills-"),
@@ -37,8 +39,6 @@ export async function prepareManagedSkillPlugins(
           `Invalid managed Claude command: ${skill.claudeCommandName}`,
         );
       }
-      // An uninstall can finish after discovery but before projection. Only a
-      // missing source is skippable; other I/O failures still fail closed.
       let source: string;
       try {
         source = await fs.realpath(path.dirname(skill.path));
@@ -58,14 +58,13 @@ export async function prepareManagedSkillPlugins(
         );
         roots.set(pluginName, root);
       }
-      // Freeze the approved source rather than following a mutable discovery link.
       await fs.symlink(
         source,
         path.join(root, "skills", skillName),
         process.platform === "win32" ? "junction" : "dir",
       );
     }
-    return { roots: [...roots.values()], dispose };
+    return { stagingDir: staging, roots: [...roots.values()], dispose };
   } catch (error) {
     await dispose();
     throw error;

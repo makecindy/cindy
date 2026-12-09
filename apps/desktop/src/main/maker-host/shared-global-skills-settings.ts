@@ -1,19 +1,10 @@
-/**
- * shared-global-skills-settings —— 全局 Skill 跨 Agent 链接的显式 opt-in。
- *
- * File: <userData>/shared-global-skills-settings.json
- *   { "crossAgentSyncEnabled": true }
- *
- * Default off（#2930）：默认不跨 Agent 修改任何全局 Skill 根，共享必须由用户显式
- * opt-in。文件只存被改过的字段，未改过的字段随未来默认值变化流动。
- */
-
-import { app } from 'electron';
+import { getUserDataDir } from '../userDataPath.js';
 import path from 'node:path';
 
 import { desktopMakerLogger } from './logger-adapter.js';
 import {
   createOverrideSettingsFile,
+  portableOverrideSettings,
   type OverrideSettingsState,
 } from './override-settings-file.js';
 
@@ -28,7 +19,7 @@ const DEFAULTS: SharedGlobalSkillsSettings = {
 };
 
 function settingsFilePath(): string {
-  return path.join(app.getPath('userData'), 'shared-global-skills-settings.json');
+  return path.join(getUserDataDir(), 'shared-global-skills-settings.json');
 }
 
 function normalize(raw: unknown): SharedGlobalSkillsSettings {
@@ -51,8 +42,6 @@ const store = createOverrideSettingsFile<SharedGlobalSkillsSettings>({
 });
 
 export function readSharedGlobalSkillsSettings(): SharedGlobalSkillsSettings {
-  // 隐藏配置约定：直接改文件也是正式 opt-in 入口，读取前按 mtime 失效缓存，
-  // 否则运行期间写入 crossAgentSyncEnabled 仍会读到旧值直到重启（review P2）。
   store.invalidateIfChanged();
   return store.read();
 }
@@ -61,3 +50,5 @@ export function readSharedGlobalSkillsSettingsState(): OverrideSettingsState<Sha
   store.invalidateIfChanged();
   return store.readState();
 }
+
+export const sharedGlobalSkillsPortableSettings = portableOverrideSettings(store);

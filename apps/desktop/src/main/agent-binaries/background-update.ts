@@ -1,7 +1,7 @@
 import { app } from 'electron';
 import { isCindyPersonalRuntime } from '../cindy-make/versionRuntimeIdentity.js';
 import { getCachedManifest, onManifestFetched, type Manifest } from '../manifestService.js';
-import { prefetch } from './index.js';
+import { getReadyBinaryPath, prepare, prefetch } from './index.js';
 import { createLogger } from '../logger.js';
 
 const log = createLogger('agent-binaries/background-update');
@@ -11,7 +11,6 @@ let controller: AbortController | undefined;
 let pending: Manifest | undefined;
 let running = false;
 
-/** Start after environment readiness. The app's existing checks supply fresh metadata. */
 export function startBinaryBackgroundUpdates(): void {
   if (unsubscribe || !app.isPackaged || isCindyPersonalRuntime()) return;
   controller = new AbortController();
@@ -23,7 +22,6 @@ export function startBinaryBackgroundUpdates(): void {
     timer.unref?.();
   };
   unsubscribe = onManifestFetched(queue);
-  // Let the main window finish opening; do not add any await to startup.
   timer = setTimeout(() => {
     timer = undefined;
     const manifest = pending ?? getCachedManifest();
@@ -41,7 +39,11 @@ async function run(signal: AbortSignal): Promise<void> {
       pending = undefined;
       for (const kind of ['claude-code', 'codex', 'pi'] as const) {
         if (signal.aborted) break;
-        await prefetch(kind, { manifest, signal });
+        if (kind !== 'pi' && !getReadyBinaryPath(kind)) {
+          await prepare(kind, { signal, broadcastProgress: false, broadcastFailure: false });
+        } else {
+          await prefetch(kind, { manifest, signal });
+        }
       }
     }
   } catch {

@@ -9,7 +9,9 @@ import {
   type SetupSnapshotSourceDeps,
   type SourceMcpFact,
 } from '../snapshot.js';
-import { snapshot } from './fixtures.js';
+import { buildSetupPlan } from '../plan.js';
+import { SETUP_SETTINGS_GROUPS } from '../settingsGroups.js';
+import { installFacts, planInputs, snapshot } from './fixtures.js';
 
 function deps(overrides: Partial<SetupSnapshotSourceDeps> = {}): SetupSnapshotSourceDeps {
   return {
@@ -41,6 +43,21 @@ function deps(overrides: Partial<SetupSnapshotSourceDeps> = {}): SetupSnapshotSo
 }
 
 describe('collectSetupSnapshot', () => {
+  it('carries a disabled tray card from Windows into the new Windows PC setup plan', async () => {
+    const group = SETUP_SETTINGS_GROUPS.find(group => group.id === 'menubar')!;
+    const result = await collectSetupSnapshot(deps({
+      platform: 'win32',
+      settingsGroups: [{ ...group, settings: { readCustomized: () => ({ enabled: false }), applyPatch: vi.fn() } }],
+    }));
+    expect(result.settings).toEqual([{ id: group.id, values: { enabled: false } }]);
+    const plan = buildSetupPlan(planInputs({
+      snapshot: result,
+      platform: 'win32',
+      settings: [{ id: group.id, platforms: group.platforms, customized: {} }],
+    }));
+    expect(plan.settings).toMatchObject([{ id: group.id, state: 'ready', changeCount: 1 }]);
+  });
+
   it('exports changed settings for this platform and parses on the other side', async () => {
     const result = await collectSetupSnapshot(deps());
     expect(result.settings).toEqual([
@@ -94,7 +111,6 @@ describe('collectSetupSnapshot', () => {
     ]);
     expect(JSON.stringify(result)).not.toContain('secret');
     expect(result.mcpServers[0]).not.toHaveProperty('token');
-    // Credentials in headers or the URL are dropped and listed to be entered again.
     expect(result.mcpServers.map(({ id, url, headers, hasToken }) => ({ id, url, headers, hasToken }))).toEqual([
       { id: 'docs', url: 'https://mcp.example.com', headers: {}, hasToken: true },
       { id: 'keyed', url: 'https://mcp.example.com/k', headers: {}, hasToken: true },
@@ -104,7 +120,6 @@ describe('collectSetupSnapshot', () => {
   });
 
   it('drops credentials carried in custom provider addresses and marks them to be entered again', async () => {
-    // Review repro (PR #6473): a query-string key in modelsUrl survived collect → JSON → parse.
     const key = 'TEST_ONLY_NOT_A_REAL_KEY_6473';
     const result = await collectSetupSnapshot(
       deps({
@@ -188,7 +203,6 @@ describe('projectPlugins', () => {
           { pluginId: 'custom:acme/custom-one', ghostId: 'custom-one', installed: true, sourceType: 'git-market', sourceMarketName: 'acme', defaultInstall: false },
           { pluginId: 'custom:local/folder-one', ghostId: 'folder-one', installed: true, sourceType: 'local-market', sourceMarketName: 'local', defaultInstall: false },
           { pluginId: 'p-org', ghostId: 'org-one', namespace: 'xd', installed: true, sourceType: 'server', sourceMarketName: null, defaultInstall: false },
-          // A root install of the same id must not claim the organization instance.
           { pluginId: 'p-root', ghostId: 'org-one', namespace: null, installed: true, sourceType: 'server', sourceMarketName: null, defaultInstall: false },
         ],
       },
@@ -206,6 +220,53 @@ describe('projectPlugins', () => {
     ]);
     expect(result.find((p) => p.ghostId === 'manual-one')?.enabled).toBe(false);
     expect(result.filter((p) => p.hasUserSecrets).map((p) => p.ghostId)).toEqual(['custom-one']);
+  });
+});
+
+describe('plugins when the official catalog was not read', () => {
+  it('keeps official installs from the install record, leaves real manual installs local-only and reports partial', async () => {
+    const ghost = (ghostId: string) => ({
+      ghostId, name: ghostId, version: '1.0.0', namespace: null, instanceKey: `_root__${ghostId}`, enabled: true, builtin: false,
+    });
+    const result = await collectSetupSnapshot(
+      deps({
+        readPlugins: async () => ({
+          ghosts: [ghost('google-gmail'), { ...ghost('google-gmail'), namespace: 'local', instanceKey: 'local__google-gmail' },
+            ghost('hand-made')],
+          market: [],
+          catalogUnavailable: true,
+          installedServerRecords: [{ pluginId: 'plg_gmail', ghostId: 'google-gmail' }],
+        }),
+      }),
+    );
+    expect(result.unavailable).toEqual(['plugins']);
+    expect(result.plugins.map((p) => [p.ghostId, p.namespace, p.source, p.pluginId])).toEqual([
+      ['google-gmail', null, 'market', 'plg_gmail'],
+      ['google-gmail', 'local', 'manual', null],
+      ['hand-made', null, 'manual', null],
+    ]);
+    const plan = buildSetupPlan(planInputs({
+      snapshot: result,
+      catalog: new Map([['plg_gmail', { pluginId: 'plg_gmail', releaseId: 'r1', version: '1.0.0', consent: installFacts('google-gmail') }]]),
+    }));
+    expect(plan.plugins.map((item) => [item.ghostId, item.state, item.reason ?? null])).toEqual([
+      ['google-gmail', 'ready', null],
+      ['google-gmail', 'unavailable', 'local-only'],
+      ['hand-made', 'unavailable', 'local-only'],
+    ]);
+    expect(plan.unavailable).toEqual(['plugins']);
+  });
+
+  it('ignores install records when the catalog was read', async () => {
+    const result = await collectSetupSnapshot(deps({
+      readPlugins: async () => ({
+        ghosts: [{ ghostId: 'x', name: 'x', version: '1', namespace: null, instanceKey: '_root__x', enabled: true, builtin: false }],
+        market: [],
+        installedServerRecords: [{ pluginId: 'plg_x', ghostId: 'x', namespace: null }],
+      }),
+    }));
+    expect(result.unavailable).toEqual([]);
+    expect(result.plugins[0]).toMatchObject({ source: 'manual', pluginId: null });
   });
 });
 

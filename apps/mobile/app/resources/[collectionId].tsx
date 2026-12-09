@@ -55,7 +55,6 @@ export default function RemoteCollectionScreen() {
   return <RemoteCollectionScreenContent />;
 }
 
-/** Old links to the teammate list: teammates now live at the top of the home. */
 function LegacyTeammatesHomeRedirect() {
   const navigation = useTeammateNavigation();
   const focused = useIsFocused();
@@ -127,8 +126,7 @@ function RemoteCollectionScreenContent() {
           data={items}
           keyExtractor={(item) => item.key}
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void load(true)} tintColor={colors.textSecondary} />}
-          ListHeaderComponent={error && items.length > 0 ? (
-            // 已有内容时加载失败:列表保持可读,顶部行内提示 + 重试(与伙伴列表同一呈现)。
+          ListHeaderComponent={(error && items.length > 0 ? (
             <View style={styles.noticeRow}>
               <Text accessibilityRole="alert" style={styles.noticeText} testID="remoteResources.error">
                 {t('devices.resources.stale')}
@@ -147,7 +145,7 @@ function RemoteCollectionScreenContent() {
                   : <RefreshCw color={colors.textSecondary} size={iconSize.sm} strokeWidth={iconStroke.regular} />}
               </Pressable>
             </View>
-          ) : null}
+          ) : null) ?? undefined}
           renderItem={({ item: hosted }) => {
             const display = hosted.item.display;
             const titleText = resolveRemoteText(display.title, i18n.language);
@@ -193,7 +191,6 @@ function RemoteCollectionScreenContent() {
           }}
           ListEmptyComponent={(
             error ? (
-              // 无内容时加载失败:错误态而非空态,附重试。
               <MainWindowEmptyState
                 centered
                 copy={error}

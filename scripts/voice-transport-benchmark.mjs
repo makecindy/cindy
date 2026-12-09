@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-// Direct-network, unauthenticated probe. No ASR allocation, audio, or app launch.
-// Usage: node scripts/voice-transport-benchmark.mjs wss://voice.cindy.app/api/voice/asr
 import https from "node:https";
 import WebSocket from "ws";
 
@@ -55,7 +53,6 @@ for (const mode of ["cold", "warm", "warm", "cold", "cold", "warm"]) {
         row.status = response.statusCode;
         row.reusedSocket = request.reusedSocket;
         row.upgradeResponseMs = Math.round(performance.now() - start);
-        // We only need headers; do not retain a response body or wait for it.
         response.destroy();
         socket.terminate();
         resolve();

@@ -1,0 +1,27 @@
+.chat-content-text,
+.msg-markdown :is(p, li, th, td, blockquote, h1, h2, h3, h4, h5, h6),
+.rich-answer :is(.rich-answer-text, .rich-answer-heading, .rich-answer-caption),
+[data-chat-input-root] .ProseMirror p {
+  unicode-bidi: plaintext;
+  text-align: var(--rich-textAlign, start);
+}
+
+.msg-markdown :is(pre, code, .katex) {
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+.msg-markdown pre {
+  text-align: start;
+}
+
+.msg-markdown li {
+  margin-inline-start: var(--space-6);
+}
+
+.msg-markdown li ul {
+  list-style-type: circle;
+}
+
+.msg-markdown li li ul {
+  list-style-type: square;
+}

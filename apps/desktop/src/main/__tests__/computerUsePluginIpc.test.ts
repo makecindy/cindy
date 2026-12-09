@@ -80,58 +80,6 @@ describe('computer use plugin IPC invariants', () => {
     expect(onDeferred).toHaveBeenCalledOnce();
   });
 
-  it('returns the non-blocking refresh result after global plugin persistence', () => {
-    const registerSource = fs.readFileSync(
-      path.resolve(__dirname, '../maker-ipc/register.ts'),
-      'utf-8',
-    );
-    const setEnabledStart = registerSource.indexOf(
-      'ipcMain.handle(MAKER_INVOKE.PLUGINS_SET_ENABLED',
-    );
-    const clearEnabledStart = registerSource.indexOf(
-      'ipcMain.handle(MAKER_INVOKE.PLUGINS_CLEAR_ENABLED',
-    );
-    expect(setEnabledStart).toBeGreaterThanOrEqual(0);
-    expect(clearEnabledStart).toBeGreaterThan(setEnabledStart);
-
-    const setEnabledBody = registerSource.slice(setEnabledStart, clearEnabledStart);
-    const clearEnabledEnd = registerSource.indexOf(
-      'registerProjectPluginPolicyHandlers',
-      clearEnabledStart,
-    );
-    expect(clearEnabledEnd).toBeGreaterThan(clearEnabledStart);
-    const clearEnabledBody = registerSource.slice(clearEnabledStart, clearEnabledEnd);
-
-    for (const body of [setEnabledBody, clearEnabledBody]) {
-      expect(body).toContain('GLOBAL_PLUGIN_IDS.has(id)');
-      expect(body).toContain("id !== 'browser'");
-      expect(body).toContain('await getPluginRegistry()');
-      expect(body).toContain('return { codexMcpRefreshed: true };');
-      expect(body).toContain('return refreshCodexMcpEnvironment({');
-      expect(body.indexOf('await getPluginRegistry()')).toBeLessThan(
-        body.indexOf('GLOBAL_PLUGIN_IDS.has(id)'),
-      );
-      expect(body.indexOf('GLOBAL_PLUGIN_IDS.has(id)')).toBeLessThan(
-        body.indexOf('return refreshCodexMcpEnvironment({'),
-      );
-      expect(body).not.toContain('await shutdownCodexEnvironment();');
-    }
-  });
-
-  it('preserves the live Codex bridge plugin gate while refresh is deferred', () => {
-    const providersSource = fs.readFileSync(
-      path.resolve(__dirname, '../mcp-integrations/mcp-providers.ts'),
-      'utf-8',
-    );
-
-    expect(providersSource).toContain(
-      "context?.agentKind === 'codex' || pluginRegistry.isEnabled('android')",
-    );
-    expect(providersSource).toContain(
-      "context?.agentKind === 'codex' || pluginRegistry.isEnabled('computer')",
-    );
-  });
-
   it('keeps the @ desktop-window gate machine-scoped', () => {
     const registerSource = fs.readFileSync(
       path.resolve(__dirname, '../maker-ipc/register.ts'),
@@ -290,10 +238,10 @@ describe('computer use UI feedback invariants', () => {
       'utf-8',
     );
     const cleanupStart = sectionSource.indexOf(
-      '// Leaving Settings / Plugin detail invalidates the whole enable attempt',
+      'computerUseSectionMountedRef.current = true;',
     );
     const cleanupEnd = sectionSource.indexOf(
-      '// 引导弹窗的取消',
+      'const handleCancelPermissionGuide = useCallback(',
       cleanupStart,
     );
     const toggleStart = sectionSource.indexOf('const handleToggleComputer');
@@ -305,6 +253,7 @@ describe('computer use UI feedback invariants', () => {
     const toggleBody = sectionSource.slice(toggleStart, toggleEnd);
 
     expect(cleanupStart).toBeGreaterThanOrEqual(0);
+    expect(cleanupEnd).toBeGreaterThan(cleanupStart);
     expect(cleanupBody).toContain('computerUseSectionMountedRef.current = false');
     expect(cleanupBody).toContain('computerPermissionFlowSeqRef.current += 1');
     expect(cleanupBody).toContain('computerTogglePendingRef.current');
@@ -316,7 +265,7 @@ describe('computer use UI feedback invariants', () => {
       toggleBody.indexOf('await window.electronAPI.maker.computer.installDriver()'),
     );
     expect(toggleBody.indexOf('if (!isCurrentFlow()) return')).toBeLessThan(
-      toggleBody.indexOf("requestComputerPermissionGrant('toggle')"),
+      toggleBody.indexOf("requestComputerPermissionGrant('toggle',"),
     );
   });
 });
@@ -328,8 +277,6 @@ describe('computer use platform copy invariants', () => {
       'utf-8',
     );
     expect(sectionSource).toContain("nextStatus.permissionState?.platform === 'macos'");
-    // Actual permission-row visibility is verified by the component tests in
-    // ComputerUseSection.driverUpdate.test.tsx, independent of translation syntax.
 
     for (const locale of ['en', 'ja', 'ko', 'zh-CN']) {
       const messages = JSON.parse(

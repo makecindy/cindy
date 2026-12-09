@@ -1,44 +1,56 @@
 import type { NodeRequestScopes } from './nodeRequestScope.js';
+import { GHOST_FETCH_MEDIA_TIMEOUT_MAX_MS, GHOST_FETCH_TIMEOUT_MAX_MS, GHOST_NODE_NETWORK_REQUEST_MAX_CHARS } from '../../shared/ghost.js';
 
-/** Bootstrap-private upload channel. No secret travels through stdout. */
 export class NodeHostServicesClient {
   private nextId = 1;
   private readonly pending = new Map<
     string,
     {
-      rpcId: string;
+      rpcId?: string;
       assertCurrent(): void;
       resolve(value: unknown): void;
       reject(error: Error): void;
-      timer: NodeJS.Timeout;
+      timer?: NodeJS.Timeout;
     }
   >();
   constructor(
     private readonly scopes: NodeRequestScopes,
     private readonly send: (value: unknown) => void,
   ) {}
+  hostCall(server: string, tool: string, args: Record<string, unknown> = {}): Promise<unknown> {
+    let rpcId: string | undefined;
+    try { rpcId = this.scopes.currentRpcId(); } catch { rpcId = undefined; }
+    return this.request('host-tool-request', { server, tool, args, ...(rpcId ? { rpcId } : {}) });
+  }
+  network(request: Record<string, unknown>): Promise<unknown> {
+    try {
+      if (JSON.stringify(request).length > GHOST_NODE_NETWORK_REQUEST_MAX_CHARS) throw new Error();
+    } catch { return Promise.reject(new Error('NETWORK_INVALID_REQUEST')); }
+    return this.request('network-request', { request }, undefined,
+      request.op === 'fetch' ? GHOST_FETCH_MEDIA_TIMEOUT_MAX_MS + GHOST_FETCH_TIMEOUT_MAX_MS : undefined);
+  }
+  private request(type: string, payload: Record<string, unknown>, bound?: { rpcId: string; assertCurrent(): void }, networkTimeoutMs = 60000): Promise<unknown> {
+    bound?.assertCurrent();
+    if (this.pending.size >= 8) return Promise.reject(new Error('NODE_HOST_BUSY'));
+    const reqId = 'host' + this.nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = bound || type === 'network-request' ? setTimeout(() => this.reply({ reqId, ok: false }), bound ? 120000 : networkTimeoutMs) : undefined;
+      timer?.unref?.();
+      this.pending.set(reqId, { ...bound, assertCurrent: () => bound?.assertCurrent(), resolve, reject, timer });
+      try {
+        this.send({ ...payload, type, reqId, ...(bound ? { rpcId: bound.rpcId } : {}) });
+      } catch {
+        this.reply({ reqId, ok: false });
+      }
+    });
+  }
   bind() {
     const bound = this.scopes.capture();
     if (!bound) return undefined;
-    const request = (type: string, payload: Record<string, unknown>): Promise<unknown> => {
-      bound.assertCurrent();
-      if (this.pending.size >= 8) return Promise.reject(new Error('NODE_HOST_BUSY'));
-      const reqId = 'host' + this.nextId++;
-      return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => this.reply({ reqId, ok: false }), 120000);
-        timer.unref?.();
-        this.pending.set(reqId, { ...bound, resolve, reject, timer });
-        try {
-          this.send({ ...payload, type, reqId, rpcId: bound.rpcId });
-        } catch {
-          this.reply({ reqId, ok: false });
-        }
-      });
-    };
     return Object.freeze({
       signal: bound.signal,
       authenticatedFetch: (input: Record<string, unknown>, authorization: string) =>
-        request('authenticated-fetch', { request: input, authorization }),
+        this.request('authenticated-fetch', { request: input, authorization }, bound),
     });
   }
   reply(value: Record<string, unknown>) {

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { VoiceInputState } from '@cindy/voice-input-core';
 import {
+  COMPOSER_LONG_PRESS_HOLD_WARMUP_MS,
   COMPOSER_LONG_PRESS_MOVE_TOLERANCE_PX,
   COMPOSER_LONG_PRESS_VOICE_INPUT_MS,
   createComposerLongPressVoiceGesture,
@@ -59,10 +60,6 @@ describe('createComposerLongPressVoiceGesture', () => {
     vi.useRealTimers();
   });
 
-  // Regression: a short composer click opened the Bluetooth microphone before
-  // recording, interrupting other apps' audio (user report, 2026-10-26).
-  // Unit: exercise the production gesture at 599/600ms. Previously these cases
-  // only guarded start/stop, allowing prepare to acquire the device too early.
   it('按住不动到时长才准备麦克风并开始录音，松开结束', async () => {
     const { gesture, start, stop, getState, prepare, releasePreparation } = setup();
 
@@ -308,5 +305,50 @@ describe('createComposerLongPressVoiceGesture', () => {
     vi.advanceTimersByTime(COMPOSER_LONG_PRESS_VOICE_INPUT_MS);
     await settle();
     expect(start).toHaveBeenCalledOnce();
+  });
+
+  it('按住 240ms 触发静默预热而不开麦，早松手或拖动立即清理，按满 600ms 交接不清理', async () => {
+    const cleanupWarmup = vi.fn();
+    const onHoldWarmup = vi.fn(() => cleanupWarmup);
+    const prepare = vi.fn();
+    const start = vi.fn(async () => true);
+    const stop = vi.fn(async () => {});
+    const gesture = createComposerLongPressVoiceGesture({
+      getState: () => 'idle',
+      prepare,
+      onHoldWarmup,
+      start,
+      stop,
+    });
+
+    gesture.press(origin);
+    vi.advanceTimersByTime(COMPOSER_LONG_PRESS_HOLD_WARMUP_MS - 1);
+    gesture.release();
+    expect(onHoldWarmup).not.toHaveBeenCalled();
+    expect(prepare).not.toHaveBeenCalled();
+
+    gesture.press(origin);
+    vi.advanceTimersByTime(COMPOSER_LONG_PRESS_HOLD_WARMUP_MS);
+    expect(onHoldWarmup).toHaveBeenCalledTimes(1);
+    expect(prepare).not.toHaveBeenCalled();
+    expect(cleanupWarmup).not.toHaveBeenCalled();
+    gesture.release();
+    expect(cleanupWarmup).toHaveBeenCalledTimes(1);
+    expect(start).not.toHaveBeenCalled();
+
+    gesture.press(origin);
+    vi.advanceTimersByTime(COMPOSER_LONG_PRESS_HOLD_WARMUP_MS);
+    expect(onHoldWarmup).toHaveBeenCalledTimes(2);
+    gesture.move({ x: origin.x + COMPOSER_LONG_PRESS_MOVE_TOLERANCE_PX + 2, y: origin.y });
+    expect(cleanupWarmup).toHaveBeenCalledTimes(2);
+    expect(prepare).not.toHaveBeenCalled();
+
+    gesture.press(origin);
+    vi.advanceTimersByTime(COMPOSER_LONG_PRESS_VOICE_INPUT_MS);
+    await settle();
+    expect(onHoldWarmup).toHaveBeenCalledTimes(3);
+    expect(cleanupWarmup).toHaveBeenCalledTimes(2);
+    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(start).toHaveBeenCalledTimes(1);
   });
 });

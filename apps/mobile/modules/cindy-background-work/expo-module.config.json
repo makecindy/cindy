@@ -1,0 +1,5 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": { "modules": ["CindyBackgroundWorkModule"] },
+  "android": { "modules": ["app.cindy.backgroundwork.CindyBackgroundWorkModule"] }
+}

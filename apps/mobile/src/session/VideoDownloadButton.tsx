@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Alert, Pressable } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { Download } from 'lucide-react-native';
@@ -12,15 +12,12 @@ import { extOfMime } from './remoteMediaDiskCache';
 import { downloadRemoteMediaShareTemp } from './remoteMediaDiskCacheExpo';
 import { createTransferProgressMeter, formatTransferProgress } from './transferProgress';
 
-/** Export a separate local copy so the OS sheet outlives the preview's cache lease. */
-export function VideoDownloadButton({ source, mimeType, active = true, immersive = false }: {
+export function useVideoDownload({ source, mimeType, active = true }: {
   source: string | null;
   mimeType?: string;
   active?: boolean;
-  immersive?: boolean;
 }) {
   const { t } = useTranslation();
-  const { colors } = useTheme();
   const { accountGeneration } = useAuth();
   const focused = useIsFocused();
   const enabled = active && focused;
@@ -48,8 +45,6 @@ export function VideoDownloadButton({ source, mimeType, active = true, immersive
       || (inferred.startsWith('video/') ? inferred : 'video/mp4');
     const ext = mime === 'video/x-m4v' ? 'm4v' : extOfMime(mime);
     try {
-      // File export cannot turn a streaming playlist into a standalone video.
-      // Keep the existing failure path rather than handing the OS a fake MP4.
       if (/\.(?:m3u8?|mpd)$/i.test(sourcePath)
         || /^(?:(?:application|audio|video)\/(?:vnd\.apple\.mpegurl|x-mpegurl|mpegurl)|application\/dash\+xml)$/.test(mime)) {
         throw new Error('STREAMING_MANIFEST_NOT_DOWNLOADABLE');
@@ -70,11 +65,27 @@ export function VideoDownloadButton({ source, mimeType, active = true, immersive
       if (pending.current === controller) { pending.current = null; setBusy(false); setProgress(''); }
     }
   };
-  // Lightbox is an intentionally black immersive surface, like its other controls.
+  return { busy, progress, disabled: !source || !enabled || busy, download };
+}
+
+export type VideoDownloadState = ReturnType<typeof useVideoDownload>;
+
+export function VideoDownloadButton({ source, mimeType, active = true, immersive = false, render }: {
+  source: string | null;
+  mimeType?: string;
+  active?: boolean;
+  immersive?: boolean;
+  render?: (download: VideoDownloadState) => ReactNode;
+}) {
+  const { t } = useTranslation();
+  const { colors } = useTheme();
+  const state = useVideoDownload({ source, mimeType, active });
+  if (render) return render(state);
+  const { busy, progress, disabled, download } = state;
   const color = immersive ? '#ffffff' : colors.textPrimary;
   return <Pressable accessibilityRole="button" accessibilityLabel={t('message.richAnswer.downloadVideo')}
-    accessibilityState={{ busy, disabled: !source || !enabled || busy }}
-    disabled={!source || !enabled || busy} onPress={() => { void download(); }} testID="message.videoDownload"
+    accessibilityState={{ busy, disabled }}
+    disabled={disabled} onPress={() => { void download(); }} testID="message.videoDownload"
     style={{ minHeight: 44, paddingHorizontal: spacing.md, flexDirection: 'row', alignItems: 'center',
       justifyContent: 'center', gap: spacing.sm, opacity: source ? 1 : 0.5 }}>
     {busy ? <ActivityIndicator color={color} /> : <Download color={color} size={iconSize.action} strokeWidth={iconStroke.regular} />}

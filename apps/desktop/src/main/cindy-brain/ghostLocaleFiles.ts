@@ -11,14 +11,6 @@ import { readBoundedFileNoFollowSync } from '../utils/readBoundedFile.js';
 
 export type GhostLocaleDirectoryValidation = { ok: true } | { ok: false; reason: string };
 
-/**
- * Resolve a manifest path one segment at a time so case-insensitive filesystems
- * cannot hide a casing mismatch that would later produce a different ZIP entry.
- *
- * 遍历留在本地(它要报"磁盘实际大小写"这种只有这里需要的诊断),但**条目类型判定
- * 走 ghostContentTree**:链接一律不算目录/文件,与技能指纹、快照拷贝、打包收集同
- * 一份判据,不再各自信 Dirent 的类型位。
- */
 function resolveExactFile(rootDir: string, relativePath: string): string {
   const segments = relativePath.split('/');
   let current = rootDir;
@@ -47,7 +39,6 @@ function resolveExactFile(rootDir: string, relativePath: string): string {
   return current;
 }
 
-/** Forge 与内置播种共用的目录 locale 校验。 */
 export function validateGhostLocaleResourcesInDirectory(
   rootDir: string,
   manifest: GhostManifest,
@@ -65,9 +56,6 @@ export function validateGhostLocaleResourcesInDirectory(
   for (const [locale, relativePath] of Object.entries(manifest.locales)) {
     try {
       const absolutePath = resolveExactFile(rootDir, relativePath);
-      // 单句柄限量闸(同步变体):statSync 后再 readFileSync 是两次独立打开,
-      // 并发方可在其间把文件换成超大文件或符号链接绕过大小闸;containWithin
-      // 复核堵中间目录被换成根外链接的窗口。
       const bytes = readBoundedFileNoFollowSync(absolutePath, GHOST_LOCALE_MAX_BYTES, {
         containWithin: realRoot,
       });

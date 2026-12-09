@@ -5,11 +5,11 @@ import {
   useAdaptiveWindow,
 } from "@/platform/AdaptiveWindowContext";
 import { useTheme } from "@/theme";
+import { WallpaperBackdrop } from "@/theme/WallpaperBackdrop";
 import { MessageHistoryOverlay } from "./RecentMessageHistories";
 import { useSessionPaneLayout } from "./ResidentHomeList";
 import { SessionListDrawer } from "./SessionListDrawer";
 
-/** Keep the form mounted when the window changes between one and two panes. */
 export function NewSessionLayout({
   children,
   creatingRef,
@@ -20,7 +20,6 @@ export function NewSessionLayout({
   const window = useAdaptiveWindow();
   const pane = useSessionPaneLayout();
   const { colors } = useTheme();
-  // Read the submission lock at tap time, including before React renders busy UI.
   const runNavigation = useCallback(
     (action: () => void) => {
       if (!creatingRef.current) action();
@@ -43,6 +42,7 @@ export function NewSessionLayout({
 
   return (
     <View style={[styles.root, { backgroundColor: colors.surface }]}>
+      <WallpaperBackdrop />
       <PaneViewportProvider value={viewport}>
         <View
           style={[

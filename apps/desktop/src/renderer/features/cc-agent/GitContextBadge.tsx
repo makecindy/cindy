@@ -1,27 +1,4 @@
-import { prNumberLabel } from '@cindy/maker-shared';
-/**
- * GitContextBadge — 会话顶栏的 git 上下文徽标(session-git-pr-context)。
- *
- * 组成:
- *   - 分支 chip:GitBranch 图标 + 分支名(detached 显示短 sha)。分支按信任度取:
- *     遥测/worktree/远端执行端推断出的真实工作目录 HEAD(可信)→ PR 源分支(head.ref,
- *     worktree 已删时兜底)→ working_dir HEAD(低信任,仅在无 PR 时最后兜底)。
- *     HEAD 变化(用户/agent 切分支)由 useSessionGitContext 实时推送刷新。
- *   - PR chip(最多 MAX_STATUS_QUERIES 条，固定与手动优先级在前):
- *     整组悬停显示 PR 信息，点击打开 PR；悬停面板右上角齿轮进入关联管理(共享访客除外)。
- *
- * PR 状态视觉:用 lucide 图标形状区分四态(色弱友好),颜色只用已注册 token:
- *   open   GitPullRequest        --diff-add-fg(语义绿,规则 16 豁免色)
- *   draft  GitPullRequestDraft   --text-tertiary
- *   merged GitMerge              --focus-ring(语义蓝;项目无紫 token,不为此新增)
- *   closed GitPullRequestClosed  --error-fg(语义红)
- *   未知(查询失败)               GitPullRequest + --text-tertiary,汇总面板给原因
- *
- * 本机 gh 缺失 / 未登录时(prGuidanceFor):点击打开内置安装和设备码登录界面。
- * 授权成功立即刷新状态。不复用 unresolved 的
- * `--status-bar-accent` 5px 角点(DESIGN.md 该点只表示未解决 review)。
- * SSH / device-link / review 只读任务不提供引导——点击无法兑现时仍打开 PR。
- */
+import { prChecksInFlight, prNumberLabel } from '@cindy/maker-shared';
 
 import {
   GitBranch,
@@ -32,7 +9,6 @@ import {
   Clock,
   CircleHelp,
   CircleMinus,
-  Settings,
 } from 'lucide-react';
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -44,32 +20,35 @@ import { sessionPrUrl } from '@cindy/maker-shared';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { SessionPrManager } from './SessionPrManager';
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
-import { ChromeIconButton } from '@/components/title-bar/ChromeIconButton';
 import type { Session } from '@/lib/ccAgent.types';
 import type { PrStatusKind, PrStatusResult, SessionPrRef } from '@/lib/gitContext.types';
 import { useSessionGitContext } from '@/hooks/useSessionGitContext';
-import { GithubSetupDialog } from './GithubSetupDialog';
 import { prStatusKey, MAX_STATUS_QUERIES } from '@/lib/prStatus';
 import {
   prStatusColor,
   PR_STATUS_ICON,
   pickBranchLabel,
-  prFailureCopyKey,
   prGuidanceFor,
+  type PrGuidanceAction,
 } from './gitContextPrVisuals';
 
-const PR_SUMMARY_OPEN_DELAY_MS = 300;
-const PR_SUMMARY_CLOSE_DELAY_MS = 300;
+import { useSessionPrCard } from '@/cindy-brain/useSessionPrCard';
+import {
+  PR_SUMMARY_CLOSE_DELAY_MS,
+  PR_SUMMARY_OPEN_DELAY_MS,
+  PR_SUMMARY_POPOVER_CLASS,
+  PrSummaryDialogs,
+  PrSummaryPopoverContent,
+} from './PrSummaryPopoverContent';
+
 type PrSummary = string | null;
 
 export function GitContextBadge({ session }: { session: Session }) {
-  // A task switch discards transient panels and their pending close timers.
   return <GitContextBadgeContent key={session.id} session={session} />;
 }
 
 function GitContextBadgeContent({ session }: { session: Session }) {
   const [summary, setSummary] = useState<PrSummary>(null);
-  // Owned here, not by a chip: removing the PR it was opened from must not close it.
   const [managerOpen, setManagerOpen] = useState(false);
   const badgeRef = useRef<HTMLDivElement>(null);
   const { t } = useTranslation();
@@ -82,19 +61,15 @@ function GitContextBadgeContent({ session }: { session: Session }) {
     );
   }, [prRefs]);
 
-  // 工作目录 HEAD 的可读分支名(branch 名 / detached 短 sha)。
   const localBranch =
     head?.kind === 'branch'
       ? head.branch
       : head?.kind === 'detached'
         ? `${t('ccAgent.gitContext.detached')} ${head.shortSha}`
         : null;
-  // 首条 PR(固定、手动顺序优先，其次最近提及)的源分支(head.ref);worktree 已删时兜底分支。
   const mostRecentPr = prRefs[0];
   const mostRecentPrStatus = mostRecentPr ? prStatuses.get(prStatusKey(mostRecentPr)) : undefined;
   const prBranch = mostRecentPrStatus?.ok ? mostRecentPrStatus.branch : null;
-  // 优先级:遥测/worktree 真实目录分支(可信)→ PR 源分支 → working_dir 兜底
-  //(仅在无 PR 引用时;有 PR 则宁可留空也不退回共享分支冒充)。
   const branchLabel = pickBranchLabel({
     localBranch,
     prBranch,
@@ -181,12 +156,19 @@ function PrChip({
   setSummary: Dispatch<SetStateAction<PrSummary>>;
 }) {
   const { t } = useTranslation();
-  const [setupOpen, setSetupOpen] = useState(false);
+  const [setupAction, setSetupAction] = useState<PrGuidanceAction | null>(null);
   const { remoteHostId, deviceLinkDeviceId } = session;
   const readOnly = session.source === 'review';
-  // The shared-task host rejects association reads from guests.
   const canManage = !isSharedTaskPeer(deviceLinkDeviceId ?? '');
   const summaryOpen = summary === prRef.id;
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const prCard = useSessionPrCard(session.id, prStatusKey(prRef),
+    (summaryOpen || settingsOpen) && canManage && !readOnly);
+  useEffect(() => {
+    if (!prCard || (status?.ok && (status.status === 'merged' || status.status === 'closed'))) setSettingsOpen(false);
+  }, [prCard, status]);
+  const cardHold = useRef({ pointer: false, focus: false, menu: false });
+  const panelHovered = useRef(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const openTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -195,6 +177,7 @@ function PrChip({
   const triggerHovered = useRef(false);
   const pointerFocus = useRef(false);
   const keyboardPreview = useRef(false);
+  const clickedOpen = useRef(false);
 
   const cancelOpen = () => {
     if (openTimer.current !== null) clearTimeout(openTimer.current);
@@ -212,10 +195,16 @@ function PrChip({
     [],
   );
   useEffect(() => {
-    if (!summaryOpen) cancelClose();
+    if (!summaryOpen) {
+      clickedOpen.current = false;
+      cancelClose();
+      cardHold.current = { pointer: false, focus: false, menu: false };
+      panelHovered.current = false;
+    }
   }, [summaryOpen]);
 
   const closeSummary = () => {
+    clickedOpen.current = false;
     cancelOpen();
     cancelClose();
     suppressHover.current = triggerHovered.current;
@@ -224,7 +213,8 @@ function PrChip({
   const scheduleClose = () => {
     cancelOpen();
     cancelClose();
-    if (keyboardPreview.current) return;
+    const hold = cardHold.current;
+    if (clickedOpen.current || keyboardPreview.current || hold.pointer || hold.focus || hold.menu) return;
     closeTimer.current = setTimeout(() => {
       closeTimer.current = null;
       setSummary((current) => (current === prRef.id ? null : current));
@@ -237,38 +227,29 @@ function PrChip({
   const Icon = kind ? PR_STATUS_ICON[kind] : GitPullRequest;
   const color = prStatusColor(kind, status?.ok ? status.conflicts : null);
   const guidance = prGuidanceFor(status, { remoteHostId, deviceLinkDeviceId, readOnly });
-  const failureCopyKey = prFailureCopyKey(status, { remoteHostId, deviceLinkDeviceId, readOnly });
 
-  const statusLine = kind
-    ? t(`ccAgent.gitContext.pr.status.${kind}`)
-    : failureCopyKey
-      ? prRef.provider === 'gitlab'
-        ? t(failureCopyKey, { host: prRef.host })
-        : t(failureCopyKey)
-      : t('ccAgent.gitContext.pr.statusNotFetched');
-  // Installation and login are host-owned and independent of the task composer.
-  const ariaLabel = guidance
-    ? t(`ccAgent.gitContext.pr.guidance.${guidance}.aria`, { number: prRef.prNumber })
-    : t(
-        prRef.provider === 'gitlab'
-          ? 'ccAgent.gitContext.pr.gitlab.openAria'
-          : 'ccAgent.gitContext.pr.openAria',
-        { number: prRef.prNumber },
-      );
+  const ariaLabel = t(
+    prRef.provider === 'gitlab'
+      ? 'ccAgent.gitContext.pr.gitlab.summaryAria'
+      : 'ccAgent.gitContext.pr.summaryAria',
+    { number: prRef.prNumber },
+  );
 
   const handleClick = () => {
-    closeSummary();
-    if (guidance) {
-      setSetupOpen(true);
+    if (summaryOpen && clickedOpen.current) {
+      closeSummary();
+      void window.electronAPI.openExternal(sessionPrUrl(prRef));
       return;
     }
-    void window.electronAPI.openExternal(sessionPrUrl(prRef));
+    if (managerOpen) return;
+    cancelOpen();
+    cancelClose();
+    clickedOpen.current = true;
+    setSummary(prRef.id);
   };
 
-  // Unknown counts stay distinct from a confirmed zero.
   const unresolved = status?.ok ? status.unresolvedCount : null;
   const checks = status?.ok ? (status.checks ?? null) : null;
-  // One check signal in the header; the panel retains every category.
   const CheckIcon = !checks
     ? CircleHelp
     : checks.failed > 0
@@ -279,23 +260,31 @@ function PrChip({
           ? Check
           : CircleMinus;
   const checkCount = checks ? checks.failed || checks.pending : 0;
-  const checkDetails = checks
-    ? [
-        { icon: CircleX, count: checks.failed, label: 'failed' },
-        { icon: Clock, count: checks.pending, label: 'pending' },
-        { icon: Check, count: checks.passed, label: 'passed' },
-        { icon: CircleMinus, count: checks.skipped, label: 'skippedLabel' },
-      ].filter(({ count }) => count > 0)
-    : [];
+
+  const handleCardHoldChange = (holdKind: 'pointer' | 'focus' | 'menu', active: boolean) => {
+    cardHold.current[holdKind] = active;
+    if (active) cancelClose();
+    else if (holdKind !== 'pointer' && !panelHovered.current && !triggerHovered.current) {
+      scheduleClose();
+    }
+  };
+  const returnFocusToTrigger = () => {
+    pointerFocus.current = true;
+    triggerRef.current?.focus();
+  };
 
   return (
     <div className={cn('inline-flex shrink-0 items-center', className)}>
-      {setupOpen && (
-        <GithubSetupDialog
-          initialAction={guidance ?? 'login'}
-          onClose={() => setSetupOpen(false)}
-        />
-      )}
+      <PrSummaryDialogs
+        prRef={prRef}
+        sessionId={session.id}
+        setupAction={setupAction}
+        onCloseSetup={() => setSetupAction(null)}
+        settingsOpen={settingsOpen}
+        onSettingsOpenChange={setSettingsOpen}
+        prCard={prCard}
+        onReturnFocus={returnFocusToTrigger}
+      />
       <Popover
         open={summaryOpen}
         onOpenChange={(open) => {
@@ -347,7 +336,6 @@ function PrChip({
             }}
             onBlur={(event) => {
               pointerFocus.current = false;
-              // Moving into the panel (to reach the settings gear) keeps it open.
               if (panelRef.current?.contains(event.relatedTarget as Node | null)) return;
               if (keyboardPreview.current) {
                 keyboardPreview.current = false;
@@ -360,17 +348,15 @@ function PrChip({
                 event.stopPropagation();
                 closeSummary();
               }
-              // The panel is portaled, so Tab cannot reach it on its own.
-              if (event.key === 'Tab' && !event.shiftKey && keyboardPreview.current) {
-                const gear = panelRef.current?.querySelector<HTMLElement>('[data-pr-manage]');
-                if (gear) {
+              if (event.key === 'Tab' && !event.shiftKey && summaryOpen) {
+                const link = panelRef.current?.querySelector<HTMLAnchorElement>('a');
+                if (link) {
                   event.preventDefault();
-                  gear.focus();
+                  link.focus();
                 }
               }
             }}
             onClick={(event) => {
-              // This is a navigation button; Radix must not toggle the preview.
               event.preventDefault();
               handleClick();
             }}
@@ -378,11 +364,14 @@ function PrChip({
           >
             <span
               className={cn(
-                'inline-flex min-h-5 items-center justify-center gap-1 rounded-md px-1.5 py-0.5 transition-colors group-hover/pr-action:bg-titlebar-button-hover group-focus-visible/pr-action:ring-2 group-focus-visible/pr-action:ring-[var(--focus-ring)]',
+                'inline-flex min-h-5 items-center justify-center gap-1 rounded-full px-1.5 py-0.5 transition-colors group-hover/pr-action:bg-titlebar-button-hover group-focus-visible/pr-action:ring-2 group-focus-visible/pr-action:ring-[var(--focus-ring)]',
                 summaryOpen && 'bg-titlebar-button-hover',
               )}
             >
-              <Icon size={12} strokeWidth={1.5} className="shrink-0" style={{ color }} />
+              <span className="relative inline-flex shrink-0" style={{ color }}>
+                {prChecksInFlight(status) && <span aria-hidden="true" className="pr-glyph-breath" />}
+                <Icon size={12} strokeWidth={1.5} style={{ color }} />
+              </span>
               <span>{prNumberLabel(prRef)}</span>
               {unresolved !== null && unresolved > 0 && (
                 <span
@@ -393,7 +382,6 @@ function PrChip({
                   {unresolved > 99 ? '99+' : unresolved}
                 </span>
               )}
-              {/* Checks no longer gate a merged PR; the panel keeps the details. */}
               {kind !== 'merged' && (
                 <span
                   className={cn(
@@ -423,23 +411,28 @@ function PrChip({
               const next = event.relatedTarget as Node | null;
               if (next && (panelRef.current?.contains(next) || triggerRef.current?.contains(next)))
                 return;
-              if (keyboardPreview.current) {
+              if (keyboardPreview.current && !prCard) {
                 keyboardPreview.current = false;
                 closeSummary();
               }
             }}
             onPointerEnter={(event) => {
-              if (event.pointerType === 'mouse') cancelClose();
+              if (event.pointerType !== 'mouse') return;
+              panelHovered.current = true;
+              cancelClose();
             }}
             onPointerLeave={(event) => {
-              if (event.pointerType === 'mouse') scheduleClose();
+              if (event.pointerType !== 'mouse') return;
+              panelHovered.current = false;
+              scheduleClose();
             }}
             onKeyDown={(event) => {
               if (event.key === 'Escape') {
                 event.stopPropagation();
                 closeSummary();
+                pointerFocus.current = true;
                 triggerRef.current?.focus();
-              } else if (event.key === 'Tab' && event.shiftKey) {
+              } else if (event.key === 'Tab' && event.shiftKey && event.target === panelRef.current?.querySelector('a')) {
                 event.preventDefault();
                 triggerRef.current?.focus();
               }
@@ -454,7 +447,7 @@ function PrChip({
             side="bottom"
             align="start"
             collisionPadding={8}
-            className={cn('w-[320px] max-w-[calc(100vw-16px)] p-4', className)}
+            className={cn(PR_SUMMARY_POPOVER_CLASS, className)}
             aria-label={t(
               prRef.provider === 'gitlab'
                 ? 'ccAgent.gitContext.pr.gitlab.summaryAria'
@@ -462,118 +455,22 @@ function PrChip({
               { number: prRef.prNumber },
             )}
           >
-            <div className="flex items-start gap-2">
-              <a
-                href={sessionPrUrl(prRef)}
-                onClick={(event) => {
-                  event.preventDefault();
-                  void window.electronAPI.openExternal(sessionPrUrl(prRef));
-                }}
-                className="group block min-w-0 flex-1 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-              >
-                <span className="flex items-center gap-1 text-12 text-[var(--text-secondary)]">
-                  <Icon size={12} strokeWidth={1.5} className="shrink-0" style={{ color }} />
-                  <span className="min-w-0 break-words group-hover:underline">
-                    {prRef.owner}/{prRef.repo} {prNumberLabel(prRef)}
-                    {status?.ok && <> · {statusLine}</>}
-                  </span>
-                </span>
-                {status?.ok && status.title.trim() && (
-                  <span className="mt-1 block break-words text-14 font-medium leading-snug text-[var(--text-primary)] group-hover:underline">
-                    {status.title}
-                  </span>
-                )}
-              </a>
-              {canManage && (
-                <ChromeIconButton
-                  aria-label={t('ccAgent.gitContext.pr.manage.title')}
-                  data-pr-manage=""
-                  className="-mr-2 -mt-1.5 shrink-0"
-                  onClick={() => {
-                    closeSummary();
-                    onManage();
-                  }}
-                >
-                  <Settings size={14} />
-                </ChromeIconButton>
-              )}
-            </div>
-            {!status?.ok && (
-              <div className="mt-3 space-y-2 text-13 text-[var(--text-secondary)]">
-                <div>{statusLine}</div>
-                {guidance && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      closeSummary();
-                      setSetupOpen(true);
-                    }}
-                    className="block text-left font-medium text-[var(--text-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-                  >
-                    {t(`ccAgent.gitContext.pr.guidance.${guidance}.hint`)}
-                  </button>
-                )}
-              </div>
-            )}
-            {(conflicts || (unresolved !== null && unresolved > 0) || checks !== null) && (
-              <div className="mt-3 space-y-3 border-t border-[var(--border-default)] pt-3 text-13">
-                {conflicts && (
-                  <div className="flex items-center justify-between gap-3 whitespace-nowrap">
-                    <span className="text-[var(--text-primary)]">
-                      {t('ccAgent.gitContext.pr.merge')}
-                    </span>
-                    <span className="shrink-0 font-medium text-[var(--warning-fg)]">
-                      {t('ccAgent.gitContext.pr.conflicts')}
-                    </span>
-                  </div>
-                )}
-                {unresolved !== null && unresolved > 0 && (
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="text-[var(--text-primary)]">
-                      {t('ccAgent.gitContext.pr.unresolvedLabel')}
-                    </span>
-                    <span className="font-medium tabular-nums text-[var(--status-bar-accent)]">
-                      {unresolved}
-                    </span>
-                  </div>
-                )}
-                {checks !== null && (
-                  <div>
-                    <div className="flex items-center justify-between gap-3">
-                      <span className="text-[var(--text-primary)]">
-                        {t('ccAgent.gitContext.pr.checks')}
-                      </span>
-                      <span className="tabular-nums text-[var(--text-secondary)]">
-                        {t('ccAgent.gitContext.pr.checksTotal', { count: checks.total })}
-                      </span>
-                    </div>
-                    {checkDetails.length > 0 && (
-                      <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 text-12 text-[var(--text-secondary)]">
-                        {checkDetails.map(({ icon: DetailIcon, count, label }) => (
-                          <span
-                            key={label}
-                            className={cn(
-                              'inline-flex items-center gap-1 whitespace-nowrap',
-                              label === 'failed' && 'text-[var(--error-fg)]',
-                            )}
-                          >
-                            <DetailIcon
-                              size={12}
-                              aria-hidden="true"
-                              className={
-                                label === 'passed' ? 'text-[var(--status-success)]' : undefined
-                              }
-                            />
-                            <span className="font-medium tabular-nums">{count}</span>
-                            <span>{t(`ccAgent.gitContext.pr.${label}`)}</span>
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
+            <PrSummaryPopoverContent
+              prRef={prRef}
+              status={status}
+              sessionId={session.id}
+              remoteHostId={remoteHostId}
+              deviceLinkDeviceId={deviceLinkDeviceId}
+              readOnly={readOnly}
+              canManage={canManage}
+              prCard={prCard}
+              onManage={onManage}
+              onClose={closeSummary}
+              onReturnFocus={returnFocusToTrigger}
+              onOpenSetup={setSetupAction}
+              onOpenSettings={() => setSettingsOpen(true)}
+              onCardHoldChange={handleCardHoldChange}
+            />
           </PopoverContent>
         )}
       </Popover>

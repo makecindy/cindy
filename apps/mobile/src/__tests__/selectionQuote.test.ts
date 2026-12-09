@@ -82,9 +82,6 @@ describe('handleSelectionQuoteMenuAction', () => {
     expect(commitQuote).not.toHaveBeenCalled();
   });
 
-  // User requirement: the native selection action opens a separate draft, not
-  // a full-message quote in the main task. Existing tests only covered quote.
-  // Minimal failure: side-chat action + a UTF-16 selection across rendered lines. Tier: unit.
   it('opens a side chat with only the selected rendered text and preserves the main draft', () => {
     const mainDraft = ['keep this draft'];
     const sideDraft: string[] = [];
@@ -109,8 +106,6 @@ describe('handleSelectionQuoteMenuAction', () => {
   });
 });
 
-// Native event routing/lifecycle has no previous coverage. A removed TextView's
-// event must never create a side chat in another task (unit; native UI is tested on emulator).
 describe('SelectionMenuText', () => {
   const roots: ReturnType<typeof createRoot>[] = [];
   afterEach(() => {
@@ -119,14 +114,14 @@ describe('SelectionMenuText', () => {
     bridge.attach.mockClear();
     bridge.detach.mockClear();
   });
-  function mount(ctx: React.ContextType<typeof SelectionQuoteContext>) {
+  function mount(ctx: React.ContextType<typeof SelectionQuoteContext>, selectable = true) {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     const container = document.createElement('div');
     document.body.append(container);
     const root = createRoot(container);
     roots.push(root);
     act(() => root.render(createElement(SelectionQuoteContext.Provider, { value: ctx },
-      createElement(SelectionMenuText, { selectable: true }, 'rendered message'))));
+      createElement(SelectionMenuText, { selectable }, 'rendered message'))));
     act(() => container.querySelector('span')!.click());
     return root;
   }
@@ -154,9 +149,31 @@ describe('SelectionMenuText', () => {
     expect(bridge.attach).not.toHaveBeenCalled();
   });
 
+  it.each(['streaming', 'read-only'] as const)(
+    'enables quote and side-chat after %s ends without another layout',
+    (initialState) => {
+      const commitQuote = vi.fn();
+      const askInSideChat = vi.fn();
+      const ctx = { commitQuote, askInSideChat };
+      const root = mount(initialState === 'read-only' ? null : ctx, initialState !== 'streaming');
+      expect(bridge.attach).not.toHaveBeenCalled();
+
+      act(() => root.render(createElement(SelectionQuoteContext.Provider, { value: ctx },
+        createElement(SelectionMenuText, { selectable: true }, 'rendered message'))));
+
+      expect(bridge.attach).toHaveBeenCalledExactlyOnceWith(
+        42, expect.any(String), expect.any(String), expect.any(String),
+      );
+      const registration = (bridge.attach.mock.calls[0] as unknown as [number, string])[1];
+      for (const action of ['quote', 'side-chat']) {
+        bridge.listeners.forEach(listener => listener({ registration, action, text: 'selected words' }));
+      }
+      expect(commitQuote).toHaveBeenCalledExactlyOnceWith('selected words');
+      expect(askInSideChat).toHaveBeenCalledExactlyOnceWith('selected words');
+    },
+  );
+
   it('keeps an open menu usable when a same-task render replaces the side-chat callback', () => {
-    // The native ActionMode retains the registration from menu creation. Replacing
-    // it on ordinary renders makes the eventual tap silently disappear.
     const commitQuote = vi.fn();
     const oldDraft: string[] = [];
     const newDraft: string[] = [];

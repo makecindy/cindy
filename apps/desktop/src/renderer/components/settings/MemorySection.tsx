@@ -1,45 +1,35 @@
 import { personalizationDetailsSettings } from './PersonalizationDetails.settings-search';
+import { bootstrapMemorySettingsFromMain, writeMakerMemorySettings } from '@/lib/memorySettingsStore';
+import { useOptionalDataOwnerGeneration } from '@/contexts/AuthContext';
 import { useAppSettingsRevision } from '@/hooks/useAppSettingsRevision';
-/**
- * MemorySection — Settings → Personalization 下的 Memory 控制面板。
- * ---------------------------------------------------------------------------
- *
- * 数据流:
- *   - 加载: window.electronAPI.maker.memoryGet(agentKind) on mount + agent
- *           不支持时 (BaseAgent throw NotSupported) row 整行 disable
- *   - 切换: memorySet → 返回 effective + settings override state,
- *           'next-session' 时 toast 提示 "新会话生效"
- *   - 重置: 必走 useConfirmDialog 二次确认, 确认后 memoryReset → toast 反馈条目数
- *
- * 跟 UserPromptSection 同视觉栈 (settings-* css var token), Memory 主标题用同
- * 的 16/medium, 卡片 bg/border 用 settings-theme-card-* token。
- */
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { RotateCcw, Sparkles } from 'lucide-react';
+import { Eraser, RefreshCw, Sparkles } from 'lucide-react';
+import { useSearchParams } from 'react-router-dom';
 
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
+import { Button } from '@/components/ui/button';
+import { Select } from '@/components/ui/select';
+import { Spinner } from '@/components/ui/spinner';
 import { Switch } from '@/components/ui/switch';
+import { Tip } from '@/components/ui/tooltip';
+import { SettingsCard, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { ClaudeMark } from '@/components/icons/ClaudeMark';
 import { CodexMark } from '@/components/icons/CodexMark';
-import { PiMark } from '@/components/icons/PiMark';
 import { createLogger } from '@/lib/logger';
 import { useMemorySettings } from '@/hooks/useMemorySettings';
 import { DefaultOverrideControls } from './DefaultOverrideControls';
+import { MEMORY_ENTRIES_PANEL, MEMORY_ENTRIES_PARAMS } from './memoryEntriesRoute';
 
 const log = createLogger('MemorySection');
 
-type AgentKind = 'claude-code' | 'codex' | 'pi';
+type AgentKind = 'claude-code' | 'codex';
 
 interface AgentDescriptor {
   kind: AgentKind;
-  /** 本地化展示用的稳定 key 段，与 i18n 表 settings.memory.agents.<key>.* 对齐。
-      品牌名 (Claude / Codex) 不翻译，由 i18n 表里的 label 字段提供。 */
   Mark: () => ReactNode;
-  /** Pi 的压缩记忆写入 Cindy Memory；其开关仅在 Cindy Memory 启用时有意义。 */
-  requiresMaker?: boolean;
 }
 
 const AGENTS: readonly AgentDescriptor[] = [
@@ -51,49 +41,63 @@ const AGENTS: readonly AgentDescriptor[] = [
     kind: 'codex',
     Mark: () => <CodexMark size={18} className="text-[var(--settings-section-title)]" />,
   },
-  {
-    kind: 'pi',
-    Mark: () => <PiMark size={18} className="text-[var(--settings-section-title)]" />,
-    requiresMaker: true,
-  },
 ] as const;
 
 interface MemorySlotState {
-  /** undefined = 加载中; null = 不支持 (NotSupported / IPC 异常) */
   enabled: boolean | null | undefined;
-  /** 防 toggle race —— 网络飞行时禁掉点击 */
   pending: boolean;
 }
 
 const INITIAL: MemorySlotState = { enabled: undefined, pending: false };
 
+type MemoryTidyCadence = 'weekly' | 'biweekly' | 'monthly' | 'off';
+
+interface MemoryTidyControl {
+  cadence: MemoryTidyCadence;
+  cadencePending: boolean;
+  running: boolean;
+  onCadenceChange: (next: MemoryTidyCadence) => Promise<void>;
+  onRunNow: () => Promise<void>;
+}
+
 export function MemorySection() {
+  const ownerGeneration = useOptionalDataOwnerGeneration();
+  return <MemorySectionForOwner key={ownerGeneration} />;
+}
+
+function MemorySectionForOwner() {
   const settingsRevision = useAppSettingsRevision('memory');
   const { confirm } = useConfirmDialog();
   const { t } = useTranslation();
-  // Maker Memory 启用时，下方 Claude Code / Codex 运行时的原生 toggle 强制 disable + 视觉变灰。
-  // (manager.enable() 在 maker-core 层会自动调 setMemory(false), 这里 UI 防止用户
-  // 在状态不同步的窗口里点击 toggle 引发误解)。
-  const { makerEnabled, setMakerEnabled } = useMemorySettings();
+  const [, setSearchParams] = useSearchParams();
+  const openEntries = useCallback(() => {
+    setSearchParams(
+      (current) => {
+        const next = new URLSearchParams(current);
+        next.set('tab', 'personalization');
+        next.set('openPanel', MEMORY_ENTRIES_PANEL);
+        next.delete('section');
+        for (const key of MEMORY_ENTRIES_PARAMS) next.delete(key);
+        return next;
+      },
+      { replace: true },
+    );
+  }, [setSearchParams]);
+  const { makerEnabled } = useMemorySettings();
   const [settingsCustomized, setSettingsCustomized] = useState(false);
+  const [settingsRead, setSettingsRead] = useState<'loading' | 'ready' | 'pending' | 'failed'>('loading');
+  const [settingsRetry, setSettingsRetry] = useState(0);
+  const [tidyCadence, setTidyCadence] = useState<MemoryTidyCadence>('weekly');
+  const [tidyCustomized, setTidyCustomized] = useState(false);
+  const [tidyCadencePending, setTidyCadencePending] = useState(false);
+  const [tidyRunning, setTidyRunning] = useState(false);
   const [slots, setSlots] = useState<Record<AgentKind, MemorySlotState>>({
     'claude-code': INITIAL,
     codex: INITIAL,
-    pi: INITIAL,
   });
-  // pending 飞行中跳过 reload — 否则 toggle/reset 飞行期间 focus 触发 reload 会
-  // 把用户刚改的乐观值或回滚状态覆盖掉。任一 slot pending 都跳过整轮 reload。
   const slotsRef = useRef(slots);
   slotsRef.current = slots;
 
-  // 加载/刷新: 各 agent 独立, 一个失败不影响另一个 (Promise.allSettled)。
-  // 触发时机:
-  //   1. mount       — useEffect 首跑
-  //   2. window focus — 兜底外部改动 (e.g. 用户手动删 ~/.claude/projects/*/memory/,
-  //                     或另一个 desktop 实例改了 memory)。Settings tab 切换本身
-  //                     已经走 conditional render → unmount/remount, 不需要这里管。
-  //   3. Maker toggle — manager.enable() 联动调 setMemory(false) 后必须 reload,
-  //                     否则下方 slots 显示 stale 旧值跟真实 agent state 不符
   const reloadSlots = useCallback(async () => {
     if (Object.values(slotsRef.current).some((s) => s.pending)) return;
     const results = await Promise.allSettled(
@@ -117,8 +121,12 @@ export function MemorySection() {
 
   useEffect(() => {
     void reloadSlots();
-    void window.electronAPI.maker.memoryGetSettingsState()
-      .then((settings) => setSettingsCustomized(settings.isCustomized))
+    void window.electronAPI.maker.memoryTidyStatus?.()
+      .then((status) => {
+        setTidyCadence(status.cadence);
+        setTidyCustomized(Boolean(status.isCustomCadence));
+        setTidyRunning(status.running);
+      })
       .catch(() => undefined);
     const onFocus = () => void reloadSlots();
     window.addEventListener('focus', onFocus);
@@ -127,15 +135,88 @@ export function MemorySection() {
     };
   }, [reloadSlots, settingsRevision]);
 
+  useEffect(() => {
+    let cancelled = false;
+    void window.electronAPI.maker.memoryGetSettingsState().then(settings => {
+      if (cancelled) return;
+      setSettingsCustomized(settings.isCustomized);
+      setSettingsRead(settings.legacyMigrationPending ? 'pending' : 'ready');
+    }).catch(() => {
+      if (!cancelled) setSettingsRead('failed');
+    });
+    return () => { cancelled = true; };
+  }, [settingsRevision, settingsRetry]);
+
+  useEffect(() => {
+    if (!tidyRunning) return;
+    let cancelled = false;
+    const timer = window.setInterval(() => {
+      void window.electronAPI.maker.memoryTidyStatus?.()
+        .then((status) => {
+          if (cancelled) return;
+          setTidyCadence(status.cadence);
+          setTidyCustomized(Boolean(status.isCustomCadence));
+          if (!status.running) setTidyRunning(false);
+        })
+        .catch(() => {
+          if (!cancelled) setTidyRunning(false);
+        });
+    }, 3000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [tidyRunning]);
+
+  const handleTidyCadenceChange = useCallback(async (next: MemoryTidyCadence) => {
+    setTidyCadencePending(true);
+    try {
+      const status = await window.electronAPI.maker.memoryTidySetCadence(next);
+      setTidyCadence(status.cadence);
+      setTidyCustomized(Boolean(status.isCustomCadence));
+      toast.success(t('settings.memory.tidy.toast.cadenceSaved'));
+    } catch (err) {
+      log.warn('memoryTidySetCadence failed', err);
+      toast.error(err instanceof Error ? err.message : t('settings.memory.tidy.toast.cadenceFailed'));
+    } finally {
+      setTidyCadencePending(false);
+    }
+  }, [t]);
+
+  const handleTidyRunNow = useCallback(async () => {
+    setTidyRunning(true);
+    try {
+      const result = await window.electronAPI.maker.memoryTidyRun();
+      if (result.outcome === 'updated') {
+        toast.success(t('settings.memory.tidy.toast.updated', { count: result.touchedBots.length }));
+      } else if (result.outcome === 'idle') {
+        toast.success(t('settings.memory.tidy.toast.idle'));
+      } else if (result.outcome === 'skipped') {
+        toast.success(t('settings.memory.tidy.toast.skipped'));
+      } else {
+        toast.error(result.summary || t('settings.memory.tidy.toast.failed'));
+      }
+    } catch (err) {
+      log.warn('memoryTidyRun failed', err);
+      toast.error(err instanceof Error ? err.message : t('settings.memory.tidy.toast.failed'));
+    } finally {
+      setTidyRunning(false);
+    }
+  }, [t]);
+
   const handleResetSettings = useCallback(async () => {
     setMakerTogglePending(true);
     try {
-      const settings = await window.electronAPI.maker.memoryResetSettings();
-      setMakerEnabled(settings.maker);
+      const settings = await writeMakerMemorySettings(
+        () => window.electronAPI.maker.memoryResetSettings(), result => result.maker,
+      );
       setSettingsCustomized(settings.isCustomized);
+      if (window.electronAPI.maker.memoryTidySetCadence) {
+        const tidyStatus = await window.electronAPI.maker.memoryTidySetCadence(null);
+        setTidyCadence(tidyStatus.cadence);
+        setTidyCustomized(Boolean(tidyStatus.isCustomCadence));
+      }
       await reloadSlots();
-      // codexRestartDeferred: Codex 正忙时设置已生效, 只是存活会话要等任务结束后
-      // 才换到新状态 — 信息性后缀, 不用 warning (同 per-agent 'next-session' 语义)。
       const suffix = settings.codexRestartDeferred
         ? t('settings.memory.maker.toast.deferredSuffix')
         : '';
@@ -146,7 +227,7 @@ export function MemorySection() {
     } finally {
       setMakerTogglePending(false);
     }
-  }, [reloadSlots, setMakerEnabled, t]);
+  }, [reloadSlots, t]);
 
   const handleToggle = useCallback(
     async (kind: AgentKind, next: boolean, label: string) => {
@@ -155,8 +236,6 @@ export function MemorySection() {
         const result = await window.electronAPI.maker.memorySet(kind, next);
         setSlots((prev) => ({ ...prev, [kind]: { enabled: next, pending: false } }));
         setSettingsCustomized(result.isCustomized);
-        // 操作本身成功 → success(绿). next-session 只是信息性后缀, 不用 warning ——
-        // 警告色会让用户误以为出错。文案 suffix 已经把 "新会话生效" 说清楚了。
         const suffix =
           result.effective === 'next-session' ? t('settings.memory.agent.toast.takesEffectSuffix') : '';
         const baseKey = next
@@ -174,23 +253,16 @@ export function MemorySection() {
     [t],
   );
 
-  // Maker toggle: 先 await IPC (manager.enable/disable + 联动 setMemory(false)),
-  // 成功后更新 store + reload native slots (避免显示 stale 旧值)。
   const [makerTogglePending, setMakerTogglePending] = useState(false);
   const handleMakerToggle = useCallback(
     async (next: boolean) => {
-      // 乐观更新: 立即翻 toggle 视觉, 让用户感觉跟手 (IPC 内部调用几乎不会失败)
-      const prev = makerEnabled;
-      setMakerEnabled(next);
       setMakerTogglePending(true);
       try {
-        const result = await window.electronAPI.maker.makerMemorySetEnabled(next);
+        const result = await writeMakerMemorySettings(
+          () => window.electronAPI.maker.makerMemorySetEnabled(next), () => next, next,
+        );
         setSettingsCustomized(result.isCustomized);
-        // enable 时联动调过 setMemory(false) → 下方 slots 真实 state 已变, 必须 reload
-        // disable 不动 native, 但仍 reload 一次保证 UI 跟实际对齐 (零成本兜底)
         await reloadSlots();
-        // codexRestartDeferred: Codex 正忙, 存活会话等任务结束后自动换新状态。
-        // 操作本身成功 → success(绿) + 信息性后缀, 同 per-agent 'next-session' 处理。
         const suffix = result.codexRestartDeferred
           ? t('settings.memory.maker.toast.deferredSuffix')
           : '';
@@ -202,16 +274,13 @@ export function MemorySection() {
         toast.error(
           err instanceof Error ? err.message : t('settings.memory.maker.toast.toggleFailed'),
         );
-        setMakerEnabled(prev); // 回滚乐观值
       } finally {
         setMakerTogglePending(false);
       }
     },
-    [makerEnabled, setMakerEnabled, reloadSlots, t],
+    [reloadSlots, t],
   );
 
-  // Maker Memory 整库重置 — 删 <userData>/maker-memory/ 全部 workdir 目录,
-  // 不论当前 makerEnabled 值 (即使关着也能清, 跟 native reset 同语义)。
   const [makerResetPending, setMakerResetPending] = useState(false);
   const handleMakerReset = useCallback(async () => {
     const ok = await confirm({
@@ -224,9 +293,7 @@ export function MemorySection() {
     setMakerResetPending(true);
     try {
       const result = await window.electronAPI.maker.makerMemoryReset();
-      toast.success(
-        t('settings.memory.maker.toast.resetSuccess', { count: result.removedCount }),
-      );
+      toast.success(t('settings.memory.maker.toast.resetSuccess', { count: result.removedCount }));
     } catch (err) {
       log.warn('makerMemoryReset failed', err);
       toast.error(
@@ -239,7 +306,6 @@ export function MemorySection() {
 
   const handleReset = useCallback(
     async (kind: AgentKind, label: string) => {
-      // Reset 全局 (跨 cwd) 删, 必须二次确认。文案显示真实 agent 品牌名 + 强调 "all"。
       const ok = await confirm({
         title: t('settings.memory.agent.resetConfirm.title', { label }),
         description: t('settings.memory.agent.resetConfirm.description', { label }),
@@ -251,7 +317,6 @@ export function MemorySection() {
       try {
         const result = await window.electronAPI.maker.memoryReset(kind);
         setSlots((prev) => ({ ...prev, [kind]: { ...prev[kind], pending: false } }));
-        // removedEntries 子类按需提供 (Codex 留 undefined), 缺省时给通用 fallback。
         if (typeof result.removedEntries === 'number') {
           toast.success(
             t('settings.memory.agent.toast.resetSuccess', {
@@ -273,143 +338,243 @@ export function MemorySection() {
     [confirm, t],
   );
 
-  return (
-    <div className="flex flex-col gap-[14px]">
-      <div className="flex flex-col gap-1">
-        <div className="flex items-center justify-between gap-3">
-          <h2 className="text-16 font-medium leading-[1.2] text-[var(--settings-section-title)]">
-            {t('settings.memory.title')}
-          </h2>
-          <DefaultOverrideControls
-            isCustomized={settingsCustomized}
-            disabled={makerTogglePending}
-            onReset={() => void handleResetSettings()}
+  if (settingsRead !== 'ready') {
+    return (
+      <SettingsSection title={t('settings.memory.title')}>
+        <SettingsCard>
+          <SettingsRow
+            title={settingsRead === 'failed' ? t('cloudSettings.readFailed')
+              : settingsRead === 'pending' ? t('settings.memory.migrationPending') : t('cloudSettings.loading')}
+            trailing={settingsRead !== 'loading' && <Button size="sm" data-settings-search-action="retry loading memory settings" onClick={() => {
+              setSettingsRead('loading');
+              void bootstrapMemorySettingsFromMain().then(() => setSettingsRetry(value => value + 1));
+            }}>{t('commonUi.retry')}</Button>}
           />
-        </div>
-        <p className="text-13 leading-[1.5] text-[var(--settings-section-desc)]">
-          {t('settings.memory.description')}
-        </p>
-      </div>
+        </SettingsCard>
+      </SettingsSection>
+    );
+  }
+  return (
+    <MemorySectionView
+      openEntries={openEntries}
+      settingsCustomized={settingsCustomized || tidyCustomized}
+      makerEnabled={makerEnabled}
+      makerTogglePending={makerTogglePending}
+      makerResetPending={makerResetPending}
+      slots={slots}
+      handleResetSettings={handleResetSettings}
+      handleMakerToggle={handleMakerToggle}
+      handleMakerReset={handleMakerReset}
+      handleToggle={handleToggle}
+      handleReset={handleReset}
+      tidyControl={{
+        cadence: tidyCadence,
+        cadencePending: tidyCadencePending,
+        running: tidyRunning,
+        onCadenceChange: handleTidyCadenceChange,
+        onRunNow: handleTidyRunNow,
+      }}
+    />
+  );
+}
 
-      <div
-        className={cn(
-          'flex flex-col overflow-hidden rounded-xl',
-          'bg-[var(--settings-theme-card-bg)]',
-          'border border-[var(--settings-theme-card-border)]',
-        )}
-      >
-        {/* Maker Memory cell — 顶部独立, 启用时下方 Claude / Codex 强制 disable + 视觉变灰 */}
-        <div className="flex items-center justify-between gap-3 px-4 py-[14px]">
-          <div className="flex items-center gap-3">
-            <div
+export function MemorySectionView({
+  settingsCustomized,
+  makerEnabled,
+  makerTogglePending,
+  makerResetPending,
+  slots,
+  handleResetSettings,
+  handleMakerToggle,
+  handleMakerReset,
+  handleToggle,
+  handleReset,
+  openEntries,
+  agentRows = true,
+  headingStatus,
+  tidyControl,
+}: {
+  settingsCustomized: boolean;
+  makerEnabled: boolean;
+  makerTogglePending: boolean;
+  makerResetPending: boolean;
+  slots: Record<AgentKind, MemorySlotState>;
+  handleResetSettings: () => Promise<void>;
+  handleMakerToggle: (next: boolean) => Promise<void>;
+  handleMakerReset: (() => Promise<void>) | undefined;
+  handleToggle: (kind: AgentKind, next: boolean, label: string) => Promise<void>;
+  handleReset: ((kind: AgentKind, label: string) => Promise<void>) | undefined;
+  agentRows?: boolean;
+  openEntries?: () => void;
+  headingStatus?: ReactNode;
+  tidyControl?: MemoryTidyControl;
+}) {
+  const { t } = useTranslation();
+  const tidyCadenceOptions = useMemo(() => ([
+    { value: 'weekly', label: t('settings.memory.tidy.cadences.weekly') },
+    { value: 'biweekly', label: t('settings.memory.tidy.cadences.biweekly') },
+    { value: 'monthly', label: t('settings.memory.tidy.cadences.monthly') },
+    { value: 'off', label: t('settings.memory.tidy.cadences.off') },
+  ]), [t]);
+
+  return (
+    <SettingsSection
+      title={t('settings.memory.title')}
+      description={t('settings.memory.description')}
+      action={
+        headingStatus ?? <DefaultOverrideControls
+          isCustomized={settingsCustomized}
+          disabled={makerTogglePending}
+          onReset={() => void handleResetSettings()}
+        />
+      }
+    >
+      <SettingsCard>
+        <SettingsRow
+          lead={
+            <span
               className={cn(
                 'flex h-9 w-9 shrink-0 items-center justify-center rounded-lg',
                 'bg-[var(--settings-input-bg)]',
               )}
             >
               <Sparkles size={18} className="text-[var(--settings-section-title)]" />
-            </div>
-            <div className="flex flex-col gap-[8px]">
-              <p className="text-14 font-medium leading-none text-[var(--settings-section-title)]">
-                {t(personalizationDetailsSettings.memoryMakerLabel.titleKey)}
-              </p>
-              <p className="text-12 leading-none text-[var(--settings-section-desc)]">
-                {t(personalizationDetailsSettings.memoryMakerLabel.descriptionKey)}
-              </p>
-            </div>
-          </div>
-          <div className="flex items-center gap-2">
-            <Switch data-setting-id={personalizationDetailsSettings.memoryMakerLabel.id}
-              checked={makerEnabled}
-              disabled={makerResetPending || makerTogglePending}
-              onCheckedChange={(v) => void handleMakerToggle(v)}
-              aria-label={t('settings.memory.maker.toggleAria')}
-            />
-            <button data-setting-id={personalizationDetailsSettings.memoryMakerLabel.id}
-              type="button"
-              onClick={() => void handleMakerReset()}
-              disabled={makerResetPending || makerTogglePending}
-              aria-label={t('settings.memory.maker.resetAria')}
-              className={cn(
-                'flex h-[30px] w-[30px] items-center justify-center rounded-lg',
-                'text-[var(--settings-section-desc)]',
-                'hover:bg-[var(--settings-input-bg)] hover:text-[var(--settings-section-title)]',
-                'transition-colors',
-                'disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent',
+            </span>
+          }
+          title={t(personalizationDetailsSettings.memoryMakerLabel.titleKey)}
+          hint={t(personalizationDetailsSettings.memoryMakerLabel.descriptionKey)}
+          trailing={
+            <div className="flex items-center gap-2">
+              {openEntries && <Button data-setting-id={personalizationDetailsSettings.memoryEntriesTitle.id}
+                variant="secondary"
+                size="sm"
+                type="button"
+                onClick={openEntries}
+              >
+                {t('settings.memory.entries.open')}
+              </Button>}
+              <Switch data-setting-id={personalizationDetailsSettings.memoryMakerLabel.id}
+                checked={makerEnabled}
+                disabled={makerResetPending || makerTogglePending}
+                onCheckedChange={(v) => void handleMakerToggle(v)}
+                aria-label={t('settings.memory.maker.toggleAria')}
+              />
+              {handleMakerReset && (
+                <Tip text={t('settings.memory.maker.resetAria')}>
+                  <Button data-setting-id={personalizationDetailsSettings.memoryMakerLabel.id}
+                    variant="secondary"
+                    tone="danger"
+                    size="sm"
+                    type="button"
+                    className="w-7 px-0"
+                    onClick={() => void handleMakerReset()}
+                    disabled={makerResetPending || makerTogglePending}
+                    aria-label={t('settings.memory.maker.resetAria')}
+                  >
+                    <Eraser size={15} aria-hidden />
+                  </Button>
+                </Tip>
               )}
-            >
-              <RotateCcw size={16} />
-            </button>
-          </div>
-        </div>
+            </div>
+          }
+        />
 
-        {AGENTS.map((agent) => {
+        {agentRows && !makerEnabled && AGENTS.map((agent) => {
           const slot = slots[agent.kind];
           const supported = slot.enabled !== null;
           const loading = slot.enabled === undefined;
           const checked = slot.enabled === true;
-          const disabled = (agent.requiresMaker ? !makerEnabled : makerEnabled)
-            || !supported || slot.pending || loading;
-          // Agent label/description 来自 i18n 表 (品牌名 Claude / Codex 也走 i18n
-          // —— 各语种都保留品牌原文，只方便统一管理)。
-          const definition = agent.kind === 'claude-code' ? personalizationDetailsSettings.memoryAgentsClaudeCodeLabel : agent.kind === 'codex' ? personalizationDetailsSettings.memoryAgentsCodexLabel : personalizationDetailsSettings.memoryAgentsPiLabel;
+          const disabled = !supported || slot.pending || loading;
+          const definition = agent.kind === 'claude-code' ? personalizationDetailsSettings.memoryAgentsClaudeCodeLabel : personalizationDetailsSettings.memoryAgentsCodexLabel;
           const label = t(definition.titleKey);
           const description = t(definition.descriptionKey);
           return (
-            <div
+            <SettingsRow
               key={agent.kind}
-              className={cn(
-                'flex items-center justify-between gap-3 px-4 py-[14px]',
-                'border-t border-[var(--settings-theme-card-border)]',
-                (agent.requiresMaker ? !makerEnabled : makerEnabled) && 'opacity-50',
-              )}
-            >
-              <div className="flex items-center gap-3">
-                <div
+              lead={
+                <span
                   className={cn(
                     'flex h-9 w-9 shrink-0 items-center justify-center rounded-lg',
                     'bg-[var(--settings-input-bg)]',
                   )}
                 >
                   <agent.Mark />
-                </div>
-                <div className="flex flex-col gap-[8px]">
-                  <p className="text-14 font-medium leading-none text-[var(--settings-section-title)]">
-                    {label}
-                  </p>
-                  <p className="text-12 leading-none text-[var(--settings-section-desc)]">
-                    {description}
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <Switch data-setting-id={definition.id}
-                  checked={checked}
-                  disabled={disabled}
-                  onCheckedChange={(v) => void handleToggle(agent.kind, v, label)}
-                  aria-label={t('settings.memory.agent.toggleAria', { label })}
-                />
-                <button data-settings-search-action="Restore the selected memory preference"
-                  type="button"
-                  onClick={() => void handleReset(agent.kind, label)}
-                  disabled={disabled}
-                  aria-label={t('settings.memory.agent.resetAria', { label })}
-                  className={cn(
-                    'flex h-[30px] w-[30px] items-center justify-center rounded-lg',
-                    'text-[var(--settings-section-desc)]',
-                    'hover:bg-[var(--settings-input-bg)] hover:text-[var(--settings-section-title)]',
-                    'transition-colors',
-                    'disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent',
+                </span>
+              }
+              title={label}
+              hint={description}
+              trailing={
+                <div className="flex items-center gap-2">
+                  <Switch data-setting-id={definition.id}
+                    checked={checked}
+                    disabled={disabled}
+                    onCheckedChange={(v) => void handleToggle(agent.kind, v, label)}
+                    aria-label={t('settings.memory.agent.toggleAria', { label })}
+                  />
+                  {handleReset && (
+                    <Tip text={t('settings.memory.agent.resetAria', { label })}>
+                      <Button data-settings-search-action="Restore the selected memory preference"
+                        variant="secondary"
+                        tone="danger"
+                        size="sm"
+                        type="button"
+                        className="w-7 px-0"
+                        onClick={() => void handleReset(agent.kind, label)}
+                        disabled={disabled}
+                        aria-label={t('settings.memory.agent.resetAria', { label })}
+                      >
+                        <Eraser size={15} aria-hidden />
+                      </Button>
+                    </Tip>
                   )}
-                >
-                  <RotateCcw size={16} />
-                </button>
-              </div>
-            </div>
+                </div>
+              }
+            />
           );
         })}
-      </div>
-    </div>
+
+        {tidyControl && (
+          <SettingsRow
+            lead={
+              <span
+                className={cn(
+                  'flex h-9 w-9 shrink-0 items-center justify-center rounded-lg',
+                  'bg-[var(--settings-input-bg)]',
+                )}
+              >
+                <RefreshCw size={17} className="text-[var(--settings-section-title)]" aria-hidden />
+              </span>
+            }
+            title={t(personalizationDetailsSettings.memoryTidyLabel.titleKey)}
+            hint={t(personalizationDetailsSettings.memoryTidyLabel.descriptionKey)}
+            wrap
+            trailing={
+              <div className="flex items-center gap-2">
+                <Select
+                  data-setting-id={personalizationDetailsSettings.memoryTidyLabel.id}
+                  label={t('settings.memory.tidy.cadenceLabel')}
+                  value={tidyControl.cadence}
+                  options={tidyCadenceOptions}
+                  width="sm"
+                  disabled={tidyControl.cadencePending || tidyControl.running}
+                  onValueChange={(value) => void tidyControl.onCadenceChange(value as MemoryTidyCadence)}
+                />
+                <Button
+                  data-settings-search-action="Run global memory and skill tidying now"
+                  variant="secondary"
+                  size="sm"
+                  type="button"
+                  disabled={tidyControl.running || tidyControl.cadencePending}
+                  onClick={() => void tidyControl.onRunNow()}
+                >
+                  {tidyControl.running ? <Spinner size={14} /> : null}
+                  {t(tidyControl.running ? 'settings.memory.tidy.running' : 'settings.memory.tidy.runNow')}
+                </Button>
+              </div>
+            }
+          />
+        )}
+      </SettingsCard>
+    </SettingsSection>
   );
 }

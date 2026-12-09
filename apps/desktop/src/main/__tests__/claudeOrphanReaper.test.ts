@@ -1,10 +1,3 @@
-/**
- * claudeOrphanReaper.test.ts
- * ---------------------------------------------------------------------------
- * 单测只覆盖同步 reaper 的识别 / 容错语义。真实 taskkill / pgrep / kill 由
- * 平台集成验证兜底，避免测试环境误碰本机进程树。
- */
-
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const logger = {
@@ -37,6 +30,7 @@ function restorePlatform(): void {
 
 async function importReaper(options: {
   platform: NodeJS.Platform;
+  execFile?: ReturnType<typeof vi.fn>;
   execFileSync?: ExecFileSyncMock;
   spawnSync?: SpawnSyncMock;
 }) {
@@ -46,6 +40,7 @@ async function importReaper(options: {
     createLogger: () => logger,
   }));
   vi.doMock('node:child_process', () => ({
+    execFile: options.execFile ?? vi.fn(),
     execFileSync: options.execFileSync ?? vi.fn(),
     spawnSync: options.spawnSync ?? vi.fn(),
   }));
@@ -203,8 +198,6 @@ describe('reapClaudeOrphansSync', () => {
   });
 
   it('buildClaudePathMarkers 为每个 userData 目录名(含历史值)生成三种路径形态', async () => {
-    // 品牌改名迁移窗口期,老安装 spawn 的 claude 命令行里仍是旧目录名——
-    // 标记表必须同时覆盖 brand-identity 的当前值与 legacyUserDataDirNames。
     const { buildClaudePathMarkers } = await importReaper({ platform: 'win32' });
     const markers = buildClaudePathMarkers(['Cindy', 'xdt-maker']);
     expect(markers).toEqual([
@@ -218,9 +211,6 @@ describe('reapClaudeOrphansSync', () => {
   });
 
   it('pipes Get-CimInstance into ForEach-Object in the Windows scan script', async () => {
-    // 回归锚(2026-07-14):管道符缺失时两条语句独立执行,ForEach-Object 拿不到
-    // 输入,扫描永远 0 行且不报错——收割器在 Windows 上静默失明。
-    // 带参数签名的 mock:零参 vi.fn 会把 mock.calls 推成空元组,下标访问过不了 typecheck。
     const execFileSync = vi.fn((_file: string, _args?: string[], _opts?: unknown) => '');
     const { reapClaudeOrphansSync } = await importReaper({ platform: 'win32', execFileSync });
 
@@ -234,7 +224,6 @@ describe('reapClaudeOrphansSync', () => {
   });
 
   it('warns when scan output is non-empty but unparseable (format drift self-check)', async () => {
-    // 无管道符时 PowerShell 输出的就是这种格式化表格:有行、无 | 分隔。
     const execFileSync = vi.fn((file: string) => {
       if (file === 'taskkill') return '';
       return [
@@ -280,7 +269,7 @@ describe('reapClaudeOrphansSync', () => {
         err.code = 'ESRCH';
         throw err;
       }
-      return true; // 88888 alive → 另一个活着的 checkout 实例,必须放过
+      return true;
     }) as typeof process.kill);
     const { reapClaudeOrphansSync } = await importReaper({ platform: 'win32', execFileSync });
 
@@ -318,12 +307,9 @@ describe('reapClaudeOrphansSync', () => {
         return {
           status: 0,
           stdout: [
-            // Class A: current-process child via xdt-maker bundled claude
             `${claudePid} ${process.pid} /Users/me/Library/Application Support/xdt-maker/claude-code/claude`,
-            // Descendants of claudePid (cmd/npx-like)
             `${childPid} ${claudePid} /bin/sh -c lark-mcp`,
             `${grandchildPid} ${childPid} node lark-mcp`,
-            // External claude install — must NOT be killed
             `${externalClaudePid} 1 /usr/local/bin/claude --help`,
           ].join('\n') + '\n',
         };
@@ -341,18 +327,74 @@ describe('reapClaudeOrphansSync', () => {
       ['-A', '-o', 'pid=,ppid=,command='],
       expect.objectContaining({ encoding: 'utf8' }),
     );
-    // Tree-walk produced root + child + grandchild from the in-memory map, no pgrep involved.
     expect(spawnSync).toHaveBeenCalledWith(
       'kill',
       ['-9', String(claudePid), String(childPid), String(grandchildPid)],
       expect.objectContaining({ timeout: 1000 }),
     );
-    // External claude must not be in any kill invocation.
     const killCalls = spawnSync.mock.calls.filter(([file]) => file === 'kill');
     for (const [, args] of killCalls) {
       expect(args).not.toContain(String(externalClaudePid));
     }
-    // pgrep is no longer used — the old recursive walk is gone.
     expect(spawnSync).not.toHaveBeenCalledWith('pgrep', expect.anything(), expect.anything());
   });
+});
+
+describe('reapHistoricalClaudeOrphans', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.doUnmock('../logger');
+    vi.doUnmock('node:child_process');
+    restorePlatform();
+  });
+
+  it.each([
+    [
+      'win32',
+      (pid: number, ppid: number, bin: string) => `${pid}|${ppid}|${bin}`,
+      'C:\\src\\cindy\\apps\\claude-code-bin\\win32-x64\\claude.exe',
+      (pid: number) => ['taskkill', ['/T', '/F', '/PID', String(pid)]],
+    ],
+    [
+      'darwin',
+      (pid: number, ppid: number, bin: string) => `${pid} ${ppid} ${bin}`,
+      '/src/cindy/apps/claude-code-bin/darwin-arm64/claude',
+      (pid: number) => ['kill', ['-9', String(pid)]],
+    ],
+  ] as const)(
+    'on %s scans without blocking and spares current-process children',
+    async (platform, row, bin, killCall) => {
+      const liveChildPid = process.pid + 40;
+      const orphanPid = process.pid + 41;
+      const execFile = vi.fn(
+        (file: string, _args: readonly string[], _opts: unknown, cb: Function) => {
+          const scan = file === 'powershell.exe' || file === 'ps';
+          cb(
+            null,
+            scan ? [row(liveChildPid, process.pid, bin), row(orphanPid, 99999, bin)].join('\n') : '',
+          );
+        },
+      );
+      const execFileSync = vi.fn();
+      const spawnSync = vi.fn();
+      vi.spyOn(process, 'kill').mockImplementation(((pid: number) => {
+        if (pid !== 99999) return true;
+        throw Object.assign(new Error('missing'), { code: 'ESRCH' });
+      }) as typeof process.kill);
+      const { reapHistoricalClaudeOrphans } = await importReaper({
+        platform,
+        execFile,
+        execFileSync,
+        spawnSync,
+      });
+
+      const result = await reapHistoricalClaudeOrphans();
+
+      expect(result).toMatchObject({ scannedTotal: 2, killedSelfSpawned: 0, killedHistoricalOrphans: 1 });
+      const [file, args] = killCall(orphanPid);
+      expect(execFile.mock.calls.filter(([f]) => f === file).map(([, a]) => a)).toEqual([args]);
+      expect(execFileSync).not.toHaveBeenCalled();
+      expect(spawnSync).not.toHaveBeenCalled();
+    },
+  );
 });

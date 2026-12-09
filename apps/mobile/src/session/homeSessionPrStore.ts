@@ -9,30 +9,14 @@ import {
   type SessionPrRef,
 } from '@cindy/maker-shared';
 
-/**
- * 首页「任务信息 · PR 状态」的按任务缓存。
- *
- * 列表行会随滚动反复挂载 / 卸载,不能把结果放在行组件 state 里:那样每次回到视口都会闪一下
- * 空白并重新打两次远程调用。这里与桌面查看远程任务时的 PrRefsContext 同口径:
- *   - 只有勾选了 PR 的可见行才发起查询(挂载即查,卸载停刷新);
- *   - 每个任务先 `git-context:pr-refs:list` 取引用,再只查最新一条的状态
- *     (被控端会按该任务已有引用过滤,不能借这条通道查无关仓库);
- *   - 结果按 PR_STATUS_REFRESH_INTERVAL_MS 刷新,任务有更新时最快 10 秒重查一次。
- * 缓存键带账号代次,切账号后旧结果自然失效。
- *
- * 结果另按账号写进 AsyncStorage:App 被系统回收后重开,先显示上次的 PR 号和状态,
- * 连上电脑后照常在后台重查(读回的结果按已过期处理)。退出 / 切换账号时整体清掉。
- */
 export interface HomeSessionPrInfo {
   ref: SessionPrRef;
   status: PrStatusResult | null;
-  /** Glance includes the same bounded association list as the desktop PR menu. */
   additional?: HomeSessionPrInfo[];
 }
 
 type Invoke = <T>(deviceId: string, channel: string, args: unknown[]) => Promise<T>;
 
-/** 写盘需要的归属:哪个账号的哪台电脑上的哪个任务。 */
 export interface HomeSessionPrPersistTarget {
   scope: string;
   userId: string;
@@ -46,13 +30,14 @@ interface Entry {
   fetchedAt: number;
   refreshKey: string | undefined;
   inflight: boolean;
-  /** 本次运行里有一次查询成功返回(含「没有 PR」)。查询失败留下的空值不算,读回仍可补上。 */
+  cancelLoad?: () => void;
   confirmed?: boolean;
   persist?: HomeSessionPrPersistTarget;
+  statusAt?: number;
 }
 
 const MIN_REFETCH_MS = 10_000;
-/** 在途请求通常很快结束;任务有变化时至少隔这么久再补查一次。 */
+const HOST_STATUS_CACHE_MS = 60_000;
 const IN_FLIGHT_RETRY_MS = 1_000;
 const MAX_ENTRIES = 300;
 const entries = new Map<string, Entry>();
@@ -64,6 +49,13 @@ export function homeSessionPrCacheKey(scope: string, deviceId: string, sessionId
 
 export function readHomeSessionPr(key: string): HomeSessionPrInfo | null {
   return entries.get(key)?.value ?? null;
+}
+
+export function expireHomeSessionPr(key: string): void {
+  const entry = entries.get(key);
+  if (!entry) return;
+  entry.cancelLoad?.();
+  entries.set(key, { ...entry, fetchedAt: Number.NEGATIVE_INFINITY, inflight: false, cancelLoad: undefined });
 }
 
 export function subscribeHomeSessionPr(key: string, listener: () => void): () => void {
@@ -79,26 +71,40 @@ export function subscribeHomeSessionPr(key: string, listener: () => void): () =>
   };
 }
 
-/**
- * 按新鲜度决定是否发起加载;同一任务同时只有一个请求在途。所有刷新时机都走这里,分两档:
- *   - 例行(挂载、定时轮询):结果不足 PR_STATUS_REFRESH_INTERVAL_MS 时沿用缓存;
- *   - 事件(任务有更新即 refreshKey 变化,或 eventful:回到首页 / 回到前台):绕过上面的缓存期,
- *     只保留 MIN_REFETCH_MS 防抖;被在途请求或防抖挡住时返回多少毫秒后再调用即可补查。
- * 例行档被挡住返回 0(下一轮轮询自然会查)。
- */
 export function refreshHomeSessionPr(
   key: string,
-  load: (previous: HomeSessionPrInfo | null) => Promise<HomeSessionPrInfo | null>,
-  options: { now: number; refreshKey?: string; eventful?: boolean; persist?: HomeSessionPrPersistTarget },
+  load: (
+    previous: HomeSessionPrInfo | null,
+    options?: { reuseStatuses: boolean },
+  ) => Promise<HomeSessionPrInfo | null> & { cancel?: () => void },
+  options: {
+    now: number;
+    refreshKey?: string;
+    eventful?: boolean;
+    reuseRecentStatuses?: boolean;
+    persist?: HomeSessionPrPersistTarget;
+  },
 ): number {
   const entry = entries.get(key);
+  let reuseStatuses = false;
   if (entry) {
     const age = options.now - entry.fetchedAt;
-    const eventful = options.eventful === true || entry.refreshKey !== options.refreshKey;
+    const taskChanged = entry.refreshKey !== options.refreshKey;
+    const homeResumeOnly = options.eventful === true && options.reuseRecentStatuses === true && !taskChanged;
+    const eventful = options.eventful === true || taskChanged;
+    const statusAt = entry.value ? entry.statusAt : entry.confirmed ? entry.fetchedAt : undefined;
+    if (homeResumeOnly && age < HOST_STATUS_CACHE_MS
+      && statusAt !== undefined && options.now - statusAt < HOST_STATUS_CACHE_MS) {
+      return 0;
+    }
     if (entry.inflight) return eventful ? Math.max(MIN_REFETCH_MS - age, IN_FLIGHT_RETRY_MS) : 0;
     if (age < (eventful ? MIN_REFETCH_MS : PR_STATUS_REFRESH_INTERVAL_MS)) {
       return eventful ? MIN_REFETCH_MS - age : 0;
     }
+    reuseStatuses = (options.eventful !== true || options.reuseRecentStatuses === true)
+      && (taskChanged || options.reuseRecentStatuses === true)
+      && entry.statusAt !== undefined
+      && options.now - entry.statusAt < HOST_STATUS_CACHE_MS;
   }
   const next: Entry = {
     fetchedAt: options.now,
@@ -107,29 +113,29 @@ export function refreshHomeSessionPr(
     value: entry?.value ?? null,
     persist: options.persist ?? entry?.persist,
     confirmed: entry?.confirmed,
+    statusAt: reuseStatuses ? entry?.statusAt : options.now,
   };
   entries.delete(key);
   entries.set(key, next);
   trimEntries();
-  void load(next.value)
+  const pending = load(next.value, { reuseStatuses });
+  next.cancelLoad = pending.cancel;
+  void pending
     .then((value) => {
       if (entries.get(key) !== next) return;
-      // 读回的上次结果可能在本次查询在途时才种入(冷启动已在线),load 拿到的 previous 里没有它:
-      // 状态查询失败的这一轮不能用 null 覆盖已读回的状态。
       next.value = keepKnownStatus(value, next.value);
       next.confirmed = true;
       if (next.persist) schedulePersist(next.persist.scope, next.persist.userId);
     })
-    // 失败保留上次结果:网络抖动不该让已显示的 PR 号消失;下一个刷新周期再试。
     .catch(() => undefined)
     .finally(() => {
       next.inflight = false;
+      next.cancelLoad = undefined;
       listeners.get(key)?.forEach((listener) => listener());
     });
   return 0;
 }
 
-/** 同一 PR 这一轮没拿到状态时沿用已有状态(含 additional 里的各条);换了 PR 则不沿用。 */
 function keepKnownStatus(value: HomeSessionPrInfo | null, known: HomeSessionPrInfo | null): HomeSessionPrInfo | null {
   if (!value || !known) return value;
   const knownRows = [known, ...(known.additional ?? [])];
@@ -143,21 +149,43 @@ function keepKnownStatus(value: HomeSessionPrInfo | null, known: HomeSessionPrIn
   return { ...filled, additional: value.additional.map(fill) };
 }
 
-export async function loadHomeSessionPr(
+const confirmedMergedStatuses = new WeakSet<PrStatusResult>();
+
+export function loadHomeSessionPr(
   invoke: Invoke,
   deviceId: string,
   sessionId: string,
   previous: HomeSessionPrInfo | null = null,
   includeRelated = false,
+  reuseStatuses = false,
+  periodic = false,
+): Promise<HomeSessionPrInfo | null> & { cancel: () => void } {
+  const controller = new AbortController();
+  return Object.assign(loadHomeSessionPrData(invoke, deviceId, sessionId, previous, includeRelated, reuseStatuses, periodic, controller.signal), {
+    cancel: () => controller.abort(),
+  });
+}
+
+async function loadHomeSessionPrData(
+  invoke: Invoke,
+  deviceId: string,
+  sessionId: string,
+  previous: HomeSessionPrInfo | null,
+  includeRelated: boolean,
+  reuseStatuses: boolean,
+  periodic: boolean,
+  signal: AbortSignal,
 ): Promise<HomeSessionPrInfo | null> {
   const refs = await invoke<unknown>(deviceId, 'git-context:pr-refs:list', [sessionId]);
+  if (signal.aborted) return previous;
   const ref = latestPrRef(refs);
   if (!ref) return null;
-  // 状态查询失败只是这一轮没拿到,不是「状态未知」:同一 PR 沿用上次已知状态
-  // (已合并 / 已关闭不该退回中性图标);换了 PR 才没有可沿用的状态。
   const previousRows = previous ? [previous, ...(previous.additional ?? [])] : [];
   const selected = includeRelated && Array.isArray(refs)
-    ? (refs as SessionPrRef[]).filter(item => latestPrRef([item]) !== null).sort((a, b) => b.lastSeenAt - a.lastSeenAt).slice(0, MAX_STATUS_QUERIES)
+    ? (refs as SessionPrRef[]).filter(item => latestPrRef([item]) !== null)
+      .sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned)
+        || (b.priority ?? 0) - (a.priority ?? 0) || b.lastSeenAt - a.lastSeenAt)
+      .slice(0, MAX_STATUS_QUERIES)
     : [ref];
   const build = (statuses: unknown): HomeSessionPrInfo => {
     const rows = selected.map(item => {
@@ -167,18 +195,31 @@ export async function loadHomeSessionPr(
     });
     return { ...rows[0], ...(includeRelated ? { additional: rows.slice(1) } : {}) };
   };
-  let statuses: unknown;
+  if (reuseStatuses && selected.every(item => previousRows.some(row => row.status?.ok && prStatusKey(row.ref) === prStatusKey(item)))) {
+    return build(null);
+  }
+  const queries = selected.filter(item => {
+    const cached = previousRows.find(row => prStatusKey(row.ref) === prStatusKey(item))?.status;
+    if (periodic && cached && confirmedMergedStatuses.has(cached)) return false;
+    if (cached) confirmedMergedStatuses.delete(cached);
+    return true;
+  }).map(prStatusQuery);
+  if (!queries.length) return build(null);
+  let statuses: PrStatusResult[];
   try {
-    statuses = await remotePrStatuses(selected.map(prStatusQuery), sessionId, (channel, args) =>
-      invoke(deviceId, channel, args),
-    );
+    statuses = await remotePrStatuses(queries, sessionId, async (channel, args) => {
+      if (signal.aborted) throw new Error('PR read superseded');
+      return invoke(deviceId, channel, args);
+    });
   } catch {
     return build(null);
+  }
+  for (const status of statuses) {
+    if (status?.ok && status.status === 'merged') confirmedMergedStatuses.add(status);
   }
   return build(statuses);
 }
 
-/** 与桌面信息槽一致:只显示最近一次出现的 PR(lastSeenAt 最大)。 */
 export function latestPrRef(value: unknown): SessionPrRef | null {
   if (!Array.isArray(value)) return null;
   let latest: SessionPrRef | null = null;
@@ -197,10 +238,7 @@ export function latestPrRef(value: unknown): SessionPrRef | null {
   return latest;
 }
 
-// ---- 本机持久化 ----
-
 const STORAGE_KEY_PREFIX = 'cindy.mobile.homeSessionPr.v1.';
-/** 首页一两屏的任务足够;再多冷启动也看不到,只占 AsyncStorage(Android 整库 6 MiB)。 */
 export const MAX_PERSISTED_PR_ROWS = 200;
 export const MAX_PERSISTED_PR_BYTES = 128 * 1024;
 const PERSIST_DEBOUNCE_MS = 1_200;
@@ -215,17 +253,12 @@ interface StoredRow {
 const hydrations = new Map<string, Promise<void>>();
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingPersist: { scope: string; userId: string } | null = null;
-/** 清缓存时自增,作废已在途的读回与写盘,避免把上一账号的结果写回来。 */
 let storageEpoch = 0;
 
 function storageKeyForUser(userId: string): string {
   return `${STORAGE_KEY_PREFIX}${userId}`;
 }
 
-/**
- * 读回该账号上次的结果,种进当前代次的内存缓存。同一代次只读一次;读不出或格式不对就当没有。
- * 种入的结果算作本次运行从未查过(fetchedAt=-Infinity),挂载后立即照常重查;已查到结果的任务不被旧值覆盖。
- */
 export function hydrateHomeSessionPr(scope: string, userId: string): Promise<void> {
   if (!userId.trim()) return Promise.resolve();
   const hydrationKey = JSON.stringify([scope, userId]);
@@ -236,15 +269,12 @@ export function hydrateHomeSessionPr(scope: string, userId: string): Promise<voi
     .catch(() => null)
     .then((raw) => {
       if (!raw || epoch !== storageEpoch) return;
-      // 存盘是从新到旧;倒序种入,让最近的任务排在 Map 末尾(trimEntries 从头淘汰)。
       for (const row of parseStoredRows(raw).reverse()) {
         const key = homeSessionPrCacheKey(scope, row.deviceId, row.sessionId, row.related);
         const entry = entries.get(key);
-        // 已有结果(含查到「没有 PR」)以本次运行为准;首查还在途或失败过的任务才补上读回的结果。
         if (entry && (entry.value || entry.confirmed)) continue;
         const persist = { scope, userId, deviceId: row.deviceId, sessionId: row.sessionId, related: row.related };
         if (entry) {
-          // 在途的首查还没回来:先显示上次结果,查到后照常覆盖;查询失败则保留它。
           entry.value = row.value;
           entry.persist ??= persist;
         } else {
@@ -271,11 +301,9 @@ function schedulePersist(scope: string, userId: string): void {
 
 async function writeSnapshot(scope: string, userId: string): Promise<void> {
   const epoch = storageEpoch;
-  // 读回先于写盘:否则冷启动后第一批结果会把还没读回的其他任务覆盖掉。
   await hydrations.get(JSON.stringify([scope, userId]));
   if (epoch !== storageEpoch) return;
   const rows: StoredRow[] = [];
-  // Map 按最近使用排序,从新往旧取。
   for (const entry of [...entries.values()].reverse()) {
     const target = entry.persist;
     if (!entry.value || !target || target.scope !== scope || target.userId !== userId) continue;
@@ -296,7 +324,6 @@ async function writeSnapshot(scope: string, userId: string): Promise<void> {
   if (epoch !== storageEpoch) await AsyncStorage.removeItem(storageKey).catch(() => undefined);
 }
 
-/** 退出 / 切换账号:清掉所有账号的持久结果和内存缓存,并作废在途的读写。 */
 export async function clearHomeSessionPrCache(): Promise<void> {
   storageEpoch += 1;
   if (persistTimer) clearTimeout(persistTimer);
@@ -345,7 +372,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function trimEntries(): void {
-  // Map 按插入序;刷新时重新插入,最早的就是最久未用的。
   while (entries.size > MAX_ENTRIES) {
     const oldest = entries.keys().next().value;
     if (oldest === undefined) return;

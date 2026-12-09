@@ -1,4 +1,4 @@
-import { NUMERIC_TEXT_CLASSES } from '../styles/generated/token-mappings';
+import { NUMERIC_TEXT_CLASSES, Z_INDEX_CLASSES } from '../styles/generated/token-mappings';
 import { type ClassValue, clsx } from 'clsx';
 import { extendTailwindMerge } from 'tailwind-merge';
 
@@ -10,6 +10,11 @@ const customTwMerge = extendTailwindMerge({
           text: NUMERIC_TEXT_CLASSES,
         },
       ],
+      z: [
+        {
+          z: Z_INDEX_CLASSES,
+        },
+      ],
     },
   },
 });
@@ -18,16 +23,6 @@ export function cn(...inputs: ClassValue[]) {
   return customTwMerge(clsx(inputs));
 }
 
-/**
- * basename — strip directory components from a filesystem path.
- *
- * Cross-platform: handles both POSIX (`/`) and Windows (`\`) separators in
- * the same string, since paths arriving from the Agent SDK / IPC layer can
- * be either flavour. Returns the input unchanged when no separator is found.
- *
- * Renderer-side helper — the equivalent Node `path.basename` is only
- * available in the main process.
- */
 export function basename(filePath: string): string {
   if (!filePath) return filePath;
   const parts = filePath.split(/[\\/]/);

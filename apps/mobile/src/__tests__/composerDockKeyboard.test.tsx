@@ -159,6 +159,8 @@ it("does not lift the page for floating, hidden, or cross-fade frames", () => {
   mount();
   native.keyboard.state.value = 2;
   native.keyboard.height.value = 300;
+  emit("keyboardDidShow");
+  expect(result.value).toBe(350);
   for (const metrics of [
     frame(300, 544, 250),
     frame(300, 300),
@@ -170,9 +172,6 @@ it("does not lift the page for floating, hidden, or cross-fade frames", () => {
   }
 });
 
-// 2026-11-03 iPhone Duo：远程桌面返回进入画中画后，新建任务页的浮动输入框仍被键盘盖住。
-// 输入卡片已改用共用判据，这里的 settled 高度却仍把 274×178 这种不可能的坐标算成 0；
-// 两条路径必须对同一坐标给出同一遮挡高度（估算值见 keyboardOverlap.ts）。
 it("lifts the dock for an impossible iPhone keyboard frame instead of settling at zero", () => {
   native.viewport = { width: 380, height: 900 };
   mount();
@@ -182,7 +181,6 @@ it("lifts the dock for an impossible iPhone keyboard frame instead of settling a
   expect(result.value).toBe(342);
 });
 
-// PR #8665 review：浮动输入框的 settled 高度也要在本机记录读完后重算。
 it("recomputes a settled impossible frame once the saved height finishes loading", async () => {
   native.viewport = { width: 380, height: 900 };
   storage.set("cindy.mobile.keyboard-docked-height.v2", JSON.stringify({ 380: 400 }));
@@ -200,4 +198,20 @@ it("removes all subscriptions on unmount", () => {
   expect(
     [...native.listeners.values()].every((listeners) => listeners.size === 0),
   ).toBe(true);
+});
+
+it("does not restore the keyboard reservation from frame events after dismissal", () => {
+  mount();
+  native.keyboard.state.value = 2;
+  emit("keyboardDidShow");
+  expect(result.value).toBe(350);
+  emit("keyboardWillHide");
+  native.keyboard.state.value = 4;
+  emit("keyboardDidHide");
+  emit("keyboardDidChangeFrame", frame(0, 844, 0));
+  expect(result.value).toBe(0);
+  emit("keyboardWillShow");
+  native.keyboard.state.value = 2;
+  emit("keyboardDidShow");
+  expect(result.value).toBe(350);
 });

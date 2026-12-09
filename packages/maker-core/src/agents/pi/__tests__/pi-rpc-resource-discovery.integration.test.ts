@@ -1,11 +1,3 @@
-/**
- * Pi RPC 资源发现事实夹具（#2009）。
- *
- * 这组测试故意绕过 PiAgent 的生产启动装配：它只验证仓库 pin 的 Pi
- * `--mode rpc` 在隔离 `PI_CODING_AGENT_DIR` 下实际返回什么。不要把这里的
- * `--approve` 当作生产策略；它只是与 `--no-approve` 组成可重复的 trust 观测对照。
- */
-
 import { execFileSync } from 'node:child_process';
 import {
   existsSync,
@@ -105,9 +97,6 @@ function canonicalPath(value: string): string {
 
 function expectedExplicitProjectSkillScope(fixture: Fixture): 'project' | 'temporary' {
   if (process.platform === 'win32') return 'project';
-  // The pinned Pi reports `project` on Linux and macOS when the lexical git
-  // root is canonical. macOS's /var -> /private/var temp-dir alias instead
-  // yields `temporary`; do not assume that alias also exists on Linux.
   if (
     (process.platform === 'darwin' || process.platform === 'linux')
     && path.resolve(fixture.repoRoot) === canonicalPath(fixture.repoRoot)
@@ -127,11 +116,9 @@ async function createFixture(prefix = 'pi-rpc-fixture-'): Promise<Fixture> {
 
   mkdirSync(workingDir, { recursive: true });
   mkdirSync(sessionDir, { recursive: true });
-  // Pi uses the nearest git root to bound ancestor .agents/skills discovery.
   try {
     execFileSync('git', ['init', '--quiet', repoRoot]);
   } catch {
-    // Keep a bounded repo marker when Git is unavailable in minimal images.
     mkdirSync(path.join(repoRoot, '.git'), { recursive: true });
   }
   writeDummyModels(configHome);
@@ -140,7 +127,6 @@ async function createFixture(prefix = 'pi-rpc-fixture-'): Promise<Fixture> {
   writeSkill(path.join(workingDir, '.pi', 'skills', 'project-pi-skill'), 'project-pi-skill');
   writeSkill(path.join(workingDir, '.agents', 'skills', 'project-agents-skill'), 'project-agents-skill');
   writeSkill(path.join(repoRoot, '.agents', 'skills', 'ancestor-agents-skill'), 'ancestor-agents-skill');
-  // This is the historical scanner path. It must stay a negative control for Pi RPC.
   writeSkill(path.join(workingDir, '.pi', 'agent', 'skills', 'wrong-pi-agent-skill'), 'wrong-pi-agent-skill');
 
   return {
@@ -512,6 +498,53 @@ describe.skipIf(!existsSync(PI_BINARY))('Pinned Pi RPC resource discovery facts'
       }),
     ]));
     expect(result.commands.some((command) => command.name === 'skill:project-pi-skill')).toBe(false);
+  });
+
+  it('loads every Skill from a numeric-link projection directory', async () => {
+    const fixture = await createFixture('pi-rpc-project-skill-projection-');
+    const projection = path.join(fixture.configHome, 'project-resources', 'skills');
+    const projected = [
+      path.join(fixture.workingDir, '.pi', 'skills', 'project-pi-skill'),
+      path.join(fixture.repoRoot, '.agents', 'skills', 'ancestor-agents-skill'),
+    ];
+    mkdirSync(projection, { recursive: true });
+    for (const [index, source] of projected.entries()) {
+      symlinkSync(source, path.join(projection, String(index).padStart(12, '0')),
+        process.platform === 'win32' ? 'junction' : 'dir');
+    }
+
+    const result = await runGetCommands({
+      binaryPath: PI_BINARY,
+      cwd: fixture.workingDir,
+      configHome: fixture.configHome,
+      sessionDir: fixture.sessionDir,
+      approve: false,
+      extraArgs: ['--no-skills', '--no-extensions', '--skill', projection],
+    });
+
+    const projectedCommands = result.commands
+      .filter((command) => command.source === 'skill')
+      .sort((left, right) => String(left.name).localeCompare(String(right.name)));
+    expect(projectedCommands).toEqual([
+      expect.objectContaining({
+        name: 'skill:ancestor-agents-skill',
+        description: 'fixture ancestor-agents-skill',
+        sourceInfo: expect.objectContaining({
+          path: path.join(projection, '000000000001', 'SKILL.md'),
+        }),
+      }),
+      expect.objectContaining({
+        name: 'skill:project-pi-skill',
+        description: 'fixture project-pi-skill',
+        sourceInfo: expect.objectContaining({
+          path: path.join(projection, '000000000000', 'SKILL.md'),
+        }),
+      }),
+    ]);
+    expect(realpathSync(path.join(projection, '000000000001', 'SKILL.md')))
+      .toBe(realpathSync(path.join(projected[1]!, 'SKILL.md')));
+    expect(realpathSync(path.join(projection, '000000000000', 'SKILL.md')))
+      .toBe(realpathSync(path.join(projected[0]!, 'SKILL.md')));
   });
 
   it('reports the exact file provenance for an explicit single-file skill', async () => {

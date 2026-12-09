@@ -5,57 +5,91 @@ import { regionSelectionToImageCrop, type RegionRect, type RegionScreenshotBitma
 import type { RegionCaptureMode } from '../../shared/regionCapture';
 import { enumerateDesktopSources } from '../remote-desktop/captureSource';
 import type { DisplayCapture } from './session';
+import { measureTraceOperation } from '../performance-trace/measure';
 
-/** Freeze only on demand. The existing user-session GDI helper avoids Electron's
- * screen-source enumeration cost on SDR Windows displays. HDR / wide gamut and
- * failed native capture retain Electron's existing color/capture behavior. */
-export async function captureScreenshotDisplays(displays: readonly Display[], helper?: SnapshotHelper): Promise<{
+type NativePrecheckFallback = 'platform' | 'helper-missing' | 'color-space';
+type ElectronFallbackReason = NativePrecheckFallback
+  | 'native-frame-unavailable' | 'native-size-mismatch' | 'native-image-empty';
+type ScreenshotFallbackReason = 'no-displays' | ElectronFallbackReason;
+
+function captureProfileMode(display: Display): true | 'verify-sdr' | false {
+  const space = display.colorSpace ?? '';
+  if (![8, 10].includes(display.depthPerComponent) || !space.includes('matrix:RGB, range:FULL')
+    || !space.includes('transfer:') || space.includes('transfer:INVALID')) return false;
+  return (display.depthPerComponent === 8 && space.includes('primaries:BT709, transfer:SRGB,')) || 'verify-sdr';
+}
+
+export function nativeScreenshotPrecheck(
+  displays: readonly Display[], helper?: SnapshotHelper,
+): NativePrecheckFallback | undefined {
+  if (process.platform !== 'win32') return 'platform';
+  if (!helper) return 'helper-missing';
+  if (!displays.some(captureProfileMode)) return 'color-space';
+  return undefined;
+}
+
+export async function captureScreenshotDisplays(
+  displays: readonly Display[],
+  helper?: SnapshotHelper,
+  onHelperReleased?: () => void,
+): Promise<{
   captures: DisplayCapture[];
-  backend: 'native' | 'electron';
+  backend: 'native' | 'electron' | 'mixed';
+  fallbackReason?: ScreenshotFallbackReason;
 }> {
-  if (displays.length === 0) return { captures: [], backend: 'electron' };
-  const useNative = process.platform === 'win32' && helper && displays.every(display =>
-    display.depthPerComponent === 8 && display.colorSpace?.includes('primaries:BT709, transfer:SRGB,'));
-  if (useNative) {
-    const captures: DisplayCapture[] = [];
+  if (displays.length === 0) return { captures: [], backend: 'electron', fallbackReason: 'no-displays' };
+  const precheck = nativeScreenshotPrecheck(displays, helper);
+  let fallbackReason: ElectronFallbackReason | undefined = precheck;
+  const byId = new Map<number, DisplayCapture>();
+  if (!precheck && helper) {
     for (const display of displays) {
+      const mode = captureProfileMode(display);
+      if (!mode) { fallbackReason ??= 'color-space'; continue; }
       const rect = screen.dipToScreenRect(null, display.bounds);
-      const frame = await helper.capture(rect, 32768);
-      // Never silently resize or substitute a display; mixed-DPI coordinates are
-      // resolved by Electron before the helper reads physical desktop pixels.
-      if (!frame || frame.width !== rect.width || frame.height !== rect.height) break;
+      const frame = await measureTraceOperation('region-screenshot:native', () => helper.capture(rect, 32768, mode));
+      if (!frame) { fallbackReason ??= 'native-frame-unavailable'; continue; }
+      if (!frame.sdrFromHdr && !frame.icc && mode === 'verify-sdr') {
+        fallbackReason ??= 'color-space';
+        continue;
+      }
+      if (frame.width !== rect.width || frame.height !== rect.height) { fallbackReason ??= 'native-size-mismatch'; continue; }
       const image = nativeImage.createFromBitmap(Buffer.from(frame.data.buffer, frame.data.byteOffset, frame.data.byteLength), {
         width: frame.width, height: frame.height, scaleFactor: 1,
       });
-      if (image.isEmpty()) break;
-      captures.push({ display, image });
+      if (image.isEmpty()) { fallbackReason ??= 'native-image-empty'; continue; }
+      byId.set(display.id, { display, image, previewProfile: frame.icc });
     }
-    if (captures.length === displays.length) return { captures, backend: 'native' };
-    // Recapture the whole set together if a screen failed, rather than combining
-    // frames taken before/after an unavailable helper with different timestamps.
+    if (byId.size === displays.length) return { captures: [...byId.values()], backend: 'native' };
   }
-  const width = Math.max(...displays.map(d => Math.round(d.bounds.width * d.scaleFactor)));
-  const height = Math.max(...displays.map(d => Math.round(d.bounds.height * d.scaleFactor)));
-  const sources = await enumerateDesktopSources(() => desktopCapturer.getSources({
-    types: ['screen'], thumbnailSize: { width, height },
-  }), 5000);
-  const captures: DisplayCapture[] = [];
-  for (const display of displays) {
+  const reason: ElectronFallbackReason = fallbackReason ?? 'native-frame-unavailable';
+  onHelperReleased?.();
+  if (!precheck) await new Promise<void>((resolve) => setImmediate(resolve));
+  const missing = displays.filter(display => !byId.has(display.id));
+  const width = Math.max(...missing.map(d => Math.round(d.bounds.width * d.scaleFactor)));
+  const height = Math.max(...missing.map(d => Math.round(d.bounds.height * d.scaleFactor)));
+  const sources = await measureTraceOperation(`region-screenshot:electron:${reason}`, () =>
+    enumerateDesktopSources(() => desktopCapturer.getSources({
+      types: ['screen'], thumbnailSize: { width, height },
+    }), 5000)).catch((error: unknown) => {
+    if (!byId.size) throw error;
+    return [];
+  });
+  const nativeCount = byId.size;
+  for (const display of missing) {
     const source = sources.find(s => s.display_id === String(display.id))
       ?? (displays.length === 1 && sources.length === 1 ? sources[0] : undefined);
-    if (source && !source.thumbnail.isEmpty()) captures.push({ display, image: source.thumbnail });
+    if (source && !source.thumbnail.isEmpty()) byId.set(display.id, { display, image: source.thumbnail });
   }
-  return { captures, backend: 'electron' };
+  const captures = displays.flatMap(display => byId.get(display.id) ?? []);
+  const backend = nativeCount === 0 ? 'electron' : captures.length === nativeCount ? 'native' : 'mixed';
+  return { captures, backend, fallbackReason: reason };
 }
 
-/** Main crops before crossing IPC. No whole-display pixels reach the live panel. */
 export async function captureLiveRegion(display: Display, selection: RegionRect, mode: RegionCaptureMode, helper?: SnapshotHelper): Promise<RegionScreenshotBitmap> {
   if (process.platform === 'win32' && helper) {
     const rect = screen.dipToScreenRect(null, { ...selection, x: selection.x + display.bounds.x, y: selection.y + display.bounds.y });
     const image = await helper.capture(rect, mode === 'scroll' ? 32768 : mode === 'gif' ? 960 : 1920);
     if (image) return image;
-    // The optional helper may have exited after an accessibility query timed out.
-    // Keep capture usable through the bounded, user-session Electron path below.
   }
   const sources = await enumerateDesktopSources(() => desktopCapturer.getSources({
     types: ['screen'],
@@ -75,8 +109,6 @@ export async function captureLiveRegion(display: Display, selection: RegionRect,
   return { ...size, data: pixels.buffer instanceof ArrayBuffer && pixels.byteLength === pixels.buffer.byteLength ? new Uint8Array(pixels.buffer) : new Uint8Array(pixels) };
 }
 
-/** Reuses one user-session capture backend for the recording; never opens the
- * Windows elevated remote-desktop broker or grants a renderer screen access. */
 export class RegionVideoCapture {
   private native: NativeDesktopCapture | null = null;
   private generation = 0;
@@ -102,9 +134,6 @@ export class RegionVideoCapture {
     const output = { width: Math.max(1, Math.round(mapping.output.width * ratio)), height: Math.max(1, Math.round(mapping.output.height * ratio)) };
     let image = source.crop(mapping.crop);
     if (image.getSize().width !== output.width || image.getSize().height !== output.height) image = image.resize(output);
-    // toBitmap owns this buffer; a view avoids copying the entire selected frame
-    // again before Electron serializes it. Copy sliced buffers so IPC cannot
-    // clone bytes outside the selection from a larger backing buffer.
     const pixels = image.toBitmap();
     return { ...image.getSize(), data: pixels.buffer instanceof ArrayBuffer && pixels.byteLength === pixels.buffer.byteLength ? new Uint8Array(pixels.buffer) : new Uint8Array(pixels) };
   }

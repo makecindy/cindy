@@ -1,18 +1,11 @@
-/**
- * 供应商组替受邀者中转(docs/product-rules/provider-groups.md §4、§9)，三端同进程、经 JSON 往返模拟设备互联：
- * 受邀者 G ⇄ 组所在电脑 O(createRemoteAgentHost + groupRelay) ⇄ 组内电脑 M(createRemoteAgentHost)。
- *  - 受邀者的新任务按组交给 M；M 按受邀者隔离运行(受邀者目录、会话索引按 relay 分开)；
- *  - 两个受邀者用同一个任务 id 不会在 M 上撞车；续接只回到当初那台；不能接回别的受邀者的会话；
- *  - 启动阶段那台接不下(不支持按受邀者隔离)就换下一台；
- *  - 删掉受邀者时请 M 清掉它留下的东西，M 只清调用方自己的 relay。
- */
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
+import { gzipSync } from 'node:zlib';
 
 import { isProviderSharePeer, parseRemoteAgentPollResult, parseRemoteAgentStreamItem, providerShareGuestPeer, REMOTE_AGENT_MAX_RUNS_PER_CONTROLLER } from '@cindy/device-link';
-import type { AgentEvent, AgentSessionHandle } from '@cindy/maker-core';
+import { AgentStartupStoppedError, TurnDispatchRejectedError, TurnDispatchUnconfirmedError, TurnPermissionPolicyUnsupportedError, type AgentEvent, type AgentSessionHandle } from '@cindy/maker-core';
 import type { ProviderView } from '@cindy/model-providers';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createProviderGroupGuestRelay } from '../../provider-group/guestRelay';
@@ -21,9 +14,11 @@ import type { ProviderGroupRouter } from '../../provider-group/router';
 import { decideProviderGroupFailure } from '../../provider-group/failurePolicy';
 
 import { RemoteAgentPoller } from '../controller/poller';
-import { RemoteAgentRemoteError, RemoteAgentRunClient } from '../controller/runClient';
+import { RemoteAgentRemoteError, RemoteAgentRunClient, type RemoteAgentRunHandlers } from '../controller/runClient';
+import { createRemoteAgentHandle, parseStartedInfo } from '../controller/proxyHandle';
+import { ExecutorWorkspace } from '../executor/workspace';
 import { LineSplitter } from '../eventLog';
-import { relayConnId, relayKeyFor, reshareKeyFor, type RelayRunFailure } from '../host/groupRelay';
+import { relayConnId, relayKeyFor, relaySessionIdFor, reshareKeyFor, type RelayRunFailure } from '../host/groupRelay';
 import { createGuestProviderRouteBinder, resolveGuestProviderId } from '../host/providerAccess';
 import { guestProviderRouteForToken } from '../../maker-host/guest-provider-route-store';
 import { createProviderShareUsageStore } from '../../device-link/providerShareUsageStore';
@@ -31,6 +26,7 @@ import { memberBudgetStatus } from '../../device-link/providerShareBudgetCalcula
 import {
   createRemoteAgentHost,
   hostSessionIdFor,
+  MAX_DIRECT_GUEST_OPERATIONS,
   type GroupRelayMember,
   type GroupRelayPlan,
   type HostedStartInput,
@@ -49,11 +45,9 @@ interface Started {
   input: HostedStartInput;
   sends: unknown[];
   modelChanges: unknown[][];
-  /** 让这台上的 Agent 发出一个事件。 */
+  modelProbes: unknown[][];
   emit(event: AgentEvent): void;
-  /** 这台上是否正在运行一轮(写进状态)。 */
   running: boolean;
-  /** 这台上的 Agent 事件流意外结束(进程退出等)。 */
   end(error?: Error): void;
 }
 
@@ -64,21 +58,22 @@ function fakeAgentHost(name: string, started: Started[], options: {
   groupRelay?: RemoteAgentGroupRelayDeps;
   directGuestExecution?: Parameters<typeof createRemoteAgentHost>[0]['directGuestExecution'];
   captureOwner?: () => unknown;
+  isOwnerCurrent?: (owner: unknown) => boolean;
   isAgentAvailable?: Parameters<typeof createRemoteAgentHost>[0]['isAgentAvailable'];
   prepareImageEvent?: Parameters<typeof createRemoteAgentHost>[0]['prepareImageEvent'];
   imageArtifacts?: Parameters<typeof createRemoteAgentHost>[0]['imageArtifacts'];
-  /** 这台的 Agent 启动失败(启动前受邀者目录已经建好)。 */
   failStart?: boolean;
   beforeStart?: (input: HostedStartInput) => Promise<void>;
-  /** 这台的 Agent 一启动就结束。 */
+  canSwitchLocalAccount?: (input: { providerId: string; hostSessionId: string; model: string }) => Promise<boolean>;
   endImmediately?: boolean;
   onSend?: (record: Started) => void | Promise<void>;
-  /** 转分享的同意(本机是分享者)。 */
+    validateSendOptions?: AgentSessionHandle['validateSendOptions'];
   reshare?: Parameters<typeof createRemoteAgentHost>[0]['reshare'];
   resolveProvider?: NonNullable<Parameters<typeof createRemoteAgentHost>[0]['providerAccess']>['resolve'];
   modelAccess?: Partial<NonNullable<Parameters<typeof createRemoteAgentHost>[0]['providerAccess']>>;
   bindGuestProviderRoute?: Parameters<typeof createRemoteAgentHost>[0]['bindGuestProviderRoute'];
   managedSkills?: Parameters<typeof createRemoteAgentHost>[0]['managedSkills'];
+  log?: Parameters<typeof createRemoteAgentHost>[0]['log'];
 }) {
   return createRemoteAgentHost({
     ...(options.managedSkills ? { managedSkills: options.managedSkills } : {}),
@@ -97,6 +92,7 @@ function fakeAgentHost(name: string, started: Started[], options: {
         input,
         sends: [],
         modelChanges: [],
+        modelProbes: [],
         running: false,
         emit(event) {
           queue.push(event);
@@ -115,12 +111,15 @@ function fakeAgentHost(name: string, started: Started[], options: {
         id: `sdk-${name}-${input.hostSessionId}`,
         agentKind: input.kind,
         model: input.options.model,
-        async send(message) {
+        validateSendOptions: options.validateSendOptions,
+        async send(message, opts) {
+          if (opts) options.validateSendOptions?.(opts);
           record.sends.push(message);
           await options.onSend?.(record);
         },
         async steer() {},
         async setModel(...args: unknown[]) { record.modelChanges.push(args); },
+        requiresModelSwitchRebuild(...args: unknown[]) { record.modelProbes.push(args); return false; },
         async abort() {},
         isTurnRunning: () => record.running,
         async close() {},
@@ -141,6 +140,7 @@ function fakeAgentHost(name: string, started: Started[], options: {
       return handle;
     },
     isControllerAuthorized: () => true,
+    ...(options.canSwitchLocalAccount ? { canSwitchLocalAccount: options.canSwitchLocalAccount } : {}),
     controllerTrust: options.trust,
     providerAccess: {
       resolve: options.resolveProvider ?? (async (_kind, _model, providerId) => providerId ?? 'shared-provider'),
@@ -154,8 +154,9 @@ function fakeAgentHost(name: string, started: Started[], options: {
     ...(options.groupRelay ? { groupRelay: options.groupRelay } : {}),
     ...(options.directGuestExecution ? { directGuestExecution: options.directGuestExecution } : {}),
     ...(options.reshare ? { reshare: options.reshare } : {}),
+    ...(options.log ? { log: options.log } : {}),
     captureOwner: options.captureOwner ?? (() => 'owner'),
-    isOwnerCurrent: () => true,
+    isOwnerCurrent: options.isOwnerCurrent ?? (() => true),
     runsRoot: path.join(root, name),
   });
 }
@@ -184,9 +185,6 @@ async function waitFor(condition: () => boolean, ms = 3_000): Promise<void> {
   }
 }
 
-// An open ACK precedes native startup and guest-index persistence. In the
-// forget races, a start-failed event must report its cause instead of becoming
-// a started.length timeout. Keep the existing three-second observation budget.
 async function waitForStarted(host: ReturnType<typeof fakeAgentHost>, peer: string, id: string): Promise<void> {
   const deadline = Date.now() + 3_000;
   const splitter = new LineSplitter(64 * 1024 * 1024);
@@ -224,7 +222,6 @@ async function waitForGuestPurge(controller: string, env: ReturnType<typeof setu
   ) {
     await Promise.allSettled([env.relay.forget.mock.results[requestIndex].value]);
   }
-  // 远端删目录后还会写索引；等组所在电脑确认远端完成并落盘，避免 teardown 与后台写入竞争。
   await waitFor(() =>
     Object.values(readOwnerGuestIndex()).every((record) => record.controller !== controller),
   );
@@ -233,15 +230,18 @@ async function waitForGuestPurge(controller: string, env: ReturnType<typeof setu
 const MEMBER_MINI: GroupRelayMember = { memberKey: 'device:mini:anthropic-2', agentDeviceId: 'mini', providerId: 'anthropic-2', sameAccount: true };
 const MEMBER_STUDIO: GroupRelayMember = { memberKey: 'device:studio:anthropic', agentDeviceId: 'studio', providerId: 'anthropic', sameAccount: true };
 
-/** 真实组启动判定接到三端 harness，验证本机与中转启动入口确实服从任务错误和自动切换开关。 */
-function startFailurePolicy(autoSwitch: boolean) {
-  const router = { markCooling: vi.fn() } as unknown as ProviderGroupRouter;
+function startFailurePolicy(
+  autoSwitch: boolean,
+  options: { members?: GroupRelayMember[]; groupDeleted?: boolean; router?: ProviderGroupRouter } = {},
+) {
+  const router = options.router ?? ({ markCooling: vi.fn() } as unknown as ProviderGroupRouter);
   const externalLoad = createProviderGroupExternalLoad({ now: Date.now });
+  const members = options.members ?? [MEMBER_MINI, MEMBER_STUDIO];
   return createProviderGroupGuestRelay({
     scope: () => ({ router, externalLoad, isCurrent: () => true }),
-    readGroup: () => ({ strategy: 'order', autoSwitch, members: [
+    readGroup: () => (options.groupDeleted ? null : { strategy: 'order', autoSwitch, members: [
       { key: 'local', kind: 'local', agentDeviceId: null, providerId: 'shared-provider', limit: 4, weight: 1, paused: false },
-      ...[MEMBER_MINI, MEMBER_STUDIO].map((m) => ({ key: m.memberKey, kind: 'device' as const, agentDeviceId: m.agentDeviceId, providerId: m.providerId, limit: 4, weight: 1, paused: false })),
+      ...members.map((m) => ({ key: m.memberKey, kind: 'device' as const, agentDeviceId: m.agentDeviceId, providerId: m.providerId, limit: 4, weight: 1, paused: false })),
     ] }),
     connect: () => { throw new Error('not used for failure decisions'); },
     now: Date.now,
@@ -252,20 +252,24 @@ function startFailurePolicy(autoSwitch: boolean) {
 function setup(options: {
   plans?: GroupRelayPlan[];
   miniCapable?: boolean;
+  isMemberAllowed?: (providerId: string, memberKey: string) => boolean;
   switchWorthy?: (failure: RelayRunFailure) => boolean;
-  /** mini 这台的 Agent 表现。 */
   mini?: { failStart?: boolean; endImmediately?: boolean; onSend?: (record: Started) => void | Promise<void>;
+    validateSendOptions?: AgentSessionHandle['validateSendOptions'];
     isAgentAvailable?: Parameters<typeof createRemoteAgentHost>[0]['isAgentAvailable'] };
+    log?: Parameters<typeof createRemoteAgentHost>[0]['log'];
   memberBinder?: Parameters<typeof createRemoteAgentHost>[0]['bindGuestProviderRoute'];
-  /** 组所在电脑本机的 Agent 表现(组选中本机这一台时)。 */
   owner?: { failStart?: boolean; onSend?: (record: Started) => void | Promise<void>;
+    beforeStart?: (input: HostedStartInput) => Promise<void>;
+    canSwitchLocalAccount?: (input: { providerId: string; hostSessionId: string; model: string }) => Promise<boolean>;
+    validateSendOptions?: AgentSessionHandle['validateSendOptions'];
     managedSkills?: Parameters<typeof createRemoteAgentHost>[0]['managedSkills'];
     resolveProvider?: NonNullable<Parameters<typeof createRemoteAgentHost>[0]['providerAccess']>['resolve'];
     prepareImageEvent?: Parameters<typeof createRemoteAgentHost>[0]['prepareImageEvent'];
     modelAccess?: Partial<NonNullable<Parameters<typeof createRemoteAgentHost>[0]['providerAccess']>>;
     directGuestExecution?: Parameters<typeof createRemoteAgentHost>[0]['directGuestExecution'];
-    isAgentAvailable?: Parameters<typeof createRemoteAgentHost>[0]['isAgentAvailable'] };
-  /** 截住组所在电脑发给组内电脑的请求(模拟回包丢失、应答慢)。 */
+    isAgentAvailable?: Parameters<typeof createRemoteAgentHost>[0]['isAgentAvailable'];
+    log?: Parameters<typeof createRemoteAgentHost>[0]['log'] };
   intercept?: (agentDeviceId: string, request: Record<string, unknown>, forward: () => Promise<unknown>) => Promise<unknown>;
 } = {}) {
   const memberStarted: Record<string, Started[]> = { mini: [], studio: [] };
@@ -281,7 +285,6 @@ function setup(options: {
   };
   const memberInvoke = (agentDeviceId: string) => async (args: unknown[]) => {
     const request = jsonRoundTrip(args[0]) as Record<string, unknown>;
-    // 不在组里的设备 id(模拟连不上的电脑)在这里抛错。
     const forward = async () => jsonRoundTrip(await members[agentDeviceId as keyof typeof members].handle(OWNER_DEVICE, request));
     return options.intercept ? options.intercept(agentDeviceId, request, forward) : forward();
   };
@@ -297,7 +300,7 @@ function setup(options: {
       }
       return { invoke: poller.invoke, poller };
     }),
-    // 与本机任务同一个判定：默认换下一台(guestRelay 的判定见 provider-group/__tests__/guestRelay.test.ts)。
+    ...(options.isMemberAllowed ? { isMemberAllowed: vi.fn(options.isMemberAllowed) } : {}),
     noteStartFailure: vi.fn<RemoteAgentGroupRelayDeps['noteStartFailure']>(() => true),
     noteRunFailure: vi.fn((_providerId: string, _member: GroupRelayMember, failure: RelayRunFailure) =>
       options.switchWorthy?.(failure) ?? true),
@@ -311,6 +314,7 @@ function setup(options: {
     trust: (controller) => (controller.startsWith('share-') || isProviderSharePeer(controller) ? 'guest' : 'owner'),
     purge: async () => undefined,
     groupRelay: relay,
+    ...(options.owner?.log ? { log: options.owner.log } : {}),
     ...options.owner,
   });
   return { owner, members, memberStarted, ownerStarted, relay };
@@ -330,22 +334,25 @@ function runId(): string {
   return `11111111-1111-4111-8111-${String(runSeq).padStart(12, '0')}`;
 }
 
-async function openAsGuest(env: ReturnType<typeof setup>, guest: string, payload: Record<string, unknown>) {
+async function openAsGuest(env: ReturnType<typeof setup>, guest: string, payload: Record<string, unknown>, observer?: Partial<RemoteAgentRunHandlers>) {
   const poller = new RemoteAgentPoller(async (args) => jsonRoundTrip(await env.owner.handle(guest, jsonRoundTrip(args[0]))));
   let counter = 0;
-  /** 受邀者按顺序收到的事件与状态。 */
   const stream: Array<{ t: 'event'; event: AgentEvent } | { t: 'state'; state: Record<string, unknown> }> = [];
   const client = new RemoteAgentRunClient(runId(), poller, {
     onEvent: (event) => {
       stream.push({ t: 'event', event: event as AgentEvent });
+      observer?.onEvent?.(event);
     },
     onState: (state) => {
       stream.push({ t: 'state', state });
+      observer?.onState?.(state);
     },
     onRequest: async () => ({ type: 'callback', value: undefined }),
     onWs: () => undefined,
-    onClosed: (reason) => {
+    walkApproval: observer?.walkApproval,
+    onClosed: (reason, error, idleReclaimed) => {
       closedReason = reason;
+      observer?.onClosed?.(reason, error, idleReclaimed);
     },
   }, () => `22222222-2222-4222-8222-${String(++counter + runSeq * 100).padStart(12, '0')}`);
   let closedReason: string | null = null;
@@ -366,6 +373,80 @@ function switchTokenIn(stream: Awaited<ReturnType<typeof openAsGuest>>['stream']
 }
 
 describe('provider group relay for shared users', () => {
+  it('renews only the current member connection while a guest walk prompt is open', async () => {
+    const observed: Array<{ connId: string; requestId: number }> = [];
+    const env = setup({ intercept: async (_device, request, forward) => {
+      if (request.op === 'poll') {
+        for (const run of request.runs as Array<{ walkApproval?: (typeof observed)[number] }>) {
+          if (run.walkApproval) observed.push(run.walkApproval);
+        }
+      }
+      return forward();
+    } });
+    const guest = await openAsGuest(env, GUEST_A, openPayload(SESSION), {
+      walkApproval: () => ({ connId: 'r1-c2', requestId: 81 }),
+    });
+    try {
+      for (let i = 0; i < 2; i++) {
+        env.memberStarted.mini[0].emit({ type: 'status', source: 'claude-code', data: { status: 'poll' } });
+        await waitFor(() => observed.length > i);
+      }
+      expect(observed).toContainEqual({ connId: 'c2', requestId: 81 });
+      expect(observed.every(entry => entry.connId === 'c2' && entry.requestId === 81)).toBe(true);
+    } finally {
+      await guest.client.close('close', 'navigation');
+      await env.owner.dispose();
+      await Promise.all(Object.values(env.members).map(member => member.dispose()));
+    }
+  });
+
+  it('delivers a member EOF to the unfinished guest turn even after an idle snapshot', async () => {
+    let interrupt = false;
+    const env = setup({
+      mini: { onSend: record => { record.running = true; } },
+      intercept: async (device, request, forward) => {
+        const result = await forward();
+        if (device !== 'mini' || request.op !== 'poll' || !interrupt) return result;
+        interrupt = false;
+        const data = Buffer.from(JSON.stringify({ t: 'state', state: { turnRunning: false } }) + '\n');
+        return { runs: (request.runs as Array<{ runId: string; cursor: number }>).map(run => ({
+          ...run, cursor: run.cursor + data.length, data: data.toString('base64'), done: true,
+        })) };
+      },
+    });
+    let controller: ReturnType<typeof createRemoteAgentHandle> | undefined;
+    const guest = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }), {
+      onEvent: event => controller?.onEvent(event),
+      onState: state => controller?.onState(state),
+      onClosed: (reason, error) => controller?.onClosed(reason, error?.message, guest.client.runId),
+    });
+    controller = createRemoteAgentHandle({
+      client: guest.client, started: parseStartedInfo(guest.started, 'claude-code'),
+      workspace: new ExecutorWorkspace({ workingDir: root }),
+      recordApproval() {}, newId: runId, dispose: async () => undefined,
+    });
+    try {
+      await controller.handle.send({ type: 'user', content: 'work once' });
+      interrupt = true;
+      env.memberStarted.mini[0].emit({ type: 'status', source: 'claude-code', data: { status: 'wake-poll' } });
+      const seen: AgentEvent[] = [];
+      for await (const event of controller.handle.events()) seen.push(event);
+      expect(seen.filter(event => event.type === 'error')).toEqual([expect.objectContaining({
+        data: expect.objectContaining({ reason: 'remote_agent_closed', remoteCloseReason: 'ended', remoteRunId: guest.client.runId }),
+      })]);
+      expect(guest.closedReason()).toBe('ended');
+      expect(env.memberStarted.mini[0].sends).toHaveLength(1);
+      expect(env.relay.plan).toHaveBeenCalledTimes(2);
+      expect(env.relay.noteRunFailure).toHaveBeenCalledOnce();
+      expect(env.relay.noteRunFailure.mock.calls[0][2]).toMatchObject({ reason: 'remote_agent_closed' });
+      expect(switchTokenIn(guest.stream)).toBeUndefined();
+    } finally {
+      await controller.handle.close({ reason: 'navigation' });
+      await env.owner.dispose();
+      await Promise.all(Object.values(env.members).map(member => member.dispose()));
+    }
+  });
+
   const signedOutProvider: ProviderView = {
     id: 'shared-provider', name: 'Shared', source: 'builtin', auth: { method: 'none' },
     connected: false, agents: ['claude-code'],
@@ -379,9 +460,6 @@ describe('provider group relay for shared users', () => {
       [signedOutProvider], 'shared-provider', () => allowed, kind, model, providerId, context,
     );
 
-  // Unit / PR #8475 review, provider-sharing.md §5.1: the real Host.open must reach group allocation
-  // and deliver a turn to M when O's own provider is signed out. Earlier relay fixtures returned a fixed
-  // provider ID and could not reproduce connected:false failing in resolveGuestProviderId before plan().
   it('starts and sends through a signed-out group computer using the real provider resolver', async () => {
     const env = setup({ owner: { resolveProvider: signedOutResolver() } });
     try {
@@ -398,13 +476,19 @@ describe('provider group relay for shared users', () => {
     }
   });
 
-  // PR #8475 follow-up: coordinator authorization also applies to ongoing model changes and forks.
-  // The startup regression alone never called these separate production paths with connected:false.
   it.each(['model', 'fork'] as const)('performs %s on the executor through a signed-out coordinator', async operation => {
     const env = setup({ owner: { resolveProvider: signedOutResolver() } });
     try {
       const { client, started } = await openAsGuest(env, GUEST_A, openPayload(SESSION));
       if (operation === 'model') {
+        await expect(client.call('requiresModelSwitchRebuild', ['not-shared', { contextWindowBudget: null }]))
+          .rejects.toThrow('REMOTE_AGENT_UNAVAILABLE');
+        await expect(client.call('requiresModelSwitchRebuild', ['claude-sonnet', {
+          providerId: 'shared-provider', contextWindowBudget: null,
+        }])).resolves.toBe(false);
+        expect(env.memberStarted.mini[0].modelProbes).toEqual([
+          ['claude-sonnet', { providerId: 'anthropic-2', contextWindowBudget: null }],
+        ]);
         await expect(client.call('setModel', ['not-shared', {}])).rejects.toThrow('REMOTE_AGENT_UNAVAILABLE');
         expect(env.memberStarted.mini[0].modelChanges).toHaveLength(0);
         await client.call('setModel', ['claude-sonnet', {}]);
@@ -450,7 +534,6 @@ describe('provider group relay for shared users', () => {
     }
   });
 
-  // The group preflight must not authorize local execution, assigned executions, other models or revoked access.
   it.each([
     ['local', {}, true, 'REMOTE_AGENT_PROVIDER_NOT_ALLOWED'],
     ['no-group', {}, true, 'REMOTE_AGENT_PROVIDER_NOT_ALLOWED'],
@@ -483,8 +566,6 @@ describe('provider group relay for shared users', () => {
     }
   });
 
-  // The member owner's deliberate disconnect must survive the intermediary and
-  // must not offer the guest another computer to undo that decision.
   it('forwards an intentional member disconnect without offering a group switch', async () => {
     const env = setup({ plans: [{ kind: 'member', ...MEMBER_MINI }] });
     const guest = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }));
@@ -516,9 +597,6 @@ describe('provider group relay for shared users', () => {
       expect(env.memberStarted.studio).toHaveLength(0);
     } finally { await env.owner.dispose(); await Promise.all(Object.values(env.members).map(member => member.dispose())); }
   });
-  // Unit regression for provider-sharing.md §3: first local work must reach the member with its push,
-  // before either poll batch can report hold. Existing relay cases did not carry this busy-state field.
-  // Real guest -> owner Host.handle -> member RunClient.push with JSON serialization on both hops.
   it('forwards the first local hold with the process startup reply to the group member', async () => {
     let forwarded: Record<string, unknown> | undefined;
     const env = setup({ intercept: async (_device, request, forward) => {
@@ -542,9 +620,6 @@ describe('provider group relay for shared users', () => {
     }
   });
 
-  // Review 4328897446, unit: the old three-host harness never exercised the
-  // original member's model restrictions at the executing computer. A allows
-  // only opus, while the executor offers opus and sonnet; revoke opus mid-run.
   it('projects the original member catalog and rechecks every child call across the relay', async () => {
     const allowed = new Set(['claude-opus']);
     const ledger = createProviderShareUsageStore(path.join(root, 'ratio-usage.json'));
@@ -626,9 +701,6 @@ describe('provider group relay for shared users', () => {
       } finally { await client.close('close', 'navigation'); }
     } finally { for (const host of [env.owner, ...Object.values(env.members)]) { await host.abortAll(); host.dispose(); } }
   });
-  // Unit regression for review 4328468761: existing three-computer tests stubbed
-  // the production binding. The real binder must start an owner-relayed guest,
-  // keep its isolated home/provider, and release the proxy token on close.
   it('starts and releases a same-account group relay through the production guest binder', async () => {
     const binder = createGuestProviderRouteBinder({
       readProviders: async () => [],
@@ -656,10 +728,7 @@ describe('provider group relay for shared users', () => {
     }
   });
 
-  // Public G -> O -> M handlers, with JSON serialization: a fork must remain pinned
-  // to its original member and preserve the guest ownership needed for another fork.
   it('forks and resumes on the original member without allocating another group member', async () => {
-    // The group owner need not have the member's harness installed.
     const env = setup({ owner: { isAgentAvailable: () => false } });
     const first = await openAsGuest(env, GUEST_A, openPayload(SESSION));
     const request = { op: 'fork', sourceSessionId: SESSION, newSessionId: 'child-task',
@@ -676,8 +745,6 @@ describe('provider group relay for shared users', () => {
     expect(env.relay.plan).toHaveBeenCalledTimes(1);
     await resumed.client.close('close', 'navigation');
   });
-  // The guest cannot see or fix the member computer: a member whose agent went away
-  // before the fork must surface as the neutral unavailable error, not "install it there".
   it('masks a member whose agent became unavailable before a guest fork', async () => {
     let available = true;
     const env = setup({ mini: { isAgentAvailable: () => available } });
@@ -697,7 +764,6 @@ describe('provider group relay for shared users', () => {
     expect(input.guest).toBe(true);
     expect(input.guestProvider?.providerId).toBe('anthropic-2');
     expect(input.options.providerId).toBe('anthropic-2');
-    // 组内电脑上的任务 id 按受邀者派生，不是受邀者原来的 id。
     expect(input.hostSessionId).not.toBe(hostSessionIdFor(OWNER_DEVICE, SESSION));
     expect(input.guestHome).toContain(path.join('mini', 'guest-homes'));
     expect(started.id).toBe(`sdk-mini-${input.hostSessionId}`);
@@ -707,7 +773,6 @@ describe('provider group relay for shared users', () => {
     await client.close('close', 'navigation');
   });
 
-  // #6420: the relay must retain the member's task/relay receipt, not just restage its bytes.
   it('carries the upstream artifact identity and clear generation through the provider-group relay', async () => {
     let finishPreparation!: () => void;
     const waiting = new Promise<void>((resolve) => { finishPreparation = resolve; });
@@ -772,14 +837,21 @@ describe('provider group relay for shared users', () => {
     expect(env.memberStarted.studio).toHaveLength(1);
     expect(env.relay.noteStartFailure).toHaveBeenCalledWith('shared-provider', MEMBER_MINI, expect.any(Error), 'claude-opus');
     expect(env.relay.plan).toHaveBeenLastCalledWith(expect.objectContaining({ exclude: new Set([MEMBER_MINI.memberKey]) }));
+    const archive = { op: 'worker-archive', sessionId: relaySessionIdFor(GUEST_A, SESSION) };
+    await expect(env.owner.handle(GUEST_A, { ...archive, sessionId: SESSION })).rejects.toThrow(/cannot be confirmed/);
+    await expect(env.members.mini.handle(OWNER_DEVICE, archive)).rejects.toThrow(/cannot be confirmed/);
     await client.close('close', 'navigation');
+    const successor = runId();
+    await env.members.mini.handle(OWNER_DEVICE, { op: 'open', runId: successor, agentKind: 'claude-code',
+      payload: { json: openPayload(archive.sessionId) } });
+    await waitForStarted(env.members.mini, OWNER_DEVICE, successor);
+    await expect(env.members.mini.handle(OWNER_DEVICE, { ...archive, runId: successor })).resolves.toMatchObject({ runtimeClosed: true });
   });
 
   it('moves on to the next computer when this computer was picked but its agent does not start', async () => {
     const env = setup({ owner: { failStart: true }, plans: [{ kind: 'local' }, { kind: 'member', ...MEMBER_MINI }] });
     const { client } = await openAsGuest(env, GUEST_A, openPayload(SESSION));
     expect(env.memberStarted.mini).toHaveLength(1);
-    // 与组内电脑接不下同一个判定；换下一台时不再回到本机这一台。
     expect(env.relay.noteStartFailure).toHaveBeenCalledWith('shared-provider', expect.objectContaining({ memberKey: 'local' }), expect.any(Error), 'claude-opus');
     expect(env.relay.plan).toHaveBeenLastCalledWith(expect.objectContaining({ exclude: new Set(['local']) }));
     await client.close('close', 'navigation');
@@ -823,6 +895,15 @@ describe('provider group relay for shared users', () => {
 
     const none = setup({ plans: [{ kind: 'unavailable' }] });
     await expect(openAsGuest(none, GUEST_A, openPayload(SESSION))).rejects.toThrow(/REMOTE_AGENT_UNAVAILABLE/);
+
+    const unavailable = setup({ plans: [
+      { kind: 'unavailable', full: true },
+      { kind: 'unavailable', usageLimit: { resetAtMs: 1794978600000 } },
+    ] });
+    await expect(openAsGuest(unavailable, GUEST_A, openPayload(SESSION))).rejects.toThrow('[REMOTE_AGENT_GROUP_FULL]');
+    await expect(openAsGuest(unavailable, GUEST_B, openPayload(SESSION)))
+      .rejects.toThrow(/^\[REMOTE_AGENT_GROUP_USAGE_LIMIT\].*resets_at: 1794978600000$/);
+    expect(unavailable.ownerStarted).toHaveLength(0);
   });
 
   it('asks the computer to forget a removed shared user, and the computer clears only that user', async () => {
@@ -837,15 +918,12 @@ describe('provider group relay for shared users', () => {
     expect(fs.existsSync(homeA)).toBe(false);
     expect(env.relay.forget).toHaveBeenCalledWith('mini', relayKeyFor(GUEST_A));
     expect(fs.existsSync(homeB)).toBe(true);
-    // 另一个控制端拿着同一个 relay 键也清不掉别人的。
     await env.members.mini.handle('someone-else', { op: 'forget', relay: relayKeyFor(GUEST_B) });
     expect(fs.existsSync(homeB)).toBe(true);
     await b.client.close('close', 'navigation');
     void a;
   });
 
-  // Unit / real host.handle: service-only tests cannot prove old O history
-  // bypasses allocation or that accepted fallback reaches the durable handoff.
   it('locates only for guests, preserves legacy O tasks, and claims a fresh fallback', async () => {
     const started: Started[] = [];
     const locate = vi.fn(async () => null);
@@ -877,7 +955,6 @@ describe('provider group relay for shared users', () => {
       host = makeHost();
       expect(await host.handle(GUEST_A, request)).toBeNull();
       expect(allocate).not.toHaveBeenCalled();
-      // Equal task IDs under a different guest have their own route namespace.
       expect(await host.handle(GUEST_B, request)).toMatchObject({ deviceId: 'member' });
       expect(allocate).toHaveBeenCalledTimes(1);
     } finally {
@@ -886,8 +963,6 @@ describe('provider group relay for shared users', () => {
     }
   });
 
-  // Direct G→M has no relay key. The production host entry must persist O's
-  // authenticated grant before allowing a later, idempotent deletion (unit tier).
   it('forgets only the direct guest delegated by this owner, including after the lease is gone', async () => {
     const started: Started[] = [];
     const purge = vi.fn(async () => undefined);
@@ -943,8 +1018,6 @@ describe('provider group relay for shared users', () => {
       const directAttachments = path.join(base, 'attachments', peerHash, directRunId);
       const relayWorkspace = path.join(base, 'workspaces', peerHash, hostSessionIdFor(relayScope, 'task-relay'));
       const relayAttachments = path.join(base, 'attachments', peerHash, relayRunId);
-      // A restarted M has no live Run to clean. Recreate failed shutdown
-      // residue under the real on-disk layout, alongside same-peer relay data.
       host.dispose();
       await waitFor(() => !fs.existsSync(directWorkspace) && !fs.existsSync(relayWorkspace)
         && !fs.existsSync(directAttachments) && !fs.existsSync(relayAttachments));
@@ -956,7 +1029,7 @@ describe('provider group relay for shared users', () => {
         guestDeviceId: 'guest-pc', forgetId: '22222222-2222-4222-8222-222222222222', cleanupEpoch: 1 } };
       await expect(host.handle('other-owner', forget)).rejects.toThrow('REMOTE_AGENT_INVALID');
       await expect(host.handle(peer, forget)).rejects.toThrow('REMOTE_AGENT_INVALID');
-      ownerGeneration = 2; // same account, a newer app-session generation
+      ownerGeneration = 2;
       await host.handle(OWNER_DEVICE, forget);
       expect(purge).toHaveBeenCalledTimes(1);
       expect(fs.existsSync(directHome)).toBe(false);
@@ -968,9 +1041,8 @@ describe('provider group relay for shared users', () => {
       expect(fs.existsSync(relayAttachments)).toBe(true);
       expect(purge).toHaveBeenCalledWith(expect.arrayContaining([hostSessionIdFor(peer, 'task-direct')]),
         expect.arrayContaining([expect.stringContaining('sdk-direct-member')]));
-      await host.handle(OWNER_DEVICE, forget); // lost ACK: no second purge
+      await host.handle(OWNER_DEVICE, forget);
       expect(purge).toHaveBeenCalledTimes(1);
-      // A delayed old deletion can arrive after the same member rejoins on M.
       await host.handle(OWNER_DEVICE, grant('share-a', 'member-a', 'guest-pc', 2, 'task-new'));
       await open(peer, 'task-new');
       await waitFor(() => started.length === 4);
@@ -983,12 +1055,6 @@ describe('provider group relay for shared users', () => {
     }
   });
 
-  // Unit / real host.handle + disk index: transcript-failure tests did not fail
-  // the tombstone's atomic rename. A failed rename followed by the same forget
-  // ID must keep rejecting (O keeps it pending), then survive retry and restart
-  // with no old native IDs (provider-sharing-direct-execution, deletion rules).
-  // CI #41004717568 exhausted the setup poll's 3s deadline before exercising
-  // forget. Await the real index rename instead; keep disk assertions and EIO injection.
   it('acknowledges a repeated direct forget only after its tombstone is durable', async () => {
     const started: Started[] = [];
     const peer = providerShareGuestPeer('share-durable', 'member-durable', 'guest-pc');
@@ -1072,7 +1138,7 @@ describe('provider group relay for shared users', () => {
       await newNativeIdWritten;
       expect(started).toHaveLength(2);
       expect(readRecord().nativeIds).toHaveLength(1);
-      await forget(); // old epoch must not delete the newly granted task
+      await forget();
       expect(readRecord().cleanupEpoch).toBe(2);
       expect(readRecord().nativeIds).toEqual([`sdk-direct-forget-durable-${started[1].input.hostSessionId}`]);
       expect(fs.existsSync(started[1].input.guestHome!)).toBe(true);
@@ -1083,9 +1149,398 @@ describe('provider group relay for shared users', () => {
     }
   });
 
-  // Host.handle regression (unit): sequential forget coverage missed F1/F2
-  // sharing an ID while F1 is still deleting transcripts. An early F2 ACK let
-  // a new epoch open before F1 overwrote its native IDs and cleanup epoch.
+  it.each([false, true])('joins pending allocation retries without consuming other guests admission (failure=%s)', async failFirst => {
+    let enter!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>(resolve => { enter = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const peer = providerShareGuestPeer('share', 'member', 'guest');
+    const other = providerShareGuestPeer('share', 'member', 'other-guest');
+    const allocation = { deviceId: 'executor', generation: '11111111-1111-4111-8111-111111111111', leaseDurationMs: 60_000 };
+    let firstAttempt = true;
+    const allocate = vi.fn(async (controller: string) => {
+      if (controller === peer && firstAttempt) {
+        firstAttempt = false;
+        enter(); await gate;
+        if (failFirst) throw new Error('authorization unavailable');
+      }
+      return allocation;
+    });
+    const host = fakeAgentHost('allocate-queue', [], { trust: () => 'guest', directGuestExecution: {
+      ownerScope: () => 'owner', allocate, status() {}, release: async () => {},
+      switch: async () => ({}), usage() {}, delegate: async () => false, forget: () => false,
+      sessionAllowed: () => true, sessionDelegated: () => true,
+    } });
+    const request = { op: 'allocate', sessionId: 'task', agentKind: 'codex', model: 'model' };
+    const head = Promise.allSettled([host.handle(peer, request)]);
+    let duplicates: Promise<PromiseSettledResult<unknown>[]> | undefined;
+    try {
+      await entered;
+      duplicates = Promise.allSettled(Array.from({ length: 255 }, () => host.handle(peer, request)));
+      await expect(host.handle(other, request)).resolves.toEqual({ ...allocation, directStatusBatch: true });
+      release();
+      const results = [...await head, ...await duplicates];
+      expect(results.every(result => result.status === (failFirst ? 'rejected' : 'fulfilled'))).toBe(true);
+      if (!failFirst) expect(results.every(result => result.status === 'fulfilled'
+        && JSON.stringify(result.value) === JSON.stringify({ ...allocation, directStatusBatch: true }))).toBe(true);
+      expect(allocate).toHaveBeenCalledTimes(2);
+      await expect(host.handle(peer, request)).resolves.toEqual({ ...allocation, directStatusBatch: true });
+      expect(allocate).toHaveBeenCalledTimes(3);
+    } finally { release(); await head; await duplicates; await host.dispose(); }
+  });
+
+  it('does not join an allocation across changed arguments, a revocation or an account change', async () => {
+    let enter!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>(resolve => { enter = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const peer = providerShareGuestPeer('share', 'member', 'guest');
+    const order: string[] = [];
+    let first = true;
+    let ownerScope = 'owner';
+    const host = fakeAgentHost('allocate-mutations', [], { trust: controller => controller === OWNER_DEVICE ? 'owner' : 'guest',
+      directGuestExecution: {
+        ownerScope: () => ownerScope,
+        allocate: async (_controller, request) => {
+          if (first) { first = false; enter(); await gate; }
+          order.push(`allocate:${request.model}`);
+          return null;
+        },
+        status() {}, release: async () => {}, switch: async () => ({}), usage() {}, forget: () => false,
+        delegate: async () => { order.push('revoke'); return false; },
+        sessionAllowed: () => true, sessionDelegated: () => true,
+      },
+    });
+    const request = { op: 'allocate', sessionId: 'task', agentKind: 'codex', model: 'model' };
+    const head = host.handle(peer, request);
+    let waiting: Promise<unknown[]> | undefined;
+    try {
+      await entered;
+      waiting = Promise.all([
+        host.handle(peer, { ...request, model: 'other-model' }),
+        host.handle(peer, request),
+        host.handle(OWNER_DEVICE, { op: 'delegate', action: 'revoke', shareId: 'share', memberId: 'member',
+          guestDeviceId: 'guest', providerId: 'provider', model: 'model', sessionId: 'task',
+          generation: '11111111-1111-4111-8111-111111111111' }),
+        host.handle(peer, request),
+      ]);
+      release(); await head; await waiting;
+      expect(order).toEqual(['allocate:model', 'allocate:other-model', 'allocate:model', 'revoke', 'allocate:model']);
+      first = true;
+      const old = Promise.allSettled([host.handle(peer, request)]);
+      ownerScope = 'another-owner';
+      await expect(host.handle(peer, request)).resolves.toBeNull();
+      expect(await old).toEqual([expect.objectContaining({ status: 'rejected' })]);
+    } finally { release(); await head; await waiting; await host.dispose(); }
+  });
+
+  it.each(['allocate', 'revoke', 'forget'] as const)('does not join a queued %s from an older owner generation', async kind => {
+    let enter!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>(resolve => { enter = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const peer = providerShareGuestPeer('share', 'member', 'guest');
+    let generation = 1;
+    const mutate = vi.fn();
+    const host = fakeAgentHost(`generation-${kind}`, [], {
+      trust: controller => controller === OWNER_DEVICE ? 'owner' : 'guest',
+      captureOwner: () => ({ generation }),
+      isOwnerCurrent: captured => (captured as { generation: number }).generation === generation,
+      directGuestExecution: {
+        ownerScope: () => 'same-account',
+        allocate: async (_controller, request) => {
+          if (request.model === 'blocked') { enter(); await gate; }
+          else mutate();
+          return null;
+        },
+        delegate: async () => { mutate(); return false; },
+        forget: () => { mutate(); return false; },
+        status() {}, release: async () => {}, switch: async () => ({}), usage() {},
+        sessionAllowed: () => true, sessionDelegated: () => false,
+      },
+    });
+    const allocate = { op: 'allocate', sessionId: 'task', agentKind: 'claude-code', model: 'claude-opus' };
+    const request = kind === 'allocate' ? allocate : kind === 'revoke'
+      ? { op: 'delegate', action: 'revoke', shareId: 'share', memberId: 'member', guestDeviceId: 'guest',
+        sessionId: 'task', providerId: 'provider', model: 'claude-opus', generation: '11111111-1111-4111-8111-111111111111' }
+      : { op: 'forget', directGuest: { shareId: 'share', memberId: 'member', guestDeviceId: 'guest',
+        forgetId: '22222222-2222-4222-8222-222222222222', cleanupEpoch: 1 } };
+    const controller = kind === 'allocate' ? peer : OWNER_DEVICE;
+    const head = host.handle(peer, { ...allocate, model: 'blocked' });
+    let old: Promise<PromiseSettledResult<unknown>[]> | undefined;
+    let current: Promise<PromiseSettledResult<unknown>[]> | undefined;
+    try {
+      await entered;
+      old = Promise.allSettled([host.handle(controller, request)]);
+      generation += 1;
+      current = Promise.allSettled([host.handle(controller, request), host.handle(controller, request)]);
+      release(); await head;
+      expect(await old).toEqual([expect.objectContaining({ status: 'rejected', reason: expect.objectContaining({
+        message: expect.stringContaining('direct guest account changed'),
+      }) })]);
+      expect((await current).map(result => result.status)).toEqual(['fulfilled', 'fulfilled']);
+      expect(mutate).toHaveBeenCalledTimes(1);
+      await host.handle(controller, request);
+      expect(mutate).toHaveBeenCalledTimes(2);
+    } finally { release(); await head; await old; await current; await host.abortAll(); await host.dispose(); }
+  });
+
+  it.each(['inline', 'uploaded', 'invalid-upload'] as const)('reserves a preparing %s open before another allocation', async mode => {
+    let enter!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>(resolve => { enter = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const peer = providerShareGuestPeer('share', 'member', 'guest');
+    const order: string[] = [];
+    let allocations = 0;
+    const host = fakeAgentHost(`allocate-open-${mode}`, [], { trust: () => 'guest', directGuestExecution: {
+      ownerScope: () => 'owner',
+      allocate: async () => {
+        const attempt = ++allocations;
+        if (attempt === 1) { enter(); await gate; }
+        order.push(`allocate:${attempt}`);
+        return null;
+      },
+      acceptDelegated: async () => { order.push('open'); },
+      status() {}, release: async () => {}, switch: async () => ({}), usage() {},
+      delegate: async () => false, forget: () => false,
+      sessionAllowed: () => true, sessionDelegated: () => true,
+    } });
+    const uploadId = '33333333-3333-4333-8333-333333333333';
+    const input = openPayload('task');
+    const bytes = mode === 'invalid-upload' ? Buffer.from('invalid gzip') : gzipSync(Buffer.from(JSON.stringify(input)));
+    if (mode !== 'inline') await host.handle(peer, { op: 'upload', uploadId, index: 0, data: bytes.toString('base64') });
+    const request = { op: 'allocate', sessionId: 'task', agentKind: 'claude-code', model: 'claude-opus' };
+    const head = host.handle(peer, request);
+    let opening: Promise<PromiseSettledResult<unknown>[]> | undefined;
+    let next: Promise<unknown> | undefined;
+    try {
+      await entered;
+      opening = Promise.allSettled([host.handle(peer, { op: 'open', runId: runId(), agentKind: 'claude-code',
+        payload: mode === 'inline' ? { json: input } : { uploadId, chunks: 1, bytes: bytes.length } })]);
+      next = host.handle(peer, request);
+      release(); await head; await next;
+      const [opened] = await opening;
+      expect(opened.status).toBe(mode === 'invalid-upload' ? 'rejected' : 'fulfilled');
+      expect(order).toEqual(mode === 'invalid-upload' ? ['allocate:1', 'allocate:2'] : ['allocate:1', 'open', 'allocate:2']);
+    } finally { release(); await head; await next; await opening; await host.abortAll(); await host.dispose(); }
+  });
+
+  it('keeps a decoded relay open out of the direct allocation critical section', async () => {
+    let enter!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>(resolve => { enter = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const peer = providerShareGuestPeer('share', 'member', 'guest');
+    const host = fakeAgentHost('allocate-relay-boundary', [], {
+      trust: () => 'guest',
+      resolveProvider: async () => { enter(); await gate; return 'shared-provider'; },
+      directGuestExecution: {
+        ownerScope: () => 'owner', allocate: async () => null, status() {}, release: async () => {},
+        switch: async () => ({}), usage() {}, delegate: async () => false, forget: () => false,
+        sessionAllowed: () => true, sessionDelegated: () => false,
+      },
+    });
+    const opening = host.handle(peer, { op: 'open', runId: runId(), agentKind: 'claude-code',
+      payload: { json: openPayload('relay-task', { relay: relayKeyFor(GUEST_A) }) } });
+    try {
+      await entered;
+      await expect(host.handle(peer, { op: 'allocate', sessionId: 'direct-task', agentKind: 'claude-code', model: 'claude-opus' })).resolves.toBeNull();
+    } finally { release(); await opening; await host.abortAll(); await host.dispose(); }
+  });
+
+  it.each(['gzip', 'json'] as const)('retires failed %s preparations while a prior mutation is still running', async mode => {
+    let enter!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>(resolve => { enter = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const peer = providerShareGuestPeer('share', 'member', 'guest');
+    const other = providerShareGuestPeer('share', 'member', 'other');
+    const host = fakeAgentHost(`failed-preparation-${mode}`, [], { trust: () => 'guest', directGuestExecution: {
+      ownerScope: () => 'owner',
+      allocate: async controller => { if (controller === peer) { enter(); await gate; } return null; },
+      status() {}, release: async () => {}, switch: async () => ({}), usage() {},
+      delegate: async () => false, forget: () => false,
+      sessionAllowed: () => true, sessionDelegated: () => false,
+    } });
+    const request = { op: 'allocate', sessionId: 'task', agentKind: 'claude-code', model: 'claude-opus' };
+    const head = host.handle(peer, request);
+    const uploadId = '33333333-3333-4333-8333-333333333333';
+    const bytes = mode === 'gzip' ? Buffer.from('invalid gzip') : gzipSync(Buffer.from('{'));
+    try {
+      await entered;
+      for (let i = 0; i < 255; i++) {
+        await host.handle(peer, { op: 'upload', uploadId, index: 0, data: bytes.toString('base64') });
+        await expect(host.handle(peer, { op: 'open', runId: runId(), agentKind: 'claude-code',
+          payload: { uploadId, chunks: 1, bytes: bytes.length } })).rejects.toThrow();
+      }
+      await expect(host.handle(other, request)).resolves.toBeNull();
+    } finally { release(); await head; await host.abortAll(); await host.dispose(); }
+  });
+
+  it('fences allocation receipts when a relay open bypasses the full direct queue', async () => {
+    let enter!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>(resolve => { enter = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const peer = providerShareGuestPeer('share', 'member', 'guest');
+    const other = providerShareGuestPeer('share', 'member', 'other');
+    let first = true;
+    const allocate = vi.fn(async (controller: string) => {
+      if (first) { first = false; enter(); await gate; }
+      else if (controller === other) await gate;
+      return null;
+    });
+    const warn = vi.fn();
+    const host = fakeAgentHost('full-relay-boundary', [], { trust: () => 'guest', log: { info: vi.fn(), warn }, directGuestExecution: {
+      ownerScope: () => 'owner', allocate, status() {}, release: async () => {}, switch: async () => ({}), usage() {},
+      delegate: async () => false, forget: () => false,
+      sessionAllowed: () => true, sessionDelegated: () => false,
+    } });
+    const request = { op: 'allocate', sessionId: 'task', agentKind: 'claude-code', model: 'claude-opus' };
+    const head = host.handle(peer, request);
+    let fillers: Promise<unknown[]> | undefined;
+    let later: Promise<PromiseSettledResult<unknown>[]> | undefined;
+    try {
+      await entered;
+      fillers = Promise.all(Array.from({ length: MAX_DIRECT_GUEST_OPERATIONS - 1 }, (_, i) => host.handle(other, { ...request, sessionId: `queued-${i}` })));
+      const uploadId = '33333333-3333-4333-8333-333333333333';
+      const bytes = Buffer.from('invalid gzip');
+      await host.handle(peer, { op: 'upload', uploadId, index: 0, data: bytes.toString('base64') });
+      await expect(host.handle(peer, { op: 'open', runId: runId(), agentKind: 'claude-code',
+        payload: { uploadId, chunks: 1, bytes: bytes.length } })).rejects.toThrow();
+      await host.handle(peer, { op: 'open', runId: runId(), agentKind: 'claude-code',
+        payload: { json: openPayload('relay-task', { relay: relayKeyFor(GUEST_A) }) } });
+      later = Promise.allSettled([host.handle(peer, request), host.handle(peer, { ...request, sessionId: 'task-2' })]);
+      release(); await head; await fillers;
+      expect(await later).toEqual([
+        expect.objectContaining({ status: 'rejected', reason: expect.objectContaining({
+          message: expect.stringContaining('too many pending shared task operations'),
+        }) }),
+        expect.objectContaining({ status: 'rejected', reason: expect.objectContaining({
+          message: expect.stringContaining('too many pending shared task operations'),
+        }) }),
+      ]);
+      const queueWarns = warn.mock.calls.filter(([msg]) => msg === 'remote agent direct guest operation queue is full');
+      expect(queueWarns).toHaveLength(1);
+      expect(queueWarns[0][1]).toEqual({
+        stage: 'queue',
+        reason: 'capacity',
+        activeCount: MAX_DIRECT_GUEST_OPERATIONS,
+        queueCount: 2,
+        limit: MAX_DIRECT_GUEST_OPERATIONS,
+        suppressed: 0,
+      });
+      await expect(host.handle(peer, request)).resolves.toBeNull();
+      expect(allocate).toHaveBeenCalledTimes(MAX_DIRECT_GUEST_OPERATIONS + 1);
+    } finally { release(); await head; await fillers; await later; await host.abortAll(); await host.dispose(); }
+  });
+
+  it.each(['direct-release', 'direct-switch', 'standby-prepare'] as const)(
+    'does not borrow an allocation receipt across a service-serialized %s', async op => {
+      let enter!: () => void;
+      let release!: () => void;
+      const entered = new Promise<void>(resolve => { enter = resolve; });
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      const peer = providerShareGuestPeer('share', 'member', 'guest');
+      let first = true;
+      const allocate = vi.fn(async () => { if (first) { first = false; enter(); await gate; } return null; });
+      const host = fakeAgentHost(`allocate-${op}`, [], { trust: () => 'guest', directGuestExecution: {
+        ownerScope: () => 'owner', allocate, status() {}, release: async () => {},
+        switch: async () => ({}), usage() {}, delegate: async () => false, forget: () => false,
+        sessionAllowed: () => true, sessionDelegated: () => false,
+      } });
+      const request = { op: 'allocate', sessionId: '22222222-2222-4222-8222-222222222222', agentKind: 'codex', model: 'model' };
+      const head = host.handle(peer, request);
+      let waiting: Promise<unknown[]> | undefined;
+      try {
+        await entered;
+        waiting = Promise.all([
+          host.handle(peer, { ...request, op, generation: '11111111-1111-4111-8111-111111111111' }),
+          host.handle(peer, request),
+        ]);
+        release(); await head; await waiting;
+        expect(allocate).toHaveBeenCalledTimes(op === 'standby-prepare' ? 3 : 2);
+      } finally { release(); await head; await waiting; await host.dispose(); }
+    });
+
+  it.each([false, true])('coalesces pending revocation retries without consuming other peers admission (failure=%s)', async failFirst => {
+    let release!: () => void;
+    let enter!: () => void;
+    const entered = new Promise<void>(resolve => { enter = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let firstAttempt = true;
+    const delegate = vi.fn(async (_owner: string, request: { sessionId: string }) => {
+      if (request.sessionId === 'blocked' && firstAttempt) {
+        firstAttempt = false;
+        enter(); await gate;
+        if (failFirst) throw new Error('native cleanup failed');
+      }
+      return false;
+    });
+    const host = fakeAgentHost('revoke-queue', [], { trust: () => 'owner', directGuestExecution: {
+      ownerScope: () => 'owner', allocate: async () => null, status() {}, release: async () => {},
+      switch: async () => ({}), usage() {}, delegate, forget: () => false,
+      sessionAllowed: () => true, sessionDelegated: () => true,
+    } });
+    const revoke = { op: 'delegate', action: 'revoke', shareId: 'share', memberId: 'member', guestDeviceId: 'guest',
+      providerId: 'provider', model: 'model', sessionId: 'blocked', generation: '11111111-1111-4111-8111-111111111111' };
+    const first = host.handle(OWNER_DEVICE, revoke);
+    const firstResult = Promise.allSettled([first]);
+    let duplicates: Promise<PromiseSettledResult<unknown>[]> | undefined;
+    try {
+      await entered;
+      duplicates = Promise.allSettled(Array.from({ length: 255 }, () => host.handle(OWNER_DEVICE, revoke)));
+      await expect(host.handle(OWNER_DEVICE, { ...revoke, guestDeviceId: 'other-guest', sessionId: 'other-task' })).resolves.toEqual({});
+      release();
+      const results = [...await firstResult, ...await duplicates];
+      expect(results.every(result => result.status === (failFirst ? 'rejected' : 'fulfilled'))).toBe(true);
+      expect(delegate).toHaveBeenCalledTimes(2);
+      await expect(host.handle(OWNER_DEVICE, revoke)).resolves.toEqual({});
+      expect(delegate).toHaveBeenCalledTimes(3);
+    } finally { release(); await firstResult; await duplicates; await host.dispose(); }
+  });
+
+  it('keeps later revocations behind a grant and never shares another owners acknowledgment', async () => {
+    let release!: () => void;
+    let enter!: () => void;
+    const entered = new Promise<void>(resolve => { enter = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const leases = new Set(['blocked']);
+    let first = true;
+    const host = fakeAgentHost('revoke-grant-queue', [], { trust: () => 'owner', directGuestExecution: {
+      ownerScope: () => 'owner', allocate: async () => null, status() {}, release: async () => {},
+      switch: async () => ({}), usage() {}, forget: () => false,
+      sessionAllowed: () => true, sessionDelegated: () => true,
+      delegate: async (owner, request) => {
+        if (owner !== OWNER_DEVICE) throw new Error('foreign owner');
+        if (first) { first = false; enter(); await gate; }
+        if (request.action === 'revoke') leases.delete(request.sessionId);
+        else leases.add(request.sessionId);
+        return false;
+      },
+    } });
+    const request = { op: 'delegate', action: 'revoke', shareId: 'share', memberId: 'member', guestDeviceId: 'guest',
+      providerId: 'provider', model: 'model', sessionId: 'blocked', generation: '11111111-1111-4111-8111-111111111111' };
+    const head = host.handle(OWNER_DEVICE, request);
+    let result: Promise<PromiseSettledResult<unknown>[]> | undefined;
+    try {
+      await entered;
+      result = Promise.allSettled([
+        host.handle(OWNER_DEVICE, { ...request, action: 'grant' }),
+        host.handle(OWNER_DEVICE, request),
+        host.handle('other-owner', request),
+      ]);
+      release();
+      await head;
+      expect(await result).toEqual([
+        { status: 'fulfilled', value: {} }, { status: 'fulfilled', value: {} },
+        expect.objectContaining({ status: 'rejected', reason: expect.objectContaining({ message: 'foreign owner' }) }),
+      ]);
+      expect(leases.size).toBe(0);
+    } finally { release(); await head; await result; await host.dispose(); }
+  });
+
   it.each([false, true])('joins duplicate direct forgets until cleanup settles (failure=%s)', async (failFirst) => {
     const started: Started[] = [];
     const peer = providerShareGuestPeer('share-race', 'member-race', 'guest-pc');
@@ -1138,8 +1593,6 @@ describe('provider group relay for shared users', () => {
         await grant('new-task', 2);
         await open('new-task', newRunId);
       }, () => undefined);
-      // Give the duplicate real file I/O a short scheduling window. F1 is held
-      // by an explicit barrier; no wall-clock timeout releases the deletion.
       await new Promise((resolve) => setTimeout(resolve, 30));
       const earlyResults = [...results];
       releasePurge();
@@ -1148,7 +1601,6 @@ describe('provider group relay for shared users', () => {
       expect(results.sort()).toEqual(failFirst ? ['F1:failed', 'F2:failed'] : ['F1:ok', 'F2:ok']);
       expect(purge).toHaveBeenCalledTimes(1);
       if (failFirst) {
-        // Failed cleanup must release its queue and dedupe entry for retry.
         await host.handle(OWNER_DEVICE, forget);
         await grant('new-task', 2);
         await open('new-task', newRunId);
@@ -1158,7 +1610,6 @@ describe('provider group relay for shared users', () => {
       const session = started[1].input;
       const indexFile = path.join(root, 'direct-forget-race', 'guest-sessions.json');
       await waitFor(() => fs.readFileSync(indexFile, 'utf8').includes(`sdk-direct-forget-race-${session.hostSessionId}`));
-      // Also reject a delayed older epoch with a different ID, after persistence.
       await host.handle(OWNER_DEVICE, { ...forget, directGuest: { ...forget.directGuest,
         forgetId: '33333333-3333-4333-8333-333333333333' } });
       const records = JSON.parse(fs.readFileSync(indexFile, 'utf8')) as Record<string,
@@ -1174,8 +1625,6 @@ describe('provider group relay for shared users', () => {
     }
   });
 
-  // Unit, #7783 integration: per-task revocation with an authorized sibling
-  // used to return missing, which restart recovery interpreted as a lost process.
   it('ends a revoked direct task without exposing its buffer or restarting it', async () => {
     const started: Started[] = [];
     const sessions = new Set(['revoked', 'sibling']);
@@ -1209,8 +1658,6 @@ describe('provider group relay for shared users', () => {
     } finally { host.dispose(); }
   });
 
-  // Unit: shutdown must publish a busy boundary before waiting for a direct
-  // native startup; disposal must still drain that startup's late writes.
   it('drains a direct startup after publishing the shutdown boundary', async () => {
     const started: Started[] = [];
     let release!: () => void;
@@ -1241,9 +1688,6 @@ describe('provider group relay for shared users', () => {
     } finally { release(); host.dispose(); }
   });
 
-  // Host.handle(open/forget/delegate), unit: forgetting during native startup
-  // must drain its late file writes before a newer grant/open. Sequential tests
-  // miss this; a same-peer relay and poll must still progress while it drains.
   it('drains direct startup before forgetting and queues a newer grant/open without blocking relay or poll', async () => {
     const started: Started[] = [];
     const peer = providerShareGuestPeer('share-start', 'member-start', 'guest-pc');
@@ -1262,8 +1706,6 @@ describe('provider group relay for shared users', () => {
         if (input.hostSessionId !== oldSessionId) return;
         enteredStart();
         await barrier;
-        // A native startup already in progress may still create its files
-        // after finishRun has marked the Run closing.
         fs.mkdirSync(input.guestHome!, { recursive: true });
         fs.writeFileSync(path.join(input.guestHome!, 'late-native.txt'), 'old history');
       },
@@ -1338,6 +1780,27 @@ describe('provider group relay for shared users', () => {
     }
   });
 
+  it('retires the cached Worker receipt when a same-account controller opens a shared route', async () => {
+    const member = fakeAgentHost('member', [], { trust: () => 'owner' });
+    const target = { op: 'worker-archive', sessionId: 'worker' };
+    const open = async (id: string, extra = {}) => {
+      await member.handle(OWNER_DEVICE, { op: 'open', runId: id, agentKind: 'claude-code',
+        payload: { json: openPayload(target.sessionId, extra) } });
+      await waitForStarted(member, OWNER_DEVICE, id);
+    };
+    try {
+      const native = runId();
+      await open(native);
+      await expect(member.handle(OWNER_DEVICE, { ...target, runId: native })).resolves.toMatchObject({ runtimeClosed: true });
+      const shared = runId();
+      await open(shared, { relay: relayKeyFor(GUEST_A), groupAssigned: true });
+      await expect(member.handle(OWNER_DEVICE, target)).rejects.toThrow(/cannot be confirmed/);
+      await member.handle(OWNER_DEVICE, { op: 'close', runId: shared, mode: 'close', reason: 'navigation' });
+      await expect(member.handle(OWNER_DEVICE, { ...target, runId: native })).rejects.toThrow(/cannot be confirmed/);
+      await expect(member.handle(OWNER_DEVICE, target)).rejects.toThrow(/cannot be confirmed/);
+    } finally { await member.dispose(); }
+  });
+
   it('runs a relayed task from a same-account computer as a shared user, never with owner trust', async () => {
     const started: Started[] = [];
     const member = fakeAgentHost('member', started, { trust: () => 'owner' });
@@ -1353,7 +1816,6 @@ describe('provider group relay for shared users', () => {
     expect(started[0].input.guest).toBe(true);
     expect(started[0].input.hostSessionId).toBe(hostSessionIdFor(`${OWNER_DEVICE}\0relay:${relayKeyFor(GUEST_A)}`, 'relayed'));
     expect(started[0].input.hostSessionId).not.toBe(hostSessionIdFor(`${GUEST_A}\0relay:${relayKeyFor(GUEST_A)}`, 'relayed'));
-    // 被中转的任务不能凭 id 接上这台主人自己的会话。
     await expect(new RemoteAgentRunClient(runId(), poller, {
       onEvent: () => undefined,
       onState: () => undefined,
@@ -1383,9 +1845,6 @@ describe('provider group relay for shared users', () => {
     }
   });
 
-  // Direct routing regression (provider-sharing-direct-execution.md): Host.handle(open)
-  // must use M's server-checked task grant. Earlier cases all supplied groupAssigned,
-  // so a G omitting that untrusted hint made M forward to its own group (unit tier).
   it('runs a delegated guest locally when G omits groupAssigned while ordinary guests still use the group', async () => {
     const env = setup();
     const started: Started[] = [];
@@ -1400,7 +1859,6 @@ describe('provider group relay for shared users', () => {
         ownerScope: () => 'account-one',
         allocate: async () => null, status: () => undefined, release: async () => undefined,
         switch: async () => ({}),
-        // Production sessionAllowed also permits an ordinary guest with no lease.
         sessionAllowed: () => true,
         sessionDelegated: (controller, sessionId) => delegated.has(grantKey(controller, sessionId)),
         usage: () => undefined,
@@ -1451,9 +1909,6 @@ describe('provider group relay: starting, load and cleanup', () => {
     await client.close('close', 'navigation');
   });
 
-  // Unit: Host.handle(open) must release a reserved group slot if final admission throws.
-  // Regression #7666/r4398894989: existing cleanup tests covered boolean denials, not budget exceptions.
-  // Minimal input: group plan reserves a slot, then isAllowed throws the stable pause error before runs.set.
   it('releases reserved group load when final admission throws a member budget pause', async () => {
     const load = { setRunning: vi.fn(), release: vi.fn() };
     const paused = Object.assign(new Error('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED] Model share reached'), {
@@ -1485,7 +1940,6 @@ describe('provider group relay: starting, load and cleanup', () => {
     await waitFor(() => localLoad.release.mock.calls.length > 0);
 
     const relayed = await openAsGuest(env, GUEST_A, openPayload('task-2'));
-    // 选中时预占的负载直接交给中转任务，不再另记一份。
     expect(env.relay.trackRun).not.toHaveBeenCalled();
     await relayed.client.close('close', 'navigation');
     await waitFor(() => memberLoad.release.mock.calls.length > 0);
@@ -1581,7 +2035,6 @@ describe('provider group relay: starting, load and cleanup', () => {
     await env.owner.purgeControllers((controller) => controller === GUEST_A);
     await waitFor(() => env.relay.forget.mock.calls.length === 1);
     await waitFor(() => Object.values(readOwnerGuestIndex()).some((record) => record.forgetPending?.includes('mini')));
-    // 本机这边已经清掉，只留下还要通知的那台。
     expect(Object.values(readOwnerGuestIndex()).every((record) => record.nativeIds.length === 0)).toBe(true);
 
     await env.owner.purgeControllers((controller) => controller === GUEST_A);
@@ -1633,7 +2086,6 @@ describe('provider group relay: starting, load and cleanup', () => {
   });
 
   it('passes on the end of a task that finished on the computer right after starting', async () => {
-    // 那台的任务启动又结束了才放行拉取：启动与结束在同一次拉取里一起带回。
     const holder: { env?: ReturnType<typeof setup> } = {};
     holder.env = setup({
       mini: { endImmediately: true },
@@ -1657,7 +2109,6 @@ describe('provider group relay: starting, load and cleanup', () => {
         const result = await forward();
         if (device === 'mini' && request.op === 'close') closed.push(request.runId);
         if (device === 'mini' && request.op === 'open' && lostRunId === undefined) {
-          // 那台已经收下了打开，回包在路上丢了。
           lostRunId = request.runId;
           throw Object.assign(new Error('request timed out'), { code: 'INVOKE_TIMEOUT' });
         }
@@ -1666,7 +2117,6 @@ describe('provider group relay: starting, load and cleanup', () => {
     });
     const { client } = await openAsGuest(env, GUEST_A, openPayload(SESSION));
     expect(env.memberStarted.studio).toHaveLength(1);
-    // 换下一台之前已经用同一个任务 id 请那台关掉，那台上没有留下没人管的任务。
     expect(closed).toContain(lostRunId);
     await waitFor(() => env.members.mini.runCount() === 0);
     await client.close('close', 'navigation');
@@ -1674,16 +2124,44 @@ describe('provider group relay: starting, load and cleanup', () => {
 });
 
 describe('provider group "switch to another computer" for shared users', () => {
-  // provider-groups.md §6.1, unit: exercise the real host, relay and run client.
-  // Existing cases emitted a terminal event independently of send(), missing the
-  // quota RPC rejection that could overtake the switch offer and lose recovery.
-  // Cover local/relayed execution and both native-event orders; one failure must
-  // produce one offer/error before rejecting send, then one send on the new host.
-  it.each(['local', 'member'] as const)('settles quota replies through one switch offer on %s', async placement => {
+  it('accepts an account-handoff token with no excluded machines once per round', async () => {
+    const switched = vi.fn(async () => true).mockResolvedValueOnce(false);
+    const env = setup({ owner: { directGuestExecution: { switched, ownerScope: () => 'owner',
+      sessionAllowed: () => true, sessionDelegated: () => false } as never } });
+    const guest = providerShareGuestPeer('share', 'member', 'laptop');
+    const excluded = new Set([MEMBER_MINI.memberKey]);
+    const token = env.owner.issueDirectGroupSwitchToken(guest, SESSION, excluded, true);
+    expect(token).toBeTruthy();
+    expect(env.owner.issueDirectGroupSwitchToken(guest, SESSION, excluded, true)).toBeNull();
+    const payload = (groupSwitchToken: string) => openPayload(SESSION, {
+      acceptsGroupSwitch: true, groupSwitchToken, requireGroupSwitchToken: true,
+    });
+    await expect(openAsGuest(env, guest, payload('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')))
+      .rejects.toThrow('standby task handoff has expired or is no longer authorized');
+    expect(switched).not.toHaveBeenCalled();
+    await expect(openAsGuest(env, guest, payload(token!))).rejects.toThrow('standby task handoff could not be confirmed');
+    expect(env.relay.plan).not.toHaveBeenCalled();
+    const opened = await openAsGuest(env, guest, payload(token!));
+    try {
+      expect(switched).toHaveBeenCalledWith(guest, SESSION, token);
+      expect(env.relay.plan).toHaveBeenCalledWith(expect.objectContaining({ exclude: new Set() }));
+      expect(env.memberStarted.mini[0].input.options.resumeSessionId).toBeUndefined();
+      const next = env.owner.issueDirectGroupSwitchToken(guest, SESSION, excluded);
+      expect(next).toBeTruthy();
+    } finally {
+      await opened.client.close('close', 'navigation');
+      for (const host of [env.owner, ...Object.values(env.members)]) { await host.abortAll(); host.dispose(); }
+    }
+  });
+  it.each((['local', 'member'] as const).flatMap(placement => (['quota', 'auth'] as const).map(cause => ({ placement, cause }))))(
+    'settles $cause replies through one switch offer on $placement', async ({ placement, cause }) => {
+    const rejection = cause === 'quota' ? 'You have hit your usage limit' : '[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login';
+    const terminal: AgentEvent = cause === 'quota' ? USAGE_LIMIT_ERROR
+      : { type: 'error', data: { message: rejection, sdkError: 'authentication_failed', errorStatus: 401, isTerminal: true } } as AgentEvent;
     for (const eventFirst of [true, false]) {
       const onSend = (record: Started) => {
-        if (eventFirst) record.emit(USAGE_LIMIT_ERROR);
-        throw new Error('You have hit your usage limit');
+        if (eventFirst) record.emit(terminal);
+        throw new Error(rejection);
       };
       const env = setup({
         plans: [
@@ -1697,16 +2175,16 @@ describe('provider group "switch to another computer" for shared users', () => {
       const record = placement === 'local' ? env.ownerStarted[0] : env.memberStarted.mini[0];
       try {
         await expect(first.client.call('send', [{ type: 'user', content: 'finish the task' }, { throwOnStartFailure: true }]))
-          .rejects.toThrow('usage limit');
+          .rejects.toThrow(rejection);
         const token = switchTokenIn(first.stream);
         expect(token).toBeDefined();
         const errors = () => first.stream.filter(item => item.t === 'event' && item.event.type === 'error');
         expect(errors()).toHaveLength(1);
+        if (cause === 'auth') expect((errors()[0] as { event: AgentEvent }).event.data).not.toHaveProperty('usageLimit', true);
         expect(first.stream.findIndex(item => item.t === 'state' && item.state.providerGroupSwitch === token))
           .toBeLessThan(first.stream.findIndex(item => item.t === 'event' && item.event.type === 'error'));
 
-        // A late or repeated SDK terminal must not offer another switch or resume.
-        record.emit(USAGE_LIMIT_ERROR);
+        record.emit(terminal);
         record.emit({ type: 'status', source: 'claude-code', data: { status: 'quota-tail-flushed' } });
         await waitFor(() => first.stream.some(item => item.t === 'event'
           && (item.event.data as { status?: string })?.status === 'quota-tail-flushed'));
@@ -1732,12 +2210,151 @@ describe('provider group "switch to another computer" for shared users', () => {
     }
   });
 
-  it('does not turn an uncertain send timeout into a quota event or switch offer', async () => {
-    const env = setup({ mini: { onSend: () => { throw new Error('request timed out'); } } });
+  it.each((['local', 'member'] as const).flatMap(placement =>
+    (['permission-policy', 'plain-preflight'] as const).flatMap(mode =>
+      (['eof', 'retry'] as const).flatMap(ending =>
+        [false, true].map(priorLive => ({ placement, mode, ending, priorLive }))))))(
+    'settles a native validation refusal before dispatch on $placement ($mode, $ending, prior=$priorLive)', async ({ placement, mode, ending, priorLive }) => {
+      let reject = !priorLive;
+      const refusal = mode === 'permission-policy'
+        ? new TurnPermissionPolicyUnsupportedError('claude-code', 'bypassPermissions')
+        : new Error('Host text-only turns require a local Claude runtime with execution hooks.');
+      const validateSendOptions = () => { if (reject) throw refusal; };
+      const env = setup({ plans: [placement === 'local' ? { kind: 'local' } : { kind: 'member', ...MEMBER_MINI },
+        { kind: 'member', ...MEMBER_STUDIO }], owner: { validateSendOptions }, mini: { validateSendOptions },
+        switchWorthy: failure => failure.reason === 'remote_agent_closed' });
+      const guest = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }));
+      const record = placement === 'local' ? env.ownerStarted[0] : env.memberStarted.mini[0];
+      try {
+        if (priorLive) {
+          await guest.client.call('send', [{ content: 'prior live turn', attachments: [] }, {}]);
+          record.emit({ type: 'text', source: 'claude-code', data: { text: 'prior progress' } } as AgentEvent);
+          await waitFor(() => guest.stream.some(item => item.t === 'event' && item.event.type === 'text'));
+          record.running = false;
+          reject = true;
+        }
+        const error = await guest.client.call('send', [{ content: 'invalid', attachments: [] }, {}]).catch(error => error);
+        expect(error).toMatchObject({ message: refusal.message });
+        expect(record.sends).toHaveLength(priorLive ? 1 : 0);
+        if (ending === 'retry') {
+          reject = false;
+          await guest.client.call('send', [{ content: 'valid retry', attachments: [] }, {}]);
+          record.emit({ type: 'done', source: 'claude-code', data: {} } as AgentEvent);
+          await waitFor(() => guest.stream.some(item => item.t === 'event' && item.event.type === 'done'));
+        }
+        record.end();
+        await waitFor(() => guest.isClosed());
+        expect(env.relay.noteRunFailure).toHaveBeenCalledTimes(priorLive ? 1 : 0);
+        expect(switchTokenIn(guest.stream) !== undefined).toBe(priorLive);
+        expect(record.sends).toHaveLength((priorLive ? 1 : 0) + (ending === 'retry' ? 1 : 0));
+        expect(error).toMatchObject({ info: { code: 'TURN_DISPATCH_REJECTED' } });
+      } finally { await env.owner.dispose(); await env.members.mini.dispose(); await env.members.studio.dispose(); }
+    });
+
+  it.each((['local', 'member'] as const).flatMap(placement =>
+    (['old-done', 'old-done-progress', 'stop', 'new-send'] as const).map(mode => ({ placement, mode }))))(
+    'uses the evolved old owner after a refused $placement send ($mode)', async ({ placement, mode }) => {
+      let entered!: () => void;
+      const enteredSend = new Promise<void>(resolve => { entered = resolve; });
+      let release!: () => void;
+      const released = new Promise<void>(resolve => { release = resolve; });
+      const onSend = async (record: Started) => {
+        if (record.sends.length === 2) {
+          entered();
+          await released;
+          throw new TurnDispatchRejectedError('not dispatched');
+        }
+      };
+      const env = setup({ plans: [placement === 'local' ? { kind: 'local' } : { kind: 'member', ...MEMBER_MINI },
+        { kind: 'member', ...MEMBER_STUDIO }], owner: { onSend }, mini: { onSend },
+        switchWorthy: failure => failure.reason === 'remote_agent_closed' });
+      const guest = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }));
+      const record = placement === 'local' ? env.ownerStarted[0] : env.memberStarted.mini[0];
+      try {
+        await guest.client.call('send', [{ content: 'first', attachments: [] }, {}]);
+        record.emit({ type: 'text', source: 'claude-code', data: { text: 'first progress' } } as AgentEvent);
+        await waitFor(() => guest.stream.some(item => item.t === 'event' && item.event.type === 'text'));
+        const refused = guest.client.call('send', [{ content: 'refused', attachments: [] }, {}]).catch(error => error);
+        await enteredSend;
+        if (mode === 'old-done' || mode === 'old-done-progress') {
+          record.emit({ type: 'done', source: 'claude-code', data: {} } as AgentEvent);
+          await waitFor(() => guest.stream.some(item => item.t === 'event' && item.event.type === 'done'));
+          if (mode === 'old-done-progress') {
+            record.emit({ type: 'text', source: 'claude-code', data: { text: 'automatic progress' } } as AgentEvent);
+            await waitFor(() => guest.stream.some(item => item.t === 'event' && item.event.type === 'text'
+              && (item.event.data as { text?: string }).text === 'automatic progress'));
+          }
+        } else {
+          await guest.client.call('abort', []);
+          if (mode === 'new-send') await guest.client.call('send', [{ content: 'new owner', attachments: [] }, {}]);
+        }
+        release();
+        expect(await refused).toBeInstanceOf(Error);
+        record.end();
+        await waitFor(() => guest.isClosed());
+        const unfinished = mode === 'old-done-progress' || mode === 'new-send';
+        expect(env.relay.noteRunFailure).toHaveBeenCalledTimes(unfinished ? 1 : 0);
+        expect(switchTokenIn(guest.stream) !== undefined).toBe(unfinished);
+        expect(record.sends).toHaveLength(mode === 'new-send' ? 3 : 2);
+        expect(env.memberStarted.studio).toHaveLength(0);
+      } finally { release(); await env.owner.dispose(); await env.members.mini.dispose(); await env.members.studio.dispose(); }
+    });
+
+  it.each((['local', 'member'] as const).flatMap(placement =>
+    (['unconfirmed', 'timeout', 'terminal-before-reject', 'stop-before-reject', 'definite-rejected', 'preflight-rejected'] as const)
+      .map(mode => ({ placement, mode }))))(
+    'preserves dispatch uncertainty until a real ending on $placement ($mode)', async ({ placement, mode }) => {
+      let allowed = true;
+      let doneSeen = () => false;
+      let release!: () => void;
+      const released = new Promise<void>(resolve => { release = resolve; });
+      const onSend = async (record: Started) => {
+        if (mode === 'terminal-before-reject') {
+          record.emit({ type: 'done', source: 'codex', data: {} } as AgentEvent);
+          await waitFor(doneSeen);
+        }
+        if (mode === 'stop-before-reject') await released;
+        if (mode === 'definite-rejected') {
+          record.running = false;
+          throw new TurnDispatchRejectedError('not dispatched');
+        }
+        if (mode === 'unconfirmed') throw new TurnDispatchUnconfirmedError('acceptance unknown');
+        throw new Error('post-dispatch timeout');
+      };
+      const env = setup({ plans: [placement === 'local' ? { kind: 'local' } : { kind: 'member', ...MEMBER_MINI },
+        { kind: 'member', ...MEMBER_STUDIO }], owner: { onSend, modelAccess: { isAllowed: () => allowed } }, mini: { onSend },
+        switchWorthy: failure => failure.reason === 'remote_agent_closed' });
+      const guest = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }));
+      doneSeen = () => guest.stream.some(item => item.t === 'event' && item.event.type === 'done');
+      const record = placement === 'local' ? env.ownerStarted[0] : env.memberStarted.mini[0];
+      try {
+        if (mode === 'preflight-rejected') allowed = false;
+        const sending = guest.client.call('send', [{ content: 'first', attachments: [] }, {}]).catch(error => error);
+        if (mode === 'stop-before-reject') {
+          await waitFor(() => record.sends.length === 1);
+          await guest.client.call('abort', []);
+          release();
+        }
+        expect(await sending).toBeInstanceOf(Error);
+        expect(switchTokenIn(guest.stream)).toBeUndefined();
+        expect(env.relay.noteRunFailure).not.toHaveBeenCalled();
+        record.end();
+        await waitFor(() => guest.isClosed());
+        const unfinished = mode === 'unconfirmed' || mode === 'timeout';
+        expect(env.relay.noteRunFailure).toHaveBeenCalledTimes(unfinished ? 1 : 0);
+        if (unfinished) expect(env.relay.noteRunFailure.mock.calls[0][2]).toMatchObject({ reason: 'remote_agent_closed' });
+        expect(switchTokenIn(guest.stream) !== undefined).toBe(unfinished);
+        expect(record.sends).toHaveLength(mode === 'preflight-rejected' ? 0 : 1);
+        expect(env.memberStarted.studio).toHaveLength(0);
+      } finally { release(); await env.owner.dispose(); await env.members.mini.dispose(); await env.members.studio.dispose(); }
+    });
+
+  it.each(['request timed out', 'not authenticated'] as const)('does not turn an uncertain send rejection into an account event or switch offer: %s', async rejection => {
+    const env = setup({ mini: { onSend: () => { throw new Error(rejection); } } });
     const first = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }));
     try {
       await expect(first.client.call('send', [{ type: 'user', content: 'finish the task' }, {}]))
-        .rejects.toThrow('request timed out');
+        .rejects.toThrow(rejection);
       expect(switchTokenIn(first.stream)).toBeUndefined();
       expect(first.stream.some(item => item.t === 'event' && item.event.type === 'error')).toBe(false);
       expect(env.relay.noteRunFailure).not.toHaveBeenCalled();
@@ -1778,9 +2395,6 @@ describe('provider group "switch to another computer" for shared users', () => {
     }
   });
 
-  // A delayed group decision used to let the RPC rejection overtake its terminal
-  // event. Keep it pending while another controller completes a send on the same
-  // member: the failure's scope is one run, without resetting any shared link.
   it('holds a quota rejection behind its switch decision without blocking another controller', async () => {
     const env = setup({
       plans: [{ kind: 'member', ...MEMBER_MINI }, { kind: 'member', ...MEMBER_MINI }],
@@ -1822,9 +2436,6 @@ describe('provider group "switch to another computer" for shared users', () => {
     }
   });
 
-  // Review r4386499053: an SDK stream/legacy member can end after rejecting send,
-  // before the next-member decision completes. Only passive shutdown must wait;
-  // otherwise closing invalidates the pending offer before it reaches the guest.
   it.each([
     ['local', 'end'], ['local', 'error'], ['local', 'explicit'],
     ['member', 'end'], ['member', 'error'], ['member', 'explicit'],
@@ -1836,7 +2447,6 @@ describe('provider group "switch to another computer" for shared users', () => {
         { kind: 'member', ...MEMBER_MINI },
       ],
       owner: { onSend: () => { throw new Error('You have hit your usage limit'); } },
-      // Model an older member returning a quota rejection without a native error.
       intercept: async (_device, request, forward) => {
         if (rejectQuota && request.op === 'call' && request.method === 'send') {
           rejectQuota = false;
@@ -1871,7 +2481,6 @@ describe('provider group "switch to another computer" for shared users', () => {
       }
       record.end(endKind === 'error' ? new Error('agent stream ended unexpectedly') : undefined);
       if (memberEnded) await waitFor(() => memberEnded.mock.calls.length > 0);
-      // Another full round trip lets the passive end propagate while plan waits.
       await other.client.call('send', [{ content: 'unrelated task' }, {}]);
       expect(first.isClosed()).toBe(false);
       expect(other.isClosed()).toBe(false);
@@ -1913,11 +2522,39 @@ describe('provider group "switch to another computer" for shared users', () => {
     expect(env.relay.plan).toHaveBeenLastCalledWith(expect.objectContaining({ exclude: new Set([MEMBER_MINI.memberKey]) }));
     await first.client.close('close', 'navigation');
 
-    // 受邀者交接后带着凭证重新打开(全新会话)：组所在电脑避开出问题的那台。
     const reopened = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true, groupSwitchToken: token }));
     expect(env.relay.plan).toHaveBeenLastCalledWith(expect.objectContaining({ exclude: new Set([MEMBER_MINI.memberKey]) }));
     expect(env.memberStarted.studio).toHaveLength(1);
     await reopened.client.close('close', 'navigation');
+  });
+
+  it('records a stable switch decision without token or account details', async () => {
+    const logs: Array<{ message: string; meta?: Record<string, unknown> }> = [];
+    const env = setup({
+      plans: [{ kind: 'member', ...MEMBER_MINI }, { kind: 'member', ...MEMBER_STUDIO }],
+      owner: { log: {
+        debug: () => undefined,
+        info: (message, meta) => logs.push({ message, meta }),
+        warn: (message, meta) => logs.push({ message, meta }),
+      } },
+    });
+    const task = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }));
+    try {
+      env.memberStarted.mini[0].emit({ type: 'error', data: { message: 'You have hit your usage limit', isTerminal: true,
+        usageLimit: true, sdkError: 'upstream body quoting private-notes.md from the chat' } } as AgentEvent);
+      await waitFor(() => switchTokenIn(task.stream) !== undefined);
+      const decision = logs.find(item => item.message === 'remote agent group switch decision');
+      expect(decision?.meta).toMatchObject({ cause: 'usage-limit', outcome: 'issued', reason: 'replacement-available' });
+      const serialized = JSON.stringify(logs);
+      expect(serialized).not.toContain('usage limit');
+      expect(serialized).not.toContain('providerId');
+      expect(serialized).not.toContain('token');
+      expect(serialized).not.toContain('private-notes');
+    } finally {
+      await task.client.close('close', 'navigation');
+      await env.owner.dispose();
+      await Promise.all(Object.values(env.members).map(member => member.dispose()));
+    }
   });
 
   it.each([
@@ -1952,11 +2589,173 @@ describe('provider group "switch to another computer" for shared users', () => {
     }, () => `33333333-3333-4333-8333-${String(runSeq).padStart(12, '0')}`);
     await expect(client.open('claude-code', openPayload(SESSION, { acceptsGroupSwitch: true, options: { resumeSessionId: nativeId } })))
       .rejects.toThrow();
-    // 续接只能回到原来那台：那台接不下时凭证排在启动失败前面，受邀者交接后作为全新任务重新打开，组换一台。
     expect(stream.some((state) => typeof state.providerGroupSwitch === 'string')).toBe(offersSwitch);
     expect(env.relay.plan).toHaveBeenCalledTimes(offersSwitch ? 2 : 1);
     if (offersSwitch) {
       expect(env.relay.plan).toHaveBeenLastCalledWith(expect.objectContaining({ exclude: new Set([MEMBER_MINI.memberKey]) }));
+    }
+  });
+
+  it.each([
+    { code: 'REMOTE_AGENT_PROVIDER_NOT_ALLOWED', autoSwitch: true, groupDeleted: false, offersSwitch: true },
+    { code: 'REMOTE_AGENT_PROVIDER_NOT_ALLOWED', autoSwitch: false, groupDeleted: false, offersSwitch: false },
+    { code: 'REMOTE_AGENT_PROVIDER_NOT_ALLOWED', autoSwitch: true, groupDeleted: true, offersSwitch: false },
+    { code: 'INVALID_PARAMS', autoSwitch: true, groupDeleted: false, offersSwitch: false },
+  ])('历史中转成员移出组后续接报 $code (autoSwitch=$autoSwitch, deleted=$groupDeleted)，发凭证=$offersSwitch', async ({ code, autoSwitch, groupDeleted, offersSwitch }) => {
+    let failResume = false;
+    const router = { markCooling: vi.fn() } as unknown as ProviderGroupRouter & { markCooling: ReturnType<typeof vi.fn> };
+    const env = setup({
+      intercept: async (_agentDeviceId, request, forward) => {
+        if (failResume && request.op === 'open') throw new Error(`[${code}] provider disabled`);
+        return forward();
+      },
+      plans: [
+        { kind: 'member', ...MEMBER_MINI },
+        { kind: 'member', ...MEMBER_STUDIO },
+        { kind: 'member', ...MEMBER_STUDIO },
+      ],
+    });
+    const first = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }));
+    const nativeId = first.started.id as string;
+    await first.client.close('close', 'navigation');
+    await waitFor(() => env.members.mini.runCount() === 0);
+
+    env.relay.noteStartFailure.mockImplementation(startFailurePolicy(autoSwitch, {
+      members: [MEMBER_STUDIO],
+      groupDeleted,
+      router,
+    }));
+    failResume = true;
+    const poller = new RemoteAgentPoller(async (args) => jsonRoundTrip(await env.owner.handle(GUEST_A, jsonRoundTrip(args[0]))));
+    const stream: Array<Record<string, unknown>> = [];
+    const client = new RemoteAgentRunClient(runId(), poller, {
+      onEvent: () => undefined,
+      onState: (state) => { stream.push(state); },
+      onRequest: async () => ({ type: 'callback', value: undefined }),
+      onWs: () => undefined,
+      onClosed: () => undefined,
+    }, () => `33333333-3333-4333-8333-${String(runSeq).padStart(12, '0')}`);
+    await expect(client.open('claude-code', openPayload(SESSION, { acceptsGroupSwitch: true, options: { resumeSessionId: nativeId } })))
+      .rejects.toThrow();
+
+    const token = stream.map((state) => state.providerGroupSwitch).find((v): v is string => typeof v === 'string');
+    expect(!!token).toBe(offersSwitch);
+    expect(router.markCooling).not.toHaveBeenCalled();
+    if (offersSwitch) {
+      failResume = false;
+      const reopened = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true, groupSwitchToken: token }));
+      expect(env.memberStarted.studio).toHaveLength(1);
+      await reopened.client.close('close', 'navigation');
+    }
+  });
+
+  it.each(['available', 'no-spare', 'revoked', 'unconfirmed'] as const)('recovers an old shared task within its local account pool: %s', async mode => {
+    let exhausted = false;
+    let allowed = true;
+    const probe = vi.fn(async () => {
+      if (mode === 'revoked') allowed = false;
+      return mode !== 'no-spare';
+    });
+    const env = setup({ owner: {
+      canSwitchLocalAccount: probe,
+      modelAccess: { isAllowed: () => allowed },
+      beforeStart: async input => {
+        if (exhausted && input.options.resumeSessionId) {
+          const error = new Error('[SUBSCRIPTION_ACCOUNT_LIMITED] quota exhausted');
+          throw mode === 'unconfirmed' ? error : new AgentStartupStoppedError(error);
+        }
+      },
+    } });
+    env.relay.plan.mockResolvedValue(null);
+    env.relay.noteStartFailure.mockReturnValue(false);
+    try {
+      const first = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }));
+      const nativeId = first.started.id as string;
+      await first.client.close('close', 'navigation');
+      exhausted = true;
+      const states: Record<string, unknown>[] = [];
+      await expect(openAsGuest(env, GUEST_A, openPayload(SESSION, {
+        acceptsGroupSwitch: true, options: { resumeSessionId: nativeId },
+      }), { onState: state => { states.push(state); } })).rejects.toThrow('SUBSCRIPTION_ACCOUNT_LIMITED');
+      const token = states.map(state => state.providerGroupSwitch).find(Boolean);
+      expect(!!token).toBe(mode === 'available');
+      if (mode === 'unconfirmed') expect(probe).not.toHaveBeenCalled();
+      else expect(probe).toHaveBeenCalledWith({ providerId: 'shared-provider',
+        hostSessionId: hostSessionIdFor(GUEST_A, SESSION), model: 'claude-opus' });
+      if (mode === 'available') {
+        const fresh = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true, groupSwitchToken: token }));
+        expect(env.ownerStarted.at(-1)!.input.options.resumeSessionId).toBeUndefined();
+        await fresh.client.close('close', 'navigation');
+        const again: Record<string, unknown>[] = [];
+        await expect(openAsGuest(env, GUEST_A, openPayload(SESSION, {
+          acceptsGroupSwitch: true, options: { resumeSessionId: nativeId },
+        }), { onState: state => { again.push(state); } })).rejects.toThrow('SUBSCRIPTION_ACCOUNT_LIMITED');
+        expect(again.some(state => state.providerGroupSwitch)).toBe(false);
+        expect(probe).toHaveBeenCalledTimes(1);
+      }
+    } finally {
+      await env.owner.dispose();
+      await Promise.all(Object.values(env.members).map(member => member.dispose()));
+    }
+  });
+
+  it.each(['abort', 'new-send', 'model-change'] as const)('discards a stale local-pool probe after %s', async action => {
+    let entered!: () => void;
+    const probing = new Promise<void>(resolve => { entered = resolve; });
+    let release!: () => void;
+    const pendingProbe = new Promise<void>(resolve => { release = resolve; });
+    const probe = vi.fn(async () => true).mockImplementationOnce(async () => {
+      entered();
+      await pendingProbe;
+      return true;
+    });
+    const env = setup({ owner: {
+      canSwitchLocalAccount: probe,
+      onSend: record => { if (record.sends.length === 1) throw new Error('You have hit your usage limit'); },
+    } });
+    env.relay.plan.mockResolvedValue(null);
+    env.relay.noteRunFailure.mockReturnValue(false);
+    const task = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }));
+    const obsolete = task.client.call('send', [{ content: 'old input', attachments: [] }, {}]).catch(error => error);
+    try {
+      await probing;
+      if (action === 'model-change') await task.client.call('setModel', ['another-model']);
+      else await task.client.call('abort', []);
+      if (action === 'new-send')
+        await task.client.call('send', [{ content: 'replacement input', attachments: [] }, { groupNewRound: true }]);
+      release();
+      await obsolete;
+      expect(switchTokenIn(task.stream)).toBeUndefined();
+      if (action === 'new-send') {
+        env.ownerStarted[0].emit({ type: 'text', source: 'claude-code', data: { text: 'replacement turn progress' } } as AgentEvent);
+        env.ownerStarted[0].emit(USAGE_LIMIT_ERROR);
+        await waitFor(() => task.stream.some(item => item.t === 'event' && item.event.type === 'error'));
+        expect(switchTokenIn(task.stream)).toBeTruthy();
+        expect(probe).toHaveBeenCalledTimes(2);
+      }
+    } finally {
+      release();
+      await task.client.close('close', 'navigation');
+      await env.owner.dispose();
+      await Promise.all(Object.values(env.members).map(member => member.dispose()));
+    }
+  });
+
+  it('offers the same local-pool handoff after a shared turn reaches its usage limit', async () => {
+    const env = setup({ owner: { canSwitchLocalAccount: async () => true } });
+    env.relay.plan.mockResolvedValue(null);
+    env.relay.noteRunFailure.mockReturnValue(false);
+    try {
+      const task = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }));
+      await task.client.call('send', [{ content: 'continue', attachments: [] }, {}]);
+      env.ownerStarted[0].emit(USAGE_LIMIT_ERROR);
+      await waitFor(() => task.stream.some(item => item.t === 'event' && item.event.type === 'error'));
+      expect(switchTokenIn(task.stream)).toBeTruthy();
+      expect(env.relay.noteRunFailure).not.toHaveBeenCalled();
+      await task.client.close('close', 'navigation');
+    } finally {
+      await env.owner.dispose();
+      await Promise.all(Object.values(env.members).map(member => member.dispose()));
     }
   });
 
@@ -2009,7 +2808,6 @@ describe('provider group "switch to another computer" for shared users', () => {
     env.memberStarted.mini[0].emit(USAGE_LIMIT_ERROR);
     await waitFor(() => legacy.stream.some((item) => item.t === 'event' && item.event.type === 'error'));
     expect(switchTokenIn(legacy.stream)).toBeUndefined();
-    // 没声明的受邀者：那台照样按组的口径冷却。
     expect(env.relay.noteRunFailure).toHaveBeenCalledTimes(1);
     await legacy.client.close('close', 'navigation');
 
@@ -2067,14 +2865,19 @@ describe('provider group "switch to another computer" for shared users', () => {
     await reopened.client.close('close', 'navigation');
   });
 
-  it('offers another computer when the agent on the group computer itself ends in the middle of a turn', async () => {
+  it.each([false, true])('offers another computer when the local group agent ends mid-turn (idle snapshot=%s)', async idle => {
     const env = setup({ plans: [{ kind: 'local' }, { kind: 'member', ...MEMBER_MINI }] });
     const guest = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }));
     const record = env.ownerStarted[0];
     record.running = true;
     record.emit({ type: 'text', data: { text: 'working' } } as AgentEvent);
     await waitFor(() => guest.stream.some((item) => item.t === 'state' && item.state.turnRunning === true));
-    // 本机的 Agent 进程退出：事件流没有 done 就结束了。
+    if (idle) {
+      const beforeIdle = guest.stream.length;
+      record.running = false;
+      record.emit({ type: 'status', data: {} } as AgentEvent);
+      await waitFor(() => guest.stream.slice(beforeIdle).some(item => item.t === 'state' && item.state.turnRunning === false));
+    }
     record.end();
     await waitFor(() => guest.isClosed());
     expect(switchTokenIn(guest.stream)).toMatch(/^[A-Za-z0-9_-]{16,64}$/);
@@ -2094,7 +2897,6 @@ describe('provider group "switch to another computer" for shared users', () => {
     record.running = true;
     record.emit({ type: 'text', data: { text: 'working' } } as AgentEvent);
     await waitFor(() => guest.stream.some((item) => item.t === 'state' && item.state.turnRunning === true));
-    // 那台把组所在电脑的任务结束了(撤权、崩溃等)，不是正常收尾。
     await env.members.mini.purgeControllers((controller) => controller === OWNER_DEVICE);
     await waitFor(() => guest.isClosed());
     expect(switchTokenIn(guest.stream)).toMatch(/^[A-Za-z0-9_-]{16,64}$/);
@@ -2104,6 +2906,354 @@ describe('provider group "switch to another computer" for shared users', () => {
       expect.objectContaining({ reason: 'remote_agent_closed' }),
       'claude-opus',
     );
+  });
+
+  it.each([
+    { reason: 'ended', idle: false }, { reason: 'ended', idle: true },
+    { reason: 'closed', idle: true }, { reason: 'detached', idle: true },
+  ] as const)('offers recovery for an unfinished ended stream ($reason, idle snapshot=$idle)', async ({ reason, idle }) => {
+    let memberRunId = '';
+    const env = setup({ plans: [{ kind: 'member', ...MEMBER_MINI }, { kind: 'member', ...MEMBER_MINI }, { kind: 'member', ...MEMBER_STUDIO }],
+      intercept: async (_device, request, forward) => {
+        if (request.op === 'open' && !memberRunId) memberRunId = request.runId as string;
+        return forward();
+      },
+    });
+    const guest = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }));
+    const healthy = await openAsGuest(env, GUEST_B, openPayload('healthy-task'));
+    try {
+      await healthy.client.call('send', [{ content: 'healthy work', attachments: [] }, {}]);
+      await guest.client.call('send', [{ content: 'work', attachments: [] }, {}]);
+      const record = env.memberStarted.mini[0];
+      record.running = true;
+      record.emit({ type: 'text', data: { text: 'working' } } as AgentEvent);
+      await waitFor(() => guest.stream.some(item => item.t === 'state' && item.state.turnRunning === true));
+      if (idle) {
+        const beforeIdle = guest.stream.length;
+        record.running = false;
+        record.emit({ type: 'status', data: {} } as AgentEvent);
+        await waitFor(() => guest.stream.slice(beforeIdle).some(item => item.t === 'state' && item.state.turnRunning === false));
+      }
+      if (reason === 'ended') record.end();
+      else await env.members.mini.handle(OWNER_DEVICE, { op: 'close', runId: memberRunId,
+        mode: reason === 'detached' ? 'detach' : 'close', reason: 'navigation' });
+      await waitFor(() => guest.isClosed());
+      expect(guest.closedReason()).toBe(reason);
+      expect(switchTokenIn(guest.stream)).toBeDefined();
+      expect(env.relay.noteRunFailure).toHaveBeenCalledOnce();
+      expect(env.relay.noteRunFailure).toHaveBeenCalledWith('shared-provider', MEMBER_MINI,
+        expect.objectContaining({ reason: 'remote_agent_closed' }), 'claude-opus');
+      expect(record.sends).toHaveLength(1);
+      expect(env.memberStarted.studio).toHaveLength(0);
+      expect(healthy.isClosed()).toBe(false);
+      await healthy.client.call('send', [{ content: 'still usable', attachments: [] }, {}]);
+      expect(env.memberStarted.mini[1].sends).toHaveLength(2);
+    } finally { await env.owner.dispose(); await env.members.mini.dispose(); await env.members.studio.dispose(); }
+  });
+
+  it.each((['local', 'member'] as const).flatMap(placement =>
+    (['text-tail', 'tool-tail', 'new-send', 'automatic-turn'] as const).map(mode => ({ placement, mode }))))(
+    'preserves cancellation while draining $placement $mode', async ({ placement, mode }) => {
+      const env = setup({ plans: [placement === 'local' ? { kind: 'local' } : { kind: 'member', ...MEMBER_MINI },
+        { kind: 'member', ...MEMBER_STUDIO }] });
+      const guest = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }));
+      try {
+        await guest.client.call('send', [{ content: 'first', attachments: [] }, {}]);
+        const record = placement === 'local' ? env.ownerStarted[0] : env.memberStarted.mini[0];
+        await guest.client.call('abort', []);
+        const tail = mode === 'tool-tail'
+          ? { type: 'tool_use', source: 'claude-code', data: { id: 'late-tool', name: 'late-tool', input: {} } }
+          : { type: 'text', source: 'claude-code', data: { text: 'late cancellation tail' } };
+        record.emit(tail as AgentEvent);
+        await waitFor(() => guest.stream.some(item => item.t === 'event'
+          && (item.event.data as { text?: string; id?: string })?.[mode === 'tool-tail' ? 'id' : 'text']
+            === (mode === 'tool-tail' ? 'late-tool' : 'late cancellation tail')));
+        if (mode === 'new-send') await guest.client.call('send', [{ content: 'second', attachments: [] }, {}]);
+        if (mode === 'automatic-turn') {
+          record.emit({ type: 'done', source: 'claude-code', data: { status: 'cancelled' } } as AgentEvent);
+          record.emit({ type: 'status', source: 'claude-code', data: { isRunning: true, providerInitiatedTurn: true } } as AgentEvent);
+          await waitFor(() => guest.stream.some(item => item.t === 'event'
+            && (item.event.data as { providerInitiatedTurn?: boolean })?.providerInitiatedTurn));
+        }
+        record.end();
+        await waitFor(() => guest.isClosed());
+        const unfinished = mode === 'new-send' || mode === 'automatic-turn';
+        expect(env.relay.noteRunFailure).toHaveBeenCalledTimes(unfinished ? 1 : 0);
+        expect(switchTokenIn(guest.stream) !== undefined).toBe(unfinished);
+        expect(record.sends).toHaveLength(mode === 'new-send' ? 2 : 1);
+      } finally { await env.owner.dispose(); await env.members.mini.dispose(); await env.members.studio.dispose(); }
+    });
+
+  it.each((['local', 'member'] as const).flatMap(placement =>
+    (['codex', 'claude-code'] as const).flatMap(source =>
+      (['eof', 'product-done', 'stop'] as const).map(ending => ({ placement, source, ending })))))(
+    'keeps a claimed SDK boundary nonterminal on $placement ($source, $ending)', async ({ placement, source, ending }) => {
+      const env = setup({ plans: [placement === 'local' ? { kind: 'local' } : { kind: 'member', ...MEMBER_MINI },
+        { kind: 'member', ...MEMBER_STUDIO }], switchWorthy: failure => failure.reason === 'remote_agent_closed' });
+      const guest = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }));
+      try {
+        await guest.client.call('send', [{ content: 'first', attachments: [] }, {}]);
+        const record = placement === 'local' ? env.ownerStarted[0] : env.memberStarted.mini[0];
+        record.emit({ type: 'text', source, data: { text: 'foreground progress' } } as AgentEvent);
+        await waitFor(() => guest.stream.some(item => item.t === 'event' && item.event.type === 'text'));
+        if (ending === 'stop') await guest.client.call('abort', []);
+        record.emit({ type: 'status', source, turnContinuationId: 7, data: { isRunning: false } } as AgentEvent);
+        record.emit({ type: 'done', source, turnContinuationId: 7, data: {} } as AgentEvent);
+        await waitFor(() => guest.stream.some(item => item.t === 'event' && item.event.type === 'done'));
+        if (ending === 'product-done') {
+          record.emit({ type: 'done', source, data: {} } as AgentEvent);
+          await waitFor(() => guest.stream.filter(item => item.t === 'event' && item.event.type === 'done').length === 2);
+        }
+        record.end();
+        await waitFor(() => guest.isClosed());
+        expect(env.relay.noteRunFailure).toHaveBeenCalledTimes(ending === 'eof' ? 1 : 0);
+        if (ending === 'eof') expect(env.relay.noteRunFailure.mock.calls[0][2]).toMatchObject({ reason: 'remote_agent_closed' });
+        expect(switchTokenIn(guest.stream) !== undefined).toBe(ending === 'eof');
+        expect(record.sends).toHaveLength(1);
+      } finally { await env.owner.dispose(); await env.members.mini.dispose(); await env.members.studio.dispose(); }
+    });
+
+  it.each(['local', 'member'] as const)('keeps a prior done from settling a new %s send', async placement => {
+    const env = setup({ plans: [placement === 'local' ? { kind: 'local' } : { kind: 'member', ...MEMBER_MINI },
+      { kind: 'member', ...MEMBER_STUDIO }] });
+    const guest = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }));
+    try {
+      await guest.client.call('send', [{ content: 'first', attachments: [] }, {}]);
+      const record = placement === 'local' ? env.ownerStarted[0] : env.memberStarted.mini[0];
+      record.emit({ type: 'text', source: 'claude-code', data: { text: 'first progress' } } as AgentEvent);
+      await waitFor(() => guest.stream.some(item => item.t === 'event' && item.event.type === 'text'));
+      await guest.client.call('send', [{ content: 'second', attachments: [] }, {}]);
+      record.emit({ type: 'done', source: 'claude-code', data: { reason: 'prior tail' } } as AgentEvent);
+      await waitFor(() => guest.stream.some(item => item.t === 'event' && item.event.type === 'done'));
+      record.end();
+      await waitFor(() => guest.isClosed());
+      expect(env.relay.noteRunFailure).toHaveBeenCalledOnce();
+      expect(switchTokenIn(guest.stream)).toBeDefined();
+      expect(record.sends).toHaveLength(2);
+    } finally { await env.owner.dispose(); await env.members.mini.dispose(); await env.members.studio.dispose(); }
+  });
+
+  it.each([
+    ['local', 'none'], ['local', 'before-send'], ['local', 'during-dispatch'],
+    ['member', 'none'], ['member', 'before-send'], ['member', 'during-dispatch'],
+  ] as const)(
+    'keeps a delayed prior error from hiding an interrupted new %s send (idle=%s)', async (placement, idlePhase) => {
+    let failureSeen = () => false;
+    const error = { type: 'error', source: 'claude-code', data: { isTerminal: true, message: 'prompt is too long' } } as AgentEvent;
+    const onSend = async (record: Started) => {
+      if (record.sends.length === 2 && idlePhase === 'during-dispatch') {
+        record.emit({ type: 'status', source: 'claude-code', data: { isRunning: false } } as AgentEvent);
+        record.emit(error);
+        await waitFor(failureSeen);
+      }
+    };
+    const env = setup({ plans: [placement === 'local' ? { kind: 'local' } : { kind: 'member', ...MEMBER_MINI },
+      { kind: 'member', ...MEMBER_STUDIO }], owner: { onSend }, mini: { onSend },
+      switchWorthy: failure => failure.reason === 'remote_agent_closed' });
+    const guest = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }));
+    failureSeen = () => guest.stream.some(item => item.t === 'event' && item.event.type === 'error');
+    try {
+      await guest.client.call('send', [{ content: 'first', attachments: [] }, {}]);
+      const record = placement === 'local' ? env.ownerStarted[0] : env.memberStarted.mini[0];
+      record.emit({ type: 'text', source: 'claude-code', data: { text: 'first progress' } } as AgentEvent);
+      await waitFor(() => guest.stream.some(item => item.t === 'event' && item.event.type === 'text'));
+      if (idlePhase === 'before-send') {
+        record.emit({ type: 'status', source: 'claude-code', data: { isRunning: false } } as AgentEvent);
+        await waitFor(() => guest.stream.some(item => item.t === 'event' && item.event.type === 'status'));
+      }
+      await guest.client.call('send', [{ content: 'second', attachments: [] }, {}]);
+      if (idlePhase !== 'during-dispatch') record.emit(error);
+      await waitFor(failureSeen);
+      record.end();
+      await waitFor(() => guest.isClosed());
+      expect(env.relay.noteRunFailure).toHaveBeenCalledOnce();
+      expect(env.relay.noteRunFailure.mock.calls[0][2]).toMatchObject({ reason: 'remote_agent_closed' });
+      expect(switchTokenIn(guest.stream)).toBeDefined();
+      expect(record.sends).toHaveLength(2);
+    } finally { await env.owner.dispose(); await env.members.mini.dispose(); await env.members.studio.dispose(); }
+  });
+
+  it.each(['local', 'member'] as const)('keeps a third %s send active across two delayed prior errors', async placement => {
+    let priorErrorsSeen = () => false;
+    const error = { type: 'error', source: 'codex', data: { isTerminal: true, message: 'prior failed' } } as AgentEvent;
+    const onSend = async (record: Started) => {
+      if (record.sends.length === 3) {
+        record.emit({ type: 'status', source: 'codex', data: { isRunning: false } } as AgentEvent);
+        record.emit(error);
+        await waitFor(priorErrorsSeen);
+      }
+    };
+    const env = setup({ plans: [placement === 'local' ? { kind: 'local' } : { kind: 'member', ...MEMBER_MINI },
+      { kind: 'member', ...MEMBER_STUDIO }], owner: { onSend }, mini: { onSend },
+      switchWorthy: failure => failure.reason === 'remote_agent_closed' });
+    const guest = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }));
+    priorErrorsSeen = () => guest.stream.filter(item => item.t === 'event' && item.event.type === 'error').length === 2;
+    try {
+      await guest.client.call('send', [{ content: 'first', attachments: [] }, {}]);
+      const record = placement === 'local' ? env.ownerStarted[0] : env.memberStarted.mini[0];
+      record.emit({ type: 'text', source: 'codex', data: { text: 'first progress' } } as AgentEvent);
+      await waitFor(() => guest.stream.some(item => item.t === 'event' && item.event.type === 'text'));
+      await guest.client.call('send', [{ content: 'second', attachments: [] }, {}]);
+      record.emit(error);
+      await waitFor(() => guest.stream.some(item => item.t === 'event' && item.event.type === 'error'));
+      await guest.client.call('send', [{ content: 'third', attachments: [] }, {}]);
+      record.end();
+      await waitFor(() => guest.isClosed());
+      expect(env.relay.noteRunFailure).toHaveBeenCalledOnce();
+      expect(env.relay.noteRunFailure.mock.calls[0][2]).toMatchObject({ reason: 'remote_agent_closed' });
+      expect(switchTokenIn(guest.stream)).toBeDefined();
+      expect(record.sends).toHaveLength(3);
+    } finally { await env.owner.dispose(); await env.members.mini.dispose(); await env.members.studio.dispose(); }
+  });
+
+  it.each(['local', 'member'] as const)('settles result-only done after a queued prior idle/error on %s', async placement => {
+    let failureSeen = () => false;
+    const onSend = async (record: Started) => {
+      if (record.sends.length === 2) {
+        record.emit({ type: 'status', source: 'codex', data: { isRunning: false } } as AgentEvent);
+        record.emit({ type: 'error', source: 'codex', data: { isTerminal: true, message: 'prior failed' } } as AgentEvent);
+        await waitFor(failureSeen);
+      }
+    };
+    const env = setup({ plans: [placement === 'local' ? { kind: 'local' } : { kind: 'member', ...MEMBER_MINI },
+      { kind: 'member', ...MEMBER_STUDIO }], owner: { onSend }, mini: { onSend },
+      switchWorthy: failure => failure.reason === 'remote_agent_closed' });
+    const guest = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }));
+    failureSeen = () => guest.stream.some(item => item.t === 'event' && item.event.type === 'error');
+    try {
+      await guest.client.call('send', [{ content: 'first', attachments: [] }, {}]);
+      const record = placement === 'local' ? env.ownerStarted[0] : env.memberStarted.mini[0];
+      record.emit({ type: 'status', source: 'codex', data: { isRunning: true } } as AgentEvent);
+      record.emit({ type: 'text', source: 'codex', data: { text: 'first progress' } } as AgentEvent);
+      await waitFor(() => guest.stream.some(item => item.t === 'event' && item.event.type === 'text'));
+      await guest.client.call('send', [{ content: 'second', attachments: [] }, {}]);
+      record.emit({ type: 'done', source: 'codex', data: {} } as AgentEvent);
+      await waitFor(() => guest.stream.some(item => item.t === 'event' && item.event.type === 'done'));
+      record.end();
+      await waitFor(() => guest.isClosed());
+      expect(env.relay.noteRunFailure).not.toHaveBeenCalled();
+      expect(switchTokenIn(guest.stream)).toBeUndefined();
+      expect(record.sends).toHaveLength(2);
+    } finally { await env.owner.dispose(); await env.members.mini.dispose(); await env.members.studio.dispose(); }
+  });
+
+  it.each(['local', 'member'] as const)('preserves a genuine new %s request error during dispatch and after idle', async placement => {
+    for (const phase of ['dispatch', 'dispatch-after-error', 'dispatch-after-stop-error', 'after-idle'] as const) {
+      let failureSeen = () => false;
+      const error = { type: 'error', source: 'claude-code', data: { isTerminal: true, message: 'current request failed' } } as AgentEvent;
+      const onSend = async (record: Started) => {
+        if (record.sends.length === 2 && phase !== 'after-idle') {
+          if (phase === 'dispatch-after-error' || phase === 'dispatch-after-stop-error') {
+            record.emit({ type: 'status', source: 'claude-code', data: { isRunning: false } } as AgentEvent);
+          }
+          record.emit(error);
+          await waitFor(failureSeen);
+        }
+      };
+      const env = setup({ plans: [placement === 'local' ? { kind: 'local' } : { kind: 'member', ...MEMBER_MINI },
+        { kind: 'member', ...MEMBER_STUDIO }], owner: { onSend }, mini: { onSend }, switchWorthy: () => false });
+      const guest = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }));
+      failureSeen = () => guest.stream.some(item => item.t === 'event' && item.event.type === 'error'
+        && (item.event.data as { message?: string }).message === 'current request failed');
+      try {
+        await guest.client.call('send', [{ content: 'first', attachments: [] }, {}]);
+        const record = placement === 'local' ? env.ownerStarted[0] : env.memberStarted.mini[0];
+        record.emit({ type: 'text', source: 'claude-code', data: { text: 'first progress' } } as AgentEvent);
+        await waitFor(() => guest.stream.some(item => item.t === 'event' && item.event.type === 'text'));
+        if (phase === 'dispatch-after-error' || phase === 'dispatch-after-stop-error') {
+          if (phase === 'dispatch-after-stop-error') await guest.client.call('abort', []);
+          record.emit({ type: 'error', source: 'claude-code', data: { isTerminal: true, message: 'prior failed' } } as AgentEvent);
+          record.emit({ type: 'status', source: 'claude-code', data: { isRunning: false } } as AgentEvent);
+          await waitFor(() => guest.stream.some(item => item.t === 'event' && item.event.type === 'status'));
+        }
+        await guest.client.call('send', [{ content: 'second', attachments: [] }, {}]);
+        if (phase === 'after-idle') {
+          record.emit({ type: 'status', source: 'claude-code', data: { isRunning: false } } as AgentEvent);
+          await waitFor(() => guest.stream.some(item => item.t === 'event' && item.event.type === 'status'));
+          record.emit(error);
+        }
+        await waitFor(failureSeen);
+        record.end();
+        await waitFor(() => guest.isClosed());
+        expect(env.relay.noteRunFailure).toHaveBeenCalledTimes(phase === 'dispatch-after-error' || phase === 'dispatch-after-stop-error' ? 2 : 1);
+        expect(env.relay.noteRunFailure.mock.calls.at(-1)![2]).toMatchObject({ message: 'current request failed' });
+        expect(switchTokenIn(guest.stream)).toBeUndefined();
+        expect(record.sends).toHaveLength(2);
+      } finally { await env.owner.dispose(); await env.members.mini.dispose(); await env.members.studio.dispose(); }
+    }
+  });
+
+  it.each(['local', 'member'] as const)('accepts result-only completion after a terminal error on %s', async placement => {
+    const env = setup({ plans: [placement === 'local' ? { kind: 'local' } : { kind: 'member', ...MEMBER_MINI },
+      { kind: 'member', ...MEMBER_STUDIO }], switchWorthy: failure => failure.usageLimit === true });
+    const guest = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }));
+    try {
+      await guest.client.call('send', [{ content: 'first', attachments: [] }, {}]);
+      const record = placement === 'local' ? env.ownerStarted[0] : env.memberStarted.mini[0];
+      record.emit({ type: 'error', source: 'claude-code', data: { isTerminal: true, message: 'prompt is too long' } } as AgentEvent);
+      await waitFor(() => guest.stream.some(item => item.t === 'event' && item.event.type === 'error'));
+      expect(env.relay.noteRunFailure).toHaveBeenCalledOnce();
+      expect(switchTokenIn(guest.stream)).toBeUndefined();
+      const nextTurnStart = guest.stream.length;
+      await guest.client.call('send', [{ content: 'second', attachments: [] }, {}]);
+      record.emit({ type: 'done', source: 'claude-code', data: {} } as AgentEvent);
+      await waitFor(() => guest.stream.some(item => item.t === 'event' && item.event.type === 'done'));
+      record.end();
+      await waitFor(() => guest.isClosed());
+      expect(env.relay.noteRunFailure).toHaveBeenCalledOnce();
+      expect(switchTokenIn(guest.stream.slice(nextTurnStart))).toBeUndefined();
+      expect(record.sends).toHaveLength(2);
+    } finally { await env.owner.dispose(); await env.members.mini.dispose(); await env.members.studio.dispose(); }
+  });
+
+  it.each(['local', 'member'] as const)('accepts running then zero-output completion after an unsettled %s turn', async placement => {
+    const env = setup({ plans: [placement === 'local' ? { kind: 'local' } : { kind: 'member', ...MEMBER_MINI },
+      { kind: 'member', ...MEMBER_STUDIO }] });
+    const guest = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }));
+    try {
+      await guest.client.call('send', [{ content: 'first', attachments: [] }, {}]);
+      const record = placement === 'local' ? env.ownerStarted[0] : env.memberStarted.mini[0];
+      record.emit({ type: 'text', source: 'claude-code', data: { text: 'first progress' } } as AgentEvent);
+      await waitFor(() => guest.stream.some(item => item.t === 'event' && item.event.type === 'text'));
+      await guest.client.call('send', [{ content: 'second', attachments: [] }, {}]);
+      record.emit({ type: 'status', source: 'claude-code', data: { isRunning: true } } as AgentEvent);
+      record.emit({ type: 'done', source: 'claude-code', data: {} } as AgentEvent);
+      await waitFor(() => guest.stream.some(item => item.t === 'event' && item.event.type === 'done'));
+      record.end();
+      await waitFor(() => guest.isClosed());
+      expect(env.relay.noteRunFailure).not.toHaveBeenCalled();
+      expect(switchTokenIn(guest.stream)).toBeUndefined();
+      expect(record.sends).toHaveLength(2);
+    } finally { await env.owner.dispose(); await env.members.mini.dispose(); await env.members.studio.dispose(); }
+  });
+
+  it.each(['done', 'abort', 'new-send', 'provider-start'])('uses product terminals rather than late busy snapshots after %s', async mode => {
+    const env = setup({ plans: [{ kind: 'member', ...MEMBER_MINI }, { kind: 'member', ...MEMBER_STUDIO }] });
+    const guest = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }));
+    try {
+      await guest.client.call('send', [{ content: 'first', attachments: [] }, {}]);
+      const record = env.memberStarted.mini[0];
+      if (mode === 'abort') await guest.client.call('abort', []);
+      else {
+        record.emit({ type: 'done', data: { status: 'completed' } } as AgentEvent);
+        await waitFor(() => guest.stream.some(item => item.t === 'event' && item.event.type === 'done'));
+      }
+      record.running = true;
+      record.emit({ type: 'status', data: {} } as AgentEvent);
+      await waitFor(() => guest.stream.some(item => item.t === 'state' && item.state.turnRunning === true));
+      if (mode === 'new-send') await guest.client.call('send', [{ content: 'second', attachments: [] }, {}]);
+      if (mode === 'provider-start') {
+        record.emit({ type: 'status', source: 'claude-code', data: { isRunning: true, providerInitiatedTurn: true } } as AgentEvent);
+        await waitFor(() => guest.stream.some(item => item.t === 'event'
+          && (item.event.data as { providerInitiatedTurn?: boolean })?.providerInitiatedTurn));
+      }
+      record.end();
+      await waitFor(() => guest.isClosed());
+      const unfinished = mode === 'new-send' || mode === 'provider-start';
+      expect(env.relay.noteRunFailure).toHaveBeenCalledTimes(unfinished ? 1 : 0);
+      expect(switchTokenIn(guest.stream) !== undefined).toBe(unfinished);
+      expect(record.sends).toHaveLength(mode === 'new-send' ? 2 : 1);
+    } finally { await env.owner.dispose(); await env.members.mini.dispose(); await env.members.studio.dispose(); }
   });
 
   it('stops offering once every computer has been tried this round', async () => {
@@ -2131,7 +3281,6 @@ describe('provider group "switch to another computer" for shared users', () => {
     }));
     expect(switchTokenIn(second.stream)).toBeUndefined();
 
-    // 用户亲自重试开始新的一轮：已经恢复的那台又能接手。
     await second.client.call('send', [{ content: 'try again', attachments: [] }, { groupNewRound: true }]);
     env.memberStarted.studio[0].emit(USAGE_LIMIT_ERROR);
     await waitFor(() => switchTokenIn(second.stream) !== undefined);
@@ -2140,11 +3289,8 @@ describe('provider group "switch to another computer" for shared users', () => {
   });
 });
 
-// 转分享(docs/product-rules/provider-sharing.md §4.3)：受邀者 B 的组替 B 分享的人 C 转来的任务，只在本机主人 A 同意过 C 时运行。
 describe('provider group reshare consent', () => {
-  /** B 的组所在电脑在 A 这台上的身份(A 的受邀者)。 */
   const B_GROUP = providerShareGuestPeer('a-share', 'b-member', 'b-device');
-  /** C(B 分享的人)在 B 那台上的身份。 */
   const C_AT_B = providerShareGuestPeer('b-share', 'c-member', 'c-device');
   const C_KEY = reshareKeyFor('b-share', 'c-member');
 
@@ -2179,7 +3325,6 @@ describe('provider group reshare consent', () => {
     expect(await env.host.handle(B_GROUP, { op: 'reshare', entries: [{ key: C_KEY, name: 'Carol' }], batch }))
       .toEqual({ entries: [{ key: C_KEY, state: 'approved' }], batch: { ...batch, complete: false } });
     expect(env.sync).toHaveBeenCalledWith(B_GROUP, [{ key: C_KEY, name: 'Carol' }], batch);
-    // 同账号电脑经组使用不需要同意，也不能报人。
     await expect(env.host.handle('same-account-mac', { op: 'reshare', entries: [] })).rejects.toThrow(/REMOTE_AGENT_INVALID/);
   });
 
@@ -2188,11 +3333,9 @@ describe('provider group reshare consent', () => {
     const env = memberHost(approved);
     await expect(env.open({ relay: relayKeyFor(C_AT_B), groupAssigned: true, reshareKey: C_KEY }))
       .rejects.toThrow(/REMOTE_AGENT_RESHARE_NOT_ALLOWED/);
-    // 旧组所在电脑不带转分享键：回已有的错误码，它照常换组里下一台。
     await expect(env.open({ relay: relayKeyFor(C_AT_B), groupAssigned: true }))
       .rejects.toThrow(/REMOTE_AGENT_PROVIDER_NOT_ALLOWED/);
     expect(env.host.runCount()).toBe(0);
-    // 受邀者 B 自己的任务(不是被转来的)不需要同意。
     await env.open({ groupAssigned: true });
     await waitFor(() => env.started.length === 1);
     approved.add(C_KEY);
@@ -2210,7 +3353,6 @@ describe('provider group reshare consent', () => {
     expect(env.host.runCount()).toBe(2);
     approved.delete(C_KEY);
     await env.host.abortReshare((controller) => controller === B_GROUP, C_KEY);
-    // 只结束 C 的任务，B 自己的照常运行。
     await waitFor(() => env.host.runCount() === 1);
     await env.host.abortAll();
   });
@@ -2253,17 +3395,13 @@ describe('provider group reshare consent', () => {
     });
     const first = await openAsGuest(env, C_AT_B, openPayload(SESSION, { reshareKey: 'f'.repeat(32) }));
     expect(env.relay.plan).toHaveBeenCalledWith(expect.objectContaining({ reshareKey: C_KEY }));
-    // 带的是本机按分享与成员派生的键，受邀者自己填的不转发。
     expect(opens[0]).toMatchObject({ relay: relayKeyFor(C_AT_B), groupAssigned: true, reshareKey: C_KEY });
     await first.client.close('close', 'navigation');
     const second = await openAsGuest(env, C_AT_B, openPayload('task-2'));
-    // 同账号的组内电脑不需要同意，不带键。
     expect(opens[1]).not.toHaveProperty('reshareKey');
     await second.client.close('close', 'navigation');
   });
 
-  // 受邀者按组所在电脑的指纹只报了名字：组内电脑有同样一份的继续只报名字，没有的由组所在电脑补上文件；
-  // 旧版组内电脑不认单独的托管额度，文件放回 files。
   it('fills in managed skills the chosen group computer does not have', async () => {
     const own = (name: string) => {
       const dir = path.join(root, 'own', name);
@@ -2274,7 +3412,6 @@ describe('provider group reshare consent', () => {
     const pr = own('pr');
     const learn = own('learn');
     const secret = own('secret');
-    // 指纹允许比同步限制更大的 Skill：补文件时也要按同步限制，放不下就整个不带。
     const big = own('big');
     fs.writeFileSync(path.join(big, 'asset.bin'), Buffer.alloc(600 * 1024, 1));
     const opens: Array<{ personal: Record<string, unknown> }> = [];
@@ -2299,7 +3436,6 @@ describe('provider group reshare consent', () => {
       { command: 'cindy:pr', dir: '.claude/skills/cindy-pr', digest: await managedSkillDigest(pr), reuse: true },
       { command: 'cindy:learn', dir: '.claude/skills/cindy-learn', digest: await managedSkillDigest(learn), reuse: true },
       { command: 'cindy:big', dir: '.claude/skills/cindy-big', digest: await managedSkillDigest(big), reuse: true },
-      // 受邀者点名提供者装的插件 Skill：组所在电脑不替它补文件。
       { command: 'cindy-plugin-x:secret', dir: '.claude/skills/cindy-plugin-x-secret-00000000', digest: await managedSkillDigest(secret), reuse: true },
     ] };
     const learnFile = { path: '.claude/skills/cindy-learn/SKILL.md', data: Buffer.from('learn').toString('base64') };
@@ -2383,15 +3519,11 @@ describe('provider group reshare consent', () => {
     expect(capsChecks).toBe(2);
     expect(opens).toBe(1);
     expect(env.memberStarted.studio).toHaveLength(1);
-    // 续接使用已有绑定，没有经过 plan，仍必须挡住旧端。
     expect(env.relay.plan).toHaveBeenCalledTimes(1);
     await env.owner.abortAll();
   });
 });
 
-// Unit: real Host.handle and the existing disk/agent boundary fixture. F3 was
-// missed by write-only tombstone tests: one failed initial read, malformed tail,
-// or failed strict rename must not erase ownership or acknowledge cached state.
 describe('guest index failure recovery', () => {
   const peer = providerShareGuestPeer('share-index', 'member-index', 'guest-pc');
   const otherPeer = providerShareGuestPeer('share-other', 'member-other', 'other-pc');
@@ -2457,7 +3589,6 @@ describe('guest index failure recovery', () => {
       expect(saved[digest(otherPeer)].members['native-other'].sameAccount).toBe(false);
       await expect(env.fork(otherPeer)).rejects.toThrow('REMOTE_AGENT_INVALID');
       await expect(env.fork()).resolves.toMatchObject({ newSdkSessionId: 'native-old-fork' });
-      // A same-account caller does not acquire the guest index boundary.
       await expect(env.host.handle(OWNER_DEVICE, { op: 'caps' })).resolves.toMatchObject({ version: 1 });
     } finally { spy.mockRestore(); await env.host.dispose(); }
   });
@@ -2514,7 +3645,6 @@ describe('guest index failure recovery', () => {
   });
 });
 
-// Strict session writes must remain retryable as well as initial owner writes.
 it('does not acknowledge a repeated direct fork whose native index write failed', async () => {
   const peer = providerShareGuestPeer('share-write', 'member-write', 'guest-pc');
   const host = fakeAgentHost('index-fork-write', [], {
@@ -2548,4 +3678,208 @@ it('does not acknowledge a repeated direct fork whose native index write failed'
     await expect(fork()).resolves.toMatchObject({ newSdkSessionId: 'native-old-fork' });
     expect(JSON.parse(fs.readFileSync(file, 'utf8'))[digest].nativeIds).toEqual(['native-old', 'native-old-fork']);
   } finally { spy.mockRestore(); await host.dispose(); }
+});
+
+it('coalesces concurrent non-strict guest-sessions writes, preserves strict isolation, and sweeps stale tmps', async () => {
+  const burstSize = 9;
+  const nativeStartGate = Promise.withResolvers<void>();
+  let nativeStartsReady = 0;
+  const host = fakeAgentHost('index-coalesce', [], {
+    beforeStart: async () => {
+      if (++nativeStartsReady === burstSize) nativeStartGate.resolve();
+      await nativeStartGate.promise;
+    },
+    trust: (controller) => isProviderSharePeer(controller) ? 'guest' : 'owner',
+    directGuestExecution: {
+      ownerScope: () => 'account-one', allocate: async () => null,
+      status() {}, release: async () => {}, switch: async () => ({}), usage() {},
+      sessionAllowed: () => true, sessionDelegated: () => true,
+      delegate: async () => true, forget: () => true,
+    },
+  });
+  const file = path.join(root, 'index-coalesce', 'guest-sessions.json');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const deadTmp = `${file}.999999.11111111-1111-4111-8111-111111111111.tmp`;
+  const agedLegacyTmp = `${file}.22222222-2222-4222-8222-222222222222.tmp`;
+  fs.writeFileSync(deadTmp, 'stale');
+  fs.writeFileSync(agedLegacyTmp, 'stale');
+  const oldTime = new Date(Date.now() - 15 * 60_000);
+  fs.utimesSync(agedLegacyTmp, oldTime, oldTime);
+
+  const realRename = fs.promises.rename.bind(fs.promises);
+  let indexRenames = 0;
+  const firstRenameReady = Promise.withResolvers<void>();
+  const firstRenameGate = Promise.withResolvers<void>();
+  let failStrictWrite = false;
+  const renameSpy = vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+    if (String(to) === file) {
+      indexRenames++;
+      if (indexRenames === 1) {
+        firstRenameReady.resolve();
+        await firstRenameGate.promise;
+      }
+      if (failStrictWrite && fs.readFileSync(String(from), 'utf8').includes('share-strict')) {
+        failStrictWrite = false;
+        throw new Error('injected strict failure');
+      }
+    }
+    return realRename(from, to);
+  });
+
+  const openGuest = async (index: number) => {
+    const peer = providerShareGuestPeer('share-burst', `member-${index}`, `guest-pc-${index}`);
+    const id = runId();
+    await host.handle(peer, {
+      op: 'open',
+      runId: id,
+      agentKind: 'claude-code',
+      payload: { json: openPayload(`task-${index}`) },
+    });
+    return { peer, id };
+  };
+
+  try {
+    const batch1 = Promise.all([0, 1, 2, 3, 4].map(openGuest));
+    await firstRenameReady.promise;
+    const batch2 = Promise.all([5, 6, 7, 8].map(openGuest));
+    const guests = (await Promise.all([batch1, batch2])).flat();
+    await new Promise<void>((resolve) => { setImmediate(resolve); });
+    firstRenameGate.resolve();
+    await Promise.all(guests.map(({ peer, id }) => waitForStarted(host, peer, id)));
+
+    expect(indexRenames).toBeLessThanOrEqual(6);
+    const savedAfterBurst = JSON.parse(fs.readFileSync(file, 'utf8'));
+    expect(Object.keys(savedAfterBurst)).toHaveLength(burstSize);
+    for (const { peer } of guests) {
+      const d = createHash('sha256').update(peer).digest('hex').slice(0, 32);
+      expect(savedAfterBurst[d]).toMatchObject({ controller: peer });
+      expect(savedAfterBurst[d].nativeIds.length).toBeGreaterThan(0);
+    }
+
+    const directPeer = providerShareGuestPeer('share-strict', 'member-strict', 'guest-strict');
+    failStrictWrite = true;
+    const strictOp = host.handle(OWNER_DEVICE, {
+      op: 'delegate', action: 'grant', shareId: 'share-strict', memberId: 'member-strict', guestDeviceId: 'guest-strict',
+      sessionId: 'strict-task', cleanupEpoch: 1, providerId: 'shared-provider', model: 'claude-opus',
+      generation: '33333333-3333-4333-8333-333333333333',
+    });
+    const nonStrictOp = openGuest(9);
+    await expect(strictOp).rejects.toThrow('injected strict failure');
+    const { peer, id } = await nonStrictOp;
+    await waitForStarted(host, peer, id);
+    const dStrict = createHash('sha256').update(directPeer).digest('hex').slice(0, 32);
+    const dGuest9 = createHash('sha256').update(peer).digest('hex').slice(0, 32);
+    const savedFinal = JSON.parse(fs.readFileSync(file, 'utf8'));
+    expect(savedFinal[dStrict]).toBeUndefined();
+    expect(savedFinal[dGuest9]).toBeDefined();
+    expect(savedFinal[dGuest9].nativeIds.length).toBeGreaterThan(0);
+  } finally {
+    firstRenameGate.resolve();
+    nativeStartGate.resolve();
+    renameSpy.mockRestore();
+    await host.dispose();
+  }
+
+  expect(fs.existsSync(deadTmp)).toBe(false);
+  expect(fs.existsSync(agedLegacyTmp)).toBe(false);
+});
+
+describe('immediate pause/remove enforcement on existing guest sessions', () => {
+  it('blocks next send on a live relayed guest run after member pause and emits switch token', async () => {
+    let miniAllowed = true;
+    let miniSends = 0;
+    const env = setup({
+      plans: [
+        { kind: 'member', ...MEMBER_MINI },
+        { kind: 'member', ...MEMBER_STUDIO },
+        { kind: 'member', ...MEMBER_STUDIO },
+      ],
+      isMemberAllowed: (_providerId, memberKey) => (memberKey === MEMBER_MINI.memberKey ? miniAllowed : true),
+      mini: { onSend: () => { miniSends += 1; } },
+    });
+    const guest = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }));
+    await guest.client.call('send', [{ content: 'turn-1', attachments: [] }, {}]);
+    expect(miniSends).toBe(1);
+
+    miniAllowed = false;
+    await expect(guest.client.call('send', [{ content: 'turn-2', attachments: [] }, {}])).rejects.toThrow(/SUBSCRIPTION_ACCOUNT_UNAVAILABLE/);
+    expect(miniSends).toBe(1);
+    await waitFor(() => switchTokenIn(guest.stream) !== undefined);
+    const token = switchTokenIn(guest.stream)!;
+    await guest.client.close('close', 'navigation');
+
+    const moved = await openAsGuest(env, GUEST_A, openPayload(SESSION, {
+      acceptsGroupSwitch: true,
+      groupSwitchToken: token,
+    }));
+    expect(env.memberStarted.studio).toHaveLength(1);
+    await moved.client.close('close', 'navigation');
+  });
+
+  it('blocks resuming a guest session on a paused/removed relayed member and issues switch token without opening it', async () => {
+    let miniAllowed = true;
+    const env = setup({
+      plans: [
+        { kind: 'member', ...MEMBER_MINI },
+        { kind: 'member', ...MEMBER_STUDIO },
+      ],
+      isMemberAllowed: (_providerId, memberKey) => (memberKey === MEMBER_MINI.memberKey ? miniAllowed : true),
+    });
+    const first = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }));
+    const nativeId = String(first.started.id);
+    await first.client.close('close', 'navigation');
+    expect(env.memberStarted.mini).toHaveLength(1);
+
+    miniAllowed = false;
+    const stream: Array<{ t: 'state'; state: Record<string, unknown> }> = [];
+    const poller = new RemoteAgentPoller(async (args) => jsonRoundTrip(await env.owner.handle(GUEST_A, jsonRoundTrip(args[0]))));
+    const client = new RemoteAgentRunClient(runId(), poller, {
+      onEvent: () => undefined,
+      onState: (state) => { stream.push({ t: 'state', state }); },
+      onRequest: async () => ({ type: 'callback', value: undefined }),
+      onWs: () => undefined,
+      onClosed: () => undefined,
+    }, () => `22222222-2222-4222-8222-${String(++runSeq).padStart(12, '0')}`);
+    await expect(client.open('claude-code', openPayload(SESSION, {
+      acceptsGroupSwitch: true,
+      options: { resumeSessionId: nativeId },
+    }))).rejects.toThrow(/SUBSCRIPTION_ACCOUNT_UNAVAILABLE/);
+    expect(env.memberStarted.mini).toHaveLength(1);
+    await expect(env.owner.handle(GUEST_A, { op: 'worker-archive', sessionId: SESSION })).rejects.toThrow(/cannot be confirmed/);
+    const memberSession = relaySessionIdFor(GUEST_A, SESSION);
+    const successor = runId();
+    await env.members.mini.handle(OWNER_DEVICE, { op: 'open', runId: successor, agentKind: 'claude-code',
+      payload: { json: openPayload(memberSession) } });
+    await waitForStarted(env.members.mini, OWNER_DEVICE, successor);
+    await expect(env.members.mini.handle(OWNER_DEVICE, { op: 'worker-archive', sessionId: memberSession, runId: successor }))
+      .resolves.toMatchObject({ runtimeClosed: true });
+    expect(stream.some((item) => typeof item.state.providerGroupSwitch === 'string')).toBe(true);
+  });
+
+  it('blocks next send on a local-hosted guest run when O pauses local for external tasks, skipping local account swap', async () => {
+    let localAllowed = true;
+    let ownerSends = 0;
+    const canSwitchLocalAccount = vi.fn(async () => true);
+    const env = setup({
+      plans: [
+        { kind: 'local' },
+        { kind: 'member', ...MEMBER_STUDIO },
+      ],
+      isMemberAllowed: (_providerId, memberKey) => (memberKey === 'local' ? localAllowed : true),
+      owner: {
+        onSend: () => { ownerSends += 1; },
+        canSwitchLocalAccount,
+      },
+    });
+    const guest = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }));
+    await guest.client.call('send', [{ content: 'turn-1', attachments: [] }, {}]);
+    expect(ownerSends).toBe(1);
+
+    localAllowed = false;
+    await expect(guest.client.call('send', [{ content: 'turn-2', attachments: [] }, {}])).rejects.toThrow(/SUBSCRIPTION_ACCOUNT_UNAVAILABLE/);
+    expect(ownerSends).toBe(1);
+    expect(canSwitchLocalAccount).not.toHaveBeenCalled();
+    await waitFor(() => switchTokenIn(guest.stream) !== undefined);
+    await guest.client.close('close', 'navigation');
+  });
 });

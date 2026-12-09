@@ -1,12 +1,7 @@
 import { CLAUDE_QUOTA_STATE_READ } from '../../shared/claudeQuotaState';
-/**
- * maker:usage:* IPC 的纯 handler body。
- *
- * usage 数据源是 host-level 副作用层，不属于 Maker；通过 deps 显式注入能让测试不
- * import Electron / runtime config。
- */
 
 import type { AgentKind } from '@cindy/maker-core';
+import type { SubscriptionCapacityEstimate } from '@cindy/maker-shared/subscription-capacity';
 import type {
   MobileCodexRateLimitResetResult,
   MobileCodexRateLimitsResult,
@@ -31,7 +26,6 @@ export interface LegacyUsdModelPrice {
   outputUsdPerMtok: number;
   cacheReadUsdPerMtok?: number;
   cacheCreateUsdPerMtok?: number;
-  /** Gateway 折扣比例 0..1;旧控制端忽略。计费金额 = 原价 × (1 - costDiscount)。 */
   costDiscount?: number;
 }
 
@@ -43,11 +37,6 @@ function normalizedCostDiscount(value: unknown): number | undefined {
     : undefined;
 }
 
-/**
- * device-link v1 兼容投影。旧控制端只能表达扁平 USD 价格，因此只投影真实 USD quote；
- * CNY 不能反算或写进 *Usd，旧端按既有“无价隐藏”语义降级。
- * costDiscount 是 append-only：新控制端用来算折后价，旧端忽略未知字段。
- */
 export function toLegacyUsdModelPricing(
   pricing: ModelPricingMap | null,
 ): LegacyUsdModelPricingMap | null {
@@ -70,7 +59,6 @@ export function toLegacyUsdModelPricing(
   return Object.keys(out).length > 0 ? out : null;
 }
 
-/** usage handler 需要的 host-level 查询与刷新能力。 */
 export interface MakerUsageHandlerDeps {
   readClaudeAccountQuotaClear?(): { quotaState: 'unlimited' | 'invalidated' } | null;
   readAgentTodayUsage(agentKind: AgentKind): Promise<AgentTodayUsage>;
@@ -80,10 +68,6 @@ export interface MakerUsageHandlerDeps {
   consumeCodexRateLimitReset(idempotencyKey: string, providerId?: string): Promise<MobileCodexRateLimitResetResult>;
   readClaudeSubscriptionUsageSnapshot(providerId?: string): Promise<ClaudeSubscriptionUsageSnapshot | null>;
   readXaiSubscriptionUsageSnapshot(providerId?: string): Promise<XaiSubscriptionUsageSnapshot | null>;
-  /**
-   * 用量历史会读取完整的 sessions 表，必须在任何参数解析或 DB 查询前确认
-   * 请求来自受信任的主页面 renderer。
-   */
   assertTrustedSender(event: unknown): void;
   readClaudeAccountUsageSnapshot(): ClaudeAccountUsageSnapshot | null;
   triggerClaudeAccountUsageRefresh(force: boolean): Promise<void>;
@@ -92,6 +76,7 @@ export interface MakerUsageHandlerDeps {
   readUsageHistory(opts?: UsageHistoryReadOptions): Promise<UsageHistoryPayload>;
   emptyUsageHistory(): UsageHistoryPayload;
   readUsageDeviceRows(request: { sinceDay: string | null }): Promise<UsageDeviceRowsResponse>;
+  readSubscriptionCapacity?(query: { providerId?: string | null; sessionId?: string | null }): SubscriptionCapacityEstimate[];
 }
 
 export function registerMakerUsageHandlers(
@@ -110,8 +95,6 @@ export function registerMakerUsageHandlers(
       return snapshot && id && id !== 'openai' ? { ...snapshot, providerId: id } : snapshot;
     }
     if (kind === 'claude-code') {
-      // Both first load and explicit refresh must reach the existing owner-scoped fetcher.
-      // Cached reads retain its throttle; an empty cache gets the existing warm-start path.
       await deps.triggerClaudeAccountUsageRefresh(
         deps.readClaudeAccountUsageSnapshot() === null && deps.readClaudeAccountQuotaClear?.()?.quotaState !== 'unlimited',
       );
@@ -160,7 +143,6 @@ export function registerMakerUsageHandlers(
       requireString(accountKey, 'accountKey'), providerId === undefined ? undefined : requireString(providerId, 'providerId'));
   });
 
-  // Claude 订阅账号余量 (5h/周/分模型窗口) — cached-first, 内部按需后台刷新。
   registry.handle(MAKER_INVOKE.USAGE_CLAUDE_SUBSCRIPTION, async (event, providerId) => {
     if (providerId !== undefined) deps.assertTrustedSender?.(event);
     return await deps.readClaudeSubscriptionUsageSnapshot(providerId === undefined ? undefined : requireString(providerId, 'providerId'));
@@ -171,12 +153,10 @@ export function registerMakerUsageHandlers(
     return await deps.readXaiSubscriptionUsageSnapshot(providerId === undefined ? undefined : requireString(providerId, 'providerId'));
   });
 
-  // device-link v1:保留旧扁平 USD 形状，不能把 CNY 伪装成 *Usd。
   registry.handle(MAKER_INVOKE.USAGE_MODEL_PRICING, async () => {
     return toLegacyUsdModelPricing(await deps.readModelPricing());
   });
 
-  // Desktop renderer v2:Cindy AI `/models` 的 XD 原生报价，不混入 Catalog。
   registry.handle(MAKER_INVOKE.USAGE_MODEL_PRICING_V2, async () => {
     return await deps.readModelPricing();
   });
@@ -185,14 +165,13 @@ export function registerMakerUsageHandlers(
     return deps.readReferenceModelPricing();
   });
 
-  // 用量历史聚合 (首页仪表盘) — 查询型 handler, DB 出错回退空 payload 让
-  // renderer 正常渲染空态 (与同文件其它 usage 读取的 fallback-data 口径一致)。
   registry.handle(MAKER_INVOKE.USAGE_HISTORY, async (event, opts: unknown) => {
     deps.assertTrustedSender(event);
     const raw = (opts ?? {}) as {
       days?: unknown;
       modelDays?: unknown;
       device?: unknown;
+      currency?: unknown;
       includeTasks?: unknown;
       forceRefresh?: unknown;
     };
@@ -215,7 +194,8 @@ export function registerMakerUsageHandlers(
         : typeof raw.device === 'string' && raw.device.length > 0 && raw.device.length <= 128
           ? raw.device
           : undefined;
-    const readOpts = {
+    const readOpts: UsageHistoryReadOptions = {
+      ...(raw.currency === 'USD' || raw.currency === 'CNY' ? { currency: raw.currency } : {}),
       ...(days === undefined ? {} : { days }),
       ...(modelDays === undefined ? {} : { modelDays }),
       ...(device === undefined ? {} : { device }),
@@ -229,11 +209,19 @@ export function registerMakerUsageHandlers(
     }
   });
 
-  // 跨设备用量合并的被控端读取 (只读, 无 sender 依赖、无 UI 副作用):
-  // 数据真相在本机库里, 由同账号其它电脑经 device-link allowlist 调用。
   registry.handle(MAKER_INVOKE.USAGE_DEVICE_ROWS, async (_e, request: unknown) => {
     const parsed = parseUsageDeviceRowsRequest(request);
     if (!parsed) throwIpcError('INVALID_PARAMS', 'sinceDay must be YYYY-MM-DD');
     return await deps.readUsageDeviceRows(parsed);
+  });
+
+  registry.handle(MAKER_INVOKE.USAGE_SUBSCRIPTION_CAPACITY, async (event, query: unknown) => {
+    deps.assertTrustedSender(event);
+    const raw = query && typeof query === 'object' && !Array.isArray(query)
+      ? (query as { providerId?: unknown; sessionId?: unknown })
+      : {};
+    const providerId = typeof raw.providerId === 'string' && raw.providerId.length <= 320 ? raw.providerId : null;
+    const sessionId = typeof raw.sessionId === 'string' && raw.sessionId.length <= 160 ? raw.sessionId : null;
+    return deps.readSubscriptionCapacity?.({ providerId, sessionId }) ?? [];
   });
 }

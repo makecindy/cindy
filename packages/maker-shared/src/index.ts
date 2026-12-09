@@ -1,16 +1,17 @@
 export * from './agentCapabilities.js';
+export * from './appIcons.js';
+export * from './projectSymbolIcons.js';
 export * from './agentInputProjection.js';
 export * from './agentTask.js';
 export * from './branding.js';
-export * from './pluginUi.js';
-export * from './pluginAppearance.js';
-export * from './pluginUiComposer.js';
 export * from './brandIdentity.js';
 export * from './commandIntent.js';
 export * from './commandDisplay.js';
 export * from './cindyMakeFeature.js';
 export * from './composerPalette.js';
+export * from './dataUrl.js';
 export * from './deviceList.js';
+export * from './deviceIcons.js';
 export * from './fileBrowser.js';
 export * from './fileBrowserGrid.js';
 export * from './filePreview.js';
@@ -23,6 +24,8 @@ export * from './goalVerdict.js';
 export * from './interaction.js';
 export * from './internalCitation.js';
 export * from './liveTaskPriority.js';
+export * from './partnerWorkspaceTasks.js';
+export * from './offlineInboxIntent.js';
 export * from './mathMarkdown.js';
 export * from './mermaidAutofix.js';
 export * from './messageRender.js';
@@ -61,18 +64,35 @@ export * from './toolResultCompaction.js';
 export * from './toolLoopError.js';
 export * from './thinkingText.js';
 export * from './turnContinuation.js';
+export * from './hostTurnIdentity.js';
+export * from './turnTopAnchor.js';
 export * from './updateChannel.js';
 export * from './urlTextBoundary.js';
 export * from './workActivityProjection.js';
 export * from './worktreePaths.js';
 export * from './sessionPrRefs.js';
 export * from './githubRead.js';
+export * from './prDetails.js';
+export * from './externalLink.js';
 export * from './taskTags';
 
 export * from './workingStatus.js';
 export * from './runningTokenRateHistory.js';
+export * from './generationTrace.js';
 export * from './userBubbleAppearance.js';
 
 export type { BotDmThreadSummary } from './botDmThread.js';
 
 export { parseOutputLimitDetails, isReasoningDominatedOutputLimit, type OutputLimitDetails } from './outputLimitError.js';
+export {
+  estimateRealtimePerMinuteFromModelPricing,
+  getCindyRealtimeTier,
+  formatCindyRealtimePerMinuteRange,
+  resolveCindyRealtimePerMinuteRange,
+  getCindyRealtimePerMinuteEstimate,
+  type CindyRealtimeTier,
+  type CindyRealtimeCurrency,
+  type CindyRealtimePerMinuteEstimate,
+  type RealtimeDisplayPricingItem,
+  type RealtimeVoicePricingInput,
+} from './realtimeVoicePricing.js';

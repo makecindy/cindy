@@ -3,13 +3,9 @@ import type { IpcMainInvokeEvent } from 'electron';
 
 import { clearIssuedClipboardText, copyTextToClipboard } from '../../textClipboard';
 import { localDbFatalDetailsText } from '../../../shared/localDbFatalDetails';
-import { issueLocalDbFatalDetails } from '../fatalDetailsClipboard';
+import { issueLocalDbFatalDetails, notifyRuntimeDbCorruption } from '../fatalDetailsClipboard';
 import { replyToEnsureReady } from '../ensureReadyReply';
 
-/**
- * #6870 review: the fatal screen copies `code\nmessage` through the main-process clipboard,
- * which rejects text Main did not issue. Without registration every click fell back to manual copy.
- */
 const event = {} as IpcMainInvokeEvent;
 const deps = () => {
   let value: string | undefined;
@@ -39,8 +35,25 @@ describe('local-db fatal details clipboard', () => {
     await replyToEnsureReady('u1', { run: async () => { throw new Error('boom'); }, record, log });
     await copyable('DB_INIT_FAILED\nboom');
 
+    const corrupt = await replyToEnsureReady('u1', { run: async () => {
+      throw Object.assign(new Error('bad page'), { code: 'SQLITE_CORRUPT' });
+    }, record, log });
+    expect(corrupt).toMatchObject({ ready: false, error: { code: 'DB_RUNTIME_CORRUPT' } });
+    await copyable('DB_RUNTIME_CORRUPT\nbad page');
+
     await replyToEnsureReady(undefined, { run: async () => ({ ready: true }), record, log });
     await copyable('DB_INIT_FAILED\ninvalid userId');
+  });
+
+  it('makes runtime-push details copyable before notifying without allowing other text', async () => {
+    const stamp = { dataOwnerId: 'u1', ownerGeneration: 1 };
+    let copied: Promise<void> | undefined;
+    notifyRuntimeDbCorruption(stamp, received => {
+      expect(received).toBe(stamp);
+      copied = copyTextToClipboard(event, { text: 'DB_RUNTIME_CORRUPT' }, deps());
+    });
+    await expect(copied).resolves.toBeUndefined();
+    await expect(copyTextToClipboard(event, { text: 'arbitrary text' }, deps())).rejects.toThrow('not issued by Main');
   });
 
   it('issues nothing for a ready result', async () => {

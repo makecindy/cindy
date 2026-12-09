@@ -1,5 +1,6 @@
 import { Folder, FolderPlus, MessageCircle, Plus } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
 import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 import type { Session } from '@/lib/ccAgent.types';
 
@@ -13,7 +14,6 @@ export interface SessionProjectMoveSubmenuProps {
   isDialogue: boolean;
   onSelectProject: (workingDir: string) => void;
   onBrowseProject?: () => void;
-  /** Create a folder under the projects root and move this task (and its dialogue files) there. */
   onNewProject?: () => void;
   onMoveToDialogue?: () => void;
 }
@@ -34,6 +34,7 @@ export function SessionProjectMoveSubmenu({
   onMoveToDialogue,
 }: SessionProjectMoveSubmenuProps) {
   const { t } = useTranslation();
+  const movableProjects = projectOptions.filter((project) => !isTeammateProjectPath(project.path));
   const normalizedCurrent = normalizePath(
     !isDialogue && currentSession ? sessionProjectDirectory(currentSession) : null,
   );
@@ -44,15 +45,14 @@ export function SessionProjectMoveSubmenu({
         {heading ?? t('ccAgent.sidebar.sessionMenu.moveToProjectHeading')}
       </div>
       <div className="pending-queue-scroll -mr-1 max-h-[224px] overflow-x-hidden overflow-y-auto pr-1">
-        {projectOptions.length > 0 ? (
-          projectOptions.map((project) => {
+        {movableProjects.length > 0 ? (
+          movableProjects.map((project) => {
             const isCurrent = normalizePath(project.path) === normalizedCurrent;
             return (
               <DropdownMenuItem
                 key={project.path}
                 disabled={isCurrent}
                 onSelect={() => onSelectProject(project.path)}
-                // Two-line rows; px-3 lines the text up with the px-3 heading above.
                 className="h-auto min-h-9 px-3 py-2"
               >
                 <Folder size={16} className="mr-2 shrink-0 text-[var(--folder-item-icon)]" />

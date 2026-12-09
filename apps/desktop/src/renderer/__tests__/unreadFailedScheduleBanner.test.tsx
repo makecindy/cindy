@@ -24,7 +24,6 @@ const markRunRead = vi.fn<(id: string) => Promise<void>>();
 let focused = true;
 let visibility: DocumentVisibilityState = 'visible';
 
-// 模拟已读 IPC 的权威存储和侧栏 read-sync 重查，使用真实组件与批量标记链路。
 function View({
   runIds,
   visible = true,
@@ -76,15 +75,22 @@ afterEach(() => {
 });
 
 describe('historical failed schedule notice', () => {
-  it('exposes the recorded failure without marking or rerunning it', () => {
+  it.each([undefined, 'schedule-1'])('exposes the recorded failure and run identity with schedule ID %s without marking or rerunning it', (scheduleId) => {
     const onDiagnose = vi.fn();
     render(<UnreadFailedScheduleBanner dataOwnerId="owner" sessionId="session"
-      latestFailedRun={{ runId: 'failed', firedAt: 1, errorMsg: 'provider mismatch api_key=private-test-value' }}
+      latestFailedRun={{ runId: 'failed', scheduleId, firedAt: 1, errorMsg: 'provider mismatch api_key=private-test-value' }}
       onDiagnose={onDiagnose} />);
     fireEvent.click(screen.getByText('chat.errorBanner.networkShowRaw'));
     expect(screen.queryByText(/private-test-value/)).toBeNull();
     fireEvent.click(screen.getByText('chat.errorBanner.diagnose'));
-    expect(onDiagnose).toHaveBeenCalledWith(expect.objectContaining({ details: 'provider mismatch api_key=private-test-value' }));
+    expect(onDiagnose).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      details: [
+        ...(scheduleId ? [`scheduleId: ${scheduleId}`] : []),
+        'runId: failed',
+        'firedAt: 1970-01-01T00:00:00.001Z',
+        'provider mismatch api_key=private-test-value',
+      ].join('\n'),
+    }));
     expect(markRunRead).not.toHaveBeenCalled();
   });
   it('distinguishes precheck failures while preserving the warning', () => {
@@ -93,9 +99,25 @@ describe('historical failed schedule notice', () => {
     expect(screen.getByText('chat.unreadFailedScheduleBanner.rateLimited')).toBeTruthy();
     expect(screen.queryByTestId('unread-failed-schedule-banner')).not.toBeNull();
   });
-  // Uninstalling a plugin removed its check script; the banner must say which plugin and
-  // take the user to install it (previously only "checks blocked" plus an exit code).
-  it('names a missing plugin and opens its market page', () => {
+  it.each([
+    [true, 'preRunBlocked'],
+    [undefined, 'precheck'],
+  ] as const)('uses the confirmed stage only with a structured block (%s)', (preRunBlocked, key) => {
+    render(<UnreadFailedScheduleBanner dataOwnerId="owner" sessionId="session"
+      latestFailedRun={{ runId: 'failed', firedAt: 1, failureKind: 'precheck', preRunBlocked }} />);
+    expect(screen.getByText(`chat.unreadFailedScheduleBanner.${key}`)).toBeTruthy();
+  });
+  it('names a missing plugin, installs that market listing here and closes once it is usable', async () => {
+    const item = { pluginId: 'p1', ghostId: 'cindy-github', namespace: null, installState: 'not-installed' };
+    const install = vi.fn(async () => ({ ghost: { manifest: { id: 'cindy-github', name: 'GitHub' } } }));
+    Object.assign(window.electronAPI, {
+      ghosts: { listSync: () => ({ ghosts: installedGhosts }) },
+      pluginMarket: {
+        lookup: async () => ({ items: [item, { ...item, pluginId: 'other-source' }] }),
+        detail: async () => ({ ...item, releaseId: 'r1', manifest: { id: 'cindy-github' } }),
+        install,
+      },
+    });
     const Location = () => <span data-testid="location">{useLocation().pathname + useLocation().search}</span>;
     render(
       <MemoryRouter initialEntries={['/session']}>
@@ -109,10 +131,45 @@ describe('historical failed schedule notice', () => {
     );
     expect(screen.getByText('chat.unreadFailedScheduleBanner.pluginMissing')).toBeTruthy();
     fireEvent.click(screen.getByText('chat.unreadFailedScheduleBanner.installPlugin'));
-    expect(screen.getByTestId('location').textContent).toBe('/plugins?market=p1');
+    await waitFor(() => expect(screen.queryByText('chat.unreadFailedScheduleBanner.pluginMissing')).toBeNull());
+    expect(install).toHaveBeenCalledExactlyOnceWith('p1', {
+      expectedReleaseId: 'r1',
+      expectedManifest: { id: 'cindy-github' },
+      allowSourceReplacement: false,
+      installSource: 'schedule_recovery_guide',
+    });
+    expect(screen.queryByTestId('location')).toBeNull();
   });
-  // Review (#8957): a remote task's check runs on another computer; this computer's plugin
-  // pages would fix the wrong machine, so the message stays but the action is not offered.
+  it('installs the root plugin a record names even when another source of it is installed', async () => {
+    const org = { manifest: { id: 'cindy-github', name: 'GitHub' }, dir: '/plugins/_ns/acme/cindy-github', namespace: 'acme', enabled: false, approval: { state: 'approved', revision: 'r' } };
+    installedGhosts.push(org);
+    try {
+      const root = { pluginId: 'p1', ghostId: 'cindy-github', namespace: null, installState: 'not-installed' };
+      const install = vi.fn(async () => ({ ghost: { manifest: { id: 'cindy-github', name: 'GitHub' } } }));
+      const setEnabled = vi.fn();
+      Object.assign(window.electronAPI, {
+        ghosts: { listSync: () => ({ ghosts: installedGhosts }), setEnabled },
+        pluginMarket: {
+          lookup: async () => ({ items: [root, { ...root, pluginId: 'p2', namespace: 'acme', installState: 'installed' }] }),
+          detail: async () => ({ ...root, releaseId: 'r1', manifest: { id: 'cindy-github' } }),
+          install,
+        },
+      });
+      render(
+        <MemoryRouter>
+          <UnreadFailedScheduleBanner dataOwnerId="owner" sessionId="session"
+            latestFailedRun={{ runId: 'failed', firedAt: 1, failureKind: 'precheck',
+              missingPlugin: { ghostId: 'cindy-github', pluginId: 'p1', name: 'GitHub' } }} />
+        </MemoryRouter>,
+      );
+      fireEvent.click(screen.getByText('chat.unreadFailedScheduleBanner.installPlugin'));
+      await waitFor(() => expect(install).toHaveBeenCalledOnce());
+      expect(install).toHaveBeenCalledWith('p1', expect.objectContaining({ allowSourceReplacement: false }));
+      expect(setEnabled).not.toHaveBeenCalled();
+    } finally {
+      installedGhosts.length = 0;
+    }
+  });
   it('does not offer the plugin action for a remote task', () => {
     render(
       <MemoryRouter>
@@ -124,6 +181,59 @@ describe('historical failed schedule notice', () => {
     expect(screen.getByText('chat.unreadFailedScheduleBanner.pluginMissing')).toBeTruthy();
     expect(screen.queryByText('chat.unreadFailedScheduleBanner.installPlugin')).toBeNull();
   });
+
+  it('surfaces localized subscription limit guidance and prefills /cc-agent/new on AI resolve click', () => {
+    const futureReset = Date.now() + 86_400_000;
+    function LocationProbe() {
+      const location = useLocation();
+      return <div data-testid="current-path">{location.pathname}</div>;
+    }
+    render(
+      <MemoryRouter initialEntries={['/cc-agent/session']}>
+        <Routes>
+          <Route
+            path="/cc-agent/session"
+            element={(
+              <UnreadFailedScheduleBanner
+                dataOwnerId="owner"
+                sessionId="session"
+                allowAiResolve
+                latestFailedRun={{
+                  runId: 'sub-limited',
+                  scheduleId: 'sched-9838',
+                  firedAt: 100,
+                  failureKind: 'execution',
+                  errorMsg: `[SUBSCRIPTION_ACCOUNT_LIMITED] waiting for reset\nresetAtMs=${futureReset}`,
+                }}
+              />
+            )}
+          />
+          <Route path="/cc-agent/new" element={<LocationProbe />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    expect(screen.getByText('chat.subscriptionAccountError.limitedUntil')).toBeTruthy();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'ccAgent.sidebar.inbox.health.actions.resolveWithAi' }),
+    );
+    expect(screen.getByTestId('current-path').textContent).toBe('/cc-agent/new');
+  });
+
+  it('keeps the failure visible without offering AI resolution when the task view does not allow diagnosis', () => {
+    render(
+      <MemoryRouter initialEntries={['/cc-agent/main-task']}>
+        <UnreadFailedScheduleBanner
+          dataOwnerId="owner"
+          sessionId="side-task"
+          latestFailedRun={{ runId: 'failed', firedAt: 1, errorMsg: 'provider mismatch' }}
+        />
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByTestId('unread-failed-schedule-banner')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'ccAgent.sidebar.inbox.health.actions.resolveWithAi' })).toBeNull();
+  });
+
   it('reads on opening even when running or specific errors replace the generic banner', async () => {
     render(<View runIds={['old']} showBanner={false} />);
     await waitFor(() => expect(readIds.has('old')).toBe(true));
@@ -189,7 +299,6 @@ describe('historical failed schedule notice', () => {
     fireEvent.click(newer.container.querySelector('button')!);
     fireEvent.click(older.container.querySelector('button')!);
     expect(localStorage.length).toBe(1);
-    // 回收旧 key 后，收到清理事件的旧窗口仍保持关闭。
     fireEvent(
       window,
       new StorageEvent('storage', {
@@ -287,7 +396,6 @@ describe('historical failed schedule notice', () => {
     expect(markRunRead.mock.calls.map(([id]) => id)).toEqual(['old-failed', 'old-ok']);
     expect(readIds).toEqual(new Set(['old-ok']));
     expect(screen.queryByTestId('unread-failed-schedule-banner')).not.toBeNull();
-    // 旧请求完成不会顺带标记后台到达的 new。
     expect(markRunRead).not.toHaveBeenCalledWith('new');
     focused = true;
     fireEvent(window, new Event('focus'));
@@ -295,7 +403,6 @@ describe('historical failed schedule notice', () => {
     const attempts = markRunRead.mock.calls.length;
     view.rerender(<View runIds={['new', 'old-failed', 'old-ok']} />);
     expect(markRunRead).toHaveBeenCalledTimes(attempts);
-    // 不对持续 IPC 失败循环重试；再次查看时可重新确认。
     markRunRead.mockImplementation(async (id) => {
       readIds.add(id);
     });

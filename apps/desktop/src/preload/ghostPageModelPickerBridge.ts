@@ -4,10 +4,10 @@ import type {
   PluginModelPickerResult,
 } from '../shared/pluginModelPicker';
 
-// Installed only by Main on approved plugin page guests. No general IPC or host data access.
 export function exposePluginPageModelPicker(): void {
   if (!process.isMainFrame) return;
   contextBridge.exposeInMainWorld('cindyUI', {
+    supportsClearOption: true,
     pickModel: async (options: PluginPageModelPickerOptions): Promise<PluginModelPickerResult> => {
       const cancel = () => ipcRenderer.send('ghost-page:cancel-model-picker');
       const hidden = () => {
@@ -15,8 +15,6 @@ export function exposePluginPageModelPicker(): void {
       };
       window.addEventListener('resize', cancel);
       window.addEventListener('scroll', cancel, true);
-      // Guest pointer events do not bubble into the host document. A click back in the
-      // plugin is an outside click, while clicks in the Host selector never enter this guest.
       document.addEventListener('pointerdown', cancel, true);
       document.addEventListener('visibilitychange', hidden);
       try {

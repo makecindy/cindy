@@ -1,20 +1,16 @@
-/**
- * Billing desktop wire contract.
- *
- * Renderer only receives fixed business methods through preload. It cannot choose
- * an HTTP path, target service, or arbitrary headers.
- */
+import type {
+  GiftCard,
+  GiftCardCredit,
+  GiftCardFaceStyle,
+  GiftCardFailure,
+  GiftCardStatus,
+} from '@cindy/maker-shared/gift-card';
 
 import type { ModelAccessBalance, ModelAccessCreditUsage } from './modelAccess';
 
 export const BILLING_SUPPORT_EMAIL = 'xd-billing@xd.com';
 export const BILLING_FEEDBACK_EMAIL = 'feedback@cindy.app';
 
-/**
- * Validates mailto URLs for the fixed billing and feedback inboxes.
- * Subject/body are display data from the renderer; recipient-affecting headers
- * must stay outside this capability boundary.
- */
 export function isAllowedBillingMailto(value: unknown): value is string {
   if (typeof value !== 'string') return false;
   try {
@@ -41,10 +37,6 @@ export function isAllowedBillingMailto(value: unknown): value is string {
   }
 }
 
-/**
- * Keeps the sender check explicit at the main-process adapter boundary. The
- * URL policy alone is not sufficient authorization for a privileged shell call.
- */
 export function isAllowedBillingMailtoRequest(
   value: unknown,
   isTrustedSender: boolean,
@@ -74,7 +66,31 @@ export const BILLING_INVOKE = {
   CANCEL_PLAN_CHANGE: 'billing:cancel-plan-change',
   OPEN_SUBSCRIPTION_PORTAL: 'billing:open-subscription-portal',
   OPEN_PAYMENT_REDIRECT: 'billing:open-payment-redirect',
+  PREVIEW_GIFT_CARD: 'billing:preview-gift-card',
+  REDEEM_GIFT_CARD: 'billing:redeem-gift-card',
+  GET_GIFT_CARD_PURCHASE_POLICY: 'billing:get-gift-card-purchase-policy',
+  CREATE_GIFT_CARD_ORDER: 'billing:create-gift-card-order',
+  LIST_PURCHASED_GIFT_CARDS: 'billing:list-purchased-gift-cards',
+  REVEAL_PURCHASED_GIFT_CARD: 'billing:reveal-purchased-gift-card',
+  SEND_PURCHASED_GIFT_CARD_EMAIL: 'billing:send-purchased-gift-card-email',
+  CREATE_REFUND_REQUEST: 'billing:create-refund-request',
+  CANCEL_REFUND_REQUEST: 'billing:cancel-refund-request',
+  CREATE_TAX_INVOICE: 'billing:create-tax-invoice',
+  CANCEL_TAX_INVOICE: 'billing:cancel-tax-invoice',
 } as const;
+
+export type BillingGiftCardStatus = GiftCardStatus;
+export type BillingGiftCard = GiftCard;
+export type BillingGiftCardCredit = GiftCardCredit;
+export type BillingGiftCardFailure = GiftCardFailure;
+export type BillingGiftCardFaceStyle = GiftCardFaceStyle;
+
+export type BillingGiftCardPreviewResult =
+  { ok: true; card: BillingGiftCard } | { ok: false; reason: BillingGiftCardFailure };
+
+export type BillingGiftCardRedeemResult =
+  | { ok: true; card: BillingGiftCard; credit: BillingGiftCardCredit }
+  | { ok: false; reason: BillingGiftCardFailure };
 
 export type BillingPaymentAction =
   | { type: 'QR_CODE'; value: string; expiresAt: string }
@@ -98,15 +114,7 @@ export type BillingCatalogOfferUnavailableReason =
 
 export type BillingCatalogOffer = {
   code: string;
-  /**
-   * Operator-managed display name from the server. When omitted, Desktop does
-   * not render an offer name or fall back to the internal offer code.
-   */
   name?: string;
-  /**
-   * Optional only while Desktop remains compatible with older Model Access
-   * servers. New servers always send the three availability fields together.
-   */
   salesState?: BillingCatalogOfferSalesState;
   purchasable?: boolean;
   unavailableReason?: BillingCatalogOfferUnavailableReason | null;
@@ -120,10 +128,12 @@ export type BillingCatalogOffer = {
   purchaseOptions: BillingPurchaseOption[];
 };
 
+export type BillingProductKind = 'CREDIT_TOPUP' | 'SUBSCRIPTION' | 'GIFT_CARD';
+
 export type BillingCatalogProduct = {
   code: string;
   name: string;
-  kind: 'CREDIT_TOPUP' | 'SUBSCRIPTION';
+  kind: BillingProductKind;
   level: number | null;
   sortOrder: number;
   offers: BillingCatalogOffer[];
@@ -144,10 +154,8 @@ export type BillingPaymentOrder = {
   currency: string;
   status: BillingPaymentOrderStatus;
   paymentAction: BillingPaymentAction | null;
-  /**
-   * Added by the fulfillment projection. Older servers may omit it; checkout
-   * currently infers COMPLETED from payment status alone (server reconciles).
-   */
+  productKind?: 'CREDIT_TOPUP' | 'GIFT_CARD';
+  quantity?: number;
   fulfillmentStatus?: BillingFulfillmentStatus;
   createdAt: string;
   updatedAt: string;
@@ -163,21 +171,11 @@ export type BillingSubscriptionStatus =
   | 'CANCELED'
   | 'PAUSED';
 
-/**
- * 这些状态视为已有生效订阅：计费页阻断再买新套餐；供应商页据此把右侧主动作从
- * 「购买套餐」换成「升级套餐」或「余额充值」。INCOMPLETE / INCOMPLETE_EXPIRED 属于
- * 未完成首购，只活在当前 checkout 会话里，不算。
- */
 export const BILLING_SUBSCRIPTION_PURCHASE_BLOCKING_STATUSES: readonly BillingSubscriptionStatus[] =
   ['TRIALING', 'ACTIVE', 'PAST_DUE', 'UNPAID', 'PAUSED'];
 
 export type BillingPlanChangeType = 'UPGRADE' | 'DOWNGRADE';
 
-/**
- * Open plan-change states the client may act on. Terminal states (APPLIED /
- * CANCELED / FAILED / EXPIRED) are also part of the wire enum because the
- * plan-change endpoints echo them back after confirm/refresh/cancel.
- */
 export type BillingPlanChangeStatus =
   | 'QUOTED'
   | 'PENDING_PROVIDER'
@@ -206,7 +204,6 @@ export type BillingPlanChangeTargetPlan = {
 };
 
 export type BillingPendingPlanChange = BillingPlanChange & {
-  /** Null when the server could not safely parse the historical snapshot. */
   targetPlan: BillingPlanChangeTargetPlan | null;
 };
 
@@ -219,7 +216,6 @@ export type BillingSubscription = {
   currentPeriodEndAt: string | null;
   entitlementValidUntil: string | null;
   cancelAtPeriodEnd: boolean;
-  /** 取消待到期且账期未过的订阅是否可恢复（服务端下发；旧服务端无此字段）。 */
   resumable?: boolean;
   effectivePlan: {
     version: 1;
@@ -242,11 +238,6 @@ export type BillingSubscription = {
   } | null;
   purchaseAttemptId: string | null;
   paymentAction: BillingPaymentAction | null;
-  /**
-   * Server-owned recovery projection of the newest open plan change. `null`
-   * means "no open change"; `undefined` means the server (or endpoint) does
-   * not emit the field, so the client must not treat it as a denial.
-   */
   pendingPlanChange?: BillingPendingPlanChange | null;
 };
 
@@ -255,10 +246,56 @@ export type BillingOrderList = {
   nextCursor: string | null;
 };
 
-/** Settled payment facts; independent of checkout, contract and fulfillment state. */
+export type BillingTaxInvoiceStatus =
+  | 'REQUESTED'
+  | 'SENT'
+  | 'ISSUED'
+  | 'VOID_REQUESTED'
+  | 'VOIDED'
+  | 'REJECTED'
+  | 'CANCELED';
+
+export type BillingTaxInvoiceTitleType = 'personal' | 'company';
+
+export type BillingTaxInvoice = {
+  id: string;
+  sourceType: 'CREDIT_TOPUP' | 'SUBSCRIPTION_INVOICE' | 'GIFT_CARD';
+  sourceId: string;
+  status: BillingTaxInvoiceStatus;
+  titleType: BillingTaxInvoiceTitleType;
+  title: string;
+  deliveryEmail: string | null;
+  amount: string;
+  currency: string;
+  invoiceNumber: string | null;
+  issuedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type CreateBillingTaxInvoiceRequest = {
+  sourceType: 'CREDIT_TOPUP' | 'SUBSCRIPTION_INVOICE' | 'GIFT_CARD';
+  sourceId: string;
+  titleType: BillingTaxInvoiceTitleType;
+  title: string;
+  taxId?: string | null;
+  deliveryEmail: string;
+  contactName?: string | null;
+  contactPhone?: string | null;
+};
+
+export type BillingCreateTaxInvoiceResult =
+  | { ok: true; invoice: BillingTaxInvoice }
+  | { ok: false; reason: 'INVALID_PARAMS' | 'NOT_AVAILABLE' | 'UNSUPPORTED' };
+
+export type BillingCancelTaxInvoiceResult =
+  | { ok: true; invoice: BillingTaxInvoice }
+  | { ok: false; reason: 'NOT_ALLOWED' | 'NOT_FOUND' | 'CHANGED' };
+
 export type BillingPaymentHistoryRecord = {
   recordId: string;
-  sourceType: 'CREDIT_TOPUP' | 'SUBSCRIPTION_INVOICE';
+  sourceType: 'CREDIT_TOPUP' | 'SUBSCRIPTION_INVOICE' | 'GIFT_CARD';
+  quantity: number;
   sourceId: string;
   subscriptionId: string | null;
   productName: string | null;
@@ -277,11 +314,49 @@ export type BillingPaymentHistoryRecord = {
     refundedMinor: number;
     refundedAmount: string;
   };
+  refundRequest?: BillingRefundRequest | null;
+  taxInvoice?: BillingTaxInvoice | null;
 };
+
+export type BillingRefundRequestStatus =
+  | 'SUBMITTED'
+  | 'WAITING_INVOICE_VOID'
+  | 'REFUNDING'
+  | 'REFUNDED'
+  | 'REJECTED'
+  | 'ESCALATED'
+  | 'CANCELED';
+
+export type BillingRefundRequest = {
+  id: string;
+  status: BillingRefundRequestStatus;
+  reason: string;
+  message: string | null;
+  refundedAmount: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export const CANCELABLE_REFUND_REQUEST_STATUSES: readonly BillingRefundRequestStatus[] = [
+  'SUBMITTED',
+  'WAITING_INVOICE_VOID',
+  'ESCALATED',
+];
+
+export const MAX_REFUND_REASON_LENGTH = 1000;
+
+export type BillingCreateRefundRequestResult =
+  | { ok: true; request: BillingRefundRequest }
+  | { ok: false; reason: 'UNSUPPORTED' | 'NOT_AVAILABLE' };
+
+export type BillingCancelRefundRequestResult =
+  | { ok: true; request: BillingRefundRequest }
+  | { ok: false; reason: 'NOT_AVAILABLE' };
 
 export type BillingPaymentHistory = {
   records: BillingPaymentHistoryRecord[];
   nextCursor: string | null;
+  taxInvoiceSupported?: boolean;
 };
 
 export type BillingCurrentSubscription = {
@@ -292,6 +367,75 @@ export type CreateBillingTopupRequest = {
   offerCode: string;
   amount?: string;
   purchaseOptionId: string;
+};
+
+export type CreateBillingGiftCardOrderRequest = {
+  offerCode: string;
+  amount?: string;
+  quantity: number;
+  faceCode: string;
+  senderName: string;
+  message: string | null;
+  purchaseOptionId: string;
+};
+
+export type BillingGiftCardPurchasePolicy = {
+  currency: string;
+  dailyLimit: number;
+  windowHours: number;
+  remaining: number;
+  maxQuantityPerOrder: number;
+  maxOrderAmount: string | null;
+  minFaceValue: string | null;
+  maxFaceValue: string | null;
+  faces: string[];
+  faceCatalog: BillingGiftCardFaceStyle[];
+  maxSenderNameLength: number;
+  maxMessageLength: number;
+  emailCooldownSeconds: number | null;
+};
+
+export type BillingPurchasedGiftCardStatus =
+  'UNCLAIMED' | 'CLAIMED' | 'REDEEMED_BY_YOU' | 'REFUNDED' | 'ON_HOLD';
+
+export type BillingPurchasedGiftCard = {
+  cardId: string;
+  orderId: string;
+  faceCode: string;
+  face: BillingGiftCardFaceStyle | null;
+  amount: string;
+  currency: string;
+  senderName: string;
+  message: string | null;
+  codeTail: string;
+  status: BillingPurchasedGiftCardStatus;
+  claimedAt: string | null;
+  claimedByName: string | null;
+  purchasedAt: string;
+  email: BillingPurchasedGiftCardEmail | null;
+};
+
+export type BillingPurchasedGiftCardEmail = {
+  recipient: string;
+  status: 'PENDING' | 'SENDING' | 'SENT' | 'FAILED';
+  updatedAt: string;
+  nextAvailableAt: string;
+};
+
+export type BillingSendGiftCardEmailResult =
+  | { ok: true; card: BillingPurchasedGiftCard }
+  | { ok: false; reason: 'INVALID_EMAIL' | 'NOT_AVAILABLE' }
+  | { ok: false; reason: 'COOLDOWN'; retryAt: number | null };
+
+export type BillingPurchasedGiftCardList = {
+  cards: BillingPurchasedGiftCard[];
+  nextCursor: string | null;
+  emailSupported: boolean;
+};
+
+export type BillingPurchasedGiftCardCode = {
+  code: string;
+  claimUrl: string | null;
 };
 
 export type CreateBillingSubscriptionRequest = {
@@ -335,4 +479,33 @@ export interface BillingRendererApi {
   cancelPlanChange: (payload: { planChangeId: string }) => Promise<BillingPlanChange>;
   openSubscriptionPortal: () => Promise<BillingSubscriptionPortalResult>;
   openPaymentRedirect: (payload: { url: string }) => Promise<{ success: boolean }>;
+  previewGiftCard: (payload: { code: string }) => Promise<BillingGiftCardPreviewResult>;
+  redeemGiftCard: (payload: { code: string }) => Promise<BillingGiftCardRedeemResult>;
+  getGiftCardPurchasePolicy: () => Promise<BillingGiftCardPurchasePolicy>;
+  createGiftCardOrder: (payload: {
+    request: CreateBillingGiftCardOrderRequest;
+    idempotencyKey: string;
+  }) => Promise<BillingPaymentOrder>;
+  listPurchasedGiftCards: (payload: {
+    limit: number;
+    cursor?: string;
+  }) => Promise<BillingPurchasedGiftCardList>;
+  revealPurchasedGiftCard: (payload: {
+    cardId: string;
+    faceCode: string;
+  }) => Promise<BillingPurchasedGiftCardCode>;
+  sendPurchasedGiftCardEmail: (payload: {
+    cardId: string;
+    email: string;
+  }) => Promise<BillingSendGiftCardEmailResult>;
+  createRefundRequest: (payload: {
+    sourceType: BillingPaymentHistoryRecord['sourceType'];
+    sourceId: string;
+    reason: string;
+  }) => Promise<BillingCreateRefundRequestResult>;
+  cancelRefundRequest: (payload: { requestId: string }) => Promise<BillingCancelRefundRequestResult>;
+  createTaxInvoice: (
+    payload: CreateBillingTaxInvoiceRequest,
+  ) => Promise<BillingCreateTaxInvoiceResult>;
+  cancelTaxInvoice: (payload: { invoiceId: string }) => Promise<BillingCancelTaxInvoiceResult>;
 }

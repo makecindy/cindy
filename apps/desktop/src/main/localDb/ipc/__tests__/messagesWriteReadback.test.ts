@@ -1,13 +1,3 @@
-/**
- * messagesWriteReadback.test.ts
- * ---------------------------------------------------------------------------
- * 写路径去大字段回读(perf):createMessage happy path 与 updateMessageContent
- * 不再把整行 content 从 DB worker 读回主进程。这里守住两条不变量:
- *   1. 返回值语义与"整行回读 + messageToCamel"完全一致(JSON.parse 失败回退
- *      裸串、字符串 '123' 解析成数字、assistant 引文剥离);
- *   2. 写后的 SELECT 不再包含 content 列(updateMessageContent 窄回读),
- *      createMessage happy path 在 INSERT 之后没有任何 SELECT。
- */
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -20,9 +10,17 @@ const h = vi.hoisted(() => ({
   sqlite: null as Database.Database | null,
   client: null as any,
   queries: [] as string[],
+  subagentChange: vi.fn(),
   mediaRefCalls: [] as Array<{ sessionId: string; role: string; content: unknown }>,
+  nextIds: [] as string[],
 }));
 
+vi.mock('@paralleldrive/cuid2', async importOriginal => {
+  const original = await importOriginal<typeof import('@paralleldrive/cuid2')>();
+  return { ...original, createId: () => h.nextIds.shift() ?? original.createId() };
+});
+
+vi.mock('../subagentRuns.js', () => ({ broadcastSubagentRunsInvalidated: h.subagentChange }));
 vi.mock('electron', () => ({
   ipcMain: { handle: vi.fn() },
   BrowserWindow: { getAllWindows: () => [] },
@@ -64,10 +62,18 @@ vi.mock('../../../device-link/broadcast-tap', () => ({
 }));
 vi.mock('../../client/current', () => ({
   getDbClient: () => h.client,
+  tryGetDbClient: () => h.client,
 }));
 
-import { broadcastMessageRow, createMessage, updateMessageContent } from '../messages';
+import { broadcastMessageRow, createMessage, patchMessageAgentMetaWithResult, updateMessageContent } from '../messages';
 import { messageToCamel } from '../../mapper';
+import { getMessagesForHistory } from '../../chatHistoryReader';
+import { setTaskChangeListener } from '../../taskEvents';
+import { GhostTaskEventIndex } from '../../../cindy-brain/taskEventIndex';
+import type { GhostSubscriptionGateway } from '../../../cindy-brain/subscriptionGateway';
+import type { InstalledGhost } from '../../../../shared/ghost';
+import { getSafeDataOwnerPushStamp } from '../../../device-link/broadcast-tap';
+import { decodeCursor } from '@cindy/mcps/history-cursor';
 
 function setupDb(): void {
   const sqlite = new Database(':memory:', { verbose: (sql) => h.queries.push(String(sql)) });
@@ -78,6 +84,9 @@ function setupDb(): void {
       list_preview_role TEXT,
       list_message_count INTEGER,
       cleared_at INTEGER,
+      working_dir TEXT,
+      agent_kind TEXT NOT NULL DEFAULT 'cc',
+      title TEXT NOT NULL DEFAULT '',
       status TEXT NOT NULL DEFAULT 'active'
     );
     CREATE TABLE messages (
@@ -107,16 +116,72 @@ function setupDb(): void {
     }),
     exec: vi.fn(async (sql: string, params: unknown[] = []) => h.sqlite!.prepare(sql).run(...params)),
     query: vi.fn(async (sql: string, params: unknown[] = []) => h.sqlite!.prepare(sql).all(...params)),
+    queryOne: vi.fn(async (sql: string, params: unknown[] = []) => h.sqlite!.prepare(sql).get(...params)),
   };
 }
 
-afterEach(() => { h.sqlite?.close(); });
+afterEach(() => {
+  setTaskChangeListener(undefined);
+  vi.mocked(getSafeDataOwnerPushStamp).mockReset();
+  h.nextIds.length = 0;
+  h.sqlite?.close();
+});
 
 describe('message write paths avoid large-content readback', () => {
   beforeEach(() => {
     h.queries.length = 0;
     h.mediaRefCalls.length = 0;
     setupDb();
+  });
+
+  it('does no extra owner lookup or DB work for an unsubscribed message broadcast', () => {
+    const stamp = vi.mocked(getSafeDataOwnerPushStamp);
+    stamp.mockClear();
+    const queriesBefore = h.queries.length;
+    broadcastMessageRow('s1', { id: 'unused', clientId: 'unused', role: 'assistant', content: 'reply' } as never);
+    expect(stamp).toHaveBeenCalledOnce();
+    expect(h.queries).toHaveLength(queriesBefore);
+  });
+
+  it('resumes history after a committed message event without losing a later same-ms row', async () => {
+    const owner = { dataOwnerId: 'owner', ownerGeneration: 1 };
+    vi.mocked(getSafeDataOwnerPushStamp).mockReturnValue(owner);
+    h.nextIds.push('z-first', 'a-second');
+    const index = new GhostTaskEventIndex();
+    index.replace([{ enabled: true, manifest: { subscribe: { topics: ['message'] } },
+      approval: { state: 'approved', revision: 'r1' } } as InstalledGhost], owner);
+    const publishIndexed = vi.fn();
+    setTaskChangeListener((event, stamp) => index.publish(event, stamp,
+      () => ({ publishIndexed }) as unknown as GhostSubscriptionGateway));
+    await createMessage('s1', { clientId: 'first', role: 'assistant', content: 'first', createdAt: 1_000 });
+    await createMessage('s1', { clientId: 'second', role: 'assistant', content: 'second', createdAt: 1_000 });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(publishIndexed).toHaveBeenCalledTimes(2);
+    const event = publishIndexed.mock.calls[0]![3] as { historyCursor: string };
+    const page = await getMessagesForHistory({ sessionIds: ['s1'], workdir: null, fromMs: null, toMs: null,
+      agentKind: null, roles: ['assistant'], includeRewound: false, limit: 10,
+      cursor: decodeCursor(event.historyCursor), order: 'asc' });
+    expect(page.items.map(item => item.clientId)).toEqual(['second']);
+  });
+
+  it('reads only the selected run’s completed progress from the persisted history', async () => {
+    for (const [id, role, meta] of [
+      ['draft', 'assistant', {}],
+      ['other', 'assistant', { pluginProgressInputId: 'plugin-task:other' }],
+      ['tool', 'tool_result', { pluginProgressInputId: 'plugin-task:one' }],
+      ['failed', 'assistant', { pluginProgressInputId: 'plugin-task:one', failedSamplingAttempt: { threadId: 't', turnId: 'u', attempt: 1, itemId: 'x' } }],
+      ['progress', 'assistant', { pluginProgressInputId: 'plugin-task:one' }],
+      ['promoted', 'assistant', null],
+      ['final', 'assistant', { assistantPhase: 'final_answer' }],
+    ] as const) {
+      await createMessage('s1', { clientId: id, role, content: id, agentMeta: meta });
+    }
+    await patchMessageAgentMetaWithResult('s1', 'promoted', { pluginProgressInputId: 'plugin-task:one' });
+    const page = await getMessagesForHistory({ sessionIds: ['s1'], workdir: null, fromMs: null, toMs: null,
+      agentKind: null, roles: null, includeRewound: false, limit: 2, cursor: null, order: 'asc',
+      pluginProgressInputId: 'plugin-task:one' });
+    expect(page.items.map(m => m.clientId)).toEqual(['progress', 'promoted']);
+    expect(page.nextCursor).toBeNull();
   });
 
   it('keeps View-only MCP App data out of create, reload and owner broadcasts', async () => {
@@ -130,7 +195,7 @@ describe('message write paths avoid large-content readback', () => {
       result: { content: [{ type: 'text', text: 'Saved', _meta: { private: 'block' } }],
         structuredContent: { private: 'structured' }, _meta: { private: 'view-only' } },
     } };
-    const publicContent = { mcpAppHistory: { version: 1, title: 'Draft', text: 'Saved' } };
+    const publicContent = { mcpAppHistory: { version: 1, title: 'Draft', text: 'Saved', customMcp: true } };
     const created = await createMessage('s1', { clientId: 'app-card', role: 'assistant', content, agentMeta: { mcpApp: true } });
     expect(created.content).toEqual(publicContent);
     const row = (await h.db!.select().from(messages))[0]!;
@@ -139,7 +204,6 @@ describe('message write paths avoid large-content readback', () => {
     expect(tapWindowBroadcast).toHaveBeenCalledWith('local-db:messages:created',
       expect.objectContaining({ message: expect.objectContaining({ clientId: 'app-card', content: publicContent }) }));
     vi.mocked(tapWindowBroadcast).mockClear();
-    // The shared broadcaster also accepts Main-created rows without the DB mapper.
     broadcastMessageRow('s1', { ...created, content });
     expect(tapWindowBroadcast).toHaveBeenLastCalledWith('local-db:messages:created',
       expect.objectContaining({ message: expect.objectContaining({ content: publicContent }) }));
@@ -183,7 +247,6 @@ describe('message write paths avoid large-content readback', () => {
     expect(h.sqlite!.prepare('SELECT count(*) FROM temp.cindy_pending_message_publications').pluck().get()).toBe(0);
   });
 
-  // #6420: native delivery commits refs under its own task guard; the generic async hook must not race it.
   it('defers automatic attachment refs only for the Host writer that owns their guarded commit', async () => {
     const content = `cindy-media://blobs/${'a'.repeat(64)}.png`;
     await createMessage('s1', { clientId: 'native-image', role: 'tool_result', content }, {
@@ -224,7 +287,6 @@ describe('message write paths avoid large-content readback', () => {
     expect(h.mediaRefCalls).toEqual([]);
     expect(onMessageCreated).not.toHaveBeenCalled();
     expect(recordPrRefsForMessage).not.toHaveBeenCalled();
-    // The same client receipt can be retried once permission is available again.
     h.client.tx.mockImplementation(async (name: string, args: unknown) => runInprocTx(h.sqlite!, { name, args }));
     revoked = false;
     await expect(createMessage('s1', body, { beforePublish })).resolves.toMatchObject(body);
@@ -352,6 +414,18 @@ describe('message write paths avoid large-content readback', () => {
         .prepare('SELECT content FROM messages WHERE client_id = ?')
         .get('u1') as { content: string };
       expect(stored.content).toBe('full text output');
+    });
+
+    it('invalidates child history after backfill only for a Claude child', async () => {
+      for (const [clientId, agentMeta] of [['child', { parentUuid: 'spawn' }], ['root', {}]] as const) {
+        await createMessage('s1', { clientId, role: 'tool_result', agentKind: 'cc', agentMeta, content: 'Summary' });
+      }
+      h.subagentChange.mockClear();
+      await updateMessageContent('s1', 'root', 'Parent result');
+      expect(h.subagentChange).not.toHaveBeenCalled();
+      await updateMessageContent('s1', 'child', 'Child result');
+      expect(h.subagentChange).toHaveBeenCalledTimes(1);
+      expect(h.subagentChange.mock.calls[0][0]).toBe('s1');
     });
 
     it('feeds the media-ref hook with the DB role and the just-written content', async () => {

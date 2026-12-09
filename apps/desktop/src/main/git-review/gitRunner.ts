@@ -1,12 +1,7 @@
-/**
- * git-review git runner.
- *
- * Unlike worktree/gitExec, this runner supports stdin, timeouts, allowed
- * non-zero exit codes, and explicit stdout guards for large diff reads.
- */
-
+import { observeCloneProgress } from './cloneProgress.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 
 export interface GitRunResult {
   stdout: string;
@@ -26,6 +21,8 @@ export class GitRunError extends Error {
   readonly exitCode: number | null;
   readonly stdout: string;
   readonly stderr: string;
+  readonly timeoutMs?: number;
+  readonly cloneStalled?: boolean;
   readonly cause?: Error;
 
   constructor(opts: {
@@ -34,6 +31,8 @@ export class GitRunError extends Error {
     exitCode: number | null;
     stdout: string;
     stderr: string;
+    timeoutMs?: number;
+    cloneStalled?: boolean;
     cause?: Error;
     message?: string;
   }) {
@@ -49,6 +48,8 @@ export class GitRunError extends Error {
     this.exitCode = opts.exitCode;
     this.stdout = opts.stdout;
     this.stderr = opts.stderr;
+    this.timeoutMs = opts.timeoutMs;
+    this.cloneStalled = opts.cloneStalled;
     this.cause = opts.cause;
   }
 }
@@ -61,18 +62,14 @@ export interface GitRunOptions {
   allowedExitCodes?: readonly number[];
   extraEnv?: Record<string, string | undefined>;
   signal?: AbortSignal;
+  killProcessGroup?: boolean;
+  readOnly?: boolean;
 }
 
 export interface GitRunBufferOptions extends GitRunOptions {
   maxStdoutBytes?: number;
 }
 
-/**
- * Request-scoped Git execution surface. SSH review installs one of these for
- * the lifetime of an IPC request, while local review keeps using spawn below.
- * AsyncLocalStorage prevents concurrent local/remote review panes from sharing
- * a host or working directory.
- */
 export interface GitExecutionBackend {
   run(args: readonly string[], opts?: GitRunOptions): Promise<GitRunResult>;
   runBuffer(args: readonly string[], opts?: GitRunBufferOptions): Promise<GitRunBufferResult>;
@@ -86,6 +83,13 @@ export function withGitExecutionBackend<T>(backend: GitExecutionBackend, task: (
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 
+function stopChild(child: ChildProcess, group: boolean) {
+  if (group && child.pid !== undefined) {
+    try { process.kill(-child.pid, 'SIGTERM'); return; } catch { }
+  }
+  child.kill();
+}
+
 function buildEnv(extraEnv?: Record<string, string | undefined>): NodeJS.ProcessEnv {
   return {
     ...process.env,
@@ -97,7 +101,11 @@ function buildEnv(extraEnv?: Record<string, string | undefined>): NodeJS.Process
   };
 }
 
-async function runGitOnce(args: readonly string[], opts: GitRunOptions = {}): Promise<GitRunResult> {
+interface GitTextRunOptions extends GitRunOptions {
+  cloneIdleTimeoutMs?: number;
+}
+
+async function runGitOnce(args: readonly string[], opts: GitTextRunOptions = {}): Promise<GitRunResult> {
   const allowed = new Set(opts.allowedExitCodes ?? [0]);
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 
@@ -113,31 +121,34 @@ async function runGitOnce(args: readonly string[], opts: GitRunOptions = {}): Pr
   }
 
   return new Promise((resolve, reject) => {
+    const group = opts.killProcessGroup === true && process.platform !== 'win32';
     const child = spawn('git', [...args], {
       cwd: opts.cwd,
       env: buildEnv(opts.extraEnv),
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
+      ...(group ? { detached: true } : {}),
     });
 
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
     let stdoutBytes = 0;
     let settled = false;
-    let timedOut = false;
     let stdoutTooLarge = false;
     let timer: NodeJS.Timeout | null = null;
 
+    let idleTimer: NodeJS.Timeout | undefined;
     const finish = (fn: () => void) => {
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
+      clearTimeout(idleTimer);
       opts.signal?.removeEventListener('abort', abort);
       fn();
     };
 
     const abort = () => {
-      child.kill();
+      stopChild(child, group);
       finish(() => {
         reject(
           new GitRunError({
@@ -152,14 +163,28 @@ async function runGitOnce(args: readonly string[], opts: GitRunOptions = {}): Pr
       });
     };
 
-    timer = setTimeout(() => {
-      timedOut = true;
-      child.kill();
-    }, timeoutMs);
+    const expire = (budget: number, cloneStalled = false) => {
+      stopChild(child, group);
+      finish(() => reject(new GitRunError({
+        args,
+        cwd: opts.cwd,
+        exitCode: null,
+        stdout: Buffer.concat(stdoutChunks).toString('utf8'),
+        stderr: Buffer.concat(stderrChunks).toString('utf8'),
+        timeoutMs: budget,
+        cloneStalled,
+        message: `git ${args.join(' ')} timed out after ${budget}ms`,
+      })));
+    };
+    timer = setTimeout(() => expire(timeoutMs), timeoutMs);
+    const idleMs = opts.cloneIdleTimeoutMs;
+    if (idleMs !== undefined) idleTimer = setTimeout(() => expire(idleMs, true), idleMs);
+    const readProgress = idleTimer ? observeCloneProgress(() => idleTimer?.refresh()) : undefined;
 
     opts.signal?.addEventListener('abort', abort, { once: true });
 
     child.stdout.on('data', (chunk: Buffer) => {
+      if (settled || readProgress) return;
       stdoutBytes += chunk.length;
       if (opts.maxStdoutBytes !== undefined && stdoutBytes > opts.maxStdoutBytes) {
         stdoutTooLarge = true;
@@ -168,7 +193,11 @@ async function runGitOnce(args: readonly string[], opts: GitRunOptions = {}): Pr
       }
       stdoutChunks.push(chunk);
     });
-    child.stderr.on('data', (chunk: Buffer) => stderrChunks.push(chunk));
+    child.stderr.on('data', (chunk: Buffer) => {
+      if (settled) return;
+      if (readProgress) readProgress(chunk);
+      else stderrChunks.push(chunk);
+    });
     child.on('error', (err) => {
       finish(() => {
         reject(
@@ -200,17 +229,8 @@ async function runGitOnce(args: readonly string[], opts: GitRunOptions = {}): Pr
           );
           return;
         }
-        if (timedOut) {
-          reject(
-            new GitRunError({
-              args,
-              cwd: opts.cwd,
-              exitCode: code,
-              stdout,
-              stderr,
-              message: `git ${args.join(' ')} timed out after ${timeoutMs}ms`,
-            }),
-          );
+        if (readProgress && code === null) {
+          reject(new GitRunError({ args, cwd: opts.cwd, exitCode: null, stdout, stderr }));
           return;
         }
         const exitCode = code ?? 0;
@@ -243,18 +263,19 @@ async function runGitBufferOnce(args: readonly string[], opts: GitRunBufferOptio
   }
 
   return new Promise((resolve, reject) => {
+    const group = opts.killProcessGroup === true && process.platform !== 'win32';
     const child = spawn('git', [...args], {
       cwd: opts.cwd,
       env: buildEnv(opts.extraEnv),
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
+      ...(group ? { detached: true } : {}),
     });
 
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
     let stdoutBytes = 0;
     let settled = false;
-    let timedOut = false;
     let stdoutTooLarge = false;
     let timer: NodeJS.Timeout | null = null;
 
@@ -267,7 +288,7 @@ async function runGitBufferOnce(args: readonly string[], opts: GitRunBufferOptio
     };
 
     const abort = () => {
-      child.kill();
+      stopChild(child, group);
       finish(() => {
         reject(
           new GitRunError({
@@ -283,8 +304,16 @@ async function runGitBufferOnce(args: readonly string[], opts: GitRunBufferOptio
     };
 
     timer = setTimeout(() => {
-      timedOut = true;
-      child.kill();
+      stopChild(child, group);
+      finish(() => reject(new GitRunError({
+        args,
+        cwd: opts.cwd,
+        exitCode: null,
+        stdout: Buffer.concat(stdoutChunks).toString('utf8'),
+        stderr: Buffer.concat(stderrChunks).toString('utf8'),
+        timeoutMs,
+        message: `git ${args.join(' ')} timed out after ${timeoutMs}ms`,
+      })));
     }, timeoutMs);
 
     opts.signal?.addEventListener('abort', abort, { once: true });
@@ -330,19 +359,6 @@ async function runGitBufferOnce(args: readonly string[], opts: GitRunBufferOptio
           );
           return;
         }
-        if (timedOut) {
-          reject(
-            new GitRunError({
-              args,
-              cwd: opts.cwd,
-              exitCode: code,
-              stdout: stdout.toString('utf8'),
-              stderr,
-              message: `git ${args.join(' ')} timed out after ${timeoutMs}ms`,
-            }),
-          );
-          return;
-        }
         const exitCode = code ?? 0;
         if (!allowed.has(exitCode)) {
           reject(new GitRunError({ args, cwd: opts.cwd, exitCode, stdout: stdout.toString('utf8'), stderr }));
@@ -357,12 +373,37 @@ async function runGitBufferOnce(args: readonly string[], opts: GitRunBufferOptio
   });
 }
 
-export async function runGit(args: readonly string[], opts: GitRunOptions = {}): Promise<GitRunResult> {
+async function localReviewArgs(args: readonly string[], opts: GitRunOptions): Promise<readonly string[]> {
+  if (!getDeviceLinkInvokeContext()?.sharedTask) {
+    return opts.readOnly ? ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'core.splitIndex=false', ...args] : args;
+  }
+  const { gitDriverIsolationArgs, snapshotGitIsolationArgs } = await import('../git-snapshot/isolatedGitExec.js');
+  const base = snapshotGitIsolationArgs(process.platform === 'win32' ? 'NUL' : '/dev/null');
+  const keys = await runGitOnce([...base, 'config', '--null', '--name-only', '--list'], { cwd: opts.cwd });
+  const command = args[0] === 'diff' ? ['diff', '--no-textconv', '--no-ext-diff', ...args.slice(1)] : args;
+  return ['--no-optional-locks', ...base, ...gitDriverIsolationArgs(keys.stdout), ...command];
+}
+
+const READ_ONLY_REVIEW_ENV = { GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1' } as const;
+
+function localReviewOptions<T extends GitRunOptions>(opts: T): T {
+  return opts.readOnly ? { ...opts, extraEnv: { ...READ_ONLY_REVIEW_ENV, ...opts.extraEnv } } : opts;
+}
+
+export async function runLocalGit(args: readonly string[], opts: GitTextRunOptions = {}): Promise<GitRunResult> {
+  return runGitOnce(await localReviewArgs(args, opts), localReviewOptions(opts));
+}
+
+export async function runLocalGitBuffer(args: readonly string[], opts: GitRunBufferOptions = {}): Promise<GitRunBufferResult> {
+  return runGitBufferOnce(await localReviewArgs(args, opts), localReviewOptions(opts));
+}
+
+export async function runGit(args: readonly string[], opts: GitTextRunOptions = {}): Promise<GitRunResult> {
   const backend = executionBackend.getStore();
-  return backend ? backend.run(args, opts) : runGitOnce(args, opts);
+  return backend ? backend.run(args, opts) : runLocalGit(args, opts);
 }
 
 export async function runGitBuffer(args: readonly string[], opts: GitRunBufferOptions = {}): Promise<GitRunBufferResult> {
   const backend = executionBackend.getStore();
-  return backend ? backend.runBuffer(args, opts) : runGitBufferOnce(args, opts);
+  return backend ? backend.runBuffer(args, opts) : runLocalGitBuffer(args, opts);
 }

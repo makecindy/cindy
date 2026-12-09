@@ -18,7 +18,6 @@ export interface RemoteBot {
   generation?: { phase: WorkingPhase; startedAt: number | null };
   lastReplyAt?: number;
   readAt?: number;
-  /** Read position the home computer keeps (any device's reading). Absent: older host, no `read` action. */
   hostReadAt?: number;
   followingSessionIds?: string[];
   delegatedSessionIds?: string[];
@@ -37,7 +36,6 @@ function text(value: unknown): string {
       : '';
 }
 
-/** Unknown relations and malformed targets never establish task ownership. */
 export function remoteBotTaskIds(links: unknown, rel: string): string[] {
   if (!Array.isArray(links)) return [];
   return [...new Set(links.flatMap((value: unknown) => {
@@ -49,7 +47,6 @@ export function remoteBotTaskIds(links: unknown, rel: string): string[] {
   }))];
 }
 
-/** Existing task-card API: only the requesting teammate owns a created child. */
 export function remoteBotCreatedTaskIds(value: unknown, botId: string): string[] | null {
   const response = record(value);
   if (response.ok !== true || !Array.isArray(response.delegations)) return null;
@@ -60,11 +57,10 @@ export function remoteBotCreatedTaskIds(value: unknown, botId: string): string[]
   }))];
 }
 
-/** Only consume the advertised Bot collection, never infer identity from task titles. */
 export function parseRemoteBots(value: unknown, deviceId: string, deviceName: string): RemoteBot[] {
   const response = record(value);
   if (response.collectionId !== 'teammates' || !Array.isArray(response.items)) {
-    throw new Error('Invalid teammate collection');
+    throw new Error('Invalid buddy collection');
   }
   return response.items.map((value: unknown) => {
     const item = record(value);
@@ -78,7 +74,7 @@ export function parseRemoteBots(value: unknown, deviceId: string, deviceName: st
       !ref.id ||
       !text(display.title)
     ) {
-      throw new Error('Invalid teammate identity');
+      throw new Error('Invalid buddy identity');
     }
     const link = Array.isArray(item.links)
       ? item.links.find((value: unknown) => {
@@ -122,7 +118,6 @@ export function isRemoteBotUnread(bot: RemoteBot): boolean {
   return bot.lastReplyAt !== undefined && bot.readAt !== undefined && bot.lastReplyAt > bot.readAt;
 }
 
-/** Computer + Bot ID; names and same-ID Bots on other computers never alias. */
 export function taskBotKey(bot: { id: string; deviceId?: string }): string {
   return JSON.stringify([bot.deviceId ?? null, bot.id]);
 }

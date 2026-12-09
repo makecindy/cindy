@@ -1,20 +1,12 @@
-/**
- * main/im/telegram/sessionAuth.ts
- * ---------------------------------------------------------------------------
- * 个人 Telegram bot 的"新会话默认路由是否有可用凭证"检查 — 与
- * discord/sessionAuth.ts 同构: 检查的是模型供应商凭证(gateway key /
- * provider key / agent 登录态), 与 bot token 本身无关。设置页用它在
- * 连接卡上提示"模型没配好, bot 连上了也回不了话"。
- */
-
 import { ipcMain } from 'electron';
 
-import type { AgentKind } from '@cindy/maker-core';
+import type { EngineKind } from '@cindy/maker-core';
 import type { ProviderView } from '@cindy/model-providers';
 
 import { createLogger } from '../../logger';
 import { getMaker } from '../../maker-host';
 import { getDesktopProviderService } from '../../maker-host/createDesktopProviderService';
+import { listPluginEngineViews } from '../../maker-ipc/pluginEnginesIpc.js';
 import { assertTrustedAppRendererEvent } from '../../security/trustedAppRenderer';
 import { hasCustomProviderKey } from '../../maker-host/provider-route';
 import {
@@ -38,7 +30,7 @@ type AuthCheckFn = (
 export interface TelegramSessionAuthCheckResult {
   ok: boolean;
   missing: ImAuthMissing | null;
-  agentKind: AgentKind;
+  agentKind: EngineKind;
   model: string;
   providerId: string | null;
   providerLabel: string | null;
@@ -68,9 +60,11 @@ export async function checkTelegramSessionAuth(
   };
   const auth = await checkAuth(row, undefined, cached.authDeps);
   const providers = await cached.loadProviderSnapshot();
-  const providerLabel = row.providerId
-    ? (providers?.find((provider) => provider.id === row.providerId)?.name ?? null)
-    : null;
+  const providerLabel = !row.providerId
+    ? null
+    : row.agentKind === 'acp'
+      ? (listPluginEngineViews().find((engine) => engine.providerId === row.providerId)?.name ?? null)
+      : (providers?.find((provider) => provider.id === row.providerId)?.name ?? null);
 
   return {
     ok: auth.ok,
@@ -86,7 +80,6 @@ export function registerTelegramSessionAuthIpc(config: ImOrchestratorConfig): vo
   if (registered) return;
   registered = true;
   ipcMain.handle(TELEGRAM_SESSION_AUTH_CHECK_CHANNEL, async (event) => {
-    // 同 discord 版注释: 读连接态会放行本机绑定自愈, 只有设置页调用, 用会抛的守卫。
     assertTrustedAppRendererEvent(event);
     return checkTelegramSessionAuth(config);
   });

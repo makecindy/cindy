@@ -1,3 +1,4 @@
+import type { ViewInstance } from 'react-native';
 import type { BotGroupMemberView } from '@cindy/maker-shared/botGroupChat';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { StyleSheet, View, useWindowDimensions } from 'react-native';
@@ -9,13 +10,12 @@ import { botGroupMemberAvatar } from './botGroupRemote';
 import { BotGroupMentionPopover } from './BotGroupMentionPopover';
 import { botGroupMentionDisplayName, type BotGroupMentionPoint } from './botGroupMentions';
 
-/** Read only the current group's public roster; never open a companion's private profile. */
 export function BotGroupMentionIdentity({ member, anchor, deviceId, onClose }: {
   member: BotGroupMemberView | null; anchor: BotGroupMentionPoint | null; deviceId: string; onClose(): void;
 }) {
   const { t } = useTranslation();
   const { mode } = useTheme();
-  const surface = useRef<View>(null);
+  const surface = useRef<ViewInstance>(null);
   const { width, height } = useWindowDimensions();
   const viewport = useRef({ width, height, mode });
   const [position, setPosition] = useState<{ anchor: BotGroupMentionPoint; x: number; y: number; width: number } | null>(null);
@@ -27,7 +27,6 @@ export function BotGroupMentionIdentity({ member, anchor, deviceId, onClose }: {
   useLayoutEffect(() => {
     if (!member || !anchor) return;
     let cancelled = false;
-    // Translate the screen touch into this timeline's scrolling/safe-area origin.
     surface.current?.measureInWindow((x, y, measuredWidth) => {
       if (!cancelled && measuredWidth > 0) setPosition({ anchor, x: anchor.x - x, y: anchor.y - y,
         width: Math.min(280, Math.max(1, measuredWidth - spacing.lg * 2)) });
@@ -40,11 +39,16 @@ export function BotGroupMentionIdentity({ member, anchor, deviceId, onClose }: {
     : t(`groupChat.settings.roles.${member.role ?? 'member'}`) : null;
   const status = !member || member.status === 'active' ? null
     : t(`groupChat.memberStatus.${member.status === 'paused' ? 'paused' : 'unavailable'}`);
+  const orgDetail = member && member.actorKind === 'human'
+    ? (member.departmentPath || member.department || (member.nickname && member.orgName ? member.orgName : undefined))
+    : undefined;
   return <View ref={surface} collapsable={false} pointerEvents="box-none" style={StyleSheet.absoluteFill}>
     {member && anchor && position?.anchor === anchor ? <BotGroupMentionPopover
       position={position} width={position.width} onClose={onClose}
       name={botGroupMentionDisplayName(member)}
+      external={member.external === true}
       displayName={member.nickname && member.displayName && member.nickname !== member.displayName ? member.displayName : undefined}
+      orgDetail={orgDetail ?? undefined}
       caption={[role, status].filter(Boolean).join(' · ')}
       avatar={<BotGroupAvatar deviceId={deviceId} online identity={{ botId: member.botId, name: member.name,
         avatar: botGroupMemberAvatar(member), avatarUrl: member.avatarUrl }} size={BOT_GROUP_MENTION_AVATAR_SIZE} />} /> : null}

@@ -1,6 +1,5 @@
 import { matchPath } from 'react-router-dom';
 
-/** Read HashRouter's current URL at navigation time, even if the initiating view unmounted. */
 export function isSessionRemovalRouteCurrent(sessionId: string): boolean {
   const pathname = window.location.hash.slice(1).split(/[?#]/, 1)[0];
   return [
@@ -12,27 +11,33 @@ export function isSessionRemovalRouteCurrent(sessionId: string): boolean {
   ].some((path) => matchPath(path, pathname)?.params.sessionId === sessionId);
 }
 
+const SESSION_ROW = '[data-sidebar-session-row="true"][data-session-id]';
+
+function visibleSidebarRows(root: Document | Element, selector: string): HTMLElement[] {
+  const styleVisibility = new Map<HTMLElement, boolean>();
+  const coveringAncestors = findSearchOverlayCoveringAncestors(root);
+  return Array.from(root.querySelectorAll<HTMLElement>(selector))
+    .filter(node => isRenderedVisible(node, coveringAncestors, styleVisibility));
+}
+
 export function getVisibleSidebarSessionIds(root?: Document | Element | null): string[] {
   if (root == null && typeof document === 'undefined') return [];
-  const queryRoot = root ?? document;
-  const ids: string[] = [];
-  const seen = new Set<string>();
-  // Local to this synchronous scan: shared ancestors are checked once, and no
-  // visibility result survives a DOM/style change between scans.
-  const styleVisibility = new Map<HTMLElement, boolean>();
-  const coveringAncestors = findSearchOverlayCoveringAncestors(queryRoot);
-  Array.from(
-    queryRoot.querySelectorAll<HTMLElement>('[data-sidebar-session-row="true"][data-session-id]'),
-  )
-    .filter((node) => isRenderedVisible(node, coveringAncestors, styleVisibility))
-    .sort(compareSidebarRowOrder)
-    .forEach((node) => {
-      const id = node.dataset.sessionId;
-      if (!id || seen.has(id)) return;
-      seen.add(id);
-      ids.push(id);
-    });
-  return ids;
+  const ids = new Set<string>();
+  for (const row of visibleSidebarRows(root ?? document, SESSION_ROW).sort(compareSidebarRowOrder)) {
+    if (row.dataset.sessionId) ids.add(row.dataset.sessionId);
+  }
+  return [...ids];
+}
+
+type InboxTarget = { sessionId: string };
+
+export function getVisibleInboxTargets(section: Element): Map<string, InboxTarget> {
+  const targets = new Map<string, InboxTarget>();
+  for (const row of visibleSidebarRows(section, SESSION_ROW)) {
+    const { sessionId } = row.dataset;
+    if (sessionId) targets.set(`session:${sessionId}`, { sessionId });
+  }
+  return targets;
 }
 
 function compareSidebarRowOrder(a: HTMLElement, b: HTMLElement): number {
@@ -99,7 +104,6 @@ function hasVisibleStyleChain(node: HTMLElement, cache: Map<HTMLElement, boolean
   return visible;
 }
 
-/** Sidebar search sits on top of the real list without hiding it. */
 function isCoveredBySearchOverlay(
   node: HTMLElement,
   coveringAncestors: readonly Element[],

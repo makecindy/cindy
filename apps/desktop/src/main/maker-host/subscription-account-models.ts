@@ -1,11 +1,10 @@
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState.js';
 import { subscriptionAccountKind } from './subscription-account-auth.js';
-import { getGrokAccessToken, peekGrokAccessToken, hasGrokOAuthLogin } from './grok-oauth-login.js';
+import { getGrokAccessToken, peekGrokAccessToken, hasGrokOAuthLogin } from './grok-oauth-login.desktop.js';
 import { refreshXaiModelsFromHttp } from './model-discovery/xai.js';
 import { setXaiDiscoveredModels } from './active-catalog.js';
 import { invalidateXaiBridgeAuth } from './xai-auth-invalidation-host.js';
 
-/** 独立订阅账号的模型清单刷新。独立 Claude 账号已停用,不拉清单(返回 false)。 */
 export async function refreshSubscriptionAccountModels(providerId: string): Promise<boolean> {
   const kind = subscriptionAccountKind(providerId);
   if (kind === 'xai')

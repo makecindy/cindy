@@ -1,7 +1,6 @@
 import { TAB_LABEL_KEY } from '@/lib/tabLabels';
 import { defineSettings, type SettingsSearchModule } from './settingsSearchTypes';
 
-/** Static search metadata owned by this settings module; no component mounting or IPC. */
 export const storageManagementCardSettings = defineSettings({
   aboutStorageRemoteMediaLabel: {
     id: 'settings.about.storage.remoteMediaLabel',
@@ -19,6 +18,17 @@ export const storageManagementCardSettings = defineSettings({
     titleKey: TAB_LABEL_KEY['storage'],
     sectionKey: 'settings.about.storage.title',
   },
+  taskExportDirectory: {
+    id: 'storage.taskExportDirectory',
+    tab: 'storage',
+    targetId: 'settings-task-export-directory',
+    fallbackTargetId: 'settings-panel-storage',
+    titleKey: 'settings.about.storage.taskExportDirectoryTitle',
+    descriptionKey: 'settings.about.storage.taskExportDirectoryDescription',
+    sectionKey: 'settings.tabs.storage',
+    keywordKeys: ['settings.about.storage.taskExportDirectoryChoose', 'settings.about.storage.taskExportDirectoryReset'],
+    aliases: ['导出目录', 'export folder'],
+  },
   aboutStorageDatabaseSectionTitle: {
     id: 'settings.about.storage.databaseSectionTitle',
     fallbackTargetId: 'settings-panel-storage',
@@ -35,6 +45,15 @@ export const storageManagementCardSettings = defineSettings({
     titleKey: 'settings.about.storage.mediaSectionTitle',
     sectionKey: 'settings.tabs.storage',
     descriptionKey: 'settings.about.storage.mediaSectionHint',
+  },
+  aboutStorageLocationsSectionTitle: {
+    id: 'settings.about.storage.locationsSectionTitle',
+    fallbackTargetId: 'settings-panel-storage',
+    tab: 'storage',
+    targetId: 'settings-search-settings-about-storage-locationsSectionTitle',
+    titleKey: 'settings.about.storage.locationsSectionTitle',
+    sectionKey: 'settings.tabs.storage',
+    descriptionKey: 'settings.about.storage.locationsSectionHint',
   },
   aboutStorageCleanupLabel: {
     id: 'settings.about.storage.cleanupLabel',

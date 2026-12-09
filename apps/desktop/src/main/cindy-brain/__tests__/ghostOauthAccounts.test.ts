@@ -1,7 +1,3 @@
-/**
- * ghostOauthAccounts 单测:账号清单持久化 / access token 缓存与单飞刷新 /
- * invalid_grant 过期标记 / 断开与默认账号(规则 14,内存假体零 Electron)。
- */
 import * as http from 'node:http';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -13,11 +9,17 @@ import {
   GhostOauthAccountManager,
   missingAuthScopes,
   type GhostOauthDecl,
+  type GhostOauthAccountManagerDeps,
   type GhostOauthVault,
 } from '../ghostOauthAccounts.js';
 import type { GhostOauthAvatarHop } from '../ghostOauthFlow.js';
+import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture.js';
 
-/** invalid_grant 路径的即时延时假体(不注入会真等 2 秒拖慢用例)。 */
+const createAccountReuseIpc = createGhostProductionCallbacks<{
+  list(event: { trusted: boolean }, id: string): unknown;
+  change(event: { trusted: boolean }, id: string, request: unknown): Promise<{ ok: boolean }>;
+}>({ callbacks: { list: ['ipcMain.handle', 'ghosts:reusable-accounts'], change: ['ipcMain.handle', 'ghosts:reuse-account'] } });
+
 const instantSleep = async (): Promise<void> => {};
 
 const GHOST = 'cindy-google';
@@ -30,12 +32,10 @@ const DECL: GhostOauthDecl = {
   identity: { url: 'https://api.example.com/userinfo', labelPath: 'email' },
 };
 
-/** §4.4: 特权不再随官方前缀默认放行，测试夹具显式授予。 */
 const FIRST_PARTY_HOST = {
   isTokenBrokerAuthorized: () => true,
 } as const;
 
-/** 把测试 fetch 适配成头像下载的受防护单跳通道(生产注入 guardedOutboundFetch)。 */
 const avatarHopVia = (
   fetchImpl: (input: string, init?: RequestInit) => Promise<Response>,
 ): GhostOauthAvatarHop => async (url, init) => ({ response: await fetchImpl(url, init), release: async () => {} });
@@ -66,7 +66,6 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
-/** 模拟浏览器:从授权 URL 提取回调地址与 state 并回打 code。 */
 function autoBrowser(code = 'code-1'): (url: string) => void {
   return (url) => {
     const u = new URL(url);
@@ -79,7 +78,6 @@ function autoBrowser(code = 'code-1'): (url: string) => void {
   };
 }
 
-/** 预置一个"已连接账号"的保险库(绕过交互授权直测刷新链路)。 */
 function seededVault(rt = 'rt-seed'): ReturnType<typeof memoryVault> {
   return memoryVault({
     [`${KEY}-client-id`]: 'cid',
@@ -129,6 +127,198 @@ function oauthManifestWithoutBuiltinClient(): GhostManifest {
   if (secret?.source === 'oauth' && secret.oauth) delete secret.oauth.clientId;
   return manifest;
 }
+
+describe('reuse of owner-selected existing OAuth accounts', () => {
+  function setup(withMutationLock?: GhostOauthAccountManagerDeps['withMutationLock']) {
+    const vault = seededVault('source-refresh');
+    const consumer = 'consumer-plugin';
+    const sourceManifest = oauthManifest('source-client');
+    const consumerManifest = { ...oauthManifest('different-client'), id: consumer, name: 'Consumer' };
+    let available = true;
+    const fetchImpl = vi.fn(async () => jsonResponse({ access_token: 'source-access', token_type: 'Bearer', expires_in: 3600 }));
+    const connectionSource = vi.fn((id: string) => id === consumer ? { instanceKey: consumer, name: 'Consumer', manifest: consumerManifest }
+      : id === GHOST && available ? { instanceKey: GHOST, name: 'Source', manifest: sourceManifest } : null);
+    const connectionSources = vi.fn(() => [{ instanceKey: consumer, name: 'Consumer', manifest: consumerManifest },
+      ...(available ? [{ instanceKey: GHOST, name: 'Source', manifest: sourceManifest }] : [])]);
+    const mgr = new GhostOauthAccountManager({ vault, fetchImpl: fetchImpl as typeof fetch, openExternal: vi.fn(),
+      connectionSource, connectionSources, withMutationLock,
+    });
+    const selection = { instanceKey: GHOST, secretKey: KEY, accountId: 'acc-1' };
+    return { mgr, vault, fetchImpl, connectionSource, connectionSources, consumer, sourceManifest, consumerManifest, selection,
+      hideSource: () => { available = false; } };
+  }
+
+  it('resolves and rechecks tokens without enumerating the source catalogue', async () => {
+    const h = setup();
+    const decl = h.consumerManifest.network!.secrets![0]!.oauth!;
+    expect(h.mgr.listReusableAccounts(h.consumer, KEY, decl)).toHaveLength(1);
+    expect(await h.mgr.reuseAccount(h.consumer, KEY, decl, h.selection)).toMatchObject({ ok: true });
+    h.connectionSources.mockClear(); h.connectionSource.mockClear();
+    const token = await h.mgr.getFreshAccessToken(h.consumer, KEY, decl);
+    expect(token).toMatchObject({ ok: true, reused: true });
+    if (!token.ok) return;
+    for (let i = 0; i < 3; i++) token.assertCurrent?.();
+    expect(h.connectionSources).not.toHaveBeenCalled();
+    expect(h.connectionSource).toHaveBeenCalledWith(h.consumer);
+    expect(h.connectionSource).toHaveBeenCalledWith(GHOST);
+    h.hideSource();
+    expect(() => token.assertCurrent?.()).toThrow('OAUTH_REFERENCE_CHANGED');
+    expect(await h.mgr.getFreshAccessToken(h.consumer, KEY, decl)).toMatchObject({ ok: false, error: 'AUTH_EXPIRED' });
+    expect(h.connectionSources).not.toHaveBeenCalled();
+    h.connectionSource.mockClear();
+    expect(await h.mgr.getFreshAccessToken(GHOST, KEY, h.sourceManifest.network!.secrets![0]!.oauth!)).toMatchObject({ ok: true });
+    expect(h.connectionSource).not.toHaveBeenCalled();
+    expect(h.connectionSources).not.toHaveBeenCalled();
+  });
+
+  it('stores a reference without another confirmation, reuses the source refresh path, and forwards 401 invalidation', async () => {
+    const h = setup();
+    const decl = h.consumerManifest.network!.secrets![0]!.oauth!;
+    expect(h.mgr.listReusableAccounts(h.consumer, KEY, decl)).toMatchObject([{ instanceKey: GHOST, secretKey: KEY, accountId: 'acc-1', label: 'a@b.com' }]);
+    const connected = await h.mgr.reuseAccount(h.consumer, KEY, decl, h.selection);
+    expect(connected).toMatchObject({ ok: true, account: { reused: true } });
+    expect(h.mgr.clientConfigured(h.consumer, KEY, decl)).toBe(true);
+    const first = await h.mgr.getFreshAccessToken(h.consumer, KEY, decl);
+    expect(first).toMatchObject({ ok: true, accessToken: 'source-access', reused: true });
+    expect(h.fetchImpl).toHaveBeenCalledOnce();
+    if (!first.ok) return;
+    h.mgr.invalidateAccessToken(h.consumer, KEY, first.accountId);
+    expect(await h.mgr.getFreshAccessToken(h.consumer, KEY, decl)).toMatchObject({ ok: true });
+    expect(h.fetchImpl).toHaveBeenCalledTimes(2);
+    expect(await h.mgr.getNodeAccessToken(h.consumer, KEY, decl)).toMatchObject({ ok: false, error: 'HOST_INJECTION_REQUIRED' });
+    expect(await h.mgr.getNodeAccessToken(GHOST, KEY, h.sourceManifest.network!.secrets![0]!.oauth!)).toMatchObject({ ok: true, accessToken: 'source-access' });
+    const consumerData = [...h.vault.data].filter(([key]) => key.startsWith(h.consumer + '\u0000'));
+    expect(JSON.stringify(consumerData)).not.toMatch(/source-refresh|source-access|csec/);
+    expect(h.vault.read(GHOST, KEY + '-rt-acc-1')).toBe('source-refresh');
+    h.hideSource();
+    expect(() => first.assertCurrent?.()).toThrow('OAUTH_REFERENCE_CHANGED');
+    expect(await h.mgr.getFreshAccessToken(h.consumer, KEY, decl)).toMatchObject({ ok: false, error: 'AUTH_EXPIRED' });
+    expect(h.fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it('moves only incoming reused OAuth rows with source archival and removes them on uninstall', async () => {
+    const h = setup();
+    const decl = h.consumerManifest.network!.secrets![0]!.oauth!;
+    expect(await h.mgr.reuseAccount(h.consumer, KEY, decl, h.selection)).toMatchObject({ ok: true });
+    const targets = [{ instanceKey: h.consumer, keys: [KEY + '-accounts'] }];
+    await h.mgr.relocateSourceReferences(GHOST, 'archive-source', targets);
+    expect(await h.mgr.getFreshAccessToken(h.consumer, KEY, decl)).toMatchObject({ ok: false, error: 'AUTH_EXPIRED' });
+    await h.mgr.relocateSourceReferences('archive-source', GHOST, targets);
+    expect(await h.mgr.getFreshAccessToken(h.consumer, KEY, decl)).toMatchObject({ ok: true, accessToken: 'source-access' });
+    await h.mgr.relocateSourceReferences(GHOST, null, targets);
+    expect(await h.mgr.getFreshAccessToken(h.consumer, KEY, decl)).toMatchObject({ ok: false, error: 'NO_ACCOUNT' });
+    expect(h.vault.read(GHOST, KEY + '-rt-acc-1')).toBe('source-refresh');
+    expect(await h.mgr.getFreshAccessToken(GHOST, KEY, h.sourceManifest.network!.secrets![0]!.oauth!)).toMatchObject({ ok: true });
+  });
+
+  it('retires an unreadable manifest under the consumer lock only on uninstall', async () => {
+    let held = false;
+    const h = setup(async (_id, run) => {
+      held = true;
+      try { return await run(); }
+      finally { held = false; }
+    });
+    const decl = h.consumerManifest.network!.secrets![0]!.oauth!;
+    expect(await h.mgr.reuseAccount(h.consumer, KEY, decl, h.selection)).toMatchObject({ ok: true });
+    const key = KEY + '-accounts';
+    const readError = new Error('test unreadable manifest');
+    h.vault.readStrict = () => { throw readError; };
+    h.vault.readForUninstall = (id, storageKey) => {
+      expect(held).toBe(true);
+      h.vault.remove(id, storageKey);
+      return null;
+    };
+    const targets = [{ instanceKey: h.consumer, keys: [key] }];
+    await expect(h.mgr.relocateSourceReferences(GHOST, 'archive-source', targets)).rejects.toBe(readError);
+    expect(h.vault.read(h.consumer, key)).not.toBeNull();
+    await h.mgr.relocateSourceReferences(GHOST, null, targets);
+    expect(h.vault.read(h.consumer, key)).toBeNull();
+    expect(await h.mgr.getFreshAccessToken(h.consumer, KEY, decl)).toMatchObject({ ok: false, error: 'NO_ACCOUNT' });
+  });
+
+  it('does not bind to an incompatible service', async () => {
+    const h = setup();
+    const secret = h.consumerManifest.network!.secrets![0]!;
+    secret.inject.hosts = ['outside.example.com'];
+    expect(h.mgr.listReusableAccounts(h.consumer, KEY, secret.oauth!)).toEqual([]);
+    expect(await h.mgr.reuseAccount(h.consumer, KEY, secret.oauth!, h.selection)).toMatchObject({ ok: false });
+    expect(h.mgr.listAccounts(h.consumer, KEY, secret.oauth!)).toEqual([]);
+  });
+
+  it('disconnects only the consumer reference and preserves the original account', async () => {
+    const h = setup();
+    const decl = h.consumerManifest.network!.secrets![0]!.oauth!;
+    const connected = await h.mgr.reuseAccount(h.consumer, KEY, decl, h.selection);
+    expect(connected.ok).toBe(true);
+    if (!connected.ok) return;
+    h.mgr.disconnectAccount(h.consumer, KEY, connected.account.id);
+    expect(h.mgr.listAccounts(h.consumer, KEY, decl)).toEqual([]);
+    expect(h.mgr.listAccounts(GHOST, KEY)).toHaveLength(1);
+    expect(h.vault.read(GHOST, KEY + '-rt-acc-1')).toBe('source-refresh');
+  });
+
+  it('fences source removal while waiting for the mutation lock and during token refresh', async () => {
+    let enter!: () => void, release!: () => void;
+    const entered = new Promise<void>(resolve => { enter = resolve; });
+    const ready = new Promise<void>(resolve => { release = resolve; });
+    const consent = setup(async (_id, task) => { enter(); await ready; return task(); });
+    const decl = consent.consumerManifest.network!.secrets![0]!.oauth!;
+    const binding = consent.mgr.reuseAccount(consent.consumer, KEY, decl, consent.selection);
+    await entered;
+    consent.hideSource(); release();
+    expect(await binding).toMatchObject({ ok: false });
+    expect(consent.mgr.listAccounts(consent.consumer, KEY)).toEqual([]);
+
+    const h = setup();
+    const consumerDecl = h.consumerManifest.network!.secrets![0]!.oauth!;
+    expect(await h.mgr.reuseAccount(h.consumer, KEY, consumerDecl, h.selection)).toMatchObject({ ok: true });
+    let finish!: (value: Response) => void;
+    h.fetchImpl.mockImplementation(() => new Promise<Response>(resolve => { finish = resolve; }));
+    const fetching = h.mgr.getFreshAccessToken(h.consumer, KEY, consumerDecl);
+    expect(h.fetchImpl).toHaveBeenCalledOnce();
+    h.hideSource(); finish(jsonResponse({ access_token: 'late-source-access', expires_in: 3600 }));
+    expect(await fetching).toMatchObject({ ok: false, error: 'AUTH_EXPIRED' });
+  });
+
+  it('refreshes a reused broker account only under its original authorized installation', async () => {
+    const h = setup();
+    h.sourceManifest.network!.secrets![0]!.oauth!.tokenBroker = 'google';
+    const refresh = vi.fn(async () => ({ ok: true as const, bundle: { accessToken: 'broker-access', refreshToken: null, expiresAt: Date.now() + 3600000, grantedScope: null } }));
+    const mgr = new GhostOauthAccountManager({ vault: h.vault, fetchImpl: vi.fn(), openExternal: vi.fn(),
+      connectionSource: h.connectionSource,
+      connectionSources: () => [{ instanceKey: GHOST, name: 'Source', manifest: h.sourceManifest }, { instanceKey: h.consumer, name: 'Consumer', manifest: h.consumerManifest }],
+      isTokenBrokerAuthorized: id => id === GHOST,
+      broker: { refresh, exchange: vi.fn() },
+    });
+    const decl = h.consumerManifest.network!.secrets![0]!.oauth!;
+    expect(await mgr.reuseAccount(h.consumer, KEY, decl, h.selection)).toMatchObject({ ok: true });
+    expect(await mgr.getFreshAccessToken(h.consumer, KEY, decl)).toMatchObject({ ok: true, accessToken: 'broker-access', reused: true });
+    expect(refresh).toHaveBeenCalledWith('google', { refreshToken: 'source-refresh' });
+  });
+
+  it('permits only the trusted Cindy UI and keeps reference revocation available while disabled', async () => {
+    const h = setup();
+    const ghost = { manifest: h.consumerManifest, enabled: true, approval: { state: 'approved' } };
+    const handlers = createAccountReuseIpc({
+      assertTrustedAppRendererEvent: (event: { trusted: boolean }) => { if (!event.trusted) throw new Error('UNTRUSTED'); },
+      isGhostInstanceId: () => true, requireGhostAvailableForActiveSession: () => {}, findGhostForInstanceId: () => ghost,
+      getGhostOauthAccountManager: () => h.mgr, getGhostSetupChangeBus: () => ({ emit() {} }),
+      withActiveOwnerGhostOauthMutationLock: (_id: string, task: () => unknown) => Promise.resolve(task()),
+      throwIpcError: (code: string) => { throw new Error(code); },
+    });
+    expect(() => handlers.list({ trusted: false }, h.consumer)).toThrow('UNTRUSTED');
+    await expect(handlers.change({ trusted: false }, h.consumer, { kind: 'connect', secretKey: KEY, source: h.selection })).rejects.toThrow('UNTRUSTED');
+    expect(await handlers.change({ trusted: true }, h.consumer, { kind: 'connect', secretKey: KEY, source: { ...h.selection, extra: 'untrusted-field' } })).toEqual({ ok: true });
+    const list = handlers.list({ trusted: true }, h.consumer) as Array<{ accounts: { id: string }[] }>;
+    const accountId = list[0]!.accounts[0]!.id;
+    expect(JSON.stringify(list)).not.toMatch(/source-refresh|source-access|untrusted-field/);
+    ghost.enabled = false;
+    expect(await handlers.change({ trusted: true }, h.consumer, { kind: 'disconnect', secretKey: KEY, accountId })).toEqual({ ok: true });
+    expect(h.mgr.listAccounts(h.consumer, KEY)).toEqual([]);
+    expect(h.mgr.listAccounts(GHOST, KEY)).toHaveLength(1);
+    await expect(handlers.change({ trusted: true }, h.consumer, { kind: 'connect', secretKey: KEY, source: h.selection })).rejects.toThrow('PERMISSION_DENIED');
+  });
+});
 
 describe('插件 OAuth clientId 迁移', () => {
   it('仅内置 clientId 变化时标记迁移过期，保留且不再消费旧 refresh token', async () => {
@@ -1016,13 +1206,11 @@ describe('connectAccount', () => {
           openExternal: vi.fn(),
           reclaimPort,
         });
-      // 第三方 id:门控挡住,占用直接报错,回收器(杀进程)绝不能被调用。
       await expect(mkMgr().connectAccount('evil-tools', KEY, decl)).resolves.toMatchObject({
         ok: false,
         error: 'LISTEN_FAILED',
       });
       expect(reclaimPort).toHaveBeenCalledTimes(1);
-      // 经第一方宿主原语授权后才调用回收器(此处回收失败仍 LISTEN_FAILED,只验门控)。
       await expect(mkMgr().connectAccount('cindy-google', KEY, decl)).resolves.toMatchObject({
         ok: false,
         error: 'LISTEN_FAILED',
@@ -1063,7 +1251,6 @@ describe('connectAccount', () => {
     const listed = mgr.listAccounts(GHOST, KEY, DECL);
     expect(listed).toHaveLength(1);
     expect(vault.read(GHOST, `${KEY}-rt-${result.account.id}`)).toBe('rt-1');
-    // 清单里不落任何令牌字节。
     expect(vault.read(GHOST, `${KEY}-accounts`)).not.toContain('rt-1');
     expect(vault.read(GHOST, `${KEY}-accounts`)).not.toContain('at-1');
     const persistedAccount = JSON.parse(vault.read(GHOST, `${KEY}-accounts`) ?? '{}').accounts[0];
@@ -1073,7 +1260,6 @@ describe('connectAccount', () => {
     });
     expect(persistedAccount).not.toHaveProperty('insufficientScopes');
 
-    // 授权余温:access token 已进缓存,取用不再走网络。
     const fetchCalls = fetchImpl.mock.calls.length;
     const token = await mgr.getFreshAccessToken(GHOST, KEY, DECL);
     expect(token).toMatchObject({ ok: true, accessToken: 'at-1' });
@@ -1139,7 +1325,6 @@ describe('connectAccount', () => {
         });
       }
       if (url === 'https://cdn.example.com/a.png') {
-        // 头像下载绝不带 Authorization(CDN 域名不在凭证注入白名单)。
         expect(new Headers(init?.headers).get('Authorization')).toBeNull();
         return new Response(new Uint8Array(pngBytes), {
           status: 200,
@@ -1163,15 +1348,11 @@ describe('connectAccount', () => {
     expect(vault.read(GHOST, `${KEY}-avatar-${result.account.id}`)).toBe(expectedDataUrl);
     expect(mgr.listAccounts(GHOST, KEY)[0]?.avatarDataUrl).toBe(expectedDataUrl);
 
-    // 断开:头像键随账号一起清。
     mgr.disconnectAccount(GHOST, KEY, result.account.id);
     expect(vault.read(GHOST, `${KEY}-avatar-${result.account.id}`)).toBeNull();
   });
 
   it('任何插件声明 avatarPath → 头像只经受防护通道下载;未注入通道则不下载', async () => {
-    // 2026-11-02 去特权:头像不再只给官方插件,改为所有插件统一走受防护单跳通道
-    // (拦截内网/回环、逐跳复核)。普通 fetchImpl 绝不能代发头像地址,否则身份
-    // 响应里的任意 https 就成了主机代发的 SSRF 读原语。
     const avatarDecl: GhostOauthDecl = {
       ...DECL,
       clientId: 'cid-baked',
@@ -1295,7 +1476,6 @@ describe('connectAccount', () => {
       ok: false,
       error: 'ACCOUNT_LIMIT',
     });
-    // 清单未被污染。
     expect(mgr.listAccounts(GHOST, KEY)).toHaveLength(GHOST_OAUTH_MAX_ACCOUNTS);
   });
 
@@ -1331,7 +1511,6 @@ describe('connectAccount', () => {
     const result = await mgr.connectAccount(GHOST, KEY, DECL);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    // 复用既有 id,不新增行;状态复活;默认位不变。
     expect(result.account.id).toBe('acc-1');
     expect(result.account.status).toBe('connected');
     expect(result.account.isDefault).toBe(true);
@@ -1343,7 +1522,6 @@ describe('connectAccount', () => {
       authScopes: ['scope.a'],
       authFace: 'full',
     });
-    // 授权余温:合并账号的 access token 已进缓存。
     await expect(mgr.getFreshAccessToken(GHOST, KEY, DECL, 'acc-1')).resolves.toMatchObject({
       ok: true,
       accessToken: 'at-re',
@@ -1389,7 +1567,6 @@ describe('connectAccount', () => {
   });
 
   it('onAccountConnected 钩子:新连与同身份重连都触发(带标签);钩子抛错不影响连接结果', async () => {
-    // 新连:带身份标签触发一次
     const onNew = vi.fn();
     const fetchNew = vi.fn(async (input: string | URL | Request) => {
       if (String(input) === DECL.tokenUrl) {
@@ -1411,7 +1588,6 @@ describe('connectAccount', () => {
       label: 'user@example.com',
     });
 
-    // 同身份重连(合并):同样触发;钩子抛错不影响 ok 结果
     const onMerge = vi.fn(() => {
       throw new Error('toast down');
     });
@@ -1438,7 +1614,6 @@ describe('connectAccount', () => {
     expect(merged.ok).toBe(true);
     expect(onMerge).toHaveBeenCalledWith({ ghostId: GHOST, secretKey: KEY, label: 'a@b.com' });
 
-    // 未声明 identity → label 为 null(接线侧据此落 oauthConnectedNoLabel 文案)
     const onNoLabel = vi.fn();
     const noIdentityDecl: GhostOauthDecl = {
       authorizeUrl: DECL.authorizeUrl,
@@ -1666,7 +1841,6 @@ describe('内置 client 回落链', () => {
       if (url === DECL.tokenUrl) {
         const form = new URLSearchParams(String(init?.body ?? ''));
         expect(form.get('client_id')).toBe('custom-cid');
-        // 成对语义:自填只有 id 没有 secret = 纯 PKCE,绝不混内置 secret。
         seen.push(form.get('client_secret'));
         return jsonResponse({ access_token: 'at-c', expires_in: 3600 });
       }
@@ -1704,7 +1878,6 @@ describe('getFreshAccessToken', () => {
     expect(result).toMatchObject({ ok: true, accessToken: 'at-r', accountId: 'acc-1' });
     expect(vault.read(GHOST, `${KEY}-rt-acc-1`)).toBe('rt-rotated');
 
-    // 缓存热:第二次不再走网络。
     await mgr.getFreshAccessToken(GHOST, KEY, DECL);
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
@@ -1723,6 +1896,9 @@ describe('getFreshAccessToken', () => {
     expect(a).toMatchObject({ ok: true, accessToken: 'at-sf' });
     expect(b).toMatchObject({ ok: true, accessToken: 'at-sf' });
     expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(mgr.disconnectAccount(GHOST, KEY, 'acc-1')).toBe(true);
+    expect(() => a.ok && a.assertCurrent?.()).toThrow('OAUTH_ACCOUNT_CHANGED');
+    expect(() => b.ok && b.assertCurrent?.()).toThrow('OAUTH_ACCOUNT_CHANGED');
   });
 
   it('invalid_grant → AUTH_EXPIRED + 账号标 expired + rt 清除', async () => {
@@ -1853,7 +2029,6 @@ describe('getFreshAccessToken', () => {
 });
 
 describe('多实例共库的 RT 轮换竞态(invalid_grant 防误删)', () => {
-  /** 按请求体里的 refresh_token 分派响应的 token 端点假体。 */
   function rotationFetch(
     handlers: Record<string, (vault: ReturnType<typeof memoryVault>) => Response>,
     vault: ReturnType<typeof memoryVault>,
@@ -1871,7 +2046,6 @@ describe('多实例共库的 RT 轮换竞态(invalid_grant 防误删)', () => {
     const fetchImpl = rotationFetch(
       {
         'rt-stale': (v) => {
-          // 模拟并发赢家:输家收到 invalid_grant 时,新 RT 已经在共享保险库里。
           v.store(GHOST, `${KEY}-rt-acc-1`, 'rt-winner');
           return jsonResponse({ error: 'invalid_grant' }, 400);
         },
@@ -1892,7 +2066,6 @@ describe('多实例共库的 RT 轮换竞态(invalid_grant 防误删)', () => {
     });
     expect(fetchImpl).toHaveBeenCalledTimes(2);
     expect(mgr.listAccounts(GHOST, KEY)[0]?.status).toBe('connected');
-    // 重试轮换出的最新 RT 已落库。
     expect(vault.read(GHOST, `${KEY}-rt-acc-1`)).toBe('rt-next');
   });
 
@@ -1900,7 +2073,6 @@ describe('多实例共库的 RT 轮换竞态(invalid_grant 防误删)', () => {
     const vault = seededVault('rt-stale');
     const sleep = vi.fn(async (ms: number) => {
       expect(ms).toBe(GHOST_OAUTH_INVALID_GRANT_RECHECK_DELAY_MS);
-      // 等待窗口内赢家才把新 RT 写进共享保险库。
       vault.store(GHOST, `${KEY}-rt-acc-1`, 'rt-winner');
     });
     const fetchImpl = rotationFetch(
@@ -1922,7 +2094,6 @@ describe('多实例共库的 RT 轮换竞态(invalid_grant 防误删)', () => {
     });
     expect(sleep).toHaveBeenCalledTimes(1);
     expect(mgr.listAccounts(GHOST, KEY)[0]?.status).toBe('connected');
-    // 未回新 RT 的成功刷新沿用赢家写入的那枚,不许误删。
     expect(vault.read(GHOST, `${KEY}-rt-acc-1`)).toBe('rt-winner');
   });
 
@@ -1962,7 +2133,6 @@ describe('多实例共库的 RT 轮换竞态(invalid_grant 防误删)', () => {
       {
         'rt-stale': () => jsonResponse({ error: 'invalid_grant' }, 400),
         'rt-second': (v) => {
-          // 重试也失败,但失败响应到达前又有实例写入了更新的 RT。
           v.store(GHOST, `${KEY}-rt-acc-1`, 'rt-third');
           return jsonResponse({ error: 'invalid_grant' }, 400);
         },
@@ -1979,7 +2149,6 @@ describe('多实例共库的 RT 轮换竞态(invalid_grant 防误删)', () => {
       ok: false,
       error: 'AUTH_EXPIRED',
     });
-    // 标 expired 引导重连,但并发写入的 rt-third 不许被删(留给写入它的实例)。
     expect(mgr.listAccounts(GHOST, KEY)[0]?.status).toBe('expired');
     expect(vault.read(GHOST, `${KEY}-rt-acc-1`)).toBe('rt-third');
   });
@@ -2123,7 +2292,6 @@ describe('tokenBroker 模式', () => {
   };
 
   it('connect 全链走 broker;用户自填 client 被忽略(恒用内置 clientId)', async () => {
-    // 预置"用户自填过 client"的保险库——broker 模式必须无视它。
     const vault = memoryVault({
       [`${KEY}-client-id`]: 'custom-cid-should-be-ignored',
       [`${KEY}-client-secret`]: 'custom-sec-should-be-ignored',
@@ -2142,7 +2310,6 @@ describe('tokenBroker 模式', () => {
       vault,
       fetchImpl: fetchImpl as unknown as typeof fetch,
       openExternal: (url) => {
-        // 授权 URL 用内置 clientId,而不是用户自填的。
         expect(new URL(url).searchParams.get('client_id')).toBe('builtin-cid');
         autoBrowser('c-bk')(url);
       },
@@ -2155,8 +2322,52 @@ describe('tokenBroker 模式', () => {
     if (!result.ok) return;
     expect(vault.read(GHOST, `${KEY}-rt-${result.account.id}`)).toBe('rt-bk');
     expect(exchange).toHaveBeenCalledTimes(1);
-    // token 交换不直连 tokenUrl。
     expect(fetchImpl.mock.calls.map((c) => String(c[0]))).not.toContain(BROKER_DECL.tokenUrl);
+  });
+
+  it('connect:声明设备码端点时走设备码登录,用自填 client 认证并落库账号', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      const vault = memoryVault({
+        [`${KEY}-client-id`]: 'cli-device',
+        [`${KEY}-client-secret`]: 'device-secret',
+      });
+      const decl: GhostOauthDecl = {
+        authorizeUrl: 'https://accounts.example.com/authorize',
+        tokenUrl: 'https://accounts.example.com/token',
+        deviceAuthorizationUrl: 'https://accounts.example.com/device',
+        scopes: ['scope.a'],
+      };
+      const fetchImpl = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+        if (String(url) === decl.deviceAuthorizationUrl) {
+          expect(new URLSearchParams(String(init?.body)).get('client_id')).toBe('cli-device');
+          return jsonResponse({
+            device_code: 'dc-1',
+            user_code: 'ABCD-EFGH',
+            verification_uri_complete: 'https://accounts.example.com/verify?code=ABCD-EFGH',
+            interval: 1,
+          });
+        }
+        expect(String(url)).toBe(decl.tokenUrl);
+        expect(new URLSearchParams(String(init?.body)).get('client_secret')).toBe('device-secret');
+        return jsonResponse({ access_token: 'at-dev', refresh_token: 'rt-dev', expires_in: 7200 });
+      });
+      const openExternal = vi.fn();
+      const mgr = new GhostOauthAccountManager({
+        vault,
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+        openExternal,
+      });
+      const pending = mgr.connectAccount(GHOST, KEY, decl);
+      await vi.advanceTimersByTimeAsync(2_000);
+      const result = await pending;
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(openExternal).toHaveBeenCalledWith('https://accounts.example.com/verify?code=ABCD-EFGH');
+      expect(vault.read(GHOST, `${KEY}-rt-${result.account.id}`)).toBe('rt-dev');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('connect: missing first-party grant denies even an official-looking id', async () => {
@@ -2181,9 +2392,7 @@ describe('tokenBroker 模式', () => {
       openExternal: vi.fn(),
     });
     expect(mgr.clientConfigured(GHOST, KEY, BROKER_DECL)).toBe(true);
-    // brokered 但清单没内置 clientId → false(没有可用的授权身份)。
     expect(mgr.clientConfigured(GHOST, KEY, { ...BROKER_DECL, clientId: undefined })).toBe(false);
-    // 飞书企业由服务端签发应用身份,清单不需要 clientId。
     expect(mgr.clientConfigured(GHOST, KEY, { ...BROKER_DECL, clientId: undefined, tokenBroker: 'feishu' })).toBe(true);
   });
 
@@ -2310,9 +2519,6 @@ describe('tokenBroker 模式', () => {
       ok: true,
       accessToken: 'at-cached',
     });
-    // Simulate an unchanged manifest with different approved package bytes.
-    // Authorization is checked before the token cache, so fixing only the
-    // connect path cannot leak the already-cached Broker token.
     approvedPackageSha256 = 'b'.repeat(64);
     await expect(mgr.getFreshAccessToken(GHOST, KEY, BROKER_DECL)).resolves.toMatchObject({
       ok: false,
@@ -2337,13 +2543,11 @@ describe('tokenBroker 模式', () => {
       error: 'BROKER_FORBIDDEN',
     });
     expect(approvedPackageSha256).not.toBe(releaseSha256);
-    // This kills an implementation that adds the SHA check only to token refresh.
     expect(openExternal).not.toHaveBeenCalled();
   });
 });
 
 describe('brokerBounce(双地址弹跳回调)', () => {
-  /** brokerBounce 必与 tokenBroker + redirectPort 成套(校验层约束,这里按同形态构造)。 */
   function bounceDecl(redirectPort: number): GhostOauthDecl {
     return {
       authorizeUrl: 'https://auth.example.com/authorize',
@@ -2358,7 +2562,6 @@ describe('brokerBounce(双地址弹跳回调)', () => {
   }
 
   it('resolveBrokerPublicUrl 缺失 / 回 null → INVALID_CONFIG,不发起授权流', async () => {
-    // 解析器未注入。
     const openExternal1 = vi.fn();
     const mgrNoResolver = new GhostOauthAccountManager({
       vault: memoryVault(),
@@ -2375,7 +2578,6 @@ describe('brokerBounce(双地址弹跳回调)', () => {
     });
     expect(openExternal1).not.toHaveBeenCalled();
 
-    // 解析器注入但回 null(broker 基地址未配置)。
     const openExternal2 = vi.fn();
     const mgrNullResolver = new GhostOauthAccountManager({
       vault: memoryVault(),
@@ -2410,7 +2612,6 @@ describe('brokerBounce(双地址弹跳回调)', () => {
       return PUBLIC_URI;
     });
     const exchange = vi.fn(async (_slug: string, params: { code: string; redirectUri: string }) => {
-      // broker exchange 收到的 redirectUri = 公网弹跳地址(与 authorize 一致)。
       expect(params.redirectUri).toBe(PUBLIC_URI);
       return {
         ok: true as const,
@@ -2428,7 +2629,6 @@ describe('brokerBounce(双地址弹跳回调)', () => {
       openExternal: (url) => {
         const u = new URL(url);
         expect(u.searchParams.get('redirect_uri')).toBe(PUBLIC_URI);
-        // 模拟弹跳路由的 302:直接回打本机 loopback 的声明 callbackPath。
         const cb = new URL(`http://127.0.0.1:${freePort}/jira/callback`);
         cb.searchParams.set('code', 'c-bb');
         cb.searchParams.set('state', u.searchParams.get('state') ?? '');
@@ -2502,7 +2702,6 @@ describe('connectAccount · opts.scopes 收窄', () => {
 });
 
 describe('identity.displayTemplate 展示名', () => {
-  /** Slack 形态的声明:labelPath 是稳定 user_id,展示名由模板渲染。 */
   const SLACK_DECL: GhostOauthDecl = {
     authorizeUrl: 'https://slack.example.com/authorize',
     tokenUrl: 'https://slack.example.com/token',
@@ -2541,7 +2740,6 @@ describe('identity.displayTemplate 展示名', () => {
     if (!result.ok) return;
     expect(result.account.label).toBe('acme · devuser');
     expect(mgr.listAccounts(GHOST, KEY)[0]?.label).toBe('acme · devuser');
-    // 清单持久层:合并键 label 仍是稳定 user_id,展示名单独落 displayLabel。
     const manifest = JSON.parse(vault.read(GHOST, `${KEY}-accounts`) ?? '{}') as {
       accounts: Array<{ label: string; displayLabel: string }>;
     };
@@ -2549,7 +2747,6 @@ describe('identity.displayTemplate 展示名', () => {
       label: 'U0EXAMPLE1',
       displayLabel: 'acme · devuser',
     });
-    // 授权成功提示用展示名。
     expect(onConnected).toHaveBeenCalledWith({
       ghostId: GHOST,
       secretKey: KEY,
@@ -2586,7 +2783,6 @@ describe('identity.displayTemplate 展示名', () => {
     const result = await mgr.connectAccount(GHOST, KEY, SLACK_DECL);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    // 合并进老行(不新增),展示名刷新。
     expect(result.account.id).toBe('acc-legacy');
     expect(result.account.label).toBe('acme · devuser');
     expect(mgr.listAccounts(GHOST, KEY)).toHaveLength(1);
@@ -2671,7 +2867,6 @@ describe('identity.displayTemplate 展示名', () => {
     await expect(mgr.getFreshAccessToken(GHOST, KEY, SLACK_DECL)).resolves.toMatchObject({
       ok: true,
     });
-    // 回填是 fire-and-forget,轮询等它落库。
     await vi.waitFor(() => {
       expect(mgr.listAccounts(GHOST, KEY)[0]?.label).toBe('acme · devuser');
     });
@@ -2703,7 +2898,6 @@ describe('identity.displayTemplate 展示名', () => {
     await expect(mgr.getFreshAccessToken(GHOST, KEY, SLACK_DECL)).resolves.toMatchObject({
       ok: true,
     });
-    // 给潜在的异步回填一个宏任务窗口,再断言没有第二次网络调用。
     await new Promise((r) => setTimeout(r, 20));
     expect(fetchImpl).toHaveBeenCalledTimes(1);
     expect(mgr.listAccounts(GHOST, KEY)[0]?.label).toBe('acme · devuser');
@@ -2722,7 +2916,6 @@ describe('identity.avatarPath 头像回填', () => {
   const PNG_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
   const PNG_DATA_URL = `data:image/png;base64,${PNG_BYTES.toString('base64')}`;
 
-  /** avatarPath 上线前连的老账号(库里有 rt、无头像键)。 */
   function legacyVault(): ReturnType<typeof memoryVault> {
     return memoryVault({
       [`${KEY}-client-id`]: 'cid',
@@ -2767,7 +2960,6 @@ describe('identity.avatarPath 头像回填', () => {
     await expect(mgr.getFreshAccessToken(GHOST, KEY, AVATAR_DECL)).resolves.toMatchObject({
       ok: true,
     });
-    // 回填是 fire-and-forget,轮询等它落库。
     await vi.waitFor(() => {
       expect(vault.read(GHOST, `${KEY}-avatar-acc-1`)).toBe(PNG_DATA_URL);
     });
@@ -2846,12 +3038,10 @@ describe('identity.avatarPath 头像回填', () => {
     await expect(mgr.getFreshAccessToken(GHOST, KEY, AVATAR_DECL)).resolves.toMatchObject({
       ok: true,
     });
-    // 等回填走到头像下载(此时被 gate 卡住),断开账号后再放行下载。
     await avatarRequested;
     mgr.disconnectAccount(GHOST, KEY, 'acc-1');
     releaseAvatar();
     await new Promise((r) => setTimeout(r, 20));
-    // 下载完成但账号已不在清单:不许写孤儿头像键。
     expect(vault.read(GHOST, `${KEY}-avatar-acc-1`)).toBeNull();
     expect([...vault.data.keys()].some((k) => k.includes('-avatar-'))).toBe(false);
   });

@@ -1,0 +1,154 @@
+export type WorkspaceClutterTier = 'healthy' | 'suggest' | 'urgent';
+
+export interface WorkspaceClutterRequest {
+  baseRepo: string;
+}
+
+export interface WorkspaceClutterSummary {
+  localBranchCount: number;
+  cindyBranchCount: number;
+  worktreeCount: number;
+  idleWorktreeCount: number;
+  activeWorktreeCount: number;
+  failedCleanupCount: number;
+  protectedWorktreePaths: string[];
+  estimatedIdleBytes?: number;
+  tier: WorkspaceClutterTier;
+}
+
+export type WorktreeCleanupCategory = 'safe' | 'caution' | 'protected';
+
+export interface WorktreeCleanupCandidate {
+  path: string;
+  name: string;
+  branch?: string;
+  managed: boolean;
+  category: WorktreeCleanupCategory;
+  sizeBytes?: number;
+  sizeApproximate?: boolean;
+  dirtyFiles: number;
+  unpushedCommits: number;
+  merged: boolean;
+  hasKeepSentinel: boolean;
+  failedRecycle: boolean;
+  idleDays: number;
+  protectedReason?: 'running-session' | 'active-session' | 'keep-sentinel' | 'locked' | 'check-unavailable';
+}
+
+export interface WorktreeCleanupCandidatesRequest {
+  baseRepo: string;
+}
+
+export interface WorktreeCleanupCandidatesResponse {
+  baseRepo: string;
+  items: WorktreeCleanupCandidate[];
+  totalIdleBytes: number;
+  safeReclaimableBytes: number;
+  isMacOs: boolean;
+}
+
+export const WORKTREE_DIRECT_CLEANUP_MAX_PATHS = 200;
+
+export interface WorktreeDirectCleanupRequest {
+  baseRepo: string;
+  paths: string[];
+  allowUnpushed?: boolean;
+  deleteMergedBranches?: boolean;
+}
+
+export type WorktreeDirectCleanupSkipReason =
+  | 'not-managed'
+  | 'active-session'
+  | 'keep-sentinel'
+  | 'locked'
+  | 'dirty'
+  | 'unpushed'
+  | 'missing'
+  | 'failed';
+
+export interface WorktreeDirectCleanupItemResult {
+  path: string;
+  name: string;
+  ok: boolean;
+  reclaimedBytes: number;
+  skippedReason?: WorktreeDirectCleanupSkipReason;
+  branchDeleted?: boolean;
+}
+
+export interface WorktreeDirectCleanupResult {
+  removedCount: number;
+  reclaimedBytes: number;
+  results: WorktreeDirectCleanupItemResult[];
+}
+
+export type WorktreeAutoCleanupDays = 7 | 14 | 30;
+
+export const WORKTREE_AUTO_CLEANUP_DAYS_OPTIONS: readonly WorktreeAutoCleanupDays[] = [7, 14, 30];
+
+export const DEFAULT_WORKTREE_AUTO_CLEANUP_POLICY: Readonly<{
+  enabled: boolean;
+  idleDays: WorktreeAutoCleanupDays;
+  deleteMergedBranches: boolean;
+}> = {
+  enabled: false,
+  idleDays: 14,
+  deleteMergedBranches: true,
+};
+
+export interface WorktreeAutoCleanupPolicy {
+  enabled: boolean;
+  idleDays: WorktreeAutoCleanupDays;
+  deleteMergedBranches: boolean;
+  customized: boolean;
+}
+
+export interface WorktreeAutoCleanupPolicyPatch {
+  enabled?: boolean;
+  idleDays?: WorktreeAutoCleanupDays;
+  deleteMergedBranches?: boolean;
+}
+
+export interface WorktreeRepoStorageOverview {
+  baseRepo: string;
+  name: string;
+  idleCount: number;
+  safeCount: number;
+  activeCount: number;
+  totalIdleBytes: number;
+  safeReclaimableBytes: number;
+  safePaths: string[];
+}
+
+export interface WorktreeStorageOverviewResponse {
+  repos: WorktreeRepoStorageOverview[];
+  totalIdleBytes: number;
+  safeReclaimableBytes: number;
+  unavailableCount?: number;
+  isMacOs: boolean;
+}
+
+export interface WorkspaceClutterCounts {
+  localBranchCount: number;
+  cindyBranchCount: number;
+  idleWorktreeCount: number;
+  failedCleanupCount: number;
+}
+
+export function computeWorkspaceClutterTier(counts: WorkspaceClutterCounts): WorkspaceClutterTier {
+  if (
+    counts.localBranchCount >= 20 ||
+    counts.cindyBranchCount >= 12 ||
+    counts.idleWorktreeCount >= 5 ||
+    counts.failedCleanupCount >= 1
+  ) {
+    return 'urgent';
+  }
+  if (
+    counts.localBranchCount >= 8 ||
+    counts.cindyBranchCount >= 5 ||
+    counts.idleWorktreeCount >= 2
+  ) {
+    return 'suggest';
+  }
+  return 'healthy';
+}

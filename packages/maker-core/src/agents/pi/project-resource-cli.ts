@@ -1,11 +1,3 @@
-/**
- * Collect project Skill / prompt / extension paths for explicit Pi CLI flags.
- *
- * Local root tasks keep `--no-approve` (so `.pi/settings.json` stays unread)
- * and pass original in-repo paths via `--skill`, `--prompt-template`, and
- * `--extension`. Review, Bot, fork, and remote sessions do not use this.
- */
-
 import fs from 'node:fs';
 import path from 'node:path';
 import { shouldPruneSkillScanDirectory } from '../shared/skill-scan-limits.js';
@@ -68,9 +60,27 @@ function findNearestGitRoot(workingDir: string): string | null {
   }
 }
 
-function isWithinRoot(root: string, candidate: string): boolean {
-  const relative = path.relative(root, candidate);
-  return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative));
+export function isWithinRoot(
+  root: string,
+  candidate: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  const pathApi = platform === 'win32' ? path.win32 : path.posix;
+  const normalize = (value: string): string => {
+    let normalizedInput = value;
+    if (platform === 'win32') {
+      normalizedInput = normalizedInput.replace(/^\\\\\?\\UNC\\/i, '\\\\');
+      normalizedInput = normalizedInput.replace(/^\\\\\?\\([A-Za-z]:\\)/, '$1');
+    }
+    const normalized = pathApi.normalize(normalizedInput);
+    return platform === 'win32' ? normalized.toLowerCase() : normalized;
+  };
+  const relative = pathApi.relative(normalize(root), normalize(candidate));
+  return relative === '' || (
+    !relative.startsWith(`..${pathApi.sep}`)
+    && relative !== '..'
+    && !pathApi.isAbsolute(relative)
+  );
 }
 
 function listDir(dir: string): fs.Dirent[] {
@@ -87,6 +97,10 @@ function isSymlinkDirectory(target: string): boolean {
   } catch {
     return false;
   }
+}
+
+function isSymlinkEntry(entry: fs.Dirent, absPath: string): boolean {
+  return entry.isSymbolicLink() || (entry.isDirectory() && isSymlinkDirectory(absPath));
 }
 
 function hasSkillFile(dir: string): boolean {
@@ -114,15 +128,9 @@ function collectSkillDirs(repoRoot: string, skillsDir: string, bucket: Set<strin
       addSkill(realFolder);
       continue;
     }
-    // Direct symlinked Skills remain supported above; a symlinked namespace
-    // could escape the repo or cycle and is intentionally not walked.
-    // lstat must see the unresolved path: a Windows junction may be reported
-    // as a directory by readdir and by the resolved realpath.
-    const isSymlink = entry.isSymbolicLink()
-      || (entry.isDirectory() && isSymlinkDirectory(candidatePath));
-    if (isSymlink || shouldPruneSkillScanDirectory(entry.name)) continue;
+    if (isSymlinkEntry(entry, candidatePath)) continue;
+    if (shouldPruneSkillScanDirectory(entry.name)) continue;
 
-    // At most one namespace/author level: <root>/<namespace>/<skill>.
     for (const nested of listDir(realFolder)) {
       if (nested.name.startsWith('.') || /\.bak\.\d+$/.test(nested.name)) continue;
       const nestedFolder = realpathOrNull(path.join(realFolder, nested.name));
@@ -187,26 +195,47 @@ export function collectPiProjectResourceCliPaths(workingDir: string): PiProjectR
   });
 }
 
-/** Locale-independent path order so duplicate Skill names pick the same winner everywhere. */
+export interface PiProjectResourceLaunchSnapshot {
+  readonly workingDir: string;
+  readonly paths: PiProjectResourceCliPaths;
+  readonly toCliPaths: ((collected: PiProjectResourceCliPaths) => PiProjectResourceCliPaths) | null;
+}
+
+export function snapshotPiProjectResourceLaunch(
+  workingDir: string,
+  paths: PiProjectResourceCliPaths,
+  toCliPaths?: (collected: PiProjectResourceCliPaths) => PiProjectResourceCliPaths,
+): PiProjectResourceLaunchSnapshot {
+  return Object.freeze({ workingDir, paths, toCliPaths: toCliPaths ?? null });
+}
+
+function samePiResourceList(left: readonly string[], right: readonly string[]): boolean {
+  return left.length === right.length && left.every((entry, index) => entry === right[index]);
+}
+
+export function piProjectResourcesDrifted(snapshot: PiProjectResourceLaunchSnapshot): boolean {
+  const fresh = collectPiProjectResourceCliPaths(snapshot.workingDir);
+  const compare = snapshot.toCliPaths ? snapshot.toCliPaths(fresh) : fresh;
+  return !(
+    samePiResourceList(compare.skills, snapshot.paths.skills)
+    && samePiResourceList(compare.promptTemplates, snapshot.paths.promptTemplates)
+    && samePiResourceList(compare.extensions, snapshot.paths.extensions)
+  );
+}
+
 export function comparePiResourcePaths(left: string, right: string): number {
   if (left < right) return -1;
   if (left > right) return 1;
   return 0;
 }
 
-/** Conservative CreateProcess command-line budget; the hard Windows cap is 32767. */
 export const PI_WINDOWS_SPAWN_ARGV_BUDGET = 30_000;
-/** Leave headroom under typical macOS/Linux ARG_MAX, which is shared with env. */
 export const PI_POSIX_SPAWN_ARGV_BUDGET = 128_000;
 
 export function estimateSpawnArgvLength(
   args: readonly string[],
   platform: NodeJS.Platform = process.platform,
 ): number {
-  // 两种口径不一样，不能统一：Windows CreateProcess 的命令行上限是 32767 个
-  // UTF-16 字符（lpCommandLine 是 LPCWSTR），按 UTF-8 字节算会把中文路径放大三倍、
-  // 误判成超限而拒绝本来能起的会话；POSIX 的 ARG_MAX / MAX_ARG_STRLEN 按字节算，
-  // 用字符数算会漏检中文长提示词。
   return args.reduce((total, arg) => total
     + (platform === 'win32' ? arg.length : Buffer.byteLength(arg, 'utf8'))
     + 3, 0);

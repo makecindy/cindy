@@ -1,6 +1,3 @@
-// #8356 r4436061999. Execute the production WebView document in a VM and observe
-// page dimensions. Existing route/source tests never run the reader script.
-// Unit tier: injected PDF engine, no native WebView/network/canvas startup.
 import { createContext, runInContext } from "node:vm";
 import { expect, it, vi } from "vitest";
 import { buildPdfWebViewHtml } from "@/session/pdfWebViewHtml";
@@ -82,3 +79,82 @@ it.each([
     expect(bounds().height).toBeLessThanOrEqual(176);
   },
 );
+
+it("zooms by pinch and double tap, re-laying out pages at the new scale", async () => {
+  const elements: Array<{ style: Record<string, string>; dataset: Record<string, unknown>; replaceChildren: () => void; getBoundingClientRect: () => DOMRect }> = [];
+  const listeners = new Map<string, (event: unknown) => void>();
+  const pagesStyle: Record<string, string> = {};
+  const scrollBy = vi.fn();
+  const context = createContext({
+    innerWidth: 390,
+    innerHeight: 640,
+    scrollX: 0,
+    scrollY: 0,
+    scrollBy,
+    Date,
+    atob: () => "",
+    window: {
+      document: {
+        createElement: () => {
+          const el = {
+            style: {} as Record<string, string>,
+            dataset: {},
+            replaceChildren: () => {},
+            getBoundingClientRect: () => {
+              const width = parseFloat(el.style.width);
+              const height = parseFloat(el.style.height);
+              return { left: 12, top: 12, width, height, bottom: 12 + height } as DOMRect;
+            },
+          };
+          elements.push(el);
+          return el;
+        },
+      },
+    },
+    document: { getElementById: () => ({ append: () => {}, style: pagesStyle }) },
+    addEventListener: (name: string, callback: (event: unknown) => void) => listeners.set(name, callback),
+    IntersectionObserver: class {
+      observe() {}
+      disconnect() {}
+    },
+    pdfjsLib: {
+      getDocument: () => ({
+        promise: Promise.resolve({ numPages: 1, getPage: async () => ({ getViewport: () => ({ width: 612, height: 792 }) }) }),
+      }),
+    },
+  });
+  const html = buildPdfWebViewHtml("", { surface: "#fff", textPrimary: "#000" });
+  runInContext(html.slice(html.indexOf("<script>") + 8, html.lastIndexOf("</script>")), context);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const height = () => parseFloat(elements[0].style.height);
+  const fit = height();
+  const touch = (name: string, points: Array<[number, number]>) =>
+    listeners.get(name)!({ touches: points.map(([clientX, clientY]) => ({ clientX, clientY })), preventDefault: () => {} });
+
+  touch("touchstart", [[150, 200], [250, 200]]);
+  touch("touchmove", [[100, 200], [300, 200]]);
+  expect(pagesStyle.transform).toBe("translate(0px,0px) scale(2)");
+  expect(height()).toBe(fit);
+  touch("touchend", [[100, 200]]);
+  expect(pagesStyle.transform).toBe("");
+  expect(height()).toBeCloseTo(fit * 2);
+  expect(scrollBy).toHaveBeenCalled();
+
+  scrollBy.mockClear();
+  touch("touchstart", [[150, 200], [250, 200]]);
+  touch("touchmove", [[150, 260], [250, 260]]);
+  expect(pagesStyle.transform).toBe("translate(0px,60px) scale(1)");
+  touch("touchend", [[150, 260]]);
+  expect(scrollBy).toHaveBeenCalledWith(-0, -60);
+
+  for (let i = 0; i < 2; i++) {
+    touch("touchstart", [[200, 300]]);
+    touch("touchend", []);
+  }
+  expect(height()).toBeCloseTo(fit);
+  for (let i = 0; i < 2; i++) {
+    touch("touchstart", [[200, 300]]);
+    touch("touchend", []);
+  }
+  expect(height()).toBeCloseTo(fit * 2.5);
+});

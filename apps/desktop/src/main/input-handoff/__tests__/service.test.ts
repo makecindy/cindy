@@ -8,6 +8,7 @@ import {
 import { INPUT_HANDOFF_MAX_PER_TASK, InputHandoffService, buildInputHandoffContinuation, type InputHandoffServiceDeps } from '../service.js';
 import { readInputHandoffSetting } from '../botPolicy.js';
 import { fakeDesktop, type FakeStage } from './fakeDesktop.js';
+import type { HostWakeRoute } from '../../maker-ipc/channelTurnSignal.js';
 
 const services: InputHandoffService[] = [];
 afterEach(() => services.splice(0).forEach((s) => s.cleanupAll()));
@@ -16,7 +17,9 @@ function harness(start?: FakeStage, qrFromPicture?: InputHandoffServiceDeps['qrF
   const desktop = fakeDesktop({ start });
   const snapshots: InputHandoffSnapshot[] = [];
   const continued: string[] = [];
+  const continuedRoutes: Array<HostWakeRoute | undefined> = [];
   const notified: InputHandoffSnapshot[] = [];
+  let routeNow: HostWakeRoute | undefined;
   let clock = 0;
   const service = new InputHandoffService({
     broadcast: (_channel, payload) => {
@@ -26,8 +29,10 @@ function harness(start?: FakeStage, qrFromPicture?: InputHandoffServiceDeps['qrF
     createDriver: () => desktop.driver,
     hostPid: 1,
     remoteInputAvailable: () => true,
-    continueAgent: async (_session, _request, message) => {
+    captureWakeRoute: () => routeNow,
+    continueAgent: async (_session, _request, message, route) => {
       continued.push(message);
+      continuedRoutes.push(route);
     },
     notifyOwner: (_session, snapshot) => notified.push(snapshot),
     describeDevice: (deviceId) => (deviceId === 'phone-1' ? { name: 'Synthetic Phone', platform: 'mobile' } : {}),
@@ -37,7 +42,8 @@ function harness(start?: FakeStage, qrFromPicture?: InputHandoffServiceDeps['qrF
   });
   services.push(service);
   const latest = () => snapshots[snapshots.length - 1];
-  return { desktop, service, snapshots, latest, continued, notified, advance: (ms: number) => { clock += ms; } };
+  return { desktop, service, snapshots, latest, continued, continuedRoutes, notified,
+    advance: (ms: number) => { clock += ms; }, routeNow: (route: HostWakeRoute | undefined) => { routeNow = route; } };
 }
 
 async function startReady(h: ReturnType<typeof harness>, sessionId = 'task') {
@@ -57,7 +63,6 @@ describe('代输入 owner controls', () => {
     const before = h.latest().revision;
     expect(h.service.resolve(requestId, { kind: 'input_handoff', action: 'claim', expectedRevision: before }, { deviceId: 'phone-1' })).toBe(true);
     await vi.waitFor(() => expect(h.latest().holder).toEqual({ deviceId: 'phone-1', name: 'Synthetic Phone', platform: 'mobile' }));
-    // Taking over invalidates an answer another device prepared for the previous revision.
     expect(h.latest().revision).toBeGreaterThan(before);
 
     const step = h.latest();
@@ -65,7 +70,6 @@ describe('代输入 owner controls', () => {
     const submit = { kind: 'submit' } as const;
     expect(await h.service.submit(requestId, { expectedRevision: before, values: { [email.id]: 'owner@example.test' }, action: submit })).toBe(false);
 
-    // The host Desktop takes it back by answering.
     expect(await h.service.submit(requestId, { expectedRevision: step.revision, values: { [email.id]: 'owner@example.test' }, action: submit })).toBe(true);
     await vi.waitFor(() => expect(h.latest().stepNumber).toBe(2));
     expect(h.latest().holder).toEqual({ local: true });
@@ -77,7 +81,6 @@ describe('代输入 owner controls', () => {
     const before = h.latest();
     const email = before.controls.find((c) => c.kind === 'text')!;
     const answer = { expectedRevision: before.revision, values: { [email.id]: 'owner@example.test' }, action: { kind: 'submit' } as const };
-    // A password manager fills and submits before the claim's new revision reaches the phone.
     expect(h.service.resolve(requestId, { kind: 'input_handoff', action: 'claim', expectedRevision: before.revision }, { deviceId: 'phone-1' })).toBe(true);
     expect(h.service.actionable(requestId, before.revision)?.revision).toBe(before.revision);
     expect(await h.service.submit(requestId, answer, { deviceId: 'phone-1' })).toBe(true);
@@ -133,9 +136,6 @@ describe('代输入 owner controls', () => {
   });
 });
 
-// ask_owner (2026-10-30): a target the host cannot use is reported when the agent
-// asks, not as target_gone after its turn ended; a QR code in the agent's own
-// screenshot (a simulator inside Cindy) is scanned and handed back by the owner.
 describe('代输入 requests the agent makes', () => {
   it.each([
     [{ app: 'Cindy' }, 'TARGET_IS_CINDY'],
@@ -146,7 +146,43 @@ describe('代输入 requests the agent makes', () => {
     const problem = await harness().service.checkTarget(target);
     expect(problem?.errorCode ?? null).toBe(errorCode);
     if (errorCode === 'TARGET_NOT_FOUND') expect(problem!.message).toContain('Example, Google Chrome');
-    if (errorCode === 'TARGET_IS_CINDY') expect(problem!.message).toContain('kind="scan"');
+    if (errorCode === 'TARGET_IS_CINDY') expect(problem!.message).toContain('request_input_handoff');
+  });
+
+  it('reports a named target whose windows are inaccessible instead of suggesting another window', async () => {
+    const h = harness();
+    const list = await h.desktop.driver.windows();
+    h.desktop.driver.windows = async () => ({
+      ...list,
+      apps: list.apps.map((app) => app.pid === 10 ? { ...app, windows: [], controlDenied: true } : app),
+    });
+    expect(await h.service.checkTarget({ app: 'com.example.app', windowTitle: 'Sign in' }))
+      .toMatchObject({ errorCode: 'TARGET_PERMISSION_DENIED', message: expect.stringContaining('System & App Protection Override') });
+    expect(await h.service.checkTarget({ pid: 10, app: 'Google Chrome' }))
+      .toMatchObject({ errorCode: 'TARGET_PERMISSION_DENIED' });
+
+    expect(h.service.start({ sessionId: 'task', purpose: 'Sign in', target: { pid: 10 } }).ok).toBe(true);
+    await vi.waitFor(() => expect(h.continued[0]).toContain('failure=permission'));
+    expect(h.snapshots).toEqual([]);
+    expect(h.notified).toEqual([]);
+  });
+
+  it('reports a screen that is already locked when the agent asks', async () => {
+    const h = harness(undefined, async () => ({ text: 'https://passport.feishu.cn/qr/abc', jpeg: Buffer.from('jpeg'), width: 8, height: 8 }));
+    h.desktop.driver.windows = async () => { throw new Error('locked'); };
+    const problem = await h.service.checkTarget({ app: 'Example' });
+    expect(problem?.errorCode).toBe('SCREEN_LOCKED');
+    expect(problem!.message).toContain('Cindy\'s remote desktop');
+    expect(buildInputHandoffContinuation({ status: 'failed', reason: 'failure', steps: 0, failure: 'screen_locked' }))
+      .toContain(problem!.message);
+    expect(h.snapshots).toEqual([]);
+    expect(h.notified).toEqual([]);
+    expect((await h.service.startImageQr({ sessionId: 'task', purpose: 'Scan to sign in', image: Buffer.from('png') })).ok).toBe(true);
+    h.desktop.driver.permission = async () => 'missing';
+    expect(await h.service.checkTarget({ app: 'Example' })).toBeNull();
+    h.desktop.driver.permission = async () => 'granted';
+    h.desktop.driver.windows = async () => { throw new Error('unavailable'); };
+    expect(await h.service.checkTarget({ app: 'Example' })).toBeNull();
   });
 
   it('closes a waiting card when the owner writes in the task, without a second turn, and tells the agent once', async () => {
@@ -155,12 +191,10 @@ describe('代输入 requests the agent makes', () => {
     h.service.dismissForOwnerMessage('task');
     expect(h.latest()).toMatchObject({ phase: 'cancelled', terminal: true });
     expect(h.continued).toEqual([]);
-    // A refused steer falls back to a normal send: the note stays until it is delivered.
     expect(h.service.ownerMessageNote('task')).toContain('owner sent the message');
     expect(h.service.ownerMessageNote('task')).toContain('owner sent the message');
     h.service.ownerMessageNoteDelivered('task');
     expect(h.service.ownerMessageNote('task')).toBeNull();
-    // Nothing was waiting: nothing to say.
     h.service.dismissForOwnerMessage('task');
     expect(h.service.ownerMessageNote('task')).toBeNull();
   });
@@ -205,7 +239,6 @@ describe('代输入 requests the agent makes', () => {
     expect((await h.service.checkTarget({ app: 'Google Chrome' }))?.errorCode).toBe('TARGET_AMBIGUOUS');
     expect(await h.service.checkTarget({ pid: 6 })).toBeNull();
     expect(await h.service.checkTarget({ app: 'Google Chrome', windowTitle: 'Sign in' })).toBeNull();
-    // A title two windows share names none of them.
     h.desktop.driver.windows = async () => ({ frontmost: 5, apps: [
       { pid: 5, app: 'Google Chrome', bundleId: 'com.google.Chrome', windows: [{ ...shown, index: 0, title: 'Sign in - Work' }] },
       { pid: 6, app: 'Google Chrome', bundleId: 'com.google.Chrome', windows: [{ ...shown, index: 0, title: 'Sign in - Home' }] },
@@ -227,14 +260,11 @@ describe('代输入 requests the agent makes', () => {
     expect(problem?.errorCode).toBe('TARGET_AMBIGUOUS');
     expect(problem?.message).toContain('"App Store Connect"');
     expect(await h.service.checkTarget({ app: 'Google Chrome', windowTitle: 'App Store Connect' })).toBeNull();
-    // A name that matches nothing is reported, not answered with whichever window has focus.
     const missing = await h.service.checkTarget({ app: 'Google Chrome', windowTitle: 'Gone' });
     expect(missing?.errorCode).toBe('TARGET_NOT_FOUND');
     expect(missing?.message).toContain('"Home"');
   });
 
-  // Seen in a real run: a Chinese desktop lists Finder as 访达, and a dev build
-  // runs as Electron, so "Finder" and "Cindy" both came back TARGET_NOT_FOUND.
   it('finds an app named in English on a localized desktop and knows a dev build is Cindy', async () => {
     const h = harness();
     const shown = { index: 0, title: '', frame: [0, 0, 800, 600], focused: true, minimized: false };
@@ -257,7 +287,6 @@ describe('代输入 requests the agent makes', () => {
     });
     expect(h.notified).toHaveLength(1);
     expect(h.service.picture(started.requestId, card.revision)?.qr).toEqual({ text: 'https://passport.feishu.cn/qr/abc', url: 'https://passport.feishu.cn/qr/abc' });
-    // Nothing on the agent's screen can be tapped or typed into from here.
     expect(await h.service.submit(started.requestId, { expectedRevision: card.revision, values: {}, action: { kind: 'tap', x: 0.5, y: 0.5 } })).toBe(false);
     h.service.resolve(started.requestId, { kind: 'input_handoff', action: 'done', expectedRevision: card.revision }, { deviceId: 'phone-1' });
     await vi.waitFor(() => expect(h.continued).toHaveLength(1));
@@ -279,7 +308,6 @@ describe('代输入 requests the agent makes', () => {
     expect(h.notified).toEqual([]);
   });
 
-  // PR #8083 review: closing the task while the picture is read must not pop a card later.
   it('shows nothing when the task closes while the screenshot is being read', async () => {
     let decoded!: (value: { text: string; jpeg: Buffer; width: number; height: number }) => void;
     const h = harness(undefined, () => new Promise((resolve) => { decoded = resolve; }));
@@ -294,7 +322,6 @@ describe('代输入 requests the agent makes', () => {
     expect(jpeg.every((byte) => byte === 0)).toBe(true);
   });
 
-  // PR #8083 review: once a device takes over, a decision sent against the earlier revision is stale.
   it('refuses a stale decision from before another device took over the scan', async () => {
     const h = harness(undefined, async () => ({ text: 'https://passport.feishu.cn/qr/abc', jpeg: Buffer.from('jpeg'), width: 8, height: 8 }));
     const started = await h.service.startImageQr({ sessionId: 'task', purpose: 'Scan', image: Buffer.from('png') });
@@ -310,10 +337,40 @@ describe('代输入 requests the agent makes', () => {
 });
 
 describe('代输入 continuation for the agent', () => {
+  it('continues along the route captured when the agent asked', async () => {
+    const h = harness();
+    const asked = { sessionId: 'task' } as unknown as HostWakeRoute;
+    h.routeNow(asked);
+    const requestId = await startReady(h);
+    h.routeNow(undefined);
+    const step = h.latest();
+    const email = step.controls.find((c) => c.kind === 'text')!;
+    await h.service.submit(requestId, { expectedRevision: step.revision, values: { [email.id]: 'owner@example.test' }, action: { kind: 'submit' } });
+    await vi.waitFor(() => expect(h.latest().stepNumber).toBe(2));
+    h.service.resolve(requestId, { kind: 'input_handoff', action: 'done', expectedRevision: h.latest().revision });
+    await vi.waitFor(() => expect(h.continuedRoutes).toEqual([asked]));
+  });
+
   it('asks the owner to unlock a locked computer instead of retrying on its own', () => {
     const text = buildInputHandoffContinuation({ status: 'failed', reason: 'failure', steps: 0, failure: 'screen_locked' });
     expect(text).toContain('failure=screen_locked');
-    expect(text).toContain('only after they say it is unlocked');
+    expect(text).toContain('only after they confirm it is unlocked');
+    expect(text).toContain('Cindy\'s remote desktop');
+    expect(text).toContain('not from the single-window view');
+    expect(text).toContain('sudo -A');
+  });
+
+  it('says where an unfinished request stood', () => {
+    const unmatched = buildInputHandoffContinuation({
+      status: 'expired', reason: 'timeout', steps: 0, failure: 'timeout', shown: 'picture', fieldPlanUnmatched: true, liveViewOpened: true,
+    });
+    expect(unmatched).toContain('failure=timeout shown=picture fields=unmatched live_view=opened');
+    expect(unmatched).toContain('so the user was shown the window\'s own fields instead');
+    const waited = buildInputHandoffContinuation({ status: 'expired', reason: 'timeout', steps: 0, failure: 'timeout', shown: 'form' });
+    expect(waited).toContain('shown=form');
+    expect(waited).toContain('did not finish before the request timed out (the card offered: a form of the fields to fill)');
+    expect(buildInputHandoffContinuation({ status: 'succeeded', reason: 'owner', steps: 1, shown: 'form', liveViewOpened: true }))
+      .not.toMatch(/shown=|live_view=/);
   });
 });
 

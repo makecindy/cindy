@@ -4,13 +4,13 @@
  */
 
 import { fireEvent, render } from '@testing-library/react';
+import { createRef, useLayoutEffect } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { GhostPluginIcon } from '../GhostPluginIcon';
 import { LEGACY_SCAFFOLD_ICON_DATA_URL } from './fixtures/legacyScaffoldIcon';
 
 describe('GhostPluginIcon', () => {
-  // 旧脚手架 PNG 曾被当作有效图标；签名 URL 失败用例不覆盖此输入。Tier: unit。
   it('uses a functional symbol for the historical scaffold PNG and accepts an author replacement', () => {
     const onIconLoadError = vi.fn();
     const { container, rerender } = render(
@@ -25,7 +25,6 @@ describe('GhostPluginIcon', () => {
     expect(container.querySelector('svg')).not.toBeNull();
     expect(onIconLoadError).not.toHaveBeenCalled();
 
-    // A different solid PNG is still an author asset, not the known historical placeholder.
     const replacement =
       'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNwcHD4DwADRAHA6ce2AgAAAABJRU5ErkJggg==';
     rerender(
@@ -65,4 +64,21 @@ describe('GhostPluginIcon', () => {
       'https://oss.example/new-icon?signature=new',
     );
   });
+});
+
+it('retains fallback when an image error arrives before initial passive effects', () => {
+  const onIconLoadError = vi.fn();
+  function EarlyError() {
+    const ref = createRef<HTMLSpanElement>();
+    useLayoutEffect(() => {
+      ref.current?.querySelector('img')?.dispatchEvent(new Event('error'));
+    }, []);
+    return <GhostPluginIcon iconId="tool-0" iconName="Tool 0"
+      iconDataUrl="https://icons.invalid/old" iconContainerRef={ref}
+      onIconLoadError={onIconLoadError} />;
+  }
+  const { container } = render(<EarlyError />);
+  expect(onIconLoadError).toHaveBeenCalledTimes(1);
+  expect(container.querySelector('img')).toBeNull();
+  expect(container.querySelector('svg')).not.toBeNull();
 });

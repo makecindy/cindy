@@ -1,7 +1,3 @@
-/**
- * 另一台电脑上的供应商(自己其他电脑的远程供应商、别人分享给我的供应商)在设置右栏里的
- * 只读模型清单：开关与排序都由那台电脑决定，这里只列出它开放的模型。
- */
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { RefreshCw } from 'lucide-react';
@@ -20,7 +16,6 @@ export interface ReadOnlyProviderModel {
 
 const AGENT_ORDER: readonly AgentKind[] = ['claude-code', 'codex', 'pi'];
 
-/** 那台电脑上这个供应商开放的模型：去掉停用与隐藏的，按 Agent 顺序去重。 */
 export function readOnlyProviderModels(
   provider: ProviderView | null,
   overrides: Record<string, boolean> | undefined,
@@ -39,7 +34,6 @@ export function readOnlyProviderModels(
   return rows;
 }
 
-/** 「可用的模型」一节；note 非空时以一句说明代替清单(读取中、读不到、暂停等)，action 跟在说明下面。 */
 export function ReadOnlyProviderModelSection({
   title,
   models,
@@ -109,7 +103,14 @@ export function ReadOnlyProviderModelSection({
               className="flex items-center gap-3 rounded-lg px-3 py-2 text-13"
               style={{ color: 'var(--text-primary)' }}
             >
-              <span className="min-w-0 flex-1 truncate">{model.name}</span>
+              <span className="min-w-0 flex-1">
+                <span className="block break-words">{model.name}</span>
+                {model.id !== model.name && (
+                  <span className="block break-all text-12 font-normal" style={{ color: 'var(--text-tertiary)' }}>
+                    {model.id}
+                  </span>
+                )}
+              </span>
             </li>
           ))}
         </ul>

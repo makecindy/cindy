@@ -1,14 +1,3 @@
-/**
- * emptyThinkingPlaceholder.test.ts
- * ---------------------------------------------------------------------------
- * Opus 4.8+ / Fable 5 默认 thinking display='omitted':SDK 只回空文本 + 加密
- * signature 的 thinking 块,无 delta → translator durationMs=0。这种占位块
- * 不应渲染成 "Thought for 1s" 噪音卡片。锁两条路径:
- *   1. live:handleStreamEvent thinking final(无 start 先行)不建卡;
- *   2. restore:mapServerMessages 过滤历史空占位行(redacted 除外)。
- * 纯 reducer,node env。
- */
-
 import { describe, it, expect } from 'vitest';
 
 import {
@@ -50,8 +39,6 @@ describe('isNonAnchorHistoryRow — 历史初始页 backfill 判定', () => {
   const isNonAnchor = makerChatStore.__isNonAnchorHistoryRowForTest;
 
   it('被隐藏的 thinking 行算无锚点(否则整页被过滤后不会触发补页)', () => {
-    // 一轮搜索密集、产出可见正文前就失败的会话,最新 50 行可能全是加密推理:
-    // 映射结果为空 → MessageStream 不自动翻页 → 更老的消息再也拉不回来。
     expect(isNonAnchor(thinkingRow('t-red', { kind: 'thinking', text: '', durationMs: 0, isRedacted: true }))).toBe(true);
     expect(isNonAnchor(thinkingRow('t-pi-legacy', {
       kind: 'thinking',
@@ -82,18 +69,22 @@ describe('isNonAnchorHistoryRow — 历史初始页 backfill 判定', () => {
   });
 
   it('合成指令行算无锚点(渲染 null),否则混进一条就会提前停止回填', () => {
-    // 与 loadOlderMessages 的可见锚点判定同口径。string 与 {text} 两种 content 形态都要覆盖。
     const synthetic = (content: unknown): Message =>
       ({ id: 'r', clientId: 'c', sessionId: SESSION_ID, role: 'user', content, createdAt: '2026-07-02T00:00:00.000Z' } as unknown as Message);
     expect(isNonAnchor(synthetic('[UI_ACTION_TRIGGER] retry'))).toBe(true);
     expect(isNonAnchor(synthetic({ text: '[UI_ACTION_TRIGGER] retry' }))).toBe(true);
-    // 真实用户消息仍是锚点。
     expect(isNonAnchor(synthetic('帮我查一下'))).toBe(false);
     expect(isNonAnchor(synthetic({ text: '帮我查一下' }))).toBe(false);
   });
 
+  it('已在提问卡上展示的回答行算无锚点,普通回答行仍是锚点', () => {
+    const reply = (clientId: string): Message =>
+      ({ id: 'r', clientId, sessionId: SESSION_ID, role: 'user', content: '> Q?\n\nA', createdAt: '2026-07-02T00:00:00.000Z' } as unknown as Message);
+    expect(isNonAnchor(reply('question-reply:answered:q1:digest'))).toBe(true);
+    expect(isNonAnchor(reply('question-reply:q1:digest'))).toBe(false);
+  });
+
   it('子代理内部行算无锚点(buildRenderItems 整体剔除,漏登记会渲染 0 项)', () => {
-    // 子代理密集的会话最新一页可能全部是这类行(实测本机库单会话上万条)。
     const subagentRow = (parentUuid: string, role = 'assistant'): Message =>
       ({
         id: 'r',
@@ -112,8 +103,6 @@ describe('isNonAnchorHistoryRow — 历史初始页 backfill 判定', () => {
   });
 
   it('legacy transcript 链边不算子代理,仍是可见锚点', () => {
-    // 旧 Claude 导入把普通 transcript 链边存在同一个 agentMeta.parentUuid 上。
-    // 误判会让父会话自己的正文被当成无锚点行,触发无谓的整页回填。
     const legacyRow = (parentUuid: string): Message =>
       ({
         id: 'r',
@@ -188,7 +177,6 @@ describe('handleStreamEvent — omitted thinking placeholder (live)', () => {
       data: { stage: 'redacted', blockId: 'tb-red' },
     });
     expect(next.messages.find((m) => m.role === 'thinking')).toBeUndefined();
-    // 不产生任何消息,也不改动既有 state。
     expect(next.messages).toEqual(EMPTY_SESSION_STATE.messages);
   });
 
@@ -221,7 +209,6 @@ describe('handleStreamEvent — omitted thinking placeholder (live)', () => {
       data: { stage: 'redacted', blockId: 'tb-red-meta' },
       agentMeta: { model: 'xai/grok-4.5', parentUuid: 'parent-1' },
     });
-    // 消息列表仍不新增,但 mid-turn 抢救用的 lastAgentMeta 不能被静默吞掉。
     expect(next.messages).toEqual(EMPTY_SESSION_STATE.messages);
     expect(next.lastAgentMeta).toEqual({ model: 'xai/grok-4.5', parentUuid: 'parent-1' });
   });
@@ -251,7 +238,6 @@ describe('mapServerMessages — omitted thinking placeholder (restore)', () => {
     expect(ids).not.toContain('t-empty');
     expect(ids).toContain('t-text');
     expect(ids).toContain('t-dur');
-    // 历史里的加密推理行同样不复原(与 live 路径同判定);DB 行本身保留不动。
     expect(ids).not.toContain('t-red');
     expect(ids).not.toContain('t-pi-legacy');
     expect(ids).toContain('t-non-pi-marker');
@@ -262,5 +248,65 @@ describe('mapServerMessages — omitted thinking placeholder (restore)', () => {
       thinkingRow('t-legacy', { kind: 'thinking' }),
     ]);
     expect(mapped.map((m) => m.clientId)).not.toContain('t-legacy');
+  });
+});
+
+describe('mapServerMessages — 隐藏 thinking 仍是活动边界', () => {
+  const mapServer = makerChatStore.__mapServerMessagesForTest;
+  const row = (clientId: string, role: Message['role'], content: unknown, createdAt: string): Message => ({
+    id: `row-${clientId}`, clientId, sessionId: SESSION_ID, role, content, createdAt,
+  } as unknown as Message);
+  const hiddenThinking = (clientId: string, createdAt: string) => row(
+    clientId, 'thinking', { kind: 'thinking', text: '', durationMs: 0 }, createdAt,
+  );
+
+  it('marks the following visible row when a thinking placeholder is dropped', () => {
+    const mapped = mapServer([
+      row('u', 'user', 'Check the inbox', '2026-11-05T00:00:00.000Z'),
+      row('wake', 'assistant', 'Woke up: inbox empty', '2026-11-05T00:01:00.000Z'),
+      row('prose', 'assistant', 'Opening the second mailbox', '2026-11-05T00:02:00.000Z'),
+      hiddenThinking('t-empty', '2026-11-05T00:03:00.000Z'),
+      row('error', 'error', { message: 'Usage limit reached' }, '2026-11-05T00:04:00.000Z'),
+    ]);
+    expect(mapped.find((m) => m.clientId === 't-empty')).toBeUndefined();
+    expect(mapped.find((m) => m.clientId === 'error')).toMatchObject({ hiddenThinkingBefore: true });
+    expect(mapped.find((m) => m.clientId === 'prose')?.hiddenThinkingBefore).toBeUndefined();
+  });
+
+  it('marks the previous visible row when the placeholder is last', () => {
+    const mapped = mapServer([
+      row('u', 'user', 'Check the inbox', '2026-11-05T00:00:00.000Z'),
+      row('prose', 'assistant', 'Opening the second mailbox', '2026-11-05T00:02:00.000Z'),
+      hiddenThinking('t-trailing', '2026-11-05T00:03:00.000Z'),
+    ]);
+    expect(mapped.find((m) => m.clientId === 'prose')).toMatchObject({ hiddenThinkingAfter: true });
+  });
+});
+
+describe('mapServerMessages — 未确认采样透传', () => {
+  const mapServer = makerChatStore.__mapServerMessagesForTest;
+  const assistantRow = (clientId: string, agentMeta: Record<string, unknown>): Message => ({
+    id: `row-${clientId}`, clientId, sessionId: SESSION_ID, role: 'assistant',
+    content: 'Opening the second mailbox', agentMeta, createdAt: '2026-11-05T00:02:00.000Z',
+  } as unknown as Message);
+
+  it('passes a pending sampling attempt through to the ChatMessage', () => {
+    const mapped = mapServer([assistantRow('pending', { samplingAttemptPending: { runtimeId: 'rt-1' } })]);
+    expect(mapped[0]).toMatchObject({ samplingAttemptPending: true });
+  });
+
+  it('maps a settled sampling attempt as an explicit false', () => {
+    const mapped = mapServer([assistantRow('settled', { samplingAttemptPending: false })]);
+    expect(mapped[0]).toMatchObject({ samplingAttemptPending: false });
+    expect(Object.hasOwn(mapped[0] as object, 'samplingAttemptPending')).toBe(true);
+  });
+
+  it('clears a stale pending flag when the accepted snapshot is merged', () => {
+    const merge = makerChatStore.__mergeMessagesForTest;
+    const accepted = mapServer([assistantRow('reply', { samplingAttemptPending: false })]);
+    const inMemory = mapServer([assistantRow('reply', { samplingAttemptPending: { runtimeId: 'rt-1' } })]);
+    expect(inMemory[0]?.samplingAttemptPending).toBe(true);
+    const merged = merge(accepted, inMemory);
+    expect(merged.find((m) => m.clientId === 'reply')?.samplingAttemptPending).toBe(false);
   });
 });

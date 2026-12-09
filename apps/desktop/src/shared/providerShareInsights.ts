@@ -3,6 +3,7 @@ import type { ProviderShareBudgetStatus } from './providerShareBudget';
 import type { ProviderUsageDayView } from './providerShare';
 
 export const PROVIDER_SHARE_INSIGHTS_CHANNEL = 'provider-share:insights:v1';
+export const MAX_PROVIDER_SHARE_QUOTA_ACCOUNTS = 512;
 
 export interface ProviderShareVisibility {
   quota: boolean;
@@ -12,12 +13,14 @@ export interface ProviderShareVisibility {
 export interface ProviderShareQuotaAccount {
   state: 'ready' | 'unsupported' | 'unavailable' | 'offline' | 'needs-update' | 'unlimited';
   updatedAt: number | null;
+  routing?: { models: string[]; coolingScopes: Record<string, number> };
   windows: Array<{
     kind: 'session' | 'week' | 'scoped';
     label: string | null;
     remainingPercent: number;
     resetsAt: number | null;
     windowMinutes: number | null;
+    models?: string[];
   }>;
   balance: {
     remaining: number;
@@ -31,6 +34,10 @@ export interface ProviderShareQuotaAccount {
     }>;
   } | null;
 }
+
+export type ProviderShareQuotaAccountResult = ProviderShareQuotaAccount & {
+  accounts?: ProviderShareQuotaAccount[];
+};
 
 export type ProviderShareUsageDay = Omit<ProviderUsageDayView, 'providerId' | 'memberKey'>;
 
@@ -61,14 +68,17 @@ export interface ProviderShareInsights {
   usage: ProviderShareUsageDetails | null;
 }
 
-// 对端返回值只保留展示字段；未知版本或缺字段不当成零额度。
 const number = z.number().finite();
-// 有限数仍可能超出 Date 范围；拒绝会使接收端日期格式化抛错的时间戳。
 const timestamp = number.refine((value) => Number.isFinite(new Date(value).getTime()));
 const money = z.object({ amount: number, currency: z.enum(['USD', 'CNY']) });
 const quotaAccount = z.object({
   state: z.enum(['ready', 'unsupported', 'unavailable', 'offline', 'needs-update', 'unlimited']),
   updatedAt: timestamp.nullable(),
+  routing: z.object({
+    models: z.array(z.string().min(1).max(256)).max(200),
+    coolingScopes: z.record(z.string().max(262), timestamp)
+      .refine(scopes => Object.keys(scopes).length <= 64),
+  }).optional().catch(undefined),
   windows: z
     .array(
       z.object({
@@ -77,6 +87,7 @@ const quotaAccount = z.object({
         remainingPercent: number.min(0).max(100),
         resetsAt: timestamp.nullable(),
         windowMinutes: number.nullable(),
+        models: z.array(z.string().min(1).max(256)).max(200).optional(),
       }),
     )
     .max(32),
@@ -118,7 +129,11 @@ const schema = z.object({
     usage: z.enum(['disabled', 'not-requested', 'ready', 'unavailable']),
   }),
   quota: z
-    .object({ group: z.boolean(), partial: z.boolean(), accounts: z.array(quotaAccount).max(512) })
+    .object({
+      group: z.boolean(),
+      partial: z.boolean(),
+      accounts: z.array(quotaAccount).max(MAX_PROVIDER_SHARE_QUOTA_ACCOUNTS),
+    })
     .nullable(),
   usage: z
     .object({
@@ -158,7 +173,6 @@ export function parseProviderShareInsights(raw: unknown): ProviderShareInsights 
   const parsed = schema.safeParse(raw);
   if (!parsed.success) return null;
   const value = parsed.data;
-  // 权限关闭时即使对端错误地附带数据，也不能让它进入本机展示缓存。
   for (const key of ['quota', 'usage'] as const) {
     if (!value.capabilities[key]) {
       value[key] = null;

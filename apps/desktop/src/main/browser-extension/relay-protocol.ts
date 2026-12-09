@@ -1,10 +1,3 @@
-/**
- * 扩展发起的转交请求(线协议里的 `/learning/*` 通道):宿主只负责形状校验、
- * 超时预算和排队上限,业务处理(翻译、字幕、生词本)由声明 browserExtension
- * 的插件完成。判据与扩展侧 learning-core 保持一致:宿主拒绝的请求,扩展侧
- * 本来也不会发;宿主放行的请求,插件再按业务校验一次。
- */
-
 export const RELAY_TIMING = Object.freeze({
   model: 240_000,
   cancel: 15_000,
@@ -29,6 +22,8 @@ const OPERATIONS = new Set([
   'subtitles',
   'subtitle-document',
   'subtitle-cache-clear',
+  'models',
+  'model-favorite',
 ]);
 
 const MODEL_OPERATIONS = new Set([
@@ -112,6 +107,25 @@ function source(value: unknown): RelaySource {
   };
 }
 
+const EFFORTS = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
+const AGENTS = new Set(['cc', 'codex', 'pi']);
+
+function favorite(value: unknown, withUid: boolean): Record<string, unknown> {
+  const f = value as Record<string, unknown> | null;
+  if (!f || typeof f !== 'object' || Array.isArray(f) || !AGENTS.has(f.agent as string) ||
+    (f.effort !== undefined && !EFFORTS.has(f.effort as string)) ||
+    (f.fast !== undefined && f.fast !== true && f.fast !== 'ultrafast'))
+    throw new Error('INVALID_INPUT');
+  return {
+    ...(withUid ? { uid: string(f.uid, 512, true) } : {}),
+    providerId: string(f.providerId, 512, true),
+    modelId: string(f.modelId, 512, true),
+    agent: f.agent,
+    ...(f.effort !== undefined ? { effort: f.effort } : {}),
+    ...(f.fast !== undefined ? { fast: f.fast } : {}),
+  };
+}
+
 interface SubtitleWord {
   text: string;
   start: number;
@@ -119,14 +133,11 @@ interface SubtitleWord {
   breakBefore: boolean;
 }
 
-/** 校验转交请求;非法时抛出 Error(code)。返回值只含校验过的字段。 */
 export function validateRelayRequest(input: unknown): RelayRequest {
   const raw = (input && typeof input === 'object' ? input : null) as Record<string, unknown> | null;
   if (!raw || typeof raw.op !== 'string' || !OPERATIONS.has(raw.op))
     throw new Error('INVALID_OPERATION');
   const out: RelayRequest = { op: raw.op, source: source(raw.source) };
-  // The tab or document the request came from, so per-view state (the current video's subtitle
-  // task) is not shared across tabs. Opaque to the host; mirrors the plugin's learning-core rule.
   if (raw.view !== undefined) {
     if (typeof raw.view !== 'string' || !/^[A-Za-z0-9:_-]{1,64}$/.test(raw.view))
       throw new Error('INVALID_INPUT');
@@ -229,6 +240,24 @@ export function validateRelayRequest(input: unknown): RelayRequest {
       validateRelayRequest({ ...(entry as object), op: 'save' }),
     );
   }
+  if (raw.route !== undefined) {
+    const r = raw.route as Record<string, unknown> | null;
+    if (out.op !== 'conversation' || out.scenario !== 'webpage-chat' || !r || typeof r !== 'object' ||
+      Array.isArray(r) || r.agentDeviceId !== undefined || !AGENTS.has(r.agentKind as string) ||
+      ![true, false, 'ultrafast'].includes(r.fastMode as boolean | string) ||
+      typeof r.effort !== 'string' || (r.effort !== '' && !EFFORTS.has(r.effort)))
+      throw new Error('INVALID_INPUT');
+    out.route = { agentKind: r.agentKind, providerId: string(r.providerId, 200, true),
+      model: string(r.model, 200, true), effort: r.effort, fastMode: r.fastMode };
+  }
+  if (out.op === 'model-favorite') {
+    const m = raw.mutation as Record<string, unknown> | null;
+    if (!m || typeof m !== 'object' || !['add', 'update', 'remove'].includes(m.kind as string))
+      throw new Error('INVALID_INPUT');
+    out.mutation = m.kind === 'add' ? { kind: 'add', item: favorite(m.item, false) }
+      : m.kind === 'remove' ? { kind: 'remove', expected: favorite(m.expected, true) }
+        : { kind: 'update', expected: favorite(m.expected, true), item: favorite(m.item, false) };
+  }
   if (out.op === 'list') {
     out.offset = Number.isInteger(raw.offset) && (raw.offset as number) >= 0 ? raw.offset : 0;
     out.limit = Number.isInteger(raw.limit) ? Math.min(100, Math.max(1, raw.limit as number)) : 50;
@@ -237,7 +266,6 @@ export function validateRelayRequest(input: unknown): RelayRequest {
   return out;
 }
 
-/** 一个转交请求允许吊多久:模型类请求按尝试次数预留两槽调度时间,其余只留传输预算。 */
 export function relayRequestTimeout(request: RelayRequest): number {
   if (!MODEL_OPERATIONS.has(request.op)) return RELAY_TIMING.transport;
   const attempts =
@@ -261,3 +289,5 @@ export const RELAY_PROGRESS_STAGES = [
   'validating',
   'saving',
 ] as const;
+
+export const RELAY_PROGRESS_TEXT_MAX_CHARS = 32_768;

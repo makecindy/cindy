@@ -146,9 +146,6 @@ struct PululuMascotView: View {
   private static let eyeC = Color(red: 0.96, green: 0.97, blue: 1.0)
   private static let alertC = Color(red: 0.0, green: 0.85, blue: 0.77)
   private static let approvalGlowC = Color(red: 1.0, green: 0.72, blue: 0.20)
-  private static let kbBase = Color(red: 0.16, green: 0.18, blue: 0.23)
-  private static let kbKey = Color(red: 0.44, green: 0.49, blue: 0.58)
-  private static let kbHi = Color.white
   private static let idleCycleDuration: Double = 4.8
   private static let idleSleepStart: Double = 1.15
 
@@ -225,13 +222,6 @@ struct PululuMascotView: View {
 
   private func rounded(_ rect: CGRect, radius: CGFloat) -> Path {
     Path(roundedRect: rect, cornerRadius: radius)
-  }
-
-  private func drawShadow(_ c: GraphicsContext, v: V, width: CGFloat, opacity: Double, dy: CGFloat = 0) {
-    c.fill(
-      Path(ellipseIn: v.ellipse(cx: 8, cy: 14.0, rx: width / 2, ry: 0.55, dy: dy)),
-      with: .color(.black.opacity(opacity))
-    )
   }
 
   private func drawPululu(
@@ -313,23 +303,6 @@ struct PululuMascotView: View {
 
     c.fill(rounded(left, radius: radius), with: .color(color.opacity(opacity)))
     c.fill(rounded(right, radius: radius), with: .color(color.opacity(opacity)))
-  }
-
-  private func drawKeyboard(_ c: GraphicsContext, v: V, phase: Int, dy: CGFloat) {
-    c.fill(Path(v.rect(0.5, 12.0, 15, 3, dy: dy)), with: .color(Self.kbBase))
-    for row in 0..<2 {
-      let ky = 12.5 + CGFloat(row) * 1.2
-      for col in 0..<6 {
-        let kx = 1.0 + CGFloat(col) * 2.4
-        c.fill(Path(v.rect(kx, ky, 1.8, 0.7, dy: dy)), with: .color(Self.kbKey))
-      }
-    }
-
-    let flashRow = phase / 3
-    let flashCol = phase % 6
-    let fkx = 1.0 + CGFloat(flashCol) * 2.4
-    let fky = 12.5 + CGFloat(flashRow) * 1.2
-    c.fill(Path(v.rect(fkx, fky, 1.8, 0.7, dy: dy)), with: .color(Self.kbHi.opacity(0.9)))
   }
 
   private func drawBang(_ c: GraphicsContext, v: V, pct: CGFloat, jumpY: CGFloat) {
@@ -440,7 +413,6 @@ struct PululuMascotView: View {
 
     return Canvas(rendersAsynchronously: true) { c, sz in
       let v = V(sz)
-      drawShadow(c, v: v, width: 8.2 - abs(float) * 0.25, opacity: 0.22)
       drawPululu(
         c,
         v: v,
@@ -462,7 +434,6 @@ struct PululuMascotView: View {
   private func workCanvas(t: Double) -> some View {
     let bounce = sin(t * 2 * .pi / 0.38) * 0.75
     let breathe = sin(t * 2 * .pi / 2.6)
-    let keyPhase = Int(t / 0.1) % 6
     let blinkPhase = t.truncatingRemainder(dividingBy: 3.2)
     let eyeScale: CGFloat = blinkPhase > 1.15 && blinkPhase < 1.26 ? 0.0 : 1.0
     let headTurn = CGFloat(sin(t * 2 * .pi / 0.86)) * 0.26
@@ -472,9 +443,6 @@ struct PululuMascotView: View {
       let dy = CGFloat(bounce - 0.25)
       let squashY: CGFloat = dy > 0.25 ? 0.98 : 1.0
 
-      drawShadow(c, v: v, width: 8.1 - abs(dy) * 0.32, opacity: 0.30)
-      // 键盘先画：角色要挡在键盘前面，而不是被键盘条横切。
-      drawKeyboard(c, v: v, phase: keyPhase, dy: -0.05)
       drawPululu(
         c,
         v: v,
@@ -529,7 +497,6 @@ struct PululuMascotView: View {
 
     return Canvas(rendersAsynchronously: true) { c, sz in
       let v = V(sz)
-      drawShadow(c, v: v, width: 8.4 - abs(min(0, jumpY)) * 0.42, opacity: 0.36)
       var body = c
       body.translateBy(x: shakeX * v.s, y: 0)
       drawPululu(
@@ -576,7 +543,6 @@ struct PululuMascotView: View {
       let v = V(sz)
       if mascotPct < 1 {
         let dy = hop
-        drawShadow(c, v: v, width: 8.0 - abs(dy) * 0.36, opacity: 0.26 * Double(disappear))
         var mascot = c
         let center = CGPoint(x: v.ox + 8 * v.s, y: v.oy + 8.15 * v.s)
         mascot.translateBy(x: center.x, y: center.y)
@@ -603,7 +569,6 @@ struct PululuMascotView: View {
   }
 }
 
-/// Per-skin parameters ported from the Code Island SwiftUI mascot export.
 struct SpriteMascotConfig {
   let image: Image?
   let fallbackColor: Color
@@ -611,8 +576,6 @@ struct SpriteMascotConfig {
   let completionBadgeColor: Color
   let eyeColor: Color
   let approvalGlowColor: Color
-  let keyboardBaseColor: Color
-  let keyboardKeyColor: Color
   let bodyScale: CGFloat
   let eyeLeftX: CGFloat
   let eyeRightX: CGFloat
@@ -630,8 +593,6 @@ struct SpriteMascotConfig {
     completionBadgeColor: Color(red: 0.0, green: 0.85, blue: 0.77),
     eyeColor: Color(red: 0.239, green: 0.447, blue: 0.894),
     approvalGlowColor: Color(red: 0.0, green: 0.85, blue: 0.77),
-    keyboardBaseColor: Color(red: 0.00, green: 0.38, blue: 0.34),
-    keyboardKeyColor: Color(red: 0.00, green: 0.85, blue: 0.77),
     bodyScale: 1.0,
     eyeLeftX: 6.9,
     eyeRightX: 9.7,
@@ -650,8 +611,6 @@ struct SpriteMascotConfig {
     completionBadgeColor: Color(red: 0.620, green: 0.761, blue: 0.961),
     eyeColor: .black,
     approvalGlowColor: Color(red: 0.949, green: 0.988, blue: 0.463),
-    keyboardBaseColor: Color(red: 0.16, green: 0.18, blue: 0.23),
-    keyboardKeyColor: Color(red: 0.44, green: 0.49, blue: 0.58),
     bodyScale: 0.80,
     eyeLeftX: 5.63,
     eyeRightX: 10.63,
@@ -670,8 +629,6 @@ struct SpriteMascotConfig {
     completionBadgeColor: Color(red: 0.569, green: 0.682, blue: 0.373),
     eyeColor: .black,
     approvalGlowColor: Color(red: 0.976, green: 0.882, blue: 0.345),
-    keyboardBaseColor: Color(red: 0.16, green: 0.18, blue: 0.23),
-    keyboardKeyColor: Color(red: 0.44, green: 0.49, blue: 0.58),
     bodyScale: 1.0,
     eyeLeftX: 6.86,
     eyeRightX: 9.50,
@@ -690,8 +647,6 @@ struct SpriteMascotConfig {
     completionBadgeColor: Color(red: 0.467, green: 0.769, blue: 0.918),
     eyeColor: Color(red: 0.682, green: 0.129, blue: 0.275),
     approvalGlowColor: Color(red: 0.992, green: 0.388, blue: 0.549),
-    keyboardBaseColor: Color(red: 0.18, green: 0.42, blue: 0.56),
-    keyboardKeyColor: Color(red: 0.467, green: 0.769, blue: 0.918),
     bodyScale: 1.0,
     eyeLeftX: 6.31,
     eyeRightX: 9.56,
@@ -710,8 +665,6 @@ struct SpriteMascotConfig {
     completionBadgeColor: Color(red: 0.129, green: 0.741, blue: 0.682),
     eyeColor: Color(red: 0.992, green: 0.812, blue: 0.271),
     approvalGlowColor: Color(red: 0.992, green: 0.812, blue: 0.271),
-    keyboardBaseColor: Color(red: 0.45, green: 0.32, blue: 0.03),
-    keyboardKeyColor: Color(red: 0.992, green: 0.812, blue: 0.271),
     bodyScale: 1.0,
     eyeLeftX: 6.19,
     eyeRightX: 9.69,
@@ -730,8 +683,6 @@ struct SpriteMascotConfig {
     completionBadgeColor: Color(red: 0.490, green: 0.600, blue: 0.835),
     eyeColor: .black,
     approvalGlowColor: Color(red: 1.0, green: 0.306, blue: 0.192),
-    keyboardBaseColor: Color(red: 0.19, green: 0.24, blue: 0.38),
-    keyboardKeyColor: Color(red: 0.490, green: 0.600, blue: 0.835),
     bodyScale: 1.0,
     eyeLeftX: 5.56,
     eyeRightX: 10.56,
@@ -743,11 +694,6 @@ struct SpriteMascotConfig {
     eyeRyClosedAdd: 0.08
   )
 
-  // 以下三个角色的参数来源(2026-07-27)：眼睛几何由「带眼睛版」与「无眼睛版」素材做像素
-  // diff 得到 bbox 再换算到 16 单位坐标；眼睛/感叹号/完成徽章的颜色直接取自设计给的色板。
-  // 眼睛形状(Rx/Ry/闭眼增量)按设计要求复用 tarara，只有位置和颜色按各自素材实测。
-
-  /// 眼睛：深棕 #6B3D32，形状复用 tarara。
   static let cindy = SpriteMascotConfig(
     image: AgentIslandAssets.cindyMascotImage.map { Image(nsImage: $0) },
     fallbackColor: Color(red: 0.251, green: 0.255, blue: 0.322),
@@ -755,8 +701,6 @@ struct SpriteMascotConfig {
     completionBadgeColor: Color(red: 0.404, green: 0.463, blue: 0.941),
     eyeColor: Color(red: 0.420, green: 0.239, blue: 0.196),
     approvalGlowColor: Color(red: 0.875, green: 0.180, blue: 0.153),
-    keyboardBaseColor: Color(red: 0.149, green: 0.169, blue: 0.271),
-    keyboardKeyColor: Color(red: 0.404, green: 0.463, blue: 0.941),
     bodyScale: 1.0,
     eyeLeftX: 6.71,
     eyeRightX: 9.30,
@@ -768,9 +712,6 @@ struct SpriteMascotConfig {
     eyeRyClosedAdd: 0.08
   )
 
-  /// 眼睛：黄色 #FDCF45，形状复用 tarara(与 chaku 同一套)。
-  /// 位置不用带眼版素材的实测值(6.25/9.75/9.50)：那版素材的眼睛只有 0.76 宽，换成 tarara
-  /// 的 1.17 宽眼型后同样间距会显挤、重心偏低，所以外移到间距 4.10 并上提到 9.05。
   static let blackcat = SpriteMascotConfig(
     image: AgentIslandAssets.blackcatMascotImage.map { Image(nsImage: $0) },
     fallbackColor: Color(red: 0.169, green: 0.196, blue: 0.220),
@@ -778,8 +719,6 @@ struct SpriteMascotConfig {
     completionBadgeColor: Color(red: 0.404, green: 0.463, blue: 0.941),
     eyeColor: Color(red: 0.992, green: 0.812, blue: 0.271),
     approvalGlowColor: Color(red: 0.875, green: 0.180, blue: 0.153),
-    keyboardBaseColor: Color(red: 0.122, green: 0.141, blue: 0.161),
-    keyboardKeyColor: Color(red: 0.404, green: 0.463, blue: 0.941),
     bodyScale: 1.0,
     eyeLeftX: 5.95,
     eyeRightX: 10.05,
@@ -791,7 +730,6 @@ struct SpriteMascotConfig {
     eyeRyClosedAdd: 0.08
   )
 
-  /// 眼睛：棕 #875D42，形状复用 tarara；眼位比 cindy 更低。
   static let erika = SpriteMascotConfig(
     image: AgentIslandAssets.erikaMascotImage.map { Image(nsImage: $0) },
     fallbackColor: Color(red: 0.329, green: 0.302, blue: 0.337),
@@ -799,8 +737,6 @@ struct SpriteMascotConfig {
     completionBadgeColor: Color(red: 0.353, green: 0.612, blue: 0.667),
     eyeColor: Color(red: 0.529, green: 0.365, blue: 0.259),
     approvalGlowColor: Color(red: 0.953, green: 0.796, blue: 0.314),
-    keyboardBaseColor: Color(red: 0.200, green: 0.278, blue: 0.302),
-    keyboardKeyColor: Color(red: 0.353, green: 0.612, blue: 0.667),
     bodyScale: 1.0,
     eyeLeftX: 6.84,
     eyeRightX: 9.16,
@@ -813,12 +749,7 @@ struct SpriteMascotConfig {
   )
 }
 
-/// 灵动岛角色清单与查表：新增角色时只改这里(加 `skins` 条目 + `spriteConfig` 分支)，
-/// 运行时渲染和 `preview:island-mascots` 预览网格都会自动覆盖新角色。
-/// `skins` 必须与 `src/shared/agentIsland.ts` 的 `AGENT_ISLAND_MASCOT_SKINS` 保持一致。
 enum AgentIslandMascotCatalog {
-  /// 顺序与 `src/shared/agentIsland.ts` 的 `AGENT_ISLAND_MASCOT_SKINS` 一致
-  /// (也就是设置页列表的展示顺序)，预览网格同样按这个顺序铺。
   static let skins: [String] = [
     "cindy",
     "blackcat",
@@ -832,7 +763,6 @@ enum AgentIslandMascotCatalog {
     "erika",
   ]
 
-  /// PNG 贴图角色的渲染参数；返回 nil 表示该皮肤走矢量绘制(pululu)。
   static func spriteConfig(for skin: String) -> SpriteMascotConfig? {
     switch skin {
     case "tarara": return .tarara
@@ -849,7 +779,6 @@ enum AgentIslandMascotCatalog {
   }
 }
 
-/// Runtime mascot renderer for PNG-backed skins with shared animation timing.
 struct SpriteMascotView: View {
   let size: CGFloat
   let state: AgentIslandMascotAnimationState
@@ -858,7 +787,6 @@ struct SpriteMascotView: View {
   @State private var timelineStart = Date().timeIntervalSinceReferenceDate
   @Environment(\.agentIslandMascotAnimationsActive) private var animationsActive
   @Environment(\.agentIslandMascotAnimationEpoch) private var animationEpoch
-  private static let keyboardHighlightColor = Color.white
   private static let idleCycleDuration: Double = 4.9
   private static let idleSleepStart: Double = 1.15
 
@@ -941,13 +869,6 @@ struct SpriteMascotView: View {
     Path(roundedRect: rect, cornerRadius: radius)
   }
 
-  private func drawShadow(_ c: GraphicsContext, v: V, width: CGFloat, opacity: Double, dy: CGFloat = 0) {
-    c.fill(
-      Path(ellipseIn: v.ellipse(cx: 8, cy: 14.3, rx: width / 2, ry: 0.48, dy: dy)),
-      with: .color(.black.opacity(opacity))
-    )
-  }
-
   private func drawSprite(
     _ c: GraphicsContext,
     v: V,
@@ -1000,21 +921,6 @@ struct SpriteMascotView: View {
     c.fill(
       Path(ellipseIn: v.ellipse(cx: config.eyeRightX + x, cy: cy, rx: rx, ry: ry, dy: dy)),
       with: .color(config.eyeColor.opacity(opacity))
-    )
-  }
-
-  private func drawKeyboard(_ c: GraphicsContext, v: V, phase: Int, dy: CGFloat) {
-    c.fill(Path(v.rect(0.5, 13.0, 15, 3, dy: dy)), with: .color(config.keyboardBaseColor))
-    for row in 0..<2 {
-      let ky = 13.5 + CGFloat(row) * 1.2
-      for col in 0..<6 {
-        let kx = 1.0 + CGFloat(col) * 2.4
-        c.fill(Path(v.rect(kx, ky, 1.8, 0.7, dy: dy)), with: .color(config.keyboardKeyColor))
-      }
-    }
-    c.fill(
-      Path(v.rect(1.0 + CGFloat(phase % 6) * 2.4, 13.5 + CGFloat(phase / 3) * 1.2, 1.8, 0.7, dy: dy)),
-      with: .color(Self.keyboardHighlightColor.opacity(0.9))
     )
   }
 
@@ -1125,7 +1031,6 @@ struct SpriteMascotView: View {
 
     return Canvas(rendersAsynchronously: true) { c, sz in
       let v = V(sz)
-      drawShadow(c, v: v, width: 8.8 - abs(float) * 0.22, opacity: 0.23)
       drawSprite(
         c,
         v: v,
@@ -1148,7 +1053,6 @@ struct SpriteMascotView: View {
   private func workCanvas(t: Double) -> some View {
     let bounce = sin(t * 2 * .pi / 0.38) * 0.72
     let breathe = sin(t * 2 * .pi / 2.5)
-    let keyPhase = Int(t / 0.1) % 6
     let blinkPhase = t.truncatingRemainder(dividingBy: 3.1)
     let eyeScale: CGFloat = blinkPhase > 1.12 && blinkPhase < 1.23 ? 0.0 : 1.0
     let headTurn = CGFloat(sin(t * 2 * .pi / 0.84)) * 0.22
@@ -1157,9 +1061,6 @@ struct SpriteMascotView: View {
     return Canvas(rendersAsynchronously: true) { c, sz in
       let v = V(sz)
       let dy = bounce - 0.25
-      drawShadow(c, v: v, width: 8.4 - abs(dy) * 0.32, opacity: 0.30)
-      // 键盘先画：角色要挡在键盘前面，而不是被键盘条横切。
-      drawKeyboard(c, v: v, phase: keyPhase, dy: -0.05)
       drawSprite(
         c,
         v: v,
@@ -1211,7 +1112,6 @@ struct SpriteMascotView: View {
 
     return Canvas(rendersAsynchronously: true) { c, sz in
       let v = V(sz)
-      drawShadow(c, v: v, width: 8.6 - abs(min(0, jumpY)) * 0.42, opacity: 0.36)
       drawSprite(
         c,
         v: v,
@@ -1252,7 +1152,6 @@ struct SpriteMascotView: View {
       let v = V(sz)
       if mascotPct < 1 {
         let dy = hop
-        drawShadow(c, v: v, width: 8.4 - abs(dy) * 0.36, opacity: 0.26 * Double(disappear))
         drawSprite(
           c,
           v: v,
@@ -1294,6 +1193,7 @@ struct AgentIslandScreenMetrics: Codable, Equatable {
   let displayId: Int
   let frame: AgentIslandRect
   let hasNotch: Bool
+  let hasSystemIsland: Bool
   let notchWidth: Double
   let topBarHeight: Double
   let menuBarHeight: Double
@@ -1305,6 +1205,7 @@ struct AgentIslandScreenMetrics: Codable, Equatable {
     displayId: 0,
     frame: AgentIslandRect(x: 0, y: 0, width: 1728, height: 1117),
     hasNotch: false,
+    hasSystemIsland: false,
     notchWidth: 210,
     topBarHeight: 24,
     menuBarHeight: 24,
@@ -1323,6 +1224,7 @@ struct AgentIslandScreenMetrics: Codable, Equatable {
         "height": frame.height,
       ],
       "hasNotch": hasNotch,
+      "hasSystemIsland": hasSystemIsland,
       "notchWidth": notchWidth,
       "topBarHeight": topBarHeight,
       "menuBarHeight": menuBarHeight,
@@ -1344,6 +1246,7 @@ struct AgentIslandScreenMetrics: Codable, Equatable {
       displayId: displayId,
       frame: frame,
       hasNotch: false,
+      hasSystemIsland: hasSystemIsland,
       notchWidth: simulatedNotchWidth,
       topBarHeight: topBarHeight,
       menuBarHeight: menuBarHeight,
@@ -1365,7 +1268,6 @@ struct AgentIslandPermissionAction: Codable, Equatable {
   let canAllowForSession: Bool
 }
 
-/// The companion a Bot Session speaks for; drawn instead of the agent mark.
 struct AgentIslandCompanion: Codable, Equatable {
   let name: String
   let groupName: String?
@@ -1380,7 +1282,6 @@ struct AgentIslandSession: Codable, Equatable, Identifiable {
   let sessionId: String
   var completionToken: String? = nil
   let title: String
-  // Older main-process payloads have no companion field.
   var companion: AgentIslandCompanion? = nil
   let projectName: String?
   let detail: String
@@ -1446,7 +1347,6 @@ struct AgentIslandStrings: Codable, Equatable {
   let input: String
   let done: String
   let running: String
-  // 等待交互摘要(按 interactionKind 出人话;与 app 侧栏卡片 awaiting* 文案一致)
   let awaitingPermission: String
   let awaitingQuestion: String
   let awaitingPlan: String
@@ -1457,16 +1357,15 @@ struct AgentIslandStrings: Codable, Equatable {
   var markRead: String? = nil
   var archive: String? = nil
 
-  // Older main-process payloads do not contain appName; keep their idle view brand-current.
   var displayAppName: String { appName ?? "Cindy" }
 
   static let fallback = AgentIslandStrings(
     appName: "Cindy",
     newConversationTitle: "New Session",
     newConversationHint: "Start a new session",
-    muteSound: "Mute Agent Island",
-    enableSound: "Enable Agent Island sound",
-    settings: "Agent Island settings",
+    muteSound: "Mute Agent Notch",
+    enableSound: "Enable Agent Notch sound",
+    settings: "Agent Notch settings",
     newMessage: "New message",
     review: "Review",
     needsInput: "Needs input",
@@ -1551,8 +1450,6 @@ struct AgentIslandCompactReminder: Codable {
   let until: Double
 }
 
-/// One plan's remaining quota; main decides every value (see `AgentIslandQuotaItem` in
-/// `shared/agentIsland.ts`), including the nominal `width` used to decide what fits.
 struct AgentIslandQuotaItem: Codable, Equatable, Identifiable {
   let id: String
   let logoSvg: String
@@ -1681,7 +1578,6 @@ private let expandedIslandTopPadding: CGFloat = 7
 private let expandedIslandBodySpacing: CGFloat = 4
 private let expandedIslandBottomPadding: CGFloat = 16
 private let compactIslandBaseWidth: CGFloat = 210
-/// Idle pill without a notch: padding, the 16pt mascot and its gap.
 private let compactIdleQuotaChrome: CGFloat = 11 * 2 + 16 + 6
 private let compactIslandMinContentWidth: CGFloat = 80
 private let compactCollapseTrailingReservedWidth: CGFloat = 100
@@ -1709,13 +1605,8 @@ private let expandedIslandCenterSnapDistance: CGFloat = 30
 private let expandedIslandLayoutEmitInterval: TimeInterval = 0.033
 private let hardwareNotchTextRevealStartSideWidth: CGFloat = 44
 private let hardwareNotchTextRevealDistance: CGFloat = 38
-// Upper bound of `hardwareNotchSideInset`, i.e. the trailing gap the notch layout keeps
-// beside the count badge. Reserving this much guarantees the badge is never clipped at
-// the default compact width.
 private let hardwareNotchBadgeReservedInset: CGFloat = 9
-/// Smallest inset `hardwareNotchSideInset` returns beside the notch.
 private let hardwareNotchMinimumSideInset: CGFloat = 7
-// How close a compact width must be to a snap point to count as sitting on it.
 private let compactWidthSnapTolerance: CGFloat = 1.5
 private let agentIslandTopDragHitSlop: CGFloat = 2
 private let agentIslandClickDragTolerance: CGFloat = 4
@@ -1723,15 +1614,9 @@ private let hardwareNotchCenterTolerance: CGFloat = 2
 private let agentIslandCarrierShrinkDelay: TimeInterval = 0.42
 private let agentIslandDebugLoggingEnabled =
   ProcessInfo.processInfo.environment["XDT_AGENT_ISLAND_DEBUG_LOGS"] == "1"
-// 状态语义色 —— 与 app 内 renderer 的全端统一色表对齐(themes/colors.ts):
-//   running = Thinking Orange #FF6600(--status-bar-accent)
-//   needs-interaction = TapTap 蓝 #00D9C5(--card-status-awaiting dark 值)
-//   error = 红 #EF4444(--card-status-error)
-//   完成未读 = 绿 #22C55E(--card-status-done)
 private let agentIslandOrange = Color(red: 1.0, green: 0.4, blue: 0.0)
 private let agentIslandBlue = Color(red: 0.0, green: 0.851, blue: 0.773)
 private let agentIslandErrorRed = Color(red: 0.937, green: 0.267, blue: 0.267)
-// 滑动归档沿用手机版 swipeActionArchive 的蓝色（2026-10-24 用户裁决）。
 private let agentIslandArchiveBlue = Color(red: 59.0 / 255, green: 130.0 / 255, blue: 246.0 / 255)
 private let agentIslandUnreadGreen = Color(red: 0.133, green: 0.773, blue: 0.369)
 private let runningAgentGifFileName = "running-agent.gif"
@@ -1744,9 +1629,7 @@ private let muffinMascotFileName = "muffin.png"
 private let cindyMascotFileName = "cindy.png"
 private let blackcatMascotFileName = "blackcat.png"
 private let erikaMascotFileName = "erika.png"
-private let defaultAgentIslandMascotSkin = "pululu"
-// Keep these mono Agent identity marks aligned with renderer ClaudeMark/CodexMark.
-// The native copies remain template images so Agent Island can apply status colors.
+private let defaultAgentIslandMascotSkin = "cindy"
 private let agentIslandCodexMarkSVG = """
 <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
   <g transform="translate(12 12) scale(1.1) translate(-12 -12)">
@@ -1776,8 +1659,6 @@ private enum AgentIslandTopBarHeightMode {
   case custom
 }
 
-/// Internal screen/notch knobs. These mirror the TypeScript defaults in
-/// shared/agentIsland.ts and are intentionally not user-facing yet.
 private enum AgentIslandScreenMetricsConfig {
   static let topBarHeightMode: AgentIslandTopBarHeightMode = .matchNotch
   static let customTopBarHeight: CGFloat = 37
@@ -1936,6 +1817,7 @@ private enum AgentIslandScreenMetricsProvider {
     } else {
       safeAreaTop = 0
     }
+    let hasSystemIsland = screenHasSystemIsland(screen)
     return AgentIslandScreenMetrics(
       displayId: displayId(for: screen),
       frame: AgentIslandRect(
@@ -1944,8 +1826,9 @@ private enum AgentIslandScreenMetricsProvider {
         width: Double(frame.width),
         height: Double(frame.height)
       ),
-      hasNotch: screenHasNotch(screen),
-      notchWidth: Double(notchWidth(for: screen)),
+      hasNotch: !hasSystemIsland && screenHasNotch(screen),
+      hasSystemIsland: hasSystemIsland,
+      notchWidth: Double(hasSystemIsland ? simulatedNotchWidth(for: screen) : notchWidth(for: screen)),
       topBarHeight: Double(topBarHeight(menuBarHeight: menuBarHeight, safeAreaTop: safeAreaTop)),
       menuBarHeight: Double(menuBarHeight),
       safeAreaTop: Double(safeAreaTop),
@@ -1966,6 +1849,28 @@ private enum AgentIslandScreenMetricsProvider {
       return screen.auxiliaryTopLeftArea != nil || screen.auxiliaryTopRightArea != nil
     }
     return false
+  }
+
+  static func screenHasSystemIsland(_ screen: NSScreen) -> Bool {
+    if ProcessInfo.processInfo.environment["XDT_AGENT_ISLAND_SIMULATE_SYSTEM_ISLAND"] == "1" {
+      return screen == NSScreen.screens.first
+    }
+    let hudSelector = NSSelectorFromString("_centerHUDDefaultFrame")
+    if screen.responds(to: hudSelector),
+       let value = screen.value(forKey: "_centerHUDDefaultFrame") as? NSValue,
+       !value.rectValue.isEmpty {
+      return true
+    }
+    let displayNumber = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0
+    guard displayNumber != 0, CGDisplayIsBuiltin(displayNumber) != 0 else {
+      return false
+    }
+    let touchSelector = NSSelectorFromString("touchCapabilities")
+    guard screen.responds(to: touchSelector),
+          let capabilities = screen.value(forKey: "touchCapabilities") as? NSNumber else {
+      return false
+    }
+    return capabilities.uintValue & 1 != 0
   }
 
   static func notchWidth(for screen: NSScreen) -> CGFloat {
@@ -2042,7 +1947,7 @@ private enum AgentIslandScreenMetricsProvider {
         return bestOverlap.0
       }
     }
-    if let notchedScreen = screens.first(where: { screenHasNotch($0) }) {
+    if let notchedScreen = screens.first(where: { screenHasNotch($0) || screenHasSystemIsland($0) }) {
       return notchedScreen
     }
     return NSScreen.main ?? screens.first
@@ -2142,8 +2047,6 @@ struct AgentIslandLayout: Equatable {
     let layoutScreenMetrics = hardwareNotchLayoutEnabled
       ? screenMetrics
       : screenMetrics.disablingHardwareNotchLayout()
-    // Only the compact hardware-notch layout reserves room for the badge; every other
-    // layout tick skips the reservation entirely and passes 0.
     let compactBadgeWidth = !expanded && layoutScreenMetrics.hasNotch && hasSession
       ? PillBadge.intrinsicWidth(pillSnapshot: state.pillSnapshot, compact: true)
       : 0
@@ -2155,8 +2058,6 @@ struct AgentIslandLayout: Equatable {
       preferredContentWidth: preferredContentWidth,
       compactBadgeWidth: compactBadgeWidth
     )
-    // A hidden island reveals only enough room for its existing icon and count.
-    // Wider user preferences stay unchanged, and the saved width is never rewritten.
     var width = baseWidth
     if !expanded, state.compactReminder != nil {
       let minimumReminderWidth = layoutScreenMetrics.hasNotch
@@ -2241,9 +2142,6 @@ struct AgentIslandLayout: Equatable {
     return compactIslandMinContentWidth
   }
 
-  /// Side width the trailing notch content needs so `compactBadgeWidth` survives
-  /// `hardwareNotchTrailingContent`'s `.clipped()` frame. Mirrors the largest inset
-  /// `hardwareNotchSideInset` can return, so a two-digit count stays readable.
   static func hardwareNotchBadgeSideWidth(compactBadgeWidth: CGFloat) -> CGFloat {
     compactBadgeWidth + hardwareNotchBadgeReservedInset
   }
@@ -2258,8 +2156,6 @@ struct AgentIslandLayout: Equatable {
       let baseExtra = hasSession
         ? AgentIslandScreenMetricsConfig.compactHardwareActiveExtraWidth
         : AgentIslandScreenMetricsConfig.compactHardwareIdleExtraWidth
-      // A wide badge (multi-digit counts) must widen the island rather than get
-      // clipped: both notch sides are symmetric, hence the doubling.
       let badgeExtra = hasSession
         ? hardwareNotchBadgeSideWidth(compactBadgeWidth: compactBadgeWidth) * 2
         : 0
@@ -2282,9 +2178,6 @@ struct AgentIslandLayout: Equatable {
       return clampedWidth
     }
     let hiddenWidth = min(maxWidth, max(1, CGFloat(screenMetrics.notchWidth)))
-    // The hidden/basic classification stays anchored to the badge-independent basic
-    // width. Otherwise a persisted basic width silently falls below the hidden
-    // threshold once a wider badge enlarges `basicWidth`, collapsing the whole island.
     let baseBasicWidth = min(
       maxWidth,
       max(hiddenWidth, defaultCompactWidth(hasSession: hasSession, screenMetrics: screenMetrics))
@@ -2311,10 +2204,6 @@ struct AgentIslandLayout: Equatable {
     if desiredWidth <= hiddenThreshold {
       return hiddenWidth
     }
-    // Only widths at or below the badge-independent basic snap upgrade to the current
-    // (possibly wider) basic. Comparing against `basicWidth` would swallow free widths
-    // sitting between the two snap points, and `persistedCompactContentWidth` would then
-    // canonicalize them away — permanently overwriting the user's preference.
     if desiredWidth <= baseBasicWidth {
       return basicWidth
     }
@@ -2395,9 +2284,7 @@ private struct ExpandedContentHeightReader: View {
   }
 }
 
-/// Panel silhouette adapted from Code Island's MIT-licensed NotchPanelShape
 /// (Copyright (c) 2026 wxtsky).
-/// It uses inverse top shoulders and continuous-curvature bottom corners.
 struct NotchShape: Shape {
   var topExtension: CGFloat
   var bottomRadius: CGFloat
@@ -2523,7 +2410,6 @@ struct AgentIslandRootView: View {
         content(layout: layout)
       }
         .frame(width: layout.width, height: layout.height, alignment: .top)
-        // Clip outgoing transition layers together with the incoming content.
         .compositingGroup()
         .clipShape(NotchShape(
           topExtension: layout.topExtension,
@@ -2675,8 +2561,6 @@ struct CompactSessionView: View {
         )
           .lineLimit(1)
           .truncationMode(.tail)
-          // No fixedSize here: the subtitle must yield width (and truncate) so the
-          // count badge keeps its full intrinsic width instead of being clipped.
           .opacity(textOpacity)
       }
 
@@ -2814,8 +2698,6 @@ struct CompactSessionView: View {
   }
 }
 
-/// The notice describes new attention across tasks, so it must not borrow the
-/// current task's title, output preview, identity color, or running animation.
 struct CompactReminderView: View {
   let reminder: AgentIslandCompactReminder
   let pillSnapshot: AgentIslandPillSnapshot
@@ -2915,8 +2797,6 @@ struct IdleIslandView: View {
     } else if layout.hasHardwareNotch {
       hardwareNotchBody
     } else if hasQuota && layout.expanded {
-      // Stays centered where the collapsed island showed it, so expanding only grows the
-      // island around it; it moves left only as far as the toolbar needs.
       let leadingRoom = layout.width - expandedIslandCardHorizontalPadding * 2
         - ExpandedIslandToolbarControls.width - 8
       let quotaWidth = leadingRoom - idleMascotWidth
@@ -2941,13 +2821,7 @@ struct IdleIslandView: View {
   private var hardwareNotchBody: some View {
     let sideWidth = max(0, (layout.width - layout.notchWidth) / 2)
     let textOpacity = hardwareNotchTextOpacity(sideWidth: sideWidth)
-    // Collapsed, quota sits on the trailing side like the task badge; expanded, the toolbar
-    // takes that side and quota follows the mascot.
     let trailingQuota = !layout.expanded && hasQuota
-    // Chips keep the badge's inset; the bare percentage may use the narrowest one, so the
-    // default notch width still fits it.
-    // Falls back to the narrow inset whenever nothing fits at the badge's, not only when the
-    // bare percentage is what fits there: a 100% reading can be too wide for 9pt yet fit 7pt.
     let trailingInset = AgentIslandQuotaRow.selection(items: quota, maxWidth: sideWidth - hardwareNotchBadgeReservedInset).items.isEmpty
       ? hardwareNotchMinimumSideInset
       : hardwareNotchBadgeReservedInset
@@ -2982,7 +2856,6 @@ struct IdleIslandView: View {
 
   private var hasQuota: Bool { !quota.isEmpty }
 
-  /// The mascot, then the quota when `quotaWidth` leaves room for it, otherwise the app name.
   @ViewBuilder
   private func idleMark(textOpacity: Double = 1, quotaWidth: CGFloat? = nil) -> some View {
     HStack(spacing: 5) {
@@ -3100,9 +2973,6 @@ struct ExpandedIslandTopBar: View {
     .frame(maxWidth: .infinity, minHeight: expandedIslandTopBarHeight, alignment: .center)
   }
 
-  /// Centered in the bar, where the idle island shows it too, so the expanded top bar reads
-  /// the same with or without tasks; it moves aside only as far as the mascot or the toolbar
-  /// needs.
   private var centeredQuota: some View {
     let barWidth = layout.width - expandedIslandCardHorizontalPadding * 2
     let leadingReserve: CGFloat = mascotState != nil ? 18 + 8 : 0
@@ -3142,8 +3012,6 @@ struct ExpandedIslandTopBar: View {
     )
   }
 
-  /// Beside a hardware notch the center is taken, so quota follows the mascot and fills
-  /// what it leaves of `width`.
   @ViewBuilder
   private func leadingContent(width: CGFloat, includesQuota: Bool) -> some View {
     if mascotState != nil || title != nil || (includesQuota && !quota.isEmpty) {
@@ -3172,7 +3040,6 @@ struct ExpandedIslandToolbarControls: View {
   let eventSink: ([String: Any]) -> Void
   @State private var controlsVisible = false
 
-  /// Three 23pt buttons with 5pt gaps.
   static let width: CGFloat = 23 * 3 + 5 * 2
 
   var body: some View {
@@ -3260,24 +3127,16 @@ enum AgentIslandQuotaLogos {
   }
 }
 
-/// Remaining quota per plan: logo and amount, in the menu bar's order. The island never
-/// widens for it (the width is the user's), so the row shows what fits `maxWidth`, judged by
-/// the nominal widths main sent. The menu bar's lowest plan gets room first, so widening only
-/// ever adds plans around it; when not even its chip fits it folds to its bare percentage, as
-/// the menu bar icon shows it. Plans fade in and out as the width crosses each step.
 struct AgentIslandQuotaRow: View {
   let items: [AgentIslandQuotaItem]
   let maxWidth: CGFloat
 
-  // Mirrors the `AGENT_ISLAND_QUOTA_*` metrics in `shared/agentIsland.ts`.
   static let logoSize: CGFloat = 10
   static let logoGap: CGFloat = 3
   static let chipSpacing: CGFloat = 8
 
   struct Selection: Equatable {
-    /// In the menu bar's order.
     let items: [AgentIslandQuotaItem]
-    /// Only the lowest plan's percentage fits.
     let logoHidden: Bool
 
     var nominalWidth: CGFloat {
@@ -3313,8 +3172,6 @@ struct AgentIslandQuotaRow: View {
     }
     .fixedSize()
     .animation(.easeOut(duration: 0.2), value: selection)
-    // Resizing the island turns animations off while dragging; a step in what fits still
-    // animates, since nothing else here changes with the drag.
     .transaction { $0.disablesAnimations = false }
   }
 
@@ -3361,29 +3218,20 @@ struct PillBadge: View {
   let pillSnapshot: AgentIslandPillSnapshot
   var compact: Bool = false
 
-  /// Text runs and minimum width for the badge variant a snapshot renders.
-  /// Shared by `body` and `intrinsicWidth` so reserved layout width can never
-  /// drift away from what actually gets drawn.
   struct Metrics {
-    /// One entry per rendered `Text`; each is laid out (and rounded) separately.
     let segments: [String]
     let minWidth: CGFloat
     let fontSize: CGFloat
   }
 
-  /// One colored text run of the badge.
   struct Run {
     let text: String
     let color: Color
   }
 
-  /// Mirrors `getAgentIslandCompactBadgeSegments` in `shared/agentIsland.ts`:
-  /// running only → `running`; attention + running → `attention · running`;
-  /// attention only → `attention`; neither → session count.
   static func runs(pillSnapshot: AgentIslandPillSnapshot) -> [Run] {
     let attention = pillSnapshot.attentionCount
     let running = pillSnapshot.runningSessionCount
-    // 等用户操作(提问 / 授权)优先于完成未读,与列表里的状态点同色。
     let attentionColor = pillSnapshot.pendingInteractionCount > 0 ? agentIslandBlue : agentIslandUnreadGreen
     if attention > 0 && running > 0 {
       return [
@@ -3412,16 +3260,6 @@ struct PillBadge: View {
     )
   }
 
-  /// Width the hardware-notch layout reserves for the badge so a multi-digit count is
-  /// never clipped.
-  ///
-  /// This is deliberately a *nominal* width computed from digit counts, not an `NSFont`
-  /// measurement: main computes the carrier width from the very same formula in
-  /// `getAgentIslandCompactBadgeWidth` (`shared/agentIsland.ts`), and the two must agree
-  /// exactly. A measured value here would sit a few points below the TS estimate, and
-  /// every snap comparison against the delivered width would silently miss.
-  /// `nominalCharWidth` is an upper bound on the real advance, so the reserved width is
-  /// always at least what SwiftUI draws — `badge-probe` harness asserts that.
   static func intrinsicWidth(pillSnapshot: AgentIslandPillSnapshot, compact: Bool) -> CGFloat {
     let metrics = metrics(pillSnapshot: pillSnapshot, compact: compact)
     let segmentsWidth = metrics.segments.reduce(CGFloat(0)) { total, segment in
@@ -3433,11 +3271,7 @@ struct PillBadge: View {
 
   private static let runSpacing: CGFloat = 1
   private static let contentInset: CGFloat = 2
-  /// Upper bound for one monospaced 10pt digit (real advance is ~6pt). Mirrors
-  /// `AGENT_ISLAND_COMPACT_BADGE_CHAR_WIDTH_BOUND` on the TS side.
   private static let nominalCharWidth: CGFloat = 7
-  /// Per-segment rounding slack; SwiftUI lays out and rounds every `Text` run
-  /// separately. Mirrors `AGENT_ISLAND_COMPACT_BADGE_SEGMENT_ROUNDING_SLACK`.
   private static let segmentRoundingSlack: CGFloat = 1
 
   var body: some View {
@@ -3451,8 +3285,6 @@ struct PillBadge: View {
     .lineLimit(1)
     .padding(.horizontal, Self.contentInset)
     .frame(minWidth: metrics.minWidth, minHeight: compact ? 18 : 20)
-    // Keep the full reserved width (mirrored on the TS side) instead of letting a
-    // squeezed `minWidth` frame truncate multi-digit text.
     .fixedSize(horizontal: true, vertical: false)
   }
 
@@ -3556,7 +3388,6 @@ struct ExpandedSessionsView: View {
   @State private var lastReportedContentHeight: CGFloat = 0
 
   private var allSessions: [AgentIslandSession] {
-    // The main process owns session priority and freezes this order while expanded.
     sessions.isEmpty ? [current] : sessions
   }
 
@@ -3565,9 +3396,6 @@ struct ExpandedSessionsView: View {
   }
 
   private var sessionListViewportHeight: CGFloat {
-    // Depends only on the row budget: layout.height comes from the measured height of
-    // this very view, so sizing the viewport from it would let a stale, shorter
-    // measurement keep the list short (and only creep taller across re-expansions).
     CGFloat(expandedIslandMaxVisibleRows) * expandedIslandMultiRowSlotHeight
   }
 
@@ -3699,8 +3527,6 @@ struct ExpandedSessionRow: View, Equatable {
   @State private var isHovered = false
 
   static func == (lhs: ExpandedSessionRow, rhs: ExpandedSessionRow) -> Bool {
-    // Callbacks are intentionally excluded: onFocus is keyed by sessionId and
-    // onPermissionAction only forwards to eventSink. Re-evaluate new callbacks here.
     lhs.session == rhs.session
       && lhs.updatedAt == rhs.updatedAt
       && lhs.strings == rhs.strings
@@ -3769,8 +3595,6 @@ struct ExpandedSessionRow: View, Equatable {
     4
   }
 
-  /// Every row shares one leading column, so titles and summaries line up whether the
-  /// row speaks as a companion (avatar) or reports a task (agent mark / status icon).
   private var rowMainContent: some View {
     HStack(alignment: .center, spacing: 10) {
       Group {
@@ -3812,8 +3636,6 @@ struct ExpandedSessionRow: View, Equatable {
   }
 }
 
-/// One displacement shared by mouse dragging and AppKit's phased trackpad events.
-/// Momentum never commits an action: only the user's release can do that.
 struct CompletedSessionSwipeRow<Content: View>: View {
   let strings: AgentIslandStrings
   let canArchive: Bool
@@ -3835,7 +3657,7 @@ struct CompletedSessionSwipeRow<Content: View>: View {
         let right = offset >= 0
         Button { commit(width: geometry.size.width) } label: {
           VStack(spacing: 5) {
-            Image(systemName: right ? "checkmark" : "archivebox")
+            Image(systemName: right ? "circle.dashed" : "archivebox")
               .font(.system(size: 18, weight: .medium))
             Text(right ? (strings.markRead ?? "Mark as read") : (strings.archive ?? "Archive"))
               .font(.system(size: 11, weight: .medium))
@@ -3844,7 +3666,6 @@ struct CompletedSessionSwipeRow<Content: View>: View {
           .foregroundColor(.white.opacity(0.95))
           .fixedSize(horizontal: true, vertical: false)
           .frame(width: reveal, height: geometry.size.height)
-          // Lay out the label once behind the card. The opening clips it; it never reflows.
           .frame(width: geometry.size.width, alignment: right ? .leading : .trailing)
           .background((right ? agentIslandBlue : agentIslandArchiveBlue).opacity(armed ? 1 : 0.8))
           .mask(alignment: right ? .leading : .trailing) {
@@ -3894,11 +3715,10 @@ struct CompletedSessionSwipeRow<Content: View>: View {
       .allowsHitTesting(commitRequestId == nil)
       .task(id: commitRequestId) {
         guard commitRequestId != nil else { return }
-        // Fill first, then collapse locally. Neither animation waits for disk or the remote host.
         do {
           if !reduceMotion { try await Task.sleep(nanoseconds: 120_000_000) }
           withAnimation(reduceMotion ? nil : .easeOut(duration: 0.10)) { collapsed = true }
-        } catch { /* View disappeared or a newer completion replaced it. */ }
+        } catch { }
       }
       .onReceive(NotificationCenter.default.publisher(for: .islandCompletionActionResult)) { notification in
         guard notification.userInfo?["requestId"] as? String == commitRequestId,
@@ -3919,7 +3739,6 @@ struct CompletedSessionSwipeRow<Content: View>: View {
       offset = offset >= 0 ? width : -width
       armed = true
     }
-    // A committed user action survives the island closing during its brief animation.
     let send = onAction
     DispatchQueue.main.asyncAfter(deadline: .now() + (reduceMotion ? 0 : 0.22)) {
       send(action, requestId)
@@ -3948,7 +3767,7 @@ final class CompletionSwipeInputView: NSView {
   private var origin: NSPoint?
   private var startOffset: CGFloat = 0
   private var translation = NSPoint.zero
-  private var axis = 0 // 0 undecided, 1 horizontal, 2 vertical
+  private var axis = 0
   private var wheelActive = false
   private var suppressWheelMomentum = false
   private var wheelEnd: DispatchWorkItem?
@@ -3976,7 +3795,6 @@ final class CompletionSwipeInputView: NSView {
     if axis == 1 { input?.onChange(startOffset + x) }
   }
   override func scrollWheel(with event: NSEvent) {
-    // Vertical inertia belongs to the list; horizontal inertia cannot commit another row.
     if !event.momentumPhase.isEmpty {
       if !suppressWheelMomentum { super.scrollWheel(with: event) }
       return
@@ -4034,7 +3852,6 @@ struct ExpandedSessionHeaderLine: View {
   let titleFontSize: CGFloat
   let onFocus: () -> Void
 
-  /// A finished companion turn reads as a message: the reply is the content, no "Done" tag.
   private var isCompanionReply: Bool {
     (session.companion != nil || session.groupChat != nil) && session.phase == "completed"
   }
@@ -4046,7 +3863,6 @@ struct ExpandedSessionHeaderLine: View {
       return title + Text(" · \(mention)").foregroundColor(Color.white.opacity(0.65))
     }
     guard let group = companionGroupName else { return title }
-    // The group yields first when the line is too narrow: the speaker stays readable.
     return title + Text(" · \(group)").foregroundColor(Color.white.opacity(0.42))
   }
 
@@ -4241,7 +4057,6 @@ struct ExpandedRowSummary {
 }
 
 func expandedPrimaryTitle(for session: AgentIslandSession, strings: AgentIslandStrings) -> String {
-  // A companion is named by its owner; never filter it like a generic agent title.
   if let name = session.companion?.name.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
     return name
   }
@@ -4380,9 +4195,6 @@ func bestInteractionSummary(for session: AgentIslandSession, strings: AgentIslan
   if !session.detail.isEmpty {
     return stripLeadingPromptSymbol(session.detail)
   }
-  // detail 为空时不再兜底捞 status/tool 活动行 —— 那是上一个 tool 的过期状态
-  // (典型 'ask_user_question running...'),与"在等你"的语义打架。改为按
-  // interactionKind 出人话,与 app 侧栏卡片 awaitingText 同一策略与文案。
   switch session.interactionKind {
   case "permission":
     return strings.awaitingPermission
@@ -4522,7 +4334,6 @@ struct StatusDot: View {
   var showsRunningAnimation = true
   var mascotSkin = defaultAgentIslandMascotSkin
   var runningMascotNamespace: Namespace.ID?
-  /// Overrides the default 18pt (compact) / 20pt slot; glyphs scale with it.
   var size: CGFloat? = nil
 
   private var side: CGFloat { size ?? (compact ? 18 : 20) }
@@ -4656,8 +4467,6 @@ struct AgentIslandSessionVendorIcon: View {
       }
     }
     .frame(width: markSize, height: markSize)
-    // running = 橙(在干活);highlighted(completed 未读)= 绿 —— 橙专职 running,
-    // 完成未读全端统一走绿(与 app 侧 AttentionDot 'done' 同语义)。
     .foregroundColor(running ? agentIslandOrange : highlighted ? agentIslandUnreadGreen : Color.white.opacity(0.52))
     .opacity(running && animationsActive ? (isBreathing ? 1.0 : 0.3) : 1.0)
     .animation(
@@ -4689,7 +4498,6 @@ struct AgentIslandSessionVendorIcon: View {
   }
 }
 
-/// Dark tints of the BotAvatar hue family (`--bot-avatar-*-bg`, dark); the island is always dark.
 func agentIslandCompanionHueColor(_ hue: String) -> Color {
   let rgb: (Double, Double, Double)
   switch hue {
@@ -4709,7 +4517,6 @@ func agentIslandCompanionHueColor(_ hue: String) -> Color {
 final class AgentIslandCompanionAvatarStore {
   static let shared = AgentIslandCompanionAvatarStore()
 
-  // Keyed by the thumbnail itself: a changed avatar arrives as different bytes.
   private var cache: [String: NSImage?] = [:]
 
   func image(forJpegBase64 base64: String) -> NSImage? {
@@ -4721,7 +4528,6 @@ final class AgentIslandCompanionAvatarStore {
   }
 }
 
-/// Same first-five, first-member-in-front geometry as the teammate sidebar.
 struct AgentIslandGroupAvatar: View {
   let group: AgentIslandGroupChat
   let size: CGFloat
@@ -4782,8 +4588,6 @@ struct AgentIslandCompanionAvatar: View {
   }
 }
 
-/// Companion avatar plus the session state the agent mark would otherwise carry:
-/// a breathing ring while it works, a corner dot when it waits, failed or replied unread.
 struct AgentIslandCompanionStatusAvatar: View {
   let session: AgentIslandSession
   let companion: AgentIslandCompanion
@@ -5050,8 +4854,6 @@ final class TrackingView: NSView {
       resizeCursorShown = true
       return
     }
-    // Only undo the resize cursor this view set; otherwise a transparent carrier area passes
-    // clicks to the window below, so leave that window's cursor (e.g. an I-beam) alone.
     if resizeCursorShown {
       resizeCursorShown = false
       NSCursor.arrow.set()
@@ -5229,9 +5031,6 @@ final class TrackingView: NSView {
 }
 
 final class AgentIslandPanel: NSPanel {
-  // Agent Island is ambient UI. Showing it, hovering resize affordances, or
-  // interacting with pointer-only controls must never take keyboard focus
-  // from the user's current app.
   override var canBecomeKey: Bool { false }
   override var canBecomeMain: Bool { false }
 }
@@ -5436,8 +5235,6 @@ final class AgentIslandController {
       hardwareNotchLayoutEnabled: hardwareNotchLayoutEnabled,
       preferredContentWidth: preferredContentWidth
     )
-    // The main process sends one carrier size for both modes so expanding never
-    // resizes the window (Mission Control animates every resize).
     let cocoaFrame = convertToCocoaFrame(
       frame,
       screen: screen,
@@ -5482,10 +5279,6 @@ final class AgentIslandController {
     if state.mode == "expanded" {
       cancelPendingCarrierFrame()
     }
-    // A carrier that only grows around the current panel (the shared size coming back after a
-    // resize drag) is set before the animated state change. Set afterwards, the panel would jump
-    // to the new size while the island's offset inside it springs across, so the island would
-    // swing sideways on screen and back.
     let carrierGrowsAroundPanel = lastCocoaFrame != nil
       && cocoaFrame.minX <= panel.frame.minX + 0.5
       && cocoaFrame.maxX >= panel.frame.maxX - 0.5
@@ -5584,9 +5377,6 @@ final class AgentIslandController {
       object: nil,
       queue: .main
     ) { [weak self] _ in
-      // Sleep can restore the same display set without emitting the screen-parameter
-      // notification. Refreshing here makes the main process recompute every island
-      // frame against the post-wake display coordinates instead of stale ones.
       self?.scheduleScreenMetricsPublish(forceRefresh: true)
     }
     activeSpaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
@@ -5876,8 +5666,6 @@ final class AgentIslandController {
   }
 
   private func continueDrag(screenPoint: NSPoint, interaction: PanelDragInteraction) {
-    // The held-pointer poller also calls this without movement. A reminder can
-    // temporarily widen the island, but pressing its edge must not save that width.
     guard didApplyDragLayout || screenPoint.x != interaction.startMouseX else {
       return
     }
@@ -5994,8 +5782,6 @@ final class AgentIslandController {
       return
     }
     pendingMoveInteraction = nil
-    // Collapse is owned here, not by SwiftUI top-bar taps, so the hit stays
-    // inside the original compact footprint instead of the whole spacer.
     if shouldTreatAsCompactClick(interaction: interaction, screenPoint: screenPoint) {
       eventSink(["type": "expand"])
     } else if shouldTreatAsCompactCollapseClick(interaction: interaction, screenPoint: screenPoint) {
@@ -6137,8 +5923,6 @@ final class AgentIslandController {
     guard model.state.visible, panel.isVisible else {
       return nil
     }
-    // Drag math sizes the carrier around the island itself; the main process sends
-    // the shared carrier size again once the drag ends.
     let frame = centeredFrameForResize(
       contentWidth: lastLayout.width,
       inset: lastLayout.carrierInset,
@@ -6195,8 +5979,6 @@ final class AgentIslandController {
       && abs(screenPoint.y - interaction.startMouseY) <= agentIslandClickDragTolerance
   }
 
-  /// Keep the full compact footprint clickable, including its notch-side wings.
-  /// The leading title/mascot is passive; only the trailing toolbar owns clicks.
   private func isCompactFootprintClick(interaction: PanelDragInteraction) -> Bool {
     let layout = interaction.startLayout
     let footprintWidth = compactCollapseFootprintWidth(layout: layout)
@@ -6331,8 +6113,6 @@ final class AgentIslandController {
       && abs(target.height - frame.height) < 0.5
   }
 
-  // The island's own width. Unlike currentContentWidth(frame:), it stays correct while the
-  // panel still has the shared carrier size, e.g. a resize edge pressed but never dragged.
   private func displayedContentWidth() -> CGFloat {
     constrainedContentWidth(
       lastLayout.width,
@@ -6494,9 +6274,6 @@ final class AgentIslandController {
     )
   }
 
-  /// Width reserved for the compact count badge in the current snapshot, used to keep
-  /// drag snapping aligned with the reserved default width. Only the centered hardware
-  /// notch layout reserves room for the badge.
   private var compactBadgeWidth: CGFloat {
     guard model.hardwareNotchLayoutEnabled,
       model.screenMetrics.hasNotch,
@@ -6507,14 +6284,6 @@ final class AgentIslandController {
     return PillBadge.intrinsicWidth(pillSnapshot: model.state.pillSnapshot, compact: true)
   }
 
-  /// Width persisted as the user's compact preference. At the badge-aware basic snap we
-  /// store the badge-independent basic width instead: the stored scalar must not encode
-  /// the current count, otherwise the island keeps a wide preference after the count
-  /// drops (and the snap can no longer contract).
-  ///
-  /// Gated on `hardwareNotchLayoutEnabled` as well as `hasNotch`: once the island is
-  /// moved off the notch, the emitted frame uses the plain compact layout and its width
-  /// must be persisted verbatim — rewriting it there would shrink the island mid-move.
   private func persistedCompactContentWidth(_ contentWidth: CGFloat) -> CGFloat {
     guard !lastLayout.expanded,
       model.hardwareNotchLayoutEnabled,
@@ -6562,6 +6331,9 @@ final class AgentIslandController {
       return constrainedCenterX(desiredCenterX, contentWidth: contentWidth)
     }
     let constrained = constrainedCenterX(desiredCenterX, contentWidth: contentWidth)
+    if AgentIslandScreenMetricsProvider.screenHasSystemIsland(screen) {
+      return constrained
+    }
     if abs(constrained - screen.frame.midX) <= expandedIslandCenterSnapDistance {
       return constrainedCenterX(screen.frame.midX, contentWidth: contentWidth)
     }
@@ -7008,8 +6780,12 @@ enum AgentIslandDebugHarness {
       width: Double(screenFrame.width),
       height: Double(screenFrame.height)
     )
+    var centerX = screenFrame.midX
+    if let screen, AgentIslandScreenMetricsProvider.screenHasSystemIsland(screen) {
+      centerX = min(screenFrame.maxX - frameWidth / 2, screenFrame.midX + 131 + 12 + 298 / 2)
+    }
     let frame = AgentIslandCarrierFrame(
-      x: Double(screenFrame.minX + (screenFrame.width - frameWidth) / 2),
+      x: Double(centerX - frameWidth / 2),
       y: 0,
       width: Double(frameWidth),
       height: 640,
@@ -7155,8 +6931,6 @@ enum AgentIslandDebugHarness {
   }
 }
 
-// MARK: - 角色预览网格(开发调试用，不参与产品运行路径)
-
 private let agentIslandMascotPreviewStates: [(state: AgentIslandMascotAnimationState, label: String)] = [
   (.idle, "idle"),
   (.working, "working"),
@@ -7180,16 +6954,10 @@ private enum AgentIslandMascotPreviewAppearance: String, CaseIterable, Identifia
   }
 }
 
-/// 预览窗口的启动开关(命令行参数,不走环境变量:见 AgentIslandMascotPreview 的说明)。
 private let agentIslandMascotPreviewFlag = "--mascot-preview"
 
 private let agentIslandMascotPreviewZooms: [Double] = [1, 2, 3, 4, 6, 8]
 
-/// 角色在产品里的真实渲染尺寸：
-/// 16pt 收起 pill、18pt 紧凑行、20pt 展开态（灵动岛原生，本文件的调用点）；
-/// 40pt 是设置页「图标皮肤」列表里的角色本体尺寸（renderer 的 `h-10 w-10`，
-/// 见 AgentIslandSection.tsx `MascotPreviewImage` / `SpriteMascotPreview`）。
-/// 设置页那套是 React/CSS 重画的，这里只作同尺寸参照，用来核对放大后的形态。
 private let agentIslandMascotRealSizes: [(size: Double, label: String)] = [
   (16, "16 收起"),
   (18, "18 紧凑"),
@@ -7197,8 +6965,6 @@ private let agentIslandMascotRealSizes: [(size: Double, label: String)] = [
   (40, "40 设置页"),
 ]
 
-/// 单个「角色 × 状态」格子。底板只是预览用的对比背景，不代表产品视觉规范。
-/// `size` 始终是产品真实渲染尺寸，`zoom` 只做视觉放大(几何比例不变)，便于肉眼看清细节。
 private struct AgentIslandMascotPreviewCell: View {
   let skin: String
   let state: AgentIslandMascotAnimationState
@@ -7227,7 +6993,6 @@ private struct AgentIslandMascotPreviewCell: View {
   }
 }
 
-/// 一整块网格：行 = 角色(取自 `AgentIslandMascotCatalog.skins`)，列 = 动画状态。
 private struct AgentIslandMascotPreviewGrid: View {
   let size: CGFloat
   let zoom: CGFloat
@@ -7263,10 +7028,6 @@ private struct AgentIslandMascotPreviewGrid: View {
   }
 }
 
-/// 预览控件状态。本文件是顶层脚本(main.swift)模式，`@State` 的内联默认值在这里不可靠
-/// (会退化成零值)，所以初值统一放到这个 model 的 init 里显式赋。
-/// 另外这里的控件一律用 `Picker` 而不是 `Slider`：`Slider` 在本文件里出现过首帧把绑定值
-/// 写回下界(初值丢失)，宽度受限时尤其容易触发。
 private final class AgentIslandMascotPreviewModel: ObservableObject {
   @Published var appearance: AgentIslandMascotPreviewAppearance
   @Published var mascotSize: Double
@@ -7276,15 +7037,12 @@ private final class AgentIslandMascotPreviewModel: ObservableObject {
 
   init() {
     appearance = .dark
-    // 默认 = 灵动岛展开态真实尺寸 1:1，看细节再点放大档位，避免预览失真。
     mascotSize = 20
     zoom = 1
     animationsActive = true
     animationEpoch = 0
   }
 
-  /// 首帧过后重新压一遍默认值。init 里的初值会被首帧布局改写(本文件的老毛病，
-  /// 现有视图同样靠 onAppear 重置来兜)，这里补一刀保证工具条选中态与实际一致。
   func applyDefaults() {
     appearance = .dark
     mascotSize = 20
@@ -7293,8 +7051,6 @@ private final class AgentIslandMascotPreviewModel: ObservableObject {
   }
 }
 
-/// 自绘档位选择器。系统 `Picker` / `Slider` / `Toggle` 在本文件里会把绑定值改写成首项或
-/// 下界(初值丢失)，这里改成 Button + 自管高亮，显示与 model 必然一致。
 private struct AgentIslandPreviewChoice<Value: Equatable>: View {
   let options: [(value: Value, label: String)]
   @Binding var selection: Value
@@ -7420,12 +7176,6 @@ private struct AgentIslandMascotPreviewView: View {
   }
 }
 
-/// 由命令行参数 `--mascot-preview` 触发的独立预览窗口。
-/// 刻意**不用环境变量**做开关：主进程 spawn helper 时会继承 `process.env`
-/// (见 MacAgentIslandNativeHost.ts)，用户环境里若意外设置了该变量，产品 helper 会进
-/// 预览分支、不 emit ready，被主进程判定超时反复重启。而 spawn 传的 argv 是空数组，
-/// 命令行参数不存在这条泄漏路径。
-/// 走这条分支时 helper 不读 stdin、不创建刘海面板，只当一个纯本地预览器。
 private enum AgentIslandMascotPreview {
   static var isEnabled: Bool {
     CommandLine.arguments.dropFirst().contains(agentIslandMascotPreviewFlag)
@@ -7448,7 +7198,6 @@ private enum AgentIslandMascotPreview {
     panel.contentView = NSHostingView(rootView: AgentIslandMascotPreviewView(model: previewModel))
     panel.center()
     panel.isReleasedWhenClosed = false
-    // 预览时常要跟设计稿、素材目录来回对照，置顶省得反复找窗口。
     panel.level = .floating
     window = panel
     closeObserver = NotificationCenter.default.addObserver(
@@ -7464,11 +7213,53 @@ private enum AgentIslandMascotPreview {
   }
 }
 
+private enum AgentIslandMascotExport {
+  static let flag = "--export-mascots"
+
+  static var outputDirectory: URL? {
+    let args = Array(CommandLine.arguments.dropFirst())
+    guard let index = args.firstIndex(of: flag), index + 1 < args.count else { return nil }
+    return URL(fileURLWithPath: args[index + 1], isDirectory: true)
+  }
+
+  @MainActor
+  static func run(to directory: URL) -> Bool {
+    let poses: [(String, AgentIslandMascotAnimationState)] = [
+      ("running", .working), ("attention", .waitingApproval), ("completed", .completed),
+    ]
+    do {
+      try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+      for skin in AgentIslandMascotCatalog.skins {
+        for (status, state) in poses {
+          let view = AgentIslandMascotView(skin: skin, state: state, size: 64)
+            .agentIslandMascotAnimationsActive(false)
+          let renderer = ImageRenderer(content: view)
+          renderer.scale = 2
+          guard let image = renderer.cgImage,
+                let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
+          else {
+            FileHandle.standardError.write(Data("could not render \(skin) \(status)\n".utf8))
+            return false
+          }
+          try png.write(to: directory.appendingPathComponent("\(skin)-\(status).png"))
+        }
+      }
+      return true
+    } catch {
+      FileHandle.standardError.write(Data("\(error)\n".utf8))
+      return false
+    }
+  }
+}
+
 final class AgentIslandAppDelegate: NSObject, NSApplicationDelegate {
   private let controllerManager = AgentIslandDisplayControllerManager()
   private let decoder = JSONDecoder()
 
   func applicationDidFinishLaunching(_ notification: Notification) {
+    if let directory = AgentIslandMascotExport.outputDirectory {
+      exit(AgentIslandMascotExport.run(to: directory) ? 0 : 1)
+    }
     if AgentIslandMascotPreview.isEnabled {
       AgentIslandMascotPreview.present()
       return
@@ -7523,8 +7314,8 @@ final class AgentIslandAppDelegate: NSObject, NSApplicationDelegate {
         }
         return
       }
-      let frames = message.frames ?? message.frame.map { [$0] } ?? []
-      guard message.type == "update", let state = message.state, !frames.isEmpty else {
+      guard message.type == "update", let state = message.state,
+            let frames = message.frames ?? message.frame.map({ [$0] }) else {
         return
       }
       DispatchQueue.main.async { [controllerManager] in

@@ -1,7 +1,3 @@
-/**
- * 群设置入口。共享群（Chat Server）走 ChatGroupSettingsSheet：直连时读写账号自己的聊天服务，
- * 经电脑打开时只做电脑支持的几项；早期的本地群仍用下面原有的电脑资源协议。
- */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 import { Ellipsis, Folder, Plus } from 'lucide-react-native';
@@ -26,7 +22,7 @@ import { showConfirm } from '@/platform/chrome';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, iconSize, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 import { BOT_GROUP_ROW_AVATAR_SIZE, BotGroupAvatar, useBotGroupIdentities } from './BotGroupAvatars';
-import { BotGroupOrganizerTag, type BotGroupIdentityLookup } from './BotGroupPlan';
+import { type BotGroupIdentityLookup } from './BotGroupPlan';
 import { botGroupActionErrorText } from './botGroupCopy';
 import { ChatGroupSettingsSheet } from './ChatGroupSettingsSheet';
 import { CompanionSheet } from './CompanionSheet';
@@ -35,15 +31,14 @@ import { BotGroupMenu } from './BotGroupMenu';
 import { useBotGroupSettingsManagement } from './useBotGroupSettingsManagement';
 import type { GroupPersonalMask } from './useGroupPersonalMask';
 
-type Busy = 'name' | 'members' | 'organizer' | 'replyMode' | 'speakingMode' | 'delete' | null;
+type Busy = 'name' | 'members' | 'replyMode' | 'speakingMode' | 'delete' | null;
 type Act = (actionId: BotGroupRemoteActionId, input?: Record<string, unknown>) => Promise<unknown>;
 
 type SettingsProps = {
   visible: boolean;
   onMask?(): void;
-  /** The personal AI 代答 state, shown on the shared group's settings. */
+  onMentionHistory?(): void;
   mask?: GroupPersonalMask;
-  /** The screen talks to the chat service directly (no computer in between). */
   readOnly?: boolean;
   group: BotGroupRemoteChatData;
   host: RemoteResourceHostTarget;
@@ -52,7 +47,6 @@ type SettingsProps = {
   act: Act;
   onClose(): void;
   onClosed?(): void;
-  /** The group is gone; the screen leaves once the sheet has closed. */
   onDeleted(): void;
   onRefresh?(): void;
 };
@@ -65,12 +59,10 @@ export function BotGroupSettingsSheet(props: SettingsProps) {
     : <ChatGroupSettingsSheet key={key} {...props} />;
 }
 
-/** Direct server groups use the same account connection for chat and settings. */
 function DirectGroupSettings(props: SettingsProps) {
   const management = useBotGroupSettingsManagement(props.group, props.visible);
-  const group = management.group ?? props.group;
+  const group = management.group ? { ...management.group, round: props.group.round } : management.shown;
   const lookup = useBotGroupIdentities('');
-  // Settings writes refresh the chat like lifecycle actions do.
   const refreshing = { ...management, act: async (...args: Parameters<typeof management.act>) => {
     const receipt = await management.act(...args); props.onRefresh?.(); return receipt;
   } };
@@ -79,7 +71,6 @@ function DirectGroupSettings(props: SettingsProps) {
     act={async (action, input) => { const receipt = await props.act(action, input); props.onRefresh?.(); return receipt; }} />;
 }
 
-/** An early local group run by one computer. */
 function BotGroupSettingsContent({ visible, group, host, identityFor, online, act, onClose, onClosed, onDeleted, readOnly = false }: SettingsProps) {
   const { t, i18n } = useTranslation();
   const { accountGeneration } = useAuth();
@@ -100,7 +91,6 @@ function BotGroupSettingsContent({ visible, group, host, identityFor, online, ac
   const teammates = useHostTeammates(host, visible && picking && !readOnly);
   const choices = teammates.rows.map(row => ({ id: row.item.ref.id, name: resolveRemoteText(row.item.display.title, i18n.language), avatar: row.item.display.avatar }));
 
-  // Follow renames that land from the computer while the field is not being edited.
   useEffect(() => { if (!nameFocused.current && !nameDirty.current) setName(group.name); }, [group.name]);
   useEffect(() => { if (!visible) { setPicking(false); setErrors({}); } }, [visible]);
 
@@ -119,7 +109,6 @@ function BotGroupSettingsContent({ visible, group, host, identityFor, online, ac
     setErrors((current) => ({ ...current, [section]: undefined }));
     try {
       await act(actionId, input);
-      // Deletion reports success to the owning screen even if this sheet unmounted.
       return true;
     } catch (error) {
       if (active.current === captured) setErrors((current) => ({ ...current, [section]: botGroupActionErrorText(t, error, fallbackKey) }));
@@ -191,22 +180,19 @@ function BotGroupSettingsContent({ visible, group, host, identityFor, online, ac
           {group.members.map((member) => {
             const identity = identityFor(member.botId, member.name);
             const active = isActiveBotGroupMember(member);
-            const organizer = member.botId === group.organizerBotId;
             const options = [
-              ...(!organizer && active ? [{ id: `organizer:${member.botId}`, title: t('groupChat.settings.setOrganizer') }] : []),
               {
                 id: `remove:${member.botId}`, title: t('groupChat.settings.remove'), destructive: true, disabled: !canRemove,
                 ...(canRemove ? {} : { subtitle: t('groupChat.settings.minMembers', { min: BOT_GROUP_MIN_MEMBERS }) }),
               },
             ];
-            const rowBusy = busy === 'organizer' || busy === 'members';
+            const rowBusy = busy === 'members';
             return <BotGroupMenu key={member.botId} title={identity.name} disabled={locked}
               accessibilityLabel={t('groupChat.settings.memberActions', { name: identity.name })}
               testID={`botGroup.settings.memberMenu.${member.botId}`}
               sections={[{ id: 'member', options }]}
               onSelect={(id) => {
-                if (id.startsWith('organizer:')) void run('organizer', 'update', { organizerBotId: member.botId }, 'groupChat.settings.organizerSaveFailed');
-                else if (id.startsWith('remove:')) void setMembers(memberIds.filter((botId) => botId !== member.botId));
+                if (id.startsWith('remove:')) void setMembers(memberIds.filter((botId) => botId !== member.botId));
               }}>
               {(open) => <Pressable accessibilityRole="button" accessibilityLabel={t('groupChat.settings.memberActions', { name: identity.name })}
                 disabled={locked} onPress={open}
@@ -217,7 +203,6 @@ function BotGroupSettingsContent({ visible, group, host, identityFor, online, ac
                 </View>
                 <View style={styles.memberName}>
                   <Text numberOfLines={1} style={styles.rowTitle}>{identity.name}</Text>
-                  {organizer ? <BotGroupOrganizerTag /> : null}
                   {!active ? <Text numberOfLines={1} style={styles.rowMeta}>
                     {t(member.status === 'paused' ? 'groupChat.memberStatus.paused' : 'groupChat.memberStatus.unavailable')}
                   </Text> : null}
@@ -254,9 +239,7 @@ function BotGroupSettingsContent({ visible, group, host, identityFor, online, ac
             </Pressable>)}
           </View> : null}
         </View>
-        <Text style={styles.note}>{t('groupChat.settings.organizerNote')}</Text>
         {error('members')}
-        {error('organizer')}
       </View>
 
       <View style={styles.section}>
@@ -326,7 +309,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   rowMeta: { flexShrink: 0, color: colors.textTertiary, fontSize: typeScale.caption, lineHeight: lineHeight.caption },
   flex: { flex: 1 },
   inactive: { opacity: 0.6 },
-  // The body already supplies the disabled opacity; avoid dimming segmented controls twice.
   inheritedInactive: { opacity: 1 },
   addMark: { width: BOT_GROUP_ROW_AVATAR_SIZE, height: BOT_GROUP_ROW_AVATAR_SIZE, borderRadius: radius.pill, borderWidth: 1,
     borderStyle: 'dashed', borderColor: colors.borderStrong, alignItems: 'center', justifyContent: 'center' },

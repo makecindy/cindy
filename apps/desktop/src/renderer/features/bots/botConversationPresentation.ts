@@ -1,7 +1,9 @@
-import { groupTeammateProcess } from '@cindy/maker-shared/message-render';
+import { collapseLegacyIdleGapCards, groupTeammateProcess, isSteerUserRow } from '@cindy/maker-shared/message-render';
+import { isContinuationMessage } from '@cindy/maker-shared/synthetic-trigger';
 import { hasRichAnswer } from '@cindy/maker-shared/rich-answer';
 import { botTaskResultKey, readBotCollaborationMeta } from '@cindy/maker-shared/botCollaboration';
 import { HISTORY_GAP_SPLIT_MS } from '@/lib/historyGap';
+import { collectBotTurnContinuations } from '@cindy/maker-shared/botTimeline';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import {
   isCompletedAssistantMessage,
@@ -13,6 +15,62 @@ import {
 } from '@/components/chat/messageWorkGroups';
 
 type WorkGroupItem = Extract<RenderItem, { type: 'work_group' }>;
+
+export function botTurnContinuations(items: readonly RenderItem[]): ReadonlySet<string> {
+  return collectBotTurnContinuations(items, item => ({
+    kind: item.type === 'work_group' ? 'process'
+      : item.type === 'message' ? item.message.role === 'assistant' && !item.message.systemCardType ? 'reply'
+        : ['bot-session-task', 'bot-session-task-result', 'bot-session-task-message', 'bot-direct-message']
+          .includes(item.message.systemCardType ?? '') ? 'artifact' : 'boundary'
+      : item.type === 'fork_origin' ? 'boundary' : 'artifact',
+    completed: isProse(item) && item.message.turnCompleted === true,
+    start: renderItemStartMs(item),
+    end: renderItemEndMs(item),
+  }));
+}
+
+export function botTimeGroupRows(
+  items: readonly RenderItem[],
+  groups: ReadonlyMap<string, number>,
+  continuations: ReadonlySet<string>,
+): ReadonlyMap<string, number> {
+  const timestamps = new Map<string, number>();
+  if (groups.size === 0) return timestamps;
+  let processKey: string | null = null;
+  for (const item of items) {
+    if (item.type === 'work_group') {
+      if (!processKey || !continuations.has(item.key)) processKey = item.key;
+      continue;
+    }
+    if (item.type !== 'message') continue;
+    const { role } = item.message;
+    const reply = isProse(item);
+    const timestamp = groups.get(item.message.clientId);
+    if (timestamp !== undefined) {
+      const key = reply && continuations.has(item.key) ? processKey ?? item.key : item.key;
+      timestamps.set(key, timestamp);
+    }
+    if (timestamp !== undefined || reply || role === 'user') processKey = null;
+  }
+  return timestamps;
+}
+
+export function botUnreadBoundaryItemKey(
+  items: readonly RenderItem[],
+  unreadClientId: string | null,
+  continuations: ReadonlySet<string>,
+): string | null {
+  if (!unreadClientId) return null;
+  let ownerKey: string | null = null;
+  for (const item of items) {
+    const portraitRow = item.type === 'work_group' || isProse(item);
+    if (portraitRow && (ownerKey === null || !continuations.has(item.key))) ownerKey = item.key;
+    if (item.type === 'message' && item.message.clientId === unreadClientId) {
+      return (portraitRow ? ownerKey : null) ?? item.key;
+    }
+  }
+  return null;
+}
 
 function isProse(item: RenderItem): item is MessageRenderItem {
   return item.type === 'message' && item.message.role === 'assistant'
@@ -28,8 +86,12 @@ function expandWorkGroups(items: readonly RenderItem[]): RenderItem[] {
     item.type === 'work_group' ? expandWorkGroups(item.children) : [item]);
 }
 
-/** Internal model prose stays in storage, not in the owner's companion chat.
- * Keep trace cards, errors and the existing expandable work records. */
+function withoutProcessFolds(items: readonly RenderItem[]): RenderItem[] {
+  if (!items.some(item => item.type === 'work_group' && item.openTail !== undefined)) return items as RenderItem[];
+  return items.flatMap((item): RenderItem[] =>
+    item.type === 'work_group' && item.openTail !== undefined ? item.children : [item]);
+}
+
 function withoutPrivateProse<T extends RenderItem>(items: readonly T[]): T[] {
   return items.filter(item => !(isProse(item) && item.message.botPrivateReply))
     .map(item => {
@@ -40,36 +102,29 @@ function withoutPrivateProse<T extends RenderItem>(items: readonly T[]): T[] {
     });
 }
 
-/** A presentation-only projection. Never mutate messages or infer intent from prose.
- * isFinal from the adapters closes a text block, not a turn (Pi/Claude can call
- * another tool afterwards). Normal task grouping owns progress visibility and
- * completion folds. Keep its prose and work history; only lift addressed replies
- * and remove companion-specific synthetic rows or duplicate result receipts.
- */
 export function simplifyBotRenderItems(
   items: readonly RenderItem[],
   isStreaming: boolean,
   _visibleGeneratedFileKeys?: ReadonlySet<string>,
+  tailReplyIds?: ReadonlySet<string>,
 ): RenderItem[] {
-  // Preserve history-window boundaries while lifting addressed replies;
-  // a later seal must not promote prose across an unloaded history gap.
   const result: RenderItem[] = [];
   let window: RenderItem[] = [];
   let previousEnd: number | null = null;
-  for (const item of withoutPrivateProse(items)) {
+  for (const item of withoutPrivateProse(withoutProcessFolds(items))) {
     const start = renderItemStartMs(item);
     const end = renderItemEndMs(item);
     const userBoundary = item.type === 'message' && item.message.role === 'user';
     if (!userBoundary && previousEnd !== null && start !== null
       && start - previousEnd > HISTORY_GAP_SPLIT_MS) {
-      result.push(...projectWindow(window));
+      result.push(...projectWindow(window, tailReplyIds));
       window = [];
     }
     window.push(item);
     if (userBoundary) previousEnd = end ?? previousEnd;
     else if (end !== null) previousEnd = previousEnd === null ? end : Math.max(previousEnd, end);
   }
-  result.push(...projectWindow(window));
+  result.push(...projectWindow(window, tailReplyIds));
   const attached = new Set(result.flatMap(item => item.type === 'message'
     && item.message.role === 'assistant' && item.message.turnCompleted === true && item.message.content.trim()
     ? (item.message.botTaskResults ?? []).map(botTaskResultKey) : []));
@@ -82,17 +137,19 @@ export function simplifyBotRenderItems(
     const card = readBotCollaborationMeta(item.message.systemCardData);
     if (!card?.result) return true;
     if (attached.has(botTaskResultKey(card))) return false;
-    // An unrelated later turn must not erase an already historical fallback link.
     if (index < Math.max(lastSealedIndex, lastUserIndex)) return true;
     if (!isStreaming) fallbackReceipts.push(item);
     return false;
   });
-  // Unanswered/failed deliveries remain reachable without inserting ahead of a live reply.
   return [...visible, ...fallbackReceipts];
 }
 
-export function botProcessItems(items: readonly RenderItem[], isStreaming: boolean): RenderItem[] {
-  const projected = simplifyBotRenderItems(items, isStreaming);
+export function botProcessItems(
+  items: readonly RenderItem[],
+  isStreaming: boolean,
+  tailReplyIds?: ReadonlySet<string>,
+): RenderItem[] {
+  const projected = simplifyBotRenderItems(items, isStreaming, undefined, tailReplyIds);
   const addressed = new Set<RenderItem>();
   let sealed = false;
   for (let i = projected.length - 1; i >= 0; i--) {
@@ -111,30 +168,36 @@ export function botProcessItems(items: readonly RenderItem[], isStreaming: boole
       && item.message.assistantPhase !== 'final_answer' && !item.message.explicitDelivery
       && !item.message.sourceGroup && !hasRichAnswer(item.message.content)
       && (item.message.assistantPhase === 'commentary' || (liveItems.has(item))),
-    isRecovery: item => item.type === 'message' && ['agent-switch', 'auto-resume', 'context-rebuild'].includes(item.message.systemCardType ?? ''),
+    isRecovery: item => item.type === 'message' && ['auto-resume', 'context-rebuild'].includes(item.message.systemCardType ?? ''),
     start: renderItemStartMs, end: renderItemEndMs,
     streaming: item => item.type === 'work_group' ? item.isStreaming === true
       : liveItems.has(item),
     create: (children, key, streaming, start, end) => ({ type: 'work_group', teammateJournal: true, key,
-      children: children as WorkGroupChildItem[], isStreaming: streaming,
+      children: collapseLegacyIdleGapCards(children as WorkGroupChildItem[],
+        child => child.type === 'message' ? child.message : undefined), isStreaming: streaming,
       ...(start !== null ? { startedAtMs: start } : {}),
       ...(start !== null && end !== null ? { durationMs: Math.max(0, end - start) } : {}) }),
   });
 }
 
-/** Empty avatar rows never make a fold on their own; unloaded history still does. */
+export function latestSettledAssistantMs(items: readonly RenderItem[]): number {
+  let latest = 0;
+  for (const item of items) {
+    if (item.type !== 'message') continue;
+    const { message } = item;
+    if (message.role !== 'assistant' || message.isStreaming) continue;
+    const stamp = Date.parse(message.createdAt ?? '');
+    if (Number.isFinite(stamp) && stamp > latest) latest = stamp;
+  }
+  return latest;
+}
+
 function hasWorkContent(item: RenderItem): boolean {
   if (item.type === 'work_group') return Boolean(item.deferred) || item.children.some(hasWorkContent);
   if (isProse(item)) return Boolean(item.message.content.trim()) || hasAttachments(item.message);
   return true;
 }
 
-/**
- * Work groups pass through like a normal session, except that a reply the bot
- * deliberately addressed to the user (an earlier background-wake seal, provider
- * final, group delivery or explicit delivery) never hides inside the fold. The
- * group is split around such replies; inner activity groups keep their keys.
- */
 function liftRepliesFromWorkGroup(
   group: WorkGroupItem,
   isReply: (message: ChatMessage) => boolean,
@@ -148,7 +211,6 @@ function liftRepliesFromWorkGroup(
     ? group.startedAtMs + group.durationMs : null;
   const flush = (nextReply: MessageRenderItem | null) => {
     if (pending.length === 0) return;
-    // Deferred history owns loading/retry state on the outer group, even with one inner group.
     if (!group.deferred && pending.length === 1 && pending[0].type === 'work_group') {
       out.push(pending[0]);
     } else {
@@ -163,7 +225,6 @@ function liftRepliesFromWorkGroup(
       const durationMs = start !== null && end !== null && end >= start ? end - start : undefined;
       out.push({
         type: 'work_group',
-        // The first chunk keeps the original key so its expansion memory survives.
         key: chunk === 0 ? group.key : `${group.key}~${pending[0].key}`,
         children: pending,
         isStreaming: group.isStreaming,
@@ -188,12 +249,52 @@ function liftRepliesFromWorkGroup(
   return out;
 }
 
+export function tailReplyClientIds(messages: readonly ChatMessage[]): ReadonlySet<string> {
+  const ids = new Set<string>();
+  let activityAfter = false;
+  let superseded = false;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index]!;
+    const hiddenBefore = message.hiddenThinkingBefore === true;
+    const hiddenAfter = message.hiddenThinkingAfter === true;
+    if (message.role === 'user') {
+      if (isContinuationMessage(message)) {
+        superseded = true;
+      } else if (!isSteerUserRow(message)) {
+        activityAfter = false;
+        superseded = false;
+      }
+      if (hiddenBefore) activityAfter = true;
+      continue;
+    }
+    if (hiddenAfter) {
+      activityAfter = true;
+      continue;
+    }
+    if (message.role === 'thinking' || message.role === 'tool_use' || message.role === 'tool_result') {
+      activityAfter = true;
+      continue;
+    }
+    if (message.role === 'assistant' && !activityAfter && !superseded
+      && !message.parentToolUseId && !message.botPrivateReply && !message.systemCardType
+      && message.content.trim() && !message.failedSamplingAttempt && !message.samplingAttemptPending
+      && !(message.assistantPhase === 'commentary' && !message.explicitDelivery
+        && !hasRichAnswer(message.content))) {
+      ids.add(message.clientId);
+    }
+    if (hiddenBefore) activityAfter = true;
+  }
+  return ids;
+}
+
+function startsNewTurn(message: ChatMessage): boolean {
+  return message.role === 'user' && !isSteerUserRow(message) && !isContinuationMessage(message);
+}
+
 function projectWindow(
   items: readonly RenderItem[],
+  tailReplyIds?: ReadonlySet<string>,
 ): RenderItem[] {
-  // A sealed answer may span several contiguous prose blocks; only the last carries
-  // the seal. groupWorkRuns folds earlier background-wake seals into work groups, so
-  // scan the expanded sequence while tools and thinking still act as boundaries.
   const expanded = expandWorkGroups(items);
   const sealedAnswers = new Set<ChatMessage>();
   let sealedRun = false;
@@ -207,17 +308,39 @@ function projectWindow(
     sealedRun ||= isCompletedAssistantMessage(item.message);
     if (sealedRun) sealedAnswers.add(item.message);
   }
+  const unloadedAfter = new Set<string>();
+  let unknownAfter = false;
+  const scanUnknown = (list: readonly RenderItem[]): void => {
+    for (let index = list.length - 1; index >= 0; index -= 1) {
+      const item = list[index]!;
+      if (item.type === 'message' && startsNewTurn(item.message)) {
+        unknownAfter = false;
+        continue;
+      }
+      if (item.type === 'work_group') {
+        if (item.deferred) {
+          unknownAfter = true;
+          continue;
+        }
+        scanUnknown(item.children);
+        continue;
+      }
+      if (unknownAfter && item.type === 'message' && item.message.role === 'assistant') {
+        unloadedAfter.add(item.message.clientId);
+      }
+    }
+  };
+  scanUnknown(items);
   const isAddressedReply = (message: ChatMessage) => Boolean(message.content.trim())
     && !message.failedSamplingAttempt
     && !(message.assistantPhase === 'commentary' && !message.explicitDelivery && !hasRichAnswer(message.content))
     && (hasRichAnswer(message.content) || message.assistantPhase === 'final_answer' || Boolean(message.sourceGroup)
-      || Boolean(message.explicitDelivery) || isCompletedAssistantMessage(message) || sealedAnswers.has(message));
+      || Boolean(message.explicitDelivery) || isCompletedAssistantMessage(message) || sealedAnswers.has(message)
+      || (tailReplyIds?.has(message.clientId) === true && !unloadedAfter.has(message.clientId)));
   const result: RenderItem[] = [];
   const lifted = items.flatMap((item) => item.type !== 'work_group' ? [item]
     : hasWorkContent(item) ? liftRepliesFromWorkGroup(item, isAddressedReply) : []);
   lifted.forEach((item) => {
-    // Bots never produce change cards; keep them out like before. Thinking is
-    // always folded into a work group by the shared grouping, never top level.
     if (item.type === 'turn_changes') return;
     if (item.type === 'message' && item.message.role === 'thinking') return;
     if (item.type === 'message' && item.message.isSyntheticTrigger) return;
@@ -225,7 +348,6 @@ function projectWindow(
       if (!item.message.content.trim() && !hasAttachments(item.message) && !hasRichAnswer(item.message.content)) return;
       if (item.message.failedSamplingAttempt) return;
     }
-    // Normal task grouping owns progress visibility and completed work folds.
     result.push(item);
   });
   return result;

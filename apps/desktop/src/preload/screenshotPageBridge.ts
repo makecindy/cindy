@@ -2,14 +2,23 @@ import { contextBridge, ipcRenderer } from 'electron';
 
 import { createAppearanceSnapshotBridge } from './appearanceSnapshot';
 import type { LocalThemesResult } from '../shared/local-themes';
+import { DEFAULT_LOCALE, SUPPORTED_LOCALES } from '../shared/locale';
 
-/**
- * 框选浮层与贴图窗口共用的最小 electronAPI: 只够渲染端按主窗口同一份主题、字体与
- * 日志初始化 (见 renderer/region-screenshot-entry.tsx), 没有任何写入或特权能力。
- */
+function readPreferredSystemLocale(): string {
+  try {
+    const value: unknown = ipcRenderer.sendSync('app-locale:get-preferred-system-locale-sync');
+    return typeof value === 'string' && (SUPPORTED_LOCALES as readonly string[]).includes(value)
+      ? value
+      : DEFAULT_LOCALE;
+  } catch {
+    return DEFAULT_LOCALE;
+  }
+}
+
 export function exposeScreenshotPageElectronApi(): void {
   contextBridge.exposeInMainWorld('electronAPI', {
     platform: process.platform,
+    preferredSystemLocale: readPreferredSystemLocale(),
     logToMain: (
       level: 'trace' | 'debug' | 'info' | 'warn' | 'error' | 'fatal',
       scope: string,
@@ -24,8 +33,9 @@ export function exposeScreenshotPageElectronApi(): void {
           return { success: false, error: String(error), themes: [], diagnostics: [] };
         }
       },
+      onChanged: (cb: (payload: LocalThemesResult) => void): (() => void) =>
+        onPayload('local-themes:changed', cb),
     },
-    // 首启亮色门需要这条线索, 否则已登录的暗色用户会看到亮色浮层。
     authHasPersistedSessionHintSync: (): boolean =>
       ipcRenderer.sendSync('auth:has-persisted-session-hint-sync') === true,
   });

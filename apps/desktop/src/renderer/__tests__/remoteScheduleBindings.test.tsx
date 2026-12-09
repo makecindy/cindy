@@ -16,6 +16,7 @@ const { navigate, ensure, localSchedules } = vi.hoisted(() => ({
       status: 'active',
       cronExpr: '* * * * *',
       manual: false,
+      preRunHook: { command: "node gate.mjs 'https://github.com/o/r/pull/7'" },
     },
   ],
 }));
@@ -41,11 +42,16 @@ vi.mock('@/lib/logger', () => ({
   createLogger: () => ({ debug: vi.fn(), warn: vi.fn(), info: vi.fn(), error: vi.fn() }),
 }));
 
-import { useSessionBoundSchedules } from '@/features/scheduler/lib/scheduleSessionBinding';
+import { useActiveFollowUpSessions, useSessionBoundSchedules } from '@/features/scheduler/lib/scheduleSessionBinding';
 import { ScheduleBindingBadge } from '@/features/cc-agent/sidebar/ScheduleBindingBadge';
-import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import {
+  remoteProjectsStore,
+  useRemoteSessionScheduleInfo,
+} from '@/features/device-link/remoteProjectsStore';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { refreshRemoteDeviceSessions } from '@/features/device-link/refreshRemoteSessions';
 import { parseScheduleBindings } from '@/features/scheduler/lib/scheduleBindingIndex';
+import { setCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 
 const binding = (overrides: Partial<ScheduleBinding> = {}): ScheduleBinding => ({
   id: 'remote',
@@ -89,21 +95,23 @@ describe('remote schedule binding badges', () => {
         <Badge deviceId="A" />
       </>,
     );
-    expect(screen.queryByRole('img')).toBeNull();
+    expect(screen.queryByRole('button')).toBeNull();
     expect(ensure).not.toHaveBeenCalled();
     expect(invoke).not.toHaveBeenCalled();
     await act(async () => {
       await refreshRemoteDeviceSessions('A', undefined, { scope: 'schedule' });
     });
-    expect(screen.getAllByRole('img')).toHaveLength(3);
+    expect(screen.getAllByRole('button')).toHaveLength(3);
     expect(
       invoke.mock.calls.filter(([, channel]) => channel === 'maker:schedule:list'),
     ).toHaveLength(1);
     expect(remoteProjectsStore.getSessionScheduleBindings('B', 'task')).toEqual([]);
-    fireEvent.click(screen.getAllByRole('img')[0]);
-    expect(navigate).not.toHaveBeenCalled();
+    window.location.hash = '#/cc-agent/session/task';
+    fireEvent.click(screen.getAllByRole('button')[0]);
+    expect(navigate).toHaveBeenCalledWith('/cc-agent/scheduled?device=A&focus=remote');
+    navigate.mockClear();
     rerender(<Badge deviceId="B" />);
-    expect(screen.queryByRole('img')).toBeNull();
+    expect(screen.queryByRole('button')).toBeNull();
     rerender(<Badge />);
     fireEvent.click(screen.getByRole('button'));
     expect(navigate).toHaveBeenCalledWith('/cc-agent/scheduled?focus=local');
@@ -207,6 +215,24 @@ describe('remote schedule binding badges', () => {
     expect(parseScheduleBindings([{ ...binding(), persistentSession: false }])).toEqual([binding()]);
   });
 
+  it('preserves known schedule source values and omits absent or unknown sources', () => {
+    expect(
+      parseScheduleBindings([
+        { ...binding(), id: 'u', source: 'user' },
+        { ...binding(), id: 'p', source: 'project' },
+        { ...binding(), id: 'b', source: 'bot' },
+        { ...binding(), id: 'legacy' },
+        { ...binding(), id: 'future', source: 'future-kind' },
+      ]),
+    ).toEqual([
+      { ...binding(), id: 'u', source: 'user' },
+      { ...binding(), id: 'p', source: 'project' },
+      { ...binding(), id: 'b', source: 'bot' },
+      { ...binding(), id: 'legacy' },
+      { ...binding(), id: 'future' },
+    ]);
+  });
+
   it.each([
     [{ intervalMs: 600_000 }, 'Every 10 minutes'],
     [{ intervalMs: 1_680_000 }, 'Every 28 minutes'],
@@ -241,4 +267,137 @@ describe('remote schedule binding badges', () => {
       'revoked',
     );
   });
+});
+
+it('updates follow-up grouping when bindings pause, resume, retarget or disappear', () => {
+  seed('A');
+  seed('B');
+  const sessions = [
+    { id: 'task' },
+    { id: 'task', deviceLinkDeviceId: 'A' },
+    { id: 'task', deviceLinkDeviceId: 'B' },
+  ];
+  function Following() {
+    const active = useActiveFollowUpSessions(sessions);
+    return <div data-testid="following">{sessions.filter((s) => active.has(s)).map((s) => s.deviceLinkDeviceId ?? 'local').join(',')}</div>;
+  }
+  render(<Following />);
+  expect(screen.getByTestId('following').textContent).toBe('local');
+  act(() => remoteProjectsStore.setDeviceScheduleBindings('A', parseScheduleBindings([binding()])));
+  expect(screen.getByTestId('following').textContent).toBe('local,A');
+  expect(parseScheduleBindings([{ ...binding(), followsPr: 'yes' }])).toEqual([binding()]);
+  act(() => remoteProjectsStore.setDeviceScheduleBindings('A', [binding(), binding({ id: 'paused', status: 'paused' })]));
+  expect(screen.getByTestId('following').textContent).toBe('local,A');
+  act(() => remoteProjectsStore.setDeviceScheduleBindings('A', [binding({ status: 'paused' })]));
+  expect(screen.getByTestId('following').textContent).toBe('local');
+  act(() => remoteProjectsStore.setDeviceScheduleBindings('A', [binding()]));
+  expect(screen.getByTestId('following').textContent).toBe('local,A');
+  act(() => remoteProjectsStore.setDeviceScheduleBindings('A', [binding({ targetSessionId: 'other' })]));
+  expect(screen.getByTestId('following').textContent).toBe('local');
+  act(() => remoteProjectsStore.setDeviceScheduleBindings('B', [binding()]));
+  expect(screen.getByTestId('following').textContent).toBe('local,B');
+  act(() => remoteProjectsStore.removeDevice('B'));
+  expect(screen.getByTestId('following').textContent).toBe('local');
+});
+
+it('marks an Orca Lead as following when its active local or remote Worker has an active automation', () => {
+  setCurrentAuthDeviceId('self-mac');
+  try {
+    const leadA = { id: 'lead-a', status: 'active', orcaRole: 'lead', deviceLinkDeviceId: 'A' } as Session;
+    const leadLocal = { id: 'lead-local', status: 'active', orcaRole: 'lead' } as Session;
+    const workerOnA = {
+      id: 'worker-a',
+      status: 'active',
+      orcaRole: 'worker',
+      orcaLeadSessionId: 'lead-a',
+      deviceLinkDeviceId: 'A',
+    } as Session;
+    const remoteWorkerOnB = {
+      id: 'worker-b',
+      status: 'active',
+      deviceLinkDeviceId: 'B',
+      orcaRemoteLead: {
+        leadDeviceId: 'self-mac',
+        leadDeviceName: 'Self',
+        leadSessionId: 'lead-local',
+        leadTitle: 'Local Lead',
+        workerLabel: 'relay',
+      },
+    } as Session;
+    remoteProjectsStore.setDeviceSessions('A', 'A', [leadA, workerOnA]);
+    remoteProjectsStore.setDeviceSessions('B', 'B', [remoteWorkerOnB]);
+    const sessions = [leadA, leadLocal];
+    function Following() {
+      const active = useActiveFollowUpSessions(sessions);
+      return <div data-testid="orca-following">{sessions.filter((s) => active.has(s)).map((s) => s.id).join(',')}</div>;
+    }
+    render(<Following />);
+    expect(screen.getByTestId('orca-following').textContent).toBe('');
+    act(() => remoteProjectsStore.setDeviceScheduleBindings('A', [binding({ id: 's-a', targetSessionId: 'worker-a' })]));
+    expect(screen.getByTestId('orca-following').textContent).toBe('lead-a');
+    act(() => remoteProjectsStore.setDeviceScheduleBindings('B', [binding({ id: 's-b', targetSessionId: 'worker-b' })]));
+    expect(screen.getByTestId('orca-following').textContent).toBe('lead-a,lead-local');
+    act(() => remoteProjectsStore.setDeviceScheduleBindings('A', [binding({ id: 's-a', targetSessionId: 'worker-a', status: 'paused' })]));
+    expect(screen.getByTestId('orca-following').textContent).toBe('lead-local');
+  } finally {
+    cleanup();
+    setCurrentAuthDeviceId(null);
+  }
+});
+
+it('keeps useRemoteSessionScheduleInfo snapshot referentially stable after optimistic schedule run reads', () => {
+  setDataOwnerGeneration('acct-sched-stable', 1);
+  seed('A');
+  const read = remoteProjectsStore.beginDeviceScheduleIndexRead('A');
+  read.commit(new Map([
+    ['sched-sess', {
+      scheduleId: 'sched-1',
+      scheduleName: 'Daily',
+      unreadRunIds: ['run-1', 'run-2'],
+      hasUnreadRun: true,
+      unreadFailedRunIds: ['run-1'],
+      hasUnreadFailedRun: true,
+      latestUnreadFailedRunId: 'run-1',
+    }],
+  ]));
+  read.release();
+
+  let renders = 0;
+  function Probe() {
+    renders += 1;
+    const info = useRemoteSessionScheduleInfo('sched-sess', 'A');
+    return <div data-testid="sched-unread">{info?.unreadRunIds.join(',') ?? 'none'}</div>;
+  }
+
+  try {
+    render(<Probe />);
+    expect(screen.getByTestId('sched-unread').textContent).toBe('run-1,run-2');
+
+    act(() => {
+      remoteProjectsStore.markScheduleRunsReadOptimistically('A', ['run-1'], { pendingReplay: true });
+    });
+
+    expect(screen.getByTestId('sched-unread').textContent).toBe('run-2');
+    const first = remoteProjectsStore.getSessionScheduleInfo('sched-sess', 'A');
+    const second = remoteProjectsStore.getSessionScheduleInfo('sched-sess', 'A');
+    expect(Object.is(first, second)).toBe(true);
+    expect(first?.hasUnreadFailedRun).toBe(false);
+    expect(renders).toBeLessThan(10);
+
+    const rendersBeforeRefresh = renders;
+    act(() => {
+      remoteProjectsStore.setDeviceSessions('A', 'A', [{ id: 'other-sess', status: 'active' } as Session]);
+    });
+    expect(Object.is(first, remoteProjectsStore.getSessionScheduleInfo('sched-sess', 'A'))).toBe(true);
+    expect(renders).toBe(rendersBeforeRefresh);
+
+    act(() => {
+      remoteProjectsStore.revertScheduleRunRead('A', 'run-1');
+    });
+    expect(screen.getByTestId('sched-unread').textContent).toBe('run-1,run-2');
+    const reverted = remoteProjectsStore.getSessionScheduleInfo('sched-sess', 'A');
+    expect(Object.is(reverted, remoteProjectsStore.getSessionScheduleInfo('sched-sess', 'A'))).toBe(true);
+  } finally {
+    remoteProjectsStore.resetScheduleRunReadQueueForTests();
+  }
 });

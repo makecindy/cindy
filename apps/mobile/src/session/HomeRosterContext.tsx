@@ -1,4 +1,4 @@
-import { createContext, useContext, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useId, useLayoutEffect, useMemo, useState, type ReactNode } from 'react';
 import { useIsFocused } from 'expo-router';
 import { RemoteSessionStoreSubscriptionGate } from './remoteSessionStore';
 import { useTeammateRoster } from './useTeammateRoster';
@@ -8,18 +8,52 @@ const RosterContext = createContext<{
   roster: ReturnType<typeof useTeammateRoster>; groups: ReturnType<typeof useBotGroupRoster>;
 } | null>(null);
 
-/** One teammate and group-chat roster for the home, read while the home is in front. */
+const ReadersContext = createContext<((owner: string, active: boolean) => void) | null>(null);
+
+export function HomeRosterStoreProvider({ children }: { children: ReactNode }) {
+  const [readers, setReaders] = useState<ReadonlySet<string>>(() => new Set());
+  const setReader = useCallback((owner: string, active: boolean) => {
+    setReaders(old => {
+      if (old.has(owner) === active) return old;
+      const next = new Set(old);
+      if (active) next.add(owner); else next.delete(owner);
+      return next;
+    });
+  }, []);
+  const enabled = readers.size > 0;
+  return <ReadersContext.Provider value={setReader}>
+    <HomeRosterContent enabled={enabled}>{children}</HomeRosterContent>
+  </ReadersContext.Provider>;
+}
+
 export function HomeRosterProvider({ children }: { children: ReactNode }) {
   const focused = useIsFocused();
+  const setReader = useContext(ReadersContext);
+  const owner = useId();
+  useLayoutEffect(() => {
+    setReader?.(owner, focused);
+    return () => setReader?.(owner, false);
+  }, [setReader, owner, focused]);
+  if (setReader) return children;
   return <RemoteSessionStoreSubscriptionGate enabled={focused}>
-    <HomeRosterContent>{children}</HomeRosterContent>
+    <HomeRosterContent enabled={focused}>{children}</HomeRosterContent>
   </RemoteSessionStoreSubscriptionGate>;
 }
 
-function HomeRosterContent({ children }: { children: ReactNode }) {
-  const focused = useIsFocused();
-  const roster = useTeammateRoster(focused);
-  const groups = useBotGroupRoster(roster.groupTargets, focused);
-  return <RosterContext.Provider value={{ roster, groups }}>{children}</RosterContext.Provider>;
+function HomeRosterContent({ children, enabled }: { children: ReactNode; enabled: boolean }) {
+  const roster = useTeammateRoster(enabled);
+  const groups = useBotGroupRoster(roster.groupTargets, enabled);
+  const value = useMemo(() => ({ roster, groups }), [roster, groups]);
+  return <RosterContext.Provider value={value}>{children}</RosterContext.Provider>;
 }
 export const useHomeRoster = () => useContext(RosterContext);
+
+export function useHomeRosterReader(active: boolean) {
+  const setReader = useContext(ReadersContext);
+  const owner = useId();
+  useLayoutEffect(() => {
+    setReader?.(owner, active);
+    return () => setReader?.(owner, false);
+  }, [setReader, owner, active]);
+  return useContext(RosterContext);
+}

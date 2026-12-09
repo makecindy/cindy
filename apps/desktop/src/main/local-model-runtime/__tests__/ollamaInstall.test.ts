@@ -1,5 +1,4 @@
-import { access } from 'node:fs/promises';
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -11,6 +10,7 @@ import {
   resolveOfficialSidecarAsset,
 } from '../ollamaInstall.js';
 import { OLLAMA_GITHUB_API_LATEST } from '../ollamaRelease.js';
+import { DownloadError } from '../../downloader/index.js';
 import { findOllamaBinary } from '../ollamaSidecar.js';
 
 describe('installOfficialSidecar', () => {
@@ -41,6 +41,42 @@ describe('installOfficialSidecar', () => {
     await expect(
       access(path.join(dir, 'ollama-runtime', 'downloads', 'ollama-darwin.tgz')),
     ).rejects.toThrow();
+  });
+
+  it('reports retries, verifying and unpacking in the standard download progress', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'ollama-install-'));
+    const seen: Array<{ phase: string; download?: { phase: string; retryReason?: string } }> = [];
+    await installOfficialSidecar(dir, {
+      platform: 'darwin',
+      resolve: async () => ({
+        version: '0.32.14',
+        url: 'https://github.com/ollama/ollama/releases/download/v0.32.14/ollama-darwin.tgz',
+        sha256: 'ab'.repeat(32),
+        sizeBytes: 100,
+        assetName: 'ollama-darwin.tgz',
+      }),
+      download: async (_asset, _target, opts) => {
+        opts?.onProgress?.(40, 100, 10);
+        opts?.onRetry?.({
+          attempt: 2,
+          delayMs: 1,
+          cause: new DownloadError('TIMEOUT', 'slow', undefined, undefined, 'slow'),
+        });
+        opts?.onProgress?.(100, 100, 10);
+        opts?.onVerifying?.();
+      },
+      extract: async () => path.join(dir, 'ollama'),
+      onProgress: (progress) => seen.push(progress),
+    });
+    expect(seen.map((p) => [p.phase, p.download?.phase])).toEqual([
+      ['resolving', 'preparing'],
+      ['downloading', 'downloading'],
+      ['downloading', 'retrying'],
+      ['downloading', 'downloading'],
+      ['verifying', 'verifying'],
+      ['extracting', 'installing'],
+    ]);
+    expect(seen[2]!.download?.retryReason).toBe('slow');
   });
 
   it('removes a leftover archive after a failed extract', async () => {

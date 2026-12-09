@@ -1,29 +1,33 @@
 import { useState } from "react";
 import { View, useWindowDimensions } from "react-native";
 import { Host, HStack, Image, Text, VStack, Button } from "@expo/ui/swift-ui";
-import { background, buttonStyle, clipShape, controlSize, disabled, fixedSize, font, foregroundStyle, frame, onGeometryChange, padding } from "@expo/ui/swift-ui/modifiers";
+import { background, buttonStyle, clipShape, contentShape, controlSize, disabled, fixedSize, font, foregroundStyle, frame, onGeometryChange, padding, shapes } from "@expo/ui/swift-ui/modifiers";
 import { iconSize, radius, spacing, useTheme } from "@/theme";
 import type { PluginNoticeProps } from "./PluginNotice";
 
-/** A compact status strip; SwiftUI owns label and button layout. */
-export function PluginNativeNotice({ title, detail, icon = "info", testID, actions, unavailable, compact = false }: PluginNoticeProps) {
+export function PluginNativeNotice({ title, detail, icon = "info", testID, actions, unavailable, compact = false, onPress }: PluginNoticeProps) {
   const { colors } = useTheme();
   const { width, fontScale } = useWindowDimensions();
   const [measuredWidth, setMeasuredWidth] = useState(0);
   const availableWidth = measuredWidth || width - (spacing.lg + spacing.xs) * 2;
-  // Keep native button labels intact on narrow screens and with larger accessibility text.
   const stackedActions = (actions?.length ?? 0) > 1 || (!unavailable && !!detail) || availableWidth < 340 || fontScale > 1.2;
   const systemImage = icon === "offline" ? "desktopcomputer.trianglebadge.exclamationmark" : icon === "warning" ? "exclamationmark.circle" : "info.circle";
-  const buttons = actions?.map((action) => <Button
+  const buttons = onPress ? actions?.map((action) => <Text key={action.label} testID={action.testID}
+    modifiers={[font({ textStyle: "subheadline", weight: "semibold" }), foregroundStyle(colors.textPrimary),
+      fixedSize({ horizontal: false, vertical: true })]}>{action.label}</Text>)
+    : actions?.map((action) => <Button
     key={action.label} label={action.label} testID={action.testID} onPress={action.onPress}
-    modifiers={[buttonStyle("bordered"), controlSize("small"), fixedSize({ horizontal: true, vertical: false }), frame({ minHeight: 44 }), disabled(Boolean(action.disabled))]}
+    modifiers={[buttonStyle("bordered"), controlSize("small"),
+      fixedSize(stackedActions ? { horizontal: false, vertical: true } : { horizontal: true, vertical: false }),
+      frame({ minHeight: 44 }), disabled(Boolean(action.disabled))]}
   />);
-  return <VStack testID={testID} alignment="leading" spacing={spacing.sm}
+  const notice = <VStack testID={onPress ? (testID ? testID + ".label" : undefined) : testID} alignment="leading" spacing={spacing.sm}
     modifiers={[
       padding({ horizontal: compact ? 0 : spacing.md, vertical: spacing.xs }),
       frame({ minHeight: 48, maxWidth: Infinity, alignment: "leading" }),
       ...(compact ? [] : [background(colors.surfaceChip), clipShape("roundedRectangle", radius.container)]),
       onGeometryChange(({ width: nextWidth }) => setMeasuredWidth((previous) => previous === nextWidth ? previous : nextWidth)),
+      ...(onPress ? [contentShape(shapes.rectangle())] : []),
     ]}>
     <HStack alignment={stackedActions ? "top" : "center"} spacing={spacing.sm}>
       <VStack modifiers={[frame({ width: iconSize.md, alignment: "top" })]}>
@@ -37,6 +41,9 @@ export function PluginNativeNotice({ title, detail, icon = "info", testID, actio
       {!stackedActions ? buttons : null}
     </HStack>
   </VStack>;
+  return onPress ? <Button testID={testID} onPress={onPress} modifiers={[buttonStyle("plain"), frame({ maxWidth: Infinity, alignment: "leading" })]}>
+    {notice}
+  </Button> : notice;
 }
 export function PluginNotice(props: PluginNoticeProps) {
   const { mode } = useTheme();

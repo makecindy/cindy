@@ -1,29 +1,6 @@
-/**
- * main 进程统一的服务端 API 客户端。
- *
- * - 复用 `authManager.getAccessToken()` 自动注入 Bearer Authorization
- * - 可恢复的 401 自动 refresh 一次再重试
- * - `ACCOUNT_UNAVAILABLE` 或刷新后仍被 401 拒绝时执行完整本地退登
- * - `baseUrl` **必传**:老主 server(apiBaseUrl)2026-07-18 退役后没有"默认
- *   业务 server"了,每个调用方显式指向自己的独立服务(device-link relay /
- *   model-access / oauth-broker / github-server / skillhub-server ...)。
- */
-
-import { net } from 'electron';
 import { retryAfterDeadline } from '@cindy/auth-client';
-import * as authManager from './authManager';
-import { getResolvedMainLocale } from './i18n.js';
-
-import { createLogger } from './logger';
-import { requestErrorMessage } from './requestErrorMessage';
-
-const log = createLogger('serverApiClient');
-
-function redactedLogPath(apiPath: string): string {
-  const pathname = apiPath.split(/[?#]/, 1)[0];
-  const segments = pathname.split('/').filter(Boolean).slice(0, 3);
-  return segments.length > 0 ? `/${segments.join('/')}` : '/';
-}
+import { requestErrorMessage } from './requestErrorMessage.js';
+import type { createLogger } from './logger.js';
 
 export class ServerApiError extends Error {
   constructor(
@@ -31,58 +8,66 @@ export class ServerApiError extends Error {
     public readonly statusCode: number,
     message: string,
     public readonly retryAt?: number,
+    public readonly servedBaseUrl?: string,
   ) {
     super(message);
     this.name = 'ServerApiError';
   }
 }
 
+export class RequestNotSentError extends Error {
+  readonly code = 'REQUEST_NOT_SENT';
+  constructor(cause?: unknown) {
+    super('Request was rejected before dispatch');
+    this.name = 'RequestNotSentError';
+    this.cause = cause;
+  }
+}
+
 export interface ApiFetchOptions {
   method?: string;
   body?: unknown;
-  /** 每次实际请求前重建 body；401 refresh 重试时会再次调用，优先于静态 body。 */
   bodyFactory?: () => unknown;
   headers?: Record<string, string>;
   cache?: RequestCache;
-  /** 显式传 token；不传则取 authManager.getAccessToken()。 */
+  redirect?: RequestRedirect;
   token?: string | null;
-  /**
-   * 完整的 Authorization 头(如自建中转的 `CindyRelay <凭证>`)。提供时不注入 Cindy 账号
-   * token,调用方还应同时设置 skipAutoRefresh / skipSessionInvalidation,避免对方的 401
-   * 牵连官方登录态。
-   */
   authorization?: string;
-  /** 跳过 401 自动 refresh（避免无限循环；refresh 自身调用时禁用）。 */
   skipAutoRefresh?: boolean;
-  /** Fixed-identity teardown requests must not invalidate a newer active account. */
   skipSessionInvalidation?: boolean;
-  /**
-   * 目标服务 base URL(必传;来自 clientEndpoints 的对应字段或注入方)。
-   * 区域相关服务必须传 resolver：401 refresh 可能切换登录区域，重试前要重新
-   * 读取端点，不能把新区域 token 发到首次请求的旧区域。
-   */
   baseUrl: string | (() => string);
-  /** Abort the request after this many milliseconds; 0 disables the deadline. */
+  beforeHop?: (resolvedBaseUrl: string) => void;
+  prepareHop?: () => Promise<void> | void;
+  beforeDispatch?: () => void;
+  onRetryAfter?: (retryAt: number, servedBaseUrl: string, statusCode?: number) => void;
   timeoutMs?: number;
-  /** Caller lifetime/deadline, including waiting for shared login refresh and retry. */
   signal?: AbortSignal;
-  /** Keep upstream response/network details out of local logs for sensitive flows. */
   redactErrorDetails?: boolean;
-  /**
-   * 日志里代替真实 path 的**路由模板**。`redactedLogPath` 只按前缀保留固定段数,对
-   * `/collection/<id>` 这类「ID 就在浅层」的路径挡不住(如 `/api/plugins/<pluginId>` 的 id
-   * 是第 3 段,会外泄用户装的第三方插件身份)。这类调用方**必须**传一个不含身份/入参的模板
-   * （如 `/api/plugins`），日志一律用它,不用真实 path（2026-08-06 review）。
-   */
   logLabel?: string;
-  /**
-   * Upstream business codes that may cross a redacted boundary. Messages and
-   * response bodies remain hidden; every code must be explicitly allowlisted
-   * by the caller. These codes are also safe to include in redacted logs.
-   */
   allowedRedactedErrorCodes?: readonly string[];
-  /** Expected compatibility responses still throw, but log at debug instead of warn. */
   expectedErrors?: readonly { status: number; code?: string }[];
+  transientGatewayRetries?: 0 | 1;
+}
+
+export interface ServerApiClientPorts {
+  fetch: typeof globalThis.fetch;
+  locale(): string;
+  auth: Pick<typeof import('./authManager.js'), 'getAccessToken' | 'refresh' | 'invalidateSession'>;
+  log: Pick<ReturnType<typeof createLogger>, 'debug' | 'warn' | 'error'>;
+  random?: () => number;
+}
+
+const TRANSIENT_RETRY_MIN_DELAY_MS = 200;
+const TRANSIENT_RETRY_JITTER_MS = 400;
+const TRANSIENT_RETRY_MIN_REMAINING_MS = 500;
+
+export function createServerApiClient(ports: ServerApiClientPorts) {
+const { log } = ports;
+const random = ports.random ?? Math.random;
+function redactedLogPath(apiPath: string): string {
+  const pathname = apiPath.split(/[?#]/, 1)[0];
+  const segments = pathname.split('/').filter(Boolean).slice(0, 3);
+  return segments.length > 0 ? `/${segments.join('/')}` : '/';
 }
 
 interface RawResponse<T> {
@@ -90,53 +75,159 @@ interface RawResponse<T> {
   status: number;
   data: T | null;
   retryAt?: number;
+  servedBaseUrl: string;
+  sentAuthorization: boolean;
+}
+
+function attachAbortMetadata(
+  signal: AbortSignal | undefined,
+  retryAt: number | undefined,
+  servedBaseUrl: string | undefined,
+  httpStatus: number | undefined,
+): void {
+  if (!signal?.aborted) return;
+  const reason = signal.reason;
+  if (reason === null || typeof reason !== 'object') return;
+  try {
+    if (retryAt !== undefined) Object.assign(reason, { retryAt });
+    if (servedBaseUrl !== undefined) Object.assign(reason, { servedBaseUrl });
+    if (httpStatus !== undefined) Object.assign(reason, { httpStatus });
+  } catch {
+  }
+}
+
+function raceWithAbort<T>(
+  promise: Promise<T>,
+  signal: AbortSignal | undefined,
+  onAbort?: () => void,
+): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    void promise.catch(() => undefined);
+    onAbort?.();
+    return Promise.reject(signal.reason ?? new DOMException('This operation was aborted', 'AbortError'));
+  }
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const abort = () => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener('abort', abort);
+      onAbort?.();
+      reject(signal.reason ?? new DOMException('This operation was aborted', 'AbortError'));
+    };
+    signal.addEventListener('abort', abort, { once: true });
+    promise.then(value => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener('abort', abort);
+      resolve(value);
+    }, error => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener('abort', abort);
+      reject(error);
+    });
+  });
 }
 
 async function rawFetch<T>(apiPath: string, opts: ApiFetchOptions): Promise<RawResponse<T>> {
   opts.signal?.throwIfAborted();
+  if (opts.prepareHop) {
+    await opts.prepareHop();
+    opts.signal?.throwIfAborted();
+  }
   const baseUrl = typeof opts.baseUrl === 'function' ? opts.baseUrl() : opts.baseUrl;
+  opts.beforeHop?.(baseUrl);
   const url = baseUrl + apiPath;
   const method = opts.method ?? 'GET';
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
-    'Accept-Language': getResolvedMainLocale(),
+    'Accept-Language': ports.locale(),
     ...(opts.headers ?? {}),
   };
   if (opts.authorization !== undefined) {
     headers['Authorization'] = opts.authorization;
   } else {
-    const token = opts.token !== undefined ? opts.token : authManager.getAccessToken();
+    const token = opts.token !== undefined ? opts.token : ports.auth.getAccessToken();
     if (token) {
       headers['Authorization'] = 'Bearer ' + token;
     }
   }
+  const sentAuthorization = Object.entries(headers).some(
+    ([key, value]) => key.toLowerCase() === 'authorization' && value.length > 0,
+  );
   const timeoutMs = opts.timeoutMs ?? 0;
   const controller = timeoutMs > 0 || opts.signal ? new AbortController() : null;
   const abort = () => controller?.abort(opts.signal?.reason);
   opts.signal?.addEventListener('abort', abort, { once: true });
   const timeoutId = controller && timeoutMs > 0 ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  let responseRetryAt: number | undefined;
+  let responseStatus: number | undefined;
   try {
     const body = opts.bodyFactory ? opts.bodyFactory() : opts.body;
-    const response = await net.fetch(url, {
+    const fetchPromise = ports.fetch(url, {
       method,
       headers,
       cache: opts.cache,
+      ...(opts.redirect ? { redirect: opts.redirect } : {}),
       body: body !== undefined ? JSON.stringify(body) : undefined,
       signal: controller?.signal,
+      ...(opts.beforeDispatch ? { beforeDispatch: opts.beforeDispatch } : {}),
+    } as RequestInit & { beforeDispatch?: () => void });
+    const response = await raceWithAbort(fetchPromise, controller?.signal, () => {
+      void fetchPromise.then(res => res.body?.cancel().catch(() => undefined), () => undefined);
     });
+    const retryAt =
+      response.status === 429 || response.status === 503
+        ? retryAfterDeadline(response)
+        : undefined;
+    responseRetryAt = retryAt;
+    responseStatus = response.ok ? undefined : response.status;
+    if (retryAt !== undefined) {
+      try {
+        opts.onRetryAfter?.(retryAt, baseUrl, response.status);
+      } catch {
+        log.warn('rate limit observer failed', opts.logLabel ?? redactedLogPath(apiPath));
+      }
+    }
     let data: T | null = null;
     try {
-      data = (await response.json()) as T;
+      data = response.status === 204 ? undefined as T : (await raceWithAbort(response.json(), controller?.signal, () => {
+        void response.body?.cancel().catch(() => undefined);
+      })) as T;
     } catch (error) {
+      attachAbortMetadata(opts.signal, responseRetryAt, baseUrl, responseStatus);
       opts.signal?.throwIfAborted();
+      if (controller?.signal.aborted) {
+        if (responseStatus !== undefined) {
+          return {
+            ok: false,
+            status: responseStatus,
+            data: null,
+            retryAt,
+            servedBaseUrl: baseUrl,
+            sentAuthorization,
+          };
+        }
+        throw error;
+      }
       log.warn('response read failed', opts.logLabel ?? redactedLogPath(apiPath),
         { status: response.status },
         opts.redactErrorDetails || opts.logLabel ? '[response details hidden]' : requestErrorMessage(error));
       data = null;
     }
-    return { ok: response.ok, status: response.status, data,
-      retryAt: response.status === 429 ? retryAfterDeadline(response) : undefined };
+    return {
+      ok: response.ok,
+      status: response.status,
+      data,
+      retryAt,
+      servedBaseUrl: baseUrl,
+      sentAuthorization,
+    };
   } catch (err) {
+    if (err instanceof RequestNotSentError) throw err;
+    attachAbortMetadata(opts.signal, responseRetryAt, baseUrl, responseStatus);
     opts.signal?.throwIfAborted();
     if (opts.redactErrorDetails) {
       log.error(
@@ -147,14 +238,20 @@ async function rawFetch<T>(apiPath: string, opts: ApiFetchOptions): Promise<RawR
     } else {
       log.error('fetch failed', opts.logLabel ?? apiPath, requestErrorMessage(err));
     }
-    return { ok: false, status: 0, data: null };
+    return {
+      ok: false,
+      status: 0,
+      data: null,
+      retryAt: responseRetryAt,
+      servedBaseUrl: baseUrl,
+      sentAuthorization,
+    };
   } finally {
     if (timeoutId !== null) clearTimeout(timeoutId);
     opts.signal?.removeEventListener('abort', abort);
   }
 }
 
-/** Cancel only this waiter; another request may still need the shared refresh. */
 function waitForRefresh(refresh: Promise<boolean>, signal?: AbortSignal): Promise<boolean> {
   if (!signal) return refresh;
   return new Promise((resolve, reject) => {
@@ -172,30 +269,102 @@ function waitForRefresh(refresh: Promise<boolean>, signal?: AbortSignal): Promis
   });
 }
 
-/**
- * 高层 API：成功 → 返回 data；失败 → throw ServerApiError。
- * 可恢复的 401 自动 refresh 一次再重试（除非 `skipAutoRefresh`）。
- */
-export async function serverApiFetch<T>(apiPath: string, opts: ApiFetchOptions): Promise<T> {
+function waitWithAbort(delayMs: number, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
+  if (delayMs <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const abort = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', abort);
+      reject(signal!.reason);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', abort);
+      resolve();
+    }, delayMs);
+    timer.unref?.();
+    signal?.addEventListener('abort', abort, { once: true });
+  });
+}
+
+function isTransientGatewayResponse<T>(result: RawResponse<T>): boolean {
+  if (result.ok) return false;
+  if (result.status === 502 || result.status === 504) return true;
+  return result.status === 503 && readErrorCode(result.data) === null;
+}
+
+async function serverApiFetch<T>(apiPath: string, opts: ApiFetchOptions): Promise<T> {
+  const maxTransientRetries = Math.min(1, Math.max(0, Math.floor(opts.transientGatewayRetries ?? 0)));
+  const totalTimeoutMs = opts.timeoutMs ?? 0;
+  const deadlineAt = totalTimeoutMs > 0 ? Date.now() + totalTimeoutMs : undefined;
+  const remainingTimeoutMs = () => (deadlineAt !== undefined ? Math.max(0, deadlineAt - Date.now()) : 0);
+  const hopOpts = (): ApiFetchOptions => (
+    deadlineAt !== undefined ? { ...opts, timeoutMs: Math.max(1, remainingTimeoutMs()) } : opts
+  );
+
   let result = await rawFetch<T>(apiPath, opts);
   opts.signal?.throwIfAborted();
   let refreshedAndRetried = false;
-  const firstCode = readErrorCode(result.data) ?? statusToCode(result.status);
+  let transientRetriesUsed = 0;
 
-  if (
-    result.status === 401 &&
-    !opts.skipAutoRefresh &&
-    firstCode !== 'ACCOUNT_UNAVAILABLE' &&
-    isRefreshableUnauthorizedCode(firstCode)
-  ) {
-    opts.signal?.throwIfAborted();
-    const refreshed = await waitForRefresh(authManager.refresh({ serverRejectedToken: true }), opts.signal);
-    opts.signal?.throwIfAborted();
-    if (refreshed) {
-      refreshedAndRetried = true;
-      result = await rawFetch<T>(apiPath, opts);
+  for (;;) {
+    const currentCode = readErrorCode(result.data) ?? statusToCode(result.status);
+    if (
+      !refreshedAndRetried &&
+      result.status === 401 &&
+      result.sentAuthorization &&
+      !opts.skipAutoRefresh &&
+      currentCode !== 'ACCOUNT_UNAVAILABLE' &&
+      isRefreshableUnauthorizedCode(currentCode)
+    ) {
       opts.signal?.throwIfAborted();
+      const refreshed = await waitForRefresh(ports.auth.refresh({ serverRejectedToken: true }), opts.signal);
+      opts.signal?.throwIfAborted();
+      if (refreshed) {
+        if (maxTransientRetries > 0 && deadlineAt !== undefined && remainingTimeoutMs() <= 0) {
+          result = {
+            ok: false,
+            status: 0,
+            data: null,
+            servedBaseUrl: result.servedBaseUrl,
+            sentAuthorization: result.sentAuthorization,
+          };
+          break;
+        }
+        refreshedAndRetried = true;
+        result = await rawFetch<T>(apiPath, maxTransientRetries > 0 ? hopOpts() : opts);
+        opts.signal?.throwIfAborted();
+        continue;
+      }
+      break;
     }
+
+    if (transientRetriesUsed < maxTransientRetries && isTransientGatewayResponse(result)) {
+      opts.signal?.throwIfAborted();
+      if (typeof opts.baseUrl === 'function') opts.baseUrl();
+      const delayMs = TRANSIENT_RETRY_MIN_DELAY_MS + Math.floor(random() * TRANSIENT_RETRY_JITTER_MS);
+      if (deadlineAt !== undefined && remainingTimeoutMs() < delayMs + TRANSIENT_RETRY_MIN_REMAINING_MS) {
+        break;
+      }
+      transientRetriesUsed++;
+      log.debug(
+        'serverApiFetch.transient_retry',
+        'path=' + (opts.logLabel ?? redactedLogPath(apiPath)),
+        'method=' + (opts.method ?? 'GET'),
+        'status=' + result.status,
+        'delayMs=' + delayMs,
+      );
+      await waitWithAbort(delayMs, opts.signal);
+      opts.signal?.throwIfAborted();
+      if (deadlineAt !== undefined && remainingTimeoutMs() < TRANSIENT_RETRY_MIN_REMAINING_MS) {
+        break;
+      }
+      result = await rawFetch<T>(apiPath, hopOpts());
+      opts.signal?.throwIfAborted();
+      continue;
+    }
+
+    break;
   }
 
   if (!result.ok) {
@@ -210,14 +379,12 @@ export async function serverApiFetch<T>(apiPath: string, opts: ApiFetchOptions):
       (errCode === 'ACCOUNT_UNAVAILABLE' ||
         (refreshedAndRetried && isRefreshableUnauthorizedCode(errCode)))
     ) {
-      void authManager.invalidateSession(
+      void ports.auth.invalidateSession(
         errCode === 'ACCOUNT_UNAVAILABLE'
           ? 'account-unavailable'
           : 'resource-unauthorized-after-refresh',
       );
     }
-    // 网络异常 rawFetch 已 log;这里补 not-ok 响应(401/5xx 等)的日志,
-    // 否则上层 catch 一吞,排查调用链时完全看不到原因。
     const expected = opts.expectedErrors?.some(({ status, code }) =>
       result.status === status && (code === undefined || code === errCode));
     const logNotOk = expected ? log.debug.bind(log) : log.warn.bind(log);
@@ -230,9 +397,6 @@ export async function serverApiFetch<T>(apiPath: string, opts: ApiFetchOptions):
         'code=' + publicCode,
       );
     } else {
-      // logLabel 表示 path 里带身份;上游 `msg` 同样可能回显身份(如「skill <name> not found」),
-      // 设了 logLabel 就一并不记 msg。注意这只影响**日志**;抛给调用方的 ServerApiError 仍带真实
-      // code/message(SkillHub 依赖 err.code 做 VERSION_RACE 等分支,不能动)。
       const fields = [
         'serverApiFetch.not_ok',
         'path=' + (opts.logLabel ?? apiPath),
@@ -248,6 +412,7 @@ export async function serverApiFetch<T>(apiPath: string, opts: ApiFetchOptions):
       result.status,
       opts.redactErrorDetails ? `请求失败 (${result.status})` : errMsg,
       result.retryAt,
+      result.servedBaseUrl,
     );
   }
   if (result.data === null) {
@@ -282,4 +447,7 @@ function statusToCode(status: number): string {
   if (status === 429) return 'RATE_LIMITED';
   if (status >= 500) return 'INTERNAL_ERROR';
   return `HTTP_${status}`;
+}
+
+return serverApiFetch;
 }

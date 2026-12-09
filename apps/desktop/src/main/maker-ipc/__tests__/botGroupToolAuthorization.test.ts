@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { authorizeGroupTool, registerGroupToolAuthority, GroupToolAuthorizationError } from '../botGroupToolAuthorization.js';
-import { setMainLocale } from '../../i18n.js';
+import { setMainLocale } from '../../i18n.desktop.js';
 
 const releases: Array<() => void> = [];
 afterEach(() => { releases.splice(0).forEach(release => release()); setMainLocale('en'); });
@@ -40,7 +40,7 @@ describe('live group tool authority', () => {
     live = false; expect(authority.assertCurrent).toThrow();
     live = true; revoked = true;
     await expect(authority.refresh()).rejects.toThrow();
-    revoked = false; // Failed validation cannot revive the old execution.
+    revoked = false;
     await expect(authorizeGroupTool('lane', 'bot', 'owner-action')).rejects.toThrow();
   });
   it('cannot refresh an old operation using a replacement execution for the same lane', async () => {
@@ -67,8 +67,6 @@ describe('live group tool authority', () => {
   });
 });
 
-// Unit: #8443 review distinguishes intentional permission tiers from revoked or
-// unavailable authorization. Only failed live validation may notify the group.
 it.each(['chat', 'tools', 'revoked', 'transport', 'stale', 'report-fails'])('keeps the original %s denial and reports only validation failures', async condition => {
   const onDenied = vi.fn(async (_error: GroupToolAuthorizationError) => { if (condition === 'report-fails') throw new Error('report unavailable'); });
   releases.push(registerGroupToolAuthority('notice-lane', {

@@ -3,8 +3,9 @@ import { useTranslation } from 'react-i18next';
 
 import { useAuth } from '@/contexts/AuthContext';
 
-import type { GhostMainViewIcon, GhostManifest, InstalledGhost } from '../../shared/ghost';
+import type { GhostManifest, InstalledGhost } from '../../shared/ghost';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity';
+import { mainViewIconName, type MainViewIconName } from './mainViewIcons';
 import { useInstalledGhosts } from './useInstalledGhosts';
 import {
   readMainViewSidebarVisible,
@@ -13,10 +14,10 @@ import {
 
 export interface GhostMainViewItem {
   ghostId: string;
-  /** Physical instance id used in /apps/:id. Root stays ghostId; new org installs use storage part. */
   instanceId: string;
+  defaultAtTop: boolean;
   title: string;
-  icon: GhostMainViewIcon;
+  icon: MainViewIconName;
   manifest: GhostManifest;
   installedGhost: InstalledGhost;
 }
@@ -47,9 +48,10 @@ export function projectGhostMainViews(
       const { manifest } = installedGhost;
       return {
         ghostId: manifest.id,
+        defaultAtTop: installedGhost.defaultSidebarPlacement === 'top',
         instanceId: installedGhostStoragePart(installedGhost),
         title: manifest.mainView?.title ?? manifest.name,
-        icon: manifest.mainView?.icon ?? 'puzzle',
+        icon: mainViewIconName(manifest.mainView),
         manifest,
         installedGhost,
       };
@@ -66,7 +68,6 @@ export function projectGhostMainViews(
   return { declared, routeCapable, sidebarVisible };
 }
 
-/** One reactive projection shared by the expanded sidebar, rail and route host. */
 export function useGhostMainViews(): GhostMainViewProjection {
   const ghosts = useInstalledGhosts();
   const { dataOwnerId } = useAuth();

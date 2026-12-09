@@ -1,18 +1,6 @@
-/**
- * auto-update-settings-store —— application update auto-apply settings.
- *
- * File: <userData>/auto-update-settings.json
- *
- * Defaults:
- *  - autoRelaunchOnIdle: false
- *
- * The app may still check and download updates automatically. This setting only
- * controls whether a downloaded update can be applied by relaunching the app
- * after the machine has been idle and no tasks are running.
- */
-
 import { app } from 'electron';
 import path from 'node:path';
+import { parseAutoUpdateWindow, type AutoUpdateWindow } from '@cindy/device-link';
 
 import { desktopMakerLogger } from './maker-host/logger-adapter.js';
 import {
@@ -21,14 +9,35 @@ import {
   type OverrideSettingsState,
 } from './maker-host/override-settings-file.js';
 
+import { inspectSettingsFile, isSettingBoolean, validateOptionalSettingsFields } from './maker-host/settings-inspection.js';
+
 const log = desktopMakerLogger.child('auto-update-settings-store');
+
+function isSettingAutoUpdateWindow(value: unknown): boolean {
+  return value === null || parseAutoUpdateWindow(value) !== null;
+}
+
+export function inspectAutoUpdateSettings() {
+  return inspectSettingsFile({
+    filePath: settingsFilePath,
+    defaults: DEFAULTS,
+    normalize,
+    validate: (raw) =>
+      validateOptionalSettingsFields(raw, {
+        autoRelaunchOnIdle: isSettingBoolean,
+        autoUpdateWindow: isSettingAutoUpdateWindow,
+      }),
+  });
+}
 
 export interface AutoUpdateSettings {
   autoRelaunchOnIdle: boolean;
+  autoUpdateWindow: AutoUpdateWindow | null;
 }
 
 const DEFAULTS: AutoUpdateSettings = {
   autoRelaunchOnIdle: false,
+  autoUpdateWindow: null,
 };
 
 function settingsFilePath(): string {
@@ -38,11 +47,16 @@ function settingsFilePath(): string {
 function normalize(raw: unknown): AutoUpdateSettings {
   if (!raw || typeof raw !== 'object') return { ...DEFAULTS };
   const r = raw as Record<string, unknown>;
+  const autoUpdateWindow =
+    r.autoUpdateWindow === null
+      ? null
+      : parseAutoUpdateWindow(r.autoUpdateWindow) ?? DEFAULTS.autoUpdateWindow;
   return {
     autoRelaunchOnIdle:
       typeof r.autoRelaunchOnIdle === 'boolean'
         ? r.autoRelaunchOnIdle
         : DEFAULTS.autoRelaunchOnIdle,
+    autoUpdateWindow,
   };
 }
 
@@ -62,9 +76,13 @@ export function readAutoUpdateSettingsState(): OverrideSettingsState<AutoUpdateS
   return store.readState();
 }
 
+export function writeAutoUpdateSettings(patch: Partial<AutoUpdateSettings>): void {
+  store.writePatch(patch);
+  log.info('auto-update setting written', patch);
+}
+
 export function writeAutoRelaunchOnIdle(autoRelaunchOnIdle: boolean): void {
-  store.writePatch({ autoRelaunchOnIdle });
-  log.info('auto-update setting written', { autoRelaunchOnIdle });
+  writeAutoUpdateSettings({ autoRelaunchOnIdle });
 }
 
 export function resetAutoUpdateSettings(): AutoUpdateSettings {
@@ -73,5 +91,4 @@ export function resetAutoUpdateSettings(): AutoUpdateSettings {
 
 export const __testing = { normalize };
 
-/** New-computer setup: values the user changed here (docs/product-rules/new-device-setup-migration.md). */
 export const autoUpdatePortableSettings = portableOverrideSettings(store);

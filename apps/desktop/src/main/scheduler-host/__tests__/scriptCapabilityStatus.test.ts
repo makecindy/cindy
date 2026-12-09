@@ -14,6 +14,8 @@ describe('resolveScriptCapabilityStatuses', () => {
       { capability: 'jira.comment', state: 'ok' },
       { capability: 'sessions.dispatch', state: 'ok' },
       { capability: 'feishu.read', state: 'ok' },
+      { capability: 'settings.read', state: 'ok' },
+      { capability: 'usage.read', state: 'ok' },
     ]);
   });
 
@@ -43,7 +45,6 @@ describe('resolveScriptCapabilityStatuses', () => {
       state: 'ghost-asleep',
       ghostName: 'XD Atlassian',
     });
-    // host 原生能力不受意识状态影响
     expect(statuses.find((s) => s.capability === 'sessions.dispatch')?.state).toBe('ok');
   });
 

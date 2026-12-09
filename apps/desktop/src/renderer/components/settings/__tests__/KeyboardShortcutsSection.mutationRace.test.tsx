@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 beforeAll(() => {
@@ -19,7 +19,6 @@ const mocks = vi.hoisted(() => ({
   getOverrides: vi.fn(),
   getCombos: vi.fn(),
   workLouderPresent: false as boolean,
-  pluginDefinitions: [] as import('../../../../shared/appShortcuts').PluginShortcutDefinition[],
 }));
 
 vi.mock('@/features/skillhub/hooks/useSkillhub', () => ({
@@ -43,11 +42,8 @@ vi.mock('@/lib/appShortcutStore', () => ({
   getAppShortcutGlobalFailures: () => [],
   getAppShortcutOverrides: mocks.getOverrides,
   getAppShortcutPlatform: () => 'darwin',
+  getAppShortcutLinuxX11: () => false,
   subscribeAppShortcuts: () => () => {},
-}));
-
-vi.mock('@/cindy-brain/usePluginShortcutDefinitions', () => ({
-  usePluginShortcutDefinitions: () => mocks.pluginDefinitions,
 }));
 
 vi.mock('@/hooks/useVoiceInputSettings', () => ({
@@ -107,8 +103,6 @@ import { APP_SHORTCUT_DEFINITIONS, isAppShortcutAvailableOnPlatform } from '../.
 import { resolveSettingsSearchEntry } from '../settingsSearchCatalog';
 
 describe('KeyboardShortcutsSection mutation ordering', () => {
-  // Unit contract regression (#8481): page-level IDs let unrelated shortcut rows
-  // pass discovery coverage. Resolve each real rendered action back to its catalog target.
   it('binds edit, delete and reset to each visible shortcut search entry', () => {
     const definitions = APP_SHORTCUT_DEFINITIONS.filter(def => !def.hiddenInSettings && isAppShortcutAvailableOnPlatform(def.id, 'darwin'));
     mocks.getOverrides.mockReturnValue(Object.fromEntries(definitions.map(def => [def.id, combo])));
@@ -128,12 +122,22 @@ describe('KeyboardShortcutsSection mutation ordering', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.workLouderPresent = false;
-    mocks.pluginDefinitions = [];
   });
 
   afterEach(() => {
     Reflect.deleteProperty(window, 'electronAPI');
     vi.restoreAllMocks();
+  });
+
+  it('does not expose reset-all when only an unavailable binding is customized', () => {
+    mocks.getOverrides.mockReturnValue({ 'away-guard': combo });
+    mocks.getCombos.mockReturnValue([]);
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: {
+      osRelease: '22.6.0', onAuthStateChange: vi.fn(() => () => {}),
+    } });
+    render(<KeyboardShortcutsSection />);
+    expect(document.getElementById('settings-shortcut-away-guard')).toBeNull();
+    expect(screen.queryByText('settings.shortcuts.resetAll')).toBeNull();
   });
 
   it('opens the Work Louder device settings from the keyboard-shortcuts page', () => {
@@ -151,36 +155,6 @@ describe('KeyboardShortcutsSection mutation ordering', () => {
     fireEvent.click(screen.getByLabelText('settings.shortcuts.workLouderCodex.openAria'));
 
     expect(screen.getByLabelText('settings.shortcuts.workLouderCodex.back')).toBeTruthy();
-  });
-
-  it('shows a plugin command in the existing list and saves its new shortcut', async () => {
-    const id = `plugin:${'a'.repeat(64)}` as const;
-    mocks.pluginDefinitions = [{ id, label: 'Format message', pluginName: 'Writer', scope: 'message' }];
-    mocks.getOverrides.mockReturnValue({});
-    mocks.getCombos.mockReturnValue([]);
-    const setOverride = vi.fn(async () => ({ overrides: {} }));
-    Object.defineProperty(window, 'electronAPI', {
-      configurable: true,
-      value: {
-        appShortcuts: {
-          setOverride,
-          clearOverride: vi.fn(async () => ({ overrides: {} })),
-          resetAll: vi.fn(async () => ({ overrides: {} })),
-          setRecording: vi.fn(),
-        },
-      },
-    });
-
-    render(<KeyboardShortcutsSection />);
-    const row = screen.getByText('Format message').parentElement?.parentElement;
-    expect(row).toBeTruthy();
-    expect(within(row!).getByText('Writer')).toBeTruthy();
-    fireEvent.click(within(row!).getByTitle('settings.shortcuts.edit'));
-    fireEvent.keyDown(window, { key: 'j', code: 'KeyJ', metaKey: true });
-    await vi.waitFor(() => expect(setOverride).toHaveBeenCalledWith(id, {
-      ...combo,
-      key: 'j',
-    }));
   });
 
   it('ignores an older mutation failure after a newer mutation succeeds', async () => {
@@ -206,8 +180,8 @@ describe('KeyboardShortcutsSection mutation ordering', () => {
     });
 
     render(<KeyboardShortcutsSection />);
-    fireEvent.click(screen.getAllByTitle('settings.shortcuts.delete')[0]!);
-    fireEvent.click(screen.getByTitle('settings.shortcuts.reset'));
+    fireEvent.click(screen.getAllByLabelText('settings.shortcuts.deleteAria')[0]!);
+    fireEvent.click(screen.getByLabelText('settings.shortcuts.reset'));
     await vi.waitFor(() => expect(clearOverride).toHaveBeenCalledTimes(1));
 
     await act(async () => {
@@ -240,8 +214,8 @@ describe('KeyboardShortcutsSection mutation ordering', () => {
     });
 
     render(<KeyboardShortcutsSection />);
-    fireEvent.click(screen.getAllByTitle('settings.shortcuts.delete')[0]!);
-    fireEvent.click(screen.getAllByTitle('settings.shortcuts.edit')[1]!);
+    fireEvent.click(screen.getAllByLabelText('settings.shortcuts.deleteAria')[0]!);
+    fireEvent.click(screen.getAllByLabelText('settings.shortcuts.editAria')[1]!);
     await vi.waitFor(() => expect(document.body.dataset.appShortcutRecording).toBe('1'));
     fireEvent.keyDown(window, { key: 'q', code: 'KeyQ' });
     await vi.waitFor(() => {

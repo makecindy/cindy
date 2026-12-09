@@ -1,11 +1,4 @@
-/**
- * 本地 provider catalog 的 renderer 原子刷新协调器。
- *
- * providers 与核心 agent capabilities 必须来自同一轮 main 快照：核心 IPC 全部成功、
- * 且期间没有更新一代目录时才同步提交。明确未注册的可选 Pi 可从快照中省略；其它失败
- * 或乱序结果一律保留上一份有效快照。
- * device-link 的远端 capabilities 不经过这里，继续按 deviceId 独立缓存。
- */
+import type { ProviderView } from '@cindy/model-providers';
 import { createLogger } from '@/lib/logger';
 import { createCoalescedRefresh } from '@/lib/coalescedRefresh';
 import {
@@ -36,13 +29,22 @@ import {
   getCachedProvidersSnapshot,
   isProvidersRefreshCurrent,
   loadProvidersSnapshot,
+  type ProvidersSnapshot,
 } from '@/lib/providersSnapshotStore';
+
+export function withSubscriptionDisplayModels(provider: ProviderView): ProviderView {
+  const models = provider.subscriptionDisplayModels;
+  return !provider.removed && models && Object.values(models).some(entries => entries?.length)
+    ? { ...provider, models, connected: true, subscriptionReadUnavailable: true }
+    : provider;
+}
 
 const log = createLogger('localCatalogSnapshot');
 let refreshGeneration = 0;
 let refreshOwner = getDataOwnerGeneration();
 let scheduleRefresh = createCoalescedRefresh<boolean>();
 const RECOVERY_DELAYS_MS = [2_000, 5_000, 10_000, 20_000, 30_000] as const;
+const NETWORK_RECOVERY_DELAYS_MS = [...RECOVERY_DELAYS_MS, ...Array<number>(10).fill(60_000)];
 let recoveryTimer: ReturnType<typeof setTimeout> | undefined;
 let recoveryAttempt = 0;
 let recoveryOwners = 0;
@@ -52,49 +54,82 @@ function cancelRecovery(): void {
   recoveryTimer = undefined;
 }
 
-function failed(owner: DataOwnerGeneration, reason: LocalCatalogFailureReason): void {
-  if (!isDataOwnerGenerationCurrent(owner)) return;
-  setLocalCatalogFailure(owner, reason);
-  // Corrupt bytes need deliberate repair, not repeated writes or a reset to
-  // factory defaults. Other failures receive a bounded recovery window.
-  if (!recoveryOwners || reason === 'preferences-corrupt'
-    || recoveryAttempt >= RECOVERY_DELAYS_MS.length) return;
+function scheduleRecovery(owner: DataOwnerGeneration, network: boolean): void {
+  const delays: readonly number[] = network ? NETWORK_RECOVERY_DELAYS_MS : RECOVERY_DELAYS_MS;
+  if (!recoveryOwners || document.visibilityState !== 'visible'
+    || recoveryAttempt >= delays.length) return;
   cancelRecovery();
   recoveryTimer = setTimeout(() => {
     recoveryTimer = undefined;
-    if (!isDataOwnerGenerationCurrent(owner)) return;
+    if (!isDataOwnerGenerationCurrent(owner) || document.visibilityState !== 'visible') return;
     recoveryAttempt += 1;
     void refreshSnapshot();
-  }, RECOVERY_DELAYS_MS[recoveryAttempt]);
+  }, delays[recoveryAttempt]);
 }
 
-/** Main-window lifecycle owns recovery. Never leave polling behind after unmount/HMR. */
+function failed(owner: DataOwnerGeneration, reason: LocalCatalogFailureReason): void {
+  if (!isDataOwnerGenerationCurrent(owner)) return;
+  setLocalCatalogFailure(owner, reason);
+  if (reason !== 'preferences-corrupt') scheduleRecovery(owner, reason === 'catalog-unavailable');
+}
+
+function isUnavailableSubscription(provider: ProvidersSnapshot['providers'][number]): boolean {
+  return !provider.suspended && !provider.removed && provider.subscriptionReadUnavailable === true;
+}
+
+function hasUnavailableSubscription(snapshot: ProvidersSnapshot | null): boolean {
+  return snapshot?.providers.some(isUnavailableSubscription) ?? false;
+}
+
+function hasRecoveredSubscription(previous: ProvidersSnapshot | null, next: ProvidersSnapshot): boolean {
+  if (!previous || previous.dataOwnerId !== next.dataOwnerId
+    || previous.ownerGeneration !== next.ownerGeneration) return false;
+  const previouslyUnavailable = new Map(previous.providers.filter(isUnavailableSubscription)
+    .map(provider => [provider.id, provider.connected]));
+  return next.providers.some(provider => {
+    if (!provider.connected || provider.suspended || provider.removed) return false;
+    const wasConnected = previouslyUnavailable.get(provider.id);
+    return wasConnected !== undefined && (!wasConnected || !provider.subscriptionReadUnavailable);
+  });
+}
+
+function requestNetworkRestoredRefresh(): void {
+  const maker = window.electronAPI?.maker;
+  if (typeof maker?.requestProviderModelsAutoRefresh !== 'function') return;
+  Promise.resolve(maker.requestProviderModelsAutoRefresh('network-restored')).catch(() => {});
+}
+
 export function startLocalCatalogRecovery(): () => void {
+  if (!recoveryOwners) recoveryAttempt = 0;
   recoveryOwners += 1;
   const retry = (): void => {
+    if (document.visibilityState !== 'visible') return;
     const owner = getDataOwnerGeneration();
     const snapshot = getCachedProvidersSnapshot();
-    // An owner-generation change hides the previous failure. A foreground
-    // retry may still be needed if this account has no current complete snapshot.
     if (getLocalCatalogFailure() || (owner.dataOwnerId && (!snapshot
-      || snapshot.ownerGeneration !== owner.generation))) void refreshLocalCatalogSnapshot();
+      || snapshot.ownerGeneration !== owner.generation || hasUnavailableSubscription(snapshot)))) void refreshLocalCatalogSnapshot();
   };
   const onVisible = (): void => {
     if (document.visibilityState === 'visible') retry();
+    else cancelRecovery();
+  };
+  const onOnline = (): void => {
+    requestNetworkRestoredRefresh();
+    retry();
   };
   window.addEventListener('focus', retry);
-  window.addEventListener('online', retry);
+  window.addEventListener('online', onOnline);
   document.addEventListener('visibilitychange', onVisible);
+  if (hasUnavailableSubscription(getCachedProvidersSnapshot())) scheduleRecovery(getDataOwnerGeneration(), true);
   return () => {
     recoveryOwners -= 1;
     window.removeEventListener('focus', retry);
-    window.removeEventListener('online', retry);
+    window.removeEventListener('online', onOnline);
     document.removeEventListener('visibilitychange', onVisible);
     if (!recoveryOwners) cancelRecovery();
   };
 }
 
-/** 联合刷新 providers + 可用 agent capabilities，并只提交最新的完整结果。 */
 export async function refreshLocalCatalogSnapshot(): Promise<boolean> {
   recoveryAttempt = 0;
   return refreshSnapshot();
@@ -104,7 +139,6 @@ async function refreshSnapshot(): Promise<boolean> {
   cancelRecovery();
   const owner = getDataOwnerGeneration();
   if (owner !== refreshOwner) {
-    // A new owner must not wait for an old owner's outstanding IPC.
     refreshOwner = owner;
     scheduleRefresh = createCoalescedRefresh<boolean>();
   }
@@ -115,8 +149,6 @@ async function refreshSnapshot(): Promise<boolean> {
   return scheduleRefresh(async () => {
     if (generation !== refreshGeneration) return false;
     try {
-      // A failed member must not release the scheduling slot while its siblings
-      // are still reading; otherwise the trailing round overlaps them again.
       const results = await Promise.allSettled([
         loadProvidersSnapshot(),
         loadLocalCapabilitiesSnapshot(),
@@ -139,8 +171,6 @@ async function refreshSnapshot(): Promise<boolean> {
         providers.providers,
         isCurrent,
       );
-      // Failed persistence/locking must reach preload's retry loop. Waiting for another
-      // renderer's preference write must not publish a stale catalog either.
       if (!isCurrent()) {
         if (refreshGeneration === generation) failed(owner, 'owner-pending');
         failProvidersRefresh(providersGeneration);
@@ -153,11 +183,13 @@ async function refreshSnapshot(): Promise<boolean> {
         return false;
       }
 
-      // 两次提交均为同步通知；React 会把同一事件循环内的 hook 更新批处理到同一帧。
+      const recovered = hasRecoveredSubscription(getCachedProvidersSnapshot(), providers);
       commitLocalCapabilitiesSnapshot(capabilitiesGeneration, capabilities);
       commitProvidersSnapshot(providersGeneration, providers);
-      recoveryAttempt = 0;
       setLocalCatalogFailure(owner, null);
+      if (hasUnavailableSubscription(providers)) scheduleRecovery(owner, true);
+      else recoveryAttempt = 0;
+      if (recovered) requestNetworkRestoredRefresh();
       return true;
     } catch (error) {
       if (refreshGeneration === generation) {
@@ -174,7 +206,6 @@ async function refreshSnapshot(): Promise<boolean> {
   });
 }
 
-/** 启动预热保留原有三次瞬时 IPC 重试语义；每次仍按可用快照原子提交。 */
 export async function preloadLocalCatalogSnapshot(): Promise<void> {
   const owner = getDataOwnerGeneration();
   for (let attempt = 0; attempt < 3; attempt += 1) {

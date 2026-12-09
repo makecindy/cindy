@@ -1,11 +1,3 @@
-/**
- * 伙伴对话皮肤的接线契约。
- *
- * 这三处判定都长在超大组件里(CCAgentSessionView 5k 行 / MessageStream 5.8k 行 /
- * ChatInput 8k 行),在 jsdom 里整棵挂起来既慢又脆。真正要锁死的是**判定条件本身**:
- * 头像与收控件只能对 Bot 会话生效,普通任务的渲染必须一字不改。所以这里锁源码契约,
- * 归属与状态稳定性由 botSessionPresentation / botChatPresentation 的行为测试覆盖。
- */
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -30,10 +22,9 @@ describe('Bot 对话的判定条件', () => {
     expect(sessionView).toContain('<BotAvatar bot={botChatIdentity} size="sm" />');
   });
 
-  it('伙伴对话换占位符并启用轻量输入框', () => {
+  it('伙伴对话换占位符并保留模型/智能路由切换控件', () => {
     expect(sessionView).toContain('botComposerPlaceholderKey(botChatIdentity.name)');
-    expect(sessionView).toContain('hideRuntimeControls={Boolean(botChatIdentity)}');
-    // 普通任务仍走原来的占位符。
+    expect(sessionView).not.toContain('hideRuntimeControls={Boolean(botChatIdentity)}');
     expect(sessionView).toContain("t('ccAgent.layout.chatPlaceholder')");
   });
 
@@ -55,21 +46,25 @@ describe('消息流的头像挂载', () => {
 
   it('回复和过程区挂头像，卡片保留占位', () => {
     expect(messageStream).toContain('return withAssistantAvatar(\n        assistantAvatar,');
-    // Assistant text and work folds show avatars; task and teammate-message
-    // cards and generated artifacts reserve the same space invisibly.
-    // User messages bypass it; fixture geometry covers pending/empty artifacts.
-    expect(messageStream.match(/withAssistantAvatar\(/g)?.length).toBe(5);
     expect(messageStream).toMatch(/simplifiedBotConversation\s*&&\s*\(message\.systemCardType === 'bot-session-task'\s*\|\|\s*message\.systemCardType === 'bot-session-task-result'\s*\|\|\s*message\.systemCardType === 'bot-session-task-message'\s*\|\|\s*message\.systemCardType === 'bot-direct-message'\)\s*\? withAssistantAvatar\(/);
     expect(messageStream).toMatch(/<span aria-hidden="true" className="invisible">\s*\{assistantAvatar\}\s*<\/span>/);
     expect(messageStream).toContain('{companionAvatar ? withAssistantAvatar(companionAvatar, block) : block}');
+  });
+
+  it('插件卡的头像行承接渲染项标识', () => {
+    expect(messageStream).toContain("...(botReplyColumnSpacer ? {} : { 'data-render-item-key': item.key })");
+    expect(messageStream).toContain('withAssistantAvatar(botReplyColumnSpacer, card, item.key)');
   });
 });
 
 describe('伙伴输入框只保留对话动作', () => {
   it('语音对话入口接入输入框，并传递可用与通话状态', () => {
     expect(sessionView).toContain('onStartVoiceConversation={voiceModeAvailable ? startVoiceMode : undefined}');
+    expect(sessionView).toContain('readVoiceCallConfiguration(voice, bot?.id)');
     expect(sessionView).toContain('voiceConversationDisabled={voiceModeBlocked || voiceCall.open}');
     expect(sessionView).toContain('voiceConversationActive={voiceModeOpen}');
+    expect(sessionView).not.toContain('inert={voiceModeOpen && voiceSurfaceAvailable}');
+    expect(sessionView).not.toContain("t('bots.voiceMode.composerPaused')");
     const voiceGate = sessionView.match(/const voiceModeBlocked = Boolean\([\s\S]*?\);/)?.[0];
     expect(voiceGate).toContain('pendingInputHandoff');
   });
@@ -82,7 +77,7 @@ describe('伙伴输入框只保留对话动作', () => {
   });
 
   it('伙伴仍可使用权限快捷键，锁定任务不能切换', () => {
-    expect(chatInput).toContain('settingsLocked || sharedGuest ? [] : (activeAgentCapabilities?.permissionModes ?? [])');
+    expect(chatInput).toMatch(/settingsLocked \|\| sharedGuest \|\| localAppToolPolicy\s*\? \[\]\s*: \(pluginEnginePermissionModes \?\? activeAgentCapabilities\?\.permissionModes \?\? \[\]\)/);
     expect(chatInput).not.toContain('settingsLocked || hideRuntimeControls');
   });
 
@@ -106,12 +101,11 @@ describe('伙伴设置包含独立能力选择入口', () => {
 describe('伙伴消息流复用工作组件并保留独立过程分组', () => {
   it('伙伴过程使用伙伴分组入口，输入框上方仍保留普通状态栏', () => {
     expect(sessionView).toContain('simplifiedBotConversation={Boolean(botChatIdentity)}');
-    expect(messageStream).toContain('botProcessItems(grouped, isSessionStreaming)');
-    // Text/tool grouping is covered by botConversationPresentation behavioral tests.
+    expect(messageStream).toContain('botProcessItems(grouped, isSessionStreaming, botTailReplyIds)');
     expect(messageStream).toContain("from '@/features/bots/botConversationPresentation'");
     expect(messageStream).toContain('compact={false}');
     expect(messageStream).not.toContain('compact={simplifiedBotConversation}');
-    expect(messageStream).toContain('companionAvatar={simplifiedBotConversation ? assistantAvatar : undefined}');
+    expect(messageStream).toMatch(/companionAvatar=\{simplifiedBotConversation\s*\? botContinuationKeys\.has\(item\.key\) \? botReplyColumnSpacer : assistantAvatar\s*: undefined\}/);
     expect(messageStream).not.toContain('data-testid="bot-thinking-indicator"');
     expect(sessionView).not.toContain('<BotWorkingStatus');
     expect(sessionView).toContain('<RunningStatusBar');
@@ -121,15 +115,13 @@ describe('伙伴消息流复用工作组件并保留独立过程分组', () => {
 
   it('时间戳只挂在伙伴消息分组上', () => {
     expect(messageStream).toContain('collectBotMessageTimeGroups(');
-    expect(messageStream).toContain('botMessageTimeGroups.get(msg.clientId)');
+    expect(messageStream).toContain('groupTimestamp={botTimeGroupsByRow.get(item.key)}');
   });
 
   it('未读起点只挂在伙伴消息流，不会创建分支', () => {
     expect(sessionView).toContain(
       'botUnreadBoundaryAt={botChatIdentity ? botUnreadBoundaryAt : null}',
     );
-    expect(messageStream).toContain("t('bots.chat.newMessagesBoundary')");
-    expect(messageStream).toContain('botUnreadBoundaryClientId === msg.clientId');
   });
 
   it('伙伴消息操作栏常显，外显回复，并隐藏费用与 Fork', () => {

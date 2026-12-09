@@ -1,6 +1,3 @@
-/** One HTTP attempt. Callers supply policy; queueing/retries live in scheduler.
- * Await disk writes to bound memory even for multi-gigabyte runtime archives. */
-import { requestResponse } from './http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DownloadError, type DownloadOptions, type DownloadRequest, type Logger } from './types';
@@ -13,7 +10,7 @@ import {
   decideResumeOffset,
   type MetaJson,
 } from './resume';
-import { createStreamingHasher } from './integrity';
+import { computeHash, createStreamingHasher } from './integrity';
 import { ProgressTracker } from './progress';
 import { replaceFile } from '../utils/replaceFile';
 
@@ -22,7 +19,14 @@ export interface TransportContext {
   logger: Logger;
   signal?: AbortSignal;
   resumedFromBytes: number;
+  reconnectKeepsBytes?: boolean;
+  keptBytes?: number;
+  slowReconnects?: number;
 }
+
+const DEFAULT_LOW_SPEED_WINDOW_MS = 30_000;
+const DEFAULT_LOW_SPEED_BYTES_PER_SECOND = 4096;
+export const MAX_SLOW_RECONNECTS = 3;
 export interface TransportResult {
   size: number;
   sha256: string;
@@ -45,11 +49,9 @@ export function assertDownloadUrl(url: string, opts: DownloadOptions): void {
   }
 }
 
-const electronRequest: DownloadRequest = async (url, init) => ({
-  response: await requestResponse(url, init),
-});
+let defaultRequest: DownloadRequest | undefined;
+export function configureDefaultDownloadRequest(request: DownloadRequest): void { defaultRequest = request; }
 
-/** Resume validators come from the server; cap them before persisting or echoing back. */
 function boundedHeader(response: Response, name: string, max: number): string | null {
   const value = response.headers.get(name);
   return value !== null && value.length <= max ? value : null;
@@ -58,9 +60,10 @@ function boundedHeader(response: Response, name: string, max: number): string | 
 export async function executeOnce(ctx: TransportContext): Promise<TransportResult> {
   const { opts } = ctx;
   const signal = ctx.signal ?? opts.signal;
-  const send = opts.request ?? electronRequest;
+  const send = opts.request ?? defaultRequest;
+  if (!send) throw new DownloadError('INVALID_ARG', 'Download transport is not configured');
   const controller = new AbortController();
-  let timedOut = false;
+  let timedOut: 'connect' | 'idle' | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let response: Response | undefined;
   let release: (() => Promise<void>) | undefined;
@@ -70,18 +73,27 @@ export async function executeOnce(ctx: TransportContext): Promise<TransportResul
   let loaded = 0;
   let complete = false;
   let discard = opts.resume === false;
+  let serverResumes = false;
+  ctx.keptBytes = 0;
   const abort = () => controller.abort();
   const checkAbort = () => {
     if (controller.signal.aborted)
-      throw new DownloadError(
-        timedOut ? 'TIMEOUT' : 'ABORTED',
-        timedOut ? 'Download timed out' : 'Download aborted',
-      );
+      throw timedOut
+        ? new DownloadError('TIMEOUT', 'Download timed out', undefined, undefined, timedOut)
+        : new DownloadError('ABORTED', 'Download aborted');
   };
-  const armTimer = (ms: number) => {
+  const publish = async () => {
+    if (opts.existingTarget === 'error') {
+      await fs.promises.link(partPath(opts.targetPath), opts.targetPath);
+      deletePart(opts.targetPath);
+    } else {
+      await replaceFile(partPath(opts.targetPath), opts.targetPath);
+    }
+  };
+  const armTimer = (ms: number, reason: 'connect' | 'idle') => {
     clearTimeout(timer);
     timer = setTimeout(() => {
-      timedOut = true;
+      timedOut = reason;
       controller.abort();
     }, ms);
   };
@@ -90,10 +102,7 @@ export async function executeOnce(ctx: TransportContext): Promise<TransportResul
       return await operation;
     } catch (error) {
       checkAbort();
-      // An injected request may refuse a hop deliberately (e.g. the owner was revoked
-      // after DNS resolution); keep that decision instead of retrying it as NETWORK.
       if (error instanceof DownloadError) throw error;
-      // Native errors may contain signed URLs. Never expose those to callers/logs.
       throw new DownloadError('NETWORK', 'Download network request failed');
     }
   };
@@ -109,6 +118,22 @@ export async function executeOnce(ctx: TransportContext): Promise<TransportResul
       opts.resume === false
         ? null
         : decideResumeOffset(opts.targetPath, opts.url, opts.expectedSize, opts.sha256);
+    if (offset !== null && opts.expectedSize !== undefined && offset === opts.expectedSize) {
+      try {
+        opts.onVerifying?.();
+      } catch {
+      }
+      const local = await computeHash(partPath(opts.targetPath), controller.signal);
+      checkAbort();
+      if (local === opts.sha256) {
+        await publish();
+        complete = true;
+        deleteMeta(opts.targetPath);
+        ctx.resumedFromBytes = offset;
+        return { size: offset, sha256: local };
+      }
+      offset = null;
+    }
     if (
       offset !== null &&
       (offset >= (opts.expectedSize ?? Infinity) || offset > (opts.maxBytes ?? Infinity))
@@ -132,7 +157,7 @@ export async function executeOnce(ctx: TransportContext): Promise<TransportResul
     let url = opts.url;
     for (let hops = 0; ; hops++) {
       assertDownloadUrl(url, opts);
-      armTimer(opts.timeout?.connectMs ?? 10_000);
+      armTimer(opts.timeout?.connectMs ?? 10_000, 'connect');
       const sent = await network(
         send(url, {
           method: 'GET',
@@ -170,8 +195,10 @@ export async function executeOnce(ctx: TransportContext): Promise<TransportResul
       }
       throw new DownloadError('HTTP_4XX', `HTTP ${response.status}`, undefined, response.status);
     }
+    serverResumes =
+      response.status === 206 || /\bbytes\b/i.test(response.headers.get('accept-ranges') ?? '');
     if (offset !== null && response.status === 200) {
-      // Server ignored Range (or If-Range changed): use this full response fresh.
+      serverResumes = false;
       offset = null;
       loaded = 0;
       ctx.resumedFromBytes = 0;
@@ -234,7 +261,17 @@ export async function executeOnce(ctx: TransportContext): Promise<TransportResul
         updatedAt: new Date().toISOString(),
       };
     let lastMetaWriteAt = 0;
-    armTimer(opts.timeout?.idleMs ?? 30_000);
+    const reconnectWhenSlow =
+      ctx.reconnectKeepsBytes === true &&
+      serverResumes &&
+      meta !== undefined &&
+      (ctx.slowReconnects ?? 0) < MAX_SLOW_RECONNECTS;
+    const lowSpeedWindowMs = opts.timeout?.lowSpeedWindowMs ?? DEFAULT_LOW_SPEED_WINDOW_MS;
+    const lowSpeedBytesPerSecond =
+      opts.timeout?.lowSpeedBytesPerSecond ?? DEFAULT_LOW_SPEED_BYTES_PER_SECOND;
+    let speedWindowStartedAt = Date.now();
+    let speedWindowStartBytes = loaded;
+    armTimer(opts.timeout?.idleMs ?? 30_000, 'idle');
     while (true) {
       checkAbort();
       const { done, value } = await network(reader.read());
@@ -247,7 +284,7 @@ export async function executeOnce(ctx: TransportContext): Promise<TransportResul
       ) {
         throw new DownloadError('SIZE', 'Download exceeds allowed size');
       }
-      armTimer(opts.timeout?.idleMs ?? 30_000);
+      armTimer(opts.timeout?.idleMs ?? 30_000, 'idle');
       await file.writeFile(value);
       await hasher.update(Buffer.from(value));
       loaded += value.byteLength;
@@ -260,34 +297,39 @@ export async function executeOnce(ctx: TransportContext): Promise<TransportResul
             updatedAt: new Date().toISOString(),
           });
         } catch {
-          /* A failed checkpoint only disables resume, not the active transfer. */
         }
         lastMetaWriteAt = Date.now();
+      }
+      const windowElapsedMs = Date.now() - speedWindowStartedAt;
+      if (
+        reconnectWhenSlow &&
+        windowElapsedMs >= lowSpeedWindowMs &&
+        loaded < (opts.expectedSize ?? total ?? Infinity)
+      ) {
+        if ((loaded - speedWindowStartBytes) * 1000 < lowSpeedBytesPerSecond * windowElapsedMs) {
+          ctx.slowReconnects = (ctx.slowReconnects ?? 0) + 1;
+          throw new DownloadError('TIMEOUT', 'Download too slow', undefined, undefined, 'slow');
+        }
+        speedWindowStartedAt = Date.now();
+        speedWindowStartBytes = loaded;
       }
     }
     clearTimeout(timer);
     if (loaded !== (opts.expectedSize ?? total ?? loaded))
       throw new DownloadError('SIZE', 'Download size mismatch');
+    tracker.flush();
     try {
       opts.onVerifying?.();
     } catch {
-      /* observer only */
     }
     const sha256 = await hasher.digest();
     if (sha256 !== opts.sha256) throw new DownloadError('CHECKSUM', 'Download SHA-256 mismatch');
     await file.close();
     file = undefined;
     checkAbort();
-    if (opts.existingTarget === 'error') {
-      // Atomic no-clobber publication, even if another process created the target meanwhile.
-      await fs.promises.link(partPath(opts.targetPath), opts.targetPath);
-      deletePart(opts.targetPath);
-    } else {
-      await replaceFile(partPath(opts.targetPath), opts.targetPath);
-    }
+    await publish();
     complete = true;
     deleteMeta(opts.targetPath);
-    tracker.flush();
     return { size: loaded, sha256 };
   } catch (error) {
     checkAbort();
@@ -297,6 +339,7 @@ export async function executeOnce(ctx: TransportContext): Promise<TransportResul
         : new DownloadError(
             (error as NodeJS.ErrnoException).code === 'EEXIST' ? 'EXISTS' : 'DISK',
             'Download file operation failed',
+            error as Error,
           );
     if (['SIZE', 'CHECKSUM', 'URL_POLICY'].includes(failure.code)) discard = true;
     throw failure;
@@ -320,8 +363,8 @@ export async function executeOnce(ctx: TransportContext): Promise<TransportResul
             downloadedBytes: loaded,
             updatedAt: new Date().toISOString(),
           });
+          if (serverResumes) ctx.keptBytes = loaded - meta.downloadedBytes;
         } catch {
-          /* A failed checkpoint only disables resume. */
         }
       }
     }

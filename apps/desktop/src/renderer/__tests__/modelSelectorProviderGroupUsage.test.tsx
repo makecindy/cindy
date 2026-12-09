@@ -1,18 +1,10 @@
 // @vitest-environment jsdom
-/**
- * 模型列表里供应商组那一项的用量(provider-groups.md §10)：组那一项代表组里的几台电脑，不拿组所在电脑
- * 自己的账号当整个组的用量。
- *   1. 任务正经组在某台运行：左栏用量条与悬停读那台的账号，悬停写「当前在 {电脑} 上运行」；
- *   2. 任务运行在组所在电脑本身：读组所在电脑的账号；
- *   3. 还没运行过的任务：不显示某一台的配额，悬停说明开始后由组选电脑；
- *   4. 本机建的组：任务在本机运行时读本机账号。
- */
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import React from 'react';
+import { remoteProviderDisableKey } from '@cindy/model-providers';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-// The shared-quota rail observes auth; this component fixture has no auth host.
-vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthUser: () => null, useOptionalAuthDeviceId: () => catalogs.selfDeviceId }));
+vi.mock('@/contexts/AuthContext', () => ({ useOptionalDataOwnerGeneration: () => 0, useOptionalAuthUser: () => null, useOptionalAuthDeviceId: () => catalogs.selfDeviceId }));
 
 vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-i18next')>()),
@@ -81,22 +73,23 @@ const catalogs = vi.hoisted(() => {
     key, kind, agentDeviceId, providerId, limit: 4, weight: 1, paused: false,
   });
   return {
+    provider,
     selfDeviceId: 'desk',
+    disabledProviders: {} as Record<string, true>,
     local: [provider('a-local', 'A Local', 'me@desk')] as unknown[],
     localGroups: {
       'a-local': {
-        strategy: 'least',
+        strategy: 'expiring',
         autoSwitch: true,
         members: [member('local', 'local', null, 'a-local')],
       },
     } as Record<string, unknown>,
     byDevice: {
-      // Studio 把 c-open 建成了组：Studio 自己与 Laptop。
       'device-c': [
         provider('c-open', 'C Open', 'studio@x', {
           remoteInvocationEnabled: true,
           group: {
-            strategy: 'least',
+            strategy: 'expiring',
             autoSwitch: true,
             members: [member('local', 'local', null, 'c-open'), member('device:device-d:d-open', 'device', 'device-d', 'd-open')],
           },
@@ -104,11 +97,9 @@ const catalogs = vi.hoisted(() => {
       ],
       'device-d': [
         provider('d-open', 'D Open', 'laptop@x', { remoteInvocationEnabled: true }),
-        // 不在组里的供应商照常单独列出。
         provider('d-solo', 'D Solo', 'solo@x', { remoteInvocationEnabled: true }),
       ],
     } as Record<string, unknown[]>,
-    // 每台电脑这个账号的周限已用百分比。
     weeklyUsed: { 'device-c': 99, 'device-d': 60, local: 30 } as Record<string, number>,
   };
 });
@@ -119,7 +110,7 @@ const claude = (used: number) => ({
 });
 
 vi.mock('@/hooks/useProviders', () => ({
-  useProviders: () => ({ providers: catalogs.local, providerOrder: [] }),
+  useProviders: () => ({ providers: catalogs.local, providerOrder: [], disabledProviders: catalogs.disabledProviders }),
 }));
 vi.mock('@/hooks/useDeviceProviders', () => ({
   evictDeviceProviders: vi.fn(),
@@ -176,7 +167,8 @@ vi.mock('@/hooks/useRemoteClaudeSubscriptionUsage', () => ({
 import { ModelSelectorContent } from '@/components/new-chat/ModelSelector';
 import { modelCatalogKey } from '../../shared/controlledModelCatalog';
 import { __resetForTest as resetEnginePrefs } from '@/state/modelEnginePrefs';
-import { __resetForTest as resetFavorites } from '@/state/modelFavorites';
+import { __resetForTest as resetFavorites, addModelFavorite, setModelFavoritesOwner } from '@/state/modelFavorites';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
 const devices = [
   { deviceId: 'device-c', name: 'Studio' },
@@ -186,7 +178,7 @@ const GROUP = 'C Open · Studio · 供应商组 · 2 台电脑';
 
 function renderTask(route: { deviceId: string | null; providerId: string }, taskStarted: boolean) {
   render(
-    React.createElement(ModelSelectorContent, {
+    React.createElement(ModelSelectorContent, { purpose: 'chat',
       modelId: 'opus',
       effort: 'high',
       onModelChange: vi.fn(),
@@ -211,6 +203,7 @@ const remaining = (button: HTMLElement) =>
   button.querySelector('[data-weekly-remaining]')?.getAttribute('data-weekly-remaining') ?? null;
 
 beforeEach(() => {
+  catalogs.disabledProviders = {};
   resetEnginePrefs();
   resetFavorites();
 });
@@ -221,14 +214,12 @@ afterEach(() => {
 });
 
 describe('模型列表里供应商组那一项的用量', () => {
-  // #8010 review / component: a real routed picker must read controller-owned
-  // quota locally. Earlier fixtures never made a remote source equal to self.
   it('经 B 读取 A 的目录时，A 自身来源的用量仍取本机账号', async () => {
     catalogs.selfDeviceId = 'device-d';
     const key = modelCatalogKey('device-d', 'device-c')!;
     catalogs.byDevice[key] = catalogs.byDevice['device-d'];
     try {
-      render(<ModelSelectorContent modelId="opus" effort="high" onModelChange={vi.fn()}
+      render(<ModelSelectorContent purpose="chat" modelId="opus" effort="high" onModelChange={vi.fn()}
         onEffortChange={vi.fn()} currentProviderId="d-solo" onProviderChange={vi.fn()} vendorKey="cc"
         remoteAgent={{ devices: [{ deviceId: 'device-d', name: 'A' }], selectedDeviceId: 'device-d',
           homeDeviceId: 'device-c', catalogHostDeviceId: 'device-c', selfDeviceId: 'device-d',
@@ -239,7 +230,7 @@ describe('模型列表里供应商组那一项的用量', () => {
   });
   it('远控任务的普通供应商读任务所在电脑，浏览其它电脑后仍保持归属', async () => {
     render(
-      <ModelSelectorContent
+      <ModelSelectorContent purpose="chat"
         modelId="opus"
         effort="high"
         onModelChange={vi.fn()}
@@ -269,7 +260,6 @@ describe('模型列表里供应商组那一项的用量', () => {
     const group = railButton(GROUP);
     expect(remaining(group)).toBe('40');
     expect(group.getAttribute('aria-description')).toBe('当前在 Laptop 上运行 · laptop@x · 周限 · 剩余 40%');
-    // 组名不再带组所在电脑那一个账号。
     expect(group.getAttribute('aria-label')).not.toContain('studio@x');
   });
 
@@ -285,7 +275,6 @@ describe('模型列表里供应商组那一项的用量', () => {
     const group = railButton(GROUP);
     expect(remaining(group)).toBeNull();
     expect(group.getAttribute('aria-description')).toBe('开始后由供应商组选一台电脑，用量按那台显示');
-    // 浏览组的目录时，模型行也不拿组所在电脑的配额。
     await act(async () => {
       fireEvent.click(group);
     });
@@ -308,9 +297,8 @@ describe('模型列表里供应商组那一项的用量', () => {
   });
 
   it('读到任务归哪个组时，别的组那一项不认这台', async () => {
-    // 本机的组也收了 Laptop：任务归的是 Studio 的组。
     catalogs.localGroups['a-local'] = {
-      strategy: 'least',
+      strategy: 'expiring',
       autoSwitch: true,
       members: [
         { key: 'local', kind: 'local', agentDeviceId: null, providerId: 'a-local', limit: 4, weight: 1, paused: false },
@@ -319,7 +307,7 @@ describe('模型列表里供应商组那一项的用量', () => {
     };
     try {
       render(
-        React.createElement(ModelSelectorContent, {
+        React.createElement(ModelSelectorContent, { purpose: 'chat',
           modelId: 'opus',
           effort: 'high',
           onModelChange: vi.fn(),
@@ -340,16 +328,112 @@ describe('模型列表里供应商组那一项的用量', () => {
       );
       await act(async () => {});
       expect(railButton(GROUP).getAttribute('aria-description')).toBe('当前在 Laptop 上运行 · laptop@x · 周限 · 剩余 40%');
-      // 面板停在 Studio 的组那一项上，左栏本机那一格照样带台数。
       const local = railButton('A Local · 供应商组 · 2 台电脑');
       expect(remaining(local)).toBeNull();
       expect(local.getAttribute('aria-description')).toBe('开始后由供应商组选一台电脑，用量按那台显示');
     } finally {
       catalogs.localGroups['a-local'] = {
-        strategy: 'least',
+        strategy: 'expiring',
         autoSwitch: true,
         members: [{ key: 'local', kind: 'local', agentDeviceId: null, providerId: 'a-local', limit: 4, weight: 1, paused: false }],
       };
     }
+  });
+});
+
+describe('同一个供应商在几台自己的电脑上只列一项', () => {
+  const renderNewTask = () => render(
+    React.createElement(ModelSelectorContent, { purpose: 'chat',
+      modelId: 'opus', effort: 'high', onModelChange: vi.fn(), onEffortChange: vi.fn(),
+      currentProviderId: 'a-local', onProviderChange: vi.fn(), vendorKey: 'cc',
+      remoteAgent: { devices, selectedDeviceId: null, selfDeviceId: 'desk', onRelocate: vi.fn(async () => true) },
+    }),
+  );
+  const railNames = () => screen.getAllByRole('button').map((button) => button.getAttribute('aria-label') ?? button.textContent ?? '');
+  const withShared = async (local: Record<string, unknown>, check: () => void, remote: Record<string, unknown> = {}) => {
+    const original = { local: catalogs.local, laptop: catalogs.byDevice['device-d'] };
+    catalogs.local = [...catalogs.local, catalogs.provider('b-shared', 'B Shared', 'me@desk', { subscriptionAccountKeys: ['same-account'], ...local })];
+    catalogs.byDevice['device-d'] = [...original.laptop!, catalogs.provider('b-shared', 'B Shared', 'me@desk', { subscriptionAccountKeys: ['same-account'], remoteInvocationEnabled: true, ...remote })];
+    try {
+      renderNewTask();
+      await act(async () => {});
+      check();
+    } finally {
+      catalogs.local = original.local;
+      catalogs.byDevice['device-d'] = original.laptop!;
+    }
+  };
+
+  it('signed in here: only this computer\'s entry, no copy from the laptop', async () => {
+    await withShared({}, () => {
+      expect(railNames().some((name) => name.startsWith('B Shared · me@desk'))).toBe(true);
+      expect(railNames().some((name) => name.startsWith('B Shared · Laptop'))).toBe(false);
+    });
+  });
+
+  it('collapses every duplicate connection on one own computer, while retaining an extra model', async () => {
+    const original = catalogs.byDevice['device-d'];
+    const alias = catalogs.provider('duplicate-remote', 'Remote Alias', 'me@desk', {
+      subscriptionAccountKeys: ['same-account'], remoteInvocationEnabled: true,
+    });
+    const extra = catalogs.provider('extra-remote', 'Extra Remote', 'me@desk', {
+      subscriptionAccountKeys: ['same-account'], remoteInvocationEnabled: true,
+      models: { 'claude-code': [{ id: 'extra', name: 'Extra', contextWindow: 200000, efforts: ['high'], defaultEffort: 'high' }] },
+    });
+    catalogs.byDevice['device-d'] = [...original!, alias, extra];
+    try {
+      await withShared({}, () => {
+        expect(railNames().some(name => name.startsWith('Remote Alias · Laptop'))).toBe(false);
+        expect(railNames().some(name => name.startsWith('Extra Remote · Laptop'))).toBe(true);
+      });
+    } finally { catalogs.byDevice['device-d'] = original; }
+  });
+
+  it('an explicitly disabled extra source stays out of browsing until re-enabled', async () => {
+    const key = remoteProviderDisableKey('device-d', 'b-shared');
+    catalogs.disabledProviders = { [key]: true };
+    await withShared({}, () => {
+      expect(railNames().some(name => name.startsWith('B Shared · Laptop'))).toBe(false);
+    }, { subscriptionAccountKeys: ['different-account'] });
+    catalogs.disabledProviders = {};
+    await withShared({}, () => {
+      expect(railNames().some(name => name.startsWith('B Shared · Laptop'))).toBe(true);
+    }, { subscriptionAccountKeys: ['different-account'] });
+  });
+
+  it('not signed in here: the laptop\'s entry stands in, once', async () => {
+    await withShared({ connected: false }, () => {
+      expect(railNames().filter((name) => name.startsWith('B Shared')).length).toBe(1);
+      expect(railNames().some((name) => name.startsWith('B Shared · Laptop'))).toBe(true);
+    });
+  });
+
+  it('pinned to the laptop: the laptop\'s entry replaces this computer\'s', async () => {
+    await withShared({ runLocation: 'device-d' }, () => {
+      expect(railNames().filter((name) => name.startsWith('B Shared')).length).toBe(1);
+      expect(railNames().some((name) => name.startsWith('B Shared · Laptop'))).toBe(true);
+    });
+  });
+
+  it('pinned to a laptop where it is suspended: this computer\'s entry stays', async () => {
+    await withShared({ runLocation: 'device-d' }, () => {
+      expect(railNames().filter((name) => name.startsWith('B Shared')).length).toBe(1);
+      expect(railNames().some((name) => name.startsWith('B Shared · me@desk'))).toBe(true);
+    }, { suspended: true });
+  });
+
+  it('pinned to the laptop: a favorite saved on this computer stays in favorites', async () => {
+    setDataOwnerGeneration('me', 1);
+    setModelFavoritesOwner('me');
+    addModelFavorite({ providerId: 'b-shared', modelId: 'opus', agent: 'cc' });
+    await withShared({ runLocation: 'device-d' }, () => {
+      fireEvent.click(document.querySelector<HTMLElement>('[data-rail-item="all"]')!);
+      fireEvent.click(document.querySelector<HTMLElement>('[data-picker-sub-tab=":favorites"]')!);
+      const favorites = within(screen.getByRole('listbox')).getByRole('group', { name: 'newChat.modelSelector.unified.favoritesGroup' });
+      expect(within(favorites).getAllByText('Opus')).toHaveLength(1);
+      const groups = within(screen.getByRole('listbox')).getAllByRole('group').map((group) => group.getAttribute('aria-label') ?? '');
+      expect(groups).not.toContain('B Shared');
+    });
+    setDataOwnerGeneration(null, 0);
   });
 });

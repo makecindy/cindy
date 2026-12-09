@@ -1,15 +1,3 @@
-/**
- * Codex 来源适配器（原生续做）。
- *
- * - 发现：所有外部 CODEX_HOME（~/.codex、Codex 应用目录、旧品牌目录），不含 Cindy 自己的 codex-home；
- * - 历史文件：`rollout-*.jsonl` 或被 Codex 压缩过的 `rollout-*.jsonl.zst`。状态库里记的路径
- *   可能还是 `.jsonl` 而磁盘上只剩 `.zst`，一律以磁盘实际文件为准；
- * - 识别：文件名 `rollout-<时间>-<threadId>[_<rolloutId>].jsonl[.zst]`，threadId 取第一段 UUID；
- * - 分页历史：session_meta.history_base 指向祖先 rollout 的前若干字节，显示与续做都要带上；
- * - 内部会话（自动审查、子 Agent）只计数，随所属任务一起；
- * - 复制：解压后写进 Cindy 的 codex-home（状态行、rollout、祖先），原文件不动。
- */
-
 import { createReadStream, promises as fsp } from 'node:fs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -36,6 +24,7 @@ import {
 } from '../../maker-host/codex-local-sessions.js';
 import { stripCompleteIdeOpenedFileBlocks } from '../../maker-host/imported-user-content.js';
 import { writeMigratedTranscript } from '../../session-share/migrationTranscriptWriter.js';
+import { capWorkLouderTaskTitle } from '../../../shared/workLouderCodex.js';
 import { isZstdPath, parseJsonLine, readFirstLine, readLines } from '../lineReader.js';
 import type {
   NativeMaterialization,
@@ -50,6 +39,7 @@ import {
   blocksText,
   firstNonEmpty,
   hasCindyInjection,
+  isCindyToolName,
   isInjectedContextText,
   isRecord,
   makeTitle,
@@ -63,10 +53,6 @@ import {
   walkFiles,
 } from './common.js';
 
-/**
- * 内部会话：自动审查、子 Agent、Agent 自己创建的线程、exec。来自 VS Code 插件、语音对话的
- * 线程（thread_source = vscode / realtime_voice / voice_chat）是用户自己的任务，照常列出。
- */
 const INTERNAL_THREAD_SOURCES = new Set(['guardian_review', 'subagent', 'agent_created_thread', 'exec', 'codex_exec']);
 
 export function isInternalCodexThread(row: Record<string, unknown>): boolean {
@@ -82,7 +68,6 @@ const ROLLOUT_NAME = new RegExp(`^rollout-\\d{4}-\\d{2}-\\d{2}T\\d{2}-\\d{2}-\\d
 interface CodexLocator {
   home: string;
   dbPath: string | null;
-  /** 磁盘上实际存在的 rollout（可能是 .zst）。 */
   file: string;
   threadId: string;
   model: string;
@@ -103,7 +88,6 @@ async function collectRollouts(home: string): Promise<Array<{ file: string; mtim
   return [...live, ...archived];
 }
 
-/** 以磁盘实际文件为准解析一条线程的 rollout：先原路径，再 .zst，再按 threadId 在文件列表里找。 */
 function resolveRolloutFile(
   recorded: string,
   threadId: string,
@@ -117,9 +101,8 @@ function resolveRolloutFile(
     try {
       const st = fs.statSync(p);
       if (st.isFile() && st.size > 0) return { file: p, size: st.size };
-    } catch { /* fall through */ }
+    } catch { }
   }
-  // 同一线程可能有多个分页文件；取最近写入的、非空的那个。
   const best = candidates.filter((c) => c.size > 0).sort((a, b) => b.mtimeMs - a.mtimeMs)[0];
   return best ? { file: best.file, size: best.size } : null;
 }
@@ -133,11 +116,10 @@ function readThreadRows(dbPath: string): SqlRow[] {
     if (!exists) return [];
     return db.prepare('SELECT * FROM threads').all() as SqlRow[];
   } finally {
-    try { db?.close(); } catch { /* ignore */ }
+    try { db?.close(); } catch { }
   }
 }
 
-/** 没有状态库行的 rollout：从 session_meta 与前若干行补出摘要。 */
 async function summaryFromRollout(file: string, mtimeMs: number): Promise<{
   threadId: string; cwd: string; createdAt: number; title: string; internal: boolean; conversation: boolean; cindy: boolean;
 } | null> {
@@ -146,7 +128,6 @@ async function summaryFromRollout(file: string, mtimeMs: number): Promise<{
   let createdAt = 0;
   let title = '';
   let internal = false;
-  // 只有语音/实时事件、没有任何对话内容的记录不列出；分页历史的对话在祖先里。
   let conversation = false;
   let cindy = false;
   let n = 0;
@@ -172,9 +153,11 @@ async function summaryFromRollout(file: string, mtimeMs: number): Promise<{
         if (hasCindyInjection(raw)) cindy = true;
         const text = stripCindyInjection(raw).trim();
         if (!title && text && !isInjectedContextText(text)) title = makeTitle(text, '');
+      } else if ((payload.type === 'function_call' || payload.type === 'custom_tool_call') && isCindyToolName(str(payload.name))) {
+        cindy = true;
       }
     }
-    if ((threadId && title && conversation) || n > 400) break;
+    if ((threadId && title && conversation && (cindy || n >= 40)) || n > 400) break;
   }
   if (!threadId) return null;
   return { threadId: threadId.toLowerCase(), cwd, createdAt: createdAt || mtimeMs, title, internal, conversation, cindy };
@@ -222,14 +205,14 @@ async function list(): Promise<SourceListResult> {
       sessions.set(id, {
         source: 'codex',
         sourceSessionId: id,
-        title: thread.title,
+        title: capWorkLouderTaskTitle(thread.title),
         cwd: thread.cwd || null,
         createdAt: thread.createdAt,
         updatedAt: thread.updatedAt,
         archived: thread.archived,
         sizeBytes: file.size,
         locator: JSON.stringify(locator),
-        dialogue: thread.workspaceKind === 'dialogue',
+        dialogue: thread.workspaceKind === 'dialogue' || !thread.cwd,
         ...(ranByCindy ? { ranByCindy: true } : {}),
       });
     };
@@ -248,19 +231,25 @@ async function list(): Promise<SourceListResult> {
         unreadableCount += 1;
         continue;
       }
-      // 状态库里没有任何提问的线程（例如只开过语音）：确认记录里也没有对话再跳过。
-      if (!str(row.first_user_message).trim() && !str(row.title).trim()) {
-        const summary = await summaryFromRollout(file.file, Date.now()).catch(() => null);
-        if (summary && !summary.conversation) continue;
+      const rowCwd = str(row.cwd);
+      const needsConversationCheck = !str(row.first_user_message).trim() && !str(row.title).trim();
+      const rollout = !rowCwd.trim() || !str(row.thread_source).trim() || needsConversationCheck
+        ? await summaryFromRollout(file.file, Date.now()).catch(() => null)
+        : null;
+      const summary = rollout?.threadId === id ? rollout : null;
+      if (summary?.internal) {
+        if (!internalIds.has(id)) { internalIds.add(id); internalCount += 1; }
+        continue;
       }
+      if (needsConversationCheck && summary && !summary.conversation) continue;
+      const cwd = rowCwd.trim() ? rowCwd : str(summary?.cwd).trim();
       const firstMessage = str(row.first_user_message);
-      const ranByCindy = hasCindyInjection(firstMessage) || hasCindyInjection(str(row.title));
+      const ranByCindy = Boolean(summary?.cindy) || hasCindyInjection(firstMessage) || hasCindyInjection(str(row.title));
       const title = ranByCindy
         ? makeTitle(firstNonEmpty(thread.title.startsWith('[UI language]') ? '' : stripCindyInjection(thread.title), stripCindyInjection(firstMessage)), 'Codex Session')
         : thread.title;
-      add({ ...thread, title }, file, ranByCindy);
+      add({ ...thread, cwd, title }, file, ranByCindy);
     }
-    // 没有状态库行的 rollout（旧版 Codex、或状态库丢失）。
     for (const [id, list] of byThread) {
       if (seen.has(id)) continue;
       const newest = [...list].filter((f) => f.size > 0).sort((a, b) => b.mtimeMs - a.mtimeMs)[0];
@@ -307,7 +296,6 @@ function historyBaseOf(firstLine: string | null): HistoryBase | null {
   return { rolloutId: id, endByteOffset: end };
 }
 
-/** 从 home 里按 rolloutId 找祖先文件（.jsonl 或 .jsonl.zst）。 */
 async function findAncestor(home: string, rolloutId: string): Promise<string | null> {
   const files = await collectRollouts(home);
   const hits = files.filter((f) => codexRolloutIdentity(f.file)?.rolloutId === rolloutId && f.size > 0);
@@ -315,7 +303,6 @@ async function findAncestor(home: string, rolloutId: string): Promise<string | n
   return hits[0]?.file ?? null;
 }
 
-/** 祖先链：从最老到最新，每段带引用的字节上限。 */
 async function ancestorChain(home: string, file: string): Promise<Array<{ file: string; maxBytes: number }>> {
   const chain: Array<{ file: string; maxBytes: number }> = [];
   const seen = new Set<string>();
@@ -331,7 +318,6 @@ async function ancestorChain(home: string, file: string): Promise<Array<{ file: 
   return chain;
 }
 
-/** 一行 rollout → Cindy 消息。只认 response_item；event_msg 是同一内容的另一种投影，跳过避免重复。 */
 export function parseCodexRolloutLine(obj: Record<string, unknown>, key: string, threadId: string): NormalizedMessage[] {
   if (obj.type !== 'response_item' || !isRecord(obj.payload)) return [];
   const p = obj.payload;
@@ -392,7 +378,6 @@ async function* read(session: SourceSession, ctx: ReadContext): AsyncIterable<No
   for await (const line of readLines(loc.file, { signal: ctx.signal, onBytes: ctx.onBytes })) {
     lineNo += 1;
     const obj = parseJsonLine(line);
-    // 行键与旧导入（codex-import:<id>:<行号>）一致，存量任务补齐时不会重复。
     if (obj) yield* parseCodexRolloutLine(obj, String(lineNo), loc.threadId);
   }
 }
@@ -405,7 +390,6 @@ function openPlain(file: string): Readable {
   return raw.pipe(z);
 }
 
-/** 复制（必要时解压）到目标；非压缩文件优先用写时复制克隆，不实际多占磁盘。 */
 export async function copyNativeFile(source: string, target: string): Promise<void> {
   await fsp.mkdir(path.dirname(target), { recursive: true });
   if (!isZstdPath(source)) {
@@ -425,10 +409,6 @@ export async function copyNativeFile(source: string, target: string): Promise<vo
   await writeMigratedTranscript(openPlain(source), target, null);
 }
 
-/**
- * 把 Cindy 副本的 state 行改成 Cindy 恢复时的 provider 身份。已经是 Cindy 身份
- * （cindy_*）的线程由 Cindy 自己切换模型时处理，不在这里改。
- */
 function retagThreadProvider(dbPath: string | null, threadId: string, modelProvider: string): void {
   if (!dbPath) return;
   let db: Database.Database | null = null;
@@ -450,25 +430,21 @@ async function materialize(session: SourceSession, ctx: ReadContext): Promise<Na
   const desktopDb = findLatestStateDb(desktopHome);
   const existing = desktopDb ? readRawThreadRow(desktopDb, loc.threadId) : null;
   const existingRollout = existing ? str(existing.rollout_path) : '';
-  // 外部 Codex 记录的是它自己的 provider（如 openai），Cindy 按路由的身份恢复，不一致会被拒绝。
-  // 按需加载：这两个模块加载时会读应用路径，扫描与读取不需要它们。
   const [{ codexImportedThreadModelProviderId }, { getCodexProxyAuthInjectionState }] = await Promise.all([
     import('../../maker-host/codex-credential-switch.js'),
-    import('../../maker-host/codex-proxy-host.js'),
+    import('../../maker-host/codex-proxy-host.desktop.js'),
   ]);
   const modelProvider = codexImportedThreadModelProviderId({
     providerId: ctx.route?.providerId ?? null,
     model: ctx.route?.model ?? loc.model ?? '',
     codexAuthInjection: getCodexProxyAuthInjectionState(),
   });
-  // Cindy 里已经有这个线程（旧版导入后续做过）：保留 Cindy 自己的副本，不用外部原文覆盖。
   if (existingRollout && fs.existsSync(existingRollout) && fs.statSync(existingRollout).size > 0) {
     retagThreadProvider(desktopDb, loc.threadId, modelProvider);
     return { sdkSessionId: loc.threadId, model: loc.model || undefined, tokensUsed: loc.tokensUsed };
   }
   const header = parseJsonLine((await readFirstLine(loc.file)) ?? '');
   const headerPayload = header && isRecord(header.payload) ? header.payload : null;
-  // 分页历史的字节位置归原生线程库管，只改 state 行，不重写文件。
   const rewriteHeader = !!headerPayload && headerPayload.history_mode !== 'paginated' &&
     str(headerPayload.model_provider) !== modelProvider && !str(headerPayload.model_provider).startsWith('cindy_');
   const stateRows = await dumpCodexThreadStateRows(loc.threadId, { sqliteHome: loc.home, rolloutPath: loc.file });
@@ -491,7 +467,6 @@ async function materialize(session: SourceSession, ctx: ReadContext): Promise<Na
   });
   if (!result.rolloutPath) throw new Error('Codex rollout could not be placed');
   retagThreadProvider(findLatestStateDb(desktopHome), loc.threadId, modelProvider);
-  // 分页历史的祖先一并放进 Cindy 的 codex-home（保持原相对路径，去掉 .zst）。
   for (const part of await ancestorChain(loc.home, loc.file)) {
     const rel = path.relative(loc.home, part.file).replace(/\.zst$/, '');
     const dest = path.join(desktopHome, rel);

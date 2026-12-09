@@ -1,9 +1,9 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { outboundFetch } from '../maker-host/outbound-fetch.js';
+import { outboundFetch } from '../maker-host/outbound-fetch.desktop.js';
 import { MediaDownloadError } from './mediaDownload.js';
-import type { ProviderVideoConnection } from './providerMediaRuntime.js';
+import { isMediaUrlWithinBase, type ProviderVideoConnection } from './providerMediaRuntime.js';
 
 const DISK_RESERVE_BYTES = 256n * 1024n * 1024n;
 
@@ -16,23 +16,35 @@ async function availableDownloadBytes(directory: string): Promise<bigint> {
   }
 }
 
-/** A private task resource, never an arbitrary URL authorized to receive an API key. */
-export function isVideoTaskContentRef(raw: string, taskId: string, baseUrl: string): boolean {
-  if (!/^[a-zA-Z0-9_-]{1,256}$/.test(taskId)) return false;
-  const relative = `/videos/${taskId}/content`;
+function taskContentPath(taskId: string, template = '/videos/{taskId}/content'): string {
+  if (!taskId || taskId.length > 256 || taskId === '.' || taskId === '..') throw new MediaDownloadError('MEDIA_RESULT_INVALID', '视频任务 ID 无效');
+  if (!template.startsWith('/') || template.startsWith('//') || template.includes('\\') || !template.includes('{taskId}')) {
+    throw new MediaDownloadError('MEDIA_RESULT_INVALID', '视频任务内容路径无效');
+  }
+  return template.replaceAll('{taskId}', encodeURIComponent(taskId));
+}
+
+export function videoTaskContentUrl(taskId: string, baseUrl: string, contentPath?: string): string {
+  const url = `${baseUrl.replace(/\/+$/, '')}${taskContentPath(taskId, contentPath)}`;
+  if (!isMediaUrlWithinBase(url, baseUrl)) throw new MediaDownloadError('MEDIA_RESULT_INVALID', '视频任务内容路径越出当前连接范围');
+  return url;
+}
+
+export function isVideoTaskContentRef(raw: string, taskId: string, baseUrl: string, contentPath?: string): boolean {
+  if (!taskId || taskId.length > 256 || taskId === '.' || taskId === '..') return false;
+  const relative = taskContentPath(taskId, contentPath);
   const base = baseUrl.replace(/\/+$/, '');
   return raw === relative || raw === relative.slice(1) ||
     raw === `${new URL(base).pathname}${relative}` || raw === `${base}${relative}`;
 }
 
-/** Read only the original task's fixed content endpoint, with no redirect or credential handoff. */
 export async function fetchVideoTaskContent(
   connection: ProviderVideoConnection,
   taskId: string,
   signal?: AbortSignal,
+  contentPath?: string,
 ): Promise<{ filePath: string; headerMime: string | null; dispose(): Promise<void> }> {
-  if (!/^[a-zA-Z0-9_-]{1,256}$/.test(taskId)) throw new MediaDownloadError('MEDIA_RESULT_INVALID', '视频任务 ID 无效');
-  const url = `${connection.baseUrl.replace(/\/+$/, '')}/videos/${taskId}/content`;
+  const url = videoTaskContentUrl(taskId, connection.baseUrl, contentPath);
   const started = Date.now();
   for (let attempt = 0; attempt < 3; attempt += 1) {
     connection.assertCurrent();
@@ -54,13 +66,10 @@ export async function fetchVideoTaskContent(
         signal: signal ? AbortSignal.any([controller.signal, signal]) : controller.signal,
       });
       connection.assertCurrent();
-      // No credential, location, or approval is inherited by a redirect target.
       if (response.status >= 300 && response.status < 400) throw new MediaDownloadError('MEDIA_DOWNLOAD_UNAVAILABLE', '原视频任务的内容接口发生重定向，已停止读取');
       if (!response.ok) throw new MediaDownloadError(response.status >= 500 || [408, 425, 429].includes(response.status) ? 'MEDIA_DOWNLOAD_FAILED' : 'MEDIA_DOWNLOAD_UNAVAILABLE', `原视频任务的内容接口返回 HTTP ${response.status}，生成结果已保留`);
       if (!response.body) throw new MediaDownloadError('MEDIA_RESULT_INVALID', '视频内容为空');
       tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-media-video-task-'));
-      // Bound actual streamed bytes by disk capacity, preserving room for the
-      // managed-store copy. Do not restore the old in-memory media size limit.
       const maxBytes = (await availableDownloadBytes(tempDir)) / 2n;
       let writtenBytes = 0n;
       const filePath = path.join(tempDir, 'result');

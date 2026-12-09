@@ -1,10 +1,14 @@
-import { createHash } from 'node:crypto';
-import { createReadStream, createWriteStream } from 'node:fs';
-import { mkdir, rename, rm, stat } from 'node:fs/promises';
-import { Readable, Transform } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
+import { mkdir, stat } from 'node:fs/promises';
 import path from 'node:path';
-import { outboundFetch } from '../maker-host/outbound-fetch.js';
+import {
+  cleanup as cleanupDownload,
+  createDownloader,
+  DownloadError,
+  type DownloadOptions,
+  type ProgressEvent,
+} from '../downloader/index.js';
+import { createLogger } from '../logger.js';
+import { outboundFetch } from '../maker-host/outbound-fetch.desktop.js';
 import { validLlamaCppFile, validLlamaCppRepo, type LlamaCppFile } from '../../shared/llamaCpp.js';
 
 const RELEASES = 'https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10';
@@ -92,138 +96,87 @@ export async function resolveLlamaCppRelease(signal: AbortSignal): Promise<Llama
   return pickLlamaCppRelease(await res.json(), process.platform, process.arch);
 }
 
-/** Existing prefix could not be read; the owner must retain its paused download. */
 export class LlamaCppResumeReadError extends Error {
   constructor(cause: unknown) {
     super('DOWNLOAD_RESUME_READ_FAILED', { cause });
   }
 }
 
-/** Stream to a staging file; no unverified or partial bytes become an installed asset. */
+const transfer = createDownloader();
+const log = createLogger('llamacpp-download');
+
+function downloadFailure(error: unknown): unknown {
+  if (!(error instanceof DownloadError)) return error;
+  const name =
+    error.code === 'URL_POLICY'
+      ? 'DOWNLOAD_BLOCKED'
+      : error.code === 'CHECKSUM'
+        ? 'DOWNLOAD_CHECKSUM'
+        : error.code === 'SIZE'
+          ? 'DOWNLOAD_SIZE'
+          : error.code === 'TIMEOUT'
+            ? 'DOWNLOAD_TIMEOUT'
+            : 'DOWNLOAD_FAILED';
+  return new Error(name, { cause: error });
+}
+
+export type LlamaCppTransferEvents = Pick<DownloadOptions, 'onRetry' | 'onVerifying' | 'retry'>;
+
 export async function downloadLlamaCppAsset(
   asset: DownloadAsset,
   destination: string,
   source: 'github' | 'hf',
   signal: AbortSignal,
-  progress: (bytes: number) => void,
+  progress: (bytes: number, event?: ProgressEvent) => void,
   resume = false,
+  events: LlamaCppTransferEvents = {},
 ): Promise<void> {
   await mkdir(path.dirname(destination), { recursive: true });
-  const partial = `${destination}.partial`;
-  const stalled = new AbortController();
-  const parentSignal = signal;
-  signal = AbortSignal.any([parentSignal, stalled.signal]);
-  let idleTimer: ReturnType<typeof setTimeout> | undefined;
-  const resetIdle = () => {
-    clearTimeout(idleTimer);
-    idleTimer = setTimeout(() => stalled.abort(new Error('DOWNLOAD_TIMEOUT')), 120_000);
-  };
-  let preservePrefix = false;
-  try {
-    let offset = resume
-      ? await stat(partial).then(
-          (s) => s.size,
-          (error: NodeJS.ErrnoException) => {
-            if (error.code === 'ENOENT') return 0;
-            throw new LlamaCppResumeReadError(error);
-          },
-        )
-      : 0;
-    if (offset > asset.size) {
-      await rm(partial, { force: true });
-      offset = 0;
-    }
-    const hash = createHash('sha256');
-    if (offset) {
-      try {
-        for await (const chunk of createReadStream(partial)) {
-          signal.throwIfAborted();
-          hash.update(chunk);
-        }
-      } catch (error) {
-        if (signal.aborted) throw error;
+  let savedPrefix = false;
+  if (resume) {
+    try {
+      savedPrefix = (await stat(`${destination}.part`)).isFile();
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
         throw new LlamaCppResumeReadError(error);
-      }
-      progress(offset);
     }
-    if (offset === asset.size) {
-      if (hash.digest('hex') !== asset.sha256) throw new Error('DOWNLOAD_CHECKSUM');
-      signal.throwIfAborted();
-      await rename(partial, destination);
-      return;
-    }
-    let url = asset.url;
-    let response: Response | undefined;
-    // Only network inactivity expires. Local prefix stat/hash may take longer
-    // on slow disks and must not discard already downloaded data.
-    resetIdle();
-    for (let hop = 0; hop < 6; hop++) {
-      signal.throwIfAborted();
-      if (!allowedDownloadUrl(url, source)) throw new Error('DOWNLOAD_BLOCKED');
-      const next = await outboundFetch(url, {
-        signal,
-        redirect: 'manual',
-        headers: offset ? { Range: `bytes=${offset}-` } : undefined,
-      });
-      if (next.status >= 300 && next.status < 400) {
-        const location = next.headers.get('location');
-        await next.body?.cancel();
-        if (!location) throw new Error('DOWNLOAD_FAILED');
-        url = new URL(location, url).href;
-      } else {
-        response = next;
-        break;
-      }
-    }
-    if (!response?.ok || !response.body) throw new Error('DOWNLOAD_FAILED');
-    // A server may ignore Range. Replace, never append a complete response to a prefix.
-    let activeHash = hash;
-    if (offset && response.status === 200) {
-      offset = 0;
-      activeHash = createHash('sha256');
-    }
-    if (
-      response.status === 206 &&
-      response.headers.get('content-range') !== `bytes ${offset}-${asset.size - 1}/${asset.size}`
-    ) {
-      await response.body.cancel();
-      throw new Error('DOWNLOAD_FAILED');
-    }
-    let completed = offset;
-    const meter = new Transform({
-      transform(chunk: Buffer, _encoding, callback) {
-        resetIdle();
-        completed += chunk.length;
-        if (completed > asset.size) {
-          callback(new Error('DOWNLOAD_SIZE'));
-          return;
-        }
-        activeHash.update(chunk);
-        progress(completed);
-        callback(null, chunk);
-      },
+  }
+  let keep = false;
+  try {
+    await transfer({
+      url: asset.url,
+      targetPath: destination,
+      sha256: asset.sha256,
+      expectedSize: asset.size,
+      maxBytes: asset.size,
+      isUrlAllowed: (url) => allowedDownloadUrl(url, source),
+      request: async (url, init) => ({
+        response: await outboundFetch(url, { ...init, redirect: 'manual' }),
+      }),
+      resume,
+      signal,
+      logger: log,
+      timeout: { connectMs: 30_000 },
+      onProgress: (event) => progress(event.loaded, event),
+      ...events,
     });
-    await pipeline(
-      Readable.fromWeb(response.body as Parameters<typeof Readable.fromWeb>[0]),
-      meter,
-      createWriteStream(partial, { flags: offset ? 'a' : resume ? 'w' : 'wx' }),
-      { signal },
-    );
-    if (completed !== asset.size || activeHash.digest('hex') !== asset.sha256)
-      throw new Error('DOWNLOAD_CHECKSUM');
-    signal.throwIfAborted();
-    await rename(partial, destination);
   } catch (error) {
-    preservePrefix = error instanceof LlamaCppResumeReadError;
-    // Node pipeline wraps any abort as AbortError. Keep the winning timeout
-    // reason so callers do not mistake a stalled transfer for user cancellation.
-    if (stalled.signal.aborted && signal.reason === stalled.signal.reason)
-      throw stalled.signal.reason;
-    throw error;
+    if (signal.aborted) {
+      keep = resume && signal.reason === 'DOWNLOAD_PAUSED';
+      throw new DOMException('Download aborted', 'AbortError');
+    }
+    const diskFull = ['ENOSPC', 'EDQUOT'].includes(
+      (error instanceof DownloadError &&
+        (error.cause as NodeJS.ErrnoException | undefined)?.code) ||
+        '',
+    );
+    if (savedPrefix && error instanceof DownloadError && error.code === 'DISK' && !diskFull) {
+      keep = true;
+      throw new LlamaCppResumeReadError(error);
+    }
+    throw downloadFailure(error);
   } finally {
-    clearTimeout(idleTimer);
-    if (!preservePrefix && parentSignal.reason !== 'DOWNLOAD_PAUSED')
-      await rm(partial, { force: true });
+    if (!keep) await cleanupDownload(destination).catch(() => {});
   }
 }
 

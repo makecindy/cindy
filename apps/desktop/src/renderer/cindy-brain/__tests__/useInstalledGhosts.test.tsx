@@ -1,18 +1,10 @@
 // @vitest-environment jsdom
-/**
- * useInstalledGhosts.test.tsx — 已装意识清单的窗口级共享缓存契约。
- *
- * 背景(2026-07 卡顿修复):hook 旧版每个组件实例挂载各自 listSync(sendSync
- * 阻塞 renderer + main 全量扫盘),AgentActionRow 等聊天行无条件消费,大会话
- * 一帧上百行 = 上百次同步扫描。本文件锁死新契约:
- * 1. 任意多个消费者,整个窗口 listSync 只发生一次;
- * 2. 所有消费者读到同一引用(getSnapshot 引用稳定);
- * 3. ghosts:changed 推送后全体刷新,仍不重扫(payload 自带全量清单)。
- */
 import { act, cleanup, render, renderHook, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { InstalledGhost } from '../../../shared/ghost';
+import { type InstalledGhost } from '../../../shared/ghost';
+import { usePluginUiWindowCandidates } from '../PluginUiContributions';
+import { useGhostPanelsSync } from '../ghostPanels';
 import { useWorkdirDisabledGhostIds } from '../ghostWorkdirFilter';
 import {
   __resetInstalledGhostsStoreForTest,
@@ -63,8 +55,48 @@ afterEach(() => {
   __resetInstalledGhostsStoreForTest();
 });
 
-// KFJS unit regression: old-directory responses must not expose commands in a
-// newly selected directory; this asynchronous display path must not sendSync.
+it('updates window contributions on installation, revocation and disable without another IPC scan', () => {
+  listSync.mockReturnValue({ ghosts: [] });
+  const invoke = vi.fn();
+  Object.assign(window.electronAPI, { maker: { mcpApps: invoke } });
+  let renders = 0;
+  const { result } = renderHook(() => { renders++; return usePluginUiWindowCandidates(); });
+  const empty = result.current;
+  act(() => changedCbs.forEach(callback => callback({ ghosts: [ghost('ordinary')] })));
+  expect(renders).toBe(1);
+  const plugin: InstalledGhost = { ...ghost('window-extensions'), uiCapabilityApproved: true };
+  plugin.manifest = { ...plugin.manifest, schemaVersion: 3, minCindyVersion: '0.1.61' };
+  plugin.manifest.mcpApps = {
+    ui: { resources: [{ uri: 'ui://page', file: 'page.html' }], tools: {} },
+    host: { views: [{ id: 'page', title: 'Page', resourceUri: 'ui://page' }],
+      settings: [{ id: 'enabled', title: 'Enabled', type: 'boolean', default: false }],
+      contributions: [
+        { id: 'section', title: 'Section', position: 'sidebar.section', view: 'page' },
+        { id: 'action', title: 'Action', position: 'window.titlebar', view: 'page' },
+      ] },
+  };
+
+  act(() => changedCbs.forEach(callback => callback({ ghosts: [plugin] })));
+  expect(renders).toBe(1);
+  expect(onChanged).toHaveBeenCalledOnce();
+  renderHook(() => useGhostPanelsSync(result.current.onGhostsChanged));
+  expect(result.current.settings.map(item => item.manifest.id)).toEqual(['window-extensions']);
+  expect(result.current.sidebarSections.map(entry => entry.contribution.id)).toEqual(['section']);
+  expect(result.current.titlebarEntries.map(entry => entry.contribution.id)).toEqual(['action']);
+  expect(renders).toBe(2);
+  act(() => changedCbs.forEach(callback => callback({ ghosts: [structuredClone(plugin), ghost('ordinary')] })));
+  expect(renders).toBe(2);
+  for (const next of [{ ...plugin, approval: { state: 'invalid' as const } }, { ...plugin, enabled: false }, ghost('ordinary')]) {
+    act(() => changedCbs.forEach(callback => callback({ ghosts: [next] })));
+    expect(result.current.settings).toBe(empty.settings);
+    expect(result.current.sidebarSections).toBe(empty.sidebarSections);
+    expect(result.current.titlebarEntries).toBe(empty.titlebarEntries);
+  }
+  expect(listSync).toHaveBeenCalledOnce();
+  expect(onChanged).toHaveBeenCalledTimes(2);
+  expect(invoke).not.toHaveBeenCalled();
+});
+
 it('loads directory policy asynchronously and discards stale directory responses', async () => {
   const pending = new Map<string, (value: { disabled: string[] }) => void>();
   const workdirPrefs = vi.fn((dir: string) => new Promise<{ disabled: string[] }>((resolve) => pending.set(dir, resolve)));
@@ -83,8 +115,6 @@ it('loads directory policy asynchronously and discards stale directory responses
   expect(workdirPrefsSync).not.toHaveBeenCalled();
 });
 
-// Unit regression: scoped policy pushes replace global roster refreshes. They
-// must update matching aliases, ignore other projects, and win over stale reads.
 it('updates only the matching canonical directory without reloading the roster or policy', async () => {
   let changed!: (policy: { workdirKey: string; disabled: string[] }, stamp?: unknown) => void;
   const unsubscribe = vi.fn();

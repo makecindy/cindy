@@ -3,7 +3,10 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RemoteSerializedAttachment } from '@/session/types';
+import { i18n } from '@/i18n';
+import { contextSheetMediaUploadCandidates } from '@/session/contextSheetMediaUpload';
 import type { MobileLocalAttachmentUploadCandidate } from '@/session/mobileLocalAttachmentUpload';
+import { useBotGroupComposerAttachments } from '@/session/useBotGroupComposerAttachments';
 import { useComposerImageExpansion } from '@/session/useComposerImageExpansion';
 import {
   useMobileLocalAttachments,
@@ -12,15 +15,18 @@ import {
 } from '@/session/useMobileLocalAttachments';
 
 const runtime = vi.hoisted(() => ({
+  platform: 'ios',
   uploads: [] as Array<{ name: string; resolve: () => void }>,
   discarded: [] as unknown[],
   pickPhotos: vi.fn(),
   pickCamera: vi.fn(),
+  pickLibrary: vi.fn(),
   pickDocument: vi.fn(),
+  deleteFile: vi.fn(async () => undefined),
   durablePreviewUri: null as string | null,
 }));
 
-vi.mock('react-native', () => ({ Platform: { OS: 'ios' } }));
+vi.mock('react-native', () => ({ Platform: { get OS() { return runtime.platform; } } }));
 vi.mock('react-i18next', async (importOriginal) => {
   const t = (key: string) => key;
   return { ...await importOriginal<typeof import('react-i18next')>(), useTranslation: () => ({ t }) };
@@ -30,11 +36,21 @@ vi.mock('expo-image-picker', () => ({
   requestMediaLibraryPermissionsAsync: async () => ({ granted: true }),
   requestCameraPermissionsAsync: async () => ({ granted: true }),
   launchCameraAsync: runtime.pickCamera,
+  launchImageLibraryAsync: runtime.pickLibrary,
+  VideoExportPreset: { Passthrough: 0 },
+  UIImagePickerPreferredAssetRepresentationMode: { Current: 'current' },
 }));
 vi.mock('@/session/deferredPhotoLibrary', () => ({ pickDeferredLibraryPhotos: runtime.pickPhotos }));
+vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ getAccessToken: async () => 'token' }) }));
+vi.mock('@/session/useContextSheetMediaAssets', () => ({
+  resolveContextSheetMediaAssetForUpload: async (asset: { filename: string }) => ({
+    uri: `file:///photos/${asset.filename}`, filename: asset.filename, width: 10, height: 10, optimized: true,
+  }),
+}));
 vi.mock('expo-file-system/legacy', () => ({
   documentDirectory: 'file:///docs/',
-  deleteAsync: async () => undefined,
+  cacheDirectory: 'file:///cache/',
+  deleteAsync: runtime.deleteFile,
 }));
 vi.mock('@/session/durableOutboxFiles', () => ({
   retainComposerAttachmentFile: async (_owner: string, id: string) => `file:///stage/${id}`,
@@ -65,11 +81,15 @@ vi.mock('@/session/mobileAttachmentUpload', () => ({
 let root: Root;
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  runtime.platform = 'ios';
   runtime.uploads = [];
   runtime.discarded = [];
   runtime.pickPhotos.mockReset();
   runtime.pickCamera.mockReset();
+  runtime.pickLibrary.mockReset();
   runtime.pickDocument.mockReset();
+  runtime.deleteFile.mockReset();
+  runtime.deleteFile.mockResolvedValue(undefined);
   runtime.durablePreviewUri = null;
   root = createRoot(document.createElement('div'));
 });
@@ -129,8 +149,6 @@ describe('useMobileLocalAttachments abandonment on scope change', () => {
     expect(harness.first.hasAttachmentInput()).toBe(false);
   });
 
-  // PR #6291: unit integration through the real selection/upload and expansion
-  // hooks. Count-only tests miss a completion and addition in the same render.
   it('reopens for a new selection during completion but not for paste materialization or retry', async () => {
     const harness = mount('session-a');
     act(() => harness.latest().enqueueUploads([imageCandidate('first.png', vi.fn())], { token: 'token' }));
@@ -149,7 +167,6 @@ describe('useMobileLocalAttachments abandonment on scope change', () => {
     act(() => harness.latest().beginPastePlaceholders(1));
     expect(harness.expansion().active).toBe(true);
     act(() => harness.expansion().collapse());
-    // Keep this upload at the token boundary, without native file conversion.
     harness.options.getAccessToken = () => new Promise(() => {});
     harness.rerender('session-a');
     await act(async () => { await harness.latest().addPastedImages(['file:///cache/paste.png']); });
@@ -165,7 +182,6 @@ describe('useMobileLocalAttachments abandonment on scope change', () => {
     expect(harness.expansion().active).toBe(true);
     act(() => harness.latest().failPastePlaceholders());
     act(() => harness.expansion().collapse());
-    // Direct paste (without a loading event) is a new selection as well.
     await act(async () => { await harness.latest().addPastedImages(['file:///cache/direct.png']); });
     expect(harness.expansion().active).toBe(true);
     act(() => harness.latest().discardAllPendingUploads());
@@ -180,8 +196,6 @@ describe('useMobileLocalAttachments abandonment on scope change', () => {
     expect(harness.expansion().active).toBe(false);
   });
 
-  // PR #6291: the real upload hook must publish the local-id handoff before
-  // reclaiming a pasted source. Tray-only tests cannot prove this ordering.
   it('keeps upload identity resolvable after source cleanup and releases it with the attachment', async () => {
     const harness = mount('session-a');
     runtime.durablePreviewUri = 'file:///durable/pasted.png';
@@ -226,13 +240,16 @@ describe('useMobileLocalAttachments abandonment on scope change', () => {
     expect(runtime.uploads).toHaveLength(0);
   });
 
-  it.each(['library', 'camera', 'document'] as const)('reports %s input before a slot exists and ignores late selections after scope exit', async source => {
+  it.each(['library', 'camera', 'document', 'fallback-library'] as const)('reports %s input before a slot exists and ignores late selections after scope exit', async source => {
     const harness = mount('session-a');
     let finish!: (value: unknown) => void;
-    const picker = source === 'library' ? runtime.pickPhotos : source === 'camera' ? runtime.pickCamera : runtime.pickDocument;
+    const picker = source === 'library' ? runtime.pickPhotos : source === 'camera' ? runtime.pickCamera
+      : source === 'fallback-library' ? runtime.pickLibrary : runtime.pickDocument;
+    if (source === 'fallback-library') runtime.pickPhotos.mockResolvedValue(null);
     picker.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
     let picking!: Promise<void>;
-    await act(async () => { picking = source === 'document' ? harness.first.addDocument() : harness.first.addImages(source); });
+    await act(async () => { picking = source === 'document' ? harness.first.addDocument()
+      : harness.first.addImages(source === 'fallback-library' ? 'library' : source); });
     expect(harness.first.getPendingUploadCount()).toBe(0);
     expect(harness.first.hasAttachmentInput()).toBe(true);
     act(() => harness.first.discardAllPendingUploadsForScopeChange());
@@ -248,6 +265,78 @@ describe('useMobileLocalAttachments abandonment on scope change', () => {
     expect(harness.latest().pendingUploads).toEqual([]);
     expect(harness.options.onPicked).not.toHaveBeenCalled();
     expect(runtime.uploads).toHaveLength(0);
+  });
+
+  it.each(['ios', 'android'])('uploads a mixed photo, MOV and MP4 selection through the legacy fallback on %s', async platform => {
+    runtime.platform = platform;
+    runtime.pickPhotos.mockResolvedValue(null);
+    const upload = vi.fn<NonNullable<UseMobileLocalAttachmentsOptions['upload']>>(async (candidate) => ({ ...candidate, id: candidate.name, path: 'peer-ref', category: 'file', ext: '.mov', mimeType: candidate.mimeType ?? 'application/octet-stream' }));
+    const harness = mount('session-a', upload);
+    runtime.pickLibrary.mockResolvedValue({ canceled: false, assets: [
+      { type: 'video', uri: 'file:///library/clip.mov', fileName: 'original.MOV', mimeType: 'video/quicktime', fileSize: null },
+      { type: 'video', uri: 'file:///library/clip.mp4', fileName: null, mimeType: 'video/mp4', fileSize: 2000 },
+      { type: 'image', uri: 'file:///library/still.png', fileName: 'still.png', mimeType: 'image/png', fileSize: 1000, width: 32, height: 32 },
+    ] });
+    await act(async () => {
+      await harness.first.addImages('library');
+      expect(harness.latest().hasAttachmentInput()).toBe(true);
+      expect(await harness.latest().waitForPendingUploads()).toEqual({ failedCount: 0, abandoned: false });
+    });
+    expect(runtime.pickLibrary).toHaveBeenCalledWith(expect.objectContaining({
+      mediaTypes: ['images', 'videos'], allowsMultipleSelection: true, selectionLimit: 20,
+      videoExportPreset: 0, preferredAssetRepresentationMode: 'current',
+    }));
+    expect(upload.mock.calls.map(([candidate, uri]) => [candidate.name, candidate.size, candidate.mimeType, uri])).toEqual(expect.arrayContaining([
+      ['original.MOV', 1000, 'video/quicktime', 'file:///library/clip.mov'],
+      ['clip.mp4', 2000, 'video/mp4', 'file:///library/clip.mp4'],
+      ['still.png', 1000, 'image/png', 'file:///library/still.png'],
+    ]));
+    expect(harness.options.onUploaded).toHaveBeenCalledTimes(3);
+    expect(harness.options.onUploaded).toHaveBeenCalledWith(expect.any(Object), expect.objectContaining({ kind: 'file', name: 'original.MOV' }), expect.any(String));
+    expect(harness.options.onError).not.toHaveBeenCalledWith(expect.any(String), expect.anything());
+    if (platform === 'android') expect(runtime.pickPhotos).not.toHaveBeenCalled();
+  });
+
+  it('limits video selection to the remaining slots shared with files and images', async () => {
+    const harness = mount('session-a');
+    runtime.pickPhotos.mockResolvedValue(null);
+    harness.options.getAttachmentCount = () => 19;
+    harness.rerender('session-a');
+    runtime.pickLibrary.mockResolvedValue({ canceled: false, assets: [
+      { type: 'video', uri: 'file:///clip.mov', fileName: 'clip.mov', fileSize: 1000 },
+      { type: 'video', uri: 'file:///extra.mp4', fileName: 'extra.mp4', fileSize: 1000 },
+    ] });
+    await act(async () => { await harness.first.addImages('library'); });
+    expect(runtime.pickLibrary).toHaveBeenCalledWith(expect.objectContaining({ selectionLimit: 1 }));
+    expect(harness.latest().pendingUploads.map(item => item.name)).toEqual(['clip.mov']);
+    await act(async () => { await harness.latest().addImages('library'); });
+    expect(runtime.pickLibrary).toHaveBeenCalledOnce();
+    expect(harness.options.onError).toHaveBeenLastCalledWith('composer.upload.maxAttachments');
+  });
+
+  it('keeps a failed video in the existing retry queue and handles picker cancellation', async () => {
+    const attachment: RemoteSerializedAttachment = { id: 'clip', name: 'clip.mov', path: 'peer-ref',
+      ext: '.mov', size: 1000, category: 'file', mimeType: 'video/quicktime' };
+    const upload = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue(attachment);
+    const harness = mount('session-a', upload);
+    runtime.pickPhotos.mockResolvedValue(null);
+    runtime.pickLibrary.mockResolvedValueOnce({ canceled: true, assets: null });
+    await act(async () => { await harness.first.addImages('library'); });
+    expect(harness.first.hasAttachmentInput()).toBe(false);
+    expect(upload).not.toHaveBeenCalled();
+    runtime.pickLibrary.mockResolvedValueOnce({ canceled: false, assets: [
+      { type: 'video', uri: 'file:///clip.mov', fileName: 'clip.mov', fileSize: 1000, mimeType: 'video/quicktime' },
+    ] });
+    await act(async () => {
+      await harness.first.addImages('library');
+      expect(await harness.latest().waitForPendingUploads()).toEqual({ failedCount: 1, abandoned: false });
+    });
+    expect(harness.latest().pendingUploads).toHaveLength(1);
+    await act(async () => {
+      harness.latest().retryPendingUpload(harness.latest().pendingUploads[0].localId);
+      expect(await harness.latest().waitForPendingUploads()).toEqual({ failedCount: 0, abandoned: false });
+    });
+    expect(harness.options.onUploaded).toHaveBeenCalledWith(attachment, expect.objectContaining({ kind: 'file' }), expect.any(String));
   });
 
   it('uses a supplied direct transport while retaining the same picker queue and delivery', async () => {
@@ -273,8 +362,6 @@ describe('useMobileLocalAttachments abandonment on scope change', () => {
     expect(runtime.uploads).toHaveLength(0);
   });
 
-  // Leaving the new-task page mid-upload used to send the message without its image:
-  // unmount discards the upload, which does not count as a failure.
   it('tells a send waiting on uploads that the composer left', async () => {
     const harness = mount('session-a');
     act(() => harness.first.enqueueUploads([imageCandidate('a.png', vi.fn())], { token: 'token' }));
@@ -290,7 +377,6 @@ describe('useMobileLocalAttachments abandonment on scope change', () => {
     act(() => harness.first.enqueueUploads([imageCandidate('a.png', abandoned)], { token: 'token' }));
     await act(async () => { await flush(); });
     expect(runtime.uploads.map((u) => u.name)).toEqual(['a.png']);
-    // 作用域换到另一个任务,但旧任务没有被显式丢弃(防御性代际闸路径)。
     harness.rerender('session-b');
     await act(async () => {
       runtime.uploads[0].resolve();
@@ -321,6 +407,45 @@ it('restores share source order when concurrent uploads complete in reverse orde
   expect(attachments.map(item => item.name)).toEqual(['first.pdf', 'second.pdf']);
 });
 
+describe('recent photos added together', () => {
+  const photo = (name: string) => ({ id: name, uri: `ph://${name}`, filename: `${name}.jpg` }) as never;
+  const finish = (name: string) => runtime.uploads.find((upload) => upload.name === `${name}.jpg`)!.resolve();
+
+  it('return to the picked order in the task and new-task composers', async () => {
+    const harness = mount('session-a');
+    let attachments: RemoteSerializedAttachment[] = [];
+    vi.mocked(harness.options.onUploaded).mockImplementation((attachment) => {
+      attachments = harness.latest().insertUploadedAttachment(attachments, attachment);
+    });
+    act(() => harness.first.enqueueUploads(
+      contextSheetMediaUploadCandidates([photo('first'), photo('second')]), { token: 'token' }));
+    await act(async () => { await flush(); });
+    expect(runtime.uploads).toHaveLength(2);
+    await act(async () => { finish('second'); await flush(); });
+    expect(attachments.map((item) => item.name)).toEqual(['second.jpg']);
+    await act(async () => { finish('first'); await harness.latest().waitForPendingUploads(); });
+    expect(attachments.map((item) => item.name)).toEqual(['first.jpg', 'second.jpg']);
+  });
+
+  it('return to the picked order in the group composer, after what was already attached', async () => {
+    let tray!: ReturnType<typeof useBotGroupComposerAttachments>;
+    function Harness() {
+      tray = useBotGroupComposerAttachments({ deviceId: 'device-1', onPicked: () => undefined });
+      return null;
+    }
+    act(() => root.render(<Harness />));
+    act(() => tray.toggleMediaAsset(photo('earlier')));
+    await act(async () => { await flush(); });
+    await act(async () => { finish('earlier'); await tray.waitForPendingUploads(); });
+    act(() => { tray.armMediaTap(); tray.addMediaAssets([photo('first'), photo('second')]); });
+    await act(async () => { await flush(); });
+    await act(async () => { finish('second'); await flush(); });
+    expect(tray.attachments.map((item) => item.name)).toEqual(['earlier.jpg', 'second.jpg']);
+    await act(async () => { finish('first'); await tray.waitForPendingUploads(); });
+    expect(tray.attachments.map((item) => item.name)).toEqual(['earlier.jpg', 'first.jpg', 'second.jpg']);
+  });
+});
+
 it('cleans a shared file only after staging takes ownership, retaining failed originals for retry', async () => {
   const harness = mount('session-a');
   const cleanup = vi.fn(async () => {
@@ -337,4 +462,219 @@ it('cleans a shared file only after staging takes ownership, retaining failed or
   await act(async () => { await flush(); });
   await act(async () => { runtime.uploads[0].resolve(); await harness.latest().waitForPendingUploads(); });
   expect(cleanup).toHaveBeenCalledExactlyOnceWith(['file:///share/report.pdf']);
+});
+
+it('reports an interrupted peer upload with user-facing copy instead of the internal code', async () => {
+  const harness = mount('session-a', async () => {
+    throw new Error('FILE_PEER_CANCELLED');
+  });
+  act(() => harness.latest().enqueueUploads([{
+    kind: 'file', uri: 'file:///share/report.pdf', name: 'report.pdf', size: 1000,
+  }], { token: 'token' }));
+  await act(async () => { await harness.latest().waitForPendingUploads(); });
+  expect(harness.options.onError).toHaveBeenCalledWith(
+    i18n.t('composer.upload.interrupted'), { uploadLocalId: expect.any(String) },
+  );
+  expect(i18n.t('composer.upload.interrupted')).not.toContain('FILE_PEER');
+  expect(harness.latest().pendingUploads).toHaveLength(1);
+  expect(harness.latest().pendingUploads[0].failed).toBe(true);
+});
+
+it('keeps the pipeline sign-in prompt instead of collapsing it to generic copy', async () => {
+  const harness = mount('session-a');
+  act(() => harness.latest().enqueueUploads([{
+    kind: 'file', uri: 'file:///share/report.pdf', name: 'report.pdf', size: 1000,
+  }], { token: Promise.resolve(null) }));
+  await act(async () => { await harness.latest().waitForPendingUploads(); });
+  const signInPrompt = i18n.t('composer.upload.sessionExpiredFile');
+  expect(signInPrompt).not.toBe(i18n.t('deviceLink.remoteError.unclassified'));
+  expect(harness.options.onError).toHaveBeenCalledWith(
+    signInPrompt, { uploadLocalId: expect.any(String) },
+  );
+});
+
+describe('pasted images arriving while a picker is open', () => {
+  it.each(['library', 'document'] as const)('enqueues slow-pasted images without dropping them or unlocking the open %s picker', async (source) => {
+    const harness = mount('session-a');
+    let finishPicker!: (value: unknown) => void;
+    const picker = source === 'library' ? runtime.pickPhotos : runtime.pickDocument;
+    picker.mockReturnValue(new Promise((resolve) => { finishPicker = resolve; }));
+
+    act(() => harness.first.beginPastePlaceholders(1));
+    let picking!: Promise<void>;
+    await act(async () => {
+      picking = source === 'library' ? harness.latest().addImages('library') : harness.latest().addDocument();
+    });
+    expect(picker).toHaveBeenCalledOnce();
+
+    const pastedUri = 'file:///cache/cindy-composer-paste-slow.png';
+    await act(async () => {
+      await harness.latest().addPastedImages([pastedUri]);
+      await flush();
+    });
+
+    expect(harness.latest().pastePlaceholderCount).toBe(0);
+    expect(harness.latest().pendingUploads.map((item) => item.name)).toEqual(['pasted-image-1.png']);
+    expect(runtime.deleteFile).not.toHaveBeenCalledWith(pastedUri, expect.anything());
+
+    await act(async () => {
+      runtime.uploads[0].resolve();
+      await harness.latest().waitForPendingUploads();
+    });
+    expect(harness.options.onUploaded).toHaveBeenCalledOnce();
+    expect(harness.latest().hasAttachmentInput()).toBe(true);
+    await act(async () => {
+      await (source === 'library' ? harness.latest().addImages('library') : harness.latest().addDocument());
+    });
+    expect(picker).toHaveBeenCalledOnce();
+
+    await act(async () => {
+      finishPicker(source === 'library'
+        ? [imageCandidate('picked.jpg', vi.fn())]
+        : { canceled: false, assets: [{ uri: 'file:///docs/spec.pdf', name: 'spec.pdf', size: 1000 }] });
+      await picking;
+    });
+    expect(harness.latest().pendingUploads.map((item) => item.name)).toEqual([
+      source === 'library' ? 'picked.jpg' : 'spec.pdf',
+    ]);
+  });
+
+  it('re-checks live remaining slots and reports maxAttachments on both full and partial truncation after a concurrent paste', async () => {
+    const harness = mount('session-a');
+    harness.options.getAttachmentCount = () => 18;
+    harness.rerender('session-a');
+    let finishPicker!: (value: unknown) => void;
+    runtime.pickPhotos.mockReturnValue(new Promise((resolve) => { finishPicker = resolve; }));
+
+    let picking!: Promise<void>;
+    await act(async () => { picking = harness.latest().addImages('library'); });
+    await act(async () => {
+      await harness.latest().addPastedImages(['file:///cache/cindy-composer-paste-one.png']);
+    });
+    expect(harness.latest().pendingUploads.map((item) => item.name)).toEqual(['pasted-image-1.png']);
+
+    const keptAbandoned = vi.fn();
+    const overflowAbandoned = vi.fn();
+    await act(async () => {
+      finishPicker([imageCandidate('kept.jpg', keptAbandoned), imageCandidate('overflow.jpg', overflowAbandoned)]);
+      await picking;
+    });
+    expect(keptAbandoned).not.toHaveBeenCalled();
+    expect(overflowAbandoned).toHaveBeenCalledOnce();
+    expect(harness.latest().pendingUploads.map((item) => item.name)).toEqual(['pasted-image-1.png', 'kept.jpg']);
+    expect(harness.options.onError).toHaveBeenLastCalledWith('composer.upload.maxAttachments');
+  });
+});
+
+describe('rejected native picker copies', () => {
+  it.each(['document', 'library', 'camera'] as const)('cleans %s cache copies when the last slot is filled, but preserves source URIs', async (source) => {
+    runtime.platform = 'android';
+    const harness = mount('session-a');
+    harness.options.getAttachmentCount = () => 19;
+    harness.rerender('session-a');
+    const picker = source === 'document' ? runtime.pickDocument : source === 'camera' ? runtime.pickCamera : runtime.pickLibrary;
+    let finishPicker!: (value: unknown) => void;
+    picker.mockReturnValue(new Promise((resolve) => { finishPicker = resolve; }));
+    let picking!: Promise<void>;
+    await act(async () => { picking = source === 'document' ? harness.latest().addDocument() : harness.latest().addImages(source); });
+    await act(async () => { await harness.latest().addPastedImages(['file:///cache/cindy-composer-paste-one.png']); });
+    const directory = source === 'document' ? 'DocumentPicker' : 'ImagePicker';
+    const uri = `file:///cache/${directory}/rejected.png`;
+    await act(async () => {
+      finishPicker({ canceled: false, assets: [
+        { uri, name: 'rejected.png', fileName: 'rejected.png', size: 1000 },
+        { uri: 'file:///docs/original.png', name: 'original.png' },
+        { uri: 'content://photos/original', name: 'original.png' },
+        ...['', '../outside.png', '%2e%2e%2foutside.png'].map((leaf) => ({
+          uri: `file:///cache/${directory}/${leaf}`, name: 'unowned.png',
+        })),
+      ] });
+      await picking;
+    });
+    expect(runtime.deleteFile).toHaveBeenCalledExactlyOnceWith(uri, { idempotent: true });
+    expect(harness.latest().pendingUploads.map((item) => item.name)).toEqual(['pasted-image-1.png']);
+    expect(harness.options.onError).toHaveBeenLastCalledWith('composer.upload.maxAttachments');
+    expect(harness.options.onPicked).not.toHaveBeenCalled();
+  });
+
+  it.each(['document', 'library'] as const)('cleans late %s results after changing attachment scope', async (source) => {
+    runtime.platform = 'android';
+    const harness = mount('session-a');
+    const picker = source === 'document' ? runtime.pickDocument : runtime.pickLibrary;
+    let finishPicker!: (value: unknown) => void;
+    picker.mockReturnValue(new Promise((resolve) => { finishPicker = resolve; }));
+    let picking!: Promise<void>;
+    await act(async () => { picking = source === 'document' ? harness.latest().addDocument() : harness.latest().addImages(source); });
+    harness.rerender('session-b');
+    const uri = `file:///cache/${source === 'document' ? 'DocumentPicker' : 'ImagePicker'}/late.png`;
+    await act(async () => {
+      finishPicker({ canceled: false, assets: [{ uri, name: 'late.png', fileName: 'late.png', size: 1000 }] });
+      await picking;
+    });
+    expect(runtime.deleteFile).toHaveBeenCalledExactlyOnceWith(uri, { idempotent: true });
+    expect(harness.latest().pendingUploads).toEqual([]);
+    expect(harness.options.onPicked).not.toHaveBeenCalled();
+  });
+
+  it('cleans only overflow library copies, keeping the accepted preview alive', async () => {
+    runtime.platform = 'android';
+    const harness = mount('session-a');
+    harness.options.getAttachmentCount = () => 18;
+    harness.rerender('session-a');
+    let finishPicker!: (value: unknown) => void;
+    runtime.pickLibrary.mockReturnValue(new Promise((resolve) => { finishPicker = resolve; }));
+    let picking!: Promise<void>;
+    await act(async () => { picking = harness.latest().addImages('library'); });
+    await act(async () => { await harness.latest().addPastedImages(['file:///cache/cindy-composer-paste-one.png']); });
+    await act(async () => {
+      finishPicker({ canceled: false, assets: ['kept', 'overflow'].map((name) => ({
+        uri: `file:///cache/ImagePicker/${name}.jpg`, fileName: `${name}.jpg`, fileSize: 1000,
+      })) });
+      await picking;
+    });
+    expect(runtime.deleteFile).toHaveBeenCalledExactlyOnceWith('file:///cache/ImagePicker/overflow.jpg', { idempotent: true });
+    expect(harness.latest().pendingUploads.map((item) => item.name)).toEqual(['pasted-image-1.png', 'kept.jpg']);
+  });
+});
+
+it('releases deferred candidate.cleanupLocalUris when preview is dropped or on unmount without deleting unowned URIs directly', async () => {
+  const harness = mount('session-a');
+  const cleanupReleased = vi.fn(async () => undefined);
+  const cleanupUnmounted = vi.fn(async () => undefined);
+  act(() => harness.first.enqueueUploads([
+    {
+      kind: 'image',
+      uri: 'file:///photos/dropped.png',
+      name: 'dropped.png',
+      size: 1000,
+      mimeType: 'image/png',
+      cleanupLocalUris: cleanupReleased,
+    },
+    {
+      kind: 'image',
+      uri: 'file:///photos/original.png',
+      name: 'original.png',
+      size: 1000,
+      mimeType: 'image/png',
+      cleanupLocalUris: cleanupUnmounted,
+    },
+  ], { token: 'token' }));
+  await act(async () => { await flush(); });
+  await act(async () => {
+    runtime.uploads[0].resolve();
+    runtime.uploads[1].resolve();
+    await harness.latest().waitForPendingUploads();
+  });
+  expect(cleanupReleased).not.toHaveBeenCalled();
+  expect(cleanupUnmounted).not.toHaveBeenCalled();
+
+  act(() => harness.latest().releaseUploadedSources(['att-dropped.png']));
+  expect(cleanupReleased).toHaveBeenCalledExactlyOnceWith(['file:///photos/dropped.png']);
+  expect(cleanupUnmounted).not.toHaveBeenCalled();
+
+  act(() => root.unmount());
+  expect(cleanupReleased).toHaveBeenCalledOnce();
+  expect(cleanupUnmounted).toHaveBeenCalledExactlyOnceWith(['file:///photos/original.png']);
+  expect(runtime.deleteFile).not.toHaveBeenCalledWith('file:///photos/dropped.png', expect.anything());
+  expect(runtime.deleteFile).not.toHaveBeenCalledWith('file:///photos/original.png', expect.anything());
 });

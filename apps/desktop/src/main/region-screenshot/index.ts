@@ -12,8 +12,9 @@ import {
 } from 'electron';
 
 import { createLogger } from '../logger';
+import { measureTraceOperation } from '../performance-trace/measure';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState';
-import { t } from '../i18n';
+import { t } from '../i18n.desktop';
 import type { SupportedLocale } from '../../shared/locale';
 import {
   getAppShortcutStore,
@@ -28,6 +29,7 @@ import {
   REGION_SCREENSHOT_CHANNEL as C,
   type RegionRect,
   type RegionScreenshotAction,
+  type RegionScreenshotComposeTarget,
 } from '../../shared/regionScreenshot';
 import { handOffScreenshotToTask, registerScreenshotComposeIpc } from './compose';
 import { OverlayPool } from './overlays';
@@ -40,21 +42,12 @@ import {
   type RegionScreenshotResult,
 } from './session';
 import { SnapshotHelper, type SnapshotWindow } from './snapshotHost';
-import { captureScreenshotDisplays } from './liveCapture';
+import { captureScreenshotDisplays, nativeScreenshotPrecheck } from './liveCapture';
 import { REGION_CAPTURE_CHANNEL as LIVE } from '../../shared/regionCapture';
 import { registerRecordingAudioIpc } from './recordingAudio';
 
-/**
- * 全局框选截图: 用户在「键盘快捷键」里可改的 region-screenshot 快捷键 →
- * 定格所有显示器 (同时拍下窗口列表) → 每块屏一个按需创建、隐藏复用的框选浮层 → 选区、标注后
- * 复制 / 保存 / 贴图, 或交给 Cindy 新任务 (问 / 翻译 / 解释 / 提取文字)。
- *
- * 只在 macOS / Windows 启用 (registry 的 platforms 决定)。快捷键在设置页录制
- * 期间暂时注销, 让录制能收到当前组合; 注册失败 (多为被其它应用占用) 上报给
- * app-shortcuts, 设置页在该行提示。
- */
-
 const log = createLogger('region-screenshot');
+const DISABLE_GLOBAL_SHORTCUTS = process.env.XDT_DISABLE_GLOBAL_SHORTCUTS === '1';
 const SHORTCUT_ID = 'region-screenshot' as const;
 const CAPTURE_TIMEOUT_MS = 5000;
 
@@ -69,7 +62,6 @@ const editor = new ScreenshotEditor((result) => {
   lastRegions.set(result.display.id, result.selection);
   void runAction(result);
 });
-/** 每块显示器上一次截图的选区 (DIP), 供「重复上次区域」; 只在本次运行内记住。 */
 const lastRegions = new Map<number, RegionRect>();
 const disposers: Array<() => void> = [];
 
@@ -85,7 +77,7 @@ export function initRegionScreenshot(): void {
   editor.registerIpc();
   recordingPreview.registerIpc();
   registerPinIpc();
-  registerScreenshotComposeIpc();
+  registerScreenshotComposeIpc(startFromComposer);
   pool.setGoneHandler((overlay) => {
     if (active?.owns(overlay)) active.close();
   });
@@ -132,11 +124,14 @@ function desiredAccelerator(): string | null {
 
 function syncShortcut(): void {
   if (!initialized) return;
+  if (DISABLE_GLOBAL_SHORTCUTS) {
+    setGlobalShortcutRegistrationFailures([]);
+    return;
+  }
   const desired = recording ? null : desiredAccelerator();
   if (desired === registeredAccelerator) return;
   if (registeredAccelerator) globalShortcut.unregister(registeredAccelerator);
   registeredAccelerator = null;
-  // 录制期间只是暂时让出按键, 不改变「是否被占用」的提示。
   if (recording) return;
   if (!desired) {
     setGlobalShortcutRegistrationFailures([]);
@@ -172,7 +167,6 @@ function registerIpc(): void {
   ipcMain.handle(LIVE.SAVE, (event, token: unknown, bytes: unknown, format: unknown) => active?.saveRecording(event.sender, event.senderFrame, token, bytes, format) ?? false);
   ipcMain.handle(LIVE.EDIT, (event, token: unknown, image: unknown) => active?.restoreEditor(event.sender, event.senderFrame, token, image) ?? false);
   ipcMain.handle(LIVE.HOLD, (event, token: unknown) => active?.holdCapture(event.sender, event.senderFrame, token));
-  // 所有通道都按 sender 反查浮层, 再由当前会话核对 token; 无会话或来源不符一律忽略。
   ipcMain.on(C.SHELL_READY, (event) => pool.markShellReady(event.sender, event.senderFrame));
   ipcMain.on(C.PAINTED, (event, token: unknown) =>
     active?.painted(event.sender, event.senderFrame, token),
@@ -209,7 +203,14 @@ function registerIpc(): void {
     active?.setTranslationLanguage(event.sender, event.senderFrame, token, value) ?? false);
 }
 
-async function startRegionScreenshot(): Promise<void> {
+function startFromComposer(target: RegionScreenshotComposeTarget): boolean {
+  if (process.platform !== 'darwin' && process.platform !== 'win32') return false;
+  if (isAppSessionBoundaryPending() || active || starting) return false;
+  void startRegionScreenshot(target);
+  return true;
+}
+
+async function startRegionScreenshot(composerTarget: RegionScreenshotComposeTarget | null = null): Promise<void> {
   if (isAppSessionBoundaryPending()) return;
   const ownerScope = activeOwnerScopeKey();
   if (active || starting) return;
@@ -223,7 +224,6 @@ async function startRegionScreenshot(): Promise<void> {
   let abandoned = false;
   try {
     if (process.platform === 'darwin' && !(await ensureMacScreenRecordingPermission())) return;
-    // 首次开发编译不阻塞截图，本次降级为手动框选；不拿迟到的窗口列表匹配旧定格画面。
     const helperReady = SnapshotHelper.start(false).then((value) => {
       if (abandoned) value.dispose();
       else helper = value;
@@ -231,25 +231,30 @@ async function startRegionScreenshot(): Promise<void> {
     });
     let snapshotMs = 0;
     let captureMs = 0;
+    const displays = screen.getAllDisplays();
+    let releaseHelper!: () => void;
+    const helperFree = new Promise<void>((resolve) => { releaseHelper = resolve; });
     const snapshot = helperReady.then(async (h) => {
-      const result = {
+      if (!nativeScreenshotPrecheck(displays, h)) await helperFree;
+      const result = await measureTraceOperation('region-screenshot:windows', async () => ({
         windows: await h.windows(),
         frontmostPid: await h.frontmostPid(),
         topInsets: await h.screenInsets(),
-      };
+      }));
       snapshotMs = Date.now() - startedAt;
       return result;
     });
-    const displays = screen.getAllDisplays();
+    const captureReady = helperReady.then(async (h) => {
+      const result = await captureScreenshotDisplays(displays, h, releaseHelper);
+      captureMs = Date.now() - startedAt;
+      return result;
+    });
+    void captureReady.then(releaseHelper, releaseHelper);
     const [capture, snap] = await Promise.all([
-      helperReady.then(async (h) => {
-        const result = await captureScreenshotDisplays(displays, h);
-        captureMs = Date.now() - startedAt;
-        return result;
-      }),
+      captureReady,
       snapshot.catch(() => ({ windows: [] as SnapshotWindow[], frontmostPid: null, topInsets: new Map<number, number>() })),
     ]);
-    const { captures, backend } = capture;
+    const { captures, backend, fallbackReason } = capture;
     helper = await helperReady;
     if (isAppSessionBoundaryPending() || ownerScope !== activeOwnerScopeKey()) return;
     const capturedAt = Date.now();
@@ -268,22 +273,21 @@ async function startRegionScreenshot(): Promise<void> {
       topInsets: snap.topInsets,
       lastRegions,
       onRevealed: () => log.info('screenshot visible', {
-        totalMs: Date.now() - startedAt, captureMs, snapshotMs, backend,
+        totalMs: Date.now() - startedAt, captureMs, snapshotMs, backend, fallbackReason,
         displayCount: captures.length,
       }),
-      openEditor: (image, display, selection) => editor.open(image, display, selection, ownerScope),
+      openEditor: (image, display, selection) => editor.open(image, display, selection, ownerScope, composerTarget),
       openRecording: (bytes, format, display) => recordingPreview.open(bytes, format, display, ownerScope),
       onResult: (value) => {
         result = value;
         lastRegions.set(value.display.id, value.selection);
-        void runAction({ ...value, ownerScope });
+        void runAction({ ...value, ownerScope, composerTarget });
       },
       onClosed: () => {
         if (active === session) active = null;
-        // export() 先结束会话再回传结果, 等这一轮同步代码走完再决定焦点去向。
         queueMicrotask(() => {
           const action = (result as RegionScreenshotResult | null)?.action ?? null;
-          if (snap.frontmostPid !== null && !session.hasEditor && !takesFocus(action)) {
+          if (snap.frontmostPid !== null && !session.hasEditor && !takesFocus(action, composerTarget)) {
             void sessionHelper.activate(snap.frontmostPid).finally(() => sessionHelper.dispose());
           } else {
             sessionHelper.dispose();
@@ -297,8 +301,10 @@ async function startRegionScreenshot(): Promise<void> {
     log.info('screenshot opened', {
       opened,
       captureMs: capturedAt - startedAt,
+      frameMs: captureMs,
       snapshotMs,
       backend,
+      fallbackReason,
       openMs: Date.now() - capturedAt,
       windows: snap.windows.length,
     });
@@ -312,15 +318,15 @@ async function startRegionScreenshot(): Promise<void> {
   }
 }
 
-/** 这些动作之后焦点本该留在 Cindy (主窗口 / 保存框), 不还给截图前的应用。 */
-function takesFocus(action: RegionScreenshotAction | null): boolean {
-  return action === 'save' || isRegionScreenshotAiAction(action);
+function takesFocus(action: RegionScreenshotAction | null, composerTarget: RegionScreenshotComposeTarget | null): boolean {
+  return action === 'save' || isRegionScreenshotAiAction(action) || (action === 'copy' && !!composerTarget);
 }
 
-async function runAction({ action, image, display, selection, ownerScope, translationLanguage }: RegionScreenshotResult) {
+async function runAction({ action, image, display, selection, ownerScope, translationLanguage, composerTarget }: RegionScreenshotResult) {
   try {
     if (action === 'copy') {
       clipboard.writeImage(image);
+      if (composerTarget) await handOffScreenshotToTask(image, 'attach', ownerScope, undefined, composerTarget);
     } else if (action === 'save') {
       await saveScreenshotImage(image);
     } else if (action === 'pin') {
@@ -331,17 +337,13 @@ async function runAction({ action, image, display, selection, ownerScope, transl
         height: Math.max(1, Math.round(selection.height)),
       }, ownerScope);
     } else {
-      await handOffScreenshotToTask(image, action, ownerScope, translationLanguage);
+      await handOffScreenshotToTask(image, action, ownerScope, translationLanguage, action === 'attach' ? composerTarget : null);
     }
   } catch (error) {
     log.warn('screenshot action failed', { action, error });
   }
 }
 
-/**
- * Electron 在 macOS 上只区分已授权 / 未授权。未授权时先枚举一次屏幕源, 让
- * Cindy 出现在系统的屏幕录制列表里 (首次还会弹出系统询问), 再说明去哪里开启。
- */
 async function ensureMacScreenRecordingPermission(): Promise<boolean> {
   if (systemPreferences.getMediaAccessStatus('screen') === 'granted') return true;
   await enumerateDesktopSources(

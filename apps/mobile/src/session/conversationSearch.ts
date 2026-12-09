@@ -1,10 +1,7 @@
-/**
- * 手机任务搜索集成层:按设备 fan-out `local-db:conversations:search`,
- * 老端 / 离线回落到已缓存会话的标题与消息预览；项目别名单独补充缓存命中。
- *
- * 纯函数 + 注入依赖,不直接碰 React / store。
- */
 import {
+  enforceExplicitConversationSearchResponse,
+  matchExplicitConversationSearchText,
+  parseConversationSearchQuery,
   conversationSearchResultKey,
   emptyConversationSearchResponse,
   filterResultsByRequestFilters,
@@ -29,7 +26,8 @@ import {
   type RemoteSessionListItem,
 } from '@cindy/maker-shared/session-list';
 import type { DeviceAccessState } from '@cindy/maker-shared/device-list';
-import { collapseWorktreeDirForGrouping } from '@cindy/maker-shared/worktree-paths';
+import { collapseWorktreeDirForGrouping, sessionTaskProjectDirectory } from '@cindy/maker-shared/worktree-paths';
+import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
 import { mobilePresentationLocalizer } from '@/i18n/presentationLocalizer';
 import { createMobileMakerTransport } from '@/device-link/mobileMakerTransport';
@@ -59,12 +57,6 @@ export interface ConversationSearchDeviceModel {
   state: DeviceAccessState;
 }
 
-/**
- * 搜索源与会话镜像清理边界对齐:
- * - 全部范围:keep / soft(含短暂 offline)进源,hard(撤权 / 关远控)排除;
- * - 单台范围:只保留选中的那台,即使它暂时 offline;
- * - reachable 只看当前能否 invoke,离线或熔断都走缓存回退。
- */
 export function conversationSearchOriginsFromDeviceModels(
   devices: readonly ConversationSearchDeviceModel[],
   options: {
@@ -127,8 +119,6 @@ export async function searchConversationsAcrossDevices(
     semanticMode: 'keyword',
   };
 
-  // Keep origin order rather than completion order so equal-ranked hits and
-  // duplicate metadata are deterministic as slower computers join the results.
   const pages: (ConversationSearchResponse | null)[] = origins.map(() => null);
   let merged = emptyConversationSearchResponse(query);
   await Promise.all(origins.map(async (origin, index) => {
@@ -149,11 +139,7 @@ function mergeDevicePages(
 ): ConversationSearchResponse {
   const query = keywordRequest.query;
   const present = pages.filter((page): page is ConversationSearchResponse => page != null);
-  // Updated hosts match aliases before limiting indexed results. Supplement the
-  // cache for older/offline hosts, retaining the same visible device/project scope.
-  if (deps.projectAliases?.size) {
-    // Cache ranks are not comparable to host ranks. Never replace an existing
-    // hit (and its message location/metadata) with an alias-only cache projection.
+  if (deps.projectAliases?.size && !parseConversationSearchQuery(query).explicit) {
     const existingKeys = new Set(present.flatMap((page) => page.results.map(conversationSearchResultKey)));
     const aliasMatches = deps.getCachedSessions().filter((session) =>
       !existingKeys.has(conversationSearchSessionCacheKey(session)) &&
@@ -165,12 +151,11 @@ function mergeDevicePages(
   }
   if (present.length === 0) return emptyConversationSearchResponse(query);
 
-  const merged = mergeConversationSearchFanout(
-    present,
+  return mergeConversationSearchFanout(
+    present.map(page => filterResultsByRequestFilters(page, keywordRequest)),
     keywordRequest.limit ?? CONVERSATION_SEARCH_LIMIT,
     keywordRequest.sortBy ?? 'relevance',
   );
-  return filterResultsByRequestFilters(merged, keywordRequest);
 }
 
 async function searchOneDevice(
@@ -212,7 +197,7 @@ function finalizeRemotePage(
   request: ConversationSearchRequest,
 ): ConversationSearchResponse {
   return filterResultsByRequestFilters(
-    stampRemoteSearchResponse(response, {
+    stampRemoteSearchResponse(enforceExplicitConversationSearchResponse(response, request), {
       deviceId: origin.deviceId,
       deviceName: origin.deviceName,
     }),
@@ -233,7 +218,7 @@ export function searchCachedDeviceSessions(
   sessions.forEach((session, index) => {
     if (!CINDY_MAKE_ENABLED && isCindyMakeSource(session.source)) return;
     if (!sessionBelongsToDevice(session, origin.deviceId)) return;
-    const alias = session.workspaceKind === 'project'
+    const alias = session.companion?.taskProjectDir || session.workspaceKind === 'project'
       ? resolveProjectAliasForSessions([session], projectAliases, origin.deviceId ?? undefined) : undefined;
     const match = cachedConversationSearchMatch(session, query, request.unnamedLabel, alias ?? undefined);
     if (!match) return;
@@ -254,7 +239,7 @@ export function searchCachedDeviceSessions(
       results: hits,
       vectorUsed: false,
       vectorSkipReason: null,
-      poolCapped: false,
+      poolCapped: parseConversationSearchQuery(request.query).explicit,
     },
     request,
   );
@@ -266,6 +251,13 @@ function cachedConversationSearchMatch(
   unnamedLabel?: string,
   projectAlias?: string,
 ): { matchKind: 'title' | 'content' | 'both' } | null {
+  const parsed = parseConversationSearchQuery(query);
+  if (parsed.explicit) {
+    const titleHit = !!matchExplicitConversationSearchText(remoteSessionDisplayTitle(session, unnamedLabel), parsed);
+    const contentHit = !!matchExplicitConversationSearchText(sessionRowMessagePreview(session) ?? '', parsed);
+    if (!titleHit && !contentHit) return null;
+    return { matchKind: titleHit && contentHit ? 'both' : titleHit ? 'title' : 'content' };
+  }
   const titleHit = remoteSessionDisplayTitle(session, unnamedLabel).toLowerCase().includes(query)
     || projectAlias?.toLowerCase().includes(query) === true;
   const contentHit = (sessionRowMessagePreview(session) ?? '').toLowerCase().includes(query);
@@ -281,10 +273,12 @@ function sessionToSearchSummary(
   return {
     id: session.id,
     title: session.title,
+    tags: session.tags,
     workingDir: session.workingDir,
     projectDir: session.projectDir,
+    ...(session.companion?.taskProjectDir ? { taskProjectDir: session.companion.taskProjectDir } : {}),
     workspaceKind: session.workspaceKind,
-    agentKind: session.agentKind,
+    agentKind: session.agentKind === 'codex' || session.agentKind === 'pi' ? session.agentKind : 'cc',
     status: session.status,
     source: session.source ?? null,
     orcaRole: session.orcaRole === 'lead' || session.orcaRole === 'worker' ? session.orcaRole : null,
@@ -313,11 +307,6 @@ export function conversationSearchSessionCacheKey(
   return `${session.canonicalDeviceId ?? session.deviceLinkDeviceId ?? 'local'}:${session.id}`;
 }
 
-/**
- * 索引搜索行只负责打开任务。重命名 / 置顶 / 归档 / 多选写回留在普通列表:
- * 搜索结果是一次请求的投影,订阅 store 再同步筛选只会把写操作家族继续放大。
- * 带 searchLocallyCached 字段 = 搜索命中(无论是否命中本地镜像)。
- */
 export function conversationSearchAllowsLocalWrites(item: object): boolean {
   return !('searchLocallyCached' in item);
 }
@@ -341,6 +330,7 @@ export function toSearchListItem(
   const stamped = cached
     ? {
         ...cached,
+        tags: item.session.tags ?? cached.tags,
         canonicalDeviceId: deviceId ?? cached.canonicalDeviceId,
         deviceLinkDeviceId: deviceId,
         deviceLinkDeviceName: item.session.deviceLinkDeviceName ?? cached.deviceLinkDeviceName,
@@ -348,6 +338,7 @@ export function toSearchListItem(
     : {
         id: item.session.id,
         title: item.session.title,
+        tags: item.session.tags,
         workingDir: item.session.workingDir,
         projectDir: item.session.projectDir,
         workspaceKind: item.session.workspaceKind,
@@ -460,7 +451,6 @@ export function reconcileConversationSearchProjectSelection(
   if (selection === 'all') return 'all';
   const visible = new Set(visibleKeys);
   const next = selection.filter((key) => visible.has(key));
-  // Preserve identity when hydration or a host change leaves the selection intact.
   if (next.length === selection.length && next.length > 0) return selection;
   return next.length > 0 ? next : 'all';
 }
@@ -494,7 +484,7 @@ export function scopedConversationSearchOrigins(
 }
 
 export function listConversationSearchProjects(
-  sessions: readonly Pick<RemoteSession, 'canonicalDeviceId' | 'deviceLinkDeviceId' | 'deviceLinkDeviceName' | 'orcaRole' | 'workingDir' | 'projectDir' | 'workspaceKind' | 'remoteHostId'>[],
+  sessions: readonly Pick<RemoteSession, 'canonicalDeviceId' | 'deviceLinkDeviceId' | 'deviceLinkDeviceName' | 'orcaRole' | 'workingDir' | 'projectDir' | 'companion' | 'workspaceKind' | 'remoteHostId'>[],
   deviceIds?: ReadonlySet<string>,
   projectAliases?: ProjectAliasDisplayIndex,
 ): ConversationSearchProjectOption[] {
@@ -503,11 +493,11 @@ export function listConversationSearchProjects(
   for (const session of sessions) {
     if (session.orcaRole === 'worker') continue;
     if (deviceIds && !sessionBelongsToSelectedDevice(session, deviceIds)) continue;
-    if (session.workspaceKind === 'dialogue') continue;
+    if (session.workspaceKind === 'dialogue' && !session.companion?.taskProjectDir) continue;
     const deviceId = session.canonicalDeviceId ?? session.deviceLinkDeviceId;
     if (!deviceId) continue;
-    const workingDir = stripTrailingPathSeparators((session.projectDir ?? session.workingDir)?.trim() ?? '');
-    if (!workingDir) continue;
+    const workingDir = stripTrailingPathSeparators(sessionTaskProjectDirectory(session)?.trim() ?? '');
+    if (!workingDir || (isTeammateProjectPath(workingDir) && !session.companion?.taskProjectDir)) continue;
     const dirKey = collapseWorktreeDirForGrouping(workingDir) ?? workingDir;
     const key = `${deviceId}:${dirKey}`;
     const group = groupedSessions.get(key) ?? [];

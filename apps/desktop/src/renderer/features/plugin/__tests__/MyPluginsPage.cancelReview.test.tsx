@@ -68,7 +68,6 @@ function view(options: { market?: 'disabled' | 'archived'; queriedAt?: string } 
     detail: async () => ({ plugin: plugin(), history: options.market ? [{ eventId: 'archive', type: 'disabled', ...(options.market === 'archived' ? { pluginStatus: 'archived' as const } : {}), at, releaseId: null, version: null, submissionId: null, revision: null, reason: '归档处理原因' }] : [], nextCursor: null, queriedAt: options.queriedAt ?? at }),
     releases: async () => ({ releases: [current], nextCursor: null, queriedAt: at }),
     submission: async () => current,
-    // Match preload's real envelope, then exercise the actual strict Main IPC handler.
     cancelReview: vi.fn(async (pluginId, release) => {
       const result = await host.handlers.get('plugin-contributions:cancel-review')!({}, { pluginId, release });
       current = result as ContributionReleaseView;
@@ -137,8 +136,6 @@ describe('review cancellation through the real confirmation and IPC validation',
   });
 });
 
-// Production detail visibility is the acknowledgement boundary for market results.
-// Existing cancellation tests do not cover archive reasons or stale detail reads.
 describe('market result visibility', () => {
   it('shows the market reason and compatible archive event, and acknowledges it after a fresh detail read', async () => {
     review.updates = [{ pluginId: 'plugin', key: 'archive', status: 'archived', decidedAt: at, unread: true,
@@ -146,9 +143,9 @@ describe('market result visibility', () => {
     view({ market: 'archived' });
     expect(await screen.findByText('停止维护，现已归档')).toBeTruthy();
     await waitFor(() => expect(review.markRead).toHaveBeenCalledWith('plugin', 'archive'));
-    fireEvent.click(screen.getByText(`${prefix}.history`));
-    expect(await screen.findByText(`${prefix}.event.archived`)).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: /market\.archived/ })).toBeTruthy();
     expect(screen.getByText('归档处理原因')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: new RegExp(`${prefix}.marketChanges`) })).toBeNull();
   });
   it('keeps a market result unread when the displayed detail predates that event', async () => {
     review.updates = [{ pluginId: 'plugin', key: 'disabled', status: 'disabled', decidedAt: '2026-10-17T00:00:00.000Z', unread: true,

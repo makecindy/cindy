@@ -17,7 +17,7 @@ import {
   menuOrder,
   menuStyle,
 } from "@expo/ui/swift-ui/modifiers";
-import type { ComponentProps, ReactNode } from "react";
+import { useMemo, type ComponentProps, type ReactNode } from "react";
 import { View } from "react-native";
 import type { NativePullDownAction } from "@/platform/chrome/NativePullDownMenu";
 import { useNativeMenuReminderImage } from "@/platform/chrome/useNativeMenuReminderImage";
@@ -25,14 +25,15 @@ import { useNativeGlassButtonStyle } from "@/platform/chrome/nativeGlassButtonSt
 import { iconSize, navigationChrome, useTheme } from "@/theme";
 import type { HomeDisplayMenuProps } from "./HomeDisplayMenu";
 
-/** Sidebar-local native menu. MenuView's Fabric bridge only transports one
- * child level; the home model includes inline sections and deeper filters.
- * SwiftUI preserves that tree without changing the native toolbar or model. */
 export function HomeDisplayMenu(props: HomeDisplayMenuProps) {
   const { colors, mode } = useTheme();
   const reminderImage = useNativeMenuReminderImage(true);
   const size = navigationChrome.target;
   const glassStyle = useNativeGlassButtonStyle({ shape: "circle" });
+  const items = useMemo(
+    () => menuItems(props.actions, props.onAction, reminderImage),
+    [props.actions, props.onAction, reminderImage],
+  );
   return (
     <Host
       colorScheme={mode}
@@ -41,10 +42,9 @@ export function HomeDisplayMenu(props: HomeDisplayMenuProps) {
       style={{ width: size, height: size }}
     >
       <Menu
-        testID="home.displaySettingsButton"
+        testID={props.testID ?? "home.displaySettingsButton"}
         label={
           <RNHostView matchContents>
-            {/* Only artwork in the label: Menu owns the glass and activation. */}
             <View
               pointerEvents="none"
               accessibilityElementsHidden
@@ -68,7 +68,7 @@ export function HomeDisplayMenu(props: HomeDisplayMenuProps) {
           accessibilityLabel(props.accessibilityLabel),
         ]}
       >
-        {menuItems(props.actions, props.onAction, reminderImage)}
+        {items}
       </Menu>
     </Host>
   );
@@ -127,8 +127,6 @@ function menuItems(
     const select = () => {
       if (!action.disabled) onAction(action.id);
     };
-    // Native Toggle supplies the menu checkmark; keep the action model as the
-    // source of truth after selection (radio choices and multi-select alike).
     const content = (
       <>
         {label}

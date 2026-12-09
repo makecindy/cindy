@@ -1,9 +1,3 @@
-/**
- * Isolated utility-process host for the optional Work Louder Codex Micro SDK.
- * The package is loaded only from a path resolved by Electron main; Cindy does
- * not bundle or copy the proprietary SDK.
- */
-
 import { createRequire } from 'node:module';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -16,6 +10,7 @@ import {
   creatorMicro2KeymapBackupFileName,
   creatorMicro2KeymapSessionFileName,
   isWorkLouderHidContention,
+  isWorkLouderHidPermissionError,
   isWorkLouderSdkTransportDeath,
   shouldRequestWorkLouderLivenessProbe,
   isWorkLouderCodexLightingFrameOff,
@@ -82,7 +77,6 @@ interface WorkLouderApi {
   onHidReceived?(listener: (event: unknown) => void): (() => void) | void;
   onJoystickMove?(listener: (event: unknown) => void): (() => void) | void;
   getDeviceStatus?(): Promise<WorkLouderDeviceStatus | WorkLouderRpcResult>;
-  /** Runtime field on `RPCApiOAI`; sharing it avoids a second RPC client on the same HID. */
   api?: WorkLouderFsApi;
 }
 
@@ -130,9 +124,7 @@ let lastLoggedError: string | null = null;
 let lastActivityPostedAt = 0;
 let permissionBlocked = false;
 const sdkLogBuckets = new Map<string, { startedAt: number; emitted: number; suppressed: number }>();
-/** The native SDK often logs a dead USB/BT handle instead of throwing. */
 let transportFaulted = false;
-/** Which device the current `api` handle belongs to, so probes can refresh it. */
 let connectedDevice: {
   deviceType: 'codex-micro' | 'creator-micro-2';
   isUsb: boolean;
@@ -146,7 +138,6 @@ let creatorKeymapRetryTimer: ReturnType<typeof setTimeout> | null = null;
 let creatorKeymapRetryAt = 0;
 let creatorKeymap: readonly (readonly string[])[] = CREATOR_MICRO_2_AGENT_KEYMAP;
 let creatorKeymapGeneration = 0;
-/** The SDK offers no file RPC, so the board keeps its factory keymap. */
 let keymapUnsupported = false;
 
 if (parentPort) {
@@ -169,7 +160,7 @@ if (parentPort) {
         creatorKeymap = request.keymap.map((row) => [...row]);
         creatorKeymapGeneration += 1;
         creatorKeymapBound = false;
-        if (api) void bindCreatorAgentKeysWhenIdle(api);
+        if (api) requestListen();
       }
     } else if (request?.kind === 'listen') {
       hidListeningRequested = true;
@@ -178,10 +169,6 @@ if (parentPort) {
       latestFrame = request.frame;
       requestApply();
     } else if (request?.kind === 'probe') {
-      // A probe is an explicit recovery request (for example after the user
-      // grants Input Monitoring or unlocks macOS), so it is allowed to clear
-      // the permission circuit breaker once.
-      permissionBlocked = false;
       requestProbe();
     } else if (request?.kind === 'discover') {
       requestDiscover();
@@ -209,6 +196,7 @@ const sdkLogger: WorkLouderLogger = {
       transportFaulted = true;
     }
     logSdkMessage('error', 'Work Louder SDK reported an error', args);
+    if (reportPermissionError(detail) || stopping) return;
     if (
       api &&
       !stopping &&
@@ -264,7 +252,6 @@ function loadWorkLouderFsApi(
       ) as Partial<WorkLouderSdk>;
       if (typeof kit.WLRPCApi === 'function') return new kit.WLRPCApi(deviceComm, sdkLogger);
     } catch {
-      // ChatGPT nests the filesystem API under wl-device-kit; cindy-package may hoist it.
     }
   }
   return null;
@@ -289,7 +276,7 @@ function requestProbe(): void {
 }
 
 function requestDiscover(): void {
-  if (stopping) return;
+  if (stopping || permissionBlocked) return;
   discoverPending = true;
   kickQueue();
 }
@@ -307,8 +294,11 @@ function kickQueue(): void {
 async function drainApplyQueue(): Promise<void> {
   applying = true;
   try {
-    while ((applyPending || listenPending || probePending || discoverPending) && !stopping) {
-      // Drop a stale handle before lighting or HID reuse it.
+    while (
+      (applyPending || listenPending || probePending || discoverPending) &&
+      !stopping &&
+      !permissionBlocked
+    ) {
       if (discoverPending) {
         discoverPending = false;
         discoverPresence();
@@ -339,6 +329,7 @@ async function applyFrame(frame: WorkLouderCodexLightingFrame): Promise<void> {
   }
   try {
     const deviceApi = await ensureConnected();
+    if (stopping || permissionBlocked) return;
     if (!deviceApi) {
       post({ kind: 'state', status: 'not-detected' });
       scheduleRetry();
@@ -350,7 +341,9 @@ async function applyFrame(frame: WorkLouderCodexLightingFrame): Promise<void> {
         keys: frame.keys,
       }),
     );
+    if (stopping || permissionBlocked) return;
     const threadsOk = lightingRpcSucceeded(await deviceApi.sendThreadsLighting(frame.threads));
+    if (stopping || permissionBlocked) return;
     if (transportFaulted) throw new Error('lighting transport faulted');
     if (!lightingOk || !threadsOk) {
       hostLog(
@@ -365,6 +358,7 @@ async function applyFrame(frame: WorkLouderCodexLightingFrame): Promise<void> {
     post({ kind: 'state', status: 'connected' });
   } catch (error) {
     const message = safeErrorMessage(error);
+    if (stopping || reportPermissionError(message)) return;
     if (message !== lastLoggedError) {
       lastLoggedError = message;
       hostLog('error', `lighting apply failed: ${message}`);
@@ -380,30 +374,16 @@ async function applyFrame(frame: WorkLouderCodexLightingFrame): Promise<void> {
   }
 }
 
-/**
- * Check the device is still physically there.
- *
- * Nothing in the SDK reports a disconnect, and a cached `api` handle keeps
- * looking valid after the cable is pulled — so the only way to find out is to
- * ask the device something and see whether it answers. `getDeviceStatus` is
- * that question: it is the cheapest round trip that reaches the hardware, and
- * its answer doubles as fresh battery and firmware values.
- *
- * Callers drive the cadence. This runs only while something is actually
- * showing connection state, so an idle app is not waking the device on a timer.
- */
 async function probeConnection(): Promise<void> {
-  if (stopping) return;
+  if (stopping || permissionBlocked) return;
   if (api) {
     if (transportFaulted) {
       hostLog('debug', 'probe dropped a stale Work Louder transport');
       await disconnect();
     } else if (typeof api.getDeviceStatus === 'function') {
       try {
-        // Call it directly rather than through postDeviceStatus, which swallows
-        // failures — swallowing here would make every probe "succeed" and defeat
-        // the whole point. Same round trip also keeps battery and firmware fresh.
         const status = readWorkLouderDeviceStatusOrThrow(await api.getDeviceStatus());
+        if (stopping || permissionBlocked) return;
         if (!transportFaulted) {
           const device = connectedDevice;
           if (device) postDeviceState(device.deviceType, device.isUsb, status);
@@ -411,6 +391,7 @@ async function probeConnection(): Promise<void> {
           return;
         }
       } catch (error) {
+        if (stopping || reportPermissionError(safeErrorMessage(error))) return;
         hostLog('debug', `probe status failed: ${safeErrorMessage(error)}`);
         if (isOptionalDeviceStatusError(error)) {
           post({ kind: 'state', status: 'connected' });
@@ -436,6 +417,7 @@ async function probeConnection(): Promise<void> {
 
   try {
     const deviceApi = await ensureConnected();
+    if (stopping || permissionBlocked) return;
     if (!deviceApi) {
       post({ kind: 'state', status: 'not-detected' });
       scheduleRetry();
@@ -447,11 +429,13 @@ async function probeConnection(): Promise<void> {
     if (latestFrame && !isWorkLouderCodexLightingFrameOff(latestFrame)) requestApply();
   } catch (error) {
     const message = safeErrorMessage(error);
+    if (stopping || reportPermissionError(message)) return;
     if (isWorkLouderHidContention(message)) {
       post({ kind: 'state', status: 'error', reason: 'device-in-use' });
       scheduleCreatorKeymapRetry();
       return;
     }
+    await disconnect();
     post({ kind: 'state', status: 'not-detected' });
     scheduleRetry();
   }
@@ -501,6 +485,7 @@ function findCandidates(): Array<{
 async function listenForAgentKeys(): Promise<void> {
   try {
     const deviceApi = await ensureConnected();
+    if (stopping || permissionBlocked) return;
     if (!deviceApi) {
       post({ kind: 'state', status: 'not-detected' });
       scheduleRetry();
@@ -511,6 +496,7 @@ async function listenForAgentKeys(): Promise<void> {
     post({ kind: 'state', status: 'connected' });
   } catch (error) {
     const message = safeErrorMessage(error);
+    if (stopping || reportPermissionError(message)) return;
     if (message !== lastLoggedError) {
       lastLoggedError = message;
       hostLog('error', `HID listening failed: ${message}`);
@@ -526,11 +512,6 @@ async function listenForAgentKeys(): Promise<void> {
   }
 }
 
-/**
- * Creator firmware often omits `method` on HID reports. Patch the SDK's JSON
- * parser so those lines become `v.oai.hid` / `v.oai.rad` notifies instead of
- * being dropped as "RPC call without id and method".
- */
 function recoverBareWorkLouderNotifies(comm: WorkLouderComm): void {
   const target = comm as WorkLouderComm & {
     parseRpcData?: (data: string) => boolean;
@@ -613,7 +594,13 @@ function normalizeSdkLogSignature(message: string): string {
 function lightingRpcSucceeded(result: unknown): boolean {
   if (result === true) return true;
   if (result === false || result == null) return false;
-  if (typeof result === 'object' && 'ok' in result) return (result as { ok: unknown }).ok === true;
+  if (typeof result === 'object' && 'ok' in result) {
+    const rpc = result as WorkLouderRpcResult;
+    if (rpc.ok === false && typeof rpc.error?.message === 'string') {
+      reportPermissionError(rpc.error.message);
+    }
+    return rpc.ok === true;
+  }
   return true;
 }
 
@@ -635,7 +622,7 @@ function sleep(ms: number): Promise<void> {
   const deadline = Date.now() + ms;
   return new Promise((resolve) => {
     const tick = (): void => {
-      if (stopping || Date.now() >= deadline) {
+      if (stopping || permissionBlocked || Date.now() >= deadline) {
         resolve();
         return;
       }
@@ -677,7 +664,6 @@ async function restoreCreatorKeymap(deviceApi: WorkLouderApi): Promise<void> {
   }
   creatorKeymapBound = false;
   creatorKeymapWritten = false;
-  // A snapshot that outlives its restore would overwrite the next, unrelated layout.
   await fs.rm(sessionPath, { force: true });
   hostLog('info', 'Work Louder pre-occupancy keymap restored');
 }
@@ -706,8 +692,6 @@ async function backupCreatorKeymap(
   } catch {
     await writeKeymapSnapshot(factoryPath, liveText);
   }
-  // Snapshot the whole document, but decide from the layer Cindy is about to
-  // overwrite. A stale Cindy map on another layer must not skip this capture.
   const sessionPath = path.join(
     keymapBackupDir,
     creatorMicro2KeymapSessionFileName(connectedDevice?.backupId),
@@ -739,14 +723,11 @@ async function hasKeymapSession(): Promise<boolean> {
 }
 
 async function bindCreatorAgentKeys(deviceApi: WorkLouderApi): Promise<void> {
-  if (creatorKeymapBound || stopping) return;
+  if (creatorKeymapBound || stopping || permissionBlocked) return;
   if (!connectedDevice) return;
   if (!comm) return;
   const generation = creatorKeymapGeneration;
   const fsApi = loadWorkLouderFsApi(deviceApi, comm);
-  // Optional in the SDK contract, and old firmware may refuse the file RPC. Stay on the
-  // factory keymap and say so, instead of leaving the bind loop to spin or reconnect on a
-  // board that can never be rewritten.
   const keepFactoryKeymap = async (reason: string): Promise<void> => {
     hostLog('warn', `Work Louder keymap bind ${reason}; keeping factory keymap`);
     keymapUnsupported = true;
@@ -769,6 +750,7 @@ async function bindCreatorAgentKeys(deviceApi: WorkLouderApi): Promise<void> {
     await keepFactoryKeymap('was refused by the firmware');
     return;
   }
+  if (stopping || permissionBlocked) return;
   if (!workLouderFsSucceeded(liveResult)) {
     if (isWorkLouderUnsupportedRpc(liveResult?.error?.code, liveResult?.error?.message)) {
       await keepFactoryKeymap('was refused by the firmware');
@@ -784,6 +766,7 @@ async function bindCreatorAgentKeys(deviceApi: WorkLouderApi): Promise<void> {
     typeof deviceApi.getDeviceStatus === 'function'
       ? readWorkLouderDeviceStatusOrThrow(await deviceApi.getDeviceStatus())
       : {};
+  if (stopping || permissionBlocked) return;
   const profileIndex = resolveWorkLouderActiveProfileIndex(
     status.profileIndex,
     document.profiles.length,
@@ -793,8 +776,6 @@ async function bindCreatorAgentKeys(deviceApi: WorkLouderApi): Promise<void> {
   const next = applyCreatorMicro2AgentLayer(document, layerIndex, creatorKeymap, profileIndex);
   if (!next.changed) {
     creatorKeymapBound = true;
-    // Nothing was changed, so there is nothing to hand back, unless an earlier
-    // occupancy was never released and its snapshot is still waiting.
     if (next.alreadyBound && (await hasKeymapSession())) creatorKeymapWritten = true;
     clearCreatorKeymapRetry();
     hostLog(
@@ -806,6 +787,7 @@ async function bindCreatorAgentKeys(deviceApi: WorkLouderApi): Promise<void> {
     return;
   }
   await backupCreatorKeymap(liveText, profileIndex, layerIndex);
+  if (stopping || permissionBlocked) return;
   const writeResult = await fsApi.writeFile(
     WORKLOUDER_DEVICE_KEYMAP_FILE,
     JSON.stringify(next.document),
@@ -815,7 +797,7 @@ async function bindCreatorAgentKeys(deviceApi: WorkLouderApi): Promise<void> {
   }
   creatorKeymapWritten = true;
   await sleep(CREATOR_MICRO_2_KEYMAP_RELOAD_MS);
-  if (generation !== creatorKeymapGeneration || stopping) return;
+  if (generation !== creatorKeymapGeneration || stopping || permissionBlocked) return;
   creatorKeymapBound = true;
   clearCreatorKeymapRetry();
   hostLog('info', `Work Louder layer ${layerIndex + 1} now emits agent keys instead of keystrokes`);
@@ -823,7 +805,7 @@ async function bindCreatorAgentKeys(deviceApi: WorkLouderApi): Promise<void> {
 
 async function bindCreatorAgentKeysWhenIdle(deviceApi: WorkLouderApi): Promise<void> {
   if (!connectedDevice) return;
-  while (!stopping && !creatorKeymapBound) {
+  while (!stopping && !permissionBlocked && !creatorKeymapBound) {
     if (Date.now() < creatorKeymapRetryAt) break;
     if (creatorKeymapBinding) {
       await creatorKeymapBinding;
@@ -832,6 +814,7 @@ async function bindCreatorAgentKeysWhenIdle(deviceApi: WorkLouderApi): Promise<v
     const task = bindCreatorAgentKeys(deviceApi)
       .catch((error) => {
         const message = safeErrorMessage(error);
+        if (reportPermissionError(message)) throw error;
         hostLog('warn', `Work Louder keymap bind failed: ${message}`);
         if (isWorkLouderHidContention(message)) {
           hostLog('warn', 'Work Louder vendor HID is busy; another app may be using the keyboard');
@@ -845,13 +828,17 @@ async function bindCreatorAgentKeysWhenIdle(deviceApi: WorkLouderApi): Promise<v
     creatorKeymapBinding = task;
     await task;
   }
-  if (!stopping && !creatorKeymapBound && Date.now() < creatorKeymapRetryAt) {
+  if (!stopping && !permissionBlocked && !creatorKeymapBound && Date.now() < creatorKeymapRetryAt) {
     throw new Error('Work Louder vendor HID is busy; device has been closed');
   }
 }
 
 function scheduleCreatorKeymapRetry(): void {
-  if (stopping || creatorKeymapBound || creatorKeymapRetryTimer) return;
+  if (stopping || permissionBlocked || creatorKeymapBound || creatorKeymapRetryTimer) return;
+  if (!api) {
+    scheduleRetry();
+    return;
+  }
   creatorKeymapRetryAt = Date.now() + CREATOR_KEYMAP_RETRY_MS;
   creatorKeymapRetryTimer = setTimeout(() => {
     creatorKeymapRetryTimer = null;
@@ -871,7 +858,9 @@ function clearCreatorKeymapRetry(): void {
 }
 
 async function ensureConnected(): Promise<WorkLouderApi | null> {
+  if (stopping || permissionBlocked) return null;
   if (api && transportFaulted) await disconnect();
+  if (stopping || permissionBlocked) return null;
   if (api) {
     await bindCreatorAgentKeysWhenIdle(api);
     return api;
@@ -881,11 +870,26 @@ async function ensureConnected(): Promise<WorkLouderApi | null> {
   const loaded = loadSdk();
   const nextComm = new loaded.WLDeviceCommImpl(sdkLogger);
   recoverBareWorkLouderNotifies(nextComm);
-  if (!(await nextComm.connect(candidate.device))) return null;
+  let connected = false;
+  try {
+    connected = await nextComm.connect(candidate.device);
+  } catch (error) {
+    reportPermissionError(safeErrorMessage(error));
+    throw error;
+  } finally {
+    if (!connected || stopping || permissionBlocked) {
+      try {
+        await nextComm.disconnect();
+      } catch {
+      }
+    }
+  }
+  if (!connected || stopping || permissionBlocked) return null;
   comm = nextComm;
   const nextApi = new loaded.RPCApiOAI(nextComm, sdkLogger);
   if (typeof nextApi.onHidReceived === 'function') {
     const unsubscribe = nextApi.onHidReceived((event) => {
+      if (stopping || permissionBlocked || api !== nextApi) return;
       postActivity();
       const parsed = parseWorkLouderCodexHidEvent(event);
       if (parsed) {
@@ -900,6 +904,7 @@ async function ensureConnected(): Promise<WorkLouderApi | null> {
   }
   if (typeof nextApi.onJoystickMove === 'function') {
     const unsubscribe = nextApi.onJoystickMove((event) => {
+      if (stopping || permissionBlocked || api !== nextApi) return;
       postActivity();
       const parsed = parseWorkLouderCodexJoystickEvent(event);
       if (parsed) post({ kind: 'joystick', event: parsed });
@@ -913,6 +918,7 @@ async function ensureConnected(): Promise<WorkLouderApi | null> {
     backupId: creatorKeymapBackupId(candidate.device, candidate.deviceType),
   };
   await postDeviceStatus(nextApi, candidate.deviceType, candidate.device.isUsbConnection === true);
+  if (stopping || permissionBlocked) return null;
   await bindCreatorAgentKeysWhenIdle(nextApi);
   return nextApi;
 }
@@ -924,11 +930,6 @@ function postActivity(): void {
   post({ kind: 'activity' });
 }
 
-/**
- * The SDK exposes status as an optional RPC on some firmware versions. Keep
- * that compatibility failure non-fatal, but treat every other rejection as a
- * failed hardware round trip so unplugged handles are recycled promptly.
- */
 export function isOptionalDeviceStatusError(error: unknown): boolean {
   const record =
     typeof error === 'object' && error !== null ? (error as Record<string, unknown>) : null;
@@ -966,10 +967,9 @@ export async function postDeviceStatus(
       if (transportFaulted || !isOptionalDeviceStatusError(error)) throw error;
     }
   }
-  postDeviceState(deviceType, isUsbConnection, status);
+  if (!stopping && !permissionBlocked) postDeviceState(deviceType, isUsbConnection, status);
 }
 
-/** Publish a device snapshot, clamping whatever the SDK handed back. */
 function postDeviceState(
   deviceType: 'codex-micro' | 'creator-micro-2',
   isUsbConnection: boolean,
@@ -996,32 +996,33 @@ function postDeviceState(
 export function classifyConnectionError(
   message: string,
 ): 'connection-failed' | 'permission-required' | 'device-in-use' {
-  if (isWorkLouderHidContention(message)) return 'device-in-use';
-  const looksLikePermissionError =
-    /permission|not permitted|access denied|input monitoring|operation not allowed/i.test(message);
-  // Input Monitoring is a macOS authorization boundary. On Windows, the HID
-  // backend also reports transient handle contention as "access denied"; that
-  // must stay on the bounded connection retry path instead of tripping the
-  // permanent permission circuit breaker.
-  return process.platform === 'darwin' && looksLikePermissionError
-    ? 'permission-required'
-    : 'connection-failed';
-}
-
-function reportConnectionError(message: string): void {
-  const reason = classifyConnectionError(message);
-  if (reason === 'permission-required') {
-    permissionBlocked = true;
-    clearRetry();
+  if (
+    process.platform === 'darwin' &&
+    (isWorkLouderHidPermissionError(message) ||
+      /permission|not permitted|access denied|input monitoring|operation not allowed/i.test(
+        message,
+      ))
+  ) {
+    return 'permission-required';
   }
-  post({ kind: 'state', status: 'error', reason });
-  if (reason !== 'permission-required') scheduleRetry();
+  return isWorkLouderHidContention(message) ? 'device-in-use' : 'connection-failed';
 }
 
-/**
- * Creator Micro 2 ids stay unprefixed so existing backups keep matching. Codex
- * Micro backups share the directory, so they carry their own prefix.
- */
+function reportPermissionError(message: string): boolean {
+  if (permissionBlocked) return true;
+  if (classifyConnectionError(message) !== 'permission-required') return false;
+  permissionBlocked = true;
+  applyPending = false;
+  listenPending = false;
+  probePending = false;
+  discoverPending = false;
+  clearRetry();
+  clearCreatorKeymapRetry();
+  void disconnect();
+  post({ kind: 'state', status: 'error', reason: 'permission-required' });
+  return true;
+}
+
 function creatorKeymapBackupId(
   device: WorkLouderDevice,
   deviceType: 'codex-micro' | 'creator-micro-2',
@@ -1068,8 +1069,9 @@ function clearRetry(): void {
 }
 
 async function disconnect(): Promise<void> {
+  clearCreatorKeymapRetry();
   const currentApi = api;
-  if (currentApi && creatorKeymapWritten) {
+  if (currentApi && creatorKeymapWritten && !permissionBlocked) {
     try {
       await restoreCreatorKeymap(currentApi);
     } catch (error) {
@@ -1088,7 +1090,6 @@ async function disconnect(): Promise<void> {
     try {
       unsubscribe();
     } catch {
-      // Subscription teardown is best effort before closing the HID transport.
     }
   }
   const unsubscribeStick = unsubscribeJoystick;
@@ -1097,7 +1098,6 @@ async function disconnect(): Promise<void> {
     try {
       unsubscribeStick();
     } catch {
-      // Subscription teardown is best effort before closing the HID transport.
     }
   }
   const current = comm;
@@ -1107,7 +1107,6 @@ async function disconnect(): Promise<void> {
   try {
     await current.disconnect();
   } catch {
-    // Connection teardown is best effort after a failed HID RPC.
   }
 }
 
@@ -1133,18 +1132,17 @@ async function awaitWithTimeout(task: Promise<unknown> | null, ms: number): Prom
 async function stop(): Promise<void> {
   if (stopping) return;
   stopping = true;
+  applyPending = false;
   listenPending = false;
   probePending = false;
   discoverPending = false;
   hidListeningRequested = false;
   clearRetry();
   clearCreatorKeymapRetry();
-  // Client disconnectHost() kills this process after 1s. Do not wait on SDK RPCs.
   await awaitWithTimeout(applyTask, 400);
   await awaitWithTimeout(creatorKeymapBinding, 400);
   const currentApi = api;
-  if (currentApi) {
-    // Cindy's keymap can bind up to 13 task-key threads; clear them all.
+  if (currentApi && !permissionBlocked) {
     const off = createWorkLouderCodexOffFrame(WORKLOUDER_CREATOR_LIT_TASK_KEY_COUNT);
     await awaitWithTimeout(
       Promise.allSettled([

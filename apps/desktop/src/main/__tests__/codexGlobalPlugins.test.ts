@@ -1,7 +1,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parse as parseToml } from 'smol-toml';
 import yaml from 'js-yaml';
 import type { CapabilityRoutingPolicy } from '@cindy/maker-core';
@@ -20,7 +20,6 @@ async function makeTmpDir(): Promise<string> {
   return dir;
 }
 
-/** 造一个 marketplace 缓存目录: <cache>/<marketplace>/<plugin>/<version>/plugin.json */
 async function writePluginCache(
   cacheDir: string,
   marketplace: string,
@@ -911,7 +910,6 @@ describe('prepareCodexGlobalPluginsBridge', () => {
     ).toBe(true);
 
     const destText = await fs.readFile(paths.configFile, 'utf8');
-    // 新建的 config 不应以空行开头(与 codex 原生写出的格式一致)
     expect(destText.startsWith('\n')).toBe(false);
     const plugins = pluginsTableOf(destText);
     expect(plugins['superpowers@superpowers-dev']).toEqual({ enabled: true });
@@ -958,25 +956,27 @@ describe('prepareCodexGlobalPluginsBridge', () => {
     expect(plugins['superpowers@superpowers-dev']).toEqual({ enabled: false });
   });
 
-  it('preserves existing isolated config content when appending', async () => {
+  it.each(['', '\uFEFF'])('preserves existing isolated config content when appending (prefix=%j)', async prefix => {
     const { homeDir, codexHome, paths } = await setup();
     await writePluginCache(paths.sourceCacheDir, 'superpowers-dev', 'superpowers');
     await fs.writeFile(
       paths.sourceConfigFile,
-      '[plugins."superpowers@superpowers-dev"]\nenabled = true\n',
+      `${prefix}[plugins."superpowers@superpowers-dev"]\nenabled = true\n`,
       'utf8',
     );
     await fs.mkdir(codexHome, { recursive: true });
-    const existing = '[projects.\'D:\\workspace\\demo\']\ntrust_level = "trusted"\n';
+    const existing = `${prefix}[projects.'D:\\workspace\\demo']\ntrust_level = "trusted"\n`;
     await fs.writeFile(paths.configFile, existing, 'utf8');
 
-    await prepareCodexGlobalPluginsBridge(codexHome, { homeDir });
+    const result = await prepareCodexGlobalPluginsBridge(codexHome, { homeDir });
+    expect(result.warnings).toEqual([]);
+    expect(result.addedPluginEntries).toEqual(['superpowers@superpowers-dev']);
 
     const destText = await fs.readFile(paths.configFile, 'utf8');
     expect(destText.startsWith(existing)).toBe(true);
-    const parsed = parseToml(destText) as Record<string, unknown>;
+    const parsed = parseToml(destText.replace(/^\uFEFF/, '')) as Record<string, unknown>;
     expect(parsed['projects']).toBeDefined();
-    expect(pluginsTableOf(destText)['superpowers@superpowers-dev']).toEqual({ enabled: true });
+    expect((parsed['plugins'] as Record<string, unknown>)['superpowers@superpowers-dev']).toEqual({ enabled: true });
   });
 
   it('keeps a real (codex-managed) marketplace dir intact as an expected conflict', async () => {
@@ -990,7 +990,6 @@ describe('prepareCodexGlobalPluginsBridge', () => {
 
     const entry = result.marketplaces.find((m) => m.name === 'openai-curated-remote');
     expect(entry?.status).toBe('conflict');
-    // conflict 是稳态,不应该刷 warning
     expect(result.warnings).toEqual([]);
     await expect(fs.readFile(path.join(realDir, 'keep.txt'), 'utf8')).resolves.toBe(
       'do not remove',
@@ -1051,7 +1050,6 @@ describe('prepareCodexGlobalPluginsBridge', () => {
         '[plugins."superpowers@superpowers-dev"]',
         'enabled = true',
         '',
-        // openai-bundled 的缓存不在 plugins/cache 下(bundled snapshot 随 home 自愈),不桥接
         '[plugins."sites@openai-bundled"]',
         'enabled = true',
         '',
@@ -1078,10 +1076,10 @@ describe('prepareCodexGlobalPluginsBridge', () => {
     await expect(fs.lstat(paths.configFile)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
-  it('still links caches but skips entry sync when the user config is unparsable', async () => {
+  it.each(['[plugins."broken\n= oops', '\uFEFF[plugins."broken\n= oops', '\uFEFF\uFEFF[plugins]'])('still links caches but skips entry sync for malformed source TOML: %j', async broken => {
     const { homeDir, codexHome, paths } = await setup();
     await writePluginCache(paths.sourceCacheDir, 'superpowers-dev', 'superpowers');
-    await fs.writeFile(paths.sourceConfigFile, '[plugins."broken\n= oops', 'utf8');
+    await fs.writeFile(paths.sourceConfigFile, broken, 'utf8');
 
     const result = await prepareCodexGlobalPluginsBridge(codexHome, { homeDir });
 
@@ -1099,7 +1097,6 @@ describe('prepareCodexGlobalPluginsBridge', () => {
     const root = await makeTmpDir();
     const file = path.join(root, 'config.toml');
     await fs.writeFile(file, 'model = "a"\n', 'utf8');
-    // 快照(expectedText)是旧内容,但文件已被"并发写入者"改成新内容
     const snapshot = 'model = "a"\n';
     await fs.writeFile(file, 'model = "a"\n\n[projects.x]\ntrust_level = "trusted"\n', 'utf8');
 
@@ -1110,7 +1107,6 @@ describe('prepareCodexGlobalPluginsBridge', () => {
     );
 
     expect(applied).toBe(false);
-    // 并发写入者的内容原样保留,tmp 文件不残留
     await expect(fs.readFile(file, 'utf8')).resolves.toBe(
       'model = "a"\n\n[projects.x]\ntrust_level = "trusted"\n',
     );
@@ -1148,7 +1144,7 @@ describe('prepareCodexGlobalPluginsBridge', () => {
     },
   );
 
-  it('never appends when the isolated config itself is unparsable', async () => {
+  it.each(['[plugins."half\n', '\uFEFF[plugins."half\n', '\uFEFF\uFEFF[plugins]'])('never appends when the isolated config itself is unparsable: %j', async broken => {
     const { homeDir, codexHome, paths } = await setup();
     await writePluginCache(paths.sourceCacheDir, 'superpowers-dev', 'superpowers');
     await fs.writeFile(
@@ -1157,7 +1153,6 @@ describe('prepareCodexGlobalPluginsBridge', () => {
       'utf8',
     );
     await fs.mkdir(codexHome, { recursive: true });
-    const broken = '[plugins."half\n';
     await fs.writeFile(paths.configFile, broken, 'utf8');
 
     const result = await prepareCodexGlobalPluginsBridge(codexHome, { homeDir });
@@ -1167,5 +1162,46 @@ describe('prepareCodexGlobalPluginsBridge', () => {
       true,
     );
     await expect(fs.readFile(paths.configFile, 'utf8')).resolves.toBe(broken);
+  });
+
+  it('bounds source marketplace scanning concurrency to 4 while preserving order', async () => {
+    const { homeDir, codexHome, paths } = await setup();
+    const names = Array.from({ length: 8 }, (_, index) => `market-${index + 1}`);
+    for (const name of names) {
+      await writePluginCache(paths.sourceCacheDir, name, `plugin-${name}`);
+    }
+    await fs.writeFile(path.join(paths.sourceCacheDir, 'README.txt'), 'ignore-file', 'utf8');
+
+    const expectedOrder = (await fs.readdir(paths.sourceCacheDir)).filter(
+      (entry) => !entry.startsWith('.') && entry !== 'README.txt',
+    );
+    const originalStat = fs.stat.bind(fs);
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const statSpy = vi.spyOn(fs, 'stat').mockImplementation(async (...args) => {
+      const target = String(args[0]);
+      const isSourceCandidate = path.dirname(target) === paths.sourceCacheDir;
+      if (isSourceCandidate) {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+      }
+      try {
+        await Promise.resolve();
+        return await originalStat(...args);
+      } finally {
+        if (isSourceCandidate) inFlight -= 1;
+      }
+    });
+
+    try {
+      const result = await prepareCodexGlobalPluginsBridge(codexHome, { homeDir });
+      expect(result.changed).toBe(true);
+      expect(result.marketplaces.map((m) => m.name)).toEqual(expectedOrder);
+      expect(result.marketplaces.every((m) => m.status === 'linked')).toBe(true);
+      expect(maxInFlight).toBeGreaterThan(1);
+      expect(maxInFlight).toBeLessThanOrEqual(4);
+    } finally {
+      statSpy.mockRestore();
+    }
   });
 });

@@ -1,0 +1,649 @@
+import { captureSshTaskRequest } from './ipc-bindings/ssh-task-request.ts';
+import { createHostService } from './service.mjs';
+
+import { createServer } from 'node:http';
+import { WebSocketServer } from 'ws';
+import fs from 'node:fs';
+import path from 'node:path';
+
+import { isAuthorized } from './api-token.mjs';
+import { clientErrorMessage } from './client-error.mjs';
+import { createIpcError } from '../../desktop/src/shared/ipc-errors.ts';
+import { HOST_IM_STATUS_INVALIDATED, isNativeImBindingChannel } from '../../desktop/src/shared/imClientControl.ts';
+import { createLogger } from '../../desktop/src/main/logger.ts';
+import { parseTypedError, typedErrorStatus } from './typed-error.mjs';
+import { createWebAuth, isLoopbackRequest, CONNECT_PAGE, CONNECT_SCRIPT } from './web-auth.mjs';
+import { buildWebShim } from './web-client-build.mjs';
+import { SKILLHUB_LOCAL_STATE_CHANGED, SKILLHUB_PUBLISH_PROGRESS } from '@cindy/maker-shared/host-channel-contract';
+import { HOST_GIT_WATCH_STREAM_HEADER, HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_MANIFEST_PATH, HOST_IPC_PATH_PREFIX, hostIpcPath, isCompanionCloudChannel, isHostGhostMirrorPush } from '@cindy/maker-shared/host-ipc-registry';
+import { PROFILE_UPDATE_CHANNEL, PROFILE_UPDATE_BODY_LIMIT } from '@cindy/maker-shared/host-ipc-registry';
+
+const JSON_HEADERS = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' };
+const HOST_PROMPT_BUFFER_BYTES = 1024 * 1024;
+const NATIVE_SKILL_UNINSTALL_PATH = HOST_IPC_PATH_PREFIX + encodeURIComponent('skillhub:uninstall');
+
+function send(response, status, body, extraHeaders = {}) {
+  response.writeHead(status, { ...JSON_HEADERS, ...extraHeaders });
+  response.end(JSON.stringify(body));
+}
+
+/**
+ * @param {{
+ *   token: string,
+ *   probe: () => Promise<unknown> | unknown,
+ * }} deps
+ */
+function isWebAuthorized(request, deps) {
+  if (isAuthorized(request.headers.authorization, deps.token)) return true;
+  return deps.webAuth.accepts(request.headers.cookie);
+}
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.woff2': 'font/woff2',
+  '.wasm': 'application/wasm',
+  '.map': 'application/json; charset=utf-8',
+};
+
+function serveWebApp(request, response, deps, urlPath) {
+  const root = deps.webDir;
+  const relative = urlPath === '/' ? '/index.html' : urlPath;
+  const file = path.join(root, path.normalize(relative).replace(/^(\.\.[/\\])+/, ''));
+  if (!file.startsWith(root) || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
+    response.writeHead(404, { 'content-type': 'application/json; charset=utf-8' });
+    response.end(JSON.stringify({ error: 'not_found' }));
+    return;
+  }
+  let body = fs.readFileSync(file);
+  if (relative === '/index.html') {
+    const boot = JSON.stringify(typeof deps.bootValues === 'function' ? deps.bootValues() : (deps.bootValues ?? {})).replace(/</g, '\\u003c');
+    const html = body.toString('utf8')
+      .replace(/<head([^>]*)>/, `<head$1><script>window.__cindyBoot=${boot};</script><script src="/shim.js"></script>`);
+    body = Buffer.from(html, 'utf8');
+  }
+  response.writeHead(200, {
+    'content-type': MIME[path.extname(file)] ?? 'application/octet-stream',
+    'cache-control': 'no-store',
+  });
+  if (request?.method === 'HEAD') {
+    response.end();
+    return;
+  }
+  response.end(body);
+}
+
+export function createHostServer(input) {
+  const deps = { ...input, webAuth: input.webAuth ?? createWebAuth() };
+  const service = input.service ?? createHostService(deps);
+  let shimBuild;
+  let stopping = false;
+  let ownerPaused = false;
+  let ownerDrainGeneration = 0;
+  let activeRequests = 0;
+  const drainWaiters = new Set();
+  const ownerRequests = new Set();
+  let logoutFlight;
+  let authDrain;
+  const ownerRequestUnavailable = () => stopping || ownerPaused || !!logoutFlight || deps.isOwnerReady?.() === false;
+  const cancelPendingAuth = () => authDrain ??= Promise.resolve().then(() => deps.cancelPendingAuth?.());
+  const unsubscribeSessions = deps.webAuth.onSessionRevoke?.(caller => deps.releaseAuthCaller?.(caller));
+  const log = deps.serverLog ?? createLogger('host-server');
+  const signOutStep = (step, run) => {
+    const warn = (error) => {
+      const code = typeof error?.code === 'string' ? error.code : (error instanceof Error ? error.name : typeof error);
+      log.warn('a sign-out step failed; the sign-out continues', { step, error: code });
+    };
+    try { return Promise.resolve(run()).catch(warn); }
+    catch (error) { warn(error); return Promise.resolve(); }
+  };
+  const logout = () => {
+    if (logoutFlight) return logoutFlight;
+    ownerDrainGeneration++;
+    const releaseStop = deps.beginOwnerBoundaryStop?.() ?? (() => {});
+    const revoked = signOutStep('revoke web sessions', () => deps.webAuth.clear());
+    const closed = signOutStep('close platform client', () => deps.platformClient?.()?.close());
+    logoutFlight = Promise.all([revoked, closed])
+      .then(() => signOutStep('cancel pending sign-in', () => cancelPendingAuth()))
+      .then(() => Promise.all([...ownerRequests])).then(() => deps.logout())
+      .finally(() => { releaseStop(); logoutFlight = undefined; });
+    return logoutFlight;
+  };
+  const server = createServer(async (request, response) => {
+    activeRequests++;
+    const ingressOwnerDrain = ownerDrainGeneration;
+    let finishOwnerRequest;
+    try {
+      const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+      const isTrustedNativeClient = () => isLoopbackRequest(request) && !request.headers.origin
+        && isAuthorized(request.headers.authorization, deps.token)
+        && Boolean(deps.instanceId && request.headers['x-cindy-host-instance'] === deps.instanceId);
+      const nativeUninstallDrain = request.method === 'POST' && url.pathname === NATIVE_SKILL_UNINSTALL_PATH
+        && deps.isNativeSkillDraining?.() && (stopping || ownerPaused || logoutFlight || deps.isOwnerReady?.() === false)
+        && isTrustedNativeClient();
+      if (stopping && !nativeUninstallDrain) { send(response, 503, { error: 'host_stopping' }, { connection: 'close' }); return; }
+      response.setHeader('referrer-policy', 'no-referrer');
+      response.setHeader('x-content-type-options', 'nosniff');
+      response.setHeader('x-frame-options', 'DENY');
+      if (!isLoopbackRequest(request)) { send(response, 403, { error: 'origin_not_allowed' }); return; }
+      const expectedInstance = request.headers['x-cindy-host-instance'];
+      if (expectedInstance !== undefined) {
+        if (!isAuthorized(request.headers.authorization, deps.token)) { send(response, 401, { error: 'unauthorized' }); return; }
+        if (!deps.instanceId || expectedInstance !== deps.instanceId) {
+          send(response, 409, { error: 'host_instance_changed' }); return;
+        }
+      }
+      if (request.method === 'POST' && url.pathname === '/control/attachment') {
+        if (!isAuthorized(request.headers.authorization, deps.token)) { send(response, 401, { error: 'unauthorized' }); return; }
+        const health = await deps.probe();
+        send(response, 200, { protocol: 1, instanceId: deps.instanceId, pid: health.pid,
+          ready: health.runtime?.state === 'ready', remoteReady: health.remote?.status === 'online',
+          clientHandoffReady: health.clientHandoffReady === true,
+          capabilities: ['ghosts-mirrors', 'ghosts-composer-list'] });
+        return;
+      }
+      if (request.method === 'POST' && url.pathname === HOST_IPC_MANIFEST_PATH) {
+        if (!isAuthorized(request.headers.authorization, deps.token)) { send(response, 401, { error: 'unauthorized' }); return; }
+        if (expectedInstance === undefined) { send(response, 428, { error: 'host_instance_required' }); return; }
+        if (!deps.ipcRoute) { send(response, 404, { error: 'not_found' }); return; }
+        send(response, 200, deps.ipcRoute.manifest());
+        return;
+      }
+      const cleanSignedOutRelaunchIdleBody = (pathname) => {
+        if (pathname === '/api/relaunch/blocking-activity') return { busy: false };
+        if (pathname === '/api/relaunch/blocking-summary') return { busy: false, categories: [], companionNames: [] };
+        if (pathname === '/api/relaunch/status') {
+          return { busy: false, activeTaskCount: 0, hasNonResumableBackgroundWork: false };
+        }
+        return null;
+      };
+      const imControl = [
+        '/control/telegram', '/control/feishu', '/control/discord',
+        '/control/im-client/telegram', '/control/im-client/feishu', '/control/im-client/discord',
+      ].includes(url.pathname);
+      const ownerRequest = imControl || (url.pathname.startsWith('/api/') && !url.pathname.startsWith('/api/auth/') && url.pathname !== '/api/me')
+        || ['/control/platform', '/control/remote', '/events', '/chat', '/sessions', '/plugins'].includes(url.pathname) || url.pathname.startsWith('/sessions/');
+      if (ownerRequest) {
+        if (!nativeUninstallDrain && (ownerPaused || logoutFlight || deps.isOwnerReady?.() === false)) {
+          if (request.method === 'POST' && url.pathname.startsWith('/api/relaunch/')) {
+            if (!isWebAuthorized(request, deps)) { send(response, 401, { error: 'unauthorized' }); return; }
+            if (!isTrustedNativeClient()) {
+              send(response, 403, { error: 'PERMISSION_DENIED', message: '[PERMISSION_DENIED] A trusted desktop renderer is required' });
+              return;
+            }
+            if (!ownerPaused && !logoutFlight && deps.isCleanlySignedOutIdle?.() === true) {
+              const idleBody = cleanSignedOutRelaunchIdleBody(url.pathname);
+              if (idleBody) { send(response, 200, idleBody); return; }
+              send(response, 404, { error: 'not_found' }); return;
+            }
+            send(response, 409, {
+              error: 'owner_runtime_unavailable',
+              ...(deps.ownerUnavailableReason?.() ?? { reason: 'HOST_RUNTIME_TRANSITIONING' }),
+            });
+            return;
+          }
+          send(response, 409, { error: 'owner_runtime_unavailable', ...(deps.ownerUnavailableReason?.() ?? {}) }); return;
+        }
+        const completion = new Promise(resolve => { finishOwnerRequest = resolve; });
+        ownerRequests.add(completion);
+        finishOwnerRequest = (() => { const complete = finishOwnerRequest;
+          return () => { ownerRequests.delete(completion); complete(); }; })();
+      }
+      if (request.method === 'POST' && url.pathname === '/control/platform') {
+        if (!isAuthorized(request.headers.authorization, deps.token)) { send(response, 401, { error: 'unauthorized' }); return; }
+        if (!deps.instanceId || expectedInstance !== deps.instanceId) { send(response, 409, { error: 'host_instance_changed' }); return; }
+        if (!deps.platformClient?.()) { send(response, 409, { error: 'platform_client_unavailable' }); return; }
+        const body = await readJson(request);
+        send(response, 200, await deps.platformClient().control(body.action, body.client));
+        return;
+      }
+      if (request.method === 'POST' && url.pathname === '/control/remote') {
+        if (!isAuthorized(request.headers.authorization, deps.token)) { send(response, 401, { error: 'unauthorized' }); return; }
+        const body = await readJson(request);
+        if (body.instanceId !== deps.instanceId || !deps.instanceId) { send(response, 409, { error: 'host_instance_changed' }); return; }
+        if (!deps.remoteControl || logoutFlight || deps.isOwnerReady?.() === false) { send(response, 409, { error: 'owner_runtime_unavailable' }); return; }
+        send(response, 200, await deps.remoteControl(body.action, body));
+        return;
+      }
+      if (request.method === 'POST' && imControl) {
+        const clientCall = url.pathname.startsWith('/control/im-client/');
+        const provider = url.pathname.slice(url.pathname.lastIndexOf('/') + 1);
+        if (!isAuthorized(request.headers.authorization, deps.token)) { send(response, 401, { error: 'unauthorized' }); return; }
+        if (expectedInstance === undefined) { send(response, 428, { error: 'host_instance_required' }); return; }
+        const control = deps[`${provider}Control`];
+        if (!control) { send(response, 404, { error: 'not_found' }); return; }
+        if (request.headers.origin) { send(response, 403, { error: 'origin_not_allowed' }); return; }
+        if (clientCall && !isTrustedNativeClient()) { send(response, 403, { error: 'PERMISSION_DENIED' }); return; }
+        const ingress = clientCall ? deps.readOwnerStamp?.() : null;
+        const holdGeneration = deps.profileHoldGeneration?.();
+        const initiallyHeld = Boolean(deps.profileHold?.());
+        const matchesOwner = expected => Boolean(ingress?.dataOwnerId && expected?.dataOwnerId === ingress.dataOwnerId
+          && expected.ownerGeneration === ingress.ownerGeneration);
+        const ownerAdmissionFailure = () => {
+          if (clientCall && !matchesOwner(deps.readOwnerStamp?.())) return 'owner_scope_changed';
+          if (ownerRequestUnavailable()) return 'owner_runtime_unavailable';
+          return null;
+        };
+        const rejectUnavailableOwner = () => {
+          const failure = ownerAdmissionFailure();
+          if (!failure) return false;
+          send(response, 409, { error: failure });
+          return true;
+        };
+        let body;
+        try { body = await readJson(request, clientCall ? 32 * 1024 : 1024); } catch {
+          send(response, 400, { error: `invalid_${provider}_request` }); return;
+        }
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+          send(response, 400, { error: `invalid_${provider}_request` }); return;
+        }
+        if (clientCall && !matchesOwner(body.owner)) {
+          send(response, 409, { error: 'owner_scope_changed' }); return;
+        }
+        if (rejectUnavailableOwner()) return;
+        if (clientCall && typeof body.action === 'string' && body.action.startsWith('official-')) {
+          send(response, 501, { error: 'UNSUPPORTED_CAPABILITY' }); return;
+        }
+        const assertWritable = () => {
+          const failure = clientCall ? ownerAdmissionFailure() : null;
+          if (failure === 'owner_scope_changed') throw createIpcError('OWNER_CHANGED', 'The active account changed');
+          if (failure === 'owner_runtime_unavailable') throw createIpcError('PRECONDITION_FAILED', 'The Host account is not ready');
+          if (initiallyHeld || deps.profileHold?.() || deps.profileHoldGeneration?.() !== holdGeneration) {
+            throw createIpcError('PRECONDITION_FAILED', 'Profile availability changed');
+          }
+        };
+        try {
+          if (!['list', 'channels', 'channel-access', 'official-list'].includes(body.action) &&
+              !(clientCall && provider === 'telegram' && body.action === 'list-bindings')) assertWritable();
+          const result = await control(body, { nativeClient: Boolean(clientCall), assertWritable });
+          if (clientCall && rejectUnavailableOwner()) return;
+          send(response, 200, result);
+        } catch (error) {
+          if (clientCall && rejectUnavailableOwner()) return;
+          const code = parseTypedError(error)?.code;
+          const status = code ? typedErrorStatus(code) : null;
+          send(response, status ?? 500, { error: status ? code : `${provider}_request_failed` });
+        }
+        return;
+      }
+      if (request.method === 'POST' && url.pathname === '/control/stop') {
+        if (!isAuthorized(request.headers.authorization, deps.token)) { send(response, 401, { error: 'unauthorized' }); return; }
+        const body = await readJson(request);
+        if (!deps.instanceId || body.instanceId !== deps.instanceId || typeof deps.requestStop !== 'function') {
+          send(response, 409, { error: 'host_instance_changed' }); return;
+        }
+        response.once('finish', () => deps.requestStop());
+        send(response, 202, { stopping: true });
+        return;
+      }
+      if ((ownerPaused || logoutFlight) && ['/web/pair', '/web/session'].includes(url.pathname)) {
+        send(response, 409, { error: 'owner_runtime_unavailable' }); return;
+      }
+      if (request.method === 'POST' && url.pathname === '/web/pair') {
+        if (!isAuthorized(request.headers.authorization, deps.token)) { send(response, 401, { error: 'unauthorized' }); return; }
+        send(response, 200, { code: deps.webAuth.pair() });
+        return;
+      }
+      if (request.method === 'POST' && url.pathname === '/web/session') {
+        const body = await readJson(request);
+        if (ownerPaused || logoutFlight) { send(response, 409, { error: 'owner_runtime_unavailable' }); return; }
+        const session = deps.webAuth.exchange(body.code);
+        if (!session) { send(response, 401, { error: 'pairing_expired' }); return; }
+        send(response, 200, { connected: true }, { 'set-cookie': `cindy_host_web=${session}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200` });
+        return;
+      }
+      if ((request.method === 'GET' || request.method === 'HEAD') && (url.pathname === '/connect' || url.pathname === '/connect.js'
+        || (url.pathname === '/' && !isWebAuthorized(request, deps)))) {
+        const script = url.pathname === '/connect.js';
+        response.writeHead(200, { 'content-type': script ? 'text/javascript; charset=utf-8' : 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+        response.end(request.method === 'HEAD' ? undefined : script ? CONNECT_SCRIPT : CONNECT_PAGE);
+        return;
+      }
+
+      const webRoot = typeof deps.webDir === 'function' ? deps.webDir() : deps.webDir;
+      if (webRoot && (request.method === 'GET' || request.method === 'HEAD')
+        && (url.pathname === '/' || url.pathname === '/shim.js' || url.pathname.startsWith('/assets/'))) {
+        if (url.pathname === '/shim.js') {
+          if (!deps.shimPath || !fs.existsSync(deps.shimPath)) {
+            send(response, 404, { error: 'shim_missing' });
+            return;
+          }
+          shimBuild ??= (deps.shimPrebuilt
+            ? fs.promises.readFile(deps.shimPath, 'utf8')
+            : buildWebShim(deps.shimPath)).catch(error => { shimBuild = undefined; throw error; });
+          const shim = await shimBuild;
+          response.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
+          response.end(request.method === 'HEAD' ? undefined : shim);
+          return;
+        }
+        serveWebApp(request, response, { ...deps, webDir: webRoot }, url.pathname);
+        return;
+      }
+
+      if (request.method === 'POST' && url.pathname.startsWith('/api/')) {
+        if (!isWebAuthorized(request, deps)) {
+          send(response, 401, { error: 'unauthorized' }); return;
+        }
+        const skillEdit = url.pathname === hostIpcPath('skillhub:write-file') && isTrustedNativeClient();
+        const sshTaskRequest = deps.sshTaskPort && isTrustedNativeClient()
+          && ['/api/sessions/create', '/api/input/enqueue'].includes(url.pathname);
+        const runSshTask = sshTaskRequest ? captureSshTaskRequest(
+          () => deps.readSessionOwnerStamp?.(),
+          () => request.aborted || response.destroyed,
+        ) : undefined;
+        const avatarEdit = url.pathname === hostIpcPath(PROFILE_UPDATE_CHANNEL) && isTrustedNativeClient();
+        const body = await readJson(request, avatarEdit ? PROFILE_UPDATE_BODY_LIMIT
+          : skillEdit ? 6 * (1024 * 1024 + 32768) + 4096 : undefined);
+        if (url.pathname === '/api/auth/logout') {
+          const result = await logout();
+          send(response, 200, result, { 'set-cookie': 'cindy_host_web=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0' });
+          return;
+        }
+        const caller = deps.webAuth.caller?.(request.headers.cookie)
+          ?? (isAuthorized(request.headers.authorization, deps.token) ? `local-api:${deps.instanceId}` : null);
+        if (url.pathname.startsWith(HOST_IPC_PATH_PREFIX)) {
+          if (!deps.ipcRoute) { send(response, 404, { error: 'not_found' }); return; }
+          let channel;
+          try { channel = decodeURIComponent(url.pathname.slice(HOST_IPC_PATH_PREFIX.length)); } catch { channel = ''; }
+          const imBindingCall = isNativeImBindingChannel(channel);
+          const trustedNativeClient = isTrustedNativeClient();
+          const documentFromUntrusted = (imBindingCall || isCompanionCloudChannel(channel) || (expectedInstance !== undefined
+            && request.headers[HOST_IPC_CALLER_DOCUMENT_HEADER] !== undefined)) && !trustedNativeClient;
+          if (nativeUninstallDrain && body?.args?.[0]?.phase !== 'settle') {
+            send(response, 409, { error: 'owner_runtime_unavailable' });
+            return;
+          }
+          const controller = new AbortController();
+          const onAborted = () => controller.abort();
+          const onClose = () => { if (!response.writableEnded) controller.abort(); };
+          request.once('aborted', onAborted);
+          response.once('close', onClose);
+          if (request.aborted || response.destroyed || response.closed) controller.abort();
+          const replyCleanup = [];
+          try {
+            const routed = await deps.ipcRoute.handle({
+              channel, caller: documentFromUntrusted ? null : caller, headers: request.headers, body,
+              signal: controller.signal, trustedNativeClient,
+              onReplyFinished: release => replyCleanup.push(release),
+              ...(imBindingCall && trustedNativeClient && {
+                ownerRuntimeIsCurrent: () => ingressOwnerDrain === ownerDrainGeneration && !ownerRequestUnavailable(),
+              }),
+            });
+            const finalizeReply = routed.prepareReply && !response.destroyed && await routed.prepareReply();
+            if (!response.writableEnded && !response.destroyed) {
+              const result = finalizeReply ? finalizeReply() : routed;
+              send(response, result.status, result.body);
+            }
+          } finally {
+            request.off('aborted', onAborted);
+            response.off('close', onClose);
+            for (const release of replyCleanup) release();
+          }
+          return;
+        }
+        const trustedNativeClient = isTrustedNativeClient();
+        const routed = await service(url.pathname, body, { caller, trustedNativeClient, runSshTask });
+        if (!response.writableEnded && !response.destroyed) {
+          const result = routed.finalizeReply?.() ?? routed;
+          send(response, result.status, result.body);
+        }
+        return;
+      }
+
+      if (request.method === 'GET' && url.pathname === '/events') {
+        if (!isWebAuthorized(request, deps)) {
+          send(response, 401, { error: 'unauthorized' });
+          return;
+        }
+        request.socket?.setNoDelay(true);
+        const versioned = url.searchParams.get('protocol') === '2';
+        response.writeHead(200, {
+          'content-type': 'text/event-stream; charset=utf-8',
+          'cache-control': 'no-store, no-transform',
+          'x-accel-buffering': 'no',
+          connection: 'keep-alive',
+          ...(versioned ? { 'x-cindy-event-protocol': '2' } : {}),
+        });
+        const native = isTrustedNativeClient();
+        const requestedOwner = request.headers['x-cindy-host-owner'];
+        const requestedGeneration = Number(request.headers['x-cindy-host-owner-generation']);
+        const gitWatchStream = request.headers[HOST_GIT_WATCH_STREAM_HEADER];
+        const disconnectGitWatch = native && versioned && typeof requestedOwner === 'string'
+          && Number.isSafeInteger(requestedGeneration) && typeof gitWatchStream === 'string'
+          && /^[a-f0-9-]{36}$/.test(gitWatchStream)
+          ? deps.connectGitWatch?.(gitWatchStream, { dataOwnerId: requestedOwner, ownerGeneration: requestedGeneration })
+          : undefined;
+        const writeEvent = (event, live = false) => {
+          const owner = event.ownerStamp;
+          const privateEvent = deps.requiresNativeOwnerEvent?.(event) === true
+            || (event.type === 'plugin_push' && event.channel === 'maker:companion-cloud:changed');
+          const current = privateEvent && native ? deps.readSessionOwnerStamp?.() : undefined;
+          const matchesCurrent = !!current?.dataOwnerId && owner?.dataOwnerId === current.dataOwnerId
+            && owner.ownerGeneration === current.ownerGeneration;
+          const matchesSubscription = typeof requestedOwner === 'string' && current?.dataOwnerId === requestedOwner
+            && current?.ownerGeneration === requestedGeneration;
+          if (live && versioned && matchesCurrent && !matchesSubscription && typeof requestedOwner === 'string'
+            && Number.isSafeInteger(requestedGeneration)) {
+            response.end();
+            return;
+          }
+          const hideOwnerEvent = privateEvent && (
+            !matchesCurrent || !matchesSubscription
+          );
+          const hideGitWatchEvent = event.gitWatchStream !== undefined && (!disconnectGitWatch || event.gitWatchStream !== gitWatchStream);
+          const visible = hideOwnerEvent || hideGitWatchEvent || (!native && event.type === 'plugin_push'
+            && (isHostGhostMirrorPush(event.channel) || event.channel === HOST_IM_STATUS_INVALIDATED || event.channel === 'maker:goal:status-changed'
+              || event.channel === SKILLHUB_PUBLISH_PROGRESS || event.channel === 'worktree:create-progress'))
+            ? { type: 'host_event_hidden', seq: event.seq }
+            : !native && event.type === 'plugin_push' && event.channel === SKILLHUB_LOCAL_STATE_CHANGED
+              ? { ...event, ownerStamp: undefined } : event;
+          const idLine = event.seq != null ? `id: ${event.seq}\n` : '';
+          response.write(`${idLine}data: ${JSON.stringify(visible)}\n\n`);
+        };
+        response.write(': connected\n\n');
+        response.flush?.();
+
+        const sinceHeader = request.headers['last-event-id'];
+        const sinceQuery = url.searchParams.get('since') ?? url.searchParams.get('lastEventId') ?? url.searchParams.get('after');
+        const sinceVal = sinceHeader ?? sinceQuery;
+        if (versioned) {
+          const replay = deps.events.replay({ since: sinceVal, runtime: url.searchParams.get('runtime') });
+          const { events, ...cursor } = replay;
+          response.write(`data: ${JSON.stringify({ type: 'host_stream', phase: 'start', ...cursor })}\n\n`);
+          for (const item of events) writeEvent(item);
+          response.write(`data: ${JSON.stringify({ type: 'host_stream', phase: 'ready', ...cursor })}\n\n`);
+        } else if (sinceVal !== null && sinceVal !== undefined && sinceVal !== '') {
+          const sinceSeq = parseInt(sinceVal, 10);
+          if (!Number.isNaN(sinceSeq) && typeof deps.events.getEventsSince === 'function') {
+            const missed = deps.events.getEventsSince(sinceSeq);
+            for (const item of missed) writeEvent(item);
+            response.flush?.();
+          }
+        }
+
+        const unsubscribeNativeProgress = versioned && url.searchParams.get('nativeSkillProgress') === '1'
+          && isTrustedNativeClient() ? deps.events.subscribeNativeProgress?.(event => {
+            if (response.writableEnded || response.destroyed || response.writableLength > HOST_PROMPT_BUFFER_BYTES
+              || !isTrustedNativeClient()) return;
+            if (!event?.progress || typeof event.progress !== 'object') return;
+            const current = deps.readSessionOwnerStamp?.();
+            const stamp = event.ownerStamp;
+            if (!current?.dataOwnerId || typeof requestedOwner !== 'string'
+              || stamp?.dataOwnerId !== current.dataOwnerId
+              || stamp.ownerGeneration !== current.ownerGeneration
+              || requestedOwner !== current.dataOwnerId
+              || requestedGeneration !== current.ownerGeneration) return;
+            response.write('data: ' + JSON.stringify({ ...event, type: 'host_skill_progress' }) + '\n\n');
+            response.flush?.();
+          }) : undefined;
+        const unsubscribe = deps.events.subscribe((event) => {
+          if (response.writableEnded) return;
+          if (!isWebAuthorized(request, deps)) { response.end(); return; }
+          writeEvent(event, true);
+          response.flush?.();
+        });
+        const confirmationCaller = deps.webAuth.caller?.(request.headers.cookie)
+          ?? (isAuthorized(request.headers.authorization, deps.token) ? `local-api:${deps.instanceId}` : null);
+        const disconnectController = confirmationCaller && versioned && url.searchParams.get('confirmations') === '1' ? deps.connectController?.(confirmationCaller, event => {
+          if (response.writableEnded || response.destroyed || response.writableLength > HOST_PROMPT_BUFFER_BYTES || !isWebAuthorized(request, deps)) return false;
+          const written = response.write(`data: ${JSON.stringify({ type: 'host_prompt', channel: event.channel, payload: event.payload })}\n\n`);
+          response.flush?.();
+          return written || response.writableLength === 0;
+        }) : undefined;
+        const keepAlive = setInterval(() => {
+          if (response.writableEnded) return;
+          if (!isWebAuthorized(request, deps)) { response.end(); return; }
+          response.write(': ping\n\n');
+        }, 15_000);
+        const revoke = deps.webAuth.onRevoke(() => response.end());
+        request.on('close', () => {
+          disconnectGitWatch?.();
+          disconnectController?.();
+          revoke();
+          clearInterval(keepAlive);
+          unsubscribe();
+          unsubscribeNativeProgress?.();
+        });
+        return;
+      }
+
+      if (request.method === 'GET' && url.pathname === '/health') {
+        if (!isWebAuthorized(request, deps)) {
+          send(response, 200, { status: 'ok', service: 'cindy-host' });
+          return;
+        }
+        const health = await deps.probe();
+        const localClient = request.headers.origin === undefined && isAuthorized(request.headers.authorization, deps.token);
+        const legacyPluginApprovals = localClient ? deps.legacyPluginApprovals?.() : undefined;
+        const pluginChromium = localClient ? deps.pluginChromium?.() : undefined;
+        send(response, 200, { ...health,
+          ...(legacyPluginApprovals === undefined ? {} : { legacyPluginApprovals }),
+          ...(pluginChromium === undefined ? {} : { pluginChromium }),
+        });
+        return;
+      }
+
+      if (request.method === 'POST' && url.pathname === '/chat') {
+        if (!isWebAuthorized(request, deps)) {
+          send(response, 401, { error: 'unauthorized' }, { 'www-authenticate': 'Bearer' });
+          return;
+        }
+        await deps.chat(request, response);
+        return;
+      }
+
+      if (request.method === 'GET' && url.pathname.startsWith('/sessions/') && url.pathname.endsWith('/messages')) {
+        if (!isAuthorized(request.headers.authorization, deps.token)) {
+          send(response, 401, { error: 'unauthorized' }, { 'www-authenticate': 'Bearer' });
+          return;
+        }
+        const sessionId = decodeURIComponent(url.pathname.slice('/sessions/'.length, -'/messages'.length));
+        const limit = Math.min(Number(url.searchParams.get('limit') ?? 200) || 200, 500);
+        send(response, 200, { messages: await deps.history(sessionId, limit) });
+        return;
+      }
+
+      if ((request.method === 'GET' && (url.pathname === '/sessions' || url.pathname === '/me' || url.pathname === '/plugins'))
+        || (request.method === 'POST' && url.pathname === '/logout')) {
+        if (!isAuthorized(request.headers.authorization, deps.token)) {
+          send(response, 401, { error: 'unauthorized' }, { 'www-authenticate': 'Bearer' });
+          return;
+        }
+        if (url.pathname === '/me') {
+          send(response, 200, await deps.me());
+          return;
+        }
+        if (url.pathname === '/plugins') {
+          send(response, 200, deps.listPlugins());
+          return;
+        }
+        if (url.pathname === '/logout') {
+          const result = await logout();
+          send(response, 200, result);
+          return;
+        }
+        send(response, 200, { sessions: await deps.listSessions() });
+        return;
+      }
+
+      send(response, 404, { error: 'not_found' });
+    } catch (error) {
+      if (response.headersSent) {
+        response.end();
+        return;
+      }
+      const typed = parseTypedError(error);
+      const status = typed ? typedErrorStatus(typed.code) : null;
+      if (typed && status !== null) { send(response, status, { error: typed.code, message: `[${typed.code}] ${typed.message}`, ...(typed.reason && { reason: typed.reason }) }); return; }
+      send(response, 500, { error: 'internal_error', message: clientErrorMessage(error) });
+    } finally {
+      finishOwnerRequest?.();
+      activeRequests--;
+      if (!activeRequests) {
+        for (const resolve of drainWaiters) resolve();
+        drainWaiters.clear();
+      }
+    }
+  });
+  const platformSockets = new WebSocketServer({ noServer: true, maxPayload: 32 * 1024 * 1024, perMessageDeflate: false });
+  server.on('upgrade', (request, socket, head) => {
+    if (request.url !== '/control/platform/socket' || stopping || ownerPaused || logoutFlight
+      || !isLoopbackRequest(request) || request.headers.origin
+      || !isAuthorized(request.headers.authorization, deps.token)
+      || !deps.instanceId || request.headers['x-cindy-host-instance'] !== deps.instanceId
+      || deps.isOwnerReady?.() === false || !deps.platformClient?.()) {
+      socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n'); return;
+    }
+    const bridge = deps.platformClient();
+    platformSockets.handleUpgrade(request, socket, head, ws => {
+      void bridge.accept(ws).catch(() => ws.terminate());
+    });
+  });
+  server.once('close', () => { for (const socket of platformSockets.clients) socket.terminate(); platformSockets.close(); });
+  const stopAccepting = async (nativeHandoff) => {
+    stopping = true;
+    deps.platformClient?.()?.close();
+    for (const socket of platformSockets.clients) socket.terminate();
+    try {
+      if (nativeHandoff) await nativeHandoff;
+    } finally {
+      server.close();
+      const drained = activeRequests ? new Promise(resolve => drainWaiters.add(resolve)) : Promise.resolve();
+      await Promise.all([cancelPendingAuth(), drained]);
+    }
+  };
+  const freezeOwnerRequests = () => {
+    if (!ownerPaused) ownerDrainGeneration++;
+    ownerPaused = true;
+  };
+  const pauseOwnerRequests = () => {
+    freezeOwnerRequests();
+    deps.platformClient?.()?.close();
+    for (const socket of platformSockets.clients) socket.terminate();
+    deps.webAuth.clear();
+    return Promise.all([cancelPendingAuth(), Promise.allSettled([...ownerRequests])]);
+  };
+  const resumeOwnerRequests = () => {
+    ownerPaused = false;
+    authDrain = undefined;
+  };
+  server.once('close', () => unsubscribeSessions?.());
+  return Object.assign(server, { stopAccepting, freezeOwnerRequests, pauseOwnerRequests, resumeOwnerRequests });
+}
+
+async function readJson(request, limit = 1024 * 1024) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of request) {
+    size += chunk.length;
+    if (size > limit) throw new Error('request too large');
+    chunks.push(chunk);
+  }
+  const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+  return body && typeof body === 'object' && !Array.isArray(body) ? body : {};
+}

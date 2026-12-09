@@ -1,13 +1,3 @@
-/**
- * Live screens (`liveScreen: true`): device screens a plugin's Node worker
- * serves so the owner's phone can view and operate them over remote desktop.
- *
- * This is the one Host → worker direction outside a plugin's own main.js. It
- * reaches only enabled plugins that declare both `liveScreen` and `node`, and
- * only the fixed `liveScreen.*` methods; every request still goes through the
- * Node broker's enable, update, timeout and rate checks. Replies are plugin
- * data: each field is validated here before it reaches remote desktop.
- */
 import {
   LIVE_SCREEN_BUTTON_ICONS,
   LIVE_SCREEN_BUTTON_ID,
@@ -19,9 +9,12 @@ import {
   type RemoteLiveScreen,
 } from '@cindy/device-link';
 import type { GhostPipeNodeResult, InstalledGhost } from '../../shared/ghost.js';
-import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
+import {
+  installedGhostStoragePart,
+  installedGhostLogicalIdentity,
+  pluginStoragePart,
+} from '../../shared/pluginIdentity.js';
 
-/** Event shapes the worker receives; remote desktop maps viewer input to these. */
 export type LiveScreenEvent =
   | {
       kind: 'touch';
@@ -44,7 +37,6 @@ export interface LiveScreenDescriptor {
 }
 
 export interface LiveScreenOpened {
-  /** One-time loopback frame stream, `http://127.0.0.1:<port>/…`. */
   url: string;
   screen: LiveScreenDescriptor;
 }
@@ -79,7 +71,6 @@ const record = (value: unknown): Record<string, unknown> | null =>
     ? (value as Record<string, unknown>)
     : null;
 
-/** The frame stream must stay on this computer: plain http to 127.0.0.1 with an explicit port. */
 export function isLiveScreenFrameUrl(value: unknown): value is string {
   if (typeof value !== 'string' || value.length > 2048) return false;
   try {
@@ -157,6 +148,7 @@ function parseScreens(plugin: InstalledGhost, value: unknown): RemoteLiveScreen[
       : [];
     screens.push({
       plugin: pluginId,
+      pluginIdentity: pluginStoragePart(installedGhostLogicalIdentity(plugin)),
       pluginName: plugin.manifest.name,
       id,
       name,
@@ -169,7 +161,21 @@ function parseScreens(plugin: InstalledGhost, value: unknown): RemoteLiveScreen[
 }
 
 export class LiveScreenHost {
+  private readonly openScreens = new Map<string, Set<string>>();
+
   constructor(private readonly deps: LiveScreenHostDeps) {}
+
+  hasActiveScreenFor(plugin: string): boolean {
+    return (this.openScreens.get(plugin)?.size ?? 0) > 0;
+  }
+
+  clearPlugin(plugin: string): void {
+    this.openScreens.delete(plugin);
+  }
+
+  clearAll(): void {
+    this.openScreens.clear();
+  }
 
   private providers(): InstalledGhost[] {
     return this.deps
@@ -186,20 +192,25 @@ export class LiveScreenHost {
     return ghost;
   }
 
-  /** A worker reply; a broker refusal, RPC error or `{ok:false}` all fail with a stable code. */
   private async call(
     plugin: string,
     method: string,
     params: Record<string, unknown>,
     timeoutMs: number,
+    identity?: string,
   ): Promise<Record<string, unknown>> {
     const ghost = this.provider(plugin);
+    const logical = pluginStoragePart(installedGhostLogicalIdentity(ghost));
+    if (identity !== undefined && identity !== logical)
+      throw new LiveScreenError('DESKTOP_SCREEN_UNAVAILABLE');
     const reply = await this.deps.request(
       installedGhostStoragePart(ghost),
       method,
       { ...params, _locale: this.deps.locale() },
       timeoutMs,
     );
+    if (pluginStoragePart(installedGhostLogicalIdentity(this.provider(plugin))) !== logical)
+      throw new LiveScreenError('DESKTOP_SCREEN_UNAVAILABLE');
     if (!reply.ok)
       throw new LiveScreenError(
         reply.errorCode === 'TIMEOUT' ? 'DESKTOP_SCREEN_TIMEOUT' : 'DESKTOP_SCREEN_UNAVAILABLE',
@@ -215,7 +226,6 @@ export class LiveScreenHost {
     return result;
   }
 
-  /** Every screen enabled plugins offer; a plugin that fails or is slow is left out. */
   async list(): Promise<RemoteLiveScreen[]> {
     const results = await Promise.all(
       this.providers().map(async (ghost) => {
@@ -237,27 +247,44 @@ export class LiveScreenHost {
     return results.flat().slice(0, MAX_SCREENS);
   }
 
-  async open(plugin: string, id: string): Promise<LiveScreenOpened> {
-    const result = await this.call(plugin, 'liveScreen.open', { id }, OPEN_TIMEOUT_MS);
+  async open(plugin: string, id: string, identity?: string): Promise<LiveScreenOpened> {
+    const result = await this.call(plugin, 'liveScreen.open', { id }, OPEN_TIMEOUT_MS, identity);
     const screen = parseLiveScreenDescriptor(result.screen);
     if (!isLiveScreenFrameUrl(result.url) || !screen)
       throw new LiveScreenError('DESKTOP_SCREEN_FAILED');
+    const active = this.openScreens.get(plugin) ?? new Set<string>();
+    active.add(id);
+    this.openScreens.set(plugin, active);
     return { url: result.url, screen };
   }
 
-  async input(plugin: string, id: string, events: LiveScreenEvent[]): Promise<void> {
-    await this.call(plugin, 'liveScreen.input', { id, events }, INPUT_TIMEOUT_MS);
+  async input(
+    plugin: string,
+    id: string,
+    events: LiveScreenEvent[],
+    identity?: string,
+  ): Promise<void> {
+    await this.call(plugin, 'liveScreen.input', { id, events }, INPUT_TIMEOUT_MS, identity);
   }
 
   async control(
     plugin: string,
     id: string,
     options: { fps?: number; keyframe?: boolean },
+    identity?: string,
   ): Promise<void> {
-    await this.call(plugin, 'liveScreen.control', { id, ...options }, INPUT_TIMEOUT_MS);
+    await this.call(plugin, 'liveScreen.control', { id, ...options }, INPUT_TIMEOUT_MS, identity);
   }
 
-  async close(plugin: string, id: string): Promise<void> {
-    await this.call(plugin, 'liveScreen.close', { id }, INPUT_TIMEOUT_MS);
+  async close(plugin: string, id: string, identity?: string): Promise<void> {
+    try {
+      await this.call(plugin, 'liveScreen.close', { id }, INPUT_TIMEOUT_MS, identity);
+    } finally {
+      const active = this.openScreens.get(plugin);
+      if (active) {
+        active.delete(id);
+        if (active.size === 0) this.openScreens.delete(plugin);
+      }
+    }
   }
 }

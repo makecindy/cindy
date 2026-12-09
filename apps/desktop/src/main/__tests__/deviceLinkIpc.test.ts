@@ -1,39 +1,41 @@
-/**
- * device-link IPC handler 业务体单测(内存 harness 直接调 handler body,不起 Electron)。
- * 覆盖:参数校验、ServerApiError → IpcError 映射、settings normalize。
- */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers';
 import { createProviderGroupDirectory } from '../provider-group/directory';
+import { onProviderDirectoryDenied } from '../device-link/providerMetadataContinuity.js';
 
 const capabilities = vi.hoisted(() => ({ canUseDeviceLink: true }));
-const metadataOwner = vi.hoisted(() => ({ key: 'directory-owner-a' }));
+const metadataOwner = vi.hoisted(() => ({ key: 'directory-owner-a', generation: 0 }));
 const dataPath = vi.hoisted(() => ({ available: vi.fn<(deviceId: string) => boolean>(() => false) }));
 vi.mock('../appSessionState.js', async importOriginal => ({
-  ...await importOriginal<typeof import('../appSessionState.js')>(), activeOwnerScopeKey: () => metadataOwner.key,
+  ...await importOriginal<typeof import('../appSessionState.js')>(), activeOwnerScopeKey: () => `${metadataOwner.key}:${metadataOwner.generation}`,
 }));
 vi.mock('../clientEndpointsService.js', async importOriginal => ({
   ...await importOriginal<typeof import('../clientEndpointsService.js')>(),
   getClientEndpoint: () => 'https://continuity.test.invalid',
 }));
 
-// Transport windows are outside this in-memory IPC handler harness.
+const relayScope = vi.hoisted(() => ({ baseUrl: 'https://relay-a.test.invalid' }));
+vi.mock('../device-link/deviceLinkApi.desktop.js', () => ({
+  deviceLinkApiFetch: vi.fn(),
+  resolveDeviceLinkApiBase: () => relayScope.baseUrl,
+}));
+
 vi.mock('../device-link/filePeer', () => ({
   tryUploadPeerAttachment: vi.fn(async () => null),
 }));
 
-// electron / serverApiClient / device-link host 全部替换为测试替身,
-// 只测 handler 纯函数体
 vi.mock('electron', () => ({
   ipcMain: { handle: vi.fn() },
   app: { getPath: () => '/tmp' },
 }));
-vi.mock('../serverApiClient', () => {
+vi.mock('../serverApiClient.desktop', () => {
   class ServerApiError extends Error {
     constructor(
       public readonly code: string,
       public readonly statusCode: number,
       message: string,
+      public readonly retryAt?: number,
+      public readonly servedBaseUrl?: string,
     ) {
       super(message);
     }
@@ -42,13 +44,22 @@ vi.mock('../serverApiClient', () => {
 });
 vi.mock('./index', () => ({
   getDeviceLinkStatus: () => 'online',
+  getDeviceLinkPeerLinks: () => ({ links: [], relayRttMs: null }),
   hasOfflineDirectPath: () => false,
   isDeviceDataPathAvailable: dataPath.available,
   getDirectDataDeviceIds: () => [],
   getDeviceLinkConnectionIssue: () => null,
   isDeviceLinkStandby: () => false,
+  getDeviceIdentityConflict: () => null,
   getUnresponsiveDeviceIds: () => [],
+  getUntrustedTransportDeviceIds: () => [],
+  clearPeerUntrustedTransport: vi.fn(),
   setKeepAwakeEnabled: vi.fn(),
+  setRemoteTerminalEnabled: vi.fn(),
+  setRemotePowerControlEnabled: vi.fn(),
+  setWolTrustedProxyDevice: vi.fn(async () => []),
+  getSelfDeviceId: () => 'self',
+  rejoinThisDevice: vi.fn(),
   providerShareHostInvoke: vi.fn(),
   revokeController: vi.fn(),
   restoreController: vi.fn(),
@@ -57,12 +68,14 @@ vi.mock('./index', () => ({
   waitForNewerControllerDisplayNameDirectoryRefresh: vi.fn(async () => {}),
   isPeerControlAvailable: () => true,
   getPeerControlState: () => ({ online: true, available: true, disabled: false }),
+  captureRemoteControlTargetAccess: () => () => {},
   isPresenceFreshAfterRequest: () => false,
   forgetPeerControlState: () => {},
   clearDeviceResponsiveness: vi.fn(),
   setRemoteControlEnabled: vi.fn(),
   openRemoteLink: vi.fn(),
   closeRemoteLink: vi.fn(),
+  getRemoteLinkCloseEpoch: () => 0,
   remoteInvoke: vi.fn(),
   remoteSubscribe: vi.fn(),
   remoteUnsubscribe: vi.fn(),
@@ -78,14 +91,24 @@ vi.mock('./index', () => ({
 }));
 vi.mock('../device-link/index', () => ({
   getDeviceLinkStatus: () => 'online',
+  noteControllerDisplayName: vi.fn(),
+  getDeviceLinkPeerLinks: () => ({ links: [], relayRttMs: null }),
   hasOfflineDirectPath: () => false,
   isDeviceDataPathAvailable: dataPath.available,
   clearDeviceResponsiveness: vi.fn(),
   getDirectDataDeviceIds: () => [],
   getDeviceLinkConnectionIssue: () => null,
   isDeviceLinkStandby: () => false,
+  getDeviceIdentityConflict: () => null,
   getUnresponsiveDeviceIds: () => [],
+  getUntrustedTransportDeviceIds: () => [],
+  clearPeerUntrustedTransport: vi.fn(),
   setKeepAwakeEnabled: vi.fn(),
+  setRemoteTerminalEnabled: vi.fn(),
+  setRemotePowerControlEnabled: vi.fn(),
+  setWolTrustedProxyDevice: vi.fn(async () => []),
+  getSelfDeviceId: () => 'self',
+  rejoinThisDevice: vi.fn(),
   providerShareHostInvoke: vi.fn(),
   revokeController: vi.fn(),
   restoreController: vi.fn(),
@@ -94,11 +117,13 @@ vi.mock('../device-link/index', () => ({
   waitForNewerControllerDisplayNameDirectoryRefresh: vi.fn(async () => {}),
   isPeerControlAvailable: () => true,
   getPeerControlState: () => ({ online: true, available: true, disabled: false }),
+  captureRemoteControlTargetAccess: () => () => {},
   isPresenceFreshAfterRequest: () => false,
   forgetPeerControlState: () => {},
   setRemoteControlEnabled: vi.fn(),
   openRemoteLink: vi.fn(),
   closeRemoteLink: vi.fn(),
+  getRemoteLinkCloseEpoch: () => 0,
   remoteInvoke: vi.fn(),
   remoteSubscribe: vi.fn(),
   remoteUnsubscribe: vi.fn(),
@@ -113,11 +138,11 @@ vi.mock('../device-link/index', () => ({
     authoritativeName: null,
   }),
 }));
-vi.mock('../device-link/dispatch', () => ({
+vi.mock('../device-link/dispatch.desktop', () => ({
   getActiveControllers: () => [],
 }));
-vi.mock('../device-link/settings-store', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../device-link/settings-store')>();
+vi.mock('../device-link/settings-store.desktop', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../device-link/settings-store.desktop')>();
   return {
     ...actual,
     readDeviceLinkSettings: () => ({
@@ -142,8 +167,10 @@ import {
   handleGetState,
   handleSetEnabled,
   handleSetKeepAwake,
+  handleRejoin,
   handleSetDeviceControlEnabled,
   handleListDevices,
+  readWolDirectorySnapshotForListResult,
   defaultDeps,
   __resetDeviceListCoalescingForTests,
   handleRenameDevice,
@@ -161,14 +188,17 @@ import {
 import { DeviceLinkError, PLUGIN_OAUTH_CHANNEL, PLUGIN_SECRET_LOCAL_CHANNEL } from '@cindy/device-link';
 import { MCP_APPS_INVOKE } from '../../shared/mcpApps.js';
 import { invokeWithClosedLinkRecovery } from '../device-link/linkRecovery';
-import { ServerApiError } from '../serverApiClient';
+import { ServerApiError } from '../serverApiClient.desktop';
+import { directoryRetryDeadline } from '../device-link/directoryThrottle';
+
 import { createIpcError } from '../../shared/ipc-errors';
 import { ReviewArtifactAuthorizationError } from '../reviewer/reviewArtifactAuthorization';
 import {
   __testing as settingsTesting,
   normalizeCachedDeviceName,
-} from '../device-link/settings-store';
+} from '../device-link/settings-store.desktop';
 import { __testing as refcountTesting } from '../device-link/subscriptionRefcount';
+import { setSelfHostedRelaySource } from '../device-link/selfHostedRelayRouting';
 import {
   applyControllerDisplayNamePresence,
   createControllerDisplayNameFreshnessTracker,
@@ -189,11 +219,12 @@ function makeDeps(overrides?: Partial<DeviceLinkIpcDeps>): DeviceLinkIpcDeps {
       disabledControlDeviceIds: [],
       unresponsiveDeviceIds: [],
     }),
+    getPeerLinks: vi.fn(() => ({ links: [], relayRttMs: null })),
     setEnabled: vi.fn(),
     setKeepAwake: vi.fn(),
     apiFetch: vi.fn().mockResolvedValue({ devices: [] }),
     openLink: vi.fn().mockResolvedValue({ appVersion: '1.0.0', allowlistHash: 'abc' }),
-    closeLink: vi.fn(),
+    closeLink: vi.fn(() => 1),
     invoke: vi.fn().mockResolvedValue({ ok: true, result: null }),
     subscribe: vi.fn().mockResolvedValue({ ok: true, result: { ok: true } }),
     unsubscribe: vi.fn().mockResolvedValue({ ok: true, result: { ok: true } }),
@@ -228,10 +259,11 @@ describe('device-link IPC handlers', () => {
     expect(deps.invoke).not.toHaveBeenCalled();
   });
   beforeEach(() => {
-    refcountTesting.reset(); // 多窗口订阅引用计数:每个用例独立
+    refcountTesting.reset();
     capabilities.canUseDeviceLink = true;
     metadataOwner.key = 'directory-owner-a';
-    __resetDeviceListCoalescingForTests(); // /devices 合并窗口:不让上一用例的在途请求漏到下一个
+    metadataOwner.generation = 0;
+    __resetDeviceListCoalescingForTests();
     vi.restoreAllMocks();
     dataPath.available.mockReset().mockReturnValue(false);
   });
@@ -285,11 +317,13 @@ describe('device-link IPC handlers', () => {
         revokedControllers: ['revoked-1'],
         disabledControlDeviceIds: ['disabled-1'],
         unresponsiveDeviceIds: ['unresponsive-1'],
+        untrustedTransportDeviceIds: ['untrusted-1'],
       }),
     });
 
     expect(handleGetState(deps)).toEqual({
       remoteControlEnabled: false,
+      remoteTerminalEnabled: false,
       keepAwake: true,
       linkStatus: 'stopped',
       connectionIssue: null,
@@ -298,6 +332,7 @@ describe('device-link IPC handlers', () => {
       revokedControllers: [],
       disabledControlDeviceIds: [],
       unresponsiveDeviceIds: [],
+      untrustedTransportDeviceIds: [],
     });
   });
 
@@ -315,12 +350,20 @@ describe('device-link IPC handlers', () => {
     await expect(handleSetKeepAwake(deps, true)).resolves.toEqual({ keepAwake: true });
     expect(deps.setKeepAwake).toHaveBeenCalledWith(true);
 
-    // 关闭开关的正向路径:透传 false + 返回 { keepAwake: false }
     await expect(handleSetKeepAwake(deps, false)).resolves.toEqual({ keepAwake: false });
     expect(deps.setKeepAwake).toHaveBeenCalledWith(false);
 
     await expect(handleSetKeepAwake(deps, 'yes')).rejects.toThrowError(/\[INVALID_PARAMS\]/);
     await expect(handleSetKeepAwake(deps, undefined)).rejects.toThrowError(/\[INVALID_PARAMS\]/);
+  });
+
+  it.each([
+    ['DEVICE_REJOIN_UNSUPPORTED', 'NOT_FOUND'],
+    ['AGENT_NET_REJOIN_FAILED', 'PRECONDITION_FAILED'],
+    ['socket hang up', 'INTERNAL'],
+  ])('rejoin:失败 %s 映射为 [%s]', async (message, code) => {
+    const deps = makeDeps({ rejoin: vi.fn(async () => { throw new Error(message); }) });
+    await expect(handleRejoin(deps)).rejects.toThrowError(new RegExp(`^\\[${code}\\]`));
   });
 
   it('setDeviceControlEnabled:维护本机控制偏好,关闭时断开该设备 link 并广播', async () => {
@@ -355,8 +398,6 @@ describe('device-link IPC handlers', () => {
     await expect(handleSetDeviceControlEnabled(deps, 'dev-1', 'yes')).rejects.toThrowError(/\[INVALID_PARAMS\]/);
   });
 
-  // 启动 / 重连时侧栏、切换栏、设置页、main 在同一拍里各发一次 /devices。同一在途请求
-  // 300ms 内的后来者共用它(目录快照是同一时刻的);请求结束后的新调用才再次发请求。
   it('listDevices:同一拍里的并发调用共用一个在途请求,结束后再调才重新发', async () => {
     __resetDeviceListCoalescingForTests();
     let resolveFirst: ((value: { devices: unknown[] }) => void) | undefined;
@@ -368,18 +409,36 @@ describe('device-link IPC handlers', () => {
     const second = handleListDevices(deps);
     expect(apiFetch).toHaveBeenCalledTimes(1);
     resolveFirst?.({ devices: [] });
-    await expect(first).resolves.toEqual({ devices: [],
+    await expect(first).resolves.toEqual({ devices: [], accountDirectory: true,
       displayBudget: { remainingMs: expect.any(Number) } });
-    await expect(second).resolves.toEqual({ devices: [],
+    await expect(second).resolves.toEqual({ devices: [], accountDirectory: true,
       displayBudget: { remainingMs: expect.any(Number) } });
     await handleListDevices(deps);
     expect(apiFetch).toHaveBeenCalledTimes(2);
   });
 
-  // A directory read that consumes its whole display window (sleep / clock jump
-  // / one clock crossing) returns remainingMs 0. That is an expired source, not
-  // an old endpoint without a stamp: the field must survive so the consumer can
-  // retire the rows instead of showing them as an unlimited legacy directory.
+  it('does not mark the encrypted-only directory as an account directory', async () => {
+    __resetDeviceListCoalescingForTests();
+    const apiFetch = vi.fn().mockResolvedValue({ devices: [], encryptedOnly: true });
+    const result = await handleListDevices(makeDeps({ apiFetch }));
+    expect(result.accountDirectory).toBeUndefined();
+    expect(result.partial).toBeUndefined();
+  });
+
+  it('does not mark a complete self-hosted directory as an account directory', async () => {
+    __resetDeviceListCoalescingForTests();
+    setSelfHostedRelaySource(() => ({
+      relayId: 'private', name: 'Private', baseUrl: 'https://relay.example.invalid', role: 'member',
+      credential: 'test', deviceId: 'local', signingSeed: 'test', ownerPublicKey: 'test',
+    }));
+    try {
+      const result = await handleListDevices(makeDeps({ apiFetch: vi.fn().mockResolvedValue({ devices: [] }) }));
+      expect(result).toEqual({ devices: [], displayBudget: { remainingMs: expect.any(Number) } });
+    } finally {
+      setSelfHostedRelaySource(null);
+    }
+  });
+
   it('listDevices:零剩余预算按已过期下发，不退化成旧端无字段', async () => {
     __resetDeviceListCoalescingForTests();
     vi.useFakeTimers({ toFake: ['Date', 'performance'] });
@@ -397,7 +456,6 @@ describe('device-link IPC handlers', () => {
     }
   });
 
-  // Review (#8381): a refresh issued right after a rename / delete must not join a list
   it('listDevices:短断沿用目录但不伪造在线状态，直连仍可用，明确撤权不得回退', async () => {
     const device = { deviceId: 'dev-1', name: 'Member', online: true, remoteControlEnabled: true };
     const apiFetch = vi.fn().mockResolvedValueOnce({ devices: [device] })
@@ -415,10 +473,284 @@ describe('device-link IPC handlers', () => {
     await expect(handleListDevices(deps)).rejects.toThrow('temporarily unavailable');
   });
 
+  it('listDevices:目录读带期限，限流时把服务端的重试期限带给调用方', async () => {
+    __resetDeviceListCoalescingForTests();
+    const retryAt = Date.now() + 60_000;
+    const apiFetch = vi.fn()
+      .mockResolvedValueOnce({ devices: [{ deviceId: 'dev-1', name: 'Member', online: true }] })
+      .mockRejectedValueOnce(new ServerApiError('UNAVAILABLE', 429, 'rate limited', retryAt));
+    const deps = makeDeps({ apiFetch });
+    await expect(handleListDevices(deps)).resolves.not.toHaveProperty('stale');
+    expect(apiFetch).toHaveBeenCalledWith('/api/device-link/devices', {
+      timeoutMs: expect.any(Number),
+      signal: expect.any(AbortSignal),
+    });
+    const limited = await handleListDevices(deps);
+    expect(limited).toMatchObject({ stale: true });
+    expect(limited.retryAtMs).toBe(retryAt);
+  });
 
-  // Integration: a stale REST directory row is marked online only through the
-  // target's current verified data path; the real provider-group directory
-  // consumer then sees that M as controllable while the neighbour stays offline.
+  it('listDevices:限流窗口内不再发物理读,冷启动也不一路追问', async () => {
+    __resetDeviceListCoalescingForTests();
+    const retryAt = Date.now() + 60_000;
+    const apiFetch = vi.fn()
+      .mockRejectedValueOnce(new ServerApiError('UNAVAILABLE', 429, 'rate limited', retryAt));
+    const deps = makeDeps({ apiFetch });
+    try {
+      await expect(handleListDevices(deps)).rejects.toThrow(/rate limited/);
+      expect(apiFetch).toHaveBeenCalledTimes(1);
+      await expect(handleListDevices(deps)).rejects.toThrow();
+      expect(apiFetch).toHaveBeenCalledTimes(2);
+    } finally {
+      __resetDeviceListCoalescingForTests();
+    }
+  });
+
+  it('listDevices:换中转后不继承上一个中转的限流期限', async () => {
+    __resetDeviceListCoalescingForTests();
+    relayScope.baseUrl = 'https://relay-a.test.invalid';
+    const retryAt = Date.now() + 60_000;
+    const apiFetch = vi.fn()
+      .mockRejectedValueOnce(new ServerApiError('UNAVAILABLE', 429, 'rate limited', retryAt))
+      .mockResolvedValue({ devices: [] });
+    const deps = makeDeps({ apiFetch });
+    try {
+      await expect(handleListDevices(deps)).rejects.toThrow(/rate limited/);
+      expect(apiFetch).toHaveBeenCalledTimes(1);
+      relayScope.baseUrl = 'https://relay-b.test.invalid';
+      await expect(handleListDevices(deps)).resolves.toMatchObject({ devices: [] });
+      expect(apiFetch).toHaveBeenCalledTimes(2);
+    } finally {
+      relayScope.baseUrl = 'https://relay-a.test.invalid';
+      __resetDeviceListCoalescingForTests();
+    }
+  });
+
+  it('listDevices:中转来回切后回到原中转,原中转的限流期限仍然有效', async () => {
+    __resetDeviceListCoalescingForTests();
+    relayScope.baseUrl = 'https://relay-a.test.invalid';
+    const retryAtA = Date.now() + 60_000;
+    const retryAtB = Date.now() + 90_000;
+    const retryAtA2 = Date.now() + 120_000;
+    const apiFetch = vi.fn()
+      .mockRejectedValueOnce(new ServerApiError('UNAVAILABLE', 429, 'rate limited', retryAtA))
+      .mockRejectedValueOnce(new ServerApiError('UNAVAILABLE', 429, 'rate limited', retryAtB))
+      .mockRejectedValueOnce(new ServerApiError('UNAVAILABLE', 429, 'rate limited', retryAtA2));
+    const deps = makeDeps({ apiFetch });
+    try {
+      await expect(handleListDevices(deps)).rejects.toThrow(/rate limited/);
+      expect(apiFetch).toHaveBeenCalledTimes(1);
+      relayScope.baseUrl = 'https://relay-b.test.invalid';
+      await expect(handleListDevices(deps)).rejects.toThrow(/rate limited/);
+      expect(apiFetch).toHaveBeenCalledTimes(2);
+      relayScope.baseUrl = 'https://relay-a.test.invalid';
+      await expect(handleListDevices(deps)).rejects.toThrow(/rate limited/);
+      expect(apiFetch).toHaveBeenCalledTimes(3);
+      expect(directoryRetryDeadline('directory-owner-a', 'https://relay-a.test.invalid')).toBe(retryAtA2);
+      expect(directoryRetryDeadline('directory-owner-a', 'https://relay-b.test.invalid')).toBe(retryAtB);
+    } finally {
+      relayScope.baseUrl = 'https://relay-a.test.invalid';
+      __resetDeviceListCoalescingForTests();
+    }
+  });
+
+  it('listDevices:限流期限记在真正服务了这次响应的那个中转上', async () => {
+    __resetDeviceListCoalescingForTests();
+    relayScope.baseUrl = 'https://relay-a.test.invalid';
+    const retryAt = Date.now() + 60_000;
+    const apiFetch = vi.fn(async () => {
+      relayScope.baseUrl = 'https://relay-b.test.invalid';
+      throw new ServerApiError('UNAVAILABLE', 429, 'rate limited', retryAt, 'https://relay-b.test.invalid');
+    });
+    const deps = makeDeps({ apiFetch });
+    try {
+      await expect(handleListDevices(deps)).rejects.toThrow(/rate limited/);
+      expect(apiFetch).toHaveBeenCalledTimes(1);
+      expect(directoryRetryDeadline('directory-owner-a', 'https://relay-b.test.invalid')).toBe(retryAt);
+      expect(directoryRetryDeadline('directory-owner-a', 'https://relay-a.test.invalid')).toBe(0);
+    } finally {
+      relayScope.baseUrl = 'https://relay-a.test.invalid';
+      __resetDeviceListCoalescingForTests();
+    }
+  });
+
+  it('listDevices:换中转后在途请求的限流期限仍记在发起它的那个中转上', async () => {
+    __resetDeviceListCoalescingForTests();
+    relayScope.baseUrl = 'https://relay-a.test.invalid';
+    const retryAt = Date.now() + 60_000;
+    const apiFetch = vi.fn()
+      .mockImplementationOnce(async () => {
+        relayScope.baseUrl = 'https://relay-b.test.invalid';
+        throw new ServerApiError('UNAVAILABLE', 429, 'rate limited', retryAt);
+      })
+      .mockResolvedValue({ devices: [] });
+    const deps = makeDeps({ apiFetch });
+    try {
+      await expect(handleListDevices(deps)).rejects.toThrow(/rate limited/);
+      expect(apiFetch).toHaveBeenCalledTimes(1);
+      expect(directoryRetryDeadline('directory-owner-a', 'https://relay-a.test.invalid')).toBe(retryAt);
+      expect(directoryRetryDeadline('directory-owner-a', 'https://relay-b.test.invalid')).toBe(0);
+      await expect(handleListDevices(deps)).resolves.toMatchObject({ devices: [] });
+      expect(apiFetch).toHaveBeenCalledTimes(2);
+    } finally {
+      relayScope.baseUrl = 'https://relay-a.test.invalid';
+      __resetDeviceListCoalescingForTests();
+    }
+  });
+
+  it('listDevices:在途请求的成功不清掉并发请求刚记下的限流期限', async () => {
+    __resetDeviceListCoalescingForTests();
+    const retryAt = Date.now() + 60_000;
+    const settles: Array<{ resolve: (value: unknown) => void; reject: (error: unknown) => void }> = [];
+    const apiFetch: DeviceLinkIpcDeps['apiFetch'] = <T>() =>
+      new Promise<T>((resolve, reject) => {
+        settles.push({ resolve: (value) => resolve(value as T), reject: (error) => reject(error) });
+      });
+    const deps = makeDeps({ apiFetch });
+    try {
+      vi.spyOn(Date, 'now').mockReturnValueOnce(0).mockReturnValueOnce(1_000);
+      const older = handleListDevices(deps);
+      const newer = handleListDevices(deps);
+      expect(settles).toHaveLength(2);
+
+      settles[0].reject(new ServerApiError('UNAVAILABLE', 429, 'rate limited', retryAt));
+      settles[1].resolve({ devices: [{ deviceId: 'dev-1', name: 'Host.local', online: true }] });
+      await expect(newer).resolves.toMatchObject({ devices: [{ name: 'Host.local' }] });
+      await expect(older).resolves.toMatchObject({ devices: [{ name: 'Host.local' }] });
+
+      expect(directoryRetryDeadline('directory-owner-a', 'https://relay-a.test.invalid')).toBe(retryAt);
+    } finally {
+      vi.restoreAllMocks();
+      __resetDeviceListCoalescingForTests();
+    }
+  });
+
+  it('listDevices:在途请求返回时账号已换,限流期限整个丢弃', async () => {
+    __resetDeviceListCoalescingForTests();
+    const retryAt = Date.now() + 60_000;
+    const apiFetch = vi.fn()
+      .mockImplementationOnce(async () => {
+        metadataOwner.key = 'directory-owner-b';
+        throw new ServerApiError('UNAVAILABLE', 429, 'rate limited', retryAt);
+      })
+      .mockResolvedValue({ devices: [] });
+    const deps = makeDeps({ apiFetch });
+    try {
+      await expect(handleListDevices(deps)).rejects.toThrow(/account changed/);
+      expect(apiFetch).toHaveBeenCalledTimes(1);
+      await expect(handleListDevices(deps)).resolves.toMatchObject({ devices: [] });
+      expect(apiFetch).toHaveBeenCalledTimes(2);
+    } finally {
+      metadataOwner.key = 'directory-owner-a';
+      __resetDeviceListCoalescingForTests();
+    }
+  });
+
+  it('listDevices:同账号只 bump 代次后,限流期限仍然拦得住', async () => {
+    __resetDeviceListCoalescingForTests();
+    const retryAt = Date.now() + 60_000;
+    const apiFetch = vi.fn()
+      .mockRejectedValueOnce(new ServerApiError('UNAVAILABLE', 429, 'rate limited', retryAt))
+      .mockResolvedValue({ devices: [] });
+    const deps = makeDeps({ apiFetch });
+    try {
+      await expect(handleListDevices(deps)).rejects.toThrow(/rate limited/);
+      expect(apiFetch).toHaveBeenCalledTimes(1);
+      metadataOwner.generation += 1;
+      expect(directoryRetryDeadline('directory-owner-a', relayScope.baseUrl)).toBe(retryAt);
+    } finally {
+      metadataOwner.generation = 0;
+      metadataOwner.key = 'directory-owner-a';
+      __resetDeviceListCoalescingForTests();
+    }
+  });
+
+  it('listDevices:整条目录读有总期限,挂死的读按暂时性失败收口', async () => {
+    __resetDeviceListCoalescingForTests();
+    vi.useFakeTimers();
+    try {
+      const apiFetch = vi.fn((_path: string, opts?: { signal?: AbortSignal }) => new Promise((_yes, no) => {
+        opts?.signal?.addEventListener('abort', () => no(opts.signal?.reason), { once: true });
+      }));
+      const deps = makeDeps({ apiFetch: apiFetch as unknown as DeviceLinkIpcDeps['apiFetch'] });
+      const pending = handleListDevices(deps);
+      expect(apiFetch).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(9_000);
+      await expect(pending).rejects.toThrow(/设备目录读取超时/);
+    } finally {
+      vi.useRealTimers();
+      __resetDeviceListCoalescingForTests();
+    }
+  });
+
+  it('listDevices:响应头已表态但正文卡到总期限,已知的 401 状态不丢', async () => {
+    __resetDeviceListCoalescingForTests();
+    vi.useFakeTimers();
+    const denials: number[] = [];
+    const off = onProviderDirectoryDenied(() => { denials.push(Date.now()); });
+    try {
+      const apiFetch = vi.fn((_path: string, opts?: { signal?: AbortSignal }) => new Promise((_yes, no) => {
+        opts?.signal?.addEventListener('abort', () => {
+          no(Object.assign(opts.signal?.reason, { httpStatus: 401 }));
+        }, { once: true });
+      }));
+      const deps = makeDeps({ apiFetch: apiFetch as unknown as DeviceLinkIpcDeps['apiFetch'] });
+      const pending = handleListDevices(deps);
+      expect(apiFetch).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(9_000);
+      await expect(pending).rejects.toThrow();
+      expect(denials).toHaveLength(1);
+    } finally {
+      off();
+      vi.useRealTimers();
+      __resetDeviceListCoalescingForTests();
+    }
+  });
+
+  it('listDevices:响应头已表态 404 但正文卡到总期限,按 NOT_FOUND 收口而不是 INTERNAL', async () => {
+    __resetDeviceListCoalescingForTests();
+    vi.useFakeTimers();
+    try {
+      const apiFetch = vi.fn((_path: string, opts?: { signal?: AbortSignal }) => new Promise((_yes, no) => {
+        opts?.signal?.addEventListener('abort', () => {
+          no(Object.assign(opts.signal?.reason, { httpStatus: 404 }));
+        }, { once: true });
+      }));
+      const deps = makeDeps({ apiFetch: apiFetch as unknown as DeviceLinkIpcDeps['apiFetch'] });
+      const pending = handleListDevices(deps);
+      await vi.advanceTimersByTimeAsync(9_000);
+      await expect(pending).rejects.toThrow('[NOT_FOUND]');
+    } finally {
+      vi.useRealTimers();
+      __resetDeviceListCoalescingForTests();
+    }
+  });
+
+  it('listDevices:200 响应正文卡到总期限,仍按暂时性失败收口', async () => {
+    __resetDeviceListCoalescingForTests();
+    vi.useFakeTimers();
+    const denials: number[] = [];
+    const off = onProviderDirectoryDenied(() => { denials.push(Date.now()); });
+    try {
+      const apiFetch = vi.fn((_path: string, opts?: { signal?: AbortSignal }) => new Promise((_yes, no) => {
+        opts?.signal?.addEventListener('abort', () => {
+          no(opts.signal?.reason);
+        }, { once: true });
+      }));
+      const deps = makeDeps({ apiFetch: apiFetch as unknown as DeviceLinkIpcDeps['apiFetch'] });
+      const pending = handleListDevices(deps);
+      expect(apiFetch).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(9_000);
+      await expect(pending).rejects.toThrow();
+      expect(denials).toHaveLength(0);
+    } finally {
+      off();
+      vi.useRealTimers();
+      __resetDeviceListCoalescingForTests();
+    }
+  });
+
+
   it('listDevices: verified target data path survives a transient REST failure into the group directory', async () => {
     const member = {
       deviceId: 'member', name: 'Member', platform: 'darwin', appVersion: '1.0.0',
@@ -449,16 +781,13 @@ describe('device-link IPC handlers', () => {
       isMobilePlatform: platform => platform === 'ios' || platform === 'android',
       now: () => 0,
     });
-    const config = { strategy: 'least' as const, autoSwitch: true,
+    const config = { strategy: 'expiring' as const, autoSwitch: true,
       members: [{ key: 'device:member:provider', kind: 'device' as const,
         agentDeviceId: 'member', providerId: 'provider', limit: 1, weight: 1, paused: false }] };
     const resolved = await directory.resolveMembers('provider', config);
     expect(resolved[0]).toMatchObject({ member: { agentDeviceId: 'member' }, state: 'ok' });
   });
 
-  // A fresh REST answer is the directory authority. The verified-path helper
-  // only rescues a bounded stale row; it must not turn a current offline row
-  // into an available member.
   it('listDevices: a fresh server row keeps online=false even when a data path is verified', async () => {
     const member = {
       deviceId: 'member', name: 'Member', platform: 'darwin', appVersion: '1.0.0',
@@ -472,8 +801,6 @@ describe('device-link IPC handlers', () => {
     const listed = await handleListDevices(deps);
     expect(listed.devices).toMatchObject([{ deviceId: 'member', online: false }]);
   });
-  // R1: bootstrap-electron.ts constructs registerDeviceLinkIpc() with
-  // defaultDeps(); the stale projection must use the imported production helper.
   it('listDevices: defaultDeps binds the index data-path helper into the stale projection', async () => {
     const member = {
       deviceId: 'member', name: 'Member', platform: 'darwin', appVersion: '1.0.0',
@@ -501,6 +828,78 @@ describe('device-link IPC handlers', () => {
       { deviceId: 'neighbour', online: false },
     ]);
   });
+  it.each([
+    [
+      'relay online + remote control enabled keeps self available even without a peer data path',
+      { linkStatus: 'online' as const, remoteControlEnabled: true, standby: false, directDataDeviceIds: [] },
+      { online: true, remoteControlEnabled: true, remoteDesktopEnabled: true },
+    ],
+    [
+      'relay online + remote control disabled strips remoteControlEnabled and remoteDesktopEnabled',
+      { linkStatus: 'online' as const, remoteControlEnabled: false, standby: false, directDataDeviceIds: [] },
+      { online: true, remoteControlEnabled: false, remoteDesktopEnabled: undefined },
+    ],
+    [
+      'relay reconnecting with active direct peer keeps self available on stale directory',
+      { linkStatus: 'connecting' as const, remoteControlEnabled: true, standby: false, directDataDeviceIds: ['member'] },
+      { online: true, remoteControlEnabled: true, remoteDesktopEnabled: true },
+    ],
+    [
+      'relay reconnecting without direct peers reports self offline',
+      { linkStatus: 'connecting' as const, remoteControlEnabled: true, standby: false, directDataDeviceIds: [] },
+      { online: false, remoteControlEnabled: false, remoteDesktopEnabled: undefined },
+    ],
+    [
+      'stopped link reports self offline even if directDataDeviceIds is non-empty',
+      { linkStatus: 'stopped' as const, remoteControlEnabled: true, standby: false, directDataDeviceIds: ['member'] },
+      { online: false, remoteControlEnabled: false, remoteDesktopEnabled: undefined },
+    ],
+    [
+      'standby instance reports self offline even if cached row was online',
+      { linkStatus: 'online' as const, remoteControlEnabled: true, standby: true, directDataDeviceIds: ['member'] },
+      { online: false, remoteControlEnabled: false, remoteDesktopEnabled: undefined },
+    ],
+  ])('listDevices: stale snapshot projects isSelf from local state (%s)', async (_label, localState, expected) => {
+    const selfRow = {
+      deviceId: 'self-studio', name: 'Mac Studio', platform: 'darwin', appVersion: '1.0.0',
+      lastSeenAt: null, online: true, busy: false, remoteControlEnabled: true,
+      remoteDesktopEnabled: true, controlEnabled: true, isSelf: true,
+    };
+    const peerRow = {
+      deviceId: 'member', name: 'Member', platform: 'darwin', appVersion: '1.0.0',
+      lastSeenAt: null, online: true, busy: false, remoteControlEnabled: true,
+      controlEnabled: true, isSelf: false,
+    };
+    const apiFetch = vi.fn()
+      .mockResolvedValueOnce({ devices: [selfRow, peerRow] })
+      .mockRejectedValueOnce(new ServerApiError('SERVICE_UNAVAILABLE', 503, 'temporarily unavailable'));
+    const deps = makeDeps({
+      apiFetch,
+      isDeviceDataPathAvailable: deviceId => deviceId === 'member',
+      getState: () => ({
+        keepAwake: false,
+        connectionIssue: null,
+        controlledBy: [],
+        revokedControllers: [],
+        disabledControlDeviceIds: [],
+        unresponsiveDeviceIds: [],
+        ...localState,
+      }),
+    });
+    await handleListDevices(deps);
+    const listed = await handleListDevices(deps);
+    expect(listed.stale).toBe(true);
+    const self = listed.devices.find(d => d.deviceId === 'self-studio');
+    const peer = listed.devices.find(d => d.deviceId === 'member');
+    expect(self).toMatchObject({
+      deviceId: 'self-studio',
+      isSelf: true,
+      online: expected.online,
+      remoteControlEnabled: expected.remoteControlEnabled,
+    });
+    expect(self?.remoteDesktopEnabled).toBe(expected.remoteDesktopEnabled);
+    expect(peer).toMatchObject({ deviceId: 'member', online: true, remoteControlEnabled: true });
+  });
   it.each(['success', 'failure'])('listDevices:账号切换后旧请求的 %s 不得跟随新账号结果', async outcome => {
     let resolve!: (value: unknown) => void, reject!: (error: unknown) => void;
     const apiFetch = vi.fn().mockImplementationOnce(() => new Promise((yes, no) => { resolve = yes; reject = no; }))
@@ -526,8 +925,6 @@ describe('device-link IPC handlers', () => {
     expect(closeLink.mock.calls.map(([deviceId]) => deviceId)).toEqual(['removed']);
   });
 
-  // Review (#8381): a refresh issued right after a rename / delete must not join a list
-  // request sent before it, or the removed device / old name comes back until the next poll.
   it.each(['rename', 'delete'] as const)('listDevices:%s 成功后的刷新不复用改动前的在途请求', async (op) => {
     let resolveFirst: ((value: { devices: unknown[] }) => void) | undefined;
     const apiFetch = vi.fn()
@@ -541,6 +938,28 @@ describe('device-link IPC handlers', () => {
     expect(apiFetch).toHaveBeenCalledTimes(3);
     resolveFirst?.({ devices: [] });
     await Promise.all([before, after]);
+  });
+
+  it.each(['rename', 'delete'] as const)('listDevices:%s 失败后补拉不复用旧在途目录', async op => {
+    let resolveOld!: (value: { devices: unknown[] }) => void;
+    const fresh = { deviceId: 'dev-1', name: 'New', online: true, remoteControlEnabled: true };
+    const apiFetch = vi.fn()
+      .mockImplementationOnce(() => new Promise(resolve => { resolveOld = resolve; }))
+      .mockRejectedValueOnce(new ServerApiError('UNAVAILABLE', 503, 'legacy write failed'))
+      .mockResolvedValue({ devices: [fresh] });
+    const closeLink = vi.fn();
+    const deps = makeDeps({ apiFetch, closeLink });
+    const old = handleListDevices(deps);
+    const mutation = op === 'rename' ? handleRenameDevice(deps, 'dev-1', 'New') : handleDeleteDevice(deps, 'dev-1');
+    await expect(mutation).rejects.toThrow();
+    const after = handleListDevices(deps);
+    expect(apiFetch).toHaveBeenCalledTimes(3);
+    resolveOld({ devices: [{ ...fresh, name: 'Old' }] });
+    await expect(after).resolves.toMatchObject({ devices: [{ name: 'New' }] });
+    await expect(old).resolves.toMatchObject({ devices: [{ name: 'New' }] });
+    expect(closeLink).not.toHaveBeenCalled();
+    expect(deps.applyControllerDisplayNameListSnapshot).not.toHaveBeenCalledWith(
+      [expect.objectContaining({ name: 'Old' })], expect.anything());
   });
 
   it.each(['rename', 'delete'] as const)('listDevices:%s 会使变更前发出的在途响应失效且不安装旧目录', async (op) => {
@@ -562,8 +981,44 @@ describe('device-link IPC handlers', () => {
       [expect.objectContaining({ name: 'Old' })], expect.anything());
   });
 
-  // Unit: relay presence is not the group data-path state. Projection may keep
-  // an authenticated path online and control-ready, but must not grant local control.
+  it('listDevices: 只有一条腿读到的目录不按权威目录处理', async () => {
+    const device = {
+      deviceId: 'dev-1', name: 'Peer', selfName: 'Host.local', platform: 'darwin', lastSeenAt: null,
+      online: true, busy: false, remoteControlEnabled: true, controlEnabled: true, isSelf: false,
+    };
+    const apiFetch: DeviceLinkIpcDeps['apiFetch'] = async <T>() => ({ devices: [device], partial: true }) as T;
+    const deps = makeDeps({
+      apiFetch,
+      rememberLastKnownDeviceName: vi.fn(async () => true),
+      applyControllerPresenceListSnapshot: vi.fn(),
+    });
+    await expect(handleListDevices(deps)).resolves.toMatchObject({
+      partial: true,
+      devices: [{ deviceId: 'dev-1', name: 'Peer' }],
+    });
+    expect(deps.applyControllerPresenceListSnapshot).not.toHaveBeenCalled();
+    expect(deps.applyControllerDisplayNameListSnapshot).not.toHaveBeenCalled();
+    expect(deps.rememberLastKnownDeviceName).not.toHaveBeenCalled();
+  });
+
+  it('listDevices: 部分目录的显示预算按并进来的旧行算,不重新给满 30 分钟', async () => {
+    const device = {
+      deviceId: 'dev-1', name: 'Peer', selfName: 'Host.local', platform: 'darwin', lastSeenAt: null,
+      online: true, busy: false, remoteControlEnabled: true, controlEnabled: true, isSelf: false,
+    };
+    const apiFetch: DeviceLinkIpcDeps['apiFetch'] = async <T>() => ({
+      devices: [device], partial: true, rememberedUntilMs: Date.now() + 60_000,
+    }) as T;
+    const partial = await handleListDevices(makeDeps({ apiFetch }));
+    expect(partial.displayBudget?.remainingMs).toBeLessThanOrEqual(60_000);
+    expect(partial.displayBudget?.remainingMs).toBeGreaterThan(30_000);
+    __resetDeviceListCoalescingForTests();
+    const complete = await handleListDevices(makeDeps({
+      apiFetch: async <T>() => ({ devices: [device] }) as T,
+    }));
+    expect(complete.displayBudget?.remainingMs).toBeGreaterThan(29 * 60_000);
+  });
+
   it('listDevices: projects a retained group path as control-ready without granting local control or reviving other devices', async () => {
     const deps = makeDeps({
       apiFetch: vi.fn().mockResolvedValue({ devices: ['executor', 'explicitly-off', 'fresh-off', 'phone', 'other'].map(deviceId => ({
@@ -577,7 +1032,6 @@ describe('device-link IPC handlers', () => {
     await expect(handleListDevices(deps)).resolves.toMatchObject({ devices: [
       { deviceId: 'executor', online: true, remoteControlEnabled: true, controlEnabled: false },
       { deviceId: 'explicitly-off', online: true, remoteControlEnabled: false, controlEnabled: true },
-      // A fresh online row's false is explicit, even while a direct path is retained.
       { deviceId: 'fresh-off', online: true, remoteControlEnabled: false, controlEnabled: true },
       { deviceId: 'phone', online: true, remoteControlEnabled: false, controlEnabled: true },
       { deviceId: 'other', online: false, remoteControlEnabled: false, controlEnabled: true },
@@ -607,7 +1061,7 @@ describe('device-link IPC handlers', () => {
       isMobilePlatform: platform => platform === 'ios' || platform === 'android',
       now: () => 0,
     });
-    const resolved = await directory.resolveMembers('anthropic', { strategy: 'least', autoSwitch: true,
+    const resolved = await directory.resolveMembers('anthropic', { strategy: 'expiring', autoSwitch: true,
       members: [{ key: 'member', kind: 'device', agentDeviceId: 'executor', providerId: 'anthropic',
         limit: 1, weight: 1, paused: false }] });
     expect(resolved[0].state).toBe('ok');
@@ -626,15 +1080,6 @@ describe('device-link IPC handlers', () => {
     await expect(handleListDevices(depsNet)).rejects.toThrowError(/\[DEVICE_LINK_UNAVAILABLE\]/);
   });
 
-  // Test value
-  // - Production entry/observable result: handleListDevices; a directory outage must not
-  //   turn an old snapshot into a fresh last-known-name write for the next cold start.
-  // - Rule: bounded read continuity may serve the stale directory, but stale online/name
-  //   fields are not authoritative (provider-groups short-outage section).
-  // - Coverage gap: existing name tests cover fresh responses and superseded in-flight
-  //   responses, but not the 30-minute stale continuation.
-  // - Minimal failing input: a fresh read caches "旧目录名", then a 503 returns that stale row.
-  // - Tier: unit (in-memory IPC harness), same file as the other listDevices cases.
   it('listDevices: stale directory does not rewrite the last-known name cache', async () => {
     const device = (name: string) => ({
       deviceId: 'dev-1',
@@ -670,14 +1115,11 @@ describe('device-link IPC handlers', () => {
     rememberLastKnownDeviceName.mockClear();
     forgetLastKnownDeviceName.mockClear();
     applyControllerPresenceListSnapshot.mockClear();
-    // Simulate a newer last-known name arriving after the fresh directory read.
     lastKnownNames = { 'dev-1': '新名字' };
     offline = true;
     await expect(handleListDevices(deps)).resolves.toMatchObject({ devices: [{ name: '旧目录名' }] });
     expect(rememberLastKnownDeviceName).not.toHaveBeenCalled();
     expect(forgetLastKnownDeviceName).not.toHaveBeenCalled();
-    // The bounded stale projection is display-only; it must not feed the
-    // presence/control-enabled adapter or clear a newer explicit control gate.
     expect(applyControllerPresenceListSnapshot).not.toHaveBeenCalled();
   });
 
@@ -767,7 +1209,6 @@ describe('device-link IPC handlers', () => {
         isSelf: false,
       });
 
-      // 两次调用间隔超过合并窗口(否则会共用同一在途请求,见上面的合并用例)。
       vi.spyOn(Date, 'now').mockReturnValueOnce(0).mockReturnValueOnce(1_000);
       const oldRequest = handleListDevices(deps);
       const newRequest = handleListDevices(deps);
@@ -822,6 +1263,7 @@ describe('device-link IPC handlers', () => {
     });
 
     await expect(handleListDevices(deps)).resolves.toEqual({
+      accountDirectory: true,
       devices: [
         {
           deviceId: 'dev-1',
@@ -865,6 +1307,7 @@ describe('device-link IPC handlers', () => {
     });
 
     await expect(handleListDevices(deps)).resolves.toEqual({
+      accountDirectory: true,
       devices: [
         {
           deviceId: 'dev-1',
@@ -1135,6 +1578,7 @@ describe('device-link IPC handlers', () => {
     });
 
     await expect(handleListDevices(deps)).resolves.toEqual({
+      accountDirectory: true,
       devices: [
         {
           deviceId: 'dev-1',
@@ -1326,10 +1770,6 @@ describe('device-link controller handlers', () => {
   });
 
   it('invoke:Review 授权/校验拒绝保留原错误码,不再误标为媒体传输失败', async () => {
-    // 回归:maker:review:start 与附件上传共用 rewriteOutboundMedia, 其 PERMISSION_DENIED
-    // (凭证/密钥附件拒绝)、INVALID_PARAMS(整批请求校验)与用户取消授权对话框
-    // (ReviewArtifactAuthorizationError)曾被 catch 一律折叠成
-    // DEVICE_LINK_MEDIA_TRANSFER_FAILED —— 消费端会把"有意拒绝"当可重试传输故障。
     const invoke = vi.fn().mockResolvedValue({ ok: true, result: null });
     for (const rejection of [
       createIpcError('PERMISSION_DENIED', 'Review refused a credential or key attachment'),
@@ -1346,7 +1786,6 @@ describe('device-link controller handlers', () => {
           : new RegExp(`\\[${rejection.code}\\]`));
       expect(invoke).not.toHaveBeenCalled();
     }
-    // 真传输失败(普通 Error)仍折叠为 MEDIA_TRANSFER_FAILED。
     const deps = makeDeps({
       invoke,
       rewriteOutboundMedia: vi.fn().mockRejectedValue(new Error('OSS PUT 失败 (403)')),
@@ -1368,7 +1807,6 @@ describe('device-link controller handlers', () => {
     expect(invoke).not.toHaveBeenCalled();
   });
 
-  // #6530: preserve the source-access classification at the actual send boundary.
   it('keeps attachment access guidance and does not dispatch a partial message', async () => {
     const invoke = vi.fn();
     const error = createIpcError('DEVICE_LINK_MEDIA_ACCESS_DENIED', 'Cannot read the source attachment.');
@@ -1437,7 +1875,6 @@ describe('device-link controller handlers', () => {
     const deps = makeDeps();
     await expect(handleSubscribe(deps, 'dev-2', ['sessions'], 1)).resolves.toEqual({ ok: true });
     expect(deps.subscribe).toHaveBeenCalledWith('dev-2', ['sessions']);
-    // 非法参数
     await expect(handleSubscribe(deps, '', ['sessions'], 1)).rejects.toThrowError(/\[INVALID_PARAMS\]/);
     await expect(handleSubscribe(deps, 'dev-2', [], 1)).rejects.toThrowError(/\[INVALID_PARAMS\]/);
     await expect(handleSubscribe(deps, 'dev-2', 'sessions', 1)).rejects.toThrowError(/\[INVALID_PARAMS\]/);
@@ -1464,20 +1901,18 @@ describe('device-link controller handlers', () => {
 
   it('多窗口引用计数:两窗口订阅同 topic,前一窗口 unsubscribe 不向 relay 发帧,后一窗口才发', async () => {
     const deps = makeDeps();
-    await handleSubscribe(deps, 'dev-2', ['sessions'], 1); // 窗口 1
-    await handleSubscribe(deps, 'dev-2', ['sessions'], 2); // 窗口 2
-    expect(deps.subscribe).toHaveBeenCalledTimes(2); // subscribe 幂等总转发
+    await handleSubscribe(deps, 'dev-2', ['sessions'], 1);
+    await handleSubscribe(deps, 'dev-2', ['sessions'], 2);
+    expect(deps.subscribe).toHaveBeenCalledTimes(2);
 
-    // 窗口 1 取消:窗口 2 还在用 → 不向 relay 发 unsubscribe,但 handler 仍返回 ok
     await expect(handleUnsubscribe(deps, 'dev-2', ['sessions'], 1)).resolves.toEqual({ ok: true });
     expect(deps.unsubscribe).not.toHaveBeenCalled();
 
-    // 窗口 2 取消:最后一个 → 真正向 relay 发 unsubscribe
     await expect(handleUnsubscribe(deps, 'dev-2', ['sessions'], 2)).resolves.toEqual({ ok: true });
     expect(deps.unsubscribe).toHaveBeenCalledWith('dev-2', ['sessions']);
   });
 
-  it('unsubscribe 失败恢复引用:relay 退订失败后引用仍在,后续 unsubscribe 重试转发(防推送泄漏)', async () => {
+  it('unsubscribe 失败不残留 phantom ref：仍允许后续重试转发，但不再被重连重放复活', async () => {
     const deps = makeDeps({
       unsubscribe: vi
         .fn()
@@ -1485,17 +1920,17 @@ describe('device-link controller handlers', () => {
         .mockResolvedValue({ ok: true, result: { ok: true } }),
     });
     await handleSubscribe(deps, 'dev-2', ['sessions'], 1);
-    // 第一次:relay 退订超时 → 抛错,但引用被恢复(不能默默丢掉退订意图)
     await expect(handleUnsubscribe(deps, 'dev-2', ['sessions'], 1)).rejects.toThrowError(
       /\[DEVICE_LINK_TIMEOUT\]/,
     );
     expect(deps.unsubscribe).toHaveBeenCalledTimes(1);
-    // 第二次(重试):引用还在 → 再次向 relay 转发并成功
+    expect(refcountTesting.refCount('dev-2', 'sessions')).toBe(0);
+    expect(refcountTesting.snapshotSubscriptions('dev-2')).toEqual([]);
     await expect(handleUnsubscribe(deps, 'dev-2', ['sessions'], 1)).resolves.toEqual({ ok: true });
     expect(deps.unsubscribe).toHaveBeenCalledTimes(2);
   });
 
-  it('unsubscribe 本地背压时恢复引用，避免未发送的退订意图丢失', async () => {
+  it('unsubscribe 本地背压时不残留 phantom ref，且后续重试照常转发', async () => {
     const deps = makeDeps({
       unsubscribe: vi
         .fn()
@@ -1506,14 +1941,12 @@ describe('device-link controller handlers', () => {
     await expect(handleUnsubscribe(deps, 'dev-2', ['sessions'], 1)).rejects.toThrowError(
       /\[DEVICE_LINK_BUSY\]/,
     );
+    expect(refcountTesting.refCount('dev-2', 'sessions')).toBe(0);
     await expect(handleUnsubscribe(deps, 'dev-2', ['sessions'], 1)).resolves.toEqual({ ok: true });
     expect(deps.unsubscribe).toHaveBeenCalledTimes(2);
   });
 
   it('CLOSE_LINK 清空该设备订阅引用与熔断状态:恢复事件不再带幽灵引用重建刚关的链路', async () => {
-    // 引用表是 ws-online / presence 翻转 / 熔断恢复全部重放入口共用的需求信号。
-    // 显式断开若不清引用,close 后任一恢复事件都会经按需建链把链路建回来
-    // (被控端在 link 关闭时已丢弃订阅,控制端账本必须对齐)。
     const deps = makeDeps();
     await handleSubscribe(deps, 'dev-2', ['session:s1'], 1);
     expect(refcountTesting.refCount('dev-2', 'session:s1')).toBe(1);
@@ -1524,8 +1957,6 @@ describe('device-link controller handlers', () => {
   });
 
   it('unsubscribe 链路已断(NOT_CONNECTED)→ 不恢复引用(link-close clearController 兜底,避免 phantom ref)', async () => {
-    // 断连期间组件卸载切会话:relay 发不出 unsubscribe → 抛 NOT_CONNECTED。被控端 link-close 会
-    // clearController 清掉本控制端整张订阅表,远端不残留订阅 → 引用应**真正释放**(不恢复)。
     const deps = makeDeps({
       unsubscribe: vi.fn().mockRejectedValue(new DeviceLinkError('NOT_CONNECTED', 'down')),
     });
@@ -1533,14 +1964,10 @@ describe('device-link controller handlers', () => {
     await expect(handleUnsubscribe(deps, 'dev-2', ['session:s1'], 1)).rejects.toThrowError(
       /\[DEVICE_LINK_NOT_CONNECTED\]/,
     );
-    // 关键:引用降到 0、不留 phantom ref —— 否则后续别的窗口对同 topic 的 unsubscribe 被计数吞掉,
-    // 被控端 reconnect 后对已无 UI 订阅者的 topic 继续推送(推送泄漏)。
     expect(refcountTesting.refCount('dev-2', 'session:s1')).toBe(0);
   });
 
   it('unsubscribe 终态结果(ACCESS_REVOKED / REMOTE_DISABLED)→ 不恢复引用(被控端已清订阅表,避免 phantom ref)', async () => {
-    // 被控端撤销 / 关被控后会清掉本控制端整张订阅表,远端无存活订阅 → 这类 !ok 结果是终态,
-    // 恢复引用只会留下 phantom ref 阻断别窗口真实退订。
     for (const code of ['ACCESS_REVOKED', 'REMOTE_DISABLED']) {
       refcountTesting.reset();
       const deps = makeDeps({
@@ -1548,30 +1975,50 @@ describe('device-link controller handlers', () => {
       });
       await handleSubscribe(deps, 'dev-2', ['session:s1'], 1);
       await expect(handleUnsubscribe(deps, 'dev-2', ['session:s1'], 1)).rejects.toThrow();
-      expect(refcountTesting.refCount('dev-2', 'session:s1')).toBe(0); // 不留 phantom ref
+      expect(refcountTesting.refCount('dev-2', 'session:s1')).toBe(0);
     }
   });
 
   it('[New-C] subscribe 在途时同窗口 unsubscribe 先跑 → subscribe 回来不留 phantom ref', async () => {
-    // deps.subscribe 卡在 in-flight,期间同窗口 unsubscribe 先完成;subscribe 回来后不得留下
-    // 永不释放的 phantom ref(record-before-await 保证 unsubscribe 期间能看到并降零)。
     let resolveSub!: (v: { ok: true; result: { ok: true } }) => void;
     const subP = new Promise<{ ok: true; result: { ok: true } }>((r) => (resolveSub = r));
     const deps = makeDeps({
       subscribe: vi.fn().mockReturnValue(subP),
       unsubscribe: vi.fn().mockResolvedValue({ ok: true, result: { ok: true } }),
     });
-    const subPromise = handleSubscribe(deps, 'dev-2', ['sessions'], 1); // 窗口 1 订阅,卡 in-flight
-    await handleUnsubscribe(deps, 'dev-2', ['sessions'], 1); // 在途期间窗口 1 退订
-    expect(deps.unsubscribe).toHaveBeenCalledWith('dev-2', ['sessions']); // 看得到 ref → 真转发退订
+    const subPromise = handleSubscribe(deps, 'dev-2', ['sessions'], 1);
+    await handleUnsubscribe(deps, 'dev-2', ['sessions'], 1);
+    expect(deps.unsubscribe).toHaveBeenCalledWith('dev-2', ['sessions']);
     resolveSub({ ok: true, result: { ok: true } });
     await subPromise;
-    // 关键:无残留 phantom ref(否则后续真实订阅者的 unsubscribe 不转发 → 推送泄漏)。
     expect(refcountTesting.refCount('dev-2', 'sessions')).toBe(0);
+    expect(deps.unsubscribe).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['throw', 'result'])('旧 subscribe 迟到失败不撤销恢复后的新订阅 (%s)', async failure => {
+    let failOld!: () => void;
+    const old = new Promise<Awaited<ReturnType<DeviceLinkIpcDeps['subscribe']>>>((resolve, reject) => {
+      failOld = () => failure === 'throw'
+        ? reject(new DeviceLinkError('INVOKE_TIMEOUT', 'old request'))
+        : resolve({ ok: false, error: { code: 'INVOKE_TIMEOUT', message: 'old request' } });
+    });
+    const deps = makeDeps({ subscribe: vi.fn().mockReturnValueOnce(old)
+      .mockResolvedValue({ ok: true, result: { ok: true } }) });
+    const oldResult = handleSubscribe(deps, 'dev-2', ['session:s1'], 1).catch(error => error);
+    handleCloseLink(deps, 'dev-2');
+    await handleSubscribe(deps, 'dev-2', ['session:s1'], 1);
+    await handleSubscribe(deps, 'dev-2', ['session:s1'], 2);
+    failOld();
+    expect(await oldResult).toBeInstanceOf(Error);
+    expect(refcountTesting.refCount('dev-2', 'session:s1')).toBe(2);
+    expect(refcountTesting.snapshotSubscriptions('dev-2')).toEqual([{ deviceId: 'dev-2', topics: ['session:s1'] }]);
+    await handleUnsubscribe(deps, 'dev-2', ['session:s1'], 2);
+    expect(deps.unsubscribe).not.toHaveBeenCalled();
+    await handleUnsubscribe(deps, 'dev-2', ['session:s1'], 1);
+    expect(deps.unsubscribe).toHaveBeenCalledExactlyOnceWith('dev-2', ['session:s1']);
   });
 
   it('订阅失败不留残留 ref:失败窗口不计数,后续成功窗口 unsubscribe 仍正常转发', async () => {
-    // 窗口 1 订阅失败(ACCESS_REVOKED):handler 抛错,且**不应**记引用计数。
     const deps = makeDeps({
       subscribe: vi
         .fn()
@@ -1582,11 +2029,8 @@ describe('device-link controller handlers', () => {
       /\[DEVICE_LINK_ACCESS_REVOKED\]/,
     );
 
-    // 窗口 2 订阅成功 → 记 ref(count=1;窗口 1 的失败订阅没留残留)。
     await handleSubscribe(deps, 'dev-2', ['sessions'], 2);
 
-    // 窗口 2 取消:它是唯一持有者 → 必须真正向 relay 转发 unsubscribe。
-    // 若窗口 1 的失败订阅残留了 ref,这里计数非零会被吞掉,被控端将继续推送(回归点)。
     await expect(handleUnsubscribe(deps, 'dev-2', ['sessions'], 2)).resolves.toEqual({ ok: true });
     expect(deps.unsubscribe).toHaveBeenCalledWith('dev-2', ['sessions']);
   });
@@ -1645,7 +2089,10 @@ describe('device-link revoke / restore handlers', () => {
 describe('device-link settings normalize', () => {
   it('非法输入回落默认值,布尔严格校验', () => {
     expect(settingsTesting.normalize(null)).toEqual({
+      agentNetEnabled: true,
+      agentNetOnlyEncrypted: false,
       remoteDesktopEnabled: false,
+      remoteTerminalEnabled: false,
       remoteControlEnabled: false,
       keepAwake: false,
       revokedControllers: [],
@@ -1653,7 +2100,21 @@ describe('device-link settings normalize', () => {
       lastKnownDeviceNames: {},
     });
     expect(settingsTesting.normalize({})).toEqual({
+      agentNetEnabled: true,
+      agentNetOnlyEncrypted: false,
       remoteDesktopEnabled: false,
+      remoteTerminalEnabled: false,
+      remoteControlEnabled: false,
+      keepAwake: false,
+      revokedControllers: [],
+      disabledControlDeviceIds: [],
+      lastKnownDeviceNames: {},
+    });
+    expect(settingsTesting.normalize({ agentNetEnabled: false })).toEqual({
+      agentNetEnabled: false,
+      agentNetOnlyEncrypted: false,
+      remoteDesktopEnabled: false,
+      remoteTerminalEnabled: false,
       remoteControlEnabled: false,
       keepAwake: false,
       revokedControllers: [],
@@ -1661,7 +2122,10 @@ describe('device-link settings normalize', () => {
       lastKnownDeviceNames: {},
     });
     expect(settingsTesting.normalize({ remoteControlEnabled: 'true' })).toEqual({
+      agentNetEnabled: true,
+      agentNetOnlyEncrypted: false,
       remoteDesktopEnabled: false,
+      remoteTerminalEnabled: false,
       remoteControlEnabled: false,
       keepAwake: false,
       revokedControllers: [],
@@ -1669,7 +2133,10 @@ describe('device-link settings normalize', () => {
       lastKnownDeviceNames: {},
     });
     expect(settingsTesting.normalize({ remoteControlEnabled: true })).toEqual({
+      agentNetEnabled: true,
+      agentNetOnlyEncrypted: false,
       remoteDesktopEnabled: false,
+      remoteTerminalEnabled: false,
       remoteControlEnabled: true,
       keepAwake: false,
       revokedControllers: [],
@@ -1684,7 +2151,10 @@ describe('device-link settings normalize', () => {
         disabledControlDeviceIds: [' dev-1 ', 'dev-1', '', 42, 'dev-2'],
       }),
     ).toEqual({
+      agentNetEnabled: true,
+      agentNetOnlyEncrypted: false,
       remoteDesktopEnabled: false,
+      remoteTerminalEnabled: false,
       remoteControlEnabled: false,
       keepAwake: false,
       revokedControllers: [],
@@ -1704,12 +2174,748 @@ describe('device-link settings normalize', () => {
         },
       }),
     ).toEqual({
+      agentNetEnabled: true,
+      agentNetOnlyEncrypted: false,
       remoteDesktopEnabled: false,
+      remoteTerminalEnabled: false,
       remoteControlEnabled: false,
       keepAwake: false,
       revokedControllers: [],
       disabledControlDeviceIds: [],
       lastKnownDeviceNames: { 'dev-1': 'MacBook Pro' },
     });
+  });
+
+  it('handleListDevices gives WOL the directory version only from complete fresh lists', async () => {
+    const row = { deviceId: 'legacy-pc', name: 'Legacy', platform: 'win32', appVersion: '0.1.157', online: true, remoteControlEnabled: true, isSelf: false };
+    __resetDeviceListCoalescingForTests();
+    const complete = await handleListDevices(makeDeps({
+      apiFetch: vi.fn(async () => ({ devices: [row] })) as unknown as DeviceLinkIpcDeps['apiFetch'],
+    }));
+    expect(readWolDirectorySnapshotForListResult(complete).devices.find((d) => d.deviceId === 'legacy-pc')?.appVersion).toBe('0.1.157');
+    __resetDeviceListCoalescingForTests();
+    const partial = await handleListDevices(makeDeps({
+      apiFetch: vi.fn(async () => ({ partial: true, devices: [row] })) as unknown as DeviceLinkIpcDeps['apiFetch'],
+    }));
+    const partialRow = readWolDirectorySnapshotForListResult(partial).devices.find((d) => d.deviceId === 'legacy-pc');
+    expect(partialRow?.online).toBe(true);
+    expect(partialRow).not.toHaveProperty('appVersion');
+  });
+
+  it('handleListDevices preserves WOL profile on transient control-path unavailability and marks explicit online disable', async () => {
+    const listedBatches: Array<readonly import('../device-link/wolServiceCore.js').WolAccountDevice[]> = [];
+    const depsTransient = makeDeps({
+      apiFetch: vi.fn(async () => ({
+        devices: [
+          { deviceId: 'self-mac', name: 'Self', platform: 'darwin', online: true, remoteControlEnabled: true, isSelf: true },
+          { deviceId: 'target-pc', name: 'Target', platform: 'win32', online: true, remoteControlEnabled: true, isSelf: false },
+        ],
+      })) as unknown as DeviceLinkIpcDeps['apiFetch'],
+      isPeerControlAvailable: () => false,
+      onDevicesListed: (devices) => { listedBatches.push(devices); },
+    });
+
+    const uiTransient = await handleListDevices(depsTransient);
+    expect(uiTransient.devices.find(d => d.deviceId === 'target-pc')?.remoteControlEnabled).toBe(false);
+    expect(listedBatches).toHaveLength(1);
+    expect(listedBatches[0]!.find(d => d.deviceId === 'target-pc')?.remoteControlExplicitlyDisabled).toBe(false);
+
+    __resetDeviceListCoalescingForTests();
+    const depsExplicitOff = makeDeps({
+      apiFetch: vi.fn(async () => ({
+        devices: [
+          { deviceId: 'self-mac', name: 'Self', platform: 'darwin', online: true, remoteControlEnabled: true, isSelf: true },
+          { deviceId: 'target-pc', name: 'Target', platform: 'win32', online: true, remoteControlEnabled: false, isSelf: false },
+          { deviceId: 'offline-pc', name: 'Offline', platform: 'win32', online: false, remoteControlEnabled: false, isSelf: false },
+        ],
+      })) as unknown as DeviceLinkIpcDeps['apiFetch'],
+      onDevicesListed: (devices) => { listedBatches.push(devices); },
+    });
+
+    await handleListDevices(depsExplicitOff);
+    expect(listedBatches).toHaveLength(2);
+    expect(listedBatches[1]!.find(d => d.deviceId === 'target-pc')?.remoteControlExplicitlyDisabled).toBe(true);
+    expect(listedBatches[1]!.find(d => d.deviceId === 'offline-pc')?.remoteControlExplicitlyDisabled).toBe(false);
+
+    __resetDeviceListCoalescingForTests();
+    const depsPartial = makeDeps({
+      apiFetch: vi.fn(async () => ({
+        partial: true,
+        devices: [
+          { deviceId: 'self-mac', name: 'Self', platform: 'darwin', online: true, remoteControlEnabled: true, isSelf: true },
+        ],
+      })) as unknown as DeviceLinkIpcDeps['apiFetch'],
+      onDevicesListed: (devices) => { listedBatches.push(devices); },
+    });
+    const partialResult = await handleListDevices(depsPartial);
+    expect(listedBatches).toHaveLength(2);
+    const partialSnapshot = readWolDirectorySnapshotForListResult(partialResult);
+    expect(partialSnapshot.authoritative).toBe(false);
+    const [{ createWolService }, osMod] = await Promise.all([
+      import('../device-link/wolServiceCore.js'),
+      import('node:os'),
+    ]);
+    const targetWol = createWolService({
+      readPeerLinkIdentity: () => null,
+      getUserDataDir: () => osMod.tmpdir(),
+      getAccountScope: () => 'global:user-1',
+      getSelfDeviceId: () => 'self-mac',
+      listAccountDevices: async () => partialSnapshot,
+      isRemotePowerControlEnabled: () => false,
+      isControllerAuthorized: () => true,
+      isProfileProxyAuthorized: (id) => id === 'proxy-pc',
+      invokePeerWol: async () => { throw new Error('unused'); },
+    });
+    await expect(
+      targetWol.handleRemoteRequest({ op: 'profile' }, 'proxy-pc', { controllerPlatform: 'darwin', isMobileController: false }),
+    ).rejects.toThrow(/\[WOL_UNAVAILABLE\]/);
+
+    __resetDeviceListCoalescingForTests();
+    let resolveOldApiFetch!: (value: unknown) => void;
+    let latestSeq = 0;
+    const depsSuperseded = makeDeps({
+      beginControllerDisplayNameDirectoryRefresh: () => ++latestSeq,
+      isLatestControllerDisplayNameDirectoryRefresh: (seq) => seq === latestSeq,
+      waitForNewerControllerDisplayNameDirectoryRefresh: async () => { },
+      apiFetch: vi.fn(
+        () => new Promise((resolve) => { resolveOldApiFetch = resolve; }),
+      ) as unknown as DeviceLinkIpcDeps['apiFetch'],
+      onDevicesListed: (devices) => { listedBatches.push(devices); },
+    });
+    const oldListPromise = handleListDevices(depsSuperseded);
+    latestSeq += 1;
+    resolveOldApiFetch({
+      devices: [
+        { deviceId: 'self-mac', name: 'Self', platform: 'darwin', online: true, remoteControlEnabled: true, isSelf: true },
+      ],
+    });
+    const supersededResult = await oldListPromise;
+    expect(listedBatches).toHaveLength(2);
+    const supersededSnapshot = readWolDirectorySnapshotForListResult(supersededResult);
+    expect(supersededSnapshot.authoritative).toBe(false);
+    const targetWolSuperseded = createWolService({
+      readPeerLinkIdentity: () => null,
+      getUserDataDir: () => osMod.tmpdir(),
+      getAccountScope: () => 'global:user-1',
+      getSelfDeviceId: () => 'self-mac',
+      listAccountDevices: async () => supersededSnapshot,
+      isRemotePowerControlEnabled: () => false,
+      isControllerAuthorized: () => true,
+      isProfileProxyAuthorized: (id) => id === 'proxy-pc',
+      invokePeerWol: async () => { throw new Error('unused'); },
+    });
+    await expect(
+      targetWolSuperseded.handleRemoteRequest({ op: 'profile' }, 'proxy-pc', { controllerPlatform: 'darwin', isMobileController: false }),
+    ).rejects.toThrow(/\[WOL_UNAVAILABLE\]/);
+
+    __resetDeviceListCoalescingForTests();
+    const [fsMod, pathMod, { createWolRegistryStore }, { runAuthoritativeBackgroundDirectoryRefresh }] = await Promise.all([
+      import('node:fs'),
+      import('node:path'),
+      import('../device-link/wolRegistryStore.js'),
+      import('../device-link/controllerPresenceDirectory.js'),
+    ]);
+    const wolTempDir = fsMod.mkdtempSync(pathMod.join(osMod.tmpdir(), 'cindy-ipc-bg-wol-'));
+    try {
+      let releaseFirstInFlight!: (value: unknown) => void;
+      const bgWol = createWolService({
+        readPeerLinkIdentity: () => null,
+        getUserDataDir: () => wolTempDir,
+        getAccountScope: () => 'global:user-1',
+        getSelfDeviceId: () => 'self-mac',
+        listAccountDevices: async () => [],
+        isRemotePowerControlEnabled: () => false,
+        invokePeerWol: (deviceId) => {
+          if (deviceId === 'peer-first-inflight') {
+            return new Promise((resolve) => { releaseFirstInFlight = resolve; });
+          }
+          return Promise.resolve({
+            version: 1,
+            interfaces: [{ mac: 'A4:83:E7:12:34:56', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+            remotePowerEnabled: false,
+          });
+        },
+      });
+      const freshReader = createWolRegistryStore({ getUserDataDir: () => wolTempDir });
+      await bgWol.syncOnlinePeers([
+        { deviceId: 'self-mac', online: true, platform: 'darwin', remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+        { deviceId: 'target-existing', online: true, platform: 'win32', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+      ]);
+      expect(freshReader.getDevice('global:user-1', 'target-existing')).not.toBeNull();
+
+      const inFlightFirst = bgWol.syncOnlinePeers([
+        { deviceId: 'self-mac', online: true, platform: 'darwin', remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+        { deviceId: 'target-existing', online: true, platform: 'win32', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+        { deviceId: 'peer-first-inflight', online: true, platform: 'win32', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+      ]);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      let resolveOldIpc!: (value: unknown) => void;
+      let bgSeq = 0;
+      let bgPromise: Promise<boolean> | null = null;
+      const ipcListedAfterBg: unknown[] = [];
+      const depsRace = makeDeps({
+        beginControllerDisplayNameDirectoryRefresh: () => ++bgSeq,
+        isLatestControllerDisplayNameDirectoryRefresh: (seq) => seq === bgSeq,
+        waitForNewerControllerDisplayNameDirectoryRefresh: async () => { await bgPromise; },
+        apiFetch: vi.fn(
+          () => new Promise((resolve) => { resolveOldIpc = resolve; }),
+        ) as unknown as DeviceLinkIpcDeps['apiFetch'],
+        onDevicesListed: (devices) => {
+          ipcListedAfterBg.push(devices);
+          void bgWol.syncOnlinePeers(devices);
+        },
+      });
+      const oldIpcPromise = handleListDevices(depsRace);
+
+      const bgRefreshSeq = ++bgSeq;
+      bgPromise = runAuthoritativeBackgroundDirectoryRefresh({
+        fetchDirectory: async (): Promise<{
+          devices: Array<{ deviceId: string; online?: boolean; platform?: string | null; remoteControlEnabled?: boolean }>;
+        }> => ({ devices: [] }),
+        getOwnerScope: () => 'directory-owner-a:0',
+        isGenerationStale: () => false,
+        isSuperseded: () => bgRefreshSeq !== bgSeq,
+        isLinkOnline: () => true,
+        onAuthoritativeResult: (result) => {
+          void bgWol.syncOnlinePeers({
+            authoritative: true,
+            devices: (result.devices ?? []).map((d) => ({
+              deviceId: d.deviceId,
+              online: d.online === true,
+              platform: d.platform ?? null,
+              remoteControlEnabled: d.remoteControlEnabled === true,
+              remoteControlExplicitlyDisabled: d.online === true && d.remoteControlEnabled === false,
+              controlEnabled: true,
+              isSelf: d.deviceId === 'self-mac',
+            })),
+          });
+        },
+      });
+      expect(await bgPromise).toBe(true);
+      expect(freshReader.getDevice('global:user-1', 'target-existing')).toBeNull();
+
+      resolveOldIpc({
+        devices: [
+          { deviceId: 'self-mac', name: 'Self', platform: 'darwin', online: true, remoteControlEnabled: true, isSelf: true },
+          { deviceId: 'target-existing', name: 'Existing', platform: 'win32', online: true, remoteControlEnabled: true, isSelf: false },
+          { deviceId: 'peer-first-inflight', name: 'First', platform: 'win32', online: true, remoteControlEnabled: true, isSelf: false },
+        ],
+      });
+      await oldIpcPromise;
+      releaseFirstInFlight({
+        version: 1,
+        interfaces: [{ mac: 'A4:83:E7:12:34:99', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+        remotePowerEnabled: false,
+      });
+      await inFlightFirst;
+
+      expect(ipcListedAfterBg).toHaveLength(0);
+      expect(freshReader.getDevice('global:user-1', 'target-existing')).toBeNull();
+      expect(freshReader.getDevice('global:user-1', 'peer-first-inflight')).toBeNull();
+
+      const {
+        applyControllerPresenceDirectorySnapshot,
+        createControllerPresenceFreshnessTracker,
+        markControllerPresenceFresh,
+        resolveWolExplicitlyDisabledOnline,
+      } = await import('../device-link/controllerPresenceDirectory.js');
+
+      await bgWol.syncOnlinePeers([
+        { deviceId: 'self-mac', online: true, platform: 'darwin', remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+        { deviceId: 'target-fresh', online: true, platform: 'win32', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+      ]);
+      expect(freshReader.getDevice('global:user-1', 'target-fresh')).not.toBeNull();
+
+      const freshness = createControllerPresenceFreshnessTracker();
+      const presenceRequestEpoch = freshness.epoch;
+      const presenceState = new Map<string, { online: boolean; available: boolean; disabled: boolean }>();
+      type BgRow = { deviceId: string; online?: boolean; platform?: string | null; remoteControlEnabled?: boolean };
+      let resolveStaleBg!: (value: { devices?: BgRow[] }) => void;
+
+      const staleBgPromise = runAuthoritativeBackgroundDirectoryRefresh({
+        fetchDirectory: () => new Promise<{ devices?: BgRow[] }>((resolve) => { resolveStaleBg = resolve; }),
+        getOwnerScope: () => 'directory-owner-a:0',
+        isGenerationStale: () => false,
+        isSuperseded: () => false,
+        isLinkOnline: () => true,
+        onAuthoritativeResult: (result, hasDeviceList) => {
+          const appliedEvidence = new Map<string, { online: boolean; enabled?: boolean }>();
+          applyControllerPresenceDirectorySnapshot({
+            devices: result.devices ?? [],
+            requestEpoch: presenceRequestEpoch,
+            selfDeviceId: 'self-mac',
+            freshness,
+            getOnline: (id) => presenceState.get(id)?.online,
+            setOnline: (id, online) => {
+              const prev = presenceState.get(id) ?? { online, available: online, disabled: false };
+              presenceState.set(id, { ...prev, online });
+            },
+            forgetOnline: (id) => { presenceState.delete(id); },
+            setPlatform: () => {},
+            setName: () => {},
+            shouldNotifyPeerOnline: () => false,
+            onPeerBecameOnline: () => {},
+            onPeerControlEvidence: (id, ev) => { appliedEvidence.set(id, ev); },
+          });
+          if (!hasDeviceList || !Array.isArray(result.devices)) return;
+          const wolDevices = result.devices.map((d) => {
+            const presenceFresh = (freshness.epochByDevice.get(d.deviceId) ?? 0) > presenceRequestEpoch;
+            const current = presenceState.get(d.deviceId);
+            const evidence = appliedEvidence.get(d.deviceId);
+            return {
+              deviceId: d.deviceId,
+              online: presenceFresh ? current?.online === true : evidence ? evidence.online : d.online === true,
+              platform: d.platform ?? null,
+              remoteControlEnabled: presenceFresh
+                ? current?.online === true && current?.available === true && current?.disabled !== true
+                : evidence
+                  ? evidence.online && evidence.enabled === true
+                  : d.remoteControlEnabled === true,
+              remoteControlExplicitlyDisabled: resolveWolExplicitlyDisabledOnline({
+                authoritative: true,
+                presenceFresh,
+                current,
+                evidence,
+                deviceOnline: d.online === true,
+                deviceRemoteControlEnabled: d.remoteControlEnabled,
+              }),
+              controlEnabled: true,
+              isSelf: d.deviceId === 'self-mac',
+            };
+          });
+          void bgWol.syncOnlinePeers({ devices: wolDevices, authoritative: true });
+        },
+      });
+
+      markControllerPresenceFresh(freshness, 'target-fresh');
+      presenceState.set('target-fresh', { online: true, available: true, disabled: false });
+
+      resolveStaleBg({
+        devices: [
+          { deviceId: 'self-mac', online: true, platform: 'darwin', remoteControlEnabled: true },
+          { deviceId: 'target-fresh', online: true, platform: 'win32', remoteControlEnabled: false },
+        ],
+      });
+      await staleBgPromise;
+      expect(freshReader.getDevice('global:user-1', 'target-fresh')).not.toBeNull();
+
+      for (const malformed of [{} as { devices?: never[] }, { devices: 'invalid' as unknown as never[] }]) {
+        await runAuthoritativeBackgroundDirectoryRefresh({
+          fetchDirectory: async () => malformed,
+          getOwnerScope: () => 'directory-owner-a:0',
+          isGenerationStale: () => false,
+          isSuperseded: () => false,
+          isLinkOnline: () => true,
+          onAuthoritativeResult: (result, hasDeviceList) => {
+            if (!hasDeviceList || !Array.isArray(result.devices)) return;
+            void bgWol.syncOnlinePeers({ devices: [], authoritative: true });
+          },
+        });
+        expect(freshReader.getDevice('global:user-1', 'target-fresh')).not.toBeNull();
+      }
+
+      await runAuthoritativeBackgroundDirectoryRefresh({
+        fetchDirectory: async () => ({ devices: [] as Array<{ deviceId: string }> }),
+        getOwnerScope: () => 'directory-owner-a:0',
+        isGenerationStale: () => false,
+        isSuperseded: () => false,
+        isLinkOnline: () => true,
+        onAuthoritativeResult: (result, hasDeviceList) => {
+          if (!hasDeviceList || !Array.isArray(result.devices)) return;
+          void bgWol.syncOnlinePeers({ devices: [], authoritative: true });
+        },
+      });
+      expect(freshReader.getDevice('global:user-1', 'target-fresh')).toBeNull();
+    } finally {
+      fsMod.rmSync(wolTempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves sleeping WOL profiles across self-hosted relay and encryptedOnly subsets while applying explicit per-device disables', async () => {
+    const fsMod = await import('node:fs');
+    const osMod = await import('node:os');
+    const pathMod = await import('node:path');
+    const { createWolRegistryStore } = await import('../device-link/wolRegistryStore.js');
+    const { createWolService } = await import('../device-link/wolServiceCore.js');
+    const wolTempDir = fsMod.mkdtempSync(pathMod.join(osMod.tmpdir(), 'cindy-ipc-wol-relay-scope-'));
+    try {
+      const seedStore = createWolRegistryStore({ getUserDataDir: () => wolTempDir });
+      seedStore.upsertDevice('global:user-1', 'sleeping-official-pc', [
+        { mac: 'A4:83:E7:44:55:66', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+      ], undefined, { directoryScope: 'official' });
+      seedStore.upsertDevice('global:user-1', 'relay-peer-disabled', [
+        { mac: 'A4:83:E7:77:88:99', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+      ]);
+
+      let latestListResult: Awaited<ReturnType<typeof handleListDevices>> | null = null;
+      const wolService = createWolService({
+        readPeerLinkIdentity: () => null,
+        getUserDataDir: () => wolTempDir,
+        getAccountScope: () => 'global:user-1',
+        getSelfDeviceId: () => 'self-mac',
+        listAccountDevices: async () => (
+          latestListResult
+            ? readWolDirectorySnapshotForListResult(latestListResult)
+            : { devices: [], authoritative: false }
+        ),
+        isRemotePowerControlEnabled: () => false,
+        isControllerAuthorized: () => true,
+        isProfileProxyAuthorized: (id) => id === 'sleeping-official-pc',
+        invokePeerWol: async () => ({
+          version: 1,
+          interfaces: [],
+          remotePowerEnabled: false,
+        }),
+        readNetworkInterfaces: () => ({
+          en0: [{ address: '192.168.1.10', netmask: '255.255.255.0', family: 'IPv4', mac: '00:11:22:33:44:55', internal: false, cidr: '192.168.1.10/24' }],
+        }),
+      });
+      const freshReader = createWolRegistryStore({ getUserDataDir: () => wolTempDir });
+
+      __resetDeviceListCoalescingForTests();
+      setSelfHostedRelaySource(() => ({
+        relayId: 'private-lan', name: 'Private LAN', baseUrl: 'https://private-relay.example.invalid', role: 'member',
+        credential: 'test', deviceId: 'self-mac', signingSeed: 'test', ownerPublicKey: 'test',
+      }));
+      try {
+        const listedCalls: Array<{ accountAuthoritative?: boolean }> = [];
+        latestListResult = await handleListDevices(makeDeps({
+          apiFetch: vi.fn().mockResolvedValue({
+            devices: [
+              { deviceId: 'self-mac', name: 'Self', platform: 'darwin', appVersion: '1.0.0', lastSeenAt: '2026-04-17T00:00:00Z', online: true, busy: false, remoteControlEnabled: true, isSelf: true },
+              { deviceId: 'relay-peer-disabled', name: 'Relay Peer', platform: 'win32', appVersion: '1.0.0', lastSeenAt: '2026-04-17T00:00:00Z', online: true, busy: false, remoteControlEnabled: false, isSelf: false },
+            ],
+          }),
+          onDevicesListed: (devices, meta) => {
+            listedCalls.push({ accountAuthoritative: meta?.accountAuthoritative });
+            void wolService.syncOnlinePeers({
+              devices,
+              authoritative: meta?.accountAuthoritative === true,
+              ...(meta?.directoryScope ? { directoryScope: meta.directoryScope } : {}),
+            });
+          },
+        }));
+        expect(listedCalls).toEqual([{ accountAuthoritative: false }]);
+        expect(readWolDirectorySnapshotForListResult(latestListResult).authoritative).toBe(false);
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(freshReader.getDevice('global:user-1', 'sleeping-official-pc')).not.toBeNull();
+        expect(freshReader.getDevice('global:user-1', 'relay-peer-disabled')).toBeNull();
+        await expect(
+          wolService.handleRemoteRequest({ version: 1, op: 'profile' }, 'sleeping-official-pc'),
+        ).rejects.toThrow('[WOL_UNAVAILABLE]');
+      } finally {
+        setSelfHostedRelaySource(null);
+      }
+
+      __resetDeviceListCoalescingForTests();
+      let encryptedMeta: { accountAuthoritative: boolean; directoryScope?: string } | undefined;
+      latestListResult = await handleListDevices(makeDeps({
+        apiFetch: vi.fn().mockResolvedValue({
+          encryptedOnly: true,
+          devices: [
+            { deviceId: 'self-mac', name: 'Self', platform: 'darwin', appVersion: '1.0.0', lastSeenAt: '2026-04-17T00:00:00Z', online: true, busy: false, remoteControlEnabled: true, isSelf: true },
+          ],
+        }),
+        onDevicesListed: (devices, meta) => {
+          encryptedMeta = meta;
+          void wolService.syncOnlinePeers({
+            devices,
+            authoritative: meta?.accountAuthoritative === true,
+            ...(meta?.directoryScope ? { directoryScope: meta.directoryScope } : {}),
+          });
+        },
+      }));
+      expect(encryptedMeta).toEqual({ accountAuthoritative: false });
+      expect(readWolDirectorySnapshotForListResult(latestListResult).authoritative).toBe(false);
+      await Promise.resolve();
+      expect(freshReader.getDevice('global:user-1', 'sleeping-official-pc')).not.toBeNull();
+
+      __resetDeviceListCoalescingForTests();
+      let officialMeta: { accountAuthoritative: boolean; directoryScope?: string } | undefined;
+      latestListResult = await handleListDevices(makeDeps({
+        apiFetch: vi.fn().mockResolvedValue({
+          devices: [
+            { deviceId: 'self-mac', name: 'Self', platform: 'darwin', appVersion: '1.0.0', lastSeenAt: '2026-04-17T00:00:00Z', online: true, busy: false, remoteControlEnabled: true, isSelf: true },
+          ],
+        }),
+        onDevicesListed: (devices, meta) => {
+          officialMeta = meta;
+          void wolService.syncOnlinePeers({
+            devices,
+            authoritative: meta?.accountAuthoritative === true,
+            ...(meta?.directoryScope ? { directoryScope: meta.directoryScope } : {}),
+          });
+        },
+      }));
+      expect(officialMeta).toEqual({ accountAuthoritative: true, directoryScope: 'official' });
+      expect(readWolDirectorySnapshotForListResult(latestListResult).authoritative).toBe(true);
+      await Promise.resolve();
+      expect(freshReader.getDevice('global:user-1', 'sleeping-official-pc')).toBeNull();
+    } finally {
+      fsMod.rmSync(wolTempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves self-hosted-only sleeping WOL profile across switching to official relay and back, and wakes it', async () => {
+    const fsMod = await import('node:fs');
+    const osMod = await import('node:os');
+    const pathMod = await import('node:path');
+    const { createWolRegistryStore } = await import('../device-link/wolRegistryStore.js');
+    const { createWolService } = await import('../device-link/wolServiceCore.js');
+    const wolTempDir = fsMod.mkdtempSync(pathMod.join(osMod.tmpdir(), 'cindy-ipc-wol-roundtrip-'));
+    try {
+      let latestListResult: Awaited<ReturnType<typeof handleListDevices>> | null = null;
+      const sentPackets: Array<{ broadcast: string; port: number; bytes: number }> = [];
+      const wolService = createWolService({
+        readPeerLinkIdentity: () => null,
+        getUserDataDir: () => wolTempDir,
+        getAccountScope: () => 'global:user-1',
+        getSelfDeviceId: () => 'self-mac',
+        listAccountDevices: async () => (
+          latestListResult
+            ? readWolDirectorySnapshotForListResult(latestListResult)
+            : { devices: [], authoritative: false }
+        ),
+        isRemotePowerControlEnabled: () => false,
+        isControllerAuthorized: () => true,
+        isProfileProxyAuthorized: () => true,
+        invokePeerWol: async (peerId, req) => {
+          if (peerId === 'self-hosted-only-pc' && req.op === 'profile') {
+            return {
+              version: 1,
+              interfaces: [{ mac: 'A4:83:E7:AA:BB:CC', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+              remotePowerEnabled: false,
+            };
+          }
+          throw new Error('unexpected invokePeerWol');
+        },
+        readNetworkInterfaces: () => ({
+          en0: [{ address: '192.168.1.10', netmask: '255.255.255.0', family: 'IPv4', mac: '00:11:22:33:44:55', internal: false, cidr: '192.168.1.10/24' }],
+        }),
+        sendUdpPacket: async (packet, broadcast, port, beforeSend) => {
+          beforeSend?.();
+          sentPackets.push({ broadcast, port, bytes: packet.length });
+        },
+      });
+      const freshReader = createWolRegistryStore({ getUserDataDir: () => wolTempDir });
+      const privateRelayConfig = {
+        relayId: 'private-office',
+        name: 'Private Office',
+        baseUrl: 'https://private-office.example.invalid',
+        role: 'member' as const,
+        credential: 'test',
+        deviceId: 'self-mac',
+        signingSeed: 'test',
+        ownerPublicKey: 'test',
+      };
+
+      const syncTasks: Array<Promise<void>> = [];
+      const runList = (devices: Array<Record<string, unknown>>) => handleListDevices(makeDeps({
+        apiFetch: vi.fn().mockResolvedValue({ devices }),
+        onDevicesListed: (wolDevices, meta) => {
+          syncTasks.push(wolService.syncOnlinePeers({
+            devices: wolDevices,
+            authoritative: meta?.accountAuthoritative === true,
+            ...(meta?.directoryScope ? { directoryScope: meta.directoryScope } : {}),
+          }));
+        },
+      }));
+
+      __resetDeviceListCoalescingForTests();
+      setSelfHostedRelaySource(() => privateRelayConfig);
+      try {
+        latestListResult = await runList([
+          { deviceId: 'self-mac', name: 'Self', platform: 'darwin', appVersion: '1.0.0', lastSeenAt: '2026-04-17T00:00:00Z', online: true, busy: false, remoteControlEnabled: true, isSelf: true },
+          { deviceId: 'self-hosted-only-pc', name: 'Office PC', platform: 'win32', appVersion: '1.0.0', lastSeenAt: '2026-04-17T00:00:00Z', online: true, busy: false, remoteControlEnabled: true, isSelf: false },
+        ]);
+        await Promise.all(syncTasks.splice(0));
+        const storedAfterCollect = freshReader.getDevice('global:user-1', 'self-hosted-only-pc');
+        expect(storedAfterCollect?.interfaces[0]?.mac).toBe('A4:83:E7:AA:BB:CC');
+        expect(storedAfterCollect?.directoryScopes?.[0]).toMatch(/^relay:/);
+      } finally {
+        setSelfHostedRelaySource(null);
+      }
+
+      __resetDeviceListCoalescingForTests();
+      latestListResult = await runList([
+        { deviceId: 'self-mac', name: 'Self', platform: 'darwin', appVersion: '1.0.0', lastSeenAt: '2026-04-17T00:00:00Z', online: true, busy: false, remoteControlEnabled: true, isSelf: true },
+      ]);
+      await Promise.all(syncTasks.splice(0));
+      expect(readWolDirectorySnapshotForListResult(latestListResult).authoritative).toBe(true);
+      expect(freshReader.getDevice('global:user-1', 'self-hosted-only-pc')).not.toBeNull();
+
+      __resetDeviceListCoalescingForTests();
+      setSelfHostedRelaySource(() => privateRelayConfig);
+      try {
+        latestListResult = await runList([
+          { deviceId: 'self-mac', name: 'Self', platform: 'darwin', appVersion: '1.0.0', lastSeenAt: '2026-04-17T00:00:00Z', online: true, busy: false, remoteControlEnabled: true, isSelf: true },
+          { deviceId: 'self-hosted-only-pc', name: 'Office PC', platform: 'win32', appVersion: '1.0.0', lastSeenAt: '2026-04-17T00:00:00Z', online: false, busy: false, remoteControlEnabled: true, isSelf: false },
+        ]);
+        await Promise.all(syncTasks.splice(0));
+        const wakeReply = await wolService.executeLocalWake('self-hosted-only-pc', 'controller-ios');
+        expect(wakeReply.alreadyOnline).toBe(false);
+        expect(wakeReply.packetsSent).toBe(1);
+        expect(sentPackets).toEqual([{ broadcast: '192.168.1.255', port: 9, bytes: 102 }]);
+
+        __resetDeviceListCoalescingForTests();
+        latestListResult = await runList([
+          { deviceId: 'self-mac', name: 'Self', platform: 'darwin', appVersion: '1.0.0', lastSeenAt: '2026-04-17T00:00:00Z', online: true, busy: false, remoteControlEnabled: true, isSelf: true },
+        ]);
+        await Promise.all(syncTasks.splice(0));
+        expect(freshReader.getDevice('global:user-1', 'self-hosted-only-pc')).toBeNull();
+      } finally {
+        setSelfHostedRelaySource(null);
+      }
+    } finally {
+      fsMod.rmSync(wolTempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves absence error codes across Desktop onDevicesListed callback order and cancels wakes admitted by partial IPC snapshots', async () => {
+    const fsMod = await import('node:fs');
+    const osMod = await import('node:os');
+    const pathMod = await import('node:path');
+    const { createWolRegistryStore } = await import('../device-link/wolRegistryStore.js');
+    const { createWolService } = await import('../device-link/wolServiceCore.js');
+    const wolTempDir = fsMod.mkdtempSync(pathMod.join(osMod.tmpdir(), 'cindy-ipc-wol-callback-order-'));
+    try {
+      const seedStore = createWolRegistryStore({ getUserDataDir: () => wolTempDir });
+      seedStore.upsertDevice('global:user-1', 'target-pc', [
+        { mac: 'A4:83:E7:12:34:56', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+      ], undefined, { directoryScope: 'relay:other-private' });
+
+      let nextApiResponse: { devices: Array<Record<string, unknown>>; partial?: boolean } = { devices: [] };
+      let suspendNextUdp = false;
+      let markUdpEntered!: () => void;
+      const udpEntered = new Promise<void>((resolve) => {
+        markUdpEntered = resolve;
+      });
+      let releaseUdpSend!: () => void;
+      let packetsSent = 0;
+
+      const listViaDesktopIpc = async () => {
+        __resetDeviceListCoalescingForTests();
+        const listed = await handleListDevices(makeDeps({
+          apiFetch: vi.fn().mockResolvedValue(nextApiResponse),
+          onDevicesListed: (wolDevices, meta) => {
+            void wolService.syncOnlinePeers({
+              devices: wolDevices,
+              authoritative: meta?.accountAuthoritative === true,
+              ...(meta?.directoryScope ? { directoryScope: meta.directoryScope } : {}),
+            });
+          },
+        }));
+        return readWolDirectorySnapshotForListResult(listed);
+      };
+
+      const wolService = createWolService({
+        readPeerLinkIdentity: () => null,
+        getUserDataDir: () => wolTempDir,
+        getAccountScope: () => 'global:user-1',
+        getSelfDeviceId: () => 'self-mac',
+        listAccountDevices: listViaDesktopIpc,
+        isRemotePowerControlEnabled: () => false,
+        isControllerAuthorized: () => true,
+        isProfileProxyAuthorized: () => true,
+        invokePeerWol: async () => ({ version: 1, interfaces: [], remotePowerEnabled: false }),
+        readNetworkInterfaces: () => ({
+          en0: [{ address: '192.168.1.10', netmask: '255.255.255.0', family: 'IPv4', mac: '00:11:22:33:44:55', internal: false, cidr: '192.168.1.10/24' }],
+        }),
+        sendUdpPacket: async (_packet, _broadcast, _port, beforeSend) => {
+          if (suspendNextUdp) {
+            suspendNextUdp = false;
+            markUdpEntered();
+            await new Promise<void>((resolve) => {
+              releaseUdpSend = resolve;
+            });
+          }
+          beforeSend?.();
+          packetsSent += 1;
+        },
+      });
+
+      nextApiResponse = { devices: [] };
+      await expect(
+        wolService.executeLocalWake('target-pc', 'controller-ios'),
+      ).rejects.toThrow('[WOL_TARGET_NOT_REGISTERED]');
+
+      setSelfHostedRelaySource(() => ({
+        relayId: 'private-empty',
+        name: 'Private Empty',
+        baseUrl: 'https://private-empty.example.invalid',
+        role: 'member',
+        credential: 'test',
+        deviceId: 'self-mac',
+        signingSeed: 'test',
+        ownerPublicKey: 'test',
+      }));
+      try {
+        nextApiResponse = { devices: [] };
+        await expect(
+          wolService.executeLocalWake('target-pc', 'controller-ios'),
+        ).rejects.toThrow('[WOL_UNAVAILABLE]');
+      } finally {
+        setSelfHostedRelaySource(null);
+      }
+
+      nextApiResponse = {
+        partial: true,
+        devices: [
+          { deviceId: 'self-mac', name: 'Self', platform: 'darwin', appVersion: '1.0.0', lastSeenAt: '2026-04-17T00:00:00Z', online: true, busy: false, remoteControlEnabled: true, isSelf: true },
+          { deviceId: 'target-pc', name: 'Target PC', platform: 'win32', appVersion: '1.0.0', lastSeenAt: '2026-04-17T00:00:00Z', online: false, busy: false, remoteControlEnabled: true, isSelf: false },
+        ],
+      };
+      suspendNextUdp = true;
+      const wakeFromPartial = wolService.executeLocalWake('target-pc', 'controller-ios');
+      await udpEntered;
+
+      nextApiResponse = { devices: [] };
+      const completeOfficialSnapshot = await listViaDesktopIpc();
+      expect(completeOfficialSnapshot.authoritative).toBe(true);
+      expect(seedStore.getDevice('global:user-1', 'target-pc')?.directoryScopes).toEqual(['relay:other-private']);
+
+      releaseUdpSend();
+      await expect(wakeFromPartial).rejects.toThrow('[WOL_TARGET_UNKNOWN]');
+      expect(packetsSent).toBe(0);
+    } finally {
+      fsMod.rmSync(wolTempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('handleInvoke + handleCloseLink: forwards closeToken and rejects stale optionalReadProbe follower across closeEpoch', async () => {
+    let closeEpoch = 0;
+    const closeLink = vi.fn((_deviceId: string, _closeToken?: string) => ++closeEpoch);
+    const invoke = vi.fn(async (_deviceId: string, _channel: string, _args: unknown[], opts?: { preSend?: () => void }) => {
+      opts?.preSend?.();
+      return { ok: true as const, result: { epoch: closeEpoch } };
+    });
+    const { createOptionalReadProbeFence } = await import('../device-link/optionalReadProbeFence');
+    const fence = createOptionalReadProbeFence(() => closeEpoch);
+    const deps = makeDeps({
+      closeLink,
+      invoke,
+      getCloseEpoch: () => closeEpoch,
+      admitOptionalReadProbe: (deviceId, scheduling) => fence.admit(1, deviceId, scheduling),
+    });
+
+    await expect(
+      handleInvoke(deps, 'peer-1', 'local-db:history:query', [], {
+        optionalReadProbe: { token: 'win-b:1' },
+      }),
+    ).resolves.toEqual({ epoch: 0 });
+    expect(invoke).toHaveBeenCalledTimes(1);
+
+    expect(handleCloseLink(deps, 'peer-1', 'win-a:c:1')).toEqual({ ok: true, closeEpoch: 1 });
+    expect(closeLink).toHaveBeenCalledWith('peer-1', 'win-a:c:1');
+
+    await expect(
+      handleInvoke(deps, 'peer-1', 'local-db:history:query', [], {
+        optionalReadProbe: { followToken: 'win-b:1' },
+      }),
+    ).rejects.toThrow('[DEVICE_LINK_NOT_CONNECTED]');
+    expect(invoke).toHaveBeenCalledTimes(1);
   });
 });

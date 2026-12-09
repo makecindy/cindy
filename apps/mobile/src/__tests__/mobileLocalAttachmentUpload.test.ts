@@ -1,6 +1,10 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { i18n } from '@/i18n';
 import {
+  MOBILE_IMAGE_PREPROCESS_MAX_BYTES,
+  preprocessMobileImageForUpload,
+} from '@/session/mobileImagePreprocess';
+import {
   createMobileLocalAttachmentUploadController,
   isCameraUnavailableOnSimulator,
   type MobileLocalAttachmentUploadCandidate,
@@ -9,7 +13,6 @@ import {
 } from '@/session/mobileLocalAttachmentUpload';
 import type { RemoteSerializedAttachment } from '@/session/types';
 
-// 文案已 i18n 化;固定 zh-CN 让字面量断言与语言环境解耦(全局 mock 默认 en-US)。
 beforeAll(async () => {
   await i18n.changeLanguage('zh-CN');
 });
@@ -37,7 +40,6 @@ function attachmentFor(name: string): RemoteSerializedAttachment {
   };
 }
 
-/** 可手动放行的上传闸门:模拟 in-flight 上传。 */
 function gatedUpload() {
   const gates = new Map<string, { resolve: () => void; reject: (err: Error) => void }>();
   const upload: MobileLocalAttachmentUploadDeps['upload'] = (c) => new Promise((resolve, reject) => {
@@ -95,7 +97,6 @@ describe('isCameraUnavailableOnSimulator', () => {
     )).toBe(false);
     expect(isCameraUnavailableOnSimulator('ios', null)).toBe(false);
     expect(isCameraUnavailableOnSimulator('ios', undefined)).toBe(false);
-    // Android 模拟器有虚拟相机,不拦。
     expect(isCameraUnavailableOnSimulator('android', '/data/user/0/com.xd.lizcn/files/')).toBe(false);
   });
 });
@@ -202,7 +203,6 @@ describe('createMobileLocalAttachmentUploadController', () => {
       const { deps, uploaded, failed } = makeDeps({ upload: gate.upload });
       const controller = createMobileLocalAttachmentUploadController(deps);
       controller.enqueue([candidate('a.jpg')], { token: 't' });
-      // 传输层自己按无进度判超时;这里跨过多个 180 秒窗口仍在上传。
       await vi.advanceTimersByTimeAsync(600_000);
       expect(gate.inFlight()).toEqual(['a.jpg']);
       expect(failed).toEqual([]);
@@ -237,7 +237,6 @@ describe('createMobileLocalAttachmentUploadController', () => {
     const { deps, pendingSnapshots, uploaded } = makeDeps();
     const controller = createMobileLocalAttachmentUploadController(deps);
     controller.enqueue([candidate('a.jpg')], { token: 't' });
-    // 同步即入 pending(乐观托盘的关键)。
     expect(pendingSnapshots[0]).toHaveLength(1);
     expect(pendingSnapshots[0]?.[0]?.previewUri).toBe('file:///tmp/a.jpg');
     expect(pendingSnapshots[0]?.[0]?.kind).toBe('image');
@@ -245,7 +244,6 @@ describe('createMobileLocalAttachmentUploadController', () => {
     await controller.waitForIdle();
     expect(uploaded).toHaveLength(1);
     expect(uploaded[0]?.candidate.uri).toBe('file:///tmp/a.jpg');
-    // preprocess 未改址(fake 原样返回)→ uploadedUri 即 candidate.uri。
     expect(uploaded[0]?.uploadedUri).toBe('file:///tmp/a.jpg');
     expect(controller.hasPending()).toBe(false);
     expect(pendingSnapshots.at(-1)).toHaveLength(0);
@@ -264,15 +262,10 @@ describe('createMobileLocalAttachmentUploadController', () => {
     controller.enqueue([candidate('a.jpg')], { token: 't' });
     await controller.waitForIdle();
     expect(uploaded).toHaveLength(1);
-    // candidate 保持原图(托盘预览映射用),uploadedUri 是实际 PUT 的降采样产物
-    // (发送后气泡的本地缩略兜底用它)。
     expect(uploaded[0]?.candidate.uri).toBe('file:///tmp/a.jpg');
     expect(uploaded[0]?.uploadedUri).toBe('file:///tmp/downsampled.jpg');
   });
 
-  // Regression: the picker returns a tiny thumbnail before resolving the original.
-  // Existing tests only checked onUploaded; unit coverage must observe the preview
-  // while preprocessing/PUT are still pending, and after failure recycles that file.
   it('upgrades the pending preview before upload and drops recycled originals on retry', async () => {
     const gate = gatedUpload();
     let finishResolve!: (value: { uri: string }) => void;
@@ -349,7 +342,6 @@ describe('createMobileLocalAttachmentUploadController', () => {
     const { deps, pendingSnapshots, discarded, failed } = makeDeps({ upload: uploadSpy });
     const controller = createMobileLocalAttachmentUploadController(deps);
 
-    // 场景 1:token 还在网络 refresh 时取消 → 检查点 1 短路,换址/降采样/PUT 全部不发生。
     let releaseToken!: (token: string | null) => void;
     const tokenPromise = new Promise<string | null>((resolve) => { releaseToken = resolve; });
     controller.enqueue([candidate('cancel-in-token-wait.jpg')], { token: tokenPromise });
@@ -359,7 +351,6 @@ describe('createMobileLocalAttachmentUploadController', () => {
     await flush();
     expect(uploadSpy).not.toHaveBeenCalled();
 
-    // 场景 2:相册换址 / HEIC 转码(resolve 钩子)期间取消 → 检查点 2 在 PUT 前短路。
     let releaseResolve!: () => void;
     const resolveGate = new Promise<void>((resolve) => { releaseResolve = resolve; });
     controller.enqueue([{
@@ -375,7 +366,6 @@ describe('createMobileLocalAttachmentUploadController', () => {
     await controller.waitForIdle();
     await flush();
     expect(uploadSpy).not.toHaveBeenCalled();
-    // 两个场景都没有已上传对象,自然也没有回收动作;取消的任务不算失败。
     expect(discarded).toHaveLength(0);
     expect(failed).toHaveLength(0);
   });
@@ -388,7 +378,6 @@ describe('createMobileLocalAttachmentUploadController', () => {
     await flush();
     expect(gate.inFlight()).toEqual(['slow.jpg']);
 
-    // 先发起等待(send() 的姿势:outcome promise 已被 Promise.all 快照),再点 X。
     let idleSettled = false;
     const idle = controller.waitForIdle().then((result) => {
       idleSettled = true;
@@ -397,9 +386,8 @@ describe('createMobileLocalAttachmentUploadController', () => {
     await flush();
     expect(idleSettled).toBe(false);
     controller.remove(pendingSnapshots.at(-1)![0]!.localId);
-    const { failedCount } = await idle; // 不 release gate:等待必须由 remove 解除
+    const { failedCount } = await idle;
     expect(failedCount).toBe(0);
-    // 底层上传随后自行完成:照常回收,不回调宿主。
     gate.release('slow.jpg');
     await flush();
     expect(uploaded).toHaveLength(0);
@@ -410,16 +398,13 @@ describe('createMobileLocalAttachmentUploadController', () => {
     const gate = gatedUpload();
     const { deps, pendingSnapshots, uploaded, discarded } = makeDeps({ upload: gate.upload });
     const controller = createMobileLocalAttachmentUploadController(deps);
-    // 并发上限 2:a/b 在途,c 排队。
     controller.enqueue([candidate('a.jpg'), candidate('b.jpg'), candidate('c.jpg')], { token: 't' });
     await flush();
     expect(gate.inFlight()).toEqual(['a.jpg', 'b.jpg']);
 
     controller.removeAll();
-    // 托盘立即清空,排队中的 c 不再开跑。
     expect(pendingSnapshots.at(-1)).toHaveLength(0);
     expect(controller.hasPending()).toBe(false);
-    // 在途的 a/b 完成后走回收,不回调 onUploaded(不混进新电脑草稿)。
     gate.release('a.jpg');
     gate.release('b.jpg');
     await controller.waitForIdle();
@@ -428,7 +413,6 @@ describe('createMobileLocalAttachmentUploadController', () => {
     expect(discarded.map((item) => item.name)).toEqual(['a.jpg', 'b.jpg']);
     expect(gate.inFlight()).toEqual([]);
 
-    // 与 dispose 不同:removeAll 后 controller 继续可用,新批次照常上传。
     controller.enqueue([candidate('d.jpg')], { token: 't' });
     await flush();
     gate.release('d.jpg');
@@ -448,7 +432,6 @@ describe('createMobileLocalAttachmentUploadController', () => {
     let releaseToken!: (token: string | null) => void;
     const tokenPromise = new Promise<string | null>((resolve) => { releaseToken = resolve; });
     controller.enqueue([candidate('pasted.jpg')], { token: tokenPromise });
-    // token 还在网络 refresh:任务已同步可见——此刻 send() 的 waitForIdle 不会空转放行。
     expect(pendingSnapshots[0]).toHaveLength(1);
     expect(controller.hasPending()).toBe(true);
     await flush();
@@ -573,11 +556,9 @@ describe('createMobileLocalAttachmentUploadController', () => {
     controller.enqueue([candidate('a.jpg')], { token: 't' });
     await flush();
     controller.remove(pendingSnapshots[0]![0]!.localId);
-    // 闸门未放行(上传仍在途),waitForIdle 必须已经不等它。
     const { failedCount } = await controller.waitForIdle();
     expect(failedCount).toBe(0);
     expect(gate.inFlight()).toEqual(['a.jpg']);
-    // 收尾放行,确认回收仍然发生。
     gate.release('a.jpg');
     await flush();
     expect(discarded.map((a) => a.name)).toEqual(['a.jpg']);
@@ -655,19 +636,15 @@ describe('pendingCount(附件槽位校验的同步真源,review P1)', () => {
     const { deps } = makeDeps({ upload: gate.upload });
     const controller = createMobileLocalAttachmentUploadController(deps);
 
-    // 入队的同一同步 tick 内即计入:标注信箱串行 drain 的下一条提交在
-    // microtask 恢复后立刻读取,必须已含前一条。
     controller.enqueue([candidate('a.jpg'), candidate('b.jpg')], { token: 'tok' });
     expect(controller.pendingCount()).toBe(2);
 
-    // 被 X 掉(in-flight 标 discarded)立即不再计入。
     await flush();
     const pendingIds = [...gate.inFlight()];
     expect(pendingIds).toHaveLength(2);
     controller.remove('local-attachment-upload-1');
     expect(controller.pendingCount()).toBe(1);
 
-    // 上传完成后归零。
     gate.release('a.jpg');
     gate.release('b.jpg');
     await flush();
@@ -685,12 +662,11 @@ describe('failed-state retry(弱网失败卡保留与重试)', () => {
     const idle = await controller.waitForIdle();
     expect(idle.failedCount).toBe(1);
     expect(failed).toHaveLength(1);
-    // 失败卡还在托盘(failed 标),没有静默消失
     const last = pendingSnapshots.at(-1);
     expect(last).toHaveLength(1);
     expect(last?.[0]?.failed).toBe(true);
     expect(controller.hasPending()).toBe(true);
-    expect(controller.pendingCount()).toBe(1); // 仍占附件槽位
+    expect(controller.pendingCount()).toBe(1);
   });
 
   it('retry:失败卡重新入队跑完整管线,成功后转正、托盘清空', async () => {
@@ -710,7 +686,6 @@ describe('failed-state retry(弱网失败卡保留与重试)', () => {
     expect(failedCard?.failed).toBe(true);
 
     controller.retry(failedCard!.localId, { token: 't2' });
-    // 重试立即回到上传中(failed 标清除)
     expect(pendingSnapshots.at(-1)?.[0]?.failed).toBeUndefined();
     const idle = await controller.waitForIdle();
     expect(idle.failedCount).toBe(0);
@@ -737,12 +712,11 @@ describe('failed-state retry(弱网失败卡保留与重试)', () => {
     const controller = createMobileLocalAttachmentUploadController(deps);
     controller.enqueue([candidate('a.jpg')], { token: 't' });
     await flush();
-    // in-flight 任务 retry 应 no-op(不重置状态、不重复入队)
     controller.retry('local-attachment-upload-1', { token: 't2' });
     expect(controller.pendingCount()).toBe(1);
     gate.fail('a.jpg');
     await controller.waitForIdle();
-    expect(controller.pendingCount()).toBe(1); // 失败卡
+    expect(controller.pendingCount()).toBe(1);
     controller.removeAll();
     expect(controller.hasPending()).toBe(false);
   });
@@ -763,7 +737,7 @@ describe('failed-state retry(弱网失败卡保留与重试)', () => {
     controller.enqueue([candidate('b.jpg'), candidate('c.jpg')], { token: 't' });
     const idle = await controller.waitForIdle();
     expect(uploaded.map((u) => u.attachment.name).sort()).toEqual(['b.jpg', 'c.jpg']);
-    expect(idle.failedCount).toBe(1); // a.jpg 的失败卡仍在
+    expect(idle.failedCount).toBe(1);
   });
 });
 
@@ -788,13 +762,11 @@ describe('claim(划归乐观消息)', () => {
       name: 'a.jpg',
     }]);
     controller.claim(claimable.map((task) => task.localId));
-    // 托盘同步清空,限额与发送等待不再计入。
     expect(pendingSnapshots.at(-1)).toHaveLength(0);
     expect(controller.pendingCount()).toBe(0);
     expect(controller.hasPending()).toBe(false);
     const idle = await controller.waitForIdle();
     expect(idle.failedCount).toBe(0);
-    // 任务本身照跑,完成后带 localId 回调。
     gate.release('a.jpg');
     await flush();
     expect(uploaded).toHaveLength(1);
@@ -813,11 +785,9 @@ describe('claim(划归乐观消息)', () => {
     gate.fail('a.jpg');
     await flush();
     expect(failedIds).toEqual(['local-attachment-upload-1']);
-    // composer 域的发送等待不受 claimed 失败卡影响。
     const idle = await controller.waitForIdle();
     expect(idle.failedCount).toBe(0);
     expect(controller.claimableTasks()).toEqual([]);
-    // outbox 条目重试:同一 localId 重跑完整管线。
     controller.retry('local-attachment-upload-1', { token: 't2' });
     await flush();
     gate.release('a.jpg');
@@ -833,8 +803,6 @@ describe('claim(划归乐观消息)', () => {
   });
 
   it('unclaim 把在途任务交还托盘:继续跑、重回限额、产物回落 composer', async () => {
-    // 创建失败把待发消息交还输入框时走这条路:取消重传是错的(用户已经等过一次上传,
-    // 粘贴来源的本地文件此时可能已被回收,连重选都做不到,review P1)。
     const gate = gatedUpload();
     const { deps, pendingSnapshots, uploaded, discarded } = makeDeps({ upload: gate.upload });
     const controller = createMobileLocalAttachmentUploadController(deps);
@@ -844,11 +812,9 @@ describe('claim(划归乐观消息)', () => {
     expect(controller.pendingCount()).toBe(0);
 
     controller.unclaim(['local-attachment-upload-1']);
-    // 回到托盘:重新出现在 pending 列表、重新占限额、waitForIdle 重新等它。
     expect(pendingSnapshots.at(-1)?.map((item) => item.localId)).toEqual(['local-attachment-upload-1']);
     expect(controller.pendingCount()).toBe(1);
     expect(controller.claimableTasks().map((task) => task.localId)).toEqual(['local-attachment-upload-1']);
-    // 上传没有被取消:放行后照常产出,且中转对象没有被回收。
     gate.release('a.jpg');
     await flush();
     expect(uploaded).toHaveLength(1);
@@ -867,7 +833,6 @@ describe('claim(划归乐观消息)', () => {
     expect(controller.claimableTasks()).toEqual([]);
 
     controller.unclaim(['local-attachment-upload-1']);
-    // 失败卡回到托盘,带 failed 标(渲染成可 retry / X 的卡)。
     expect(pendingSnapshots.at(-1)?.map((item) => ({ id: item.localId, failed: item.failed })))
       .toEqual([{ id: 'local-attachment-upload-1', failed: true }]);
     expect(controller.claimableTasks()).toEqual([{
@@ -880,7 +845,6 @@ describe('claim(划归乐观消息)', () => {
 
     const snapshotCount = pendingSnapshots.length;
     expect(() => controller.unclaim(['local-attachment-upload-1', 'nope'])).not.toThrow();
-    // 已在托盘 / 不存在的任务不产生多余通知。
     expect(pendingSnapshots).toHaveLength(snapshotCount);
   });
 
@@ -894,7 +858,6 @@ describe('claim(划归乐观消息)', () => {
     await flush();
     controller.claim(['local-attachment-upload-1']);
     controller.removeAll();
-    // composer 域任务被丢弃,claimed 任务仍在跑。
     expect(controller.hasPending()).toBe(false);
     gate.release('claimed.jpg');
     gate.release('tray.jpg');
@@ -919,7 +882,6 @@ describe('in-flight 取消(abort 传递)', () => {
     expect(seenSignal?.aborted).toBe(false);
     controller.remove('local-attachment-upload-1');
     expect(seenSignal?.aborted).toBe(true);
-    // 被 abort 的传输随后 reject:任务应结算为 discarded(不产生失败回调)。
     gate.fail('a.jpg', new Error('附件上传已取消。'));
     const idle = await controller.waitForIdle();
     expect(idle.failedCount).toBe(0);
@@ -990,6 +952,35 @@ describe('in-flight 取消(abort 传递)', () => {
     expect(cleaned).toEqual([]);
     handoff.release(true);
   });
+  it('hands the finished picker slots to a legacy Plan send and retries only its failed photo', async () => {
+    const gate = gatedUpload();
+    const { deps, uploaded } = makeDeps({ upload: gate.upload });
+    const picker = createMobileLocalAttachmentUploadController(deps);
+    picker.enqueue([candidate('one.jpg'), candidate('two.jpg')], { token: 'current' });
+    const [one, two] = picker.claimableTasks();
+    const completion = vi.fn();
+    try {
+      const handoff = picker.beginHandoff();
+      await handoff.prepare();
+      const done = handoff.finishPickerUploads(completion);
+      await flush();
+      gate.release('one.jpg');
+      await flush();
+      expect(completion.mock.calls).toEqual([[one!.localId, 'uploaded']]);
+      gate.fail('two.jpg');
+      await done;
+      expect(completion).toHaveBeenCalledWith(two!.localId, 'failed');
+      expect(picker.claimableTasks()).toMatchObject([{ name: 'two.jpg', failed: true }]);
+      picker.retry(two!.localId, { token: 'fresh' });
+      const retry = picker.beginHandoff();
+      await retry.prepare();
+      const retried = retry.finishPickerUploads(completion);
+      await flush();
+      gate.release('two.jpg');
+      await retried;
+      expect(uploaded.map(item => item.attachment.name)).toEqual(['one.jpg', 'two.jpg']);
+    } finally { picker.dispose(); }
+  });
   it('rolls back a handoff when persistence fails and lets the original upload reach the composer', async () => {
     const gate = gatedUpload();
     const { deps, uploaded } = makeDeps({ upload: gate.upload });
@@ -1039,7 +1030,7 @@ describe('onAbandoned(自生成输入文件的生命周期回收)', () => {
     controller.retry(failedCard!.localId, { token: 't2' });
     await controller.waitForIdle();
     expect(uploaded).toHaveLength(1);
-    expect(abandoned).not.toHaveBeenCalled(); // 成功走 onUploaded
+    expect(abandoned).not.toHaveBeenCalled();
 
     const second = vi.fn();
     const failing = makeDeps({ upload: () => Promise.reject(new Error('network down')) });
@@ -1077,17 +1068,17 @@ describe('onAbandoned(自生成输入文件的生命周期回收)', () => {
       { ...candidate('b.jpg'), onAbandoned: b },
       { ...candidate('c.jpg'), onAbandoned: c },
     ], { token: 't' });
-    await flush(); // a / b 开跑(并发 2),c 排队
+    await flush();
     controller.removeAll();
-    expect(c).toHaveBeenCalledTimes(1); // 排队中:立即回调
-    await flush(); // in-flight 的 a / b 在任务落定后回调
+    expect(c).toHaveBeenCalledTimes(1);
+    await flush();
     expect(a).toHaveBeenCalledTimes(1);
     expect(b).toHaveBeenCalledTimes(1);
     controller.enqueue([{ ...candidate('e.jpg'), onAbandoned: e }], { token: 't' });
     await flush();
     controller.dispose();
     await flush();
-    controller.removeAll(); // 重复放弃不会二次回调
+    controller.removeAll();
     await flush();
     const d = vi.fn();
     controller.enqueue([{ ...candidate('d.jpg'), onAbandoned: d }], { token: 't' });
@@ -1114,5 +1105,89 @@ describe('onAbandoned(自生成输入文件的生命周期回收)', () => {
     handoff.release(true);
     await flush();
     expect(committed).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('size 未知图片在 preprocess 前先 statSize', () => {
+  it.each([
+    {
+      label: '超过 30 MB 的 size=0 大图命中 OOM 熔断,不解码直接原样上传',
+      input: {
+        kind: 'image' as const,
+        uri: 'file:///tmp/huge.jpg',
+        name: 'huge.jpg',
+        mimeType: 'image/jpeg',
+        size: 0,
+        width: 4000,
+        height: 3000,
+      },
+      sourceBytes: MOBILE_IMAGE_PREPROCESS_MAX_BYTES + 1,
+      processedBytes: 500_000,
+      expectRunCalled: false,
+      expectedUploadUri: 'file:///tmp/huge.jpg',
+      expectedUploadSize: MOBILE_IMAGE_PREPROCESS_MAX_BYTES + 1,
+    },
+    {
+      label: '无宽高的 2 MB 粘贴图(size=0)按真实体积触发 JPEG 压缩',
+      input: {
+        kind: 'image' as const,
+        uri: 'file:///tmp/pasted.jpg',
+        name: 'pasted.jpg',
+        mimeType: 'image/jpeg',
+        size: 0,
+      },
+      sourceBytes: 2_000_000,
+      processedBytes: 300_000,
+      expectRunCalled: true,
+      expectedUploadUri: 'file:///tmp/processed.jpg',
+      expectedUploadSize: 300_000,
+    },
+    {
+      label: '缩边后体积反增的 size=0 PNG 回退原图而非上传更大产物',
+      input: {
+        kind: 'image' as const,
+        uri: 'file:///tmp/screen.png',
+        name: 'screen.png',
+        mimeType: 'image/png',
+        size: 0,
+        width: 3000,
+        height: 2000,
+      },
+      sourceBytes: 600_000,
+      processedBytes: 900_000,
+      expectRunCalled: true,
+      expectedUploadUri: 'file:///tmp/screen.png',
+      expectedUploadSize: 600_000,
+    },
+  ])('$label', async ({
+    input,
+    sourceBytes,
+    processedBytes,
+    expectRunCalled,
+    expectedUploadUri,
+    expectedUploadSize,
+  }) => {
+    const run = vi.fn(async () => ({ uri: 'file:///tmp/processed.jpg' }));
+    const sizes: Record<string, number> = {
+      [input.uri]: sourceBytes,
+      'file:///tmp/processed.jpg': processedBytes,
+    };
+    const statSize = vi.fn(async (uri: string) => sizes[uri] ?? 0);
+    const uploads: Array<{ uri: string; size: number }> = [];
+    const { deps } = makeDeps({
+      statSize,
+      preprocess: (img) => preprocessMobileImageForUpload(img, { run, statSize }),
+      upload: async (cand, fileUri) => {
+        uploads.push({ uri: fileUri, size: cand.size });
+        return attachmentFor(cand.name);
+      },
+    });
+    const controller = createMobileLocalAttachmentUploadController(deps);
+    controller.enqueue([input], { token: 't' });
+    const { failedCount } = await controller.waitForIdle();
+    expect(failedCount).toBe(0);
+    expect(run).toHaveBeenCalledTimes(expectRunCalled ? 1 : 0);
+    expect(uploads).toEqual([{ uri: expectedUploadUri, size: expectedUploadSize }]);
+    expect(statSize.mock.calls.filter(([uri]) => uri === input.uri)).toHaveLength(1);
   });
 });

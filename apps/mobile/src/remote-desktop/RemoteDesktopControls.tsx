@@ -6,7 +6,7 @@ import {
   ChevronDown,
   ChevronRight,
   Eye,
-  RotateCw,
+  Fullscreen,
   Volume2,
   PictureInPicture2,
   LogOut,
@@ -16,6 +16,7 @@ import {
 } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import type {
+  RemoteDesktopConnectionRoute,
   RemoteDesktopDisplay,
   RemoteDesktopVideoSettings,
   RemoteDesktopDisplayMode,
@@ -67,10 +68,6 @@ export function RemoteDesktopControls({
   onPage,
   device,
 }: {
-  /**
-   * A plugin live screen: fingers are always device touches, so there is no
-   * input mode; device buttons that do not fit the toolbar are listed here.
-   */
   device?: { buttons: RemoteDesktopDeviceButton[] };
   page: "controls" | "display" | "security";
   onPage(page: "controls" | "display" | "security"): void;
@@ -88,11 +85,9 @@ export function RemoteDesktopControls({
   onShowMouseButtons(value: boolean): void;
   onDisplay(id: string): void;
   presentation: {
-    canRotate: boolean;
     canPip: boolean;
     canAudio: boolean;
     enabled?: boolean;
-    onRotate(): void;
     onPip(): void;
   };
   video: {
@@ -101,8 +96,11 @@ export function RemoteDesktopControls({
     busy: boolean;
     modesSupported: boolean;
     displayGeometry?: string;
+    connectionRoute?: RemoteDesktopConnectionRoute;
+    turnAvailable?: boolean | null;
+    onConnectionRoute?(route: RemoteDesktopConnectionRoute): void;
     viewerDisplaySupported?: boolean;
-    viewerDisplayMatched?: boolean;
+    autoFitEnabled?: boolean;
     onFitDisplay?(): void;
     notice: string | null;
     onChange(settings: Partial<RemoteDesktopVideoSettings>): void;
@@ -143,10 +141,15 @@ export function RemoteDesktopControls({
       label: button.label,
     })),
     {
-      key: "rotate",
-      icon: RotateCw,
-      onPress: presentation.onRotate,
-      disabled: !presentation.canRotate,
+      key: "fitViewerDisplay",
+      icon: Fullscreen,
+      onPress: () => video.onFitDisplay?.(),
+      disabled:
+        !video.viewerDisplaySupported ||
+        !connected ||
+        !controlling ||
+        video.busy,
+      selected: video.autoFitEnabled,
     },
     {
       key: "sound",
@@ -271,9 +274,6 @@ export function RemoteDesktopControls({
             testID="remoteDesktop.inputHintSlot"
             style={{ overflow: "hidden" }}
           >
-            {/* Each hidden variant measures at the full available width. A flex
-                row reserves their maximum height before the selected text paints,
-                including translations and Dynamic Type, without JS measurement. */}
             <View
               pointerEvents="none"
               accessibilityElementsHidden
@@ -346,7 +346,11 @@ export function RemoteDesktopControls({
                 </Text>
               )}
             </View>
-            <ChevronRight size={iconSize.lg} strokeWidth={iconStroke.regular} color={colors.textTertiary} />
+            <ChevronRight
+              size={iconSize.lg}
+              strokeWidth={iconStroke.regular}
+              color={colors.textTertiary}
+            />
           </Pressable>
           {security && (
             <>
@@ -366,7 +370,11 @@ export function RemoteDesktopControls({
                 <Text style={[styles.rowTitle, styles.expand]}>
                   {t("remoteDesktop.security")}
                 </Text>
-                <ChevronRight size={iconSize.lg} strokeWidth={iconStroke.regular} color={colors.textTertiary} />
+                <ChevronRight
+                  size={iconSize.lg}
+                  strokeWidth={iconStroke.regular}
+                  color={colors.textTertiary}
+                />
               </Pressable>
             </>
           )}
@@ -571,7 +579,11 @@ const makeStyles = (colors: ThemeColors) =>
       borderRadius: radius.pill,
     },
     segment: { flex: 1, minHeight: 44, borderRadius: radius.pill },
-    hint: { color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
+    hint: {
+      color: colors.textSecondary,
+      fontSize: typeScale.footnote,
+      lineHeight: lineHeight.caption,
+    },
     group: {
       backgroundColor: colors.surfaceTranslucent,
       borderRadius: radius.container,
@@ -587,7 +599,11 @@ const makeStyles = (colors: ThemeColors) =>
       alignItems: "center",
       gap: spacing.sm,
     },
-    rowTitle: { color: colors.textPrimary, fontSize: typeScale.body, lineHeight: lineHeight.body },
+    rowTitle: {
+      color: colors.textPrimary,
+      fontSize: typeScale.body,
+      lineHeight: lineHeight.body,
+    },
     expand: { flex: 1 },
     divider: {
       height: StyleSheet.hairlineWidth,
@@ -612,7 +628,11 @@ const makeStyles = (colors: ThemeColors) =>
       gap: spacing.sm,
       borderRadius: radius.control,
     },
-    disconnectLabel: { color: colors.destructive, fontSize: typeScale.body, lineHeight: lineHeight.body },
+    disconnectLabel: {
+      color: colors.destructive,
+      fontSize: typeScale.body,
+      lineHeight: lineHeight.body,
+    },
     disabled: { opacity: 0.4 },
     pressed: { opacity: 0.72 },
   });

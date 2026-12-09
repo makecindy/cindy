@@ -1,3 +1,7 @@
+import { useWallpaperReadingSurface } from '@/theme/useWallpaperReadingSurface';
+import { useWallpaper } from '@/theme/wallpaper';
+import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
+import type { ViewInstance } from 'react-native';
 import { type ReactNode, type Ref } from 'react';
 import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
@@ -8,27 +12,29 @@ import { SimpleStackHeader, simpleScrollInsetProps, simpleScrollScreenSafeAreaEd
 import { useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 
-/** Full-screen management; confirmations stay compact, with native material on iOS. */
 export function SharedTaskScreen({ title, onClose, children, management = false }: {
   title: string; onClose(): void; children: ReactNode; management?: boolean;
 }) {
   const { t } = useTranslation();
+  const wallpaper = useWallpaper();
+  const readingSurface = useWallpaperReadingSurface(wallpaper);
   const styles = useThemedStyles(makeStyles);
   return <SafeAreaView edges={simpleScrollScreenSafeAreaEdges()} style={styles.root}>
-    {(!management || Platform.OS === 'ios') && <SimpleStackHeader scrollEdge title={management ? t('settings.title') : title} onBack={onClose} />}
+    <WallpaperBackdrop />
+    {(!management || Platform.OS === 'ios') && <SimpleStackHeader wallpaper={wallpaper} scrollEdge title={management ? t('settings.title') : title} onBack={onClose} />}
     <KeyboardAvoidingView style={styles.body} enabled={Platform.OS === 'ios'} behavior="padding">
       <ScrollView {...simpleScrollInsetProps} contentContainerStyle={[styles.content, management && styles.managementContent]} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
-        {management && Platform.OS !== 'ios' && <View style={styles.managementNavigation}>
+        {management && Platform.OS !== 'ios' && <View style={[styles.managementNavigation, readingSurface]}>
           <ScreenBackButton onPress={onClose} style={styles.managementBack} testID="sharedTask.backToSettings" />
           <Text style={styles.navigationLabel}>{t('settings.title')}</Text>
         </View>}
-        {children}
+        <View style={readingSurface}>{children}</View>
       </ScrollView>
     </KeyboardAvoidingView>
   </SafeAreaView>;
 }
 
-export function SharedTaskAction({ action, grow = false, compact = false, buttonRef }: { action: MainWindowAction; grow?: boolean; compact?: boolean; buttonRef?: Ref<View> }) {
+export function SharedTaskAction({ action, grow = false, compact = false, buttonRef }: { action: MainWindowAction; grow?: boolean; compact?: boolean; buttonRef?: Ref<ViewInstance> }) {
   const styles = useThemedStyles(makeStyles);
   return <MainWindowActionButton action={action} grow={grow} buttonRef={buttonRef} density="compact" style={styles.action} textStyle={[compact ? styles.compactActionText : styles.actionText, action.tone === 'danger' && styles.dangerText]} />;
 }

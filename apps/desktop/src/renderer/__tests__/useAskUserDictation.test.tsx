@@ -7,6 +7,7 @@ import type { VoiceInputRendererEvent } from '@cindy/voice-input-core';
 import { useAskUserDictation } from '../components/new-chat/useAskUserDictation';
 import { resolveVoiceInputStartGuards } from '@/voice-input/startGuards';
 import { startVoiceInputCaptureSession } from '@/voice-input/captureSession';
+import { playVoiceInputStartCue } from '@/voice-input/startCue';
 
 vi.mock('@/voice-input/startGuards', () => ({
   resolveVoiceInputStartGuards: vi.fn(async () => ({
@@ -26,7 +27,8 @@ vi.mock('@/voice-input/captureSession', () => ({
   }),
 }));
 
-vi.mock('@/voice-input/startCue', () => ({
+vi.mock('@/voice-input/startCue', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/voice-input/startCue')>()),
   prepareVoiceInputCues: vi.fn(),
   playVoiceInputStartCue: vi.fn(async () => undefined),
   playVoiceInputEndCue: vi.fn(),
@@ -42,10 +44,6 @@ describe('useAskUserDictation', () => {
     vi.unstubAllGlobals();
   });
 
-  // Unit: real hook, delayed readiness/IPC. Existing coverage only delivered
-  // transcripts after startup; it missed lost opening words and late captures
-  // continuing after Escape/unmount in the question answer field. PR #7438:
-  // submitting before startup settles must also unlock when cancelled.
   it.each(['cancel', 'unmount'] as const)('captures before readiness and ignores a late service start after %s', async (action) => {
     let onEvent: ((event: VoiceInputRendererEvent) => void) | undefined;
     let check!: (value: Awaited<ReturnType<typeof resolveVoiceInputStartGuards>>) => void;
@@ -73,7 +71,7 @@ describe('useAskUserDictation', () => {
     await act(async () => { check({ ok: true, permission: { ok: true, status: 'granted' }, readiness: { ok: true } } as Awaited<ReturnType<typeof resolveVoiceInputStartGuards>>); });
     expect(start).toHaveBeenCalledOnce();
     act(() => onEvent?.({ type: 'draft', runId: 'late-run', text: '未提交语音', source: 'partial' } as VoiceInputRendererEvent));
-    expect(hook.result.current.liveText).toBe('已有未提交语音回答');
+    expect(hook.result.current.liveText).toBeNull();
     let stopped: boolean | undefined;
     await act(async () => { void hook.result.current.stop().then((ok) => { stopped = ok; }); });
     expect(stopped).toBeUndefined();
@@ -93,8 +91,39 @@ describe('useAskUserDictation', () => {
     hook.unmount();
   });
 
-  // PR #7438, unit: cancel during a pending stop must not allow a new take
-  // until that IPC settles. Startup-cancel tests never reached this phase.
+  it('filters old terminal events during startup and retains the matching early draft', async () => {
+    let onEvent: ((event: VoiceInputRendererEvent) => void) | undefined;
+    let connected!: (value: { ok: true; runId: string }) => void;
+    const setText = vi.fn();
+    window.electronAPI = {
+      platform: 'darwin',
+      voiceInput: {
+        onEvent: (callback: typeof onEvent) => { onEvent = callback; return () => { onEvent = undefined; }; },
+        getDataSnapshot: () => ({ settings: { playInteractionSound: false, muteSystemAudio: false, refinementEnabled: false, dictionaryEntries: [], language: 'auto', refinementInstructions: '' } }),
+        getHistoryForRefinement: () => [],
+        start: () => new Promise((resolve) => { connected = resolve; }),
+        cancel: async () => ({ ok: true }), drainAudioQueue: async () => ({ ok: true }),
+      },
+    } as unknown as typeof window.electronAPI;
+    const hook = renderHook(() => useAskUserDictation({
+      getText: () => '已有', setText,
+      getSelection: () => ({ start: 2, end: 2 }), focus: () => {},
+    }));
+    await act(async () => { hook.result.current.start(); });
+    act(() => {
+      onEvent?.({ type: 'state', runId: 'old', state: 'done' });
+      onEvent?.({ type: 'draft', runId: 'new', text: '新回答', source: 'partial' } as VoiceInputRendererEvent);
+    });
+    expect(hook.result.current.state).toBe('listening');
+    expect(hook.result.current.liveText).toBeNull();
+    await act(async () => { connected({ ok: true, runId: 'new' }); });
+    expect(hook.result.current.state).toBe('listening');
+    expect(hook.result.current.liveText).toBe('已有新回答');
+    await act(async () => { await hook.result.current.cancel(); });
+    expect(hook.result.current.isBusy).toBe(false);
+    hook.unmount();
+  });
+
   it.each(['success', 'failure', 'reject'] as const)('keeps the stop lock through cancellation and ignores a late %s', async (outcome) => {
     let onEvent: ((event: VoiceInputRendererEvent) => void) | undefined;
     let settleStop!: (value: { ok: true } | { ok: false; error: string }) => void;
@@ -195,8 +224,6 @@ describe('useAskUserDictation', () => {
     } as unknown as VoiceInputRendererEvent));
     await waitFor(() => expect(setText).toHaveBeenCalledWith('已有补充'));
 
-    // #6785, unit: an IPC acknowledgement alone is not a completed answer.
-    // The final refinement may arrive later; submit must await the terminal event.
     let completed = false;
     let stopping!: Promise<boolean>;
     await act(async () => {
@@ -219,5 +246,40 @@ describe('useAskUserDictation', () => {
     act(() => onEvent?.({ type: 'state', runId: 'run-1', state: terminal } as VoiceInputRendererEvent));
     await expect(stopping).resolves.toBe(terminal === 'done');
     expect(text).toBe('已有补充说明');
+  });
+
+  it('plays the start cue and mutes only once capture is retaining audio', async () => {
+    let captureReady!: () => void;
+    vi.mocked(startVoiceInputCaptureSession).mockImplementationOnce(async (options) => {
+      options.setEngine({ drainBufferedAudio: async () => undefined, stop: async () => undefined } as never);
+      captureReady = () => options.onCaptureReady?.();
+      return { ok: true, drainPendingChunks: () => undefined };
+    });
+    const muteSystemAudio = vi.fn(async () => ({ ok: true }));
+    window.electronAPI = {
+      platform: 'darwin',
+      voiceInput: {
+        onEvent: () => () => undefined,
+        getDataSnapshot: () => ({ settings: { playInteractionSound: true, muteSystemAudio: true, refinementEnabled: false, dictionaryEntries: [], language: 'auto', refinementInstructions: '' } }),
+        getHistoryForRefinement: () => [],
+        start: async () => ({ ok: true, runId: 'run-1' }),
+        cancel: async () => ({ ok: true }),
+        drainAudioQueue: async () => ({ ok: true }),
+        muteSystemAudio,
+        restoreSystemAudio: async () => ({ ok: true }),
+      },
+    } as unknown as typeof window.electronAPI;
+    const hook = renderHook(() => useAskUserDictation({
+      getText: () => '', setText: () => undefined,
+      getSelection: () => ({ start: 0, end: 0 }), focus: () => {},
+    }));
+    await act(async () => { expect(hook.result.current.start()).toBe(true); });
+    expect(playVoiceInputStartCue).not.toHaveBeenCalled();
+    expect(muteSystemAudio).not.toHaveBeenCalled();
+    await act(async () => { captureReady(); });
+    expect(playVoiceInputStartCue).toHaveBeenCalledOnce();
+    expect(muteSystemAudio).toHaveBeenCalledOnce();
+    await act(async () => { await hook.result.current.cancel(); });
+    hook.unmount();
   });
 });

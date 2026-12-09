@@ -21,8 +21,10 @@ vi.mock('../device-link/crossProcessLock.js', () => ({
     action: (lease: { held: boolean }) => unknown,
   ) => action({ held: true }),
 }));
+import { wallpaperPlaylist } from '../wallpaper-playlist-store';
 import { customWallpaperStore, readCustomWallpaperUrl } from '../custom-wallpaper-settings';
 import {
+  updateAppearanceSettingsAtomic,
   readAppearanceSettings,
   resetAppearanceSettings,
   writeAppearanceSettingsPatch,
@@ -38,6 +40,35 @@ beforeEach(() => {
 afterEach(() => fs.rmSync(h.dir, { recursive: true, force: true }));
 
 describe('profile-wide wallpaper preference', () => {
+  it('returns explicit wallpaper selection and reset to single mode while retaining adjustments', async () => {
+    const active = { entries: [{ key: 'dune-dawn', name: '' }], current: 'dune-dawn', trigger: 'interval' as const };
+    await wallpaperPlaylist.writePatchAtomic(active);
+    await writeAppearanceSettingsPatch({ wallpaperVisibility: 0.64, wallpaperBlur: 7 });
+    expect(readAppearanceSettings()).toMatchObject({ wallpaperId: 'dune-dawn', singleWallpaperUrlDuringPlaylist: '' });
+    await customWallpaperStore.writePatchAtomic({ url: urlA });
+    expect(readAppearanceSettings().singleWallpaperUrlDuringPlaylist).toBe(urlA);
+    const selected = await updateAppearanceSettingsAtomic(() => ({ wallpaperId: 'custom' }));
+    expect(selected).toMatchObject({ wallpaperId: 'custom', customWallpaperUrl: urlA });
+    expect(wallpaperPlaylist.readStrict()).toMatchObject({ entries: active.entries, current: null, trigger: 'manual' });
+    await wallpaperPlaylist.writePatchAtomic(active);
+    expect((await resetAppearanceSettings()).wallpaperId).toBe('none');
+    expect(wallpaperPlaylist.readStrict().current).toBeNull();
+  });
+  it('persists desktop visibility separately and removes only its override on reset', async () => {
+    const file = path.join(h.dir, 'appearance-settings.json');
+    const original = JSON.stringify({ wallpaperVisibility: 0.8, wallpaperBlur: 12, uiSize: 18 });
+    fs.writeFileSync(file, original);
+    expect(readAppearanceSettings()).not.toHaveProperty('desktopVisibility');
+    expect(fs.readFileSync(file, 'utf8')).toBe(original);
+    for (const desktopVisibility of [0.6, 0]) {
+      await writeAppearanceSettingsPatch({ desktopVisibility });
+      expect(readAppearanceSettings()).toMatchObject({ desktopVisibility, wallpaperVisibility: 0.8, wallpaperBlur: 12 });
+      expect(JSON.parse(fs.readFileSync(file, 'utf8')).desktopVisibility).toBe(desktopVisibility);
+    }
+    await writeAppearanceSettingsPatch({ desktopVisibility: null });
+    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual(JSON.parse(original));
+  });
+
   it('keeps blur opt-in, preserves explicit zero and deletes only its override on reset', async () => {
     const file = path.join(h.dir, 'appearance-settings.json');
     const original = JSON.stringify({ uiSize: 18, wallpaperVisibility: 0.5 });

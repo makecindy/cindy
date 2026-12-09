@@ -1,16 +1,21 @@
-/** Bounded last-known metadata, never an execution grant or an authorization result. */
+import { PROVIDER_GROUP_CHANGED_CHANNEL } from './providerGroup.js';
+
 export const PROVIDER_METADATA_TRUST_MS = 30 * 60_000;
+export const REMOTE_CATALOG_FRESH_MS = 15_000;
+export const REMOTE_CATALOG_REFRESH_WAIT_MS = 2_000;
+export const CATALOG_SOURCE_PUSH_CHANNELS: ReadonlySet<string> = new Set([
+  'maker:provider:changed',
+  'maker:agents:changed',
+  'maker:model-catalog:changed',
+  PROVIDER_GROUP_CHANGED_CHANNEL,
+]);
 
 export interface ProviderMetadataContinuity { stale: boolean; remainingMs: number }
-/** Known permission failures retire displayed metadata as well as host snapshots. */
 export function isProviderAccessDeniedError(error: unknown): boolean {
   const row = error && typeof error === 'object' ? error as { code?: unknown; message?: unknown } : {};
   const message = typeof error === 'string' ? error : typeof row.message === 'string' ? row.message : '';
   const code = typeof row.code === 'string' && row.code !== 'IPC_ERROR' ? row.code
     : /\[([A-Z0-9_]+)\]/.exec(message)?.[1];
-  // These two codes are produced only for explicit share/provider refusals,
-  // not for ordinary network loss. Keep them separate from the broad pattern
-  // so CHANNEL_NOT_ALLOWED and temporary transport errors keep their lifecycle.
   if (code === 'REMOTE_AGENT_SHARE_UNAVAILABLE' || code === 'REMOTE_AGENT_PROVIDER_NOT_ALLOWED') return true;
   return typeof code === 'string' && /REVOKED|DENIED|REMOVED|PAUSED|DISABLED|SUSPENDED|UNAUTHORIZED|FORBIDDEN|SCOPE_CHANGED/.test(code);
 }
@@ -24,47 +29,67 @@ export function readProviderMetadataContinuity(value: unknown): ProviderMetadata
     ? { stale: row.stale, remainingMs: row.remainingMs } : { stale: true, remainingMs: 0 };
 }
 
-/** View caches inherit a host deadline. Reading, mounting or forwarding never renews it. */
+interface SnapshotDeadline {
+  wall: number;
+  mono: number;
+  timer?: ReturnType<typeof setTimeout>;
+  expired(): void;
+}
+
 export class MetadataSnapshotExpiry {
-  private readonly entries = new Map<string, { wall: number; mono: number; timer: ReturnType<typeof setTimeout>; expired(): void }>();
+  private readonly entries = new Map<string, SnapshotDeadline>();
+  constructor(private readonly options?: { boundUnstampedRetention?: boolean }) {}
+
   forget(key: string): void {
-    const entry = this.entries.get(key);
-    if (entry) clearTimeout(entry.timer);
+    clearTimeout(this.entries.get(key)?.timer);
     this.entries.delete(key);
   }
   clear(): void { for (const key of this.entries.keys()) this.forget(key); }
+
+  private remaining(entry: SnapshotDeadline): number {
+    return Math.min(entry.wall - Date.now(), entry.mono - performance.now());
+  }
+
   valid(key: string): boolean {
     const entry = this.entries.get(key);
-    if (!entry || (entry.wall > Date.now() && entry.mono > performance.now())) return true;
+    if (entry?.timer === undefined || this.remaining(entry) > 0) return true;
     this.forget(key); entry.expired();
     return false;
   }
+
+  retain(key: string): void {
+    const entry = this.entries.get(key);
+    if (entry && entry.timer === undefined) this.arm(key, entry);
+  }
+
+  private arm(key: string, entry: SnapshotDeadline): void {
+    entry.timer = setTimeout(() => {
+      if (this.entries.get(key) !== entry) return;
+      this.forget(key); entry.expired();
+    }, Math.max(0, this.remaining(entry)));
+  }
+
   remember(key: string, value: unknown, requestedAt: { wall: number; mono: number }, expired: () => void): boolean {
     this.forget(key);
     const stamp = readProviderMetadataContinuity(value);
-    if (!stamp) return true; // Older hosts retain their original view lifecycle.
-    const wall = requestedAt.wall + stamp.remainingMs, mono = requestedAt.mono + stamp.remainingMs;
-    const remaining = Math.min(wall - Date.now(), mono - performance.now());
-    if (remaining <= 0) return false;
-    const entry = { wall, mono, expired, timer: setTimeout(() => {
-      if (this.entries.get(key) !== entry) return;
-      this.forget(key); expired();
-    }, remaining) };
+    if (!stamp && !this.options?.boundUnstampedRetention) return true;
+    const lifetime = stamp?.remainingMs ?? PROVIDER_METADATA_TRUST_MS;
+    const entry = { wall: requestedAt.wall + lifetime, mono: requestedAt.mono + lifetime, expired };
+    if (stamp && this.remaining(entry) <= 0) return false;
     this.entries.set(key, entry);
+    if (stamp) this.arm(key, entry);
     return true;
   }
 }
 
 export interface MetadataContinuityScope {
-  /** Includes owner/realm and the current permission generation, not a renderer-supplied identity. */
   key: string;
   current(): boolean;
   signalingAvailable(): boolean;
   validForMs?: number;
-  /** A forwarded snapshot carries its remaining budget, never a new 30-minute lease. */
   remainingTrustMs?(value: unknown): number;
-  /** A host with its own directory generation/coalescing may deliberately refresh again. */
   joinPending?: boolean;
+  freshForMs?: number;
 }
 
 export interface MetadataContinuityResult<T> {
@@ -74,13 +99,12 @@ export interface MetadataContinuityResult<T> {
 }
 
 interface Entry {
-  snapshot?: { json: string; wallUntil: number; monoUntil: number };
+  snapshot?: { json: string; wallUntil: number; monoUntil: number; storedWall: number; storedMono: number };
   flight?: Promise<MetadataContinuityResult<unknown>>;
 }
 
 const SNAPSHOT_CHARACTER_BUDGET = 8 * 1024 * 1024;
 
-/** Shared by all read entry points in one host; callers still enforce their own read permissions. */
 export class MetadataContinuityReader {
   private readonly entries = new Map<string, Entry>();
 
@@ -89,7 +113,6 @@ export class MetadataContinuityReader {
     wallNow?: () => number;
     monotonicNow?: () => number;
     refreshWaitMs?: number;
-    /** Called when an authoritative denial retires a metadata resource. */
     onDenied?(resource: string, error: unknown): void;
   }) {}
 
@@ -116,14 +139,10 @@ export class MetadataContinuityReader {
       this.entries.set(key, entry);
     }
     if (!entry) {
-      // A safety bound on host metadata memory, not a limit on work or permission.
       if (this.entries.size >= 256) {
         const disposable = [...this.entries].find(([, value]) => !value.flight);
         if (disposable) this.entries.delete(disposable[0]);
         else {
-          // The capacity bound limits storage, not the live reply. Use the same
-          // request-start wall/mono anchor and forwarded remainder as the normal
-          // flight so a healthy source is not reported as already expired.
           const wall = this.wall(), mono = this.mono();
           const requestedDuration = scope.validForMs ?? PROVIDER_METADATA_TRUST_MS;
           const duration = Number.isFinite(requestedDuration)
@@ -140,7 +159,6 @@ export class MetadataContinuityReader {
       this.entries.set(key, entry);
     }
     const currentEntry = entry;
-    // Keep recently used directories when the bounded host cache needs space.
     this.entries.delete(key); this.entries.set(key, currentEntry);
     const cached = (): MetadataContinuityResult<T> | null => {
       requireCurrent();
@@ -151,6 +169,12 @@ export class MetadataContinuityReader {
     };
     const snapshot = cached();
     if (snapshot && !scope.signalingAvailable()) return snapshot;
+    const freshForMs = scope.freshForMs ?? 0;
+    const stored = currentEntry.snapshot;
+    if (snapshot && stored && freshForMs > 0) {
+      const age = Math.max(this.wall() - stored.storedWall, this.mono() - stored.storedMono);
+      if (age >= 0 && age < freshForMs) return { ...snapshot, stale: false };
+    }
     if (!entry.flight) {
       const wall = this.wall(), mono = this.mono();
       const requestedDuration = scope.validForMs ?? PROVIDER_METADATA_TRUST_MS;
@@ -166,8 +190,6 @@ export class MetadataContinuityReader {
         const remainingMs = Math.min(wall + lifetime - this.wall(), mono + lifetime - this.mono());
         if (this.entries.get(key) === currentEntry && remainingMs > 0) {
           const json = JSON.stringify(value);
-          // Directory responses are bounded on the wire; avoid retaining oversized
-          // metadata or unbounded caller-created objects in host memory as well.
           if (json !== undefined && json.length <= 4 * 1024 * 1024) {
             let retained = [...this.entries.values()].reduce((total, value) => total
               + (value === currentEntry ? 0 : value.snapshot?.json.length ?? 0), 0);
@@ -177,7 +199,8 @@ export class MetadataContinuityReader {
               retained -= other.snapshot.json.length; delete other.snapshot;
               if (!other.flight) this.entries.delete(otherKey);
             }
-            currentEntry.snapshot = { json, wallUntil: wall + lifetime, monoUntil: mono + lifetime };
+            currentEntry.snapshot = { json, wallUntil: wall + lifetime, monoUntil: mono + lifetime,
+              storedWall: wall, storedMono: mono };
           } else delete currentEntry.snapshot;
         }
         return { value, stale: false, remainingMs: Math.max(0, remainingMs) };
@@ -185,7 +208,7 @@ export class MetadataContinuityReader {
         const retryable = this.options.retryable(error);
         if (!retryable && this.entries.get(key) === currentEntry) this.entries.delete(key);
         if (!retryable && scope.current()) {
-          try { this.options.onDenied?.(resource, error); } catch { /* display invalidation is best-effort */ }
+          try { this.options.onDenied?.(resource, error); } catch { }
         }
         const fallback = retryable ? cached() : null;
         if (fallback) return fallback;
@@ -194,15 +217,11 @@ export class MetadataContinuityReader {
         if (currentEntry.flight === flight) delete currentEntry.flight;
       });
       currentEntry.flight = flight;
-      // Publish the single-flight before invoking user code, but preserve the
-      // existing synchronous request-start edge (directory epochs rely on it).
       try { void Promise.resolve(request()).then(resolveRequest, rejectRequest); }
       catch (error) { rejectRequest(error); }
     }
     const flight = currentEntry.flight as Promise<MetadataContinuityResult<T>>;
     if (!snapshot) return flight;
-    // A hung directory must not block an already verified model list. The one
-    // read remains shared; late authoritative denial invalidates its snapshot.
     let timer: ReturnType<typeof setTimeout> | undefined;
     const fallback = new Promise<MetadataContinuityResult<T>>((resolve, reject) => {
       timer = setTimeout(() => {
@@ -210,7 +229,7 @@ export class MetadataContinuityReader {
           const value = cached();
           if (value) resolve(value); else void flight.then(resolve, reject);
         } catch (error) { reject(error); }
-      }, this.options.refreshWaitMs ?? 2_000);
+      }, this.options.refreshWaitMs ?? REMOTE_CATALOG_REFRESH_WAIT_MS);
     });
     try { return await Promise.race([flight, fallback]); }
     finally { if (timer !== undefined) clearTimeout(timer); }

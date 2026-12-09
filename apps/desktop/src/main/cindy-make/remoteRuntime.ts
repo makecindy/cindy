@@ -11,7 +11,7 @@ import {
   RemoteResourceRegistryError,
 } from '../device-link/remoteResourceRegistry.js';
 import { resolvePreferredSystemLocale } from '../../shared/locale.js';
-import { t } from '../i18n.js';
+import { t } from '../i18n.desktop.js';
 import { cindyMakeManager } from './manager.js';
 import { actCindyMakeTest } from './testRuntime.js';
 import {
@@ -38,7 +38,6 @@ const parse = (raw: string | null): Record<string, unknown> => {
   }
 };
 
-/** Account-bound adapter. Only the explicit portable projection leaves this module. */
 export function registerMakeRemoteResources(isRunning: (id: string) => boolean): void {
   if (!CINDY_MAKE_ENABLED) return;
   let restored:

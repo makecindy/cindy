@@ -109,6 +109,7 @@ vi.mock('@/device-link/DeviceLinkContext', () => ({
 vi.mock('@/hooks/useReduceMotion', () => ({ useReduceMotionEnabled: () => true }));
 import { CompanionMessageCard } from '@/session/CompanionMessageCard';
 import { SessionQuickSendProvider, useSessionQuickSend } from '@/session/SessionQuickSendContext';
+import { SessionPluginCallProvider, useSessionPluginCall } from '@/session/SessionPluginCallContext';
 import { _clearRemotePathVerdictCache } from '@/session/remotePathVerdict';
 import type { NormalizedRemoteMessage } from '@/session/messageNormalize';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
@@ -175,8 +176,6 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 const openEntry = () => node.querySelector<HTMLButtonElement>('[data-testid="companion.taskCard.open"]');
-// Regression: a transcript's resolved host can differ from (or be absent in) route params.
-// Unit: render the production card, assert the query and actual task-opening destination.
 it('uses the transcript host for queries and opening even when the route names another computer', async () => {
   h.routeDevice = 'other';
   await act(async () => root.render(createElement(CompanionMessageCard, { deviceId: 'home', message })));
@@ -185,8 +184,6 @@ it('uses the transcript host for queries and opening even when the route names a
   expect(h.push).toHaveBeenCalledWith({ pathname: '/sessions/[sessionId]', params: { deviceId: 'home', sessionId: 'child' } });
 });
 
-// Previously every test supplied a successful delegation snapshot; none exercised the
-// reported state where the ordinary task list is live but the delegation query fails.
 it('keeps the original task title, live status and opening when the delegation read fails', async () => {
   remoteSessionStore.setDeviceSessions('home', 'Mac', [{
     id: 'child', title: 'Original task', status: 'active', agentKind: 'codex',
@@ -208,8 +205,6 @@ it('keeps the original task title, live status and opening when the delegation r
   expect(node.textContent).toContain('devices.companions.status.waiting');
 });
 
-// Unit regression: a failed delegation refresh retains its old active row. An
-// authoritative task error must still win, even while an interaction is pending.
 it.each(['running', 'waiting'])('shows task errors ahead of a stale %s delegation', async (status) => {
   remoteSessionStore.setDeviceSessions('home', 'Mac', [
     { id: 'child', title: 'Own task', status: 'active' } as RemoteSession,
@@ -238,15 +233,15 @@ it.each(['running', 'waiting'])('shows task errors ahead of a stale %s delegatio
   expect(openEntry()?.disabled).toBe(false);
 });
 
-it('opens the task from the whole card and keeps stop as a small action while it runs', async () => {
+it('opens the task from the whole card and shows a stored running row as unknown without a stop action', async () => {
   await render();
   expect(openEntry()?.disabled).toBe(false);
   expect(node.textContent).not.toContain('devices.companions.openTask');
-  expect(node.textContent).toContain('devices.companions.stopTask');
+  expect(node.textContent).toContain('devices.companions.status.unknown');
+  expect(node.textContent).not.toContain('devices.companions.status.running');
+  expect(node.textContent).not.toContain('devices.companions.stopTask');
 });
 
-// Review regression: a one-shot off-list title masked later renames indefinitely.
-// Unit: the rendered card must refresh that title, then stop extra reads once listed.
 it('refreshes an off-list task title and follows the list when a completed task runs again', async () => {
   vi.useFakeTimers();
   let title = 'Updated task title';
@@ -273,8 +268,6 @@ it('refreshes an off-list task title and follows the list when a completed task 
   expect(node.textContent).toContain('Updated task title');
 });
 
-// Unit: mounted production cards must coalesce different IDs, not just duplicate
-// bindings. Nine unique tasks cross the eight-ID boundary without concurrent fanout.
 it('batches off-list cards and shares their polling wave', async () => {
   vi.useFakeTimers();
   const ids = Array.from({ length: 9 }, (_, i) => `child-${i}`);
@@ -359,7 +352,7 @@ it.each(['activity', 'interaction'])('filters another host\'s off-list %s even a
   await render();
   expect(node.textContent).toContain('devices.companions.status.unknown');
   await act(async () => push('home'));
-  expect(node.textContent).toContain(`devices.companions.status.${kind === 'activity' ? 'running' : 'waiting'}`);
+  await vi.waitFor(() => expect(node.textContent).toContain(`devices.companions.status.${kind === 'activity' ? 'running' : 'waiting'}`));
 });
 
 it('does not borrow another computer\'s task identity or activity for the same id', async () => {
@@ -373,8 +366,6 @@ it('does not borrow another computer\'s task identity or activity for the same i
   expect(h.invoke).not.toHaveBeenCalledWith('home', 'local-db:sessions:get', ['child']);
 });
 
-// Reverse collision ordering: the card owns the cached row, then another host
-// sends live signals for that ID. Assert the production card's visible status.
 it.each(['running', 'completed'] as const)('keeps the owning computer\'s %s state despite another host\'s pushes', async (phase) => {
   remoteSessionStore.setDeviceSessions('home', 'Mac', [{ id: 'child', title: 'Own task', status: 'active' } as RemoteSession]);
   remoteSessionStore.setDeviceSessions('other', 'Other Mac', [{ id: 'child', title: 'Other task', status: 'active' } as RemoteSession]);
@@ -394,8 +385,6 @@ it.each(['running', 'completed'] as const)('keeps the owning computer\'s %s stat
   expect(openEntry()?.disabled).toBe(false);
 });
 
-// Review regression: a push can beat both task lists during reconnect. Choosing
-// the row must retain same-host evidence and discard a different host's evidence.
 it.each(['home', 'other'])('reconciles %s activity received before the task list', async (source) => {
   remoteSessionStore.applyRemotePush(source, SESSION_ACTIVITY_CHANNEL, { sessionId: 'child', phase: 'running' });
   h.invoke.mockRejectedValue(new Error('read failed'));
@@ -407,8 +396,6 @@ it.each(['home', 'other'])('reconciles %s activity received before the task list
   expect(openEntry()?.disabled).toBe(false);
 });
 
-// Detail/reconnect snapshots share this production store entry. Exercise both
-// arrival orders and retain same-host snapshots, including an authoritative clear.
 it.each(['before', 'after'])('scopes pending snapshots received %s the owning row', async (order) => {
   const row = () => remoteSessionStore.setDeviceSessions('home', 'Mac', [
     { id: 'child', title: 'Own task', status: 'active' } as RemoteSession,
@@ -428,7 +415,6 @@ it.each(['before', 'after'])('scopes pending snapshots received %s the owning ro
   expect(node.textContent).not.toContain('devices.companions.status.waiting');
 });
 
-// A missing activity relay must not hide an interaction already known to the list.
 it('shows waiting for pending interactions without activity and clears it after dismissal', async () => {
   remoteSessionStore.setDeviceSessions('home', 'Mac', [{ id: 'child', title: 'Own task', status: 'active' } as RemoteSession]);
   h.invoke.mockRejectedValue(new Error('read failed'));
@@ -473,21 +459,15 @@ it('isolates a broken private-chat card so the session can keep rendering', asyn
   expect(node.textContent).toBe('devices.companions.actionFailed');
 });
 
-it('reads, opens and stops the task on its source computer, then disables stop offline', async () => {
+it('reads and opens the task on its source computer', async () => {
   await render();
   expect(h.invoke).toHaveBeenCalledWith('home', 'maker:bot-delegations:list', ['parent']);
-  const button = (label: string) =>
-    [...node.querySelectorAll('button')].find((b) => b.textContent === label)!;
   await act(async () => openEntry()!.click());
   expect(h.push).toHaveBeenCalledWith({
     pathname: '/sessions/[sessionId]',
     params: { deviceId: 'home', sessionId: 'child' },
   });
-  await act(async () => button('devices.companions.stopTask').click());
-  expect(h.invoke).toHaveBeenCalledWith('home', 'maker:bot-delegation:cancel', ['parent', 'job']);
-  h.status = 'reconnecting';
-  await render();
-  expect(button('devices.companions.stopTask').disabled).toBe(true);
+  expect(h.invoke).not.toHaveBeenCalledWith('home', 'maker:bot-delegation:cancel', expect.anything());
 });
 it('ignores another peer push and refreshes the actual task to completed', async () => {
   await render();
@@ -543,21 +523,24 @@ it('does not render an old account response after account and connection change'
 });
 
 it('keeps the last successful task across a failed refresh and reconnection, but never another account', async () => {
+  h.invoke.mockResolvedValue({ ok: true, delegations: [
+    { id: 'job', status: 'completed', title: 'Report', childSessionId: 'child' },
+  ] });
   await render();
   h.status = 'offline';
   h.epoch += 1;
   await render();
-  expect(node.textContent).toContain('devices.companions.status.running');
+  expect(node.textContent).toContain('devices.companions.status.completed');
   expect(node.textContent).toContain('devices.companions.stale');
   h.invoke.mockRejectedValue(new Error('offline'));
   h.status = 'online';
   await render();
-  expect(node.textContent).toContain('devices.companions.status.running');
+  expect(node.textContent).toContain('devices.companions.status.completed');
   expect(node.textContent).toContain('devices.companions.stale');
   h.accountGeneration += 1;
   h.status = 'offline';
   await render();
-  expect(node.textContent).not.toContain('devices.companions.status.running');
+  expect(node.textContent).not.toContain('devices.companions.status.completed');
 });
 it('opens the child session associated PR and consumes its status without needing a report link', async () => {
   const ref = {
@@ -839,7 +822,6 @@ it('opens a stable completed result inline and routes its artifact to the child 
     } },
   } as NormalizedRemoteMessage;
   await act(async () => root.render(createElement(CompanionMessageCard, { deviceId: 'home', message: resultMessage })));
-  // Collapsed: a short preview only; the files come with the full result.
   const fileButton = () => [...node.querySelectorAll('button')].find(button => button.textContent === 'result.pdf');
   expect(node.textContent).toContain('Second execution result');
   expect(fileButton()).toBeUndefined();
@@ -857,29 +839,29 @@ it('renders the frozen result with the conversation Markdown, resolving links in
   const { CompanionTaskResultCard } = await import('@/session/CompanionTaskResultCard');
   const { ChatFilePathContext } = await import('@/session/chatFilePathContext');
   const seen: any[] = [];
+  const seenCallers: unknown[] = [];
   function MarkdownProbe({ text }: { text: string }) {
     const { useContext } = require('react') as typeof import('react');
     const ctx = useContext(ChatFilePathContext);
     seen.push(ctx);
     const sender = useSessionQuickSend();
+    seenCallers.push(useSessionPluginCall());
     return createElement('article', { 'data-testid': 'result-markdown' }, text,
       createElement('button', { 'data-testid': 'preview-send', disabled: !sender, onClick: () => sender?.('child reply') }));
   }
   const meta = { ...message.companion!.meta, role: 'delegation-result', childSessionId: 'child',
     result: { runSequence: 1, status: 'completed', workingDir: '/child-task',
       text: '![chart](./chart.png) [Report](https://example.com/report.pdf)', artifacts: [] } } as any;
-  // The chat's long-press menu is reused, but every action must target the child task.
   const onLongPressPath = vi.fn();
   const parent = { deviceId: 'home', sessionId: 'chat', workdir: '/chat', statPath: vi.fn(), onOpenPath: vi.fn(), onLongPressPath };
-  // PR #6871 regression: a writable parent must not lend sending to child previews.
-  // Tier 1; the existing production result-card test covered file context only.
   const send = vi.fn().mockResolvedValue(true);
-  await act(async () => root.render(createElement(SessionQuickSendProvider, { value: send },
+  const callPlugin = vi.fn().mockResolvedValue({ ok: true });
+  await act(async () => root.render(createElement(SessionPluginCallProvider, { value: callPlugin },
+    createElement(SessionQuickSendProvider, { value: send },
     createElement(ChatFilePathContext.Provider, { value: parent },
       createElement(CompanionTaskResultCard, {
         meta, deviceId: 'home', renderMarkdown: (text: string) => createElement(MarkdownProbe, { text }),
-      })))));
-  // Collapsed: status + view result only; the body is not rendered until opened.
+      }))))));
   expect(node.querySelector('[data-testid="result-markdown"]')).toBeNull();
   await act(async () => node.querySelector('button')!.click());
   expect(node.querySelector('[data-testid="result-markdown"]')?.textContent)
@@ -888,7 +870,7 @@ it('renders the frozen result with the conversation Markdown, resolving links in
   expect(previewSend.disabled).toBe(true);
   await act(async () => previewSend.click());
   expect(send).not.toHaveBeenCalled();
-  // No second, duplicated link list below the Markdown (Desktop MarkdownRenderer parity).
+  expect(seenCallers.at(-1)).toBeNull();
   expect([...node.querySelectorAll('button')].some(button => ['chart', 'Report'].includes(button.textContent ?? ''))).toBe(false);
   const ctx = seen.at(-1);
   expect(ctx).toMatchObject({ deviceId: 'home', sessionId: 'child', workdir: '/child-task' });
@@ -976,15 +958,14 @@ it.each(['sent', 'received'] as const)('keeps a compact %s private-message entry
   } });
 });
 
-it('shows the starting state until the first read settles, then the background-task title fallback', async () => {
+it('never claims a stored task is starting, before or after the first read, and falls back to the background-task title', async () => {
   let finish!: (value: unknown) => void;
   h.invoke.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
   const untitled = { ...message, companion: { kind: 'task', meta: { ...message.companion!.meta, objective: '  ' } } } as NormalizedRemoteMessage;
   await act(async () => root.render(createElement(CompanionMessageCard, { deviceId: 'home', message: untitled })));
-  expect(node.textContent).toContain('devices.companions.status.queued');
-  expect(node.textContent).not.toContain('devices.companions.status.unknown');
+  expect(node.textContent).toContain('devices.companions.status.unknown');
+  expect(node.textContent).not.toContain('devices.companions.status.queued');
   expect(node.textContent).toContain('devices.companions.backgroundTask');
-  // A settled read without this task is unverifiable, not still starting.
   await act(async () => finish({ ok: true, delegations: [] }));
   expect(node.textContent).toContain('devices.companions.status.unknown');
 });
@@ -1041,8 +1022,6 @@ it('keeps legacy results available when their task cannot be read', async () => 
   expect(node.textContent).toContain('Saved result');
 });
 
-// Unit: a GitLab association must use MR routing/labels/navigation on mobile;
-// previous fixtures only represented github.com PRs and could silently misroute it.
 it('shows and opens a GitLab MR using the provider-aware status channel', async () => {
   const ref = {
     id: 'mr',
@@ -1089,7 +1068,6 @@ it('shows and opens a GitLab MR using the provider-aware status channel', async 
   );
 });
 
-// Unit regression: the single-MR fixture did not cover an all-GitLab multi-link button.
 it.each([
   ['gitlab', 'devices.companions.viewMr'],
   ['github', 'devices.companions.viewPrMr'],

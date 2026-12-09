@@ -46,7 +46,7 @@ function makeApi() {
       selection,
       customized: true,
     })),
-    startPlayback: vi.fn<VoiceConversationApi['startPlayback']>(async ({ callId }) => ({ callId })),
+    startPlayback: vi.fn<VoiceConversationApi['startPlayback']>(async ({ callId }) => ({ callId, replyText: 'hello' })),
     end: vi.fn<VoiceConversationApi['end']>(async () => {}),
     speak: vi.fn<VoiceConversationApi['speak']>(async () => ({ sampleRate: 24000 })),
     readSpeech: vi.fn<VoiceConversationApi['readSpeech']>(async () => ({
@@ -92,7 +92,31 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-it('advertises only a saved usable selection and rechecks it on every click', async () => {
+it('plays the settings default without saving when only realtime has been configured', async () => {
+  api.preference.mockResolvedValue({
+    selection: null,
+    customized: true,
+    realtimeSelection: {
+      mode: 'realtime', providerId: 'live', agent: 'codex', modelId: 'live',
+      protocol: 'openai-realtime', voice: 'marin',
+    },
+  });
+  api.models.mockResolvedValue([
+    { id: 'hidden', name: 'Hidden', pickerVisible: false, defaultVoice: 'hidden-voice' },
+    { id: 'speech', name: 'Speech', defaultVoice: 'talia' },
+  ]);
+  const { result } = renderHook(() => useMessageReadAloud(options));
+  await waitFor(() => expect(result.current.value?.available).toBe(true));
+  expect(api.startPlayback).not.toHaveBeenCalled();
+  act(() => result.current.value?.toggle('reply', 'hello'));
+  await waitFor(() => expect(result.current.value?.phase).toBe('playing'));
+  expect(api.startPlayback).toHaveBeenCalledWith(
+    expect.objectContaining({ modelId: 'speech', voice: 'talia', botId: 'bot', sessionId: 'task' }),
+  );
+  expect(api.speak).toHaveBeenCalledOnce();
+});
+
+it('requires a usable voice and rechecks the chosen route on every click', async () => {
   api.preference.mockResolvedValue({ selection: null, customized: false });
   const { result } = renderHook(() => useMessageReadAloud(options));
   await waitFor(() => expect(api.preference).toHaveBeenCalled());
@@ -101,7 +125,6 @@ it('advertises only a saved usable selection and rechecks it on every click', as
   api.preference.mockResolvedValue({ selection, customized: true });
   act(() => settingsChanged());
   await waitFor(() => expect(result.current.value?.available).toBe(true));
-  // The saved route has been disabled since the last display refresh.
   api.models.mockResolvedValue([]);
   act(() => result.current.value?.toggle('reply', 'hello'));
   await waitFor(() => expect(h.warning).toHaveBeenCalled());
@@ -109,9 +132,6 @@ it('advertises only a saved usable selection and rechecks it on every click', as
   expect(result.current.value?.available).toBe(false);
 });
 
-// PR #6660 P2: the real hook/controller/queue must carry failed speak/readSpeech
-// errors into the toast. Existing tests covered unavailable configuration, not
-// synthesis errors. Unit tier; no network/audio device or real timeout wait.
 it.each([
   { stage: 'speak', code: 'VOICE_SPEECH_TIMEOUT', key: 'bots.voiceMode.errors.speechTimeout' },
   { stage: 'readSpeech', code: 'VOICE_SPEECH_TIMEOUT', key: 'bots.voiceMode.errors.speechTimeout' },

@@ -1,0 +1,233 @@
+import { and, desc, eq, gt, gte, isNull, or, sql } from 'drizzle-orm';
+import type { DataOwnerBroadcastScope } from '../device-link/broadcast-tap.js';
+import { estimateHandoffTokens, handoffPreviewText } from '../maker-ipc/agentHandoff.js';
+import { getDbClient } from './client/current.js';
+import { safeStringify } from './mapper.js';
+import { messages, sessions } from './schema.js';
+
+const messageRowid = sql<number>`rowid`;
+
+export interface AgentHandoffConsumedPorts {
+  captureOwnerBroadcastScope(): DataOwnerBroadcastScope | null;
+  updateAgentSwitchBoundaryContent(
+    sessionId: string,
+    clientId: string,
+    content: unknown,
+    ownerScope: DataOwnerBroadcastScope | null,
+  ): Promise<unknown>;
+}
+
+async function findLatestAgentHandoffBoundary(
+  sessionId: string,
+  clearedAt: number | null,
+  db = getDbClient().drizzle,
+) {
+  const afterClear = clearedAt === null ? undefined : gt(messages.createdAt, clearedAt);
+  const [boundary] = await db
+    .select({
+      rowid: messageRowid,
+      role: messages.role,
+      content: messages.content,
+      createdAt: messages.createdAt,
+    })
+    .from(messages)
+    .where(
+      and(
+        eq(messages.sessionId, sessionId),
+        or(
+          and(eq(messages.role, 'agent_switch'), isNull(messages.rewindAt)),
+          eq(messages.role, 'context_rebuild'),
+        ),
+        afterClear,
+      ),
+    )
+    .orderBy(desc(messages.createdAt), desc(messageRowid))
+    .limit(1);
+  return boundary;
+}
+
+export async function hasPendingMessageRewind(sessionId: string, clearedAt: number | null): Promise<boolean> {
+  const boundary = await findLatestAgentHandoffBoundary(sessionId, clearedAt);
+  if (boundary?.role !== 'context_rebuild') return false;
+  try {
+    const marker = JSON.parse(boundary.content) as { reason?: unknown; consumed?: unknown } | null;
+    return marker?.reason === 'message-rewind' && marker.consumed === false;
+  } catch {
+    return false;
+  }
+}
+
+export async function findPendingAgentHandoff(sessionId: string): Promise<string | null> {
+  const db = getDbClient().drizzle;
+  const [sessRow] = await db
+    .select({ clearedAt: sessions.clearedAt })
+    .from(sessions)
+    .where(eq(sessions.id, sessionId))
+    .limit(1);
+  const boundary = await findLatestAgentHandoffBoundary(sessionId, sessRow?.clearedAt ?? null, db);
+  if (!boundary) return null;
+  let parsed: { handoff?: unknown; consumed?: unknown };
+  try {
+    parsed = JSON.parse(boundary.content) as typeof parsed;
+  } catch {
+    return null;
+  }
+  const handoff =
+    typeof parsed.handoff === 'string' && parsed.handoff.length > 0 ? parsed.handoff : null;
+  if (!handoff || parsed.consumed === true) return null;
+  if (parsed.consumed === false) return handoff;
+  if (boundary.role === 'context_rebuild') return handoff;
+  const [userAfter] = await db
+    .select({ id: messages.id })
+    .from(messages)
+    .where(
+      and(
+        eq(messages.sessionId, sessionId),
+        eq(messages.role, 'user'),
+        isNull(messages.rewindAt),
+        or(
+          gt(messages.createdAt, boundary.createdAt),
+          and(eq(messages.createdAt, boundary.createdAt), gt(messageRowid, boundary.rowid)),
+        ),
+      ),
+    )
+    .limit(1);
+  if (userAfter) return null;
+  return handoff;
+}
+
+export async function findPendingForkOrigin(sessionId: string): Promise<string | null> {
+  const db = getDbClient().drizzle;
+  const [sessRow] = await db
+    .select({
+      parentSessionId: sessions.parentSessionId,
+      createdAt: sessions.createdAt,
+      clearedAt: sessions.clearedAt,
+      totalTokenUsage: sessions.totalTokenUsage,
+    })
+    .from(sessions)
+    .where(eq(sessions.id, sessionId))
+    .limit(1);
+  if (!sessRow?.parentSessionId) return null;
+  if (sessRow.clearedAt !== null && sessRow.clearedAt >= sessRow.createdAt) return null;
+  const [assistantAfterFork] = await db
+    .select({ id: messages.id })
+    .from(messages)
+    .where(
+      and(
+        eq(messages.sessionId, sessionId),
+        eq(messages.role, 'assistant'),
+        isNull(messages.rewindAt),
+        gte(messages.createdAt, sessRow.createdAt),
+      ),
+    )
+    .limit(1);
+  if (assistantAfterFork) return null;
+  if ((sessRow.totalTokenUsage ?? 0) > 0) {
+    const [userAfterFork] = await db
+      .select({ id: messages.id })
+      .from(messages)
+      .where(
+        and(
+          eq(messages.sessionId, sessionId),
+          eq(messages.role, 'user'),
+          isNull(messages.rewindAt),
+          gte(messages.createdAt, sessRow.createdAt),
+        ),
+      )
+      .limit(1);
+    if (userAfterFork) return null;
+  }
+  return sessRow.parentSessionId;
+}
+
+export async function findForkParentSessionId(sessionId: string): Promise<string | null> {
+  const db = getDbClient().drizzle;
+  const [sessRow] = await db
+    .select({
+      parentSessionId: sessions.parentSessionId,
+      createdAt: sessions.createdAt,
+      clearedAt: sessions.clearedAt,
+    })
+    .from(sessions)
+    .where(eq(sessions.id, sessionId))
+    .limit(1);
+  if (!sessRow?.parentSessionId) return null;
+  if (sessRow.clearedAt !== null && sessRow.clearedAt >= sessRow.createdAt) return null;
+  return sessRow.parentSessionId;
+}
+
+export async function markLatestAgentHandoffConsumedWithPorts(
+  ports: AgentHandoffConsumedPorts,
+  sessionId: string,
+  assertCommit?: () => void,
+): Promise<void> {
+  const ownerScope = ports.captureOwnerBroadcastScope();
+  const db = getDbClient().drizzle;
+  const [sessRow] = await db
+    .select({ clearedAt: sessions.clearedAt })
+    .from(sessions)
+    .where(eq(sessions.id, sessionId))
+    .limit(1);
+  const clearedAt = sessRow?.clearedAt ?? null;
+  const afterClear = clearedAt === null ? undefined : gt(messages.createdAt, clearedAt);
+  const [boundary] = await db
+    .select({ clientId: messages.clientId, role: messages.role, content: messages.content })
+    .from(messages)
+    .where(
+      and(
+        eq(messages.sessionId, sessionId),
+        or(
+          and(eq(messages.role, 'agent_switch'), isNull(messages.rewindAt)),
+          eq(messages.role, 'context_rebuild'),
+        ),
+        afterClear,
+      ),
+    )
+    .orderBy(desc(messages.createdAt), desc(messageRowid))
+    .limit(1);
+  if (!boundary) return;
+  let parsed: Record<string, unknown>;
+  try {
+    const value = JSON.parse(boundary.content) as unknown;
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return;
+    parsed = value as Record<string, unknown>;
+  } catch {
+    return;
+  }
+  if (parsed.consumed === true) return;
+  const trimmedFields: Record<string, unknown> = {};
+  if (typeof parsed.handoff === 'string' && parsed.handoff.length > 0) {
+    const preview = handoffPreviewText(parsed.handoff);
+    if (preview !== parsed.handoff) {
+      trimmedFields.handoff = preview;
+      if (typeof parsed.handoffChars !== 'number') {
+        trimmedFields.handoffChars = parsed.handoff.length;
+      }
+      if (typeof parsed.handoffTokens !== 'number') {
+        trimmedFields.handoffTokens = estimateHandoffTokens(parsed.handoff);
+      }
+    }
+  }
+  const nextContent = { ...parsed, ...trimmedFields, consumed: true };
+  if (boundary.role === 'agent_switch') {
+    assertCommit?.();
+    await ports.updateAgentSwitchBoundaryContent(sessionId, boundary.clientId, nextContent, ownerScope);
+    return;
+  }
+  const update = db.update(messages)
+    .set({ content: safeStringify(nextContent) })
+    .where(
+      and(
+        eq(messages.sessionId, sessionId),
+        eq(messages.clientId, boundary.clientId),
+        eq(messages.role, 'context_rebuild'),
+      ),
+    );
+  if (assertCommit) {
+    assertCommit();
+    update.run();
+  } else {
+    await update;
+  }
+}

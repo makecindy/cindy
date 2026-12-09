@@ -1,11 +1,16 @@
 import { describe, expect, it } from 'vitest';
+import fc from 'fast-check';
+import type { JSONContent } from '@tiptap/core';
 
+import { appendQuoteToComposerDocument } from '@/lib/composerQuoteDocument';
 import {
+  composerDocumentToPlainText,
   insertComposerDocumentForRestore,
   normalizeComposerDocumentJSON,
   plainTextToComposerDocument,
   stripHostCapabilityChips,
 } from '@/lib/composerListDocument';
+import { matchListPrefix } from '@/lib/composerListContinuation';
 
 const bulletListDocument = (text: string) => ({
   type: 'doc',
@@ -164,24 +169,18 @@ describe('composer list document normalization', () => {
     });
   });
 
-  it('keeps optional spaces after CJK ordered markers in item text', () => {
+  it('keeps CJK ordinal rows literal instead of building a list', () => {
     expect(plainTextToComposerDocument('2、项目\n3、 项目')).toEqual({
       type: 'doc',
       content: [
-        {
-          type: 'orderedList',
-          attrs: { start: 2, marker: '、', separator: '' },
-          content: [
-            {
-              type: 'listItem',
-              content: [{ type: 'paragraph', content: [{ type: 'text', text: '项目' }] }],
-            },
-            {
-              type: 'listItem',
-              content: [{ type: 'paragraph', content: [{ type: 'text', text: ' 项目' }] }],
-            },
-          ],
-        },
+        { type: 'paragraph', content: [{ type: 'text', text: '2、项目' }] },
+        { type: 'paragraph', content: [{ type: 'text', text: '3、 项目' }] },
+      ],
+    });
+    expect(plainTextToComposerDocument('324325、123423、235233')).toEqual({
+      type: 'doc',
+      content: [
+        { type: 'paragraph', content: [{ type: 'text', text: '324325、123423、235233' }] },
       ],
     });
   });
@@ -538,4 +537,170 @@ describe('stripHostCapabilityChips', () => {
     });
   });
 
+});
+
+describe('properties from fix history', () => {
+  const sep = fc.constantFrom(' ', '  ', '\t', ' \t');
+  const body = fc.constantFrom('x', '中文 内容', 'a  b', '`code`', '[ ] task', '1.5');
+  const bulletLine = fc
+    .tuple(fc.constantFrom('-', '+', '*', '•'), sep, body)
+    .map(([m, s, b]) => `${m}${s}${b}`);
+  const ordinal = fc.oneof(fc.integer({ min: 1, max: 20 }), fc.integer({ min: 1, max: 999_999_999 }));
+  const orderedLine = fc
+    .tuple(ordinal, fc.constantFrom('.', ')'), sep, body)
+    .map(([n, m, s, b]) => `${n}${m}${s}${b}`);
+  const cjkLine = fc.tuple(fc.integer({ min: 1, max: 999_999_999 }), fc.constantFrom('', ' ', '中文')).map(([n, b]) => `${n}、${b}`);
+  const plainLine = fc.constantFrom('', 'plain', '中文 段落', '  - nested', '1.5 is a number', '-x', '> quote', '\u200b');
+  const line = fc.oneof(bulletLine, orderedLine, cjkLine, plainLine);
+  const listTypes = new Set(['bulletList', 'orderedList']);
+  const opts = (seed: number, numRuns = 200) => ({ seed, numRuns });
+
+  const asHardBreakParagraph = (lines: string[]): JSONContent => {
+    const content: JSONContent[] = [];
+    lines.forEach((l, i) => {
+      if (i > 0) content.push({ type: 'hardBreak' });
+      if (l) content.push({ type: 'text', text: l });
+    });
+    return { type: 'doc', content: [{ type: 'paragraph', ...(content.length ? { content } : {}) }] };
+  };
+
+  it('normalization is idempotent for pasted text and hard-break drafts', () => {
+    fc.assert(
+      fc.property(fc.array(line, { minLength: 1, maxLength: 8 }), (lines) => {
+        const pasted = plainTextToComposerDocument(lines.join('\n'));
+        expect(normalizeComposerDocumentJSON(pasted)).toEqual(pasted);
+        const draft = normalizeComposerDocumentJSON(asHardBreakParagraph(lines));
+        expect(normalizeComposerDocumentJSON(draft)).toEqual(draft);
+      }),
+      opts(0x2b01),
+    );
+  });
+
+  it('every promoted list row is also an Enter-continuable row with the same prefix width', () => {
+    fc.assert(
+      fc.property(fc.oneof(bulletLine, orderedLine), (row) => {
+        fc.pre(!/^[-+*•][ \t]+\[[ xX]\]/.test(row));
+        const doc = plainTextToComposerDocument(row);
+        const list = doc.content?.[0];
+        expect(list && listTypes.has(list.type ?? '')).toBe(true);
+        const itemText = list!.content![0].content![0].content?.[0]?.text ?? '';
+        const match = matchListPrefix(row);
+        expect([row, match?.prefixLength]).toEqual([row, row.length - itemText.length]);
+      }),
+      opts(0x2b02, 300),
+    );
+  });
+
+  it('CJK ordinal rows in text never become lists', () => {
+    fc.assert(
+      fc.property(fc.array(fc.oneof(cjkLine, line), { minLength: 1, maxLength: 6 }), (lines) => {
+        for (const doc of [plainTextToComposerDocument(lines.join('\n')), normalizeComposerDocumentJSON(asHardBreakParagraph(lines))]) {
+          for (const block of doc.content ?? []) {
+            if (block.type === 'orderedList') expect(block.attrs?.marker).not.toBe('、');
+          }
+        }
+      }),
+      opts(0x2b03),
+    );
+  });
+
+  it('fenced blocks keep marker-shaped rows literal under any paragraph grouping', () => {
+    const fence = fc.constantFrom('```', '```ts', '~~~', '````');
+    const hardBreakParagraph = (rows: string[]): JSONContent => (asHardBreakParagraph(rows).content as JSONContent[])[0];
+    fc.assert(
+      fc.property(
+        fence,
+        fc.array(fc.oneof(bulletLine, orderedLine, plainLine), { minLength: 1, maxLength: 5 }),
+        bulletLine,
+        fc.array(fc.boolean(), { minLength: 8, maxLength: 8 }),
+        (open, inner, after, cuts) => {
+          const close = open.startsWith('~') ? '~~~' : open.replace(/[a-z]+$/, '');
+          const rows = [open, ...inner.filter((l) => !/^ {0,3}(`{3,}|~{3,})/.test(l)), close, after];
+          const groups: string[][] = [[]];
+          rows.forEach((row, i) => {
+            groups.at(-1)!.push(row);
+            if (i < rows.length - 1 && (cuts[i] ?? true)) groups.push([]);
+          });
+          const document: JSONContent = { type: 'doc', content: groups.map(hardBreakParagraph) };
+          const normalized = normalizeComposerDocumentJSON(document).content ?? [];
+          const lists = normalized.filter((b) => listTypes.has(b.type ?? ''));
+          expect([rows, lists.length]).toEqual([rows, 1]);
+          expect(normalized.at(-1)?.type).toBe('bulletList');
+          let row = 0;
+          groups.forEach((group, gi) => {
+            const first = row;
+            row += group.length;
+            if (first > 0 && row < rows.length - 1) expect(normalized).toContainEqual(document.content![gi]);
+          });
+        },
+      ),
+      opts(0x2b04),
+    );
+  });
+
+  it('host capability chips are stripped at any depth and everything else survives', () => {
+    const leaf = fc.oneof(
+      fc.constant<JSONContent>({ type: 'mentionChip', attrs: { kind: 'plugin-capability', label: 'cap' } }),
+      fc.constantFrom('file', 'session', 'plugin-resource', 'slash').map((kind) => ({ type: 'mentionChip', attrs: { kind, label: kind } }) as JSONContent),
+      fc.string({ minLength: 1, maxLength: 4 }).map((text) => ({ type: 'text', text }) as JSONContent),
+    );
+    const { node } = fc.letrec<{ node: JSONContent }>((tie) => ({
+      node: fc.oneof(
+        { depthSize: 'small' },
+        leaf,
+        fc.tuple(fc.constantFrom('paragraph', 'listItem', 'bulletList', 'orderedList'), fc.array(tie('node'), { maxLength: 4 }))
+          .map(([type, content]) => ({ type, content }) as JSONContent),
+      ),
+    }));
+    const isCap = (n: JSONContent) => n.type === 'mentionChip' && n.attrs?.kind === 'plugin-capability';
+    const withoutCaps = (n: JSONContent): JSONContent =>
+      Array.isArray(n.content) ? { ...n, content: n.content.filter((c) => !isCap(c)).map(withoutCaps) } : n;
+    fc.assert(
+      fc.property(fc.array(node, { maxLength: 5 }), (content) => {
+        const doc = { type: 'doc', content };
+        const stripped = stripHostCapabilityChips(doc);
+        expect(stripped).toEqual(withoutCaps(doc));
+        expect(stripHostCapabilityChips(stripped)).toEqual(stripped);
+      }),
+      opts(0x2b05),
+    );
+  });
+
+  it('sequential failed-send restores keep FIFO order around the current draft', () => {
+    const para = (t: string): JSONContent => ({ type: 'paragraph', content: [{ type: 'text', text: t }] });
+    fc.assert(
+      fc.property(
+        fc.array(fc.array(fc.constantFrom('a', 'b', 'c'), { minLength: 1, maxLength: 3 }), { minLength: 1, maxLength: 4 }),
+        fc.array(fc.constantFrom('x', 'y'), { maxLength: 3 }),
+        fc.nat({ max: 4 }),
+        (failed, draft, at) => {
+          let document: JSONContent = { type: 'doc', content: draft.map(para) };
+          let cursor = at;
+          failed.forEach((texts, i) => {
+            const r = insertComposerDocumentForRestore({ type: 'doc', content: texts.map((t) => para(`${i}${t}`)) }, document, cursor);
+            document = r.document;
+            cursor = r.nextInsertAt;
+          });
+          const current = draft.length > 0 ? draft.map(para) : [{ type: 'paragraph' }];
+          const k = Math.min(at, current.length);
+          const restored = failed.flatMap((texts, i) => [...texts.map((t) => para(`${i}${t}`)), { type: 'paragraph' }]);
+          expect(document.content).toEqual([...current.slice(0, k), ...restored, ...current.slice(k)]);
+        },
+      ),
+      opts(0x2b06),
+    );
+  });
+});
+
+describe('composerDocumentToPlainText', () => {
+  it('keeps quote text so a quote-only draft is not treated as empty', () => {
+    const quoteOnly = appendQuoteToComposerDocument(null, { text: 'quoted line', sourcePath: 'a.ts', startLine: 3, endLine: 3 });
+    expect(composerDocumentToPlainText(quoteOnly)).toBe('quoted line');
+
+    const mixed = appendQuoteToComposerDocument(
+      { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'see ' }] }] },
+      { text: 'q' },
+    );
+    expect(composerDocumentToPlainText(mixed)).toBe('see q');
+  });
 });

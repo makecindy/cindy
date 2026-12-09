@@ -1,8 +1,10 @@
 import Database from 'better-sqlite3';
+import path from 'node:path';
+import { promises as fs } from 'node:fs';
+import os from 'node:os';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Maker } from '@cindy/maker-core';
-import { RoutineEngine } from '@cindy/maker-scheduler';
 
 const h = vi.hoisted(() => ({
   broadcastRemoteResourceChanged: vi.fn(),
@@ -20,11 +22,28 @@ vi.mock('../../localDb/client/current.js', () => ({
   getDbClient: () => ({ drizzle: h.db, tx: h.tx }),
 }));
 
+vi.mock('../../localDb/ipc/sessions.js', () => ({
+  deleteBotProfileAndDetachSessionsInDb: vi.fn(),
+}));
+
 vi.mock('../botRemoteResourceInvalidation.js', () => ({
   broadcastBotRemoteResourceChanged: h.broadcastRemoteResourceChanged,
 }));
 
+vi.mock('../botProfileFolder.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../botProfileFolder.js')>(),
+  removeBotProfileFolder: vi.fn(),
+}));
+
 import { createBotLifecycleService } from '../botLifecycleService.js';
+import { removeBotProfileFolder } from '../botProfileFolder.js';
+import { requestWorkspaceMove, workspaceMoveStatus } from '../../workspace-migration/service.js';
+import * as workspaceMoves from '../../workspace-migration/service.js';
+import * as botProjectMemory from '../botProjectMemory.js';
+import { teammateWorkspaceDir } from '../botProjectMemory.js';
+import * as appSessionState from '../../appSessionState.js';
+import { ownerScopedUserDataPath } from '../../appSessionState.js';
+import { normalizeRecentWorkdirPath } from '../../localDb/ipc/recentWorkdirsCore.js';
 import { tx as runWorkerTx } from '../../localDb/worker/opHandlers/tx.js';
 
 function createDatabase(): Database.Database {
@@ -34,8 +53,25 @@ function createDatabase(): Database.Database {
       id TEXT PRIMARY KEY,
       source TEXT NOT NULL,
       status TEXT NOT NULL,
-      updated_at INTEGER NOT NULL
+      updated_at INTEGER NOT NULL,
+      user_send_at INTEGER,
+      working_dir TEXT,
+      project_dir TEXT
     );
+    CREATE TABLE messages (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+      content TEXT NOT NULL,
+      client_id TEXT, role TEXT, agent_kind TEXT, agent_meta TEXT
+    );
+    CREATE TABLE mcp_app_view_states (
+      message_id TEXT PRIMARY KEY NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+      session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+      server_id TEXT NOT NULL, server_revision TEXT NOT NULL, plugin_instance TEXT,
+      state_json TEXT NOT NULL, byte_length INTEGER NOT NULL
+    );
+    -- Same columns as the real table: the Windows removal reads last_used_at.
+    CREATE TABLE recent_workdirs (path TEXT PRIMARY KEY, last_used_at INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE bot_profiles (
       id TEXT PRIMARY KEY,
       display_name TEXT NOT NULL,
@@ -82,7 +118,7 @@ function createDatabase(): Database.Database {
     INSERT INTO bot_session_links VALUES
       ('link-canonical', 'bot-1', 'canonical', 1, 'canonical', NULL, 1, NULL),
       ('link-delegation', 'bot-1', 'delegation-session', 1, 'delegation', 'delegation:d-1', 1, NULL);
-    INSERT INTO sessions VALUES
+    INSERT INTO sessions (id, source, status, updated_at) VALUES
       ('canonical', 'bot', 'active', 1),
       ('delegation-session', 'bot', 'active', 1);
   `);
@@ -96,7 +132,6 @@ function row(sqlite: Database.Database, table: string, id: string) {
 describe('Bot lifecycle coordinator', () => {
   let sqlite: Database.Database;
   let closeSession: ReturnType<typeof vi.fn>;
-  let cancelDelegationsForBot: ReturnType<typeof vi.fn>;
   let deleteProfileAndDetachSessions: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
@@ -106,7 +141,6 @@ describe('Bot lifecycle coordinator', () => {
     h.db = db;
     h.tx = async (name, args) => runWorkerTx(sqlite, { name: name as never, args } as never);
     closeSession = vi.fn(async () => undefined);
-    cancelDelegationsForBot = vi.fn(async () => 2);
     deleteProfileAndDetachSessions = vi.fn(async (
       botId: string,
       sessionIds: string[],
@@ -121,15 +155,69 @@ describe('Bot lifecycle coordinator', () => {
     });
   });
 
+  afterEach(() => {
+    sqlite.close();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
   function service(hooks: Partial<import('../botLifecycleService.js').BotLifecycleServiceDeps> = {}) {
     return createBotLifecycleService({
       maker: { closeSession } as unknown as Maker,
-      getDelegationService: () => ({ cancelDelegationsForBot } as never),
       deleteProfileAndDetachSessions,
       now: () => 10,
       ...hooks,
     });
   }
+
+  it.each(['success', 'rollback', 'journal-write-failure', 'postcommit-failure'])(
+    'coordinates permanent deletion with pending workspace relocation: %s', async (scenario) => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-buddy-delete-move-'));
+    const owner = path.join(root, 'owner');
+    const home = path.join(owner, 'bots', 'bot-1');
+    const target = path.join(root, 'external', 'workspace');
+    try {
+      await fs.mkdir(path.join(home, 'workspace'), { recursive: true });
+      await fs.mkdir(path.dirname(target));
+      vi.spyOn(appSessionState, 'ownerScopedUserDataPath').mockReturnValue(owner);
+      vi.mocked(removeBotProfileFolder).mockImplementation(() => fs.rm(home, { recursive: true }));
+      await requestWorkspaceMove(owner, 'bot-1', target, () => {});
+      if (scenario === 'rollback') deleteProfileAndDetachSessions.mockRejectedValueOnce(new Error('deletion rolled back'));
+      if (scenario === 'postcommit-failure') {
+        const commit = deleteProfileAndDetachSessions.getMockImplementation()!;
+        deleteProfileAndDetachSessions.mockImplementationOnce(async (botId: string, sessionIds: string[], keepTaskHistory: boolean) => {
+          await commit(botId, sessionIds, keepTaskHistory);
+          expect(row(sqlite, 'bot_profiles', botId)).toBeUndefined();
+          throw new Error('task cleanup failed after commit');
+        });
+      }
+      if (scenario === 'journal-write-failure') {
+        const rename = fs.rename.bind(fs);
+        vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+          if (String(to).endsWith('.json')) throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+          return rename(from, to);
+        });
+      }
+      const deletion = service().run({ botId: 'bot-1', action: 'delete', confirmName: 'Helper', keepTaskHistory: true });
+      if (scenario === 'rollback') {
+        await expect(deletion).rejects.toThrow('deletion rolled back');
+        expect(row(sqlite, 'bot_profiles', 'bot-1')).toBeDefined();
+        expect((await workspaceMoveStatus(owner, 'bot-1')).phase).toBe('pending');
+        expect((await fs.stat(home)).isDirectory()).toBe(true);
+        return;
+      }
+      const result = await deletion;
+      expect(row(sqlite, 'bot_profiles', 'bot-1')).toBeUndefined();
+      await expect(fs.lstat(home)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect((await workspaceMoveStatus(owner, 'bot-1')).phase).toBe(scenario === 'journal-write-failure' ? 'pending' : 'cancelled');
+      if (scenario === 'journal-write-failure') expect(result.warnings).toContain('WORKSPACE_MOVE_CANCELLATION_PENDING');
+      if (scenario === 'postcommit-failure') expect(result.warnings).toContain('DELETED_BOT_TASK_CLEANUP_PENDING');
+      await expect(fs.lstat(target)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      vi.mocked(removeBotProfileFolder).mockReset();
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
 
   it('restarts only the canonical runtime and preserves ownership, history and delegated work', async () => {
     const restartRuntime = vi.fn(async (_id: string, assertCurrent: () => void) => assertCurrent());
@@ -142,7 +230,6 @@ describe('Bot lifecycle coordinator', () => {
     expect(row(sqlite, 'sessions', 'canonical').status).toBe('active');
     expect(row(sqlite, 'bot_profiles', 'bot-1').canonical_session_id).toBe('canonical');
     expect(closeSession).not.toHaveBeenCalled();
-    expect(cancelDelegationsForBot).not.toHaveBeenCalled();
     expect(deleteProfileAndDetachSessions).not.toHaveBeenCalled();
   });
 
@@ -171,7 +258,7 @@ describe('Bot lifecycle coordinator', () => {
     expect(restartRuntime).not.toHaveBeenCalled();
   });
 
-  it('awaits routine pause/resume and keeps permanent deletion retryable until cleanup succeeds', async () => {
+  it('awaits pause/resume hooks and keeps permanent deletion retryable until cleanup succeeds', async () => {
     const onPaused = vi.fn(async () => {
       expect(row(sqlite, 'bot_profiles', 'bot-1').status).toBe('paused');
     });
@@ -180,7 +267,7 @@ describe('Bot lifecycle coordinator', () => {
     });
     const onBeforeDelete = vi.fn<() => Promise<void>>(async () => {
       expect(row(sqlite, 'bot_profiles', 'bot-1')).toBeDefined();
-      throw new Error('routine cleanup failed');
+      throw new Error('cleanup failed');
     });
     const lifecycle = service({ onPaused, onResumed, onBeforeDelete });
     await lifecycle.run({ botId: 'bot-1', action: 'pause' });
@@ -188,7 +275,7 @@ describe('Bot lifecycle coordinator', () => {
     expect(onPaused).toHaveBeenCalledOnce();
     expect(onResumed).toHaveBeenCalledOnce();
     const request = { botId: 'bot-1', action: 'delete' as const, confirmName: 'Helper' };
-    await expect(lifecycle.run(request)).rejects.toThrow('routine cleanup failed');
+    await expect(lifecycle.run(request)).rejects.toThrow('cleanup failed');
     expect(deleteProfileAndDetachSessions).not.toHaveBeenCalled();
     expect(row(sqlite, 'bot_profiles', 'bot-1').status).toBe('archived');
     onBeforeDelete.mockResolvedValue(undefined);
@@ -206,50 +293,11 @@ describe('Bot lifecycle coordinator', () => {
         "SELECT session_id FROM bot_lifecycle_events WHERE event_type = 'pause-requested'",
       ).get(),
     ).toEqual({ session_id: 'canonical' });
-    expect(cancelDelegationsForBot).toHaveBeenCalledWith('bot-1', expect.any(String));
     expect(closeSession).toHaveBeenCalledTimes(2);
     expect(closeSession).toHaveBeenCalledWith('canonical');
     expect(closeSession).toHaveBeenCalledWith('delegation-session');
-    expect(result).toMatchObject({ status: 'paused', affected: { sessions: 2, delegations: 2 } });
+    expect(result).toMatchObject({ status: 'paused', affected: { sessions: 2, delegations: 0 } });
     expect(h.broadcastRemoteResourceChanged).toHaveBeenCalledWith('bot-1');
-  });
-
-  it('retains paused routines and history across a failed profile deletion, then purges after retry commits', async () => {
-    let nextId = 0;
-    const engine = new RoutineEngine({
-      load: async () => null, save: async () => {}, execute: async () => ({}),
-      id: () => `fixture-${++nextId}`, now: () => 1000, changed: () => {},
-      onError: error => { throw error; },
-    });
-    await engine.start();
-    try {
-      const routine = await engine.put('bot-1', {
-        name: 'Report', prompt: 'Read data', enabled: true,
-        triggers: [{ id: 'tick', kind: 'interval', intervalMs: 60000 }],
-      });
-      await engine.runNow('bot-1', routine.id);
-      await vi.waitFor(() => expect(engine.history(routine.id)[0].status).toBe('success'));
-      const history = engine.history(routine.id);
-      const onDeleted = vi.fn(async (botId: string) => {
-        expect(row(sqlite, 'bot_profiles', botId)).toBeUndefined();
-        await engine.removeBot(botId);
-      });
-      const lifecycle = service({
-        onBeforeDelete: botId => engine.setBotPaused(botId, true), onDeleted,
-      });
-      const request = { botId: 'bot-1', action: 'delete' as const, confirmName: 'Helper' };
-      deleteProfileAndDetachSessions.mockRejectedValueOnce(new Error('fixture SQLite write failure'));
-      await expect(lifecycle.run(request)).rejects.toThrow('fixture SQLite write failure');
-      expect(row(sqlite, 'bot_profiles', 'bot-1').status).toBe('archived');
-      expect(engine.list('bot-1')).toHaveLength(1);
-      expect(engine.history(routine.id)).toEqual(history);
-      await expect(engine.runNow('bot-1', routine.id)).rejects.toThrow('paused');
-      expect(onDeleted).not.toHaveBeenCalled();
-      await expect(lifecycle.run(request)).resolves.toMatchObject({ status: 'deleted' });
-      expect(onDeleted).toHaveBeenCalledOnce();
-      expect(engine.list('bot-1')).toEqual([]);
-      expect(engine.history(routine.id)).toEqual([]);
-    } finally { await engine.stop(); }
   });
 
   it('reports committed deletion truthfully when post-commit secret cleanup needs retry', async () => {
@@ -326,7 +374,6 @@ describe('Bot lifecycle coordinator', () => {
 
     await expect(lifecycle.run({ botId: 'bot-1', action: 'pause' })).rejects.toThrow('已被另一处操作更新');
     expect(row(sqlite, 'bot_profiles', 'bot-1').status).toBe('active');
-    expect(cancelDelegationsForBot).not.toHaveBeenCalled();
     expect(closeSession).not.toHaveBeenCalled();
   });
 
@@ -401,6 +448,7 @@ describe('Bot lifecycle coordinator', () => {
       'bot-1',
       expect.arrayContaining(['canonical', 'delegation-session']),
       true,
+      [],
     );
     expect(row(sqlite, 'sessions', 'canonical')).toMatchObject({
       source: 'desktop',
@@ -421,7 +469,140 @@ describe('Bot lifecycle coordinator', () => {
       'bot-1',
       expect.arrayContaining(['canonical', 'delegation-session']),
       false,
+      [],
     );
     expect(result).toMatchObject({ action: 'delete', status: 'deleted' });
+  });
+
+  it.each([
+    { name: 'only the Host opening', retain: false },
+    { name: 'real user history', retain: true, role: 'user' },
+    { name: 'real assistant history', retain: true, role: 'assistant' },
+    { name: 'unknown legacy history', retain: true, legacy: true },
+  ])('preserves the opening identity through the full archive and delete lifecycle: $name', async testCase => {
+    const text = 'Hi, I can help.';
+    const agentMeta = testCase.legacy ? null : JSON.stringify({ botOpening: { botId: 'bot-1', invitationId: 'inv-1', text } });
+    sqlite.prepare(`INSERT INTO messages (id, session_id, client_id, role, content, agent_meta)
+      VALUES ('opening', 'canonical', 'bot-opening:inv-1', 'assistant', ?, ?)`).run(text, agentMeta);
+    if (testCase.role) sqlite.prepare(`INSERT INTO messages (id, session_id, role, content)
+      VALUES ('real-history', 'canonical', ?, 'Keep this history')`).run(testCase.role);
+    const before = sqlite.prepare('SELECT * FROM messages ORDER BY id').all();
+    const deletion = vi.fn(async (botId: string, sessionIds: string[], keepTaskHistory: boolean, projectSessionIds?: string[]) => {
+      expect(row(sqlite, 'bot_session_links', 'link-canonical')).toMatchObject({ role: 'history' });
+      await runWorkerTx(sqlite, { name: 'bots.deleteProfile', args: { botId, sessionIds, keepTaskHistory, projectSessionIds, at: 10 } });
+    });
+    await service({ deleteProfileAndDetachSessions: deletion }).run({
+      botId: 'bot-1', action: 'delete', confirmName: 'Helper', keepTaskHistory: true,
+    });
+    expect(deletion).toHaveBeenCalledOnce();
+    expect(row(sqlite, 'sessions', 'canonical')).toMatchObject({
+      source: testCase.retain ? 'desktop' : 'bot', status: testCase.retain ? 'archived' : 'deleted',
+    });
+    expect(sqlite.prepare('SELECT * FROM messages ORDER BY id').all()).toEqual(before);
+  });
+
+  it('takes the teammate project and the tasks in it along when deleting', async () => {
+    deleteProfileAndDetachSessions.mockImplementation(async (botId, sessionIds, keepTaskHistory, projectSessionIds) => {
+      await runWorkerTx(sqlite, { name: 'bots.deleteProfile', args: {
+        botId, sessionIds, keepTaskHistory, projectSessionIds, at: 10,
+      } });
+    });
+    const project = teammateWorkspaceDir(ownerScopedUserDataPath(), 'bot-1');
+    sqlite.prepare('INSERT INTO sessions (id, source, status, updated_at, working_dir, project_dir) VALUES (?, ?, ?, 1, ?, ?)')
+      .run('automation-run', 'scheduler', 'active', project, null);
+    sqlite.prepare('INSERT INTO sessions (id, source, status, updated_at, working_dir, project_dir) VALUES (?, ?, ?, 1, ?, ?)')
+      .run('opened-task', 'desktop', 'active', `${project}/notes`, project);
+    sqlite.prepare('INSERT INTO sessions (id, source, status, updated_at, working_dir, project_dir) VALUES (?, ?, ?, 1, ?, ?)')
+      .run('neighbour', 'desktop', 'active', `${project}-other`, `${project}-other`);
+    const listed = [project, `${project}-other`].map(dir => normalizeRecentWorkdirPath(dir)!);
+    sqlite.prepare('INSERT INTO recent_workdirs (path) VALUES (?), (?)').run(...listed);
+
+    const result = await service().run({ botId: 'bot-1', action: 'delete', confirmName: 'Helper', keepTaskHistory: false });
+
+    expect(deleteProfileAndDetachSessions).toHaveBeenCalledWith('bot-1', expect.arrayContaining(['canonical']), false,
+      ['automation-run', 'opened-task']);
+    expect(closeSession).toHaveBeenCalledWith('automation-run');
+    expect(closeSession).not.toHaveBeenCalledWith('neighbour');
+    expect(row(sqlite, 'sessions', 'automation-run').status).toBe('deleted');
+    expect(row(sqlite, 'sessions', 'opened-task').status).toBe('deleted');
+    expect(row(sqlite, 'sessions', 'neighbour').status).toBe('active');
+    expect(sqlite.prepare('SELECT path FROM recent_workdirs').pluck().all()).toEqual([listed[1]]);
+    expect(result).toMatchObject({ status: 'deleted', affected: { sessions: 4 } });
+  });
+
+  describe.each([
+    { name: 'Windows drive', platform: 'win32', owner: String.raw`C:\Users\Fixture_é%！!\owners\owner` },
+    { name: 'Windows UNC', platform: 'win32', owner: String.raw`\\server\share\Fixture\owners\owner` },
+    { name: 'Windows long drive', platform: 'win32', owner: String.raw`\\?\C:\Users\Fixture\owners\owner` },
+    { name: 'Windows long UNC', platform: 'win32', owner: String.raw`\\?\UNC\server\share\Fixture\owners\owner` },
+    { name: 'POSIX case and literal backslash', platform: 'linux', owner: String.raw`/Owners/Fixture_%!\literal/owner` },
+  ])('$name project deletion', ({ platform, owner }) => {
+    it.each([true, false])('keeps only matching tasks in the deletion transaction (history=%s)', async (keepTaskHistory) => {
+      const pathApi = platform === 'win32' ? path.win32 : path.posix;
+      const project = pathApi.join(owner, 'bots', 'bot-1', 'workspace');
+      vi.stubGlobal('process', { ...process, platform });
+      vi.spyOn(appSessionState, 'ownerScopedUserDataPath').mockReturnValue(owner);
+      vi.spyOn(botProjectMemory, 'teammateWorkspaceDir').mockReturnValue(project);
+      vi.spyOn(workspaceMoves, 'withWorkspaceMoveDeletion').mockImplementation(async (_root, _bot, assertCurrent, remove) => {
+        assertCurrent();
+        return remove(async () => {});
+      });
+      const stored = platform === 'win32'
+        ? project.replace(/^\\\\\?\\UNC\\/, '//').replace(/^\\\\\?\\/, '').replace(/\\/g, '/')
+        : project;
+      const insert = sqlite.prepare('INSERT INTO sessions (id, source, status, updated_at, working_dir, project_dir) VALUES (?, ?, ?, 1, ?, ?)');
+      insert.run('project-only', 'desktop', 'active', '/unrelated/worktree', stored);
+      insert.run('working-only', 'scheduler', 'active', stored, null);
+      insert.run('nested', 'desktop', 'active', `${stored}/notes/subdir`, null);
+      insert.run('case-variant', 'desktop', 'active', null, stored.toUpperCase());
+      insert.run('nested-case', 'desktop', 'active', `${stored.toUpperCase()}/notes`, null);
+      insert.run('native', 'desktop', 'active', pathApi.join(project, 'native'), null);
+      insert.run('neighbour', 'desktop', 'active', `${stored}-other/notes`, `${stored}-other`);
+      insert.run('other-owner', 'desktop', 'active', stored.replace('Fixture', 'Other'), null);
+      insert.run('other-project', 'desktop', 'active', '/unrelated/worktree', '/unrelated');
+      insert.run('deleted', 'desktop', 'deleted', stored, stored);
+      if (platform !== 'win32') {
+        insert.run('backslash-is-not-separator', 'desktop', 'active', `${stored}\\notes`, null);
+        insert.run('different-literal', 'desktop', 'active', stored.replace('\\literal', '/literal'), null);
+      }
+      for (const sessionId of ['canonical', 'project-only', 'neighbour']) {
+        sqlite.prepare('INSERT INTO messages (id, session_id, content) VALUES (?, ?, ?)')
+          .run(`message-${sessionId}`, sessionId, '{}');
+        sqlite.prepare('INSERT INTO mcp_app_view_states VALUES (?, ?, ?, ?, ?, ?, ?)')
+          .run(`message-${sessionId}`, sessionId, 'fixture-server', 'revision', null, '{}', 2);
+      }
+      const deletion = vi.fn(async (botId: string, sessionIds: string[], keep: boolean, projectSessionIds?: string[]) => {
+        await runWorkerTx(sqlite, { name: 'bots.deleteProfile', args: {
+          botId, sessionIds, keepTaskHistory: keep, projectSessionIds, at: 10,
+        } });
+      });
+
+      const result = await service({ deleteProfileAndDetachSessions: deletion }).run({
+        botId: 'bot-1', action: 'delete', confirmName: 'Helper', keepTaskHistory,
+      });
+
+      const matched = ['project-only', 'working-only', 'nested', 'native'];
+      const untouched = ['neighbour', 'other-owner', 'other-project'];
+      (platform === 'win32' ? matched : untouched).push('case-variant', 'nested-case');
+      if (platform !== 'win32') untouched.push('backslash-is-not-separator', 'different-literal');
+      const expectedStatus = keepTaskHistory ? 'archived' : 'deleted';
+      for (const id of matched) {
+        expect(row(sqlite, 'sessions', id), id).toMatchObject({ status: expectedStatus, updated_at: 10 });
+        expect(closeSession).toHaveBeenCalledWith(id);
+      }
+      for (const id of untouched) {
+        expect(row(sqlite, 'sessions', id), id).toMatchObject({ status: 'active', updated_at: 1 });
+        expect(closeSession).not.toHaveBeenCalledWith(id);
+      }
+      expect(row(sqlite, 'sessions', 'deleted')).toMatchObject({ status: 'deleted', updated_at: 1 });
+      expect(closeSession).not.toHaveBeenCalledWith('deleted');
+      expect(deletion.mock.calls[0][3]?.sort()).toEqual(matched.sort());
+      expect(row(sqlite, 'sessions', 'canonical').status).toBe(expectedStatus);
+      expect(row(sqlite, 'bot_profiles', 'bot-1')).toBeUndefined();
+      expect(result).toMatchObject({ status: 'deleted', affected: { sessions: matched.length + 2 } });
+      expect(sqlite.prepare('SELECT session_id FROM mcp_app_view_states ORDER BY session_id').pluck().all())
+        .toEqual(keepTaskHistory ? ['canonical', 'neighbour', 'project-only'] : ['neighbour']);
+      expect(sqlite.prepare('SELECT COUNT(*) FROM messages').pluck().get()).toBe(3);
+    });
   });
 });

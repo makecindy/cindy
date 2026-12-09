@@ -1,22 +1,54 @@
 import { HISTORY_GAP_SPLIT_MS } from "./historyGap.js";
 
-/** Platform projections own item shapes, card visibility, timestamps and stable keys. */
+interface LegacyContextCard {
+  clientId: string;
+  systemCardType?: string;
+  systemCardData?: Readonly<Record<string, unknown>>;
+}
+
+export function collapseLegacyIdleGapCards<T extends object>(
+  items: readonly T[],
+  readCard: (item: T) => LegacyContextCard | undefined,
+): (T & { collapsedClientIds?: readonly string[] })[] {
+  const visible: (T & { collapsedClientIds?: readonly string[] })[] = [];
+  let previous: LegacyContextCard | undefined;
+  let collapsedClientIds: string[] | undefined;
+  for (const item of items) {
+    const card = readCard(item);
+    const current = card?.systemCardType === 'context-rebuild' && card.systemCardData?.reason === 'idle-gap'
+      ? card : undefined;
+    if (previous && current
+      && previous.systemCardData?.handoff === current.systemCardData?.handoff
+      && previous.systemCardData?.handoffCoverage === current.systemCardData?.handoffCoverage) {
+      collapsedClientIds ??= [];
+      collapsedClientIds.push(previous.clientId);
+      visible[visible.length - 1] = { ...item, collapsedClientIds };
+    } else {
+      visible.push(item);
+      collapsedClientIds = undefined;
+    }
+    previous = current;
+  }
+  return visible;
+}
+
+export interface WorkProcessFoldState {
+  openTail: number;
+  running: boolean;
+}
+
 export interface WorkRunGroupingAdapter<TItem, TChild extends TItem> {
   isUserBoundary(item: TItem): boolean;
-  /** A recovery closes the interrupted attempt without requiring a final answer. */
   isContinuationBoundary?(item: TItem): boolean;
   isAnswer(item: TItem): boolean;
-  /** Explicit progress cannot be prepended to an adjacent final answer run. */
   canPrependToAnswer?(item: TItem): boolean;
   isSealedAnswer(item: TItem): boolean;
   isCompactBoundary(item: TItem): boolean;
   isActivity(item: TItem): item is TChild;
-  /** Excludes running tasks, delivery prose and platform-specific persistent cards. */
   isArchivable(item: TItem): item is TChild;
   startTimestamp(item: TItem): number | null;
   endTimestamp(item: TItem): number | null;
   boundaryTimestamp(item: TItem | undefined): number | null;
-  /** Preserve each projection's treatment of reordered user rows. */
   userBoundaryEnd(item: TItem, previousEnd: number | null): number | null;
   createGroup(
     run: TChild[],
@@ -29,21 +61,16 @@ export interface WorkRunGroupingAdapter<TItem, TChild extends TItem> {
     next: TItem | undefined,
     boundary: number | null,
   ): TItem;
-  /** Only the mobile plan projection currently needs a streaming flag on standalone cards. */
   activeStandalone?(item: TItem, afterCompletedBoundary: boolean): TItem;
-  /**
-   * Folding an activity that started before the answer into the run above it can leave that
-   * run's row range ending after the answer row. Renderers regroup rows they already hold,
-   * but a pager that cuts by message id must keep ranges monotonic: set false there.
-   */
+  createProcessFold?(
+    children: TItem[],
+    next: TItem | undefined,
+    boundary: number | null,
+    state: WorkProcessFoldState,
+  ): TItem;
   foldAnswerTail?: boolean;
 }
 
-/**
- * Shared turn/answer grouping, independent of React, transport and source message shapes.
- * User rows and unloaded history gaps split turns; only the active tail stays streaming.
- * Input items retain their identity unless the platform decorates a standalone card.
- */
 export function groupWorkRuns<TItem, TChild extends TItem>(
   items: readonly TItem[],
   isSessionStreaming: boolean,
@@ -56,8 +83,6 @@ export function groupWorkRuns<TItem, TChild extends TItem>(
   const flushTurn = (activeTail: boolean, resumed = false) => {
     if (turn.length === 0) return;
     if (activeTail && isSessionStreaming) {
-      // A new run's status can arrive before its user row. A durable done seal still
-      // closes the loaded work before it; only subsequent content may stay active.
       let completedIndex = -1;
       for (let index = turn.length - 1; index >= 0; index--) {
         if (adapter.isAnswer(turn[index]) && adapter.isSealedAnswer(turn[index])) {
@@ -100,10 +125,8 @@ export function groupWorkRuns<TItem, TChild extends TItem>(
       start - previousEnd > HISTORY_GAP_SPLIT_MS
     ) {
       flushTurn(false);
-      // The user boundary on the far side of a gap cannot contribute to this duration.
       turnStart = null;
     }
-    // A recovery closes only the contiguous loaded turn, never work across a gap.
     if (adapter.isUserBoundary(item)) {
       flushTurn(false, adapter.isContinuationBoundary?.(item) === true);
       out.push(item);
@@ -113,7 +136,6 @@ export function groupWorkRuns<TItem, TChild extends TItem>(
     }
     turn.push(item);
     const end = adapter.endTimestamp(item);
-    // Parallel tasks can finish out of order; missing timestamps must not erase the anchor.
     if (end !== null)
       previousEnd = previousEnd === null ? end : Math.max(previousEnd, end);
   }
@@ -121,7 +143,6 @@ export function groupWorkRuns<TItem, TChild extends TItem>(
   return out;
 }
 
-/** Active and legacy turns both fold contiguous activities, with different tail status. */
 function groupActivityRuns<TItem, TChild extends TItem>(
   items: readonly TItem[],
   turnStart: number | null,
@@ -140,19 +161,20 @@ function groupActivityRuns<TItem, TChild extends TItem>(
     }
   }
   const out: TItem[] = [];
+  const groups = new Set<TItem>();
   let run: TChild[] = [];
   let runLastIndex = -1;
   let previousBoundary = turnStart;
   const flushRun = (next?: TItem) => {
     if (run.length === 0) return;
-    out.push(
-      adapter.createGroup(
-        run,
-        next,
-        active && runLastIndex > lastCompletedBoundary,
-        previousBoundary,
-      ),
+    const group = adapter.createGroup(
+      run,
+      next,
+      active && runLastIndex > lastCompletedBoundary,
+      previousBoundary,
     );
+    groups.add(group);
+    out.push(group);
     run = [];
   };
   for (let index = 0; index < items.length; index++) {
@@ -171,10 +193,63 @@ function groupActivityRuns<TItem, TChild extends TItem>(
     }
   }
   flushRun();
+  return adapter.createProcessFold
+    ? foldProcessPhases(out, groups, turnStart, active, adapter)
+    : out;
+}
+
+function foldProcessPhases<TItem, TChild extends TItem>(
+  items: TItem[],
+  groups: ReadonlySet<TItem>,
+  turnStart: number | null,
+  active: boolean,
+  adapter: WorkRunGroupingAdapter<TItem, TChild>,
+): TItem[] {
+  const createFold = adapter.createProcessFold;
+  if (!createFold || groups.size === 0) return items;
+  const answer = new Set<number>();
+  let end = items.length - 1;
+  while (end >= 0 && !groups.has(items[end]) && !adapter.isAnswer(items[end])) end--;
+  for (; end >= 0 && !groups.has(items[end]) && adapter.isAnswer(items[end]); end--) answer.add(end);
+  const folds = (index: number) =>
+    groups.has(items[index]) || (!answer.has(index) && adapter.isArchivable(items[index]));
+  let lastWork = -1;
+  for (let index = items.length - 1; index >= 0 && lastWork < 0; index--) {
+    if (folds(index)) lastWork = index;
+  }
+
+  const out: TItem[] = [];
+  let start = 0;
+  const flush = (stop: number) => {
+    const children = items.slice(start, stop);
+    if (children.length === 0) return;
+    let openTail = 0;
+    if (answer.size === 0 && stop - 1 === lastWork && groups.has(children[children.length - 1])) {
+      openTail = 1;
+      while (openTail < children.length && !groups.has(children[children.length - 1 - openTail])) {
+        openTail++;
+      }
+    }
+    if (children.length < 2 || openTail >= children.length || !children.some((child) => groups.has(child))) {
+      out.push(...children);
+      return;
+    }
+    const boundary = start === 0 ? turnStart : adapter.boundaryTimestamp(items[start - 1]);
+    out.push(createFold(children, items[stop], boundary, {
+      openTail,
+      running: active && stop - 1 === lastWork,
+    }));
+  };
+  for (let index = 0; index < items.length; index++) {
+    if (folds(index)) continue;
+    flush(index);
+    out.push(items[index]);
+    start = index + 1;
+  }
+  flush(items.length);
   return out;
 }
 
-/** Seal-aware final answers remain visible; old histories fall back to the last answer. */
 function groupAnsweredTurn<TItem, TChild extends TItem>(
   items: readonly TItem[],
   turnStart: number | null,
@@ -192,10 +267,6 @@ function groupAnsweredTurn<TItem, TChild extends TItem>(
   if (lastAnswer < 0) return null;
 
   if (sealed.length > 0) {
-    // Background wake-ups (async agents, background shells) seal several SDK turns under
-    // one user row. Unless recovery supersedes this attempt, the last seal is its answer.
-    // Other seals stay visible only when their answer run carries a delivery, and then
-    // the whole run stays together so an intro is never split from its report.
     let segmentStart = 0;
     for (const sealedIndex of sealed) {
       let lastActivity = -1;
@@ -254,21 +325,14 @@ function groupAnsweredTurn<TItem, TChild extends TItem>(
     }
   }
 
-  // Recovery has superseded the interrupted attempt. Its short progress prose belongs
-  // in the work fold even when the last activity never produced a final answer.
-  // Error/interaction cards and delivery prose still follow isArchivable.
   const out: TItem[] = [];
   let run: TChild[] = [];
   let previousBoundary = turnStart;
-  // A thinking block is persisted when it closes, so one that spans the answer text lands
-  // behind it. Those items still started before the answer, so they belong to the run above
-  // it: fold them back instead of opening a second, few-second "已工作" beneath the answer.
   let beforeAnswer: {
     index: number;
     run: TChild[];
     next: TItem;
     boundary: number | null;
-    /** 连续多段最终回答时取最后一段:比它更早开始的尾随动作仍属于上方那一组。 */
     answerMs: number | null;
   } | null = null;
   const foldTail = (tail: TChild[]): boolean => {
@@ -316,7 +380,6 @@ function groupAnsweredTurn<TItem, TChild extends TItem>(
         answerMs: adapter.boundaryTimestamp(item),
       };
     } else if (beforeAnswer !== null) {
-      // 连续的多段最终回答之间没有动作:合入目标仍是它们上方那一组,边界取后一段。
       beforeAnswer.answerMs = adapter.boundaryTimestamp(item);
     }
     previousBoundary = adapter.boundaryTimestamp(item);
@@ -326,10 +389,6 @@ function groupAnsweredTurn<TItem, TChild extends TItem>(
 }
 
 
-/** Teammate-only presentation: join progress and activity under one stable disclosure.
- * Keep opaque history groups intact so their existing lazy loaders remain authoritative.
- * Replies, interactive cards, real user rows and history gaps are never swallowed.
- */
 export function groupTeammateProcess<T extends { key: string }>(
   items: readonly T[],
   adapter: {
@@ -346,8 +405,6 @@ export function groupTeammateProcess<T extends { key: string }>(
   let pending: T[] = [];
   let previousEnd: number | null = null;
   let anchor: string | undefined;
-  // The history placeholder keeps its outer key when children arrive. Deriving the
-  // journal key from loaded descendants would close the very disclosure that loaded them.
   const firstKey = (item: T): string => item.key.replace(/^work-(?:summary-)?/, '').replace(/^(?:msg|thinking|tools)-/, '');
   const flush = () => {
     if (!pending.length) return;

@@ -62,6 +62,15 @@ vi.mock('../ImChannelSettingsCard', async (importOriginal) => ({
   useImChannelSettingsSummary: () => [null, vi.fn()],
 }));
 
+vi.mock('../ImChannelProjectRows', () => ({
+  ImChannelProjectRows: () => null,
+  usePersonalChannelProject: () => ({ state: null }),
+}));
+
+vi.mock('../ImReplyTargetField', () => ({
+  ImReplyTargetField: () => null,
+}));
+
 const searchTarget = SETTINGS_SEARCH_ENTRIES.find((entry) => entry.id === 'imBot.wechat')!.targetId;
 
 describe('WechatBotSection', () => {
@@ -79,8 +88,6 @@ describe('WechatBotSection', () => {
     mocks.setCompanion.mockResolvedValue(true);
   });
 
-  // The teammate entry must use the existing authorization and binding APIs, without
-  // exposing independent model defaults or replacing another teammate's connection.
   it('adopts an already connected WeChat account without reauthorizing it', async () => {
     mocks.state = { phase: 'connected', bound: true, queuedTasks: 0 };
     render(<WechatBotSection expanded onToggle={vi.fn()} companion={{ id: 'bot-cindy', name: 'Cindy' }} />);
@@ -98,7 +105,6 @@ describe('WechatBotSection', () => {
     mocks.companionBotId = 'bot-cindy';
     const { rerender } = render(<WechatBotSection expanded onToggle={vi.fn()} companion={{ id: 'bot-cindy', name: 'Cindy' }}
       host={{ name: 'Studio', api: {} as never }} />);
-    // Re-binding opens a browser on the computer that runs WeChat: not offered here.
     expect(screen.queryByRole('button', { name: 'settings.wechatBot.actions.rebind' })).toBeNull();
     expect(screen.getByRole('button', { name: 'settings.wechatBot.actions.unbind' })).toBeTruthy();
     mocks.state = { phase: 'disconnected', bound: false, queuedTasks: 0 };
@@ -125,8 +131,6 @@ describe('WechatBotSection', () => {
     expect(mocks.authorize).not.toHaveBeenCalled();
   });
 
-  // CI #39297827964: verify the catalog's dynamic WeChat target in the real card DOM
-  // (unit tier), rather than assuming every anchor is a literal JSX attribute.
   it('preserves the personal search target and explains authorization before starting it', async () => {
     const onToggle = vi.fn();
     render(<WechatBotSection expanded onToggle={onToggle} />);

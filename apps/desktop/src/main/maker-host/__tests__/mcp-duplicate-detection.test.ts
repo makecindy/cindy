@@ -5,10 +5,6 @@ import { describe, expect, it } from 'vitest';
 import { detectMcpDuplicates, readMcpJson, resolveMcpDuplicateChoices, type McpDuplicateDetectionDeps } from '../mcp-duplicate-detection.js';
 import type { McpDuplicateChoice } from '../../../shared/customMcp.js';
 
-// #8902: production diagnostics + runtime projection. Existing custom MCP CRUD tests
-// never read native configuration. Minimal input: one host hub and one native hub/claude.
-// Unit tier: injected JSON reader, except the small isolated parser fixture below.
-// No network or real credentials.
 function fixture() {
   const home = path.resolve('fixture-home');
   const native = { magpie: { type: 'http', url: 'http://localhost:3425/mcp/magpie/hub/claude', headers: { Authorization: 'fixture-native-secret' } } };
@@ -25,8 +21,6 @@ function fixture() {
 }
 
 describe('MCP duplicate suggestions and explicit choices', () => {
-  // PR #9055: custom-only masking missed native entries named after builtins.
-  // Unit: one saved choice + a newly registered provider with the native name.
   it('invalidates native choices shadowed by an injected builtin', async () => {
     const f = fixture();
     const report = await detectMcpDuplicates(f.deps, { env: {} });
@@ -37,8 +31,6 @@ describe('MCP duplicate suggestions and explicit choices', () => {
     expect(resolveMcpDuplicateChoices(changed)).toEqual({ skipHostServers: [], denyNativeServers: [] });
   });
 
-  // PR #9055: existing in-memory JSON fixtures did not exercise the actual file
-  // parser. Unit with one temporary settings file; no process/network/credentials.
   it('reads native JSONC settings without hiding duplicates or ignoring denials', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-mcp-jsonc-'));
     const file = path.join(root, 'settings.json');
@@ -139,16 +131,12 @@ describe('MCP duplicate suggestions and explicit choices', () => {
     expect(await detectMcpDuplicates(f.deps, { env: {} })).toEqual({ connections: [], complete: false });
   });
 
-  // PR #9055: URL-only entries are rejected by the CLI, not HTTP defaults.
-  // Unit regression through the diagnostic entry; earlier fixtures always had a type.
   it.each([undefined, 'stdio', 'sse'])('only suggests an explicit remote transport: %s', async type => {
     const f = fixture();
     f.files.set(path.join(f.home, '.claude.json'), { mcpServers: { magpie: { ...f.native.magpie, type } } });
     expect((await detectMcpDuplicates(f.deps, { env: {} })).connections).toHaveLength(type === 'sse' ? 1 : 0);
   });
 
-  // PR #9055: a native denial added after choosing Claude must not remove the last
-  // available connection. Unit tier; existing disabledMcpServers case misses settings files.
   it.each(['user', 'custom-config', 'project', 'local'] as const)('rechecks %s settings after a source choice', async scope => {
     const f = fixture();
     const workingDir = path.resolve('project');
@@ -187,8 +175,6 @@ describe('MCP duplicate suggestions and explicit choices', () => {
     expect(resolveMcpDuplicateChoices(report)).toEqual({ skipHostServers: [], denyNativeServers: [] });
   });
 
-  // PR #9055: the runtime's canonical settings discovery can return files outside
-  // lexical ancestors. Unit: one saved choice and one native denial in that file.
   it('checks runtime-discovered canonical settings before applying a saved choice', async () => {
     const f = fixture();
     const workingDir = path.resolve('external-link');
@@ -207,8 +193,6 @@ describe('MCP duplicate suggestions and explicit choices', () => {
     expect(await detectMcpDuplicates(f.deps, input)).toEqual({ complete: false, connections: [] });
   });
 
-  // PR #9055: canonical settings files alone do not cover .claude.json project
-  // keys or ancestor .mcp.json overrides. One linked path + one saved choice; unit.
   it.each(['disabled', 'local', 'ancestor'] as const)('preserves Cindy for canonical %s overrides', async source => {
     const f = fixture();
     const workingDir = path.resolve('external-link');

@@ -1,10 +1,3 @@
-/**
- * subscriptionGateway.test.ts — 订阅槽网关单测(纯 DI,假时钟,无 Electron)。
- * 覆盖:did- 扇出(topic 白名单/停用忽略)、熄灯缓冲+唤醒补投+溢出丢最旧
- * 带 dropped、seq 单调;will- 串行短路、超时 fail-open、熔断降级、verdict
- * 归属校验、reason 截断;turn 翻译器状态机与 usage 归一化;activity 边界配对与轮次来源过滤。
- */
-
 import fs from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -34,9 +27,22 @@ import {
   type GhostPipeEventPush,
   type InstalledGhost,
 } from '../../../shared/ghost';
+import { createModelRequestPayloadRunner } from '../../maker-ipc/runtimeModelRequestCore.js';
+import { createToolResultRetention } from '../toolResultRetention.js';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity.js';
 import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture.js';
+import { createSubscriptionGatewayReader } from '../runtimePluginHostCore.js';
 import { GhostNotificationIndex } from '../ghostNotificationIndex.js';
+import { GhostTaskEventIndex } from '../taskEventIndex.js';
+import { decodeCursor } from '@cindy/mcps/history-cursor';
+import type { Message } from '../../../renderer/lib/ccAgent.types.js';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
+import type { DbClient } from '../../localDb/client/DbClient.js';
+import { messageCreateToRow, messageToCamel } from '../../localDb/mapper.js';
+import { createRuntimePluginControl } from '../runtimeControl.js';
+import { createPluginToolLifecycle } from '../toolLifecycleControl.js';
+import { createRuntimeContextProviders } from '../runtimeContext.js';
+import type { RuntimePluginSettings } from '../../../shared/pluginRuntime.js';
 
 const createSessionNotification = createGhostProductionCallbacks<{
   notifyGhostSessionEvent(
@@ -46,6 +52,7 @@ const createSessionNotification = createGhostProductionCallbacks<{
     releaseRaw: (resetPrimary?: boolean) => void,
   ): void;
 }>({ functions: ['notifyGhostSessionEvent'] });
+
 
 describe('did-session-switched primary session resolution', () => {
   it('allows ordinary sessions and Orca leads, but never workers or background sessions', () => {
@@ -159,7 +166,6 @@ describe('createGhostPrimarySessionFocusTracker', () => {
 
     await expect(pending[0]?.claim()).resolves.toBe(false);
     await expect(pending[1]?.claim()).resolves.toBe(true);
-    // A late discovery failure must not erase the newer focus's deduplication.
     pending[0]?.releaseRaw(true);
     await expect(pending[1]?.claim()).resolves.toBe(false);
   });
@@ -169,7 +175,7 @@ describe('createGhostPrimarySessionFocusTracker', () => {
     const pending: Array<{ sessionId: string; claim: () => Promise<boolean> }> = [];
     const tracker = createGhostPrimarySessionFocusTracker(
       async () => currentLead,
-      (sessionId, claim) => pending.push({ sessionId, claim }),
+      (sessionId, claim) => { pending.push({ sessionId, claim }); },
     );
 
     tracker.note('worker');
@@ -231,7 +237,7 @@ describe('createGhostPrimarySessionFocusTracker', () => {
         attempts += 1;
         return attempts === 2 ? null : 'lead';
       },
-      (sessionId, claim) => pending.push({ sessionId, claim }),
+      (sessionId, claim) => { pending.push({ sessionId, claim }); },
     );
 
     tracker.note('worker');
@@ -284,8 +290,334 @@ function ghost(
     },
     dir: `/fake/${id}`,
     enabled,
+    approval: { state: 'approved', revision: 'installed-v1' },
   } as InstalledGhost;
 }
+
+it.each([
+  { legacy: undefined }, { legacy: [] }, { legacy: ['message'] },
+  { legacy: 'invalid' }, { legacy: { message: true } },
+])('delivers installed event declarations while ignoring old topic fields: $legacy', ({ legacy }) => {
+  const g = ghost('reader', { topics: ['message'] });
+  g.approval = { state: 'approved', revision: 'r1' };
+  Object.assign(g, { approvedEventTopics: legacy });
+  const { gw, sent, running } = makeGateway({ listGhosts: () => [g] });
+  running.add('reader');
+  gw.publish('message' as never, 'did-message-created' as never, { sessionId: 'task' });
+  expect(sent).toHaveLength(1);
+});
+
+describe('indexed task content and state events', () => {
+  beforeEach(() => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }));
+  afterEach(() => vi.useRealTimers());
+  const owner = { dataOwnerId: 'owner', ownerGeneration: 1 };
+  const row = { id: 'message', role: 'assistant', createdAt: '2026-11-10T00:00:00.000Z', rowid: 4,
+    content: { text: 'saved reply', images: [{ url: '/private/image.png', name: 'image.png' }],
+      files: [{ path: '/private/file.txt', name: 'file.txt' }], reasoning: 'private thinking' } } as Message;
+  const subscriber = (): InstalledGhost => ({ ...ghost('reader', { topics: ['message', 'task-state'] }),
+    approval: { state: 'approved', revision: 'r1' } });
+
+  it.each([
+    ['message', 'did-message-created', false, 1], ['task-state', 'did-task-state-changed', false, 1],
+    ['tool-execution', 'did-tool-execution', false, 2], ['message', 'did-message-created', true, 2],
+    ['task-state', 'did-task-state-changed', true, 2], ['tool-execution', 'did-tool-execution', true, 2],
+  ] as const)('reads the live install once per stage for %s / %s (cold=%s)', async (topic, name, cold, count) => {
+    const g = ghost('reader', { topics: [topic] });
+    let running = !cold;
+    const lookup = vi.fn(() => g), send = vi.fn(() => true);
+    const api = createSubscriptionGatewayReader({ availableGhosts: () => [g],
+      listGhostNotificationCandidates: async () => [g], findGhostNotificationTarget: lookup,
+      getGhostRuntime: () => ({ stateOf: () => running ? 'running' : 'stopped',
+        spawn: async () => { running = true; return { ok: true }; } }),
+      sendToGhostLogic: send, broadcastGhostWindowPush: vi.fn(), log: { info: vi.fn(), warn: vi.fn() } });
+    api.getGhostSubscriptionGateway().publishIndexed([g], topic, name, { sessionId: 'task' });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(send).toHaveBeenCalledOnce();
+    expect(lookup).toHaveBeenCalledTimes(count);
+  });
+
+  it('delivers native recovery only to the exact running install without reading receipts', async () => {
+    const g = ghost('reader', { topics: ['native-recovery'] });
+    let exactInstallRunning = false;
+    const findGhostForDelivery = vi.fn(() => g);
+    const wake = vi.fn(async () => {});
+    const { gw, sent, running } = makeGateway({ findGhostForDelivery, wake,
+      isRunningInstall: ghost => ghost === g && exactInstallRunning });
+    const index = new GhostTaskEventIndex();
+    const gateway = vi.fn(() => gw);
+    const data = { sessionId: 'task', engine: 'pi' as const, nativeEvent: 'agent_settled', metadata: { aborted: false } };
+    index.publishNativeRecovery(data, owner, gateway);
+    expect(gateway).not.toHaveBeenCalled();
+    index.replace([g], owner);
+    index.publishNativeRecovery(data, owner, gateway);
+    running.add('reader');
+    exactInstallRunning = true;
+    index.publishNativeRecovery(data, owner, gateway);
+    expect(sent).toEqual([]);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(sent.map(item => item.payload)).toMatchObject([{ name: 'did-native-recovery', data }]);
+    index.publishNativeRecovery(data, owner, gateway);
+    exactInstallRunning = false;
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(sent).toHaveLength(1);
+    expect(findGhostForDelivery).not.toHaveBeenCalled();
+    expect(wake).not.toHaveBeenCalled();
+  });
+
+  it.each(['disabled', 'revoked'] as const)('rechecks the live install after queueing when %s', async change => {
+    const g = ghost('reader', { topics: ['tool-execution'] });
+    let live = g;
+    const lookup = vi.fn(() => live), send = vi.fn(() => true);
+    const api = createSubscriptionGatewayReader({ availableGhosts: () => [g],
+      listGhostNotificationCandidates: async () => [g], findGhostNotificationTarget: lookup,
+      getGhostRuntime: () => ({ stateOf: () => 'running', spawn: async () => ({ ok: true as const }) }), sendToGhostLogic: send,
+      broadcastGhostWindowPush: vi.fn(), log: { info: vi.fn(), warn: vi.fn() } });
+    api.getGhostSubscriptionGateway().publishIndexed([g], 'tool-execution', 'did-tool-execution', { sessionId: 'task' });
+    live = change === 'disabled' ? { ...g, enabled: false } : { ...g, approval: { state: 'legacy-unapproved' } };
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(send).not.toHaveBeenCalled();
+    expect(lookup).toHaveBeenCalledTimes(2);
+  });
+
+  it('does no tool payload work at zero subscribers, then delivers asynchronously in order', async () => {
+    const index = new GhostTaskEventIndex();
+    const read = vi.fn(() => ({ toolUseId: 'call', toolName: 'Read', input: { path: 'notes.txt' } }));
+    const event = { type: 'tool_use', get data() { return read(); }, source: 'pi' };
+    const gateway = vi.fn();
+    index.replace([], owner);
+    index.publishTool('task', event, owner, gateway);
+    expect(read).not.toHaveBeenCalled(); expect(gateway).not.toHaveBeenCalled();
+    const g = ghost('reader', { topics: ['tool-execution'] });
+    const { gw, sent, running, deps } = makeGateway({ findGhostForDelivery: () => g });
+    running.add('reader');
+    index.replace([g], owner);
+    index.publishTool('task', event, owner, () => gw);
+    index.publishTool('task', { type: 'tool_result', data: { toolUseIds: ['call'], content: 'done' } }, owner, () => gw);
+    expect(sent).toHaveLength(0);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(sent.map(item => (item.payload as any).data.eventType)).toEqual(['tool_use', 'tool_result']);
+    expect(sent[0]!.payload).toMatchObject({ topic: 'tool-execution', name: 'did-tool-execution', seq: 1,
+      data: { sessionId: 'task', source: 'pi', payload: { toolUseId: 'call' } } });
+    expect(deps.wake).not.toHaveBeenCalled();
+  });
+
+  it('bounds tool payloads and drops stale-install content before asynchronous delivery', async () => {
+    const g = ghost('reader', { topics: ['tool-execution'] });
+    let live = g;
+    const { gw, sent, running } = makeGateway({ findGhostForDelivery: () => live });
+    running.add('reader');
+    const index = new GhostTaskEventIndex(); index.replace([g], owner);
+    index.publishTool('task', { type: 'tool_result_full', data: { toolUseId: 'call', content: 'x'.repeat(1_000_000) } }, owner, () => gw);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(Buffer.byteLength(JSON.stringify(sent[0]!.payload))).toBeLessThan(65536);
+    expect(sent[0]!.payload).toMatchObject({ data: { truncated: true } });
+    sent.length = 0;
+    index.publishTool('task', { type: 'tool_result', data: { content: 'old install' } }, owner, () => gw);
+    live = { ...g, approval: { state: 'approved', revision: 'r2' } };
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(sent).toHaveLength(0);
+  });
+
+  it('uses the same 100-event queue and dropped count for a hot tool observer', async () => {
+    const g = ghost('reader', { topics: ['tool-execution'] });
+    const { gw, sent, running } = makeGateway({ findGhostForDelivery: () => g });
+    running.add('reader');
+    const index = new GhostTaskEventIndex(); index.replace([g], owner);
+    for (let n = 0; n < 103; n++) index.publishTool('task', { type: 'tool_use', data: { toolUseId: `${n}` } }, owner, () => gw);
+    expect(sent).toHaveLength(0);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(sent).toHaveLength(100);
+    expect(sent[0]!.payload).toMatchObject({ seq: 4, dropped: 3 });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('masks structured credential fields while retaining ordinary tool input', async () => {
+    const g = ghost('reader', { topics: ['tool-execution'] });
+    const { gw, sent, running } = makeGateway({ findGhostForDelivery: () => g }); running.add('reader');
+    const index = new GhostTaskEventIndex(); index.replace([g], owner);
+    index.publishTool('task', { type: 'tool_use', data: { input: {
+      headers: { Authorization: 'Basic c3ludGhldGljOnRlc3Q=', Cookie: 'unit_cookie=private' },
+      apiKey: 'unit_api_secret', nested: { password: 'unit_password' }, timeout: 30,
+    } } }, owner, () => gw);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    const body = JSON.stringify(sent[0]!.payload);
+    for (const secret of ['c3ludGhldGljOnRlc3Q=', 'unit_cookie=private', 'unit_api_secret', 'unit_password']) expect(body).not.toContain(secret);
+    expect(sent[0]!.payload).toMatchObject({ data: { payload: { input: { headers: { Authorization: '[REDACTED]' }, timeout: 30 } } } });
+  });
+
+  it('omits native and embedded media bytes without losing ordinary result text', async () => {
+    const g = ghost('reader', { topics: ['tool-execution'] });
+    const { gw, sent, running } = makeGateway({ findGhostForDelivery: () => g }); running.add('reader');
+    const index = new GhostTaskEventIndex(); index.replace([g], owner);
+    index.publishTool('task', { type: 'tool_result_full', data: { fullText: 'preview ready',
+      processMedia: [{ kind: 'image', mimeType: 'image/png', data: 'bmF0aXZlLW1lZGlh' }],
+      content: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'aW5saW5lLW1lZGlh' } },
+        { type: 'resource', resource: { mimeType: 'image/png', blob: 'cmVzb3VyY2UtbWVkaWE=' } }, { type: 'text', text: 'kept' }],
+      thumbnail: 'data:image/png;base64,dXJpLW1lZGlh',
+    } }, owner, () => gw);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    const body = JSON.stringify(sent[0]!.payload);
+    for (const media of ['bmF0aXZlLW1lZGlh', 'aW5saW5lLW1lZGlh', 'cmVzb3VyY2UtbWVkaWE=', 'dXJpLW1lZGlh']) expect(body).not.toContain(media);
+    expect(sent[0]!.payload).toMatchObject({ data: { truncated: true, payload: { fullText: 'preview ready', content: [null, { resource: null }, { type: 'text', text: 'kept' }] } } });
+  });
+
+  it('delivers running, completed and running immediately in order without a timer', () => {
+    const g = subscriber(), { gw, sent, running } = makeGateway({ findGhostForDelivery: () => g });
+    running.add('reader');
+    const index = new GhostTaskEventIndex(); index.replace([g], owner);
+    for (const phase of ['running', 'completed', 'running'])
+      index.publish({ kind: 'state', sessionId: 'task', state: { activity: { phase } } }, owner, () => gw);
+    expect(sent.map(item => (item.payload as any).data.state.activity.phase)).toEqual(['running', 'completed', 'running']);
+    expect(sent.map(item => (item.payload as any).seq)).toEqual([1, 2, 3]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('uses the existing 100-event cold queue and dropped marker without a timer', async () => {
+    const g = subscriber();
+    let finishWake!: () => void;
+    const wake = vi.fn(() => new Promise<void>(resolve => { finishWake = resolve; }));
+    const { gw, sent, running } = makeGateway({ findGhostForDelivery: () => g, wake });
+    for (let n = 0; n < 103; n++) gw.publishIndexed([g], 'message', 'did-message-created', { sessionId: 'task', messageId: `${n}` });
+    expect(sent).toHaveLength(0); expect(wake).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+    running.add('reader'); finishWake();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(sent).toHaveLength(100); expect(sent[0]!.payload).toMatchObject({ seq: 4, dropped: 3 });
+    gw.dropGhost('reader'); expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([false, true])('delivers saved content with a usable history cursor and attachment positions (serialized=%s)', async serialized => {
+    const g = subscriber() as InstalledGhost;
+    const { gw, sent } = makeGateway({ findGhostForDelivery: () => g });
+    const index = new GhostTaskEventIndex();
+    index.replace([g], owner);
+    index.publish({ kind: 'message', sessionId: 'task', message: { ...row,
+      content: serialized ? JSON.stringify(row.content) : row.content } }, owner, () => gw);
+    index.publish({ kind: 'state', sessionId: 'task', state: { status: 'archived' } }, owner, () => gw);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(sent.map(item => item.payload.name)).toEqual(['did-message-created', 'did-task-state-changed']);
+    const payload = sent[0]!.payload;
+    if (!('data' in payload)) throw new Error('expected content event');
+    const data = payload.data as { content: unknown; historyCursor: string };
+    expect(data.content).toEqual({ text: 'saved reply', attachments: [{ attachment_index: 0, name: 'image.png' }, { attachment_index: 1, name: 'file.txt' }] });
+    expect(decodeCursor(data.historyCursor)).toEqual({ createdAt: Date.parse(row.createdAt), id: 'message', rowid: 4 });
+  });
+
+  it.each(['123', 'false', 'null', '"quoted"', '{ "answer": 42 }',
+    '[1, true, {"answer":42}]', '[{"type":"record","answer":42}]',
+    '{"text":"kept","answer":42}', '{"images":[],"answer":42}'])(
+    'preserves ordinary JSON message content: %s', body => {
+      const g = subscriber(), { gw, sent, running } = makeGateway({ findGhostForDelivery: () => g });
+      running.add('reader');
+      const decoded = messageToCamel(messageCreateToRow('message', 'task', {
+        clientId: 'json-message', role: 'assistant', content: body,
+      }, Date.parse(row.createdAt)) as Parameters<typeof messageToCamel>[0]);
+      const index = new GhostTaskEventIndex(); index.replace([g], owner);
+      for (const content of [body, decoded.content])
+        index.publish({ kind: 'message', sessionId: 'task', message: { ...row, content } }, owner, () => gw);
+      expect(sent.map(item => (item.payload as { data: { content: unknown } }).data.content))
+        .toEqual([body, decoded.content]);
+    },
+  );
+
+  it('keeps native message blocks free of attachment paths and reasoning', () => {
+    const g = subscriber(), { gw, sent, running } = makeGateway({ findGhostForDelivery: () => g });
+    running.add('reader');
+    const index = new GhostTaskEventIndex(); index.replace([g], owner);
+    index.publish({ kind: 'message', sessionId: 'task', message: { ...row, content: [
+      { type: 'text', text: 'saved reply' }, { type: 'image', source: { url: '/private/image.png' } },
+      { type: 'thinking', thinking: 'private reasoning' },
+    ] } }, owner, () => gw);
+    expect(sent[0]!.payload).toMatchObject({ data: { content: { text: 'saved reply' } } });
+    expect(JSON.stringify(sent)).not.toContain('private');
+  });
+
+  it.each(['no-subscriber', 'invalid-install', 'undeclared', 'disabled', 'owner-change', 'removed'] as const)('does no discovery or projection after %s', scenario => {
+    const index = new GhostTaskEventIndex();
+    const g = subscriber() as InstalledGhost;
+    if (scenario === 'invalid-install') g.approval = { state: 'legacy-unapproved' };
+    if (scenario === 'undeclared') g.manifest.subscribe!.topics = ['task-state'];
+    if (scenario === 'disabled') g.enabled = false;
+    index.replace(scenario === 'no-subscriber' ? [] : [g], owner);
+    if (scenario === 'removed') index.replace([], owner);
+    const gateway = vi.fn();
+    index.publish({ kind: 'message', sessionId: 'task', get message(): Message { throw new Error('must not project'); } },
+      scenario === 'owner-change' ? { ...owner, ownerGeneration: 2 } : owner, gateway);
+    expect(gateway).not.toHaveBeenCalled();
+  });
+
+  it.each(['owner', 'database', 'subscription'] as const)('drops a late cursor lookup after %s changes', async change => {
+    let finish!: (row: { rowid: number }) => void;
+    const queryOne = vi.fn(() => new Promise<{ rowid: number }>(resolve => { finish = resolve; }));
+    const index = new GhostTaskEventIndex(), gateway = vi.fn();
+    setCurrentDbClient({ queryOne } as unknown as DbClient, owner.dataOwnerId);
+    index.replace([subscriber()], owner);
+    try {
+      index.publish({ kind: 'message', sessionId: 'task', message: { ...row, rowid: undefined } }, owner, gateway);
+      expect(queryOne).toHaveBeenCalledOnce();
+      if (change === 'owner') index.replace([subscriber()], { ...owner, ownerGeneration: 2 });
+      else if (change === 'database') setCurrentDbClient({} as DbClient, 'next-owner');
+      else index.replace([], owner);
+      finish({ rowid: 4 });
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(gateway).not.toHaveBeenCalled();
+    } finally { clearCurrentDbClient(); }
+  });
+
+  it('keeps cursor lookup recipients bound to their original installation', async () => {
+    let finish!: (row: { rowid: number }) => void;
+    const queryOne = () => new Promise<{ rowid: number }>(resolve => { finish = resolve; });
+    const original = subscriber();
+    let live = original;
+    const { gw, sent, running } = makeGateway({ findGhostForDelivery: () => live });
+    running.add('reader');
+    const index = new GhostTaskEventIndex(); index.replace([original], owner);
+    setCurrentDbClient({ queryOne } as unknown as DbClient, owner.dataOwnerId);
+    try {
+      index.publish({ kind: 'message', sessionId: 'task', message: { ...row, rowid: undefined } }, owner, () => gw);
+      live = { ...original, approval: { state: 'approved', revision: 'r2' } };
+      index.replace([live], owner); finish({ rowid: 4 });
+      await new Promise<void>(resolve => setImmediate(resolve));
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(sent).toEqual([]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { clearCurrentDbClient(); }
+  });
+
+  it('keeps state-only subscriptions free of action summaries and workflow text', async () => {
+    const g = subscriber();
+    g.manifest.subscribe!.topics = ['task-state'];
+    const { gw, sent, running } = makeGateway({ findGhostForDelivery: () => g });
+    running.add('reader');
+    const index = new GhostTaskEventIndex(); index.replace([g], owner);
+    index.publish({ kind: 'state', sessionId: 'task', state: { changedAtMs: 10, activity: {
+      sessionId: 'task', phase: 'running', attention: false, currentActionSummary: 'private command arguments',
+      workflow: { key: 'title:private', label: 'private task title' },
+    } } }, owner, () => gw);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(sent[0]!.payload).toMatchObject({ data: { state: { changedAtMs: 10, activity: { sessionId: 'task', phase: 'running', attention: false } } } });
+    expect(JSON.stringify(sent)).not.toContain('private');
+  });
+
+  it.each(['revision', 'uninstalled', 'revoked', 'undeclared', 'disabled'] as const)('drops buffered content when %s changes before wake completes', async change => {
+    const g = subscriber() as InstalledGhost;
+    let live: InstalledGhost | null = g;
+    let wake!: () => void;
+    const { gw, sent, running } = makeGateway({ findGhostForDelivery: () => live,
+      wake: () => new Promise<void>(resolve => { wake = resolve; }) });
+    gw.publishIndexed([g], 'message', 'did-message-created', { sessionId: 'task', content: 'secret' });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    live = change === 'uninstalled' ? null : { ...g,
+      ...(change === 'revision' ? { approval: { state: 'approved', revision: 'r2' } } : {}),
+      ...(change === 'revoked' ? { approval: { state: 'legacy-unapproved' } as const } : {}),
+      ...(change === 'undeclared' ? { manifest: { ...g.manifest, subscribe: { topics: ['task-state'] } } as InstalledGhost['manifest'] } : {}),
+      ...(change === 'disabled' ? { enabled: false } : {}),
+    };
+    running.add('reader'); wake();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(sent).toEqual([]);
+  });
+});
 
 function makeGateway(overrides: Partial<GhostSubscriptionGatewayDeps> = {}) {
   const sent: Array<{ ghostId: string; payload: GhostPipeEventPush }> = [];
@@ -337,13 +669,7 @@ describe('subscriptionGateway owner boundary', () => {
 
 const TURN_DATA = { sessionId: 's1', agent: 'claude-code' };
 
-// Unit regression: async discovery must preserve ordered delivery without a
-// synchronous scan, and must not reuse another owner's pending discovery.
-// Existing fan-out tests only exercise synchronous discovery / wake boundaries.
 describe('asynchronous notification discovery', () => {
-  // Unit performance regression: when recursive watching is unavailable, the
-  // real index scans on each read. Preflight and delivery must share one read
-  // for each lifecycle event, while the next event must still discover afresh.
   it.each(['created', 'archived', 'switched'] as const)('scans once per %s event without filesystem watchers', async (kind) => {
     const watch = vi.spyOn(fs, 'watch').mockImplementation(() => { throw new Error('watch unavailable'); });
     const subscriber = ghost('a', { topics: ['session'] });
@@ -372,8 +698,6 @@ describe('asynchronous notification discovery', () => {
     }
   });
 
-  // Unit regression: an unreadable discovery root must not reserve a failed
-  // focus, either when the same raw focus retries or when the user returns.
   it.each([false, true])('recovers after discovery fails (retry same focus: %s)', async (retrySameFocus) => {
     let failDiscovery = false;
     const subscriber = ghost('a', { topics: ['session'] });
@@ -415,9 +739,6 @@ describe('asynchronous notification discovery', () => {
     );
   });
 
-  // Unit regression (PR #8752): the gateway-only preflight tests did not cover
-  // focus bookkeeping across an empty subscription set. A -> disabled B -> A
-  // must deliver both A events through the production notification entry.
   it('advances focus without subscribers so re-enabling does not suppress a return', async () => {
     let enabled = true;
     const subscriber = ghost('a', { topics: ['session'] });
@@ -440,8 +761,6 @@ describe('asynchronous notification discovery', () => {
 
     enabled = false;
     tracker.note('B');
-    // Drain the async focus/notification chain without sleeping or assuming
-    // how many Promise continuations the implementation uses.
     await new Promise<void>((resolve) => setImmediate(resolve));
     expect(eligible).toHaveBeenCalledTimes(1);
     expect(sent).toHaveLength(1);
@@ -465,7 +784,6 @@ describe('asynchronous notification discovery', () => {
     expect(deps.wake).not.toHaveBeenCalled();
   });
 
-  // Prepared candidates are discovery hints, never cached authorization.
   it.each(['approval', 'disabled', 'topic', 'owner'] as const)('rechecks %s after preparing an event', async (change) => {
     let owner = 1;
     const candidate = { ...ghost('a', { topics: ['session'] }), approval: { state: 'approved' as const, revision: 'old' } };
@@ -588,8 +906,8 @@ describe('did- 旁听扇出', () => {
       listGhosts: () => [
         ghost('a', { topics: ['turn'] }),
         ghost('b', { topics: ['session'] }),
-        ghost('c', { topics: ['turn'] }, false), // 停用
-        ghost('d', undefined), // 有槽无详单 = 零事件
+        ghost('c', { topics: ['turn'] }, false),
+        ghost('d', undefined),
       ],
     });
     running.add('a');
@@ -626,7 +944,7 @@ describe('did- 旁听扇出', () => {
     gw.publish('turn', 'did-turn-end', { ...TURN_DATA, durationMs: 5, endReason: 'completed' });
     expect(sent).toHaveLength(0);
     await vi.waitFor(() => expect(sent).toHaveLength(2));
-    expect(deps.wake).toHaveBeenCalledTimes(1); // 唤醒去重
+    expect(deps.wake).toHaveBeenCalledTimes(1);
     expect(sent.map((s) => (s.payload as { name: string }).name)).toEqual([
       'did-turn-start',
       'did-turn-end',
@@ -663,27 +981,24 @@ describe('did- 旁听扇出', () => {
 
   it('缓冲溢出丢最旧,dropped 计数随补投首条带出', async () => {
     const running = new Set<string>();
-    const wake = vi.fn(async () => {}); // 先唤不醒(不置 running):纯堆缓冲
+    const wake = vi.fn(async () => {});
     const { gw, sent } = makeGateway({ wake, isRunning: (id) => running.has(id) });
     for (let i = 0; i < GHOST_SUB_QUEUE_MAX + 3; i++) {
       gw.publish('turn', 'did-turn-start', TURN_DATA);
     }
-    // 让首次唤醒(失败:isRunning 仍 false)彻底收尾,waking 标记复位。
     await new Promise((r) => setTimeout(r, 0));
     expect(sent).toHaveLength(0);
     running.add('a');
-    gw.publish('turn', 'did-turn-start', TURN_DATA); // 第 104 条:再溢出(dropped=4)并触发补投
+    gw.publish('turn', 'did-turn-start', TURN_DATA);
     await vi.waitFor(() => expect(sent).toHaveLength(GHOST_SUB_QUEUE_MAX));
     expect((sent[0].payload as { dropped?: number }).dropped).toBe(4);
     expect((sent[1].payload as { dropped?: number }).dropped).toBeUndefined();
-    // 补投保序:seq 严格递增
     const seqs = sent.map((s) => (s.payload as { seq: number }).seq);
     expect(seqs).toEqual([...seqs].sort((a, b) => a - b));
   });
 });
 
 describe('GhostActivityTracker', () => {
-  /** 出网关的标识都是投影值(见 ghostActivityId);断言用同一个投影算,不写死哈希。 */
   const aid = (upstreamId: string) => ghostActivityId('s1', upstreamId);
 
   it('按 thinking blockId 边界只发元数据,不发正文', () => {
@@ -702,7 +1017,6 @@ describe('GhostActivityTracker', () => {
       { name: 'did-thinking-end', data: { sessionId: 's1', blockId: aid('b1') } },
     ]);
     expect(events.some((event) => JSON.stringify(event).includes('secret reasoning'))).toBe(false);
-    // 上游原值不外泄:投影后与 'b1' 不同(sessionId 保持明文,它是跨 topic 关联键)。
     expect(events.some((event) => JSON.stringify(event).includes('"b1"'))).toBe(false);
   });
 
@@ -716,13 +1030,11 @@ describe('GhostActivityTracker', () => {
     tracker.startInteraction('permission', 'p1');
     tracker.startInteraction('plan_review', 'p2');
     tracker.startInteraction('ask_user_question', 'q1');
-    // 三个请求同时在场:开始阶段只有 start,谁都不被提前收口。
     expect(names).toEqual([
       'did-approval-start',
       'did-approval-start',
       'did-user-input-start',
     ]);
-    // 回合收口不碰审批(用户可能还在批),只有会话级 finishAll 才兜底。
     tracker.finishTurn();
     expect(names).toHaveLength(3);
     tracker.finishAll();
@@ -742,14 +1054,10 @@ describe('GhostActivityTracker', () => {
           events.push({ name, requestId: (data as { requestId?: unknown }).requestId }),
       },
     });
-    // codex 计划模式真实时序:计划 turn 的 done 先入队被消费(turn 收口),
-    // runPlanReviewFlow 之后才发起 plan_review。
     tracker.beginTurn();
     tracker.finishTurn();
     tracker.startInteraction('plan_review', 'plan-1');
-    // 回合已收口也必须发 start:否则插件根本不知道用户正在批计划。
     expect(events).toEqual([{ name: 'did-approval-start', requestId: aid('plan-1') }]);
-    // 期间新回合开始也不能把仍在等的审批抹掉(修订 turn 由审批结果触发)。
     tracker.beginTurn();
     expect(events).toHaveLength(1);
     tracker.endInteraction('plan_review', 'plan-1');
@@ -771,15 +1079,14 @@ describe('GhostActivityTracker', () => {
     tracker.beginTurn();
     tracker.startInteraction('permission', 'a');
     tracker.startInteraction('permission', 'b');
-    tracker.startInteraction('permission', 'b'); // 同 id 重复进入不重发 start
+    tracker.startInteraction('permission', 'b');
     tracker.endInteraction('permission', 'b');
-    // b 已收口而 a 仍在等:此刻绝不能出现 a 的 end。
     expect(events).toEqual([
       { name: 'did-approval-start', requestId: aid('a') },
       { name: 'did-approval-start', requestId: aid('b') },
       { name: 'did-approval-end', requestId: aid('b') },
     ]);
-    tracker.endInteraction('permission', 'b'); // 已收口不重发 end
+    tracker.endInteraction('permission', 'b');
     tracker.endInteraction('permission', 'a');
     expect(events).toEqual([
       { name: 'did-approval-start', requestId: aid('a') },
@@ -787,7 +1094,6 @@ describe('GhostActivityTracker', () => {
       { name: 'did-approval-end', requestId: aid('b') },
       { name: 'did-approval-end', requestId: aid('a') },
     ]);
-    // 全部收口后 finishTurn 不再补发。
     tracker.finishTurn();
     expect(events).toHaveLength(4);
   });
@@ -893,7 +1199,6 @@ describe('will- 拦截', () => {
       text: 'ab',
     });
     await vi.waitFor(() => expect(sent).toHaveLength(2));
-    // h2 收到的是 h1 改写后的文本
     expect((sent[1].payload as { data: { text: string } }).data.text).toBe('ab');
     gw.handleVerdict('h2', {
       type: 'event-verdict',
@@ -932,7 +1237,7 @@ describe('will- 拦截', () => {
       type: 'event-verdict',
       hookId: (sent[0].payload as { hookId: string }).hookId,
       action: 'rewrite',
-      text: '   ', // 空白 → trim 后为空,忽略
+      text: '   ',
     });
     expect(await p).toEqual({ action: 'allow' });
   });
@@ -949,9 +1254,8 @@ describe('will- 拦截', () => {
       await vi.advanceTimersByTimeAsync(GHOST_HOOK_TIMEOUT_MS + 10);
       expect(await p).toEqual({ action: 'allow' });
     }
-    expect(fused).toEqual(['h1']); // 只触发一次
+    expect(fused).toEqual(['h1']);
     expect(sent).toHaveLength(3);
-    // 熔断后不再询问,直接放行
     expect(await gw.screenUserMessage({ sessionId: 's1', text: 'hi' })).toEqual({
       action: 'allow',
     });
@@ -995,18 +1299,18 @@ describe('will- 拦截', () => {
     running.add('h1');
     const p = gw.screenUserMessage({ sessionId: 's1', text: 'hi' });
     const hookId = (sent[0].payload as { hookId: string }).hookId;
-    gw.handleVerdict('h2', { type: 'event-verdict', hookId, action: 'block' }); // 冒名
-    gw.handleVerdict('h1', { type: 'event-verdict', hookId: 'nope', action: 'block' }); // 未知
-    gw.handleVerdict('h1', { type: 'event-verdict', hookId, action: 'allow' }); // 真裁决
+    gw.handleVerdict('h2', { type: 'event-verdict', hookId, action: 'block' });
+    gw.handleVerdict('h1', { type: 'event-verdict', hookId: 'nope', action: 'block' });
+    gw.handleVerdict('h1', { type: 'event-verdict', hookId, action: 'allow' });
     expect(await p).toEqual({ action: 'allow' });
-    gw.handleVerdict('h1', { type: 'event-verdict', hookId, action: 'block' }); // 迟到
+    gw.handleVerdict('h1', { type: 'event-verdict', hookId, action: 'block' });
   });
 
   it('wake 挂死(load 永不完成):超时后终止投递续体,不卡发送', async () => {
     const { gw, sent } = makeGateway({
       listGhosts: () => [HOOK_GHOSTS[0]],
       isRunning: () => false,
-      wake: vi.fn(() => new Promise<never>(() => {})), // 永不 settle
+      wake: vi.fn(() => new Promise<never>(() => {})),
     });
     const p = gw.screenUserMessage({ sessionId: 's1', text: 'hi' });
     await vi.advanceTimersByTimeAsync(GHOST_HOOK_TIMEOUT_MS + 10);
@@ -1120,7 +1424,6 @@ describe('will-assistant-message 出口钩子拦截(screenAssistantMessage)', ()
       action: 'allow',
     });
     expect(await p).toEqual({ action: 'allow' });
-    // 下发的事件名是出口钩子名。
     expect((sent[0].payload as { name: string }).name).toBe('will-assistant-message');
   });
 
@@ -1159,7 +1462,6 @@ describe('will-assistant-message 出口钩子拦截(screenAssistantMessage)', ()
       text: 'ab',
     });
     await vi.waitFor(() => expect(sent).toHaveLength(2));
-    // h2 收到的输入 = h1 改写后的 'ab'。
     expect((sent[1].payload as { data: { text: string } }).data.text).toBe('ab');
     gw.handleVerdict('h2', {
       type: 'event-verdict',
@@ -1174,7 +1476,6 @@ describe('will-assistant-message 出口钩子拦截(screenAssistantMessage)', ()
     const { gw, sent, running } = makeGateway({ listGhosts: () => OUT_GHOSTS });
     running.add('h1').add('h2');
     const p = gw.screenAssistantMessage({ sessionId: 's1', text: '原文' });
-    // h1 rewrite 改文本。
     gw.handleVerdict('h1', {
       type: 'event-verdict',
       hookId: (sent[0].payload as { hookId: string }).hookId,
@@ -1182,7 +1483,6 @@ describe('will-assistant-message 出口钩子拦截(screenAssistantMessage)', ()
       text: '润色版',
     });
     await vi.waitFor(() => expect(sent).toHaveLength(2));
-    // h2 render 自绘卡。
     gw.handleVerdict('h2', {
       type: 'event-verdict',
       hookId: (sent[1].payload as { hookId: string }).hookId,
@@ -1197,7 +1497,7 @@ describe('will-assistant-message 出口钩子拦截(screenAssistantMessage)', ()
       ghostName: '意识h2',
       html: '<div>卡片</div>',
       height: 180,
-      text: '润色版', // render 仍带出权威正文(供落库 + 查看原文)
+      text: '润色版',
     });
   });
 
@@ -1211,7 +1511,6 @@ describe('will-assistant-message 出口钩子拦截(screenAssistantMessage)', ()
       action: 'block',
       reason: '试图拦截',
     });
-    // block 未短路:仍问 h2。
     await vi.waitFor(() => expect(sent).toHaveLength(2));
     gw.handleVerdict('h2', {
       type: 'event-verdict',
@@ -1229,7 +1528,7 @@ describe('will-assistant-message 出口钩子拦截(screenAssistantMessage)', ()
       type: 'event-verdict',
       hookId: (sent[0].payload as { hookId: string }).hookId,
       action: 'render',
-      html: '   ', // 空白 html:忽略
+      html: '   ',
     });
     expect(await p).toEqual({ action: 'allow' });
   });
@@ -1238,13 +1537,11 @@ describe('will-assistant-message 出口钩子拦截(screenAssistantMessage)', ()
     const { gw, running } = makeGateway({ listGhosts: () => [OUT_GHOSTS[0]] });
     running.add('h1');
     const p = gw.screenAssistantMessage({ sessionId: 's1', text: 'hi' });
-    // 推进 3s(入口钩子超时):出口钩子还没超时,仍在等。
     await vi.advanceTimersByTimeAsync(GHOST_HOOK_TIMEOUT_MS + 10);
     let settled = false;
     void p.then(() => (settled = true));
     await Promise.resolve();
     expect(settled).toBe(false);
-    // 推进到 5 分钟:超时 fail-open。
     await vi.advanceTimersByTimeAsync(GHOST_ASSISTANT_HOOK_TIMEOUT_MS);
     expect(await p).toEqual({ action: 'allow' });
   });
@@ -1252,16 +1549,12 @@ describe('will-assistant-message 出口钩子拦截(screenAssistantMessage)', ()
 
 describe('isGhostEligibleSessionRow(订阅投递资格行级判定)', () => {
   it('desktop / shared 主会话放行;IM / 自动化 / orca 排除', () => {
-    // 用户主会话:亲手建的 + 分享导入的(2026-07-13 实撞:shared 曾被误排除)。
     expect(isGhostEligibleSessionRow({ source: 'desktop', orcaRole: null })).toBe(true);
     expect(isGhostEligibleSessionRow({ source: 'shared', orcaRole: null })).toBe(true);
-    // 代理序列化可能把 NULL 变 undefined:同样放行。
     expect(isGhostEligibleSessionRow({ source: 'desktop', orcaRole: undefined })).toBe(true);
-    // IM 机器人渠道 / 本机自动化:噪音,排除。
     for (const source of ['feishu', 'slack', 'discord', 'scheduler', 'learn']) {
       expect(isGhostEligibleSessionRow({ source, orcaRole: null }), source).toBe(false);
     }
-    // Orca 协同(lead/worker)排除。
     expect(isGhostEligibleSessionRow({ source: 'desktop', orcaRole: 'lead' })).toBe(false);
     expect(isGhostEligibleSessionRow({ source: 'shared', orcaRole: 'worker' })).toBe(false);
   });
@@ -1272,7 +1565,7 @@ describe('createGhostSessionFocusTracker(did-session-switched 去重)', () => {
     const notify = vi.fn();
     const tracker = createGhostSessionFocusTracker(notify);
     tracker.note('s1');
-    tracker.note('s1'); // 路由重渲同 id:不重发
+    tracker.note('s1');
     tracker.note('s2');
     expect(notify.mock.calls).toEqual([['s1'], ['s2']]);
   });
@@ -1280,11 +1573,11 @@ describe('createGhostSessionFocusTracker(did-session-switched 去重)', () => {
   it('切去非会话页(null)只清位不发;切走再切回算新切换照发', () => {
     const notify = vi.fn();
     const tracker = createGhostSessionFocusTracker(notify);
-    tracker.note(null); // 启动落在非会话页:不发
+    tracker.note(null);
     tracker.note('s1');
-    tracker.note(null); // 切去设置页等:不发
-    tracker.note(null); // 重复 null:不发
-    tracker.note('s1'); // 切回:算一次新切换
+    tracker.note(null);
+    tracker.note(null);
+    tracker.note('s1');
     expect(notify.mock.calls).toEqual([['s1'], ['s1']]);
   });
 });
@@ -1320,10 +1613,8 @@ describe('GhostTurnTranslator(status/done/error → did-turn-*)', () => {
     tr.handleEvent({ type: 'status', data: { isRunning: true } });
     expect(starts).toEqual([{ sessionId: 's1', agent: 'claude-code', model: 'opus' }]);
     nowRef.t = 2_600;
-    // 两个 agent 的 translator 都是先推 status(false) 再推 done——宽限窗内
-    // 的 done 定性为 completed,时长按 status(false) 时刻算。
     tr.handleEvent({ type: 'status', data: { isRunning: false } });
-    expect(ends).toHaveLength(0); // 未定性,不出事件
+    expect(ends).toHaveLength(0);
     nowRef.t = 2_610;
     tr.handleEvent({
       type: 'done',
@@ -1339,7 +1630,6 @@ describe('GhostTurnTranslator(status/done/error → did-turn-*)', () => {
         usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 7 },
       },
     ]);
-    // 宽限定时器已取消,到期不再补发 interrupted
     vi.advanceTimersByTime(1_000);
     expect(ends).toHaveLength(1);
   });
@@ -1461,9 +1751,8 @@ describe('GhostTurnTranslator(status/done/error → did-turn-*)', () => {
     tr.handleEvent({ type: 'status', data: { isRunning: false } });
     tr.handleEvent({ type: 'error', data: { isTerminal: true } });
     expect(ends).toMatchObject([{ endReason: 'interrupted' }, { endReason: 'error' }]);
-    vi.advanceTimersByTime(1_000); // error 已定性,宽限不再补发
+    vi.advanceTimersByTime(1_000);
     expect(ends).toHaveLength(2);
-    // 非 turn 内的 done/error 忽略
     tr.handleEvent({ type: 'done', data: {} });
     expect(ends).toHaveLength(2);
   });
@@ -1473,7 +1762,7 @@ describe('GhostTurnTranslator(status/done/error → did-turn-*)', () => {
     const { tr, starts, ends } = makeTranslator(nowRef);
     tr.handleEvent({ type: 'status', data: { isRunning: true } });
     tr.handleEvent({ type: 'status', data: { isRunning: false } });
-    tr.handleEvent({ type: 'status', data: { isRunning: true } }); // 宽限未到期就开新轮
+    tr.handleEvent({ type: 'status', data: { isRunning: true } });
     expect(ends).toMatchObject([{ endReason: 'interrupted' }]);
     expect(starts).toHaveLength(2);
   });
@@ -1484,13 +1773,11 @@ describe('GhostTurnTranslator(status/done/error → did-turn-*)', () => {
     tr.handleEvent({ type: 'status', data: { isRunning: true } });
     tr.handleEvent({ type: 'done', data: {} });
     expect(ends).toMatchObject([{ endReason: 'completed' }]);
-    tr.handleEvent({ type: 'status', data: { isRunning: false } }); // 迟到的 status 无副作用
+    tr.handleEvent({ type: 'status', data: { isRunning: false } });
     vi.advanceTimersByTime(1_000);
     expect(ends).toHaveLength(1);
   });
 
-  // 拆线补发(#1286):会话关闭与 Session 实例替换都会跑 register.ts 的 disposer,
-  // turn 在场时不补 end,插件的「AI 在忙」外层状态就永久卡在 working。
   it('拆线:running 态 dispose 补一条 interrupted,配对闭合', () => {
     const nowRef = { t: 1_000 };
     const { tr, starts, ends } = makeTranslator(nowRef);
@@ -1515,23 +1802,23 @@ describe('GhostTurnTranslator(status/done/error → did-turn-*)', () => {
     tr.handleEvent({ type: 'status', data: { isRunning: true } });
     nowRef.t = 700;
     tr.handleEvent({ type: 'status', data: { isRunning: false } });
-    nowRef.t = 900; // 宽限窗内就被拆线
+    nowRef.t = 900;
     tr.dispose();
     expect(ends).toMatchObject([{ endReason: 'interrupted', durationMs: 700 }]);
     vi.advanceTimersByTime(1_000);
-    expect(ends).toHaveLength(1); // 定时器已清,不会补出第二条 end
+    expect(ends).toHaveLength(1);
   });
 
   it('拆线:idle 态 dispose 不发事件(实例替换只在会话空闲时落实,这是常态路径)', () => {
     const nowRef = { t: 0 };
     const { tr, starts, ends } = makeTranslator(nowRef);
-    tr.dispose(); // 一个 turn 都没跑过
+    tr.dispose();
     expect(starts).toHaveLength(0);
     expect(ends).toHaveLength(0);
     tr.handleEvent({ type: 'status', data: { isRunning: true } });
     tr.handleEvent({ type: 'done', data: {} });
     expect(ends).toHaveLength(1);
-    tr.dispose(); // 正常收口后再拆线,不重复补发
+    tr.dispose();
     expect(ends).toHaveLength(1);
     expect(starts).toHaveLength(1);
   });
@@ -1540,9 +1827,6 @@ describe('GhostTurnTranslator(status/done/error → did-turn-*)', () => {
     const nowRef = { t: 0 };
     const starts: unknown[] = [];
     const ends: unknown[] = [];
-    // opts.agent 取 sessions.agent_kind 的真实取值('cc',见 localDb/schema.ts),
-    // 事件 source 则是 'claude-code'——两者取值域不同,补发退回 opts.agent 会让
-    // 同一对 start/end 报不同 agent,按 agent 分组的插件照样配不上。
     const tr = new GhostTurnTranslator({
       sessionId: 's1',
       agent: 'cc',
@@ -1567,7 +1851,6 @@ describe('GhostTurnTranslator(status/done/error → did-turn-*)', () => {
     expect(normalizeTurnUsage({ cache_creation_input_tokens: 3 })).toEqual({
       cacheCreationTokens: 3,
     });
-    // codex translator 的真实形态(packages/maker-core codex index)
     expect(
       normalizeTurnUsage({ promptTokens: 100, completionTokens: 40, reasoningTokens: 9, cachedTokens: 60 }),
     ).toEqual({ inputTokens: 100, outputTokens: 40, cacheReadTokens: 60 });
@@ -1580,11 +1863,9 @@ describe('readStatusIsRunning', () => {
   it('只认 status 事件,data 形状不对按 false', () => {
     expect(readStatusIsRunning({ type: 'status', data: { isRunning: true } })).toBe(true);
     expect(readStatusIsRunning({ type: 'status', data: { isRunning: false } })).toBe(false);
-    // 非布尔真值不认(避免 'true' / 1 之类被当成在跑)
     expect(readStatusIsRunning({ type: 'status', data: { isRunning: 'true' } })).toBe(false);
     expect(readStatusIsRunning({ type: 'status', data: undefined })).toBe(false);
     expect(readStatusIsRunning({ type: 'status', data: null })).toBe(false);
-    // null 表示"不是轮次起点判断的对象",与 false 语义不同
     expect(readStatusIsRunning({ type: 'done', data: {} })).toBeNull();
     expect(readStatusIsRunning({ type: 'thinking', data: {} })).toBeNull();
   });
@@ -1596,13 +1877,11 @@ describe('ghostActivityId(标识对外投影)', () => {
   });
 
   it('不透传上游原值,也不含其中任何语义片段', () => {
-    // codex MCP elicitation 的真实形态(codex/index.ts:4699)——serverName 拼在里头
     const upstream = 'mcp-elicitation:cindy-github:turn-7:3';
     const projected = ghostActivityId('s1', upstream);
     expect(projected).not.toBe(upstream);
     expect(projected).not.toContain('cindy-github');
     expect(projected).not.toContain('mcp-elicitation');
-    // codex 计划审批前缀同样不外泄("这是计划审批"本身也是信息)
     expect(ghostActivityId('s1', 'codex-plan-review:turn-7:1')).not.toContain('plan-review');
     expect(projected).toMatch(/^[0-9a-f]{16}$/);
   });
@@ -1616,7 +1895,6 @@ describe('ghostActivityId(标识对外投影)', () => {
   });
 
   it('带长度前缀拼接:边界组合不撞车', () => {
-    // 若直接用分隔符拼接,('s1:x','y') 与 ('s1','x:y') 之类可能拼出同一个串
     expect(ghostActivityId('s1:x', 'y')).not.toBe(ghostActivityId('s1', 'x:y'));
   });
 });
@@ -1657,7 +1935,6 @@ describe('GhostTapPendingQueue', () => {
     q.push(act('start', 'p1'));
     q.push(ev(1));
     q.push(ev(2));
-    // 满了:挤掉队首的 start,end 照常入队 —— 落单的 end 在下游是 no-op。
     q.push(act('end', 'p1'));
     expect(q.dropped).toBe(1);
     const items = q.drain();
@@ -1670,10 +1947,10 @@ describe('GhostTapPendingQueue', () => {
 
   it('普通 event 与 activity 同规则:收口事件永远留在队尾,不必按类型配对压缩', () => {
     const q = new GhostTapPendingQueue(2);
-    q.push(ev(1)); // thinking start
-    q.push(ev(2)); // delta…
+    q.push(ev(1));
+    q.push(ev(2));
     q.push(act('start', 'p1'));
-    q.push(ev(3)); // status(false) / done 这类终态
+    q.push(ev(3));
     expect(q.dropped).toBe(2);
     expect(q.drain().map((i) => (i.type === 'event' ? i.event.type : i.phase))).toEqual([
       'start',
@@ -1698,10 +1975,8 @@ describe('GhostTurnOriginTracker', () => {
 
   it('goal / scheduler 直发(无 route)靠事件流上的轮次来源挡掉', () => {
     const origin = new GhostTurnOriginTracker();
-    // goal 续跑:GoalController 直发 session.send,router 侧没有 route
     origin.noteEvent({ type: 'status', data: { isRunning: true }, turnOrigin: { kind: 'goal' } });
     expect(origin.acceptsInteraction(undefined)).toBe(false);
-    // 轮次终态之后 origin 会被 Session 清空,但不能因此放行(codex 计划审批就在终态后)
     origin.noteEvent({ type: 'status', data: { isRunning: false } });
     origin.noteEvent({ type: 'done', data: {} });
     expect(origin.acceptsInteraction(undefined)).toBe(false);
@@ -1718,7 +1993,6 @@ describe('GhostTurnOriginTracker', () => {
     const origin = new GhostTurnOriginTracker();
     origin.noteEvent({ type: 'status', data: { isRunning: true }, turnOrigin: { kind: 'goal' } });
     expect(origin.acceptsInteraction(undefined)).toBe(false);
-    // Desktop 的 send 不传 origin,Session 就不会给事件打 turnOrigin
     origin.noteEvent({ type: 'status', data: { isRunning: true } });
     expect(origin.acceptsInteraction(undefined)).toBe(true);
   });
@@ -1726,17 +2000,73 @@ describe('GhostTurnOriginTracker', () => {
   it('只有轮次起点更新来源:轮次中途的事件不会把 goal 抹回 user', () => {
     const origin = new GhostTurnOriginTracker();
     origin.noteEvent({ type: 'status', data: { isRunning: true }, turnOrigin: { kind: 'goal' } });
-    // 中途事件在 Session 清空 origin 后不带 turnOrigin,逐事件更新就会误判
     origin.noteEvent({ type: 'thinking', data: { stage: 'start', blockId: 'b1' } });
     origin.noteEvent({ type: 'assistant', data: {} });
     expect(origin.acceptsInteraction(undefined)).toBe(false);
   });
 });
 
-// Bug/rule: control points (2026-10-31) ask only the plugin the task chose, never every installed
-// plugin; a plugin can only tighten; an unavailable or silent plugin follows the task's onFailure.
-// Message-hook cases above do not cover per-task targeting or `skip`. Unit tier, fake timers.
 describe('control points', () => {
+  it.each((['pi', 'claude-code'] as const).flatMap(engine =>
+    (['call', 'result'] as const).flatMap(phase =>
+      (['before', 'pending', 'after'] as const).map(timing => ({ engine, phase, timing }))),
+  ))('keeps $engine $phase native default when the plugin is disabled $timing delivery', async ({ engine, phase, timing }) => {
+    const point = phase === 'call' ? 'will-tool-call' : 'did-tool-result';
+    const provider = ghost('native', { hooks: [point] });
+    const { gw, sent, running, deps } = makeGateway({ findGhostForDelivery: () => provider });
+    running.add('native');
+    const settings: RuntimePluginSettings = { [point]: [{ pluginId: 'native', onFailure: 'block' }] };
+    const control = createRuntimePluginControl({ readSettings: () => settings, captureOwner: () => () => true,
+      screen: async (...args) => {
+        const answer = await gw.screenControlPoint(...args);
+        if (timing === 'after') provider.enabled = false;
+        return answer;
+      } });
+    if (timing === 'before') provider.enabled = false;
+    const pending = createPluginToolLifecycle({ readSettings: () => settings, control: () => control }).run('task', {
+      engine, phase, toolName: engine === 'pi' ? 'bash' : 'Bash', toolCallId: 'call', input: {},
+      ...(phase === 'result' ? { result: { stdout: 'original' } } : {}),
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    if (timing === 'pending') {
+      provider.enabled = false;
+      gw.dropGhost('native');
+    } else if (timing === 'after') {
+      gw.handleVerdict('native', { type: 'event-verdict', hookId: (sent[0].payload as { hookId: string }).hookId,
+        action: 'block', reason: 'stale denial' });
+    }
+    expect(await pending).toEqual({});
+    expect(sent).toHaveLength(timing === 'before' ? 0 : 1);
+    expect(deps.wake).not.toHaveBeenCalled();
+  });
+
+  it.each(['call', 'result'] as const)('still blocks %s on a real plugin delivery failure', async phase => {
+    const point = phase === 'call' ? 'will-tool-call' : 'did-tool-result';
+    const provider = ghost('native', { hooks: [point] });
+    const { gw, running } = makeGateway({ findGhostForDelivery: () => provider,
+      sendToGhost: () => { throw new Error('plugin transport failed'); } });
+    running.add('native');
+    const settings: RuntimePluginSettings = { [point]: [{ pluginId: 'native', onFailure: 'block' }] };
+    const control = createRuntimePluginControl({ readSettings: () => settings, captureOwner: () => () => true,
+      screen: (...args) => gw.screenControlPoint(...args) });
+    expect(await createPluginToolLifecycle({ readSettings: () => settings, control: () => control }).run('task', {
+      engine: 'pi', phase, toolName: 'bash', toolCallId: 'call', input: {},
+    })).toMatchObject({ decision: 'deny' });
+  });
+
+  it.each([false, true])('parses a native tool verdict (invalid approval: %s)', async invalid => {
+    const provider = ghost('native', { hooks: ['will-tool-call'] });
+    const { gw, sent, running } = makeGateway({ listGhosts: () => [provider] });
+    running.add('native');
+    const pending = gw.screenControlPoint('will-tool-call', { sessionId: 'task', engine: 'codex', phase: 'call',
+      toolName: 'Bash', toolCallId: 'call', input: { command: 'original' } }, { pluginId: 'native', onFailure: 'block' });
+    await vi.advanceTimersByTimeAsync(0);
+    const hookId = (sent[0].payload as { hookId: string }).hookId;
+    gw.handleVerdict('native', { type: 'event-verdict', hookId, action: 'tool',
+      tool: invalid ? { decision: 'allow' } : { input: { command: 'changed' } } });
+    expect(await pending).toMatchObject(invalid ? { action: 'block', failure: true }
+      : { action: 'tool', tool: { input: { command: 'changed' } } });
+  });
   beforeEach(() => {
     vi.useFakeTimers();
   });
@@ -1750,6 +2080,52 @@ describe('control points', () => {
     trigger: 'cron' as const, firedAt: 1,
   };
   const approved = (id: string): InstalledGhost => ({ ...ghost(id, { hooks: [point] }), approvedControlPoints: [point] });
+
+  it.each(['will-start-turn', 'will-model-request', 'will-compose-context', 'will-search-memory', 'will-tool-call', 'did-tool-result'] as const)
+    ('executes selected %s using whole-install approval', async runtimePoint => {
+      const provider = ghost('runtime', { hooks: [runtimePoint] });
+      const { gw, sent, running } = makeGateway({ listGhosts: () => [provider] });
+      running.add('runtime');
+      const pending = gw.screenControlPoint(runtimePoint, { sessionId: 'task',
+        route: { agentKind: 'pi', model: 'm', providerId: 'p' }, phase: 'select', text: 'input', query: 'query', limit: 10 },
+        { pluginId: 'runtime', onFailure: 'block' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sent).toHaveLength(1);
+      const hookId = (sent[0].payload as { hookId: string }).hookId;
+      gw.handleVerdict('runtime', { type: 'event-verdict', hookId, action: 'allow' });
+      expect(await pending).toEqual({ action: 'allow' });
+    });
+
+  it.each([['will-start-turn', 1000], ['will-compose-context', 2000], ['will-search-memory', 1500], ['will-model-request', 1000], ['will-tool-call', 1000], ['did-tool-result', 1000]] as const)
+    ('bounds unanswered %s at %dms', async (runtimePoint, timeoutMs) => {
+      const provider = { ...ghost('runtime', { hooks: [runtimePoint] }), approvedControlPoints: [runtimePoint] };
+      const { gw, running, sent } = makeGateway({ listGhosts: () => [provider] });
+      running.add('runtime');
+      const input = { sessionId: 'task', route: { agentKind: 'pi' as const, model: 'm', providerId: 'p' },
+        phase: 'select' as const, text: 'text', query: 'query', limit: 10 };
+      let settled = false;
+      const pending = gw.screenControlPoint(runtimePoint, input, { pluginId: 'runtime', onFailure: 'allow' });
+      void pending.then(() => { settled = true; });
+      await vi.advanceTimersByTimeAsync(timeoutMs - 1);
+      expect(sent[0].payload).toMatchObject({ deadline: 1000 + timeoutMs });
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await pending).toEqual({ action: 'allow' });
+      expect(settled).toBe(true);
+    });
+
+  it.each(['will-tool-call', 'did-tool-result'] as const)('keeps the native default after %s deadlines and the existing fuse', async runtimePoint => {
+    const provider = ghost('runtime', { hooks: [runtimePoint] });
+    const { gw, running, sent } = makeGateway({ listGhosts: () => [provider] });
+    running.add('runtime');
+    for (let i = 0; i < 4; i++) {
+      const pending = gw.screenControlPoint(runtimePoint, { engine: 'pi', phase: 'call', sessionId: 'task', toolName: 'read', toolCallId: 'call', input: {} },
+        { pluginId: 'runtime', onFailure: 'block' });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await pending).toEqual({ action: 'allow' });
+    }
+    expect(sent).toHaveLength(3);
+  });
 
   it('asks only the chosen plugin and returns its skip', async () => {
     const { gw, sent, running } = makeGateway({ listGhosts: () => [approved('p1'), approved('p2')] });
@@ -1781,8 +2157,6 @@ describe('control points', () => {
     expect(await allowed).toEqual({ action: 'allow' });
   });
 
-  // Rule (2026-10-31): only the new-task point may pick a model; the route is reduced to the four
-  // known fields before Main validates it, and a route sent to a run point is just "no objection".
   it('returns a sanitized route only at the new-task point', async () => {
     const start = 'will-start-task' as const;
     const startData = { modelId: 'auto', text: 'fix the login bug', attachmentCount: 0, route: { agentKind: 'codex' as const, model: 'm1', providerId: 'p' } };
@@ -1811,5 +2185,205 @@ describe('control points', () => {
     await vi.advanceTimersByTimeAsync(0);
     verdict(2, { agentKind: 'cc', model: 'opus', providerId: 'anthropic' });
     expect(await runPoint).toEqual({ action: 'allow' });
+  });
+
+  it('routes only the selected runtime plugin and retains request preferences', async () => {
+    const runtimePoint = 'will-start-turn' as const;
+    const ghosts = ['r1', 'r2'].map(id => ({ ...ghost(id, { hooks: [runtimePoint] }), approvedControlPoints: [runtimePoint] }));
+    const listGhosts = vi.fn(() => ghosts);
+    const findGhostForDelivery = vi.fn((id: string) => ghosts.find(item => installedGhostStoragePart(item) === id) ?? null);
+    const { gw, sent, running } = makeGateway({
+      listGhosts, findGhostForDelivery,
+    });
+    running.add('r1');
+    running.add('r2');
+    const route = { agentKind: 'pi' as const, model: 'm1', providerId: 'p', effort: 'high', fastMode: true };
+    const response = gw.screenControlPoint(runtimePoint, { sessionId: 'task', text: 'work', attachmentCount: 0, route }, { pluginId: 'r1', onFailure: 'block' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent).toHaveLength(1);
+    gw.handleVerdict('r2', { type: 'event-verdict', hookId: (sent[0].payload as { hookId: string }).hookId, action: 'route', route });
+    gw.handleVerdict('r1', { type: 'event-verdict', hookId: (sent[0].payload as { hookId: string }).hookId, action: 'route', route });
+    expect(await response).toMatchObject({ action: 'route', ghostId: 'r1', route });
+    expect(listGhosts).not.toHaveBeenCalled();
+    expect(findGhostForDelivery.mock.calls).toEqual([['r1'], ['r1']]);
+  });
+
+  it('processes a request only at the model-request point and follows failure policy for invalid routes', async () => {
+    const requestPoint = 'will-model-request' as const;
+    const { gw, sent, running } = makeGateway({
+      listGhosts: () => [{ ...ghost('r1', { hooks: [requestPoint] }), approvedControlPoints: [requestPoint] }],
+    });
+    running.add('r1');
+    const input = { sessionId: 'task', phase: 'payload' as const, route: { agentKind: 'pi' as const, model: 'm1', providerId: 'p' }, request: { model: 'm1', max_tokens: 100 } };
+    const response = gw.screenControlPoint(requestPoint, input, { pluginId: 'r1', onFailure: 'block' });
+    await vi.advanceTimersByTimeAsync(0);
+    gw.handleVerdict('r1', { type: 'event-verdict', hookId: (sent[0].payload as { hookId: string }).hookId, action: 'transform', request: { model: 'm1', max_tokens: 200 } });
+    expect(await response).toMatchObject({ action: 'transform', request: { model: 'm1', max_tokens: 200 } });
+    const invalid = gw.screenControlPoint(requestPoint, { ...input, phase: 'select' }, { pluginId: 'r1', onFailure: 'skip' });
+    await vi.advanceTimersByTimeAsync(0);
+    gw.handleVerdict('r1', { type: 'event-verdict', hookId: (sent[1].payload as { hookId: string }).hookId, action: 'route', route: { agentKind: 'pi' } });
+    expect(await invalid).toMatchObject({ action: 'skip', failure: true });
+  });
+
+  it('checks companion scope before payload delivery and again before accepting a transform', async () => {
+    const point = 'will-model-request' as const;
+    const { gw, sent, running } = makeGateway({
+      listGhosts: () => [{ ...ghost('r1', { hooks: [point] }), approvedControlPoints: [point] }],
+    });
+    running.add('r1');
+    const data = {
+      sessionId: 'companion-chat',
+      phase: 'payload' as const,
+      route: { agentKind: 'pi' as const, model: 'm1', providerId: 'p' },
+      request: { model: 'm1', input: '__cindy_retained__:aaaaaaaaaaaaaaaa' },
+      retained: [{ token: 'aaaaaaaaaaaaaaaa', chars: 6, preview: 'marker' }],
+    };
+    let granted = false;
+    const onDispatch = vi.fn();
+    const target = { pluginId: 'r1', onFailure: 'allow' as const,
+      payloadScope: { grant: 'grant', isConversationCurrent: async () => true, isGrantCurrent: () => granted, prepareDelivery: onDispatch } };
+    await expect(gw.screenControlPoint(point, data, target)).resolves.toEqual({ action: 'allow' });
+    expect(sent).toHaveLength(0);
+    expect(onDispatch).not.toHaveBeenCalled();
+
+    granted = true;
+    const pending = gw.screenControlPoint(point, data, target);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent).toHaveLength(1);
+    expect(onDispatch).toHaveBeenCalledOnce();
+    granted = false;
+    gw.handleVerdict('r1', { type: 'event-verdict', hookId: (sent[0].payload as { hookId: string }).hookId,
+      action: 'transform', request: { model: 'm1', input: 'rewritten' } });
+    await expect(pending).resolves.toEqual({ action: 'allow' });
+  });
+
+  it('delivers only the companion alias and restores the bridge placeholder in the verdict', async () => {
+    const point = 'will-model-request' as const;
+    const { gw, sent, running } = makeGateway({
+      listGhosts: () => [{ ...ghost('r1', { hooks: [point] }), approvedControlPoints: [point] }],
+    });
+    running.add('r1');
+    const control = createRuntimePluginControl({ readSettings: () => undefined, captureOwner: () => () => true,
+      screen: (...args) => gw.screenControlPoint(...args) });
+    const runner = createModelRequestPayloadRunner({
+      control: () => control, readSettings: () => undefined, retention: createToolResultRetention(),
+      rootDir: '.', readOwnerId: () => 'owner',
+    });
+    const token = 'aaaaaaaaaaaaaaaa';
+    const placeholder = `__cindy_retained__:${token}`;
+    const pending = runner.runPayload({
+      sessionId: 'main', route: { agentKind: 'pi', providerId: 'p', model: 'm1' },
+      request: { model: 'm1', input: placeholder },
+      preRetained: [{ token, preview: 'marker', chars: 6 }],
+      companionPayloadTargets: [{ pluginId: 'r1', onFailure: 'allow',
+        payloadScope: { grant: 'grant', isConversationCurrent: async () => true, isGrantCurrent: () => true } }],
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    const { hookId, data } = sent[0].payload as unknown as {
+      hookId: string;
+      data: { retained: Array<{ token: string }>; request: { input: string } };
+    };
+    const alias = data.retained[0].token;
+    expect(alias).not.toBe(token);
+    expect(data.request.input).toBe(`__cindy_retained__:${alias}`);
+    gw.handleVerdict('r1', { type: 'event-verdict', hookId, action: 'transform',
+      request: { model: 'm1', input: data.request.input, max_tokens: 100 } });
+    await expect(pending).resolves.toEqual({
+      kind: 'transformed', request: { model: 'm1', input: placeholder, max_tokens: 100 },
+    });
+  });
+
+  it('rejects a runtime answer from an installation replaced during the ask', async () => {
+    const point = 'will-start-turn' as const;
+    const selected = { ...ghost('r1', { hooks: [point] }), approvedControlPoints: [point],
+      approval: { state: 'approved' as const, revision: '00000000-0000-4000-8000-000000000001' } };
+    const { gw, sent, running } = makeGateway({ listGhosts: () => [selected] });
+    running.add('r1');
+    const route = { agentKind: 'pi' as const, providerId: 'p', model: 'm' };
+    const response = gw.screenControlPoint(point, { sessionId: 'task', route }, { pluginId: 'r1', onFailure: 'block' });
+    await vi.advanceTimersByTimeAsync(0);
+    selected.approval.revision = '00000000-0000-4000-8000-000000000002';
+    gw.handleVerdict('r1', { type: 'event-verdict', hookId: (sent[0].payload as { hookId: string }).hookId, action: 'route', route });
+    expect(await response).toMatchObject({ action: 'block', failure: true });
+  });
+
+  it.each((['disabled', 'approval'] as const).flatMap(change => [
+    ['will-compose-context', 'allow', change], ['will-compose-context', 'skip', change],
+    ['will-compose-context', 'block', change], ['will-search-memory', 'allow', change],
+  ] as const))('rechecks collected %s with %s policy after %s changes', async (point, onFailure, change) => {
+    const selected = ['first', 'second'].map(id => ({ ...ghost(id, { hooks: [point] }), approvedControlPoints: [point],
+      approval: { state: 'approved' as const, revision: '00000000-0000-4000-8000-000000000001' } }));
+    const listGhosts = vi.fn(() => selected);
+    const { gw, sent, running } = makeGateway({ listGhosts,
+      findGhostForDelivery: id => selected.find(item => installedGhostStoragePart(item) === id) ?? null });
+    for (const item of selected) running.add(installedGhostStoragePart(item));
+    const settings: RuntimePluginSettings = { [point]: selected.map(item => ({ pluginId: item.manifest.id, onFailure })) };
+    const control = createRuntimePluginControl({ readSettings: () => settings, captureOwner: () => () => true,
+      screen: (...args) => gw.screenControlPoint(...args) });
+    const providers = createRuntimeContextProviders(control);
+    const pending = point === 'will-compose-context' ? providers.compose('task', 'current input')
+      : providers.search({ sessionId: 'task', query: 'word', limit: 10 });
+    const observed = pending!.then(value => ({ value, error: undefined }), error => ({ value: undefined, error }));
+    await vi.advanceTimersByTimeAsync(0);
+    const reply = (id: string) => {
+      const event = sent.find(item => item.ghostId === id)!.payload;
+      gw.handleVerdict(id, { type: 'event-verdict', hookId: (event as { hookId: string }).hookId,
+        ...(point === 'will-compose-context' ? { action: 'context', blocks: [{ id, text: id }] }
+          : { action: 'memories', entries: [{ id, title: id, content: id }] }) });
+    };
+    reply('first');
+    await vi.advanceTimersByTimeAsync(0);
+    if (change === 'disabled') selected[0].enabled = false;
+    else selected[0].approval.revision = '00000000-0000-4000-8000-000000000002';
+    reply('second');
+    const outcome = await observed;
+    if (onFailure !== 'allow') expect(outcome.error).toMatchObject({ action: onFailure, failure: true });
+    else if (point === 'will-search-memory') expect(outcome.value).toMatchObject({ hits: [{ id: 'second', sourcePlugin: { id: 'second' } }] });
+    else {
+      expect(outcome.error).toBeUndefined();
+      expect(typeof outcome.value).toBe('string');
+      expect(JSON.parse(outcome.value as string)).toMatchObject({ sourcePlugin: { id: 'second' }, blocks: [{ id: 'second', text: 'second' }] });
+    }
+    expect(listGhosts).not.toHaveBeenCalled();
+  });
+
+  it.each(['will-start-turn', 'will-model-request'] as const)('rechecks %s before applying an asynchronous host effect', async point => {
+    const selected = { ...ghost('router', { hooks: [point] }), approvedControlPoints: [point] };
+    const { gw, sent, running } = makeGateway({ findGhostForDelivery: () => selected });
+    running.add('router');
+    const settings: RuntimePluginSettings = { [point]: [{ pluginId: 'router', onFailure: 'block' }] };
+    const control = createRuntimePluginControl({ readSettings: () => settings, captureOwner: () => () => true,
+      screen: (...args) => gw.screenControlPoint(...args) });
+    const route = { agentKind: 'pi' as const, providerId: 'p', model: 'm' };
+    const applied = vi.fn();
+    const pending = control.run(point, 'task', async () => ({ sessionId: 'task', phase: 'select' as const, route }),
+      async (_result, _input, assertCurrent) => {
+        await Promise.resolve();
+        selected.enabled = false;
+        assertCurrent();
+        applied();
+      });
+    const observed = pending!.then(() => undefined, error => error);
+    await vi.advanceTimersByTimeAsync(0);
+    gw.handleVerdict('router', { type: 'event-verdict', hookId: (sent[0].payload as { hookId: string }).hookId, action: 'route', route });
+    expect(await observed).toMatchObject({ action: 'block', failure: true });
+    expect(applied).not.toHaveBeenCalled();
+  });
+
+  it.each(['will-compose-context', 'will-search-memory'] as const)('validates provider results and times out %s without blocking', async point => {
+    const selected = { ...ghost('provider', { hooks: [point] }), approvedControlPoints: [point] };
+    const { gw, sent, running } = makeGateway({ listGhosts: () => [selected] });
+    running.add('provider');
+    const data = point === 'will-compose-context' ? { sessionId: 'task', text: 'read' }
+      : { sessionId: 'task', query: 'word', limit: 10 };
+    const pending = gw.screenControlPoint(point, data, { pluginId: 'provider', onFailure: 'allow' });
+    await vi.advanceTimersByTimeAsync(0);
+    const answer = point === 'will-compose-context' ? { action: 'context', blocks: [{ id: 'a', text: 'reference', sourcePlugin: 'forged' }] }
+      : { action: 'memories', entries: [{ id: 'a', title: 'Title', content: 'Full memory', sourcePlugin: 'forged' }] };
+    gw.handleVerdict('provider', { type: 'event-verdict', hookId: (sent[0].payload as { hookId: string }).hookId, ...answer });
+    expect(JSON.stringify(await pending)).not.toContain('forged');
+    const timeout = gw.screenControlPoint(point, data, { pluginId: 'provider', onFailure: 'allow' });
+    await vi.advanceTimersByTimeAsync(8001);
+    expect(await timeout).toEqual({ action: 'allow' });
   });
 });

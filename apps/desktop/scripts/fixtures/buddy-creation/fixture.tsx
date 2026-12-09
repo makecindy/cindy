@@ -1,0 +1,39 @@
+import { mountPage, subscription } from '../../ui-page/harness';
+import { BotRosterView } from '../../../src/renderer/features/bots/BotRosterView';
+import { refreshBotProfiles } from '../../../src/renderer/features/bots/botStore';
+import { beginProvidersRefresh, commitProvidersSnapshot } from '../../../src/renderer/lib/providersSnapshotStore';
+import { getDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
+import { BUNDLED_CATALOG, type ProviderView } from '@cindy/model-providers';
+
+const route = { harness: 'codex' as const, model: 'fixture-model', providerId: 'openai', effort: 'high', fastMode: false };
+const model = { id: route.model, name: 'GPT', contextWindow: 200000, efforts: ['high'], defaultEffort: 'high' };
+const provider: ProviderView = { ...BUNDLED_CATALOG.providers.find(p => p.id === 'openai')!,
+  connected: true, agents: ['codex'], access: { kind: 'subscription' }, models: { codex: [model] } };
+
+void mountPage({
+  route: '/bots',
+  host: () => {
+    if (!crypto.randomUUID) crypto.randomUUID = () => '00000000-0000-4000-8000-000000000001';
+    Math.random = () => 0;
+    const owner = getDataOwnerGeneration();
+    commitProvidersSnapshot(beginProvidersRefresh(), { dataOwnerId: owner.dataOwnerId,
+      ownerGeneration: owner.generation, providers: [provider], providerOrder: ['openai'] });
+    return {
+      localDb: { bots: {
+        list: async () => [],
+        getModelChainSettings: async () => ({ modelChain: [route], isCustomized: true }),
+        create: () => {
+          (window as unknown as { __buddyCreationPending: boolean }).__buddyCreationPending = true;
+          return new Promise(() => {});
+        },
+      } },
+      maker: {
+        listAvailableAgents: async () => ['codex'],
+        getCapabilities: async () => ({ hasFastMode: false, availableModels: [{ ...model, displayName: model.name }],
+          effortLevels: [], permissionModes: [], turnPermissionPolicy: { supported: { supported: true }, unsupportedPermissionModes: [] } }),
+        onProvidersChanged: subscription('providers'),
+      },
+    };
+  },
+  render: () => { refreshBotProfiles(); return <BotRosterView />; },
+});
