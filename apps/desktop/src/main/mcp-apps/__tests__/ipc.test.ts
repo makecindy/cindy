@@ -74,6 +74,7 @@ vi.mock('../host.js', () => ({
     redeemComposerAttachmentDrag = state.redeem;
     open = state.open;
     openResource = state.openResource;
+    localPackageAssets = () => undefined;
     serverRevision = () => 'rev';
     allowCindyLinks = state.allowCindyLinks;
     dispatch = state.dispatch;
@@ -747,17 +748,20 @@ describe('page-only task permission lifetime', () => {
 it('preserves the local-files limitation across Desktop and phone remote entry points', async () => {
   const { McpAppsHost: RealHost, appServerRevision: revision } = await vi.importActual<typeof import('../host.js')>('../host.js');
   const { createPluginAppTransport, pluginAppTool } = await import('../pluginServer.js');
-  const tools = [{ name: 'open', description: 'Open' }];
-  const ui = { resources: [{
-            uri: "ui://page",
-            file: 'ui.html'
-        }], tools: { open: { resourceUri: "ui://page" } } };
+  const single = { name: 'open', description: 'Open' };
+  const multi = { name: 'openBundle', description: 'Open bundle' };
+  const assets = { uri: 'ui://assets', file: 'ui/index.html', assetRoot: 'ui' };
+  const ui = { resources: [{ uri: 'ui://page', file: 'ui.html' }, assets],
+    tools: { open: { resourceUri: 'ui://page' }, openBundle: { resourceUri: assets.uri } } };
   const config: import('../connection.js').AppServerConfig = { id: 'remote-files', url: '', transport: 'in-process', plugin: {
-    instance: 'remote-files', revision: 'approved', packageSha256: 'hash', directory: '/fixture', title: 'Files', trust: 'unverified', domains: [], assertCurrent() {},
-    createTransport: () => createPluginAppTransport({ instance: 'remote-files', revision: 'approved', tools, ui, assertCurrent() {}, readHtml: () => '<p>Standard page</p>', call: async () => ({ content: [] }) }),
+    instance: 'remote-files', revision: 'approved', packageSha256: 'hash', directory: '/fixture', title: 'Files', trust: 'unverified',
+    assetPage: uri => uri === assets.uri ? assets : undefined, browserFeatures: () => undefined, domains: [], assertCurrent() {},
+    createTransport: () => createPluginAppTransport({ instance: 'remote-files', revision: 'approved', tools: [single, multi], ui,
+      assertCurrent() {}, readHtml: () => '<p>Standard page</p>', call: async () => ({ content: [] }) }),
   } };
   const actual = new RealHost({ owner: () => state.owner!, config: () => config,
-    readCard: async (_task, card) => ({ version: 1, serverId: config.id, serverRevision: revision(config), resourceUri: 'ui://page', tool: pluginAppTool('remote-files', tools[0], ui), arguments: {},
+    readCard: async (_task, card) => ({ version: 1, serverId: config.id, serverRevision: revision(config),
+      resourceUri: card === 'assets' ? assets.uri : 'ui://page', tool: pluginAppTool('remote-files', card === 'assets' ? multi : single, ui), arguments: {},
       result: { content: card === 'files' ? [{ type: 'resource_link', uri: 'library:report.png', name: 'report' }] : [] } }),
     writeCard: async () => {}, authorizeTool: async () => {}, sendMessage: async () => {},
   });
@@ -776,6 +780,8 @@ it('preserves the local-files limitation across Desktop and phone remote entry p
       const route = viewer === 'desktop' ? { deviceId: 'execution-computer' } : {};
       await expect(state.handle!({ sender: { id: 1 } }, 'task', { ...route, op: 'open', clientId: 'files' }))
         .rejects.toThrow('[PRECONDITION_FAILED] MCP_APP_FILES_LOCAL_ONLY');
+      await expect(state.handle!({ sender: { id: 1 } }, 'task', { ...route, op: 'open', clientId: 'assets' }))
+        .rejects.toThrow('[PRECONDITION_FAILED] MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY');
       vi.mocked(mountRemoteAppDocument).mockReturnValue('local-standard');
       const doc = await state.handle!({ sender: { id: 1 } }, 'task', { ...route, op: 'open', clientId: 'standard' });
       expect(doc).toMatchObject(viewer === 'desktop' ? { viewId: 'local-standard', transport: 'sandbox' } : { html: '<p>Standard page</p>' });
@@ -803,7 +809,7 @@ describe('plugin page ghost_call approval policy', () => {
   function bind(ghostId = 'notes', namespace?: string | null) {
     vi.mocked(readAppServer).mockReturnValue({ id: source.serverId, url: '', transport: 'in-process', plugin: {
       ghostId, ...(namespace !== undefined ? { namespace } : {}), instance: '_root__' + ghostId, revision: 'approved', packageSha256: 'hash', directory: '/fixture', title: 'Page',
-      trust: 'unverified', domains: [], assertCurrent() {}, createTransport() { throw new Error('unused'); },
+      trust: 'unverified', assetPage: () => undefined, browserFeatures: () => undefined, domains: [], assertCurrent() {}, createTransport() { throw new Error('unused'); },
     } });
   }
   const call = (target = tool) => state.deps!.authorizeTool('task', target, { value: 3 }, new AbortController().signal, source);

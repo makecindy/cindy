@@ -137,11 +137,11 @@ export function createHostCodexSystemLogin(options: {
         migrateLegacyExplicitNativeProviderAuthToInstanceIsolated('openai', legacyExplicitOwner);
       return;
     }
+    if (options.loginActive() || !profileAllowsWrite()) return;
     if (hasLocalEntry) {
       log.warn('unproven Codex auth is an orphan repair candidate',
         { linkType: topology.linkType, accountMatch: myAccount ? myAccount === sysAccount : 'unknown', dryRunCandidate: true });
     }
-    if (options.loginActive() || !profileAllowsWrite()) return;
     await fsp.mkdir(options.codexHome, { recursive: true }).catch(() => undefined);
     if (!profileAllowsWrite()) return;
     const { kind, error, linkType } = await relinkSharedCodexAuth(systemAuth, myAuth);

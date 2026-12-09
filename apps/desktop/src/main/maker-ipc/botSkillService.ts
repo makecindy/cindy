@@ -27,9 +27,9 @@ import {
   saveBotSkill,
   saveBotSkillSource,
   setBotSkillEnabled,
-  type BotSkillSummary,
 } from './botSkillStore.js';
 import type { BotSkillFile, LocalBotSkillFile } from './botSkillFiles.js';
+import { botSkillSettingsSummary } from './botSkillSettingsCore.js';
 import type {
   BotSkillDetail,
   BotSkillSummary as SharedBotSkillSummary,
@@ -47,16 +47,6 @@ export type BotSkillResult<T extends Record<string, unknown>> =
   | { ok: false; errorCode: string; message: string };
 
 export type BotSkillWireSummary = SharedBotSkillSummary;
-
-function toWire(item: BotSkillSummary): BotSkillWireSummary {
-  return {
-    slug: item.slug,
-    name: item.name,
-    description: item.description,
-    updatedAt: item.updatedAt,
-    ...(item.enabled === false ? { enabled: false } : {}),
-  };
-}
 
 export interface BotSkillServiceDeps {
   userDataDir?: string;
@@ -248,7 +238,7 @@ export async function listBotSkillsForBot(
   deps: BotSkillServiceDeps = {},
 ): Promise<BotSkillWireSummary[]> {
   const boundary = captureOwnerBoundary(deps);
-  const result = (await listBotSkills(await skillHomeOf(deps, botId, boundary), botId)).map(toWire);
+  const result = (await listBotSkills(await skillHomeOf(deps, botId, boundary), botId)).map(botSkillSettingsSummary);
   assertOwnerBoundary(deps, boundary);
   return result;
 }
@@ -328,7 +318,8 @@ export async function deleteBotSkillForBot(
   deps: BotSkillServiceDeps = {},
 ): Promise<boolean> {
   const boundary = captureOwnerBoundary(deps);
-  const deleted = await deleteBotSkill(await skillHomeOf(deps, botId, boundary), botId, slug);
+  const deleted = await deleteBotSkill(await skillHomeOf(deps, botId, boundary), botId, slug, undefined,
+    () => assertOwnerBoundary(deps, boundary));
   assertOwnerBoundary(deps, boundary);
   return deleted;
 }

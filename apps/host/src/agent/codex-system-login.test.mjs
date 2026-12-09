@@ -169,7 +169,7 @@ test('while a desktop uses the profile, reading the Codex state does not reconci
   assert.equal(isNativeProviderAuthBound('openai'), false, 'the login was not bound to the account');
   held = false;
   const state = await auth.getState();
-  assert.ok(reconciles > 0);
+  assert.equal(reconciles, 1);
   if (!canLink) {
     assert.equal(real.sharedAuthLinkUnavailable(), true);
     assert.equal(state.authenticated, false);

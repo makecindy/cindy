@@ -260,6 +260,58 @@ describe('AwayGuardController', () => {
     expect(state.awake).toBe(false);
   });
 
+  it.each([false, true])(
+    'keeps a manual cover past the preview limit without changing the preference (auto-away %s)',
+    async (enabled) => {
+      const { state, guard, away } = setup();
+      state.enabled = enabled;
+      await guard.activate();
+      await guard.activate();
+      await away(AWAY_GUARD_PREVIEW_MS * 3);
+      expect(state.events).toEqual(['show']);
+      expect(guard.inputShielded).toBe(true);
+      expect(state.awake).toBe(enabled);
+      expect(state.enabled).toBe(enabled);
+      guard.masksEnded();
+      await guard.tick();
+      expect(state.awake).toBe(enabled);
+      expect(guard.masked).toBe(false);
+    },
+  );
+
+  it('does not manually cover a locked screen and releases the display if covering fails', async () => {
+    const { state, guard } = setup();
+    state.locked = true;
+    await guard.activate();
+    expect(state.events).toEqual([]);
+    state.locked = false;
+    state.showFails = true;
+    await expect(guard.activate()).rejects.toThrow('DESKTOP_PRIVACY_UNAVAILABLE');
+    expect(state.awake).toBe(false);
+    expect(guard.masked).toBe(false);
+  });
+
+  it('extends a manual cover to a display added while covered', async () => {
+    const { state, guard } = setup();
+    state.enabled = false;
+    await guard.activate();
+    await guard.displaysChanged();
+    expect(state.events).toEqual(['show', 'extend']);
+    expect(guard.inputShielded).toBe(true);
+  });
+
+  it('drops a manual cover as soon as the system locks and does not re-cover with auto-away off', async () => {
+    const { state, guard, away } = setup();
+    state.enabled = false;
+    await guard.activate();
+    expect(guard.inputShielded).toBe(true);
+    guard.screenLockedNow();
+    expect(guard.masked).toBe(false);
+    expect(state.awake).toBe(false);
+    await away(AWAY_MS * 3);
+    expect(guard.masked).toBe(false);
+  });
+
   it('keeps remote exit covered with automatic protection off until the system locks', async () => {
     const { state, guard, away } = setup();
     state.enabled = false;

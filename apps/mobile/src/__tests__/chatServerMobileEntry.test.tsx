@@ -1520,12 +1520,16 @@ it('deduplicates computer copies before the server roster discovers a new group'
 });
 
 it('deduplicates server copies from multiple computers while retaining a local legacy group', async () => {
-  h.legacy.items = ['mac', 'pc'].map(deviceId => ({ key: deviceId, host: { deviceId, deviceName: deviceId }, item: { ref: { collectionId: 'bot-groups', kind: 'bot-group', id }, revision: '1', display: { title: 'Discussion' }, links: [] } }));
+  h.legacy.items = ['mac', 'pc'].map(deviceId => ({ key: deviceId, host: { deviceId, deviceName: deviceId }, item: { ref: { collectionId: 'bot-groups', kind: 'bot-group', id }, revision: '1', display: { title: 'Discussion' }, links: [{ rel: 'assistant-session', target: { kind: 'session', sessionId: 'assistant' } }] } }));
   h.legacy.isOnline.mockReturnValue(true);
   h.targets = ['mac', 'pc'].map(deviceId => ({ deviceId, deviceName: deviceId }));
   h.legacy.items.push({ ...h.legacy.items[0], key: 'local', item: { ...h.legacy.items[0].item, ref: { collectionId: 'bot-groups', kind: 'bot-group', id: 'old-local-group' } } });
   await render(); expect(roster.items.map(row => row.item.ref.id)).toEqual([id, 'old-local-group']);
   expect(roster.items[0].host.deviceId).toBe('');
+  expect(roster.items[0].item.links.filter(link => link.rel === 'assistant-session').map(link => link.target)).toEqual([
+    { kind: 'session', sessionId: 'mac::assistant' },
+    { kind: 'session', sessionId: 'pc::assistant' },
+  ]);
   h.auth.apiFetch.mockImplementation(async path => path === '/v1/me' ? { actor: { id: self, kind: 'human' } } : []);
   await act(async () => { await roster.refresh(); });
   expect(roster.items.map(row => row.item.ref.id)).toEqual(['old-local-group']);
