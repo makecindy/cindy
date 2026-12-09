@@ -3,7 +3,7 @@ import { isCindyApp } from '@cindy/maker-shared/device-list';
 
 export const REMOTE_CONTROL_CONSENT_CHANNEL = 'device-link:remote-control-consent';
 const TTL = 45_000;
-export type ConsentResult = 'enabled' | 'declined' | 'expired' | 'unavailable' | 'busy' | 'failed' | 'no_response';
+export type ConsentResult = 'enabled' | 'pending' | 'declined' | 'expired' | 'unavailable' | 'busy' | 'failed' | 'no_response';
 interface Deps {
   scope(): unknown;
   eligible(peer: string): boolean;
@@ -11,7 +11,7 @@ interface Deps {
   enabled(): boolean;
   send(peer: string, frame: unknown): void;
   prompt(peer: string, purpose: string, signal: AbortSignal): Promise<boolean>;
-  enable(assertCurrent: () => void): Promise<void>;
+  enable(assertCurrent: () => void): Promise<void | 'pending'>;
 }
 
 export function consentDisplayText(value: string): string {
@@ -56,7 +56,7 @@ export class RemoteControlConsent {
     const id = frame.id;
     if (frame.kind === 'result') {
       const pending = this.outgoing.get(id);
-      if (pending?.peer === peer && pending.scope === this.deps.scope() && ['enabled', 'declined', 'expired', 'busy', 'failed', 'unavailable'].includes(String(frame.result))) {
+      if (pending?.peer === peer && pending.scope === this.deps.scope() && ['enabled', 'pending', 'declined', 'expired', 'busy', 'failed', 'unavailable'].includes(String(frame.result))) {
         pending.finish(frame.result as ConsentResult);
       }
       return;
@@ -97,12 +97,12 @@ export class RemoteControlConsent {
       if (this.incoming !== active || this.deps.scope() !== scope || !this.deps.eligible(peer)) return;
       if (active.abort.signal.aborted || Date.now() >= expiresAt) { reply('expired'); return; }
       if (!accepted) { reply('declined'); return; }
-      await this.deps.enable(() => {
+      const status = await this.deps.enable(() => {
         if (this.incoming !== active || this.deps.scope() !== scope || active.abort.signal.aborted || Date.now() >= expiresAt || !this.deps.eligible(peer)) {
           throw new Error('Remote control consent is no longer current');
         }
       });
-      if (this.incoming === active && this.deps.scope() === scope && this.deps.eligible(peer)) reply(this.deps.enabled() ? 'enabled' : 'failed');
+      if (this.incoming === active && this.deps.scope() === scope && this.deps.eligible(peer)) reply(status === 'pending' ? 'pending' : this.deps.enabled() ? 'enabled' : 'failed');
     } catch { if (this.incoming === active && this.deps.scope() === scope) reply(active.abort.signal.aborted ? 'expired' : 'failed'); }
     finally {
       clearTimeout(timer);

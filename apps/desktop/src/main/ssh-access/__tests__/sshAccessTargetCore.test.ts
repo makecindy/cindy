@@ -59,7 +59,7 @@ afterEach(async () => {
   await fs.rm(path.dirname(h.home), { recursive: true, force: true });
 });
 
-function makeTarget(platform = 'linux'): SshAccessTarget {
+function makeTarget(platform = 'linux', confirmation?: 'pending'): SshAccessTarget {
   const target = createSshAccessTarget({
     platform,
     homeDir: () => h.home,
@@ -78,6 +78,7 @@ function makeTarget(platform = 'linux'): SshAccessTarget {
     revokeDevice: async (deviceId) => {
       h.revoked.push(deviceId);
       h.settings = { ...h.settings, revokedControllers: [...h.settings.revokedControllers, deviceId] };
+      return confirmation;
     },
     readDeviceDirectory: async () => { h.directoryReads += 1; return h.directory; },
     probeSshd: async () => h.sshdReachable,
@@ -213,14 +214,15 @@ describe('SSH access target: keys', () => {
     expect(JSON.parse((await readText(recordFile('owner-a')))!).manualKeys).toHaveLength(1);
   });
 
-  it('removes a device row by revoking its remote access and reports the sessions it ended', async () => {
+  it.each([undefined, 'pending'] as const)('removes a device row and reports its sessions and confirmation %s', async confirmation => {
     h.settings.sshAccessEnabled = true;
-    const target = makeTarget();
+    const target = makeTarget('linux', confirmation);
     await target.activate();
     await enroll(target, 'studio', KEY_B);
     const result = await target.removeDevice('studio');
     expect(h.revoked).toEqual(['studio']);
     expect(result).toMatchObject({ revoked: true, sessions: { supported: true, terminated: 1, unmapped: 0 } });
+    expect(result.pending).toBe(confirmation && true);
     expect(result.state.devices).toEqual([]);
     expect(await readText(userFile())).not.toContain(KEY_B);
     expect((await target.removeDevice('studio')).revoked).toBe(false);

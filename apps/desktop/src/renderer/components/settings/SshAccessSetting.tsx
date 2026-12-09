@@ -11,6 +11,7 @@ import { FormField } from '@/components/ui/form-field';
 import { Input, Textarea } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import { Tip } from '@/components/ui/tooltip';
+import { showMemberConfirmation } from '@/hooks/memberConfirmationToast';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { extractIpcError } from '@/utils/ipcError';
@@ -544,7 +545,8 @@ export function SshAccessSetting({ selfName, selfDeviceId, deviceNames }: {
           if (!target) return;
           const name = deviceName(target);
           void run(() => api.removeDevice(target.deviceId), (result) => {
-            showDeviceRemoved(name, result.sessions, t);
+            if (result.pending) showMemberConfirmation(result, t, t('settings.remoteControl.sshAccess.deviceRemoved', { name }));
+            else showDeviceRemoved(name, result.sessions, t);
             return result.state;
           }, t('settings.remoteControl.sshAccess.removeDeviceFailed', { name }))
             .finally(() => { if (mounted.current) setRemoveTarget(null); });

@@ -103,6 +103,7 @@ import {
   getUntrustedTransportDeviceIds,
   clearPeerUntrustedTransport,
   clearDeviceResponsiveness,
+  confirmMemberSettings,
   setRemoteControlEnabled,
   setKeepAwakeEnabled,
   setRemoteTerminalEnabled,
@@ -232,7 +233,7 @@ export interface DeviceLinkIpcDeps {
   getState(): DeviceLinkState;
   getPeerLinks(): DeviceLinkPeerLinksSnapshot;
   setPeerPathPreference?(deviceId: string, preference: DeviceLinkPeerPathPreference): Promise<void>;
-  setEnabled(enabled: boolean): Promise<void>;
+  setEnabled(enabled: boolean): Promise<void | 'pending'>;
   setRemoteTerminalEnabled?(enabled: boolean): Promise<void>;
   setKeepAwake(enabled: boolean): Promise<void>;
   setRemotePowerControlEnabled?(enabled: boolean): Promise<void>;
@@ -257,8 +258,8 @@ export interface DeviceLinkIpcDeps {
   subscribe(deviceId: string, topics: string[]): Promise<InvokeResultPayload>;
   unsubscribe(deviceId: string, topics: string[]): Promise<InvokeResultPayload>;
   disconnectAll(): void;
-  revoke(deviceId: string): Promise<void>;
-  restore(deviceId: string): Promise<void>;
+  revoke(deviceId: string): Promise<void | 'pending'>;
+  restore(deviceId: string): Promise<void | 'pending'>;
   setDeviceControlEnabled(deviceId: string, enabled: boolean): Promise<string[]>;
   clearDeviceResponsiveness?(deviceId: string): void;
   broadcast(channel: string, payload: unknown): void;
@@ -457,12 +458,11 @@ export function handleGetState(deps: DeviceLinkIpcDeps): DeviceLinkState {
 export async function handleSetEnabled(
   deps: DeviceLinkIpcDeps,
   enabled: unknown,
-): Promise<{ remoteControlEnabled: boolean }> {
+): Promise<{ remoteControlEnabled: boolean; pending?: true }> {
   if (typeof enabled !== 'boolean') {
     throwIpcError('INVALID_PARAMS', 'enabled must be a boolean');
   }
-  await deps.setEnabled(enabled);
-  return { remoteControlEnabled: enabled };
+  return await deps.setEnabled(enabled) === 'pending' ? { remoteControlEnabled: enabled, pending: true } : { remoteControlEnabled: enabled };
 }
 
 export async function handleSetRemoteTerminalEnabled(
@@ -1106,23 +1106,21 @@ export function handleDisconnectAll(deps: DeviceLinkIpcDeps): { ok: true } {
 export async function handleRevoke(
   deps: DeviceLinkIpcDeps,
   deviceId: unknown,
-): Promise<{ ok: true }> {
+): Promise<{ ok: true } | { ok: false; pending: true }> {
   if (typeof deviceId !== 'string' || !deviceId.trim()) {
     throwIpcError('INVALID_PARAMS', 'deviceId is required');
   }
-  await deps.revoke(deviceId);
-  return { ok: true };
+  return await deps.revoke(deviceId) === 'pending' ? { ok: false, pending: true } : { ok: true };
 }
 
 export async function handleRestore(
   deps: DeviceLinkIpcDeps,
   deviceId: unknown,
-): Promise<{ ok: true }> {
+): Promise<{ ok: true } | { ok: false; pending: true }> {
   if (typeof deviceId !== 'string' || !deviceId.trim()) {
     throwIpcError('INVALID_PARAMS', 'deviceId is required');
   }
-  await deps.restore(deviceId);
-  return { ok: true };
+  return await deps.restore(deviceId) === 'pending' ? { ok: false, pending: true } : { ok: true };
 }
 
 export { createOptionalReadProbeFence, type OptionalReadProbeFence } from './optionalReadProbeFence';
@@ -2391,6 +2389,10 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
   ipcMain.handle(DEVICE_LINK_INVOKE.GET_STATE, () => handleGetState(deps));
   ipcMain.handle(DEVICE_LINK_INVOKE.SET_ENABLED, (e, enabled: unknown) => {
     assertTrustedAppRendererEvent(e);
+    if (enabled === 'confirm-published') {
+      requireDeviceLinkCapability();
+      return Promise.resolve(confirmMemberSettings()).then(status => ({ pending: status === 'pending' }));
+    }
     return gated(handleSetEnabled)(deps, enabled);
   });
   ipcMain.handle(DEVICE_LINK_INVOKE.SET_REMOTE_TERMINAL_ENABLED, (e, enabled: unknown) => {

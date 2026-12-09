@@ -12,6 +12,8 @@ import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import { Eye, MonitorOff, X } from 'lucide-react';
 
+import { showMemberConfirmation } from '@/hooks/memberConfirmationToast';
+import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { toast } from '@/lib/toast';
 import { createLogger } from '@/lib/logger';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
@@ -159,6 +161,7 @@ export function ControlledBanner({
   const onRevoke = async () => {
     const target = controllers[0];
     if (!target) return;
+    const owner = getDataOwnerGeneration();
     const ok = await confirm({
       title: t('settings.remoteControl.revokeConfirm.title'),
       description: t('settings.remoteControl.revokeConfirm.description'),
@@ -167,8 +170,8 @@ export function ControlledBanner({
     if (!ok) return;
     const pending = toast.loading(t('localAgent.revoking'));
     try {
-      await window.electronAPI.deviceLink.revoke(target.deviceId);
-      toast.success(t('settings.remoteControl.toast.revoked'));
+      const state = await window.electronAPI.deviceLink.revoke(target.deviceId);
+      showMemberConfirmation(state, t, t('settings.remoteControl.toast.revoked'), owner);
     } catch (err) {
       log.warn('revoke failed', err);
       toast.error(t('settings.remoteControl.toast.revokeFailed'));

@@ -1,5 +1,5 @@
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
-import { advanceMemberEpochs, captureMemberPolicy } from './memberWriteFence.js';
+import { advanceMemberEpochs, captureMemberPolicy, MemberPolicyUnavailable, MemberPolicyPending } from './memberWriteFence.js';
 import type { withAvailabilityPolicyMutation } from './providerShareAvailabilityPolicy.js';
 
 import type { app } from 'electron';
@@ -192,7 +192,8 @@ function statFileIdentity(file: string): string | null {
   }
 }
 
-function readDeviceLinkSettings(forceRead = false, maxAgeMs = 0): DeviceLinkSettings {
+let publishedFloor: { file: string; epochs: Record<string, number> } | undefined;
+function readDeviceLinkSettings(forceRead: boolean | 'published' = false, maxAgeMs = 0): DeviceLinkSettings {
   const file = settingsFilePath();
   if (cachedPath !== file) {
     cached = null;
@@ -211,8 +212,10 @@ function readDeviceLinkSettings(forceRead = false, maxAgeMs = 0): DeviceLinkSett
   try {
     identity = statFileIdentity(file);
     if (!forceRead && cached && identity === cachedIdentity) return cached;
+    if (!identity && forceRead === 'published') throw new MemberPolicyUnavailable('Member policy missing');
     if (identity !== null) contents = fs.readFileSync(file, 'utf-8');
   } catch (error) {
+    if (forceRead === 'published') throw new MemberPolicyUnavailable('Member policy read failed', { cause: error });
     const now = performance.now();
     if (now >= retryReadAt) {
       log.warn('device-link-settings.json read failed → falling back to defaults', {
@@ -228,12 +231,18 @@ function readDeviceLinkSettings(forceRead = false, maxAgeMs = 0): DeviceLinkSett
   retryReadAt = 0;
   try {
     if (contents !== undefined) {
-      cached = normalize(JSON.parse(contents));
+      const raw: unknown = JSON.parse(contents);
+      if (forceRead === 'published' && !isSettingsObject(raw)) throw new Error('Invalid member policy');
+      const value = normalize(raw);
+      if (forceRead === 'published' && publishedFloor?.file === file && Object.entries(publishedFloor.epochs)
+        .some(([scope, epoch]) => (value.memberEpochs?.[scope] ?? 0) < epoch)) throw new Error('Stale member policy');
+      cached = value;
       cachedIdentity = identity;
       cachedUnreadable = false;
       return cached;
     }
   } catch (err) {
+    if (forceRead === 'published') throw new MemberPolicyUnavailable('Member policy unverified', { cause: err });
     log.warn('device-link-settings.json read failed → falling back to defaults', {
       error: err instanceof Error ? err.message : String(err),
       path: file,
@@ -315,6 +324,7 @@ function prepareSettingsWrite<K extends keyof DeviceLinkSettings>(
     fs.renameSync(tmp, file);
     cached = null;
     cachedIdentity = null;
+    if (next.memberEpochs) publishedFloor = { file, epochs: next.memberEpochs };
     return nextValue;
   };
 }
@@ -352,6 +362,7 @@ function updateDeviceLinkSetting<K extends keyof DeviceLinkSettings>(
   writeChain = task.catch(() => undefined);
   return policy ? task.then(async value => {
     try { await policy(); } catch (cause) {
+      if (cause instanceof MemberPolicyPending) throw cause;
       throw new Error('[MEMBER_POLICY_PUBLISHED] Device settings saved; database alignment failed', { cause });
     }
     return value;

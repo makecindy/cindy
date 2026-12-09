@@ -6,6 +6,12 @@ import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 export interface MemberFence { peerKey: string; version: string }
 export const memberWriter = new AsyncLocalStorage<MemberFence>();
 export type MemberAccess = (() => void) & { fence?: MemberFence };
+export class MemberPolicyUnavailable extends Error {}
+export class MemberPolicyPending extends Error {}
+export function pendingMemberConfirmation(error: unknown): 'pending' {
+  if (error instanceof MemberPolicyPending) return 'pending';
+  throw error;
+}
 const globalKey = 'orca-member:remote-control';
 const peerPrefix = 'orca-member:controller:';
 
@@ -51,13 +57,13 @@ export function advanceMemberEpochs(current: DeviceLinkSettings, next: DeviceLin
   next.memberEpochs = epochs;
 }
 
-function alignMemberPolicy(db: Database.Database, read: () => DeviceLinkSettings) {
+function alignMemberPolicy(db: Database.Database, read: (mode?: 'published') => DeviceLinkSettings) {
   const marker = 'orca-member:projection';
   const stored = db.prepare('SELECT value FROM migration_meta WHERE key=?').pluck();
   const signature = (p: DeviceLinkSettings) => JSON.stringify([p.remoteControlEnabled, p.revokedControllers, p.memberEpochs]);
-  if (stored.get(marker) === signature(read())) return;
+  if (stored.get(marker) === signature(read('published'))) return;
   const update = db.transaction(() => {
-    const p = read(), revision = signature(p);
+    const p = read('published'), revision = signature(p);
     if (stored.get(marker) === revision) return;
     const put = db.prepare('INSERT OR REPLACE INTO migration_meta(key,value) VALUES (?,?)');
     db.prepare("DELETE FROM migration_meta WHERE key GLOB 'orca-member:controller:*'").run();
@@ -82,11 +88,16 @@ export function captureMemberPolicy(key: string, read: () => DeviceLinkSettings)
     const pending = aligning.get(owner);
     if (pending) return pending;
     const sync = async () => {
+      const deadline = Date.now() + 3000;
       for (let delay = 10; ; delay = Math.min(500, delay * 2)) {
         if (!owner.client.withMemberDatabase) throw new Error('[PRECONDITION_FAILED] Member database unavailable');
         try { owner.client.withMemberDatabase(db => alignMemberPolicy(db, read)); return; }
-        catch (error) { if ((error as NodeJS.ErrnoException).code !== 'SQLITE_BUSY') throw error; }
-        await new Promise(resolve => setTimeout(resolve, delay));
+        catch (error) {
+          if (!(error instanceof MemberPolicyUnavailable) && (error as NodeJS.ErrnoException).code !== 'SQLITE_BUSY') throw error;
+        }
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) throw new MemberPolicyPending('Member policy saved; database confirmation pending');
+        await new Promise(resolve => setTimeout(resolve, Math.min(delay, remaining)));
       }
     };
     const job = sync().finally(() => aligning.delete(owner));

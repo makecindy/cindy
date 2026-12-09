@@ -3019,7 +3019,9 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   assert.equal(neighbor.result.turnElapsedMs, 252731);
   const forbidden = await clients[2].invoke('host', { channel: 'host:execute-arbitrary', args: [] }).catch(error => ({ denied: error }));
   assert.ok(forbidden.denied || forbidden.ok === false);
+  const disconnected = once(sockets.get('host'), 'close');
   await host.setEnabled(false);
+  await disconnected;
   assert.equal(host.state().status, 'stopped');
   assert.equal(host.state().controllers.length, 0);
   await host.setEnabled(true);

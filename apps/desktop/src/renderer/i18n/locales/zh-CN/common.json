@@ -7327,6 +7327,7 @@
       },
       "toast": {
         "revoked": "已撤销该设备的访问权限",
+        "databasePending": "设置已保存，数据库待确认",
         "revokeFailed": "撤销失败",
         "restored": "已恢复该设备的访问权限",
         "restoreFailed": "恢复失败"

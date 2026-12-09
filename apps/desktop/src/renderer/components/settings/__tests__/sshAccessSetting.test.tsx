@@ -13,7 +13,7 @@ import { SshDeviceHostRow, useSshDeviceHosts } from '../SshDeviceHostRow';
 
 const { t, toast } = vi.hoisted(() => ({
   t: (key: string, values?: Record<string, unknown>) => (values ? `${key} ${JSON.stringify(values)}` : key),
-  toast: { success: vi.fn(), warning: vi.fn(), error: vi.fn() },
+  toast: { info: vi.fn(), success: vi.fn(), warning: vi.fn(), error: vi.fn() },
 }));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t }),
@@ -129,8 +129,10 @@ describe('SshAccessSetting (this computer)', () => {
     expect(writeText).toHaveBeenCalledWith(SSHD_INSTALL_COMMAND);
   });
 
-  it('revokes a device only after a confirmation that says remote control goes too, and removes a manual key directly', async () => {
-    const { api } = stubApi(base);
+  it.each([false, true])('revokes a device after consent and removes a manual key; pending=%s', async pending => {
+    const { api } = stubApi(base, { removeDevice: vi.fn(async () => ({ state: { ...base, devices: [] }, revoked: true, sessions: null, pending })) });
+    const confirmMemberSettings = vi.fn().mockResolvedValue({ pending: false });
+    Object.assign(window.electronAPI, { deviceLink: { confirmMemberSettings } });
     await renderSetting();
     await expandList();
     const removeButtons = screen.getAllByRole('button', { name: 'settings.remoteControl.sshAccess.remove' });
@@ -144,6 +146,13 @@ describe('SshAccessSetting (this computer)', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'settings.remoteControl.revokeConfirm.confirm' }));
     await act(async () => {});
     expect(api.removeDevice).toHaveBeenCalledWith('studio');
+    if (pending) {
+      expect(toast.info).toHaveBeenCalledWith('settings.remoteControl.toast.databasePending', expect.anything());
+      await act(() => toast.info.mock.lastCall![1].action.onClick());
+      expect(confirmMemberSettings).toHaveBeenCalledOnce();
+      expect(api.removeDevice).toHaveBeenCalledOnce();
+      expect(screen.queryByText('Studio Mac')).toBeNull();
+    }
     expect(screen.queryByRole('alertdialog')).toBeNull();
 
     fireEvent.click(screen.getAllByRole('button', { name: 'settings.remoteControl.sshAccess.remove' })[0]!);

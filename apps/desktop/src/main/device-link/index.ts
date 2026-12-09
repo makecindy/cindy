@@ -30,7 +30,8 @@ import { desktopTransferCodec } from './transferCodec';
 import { desktopInvokeTransferMetrics } from './invokeTransferMetrics';
 import { nudgeNetworkWatch, watchNetworkChanges } from './networkChanges';
 import path from 'node:path';
-import { app, session } from 'electron';
+import { app, dialog, session } from 'electron';
+import { t } from '../i18n.desktop.js';
 import type WebSocket from 'ws';
 import {
   DeviceLinkClient,
@@ -120,7 +121,8 @@ setDirectoryThrottleOwnerSource(activeOwnerScopeKey);
 import { createLogger } from '../logger';
 import { markStartupMilestone } from '../startupTimeline';
 import { onQuit } from '../lifecycle';
-import { getCurrentDbClientUserId } from '../localDb/client/current';
+import { captureMemberPolicy, pendingMemberConfirmation } from './memberWriteFence.js';
+import { getCurrentDbClientSnapshot, getCurrentDbClientUserId } from '../localDb/client/current';
 import { isSessionNotificationsMutedSync } from '../localDb/sessionFlagRegistry';
 import { currentLinkTraffic, flushLinkTraffic } from './linkTraffic.desktop';
 import { openLinkWebSocket } from './linkWebSocket.desktop';
@@ -956,7 +958,7 @@ const remoteControlConsent = new RemoteControlConsent({
     const { getDeepLinkMainWindow } = await import('../deepLink.js');
     return promptRemoteControlConsent(getDeepLinkMainWindow(), consentDeviceName(presenceNameByDevice.get(peer), peer), purpose, signal);
   },
-  enable: assertCurrent => setRemoteControlEnabled(true, assertCurrent),
+  enable: enableFromRemoteConsent,
 });
 
 export function requestRemoteControlConsent(peer: string, purpose: string) {
@@ -2804,12 +2806,41 @@ export function replaceDeviceIdentityAndRestart(): { restarting: true } {
   return { restarting: true };
 }
 
-export async function setRemoteControlEnabled(enabled: boolean, assertCurrent?: () => void): Promise<void> {
+export function enableFromRemoteConsent(assertCurrent: () => void) {
+  return presentMemberConfirmation(setRemoteControlEnabled(true, assertCurrent));
+}
+export async function revokeFromRemoteDesktop(peer: string) {
+  await presentMemberConfirmation(revokeController(peer));
+}
+
+async function presentMemberConfirmation(operation: Promise<void | 'pending'>) {
+  const owner = getCurrentDbClientSnapshot();
+  const status = await operation;
+  if (status !== 'pending') return;
+  const current = () => !!owner && owner === getCurrentDbClientSnapshot() && !isAppSessionBoundaryPending();
+  const prompt = async () => {
+    while (current()) {
+      const { response } = await dialog.showMessageBox({
+        type: 'info', message: t('settings.remoteControl.toast.databasePending'),
+        buttons: [t('commonUi.retry'), t('commonUi.cancel')], cancelId: 1,
+      });
+      if (response !== 0 || !current() || await confirmMemberSettings() !== 'pending') return;
+    }
+  };
+  void prompt().catch(error => log.warn('Member confirmation prompt failed', error));
+  return status;
+}
+
+export function confirmMemberSettings() {
+  return captureMemberPolicy('remoteControlEnabled', readDeviceLinkSettings)!()?.catch(pendingMemberConfirmation);
+}
+
+export async function setRemoteControlEnabled(enabled: boolean, assertCurrent?: () => void) {
   pollExternalSettingsChange();
-  await updateDeviceLinkSetting('remoteControlEnabled', () => {
+  const confirmation = await updateDeviceLinkSetting('remoteControlEnabled', () => {
     assertCurrent?.();
     return enabled;
-  });
+  }).then(() => undefined).catch(pendingMemberConfirmation);
   syncRemoteControlAccessGeneration();
   if (!enabled) {
     desktopWolService.cancelPendingPowerActions();
@@ -2823,6 +2854,7 @@ export async function setRemoteControlEnabled(enabled: boolean, assertCurrent?: 
   taskActivityShareChanged?.();
   log.info(`remote control ${enabled ? 'enabled' : 'disabled'}`);
   if (enabled) noteLocalNetworkControlEnabled();
+  return confirmation;
 }
 
 export function notifyRemoteDesktopSessionChanged(
@@ -2893,15 +2925,15 @@ export function disconnectAllControllers(): void {
   if (client) dropAllControllers(client, 'user');
 }
 
-export async function revokeController(deviceId: string): Promise<void> {
+export async function revokeController(deviceId: string): Promise<void | 'pending'> {
   desktopWolService.cancelPendingPowerActions({ controllerDeviceId: deviceId });
   invalidatePluginOauth(deviceId);
   const releaseRevocation = pluginSyncAccess.beginRevocation(deviceId);
   try {
     pollExternalSettingsChange();
-    await updateDeviceLinkSetting('revokedControllers', latest =>
+    const confirmation = await updateDeviceLinkSetting('revokedControllers', latest =>
       latest.includes(deviceId) ? latest : [...latest, deviceId], deviceId,
-    );
+    ).then(() => undefined).catch(pendingMemberConfirmation);
     syncSettingsToRemoteDaemon();
     pluginSyncAccess.invalidate(deviceId);
     bumpDeviceAccessGeneration(deviceId);
@@ -2916,16 +2948,17 @@ export async function revokeController(deviceId: string): Promise<void> {
     purgeRevokedController(deviceId);
     pollExternalSettingsChange(undefined, true);
     log.info(`access revoked for controller ${shortDeviceRef(deviceId)}`);
+    return confirmation;
   } finally {
     releaseRevocation();
   }
 }
 
-export async function restoreController(deviceId: string): Promise<void> {
+export async function restoreController(deviceId: string) {
   pollExternalSettingsChange();
-  await updateDeviceLinkSetting('revokedControllers', (latest) =>
+  const confirmation = await updateDeviceLinkSetting('revokedControllers', (latest) =>
     latest.includes(deviceId) ? latest.filter((id) => id !== deviceId) : latest, deviceId,
-  );
+  ).then(() => undefined).catch(pendingMemberConfirmation);
   syncSettingsToRemoteDaemon();
   const { remoteControlEnabled } = readDeviceLinkSettings();
   noteControllerAccessAllowed(deviceId);
@@ -2933,6 +2966,7 @@ export async function restoreController(deviceId: string): Promise<void> {
   client?.sendPresence({ remoteControlEnabled });
   pollExternalSettingsChange(undefined, true);
   log.info(`access restored for controller ${shortDeviceRef(deviceId)}`);
+  return confirmation;
 }
 
 let busyTimer: ReturnType<typeof setInterval> | null = null;

@@ -52,7 +52,7 @@ import type { createScheduleOperations } from '../../desktop/src/main/maker-ipc/
 import { createInvokeRegistry } from '../../desktop/src/main/device-link/invokeRegistryCore.js';
 import { RemoteResourceRegistry, RemoteResourceRegistryError, type RemoteResourceProvider } from '../../desktop/src/main/device-link/remoteResourceRegistry.js';
 import { toLegacyUsdModelPricing } from '../../desktop/src/main/maker-ipc/usageHandlers.js';
-import { captureMemberWrite } from '../../desktop/src/main/device-link/memberWriteFence.js';
+import { captureMemberWrite, pendingMemberConfirmation } from '../../desktop/src/main/device-link/memberWriteFence.js';
 import { createDeviceLinkSettingsStore } from '../../desktop/src/main/device-link/settings-store.js';
 import { createDesktopOwnedSettings, refuseDesktopOwnedSetting, type HostDeviceLinkSettingsAuthority } from './device-link/desktop-owned-settings.ts';
 import {
@@ -2319,7 +2319,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     onlineDesktopPeers: () => [...onlinePeers].filter(([deviceId, platform]) => isDesktopPlatform(platform) && !isScopedPeer(deviceId)
       && deviceId !== client.getSelfDeviceId()).map(([deviceId]) => deviceId),
     sendAnnounce: (deviceId, payload) => client.sendPush(deviceId, SSH_ACCESS_ANNOUNCE_CHANNEL, payload),
-    revokeDevice: async (deviceId) => { await revoke(deviceId); },
+    revokeDevice: revoke,
     deviceName: (deviceId) => dispatch.getControllerDisplayName(deviceId),
     readDeviceDirectory: async () => (current() && deps.deviceDirectory ? deps.deviceDirectory() : null),
     canWrite: () => current() && !deps.profileHold?.(),
@@ -2328,8 +2328,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     assertCurrent();
     refuseHostSettingWrite();
     if (!deviceId || deviceId.length > 256) throw new Error('Invalid controller device ID');
-    await settings.updateDeviceLinkSetting('revokedControllers', ids => [...new Set([...ids, deviceId])], deviceId);
+    const confirmation = await settings.updateDeviceLinkSetting('revokedControllers', ids => [...new Set([...ids, deviceId])], deviceId)
+      .then(() => undefined).catch(pendingMemberConfirmation);
     access.noteControllerAccessDenied(deviceId); dispatch.purgeRevokedController(deviceId);
+    return confirmation;
   }
   let delegatedToDaemon = false;
   let daemonInboundBridgeAttached = false;
@@ -2638,14 +2640,13 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       refuseHostSettingWrite();
       if (enabled) refuseControlWhileHeld();
       if (enabled && !deps.canRegister()) throw new Error('Sign in with cindy-host login to register an independent Host device.');
-      if (enabled) {
-        await settings.updateDeviceLinkSetting('remoteControlEnabled', () => {
-          assertCurrent();
-          refuseControlWhileHeld();
-          return true;
-        });
-      } else await settings.writeDeviceLinkSetting('remoteControlEnabled', false);
-      sync(); return this.state();
+      const confirmation = await settings.updateDeviceLinkSetting('remoteControlEnabled', () => {
+        assertCurrent();
+        if (enabled) refuseControlWhileHeld();
+        return enabled;
+      }).then(() => undefined).catch(pendingMemberConfirmation);
+      sync();
+      return { ...this.state(), ...(confirmation && { pending: true }) };
     },
     async setAgentNetEnabled(enabled: boolean) {
       assertCurrent();
@@ -2696,8 +2697,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       }
     },
     async revoke(deviceId: string) {
-      await revoke(deviceId);
-      return this.state();
+      const confirmation = await revoke(deviceId);
+      return { ...this.state(), ...(confirmation && { pending: true }) };
     },
     async sshAccess(action: string, body: { publicKey?: unknown; label?: unknown; fingerprint?: unknown }) {
       assertCurrent();

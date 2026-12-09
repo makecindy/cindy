@@ -13,7 +13,7 @@ import {
   type SshAccessErrorCode,
   type SshAccessStatus,
 } from '@cindy/device-link';
-import type { SshAccessLocalState, SshAccessSessionCleanup } from '../../shared/sshAccess.js';
+import type { SshAccessLocalState, SshAccessRemoveDeviceResult, SshAccessSessionCleanup } from '../../shared/sshAccess.js';
 import {
   AuthorizedKeysError,
   authorizedKeysTarget,
@@ -71,7 +71,7 @@ export interface SshAccessTargetPorts {
   writeEnabledOverride(value: boolean | undefined): Promise<void>;
   onlineDesktopPeers(): readonly string[];
   sendAnnounce(deviceId: string, payload: SshAccessAnnounce): void;
-  revokeDevice(deviceId: string): Promise<void>;
+  revokeDevice(deviceId: string): Promise<void | 'pending'>;
   deviceName?(deviceId: string): string | undefined;
   readDeviceDirectory(): Promise<readonly string[] | null>;
   canWrite?(): boolean;
@@ -723,14 +723,14 @@ export function createSshAccessTarget(ports: SshAccessTargetPorts) {
         return localState();
       });
     },
-    removeDevice(deviceId: string): Promise<{ state: SshAccessLocalState; revoked: boolean; sessions: SshAccessSessionCleanup | null }> {
+    removeDevice(deviceId: string): Promise<SshAccessRemoveDeviceResult> {
       return serial(async () => {
         if (!isSshAccessDeviceId(deviceId)) fail('SSH_ACCESS_INVALID', 'invalid device');
         await ensureReady();
         const wasRevoked = ports.readSettings().revokedControllers.includes(deviceId);
-        if (!wasRevoked) await ports.revokeDevice(deviceId);
+        const confirmation = wasRevoked ? undefined : await ports.revokeDevice(deviceId);
         const sessions = await runReconcile('remove-device', { awaitSessions: true });
-        return { state: await localState(), revoked: !wasRevoked, sessions };
+        return { state: await localState(), revoked: !wasRevoked, sessions, ...(confirmation === 'pending' && { pending: true as const }) };
       });
     },
     endAllSessions(): Promise<{ state: SshAccessLocalState; sessions: SshAccessSessionCleanup }> {

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { showMemberConfirmation } from './memberConfirmationToast';
 import { useTranslation } from 'react-i18next';
 
 import {
@@ -445,10 +446,8 @@ export function useDeviceLinkSettings(active = true): DeviceLinkSettings {
       setEnabledState(next);
       writeCachedStatePatch(api, owner, { enabled: next });
       try {
-        await window.electronAPI.deviceLink.setEnabled(next);
-        toast.success(
-          t(next ? 'settings.devices.toast.enabled' : 'settings.devices.toast.disabled'),
-        );
+        const state = await window.electronAPI.deviceLink.setEnabled(next);
+        showMemberConfirmation(state, t, t(next ? 'settings.devices.toast.enabled' : 'settings.devices.toast.disabled'), owner);
       } catch (err) {
         log.warn('setEnabled failed', err);
         if (version === enabledEventVersion.current && !String(err).includes('[MEMBER_POLICY_PUBLISHED]')) {
@@ -569,8 +568,8 @@ export function useDeviceLinkSettings(active = true): DeviceLinkSettings {
       writeCachedStatePatch(api, owner, { revokedControllers: optimistic });
       const pending = toast.loading(t('localAgent.revoking'));
       try {
-        await window.electronAPI.deviceLink.revoke(deviceId);
-        toast.success(t('settings.remoteControl.toast.revoked'));
+        const state = await window.electronAPI.deviceLink.revoke(deviceId);
+        showMemberConfirmation(state, t, t('settings.remoteControl.toast.revoked'), owner);
       } catch (err) {
         log.warn('revoke failed', err);
         if (!String(err).includes('[MEMBER_POLICY_PUBLISHED]')) {
@@ -592,8 +591,8 @@ export function useDeviceLinkSettings(active = true): DeviceLinkSettings {
       setRevokedControllers(optimistic);
       writeCachedStatePatch(api, owner, { revokedControllers: optimistic });
       try {
-        await window.electronAPI.deviceLink.restore(deviceId);
-        toast.success(t('settings.remoteControl.toast.restored'));
+        const state = await window.electronAPI.deviceLink.restore(deviceId);
+        showMemberConfirmation(state, t, t('settings.remoteControl.toast.restored'), owner);
       } catch (err) {
         log.warn('restore failed', err);
         if (!String(err).includes('[MEMBER_POLICY_PUBLISHED]')) {

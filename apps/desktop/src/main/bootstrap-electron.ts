@@ -833,7 +833,7 @@ import {
   onRemoteVoiceCallEvent,
   remoteBackgroundInvoke,
   remoteInvoke,
-  revokeController,
+  revokeFromRemoteDesktop,
 } from './device-link';
 import { findReceivedShare, getReceivedShares } from './device-link/providerShareGuest.js';
 import { readDeviceLinkSettings } from './device-link/settings-store.desktop.js';
@@ -10790,7 +10790,7 @@ app.on('ready', async () => {
     isGlobalVoiceInputOverlaySender,
     {
       name: getControllerName,
-      revoke: revokeController,
+      revoke: revokeFromRemoteDesktop,
       notifyRemoteDesktopEnabled: notifyRemoteDesktopEnabledChanged,
       notifyRemoteDesktopSessionChanged,
     },
