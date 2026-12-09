@@ -119,6 +119,7 @@ function resolveLockReason(
   if (candidate.protectedReason === 'check-unavailable') return 'check-unavailable';
   if (candidate.dirtyFiles > 0) return 'dirty';
   if (candidate.unpushedCommits > 0) return 'unpushed';
+  if (candidate.category === 'caution') return 'check-unavailable';
   return null;
 }
 
@@ -212,7 +213,7 @@ export function computeWorktreeStorageViewModel(params: {
         sizeBytes,
         approximate,
         needsUnpushedConfirm: isCleanManagedUnpushed || candidate.unpushedCommits > 0,
-        needsForceClean: isFailedRecycleResidual && candidate.dirtyFiles > 0,
+        needsForceClean: isFailedRecycleResidual && (candidate.dirtyFiles > 0 || candidate.unpushedCommits === 0),
       });
       continue;
     }

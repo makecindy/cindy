@@ -1541,4 +1541,95 @@ describe('WorktreeStorageChip', () => {
     setDataOwnerGeneration(null, 0);
     unmount();
   });
+
+  it('routes uncovered failed-recycle residuals without dirtyFiles through destructive force confirmation', async () => {
+    const residualPath = 'D:\\repos\\flash-party-retro\\.cindy-worktrees\\uncovered-residual';
+    candidatesMock.mockResolvedValue(
+      makeCandidatesResponse({
+        totalIdleBytes: Math.round(1.5 * GB),
+        safeReclaimableBytes: 0,
+        items: [
+          {
+            path: residualPath,
+            name: 'cindy/uncovered-residual',
+            branch: 'cindy/uncovered-residual',
+            managed: true,
+            category: 'caution',
+            sizeBytes: Math.round(1.5 * GB),
+            dirtyFiles: 0,
+            unpushedCommits: 0,
+            merged: false,
+            hasKeepSentinel: false,
+            failedRecycle: true,
+            idleDays: 2,
+          },
+        ],
+      }),
+    );
+    cleanIdleMock.mockResolvedValueOnce({
+      removedCount: 1,
+      reclaimedBytes: Math.round(1.5 * GB),
+      results: [{ path: residualPath, name: 'cindy/uncovered-residual', ok: true, reclaimedBytes: Math.round(1.5 * GB) }],
+    });
+
+    const model = computeWorktreeStorageViewModel({
+      response: makeCandidatesResponse({
+        items: [
+          {
+            path: residualPath,
+            name: 'cindy/uncovered-residual',
+            branch: 'cindy/uncovered-residual',
+            managed: true,
+            category: 'caution',
+            sizeBytes: Math.round(1.5 * GB),
+            dirtyFiles: 0,
+            unpushedCommits: 0,
+            merged: false,
+            hasKeepSentinel: false,
+            failedRecycle: true,
+            idleDays: 2,
+          },
+        ],
+      }),
+      activeSessions: [],
+      isWorktreeSession: false,
+      currentWorktreePath: null,
+      currentSessionId: null,
+      runningSessionIds: new Set(),
+    });
+    expect(model.reclaimableItems[0]?.needsForceClean).toBe(true);
+
+    render(
+      <WorktreeStorageChip
+        baseRepo={'D:\\repos\\flash-party-retro'}
+        isWorktreeSession={false}
+        currentWorktreePath={null}
+        currentSessionId="sess-main"
+        isRunning={false}
+        onArchiveSession={vi.fn().mockResolvedValue(true)}
+      />,
+    );
+
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+    });
+    vi.useRealTimers();
+
+    fireEvent.click(await screen.findByTestId('worktree-storage-seg-reclaimable'));
+    await screen.findByTestId('worktree-storage-popover');
+    fireEvent.click(screen.getByTestId('worktree-storage-clean-one-btn'));
+
+    await screen.findByRole('alertdialog');
+    fireEvent.click(screen.getByRole('button', { name: '确认清理' }));
+
+    await waitFor(() => {
+      expect(cleanIdleMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          baseRepo: 'D:\\repos\\flash-party-retro',
+          paths: [residualPath],
+          force: true,
+        }),
+      );
+    });
+  });
 });

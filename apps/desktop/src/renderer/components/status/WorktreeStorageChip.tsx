@@ -190,7 +190,9 @@ function formatReclaimableReason(
 ): string {
   const { candidate } = item;
   if (item.needsForceClean) {
-    return `${t('ccAgent.worktreeStorage.reasonResidual')} · ${t('ccAgent.worktreeStorage.shortDirty', { count: candidate.dirtyFiles })}`;
+    return candidate.dirtyFiles > 0
+      ? `${t('ccAgent.worktreeStorage.reasonResidual')} · ${t('ccAgent.worktreeStorage.shortDirty', { count: candidate.dirtyFiles })}`
+      : t('ccAgent.worktreeStorage.reasonResidual');
   }
   const statusLabel = item.needsUnpushedConfirm
     ? t('ccAgent.worktreeStorage.shortUnpushed', { count: candidate.unpushedCommits })
