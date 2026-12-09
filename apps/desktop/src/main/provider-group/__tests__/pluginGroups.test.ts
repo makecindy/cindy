@@ -164,7 +164,7 @@ describe('local plugin engine computer groups', () => {
 });
 
 describe('plugin engine group task routes', () => {
-  function sessionFixture() {
+  function sessionFixture(signals: { reason?: string; usageLimit?: boolean } = { reason: 'acp-auth-required' }) {
     const f = setup();
     let row: PluginGroupSessionRow = {
       agentKind: 'acp', providerId: rootId, agentDeviceId: null, sdkSessionId: null, remoteHostId: null, model,
@@ -187,7 +187,7 @@ describe('plugin engine group task routes', () => {
       ...f, readGroup: () => config, readBinding: () => binding, writeBinding, readRow: async () => ({ ...row }),
       persistRoute, hasHistory: async () => history, isReleased: () => false,
       canSwitchAccount: async () => accountAvailable, hasExplicitRemoteAccountExhaustion: async () => false,
-      readStopError: async () => error ? { id: 'error-1', providerId: row.providerId, signals: { reason: 'acp-auth-required' } } : null,
+      readStopError: async () => error ? { id: 'error-1', providerId: row.providerId, signals } : null,
       isRunning: () => false, switchRoute, ownerScope: () => owner,
     });
     const input = { sessionId: 'new-task', providerId: rootId, model, excluded: false };
@@ -238,6 +238,14 @@ describe('plugin engine group task routes', () => {
     expect(f.binding()?.memberKey).toBe(remoteKey);
   });
 
+  it('does not assign a task with local history even when its native session ID is missing', async () => {
+    const f = sessionFixture();
+    f.setHistory();
+    expect(await f.routing.beforeStart(f.input)).toBeNull();
+    expect(f.writeBinding).not.toHaveBeenCalled();
+    expect(f.persistRoute).not.toHaveBeenCalled();
+  });
+
   it('does not silently fall back to another computer when saving a route fails', async () => {
     const f = sessionFixture();
     f.setRunning();
@@ -256,8 +264,8 @@ describe('plugin engine group task routes', () => {
     expect(f.writeBinding).not.toHaveBeenCalled();
   });
 
-  it('requires a current account error, preserves same-computer account recovery, and changes route only after explicit selection', async () => {
-    const f = sessionFixture();
+  it.each([{ reason: 'acp-auth-required' }, { usageLimit: true }])('requires a current account error, preserves same-computer account recovery, and changes route only after explicit selection (%j)', async signals => {
+    const f = sessionFixture(signals);
     await f.routing.beforeStart(f.input);
     f.setRow({ sdkSessionId: 'native' });
     const account = (remainingPercent: number) => ({ eligible: true, usage: { updatedAt: f.now(),
@@ -272,7 +280,7 @@ describe('plugin engine group task routes', () => {
     expect(f.switchRoute).toHaveBeenCalledTimes(1);
     expect(f.row()).toMatchObject({ providerId: remoteId, agentDeviceId: 'mini', sdkSessionId: null });
     expect(f.binding()?.memberKey).toBe(remoteKey);
-    const blocked = sessionFixture();
+    const blocked = sessionFixture(signals);
     await blocked.routing.beforeStart(blocked.input);
     blocked.setAccountAvailable();
     expect(await blocked.routing.suggestSwitch(blocked.input.sessionId)).toBeNull();
