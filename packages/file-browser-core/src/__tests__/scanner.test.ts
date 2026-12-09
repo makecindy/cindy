@@ -1,4 +1,4 @@
-import {
+import fsPromises, {
   lstat,
   mkdir,
   mkdtemp,
@@ -13,7 +13,7 @@ import {
 import os from 'node:os';
 import path from 'node:path';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   createFile,
@@ -358,6 +358,31 @@ describe('readFile binary detection', () => {
       await fsWriteFile(path.join(root, 'junk.pdf'), `ï»¿\n${MINIMAL_NUL_FREE_PDF}`, 'latin1');
       await expectBinaryFileError(readFile(root, 'junk.pdf'));
     } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps reading a text file when the first read returns only part of it', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'xdt-file-browser-'));
+    const realOpen = fsPromises.open.bind(fsPromises);
+    const open = vi.spyOn(fsPromises, 'open').mockImplementation(async (...args) => {
+      const handle = await realOpen(...args);
+      const read = handle.read.bind(handle);
+      handle.read = (async (buffer, offset, length, position) => {
+        const capped = Math.min(length ?? buffer.length, 3);
+        return read(buffer, offset, capped, position);
+      }) as typeof handle.read;
+      return handle;
+    });
+    try {
+      const notes = 'abcdef';
+      await fsWriteFile(path.join(root, 'notes.md'), notes, 'utf8');
+      const result = await readFile(root, 'notes.md');
+      expect(result.content).toBe(notes);
+      expect(result.truncated).toBe(false);
+      expect(open).toHaveBeenCalled();
+    } finally {
+      open.mockRestore();
       await rm(root, { recursive: true, force: true });
     }
   });
