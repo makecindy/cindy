@@ -125,6 +125,12 @@ BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改�
 
 - 插件按钮的处理中文字、`card-action` 的 `clickId`、插件回执 `card-action-ack` 与远端 `plugin-card-pending` 读取均为可选追加，旧端按原规则短暂锁定。约定见[卡片点击的处理中状态](protocol-compatibility/plugin-card-pending.md)。
 
+## 跨设备查看与编辑普通任务记忆（`maker-memory` Remote Resource）
+
+- Desktop 与 Node Host 复用既有 `maker:remote-resources:invoke` 通道，新增隐藏集合 `maker-memory`（`resourceKind: 'memory'`、`placement: 'hidden'`），提供 `scopes`、`list`、`read`、`update`、`delete` 动作；不新增 Device Link 通道，自建中转按原通道透传。
+- `read` 支持传入 `{ scopeKey, filename }` 或按回执定位 `{ scope?: 'user' | 'project', task?: { workingDir, remoteHostId? }, filename }`，由执行端校验账号边界、profile hold 与允许的范围清单后返回 `{ ok: true, value }` 或业务错误封套 `{ ok: false, code, message }`（保留 `NOT_FOUND` 与 `PRECONDITION_FAILED` / `bot-memory-changed` 并发冲突语义）。
+- 仅开放给同账号已授权控制端与手机端；共享任务访客（`isSharedTaskPeer`）在设备互联派发层和 Provider 入口均被拒绝。旧被控端未注册 `maker-memory` 集合时，`invoke` 在传输层返回 `NOT_FOUND` / `UNSUPPORTED_CAPABILITY`，新控制端与手机端据此展示升级提示而非崩溃；旧控制端忽略 `placement: 'hidden'` 的未知集合，行为不变。
+
 ## 跨设备草稿同步与零重复上传
 
 - 同账号 Device Link 开放 `maker:composer-draft:get`、`maker:composer-draft:list`、`maker:composer-draft:mutate`（超时覆盖 30s），推送事件 `maker:composer-draft:changed` 归属 `sessions` 主题；严格拒绝跨账号 scoped peer 与共享任务访客。
