@@ -9,6 +9,7 @@ export interface PendingRemoteDraftClear {
   baseRevision?: number;
   clearedAt: number;
   reason: ComposerDraftClearReason;
+  requiresAck?: true;
 }
 
 export interface SyncedComposerDraftCacheEntry {
@@ -148,6 +149,7 @@ function parseStoredEntry(raw: string | null): SyncedComposerDraftCacheEntry | n
                 : {}),
               clearedAt: parsed.pendingClear.clearedAt,
               reason: parsed.pendingClear.reason ?? 'manual',
+              ...(parsed.pendingClear.requiresAck === true ? { requiresAck: true as const } : {}),
             },
           }
         : {}),

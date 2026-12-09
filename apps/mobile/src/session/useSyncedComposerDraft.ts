@@ -11,6 +11,7 @@ import {
   type ComposerDraftChangedEvent,
   type ComposerDraftClearReason,
   type ComposerDraftMutation,
+  type ComposerDraftMutateResult,
   type ComposerDraftRecord,
 } from '@cindy/device-link';
 import * as authOwnerGeneration from '@/auth/authOwnerGeneration';
@@ -35,6 +36,18 @@ import type {
 const TEXT_SYNC_DEBOUNCE_MS = 400;
 
 const unsupportedDraftSyncDevices = new Set<string>();
+
+interface PendingClearResult {
+  ok: boolean;
+  res?: ComposerDraftMutateResult;
+}
+
+interface PendingClearFlight {
+  clear: PendingRemoteDraftClear;
+  latestRecord?: ComposerDraftRecord;
+  latestClearRevision?: number;
+  request?: Promise<PendingClearResult>;
+}
 
 function subscribeMobileAuthOwnerSafe(listener: () => void): () => void {
   try {
@@ -142,7 +155,7 @@ export function useSyncedComposerDraft(
   const applyingRemoteRef = useRef(false);
   const scopeEpochRef = useRef(0);
   const clearEpochRef = useRef(0);
-  const inFlightLocalClearsRef = useRef(0);
+  const pendingClearFlightRef = useRef<PendingClearFlight | null>(null);
   const localClearRevisionRef = useRef(0);
   const inFlightTextRef = useRef(false);
 
@@ -239,6 +252,16 @@ export function useSyncedComposerDraft(
     [],
   );
 
+  const getPendingClearFlight = useCallback((targetDeviceId: string, targetSessionKey: string) => {
+    const pending = readSyncedComposerDraftSync(targetDeviceId, targetSessionKey)?.pendingClear;
+    if (!pending) return null;
+    const current = pendingClearFlightRef.current;
+    if (current?.clear === pending) return current;
+    const next: PendingClearFlight = { clear: pending };
+    pendingClearFlightRef.current = next;
+    return next;
+  }, []);
+
   const applyRecord = useCallback(
     (
       targetDeviceId: string,
@@ -246,7 +269,15 @@ export function useSyncedComposerDraft(
       record: ComposerDraftRecord,
       op: 'hydrate' | 'setText' | 'addAttachment' | 'removeAttachment',
     ) => {
-      if (record.revision < revisionRef.current) return;
+      if (record.sessionKey !== targetSessionKey || record.revision < revisionRef.current
+        || record.revision <= localClearRevisionRef.current) return;
+      const pending = getPendingClearFlight(targetDeviceId, targetSessionKey);
+      if (pending) {
+        if (!pending.latestRecord || record.revision > pending.latestRecord.revision) {
+          pending.latestRecord = record;
+        }
+        return;
+      }
       revisionRef.current = Math.max(revisionRef.current, record.revision);
 
       const currentText = optionsRef.current.getCurrentText();
@@ -301,17 +332,43 @@ export function useSyncedComposerDraft(
         applyingRemoteRef.current = false;
       }
     },
-    [mergeAttachmentsWithLocal, persistLocalSnapshot],
+    [getPendingClearFlight, mergeAttachmentsWithLocal, persistLocalSnapshot],
   );
+
+  const settlePendingClear = useCallback((
+    targetDeviceId: string,
+    targetSessionKey: string,
+    pending: PendingClearFlight,
+    revision: number,
+    currentDraft?: ComposerDraftRecord | null,
+  ) => {
+    if (readSyncedComposerDraftSync(targetDeviceId, targetSessionKey)?.pendingClear !== pending.clear) return;
+    clearPendingRemoteDraftClear(targetDeviceId, targetSessionKey);
+    if (pendingClearFlightRef.current === pending) pendingClearFlightRef.current = null;
+    if (pending.latestClearRevision !== undefined && pending.latestClearRevision > revision) {
+      revisionRef.current = Math.max(revisionRef.current, pending.latestClearRevision);
+      localClearRevisionRef.current = Math.max(localClearRevisionRef.current, pending.latestClearRevision);
+    }
+    const record = pending.latestRecord && pending.latestRecord.revision > revision
+      ? pending.latestRecord : currentDraft;
+    if (record) applyRecord(targetDeviceId, targetSessionKey, record, 'hydrate');
+  }, [applyRecord]);
 
   const applyCleared = useCallback(
     (targetDeviceId: string, targetSessionKey: string, revision: number) => {
       if (revision < revisionRef.current) return;
-      if (inFlightLocalClearsRef.current > 0 || revision <= localClearRevisionRef.current) {
-        revisionRef.current = Math.max(revisionRef.current, revision);
-        localClearRevisionRef.current = Math.max(localClearRevisionRef.current, revision);
+      const pending = getPendingClearFlight(targetDeviceId, targetSessionKey);
+      if (pending) {
+        if (pending.clear.requiresAck) {
+          pending.latestClearRevision = Math.max(pending.latestClearRevision ?? 0, revision);
+        } else if (revision > Math.max(pending.clear.baseRevision ?? 0, localClearRevisionRef.current)) {
+          revisionRef.current = Math.max(revisionRef.current, revision);
+          localClearRevisionRef.current = revision;
+          settlePendingClear(targetDeviceId, targetSessionKey, pending, revision);
+        }
         return;
       }
+      if (revision <= localClearRevisionRef.current) return;
       revisionRef.current = revision;
       clearEpochRef.current += 1;
       lastSyncedTextRef.current = '';
@@ -332,62 +389,63 @@ export function useSyncedComposerDraft(
         applyingRemoteRef.current = false;
       }
     },
-    [],
+    [getPendingClearFlight, settlePendingClear],
   );
 
   const flushPendingClearOnHost = useCallback(
-    async (
+    (
       targetDeviceId: string,
       targetSessionKey: string,
       owner: ReturnType<typeof authOwnerGeneration.getMobileAuthOwner>,
       epoch: number,
-    ): Promise<{ ok: boolean; res?: Awaited<ReturnType<typeof invokeMutate>> }> => {
-      const cached = readSyncedComposerDraftSync(targetDeviceId, targetSessionKey);
-      const pendingClear = cached?.pendingClear;
-      if (!pendingClear) return { ok: true };
+    ): Promise<PendingClearResult> => {
+      const scopeCurrent = () =>
+        authOwnerGeneration.isMobileAuthOwnerCurrent(owner) && scopeEpochRef.current === epoch
+        && optionsRef.current.deviceId === targetDeviceId
+        && optionsRef.current.sessionKey === targetSessionKey && !optionsRef.current.paused;
+      if (!scopeCurrent()) return Promise.resolve({ ok: false });
+      const pending = getPendingClearFlight(targetDeviceId, targetSessionKey);
+      if (!pending) return Promise.resolve({ ok: true });
       if (unsupportedDraftSyncDevices.has(targetDeviceId)) {
-        clearPendingRemoteDraftClear(targetDeviceId, targetSessionKey);
-        return { ok: true };
+        settlePendingClear(targetDeviceId, targetSessionKey, pending, Number.MAX_SAFE_INTEGER);
+        return Promise.resolve({ ok: true });
       }
-      inFlightLocalClearsRef.current += 1;
-      try {
-        const res = await invokeMutate(targetDeviceId, {
-          op: 'clear',
-          sessionKey: targetSessionKey,
-          reason: pendingClear.reason,
-          ...(pendingClear.baseRevision !== undefined
-            ? { baseRevision: pendingClear.baseRevision }
-            : {}),
-          updatedAt: pendingClear.clearedAt,
-        });
-        if (
-          !authOwnerGeneration.isMobileAuthOwnerCurrent(owner) ||
-          scopeEpochRef.current !== epoch
-        ) {
-          return { ok: false };
-        }
-        if (!res) {
-          if (unsupportedDraftSyncDevices.has(targetDeviceId)) {
-            clearPendingRemoteDraftClear(targetDeviceId, targetSessionKey);
-            return { ok: true };
+      const { clear } = pending;
+      pending.request ??= (async (): Promise<PendingClearResult> => {
+        try {
+          const res = await invokeMutate(targetDeviceId, {
+            op: 'clear',
+            sessionKey: targetSessionKey,
+            reason: clear.reason,
+            ...(clear.baseRevision !== undefined ? { baseRevision: clear.baseRevision } : {}),
+            updatedAt: clear.clearedAt,
+          });
+          if (!scopeCurrent()) return { ok: false };
+          const currentPending = getPendingClearFlight(targetDeviceId, targetSessionKey);
+          if (currentPending !== pending) return { ok: currentPending === null };
+          if (!res) {
+            if (unsupportedDraftSyncDevices.has(targetDeviceId)) {
+              settlePendingClear(targetDeviceId, targetSessionKey, pending, Number.MAX_SAFE_INTEGER);
+            }
+            return { ok: !readSyncedComposerDraftSync(targetDeviceId, targetSessionKey)?.pendingClear };
           }
-          return { ok: false };
+          revisionRef.current = Math.max(revisionRef.current, res.revision);
+          if (res.applied || (res.draft === null && res.clearedAt !== undefined)) {
+            localClearRevisionRef.current = Math.max(localClearRevisionRef.current, res.revision);
+          }
+          settlePendingClear(targetDeviceId, targetSessionKey, pending, res.revision, res.applied ? null : res.draft);
+          return { ok: true, res };
+        } catch {
+          return {
+            ok: scopeCurrent() && !readSyncedComposerDraftSync(targetDeviceId, targetSessionKey)?.pendingClear,
+          };
         }
-        revisionRef.current = Math.max(revisionRef.current, res.revision);
-        if (res.applied) {
-          localClearRevisionRef.current = Math.max(localClearRevisionRef.current, res.revision);
-        }
-        clearPendingRemoteDraftClear(targetDeviceId, targetSessionKey);
-        return { ok: true, res };
-      } catch {
-        return { ok: false };
-      } finally {
-        if (scopeEpochRef.current === epoch) {
-          inFlightLocalClearsRef.current = Math.max(0, inFlightLocalClearsRef.current - 1);
-        }
-      }
+      })().finally(() => {
+        pending.request = undefined;
+      });
+      return pending.request;
     },
-    [invokeMutate],
+    [getPendingClearFlight, invokeMutate, settlePendingClear],
   );
 
   const flushTextNow = useCallback(
@@ -484,7 +542,7 @@ export function useSyncedComposerDraft(
   useEffect(() => {
     scopeEpochRef.current += 1;
     clearEpochRef.current += 1;
-    inFlightLocalClearsRef.current = 0;
+    pendingClearFlightRef.current = null;
     localClearRevisionRef.current = 0;
     inFlightTextRef.current = false;
     const epoch = scopeEpochRef.current;
@@ -547,6 +605,7 @@ export function useSyncedComposerDraft(
 
     return () => {
       cancelled = true;
+      scopeEpochRef.current += 1;
       if (textTimerRef.current) {
         clearTimeout(textTimerRef.current);
         textTimerRef.current = null;
@@ -592,7 +651,6 @@ export function useSyncedComposerDraft(
         }
         const res = clearOutcome.res;
         if (res && !res.applied && res.draft && !cached.dirtyText && !pendingTextRef.current) {
-          applyRecord(deviceId, sessionKey, res.draft, 'hydrate');
           return;
         }
       }
@@ -978,6 +1036,7 @@ export function useSyncedComposerDraft(
 
   const clearSyncedDraft = useCallback(
     (reason: ComposerDraftClearReason = 'manual') => {
+      if (applyingRemoteRef.current) return;
       const targetDeviceId = optionsRef.current.deviceId;
       const targetSessionKey = optionsRef.current.sessionKey;
       if (!targetDeviceId || !targetSessionKey || optionsRef.current.paused) return;
@@ -988,6 +1047,7 @@ export function useSyncedComposerDraft(
       clearEpochRef.current += 1;
       const baseRevision = revisionRef.current || undefined;
       const clearedAt = Date.now();
+      const supersedesPendingClear = Boolean(getPendingClearFlight(targetDeviceId, targetSessionKey));
       pendingTextRef.current = null;
       lastSyncedTextRef.current = '';
       syncedAttachmentIdsRef.current = new Set();
@@ -995,62 +1055,26 @@ export function useSyncedComposerDraft(
       pendingRemovedIdsRef.current = new Set();
       inFlightAddIdsRef.current = new Set();
 
-      if (!optionsRef.current.connected || unsupportedDraftSyncDevices.has(targetDeviceId)) {
-        if (!unsupportedDraftSyncDevices.has(targetDeviceId)) {
-          recordPendingRemoteDraftClear(targetDeviceId, targetSessionKey, {
-            ...(baseRevision !== undefined ? { baseRevision } : {}),
-            clearedAt,
-            reason,
-          });
-        } else {
-          writeSyncedComposerDraft(targetDeviceId, targetSessionKey, null, { immediate: true });
-        }
+      if (unsupportedDraftSyncDevices.has(targetDeviceId)) {
+        writeSyncedComposerDraft(targetDeviceId, targetSessionKey, null, { immediate: true });
         return;
       }
-
-      const epoch = scopeEpochRef.current;
-      const owner = authOwnerGeneration.getMobileAuthOwner();
       recordPendingRemoteDraftClear(targetDeviceId, targetSessionKey, {
         ...(baseRevision !== undefined ? { baseRevision } : {}),
         clearedAt,
         reason,
+        ...(supersedesPendingClear ? { requiresAck: true as const } : {}),
       });
-      inFlightLocalClearsRef.current += 1;
-      void invokeMutate(targetDeviceId, {
-        op: 'clear',
-        sessionKey: targetSessionKey,
-        reason,
-        ...(baseRevision !== undefined ? { baseRevision } : {}),
-        updatedAt: clearedAt,
-      })
-        .then((res) => {
-          if (
-            !authOwnerGeneration.isMobileAuthOwnerCurrent(owner) ||
-            scopeEpochRef.current !== epoch
-          ) {
-            return;
-          }
-          if (res) {
-            revisionRef.current = Math.max(revisionRef.current, res.revision);
-            if (res.applied) {
-              localClearRevisionRef.current = Math.max(localClearRevisionRef.current, res.revision);
-            }
-            const current = readSyncedComposerDraftSync(targetDeviceId, targetSessionKey);
-            if (current?.pendingClear?.clearedAt === clearedAt) {
-              clearPendingRemoteDraftClear(targetDeviceId, targetSessionKey);
-            }
-          } else if (unsupportedDraftSyncDevices.has(targetDeviceId)) {
-            clearPendingRemoteDraftClear(targetDeviceId, targetSessionKey);
-          }
-        })
-        .catch(() => undefined)
-        .finally(() => {
-          if (scopeEpochRef.current === epoch) {
-            inFlightLocalClearsRef.current = Math.max(0, inFlightLocalClearsRef.current - 1);
-          }
-        });
+      if (optionsRef.current.connected) {
+        void flushPendingClearOnHost(
+          targetDeviceId,
+          targetSessionKey,
+          authOwnerGeneration.getMobileAuthOwner(),
+          scopeEpochRef.current,
+        );
+      }
     },
-    [invokeMutate],
+    [flushPendingClearOnHost, getPendingClearFlight],
   );
 
   return {

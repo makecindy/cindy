@@ -929,6 +929,213 @@ describe('useSyncedComposerDraft', () => {
     expect(text).toBe('');
   });
 
+  function mountSentDraftRace() {
+    const deviceId = 'mac-mini';
+    const sessionKey = 'sess-clear-race';
+    let text = 'already sent';
+    const clears: Array<{ resolve: (value: unknown) => void; reject: (error: Error) => void }> = [];
+    const draft = (revision: number, value: string) => ({
+      sessionKey, revision, text: value, updatedAt: revision * 1000, attachments: [],
+    });
+    const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+        const scope = String(args[0]);
+        return scope === sessionKey
+          ? { sessionKey, revision: 1, draft: draft(1, 'already sent') }
+          : { sessionKey: scope, revision: 1, draft: { ...draft(1, 'other task draft'), sessionKey: scope } };
+      }
+      const mutation = args[0] as { op: string; sessionKey: string; text?: string };
+      if (mutation.op === 'clear') {
+        return new Promise((resolve, reject) => {
+          clears.push({ resolve, reject });
+        });
+      }
+      return { applied: true, revision: 4, draft: { ...draft(4, mutation.text ?? ''), sessionKey: mutation.sessionKey } };
+    });
+    const hook = mountHook({
+      deviceId, sessionKey, invoke: invoke as unknown as RemoteInvoke, connected: true,
+      getCurrentText: () => text, getCurrentAttachments: () => [],
+      onApplyRemoteText: (next) => { text = next; },
+      onApplyRemoteAttachments: () => undefined,
+      onRemoteCleared: () => { text = ''; },
+    });
+    const push = (revision: number, value: string | null) => act(() => {
+      emitPush(deviceId, {
+        sessionKey, op: value === null ? 'clear' : 'setText',
+        draft: value === null ? null : draft(revision, value),
+        revision, updatedAt: revision * 1000,
+        ...(value === null ? { clearedAt: revision * 1000 } : {}),
+      });
+    });
+    return {
+      deviceId, sessionKey, invoke, hook, draft, push,
+      text: () => text,
+      beginClear: async () => {
+        await act(async () => { await Promise.resolve(); });
+        text = '';
+        act(() => hook.current.clearSyncedDraft('sent'));
+      },
+      type: (value: string) => {
+        text = value;
+        act(() => hook.current.syncText(value));
+      },
+      resolve: (value: unknown, index = clears.length - 1) => act(async () => { clears[index].resolve(value); }),
+      reject: () => act(async () => { clears.at(-1)!.reject(new Error('timeout')); }),
+    };
+  }
+
+  it.each([
+    { incomingRevision: 1, incoming: 'already sent', applied: true, expected: '' },
+    { incomingRevision: 3, incoming: 'new remote draft', applied: true, expected: 'new remote draft' },
+    { incomingRevision: 2, incoming: 'new remote draft', applied: false, expected: 'new remote draft' },
+  ])('does not replay a remote record before resolving a sent clear (revision=$incomingRevision applied=$applied)', async ({
+    incomingRevision, incoming, applied, expected,
+  }) => {
+    const race = mountSentDraftRace();
+    await race.beginClear();
+    const mutations = race.invoke.mock.calls.filter(call => call[1] === COMPOSER_DRAFT_MUTATE_CHANNEL);
+    expect(mutations).toEqual([[race.deviceId, COMPOSER_DRAFT_MUTATE_CHANNEL, [expect.objectContaining({
+      sessionKey: race.sessionKey, op: 'clear', reason: 'sent', baseRevision: 1,
+    })]]]);
+    race.push(incomingRevision, incoming);
+    expect(race.text()).toBe('');
+    await race.resolve({
+      applied, revision: 2,
+      draft: applied ? null : race.draft(incomingRevision, incoming),
+      ...(applied ? { clearedAt: 2000 } : {}),
+    });
+    expect(race.text()).toBe(expected);
+    expect(readSyncedComposerDraftSync(race.deviceId, race.sessionKey)?.text ?? '').toBe(expected);
+  });
+
+  it.each(['before', 'after'] as const)('resolves buffered records when the clear push arrives %s the timed-out response', async timing => {
+    const race = mountSentDraftRace();
+    await race.beginClear();
+    race.push(1, 'already sent');
+    expect(race.text()).toBe('');
+    if (timing === 'before') race.push(2, null);
+    race.push(3, 'new remote draft');
+    await race.reject();
+    if (timing === 'after') race.push(2, null);
+    expect(race.text()).toBe('new remote draft');
+    race.push(4, 'later remote draft');
+    expect(race.text()).toBe('later remote draft');
+  });
+
+  it('waits for the same sent clear before pushing follow-up text without issuing a second clear', async () => {
+    const race = mountSentDraftRace();
+    await race.beginClear();
+    race.type('typed after sending');
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    const mutations = () => race.invoke.mock.calls.filter(call => call[1] === COMPOSER_DRAFT_MUTATE_CHANNEL);
+    expect(mutations()).toEqual([[race.deviceId, COMPOSER_DRAFT_MUTATE_CHANNEL, [expect.objectContaining({
+      sessionKey: race.sessionKey, op: 'clear', reason: 'sent', baseRevision: 1,
+    })]]]);
+    race.push(1, 'already sent');
+    race.push(3, 'new remote draft');
+    expect(race.text()).toBe('typed after sending');
+    await race.resolve({ applied: true, revision: 2, draft: null, clearedAt: 2000 });
+    expect(race.text()).toBe('typed after sending');
+    expect(mutations()).toEqual([
+      [race.deviceId, COMPOSER_DRAFT_MUTATE_CHANNEL, [expect.objectContaining({ op: 'clear', sessionKey: race.sessionKey })]],
+      [race.deviceId, COMPOSER_DRAFT_MUTATE_CHANNEL, [expect.objectContaining({
+        op: 'setText', sessionKey: race.sessionKey, baseRevision: 3, text: 'typed after sending',
+      })]],
+    ]);
+  });
+
+  it.each(['push-first', 'ack-first'] as const)('keeps the second sent clear pending when the superseded clear resolves %s', async order => {
+    const race = mountSentDraftRace();
+    await race.beginClear();
+    race.type('second message');
+    await race.beginClear();
+    const mutations = race.invoke.mock.calls.filter(call => call[1] === COMPOSER_DRAFT_MUTATE_CHANNEL);
+    expect(mutations).toHaveLength(2);
+    for (const mutation of mutations) {
+      expect(mutation).toEqual([race.deviceId, COMPOSER_DRAFT_MUTATE_CHANNEL, [expect.objectContaining({
+        sessionKey: race.sessionKey, op: 'clear', reason: 'sent', baseRevision: 1,
+      })]]);
+    }
+    const oldReceipt = { applied: true, revision: 2, draft: null, clearedAt: 2000 };
+    if (order === 'push-first') race.push(2, null);
+    else await race.resolve(oldReceipt, 0);
+    expect(readSyncedComposerDraftSync(race.deviceId, race.sessionKey)?.pendingClear).toBeDefined();
+    race.push(3, 'second message');
+    expect(race.text()).toBe('');
+    if (order === 'push-first') await race.resolve(oldReceipt, 0);
+    else race.push(2, null);
+    expect(readSyncedComposerDraftSync(race.deviceId, race.sessionKey)?.pendingClear).toBeDefined();
+    await race.resolve({ applied: true, revision: 4, draft: null, clearedAt: 4000 }, 1);
+    expect(readSyncedComposerDraftSync(race.deviceId, race.sessionKey)?.pendingClear).toBeUndefined();
+    expect(race.text()).toBe('');
+    race.push(3, 'second message');
+    expect(race.text()).toBe('');
+    race.push(5, 'new remote draft');
+    expect(race.text()).toBe('new remote draft');
+  });
+
+  it('does not replay a buffered draft superseded by a newer clear before the second send acknowledgement', async () => {
+    const race = mountSentDraftRace();
+    await race.beginClear();
+    race.type('second message');
+    await race.beginClear();
+    await race.resolve({ applied: true, revision: 2, draft: null, clearedAt: 2000 }, 0);
+    race.push(4, null);
+    race.push(5, 'remote draft cleared afterwards');
+    race.push(6, null);
+    expect(race.text()).toBe('');
+    expect(readSyncedComposerDraftSync(race.deviceId, race.sessionKey)?.pendingClear).toBeDefined();
+    await race.resolve({ applied: true, revision: 4, draft: null, clearedAt: 4000 }, 1);
+    expect(race.text()).toBe('');
+    expect(readSyncedComposerDraftSync(race.deviceId, race.sessionKey)?.pendingClear).toBeUndefined();
+    race.push(5, 'remote draft cleared afterwards');
+    expect(race.text()).toBe('');
+    race.push(7, 'latest remote draft');
+    expect(race.text()).toBe('latest remote draft');
+  });
+
+  it('retains a failed sent clear and retries it before delivering a follow-up draft to the original task', async () => {
+    const race = mountSentDraftRace();
+    await race.beginClear();
+    await race.reject();
+    race.push(1, 'already sent');
+    expect(race.text()).toBe('');
+    expect(readSyncedComposerDraftSync(race.deviceId, race.sessionKey)?.pendingClear).toBeDefined();
+    race.type('typed after timeout');
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    const mutations = () => race.invoke.mock.calls.filter(call => call[1] === COMPOSER_DRAFT_MUTATE_CHANNEL);
+    expect(mutations()).toHaveLength(2);
+    expect(mutations()[1]).toEqual(mutations()[0]);
+    expect(readSyncedComposerDraftSync(race.deviceId, race.sessionKey)).toMatchObject({
+      text: 'typed after timeout', dirtyText: true, pendingClear: expect.objectContaining({ baseRevision: 1 }),
+    });
+    await race.resolve({ applied: true, revision: 2, draft: null, clearedAt: 2000 });
+    expect(race.text()).toBe('typed after timeout');
+    expect(mutations()[2]).toEqual([race.deviceId, COMPOSER_DRAFT_MUTATE_CHANNEL, [expect.objectContaining({
+      sessionKey: race.sessionKey, op: 'setText', text: 'typed after timeout', baseRevision: 2,
+    })]]);
+    expect(readSyncedComposerDraftSync(race.deviceId, race.sessionKey)?.pendingClear).toBeUndefined();
+  });
+
+  it('keeps typing after a sent clear and ignores its delayed acknowledgement in a different task', async () => {
+    const race = mountSentDraftRace();
+    await race.beginClear();
+    race.type('typed after sending');
+    race.push(1, 'already sent');
+    expect(race.text()).toBe('typed after sending');
+    race.hook.rerender({ sessionKey: 'sess-other' });
+    await act(async () => { await Promise.resolve(); });
+    expect(race.text()).toBe('other task draft');
+    await race.resolve({ applied: true, revision: 2, draft: null, clearedAt: 2000 });
+    race.push(2, null);
+    race.push(3, 'old task later draft');
+    expect(race.text()).toBe('other task draft');
+    const mutations = race.invoke.mock.calls.filter(call => call[1] === COMPOSER_DRAFT_MUTATE_CHANNEL);
+    expect(mutations).toEqual([[race.deviceId, COMPOSER_DRAFT_MUTATE_CHANNEL, [expect.objectContaining({
+      sessionKey: race.sessionKey, op: 'clear', reason: 'sent', baseRevision: 1,
+    })]]]);
+  });
+
   it('keeps concurrent remote image preview resolutions alive across preview state updates and discards stale scope results', async () => {
     const resolvers = new Map<string, (url: string) => void>();
     const fetchCalls: string[] = [];
