@@ -9023,8 +9023,9 @@ export const prepareAgentPluginUninstall = createAgentPluginUninstallPreparer(
     const owner = getActiveDataOwnerPushStamp();
     const physicalId = installedGhostPhysicalRelId(ghost);
     const version = ghost.manifest.version;
+    const fingerprint = ghost.approval.state === 'invalid' ? ghost.approval.fingerprint : undefined;
     return bindAgentPluginUninstall(ghost, findGhostForInstanceId, (id, approval, assertCurrent) =>
-      uninstallGhostAndCleanup(id, { assertCurrent, confirmed: { owner, physicalId, approval, version } }));
+      uninstallGhostAndCleanup(id, { assertCurrent, confirmed: { owner, physicalId, approval, version, fingerprint } }));
   },
 );
 
@@ -9076,7 +9077,7 @@ async function uninstallGhostAndCleanupLocked(
         await uninstallTasks(storagePart, async () => {
           options?.assertCurrent?.();
           const confirmedPackage = options?.confirmed
-            ? { approval: options.confirmed.approval, assertCurrent: () => { assertConfirmedGhostUninstallOwner(options.confirmed!); options.assertCurrent?.(); } }
+            ? { approval: options.confirmed.approval, fingerprint: options.confirmed.fingerprint, assertCurrent: () => { assertConfirmedGhostUninstallOwner(options.confirmed!); options.assertCurrent?.(); } }
             : undefined;
           const result = await mutation.uninstall(relId, {
             notify: false, cleanupPrivateState: true, ...(confirmedPackage ? { confirmedPackage } : {}),

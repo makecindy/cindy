@@ -5111,6 +5111,7 @@ export class PluginMarketService {
             owner: { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation },
             physicalId,
             approval: ghostInstallApprovalToken(installed.approval),
+            fingerprint: installed.approval.state === 'invalid' ? installed.approval.fingerprint : undefined,
             version: installed.manifest.version,
           };
           const assertCurrent = () => {

@@ -174,7 +174,7 @@ export function projectManagedGhost(g: InstalledGhost, exposeLocation = true): I
     namespace: g.namespace,
     namespaceState: g.namespaceState,
     enabled: g.enabled,
-    approval: g.approval,
+    approval: g.approval.state === 'invalid' ? { state: 'invalid' } : g.approval,
     trust: g.trust,
     installationSource: g.installationSource,
     iconDataUrl: g.iconDataUrl,

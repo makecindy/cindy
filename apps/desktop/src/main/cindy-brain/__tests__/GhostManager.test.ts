@@ -4135,6 +4135,78 @@ describe('GhostManager · uninstall', () => {
     expect(onChanged).not.toHaveBeenCalled();
   });
 
+  it('reinstalls immediately after revoking the exact corrupt receipt confirmed for uninstall', async () => {
+    const file = await makeCindy('corrupt-receipt.cindy', goodManifest());
+    const installed = await manager.install(file);
+    if (!('ghost' in installed)) throw new Error('expected installation');
+    const relId = installedGhostPhysicalRelId(installed.ghost);
+    const store = new GhostInstallReceiptStore(() => manager.approvalStateRoot());
+    fs.writeFileSync(path.join(manager.approvalStateRoot(), relId + '.json'), '{broken');
+    const ghost = (await manager.listAsync()).find(item => item.dir === installed.ghost.dir);
+    if (ghost?.approval.state !== 'invalid') throw new Error('expected corrupt receipt');
+    expect(ghost.approval.fingerprint).toMatch(/^[a-f0-9]{64}$/);
+    await expect(manager.uninstall(relId, { confirmedPackage: {
+      approval: ghostInstallApprovalToken(ghost.approval), fingerprint: ghost.approval.fingerprint, assertCurrent() {},
+    } })).resolves.toEqual({ ok: true });
+    expect(store.readForRecovery(relId).state).toBe('missing');
+    expect(store.readPendingMutationSync(relId).state).toBe('missing');
+    await expect(manager.install(file)).resolves.toMatchObject({ ghost: { approval: { state: 'approved' } } });
+  });
+
+  it.each(['other bytes', 'other inode', 'directory', 'unreadable', ...(canLinkFile ? ['symlink'] : [])])(
+    'retains a confirmed corrupt receipt that becomes %s before revocation', async kind => {
+      const installed = await manager.install(await makeCindy('contended.cindy', goodManifest()));
+      if (!('ghost' in installed)) throw new Error('expected installation');
+      const relId = installedGhostPhysicalRelId(installed.ghost);
+      const stateRoot = manager.approvalStateRoot();
+      const store = new GhostInstallReceiptStore(() => stateRoot);
+      const receipt = path.join(stateRoot, relId + '.json');
+      const original = '{broken';
+      const replacement = '{change';
+      const target = path.join(workDir, 'untouched-receipt');
+      fs.writeFileSync(receipt, original);
+      const approval = store.read(relId);
+      if (approval.state !== 'invalid' || !approval.fingerprint) throw new Error('expected a corrupt regular file');
+      const actualOpen = fs.openSync;
+      let accessed = false;
+      let detached = false;
+      const open = vi.spyOn(fs, 'openSync').mockImplementation((file, ...args) => {
+        if (detached && file === receipt) {
+          if (kind === 'symlink') accessed = true;
+          if (kind === 'unreadable') throw Object.assign(new Error('unreadable receipt'), { code: 'EACCES' });
+        }
+        return actualOpen(file, ...args);
+      });
+      try {
+        await expect(manager.uninstall(relId, { confirmedPackage: {
+          approval: 'invalid', fingerprint: approval.fingerprint, assertCurrent() {
+            if (kind === 'other bytes') fs.writeFileSync(receipt, replacement);
+            if (kind === 'other inode') {
+              fs.writeFileSync(target, original);
+              fs.renameSync(target, receipt);
+            }
+            if (kind === 'directory' || kind === 'symlink') {
+              fs.unlinkSync(receipt);
+              if (kind === 'directory') fs.mkdirSync(receipt);
+              else {
+                fs.writeFileSync(target, replacement);
+                fs.symlinkSync(target, receipt, 'file');
+              }
+            }
+            detached = true;
+          },
+        } })).resolves.toEqual({ ok: true });
+      } finally { open.mockRestore(); }
+      expect(store.readPendingMutationSync(relId)).toMatchObject({ state: 'valid', mutation: { kind: 'uninstall' } });
+      if (kind === 'directory') expect(fs.lstatSync(receipt).isDirectory()).toBe(true);
+      else if (kind === 'symlink') {
+        expect(fs.lstatSync(receipt).isSymbolicLink()).toBe(true);
+        expect(fs.readFileSync(target, 'utf8')).toBe(replacement);
+        expect(accessed).toBe(false);
+      } else expect(fs.readFileSync(receipt, 'utf8')).toBe(kind === 'other bytes' ? replacement : original);
+    },
+  );
+
   it('preserves a replacement installed at the original path during confirmed uninstall cleanup', async () => {
     const cleanupEntered = vi.fn();
     const replacement = { ...goodManifest(), version: '2.0.0' };
@@ -4234,7 +4306,6 @@ describe('GhostManager · uninstall', () => {
     const lockDir = path.join(path.dirname(root), '.plugin-approval-locks');
     await manager.withInstallApprovalLock(relId, async () => {});
     const [lockFile] = fs.readdirSync(lockDir);
-    // A second OS process tests write admission without touching any approval or package.
     const admission = () => execFileSync(process.execPath, ['-e', `
       const db = new (require('node:sqlite').DatabaseSync)(process.argv[1]);
       try { db.exec('BEGIN IMMEDIATE'); process.stdout.write('available'); }

@@ -1241,7 +1241,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       throwIpcError('PRECONDITION_FAILED', 'Plugin installation changed');
     return ghost;
   }
-  async function uninstall(id: string, approval: string, checkPeer: () => void) {
+  async function uninstall(id: string, approval: string, checkPeer: () => void, fingerprint?: string) {
     const available = captureManagementMutation();
     const generation = getActiveAppSession().generation;
     const check = () => { checkPeer(); available(); };
@@ -1270,7 +1270,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
             check();
             await revokePluginTaskOwnership(db, id);
             const result = await manager.uninstall(installedGhostPhysicalRelId(target), {
-              notify: false, cleanupPrivateState: true, assertCurrent: check, confirmedPackage: { approval, assertCurrent: check },
+              notify: false, cleanupPrivateState: true, assertCurrent: check, confirmedPackage: { approval, fingerprint, assertCurrent: check },
             });
             if ('rejection' in result) throwHostPluginMutationError(result.rejection);
             committed = true;
@@ -1316,8 +1316,9 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     },
     ghost => {
       const checkOwner = captureManagementMutation();
+      const fingerprint = ghost.approval.state === 'invalid' ? ghost.approval.fingerprint : undefined;
       return bindAgentPluginUninstall(ghost, id => findGhostForInstanceIdIn(identityLookup, id),
-        (id, approval, assertCurrent) => uninstall(id, approval, () => { checkOwner(); assertCurrent(); }));
+        (id, approval, assertCurrent) => uninstall(id, approval, () => { checkOwner(); assertCurrent(); }, fingerprint));
     },
   );
   function assertLocalPackageUpdate(ghost: InstalledGhost, inspected: InspectedPackage) {

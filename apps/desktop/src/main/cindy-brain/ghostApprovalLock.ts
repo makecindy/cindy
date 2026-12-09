@@ -4,8 +4,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { acquireSqliteWriteLock, acquireSqliteWriteLockAsync } from '../plugin-market/ledgerWriteLock.js';
 
-// The market path takes this lock before entering the ledger transaction. Only
-// its own nested receipt operations may borrow it, until the transaction returns.
 const held = new AsyncLocalStorage<{ key: string; active: boolean }>();
 
 function lockPath(root: string, id: string) {

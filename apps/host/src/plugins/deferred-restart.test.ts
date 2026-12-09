@@ -927,7 +927,6 @@ test('approval contention reconciles the current installation on rescan', bounde
     await cold.retryInterruptedMutationsAfterDbReady();
     assert.equal(cold.hasPendingMutationRecovery(), true);
   });
-  // The writer finished uninstalling v1 and publishing v2 after this directory enumeration.
   t.mock.method(GhostInstallReceiptStore.prototype, 'listPendingMutationIdsSync', () => enumerationBeforeRemoval, { times: 1 });
   await cold.retryInterruptedMutationsAfterDbReady();
   assert.equal(cold.hasPendingMutationRecovery(), false);

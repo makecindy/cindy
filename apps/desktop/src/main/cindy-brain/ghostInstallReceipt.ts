@@ -3,9 +3,10 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  readBoundedFileNoFollow,
+  readBoundedFileNoFollowWithStat,
   readBoundedFileNoFollowSync,
   readBoundedFileNoFollowSyncWithStat,
+  type BoundedFileRead,
 } from '../utils/readBoundedFile.js';
 import { isValidPluginNamespace, isValidPluginResourceId } from '@cindy/plugin-protocol';
 import { validSimulatorMigration } from '../../shared/simulatorIdentityMigration.js';
@@ -228,12 +229,12 @@ export interface GhostInstallReceipt {
 export type GhostInstallReceiptReadResult =
   | { state: 'approved'; receipt: GhostInstallReceipt }
   | { state: 'legacy-unapproved' }
-  | { state: 'invalid'; reason: string };
+  | { state: 'invalid'; reason: string; fingerprint?: string };
 
 export type GhostInstallReceiptRecoveryReadResult =
   | { state: 'approved'; receipt: GhostInstallReceipt }
   | { state: 'missing' }
-  | { state: 'invalid'; reason: string }
+  | Extract<GhostInstallReceiptReadResult, { state: 'invalid' }>
   | { state: 'unreadable'; reason: string };
 
 export interface GhostLegacyMigrationLedger {
@@ -326,16 +327,16 @@ export class GhostInstallReceiptStore {
   }
 
   read(id: string, observeFile?: (file: string, stat: fs.BigIntStats) => void): GhostInstallReceiptReadResult {
-    const result = this.readForRecovery(id, observeFile);
+    const result = this.readForRecovery(id, observeFile, true);
     if (result.state === 'approved') return result;
     if (result.state === 'missing') return { state: 'legacy-unapproved' };
-    return { state: 'invalid', reason: result.reason };
+    return result.state === 'invalid' ? result : { state: 'invalid', reason: result.reason };
   }
 
   async readAsync(id: string): Promise<GhostInstallReceiptReadResult> {
     const root = this.rootDir();
     const receiptPath = this.receiptPath(id, root);
-    let bytes: Buffer | null;
+    let read: BoundedFileRead | null;
     let cacheKey: string | undefined;
     try {
       let parent = root;
@@ -347,17 +348,17 @@ export class GhostInstallReceiptStore {
       }
       const realRoot = await fs.promises.realpath(root);
       cacheKey = `${realRoot}\0${id}`;
-      bytes = await readBoundedFileNoFollow(receiptPath, MAX_RECEIPT_BYTES, {
+      read = await readBoundedFileNoFollowWithStat(receiptPath, MAX_RECEIPT_BYTES, {
         nonBlocking: true,
         containWithin: realRoot,
       });
+      return this.parseReceiptRead(id, receiptPath, read, cacheKey);
     } catch (error) {
       if (cacheKey) evictParsedReceipt(cacheKey);
       return (error as NodeJS.ErrnoException).code === 'ENOENT'
         ? { state: 'legacy-unapproved' }
         : { state: 'invalid', reason: error instanceof Error ? error.message : String(error) };
     }
-    return this.parseReceiptBytes(id, bytes, cacheKey);
   }
 
   captureLegacyFirstPartyEligibilitySync(id: string, expectedRevision: string): void {
@@ -391,6 +392,7 @@ export class GhostInstallReceiptStore {
   readForRecovery(
     id: string,
     observeFile?: (file: string, stat: fs.BigIntStats) => void,
+    fingerprintInvalid = false,
   ): GhostInstallReceiptRecoveryReadResult {
     const root = this.rootDir();
     const receiptPath = this.receiptPath(id, root);
@@ -408,7 +410,8 @@ export class GhostInstallReceiptStore {
         ...(useScratch ? { acquireBuffer: acquireSyncReceiptScratchBuffer } : {}),
       });
       if (read) observeFile?.(receiptPath, read.stat);
-      return this.parseReceiptBytes(id, read?.bytes ?? null, cacheKey);
+      return fingerprintInvalid ? this.parseReceiptRead(id, receiptPath, read, cacheKey) :
+        this.parseReceiptBytes(id, read?.bytes ?? null, cacheKey);
     } catch (error) {
       if (cacheKey) evictParsedReceipt(cacheKey);
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
@@ -421,6 +424,16 @@ export class GhostInstallReceiptStore {
     } finally {
       if (useScratch) syncReceiptScratchInUse = false;
     }
+  }
+
+  private parseReceiptRead(id: string, file: string, read: BoundedFileRead | null, cacheKey?: string) {
+    const parsed = this.parseReceiptBytes(id, read?.bytes ?? null, cacheKey);
+    if (parsed.state !== 'invalid' || !read) return parsed;
+    const stat = fs.lstatSync(file, { bigint: true });
+    const { dev, ino, size, mtimeNs, ctimeNs } = read.stat;
+    if (!stat.isFile() || !dev || !ino || stat.dev !== dev || stat.ino !== ino || stat.size !== size ||
+        stat.mtimeNs !== mtimeNs || stat.ctimeNs !== ctimeNs) return parsed;
+    return { ...parsed, fingerprint: crypto.createHash('sha256').update([dev, ino, size, ''].join(':')).update(read.bytes).digest('hex') };
   }
 
   private parseReceiptBytes(
@@ -523,14 +536,20 @@ export class GhostInstallReceiptStore {
     await this.pruneStaleSkillSnapshots(receipt);
   }
 
-  async remove(id: string, expectedApproval?: string): Promise<void> {
+  async remove(id: string, expectedApproval?: string, fingerprint?: string): Promise<void> {
     const receiptPath = this.receiptPath(id);
     if (!this.assertPathParentSync(receiptPath)) return;
     const receiptKind = await classifyCleanupEntry(receiptPath);
     let revision: string | undefined;
     if (expectedApproval !== undefined) {
       using lock = acquireApprovalLockSync(this.rootDir(), id);
-      const current = this.readForRecovery(id);
+      if (fingerprint && !['file', 'missing'].includes(classifyCleanupEntrySync(receiptPath))) {
+        throw new Error('Cannot identify the installed approval');
+      }
+      const current = this.readForRecovery(id, undefined, fingerprint !== undefined);
+      if (expectedApproval === 'invalid' && current.state === 'invalid' && fingerprint && current.fingerprint === fingerprint) {
+        return this.removeSync(id);
+      }
       if (current.state === 'unreadable' || current.state === 'invalid') throw new Error('Cannot identify the installed approval');
       if (current.state !== 'approved' || 'approved:' + current.receipt.revision !== expectedApproval) return;
       revision = current.receipt.revision;

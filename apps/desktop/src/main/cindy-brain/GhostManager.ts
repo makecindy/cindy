@@ -432,7 +432,7 @@ export type UninstallResult = { ok: true } | { rejection: UninstallRejection };
 export interface GhostUninstallOptions {
   notify?: boolean;
   assertCurrent?: () => void;
-  confirmedPackage?: { approval: string; assertCurrent(): void };
+  confirmedPackage?: { approval: string; fingerprint?: string; assertCurrent(): void };
   cleanupPrivateState?: true;
   recordBuiltinTombstone?: boolean;
 }
@@ -1817,7 +1817,7 @@ export class GhostManager {
             approvalTokenFor(this.receiptStore.read(id)) !== 'approved:' + receipt.receipt.revision) continue;
         this.untrustedApprovals.delete(key);
         this.contendedUninstalls.delete(key);
-      } catch { /* Unreadable or still busy: keep this installation quarantined. */ }
+      } catch { continue; }
     }
     if (recoveryHeuristicsBlocked) return;
 
@@ -3448,7 +3448,8 @@ export class GhostManager {
         dir,
         ...this.instanceProjection(relId, identity.ghostId, approvalResult, sources, registry),
         enabled: false,
-        approval: { state: approvalResult.state },
+        approval: approvalResult.state === 'invalid' && approvalResult.fingerprint
+          ? { state: 'invalid', fingerprint: approvalResult.fingerprint } : { state: approvalResult.state },
         ...(retired ? { retirement: { id: retired.id, eligible: false, unread: false } } : {}),
         trust: {
           level: 'unverified',
@@ -5353,9 +5354,9 @@ export class GhostManager {
     return this.runExclusiveMutation((mutation) => mutation.removeInstallApproval(id));
   }
 
-  private async removeInstallApprovalUnlocked(id: string, expectedApproval?: string): Promise<boolean> {
+  private async removeInstallApprovalUnlocked(id: string, expectedApproval?: string, fingerprint?: string): Promise<boolean> {
     try {
-      await this.receiptStore.remove(id, expectedApproval);
+      await this.receiptStore.remove(id, expectedApproval, fingerprint);
       this.untrustedApprovals.delete(this.isolationKey(id));
       return true;
     } catch (err) {
@@ -5581,7 +5582,9 @@ export class GhostManager {
           existingUninstall.approval !== approvalTokenFor(this.receiptStore.read(relId))))) {
       return { rejection: { code: 'io', reason: 'Uninstall intent no longer identifies this installation' } };
     }
-    const approval = existingUninstall?.approval ?? confirmed?.approval ?? approvalTokenFor(this.receiptStore.read(relId));
+    const observed = existingUninstall || confirmed ? undefined : this.receiptStore.read(relId);
+    const approval = existingUninstall?.approval ?? confirmed?.approval ?? approvalTokenFor(observed!);
+    const fingerprint = confirmed?.fingerprint ?? (observed?.state === 'invalid' ? observed.fingerprint : undefined);
     const trashId = confirmed && crypto.randomUUID();
     const trashDir = trashId && uninstallTrashPath(dir, trashId);
     if (!existingUninstall || (cleanupPrivateState && existingUninstall.privateStateStoragePart === undefined)) {
@@ -5636,7 +5639,7 @@ export class GhostManager {
         };
       }
     }
-    const approvalRemoved = await this.removeInstallApprovalUnlocked(relId, approval);
+    const approvalRemoved = await this.removeInstallApprovalUnlocked(relId, approval, fingerprint);
     if (this.options.onUninstallSourceState) this.untrustedApprovals.add(this.isolationKey(relId));
     const replacementPresent = () => Boolean(trashDir) && this.recoveryEntryKind(dir) !== 'missing';
     let cleanupComplete = true;
