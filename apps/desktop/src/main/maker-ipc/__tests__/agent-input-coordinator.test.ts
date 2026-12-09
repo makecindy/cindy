@@ -24532,6 +24532,22 @@ describe('tail recovery', () => {
     expect(h.projections).toHaveLength(emitted + 1);
   });
 
+  it('gives each late steer persistence failure its own id even with identical text', () => {
+    const h = createHarness(), sid = 'tail-detached';
+    const state = (h.coordinator as unknown as {
+      getState: (id: string) => { detachedSteerPersistenceError: { message: string; recoveryClientId?: string } | null };
+    }).getState(sid);
+    const message = 'Failed to persist user message: disk full';
+    state.detachedSteerPersistenceError = { message };
+    const first = h.coordinator.getProjection(sid).tailRecovery;
+    expect(first).toEqual({ id: expect.any(String), action: 'dismiss' });
+    state.detachedSteerPersistenceError = { message };
+    const second = h.coordinator.getProjection(sid).tailRecovery;
+    expect(second?.id).not.toBe(first?.id);
+    expect(h.coordinator.clearError(sid, { expectedTailRecoveryId: first!.id }).error).toBe(message);
+    expect(h.coordinator.clearError(sid, { expectedTailRecoveryId: second!.id }).error).toBeNull();
+  });
+
   it('rejects Retry when the host only offers Continue', async () => {
     const h = failWorkerTurn(true);
     await flush();

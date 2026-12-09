@@ -1231,7 +1231,7 @@ export class AgentInputCoordinator {
   private readonly tailFailureEpochs = new WeakMap<SessionInputState, number>();
   private readonly emittedTailRecoveries = new WeakMap<SessionInputState, string>();
   private readonly tailRecoveryIds = new WeakMap<SessionInputState, {
-    epoch: number; queueHead: AgentInputRecovery; error: string; id: string;
+    epoch: number; queueHead: AgentInputRecovery; detached: object | null; error: string; id: string;
   }>();
   private readonly workerSubscriptionRetryUsed = new WeakSet<AgentInputQueuedMessage>();
   private readonly voiceDictationNoteAppliedItems = new WeakSet<AgentInputQueuedMessage>();
@@ -5381,10 +5381,11 @@ export class AgentInputCoordinator {
     const recovery = turnError ? state.recovery : null;
     const epoch = this.tailFailureEpochs.get(state) ?? 0;
     const queueHead = recovery?.kind === 'queue-head' ? recovery : null;
+    const detached = turnError ? null : state.detachedSteerPersistenceError;
     const known = this.tailRecoveryIds.get(state);
-    const id = known && known.epoch === epoch && known.queueHead === queueHead && known.error === error
-      ? known.id : crypto.randomUUID();
-    if (id !== known?.id) this.tailRecoveryIds.set(state, { epoch, queueHead, error, id });
+    const id = known && known.epoch === epoch && known.queueHead === queueHead && known.detached === detached
+      && known.error === error ? known.id : crypto.randomUUID();
+    if (id !== known?.id) this.tailRecoveryIds.set(state, { epoch, queueHead, detached, error, id });
     if (!turnError) return { id, action: 'dismiss' };
     if (recovery && projectionRetryText(state.pendingQueue, recovery) !== null) {
       return requiresTailRecoveryChange(turnError)
