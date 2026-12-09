@@ -2547,4 +2547,67 @@ describe('PR follow watch', () => {
     const [recovered] = await svc.getStatuses([Q]);
     expect(recovered).toMatchObject({ ok: true, title: 'Unlocked after SSO' });
   });
+
+  it('passes schedule into hasCapacity for decoupled precheck slots and debounces sibling conflict refreshes on merge', async () => {
+    vi.useFakeTimers();
+    try {
+      const urlA = 'https://github.com/makecindy/cindy/pull/85';
+      const urlB = 'https://github.com/makecindy/cindy/pull/86';
+      const hookSchedule = schedule('with-hook', urlA, {
+        manual: false,
+        preRunHook: { command: 'node gate.mjs' },
+        prTrigger: { url: urlA, change: 'any' },
+      });
+      const agentOnlySchedule = schedule('no-hook', urlA, {
+        manual: true,
+        preRunHook: undefined,
+        prTrigger: { url: urlA, change: 'any' },
+      });
+      const runNow = vi.fn(async (_id: string) => null);
+      const refreshSiblingOpenPrs = vi.fn(async () => {});
+      let now = 1_700_000_000_000;
+      const watch = new PrFollowWatch({
+        listActive: async () => [hookSchedule, agentOnlySchedule],
+        runNow,
+        inflight: () => 0,
+        autoRunAllowed: () => true,
+        hasCapacity: (s) => Boolean(s?.preRunHook?.command?.trim()),
+        refreshSiblingOpenPrs,
+        siblingConflictDebounceMs: 45_000,
+        now: () => now,
+      });
+
+      const qB = { provider: 'github' as const, owner: 'makecindy', repo: 'cindy', prNumber: 86 };
+      watch.observe(Q, { ok: true, status: 'open', headSha: 'h1', mergeState: 'CLEAN', conflicts: false } as never);
+      watch.observe(qB, { ok: true, status: 'open', headSha: 'h2', mergeState: 'CLEAN', conflicts: false } as never);
+      await vi.advanceTimersByTimeAsync(0);
+
+      now += 60_000;
+      watch.observe(Q, { ok: true, status: 'merged', headSha: 'h1', mergeState: 'CLEAN', conflicts: false, metadata: { merged_at: new Date(now).toISOString() } } as never);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(runNow).toHaveBeenCalledTimes(1);
+      expect(runNow.mock.calls[0]?.[0]).toBe('with-hook');
+      expect(refreshSiblingOpenPrs).not.toHaveBeenCalled();
+
+      now += 10_000;
+      watch.observe(qB, { ok: true, status: 'merged', headSha: 'h2', mergeState: 'CLEAN', conflicts: false, metadata: { merged_at: new Date(now).toISOString() } } as never);
+      await vi.advanceTimersByTimeAsync(44_000);
+      expect(refreshSiblingOpenPrs).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(refreshSiblingOpenPrs).toHaveBeenCalledTimes(1);
+      expect(refreshSiblingOpenPrs).toHaveBeenCalledWith({
+        owner: 'makecindy',
+        repo: 'cindy',
+        mergedNumber: 86,
+      });
+      watch.reset();
+      refreshSiblingOpenPrs.mockClear();
+      watch.observe(qB, { ok: true, status: 'merged', headSha: 'h2', mergeState: 'CLEAN', conflicts: false, metadata: { merged_at: new Date(now).toISOString() } } as never);
+      await vi.advanceTimersByTimeAsync(45_000);
+      expect(refreshSiblingOpenPrs).toHaveBeenCalledExactlyOnceWith({ owner: 'makecindy', repo: 'cindy', mergedNumber: 86 });
+      watch.reset();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

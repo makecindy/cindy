@@ -140,7 +140,7 @@
       "confirm": {
         "title": "更「{{name}}」上之 Cindy 乎？",
         "description": "將自 {{from}} 更至 {{to}}。更畢此機將重啟 Cindy，遠連暫斷。",
-        "busyWarning": "此機尚有行務或暗工，重啟必致中斷。",
+        "busyWarning": "此機尚有行務或暗工。合條件之對話事務將於更新重啟後自續，幕後指令與在途生成則止。",
         "linuxPermissionHint": "Linux 受管所裝者，或須於彼機鍵入密令。",
         "windowsPermissionHint": "若裝於護目錄中，或須於彼機准許權柄。",
         "action": "即刻更新"

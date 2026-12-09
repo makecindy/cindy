@@ -690,5 +690,10 @@
   },
   "sharing": {
     "title": "分享与礼品卡"
+  },
+  "community": {
+    "sectionTitle": "社区",
+    "officialGroupLabel": "Cindy 反馈交流群",
+    "officialGroupHint": "在 Cindy 内加入官方群聊，与团队和其他用户交流体验、反馈问题。"
   }
 }

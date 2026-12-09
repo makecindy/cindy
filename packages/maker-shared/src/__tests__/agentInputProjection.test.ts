@@ -54,6 +54,13 @@ describe('Codex resume projection marker', () => {
 });
 
 describe('send_to_session visibility projection', () => {
+  it('requires both accepted helper and actual send discovery for local ACP', () => {
+    expect(resolveAgentSendToSessionHint({ agentKind: 'acp', hasHelperMcp: true, hasSendToSession: true }))
+      .toEqual({ agentKind: 'acp', supportsRemote: false });
+    for (const overrides of [{ hasHelperMcp: false }, { hasSendToSession: false }, { reviewMode: true }, { remoteHostId: 'ssh' }]) {
+      expect(resolveAgentSendToSessionHint({ agentKind: 'acp', hasHelperMcp: true, hasSendToSession: true, ...overrides })).toBeUndefined();
+    }
+  });
   it('keeps the helper available for an Orca Lead and takes remote support separately', () => {
     expect(resolveAgentSendToSessionHint({
       agentKind: 'claude-code', supportsRemote: true,
@@ -417,7 +424,7 @@ describe('agent-facing Composer projection', () => {
     expect(parseBotReferenceHref('cindy://bot/a/b')).toBeNull();
   });
 
-  it.each(['pi', 'codex', 'claude-code'] as const)('routes buddy contact through the %s helper bridge', (agentKind) => {
+  it.each(['pi', 'codex', 'claude-code', 'acp'] as const)('routes buddy contact through the %s helper bridge', (agentKind) => {
     const href = buildBotReferenceHref('selected-buddy');
     const wire = `[Buddy](${href})`;
     const projected = projectAgentFacingText({

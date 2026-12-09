@@ -877,6 +877,8 @@
     }
   },
   "providerGroup": {
+    "pluginSwitchContinue": "切換到群組中的 {{label}} 繼續",
+    "pluginSwitchUnavailable": "這台電腦暫時無法使用，請重試。",
     "management": {
       "note": "正在管理 {{device}} 上的電腦組。修改會儲存到那台電腦，請保持它在線。",
       "unsupported": "此供應商組所在電腦的 Cindy 版本暫不支援遠端管理。請先更新那台電腦上的 Cindy。"
@@ -3200,8 +3202,8 @@
       },
       "social": {
         "title": "和 Cindy 聯絡",
-        "discordLabel": "Discord",
-        "discordDescription": "加入社群",
+        "officialGroupLabel": "Cindy 回饋交流群",
+        "officialGroupDescription": "在 Cindy 內加入官方群聊",
         "xLabel": "X",
         "xDescription": "關注動態",
         "xiaohongshuLabel": "小紅書",
@@ -5931,59 +5933,66 @@
     "memory": {
       "migrationPending": "記憶設定等待移轉。",
       "title": "記憶",
-      "description": "用於幫助使用者實現基於工作區的記憶，改變設定之後理論上需要新建 Agent 會話才會生效，如果覺得記憶系統出現問題可以點選 Reset 或者關閉。",
+      "description": "讓 Agent 長期記住關於你和專案的事。記憶只存在這台電腦上，變更開關後在下次 Agent 會話生效。",
+      "entries": {
+        "open": "查看記憶",
+        "title": "已存的記憶",
+        "description": "「關於你」的記憶在每個專案裡都生效，專案的記憶只在那個倉庫或資料夾裡生效。修改和刪除在下次 Agent 會話生效。",
+        "disabledNotice": "Cindy 記憶已關閉，不會讀取或儲存記憶。已存的記憶仍可查看、修改和刪除。",
+        "scope": "選擇要查看的記憶",
+        "userScope": "關於你",
+        "userScopeNote": "在每個專案裡都生效",
+        "deleteConfirm": "Cindy 之後不會再參考「{{title}}」。",
+        "changed": "Cindy 剛更新了這條記憶"
+      },
       "maker": {
         "label": "Cindy",
-        "description": "記憶按 Agent 入口管理，而不是按具體模型管理；同一工作目錄下，Claude Code 和 Codex 入口的任務可以共享記憶",
+        "description": "Claude Code、Codex 和 Pi 共用。一份關於你，每個專案另有一份",
         "toggleAria": "切換 Cindy 記憶",
-        "resetAria": "重置 Cindy 記憶",
+        "resetAria": "清空 Cindy 記憶",
         "resetConfirm": {
-          "title": "重置 Cindy 記憶？",
-          "description": "將永久刪除所有專案下的 Cindy 記憶（存放在 user-data 目錄下，不在你的程式碼儲存庫裡）。此操作不可撤銷。",
-          "confirm": "重置",
+          "title": "清空 Cindy 記憶？",
+          "description": "將永久刪除「關於你」的記憶和所有專案的記憶，無法恢復。夥伴的記憶和專案裡的檔案不受影響。",
+          "confirm": "清空記憶",
           "cancel": "取消"
         },
         "toast": {
-          "enabled": "Cindy 記憶已啟用",
-          "disabled": "Cindy 記憶已停用",
-          "deferredSuffix": " — 執行中的 Codex 任務將在目前執行結束後套用",
-          "toggleFailed": "切換 Cindy 記憶失敗",
-          "resetSuccess_one": "Cindy 記憶已重置 — 已移除 {{count}} 個工作目錄",
-          "resetSuccess_other": "Cindy 記憶已重置 — 已移除 {{count}} 個工作目錄",
-          "resetFailed": "重置 Cindy 記憶失敗"
+          "enabled": "Cindy 記憶已開啟",
+          "disabled": "Cindy 記憶已關閉",
+          "deferredSuffix": "，執行中的 Codex 任務在本輪結束後生效",
+          "toggleFailed": "未能變更 Cindy 記憶開關",
+          "resetSuccess_one": "已清空 Cindy 記憶",
+          "resetSuccess_other": "已清空 Cindy 記憶",
+          "resetFailed": "未能清空 Cindy 記憶"
         }
       },
       "agents": {
         "claude-code": {
           "label": "Claude Code",
-          "description": "透過 Claude Code 入口使用的所有模型，會共享同一份記憶"
+          "description": "Cindy 記憶關閉時，Claude Code 使用它自帶的記憶"
         },
         "codex": {
           "label": "Codex",
-          "description": "透過 Codex 入口使用的所有模型，會共享同一份記憶"
-        },
-        "pi": {
-          "label": "Pi",
-          "description": "將長任務的壓縮摘要儲存到 Cindy 記憶，供後續 Pi 任務繼續使用"
+          "description": "Cindy 記憶關閉時，Codex 使用它自帶的記憶"
         }
       },
       "agent": {
         "toggleAria": "切換 {{label}} 記憶",
-        "resetAria": "重置 {{label}} 記憶",
+        "resetAria": "清空 {{label}} 記憶",
         "toast": {
-          "enabled": "{{label}} 記憶已啟用",
-          "disabled": "{{label}} 記憶已停用",
-          "takesEffectSuffix": " — 下次 Agent 會話生效",
-          "toggleFailed": "更新記憶設定失敗",
-          "resetSuccess_one": "{{label}} 記憶已重置 — 已移除 {{count}} 條",
-          "resetSuccess_other": "{{label}} 記憶已重置 — 已移除 {{count}} 條",
-          "resetSuccessGeneric": "{{label}} 記憶已重置",
-          "resetFailed": "重置記憶失敗"
+          "enabled": "{{label}} 記憶已開啟",
+          "disabled": "{{label}} 記憶已關閉",
+          "takesEffectSuffix": "，下次 Agent 會話生效",
+          "toggleFailed": "未能變更記憶開關",
+          "resetSuccess_one": "已清空 {{label}} 記憶，共 {{count}} 條",
+          "resetSuccess_other": "已清空 {{label}} 記憶，共 {{count}} 條",
+          "resetSuccessGeneric": "已清空 {{label}} 記憶",
+          "resetFailed": "未能清空記憶"
         },
         "resetConfirm": {
-          "title": "重置 {{label}} 記憶？",
-          "description": "將永久刪除 {{label}} 在所有專案中累積的全部記憶。此操作不可撤銷。",
-          "confirm": "重置",
+          "title": "清空 {{label}} 記憶？",
+          "description": "將永久刪除 {{label}} 自帶的全部記憶，無法恢復。在 Cindy 之外使用 {{label}} 時存下的記憶也可能一併刪除。",
+          "confirm": "清空記憶",
           "cancel": "取消"
         }
       },
@@ -7853,8 +7862,8 @@
             "selfTitle": "更新這台電腦上的 Cindy？",
             "description": "將把 Cindy 從 {{from}} 更新至 {{to}}。更新完成後該裝置會重新啟動 Cindy，遠端連線會短暫中斷。",
             "selfDescription": "將把 Cindy 從 {{from}} 更新至 {{to}}。更新完成後這台電腦上的 Cindy 會重新啟動。",
-            "busyWarning": "該裝置目前有執行中的任務或背景工作，重新啟動會將其中斷。",
-            "selfBusyWarning": "這台電腦目前有執行中的任務或背景工作，重新啟動會將其中斷。",
+            "busyWarning": "該裝置目前有執行中的任務或背景工作。符合條件的對話任務會在更新重啟後自動繼續，背景指令與生成工作會被中止。",
+            "selfBusyWarning": "這台電腦目前有執行中的任務或背景工作。符合條件的對話任務會在更新重啟後自動繼續，背景指令與生成工作會被中止。",
             "linuxPermissionHint": "Linux 受管安裝可能需要在目標裝置上輸入系統密碼。",
             "windowsPermissionHint": "若安裝在受保護目錄，可能需要在目標裝置上確認系統權限。",
             "action": "立即更新"
@@ -8242,7 +8251,7 @@
         "hostNote": "請在該電腦上透過套件管理員或命令列更新 Cindy 背景服務；如需更新 Pi 核心，請前往遠端設定。",
         "openRemoteSettings": "開啟遠端設定",
         "availableNote": "可從 {{current}} 更新至 {{target}}。立即更新會在該裝置下載安裝檔並重啟 Cindy。",
-        "busyHint": "該裝置目前有正在進行的任務或背景工作，立即更新會暫時中斷它們。對話任務可在更新完成後點擊「繼續任務」恢復。",
+        "busyHint": "該裝置目前有正在進行的任務或背景工作。符合條件的對話任務會在更新重啟後自動繼續，但背景指令與進行中的生成會被中止。",
         "downloadingNote": "正在該裝置下載 {{version}}，下載完成後將自動重啟。可關閉視窗在背景等待。",
         "relaunchingNote": "正在重啟以套用 {{version}}，期間連線會短暫中斷。",
         "upToDateNote": "目前已安裝 {{version}}，已是該裝置更新通道的最新版本。",
@@ -8257,11 +8266,11 @@
         "installNow": "立即更新至 {{version}}",
         "done": "完成",
         "activityIdle": "目前沒有正在進行的任務，可直接更新。",
-        "activityTasksOnly_one": "目前有 {{count}} 個正在進行的任務。重啟更新會暫時中斷，更新完成後可在對應任務中點擊「繼續任務」恢復。",
-        "activityTasksOnly_other": "目前有 {{count}} 個正在進行的任務。重啟更新會暫時中斷，更新完成後可在對應任務中點擊「繼續任務」恢復。",
-        "activityTasksAndBackground_one": "目前有 {{count}} 個正在進行的任務，以及背景指令、生成或排程任務。對話任務可在更新後點擊「繼續任務」恢復，但背景指令與進行中的生成會被直接中止。",
-        "activityTasksAndBackground_other": "目前有 {{count}} 個正在進行的任務，以及背景指令、生成或排程任務。對話任務可在更新後點擊「繼續任務」恢復，但背景指令與進行中的生成會被直接中止。",
-        "activityBackgroundOnly": "目前沒有進行中的對話任務，但有背景指令、生成或排程任務正在執行，重啟會直接中止它們。",
+        "activityTasksOnly_one": "目前有 {{count}} 個正在進行的任務。符合條件的任務會在重啟後自動繼續。",
+        "activityTasksOnly_other": "目前有 {{count}} 個正在進行的任務。符合條件的任務會在重啟後自動繼續。",
+        "activityTasksAndBackground_one": "目前有 {{count}} 個正在進行的任務，以及背景指令、進行中的生成或背景腳本。符合條件的對話任務會在更新重啟後自動繼續，但背景指令與進行中的生成會被直接中止。",
+        "activityTasksAndBackground_other": "目前有 {{count}} 個正在進行的任務，以及背景指令、進行中的生成或背景腳本。符合條件的對話任務會在更新重啟後自動繼續，但背景指令與進行中的生成會被直接中止。",
+        "activityBackgroundOnly": "目前沒有進行中的對話任務，但有背景指令、進行中的生成或背景腳本正在執行，重啟會直接中止它們。",
         "cloudHost": {
           "statusUpdating": "正在更新",
           "statusBlocked": "暫時無法更新",
@@ -9002,6 +9011,10 @@
         "globalOccupied": "已被其他應用程式佔用，請換一個組合鍵"
       },
       "items": {
+        "away-guard": {
+          "label": "開啟隱私畫面",
+          "description": "3 秒後遮住螢幕，讓工作在離開後繼續。本機輸入會觸發系統鎖定。需要 macOS 14 或更新版本。"
+        },
         "region-screenshot": {
           "label": "截圖",
           "description": "在任何應用程式中截圖，可以加上標註、釘選到螢幕，或交給 {{appName}} 處理"
@@ -10232,6 +10245,11 @@
         "mcpUi": "可在對話中顯示互動頁面",
         "mcpUiDomains": "頁面可連線網域：{{domains}}",
         "mcpAppOnly": "僅頁面可用",
+        "pageBrowserFeatureSummary": "部分頁面會使用：{{features}}",
+        "pageBrowserFeatureDetail": "這些功能能讓頁面算得更快。插件能讀取哪些檔案、能連到哪些網站，仍由原有權限決定。",
+        "pageBrowserFeatures": "{{page}}：{{features}}",
+        "pageWorker": "背景執行緒",
+        "pageWasm": "WASM",
         "uiPageAccess": "頁面：{{pages}}；網域：{{domains}}；頁面可呼叫的工具：{{tools}}",
         "uiHost": "在 Cindy 中提供介面與主機操作",
         "uiHostAccess": "{{subject}}：{{access}}",
@@ -10956,6 +10974,9 @@
           "CONTRIBUTION_REVISION_STALE": "目標版本已變更，請重新整理並核對內容後重新準備。",
           "RELEASE_VERSION_CONFLICT": "此版本不能覆寫既有執行內容，請修改插件版本後再提交。",
           "PLUGIN_GHOST_ID_CONFLICT": "這個插件識別碼已被使用。發佈新插件請更換識別碼；更新既有插件請使用原發佈帳號。",
+          "PLUGIN_GHOST_ID_RESERVED": "此插件 ID 使用了保留名稱。請在 ghost.json 中改用不以 cindy- 開頭的 ID，再重新打包安裝。",
+          "PUBLISH_GHOST_ID_INVALID": "新插件 ID 必須以字母開頭。請在 ghost.json 中修改 ID，再重新打包安裝。",
+          "PLUGIN_AUTHOR_UNVERIFIED": "插件作者身分尚未驗證，請聯絡管理員確認後再提交。",
           "CONTRIBUTION_OPERATION_NOT_FOUND": "目前帳號無法查看這次提交。",
           "PRECONDITION_FAILED": "目前插件無法提交審核。",
           "PERSONAL_CONTEXT_REQUIRED": "登入後即可管理你向公開市場提交的插件。",
@@ -11000,7 +11021,7 @@
         "releaseSha": "實際版本套件 SHA-256",
         "uploadedSha": "本次上傳套件 SHA-256",
         "publishPlugin": "發佈插件",
-        "chooseLocal": "選擇自己開發的本機插件，核對版本後提交審核。",
+        "chooseLocal": "選擇在本機開發的插件，核對版本後提交社群審核。",
         "noLocalPlugins": "還沒有已安裝插件。請先安裝並使用自己開發的插件。",
         "noPublishablePlugins": "沒有可發佈的已安裝插件。請先安裝並使用自己開發的插件，並在詳情確認安裝身分和權限核准狀態。",
         "unavailable": {
@@ -11033,7 +11054,7 @@
         "loadMoreVersions": "載入更多版本",
         "notSubmitted": "尚未送審",
         "publishingVersion": "本次送審 · {{version}}",
-        "refreshSummary": "重新整理發佈摘要",
+        "refreshSummary": "重新檢查",
         "versionConsumedHint": "送審成功受理後，此版本號無法再次使用；取消或退回後也需要更改版本號。",
         "cancelReview": "取消本次審核",
         "cancelReviewTitle": "取消 {{name}} {{version}} 的審核？",
@@ -11767,6 +11788,9 @@
     "completeSignIn": "完成登入",
     "preparing": "正在連線登入服務",
     "preparingSubtitle": "將為你載入當前區域可用的登入方式",
+    "recoveringTitle": "正在恢復登入狀態",
+    "recoveringSubtitle": "已保留你的登入狀態，連線恢復後會自動進入",
+    "signInAnotherWay": "使用其他帳號登入",
     "unavailable": "暫時無法登入",
     "hostUnavailable": {
       "title": "Cindy 後台服務沒有啟動",
@@ -12868,7 +12892,11 @@
       "touchCountAria_one": "已修改 {{count}} 次",
       "touchCountAria_other": "已修改 {{count}} 次",
       "expandAllAria": "展開所有檔案",
-      "collapseAllAria": "收起所有檔案"
+      "collapseAllAria": "收起所有檔案",
+      "sshError": {
+        "SSH_HOST_UNVERIFIED": "還沒確認這台伺服器的指紋。請先在設定的「遠端連線」裡連線一次並確認指紋，再回來查看變更。",
+        "SSH_PASSPHRASE_REQUIRED": "這台伺服器使用的金鑰需要 passphrase。請先在設定的「遠端連線」裡連線一次並輸入 passphrase，再回來查看變更。"
+      }
     },
     "subagents": {
       "running": "執行中",
@@ -13084,8 +13112,10 @@
       "preparingTooltip": "正在準備新版本…",
       "preparingAria": "正在準備新版本，請稍候",
       "confirmTitle": "仍有任務在執行中",
-      "confirmBusyHint": "重啟會中斷執行中的任務",
-      "confirmBusyActivities": "重啟會中斷{{activities}}。",
+      "confirmBusyHint": "符合條件的對話任務會在重啟後自動繼續，背景指令與進行中的生成會被中止",
+      "confirmBusyActivities": "重啟會中止{{activities}}。",
+      "confirmBusyResumable": "符合條件的活動會在重啟後自動繼續：{{activities}}。",
+      "confirmBusyMixed": "符合條件的活動會在重啟後自動繼續：{{resumable}}。重啟會中止{{nonResumable}}。",
       "activityJoiner": "、",
       "activityJoinerPair": "、",
       "activityJoinerLast": "、",
@@ -13104,9 +13134,9 @@
       },
       "confirmButton": "仍要重啟應用程式",
       "cancel": "取消",
-      "confirmTooltip": "仍有任務在執行中，重啟會中斷它",
+      "confirmTooltip": "仍有任務在執行中；符合條件的對話任務會在重啟後自動繼續，背景工作會被中止",
       "cancelTooltip": "取消",
-      "confirmAria": "仍要重啟並套用更新，會中斷執行中的任務",
+      "confirmAria": "重啟並套用更新；符合條件的對話任務會在重啟後自動繼續，背景工作會被中止",
       "cancelAria": "取消更新",
       "dismiss": "稍後再說",
       "dismissAria": "關閉更新提示，稍後再決定"
@@ -13154,8 +13184,8 @@
     "agentInstall": {
       "title": "將 {{appName}} 更新到 {{version}}？",
       "versions": "從 {{from}} 更新到 {{to}}。確認後 {{appName}} 會用內建更新器下載並安裝，然後自動重新啟動。",
-      "otherTasks": "另有 {{count}} 個任務正在執行，重新啟動會中斷它們；重新啟動後可在對應任務中點「繼續」恢復。",
-      "backgroundWork": "還有背景工作正在進行（如背景命令、媒體生成、Subagent 或自動化執行），重新啟動也會中斷它們。",
+      "otherTasks": "目前有 {{count}} 個正在進行的任務。符合條件的任務會在重啟後自動繼續。",
+      "backgroundWork": "還有背景工作正在進行（如背景指令、媒體生成、Subagent 或背景腳本），重啟會直接中止它們。",
       "noOtherTasks": "目前沒有其他正在執行的任務。",
       "thisTask": "本任務會在這輪回覆結束後隨 {{appName}} 重新啟動。",
       "remote": "重新啟動期間手機等遠端連線會暫時中斷，重新連線後可在本任務中查看更新結果。",
@@ -13985,7 +14015,8 @@
           "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "部分附件下載失敗，另一些超出本輪數量上限，未能交給 {{name}}。請分批重新傳送需要的附件。",
           "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}，連接你的 Cindy 後才能讓 Cindy 替你工作（你的電腦上現在沒有在線的 Cindy）。",
           "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}}，請先選擇本群組的執行電腦，選好後會繼續這項請求。",
-          "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}} 在本群組選擇的執行電腦已離線。"
+          "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}} 在本群組選擇的執行電腦已離線。",
+          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} 目前的模型不支援唯讀查閱專案，這次無法回覆。請該夥伴的所屬成員在本群組為它改用其電腦上的 Codex、Claude Code 或 Pi 模型。"
         }
       },
       "settings": {
@@ -14812,7 +14843,9 @@
     "learning": {
       "memory": "已記住：{{title}}",
       "skillCreated": "已建立技能：{{title}}",
-      "skillUpdated": "已更新技能：{{title}}"
+      "skillUpdated": "已更新技能：{{title}}",
+      "memoryReads_other": "讀取了 {{count}} 條記憶",
+      "memoryScopeProject": "專案"
     },
     "cloud": {
       "homeLabel": "主力電腦",
@@ -15311,7 +15344,10 @@
         "send": "這則訊息未被接收，文字已保留。",
         "speech": "回覆朗讀失敗，文字回覆仍保留在對話中。",
         "guideOutdated": "模型的語音設定已變更，請開啟語音設定後再試一次。",
-        "speechTimeout": "語音回應逾時"
+        "speechTimeout": "語音回應逾時",
+        "modelUnavailable": "對方電腦尚未設定可用的語音模型，請在該電腦的「設定 → 語音」中檢查。",
+        "unsupportedHost": "對方電腦暫不支援遠端語音對話，請升級對方電腦上的應用程式後重試。",
+        "hostOffline": "對方電腦已離線或連線中斷，恢復連線後可重新開始。"
       },
       "voiceIdHint": "填寫該供應商帳號可用的音色 ID。",
       "speed": "語速",
@@ -19455,15 +19491,26 @@
       "orcaHandedTo": "已交給",
       "orcaSeparator": "、",
       "orcaAnd": " 和 ",
-      "orcaUnnamed_one": "{{count}}\u00a0位未命名 Worker",
-      "orcaUnnamed_other": "{{count}}\u00a0位未命名 Worker",
-      "orcaMore": "等 {{count}}\u00a0位 Worker",
+      "orcaUnnamed_one": "{{count}} 位未命名 Worker",
+      "orcaUnnamed_other": "{{count}} 位未命名 Worker",
+      "orcaMore": "等 {{count}} 位 Worker",
       "orcaCollapse": "收合",
       "status": {
         "running": "執行中",
         "needsAction": "待確認",
         "error": "出錯",
         "idle": "閒置"
+      },
+      "replyAccess": {
+        "offSent": "訊息已送出，但這台電腦沒有允許同帳號裝置控制本機，對方的回覆傳不回來。",
+        "offNotSent": "訊息沒有送出：對方電腦的版本較舊，需要這台電腦先允許同帳號裝置控制本機。",
+        "revokedSent": "訊息已送出，但你撤銷過對方電腦對本機的控制，對方的回覆傳不回來。",
+        "revokedNotSent": "訊息沒有送出：對方電腦的版本較舊，需要先恢復它對本機的控制。",
+        "allow": "允許控制本機",
+        "restore": "恢復控制",
+        "grantedSent": "已允許，對方之後的回覆可以傳回來。",
+        "grantedNotSent": "已允許，可以讓目前的任務再傳一次。",
+        "failed": "無法修改設定，請稍後再試。"
       }
     },
     "botTaskLetter": {
@@ -21112,6 +21159,9 @@
     "remotePiNotFoundHint": "本輪任務在所選遠端電腦上執行時，Pi 回報了此錯誤。請在該電腦上查看 Pi 記錄並檢查模型連線。",
     "billingWait": "正在等待點數或訂閱恢復。恢復後，使用此連線成功傳送一則訊息，即可繼續執行排程任務。",
     "prTrigger": {
+      "githubReviewHint": "審查動態不包含 PR 對話區的一般留言。未接通 GitHub App 事件時，也可能漏掉既有審查討論中的新回覆。",
+      "githubHookTimedHint": "定時輪次僅檢查 PR 狀態，不執行前置檢查指令碼。只有出現所選變化時才執行。若需每輪執行，請選擇「有新動態」。",
+      "githubHookEventHint": "只有出現所選變化時才執行前置檢查指令碼。選擇「有新動態」可由指令碼篩選 PR 事件；若需每輪檢查，還需開啟定時檢查。",
       "fallback": "尚未接通 GitHub App 通知，仍會依排程檢查。",
       "label": "PR / MR",
       "url": "PR 或 MR 連結",
@@ -21321,6 +21371,9 @@
       "manualTrigger": "手動觸發",
       "deferredBanner": "{{reason}}；自 {{since}} 起已順延 {{count}} 次",
       "recentRuns": "最近執行 · {{count}}",
+      "runsBreakdown": "執行 {{executed}} 次 · 跳過 {{skipped}} 次",
+      "totalTokensSummary": "累計 Token {{tokens}}",
+      "highRoundsNotice": "高頻執行（{{count}} 輪）",
       "noRunsHeading": "暫無執行記錄",
       "noRunsHint": "點選立即執行，或等待下次定時觸發。",
       "runsLoadFailed": "載入失敗：{{error}}",
@@ -21353,6 +21406,7 @@
       "boundPluginEngineTaskLocationRecovery": "繫結任務的插件引擎所在位置不支援執行此自動化。請將任務的引擎切換到受支援的電腦，或繫結相容的任務。",
       "boundPluginEngineModelRecovery": "自動化的模型設定與繫結任務的插件引擎不符。請將自動化設為沿用任務的模型。",
       "queueWaitTimeoutRecovery": "排隊等待逾時，提示詞未傳送。目標任務閒置後可點擊「{{action}}」補跑。",
+      "prHookStatusOnlyRecovery": "本輪只核對了 PR 狀態，沒有執行前置檢查指令碼。出現所選變化時才會執行；若需每輪執行，請將觸發條件改成「有新動態」。",
       "automationHost": {
         "notSelected": "尚未為此插件選擇自動化主機。",
         "mismatch": "本輪嘗試執行的電腦不是已選自動化主機。",
@@ -23606,10 +23660,10 @@
         "dirUnavailable": "{{device}} 上的目錄暫時無法存取。請檢查連線或網路磁碟後重試。Worker 沒有建立。"
       },
       "memberLabel": "成員",
-      "temporaryWorker": "臨時 Worker",
+      "plainWorker": "Worker",
       "companionHint": "沿用該夥伴的模型設定、記憶、技能與能力。",
       "enableBotCollabTitle": "由 {{name}} 發起協同",
-      "enableBotCollabDescription": "開啟一條由 {{name}} 統籌的獨立協同任務，並選一位夥伴或臨時 Worker 加入。",
+      "enableBotCollabDescription": "開啟一條由 {{name}} 統籌的獨立協同任務，並選一位夥伴或 Worker 加入。",
       "companionLeadDefaultTitle": "{{name}} · 協同",
       "companionGoalLabel": "這次協同要做什麼",
       "carrySourceContext": "帶上與 {{name}} 最近的對話上下文（{{count}} 則）",
@@ -25678,10 +25732,10 @@
     "sharedTaskReadOnly": "此卡片僅任務擁有者可操作。",
     "retry": "重新載入",
     "loadFailed": "應用程式載入失敗。請檢查連線後重新載入。",
-    "updateRequired": "這台電腦尚不支援 MCP Apps，請更新電腦上的 Cindy 後再試。",
-    "appName": "MCP App",
+    "updateRequired": "這台電腦尚不支援互動視圖，請更新電腦上的 Cindy 後再試。",
+    "appName": "互動視圖",
     "cardTitle": "{{title}}",
-    "messageSource": "由 $t(mcpApps.appName)「{{name}}」傳送",
+    "messageSource": "由$t(mcpApps.appName)「{{name}}」傳送",
     "serverId": "MCP 伺服器 ID：{{id}}",
     "exitFullscreen": "離開全螢幕",
     "pluginTrust": {
@@ -25694,6 +25748,7 @@
     "pluginRevoked": "插件已停用或發生變更，此頁面已失效",
     "invalidCspDomain": "應用程式的內容安全政策中包含無效網域，預覽已遭封鎖。",
     "pluginCspRejected": "頁面要求未宣告的網域，已拒絕載入",
+    "openOnPluginComputer": "請在執行這個插件的電腦上開啟此頁面。",
     "filesOnExecutionComputer": "檔案內容請在執行電腦查看",
     "awaitingApproval": "等待你確認",
     "pendingApprovals": "{{count}} 個待確認",

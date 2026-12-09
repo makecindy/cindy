@@ -369,7 +369,7 @@ export function createHostService(deps) {
         return { status: 200, body: await deps.agentAuthState(body.agentKind) };
     }
     if (url.pathname === '/api/agents/status') {
-        return { status: 200, body: await deps.agentStatus(body.agentKind) };
+        return { status: 200, body: await deps.agentStatus(body.agentKind, body.binaryOnly === true) };
     }
     const authChannel = {
       '/api/agents/login': 'maker:auth:trigger-login',

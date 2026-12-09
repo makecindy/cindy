@@ -63,7 +63,7 @@ export type SendToSessionCallback = (params: {
       fastMode?: boolean | 'ultrafast';
       providerId?: string | null;
       modelGroup?: string | null;
-    },
+    } & ReplyAccessReceipt,
     | "REMOTE_UNSUPPORTED"
     | "REMOTE_DEVICE_OFFLINE"
     | "REMOTE_DISABLED"
@@ -85,8 +85,15 @@ export type SendToSessionCallback = (params: {
     | "HOST_NOT_READY"
     | "TASK_MOVED"
     | "TASK_MOVING"
-  > & { recoverySessionId?: string; movedTo?: TaskMovedReceipt }
+  > & { recoverySessionId?: string; movedTo?: TaskMovedReceipt } & ReplyAccessReceipt
 >;
+
+export type ReplyAccessBlock = 'remote-control' | 'controller-revoked';
+
+export interface ReplyAccessReceipt {
+  replyAccess?: ReplyAccessBlock;
+  replyAccessPrompt?: true;
+}
 
 export type SendToRemoteSessionCallback = (params: {
   deviceId: string;
@@ -103,8 +110,28 @@ export type SendToRemoteSessionCallback = (params: {
       targetLastUserSendAt: string | null;
     },
     string
-  > & { movedTo?: TaskMovedReceipt }
+  > & { movedTo?: TaskMovedReceipt } & ReplyAccessReceipt
 >;
+
+function failedReplyAccessFields(receipt: ReplyAccessReceipt & { movedTo?: TaskMovedReceipt }, fallbackDeviceId?: string): Record<string, unknown> {
+  if (!receipt.replyAccess) return {};
+  const deviceId = receipt.movedTo ? parseQualifiedSessionId(receipt.movedTo.targetSessionId)?.deviceId : fallbackDeviceId;
+  return { ...(deviceId && deviceId !== 'local' ? { target_device_id: deviceId } : {}), ...replyAccessFields(receipt, false) };
+}
+
+function replyAccessFields(receipt: ReplyAccessReceipt, delivered: boolean): Record<string, unknown> {
+  if (!receipt.replyAccess) return {};
+  const reason = receipt.replyAccess === 'remote-control'
+    ? '本机没有允许其他电脑控制'
+    : '本机已撤销这台电脑的控制权限';
+  return {
+    reply_access: receipt.replyAccess === 'remote-control' ? 'remote_control_off' : 'controller_revoked',
+    ...(receipt.replyAccessPrompt ? { reply_access_prompt: true } : {}),
+    reply_access_note: delivered
+      ? `${reason}，对方任务不能把回复发回这里。用户可以在这条结果下方的提示里允许；在此之前需要结果时，用 get_chat_history 读取对方任务。`
+      : `${reason}，而对方电脑的版本需要回连本机才能接收，消息没有发出。告诉用户可以在这条结果下方的提示里允许，或更新对方电脑后重试；不要自行重试。`,
+  };
+}
 
 export function parseQualifiedSessionId(
   value: string | undefined,
@@ -162,7 +189,7 @@ const describeSendToSession = (supportsRemote: boolean, supportsShared: boolean)
   '⚠️【不要用于"开协同 / 多 worker"或内部临时子步骤】本工具 create 模式会创建用户侧边栏可见的普通独立任务（不会隐藏，也不进入 Orca 协同分组或 Lead 右侧 worker 栏）。只服务于当前任务的临时代码检查、独立复核、调研或拆分子步骤，优先用当前引擎原生 subagent；用户明确需要多 worker 协同 team 时才使用 cindy_orca。只有在确实需要独立的、用户可见的业务任务（如跟进 issue / jira / pr 或长期独立工作流）时才用本工具新建任务。',
   "",
   "把一条控制层 handoff 消息投递到一个 session。两种模式:",
-  "- 传 target_session_id → jump:投递到该既有 session(已关闭会自动 resume),wake_kind 返 resumed / already-active;wake_kind=queued 仅确认已入队，消费和处理结果待核实，请勿重复投递。",
+  "- 传 target_session_id → jump:投递到该既有 session(已关闭会自动 resume),wake_kind 返 resumed / already-active;wake_kind=queued 仅确认已入队，消费和处理结果待核实，请勿重复投递。裸 ID 或 local::ID 由处理这次调用的 Cindy 宿主查找；远程操作界面所在的电脑不决定目标。",
   ...(supportsRemote ? [
     "- 目标在另一台电脑:target_session_id 传 deviceId::sessionId(history 类目 list_sessions 用 device 参数查到的 id 就是这个形式),消息经远程控制通道发给那台电脑上的既有任务,对方显示来自本任务。要求对方电脑在线并已开启远程控制。",
   ] : []),
@@ -189,7 +216,7 @@ const describeSendToSession = (supportsRemote: boolean, supportsShared: boolean)
   `【create 边界】create 依赖当前 session 上下文标明来源，本机还继承配置;未绑定具体 ${BRAND_NAME} session 的 MCP 调用会返 LEAD_NOT_SUPPORTED,skill 应静默回退普通流程。注意:传了 id 但目标不存在会返 NOT_FOUND(绝不自动新建)——只有完全不传 id 才走 create。`,
   "",
   "【失败码语义】",
-  "- NOT_FOUND: 目标 session 不存在。skill 应清掉自己的绑定并回退到新建/普通流程。",
+  "- NOT_FOUND: 未找到目标时，先核对任务 ID 和目标电脑；不要仅凭相近 ID 或标题换目标重发。已保存的绑定不要只因一次 NOT_FOUND 清除；另行确认原任务已不存在后再清除，只有用户或原流程允许时才新建，否则回到普通流程。",
   "- ARCHIVED: 目标 session 已归档。已有恢复授权时，可先用 control/unarchive_sessions（支持 deviceId::sessionId）恢复，再发送新消息；不能自行推翻用户归档意图。",
   "- DELETED: 目标 session 已删除。skill 应清绑定并回退。",
   "- BUSY: 仅 create 模式的罕见兜底(新建 session 意外已有 turn 在跑)。jump 模式撞忙不再返 BUSY,而是入队并成功返回 wake_kind=queued。",
@@ -504,7 +531,12 @@ export function registerSendToSessionTool(
           dispatcherSessionId: ctx.sessionId,
           ...(silent === true ? { silent: true } : {}),
         });
-        if (!remote.ok) return errorPayload(remote.errorCode, remote.message, movedFields(remote.movedTo, failedDelivery(remote.errorCode)));
+        if (!remote.ok) return errorPayload(remote.errorCode, remote.errorCode === "NOT_FOUND" && !remote.movedTo
+          ? `${remote.message}\nThis request targeted computer ${qualified.deviceId}. The message was not sent.`
+          : remote.message, {
+          ...movedFields(remote.movedTo, failedDelivery(remote.errorCode)),
+          ...failedReplyAccessFields(remote, qualified.deviceId),
+        });
         const qualifiedId = remote.movedTo?.targetSessionId ?? `${qualified.deviceId}::${qualified.sessionId}`;
         const targetDeviceId = parseQualifiedSessionId(qualifiedId)?.deviceId;
         return okPayload({
@@ -518,6 +550,7 @@ export function registerSendToSessionTool(
           ...(remote.wakeKind === "queued" ? { note: queuedNote + remoteQueueCheck } : {}),
           target_title: remote.targetTitle,
           target_last_user_send_at: remote.targetLastUserSendAt,
+          ...replyAccessFields(remote, true),
         });
       }
       const result = await deps.sendToSession({
@@ -549,12 +582,15 @@ export function registerSendToSessionTool(
             `${BRAND_NAME} 主进程会话服务尚未就绪。请告知用户稍等几秒后重试。`,
           );
         }
-        return errorPayload(result.errorCode, result.message, {
+        return errorPayload(result.errorCode, target_session_id && result.errorCode === "NOT_FOUND" && !result.movedTo && !result.recoverySessionId
+          ? `${result.message}\nBare task IDs and local:: IDs are resolved by the Cindy host handling this call. The message was not sent.`
+          : result.message, {
           ...(result.recoverySessionId ? {
             target_session_id: result.recoverySessionId,
             ...buildTargetSessionUrl(deps.sessionUrl, result.recoverySessionId),
           } : {}),
           ...movedFields(result.movedTo, failedDelivery(result.errorCode)),
+          ...failedReplyAccessFields(result, device),
         });
       }
 
@@ -612,6 +648,7 @@ export function registerSendToSessionTool(
         ...(result.fastMode !== undefined ? { fast_mode: result.fastMode } : {}),
         ...(result.providerId !== undefined ? { provider_id: result.providerId } : {}),
         ...(result.modelGroup ? { model_group: result.modelGroup } : {}),
+        ...replyAccessFields(result, true),
       });
     },
   });

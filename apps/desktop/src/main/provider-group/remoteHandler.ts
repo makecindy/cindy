@@ -2,6 +2,7 @@ import { PROVIDER_METADATA_TRUST_MS, PROVIDER_RUNNING_TURNS_FIELD, readProviderM
 
 import {
   parseProviderGroupRemoteRequest,
+  isProviderGroupProviderId,
   PROVIDER_GROUP_LOCAL_MEMBER_KEY,
   providerGroupDeviceCount,
   providerGroupSummaryForWire,
@@ -64,7 +65,7 @@ export function decorateProviderListWithGroups(
       delete entry.group;
       delete entry[PROVIDER_RUNNING_TURNS_FIELD];
       if (typeof entry.id !== 'string') return entry;
-      const config = readGroup(entry.id);
+      const config = isProviderGroupProviderId(entry.id) ? readGroup(entry.id) : null;
       if (config) entry.group = providerGroupSummaryForWire(config);
       if (entry.remoteInvocationEnabled !== true) return entry;
       if (running) entry[PROVIDER_RUNNING_TURNS_FIELD] = running.get(entry.id) ?? 0;
@@ -77,7 +78,7 @@ export function sharedProviderGroupSize(
   deps: Pick<ProviderGroupRemoteHandlerDeps, 'readGroup' | 'isRemoteAllowed'>,
   providerId: string,
 ): number | null {
-  if (!deps.isRemoteAllowed(providerId)) return null;
+  if (!isProviderGroupProviderId(providerId) || !deps.isRemoteAllowed(providerId)) return null;
   const count = providerGroupDeviceCount(deps.readGroup(providerId)?.members ?? []);
   return count > 0 ? count : null;
 }

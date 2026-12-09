@@ -234,6 +234,7 @@ export interface QueuedRemoteMessage {
   userName?: string;
   uiLanguage?: string;
   classicalStyle?: string;
+  voiceDictation?: true;
   createOpts: {
     agentKind: 'claude-code' | 'codex' | 'pi';
     workingDir: string;

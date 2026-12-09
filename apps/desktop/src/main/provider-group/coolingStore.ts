@@ -1,7 +1,7 @@
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
-import { isProviderGroupProviderId, PROVIDER_GROUP_STORAGE_MEMBER_CAP } from '../../shared/providerGroup.js';
+import { isProviderGroupProviderId, isLocalProviderGroupId, isLocalProviderGroupMemberKey, PROVIDER_GROUP_STORAGE_MEMBER_CAP } from '../../shared/providerGroup.js';
 import { currentCooling, PROVIDER_GROUP_COOLING_SCOPE_CAP, type ProviderGroupCooling, type ProviderGroupPersistedCooling } from './cooling.js';
 
 interface CoolingFile {
@@ -11,7 +11,8 @@ interface CoolingFile {
 const MEMBER_KEY_PATTERN = /^[A-Za-z0-9_.:-]{1,300}$/;
 const MAX_PROVIDERS = 1024;
 
-function normalize(raw: unknown, validProvider: (providerId: string) => boolean = isProviderGroupProviderId): CoolingFile {
+function normalize(raw: unknown, validProvider: (providerId: string) => boolean = isProviderGroupProviderId,
+  validMember: (providerId: string, memberKey: string) => boolean = (_providerId, key) => MEMBER_KEY_PATTERN.test(key)): CoolingFile {
   const source = (raw as Partial<CoolingFile> | null)?.cooling;
   if (!source || typeof source !== 'object' || Array.isArray(source)) return { cooling: {} };
   const cooling: ProviderGroupPersistedCooling = {};
@@ -21,7 +22,7 @@ function normalize(raw: unknown, validProvider: (providerId: string) => boolean 
     const entries: Record<string, ProviderGroupCooling> = {};
     for (const [memberKey, until] of Object.entries(members as Record<string, unknown>)) {
       if (Object.keys(entries).length >= PROVIDER_GROUP_STORAGE_MEMBER_CAP) break;
-      if (!MEMBER_KEY_PATTERN.test(memberKey)) continue;
+      if (!validMember(providerId, memberKey)) continue;
       if (typeof until === 'number' && Number.isFinite(until) && until > 0) {
         entries[memberKey] = until;
       } else if (until && typeof until === 'object' && !Array.isArray(until)) {
@@ -38,18 +39,18 @@ function normalize(raw: unknown, validProvider: (providerId: string) => boolean 
 }
 
 const log = desktopMakerLogger.child('provider-group');
-function coolingFile(name: string, label: string, validProvider?: (providerId: string) => boolean) {
+function coolingFile(name: string, label: string, validProvider?: (providerId: string) => boolean, validMember?: (providerId: string, key: string) => boolean) {
   return createOverrideSettingsFile<CoolingFile>({
     filePath: () => ownerScopedUserDataPath(name),
     scopeKey: activeOwnerScopeKey,
     defaults: { cooling: {} },
-    normalize: (raw) => normalize(raw, validProvider),
+    normalize: (raw) => normalize(raw, validProvider, validMember),
     log,
     label,
     maxBytes: 1024 * 1024 * PROVIDER_GROUP_COOLING_SCOPE_CAP,
   });
 }
-const store = coolingFile('provider-group-cooling.json', 'provider-group-cooling');
+const store = coolingFile('provider-group-cooling.json', 'provider-group-cooling', isLocalProviderGroupId, isLocalProviderGroupMemberKey);
 const accountStore = coolingFile('subscription-account-cooling.json', 'subscription-account-cooling');
 const PLUGIN_ENGINE_KEY = /^[A-Za-z0-9._-]{1,200}:[a-z][a-z0-9-]{0,31}$/;
 const pluginEngineAccountStore = coolingFile(
@@ -90,7 +91,7 @@ function mergeCooling(
 }
 
 export function writeProviderGroupCooling(cooling: ProviderGroupPersistedCooling): Promise<void> {
-  return store.updateAtomic((current) => normalize({ cooling: mergeCooling(current.value.cooling, cooling) })).then(() => undefined).catch((error: unknown) => {
+  return store.updateAtomic((current) => normalize({ cooling: mergeCooling(current.value.cooling, cooling) }, isLocalProviderGroupId, isLocalProviderGroupMemberKey)).then(() => undefined).catch((error: unknown) => {
     log.warn('provider group: saving cooldowns failed', { error: error instanceof Error ? error.message : String(error) });
   });
 }

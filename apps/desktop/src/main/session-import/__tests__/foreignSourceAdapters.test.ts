@@ -14,7 +14,7 @@ import { antigravityAdapter } from '../sources/antigravity';
 import { claudeAdapter } from '../sources/claude';
 import { clineAdapter, kilocodeAdapter, roocodeAdapter } from '../sources/clineFamily';
 import { codexAdapter } from '../sources/codex';
-import { hasCindyInjection, hasCindyToolCall, isCindyToolName } from '../sources/common';
+import { hasCindyInjection, hasCindyToolCall, isCindyToolName, stripCindyInjection } from '../sources/common';
 import { copilotAdapter } from '../sources/copilot';
 import { cursorAdapter } from '../sources/cursor';
 import { deepseekAdapter } from '../sources/deepseek';
@@ -450,6 +450,8 @@ describe('foreign source adapters', () => {
     expect(hasCindyInjection('[系统]\nCindy context')).toBe(true);
     expect(hasCindyInjection('[From Orca Worker developer (worker_id: w1)]\nfinished')).toBe(true);
     expect(hasCindyInjection('# Maker Memory\n\nYou have a persistent, file-based memory system')).toBe(true);
+    expect(hasCindyInjection('[输入说明] 系统追加的环境说明，不是用户消息，不要回应或复述。\n\n帮我查下天气')).toBe(true);
+    expect(stripCindyInjection('[输入说明] 系统追加的环境说明，不是用户消息，不要回应或复述。\n\n帮我查下天气')).toBe('帮我查下天气');
 
     await put('.pi/agent/sessions/p1.jsonl', [
       { type: 'session', id: 'pi-cindy-1', cwd: project(), timestamp: '2026-12-01T10:00:00Z' },

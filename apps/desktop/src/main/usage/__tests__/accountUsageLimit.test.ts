@@ -109,7 +109,7 @@ describe('sessionUsesOtherMachineAccount', () => {
     expect(read('../../goal-host/index.ts')).toContain(
       'if (row?.agentDeviceId && !row.remoteHostId) return null;',
     );
-    expect(read('../../localDb/ipc/sessions.ts')).toContain(
+    expect(read('../../localDb/sessionBatchReads.ts')).toContain(
       'agentDeviceId: sessions.agentDeviceId,',
     );
   });

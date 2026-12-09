@@ -292,7 +292,7 @@ function hasNestedScrollableAncestorThatCanScrollDown(
 import { UserMessage } from './UserMessage';
 import { AssistantMessage, assistantDisplayContent } from './AssistantMessage';
 import { MessageSourceLabels } from './MessageSourceLabels';
-import { attachBotStartedTasks, BotStartedTasks, collectBotStartedTasks } from './BotStartedTasks';
+import { attachBotStartedTasks, BotStartedTasks, collectBotStartedTasks, collectReplyAccessPrompts } from './BotStartedTasks';
 import { BotMessageTimelineHeader } from './BotMessageTimelineHeader';
 import { AskUserQuestionBubble, toAskQuestionContextMessages } from './AskUserQuestionBubble';
 import {
@@ -1760,8 +1760,10 @@ export function buildRenderItems(
     const slice = originalTurnSlice(lo, hi);
     if (!opts?.suppressStartedTasks) {
       const startedTasks = collectBotStartedTasks(slice);
-      if (startedTasks.length > 0) {
-        items.push({ type: 'bot_started_tasks', key: `started-tasks-${messages[lo].clientId}`, tasks: startedTasks });
+      const replyAccess = collectReplyAccessPrompts(slice);
+      if (startedTasks.length > 0 || replyAccess.length) {
+        items.push({ type: 'bot_started_tasks', key: `started-tasks-${messages[lo].clientId}`, tasks: startedTasks,
+          ...(replyAccess.length ? { replyAccess } : {}) });
       }
     }
     const generatedByPath = new Map<string, GeneratedFileRef>();
@@ -6249,7 +6251,7 @@ export function MessageStream({
                     }
 
                     if (item.type === 'bot_started_tasks') {
-                      const tasks = <BotStartedTasks tasks={item.tasks} hostSessionId={sessionId} />;
+                      const tasks = <BotStartedTasks tasks={item.tasks} replyAccess={item.replyAccess} hostSessionId={sessionId} />;
                       return botReplyColumnSpacer
                         ? withAssistantAvatar(botReplyColumnSpacer, tasks, item.key)
                         : <div key={item.key} data-render-item-key={item.key}>{tasks}</div>;
@@ -6786,11 +6788,13 @@ const MessageItem = memo(function MessageItem({
             failedSamplingAttempt={message.failedSamplingAttempt}
             ghostReplyPending={message.ghostReplyPending}
             simplifiedBotConversation={simplifiedBotConversation}
-            botLearning={message.botLearning}
+            botLearning={simplifiedBotConversation || sessionSource !== 'bot' ? message.botLearning : undefined}
+            memoryReads={simplifiedBotConversation || sessionSource !== 'bot' ? message.memoryReads : undefined}
             botStarterOptions={message.botStarterOptions}
             starterOptionsLocked={starterOptionsLocked}
             botTaskResults={message.turnCompleted === true ? message.botTaskResults : undefined}
             botStartedTasks={message.botStartedTasks}
+            replyAccess={message.replyAccess}
           />
         </>,
       );
