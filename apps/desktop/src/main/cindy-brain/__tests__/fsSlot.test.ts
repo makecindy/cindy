@@ -191,6 +191,57 @@ describe('GhostFsSlot', () => {
     expect(await slot.handleFsRequest(GHOST_ID, { root: 'data', op: 'write', path: 'new.txt', content: 'new epoch' })).toMatchObject({ ok: true });
   });
 
+  it.each(['session-ask', 'session-auto', 'realpath-ask', 'realpath-auto', 'lstat-ask', 'lstat-auto',
+    'review-allow', 'review-block', 'review-ask', 'review-reject'] as const)(
+    'retirement before confirmation at %s prevents late prompts and drains the request', async point => {
+      const reached = deferredSignal(), release = deferredSignal();
+      const pause = async () => { reached.resolve(); await release.promise; };
+      const reviewAction = vi.fn(async () => {
+        if (point.startsWith('review-')) await pause();
+        if (point === 'review-reject') throw new Error('review unavailable');
+        return { verdict: point === 'review-allow' ? 'allow' as const : point === 'review-block' ? 'block' as const : 'ask' as const };
+      });
+      const { deps } = makeHarness(dataRoot, { session: { workingDir: workdir,
+        permissionMode: point.endsWith('-ask') && !point.startsWith('review-') ? 'ask' : 'auto',
+        planModeEnabled: false, remoteHostId: null, reviewAction } });
+      const broadcast = vi.fn();
+      const bridge = new GhostGrantConfirmBridge({ broadcast });
+      const gate = new PluginRetirement({ identity: () => ({ owner: 'anonymous', revision: 'r1' }),
+        invalidate: id => bridge.invalidate(id), revoke: async () => {} });
+      const slot = new GhostFsSlot({ ...deps, beginOperation: id => gate.begin(id),
+        getSessionSnapshot: async (...args) => {
+          if (point.startsWith('session-')) await pause();
+          return deps.getSessionSnapshot(...args);
+        },
+        requestWriteConfirm: (id, payload) => {
+          const result = bridge.request(id, payload);
+          bridge.resolve(bridge.pendingSnapshots()[0]!.request.requestId, { confirmed: true });
+          return result;
+        } });
+      const realpath = fs.promises.realpath, lstat = fs.promises.lstat;
+      const target = path.join(await realpath(workdir), 'late.txt');
+      await fs.promises.writeFile(target, 'unchanged');
+      if (point.startsWith('realpath-')) vi.spyOn(fs.promises, 'realpath').mockImplementation(async (...args) => {
+        if (String(args[0]) === workdir) await pause();
+        return realpath(...args);
+      });
+      if (point.startsWith('lstat-')) vi.spyOn(fs.promises, 'lstat').mockImplementation(async (...args) => {
+        if (String(args[0]) === target) await pause();
+        return lstat(...args);
+      });
+      const pending = slot.handleFsRequest(GHOST_ID, { root: 'workdir', op: 'write', callId: 'call-1', path: 'late.txt', content: 'stale' });
+      await reached.promise;
+      const retired = gate.retire(GHOST_ID);
+      release.resolve();
+      expect(await pending).toMatchObject({ ok: false, message: 'PLUGIN_LIFECYCLE_INVALIDATED' });
+      await retired;
+      expect(broadcast).not.toHaveBeenCalled();
+      expect(reviewAction).toHaveBeenCalledTimes(point.startsWith('review-') ? 1 : 0);
+      expect(await fs.promises.readFile(target, 'utf8')).toBe('unchanged');
+      expect(slot.hasInFlightRequests(GHOST_ID)).toBe(false);
+      expect(gate.admit(GHOST_ID)).toBeNull();
+    });
+
   it('instance invalidation drains a real pending write grant without recording a user denial', async () => {
     const asked = deferredSignal();
     const broadcast = vi.fn((_channel: string, _payload: unknown) => asked.resolve());

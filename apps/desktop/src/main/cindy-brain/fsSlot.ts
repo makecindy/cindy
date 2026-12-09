@@ -736,6 +736,17 @@ export class GhostFsSlot {
     }
     if (!session || !info.sessionId) return fail('本次调用无会话上下文,无法定位工作目录');
 
+    const stillHasLiveAgentWorkdirAuthorization = (): boolean => {
+      if (!pageCurrent() || session?.isCurrent?.() === false) return false;
+      const inFlight = this.deps.inFlightCallInfo(callId);
+      return inFlight?.ghostId === ghostId
+        && inFlight.channel === 'session'
+        && inFlight.sessionInstanceId === sessionInstanceId
+        && inFlight.sessionId === info.sessionId;
+    };
+    if (!stillHasLiveAgentWorkdirAuthorization()) {
+      return fail('调用已交卷或已过期,工作目录写盘授权已失效');
+    }
     let verdict = workdirWriteVerdict(session.permissionMode, session.planModeEnabled);
     if (verdict === 'deny') {
       return fail('当前会话处于计划/只读模式,不允许写工作目录');
@@ -750,7 +761,7 @@ export class GhostFsSlot {
       } catch {
         decision = { verdict: 'ask', unavailable: true };
       }
-      if (session.isCurrent?.() === false) return fail('调用已交卷或已过期,工作目录写盘授权已失效');
+      if (!stillHasLiveAgentWorkdirAuthorization()) return fail('调用已交卷或已过期,工作目录写盘授权已失效');
       if (decision.verdict === 'block') return fail(decision.reason ?? 'Automatic review denied this file write.');
       verdict = decision.verdict === 'allow' ? 'allow' : 'confirm';
     }
@@ -778,14 +789,6 @@ export class GhostFsSlot {
       }
     }
 
-    const stillHasLiveAgentWorkdirAuthorization = (): boolean => {
-      if (!pageCurrent() || session?.isCurrent?.() === false) return false;
-      const inFlight = this.deps.inFlightCallInfo(callId);
-      return inFlight?.ghostId === ghostId
-        && inFlight.channel === 'session'
-        && inFlight.sessionInstanceId === sessionInstanceId
-        && inFlight.sessionId === info.sessionId;
-    };
     if (!stillHasLiveAgentWorkdirAuthorization()) {
       return fail('调用已交卷或已过期,工作目录写盘授权已失效');
     }

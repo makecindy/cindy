@@ -27,7 +27,7 @@ describe('instance retirement', () => {
     old.release();
     await f.gate.retire('anonymous');
     f.revision('r2');
-    const getGhost = () => ({ ...ghost, manifest: { ...ghost.manifest, form: true } });
+    const getGhost = (): InstalledGhost => ({ ...ghost, manifest: { ...ghost.manifest, form: true } });
     const beginOperation = (id: string) => f.gate.begin(id);
     if (kind === 'confirm') {
       const slot = new GhostConfirmSlot({ getGhost, beginOperation, showConfirm: async () => true });
