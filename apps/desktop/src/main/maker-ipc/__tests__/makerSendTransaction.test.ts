@@ -659,6 +659,44 @@ it('does not dispatch a buddy projection after capability discovery outlives its
   expect(current.send).not.toHaveBeenCalled();
 });
 
+it('uses dynamic readSendToSessionHint with initiatorSessionId for ACP direct sends with source origin', async () => {
+  const { deps, session } = createDeps();
+  let helperEnabled = true;
+  const readHint = vi.fn(async () => (helperEnabled ? { agentKind: 'acp' as const, supportsRemote: false } : undefined));
+  Object.assign(session, {
+    agentKind: 'acp',
+    sendToSessionInitiatorId: 'initiator-1',
+    sendToSessionHint: undefined,
+    readSendToSessionHint: readHint,
+  });
+  const transaction = createMakerSendTransaction(deps);
+
+  await transaction.sendToAgentAccepted(session.id, 'Please inspect logs', undefined, {
+    persistUserMessage: {
+      clientId: 'c-1',
+      content: 'Please inspect logs',
+      origin: { kind: 'session', senderSessionId: 'initiator-1', senderLabel: 'Lead' },
+    },
+  });
+  expect(readHint).toHaveBeenCalledTimes(1);
+  expect(JSON.stringify(vi.mocked(session.send).mock.calls[0]![0])).toContain(
+    '发起方能在派出任务一览里看到你的状态，进度不用发回。',
+  );
+
+  helperEnabled = false;
+  await transaction.sendToAgentAccepted(session.id, 'Second check', undefined, {
+    persistUserMessage: {
+      clientId: 'c-2',
+      content: 'Second check',
+      origin: { kind: 'session', senderSessionId: 'initiator-1', senderLabel: 'Lead' },
+    },
+  });
+  expect(readHint).toHaveBeenCalledTimes(2);
+  expect(JSON.stringify(vi.mocked(session.send).mock.calls[1]![0])).not.toContain(
+    '发起方能在派出任务一览里看到你的状态，进度不用发回。',
+  );
+});
+
 it.each([
   { kind: 'pi', recipients: 1 }, { kind: 'pi', recipients: 2 }, { kind: 'pi', recipients: 0 },
   { kind: 'acp', recipients: 1 }, { kind: 'acp', recipients: 2 }, { kind: 'acp', recipients: 0 },
@@ -6462,7 +6500,8 @@ describe('session-agent-switch handoff injection', () => {
     },
   );
 
-  it('recovers the original failed input by picking its source and dispatches a verified target once', async () => {
+  it.each(['local', 'owner'] as const)('recovers the original failed input after selection from %s and dispatches a verified target once', async origin => {
+    const { runDeviceLinkInvokeContext } = await import('../../device-link/invoke-context');
     const { createHandleSetModel } = await import('../sessionRuntimeSelectionApply');
     const { createSelectSameAgentModel } = await import('../sessionRuntimeSelectionLanding');
     const { createSharedTaskSettingGuard } = await import('../sharedTaskSetting');
@@ -6506,6 +6545,7 @@ describe('session-agent-switch handoff injection', () => {
         closeSession: vi.fn(async () => { live = undefined; }),
       },
       agentSwitchPending: pending, agentSwitchDeps: {}, log,
+      markRemoteSettingPersistedInsideHandler: vi.fn(),
       assertReviewSettingsUnlocked: vi.fn(), assertModelRouteUsable: vi.fn(),
       captureSharedTaskSettingGuard: () => createSharedTaskSettingGuard(undefined, id, { admitted: false }),
       getSessionDbAgentKind: () => 'pi', isSessionInTurn: () => false, getCodexProxyAuthInjectionState: () => null,
@@ -6525,9 +6565,14 @@ describe('session-agent-switch handoff injection', () => {
       selectSameAgentModel: createSelectSameAgentModel({ applySessionRuntimeSelection: (id, model, provider, selection, options) =>
         selector(id, model, provider, undefined, selection, options) }),
     } as unknown as MakerSessionAgentSwitchHandlerDeps;
-    const pick = (model: string, providerId: string) => performSessionAgentSwitch(switchDeps, {
-      sessionId: id, model, providerId, targetAgentKind: 'pi', effort: 'high', fastMode: false,
-    });
+    const pick = (model: string, providerId: string) => {
+      const select = () => performSessionAgentSwitch(switchDeps, {
+        sessionId: id, model, providerId, targetAgentKind: 'pi', effort: 'high', fastMode: false,
+      });
+      return origin === 'owner'
+        ? runDeviceLinkInvokeContext({ controllerDeviceId: 'phone', channel: 'maker:switch-agent' }, select)
+        : select();
+    };
     const { deps } = createDeps({
       getSession: () => live,
       bootstrapSession: vi.fn(async () => {
@@ -6545,6 +6590,7 @@ describe('session-agent-switch handoff injection', () => {
     setSessionProvider(id, row.providerId);
     try {
       await pick('next', 'target');
+      expect(pending.get(id)?.deviceLinkModelSelectionOrigin).toBe(origin === 'owner' ? 'owner' : undefined);
       await expect(send('failed input')).rejects.toHaveProperty('code', 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN');
       const previewsAfterFirstFailure = runtime.previewModelSwitch.mock.calls.length;
       await expect(send('failed input')).rejects.toHaveProperty('code', 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN');

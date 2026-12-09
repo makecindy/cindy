@@ -114,6 +114,9 @@
     },
     "openDashboard": "DeepSeek 사용량 페이지 열기",
     "deepSeek": {
+      "refresh": "잔액 새로고침",
+      "lastSuccessfulRead": "마지막으로 조회한 시간: {{time}}",
+      "refreshFailed": "새로고침에 실패했습니다. 이전 잔액을 표시합니다.",
       "balanceLine": "잔액 {{total}} (충전 {{toppedUp}} / 무료 지급 {{granted}})",
       "chipBalance": "잔액 {{balance}}",
       "unavailable": "이 DeepSeek 계정은 현재 사용할 수 없습니다. 사용량 페이지에서 계정을 확인하세요."
@@ -260,7 +263,8 @@
     "uploaded": "로그를 업로드했습니다. 업로드 번호: {{code}}. 문제를 신고할 때 이 번호를 함께 보내세요.",
     "close": "닫기",
     "uploadDescription": "문제를 신고할 때 업로드 번호를 함께 보내세요.",
-    "uploadDetails": "업로드 항목 보기"
+    "uploadDetails": "업로드 항목 보기",
+    "openOfficialGroup": "공식 커뮤니티 열기"
   },
   "taskMove": {
     "sourceProjects": "작업이 있는 컴퓨터의 프로젝트",
@@ -443,7 +447,7 @@
     "title": "세션 공유",
     "hostLimit": "공유 중인 작업 수가 현재 한도에 도달했습니다. 한도 미만이 될 때까지 공유 작업을 종료한 후 다시 시도하세요.",
     "joinLimit": "참여 중인 공유 작업 수가 현재 한도에 도달했습니다. 한도 미만이 될 때까지 공유 작업에서 나간 후 다시 시도하세요.",
-    "guestLimit": "이 공유 작업에는 이미 게스트가 2명 있어 참여할 수 없습니다.",
+    "guestLimit": "이 공유 작업의 게스트 수가 현재 한도에 도달하여 참여할 수 없습니다.",
     "invitationUnavailable": "초대 링크가 유효하지 않거나 만료되었습니다. 호스트에게 새 링크를 요청하세요.",
     "invitationRenew": "이 초대 링크로는 다시 참여할 수 없습니다. 호스트에게 새 링크를 요청하세요.",
     "unavailable": "공유가 종료되었거나 접근 권한이 없습니다. 호스트에게 새 초대 링크를 요청하세요.",
@@ -464,7 +468,7 @@
     "offlineAutoClose": "호스트 컴퓨터가 계속 오프라인 상태이면 공유가 자동으로 종료됩니다.",
     "inviteBoxHint": "동료에게 링크를 보내면 클릭하여 참여할 수 있습니다. Cindy의 ‘공유 세션 참여’에 링크를 붙여 넣어 참여할 수도 있습니다.",
     "invitationMessage": "“{{title}}”에 초대합니다\n{{link}}\n링크를 열어 참여하세요. Cindy가 열리지 않으면 Cindy에서 ‘공유 세션 참여’를 선택하고 이 링크를 붙여 넣으세요.",
-    "membersWithLimit": "멤버 · {{count}}명 (최대 게스트 2명)",
+    "members": "멤버 · {{count}}명",
     "me": "나",
     "thisDevice": "이 컴퓨터",
     "roleHost": "호스트",
@@ -2783,10 +2787,10 @@
       "macRestartNote": "macOS에서는 변경 사항을 적용하려면 앱을 다시 시작해야 합니다.",
       "awayGuard": {
         "label": "잠금 대신 프라이버시 화면 사용",
-        "hint": "켜져 있는 동안 이 컴퓨터는 화면을 자동으로 끄거나 잠그지 않습니다. 자리를 비운 동안 프라이버시 화면이 화면을 가려 AI가 뒤에서 언제든 작업할 수 있습니다. 키를 누르거나 클릭하면 바로 잠기며, Touch ID나 암호로 잠금을 해제합니다. 원격 제어가 끝난 뒤에도 프라이버시 화면으로 이 컴퓨터를 보호합니다.",
+        "hint": "시스템이 더 이상 화면을 자동으로 끄거나 잠그지 않습니다. 자리를 비우면 프라이버시 화면이 가리고 AI는 계속 작업합니다. 키를 누르거나 클릭하면 잠깁니다.",
         "permission": "누군가 이 Mac을 건드릴 때 즉시 잠그려면 '시스템 설정 > 개인정보 보호 및 보안 > 손쉬운 사용'에서 Cindy를 허용하세요. 허용하기 전에는 평소처럼 화면이 꺼지고 잠깁니다.",
         "preview": "지금 사용해 보기",
-        "previewStarting": "프라이버시 화면을 준비하고 있습니다. 마우스와 키보드에서 손을 떼세요. 화면이 가려지면 키를 눌러 잠금을 테스트하세요.",
+        "previewStarting": "프라이버시 화면을 여는 중입니다. 화면이 가려지면 아무 키나 눌러 잠금을 테스트하세요.",
         "previewUnavailable": "프라이버시 화면을 켜지 못했습니다. 컴퓨터 화면이 여전히 보일 수 있습니다.",
         "delay": {
           "30": "30초",
@@ -2795,13 +2799,22 @@
           "300": "5분",
           "label": "프라이버시 화면 표시까지의 시간",
           "hint": "키보드와 마우스를 이 시간만큼 건드리지 않으면 프라이버시 화면을 표시합니다. 기본값은 시스템의 화면 끄기 시간입니다.",
-          "system": "시스템"
+          "system": "화면 끄기 시간"
         },
-        "hintWindows": "켜져 있는 동안 이 컴퓨터는 화면을 자동으로 끄거나 잠그지 않습니다. 자리를 비운 동안 프라이버시 화면이 화면을 가려 AI가 뒤에서 언제든 작업할 수 있습니다. 키를 누르거나 클릭하면 바로 잠기며, Windows Hello나 암호로 잠금을 해제합니다. 원격 제어가 끝난 뒤에도 프라이버시 화면으로 이 컴퓨터를 보호합니다.",
-        "hintLinux": "켜져 있는 동안 이 컴퓨터는 화면을 자동으로 끄거나 잠그지 않습니다. 자리를 비운 동안 프라이버시 화면이 화면을 가려 AI가 뒤에서 언제든 작업할 수 있습니다. 키를 누르거나 클릭하면 바로 잠기며, 암호로 잠금을 해제합니다. 원격 제어가 끝난 뒤에도 프라이버시 화면으로 이 컴퓨터를 보호합니다.",
+        "hintWindows": "시스템이 더 이상 화면을 자동으로 끄거나 잠그지 않습니다. 자리를 비우면 프라이버시 화면이 가리고 AI는 계속 작업합니다. 키를 누르거나 클릭하면 잠깁니다.",
+        "hintLinux": "시스템이 더 이상 화면을 자동으로 끄거나 잠그지 않습니다. 자리를 비우면 프라이버시 화면이 가리고 AI는 계속 작업합니다. 키를 누르거나 클릭하면 잠깁니다.",
         "permissionMissing": "프라이버시 화면이 꺼져 있습니다. 키를 누르거나 클릭하면 Mac을 잠글 수 있도록 Cindy에 권한을 부여해야 합니다.",
         "checkFailed": "이 컴퓨터에서 프라이버시 화면 권한을 확인할 수 없습니다.",
-        "saveFailed": "프라이버시 화면 설정을 저장하지 못했습니다."
+        "saveFailed": "프라이버시 화면 설정을 저장하지 못했습니다.",
+        "shortcut": {
+          "label": "프라이버시 화면 단축키",
+          "hint": "Touch ID 버튼이나 ⌃⌘Q를 눌러도 먼저 프라이버시 화면이 열립니다. 한 번 더 누르면 잠깁니다.",
+          "change": "변경",
+          "set": "단축키 설정",
+          "permissionMissing": "프라이버시 화면을 쓰려면 손쉬운 사용 권한이 필요합니다.",
+          "grant": "권한 허용",
+          "inactive": "‘잠금 대신 프라이버시 화면 사용’이 켜져 있을 때 작동합니다."
+        }
       }
     },
     "agentIsland": {
@@ -3098,7 +3111,10 @@
       "panelAriaLabel": "도움말 어시스턴트 패널",
       "newSession": "새 세션",
       "threadEmptyTitle": "무엇이든 물어보세요",
-      "threadEmptyHint": "하고 싶은 일을 알려주세요. 이어서 질문해도 됩니다."
+      "threadEmptyHint": "하고 싶은 일을 알려주세요. 이어서 질문해도 됩니다.",
+      "communityTitle": "Cindy 공식 커뮤니티",
+      "communityDescription": "Cindy 공식 그룹 채팅에 참여해 팀 및 다른 사용자와 문제를 제보하고 제안과 활용 팁을 나눠보세요.",
+      "joinCommunity": "그룹 참여"
     },
     "about": {
       "title": "정보",
@@ -3411,7 +3427,21 @@
       "autoUpdateWindowDescriptionWithTimezone": "로컬 시간({{timeZone}}) 기준으로 지정 시간대 내 유휴 상태이며 실행 중인 작업이 없을 때만 자동 업데이트합니다.",
       "autoUpdateWindowAnytime": "시간 제한 없음 (유휴 시 업데이트)",
       "autoUpdateWindowDailyRange": "매일 {{range}}",
-      "autoUpdateWindowSavedToast": "자동 업데이트 시간대가 저장되었습니다"
+      "autoUpdateWindowSavedToast": "자동 업데이트 시간대가 저장되었습니다",
+      "scheduledRelaunchConfirm": "켜기",
+      "scheduledRelaunchLabel": "정해진 시간에 업데이트 강제 설치",
+      "scheduledRelaunchDescription": "설정한 시간에 다운로드된 업데이트가 있으면 1분 전에 알린 뒤 재시작해 설치합니다. 유휴 상태나 작업 완료를 기다리지 않습니다.",
+      "scheduledRelaunchEnabledToast": "업데이트 강제 설치 예약을 켰습니다",
+      "scheduledRelaunchDisabledToast": "업데이트 강제 설치 예약을 껐습니다",
+      "scheduledRelaunchConfirmTitle": "정해진 시간에 업데이트를 강제로 설치할까요?",
+      "scheduledRelaunchConfirmDescription": "켜면 설정한 시간(기본값: 매일 {{time}}, 변경 가능)에 다운로드된 업데이트가 있을 경우, 컴퓨터를 사용 중이거나 작업이 실행 중이어도 {{appName}}가 1분 전에 알린 뒤 재시작해 설치합니다. 알림에서 오늘은 건너뛸 수 있습니다. 실행 중인 작업은 재시작 후 자동으로 이어지지만, 백그라운드 명령과 생성 중인 콘텐츠 등은 중단됩니다. 이 옵션은 이 컴퓨터의 설정에서만 끌 수 있습니다.",
+      "scheduledRelaunchTimeLabel": "설치 시간",
+      "scheduledRelaunchTimeSavedToast": "설치 시간을 저장했습니다",
+      "scheduledRelaunchDaysLabel": "반복",
+      "scheduledRelaunchDaysDescription": "하루 이상 선택하세요.",
+      "scheduledRelaunchDaysSavedToast": "반복 요일을 저장했습니다",
+      "scheduledRelaunchTimeDescription": "이 컴퓨터의 시간을 기준으로 합니다. 하루 이상 선택하세요. 절전 모드 등으로 시간을 놓치면 다음 선택한 요일까지 기다립니다.",
+      "scheduledRelaunchTimeDescriptionWithTimezone": "이 컴퓨터의 시간({{timeZone}})을 기준으로 합니다. 하루 이상 선택하세요. 절전 모드 등으로 시간을 놓치면 다음 선택한 요일까지 기다립니다."
     },
     "apiKey": {
       "showKey": "키 표시",
@@ -6344,6 +6374,7 @@
     },
     "chatEmbedding": {
       "cell": {
+        "runtimeUnavailable": "이 모드에서는 대화 의미 색인을 만들 수 없습니다. 설정은 유지됩니다.",
         "label": "채팅 기록 의미 색인 활성화",
         "description": "새 메시지와 의미 검색 쿼리는 벡터 생성을 위해 벡터 모델(voyage-4)로 전송됩니다. 메시지 벡터는 로컬 색인에 저장됩니다. 활성화 후 생성된 메시지만 색인되며 기존 채팅 기록은 소급하여 색인되지 않습니다."
       },
@@ -8127,7 +8158,6 @@
       "allowControl": "동일 계정 기기의 이 컴퓨터 제어 허용",
       "allowControlHint": "켜면 같은 계정으로 로그인한 다른 기기가 매번 승인 없이 이 컴퓨터를 제어할 수 있습니다. 제어 중에는 상태 표시가 나타나며 언제든지 연결을 끊을 수 있습니다.",
       "keepAwake": "컴퓨터 절전 방지",
-      "keepAwakeHint": "켜면 이 컴퓨터가 절전 모드로 전환되지 않아 백그라운드 Agent와 예약 작업이 계속 실행됩니다(디스플레이 끄기나 화면 잠금은 가능합니다).",
       "linkStatus": {
         "stopped": "연결 안 됨",
         "connecting": "연결 중…",
@@ -8216,7 +8246,6 @@
         "cindy": "Cindy",
         "cindyFriend": "Cindy Friend"
       },
-      "keepAwakeIncluded": "프라이버시 화면에 포함됨: 컴퓨터가 잠자기 상태로 전환되지 않습니다.",
       "localNetwork": {
         "label": "로컬 네트워크",
         "deniedHint": "이 권한이 없으면 같은 네트워크의 컴퓨터와 휴대폰이 이 컴퓨터에 직접 연결할 수 없고 릴레이를 거쳐야 해서 느려집니다.",
@@ -8301,7 +8330,7 @@
         }
       },
       "remotePowerControl": "원격 절전 및 재시작 허용",
-      "remotePowerControlHint": "실수로 전원이 꺼지는 것을 방지하기 위해 기본적으로 꺼져 있습니다. 켜면 같은 계정의 다른 기기가 확인 후 이 컴퓨터의 절전 또는 재시작을 요청할 수 있습니다. Wake-on-LAN은 이 설정 없이도 작동합니다.",
+      "remotePowerControlHint": "같은 계정의 다른 기기가 확인 후 이 컴퓨터를 절전 또는 재시작할 수 있습니다. Wake-on-LAN에는 필요하지 않습니다.",
       "wol": {
         "wakeButton": "원격 깨우기",
         "wakeAria": "LAN으로 {{name}} 깨우기",
@@ -9013,7 +9042,7 @@
       "items": {
         "away-guard": {
           "label": "프라이버시 화면 열기",
-          "description": "3초 후 화면을 가리고 자리를 비운 동안 작업을 계속합니다. 이 Mac에서 입력하면 화면이 잠깁니다. macOS 14 이상이 필요합니다."
+          "description": "즉시 모든 화면을 가립니다. AI는 계속 작업하며, 키를 누르거나 클릭하면 Mac이 잠깁니다."
         },
         "region-screenshot": {
           "label": "스크린샷",
@@ -11425,7 +11454,17 @@
       }
     },
     "awayFromComputer": {
-      "title": "자리를 비울 때"
+      "title": "자리를 비울 때",
+      "mode": {
+        "system": {
+          "label": "시스템 설정 따르기",
+          "hint": "화면 끄기, 잠금, 절전은 시스템 설정을 따릅니다. 절전 중에는 AI 작업이 멈춥니다."
+        },
+        "awake": {
+          "label": "화면 끄고 절전 안 함",
+          "hint": "컴퓨터가 절전 모드로 전환되지 않아 AI가 백그라운드에서 계속 실행됩니다. 화면은 꺼지고 잠기며, 잠긴 동안 AI는 화면을 조작할 수 없습니다."
+        }
+      }
     },
     "navigation": {
       "unavailable": "대상 컴퓨터의 설정을 열 수 없습니다. 온라인 상태이고 원격 제어가 허용되어 있는지 확인하세요. 이전 버전이라면 Cindy를 업데이트하세요."
@@ -12318,6 +12357,7 @@
         "hook-generation": "자동화 스크립트",
         "automation-verification": "가져오기 검증",
         "plugin-text": "플러그인 텍스트",
+        "decisions": "의사결정 모델",
         "voice-dialogue": "음성 대화",
         "voice-exit": "음성 종료 판단",
         "voice-refinement": "음성 텍스트 다듬기",
@@ -13213,6 +13253,12 @@
       "enableDescription": "업데이트 다운로드가 끝난 뒤 이 컴퓨터가 10분 동안 유휴 상태이고 실행 중인 작업이 없으면 {{appName}}이(가) 자동으로 다시 시작해 설치합니다.",
       "disableDescription": "다운로드된 업데이트는 직접 다시 시작할 때까지 설치되지 않습니다.",
       "settingsHint": "\"설정 → 정보\"에서 언제든지 변경할 수 있습니다."
+    },
+    "scheduledRelaunch": {
+      "title": "업데이트 설치를 위해 재시작합니다",
+      "message": "{{appName}}가 1분 후 재시작해 업데이트를 설치합니다. 실행 중인 작업은 재시작 후 자동으로 이어집니다.",
+      "restartNow": "지금 재시작",
+      "skipToday": "오늘은 건너뛰기"
     }
   },
   "sidebar": {
@@ -13814,7 +13860,7 @@
         "hours": "대신 답장 시간",
         "ownerOnly": "이 설정은 나만 보고 바꿀 수 있어요."
       },
-      "migrationPending": "이전 기록 일부가 아직 업로드되지 않았습니다. 자동으로 다시 시도하며 채팅은 계속 사용할 수 있습니다.",
+      "migrationPending": "이전 기록 일부를 동기화하고 있으며 자동으로 다시 시도합니다.\n이 그룹에서는 계속 대화할 수 있어요.",
       "memberSeparator": ", ",
       "ownerOf": "{{name}}와 함께",
       "elapsed": {
@@ -13931,7 +13977,15 @@
         "placeholderQueueRunning": "보내는 말은 지금 말하고 있는 {{name}} 님에게 전달됩니다…",
         "tooManyAttachments": "첨부 파일이 너무 많습니다. 메시지 하나에 최대 {{max}}개까지 보낼 수 있습니다",
         "attachmentsFailed": "첨부 파일을 보내지 못했습니다. 파일이 아직 있는지 확인하거나, 제거한 후 다시 시도하세요",
-        "folderNotSupported": "폴더는 첨부할 수 없습니다. 폴더 안의 파일을 선택하세요"
+        "folderNotSupported": "폴더는 첨부할 수 없습니다. 폴더 안의 파일을 선택하세요",
+        "topicPlaceholder": "새 토픽 작성…",
+        "topicTitlePlaceholder": "토픽 제목 (선택)",
+        "topicTitleLabel": "토픽 제목",
+        "addTopicTitle": "토픽 제목 추가",
+        "removeTopicTitle": "토픽 제목 제거",
+        "topicPostManagersOnly": "그룹 소유자와 관리자만 새 토픽을 작성할 수 있습니다. 기존 토픽을 열어 대화에 참여할 수 있습니다.",
+        "newTopic": "새 토픽",
+        "closeNewTopic": "작성창 닫기"
       },
       "outbox": {
         "sending": "전송 중…",
@@ -13969,7 +14023,11 @@
         "planDone_one": "{{count}}단계를 모두 마쳤습니다",
         "planDone_other": "{{count}}단계를 모두 마쳤습니다",
         "planDoneGeneric": "역할 분담을 마쳤습니다",
-        "endTalk": "끝내기"
+        "endTalk": "끝내기",
+        "deleteMessage": "삭제",
+        "deleteMessageTitle": "이 메시지를 삭제할까요?",
+        "deleteMessageHint": "그룹의 모든 멤버에게서 이 메시지가 삭제됩니다.",
+        "deleteMessageFailed": "메시지를 삭제하지 못했습니다."
       },
       "notice": {
         "memberJoined": "{{name}} 님이 그룹에 참여했습니다",
@@ -14012,15 +14070,15 @@
           "copied": "복사됨"
         },
         "capability": {
-          "GROUP_AUTHORIZATION_REQUIRED": "{{name}}의 도구가 실행되지 않았습니다. 그룹 권한이 만료되었거나 이 작업을 허용하지 않습니다. 동반자 소유자가 이 그룹에서 다시 요청해 주세요.",
-          "GROUP_AUTHORIZATION_UNAVAILABLE": "{{name}}의 그룹 권한을 확인할 수 없어 도구가 실행되지 않았습니다. 연결이 복구되면 다시 시도해 주세요.",
-          "ATTACHMENTS_UNAVAILABLE": "다운로드 실패 또는 첨부 개수 제한으로 일부 첨부 파일이 {{name}}에게 전달되지 않았습니다. 이번 요청에 필요한 파일을 다시 보내 주세요.",
-          "ATTACHMENTS_DOWNLOAD_FAILED": "다운로드 실패로 일부 첨부 파일이 {{name}}에게 전달되지 않았습니다. 이번 요청에 필요한 파일을 다시 보내 주세요.",
-          "ATTACHMENTS_LIMIT_REACHED": "첨부 개수 제한으로 일부 첨부 파일이 {{name}}에게 전달되지 않았습니다. 이번 요청에 필요한 파일을 다시 보내 주세요.",
-          "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "다운로드 실패 및 첨부 개수 제한으로 일부 첨부 파일이 {{name}}에게 전달되지 않았습니다. 이번 요청에 필요한 파일을 다시 보내 주세요.",
-          "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}님, Cindy가 대신 일하게 하려면 내 Cindy를 연결하세요(지금 온라인인 Cindy가 없습니다).",
-          "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}}님, 이 요청을 계속하려면 이 그룹에서 사용할 컴퓨터를 선택하세요.",
-          "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}}님이 이 그룹에서 선택한 컴퓨터가 오프라인입니다.",
+          "GROUP_AUTHORIZATION_REQUIRED": "{{name}}의 작업을 실행하지 못했어요. 그룹 권한이 만료되었거나 허용되지 않았어요.\n동반자 소유자가 이 그룹에서 다시 요청해 주세요.",
+          "GROUP_AUTHORIZATION_UNAVAILABLE": "{{name}}의 그룹 권한을 확인할 수 없어 작업이 실행되지 않았어요.\n연결이 복구된 뒤 다시 시도해 주세요.",
+          "ATTACHMENTS_UNAVAILABLE": "다운로드 실패 또는 첨부 개수 제한으로 일부 파일이 {{name}}에게 전달되지 않았어요.\n필요한 첨부 파일을 다시 보내 주세요.",
+          "ATTACHMENTS_DOWNLOAD_FAILED": "일부 첨부 파일 다운로드에 실패해 {{name}}에게 전달되지 않았어요.\n필요한 첨부 파일을 다시 보내 주세요.",
+          "ATTACHMENTS_LIMIT_REACHED": "첨부 개수 제한을 넘어 일부 파일이 {{name}}에게 전달되지 않았어요.\n나누어서 다시 보내 주세요.",
+          "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "일부 파일은 다운로드에 실패했고 일부는 개수 제한을 넘어 {{name}}에게 전달되지 않았어요.\n나누어서 다시 보내 주세요.",
+          "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}의 컴퓨터에 온라인 상태인 Cindy가 없어요.\n컴퓨터에서 Cindy를 열어 연결한 뒤 다시 시도해 주세요.",
+          "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}}이(가) 이 그룹에서 사용할 컴퓨터를 아직 선택하지 않았어요.\n컴퓨터를 선택하면 이 요청이 자동으로 이어집니다.",
+          "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}}이(가) 이 그룹에 선택한 컴퓨터가 오프라인이에요.\n해당 컴퓨터의 Cindy를 온라인으로 전환하거나 다른 컴퓨터를 선택해 주세요.",
           "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}}님은 이번에 답할 수 없습니다. 현재 모델은 프로젝트 읽기 전용 접근을 지원하지 않습니다. 동반자 소유자가 이 그룹에서 자기 컴퓨터의 Codex, Claude Code 또는 Pi 모델로 바꿔 주세요."
         }
       },
@@ -14099,7 +14157,11 @@
         "lastOwner": "나가기 전에 소유권을 이전하거나 그룹을 해산하세요.",
         "allBotsMentionDisabled": "그룹 소유자가 모든 동반자 멘션을 켜지 않았습니다.",
         "allHumansMentionForbidden": "그룹 소유자와 관리자만 @모두를 사용할 수 있습니다.",
-        "turnAlreadyStarted": "이 동반자는 이미 실행을 시작하여 건너뛸 수 없습니다"
+        "turnAlreadyStarted": "이 동반자는 이미 실행을 시작하여 건너뛸 수 없습니다",
+        "topicPostForbidden": "그룹 소유자와 관리자만 새 토픽을 작성할 수 있습니다.",
+        "threadShareForbidden": "토픽 모드에서는 답글을 메인 타임라인에 공유할 수 없습니다.",
+        "topicRootDeleted": "원래 토픽이 삭제되어 더 이상 답글을 남길 수 없습니다.",
+        "messageDeleteForbidden": "이 메시지를 삭제할 권한이 없습니다."
       },
       "organizer": "담당자",
       "plan": {
@@ -14572,7 +14634,19 @@
               "pausedNotice": "연속 {{count}}회 답변하여 멤버 답변이 일시정지되었습니다.",
               "resume": "재개"
             }
-          }
+          },
+          "topicModeSection": "토픽 모드",
+          "topicMode": "토픽 모드",
+          "topicModeHint": "메인 타임라인의 각 글이 하나의 토픽이 되며 모든 답글은 해당 토픽 안에 모입니다. 그룹 소유자와 관리자는 언제든 전환할 수 있습니다.",
+          "topicModeSwitchTitle": "토픽 모드로 전환할까요?",
+          "topicModeSwitchHint": "대규모 그룹의 불필요한 자동 응답을 줄이기 위해 멘션 없는 응답이 @멘션 시에만 응답으로 함께 변경됩니다. 나중에 언제든 바꿀 수 있습니다.",
+          "topicModeSwitchConfirm": "토픽 모드로 전환",
+          "topicPostPermission": "새 토픽 작성 권한",
+          "topicPostPermissionAll": "모든 멤버",
+          "topicPostPermissionManagers": "소유자 및 관리자만",
+          "topicPostPermissionAllHint": "모든 그룹 멤버가 새 토픽을 작성할 수 있습니다.",
+          "topicPostPermissionManagersHint": "그룹 소유자와 관리자만 새 토픽을 작성할 수 있으며, 다른 멤버는 기존 토픽에 답글을 남길 수 있습니다.",
+          "replyModeTopicAllNote": "토픽 모드에서는 멘션 없는 자동 응답이 새 토픽 첫 글에만 적용되며, 토픽 내 추가 대화는 @멘션 또는 인용이 필요합니다."
         }
       },
       "lifecycle": {
@@ -14611,6 +14685,11 @@
         "many_other": "답변 실패 {{count}}건",
         "inlineMany": "{{names}} 외 {{count}}명의 동반자가 답장하지 못했습니다",
         "dismissAll": "모두 지우기"
+      },
+      "topicCard": {
+        "replyTopic": "토픽에 답글",
+        "expand": "펼치기",
+        "collapse": "접기"
       }
     },
     "joined": {
@@ -16057,7 +16136,9 @@
           "telegramOfficialBot": "Telegram 공식 bot"
         },
         "dispatch": {
-          "dirUnmapped": "이 작업의 디렉터리가 더 이상 어떤 프로젝트에도 속하지 않아 이 메시지는 실행되지 않았습니다. 사이드바에서 해당 디렉터리를 프로젝트로 추가한 뒤 다시 보내세요."
+          "dirUnmapped": "이 작업의 디렉터리가 더 이상 어떤 프로젝트에도 속하지 않아 이 메시지는 실행되지 않았습니다. 사이드바에서 해당 디렉터리를 프로젝트로 추가한 뒤 다시 보내세요.",
+          "preparingWorktree": "worktree 준비 중…",
+          "preparingWorktreeProgress": "worktree 준비 중({{percent}}%)…"
         }
       },
       "wecom": {
@@ -19522,6 +19603,9 @@
       "licenseRequired": "이 작업에서 사용하는 Google 계정에 이 서비스의 라이선스가 없습니다. 회사 또는 학교 계정이라면 관리자에게 라이선스 할당을 요청하세요. 개인 계정이라면 Antigravity를 최신 버전으로 업데이트하고 다시 로그인한 후 다시 시도하세요. 모델 제공자 설정에서 다른 계정으로 바꿀 수도 있습니다.",
       "signingIn": "이 작업에서 사용하는 구독 계정에 로그인 중입니다. 로그인이 완료된 후 다시 시도하세요.",
       "unavailable": "이 작업에 지정된 구독 계정을 이번 요청에 사용할 수 없습니다. 작업을 실행하는 컴퓨터의 모델 제공자 설정에서 계정을 확인하거나 다른 모델 연결을 선택하세요.",
+      "providerGroupMemberPaused": "이 작업에 지정된 컴퓨터가 소속 컴퓨터 그룹에서 배정 일시 중지 상태이며 대체할 컴퓨터가 없습니다. 컴퓨터 그룹 설정을 확인하거나 다른 모델 연결을 선택하세요.",
+      "providerGroupMemberRemoved": "이 작업에 지정된 컴퓨터가 소속 컴퓨터 그룹에서 제거되었으며 대체할 컴퓨터가 없습니다. 컴퓨터 그룹 설정을 확인하거나 다른 모델 연결을 선택하세요.",
+      "providerGroupMemberUnavailable": "이 작업에 지정된 컴퓨터가 소속 컴퓨터 그룹에서 배정 일시 중지되었거나 더 이상 사용할 수 없습니다. 컴퓨터 그룹 설정을 확인하거나 다른 모델 연결을 선택하세요.",
       "legacy": "이 작업에 지정된 구독 계정을 사용할 수 없습니다. 작업을 실행하는 컴퓨터에서 계정의 로그인 및 사용 상태를 확인하거나 다른 모델 연결을 선택하세요. 계정은 자동으로 변경되지 않습니다."
     },
     "forkRecovery": {
@@ -20402,15 +20486,15 @@
         "removedArchived": "작업 {{count}}개가 보관함으로 이동합니다.",
         "removeAndArchive": "프로젝트 제거 및 작업 보관",
         "removeKeepFiles": "프로젝트 고정, 사용자 지정 이름과 아이콘이 해제됩니다. 파일과 폴더는 유지됩니다.",
-        "showFiles": "사이드바에서 작업 파일 보기",
+        "showFiles": "작업 파일 보기",
         "archivedAll": "모든 작업 보관",
         "unarchiveAll": "모든 작업 보관 해제",
-        "openInFinder": "Finder에서 프로젝트 폴더 열기",
-        "openInExplorer": "파일 탐색기에서 프로젝트 폴더 열기",
-        "openInFileManager": "파일 관리자에서 프로젝트 폴더 열기",
+        "openInFinder": "Finder에서 열기",
+        "openInExplorer": "파일 탐색기에서 열기",
+        "openInFileManager": "파일 관리자에서 열기",
         "newInDirectory": "이 디렉터리에서 새 세션",
         "copyDeepLink": "프로젝트 링크 복사",
-        "search": "이 프로젝트에서 세션 검색"
+        "search": "세션 검색"
       },
       "deepLink": {
         "copied": "링크를 복사했습니다",

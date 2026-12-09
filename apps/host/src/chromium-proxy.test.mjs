@@ -294,6 +294,7 @@ function launchServe(t, { startHostSystemProxySettings, resolveAccountUser, warn
     server, PORT: 0, profileDir, instanceId: 'fixture', account: {}, runtime: {}, shuttingDown: false,
     process: { argv: ['node', 'main.ts', 'serve'], env: {}, stdout: { write() {} } },
     console: { log() {}, warn, error() {} }, resolveHostRegion() {}, publishHostEndpoint() {}, resolveHostDataDir: () => profileDir,
+    cleanExpiredSessionImageTransfers: async () => undefined,
     resolveHostAppDataDir: () => profileDir,
     discoverHostOwner: () => ({}), readAdoptedSessionState: async () => ({ authenticated: true, realm: 'global' }),
     resolveHostStartupOwner, createDesktopScanner: () => async () => [],

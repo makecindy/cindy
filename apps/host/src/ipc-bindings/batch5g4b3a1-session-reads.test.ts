@@ -73,7 +73,7 @@ async function mainResolveReferences(db: DbClient['drizzle'], requested: string[
   });
 }
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, options: { declareStartupResume?: () => void } = {}) {
   const cleanup = lifoCleanup(t);
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'host-session-reads-'));
   cleanup.after(() => fs.rmSync(profileDir, { recursive: true, force: true }));
@@ -108,7 +108,8 @@ async function fixture(t: TestContext) {
   let held = false;
   const published: unknown[] = [];
   const resume = createStartupResumeCore(hostStartupResumePorts({
-    dispatcher: null, profileDir, isHeld: () => held, holdGeneration: () => 0,
+    dispatcher: null, profileDir, isHeld: () => held, holdGeneration: () => 0, isDeclared: () => false, companionShadow: () => null,
+    canStart: () => false, waitForCompanionShadow: async () => null,
     publish: event => published.push(event), log: { info() {} },
   }));
   resume.start();
@@ -134,6 +135,7 @@ async function fixture(t: TestContext) {
   const server = createHostServer({
     token, instanceId, getAuthState: auth, isOwnerReady: () => true, events: createEventHub(),
     readSessionOwnerStamp: admission.readOwnerStamp, probe: () => ({ runtime: { state: 'ready' } }),
+    ...(options.declareStartupResume ? { declareStartupResume: options.declareStartupResume } : {}),
     ipcRoute: { ...route, async handle(request: Parameters<typeof route.handle>[0]) {
       const result = await route.handle(request);
       await beforeReply?.();
@@ -239,6 +241,15 @@ test('a read reply follows its database: a hold keeps it, a swapped database or 
   h.restoreDb();
   reached(h.advanceOwnerGeneration);
   assert.deepEqual(await errorCode(await h.post(getMany, ['wide'])), [409, 'owner_scope_changed']);
+});
+
+test('a Host that confirmed startup resume answers none, never disabled, when its summary contract does not match', { timeout: 60_000 }, async t => {
+  const declared: string[] = [];
+  const h = await fixture(t, { declareStartupResume: () => declared.push('declared') });
+  const mismatched = h.olderHost([summary]);
+  assert.deepEqual(await mismatched.invoke(h.entry(summary), []), { mode: 'none', count: 0 });
+  assert.deepEqual(declared, ['declared']);
+  assert.deepEqual(h.requests.filter(at => at.startsWith('/api/ipc/')), []);
 });
 
 test('an older Host without these contracts keeps the base disabled summary and refuses the session reads', { timeout: 60_000 }, async t => {

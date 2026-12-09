@@ -24,6 +24,7 @@ import {
   projectLiteralUserText,
   readAgentInputReferences,
   type AgentInputReference,
+  type AgentInputTailRecovery,
   type AgentSendToSessionHint,
   type AgentSessionReadHint,
   type ModelRecoveryAction,
@@ -293,6 +294,8 @@ export interface AgentInputQueuedMessage {
         senderMessageClientId?: string;
         autoBridge?: true;
         autoBridgeBatchCount?: number;
+        reportSummary?: string;
+        reportOutcome?: 'done' | 'failed' | 'blocked';
       }
     | {
         kind: 'scheduler';
@@ -379,6 +382,7 @@ export interface AgentInputProjection extends InputDeliveryProjection {
   recovery: AgentInputRecovery;
   errorRetryText: string | null;
   errorCanContinue?: boolean;
+  tailRecovery?: AgentInputTailRecovery;
   credentialSwitchWait: { clientId?: string; blockedBySessionIds: string[] } | null;
   autoResumePending?: AutoResumeInfo;
   usageLimitWait?: AgentInputUsageLimitWait | null;

@@ -536,6 +536,17 @@ describe('subscriptionAccountErrorNotice (#16251)', () => {
     expect(terminalErrorText({ message: err.message })).toBe(err.message);
   });
 
+  it('localizes paused provider-group member error to computer-group guidance without exposing raw code', () => {
+    const err = new Error(
+      '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The assigned provider group member is paused and no replacement is available',
+    );
+    const localized = subscriptionAccountErrorNotice(err);
+    expect(localized).toContain('电脑组');
+    expect(localized).toContain('暂停分配');
+    expect(localized).not.toContain('订阅账号');
+    expect(localized).not.toContain('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+  });
+
   it('returns null for ordinary internal errors', () => {
     expect(subscriptionAccountErrorNotice(new Error('ordinary internal error'))).toBeNull();
     expect(subscriptionAccountErrorNotice(null)).toBeNull();

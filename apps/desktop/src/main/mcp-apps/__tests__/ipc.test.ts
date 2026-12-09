@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs/promises';
+import { EventEmitter } from 'node:events';
 import os from 'node:os';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { createPluginAppTransport } from '../pluginServer.js';
@@ -199,6 +200,34 @@ beforeEach(() => {
   registerMcpAppsIpc(async () => {}, request);
 });
 describe('MCP App persistence and IPC wiring', () => {
+  it('observes focus and minimize on the caller window until its last view closes', async () => {
+    const { webContents, BrowserWindow } = await import('electron');
+    let focused = true, minimized = false;
+    const window = Object.assign(new EventEmitter(), {
+      isDestroyed: () => false, isFocused: () => focused, isVisible: () => true, isMinimized: () => minimized,
+    });
+    const contents = { id: 42, isDestroyed: () => false };
+    vi.mocked(webContents.fromId).mockReturnValue(contents as never);
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValue(window as never);
+    const source = state.deps!.localPluginEnvironment('renderer:42')!;
+    expect(webContents.fromId).toHaveBeenCalledWith(42);
+    expect(BrowserWindow.fromWebContents).toHaveBeenCalledWith(contents);
+    const first = vi.fn(), remaining = vi.fn(() => source.read().window);
+    const closeFirst = source.subscribe(first), closeLast = source.subscribe(remaining);
+    try {
+      expect(window.listenerCount('blur')).toBe(1);
+      focused = false; window.emit('blur');
+      expect(remaining).toHaveLastReturnedWith({ visible: true, focused: false });
+      closeFirst();
+      minimized = true; window.emit('minimize');
+      expect(remaining).toHaveLastReturnedWith({ visible: false, focused: false });
+      minimized = false; focused = true; window.emit('focus');
+      expect(remaining).toHaveLastReturnedWith({ visible: true, focused: true });
+      expect(first).toHaveBeenCalledTimes(1);
+    } finally { closeFirst(); closeLast(); }
+    expect(window.eventNames()).toEqual([]);
+  });
+
   it('dispatches only visible enabled items from a declared dynamic action', async () => {
     state.plugin = { host: { contributions: [{ id: 'actions', title: 'Actions', position: 'composer.header',
       dynamicItems: true, visible: true, tool: 'apply', arguments: { scope: 'fixed' } }] },
@@ -399,7 +428,9 @@ describe('MCP App persistence and IPC wiring', () => {
         plugin: { instance: 'local__parse', revision: 'one', assertCurrent() {} } as AppServerConfig['plugin'] };
       state.plugin = { host: { contributions: [{ id: 'parse', title: 'Parse', position: 'composer.attachment', tool: 'parse',
         accept: { extensions: ['.txt', '.png'] } }] }, config };
-      const host = new NativeHost({ owner: () => state.owner ?? undefined, config: () => config,
+      const host = new NativeHost({
+        localPluginEnvironment: () => undefined,
+        owner: () => state.owner ?? undefined, config: () => config,
         connection: () => ({ tools: async () => (await client.listTools()).tools, getClient: async () => client }) as never,
         authorizeTool, readCard: vi.fn(), writeCard: vi.fn(), sendMessage: vi.fn() });
       state.action.mockImplementation(host.callPluginAction.bind(host));
@@ -783,7 +814,9 @@ it('preserves the local-files limitation across Desktop and phone remote entry p
     createTransport: () => createPluginAppTransport({ instance: 'remote-files', revision: 'approved', tools: [single, multi], ui,
       assertCurrent() {}, readHtml: () => '<p>Standard page</p>', call: async () => ({ content: [] }) }),
   } };
-  const actual = new RealHost({ owner: () => state.owner!, config: () => config,
+  const actual = new RealHost({
+    localPluginEnvironment: () => undefined,
+    owner: () => state.owner!, config: () => config,
     readCard: async (_task, card) => ({ version: 1, serverId: config.id, serverRevision: revision(config),
       resourceUri: card === 'assets' ? assets.uri : 'ui://page', tool: pluginAppTool('remote-files', card === 'assets' ? multi : single, ui), arguments: {},
       result: { content: card === 'files' ? [{ type: 'resource_link', uri: 'library:report.png', name: 'report' }] : [] } }),

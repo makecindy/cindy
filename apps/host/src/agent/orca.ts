@@ -85,6 +85,8 @@ import { getNewMakerWorktreeBranchPreference } from './worktree-branch-preferenc
 import type { createHostRuntimeSelection } from './runtime-selection.js';
 import type { createHostModelGroups } from './model-groups.js';
 
+import { createWorkerChangePublisher } from './orcaWorkerIndex.js';
+
 const log = createLogger('host-orca');
 type InputQueue = ReturnType<typeof createInputQueue>;
 type Row = NonNullable<Awaited<ReturnType<typeof getSessionRowSnapshotStrict>>>;
@@ -146,8 +148,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
     return value;
   }
   const coordinator = () => ports.input.orcaCoordinator() as import('../../../desktop/src/main/maker-ipc/agent-input-coordinator.js').AgentInputCoordinator;
-  const publishWorkerChanged = (leadSessionId: string) =>
-    ports.publish({ type: 'orca_worker_changed', sessionId: leadSessionId, leadSessionId });
+  const publishWorkerChanged = createWorkerChangePublisher(current, ports.publish);
   const publishCreated = (sessionId: string) => ports.publish({ type: 'session_created', sessionId });
   const confirm = new OrcaWorkerPermissionConfirmBridge({
     timeoutMs: ports.confirmationTimeoutMs,
@@ -944,6 +945,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
     return seeded;
   }
   return {
+    publishWorkerChanged,
     initialize, register, team, createWorker, dispatcher, workerReportQueue, admitLead, assertWorkerOptions, switchFocus, endTeam,
     remoteWorkers, seedWorkerPermissionMode,
     selfDeviceId: ports.selfDeviceId,
@@ -1070,6 +1072,16 @@ export function createHostOrca(ports: HostOrcaPorts) {
     detach(id: string) {
       cancelTeamStarts(id);
       clearOrcaMcpHydrated(id);
+    },
+    captureDetach(id: string) {
+      const scope = pendingTeamStarts.get(id);
+      const cleanup = confirm.captureCleanupForSession(id, 'session_closed');
+      return () => {
+        if (!current() || pendingTeamStarts.get(id) !== scope) return;
+        pendingTeamStarts.delete(id);
+        cleanup();
+        clearOrcaMcpHydrated(id);
+      };
     },
     async close() {
       for (const id of pendingTeamStarts.keys()) cancelTeamStarts(id);

@@ -114,6 +114,9 @@
     },
     "openDashboard": "Abrir painel de utilização do DeepSeek",
     "deepSeek": {
+      "refresh": "Atualizar saldo",
+      "lastSuccessfulRead": "Última consulta bem-sucedida: {{time}}",
+      "refreshFailed": "Não foi possível atualizar. É apresentado o saldo anterior.",
       "balanceLine": "Saldo {{total}} (carregado {{toppedUp}} / atribuído {{granted}})",
       "chipBalance": "Saldo {{balance}}",
       "unavailable": "Esta conta DeepSeek não está atualmente disponível para efetuar despesas. Abra o painel de utilização para verificar a conta."
@@ -262,7 +265,8 @@
     "uploaded": "Registos enviados. Código de envio: {{code}}. Inclua este código ao comunicar o problema.",
     "close": "Fechar",
     "uploadDescription": "Inclua o código de envio ao comunicar o problema.",
-    "uploadDetails": "O que é enviado"
+    "uploadDetails": "O que é enviado",
+    "openOfficialGroup": "Abrir comunidade Cindy"
   },
   "taskMove": {
     "sourceProjects": "Projetos no computador da tarefa",
@@ -449,7 +453,7 @@
     "title": "Partilhar tarefa",
     "hostLimit": "Atingiu o limite atual de tarefas partilhadas alojadas. Feche tarefas partilhadas até ficar abaixo do limite e tente novamente.",
     "joinLimit": "Atingiu o limite atual de tarefas partilhadas a que aderiu. Saia de tarefas partilhadas até ficar abaixo do limite e tente novamente.",
-    "guestLimit": "Esta tarefa partilhada já tem 2 convidados. Ainda não pode aderir.",
+    "guestLimit": "Esta tarefa partilhada atingiu o limite atual de convidados. Ainda não pode aderir.",
     "invitationUnavailable": "Esta ligação de convite é inválida ou expirou. Peça ao anfitrião uma nova ligação.",
     "invitationRenew": "Esta ligação de convite não pode ser utilizada para voltar a aderir. Peça ao anfitrião uma nova ligação.",
     "unavailable": "A partilha terminou ou já não tem acesso. Peça ao anfitrião uma nova ligação de convite.",
@@ -470,7 +474,7 @@
     "offlineAutoClose": "A partilha termina automaticamente se o computador do anfitrião permanecer offline.",
     "inviteBoxHint": "Envie a ligação ao seu colega. Pode abri-la para aderir ou colá-la em Aderir à tarefa partilhada no Cindy.",
     "invitationMessage": "Tem um convite para aderir a «{{title}}»\n{{link}}\nAbra a ligação para aderir. Se o Cindy não abrir, escolha Aderir à tarefa partilhada no Cindy e cole esta ligação.",
-    "membersWithLimit": "Membros · {{count}} (até 2 convidados)",
+    "members": "Membros · {{count}}",
     "me": "Eu",
     "thisDevice": "Este dispositivo",
     "roleHost": "Anfitrião",
@@ -2869,10 +2873,10 @@
       "macRestartNote": "No macOS, reinicie a aplicação para aplicar as alterações.",
       "awayGuard": {
         "label": "Utilizar ecrã de privacidade em vez de bloquear",
-        "hint": "Enquanto estiver ativada, este computador não desliga o ecrã nem se bloqueia automaticamente. Um ecrã de privacidade cobre-o na sua ausência para que a IA possa trabalhar por trás a qualquer momento. Premir uma tecla ou clicar bloqueia de imediato; desbloqueie com Touch ID ou a sua palavra-passe. No fim de um controlo remoto, o ecrã de privacidade também protege este computador.",
+        "hint": "O sistema deixa de desligar e bloquear o ecrã por si. Na sua ausência, um ecrã de privacidade tapa-o para a IA continuar a trabalhar; premir uma tecla ou clicar bloqueia.",
         "permission": "Permita o Cindy em Definições do Sistema > Privacidade e segurança > Acessibilidade para que possa bloquear o ecrã assim que alguém tocar neste Mac. Até lá, o ecrã desliga-se e bloqueia como habitualmente.",
         "preview": "Experimentar agora",
-        "previewStarting": "A preparar o ecrã de privacidade. Solte o rato e o teclado. Quando o ecrã estiver tapado, prima uma tecla para testar o bloqueio.",
+        "previewStarting": "A abrir o ecrã de privacidade. Quando o ecrã estiver tapado, prima qualquer tecla para testar o bloqueio.",
         "previewUnavailable": "Não foi possível ativar o ecrã de privacidade. O ecrã do computador pode continuar visível.",
         "delay": {
           "30": "30 s",
@@ -2881,13 +2885,22 @@
           "300": "5 min",
           "label": "Mostrar ecrã de privacidade após",
           "hint": "Tempo sem tocar no teclado nem no rato antes de mostrar o ecrã de privacidade. Por predefinição, o tempo após o qual o sistema desliga o ecrã.",
-          "system": "Sistema"
+          "system": "Tempo de desligar o ecrã"
         },
-        "hintWindows": "Enquanto estiver ativada, este computador não desliga o ecrã nem se bloqueia automaticamente. Um ecrã de privacidade cobre-o na sua ausência para que a IA possa trabalhar por trás a qualquer momento. Premir uma tecla ou clicar bloqueia de imediato; desbloqueie com o Windows Hello ou a sua palavra-passe. No fim de um controlo remoto, o ecrã de privacidade também protege este computador.",
-        "hintLinux": "Enquanto estiver ativada, este computador não desliga o ecrã nem se bloqueia automaticamente. Um ecrã de privacidade cobre-o na sua ausência para que a IA possa trabalhar por trás a qualquer momento. Premir uma tecla ou clicar bloqueia de imediato; desbloqueie com a sua palavra-passe. No fim de um controlo remoto, o ecrã de privacidade também protege este computador.",
+        "hintWindows": "O sistema deixa de desligar e bloquear o ecrã por si. Na sua ausência, um ecrã de privacidade tapa-o para a IA continuar a trabalhar; premir uma tecla ou clicar bloqueia.",
+        "hintLinux": "O sistema deixa de desligar e bloquear o ecrã por si. Na sua ausência, um ecrã de privacidade tapa-o para a IA continuar a trabalhar; premir uma tecla ou clicar bloqueia.",
         "permissionMissing": "O ecrã de privacidade está desativado. A Cindy precisa de autorização para bloquear o Mac quando alguém clica ou prime uma tecla.",
         "checkFailed": "O Cindy não conseguiu verificar as permissões do ecrã de privacidade neste computador.",
-        "saveFailed": "Não foi possível guardar a definição do ecrã de privacidade."
+        "saveFailed": "Não foi possível guardar a definição do ecrã de privacidade.",
+        "shortcut": {
+          "label": "Atalho do ecrã de privacidade",
+          "hint": "O botão Touch ID e ⌃⌘Q também abrem primeiro o ecrã de privacidade. Prima novamente para bloquear.",
+          "change": "Alterar",
+          "set": "Definir atalho",
+          "permissionMissing": "O ecrã de privacidade precisa da permissão de Acessibilidade.",
+          "grant": "Permitir acesso",
+          "inactive": "Funciona enquanto “Utilizar ecrã de privacidade em vez de bloquear” estiver ativado."
+        }
       }
     },
     "agentIsland": {
@@ -3184,7 +3197,10 @@
       "panelAriaLabel": "Painel do assistente de ajuda",
       "newSession": "Nova sessão",
       "threadEmptyTitle": "Pergunte-me o que quiser",
-      "threadEmptyHint": "Diga-me o que pretende fazer. Pode fazer perguntas de seguimento."
+      "threadEmptyHint": "Diga-me o que pretende fazer. Pode fazer perguntas de seguimento.",
+      "communityTitle": "Comunidade Cindy",
+      "communityDescription": "Adira ao grupo oficial no Cindy para reportar problemas, partilhar sugestões e trocar dicas com a equipa e outros utilizadores.",
+      "joinCommunity": "Aderir ao grupo"
     },
     "about": {
       "title": "Acerca de",
@@ -3497,7 +3513,21 @@
       "autoUpdateWindowDescriptionWithTimezone": "Usa a hora local ({{timeZone}}). Aplicado apenas nesta janela em inatividade e sem tarefas em execução.",
       "autoUpdateWindowAnytime": "Sempre que estiver inativo",
       "autoUpdateWindowDailyRange": "Diariamente {{range}}",
-      "autoUpdateWindowSavedToast": "Janela de atualização automática guardada"
+      "autoUpdateWindowSavedToast": "Janela de atualização automática guardada",
+      "scheduledRelaunchConfirm": "Ativar",
+      "scheduledRelaunchLabel": "Forçar a instalação agendada de atualizações",
+      "scheduledRelaunchDescription": "À hora definida, se houver uma atualização transferida, o {{appName}} reinicia para a instalar após um aviso de 1 minuto, sem esperar que o computador fique inativo nem que as tarefas terminem.",
+      "scheduledRelaunchEnabledToast": "Instalação forçada agendada ativada",
+      "scheduledRelaunchDisabledToast": "Instalação forçada agendada desativada",
+      "scheduledRelaunchConfirmTitle": "Forçar a instalação agendada de atualizações?",
+      "scheduledRelaunchConfirmDescription": "À hora definida (todos os dias às {{time}} por predefinição, pode ser alterada), se houver uma atualização transferida, o {{appName}} reiniciará para a instalar após um aviso de 1 minuto, mesmo que esteja a utilizar o computador ou haja tarefas em curso. No aviso, pode ignorar esse dia. As tarefas em curso continuam automaticamente após o reinício, mas os comandos em segundo plano e o conteúdo a ser gerado serão interrompidos. Esta opção só pode ser desativada nas definições deste computador.",
+      "scheduledRelaunchTimeLabel": "Hora de instalação",
+      "scheduledRelaunchTimeSavedToast": "Hora de instalação guardada",
+      "scheduledRelaunchDaysLabel": "Repetir",
+      "scheduledRelaunchDaysDescription": "Escolha pelo menos um dia.",
+      "scheduledRelaunchDaysSavedToast": "Dias de repetição guardados",
+      "scheduledRelaunchTimeDescription": "Usa a hora local. Escolha pelo menos um dia. Se a hora for perdida (por exemplo, com o computador em suspensão), a atualização aguarda pelo próximo dia escolhido.",
+      "scheduledRelaunchTimeDescriptionWithTimezone": "Usa a hora local ({{timeZone}}). Escolha pelo menos um dia. Se a hora for perdida (por exemplo, com o computador em suspensão), a atualização aguarda pelo próximo dia escolhido."
     },
     "apiKey": {
       "showKey": "Mostrar chave",
@@ -6485,6 +6515,7 @@
     },
     "chatEmbedding": {
       "cell": {
+        "runtimeUnavailable": "A indexação semântica das conversas não está disponível neste modo. A tua preferência é mantida.",
         "label": "Ativar indexação semântica das conversas",
         "description": "As novas mensagens e as consultas de pesquisa semântica são enviadas para o modelo vetorial (voyage-4) para criar vetores. Os vetores das mensagens são guardados num índice local. Apenas são indexadas as mensagens criadas após ativar esta definição; o histórico de conversas existente não é indexado retroativamente."
       },
@@ -8277,7 +8308,6 @@
       "allowControl": "Permitir que dispositivos da mesma conta controlem esta máquina",
       "allowControlHint": "Quando ativado, outros dispositivos com sessão iniciada na mesma conta podem controlar esta máquina sem aprovação por ligação. É apresentado um indicador visível durante o controlo, e pode desligar a qualquer momento.",
       "keepAwake": "Manter o computador ativo",
-      "keepAwakeHint": "Quando ativado, esta máquina não entra em suspensão, para que os Agents em segundo plano e as tarefas agendadas continuem a ser executados (pode continuar a desligar o monitor ou bloquear o ecrã).",
       "linkStatus": {
         "stopped": "Sem ligação",
         "connecting": "A ligar…",
@@ -8366,7 +8396,6 @@
         "cindy": "Cindy",
         "cindyFriend": "Cindy Friend"
       },
-      "keepAwakeIncluded": "Incluído no ecrã de privacidade: este computador não entra em suspensão.",
       "localNetwork": {
         "label": "Rede local",
         "deniedHint": "Sem esta permissão, os computadores e telemóveis na mesma rede não conseguem ligar-se diretamente a este computador. Passam pelo relay, que é mais lento.",
@@ -8453,7 +8482,7 @@
         }
       },
       "remotePowerControl": "Permitir suspensão e reinício remotos",
-      "remotePowerControlHint": "Desativado por predefinição para evitar interrupções acidentais. Quando ativado, outros dispositivos da sua conta podem pedir a suspensão ou o reinício deste computador após confirmação. O Wake-on-LAN funciona sem ativar esta opção.",
+      "remotePowerControlHint": "Outros dispositivos da sua conta podem suspender ou reiniciar este computador após confirmação. O Wake-on-LAN não precisa desta opção.",
       "wol": {
         "wakeButton": "Acordar",
         "wakeAria": "Acordar {{name}} por LAN",
@@ -9170,7 +9199,7 @@
       "items": {
         "away-guard": {
           "label": "Abrir ecrã de privacidade",
-          "description": "Oculta os ecrãs após 3 segundos para continuar a trabalhar na sua ausência. A entrada local bloqueia o Mac. Requer macOS 14 ou posterior."
+          "description": "Tapa de imediato todos os ecrãs. A IA continua a trabalhar; premir uma tecla ou clicar bloqueia o Mac."
         },
         "region-screenshot": {
           "label": "Captura de ecrã",
@@ -11590,7 +11619,17 @@
       }
     },
     "awayFromComputer": {
-      "title": "Quando se ausenta"
+      "title": "Quando se ausenta",
+      "mode": {
+        "system": {
+          "label": "Seguir o sistema",
+          "hint": "O ecrã desliga-se, bloqueia e o computador entra em suspensão conforme as definições do sistema. As tarefas de IA ficam em pausa durante a suspensão."
+        },
+        "awake": {
+          "label": "Ecrã apagado, sem suspender",
+          "hint": "O computador não entra em suspensão, por isso a IA continua em segundo plano. O ecrã desliga-se e bloqueia na mesma, e a IA não o pode usar enquanto estiver bloqueado."
+        }
+      }
     },
     "navigation": {
       "unavailable": "Não foi possível abrir as definições do computador de destino. Verifique se está online e permite controlo remoto; atualize o Cindy se tiver uma versão antiga."
@@ -12484,6 +12523,7 @@
         "hook-generation": "Scripts de automatização",
         "automation-verification": "Verificação de importação",
         "plugin-text": "Texto de plugins",
+        "decisions": "Modelos de decisão",
         "voice-dialogue": "Conversas de voz",
         "voice-exit": "Decisões de fim de chamada",
         "voice-refinement": "Revisão do texto de voz",
@@ -13396,6 +13436,12 @@
       "enableDescription": "Quando a transferência de uma atualização termina, {{appName}} reinicia para a instalar assim que este computador estiver inativo há 10 minutos e não houver tarefas em execução.",
       "disableDescription": "As atualizações transferidas aguardarão até reiniciar manualmente.",
       "settingsHint": "Pode alterar esta opção a qualquer momento em Definições → Acerca de."
+    },
+    "scheduledRelaunch": {
+      "title": "A reiniciar para instalar a atualização",
+      "message": "O {{appName}} vai reiniciar dentro de 1 minuto para instalar uma atualização. As tarefas em curso continuam automaticamente após o reinício.",
+      "restartNow": "Reiniciar agora",
+      "skipToday": "Ignorar hoje"
     }
   },
   "sidebar": {
@@ -14004,7 +14050,7 @@
         "hours": "Horário de resposta",
         "ownerOnly": "Estas definições só são visíveis e editáveis por si."
       },
-      "migrationPending": "Parte do histórico anterior ainda está a ser carregada. Será efetuada uma nova tentativa automaticamente; esta conversa continua disponível.",
+      "migrationPending": "Parte do histórico anterior ainda está a sincronizar e voltará a tentar automaticamente.\nPode continuar a conversar neste grupo.",
       "memberSeparator": ", ",
       "ownerOf": "Com {{name}}",
       "elapsed": {
@@ -14123,7 +14169,15 @@
         "placeholderQueueRunning": "O que disser será enviado a {{name}}, que está a falar…",
         "tooManyAttachments": "Demasiados anexos. O limite é de {{max}} por mensagem.",
         "attachmentsFailed": "Os anexos não foram enviados. Verifique se os ficheiros ainda existem ou remova-os e tente novamente.",
-        "folderNotSupported": "Não é possível anexar pastas. Escolha os ficheiros no seu interior."
+        "folderNotSupported": "Não é possível anexar pastas. Escolha os ficheiros no seu interior.",
+        "topicPlaceholder": "Iniciar um novo tópico…",
+        "topicTitlePlaceholder": "Título do tópico (opcional)",
+        "topicTitleLabel": "Título do tópico",
+        "addTopicTitle": "Adicionar título do tópico",
+        "removeTopicTitle": "Remover título do tópico",
+        "topicPostManagersOnly": "Apenas o proprietário e os administradores podem criar novos tópicos. Abra um tópico existente para participar.",
+        "newTopic": "Novo tópico",
+        "closeNewTopic": "Fechar editor de tópico"
       },
       "outbox": {
         "sending": "A enviar…",
@@ -14162,7 +14216,11 @@
         "planDone_other": "Todos os {{count}} passos estão concluídos",
         "planDoneGeneric": "Divisão do trabalho concluída",
         "endTalk": "Terminar",
-        "planDone_many": "Todos os {{count}} passos estão concluídos"
+        "planDone_many": "Todos os {{count}} passos estão concluídos",
+        "deleteMessage": "Eliminar",
+        "deleteMessageTitle": "Eliminar esta mensagem?",
+        "deleteMessageHint": "Esta mensagem será removida para todos os membros do grupo.",
+        "deleteMessageFailed": "Não foi possível eliminar a mensagem."
       },
       "notice": {
         "memberJoined": "{{name}} juntou-se ao grupo",
@@ -14205,15 +14263,15 @@
           "copied": "Copiado"
         },
         "capability": {
-          "GROUP_AUTHORIZATION_REQUIRED": "{{name}} não pôde executar a ferramenta: a autorização do grupo expirou ou não permite esta ação. O proprietário do amigo pode repetir o pedido neste grupo.",
-          "GROUP_AUTHORIZATION_UNAVAILABLE": "Não foi possível verificar a autorização de grupo de {{name}}, pelo que a ferramenta não foi executada. Tente novamente quando a ligação for restabelecida.",
-          "ATTACHMENTS_UNAVAILABLE": "Alguns anexos não foram entregues a {{name}} devido a uma falha na transferência ou ao limite de anexos. Reenvie os anexos necessários para este pedido.",
-          "ATTACHMENTS_DOWNLOAD_FAILED": "Alguns anexos não foram entregues a {{name}} devido a uma falha na transferência. Reenvie os anexos necessários para este pedido.",
-          "ATTACHMENTS_LIMIT_REACHED": "Alguns anexos não foram entregues a {{name}} devido ao limite de anexos. Reenvie os anexos necessários para este pedido.",
-          "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Alguns anexos não foram entregues a {{name}} devido a uma falha na transferência e ao limite de anexos. Reenvie os anexos necessários para este pedido.",
-          "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}, ligue o seu Cindy para que o Cindy possa trabalhar por si (nenhum Cindy seu está online neste momento).",
-          "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}}, escolha um computador para este grupo para continuar o pedido.",
-          "GROUP_ASSISTANT_DEVICE_OFFLINE": "O computador que {{name}} escolheu para este grupo está offline.",
+          "GROUP_AUTHORIZATION_REQUIRED": "{{name}} não conseguiu executar esta ação porque a autorização do grupo expirou ou não está permitida.\nPeça à pessoa responsável pelo companheiro para refazer o pedido neste grupo.",
+          "GROUP_AUTHORIZATION_UNAVAILABLE": "Não foi possível verificar a autorização do grupo para {{name}}, pelo que esta ação não foi executada.\nTente novamente quando a ligação voltar.",
+          "ATTACHMENTS_UNAVAILABLE": "Alguns anexos não foram entregues a {{name}} por falha na transferência ou pelo limite de anexos.\nReenvie os ficheiros necessários.",
+          "ATTACHMENTS_DOWNLOAD_FAILED": "Alguns anexos falharam ao transferir e não foram entregues a {{name}}.\nReenvie os ficheiros necessários.",
+          "ATTACHMENTS_LIMIT_REACHED": "Foi atingido o limite de anexos nesta ronda e alguns não foram entregues a {{name}}.\nEnvie os restantes por partes.",
+          "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Alguns anexos falharam ao transferir e outros ultrapassaram o limite para {{name}}.\nReenvie-os em lotes mais pequenos.",
+          "GROUP_ASSISTANT_UNAVAILABLE": "{{name}} não tem nenhum Cindy online num computador neste momento.\nAbra e ligue o Cindy no seu computador e tente novamente.",
+          "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}} ainda não escolheu um computador para este grupo.\nEscolha um computador para continuar este pedido automaticamente.",
+          "GROUP_ASSISTANT_DEVICE_OFFLINE": "O computador escolhido por {{name}} para este grupo está offline.\nColoque o Cindy online nesse computador ou escolha outro.",
           "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} não pode responder aqui: o modelo atual não permite abrir o projeto apenas para leitura. O proprietário do amigo pode mudá-lo, neste grupo, para um modelo Codex, Claude Code ou Pi no computador dele."
         }
       },
@@ -14292,7 +14350,11 @@
         "lastOwner": "Transfira a propriedade ou dissolva este grupo antes de sair.",
         "allBotsMentionDisabled": "O proprietário do grupo ainda não ativou @Todos os amigos.",
         "allHumansMentionForbidden": "Apenas o proprietário do grupo e os administradores podem usar @todos.",
-        "turnAlreadyStarted": "Este amigo já começou e não pode ser ignorado"
+        "turnAlreadyStarted": "Este amigo já começou e não pode ser ignorado",
+        "topicPostForbidden": "Apenas o proprietário e os administradores podem criar novos tópicos.",
+        "threadShareForbidden": "No modo de tópicos, as respostas não podem ser partilhadas na cronologia principal.",
+        "topicRootDeleted": "Este tópico foi eliminado. Não é possível adicionar novas respostas.",
+        "messageDeleteForbidden": "Não tem permissão para eliminar esta mensagem."
       },
       "organizer": "Organizador",
       "plan": {
@@ -14771,7 +14833,19 @@
               "pausedNotice": "Member replies paused after {{count}} consecutive replies without you.",
               "resume": "Resume"
             }
-          }
+          },
+          "topicModeSection": "Modo de tópicos",
+          "topicMode": "Modo de tópicos",
+          "topicModeHint": "Cada publicação principal inicia um tópico e as respostas ficam dentro dele. O proprietário e os administradores podem alternar a qualquer momento.",
+          "topicModeSwitchTitle": "Mudar para o modo de tópicos?",
+          "topicModeSwitchHint": "Para evitar respostas automáticas em excesso em grupos grandes, as respostas sem @menção passarão a ocorrer apenas quando mencionadas. Pode alterar depois.",
+          "topicModeSwitchConfirm": "Ativar modo de tópicos",
+          "topicPostPermission": "Quem pode criar novos tópicos",
+          "topicPostPermissionAll": "Todos os membros",
+          "topicPostPermissionManagers": "Apenas proprietário e administradores",
+          "topicPostPermissionAllHint": "Todos os membros do grupo podem criar novos tópicos.",
+          "topicPostPermissionManagersHint": "Apenas o proprietário e os administradores podem criar novos tópicos; os restantes membros podem responder nos tópicos existentes.",
+          "replyModeTopicAllNote": "No modo de tópicos, as respostas automáticas sem @menção aplicam-se apenas a novos tópicos; dentro do tópico continua a ser necessária @menção ou citação."
         },
         "replyCount_many": "{{count}} respostas",
         "reactorsUnavailable_many": "Nomes indisponíveis para mais {{count}} membros",
@@ -14815,6 +14889,11 @@
         "many_other": "{{count}} respostas falhadas",
         "inlineMany": "{{names}} e {{count}} companheiros falharam ao responder",
         "dismissAll": "Limpar tudo"
+      },
+      "topicCard": {
+        "replyTopic": "Responder ao tópico",
+        "expand": "Expandir",
+        "collapse": "Recolher"
       }
     },
     "joined": {
@@ -16297,7 +16376,9 @@
           "telegramOfficialBot": "bot oficial do Telegram"
         },
         "dispatch": {
-          "dirUnmapped": "O diretório desta tarefa já não pertence a nenhum projeto, pelo que esta mensagem não foi executada. Adicione o diretório como projeto na barra lateral e, depois, envie-a novamente."
+          "dirUnmapped": "O diretório desta tarefa já não pertence a nenhum projeto, pelo que esta mensagem não foi executada. Adicione o diretório como projeto na barra lateral e, depois, envie-a novamente.",
+          "preparingWorktree": "A preparar Worktree…",
+          "preparingWorktreeProgress": "A preparar Worktree ({{percent}}%)…"
         }
       },
       "wecom": {
@@ -19845,6 +19926,9 @@
       "licenseRequired": "A conta Google desta tarefa não tem licença para este serviço. Se for uma conta de trabalho ou escola, pede ao administrador que te atribua uma licença. Se for uma conta pessoal, atualiza o Antigravity para a versão mais recente, inicia sessão novamente e tenta outra vez. Também podes mudar para outra conta nas definições do fornecedor de modelos.",
       "signingIn": "O início de sessão na conta de subscrição desta tarefa está em curso. Tenta novamente quando terminar.",
       "unavailable": "A conta de subscrição atribuída a esta tarefa não pode ser utilizada neste pedido. Verifica a conta nas definições do fornecedor de modelos no computador que executa a tarefa ou escolhe outra origem de modelos.",
+      "providerGroupMemberPaused": "O computador atribuído a esta tarefa está em pausa no grupo de computadores e não há substituto disponível. Verifica as definições do grupo de computadores ou escolhe outra origem de modelos.",
+      "providerGroupMemberRemoved": "O computador atribuído a esta tarefa foi removido do grupo de computadores e não há substituto disponível. Verifica as definições do grupo de computadores ou escolhe outra origem de modelos.",
+      "providerGroupMemberUnavailable": "O computador atribuído a esta tarefa está em pausa ou deixou de estar disponível no grupo de computadores. Verifica as definições do grupo de computadores ou escolhe outra origem de modelos.",
       "legacy": "A conta de subscrição atribuída a esta tarefa não está disponível. Verifica o início de sessão e a utilização no computador que executa a tarefa ou escolhe outra origem de modelos. A conta não muda automaticamente."
     },
     "forkRecovery": {
@@ -20739,15 +20823,15 @@
         "removedArchived": "Tarefas que serão movidas para o arquivo: {{count}}.",
         "removeAndArchive": "Remover projeto e arquivar tarefas",
         "removeKeepFiles": "A fixação, o nome personalizado e o ícone do projeto serão removidos. Os ficheiros e pastas serão mantidos.",
-        "showFiles": "Ver ficheiros da tarefa na barra lateral",
+        "showFiles": "Ver ficheiros da tarefa",
         "archivedAll": "Arquivar todas as tarefas",
         "unarchiveAll": "Restaurar todas as tarefas",
-        "openInFinder": "Abrir pasta do projeto no Finder",
-        "openInExplorer": "Abrir pasta do projeto no Explorador de Ficheiros",
-        "openInFileManager": "Abrir pasta do projeto no gestor de ficheiros",
+        "openInFinder": "Abrir no Finder",
+        "openInExplorer": "Abrir no Explorador de Ficheiros",
+        "openInFileManager": "Abrir no gestor de ficheiros",
         "newInDirectory": "Nova sessão neste diretório",
         "copyDeepLink": "Copiar ligação do projeto",
-        "search": "Pesquisar sessões neste projeto"
+        "search": "Pesquisar sessões"
       },
       "deepLink": {
         "copied": "Ligação copiada",

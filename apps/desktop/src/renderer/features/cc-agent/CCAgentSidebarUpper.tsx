@@ -6,10 +6,8 @@ import { useHeaderProjectMenu, useProjectSettings, setProjectSettings } from '@/
 import { rememberDeviceTaskWorkspace } from '@/state/lastCreatedTaskWorkspace';
 import { HeaderProjectDropdown } from './sidebar/HeaderProjectDropdown';
 import { InboxUnreadReporter, useTaskListMode } from '@/hooks/useTaskListMode';
-import {
-  useTaskCreatorIndex,
-  useTaskCreatorOptions,
-} from '@/features/bots/botFollowScopes';
+import { useTaskCreatorOptions } from '@/features/bots/botFollowScopes';
+import { useTaskCreatorIndexWithGroupTasks } from '@/features/bots/useBotWorkspaceData';
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { Button } from '@/components/ui/button';
@@ -142,7 +140,6 @@ import {
   useOrcaLeadWorkerAttention,
   useSessionAttentionKindsWithOrcaLeads,
 } from './lib/orcaLeadWorkerAttention';
-import { patchDraft as patchNewMakerDraft } from '@/state/newMakerDraft';
 import {
   consumePendingProjectFocus,
   markProjectLocated,
@@ -186,7 +183,11 @@ import {
 import { projectDisplayLabelWithMachine } from './lib/remoteProjectIdentity';
 import { useSessionGroupArchive } from './hooks/useSessionGroupArchive';
 import { useBulkSessionArchive } from './hooks/useBulkSessionArchive';
-import { cutoffForLastActivity, filterSidebarTasks } from './lib/sidebarTaskFilters';
+import {
+  cutoffForLastActivity,
+  filterSidebarTasks,
+} from './lib/sidebarTaskFilters';
+import { useTaskCreatedHideAttentionSignals } from './lib/useTaskCreatedHideAttentionSignals';
 import { matchesSidebarSessionStatus } from './lib/sidebarSessionStatusFilter';
 import { observeSidebarTaskChanges } from './lib/sidebarTaskObserver';
 import {
@@ -234,6 +235,7 @@ import {
   getVisibleSidebarSessionIds,
   isSessionRemovalRouteCurrent,
   pickSessionIdAfterRemoval,
+  useCanRedirectAfterDelete,
 } from './lib/sessionRemovalNavigation';
 import { onRequestSessionSwitch, pickAdjacentSessionId } from './lib/sessionSwitchCommands';
 import {
@@ -281,6 +283,7 @@ import {
 import { SessionEntryList } from './sidebar/SessionEntryList';
 import { getInboxWorkingRow } from './sidebar/inboxWorkingRegistry';
 import { sessionRowKey } from './sidebar/sessionRowKey';
+import { useTaskInboxSettlement } from './sidebar/TaskInbox';
 import { useInboxUnread } from './sidebar/useInboxUnread';
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
 import {
@@ -321,6 +324,7 @@ import {
   activePinnedSidebarEntryIds,
   buildPinnedSidebarRank,
   pinnedProjectEntryId,
+  pinnedProjectDisplaySessions,
   sortPinnedSidebarEntries,
   pinnedSidebarEntryComparisonKey,
   projectKeyFromPinnedEntryId,
@@ -382,7 +386,7 @@ import {
   loadActiveBoundSchedules,
 } from '@/features/scheduler/lib/archiveScheduleWarning';
 import { resolveDialogueDeviceTarget, type DialogueDeviceTarget } from './lib/dialogueCreateTarget';
-import { makeDialogueNewMakerRouteState } from './lib/newMakerRouteState';
+import { makeDialogueNewMakerRouteState, makeProjectNewMakerRouteState } from './lib/newMakerRouteState';
 import { makeGenericNewMakerRouteState } from './lib/genericNewMakerRouteState';
 import {
   isNewWindowClickModifier,
@@ -395,9 +399,6 @@ const perfLog = createLogger('perf/session-switch');
 
 const EMPTY_DEVICE_LAMP_SESSIONS: readonly Session[] = [];
 
-function makeNewMakerRouteState(workspacePrompt: 'generic' | 'dialogue') {
-  return { workspacePrompt };
-}
 
 function buildSearchResultTaskMenu(
   searchLiveSessionByKey: ReadonlyMap<string, Session>,
@@ -1610,7 +1611,7 @@ function ExpandedView({
     [scopedSidebarSessions, hiddenProjectKeys, localPlatform],
   );
 
-  const taskCreatorIndex = useTaskCreatorIndex();
+  const taskCreatorIndex = useTaskCreatorIndexWithGroupTasks(projectAliasMembers);
   const { hideAutomations, hideIm, hideTaskCreated, creators, lastActivity } = filter;
   const [nestedTaskKeys, setNestedTaskKeys] = useState<ReadonlySet<string>>(() => new Set());
   const updateNestedTaskKeys = useCallback((next: ReadonlySet<string>) => {
@@ -1635,16 +1636,21 @@ function ExpandedView({
     session.status === 'active' && !session.pinnedAt &&
     nestedTaskKeys.has(`${session.deviceLinkDeviceId ?? ''}:${session.id}`)
   ), [nestedTaskKeys]);
+  const inboxFilter = filter.inbox;
+  const tasksHideAttentionSignals = useTaskCreatedHideAttentionSignals(hideTaskCreated);
+  const inboxHideAttentionSignals = useTaskCreatedHideAttentionSignals(inboxFilter.hideTaskCreated);
   const baseActivityFilteredSessions = useMemo(() => {
     const tasks = filterSidebarTasks(
       sidebarSessions,
       { hideAutomations, hideIm, hideTaskCreated, creators, lastActivity },
       taskCreatorIndex,
+      undefined,
+      tasksHideAttentionSignals,
     );
     return filter.pluginSources === 'all' || filter.pluginSources === undefined
       ? tasks
       : tasks.filter((session) => matchesPluginSessionSource(session, filter.pluginSources));
-  }, [sidebarSessions, hideAutomations, hideIm, hideTaskCreated, creators, lastActivity, taskCreatorIndex, filter.pluginSources]);
+  }, [sidebarSessions, hideAutomations, hideIm, hideTaskCreated, creators, lastActivity, taskCreatorIndex, filter.pluginSources, tasksHideAttentionSignals]);
   const activityFilteredSessions = useMemo(() => {
     if (dedupeNestedTasks) {
       let anyOmitted = false;
@@ -1672,12 +1678,14 @@ function ExpandedView({
       sidebarSessionsWithHiddenProjectsAsDialogues(scoped, hiddenProjectKeys, localPlatform),
       { hideAutomations, hideIm, hideTaskCreated, creators, lastActivity },
       taskCreatorIndex,
+      undefined,
+      tasksHideAttentionSignals,
     );
     return filter.pluginSources === 'all' || filter.pluginSources === undefined ? tasks
       : tasks.filter(session => matchesPluginSessionSource(session, filter.pluginSources));
   }, [deviceView, selectedMachineId, baseActivityFilteredSessions, sessions, remoteProjectSessions,
     filter.status, effectiveIncludeArchived, hiddenProjectKeys, localPlatform, hideAutomations,
-    hideIm, hideTaskCreated, creators, lastActivity, taskCreatorIndex, filter.pluginSources]);
+    hideIm, hideTaskCreated, creators, lastActivity, taskCreatorIndex, filter.pluginSources, tasksHideAttentionSignals]);
   const deviceLamps = useMemo(
     () => aggregateDeviceLamps(deviceLampSessions, {
       runningSessionIds: displayRunningSessionIds,
@@ -1694,11 +1702,16 @@ function ExpandedView({
         && (!session.deviceLinkDeviceId || !isSharedTaskPeer(session.deviceLinkDeviceId)));
     return sidebarSessionsWithHiddenProjectsAsDialogues(scoped, hiddenProjectKeys, localPlatform);
   }, [allSessionsForAttention, remoteProjectSessions, selectedMachineId, hiddenProjectKeys, localPlatform]);
-  const inboxFilter = filter.inbox;
   const baseInboxSourceSessions = useMemo(
-    () => filterSidebarTasks(statusIndependentSidebarSessions, inboxFilter, taskCreatorIndex)
+    () => filterSidebarTasks(
+      statusIndependentSidebarSessions,
+      inboxFilter,
+      taskCreatorIndex,
+      undefined,
+      inboxHideAttentionSignals,
+    )
       .filter(session => matchesPluginSessionSource(session, filter.pluginSources)),
-    [statusIndependentSidebarSessions, inboxFilter, taskCreatorIndex, filter.pluginSources],
+    [statusIndependentSidebarSessions, inboxFilter, taskCreatorIndex, filter.pluginSources, inboxHideAttentionSignals],
   );
   const inboxSourceSessions = useMemo(() => {
     if (dedupeInboxNestedTasks) {
@@ -1937,7 +1950,7 @@ function ExpandedView({
       return [
         {
           project,
-          displaySessions: project.sessions.filter((session) => session.pinnedAt == null),
+          displaySessions: pinnedProjectDisplaySessions(project.sessions, taskListMode),
         },
       ];
     });
@@ -1946,6 +1959,7 @@ function ExpandedView({
     hiddenProjectComparisonKeys,
     localPlatform,
     pinnedProjectComparisonKeys,
+    taskListMode,
   ]);
 
   const visiblePinnedEntries = useMemo<PinnedSidebarEntry[]>(() => {
@@ -2804,13 +2818,14 @@ function ExpandedView({
           workingDir: project.workingDir,
         },
       );
-      patchNewMakerDraft({
-        workingDir: project.workingDir,
-        remoteHostId: project.deviceLinkDeviceId ? null : project.remoteHostId,
-        deviceLinkDeviceId: project.deviceLinkDeviceId ?? null,
-        deviceLinkDeviceName: project.deviceLinkDeviceName ?? null,
+      navigate('/cc-agent/new', {
+        state: makeProjectNewMakerRouteState({
+          deviceId: project.deviceLinkDeviceId ?? null,
+          deviceName: project.deviceLinkDeviceName ?? null,
+          remoteHostId: project.deviceLinkDeviceId ? null : project.remoteHostId,
+          workingDir: project.workingDir,
+        }),
       });
-      navigate('/cc-agent/new', { state: makeNewMakerRouteState('dialogue') });
     });
 
   const [creatingProject, setCreatingProject] = useState<{
@@ -3077,6 +3092,7 @@ function ExpandedView({
       action: 'delete' | 'archive' | 'archive-now' | 'complete' | 'unarchive',
       sharedTaskId?: string,
       sessionOverride?: Session,
+      advanceInInbox = true,
     ) => {
       const session = sessionOverride ?? sessionsByIdRef.current.get(sessionId);
       const offlineDeviceId = session?.deviceLinkDeviceId;
@@ -3105,7 +3121,7 @@ function ExpandedView({
         toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
         return;
       }
-      const inbox = action === 'complete' && viewedSessionIdRef.current === sessionId
+      const inbox = advanceInInbox && action === 'complete' && viewedSessionIdRef.current === sessionId
         ? sidebarScrollRef.current?.querySelector('[data-task-inbox-section="inbox"]')
         : null;
       const anchor = `session:${sessionId}`;
@@ -3229,6 +3245,16 @@ function ExpandedView({
       handleActionClick(id, action, undefined, session),
   );
 
+  const inboxCompletionSettlement = useTaskInboxSettlement(activeSessionId);
+  const handlePartnerTaskComplete = useStableCallback(async (session: Session) => {
+    const viewedId = activeSessionIdRef.current;
+    const result = await handleActionClick(session.id, 'complete', undefined, session, false);
+    if (result === 'marked-read') {
+      inboxCompletionSettlement.settleMarkedRead(session, viewedId);
+    }
+    return result;
+  });
+
   const taskListModeRef = useRef(taskListMode);
   taskListModeRef.current = taskListMode;
   useEffect(() => {
@@ -3351,6 +3377,7 @@ function ExpandedView({
     setConfirm(CONFIRM_INITIAL);
   });
 
+  const canRedirectAfterDelete = useCanRedirectAfterDelete();
   const handleBulkDelete = useStableCallback(async () => {
     if (bulkActionPending !== null) return;
     if (selectedSessions.some(isRemoteSessionWriteBlocked)) {
@@ -3437,7 +3464,7 @@ function ExpandedView({
           viewedSessionId,
           orderedSessionIdsBeforeDelete,
         );
-        navigate(redirectRoute ?? '/cc-agent');
+        if (canRedirectAfterDelete()) navigate(redirectRoute ?? '/cc-agent');
       }
 
       setSelectedSessionIds((prev) => {
@@ -3585,13 +3612,30 @@ function ExpandedView({
                 : `local:${directory}`,
             );
             handleClearSelection();
-            patchNewMakerDraft({
-              workingDir: directory,
-              remoteHostId: null,
-              deviceLinkDeviceId: creatingProject.target?.deviceId ?? null,
-              deviceLinkDeviceName: creatingProject.target?.deviceName ?? null,
+            const targetDeviceId = creatingProject.target?.deviceId ?? null;
+            if (targetDeviceId) {
+              evictDeviceGitSafetySettings(targetDeviceId);
+              void Promise.all([
+                prefetchDeviceCapabilities(targetDeviceId),
+                prefetchDeviceProviders(targetDeviceId),
+                prefetchDeviceGitSafetySettings(targetDeviceId),
+              ]);
+            }
+            rememberDeviceTaskWorkspace(
+              getDataOwnerGeneration().dataOwnerId,
+              targetDeviceId,
+              {
+                remoteHostId: null,
+                workingDir: directory,
+              },
+            );
+            navigate('/cc-agent/new', {
+              state: makeProjectNewMakerRouteState({
+                deviceId: targetDeviceId,
+                deviceName: creatingProject.target?.deviceName ?? null,
+                workingDir: directory,
+              }),
             });
-            navigate('/cc-agent/new', { state: makeNewMakerRouteState('dialogue') });
           }}
         />
       )}
@@ -3726,7 +3770,7 @@ function ExpandedView({
             </div>
           ) : null}
           <div hidden={searchActive} className="flex flex-col gap-2">
-            <TeammatesSection onNestedTaskKeys={updateNestedTaskKeys} inboxNow={inboxNow} />
+            <TeammatesSection onNestedTaskKeys={updateNestedTaskKeys} inboxNow={inboxNow} onCompleteTask={handlePartnerTaskComplete} />
             <SharedTasksSection activeSessionId={activeSessionId} localSessions={sessions}
               runningSessionIds={displayRunningSessionIds} attachedSessionIds={attachedSessionIds} notifications={sidebarNotifications}
               onAction={handleActionClick} onRename={handleRename} onTogglePin={handleTogglePin}
@@ -3883,6 +3927,7 @@ function ExpandedView({
                   inboxLocalUrgentSessionIds={inboxLocalUrgentSessionIds}
                   inboxPriorityContext={inboxPriorityContext}
                   onInboxAction={handleInboxAction}
+                  inboxCompletionSettlement={inboxCompletionSettlement}
                   isInboxTeammateTask={isInboxTeammateTask}
                   inboxHealthAlerts={inboxEnvironmentHealth.alerts}
                   onInboxHealthAlertAction={inboxEnvironmentHealth.onAction}

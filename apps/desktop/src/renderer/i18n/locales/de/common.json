@@ -114,6 +114,9 @@
     },
     "openDashboard": "DeepSeek-Nutzungsübersicht öffnen",
     "deepSeek": {
+      "refresh": "Guthaben aktualisieren",
+      "lastSuccessfulRead": "Letzte erfolgreiche Abfrage: {{time}}",
+      "refreshFailed": "Aktualisierung fehlgeschlagen. Das bisherige Guthaben wird angezeigt.",
       "balanceLine": "Guthaben {{total}} (aufgeladen {{toppedUp}} / gewährt {{granted}})",
       "chipBalance": "Guthaben {{balance}}",
       "unavailable": "Dieses DeepSeek-Konto kann derzeit nicht für Ausgaben verwendet werden. Öffne die Nutzungsübersicht, um das Konto zu prüfen."
@@ -260,7 +263,8 @@
     "uploaded": "Protokolle hochgeladen. Upload-Code: {{code}}. Gib diesen Code an, wenn du das Problem meldest.",
     "close": "Schließen",
     "uploadDescription": "Gib den Upload-Code an, wenn du das Problem meldest.",
-    "uploadDetails": "Was hochgeladen wird"
+    "uploadDetails": "Was hochgeladen wird",
+    "openOfficialGroup": "Cindy-Community öffnen"
   },
   "taskMove": {
     "sourceProjects": "Projekte auf dem Computer der Aufgabe",
@@ -443,7 +447,7 @@
     "title": "Aufgabe teilen",
     "hostLimit": "Du hast das aktuelle Limit für geteilte Aufgaben erreicht, die du hostest. Schließe geteilte Aufgaben, bis du unter dem Limit liegst, und versuche es erneut.",
     "joinLimit": "Du hast das aktuelle Limit für geteilte Aufgaben erreicht, denen du beigetreten bist. Verlasse geteilte Aufgaben, bis du unter dem Limit liegst, und versuche es erneut.",
-    "guestLimit": "Diese geteilte Aufgabe hat bereits 2 Gäste. Du kannst ihr noch nicht beitreten.",
+    "guestLimit": "Diese geteilte Aufgabe hat das aktuelle Gäste-Limit erreicht. Du kannst ihr noch nicht beitreten.",
     "invitationUnavailable": "Dieser Einladungslink ist ungültig oder abgelaufen. Bitte den Host um einen neuen Link.",
     "invitationRenew": "Mit diesem Einladungslink kannst du nicht erneut beitreten. Bitte den Host um einen neuen Link.",
     "unavailable": "Die Freigabe wurde beendet oder du hast keinen Zugriff mehr. Bitte den Host um einen neuen Einladungslink.",
@@ -464,7 +468,7 @@
     "offlineAutoClose": "Die Freigabe endet automatisch, wenn der Host-Computer offline bleibt.",
     "inviteBoxHint": "Sende den Link an dein Teammitglied. Es kann ihn zum Beitreten öffnen oder in Cindy unter „Geteilter Aufgabe beitreten“ einfügen.",
     "invitationMessage": "Du bist eingeladen, „{{title}}“ beizutreten\n{{link}}\nÖffne den Link, um beizutreten. Falls Cindy nicht geöffnet wird, wähle in Cindy „Geteilter Aufgabe beitreten“ und füge diesen Link ein.",
-    "membersWithLimit": "Mitglieder · {{count}} (bis zu 2 Gäste)",
+    "members": "Mitglieder · {{count}}",
     "me": "Ich",
     "thisDevice": "Dieses Gerät",
     "roleHost": "Host",
@@ -2821,10 +2825,10 @@
       "macRestartNote": "Starte unter macOS die App neu, damit die Änderungen wirksam werden.",
       "awayGuard": {
         "label": "Sichtschutz statt Sperren verwenden",
-        "hint": "Solange diese Option aktiv ist, schaltet dieser Computer den Bildschirm nicht automatisch aus und sperrt sich nicht. Ein Sichtschutz verdeckt ihn in deiner Abwesenheit, damit die KI jederzeit dahinter arbeiten kann. Ein Tastendruck oder Klick sperrt ihn sofort; entsperre ihn mit Touch ID oder deinem Passwort. Auch nach dem Ende einer Fernsteuerung schützt der Sichtschutz diesen Computer.",
+        "hint": "Das System schaltet den Bildschirm nicht mehr selbst aus und sperrt ihn nicht. In deiner Abwesenheit verdeckt ihn ein Sichtschutz, damit die KI weiterarbeiten kann; ein Tastendruck oder Klick sperrt ihn.",
         "permission": "Erlaube Cindy unter Systemeinstellungen > Datenschutz & Sicherheit > Bedienungshilfen, damit der Bildschirm sofort gesperrt wird, wenn jemand diesen Mac berührt. Bis dahin geht der Bildschirm wie gewohnt in den Ruhezustand und wird gesperrt.",
         "preview": "Jetzt ausprobieren",
-        "previewStarting": "Der Sichtschutz wird vorbereitet. Lass Maus und Tastatur los. Sobald der Bildschirm verdeckt ist, drücke zum Testen der Sperre eine Taste.",
+        "previewStarting": "Der Sichtschutz wird geöffnet. Sobald der Bildschirm verdeckt ist, drücke eine beliebige Taste, um die Sperre zu testen.",
         "previewUnavailable": "Der Sichtschutz konnte nicht aktiviert werden. Der Bildschirm des Computers ist möglicherweise noch sichtbar.",
         "delay": {
           "30": "30 s",
@@ -2833,13 +2837,22 @@
           "300": "5 Min.",
           "label": "Sichtschutz anzeigen nach",
           "hint": "So lange darf niemand Tastatur oder Maus berühren, bevor der Sichtschutz erscheint. Standard ist die Zeit, nach der das System den Bildschirm ausschaltet.",
-          "system": "System"
+          "system": "Zeit bis Bildschirm aus"
         },
-        "hintWindows": "Solange diese Option aktiv ist, schaltet dieser Computer den Bildschirm nicht automatisch aus und sperrt sich nicht. Ein Sichtschutz verdeckt ihn in deiner Abwesenheit, damit die KI jederzeit dahinter arbeiten kann. Ein Tastendruck oder Klick sperrt ihn sofort; entsperre ihn mit Windows Hello oder deinem Passwort. Auch nach dem Ende einer Fernsteuerung schützt der Sichtschutz diesen Computer.",
-        "hintLinux": "Solange diese Option aktiv ist, schaltet dieser Computer den Bildschirm nicht automatisch aus und sperrt sich nicht. Ein Sichtschutz verdeckt ihn in deiner Abwesenheit, damit die KI jederzeit dahinter arbeiten kann. Ein Tastendruck oder Klick sperrt ihn sofort; entsperre ihn mit deinem Passwort. Auch nach dem Ende einer Fernsteuerung schützt der Sichtschutz diesen Computer.",
+        "hintWindows": "Das System schaltet den Bildschirm nicht mehr selbst aus und sperrt ihn nicht. In deiner Abwesenheit verdeckt ihn ein Sichtschutz, damit die KI weiterarbeiten kann; ein Tastendruck oder Klick sperrt ihn.",
+        "hintLinux": "Das System schaltet den Bildschirm nicht mehr selbst aus und sperrt ihn nicht. In deiner Abwesenheit verdeckt ihn ein Sichtschutz, damit die KI weiterarbeiten kann; ein Tastendruck oder Klick sperrt ihn.",
         "permissionMissing": "Der Sichtschutz ist aus. Cindy benötigt die Berechtigung, den Mac bei einem Klick oder Tastendruck zu sperren.",
         "checkFailed": "Cindy konnte die Berechtigung für den Sichtschutz auf diesem Computer nicht prüfen.",
-        "saveFailed": "Die Einstellung für den Sichtschutz konnte nicht gespeichert werden."
+        "saveFailed": "Die Einstellung für den Sichtschutz konnte nicht gespeichert werden.",
+        "shortcut": {
+          "label": "Tastenkürzel für den Sichtschutz",
+          "hint": "Die Touch ID-Taste und ⌃⌘Q öffnen ebenfalls zuerst den Sichtschutz. Drücke erneut, um zu sperren.",
+          "change": "Ändern",
+          "set": "Tastenkürzel festlegen",
+          "permissionMissing": "Der Sichtschutz braucht die Berechtigung für Bedienungshilfen.",
+          "grant": "Zugriff erlauben",
+          "inactive": "Aktiv, solange „Sichtschutz statt Sperren verwenden“ eingeschaltet ist."
+        }
       }
     },
     "agentIsland": {
@@ -3136,7 +3149,10 @@
       "panelAriaLabel": "Bereich des Hilfeassistenten",
       "newSession": "Neue Sitzung",
       "threadEmptyTitle": "Frag mich alles",
-      "threadEmptyHint": "Sag mir, was du tun möchtest. Du kannst Folgefragen stellen."
+      "threadEmptyHint": "Sag mir, was du tun möchtest. Du kannst Folgefragen stellen.",
+      "communityTitle": "Cindy-Community",
+      "communityDescription": "Tritt der offiziellen Gruppe in Cindy bei, um Probleme zu melden, Vorschläge zu teilen und Tipps mit dem Team und anderen Nutzern auszutauschen.",
+      "joinCommunity": "Gruppe beitreten"
     },
     "about": {
       "title": "Info",
@@ -3449,7 +3465,21 @@
       "autoUpdateWindowDescriptionWithTimezone": "Nach Ortszeit ({{timeZone}}). Updates werden nur in diesem Fenster im Leerlauf ohne aktive Aufgaben angewendet.",
       "autoUpdateWindowAnytime": "Jederzeit im Leerlauf",
       "autoUpdateWindowDailyRange": "Täglich {{range}}",
-      "autoUpdateWindowSavedToast": "Update-Zeitfenster gespeichert"
+      "autoUpdateWindowSavedToast": "Update-Zeitfenster gespeichert",
+      "scheduledRelaunchConfirm": "Einschalten",
+      "scheduledRelaunchLabel": "Updates zu festen Zeiten erzwungen installieren",
+      "scheduledRelaunchDescription": "Ist zur festgelegten Uhrzeit ein Update heruntergeladen, startet {{appName}} nach einer Vorwarnung von 1 Minute neu und installiert es – ohne auf Leerlauf oder das Ende von Aufgaben zu warten.",
+      "scheduledRelaunchEnabledToast": "Erzwungene Update-Installation nach Zeitplan aktiviert",
+      "scheduledRelaunchDisabledToast": "Erzwungene Update-Installation nach Zeitplan deaktiviert",
+      "scheduledRelaunchConfirmTitle": "Updates zu festen Zeiten erzwungen installieren?",
+      "scheduledRelaunchConfirmDescription": "Ist zur festgelegten Uhrzeit (standardmäßig täglich um {{time}}, änderbar) ein Update heruntergeladen, startet {{appName}} nach einer Vorwarnung von 1 Minute neu und installiert es – auch wenn du den Computer gerade nutzt oder Aufgaben laufen. In der Vorwarnung kannst du den Tag überspringen. Laufende Aufgaben werden nach dem Neustart automatisch fortgesetzt, Hintergrundbefehle und gerade erzeugte Inhalte werden jedoch unterbrochen. Diese Option lässt sich nur in den Einstellungen dieses Computers ausschalten.",
+      "scheduledRelaunchTimeLabel": "Installationszeit",
+      "scheduledRelaunchTimeSavedToast": "Installationszeit gespeichert",
+      "scheduledRelaunchDaysLabel": "Wiederholen",
+      "scheduledRelaunchDaysDescription": "Wähle mindestens einen Tag aus.",
+      "scheduledRelaunchDaysSavedToast": "Wiederholungstage gespeichert",
+      "scheduledRelaunchTimeDescription": "Richtet sich nach der Ortszeit. Wähle mindestens einen Tag aus. Wird die Uhrzeit verpasst (etwa im Ruhezustand), wartet das Update bis zum nächsten ausgewählten Tag.",
+      "scheduledRelaunchTimeDescriptionWithTimezone": "Richtet sich nach der Ortszeit ({{timeZone}}). Wähle mindestens einen Tag aus. Wird die Uhrzeit verpasst (etwa im Ruhezustand), wartet das Update bis zum nächsten ausgewählten Tag."
     },
     "apiKey": {
       "showKey": "Schlüssel anzeigen",
@@ -6406,6 +6436,7 @@
     },
     "chatEmbedding": {
       "cell": {
+        "runtimeUnavailable": "Die semantische Chat-Indizierung ist in diesem Modus nicht verfügbar. Deine Einstellung bleibt gespeichert.",
         "label": "Semantische Chat-Indexierung aktivieren",
         "description": "Neue Nachrichten und semantische Suchanfragen werden an das Vektormodell (voyage-4) gesendet, um Vektoren zu erstellen. Nachrichtenvektoren werden in einem lokalen Index gespeichert. Nur Nachrichten, die nach der Aktivierung dieser Einstellung erstellt wurden, werden indiziert. Vorhandener Chatverlauf wird nicht aufgefüllt."
       },
@@ -8189,7 +8220,6 @@
       "allowControl": "Geräten mit demselben Konto die Steuerung dieses Computers erlauben",
       "allowControlHint": "Wenn aktiviert, können andere Geräte mit demselben Konto diesen Computer ohne Freigabe jeder einzelnen Verbindung steuern. Während der Fernsteuerung wird ein sichtbarer Hinweis angezeigt, und du kannst die Verbindung jederzeit trennen.",
       "keepAwake": "Computer wach halten",
-      "keepAwakeHint": "Wenn aktiviert, wechselt dieser Computer nicht in den Ruhezustand, sodass Agents im Hintergrund und geplante Aufgaben weiterlaufen (du kannst weiterhin das Display ausschalten oder den Bildschirm sperren).",
       "linkStatus": {
         "stopped": "Nicht verbunden",
         "connecting": "Verbindung wird hergestellt…",
@@ -8278,7 +8308,6 @@
         "cindy": "Cindy",
         "cindyFriend": "Cindy Friend"
       },
-      "keepAwakeIncluded": "Im Sichtschutz enthalten: Dieser Computer geht nicht in den Ruhezustand.",
       "localNetwork": {
         "label": "Lokales Netzwerk",
         "deniedHint": "Ohne diese Berechtigung können sich Computer und Telefone im selben Netzwerk nicht direkt mit diesem Computer verbinden. Sie laufen über das Relay, was langsamer ist.",
@@ -8363,7 +8392,7 @@
         }
       },
       "remotePowerControl": "Ruhezustand und Neustart aus der Ferne erlauben",
-      "remotePowerControlHint": "Standardmäßig deaktiviert, um versehentliche Unterbrechungen zu vermeiden. Wenn aktiviert, können andere Geräte deines Kontos nach Bestätigung den Ruhezustand oder Neustart dieses Computers anfordern. Wake-on-LAN funktioniert ohne diese Option.",
+      "remotePowerControlHint": "Andere Geräte deines Kontos können diesen Computer nach Bestätigung in den Ruhezustand versetzen oder neu starten. Wake-on-LAN braucht diese Option nicht.",
       "wol": {
         "wakeButton": "Aufwecken",
         "wakeAria": "{{name}} über LAN aufwecken",
@@ -9075,7 +9104,7 @@
       "items": {
         "away-guard": {
           "label": "Sichtschutz öffnen",
-          "description": "Verdeckt die Bildschirme nach 3 Sekunden, damit die Arbeit während deiner Abwesenheit weitergeht. Lokale Eingaben sperren den Mac. Ab macOS 14."
+          "description": "Verdeckt sofort alle Bildschirme. Die KI arbeitet weiter; ein Tastendruck oder Klick sperrt den Mac."
         },
         "region-screenshot": {
           "label": "Screenshot",
@@ -11488,7 +11517,17 @@
       }
     },
     "awayFromComputer": {
-      "title": "Wenn du weg bist"
+      "title": "Wenn du weg bist",
+      "mode": {
+        "system": {
+          "label": "Systemeinstellung",
+          "hint": "Bildschirm aus, Sperre und Ruhezustand folgen deinen Systemeinstellungen. Im Ruhezustand pausieren KI-Aufgaben."
+        },
+        "awake": {
+          "label": "Bildschirm aus, wach bleiben",
+          "hint": "Der Computer schläft nicht ein, die KI arbeitet im Hintergrund weiter. Der Bildschirm schaltet sich trotzdem aus und sperrt; gesperrt kann die KI ihn nicht bedienen."
+        }
+      }
     },
     "navigation": {
       "unavailable": "Die Einstellungen des Zielcomputers konnten nicht geöffnet werden. Prüfe, ob er online ist und Fernsteuerung erlaubt. Aktualisiere Cindy bei einer älteren Version."
@@ -12381,6 +12420,7 @@
         "hook-generation": "Automatisierungsskripte",
         "automation-verification": "Importprüfung",
         "plugin-text": "Plugin-Text",
+        "decisions": "Entscheidungsmodelle",
         "voice-dialogue": "Sprachgespräche",
         "voice-exit": "Entscheidungen zum Gesprächsende",
         "voice-refinement": "Überarbeitung von Sprachtext",
@@ -13280,6 +13320,12 @@
       "enableDescription": "Sobald ein Update heruntergeladen ist, startet {{appName}} zur Installation neu, wenn dieser Computer seit 10 Minuten inaktiv ist und keine Aufgaben laufen.",
       "disableDescription": "Heruntergeladene Updates warten, bis du manuell neu startest.",
       "settingsHint": "Das kannst du jederzeit unter Einstellungen → Info ändern."
+    },
+    "scheduledRelaunch": {
+      "title": "Neustart zur Update-Installation",
+      "message": "{{appName}} startet in 1 Minute neu, um ein Update zu installieren. Laufende Aufgaben werden nach dem Neustart automatisch fortgesetzt.",
+      "restartNow": "Jetzt neu starten",
+      "skipToday": "Heute überspringen"
     }
   },
   "sidebar": {
@@ -13883,7 +13929,7 @@
         "hours": "Antwortzeiten",
         "ownerOnly": "Nur du kannst diese Einstellungen sehen und ändern."
       },
-      "migrationPending": "Ein Teil des bisherigen Verlaufs wird noch hochgeladen. Der Upload wird automatisch erneut versucht; dieser Chat bleibt verfügbar.",
+      "migrationPending": "Ein Teil des bisherigen Verlaufs wird noch synchronisiert und automatisch erneut versucht.\nDu kannst in dieser Gruppe weiterchatten.",
       "memberSeparator": ", ",
       "ownerOf": "Mit {{name}}",
       "elapsed": {
@@ -14000,7 +14046,15 @@
         "placeholderQueueRunning": "Deine Nachricht geht an {{name}}, der gerade spricht…",
         "tooManyAttachments": "Zu viele Anhänge. Maximal {{max}} pro Nachricht.",
         "attachmentsFailed": "Anhänge nicht gesendet. Prüfe, ob die Dateien noch vorhanden sind, oder entferne sie und versuch es erneut.",
-        "folderNotSupported": "Ordner können nicht angehängt werden. Wähle stattdessen die enthaltenen Dateien."
+        "folderNotSupported": "Ordner können nicht angehängt werden. Wähle stattdessen die enthaltenen Dateien.",
+        "topicPlaceholder": "Neues Thema starten…",
+        "topicTitlePlaceholder": "Thementitel (optional)",
+        "topicTitleLabel": "Thementitel",
+        "addTopicTitle": "Thementitel hinzufügen",
+        "removeTopicTitle": "Thementitel entfernen",
+        "topicPostManagersOnly": "Nur Gruppenbesitzer und Admins können neue Themen starten. Öffne ein vorhandenes Thema, um mitzudiskutieren.",
+        "newTopic": "Neues Thema",
+        "closeNewTopic": "Eingabefeld schließen"
       },
       "outbox": {
         "sending": "Wird gesendet…",
@@ -14038,7 +14092,11 @@
         "planDone_one": "Der Schritt ist erledigt",
         "planDone_other": "Alle {{count}} Schritte sind erledigt",
         "planDoneGeneric": "Arbeitsaufteilung abgeschlossen",
-        "endTalk": "Beenden"
+        "endTalk": "Beenden",
+        "deleteMessage": "Löschen",
+        "deleteMessageTitle": "Diese Nachricht löschen?",
+        "deleteMessageHint": "Die Nachricht wird für alle Mitglieder in der Gruppe entfernt.",
+        "deleteMessageFailed": "Nachricht konnte nicht gelöscht werden."
       },
       "notice": {
         "memberJoined": "{{name}} ist der Gruppe beigetreten",
@@ -14081,15 +14139,15 @@
           "copied": "Kopiert"
         },
         "capability": {
-          "GROUP_AUTHORIZATION_REQUIRED": "{{name}} konnte dieses Werkzeug nicht ausführen: Die Gruppenberechtigung ist abgelaufen oder erlaubt diese Aktion nicht. Der Besitzer des Freundes kann die Anfrage in dieser Gruppe erneut stellen.",
-          "GROUP_AUTHORIZATION_UNAVAILABLE": "Die Gruppenberechtigung für {{name}} konnte nicht überprüft werden. Dieses Werkzeug wurde daher nicht ausgeführt. Versuche es erneut, sobald die Verbindung wiederhergestellt ist.",
-          "ATTACHMENTS_UNAVAILABLE": "Einige Anhänge wurden {{name}} wegen eines Downloadfehlers oder der maximalen Anzahl an Anhängen nicht übermittelt. Sende die für diese Anfrage benötigten Anhänge erneut.",
-          "ATTACHMENTS_DOWNLOAD_FAILED": "Einige Anhänge wurden {{name}} wegen eines Downloadfehlers nicht übermittelt. Sende die für diese Anfrage benötigten Anhänge erneut.",
-          "ATTACHMENTS_LIMIT_REACHED": "Einige Anhänge wurden {{name}} wegen der maximalen Anzahl an Anhängen nicht übermittelt. Sende die für diese Anfrage benötigten Anhänge erneut.",
-          "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Einige Anhänge wurden {{name}} wegen eines Downloadfehlers und der maximalen Anzahl an Anhängen nicht übermittelt. Sende die für diese Anfrage benötigten Anhänge erneut.",
-          "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}, verbinde dein Cindy, damit Cindy für dich arbeiten kann (gerade ist kein Cindy von dir online).",
-          "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}}, wähle einen Computer für diese Gruppe, um die Anfrage fortzusetzen.",
-          "GROUP_ASSISTANT_DEVICE_OFFLINE": "Der von {{name}} für diese Gruppe gewählte Computer ist offline.",
+          "GROUP_AUTHORIZATION_REQUIRED": "{{name}} konnte diese Aktion nicht ausführen, da die Gruppenberechtigung abgelaufen oder nicht erlaubt ist.\nDie zugehörige Person kann die Anfrage in dieser Gruppe erneut starten.",
+          "GROUP_AUTHORIZATION_UNAVAILABLE": "Die Gruppenberechtigung für {{name}} konnte nicht geprüft werden, daher wurde die Aktion nicht ausgeführt.\nVersuche es erneut, sobald die Verbindung wiedersteht.",
+          "ATTACHMENTS_UNAVAILABLE": "Einige Anhänge konnten {{name}} wegen eines Downloadfehlers oder des Anhangslimits nicht übergeben werden.\nSende die benötigten Anhänge erneut.",
+          "ATTACHMENTS_DOWNLOAD_FAILED": "Einige Anhänge konnten nicht heruntergeladen und {{name}} nicht übergeben werden.\nSende die benötigten Anhänge erneut.",
+          "ATTACHMENTS_LIMIT_REACHED": "Das Anhangslimit für diese Runde wurde erreicht, sodass einige Dateien {{name}} nicht übergeben wurden.\nSende die übrigen Anhänge aufgeteilt erneut.",
+          "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Einige Anhänge konnten nicht heruntergeladen werden und andere überschritten das Limit für {{name}}.\nSende die benötigten Anhänge in kleineren Paketen erneut.",
+          "GROUP_ASSISTANT_UNAVAILABLE": "Für {{name}} ist gerade kein Cindy auf einem Computer online.\nÖffne und verbinde Cindy auf deinem Computer und versuche es erneut.",
+          "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}} hat für diese Gruppe noch keinen Computer ausgewählt.\nWähle einen Computer aus, dann läuft diese Anfrage automatisch weiter.",
+          "GROUP_ASSISTANT_DEVICE_OFFLINE": "Der von {{name}} für diese Gruppe gewählte Computer ist offline.\nBringe Cindy dort online oder wähle einen anderen Computer.",
           "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} kann hier nicht antworten: Das aktuelle Modell unterstützt keinen schreibgeschützten Projektzugriff. Der Besitzer des Freundes kann es für diese Gruppe auf ein Codex-, Claude-Code- oder Pi-Modell auf seinem Computer umstellen."
         }
       },
@@ -14168,7 +14226,11 @@
         "lastOwner": "Übertrage die Inhaberschaft oder löse diese Gruppe auf, bevor du sie verlässt.",
         "allBotsMentionDisabled": "Der Gruppeninhaber hat @Alle Freunde noch nicht aktiviert.",
         "allHumansMentionForbidden": "Nur der Gruppeninhaber und Admins können @Alle verwenden.",
-        "turnAlreadyStarted": "Dieser Freund hat bereits begonnen und kann nicht übersprungen werden"
+        "turnAlreadyStarted": "Dieser Freund hat bereits begonnen und kann nicht übersprungen werden",
+        "topicPostForbidden": "Nur Gruppenbesitzer und Admins können neue Themen erstellen.",
+        "threadShareForbidden": "Im Themenmodus können Antworten nicht in den Hauptverlauf geteilt werden.",
+        "topicRootDeleted": "Dieses Thema wurde gelöscht. Neue Antworten sind nicht mehr möglich.",
+        "messageDeleteForbidden": "Du kannst diese Nachricht nicht löschen."
       },
       "organizer": "Organisator",
       "plan": {
@@ -14641,7 +14703,19 @@
               "pausedNotice": "Member replies paused after {{count}} consecutive replies without you.",
               "resume": "Resume"
             }
-          }
+          },
+          "topicModeSection": "Themenmodus",
+          "topicMode": "Themenmodus",
+          "topicModeHint": "Jeder Hauptbeitrag startet ein Thema und Antworten bleiben darin. Gruppenbesitzer und Admins können jederzeit wechseln.",
+          "topicModeSwitchTitle": "Zum Themenmodus wechseln?",
+          "topicModeSwitchHint": "Um unnötige Antworten in großen Gruppen zu vermeiden, wird die Einstellung auf „Nur bei @Erwähnung“ umgestellt. Du kannst dies jederzeit ändern.",
+          "topicModeSwitchConfirm": "In Themenmodus wechseln",
+          "topicPostPermission": "Wer neue Themen starten darf",
+          "topicPostPermissionAll": "Alle Mitglieder",
+          "topicPostPermissionManagers": "Nur Besitzer und Admins",
+          "topicPostPermissionAllHint": "Alle Gruppenmitglieder können neue Themen starten.",
+          "topicPostPermissionManagersHint": "Nur Gruppenbesitzer und Admins können neue Themen starten; andere Mitglieder können in bestehenden Themen antworten.",
+          "replyModeTopicAllNote": "Im Themenmodus gelten automatische Antworten ohne @Erwähnung nur für neue Themenbeiträge; Antworten im Thema erfordern weiterhin eine @Erwähnung oder ein Zitat."
         }
       },
       "lifecycle": {
@@ -14680,6 +14754,11 @@
         "many_other": "{{count}} fehlgeschlagene Antworten",
         "inlineMany": "{{names}} und {{count}} Begleiter konnten nicht antworten",
         "dismissAll": "Alle löschen"
+      },
+      "topicCard": {
+        "replyTopic": "Auf Thema antworten",
+        "expand": "Erweitern",
+        "collapse": "Einklappen"
       }
     },
     "joined": {
@@ -16142,7 +16221,9 @@
           "telegramOfficialBot": "offizieller Telegram-Bot"
         },
         "dispatch": {
-          "dirUnmapped": "Das Verzeichnis dieser Aufgabe gehört zu keinem Projekt mehr, daher wurde diese Nachricht nicht ausgeführt. Füge das Verzeichnis in der Seitenleiste als Projekt hinzu und sende die Nachricht dann erneut."
+          "dirUnmapped": "Das Verzeichnis dieser Aufgabe gehört zu keinem Projekt mehr, daher wurde diese Nachricht nicht ausgeführt. Füge das Verzeichnis in der Seitenleiste als Projekt hinzu und sende die Nachricht dann erneut.",
+          "preparingWorktree": "Worktree wird vorbereitet…",
+          "preparingWorktreeProgress": "Worktree wird vorbereitet ({{percent}} %)…"
         }
       },
       "wecom": {
@@ -19633,6 +19714,9 @@
       "licenseRequired": "Das Google-Konto dieser Aufgabe hat keine Lizenz für diesen Dienst. Bei einem Arbeits- oder Schulkonto bitte deinen Administrator, dir eine Lizenz zuzuweisen. Bei einem privaten Konto aktualisiere Antigravity auf die neueste Version, melde dich erneut an und versuche es dann noch einmal. Du kannst in den Modellanbieter-Einstellungen auch zu einem anderen Konto wechseln.",
       "signingIn": "Die Anmeldung für das Abonnementkonto dieser Aufgabe läuft. Versuche es nach Abschluss der Anmeldung erneut.",
       "unavailable": "Das dieser Aufgabe zugewiesene Abonnementkonto kann für diese Anfrage nicht verwendet werden. Prüfe das Konto in den Modellanbieter-Einstellungen auf dem ausführenden Computer oder wähle eine andere Modellquelle.",
+      "providerGroupMemberPaused": "Der dieser Aufgabe zugewiesene Computer ist in seiner Computergruppe pausiert, und es ist kein Ersatz verfügbar. Prüfe die Einstellungen der Computergruppe oder wähle eine andere Modellquelle.",
+      "providerGroupMemberRemoved": "Der dieser Aufgabe zugewiesene Computer wurde aus seiner Computergruppe entfernt, und es ist kein Ersatz verfügbar. Prüfe die Einstellungen der Computergruppe oder wähle eine andere Modellquelle.",
+      "providerGroupMemberUnavailable": "Der dieser Aufgabe zugewiesene Computer ist in seiner Computergruppe pausiert oder nicht mehr verfügbar. Prüfe die Einstellungen der Computergruppe oder wähle eine andere Modellquelle.",
       "legacy": "Das dieser Aufgabe zugewiesene Abonnementkonto ist nicht verfügbar. Prüfe Anmeldung und Nutzung auf dem ausführenden Computer oder wähle eine andere Modellquelle. Das Konto wird nicht automatisch gewechselt."
     },
     "forkRecovery": {
@@ -20513,15 +20597,15 @@
         "removedArchived": "Aufgaben, die ins Archiv verschoben werden: {{count}}.",
         "removeAndArchive": "Projekt entfernen und Aufgaben archivieren",
         "removeKeepFiles": "Anheftung, eigener Name und Symbol werden entfernt. Dateien und Ordner bleiben erhalten.",
-        "showFiles": "Aufgabendateien in der Seitenleiste anzeigen",
+        "showFiles": "Aufgabendateien anzeigen",
         "archivedAll": "Alle Aufgaben archivieren",
         "unarchiveAll": "Alle Aufgaben wiederherstellen",
-        "openInFinder": "Projektordner im Finder öffnen",
-        "openInExplorer": "Projektordner im Explorer öffnen",
-        "openInFileManager": "Projektordner im Dateimanager öffnen",
+        "openInFinder": "Im Finder öffnen",
+        "openInExplorer": "Im Datei-Explorer öffnen",
+        "openInFileManager": "Im Dateimanager öffnen",
         "newInDirectory": "Neue Sitzung in diesem Verzeichnis",
         "copyDeepLink": "Projektlink kopieren",
-        "search": "Sitzungen in diesem Projekt durchsuchen"
+        "search": "Sitzungen durchsuchen"
       },
       "deepLink": {
         "copied": "Link kopiert",

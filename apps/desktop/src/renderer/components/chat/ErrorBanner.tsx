@@ -475,12 +475,14 @@ export function ErrorBanner({
   const handleRecoverySwitch = async () => {
     if (!recoverySwitch || switchingRecoverySource || retryInFlight.current) return;
     const capturedRecoveryClientId = getRecoveryClientId ? getRecoveryClientId() : undefined;
+    retryInFlight.current = true;
     setSwitchingRecoverySource(true);
     let switched = false;
     try {
       switched = await recoverySwitch.onSwitch();
     } catch {
     } finally {
+      retryInFlight.current = false;
       setSwitchingRecoverySource(false);
     }
     if (switched && !providerGroupSwitch) await handleRetry(capturedRecoveryClientId);
@@ -1096,7 +1098,7 @@ export function ErrorBanner({
             <Button
               size="sm"
               compact
-              disabled={forkStripEncryptedRunning}
+              disabled={forkStripEncryptedRunning || switchingRecoverySource}
               loading={retrying}
               onClick={() => void handleRetry()}
               title={t(isReconnectStalled ? 'chat.errorBanner.silentStopContinueTitle' : 'chat.errorBanner.retryTitle')}

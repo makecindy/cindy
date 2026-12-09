@@ -1481,9 +1481,14 @@ export async function readPluginEngineTaskUsage(
   return usage;
 }
 
+interface PluginEnginePoolAccountUsage {
+  usage: GhostHarnessUsage | null;
+  routing?: { admissible: boolean; supportedModels?: string[]; coolingScopes: Record<string, number> };
+}
+
 export async function readPluginEnginePoolAccountUsages(
   providerId: string,
-): Promise<'unsupported' | Array<{ usage: GhostHarnessUsage | null }> | undefined> {
+): Promise<'unsupported' | PluginEnginePoolAccountUsage[] | undefined> {
   if (!parsePluginEngineProviderId(providerId)) return undefined;
   const ref = resolvePluginEngineProvider(providerId);
   if (!ref) return [];
@@ -1524,12 +1529,31 @@ export async function readPluginEnginePoolAccountUsages(
       .filter((account) => !account.paused)
       .map((account) => [account.id, account]),
   );
+  const distinct = new Set([...latestServing.keys()].map(id => {
+    const snapshot = state.status.get(accountKey(latestRef.engineKey, id));
+    return snapshot?.status?.state === 'signed-in' && snapshot.status.fingerprint
+      ? `fp:${snapshot.status.fingerprint}` : `id:${id}`;
+  })).size;
+  const now = Date.now();
   return reads
     .filter((entry) => {
       const latestAccount = latestServing.get(entry.account.id);
       return latestAccount !== undefined && admissibleFor(entry.status, latestAccount);
     })
-    .map((entry) => ({ usage: entry.usage }));
+    .map((entry) => {
+      const key = accountKey(latestRef.engineKey, entry.account.id);
+      const snapshot = state.status.get(key);
+      const loggingIn = [...state.logins.values()].some(login =>
+        login.engineKey === latestRef.engineKey && login.accountId === entry.account.id);
+      return {
+        usage: entry.usage,
+        routing: {
+          admissible: !loggingIn && admissibleFor(snapshot, latestServing.get(entry.account.id)!),
+          supportedModels: snapshot?.status?.models,
+          coolingScopes: distinct >= 2 ? currentCooling(state.cooling.get(key), now) : {},
+        },
+      };
+    });
 }
 
 type AccountViewState = Pick<RuntimeState, 'status' | 'usage' | 'cooling' | 'running' | 'logins'>;

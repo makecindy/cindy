@@ -48,6 +48,7 @@
     "./error-redaction": "./src/errorRedaction.ts",
     "./external-link": "./src/externalLink.ts",
     "./expanded-block-memory": "./src/expandedBlockMemory.ts",
+    "./feishu-plugin": "./src/feishuPlugin.ts",
     "./file-browser": "./src/fileBrowser.ts",
     "./file-browser-grid": "./src/fileBrowserGrid.ts",
     "./file-preview": "./src/filePreview.ts",
@@ -185,6 +186,7 @@
   },
   "license": "Apache-2.0",
   "dependencies": {
+    "@cindy/device-link": "workspace:*",
     "marked": "^16.4.2",
     "parse5": "8.0.1",
     "pinyin-pro": "3.29.5"

@@ -114,6 +114,9 @@
     },
     "openDashboard": "Open DeepSeek usage dashboard",
     "deepSeek": {
+      "refresh": "Refresh balance",
+      "lastSuccessfulRead": "Last successful check: {{time}}",
+      "refreshFailed": "Refresh failed. Showing the previous balance.",
       "balanceLine": "Balance {{total}} (topped up {{toppedUp}} / granted {{granted}})",
       "chipBalance": "Balance {{balance}}",
       "unavailable": "This DeepSeek account is currently not available for spending. Open the usage dashboard to check the account."
@@ -260,7 +263,8 @@
     "uploaded": "Logs uploaded. Upload code: {{code}}. Include this code when reporting the problem.",
     "close": "Close",
     "uploadDescription": "Include the upload code when reporting the problem.",
-    "uploadDetails": "What gets uploaded"
+    "uploadDetails": "What gets uploaded",
+    "openOfficialGroup": "Open Cindy Community"
   },
   "taskMove": {
     "sourceProjects": "Projects on the task’s computer",
@@ -443,7 +447,7 @@
     "title": "Share Task",
     "hostLimit": "You've reached the current limit for hosted shared tasks. Close shared tasks until you're below the limit, then try again.",
     "joinLimit": "You've reached the current limit for joined shared tasks. Leave shared tasks until you're below the limit, then try again.",
-    "guestLimit": "This shared task already has 2 guests. You cannot join it yet.",
+    "guestLimit": "This shared task has reached the current guest limit. You cannot join it yet.",
     "invitationUnavailable": "This invitation link is invalid or expired. Ask the host for a new link.",
     "invitationRenew": "This invitation link cannot be used to rejoin. Ask the host for a new link.",
     "unavailable": "Sharing has ended or you no longer have access. Ask the host for a new invitation link.",
@@ -464,7 +468,7 @@
     "offlineAutoClose": "Sharing ends automatically if the host computer stays offline.",
     "inviteBoxHint": "Send the link to your collaborator. They can open it to join, or paste it into Join Shared Task in Cindy.",
     "invitationMessage": "You’re invited to join “{{title}}”\n{{link}}\nOpen the link to join. If Cindy doesn’t open, choose Join Shared Task in Cindy and paste this link.",
-    "membersWithLimit": "Members · {{count}} (up to 2 guests)",
+    "members": "Members · {{count}}",
     "me": "Me",
     "thisDevice": "This device",
     "roleHost": "Host",
@@ -2821,10 +2825,10 @@
       "macRestartNote": "On macOS, restart the app for changes to take effect.",
       "awayGuard": {
         "label": "Use privacy screen instead of locking",
-        "hint": "While this is on, this computer won’t turn off its display or lock automatically. A privacy screen covers it while you’re away so AI can work behind it anytime. Pressing a key or clicking locks it right away; unlock with Touch ID or your password. After a remote session ends, the privacy screen protects this computer too.",
+        "hint": "The system stops turning off and locking the screen on its own. A privacy screen covers it while you’re away so AI can keep working; a key press or click locks it.",
         "permission": "Allow Cindy in System Settings > Privacy & Security > Accessibility so it can lock the screen as soon as someone touches this Mac. Until then, the screen sleeps and locks as usual.",
         "preview": "Try it now",
-        "previewStarting": "Preparing the privacy screen. Let go of the mouse and keyboard. Once the screen is covered, press a key to test locking.",
+        "previewStarting": "Opening the privacy screen. Once it covers the screen, press any key to test locking.",
         "previewUnavailable": "Couldn't turn on the privacy screen. The computer's screen may still be visible.",
         "delay": {
           "30": "30 sec",
@@ -2833,13 +2837,22 @@
           "300": "5 min",
           "label": "Show privacy screen after",
           "hint": "How long nobody touches the keyboard or mouse before the privacy screen appears. Defaults to the system’s display-off time.",
-          "system": "System"
+          "system": "Display-off time"
         },
-        "hintWindows": "While this is on, this computer won’t turn off its display or lock automatically. A privacy screen covers it while you’re away so AI can work behind it anytime. Pressing a key or clicking locks it right away; unlock with Windows Hello or your password. After a remote session ends, the privacy screen protects this computer too.",
-        "hintLinux": "While this is on, this computer won’t turn off its display or lock automatically. A privacy screen covers it while you’re away so AI can work behind it anytime. Pressing a key or clicking locks it right away; unlock with your password. After a remote session ends, the privacy screen protects this computer too.",
+        "hintWindows": "The system stops turning off and locking the screen on its own. A privacy screen covers it while you’re away so AI can keep working; a key press or click locks it.",
+        "hintLinux": "The system stops turning off and locking the screen on its own. A privacy screen covers it while you’re away so AI can keep working; a key press or click locks it.",
         "permissionMissing": "The privacy screen is off. Cindy needs permission to lock the Mac when someone clicks or presses a key.",
         "checkFailed": "Cindy couldn’t check the privacy screen permissions on this computer.",
-        "saveFailed": "Could not save the privacy screen setting."
+        "saveFailed": "Could not save the privacy screen setting.",
+        "shortcut": {
+          "label": "Privacy screen shortcut",
+          "hint": "The Touch ID button and ⌃⌘Q also open the privacy screen first. Press again to lock.",
+          "change": "Change",
+          "set": "Set shortcut",
+          "permissionMissing": "The privacy screen needs Accessibility permission.",
+          "grant": "Grant access",
+          "inactive": "Works while “Use privacy screen instead of locking” is on."
+        }
       }
     },
     "agentIsland": {
@@ -3136,7 +3149,10 @@
       "panelAriaLabel": "Help Assistant panel",
       "newSession": "New session",
       "threadEmptyTitle": "Ask me anything",
-      "threadEmptyHint": "Tell me what you want to do. You can ask follow-up questions."
+      "threadEmptyHint": "Tell me what you want to do. You can ask follow-up questions.",
+      "communityTitle": "Cindy Community",
+      "communityDescription": "Join the official group chat to report issues, share suggestions, and exchange tips with the team and other users.",
+      "joinCommunity": "Join Group"
     },
     "about": {
       "title": "About",
@@ -3449,7 +3465,21 @@
       "autoUpdateWindowDescriptionWithTimezone": "Uses local time ({{timeZone}}). Updates apply only during this window while idle with no running tasks.",
       "autoUpdateWindowAnytime": "Anytime when idle",
       "autoUpdateWindowDailyRange": "Daily {{range}}",
-      "autoUpdateWindowSavedToast": "Auto-update window saved"
+      "autoUpdateWindowSavedToast": "Auto-update window saved",
+      "scheduledRelaunchConfirm": "Turn On",
+      "scheduledRelaunchLabel": "Force-install updates on a schedule",
+      "scheduledRelaunchDescription": "At the set time, if an update has been downloaded, restart to install it after a 1-minute notice, without waiting for idle time or tasks to finish.",
+      "scheduledRelaunchEnabledToast": "Scheduled forced update installation enabled",
+      "scheduledRelaunchDisabledToast": "Scheduled forced update installation disabled",
+      "scheduledRelaunchConfirmTitle": "Force-install updates on a schedule?",
+      "scheduledRelaunchConfirmDescription": "At the set time (every day at {{time}} by default; you can change it), if an update has been downloaded, {{appName}} will restart to install it after a 1-minute notice, even if you are using the computer or tasks are running. You can skip that day from the notice. Running tasks continue automatically after the restart, but background commands and content being generated will be interrupted. This option can only be turned off in this computer’s settings.",
+      "scheduledRelaunchTimeLabel": "Install time",
+      "scheduledRelaunchTimeSavedToast": "Install time saved",
+      "scheduledRelaunchDaysLabel": "Repeat",
+      "scheduledRelaunchDaysDescription": "Choose at least one day.",
+      "scheduledRelaunchDaysSavedToast": "Repeat days saved",
+      "scheduledRelaunchTimeDescription": "Uses local time. Choose at least one day. If the time is missed (for example, while the computer is asleep), the update waits until the next selected day.",
+      "scheduledRelaunchTimeDescriptionWithTimezone": "Uses local time ({{timeZone}}). Choose at least one day. If the time is missed (for example, while the computer is asleep), the update waits until the next selected day."
     },
     "apiKey": {
       "showKey": "Show key",
@@ -6405,6 +6435,7 @@
     },
     "chatEmbedding": {
       "cell": {
+        "runtimeUnavailable": "Chat semantic indexing is unavailable in this mode. Your preference is saved.",
         "label": "Enable chat semantic indexing",
         "description": "New messages and semantic search queries are sent to the vector model (voyage-4) to create vectors. Message vectors are stored in a local index. Only messages created after this setting is enabled are indexed; existing chat history is not backfilled."
       },
@@ -8188,7 +8219,6 @@
       "allowControl": "Allow same-account devices to control this machine",
       "allowControlHint": "When enabled, other devices signed in with the same account can control this machine without per-connection approval. A visible indicator is shown while being controlled, and you can disconnect at any time.",
       "keepAwake": "Keep computer awake",
-      "keepAwakeHint": "When enabled, this machine won't go to sleep, so background agents and scheduled tasks keep running (you can still turn off the display or lock the screen).",
       "linkStatus": {
         "stopped": "Not connected",
         "connecting": "Connecting…",
@@ -8277,7 +8307,6 @@
         "cindy": "Cindy",
         "cindyFriend": "Cindy Friend"
       },
-      "keepAwakeIncluded": "Included in the privacy screen: this computer won't sleep.",
       "localNetwork": {
         "label": "Local network",
         "deniedHint": "Without this permission, computers and phones on the same network can't connect to this computer directly. They go through the relay, which is slower.",
@@ -8362,7 +8391,7 @@
         }
       },
       "remotePowerControl": "Allow remote sleep and restart",
-      "remotePowerControlHint": "Off by default to prevent accidental power interruption. When enabled, other devices on your account can request this computer to sleep or restart after confirmation. Wake-on-LAN works without enabling this.",
+      "remotePowerControlHint": "Other devices on your account can put this computer to sleep or restart it after confirmation. Wake-on-LAN doesn’t need this.",
       "wol": {
         "wakeButton": "Wake",
         "wakeAria": "Wake {{name}} over LAN",
@@ -9074,7 +9103,7 @@
       "items": {
         "away-guard": {
           "label": "Open privacy screen",
-          "description": "Cover the displays so work can continue while you are away. Starts after 3 seconds; local input locks the Mac. macOS 14+."
+          "description": "Cover every display right away. AI keeps working; a key press or click locks the Mac."
         },
         "region-screenshot": {
           "label": "Screenshot",
@@ -11487,7 +11516,17 @@
       }
     },
     "awayFromComputer": {
-      "title": "When You're Away"
+      "title": "When You're Away",
+      "mode": {
+        "system": {
+          "label": "Follow system",
+          "hint": "The screen turns off, locks and sleeps per your system settings. AI tasks pause while the computer sleeps."
+        },
+        "awake": {
+          "label": "Screen off, stay awake",
+          "hint": "The computer doesn’t sleep, so AI keeps running in the background. The screen still turns off and locks, and AI can’t use it while it’s locked."
+        }
+      }
     },
     "navigation": {
       "unavailable": "Could not open settings on the target computer. Check that it is online and allows remote control; update Cindy if it is an older version."
@@ -12380,6 +12419,7 @@
         "hook-generation": "Automation scripts",
         "automation-verification": "Import verification",
         "plugin-text": "Plugin text",
+        "decisions": "Decision models",
         "voice-dialogue": "Voice conversations",
         "voice-exit": "Voice exit decisions",
         "voice-refinement": "Voice refinement",
@@ -13279,6 +13319,12 @@
       "enableDescription": "When an update finishes downloading, {{appName}} restarts to install it once this computer has been idle for 10 minutes and no tasks are running.",
       "disableDescription": "Downloaded updates will wait until you restart manually.",
       "settingsHint": "You can change this anytime in Settings → About."
+    },
+    "scheduledRelaunch": {
+      "title": "Restarting to install update",
+      "message": "{{appName}} will restart in 1 minute to install an update. Running tasks continue automatically after the restart.",
+      "restartNow": "Restart Now",
+      "skipToday": "Skip Today"
     }
   },
   "sidebar": {
@@ -13882,7 +13928,7 @@
         "hours": "Reply hours",
         "ownerOnly": "Only you can see and change these settings."
       },
-      "migrationPending": "Some earlier history is still uploading. It will retry automatically; this chat remains available.",
+      "migrationPending": "Some earlier messages are still syncing and will retry automatically.\nYou can keep chatting in this group.",
       "memberSeparator": ", ",
       "ownerOf": "With {{name}}",
       "elapsed": {
@@ -13999,7 +14045,15 @@
         "placeholderQueueRunning": "What you say goes to {{name}}, who’s speaking…",
         "tooManyAttachments": "Too many attachments. The limit is {{max}} per message.",
         "attachmentsFailed": "Attachments not sent. Check that the files still exist, or remove them and try again.",
-        "folderNotSupported": "Folders can’t be attached. Choose the files inside instead."
+        "folderNotSupported": "Folders can’t be attached. Choose the files inside instead.",
+        "topicPlaceholder": "Start a new topic…",
+        "topicTitlePlaceholder": "Topic title (optional)",
+        "topicTitleLabel": "Topic title",
+        "addTopicTitle": "Add topic title",
+        "removeTopicTitle": "Remove topic title",
+        "topicPostManagersOnly": "Only the group owner and admins can start new topics. Open any existing topic to join the discussion.",
+        "newTopic": "New topic",
+        "closeNewTopic": "Close topic composer"
       },
       "outbox": {
         "sending": "Sending…",
@@ -14037,7 +14091,11 @@
         "planDone_one": "The step is done",
         "planDone_other": "All {{count}} steps are done",
         "planDoneGeneric": "Work split finished",
-        "endTalk": "End"
+        "endTalk": "End",
+        "deleteMessage": "Delete",
+        "deleteMessageTitle": "Delete this message?",
+        "deleteMessageHint": "This removes the message for everyone in the group.",
+        "deleteMessageFailed": "Could not delete the message."
       },
       "notice": {
         "memberJoined": "{{name}} joined the group",
@@ -14053,7 +14111,7 @@
         "stepTimeout": "{{name}} took too long, so this step was stopped",
         "stepUnavailable": "{{name}} is unavailable and can’t do this step",
         "runtimeFailureReason": {
-          "unclaimed_timeout": "{{name}} did not start processing within the waiting period. This request has ended.\nAsk the buddy’s owner to check that Cindy is running and the network is connected on its computer."
+          "unclaimed_timeout": "{{name}} didn’t start processing in time, so this request ended.\nAsk the buddy’s owner to check that Cindy is running and online on its computer."
         },
         "modelUnavailableRecovery": {
           "assistant": "If you sent the request, check the execution computer in group settings. On that computer, choose an available model or smart route in New task, then try a new topic.",
@@ -14061,17 +14119,17 @@
           "unknown": "Identify which member was replying and check that its model is available before resending."
         },
         "runtimeFailure": {
-          "REMOTE_DEVICE_LIMIT": "{{name}} can’t reply: the buddy’s device has reached its remote session limit.\nAsk the buddy’s owner to archive unused sessions, or ask the remote computer’s owner to raise the limit in Remote & sharing.",
-          "REMOTE_TOTAL_LIMIT": "{{name}} can’t reply: the remote computer has reached its total remote session limit.\nAsk that computer’s owner to release unused sessions or raise the limit in Remote & sharing.",
-          "IMAGE_INPUT_UNSUPPORTED": "{{name}} could not reply: the current model does not support images.\nChoose an image-capable model.",
-          "MODEL_UNAVAILABLE": "{{name}} could not reply: no model is available.",
-          "AUTH_REQUIRED": "{{name}} could not reply: the model connection needs authentication.\nReconnect the model provider in Settings, then send your message again.",
-          "RATE_LIMITED": "{{name}} could not reply: too many model requests.\nSend your message again later, or choose another available model.",
-          "UPSTREAM_OVERLOADED": "{{name}} could not reply: the model service is temporarily overloaded.\nTry sending again later, or choose another available model.",
-          "QUOTA_EXCEEDED": "{{name}} could not reply: the model usage limit was reached.\nCheck the provider quota, or choose another available model.",
-          "NETWORK_ERROR": "{{name}} could not reply: the network connection failed.\nCheck your network or proxy, then send your message again.",
-          "RUNTIME_TIMEOUT": "{{name}} did not reply before the timeout.\nSend your message again, or choose another available model.",
-          "RUNTIME_ERROR": "{{name}} could not reply this time.\nSend your message again. If it still fails, check the logs and report the issue."
+          "REMOTE_DEVICE_LIMIT": "{{name}} can’t reply right now because its device reached the remote task limit.\nAsk the buddy’s owner to archive unused tasks, or ask the remote computer’s owner to raise the limit in Remote & sharing.",
+          "REMOTE_TOTAL_LIMIT": "{{name}} can’t reply right now because the remote computer reached its total task limit.\nAsk that computer’s owner to free up unused tasks or raise the limit in Remote & sharing.",
+          "IMAGE_INPUT_UNSUPPORTED": "{{name}} can’t reply because the current model doesn’t support images.\nSwitch to an image-capable model and try again.",
+          "MODEL_UNAVAILABLE": "{{name}} can’t reply because no model is available.",
+          "AUTH_REQUIRED": "{{name}} can’t reply because the model connection needs re-authentication.\nReconnect the model provider in Settings, then try again.",
+          "RATE_LIMITED": "{{name}} can’t reply right now because of too many requests.\nTry again in a moment, or switch to another available model.",
+          "UPSTREAM_OVERLOADED": "{{name}} can’t reply right now because the model service is busy.\nTry again in a moment, or switch to another available model.",
+          "QUOTA_EXCEEDED": "{{name}} can’t reply because the model usage limit was reached.\nCheck the provider’s quota, or switch to another available model.",
+          "NETWORK_ERROR": "{{name}} can’t reply because the network connection failed.\nCheck your network or proxy settings, then try again.",
+          "RUNTIME_TIMEOUT": "{{name}} timed out before replying.\nTry sending again, or switch to another available model.",
+          "RUNTIME_ERROR": "{{name}} couldn’t reply this time.\nTry sending again. If it keeps failing, check the error details or send feedback."
         },
         "runtimeFailureDiagnostic": {
           "show": "View error details",
@@ -14080,15 +14138,15 @@
           "copied": "Copied"
         },
         "capability": {
-          "GROUP_AUTHORIZATION_REQUIRED": "{{name}} could not run this tool: group authorization has expired or does not allow this action. The buddy’s owner can make the request again in this group.",
-          "GROUP_AUTHORIZATION_UNAVAILABLE": "Group authorization for {{name}} could not be verified, so this tool did not run. Try again after the connection recovers.",
-          "ATTACHMENTS_UNAVAILABLE": "Some attachments were not delivered to {{name}} because of a download failure or attachment limit. Resend the attachments needed for this request.",
-          "ATTACHMENTS_DOWNLOAD_FAILED": "Some attachments were not delivered to {{name}} because of a download failure. Resend the attachments needed for this request.",
-          "ATTACHMENTS_LIMIT_REACHED": "Some attachments were not delivered to {{name}} because of the attachment limit. Resend the attachments needed for this request.",
-          "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Some attachments were not delivered to {{name}} because of a download failure and the attachment limit. Resend the attachments needed for this request.",
-          "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}, connect your Cindy so Cindy can work for you (none of your computers has Cindy online right now).",
-          "GROUP_ASSISTANT_DEVICE_REQUIRED": "Choose the computer that should handle this request for {{name}}.",
-          "GROUP_ASSISTANT_DEVICE_OFFLINE": "The computer {{name}} selected for this group is offline.",
+          "GROUP_AUTHORIZATION_REQUIRED": "{{name}} couldn’t run this action because group authorization expired or isn’t allowed.\nHave the buddy’s owner start the request again in this group.",
+          "GROUP_AUTHORIZATION_UNAVAILABLE": "Couldn’t verify group authorization for {{name}}, so this action didn’t run.\nTry again once the connection recovers.",
+          "ATTACHMENTS_UNAVAILABLE": "Some attachments weren’t delivered to {{name}} due to a download failure or the attachment limit.\nSend the needed attachments again.",
+          "ATTACHMENTS_DOWNLOAD_FAILED": "Some attachments failed to download and weren’t delivered to {{name}}.\nSend the needed attachments again.",
+          "ATTACHMENTS_LIMIT_REACHED": "This turn hit the attachment limit, so some attachments weren’t delivered to {{name}}.\nSend the remaining attachments in another message.",
+          "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Some attachments failed to download and others exceeded the limit, so they weren’t delivered to {{name}}.\nSend the needed attachments again in smaller batches.",
+          "GROUP_ASSISTANT_UNAVAILABLE": "{{name}} doesn’t have Cindy online on any computer right now.\nOpen and connect Cindy on your computer, then try again.",
+          "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}} hasn’t selected a computer for this group yet.\nChoose a computer and this request will continue automatically.",
+          "GROUP_ASSISTANT_DEVICE_OFFLINE": "The computer {{name}} selected for this group is offline.\nBring Cindy online on that computer, or choose another one.",
           "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} can’t reply here: its current model can’t open the project read-only. The buddy’s owner can switch it, for this group, to a Codex, Claude Code or Pi model on their own computer."
         }
       },
@@ -14167,7 +14225,11 @@
         "lastOwner": "Transfer ownership or dissolve this group before leaving.",
         "allBotsMentionDisabled": "The group owner has not enabled @all buddies.",
         "allHumansMentionForbidden": "Only the group owner and admins can @everyone.",
-        "turnAlreadyStarted": "This buddy has already started and cannot be skipped"
+        "turnAlreadyStarted": "This buddy has already started and cannot be skipped",
+        "topicPostForbidden": "Only the group owner and admins can start new topics.",
+        "threadShareForbidden": "Topic replies cannot be shared to the main timeline in topic mode.",
+        "topicRootDeleted": "This topic was deleted. New replies are disabled.",
+        "messageDeleteForbidden": "You cannot delete this message."
       },
       "organizer": "Organizer",
       "plan": {
@@ -14640,7 +14702,19 @@
               "pausedNotice": "Member replies paused after {{count}} consecutive replies without you.",
               "resume": "Resume"
             }
-          }
+          },
+          "topicModeSection": "Topic mode",
+          "topicMode": "Topic mode",
+          "topicModeHint": "Each main post starts a topic, and replies stay inside that topic. Group owner and admins can switch anytime.",
+          "topicModeSwitchTitle": "Switch to topic mode?",
+          "topicModeSwitchHint": "To avoid unwanted auto-replies in large groups, replies without @mentions will switch to @mentioned only. You can change this anytime in group settings.",
+          "topicModeSwitchConfirm": "Switch to topic mode",
+          "topicPostPermission": "Who can start new topics",
+          "topicPostPermissionAll": "All members",
+          "topicPostPermissionManagers": "Owner and admins only",
+          "topicPostPermissionAllHint": "All group members can start new topics.",
+          "topicPostPermissionManagersHint": "Only the group owner and admins can start new topics; other members can still reply inside existing topics.",
+          "replyModeTopicAllNote": "In topic mode, unmentioned auto-replies apply only to new topic posts; replies inside topics still require an @mention or quote."
         }
       },
       "lifecycle": {
@@ -14679,6 +14753,11 @@
         "many_other": "{{count}} failed replies",
         "inlineMany": "{{names}} and {{count}} buddies failed to reply",
         "dismissAll": "Clear all"
+      },
+      "topicCard": {
+        "replyTopic": "Reply to topic",
+        "expand": "Expand",
+        "collapse": "Collapse"
       }
     },
     "joined": {
@@ -16141,7 +16220,9 @@
           "telegramOfficialBot": "Telegram official bot"
         },
         "dispatch": {
-          "dirUnmapped": "This task's directory no longer belongs to any project, so this message was not run. Add its directory as a project in the sidebar, then send it again."
+          "dirUnmapped": "This task's directory no longer belongs to any project, so this message was not run. Add its directory as a project in the sidebar, then send it again.",
+          "preparingWorktree": "Preparing worktree…",
+          "preparingWorktreeProgress": "Preparing worktree ({{percent}}%)…"
         }
       },
       "wecom": {
@@ -19631,6 +19712,9 @@
       "licenseRequired": "The Google account used by this task has no license for this service. For a work or school account, ask your administrator to assign a license. For a personal account, update Antigravity to the latest version, sign in again, then retry. You can also switch to another account in the model provider settings.",
       "signingIn": "The subscription account used by this task is signing in. Retry after sign-in finishes.",
       "unavailable": "The subscription account assigned to this task is unavailable for this request. Check the account in model provider settings on the computer running the task, or choose another model source.",
+      "providerGroupMemberPaused": "The computer assigned to this task is paused in its computer group, and no replacement is available. Check the computer group settings or choose another model source.",
+      "providerGroupMemberRemoved": "The computer assigned to this task was removed from its computer group, and no replacement is available. Check the computer group settings or choose another model source.",
+      "providerGroupMemberUnavailable": "The computer assigned to this task is paused or no longer available in its computer group. Check the computer group settings or choose another model source.",
       "legacy": "The subscription account assigned to this task is unavailable. Check its sign-in and usage status on the computer running the task, or choose another model source. This task does not switch accounts automatically."
     },
     "forkRecovery": {
@@ -20511,15 +20595,15 @@
         "removedArchived": "Tasks to move to Archived: {{count}}.",
         "removeAndArchive": "Remove project and archive tasks",
         "removeKeepFiles": "The project pin, custom name and icon will be cleared. Files and folders will stay on disk.",
-        "showFiles": "View task files in sidebar",
+        "showFiles": "View task files",
         "archivedAll": "Archive all tasks",
         "unarchiveAll": "Restore all tasks",
-        "openInFinder": "Open project folder in Finder",
-        "openInExplorer": "Open project folder in File Explorer",
-        "openInFileManager": "Open project folder in file manager",
+        "openInFinder": "Open in Finder",
+        "openInExplorer": "Open in File Explorer",
+        "openInFileManager": "Open in file manager",
         "newInDirectory": "New session in this directory",
         "copyDeepLink": "Copy Project Link",
-        "search": "Search sessions in this project"
+        "search": "Search sessions"
       },
       "deepLink": {
         "copied": "Link copied",

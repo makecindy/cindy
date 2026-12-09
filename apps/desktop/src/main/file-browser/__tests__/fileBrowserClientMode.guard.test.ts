@@ -1,4 +1,4 @@
-import { mkdtemp, readFile as fsReadFile, rm, writeFile as fsWriteFile } from 'node:fs/promises';
+import { mkdtemp, readFile as fsReadFile, realpath, rm, symlink, writeFile as fsWriteFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -228,6 +228,26 @@ describe('file browser in host client mode', () => {
     await expect(invoke(FILE_BROWSER_INVOKE.STOP_WATCH, { workdir })).resolves.toEqual({ ok: true });
     expect(spies.watcherStart).toHaveBeenCalledTimes(2);
     expect(spies.watcherStop).toHaveBeenCalledWith(fake.window.id, workdir);
+    expect(spies.assertTrusted).toHaveBeenCalled();
+    expect(sshRoutingCalls()).toBe(0);
+  });
+
+  it('returns the physical directory for an explicit local root identity request', async () => {
+    runClientBranch();
+    installUnsupportedMakerFallbacks({ ipcMain: fake.ipcMain });
+    const alias = path.join(workdir, 'workspace-alias');
+    await symlink(workdir, alias, 'junction');
+    await expect(invoke(FILE_BROWSER_INVOKE.STAT, {
+      workdir: alias, relPath: '', canonicalDirectory: true,
+    })).resolves.toMatchObject({
+      type: 'directory', relPath: '', resolvedPath: await realpath(workdir),
+    });
+    await expect(invoke(FILE_BROWSER_INVOKE.STAT, {
+      workdir: alias, relPath: '',
+    })).rejects.toThrow('cannot stat workdir root');
+    await expect(invoke(FILE_BROWSER_INVOKE.STAT, {
+      workdir: alias, relPath: 'a.txt', canonicalDirectory: true,
+    })).resolves.toEqual(expect.objectContaining({ relPath: 'a.txt', type: 'file' }));
     expect(spies.assertTrusted).toHaveBeenCalled();
     expect(sshRoutingCalls()).toBe(0);
   });

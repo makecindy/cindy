@@ -114,6 +114,9 @@
     },
     "openDashboard": "Buka halaman penggunaan DeepSeek",
     "deepSeek": {
+      "refresh": "Muat ulang saldo",
+      "lastSuccessfulRead": "Pemeriksaan terakhir berhasil: {{time}}",
+      "refreshFailed": "Gagal memuat ulang. Saldo sebelumnya ditampilkan.",
       "balanceLine": "Saldo {{total}} (isi ulang {{toppedUp}} / bonus {{granted}})",
       "chipBalance": "Saldo {{balance}}",
       "unavailable": "Akun DeepSeek saat ini tidak dapat digunakan untuk pemakaian berbayar. Buka halaman penggunaan untuk memeriksa status akun."
@@ -260,7 +263,8 @@
     "uploaded": "Log sudah diunggah. Kode unggahan: {{code}}. Sertakan kode itu saat melaporkan masalah.",
     "close": "Tutup",
     "uploadDescription": "Setelah diunggah, sertakan kode unggahan saat melaporkan masalah.",
-    "uploadDetails": "Lihat isi unggahan"
+    "uploadDetails": "Lihat isi unggahan",
+    "openOfficialGroup": "Buka Komunitas Cindy"
   },
   "taskMove": {
     "sourceProjects": "Proyek di komputer tempat tugas berada",
@@ -443,7 +447,7 @@
     "title": "Bagikan tugas",
     "hostLimit": "Tugas bersama yang kamu aktifkan sudah mencapai batas. Tutup beberapa tugas bersama sampai jumlahnya di bawah batas, lalu coba lagi.",
     "joinLimit": "Tugas bersama yang kamu ikuti sudah mencapai batas. Keluar dari beberapa tugas bersama sampai jumlahnya di bawah batas, lalu coba lagi.",
-    "guestLimit": "Tugas bersama ini sudah punya 2 tamu, jadi belum bisa diikuti.",
+    "guestLimit": "Jumlah tamu tugas bersama ini sudah mencapai batas saat ini, jadi belum bisa diikuti.",
     "invitationUnavailable": "Tautan undangan tidak valid atau sudah kedaluwarsa. Minta tautan undangan baru dari host.",
     "invitationRenew": "Tautan undangan lama tidak bisa dipakai untuk bergabung lagi. Minta tautan undangan baru dari host.",
     "unavailable": "Berbagi sudah berakhir atau kamu tidak lagi punya akses. Minta tautan undangan baru dari host.",
@@ -464,7 +468,7 @@
     "offlineAutoClose": "Berbagi berakhir otomatis bila komputer host terus offline.",
     "inviteBoxHint": "Kirim tautannya ke rekanmu; mereka bisa membukanya untuk bergabung, atau menempelkannya di “Gabung tugas bersama” di Cindy.",
     "invitationMessage": "Undangan untuk bergabung ke “{{title}}”\n{{link}}\nBuka tautannya untuk bergabung; bila Cindy tidak terbuka, pilih “Gabung tugas bersama” di Cindy lalu tempel tautan ini.",
-    "membersWithLimit": "Anggota · {{count}} orang (maksimal 2 tamu)",
+    "members": "Anggota · {{count}} orang",
     "me": "Diriku",
     "thisDevice": "Perangkat ini",
     "roleHost": "Host",
@@ -2818,10 +2822,10 @@
       "macRestartNote": "Di macOS, mulai ulang aplikasi agar berlaku.",
       "awayGuard": {
         "label": "Pakai penutup layar alih-alih mengunci",
-        "hint": "Saat AI memerlukan layar, komputer tidak mematikan layar atau mengunci; layar ditutup penutup dan AI tetap bekerja di belakangnya. Begitu ada yang menekan tombol atau mengklik, layar langsung terkunci, dan dibuka dengan Touch ID atau kata sandi. Jika tidak ada tugas, layar mati dan terkunci seperti biasa. Setelah kontrol jarak jauh berakhir, penutup layar juga melindungi komputer ini.",
+        "hint": "Sistem tidak lagi mematikan atau mengunci layar sendiri. Saat kamu pergi, penutup layar menutupinya agar AI tetap bekerja; menekan tombol atau mengeklik akan menguncinya.",
         "permission": "Izinkan Cindy di “Pengaturan Sistem → Privasi & Keamanan → Aksesibilitas” agar layar langsung terkunci begitu ada yang menyentuh komputer. Sebelum diizinkan, layar tetap akan mati dan terkunci seperti biasa.",
         "preview": "Coba sekarang",
-        "previewStarting": "Lepaskan tangan dari mouse dan keyboard; 3 detik kemudian penutup layar muncul. Tekan tombol apa saja untuk mengunci, lalu coba buka lagi.",
+        "previewStarting": "Membuka penutup layar. Setelah layar tertutup, tekan tombol apa saja untuk menguji penguncian.",
         "previewUnavailable": "Tidak dapat menampilkan penutup layar. Mulai ulang Cindy lalu coba lagi.",
         "delay": {
           "30": "30 detik",
@@ -2830,13 +2834,22 @@
           "300": "5 menit",
           "label": "Tutup layar setelah",
           "hint": "Berapa lama keyboard dan mouse tidak disentuh saat AI bekerja sebelum penutup layar muncul. Default sama dengan waktu mati layar sistem.",
-          "system": "Ikuti sistem"
+          "system": "Waktu layar mati"
         },
-        "hintWindows": "Saat AI memerlukan layar, komputer tidak mematikan layar atau mengunci; layar ditutup penutup dan AI tetap bekerja di belakangnya. Begitu ada yang menekan tombol atau mengklik, layar langsung terkunci, dan dibuka dengan Windows Hello atau kata sandi. Jika tidak ada tugas, layar mati dan terkunci seperti biasa. Setelah kontrol jarak jauh berakhir, penutup layar juga melindungi komputer ini.",
-        "hintLinux": "Saat AI memerlukan layar, komputer tidak mematikan layar atau mengunci; layar ditutup penutup dan AI tetap bekerja di belakangnya. Begitu ada yang menekan tombol atau mengklik, layar langsung terkunci, dan dibuka dengan kata sandi. Jika tidak ada tugas, layar mati dan terkunci seperti biasa. Setelah kontrol jarak jauh berakhir, penutup layar juga melindungi komputer ini.",
+        "hintWindows": "Sistem tidak lagi mematikan atau mengunci layar sendiri. Saat kamu pergi, penutup layar menutupinya agar AI tetap bekerja; menekan tombol atau mengeklik akan menguncinya.",
+        "hintLinux": "Sistem tidak lagi mematikan atau mengunci layar sendiri. Saat kamu pergi, penutup layar menutupinya agar AI tetap bekerja; menekan tombol atau mengeklik akan menguncinya.",
         "permissionMissing": "Layar privasi belum aktif. Cindy butuh izin sistem untuk mengunci Mac saat ada orang menekan tombol atau mengklik.",
         "checkFailed": "Belum bisa memastikan izin Layar privasi di komputer ini.",
-        "saveFailed": "Pengaturan Layar privasi gagal disimpan."
+        "saveFailed": "Pengaturan Layar privasi gagal disimpan.",
+        "shortcut": {
+          "label": "Pintasan penutup layar",
+          "hint": "Tombol Touch ID dan ⌃⌘Q juga membuka penutup layar terlebih dahulu. Tekan lagi untuk mengunci.",
+          "change": "Ubah",
+          "set": "Atur pintasan",
+          "permissionMissing": "Penutup layar memerlukan izin Aksesibilitas.",
+          "grant": "Beri izin",
+          "inactive": "Aktif saat “Pakai penutup layar alih-alih mengunci” menyala."
+        }
       }
     },
     "agentIsland": {
@@ -3133,7 +3146,10 @@
       "panelAriaLabel": "Panel Asisten bantuan",
       "newSession": "Sesi baru",
       "threadEmptyTitle": "Tanyakan apa saja",
-      "threadEmptyHint": "Beri tahu apa yang ingin dilakukan, atau ajukan pertanyaan lanjutan."
+      "threadEmptyHint": "Beri tahu apa yang ingin dilakukan, atau ajukan pertanyaan lanjutan.",
+      "communityTitle": "Komunitas Cindy",
+      "communityDescription": "Gabung grup obrolan resmi di Cindy untuk melaporkan masalah, berbagi saran, dan bertukar tips bersama tim serta pengguna lain.",
+      "joinCommunity": "Gabung grup"
     },
     "about": {
       "title": "Tentang",
@@ -3446,7 +3462,21 @@
       "autoUpdateWindowDescriptionWithTimezone": "Menggunakan waktu lokal ({{timeZone}}). Pembaruan hanya diterapkan selama jendela ini saat diam tanpa tugas berjalan.",
       "autoUpdateWindowAnytime": "Kapan saja saat diam",
       "autoUpdateWindowDailyRange": "Harian {{range}}",
-      "autoUpdateWindowSavedToast": "Jendela pembaruan otomatis disimpan"
+      "autoUpdateWindowSavedToast": "Jendela pembaruan otomatis disimpan",
+      "scheduledRelaunchConfirm": "Aktifkan",
+      "scheduledRelaunchLabel": "Paksa instal pembaruan terjadwal",
+      "scheduledRelaunchDescription": "Pada waktu yang ditentukan, jika ada pembaruan yang sudah diunduh, {{appName}} memulai ulang untuk menginstalnya setelah pemberitahuan 1 menit, tanpa menunggu komputer menganggur atau tugas selesai.",
+      "scheduledRelaunchEnabledToast": "Instalasi paksa terjadwal diaktifkan",
+      "scheduledRelaunchDisabledToast": "Instalasi paksa terjadwal dinonaktifkan",
+      "scheduledRelaunchConfirmTitle": "Paksa instal pembaruan sesuai jadwal?",
+      "scheduledRelaunchConfirmDescription": "Pada waktu yang ditentukan (setiap hari pukul {{time}} secara bawaan, bisa diubah), jika ada pembaruan yang sudah diunduh, {{appName}} akan memulai ulang untuk menginstalnya setelah pemberitahuan 1 menit, meskipun Anda sedang memakai komputer atau ada tugas yang berjalan. Dari pemberitahuan, Anda dapat melewati hari itu. Tugas yang berjalan akan berlanjut otomatis setelah mulai ulang, tetapi perintah latar belakang dan konten yang sedang dibuat akan terhenti. Opsi ini hanya dapat dimatikan di pengaturan komputer ini.",
+      "scheduledRelaunchTimeLabel": "Waktu instalasi",
+      "scheduledRelaunchTimeSavedToast": "Waktu instalasi disimpan",
+      "scheduledRelaunchDaysLabel": "Ulangi",
+      "scheduledRelaunchDaysDescription": "Pilih setidaknya satu hari.",
+      "scheduledRelaunchDaysSavedToast": "Hari pengulangan disimpan",
+      "scheduledRelaunchTimeDescription": "Menggunakan waktu lokal. Pilih setidaknya satu hari. Jika waktunya terlewat (misalnya saat komputer tidur), pembaruan menunggu hingga hari terpilih berikutnya.",
+      "scheduledRelaunchTimeDescriptionWithTimezone": "Menggunakan waktu lokal ({{timeZone}}). Pilih setidaknya satu hari. Jika waktunya terlewat (misalnya saat komputer tidur), pembaruan menunggu hingga hari terpilih berikutnya."
     },
     "apiKey": {
       "showKey": "Tampilkan kunci",
@@ -6391,6 +6421,7 @@
     },
     "chatEmbedding": {
       "cell": {
+        "runtimeUnavailable": "Pengindeksan semantik percakapan tidak tersedia dalam mode ini. Preferensi Anda tetap tersimpan.",
         "label": "Aktifkan indeks semantik riwayat obrolan",
         "description": "Pesan baru dan kueri pencarian semantik dikirim ke model vektor (voyage-4) untuk membuat vektor; vektor pesan disimpan di indeks lokal. Hanya pesan sesudah fitur ini aktif yang diindeks; riwayat obrolan yang sudah ada tidak diindekskan ulang."
       },
@@ -8174,7 +8205,6 @@
       "allowControl": "Izinkan perangkat dengan akun sama mengendalikan komputer ini",
       "allowControlHint": "Setelah diaktifkan, perangkat lain yang masuk dengan akun yang sama bisa mengendalikan komputer ini tanpa konfirmasi tiap kali; di komputer ini akan muncul indikator kontrol jarak jauh, dan kamu bisa memutusnya kapan saja.",
       "keepAwake": "Jaga komputer tetap bangun",
-      "keepAwakeHint": "Saat aktif, komputer ini tidak masuk mode tidur, sehingga Agent dan tugas terjadwal di latar belakang tetap berjalan (layar tetap bisa dimatikan atau dikunci).",
       "linkStatus": {
         "stopped": "Tidak tersambung",
         "connecting": "Menyambungkan…",
@@ -8263,7 +8293,6 @@
         "cindy": "Cindy",
         "cindyFriend": "Cindy Friend"
       },
-      "keepAwakeIncluded": "Sudah termasuk dalam penutup layar: komputer tidak tidur.",
       "localNetwork": {
         "label": "Jaringan lokal",
         "deniedHint": "Tanpa izin ini, komputer dan ponsel di jaringan yang sama tidak bisa terhubung langsung ke komputer ini; koneksi harus lewat relay dan jadi lebih lambat.",
@@ -8348,7 +8377,7 @@
         }
       },
       "remotePowerControl": "Izinkan tidur dan mulai ulang jarak jauh",
-      "remotePowerControlHint": "Nonaktif secara default untuk mencegah gangguan daya yang tidak disengaja. Jika diaktifkan, perangkat lain di akun Anda dapat meminta komputer ini masuk mode tidur atau mulai ulang setelah konfirmasi. Wake-on-LAN tetap berfungsi tanpa mengaktifkan ini.",
+      "remotePowerControlHint": "Perangkat lain di akun Anda dapat membuat komputer ini tidur atau mulai ulang setelah konfirmasi. Wake-on-LAN tidak memerlukan ini.",
       "wol": {
         "wakeButton": "Bangunkan",
         "wakeAria": "Bangunkan {{name}} melalui LAN",
@@ -9060,7 +9089,7 @@
       "items": {
         "away-guard": {
           "label": "Buka Layar privasi",
-          "description": "Tutupi layar agar pekerjaan tetap berjalan saat Anda pergi. Aktif setelah 3 detik; input di komputer ini mengunci Mac. macOS 14+."
+          "description": "Langsung tutupi semua layar. AI tetap bekerja; menekan tombol atau mengeklik akan mengunci Mac."
         },
         "region-screenshot": {
           "label": "Tangkapan layar",
@@ -11472,7 +11501,17 @@
       }
     },
     "awayFromComputer": {
-      "title": "Saat kamu pergi"
+      "title": "Saat kamu pergi",
+      "mode": {
+        "system": {
+          "label": "Ikuti sistem",
+          "hint": "Layar mati, terkunci, dan komputer tidur sesuai pengaturan sistem. Tugas AI berhenti sementara saat komputer tidur."
+        },
+        "awake": {
+          "label": "Layar mati, tanpa tidur",
+          "hint": "Komputer tidak tidur, jadi AI tetap berjalan di latar belakang. Layar tetap mati dan terkunci, dan AI tidak bisa memakainya saat terkunci."
+        }
+      }
     },
     "navigation": {
       "unavailable": "Tidak dapat membuka pengaturan komputer tujuan. Pastikan komputer online dan mengizinkan kontrol jarak jauh; jika versinya lama, perbarui Cindy dulu."
@@ -12365,6 +12404,7 @@
         "hook-generation": "Skrip otomatisasi",
         "automation-verification": "Validasi impor",
         "plugin-text": "Permintaan teks Plugin",
+        "decisions": "Model keputusan",
         "voice-dialogue": "Percakapan suara",
         "voice-exit": "Penilaian keluar suara",
         "voice-refinement": "Penyempurnaan suara",
@@ -13264,6 +13304,12 @@
       "enableDescription": "Setelah aktif, ketika unduhan pembaruan selesai dan komputer ini sudah idle 10 menit tanpa tugas yang berjalan, {{appName}} akan mulai ulang untuk menyelesaikan pemasangan.",
       "disableDescription": "Setelah dimatikan, pembaruan yang sudah diunduh baru terpasang setelah kamu mulai ulang sendiri.",
       "settingsHint": "Bisa diubah kapan saja di Pengaturan → Tentang."
+    },
+    "scheduledRelaunch": {
+      "title": "Memulai ulang untuk menginstal pembaruan",
+      "message": "{{appName}} akan memulai ulang dalam 1 menit untuk menginstal pembaruan. Tugas yang berjalan akan berlanjut otomatis setelah mulai ulang.",
+      "restartNow": "Mulai Ulang Sekarang",
+      "skipToday": "Lewati Hari Ini"
     }
   },
   "sidebar": {
@@ -13867,7 +13913,7 @@
         "hours": "Jam balasan",
         "ownerOnly": "Hanya kamu yang bisa melihat dan mengubah pengaturan di sini."
       },
-      "migrationPending": "Sebagian riwayat lama masih diunggah. Akan dicoba lagi secara otomatis; obrolan grup ini tetap bisa dipakai.",
+      "migrationPending": "Sebagian riwayat lama masih disinkronkan dan akan dicoba ulang otomatis.\nKamu tetap bisa mengobrol di grup ini.",
       "memberSeparator": ", ",
       "ownerOf": "Bersama {{name}}",
       "elapsed": {
@@ -13984,7 +14030,15 @@
         "placeholderQueueRunning": "Yang kamu katakan diteruskan ke {{name}} yang sedang membalas…",
         "tooManyAttachments": "Lampiran terlalu banyak. Maksimal {{max}} per pesan.",
         "attachmentsFailed": "Lampiran tidak terkirim. Periksa apakah berkasnya masih ada, atau hapus lampirannya lalu coba lagi.",
-        "folderNotSupported": "Folder tidak bisa dilampirkan. Pilih berkas di dalamnya."
+        "folderNotSupported": "Folder tidak bisa dilampirkan. Pilih berkas di dalamnya.",
+        "topicPlaceholder": "Mulai topik baru…",
+        "topicTitlePlaceholder": "Judul topik (opsional)",
+        "topicTitleLabel": "Judul topik",
+        "addTopicTitle": "Tambah judul topik",
+        "removeTopicTitle": "Hapus judul topik",
+        "topicPostManagersOnly": "Hanya pemilik grup dan admin yang dapat membuat topik baru. Buka topik yang ada untuk ikut berdiskusi.",
+        "newTopic": "Topik baru",
+        "closeNewTopic": "Tutup kolom topik"
       },
       "outbox": {
         "sending": "Mengirim…",
@@ -14022,7 +14076,11 @@
         "planDone_one": "Semua {{count}} langkah selesai",
         "planDone_other": "Semua {{count}} langkah selesai",
         "planDoneGeneric": "Pembagian kerja selesai",
-        "endTalk": "Akhiri"
+        "endTalk": "Akhiri",
+        "deleteMessage": "Hapus",
+        "deleteMessageTitle": "Hapus pesan ini?",
+        "deleteMessageHint": "Pesan ini akan dihapus untuk semua anggota grup.",
+        "deleteMessageFailed": "Gagal menghapus pesan."
       },
       "notice": {
         "memberJoined": "{{name}} bergabung ke obrolan grup",
@@ -14065,15 +14123,15 @@
           "copied": "Disalin"
         },
         "capability": {
-          "GROUP_AUTHORIZATION_REQUIRED": "Panggilan alat {{name}} tidak dijalankan: otorisasi di grup sudah kedaluwarsa atau tidak mengizinkan tindakan ini. Minta pemilik Rekan mengajukannya lagi di grup ini.",
-          "GROUP_AUTHORIZATION_UNAVAILABLE": "Otorisasi obrolan grup untuk {{name}} belum bisa diverifikasi, jadi panggilan alat ini tidak dijalankan. Coba lagi setelah koneksi pulih.",
-          "ATTACHMENTS_UNAVAILABLE": "Sebagian lampiran tidak terkirim ke {{name}} karena gagal diunduh atau melebihi batas jumlah. Kirim ulang lampiran yang dibutuhkan permintaan ini.",
-          "ATTACHMENTS_DOWNLOAD_FAILED": "Sebagian lampiran tidak terkirim ke {{name}} karena gagal diunduh. Kirim ulang lampiran yang diperlukan untuk permintaan ini.",
-          "ATTACHMENTS_LIMIT_REACHED": "Sebagian lampiran tidak terkirim ke {{name}} karena batas lampiran. Kirim ulang lampiran yang diperlukan untuk permintaan ini.",
-          "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Sebagian lampiran tidak terkirim ke {{name}} karena gagal diunduh dan batas lampiran. Kirim ulang lampiran yang diperlukan untuk permintaan ini.",
-          "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}, sambungkan Cindy-mu agar Cindy bisa bekerja untukmu (saat ini belum ada Cindy yang online di komputermu).",
-          "GROUP_ASSISTANT_DEVICE_REQUIRED": "Pilih komputer yang harus menangani permintaan ini untuk {{name}}.",
-          "GROUP_ASSISTANT_DEVICE_OFFLINE": "Komputer yang dipilih {{name}} untuk grup ini sedang offline.",
+          "GROUP_AUTHORIZATION_REQUIRED": "{{name}} tidak bisa menjalankan tindakan ini karena izin grup sudah kedaluwarsa atau tidak diizinkan.\nMinta pemilik rekan untuk mengirim ulang permintaan di grup ini.",
+          "GROUP_AUTHORIZATION_UNAVAILABLE": "Izin grup untuk {{name}} sementara belum bisa diverifikasi, jadi tindakan ini tidak dijalankan.\nCoba lagi setelah koneksi pulih.",
+          "ATTACHMENTS_UNAVAILABLE": "Sebagian lampiran gagal dikirim ke {{name}} karena gagal diunduh atau melewati batas jumlah.\nKirim ulang lampiran yang diperlukan.",
+          "ATTACHMENTS_DOWNLOAD_FAILED": "Sebagian lampiran gagal diunduh sehingga tidak sampai ke {{name}}.\nKirim ulang lampiran yang diperlukan.",
+          "ATTACHMENTS_LIMIT_REACHED": "Jumlah lampiran melewati batas sehingga sebagian tidak sampai ke {{name}}.\nKirim sisanya secara bertahap.",
+          "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Sebagian lampiran gagal diunduh dan lainnya melewati batas jumlah untuk {{name}}.\nKirim ulang secara bertahap.",
+          "GROUP_ASSISTANT_UNAVAILABLE": "Saat ini belum ada Cindy yang online di komputer {{name}}.\nBuka dan sambungkan Cindy di komputermu, lalu coba lagi.",
+          "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}} belum memilih komputer untuk grup ini.\nPilih satu komputer dan permintaan ini akan dilanjutkan otomatis.",
+          "GROUP_ASSISTANT_DEVICE_OFFLINE": "Komputer yang dipilih {{name}} untuk grup ini sedang offline.\nPastikan Cindy di komputer itu online, atau pilih komputer lain.",
           "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} tidak bisa membalas di sini: modelnya saat ini tidak mendukung akses proyek hanya-baca. Minta pemilik Rekan menggantinya di grup ini ke model Codex, Claude Code, atau Pi di komputernya."
         }
       },
@@ -14152,7 +14210,11 @@
         "lastOwner": "Alihkan kepemilikan atau bubarkan grup ini sebelum keluar.",
         "allBotsMentionDisabled": "Pemilik grup belum mengaktifkan @semua Rekan.",
         "allHumansMentionForbidden": "Hanya pemilik grup dan admin yang bisa @everyone.",
-        "turnAlreadyStarted": "Rekan ini sudah mulai mengerjakan dan tidak bisa dilewati"
+        "turnAlreadyStarted": "Rekan ini sudah mulai mengerjakan dan tidak bisa dilewati",
+        "topicPostForbidden": "Hanya pemilik grup dan admin yang dapat membuat topik baru.",
+        "threadShareForbidden": "Dalam mode topik, balasan tidak dapat dibagikan ke linimasa utama.",
+        "topicRootDeleted": "Topik ini telah dihapus. Balasan baru dinonaktifkan.",
+        "messageDeleteForbidden": "Anda tidak memiliki izin untuk menghapus pesan ini."
       },
       "organizer": "Koordinator",
       "plan": {
@@ -14625,7 +14687,19 @@
               "pausedNotice": "Member replies paused after {{count}} consecutive replies without you.",
               "resume": "Resume"
             }
-          }
+          },
+          "topicModeSection": "Mode topik",
+          "topicMode": "Mode topik",
+          "topicModeHint": "Setiap kiriman utama memulai satu topik dan balasan tetap berada di dalamnya. Pemilik grup dan admin dapat beralih kapan saja.",
+          "topicModeSwitchTitle": "Beralih ke mode topik?",
+          "topicModeSwitchHint": "Untuk menghindari balasan otomatis berlebihan di grup besar, respons tanpa @sebutan akan diubah ke hanya saat disebut. Anda dapat mengubahnya kapan saja.",
+          "topicModeSwitchConfirm": "Aktifkan mode topik",
+          "topicPostPermission": "Siapa yang boleh membuat topik baru",
+          "topicPostPermissionAll": "Semua anggota",
+          "topicPostPermissionManagers": "Hanya pemilik dan admin",
+          "topicPostPermissionAllHint": "Semua anggota grup dapat membuat topik baru.",
+          "topicPostPermissionManagersHint": "Hanya pemilik grup dan admin yang dapat membuat topik baru; anggota lain tetap dapat membalas di topik yang ada.",
+          "replyModeTopicAllNote": "Dalam mode topik, balasan otomatis tanpa @sebutan hanya berlaku untuk kiriman topik baru; balasan di dalam topik tetap memerlukan @sebutan atau kutipan."
         }
       },
       "lifecycle": {
@@ -14664,6 +14738,11 @@
         "many_other": "{{count}} kegagalan balasan",
         "inlineMany": "{{names}} dan lainnya ({{count}} Rekan) tidak dapat membalas",
         "dismissAll": "Hapus semua"
+      },
+      "topicCard": {
+        "replyTopic": "Balas topik",
+        "expand": "Luaskan",
+        "collapse": "Ciutkan"
       }
     },
     "joined": {
@@ -16125,7 +16204,9 @@
           "telegramOfficialBot": "bot resmi Telegram"
         },
         "dispatch": {
-          "dirUnmapped": "Direktori tugas ini tidak lagi termasuk proyek mana pun, jadi pesan ini tidak dijalankan. Tambahkan direktorinya sebagai proyek di sidebar, lalu kirim sekali lagi."
+          "dirUnmapped": "Direktori tugas ini tidak lagi termasuk proyek mana pun, jadi pesan ini tidak dijalankan. Tambahkan direktorinya sebagai proyek di sidebar, lalu kirim sekali lagi.",
+          "preparingWorktree": "Menyiapkan worktree…",
+          "preparingWorktreeProgress": "Menyiapkan worktree ({{percent}}%)…"
         }
       },
       "wecom": {
@@ -19615,6 +19696,9 @@
       "licenseRequired": "Akun Google yang dipakai tugas ini tidak punya lisensi untuk layanan ini. Untuk akun kantor atau sekolah, minta administrator memberikan lisensi. Untuk akun pribadi, perbarui Antigravity ke versi terbaru, masuk lagi, lalu coba lagi. Kamu juga bisa beralih ke akun lain di pengaturan penyedia model.",
       "signingIn": "Akun langganan yang dipakai tugas ini sedang masuk. Selesaikan proses masuknya lalu coba lagi.",
       "unavailable": "Akun langganan yang terikat pada tugas ini tidak bisa dipakai untuk permintaan ini. Periksa pengaturan akun di penyedia model pada komputer yang menjalankan tugas, atau pilih sumber model lain.",
+      "providerGroupMemberPaused": "Komputer yang ditugaskan ke tugas ini sedang dijeda di grup komputernya dan tidak ada pengganti yang tersedia. Periksa pengaturan grup komputer atau pilih sumber model lain.",
+      "providerGroupMemberRemoved": "Komputer yang ditugaskan ke tugas ini telah dihapus dari grup komputernya dan tidak ada pengganti yang tersedia. Periksa pengaturan grup komputer atau pilih sumber model lain.",
+      "providerGroupMemberUnavailable": "Komputer yang ditugaskan ke tugas ini sedang dijeda atau tidak lagi tersedia di grup komputernya. Periksa pengaturan grup komputer atau pilih sumber model lain.",
       "legacy": "Akun langganan yang terikat pada tugas ini belum tersedia. Periksa status masuk dan penggunaan akun tersebut di komputer yang menjalankan tugas, atau pilih sumber model lain. Tugas ini tidak berganti akun otomatis."
     },
     "forkRecovery": {
@@ -20495,15 +20579,15 @@
         "removedArchived": "{{count}} tugas akan dipindahkan ke 'Diarsipkan'.",
         "removeAndArchive": "Hapus proyek & arsipkan tugas",
         "removeKeepFiles": "Pin, nama kustom, dan ikon proyek akan dihapus. Berkas dan folder di komputer tetap ada.",
-        "showFiles": "Tampilkan berkas",
+        "showFiles": "Lihat berkas tugas",
         "archivedAll": "Arsipkan semua",
         "unarchiveAll": "Pulihkan semua",
-        "openInFinder": "Buka folder proyek di Finder",
-        "openInExplorer": "Buka di pengelola berkas",
-        "openInFileManager": "Buka folder proyek di file manager",
+        "openInFinder": "Buka di Finder",
+        "openInExplorer": "Buka di File Explorer",
+        "openInFileManager": "Buka di pengelola berkas",
         "newInDirectory": "Sesi baru di direktori ini",
         "copyDeepLink": "Salin tautan proyek",
-        "search": "Cari sesi di proyek ini"
+        "search": "Cari sesi"
       },
       "deepLink": {
         "copied": "Tautan disalin",
