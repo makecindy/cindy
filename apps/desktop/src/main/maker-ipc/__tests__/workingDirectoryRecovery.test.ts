@@ -875,6 +875,64 @@ describe('working directory conversation recovery', () => {
     await expect(fsp.stat(aliasedMissingWt)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
+  it('fails closed to missing-directory fallback for a dangling symlink alias without calling mkdir or failing with EEXIST', async () => {
+    const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'cindy-ext-wt-dangling-'));
+    roots.push(root);
+    const repo = path.join(root, 'repo');
+    const deletedPhysicalWt = path.join(root, 'deleted-wt');
+    const survivingPhysicalWt = path.join(root, 'surviving-wt');
+    const danglingAlias = path.join(root, 'alias-dangling');
+    const liveAlias = path.join(root, 'alias-live');
+    await fsp.mkdir(path.join(repo, '.git', 'worktrees', 'deleted-wt'), { recursive: true });
+    await fsp.mkdir(path.join(repo, '.git', 'worktrees', 'surviving-wt'), { recursive: true });
+    await fsp.mkdir(survivingPhysicalWt, { recursive: true });
+    const realRoot = await fsp.realpath(root);
+    await fsp.writeFile(
+      path.join(repo, '.git', 'worktrees', 'deleted-wt', 'gitdir'),
+      `${path.join(realRoot, 'deleted-wt', '.git')}\n`,
+    );
+    await fsp.writeFile(
+      path.join(repo, '.git', 'worktrees', 'surviving-wt', 'gitdir'),
+      `${path.join(realRoot, 'surviving-wt', '.git')}\n`,
+    );
+    await fsp.symlink(deletedPhysicalWt, danglingAlias, process.platform === 'win32' ? 'junction' : 'dir');
+    await fsp.symlink(survivingPhysicalWt, liveAlias, process.platform === 'win32' ? 'junction' : 'dir');
+
+    const danglingChild = path.join(danglingAlias, 'sub');
+    const liveMissingChild = path.join(liveAlias, 'sub', 'deleted-dir');
+
+    expect(await probeMissingExternalWorktree('dang-1', danglingAlias, {
+      readSessionMeta: async () => ({ worktreePath: null, projectDir: repo }),
+    })).toBe('unavailable');
+    expect(await probeMissingExternalWorktree('dang-2', danglingChild, {
+      readSessionMeta: async () => ({ worktreePath: null, projectDir: repo }),
+    })).toBe('unavailable');
+    expect(await probeMissingExternalWorktree('dang-live', liveMissingChild, {
+      readSessionMeta: async () => ({ worktreePath: null, projectDir: repo }),
+    })).toBe('ordinary');
+
+    const fallbackRoot = path.join(root, 'dialogues', 'worktree-recovery', 'dangling-root');
+    const fallbackChild = path.join(root, 'dialogues', 'worktree-recovery', 'dangling-child');
+    const mkdir = vi.fn((dir: string, opts: { recursive: true }) => fsp.mkdir(dir, opts));
+    const allocate = vi.fn(async (sid: string) => (sid === 'task-dangling-root' ? fallbackRoot : fallbackChild));
+    const recovery = createWorkingDirectoryRecovery({
+      stat: (dir) => fsp.stat(dir),
+      mkdir,
+      probeExternalWorktree: (sid, dir) =>
+        probeMissingExternalWorktree(sid, dir, {
+          readSessionMeta: async () => ({ worktreePath: null, projectDir: repo }),
+        }),
+    }, allocate);
+
+    expect(await recovery.recover('task-dangling-root', danglingAlias)).toBe(true);
+    expect(await recovery.recover('task-dangling-child', danglingChild)).toBe(true);
+    expect(mkdir).not.toHaveBeenCalled();
+    expect(allocate).toHaveBeenNthCalledWith(1, 'task-dangling-root', danglingAlias, 'missing-directory', expect.any(Function));
+    expect(allocate).toHaveBeenNthCalledWith(2, 'task-dangling-child', danglingChild, 'missing-directory', expect.any(Function));
+    expect(recovery.resolve('task-dangling-root', danglingAlias)).toBe(fallbackRoot);
+    expect(recovery.resolve('task-dangling-child', danglingChild)).toBe(fallbackChild);
+  });
+
   it('keeps concurrent worktree probes isolated across different directories and start orders', async () => {
     const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'cindy-ext-wt-concurrent-'));
     roots.push(root);

@@ -60,6 +60,13 @@ async function resolveCanonicalComparablePath(
       return { status: 'ok', canonicalPath, comparablePath };
     } catch (error) {
       if (!isMissingFsError(error)) return { status: 'unavailable' };
+      if (Date.now() >= deadline) return { status: 'unavailable' };
+      try {
+        await fsp.lstat(probe);
+        return { status: 'unavailable' };
+      } catch (lstatError) {
+        if (!isMissingFsError(lstatError)) return { status: 'unavailable' };
+      }
       const parent = path.dirname(probe);
       if (parent === probe) return { status: 'unavailable' };
       missingSegments.push(path.basename(probe));
