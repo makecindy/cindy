@@ -4357,6 +4357,39 @@ describe('Scheduler', () => {
     }
   });
 
+  it('persists ordinary Webhook cooldown changes without replacing the route or filter', async () => {
+    const sch = await h.scheduler.create({
+      ...baseInput,
+      webhookTrigger: { source: { preset: 'stripe' }, events: ['invoice.paid'], cooldownMs: 30_000 },
+    });
+    const trigger = sch.webhookTrigger!;
+    expect(trigger.cooldownMs).toBe(30_000);
+    const withoutCooldown = await h.scheduler.update(sch.id, { webhookTrigger: { cooldownMs: 0 } });
+    expect(withoutCooldown.webhookTrigger).toEqual({ ...trigger, cooldownMs: 0 });
+    const legacyEdit = await h.scheduler.update(sch.id, { webhookTrigger: { events: ['invoice.paid'] } });
+    expect(legacyEdit.webhookTrigger).toEqual(withoutCooldown.webhookTrigger);
+
+    const reset = await h.scheduler.update(sch.id, { webhookTrigger: { cooldownMs: null } });
+    expect(reset.webhookTrigger).toEqual({
+      endpointId: trigger.endpointId, events: trigger.events, source: trigger.source,
+    });
+    for (const cooldownMs of [-1, 0.5, 2_147_483_648, NaN]) {
+      await expect(h.scheduler.update(sch.id, { webhookTrigger: { cooldownMs } })).rejects.toThrow('cooldownMs');
+    }
+  });
+
+  it('limits custom cooldowns to ordinary Webhooks', async () => {
+    const pluginSource = { preset: 'plugin' as const, sources: [{ plugin: 'xd/xd-feishu' }] };
+    const githubSource = { preset: 'github-app' as const, repositories: ['owner/repo'] };
+    for (const source of [pluginSource, githubSource]) {
+      await expect(h.scheduler.create({ ...baseInput, webhookTrigger: { source, cooldownMs: 0 } }))
+        .rejects.toThrow('only supported for ordinary Webhooks');
+    }
+    const sch = await h.scheduler.create({ ...baseInput, webhookTrigger: { cooldownMs: 0 } });
+    const switched = await h.scheduler.update(sch.id, { webhookTrigger: { source: pluginSource } });
+    expect(switched.webhookTrigger?.cooldownMs).toBeUndefined();
+  });
+
   it('rejects malformed webhook event filters', async () => {
     await expect(h.scheduler.create({ ...baseInput, webhookTrigger: { events: ['a b'] } })).rejects.toThrow('filter');
   });

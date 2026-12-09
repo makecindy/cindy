@@ -166,11 +166,15 @@ export interface ScheduleWebhookTrigger {
   events?: string[];
   source?: ScheduleWebhookSource;
   maxRuns?: number;
+  cooldownMs?: number;
 }
 
-export type ScheduleWebhookTriggerInput = Omit<ScheduleWebhookTrigger, 'endpointId' | 'maxRuns'> & {
+export const MAX_WEBHOOK_COOLDOWN_MS = 2_147_483_647;
+
+export type ScheduleWebhookTriggerInput = Omit<ScheduleWebhookTrigger, 'endpointId' | 'maxRuns' | 'cooldownMs'> & {
   endpointId?: string;
   maxRuns?: number | null;
+  cooldownMs?: number | null;
 };
 
 export interface ScheduleWebhookEvent {

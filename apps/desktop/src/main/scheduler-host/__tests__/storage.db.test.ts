@@ -713,6 +713,24 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
     } finally { h.close(); }
   });
 
+  it('round-trips ordinary Webhook cooldown in the existing JSON column', async () => {
+    const harness = createStorageHarness();
+    const webhookTrigger = { endpointId: 'webhook-1', events: ['issues'] };
+    try {
+      const schedule = await harness.storage.insert(baseSchedule({ webhookTrigger }));
+      expect((await harness.storage.get(schedule.id))?.webhookTrigger).toEqual(webhookTrigger);
+      for (const cooldownMs of [30_000, 0]) {
+        const trigger = { ...webhookTrigger, cooldownMs };
+        await harness.storage.update(schedule.id, { webhookTrigger: trigger });
+        expect((await harness.storage.get(schedule.id))?.webhookTrigger).toEqual(trigger);
+      }
+      await harness.storage.update(schedule.id, { webhookTrigger });
+      expect((await harness.storage.get(schedule.id))?.webhookTrigger).toEqual(webhookTrigger);
+    } finally {
+      harness.close();
+    }
+  });
+
   it('round-trips edited Fast and Ultrafast speeds through scheduler storage', async () => {
     const harness = createStorageHarness();
     try {

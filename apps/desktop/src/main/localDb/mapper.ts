@@ -1,4 +1,5 @@
 import { normalizePrTrigger } from '@cindy/maker-scheduler/pr-trigger';
+import { MAX_WEBHOOK_COOLDOWN_MS } from '@cindy/maker-scheduler/types';
 import { projectHandoffPreview } from '../maker-ipc/agentHandoff.js';
 import { richAnswerText } from '@cindy/maker-shared/rich-answer';
 
@@ -740,11 +741,16 @@ function parseWebhookTrigger(raw: string | null): ScheduleWebhookTrigger | undef
     const maxRuns = typeof value.maxRuns === 'number' && Number.isInteger(value.maxRuns) && value.maxRuns >= 1
       ? value.maxRuns
       : undefined;
+    const cooldownMs = typeof value.cooldownMs === 'number' && Number.isInteger(value.cooldownMs)
+      && value.cooldownMs >= 0 && value.cooldownMs <= MAX_WEBHOOK_COOLDOWN_MS
+      ? value.cooldownMs
+      : undefined;
     return {
       endpointId: value.endpointId,
       ...(events.length ? { events } : {}),
       ...parseWebhookSource(value.source),
       ...(maxRuns !== undefined ? { maxRuns } : {}),
+      ...(cooldownMs !== undefined ? { cooldownMs } : {}),
     };
   } catch {
     return undefined;
