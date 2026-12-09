@@ -50,6 +50,7 @@ import {
   matchesTaskCreators,
   parseQualifiedSessionRef,
   useTaskCreatorIndex,
+  withGroupAssistantSessions,
 } from './botFollowScopes';
 import { isBotPrimaryGeneratedFile } from './botGeneratedArtifacts';
 import type { BotChatIdentity } from './BotSessionContentHeader';
@@ -730,6 +731,15 @@ export function collectGroupAssistantSessions(
   }
 
   return result;
+}
+
+export function useTaskCreatorIndexWithGroupTasks(sessions: readonly Session[]) {
+  const index = useTaskCreatorIndex();
+  const { groups } = useBotGroupList();
+  return useMemo(
+    () => withGroupAssistantSessions(index, collectGroupAssistantSessions(sessions, groups, index)),
+    [index, sessions, groups],
+  );
 }
 
 export function useGroupNestedTasksMap(
