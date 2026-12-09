@@ -112,7 +112,7 @@ export interface ImChannelAdapter {
   handleTextInteraction?(
     userId: string,
     request: InteractionRequest,
-    options?: { timeoutMs?: number; sharedPermission?: import('../../maker-ipc/sharedPermission').SharedPermission },
+    options?: import('./textInteractionSettlement').TextInteractionOptions,
   ): Promise<InteractionDecision>;
   cancelTextInteraction?(
     userId: string,

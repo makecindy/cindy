@@ -8,6 +8,10 @@ import { defaultDecisionForPending, handleInteractionDismissedEvent, submittedPl
 import { buildPlanDenyDecision } from '../../../im/shared/interactionCardModel';
 import { publishMigratedCard } from '../../../im/shared/migratedInteractionCard';
 import { resolvePending } from '../../../im/shared/pendingInteractions';
+import { resolveMigratedTextInteraction } from '../../../im/shared/textInteractionSettlement';
+import { buildWechatAdapter } from '../../../im/wechat/adapter';
+import { encryptWechatContextToken } from '../../../im/wechat/contextCrypto';
+import { restoredConnection } from '../../../im/wechat/__tests__/wechatFixtures';
 import { applySessionExecutionPause, migratedDecisionResolver, type MigratedDecisionResolver, type SessionExecutionPauseInteractions } from '../../../maker-ipc/sessionExecutionActions';
 import { drainPersistQueue, onInteractionResolved } from '../../../messagePersistBroadcaster.desktop';
 import { messages, sessions } from '../../schema';
@@ -494,6 +498,61 @@ describe('local-db:messages:list cursor', () => {
       expect(replay.indexOf(protectedText)).toBeLessThan(replay.indexOf('Latest report'));
       expect(replay.includes(previous)).toBe(system);
     } finally { sqlite.close(); }
+  });
+
+  it.each(['reply', 'guest-reply', 'send-failed', 'timeout', 'replaced'] as const)('replays migrated WeChat text after %s', async arm => {
+    const sqlite = createDb();
+    const { im, transport, db } = restoredConnection(() => 0);
+    const peer = arm === 'guest-reply' ? 'guest' : 'owner';
+    const id = 'wechat-plan-' + arm;
+    const request = { kind: 'plan_review' as const, requestId: id, plan: 'Publish the reviewed index.', planFilePath: '' };
+    const config = { agentKind: 'codex', defaultModel: '', defaultPermissionMode: 'auto' } as const;
+    const adapter = buildWechatAdapter(im, config);
+    const context = encryptWechatContextToken('context', Buffer.alloc(32, 3), 'epoch', 'prompt');
+    const query = vi.mocked(db.queryOne).getMockImplementation()!;
+    vi.mocked(db.queryOne).mockImplementation((async (sql, params) => sql.includes('context_nonce AS contextNonce')
+      ? { taskId: 'prompt', contextNonce: context.nonce, contextCiphertext: context.ciphertext, contextTag: context.tag }
+      : query(sql, params)) as DbClient['queryOne']);
+    const incoming = Promise.withResolvers<Awaited<ReturnType<typeof transport.poll>>>();
+    vi.mocked(transport.poll).mockImplementationOnce(() => incoming.promise);
+    const sent = Promise.withResolvers<void>();
+    transport.sendMessage = vi.fn(async ({ clientId }) => {
+      sent.resolve();
+      if (arm === 'send-failed') throw new Error('transport unavailable');
+      return { clientId };
+    });
+    im.attachTurnRuntime({ runner: { companionBotIdFor: () => 'bot', resolveRouteTarget: async () => ({ row: { id: 's1' } }) },
+      repo: {}, config, resetSessionToDefaults: vi.fn() } as never);
+    try {
+      await im.init();
+      const { previous } = seedHandoffRows(sqlite);
+      insertCostMessage(sqlite, { id, role: request.kind, createdAt: 2 });
+      const settled = resolveMigratedTextInteraction((user, plan, options) => adapter.handleTextInteraction!(user, plan,
+        { ...options, timeoutMs: arm === 'timeout' ? 10 : 10000 }), peer, request,
+        (decision, source) => onInteractionResolved('s1', id, request.kind, request, decision, undefined, source));
+      await sent.promise;
+      const answered = arm === 'reply' || arm === 'guest-reply';
+      incoming.resolve({ cursor: 'next', messages: answered
+        ? [{ senderId: peer, messageId: 'answer', text: 'approve', contextToken: 'context', media: [] }] : [] });
+      if (arm === 'replaced') {
+        const replacement = adapter.handleTextInteraction!(peer, { ...request, requestId: 'replacement' });
+        expect(im.cancelTextInteraction(peer, 'replacement', { kind: 'plan_review', behavior: 'deny' })).toBe(true);
+        await replacement;
+      }
+      await settled;
+      await drainPersistQueue();
+      const { messages } = await readAgentHandoffHistoryPage('s1', { limit: null, role: 'replay' });
+      const row = messages.find(message => message.clientId === id)!;
+      expect(row.content).toMatchObject({ status: answered ? 'approved' : 'revised', feedback: answered ? null
+        : { 'send-failed': 'wechat_interaction_send_failed', timeout: 'wechat_interaction_timeout', replaced: 'replaced_by_new_request' }[arm] });
+      expect(row.agentMeta?.autoReviewUserText).toMatchObject({ planCancellationSource:
+        arm === 'reply' ? 'user' : answered ? 'unverified' : 'system' });
+      const replay = boundedReplay(messages, 8000);
+      const protectedText = arm === 'reply' ? request.plan : previous;
+      expect(replay).toContain(protectedText);
+      expect(replay.indexOf(protectedText)).toBeLessThan(replay.indexOf('Latest report'));
+      expect(replay.includes(previous)).toBe(arm !== 'reply');
+    } finally { incoming.resolve({ cursor: 'done', messages: [] }); await im.dispose(); sqlite.close(); }
   });
 
   it('atomically stores a Host answer and retains it across old renderer card PATCHes', async () => {

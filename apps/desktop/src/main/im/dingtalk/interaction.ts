@@ -2,7 +2,7 @@ import type { InteractionDecision, InteractionRequest } from '@cindy/maker-core'
 import type { DingTalkIM } from '@cindy/im';
 
 import { autoReviewUnavailablePromptLine, permissionOperationPreview, permissionPromptDescription } from '../shared/autoReviewUnavailablePrompt';
-import type { SharedPermission } from '../../maker-ipc/sharedPermission';
+import type { TextInteractionOptions } from '../shared/textInteractionSettlement';
 import { imText } from '../shared/imText.desktop';
 import { localizedReplyWords, matchesReplyWord, type ReplyWords } from '../shared/replyWords';
 import { permissionOutcomeText } from '../shared/permissionPresentation';
@@ -13,7 +13,8 @@ export function handleDingTalkTextInteraction(
   im: Pick<DingTalkIM, 'requestTextReply' | 'sendText'>,
   userId: string,
   request: InteractionRequest,
-  options?: { timeoutMs?: number; sharedPermission?: SharedPermission },
+  options?: TextInteractionOptions,
+  isVerifiedPlanReply?: () => boolean,
 ): Promise<InteractionDecision> {
   const shared = options?.sharedPermission;
   if (shared?.decision) return shared.result;
@@ -21,8 +22,11 @@ export function handleDingTalkTextInteraction(
     return answerQuestions(im, userId, request);
   }
   const words = localizedReplyWords();
-  const result = im.requestTextReply(userId, formatInteractionPrompt(request, words), (text) =>
-    parseInteractionReply(request, text, words),
+  const result = im.requestTextReply(userId, formatInteractionPrompt(request, words), (text) => {
+    const decision = parseInteractionReply(request, text, words);
+    if (decision?.kind === 'plan_review') options?.recordPlanSource?.(decision, isVerifiedPlanReply?.() ? 'user' : 'unverified');
+    return decision;
+  },
     options?.timeoutMs,
     shared,
   ).catch((error) => {

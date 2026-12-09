@@ -5283,7 +5283,7 @@ function persistInteractionDecision(
   request: RecoverableInteractionSnapshot,
   decision: InteractionDecision | Record<string, unknown>,
   replyClientId?: string,
-  planCancellationSource?: 'user' | 'system',
+  planCancellationSource?: PlanDecisionSource,
 ): void {
   if (kind !== 'ask_user_question' && kind !== 'plan_review') return;
   onInteractionResolved(

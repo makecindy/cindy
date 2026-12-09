@@ -18,7 +18,7 @@ import {
 import type { SharedPermission } from '../../../maker-ipc/sharedPermission';
 import { setMainLocale } from '../../../i18n.desktop';
 import { encryptWechatContextToken } from '../contextCrypto';
-import { deps, host, fakeDb, blockingLiveTransport } from './wechatFixtures';
+import { deps, host, fakeDb, blockingLiveTransport, restoredConnection } from './wechatFixtures';
 import { __testing, sessionIdFor, WechatIM } from '../WechatIM';
 
 const mediaMocks = vi.hoisted(() => ({
@@ -1104,22 +1104,4 @@ function authorizationTransportReturning(credentials: WechatCredentials): Wechat
     })),
     waitAuthorization: vi.fn(async () => credentials),
   } as unknown as WechatTransport;
-}
-
-function restoredConnection(queued: () => number, policyDisabled = false, now?: () => number) {
-  const credentials = { bindingEpoch: 'epoch', botToken: 'test-token', ilinkBotId: 'wechat-bot',
-    userId: 'owner', baseUrl: 'https://ilinkai.weixin.qq.com', boundAt: 1 };
-  const testHost = host({ secretRead: (name) => name === 'wechat_data_key_v1'
-    ? Buffer.alloc(32, 3).toString('base64') : name === 'wechat_credentials_epoch' ? JSON.stringify(credentials) : null });
-  const db = fakeDb({
-    queryOne: vi.fn(async (sql: string) => sql.includes('FROM wechat_sync_state')
-      ? { bindingEpoch: 'epoch', cursor: '' } : sql.includes('COUNT(*)') ? { count: queued() } : undefined) as DbClient['queryOne'],
-    query: vi.fn(async () => []),
-    tx: vi.fn(async (name: string) => name === 'wechatCommitPollBatch'
-      ? { committed: false, reason: 'stale-cursor' } : null),
-  });
-  const transport = blockingLiveTransport();
-  const im = new WechatIM(deps({ host: testHost, getDbClient: () => db, createTransport: () => transport,
-    isCompatibilityDisabled: () => policyDisabled, now }));
-  return { im, transport, db, testHost };
 }

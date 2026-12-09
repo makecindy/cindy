@@ -123,6 +123,7 @@ import {
   rejectAllPending,
 } from './pendingInteractions';
 import { publishMigratedCard, resolveMigratedFailure } from './migratedInteractionCard';
+import { resolveMigratedTextInteraction } from './textInteractionSettlement';
 import type { MigratedDecisionResolver } from '../../maker-ipc/sessionExecutionActions';
 import { checkChannelDestructiveToolCall, withGuestMemoryConfirmation } from './channelToolPolicy';
 import {
@@ -3257,7 +3258,7 @@ export function createTurnRunner(
     if (!richIm) {
       try {
         if (adapter.handleTextInteraction) {
-          resolve(await adapter.handleTextInteraction(userId, req));
+          await resolveMigratedTextInteraction(adapter.handleTextInteraction, userId, req, resolve);
         } else {
           const kind = req.kind as InteractionDecision['kind'];
           resolveMigratedFailure(kind, 'rich_output_not_supported', resolve);

@@ -1,6 +1,6 @@
 import type { InteractionDecision } from '@cindy/maker-core';
 
-export type PlanDecisionSource = 'user' | 'system';
+export type PlanDecisionSource = 'user' | 'system' | 'unverified';
 export type MigratedDecisionResolver = (decision: InteractionDecision, source?: PlanDecisionSource) => void;
 
 interface DeferredInteraction {
