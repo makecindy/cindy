@@ -1,9 +1,22 @@
-import { mkdirSync, statSync } from 'node:fs';
+import { mkdirSync, realpathSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { z } from 'zod';
 import { ownerScopedUserDataPath } from '../appSessionState.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
+import { readBoundedFileNoFollowSync } from '../utils/readBoundedFile.js';
+
+function readPrimary<T>(file: string, schema: z.ZodType<T>): T | null {
+  try {
+    const raw = readBoundedFileNoFollowSync(file, 4 * 1024 * 1024, { containWithin: realpathSync(ownerScopedUserDataPath()) });
+    if (!raw) throw new Error('WORKSPACE_UNVERIFIED');
+    return schema.parse(JSON.parse(raw.toString('utf8')));
+  }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+}
 const workspace = z.object({ projectDir: z.string().nullable().optional(), workDir: z.string(), branch: z.string().nullable(), ownerSessionId: z.string().nullable() });
 const record = z.object({ projectDir: z.string().nullable(), fallbackDir: z.string().optional(), plans: z.record(z.string(), workspace), autoContinue: z.boolean().optional(),
   startedHere: z.array(z.string()).max(50).optional(),
@@ -15,6 +28,7 @@ export function chatServerWorkspaces(endpoint: string, actorId: string, current:
   const file = (room: string) => path.join(root, `${z.string().uuid().parse(room)}.json`);
   const check = () => { if (!current()) throw new Error('OWNER_CHANGED'); };
   return {
+    readPrimary(room: string) { check(); return readPrimary(file(room), record); },
     read(room: string): z.infer<typeof record> | null {
       check(); const raw = readAtomicFileSync(file(room));
       return raw ? record.parse(JSON.parse(raw)) : null;
@@ -32,6 +46,7 @@ export function chatServerAutoContinueRooms(endpoint: string, actorId: string, c
   const rooms = z.array(z.string().uuid());
   const check = () => { if (!current()) throw new Error('OWNER_CHANGED'); };
   return {
+    readPrimary() { check(); return readPrimary(file, rooms) ?? []; },
     read(): string[] {
       check();
       const raw = readAtomicFileSync(file);

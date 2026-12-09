@@ -228,6 +228,99 @@ describe('botGroupChatService', () => {
     h.sqlite?.close();
   });
 
+  it('inspects an unmodified waiting SQLite group after the legacy importer writes its workspace and receipt', async () => {
+    const { randomUUID } = await import('node:crypto');
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'group-handoff-'));
+    const { configureUserDataDir } = await import('../../userDataPath.js');
+    const { commitVolatileAppSession } = await import('../../appSessionState.js');
+    const { chatMigrationReceipts } = await import('../chatMigrationReceipts.js');
+    const { chatServerWorkspaces, chatServerAutoContinueRooms } = await import('../chatServerWorkspaces.js');
+    const { ChatResponseError } = await import('../chatServerErrors.js');
+    const { importGroupPlans } = await import('../chatGroupImportPlans.js');
+    const { migrateLocalGroups } = await import('../chatServerMigration.js');
+    const { inspectHostGroupHistory, inspectWaitingGroupSession } = await import('../../../../../host/src/agent/group-handoff-inspection.js');
+    configureUserDataDir(root);
+    commitVolatileAppSession('cloud', 'fixture-owner');
+    const harness = createHarness(() => 'draft complete', { createId: randomUUID,
+      decidePlan: async () => ({ ...THREE_STEPS, steps: [THREE_STEPS.steps[0]!, THREE_STEPS.steps[1]!,
+        { botId: 'mimi', task: 'Review the result' }] }), workDir: fakeWorkDir() });
+    try {
+      const groupId = await createGroup(harness);
+      const localPlan = await proposePlan(harness, groupId);
+      expect(await harness.service.startPlan({ groupId, planId: localPlan.id })).toEqual({ ok: true });
+      await waitForIdle(harness, groupId);
+      const original = harness.dispatches.at(-1)!;
+      expect(original.botId).toBe('mimi');
+      expect(await harness.service.continuePlan({ groupId, planId: localPlan.id })).toEqual({ ok: true });
+      const group = await waitForIdle(harness, groupId);
+      expect(openPlan(group)).toMatchObject({ status: 'waiting', currentStep: 1 });
+      const roomId = randomUUID(), serverPlanId = randomUUID(), planMessageId = randomUUID();
+      const endpoint = 'http://127.0.0.1', selfId = randomUUID(), current = () => true;
+      const db = (await import('../../localDb/client/current.js')).getDbClient().drizzle;
+      const actors = group.members.map(m => ({ id: randomUUID(), externalId: m.botId, kind: 'bot', name: m.name }));
+      const actorId = (bot: string) => actors.find(a => a.externalId === bot)?.id;
+      let cursor: string | null = null;
+      let serverPlan: unknown;
+      const writes: string[] = [];
+      const snapshot = { room: { id: roomId, organizer_id: actorId('mimi'), archived: false, kind: 'group' },
+        members: [{ id: selfId, state: 'joined' }] };
+      const api: import('../chatServerMigration.js').ChatApi = async <T>(route: string, method = 'GET', payload?: unknown) => {
+        const body = payload as { messages: {sourceId: string}[]; steps: object[]; status: string; currentStep: number };
+        if (method !== 'GET') writes.push(route);
+        if (route === '/conversations') return { id: roomId } as T;
+        if (route === `/conversations/${groupId}/snapshot`) throw new ChatResponseError('CONVERSATION_NOT_FOUND', 404);
+        if (route.endsWith('/snapshot')) return snapshot as T;
+        if (route.endsWith('/import')) { cursor = body.messages.at(-1)!.sourceId; return {} as T; }
+        if (route.includes('/import?')) return { sourceId: cursor } as T;
+        if (route.includes('/plan-source?')) return { messageId: planMessageId } as T;
+        if (route.endsWith('/plans') && method === 'POST') {
+          serverPlan = { id: serverPlanId, source_message_id: planMessageId, current_step: body.currentStep,
+            status: body.status, steps: body.steps.map((step, position) => ({ ...step, position })) };
+          return serverPlan as T;
+        }
+        if (route.endsWith('/plans')) return [serverPlan] as T;
+        throw new Error(route);
+      };
+      const workspaces = () => chatServerWorkspaces(endpoint, selfId, current);
+      const receipts = chatMigrationReceipts(endpoint, selfId, current);
+      const imported = await migrateLocalGroups({ api, selfId, current, receipts, groups: async () => [group],
+        messages: async (_id, after) => group.messages.filter(m => m.sequence > after),
+        bot: async id => actorId(id)!, attachments: async () => [],
+        plan: async () => openPlan(group),
+        afterMessages: (source, room) => importGroupPlans(source, room, { db, workspaces, actors: () => actors,
+          api, snapshot: () => api('/conversations/' + room + '/snapshot'), managementActor: () => undefined }),
+      });
+      expect(imported.get(groupId)).toBe(roomId);
+      const ctx = { db, endpoint, selfId, current, actorId, get: api };
+      const before = writes.length;
+      expect(workspaces().read(roomId)).toEqual({ projectDir: null, plans: {
+        [serverPlanId]: { workDir: '/work/site-wt', branch: 'cindy/brave-lin', ownerSessionId: null },
+      } });
+      expect(chatServerAutoContinueRooms(endpoint, selfId, current).readPrimary()).toEqual([]);
+      expect(await inspectHostGroupHistory(ctx, groupId)).toEqual({
+        status: 'matched', roomId, planIds: new Map([[localPlan.id, serverPlanId]]),
+      });
+      const links = () => h.sqlite!.prepare('SELECT * FROM bot_session_links ORDER BY id').all();
+      const beforeLinks = links();
+      const dispatches = harness.dispatches.length;
+      expect(await inspectWaitingGroupSession(ctx, roomId, serverPlanId, {
+        deviceId: 'desk', botId: original.botId, sessionId: original.sessionId, access: { mode: 'owner', revision: 1 },
+      })).toBeNull();
+      expect(links()).toEqual(beforeLinks);
+      expect(writes).toHaveLength(before);
+      expect(harness.dispatches).toHaveLength(dispatches);
+      expect(await harness.service.continuePlan({ groupId, planId: localPlan.id })).toEqual({ ok: true });
+      await waitForIdle(harness, groupId);
+      expect(harness.dispatches.at(-1)).toMatchObject({ botId: original.botId, sessionId: original.sessionId });
+    } finally {
+      harness.service.dispose();
+      commitVolatileAppSession('signed-out');
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('creates a group only with 2–6 usable Bots', async () => {
     const harness = createHarness(() => 'NO_REPLY');
     expect(await harness.service.createGroup({ name: '一个人', botIds: ['mimi'] }))
@@ -702,7 +795,7 @@ describe('group mention and prompt helpers', () => {
 });
 
 const NONE = { all: false, botIds: [] as string[] };
-const THREE_STEPS: PlanDecision = {
+const THREE_STEPS: Extract<PlanDecision, { needsPlan: true }> = {
   needsPlan: true,
   steps: [
     { botId: 'mimi', task: '想清楚这页讲什么' },
