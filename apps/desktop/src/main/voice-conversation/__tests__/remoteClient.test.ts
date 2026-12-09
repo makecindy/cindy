@@ -471,7 +471,7 @@ describe('DesktopRemoteVoiceClient', () => {
     });
   });
 
-  it('suspends and resumes remote calls for local dictation and reacts to ACCESS_REVOKED and keepalive failure', async () => {
+  it('suspends and resumes remote calls for local dictation and reacts to ACCESS_REVOKED', async () => {
     vi.useFakeTimers();
     const fake = createFakeTransport();
     const events: VoiceConversationEvent[] = [];
@@ -521,6 +521,102 @@ describe('DesktopRemoteVoiceClient', () => {
       callId: 'call-1',
       inputGeneration: 3,
       event: { type: 'error', text: 'host_offline' },
+    });
+    expect(client.isBusy()).toBe(false);
+    expect(hasVoiceConversationLease()).toBe(false);
+  });
+
+  it.each(['ping', 'audio'] as const)('ends the call when %s reports the host is offline', async (op) => {
+    vi.useFakeTimers();
+    const fake = createFakeTransport();
+    const emit = vi.fn();
+    const gateAbort = vi.fn();
+    const client = new DesktopRemoteVoiceClient({
+      getTransport: () => fake.transport,
+      hasDictation: () => false,
+      isBusy: () => false,
+      isAccountChanging: () => false,
+      owner: () => 'owner-1',
+      createAudioGate: () => {
+        let forward: ((pcm: ArrayBuffer) => void) | undefined;
+        return {
+          begin: (emitPcm) => {
+            forward = emitPcm;
+          },
+          push: (pcm) => forward?.(pcm),
+          finish: async () => undefined,
+          abort: gateAbort,
+        };
+      },
+      emit,
+      pingIntervalMs: 1_000,
+    });
+    clients.push(client);
+    await client.start(1, {
+      remote: true,
+      deviceId: 'mac-studio',
+      callId: 'call-1',
+      sessionId: 'sess-1',
+    });
+    fake.invoke.mockResolvedValueOnce({ ok: false, error: { code: 'DEVICE_OFFLINE', message: 'offline' } });
+
+    if (op === 'audio') client.audio(1, 'call-1', makePcm(2_560), 1);
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    expect(fake.invoke).toHaveBeenLastCalledWith('mac-studio', DL_VOICE_CALL_CHANNEL, [
+      expect.objectContaining({ op, callId: 'call-1' }),
+    ]);
+    expect(emit).toHaveBeenCalledExactlyOnceWith(1, {
+      callId: 'call-1',
+      inputGeneration: 1,
+      event: { type: 'error', text: 'host_offline' },
+    });
+    expect(gateAbort).toHaveBeenCalledTimes(1);
+    expect(client.isBusy()).toBe(false);
+    expect(hasVoiceConversationLease()).toBe(false);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(fake.invoke).toHaveBeenCalledTimes(2);
+  });
+
+  it('ends after two consecutive keepalive timeouts and resets the failure count on success', async () => {
+    vi.useFakeTimers();
+    const fake = createFakeTransport();
+    const emit = vi.fn();
+    const client = new DesktopRemoteVoiceClient({
+      getTransport: () => fake.transport,
+      hasDictation: () => false,
+      isBusy: () => false,
+      isAccountChanging: () => false,
+      owner: () => 'owner-1',
+      emit,
+      pingIntervalMs: 1_000,
+    });
+    clients.push(client);
+    await client.start(1, {
+      remote: true,
+      deviceId: 'mac-studio',
+      callId: 'call-1',
+      sessionId: 'sess-1',
+    });
+    const timeout = { ok: false, error: { code: 'INVOKE_TIMEOUT', message: 'timed out' } } as const;
+    fake.invoke
+      .mockResolvedValueOnce(timeout)
+      .mockResolvedValueOnce({ ok: true, result: { ok: true } })
+      .mockResolvedValueOnce(timeout)
+      .mockResolvedValueOnce(timeout);
+
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(client.isBusy()).toBe(true);
+    expect(emit).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(fake.invoke).toHaveBeenLastCalledWith('mac-studio', DL_VOICE_CALL_CHANNEL, [
+      { op: 'end', callId: 'call-1' },
+    ]);
+    expect(emit).toHaveBeenCalledExactlyOnceWith(1, {
+      callId: 'call-1',
+      inputGeneration: 1,
+      event: { type: 'error', text: 'connection' },
     });
     expect(client.isBusy()).toBe(false);
     expect(hasVoiceConversationLease()).toBe(false);
@@ -734,7 +830,7 @@ describe('DesktopRemoteVoiceClient', () => {
     expect(callerLease).toBeNull();
   });
 
-  it('completes a real DesktopRemoteVoiceClient <-> RemoteVoiceCallBridge loopback in speech mode', async () => {
+  it('streams speech replies and releases both sides after a host synthesis error', async () => {
     let asrSegmentListener: Parameters<NonNullable<AsrProvider['onSegment']>>[0] | null = null;
     const fakeAsr: AsrProvider = {
       start: vi.fn(async () => undefined),
@@ -748,6 +844,9 @@ describe('DesktopRemoteVoiceClient', () => {
       onEvent: vi.fn(),
     };
     const ttsBytes = new Uint8Array([9, 8, 7, 6, 5, 4]);
+    const fetchSpeech = vi.fn(async () =>
+      new Response(ttsBytes, { headers: { 'content-type': 'audio/pcm' } }),
+    );
     let emitRecord: ((record: import('@cindy/maker-core').VoiceCallRecord) => void) | null = null;
     const fakeDialogue: CompanionCallDialogue = {
       start: vi.fn(async () => undefined),
@@ -799,7 +898,7 @@ describe('DesktopRemoteVoiceClient', () => {
         headers: { authorization: 'Bearer secret' },
         protocol: 'openai',
       }),
-      fetch: vi.fn(async () => new Response(ttsBytes, { headers: { 'content-type': 'audio/pcm' } })),
+      fetch: fetchSpeech,
       hasReplyHook: () => false,
       emit: (sender, event) => {
         if (typeof sender === 'string') bridge.handleServiceEvent(sender, event);
@@ -856,6 +955,7 @@ describe('DesktopRemoteVoiceClient', () => {
       },
       subscribePushChannel: () => () => {},
     };
+    const invoke = vi.spyOn(transport, 'invoke');
 
     const callerEvents: VoiceConversationEvent[] = [];
     let callerLease: string | null = null;
@@ -907,8 +1007,19 @@ describe('DesktopRemoteVoiceClient', () => {
     expect(received).toEqual([9, 8, 7, 6, 5, 4]);
     expect(callerEvents.some((e) => e.event.type === 'call-record')).toBe(true);
 
-    await caller.end(1, 'loopback-sp');
-    await vi.waitFor(() => expect(hostService.isBusy()).toBe(false));
+    expect(hostService.isBusy()).toBe(true);
+    fetchSpeech.mockResolvedValueOnce(new Response(null, { status: 500 }));
+    asrSegmentListener!({ id: 'seg-2', text: '再帮我看看', final: true });
+    await caller.finishUtterance(1, 'loopback-sp');
+
+    await vi.waitFor(() => {
+      expect(callerEvents.at(-1)?.event).toEqual({ type: 'error', text: 'speech' });
+      expect(hostService.isBusy()).toBe(false);
+    });
     expect(callerLease).toBeNull();
+    await caller.end(1, 'loopback-sp');
+    expect(invoke.mock.calls.filter(([, , args]) => (args[0] as RemoteVoiceCallRequest).op === 'end')).toEqual([
+      ['mac-studio', DL_VOICE_CALL_CHANNEL, [{ op: 'end', callId: 'loopback-sp' }]],
+    ]);
   });
 });

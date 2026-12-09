@@ -28,6 +28,7 @@ import { acquireVoiceConversationLease, releaseVoiceConversationLease } from './
 const UPLINK_TARGET_BYTES = 2_560;
 const UPLINK_MAX_BUFFER_BYTES = 16_000;
 const UPLINK_FLUSH_DELAY_MS = 100;
+const MAX_CONSECUTIVE_PING_FAILURES = 2;
 const MAX_SPEECH_STREAMS = 64;
 const MAX_SPEECH_STREAM_BYTES = 4 * 1024 * 1024;
 
@@ -111,6 +112,12 @@ type ClassifiedRemoteError =
   | 'invalid_session'
   | 'connection';
 
+class RemoteVoiceInvokeError extends Error {
+  constructor(readonly kind: ClassifiedRemoteError) {
+    super(kind);
+  }
+}
+
 function extractErrorDetails(error: unknown): { code: string; message: string } {
   const code =
     error && typeof error === 'object' && 'code' in error
@@ -126,6 +133,7 @@ function extractErrorDetails(error: unknown): { code: string; message: string } 
 }
 
 function classifyRemoteError(error: unknown, isOrdinarySession = false): ClassifiedRemoteError {
+  if (error instanceof RemoteVoiceInvokeError) return error.kind;
   const { code, message } = extractErrorDetails(error);
   if (
     code === 'CHANNEL_NOT_ALLOWED' ||
@@ -622,30 +630,13 @@ export class DesktopRemoteVoiceClient {
     request: RemoteVoiceCallRequest,
     isOrdinarySession = false,
   ): Promise<T> {
-    try {
-      const response = await transport.invoke(deviceId, DL_VOICE_CALL_CHANNEL, [request]);
-      if (response.ok) return response.result as T;
-      throw new Error(classifyRemoteError(response.error, isOrdinarySession));
-    } catch (error) {
-      if (
-        error instanceof Error &&
-        [
-          'remote_unsupported_host',
-          'busy',
-          'quota_exceeded',
-          'realtime_guide_outdated',
-          'remote_model_unavailable',
-          'remote_host_offline',
-          'call_ended',
-          'invalid_companion',
-          'invalid_session',
-          'connection',
-        ].includes(error.message)
-      ) {
-        throw error;
-      }
-      throw new Error(classifyRemoteError(error, isOrdinarySession));
+    const response = await transport.invoke(deviceId, DL_VOICE_CALL_CHANNEL, [request]).catch((error) => {
+      throw new RemoteVoiceInvokeError(classifyRemoteError(error, isOrdinarySession));
+    });
+    if (!response.ok) {
+      throw new RemoteVoiceInvokeError(classifyRemoteError(response.error, isOrdinarySession));
     }
+    return response.result as T;
   }
 
   private attachAudioGate(call: ActiveRemoteCall): void {
@@ -813,25 +804,32 @@ export class DesktopRemoteVoiceClient {
   private startKeepalive(call: ActiveRemoteCall): void {
     if (call.pingTimer) clearInterval(call.pingTimer);
     const intervalMs = this.deps.pingIntervalMs ?? REMOTE_VOICE_CALL_PING_INTERVAL_MS;
-    call.pingTimer = setInterval(() => {
-      if (this.call !== call || call.ended) return;
+    let consecutiveFailures = 0;
+    let pingInFlight = false;
+    call.pingTimer = setInterval(async () => {
+      if (this.call !== call || call.ended || pingInFlight) return;
       const transport = this.deps.getTransport();
       if (!transport) {
         this.failActiveCall(call, 'host_offline', false);
         return;
       }
-      void this.invokeRemote(transport, call.deviceId, {
-        op: 'ping',
-        callId: call.callId,
-      }).catch((error) => {
+      pingInFlight = true;
+      try {
+        await this.invokeRemote(transport, call.deviceId, { op: 'ping', callId: call.callId });
+        consecutiveFailures = 0;
+      } catch (error) {
         if (this.call !== call || call.ended) return;
         const kind = classifyRemoteError(error);
         if (kind === 'call_ended') {
           this.failActiveCall(call, 'connection', false);
         } else if (kind === 'remote_host_offline') {
           this.failActiveCall(call, 'host_offline', false);
+        } else if (++consecutiveFailures >= MAX_CONSECUTIVE_PING_FAILURES) {
+          this.failActiveCall(call, 'connection', true);
         }
-      });
+      } finally {
+        pingInFlight = false;
+      }
     }, intervalMs);
   }
 
@@ -942,7 +940,7 @@ export class DesktopRemoteVoiceClient {
         this.emit(call, { type: 'speaker-filtered' }, inputGeneration);
         return;
       case 'error':
-        this.failActiveCall(call, ev.text || 'connection', false);
+        this.failActiveCall(call, ev.text || 'connection', call.started);
         return;
       case 'ended':
         this.teardownCall(call, false);
