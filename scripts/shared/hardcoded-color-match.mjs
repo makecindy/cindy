@@ -46,7 +46,7 @@ function skipJsxClosingTag(source, start) {
   return source[cursor] === '>' ? cursor + 1 : -1;
 }
 
-function skipJsxOpeningTag(source, start) {
+function skipJsxOpeningTag(source, start, ranges) {
   if (source[start] !== '<') return -1;
   let cursor = start + 1;
   if (source[cursor] === '>') return cursor + 1; // JSX fragment <>
@@ -54,41 +54,58 @@ function skipJsxOpeningTag(source, start) {
   cursor++;
   while (/[A-Za-z0-9_$:.-]/.test(source[cursor] ?? '')) cursor++;
   let quote = null;
-  let expressionDepth = 0;
+  let quoteStart = -1;
   while (cursor < source.length) {
     const ch = source[cursor];
     if (quote) {
       if (ch === '\\') { cursor += 2; continue; }
-      if (ch === quote) quote = null;
+      if (ch === quote) {
+        if (!isStylesheetText(source.slice(quoteStart + 1, cursor))) {
+          appendRanges(ranges, markdownLinksInText(source, quoteStart + 1, cursor));
+        }
+        quote = null;
+      }
       cursor++;
       continue;
     }
-    if (ch === '"' || ch === "'") { quote = ch; cursor++; continue; }
-    if (ch === '{') { expressionDepth++; cursor++; continue; }
-    if (ch === '}' && expressionDepth > 0) { expressionDepth--; cursor++; continue; }
+    if (ch === '"' || ch === "'") { quote = ch; quoteStart = cursor; cursor++; continue; }
+    if (ch === '{') {
+      cursor = skipJsxExpression(source, cursor, source.length, ranges);
+      continue;
+    }
     // A less-than inside a tag's top-level attribute list is not valid JSX.
     // Stop this probe here so a comparison such as `a < b` cannot consume a
     // later, independent JSX element's closing `>` and hide its text node.
-    if (ch === '<' && expressionDepth === 0) return -1;
-    if (ch === ';' && expressionDepth === 0) return -1;
-    if (ch === '>' && expressionDepth === 0) return cursor + 1;
+    if (ch === '<') return -1;
+    if (ch === ';') return -1;
+    if (ch === '>') return cursor + 1;
     cursor++;
   }
   return -1;
 }
 
-function skipJsxExpression(source, start, end) {
+function skipJsxExpression(source, start, end, ranges = []) {
   if (source[start] !== '{') return start;
   let depth = 1;
-  let quote = null;
   for (let cursor = start + 1; cursor < end; cursor++) {
     const ch = source[cursor];
-    if (quote) {
-      if (ch === '\\') { cursor++; continue; }
-      if (ch === quote) quote = null;
+    if (ch === '"' || ch === "'" || ch === '`') {
+      const quote = ch;
+      const contentStart = cursor + 1;
+      let contentEnd = contentStart;
+      while (contentEnd < end) {
+        if (source[contentEnd] === '\\') { contentEnd += 2; continue; }
+        if (source[contentEnd] === quote || (quote !== '`' && /[\r\n]/.test(source[contentEnd]))) break;
+        contentEnd++;
+      }
+      const closed = source[contentEnd] === quote;
+      const interpolated = quote === '`' && source.slice(contentStart, contentEnd).includes('${');
+      if (closed && !interpolated && !isStylesheetText(source.slice(contentStart, contentEnd))) {
+        appendRanges(ranges, markdownLinksInText(source, contentStart, contentEnd));
+      }
+      cursor = closed ? contentEnd : Math.max(contentEnd - 1, cursor);
       continue;
     }
-    if (ch === '"' || ch === "'" || ch === '`') { quote = ch; continue; }
     if (ch === '/' && source[cursor + 1] === '/') {
       while (cursor < end && source[cursor] !== '\n') cursor++;
       continue;
@@ -125,7 +142,7 @@ function markdownLinksInText(source, start, end, { jsxExpressions = false } = {}
       // Markdown label purposes. Never let a later `](url)` exempt executable
       // HEX inside the expression.
       opens.length = 0;
-      cursor = skipJsxExpression(source, cursor, end);
+      cursor = skipJsxExpression(source, cursor, end, ranges);
       continue;
     }
     if (ch === '[') {
@@ -177,6 +194,210 @@ function appendRanges(target, ranges) {
   for (const range of ranges) target.push(range);
 }
 
+/** Stylesheet source is executable style data, even when stored in a JS/JSX
+ * string. Do not let prose-style Markdown exclusions bridge CSS declarations. */
+function isStylesheetText(text) {
+  const brace = text.indexOf('{');
+  if (brace < 0) return false;
+  const selector = text.slice(0, brace).trim();
+  const selectorPart = String.raw`(?:[.#*]?[A-Za-z][\\w-]*(?:::{0,2}[\\w-]+)?(?:\\[[^\\]]+\\])?)`;
+  const selectors = new RegExp(`^(?:@[-\\\\w]+(?:\\\\s+[^{}]+)?|${selectorPart}(?:\\\\s*,\\\\s*${selectorPart})*)/** Shared lexical colour scan for inventory and added-line audit. Offsets refer to
+ * original source. Computed channels, named colours and concatenation still need
+ * review; this scanner is not a CSS evaluator (governance §13). Numeric colour
+ * functions additionally require a colour-bearing context (style property, CSS
+ * function, arbitrary value or whole source): rgb()/hsl() mentioned inside a
+ * plain string is documentation or diagnostics, not a palette value. */
+export function maskColorComments(text) {
+  return String(text).replace(
+    /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\/\*[\s\S]*?\*\/|\/\/[^\n]*|<!--[\s\S]*?-->/g,
+    (part) => /^(?:\/\*|\/\/|<!--)/.test(part) ? part.replace(/[^\r\n]/g, ' ') : part,
+  );
+}
+
+function closeParen(source, open) {
+  let depth = 0;
+  for (let i = open; i < source.length; i++) {
+    if (source[i] === '(') depth++;
+    if (source[i] === ')' && --depth === 0) return i;
+  }
+  return -1;
+}
+
+const REGEX_PREFIX_KEYWORDS = new Set([
+  'return', 'throw', 'case', 'delete', 'void', 'typeof', 'instanceof',
+  'in', 'of', 'yield', 'await', 'else', 'do',
+]);
+
+/** A slash begins a RegExp literal only after a token that can start an expression.
+ * The caller tracks tokens while scanning, so this stays O(1) per slash instead
+ * of copying and rechecking the whole source prefix. */
+function startsRegexLiteral(previousToken) {
+  return previousToken === null
+    || previousToken.kind === 'operator'
+    || (previousToken.kind === 'keyword' && REGEX_PREFIX_KEYWORDS.has(previousToken.text));
+}
+
+function skipJsxClosingTag(source, start) {
+  if (source[start] !== '<' || source[start + 1] !== '/') return -1;
+  let cursor = start + 2;
+  if (source[cursor] === '>') return cursor + 1; // JSX fragment </>
+
+  if (!/[A-Za-z_$]/.test(source[cursor] ?? '')) return -1;
+  cursor++;
+  while (/[A-Za-z0-9_$:.-]/.test(source[cursor] ?? '')) cursor++;
+  while (/\s/.test(source[cursor] ?? '')) cursor++;
+  return source[cursor] === '>' ? cursor + 1 : -1;
+}
+
+function skipJsxOpeningTag(source, start, ranges) {
+  if (source[start] !== '<') return -1;
+  let cursor = start + 1;
+  if (source[cursor] === '>') return cursor + 1; // JSX fragment <>
+  if (!/[A-Za-z_$]/.test(source[cursor] ?? '')) return -1;
+  cursor++;
+  while (/[A-Za-z0-9_$:.-]/.test(source[cursor] ?? '')) cursor++;
+  let quote = null;
+  let quoteStart = -1;
+  while (cursor < source.length) {
+    const ch = source[cursor];
+    if (quote) {
+      if (ch === '\\') { cursor += 2; continue; }
+      if (ch === quote) {
+        if (!isStylesheetText(source.slice(quoteStart + 1, cursor))) {
+          appendRanges(ranges, markdownLinksInText(source, quoteStart + 1, cursor));
+        }
+        quote = null;
+      }
+      cursor++;
+      continue;
+    }
+    if (ch === '"' || ch === "'") { quote = ch; quoteStart = cursor; cursor++; continue; }
+    if (ch === '{') {
+      cursor = skipJsxExpression(source, cursor, source.length, ranges);
+      continue;
+    }
+    // A less-than inside a tag's top-level attribute list is not valid JSX.
+    // Stop this probe here so a comparison such as `a < b` cannot consume a
+    // later, independent JSX element's closing `>` and hide its text node.
+    if (ch === '<') return -1;
+    if (ch === ';') return -1;
+    if (ch === '>') return cursor + 1;
+    cursor++;
+  }
+  return -1;
+}
+
+function skipJsxExpression(source, start, end, ranges = []) {
+  if (source[start] !== '{') return start;
+  let depth = 1;
+  for (let cursor = start + 1; cursor < end; cursor++) {
+    const ch = source[cursor];
+    if (ch === '"' || ch === "'" || ch === '`') {
+      const quote = ch;
+      const contentStart = cursor + 1;
+      let contentEnd = contentStart;
+      while (contentEnd < end) {
+        if (source[contentEnd] === '\\') { contentEnd += 2; continue; }
+        if (source[contentEnd] === quote || (quote !== '`' && /[\r\n]/.test(source[contentEnd]))) break;
+        contentEnd++;
+      }
+      const closed = source[contentEnd] === quote;
+      const interpolated = quote === '`' && source.slice(contentStart, contentEnd).includes('${');
+      if (closed && !interpolated && !isStylesheetText(source.slice(contentStart, contentEnd))) {
+        appendRanges(ranges, markdownLinksInText(source, contentStart, contentEnd));
+      }
+      cursor = closed ? contentEnd : Math.max(contentEnd - 1, cursor);
+      continue;
+    }
+    if (ch === '/' && source[cursor + 1] === '/') {
+      while (cursor < end && source[cursor] !== '\n') cursor++;
+      continue;
+    }
+    if (ch === '/' && source[cursor + 1] === '*') {
+      cursor += 2;
+      while (cursor < end && !(source[cursor] === '*' && source[cursor + 1] === '/')) cursor++;
+      cursor++;
+      continue;
+    }
+    if (ch === '{') depth++;
+    else if (ch === '}' && --depth === 0) return cursor + 1;
+  }
+  return end;
+}
+
+function markdownLinksInText(source, start, end, { jsxExpressions = false } = {}) {
+  const ranges = [];
+  const opens = [];
+  let cursor = start;
+  while (cursor < end) {
+    const ch = source[cursor];
+    if (ch === '\\') {
+      cursor += 2;
+      continue;
+    }
+    if (ch === '\n' || ch === '\r') {
+      opens.length = 0;
+      cursor++;
+      continue;
+    }
+    if (ch === '{' && jsxExpressions) {
+      // Text before a JSX expression is not contiguous with text after it for
+      // Markdown label purposes. Never let a later `](url)` exempt executable
+      // HEX inside the expression.
+      opens.length = 0;
+      cursor = skipJsxExpression(source, cursor, end, ranges);
+      continue;
+    }
+    if (ch === '[') {
+      opens.push(cursor++);
+      continue;
+    }
+    if (ch !== ']') { cursor++; continue; }
+    const open = opens.pop();
+    const followsDestination = source[cursor + 1] === '(';
+    if (open === undefined || !followsDestination || open + 1 === cursor) {
+      cursor++;
+      continue;
+    }
+
+    let depth = 1;
+    let titleQuote = null;
+    let destinationEnd = cursor + 2;
+    while (destinationEnd < end && depth > 0) {
+      const targetChar = source[destinationEnd];
+      if (targetChar === '\\') {
+        destinationEnd += 2;
+        continue;
+      }
+      if (titleQuote) {
+        if (targetChar === titleQuote) titleQuote = null;
+        destinationEnd++;
+        continue;
+      }
+      if ((targetChar === '"' || targetChar === "'") && /\s/.test(source[destinationEnd - 1] ?? '')) {
+        titleQuote = targetChar;
+        destinationEnd++;
+        continue;
+      }
+      if (targetChar === '(') depth++;
+      else if (targetChar === ')') depth--;
+      destinationEnd++;
+    }
+    if (depth === 0) {
+      ranges.push([open + 1, cursor]);
+      cursor = destinationEnd;
+    } else {
+      cursor++;
+    }
+  }
+  return ranges;
+}
+
+);
+  if (!selectors.test(selector)) return false;
+  return /(?:^|[;{}])\\s*[\\w-]+\\s*:\\s*[^;{}]*(?:;|$)/.test(text.slice(brace + 1));
+}
+
 /** Skip a JavaScript RegExp literal, including escaped slashes and character classes. */
 function skipRegexLiteral(source, start) {
   let inCharacterClass = false;
@@ -206,14 +427,6 @@ const COLOUR_WORDS = new Set(['color', 'background', 'border', 'fill', 'stroke',
 // every candidate. The window is deliberately larger than the longest normal
 // style declaration seen in the client.
 const CONTEXT_WINDOW = 1024;
-
-// A single declaration (a long gradient stop list) can legitimately exceed
-// CONTEXT_WINDOW, so the backward context is found by scanning to the start
-// of the enclosing statement instead of truncating at a fixed offset. The
-// scan is bounded so a generated bundle with millions of characters before
-// the first boundary still costs at most MAX_DECLARATION_CONTEXT per
-// candidate, keeping the whole scan linear in practice.
-const MAX_DECLARATION_CONTEXT = 65536;
 
 /** Markdown link labels (`[label](target)`) as `[start, end)` ranges. A label
  * can be longer than CONTEXT_WINDOW (a full PR title), so links are located in
@@ -254,7 +467,7 @@ function markdownLinkLabels(source) {
         setToken('value');
         continue;
       }
-      const openingTagEnd = skipJsxOpeningTag(source, i);
+      const openingTagEnd = skipJsxOpeningTag(source, i, ranges);
       if (openingTagEnd >= 0) {
         // `Array.of<string>(...)` resembles a JSX opening tag lexically, but
         // the parenthesized call immediately after `>` proves it is a type
@@ -316,8 +529,11 @@ function markdownLinkLabels(source) {
       // JavaScript. Without parsing interpolation syntax, treating the whole
       // literal as a Markdown label could exempt style code such as "{ color:
       // '#fff' }". Fail closed for label exemptions in that template.
-      const interpolatedTemplate = quote === '`' && source.slice(contentStart, contentEnd).includes('${');
-      if (!interpolatedTemplate) appendRanges(ranges, markdownLinksInText(source, contentStart, contentEnd));
+      const literalText = source.slice(contentStart, contentEnd);
+      const interpolatedTemplate = quote === '`' && literalText.includes('${');
+      if (!interpolatedTemplate && !isStylesheetText(literalText)) {
+        appendRanges(ranges, markdownLinksInText(source, contentStart, contentEnd));
+      }
 
       // A template's interpolation code is deliberately not scanned as a link
       // label, but the entire literal is one expression token for slash parsing.
@@ -398,8 +614,7 @@ function markdownLinkLabels(source) {
  * and the context regexes stop at `;{}=:` themselves. */
 function declarationContext(source, index) {
   let start = index;
-  const min = Math.max(0, index - MAX_DECLARATION_CONTEXT);
-  while (start > min) {
+  while (start > 0) {
     const ch = source[start - 1];
     if (ch === ';' || ch === '{' || ch === '}') break;
     start--;
