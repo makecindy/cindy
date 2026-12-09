@@ -1744,11 +1744,13 @@ describe('composerDraftSyncBridge', () => {
   );
 
   it.each([
-    { op: 'addAttachment', applied: true },
-    { op: 'addAttachment', applied: false },
-    { op: 'removeAttachment', applied: true },
-    { op: 'removeAttachment', applied: false },
-  ])('keeps an unconfirmed edit after a newer $op reply (applied: $applied)', async ({ op, applied }) => {
+    { op: 'addAttachment', applied: true, matching: false },
+    { op: 'addAttachment', applied: false, matching: false },
+    { op: 'removeAttachment', applied: true, matching: false },
+    { op: 'removeAttachment', applied: false, matching: false },
+    { op: 'addAttachment', applied: true, matching: true },
+    { op: 'removeAttachment', applied: true, matching: true },
+  ])('reconciles a newer $op reply (applied: $applied, matching text: $matching)', async ({ op, applied, matching }) => {
     const bridge = createBridge();
     await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
     const deviceId = 'mac-mini';
@@ -1771,12 +1773,15 @@ describe('composerDraftSyncBridge', () => {
     let finishWrite!: (result: unknown) => void;
     remoteInvoke.mockReturnValueOnce(new Promise((resolve) => { finishWrite = resolve; }));
     const write = bridge.pushText(key, text);
+    const attachmentDraft = {
+      ...oldDraft,
+      text: matching ? 'local edit' : 'new host text',
+      attachments: op === 'addAttachment' ? [attachment] : [],
+      revision: 4,
+      updatedAt: 4000,
+    };
     remoteInvoke.mockResolvedValueOnce({
-      applied: true, revision: 4, attachment,
-      draft: {
-        ...oldDraft, text: 'new host text', attachments: op === 'addAttachment' ? [attachment] : [],
-        revision: 4, updatedAt: 4000,
-      },
+      applied: true, revision: 4, attachment, draft: attachmentDraft,
     });
     await bridge.syncAttachmentDiff(key, op === 'addAttachment' ? [file] : []);
     if (op === 'addAttachment') {
@@ -1793,11 +1798,25 @@ describe('composerDraftSyncBridge', () => {
     });
     await write;
     expect(activeText.get(key)).toEqual(text);
-    expect(readPersistedRemoteComposerDrafts(currentOwnerPrefix())[0]?.snapshot).toMatchObject({
-      text, dirtyText: true,
-    });
+    const saved = readPersistedRemoteComposerDrafts(currentOwnerPrefix())[0]?.snapshot;
+    expect(saved?.text).toEqual(text);
 
     remoteInvoke.mockReset();
+    if (matching) {
+      expect(saved?.dirtyText).toBeUndefined();
+      const draft = { ...attachmentDraft, text: 'host edit after attachment', revision: 5, updatedAt: 5000 };
+      remotePushCb?.({
+        deviceId, channel: COMPOSER_DRAFT_CHANGED_CHANNEL,
+        payload: { op: 'setText', sessionKey, draft, revision: 5, updatedAt: 5000 },
+      });
+      expect(activeText.get(key)).toEqual(plainTextToComposerDocument(draft.text));
+      remoteInvoke.mockResolvedValue({ sessionKey, draft, revision: 5 });
+      await bridge.syncRemoteDraft(deviceId, sessionKey);
+      expect(remoteInvoke).toHaveBeenCalledExactlyOnceWith(deviceId, COMPOSER_DRAFT_GET_CHANNEL, [sessionKey]);
+      return;
+    }
+
+    expect(saved?.dirtyText).toBe(true);
     remoteInvoke.mockResolvedValue({
       applied: true, revision: 5,
       draft: { ...oldDraft, text: 'local edit', revision: 5, updatedAt: 5000 },

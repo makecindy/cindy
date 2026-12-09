@@ -786,6 +786,25 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     );
   }
 
+  function applyAttachmentResponse(
+    localKey: string,
+    target: DraftSyncTarget,
+    { draft, revision, clearedAt }: ComposerDraftMutateResult,
+  ): void {
+    const key = scopedKey(localKey);
+    const revKey = hostRevisionKey(key, targetRemoteDeviceId(target));
+    if (!isDraftSnapshotCurrent(revKey, revision)) return;
+    lastRevisionByKey.set(revKey, revision);
+    if (target.kind !== 'remote' || pendingRemoteClearsByKey.has(key) || !dirtyRemoteTextByKey.has(key)) return;
+    if (draft ? draft.revision !== revision || draft.sessionKey !== target.sessionKey : clearedAt === undefined) return;
+
+    const plain = draft?.text ?? '';
+    const richKey = JSON.stringify(draft ? docFromDraftRecord(draft) : null);
+    if (!retireConfirmedRemoteText(key, plain, richKey)) return;
+    rememberSyncedText(revKey, revision, plain, richKey);
+    persistRemoteSnapshot(key, localKey, target.deviceId, target.sessionKey);
+  }
+
   async function flushRemotePendingForKey(
     key: string,
     localKey: string,
@@ -836,7 +855,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             return false;
           }
           if (!res) break;
-          lastRevisionByKey.set(revKey, Math.max(lastRevisionByKey.get(revKey) ?? 0, res.revision));
+          applyAttachmentResponse(localKey, { kind: 'remote', deviceId, sessionKey }, res);
           pendingRemoved.ids.delete(attachmentId);
           if (pendingRemoved.ids.size === 0) {
             pendingRemoteRemovedByKey.delete(key);
@@ -1314,6 +1333,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const revKey = hostRevisionKey(key, targetRemoteDeviceId(target));
     const sendRemoveAttachment = (attachmentId: string, baseRevisionOverride?: number) => {
       const baseRevision = baseRevisionOverride ?? lastRevisionByKey.get(revKey);
+      const clearEpochAtRequest = clearEpochByKey.get(key) ?? 0;
       void invokeMutate(target, {
         op: 'removeAttachment',
         sessionKey: target.sessionKey,
@@ -1323,8 +1343,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       })
         .then((res) => {
           if (!isOwnerGenerationCurrent(ownerAtStart, generation)) return;
+          if (!isClearEpochCurrent(key, clearEpochAtRequest)) return;
           if (!res) return;
-          lastRevisionByKey.set(revKey, Math.max(lastRevisionByKey.get(revKey) ?? 0, res.revision));
+          applyAttachmentResponse(localKey, target, res);
           clearCancelledAndPendingRemoval(attachmentId);
         })
         .catch((err) => {
@@ -1398,13 +1419,11 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         .then((res) => {
           if (!isOwnerGenerationCurrent(ownerAtStart, generation)) return;
           if (!isClearEpochCurrent(key, clearEpochAtStart)) return;
+          if (res) applyAttachmentResponse(localKey, target, res);
           const wasCancelled =
             Boolean(cancelledAddIdsByKey.get(key)?.has(file.id)) ||
             Boolean(pendingRemoteRemovedByKey.get(key)?.ids.has(file.id));
           if (wasCancelled) {
-            if (res) {
-              lastRevisionByKey.set(revKey, Math.max(lastRevisionByKey.get(revKey) ?? 0, res.revision));
-            }
             if (res?.applied) {
               sendRemoveAttachment(file.id, res.revision);
             } else {
@@ -1412,9 +1431,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             }
             return;
           }
-          if (!res) return;
-          lastRevisionByKey.set(revKey, Math.max(lastRevisionByKey.get(revKey) ?? 0, res.revision));
-          if (!res.applied) return;
+          if (!res?.applied) return;
           const map = syncedAttachmentIdsByKey.get(key) ?? new Map<string, string>();
           map.set(file.id, upload.signature);
           syncedAttachmentIdsByKey.set(key, map);
