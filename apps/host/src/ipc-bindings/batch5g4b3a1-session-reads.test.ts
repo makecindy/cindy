@@ -165,6 +165,11 @@ async function fixture(t: TestContext, options: { declareStartupResume?: () => v
   };
   return {
     db: client.drizzle, sqlite: opened.db, client, requests, published, entry, resume,
+    openWriter: () => {
+      const writer = new Database(opened.db.name);
+      cleanup.after(() => writer.close());
+      return writer;
+    },
     invoke: (channel: string, ...args: unknown[]) => proxy.invoke(entry(channel), args),
     olderHost: (dropped: readonly string[]) => createHostIpcProxy({ ...proxyOptions, fetch: counted(async (url, init) => {
       const response = await fetch(url, init);
@@ -280,8 +285,7 @@ test('trusted local inspectors read historical or empty sessions under a hold', 
 
 test('a breakdown reads the token count, clear boundary and messages from one WAL snapshot', async t => {
   const h = await fixture(t);
-  const writer = new Database(h.sqlite.name);
-  t.after(() => writer.close());
+  const writer = h.openWriter();
   assert.equal(writer.pragma('journal_mode', { simple: true }), 'wal');
   const insert = writer.prepare(`INSERT INTO messages
     (id, client_id, session_id, role, content, created_at, rewind_at)
