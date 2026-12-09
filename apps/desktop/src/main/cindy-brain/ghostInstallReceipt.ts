@@ -261,7 +261,7 @@ export type GhostPendingMutation =
       sourceStateArchiveId?: string;
       simulatorPreviousRelId?: string;
     }
-  | { kind: 'uninstall'; builtinTombstone?: boolean; privateStateStoragePart?: string };
+  | { kind: 'uninstall'; builtinTombstone?: boolean; privateStateStoragePart?: string; trashId?: string };
 
 function validUninstallStoragePart(id: string, value: unknown): value is string {
   const target = parsePluginInstallRelId(id);
@@ -811,6 +811,9 @@ export class GhostInstallReceiptStore {
   }
 
   async writePendingMutation(id: string, entry: GhostPendingMutation): Promise<void> {
+    if (entry.kind === 'uninstall' && entry.trashId !== undefined && !isRevision(entry.trashId)) {
+      throw new Error('journal uninstall trash identity is invalid');
+    }
     if (entry.kind === 'uninstall' && entry.privateStateStoragePart !== undefined &&
         !validUninstallStoragePart(id, entry.privateStateStoragePart)) {
       throw new Error('journal uninstall storage identity is invalid');
@@ -828,8 +831,9 @@ export class GhostInstallReceiptStore {
       root,
       `.pending-${id.replaceAll('/', '.')}-${process.pid}-${crypto.randomBytes(6).toString('hex')}.tmp`,
     );
+    const version = entry.kind === 'uninstall' && entry.trashId !== undefined ? 2 : 1;
     try {
-      await fs.promises.writeFile(temp, `${JSON.stringify({ version: 1, id, ...entry })}\n`, {
+      await fs.promises.writeFile(temp, `${JSON.stringify({ version, id, ...entry })}\n`, {
         encoding: 'utf8',
         flag: 'wx',
         mode: 0o600,
@@ -886,7 +890,9 @@ export class GhostInstallReceiptStore {
       return { state: 'invalid', reason: 'journal must be an object' };
     }
     raw = parsed as Record<string, unknown>;
-    if (raw.version !== 1 || raw.id !== id) {
+    const trashId = raw.trashId;
+    const detachedUninstall = raw.kind === 'uninstall' && typeof trashId === 'string' && isRevision(trashId);
+    if (raw.version !== (detachedUninstall ? 2 : 1) || raw.id !== id || (trashId !== undefined && !detachedUninstall)) {
       return { state: 'invalid', reason: 'journal version/id mismatch' };
     }
     if (raw.kind === 'uninstall') {
@@ -903,6 +909,7 @@ export class GhostInstallReceiptStore {
           kind: 'uninstall',
           ...(raw.builtinTombstone === true ? { builtinTombstone: true } : {}),
           ...(part !== undefined ? { privateStateStoragePart: part } : {}),
+          ...(detachedUninstall ? { trashId } : {}),
         },
       };
     }

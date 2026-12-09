@@ -9003,7 +9003,7 @@ const cleanupUninstalledGhostData = createDesktopGhostUninstallDataCleanup({
 
 async function uninstallGhostAndCleanupLocked(
   id: string,
-  options?: { skipMarketLedger?: boolean; assertCurrent?: () => void },
+  options?: { skipMarketLedger?: boolean; assertCurrent?: () => void; confirmed?: ConfirmedGhostUninstall },
   withMarketRemoval?: GhostUninstallLedgerCompletion,
   marketTarget?: InstalledGhost,
 ): Promise<void> {
@@ -9039,7 +9039,12 @@ async function uninstallGhostAndCleanupLocked(
         const pageSourceKey = getPluginSessionCleanupKey(ghost);
         await uninstallTasks(storagePart, async () => {
           options?.assertCurrent?.();
-          const result = await mutation.uninstall(relId, { notify: false, cleanupPrivateState: true });
+          const confirmedPackage = marketTarget && options?.confirmed && options.assertCurrent
+            ? { approval: options.confirmed.approval, assertCurrent: options.assertCurrent }
+            : undefined;
+          const result = await mutation.uninstall(relId, {
+            notify: false, cleanupPrivateState: true, ...(confirmedPackage ? { confirmedPackage } : {}),
+          });
           if ('rejection' in result) throwUninstallError(result.rejection);
           packageRemoved = true;
           commitMarketRemoval?.();
