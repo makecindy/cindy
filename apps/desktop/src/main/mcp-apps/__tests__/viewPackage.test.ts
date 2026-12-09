@@ -58,7 +58,6 @@ function fixture(dir: string, multipleFiles = true) {
   } };
   const connection = new AppConnection(config);
   const host = new McpAppsHost({
-    localPluginEnvironment: () => undefined,
     owner: () => owner, config: () => config, connection: () => connection,
     readCard: async () => ({ version: 1, serverId: config.id, serverRevision: appServerRevision(config),
       resourceUri: page.uri, tool: pluginAppTool('fixture', tools[0]!, ui), arguments: {} }),
