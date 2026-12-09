@@ -198,7 +198,7 @@ describe('sidebar inbox Done with a bound automation', () => {
     const toast = { warning: vi.fn(), error: vi.fn() };
     const session = { id: 'task', deviceLinkDeviceId: undefined, pinnedAt: null as string | null };
     const settleMarkedRead = vi.fn();
-    const inboxCompletionSettlementRef = { current: settleMarkedRead };
+    const inboxCompletionSettlement = { settleMarkedRead };
     const targets = (ids: string[]) => new Map<string, { sessionId: string }>(
       ids.map(id => [`session:${id}`, { sessionId: id }] as const),
     );
@@ -217,7 +217,7 @@ describe('sidebar inbox Done with a bound automation', () => {
     return { session, run: (fromPartner = false) => {
       vi.mocked(loadActiveBoundScheduleNames).mockResolvedValue(names);
       return fromPartner
-        ? callback('handlePartnerTaskComplete', { handleActionClick: handler, inboxCompletionSettlementRef, activeSessionIdRef: { current: 'task' } })(session)
+        ? callback('handlePartnerTaskComplete', { handleActionClick: handler, inboxCompletionSettlement, activeSessionIdRef: { current: 'task' } })(session)
         : handler('task', 'complete');
     }, runSessionAction, markSessionsRead, markCompletedTaskHandled, toast, handleSessionClick, navigate, settleMarkedRead };
   }

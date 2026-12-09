@@ -41,7 +41,7 @@ import {
 import { sessionRowKey } from '../sessionRowKey';
 import { getInboxWorkingRow } from '../inboxWorkingRegistry';
 import { SessionSnoozePickerDialog, useSessionSnooze } from '../SessionSnoozeAction';
-import { TaskInbox } from '../TaskInbox';
+import { TaskInbox, useTaskInboxSettlement } from '../TaskInbox';
 import { useEnvironmentHealthAlerts } from '../useEnvironmentHealthAlerts';
 import { useInboxUnread } from '../useInboxUnread';
 import { useInboxWorkingTask } from '../useInboxWorkingTask';
@@ -390,23 +390,36 @@ it('immediately removes a held task and restores it if the remote completion is 
 it.each([false, true])('settles a pinned open task completed from a partner row (hover=%s)', async hovered => {
   const a = { id: 'a', status: 'active', title: 'A', pinnedAt: '2026-12-09T00:00:00Z' } as Session;
   const b = { id: 'b', status: 'active', title: 'B' } as Session;
-  const completionSettlementRef = { current: null } as NonNullable<Parameters<typeof TaskInbox>[0]['completionSettlementRef']>;
   const props: Parameters<typeof TaskInbox>[0] = {
-    activeSessionId: 'a', sessions: [a, b], completionSettlementRef, onAction: vi.fn(),
+    activeSessionId: 'a', sessions: [a, b], onAction: vi.fn(),
     priorityContext: { runningSessionIds: new Set(), attentionSessionIds: new Set(), heldPriorityRanks: new Map([['a', 1]]) },
     runningSessionIds: new Set(), attachedSessionIds: new Set(), notifications: new Set(),
     onSessionClick: () => {}, onRename: () => {}, onTogglePin: () => {}, onScheduleAction: () => {},
   };
-  const view = render(<TaskInbox {...props} />);
+  function Sidebar({ showInbox, viewedId }: { showInbox: boolean; viewedId: string }) {
+    const settlement = useTaskInboxSettlement(viewedId);
+    return <>
+      <button onClick={() => settlement.settleMarkedRead(a, 'a')}>Complete partner</button>
+      {showInbox && <TaskInbox {...props} activeSessionId={viewedId} completionSettlement={settlement} />}
+    </>;
+  }
+  const view = render(<Sidebar showInbox viewedId="a" />);
   const pending = () => Array.from(view.container.querySelectorAll('section')[0].querySelectorAll('[data-testid="row"]')).map(row => row.textContent);
   expect(pending()).toEqual(['a', 'b']);
   if (hovered) fireEvent.mouseOver(screen.getByRole('button', { name: 'complete:b' }));
-  expect(completionSettlementRef.current).not.toBeNull();
-  act(() => completionSettlementRef.current?.(a, 'a'));
+  fireEvent.click(screen.getByText('Complete partner'));
   await waitFor(() => expect(pending()).toEqual(['b']));
   expect(props.onAction).not.toHaveBeenCalled();
-  view.rerender(<TaskInbox {...props} activeSessionId="b" />);
-  view.rerender(<TaskInbox {...props} />);
+  view.rerender(<Sidebar showInbox={false} viewedId="a" />);
+  view.rerender(<Sidebar showInbox viewedId="a" />);
+  expect(pending()).toEqual(['b']);
+  view.rerender(<Sidebar showInbox viewedId="b" />);
+  view.rerender(<Sidebar showInbox={false} viewedId="a" />);
+  fireEvent.click(screen.getByText('Complete partner'));
+  view.rerender(<Sidebar showInbox viewedId="a" />);
+  expect(pending()).toEqual(['b']);
+  view.rerender(<Sidebar showInbox viewedId="b" />);
+  view.rerender(<Sidebar showInbox viewedId="a" />);
   if (hovered) fireEvent.mouseOut(screen.getByRole('button', { name: 'complete:b' }));
   expect(pending()).toContain('a');
 });
