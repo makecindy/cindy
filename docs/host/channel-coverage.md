@@ -535,7 +535,7 @@
 | `ghosts:form:resolve` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:github-release` | invoke | C-两段式（窗口做界面动作，数据调 Host）（插件、技能与 MCP，但处理函数用到窗口 API：BrowserWindow.getFocusedWindow；窗口做界面动作，数据那一半调 Host） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:handoff-delete` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
-| `ghosts:handoff-folder` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
+| `ghosts:handoff-folder` | invoke | contract | — | 0 | `cindy-brain/index.ts` 等 2 个文件 |
 | `ghosts:handoff-list` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:inspect` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:install` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
@@ -768,6 +768,7 @@
 | `local-db:sessions:error-tail-pending` | invoke | contract | — | 36 | `localDb/ipc/sessions.ts` |
 | `local-db:sessions:get` | invoke | contract | — | 32 | `localDb/ipc/sessions.ts` |
 | `local-db:sessions:get-many` | invoke | contract | — | 0 | `localDb/ipc/sessions.ts` 等 2 个文件 |
+| `local-db:sessions:interrupted-awaiting-answer` | invoke | contract | — | 0 | `localDb/ipc/sessions.ts` 等 2 个文件 |
 | `local-db:sessions:interrupted-pending` | invoke | contract | — | 1 | `localDb/ipc/sessions.ts` |
 | `local-db:sessions:interrupted-resume-candidates` | invoke | contract | — | 1 | `localDb/ipc/sessions.ts` |
 | `local-db:sessions:list` | invoke | contract | — | 12 | `localDb/ipc/sessions.ts` |

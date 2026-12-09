@@ -184,7 +184,6 @@
     "invoke:ghosts:form:resolve",
     "invoke:ghosts:github-release",
     "invoke:ghosts:handoff-delete",
-    "invoke:ghosts:handoff-folder",
     "invoke:ghosts:handoff-list",
     "invoke:ghosts:inspect",
     "invoke:ghosts:install",

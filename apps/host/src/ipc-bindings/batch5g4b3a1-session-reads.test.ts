@@ -18,7 +18,7 @@ import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.js'
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient.js';
-import { imBindings, sessions } from '../../../desktop/src/main/localDb/schema.js';
+import { imBindings, messages, sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { projectSessionReadResult, selectImAttachedSessionIds, selectSessionsByIds } from '../../../desktop/src/main/localDb/sessionQueries.js';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
@@ -37,6 +37,7 @@ const ownerId = 'session-read-owner';
 const instanceId = 'batch5g4b3a1-session-reads';
 const token = 'synthetic-session-read-token';
 const getMany = 'local-db:sessions:get-many';
+const awaitingAnswer = 'local-db:sessions:interrupted-awaiting-answer';
 const references = 'local-db:sessions:resolve-references';
 const summary = 'local-db:sessions:startup-auto-resume-summary';
 const ids = ['wide', 'cleared', 'attached', 'archived', 'deleted', 'device', 'relayed', 'missing', 'wide'];
@@ -221,7 +222,20 @@ test('a cold client gets full session details, references and the base summary i
   assert.deepEqual(await errorCode(await h.post(references, Array.from({ length: 201 }, (_, i) => `s${i}`))), [400, 'INVALID_PARAMS']);
   assert.deepEqual(await errorCode(await h.post(getMany, [' '])), [400, 'INVALID_PARAMS']);
   assert.equal(findHostIpcEntry(SESSION_DELETE_STATUS_CHANNEL), undefined);
-  assert.deepEqual(HOST_IPC_FAMILIES['session-reads']!.map(item => item.audience), [['local'], ['local'], ['local'], ['local']]);
+  assert.deepEqual(HOST_IPC_FAMILIES['session-reads']!.map(item => item.audience), [['local'], ['local'], ['local'], ['local'], ['local']]);
+});
+
+test('a local client reads only interruptions that were waiting for an answer', { timeout: 60_000 }, async t => {
+  const h = await fixture(t);
+  assert.deepEqual(await h.invoke(awaitingAnswer), []);
+  h.db.insert(messages).values({
+    id: 'interrupted-question', clientId: 'interrupted-question', sessionId: 'wide',
+    role: 'ask_user', content: JSON.stringify({ status: 'pending' }), createdAt: 6,
+  }).run();
+  assert.deepEqual(await h.invoke(awaitingAnswer), [{ sessionId: 'wide', askClientId: 'interrupted-question' }]);
+  assert.equal(h.requests.at(-1), hostIpcPath(awaitingAnswer));
+  h.atReply(async () => { h.replaceDb(); });
+  assert.deepEqual(await errorCode(await h.post(awaitingAnswer)), [409, 'owner_scope_changed']);
 });
 
 test('a read reply follows its database: a hold keeps it, a swapped database or owner generation discards it', { timeout: 60_000 }, async t => {
@@ -260,11 +274,12 @@ test('a Host that confirmed startup resume answers none, never disabled, when it
 
 test('an older Host without these contracts keeps the base disabled summary and refuses the session reads', { timeout: 60_000 }, async t => {
   const h = await fixture(t);
-  const older = h.olderHost([getMany, references, summary]);
+  const older = h.olderHost([getMany, references, summary, awaitingAnswer]);
   assert.deepEqual(await older.invoke(h.entry(summary), []), { mode: 'disabled', count: 0 });
   for (const channel of [getMany, references]) {
     await assert.rejects(older.invoke(h.entry(channel), [['wide']]), { code: 'UNSUPPORTED_CAPABILITY' });
   }
+  await assert.rejects(older.invoke(h.entry(awaitingAnswer), []), { code: 'UNSUPPORTED_CAPABILITY' });
   assert.deepEqual(h.requests.filter(at => at.startsWith('/api/ipc/')), []);
 });
 
