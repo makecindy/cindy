@@ -231,6 +231,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   const readOnlyRoster = (locale?: SupportedLocale) => {
     const roster = current() ? options.manager.readOnlyRoster(locale) : null;
     return {
+      ghosts: roster?.ghosts ?? [],
       lookup: (id: string): InstalledGhost | null => {
         if (!current() || !roster) return null;
         const ghost = findInstalledGhostByInstanceId(roster.ghosts, id);
