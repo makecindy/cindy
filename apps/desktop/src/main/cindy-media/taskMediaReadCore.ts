@@ -2,32 +2,16 @@ import { createHash } from 'node:crypto';
 import type { FileHandle } from 'node:fs/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-import { and, eq, sql } from 'drizzle-orm';
-
-import { messages } from '../localDb/schema';
-import { sessionCanRead, type LedgerDb } from './ledger';
-
 export const TASK_MEDIA_WRITE_MAX_BYTES = 64 * 1024 * 1024;
 export const TASK_MEDIA_ARRIVAL_WAIT_MS = 15_000;
 const TASK_MEDIA_POLL_MS = 250;
 
 export interface TaskMediaReadPorts {
   parseBlobUrl(url: string): { hash: string; ext: string } | null;
-  sessionHasMedia(sessionId: string, url: string, hash: string): Promise<boolean>;
+  sessionHasMedia(sessionId: string, url: string): boolean;
   openBlobFile(url: string): Promise<{ file: FileHandle; totalSize: number; mimeType: string }>;
   delay?(ms: number, signal?: AbortSignal): Promise<void>;
   now?(): number;
-}
-
-export async function sessionHoldsTaskMedia(db: LedgerDb, sessionId: string, url: string, hash: string): Promise<boolean> {
-  if (await sessionCanRead(hash, sessionId, db)) return true;
-  const rows = await db
-    .select({ one: sql`1` })
-    .from(messages)
-    .where(and(eq(messages.sessionId, sessionId), sql`instr(${messages.content}, ${url}) > 0`))
-    .limit(1)
-    .all();
-  return rows.length > 0;
 }
 
 export interface TaskMediaReadOptions {
@@ -51,7 +35,7 @@ export function createTaskMediaReader(ports: TaskMediaReadPorts, options: TaskMe
     const parsed = ports.parseBlobUrl(url);
     if (!parsed) throw new Error(`${url} is not a cindy-media://blobs/ address.`);
     const deadline = now() + waitMs;
-    while (!(await ports.sessionHasMedia(sessionId, url, parsed.hash))) {
+    while (!ports.sessionHasMedia(sessionId, url)) {
       signal?.throwIfAborted();
       if (now() >= deadline) throw new Error(`${url} is not media of this task.`);
       await delay(pollMs, signal);
@@ -70,6 +54,7 @@ export function createTaskMediaReader(ports: TaskMediaReadPorts, options: TaskMe
       if (bytes.byteLength > maxBytes || createHash('sha256').update(bytes).digest('hex') !== parsed.hash) {
         throw new Error(`${url} could not be read intact.`);
       }
+      signal?.throwIfAborted();
       return { bytes, mimeType: opened.mimeType };
     } finally {
       await opened.file.close();

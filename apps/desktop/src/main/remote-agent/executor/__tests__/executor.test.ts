@@ -424,8 +424,46 @@ describe('Claude Code style file tools', () => {
     expect((await executor.callTool('Write', { file_path: outsideFile, media_url: own })).isError).toBe(true);
     expect(fs.existsSync(outsideFile)).toBe(false);
 
-    expect(asked).toEqual([own, own, foreign]);
+    expect(asked).toEqual([own, own, foreign, own]);
     expect(captured).toEqual([created]);
+  });
+
+  it('asks for a media write only once the media is there, and writes nothing once the call is stopped', async () => {
+    const png = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.from([1, 2, 3])]);
+    const own = `cindy-media://blobs/${'a'.repeat(64)}.png`;
+    const steps: string[] = [];
+    let stopDuring: 'read' | 'confirm' | null = null;
+    const controller = { current: new AbortController() };
+    const { executor } = makeExecutor('normal', {
+      readTaskMedia: async () => {
+        steps.push('read');
+        if (stopDuring === 'read') controller.current.abort();
+        return { bytes: png, mimeType: 'image/png' };
+      },
+      confirm: async () => {
+        steps.push('confirm');
+        if (stopDuring === 'confirm') controller.current.abort();
+        return true;
+      },
+    });
+    const file = path.join(project, '.env');
+    try {
+      for (const moment of ['read', 'confirm'] as const) {
+        stopDuring = moment;
+        controller.current = new AbortController();
+        const stopped = await executor.callTool('Write', { file_path: file, media_url: own }, controller.current.signal);
+        expect(stopped.isError).toBe(true);
+        expect(fs.existsSync(file)).toBe(false);
+      }
+      expect(steps).toEqual(['read', 'read', 'confirm']);
+      stopDuring = null;
+      steps.length = 0;
+      expect((await executor.callTool('Write', { file_path: file, media_url: own })).isError).not.toBe(true);
+      expect(steps).toEqual(['read', 'confirm']);
+      expect(fs.readFileSync(file).equals(png)).toBe(true);
+    } finally {
+      await executor.close();
+    }
   });
 
   it('keeps Write content-only when the task cannot read its media', async () => {

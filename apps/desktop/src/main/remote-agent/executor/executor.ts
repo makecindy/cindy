@@ -337,7 +337,6 @@ export class RemoteExecutor {
     if (typeof mediaUrl !== 'string' || !mediaUrl.startsWith(TASK_MEDIA_URL_PREFIX)) {
       return textResult(`media_url must be a ${TASK_MEDIA_URL_PREFIX} address of media in this task.`, true);
     }
-    await this.authorizeTool({ kind: 'write', path: target }, signal);
     let media: ExecutorTaskMedia;
     try {
       media = await this.opts.readTaskMedia!(mediaUrl, signal);
@@ -345,6 +344,9 @@ export class RemoteExecutor {
       if (signal?.aborted) throw error;
       return textResult((error as Error)?.message || `${mediaUrl} could not be read.`, true);
     }
+    signal?.throwIfAborted();
+    await this.authorizeTool({ kind: 'write', path: target }, signal);
+    signal?.throwIfAborted();
     return this.mapToolResult(await ccWrite(target, media.bytes, this.readState, this.writeHooks, this.workspace.toAgentPath(target)));
   }
 

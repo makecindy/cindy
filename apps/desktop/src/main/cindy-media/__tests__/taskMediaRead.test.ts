@@ -4,21 +4,10 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-import Database from 'better-sqlite3';
-import { sql } from 'drizzle-orm';
-import { drizzle } from 'drizzle-orm/better-sqlite3';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import type { LedgerDb } from '../ledger';
-
-vi.mock('electron', () => ({
-  app: { getPath: () => path.join(os.tmpdir(), 'cindy-task-media-never-used') },
-}));
-
-const schema = await import('../../localDb/schema');
-const ledger = await import('../ledger');
-const { createTaskMediaReader, sessionHoldsTaskMedia } = await import('../taskMediaReadCore');
-type TaskMediaReadPorts = import('../taskMediaReadCore').TaskMediaReadPorts;
+import { createTaskMediaProvenance } from '../taskMediaProvenance';
+import { createTaskMediaReader, type TaskMediaReadPorts } from '../taskMediaReadCore';
 
 const PNG = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.from('generated pixels')]);
 const HASH = createHash('sha256').update(PNG).digest('hex');
@@ -74,19 +63,19 @@ function clock() {
 
 describe('reading media of a task to write it into the project', () => {
   it('returns the bytes of media the task holds', async () => {
-    const asked: Array<[string, string, string]> = [];
+    const asked: Array<[string, string]> = [];
     const read = createTaskMediaReader({
       parseBlobUrl,
       openBlobFile: blobFile(PNG),
-      sessionHasMedia: async (sessionId, url, hash) => {
-        asked.push([sessionId, url, hash]);
+      sessionHasMedia: (sessionId, url) => {
+        asked.push([sessionId, url]);
         return true;
       },
     });
     const media = await read(SESSION, URL_OF_PNG);
     expect(media.bytes.equals(PNG)).toBe(true);
     expect(media.mimeType).toBe('image/png');
-    expect(asked).toEqual([[SESSION, URL_OF_PNG, HASH]]);
+    expect(asked).toEqual([[SESSION, URL_OF_PNG]]);
     expect(opened).toEqual([{ closed: true }]);
   });
 
@@ -96,7 +85,7 @@ describe('reading media of a task to write it into the project', () => {
     const arriving = createTaskMediaReader({
       parseBlobUrl,
       openBlobFile: blobFile(PNG),
-      sessionHasMedia: async () => ++checks >= 3,
+      sessionHasMedia: () => ++checks >= 3,
       ...time,
     }, { waitMs: 1_000, pollMs: 100 });
     expect((await arriving(SESSION, URL_OF_PNG)).bytes.equals(PNG)).toBe(true);
@@ -105,7 +94,7 @@ describe('reading media of a task to write it into the project', () => {
     const never = createTaskMediaReader({
       parseBlobUrl,
       openBlobFile: blobFile(PNG),
-      sessionHasMedia: async () => false,
+      sessionHasMedia: () => false,
       ...clock(),
     }, { waitMs: 1_000, pollMs: 100 });
     await expect(never(SESSION, URL_OF_PNG)).rejects.toThrow(`${URL_OF_PNG} is not media of this task.`);
@@ -117,7 +106,7 @@ describe('reading media of a task to write it into the project', () => {
     const read = createTaskMediaReader({
       parseBlobUrl,
       openBlobFile: blobFile(PNG),
-      sessionHasMedia: async () => {
+      sessionHasMedia: () => {
         controller.abort();
         return false;
       },
@@ -132,7 +121,7 @@ describe('reading media of a task to write it into the project', () => {
     const read = createTaskMediaReader({
       parseBlobUrl,
       openBlobFile: blobFile(PNG),
-      sessionHasMedia: async () => {
+      sessionHasMedia: () => {
         looked = true;
         return true;
       },
@@ -144,7 +133,7 @@ describe('reading media of a task to write it into the project', () => {
   });
 
   it('refuses media that is gone, too large or not the bytes its address names', async () => {
-    const owned = { parseBlobUrl, sessionHasMedia: async () => true };
+    const owned = { parseBlobUrl, sessionHasMedia: () => true };
     const gone = createTaskMediaReader({ ...owned, openBlobFile: async () => { throw Object.assign(new Error('missing'), { code: 'ENOENT' }); } });
     await expect(gone(SESSION, URL_OF_PNG)).rejects.toThrow('is no longer stored on this computer');
 
@@ -155,42 +144,51 @@ describe('reading media of a task to write it into the project', () => {
     await expect(changed(SESSION, URL_OF_PNG)).rejects.toThrow('could not be read intact');
     expect(opened).toEqual([{ closed: true }, { closed: true }]);
   });
+
+  it('returns nothing once the tool call is cancelled while the media is read', async () => {
+    const controller = new AbortController();
+    const open = blobFile(PNG);
+    const read = createTaskMediaReader({
+      parseBlobUrl,
+      sessionHasMedia: () => true,
+      openBlobFile: async (url) => {
+        const opened = await open(url);
+        controller.abort();
+        return opened;
+      },
+    });
+    await expect(read(SESSION, URL_OF_PNG, controller.signal)).rejects.toThrow();
+    expect(opened).toEqual([{ closed: true }]);
+  });
 });
 
-const MIGRATIONS = ['0000_init.sql', '0070_woozy_harpoon.sql'].map((name) => path.resolve(__dirname, '../../../../drizzle', name));
-const { default: migration0071 } = (await import('../../../../drizzle/scripts/0071_bright_ultron')) as {
-  default: { run: (db: Database.Database) => void };
-};
-
-function freshDb(): LedgerDb {
-  const raw = new Database(':memory:');
-  raw.pragma('foreign_keys = ON');
-  for (const migration of MIGRATIONS) {
-    for (const statement of fs.readFileSync(migration, 'utf8').split('--> statement-breakpoint')) {
-      if (statement.trim()) raw.exec(statement.trim());
-    }
-  }
-  migration0071.run(raw);
-  return drizzle(raw, { schema }) as unknown as LedgerDb;
-}
-
 describe('which media a task holds', () => {
-  it('is media shown in the task’s messages or attached to it, never media of another task', async () => {
-    const db = freshDb();
-    for (const id of [SESSION, 'session-2']) {
-      await db.run(sql`insert into sessions (id, status, created_at, updated_at) values (${id}, 'active', 1, 1)`);
-    }
-    const toolResult = JSON.stringify({ text: 'Generated image: cat_1.png', cindy_process_media: [{ kind: 'image', url: URL_OF_PNG }] });
-    await db.run(sql`insert into messages (id, client_id, session_id, role, content, created_at)
-      values ('m1', 'c1', 'session-2', 'tool_result', ${toolResult}, 1)`);
-    expect(await sessionHoldsTaskMedia(db, SESSION, URL_OF_PNG, HASH)).toBe(false);
-    expect(await sessionHoldsTaskMedia(db, 'session-2', URL_OF_PNG, HASH)).toBe(true);
-    expect(await sessionHoldsTaskMedia(db, 'session-2', `cindy-media://blobs/${'c'.repeat(64)}.png`, 'c'.repeat(64))).toBe(false);
+  it('is media Cindy stored from bytes the task handed over, never media another task got or a call only names', async () => {
+    const provenance = createTaskMediaProvenance();
+    provenance.remember('session-2', URL_OF_PNG);
+    const read = createTaskMediaReader({
+      parseBlobUrl,
+      openBlobFile: blobFile(PNG),
+      sessionHasMedia: (sessionId, url) => provenance.has(sessionId, url),
+      ...clock(),
+    }, { waitMs: 500, pollMs: 100 });
+    await expect(read(SESSION, URL_OF_PNG)).rejects.toThrow('is not media of this task');
+    expect((await read('session-2', URL_OF_PNG)).bytes.equals(PNG)).toBe(true);
+  });
 
-    const attached = 'd'.repeat(64);
-    await ledger.recordBlob({ hash: attached, ext: '.png', mimeType: 'image/png', bytes: 8, isCache: false }, db);
-    await ledger.addRef({ hash: attached, refKind: 'session-attachment', refId: SESSION, originKind: 'user' }, db);
-    expect(await sessionHoldsTaskMedia(db, SESSION, `cindy-media://blobs/${attached}.png`, attached)).toBe(true);
-    expect(await sessionHoldsTaskMedia(db, 'session-2', `cindy-media://blobs/${attached}.png`, attached)).toBe(false);
+  it('keeps the most recent media of the most recent tasks within its limits', () => {
+    const provenance = createTaskMediaProvenance({ sessions: 2, mediaPerSession: 2 });
+    const media = (n: number) => `cindy-media://blobs/${String(n).repeat(64)}.png`;
+    provenance.remember('a', media(1));
+    provenance.remember('a', media(2));
+    provenance.remember('a', media(1));
+    provenance.remember('a', media(3));
+    expect([1, 2, 3].map((n) => provenance.has('a', media(n)))).toEqual([true, false, true]);
+    provenance.remember('b', media(4));
+    provenance.remember('a', media(5));
+    provenance.remember('c', media(6));
+    expect([provenance.has('a', media(5)), provenance.has('b', media(4)), provenance.has('c', media(6))]).toEqual([true, false, true]);
+    provenance.remember('', media(7));
+    expect(provenance.has('', media(7))).toBe(false);
   });
 });
