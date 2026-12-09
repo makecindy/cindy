@@ -34,28 +34,28 @@ function startsRegexLiteral(previousToken) {
     || (previousToken.kind === 'keyword' && REGEX_PREFIX_KEYWORDS.has(previousToken.text));
 }
 
-function skipJsxClosingTag(source, start) {
+function skipJsxClosingTag(source, start, end = source.length) {
   if (source[start] !== '<' || source[start + 1] !== '/') return -1;
   let cursor = start + 2;
-  if (source[cursor] === '>') return cursor + 1; // JSX fragment </>
+  if (cursor < end && source[cursor] === '>') return cursor + 1; // JSX fragment </>
 
   if (!/[A-Za-z_$]/.test(source[cursor] ?? '')) return -1;
   cursor++;
-  while (/[A-Za-z0-9_$:.-]/.test(source[cursor] ?? '')) cursor++;
-  while (/\s/.test(source[cursor] ?? '')) cursor++;
-  return source[cursor] === '>' ? cursor + 1 : -1;
+  while (cursor < end && /[A-Za-z0-9_$:.-]/.test(source[cursor] ?? '')) cursor++;
+  while (cursor < end && /\s/.test(source[cursor] ?? '')) cursor++;
+  return cursor < end && source[cursor] === '>' ? cursor + 1 : -1;
 }
 
-function skipJsxOpeningTag(source, start, ranges) {
-  if (source[start] !== '<') return -1;
+function skipJsxOpeningTag(source, start, end, ranges) {
+  if (start >= end || source[start] !== '<') return -1;
   let cursor = start + 1;
-  if (source[cursor] === '>') return cursor + 1; // JSX fragment <>
+  if (cursor < end && source[cursor] === '>') return cursor + 1; // JSX fragment <>
   if (!/[A-Za-z_$]/.test(source[cursor] ?? '')) return -1;
   cursor++;
-  while (/[A-Za-z0-9_$:.-]/.test(source[cursor] ?? '')) cursor++;
+  while (cursor < end && /[A-Za-z0-9_$:.-]/.test(source[cursor] ?? '')) cursor++;
   let quote = null;
   let quoteStart = -1;
-  while (cursor < source.length) {
+  while (cursor < end) {
     const ch = source[cursor];
     if (quote) {
       if (ch === quote) {
@@ -69,7 +69,7 @@ function skipJsxOpeningTag(source, start, ranges) {
     }
     if (ch === '"' || ch === "'") { quote = ch; quoteStart = cursor; cursor++; continue; }
     if (ch === '{') {
-      cursor = skipJsxExpression(source, cursor, source.length, ranges);
+      cursor = skipJsxExpression(source, cursor, end, ranges);
       continue;
     }
     // A less-than inside a tag's top-level attribute list is not valid JSX.
@@ -121,20 +121,52 @@ function skipJsxExpression(source, start, end, ranges = []) {
   return end;
 }
 
+function looksLikeJsxTag(source, start) {
+  if (source[start] !== '<') return false;
+  let cursor = start + 1;
+  if (source[cursor] === '/') cursor++;
+  if (source[cursor] === '>') return true;
+  if (!/[A-Za-z_$]/.test(source[cursor] ?? '')) return false;
+  cursor++;
+  while (/[A-Za-z0-9_$:.-]/.test(source[cursor] ?? '')) cursor++;
+  return /[\s/>]/.test(source[cursor] ?? '');
+}
+
+/** Find the next real tag outside JSX expressions; a child tag in `{...}` is
+ * executable expression syntax, not a boundary between neighboring text nodes. */
+function nextJsxTextBoundary(source, start) {
+  let cursor = start;
+  while (cursor < source.length) {
+    if (source[cursor] === '<' && looksLikeJsxTag(source, cursor)) return cursor;
+    if (source[cursor] === '{') {
+      const expressionEnd = skipJsxExpression(source, cursor, source.length, []);
+      if (expressionEnd > cursor) {
+        cursor = expressionEnd;
+        continue;
+      }
+    }
+    cursor++;
+  }
+  return source.length;
+}
+
 function markdownLinksInText(source, start, end, { jsxExpressions = false } = {}) {
   const ranges = [];
   const opens = [];
+  // Failed destination probes must share a single linear budget. In particular,
+  // repeated `[x](` prefixes with no closing `)` cannot each rescan the suffix.
+  let destinationScanBudget = end - start;
   let cursor = start;
   while (cursor < end) {
     const ch = source[cursor];
     if (ch === '<') {
-      const closingTagEnd = skipJsxClosingTag(source, cursor);
+      const closingTagEnd = skipJsxClosingTag(source, cursor, end);
       if (closingTagEnd >= 0) {
         opens.length = 0;
         cursor = closingTagEnd;
         continue;
       }
-      const openingTagEnd = skipJsxOpeningTag(source, cursor, ranges);
+      const openingTagEnd = skipJsxOpeningTag(source, cursor, end, ranges);
       if (openingTagEnd >= 0) {
         // Each HTML attribute is its own text region; never pair a label across
         // attributes or through executable/style text between them.
@@ -177,6 +209,8 @@ function markdownLinksInText(source, start, end, { jsxExpressions = false } = {}
     let angleDestination = false;
     let destinationEnd = cursor + 2;
     while (destinationEnd < end && depth > 0) {
+      if (destinationScanBudget <= 0) return ranges;
+      destinationScanBudget--;
       const targetChar = source[destinationEnd];
       if (targetChar === '\\') {
         destinationEnd += 2;
@@ -210,6 +244,7 @@ function markdownLinksInText(source, start, end, { jsxExpressions = false } = {}
       ranges.push([open + 1, cursor]);
       cursor = destinationEnd;
     } else {
+      if (destinationScanBudget <= 0) return ranges;
       cursor++;
     }
   }
@@ -294,20 +329,19 @@ function markdownLinkLabels(source) {
     // JSX/HTML tags delimit raw text nodes. Link labels in those nodes are
     // prose even though they are not wrapped in a JavaScript string literal.
     if (ch === '<') {
-      const tagEnd = skipJsxClosingTag(source, i);
+      const tagEnd = skipJsxClosingTag(source, i, source.length);
       if (tagEnd >= 0) {
         if (jsxDepth > 0) jsxDepth--;
         i = tagEnd;
         setToken('value');
         if (jsxDepth > 0) {
-          let textEnd = source.indexOf('<', i);
-          if (textEnd < 0) textEnd = source.length;
+          const textEnd = nextJsxTextBoundary(source, i);
           appendRanges(ranges, markdownLinksInText(source, i, textEnd, { jsxExpressions: true }));
           i = textEnd;
         }
         continue;
       }
-      const openingTagEnd = skipJsxOpeningTag(source, i, ranges);
+      const openingTagEnd = skipJsxOpeningTag(source, i, source.length, ranges);
       if (openingTagEnd >= 0) {
         // `Array.of<string>(...)` resembles a JSX opening tag lexically, but
         // the parenthesized call immediately after `>` proves it is a type
@@ -324,8 +358,7 @@ function markdownLinkLabels(source) {
         i = openingTagEnd;
         if (!selfClosing) jsxDepth++;
         if (jsxDepth > 0) {
-          let textEnd = source.indexOf('<', i);
-          if (textEnd < 0) textEnd = source.length;
+          const textEnd = nextJsxTextBoundary(source, i);
           appendRanges(ranges, markdownLinksInText(source, i, textEnd, { jsxExpressions: true }));
           i = textEnd;
         }
