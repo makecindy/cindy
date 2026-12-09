@@ -107,6 +107,7 @@ BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改�
 
 - `provider-share:insights:v1` 的 `quota.accounts[].windows[]` 追加可选 append-only 字段 `models?: string[]`（最多 200 项、每项 1–256 字符、去重清洗；缺省表示不限模型，空数组表示不匹配任何模型），供多配额池插件引擎（如 Antigravity）在跨账号分享时保留各窗口所属模型 ID。
 - 旧接收端的 Zod 校验（非 `.strict()`）自动忽略未知字段，正常解析其余额度；新接收端智能路由优先按显式 `models` 匹配，不以窗口的周期分类决定模型范围；缺省时仍按整账号限额，仅对已知 Antigravity 的旧版模型分组标签（`labelHasModelScope` / `scopedLabelAppliesToModel`）隔离模型池，避免单一子池耗尽误判其他模型池为 `limited`。不新增通道或往返，自建中转按原通道透传。
+- Antigravity 好友分享额度的 `quota.accounts[]` 追加可选 `routing: { models: string[], coolingScopes: Record<string, number> }`，仅在原额度阅读授权下发送。模型限于同次已披露额度窗口的模型 ID（最多 200 项），并经宿主账号准入及模型目录校验；冷却只保留账号级及这些模型对应的作用域和截止时刻（最多 64 项）。不附带账号标识、身份或错误详情。旧接收端忽略字段并保留额度展示；新接收端在任一可读账号缺失或无法解析该信息、或仍含旧版仅标签分池窗时，沿用原代表账号选路。默认模型及没有目标模型额度证据时仍沿用原处理。无需新通道、往返或存量插件迁移。
 
 ## Lead 所在电脑的独立 Worker 对话目录
 
