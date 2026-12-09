@@ -45,12 +45,16 @@ const profile = (device: Device, primary = route(`${device}-original`)) => ({
 const defaults = (device: Device, primary = route(`${device}-default`)) => ({
   modelChain: [primary], modelGroups: { routes: [{ id: `${device}-only`, name: `${device} only` }] },
 });
+const initialBots = host.bots;
 
-function connect(handle: (device: Device, op: string) => unknown) {
+function connect(
+  handle: (device: Device, op: string) => unknown,
+  getProfile: (device: Device, id: string | undefined) => unknown = (device) => ok({ profile: profile(device) }),
+) {
   host.invoke.mockImplementation(async (device, _channel, [request]) => {
     const op = request.input.op;
     if (op === 'caps') return ok({ version: 1, ops: ['models.default', 'models.setDefault', 'profile.get', 'profile.update'] });
-    if (op === 'profile.get') return ok({ profile: profile(device) });
+    if (op === 'profile.get') return getProfile(device, request.resourceRef?.id);
     return handle(device, op);
   });
 }
@@ -59,6 +63,7 @@ const settingsCalls = (op: string) => host.invoke.mock.calls.flatMap(([device, ,
   request.input.op === op ? [{ device, ...request }] : []);
 
 beforeEach(() => {
+  host.bots = initialBots;
   host.invoke.mockReset();
   vi.stubGlobal('electronAPI', { deviceLink: { invoke: host.invoke } });
 });
@@ -107,4 +112,37 @@ it.each(['B', 'C'] as const)('keeps both default saves with their original devic
   expect((screen.getByRole('button', { name: `${label} / C only` }) as HTMLButtonElement).disabled).toBe(first === 'B');
   await act(async () => writes[last].resolve(ok(defaults(last, route(`${last}-saved`)))));
   expect(screen.getByLabelText(label).textContent).toBe('C-saved');
+});
+
+it('keeps a saved default when an older same-device roster refresh finishes', async () => {
+  const newBuddy = { deviceId: 'B', deviceName: 'B', id: 'buddy-2', name: 'New buddy on B' };
+  const newProfile = Promise.withResolvers<unknown>();
+  let hostDefault = route('B-default');
+  connect((device, op) => {
+    if (op === 'models.default') return ok(defaults(device, hostDefault));
+    hostDefault = route('B-saved', 'B-only');
+    return ok({ modelChain: [hostDefault] });
+  }, (device, id) => id === newBuddy.id ? newProfile.promise : ok({ profile: profile(device) }));
+  const label = 'modelGroups.buddies.defaultLabel';
+  const page = <RemoteBuddyModelsPage deviceId="B" onBack={vi.fn()} />;
+  const view = render(page);
+  await screen.findByRole('button', { name: 'Buddy on B / B only' });
+
+  host.bots = [...initialBots, newBuddy];
+  view.rerender(<RemoteBuddyModelsPage deviceId="B" onBack={vi.fn()} />);
+  await waitFor(() => expect(settingsCalls('profile.get')).toMatchObject([
+    { resourceRef: { id: 'buddy-1' } }, { resourceRef: { id: newBuddy.id } },
+  ]));
+  expect(settingsCalls('models.default')).toHaveLength(2);
+  fireEvent.click(screen.getByRole('button', { name: `${label} / B only` }));
+  await waitFor(() => expect(screen.getByLabelText(label).textContent).toBe('B-saved'));
+
+  await act(async () => newProfile.resolve(ok({ profile: { ...profile('B', route('B-new-buddy')), ...newBuddy } })));
+  expect(screen.getByLabelText(newBuddy.name).textContent).toBe('B-new-buddy');
+  expect(screen.getByLabelText(label).textContent).toBe('B-saved');
+
+  hostDefault = route('B-updated-elsewhere');
+  host.bots = initialBots;
+  view.rerender(<RemoteBuddyModelsPage deviceId="B" onBack={vi.fn()} />);
+  await waitFor(() => expect(screen.getByLabelText(label).textContent).toBe('B-updated-elsewhere'));
 });

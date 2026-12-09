@@ -44,6 +44,7 @@ function RemoteBuddyModelsForDevice({ deviceId, onBack }: RemoteBuddyModelsPageP
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [failed, setFailed] = useState(false);
   const [saving, setSaving] = useState(false);
+  const defaultSaveVersion = useRef(0);
   const saveFailed = useCallback(() => toast.error(t('modelGroups.buddies.saveFailed')), [t]);
   const latestRef = useRef({ loaded, saveFailed });
   latestRef.current = { loaded, saveFailed };
@@ -55,7 +56,9 @@ function RemoteBuddyModelsForDevice({ deviceId, onBack }: RemoteBuddyModelsPageP
       const caps = await readBotSettingsCaps(deviceId);
       if (cancelled) return;
       const ops = new Set(caps.ops);
-      const defaults = ops.has('models.default')
+      const canReadDefault = ops.has('models.default');
+      const versionAtRead = defaultSaveVersion.current;
+      const defaults = canReadDefault
         ? await invokeBotSettings<{ modelChain: BotModelRoute[]; modelGroups?: ModelGroupsConfig }>(deviceId, 'models.default', null)
         : { modelChain: [] };
       if (cancelled) return;
@@ -70,9 +73,10 @@ function RemoteBuddyModelsForDevice({ deviceId, onBack }: RemoteBuddyModelsPageP
         if (existing || await store.load().catch(() => null)) stores.set(id, store);
       }));
       if (cancelled) return;
+      const keepSavedDefault = canReadDefault && versionAtRead !== defaultSaveVersion.current;
       setLoaded((current) => ({
         ops,
-        defaultChain: defaults.modelChain,
+        defaultChain: current && keepSavedDefault ? current.defaultChain : defaults.modelChain,
         ...(defaults.modelGroups?.routes.length ? { modelGroups: defaults.modelGroups } : {}),
         stores,
         profiles: Object.fromEntries([...stores].flatMap(([id, store]) => {
@@ -91,7 +95,10 @@ function RemoteBuddyModelsForDevice({ deviceId, onBack }: RemoteBuddyModelsPageP
     setSaving(true);
     try {
       const saved = await invokeBotSettings<{ modelChain: BotModelRoute[] }>(deviceId, 'models.setDefault', null, { modelChain: chain });
-      if (saveQueueRef.current === sourceQueue) setLoaded((current) => current && { ...current, defaultChain: saved.modelChain });
+      if (saveQueueRef.current === sourceQueue) {
+        defaultSaveVersion.current += 1;
+        setLoaded((current) => current && { ...current, defaultChain: saved.modelChain });
+      }
     } catch {
       if (saveQueueRef.current === sourceQueue) saveFailed();
     } finally {
