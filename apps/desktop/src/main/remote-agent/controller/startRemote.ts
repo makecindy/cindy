@@ -1,3 +1,5 @@
+import { PLUGIN_ENGINE_ACCOUNT_MODEL_UNAVAILABLE } from '../../plugin-engine-accounts/accountSelectionFailure.js';
+import { PluginGroupStartNotDispatchedError } from '../../provider-group/pluginGroupStartFailure.js';
 import { createCompanyReportingRenewal } from './companyReportingRenewal.js';
 import { companyExecutionReporting } from '../../usage/companyTokenFacts.js';
 import { createAttachmentPreservationReceiver } from '../attachmentPreservation.js';
@@ -42,7 +44,7 @@ import {
   type SharedProviderCredentialTrustInfo,
 } from '../../../shared/providerShareCredentialConsent';
 import { credentialGrantPermission, type CredentialGrantRecord } from '../executor/credentialGrants';
-import { RemoteExecutor, type ExecutorCaptureHooks } from '../executor/executor';
+import { RemoteExecutor, type ExecutorCaptureHooks, type ExecutorTaskMedia } from '../executor/executor';
 import type { PdfTextExtractor } from '../executor/files';
 import { ExecutorGate, executorGateModeFor, type ExecutorAction } from '../executor/gate';
 import { GitCredentialHistory } from '../executor/gitCredentials';
@@ -173,6 +175,7 @@ export interface StartRemoteAgentDeps {
   }): Promise<RemoteAgentWireImportFile[]>;
   isGitRepo(workingDir: string): Promise<boolean>;
   extractPdfText?: PdfTextExtractor;
+  readTaskMedia?(sessionId: string, url: string, signal?: AbortSignal): Promise<ExecutorTaskMedia>;
   ensureWorktreeReady?(sessionId: string, signal?: AbortSignal): Promise<void>;
   backgroundContinuation?: RemoteExecBackgroundContinuation;
   backgroundCommandWork?(sessionId: string, reporterId: string, working: boolean): void;
@@ -550,6 +553,9 @@ async function prepareAndStartRemoteAgentSession(
       });
     },
     ...(deps.extractPdfText ? { extractPdfText: deps.extractPdfText } : {}),
+    ...(pluginEngine && opts.sessionId && deps.readTaskMedia
+      ? { readTaskMedia: (url, mediaSignal) => deps.readTaskMedia!(opts.sessionId!, url, mediaSignal) }
+      : {}),
     ...(kind === 'claude-code' && deps.webFetch ? { webFetch: deps.webFetch } : {}),
     confirm: async (action, signal, credential) => {
       if (credentialConsent && credential) {
@@ -1092,6 +1098,10 @@ async function prepareAndStartRemoteAgentSession(
         const quota = readRemoteProviderGroupUsageLimit(error);
         if (quota) throw quota;
       }
+      if (pluginEngine && deps.groupAssigned && !reconnect && startupStopped
+        && error.info.code === PLUGIN_ENGINE_ACCOUNT_MODEL_UNAVAILABLE) {
+        throw new PluginGroupStartNotDispatchedError(error, true);
+      }
       throw error;
     }
   }
@@ -1224,6 +1234,7 @@ async function prepareAndStartRemoteAgentSession(
         })
       : startupTiming;
     let status: 'ok' | 'failed' = 'failed';
+    let openDispatched = false;
     try {
       const caps = await timing.measure('capability-handshake', () =>
         withTransientRemoteRetry(() => {
@@ -1234,6 +1245,9 @@ async function prepareAndStartRemoteAgentSession(
         }),
       );
       requireOpen();
+      if (pluginEngine && deps.groupAssigned && caps.pluginEngineGroupAssigned !== true) {
+        throw new Error('[REMOTE_AGENT_PEER_TOO_OLD] Update Cindy on the execution computer before using its plugin engine in a computer group.');
+      }
       if (caps.virtualWorkspace !== true) {
         throw new Error('[REMOTE_AGENT_UNSUPPORTED] The other computer does not support the virtual workspace required to protect local paths.');
       }
@@ -1271,6 +1285,7 @@ async function prepareAndStartRemoteAgentSession(
       let runId = firstRun;
       for (;;) {
         try {
+          openDispatched = true;
           const client = await timing.measure('remote-open', () =>
             openRun(payload, reconnect, onOpened, reporting, runId),
           );
@@ -1295,6 +1310,11 @@ async function prepareAndStartRemoteAgentSession(
           runId = reserveRun();
         }
       }
+    } catch (error) {
+      if (pluginEngine && deps.groupAssigned && !reconnect && !openDispatched) {
+        throw new PluginGroupStartNotDispatchedError(error);
+      }
+      throw error;
     } finally {
       if (reconnect) timing.finish(status);
     }

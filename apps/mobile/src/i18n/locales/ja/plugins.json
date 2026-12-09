@@ -325,6 +325,9 @@
       "routineEvents": "自動化イベント",
       "mcpUi": "会話にインタラクティブページを表示できる",
       "mcpUiDomains": "ページが接続できるドメイン：{{domains}}",
+      "pageBrowserFeatures": "{{page}}：{{features}}",
+      "pageWorker": "バックグラウンドスレッド",
+      "pageWasm": "WASM",
       "uiPageAccess": "ページ：{{pages}}\nページが接続できるドメイン：{{domains}}\nページが呼び出せるツール：{{tools}}",
       "nodeSecretCount": "ローカル Node プログラムが保存済みの認証情報 {{count}} 件を受け取れます",
       "nodeSecretOne": "ローカル Node プログラムが保存済みの認証情報 1 件を受け取れます"

@@ -1,5 +1,5 @@
 import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
-import { useAppWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
+import { isWallpaperActive, useAppWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
 import Constants from 'expo-constants';
 import { Stack, useRouter } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from 'react';
@@ -107,6 +107,7 @@ export default function SettingsScreen() {
   const { colors, mode, preference: themePreference } = useTheme();
   const appWallpaper = useAppWallpaper();
   const { selected: wallpaper, appearance } = appWallpaper;
+  const wallpaperVisible = isWallpaperActive(wallpaper, appearance);
   const router = useRouter();
   const push = useGuardedPush();
   const auth = useAuth();
@@ -474,7 +475,7 @@ export default function SettingsScreen() {
       </>
   );
 
-  const cardFill = wallpaper === 'none' ? undefined : wallpaperRaisedFill(colors.surfaceElevated, mode, appearance);
+  const cardFill = wallpaperVisible ? wallpaperRaisedFill(colors.surfaceElevated, mode, appearance) : undefined;
   const sheets = (
     <>
       <SheetModal

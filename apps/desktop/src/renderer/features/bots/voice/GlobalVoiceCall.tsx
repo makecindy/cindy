@@ -61,10 +61,12 @@ const LEVEL_PUBLISH_INTERVAL_MS = 100;
 const isOrdinarySessionCall = (bot: VoiceCallBot) => bot.kind === 'session' || !bot.id;
 const conversationPath = (bot: VoiceCallBot, sessionId: string) =>
   isOrdinarySessionCall(bot)
-    ? standardSessionRoute(sessionId)
-    : `/bots/${encodeURIComponent(bot.id)}/session/${encodeURIComponent(sessionId)}`;
+    ? standardSessionRoute(sessionId, bot.deviceId)
+    : bot.deviceId
+      ? `/bots/remote/${encodeURIComponent(bot.deviceId)}/${encodeURIComponent(bot.id)}/session/${encodeURIComponent(sessionId)}`
+      : `/bots/${encodeURIComponent(bot.id)}/session/${encodeURIComponent(sessionId)}`;
 const settingsPath = (bot: VoiceCallBot, sessionId: string) =>
-  isOrdinarySessionCall(bot)
+  isOrdinarySessionCall(bot) || bot.deviceId
     ? '/settings?tab=voice-input'
     : `${conversationPath(bot, sessionId)}?settings=1&settingsPage=voice`;
 
@@ -126,7 +128,7 @@ function HostedVoiceCall({
     (listener) => makerChatStore.subscribe(sessionId, listener),
     () => makerChatStore.getSnapshot(sessionId),
   );
-  const binding = useSessionBinding(sessionId);
+  const binding = useSessionBinding(bot.deviceId ? undefined : sessionId);
   const slot = useVoiceCallSlot(sessionId);
   const pageBlocked = useVoiceCallPageBlocked(sessionId);
   useEffect(() => () => clearVoiceCallPageBlocked(sessionId), [sessionId]);
@@ -260,7 +262,7 @@ export function GlobalVoiceCallHost() {
   );
   return hosted ? (
     <HostedVoiceCall
-      key={`${hosted.bot.id}:${hosted.sessionId}`}
+      key={`${hosted.bot.deviceId ?? 'local'}:${hosted.bot.id}:${hosted.sessionId}`}
       bot={hosted.bot}
       sessionId={hosted.sessionId}
       open={hosted.phase === 'open'}

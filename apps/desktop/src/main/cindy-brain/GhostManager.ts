@@ -144,7 +144,7 @@ import {
   type GhostPendingMutation,
 } from './ghostInstallReceipt.js';
 import { parseInstalledGhostManifest } from '../installedGhostManifest.js';
-import { validSimulatorMigration } from '../../shared/simulatorIdentityMigration.js';
+import { LEGACY_SIMULATOR_ID, validSimulatorMigration } from '../../shared/simulatorIdentityMigration.js';
 import { pluginDeclaresCapability, type PluginTaskCapability } from './taskCapability.js';
 import {
   decodeGhostManualMarkdown,
@@ -332,7 +332,7 @@ export interface InstalledGhostTargetFacts {
 
 export interface GhostManagerOptions {
   sourcesForInstance?: (record: PluginInstanceRecord, receipt: PluginInstanceReceiptFact | null | undefined) =>
-    Pick<InstalledGhost, 'publishingSource' | 'installationSource' | 'defaultSidebarPlacement'>;
+    Pick<InstalledGhost, 'publishingSource' | 'installationSource' | 'defaultSidebarPlacement' | 'organizationAdopted'>;
   prepareListingSources?: () => {
     project: NonNullable<GhostManagerOptions['sourcesForInstance']>;
     isCurrent: () => boolean;
@@ -993,6 +993,7 @@ export class GhostManager {
     publishingSource?: InstalledGhost['publishingSource'];
     installationSource?: InstalledGhost['installationSource'];
     defaultSidebarPlacement?: InstalledGhost['defaultSidebarPlacement'];
+    organizationAdopted?: InstalledGhost['organizationAdopted'];
     namespace?: string | null;
     namespaceState?: PluginInstanceRecord['namespaceState'];
   } {
@@ -2650,6 +2651,87 @@ export class GhostManager {
 
   listReadOnly(locale?: string): InstalledGhost[] {
     return this.scanInstalled(true, locale).ghosts;
+  }
+
+  private damagedRosterSources(isolatedPaths: ReadonlySet<string>, observe: (file: string) => void) {
+    try {
+      const root = this.contentRootDir();
+      observe(root);
+      for (const name of fs.readdirSync(root)) {
+        if (!name.startsWith('.cindy-updating-')) continue;
+        const target = relIdFromUpdatingBackupName(name);
+        if (!target || !isolatedPaths.has(target)) return;
+        const dir = path.join(root, name);
+        if (classifyGhostDirEntrySync(dir) !== 'directory') return;
+        const manifest = path.join(dir, GHOST_MANIFEST_FILE);
+        observe(dir);
+        observe(manifest);
+        if (classifyGhostDirEntrySync(manifest) !== 'file') return;
+        const bytes = readBoundedFileNoFollowSync(manifest, MAX_GHOST_MANIFEST_BYTES, { containWithin: dir });
+        if (!bytes || JSON.parse(bytes.toString('utf8'))?.id !== parsePluginInstallRelId(target)?.ghostId) return;
+      }
+      const saved = this.instanceRegistryStore().read();
+      if (saved.kind !== 'ok') return;
+      const others = Object.values(saved.registry.instances).filter(record =>
+        record.active && !isolatedPaths.has(record.contentRelId));
+      for (const record of others) observe(path.dirname(path.join(root, record.contentRelId)));
+      return others;
+    } catch { return; }
+  }
+
+  captureSettledRoster() {
+    const version = (file: string) => {
+      try {
+        const stat = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+        return stat && [stat.dev, stat.ino, stat.ctimeNs, stat.mtimeNs].join(':');
+      } catch { return null; }
+    };
+    const capture = () => {
+      const observed = new Map<string, ReturnType<typeof version>>();
+      const observe = (file: string) => { if (!observed.has(file)) observed.set(file, version(file)); };
+      const owner = this.currentOwnerContextKey();
+      const pending = this.receiptStore.listPendingMutationIdsSync(observe);
+      if (pending.state !== 'ok' || pending.blocked) return;
+      const isolatedPaths = new Set(pending.ids);
+      for (const id of isolatedPaths) {
+        observe(this.receiptStore.pendingMutationPath(id));
+        const marker = this.receiptStore.readPendingMutationSync(id);
+        if (marker.state !== 'invalid' && marker.state !== 'unreadable') return;
+        const identity = parsePluginInstallRelId(id);
+        if (!identity || validSimulatorMigration(LEGACY_SIMULATOR_ID, identity.ghostId, identity.namespace)) return;
+      }
+      const sourceRecords = isolatedPaths.size ? this.damagedRosterSources(isolatedPaths, observe) : [];
+      if (!sourceRecords) return;
+      const unchanged = () => owner === this.currentOwnerContextKey()
+        && [...observed].every(([file, before]) => before !== null && version(file) === before);
+      const { ghosts, registry, registryBlocked } = this.scanInstalled(true);
+      const isolated = new Set<string>();
+      if (isolatedPaths.size) {
+        if (registryBlocked || !this.isInstallationScanComplete()) return;
+        const visiblePaths = new Map(ghosts.map(ghost => [installedGhostStoragePart(ghost), installedGhostPhysicalRelId(ghost)]));
+        if (sourceRecords.some(record => visiblePaths.get(record.instanceKey) !== record.contentRelId)) return;
+        for (const id of isolatedPaths) isolated.add(pluginInstallStoragePart(id));
+        for (const record of Object.values(registry.instances)) {
+          if (isolatedPaths.has(record.contentRelId)) isolated.add(record.instanceKey);
+        }
+        for (const ghost of ghosts) {
+          if (isolatedPaths.has(installedGhostPhysicalRelId(ghost))) isolated.add(installedGhostStoragePart(ghost));
+        }
+      }
+      const settled = isolated.size ? ghosts.filter(ghost => !isolated.has(installedGhostStoragePart(ghost))) : ghosts;
+      if (unchanged()) return { ghosts: settled, isolated, unchanged, owner };
+    };
+    const first = capture();
+    if (!first) return;
+    let unchanged = first.unchanged;
+    return { ghosts: first.ghosts, isolated: first.isolated, current: () => {
+      if (unchanged()) return true;
+      const next = capture();
+      if (!next || next.owner !== first.owner || !isDeepStrictEqual(first.isolated, next.isolated)
+        || !isDeepStrictEqual(first.ghosts, next.ghosts)) return false;
+      unchanged = next.unchanged;
+      return true;
+    } };
   }
 
   readRegisteredGhostStates(): ReadonlyArray<{ id: string; name: string; enabled: boolean }> | null {

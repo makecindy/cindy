@@ -24,7 +24,8 @@ const TEMPLATE = 'maker:schedule:list-templates';
 const COST = 'maker:schedule:list-cost-summaries';
 const SCRIPT = 'maker:schedule:script-capability-status';
 const CONSENTS = 'maker:project-automation:list-consents';
-const CHANNELS = [TEMPLATE, COST, SCRIPT, CONSENTS] as const;
+const DELIVERY = 'maker:schedule:feishu-delivery';
+const CHANNELS = [TEMPLATE, COST, SCRIPT, CONSENTS, DELIVERY] as const;
 const TOKEN = 'fixture-schedule-token';
 const INSTANCE = 'fixture-schedule-instance';
 
@@ -61,7 +62,8 @@ async function fixture(t: TestContext) {
     ...makerScheduleIpcBindings({
       assertWritable, isOwnerBoundaryPending,
       isOwnerCurrent: stamp => stamp.dataOwnerId === owner.dataOwnerId && stamp.ownerGeneration === owner.ownerGeneration,
-      getScheduleOperations: () => ({ [TEMPLATE]: () => BUILTIN_TEMPLATES }),
+      getScheduleOperations: () => ({ [TEMPLATE]: () => BUILTIN_TEMPLATES,
+        [DELIVERY]: () => { reads++; return { state: 'unavailable' }; } }),
       getScheduleGhosts: () => ghosts,
     }),
   };
@@ -173,7 +175,7 @@ test('5A-3a: browser-origin calls and invalid arguments cannot reach the read po
     assert.equal((await f.rejectUntrusted(channel)).status, 403, channel);
     const res = await f.invoke(channel, { origin: 'http://127.0.0.1' });
     assert.equal(res.status, 403, channel);
-    const invalid = await f.invoke(channel, { args: ['extra'] });
+    const invalid = await f.invoke(channel, { args: ['extra', 'fixture-confirmation-secret'] });
     assert.equal(invalid.status, 400, channel);
   }
   assert.deepEqual(f.counts(), { writableChecks: 0, reads: 0 });
@@ -216,15 +218,34 @@ test('5A-3a: disabling a Ghost in the same runtime before HTTP writeout updates 
 test('5A-3a: pending owner re-entry refuses every projection', { timeout: 15_000 }, async t => {
   const f = await fixture(t);
   f.pendingOwner();
-  for (const channel of CHANNELS) assert.equal((await f.invoke(channel)).status, 409, channel);
+  for (const channel of CHANNELS) assert.equal((await f.invoke(channel, { args: channel === DELIVERY ? ['plan'] : [] })).status, 409, channel);
   assert.deepEqual(f.counts(), { writableChecks: 0, reads: 0 });
 });
 
-test('5A-3a: the offer excludes project reconciliation, schedule creation, hooks and delivery', () => {
+test('Feishu status rejects tokens before reading and discards a previous DB reply after a swap', async t => {
+  const f = await fixture(t);
+  for (const token of ['', null, 'fixture-confirmation-secret']) {
+    const response = await f.invoke(DELIVERY, { args: ['plan', token] });
+    assert.equal(response.status, 400);
+    assert.ok(!JSON.stringify(response.body).includes('fixture-confirmation-secret'));
+  }
+  assert.deepEqual(f.counts(), { writableChecks: 0, reads: 0 });
+  assert.ok(!JSON.stringify(f.logs).includes('fixture-confirmation-secret'));
+  assert.deepEqual(await f.invoke(DELIVERY, { args: ['plan'] }),
+    { status: 200, body: { ok: true, result: { state: 'unavailable' } } });
+  const gate = f.pauseReply();
+  const pending = f.invoke(DELIVERY, { args: ['plan'] });
+  await Promise.race([gate.entered, pending.then(() => assert.fail('reply bypassed the latch'))]);
+  f.replaceDb();
+  gate.release();
+  assert.equal((await pending).status, 409);
+});
+
+test('5A-3a: the offer excludes project reconciliation, schedule creation and hooks', () => {
   for (const channel of [
     'maker:project-automation:pending-imports', 'maker:project-automation:reconcile',
     'maker:project-automation:remove-schedule', 'maker:project-automation:revoke-consent',
     'maker:project-automation:upsert-schedule', 'maker:schedule:create-from-template',
-    'maker:schedule:feishu-delivery', 'maker:schedule:generate-pre-run-hook', 'maker:schedule:test-pre-run-hook',
+    'maker:schedule:generate-pre-run-hook', 'maker:schedule:test-pre-run-hook',
   ]) assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === channel), false, channel);
 });

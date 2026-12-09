@@ -378,6 +378,18 @@ export const MAKER_SCHEDULE_IPC: readonly HostIpcEntry[] = [
     result: { type: 'void' },
   },
   {
+    channel: 'maker:schedule:feishu-delivery',
+    contractVersion: 1,
+    audience: ['local'],
+    access: 'read',
+    sender: 'trusted-app-renderer',
+    nativeOnly: true,
+    params: [ID],
+    result: { type: 'object', nullable: true, properties: {
+      state: { type: 'string', enum: ['authorized', 'unavailable'] },
+    } },
+  },
+  {
     channel: 'maker:schedule:get',
     contractVersion: 1,
     audience: ['local'],

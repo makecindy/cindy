@@ -965,6 +965,101 @@ it('hands the engine the STUN and relay UDP addresses resolveUdpServer gives, wi
   } finally { await transport.close(); vi.useRealTimers(); }
 });
 
+it('keeps a healthy relay UDP IP sticky across 5-minute DNS round-robin and rotates after suspension while forwarding peer on relayStalled', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'] });
+  const local = generateIdentity('native-sticky');
+  const commands: Record<string, unknown>[] = [];
+  let relayUp = true;
+  let relayRoute: { via: string; rttMs: number | null; udpSuspension?: { reason: string; cooldownMs: number } } = { via: 'udp', rttMs: 25 };
+  const engine: NativeEnginePort = {
+    async command<T>(command: Record<string, unknown>): Promise<T> {
+      commands.push(command);
+      let value: unknown = null;
+      if (command.op === 'identity') {
+        value = { deviceId: local.deviceId, transportKey: local.transportKey, udpPort: 4000, features: ['stun', 'relay-udp-v2', 'relay-udp-health'] };
+      }
+      if (command.op === 'poll') value = { packets: [], connections: [], relayUdp: relayUp, relayRoute };
+      return value as T;
+    }, async destroy() {},
+  };
+  const credentials = { session: new Uint8Array(8), key: new Uint8Array(32) };
+  let candidates = ['43.133.149.152:3479', '129.226.153.55:3479'];
+  const transport = await NativeTransport.create(engine, {
+    admit: () => true,
+    admittedPeers: () => [],
+    onIncoming: () => undefined,
+    relayUdpServer: 'agent-net-stun.example:3479',
+    stunServers: ['agent-net-stun.example:3479'],
+    resolveUdpServerCandidates: async () => candidates,
+    relay: {
+      deviceId: local.deviceId,
+      udpCredentials: () => credentials,
+      uplink: { kind: 'agent-net', send: () => undefined, onDatagram: () => undefined, close: () => undefined },
+    },
+  });
+  try {
+    await vi.advanceTimersByTimeAsync(100);
+    expect(commands.filter(c => c.op === 'relayUdp')).toHaveLength(1);
+    expect(commands.filter(c => c.op === 'relayUdp').at(-1)).toMatchObject({ server: '43.133.149.152:3479' });
+
+    candidates = ['129.226.153.55:3479', '43.133.149.152:3479'];
+    await vi.advanceTimersByTimeAsync(5 * 60_000 + 100);
+    expect(commands.filter(c => c.op === 'relayUdp')).toHaveLength(1);
+
+    transport.relayStalled('peer-home-mini');
+    await vi.advanceTimersByTimeAsync(100);
+    expect(commands.filter(c => c.op === 'relayStalled').at(-1)).toEqual({ op: 'relayStalled', peer: 'peer-home-mini' });
+
+    relayUp = false;
+    relayRoute = { via: 'websocket', rttMs: null, udpSuspension: { reason: 'request-timeouts', cooldownMs: 30_000 } };
+    await vi.advanceTimersByTimeAsync(5 * 60_000 + 200);
+    expect(commands.filter(c => c.op === 'relayUdp')).toHaveLength(2);
+    expect(commands.filter(c => c.op === 'relayUdp').at(-1)).toMatchObject({ server: '129.226.153.55:3479' });
+  } finally { await transport.close(); vi.useRealTimers(); }
+});
+
+it('falls back to the original server name without looping when only resolveUdpServerCandidates fails or returns empty', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'] });
+  const local = generateIdentity('native-empty-candidates');
+  const commands: Record<string, unknown>[] = [];
+  const engine: NativeEnginePort = {
+    async command<T>(command: Record<string, unknown>): Promise<T> {
+      commands.push(command);
+      let value: unknown = null;
+      if (command.op === 'identity') {
+        value = { deviceId: local.deviceId, transportKey: local.transportKey, udpPort: 4000, features: ['stun', 'relay-udp-v2'] };
+      }
+      if (command.op === 'poll') value = { packets: [], connections: [], relayUdp: false };
+      return value as T;
+    }, async destroy() {},
+  };
+  const credentials = { session: new Uint8Array(8), key: new Uint8Array(32) };
+  let calls = 0;
+  const transport = await NativeTransport.create(engine, {
+    admit: () => true,
+    admittedPeers: () => [],
+    onIncoming: () => undefined,
+    relayUdpServer: 'relay-empty.example:3479',
+    stunServers: ['relay-empty.example:3479'],
+    resolveUdpServerCandidates: async () => {
+      calls += 1;
+      if (calls === 1) return [];
+      throw new Error('DNS_FAILED');
+    },
+    relay: {
+      deviceId: local.deviceId,
+      udpCredentials: () => credentials,
+      uplink: { kind: 'agent-net', send: () => undefined, onDatagram: () => undefined, close: () => undefined },
+    },
+  });
+  try {
+    await vi.advanceTimersByTimeAsync(100);
+    expect(calls).toBe(2);
+    expect(commands.filter(c => c.op === 'relayUdp').at(-1)).toMatchObject({ server: 'relay-empty.example:3479' });
+    expect(commands.filter(c => c.op === 'stun').at(-1)).toMatchObject({ servers: ['relay-empty.example:3479'] });
+  } finally { await transport.close(); vi.useRealTimers(); }
+});
+
 it('syncs dial port, re-announces candidates, and notifies onLocalPortChanged once per udpRebind generation', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
   const local = generateIdentity('native-rebind'), remote = generateIdentity('remote-rebind');
