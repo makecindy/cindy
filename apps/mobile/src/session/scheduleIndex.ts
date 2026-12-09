@@ -1,4 +1,6 @@
 import { isDeviceUnresponsiveRemoteError } from '@cindy/maker-shared/device-link-contract';
+import { isAutomationGeneratedSession } from '@cindy/maker-shared/session-list';
+import type { RemoteSession } from '@/session/types';
 import { isHistoryViewUnavailable } from '@cindy/maker-shared/message-window';
 import { createMobileMakerTransport, type MobileMakerTransport, type RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import { unresponsiveDevicesStore } from '@/device-link/unresponsiveDevicesStore';
@@ -317,6 +319,16 @@ export function isSessionBoundToScheduleInIndexCache(
   sessionId: string,
 ): boolean {
   return scheduleBoundSessionsByDevice.get(deviceId)?.sessionIds.has(sessionId) === true;
+}
+
+export function archivedPageNeedsScheduleHistory(
+  deviceId: string,
+  sessionIds: readonly string[],
+  sessions: readonly RemoteSession[],
+): boolean {
+  const page = new Set(sessionIds);
+  return sessions.some(session => session.deviceLinkDeviceId === deviceId && page.has(session.id)
+    && isAutomationGeneratedSession(session) && session.archivedSchedule === undefined);
 }
 
 export function loadDeviceSessionScheduleIndex(

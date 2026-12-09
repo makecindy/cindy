@@ -1124,6 +1124,7 @@ describe('Home list sync wiring', () => {
       screenFocusedRef: { current: true }, AppState: { currentState: 'active' },
       markHomeScheduleIndexDirty: () => 1, homeScheduleIndexDirtyRef: { current: new Map() },
       requestedListFilter,
+      remoteSessionStore: { getHomeSessions: () => [] }, archivedPageNeedsScheduleHistory: () => true,
       isCurrentHomeSyncTarget: () => true, isCurrentSessionScheduleIndex: vi.fn(() => true),
       homeDeviceSyncLimiterRef: { current: { run: (task: () => Promise<unknown>) => task() } },
       loadDeviceSessionScheduleIndex: vi.fn(() => load), invoke: vi.fn(),

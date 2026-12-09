@@ -1223,7 +1223,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     const linkedSessionIds = new Set(
       indexedRuns.map((run) => run.sessionId).filter((id): id is string => Boolean(id)),
     );
-    const scheduleByLegacyKey = await this.listSchedulesByLegacyKey(db);
+    const scheduleByLegacyKey = await DrizzleScheduleStorage.listSchedulesByLegacyKey(db);
     const legacySessions =
       scheduleByLegacyKey.size === 0
         ? []
@@ -1305,7 +1305,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       if (row.sessionId) linkedSessionIds.add(row.sessionId);
     }
 
-    const scheduleByLegacyKey = await this.listSchedulesByLegacyKey(db);
+    const scheduleByLegacyKey = await DrizzleScheduleStorage.listSchedulesByLegacyKey(db);
 
     const legacySessions = await db
       .select({
@@ -1834,7 +1834,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       .limit(1);
     if (!fallbackState?.enabled) return new Map();
 
-    const directScheduleIdByLegacyKey = await this.listDirectScheduleIdsByLegacyKey(db);
+    const directScheduleIdByLegacyKey = await DrizzleScheduleStorage.listDirectScheduleIdsByLegacyKey(db);
     const aliases = new Map<string, LegacyScheduleSessionAlias>();
     const addAlias = (alias: LegacyScheduleSessionAlias) => {
       const key = legacyScheduleKey(alias);
@@ -1870,10 +1870,38 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     return aliases;
   }
 
-  private async listSchedulesByLegacyKey(
+  static async archivedPageBindings(
+    db: SchedulerDrizzleDb,
+    page: ReadonlyArray<Pick<typeof sessions.$inferSelect, 'id' | 'source' | 'title' | 'workspaceKind' | 'workingDir'>>,
+  ) {
+    const bindings = new Map<string, { id: string; name: string }>();
+    for (const ids of chunkArray(page.map(row => row.id), SQLITE_IN_CHUNK_SIZE)) {
+      const rows = await db.select({
+        sessionId: scheduleSessionLatestRuns.sessionId, id: schedules.id, name: schedules.name,
+      }).from(scheduleSessionLatestRuns)
+        .innerJoin(scheduleRuns, eq(scheduleRuns.id, scheduleSessionLatestRuns.runId))
+        .innerJoin(schedules, eq(schedules.id, scheduleRuns.scheduleId))
+        .where(and(inArray(scheduleSessionLatestRuns.sessionId, ids), publicSchedule));
+      for (const row of rows) bindings.set(row.sessionId, { id: row.id, name: row.name });
+    }
+    const unmatched = page.filter(row => !bindings.has(row.id) && row.source === 'scheduler'
+      && row.title?.startsWith(LEGACY_SCHEDULE_TITLE_PREFIX));
+    if (unmatched.length) {
+      const legacy = await DrizzleScheduleStorage.listSchedulesByLegacyKey(db);
+      for (const row of unmatched) {
+        const name = legacyScheduleNameFromSessionTitle(row.title ?? '');
+        if (!name) continue;
+        const schedule = legacy.get(legacyScheduleKey({ ...row, name }));
+        if (schedule && schedule.source !== 'bot') bindings.set(row.id, { id: schedule.id, name: schedule.name });
+      }
+    }
+    return bindings;
+  }
+
+  private static async listSchedulesByLegacyKey(
     db: SchedulerDrizzleDb,
   ): Promise<Map<string, LegacyScheduleLookupEntry>> {
-    const directScheduleIdByLegacyKey = await this.listDirectScheduleIdsByLegacyKey(db);
+    const directScheduleIdByLegacyKey = await DrizzleScheduleStorage.listDirectScheduleIdsByLegacyKey(db);
     const scheduleRows = await db
       .select({
         id: schedules.id,
@@ -1967,7 +1995,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     return scheduleByLegacyKey;
   }
 
-  private async listDirectScheduleIdsByLegacyKey(
+  private static async listDirectScheduleIdsByLegacyKey(
     db: SchedulerDrizzleDb,
   ): Promise<Map<string, string>> {
     const scheduleRows = await db

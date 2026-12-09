@@ -384,6 +384,7 @@ import {
   invalidateRunningSessionScheduleEntries,
   invalidateScheduleIndexForDevice,
   isCurrentSessionScheduleIndex,
+  archivedPageNeedsScheduleHistory,
   loadDeviceSessionScheduleIndex,
   replaceSessionScheduleIndexEntries,
   scheduleIndexSessionIdsForDevice,
@@ -1323,7 +1324,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     if (!homeSyncTargetDeviceIdsRef.current.has(deviceId)) return;
     const pendingSeq = markHomeScheduleIndexDirty(deviceId);
     if (!screenFocusedRef.current || AppState.currentState !== 'active') return;
-    const includeHistory = requestedListFilter === 'archived';
+    const includeHistory = requestedListFilter === 'archived'
+      && archivedPageNeedsScheduleHistory(deviceId, sessionIds, remoteSessionStore.getHomeSessions());
     const expectedHomeSyncGeneration = options?.homeSyncGeneration
       ?? homeSyncGenerationByDeviceRef.current.get(deviceId);
     if (
