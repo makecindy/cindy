@@ -5,6 +5,7 @@ import {
   listInstalledChromium,
   parseDefaultHandler,
   resolveSourceBrowser,
+  resolveSourceBrowserFromOs,
   resolveSourceBrowserFromOsAsync,
   userDataDirFor,
 } from '../source.js';
@@ -22,6 +23,15 @@ const edge: InstalledChromium = {
 };
 
 describe('parseDefaultHandler', () => {
+  it('preserves OS selection when a known pairing is absent or its installation was removed', () => {
+    const options = {
+      platform: 'win32' as const, exists: (file: string) => /[\\/]chrome\.exe$/.test(file),
+      run: () => 'ProgId REG_SZ FirefoxURL',
+    };
+    expect(resolveSourceBrowserFromOs(options).kind).toBe('chrome');
+    expect(resolveSourceBrowserFromOs({ ...options, preferredKind: 'edge' }).kind).toBe('chrome');
+  });
+
   it('reads the last https handler from a LaunchServices dump', () => {
     const raw = `
     {

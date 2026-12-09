@@ -2,6 +2,8 @@ import { createHookMediaStore } from '../hookOutbox';
 import { prepareChatReplyFiles } from '../../maker-ipc/chatServerReplyFiles';
 import { mergeChatReplyAttachments } from '../../maker-ipc/chatServerReplyAttachments';
 import { prepareChatReplyImages } from '../../maker-ipc/chatServerReplyImages';
+import { RemoteEventProjection } from '../../remote-agent/controller/eventProjection';
+import { ExecutorWorkspace } from '../../remote-agent/executor/workspace';
 import { createHookRequestLedger, HOOK_TERMINAL_DELIVERY_TTL_MS } from '../../hook-control/requestLedger';
 import type { TurnEndPayload } from '@cindy/slack-hook-protocol';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -123,6 +125,24 @@ function insert(text: string) {
 }
 
 describe('task image delivery', () => {
+  it('persists a projected remote screenshot as readable task media', async () => {
+    const virtual = '/Users/provider/Library/Application Support/Cindy/workspace';
+    const file = 'screen shot.png';
+    await fs.writeFile(path.join(work, file), PNG);
+    const workspace = new ExecutorWorkspace({ workingDir: work, aliases: [{ from: virtual, to: work }] });
+    workspace.setVirtualRoot(virtual);
+    const [event] = new RemoteEventProjection(workspace).project({
+      type: 'text', source: 'codex', data: { text: `![shot](${encodeURI(virtual + '/' + file)})`, isFinal: true },
+    });
+    const row = insert((event.data as { text: string }).text);
+    await restoreTaskImageRows(client, [row]);
+    const saved = raw.prepare('SELECT content FROM messages WHERE id = ?').get(row.id) as { content: string };
+    const [ref] = taskImageReferences(JSON.parse(saved.content));
+    expect(saved.content).not.toContain('/Users/provider/');
+    expect(ref.url).toMatch(/^cindy-media:/);
+    expect(await fs.readFile(resolveSafe(ref.url).absPath)).toEqual(PNG);
+  });
+
   it.each(['nested', 'sibling'].flatMap(mode => ['pdf', 'png'].map(ext => [mode, ext])))('delivers shared non-image references through both preparation passes (%s, .%s)', async (mode, ext) => {
     const pdf = path.join(work, `report.${ext}`);
     const bytes = Buffer.from('%PDF-1.4\nreport');

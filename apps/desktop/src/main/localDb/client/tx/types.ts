@@ -45,6 +45,7 @@ export type DbTxName =
   | 'message.leaseMutate'
   | 'message.rewindUserAfterClear'
   | 'message.purgeRewoundSchedulerPrompts'
+  | 'message.deleteTarget'
   | 'message.delete'
   | 'im.deleteBindings'
   | 'im.replaceBinding'
@@ -416,6 +417,7 @@ export interface MessagePurgeRewoundSchedulerPromptsResult {
 }
 
 export interface MessageDeleteArgs {
+  requestedClientId?: string;
   sessionId: string;
   clientIds: string[];
   subagentTurnWindow?: {
@@ -872,8 +874,10 @@ export interface ImRotateSessionArgs {
     providerId: string | null;
     agentDeviceId?: string | null;
     imDefaultRoute?: string | null;
-    imBotContextId: string;
-    imUserId: string;
+    imBotContextId?: string | null;
+    imUserId?: string | null;
+    feishuBotAppId?: string | null;
+    feishuOpenId?: string | null;
   };
   now: number;
 }
@@ -1275,6 +1279,7 @@ export type DbTxArgsByName = {
   'message.leaseMutate': MessageLeaseMutateArgs;
   'message.rewindUserAfterClear': MessageRewindUserAfterClearArgs;
   'message.purgeRewoundSchedulerPrompts': MessagePurgeRewoundSchedulerPromptsArgs;
+  'message.deleteTarget': { sessionId: string; clientId: string };
   'message.delete': MessageDeleteArgs;
   'im.deleteBindings': ImDeleteBindingsArgs;
   'im.replaceBinding': ImReplaceBindingArgs;
@@ -1393,6 +1398,7 @@ export type DbTxResultByName = {
   'message.leaseMutate': { changes: number };
   'message.rewindUserAfterClear': { changes: number };
   'message.purgeRewoundSchedulerPrompts': MessagePurgeRewoundSchedulerPromptsResult;
+  'message.deleteTarget': { role: 'user' | 'assistant'; deletedClientIds: string[] } | null;
   'message.delete': MessageDeleteResult;
   'im.deleteBindings': undefined;
   'im.replaceBinding': undefined;

@@ -2513,6 +2513,37 @@ describe('a plugin engine of another computer', () => {
     },
   );
 
+  it.skipIf(process.platform === 'win32')('returns overlapping plugin Bash searches to their callers in completion order', async () => {
+    fs.writeFileSync(path.join(project, 'match.txt'), 'CINDY_RG_PROBE');
+    const { host, started } = createPluginEngineHost();
+    const handle = await startRemoteAgentSession('acp', {
+      sessionId: 'search-task', workingDir: project, model: 'default', providerId: ENGINE, permissionMode: 'bypassPermissions',
+    }, makeDeps(host));
+    const { url, token } = started[0].tunnel;
+    const search = async (id: number, command: string) => {
+      const response = await fetch(`${url}/mcp/cindy_exec`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'Bash', arguments: { command, timeout: 5000 } } }),
+      });
+      return response.json();
+    };
+    const release = path.join(project, 'release');
+    const first = search(31, 'touch waiting; while [ ! -f release ]; do sleep 0.02; done; grep -rlF CINDY_RG_PROBE .');
+    try {
+      await vi.waitFor(() => expect(fs.existsSync(path.join(project, 'waiting'))).toBe(true));
+      const second = await search(32, 'cindy_absent_search_tool .');
+      expect(second).toMatchObject({ id: 32, result: { isError: true, content: [{ text: expect.stringContaining('Exit code 127') }] } });
+      fs.writeFileSync(release, '');
+      expect(await first).toMatchObject({ id: 31, result: { content: [{ text: './match.txt' }] } });
+    } finally {
+      fs.writeFileSync(release, '');
+      await Promise.allSettled([first]);
+      await handle.close({ reason: 'navigation' });
+      await host.dispose();
+    }
+  });
+
   it('declares pluginEngineHostedSkills on new hosts and falls back to controller-side /skill expansion only on older hosts', async () => {
     const skillDir = path.join(project, '.agents', 'skills', 'poteto-mode');
     await fs.promises.mkdir(skillDir, { recursive: true });

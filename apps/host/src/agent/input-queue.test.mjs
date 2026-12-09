@@ -29,6 +29,8 @@ import { saveAgentInputQueueSnapshot, loadAgentInputQueueSnapshot, loadAgentInpu
 import { markSessionTurnStartedDurable, markSessionTurnEnded, drainSessionActiveTurnWrites, listInterruptedPendingRows,
   _setBootAtMsForTests } from '../../../desktop/src/main/localDb/sessionActiveTurn.ts';
 import { getSessionInterruptionBootAt } from '../../../desktop/src/main/localDb/sessionInterruptionBoot.ts';
+import { startupContinueQueuedItem } from '../../../desktop/src/main/maker-ipc/startupResumeRules.ts';
+import { startupResumeQueuePorts } from './startupResumeDispatcher.ts';
 import { createOwnerBoundaryStop, runOwnerBoundary } from './owner-boundary.ts';
 import { logoutHostSession } from '../auth/logout.mjs';
 import { serializeAuthSessionRecord } from '@cindy/auth-client';
@@ -683,6 +685,75 @@ test('scheduled input waits behind user input, deduplicates and retains its orig
   assert.equal(accepted, 1);
   assert.deepEqual(h.maker.getSession('scheduled-task').sendOptions[1].origin, request.origin);
   assert.deepEqual(h.persisted.find(row => row.clientId === result.clientId)?.agentMeta?.origin, request.origin);
+});
+
+const startupRow = { agentKind: 'claude-code', model: 'stored-model', providerId: 'xd', permissionMode: 'ask', workingDir: '/tmp' };
+
+test('a startup continuation is queued only while its batch is current and is sent once', async t => {
+  t = lifoCleanup(t);
+  const h = createHarness(); t.after(() => h.queue.dispose());
+  const id = 'startup-task';
+  await h.queue.ensureQueueRestored(id);
+  const ports = startupResumeQueuePorts(h.queue);
+  assert.equal(await ports.enqueue(id, startupContinueQueuedItem(startupRow, 'stale'), () => false), false);
+  assert.equal(h.queue.projection(id)?.pendingQueue?.length ?? 0, 0);
+  let checks = 0;
+  assert.equal(await ports.enqueue(id, startupContinueQueuedItem(startupRow, 'current'), () => { checks += 1; return true; }), true);
+  assert.ok(checks >= 1);
+  await waitFor(() => h.maker.getSession(id)?.sent.length === 1);
+  assert.equal(h.maker.getSession(id).sent.length, 1);
+});
+
+test('a startup continuation superseded behind another command never enters the queue', { timeout: 10_000 }, async t => {
+  t = lifoCleanup(t);
+  const h = createHarness();
+  t.after(() => h.queue.dispose());
+  const id = 'startup-task';
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const busy = h.queue.enqueueDurableWrite(id, 'hold task command', async () => {
+    entered.resolve();
+    await release.promise;
+  });
+  await entered.promise;
+  let current = true;
+  const pending = startupResumeQueuePorts(h.queue).enqueue(id, startupContinueQueuedItem(startupRow, 'superseded'), () => current);
+  current = false;
+  release.resolve();
+  await busy;
+  assert.equal(await pending, false);
+  assert.equal(h.queue.projection(id)?.pendingQueue?.length ?? 0, 0);
+  assert.deepEqual(h.maker.getSession(id)?.sent ?? [], []);
+});
+
+test('a startup scheduled continuation keeps its run origin, accepts once and releases the run when superseded', async t => {
+  t = lifoCleanup(t);
+  const requests = [];
+  const h = createHarness({
+    resumeInterruptedScheduleRun: async (id, enqueuePrompt) => {
+      const accepted = [];
+      const request = scheduledInput({ sessionId: id, onAccepted: modes => accepted.push(modes) });
+      requests.push({ request, accepted });
+      return { completion: enqueuePrompt(request) };
+    },
+  });
+  t.after(() => h.queue.dispose());
+  const bridge = h.queue.schedulerQueue();
+  await h.queue.ensureQueueRestored('scheduled-task');
+  const sent = await h.queue.resumeStartupScheduledContinuation('scheduled-task', startupContinueQueuedItem(startupRow, 'scheduled-continue'), () => true,
+    async item => { if (!(await h.queue.enqueueStartupContinuation('scheduled-task', item, () => true))) throw new Error('refused'); });
+  await sent.completion;
+  await waitFor(() => h.maker.getSession('scheduled-task')?.sent.length === 1);
+  assert.deepEqual(h.maker.getSession('scheduled-task').sendOptions[0].origin, requests[0].request.origin);
+  await waitFor(() => requests[0].accepted.length === 1);
+  assert.deepEqual(requests[0].accepted, [{ permissionMode: 'ask', planMode: false }]);
+
+  await h.queue.ensureQueueRestored('superseded-task');
+  const refused = await h.queue.resumeStartupScheduledContinuation('superseded-task', startupContinueQueuedItem(startupRow, 'superseded-continue'), () => false,
+    async () => { throw new Error('must not enqueue'); });
+  await assert.rejects(refused.completion, /superseded/);
+  assert.equal(bridge.isPromptTracked('superseded-task', 'superseded-continue'), false);
+  assert.equal(h.maker.getSession('superseded-task')?.sent.length ?? 0, 0);
 });
 
 test('removing a scheduled queue row notifies the runner once and never starts that input', async t => {
@@ -4081,23 +4152,35 @@ test('owner dispatch rebuilds Claude and hot Pi on the host-verified window and 
   }
 });
 
-test('remote Pi skill preparation refuses an owner route with an unverified window', async t => {
-  const r = await modelChangeRuntime(t, { agent: 'pi' });
-  const id = 'owner-prewarm-window';
-  await r.createTask(id);
-  const runtime = await r.runTurn(id, 'pi-prewarm-native', { contextTokens: 95_000, contextWindow: 200_000 });
-  runtime.getUsageSnapshot = () => ({ contextTokens: 95_000, contextWindow: 200_000 });
-  runtime.previewModelSwitch = async () => ({ action: 'hot', windowVerified: false });
-  r.views.current[0].models.pi.push(switchModel('display-only'));
-  assert.equal((await r.selectFromPhone(id, 'display-only')).body.pendingUntilSend, true);
-  await assert.rejects(r.h.queue.preparePiSkillRuntime(id, r.db.root, {
-    applyPendingOwnerSelection: true, expectedPiModel: 'display-only',
-  }), { code: 'PRECONDITION_FAILED' });
-  assert.equal(r.row(id).model, 'big');
-  assert.equal(r.row(id).sdk_session_id, 'native-pi-prewarm-native');
-  assert.equal(runtime.model, 'big');
-  assert.equal(runtime.sent.length, 1);
-  assert.deepEqual(r.rebuilds(id), []);
+test('remote Pi skill preparation verifies an owner route without a catalog window against the final runtime window', async t => {
+  for (const finalWindow of [200_000, 0]) {
+    await t.test(`final runtime window ${finalWindow}`, async t => {
+      const r = await modelChangeRuntime(t, { agent: 'pi' });
+      const id = 'owner-prewarm-window';
+      await r.createTask(id);
+      const runtime = await r.runTurn(id, 'pi-prewarm-native', { contextTokens: 95_000, contextWindow: 200_000 });
+      runtime.getUsageSnapshot = () => ({ contextTokens: 95_000, contextWindow: runtime.model === 'big' ? 200_000 : finalWindow });
+      runtime.previewModelSwitch = async () => ({ action: 'hot', windowVerified: false });
+      r.views.current[0].models.pi.push(switchModel('display-only'));
+      assert.equal((await r.selectFromPhone(id, 'display-only')).body.pendingUntilSend, true);
+      const preparation = r.h.queue.preparePiSkillRuntime(id, r.db.root, {
+        applyPendingOwnerSelection: true, expectedPiModel: 'display-only',
+      });
+      if (finalWindow > 0) {
+        await preparation;
+        assert.equal(r.row(id).model, 'display-only');
+        assert.equal(r.h.maker.getSession(id), runtime);
+        assert.equal(runtime.model, 'display-only');
+      } else {
+        await assert.rejects(preparation, { code: 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' });
+        assert.equal(r.row(id).model, 'big');
+        assert.ok(!r.h.maker.getSession(id), 'retire the runtime whose final window could not be verified');
+      }
+      assert.equal(r.row(id).sdk_session_id, 'native-pi-prewarm-native');
+      assert.equal(runtime.sent.length, 1);
+      assert.deepEqual(r.rebuilds(id), []);
+    });
+  }
 });
 
 test('remote Pi skill preparation refuses ineligible tasks before applying the pick', async t => {
@@ -7722,6 +7805,7 @@ const taskListUpdate = r => {
     restoreTaskToActive: taskRestore.restoreTaskToActive,
     persistSessionFields: (...args) => r.selection.persistSessionFields(...args),
     publish: event => r.h.events.push(event),
+    onPinned: () => {},
     setModel: (...args) => r.selection.setModel(...args),
     move: async () => { throw new Error('Unexpected move'); },
   }));

@@ -137,6 +137,10 @@ export function createHostService(deps) {
           ? await deps.rightSidebarTabs[action](body, context)
           : await deps.rightSidebarTabs[action](body) };
     }
+    if (pathname === '/api/project-search/start' || pathname === '/api/project-search/cancel') {
+      if (!context.trustedNativeClient) return { status: 403, body: { error: 'PERMISSION_DENIED' } };
+      return { status: 200, body: await deps.projectSearch.invoke(pathname.slice('/api/project-search/'.length), body) };
+    }
     if (pathname.startsWith('/api/terminal/')) {
       return routeHostTerminal({ pathname, body, trustedNativeClient: context.trustedNativeClient === true,
         held: Boolean(held), service: deps.windowTerminal });
@@ -324,6 +328,10 @@ export function createHostService(deps) {
     }
     if (url.pathname === '/api/ghosts') {
         return { status: 200, body: await deps.ghosts() };
+    }
+    if (url.pathname === '/api/ghosts/roster-changed') {
+        if (!context.trustedNativeClient) throwIpcError('PERMISSION_DENIED', 'A trusted desktop client is required');
+        return deps.ghostRosterChanged(body);
     }
     if (url.pathname === '/api/ghosts/mirrors') {
         if (!context.trustedNativeClient) {

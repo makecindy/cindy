@@ -204,7 +204,7 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
               : registerAgentProcess(info.pid, 'acp', 'task-host', info.sessionId, undefined, info.label);
             if (dispose) proc.once('exit', dispose);
           }
-          transport = createAcpProcessTransport(proc, logger);
+          transport = createAcpProcessTransport(proc, logger, key);
         } catch (error) {
           if (modelProxy) await modelProxy.close().catch(() => {});
           throw error;
