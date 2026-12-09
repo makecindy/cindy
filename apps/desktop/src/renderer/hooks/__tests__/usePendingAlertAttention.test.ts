@@ -421,7 +421,8 @@ describe('usePendingAlertAttention (派生收敛)', () => {
   });
 
   it.each(['owner-a', 'owner-b'])('账号代次变更后重新读取原问题卡（%s）', async (nextOwner) => {
-    kindMock.mockReturnValue('awaiting');
+    kindMock.mockImplementation(id => id === 'previous-error' ? 'error' : 'awaiting');
+    errorTailPendingMock.mockResolvedValueOnce(['previous-error']);
     interruptedAwaitingAnswerMock.mockResolvedValue([{ sessionId: 'asking', askClientId: 'previous-card' }]);
     const { result } = renderHook(() => {
       usePendingAlertAttention();
@@ -434,6 +435,7 @@ describe('usePendingAlertAttention (派生收敛)', () => {
     await act(async () => { setDataOwnerGeneration(nextOwner); });
     expect(interruptedAwaitingAnswerMock).toHaveBeenCalledTimes(2);
     expect(applyMainSessionAttentionCleared).toHaveBeenCalledWith('asking', 'passive');
+    expect(applyMainSessionAttentionCleared).toHaveBeenCalledWith('previous-error', 'explicit');
     expect(result.current).toBe('current-card');
   });
 

@@ -46,6 +46,9 @@ function currentPendingAlerts(): PendingAlerts {
   for (const id of previous.awaitingAnswer.keys()) {
     if (getSessionAttentionKind(id) === 'awaiting') applyMainSessionAttentionCleared(id, 'passive');
   }
+  for (const id of new Set([...previous.interrupted, ...previous.errorTail])) {
+    if (getSessionAttentionKind(id) === 'error') applyMainSessionAttentionCleared(id, 'explicit');
+  }
   return pendingAlerts;
 }
 
