@@ -6034,7 +6034,11 @@
         "userScope": "About you",
         "userScopeNote": "Applies in every project",
         "deleteConfirm": "Cindy will no longer refer to “{{title}}”.",
-        "changed": "Cindy just updated this memory"
+        "changed": "Cindy just updated this memory",
+        "openInSettings": "View in Saved Memories",
+        "missing": "This memory was deleted or no longer exists.",
+        "remoteUnsupported": "Cindy on this computer doesn’t support viewing saved memories remotely yet. Update it to view and edit memories here.",
+        "remoteScopeNote": "Stored on another computer"
       },
       "maker": {
         "label": "Cindy",

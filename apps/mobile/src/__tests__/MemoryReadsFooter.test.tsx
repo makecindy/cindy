@@ -41,7 +41,7 @@ vi.mock('@/theme', async () => {
 import { MemoryReadsFooter } from '@/session/MemoryReadsFooter';
 
 it.each([false, true])(
-  'starts collapsed in dark=%s and toggles plain-text read titles without opening navigation',
+  'starts collapsed in dark=%s and keeps titles plain text when no open handler is provided',
   async (dark) => {
     state.dark = dark;
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -71,3 +71,27 @@ it.each([false, true])(
     await act(async () => root.unmount());
   },
 );
+
+it('opens scoped read entries when onOpenMemoryEntry is provided and keeps cross-project entries plain text', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const open = vi.fn();
+  const reads = [
+    { key: 'user_pref.md', title: 'Global Pref', scope: 'user' },
+    { key: 'project_rule.md', title: 'Repo Rule', scope: 'project' },
+    { key: 'other_rule.md', title: 'Other Project' },
+  ];
+  await act(async () => root.render(<MemoryReadsFooter reads={reads} onOpenMemoryEntry={open} />));
+
+  await act(async () => (host.querySelector('button') as HTMLButtonElement).click());
+  const itemButtons = host.querySelectorAll('[data-testid="message.memoryReadsList"] button');
+  expect(itemButtons).toHaveLength(2);
+  await act(async () => (itemButtons[0] as HTMLButtonElement).click());
+  expect(open).toHaveBeenLastCalledWith({ key: 'user_pref.md', title: 'Global Pref', scope: 'user' });
+  await act(async () => (itemButtons[1] as HTMLButtonElement).click());
+  expect(open).toHaveBeenLastCalledWith({ key: 'project_rule.md', title: 'Repo Rule', scope: 'project' });
+  expect(host.querySelector('[data-testid="message.memoryReadsList"]')!.textContent).toContain('Other Project');
+
+  await act(async () => root.unmount());
+});

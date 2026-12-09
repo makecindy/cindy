@@ -604,7 +604,15 @@
     "memoryReads_one": "{{count}} Erinnerung gelesen",
     "memoryReads_other": "{{count}} Erinnerungen gelesen",
     "memoryScopeUser": "Über dich",
-    "memoryScopeProject": "Projekt"
+    "memoryScopeProject": "Projekt",
+    "memoryHostUnsupported": "Cindy auf diesem Computer unterstützt das Anzeigen gespeicherter Erinnerungen aus der Ferne noch nicht. Aktualisiere Cindy dort, um sie hier anzuzeigen und zu bearbeiten.",
+    "memoryDeleteTitle": "Diese Erinnerung löschen?",
+    "memoryDeleteConfirm": "Cindy wird „{{title}}“ nicht mehr berücksichtigen.",
+    "memoryTitleLabel": "Titel",
+    "memoryBodyLabel": "Inhalt",
+    "memoryTypeFeedback": "Deine Vorlieben",
+    "memoryTypeProject": "Projekte",
+    "memoryTypeReference": "Referenzen"
   },
   "richAnswer": {
     "send": "Nachricht senden",

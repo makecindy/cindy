@@ -47,6 +47,7 @@ import { AgentNetSessionLinks, agentNetSessionLane, routeSessionPeers, type Peer
 import { HOST_CONTRACT_CHANNELS } from '@cindy/maker-shared/host-channel-contract';
 import type { TaskTagRequest } from '@cindy/maker-shared';
 import { BOT_GROUP_EXECUTION_PRIMITIVE, BOT_GROUP_REMOTE_COLLECTION_ID, BOT_GROUP_REMOTE_RESOURCE_KIND, BOT_GROUP_READ_ONLY_PRIMITIVE } from '@cindy/maker-shared/botGroupChat';
+import { MAKER_MEMORY_REMOTE_ACTION } from '@cindy/maker-shared/maker-memory-remote';
 import { createInboundDispatch, type InboundDispatchPorts } from '../../desktop/src/main/device-link/dispatch.js';
 import type { createScheduleOperations } from '../../desktop/src/main/maker-ipc/scheduleOperationsCore.js';
 import { createInvokeRegistry } from '../../desktop/src/main/device-link/invokeRegistryCore.js';
@@ -339,6 +340,7 @@ export interface HostDeviceLinkPorts {
     hasViewer: (groupId?: string) => boolean,
   ) => RemoteResourceProvider & { executionReady?(): boolean; dispose?(): void };
   piKernel?: RemoteResourceProvider;
+  makerMemory?: RemoteResourceProvider;
   companionControl?: {
     receiveVersion(): number;
     active(assertAccess: () => void): CompanionCloudControl | null;
@@ -1062,6 +1064,24 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       ...(provider.invoke ? { invoke: async (context: any, request: any) => {
         const assertAccess = captureResourceAccess(context.controllerDeviceId, true); assertAccess();
         const result = await provider.invoke!({ ...context, assertWrite: assertAccess }, request); assertAccess(); return result;
+      } } : {}),
+    });
+  }
+  if (deps.makerMemory) {
+    const provider = deps.makerMemory;
+    resources.register({
+      collection: provider.collection,
+      async list(context, request) {
+        const assertAccess = captureResourceAccess(context.controllerDeviceId, false); assertAccess();
+        const result = await provider.list(context, request); assertAccess(); return result;
+      },
+      ...(provider.invoke ? { invoke: async (context, request) => {
+        const write = request.actionId === MAKER_MEMORY_REMOTE_ACTION.UPDATE
+          || request.actionId === MAKER_MEMORY_REMOTE_ACTION.DELETE;
+        const assertAccess = captureResourceAccess(context.controllerDeviceId, write); assertAccess();
+        const result = await provider.invoke!(write ? { ...context, assertWrite: assertAccess } : context, request);
+        assertAccess();
+        return result;
       } } : {}),
     });
   }

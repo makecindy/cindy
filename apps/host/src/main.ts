@@ -14,6 +14,9 @@ import { createHostPlatformTools } from './platform/tools.js';
 import { readHostDeviceName, readHostMachineStatus } from './platform/machine-status.js';
 import { createHostCodexRuntime, createHostSubscriptionFastPolicies } from './agent/codex-runtime.js';
 import type { EngineKind } from '@cindy/maker-core';
+import { resolveMemoryScopeKey } from '@cindy/maker-core';
+import { createMakerMemoryEntriesService } from '../../desktop/src/main/maker-ipc/makerMemoryEntriesService.js';
+import { createMakerMemoryRemoteProvider } from '../../desktop/src/main/maker-ipc/makerMemoryRemoteResource.js';
 import { createHostClaudeProxyRuntime } from './agent/claude-proxy-runtime.js';
 import { createRuntimeModelRequestProxyPolicy } from '../../desktop/src/main/maker-ipc/runtimeModelRequestCore.js';
 import { readRuntimePluginSettings } from '../../desktop/src/main/maker-host/runtime-plugin-settings.js';
@@ -5339,6 +5342,35 @@ function startDeviceLink(): void {
       assertRead: () => { if (!agentGraph) throw new Error('Pi kernel unavailable'); },
       assertWrite: () => { if (!agentGraph) throw new Error('Pi kernel unavailable'); },
     }) : undefined,
+    makerMemory: createMakerMemoryRemoteProvider((context, write) => {
+      const ownerScope = activeOwnerScopeKey();
+      const db = getCurrentDbClientSnapshot();
+      const assertCurrent = () => {
+        const held = inputQueue.profileHoldReason();
+        if (held) throw holdError(held);
+        if (write) context.assertWrite?.();
+        if (
+          isAppSessionBoundaryPending()
+          || activeOwnerScopeKey() !== ownerScope
+          || db !== getCurrentDbClientSnapshot()
+        ) {
+          throwIpcError('OWNER_CHANGED', 'Active memory entries account changed');
+        }
+      };
+      assertCurrent();
+      return createMakerMemoryEntriesService({
+        getManager: () => {
+          assertCurrent();
+          if (!makerMemory) throwIpcError('MAKER_MEMORY_NOT_READY', 'maker memory not initialized');
+          return makerMemory;
+        },
+        resolveTaskScopeKey: async (workingDir, remoteHostId) => {
+          assertCurrent();
+          return makerMemory?.memoryScopesFor(await resolveMemoryScopeKey(workingDir, remoteHostId)).project ?? null;
+        },
+        captureOwner: () => ({ assertCurrent }),
+      });
+    }),
     profileDir, worktree, version: layout.version,
     mcpApps: pluginGateway ?? undefined,
     usageService: hostUsageService ?? undefined,

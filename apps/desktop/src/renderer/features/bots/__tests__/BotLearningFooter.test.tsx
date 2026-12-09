@@ -48,8 +48,8 @@ it('renders two footer rows after content and opens only the existing settings p
   host.remove();
 });
 it.each([
-  ['task', 'project', '/settings?tab=personalization&openPanel=memory&memoryTask=%2Frepo%2Fapps'],
-  ['task', 'user', '/settings?tab=personalization&openPanel=memory'],
+  ['task', 'project', '/settings?tab=personalization&openPanel=memory&memoryTask=%2Frepo%2Fapps&memoryEntry=a'],
+  ['task', 'user', '/settings?tab=personalization&openPanel=memory&memoryEntry=a'],
   ['task-readonly', 'project', null],
 ] as const)('an ordinary task receipt (%s, %s memory) shows the memory row only and opens %s', async (surface, scope, opened) => {
   const host = document.createElement('div');
@@ -78,8 +78,37 @@ it.each([
   await act(async () => root.unmount());
   host.remove();
 });
+it('keeps individual keys when multiple memories are saved in one ordinary task turn', async () => {
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  const receipts = [
+    { kind: 'memory', key: 'user_lang.md', title: 'Language', action: 'created', scope: 'user' },
+    { kind: 'memory', key: 'project_cmd.md', title: 'Build Cmd', action: 'updated', scope: 'project' },
+  ];
+  await act(async () =>
+    root.render(
+      <MemoryRouter initialEntries={['/session/s']}>
+        <BotLearningFooter receipts={receipts} surface="task" task={{ workingDir: '/repo/apps' }} />
+        <Route />
+      </MemoryRouter>,
+    ),
+  );
+  const buttons = host.querySelectorAll('[data-bot-learning-footer] button');
+  expect(buttons).toHaveLength(2);
+  await act(async () => (buttons[0] as HTMLButtonElement).click());
+  expect(host.querySelector('output')!.textContent).toBe(
+    '/settings?tab=personalization&openPanel=memory&memoryEntry=user_lang.md',
+  );
+  await act(async () => (buttons[1] as HTMLButtonElement).click());
+  expect(host.querySelector('output')!.textContent).toBe(
+    '/settings?tab=personalization&openPanel=memory&memoryTask=%2Frepo%2Fapps&memoryEntry=project_cmd.md',
+  );
+  await act(async () => root.unmount());
+  host.remove();
+});
 it.each([
-  ['user', '/settings?tab=personalization&openPanel=memory'],
+  ['user', '/settings?tab=personalization&openPanel=memory&memoryEntry=a'],
   ['project', '/bots/b/session/s?settings=1&settingsPage=memory'],
 ] as const)('a teammate receipt for %s memory opens %s', async (scope, opened) => {
   const host = document.createElement('div');
@@ -106,4 +135,24 @@ it('renders a receipt as plain text where there is no router to navigate with', 
   expect(host.textContent).toBe('bots.learning.memory: Preference');
   expect(host.querySelectorAll('button').length).toBe(0);
   await act(async () => root.unmount());
+});
+it('does not navigate to local settings for remote user memory when no inspector is mounted', async () => {
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  await act(async () =>
+    root.render(
+      <MemoryRouter initialEntries={['/bots/remote/mac-studio/b']}>
+        <BotLearningFooter
+          receipts={[{ kind: 'memory', key: 'user_lang.md', title: 'Language', action: 'created', scope: 'user' }]}
+          surface="teammate"
+          remoteDeviceId="mac-studio"
+        />
+        <Route />
+      </MemoryRouter>,
+    ),
+  );
+  expect(host.querySelectorAll('button')).toHaveLength(0);
+  await act(async () => root.unmount());
+  host.remove();
 });
