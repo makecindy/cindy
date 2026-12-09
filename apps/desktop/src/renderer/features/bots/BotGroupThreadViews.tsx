@@ -116,7 +116,7 @@ export function BotGroupTopicCardFooter({ message, members, onOpen }: {
       aria-describedby={replies.length ? linesId : undefined}
       onClick={onOpen}
       className={cn(
-        'group/topic-footer flex w-full min-w-0 select-none items-center justify-between gap-3 border-t border-[var(--border-default)] px-4 py-2.5 text-left text-12 leading-5 transition-colors hover:bg-[var(--surface-hover-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)] sm:px-5',
+        'group/topic-footer flex w-full min-w-0 select-none items-center justify-between gap-3 border-t border-[var(--border-default)] px-4 py-2.5 text-left text-12 leading-[1.667] transition-colors hover:bg-[var(--surface-hover-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)] sm:px-5',
       )}
     >
       <span className="flex min-w-0 flex-1 items-center gap-2">

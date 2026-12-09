@@ -392,21 +392,18 @@ function TopicCardBody({ children }: { children: ReactNode }) {
     <div className="relative min-w-0">
       <div
         ref={contentRef}
-        className={cn('min-w-0', collapsed && 'overflow-hidden')}
+        className={cn('min-w-0', collapsed && 'folded-body-fade-bottom overflow-hidden')}
         style={collapsed ? { maxHeight: `${TOPIC_CARD_COLLAPSED_HEIGHT_PX}px` } : undefined}
       >
         {children}
       </div>
       {collapsed ? (
-        <div
-          className="pointer-events-none absolute inset-x-0 bottom-0 flex items-end justify-center pb-1 pt-12"
-          style={{ background: 'linear-gradient(to bottom, transparent 0%, var(--surface-elevated) 78%)' }}
-        >
+        <div className="mt-2.5 flex justify-center">
           <button
             type="button"
             data-testid="bot-group-topic-expand"
             onClick={() => setExpanded(true)}
-            className="pointer-events-auto inline-flex h-7 items-center justify-center rounded-full border border-[var(--border-default)] bg-[var(--surface-elevated)] px-5 text-12 font-medium text-[var(--text-primary)] shadow-sm transition-colors hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+            className="inline-flex h-7 items-center justify-center rounded-full border border-[var(--border-default)] bg-[var(--surface-elevated)] px-5 text-12 font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
           >
             {t('bots.groupChat.topicCard.expand')}
           </button>
