@@ -95,7 +95,14 @@
     "placeholderPlanProposed": "Para cambiar quién hace qué, solo dilo…",
     "placeholderPlanWaiting": "¿Quieres que {{name}} cambie algo? Solo dilo…",
     "placeholderPlanRunning": "Lo que dices va para {{name}}, que está trabajando en ello…",
-    "send": "Enviar"
+    "send": "Enviar",
+    "topicPlaceholder": "Iniciar un tema nuevo…",
+    "titlePlaceholder": "Añadir título (opcional)",
+    "addTitle": "Añadir título",
+    "removeTitle": "Quitar título",
+    "managersOnlyTopicNotice": "Solo el dueño del grupo y los administradores pueden iniciar temas nuevos. Abre un tema existente para responder.",
+    "newTopic": "Nuevo tema",
+    "closeNewTopic": "Cerrar cuadro de tema"
   },
   "timeline": {
     "newMessages_one": "{{count}} nuevo mensaje",
@@ -377,7 +384,17 @@
       "noneHint": "Desactiva todos los avisos del sistema de este grupo. Los mensajes no leídos se conservan.",
       "saving": "Guardando…",
       "saveFailed": "No se pudieron guardar las notificaciones. Inténtalo de nuevo."
-    }
+    },
+    "topicModeSection": "Modo temas",
+    "topicMode": "Modo temas",
+    "topicModeHint": "Organiza el canal principal en temas. Las respuestas permanecen dentro de cada tema y no pueden compartirse en el canal principal.",
+    "topicModeSwitchTitle": "¿Activar el modo temas?",
+    "topicModeSwitchMessage": "La respuesta automática está en «Todos los amigos responden». Al activar el modo temas también cambiará a «Solo responden los @mencionados».",
+    "topicModeSwitchConfirm": "Activar modo temas",
+    "topicPostPermission": "Quién puede iniciar nuevos temas",
+    "topicPostPermissionAll": "Todos los miembros",
+    "topicPostPermissionManagers": "Solo dueño del grupo y administradores",
+    "replyModeTopicAllNote": "En modo temas, la respuesta automática solo aplica a temas nuevos del canal principal. Las respuestas dentro de un tema requieren una @mención o cita."
   },
   "errors": {
     "memberLimit": "Un chat grupal necesita de 2 a 6 amigos",
@@ -407,7 +424,11 @@
     "allHumansMentionForbidden": "Solo el dueño del grupo y los administradores pueden usar @todos.",
     "turnAlreadyStarted": "Este amigo ya ha empezado y no se puede omitir",
     "stopOwnershipUnknown": "No se pudo detener parte del trabajo porque no se pudo verificar quién lo solicitó.",
-    "nothingToStop": "No hay trabajo activo que detener."
+    "nothingToStop": "No hay trabajo activo que detener.",
+    "topicPostForbidden": "Solo el dueño del grupo y los administradores pueden iniciar temas nuevos.",
+    "threadShareForbidden": "No se pueden compartir respuestas al canal principal en modo temas.",
+    "topicRootDeleted": "Este tema fue eliminado y ya no acepta respuestas.",
+    "messageDeleteForbidden": "No tienes permiso para eliminar este mensaje."
   },
   "followUp": {
     "next": "Plan · Siguiente paso",
@@ -532,7 +553,14 @@
       "card": "Tarjeta"
     },
     "selectText": "Seleccionar texto",
-    "repliedToTopic": "Respondió al tema"
+    "repliedToTopic": "Respondió al tema",
+    "rootDeletedReadOnly": "Se eliminó el tema original. Las respuestas anteriores quedan en modo de solo lectura.",
+    "deleteMessage": "Eliminar mensaje",
+    "deleteMessageTitle": "¿Eliminar este mensaje?",
+    "deleteMessageBody": "Este mensaje se eliminará de forma permanente para todos los miembros del grupo.",
+    "deleteTopicTitle": "¿Eliminar este tema?",
+    "deleteTopicMessage": "El tema original se eliminará de forma permanente. Las respuestas existentes quedarán en solo lectura.",
+    "deleteMessageConfirm": "Eliminar"
   },
   "mask": {
     "toolAccess": "Acceso a herramientas",
@@ -791,5 +819,10 @@
     "many_other": "{{count}} respuestas fallidas",
     "inlineMany": "{{names}} y {{count}} amigos no pudieron responder",
     "dismissAll": "Borrar todo"
+  },
+  "topicCard": {
+    "replyTopic": "Responder al tema",
+    "expand": "Expandir",
+    "collapse": "Contraer"
   }
 }

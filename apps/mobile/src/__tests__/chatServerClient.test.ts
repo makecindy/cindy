@@ -1931,3 +1931,63 @@ it('does not count local ChatHistory cache hits toward the load() network backfi
   expect(historyApi).not.toHaveBeenCalled();
   expect(request.mock.calls.filter(([route]) => route.includes('/messages?'))).toHaveLength(0);
 });
+
+describe('topic mode projection, optional title send, and delete capability', () => {
+  it('projects chatMode, topicPostPermission, normalized title, and role-scoped canDelete in chatGroupView', () => {
+    const ownerId = id(2);
+    const adminId = id(10);
+    const peerId = id(11);
+    const botActorId = id(12);
+    const snap: ChatSnapshot = {
+      ...snapshot(),
+      room: { ...snapshot().room, chat_mode: 'topic', topic_post_permission: 'managers' },
+      members: [
+        { id: ownerId, kind: 'human', name: 'Owner', state: 'joined', role: 'owner', ownerActorId: ownerId, ownerName: 'Owner', avatar: null },
+        { id: adminId, kind: 'human', name: 'Admin', state: 'joined', role: 'admin', ownerActorId: adminId, ownerName: 'Admin', avatar: null },
+        { id: peerId, kind: 'human', name: 'Peer', state: 'joined', role: 'member', ownerActorId: peerId, ownerName: 'Peer', avatar: null },
+        { id: botActorId, kind: 'bot', name: 'Bot', state: 'joined', role: 'member', ownerActorId: ownerId, ownerName: 'Owner', avatar: null },
+      ],
+    };
+    const ownerRoot: ChatMessage = { ...message(1), id: id(21), authorId: ownerId, title: '  Release  Notes  ', author: { kind: 'human', name: 'Owner' } };
+    const peerRoot: ChatMessage = { ...message(2), id: id(22), authorId: peerId, title: 'Peer Topic', author: { kind: 'human', name: 'Peer' } };
+    const botMsg: ChatMessage = { ...message(3), id: id(23), authorId: botActorId, author: { kind: 'bot', name: 'Bot' } };
+    const view = chatGroupView({ snapshot: snap, messages: [botMsg, peerRoot, ownerRoot], before: null }, adminId, [], 'group', { supportsMessageDelete: true });
+    expect(view.chatMode).toBe('topic');
+    expect(view.topicPostPermission).toBe('managers');
+    const byId = new Map(view.messages.map(m => [m.id, m]));
+    expect(byId.get(id(21))?.title).toBe('Release Notes');
+    expect(byId.get(id(21))?.canDelete).toBeUndefined();
+    expect(byId.get(id(22))?.canDelete).toBe(true);
+    expect(byId.get(id(23))?.canDelete).toBe(true);
+
+    const previewView = chatGroupView({ snapshot: snap, messages: [ownerRoot], before: null }, adminId);
+    expect(previewView.lastMessage?.preview).toBe('Release Notes');
+    expect(previewView.messages[0]?.canDelete).toBeUndefined();
+  });
+
+  it('sends normalized title on root messages only and enforces topicMode/deleteMessage capabilities in manageGroup', async () => {
+    let caps: Record<string, number> = {};
+    const request = vi.fn(async (route: string, method = 'GET', body?: unknown) => {
+      if (route === '/me') return { actor: { id: id(10), kind: 'human' }, capabilities: caps };
+      if (route === `/conversations/${id(1)}/messages` && method === 'POST') return { id: id(30), seq: '1', body };
+      if (route === `/conversations/${id(1)}/messages/${id(30)}` && method === 'DELETE') return { deleted: true };
+      return {};
+    });
+    const client = createChatServerClient(request as never);
+    await client.send(id(1), { clientId: 'op-root', text: 'Body', title: '  Topic\nTitle  ', mentions: { all: false, botIds: [] } });
+    await client.send(id(1), { clientId: 'op-reply', text: 'Reply', title: 'Ignored', threadRootId: id(30), mentions: { all: false, botIds: [] } });
+    const posts = request.mock.calls.filter(([route, method]) => route === `/conversations/${id(1)}/messages` && method === 'POST');
+    expect(posts[0]?.[2]).toMatchObject({ title: 'Topic Title' });
+    expect((posts[1]?.[2] as Record<string, unknown>).title).toBeUndefined();
+
+    await expect(client.manageGroup(id(1), id(10), { type: 'update', expectedRevision: 1, chatMode: 'topic' }, 'op-1')).rejects.toThrow('CHAT_UNAVAILABLE');
+    await expect(client.manageGroup(id(1), undefined, { type: 'deleteMessage', messageId: id(30) }, 'op-2')).rejects.toThrow('CHAT_UNAVAILABLE');
+
+    caps = { groupTopicMode: 1, groupMessageDelete: 1 };
+    const client2 = createChatServerClient(request as never);
+    await client2.manageGroup(id(1), id(10), { type: 'update', expectedRevision: 1, chatMode: 'topic', topicPostPermission: 'managers' }, 'op-3');
+    await client2.manageGroup(id(1), undefined, { type: 'deleteMessage', messageId: id(30) }, 'op-4');
+    expect(request).toHaveBeenCalledWith(`/conversations/${id(1)}`, 'PATCH', expect.objectContaining({ chatMode: 'topic', topicPostPermission: 'managers' }), id(10));
+    expect(request).toHaveBeenCalledWith(`/conversations/${id(1)}/messages/${id(30)}`, 'DELETE', { operationId: 'op-4' }, undefined);
+  });
+});

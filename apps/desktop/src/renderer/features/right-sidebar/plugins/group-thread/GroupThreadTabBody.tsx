@@ -15,6 +15,8 @@ import { useWindowShown } from '@/hooks/useWindowVisible';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { isSidebarTabWindow } from '@/lib/sidebarTabWindow';
 import { toast } from '@/lib/toast';
+import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
+import { chatErrorKey } from '@/features/bots/chatError';
 import { useRemoteDevices } from '@/features/device-link/remoteProjectsStore';
 import {
   emitBotGroupTimelineReveal,
@@ -244,9 +246,40 @@ export function GroupThreadTabBody({
       .catch(() => undefined);
   }, [ctx.tabId]);
 
+  const { confirm } = useConfirmDialog();
+  const handleDeleteMessage = useCallback(
+    async (messageId: string) => {
+      if (!groupId) return;
+      const owner = getDataOwnerGeneration();
+      const confirmed = await confirm({
+        title: t('bots.groupChat.timeline.deleteMessageTitle'),
+        description: t('bots.groupChat.timeline.deleteMessageHint'),
+        confirmText: t('bots.groupChat.timeline.deleteMessage'),
+        cancelText: t('bots.cancel'),
+        confirmVariant: 'destructive',
+      });
+      if (!confirmed || !isDataOwnerGenerationCurrent(owner)) return;
+      try {
+        const result = await window.electronAPI?.maker?.chatServer?.manage?.({
+          groupId,
+          action: { type: 'deleteMessage', messageId },
+        });
+        if (!isDataOwnerGenerationCurrent(owner)) return;
+        if (!result?.ok) {
+          toast.error(t(result?.errorCode ? chatErrorKey(result.errorCode) : 'bots.groupChat.timeline.deleteMessageFailed'));
+          return;
+        }
+        void reload();
+      } catch {
+        if (isDataOwnerGenerationCurrent(owner)) toast.error(t('bots.groupChat.timeline.deleteMessageFailed'));
+      }
+    },
+    [confirm, groupId, reload, t],
+  );
+
   const handleRootResolved = useCallback(
     (root: BotGroupMessageView) => {
-      const nextTitle = formatTopicTabTitle(root.content);
+      const nextTitle = formatTopicTabTitle(root.title || root.content);
       if (nextTitle && nextTitle !== state.title) {
         ctx.patchState({ title: nextTitle });
       }
@@ -305,6 +338,7 @@ export function GroupThreadTabBody({
         focus={focus}
         sharedReplies={sharedReplies}
         onRevealShare={handleRevealShare}
+        onDeleteMessage={(messageId) => void handleDeleteMessage(messageId)}
         onViewSession={isSidebarTabWindow() ? handleViewSession : undefined}
         onClose={handleClose}
         onRootResolved={handleRootResolved}

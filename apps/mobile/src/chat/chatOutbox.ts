@@ -37,6 +37,7 @@ export async function enqueueChatShare(store: DurableOutboxStore, accountId: str
 export function pendingChatMessage(record: DurableOutboxRecord): BotGroupMessageView {
   return { id: `local:${record.item.clientId}`, sequence: record.chat!.after, kind: 'message',
     authorKind: 'user', authorBotId: null, authorName: '', isSelf: true,
+    ...(record.chat!.input.title ? { title: record.chat!.input.title } : {}),
     content: record.chat!.input.text, mentions: record.chat!.input.mentions,
     quote: record.chat!.quote, threadRootId: record.chat!.input.threadRootId,
     noticeCode: null, planId: null, files: [], attachments: (record.chat!.input.attachments ?? []).map(attachment => ({
@@ -115,6 +116,7 @@ function postedMessageFromReceipt(
       : new Date(row.createdAt).toISOString(),
     deleted: false,
     threadRootId: body.threadRootId ?? row.chat?.input.threadRootId ?? null,
+    ...(body.title ? { title: body.title } : {}),
     mentions: body.mentions,
     ...(body.mentionAudience ? { mentionAudience: body.mentionAudience } : {}),
     content: body.content,
@@ -168,7 +170,7 @@ export function createChatOutboxDelivery(deps: {
       ? lost ? 'CONVERSATION_NOT_FOUND' : 'THREAD_SHARE_FAILED'
       : error instanceof Error ? error.message : 'CHAT_SEND_FAILED';
     const refused = (status !== undefined && status >= 400 && status < 500 && ![401, 408, 429].includes(status))
-      || ['MENTION_UNAVAILABLE', 'QUOTE_UNAVAILABLE', 'ALL_BOTS_MENTION_DISABLED', 'ALL_HUMANS_MENTION_FORBIDDEN'].includes(message);
+      || ['MENTION_UNAVAILABLE', 'QUOTE_UNAVAILABLE', 'ALL_BOTS_MENTION_DISABLED', 'ALL_HUMANS_MENTION_FORBIDDEN', 'TOPIC_POST_FORBIDDEN', 'THREAD_SHARE_FORBIDDEN', 'TOPIC_ROOT_DELETED'].includes(message);
     let retryWaitMs: number | undefined;
     const attempt = (roomRetry.get(room)?.attempts ?? 0) + 1;
     if (refused && stage !== 'confirm') {
@@ -259,7 +261,7 @@ export function createChatOutboxDelivery(deps: {
           } catch (error) {
             if (error === ACCOUNT_COOLDOWN || !authority.current() || chatAccessLost(error)) throw error;
             if (!current(row)) continue;
-            const unavailable = error instanceof Error && error.message === 'SHARE_UNAVAILABLE';
+            const unavailable = error instanceof Error && (error.message === 'SHARE_UNAVAILABLE' || error.message === 'THREAD_SHARE_FORBIDDEN');
             await store.update(row, { chat: { ...row.chat!, shareToMain: { ...row.chat!.shareToMain!,
               state: unavailable ? 'unavailable' : 'failed', error: unavailable ? 'SHARE_UNAVAILABLE' : 'THREAD_SHARE_FAILED' } } });
             continue;

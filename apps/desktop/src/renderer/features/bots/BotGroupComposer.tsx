@@ -58,6 +58,8 @@ import {
 import {
   BOT_GROUP_ATTACHMENTS_MAX,
   BOT_GROUP_MESSAGE_MAX_CHARS,
+  BOT_GROUP_TOPIC_TITLE_MAX_CHARS,
+  normalizeBotGroupTopicTitle,
   type BotGroupAttachment,
   type BotGroupMemberView,
   type BotGroupMention,
@@ -171,6 +173,8 @@ export function BotGroupComposer({
   running,
   canStop = true,
   disabled = false,
+  topicMode = false,
+  canPostTopic = true,
   planState = null,
   divisionSteps = false,
   allowMentionAll = true,
@@ -199,6 +203,8 @@ export function BotGroupComposer({
   running: boolean;
   canStop?: boolean;
   disabled?: boolean;
+  topicMode?: boolean;
+  canPostTopic?: boolean;
   planState?: BotGroupComposerPlanState | null;
   divisionSteps?: boolean;
   allowMentionAll?: boolean;
@@ -243,6 +249,15 @@ export function BotGroupComposer({
   const [division, setDivision] = useState(false);
   const divisionRef = useRef(division);
   divisionRef.current = division;
+  const [topicTitle, setTopicTitle] = useState('');
+  const [topicComposerOpen, setTopicComposerOpen] = useState(false);
+  const topicTitleRef = useRef(topicTitle);
+  topicTitleRef.current = topicTitle;
+  const topicTitleInputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    setTopicTitle('');
+    setTopicComposerOpen(false);
+  }, [groupId]);
   const savedDraft = thread ? undefined : getDraft(draftKey);
   const savedEdit = savedDraft?.botGroupEdit;
   const groupAttemptRef = useRef<{ clientId: string; signature: string; enqueueOperationId?: string;
@@ -284,12 +299,24 @@ export function BotGroupComposer({
     allowMentionAll,
     allowMentionAllBots,
   });
+  const openTopicComposer = useCallback((focusTarget: 'title' | 'body' = 'body') => {
+    setTopicComposerOpen(true);
+    requestAnimationFrame(() => {
+      if (focusTarget === 'title' && topicTitleInputRef.current) {
+        topicTitleInputRef.current.focus();
+      } else {
+        textareaRef.current?.focus();
+      }
+    });
+  }, []);
   const mentionMemberRef = useRef((memberId: string): boolean => {
+    if (topicMode && !thread) setTopicComposerOpen(true);
     const mentioned = mention.mentionMember(memberId);
     if (mentioned) groupMask?.participate();
     return mentioned;
   });
   mentionMemberRef.current = (memberId: string): boolean => {
+    if (topicMode && !thread) setTopicComposerOpen(true);
     const mentioned = mention.mentionMember(memberId);
     if (mentioned) groupMask?.participate();
     return mentioned;
@@ -297,15 +324,27 @@ export function BotGroupComposer({
   useImperativeHandle(ref, () => ({
     mentionReplyAuthor: mention.mentionReplyAuthor,
     mentionMember: (memberId: string) => mentionMemberRef.current(memberId),
-    focus: () => textareaRef.current?.focus(),
+    focus: () => {
+      if (topicMode && !thread) {
+        openTopicComposer('body');
+        return;
+      }
+      textareaRef.current?.focus();
+    },
   }));
   useEffect(() => {
     if (thread || conversationKind === 'direct') return;
     return registerBotGroupMemberMention(groupId, {
       mentionMember: (memberId) => mentionMemberRef.current(memberId),
-      focus: () => textareaRef.current?.focus(),
+      focus: () => {
+        if (topicMode) {
+          openTopicComposer('body');
+          return;
+        }
+        textareaRef.current?.focus();
+      },
     });
-  }, [groupId, thread, conversationKind]);
+  }, [groupId, thread, conversationKind, topicMode, openTopicComposer]);
   const attachmentsRef = useRef(attachmentState.attachments);
   attachmentsRef.current = attachmentState.attachments;
   const quoteRef = useRef(quote?.view ?? null);
@@ -480,6 +519,11 @@ export function BotGroupComposer({
           const restoredDivision = entry.input.division === true;
           divisionRef.current = restoredDivision;
           if (restoredDivision) setDivision(true);
+          if (entry.input.title) {
+            topicTitleRef.current = entry.input.title;
+            setTopicTitle(entry.input.title);
+          }
+          if (topicMode && !thread) setTopicComposerOpen(true);
           if (entry.quote && !quoteRef.current) {
             quoteRef.current = entry.quote;
             onQuoteChangeRef.current?.(entry.quote);
@@ -510,13 +554,15 @@ export function BotGroupComposer({
     const mentions = mention.resolve(text);
     const tracked = mention.tracked;
     const sentQuote = quoteRef.current;
+    const sentTitle = topicMode && !thread ? normalizeBotGroupTopicTitle(topicTitleRef.current) : null;
     const fields = {
       groupId,
       ...(conversationKind ? { conversationKind } : {}),
       text: trimmed,
+      ...(sentTitle ? { title: sentTitle } : {}),
       mentions,
-      ...(division ? { division: true } : {}),
-      ...(sentQuote ? { quote: { messageId: sentQuote.messageId } } : {}),
+      ...(!topicMode && division ? { division: true } : {}),
+      ...(!topicMode && sentQuote ? { quote: { messageId: sentQuote.messageId } } : {}),
     };
     const signature = botGroupSendSignature({ ...fields, clientId: '' }, botGroupAttachmentSignature(files));
     const previous = groupAttemptRef.current;
@@ -566,6 +612,9 @@ export function BotGroupComposer({
     mention.reset();
     setDivision(false);
     divisionRef.current = false;
+    setTopicTitle('');
+    setTopicComposerOpen(false);
+    topicTitleRef.current = '';
     if (sentQuote) {
       quoteRef.current = null;
       onQuoteChange?.(null);
@@ -653,6 +702,8 @@ export function BotGroupComposer({
     ? t('bots.groupChat.server.replyPlaceholder')
     : !hasMembers
     ? t('bots.groupChat.composer.noMembers')
+    : topicMode
+      ? t('bots.groupChat.composer.topicPlaceholder')
     : division
       ? t(divisionSteps ? 'bots.groupChat.composer.placeholderDivisionSteps' : 'bots.groupChat.composer.placeholderDivision')
       : planState?.kind === 'proposed'
@@ -714,6 +765,38 @@ export function BotGroupComposer({
       setDivision(false);
     }
   };
+
+  if (topicMode && !thread && !canPostTopic) {
+    return (
+      <div data-bot-group-composer className={BOT_GROUP_COMPOSER_DOCK}>
+        <div className={BOT_GROUP_COMPOSER_COLUMN}>
+          <p role="status" className="rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] px-4 py-3 text-center text-13 text-[var(--text-secondary)]">
+            {t('bots.groupChat.composer.topicPostManagersOnly')}
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  const topicComposerExpanded = !topicMode || thread || topicComposerOpen || Boolean(text.trim() || topicTitle.trim() || attachmentState.attachments.length || quote || error || sending);
+  if (!topicComposerExpanded) {
+    return (
+      <div data-bot-group-composer className={BOT_GROUP_COMPOSER_DOCK}>
+        <div className={cn(BOT_GROUP_COMPOSER_COLUMN, 'flex items-center justify-start')}>
+          <button
+            type="button"
+            data-testid="bot-group-new-topic-button"
+            disabled={disabled}
+            onClick={() => openTopicComposer('body')}
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[var(--accent-cta-bg)] px-4 text-13 font-medium text-[var(--surface-on-card)] transition-colors hover:bg-[var(--accent-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:opacity-50"
+          >
+            <Plus size={15} strokeWidth={2.2} aria-hidden />
+            <span>{t('bots.groupChat.composer.newTopic')}</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div data-bot-group-composer className={cn(BOT_GROUP_COMPOSER_DOCK, thread && 'px-4')}
@@ -782,6 +865,48 @@ export function BotGroupComposer({
                 textareaRef.current?.focus();
               }}
             />
+          ) : null}
+          {topicMode && !thread ? (
+            <div className="flex items-center gap-2 border-b border-[var(--border-default)] pb-2">
+              <input
+                ref={topicTitleInputRef}
+                type="text"
+                data-testid="bot-group-topic-title-input"
+                value={topicTitle}
+                maxLength={BOT_GROUP_TOPIC_TITLE_MAX_CHARS}
+                disabled={disabled || sending}
+                placeholder={t('bots.groupChat.composer.topicTitlePlaceholder')}
+                aria-label={t('bots.groupChat.composer.topicTitleLabel')}
+                onKeyDown={event => {
+                  if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                    event.preventDefault();
+                    textareaRef.current?.focus();
+                  }
+                }}
+                onChange={event => {
+                  const next = event.currentTarget.value;
+                  topicTitleRef.current = next;
+                  setTopicTitle(next);
+                }}
+                className="min-w-0 flex-1 bg-transparent text-15 font-medium text-[var(--text-primary)] placeholder:text-[var(--text-placeholder)] outline-none"
+              />
+              <button
+                type="button"
+                data-testid="bot-group-topic-composer-close"
+                aria-label={t('bots.groupChat.composer.closeNewTopic')}
+                disabled={disabled || sending}
+                onClick={() => {
+                  topicTitleRef.current = '';
+                  setTopicTitle('');
+                  textRef.current = '';
+                  setText('');
+                  setTopicComposerOpen(false);
+                }}
+                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[var(--text-tertiary)] outline-none transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+              >
+                <X size={13} aria-hidden />
+              </button>
+            </div>
           ) : null}
           {attachmentCount > 0 ? (
             <ThumbnailStrip

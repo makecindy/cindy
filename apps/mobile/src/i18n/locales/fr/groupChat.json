@@ -95,7 +95,14 @@
     "placeholderPlanProposed": "Pour changer qui fait quoi, dites-le simplement…",
     "placeholderPlanWaiting": "Vous voulez que {{name}} modifie quelque chose ? Dites-le simplement…",
     "placeholderPlanRunning": "Ce que vous dites est transmis à {{name}}, qui y travaille…",
-    "send": "Envoyer"
+    "send": "Envoyer",
+    "topicPlaceholder": "Lancer un nouveau sujet…",
+    "titlePlaceholder": "Ajouter un titre (facultatif)",
+    "addTitle": "Ajouter un titre",
+    "removeTitle": "Retirer le titre",
+    "managersOnlyTopicNotice": "Seuls le propriétaire du groupe et les administrateurs peuvent créer un sujet. Ouvrez un sujet existant pour répondre.",
+    "newTopic": "Nouveau sujet",
+    "closeNewTopic": "Fermer la zone de saisie"
   },
   "timeline": {
     "newMessages_one": "{{count}} nouveau message",
@@ -377,7 +384,17 @@
       "noneHint": "Désactivez toutes les alertes système de ce groupe. Les messages non lus sont conservés.",
       "saving": "Enregistrement…",
       "saveFailed": "Impossible d’enregistrer les notifications. Réessayez."
-    }
+    },
+    "topicModeSection": "Mode sujets",
+    "topicMode": "Mode sujets",
+    "topicModeHint": "Organise le fil principal par sujets. Les réponses restent dans chaque sujet et ne peuvent pas être partagées dans le fil principal.",
+    "topicModeSwitchTitle": "Activer le mode sujets ?",
+    "topicModeSwitchMessage": "La réponse automatique est réglée sur « Tous les amis répondent ». Activer le mode sujets passe aussi ce réglage sur « Sur @mention ».",
+    "topicModeSwitchConfirm": "Activer le mode sujets",
+    "topicPostPermission": "Qui peut créer des sujets",
+    "topicPostPermissionAll": "Tous les membres",
+    "topicPostPermissionManagers": "Propriétaire du groupe et administrateurs uniquement",
+    "replyModeTopicAllNote": "En mode sujets, la réponse automatique s’applique uniquement aux nouveaux sujets du fil principal. Dans un sujet, une @mention ou une citation reste nécessaire."
   },
   "errors": {
     "memberLimit": "Une conversation de groupe nécessite de 2 à 6 amis",
@@ -407,7 +424,11 @@
     "allHumansMentionForbidden": "Seuls le propriétaire du groupe et les administrateurs peuvent utiliser @tous.",
     "turnAlreadyStarted": "Cet ami a déjà commencé et ne peut plus être ignoré",
     "stopOwnershipUnknown": "Impossible d’arrêter une partie du travail, car son demandeur n’a pas pu être vérifié.",
-    "nothingToStop": "Il n’y a aucun travail en cours à arrêter."
+    "nothingToStop": "Il n’y a aucun travail en cours à arrêter.",
+    "topicPostForbidden": "Seuls le propriétaire du groupe et les administrateurs peuvent créer un sujet.",
+    "threadShareForbidden": "Le partage d’une réponse vers le fil principal n’est pas disponible en mode sujets.",
+    "topicRootDeleted": "Ce sujet a été supprimé et n’accepte plus de réponses.",
+    "messageDeleteForbidden": "Vous n’avez pas l’autorisation de supprimer ce message."
   },
   "followUp": {
     "next": "Plan · Étape suivante",
@@ -532,7 +553,14 @@
       "card": "Carte"
     },
     "selectText": "Sélectionner le texte",
-    "repliedToTopic": "A répondu au sujet"
+    "repliedToTopic": "A répondu au sujet",
+    "rootDeletedReadOnly": "Le sujet d’origine a été supprimé. Les réponses existantes restent en lecture seule.",
+    "deleteMessage": "Supprimer le message",
+    "deleteMessageTitle": "Supprimer ce message ?",
+    "deleteMessageBody": "Ce message sera définitivement supprimé pour tous les membres du groupe.",
+    "deleteTopicTitle": "Supprimer ce sujet ?",
+    "deleteTopicMessage": "Le sujet d’origine sera définitivement supprimé. Les réponses existantes resteront en lecture seule.",
+    "deleteMessageConfirm": "Supprimer"
   },
   "mask": {
     "toolAccess": "Accès aux outils",
@@ -791,5 +819,10 @@
     "many_other": "{{count}} réponses échouées",
     "inlineMany": "{{names}} et {{count}} compagnons n’ont pas pu répondre",
     "dismissAll": "Tout effacer"
+  },
+  "topicCard": {
+    "replyTopic": "Répondre au sujet",
+    "expand": "Déplier",
+    "collapse": "Replier"
   }
 }

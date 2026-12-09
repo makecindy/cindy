@@ -93,7 +93,14 @@
     "placeholderPlanProposed": "想換人或改步驟，直接說…",
     "placeholderPlanWaiting": "想讓{{name}}改改，直接說…",
     "placeholderPlanRunning": "說的話會帶給正在做的{{name}}…",
-    "send": "傳送"
+    "send": "傳送",
+    "topicPlaceholder": "發起新話題…",
+    "titlePlaceholder": "新增標題（選填）",
+    "addTitle": "新增標題",
+    "removeTitle": "移除標題",
+    "managersOnlyTopicNotice": "目前僅群主和管理員可發起新話題，你可以開啟既有話題參與討論。",
+    "newTopic": "新增話題",
+    "closeNewTopic": "收合發文框"
   },
   "timeline": {
     "newMessages_one": "{{count}} 則新訊息",
@@ -370,7 +377,17 @@
     "allowMemberMentionAll": "允許所有成員 @所有人",
     "allowMemberMentionAllHint": "開啟後，所有成員都可 @所有人；關閉時僅群主和管理員可用。僅群主和管理員可變更。",
     "allowMentionAllBots": "允許 @所有夥伴",
-    "allowMentionAllBotsHint": "僅群主可更改。夥伴可能都會回覆，大群請謹慎開啟。此開關不影響 AI 代答。"
+    "allowMentionAllBotsHint": "僅群主可更改。夥伴可能都會回覆，大群請謹慎開啟。此開關不影響 AI 代答。",
+    "topicModeSection": "話題模式",
+    "topicMode": "話題模式",
+    "topicModeHint": "開啟後，群組首頁按新話題排列，回覆留在各自話題內，不支援將話題回覆同步到群組首頁。",
+    "topicModeSwitchTitle": "開啟話題模式？",
+    "topicModeSwitchMessage": "目前群組的夥伴自動回覆為「所有夥伴回覆」。為避免洗版，開啟話題模式後將同時切換為「只有被 @ 的夥伴回覆」。",
+    "topicModeSwitchConfirm": "開啟話題模式",
+    "topicPostPermission": "誰可以發起新話題",
+    "topicPostPermissionAll": "所有成員",
+    "topicPostPermissionManagers": "僅群主和管理員",
+    "replyModeTopicAllNote": "話題模式下，自動回覆僅對群組首頁新話題生效；話題內回覆需 @ 提及或引用對應夥伴。"
   },
   "errors": {
     "memberLimit": "一個群聊需要 2–6 位夥伴",
@@ -400,7 +417,11 @@
     "allHumansMentionForbidden": "僅群主和管理員可以 @所有人。",
     "turnAlreadyStarted": "這位夥伴已開始執行，不能略過",
     "stopOwnershipUnknown": "部分工作未能停止：無法確認由誰發起",
-    "nothingToStop": "目前沒有可停止的工作"
+    "nothingToStop": "目前沒有可停止的工作",
+    "topicPostForbidden": "目前僅群主和管理員可以發起新話題。",
+    "threadShareForbidden": "話題模式下不支援將話題回覆同步到群組首頁。",
+    "topicRootDeleted": "原話題已刪除，無法繼續回覆。",
+    "messageDeleteForbidden": "你沒有權限刪除這則訊息。"
   },
   "followUp": {
     "next": "分工 · 下一步",
@@ -522,7 +543,14 @@
       "card": "卡片"
     },
     "selectText": "選取文字",
-    "repliedToTopic": "回覆了話題"
+    "repliedToTopic": "回覆了話題",
+    "rootDeletedReadOnly": "原話題已刪除，目前僅可瀏覽歷史回覆。",
+    "deleteMessage": "刪除訊息",
+    "deleteMessageTitle": "刪除這則訊息？",
+    "deleteMessageBody": "刪除後無法復原，群組內所有成員都不會再看到這則訊息。",
+    "deleteTopicTitle": "刪除這個話題？",
+    "deleteTopicMessage": "原話題將被刪除且無法復原，既有回覆將保留為唯讀紀錄。",
+    "deleteMessageConfirm": "刪除"
   },
   "mask": {
     "toolAccess": "工具權限",
@@ -779,5 +807,10 @@
     "many_other": "{{count}} 則回覆失敗",
     "inlineMany": "{{names}} 等 {{count}} 位夥伴未能回覆",
     "dismissAll": "全部清除"
+  },
+  "topicCard": {
+    "replyTopic": "回覆話題",
+    "expand": "展開",
+    "collapse": "收合"
   }
 }

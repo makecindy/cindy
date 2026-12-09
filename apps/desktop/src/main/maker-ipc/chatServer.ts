@@ -383,6 +383,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   let supportsMentionAudiences = false;
   let supportsMemberMentionAll = false;
   let supportsMemberInvites = false;
+  let supportsTopicMode = false;
+  let supportsMessageDelete = false;
   let supportsPublicAddress = false;
   let supportsMessageSearch = false;
   const personalList = createConversationListState();
@@ -525,6 +527,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   const groupProjection = createChatGroupProjection({
     selfId: () => selfId, selfDeviceId: () => selfDeviceId, assistantActorId: () => assistantActorId,
     canChooseAssistantComputer: () => boundAssistantDevice,
+    supportsMessageDelete: () => supportsMessageDelete,
     botId: actor => localBot(actor)?.id,
     localBot, actorHome: actor => actors.find(candidate => candidate.id === actor)?.homeDeviceId,
     attachmentName,
@@ -535,6 +538,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     supportsListRemoval, supportsDissolve, supportsMemberAvatar, supportsGroupAvatar, supportsMessageReaders, supportsNotificationSettings,
     supportsMemberInvites, supportsMemberMentionAll, supportsMentionAudiences, independentReplies, supportsPersonalMentionHistory,
     groupAssistant: assistantActorId !== null, supportsPublicAddress, supportsGroupThreadIndex,
+    supportsTopicMode, supportsMessageDelete,
   });
   const projectFolders = createGroupProjectFolders({
     chosen: roomId => {
@@ -1121,6 +1125,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       supportsMentionAudiences = groupCaps.supportsMentionAudiences;
       supportsMemberMentionAll = groupCaps.supportsMemberMentionAll;
       supportsMemberInvites = groupCaps.supportsMemberInvites;
+      supportsTopicMode = groupCaps.supportsTopicMode === true;
+      supportsMessageDelete = groupCaps.supportsMessageDelete === true;
       supportsPublicAddress = groupCaps.supportsPublicAddress;
       supportsMessageSearch = (me.capabilities as { messageSearch?: number } | undefined)?.messageSearch === 1;
       groupDiscussionParity = me.capabilities?.groupDiscussionParity === 1;
@@ -3200,7 +3206,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     shareToMain: input => result(async () => {
       const i = z.object({ groupId: id, messageId: id }).strict().parse(input);
       const room = await groupRoom(i.groupId);
-      const known = history()?.committedSnapshot<Snapshot>(room);
+      const known = history()?.committedSnapshot<Snapshot>(room) ?? snapshots.get(room)?.value;
+      if (known?.room.chat_mode === 'topic') throw new Error('THREAD_SHARE_FORBIDDEN');
       const membersRead = known ? Promise.resolve(known.members) : api<Member[]>(`/conversations/${room}/members`);
       membersRead.catch(() => undefined);
       const reusable = history()?.hasFreshMessages(room);
@@ -3436,6 +3443,12 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       allowMemberMentionAll: room.allow_member_mention_all === true,
       supportsMentionAudiences,
       allowMentionAllBots: room.allow_mention_all_bots === true,
+      ...(supportsTopicMode ? {
+        supportsTopicMode: true,
+        chatMode: room.chat_mode ?? 'standard',
+        topicPostPermission: room.topic_post_permission ?? 'all',
+      } : {}),
+      ...(supportsMessageDelete ? { supportsMessageDelete: true } : {}),
       dissolvedAt: room.dissolved_at ?? null,
       archived: room.archived || Boolean(room.dissolved_at),
       selfActorId: selfId,

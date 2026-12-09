@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { botGroupMentionAudience, splitBotGroupRelaySteps } from '@cindy/maker-shared/botGroupMentions';
-import { buildBotGroupQuoteCard, readBotGroupThreadShareCard, type BotGroupAttachment, type BotGroupFailure,
+import { buildBotGroupQuoteCard, canPostNewBotGroupTopic, normalizeBotGroupTopicTitle, readBotGroupThreadShareCard, type BotGroupAttachment, type BotGroupFailure,
   type BotGroupMention, type BotGroupQuoteView } from '../../shared/botGroupChat.js';
 import { draftPlanSteps, type PlanStepDraft } from './botGroupDivision.js';
 import type { BotGroupChatService, BotGroupChatServiceDeps } from './botGroupChatService.js';
@@ -22,7 +22,7 @@ class MessagePostRateLimited extends ChatResponseError {}
 export const CHAT_SEND_RATE_LIMIT_FALLBACK_MS = 5_000;
 
 const sendInput = z.object({
-  conversationKind: z.literal('direct').optional(), groupId: id, text: z.string().max(8000), clientId: z.string().min(8).max(160),
+  conversationKind: z.literal('direct').optional(), groupId: id, text: z.string().max(8000), title: z.string().max(400).nullable().optional(), clientId: z.string().min(8).max(160),
   mentions: z.object({ all: z.boolean(), allBots: z.boolean().optional(), botIds: z.array(z.string()) }),
   division: z.boolean().optional(), attachments: z.array(z.unknown()).optional(),
   quote: z.object({ messageId: id }).strict().optional(),
@@ -257,6 +257,12 @@ export function createChatGroupSend(ports: {
     const membersRead = recovered ? Promise.resolve(recovered.members) : namesNobody(i.mentions) && !i.quote ? undefined : api<Member[]>(`/conversations/${i.groupId}/members`);
     for (const read of [snapshotMembers, quoteRead, plansRead, membersRead]) read?.catch(() => undefined);
     const s = await snapshotRead;
+    const topicMode = !direct && s.room.chat_mode === 'topic';
+    if (!recovered && topicMode && !canPostNewBotGroupTopic({
+      chatMode: s.room.chat_mode,
+      topicPostPermission: s.room.topic_post_permission,
+      viewerRole: s.members.find(m => m.id === ports.self())?.role ?? null,
+    })) throw new Error('TOPIC_POST_FORBIDDEN');
     if (!recovered && i.mentions.all && !direct && ports.caps().supportsMemberMentionAll && !s.room.allow_member_mention_all
       && !['owner', 'admin'].includes(s.members.find(m => m.id === ports.self())?.role ?? '')) throw new Error('ALL_HUMANS_MENTION_FORBIDDEN');
     if (!recovered && i.mentions.allBots && (direct || !ports.caps().supportsMentionAudiences || !s.room.allow_mention_all_bots)) throw new Error('ALL_BOTS_MENTION_DISABLED');
@@ -271,8 +277,8 @@ export function createChatGroupSend(ports: {
     if (i.division && openPlan && !proposed && !settleQueue) throw new Error('PLAN_OPEN');
     const namedBot = i.mentions.botIds.some(target => s.members.some(m => m.kind === 'bot' && (m.id === target || localBot(m.id)?.id === target)));
     const canTrigger = !direct && (i.division || i.mentions.allBots || namedBot || (namesNobody(i.mentions) && s.room.response_mode !== 'mentioned'));
-    const commentPlan = canTrigger && !ports.caps().independentReplies && openPlan && openPlan.status !== 'proposed' && !(ports.caps().singleSpeaker && openPlan.kind === 'talk' && openPlan.status === 'waiting') && !i.mentions.botIds.length && !i.mentions.all && !i.mentions.allBots && mayAdd ? openPlan : undefined;
-    const shouldPlan = recovered?.shouldPlan ?? (!direct && (!ports.caps().independentReplies || i.division) && (ports.caps().singleSpeaker
+    const commentPlan = !topicMode && canTrigger && !ports.caps().independentReplies && openPlan && openPlan.status !== 'proposed' && !(ports.caps().singleSpeaker && openPlan.kind === 'talk' && openPlan.status === 'waiting') && !i.mentions.botIds.length && !i.mentions.all && !i.mentions.allBots && mayAdd ? openPlan : undefined;
+    const shouldPlan = recovered?.shouldPlan ?? (!direct && !topicMode && (!ports.caps().independentReplies || i.division) && (ports.caps().singleSpeaker
       ? i.division || (canTrigger && proposed && namesNobody(i.mentions) && !!deps.decidePlan)
       : canTrigger && !!deps.decidePlan && (i.division || (!i.mentions.botIds.length && (!proposed || (!i.mentions.all && !i.mentions.allBots))))
         && (!openPlan || proposed)));
@@ -295,10 +301,11 @@ export function createChatGroupSend(ports: {
         postedQuotes.set(quoteKey, { quote, mentions: i.mentions, recipients: mentions });
         if (postedQuotes.size > 128) postedQuotes.delete(postedQuotes.keys().next().value!);
       }
+      const normalizedTitle = topicMode ? normalizeBotGroupTopicTitle(i.title) : null;
       const route = recovered?.route ?? `/conversations/${i.groupId}/${commentPlan ? `plans/${commentPlan.id}/messages` : 'messages'}`;
       const body = recovered?.body ?? {
         operationId: i.clientId, content: [ ...(quote ? [buildBotGroupQuoteCard(quote)] : []), ...(i.text ? [{ type: 'text', text: i.text }] : []),
-          ...uploaded ], mentions, deferExecution: shouldPlan,
+          ...uploaded ], ...(normalizedTitle ? { title: normalizedTitle } : {}), mentions, deferExecution: shouldPlan,
           ...namedBroadcastMentions(i.mentions, mentions),
           ...(independentSend ? { independentReplies: true } : {}),
           ...(!direct && ports.caps().supportsMentionAudiences && botGroupMentionAudience(i.mentions) ? { mentionAudience: botGroupMentionAudience(i.mentions) } : {}), ...(!direct && ports.caps().groupDiscussionParity ? { mentionsAll: i.mentions.allBots === true, planningMode: i.division || proposed ? 'explicit' : 'auto' } : {}),

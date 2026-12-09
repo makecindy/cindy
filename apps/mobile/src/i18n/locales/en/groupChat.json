@@ -93,7 +93,14 @@
     "placeholderPlanProposed": "To change who does what, just say so…",
     "placeholderPlanWaiting": "Want {{name}} to change something? Just say so…",
     "placeholderPlanRunning": "What you say goes to {{name}}, who’s working on it…",
-    "send": "Send"
+    "send": "Send",
+    "topicPlaceholder": "Start a new topic…",
+    "titlePlaceholder": "Add a title (optional)",
+    "addTitle": "Add title",
+    "removeTitle": "Remove title",
+    "managersOnlyTopicNotice": "Only the group owner and admins can start new topics. Open an existing topic to reply.",
+    "newTopic": "New topic",
+    "closeNewTopic": "Close topic composer"
   },
   "timeline": {
     "newMessages_one": "{{count}} new message",
@@ -370,7 +377,17 @@
     "allowMemberMentionAll": "Allow all members to @everyone",
     "allowMemberMentionAllHint": "When on, all members can @everyone; when off, only the group owner and admins can. Only the group owner and admins can change this.",
     "allowMentionAllBots": "Allow @all buddies",
-    "allowMentionAllBotsHint": "Only the group owner can change this. Buddies may all reply; use with care in large groups. AI replies on your behalf are independent."
+    "allowMentionAllBotsHint": "Only the group owner can change this. Buddies may all reply; use with care in large groups. AI replies on your behalf are independent.",
+    "topicModeSection": "Topic Mode",
+    "topicMode": "Topic Mode",
+    "topicModeHint": "Organizes the group feed into topics. Replies stay inside each topic and cannot be shared back to the main feed.",
+    "topicModeSwitchTitle": "Turn on Topic Mode?",
+    "topicModeSwitchMessage": "Auto-reply is set to “All buddies reply”. Turning on Topic Mode also switches it to “Only @Mentioned Reply” to keep discussions focused.",
+    "topicModeSwitchConfirm": "Turn On Topic Mode",
+    "topicPostPermission": "Who can start new topics",
+    "topicPostPermissionAll": "Everyone",
+    "topicPostPermissionManagers": "Group owner and admins only",
+    "replyModeTopicAllNote": "In Topic Mode, auto-reply applies only to new topics on the main feed. Replies inside a topic still require an @mention or quote."
   },
   "errors": {
     "memberLimit": "A group chat needs 2–6 buddies",
@@ -400,7 +417,11 @@
     "allHumansMentionForbidden": "Only the group owner and admins can @everyone.",
     "turnAlreadyStarted": "This buddy has already started and cannot be skipped",
     "stopOwnershipUnknown": "Could not stop some work because its requester could not be verified.",
-    "nothingToStop": "There is no active work to stop."
+    "nothingToStop": "There is no active work to stop.",
+    "topicPostForbidden": "Only the group owner and admins can start new topics.",
+    "threadShareForbidden": "Sharing replies to the main feed is unavailable in Topic Mode.",
+    "topicRootDeleted": "This topic was deleted and no longer accepts replies.",
+    "messageDeleteForbidden": "You do not have permission to delete this message."
   },
   "followUp": {
     "next": "Plan · Next step",
@@ -522,7 +543,14 @@
       "card": "Card"
     },
     "selectText": "Select text",
-    "repliedToTopic": "Replied to topic"
+    "repliedToTopic": "Replied to topic",
+    "rootDeletedReadOnly": "The original topic was deleted. Past replies remain read-only.",
+    "deleteMessage": "Delete message",
+    "deleteMessageTitle": "Delete this message?",
+    "deleteMessageBody": "This message will be permanently removed for everyone in the group.",
+    "deleteTopicTitle": "Delete this topic?",
+    "deleteTopicMessage": "The original topic will be permanently removed. Existing replies remain read-only.",
+    "deleteMessageConfirm": "Delete"
   },
   "mask": {
     "toolAccess": "Tool access",
@@ -779,5 +807,10 @@
     "many_other": "{{count}} failed replies",
     "inlineMany": "{{names}} and {{count}} buddies failed to reply",
     "dismissAll": "Clear all"
+  },
+  "topicCard": {
+    "replyTopic": "Reply to topic",
+    "expand": "Expand",
+    "collapse": "Collapse"
   }
 }

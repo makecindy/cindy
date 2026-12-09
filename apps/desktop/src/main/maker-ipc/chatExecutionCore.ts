@@ -6,8 +6,9 @@ import { botGroupExecutionFailureBatches, chatGroupHumanDisplayName, chatGroupOw
 import {
   BOT_GROUP_ASSISTANT_NAME, BOT_GROUP_ATTACHMENTS_MAX, BOT_GROUP_CLIENT_ID, botGroupAssistantClientId, botGroupCardTaskClientId,
   botGroupMessageSummaryText, botGroupQuoteAttachmentName, botGroupQuoteExcerpt, botGroupQuoteFromMessage,
-  buildBotGroupCapabilityNotice, type buildBotGroupQuoteCard, readBotGroupExecutionFailure,
+  buildBotGroupCapabilityNotice, type buildBotGroupQuoteCard, normalizeBotGroupTopicTitle, readBotGroupExecutionFailure,
   readBotGroupProcessCard, readBotGroupQuote, readBotGroupThreadShareCard, readImportedBotGroupRuntimeFailureCode,
+  resolveBotGroupEffectiveThreadRootId,
   type BotGroupAttachment, type BotGroupCapabilityNoticeCode, type BotGroupExecutionFailureView, type BotGroupLocalFailureDiagnostic,
   type BotGroupPlanView, type BotGroupQuoteView, type BotGroupRuntimeFailureCode, type ChatLaneGuestPolicy, type ChatMaskState,
 } from '../../shared/botGroupChat.js';
@@ -126,6 +127,7 @@ export interface Execution {
   mask_owner_id?: string;
   maskOwner?: { id: string; name: string; avatarUrl: string | null };
   id: string; conversation_id: string; source_message_id: string; bot_id: string;
+  target_thread_root_id?: string | null;
   requester_id?: string;
   failure_code?: unknown; updated_at?: string;
   plan_id?: string | null; plan_step?: number | null;
@@ -585,17 +587,27 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     groupChannel: () => t('bots.groupChat.mask.catchup.main'),
     folders: projectFolders, get ensureSession() { return deps.ensureGroupAssistantSession; },
   });
+  const effectiveThreadRootId = (
+    room: Pick<Room, 'chat_mode'> | undefined,
+    execution: Pick<RoomExecution, 'source_message_id' | 'target_thread_root_id'>,
+    source?: Pick<Message, 'id' | 'threadRootId'> | null,
+  ) => resolveBotGroupEffectiveThreadRootId({
+    chatMode: room?.chat_mode ?? null,
+    sourceMessageId: source?.id ?? execution.source_message_id,
+    sourceThreadRootId: source?.threadRootId ?? null,
+    targetThreadRootId: execution.target_thread_root_id,
+  });
   async function assistantRequestBackground(s: Snapshot, source: Message, sessionId: string, delivered: string | undefined,
-    quotes: ReturnType<typeof executionQuotes>) {
-    const threadRootId = source.threadRootId;
-    const page = await api<Message[]>(`/conversations/${s.room.id}/messages?${threadRootId ? `threadRootId=${id.parse(threadRootId)}&` : ''}limit=50&before=${BigInt(source.seq)}`);
+    quotes: ReturnType<typeof executionQuotes>, threadRootId: string | null) {
+    const isTopicRoot = threadRootId !== null && threadRootId === source.id;
+    const page = isTopicRoot ? [] : await api<Message[]>(`/conversations/${s.room.id}/messages?${threadRootId ? `threadRootId=${id.parse(threadRootId)}&` : ''}limit=50&before=${BigInt(source.seq)}`);
     const ownAnswer = (m: Message) => m.content.some(block => {
       const ref = readBotGroupProcessCard(block);
       return ref?.sessionId === sessionId && (!ref.deviceId || ref.deviceId === ports.selfDeviceId);
     });
     const messages = page.filter(m => (threadRootId ? m.threadRootId === threadRootId : !m.threadRootId) && m.id !== source.id
       && !m.deleted && m.origin !== 'system' && (delivered === undefined || BigInt(m.seq) > BigInt(delivered)) && !ownAnswer(m));
-    const root = threadRootId && delivered === undefined ? await readMessage(s.room.id, threadRootId) : undefined;
+    const root = threadRootId && !isTopicRoot && delivered === undefined ? await readMessage(s.room.id, threadRootId) : undefined;
     const rootContext = contextLines(s, root && !root.deleted && root.origin !== 'system' ? [root] : []);
     const replies = contextLines(s, messages, TASK_CONTEXT_MESSAGES - rootContext.lines.length);
     const quote = readBotGroupQuote(source.content);
@@ -621,9 +633,9 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       displayName: member.displayName, nickname: member.nickname, aliases: [publicMemberName(member, snapshot.members)] }));
   }
 
-  function selectReplyQuote(run: Running, members: Member[], source: Message, original: Message | undefined, history: Message[]) {
+  function selectReplyQuote(run: Running, members: Member[], source: Message, original: Message | undefined, history: Message[], targetThreadRootId: string | null = source.threadRootId) {
     const e = run.execution;
-    if (source.deleted || source.threadRootId !== null || source.id !== e.source_message_id || e.mask_kind === 'digest'
+    if (source.deleted || targetThreadRootId !== null || source.id !== e.source_message_id || e.mask_kind === 'digest'
       || (e.plan_id && run.plan?.kind !== 'talk')) return;
     const recipient = e.mask_owner_id ?? e.bot_id;
     const quote = readBotGroupQuote(source.content);
@@ -676,17 +688,17 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       const quotes = executionQuotes(s);
       const titleSubject = await quotes.titleSubject(source);
       if (!live() || run.settlement) throw new Error('STALE_EXECUTOR');
-      const task = await assistantTasks.forRequest(s.room, () => running.get(execution.id) === run && !run.settlement, source.threadRootId ?? undefined,
+      const threadRootId = effectiveThreadRootId(s.room, execution, source) ?? undefined;
+      const task = await assistantTasks.forRequest(s.room, () => running.get(execution.id) === run && !run.settlement, threadRootId,
         source.authorId === ports.selfId && !source.maskAttribution ? requestRepository(bodyText(source)) : null, titleSubject);
       if (!live()) throw new Error('STALE_EXECUTOR');
       const sessionId = task.sessionId;
-      const threadRootId = source.threadRootId ?? undefined;
       const scope = threadRootId ?? 'main';
-      const { heading, background, visibleBackground, attachmentSources, rootTitleText } = await assistantRequestBackground(s, source, sessionId, task.delivered[scope], quotes);
+      const { heading, background, visibleBackground, attachmentSources, rootTitleText } = await assistantRequestBackground(s, source, sessionId, task.delivered[scope], quotes, threadRootId ?? null);
       const quote = readBotGroupQuote(source.content);
       const quotedMessage = quote ? availableQuotedOriginal((await quotes.read(quote.messageId)).message, source) : undefined;
       if (!live() || run.settlement) throw new Error('STALE_EXECUTOR');
-      selectReplyQuote(run, s.members, source, quotedMessage, []);
+      selectReplyQuote(run, s.members, source, quotedMessage, [], threadRootId ?? null);
       const explicitAttachments = [source, ...(quotedMessage ? [quotedMessage] : [])];
       const { attachments, explicitDownloadFailed, explicitLimitReached } = await downloadTaskAttachments(
         roomId, [...explicitAttachments, ...attachmentSources], explicitAttachments.length,
@@ -705,7 +717,9 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         validate: () => validateExecutionAuthority(run),
         onTaskCreated: created => void postTaskCard(run, s, threadRootId, created),
       }, run.clientId);
-      const words = bodyText(source).trim();
+      const topicTitle = normalizeBotGroupTopicTitle(source.title);
+      const rawWords = bodyText(source).trim();
+      const words = topicTitle ? (rawWords ? `${topicTitle}\n\n${rawWords}` : topicTitle) : rawWords;
       let message = formatGroupRequest({ words, heading, background });
       run.mentionable = mentionableTeammates(s, execution.bot_id);
       if (run.mentionable?.length) {
@@ -898,7 +912,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
             run.beforeFiles = await deps.workDir?.snapshot(run.workspace.workDir);
           }
         }
-        const threadRootId = run.plan || digest ? undefined : source?.threadRootId ?? undefined;
+        const threadRootId = run.plan || digest ? undefined : effectiveThreadRootId(s.room, execution, source) ?? undefined;
         const participant = s.members.find(member => member.id === execution.bot_id)?.name || bot.displayName;
         const purpose = digest ? t('bots.groupChat.mask.digestLabel')
           : execution.mask_kind === 'reply' ? t('bots.groupChat.mask.title') : undefined;
@@ -985,15 +999,19 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         }
         const source = await sourceRead;
         if (source?.origin === 'system') throw new Error('INVALID_EXECUTION_TRIGGER');
-        const threadRootId = digest || (plan && plan.kind !== 'talk') ? null : source?.threadRootId ?? null;
+        const threadRootId = digest || (plan && plan.kind !== 'talk') ? null : effectiveThreadRootId(s.room, execution, source);
         let thread: { root?: Message; replies: Message[]; earlierRepliesOmitted: boolean } | undefined;
         if (threadRootId) {
-          const repliesRead = api<Message[]>(`/conversations/${s.room.id}/messages?threadRootId=${id.parse(threadRootId)}&limit=100&before=${contextBefore}`);
-          const rootRead = readMessage(s.room.id, threadRootId);
-          rootRead.catch(() => undefined);
-          const replies = await repliesRead;
-          thread = { root: await rootRead, replies, earlierRepliesOmitted: replies.length >= 100 };
-          if (source && !replies.some(message => message.id === source.id)) replies.push(source);
+          if (source && threadRootId === source.id) {
+            thread = { root: source, replies: [], earlierRepliesOmitted: false };
+          } else {
+            const repliesRead = api<Message[]>(`/conversations/${s.room.id}/messages?threadRootId=${id.parse(threadRootId)}&limit=100&before=${contextBefore}`);
+            const rootRead = readMessage(s.room.id, threadRootId);
+            rootRead.catch(() => undefined);
+            const replies = await repliesRead;
+            thread = { root: await rootRead, replies, earlierRepliesOmitted: replies.length >= 100 };
+            if (source && !replies.some(message => message.id === source.id)) replies.push(source);
+          }
         }
         const lane = await laneSetup;
         const settings = workspaces().read(s.room.id);
@@ -1094,13 +1112,13 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       const { history, source, threadRootId, thread, focusMessages, quotedMessage, attachments, missingAttachments, notice, mediaDelivery, earlyFailureSourceIds, earlyFailureRead } = await contextRead;
       if (!current()) throw new Error('OWNER_CHANGED');
       if (notice) void postCapabilityNotice(run, notice, threadRootId ?? undefined);
-      if (source) selectReplyQuote(run, s.members, source, quotedMessage, history);
+      if (source) selectReplyQuote(run, s.members, source, quotedMessage, history, threadRootId);
       const runtime = laneContext(lane.sessionId);
       const contextScope = JSON.stringify([s.room.id, threadRootId, run.plan?.id, execution.access_mode, execution.access_revision, execution.mask_owner_id]);
       const savedProgress = !digest && (!run.plan || run.plan.kind === 'talk') ? textProgress.get(lane.sessionId) : undefined;
       const previous = runtime && runtime.contextTokens > 0 && savedProgress?.scope === contextScope
         && savedProgress.runtime.key === runtime.key && runtime.contextTokens >= savedProgress.runtime.contextTokens ? savedProgress : undefined;
-      const messageVersion = (m: Message) => createHash('sha256').update(JSON.stringify([m.content, m.deleted, m.revision, m.author])).digest('hex');
+      const messageVersion = (m: Message) => createHash('sha256').update(JSON.stringify([m.content, m.title ?? null, m.deleted, m.revision, m.author])).digest('hex');
       const textHistory = thread ? [...thread.replies] : [...history];
       if (previous) {
         let page = [...textHistory].sort((a, b) => BigInt(a.seq) < BigInt(b.seq) ? 1 : -1).slice(0, 100);
@@ -1137,7 +1155,8 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         const shared = readBotGroupThreadShareCard(m);
         const failureCode = readImportedBotGroupRuntimeFailureCode(m);
         const legacy = failureCode ? m.content.find(b => b.namespace === 'cindy.local-history')?.data : undefined;
-        return { id: m.id, from: m.author.name, kind: m.origin === 'system' ? 'system' : m.author.kind, text: bodyText(m),
+        const topicTitle = normalizeBotGroupTopicTitle(m.title);
+        return { id: m.id, from: m.author.name, kind: m.origin === 'system' ? 'system' : m.author.kind, ...(topicTitle ? { title: topicTitle } : {}), text: bodyText(m),
           ...(failureCode ? { historicalExecutionFailure: { code: failureCode,
             botName: typeof legacy?.authorName === 'string' ? legacy.authorName : m.author.name } } : {}),
           ...(execution.mask_owner_id ? { sentAt: m.createdAt, ...(m.maskAttribution ? { aiReply: m.maskAttribution } : {}) } : {}),
@@ -1352,6 +1371,9 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     if (!room) throw new Error('INVALID_CHAT_RESPONSE');
     if (execution.plan_id) return `${room}:plan:${execution.plan_id}`;
     if (!ordinaryExecution(execution)) return `${room}:main`;
+    if (execution.target_thread_root_id !== undefined) {
+      return execution.target_thread_root_id ? `${room}:thread:${execution.target_thread_root_id}` : `${room}:main`;
+    }
     const source = await readMessage(room, execution.source_message_id, work);
     return source?.threadRootId ? `${room}:thread:${source.threadRootId}` : `${room}:main`;
   }

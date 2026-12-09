@@ -452,9 +452,38 @@ function ManagePage({ k, group, owner, writable, online, busy, direct, settings,
       <ActionInfoRow chevron={false} label={k('unarchive')} accessibilityLabel={k('unarchive')} disabled={busy} onPress={() => archive(false)} testID="botGroup.settings.unarchive" />
     </SettingsGroup> : null}
   </>;
+  const topicMode = group.chatMode === 'topic';
+  const toggleTopicMode = (enabled: boolean) => {
+    if (!enabled) {
+      void settings('update', { chatMode: 'standard' });
+      return;
+    }
+    if (group.replyMode === 'all') {
+      void (async () => {
+        if (!await showConfirm({
+          title: t('groupChat.settings.topicModeSwitchTitle'),
+          message: t('groupChat.settings.topicModeSwitchMessage'),
+          cancelLabel: t('devices.common.cancel'),
+          confirmLabel: t('groupChat.settings.topicModeSwitchConfirm'),
+        })) return;
+        await settings('update', { chatMode: 'topic', replyMode: 'mentioned' });
+      })();
+      return;
+    }
+    void settings('update', { chatMode: 'topic' });
+  };
   return <>
     {rename ? <SettingsGroup>
       <ActionInfoRow label={k('name')} value={group.name} accessibilityLabel={k('name')} disabled={!writable || busy} onPress={rename} testID="botGroup.settings.rename" />
+    </SettingsGroup> : null}
+    {group.supportsTopicMode ? <SettingsGroup title={t('groupChat.settings.topicModeSection')} footer={t('groupChat.settings.topicModeHint')}>
+      <SettingsSwitchRow label={t('groupChat.settings.topicMode')} value={topicMode}
+        disabled={!writable || busy} switchTestID="botGroup.settings.topicMode"
+        onValueChange={toggleTopicMode} />
+      {topicMode ? choice(t('groupChat.settings.topicPostPermission'), group.topicPostPermission ?? 'all', [
+        { id: 'all', title: t('groupChat.settings.topicPostPermissionAll') },
+        { id: 'managers', title: t('groupChat.settings.topicPostPermissionManagers') },
+      ], 'topicPostPermission', 'botGroup.settings.topicPostPermission') : null}
     </SettingsGroup> : null}
     {group.supportsMemberInvites ? <SettingsGroup title={k('memberPermissions')} footer={t('groupChat.settings.allowMemberInvitesHint')}>
       <SettingsSwitchRow label={t('groupChat.settings.allowMemberInvites')} value={group.allowMemberInvites === true}
@@ -467,7 +496,7 @@ function ManagePage({ k, group, owner, writable, online, busy, direct, settings,
         onValueChange={allowMemberMentionAll => { void settings('update', { allowMemberMentionAll }); }} />
     </SettingsGroup> : null}
     <SettingsGroup title={k('replies')} footer={group.replyMode === 'all'
-      ? t(group.singleSpeaker ? 'groupChat.settings.replyModeNoteQueue' : 'groupChat.settings.replyModeNote') : k('replyModeMentionedNote')}>
+      ? t(topicMode ? 'groupChat.settings.replyModeTopicAllNote' : group.singleSpeaker ? 'groupChat.settings.replyModeNoteQueue' : 'groupChat.settings.replyModeNote') : k('replyModeMentionedNote')}>
       {choice(t('groupChat.settings.replyMode'), group.replyMode, [
         { id: 'mentioned', title: t('groupChat.settings.replyModeMentioned') }, { id: 'all', title: t('groupChat.settings.replyModeAll') },
       ], 'replyMode', 'botGroup.settings.replyMode')}

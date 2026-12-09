@@ -18,6 +18,7 @@ export default {
     'unregistered-folder': { about: 'Group management shows how to add an unregistered folder', data: { role: 'owner', unregisteredFolder: true } },
     computer: { about: 'A member chooses the computer for their own group Cindy', data: { role: 'member', assistant: 'on', computers: true } },
     'member-invites': { about: 'Owner manages friend invitations; members can still invite their own teammates', data: { role: 'owner', memberInvites: true } },
+    'topic-mode': { about: 'Owner enables Topic Mode from replyMode=all via atomic confirmation and configures topicPostPermission', data: { role: 'owner', topicMode: true } },
     default: { about: 'Owner: 群管理 with 解散, member menus, invite menu with both items', data: { role: 'owner' } },
     dismissal: { about: 'Scrim and × close, nested layers stay isolated, Escape backs out of subpages, reopening clears route state', data: { role: 'owner' } },
     admin: { about: 'Admin: 群管理 without 解散, cannot manage the owner', data: { role: 'admin' } },
@@ -86,6 +87,28 @@ export default {
       await toggle.waitFor();
       assert.equal(await toggle.getAttribute('aria-checked'), 'true');
       await ui.capture('member-invites');
+      return;
+    }
+    if (ui.case === 'topic-mode') {
+      await manage.click();
+      const topicSwitch = dialog.getByRole('switch', { name: await t('topicMode') });
+      await topicSwitch.waitFor();
+      assert.equal(await topicSwitch.getAttribute('aria-checked'), 'false');
+      await topicSwitch.click();
+      const confirmTitle = page.getByText(await t('topicModeSwitchTitle'));
+      await confirmTitle.waitFor();
+      await ui.capture('topic-mode-confirm');
+      await page.getByRole('button', { name: await t('topicModeSwitchConfirm') }).click();
+      await page.waitForFunction(
+        label => {
+          const el = [...document.querySelectorAll('[role="switch"]')].find(node => node.getAttribute('aria-label') === label);
+          return el?.getAttribute('aria-checked') === 'true';
+        },
+        await t('topicMode'),
+      );
+      const postPerm = dialog.getByText(await t('topicPostPermission'));
+      await postPerm.waitFor();
+      await ui.capture('topic-mode-enabled');
       return;
     }
     if (ui.case === 'dismissal') {

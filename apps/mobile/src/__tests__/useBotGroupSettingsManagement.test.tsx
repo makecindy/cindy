@@ -391,3 +391,23 @@ it.each(['account', 'group', 'manager'] as const)('does not reuse an uncertain i
   expect(writes().at(-1)?.[0]).toBe(`/conversations/${scope === 'group' ? id(5) : id(1)}/invite-links`);
   expect(writes().at(-1)?.[3]).toBe(scope === 'manager' ? id(3) : id(2));
 });
+
+it('forwards chatMode and topicPostPermission updates when server advertises groupTopicMode', async () => {
+  request.mockImplementation(async (route: string, method = 'GET') => {
+    if (route === '/me') return { actor: { id: id(2), kind: 'human' }, capabilities: { groupTopicMode: 1 } };
+    if (route.endsWith('/snapshot')) return snapshot;
+    if (method === 'PATCH') return {};
+    return {};
+  });
+  await render();
+  expect(result.group?.supportsTopicMode).toBe(true);
+  await act(async () => {
+    await result.act('update', { chatMode: 'topic', topicPostPermission: 'managers', replyMode: 'mentioned' });
+  });
+  expect(writes().at(-1)).toEqual([
+    `/conversations/${id(1)}`,
+    'PATCH',
+    expect.objectContaining({ chatMode: 'topic', topicPostPermission: 'managers', responseMode: 'mentioned' }),
+    id(2),
+  ]);
+});
