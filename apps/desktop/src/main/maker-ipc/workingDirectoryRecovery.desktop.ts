@@ -11,6 +11,7 @@ import {
 } from '../workdir-probe-host/index.js';
 import {
   allocateDialogueRecoveryWorkspace,
+  clearExternalWorktreeMarker,
   findDialogueRecoveryWorkspace,
   findMissingDirectoryRecoveryWorkspace,
   readExternalWorktreeMarker,
@@ -49,8 +50,15 @@ export const workingDirectoryRecovery = createWorkingDirectoryRecovery(
     findFallback: (sessionId, workingDir) => findDialogueRecoveryWorkspace(sessionId, workingDir),
     findMissingFallback: (sessionId, workingDir) => findMissingDirectoryRecoveryWorkspace(sessionId, workingDir),
     resolveLinkedGitWorktreeRoot: (dir) => resolveLinkedGitWorktreeRoot(dir),
-    recordExternalWorktreeMarker: (sessionId, worktreeRoot, observedWorkingDir, assertWritable) =>
-      recordExternalWorktreeMarker(sessionId, worktreeRoot, observedWorkingDir, () => {
+    recordExternalWorktreeMarker: (sessionId, worktreeRoot, observedWorkingDir, observedIsWorktreeRoot, assertWritable) =>
+      recordExternalWorktreeMarker(sessionId, worktreeRoot, observedWorkingDir, observedIsWorktreeRoot, () => {
+        assertWritable?.();
+        if (isAppSessionBoundaryPending()) {
+          throw new Error('Working directory recovery admission lost');
+        }
+      }),
+    clearExternalWorktreeMarker: (sessionId, assertWritable) =>
+      clearExternalWorktreeMarker(sessionId, () => {
         assertWritable?.();
         if (isAppSessionBoundaryPending()) {
           throw new Error('Working directory recovery admission lost');

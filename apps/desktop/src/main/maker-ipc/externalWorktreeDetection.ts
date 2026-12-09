@@ -5,10 +5,15 @@ import { isUnavailableFilesystemError } from './workingDirectoryRecovery.js';
 
 export type ExternalWorktreeProbeResult = 'worktree-missing' | 'ordinary' | 'unavailable';
 
+export type LinkedGitWorktreeObservation =
+  | { status: 'linked'; root: string; isRoot: boolean }
+  | { status: 'ordinary' }
+  | { status: 'unavailable' };
+
 export type ExternalWorktreeMarkerReadResult =
   | { status: 'missing' }
   | { status: 'unavailable' }
-  | { status: 'ok'; worktreeRoot: string; observedWorkingDir: string };
+  | { status: 'ok'; worktreeRoot: string; observedWorkingDir: string; observedIsWorktreeRoot: boolean };
 
 export const EXTERNAL_WORKTREE_PROBE_TIMEOUT_MS = 1_500;
 export const MAX_GIT_WORKTREE_ENTRIES = 128;
@@ -108,46 +113,61 @@ async function readPrefixUtf8(
 export async function resolveLinkedGitWorktreeRoot(
   workingDir: string,
   deps: Pick<ExternalWorktreeProbeDeps, 'runBounded' | 'timeoutMs' | 'maxBytes'> = {},
-): Promise<string | null> {
+): Promise<LinkedGitWorktreeObservation> {
   const timeoutMs = deps.timeoutMs ?? EXTERNAL_WORKTREE_PROBE_TIMEOUT_MS;
   const maxBytes = deps.maxBytes ?? MAX_GITDIR_FILE_BYTES;
   const runBounded = deps.runBounded ?? runBoundedWorkdirOperation;
   const deadline = Date.now() + timeoutMs;
   try {
     return await runBounded(workingDir, Symbol('linked-git-worktree-observe'), timeoutMs, async () => {
-      if (Date.now() >= deadline) return null;
-      let dir = await fsp.realpath(path.resolve(workingDir));
-      if (Date.now() >= deadline) return null;
-      if (!(await fsp.stat(dir)).isDirectory()) return null;
+      if (Date.now() >= deadline) return { status: 'unavailable' };
+      let dir: string;
+      try {
+        dir = await fsp.realpath(path.resolve(workingDir));
+      } catch {
+        return { status: 'unavailable' };
+      }
+      if (Date.now() >= deadline) return { status: 'unavailable' };
+      try {
+        if (!(await fsp.stat(dir)).isDirectory()) return { status: 'unavailable' };
+      } catch {
+        return { status: 'unavailable' };
+      }
       for (let depth = 0; depth < MAX_GIT_ANCESTOR_DEPTH; depth += 1) {
-        if (Date.now() >= deadline) return null;
+        if (Date.now() >= deadline) return { status: 'unavailable' };
         const dotGit = path.join(dir, '.git');
         let entry: { isDirectory(): boolean; isFile(): boolean } | null = null;
         try {
           entry = await fsp.lstat(dotGit);
         } catch (error) {
-          if (!isMissingFsError(error)) return null;
+          if (!isMissingFsError(error)) return { status: 'unavailable' };
         }
         if (entry) {
-          if (entry.isDirectory() || !entry.isFile()) return null;
+          if (entry.isDirectory()) return { status: 'ordinary' };
+          if (!entry.isFile()) return { status: 'unavailable' };
           const content = await readPrefixUtf8(dotGit, maxBytes, deadline);
-          if (content.status !== 'ok') return null;
+          if (content.status !== 'ok') return { status: 'unavailable' };
           const match = LINKED_WORKTREE_GITDIR_RE.exec(content.text);
-          if (!match?.[1]) return null;
+          if (!match?.[1]) return { status: 'ordinary' };
           const gitDirPath = match[1].trim().replace(/[\\/]+$/, '');
-          if (GIT_SUBMODULE_SEGMENT_RE.test(gitDirPath)) return null;
-          if (!LINKED_WORKTREE_SEGMENT_RE.test(gitDirPath)) return null;
-          if (Date.now() >= deadline) return null;
-          return await fsp.realpath(dir);
+          if (GIT_SUBMODULE_SEGMENT_RE.test(gitDirPath)) return { status: 'ordinary' };
+          if (!LINKED_WORKTREE_SEGMENT_RE.test(gitDirPath)) return { status: 'ordinary' };
+          if (Date.now() >= deadline) return { status: 'unavailable' };
+          try {
+            const root = await fsp.realpath(dir);
+            return { status: 'linked', root, isRoot: depth === 0 };
+          } catch {
+            return { status: 'unavailable' };
+          }
         }
         const parent = path.dirname(dir);
-        if (parent === dir) return null;
+        if (parent === dir) return { status: 'ordinary' };
         dir = parent;
       }
-      return null;
+      return { status: 'ordinary' };
     });
   } catch {
-    return null;
+    return { status: 'unavailable' };
   }
 }
 
@@ -155,7 +175,7 @@ export async function probeLinkedGitWorktree(
   workingDir: string,
   deps: Pick<ExternalWorktreeProbeDeps, 'runBounded' | 'timeoutMs' | 'maxBytes'> = {},
 ): Promise<boolean> {
-  return Boolean(await resolveLinkedGitWorktreeRoot(workingDir, deps));
+  return (await resolveLinkedGitWorktreeRoot(workingDir, deps)).status === 'linked';
 }
 
 async function resolveCommonGitDir(
@@ -278,9 +298,12 @@ export async function probeMissingExternalWorktree(
         const canonicalMarkerRoot = await resolveCanonicalComparablePath(marker.worktreeRoot, deadline);
         if (canonicalMarkerRoot.status !== 'ok') return 'unavailable';
         if (canonicalTarget.comparablePath === canonicalMarkerRoot.comparablePath) return 'worktree-missing';
+        const matchesObserved =
+          normalizeComparablePath(resolvedTarget) === normalizeComparablePath(marker.observedWorkingDir);
+        if (matchesObserved && marker.observedIsWorktreeRoot) return 'worktree-missing';
         if (
           isStrictDescendantComparable(canonicalTarget.comparablePath, canonicalMarkerRoot.comparablePath) ||
-          normalizeComparablePath(resolvedTarget) === normalizeComparablePath(marker.observedWorkingDir)
+          matchesObserved
         ) {
           const result = await checkWorktreeRootMissing(canonicalMarkerRoot.canonicalPath, deadline);
           if (result !== 'ordinary') return result;

@@ -769,7 +769,7 @@ test('Host ordinary interactive send uses fallback without mkdir for a missing e
   await assert.rejects(fs.stat(externalWorktree), { code: 'ENOENT' });
 });
 
-test('Host persists linked worktree markers across restart, blocks writes while profile is held, and preserves ordinary project recreation', async (t) => {
+test('Host persists linked worktree markers across restart, retries after profileHold release, clears stale markers on main-repo replacement, and preserves ordinary project recreation', async (t) => {
   const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-marker-restart-'));
   t.after(async () => {
     await fs.rm(tempRoot, { recursive: true, force: true });
@@ -777,31 +777,43 @@ test('Host persists linked worktree markers across restart, blocks writes while 
   const gitDir = path.join(tempRoot, 'separate-repo', '.git', 'worktrees', 'direct-wt');
   const directWorktree = path.join(tempRoot, 'projects', 'direct-wt');
   const heldWorktree = path.join(tempRoot, 'projects', 'held-wt');
+  const replacedSlot = path.join(tempRoot, 'projects', 'replaced-slot');
   const ordinaryProject = path.join(tempRoot, 'projects', 'ordinary-dir');
   await Promise.all([
     fs.mkdir(gitDir, { recursive: true }),
     fs.mkdir(directWorktree, { recursive: true }),
     fs.mkdir(heldWorktree, { recursive: true }),
+    fs.mkdir(replacedSlot, { recursive: true }),
     fs.mkdir(ordinaryProject, { recursive: true }),
   ]);
   await fs.writeFile(path.join(directWorktree, '.git'), `gitdir: ${gitDir}\n`);
   await fs.writeFile(path.join(heldWorktree, '.git'), `gitdir: ${gitDir}\n`);
+  await fs.writeFile(path.join(replacedSlot, '.git'), `gitdir: ${gitDir}\n`);
 
   const fixture = await setupHostFixture(t, { sessionId: 'host-wt-direct', workingDir: directWorktree });
-  const expectedFallback = worktreeConversationFallbackDir(
+  const expectedDirectFallback = worktreeConversationFallbackDir(
     fixture.ownerDialoguesRoot,
     'host-wt-direct',
     directWorktree,
   );
+  const expectedHeldFallback = worktreeConversationFallbackDir(
+    fixture.ownerDialoguesRoot,
+    'host-wt-held',
+    heldWorktree,
+  );
 
+  const dirForSession = (sid: string): string => {
+    if (sid === 'host-wt-direct') return directWorktree;
+    if (sid === 'host-wt-held') return heldWorktree;
+    if (sid === 'host-wt-replaced') return replacedSlot;
+    return ordinaryProject;
+  };
   let held = false;
   const makeHostWd = () => createHostWorkingDirectory({
-    readBoundWorkingDir: async (sid) => [
-      sid === 'host-wt-direct' ? directWorktree : sid === 'host-wt-held' ? heldWorktree : ordinaryProject,
-    ],
+    readBoundWorkingDir: async (sid) => [dirForSession(sid)],
     readSessionWorktreeMeta: async (sid) => ({
       worktreePath: null,
-      projectDir: sid === 'host-wt-direct' ? directWorktree : sid === 'host-wt-held' ? heldWorktree : ordinaryProject,
+      projectDir: dirForSession(sid),
     }),
     listActiveSessions: () => [],
     isProfileHeld: () => held,
@@ -814,6 +826,7 @@ test('Host persists linked worktree markers across restart, blocks writes while 
     status: 'ok',
     worktreeRoot: await fs.realpath(directWorktree),
     observedWorkingDir: path.resolve(directWorktree),
+    observedIsWorktreeRoot: true,
   });
 
   held = true;
@@ -822,16 +835,48 @@ test('Host persists linked worktree markers across restart, blocks writes while 
   await assert.rejects(fs.stat(externalWorktreeMarkerPath('host-wt-held')), { code: 'ENOENT' });
   held = false;
 
+  assert.equal(await beforeRestart.checkWorkDirExists('host-wt-held', heldWorktree, 'codex'), true);
+  assert.deepEqual(await readExternalWorktreeMarker('host-wt-held'), {
+    status: 'ok',
+    worktreeRoot: await fs.realpath(heldWorktree),
+    observedWorkingDir: path.resolve(heldWorktree),
+    observedIsWorktreeRoot: true,
+  });
+
+  assert.equal(await beforeRestart.checkWorkDirExists('host-wt-replaced', replacedSlot, 'codex'), true);
+  assert.deepEqual(await readExternalWorktreeMarker('host-wt-replaced'), {
+    status: 'ok',
+    worktreeRoot: await fs.realpath(replacedSlot),
+    observedWorkingDir: path.resolve(replacedSlot),
+    observedIsWorktreeRoot: true,
+  });
+
   assert.equal(await beforeRestart.checkWorkDirExists('host-ordinary', ordinaryProject, 'codex'), true);
   assert.deepEqual(await readExternalWorktreeMarker('host-ordinary'), { status: 'missing' });
 
   await fs.rm(directWorktree, { recursive: true, force: true });
+  await fs.rm(heldWorktree, { recursive: true, force: true });
   await fs.rm(ordinaryProject, { recursive: true, force: true });
+  await fs.rm(replacedSlot, { recursive: true, force: true });
+  await fs.mkdir(path.join(replacedSlot, '.git'), { recursive: true });
 
   const afterRestart = makeHostWd();
   assert.equal(await afterRestart.checkWorkDirExists('host-wt-direct', directWorktree, 'codex'), true);
-  assert.equal(afterRestart.resolveRecoveredWorkingDir('host-wt-direct', directWorktree), expectedFallback);
+  assert.equal(afterRestart.resolveRecoveredWorkingDir('host-wt-direct', directWorktree), expectedDirectFallback);
   await assert.rejects(fs.stat(directWorktree), { code: 'ENOENT' });
+
+  assert.equal(await afterRestart.checkWorkDirExists('host-wt-held', heldWorktree, 'codex'), true);
+  assert.equal(afterRestart.resolveRecoveredWorkingDir('host-wt-held', heldWorktree), expectedHeldFallback);
+  await assert.rejects(fs.stat(heldWorktree), { code: 'ENOENT' });
+
+  assert.equal(await afterRestart.checkWorkDirExists('host-wt-replaced', replacedSlot, 'codex'), true);
+  assert.deepEqual(await readExternalWorktreeMarker('host-wt-replaced'), { status: 'missing' });
+
+  await fs.rm(replacedSlot, { recursive: true, force: true });
+  const afterThirdRestart = makeHostWd();
+  assert.equal(await afterThirdRestart.checkWorkDirExists('host-wt-replaced', replacedSlot, 'codex'), true);
+  assert.equal(afterThirdRestart.isWorkingDirectoryFallback('host-wt-replaced', replacedSlot), false);
+  assert.equal((await fs.stat(replacedSlot)).isDirectory(), true);
 
   assert.equal(await afterRestart.checkWorkDirExists('host-ordinary', ordinaryProject, 'codex'), true);
   assert.equal(afterRestart.isWorkingDirectoryFallback('host-ordinary', ordinaryProject), false);

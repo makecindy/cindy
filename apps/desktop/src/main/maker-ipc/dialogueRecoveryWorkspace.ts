@@ -6,6 +6,8 @@ import { dialogueWorkspaceRoots } from '../dialogue-workspace-settings.js';
 import type { ExternalWorktreeMarkerReadResult } from './externalWorktreeDetection.js';
 import { dialogueConversationFallbackDir, worktreeConversationFallbackDir } from './workingDirectoryRecovery.js';
 
+const EXTERNAL_WORKTREE_MARKER_TIMEOUT_MS = 1_500;
+
 export function requiredDialogueRecoveryRoot(workingDir: string): string | undefined {
   const defaultRoot = ownerScopedUserDataPath('dialogues');
   return dialogueWorkspaceRoots()
@@ -67,39 +69,115 @@ export async function recordExternalWorktreeMarker(
   sessionId: string,
   worktreeRoot: string,
   observedWorkingDir: string,
+  observedIsWorktreeRoot: boolean,
   assertWritable?: () => void,
-): Promise<void> {
-  if (!sessionId || !path.isAbsolute(worktreeRoot) || !observedWorkingDir) return;
-  let tempPath: string | null = null;
-  try {
-    assertWritable?.();
-    const initialDialoguesRoot = ownerScopedUserDataPath('dialogues');
-    const key = createHash('sha256').update(sessionId).digest('hex');
-    const targetPath = path.join(initialDialoguesRoot, 'worktree-markers', `${key}.json`);
-    const markerDir = path.dirname(targetPath);
-    const assertOwnerAndWritable = (): void => {
+  timeoutMs = EXTERNAL_WORKTREE_MARKER_TIMEOUT_MS,
+): Promise<boolean> {
+  if (!sessionId || !path.isAbsolute(worktreeRoot) || !observedWorkingDir || timeoutMs <= 0) return false;
+  let timedOut = false;
+  const deadline = Date.now() + timeoutMs;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const work = (async (): Promise<boolean> => {
+    let tempPath: string | null = null;
+    try {
       assertWritable?.();
-      if (ownerScopedUserDataPath('dialogues') !== initialDialoguesRoot) {
-        throw new Error('Working directory recovery owner changed');
+      if (timedOut || Date.now() >= deadline) return false;
+      const initialDialoguesRoot = ownerScopedUserDataPath('dialogues');
+      const key = createHash('sha256').update(sessionId).digest('hex');
+      const targetPath = path.join(initialDialoguesRoot, 'worktree-markers', `${key}.json`);
+      const markerDir = path.dirname(targetPath);
+      const assertOwnerAndWritable = (): void => {
+        if (timedOut || Date.now() >= deadline) {
+          throw new Error('Working directory recovery marker write timed out');
+        }
+        assertWritable?.();
+        if (ownerScopedUserDataPath('dialogues') !== initialDialoguesRoot) {
+          throw new Error('Working directory recovery owner changed');
+        }
+      };
+      await fs.mkdir(markerDir, { recursive: true });
+      assertOwnerAndWritable();
+      tempPath = path.join(markerDir, `.${path.basename(targetPath)}.${process.pid}.${randomUUID()}.tmp`);
+      const payload = JSON.stringify({
+        version: 1,
+        sessionId,
+        worktreeRoot,
+        observedWorkingDir: path.resolve(observedWorkingDir),
+        observedIsWorktreeRoot,
+      });
+      await fs.writeFile(tempPath, `${payload}\n`, { encoding: 'utf8', mode: 0o600 });
+      assertOwnerAndWritable();
+      await fs.rename(tempPath, targetPath);
+      tempPath = null;
+      return !timedOut;
+    } catch {
+      if (tempPath) {
+        await fs.unlink(tempPath).catch(() => undefined);
       }
-    };
-    await fs.mkdir(markerDir, { recursive: true });
-    assertOwnerAndWritable();
-    tempPath = path.join(markerDir, `.${path.basename(targetPath)}.${process.pid}.${randomUUID()}.tmp`);
-    const payload = JSON.stringify({
-      version: 1,
-      sessionId,
-      worktreeRoot,
-      observedWorkingDir: path.resolve(observedWorkingDir),
-    });
-    await fs.writeFile(tempPath, `${payload}\n`, { encoding: 'utf8', mode: 0o600 });
-    assertOwnerAndWritable();
-    await fs.rename(tempPath, targetPath);
-    tempPath = null;
-  } catch {
-    if (tempPath) {
-      await fs.unlink(tempPath).catch(() => undefined);
+      return false;
     }
+  })();
+  const timeout = new Promise<boolean>((resolve) => {
+    timer = setTimeout(() => {
+      timedOut = true;
+      resolve(false);
+    }, timeoutMs);
+    (timer as unknown as { unref?: () => void }).unref?.();
+  });
+  try {
+    return await Promise.race([work, timeout]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+export async function clearExternalWorktreeMarker(
+  sessionId: string,
+  assertWritable?: () => void,
+  timeoutMs = EXTERNAL_WORKTREE_MARKER_TIMEOUT_MS,
+): Promise<boolean> {
+  if (!sessionId || timeoutMs <= 0) return false;
+  let timedOut = false;
+  const deadline = Date.now() + timeoutMs;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const work = (async (): Promise<boolean> => {
+    try {
+      assertWritable?.();
+      if (timedOut || Date.now() >= deadline) return false;
+      const initialDialoguesRoot = ownerScopedUserDataPath('dialogues');
+      const key = createHash('sha256').update(sessionId).digest('hex');
+      const targetPath = path.join(initialDialoguesRoot, 'worktree-markers', `${key}.json`);
+      const assertOwnerAndWritable = (): void => {
+        if (timedOut || Date.now() >= deadline) {
+          throw new Error('Working directory recovery marker clear timed out');
+        }
+        assertWritable?.();
+        if (ownerScopedUserDataPath('dialogues') !== initialDialoguesRoot) {
+          throw new Error('Working directory recovery owner changed');
+        }
+      };
+      assertOwnerAndWritable();
+      try {
+        await fs.unlink(targetPath);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') return false;
+      }
+      return !timedOut;
+    } catch {
+      return false;
+    }
+  })();
+  const timeout = new Promise<boolean>((resolve) => {
+    timer = setTimeout(() => {
+      timedOut = true;
+      resolve(false);
+    }, timeoutMs);
+    (timer as unknown as { unref?: () => void }).unref?.();
+  });
+  try {
+    return await Promise.race([work, timeout]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
 }
 
@@ -123,6 +201,7 @@ export async function readExternalWorktreeMarker(
       sessionId?: unknown;
       worktreeRoot?: unknown;
       observedWorkingDir?: unknown;
+      observedIsWorktreeRoot?: unknown;
     } | null;
     if (
       !parsed ||
@@ -132,7 +211,8 @@ export async function readExternalWorktreeMarker(
       typeof parsed.worktreeRoot !== 'string' ||
       !path.isAbsolute(parsed.worktreeRoot) ||
       typeof parsed.observedWorkingDir !== 'string' ||
-      !path.isAbsolute(parsed.observedWorkingDir)
+      !path.isAbsolute(parsed.observedWorkingDir) ||
+      typeof parsed.observedIsWorktreeRoot !== 'boolean'
     ) {
       return { status: 'unavailable' };
     }
@@ -140,6 +220,7 @@ export async function readExternalWorktreeMarker(
       status: 'ok',
       worktreeRoot: parsed.worktreeRoot,
       observedWorkingDir: parsed.observedWorkingDir,
+      observedIsWorktreeRoot: parsed.observedIsWorktreeRoot,
     };
   } catch {
     return { status: 'unavailable' };

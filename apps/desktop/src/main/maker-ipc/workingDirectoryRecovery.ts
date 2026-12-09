@@ -61,13 +61,22 @@ export function createWorkingDirectoryRecovery(io: {
   findFallback?(sessionId: string, workingDir: string): Promise<string | undefined>;
   findMissingFallback?(sessionId: string, workingDir: string): Promise<string | undefined>;
   isLinkedGitWorktree?(dir: string): Promise<boolean>;
-  resolveLinkedGitWorktreeRoot?(dir: string): Promise<string | null>;
+  resolveLinkedGitWorktreeRoot?(dir: string): Promise<
+    | { status: 'linked'; root: string; isRoot: boolean }
+    | { status: 'ordinary' }
+    | { status: 'unavailable' }
+  >;
   recordExternalWorktreeMarker?(
     sessionId: string,
     worktreeRoot: string,
     observedWorkingDir: string,
+    observedIsWorktreeRoot: boolean,
     assertWritable?: () => void,
-  ): Promise<void>;
+  ): Promise<boolean>;
+  clearExternalWorktreeMarker?(
+    sessionId: string,
+    assertWritable?: () => void,
+  ): Promise<boolean>;
   probeExternalWorktree?(sessionId: string, workingDir: string): Promise<'worktree-missing' | 'ordinary' | 'unavailable'>;
   canRecreateDirectory?(dir: string): boolean;
 } = fsp, allocateFallback?: (
@@ -84,6 +93,9 @@ export function createWorkingDirectoryRecovery(io: {
     observationDeferred?: boolean;
     wasLinkedWorktree?: boolean;
     linkedWorktreeRoot?: string;
+    linkedWorktreeIsRoot?: boolean;
+    worktreeObservationStatus?: 'linked' | 'ordinary' | 'unavailable';
+    markerSyncDone?: boolean;
   }>();
   function entryFor(sessionId: string, dir: string) {
     const entry = pending.get(sessionId);
@@ -162,8 +174,52 @@ export function createWorkingDirectoryRecovery(io: {
       workingDir: string,
       observedStat?: { isDirectory(): boolean; dev?: number },
     ): Promise<void> {
+      const syncMarker = async (
+        targetEntry: NonNullable<ReturnType<typeof pending.get>>,
+      ): Promise<void> => {
+        if (targetEntry.markerSyncDone || io.canRecreateDirectory?.(workingDir) === false) return;
+        if (
+          targetEntry.worktreeObservationStatus === 'linked' &&
+          targetEntry.linkedWorktreeRoot &&
+          io.recordExternalWorktreeMarker
+        ) {
+          const persisted = await io.recordExternalWorktreeMarker(
+            sessionId,
+            targetEntry.linkedWorktreeRoot,
+            targetEntry.workingDir,
+            targetEntry.linkedWorktreeIsRoot ?? true,
+            () => {
+              if (pending.get(sessionId) !== targetEntry || io.canRecreateDirectory?.(workingDir) === false) {
+                throw new Error('Working directory recovery admission lost');
+              }
+            },
+          ).catch(() => false);
+          if (persisted && pending.get(sessionId) === targetEntry) {
+            pending.set(sessionId, { ...targetEntry, markerSyncDone: true });
+          }
+          return;
+        }
+        if (targetEntry.worktreeObservationStatus === 'ordinary' && io.clearExternalWorktreeMarker) {
+          const cleared = await io.clearExternalWorktreeMarker(
+            sessionId,
+            () => {
+              if (pending.get(sessionId) !== targetEntry || io.canRecreateDirectory?.(workingDir) === false) {
+                throw new Error('Working directory recovery admission lost');
+              }
+            },
+          ).catch(() => false);
+          if (cleared && pending.get(sessionId) === targetEntry) {
+            pending.set(sessionId, { ...targetEntry, markerSyncDone: true });
+          }
+        }
+      };
+
       const existing = entryFor(sessionId, workingDir);
-      if (existing?.device !== undefined || existing?.fallback) return;
+      if (existing?.fallback) return;
+      if (existing?.device !== undefined) {
+        await syncMarker(existing);
+        return;
+      }
       if (existing?.observationDeferred && !observedStat) return;
       const entry = existing ?? { workingDir: path.resolve(workingDir), note: null };
       pending.set(sessionId, entry);
@@ -175,31 +231,42 @@ export function createWorkingDirectoryRecovery(io: {
         device: stat.dev,
         ...(existing?.wasLinkedWorktree ? { wasLinkedWorktree: true } : {}),
         ...(existing?.linkedWorktreeRoot ? { linkedWorktreeRoot: existing.linkedWorktreeRoot } : {}),
+        ...(existing?.linkedWorktreeIsRoot !== undefined ? { linkedWorktreeIsRoot: existing.linkedWorktreeIsRoot } : {}),
+        ...(existing?.worktreeObservationStatus ? { worktreeObservationStatus: existing.worktreeObservationStatus } : {}),
+        ...(existing?.markerSyncDone ? { markerSyncDone: true } : {}),
       };
       pending.set(sessionId, observed);
-      if (stat.isDirectory() && !observed.wasLinkedWorktree) {
-        if (io.resolveLinkedGitWorktreeRoot) {
-          const worktreeRoot = await io.resolveLinkedGitWorktreeRoot(workingDir).catch(() => null);
-          if (worktreeRoot && pending.get(sessionId) === observed) {
-            const updated = { ...observed, wasLinkedWorktree: true, linkedWorktreeRoot: worktreeRoot };
+      if (stat.isDirectory()) {
+        if (observed.worktreeObservationStatus !== undefined) {
+          await syncMarker(observed);
+        } else if (io.resolveLinkedGitWorktreeRoot) {
+          const observation = await io.resolveLinkedGitWorktreeRoot(workingDir)
+            .catch((): { status: 'unavailable' } => ({ status: 'unavailable' }));
+          if (pending.get(sessionId) !== observed) return;
+          if (observation.status === 'linked') {
+            const updated = {
+              ...observed,
+              wasLinkedWorktree: true,
+              linkedWorktreeRoot: observation.root,
+              linkedWorktreeIsRoot: observation.isRoot,
+              worktreeObservationStatus: 'linked' as const,
+            };
             pending.set(sessionId, updated);
-            if (io.recordExternalWorktreeMarker && io.canRecreateDirectory?.(workingDir) !== false) {
-              await io.recordExternalWorktreeMarker(
-                sessionId,
-                worktreeRoot,
-                observed.workingDir,
-                () => {
-                  if (pending.get(sessionId) !== updated || io.canRecreateDirectory?.(workingDir) === false) {
-                    throw new Error('Working directory recovery admission lost');
-                  }
-                },
-              ).catch(() => undefined);
-            }
+            await syncMarker(updated);
+          } else if (observation.status === 'ordinary') {
+            const updated = {
+              ...observed,
+              worktreeObservationStatus: 'ordinary' as const,
+            };
+            pending.set(sessionId, updated);
+            await syncMarker(updated);
+          } else {
+            pending.set(sessionId, { ...observed, worktreeObservationStatus: 'unavailable' as const });
           }
-        } else if (io.isLinkedGitWorktree) {
+        } else if (!observed.wasLinkedWorktree && io.isLinkedGitWorktree) {
           const linked = await io.isLinkedGitWorktree(workingDir).catch(() => false);
           if (linked && pending.get(sessionId) === observed) {
-            pending.set(sessionId, { ...observed, wasLinkedWorktree: true });
+            pending.set(sessionId, { ...observed, wasLinkedWorktree: true, linkedWorktreeIsRoot: true });
           }
         }
       }
@@ -383,7 +450,7 @@ export function createWorkingDirectoryRecovery(io: {
         }
         if (own?.wasLinkedWorktree) {
           let linkedRootSurvives = false;
-          if (own.linkedWorktreeRoot && path.resolve(workingDir) !== path.resolve(own.linkedWorktreeRoot)) {
+          if (!own.linkedWorktreeIsRoot && own.linkedWorktreeRoot) {
             stage = 'linked-worktree-root-stat';
             try {
               linkedRootSurvives = (await io.stat(own.linkedWorktreeRoot)).isDirectory();

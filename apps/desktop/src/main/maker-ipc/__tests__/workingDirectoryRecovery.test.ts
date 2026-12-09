@@ -13,6 +13,7 @@ import {
   resolveLinkedGitWorktreeRoot,
 } from '../externalWorktreeDetection';
 import {
+  clearExternalWorktreeMarker,
   externalWorktreeMarkerPath,
   readExternalWorktreeMarker,
   recordExternalWorktreeMarker,
@@ -868,8 +869,10 @@ describe('working directory conversation recovery', () => {
       stat: (dir) => fsp.stat(dir),
       mkdir,
       resolveLinkedGitWorktreeRoot: (dir) => resolveLinkedGitWorktreeRoot(dir),
-      recordExternalWorktreeMarker: (sid, wtRoot, observedDir, assertWritable) =>
-        recordExternalWorktreeMarker(sid, wtRoot, observedDir, assertWritable),
+      recordExternalWorktreeMarker: (sid, wtRoot, observedDir, isRoot, assertWritable) =>
+        recordExternalWorktreeMarker(sid, wtRoot, observedDir, isRoot, assertWritable),
+      clearExternalWorktreeMarker: (sid, assertWritable) =>
+        clearExternalWorktreeMarker(sid, assertWritable),
       probeExternalWorktree: (sessionId, dir) => probeMissingExternalWorktree(sessionId, dir, {
         readSessionMeta: async () => ({ worktreePath: null, projectDir }),
         readWorktreeMarker: (sid) => readExternalWorktreeMarker(sid),
@@ -882,6 +885,7 @@ describe('working directory conversation recovery', () => {
       status: 'ok',
       worktreeRoot: await fsp.realpath(projectDir),
       observedWorkingDir: path.resolve(workingDir),
+      observedIsWorktreeRoot: location !== 'nested',
     });
 
     if (createdCaseAliasSymlink) await fsp.rm(workingDir, { force: true });
@@ -918,8 +922,10 @@ describe('working directory conversation recovery', () => {
       mkdir,
       realpath: (dir) => fsp.realpath(dir),
       resolveLinkedGitWorktreeRoot: (dir) => resolveLinkedGitWorktreeRoot(dir),
-      recordExternalWorktreeMarker: (sid, wtRoot, observedDir, assertWritable) =>
-        recordExternalWorktreeMarker(sid, wtRoot, observedDir, assertWritable),
+      recordExternalWorktreeMarker: (sid, wtRoot, observedDir, isRoot, assertWritable) =>
+        recordExternalWorktreeMarker(sid, wtRoot, observedDir, isRoot, assertWritable),
+      clearExternalWorktreeMarker: (sid, assertWritable) =>
+        clearExternalWorktreeMarker(sid, assertWritable),
       probeExternalWorktree: (sessionId, dir) => probeMissingExternalWorktree(sessionId, dir, {
         readSessionMeta: async () => ({ worktreePath: null, projectDir }),
         readWorktreeMarker: (sid) => readExternalWorktreeMarker(sid),
@@ -973,8 +979,10 @@ describe('working directory conversation recovery', () => {
       stat: (dir) => fsp.stat(dir),
       mkdir,
       resolveLinkedGitWorktreeRoot: (dir) => resolveLinkedGitWorktreeRoot(dir),
-      recordExternalWorktreeMarker: (sid, wtRoot, observedDir, assertWritable) =>
-        recordExternalWorktreeMarker(sid, wtRoot, observedDir, assertWritable),
+      recordExternalWorktreeMarker: (sid, wtRoot, observedDir, isRoot, assertWritable) =>
+        recordExternalWorktreeMarker(sid, wtRoot, observedDir, isRoot, assertWritable),
+      clearExternalWorktreeMarker: (sid, assertWritable) =>
+        clearExternalWorktreeMarker(sid, assertWritable),
       probeExternalWorktree: (sessionId, dir) => probeMissingExternalWorktree(sessionId, dir, {
         readSessionMeta: async () => ({ worktreePath: null, projectDir: worktreeRoot }),
         readWorktreeMarker: (sid) => readExternalWorktreeMarker(sid),
@@ -1022,6 +1030,7 @@ describe('working directory conversation recovery', () => {
         status: 'ok',
         worktreeRoot: path.join(realParent, 'Project'),
         observedWorkingDir: missingUpper,
+        observedIsWorktreeRoot: true,
       }),
     })).toBe('ordinary');
 
@@ -1034,6 +1043,7 @@ describe('working directory conversation recovery', () => {
           status: 'ok',
           worktreeRoot: missingUpperRoot,
           observedWorkingDir: path.join(parent, 'ABSENT-LOWER'),
+          observedIsWorktreeRoot: true,
         }),
       })).toBe('ordinary');
     }
@@ -1069,20 +1079,21 @@ describe('working directory conversation recovery', () => {
 
     const realWorktree = await fsp.realpath(worktree);
     let checks = 0;
-    await recordExternalWorktreeMarker('rejected-rename', realWorktree, worktree, () => {
+    expect(await recordExternalWorktreeMarker('rejected-rename', realWorktree, worktree, true, () => {
       checks += 1;
       if (checks >= 3) throw new Error('hold activated before rename');
-    });
+    })).toBe(false);
     expect(await readExternalWorktreeMarker('rejected-rename')).toEqual({ status: 'missing' });
     const markerDir = path.dirname(externalWorktreeMarkerPath('rejected-rename'));
     const leftovers = await fsp.readdir(markerDir).catch(() => []);
     expect(leftovers).toEqual([]);
 
-    await recordExternalWorktreeMarker('owner-session', realWorktree, worktree);
+    expect(await recordExternalWorktreeMarker('owner-session', realWorktree, worktree, true)).toBe(true);
     expect(await readExternalWorktreeMarker('owner-session')).toEqual({
       status: 'ok',
       worktreeRoot: realWorktree,
       observedWorkingDir: path.resolve(worktree),
+      observedIsWorktreeRoot: true,
     });
 
     activeOwner = 'owner-b';
@@ -1102,6 +1113,7 @@ describe('working directory conversation recovery', () => {
       sessionId: 'wrong-session',
       worktreeRoot: realWorktree,
       observedWorkingDir: path.resolve(worktree),
+      observedIsWorktreeRoot: true,
     }));
     expect(await readExternalWorktreeMarker('corrupt-session')).toEqual({ status: 'unavailable' });
 
@@ -1110,8 +1122,377 @@ describe('working directory conversation recovery', () => {
       sessionId: 'corrupt-session',
       worktreeRoot: 'relative/path',
       observedWorkingDir: path.resolve(worktree),
+      observedIsWorktreeRoot: true,
     }));
     expect(await readExternalWorktreeMarker('corrupt-session')).toEqual({ status: 'unavailable' });
+
+    await fsp.writeFile(corruptPath, JSON.stringify({
+      version: 1,
+      sessionId: 'corrupt-session',
+      worktreeRoot: realWorktree,
+      observedWorkingDir: path.resolve(worktree),
+    }));
+    expect(await readExternalWorktreeMarker('corrupt-session')).toEqual({ status: 'unavailable' });
+  });
+
+  it('retries marker persistence on subsequent observe after hold release or transient write failure without re-probing', async () => {
+    const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'cindy-marker-retry-'));
+    roots.push(root);
+    const userDataDir = path.join(root, 'user-data');
+    configureUserDataDir(userDataDir);
+    configureOwnerContext({
+      read: () => ({ dataOwnerId: 'owner-retry', generation: 1, boundaryPending: false }),
+      fallbackBaseDir: () => path.join(userDataDir, 'no-owner'),
+    });
+    const gitDir = path.join(root, 'repo', '.git', 'worktrees', 'retry-wt');
+    const worktree = path.join(root, 'separate', 'retry-wt');
+    const transientWorktree = path.join(root, 'separate', 'transient-wt');
+    const fallback = path.join(root, 'fallback');
+    await Promise.all([
+      fsp.mkdir(gitDir, { recursive: true }),
+      fsp.mkdir(worktree, { recursive: true }),
+      fsp.mkdir(transientWorktree, { recursive: true }),
+    ]);
+    await fsp.writeFile(path.join(worktree, '.git'), `gitdir: ${gitDir}\n`);
+    await fsp.writeFile(path.join(transientWorktree, '.git'), `gitdir: ${gitDir}\n`);
+
+    let held = true;
+    const statSpy = vi.fn((dir: string) => fsp.stat(dir));
+    const resolveSpy = vi.fn((dir: string) => resolveLinkedGitWorktreeRoot(dir));
+    const recordSpy = vi.fn((sid: string, wtRoot: string, observedDir: string, isRoot: boolean, assertWritable?: () => void) =>
+      recordExternalWorktreeMarker(sid, wtRoot, observedDir, isRoot, assertWritable),
+    );
+    const makeRecovery = () => createWorkingDirectoryRecovery({
+      stat: statSpy,
+      mkdir: vi.fn((dir: string, opts: { recursive: true }) => fsp.mkdir(dir, opts)),
+      resolveLinkedGitWorktreeRoot: resolveSpy,
+      recordExternalWorktreeMarker: recordSpy,
+      clearExternalWorktreeMarker: (sid, assertWritable) => clearExternalWorktreeMarker(sid, assertWritable),
+      probeExternalWorktree: (sid, dir) => probeMissingExternalWorktree(sid, dir, {
+        readSessionMeta: async () => ({ worktreePath: null, projectDir: dir }),
+        readWorktreeMarker: (id) => readExternalWorktreeMarker(id),
+      }),
+      canRecreateDirectory: () => !held,
+    }, vi.fn(async () => fallback));
+
+    const beforeRestart = makeRecovery();
+    await beforeRestart.observe('held-retry', worktree);
+    expect(recordSpy).not.toHaveBeenCalled();
+    expect(await readExternalWorktreeMarker('held-retry')).toEqual({ status: 'missing' });
+    expect(statSpy).toHaveBeenCalledTimes(1);
+    expect(resolveSpy).toHaveBeenCalledTimes(1);
+
+    held = false;
+    await beforeRestart.observe('held-retry', worktree);
+    expect(statSpy).toHaveBeenCalledTimes(1);
+    expect(resolveSpy).toHaveBeenCalledTimes(1);
+    expect(recordSpy).toHaveBeenCalledTimes(1);
+    expect(await readExternalWorktreeMarker('held-retry')).toEqual({
+      status: 'ok',
+      worktreeRoot: await fsp.realpath(worktree),
+      observedWorkingDir: path.resolve(worktree),
+      observedIsWorktreeRoot: true,
+    });
+
+    await beforeRestart.observe('held-retry', worktree);
+    expect(recordSpy).toHaveBeenCalledTimes(1);
+
+    await fsp.rm(worktree, { recursive: true, force: true });
+    const mkdirAfter = vi.fn((dir: string, opts: { recursive: true }) => fsp.mkdir(dir, opts));
+    const allocateAfter = vi.fn(async () => fallback);
+    const afterRestart = createWorkingDirectoryRecovery({
+      stat: (dir) => fsp.stat(dir),
+      mkdir: mkdirAfter,
+      probeExternalWorktree: (sid, dir) => probeMissingExternalWorktree(sid, dir, {
+        readSessionMeta: async () => ({ worktreePath: null, projectDir: worktree }),
+        readWorktreeMarker: (id) => readExternalWorktreeMarker(id),
+      }),
+    }, allocateAfter);
+    expect(await afterRestart.recover('held-retry', worktree)).toBe(true);
+    expect(mkdirAfter).not.toHaveBeenCalled();
+    expect(allocateAfter).toHaveBeenCalledWith('held-retry', worktree, 'missing-directory', expect.any(Function));
+    await expect(fsp.stat(worktree)).rejects.toMatchObject({ code: 'ENOENT' });
+
+    let failOnce = true;
+    const transientStat = vi.fn((dir: string) => fsp.stat(dir));
+    const transientResolve = vi.fn((dir: string) => resolveLinkedGitWorktreeRoot(dir));
+    const transientRecord = vi.fn(async (sid: string, wtRoot: string, observedDir: string, isRoot: boolean, assertWritable?: () => void) => {
+      if (failOnce) {
+        failOnce = false;
+        return false;
+      }
+      return recordExternalWorktreeMarker(sid, wtRoot, observedDir, isRoot, assertWritable);
+    });
+    const transientRecovery = createWorkingDirectoryRecovery({
+      stat: transientStat,
+      mkdir: vi.fn(),
+      resolveLinkedGitWorktreeRoot: transientResolve,
+      recordExternalWorktreeMarker: transientRecord,
+    });
+    await transientRecovery.observe('transient-retry', transientWorktree);
+    expect(transientRecord).toHaveBeenCalledTimes(1);
+    expect(await readExternalWorktreeMarker('transient-retry')).toEqual({ status: 'missing' });
+
+    await transientRecovery.observe('transient-retry', transientWorktree);
+    expect(transientStat).toHaveBeenCalledTimes(1);
+    expect(transientResolve).toHaveBeenCalledTimes(1);
+    expect(transientRecord).toHaveBeenCalledTimes(2);
+    expect(await readExternalWorktreeMarker('transient-retry')).toEqual({
+      status: 'ok',
+      worktreeRoot: await fsp.realpath(transientWorktree),
+      observedWorkingDir: path.resolve(transientWorktree),
+      observedIsWorktreeRoot: true,
+    });
+  });
+
+  it('falls back when a symlink pointing directly to a surviving worktree root is deleted, while recreating deleted real subdirectories under it', async () => {
+    const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'cindy-symlink-root-removed-'));
+    roots.push(root);
+    const userDataDir = path.join(root, 'user-data');
+    configureUserDataDir(userDataDir);
+    configureOwnerContext({
+      read: () => ({ dataOwnerId: 'owner-symlink-root', generation: 1, boundaryPending: false }),
+      fallbackBaseDir: () => path.join(userDataDir, 'no-owner'),
+    });
+    const gitDir = path.join(root, 'repo', '.git', 'worktrees', 'phys-wt');
+    const physicalWt = path.join(root, 'physical', 'wt');
+    const physicalSub = path.join(physicalWt, 'sub');
+    const aliasDir = path.join(root, 'projects', 'alias');
+    const aliasSub = path.join(aliasDir, 'sub');
+    const fallbackRoot = path.join(root, 'fallback-root');
+    const fallbackRestart = path.join(root, 'fallback-restart');
+    await Promise.all([
+      fsp.mkdir(gitDir, { recursive: true }),
+      fsp.mkdir(physicalSub, { recursive: true }),
+      fsp.mkdir(path.dirname(aliasDir), { recursive: true }),
+    ]);
+    await fsp.writeFile(path.join(physicalWt, '.git'), `gitdir: ${gitDir}\n`);
+    await fsp.symlink(physicalWt, aliasDir, process.platform === 'win32' ? 'junction' : 'dir');
+
+    const mkdirSub = vi.fn((dir: string, opts: { recursive: true }) => fsp.mkdir(dir, opts));
+    const allocateSub = vi.fn(async () => path.join(root, 'unexpected-sub-fallback'));
+    const makeSubRecovery = () => createWorkingDirectoryRecovery({
+      stat: (dir) => fsp.stat(dir),
+      mkdir: mkdirSub,
+      resolveLinkedGitWorktreeRoot: (dir) => resolveLinkedGitWorktreeRoot(dir),
+      recordExternalWorktreeMarker: (sid, wtRoot, observedDir, isRoot, assertWritable) =>
+        recordExternalWorktreeMarker(sid, wtRoot, observedDir, isRoot, assertWritable),
+      clearExternalWorktreeMarker: (sid, assertWritable) => clearExternalWorktreeMarker(sid, assertWritable),
+      probeExternalWorktree: (sid, dir) => probeMissingExternalWorktree(sid, dir, {
+        readSessionMeta: async () => ({ worktreePath: null, projectDir: aliasDir }),
+        readWorktreeMarker: (id) => readExternalWorktreeMarker(id),
+      }),
+    }, allocateSub);
+
+    const subInProcess = makeSubRecovery();
+    await subInProcess.observe('alias-sub-session', aliasSub);
+    expect(await readExternalWorktreeMarker('alias-sub-session')).toEqual({
+      status: 'ok',
+      worktreeRoot: await fsp.realpath(physicalWt),
+      observedWorkingDir: path.resolve(aliasSub),
+      observedIsWorktreeRoot: false,
+    });
+    await fsp.rm(physicalSub, { recursive: true, force: true });
+    expect(await subInProcess.recover('alias-sub-session', aliasSub)).toBe(true);
+    expect(allocateSub).not.toHaveBeenCalled();
+    expect((await fsp.stat(aliasSub)).isDirectory()).toBe(true);
+
+    await fsp.rm(physicalSub, { recursive: true, force: true });
+    const subAfterRestart = makeSubRecovery();
+    expect(await subAfterRestart.recover('alias-sub-session', aliasSub)).toBe(true);
+    expect(allocateSub).not.toHaveBeenCalled();
+    expect((await fsp.stat(aliasSub)).isDirectory()).toBe(true);
+
+    const mkdirRoot = vi.fn((dir: string, opts: { recursive: true }) => fsp.mkdir(dir, opts));
+    const allocateRootInProcess = vi.fn(async () => fallbackRoot);
+    const rootInProcess = createWorkingDirectoryRecovery({
+      stat: (dir) => fsp.stat(dir),
+      mkdir: mkdirRoot,
+      resolveLinkedGitWorktreeRoot: (dir) => resolveLinkedGitWorktreeRoot(dir),
+      recordExternalWorktreeMarker: (sid, wtRoot, observedDir, isRoot, assertWritable) =>
+        recordExternalWorktreeMarker(sid, wtRoot, observedDir, isRoot, assertWritable),
+      clearExternalWorktreeMarker: (sid, assertWritable) => clearExternalWorktreeMarker(sid, assertWritable),
+      probeExternalWorktree: (sid, dir) => probeMissingExternalWorktree(sid, dir, {
+        readSessionMeta: async () => ({ worktreePath: null, projectDir: aliasDir }),
+        readWorktreeMarker: (id) => readExternalWorktreeMarker(id),
+      }),
+    }, allocateRootInProcess);
+
+    await rootInProcess.observe('alias-root-session', aliasDir);
+    expect(await readExternalWorktreeMarker('alias-root-session')).toEqual({
+      status: 'ok',
+      worktreeRoot: await fsp.realpath(physicalWt),
+      observedWorkingDir: path.resolve(aliasDir),
+      observedIsWorktreeRoot: true,
+    });
+
+    await fsp.unlink(aliasDir);
+    expect((await fsp.stat(physicalWt)).isDirectory()).toBe(true);
+
+    expect(await rootInProcess.recover('alias-root-session', aliasDir)).toBe(true);
+    expect(mkdirRoot).not.toHaveBeenCalled();
+    expect(allocateRootInProcess).toHaveBeenCalledWith('alias-root-session', aliasDir, 'missing-directory', expect.any(Function));
+    expect(rootInProcess.resolve('alias-root-session', aliasDir)).toBe(fallbackRoot);
+    await expect(fsp.lstat(aliasDir)).rejects.toMatchObject({ code: 'ENOENT' });
+
+    const allocateRootAfterRestart = vi.fn(async () => fallbackRestart);
+    const rootAfterRestart = createWorkingDirectoryRecovery({
+      stat: (dir) => fsp.stat(dir),
+      mkdir: mkdirRoot,
+      probeExternalWorktree: (sid, dir) => probeMissingExternalWorktree(sid, dir, {
+        readSessionMeta: async () => ({ worktreePath: null, projectDir: aliasDir }),
+        readWorktreeMarker: (id) => readExternalWorktreeMarker(id),
+      }),
+    }, allocateRootAfterRestart);
+    expect(await rootAfterRestart.recover('alias-root-session', aliasDir)).toBe(true);
+    expect(mkdirRoot).not.toHaveBeenCalled();
+    expect(allocateRootAfterRestart).toHaveBeenCalledWith('alias-root-session', aliasDir, 'missing-directory', expect.any(Function));
+    expect(rootAfterRestart.resolve('alias-root-session', aliasDir)).toBe(fallbackRestart);
+    await expect(fsp.lstat(aliasDir)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('clears stale worktree markers once replaced by an ordinary main repo and preserves markers on unavailable observation', async () => {
+    const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'cindy-marker-clear-ordinary-'));
+    roots.push(root);
+    const userDataDir = path.join(root, 'user-data');
+    configureUserDataDir(userDataDir);
+    configureOwnerContext({
+      read: () => ({ dataOwnerId: 'owner-clear-ordinary', generation: 1, boundaryPending: false }),
+      fallbackBaseDir: () => path.join(userDataDir, 'no-owner'),
+    });
+    const gitDir = path.join(root, 'repo', '.git', 'worktrees', 'slot');
+    const projectDir = path.join(root, 'workspace', 'my-app');
+    const similarSibling = path.join(root, 'workspace', 'my-app-backup');
+    const fallback = path.join(root, 'fallback');
+    await Promise.all([
+      fsp.mkdir(gitDir, { recursive: true }),
+      fsp.mkdir(projectDir, { recursive: true }),
+      fsp.mkdir(similarSibling, { recursive: true }),
+    ]);
+    await fsp.writeFile(path.join(projectDir, '.git'), `gitdir: ${gitDir}\n`);
+
+    const makeRecovery = (overrides?: {
+      resolve?: typeof resolveLinkedGitWorktreeRoot;
+      canRecreate?: () => boolean;
+      mkdir?: (dir: string, opts: { recursive: true }) => Promise<unknown>;
+      allocate?: () => Promise<string>;
+    }) => createWorkingDirectoryRecovery({
+      stat: (dir) => fsp.stat(dir),
+      mkdir: overrides?.mkdir ?? ((dir, opts) => fsp.mkdir(dir, opts)),
+      realpath: (dir) => fsp.realpath(dir),
+      resolveLinkedGitWorktreeRoot: overrides?.resolve ?? ((dir) => resolveLinkedGitWorktreeRoot(dir)),
+      recordExternalWorktreeMarker: (sid, wtRoot, observedDir, isRoot, assertWritable) =>
+        recordExternalWorktreeMarker(sid, wtRoot, observedDir, isRoot, assertWritable),
+      clearExternalWorktreeMarker: (sid, assertWritable) => clearExternalWorktreeMarker(sid, assertWritable),
+      probeExternalWorktree: (sid, dir) => probeMissingExternalWorktree(sid, dir, {
+        readSessionMeta: async () => ({ worktreePath: null, projectDir }),
+        readWorktreeMarker: (id) => readExternalWorktreeMarker(id),
+      }),
+      canRecreateDirectory: overrides?.canRecreate,
+    }, overrides?.allocate ?? (async () => fallback));
+
+    const first = makeRecovery();
+    await first.observe('replaced-session', projectDir);
+    const savedMarker = await readExternalWorktreeMarker('replaced-session');
+    expect(savedMarker).toEqual({
+      status: 'ok',
+      worktreeRoot: await fsp.realpath(projectDir),
+      observedWorkingDir: path.resolve(projectDir),
+      observedIsWorktreeRoot: true,
+    });
+
+    await fsp.rm(projectDir, { recursive: true, force: true });
+    await fsp.mkdir(path.join(projectDir, '.git'), { recursive: true });
+
+    const unavailableObserver = makeRecovery({
+      resolve: async () => ({ status: 'unavailable' }),
+    });
+    await unavailableObserver.observe('replaced-session', projectDir);
+    expect(await readExternalWorktreeMarker('replaced-session')).toEqual(savedMarker);
+
+    let blocked = true;
+    const secondAfterRestart = makeRecovery({ canRecreate: () => !blocked });
+    await secondAfterRestart.observe('replaced-session', projectDir);
+    expect(await readExternalWorktreeMarker('replaced-session')).toEqual(savedMarker);
+
+    blocked = false;
+    await secondAfterRestart.observe('replaced-session', projectDir);
+    expect(await readExternalWorktreeMarker('replaced-session')).toEqual({ status: 'missing' });
+
+    await fsp.rm(projectDir, { recursive: true, force: true });
+    const mkdirSpy = vi.fn((dir: string, opts: { recursive: true }) => fsp.mkdir(dir, opts));
+    const allocateSpy = vi.fn(async () => fallback);
+    const thirdAfterRestart = makeRecovery({ mkdir: mkdirSpy, allocate: allocateSpy });
+    expect(await thirdAfterRestart.recover('replaced-session', projectDir, async () => similarSibling)).toBe(true);
+    expect(mkdirSpy).toHaveBeenCalledWith(projectDir, { recursive: true }, expect.any(Function));
+    expect(allocateSpy).not.toHaveBeenCalled();
+    expect((await fsp.stat(projectDir)).isDirectory()).toBe(true);
+    const note = thirdAfterRestart.peek('replaced-session') ?? '';
+    expect(note).toContain('A similarly named filesystem entry exists at');
+    expect(note).toContain(JSON.stringify(similarSibling));
+  });
+
+  it('bounds stalled marker writes by timeout, prevents late rename, cleans up temp files, and allows subsequent retry', async () => {
+    const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'cindy-marker-timeout-'));
+    roots.push(root);
+    const userDataDir = path.join(root, 'user-data');
+    configureUserDataDir(userDataDir);
+    configureOwnerContext({
+      read: () => ({ dataOwnerId: 'owner-timeout', generation: 1, boundaryPending: false }),
+      fallbackBaseDir: () => path.join(userDataDir, 'no-owner'),
+    });
+    const gitDir = path.join(root, 'repo', '.git', 'worktrees', 'timeout-wt');
+    const worktree = path.join(root, 'timeout-wt');
+    await Promise.all([
+      fsp.mkdir(gitDir, { recursive: true }),
+      fsp.mkdir(worktree, { recursive: true }),
+    ]);
+    await fsp.writeFile(path.join(worktree, '.git'), `gitdir: ${gitDir}\n`);
+
+    let releaseWrite!: () => void;
+    let stallActive = true;
+    const realWriteFile = fsp.writeFile.bind(fsp);
+    const writeSpy = vi.spyOn(fsp, 'writeFile').mockImplementation((async (filePath, data, options) => {
+      await realWriteFile(filePath, data, options);
+      if (stallActive && typeof filePath === 'string' && filePath.includes('worktree-markers') && filePath.endsWith('.tmp')) {
+        stallActive = false;
+        await new Promise<void>((resolve) => {
+          releaseWrite = resolve;
+        });
+      }
+    }) as typeof fsp.writeFile);
+
+    try {
+      const recovery = createWorkingDirectoryRecovery({
+        stat: (dir) => fsp.stat(dir),
+        mkdir: vi.fn(),
+        resolveLinkedGitWorktreeRoot: (dir) => resolveLinkedGitWorktreeRoot(dir),
+        recordExternalWorktreeMarker: (sid, wtRoot, observedDir, isRoot, assertWritable) =>
+          recordExternalWorktreeMarker(sid, wtRoot, observedDir, isRoot, assertWritable, 40),
+      });
+
+      await recovery.observe('stalled-marker', worktree);
+      expect(await readExternalWorktreeMarker('stalled-marker')).toEqual({ status: 'missing' });
+      expect(releaseWrite).toBeTypeOf('function');
+
+      const markerDir = path.dirname(externalWorktreeMarkerPath('stalled-marker'));
+      releaseWrite();
+      await vi.waitFor(async () => {
+        expect(await fsp.readdir(markerDir)).toEqual([]);
+      });
+      expect(await readExternalWorktreeMarker('stalled-marker')).toEqual({ status: 'missing' });
+
+      writeSpy.mockRestore();
+      await recovery.observe('stalled-marker', worktree);
+      expect(await readExternalWorktreeMarker('stalled-marker')).toEqual({
+        status: 'ok',
+        worktreeRoot: await fsp.realpath(worktree),
+        observedWorkingDir: path.resolve(worktree),
+        observedIsWorktreeRoot: true,
+      });
+    } finally {
+      writeSpy.mockRestore();
+    }
   });
 
   it('resolves linked git worktree root across nested subdirectories while stopping at normal repos, submodules, and depth 16', async () => {
@@ -1131,17 +1512,20 @@ describe('working directory conversation recovery', () => {
     await fsp.writeFile(path.join(outerWt, 'embedded-sub', '.git'), 'gitdir: ../../.git/modules/embedded-sub\n');
 
     const realOuterWt = await fsp.realpath(outerWt);
-    expect(await resolveLinkedGitWorktreeRoot(outerWt)).toBe(realOuterWt);
-    expect(await resolveLinkedGitWorktreeRoot(nestedChild)).toBe(realOuterWt);
-    expect(await resolveLinkedGitWorktreeRoot(nestedMainRepoChild)).toBeNull();
-    expect(await resolveLinkedGitWorktreeRoot(nestedSubmoduleChild)).toBeNull();
+    expect(await resolveLinkedGitWorktreeRoot(outerWt)).toEqual({ status: 'linked', root: realOuterWt, isRoot: true });
+    expect(await resolveLinkedGitWorktreeRoot(nestedChild)).toEqual({ status: 'linked', root: realOuterWt, isRoot: false });
+    expect(await resolveLinkedGitWorktreeRoot(nestedMainRepoChild)).toEqual({ status: 'ordinary' });
+    expect(await resolveLinkedGitWorktreeRoot(nestedSubmoduleChild)).toEqual({ status: 'ordinary' });
 
     const segments = Array.from({ length: 16 }, (_, idx) => `d${idx + 1}`);
     const tooDeep = path.join(outerWt, ...segments);
     const atLimit = path.join(outerWt, ...segments.slice(0, 15));
     await fsp.mkdir(tooDeep, { recursive: true });
-    expect(await resolveLinkedGitWorktreeRoot(atLimit)).toBe(realOuterWt);
-    expect(await resolveLinkedGitWorktreeRoot(tooDeep)).toBeNull();
+    expect(await resolveLinkedGitWorktreeRoot(atLimit)).toEqual({ status: 'linked', root: realOuterWt, isRoot: false });
+    expect(await resolveLinkedGitWorktreeRoot(tooDeep)).toEqual({ status: 'ordinary' });
+    expect(await resolveLinkedGitWorktreeRoot(outerWt, {
+      runBounded: async () => { throw Object.assign(new Error('timeout'), { code: 'WORKDIR_PROBE_TIMEOUT' }); },
+    })).toEqual({ status: 'unavailable' });
   });
 
   it('detects a missing external worktree accessed through a symlinked parent alias without creating an empty directory', async () => {

@@ -10,7 +10,7 @@ import { isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessio
 import { ownerScopedPath } from '../../../desktop/src/main/ownerContext.ts';
 import { createWorkingDirectoryPreflight } from '../../../desktop/src/main/maker-ipc/workingDirectoryPreflight.ts';
 import {
-  allocateDialogueRecoveryWorkspace, findDialogueRecoveryWorkspace,
+  allocateDialogueRecoveryWorkspace, clearExternalWorktreeMarker, findDialogueRecoveryWorkspace,
   findMissingDirectoryRecoveryWorkspace, readExternalWorktreeMarker,
   recordExternalWorktreeMarker, requiredDialogueRecoveryRoot,
 } from '../../../desktop/src/main/maker-ipc/dialogueRecoveryWorkspace.ts';
@@ -85,8 +85,13 @@ export function createHostWorkingDirectory(deps: {
     findMissingFallback: findMissingDirectoryRecoveryWorkspace,
     isLinkedGitWorktree: undefined,
     resolveLinkedGitWorktreeRoot: (dir) => resolveLinkedGitWorktreeRoot(dir),
-    recordExternalWorktreeMarker: (sessionId, worktreeRoot, observedWorkingDir, assertWritable) =>
-      recordExternalWorktreeMarker(sessionId, worktreeRoot, observedWorkingDir, () => {
+    recordExternalWorktreeMarker: (sessionId, worktreeRoot, observedWorkingDir, observedIsWorktreeRoot, assertWritable) =>
+      recordExternalWorktreeMarker(sessionId, worktreeRoot, observedWorkingDir, observedIsWorktreeRoot, () => {
+        assertWritable?.();
+        if (!canWriteNow()) throw new Error('Working directory recovery admission lost');
+      }),
+    clearExternalWorktreeMarker: (sessionId, assertWritable) =>
+      clearExternalWorktreeMarker(sessionId, () => {
         assertWritable?.();
         if (!canWriteNow()) throw new Error('Working directory recovery admission lost');
       }),
