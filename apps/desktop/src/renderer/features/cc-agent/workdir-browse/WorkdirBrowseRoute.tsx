@@ -21,7 +21,9 @@ import {
   loadActiveBoundSchedules,
 } from '@/features/scheduler/lib/archiveScheduleWarning';
 import * as sessionService from '@/lib/sessionService';
-import { getDraft, getFastModeForModel } from '@/state/newMakerDraft';
+import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { rememberCreatedTaskWorkspace } from '@/state/lastCreatedTaskWorkspace';
+import { resolveDirectLocalSessionDefaults } from '../lib/directLocalSessionDefaults';
 import { isAgentIslandSupported } from '@/hooks/useAgentIslandSettings';
 import { resolveAgentIslandVisibleSessionIdForWorkdirBrowseRail } from '@/lib/agentIslandVisibleSessionRoute';
 import type { AgentKind } from '@/lib/ccAgent.types';
@@ -218,13 +220,16 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
     if (!browsableWorkdir) return;
     if (deviceId) return;
     try {
-      const prefs = getDraft().lastByVendor[agentKind];
+      const defaults = resolveDirectLocalSessionDefaults(agentKind, {
+        remoteHostId: remoteHostId ?? null,
+      });
       const newSession = await sessionsHook.createSession({
         agentKind,
-        model: prefs.model,
-        effort: prefs.effort,
-        permissionMode: prefs.permissionMode,
-        fastMode: getFastModeForModel(prefs.model),
+        model: defaults.model,
+        effort: defaults.effort,
+        permissionMode: defaults.permissionMode,
+        fastMode: defaults.fastMode,
+        providerId: defaults.providerId,
         workingDir: browsableWorkdir,
         remoteHostId: remoteHostId ?? undefined,
       });
@@ -232,6 +237,12 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
         log.warn('createSession returned null in doc mode');
         return;
       }
+      rememberCreatedTaskWorkspace(getDataOwnerGeneration().dataOwnerId, {
+        deviceId: null,
+        deviceName: null,
+        remoteHostId: remoteHostId ?? null,
+        workingDir: browsableWorkdir,
+      });
       const search = searchParams.toString();
       navigate(`/cc-agent/files/${newSession.id}${search ? `?${search}` : ''}`, { replace: true });
     } catch (err) {

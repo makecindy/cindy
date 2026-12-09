@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createInstance, type TFunction } from 'i18next';
-import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
+import { NEW_MAKER_DRAFT_KEY, remoteNewMakerDraftKey } from '@/features/cc-agent/newMakerDraftKeys';
 import zhCN from '@/i18n/locales/zh-CN/common.json';
 import {
   clearDraft,
@@ -58,6 +58,7 @@ describe('openAutomationAiResolve', () => {
 
   afterEach(() => {
     clearDraft(NEW_MAKER_DRAFT_KEY);
+    clearDraft(remoteNewMakerDraftKey('remote-dev-1'));
   });
 
   const sampleFailure: AutomationFailureContext = {
@@ -77,7 +78,16 @@ describe('openAutomationAiResolve', () => {
       navigate,
     });
     expect(opened).toBe(true);
-    expect(navigate).toHaveBeenCalledWith('/cc-agent/new');
+    expect(navigate).toHaveBeenCalledWith('/cc-agent/new', {
+      state: expect.objectContaining({
+        workspacePrompt: 'dialogue',
+        workspaceTargetRequest: expect.objectContaining({
+          deviceId: null,
+          workingDir: null,
+          explicitNoProject: true,
+        }),
+      }),
+    });
 
     const draft = getDraft(NEW_MAKER_DRAFT_KEY);
     const json = JSON.stringify(draft?.text);
@@ -114,7 +124,42 @@ describe('openAutomationAiResolve', () => {
     const json = JSON.stringify(getDraft(NEW_MAKER_DRAFT_KEY)?.text);
     expect(json).toContain('Keep my existing notes');
     expect(json).toContain('PR #9838');
-    expect(navigate).toHaveBeenCalledWith('/cc-agent/new');
+    expect(navigate).toHaveBeenCalledWith('/cc-agent/new', {
+      state: expect.objectContaining({
+        workspacePrompt: 'dialogue',
+        workspaceTargetRequest: expect.objectContaining({
+          deviceId: null,
+          workingDir: null,
+          explicitNoProject: true,
+          preserveWorkspaceIfSameDevice: true,
+        }),
+      }),
+    });
+  });
+
+  it('routes remote automation failure resolution to the failing device in dialogue mode', () => {
+    const navigate = vi.fn();
+    const opened = openAutomationAiResolve({
+      failures: [{ ...sampleFailure, deviceId: 'remote-dev-1', deviceName: 'Remote Box' }],
+      t: fakeT,
+      locale: 'zh-CN',
+      navigate,
+    });
+    expect(opened).toBe(true);
+    const remoteDraft = getDraft(remoteNewMakerDraftKey('remote-dev-1'));
+    expect(JSON.stringify(remoteDraft?.text)).toContain('PR #9838');
+    expect(getDraft(NEW_MAKER_DRAFT_KEY)).toBeUndefined();
+    expect(navigate).toHaveBeenCalledWith('/cc-agent/new', {
+      state: expect.objectContaining({
+        workspacePrompt: 'dialogue',
+        workspaceTargetRequest: expect.objectContaining({
+          deviceId: 'remote-dev-1',
+          deviceName: 'Remote Box',
+          workingDir: null,
+          explicitNoProject: true,
+        }),
+      }),
+    });
   });
 
   it('returns false and skips navigation when no failures are provided', () => {

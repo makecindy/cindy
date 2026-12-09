@@ -1391,3 +1391,62 @@ describe('resolveDraftFastProviderId', () => {
     ).toBeNull();
   });
 });
+
+describe('xAI Grok fallback-only default policy', () => {
+  const xaiSub = {
+    ...provider(
+      'xai',
+      true,
+      {
+        'claude-code': [
+          model('grok-4.6', { sortOrder: 2 }),
+          model('grok-4.7', { sortOrder: 1 }),
+        ],
+        codex: [
+          model('grok-4.6', { sortOrder: 2 }),
+          model('grok-4.7', { sortOrder: 1 }),
+        ],
+        pi: [
+          model('grok-4.6', { sortOrder: 2 }),
+          model('grok-4.7', { sortOrder: 1 }),
+        ],
+      },
+      'subscription',
+    ),
+    auth: { method: 'oauth', native: 'xai' },
+  } as unknown as ProviderView;
+  const gateway = provider(
+    'xd',
+    true,
+    {
+      'claude-code': [model('claude-sonnet-4-6', { sortOrder: 1 })],
+      codex: [model('gpt-5.4', { sortOrder: 1 })],
+      pi: [model('auto', { sortOrder: 1 })],
+    },
+    'managed',
+  );
+  const customApi = provider(
+    'custom-api',
+    true,
+    {
+      'claude-code': [model('custom-claude', { sortOrder: 1 })],
+    },
+    'api',
+  );
+
+  it('never picks xAI Grok automatically when Cindy Gateway or another provider is connected', () => {
+    for (const agent of ['claude-code', 'codex', 'pi'] as const) {
+      const picked = pickConnectedModelForAgent([xaiSub, gateway], agent, 'nonexistent-model');
+      expect(picked?.providerId).toBe('xd');
+      expect(picked?.model).not.toContain('grok');
+    }
+
+    const withApi = pickConnectedModelForAgent([xaiSub, customApi], 'claude-code', 'nonexistent-model');
+    expect(withApi).toEqual({ providerId: 'custom-api', model: 'custom-claude' });
+  });
+
+  it('falls back to xAI using catalog sortOrder only when no other provider has selectable models', () => {
+    const sole = pickConnectedModelForAgent([xaiSub], 'claude-code', 'nonexistent-model');
+    expect(sole).toEqual({ providerId: 'xai', model: 'grok-4.7' });
+  });
+});

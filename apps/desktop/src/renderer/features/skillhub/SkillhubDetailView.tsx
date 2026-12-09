@@ -27,7 +27,8 @@ import { toast } from '@/lib/toast';
 import { useAuth } from '@/contexts/AuthContext';
 import { getDataOwnerGeneration, isDataOwnerIdCurrent } from '@/contexts/dataOwnerGeneration';
 import { cn } from '@/lib/utils';
-import { getDraft, getFastModeForModel } from '@/state/newMakerDraft';
+import { rememberCreatedTaskWorkspace } from '@/state/lastCreatedTaskWorkspace';
+import { resolveDirectLocalSessionDefaults } from '@/features/cc-agent/lib/directLocalSessionDefaults';
 import { useMetaColumnResize } from './hooks/useMetaColumnResize';
 import { invalidateHash, useSkillFolderHash } from './hooks/useSkillFolderHash';
 import { useSkillPublishComparison } from './hooks/useSkillPublishComparison';
@@ -1439,20 +1440,27 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
         return;
       }
 
-      const prefs = getDraft().lastByVendor[agentKind];
+      const defaults = resolveDirectLocalSessionDefaults(agentKind);
       const newSession = await createSession({
         agentKind,
         workingDir: entry.absolutePath,
         workspaceKind: 'project',
-        model: prefs.model,
-        effort: prefs.effort,
-        permissionMode: prefs.permissionMode,
-        fastMode: getFastModeForModel(prefs.model),
+        model: defaults.model,
+        effort: defaults.effort,
+        permissionMode: defaults.permissionMode,
+        fastMode: defaults.fastMode,
+        providerId: defaults.providerId,
       });
       if (!newSession) {
         toast.error(t('skillhub.detail.usageDiagnosisCreateSessionFailed'));
         return;
       }
+      rememberCreatedTaskWorkspace(getDataOwnerGeneration().dataOwnerId, {
+        deviceId: null,
+        deviceName: null,
+        remoteHostId: null,
+        workingDir: entry.absolutePath,
+      });
 
       saveComposerDraft(newSession.id, {
         text: plainTextToTiptapDoc(res.context.prompt),
