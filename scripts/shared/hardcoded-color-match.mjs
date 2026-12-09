@@ -77,7 +77,28 @@ function skipJsxOpeningTag(source, start, end, ranges) {
     // later, independent JSX element's closing `>` and hide its text node.
     if (ch === '<') return -1;
     if (ch === ';') return -1;
+    // Reject comparison/call syntax early instead of letting a failed `<tag`
+    // probe walk through the rest of a nested expression. Real JSX attributes
+    // can be names, quoted values, expressions, or the closing delimiter.
+    if (!/[\s/>=A-Za-z0-9_$:.-]/.test(ch)) return -1;
     if (ch === '>') return cursor + 1;
+    cursor++;
+  }
+  return -1;
+}
+
+/** Return the index of a template's matching closing backtick, skipping nested
+ * `${...}` expressions (which may contain nested templates themselves). */
+function skipTemplateLiteral(source, start, end, ranges = []) {
+  for (let cursor = start + 1; cursor < end;) {
+    if (source[cursor] === '\\') { cursor += 2; continue; }
+    if (source[cursor] === '`') return cursor;
+    if (source[cursor] === '$' && source[cursor + 1] === '{') {
+      const expressionEnd = skipJsxExpression(source, cursor + 1, end, ranges);
+      if (expressionEnd <= cursor + 1) return -1;
+      cursor = expressionEnd;
+      continue;
+    }
     cursor++;
   }
   return -1;
@@ -93,12 +114,17 @@ function skipJsxExpression(source, start, end, ranges = []) {
       const quote = ch;
       const contentStart = cursor + 1;
       let contentEnd = contentStart;
-      while (contentEnd < end) {
-        if (source[contentEnd] === '\\') { contentEnd += 2; continue; }
-        if (source[contentEnd] === quote || (quote !== '`' && /[\r\n]/.test(source[contentEnd]))) break;
-        contentEnd++;
+      if (quote === '`') {
+        const closing = skipTemplateLiteral(source, cursor, end, ranges);
+        contentEnd = closing < 0 ? end : closing;
+      } else {
+        while (contentEnd < end) {
+          if (source[contentEnd] === '\\') { contentEnd += 2; continue; }
+          if (source[contentEnd] === quote || /[\r\n]/.test(source[contentEnd])) break;
+          contentEnd++;
+        }
       }
-      const closed = source[contentEnd] === quote;
+      const closed = contentEnd < end && source[contentEnd] === quote;
       const interpolated = quote === '`' && source.slice(contentStart, contentEnd).includes('${');
       if (closed && !interpolated && !isStylesheetText(source.slice(contentStart, contentEnd))) {
         appendRanges(ranges, markdownLinksInText(source, contentStart, contentEnd));
@@ -127,7 +153,8 @@ function skipJsxExpression(source, start, end, ranges = []) {
     // Scan those nodes for links while keeping their text out of surrounding
     // JavaScript arguments and object literals.
     if (ch === '<' && looksLikeJsxTag(source, cursor)) {
-      const elementEnd = scanJsxElement(source, cursor, end, ranges);
+      const mayStartExpression = previousToken === null || startsRegexLiteral(previousToken);
+      const elementEnd = mayStartExpression ? scanJsxElement(source, cursor, end, ranges) : cursor;
       if (elementEnd > cursor) {
         cursor = elementEnd - 1;
         previousToken = { kind: 'value' };
@@ -271,6 +298,12 @@ function markdownLinksInText(source, start, end, { jsxExpressions = false } = {}
       if ((targetChar === '"' || targetChar === "'") && /\s/.test(source[destinationEnd - 1] ?? '')) {
         titleQuote = targetChar;
         destinationEnd++;
+        continue;
+      }
+      if (jsxExpressions && targetChar === '{') {
+        const expressionStart = destinationEnd;
+        destinationEnd = skipJsxExpression(source, destinationEnd, end, ranges);
+        destinationScanBudget -= destinationEnd - expressionStart - 1;
         continue;
       }
       if (targetChar === '[') nestedLabelOpens.push(destinationEnd);
@@ -424,7 +457,8 @@ function markdownLinkLabels(source) {
   // the prose parser over obvious program text; source strings are handled by
   // the lexical loop below and JSX text by the markup branch.
   const rawText = !/[;={}]/.test(source)
-    && !/\b(?:const|let|var|function|class|import|export|return|interface|type)\b/.test(source);
+    && !/\b(?:const|let|var|function|class|import|export|return|interface|type)\b/.test(source)
+    && !/\b[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*\s*\(/.test(source);
   if (rawText) appendRanges(ranges, markdownLinksInText(source, 0, source.length));
   let i = 0;
   let previousToken = null;
@@ -501,16 +535,19 @@ function markdownLinkLabels(source) {
       // cross its closing quote.
       const contentStart = i + 1;
       let contentEnd = contentStart;
-      while (contentEnd < source.length) {
-        const contentChar = source[contentEnd];
-        if (contentChar === '\\') {
-          contentEnd += 2;
-          continue;
+      if (quote === '`') {
+        const closing = skipTemplateLiteral(source, i, source.length, ranges);
+        contentEnd = closing < 0 ? source.length : closing;
+      } else {
+        while (contentEnd < source.length) {
+          const contentChar = source[contentEnd];
+          if (contentChar === '\\') {
+            contentEnd += 2;
+            continue;
+          }
+          if (contentChar === quote || contentChar === '\n' || contentChar === '\r') break;
+          contentEnd++;
         }
-        // Template literals may contain line breaks; only ordinary quoted
-        // strings terminate at a newline.
-        if (contentChar === quote || (quote !== '`' && (contentChar === '\n' || contentChar === '\r'))) break;
-        contentEnd++;
       }
 
       // Interpolated template literals mix user-facing prose with executable
