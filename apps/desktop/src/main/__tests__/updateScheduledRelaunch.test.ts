@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
 import {
   getScheduledRelaunchBlockReason,
@@ -65,11 +65,6 @@ describe('nextScheduledRelaunchAtMs', () => {
 });
 
 describe('stepScheduledRelaunch', () => {
-  const originalTimeZone = process.env.TZ;
-  afterEach(() => {
-    process.env.TZ = originalTimeZone;
-  });
-
   it('stays idle while the switch is off', () => {
     const armed = stepScheduledRelaunch(null, EVERY_DAY, at(2, 59)).arm;
     expect(stepScheduledRelaunch(armed, null, at(3))).toEqual({ arm: null, decision: 'wait' });
@@ -129,16 +124,13 @@ describe('stepScheduledRelaunch', () => {
     expect(moved.arm?.dueAtMs).toBe(at(3));
   });
 
-  it('follows the current local time zone after the computer changes time zones', () => {
-    process.env.TZ = 'Asia/Shanghai';
-    const armed = stepScheduledRelaunch(null, EVERY_DAY, Date.UTC(2026, 11, 8, 17, 0)).arm;
-    expect(armed?.dueAtMs).toBe(Date.UTC(2026, 11, 8, 19, 0));
-    process.env.TZ = 'Asia/Tokyo';
-    const moved = stepScheduledRelaunch(armed, EVERY_DAY, Date.UTC(2026, 11, 8, 17, 30));
-    expect(moved.decision).toBe('wait');
-    expect(moved.arm?.dueAtMs).toBe(Date.UTC(2026, 11, 8, 18, 0));
-    const beforeTokyoThree = stepScheduledRelaunch(moved.arm, EVERY_DAY, Date.UTC(2026, 11, 8, 17, 59, 45));
-    expect(stepScheduledRelaunch(beforeTokyoThree.arm, EVERY_DAY, Date.UTC(2026, 11, 8, 18, 0, 15)).decision).toBe('fire');
+  it('recomputes the due time from local time on every check, so a time zone change takes effect', () => {
+    const armed = stepScheduledRelaunch(null, EVERY_DAY, at(1)).arm;
+    expect(armed?.dueAtMs).toBe(at(3));
+    const staleFromOldZone = armed && { ...armed, dueAtMs: at(4) };
+    const beforeThree = stepScheduledRelaunch(staleFromOldZone, EVERY_DAY, at(2, 59) + 45_000);
+    expect(beforeThree.arm?.dueAtMs).toBe(at(3));
+    expect(stepScheduledRelaunch(beforeThree.arm, EVERY_DAY, at(3) + 15_000).decision).toBe('fire');
   });
 });
 

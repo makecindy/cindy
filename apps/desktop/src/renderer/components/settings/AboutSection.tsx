@@ -831,7 +831,7 @@ export function AutoUpdateToggleRow({ showScheduledRelaunch = false }: { showSch
       )}
       {showScheduledRelaunch && (
         <ScheduledRelaunchRows
-          setting={state.scheduledRelaunch}
+          setting={state.scheduledRelaunch ?? null}
           timeZone={state.timeZone}
           disabled={disabled}
           onSave={saveScheduledRelaunch}
