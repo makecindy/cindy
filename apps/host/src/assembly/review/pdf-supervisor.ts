@@ -98,16 +98,15 @@ async function supervise() {
 
   function sampleWindows(pid: number) {
     const shell = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-    const script = '$ErrorActionPreference="Stop"; $p=Get-Process -Id ' + pid +
-      '; $null=$p.Handle; while(!$p.HasExited){$p.Refresh(); [Console]::WriteLine($p.WorkingSet64); Start-Sleep -Milliseconds 100}';
-    const sampler = spawn(shell, ['-NoProfile', '-NonInteractive', '-Command', script], {
+    const script = "$ErrorActionPreference='Stop'; $parser=[Diagnostics.Process]::GetProcessById(" + pid +
+      '); $null=$parser.Handle; while(!$parser.HasExited){$parser.Refresh(); [Console]::WriteLine($parser.WorkingSet64); [Threading.Thread]::Sleep(100)}';
+    const sampler = spawn(shell, ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], {
       stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true,
     });
     stopSampler = () => { sampler.kill('SIGKILL'); };
     samplerClosed = new Promise(resolve => sampler.once('close', () => { resolve(); stop('PDF memory sampler exited'); }));
     sampler.once('error', () => stop('PDF worker memory is unavailable'));
     const unavailable = () => stop('PDF worker memory sampling timed out');
-    next = setTimeout(unavailable, 2000);
     createInterface({ input: sampler.stdout }).on('line', line => {
       if (finished) return;
       clearTimeout(next);
