@@ -111,9 +111,22 @@ try {
       contract: init.headers[HOST_IPC_CONTRACT_HEADER] });
     return fetch(url, init);
   };
+  let owner = signedOut();
   const pinnedProxy = createHostIpcProxy({ baseUrl: endpoint.baseUrl, token, instanceId: endpoint.instanceId, fetch: recording,
-    readOwner: signedOut, applyAuthState: () => undefined, log: message => logs.push(message) });
+    readOwner: () => owner, applyAuthState: () => undefined, log: message => logs.push(message) });
   for (const entry of HOST_IPC_ENTRIES) {
+    if (entry.channel === 'maker:chat-server:hiddenGroups') {
+      const listArgs = [{ type: 'list' }];
+      const sentBefore = sent.length;
+      await assert.rejects(pinnedProxy.invoke(entry, listArgs), { code: 'OWNER_CHANGED' }, entry.channel);
+      await assert.rejects(pinnedProxy.invoke(entry, [{ type: 'restore', id: 'fixture-room', revision: 1 }]),
+        { code: 'OWNER_CHANGED' }, entry.channel);
+      assert.equal(sent.length, sentBefore, 'signed-out hidden group calls never reach the Host');
+      owner = { dataOwnerId: 'e2e-account', ownerGeneration: 1, canEnterApp: true };
+      await assert.rejects(pinnedProxy.invoke(entry, listArgs), { code: 'PRECONDITION_FAILED' }, entry.channel);
+      owner = signedOut();
+      continue;
+    }
     await assert.rejects(pinnedProxy.invoke(entry, ['e2e-session']), { code: 'PRECONDITION_FAILED' }, entry.channel);
   }
   const upgradedScheduleChannels = new Set([
