@@ -5599,7 +5599,10 @@ export class GhostManager {
       let detached = false;
       try {
         using lock = acquireApprovalLockSync(this.receiptStore.rootDir(), relId);
-        if (!this.isRealDirChildRel(relId) || approvalTokenFor(this.readApproval(relId)) !== confirmed.approval) {
+        const current = this.readApproval(relId);
+        if (!this.isRealDirChildRel(relId) || approvalTokenFor(current) !== confirmed.approval ||
+            (confirmed.approval === 'invalid' && confirmed.fingerprint !== undefined &&
+              (current.state !== 'invalid' || current.fingerprint !== confirmed.fingerprint))) {
           return { rejection: { code: 'approval-required', reason: 'The confirmed plugin installation changed' } };
         }
         confirmed.assertCurrent();

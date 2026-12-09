@@ -975,11 +975,8 @@ test('approval contention covers aliases of the same physical root', bounded, as
   });
 });
 
-test('remote uninstall revokes a corrupt approval receipt only under the confirmed fingerprint', bounded, async t => {
-  const f = await fixture(t);
-  const boot = f.current();
-  const id = installedGhostPhysicalRelId(boot);
-  const receipts = new GhostInstallReceiptStore(() => f.manager.approvalStateRoot());
+function remoteUninstallFixture(t: TestContext, f: Awaited<ReturnType<typeof fixture>>) {
+  const id = installedGhostPhysicalRelId(f.current());
   const receiptPath = path.join(f.manager.approvalStateRoot(), ...id.split('/').slice(0, -1), id.split('/').at(-1) + '.json');
   const db = { drizzle: {
     select: () => ({ from: () => ({ innerJoin: () => ({ where: () => ({ orderBy: () => ({ limit: async () => [] }) }) }) }) }),
@@ -987,37 +984,99 @@ test('remote uninstall revokes a corrupt approval receipt only under the confirm
   } } as unknown as Parameters<typeof setCurrentDbClient>[0];
   setCurrentDbClient(db, LOCAL_DATA_OWNER_ID);
   t.after(() => clearCurrentDbClient(db));
-  await fs.writeFile(receiptPath, '{invalid');
-  await f.runtime.reconcile();
-  const corrupt = f.current();
-  assert.equal(ghostInstallApprovalToken(corrupt.approval), 'invalid');
-  assert.match((corrupt.approval as { fingerprint?: string }).fingerprint ?? '', /^[a-f0-9]{64}$/);
   const remote = createHostRemotePluginManagement({
     runtime: f.runtime,
     capture: () => () => true,
     captureLink: () => () => true,
     captureReceipt: () => () => true,
   });
-  const response = await remote.provider.invoke({ controllerDeviceId: 'peer' } as never, {
-    collectionId: 'plugins', actionId: 'management:begin',
-    client: { protocolVersion: 1, primitives: ['action'] },
-    resourceRef: { collectionId: 'plugins', kind: 'plugin', id: f.id },
-    input: { operationId: 'corrupt-uninstall', kind: 'uninstall', expectedInstalledApproval: 'invalid' },
-  });
+  t.after(() => remote.invalidate());
+  const invoke = async (actionId: string, input: Record<string, unknown>) => (await remote.provider.invoke(
+    { controllerDeviceId: 'peer' } as never,
+    {
+      collectionId: 'plugins', actionId, client: { protocolVersion: 1, primitives: ['action'] },
+      ...(actionId === 'management:begin' ? { resourceRef: { collectionId: 'plugins', kind: 'plugin', id: f.id } } : {}),
+      input,
+    },
+  )).result;
+  return { id, receiptPath, remote, invoke };
+}
+
+test('remote uninstall revokes a corrupt approval receipt only under the confirmed fingerprint', bounded, async t => {
+  const f = await fixture(t);
+  const boot = f.current();
+  const { id, receiptPath, remote, invoke } = remoteUninstallFixture(t, f);
+  await fs.writeFile(receiptPath, '{invalid');
+  await f.runtime.reconcile();
+  const corrupt = f.current();
+  assert.equal(ghostInstallApprovalToken(corrupt.approval), 'invalid');
+  assert.match((corrupt.approval as { fingerprint?: string }).fingerprint ?? '', /^[a-f0-9]{64}$/);
+  const snapshot = await invoke('management:snapshot', { read: 'installed' }) as { ghosts: Array<{ instanceKey: string; approval: { state: string; fingerprint?: string } }> };
+  const seen = snapshot.ghosts.find(row => row.instanceKey === f.id)!;
+  assert.equal(seen.approval.state, 'invalid');
+  const token = 'invalid:' + seen.approval.fingerprint;
+  const response = await invoke('management:begin', {
+    operationId: 'corrupt-uninstall', kind: 'uninstall', expectedInstalledApproval: token,
+  }) as { operationId: string };
   await remote.drain();
-  const operationId = (response.result as { operationId: string }).operationId;
-  const settled = await remote.provider.invoke({ controllerDeviceId: 'peer' } as never, {
-    collectionId: 'plugins', actionId: 'management:operation',
-    client: { protocolVersion: 1, primitives: ['action'] },
-    input: { operationId },
-  });
-  assert.deepEqual((settled.result as { phase?: string }).phase, 'succeeded');
+  const settled = await invoke('management:operation', { operationId: response.operationId }) as { phase?: string };
+  assert.equal(settled.phase, 'succeeded');
   await assert.rejects(fs.stat(receiptPath), { code: 'ENOENT' });
-  await assert.rejects(fs.stat(receipts.pendingMutationPath(id)), { code: 'ENOENT' });
+  await assert.rejects(fs.stat(new GhostInstallReceiptStore(() => f.manager.approvalStateRoot()).pendingMutationPath(id)), { code: 'ENOENT' });
   await assert.rejects(fs.stat(boot.dir), { code: 'ENOENT' });
   const reinstalled = await f.manager.install(await f.writePackage('2.0.0'), { namespace: null, uiCapabilityApproved: true });
   assert.ok('ghost' in reinstalled, JSON.stringify(reinstalled));
   assert.deepEqual(reinstalled.ghost.approval.state, 'approved');
+});
+
+test('remote uninstall rejects a confirmed corrupt receipt replaced before begin', bounded, async t => {
+  const f = await fixture(t);
+  const { receiptPath, invoke } = remoteUninstallFixture(t, f);
+  await fs.writeFile(receiptPath, '{invalid');
+  await f.runtime.reconcile();
+  const snapshot = await invoke('management:snapshot', { read: 'installed' }) as { ghosts: Array<{ instanceKey: string; approval: { fingerprint?: string } }> };
+  const token = 'invalid:' + snapshot.ghosts.find(row => row.instanceKey === f.id)!.approval.fingerprint;
+  const published = await f.update('2.0.0');
+  assert.equal(published.approval.state, 'approved');
+  const replacement = '{broken-replacement';
+  await fs.writeFile(receiptPath, replacement);
+  await assert.rejects(invoke('management:begin', {
+    operationId: 'stale-uninstall', kind: 'uninstall', expectedInstalledApproval: token,
+  }), (error: { code?: string }) => error.code === 'NOT_FOUND');
+  assert.equal(await fs.readFile(receiptPath, 'utf8'), replacement);
+  assert.equal(f.current().manifest.version, '2.0.0');
+  assert.ok((await f.manager.list()).some(ghost => ghost.dir === f.current().dir));
+});
+
+test('remote uninstall rejects a confirmed corrupt receipt whose bytes changed', bounded, async t => {
+  const f = await fixture(t);
+  const { receiptPath, invoke } = remoteUninstallFixture(t, f);
+  await fs.writeFile(receiptPath, '{invalid-a');
+  await f.runtime.reconcile();
+  const snapshot = await invoke('management:snapshot', { read: 'installed' }) as { ghosts: Array<{ instanceKey: string; approval: { fingerprint?: string } }> };
+  const token = 'invalid:' + snapshot.ghosts.find(row => row.instanceKey === f.id)!.approval.fingerprint;
+  await fs.writeFile(receiptPath, '{invalid-b');
+  await assert.rejects(invoke('management:begin', {
+    operationId: 'changed-uninstall', kind: 'uninstall', expectedInstalledApproval: token,
+  }), (error: { code?: string }) => error.code === 'NOT_FOUND');
+  assert.equal(await fs.readFile(receiptPath, 'utf8'), '{invalid-b');
+  assert.ok((await f.manager.list()).some(ghost => ghost.dir === f.current().dir));
+});
+
+test('remote uninstall from a client without a receipt fingerprint keeps the corrupt receipt', bounded, async t => {
+  const f = await fixture(t);
+  const boot = f.current();
+  const { receiptPath, remote, invoke } = remoteUninstallFixture(t, f);
+  await fs.writeFile(receiptPath, '{invalid');
+  await f.runtime.reconcile();
+  const response = await invoke('management:begin', {
+    operationId: 'legacy-uninstall', kind: 'uninstall', expectedInstalledApproval: 'invalid',
+  }) as { operationId: string };
+  await remote.drain();
+  const settled = await invoke('management:operation', { operationId: response.operationId }) as { phase?: string };
+  assert.equal(settled.phase, 'succeeded');
+  assert.equal(await fs.readFile(receiptPath, 'utf8'), '{invalid');
+  await assert.rejects(fs.stat(boot.dir), { code: 'ENOENT' });
 });
 
 test('an approved legacy market installation keeps its worker, receipt and settings after a sibling uninstall', bounded, async t => {
