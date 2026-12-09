@@ -999,6 +999,29 @@ it('initializes the image-input picker from a saved local override and clears it
   } finally { cleanup(); Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous }); }
 });
 
+it('keeps every chat alias in the image-input override target', () => {
+  const source = { ...buildUserProvider({ id: 'relay', name: 'Relay', auth: { method: 'apiKey' }, runtimes: {
+    pi: { baseUrl: 'https://chat.example.invalid/v1', models: [
+      { id: 'shared', name: 'Shared', supportsImageInput: false },
+    ] },
+    codex: { baseUrl: 'https://chat.example.invalid/v1', wireProtocol: 'openai-responses', models: [
+      { id: 'chatgpt/shared', name: 'Shared alias', supportsImageInput: false },
+    ] },
+  } }), connected: true } as ProviderView;
+  const row = { id: 'shared', name: 'Shared', avail: ['pi', 'codex'],
+    byAgent: { pi: source.models.pi![0], codex: source.models.codex![0] } };
+
+  render(<ModelAdvancedDrawer provider={source} row={row} open onOpenChange={vi.fn()}
+    pricePresentationOf={() => null} onDisable={vi.fn()} disabled={false} paymentRequired={false} />);
+
+  expect(mocks.imageTarget).toHaveBeenCalledWith({
+    providerId: 'relay',
+    agent: 'pi',
+    modelId: 'shared',
+    relatedTargets: [{ providerId: 'relay', agent: 'codex', modelId: 'chatgpt/shared' }],
+  });
+});
+
 it('drops the image-input declaration when set back to undeclared', async () => {
   const update = vi.fn(async (..._args: unknown[]) => ({ ok: true }));
   const previous = window.electronAPI;
