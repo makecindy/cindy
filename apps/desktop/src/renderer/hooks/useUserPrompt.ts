@@ -13,7 +13,7 @@ export function useUserPrompt(): {
   const [value, setValueState] = useState<string>(getUserPrompt);
 
   const setValue = useCallback((next: string) => {
-    setUserPrompt(next);
+    if (!setUserPrompt(next)) throw new Error('Could not save custom instructions');
   }, []);
 
   useEffect(() => subscribeUserPrompt(setValueState), []);

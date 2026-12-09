@@ -38,12 +38,14 @@ export function getUserPrompt(): string {
   }
 }
 
-export function setUserPrompt(next: string): void {
+export function setUserPrompt(next: string): boolean {
   try {
     localStorage.setItem(storageKey(), next);
   } catch {
+    return false;
   }
   subscribers.forEach((cb) => cb(next));
+  return true;
 }
 
 export function subscribeUserPrompt(cb: Subscriber): () => void {

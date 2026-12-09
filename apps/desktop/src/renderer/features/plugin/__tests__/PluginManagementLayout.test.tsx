@@ -17,6 +17,7 @@ vi.mock('react-i18next', () => ({
         'settings.ghosts.page.search': 'Search plugins',
         'settings.ghosts.page.clearSearch': 'Clear Plugin Search',
         'skillhub.home.title': 'Skills',
+        'skillhub.home.promptsTitle': 'Prompts',
         'sidebar.horizontalTabbarAria': 'Plugin and skill navigation',
         'skillhub.home.search': 'Search skills',
         'skillhub.home.clearSearch': 'Clear skill search',
@@ -121,6 +122,7 @@ describe('PluginManagementLayout', () => {
     expect(screen.getByRole('tab', { name: 'Plugins' }).getAttribute('aria-selected')).toBe('true');
     expect(screen.getByRole('tab', { name: 'Skills' }).getAttribute('aria-selected')).toBe('false');
     expect(screen.queryByRole('tab', { name: 'SkillHub' })).toBeNull();
+    expect(screen.queryByRole('tab', { name: 'Prompts' })).toBeNull();
 
     fireEvent.click(screen.getByRole('tab', { name: 'Skills' }));
     await waitFor(() => {
@@ -138,9 +140,31 @@ describe('PluginManagementLayout', () => {
       </MemoryRouter>,
     );
 
+    expect(screen.queryByRole('tab', { name: 'Prompts' })).toBeNull();
     fireEvent.click(screen.getByRole('tab', { name: 'Skills' }));
     expect(onSelectTab).toHaveBeenCalledWith('skills');
     expect(screen.getByTestId('current-path').textContent).toBe('/settings');
+  });
+
+  it('offers the prompt tab only when the catalog opts in and can select it', () => {
+    const select = vi.fn();
+    const view = (activeTab: 'plugins' | 'skills' | 'prompts', showPromptsTab?: boolean) => (
+      <MemoryRouter initialEntries={['/settings?tab=ghosts']}>
+        <PluginManagementLayout activeTab={activeTab} embedded showPromptsTab={showPromptsTab} onSelectTab={select}>
+          <CurrentPath />
+        </PluginManagementLayout>
+      </MemoryRouter>
+    );
+    const { rerender } = render(view('plugins', true));
+    fireEvent.click(screen.getByRole('tab', { name: 'Prompts' }));
+    expect(select).toHaveBeenCalledWith('prompts');
+    expect(screen.getByTestId('current-path').textContent).toBe('/settings');
+    rerender(view('prompts'));
+    expect(screen.getByRole('tab', { name: 'Prompts' }).getAttribute('aria-selected')).toBe('true');
+    fireEvent.click(screen.getByRole('tab', { name: 'Skills' }));
+    expect(select).toHaveBeenLastCalledWith('skills');
+    rerender(view('skills', false));
+    expect(screen.queryByRole('tab', { name: 'Prompts' })).toBeNull();
   });
 
   it('keeps the Plugin sidebar view active for a direct Skill deep link', () => {

@@ -12,8 +12,10 @@ import { cn } from '@/lib/utils';
 import { PluginDevicePicker, type CatalogDeviceControl } from './PluginDevicePicker';
 import './plugin-motion.css';
 
+export type CatalogTab = 'plugins' | 'skills' | 'prompts';
+
 interface PluginManagementLayoutProps {
-  activeTab: 'plugins' | 'skills';
+  activeTab: CatalogTab;
   children: ReactNode;
   query?: string;
   onQueryChange?: (query: string) => void;
@@ -22,18 +24,20 @@ interface PluginManagementLayoutProps {
   headerActions?: ReactNode;
   showPrimaryTabs?: boolean;
   embedded?: boolean;
-  onSelectTab?: (tab: 'plugins' | 'skills') => void;
+  onSelectTab?: (tab: CatalogTab) => void;
+  showPromptsTab?: boolean;
 }
 
 interface PluginManagementHeaderProps {
-  activeTab: 'plugins' | 'skills';
+  activeTab: CatalogTab;
   children?: ReactNode;
   query?: string;
   onQueryChange?: (query: string) => void;
   searchPlaceholder?: string;
   clearSearchLabel?: string;
   showPrimaryTabs?: boolean;
-  onSelectTab?: (tab: 'plugins' | 'skills') => void;
+  onSelectTab?: (tab: CatalogTab) => void;
+  showPromptsTab?: boolean;
 }
 
 interface PluginManagementPageProps {
@@ -68,6 +72,7 @@ export function PluginManagementLayout({
   showPrimaryTabs = true,
   embedded = false,
   onSelectTab,
+  showPromptsTab = activeTab === 'prompts',
 }: PluginManagementLayoutProps) {
   return (
     <div
@@ -84,6 +89,7 @@ export function PluginManagementLayout({
         clearSearchLabel={clearSearchLabel}
         showPrimaryTabs={showPrimaryTabs}
         onSelectTab={onSelectTab}
+        showPromptsTab={showPromptsTab}
       >
         {headerActions}
       </PluginManagementHeader>
@@ -101,6 +107,7 @@ export function PluginManagementHeader({
   clearSearchLabel,
   showPrimaryTabs = true,
   onSelectTab,
+  showPromptsTab = activeTab === 'prompts',
 }: PluginManagementHeaderProps) {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -142,7 +149,7 @@ export function PluginManagementHeader({
     t(activeTab === 'plugins' ? 'settings.ghosts.page.clearSearch' : 'skillhub.home.clearSearch');
 
   const tabs = showPrimaryTabs ? (
-    <SegmentedControl
+    <SegmentedControl<CatalogTab>
       key="plugin-management-tabs"
       className="plugin-management-tabs"
       role="tablist"
@@ -154,11 +161,12 @@ export function PluginManagementHeader({
       onValueChange={(tab) =>
         onSelectTab
           ? onSelectTab(tab)
-          : navigate(tab === 'plugins' ? '/plugins' : '/skillhub/local')
+          : tab !== 'prompts' && navigate(tab === 'plugins' ? '/plugins' : '/skillhub/local')
       }
       options={[
         { value: 'plugins', label: t('settings.ghosts.title') },
         { value: 'skills', label: t('skillhub.home.title') },
+        ...(showPromptsTab && onSelectTab ? [{ value: 'prompts' as const, label: t('skillhub.home.promptsTitle') }] : []),
       ]}
     />
   ) : null;

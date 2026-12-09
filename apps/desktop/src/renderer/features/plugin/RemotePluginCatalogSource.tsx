@@ -50,7 +50,7 @@ import { PluginPublishDialog, type PluginSubmitOptions } from './PluginPublishDi
 import { localPublishingUnavailableKey } from './lib/ghostPluginDetailModel';
 import type { CatalogDeviceControl } from './useCatalogDevice';
 import { RemotePluginConfiguration } from './RemotePluginConfiguration';
-import { CatalogManagementNotice } from './PluginManagementLayout';
+import { CatalogManagementNotice, type CatalogTab } from './PluginManagementLayout';
 import { PluginProjectMenu } from './PluginScopePicker';
 import { toGhostPluginDetail, toGhostPluginListItem } from './lib/ghostPluginViewModel';
 import {
@@ -87,7 +87,7 @@ export function RemotePluginCatalogSource({
   active?: boolean;
   embedded?: boolean;
   deviceControl?: CatalogDeviceControl;
-  onSelectCatalogTab?: (tab: 'plugins' | 'skills') => void;
+  onSelectCatalogTab?: (tab: CatalogTab) => void;
   hideManagingNotice?: boolean;
 }) {
   const { t, i18n } = useTranslation();

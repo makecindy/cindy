@@ -148,6 +148,7 @@ import {
   PLUGIN_MANAGEMENT_CARD_GRID_CLASS,
   PLUGIN_INSTALLED_CARD_GRID_CLASS,
   CatalogManagementNotice,
+  type CatalogTab,
 } from './PluginManagementLayout';
 import { usePluginListScrollRestoration } from './lib/usePluginListScrollRestoration';
 import { GhostPagePanelHost } from './GhostPagePanelHost';
@@ -374,7 +375,7 @@ function readIgnoredRound(storageKey: string): string {
   }
 }
 
-export function GhostPluginPage(props: { embedded?: boolean; active?: boolean; onSelectCatalogTab?: (tab: 'plugins' | 'skills') => void } = {}) {
+export function GhostPluginPage(props: { embedded?: boolean; active?: boolean; onSelectCatalogTab?: (tab: CatalogTab) => void; showPromptsTab?: boolean } = {}) {
   const [searchParams, setSearchParams] = useSearchParams();
   const snapshotId = searchParams.get('share');
   const closeShare = (ghost?: InstalledGhost) => {
@@ -427,11 +428,13 @@ function LocalPluginCatalogSource({
   active = true,
   deviceControl,
   onSelectCatalogTab,
+  showPromptsTab,
 }: {
   embedded?: boolean;
   active?: boolean;
   deviceControl?: CatalogDeviceControl;
-  onSelectCatalogTab?: (tab: 'plugins' | 'skills') => void;
+  onSelectCatalogTab?: (tab: CatalogTab) => void;
+  showPromptsTab?: boolean;
 } = {}) {
   const { i18n, t } = useTranslation();
   const marketLocale = resolveSystemLocale(i18n.resolvedLanguage ?? i18n.language);
@@ -2255,6 +2258,7 @@ function LocalPluginCatalogSource({
       catalog={{
         embedded,
         onSelectCatalogTab,
+        showPromptsTab,
         query,
         onQueryChange: setQuery,
         searchScope,

@@ -1,4 +1,5 @@
 import { lazy, Suspense, useMemo, useState } from 'react';
+import type { CatalogTab } from '@/features/plugin/PluginManagementLayout';
 import { RemotePluginCatalogSource } from '@/features/plugin/RemotePluginCatalogSource';
 import {
   usePluginDeviceDirectory,
@@ -30,7 +31,8 @@ export function CloudPluginManagement({
   };
   const [tab, setTab] = useState<'plugins' | 'skills'>('plugins');
   const [skillsOpened, setSkillsOpened] = useState(false);
-  const select = (next: 'plugins' | 'skills') => {
+  const select = (next: CatalogTab) => {
+    if (next === 'prompts') return;
     if (next === 'skills') setSkillsOpened(true);
     setTab(next);
   };

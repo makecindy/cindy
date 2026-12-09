@@ -29,6 +29,7 @@ import {
   PluginManagementLayout,
   PluginManagementPage,
   CatalogTargetControls,
+  type CatalogTab,
 } from '@/features/plugin/PluginManagementLayout';
 import { buildLocalSkillRoute, findLocalSkillByPath } from './lib/localRoutes';
 import {
@@ -81,7 +82,8 @@ export function SkillhubHomeView(
     embedded?: boolean;
     active?: boolean;
     navigationLocation?: Location;
-    onSelectCatalogTab?: (tab: 'plugins' | 'skills') => void;
+    onSelectCatalogTab?: (tab: CatalogTab) => void;
+    showPromptsTab?: boolean;
   } = {},
 ) {
   return (
@@ -112,13 +114,15 @@ export function SkillhubHomeContent({
   active = true,
   navigationLocation,
   onSelectCatalogTab,
+  showPromptsTab,
 }: {
   deviceControl?: CatalogDeviceControl;
   notice?: ReactNode;
   embedded?: boolean;
   active?: boolean;
   navigationLocation?: Location;
-  onSelectCatalogTab?: (tab: 'plugins' | 'skills') => void;
+  onSelectCatalogTab?: (tab: CatalogTab) => void;
+  showPromptsTab?: boolean;
 } = {}) {
   const { t } = useTranslation();
   const target = useSkillhubTarget();
@@ -303,6 +307,7 @@ export function SkillhubHomeContent({
       clearSearchLabel={t('skillhub.home.clearSearch')}
       embedded={embedded}
       onSelectTab={onSelectCatalogTab}
+      showPromptsTab={showPromptsTab}
       headerActions={(
         <Button
           variant="secondary"

@@ -13,7 +13,7 @@ import { Button } from '@/components/ui/button';
 import { Select } from '@/components/ui/select';
 import { toast } from '@/lib/toast';
 import { extractIpcError } from '@/utils/ipcError';
-import { CatalogManagementNotice } from '@/features/plugin/PluginManagementLayout';
+import { CatalogManagementNotice, type CatalogTab } from '@/features/plugin/PluginManagementLayout';
 import type { CatalogDevice, CatalogDeviceControl } from '@/features/plugin/useCatalogDevice';
 import {
   parseRemoteSkillReceipt,
@@ -62,7 +62,7 @@ export function RemoteSkillsPage({
   embedded?: boolean;
   active?: boolean;
   deviceControl?: CatalogDeviceControl;
-  onSelectCatalogTab?: (tab: 'plugins' | 'skills') => void;
+  onSelectCatalogTab?: (tab: CatalogTab) => void;
   hideManagingNotice?: boolean;
 }) {
   const { t } = useTranslation();

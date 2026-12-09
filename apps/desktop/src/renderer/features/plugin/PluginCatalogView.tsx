@@ -31,6 +31,7 @@ export type PluginCatalogDetail =
 
 export interface PluginCatalogModel {
   embedded?: boolean;
+  showPromptsTab?: boolean;
   onSelectCatalogTab?: ComponentProps<typeof PluginManagementLayout>['onSelectTab'];
   query: string;
   onQueryChange(query: string): void;
@@ -95,7 +96,7 @@ function PluginCatalogList({ catalog, aside, overlay }: {
 }) {
   const { t } = useTranslation();
   const {
-    embedded, onSelectCatalogTab, query, onQueryChange, searchScope, onSearchScope, scrollRef, onScroll, tabsRef,
+    embedded, showPromptsTab, onSelectCatalogTab, query, onQueryChange, searchScope, onSearchScope, scrollRef, onScroll, tabsRef,
     tab, onSelectTab, target, headerActions, publication, notice, scopeNotice, installedTotal, installedCount,
     installedGrid, installedSentinel, installedNotice, installedEmpty, recommendations, market, wrapSections,
   } = catalog;
@@ -153,6 +154,7 @@ function PluginCatalogList({ catalog, aside, overlay }: {
         if (scrollRef.current) scrollRef.current.scrollTop = 0;
       }}
       onSelectTab={onSelectCatalogTab}
+      showPromptsTab={showPromptsTab}
       headerActions={<>
         {publication ? <PluginCatalogPublishButton {...publication} /> : null}
         {headerActions}
