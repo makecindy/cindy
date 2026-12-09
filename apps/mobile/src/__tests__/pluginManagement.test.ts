@@ -53,6 +53,17 @@ describe('mobile management contract', () => {
     expect(() => parsePluginManagementReceipt({ ...confirmation(), consent: { ...confirmation().consent,
       facts: { kind: 'install', ghostId: 'demo', name: 'Demo', version: '2', permissions: [{ key: 'fs' }] } } }, 'operation-1')).toThrow('INVALID_RESPONSE');
   });
+  it('keeps accepting a Cindy identity permission item that carries receiving hosts as string arguments', () => {
+    const identity = { key: 'network:secret:cindy_identity:oidc-token', kind: 'network', labelKey: 'networkSecretOrganizationIdentity',
+      labelArgs: { name: 'Cindy Identity', hosts: 'a.x.test, b.x.test' }, detailKey: 'networkSecretOrganizationIdentityDetail',
+      detail: 'a.x.test\nb.x.test' };
+    const parsed = parsePluginManagementReceipt({ ...confirmation(), consent: { ...confirmation().consent,
+      facts: { kind: 'install', ghostId: 'demo', name: 'Demo', version: '2', permissions: [identity] } } }, 'operation-1');
+    expect(parsed.consent?.facts).toMatchObject({ permissions: [identity] });
+    expect(() => parsePluginManagementReceipt({ ...confirmation(), consent: { ...confirmation().consent,
+      facts: { kind: 'install', ghostId: 'demo', name: 'Demo', version: '2',
+        permissions: [{ ...identity, labelArgs: { ...identity.labelArgs, hosts: ['a.x.test'] } }] } } }, 'operation-1')).toThrow('INVALID_RESPONSE');
+  });
   it('continues reading snapshots and details with additional package metadata', () => {
     const extended = { ...detail, sizeBytes: 1200 };
     const value = snapshot();
