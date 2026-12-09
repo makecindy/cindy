@@ -159,7 +159,7 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
       assertCurrent();
       return write();
     });
-  const claims = imClaimPersistence(owner.client.drizzle);
+  const claims = imClaimPersistence(owner.client.drizzle, ports);
   const persistence = createImUserMessagePersistence({
     rejected: claims.rejected,
     createMessage: (id, body) => {

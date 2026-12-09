@@ -4196,7 +4196,7 @@ export function createTurnRunner(
                 ? dispatchFailureNotice(failure.category ?? failure.reason)
                 : imText('imBot.text.shared.turn.agentStartFailed', { reason: failure.reason })));
         if (claimed) {
-          if (!settleClaim(item, failure.reason, message)) return;
+          if (!settleClaim(item, failure.reason, message, Boolean(failure.recordFailure && failure.turn.recordTopicError))) return;
           await completeTurnCallbackAfterAck(failure.turn);
         }
         const consumed =
@@ -5581,11 +5581,11 @@ export function createTurnRunner(
     return true;
   }
 
-  function settleClaim(item: QueuedSend, code: string, message = dispatchFailureNotice(code)): boolean {
+  function settleClaim(item: QueuedSend, code: string, message = dispatchFailureNotice(code), notify = false): boolean {
     if (!transitionClaim(item, 'settled')) return false;
     const claim = item.claim;
     try {
-      if (claim) runtime.rejectClaimedInput?.(item.rowId, claim.clientId, claim.startedAt, { code, message });
+      if (claim) runtime.rejectClaimedInput?.(item.rowId, claim.clientId, claim.startedAt, { code, message }, notify);
     } catch {
       log.warn('Could not persist the rejected IM input');
     }

@@ -1,3 +1,4 @@
+import { messages } from '../../desktop/src/main/localDb/schema.js';
 import { imText } from '../../desktop/src/main/im/shared/imText.js';
 import { createId } from '@paralleldrive/cuid2';
 import { sql } from 'drizzle-orm';
@@ -17,7 +18,7 @@ import type { CurrentDbClientSnapshot } from "../../desktop/src/main/localDb/cli
 import type { AgentMeta } from "../../desktop/src/renderer/lib/ccAgent.types.js";
 import { hostChatAttachments } from "./media-store.js";
 
-export function imClaimPersistence(db: CurrentDbClientSnapshot['client']['drizzle']) {
+export function imClaimPersistence(db: CurrentDbClientSnapshot['client']['drizzle'], publication?: { isCurrent(): boolean; publish(event: Record<string, unknown>): void }) {
   const pending = new Set<string>();
   const key = (id: string, clientId: string) => JSON.stringify([id, clientId]);
   const prefix = 'im-queued-claim:';
@@ -39,22 +40,30 @@ export function imClaimPersistence(db: CurrentDbClientSnapshot['client']['drizzl
     },
     rejected: (id: string, clientId: string) => pending.has(key(id, clientId)) || !!db.get(sql`SELECT 1 FROM messages
       WHERE session_id = ${id} AND client_id = ${clientId} AND role = 'message_tombstone'`),
-    write(id: string, clientId: string, failure: { code: string; message: string }) {
+    write(id: string, clientId: string, failure: { code: string; message: string }, notify: boolean) {
       const now = Date.now();
-      db.transaction(tx => {
+      return db.transaction(tx => {
         tx.run(sql`INSERT INTO messages (id, session_id, client_id, role, content, created_at, rewind_at)
           SELECT ${createId()}, id, ${clientId}, 'message_tombstone', '{}', ${now}, ${now} FROM sessions WHERE id = ${id}
           ON CONFLICT(session_id, client_id) DO UPDATE SET role = 'message_tombstone', rewind_at = excluded.rewind_at`);
-        tx.run(sql`UPDATE messages SET role = 'error', content = ${JSON.stringify({ ...failure, isTerminal: true })}, rewind_at = NULL WHERE session_id = ${id} AND client_id = ${prefix + clientId} AND ${claimed}`);
+        const update = tx.update(messages).set({ role: 'error', content: JSON.stringify({ ...failure, isTerminal: true }), rewindAt: null })
+          .where(sql`session_id = ${id} AND client_id = ${prefix + clientId} AND ${claimed}`);
+        if (notify) return update.returning().get();
+        update.run();
       });
     },
-    reject(id: string, clientId: string, _startedAt: number | undefined, failure: { code: string; message: string }) {
+    reject(id: string, clientId: string, _startedAt: number | undefined, failure: { code: string; message: string }, notify = false) {
       const input = key(id, clientId);
       pending.add(input);
+      let row;
       try {
-        withoutLockWait(() => store.write(id, clientId, failure));
+        row = withoutLockWait(() => store.write(id, clientId, failure, notify && !!publication));
         pending.delete(input);
       } catch { createLogger('im:claims').warn('IM rejection deferred to owner startup'); }
+      if (row && publication?.isCurrent()) {
+        const message = messageToCamel(row);
+        publication.publish({ type: 'message_created', sessionId: id, messageId: message.id, message });
+      }
     },
     recover() {
       const rows = withoutLockWait(() => db.all<{ session_id: string; client_id: string }>(sql`SELECT session_id, client_id FROM messages WHERE ${claimed}`));

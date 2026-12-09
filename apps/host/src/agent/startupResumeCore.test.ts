@@ -264,10 +264,12 @@ function harness(root: string, store: Map<string, StartupResumeReceipt>) {
 test('a rejected IM claim survives writer loss before or after its message insert', async t => {
   const { root, open } = await fixture(t);
   const client = await open('owner-a');
+  const published: Record<string, unknown>[] = [];
+  const publication = { isCurrent: () => true, publish: (event: Record<string, unknown>) => published.push(event) };
   for (const id of ['saved', 'saving']) {
     seed(client, id, 2_000);
     const clientId = id === 'saved' ? 'saved-user' : 'not-yet-inserted';
-    const store = imClaimPersistence(client.drizzle);
+    const store = imClaimPersistence(client.drizzle, publication);
     store.claim(id, clientId);
     let startedAt: number | undefined;
     await markSessionTurnStartedDurable(id, () => {}, value => { startedAt = value; }, true);
@@ -278,19 +280,25 @@ test('a rejected IM claim survives writer loss before or after its message inser
     if (id === 'saving') lock.exec('BEGIN IMMEDIATE');
     try {
       const start = performance.now();
-      store.reject(id, clientId, startedAt, { code: 'missing_auth', message: 'Authentication required' });
+      store.reject(id, clientId, startedAt, { code: 'missing_auth', message: 'Authentication required' }, true);
       assert.ok(performance.now() - start < 200);
     }
     finally { lock.close(); }
   }
   await client.dispose();
   const reopened = await open('owner-a');
-  const claims = imClaimPersistence(reopened.drizzle);
+  const claims = imClaimPersistence(reopened.drizzle, publication);
   claims.recover();
   claims.recover();
   const errors = await reopened.query<{ session_id: string; content: string }>("SELECT session_id, content FROM messages WHERE role='error' ORDER BY session_id");
   assert.deepEqual(errors.map(row => JSON.parse(row.content).code), ['missing_auth', 'SESSION_CLOSED']);
   assert.equal(JSON.parse(errors[0].content).message, 'Authentication required');
+  const saved = await reopened.queryOne<{id: string}>("SELECT id FROM messages WHERE session_id='saved' AND role='error'");
+  assert.deepEqual(published.map(event => event.messageId), [saved!.id]);
+  const retired = imClaimPersistence(reopened.drizzle, { ...publication, isCurrent: () => false });
+  retired.claim('saved', 'old-owner-input');
+  retired.reject('saved', 'old-owner-input', undefined, { code: 'missing_auth', message: 'Authentication required' }, true);
+  assert.equal(published.length, 1);
   const unexpected = () => assert.fail('late persistence must not publish a rejected input');
   const persist = createImUserMessagePersistence({ ...claims, createMessage: unexpected,
     patchMessageAgentMeta: unexpected, broadcastMessageAgentMetaUpdate: unexpected, enqueueDurableWrite: unexpected });
@@ -312,7 +320,7 @@ test('production assembly leaves candidates and the summary as on main and dispa
   const client = await open('owner-a');
   seed(client, 'tool-task', 1_000, 'Bash');
   seed(client, 'plain-task', 2_000);
-  const published: unknown[] = [];
+  const published: Record<string, unknown>[] = [];
   const core = createStartupResumeCore(hostStartupResumePorts({
     dispatcher: null, profileDir: root, isHeld: () => false, holdGeneration: () => 0, isDeclared: () => true, companionShadow: () => null,
     canStart: () => true, waitForCompanionShadow: async () => null,
