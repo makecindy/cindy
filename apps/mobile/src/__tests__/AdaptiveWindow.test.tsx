@@ -88,7 +88,7 @@ it.each(['dimensions-first', 'geometry-first'])('keeps the iOS layout snapshot c
     render();
   }
   expect(latest).toEqual(landscape);
-  expect(sessionPaneLayout(latest).sidebarWidth).toBe(455.5);
+  expect(sessionPaneLayout(latest).sidebarWidth).toBe(455);
   fixture.insets = { top: 44, bottom: 34, left: 0, right: 0 };
   render();
   expect(latest).toEqual(landscape);

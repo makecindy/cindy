@@ -47,11 +47,11 @@ describe('adaptive window regions', () => {
     expect(sessionPaneLayout(window({ width: 820 }), 420).sidebarWidth).toBe(360);
     expect(sessionPaneLayout(window({ width: 430 }), 420).sidebarWidth).toBe(0);
   });
-  it('keeps an actual reserved fold fixed even with a manual width', () => {
+  it('narrows an actual reserved fold only on the list side of the hinge', () => {
     const p = sessionPaneLayout(window({ regions: [{ kind: 'division', x: 360, y: 0, width: 32, height: 700 }] }), 240);
-    expect(p.sidebarWidth).toBe(360);
+    expect(p.sidebarWidth).toBe(300);
     expect(p.detail.x).toBe(392);
-    expect(p.resizeBounds).toBeNull();
+    expect(p.resizeBounds).toEqual({ min: 300, max: 360 });
   });
   it('collapses in either side of Split View, regardless of phone/tablet identity', () => {
     for (const insets of [{ top: 0, left: 60, right: 0, bottom: 20 }, { top: 0, left: 0, right: 60, bottom: 20 }]) {
