@@ -1044,40 +1044,47 @@ for (const phase of ['before','after'] as const) {
   });
 }
 
-async function stagedDefaultRecovery(t: TestContext) {
+async function stagedDefaultRecovery(t: TestContext, mode = 'local', sides = 'source') {
   const { deps, fixture, source, from, to } = await recoveryFixture(t);
   deps.readIdentity = readLibraryDirectoryIdentity;
   const library = deps.defaultRoot(from);
   fs.mkdirSync(path.dirname(library), { recursive: true });
   fs.renameSync(source,library);
   const staging = deps.stagingRoot(from);
+  deps.captureOwnerScope = () => mode + ':owner:7';
   const stagingStore = (rootDir: string, ghostId: string, ownerScopeKey: string) => new LibraryStagingStore({
     rootDir, ghostId, ownerScopeKey, captureOwnerScope: () => ownerScopeKey, getDiskFreeBytes: async () => 1024 ** 4,
   });
-  const oldStaging = stagingStore(staging,from,'local:owner:6');
-  let stagingId: string;
-  try {
-    const upload = await oldStaging.begin({ ghostId: from, taskId: 'painting', sourceRevision: 'rev-1',
-      totalBytes: content.length, sha256: createHash('sha256').update(content).digest('hex'), mime: 'image/png', recovery: {} });
-    assert.ok(upload.ok,JSON.stringify(upload));
-    stagingId = upload.stagingId;
-    assert.ok((await oldStaging.chunk({ ghostId: from, stagingId, seq: 1, content: content.toString('base64'), encoding: 'base64' })).ok);
-    assert.ok((await oldStaging.commit({ ghostId: from, stagingId })).ok);
-  } finally { await oldStaging.disposeStrict(); }
+  const stage = async (root: string, ghostId: string) => {
+    const store = stagingStore(root,ghostId,mode + ':owner:6');
+    try {
+      const upload = await store.begin({ ghostId, taskId: 'painting', sourceRevision: 'rev-1', totalBytes: content.length,
+        sha256: createHash('sha256').update(content).digest('hex'), mime: 'image/png', recovery: {} });
+      assert.ok(upload.ok,JSON.stringify(upload));
+      const { stagingId } = upload;
+      assert.ok((await store.chunk({ ghostId, stagingId, seq: 1, content: content.toString('base64'), encoding: 'base64' })).ok);
+      assert.ok((await store.commit({ ghostId, stagingId })).ok);
+      return stagingId;
+    } finally { await store.disposeStrict(); }
+  };
+  const destination = deps.stagingRoot(to);
+  const stagingId = sides === 'displaced' ? '' : await stage(staging,from);
+  const displacedId = sides === 'source' ? '' : await stage(destination,to);
   fs.writeFileSync(deps.bindingFile,JSON.stringify({ version: 1, bindings: {} }));
   const identify = (dir: string) => {
     const stats = fs.statSync(dir,{ bigint: true });
     return { dev: stats.dev.toString(), ino: stats.ino.toString() };
   };
   const journal = { version: 2 as const, oldLocation: 'default' as const, fromId: from, toId: to,
-    trashName: 'replaced', newLibrary: null, newStaging: null };
+    trashName: 'replaced', newLibrary: null, newStaging: displacedId ? identify(destination) : null };
   const exactSource = { owner: 'owner', fromId: from, toId: to, bindingGeneration: null,
-    library: identify(library), staging: identify(staging) };
+    library: identify(library), staging: stagingId ? identify(staging) : null };
   const request = libraryReattachRequest(journal,exactSource);
   const operationId = deps.operations.prepare(request);
   const write = (proof: typeof exactSource) => fs.writeFileSync(deps.reattachFile,
     JSON.stringify({ version: 3, journal, source: { ...proof,operationId } }));
-  return { deps, fixture, from, to, library, staging, stagingStore, stagingId, identify, exactSource, request, operationId, write };
+  return { deps, fixture, from, to, library, staging, stagingStore, stagingId, identify, exactSource, request, operationId,
+    write, destination, displacedId, displaced: path.join(deps.trashRoot,journal.trashName + '-staging') };
 }
 
 test('default recovery uses its accepted operation and checks both source identities before moving either', async t => {
@@ -1087,7 +1094,7 @@ test('default recovery uses its accepted operation and checks both source identi
   write(exactSource);
   await assert.rejects(recover(),/accepted operation/);
   assert.equal(deps.operations.accept(operationId,request),'execute');
-  write({ ...exactSource, staging: { ...exactSource.staging, ino: '1' } });
+  write({ ...exactSource, staging: { ...identify(staging), ino: '1' } });
   await assert.rejects(recover(),/evidence/);
   assert.ok(fs.existsSync(library));
   assert.equal(fs.existsSync(deps.defaultRoot(to)),false);
@@ -1137,6 +1144,72 @@ function recoveryDiskSnapshot(root: string): unknown[] {
     if (stat.isDirectory()) return [[name,identity,recoveryDiskSnapshot(file)]];
     if (stat.isSymbolicLink()) return [[name,identity,fs.readlinkSync(file)]];
     return [[name,identity,createHash('sha256').update(fs.readFileSync(file)).digest('hex')]];
+  });
+}
+
+for (const mode of ['local','cloud']) {
+  for (const sides of ['source','displaced','both']) {
+    for (const invalid of ['file','directory','shared-blob']) {
+      test('recovery staging publication validates ' + [mode,sides,invalid].join(' '), async t => {
+        const { deps, fixture, from, to, staging, stagingId, destination, displaced, displacedId, exactSource, request, operationId, write } =
+          await stagedDefaultRecovery(t,mode,sides);
+        const task = path.join(displacedId ? destination : staging,'tasks',displacedId || stagingId);
+        const extra = invalid === 'shared-blob' ? path.join(fixture.root,'second-blob-link') : path.join(task,'unknown');
+        if (invalid === 'shared-blob') fs.linkSync(path.join(task,'blob.bin'),extra);
+        else if (invalid === 'directory') fs.mkdirSync(extra);
+        else fs.writeFileSync(extra,content);
+        assert.equal(deps.operations.accept(operationId,request),'execute');
+        write(exactSource);
+        const installedLocks = tryAcquirePluginStorageLock(deps.writer,deps.currentWriter,{ installRelIds:[from,to] });
+        assert.ok(installedLocks);
+        installedLocks.release();
+        const view = await discoverLibraryRecovery(deps);
+        const before = recoveryDiskSnapshot(fixture.root);
+        const finish = () => beginLibraryRecovery(deps,view)!.finish();
+        await assert.rejects(finish(),/recovery evidence/);
+        assert.deepEqual(recoveryDiskSnapshot(fixture.root),before);
+        assert.equal(deps.operations.getOutcome(operationId,request),'unknown');
+        if (invalid === 'directory') fs.rmdirSync(extra);
+        else fs.unlinkSync(extra);
+        assert.equal(await finish(),operationId);
+        if (stagingId) assert.deepEqual(fs.readFileSync(path.join(destination,'tasks',stagingId,'blob.bin')),content);
+        if (displacedId) assert.deepEqual(fs.readFileSync(path.join(displaced,'tasks',displacedId,'blob.bin')),content);
+      });
+    }
+  }
+  test('recovery staging publication preserves occupied destinations and retries: ' + mode, async t => {
+    const { deps, stagingId, destination, displaced, displacedId, exactSource, identify, request, operationId, write } =
+      await stagedDefaultRecovery(t,mode,'both');
+    assert.equal(deps.operations.accept(operationId,request),'execute');
+    write(exactSource);
+    const view = await discoverLibraryRecovery(deps);
+    const finish = () => beginLibraryRecovery(deps,view)!.finish();
+    const rename = fs.promises.rename;
+    const mkdir = fs.promises.mkdir;
+    const busy = () => Object.assign(new Error('destination already exists'),{ code: 'EEXIST' });
+    const simulated = process.platform === 'win32'
+      ? t.mock.method(fs.promises,'rename',async (from: Parameters<typeof rename>[0], to: Parameters<typeof rename>[1]) => {
+        if (to === destination) throw busy();
+        return rename(from,to);
+      })
+      : t.mock.method(fs.promises,'mkdir',async (dir: Parameters<typeof mkdir>[0], options?: fs.MakeDirectoryOptions) => {
+        if (dir === destination) throw busy();
+        return mkdir(dir,options);
+      });
+    try { await assert.rejects(finish(),{ code: 'EEXIST' }); }
+    finally { simulated.mock.restore(); }
+    fs.mkdirSync(destination);
+    const occupied = identify(destination);
+    await assert.rejects(finish(),/recovery evidence/);
+    assert.deepEqual(identify(destination),occupied);
+    assert.deepEqual(fs.readdirSync(destination),[]);
+    assert.deepEqual(fs.readFileSync(path.join(displaced,'tasks',displacedId,'blob.bin')),content);
+    assert.equal(deps.operations.getOutcome(operationId,request),'unknown');
+    assert.ok(fs.existsSync(deps.reattachFile));
+    fs.rmdirSync(destination);
+    assert.equal(await finish(),operationId);
+    assert.deepEqual(identify(destination),exactSource.staging);
+    assert.deepEqual(fs.readFileSync(path.join(destination,'tasks',stagingId,'blob.bin')),content);
   });
 }
 

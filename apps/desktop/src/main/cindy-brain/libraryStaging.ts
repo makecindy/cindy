@@ -10,6 +10,7 @@ import { relocateLibraryMetaOwner, syncDirectory } from './libraryBinding.js';
 import {
   LibraryVault,
   DEFAULT_LIBRARY_LIMITS,
+  LIBRARY_VAULT_LAYOUT,
   type LibraryVaultDeps,
 } from './libraryVault.js';
 import { captureWin32RetryAnchors } from '../utils/renameWithTransientRetry.js';
@@ -374,6 +375,25 @@ function identityMatches(actual: TaskIdentity, expected: TaskIdentity): boolean 
 
 function stagingRelocationRecords(stagingId: string) {
   return [[manifestPath(stagingId), parseManifest], [intentPath(stagingId), parseIntent]] as const;
+}
+
+export function stagingRelocationEntryKind(parts: readonly string[]) {
+  const [top, id] = parts;
+  if (parts.length === 0) return 'directory';
+  if (top === LIBRARY_VAULT_LAYOUT.metadata) {
+    if (parts.length === 1) return 'directory';
+    if (parts.length !== 2) return undefined;
+    if (id === LIBRARY_VAULT_LAYOUT.backups) return 'directory';
+    if (id === LIBRARY_VAULT_LAYOUT.tmp) return 'tmp';
+    if (id === LIBRARY_VAULT_LAYOUT.meta || id === LIBRARY_VAULT_LAYOUT.usage) return 'file';
+  }
+  if (top !== 'tasks') return undefined;
+  if (parts.length === 1) return 'directory';
+  if (!id || !UUID.test(id)) return undefined;
+  if (parts.length === 2) return 'directory';
+  if (parts.length === 3 && [blobPath(id), tombstonePath(id), ...stagingRelocationRecords(id).map(([file]) => file)]
+    .includes(parts.join('/'))) return 'file';
+  return undefined;
 }
 
 function parseStagingRelocationRecord(raw: string, parse: typeof parseManifest | typeof parseIntent,

@@ -12,7 +12,7 @@ import { durableOwnerScopeKey } from './ghostOwnerScope.js';
 import { holdBothLibrarySlots } from './libraryDrain.js';
 import { isLegacyLibraryReattachJournal, type LegacyLibraryReattachJournal } from './libraryLegacyReattach.js';
 import { type LibraryOperationRequest, type LibraryOperationStore } from '../localDb/libraryOperationStore.js';
-import { assertLibraryStagingRelocatable, detachLibraryStagingTmp, relocateLibraryStagingOwner,
+import { assertLibraryStagingRelocatable, detachLibraryStagingTmp, relocateLibraryStagingOwner, stagingRelocationEntryKind,
   type LibraryStagingTmpPlan } from './libraryStaging.js';
 import { tryAcquirePluginStorageLock, type PluginStorageResources, type PluginStorageWriter } from './pluginStorageLock.js';
 
@@ -136,26 +136,54 @@ type StagingRename = Rename & { parked: string; inventory: string; detached: boo
 
 async function stagingInventory(root: string, check: () => void, detached = false) {
   const digest = createHash('sha256');
-  const visit = async (relative: string) => {
+  const visit = async (parts: string[]) => {
+    const kind = stagingRelocationEntryKind(parts);
+    requireEvidence(kind);
+    const relative = parts.length ? path.join(...parts) : '';
     const file = path.join(root,relative);
     const stat = await fs.promises.lstat(file,{ bigint: true });
     check();
-    requireEvidence(stat.isDirectory() || stat.isFile());
-    if (relative === path.join('.cindy-library','tmp')) {
+    if (kind === 'tmp') {
       if (!stat.isDirectory() || detached && (await fs.promises.readdir(file)).length) {
         throw new Error('staging temporary directory is not empty or cannot be verified');
       }
       return;
     }
+    requireEvidence(kind === 'file' ? stat.isFile() && stat.nlink === 1n : stat.isDirectory());
     digest.update(JSON.stringify([relative,String(stat.dev),String(stat.ino),String(stat.birthtimeNs),
       stat.isDirectory() ? null : [String(stat.size),String(stat.mtimeNs)]]));
     if (stat.isDirectory()) {
-      for (const name of (await fs.promises.readdir(file)).sort()) await visit(path.join(relative,name));
+      for (const name of (await fs.promises.readdir(file)).sort()) await visit([...parts,name]);
     }
   };
-  await visit('');
+  await visit([]);
   check();
   return digest.digest('hex');
+}
+
+async function publishDirectory(move: Rename, check: () => void) {
+  if (process.platform === 'win32') {
+    check();
+    await fs.promises.rename(move.from,move.to);
+    return;
+  }
+  await fs.promises.mkdir(move.to,{ mode: 0o700 });
+  const stat = () => fs.promises.lstat(move.to,{ bigint: true });
+  const reserved = await stat();
+  const stillReserved = async () => {
+    const current = await stat();
+    return current.isDirectory() && current.dev === reserved.dev && current.ino === reserved.ino &&
+      current.birthtimeNs === reserved.birthtimeNs;
+  };
+  try {
+    requireEvidence(reserved.isDirectory() && reserved.ino > 0n && !equal(move.identity,{ dev: reserved.dev,ino: reserved.ino }));
+    requireEvidence((await fs.promises.readdir(move.to)).length === 0 && await stillReserved());
+    check();
+    await fs.promises.rename(move.from,move.to);
+  } catch (error) {
+    if (await stillReserved().catch(() => false)) await fs.promises.rmdir(move.to).catch(() => {});
+    throw error;
+  }
 }
 
 async function planMoves(read: typeof readLibraryDirectoryIdentity, from: string, to: string, trash: string,
@@ -449,7 +477,7 @@ async function executeLocked(deps: RecoveryPorts, view: View, ownerScopeKey: str
       await fs.promises.mkdir(path.dirname(move.to),{ recursive: true });
       requireEvidence(equal(await read(move.from),move.identity) && !await read(move.to));
       check();
-      await fs.promises.rename(move.from,move.to);
+      await publishDirectory(move,check);
       await syncDirectory(path.dirname(move.from));
       if (path.dirname(move.to) !== path.dirname(move.from)) await syncDirectory(path.dirname(move.to));
     }
