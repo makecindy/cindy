@@ -21664,6 +21664,35 @@ describe('usage-limit wait (ordinary tasks)', () => {
     expect(h.sendToAgent).toHaveBeenCalledTimes(2);
   });
 
+  it('restores the error instance and persisted row when a scheduled quota continuation is rolled back', async () => {
+    const h = createHarness();
+    const sid = 'quota-rollback-error-identity';
+    h.setHasAssistantProgressAfter(async () => false);
+    h.coordinator.enqueue(sid, makeItem('original', 'work', {
+      origin: { kind: 'scheduler', scheduleId: 'sch', scheduleName: 'Check', runId: 'run' },
+    }));
+    await flush();
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', 'weekly limit', { ...LIMIT_SIGNALS, errorInstanceId: 'instance-a' });
+    h.coordinator.bindErrorPersistId(sid, 'row-a', 'weekly limit');
+    expect(h.coordinator.getProjection(sid)).toMatchObject({
+      errorInstanceId: 'instance-a', errorPersistId: 'row-a',
+    });
+    const token = h.onUsageLimitedTurnError.mock.calls.at(-1)?.[3] as number;
+    h.coordinator.armUsageLimitWait(sid, token, 9_000_000);
+    const preparation = deferred<{ action: 'allow' }>();
+    h.setScreenUserMessage(() => preparation.promise);
+    await h.coordinator.continueAfterUsageLimitReset(sid, token, INFO);
+    await flush();
+    const clientId = h.onUiRetry.mock.calls.at(-1)?.[1] as string;
+    h.coordinator.releaseScheduledUsageLimitRecovery(sid, 'run', clientId);
+    expect(h.coordinator.getProjection(sid)).toMatchObject({
+      error: 'weekly limit', errorInstanceId: 'instance-a', errorPersistId: 'row-a',
+    });
+    preparation.resolve({ action: 'allow' });
+    await flush();
+  });
+
   it.each([
     { rehydrate: false, resetAtMs: 5_000_000 },
     { rehydrate: true, resetAtMs: 5_000_000 },

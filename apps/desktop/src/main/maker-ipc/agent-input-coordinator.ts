@@ -725,6 +725,7 @@ interface PendingAutoResumeRecovery {
   recovery: Extract<AgentInputRecovery, { kind: 'active-turn' }>;
   error: string | null;
   errorReason: string | null;
+  errorInstanceId: string | undefined;
   errorPersistBinding: SessionInputState['errorPersistBinding'];
   toolLoop: AgentInputToolLoopDetails | null;
   outputLimit: OutputLimitDetails | null;
@@ -3131,6 +3132,7 @@ export class AgentInputCoordinator {
     }
     const priorError = accepted.error;
     const priorErrorReason = accepted.errorReason;
+    const priorErrorInstanceId = accepted.errorInstanceId;
     const priorErrorPersistBinding = accepted.errorPersistBinding;
     const priorToolLoop = accepted.toolLoop;
     const priorOutputLimit = accepted.outputLimit;
@@ -3228,6 +3230,7 @@ export class AgentInputCoordinator {
       if (priorError || priorRecovery) {
         latest.error = priorError;
         latest.errorReason = priorErrorReason;
+        latest.errorInstanceId = priorErrorInstanceId;
         latest.errorPersistBinding = priorErrorPersistBinding;
         latest.toolLoop = priorToolLoop;
         latest.outputLimit = priorOutputLimit;
@@ -3763,6 +3766,7 @@ export class AgentInputCoordinator {
     }
     const previousError = state.error;
     const previousErrorReason = state.errorReason;
+    const previousErrorInstanceId = state.errorInstanceId;
     const previousErrorPersistBinding = state.errorPersistBinding;
     const previousToolLoop = state.toolLoop;
     const previousOutputLimit = state.outputLimit;
@@ -3914,6 +3918,7 @@ export class AgentInputCoordinator {
           recovery,
           error: previousError,
           errorReason: previousErrorReason,
+          errorInstanceId: previousErrorInstanceId,
           errorPersistBinding: previousErrorPersistBinding,
           toolLoop: previousToolLoop,
           outputLimit: previousOutputLimit,
@@ -7982,6 +7987,7 @@ export class AgentInputCoordinator {
     this.pendingAutoResumeRecoveries.delete(clientId);
     state.error = pending.error;
     state.errorReason = pending.errorReason;
+    state.errorInstanceId = pending.errorInstanceId;
     state.errorPersistBinding = pending.errorPersistBinding;
     state.toolLoop = pending.toolLoop;
     state.outputLimit = pending.outputLimit;
