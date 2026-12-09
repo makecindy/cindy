@@ -1710,6 +1710,63 @@ describe('server group feature parity', () => {
     expect(continuedSources).toEqual([msgAId, msgBId]);
   });
 
+  it.each([
+    { committed: true, readFails: false },
+    { committed: true, readFails: true },
+    { committed: false, readFails: false },
+  ])('reconciles a stop-only retry after an uncertain continue, committed=$committed, readFails=$readFails', async ({ committed, readFails }) => {
+    arrange();
+    const message = { id: execution.source_message_id, seq: '10', authorId: selfId,
+      author: { kind: 'human', name: 'Me' }, content: [{ type: 'text', text: 'Original' }],
+      createdAt: '2026-10-03T00:00:00Z', revision: 1, origin: 'user' };
+    const route = `/conversations/${roomId}/messages/${message.id}`;
+    const newRun = { ...execution, id: '40000000-0000-4000-8000-000000000099' };
+    const runs = [execution];
+    const stopped: string[] = [];
+    let posts = 0;
+    let failNextRead = false;
+    const base = fixture.handle.getMockImplementation()!;
+    fixture.handle.mockImplementation(async (path, method, body) => {
+      if (path === route && method === 'GET') return { body: message };
+      if (path === route && method === 'PATCH') {
+        message.content = body.content;
+        return { body: { id: message.id, revision: ++message.revision } };
+      }
+      if (path === `${route}/continue`) {
+        posts++;
+        if (committed) runs.push(newRun);
+        throw new Error('ECONNRESET');
+      }
+      if (path.endsWith('/executions')) {
+        if (failNextRead) {
+          failNextRead = false;
+          return { status: 503, body: { error: { code: 'SERVICE_UNAVAILABLE' } } };
+        }
+        return { body: runs };
+      }
+      const target = runs.find(run => path.includes(`/executions/${run.id}/control`));
+      if (target && body.action === 'stop') {
+        stopped.push(target.id);
+        return { body: {} };
+      }
+      return base(path, method, body);
+    });
+    const input = { groupId: roomId, messageId: message.id, text: 'Edited', expectedRevision: 1 };
+    const edit = service.chatServer!.editMessage!({ ...input, clientId: 'edit-uncertain-continue' });
+    await flush();
+    expect(posts).toBe(1);
+    const stop = () => service.chatServer!.editMessage!({ ...input, clientId: 'edit-uncertain-stop', rerunIfActive: false });
+    if (readFails) {
+      failNextRead = true;
+      expect((await stop()).ok).toBe(false);
+    }
+    expect(await stop()).toEqual({ ok: true, unchanged: true, revision: 2 });
+    expect(stopped).toEqual(committed ? [newRun.id] : []);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(await edit).toEqual({ ok: true, revision: 2, rerun: 'skipped' });
+    expect(posts).toBe(1);
+  });
+
   it.each(['message.updated', 'message.deleted'])('stops an already sent edit continuation after remote %s', async type => {
     arrange();
     const message = { id: execution.source_message_id, seq: '10', authorId: selfId,

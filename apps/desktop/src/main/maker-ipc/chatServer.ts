@@ -829,6 +829,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   const pendingEditStops = new Map<string, {
     revision: number;
     appliesToSource: Promise<boolean>;
+    preContinueExecutionIds?: ReadonlySet<string>;
     executionIds?: Set<string>;
     createdAt: number;
   }>();
@@ -3299,6 +3300,14 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
           for (const done of editContinuesFor(room, i.messageId, revision)) pending.push(done.then(() => true));
           return pending;
         };
+        const uncertainContinueBaseline = (revision: number) => {
+          for (const entry of pendingEditReruns.values()) {
+            if (entry.uncertainContinue && entry.room === room && entry.messageId === i.messageId && entry.targetRevision === revision) {
+              return entry.knownExecutionIds;
+            }
+          }
+        };
+        const baselineAtStopRequest = i.rerunIfActive === false ? uncertainContinueBaseline(i.expectedRevision + 1) : undefined;
         const atStopRequest = i.rerunIfActive === false ? inFlightContinuations(i.expectedRevision + 1) : [];
         const stopGenAtCheck = {
           room: roomEditStopGenerations.get(room) ?? 0,
@@ -3498,9 +3507,10 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
             if (i.rerunIfActive === false) {
               if (currentRevision === i.expectedRevision + 1) {
                 const continuations = atStopRequest.concat(inFlightContinuations(currentRevision));
-                if (continuations.length && !pendingEditStops.has(rerunKey)) {
-                  pendingEditStops.set(rerunKey, { revision: currentRevision, createdAt: now,
-                    appliesToSource: Promise.all(continuations).then(matches => matches.some(Boolean)),
+                const preContinueExecutionIds = baselineAtStopRequest ?? uncertainContinueBaseline(currentRevision);
+                if ((continuations.length || preContinueExecutionIds) && !pendingEditStops.has(rerunKey)) {
+                  pendingEditStops.set(rerunKey, { revision: currentRevision, createdAt: now, preContinueExecutionIds,
+                    appliesToSource: Promise.all(continuations).then(matches => preContinueExecutionIds !== undefined || matches.some(Boolean)),
                   });
                 }
                 retirePlanning(room, i.messageId);
@@ -3508,7 +3518,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
                 const stop = pendingEditStops.get(rerunKey);
                 if (stop?.revision === currentRevision && await stop.appliesToSource) {
                   const executions = await api<Execution[]>(`/conversations/${room}/executions`);
-                  const active = executions.filter(e => matchesExecution(e)
+                  const active = executions.filter(e => matchesExecution(e) && !stop.preContinueExecutionIds?.has(e.id)
                     && ['queued', 'running', 'needs_input'].includes(e.status));
                   stop.executionIds ??= new Set(active.map(e => e.id));
                   for (const e of active) {

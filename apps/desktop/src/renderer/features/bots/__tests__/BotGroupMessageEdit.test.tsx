@@ -486,15 +486,16 @@ describe('BotGroupMessageEdit', () => {
     expect(mocks.toastWarning).toHaveBeenCalledWith('bots.groupChat.server.edit.deleted');
   });
 
-  it('retries the original active edit attempt instead of skipping editMessage when matching WS update arrives before PATCH times out', async () => {
+  it.each([true, false])('retries the original submission after a matching remote update with rerunIfActive=%s', async rerunIfActive => {
     let resolveFirstSave!: (value: unknown) => void;
     mocks.editMessage
       .mockImplementationOnce(() => new Promise(resolve => { resolveFirstSave = resolve; }))
-      .mockResolvedValueOnce({ ok: true, revision: 2, unchanged: true, rerun: 'restarted' });
+      .mockResolvedValueOnce({ ok: true, revision: 2, unchanged: true, ...(rerunIfActive ? { rerun: 'restarted' } : {}) });
 
     const { rerender } = render(
       <Harness
         messages={[makeMessage({ content: 'V1', revision: 1 })]}
+        hasOpenPlan={!rerunIfActive}
         speakers={[{ botId: 'bot-1', sessionId: 'sess-1', activity: 'reply', sourceMessageId: MSG_ID }]}
       />,
     );
@@ -508,7 +509,7 @@ describe('BotGroupMessageEdit', () => {
       messageId: MSG_ID,
       text: 'Retry active edit',
       expectedRevision: 1,
-      rerunIfActive: true,
+      rerunIfActive,
     });
 
     rerender(
@@ -517,7 +518,7 @@ describe('BotGroupMessageEdit', () => {
         speakers={[]}
       />,
     );
-    resolveFirstSave({ ok: false, errorCode: 'REQUEST_TIMEOUT' });
+    resolveFirstSave({ ok: false, errorCode: rerunIfActive ? 'REQUEST_TIMEOUT' : 'SERVICE_UNAVAILABLE' });
     await waitFor(() => expect(screen.getByTestId('bot-group-edit-conflict')).toBeTruthy());
 
     fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.server.edit.overwrite' }));
@@ -527,7 +528,7 @@ describe('BotGroupMessageEdit', () => {
       text: 'Retry active edit',
       expectedRevision: 1,
       clientId: firstCall.clientId,
-      rerunIfActive: true,
+      rerunIfActive,
     });
     await waitFor(() => expect(screen.queryByTestId('bot-group-edit-box')).toBeNull());
   });
