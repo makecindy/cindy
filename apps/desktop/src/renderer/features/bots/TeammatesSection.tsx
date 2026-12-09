@@ -743,11 +743,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
         });
       }
     }
-    const rankOf = (item: IconStripPartnerTaskEntry['item']) =>
-      item.status === 'error' ? 0 : item.status === 'awaiting' ? 1 : item.status === 'running' ? 2 : 3;
-    entries.sort(
-      (a, b) => rankOf(a.item) - rankOf(b.item) || b.item.activityAt - a.item.activityAt,
-    );
+    entries.sort((a, b) => b.item.activityAt - a.item.activityAt);
     return entries;
   };
   const isNestedExpanded = (rowKey: string) => nestedExpandOverrides[rowKey] ?? true;
