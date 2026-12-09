@@ -578,14 +578,14 @@ const makeStyles = (colors: ThemeColors) =>
       color: colors.textTertiary,
       fontSize: typeScale.caption,
       lineHeight: lineHeight.caption,
-      fontWeight: fontWeight.medium,
+      fontWeight: fontWeight.regular,
     },
     bucketHeaderCount: {
       marginLeft: 'auto',
       color: colors.textTertiary,
       fontSize: typeScale.caption,
       lineHeight: lineHeight.caption,
-      fontWeight: fontWeight.medium,
+      fontWeight: fontWeight.regular,
       fontVariant: ['tabular-nums'],
     },
   });
