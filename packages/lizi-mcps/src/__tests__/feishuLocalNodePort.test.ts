@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createNodeFeishuLocalPort, FEISHU_LOCAL_TERMINATION_GRACE_MS } from '../feishu-local/nodePort.js';
 import type { FeishuLocalNodeLauncherChild, NodeFeishuLocalPortOptions } from '../feishu-local/nodePort.js';
 
@@ -46,6 +46,7 @@ async function createPort(options: {
   additionalBinaryPaths?: string[];
   nodeLauncher?: NodeLauncher;
   resolveManagedImage?: NodeFeishuLocalPortOptions['resolveManagedImage'];
+  configureHome?: (homeDir: string) => void;
 }) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-feishu-local-node-port-'));
   roots.push(root);
@@ -79,6 +80,7 @@ async function createPort(options: {
       };
     },
   };
+  options.configureHome?.(homeDir);
   const port = createNodeFeishuLocalPort({
     platform: options.platform ?? 'linux',
     homeDir,
@@ -314,6 +316,116 @@ describe('Feishu local CLI Node port', () => {
       expect(spawnFn.mock.calls[0][0]).toBe(binary);
       expect(spawnFn.mock.calls[0][1]).toEqual(['--version']);
     });
+  });
+
+  describe('selected nvm npm-global CLI', () => {
+    function versionSpawn() {
+      return fakeSpawn((_argv, _env, child) => {
+        setImmediate(() => {
+          child.stdout.emit('data', '1.0.57\n');
+          child.emit('close', 0);
+        });
+      });
+    }
+
+    async function writeInstall(binDir: string) {
+      await fs.mkdir(binDir, { recursive: true });
+      const files = ['node', 'lark-cli'].map(name => path.join(binDir, name));
+      await Promise.all(files.map(file => fs.writeFile(file, '', { mode: 0o755 })));
+    }
+
+    const nvmBin = (home: string, version = 'v24.15.0') =>
+      path.join(home, '.nvm', 'versions', 'node', version, 'bin');
+
+    async function linkCliForFixture(binDir: string, entrypoint: string) {
+      const cli = path.join(binDir, 'lark-cli');
+      const resolved = await fs.realpath(entrypoint);
+      const realpath = fs.realpath.bind(fs);
+      vi.spyOn(fs, 'realpath').mockImplementation((file, options) =>
+        file === cli ? Promise.resolve(resolved) : realpath(file, options));
+    }
+
+    beforeEach(() => {
+      const access = fs.access.bind(fs);
+      vi.spyOn(fs, 'access').mockImplementation((file, mode) =>
+        file === '/opt/homebrew/bin/lark-cli' || file === '/usr/local/bin/lark-cli'
+          ? Promise.reject(new Error('system CLI not in fixture'))
+          : access(file, mode));
+    });
+
+    afterEach(() => vi.unstubAllEnvs());
+
+    it.each(['darwin', 'linux'])('finds the selected CLI and uses its Node on %s', async (platform) => {
+      const spawnFn = versionSpawn();
+      const originalExecPath = process.execPath;
+      try {
+        const { port, homeDir } = await createPort({
+          platform,
+          spawnFn,
+          managedBinaryPath: null,
+          initial: archive('fixture-managed-profile'),
+          configureHome: (home) => {
+            vi.stubEnv('PATH', path.join(home, 'unrelated-bin'));
+            vi.stubEnv('NVM_BIN', platform === 'darwin' ? nvmBin(home) : undefined);
+            if (platform === 'linux') process.execPath = path.join(nvmBin(home), 'node');
+          },
+        });
+        const binDir = nvmBin(homeDir);
+        await writeInstall(binDir);
+        await writeInstall(nvmBin(homeDir, 'v25.0.0'));
+        const entrypoint = path.join(path.dirname(binDir), 'lib', 'node_modules', '@larksuite', 'cli', 'scripts', 'run.js');
+        await fs.mkdir(path.dirname(entrypoint), { recursive: true });
+        await fs.writeFile(entrypoint, '', { mode: 0o755 });
+        await linkCliForFixture(binDir, entrypoint);
+
+        expect(await port.probeBinary()).toMatchObject({
+          installed: true, binary_source: 'fixed-path', version: '1.0.57', version_supported: true,
+        });
+        expect((await port.runCli({ argv: ['auth', 'status'], withCredential: true })).ok).toBe(true);
+        expect(spawnFn.mock.calls.map(([binary, argv, options]) => ({
+          binary, argv, nodeBin: options.env?.PATH?.split(path.delimiter)[0], shell: options.shell,
+        }))).toEqual([
+          { binary: path.join(binDir, 'lark-cli'), argv: ['--version'], nodeBin: binDir, shell: false },
+          { binary: path.join(binDir, 'lark-cli'), argv: ['auth', 'status'], nodeBin: binDir, shell: false },
+        ]);
+        expect(spawnFn.mock.calls[0][2].env?.HOME).toBe(homeDir);
+        expect(spawnFn.mock.calls[1][2].env?.HOME).not.toBe(homeDir);
+      } finally {
+        process.execPath = originalExecPath;
+      }
+    });
+
+    it.each(['another version', 'workspace prefix', 'escaped executable', 'missing Node'])(
+      'ignores %s and does not fall back to PATH',
+      async (scenario) => {
+        const spawnFn = versionSpawn();
+        const { port, homeDir } = await createPort({
+          platform: 'linux',
+          spawnFn,
+          managedBinaryPath: null,
+          configureHome: (home) => {
+            const workspaceBin = path.join(home, 'workspace', 'bin');
+            vi.stubEnv('PATH', workspaceBin);
+            vi.stubEnv('NVM_BIN', scenario === 'workspace prefix' ? workspaceBin : nvmBin(home));
+          },
+        });
+        const workspaceBin = path.join(homeDir, 'workspace', 'bin');
+        await writeInstall(workspaceBin);
+        if (scenario === 'another version') await writeInstall(nvmBin(homeDir, 'v25.0.0'));
+        if (scenario === 'missing Node') {
+          await fs.mkdir(nvmBin(homeDir), { recursive: true });
+          await fs.writeFile(path.join(nvmBin(homeDir), 'lark-cli'), '', { mode: 0o755 });
+        }
+        if (scenario === 'escaped executable') {
+          const binDir = nvmBin(homeDir);
+          await writeInstall(binDir);
+          await linkCliForFixture(binDir, path.join(workspaceBin, 'lark-cli'));
+        }
+
+        expect(await port.probeBinary()).toMatchObject({ installed: false, binary_source: 'unavailable' });
+        expect(spawnFn).not.toHaveBeenCalled();
+      },
+    );
   });
 
   it('does not probe or project a terminal identity before setup', async () => {

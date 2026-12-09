@@ -151,6 +151,36 @@ function platformOf(options: NodeFeishuLocalPortOptions): string {
   return options.platform ?? process.platform;
 }
 
+function selectedNvmBin(home: string): string | undefined {
+  const versions = path.resolve(home, '.nvm', 'versions', 'node');
+  const runningNodeBin = path.basename(process.execPath) === 'node' ? path.dirname(process.execPath) : undefined;
+  for (const bin of [runningNodeBin, process.env.NVM_BIN]) {
+    if (!bin || !path.isAbsolute(bin) || bin.includes(path.delimiter)) continue;
+    const parts = path.relative(versions, bin).split(path.sep);
+    if (parts.length === 2 && /^v\d+\.\d+\.\d+$/.test(parts[0]) && parts[1] === 'bin') {
+      return path.join(versions, parts[0], 'bin');
+    }
+  }
+}
+
+async function hasNvmCli(home: string, bin: string, cli: string): Promise<boolean> {
+  try {
+    const node = path.join(bin, 'node');
+    const [realHome, realBin, realNode, realCli] = await Promise.all([
+      fs.realpath(home), fs.realpath(bin), fs.realpath(node), fs.realpath(cli),
+    ]);
+    if (realBin !== path.join(realHome, path.relative(home, bin)) || realNode !== path.join(realBin, 'node')) return false;
+    const relativeCli = path.relative(path.dirname(realBin), realCli);
+    if (!relativeCli || relativeCli === '..' || relativeCli.startsWith('..' + path.sep) || path.isAbsolute(relativeCli)) return false;
+    const [nodeStat, cliStat] = await Promise.all([fs.stat(realNode), fs.stat(realCli)]);
+    if (!nodeStat.isFile() || !cliStat.isFile()) return false;
+    await Promise.all([fs.access(realNode, fsConstants.X_OK), fs.access(realCli, fsConstants.X_OK)]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function configDir(home: string, platform: string): string {
   if (platform === 'win32') return path.join(home, 'AppData', 'Roaming', 'lark-cli');
   if (platform === 'darwin') return path.join(home, 'Library', 'Application Support', 'lark-cli');
@@ -280,6 +310,8 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
   const platform = platformOf(options);
   const spawnFn = options.spawnFn ?? spawn;
   const queueKey = path.resolve(options.profileDir);
+  const nvmBin = platform === 'darwin' || platform === 'linux' ? selectedNvmBin(options.homeDir) : undefined;
+  const nvmCli = nvmBin && path.join(nvmBin, 'lark-cli');
   let cachedProbe: { expiresAt: number; value: FeishuLocalBinaryProbe } | null = null;
 
   function currentCredentials(): BoundCredentials | null {
@@ -377,9 +409,13 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
       assertBeforeLaunch?.();
       child = launcher(entrypoint, argv, env, cwd);
     } else {
+      const cliEnv = nvmBin && binary === nvmCli
+        ? { ...env, PATH: [nvmBin, env.PATH].filter(Boolean).join(path.delimiter) }
+        : env;
+      assertBeforeLaunch?.();
       child = spawnFn(binary, argv, {
         cwd,
-        env,
+        env: cliEnv,
         stdio: ['ignore', 'pipe', 'pipe'],
         shell: false,
         windowsHide: true,
@@ -474,6 +510,9 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
         return candidate;
       } catch {
       }
+    }
+    if (nvmBin && nvmCli && await hasNvmCli(home, nvmBin, nvmCli)) {
+      return { path: nvmCli, source: 'fixed-path' };
     }
     return null;
   }
