@@ -448,6 +448,9 @@ test('Node Host auto-restores a hibernated attached worktree on send while keepi
     log: { debug() {}, info() {}, warn() {} },
   });
 
+  assert.deepEqual(await ensureAttachedReady('caller-host', f.repo), { status: 'ready' });
+  assert.equal(fs.existsSync(f.worktreePath), false);
+
   assert.equal(await wd.checkWorkDirExists('target-host', f.repo, 'claude-code'), true);
   assert.equal(wd.resolveRecoveredWorkingDir('target-host', f.repo), f.repo);
   assert.equal(fs.readFileSync(path.join(f.worktreePath, 'attached-host.txt'), 'utf8'), 'attached-host-dirty\n');

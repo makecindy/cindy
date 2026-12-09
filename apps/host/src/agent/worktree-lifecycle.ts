@@ -321,9 +321,16 @@ export function createHostWorktreeLifecycle(profileDir: string) {
 
       let worktreeRoot: string | undefined;
       try {
-        const scope = await readOwnerWorktreeScope(admission.client);
-        const row = scope.sessions.get(sessionId);
-        if (!row?.worktreePath) return { status: 'ready' };
+        const [row] = await admission.client.client.drizzle
+          .select({
+            workingDir: sessions.workingDir,
+            worktreePath: sessions.worktreePath,
+            remoteHostId: sessions.remoteHostId,
+          })
+          .from(sessions)
+          .where(eq(sessions.id, sessionId))
+          .limit(1);
+        if (!row || row.remoteHostId || !row.worktreePath) return { status: 'ready' };
         if (pathKey(row.workingDir) !== expectedKey) return { status: 'ready' };
         if (!parseManagedWorktreePath(row.worktreePath)) return { status: 'ready' };
         worktreeRoot = path.resolve(row.worktreePath);
