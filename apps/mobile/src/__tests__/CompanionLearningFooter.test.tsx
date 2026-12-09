@@ -69,6 +69,17 @@ it('shows an ordinary task receipt as plain text when no memory entry handler is
   expect(host.textContent).toBe('message.learning.memory: Conclusion first');
   await act(async () => root.unmount());
 });
+it('keeps unscoped cross-project saves out of the memory entry sheet', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const openMemory = vi.fn();
+  const receipts = [{ kind: 'memory', key: 'other_project.md', title: 'Other project note', action: 'created' }];
+  await act(async () => root.render(<CompanionLearningFooter receipts={receipts} onOpenMemoryEntry={openMemory} />));
+  expect(host.querySelectorAll('button')).toHaveLength(0);
+  expect(host.textContent).toContain('Other project note');
+  await act(async () => root.unmount());
+});
 it('opens saved memory entries via onOpenMemoryEntry for ordinary tasks and companion user-scope memories', async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   const host = document.createElement('div');

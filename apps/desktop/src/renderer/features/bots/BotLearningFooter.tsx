@@ -20,7 +20,7 @@ const ROW_CLASS = 'flex min-h-7 max-w-full items-center gap-2 text-left text-12 
 interface FooterEntry {
   rowKey: string;
   item: BotLearningReceipt;
-  inspectableMakerMemory: boolean;
+  makerMemory: boolean;
 }
 
 function buildFooterEntries(receipts: unknown, surface: LearningFooterSurface): FooterEntry[] {
@@ -32,7 +32,7 @@ function buildFooterEntries(receipts: unknown, surface: LearningFooterSurface): 
       .map((item) => ({
         rowKey: `memory:${item.scope ?? ''}:${item.key}`,
         item,
-        inspectableMakerMemory: true,
+        makerMemory: true,
       }));
   }
   const userMemories = raw.filter((item) => item.kind === 'memory' && item.scope === 'user');
@@ -44,19 +44,19 @@ function buildFooterEntries(receipts: unknown, surface: LearningFooterSurface): 
       .map((item) => ({
         rowKey: `companion:${item.kind}:${item.key}`,
         item,
-        inspectableMakerMemory: false,
+        makerMemory: false,
       })),
     ...userMemories.map((item) => ({
       rowKey: `user-memory:${item.key}`,
       item,
-      inspectableMakerMemory: true,
+      makerMemory: true,
     })),
     ...companionRows
       .filter((item) => item.kind === 'skill')
       .map((item) => ({
         rowKey: `companion:${item.kind}:${item.key}`,
         item,
-        inspectableMakerMemory: false,
+        makerMemory: false,
       })),
   ];
 }
@@ -79,23 +79,24 @@ export function BotLearningFooter({
   if (!entries.length) return null;
   return (
     <div className={cn('mt-2 flex w-full min-w-0 flex-col items-start gap-1', CHAT_BUBBLE_COLUMN_CLASS)} data-bot-learning-footer>
-      {entries.map(({ rowKey, item, inspectableMakerMemory }) => {
+      {entries.map(({ rowKey, item, makerMemory }) => {
         const Icon = item.kind === 'memory' ? Brain : BookOpen;
         const label = t(
           `bots.learning.${item.kind === 'memory' ? 'memory' : item.action === 'created' ? 'skillCreated' : 'skillUpdated'}`,
           { title: item.title },
         );
         const icon = <Icon size={13} className="shrink-0" aria-hidden />;
+        const canInspect = Boolean(inspector && item.scope);
         const canOpen = surface !== 'task-readonly' && (
-          inspectableMakerMemory
-            ? (remoteDeviceId ? Boolean(inspector) : Boolean(inspector) || inRouter)
+          makerMemory
+            ? (remoteDeviceId ? canInspect : canInspect || inRouter)
             : inRouter
         );
         return canOpen ? (
           <OpenRow
             key={rowKey}
             item={item}
-            inspectableMakerMemory={inspectableMakerMemory}
+            makerMemory={makerMemory}
             task={task}
             remoteDeviceId={remoteDeviceId}
             inRouter={inRouter}
@@ -120,14 +121,14 @@ export function BotLearningFooter({
 
 function OpenRow({
   item,
-  inspectableMakerMemory,
+  makerMemory,
   task,
   remoteDeviceId,
   inRouter,
   children,
 }: {
   item: BotLearningReceipt;
-  inspectableMakerMemory: boolean;
+  makerMemory: boolean;
   task?: MakerMemoryTaskLocation;
   remoteDeviceId?: string | null;
   inRouter: boolean;
@@ -138,7 +139,7 @@ function OpenRow({
     return (
       <RoutedOpenRow
         item={item}
-        inspectableMakerMemory={inspectableMakerMemory}
+        makerMemory={makerMemory}
         task={task}
         remoteDeviceId={remoteDeviceId}
       >
@@ -151,11 +152,11 @@ function OpenRow({
       type="button"
       className={cn(ROW_CLASS, 'hover:text-[var(--text-secondary)]')}
       onClick={() => {
-        if (!inspector || !inspectableMakerMemory) return;
+        if (!inspector || !makerMemory || !item.scope) return;
         inspector.open({
           deviceId: remoteDeviceId,
           scope: item.scope,
-          task: item.scope === 'project' || !item.scope ? task : null,
+          task: item.scope === 'project' ? task : null,
           filename: item.key,
           title: item.title,
         });
@@ -168,13 +169,13 @@ function OpenRow({
 
 function RoutedOpenRow({
   item,
-  inspectableMakerMemory,
+  makerMemory,
   task,
   remoteDeviceId,
   children,
 }: {
   item: BotLearningReceipt;
-  inspectableMakerMemory: boolean;
+  makerMemory: boolean;
   task?: MakerMemoryTaskLocation;
   remoteDeviceId?: string | null;
   children: ReactNode;
@@ -187,12 +188,12 @@ function RoutedOpenRow({
       type="button"
       className={cn(ROW_CLASS, 'hover:text-[var(--text-secondary)]')}
       onClick={() => {
-        if (inspectableMakerMemory) {
-          if (inspector) {
+        if (makerMemory) {
+          if (inspector && item.scope) {
             inspector.open({
               deviceId: remoteDeviceId,
               scope: item.scope,
-              task: item.scope === 'project' || !item.scope ? task : null,
+              task: item.scope === 'project' ? task : null,
               filename: item.key,
               title: item.title,
             });
@@ -202,7 +203,7 @@ function RoutedOpenRow({
             navigate(
               memoryEntriesRoute(
                 item.scope === 'project' ? task : null,
-                item.key,
+                item.scope ? item.key : null,
               ),
             );
           }

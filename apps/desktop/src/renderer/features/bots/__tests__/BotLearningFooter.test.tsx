@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import { expect, it, vi } from 'vitest';
 import { BotLearningFooter } from '../BotLearningFooter';
+import { MemoryEntryInspectorContext } from '@/components/memory/memoryEntryInspectorContext';
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string, args: { title: string }) => `${key}: ${args.title}` }),
 }));
@@ -75,6 +76,34 @@ it.each([
     await act(async () => buttons[0].click());
     expect(host.querySelector('output')!.textContent).toBe(opened);
   }
+  await act(async () => root.unmount());
+  host.remove();
+});
+it.each([null, 'mac-studio'])('uses no entry target for an unscoped save on device %s', async (remoteDeviceId) => {
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  const open = vi.fn();
+  await act(async () =>
+    root.render(
+      <MemoryRouter initialEntries={['/session/s']}>
+        <MemoryEntryInspectorContext.Provider value={{ open }}>
+          <BotLearningFooter receipts={[{ kind: 'memory', key: 'a', title: 'Preference', action: 'created' }]}
+            surface="task" task={{ workingDir: '/repo/apps' }} remoteDeviceId={remoteDeviceId} />
+          <Route />
+        </MemoryEntryInspectorContext.Provider>
+      </MemoryRouter>,
+    ),
+  );
+  const button = host.querySelector<HTMLButtonElement>('[data-bot-learning-footer] button');
+  if (remoteDeviceId) {
+    expect(button).toBeNull();
+  } else {
+    await act(async () => button!.click());
+    expect(host.querySelector('output')!.textContent).toBe('/settings?tab=personalization&openPanel=memory');
+  }
+  expect(host.textContent).toContain('Preference');
+  expect(open).not.toHaveBeenCalled();
   await act(async () => root.unmount());
   host.remove();
 });

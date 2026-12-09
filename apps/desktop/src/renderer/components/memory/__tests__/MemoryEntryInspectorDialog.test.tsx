@@ -9,7 +9,7 @@ import {
   MAKER_MEMORY_REMOTE_COLLECTION_ID,
 } from '@cindy/maker-shared/maker-memory-remote';
 
-import { MemoryEntryInspectorProvider } from '../MemoryEntryInspectorDialog';
+import { MemoryEntryInspectorProvider, useMemoryEntryInspector } from '../MemoryEntryInspectorDialog';
 import { MemoryReadsFooter } from '../MemoryReadsFooter';
 import { BotLearningFooter } from '@/features/bots/BotLearningFooter';
 import { createIpcError } from '../../../../shared/ipc-errors';
@@ -287,7 +287,7 @@ describe('MemoryEntryInspectorDialog', () => {
     await act(async () => root.unmount());
   });
 
-  it.each(['project', 'user'] as const)('opens the resolved %s scope in settings for a legacy write receipt', async (kind) => {
+  it.each(['project', 'user'] as const)('opens the resolved %s scope in settings for an unscoped legacy request', async (kind) => {
     const task = { workingDir: '/repo/cindy/apps/desktop', remoteHostId: 'ssh-host' };
     const userScope = { scopeKey: 'user:account', kind: 'user', count: 1 };
     const projectScope = { scopeKey: 'ssh:repo/cindy', kind: 'project', count: 1, name: 'cindy' };
@@ -308,20 +308,20 @@ describe('MemoryEntryInspectorDialog', () => {
         read,
       } },
     };
+    function OpenLegacyRequest() {
+      const inspector = useMemoryEntryInspector();
+      return <button type="button" onClick={() => inspector?.open({ task, filename, title: 'Build Command' })}>open</button>;
+    }
     const root = createRoot(host);
     await act(async () => root.render(
       <MemoryRouter initialEntries={['/session/local-1']}>
         <MemoryEntryInspectorProvider>
-          <BotLearningFooter
-            receipts={[{ kind: 'memory', key: filename, title: 'Build Command', action: 'created' }]}
-            surface="task"
-            task={task}
-          />
+          <OpenLegacyRequest />
         </MemoryEntryInspectorProvider>
         <RouteProbe />
       </MemoryRouter>,
     ));
-    await act(async () => host.querySelector<HTMLButtonElement>('[data-bot-learning-footer] button')!.click());
+    await act(async () => host.querySelector('button')!.click());
     await flush();
     expect(read).toHaveBeenLastCalledWith(kind === 'project' ? projectScope.scopeKey : userScope.scopeKey, filename);
     const dialog = document.querySelector('[data-memory-entry-inspector]')!;

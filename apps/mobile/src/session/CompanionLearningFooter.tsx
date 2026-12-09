@@ -85,34 +85,20 @@ export function CompanionLearningFooter({
           `message.learning.${item.kind === 'memory' ? 'memory' : item.action === 'created' ? 'skillCreated' : 'skillUpdated'}`,
           { title: item.title },
         );
-        if (opensMakerMemory) {
-          if (!onOpenMemoryEntry) {
-            return (
-              <View key={rowKey} style={styles.staticRow}>
-                <Icon color={colors.textTertiary} size={iconSize.xs} strokeWidth={iconStroke.thin} />
-                <Text style={styles.staticText}>{label}</Text>
-              </View>
-            );
-          }
+        const scope = item.scope;
+        const onPress = opensMakerMemory
+          ? scope && onOpenMemoryEntry && (() => onOpenMemoryEntry({ key: item.key, title: item.title, scope }))
+          : onOpenSettings && (() => onOpenSettings(item.kind === 'memory' ? 'memory' : 'capabilities'));
+        if (!onPress) {
           return (
-            <Pressable
-              key={rowKey}
-              accessibilityRole="button"
-              style={styles.row}
-              onPress={() => onOpenMemoryEntry({ key: item.key, title: item.title, scope: item.scope })}
-            >
+            <View key={rowKey} style={styles.staticRow}>
               <Icon color={colors.textTertiary} size={iconSize.xs} strokeWidth={iconStroke.thin} />
-              <Text style={styles.text}>{label}</Text>
-            </Pressable>
+              <Text style={styles.staticText}>{label}</Text>
+            </View>
           );
         }
         return (
-          <Pressable
-            key={rowKey}
-            accessibilityRole="button"
-            style={styles.row}
-            onPress={() => onOpenSettings?.(item.kind === 'memory' ? 'memory' : 'capabilities')}
-          >
+          <Pressable key={rowKey} accessibilityRole="button" style={styles.row} onPress={onPress}>
             <Icon color={colors.textTertiary} size={iconSize.xs} strokeWidth={iconStroke.thin} />
             <Text style={styles.text}>{label}</Text>
           </Pressable>
