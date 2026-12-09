@@ -824,7 +824,7 @@ import {
   findHistoryWindowGap,
   historyWindowGapKey,
 } from '@/session/historyWindowGap';
-import type { MobileMessageRenderItem } from '@/session/messageRenderModel';
+import { isHiddenSyntheticTriggerItem, type MobileMessageRenderItem } from '@/session/messageRenderModel';
 import { deriveMyQuestions, currentMyQuestion } from '@/session/myQuestions';
 import { messageReadingPosition } from '@/session/messageReadingPosition';
 import {
@@ -912,6 +912,7 @@ import {
 } from '@/session/remoteSessionStore';
 import { useFailedCreationReturnToEdit } from '@/session/useFailedCreationReturnToEdit';
 import {
+  isDeviceUnresponsiveRemoteError,
   patchSessionWithDeleteTarget,
   type MobileGoalLimitsInput,
   type MobileGoalStatusPayload,
@@ -2469,7 +2470,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         archived: sessionArchivedForSchedule,
         onIndex: (index) => setScheduleFailure({ source: scheduleNoticeSource, run: index.get(sessionId)?.latestFailedRun }),
       })).catch((err) => {
-        if (isActive() && isTransientRemoteError(err)) {
+        if (isActive() && (isTransientRemoteError(err) || isDeviceUnresponsiveRemoteError(err))) {
           const incomingEpoch = remoteSessionStore.getSessionActivityIncomingEpoch?.(sessionId) ?? 0;
           markMobileScheduleRunsReadOptimistically(deviceId, sessionId, [], {
             pendingReplay: true,
@@ -2491,7 +2492,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       })
       .catch((err) => {
         if (!isMobileAuthOwnerCurrent(owner)) return;
-        if (isTransientRemoteError(err)) {
+        if (isTransientRemoteError(err) || isDeviceUnresponsiveRemoteError(err)) {
           markMobileScheduleRunsReadOptimistically(deviceId, sessionId, [completedRunId], { pendingReplay: true });
         } else {
           revertMobileScheduleRunRead(deviceId, completedRunId);
@@ -2528,7 +2529,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           })
           .catch((err) => {
             if (!isCurrent()) return;
-            if (isTransientRemoteError(err)) {
+            if (isTransientRemoteError(err) || isDeviceUnresponsiveRemoteError(err)) {
               enqueueMobileRemoteAttentionReplay(deviceId, sessionId, 'explicit', incomingEpoch, receiptVersion);
               return;
             }
@@ -4819,6 +4820,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             sessionId,
             sessionSource: currentSession?.source,
             pendingQuestionIds,
+            keepHiddenTurnBoundaries: companionChat,
           },
           prefixCache: streamingRenderPrefixRef,
           taskUpdates,
@@ -4831,11 +4833,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         forkOrigin, errorTailClientId, activeErrorClientId, previousRenderState: previousRenderItemsRef.current,
       });
     },
-    [pendingQuestionIds, effectiveOptimisticUsers, currentSession?.source, localUserClientIds, renderMessageStructureToken, historyView.snapshot, historyView.view, handoff.pending, handoff.tail, errorTailClientId, activeErrorClientId, forkOrigin, i18nInstance.language, inputProjection.autoResumePending, isMessageListStreaming, makerTurnRunning, messageStructureToken, projectedMessages, projectedMessageStructureChangedIndexes, sessionId, taskUpdates],
+    [pendingQuestionIds, companionChat, effectiveOptimisticUsers, currentSession?.source, localUserClientIds, renderMessageStructureToken, historyView.snapshot, historyView.view, handoff.pending, handoff.tail, errorTailClientId, activeErrorClientId, forkOrigin, i18nInstance.language, inputProjection.autoResumePending, isMessageListStreaming, makerTurnRunning, messageStructureToken, projectedMessages, projectedMessageStructureChangedIndexes, sessionId, taskUpdates],
   );
-  const renderItems = useMemo(() => optimisticClientIds.size === 0 ? renderWindow.items : renderWindow.items.filter((item) =>
-    !(item.type === 'message' && optimisticClientIds.has(item.message.source.clientId))),
-  [renderWindow.items, optimisticClientIds]);
+  const renderItems = useMemo(() => !companionChat && optimisticClientIds.size === 0 ? renderWindow.items : renderWindow.items.filter((item) =>
+    !isHiddenSyntheticTriggerItem(item) && !(item.type === 'message' && optimisticClientIds.has(item.message.source.clientId))),
+  [companionChat, renderWindow.items, optimisticClientIds]);
   const timelineItems = useMemo(
     () => companionChat
       ? companionProcessItems(renderWindow.items, isMessageListStreaming)
