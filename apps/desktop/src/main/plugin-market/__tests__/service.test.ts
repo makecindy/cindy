@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { createGhostBackgroundRefresh } from '../../cindy-brain/ghostBackgroundRefresh.js';
 import { createGhostProductionCallbacks } from '../../cindy-brain/__tests__/ghostProductionCallbacksFixture.js';
 import { readInitializedGhostUninstallRoster } from '../../cindy-brain/index.js';
@@ -5422,6 +5423,48 @@ describe('PluginMarketService migration and defaultInstall', () => {
     },
   );
 
+  it('replays an organization removal after ledger contention without deleting the installed package early', async () => {
+    const notice = removal();
+    const h = harness([], [notice]);
+    const dir = installRuntimeGhost(manifest(notice.ghostId));
+    const entry = path.join(dir, 'ghost.json');
+    const original = fs.readFileSync(entry);
+    h.ledger.upsertInstallation(removalRecord());
+    runtime.uninstall.mockImplementation(async () => {
+      fs.unlinkSync(entry);
+      runtime.ghosts = [];
+    });
+    const file = path.join(h.root, 'ledger.json');
+    const pending = path.join(h.root, 'ledger.v1.pending.json');
+    const holder = new DatabaseSync(path.join(h.root, 'ledger-write-lock.sqlite'));
+    let lockedAt: number | undefined;
+    let before: Buffer | undefined;
+    runtime.reconcilePendingRootNamespaces.mockImplementationOnce(async () => {
+      holder.exec('BEGIN IMMEDIATE');
+      lockedAt = performance.now();
+      before = fs.readFileSync(file);
+    });
+    try {
+      await h.service.snapshot();
+      expect(lockedAt).toBeDefined();
+      expect(performance.now() - lockedAt!).toBeGreaterThanOrEqual(3000);
+      expect(runtime.uninstall).not.toHaveBeenCalled();
+      expect(fs.readFileSync(entry)).toEqual(original);
+      expect(fs.readFileSync(file)).toEqual(before);
+      expect(h.ledger.installationForGhost(notice.ghostId)?.installed).toBe(true);
+      expect(fs.existsSync(pending)).toBe(false);
+      expect(h.service.consumeRemovalNotice()).toBeNull();
+    } finally {
+      holder.close();
+    }
+    await h.service.snapshot();
+    expect(runtime.uninstall).toHaveBeenCalledOnce();
+    expect(fs.existsSync(entry)).toBe(false);
+    expect(h.ledger.installationForGhost(notice.ghostId)?.installed).toBe(false);
+    expect(h.ledger.isDefaultInstallSuppressed('user-1', notice.pluginId)).toBe(false);
+    expect(h.service.consumeRemovalNotice()).toEqual({ count: 1, name: 'Test Plugin' });
+  });
+
   it.each([{ pluginId: 'other-plugin' }, { releaseId: 'other-release' }])(
     'retains a replacement %o when an organization removal finishes late', async change => {
       const notice = removal();
@@ -5429,9 +5472,11 @@ describe('PluginMarketService migration and defaultInstall', () => {
       runtime.ghosts = [ghostEntry(notice.ghostId)];
       h.ledger.upsertInstallation(removalRecord());
       const replacement = removalRecord(change);
+      const legacySnapshot = path.join(h.root, 'old-writer', 'ledger.json');
+      new PluginMarketLedger(legacySnapshot).upsertInstallation(replacement);
       runtime.uninstall.mockImplementationOnce(async () => {
         runtime.ghosts = [];
-        h.ledger.upsertInstallation(replacement);
+        fs.copyFileSync(legacySnapshot, path.join(h.root, 'ledger.json'));
       });
       await h.service.snapshot();
       expect(runtime.uninstall).toHaveBeenCalledOnce();

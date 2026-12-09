@@ -5082,9 +5082,8 @@ export class PluginMarketService {
           await uninstallGhostAndCleanup(
             installedGhostPhysicalRelId(installed),
             { skipMarketLedger: true },
+            remove => ledger.removeWithInstallation(record, null, () => requireSameMarketOwner(owner), remove),
           );
-          const removed = await this.withCapturedLedgerMutation(ledger, () => ledger.markRemovedRecordIfUnchanged(record, null));
-          if (!removed) return skip(removal, 'installation-changed');
           log.info('server plugin removal applied', {
             pluginId: removal.pluginId,
             ghostId: removal.ghostId,
