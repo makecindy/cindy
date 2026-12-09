@@ -431,3 +431,44 @@ it('preserves an unlinked private topic through early persistence and dispatch',
   expect(h.persistEarly).toHaveBeenCalledWith(expect.objectContaining({ userId: 'ou_owner', scopeKey }));
   expect(turnArgs(h.runAgentTurn)).toMatchObject({ userId: 'ou_owner', scopeKey });
 });
+
+describe('messageHandler fallback error localization', () => {
+  it.each([
+    [
+      'subscription usage limit with resetAtMs',
+      new Error('[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset\nresetAtMs=1900000000000'),
+      'SUBSCRIPTION_ACCOUNT_LIMITED',
+    ],
+    [
+      'paused provider group member',
+      new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The assigned provider group member is paused and no replacement is available'),
+      'SUBSCRIPTION_ACCOUNT_UNAVAILABLE',
+    ],
+    [
+      'exhausted provider group usage limit',
+      new Error('[REMOTE_AGENT_GROUP_USAGE_LIMIT] usage_limit_reached: the available accounts for this model have reached their usage limit'),
+      'REMOTE_AGENT_GROUP_USAGE_LIMIT',
+    ],
+  ])('localizes %s instead of leaking internal error text', async (_label, failure, rawCode) => {
+    const h = wire({ withPrepare: false, channel: 'telegram' });
+    h.runAgentTurn.mockRejectedValueOnce(failure);
+
+    h.deliver(makeEvent({ channelName: 'telegram', senderId: 'g/-1001313889252', text: '是啥东西？' }));
+
+    await vi.waitFor(() => expect(h.sendText).toHaveBeenCalledOnce());
+    const reply = String(h.sendText.mock.calls[0]![1]);
+    expect(reply).not.toContain('内部出 bug 了');
+    expect(reply).not.toContain(rawCode);
+    expect(reply).not.toContain('resetAtMs=');
+  });
+
+  it('keeps sendInternalError for unclassified errors thrown by runAgentTurn', async () => {
+    const h = wire({ withPrepare: false, channel: 'telegram' });
+    h.runAgentTurn.mockRejectedValueOnce(new Error('unexpected crash'));
+
+    h.deliver(makeEvent({ channelName: 'telegram', senderId: 'g/-1001313889252', text: '是啥东西？' }));
+
+    await vi.waitFor(() => expect(h.sendText).toHaveBeenCalledOnce());
+    expect(h.sendText.mock.calls[0]![1]).toBe(slackUi.agent.sendInternalError('unexpected crash'));
+  });
+});
