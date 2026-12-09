@@ -6,7 +6,7 @@ import {
 } from '../../shared/botGroupChat.js';
 import type { BotGroupLaneTerminal } from './botGroupChatService.js';
 import { chatErrorDiagnostic } from './chatServerErrors.js';
-import type { chatServerTaskCards, ChatLiveTaskCardRecord } from './chatServerWorkspaces.js';
+import type { chatServerTaskCards, ChatLiveTaskCardRecord, ChatPendingTaskCardRecord } from './chatServerWorkspaces.js';
 import type { GroupTaskReturnTarget } from './groupTaskReturn.js';
 
 export interface GroupTaskCardsDeps {
@@ -61,14 +61,20 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
     deps.store().save(cards);
   }
 
-  type PendingCard = { openerTaskId: string; deviceId: string | null; target: GroupTaskReturnTarget | null;
-    turns: Array<[BotGroupLaneTerminal, boolean]>; answers: BotGroupLaneTerminal[] };
-  const posting = new Map<string, PendingCard>();
   const isRecent = (record: { createdAt: number }) => Date.now() - record.createdAt <= FOLLOW_MS;
+  const pendingCards = () => Object.fromEntries(Object.entries(deps.store().readPendingCards()).filter(([, card]) => isRecent(card)));
 
-  function trackPending(taskId: string, openerTaskId: string, deviceId: string | null, target: GroupTaskReturnTarget | null) {
-    if (!deps.current() || posting.has(taskId)) return;
-    posting.set(taskId, { openerTaskId, deviceId, target, turns: [], answers: [] });
+  function trackPending(taskId: string, openerTaskId: string, deviceId: string | null, target: GroupTaskReturnTarget | null,
+    reply?: ChatPendingTaskCardRecord['reply']) {
+    if (!deps.current()) return;
+    try {
+      const pending = pendingCards();
+      if (pending[taskId]) return;
+      pending[taskId] = { openerTaskId, deviceId, target, createdAt: Date.now(), ...(reply ? { reply } : {}), turns: [], answers: [] };
+      deps.store().savePendingCards(pending);
+    } catch (error) {
+      deps.log?.warn('Pending group task card could not be saved', chatErrorDiagnostic(error));
+    }
   }
 
   function trackPrivateOpener(taskId: string, openerTaskId: string, deviceId: string | null, target: GroupTaskReturnTarget) {
@@ -84,7 +90,10 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
   }
 
   function discardPending(taskId: string, openerTaskId: string) {
-    if (posting.get(taskId)?.openerTaskId === openerTaskId) posting.delete(taskId);
+    const pending = pendingCards();
+    if (pending[taskId]?.openerTaskId !== openerTaskId) return;
+    delete pending[taskId];
+    deps.store().savePendingCards(pending);
   }
 
   async function attach(params: {
@@ -101,18 +110,20 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
     if (!deps.current() || !params.tasks.length) return;
     const cards = deps.store().read();
     const now = Date.now();
-    const pendingByTask = new Map<string, PendingCard>();
+    const pending = pendingCards();
+    const pendingByTask = new Map<string, ChatPendingTaskCardRecord>();
     let added = false;
     for (const view of params.tasks) {
       const key = embeddedKey(params.messageId, view.taskId);
+      const entry = pending[view.taskId];
+      const ownsPending = entry?.openerTaskId === params.openerTaskId;
+      if (ownsPending) pendingByTask.set(view.taskId, entry);
       if (cards[key]) continue;
-      const pending = posting.get(view.taskId);
-      const ownsPending = pending?.openerTaskId === params.openerTaskId;
       cards[key] = {
         ...view,
         messageId: params.messageId,
         embedded: true,
-        allowsTaskReturn: ownsPending && pending.target !== null,
+        allowsTaskReturn: ownsPending && entry.target !== null,
         roomId: params.roomId,
         botId: params.botId,
         threadRootId: params.threadRootId,
@@ -123,65 +134,18 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
         createdAt: now,
       };
       added = true;
-      if (ownsPending) pendingByTask.set(view.taskId, pending);
     }
-    if (!added) return;
-    deps.store().save(cards);
-    for (const taskId of pendingByTask.keys()) discardPending(taskId, params.openerTaskId);
-    deps.changed(params.roomId);
-    if (pendingByTask.size) {
-      for (const pending of pendingByTask.values()) {
-        for (const [terminal, fromThread] of pending.turns) {
-          await noteTurn(terminal, fromThread, true).catch(warn('Group task card turn could not be noted'));
-        }
-        for (const terminal of pending.answers) {
-          await noteAnswer(terminal).catch(warn('Group task answer could not be noted'));
-        }
-      }
-      void sync(true);
-    }
-  }
-
-  async function post(card: {
-    executionId: string; roomId: string; botId: string; threadRootId: string | null;
-    taskId: string; openerTaskId: string; deviceId: string | null; title: string; requesterName: string; botName: string;
-    quote: Promise<BotGroupQuoteView | undefined>; requesterId: string | null;
-  }) {
-    if (!deps.current()) return;
-    const view: BotGroupLiveTaskView = { taskId: card.taskId, deviceId: card.deviceId ?? deps.deviceId() ?? null, title: card.title,
-      state: 'running', requesterName: card.requesterName, botName: card.botName };
-    const pending: PendingCard = { openerTaskId: card.openerTaskId, deviceId: view.deviceId,
-      target: { roomId: card.roomId, botId: card.botId, requesterId: card.requesterId }, turns: [], answers: [] };
-    posting.set(card.taskId, pending);
-    let saved = false;
-    try {
-      const quote = await card.quote.catch(() => undefined);
-      const body = { operationId: `task-card:${card.executionId}:${card.taskId}`.slice(0, 160),
-        content: [cardBlock(view)], mentions: [], ...(card.threadRootId ? { threadRootId: card.threadRootId } : {}) };
-      let posted: { id?: string; revision?: number } | undefined;
-      for (let attempt = 1; ; attempt++) {
-        try { posted = await deps.post(card.roomId, card.botId, body); break; } catch (error) {
-          const refusal = deps.refusal(error);
-          if (refusal.final || attempt >= POST_ATTEMPTS || !deps.current()) throw error;
-          const wait = Math.max(15_000 * 2 ** (attempt - 1), (refusal.retryAt ?? 0) - Date.now());
-          await new Promise(resolve => setTimeout(resolve, wait));
-          if (!deps.current()) return;
-        }
-      }
-      if (!deps.current() || typeof posted?.id !== 'string') return;
-      const cards = deps.store().read();
-      cards[posted.id] = { ...view, roomId: card.roomId, botId: card.botId, threadRootId: card.threadRootId, requesterId: card.requesterId,
-        openerTaskId: card.openerTaskId, ...(quote ? { quote } : {}), revision: posted.revision ?? 1, createdAt: Date.now() };
+    if (added) {
       deps.store().save(cards);
-      saved = true;
-      deps.changed(card.roomId);
-    } catch (error) {
-      warn('Group task card could not be posted')(error);
-    } finally {
-      for (const [terminal, fromThread] of pending.turns) await noteTurn(terminal, fromThread, true).catch(warn('Group task card turn could not be noted'));
-      if (posting.get(card.taskId) === pending) posting.delete(card.taskId);
-      if (saved) for (const terminal of pending.answers) await noteAnswer(terminal).catch(warn('Group task answer could not be noted'));
+      deps.changed(params.roomId);
     }
+    for (const [taskId, entry] of pendingByTask) {
+      for (const [terminal, fromThread] of entry.turns) await noteTurn(terminal, fromThread, true);
+      for (const terminal of entry.answers) await noteAnswer(terminal);
+      if (!deps.current()) return;
+      discardPending(taskId, params.openerTaskId);
+    }
+    if (pendingByTask.size) void sync(true);
   }
 
   async function replyOf(terminal: BotGroupLaneTerminal) {
@@ -197,9 +161,17 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
   async function noteTurn(terminal: BotGroupLaneTerminal, fromThread: boolean, replay = false) {
     if (!deps.current() || !terminal.sessionId) return;
     if (!replay) await noteAnswer(terminal);
-    const waiting = replay ? undefined : posting.get(terminal.sessionId);
-    if (waiting) { waiting.turns.push([{ ...terminal }, fromThread]); return; }
     const cards = Object.entries(deps.store().read()).filter(([, card]) => card.taskId === terminal.sessionId && mine(card));
+    if (!replay) {
+      const pending = pendingCards();
+      const waiting = pending[terminal.sessionId];
+      if (waiting && !cards.some(([, card]) => card.openerTaskId === waiting.openerTaskId)) {
+        waiting.turns.push([{ ...terminal, resultText: terminal.resultText.slice(0, MESSAGE_CHARS) }, fromThread]);
+        waiting.turns = waiting.turns.slice(-TURNS_KEPT);
+        deps.store().savePendingCards(pending);
+        return;
+      }
+    }
     if (!cards.length) return;
     const text = await replyOf(terminal);
     const line = botGroupLiveTaskReplyLine(text);
@@ -220,14 +192,19 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
     if (!turn || !terminal.activeInputClientId) return;
     const forOpener = () => Object.entries(deps.store().read()).filter(([, card]) => card.openerTaskId === terminal.sessionId && mine(card));
     const cards = forOpener();
-    const hasPending = [...posting.values()].some(card => card.openerTaskId === terminal.sessionId);
+    const hasPending = Object.values(pendingCards()).some(card => card.openerTaskId === terminal.sessionId);
     if (!cards.length && !hasPending) return;
     const sender = await deps.inputSender(terminal.sessionId, terminal.activeInputClientId).catch(() => null);
     if (!sender || !deps.current()) return;
     const answered = (hasPending ? forOpener() : cards).filter(([, card]) => card.taskId === sender);
     if (!answered.length) {
-      const pending = posting.get(sender);
-      if (pending?.openerTaskId === terminal.sessionId) pending.answers.push({ ...terminal });
+      const pending = pendingCards();
+      const waiting = pending[sender];
+      if (waiting?.openerTaskId === terminal.sessionId) {
+        waiting.answers.push({ ...terminal, resultText: terminal.resultText.slice(0, MESSAGE_CHARS) });
+        waiting.answers = waiting.answers.slice(-TURNS_KEPT);
+        deps.store().savePendingCards(pending);
+      }
       return;
     }
     const text = await replyOf(terminal);
@@ -419,7 +396,7 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
   function taskReturnTarget(taskId: string, openerTaskId: string): GroupTaskReturnTarget | null {
     if (!deps.current()) return null;
     const local = (deviceId: string | null) => deviceId === null || deviceId === deps.deviceId();
-    const pending = posting.get(taskId);
+    const pending = pendingCards()[taskId];
     if (pending?.openerTaskId === openerTaskId && pending.target && local(pending.deviceId)) return pending.target;
     const store = deps.store();
     const card = Object.values(store.read()).find(card => card.taskId === taskId && card.openerTaskId === openerTaskId
@@ -435,9 +412,10 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
   }
 
   return {
-    post, attach, trackPending, trackPrivateOpener, discardPending, cardBlock, noteTurn, sync, update,
+    attach, pendingCards, trackPending, trackPrivateOpener, discardPending, cardBlock, noteTurn, sync, update,
     hasFollowedCards(): boolean {
-      return deps.current() && Object.values(deps.store().read()).some(card => mine(card) && isRecent(card));
+      return deps.current() && (Object.values(deps.store().read()).some(card => mine(card) && isRecent(card))
+        || Object.values(pendingCards()).some(card => card.reply));
     },
     hasRecentCard(roomId: string, taskId: string): boolean {
       return deps.current() && Object.values(deps.store().read()).some(card =>

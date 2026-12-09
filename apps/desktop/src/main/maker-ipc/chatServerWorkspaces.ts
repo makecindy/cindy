@@ -73,6 +73,21 @@ const privateTaskReturns = z.record(z.string(), z.object({
   target: z.object({ roomId: z.string().uuid(), botId: z.string().uuid(), requesterId: z.string().uuid().nullable() }),
 }));
 export type ChatPrivateTaskReturnRecord = z.infer<typeof privateTaskReturns>[string];
+const pendingTaskTerminal = z.object({
+  sessionId: z.string(), activeInputClientId: z.string().nullable(), outcome: z.enum(['done', 'error']),
+  resultText: z.string(), resultMessageClientId: z.string().nullable().optional(),
+});
+const pendingTaskCards = z.record(z.string(), z.object({
+  openerTaskId: z.string(), deviceId: z.string().nullable(), createdAt: z.number(),
+  target: privateTaskReturns.valueType.shape.target.nullable(),
+  reply: liveTaskCard.pick({ taskId: true, title: true, deviceId: true, requesterName: true, botName: true, state: true,
+    roomId: true, botId: true, requesterId: true, threadRootId: true }).extend({
+    executionId: z.string(), epoch: z.number().int(),
+  }).optional(),
+  turns: z.array(z.tuple([pendingTaskTerminal, z.boolean()])),
+  answers: z.array(pendingTaskTerminal),
+}));
+export type ChatPendingTaskCardRecord = z.infer<typeof pendingTaskCards>[string];
 let taskCardsRead: { file: string; stamp: string; cards: Record<string, ChatLiveTaskCardRecord> } | null = null;
 const fileStamp = (file: string) => {
   try { const s = statSync(file); return `${s.ino}:${s.size}:${s.mtimeMs}:${s.ctimeMs}`; } catch { return null; }
@@ -80,6 +95,7 @@ const fileStamp = (file: string) => {
 export function chatServerTaskCards(endpoint: string, actorId: string, current: () => boolean) {
   const file = ownerScopedUserDataPath('chat-workspace-settings', createHash('sha256').update(`${endpoint}\n${actorId}`).digest('hex'), 'task-cards.json');
   const privateFile = path.join(path.dirname(file), 'private-task-returns.json');
+  const pendingFile = path.join(path.dirname(file), 'pending-task-cards.json');
   const forget = () => { if (taskCardsRead?.file === file) taskCardsRead = null; };
   const check = () => { if (!current()) { forget(); throw new Error('OWNER_CHANGED'); } };
   return {
@@ -111,6 +127,17 @@ export function chatServerTaskCards(endpoint: string, actorId: string, current: 
     savePrivateOpeners(value: Record<string, ChatPrivateTaskReturnRecord>) {
       check(); mkdirSync(path.dirname(privateFile), { recursive: true, mode: 0o700 });
       atomicWriteFileSync(privateFile, JSON.stringify(value));
+    },
+    readPendingCards(): Record<string, ChatPendingTaskCardRecord> {
+      check();
+      const raw = readAtomicFileSync(pendingFile);
+      if (!raw) return {};
+      const parsed = pendingTaskCards.safeParse(JSON.parse(raw));
+      return parsed.success ? parsed.data : {};
+    },
+    savePendingCards(value: Record<string, ChatPendingTaskCardRecord>) {
+      check(); mkdirSync(path.dirname(pendingFile), { recursive: true, mode: 0o700 });
+      atomicWriteFileSync(pendingFile, JSON.stringify(pendingTaskCards.parse(value)));
     },
   };
 }

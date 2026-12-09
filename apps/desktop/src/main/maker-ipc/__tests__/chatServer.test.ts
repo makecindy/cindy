@@ -29,6 +29,7 @@ vi.mock('../chatServerReplyImages.js', () => ({ prepareChatReplyImages: replyIma
 const workspaceSettings = vi.hoisted(() => new Map<string, unknown>());
 const taskCardStore = vi.hoisted(() => ({ value: {} as Record<string, unknown> }));
 const privateTaskOpeners = vi.hoisted(() => ({ value: {} as Record<string, unknown> }));
+const pendingTaskCards = vi.hoisted(() => ({ value: {} as Record<string, unknown> }));
 const assistantStore = vi.hoisted(() => ({ value: {} as Record<string, unknown> }));
 vi.mock('../chatServerWorkspaces.js', () => ({ chatServerWorkspaces: () => ({
   read: (room: string) => workspaceSettings.get(room) ?? null,
@@ -36,13 +37,15 @@ vi.mock('../chatServerWorkspaces.js', () => ({ chatServerWorkspaces: () => ({
 }), chatServerTaskCards: () => ({
   read: () => structuredClone(taskCardStore.value),
   save: (value: Record<string, unknown>) => { taskCardStore.value = structuredClone(value); },
+  readPendingCards: () => structuredClone(pendingTaskCards.value),
+  savePendingCards: (value: Record<string, unknown>) => { pendingTaskCards.value = structuredClone(value); },
   readPrivateOpeners: () => structuredClone(privateTaskOpeners.value),
   savePrivateOpeners: (value: Record<string, unknown>) => { privateTaskOpeners.value = structuredClone(value); },
 }), chatServerAssistantSessions: () => ({
   read: () => structuredClone(assistantStore.value),
   save: (value: Record<string, unknown>) => { assistantStore.value = structuredClone(value); },
 }) }));
-beforeEach(() => { workspaceSettings.clear(); taskCardStore.value = {}; privateTaskOpeners.value = {}; assistantStore.value = {}; });
+beforeEach(() => { workspaceSettings.clear(); taskCardStore.value = {}; privateTaskOpeners.value = {}; pendingTaskCards.value = {}; assistantStore.value = {}; });
 const migration = vi.hoisted(() => ({ read: vi.fn<(_groupId: string) => { roomId: string; sequence: number; version: 2 } | null>(() => null), save: vi.fn() }));
 const sendJournal = vi.hoisted(() => ({ enabled: false, rows: new Map<string, { intent?: unknown; receipt?: string }>() }));
 vi.mock('../chatSendJournal.js', () => ({ chatSendJournal: () => ({
@@ -2962,6 +2965,59 @@ describe('Chat Server result delivery and refresh', () => {
         expect.objectContaining({ revision: 2, allowsTaskReturn: true })]);
     });
 
+  it.each([['succeeded', false], ['succeeded', true], ['cancelled', false]] as const)(
+    'recovers a public child and its queued result after recreating the service (%s, direct receipt=%s)', async (parentStatus, directReceipt) => {
+      const replyId = '70000000-0000-4000-8000-000000000064';
+      const actor = { id: botId, kind: 'bot', name: 'Bot', state: 'joined', ownerActorId: selfId, accessRevision: 1 };
+      const members = [actor, { id: selfId, kind: 'human', name: 'Owner', state: 'joined', ownerActorId: selfId }];
+      const parent = { ...execution, requester_id: selfId, access_mode: 'owner' };
+      const posts: Array<{ operationId: string; content: unknown[] }> = [];
+      let status = 'running';
+      const view = { taskId: 'child', deviceId: null, title: 'Draft', requesterName: 'Owner', botName: 'Bot', state: 'running' as const };
+      const block = groupChatContract.buildBotGroupLiveTaskCard(view,
+        { task: 'Task', untitled: 'Untitled', states: { running: 'Running', waiting: 'Waiting', idle: 'Idle', failed: 'Failed' } });
+      deps.readGroupTaskStatus = vi.fn(async () => ({ title: 'Draft', state: 'running' as const }));
+      fixture.handle.mockImplementation((route, method, body) => {
+        if (route === '/executions/claim') {
+          const next = claimed ? null : parent;
+          claimed = true;
+          return { body: { execution: next } };
+        }
+        if (route.endsWith('/snapshot')) return { body: { room: room(roomId), members, messages: [], cursor: '1' } };
+        if (route.endsWith('/members')) return { body: members };
+        if (route.endsWith('/executions')) return { body: [{ ...parent, status, ...(directReceipt ? { result_message_id: replyId } : {}) }] };
+        if (directReceipt && route.endsWith(`/messages/${replyId}`))
+          return { body: { id: replyId, revision: 1, authorId: botId, content: [block] } };
+        if (route.includes('/messages?')) return { body: status === 'succeeded' && !directReceipt
+          ? [{ id: replyId, revision: 1, authorId: botId, content: [block] }] : [] };
+        if (route === `/conversations/${roomId}/messages` && method === 'POST') {
+          posts.push(body);
+          return { body: { id: replyId, revision: 1 } };
+        }
+        return response(route);
+      });
+      await start();
+      reportGroupTaskCreated('lane', { taskId: 'child', deviceId: null, title: 'Draft' });
+      await service.settleLaneTurn({ ...terminal, sessionId: 'child', activeInputClientId: 'child-input', resultText: 'Draft ready' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(posts).toEqual([]);
+      service.dispose();
+      service = withChatServer({ dispose: vi.fn() } as unknown as BotGroupChatService, deps);
+      await vi.advanceTimersByTimeAsync(15_000);
+      const proof = service.captureTaskReturn!('child', 'lane', 'local-bot');
+      expect(proof).not.toBeNull();
+      await proof!.validate();
+      expect(posts).toEqual([]);
+
+      status = parentStatus;
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(taskCardStore.value[`${replyId}:child`]).toMatchObject({ allowsTaskReturn: true });
+      expect(pendingTaskCards.value).toEqual({});
+      expect(posts.map(post => post.operationId.split(':')[0])).toEqual(
+        parentStatus === 'succeeded' ? ['task-reply'] : ['failed-execution-tasks', 'task-reply']);
+      expect(posts.at(-1)?.content).toEqual([{ type: 'text', text: 'Draft ready' }]);
+    });
+
   it('attaches multiple tasks, allows NO_REPLY with public tasks, hides silent tasks from public blocks, and avoids duplicating resumed cards', async () => {
     const replyId = '70000000-0000-4000-8000-000000000010';
     let completedBody: Record<string, unknown> | null = null;
@@ -3112,6 +3168,9 @@ describe('Chat Server result delivery and refresh', () => {
 
   it.each([
     ['the owner', 'owner', selfId, true],
+    ['the owner with a single embedded task', 'owner', selfId, true],
+    ['the owner with a private sibling', 'owner', selfId, true],
+    ['the owner with an untracked public sibling', 'owner', selfId, true],
     ['a member with tools access', 'tools', '60000000-0000-4000-8000-000000000001', true],
     ['a chat-only member', 'chat', '60000000-0000-4000-8000-000000000001', true],
     ['the owner quoting an earlier image', 'owner', selfId, true],
@@ -3124,13 +3183,18 @@ describe('Chat Server result delivery and refresh', () => {
     const quotedId = '70000000-0000-4000-8000-000000000002';
     const quoteImage = _who === 'the owner quoting an earlier image';
     const onlyImage = _who === 'the owner sending only an image';
+    const privateSibling = _who === 'the owner with a private sibling';
+    const publicSibling = _who === 'the owner with an untracked public sibling';
+    const embedded = privateSibling || publicSibling || _who === 'the owner with a single embedded task';
     const mediaId = '80000000-0000-4000-8000-000000000001';
     const media = { type: 'media', mediaId, caption: 'screen.png' };
     const photo = { id: mediaId, category: 'image', name: 'screen.png', mimeType: 'image/png', size: 12, url: 'cindy-media://screen', path: null };
     fixture.download.mockResolvedValue(photo);
     const words = onlyImage ? '[附件: screen.png]' : 'Please also update the docs';
-    taskCardStore.value = { [rootId]: { roomId, botId, threadRootId: null, taskId: 'task-1', deviceId: null, title: 'Fix login',
-      requesterName: 'Owner', botName: 'Bot (Owner)', state: 'running', revision: 1, createdAt: Date.now() } };
+    const view = { taskId: 'task-1', deviceId: null, title: 'Fix login', requesterName: 'Owner', botName: 'Bot (Owner)', state: 'running' as const };
+    taskCardStore.value = { [rootId]: { ...view, roomId, botId, threadRootId: null, embedded, revision: 1, createdAt: Date.now() } };
+    const block = (value: typeof view) => groupChatContract.buildBotGroupLiveTaskCard(value,
+      { task: 'Task', untitled: 'Untitled', states: { running: 'Running', waiting: 'Waiting', idle: 'Idle', failed: 'Failed' } });
     deps.readGroupTaskStatus = vi.fn(async () => taskExists ? { title: 'Fix login', state: 'running' as const } : null);
     const source = { id: execution.source_message_id, seq: '1', authorId: speakerId, author: { kind: 'human', name: 'Speaker' },
       origin: 'user', deleted: false, threadRootId: rootId, content: onlyImage ? [media] : [{ type: 'text', text: words }, quoteImage
@@ -3144,6 +3208,15 @@ describe('Chat Server result delivery and refresh', () => {
     fixture.handle.mockImplementation(route => {
       if (route === '/executions/claim') { const next = claimed ? null : { ...execution, requester_id: speakerId, access_mode: mode }; claimed = true; return { body: { execution: next } }; }
       if (route.endsWith('/snapshot')) return { body: { room: room(roomId), members, messages: [], cursor: '1' } };
+      if (route.endsWith(`/messages/${rootId}`)) return { body: {
+        ...source, id: rootId, seq: '0', threadRootId: null, origin: 'bot', authorId: botId, content: [
+          block(view),
+          ...(publicSibling ? [block({ ...view, taskId: 'untracked' })] : []),
+          ...(privateSibling ? [groupChatContract.botGroupProcessCard({
+            groupId: roomId, executionId: 'opening-turn', sessionId: 'opener', clientId: 'opening-input', startedTasks: [{ taskId: 'private' }],
+          })] : []),
+        ],
+      } };
       if (route.endsWith(`/messages/${quotedId}`)) return { body: { ...source, id: quotedId, seq: '0', threadRootId: null, content: [media] } };
       if (route.endsWith('/members')) return { body: members };
       if (route.includes('/messages?') && !route.includes('threadRootId')) return { body: [source] };
@@ -3153,7 +3226,7 @@ describe('Chat Server result delivery and refresh', () => {
     });
     await start();
     const input = vi.mocked(deps.dispatch).mock.calls[0][0];
-    if (mode !== 'owner' || !taskExists) {
+    if (mode !== 'owner' || !taskExists || privateSibling || publicSibling) {
       expect(deps.ensureLane).toHaveBeenCalledWith(expect.objectContaining({ threadRootId: rootId }));
       expect(input.targetSessionId).toBe('lane');
       return;

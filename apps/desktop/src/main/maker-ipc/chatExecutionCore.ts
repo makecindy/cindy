@@ -7,7 +7,7 @@ import {
   BOT_GROUP_ASSISTANT_NAME, BOT_GROUP_ATTACHMENTS_MAX, BOT_GROUP_CLIENT_ID, botGroupAssistantClientId, botGroupCardTaskClientId,
   botGroupMessageSummaryText, botGroupQuoteAttachmentName, botGroupQuoteExcerpt, botGroupQuoteFromMessage,
   buildBotGroupCapabilityNotice, type buildBotGroupQuoteCard, readBotGroupExecutionFailure,
-  readBotGroupProcessCard, readBotGroupQuote, readBotGroupThreadShareCard, readImportedBotGroupRuntimeFailureCode,
+  readBotGroupLiveTaskCard, readBotGroupProcessCard, readBotGroupQuote, readBotGroupThreadShareCard, readImportedBotGroupRuntimeFailureCode,
   type BotGroupAttachment, type BotGroupCapabilityNoticeCode, type BotGroupExecutionFailureView, type BotGroupLiveTaskView,
   type BotGroupLocalFailureDiagnostic,
   type BotGroupPlanView, type BotGroupQuoteView, type BotGroupRuntimeFailureCode, type ChatLaneGuestPolicy, type ChatMaskState,
@@ -336,7 +336,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     changed, log: deps.log,
   });
 
-  const { cancelExecution, deliverSettlement, settleExecution, stopRunSession } = createChatExecutionSettlement(ports, {
+  const { cancelExecution, deliverSettlement, recoverTaskCards, settleExecution, stopRunSession } = createChatExecutionSettlement(ports, {
     running, textProgress, forgetRun, laneContext, failureCodes, recordLocalFailureDiagnostic,
     updateExecution, validateExecutionAuthority, taskCards,
   });
@@ -447,7 +447,11 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       threadRootId: threadRootId ?? null,
       quote,
     };
-    taskCards.trackPending(task.taskId, run.sessionId, nextEntry.deviceId, task.resumed ? null : returnTarget);
+    const { taskId, deviceId, title, requesterName, botName, threadRootId: replyThread } = nextEntry;
+    taskCards.trackPending(taskId, run.sessionId, deviceId, task.resumed ? null : returnTarget, {
+      ...returnTarget, executionId: execution.id, epoch: execution.epoch, threadRootId: replyThread,
+      taskId, deviceId, title, requesterName, botName, state: 'running',
+    });
     if (existing) {
       Object.assign(existing, nextEntry);
       return;
@@ -567,6 +571,15 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     const rootId = source.threadRootId;
     const card = taskCards.ofThread(s.room.id, rootId);
     if (!card || card.botId !== execution.bot_id) return false;
+    if (card.embedded) {
+      const root = await readMessage(s.room.id, rootId).catch(() => undefined);
+      if (!root || root.deleted || root.authorId !== card.botId) return false;
+      const attached = root.content.flatMap(block => {
+        const live = readBotGroupLiveTaskCard(block);
+        return live ? [live.taskId] : readBotGroupProcessCard(block)?.startedTasks?.map(task => task.taskId) ?? [];
+      });
+      if (attached.length !== 1 || attached[0] !== card.taskId) return false;
+    }
     const ownerText = source.content.filter(block => block.type === 'text').map(block => block.text ?? '').join('\n');
     const words = ownerText.trim() || (source.content.some(block => block.type === 'media') ? bodyText(source).trim() : '');
     if (!words || !await deps.readGroupTaskStatus(card.taskId).catch(() => null)) return false;
@@ -1688,6 +1701,11 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     for (const run of running.values()) void checkLease(run);
   }
 
+  async function syncTaskCards() {
+    await recoverTaskCards();
+    await taskCards.sync();
+  }
+
   return {
     claim, claimable,
     acceptClaim(execution: Execution) {
@@ -1718,13 +1736,13 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       for (const run of running.values()) if (run.settlement) void deliverSettlement(run);
     },
     renewLeases,
-    syncTaskCards: taskCards.sync,
+    syncTaskCards,
     hasFollowedTaskCards: taskCards.hasFollowedCards,
     isTaskCardOpener: taskCards.isTaskCardOpener,
     taskReturnTarget: taskCards.taskReturnTarget,
     heartbeat() {
       renewLeases();
-      void taskCards.sync();
+      void syncTaskCards();
     },
     checkRoomLeases(roomId: string, mask?: 'own' | 'any') {
       for (const run of running.values()) {

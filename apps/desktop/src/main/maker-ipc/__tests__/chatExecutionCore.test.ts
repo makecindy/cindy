@@ -3,7 +3,7 @@ import { createGroupToolAuthorityRegistry, GroupToolDenial } from '../botGroupTo
 import { buildChatExecutionContext } from '../chatExecutionCore.js';
 import { chatExecutionOperationId, createChatExecutionLifecycle } from '../chatExecutionLifecycle.js';
 import { createGroupTaskCards } from '../groupTaskCards.js';
-import type { ChatLiveTaskCardRecord } from '../chatServerWorkspaces.js';
+import type { ChatLiveTaskCardRecord, ChatPendingTaskCardRecord } from '../chatServerWorkspaces.js';
 
 describe('chat execution core', () => {
   it('keeps one terminal result for duplicate settlement and late callbacks', () => {
@@ -59,13 +59,19 @@ describe('chat execution core', () => {
 });
 
 
-const noPrivateOpeners = { readPrivateOpeners: () => ({}), savePrivateOpeners: () => {} };
+function taskCardJournal() {
+  let pending: Record<string, ChatPendingTaskCardRecord> = {};
+  return { readPrivateOpeners: () => ({}), savePrivateOpeners: () => {},
+    readPendingCards: () => structuredClone(pending),
+    savePendingCards: (cards: Record<string, ChatPendingTaskCardRecord>) => { pending = structuredClone(cards); } };
+}
 
 describe('group task card refresh', () => {
   it('retains the original opener and queued delivery across resume and attachment retries', async () => {
     let stored: Record<string, ChatLiveTaskCardRecord> = {};
+    const journal = taskCardJournal();
     const cards = createGroupTaskCards({
-      current: () => true, store: () => ({ ...noPrivateOpeners, read: () => ({ ...stored }), save: value => { stored = value; } }),
+      current: () => true, store: () => ({ ...journal, read: () => ({ ...stored }), save: value => { stored = value; } }),
       deviceId: () => 'desktop', post: async () => ({ id: 'posted' }), edit: async () => ({ revision: 2 }),
       competingMentionLabels: async () => [], refusal: () => ({ final: false, gone: false }),
       inputSender: async () => 'child', storedReply: async () => null,
@@ -104,30 +110,28 @@ describe('group task card refresh', () => {
   it.each([null, 'desktop', 'another-device'])('keeps the return relationship scoped to its creating device (%s)', async deviceId => {
     let current = true;
     let stored: Record<string, ChatLiveTaskCardRecord> = {};
-    let release!: () => void;
-    const posted = new Promise<{ id: string }>(resolve => { release = () => resolve({ id: 'card' }); });
+    const journal = taskCardJournal();
     const cards = createGroupTaskCards({
-      current: () => current, store: () => ({ ...noPrivateOpeners, read: () => ({ ...stored }), save: value => { stored = value; } }),
-      deviceId: () => 'desktop', post: () => posted, edit: async () => ({ revision: 2 }),
+      current: () => current, store: () => ({ ...journal, read: () => ({ ...stored }), save: value => { stored = value; } }),
+      deviceId: () => 'desktop', post: vi.fn(), edit: async () => ({ revision: 2 }),
       competingMentionLabels: async () => [], refusal: () => ({ final: true, gone: false }),
       inputSender: async () => null, storedReply: async () => null,
       labels: () => ({ task: 'Task', untitled: 'Untitled', states: { running: 'Running', waiting: 'Waiting', idle: 'Idle', failed: 'Failed' } }),
       changed() {},
     });
-    const posting = cards.post({ executionId: 'execution', roomId: 'room', botId: 'bot', threadRootId: null,
-      taskId: 'child', openerTaskId: 'opener', deviceId, title: 'Fix', requesterName: 'User', botName: 'Buddy',
-      quote: Promise.resolve(undefined), requesterId: 'user' });
+    const target = { roomId: 'room', botId: 'bot', requesterId: 'user' };
+    cards.trackPending('child', 'opener', deviceId, target);
     const expected = deviceId === 'another-device' ? null : { roomId: 'room', botId: 'bot', requesterId: 'user' };
     expect(cards.taskReturnTarget('child', 'opener')).toEqual(expected);
     expect(cards.taskReturnTarget('unrelated', 'opener')).toBeNull();
     expect(cards.taskReturnTarget('child', 'unrelated')).toBeNull();
-    release();
-    await posting;
+    await cards.attach({ ...target, messageId: 'card', revision: 1, threadRootId: null, openerTaskId: 'opener',
+      tasks: [{ taskId: 'child', deviceId, title: 'Fix', requesterName: 'User', botName: 'Buddy', state: 'running' }] });
     if (expected) expect(cards.taskReturnTarget('child', 'opener')).toMatchObject(expected);
     else expect(cards.taskReturnTarget('child', 'opener')).toBeNull();
-    stored.card!.createdAt = Date.now() - 8 * 24 * 60 * 60_000;
+    stored['card:child']!.createdAt = Date.now() - 8 * 24 * 60 * 60_000;
     expect(cards.taskReturnTarget('child', 'opener')).toBeNull();
-    stored.card!.createdAt = Date.now();
+    stored['card:child']!.createdAt = Date.now();
     current = false;
     expect(cards.taskReturnTarget('child', 'opener')).toBeNull();
   });
@@ -147,6 +151,7 @@ describe('group task card refresh', () => {
     let scopeUnavailable = false;
     const warn = vi.fn();
     const post = vi.fn(async () => ({ id: 'posted' }));
+    const journal = taskCardJournal();
     const cards = createGroupTaskCards({
       current() {
         if (scopeUnavailable) {
@@ -156,7 +161,7 @@ describe('group task card refresh', () => {
         return true;
       },
       store: () => ({
-        ...noPrivateOpeners,
+        ...journal,
         read: () => ({ ...stored }),
         save(value) {
           stored = value;
@@ -220,9 +225,10 @@ describe('group task card refresh', () => {
     const post = vi.fn(async () => ({ id: 'posted' }));
     let posted!: () => void;
     const delivered = new Promise<void>(resolve => { posted = resolve; });
+    const journal = taskCardJournal();
     const cards = createGroupTaskCards({
       current: () => true,
-      store: () => ({ ...noPrivateOpeners, read: () => ({ ...stored }), save(value) { stored = value; } }),
+      store: () => ({ ...journal, read: () => ({ ...stored }), save(value) { stored = value; } }),
       deviceId: () => 'desktop',
       post,
       competingMentionLabels: async () => {
@@ -272,9 +278,10 @@ describe('group task card refresh', () => {
       return { id: 'posted' };
     });
     const competingMentionLabels = vi.fn().mockResolvedValueOnce(['Alice Smith']).mockResolvedValue([]);
+    const journal = taskCardJournal();
     const cards = createGroupTaskCards({
       current: () => true,
-      store: () => ({ ...noPrivateOpeners, read: () => ({ ...stored }), save(value) { stored = value; } }),
+      store: () => ({ ...journal, read: () => ({ ...stored }), save(value) { stored = value; } }),
       deviceId: () => 'desktop', post, competingMentionLabels, edit: async () => ({ revision: 2 }),
       refusal: () => ({ final: false, gone: false }),
       readTask: async () => ({ title: 'Review', state: 'idle' }),
@@ -305,9 +312,10 @@ describe('group task card refresh', () => {
       return { revision: serverRevision };
     });
     const states: Record<string, 'running' | 'idle'> = { 'child-a': 'running', 'child-b': 'running' };
+    const journal = taskCardJournal();
     const cards = createGroupTaskCards({
       current: () => true,
-      store: () => ({ ...noPrivateOpeners, read: () => ({ ...stored }), save(value) { stored = value; } }),
+      store: () => ({ ...journal, read: () => ({ ...stored }), save(value) { stored = value; } }),
       deviceId: () => 'desktop',
       post: vi.fn(async () => ({ id: 'unused' })),
       competingMentionLabels: async () => [],

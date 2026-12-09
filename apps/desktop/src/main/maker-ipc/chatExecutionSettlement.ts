@@ -9,8 +9,9 @@ import {
 import type { BotGroupLaneTerminal } from './botGroupChatService.js';
 import { GroupToolDenial } from './botGroupToolAuthorizationCore.js';
 import { botGroupRuntimeFailureDetail, buildBotGroupLocalFailureDiagnostic } from './botGroupRuntimeFailure.js';
-import type { ChatExecutionCorePorts, ChatExecutionRun as Running, ChatExecutionTextProgress, ServerPlan } from './chatExecutionCore.js';
+import type { ChatExecutionCorePorts, ChatExecutionRun as Running, ChatExecutionTextProgress, RoomExecution, ServerPlan } from './chatExecutionCore.js';
 import type { Message } from './chatServerGroupCore.js';
+import type { ChatPendingTaskCardRecord } from './chatServerWorkspaces.js';
 import type { createGroupTaskCards } from './groupTaskCards.js';
 import {
   CHAT_AUTH_RETRY_MS, ChatResponseError, chatErrorDiagnostic, contentShapes, detailsDiagnostic,
@@ -34,7 +35,7 @@ interface SettlementState {
   updateExecution: (run: Running, action: string, extra?: Record<string, unknown>) => Promise<unknown>;
   validateExecutionAuthority: (run: Running) => Promise<void>;
   forgetRun: (run: Running) => void;
-  taskCards: Pick<ReturnType<typeof createGroupTaskCards>, 'attach' | 'cardBlock' | 'discardPending'>;
+  taskCards: Pick<ReturnType<typeof createGroupTaskCards>, 'attach' | 'cardBlock' | 'pendingCards'>;
 }
 
 function parseSettledMessage(response: unknown, receipt: 'message' | 'execution'): { messageId: string; revision: number } | null {
@@ -62,29 +63,32 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
   const { running, textProgress, laneContext, failureCodes, recordLocalFailureDiagnostic,
     updateExecution, validateExecutionAuthority, forgetRun, taskCards } = state;
 
-  function discardPendingTasks(run: Running) {
-    for (const item of run.startedTasks ?? []) {
-      if (item.visibility === 'public') taskCards.discardPending(item.taskId, run.sessionId);
-    }
-  }
-
   async function findSettledMessage(
-    run: Running,
+    roomId: string,
+    botId: string,
+    executionId: string,
     threadRootId: string | null,
     taskIds: ReadonlySet<string>,
+    receiptMessageId?: string,
   ): Promise<{ messageId: string; revision: number } | null> {
+    const matchesTasks = (message: Message) => message && !message.deleted && message.authorId === botId
+      && Array.isArray(message.content) && [...taskIds].every(taskId =>
+        message.content.some(block => readBotGroupLiveTaskCard(block)?.taskId === taskId));
+    if (receiptMessageId) {
+      const message = await api<Message>(`/conversations/${roomId}/messages/${encodeURIComponent(receiptMessageId)}`).catch(error => {
+        if (error instanceof ChatResponseError && [404, 410].includes(error.status)) return undefined;
+        throw error;
+      });
+      if (message?.id === receiptMessageId && matchesTasks(message)) return parseSettledMessage(message, 'message');
+    }
     const query = threadRootId ? `threadRootId=${encodeURIComponent(threadRootId)}&limit=20` : 'limit=20';
-    const messages = await api<Message[]>(`/conversations/${run.execution.conversation_id}/messages?${query}`);
+    const messages = await api<Message[]>(`/conversations/${roomId}/messages?${query}`);
     if (!Array.isArray(messages)) return null;
-    const candidates = messages.filter(msg => msg && !msg.deleted && msg.authorId === run.execution.bot_id && Array.isArray(msg.content));
-    const byExecution = candidates.find(msg => msg.content.some(block => readBotGroupProcessCard(block)?.executionId === run.execution.id));
-    const matched = byExecution ?? [...candidates].reverse().find(msg => msg.content.some(block => {
-      const card = readBotGroupLiveTaskCard(block);
-      return card !== null && taskIds.has(card.taskId);
-    }));
+    const candidates = messages.filter(matchesTasks);
+    const matched = candidates.find(message => message.content.some(block =>
+      readBotGroupProcessCard(block)?.executionId === executionId)) ?? candidates.at(-1);
     if (!matched) return null;
-    const revision = typeof matched.revision === 'number' && Number.isInteger(matched.revision) && matched.revision > 0 ? matched.revision : 1;
-    return { messageId: matched.id, revision };
+    return parseSettledMessage(matched, 'message');
   }
 
   function stopRunSession(run: Running, explicit = false): Promise<void> {
@@ -206,25 +210,81 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
     return { views, threadRootId: first.threadRootId, requesterId: first.requesterId, ...(quote ? { quote } : {}) };
   }
 
+  async function postTaskCards(roomId: string, botId: string, executionId: string, epoch: number,
+    threadRootId: string | null, views: BotGroupLiveTaskView[]) {
+    return parseSettledMessage(await api(`/conversations/${roomId}/messages`, 'POST', {
+      operationId: `failed-execution-tasks:${executionId}:${epoch}`,
+      content: views.map(taskCards.cardBlock),
+      mentions: [],
+      ...(threadRootId ? { threadRootId } : {}),
+    }, botId), 'message');
+  }
+
   async function attachPublicTasks(run: Running, pending: Settlement, tasks: NonNullable<Running['attachedTasks']>) {
     const { views, threadRootId, requesterId, quote, completeReceipt } = tasks;
     const { conversation_id: roomId, bot_id: botId, id: executionId, epoch } = run.execution;
     const message = tasks.message ?? (completeReceipt
-      ? parseSettledMessage(completeReceipt.response, 'execution') ?? await findSettledMessage(run, threadRootId, new Set(views.map(view => view.taskId)))
-      : parseSettledMessage(await api(`/conversations/${roomId}/messages`, 'POST', {
-        operationId: `failed-execution-tasks:${executionId}:${epoch}`,
-        content: views.map(taskCards.cardBlock),
-        mentions: [],
-        ...(threadRootId ? { threadRootId } : {}),
-      }, botId), 'message'));
+      ? parseSettledMessage(completeReceipt.response, 'execution')
+        ?? await findSettledMessage(roomId, botId, executionId, threadRootId, new Set(views.map(view => view.taskId)))
+      : await postTaskCards(roomId, botId, executionId, epoch, threadRootId, views));
     if (message) tasks.message = message;
-    if (!current() || running.get(run.execution.id) !== run || run.settlement !== pending) return;
-    if (!message) {
-      discardPendingTasks(run);
-      return;
-    }
+    if (!message || !current() || running.get(run.execution.id) !== run || run.settlement !== pending) return;
     await taskCards.attach({ ...message, roomId, botId, threadRootId, openerTaskId: run.sessionId, requesterId,
       ...(quote ? { quote } : {}), tasks: views });
+  }
+
+  const warnRecovery = (error: unknown) =>
+    deps.log?.warn('Pending group task cards could not be recovered', chatErrorDiagnostic(error));
+  let recoveringCards = false;
+  async function recoverTaskCards() {
+    if (recoveringCards || !current()) return;
+    recoveringCards = true;
+    try {
+      const byRoom = new Map<string, Map<string, Array<ChatPendingTaskCardRecord & {
+        reply: NonNullable<ChatPendingTaskCardRecord['reply']>;
+      }>>>();
+      for (const card of Object.values(taskCards.pendingCards())) {
+        const { reply } = card;
+        if (!reply || running.has(reply.executionId)) continue;
+        const inRoom = byRoom.get(reply.roomId) ?? new Map();
+        const key = `${reply.executionId}:${reply.epoch}:${card.openerTaskId}`;
+        const inExecution = inRoom.get(key) ?? [];
+        inExecution.push({ ...card, reply });
+        inRoom.set(key, inExecution);
+        byRoom.set(reply.roomId, inRoom);
+      }
+      for (const [roomId, groups] of byRoom) {
+        if (!current()) return;
+        const rows = await api<RoomExecution[]>(`/conversations/${roomId}/executions`).catch(error => {
+          warnRecovery(error);
+          return [];
+        });
+        if (!Array.isArray(rows)) continue;
+        for (const cards of groups.values()) {
+          const { reply, openerTaskId } = cards[0]!;
+          const { botId, executionId, epoch, threadRootId, requesterId } = reply;
+          if (!current() || running.has(executionId)) continue;
+          const row = rows.find(item => item.id === executionId && item.bot_id === botId && item.epoch >= epoch);
+          if (!row || !['succeeded', 'failed', 'cancelled'].includes(row.status)) continue;
+          try {
+            const views = cards.map(({ reply: { taskId, deviceId, title, requesterName, botName, state } }) =>
+              ({ taskId, deviceId, title, requesterName, botName, state }));
+            const taskIds = new Set(views.map(view => view.taskId));
+            const receiptMessageId = row.epoch === epoch ? parseSettledMessage(row, 'execution')?.messageId : undefined;
+            let message = await findSettledMessage(roomId, botId, executionId, threadRootId, taskIds, receiptMessageId);
+            if (!current() || running.has(executionId)) continue;
+            if (!message && (row.epoch > epoch || row.status !== 'succeeded'))
+              message = await postTaskCards(roomId, botId, executionId, epoch, threadRootId, views);
+            if (message && current() && !running.has(executionId))
+              await taskCards.attach({ ...message, roomId, botId, threadRootId, requesterId, openerTaskId, tasks: views });
+          } catch (error) { warnRecovery(error); }
+        }
+      }
+    } catch (error) {
+      warnRecovery(error);
+    } finally {
+      recoveringCards = false;
+    }
   }
 
   function deliverSettlement(run: Running): Promise<void> {
@@ -462,7 +522,6 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
       } finally { run.delivery = undefined; }
       if (running.get(run.execution.id) === run && run.settlement === pending) {
         if (unpublishable !== undefined) {
-          discardPendingTasks(run);
           deps.log?.warn('Group turn ended without publishing a result', {
             groupId: run.execution.conversation_id, executionId: run.execution.id, outcome: pending.terminal.outcome,
             ...chatErrorDiagnostic(unpublishable),
@@ -476,5 +535,5 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
     return run.delivery;
   }
 
-  return { cancelExecution, deliverSettlement, settleExecution, stopRunSession };
+  return { cancelExecution, deliverSettlement, recoverTaskCards, settleExecution, stopRunSession };
 }

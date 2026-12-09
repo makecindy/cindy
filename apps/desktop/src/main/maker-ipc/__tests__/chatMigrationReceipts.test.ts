@@ -108,6 +108,36 @@ it('restores private group task returns only for the original account, device an
   expect(() => store.readPrivateOpeners()).toThrow('OWNER_CHANGED');
 });
 
+it('moves a restarted public task and its queued turn from pending storage to the tracked message', async () => {
+  fixture.root = mkdtempSync(path.join(tmpdir(), 'cindy-pending-task-cards-'));
+  const endpoint = 'https://chat.example.test';
+  const target = { roomId: '10000000-0000-4000-8000-000000000001',
+    botId: '10000000-0000-4000-8000-000000000002', requesterId: null };
+  const messageId = '10000000-0000-4000-8000-000000000003';
+  const view = { taskId: 'child', deviceId: 'desktop', title: 'Draft', requesterName: 'Alice', botName: 'Bot', state: 'running' as const };
+  const create = (actor = 'alice') => createGroupTaskCards({
+    current: () => true, store: () => chatServerTaskCards(endpoint, actor, () => true), deviceId: () => 'desktop',
+    post: vi.fn(), edit: vi.fn(), competingMentionLabels: async () => [], refusal: () => ({ final: true, gone: false }),
+    storedReply: async () => null, inputSender: async () => null,
+    labels: () => ({ task: 'Task', untitled: 'Untitled', states: { running: 'Running', waiting: 'Waiting', idle: 'Idle', failed: 'Failed' } }),
+    changed() {},
+  });
+  const original = create();
+  original.trackPending('child', 'opener', 'desktop', target, {
+    ...target, ...view, executionId: 'opening-turn', epoch: 1, threadRootId: null,
+  });
+  await original.noteTurn({ sessionId: 'child', activeInputClientId: 'work', outcome: 'done', resultText: 'Draft ready' }, false);
+  const restored = create();
+  expect(restored.taskReturnTarget('child', 'opener')).toEqual(target);
+  expect(create('bob').taskReturnTarget('child', 'opener')).toBeNull();
+  expect(restored.hasRecentCard(target.roomId, 'child')).toBe(false);
+  await restored.attach({ ...target, openerTaskId: 'opener', messageId, revision: 1, threadRootId: null, tasks: [view] });
+  expect(restored.pendingCards()).toEqual({});
+  expect(create().taskReturnTarget('child', 'opener')).toMatchObject({
+    messageId, outbox: [expect.objectContaining({ kind: 'reply', text: 'Draft ready' })],
+  });
+});
+
 it.each([
   { text: '@Alice done', attempts: 1 },
   { text: '@Alice done', attempts: undefined },
