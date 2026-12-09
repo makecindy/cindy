@@ -166,7 +166,7 @@ export function createRemoteSessionHandoff(deps: {
     deviceId: string,
     channel: string,
     args: unknown[],
-    options?: { preSend?: () => void },
+    options?: { preSend?: () => void; onRequestWritten?: () => void },
   ): Promise<InvokeResultPayload>;
 }) {
   return async (
@@ -201,13 +201,16 @@ export function createRemoteSessionHandoff(deps: {
     let replyAccess: ReplyAccessBlock | undefined;
     let mutationStarted = false;
     let actionExpiredBeforeSend = false;
+    let requestWritten = false;
+    let continuedAfterWrite = false;
     const assertActionSync = captureTaskActionSyncGuard();
     const releaseReceipt = () => {
       if (taskActionReceipt) releaseRemoteTaskActionReceipt(taskActionReceipt);
     };
     const finishTransportFailure = (code: string, message: string, responseReceived = false) => {
       const actual = code === 'IPC_ERROR' ? encodedIpcCode(message) : code;
-      const result = transportFailure(responseReceived && actual === 'BACKPRESSURE' ? 'UNKNOWN' : code, message);
+      const deliveryUncertain = requestWritten && (!responseReceived || continuedAfterWrite);
+      const result = transportFailure(deliveryUncertain || (responseReceived && actual === 'BACKPRESSURE') ? 'UNKNOWN' : code, message);
       if (result.errorCode !== 'DELIVERY_UNKNOWN') releaseReceipt();
       return result;
     };
@@ -277,7 +280,9 @@ export function createRemoteSessionHandoff(deps: {
       };
       mutationStarted = true;
       response = await deps.invoke(target.deviceId, DL_SESSION_HANDOFF_CHANNEL, [wire], {
+        onRequestWritten: () => { requestWritten = true; },
         preSend: () => {
+          if (requestWritten) continuedAfterWrite = true;
           assertCurrent();
           try {
             assertActionSync?.();
@@ -288,6 +293,9 @@ export function createRemoteSessionHandoff(deps: {
         },
       });
     } catch (error) {
+      if (mutationStarted && (requestWritten || (error instanceof DeviceLinkError && error.inFlight === true))) {
+        return transportFailure('UNKNOWN', '');
+      }
       if (actionExpiredBeforeSend) {
         releaseReceipt();
         return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Task action authorization expired; no message was sent.' };
