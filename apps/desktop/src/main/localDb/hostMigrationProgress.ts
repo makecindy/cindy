@@ -10,7 +10,7 @@ export type MigrationConfig = HostDelegationConfig & { confirmedInstance?: () =>
 class UnsupportedMigrationProgress extends Error {}
 
 export interface MigrationScope { owner: string; generation: number; realm: string }
-export type MigrationScopeCheck = (scope: MigrationScope, instanceId: string) => boolean | 'opening';
+export type MigrationScopeCheck = (scope: MigrationScope, instanceId: string) => boolean | AbortSignal;
 
 function validProgress(p: MigrationFrame['progress']) {
   return p === null || (p != null && ['backing-up', 'migrating', 'finalizing'].includes(p.phase)

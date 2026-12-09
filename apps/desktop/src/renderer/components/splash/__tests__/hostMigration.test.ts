@@ -63,7 +63,7 @@ it('cold main Splash reads the paused real backup before database installation a
   let attachment = new AbortController();
   let attached: ReturnType<typeof createHostClient> | undefined;
   registerMigrationWindow({ handle: (k, v) => { handlers.set(k, v); } },
-    { ...config, instanceId: undefined, confirmedInstance: () => attached?.instanceId, attachmentSignal: () => attachment.signal },
+    { ...config, attachmentSignal: () => attachment.signal },
     () => ({ webContents: sender } as unknown as BrowserWindow), readDelegatedMigrationScope, () => {});
   await expect(handlers.get(route.desktopChannel)!({ ...event, senderFrame: {} } as IpcMainInvokeEvent))
     .rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
@@ -92,7 +92,7 @@ it('cold main Splash reads the paused real backup before database installation a
     return true;
   }, () => { throw new Error('Closed Desktop received a frame'); })).rejects.toThrow();
   const apiOnlyClient = createHostClient({ ...config, instanceId: undefined });
-  const refresh = () => refreshDelegatedMigrationAuth(apiOnlyClient, () => attached);
+  const refresh = () => refreshDelegatedMigrationAuth(apiOnlyClient, () => attached, attachment.signal);
   const earlyRefresh = refresh();
   const { instanceId } = await apiOnlyClient.request('/control/attachment') as { instanceId: string };
   expect(instanceId).toBe(config.instanceId);
@@ -105,8 +105,12 @@ it('cold main Splash reads the paused real backup before database installation a
   delegatedHostAuth.state = await replacedRefresh;
   expect(readDelegatedMigrationScope(abandoned, instanceId)).toBe(false);
   delegatedHostAuth.state = null;
-  expect(await window.electronAPI.localDb.migration.getStartupProgress()).toEqual(status.state);
   const started = performance.now();
+  delegatedHostAuth.state = await refresh();
+  expect(await window.electronAPI.localDb.migration.getStartupProgress()).toEqual(status.state);
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(started + 5210);
+  try { await expect(window.electronAPI.localDb.migration.getStartupProgress()).rejects.toThrow(); } finally { clock.mockRestore(); }
+  delegatedHostAuth.state = null;
   render(h(MemoryRouter, {}, h(LocalDbGate), h(SplashScreen)));
   await screen.findByText('splash.databaseMigration.phase.backingUp · ' + status.state.progress + '%');
   expect(screen.getByTestId('splash-root').classList.contains('opacity-100')).toBe(true);
@@ -121,11 +125,21 @@ it('cold main Splash reads the paused real backup before database installation a
   expect(readDelegatedMigrationScope({ ...abandoned, generation: abandoned.generation + 1 }, config.instanceId)).toBe(false);
   for (const change of [() => { delegatedHostAuth.state = { ...opening }; }, () => {
     delegatedHostAuth.state = { ...opening, isAuthenticated: true, dataOwnerId: 'other-owner' };
-  }, () => { attachment.abort(); attachment = new AbortController(); }]) {
-    act(change);
+  }, async () => {
+    const realFetch = globalThis.fetch;
+    const disconnect = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      const response = await realFetch(url, init);
+      if (String(url).endsWith(route.path) && init?.method === 'POST') { attachment.abort(); attachment = new AbortController(); }
+      return response;
+    });
+    try { await expect(window.electronAPI.localDb.migration.getStartupProgress()).rejects.toThrow(); } finally { disconnect.mockRestore(); }
+    await expect(window.electronAPI.localDb.migration.getStartupProgress()).rejects.toThrow();
+  }]) {
+    const before = attachment;
+    await act(change);
     await waitFor(() => expect(screen.queryByTestId('splash-panel')).toBeNull(), { timeout: 750 });
     cleanup();
-    delegatedHostAuth.state = opening;
+    delegatedHostAuth.state = attachment === before ? opening : await refresh();
     render(h(MemoryRouter, {}, h(LocalDbGate), h(SplashScreen)));
     await screen.findByText('splash.databaseMigration.phase.backingUp · ' + status.state.progress + '%');
   }

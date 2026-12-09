@@ -2085,7 +2085,7 @@ function installHostClientMode(): boolean {
     ipcMain,
   });
   authManager.setAuthRefreshOverride(async () =>
-    refreshDelegatedMigrationAuth(hostClient, () => confirmedMigrationClient?.()),
+    refreshDelegatedMigrationAuth(hostClient, () => confirmedMigrationClient?.(), migrationAttachment.signal),
   );
   const sendToAllWindows = (channel: string, ...args: unknown[]) => {
     for (const win of BrowserWindow.getAllWindows()) {

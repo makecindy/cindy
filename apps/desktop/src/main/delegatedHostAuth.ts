@@ -6,6 +6,7 @@ import type { MigrationScope } from './localDb/hostMigrationProgress.js';
 type HostAuthState = AuthState & { realm?: string; owner?: string | null; ok?: boolean };
 let mirror: HostAuthState | null = null;
 const openingRefreshes = new WeakMap<HostAuthState, string>();
+const openingAttachments = new WeakMap<HostAuthState, AbortSignal>();
 const listeners = new Set<() => void>();
 export const delegatedHostAuth = {
   get state() { return mirror; },
@@ -16,28 +17,29 @@ export const delegatedHostAuth = {
   },
 };
 
-export async function refreshDelegatedMigrationAuth(client: HostClient, readAttachment: () => HostClient | undefined): Promise<AuthState> {
+export async function refreshDelegatedMigrationAuth(client: HostClient, readAttachment: () => HostClient | undefined, attachment: AbortSignal): Promise<AuthState> {
   const attached = client.instanceId ? undefined : readAttachment();
   const startupClient = attached?.instanceId && (!mirror || openingRefreshes.get(mirror) === attached.instanceId) ? attached : undefined;
   const state = await (startupClient ?? client).request('/api/auth/refresh', {}) as HostAuthState;
-  return recordDelegatedMigrationRefresh(state, client.instanceId ??
+  return recordDelegatedMigrationRefresh(state, attachment, client.instanceId ??
     (startupClient && readAttachment() === startupClient ? startupClient.instanceId : undefined));
 }
 
-function recordDelegatedMigrationRefresh(state: HostAuthState, instanceId?: string): AuthState {
+function recordDelegatedMigrationRefresh(state: HostAuthState, attachment: AbortSignal, instanceId?: string): AuthState {
   if (instanceId && typeof state.ok === 'boolean' && !state.hostUnavailable && !state.credentialStoreUnavailable
     && state.isAuthenticated === false && state.owner === null
     && state.dataOwnerId === null && (!mirror || openingRefreshes.get(mirror) === instanceId)) {
     openingRefreshes.set(state, instanceId);
+    openingAttachments.set(state, attachment);
   }
   return state;
 }
 
-export function readDelegatedMigrationScope(scope: MigrationScope, instanceId?: string): boolean | 'opening' {
+export function readDelegatedMigrationScope(scope: MigrationScope, instanceId?: string): boolean | AbortSignal {
   const { state } = delegatedHostAuth;
   if (isAppSessionBoundaryPending()) return false;
   if (!state) return true;
   if (state.ownerBoundaryPending || state.ownerGeneration !== scope.generation || state.realm !== scope.realm) return false;
   if (state.isAuthenticated) return state.dataOwnerId === scope.owner;
-  return instanceId && openingRefreshes.get(state) === instanceId ? 'opening' : false;
+  return instanceId && openingRefreshes.get(state) === instanceId ? openingAttachments.get(state) ?? false : false;
 }

@@ -23,9 +23,10 @@ export function registerMigrationWindow(ipc: Pick<IpcMain, 'handle'>, config: Mi
       return;
     }
     const abort = new AbortController();
+    const attachment = config.attachmentSignal?.();
     const deadline = openingDeadlines.get(frame!) ?? performance.now() + 5000;
+    openingDeadlines.set(frame!, deadline);
     if (id !== undefined) {
-      openingDeadlines.set(frame!, deadline);
       active?.abort.abort();
       active = { id, abort };
     }
@@ -50,14 +51,15 @@ export function registerMigrationWindow(ipc: Pick<IpcMain, 'handle'>, config: Mi
     const valid: MigrationScopeCheck = (scope, instanceId) => {
       bound = [scope, instanceId];
       const status = current(scope, instanceId);
-      if (status !== 'opening') {
+      if (typeof status === 'boolean') {
         stopOpening();
+        if (!status) invalidate();
         return original() && status;
       }
       const remaining = deadline - performance.now();
-      if (remaining <= 0) { invalidate(); return false; }
-      if (id && !openingTimer) {
-        openingAttachment = config.attachmentSignal?.();
+      if (remaining <= 0 || status.aborted || status !== attachment || status !== config.attachmentSignal?.()) { invalidate(); return false; }
+      if (!openingTimer) {
+        openingAttachment = status;
         openingAttachment?.addEventListener('abort', invalidate, { once: true });
         openingTimer = setTimeout(invalidate, Math.ceil(remaining));
       }
@@ -71,7 +73,11 @@ export function registerMigrationWindow(ipc: Pick<IpcMain, 'handle'>, config: Mi
     sender.once('render-process-gone', revoke);
     sender.on('did-start-navigation', navigate);
     try {
-      if (id === undefined) return await readHostMigration(config, abort.signal, valid);
+      if (id === undefined) return await readHostMigration(config, abort.signal, valid).then(snapshot => {
+        if (bound && !valid(...bound)) invalidate();
+        abort.signal.throwIfAborted();
+        return snapshot;
+      });
       await observeHostMigration(config, abort.signal, valid, packet => {
         if (!abort.signal.aborted && original()) frame!.send(changed, packet, id);
       });
