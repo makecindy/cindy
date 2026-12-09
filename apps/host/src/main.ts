@@ -2206,6 +2206,7 @@ const hostAutoTitle = createHostAutoTitle({
     || inputQueue.isTurnRunning(id) || inputQueue.isTurnRecovering(id),
   publish: event => eventHub.publish(event),
 });
+eventHub.subscribe(hostAutoTitle.observe);
 installTaskTitleWriter(hostAutoTitle.createdTaskTitleWriter);
 const hostModelGroups = createHostModelGroups({
   listProviderViews: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
@@ -2987,6 +2988,7 @@ const companionCloudReads = createHostCompanionCloudReadPort({
   holdGeneration: taskWriteAdmission.profileHoldGeneration,
 });
 const hostAssemblyContext = createHostAssemblyContext({
+  titlePrompt: hostAutoTitle,
   profileDir, runtime, eventHub, assertWritable: assertHostIpcWritable, goal: hostGoal,
   billing: {
     request: serverApi, token: () => currentSessionToken, membershipKind: () => accountUser?.membershipKind, now: () => Date.now(),
