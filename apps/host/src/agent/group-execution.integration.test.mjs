@@ -1372,46 +1372,53 @@ test('reports the recorded first group input when the provider refuses dispatch'
   assert.equal((await f.database.queryOne("SELECT count(*) AS count FROM messages WHERE session_id = ? AND role = 'user'", [child.id])).count, 1);
 });
 
-test('returns a child task result to group Cindy after the group lease ends', async t => {
-  const f = await fixture(t);
-  await f.send('Cindy, ask a task to check the proposal', [f.assistantId]);
-  const row = [...f.executions.values()][0];
-  await f.advance();
-  const opener = await until(() => f.maker().listActiveSessions().find(routeActor), 'the group Cindy opener');
-  f.loss('complete');
-  const result = await f.sendToSession(opener.id, { title: 'Check the proposal', message: 'Check the proposal and send the result back to me' });
-  assert.equal(result.ok, true, JSON.stringify(result));
-  const child = await until(() => {
-    const live = f.maker().getSession(result.target_session_id);
-    return live?.sent.length && live;
-  }, 'the child task');
-  const completions = () => f.requests.filter(req => req.method === 'POST' && req.body?.action === 'complete');
-  done(opener, 'I opened a review task');
-  await until(() => completions().length === 1, 'the completion write without a receipt');
-  await until(() => row.status === 'succeeded', 'the opener settling its original group execution');
-  await f.advance(15_000);
-  await until(() => completions().length === 2, 'the replayed completion receipt');
-  assert.equal(f.queue().activeGroupInput(opener.id), undefined);
-  assert.equal(f.queue().activeGroupInput(child.id), undefined);
-  const refused = await f.sendToSession(child.id, { target_session_id: randomUUID(), message: 'Redirect the result' });
-  assert.equal(refused.errorCode, 'UNSUPPORTED_CAPABILITY');
-  const returned = await f.sendToSession(child.id, { target_session_id: opener.id, message: 'The proposal is ready' });
-  assert.equal(returned.ok, true, JSON.stringify(returned));
-  await until(() => opener.sent.length === 2, 'the opener accepting the child reply');
-  assert.match(opener.sent[1], /The proposal is ready/);
-  assert.equal(f.queue().acceptedInputProvenance(opener.id)?.delegatedRequest?.delegatedText, undefined);
-  done(opener, 'The review passed');
-  done(child, 'Sent to the opener');
-  await until(() => f.queue().acceptedInputProvenance(opener.id) === null, 'the opener recording the answer');
-  await f.advance(15_000);
-  const answer = await until(() => f.requests.find(req => req.body?.operationId?.startsWith('task-result:')), 'the quoted answer to the group');
-  assert.deepEqual(completions()[1].body, completions()[0].body);
-  assert.equal(answer.actorId, f.assistantId);
-  assert.deepEqual(answer.body.mentions, [f.human.id]);
-  assert.equal(answer.body.content[0].namespace, 'cindy.quote');
-  assert.equal(answer.body.content.at(-1).text, '@Owner The review passed');
-  assert.equal(f.messages.filter(message => message.content.some(block => block.text === '@Owner The review passed')).length, 1);
-});
+for (const silent of [false, true]) {
+  test(`returns a child task result after the group lease ends (silent=${silent})`, async t => {
+    const f = await fixture(t);
+    await f.send('Cindy, ask a task to check the proposal', [f.assistantId]);
+    const row = [...f.executions.values()][0];
+    await f.advance();
+    const opener = await until(() => f.maker().listActiveSessions().find(routeActor), 'the group Cindy opener');
+    f.loss('complete');
+    const result = await f.sendToSession(opener.id, { title: 'Check the proposal', message: 'Check the proposal and send the result back to me', silent });
+    assert.equal(result.ok, true, JSON.stringify(result));
+    const child = await until(() => {
+      const live = f.maker().getSession(result.target_session_id);
+      return live?.sent.length && live;
+    }, 'the child task');
+    const completions = () => f.requests.filter(req => req.method === 'POST' && req.body?.action === 'complete');
+    done(opener, 'I opened a review task');
+    await until(() => completions().length === 1, 'the completion write without a receipt');
+    await until(() => row.status === 'succeeded', 'the opener settling its original group execution');
+    await f.advance(15_000);
+    await until(() => completions().length === 2, 'the replayed completion receipt');
+    assert.equal(f.queue().activeGroupInput(opener.id), undefined);
+    assert.equal(f.queue().activeGroupInput(child.id), undefined);
+    const refused = await f.sendToSession(child.id, { target_session_id: randomUUID(), message: 'Redirect the result' });
+    assert.equal(refused.errorCode, 'UNSUPPORTED_CAPABILITY');
+    const returned = await f.sendToSession(child.id, { target_session_id: opener.id, message: 'The proposal is ready' });
+    assert.equal(returned.ok, true, JSON.stringify(returned));
+    await until(() => opener.sent.length === 2, 'the opener accepting the child reply');
+    assert.match(opener.sent[1], /The proposal is ready/);
+    assert.equal(f.queue().acceptedInputProvenance(opener.id)?.delegatedRequest?.delegatedText, undefined);
+    done(opener, 'The review passed');
+    done(child, 'Sent to the opener');
+    await until(() => f.queue().acceptedInputProvenance(opener.id) === null, 'the opener recording the answer');
+    await f.advance(15_000);
+    assert.deepEqual(completions()[1].body, completions()[0].body);
+    if (silent) {
+      assert.equal(f.requests.some(req => req.body?.operationId?.startsWith('task-result:')), false);
+      assert.equal(completions()[0].body.content.some(block => readBotGroupLiveTaskCard(block)), false);
+      return;
+    }
+    const answer = await until(() => f.requests.find(req => req.body?.operationId?.startsWith('task-result:')), 'the quoted answer to the group');
+    assert.equal(answer.actorId, f.assistantId);
+    assert.deepEqual(answer.body.mentions, [f.human.id]);
+    assert.equal(answer.body.content[0].namespace, 'cindy.quote');
+    assert.equal(answer.body.content.at(-1).text, '@Owner The review passed');
+    assert.equal(f.messages.filter(message => message.content.some(block => block.text === '@Owner The review passed')).length, 1);
+  });
+}
 
 test('Host companion startup confines read-only guest attachments to the current group', async t => {
   const f = await fixture(t);

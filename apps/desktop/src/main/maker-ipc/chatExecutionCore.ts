@@ -412,6 +412,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     const { execution } = run;
     if (visibility === 'owner-only') {
       if (task.resumed) void taskCards.sync(true);
+      else if (!task.deviceId || task.deviceId === ports.selfDeviceId) taskCards.trackPrivateOpener(task.taskId, run.sessionId);
       run.startedTasks = [...(run.startedTasks ?? []), {
         taskId: task.taskId,
         deviceId: task.deviceId ?? ports.selfDeviceId ?? null,

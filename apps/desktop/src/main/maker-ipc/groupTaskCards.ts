@@ -62,11 +62,20 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
 
   type PendingCard = { openerTaskId: string; turns: Array<[BotGroupLaneTerminal, boolean]>; answers: BotGroupLaneTerminal[] };
   const posting = new Map<string, PendingCard>();
+  const privateTaskOpeners = new Map<string, { openerTaskId: string; createdAt: number }>();
   const isRecent = (card: ChatLiveTaskCardRecord) => Date.now() - card.createdAt <= FOLLOW_MS;
 
   function trackPending(taskId: string, openerTaskId: string) {
     if (!deps.current() || posting.has(taskId)) return;
     posting.set(taskId, { openerTaskId, turns: [], answers: [] });
+  }
+
+  function trackPrivateOpener(taskId: string, openerTaskId: string) {
+    const now = Date.now();
+    for (const [id, ref] of privateTaskOpeners) {
+      if (now - ref.createdAt > FOLLOW_MS) privateTaskOpeners.delete(id);
+    }
+    privateTaskOpeners.set(taskId, { openerTaskId, createdAt: now });
   }
 
   function discardPending(taskId: string) {
@@ -398,7 +407,7 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
   }
 
   return {
-    post, attach, trackPending, discardPending, cardBlock, noteTurn, sync, update,
+    post, attach, trackPending, trackPrivateOpener, discardPending, cardBlock, noteTurn, sync, update,
     hasFollowedCards(): boolean {
       return deps.current() && Object.values(deps.store().read()).some(card => mine(card) && isRecent(card));
     },
@@ -407,7 +416,9 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
         card.roomId === roomId && card.taskId === taskId && mine(card) && isRecent(card));
     },
     isTaskCardOpener(taskId: string, openerTaskId: string): boolean {
+      const privateOpener = privateTaskOpeners.get(taskId);
       return deps.current() && (posting.get(taskId)?.openerTaskId === openerTaskId ||
+        (privateOpener?.openerTaskId === openerTaskId && Date.now() - privateOpener.createdAt <= FOLLOW_MS) ||
         Object.values(deps.store().read()).some(card => card.taskId === taskId && card.openerTaskId === openerTaskId && mine(card) && isRecent(card)));
     },
     ofThread(roomId: string, rootId: string): ChatLiveTaskCardRecord | null {

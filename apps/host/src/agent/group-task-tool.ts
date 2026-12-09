@@ -33,7 +33,7 @@ export function createHostGroupTaskTool(ports: {
   readSource(sessionId: string): Promise<{ title: string; projectDir?: string | null; workingDir?: string | null;
     workspaceKind?: string | null; permissionMode?: string | null; agentKind?: string | null; model?: string | null } | null | undefined>;
 }): Send {
-  return async ({ dispatcherSessionId, device, targetSessionId: target, message, ...options }) => {
+  return async ({ dispatcherSessionId, device, targetSessionId: target, message, silent, ...options }) => {
     const unavailable = { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Group task handoff is unavailable.' } as const;
     if (!dispatcherSessionId || (device && device !== 'local' && device !== ports.deviceId())) return unavailable;
     const input = ports.activeInput(dispatcherSessionId);
@@ -127,7 +127,7 @@ export function createHostGroupTaskTool(ports: {
           ...(senderMessageClientId ? { senderMessageClientId } : {}),
           ...(proof?.sourceGroup ? { sourceGroup: proof.sourceGroup } : {}) },
         taskActionDeliveryGuard: guard, resumeWithStoredPermissionMode: true,
-        ...(options.silent === true
+        ...(silent === true
           ? {
               silent: true,
               ...(!target
@@ -148,7 +148,7 @@ export function createHostGroupTaskTool(ports: {
             taskId: id,
             title: opening.targetTitle ?? normalizeAutoTitle(message),
             deviceId: null,
-            ...(options.silent === true ? { silent: true } : {}),
+            ...(silent === true ? { silent: true } : {}),
           }))
         : await handoff.send(delivery);
       if (result.ok && !opening && !returningResult && input && target) {
@@ -170,7 +170,7 @@ export function createHostGroupTaskTool(ports: {
             title: result.targetTitle || options.title?.trim() || normalizeAutoTitle(message),
             deviceId: null,
             resumed: true,
-            ...(options.silent === true ? { silent: true } : {}),
+            ...(silent === true ? { silent: true } : {}),
           });
         }
       }

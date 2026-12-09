@@ -154,9 +154,9 @@ function BotGroupPrivateTaskEntry({ taskRef, fallbackDeviceId }: { taskRef: BotG
         className="flex min-h-8 min-w-0 flex-1 items-center gap-2 rounded-lg px-3 py-1.5 text-left outline-none hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
       >
         <CornerDownRight size={14} aria-hidden className="shrink-0 text-[var(--text-tertiary)]" />
-        <span className="min-w-0 truncate text-13 font-medium leading-6 text-[var(--text-primary)]">{title}</span>
+        <span className="min-w-0 truncate text-13 font-medium leading-[1.846] text-[var(--text-primary)]">{title}</span>
         {status ? (
-          <span className="inline-flex shrink-0 items-center gap-1 text-12 leading-5 text-[var(--text-tertiary)]">
+          <span className="inline-flex shrink-0 items-center gap-1 text-12 leading-[1.667] text-[var(--text-tertiary)]">
             <span aria-hidden>·</span>
             {dot ? <AttentionDot tone={dot} /> : null}
             <span>{t(PRIVATE_STATUS_LABEL[status])}</span>

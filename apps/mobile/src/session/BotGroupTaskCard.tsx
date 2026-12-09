@@ -187,7 +187,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     borderRadius: radius.container, paddingHorizontal: spacing.md, paddingVertical: spacing.xs },
   privateTitle: { flex: 1, minWidth: 0, color: colors.textPrimary, fontSize: typeScale.body, lineHeight: lineHeight.body, fontWeight: fontWeight.medium },
   statusInline: { flexDirection: 'row', alignItems: 'center', gap: 4, flexShrink: 0 },
-  statusDot: { width: 6, height: 6, borderRadius: 3 },
+  statusDot: { width: 6, height: 6, borderRadius: radius.pill },
   icon: { marginTop: 3 },
   chevron: { marginTop: 3 },
   body: { flex: 1, minWidth: 0, gap: 2 },

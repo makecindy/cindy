@@ -632,6 +632,14 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
     </span>
   );
 
+  const taskEntries = !share && ((message.liveTasks?.length ?? 0) > 0 || message.liveTask || (message.process?.startedTasks?.length ?? 0) > 0) ? (
+    <BotGroupMessageTasks
+      liveTasks={message.liveTasks?.length ? message.liveTasks : message.liveTask ? [message.liveTask] : undefined}
+      process={message.process}
+      groupId={props.reactionGroupId}
+    />
+  ) : null;
+
   if (message.kind === 'message' && self && !thread) {
     return (
       <Row {...rowProps} block={continued ? 'continued' : 'author'}>
@@ -660,7 +668,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
             {exportHeader}
             <div data-reaction-anchor="" className={cn("relative flex min-w-0 max-w-full flex-col items-end gap-1.5", threadPreview && "self-stretch")}>
               {share ? <div className="relative flex w-full min-w-0 max-w-full flex-col items-end gap-1.5">{quote}{shareBody}{actions}</div> : null}
-              {!share && (hasText || hasAttachments) ? (
+              {!share && (hasText || hasAttachments || taskEntries) ? (
                 <div className={cn("flex min-w-0 max-w-full flex-col", threadPreview ? "w-full" : "w-fit")}>
                   <div className="relative min-w-0 max-w-full">
                     <ChatBubble speaker="user"
@@ -670,6 +678,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
                       {quote}
                       {hasText ? <BotGroupMessageText authorKind={message.authorKind} content={message.content} mentionLabels={mentionLabels} members={members} mentions={message.mentions ?? NO_MENTIONS} serverBacked={Boolean(props.reactionGroupId)} sharing={sharing} readTail={hasReadMark && !hasAttachments} /> : null}
                       <BotGroupMessageAttachments attachments={message.attachments ?? []} align="start" onRetryAttachment={retryAttachment} />
+                      {taskEntries}
                       {hasReadMark && hasAttachments ? <ReadTailRow /> : null}
                       {readMark}
                     </ChatBubble>
@@ -677,7 +686,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
                   </div>
                 </div>
               ) : null}
-              {!share && !hasText && !hasAttachments ? <div className="relative">{quote}{actions}</div> : null}
+              {!share && !hasText && !hasAttachments && !taskEntries ? <div className="relative">{quote}{actions}</div> : null}
               {!share && reactions}
             </div>
             {threadOrFailureRow}
@@ -899,13 +908,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
                   ) : null}
                   {!share && <BotGroupMessageAttachments attachments={message.attachments ?? []} align="start" onRetryAttachment={retryAttachment} />}
                   <BotGroupHandoffFiles files={message.files ?? []} workDir={props.plan?.workDir ?? null} />
-                  {!share && ((message.liveTasks?.length ?? 0) > 0 || message.liveTask || (message.process?.startedTasks?.length ?? 0) > 0) ? (
-                    <BotGroupMessageTasks
-                      liveTasks={message.liveTasks ?? (message.liveTask ? [message.liveTask] : undefined)}
-                      process={message.process}
-                      groupId={props.reactionGroupId}
-                    />
-                  ) : null}
+                  {taskEntries}
                 </>
               )}
               {!thread ? actions : null}

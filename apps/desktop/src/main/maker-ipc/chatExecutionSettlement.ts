@@ -285,7 +285,7 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
               });
             }
           }
-          const startedTasks = terminal.outcome === 'error' ? [] : (run.startedTasks ?? []);
+          const startedTasks = run.startedTasks ?? [];
           const publicTaskItems = startedTasks.filter(item => item.visibility === 'public');
           const privateTaskRefs = startedTasks
             .filter(item => item.visibility === 'owner-only')
@@ -369,11 +369,18 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
           pending.settled = { response };
         }
         if (!current() || running.get(run.execution.id) !== run || run.settlement !== pending) return;
-        if (action === 'complete' && pending.attachedTasks?.views.length) {
+        if (action !== 'cancel' && pending.attachedTasks?.views.length) {
           const { views, threadRootId, requesterId, quote } = pending.attachedTasks;
           const taskIds = new Set(views.map(view => view.taskId));
-          const settledMessage = parseSettledMessage(pending.settled.response)
-            ?? await findSettledMessage(run, threadRootId, taskIds);
+          const settledMessage = action === 'fail'
+            ? parseSettledMessage(await api(
+              `/conversations/${run.execution.conversation_id}/messages`, 'POST', {
+                operationId: `failed-execution-tasks:${run.execution.id}:${run.execution.epoch}`,
+                content: views.map(taskCards.cardBlock),
+                mentions: [],
+                ...(threadRootId ? { threadRootId } : {}),
+              }, run.execution.bot_id))
+            : parseSettledMessage(pending.settled.response) ?? await findSettledMessage(run, threadRootId, taskIds);
           if (settledMessage && current() && running.get(run.execution.id) === run) {
             await taskCards.attach({
               messageId: settledMessage.messageId,

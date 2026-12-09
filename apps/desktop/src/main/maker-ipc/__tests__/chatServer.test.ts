@@ -2736,6 +2736,33 @@ describe('Chat Server result delivery and refresh', () => {
     expect(taskCardStore.value[`${replyId}:task-1`]).toMatchObject({ summary: 'Done quickly', outbox: [] });
   });
 
+  it('publishes accepted public tasks together after a failed opening turn', async () => {
+    const replyId = '70000000-0000-4000-8000-000000000020';
+    const posts: Array<Record<string, unknown>> = [];
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/executions/claim') {
+        const next = claimed ? null : { ...execution, requester_id: selfId, access_mode: 'owner' };
+        claimed = true;
+        return { body: { execution: next } };
+      }
+      if (route === `/conversations/${roomId}/messages` && method === 'POST') {
+        posts.push(body);
+        return { body: { message: { id: replyId, revision: 1 } } };
+      }
+      return response(route);
+    });
+    await start();
+    reportGroupTaskCreated('lane', { taskId: 'task-a', deviceId: null, title: 'Task A' });
+    reportGroupTaskCreated('lane', { taskId: 'task-b', deviceId: null, title: 'Task B' });
+    reportGroupTaskCreated('lane', { taskId: 'task-silent', deviceId: null, title: 'Secret', silent: true });
+    await service.settleLaneTurn({ ...terminal, outcome: 'error', resultText: '' });
+    expect(fixture.handle.mock.calls.some(([, , body]) => body?.action === 'fail')).toBe(true);
+    expect(posts).toHaveLength(1);
+    expect(posts[0]?.content).toEqual(['task-a', 'task-b'].map(taskId =>
+      expect.objectContaining({ namespace: 'cindy.task', data: expect.objectContaining({ taskId }) })));
+    expect(Object.keys(taskCardStore.value)).toEqual([`${replyId}:task-a`, `${replyId}:task-b`]);
+  });
+
   it('attaches multiple tasks, allows NO_REPLY with public tasks, hides silent tasks from public blocks, and avoids duplicating resumed cards', async () => {
     const replyId = '70000000-0000-4000-8000-000000000010';
     let completedBody: Record<string, unknown> | null = null;

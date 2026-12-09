@@ -66,7 +66,7 @@ export function createGroupToolAuthorityRegistry(deny: (temporary?: boolean) => 
   function registerGroupToolAuthority(sessionId: string, authority: GroupToolAuthority, clientId?: string): () => void {
     const entry: Entry = { authority, ...(clientId !== undefined ? { clientId } : {}) };
     const prev = authorities.get(sessionId) ?? [];
-    const next = clientId !== undefined ? prev.filter(item => item.clientId !== clientId) : prev.filter(item => item.authority.isCurrent());
+    const next = prev.filter(item => item.clientId !== clientId && item.authority.isCurrent());
     next.push(entry);
     authorities.set(sessionId, next);
     return () => { removeEntry(sessionId, entry); };
@@ -87,19 +87,18 @@ export function createGroupToolAuthorityRegistry(deny: (temporary?: boolean) => 
         || !authority.isCurrent() || authority.mode === 'chat'
         || (operation === 'owner-action' && authority.mode !== 'owner')) throw deny();
     };
-    assertCurrent();
-    try { await authority!.validate(); } catch (error) {
-      const revoked = error instanceof GroupToolDenial && !error.temporary;
-      if (revoked && entry && hasEntry(sessionId, entry)) { denied(); removeEntry(sessionId, entry); }
+    const refresh = async () => {
       assertCurrent();
-      throw denied(!revoked);
-    }
-    assertCurrent();
-    return { assertCurrent, mode: authority!.mode, sourceGroup: authority!.sourceGroup, refresh: async (): Promise<void> => {
+      try { await authority!.validate(); } catch (error) {
+        const revoked = error instanceof GroupToolDenial && !error.temporary;
+        if (revoked && entry && hasEntry(sessionId, entry)) { denied(); removeEntry(sessionId, entry); }
+        assertCurrent();
+        throw denied(!revoked);
+      }
       assertCurrent();
-      await authorizeGroupTool(sessionId, botId, operation, clientId);
-      assertCurrent();
-    } };
+    };
+    await refresh();
+    return { assertCurrent, mode: authority!.mode, sourceGroup: authority!.sourceGroup, refresh };
   }
 
   function reportGroupTaskCreated(sessionId: string, task: GroupTaskCreated, clientId?: string): void {

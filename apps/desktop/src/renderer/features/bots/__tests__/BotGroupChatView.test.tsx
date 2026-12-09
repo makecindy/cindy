@@ -148,8 +148,13 @@ vi.mock('../BotGroupTaskCard', () => ({
   BotGroupTaskCard: ({ task, owned }: { task: { title: string }; owned: boolean }) => (
     <div data-testid="bot-group-task" data-owned={String(owned)}>{task.title}</div>
   ),
-  BotGroupMessageTasks: ({ liveTasks }: { liveTasks?: Array<{ taskId: string; title: string }> }) => (
-    liveTasks?.length ? <div data-testid="bot-group-task-entries">{liveTasks.map(t => <div key={t.taskId} data-testid="bot-group-live-task">{t.title}</div>)}</div> : null
+  BotGroupMessageTasks: ({ liveTasks, process }: { liveTasks?: Array<{ taskId: string; title: string }>; process?: { startedTasks?: Array<{ taskId: string }> } }) => (
+    liveTasks?.length || process?.startedTasks?.length ? (
+      <div data-testid="bot-group-task-entries">
+        {liveTasks?.map(t => <div key={t.taskId} data-testid="bot-group-live-task">{t.title}</div>)}
+        {process?.startedTasks?.map(task => <div key={task.taskId}>{task.taskId}</div>)}
+      </div>
+    ) : null
   ),
 }));
 vi.mock('../BotAvatar', () => ({
@@ -357,6 +362,17 @@ function groupView() {
 function renderView() {
   return render(groupView());
 }
+
+it('renders a private task entry inside the personal reply bubble', async () => {
+  const group = detail({ serverBacked: true });
+  group.messages = [msg({ isSelf: true, content: '我来处理',
+    process: { groupId: group.id, executionId: 'exec', sessionId: 'opener', clientId: 'turn', startedTasks: [{ taskId: 'private-task' }] },
+  })];
+  mocks.getBotGroup.mockResolvedValue({ ok: true, group });
+  renderView();
+  const bubble = await screen.findByTestId('bot-group-self-bubble');
+  expect(within(bubble).getByTestId('bot-group-task-entries').textContent).toBe('private-task');
+});
 
 it('refreshes the open group header when only the group photo changes', async () => {
   const group = detail({ serverBacked: true, avatarUrl: null });
