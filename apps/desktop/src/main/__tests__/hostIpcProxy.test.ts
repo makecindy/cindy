@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createServer } from 'node:http';
 
@@ -80,6 +81,34 @@ function fakeHost(preconditionMessage?: () => string) {
   });
   return { host, fetch, proxy, applied, logs, setView: (next: HostIpcOwnerView) => { view = next; } };
 }
+
+it('refuses a delayed local queue move before forwarding into a different account generation', async () => {
+  const { host, proxy, setView } = fakeHost();
+  const client = proxy();
+  const entry = findHostIpcEntry('maker:input:move')!;
+  host.offered.set(entry.channel, hostIpcFingerprint(entry));
+  const original = { dataOwnerId: 'owner-1', ownerGeneration: 1 };
+  const args = ['task', 'b', 0, undefined, original];
+  const accounts = [new Database(':memory:'), new Database(':memory:')];
+  try {
+    for (const db of accounts) db.exec("CREATE TABLE queue(task, item, pos); INSERT INTO queue VALUES ('task','a',1),('task','b',2)");
+    for (const next of [{ dataOwnerId: 'owner-2', ownerGeneration: 2 }, { dataOwnerId: 'owner-1', ownerGeneration: 3 }]) {
+      setView({ ...next, canEnterApp: true });
+      const db = accounts[next.dataOwnerId === 'owner-1' ? 0 : 1];
+      host.replies.splice(0, host.replies.length, call => {
+        const [task, item] = call.body.args;
+        db.prepare('UPDATE queue SET pos=0 WHERE task=? AND item=?').run(task, item);
+        return { status: 200, body: { ok: true, result: {} } };
+      });
+      if (process.env.F03_SLOW_FS === '1') await new Promise(resolve => setTimeout(resolve, 8));
+      await expect(client.invoke(entry, args)).rejects.toThrow(/OWNER_CHANGED/);
+      for (const account of accounts) expect(account.prepare('SELECT item FROM queue ORDER BY pos').pluck().all()).toEqual(['a', 'b']);
+    }
+    await client.invoke(entry, [...args.slice(0, 4), { ...original, ownerGeneration: 3 }]);
+    expect(host.ipc.map(call => call.body.args)).toEqual([['task', 'b', 0]]);
+    expect(accounts[0].prepare('SELECT item FROM queue ORDER BY pos').pluck().all()).toEqual(['b', 'a']);
+  } finally { for (const db of accounts) db.close(); }
+});
 
 const NULLABLE_ENTRY: HostIpcEntry = {
   channel: 'maker:test:nullable-undefined:v1',
