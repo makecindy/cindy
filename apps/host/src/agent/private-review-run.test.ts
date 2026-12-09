@@ -1,0 +1,217 @@
+import assert from 'node:assert/strict';
+import { fork } from 'node:child_process';
+import { once, on } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import test, { type TestContext } from 'node:test';
+import Database from 'better-sqlite3';
+import { getCleanBackupPath, tryRestoreWithFallback } from '../../../desktop/src/main/localDb/backup.js';
+
+const worker = fileURLToPath(new URL('../test-support/private-review-process.ts', import.meta.url));
+function actor(t: TestContext, profile: string, kind: string, run = kind, pause = '') {
+  const child = fork(worker, [profile, kind, 'source', run, pause], { execArgv: process.execArgv.filter(s => !s.startsWith('--test')) });
+  const exit = once(child, 'exit');
+  const messages = on(child, 'message', { close: ['disconnect'] });
+  t.after(() => { if (child.exitCode === null && !child.signalCode) child.kill('SIGKILL'); });
+  return { child, exit, async next() {
+    const data = await messages.next();
+    assert.ok(!data.done, 'participant exited before the next receipt');
+    return data.value[0];
+  } };
+}
+async function source(t: TestContext) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'private-review-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const seed = actor(t, dir, 'seed');
+  const { file } = await seed.next();
+  await seed.exit;
+  return { dir, file: file as string };
+}
+const rows = (db: Database.Database, sql: string) => db.prepare(sql).pluck().all();
+const invocations = (dir: string) => fs.existsSync(path.join(dir, 'received')) ? fs.readFileSync(path.join(dir,'received'),'utf8').trim().split('\n') : [];
+
+for (const winner of ['host','desktop']) test('the ' + winner + ' process wins the shared source once', async t => {
+  const { dir, file } = await source(t);
+  const db = new Database(file);
+  t.after(() => db.close());
+  const win = actor(t, dir, winner, winner, 'card-created');
+  assert.deepEqual(await win.next(), { paused: 'card-created' });
+  const lease = rows(db, "SELECT content FROM messages WHERE client_id='review:source-lease:v1'");
+  assert.equal(lease.length, 1);
+  const lost = actor(t, dir, winner === 'host' ? 'desktop' : 'host');
+  assert.match((await lost.next()).error, /review in progress/i);
+  await lost.exit;
+  assert.deepEqual(rows(db, "SELECT content FROM messages WHERE client_id='review:source-lease:v1'"), lease);
+  win.child.send('continue');
+  assert.deepEqual(await win.next(), { done: winner });
+  await win.exit;
+  assert.deepEqual(rows(db, "SELECT id FROM sessions WHERE source='review'"), ['child-' + winner]);
+  assert.deepEqual(rows(db, "SELECT client_id FROM messages WHERE client_id LIKE 'review-prompt:%'"), ['review-prompt:' + winner]);
+  assert.deepEqual(rows(db, "SELECT content FROM messages WHERE session_id='source'"), ['Finding in the fixture']);
+  assert.deepEqual(invocations(dir), [winner + ' prompt']);
+  if (winner === 'host') {
+    const meta = db.prepare("SELECT agent_meta FROM messages WHERE client_id='review-prompt:host'").pluck().get() as string;
+    assert.equal(JSON.parse(meta).origin.senderMessageClientId, 'host-review-card:host');
+    assert.equal(db.prepare("SELECT COUNT(*) FROM messages WHERE client_id >= 'review:' AND client_id < 'review;'").pluck().get(), 0);
+  }
+});
+
+test('ordinary review results survive database restore without enqueuing any follow-up', async t => {
+  const { dir, file } = await source(t);
+  for (const prior of [false,true]) {
+    let db = new Database(file);
+    const run = prior ? 'queued' : 'idle';
+    if (prior) db.prepare("INSERT INTO agent_input_queue_snapshots(session_id,payload,updated_at) VALUES ('source',?,1)")
+      .run(JSON.stringify([{ clientId: 'old', text: 'old' }]));
+    const initial = rows(db, 'SELECT payload FROM agent_input_queue_snapshots');
+    db.close();
+    const live = actor(t, dir, 'host', run);
+    assert.deepEqual(await live.next(), { done: run });
+    await live.exit;
+    db = new Database(file);
+    assert.deepEqual(rows(db, 'SELECT payload FROM agent_input_queue_snapshots'), initial);
+    await db.backup(getCleanBackupPath(file));
+    db.close();
+    assert.equal(tryRestoreWithFallback(file)?.source, 'clean');
+    const before = invocations(dir);
+    for (let i=0;i<2;i++) {
+      const recover = actor(t, dir, 'recover', run);
+      assert.deepEqual(await recover.next(), { phase: 'completed', token: null });
+      await recover.exit;
+    }
+    db = new Database(file);
+    assert.deepEqual(rows(db, 'SELECT payload FROM agent_input_queue_snapshots'), initial);
+    assert.deepEqual(db.prepare('SELECT content FROM messages WHERE client_id=?').pluck().get('host-review-card:' + run), 'Finding in the fixture');
+    assert.deepEqual(invocations(dir), before);
+    const observe = actor(t, dir, 'observe', run);
+    assert.deepEqual(await observe.next(), { phase: 'completed' });
+    await observe.exit;
+    assert.deepEqual(invocations(dir), before);
+    db.close();
+  }
+});
+
+test('only the original Desktop process and owner lifetime can consume a confirmed transfer', async t => {
+  const grant = actor(t, '', 'grant');
+  const { ready } = await grant.next();
+  const invoke = async (op: string, args = {}) => { grant.child.send({ op, ...args }); return (await grant.next()).granted; };
+  assert.equal(await invoke('use', { child: 'other' }), false);
+  assert.equal(await invoke('use', { original: { ...ready, database: 'other' } }), false);
+  grant.child.send({ op: 'use' }); grant.child.send({ op: 'use' });
+  assert.deepEqual([(await grant.next()).granted,(await grant.next()).granted], [true,false]);
+  grant.child.kill('SIGKILL'); await grant.exit;
+  for (const op of ['switch','roundtrip','forget','retire']) {
+    const next = actor(t, '', 'grant');
+    await next.next();
+    next.child.send({ op: 'use', original: ready }); assert.equal((await next.next()).granted, false);
+    next.child.send({ op }); await next.next();
+    next.child.send({ op: 'use' }); assert.equal((await next.next()).granted, false);
+    next.child.kill('SIGKILL'); await next.exit;
+  }
+});
+
+async function recover(t: TestContext, dir: string, run: string) {
+  const actorProcess = actor(t, dir, 'recover', run);
+  const observed = await actorProcess.next();
+  await actorProcess.exit;
+  return observed;
+}
+
+test('crashed private runs settle only their original card at each durable boundary', async t => {
+  const { dir, file } = await source(t);
+  const db = new Database(file);
+  t.after(() => db.close());
+  for (const point of ['createCard','inserted','accept','dispatch','received','finish']) {
+    const live = actor(t, dir, 'host', point, point);
+    assert.deepEqual(await live.next(), { paused: point });
+    if (point === 'createCard' || point === 'inserted') {
+      const snapshot = () => db.prepare('SELECT phase,holder_token,revision FROM review_start_receipts WHERE operation_id=?').get(point);
+      const before = snapshot();
+      const protectedRow = await recover(t, dir, point);
+      assert.ok(protectedRow.token);
+      assert.deepEqual(snapshot(), before);
+    }
+    live.child.kill('SIGKILL');
+    await live.exit;
+    const expected = point === 'finish' ? 'completed' : 'interrupted';
+    assert.deepEqual(await recover(t, dir, point), { phase: expected, token: null });
+    const card = db.prepare('SELECT agent_meta FROM messages WHERE client_id=?').pluck().get('host-review-card:' + point) as string;
+    assert.equal(JSON.parse(card).reviewRun.status, point === 'finish' ? 'completed' : 'failed');
+    assert.equal(invocations(dir).filter(line => line === point + ' prompt').length,
+      point === 'finish' || point === 'received' ? 1 : 0);
+  }
+});
+
+for (const first of ['desktop','recover']) test('after reservation crash ' + first + ' can reconcile first', async t => {
+  const { dir, file } = await source(t);
+  const db = new Database(file);
+  t.after(() => db.close());
+  const h = actor(t, dir, 'host', 'old', 'reserveNew');
+  assert.deepEqual(await h.next(), { paused: 'reserveNew' });
+  h.child.kill('SIGKILL');
+  await h.exit;
+  const settle = async () => assert.deepEqual(await recover(t, dir, 'old'), { phase: 'interrupted', token: null });
+  if (first === 'recover') await settle();
+  const d = actor(t, dir, 'desktop', 'new', 'card-created');
+  assert.deepEqual(await d.next(), { paused: 'card-created' });
+  const lease = () => rows(db, "SELECT content FROM messages WHERE client_id='review:source-lease:v1'");
+  const held = lease();
+  assert.equal(held.length, 1);
+  await settle();
+  assert.deepEqual(lease(), held);
+  d.child.send('continue');
+  assert.deepEqual(await d.next(), { done: 'new' });
+  await d.exit;
+  assert.deepEqual(rows(db, "SELECT id FROM sessions WHERE source='review'"), ['child-new']);
+  assert.deepEqual(rows(db, "SELECT content FROM messages WHERE session_id='source'"), ['Finding in the fixture']);
+  assert.deepEqual(invocations(dir), ['new prompt']);
+});
+
+test('denied starts leave the source, lease, unrelated child and external receiver unchanged', async t => {
+  const { dir, file } = await source(t);
+  const db = new Database(file);
+  t.after(() => db.close());
+  db.prepare("INSERT INTO sessions (id,title,created_at,updated_at) VALUES ('child-collision','original',1,1)").run();
+  const snapshot = () => ['sessions','messages','review_start_receipts','agent_input_queue_snapshots']
+    .map(table => db.prepare('SELECT * FROM ' + table).all());
+  const before = snapshot();
+  for (const [cause, reason] of [
+    ['unauthorized', /source denied/], ['owner', /account changed/],
+    ['hold', /ownership changed/], ['collision', /review in progress/],
+  ] as const) {
+    const denied = actor(t, dir, 'host', cause, cause);
+    assert.match((await denied.next()).error, reason);
+    await denied.exit;
+    assert.deepEqual(snapshot(), before);
+    assert.deepEqual(invocations(dir), []);
+  }
+});
+
+test('document cancellation ends at prompt acceptance and a replaced reviewer or stale material cannot publish a success', async t => {
+  const { dir, file } = await source(t);
+  const db = new Database(file);
+  t.after(() => db.close());
+  for (const [point, expected, sent] of [
+    ['cancel-before','failed',0], ['cancel-after','completed',1],
+    ['replaced','failed',0], ['stale','failed',1], ['replaced-at-publish','failed',1], ['replaced-at-commit','failed',1],
+  ] as const) {
+    const live = actor(t, dir, 'host', point, point);
+    const reply = await live.next();
+    if (point === 'cancel-before' || point === 'replaced') assert.ok(reply.error);
+    else assert.equal(reply.done, point);
+    await live.exit;
+    const card = db.prepare('SELECT content,agent_meta FROM messages WHERE client_id=?').get('host-review-card:' + point) as
+      { content: string; agent_meta: string };
+    assert.equal(JSON.parse(card.agent_meta).reviewRun.status, expected);
+    if (point.startsWith('replaced-at-')) assert.equal(card.content, '');
+    if (point === 'stale') {
+      assert.equal(card.content, 'Finding in the fixture');
+      assert.equal(JSON.parse(card.agent_meta).reviewRun.failureCode, 'artifact-changed');
+    }
+    assert.equal(invocations(dir).filter(line => line === point + ' prompt').length, sent);
+    assert.deepEqual(rows(db, 'SELECT payload FROM agent_input_queue_snapshots'), []);
+    assert.equal(db.prepare("SELECT count(*) FROM messages WHERE client_id='review:source-lease:v1'").pluck().get(), 0);
+  }
+});

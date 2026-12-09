@@ -264,10 +264,16 @@ export function registerReviewStartHandler(
   registry: IpcHandlerRegistry,
   deps: ReviewStartHandlerDeps,
 ): ReviewRunControl {
+  const control = createReviewStartHandler(deps);
+  registry.handle(MAKER_INVOKE.START_REVIEW, control.start);
+  return control;
+}
+
+export function createReviewStartHandler(deps: ReviewStartHandlerDeps, cardKey = (runId: string) => `review:${runId}`) {
   const activeReviewsBySource = new Map<string, { runId: string; reviewerSessionId: string }>();
   const activeStopNotifiersByReviewer = new Map<string, () => boolean>();
 
-  registry.handle(MAKER_INVOKE.START_REVIEW, async (event, raw: unknown) => {
+  const start = async (event: unknown, raw: unknown) => {
     deps.assertCaller(event);
     const request = readStartReviewRequest(raw);
     const assertSourceAccess = deps.captureSourceAccessGuard(request.sourceSessionId);
@@ -278,7 +284,7 @@ export function registerReviewStartHandler(
 
     const runId = deps.createRunId();
     const reviewerSessionId = deps.createReviewerSessionId();
-    const sourceCardClientId = `review:${runId}`;
+    const sourceCardClientId = cardKey(runId);
     activeReviewsBySource.set(request.sourceSessionId, { runId, reviewerSessionId });
 
     let disposeReviewEvents: (() => void) | null = null;
@@ -703,10 +709,10 @@ export function registerReviewStartHandler(
       }
       throw error;
     }
-  });
+  };
 
-  return {
-    noteReviewerStopRequested: (reviewerSessionId) =>
+  return { start,
+    noteReviewerStopRequested: (reviewerSessionId: string) =>
       activeStopNotifiersByReviewer.get(reviewerSessionId)?.() ?? false,
   };
 }

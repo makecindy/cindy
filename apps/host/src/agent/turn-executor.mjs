@@ -18,6 +18,7 @@ import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendT
 import { resolveAgentSessionReadHint } from '@cindy/maker-shared/agent-input-projection';
 import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { DEFAULT_CLASSICAL_REPLY_STYLE } from '@cindy/maker-shared/classical-reply';
+import { assertPublicSessionOptions } from '../create-session-request.ts';
 import { assertHostTaskExecutionSupported as assertSupported, isScheduledDeviceAgentTask, prepareHostUserMessage } from './send-preflight.ts';
 import { createHostLearnInvocationCapture } from './learn-capture.ts';
 import { createHostEventPersistence } from './event-persistence.ts';
@@ -1350,6 +1351,7 @@ export function createTurnExecutor(deps) {
   }
 
   async function sendUnlocked(sessionId, message, createOpts, sendOpts) {
+    assertPublicSessionOptions(createOpts);
     createOpts = { ...createOpts, id: sessionId };
     sendOpts = sendOpts ?? {};
     if (deps.isStoppingRuntime?.()) throwIpcError('PRECONDITION_FAILED', 'The service is stopping');
