@@ -57,6 +57,7 @@
 | B | 原生对话框、剪贴板、系统外壳与通知 | <code>^(dialog:&#124;show-open-directory-dialog&#124;clipboard:&#124;shell:&#124;open-with:&#124;notification:&#124;media:copy-(png-)?to-clipboard&#124;media:open-with-default-app&#124;media:save-as&#124;chat-attachment:save-as&#124;login-item:&#124;accessibility-support)</code> | <code>^(notificationService&#124;appBadgeService&#124;login-item-ipc&#124;accessibility-support-ipc)&#92;b</code> |
 | B | 本机屏幕截取、录制、远程桌面与本机隐私权限 | <code>^(region-screenshot&#124;recording-preview&#124;recording-audio&#124;remote-desktop&#124;away-guard&#124;local-network:)</code> | <code>^(region-screenshot&#124;remote-desktop&#124;remote-desktop-viewer&#124;local-network)&#92;b</code> |
 | B | 图形能力，由窗口替 Agent 执行（平台 RPC） | <code>^(maker:computer&#124;browser-backend&#124;rsb-browser-bridge&#124;rsb-native-popup)</code> | <code>^(rsb-browser-bridge)&#92;b</code> |
+| W | 窗口持有的新任务偏好，Host 经平台连接按需读取，无连接时用内置默认值 | `^desktop:cc-prefs-changed$` | — |
 | B | 本机输入设备与语音 | <code>^(voice-input&#124;voice-conversation&#124;xbox-gamepad&#124;worklouder-codex&#124;codex-micro-guard&#124;app-shortcuts:set-recording)</code> | <code>^(voice-input&#124;voice-conversation&#124;xbox-gamepad&#124;worklouder-codex)&#92;b</code> |
 | B | Windows 托盘额度面板：只属于面板窗口自身的事件（就绪、绘制、尺寸与收起），只有发出事件的那个面板窗口能收到 | `^quota-tray:` | <code>^quota-overview&#92;/windowsPanel&#92;b</code> |
 | B | 桌面安装包自身：更新、版本、日志与诊断 | <code>^(update-(?!relaunch:)&#124;get-app-version&#124;get-app-display-version-info&#124;get-os-release&#124;release-notes:&#124;app:get-arm64-translation&#124;app:open-logs-dir&#124;crash-diagnosis&#124;log-upload&#124;performance-trace&#124;renderer:log&#124;dev:&#124;cc:set-debug-net&#124;deep-link:)</code> | <code>^(updateService&#124;crash-diagnosis&#124;log-upload&#124;performance-trace)&#92;b</code> |
@@ -341,7 +342,7 @@
 | `database-size-warning:set-settings` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `deep-link:take-pending` | invoke | B（桌面安装包自身：更新、版本、日志与诊断） | 窗口本地照常处理 | 1 | `bootstrap-electron.ts` |
 | `desktop-cmd:run` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `commands/remoteCmdIpc.ts` |
-| `desktop:cc-prefs-changed` | event | A（伙伴与 IM） | — | 4 | `im/index.ts` |
+| `desktop:cc-prefs-changed` | event | W（窗口持有的新任务偏好，Host 经平台连接按需读取，无连接时用内置默认值） | 窗口本地照常处理 | 4 | `im/index.ts` 等 2 个文件 |
 | `desktop:remote-outbox:list` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/composerDraftSync.ts` |
 | `desktop:remote-outbox:remove` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/composerDraftSync.ts` |
 | `desktop:remote-outbox:remove-session` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/composerDraftSync.ts` |

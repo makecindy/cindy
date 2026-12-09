@@ -1550,6 +1550,7 @@ import { registerLearnIpc, broadcastLearnEvent } from './learn-host/registerIpc.
 import { registerGoalHandlers, broadcastGoalStatus } from './maker-ipc/goal.js';
 import { createLogger as createSchedulerLogger } from './logger.js';
 import { forwardProjectWrite } from './host-platform/project-writes.desktop.js';
+import { registerWindowImTaskDefaults } from './im/taskDefaultsAdmission.js';
 import { createWindowImTaskDefaults } from '../shared/imTaskDefaultsCore.js';
 import { connectHostPlatformClient } from './host-platform/client.desktop.js';
 import { prewarmSshPassphraseWindow } from './host-platform/ssh-window.desktop.js';
@@ -2008,11 +2009,7 @@ function installHostClientMode(): boolean {
   };
   const imTaskDefaults = createWindowImTaskDefaults(() =>
     authManager.getAuthState().ownerBoundaryPending ? null : readImOwner());
-  const admitImPrefs = admitBillingMainWindowFrame(() => mainWindowRef);
-  ipcMain.on('desktop:cc-prefs-changed', (event, prefs, owner) => {
-    try { admitImPrefs(event); } catch { return; }
-    imTaskDefaults.receive(prefs, owner);
-  });
+  registerWindowImTaskDefaults(ipcMain, () => mainWindowRef, imTaskDefaults.receive);
   let platformClient: ReturnType<typeof connectHostPlatformClient> | null = null;
   let platformOwner: string | null = null;
   let platformTransition = Promise.resolve();

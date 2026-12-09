@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { setImmediate as drain } from 'node:timers/promises';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import test, { type TestContext } from 'node:test';
@@ -17,11 +18,14 @@ async function fixture(t: TestContext, supports = true) {
   let owner = original;
   let hold = 0;
   let held = false;
-  const window = createWindowImTaskDefaults(() => owner);
+  let windowOwner: typeof original | undefined;
+  const window = createWindowImTaskDefaults(() => windowOwner ?? owner);
   const bridge = createPlatformClientBridge({ ownerId: owner.dataOwnerId, assertCurrent() {} });
   const lost = Promise.withResolvers<void>();
+  const accepted = Promise.withResolvers<WebSocket>();
   const server = createHostServer({ instanceId: 'fixture', token: 'fixture', platformClient: () => ({
     ...bridge, accept(socket: WebSocket) {
+      accepted.resolve(socket);
       socket.once('close', lost.resolve);
       return bridge.accept(socket);
     },
@@ -37,7 +41,7 @@ async function fixture(t: TestContext, supports = true) {
     async execute(op: unknown) {
       assert.ok(op && typeof op === 'object' && 'method' in op);
       if (op.method === 'identity') return { pid: process.pid, id: 'desktop', protocol: 1, imTaskDefaults: supports };
-      if (op.method === 'ready') return true;
+      if (op.method === 'ready' || op.method === 'freeze' || op.method === 'resume') return true;
       assert.equal(op.method, 'im.readTaskDefaults');
       calls++;
       const snapshot = window.read();
@@ -52,7 +56,11 @@ async function fixture(t: TestContext, supports = true) {
     assertCurrent() { if (held) throw Error('hold'); },
     read: bridge.readImTaskDefaults,
   });
-  return { window, read, url, socket, lost: lost.promise, calls: () => calls,
+  return { window, read, url, socket, serverSocket: await accepted.promise,
+    setWindowOwner: (next: typeof original) => { windowOwner = next; },
+    upgrade: (action: 'prepare' | 'cancel') => bridge.control(action, { id: 'desktop', pid: process.pid }),
+    waiting: () => bridge.status().waiting,
+    lost: lost.promise, calls: () => calls,
     setOwner: (next: typeof owner) => { owner = next; },
     setHold: (active: boolean) => { held = active; hold++; },
     latch() {
@@ -125,4 +133,63 @@ test('IM task creation drops a disconnected client and expires defaults after ro
   await f.lost;
   assert.throws(() => checks.forEach(check => check()), /PLATFORM_CLIENT_CHANGED/);
   assert.equal(await f.read(), undefined);
+});
+
+test('a paused Desktop supplies no defaults and queues no read for later', async t => {
+  const f = await fixture(t);
+  f.window.receive(prefs, original);
+  await f.upgrade('prepare');
+  const reading = f.read();
+  const waiting = f.waiting();
+  await f.upgrade('cancel');
+  assert.equal(await reading, undefined);
+  assert.equal(waiting, 0);
+  assert.equal(f.calls(), 0);
+  assert.deepEqual(await f.read(), prefs);
+});
+
+test('a desktop snapshot for another owner aborts the current read', async t => {
+  const f = await fixture(t);
+  const other = { ...original, dataOwnerId: 'account-b' };
+  f.setWindowOwner(other);
+  f.window.receive(prefs, other);
+  await assert.rejects(f.read(), { code: 'PRECONDITION_FAILED' });
+});
+
+test('the read deadline rejects even while the connected Desktop has not answered', async t => {
+  const f = await fixture(t);
+  const controller = new AbortController();
+  t.mock.method(AbortSignal, 'timeout', (ms: number) => {
+    assert.equal(ms, 2500);
+    return controller.signal;
+  });
+  const latch = f.latch();
+  let failure: unknown;
+  const reading = f.read().catch(error => { failure = error; });
+  await latch.entered;
+  const reason = new DOMException('deadline', 'TimeoutError');
+  controller.abort(reason);
+  await drain();
+  const atDeadline = failure;
+  latch.release();
+  await reading;
+  assert.equal(atDeadline, reason);
+});
+
+test('a socket closing on delivery invalidates the returned snapshot immediately', async t => {
+  const f = await fixture(t);
+  f.window.receive(prefs, original);
+  f.serverSocket.once('message', () => f.serverSocket.close());
+  await assert.rejects(f.read(), /PLATFORM_CLIENT_CHANGED/);
+});
+
+test('IM preference snapshots bound model and provider IDs independently', async t => {
+  const f = await fixture(t);
+  const limit = { ...prefs, model: 'm'.repeat(512), providerId: 'p'.repeat(2048) };
+  f.window.receive(limit, original);
+  assert.deepEqual(await f.read(), limit);
+  for (const invalid of [{ ...limit, model: limit.model + 'x' }, { ...limit, providerId: limit.providerId + 'x' }]) {
+    f.window.receive(invalid, original);
+    assert.deepEqual(await f.read(), limit);
+  }
 });

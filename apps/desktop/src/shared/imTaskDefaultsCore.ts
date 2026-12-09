@@ -20,9 +20,9 @@ export function readImTaskDefaultsSnapshot(value: unknown, owner: HostIpcOwnerSt
   const prefs = value.prefs;
   if (!prefs || typeof prefs !== 'object') return;
   const { model, providerId, effort, permissionMode, fastMode } = prefs as Partial<DesktopCcPrefs>;
-  if (typeof model !== 'string' || typeof effort !== 'string' || !isSharedPermissionMode(permissionMode)
+  if (typeof model !== 'string' || model.length > 512 || typeof effort !== 'string' || !isSharedPermissionMode(permissionMode)
     || (typeof fastMode !== 'boolean' && fastMode !== 'ultrafast')
-    || (providerId != null && typeof providerId !== 'string')) return;
+    || (providerId != null && (typeof providerId !== 'string' || providerId.length > 2048))) return;
   return { owner: { ...owner }, prefs: { model, effort, permissionMode, fastMode, providerId } };
 }
 
