@@ -1,3 +1,5 @@
+import path from 'node:path';
+
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from './appSessionState.js';
 import { createLogger } from './logger.js';
 import { createWorkspaceDirectoryStore, DIALOGUE_WORKSPACE_SETTINGS_FILE, writeWorkspaceDirectory } from './ownerDirectorySettingsCore.js';
@@ -23,4 +25,13 @@ export function dialogueWorkspaceRoots(): string[] {
 
 export async function writeDialogueWorkspaceDirectory(directory: string | null): Promise<void> {
   await writeWorkspaceDirectory(store, 'dialogue', directory);
+}
+
+export function isDialogueWorkdir(scopeKey: string): boolean {
+  if (!path.isAbsolute(scopeKey)) return false;
+  const target = path.normalize(scopeKey);
+  return dialogueWorkspaceRoots().some((root) => {
+    const rel = path.relative(path.normalize(root), target);
+    return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+  });
 }

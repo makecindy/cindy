@@ -1,6 +1,7 @@
 import { assertSshInputFields, assertSshQueuedInput, currentSshEnqueue, runWithSshDispatch } from '../ssh/task-dispatch.ts';
 import { dispatchExclusiveTurn } from './exclusive-turn-dispatch.js';
 import { markManualInterrupt, isKnownOrcaWorkerSession } from '../../../desktop/src/main/maker-ipc/orcaManualInterrupt.ts';
+import { createHostSessionAbort } from './session-stop.ts';
 import { holdError, releaseFailure } from './profile-hold.ts';
 import { withSessionRouteLock } from '../../../desktop/src/main/localDb/sessionRouteLock.ts';
 import { AgentInputCoordinator } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
@@ -161,6 +162,7 @@ export function createInputQueue(deps) {
     const routeStartup = new AbortController();
     if (profileHold) routeStartup.abort(holdError(profileHold.reason));
     const states = new Map();
+    const companionResourceRefreshes = new Map();
     const schedulePreparations = new Map();
     const scheduleDiscardWatchers = new Map();
     const scheduleAdmissions = new Map();
@@ -444,12 +446,19 @@ export function createInputQueue(deps) {
         return orcaTerminal ? autoResume.autoResumeBookkeeping.stashOrcaSuppressedTerminal(id, orcaTerminal) : false;
       },
       assertCurrent, isCurrent,
-      prepareUnhealthySession: deps.createContextRecoveryRollover ? async id => {
+      prepareUnhealthySession: async id => {
         assertCurrent();
-        const rebuilt = await rollover.prepareUnhealthySession(id);
+        const refresh = companionResourceRefreshes.get(id);
+        if (refresh) {
+          refuseWhileHeld();
+          const refreshed = await executor.refreshRuntimeIfIdle(id);
+          assertCurrent();
+          if (refreshed && companionResourceRefreshes.get(id) === refresh) companionResourceRefreshes.delete(id);
+        }
+        const rebuilt = await rollover?.prepareUnhealthySession(id);
         assertCurrent();
         return rebuilt;
-      } : undefined,
+      },
       getRecoveryRollover: deps.createContextRecoveryRollover ? () => rollover : deps.getRecoveryRollover,
       prepareUserMessage: attachments?.prepareUserMessage,
       isClearBoundaryCurrent: (id, boundary, generation) => coordinator.getClearBoundaryMs(id) === boundary
@@ -666,6 +675,13 @@ export function createInputQueue(deps) {
       }
       return project(coordinator.getProjection(id));
     }
+    const abortSession = createHostSessionAbort({
+      markManualInterrupt: (id, reason) => { if (isKnownOrcaWorkerSession(id)) markManualInterrupt(id, reason); },
+      pauseGoal: id => profileHold ? undefined : deps.beforeGoalStop?.(id),
+      resetAutoResume: id => autoResume.resetForExplicitStop(id),
+      isLive: id => executor.isRunning(id) || Boolean(deps.getMaker()?.getSession(id)),
+      abortTurn: id => coordinatorDeps.abortSession(id),
+    });
     if (deps.createContextRecoveryRollover) {
       rollover = deps.createContextRecoveryRollover({
         assertCurrent,
@@ -828,6 +844,10 @@ export function createInputQueue(deps) {
       isTurnRecovering: executor.isRecovering,
       isTurnContinuationPending: id => executor.isRecovering(id) || isAutoResumeHeld(id),
       closeRuntime: id => { assertCurrent(); return executor.closeRuntime(id); },
+      refreshCompanionResources(id) {
+        assertCurrent();
+        companionResourceRefreshes.set(id, {});
+      },
       async withTaskInputSuspended(ids, work) {
         assertCurrent();
         const targets = ids.map(stateFor);
@@ -1378,6 +1398,7 @@ export function createInputQueue(deps) {
         });
       },
       stop,
+      abortSession,
       stopCompanion: (id, assertAuthority) => stop(id, { keepQueue: false }, undefined, assertAuthority),
       async resume(id, options) {
         if (stateFor(id).closed) return api.projection(id);

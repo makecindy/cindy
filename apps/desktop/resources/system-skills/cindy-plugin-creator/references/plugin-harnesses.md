@@ -213,7 +213,7 @@ npm 的 `.cmd` 启动器，从可信的安装目录定位该包声明的 JavaScr
 
 ### 接收用户的自定义提示词
 
-Cindy 不把自己的系统提示词交给插件引擎，但会按 ACP 标准字段 `systemPrompt` 交出用户在「个性化 → 自定义提示词」
+Cindy 不把内置引擎的完整系统提示词交给插件引擎。未启用[会话上下文快照](#4644-cindy-会话上下文快照)时，按 ACP 字段 `systemPrompt` 交出用户在「个性化 → 自定义提示词」
 里写的指令。入口在 `initialize` 回包里声明 `agentCapabilities.sessionCapabilities.systemPrompt: {}` 后，Cindy 在
 `session/new`、`session/load`、`session/resume` 里带上 `systemPrompt: { mode: "append", content: [{ type: "text", text }] }`；
 没有声明就不发。
@@ -266,8 +266,7 @@ Agent 自带的读写文件、执行命令的工具只能碰到 Agent 所在的�
 `NotebookEdit`(受邀者任务还包含在受邀者本机执行的 `WebFetch`)，在任务所在电脑上执行。Agent 握手时没有声明 `mcpCapabilities.http` 的，这类任务会被拒绝；
 Agent 实际能连 HTTP 的 MCP 服务却没有声明时，由入口在转发 `initialize` 的回包时补上。
 `session/new` 的 `cwd` 是一个只含项目说明文件的目录，路径仅用于对话，不代表项目在这台电脑上。
-Agent 收不到 Cindy 自己的系统提示词，Cindy 会在新会话的第一条消息前附一段说明，告诉它项目在哪、该用哪些工具；
-声明了 `systemPrompt` 的入口另外会收到用户的自定义提示词，见[接收用户的自定义提示词](#接收用户的自定义提示词)。
+Cindy 会用消息说明项目位置和当前工具权限。协商了[会话上下文快照](#4644-cindy-会话上下文快照)时，固定的上下文走系统附录；否则按旧流程送首条消息说明，声明了 `systemPrompt` 的入口另收用户的自定义提示词。
 
 Cindy 按工具调用里的名称和参数显示卡片，并在用户同意后核对随后执行的操作。Agent 把这些工具报告成别的样子时
 (例如套一层通用的 MCP 调用器，真正的参数嵌在里面)，入口在转发 `session/request_permission` 与
@@ -435,3 +434,14 @@ BYOK 只接受 `POST /v1/messages`，保留查询参数，按本次授权直接�
 流式请求开始交付后宿主不重放；包装器按自身的 ACP 恢复策略处理流中的错误。CLI 主动断开时宿主只取消相应上游请求，不关闭包装进程。宿主按收到的上游用量对任务结算，不依赖插件重复上报用量。该能力不提供外部 CLI 自身的登录资格。
 
 插件页面可读 `cindy.host.capabilities().features['models.byokPluginRelay']` 判断宿主是否支持同一套进程契约；这不表示某条远程路由可用，也不是对当前包、对话或模型的授权证明。实际是否获准以本次入口的启动数据为准。
+
+## 4.6.4.4 Cindy 会话上下文快照
+
+这是可选 ACP 扩展，不写进 `ghost.json` 或 `PUT /harnesses`。它只把普通任务已经能接收的内容改放到系统附录：用户个性化指令、当前可见的插件和技能索引、适用的记忆索引和规则，以及已开放工具的通用说明。权限、目录变更、Orca 角色和设备说明走原来的通道。审查、应用工具限制模式和伙伴任务不启用。
+
+1. Cindy 在 `initialize` 请求的 `_meta.cindy.contextSnapshot` 发送 `{"version":1}`。入口确认能把文本作为本会话的系统附录安装，且在加载或续接时不会重复追加，才在同一回包字段回复 `{"version":1,"maxUtf8Bytes":32768}`（可声明更小的正整数上限）。
+2. 双方支持时，Cindy 在 `session/new`、`session/load` 或 `session/resume` 的 `_meta.cindy.contextSnapshot` 中发送 `{version:1,snapshotId,text}`。只追加一次，成功回包用同一字段回复 `{snapshotId}`；没安装不可确认。Cindy 收到匹配回执才发送用户消息。本次不另发 `systemPrompt`，也不在消息里补送相同内容。优先使用引擎的原生系统提示词接口；不要写到全局配置或日志。
+3. 缺少任一方声明、版本不认识，或正文超过双方上限（Cindy 最多 32 KiB，按 UTF-8 字节计）时，使用旧流程：若声明了 `systemPrompt`，它仍只包含用户自定义的指令。新插件也要能在旧宿主或降级时接收旧流程；是否启用看本次会话请求，而不是只看 `initialize`。
+4. 文本只在 Cindy 当前运行中保留，仍在缓存的会话重连复用；缓存满时淘汰最久未用的快照，淘汰后再次打开或冷启动时重新读取。远程或托管会话按执行端当前授权和宿主提供的启动资料装配。不随分享包迁移。没变化的系统附录有助于缓存，不代表服务商保证命中。快照提供线索，不是权限；只有执行时宿主的检查能授权访问。
+
+引擎原生压缩完成后，可发 `session/update`，在其中的 `update` 填 `{"sessionUpdate":"usage_update","used":12000,"size":200000,"_meta":{"cindy":{"compacted":true}}}`。填实际压缩后的用量与上下文窗口，只为这次压缩标记一次；不是计费回执。使用快照的会话里，Cindy 下一条普通消息只按需恢复目录授权、当前 Orca 角色等动态说明，不请求插件重装系统附录，也不补发花名册或记忆索引。

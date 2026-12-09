@@ -14,6 +14,7 @@ import { createHostIpcProxy, registerHostIpcProxies, type HostIpcOwnerView } fro
 import { buildScheduleInput, type ScheduleFormState } from '../../renderer/features/scheduler/lib/scheduleFormLogic';
 import { mapIpcErrorToI18nKey } from '../../shared/ipcError';
 import { isUnknownRunNowOutcome } from '../../renderer/features/scheduler/lib/runNowOutcome';
+import { admitBillingMainWindowFrame } from '../billing/admission';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer';
 import { markAppContentWindow } from '../windowFocusClassifier';
 
@@ -148,6 +149,44 @@ describe('host IPC proxy', () => {
       await vi.advanceTimersByTimeAsync(240_000);
       await outcome;
       expect(host.ipc).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('lets a Host worktree create run past the default deadline and still bounds it at the checkout deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      const { host, proxy } = fakeHost();
+      const entry = findHostIpcEntry('worktree:create')!;
+      host.offered.set(entry.channel, hostIpcFingerprint(entry));
+      const request = { sessionId: 'session-1', baseRepo: '/repo', name: 'checkout', sourceBranch: 'main' };
+      const answer = { ok: false, error: { kind: 'lfs-error', message: 'smudge failed' } };
+      const slow = Promise.withResolvers<{ signal: AbortSignal; reply: (reply: Reply) => void }>();
+      host.replies.push(({ signal }) => new Promise<Reply>((resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        slow.resolve({ signal, reply: resolve });
+      }));
+      const finished = proxy().invoke(entry, [request]);
+      const first = await slow.promise;
+      await vi.advanceTimersByTimeAsync(31_000);
+      expect(first.signal.aborted).toBe(false);
+      first.reply({ status: 200, body: { ok: true, result: answer } });
+      await expect(finished).resolves.toEqual(answer);
+
+      const stalled = Promise.withResolvers<AbortSignal>();
+      host.replies.push(({ signal }) => new Promise<Reply>((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        stalled.resolve(signal);
+      }));
+      const timedOut = expect(proxy().invoke(entry, [request])).rejects.toMatchObject({ code: 'CONNECTION_TIMEOUT' });
+      const signal = await stalled.promise;
+      await vi.advanceTimersByTimeAsync(299_999);
+      expect(signal.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await timedOut;
+      expect(signal.aborted).toBe(true);
+      expect(host.ipc).toHaveLength(2);
     } finally {
       vi.useRealTimers();
     }
@@ -525,7 +564,7 @@ describe('client-mode registration', () => {
 
   it('admits the sender with the embedded check before any Host request', async () => {
     const { host, proxy } = fakeHost();
-    expect(registerHostIpcProxies({ ipcMain, proxy: proxy(), admit: { 'trusted-app-renderer': assertTrustedAppRendererEvent, 'trusted-main-shell-renderer': assertTrustedAppRendererEvent } }))
+    expect(registerHostIpcProxies({ ipcMain, proxy: proxy(), admit: { 'trusted-app-renderer': assertTrustedAppRendererEvent, 'trusted-main-shell-renderer': assertTrustedAppRendererEvent, 'trusted-main-window-main-frame': assertTrustedAppRendererEvent } }))
       .toEqual(HOST_IPC_ENTRIES.map((entry) => entry.channel));
     const handler = handlers.get(ENTRY.channel)!;
     for (const kind of ['external', 'child'] as const) {
@@ -536,9 +575,45 @@ describe('client-mode registration', () => {
     expect(host.ipc[0]!.body.args).toEqual(['parent']);
   });
 
+  it('admits billing only from the main frame of the trusted main window, as the bootstrap wires it', async () => {
+    const { host, proxy } = fakeHost();
+    const balance = findHostIpcEntry('billing:get-balance')!;
+    host.offered.set(balance.channel, hostIpcFingerprint(balance));
+    host.replies.push(() => ({ status: 200, body: { ok: true, result: { available: '1' } } }));
+    const main = event('trusted');
+    let mainWindow: { isDestroyed: () => boolean; webContents: unknown } | null = { isDestroyed: () => false, webContents: main.sender };
+    const admit = admitBillingMainWindowFrame(() => mainWindow as never);
+    registerHostIpcProxies({ ipcMain, proxy: proxy(), entries: [balance],
+      admit: { 'trusted-app-renderer': assertTrustedAppRendererEvent, 'trusted-main-shell-renderer': assertTrustedAppRendererEvent, 'trusted-main-window-main-frame': admit } });
+    const handler = handlers.get(balance.channel)!;
+    const external = event('external');
+    const rejected = [
+      () => event('trusted'),
+      () => ({ sender: main.sender, senderFrame: { ...main.senderFrame, parent: main.senderFrame } }),
+      () => { mainWindow = { isDestroyed: () => false, webContents: external.sender }; return external; },
+      () => { mainWindow = { isDestroyed: () => true, webContents: main.sender }; return main; },
+      () => { mainWindow = null; return main; },
+    ];
+    for (const caller of rejected) {
+      await expect(Promise.resolve().then(() => handler(caller()))).rejects.toThrow('[PERMISSION_DENIED]');
+    }
+    expect(host.ipc).toHaveLength(0);
+    mainWindow = { isDestroyed: () => false, webContents: main.sender };
+    await expect(handler(main)).resolves.toEqual({ available: '1' });
+    expect(host.ipc).toHaveLength(1);
+  });
+
+  it('refuses a sender kind that only resolves through the prototype chain', () => {
+    const { proxy } = fakeHost();
+    const balance = findHostIpcEntry('billing:get-balance')!;
+    const admit = { 'trusted-app-renderer': assertTrustedAppRendererEvent, 'trusted-main-shell-renderer': assertTrustedAppRendererEvent, 'trusted-main-window-main-frame': assertTrustedAppRendererEvent };
+    expect(() => registerHostIpcProxies({ ipcMain, proxy: proxy(), entries: [{ ...balance, sender: 'toString' as never }], admit }))
+      .toThrow('No sender admission for toString');
+  });
+
   it('isolates window documents and aborts their requests on navigation or destruction', async () => {
     const { host, proxy } = fakeHost();
-    registerHostIpcProxies({ ipcMain, proxy: proxy(), admit: { 'trusted-app-renderer': assertTrustedAppRendererEvent, 'trusted-main-shell-renderer': assertTrustedAppRendererEvent } });
+    registerHostIpcProxies({ ipcMain, proxy: proxy(), admit: { 'trusted-app-renderer': assertTrustedAppRendererEvent, 'trusted-main-shell-renderer': assertTrustedAppRendererEvent, 'trusted-main-window-main-frame': assertTrustedAppRendererEvent } });
     const handler = handlers.get(ENTRY.channel)!;
     const windowA = event('trusted');
     const windowB = event('trusted');
@@ -578,7 +653,7 @@ describe('client-mode registration', () => {
     const { host, proxy } = fakeHost();
     const runNow = findHostIpcEntry('maker:schedule:run-now')!;
     host.offered.set(runNow.channel, hostIpcFingerprint(runNow));
-    registerHostIpcProxies({ ipcMain, proxy: proxy(), admit: { 'trusted-app-renderer': assertTrustedAppRendererEvent, 'trusted-main-shell-renderer': assertTrustedAppRendererEvent } });
+    registerHostIpcProxies({ ipcMain, proxy: proxy(), admit: { 'trusted-app-renderer': assertTrustedAppRendererEvent, 'trusted-main-shell-renderer': assertTrustedAppRendererEvent, 'trusted-main-window-main-frame': assertTrustedAppRendererEvent } });
     const handler = handlers.get(runNow.channel)!;
     const window = event('trusted');
     const entered = Promise.withResolvers<void>();
@@ -602,7 +677,7 @@ describe('client-mode registration', () => {
     const { host, proxy } = fakeHost();
     const window = event('trusted');
     const oldDocumentIds = new Set<string>();
-    registerHostIpcProxies({ ipcMain, proxy: proxy(), admit: { 'trusted-app-renderer': assertTrustedAppRendererEvent, 'trusted-main-shell-renderer': assertTrustedAppRendererEvent },
+    registerHostIpcProxies({ ipcMain, proxy: proxy(), admit: { 'trusted-app-renderer': assertTrustedAppRendererEvent, 'trusted-main-shell-renderer': assertTrustedAppRendererEvent, 'trusted-main-window-main-frame': assertTrustedAppRendererEvent },
       trackWebContents: track => { if (early) track(window.sender as never); } });
     const handler = handlers.get(ENTRY.channel)!;
     window.sender.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
@@ -644,7 +719,7 @@ describe('client-mode registration', () => {
         readOwner: () => ({ dataOwnerId: 'owner-1', ownerGeneration: 1, canEnterApp: true }),
         applyAuthState: () => {},
       });
-      registerHostIpcProxies({ ipcMain, proxy, admit: { 'trusted-app-renderer': assertTrustedAppRendererEvent, 'trusted-main-shell-renderer': assertTrustedAppRendererEvent } });
+      registerHostIpcProxies({ ipcMain, proxy, admit: { 'trusted-app-renderer': assertTrustedAppRendererEvent, 'trusted-main-shell-renderer': assertTrustedAppRendererEvent, 'trusted-main-window-main-frame': assertTrustedAppRendererEvent } });
       const window = event('trusted');
       const pending = Promise.resolve(handlers.get(runNow.channel)!(window, 'schedule-1')).catch(error => error);
       await host.ipcReceived;
@@ -890,6 +965,7 @@ describe('registerHostIpcProxies event entries and main-shell sender admission',
         'trusted-main-shell-renderer': (event) => {
           if (!(event as unknown as { mainShell?: boolean }).mainShell) throw new Error('not main shell');
         },
+        'trusted-main-window-main-frame': () => { throw new Error('not the main window'); },
       },
     });
 
@@ -929,7 +1005,7 @@ describe('registerHostIpcProxies event entries and main-shell sender admission',
     registerHostIpcProxies({
       ipcMain: { handle() {}, removeHandler() {}, on: ipc.on.bind(ipc), removeAllListeners: ipc.removeAllListeners.bind(ipc) },
       proxy: { invoke: vi.fn(), captureEvent: (_entry, args) => () => forwarded(...args), invalidate() {} },
-      admit: { 'trusted-app-renderer': admit, 'trusted-main-shell-renderer': admit },
+      admit: { 'trusted-app-renderer': admit, 'trusted-main-shell-renderer': admit, 'trusted-main-window-main-frame': admit },
       entries: [entry],
       observeEvent: (_channel, event, [sessionId]) => { record(event.sender, sessionId); },
     });
@@ -966,7 +1042,7 @@ describe('registerHostIpcProxies event entries and main-shell sender admission',
     host.replies.push(call => { if (call.body.args[0] === 'current') nextSent(); return ok; });
     host.replies.push(() => { nextSent(); return ok; });
     registerHostIpcProxies({ proxy, entries: [entry],
-      admit: { 'trusted-app-renderer': () => {}, 'trusted-main-shell-renderer': () => {} },
+      admit: { 'trusted-app-renderer': () => {}, 'trusted-main-shell-renderer': () => {}, 'trusted-main-window-main-frame': () => {} },
       ipcMain: { handle: () => {}, removeHandler: () => {}, on: (_channel, listener) => {
         receive = (...args) => listener({ sender } as never, ...args);
       } },

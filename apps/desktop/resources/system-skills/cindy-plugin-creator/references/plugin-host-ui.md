@@ -446,3 +446,26 @@ await publish();
 并让用户提供图标或明确同意生成图标，不能生成占位色块。
 用包含本章实现的宿主执行 `ghost_forge_pack`；安装另需用户指示。验收应覆盖安装/更新整版确认、无分项记录的已装插件能力可用、旧插件无感兼容、
 无候选历史消息不通信，以及关闭/撤权后停止投递。
+
+## 本机页面加载随包静态文件
+
+在 `mcpApps.ui.resources[]` 声明 `"file":"ui/pages/board.html","assetRoot":"ui"`，页面即可用相对 URL 加载该子目录内的 JS 模块、CSS、字体、图片、JSON 和 WebAssembly 文件（`.wasm`，`application/wasm`）。目录必须是包含入口的包内子目录。入口和声明目录沿用清单路径规则。目录内的资源名也支持中文、带重音的字母和词间空格。请在 URL 中使用打包时的文件名拼写，以便在区分 Unicode 写法的文件系统上读取同一文件。`assetRoot` 目录只放页面运行所需的前端文件，不要放配置、密钥或不打算公开的素材，因为将来整个目录都可能被发送到插件使用者本人登录的其他设备上，用于显示页面。隐藏文件、链接、ghost.json 和 main.js 不供应。目录内每个文件限 4 MiB。每次打开页面累计供应上限为 32 MiB（含入口 HTML，重复请求静态文件也计入）。超限返回 HTTP 413。
+
+使用包内文件的单页应用请用 hash 路由（如 `#/settings`），更改入口 URL 的路径或查询参数后，读取包内文件会失败。
+
+依赖包内文件时，把 `minCindyVersion` 设为实际首个支持此能力的发行版本。手动安装仍可能发生在旧客户端上。多文件页面必须把能力检测脚本和升级提示直接写在入口 HTML 内。先显示可读的提示，等 SDK 连接并确认 `cindy/package-assets` 后，再加载本页的外部模块。例如，下面的 `board.js` 与入口同目录，导出的 `render` 负责替换提示并显示正文：
+
+```html
+<main>如果页面没有打开，请升级 Cindy 后再试。</main>
+<script type="module">
+  import { App } from '@modelcontextprotocol/ext-apps';
+  const app = new App({ name: '看板', version: '1.0.0' }, {});
+  await app.connect();
+  if (app.getHostCapabilities()?.experimental?.['cindy/package-assets']) {
+    const { render } = await import('./board.js');
+    render(document.querySelector('main'));
+  }
+</script>
+```
+
+这样即使旧宿主没有提供 SDK，HTML 里的提示也能显示。工具卡片需要处理初始结果时，在 `app.connect()` 前注册回调。声明了 `assetRoot` 的页面仅在运行插件的电脑上打开。远程打开时，新宿主会在读取入口 HTML 前提示用户前往该电脑，卡片仍可展示已有的文字摘要。要在手机、远程电脑或旧宿主上提供完整功能，请提供不声明该字段的单文件页面。设置或调整目录沿用页面原有批准，联网域与页面工具仍单独核对。

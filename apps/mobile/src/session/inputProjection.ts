@@ -219,6 +219,7 @@ export function buildQueuedTextMessage(
     pastedTextRanges?: Array<{ start: number; end: number; display: string }>;
     slashCommandRanges?: Array<{ start: number; end: number }>;
     replyQuote?: ChatReplyQuote;
+    voiceDictation?: boolean;
   } = {},
 ): QueuedRemoteMessage {
   const trimmed = text.trim();
@@ -252,6 +253,7 @@ export function buildQueuedTextMessage(
     text: trimmed,
     uiLanguage,
     ...(classicalStyle ? { classicalStyle } : {}),
+    ...(options.voiceDictation === true ? { voiceDictation: true as const } : {}),
     persistedContent,
     ...(attachments.length > 0 ? { files: [...attachments] } : {}),
     ...(options.agentReferences?.length ? { agentReferences: options.agentReferences } : {}),

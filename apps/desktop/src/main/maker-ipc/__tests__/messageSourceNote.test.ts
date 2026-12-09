@@ -137,6 +137,15 @@ describe('buildWireMessageSourceNote', () => {
     expect(remote).not.toContain('name="send_to_session"');
   });
 
+  it('tells the target not to reply when the sending computer does not accept replies', () => {
+    const oneWay = buildWireMessageSourceNote({ origin: {
+      kind: 'session', senderSessionId: 'studio::s-1', senderSessionTitle: 'Remote', replyUnavailable: true,
+    } }, { sendToSession: { agentKind: 'claude-code', supportsRemote: true } });
+    expect(oneWay).toContain('回复发不过去');
+    expect(oneWay).toContain('把结果留在当前任务里');
+    expect(oneWay).not.toContain('send_to_session');
+  });
+
   it('adds nothing for local input or sources that already carry their own notes', () => {
     expect(buildWireMessageSourceNote(undefined)).toBeNull();
     expect(buildWireMessageSourceNote({})).toBeNull();
