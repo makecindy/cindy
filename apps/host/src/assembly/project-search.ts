@@ -12,6 +12,7 @@ type Row = { workingDir: string | null; remoteHostId?: string | null; agentDevic
 const same = (a: Owner, b: Owner | null) => !!b && !!a.dataOwnerId &&
   a.dataOwnerId === b.dataOwnerId && a.ownerGeneration === b.ownerGeneration;
 const fail = (code: string, message: string) => ({ ok: false as const, code, message });
+const workdirSeparator = path.sep === '\\' ? /[\\/]/ : path.sep;
 
 export function assembleProjectSearch(input: {
   currentOwner(): Owner | null;
@@ -73,7 +74,7 @@ export function assembleProjectSearch(input: {
       if (b.remoteHostId) return fail('UNSUPPORTED_CAPABILITY', 'SSH project search is unavailable');
       if (typeof searchId !== 'string' || searchId.length > 80 || typeof sessionId !== 'string' || !sessionId ||
           typeof query !== 'string' || !query.trim() || query.length > 8192 || typeof caseSensitive !== 'boolean' ||
-          typeof workdir !== 'string' || !path.isAbsolute(workdir) || workdir.split(path.sep).includes('..') ||
+          typeof workdir !== 'string' || !path.isAbsolute(workdir) || workdir.split(workdirSeparator).includes('..') ||
           typeof maxMatches !== 'number' || !Number.isInteger(maxMatches) || maxMatches < 1 || maxMatches > 1000) {
         return fail('INVALID_PARAMS', 'Invalid search parameters');
       }

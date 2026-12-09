@@ -60,6 +60,7 @@ test('Host requires a connected owner and the session project root before spawni
   await denied({ sessionId: 'missing' }, 'PERMISSION_DENIED');
   await denied({ workdir: f.dir }, 'PERMISSION_DENIED');
   await denied({ workdir: f.root + '/../project' }, 'INVALID_PARAMS');
+  if (path.sep !== '/') await denied({ workdir: [f.root, '..', 'project'].join(path.sep) }, 'INVALID_PARAMS');
   await denied({ workdir: '.' }, 'INVALID_PARAMS');
   await denied({ maxMatches: 1001 }, 'INVALID_PARAMS');
   await denied({ remoteHostId: 'ssh-fixture' }, 'UNSUPPORTED_CAPABILITY');
