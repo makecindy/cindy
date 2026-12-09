@@ -260,7 +260,8 @@
     "uploaded": "Log sudah diunggah. Kode unggahan: {{code}}. Sertakan kode itu saat melaporkan masalah.",
     "close": "Tutup",
     "uploadDescription": "Setelah diunggah, sertakan kode unggahan saat melaporkan masalah.",
-    "uploadDetails": "Lihat isi unggahan"
+    "uploadDetails": "Lihat isi unggahan",
+    "openOfficialGroup": "Buka Komunitas Cindy"
   },
   "taskMove": {
     "sourceProjects": "Proyek di komputer tempat tugas berada",
@@ -3133,7 +3134,10 @@
       "panelAriaLabel": "Panel Asisten bantuan",
       "newSession": "Sesi baru",
       "threadEmptyTitle": "Tanyakan apa saja",
-      "threadEmptyHint": "Beri tahu apa yang ingin dilakukan, atau ajukan pertanyaan lanjutan."
+      "threadEmptyHint": "Beri tahu apa yang ingin dilakukan, atau ajukan pertanyaan lanjutan.",
+      "communityTitle": "Komunitas Cindy",
+      "communityDescription": "Gabung grup obrolan resmi di Cindy untuk melaporkan masalah, berbagi saran, dan bertukar tips bersama tim serta pengguna lain.",
+      "joinCommunity": "Gabung grup"
     },
     "about": {
       "title": "Tentang",

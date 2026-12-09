@@ -260,7 +260,8 @@
     "uploaded": "日誌已上傳，上傳編號：{{code}}。回報時請附上編號。",
     "close": "關閉",
     "uploadDescription": "上傳後，請在回報中附上上傳編號。",
-    "uploadDetails": "查看上傳內容"
+    "uploadDetails": "查看上傳內容",
+    "openOfficialGroup": "前往回饋交流群"
   },
   "taskMove": {
     "sourceProjects": "任務所在電腦的專案",
@@ -3098,7 +3099,10 @@
       "panelAriaLabel": "幫助問答面板",
       "newSession": "新任務",
       "threadEmptyTitle": "有問題儘管問",
-      "threadEmptyHint": "告訴我你想做什麼，也可以繼續追問"
+      "threadEmptyHint": "告訴我你想做什麼，也可以繼續追問",
+      "communityTitle": "Cindy 回饋交流群",
+      "communityDescription": "在 Cindy 內加入官方群聊，與團隊及其他使用者一起回饋問題、交流建議和分享用法。",
+      "joinCommunity": "加入交流群"
     },
     "about": {
       "title": "關於",

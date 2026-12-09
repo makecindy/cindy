@@ -262,7 +262,8 @@
     "uploaded": "Journaux envoyés. Code d'envoi : {{code}}. Indiquez ce code lorsque vous signalez le problème.",
     "close": "Fermer",
     "uploadDescription": "Indiquez le code d'envoi lorsque vous signalez le problème.",
-    "uploadDetails": "Ce qui est envoyé"
+    "uploadDetails": "Ce qui est envoyé",
+    "openOfficialGroup": "Ouvrir la communauté Cindy"
   },
   "taskMove": {
     "sourceProjects": "Projets sur l'ordinateur de la tâche",
@@ -3184,7 +3185,10 @@
       "panelAriaLabel": "Panneau de l'assistant d'aide",
       "newSession": "Nouvelle session",
       "threadEmptyTitle": "Posez-moi n'importe quelle question",
-      "threadEmptyHint": "Dites-moi ce que vous voulez faire. Vous pouvez poser des questions complémentaires."
+      "threadEmptyHint": "Dites-moi ce que vous voulez faire. Vous pouvez poser des questions complémentaires.",
+      "communityTitle": "Communauté Cindy",
+      "communityDescription": "Rejoignez le groupe officiel dans Cindy pour signaler des problèmes, partager vos suggestions et échanger des astuces avec l’équipe et d’autres utilisateurs.",
+      "joinCommunity": "Rejoindre le groupe"
     },
     "about": {
       "title": "À propos",
