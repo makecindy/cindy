@@ -28,13 +28,14 @@ const migration = '0177_review_start_receipts';
 const owner = { instanceId: 'original', processId: 491 };
 const key = { sourceSessionId: 'source', operationId: 'operation', ownerScope: 'account-a' };
 const reserve = { ...key, action: 'reserve', owner, childId: 'child', messageId: 'lease', createdAt: 100 } as const;
-const suite = process.platform === 'win32' || process.platform === 'darwin' ? describe : describe.skip;
+const vecLibraries: Partial<Record<NodeJS.Platform, string>> = { win32: 'vec0.dll', darwin: 'vec0.dylib', linux: 'vec0.so' };
+const vecLibrary = vecLibraries[process.platform];
 
 function receiptTx(client: DbClient, args: DbTxArgsByName['reviewStart.receipt']) {
   return client.tx<DbTxResultByName['reviewStart.receipt']>('reviewStart.receipt', args);
 }
 
-suite('review startup on a shared database', () => {
+describe.skipIf(!vecLibrary)('review startup on a shared database', () => {
   let root: string;
   let file: string;
   let db: ReturnType<typeof createBetterSqliteDatabase>;
@@ -45,7 +46,7 @@ suite('review startup on a shared database', () => {
     const connection = createBetterSqliteDatabase(filePath);
     connection.pragma('foreign_keys = ON');
     connection.loadExtension(path.join(desktop, 'native/sqlite-vec', process.platform + '-' + process.arch,
-      process.platform === 'win32' ? 'vec0.dll' : 'vec0.dylib'));
+      vecLibrary!));
     return connection;
   }
   function start(connection: typeof db, dir: string, readOnly = false) {
@@ -85,7 +86,7 @@ suite('review startup on a shared database', () => {
     setCurrentDbClient(client, 'account-a');
   });
   afterEach(() => { clearCurrentDbClient(client); if (db?.open) db.close(); });
-  afterAll(() => { if (root) fs.rmSync(root, { recursive: true, force: true }); });
+  afterAll(async () => { if (root) await fs.promises.rm(root, { recursive: true, force: true }); });
 
   it('keeps an existing Desktop connection usable and rejects a cold downgrade', async () => {
     expect((await start(db, previous)).ready).toBe(true);
@@ -211,8 +212,37 @@ suite('review startup on a shared database', () => {
     expect(await receiptTx(client, { ...key, action: 'read' })).toBeNull();
     expect(await prune()).toEqual({ removed: 1, botIds: ['bot'] });
     expect(remaining()).toEqual([]);
-    expect(await releaseReviewSourceLease(client, { sourceSessionId: 'source', runId: key.operationId, owner })).toBe(true);
     expect(await receiptTx(client, reserve)).toBeNull();
+  });
+
+  it('allows a fresh reservation after clearing a reserved operation', async () => {
+    await start(db, resources);
+    const first = await receiptTx(client, reserve);
+    db.exec("UPDATE sessions SET cleared_at=101 WHERE id='source'");
+    const next = await receiptTx(client, { ...reserve, operationId: 'next', childId: 'next-child',
+      messageId: 'next-lease', createdAt: 102 });
+    expect(next).toMatchObject({ phase: 'reserved', operationId: 'next' });
+    expect(await receiptTx(client, { ...key, action: 'abandonReservation',
+      token: first!.originalToken, revision: 0 })).toBeNull();
+    expect(await receiptTx(client, { ...key, operationId: 'next', action: 'read' })).toEqual(next);
+    expect(await releaseReviewSourceLease(client, { sourceSessionId: 'source', runId: 'next', owner })).toBe(true);
+  });
+
+  it.each(['replacement', 'card-created'])('preserves the %s lease when clearing source history', async mode => {
+    await start(db, resources);
+    const first = await receiptTx(client, reserve);
+    const lease = { sourceSessionId: 'source', runId: key.operationId, owner, createdAt: 100 };
+    if (mode === 'replacement') {
+      expect(await releaseReviewSourceLease(client, lease)).toBe(true);
+      lease.runId = 'other';
+      expect(await tryAcquireReviewSourceLease(client, lease)).toBe(true);
+    } else {
+      expect(await receiptTx(client, { ...key, action: 'createCard', token: first!.originalToken,
+        revision: 0, targetKind: 'task', agentKind: 'cc', messageId: 'card' })).toMatchObject({ phase: 'card-created' });
+    }
+    db.exec("UPDATE sessions SET cleared_at=101 WHERE id='source'");
+    expect(await receiptTx(client, { ...key, action: 'read' })).toBeNull();
+    expect(await releaseReviewSourceLease(client, lease)).toBe(true);
   });
 
   it('abandons only a still-reserved operation and releases its exact token', async () => {
