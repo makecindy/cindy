@@ -46,7 +46,7 @@ import {
   failPluginInstallProgress,
 } from '../lib/pluginInstallProgress';
 import type { PluginMarketItem } from '../../../../shared/pluginMarket';
-import { PluginPublisherBadge } from '../PluginPublisherBadge';
+import { PluginPublisherBadge, PluginPublisherDescription } from '../PluginPublisherBadge';
 
 const {
   InstalledPluginDisclosure,
@@ -644,6 +644,36 @@ describe('MarketPluginCard', () => {
       onSelect={vi.fn()} onIconLoadError={vi.fn()} />);
     expect(screen.getAllByText(label).length).toBeGreaterThan(1);
     expect(screen.queryByText('settings.ghosts.market.publisherKind.official')).toBeNull();
+  });
+
+  it('shows a marketplace plugin added by the organization as team shared next to its publisher', () => {
+    const { rerender } = render(<MarketPluginCard item={{ ...marketPlugin, organizationAdopted: true }} busy={false}
+      onSelect={vi.fn()} onIconLoadError={vi.fn()} />);
+    expect(screen.getByText('settings.ghosts.market.publisherKind.official')).toBeTruthy();
+    expect(screen.getByText('settings.ghosts.page.origin.organization')).toBeTruthy();
+    rerender(<MarketPluginCard item={marketPlugin} busy={false} onSelect={vi.fn()} onIconLoadError={vi.fn()} />);
+    expect(screen.getByText('settings.ghosts.market.publisherKind.official')).toBeTruthy();
+    expect(screen.queryByText('settings.ghosts.page.origin.organization')).toBeNull();
+    rerender(<MarketPluginCard item={{ ...marketPlugin, sourceType: 'git-market', organizationAdopted: true }} busy={false}
+      onSelect={vi.fn()} onIconLoadError={vi.fn()} />);
+    expect(screen.queryByText('settings.ghosts.page.origin.organization')).toBeNull();
+  });
+
+  it('keeps the team shared mark on an installed marketplace plugin and explains it in the details', () => {
+    const installed = { ...commandPlugin, origin: 'public' as const, publisherKind: 'official' as const };
+    const { rerender } = render(<GhostPluginCard item={{ ...installed, organizationAdopted: true }} onPrimary={vi.fn()} onManage={vi.fn()} />);
+    expect(screen.getByText('settings.ghosts.market.publisherKind.official')).toBeTruthy();
+    expect(screen.getByText('settings.ghosts.page.origin.organization')).toBeTruthy();
+    rerender(<GhostPluginCard item={installed} onPrimary={vi.fn()} onManage={vi.fn()} />);
+    expect(screen.queryByText('settings.ghosts.page.origin.organization')).toBeNull();
+    rerender(<PluginPublisherDescription origin="public" kind="official" organizationAdopted />);
+    expect(screen.getByText('settings.ghosts.market.publisherDescription.official')).toBeTruthy();
+    expect(screen.getByText('settings.ghosts.market.publisherDescription.team')).toBeTruthy();
+    rerender(<PluginPublisherDescription origin="public" kind="personal" hidePublisher organizationAdopted />);
+    expect(screen.queryByText('settings.ghosts.market.publisherDescription.community')).toBeNull();
+    expect(screen.getByText('settings.ghosts.market.publisherDescription.team')).toBeTruthy();
+    rerender(<PluginPublisherDescription origin="organization" organizationAdopted />);
+    expect(screen.getAllByText('settings.ghosts.market.publisherDescription.team')).toHaveLength(1);
   });
 
   it('does not guess a public identity from author text when provenance is missing', () => {

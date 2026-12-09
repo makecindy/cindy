@@ -1085,6 +1085,7 @@ interface AutoUpdateSettingsPayload {
   isCustomized?: boolean;
   defaultAutoRelaunchOnIdle?: boolean;
   defaultAutoUpdateWindow?: AutoUpdateWindowPayload | null;
+  scheduledRelaunch?: { hour: number; weekdays: number[] } | null;
   /** False when this installation cannot install unattended (Linux system .deb). */
   unattendedInstallSupported?: boolean;
   timeZone?: string;
@@ -2985,7 +2986,7 @@ interface ElectronAPI {
     permissionMode: string;
     fastMode: boolean | 'ultrafast';
     providerId: string | null;
-  }) => void;
+  }, owner: import('../shared/dataOwnerPush').DataOwnerPushStamp) => void;
 
   syncNewMakerDraft: (snapshot: {
     appDefaultModelRequestId?: string;
@@ -3267,11 +3268,17 @@ interface ElectronAPI {
         }
       | { ok: false; message: string }
     >;
-    stat: (params: { remoteHostId?: string | null; workdir: string; relPath: string }) => Promise<{
+    stat: (params: {
+      remoteHostId?: string | null;
+      workdir: string;
+      relPath: string;
+      canonicalDirectory?: boolean;
+    }) => Promise<{
       relPath: string;
       type: 'file' | 'directory';
       size: number;
       mtimeMs: number;
+      resolvedPath?: string;
     }>;
     startWatch: (params: {
       remoteHostId?: string | null;
@@ -4648,6 +4655,7 @@ interface ElectronAPI {
   setAutoUpdateSettings: (settings: {
     autoRelaunchOnIdle?: boolean;
     autoUpdateWindow?: AutoUpdateWindowPayload | null;
+    scheduledRelaunch?: { hour: number; weekdays: number[] } | null;
   }) => Promise<AutoUpdateSettingsPayload>;
   resetAutoUpdateSettings: () => Promise<AutoUpdateSettingsPayload>;
   /** beta 测试渠道(设备级)开关的读/写/恢复默认。 */
@@ -5427,8 +5435,8 @@ interface ElectronAPI {
       workdir: string;
       branch: string | null;
     } | null>;
-    watch: (workdir: string) => Promise<void>;
-    unwatch: (workdir: string) => Promise<void>;
+    watch: (workdir: string, consumer: string) => Promise<void>;
+    unwatch: (workdir: string, consumer: string) => Promise<void>;
     listPrRefs: (sessionId: string) => Promise<import('@/lib/gitContext.types').SessionPrRef[]>;
     managePrRefs: (input: { sessionId: string } & (import('@cindy/maker-shared').SessionPrRefAction | { action: 'list' })) => Promise<import('@/lib/gitContext.types').SessionPrRef[]>;
     /** null = main 侧 db 尚未就绪(登录前/启动期),调用方应稍后重试。 */
@@ -7884,6 +7892,8 @@ interface ElectronAPI {
       enabled: boolean;
       isCustomized?: boolean;
       defaultEnabled?: boolean;
+      available?: boolean;
+      configuredEnabled?: boolean;
     }>;
     onChatEmbeddingChanged: (
       cb: (stamp: { dataOwnerId: string | null; ownerGeneration: number }) => void,
@@ -7892,7 +7902,7 @@ interface ElectronAPI {
     chatEmbeddingSet: (
       enabled: boolean,
       owner: { dataOwnerId: string | null; ownerGeneration: number },
-    ) => Promise<{ enabled: boolean; isCustomized: boolean; defaultEnabled: boolean }>;
+    ) => Promise<{ enabled: boolean; isCustomized: boolean; defaultEnabled: boolean; available?: boolean; configuredEnabled?: boolean }>;
     chatEmbeddingReset: (owner: {
       dataOwnerId: string | null;
       ownerGeneration: number;
@@ -7900,6 +7910,8 @@ interface ElectronAPI {
       enabled: boolean;
       isCustomized: boolean;
       defaultEnabled: boolean;
+      available?: boolean;
+      configuredEnabled?: boolean;
     }>;
 
     /** Git 安全保存点开关 — 控制 agent turn 后是否自动创建 XDT savepoint commit */
@@ -8067,6 +8079,7 @@ interface ElectronAPI {
         }
     >;
     writePlanFile: (params: {
+      sessionId?: string;
       requestId: string;
       planFilePath: string;
       content: string;

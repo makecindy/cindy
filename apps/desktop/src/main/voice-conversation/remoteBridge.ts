@@ -70,7 +70,7 @@ export type RemoteVoiceCallPushSender = (
   payload: RemoteVoiceCallPushPayload,
 ) => void;
 
-type ActivePump = { cancelled: boolean };
+type ActivePump = { cancelled: boolean; responseSequence?: number };
 
 type SpeechQueueItem = {
   requestId: string;
@@ -304,9 +304,13 @@ export class RemoteVoiceCallBridge {
     return `remote:${deviceId}`;
   }
 
-  private cancelPumps(call: ActiveRemoteCall): void {
-    for (const pump of call.pumps) pump.cancelled = true;
-    call.pumps.clear();
+  private cancelPumps(call: ActiveRemoteCall, throughResponse?: number): void {
+    for (const pump of call.pumps) {
+      if (throughResponse !== undefined &&
+        (pump.responseSequence === undefined || pump.responseSequence > throughResponse)) continue;
+      pump.cancelled = true;
+      call.pumps.delete(pump);
+    }
   }
 
   private armWatchdog(call: ActiveRemoteCall): void {
@@ -547,14 +551,13 @@ export class RemoteVoiceCallBridge {
     }
 
     if (inner.type === 'realtime-audio') {
-      void this.pumpAudioStream(call, event.callId, inner.itemId, DOWNLINK_SAMPLE_RATE);
+      const sequence = this.deps.service.realtimeOutputSequence(call.sender, event.callId, inner.itemId);
+      void this.pumpAudioStream(call, event.callId, inner.itemId, DOWNLINK_SAMPLE_RATE, sequence);
       return;
     }
-    if (
-      inner.type === 'realtime-interrupt' ||
-      inner.type === 'realtime-reconnecting' ||
-      inner.type === 'ended'
-    ) {
+    if (inner.type === 'realtime-interrupt') {
+      this.cancelPumps(call, inner.throughResponse);
+    } else if (inner.type === 'realtime-reconnecting' || inner.type === 'ended') {
       this.cancelPumps(call);
     }
     const wireEvent = inner as RemoteVoiceCallWireEvent;
@@ -755,8 +758,9 @@ export class RemoteVoiceCallBridge {
     callId: string,
     itemId: string,
     sampleRate: number,
+    responseSequence?: number,
   ): Promise<void> {
-    const pump: ActivePump = { cancelled: false };
+    const pump: ActivePump = { cancelled: false, responseSequence };
     call.pumps.add(pump);
     let seq = 0;
     const pending: Buffer[] = [];
@@ -1108,6 +1112,7 @@ export class RemoteVoiceCallBridge {
             voice: selection.voice,
             playInteractionSound,
             openingGreeting: resolved.openingGreeting,
+            submitRetainedText: true,
           } satisfies RemoteVoiceCallStartResult;
         } catch (error) {
           this.clearActive(call);
@@ -1129,6 +1134,27 @@ export class RemoteVoiceCallBridge {
         const pcm = raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength);
         this.deps.service.audio(sender, req.callId, pcm, undefined, req.inputGeneration);
         return { ok: true };
+      }
+
+      case 'submit-turn': {
+        const call = this.requireActive(controllerDeviceId, req.callId);
+        if (this.deps.isChangingAccount() || call.reply || call.speech?.questionPending) return false;
+        this.armWatchdog(call);
+        if (call.mode === 'realtime') {
+          this.cancelPumps(call);
+          return this.deps.service.submitRealtimeText(sender, req.callId, req.text);
+        }
+        this.interruptSpeech(call, 'if-playing');
+        call.speech!.activeInputId = req.inputId;
+        this.pushWireEvent(call, { type: 'realtime-thinking' });
+        try {
+          const accepted = await this.deps.service.submitTurn(sender, req.callId, req.inputId, req.text, false);
+          if (!accepted) this.settleSpeechInput(call, req.inputId);
+          return accepted;
+        } catch (error) {
+          this.settleSpeechInput(call, req.inputId, true);
+          throw error;
+        }
       }
 
       case 'finish-utterance': {
@@ -1177,7 +1203,7 @@ export class RemoteVoiceCallBridge {
         if (call.mode === 'speech') {
           if (req.throughResponse === undefined) this.interruptSpeech(call, 'never');
         } else {
-          this.cancelPumps(call);
+          this.cancelPumps(call, req.throughResponse);
           this.deps.service.interrupt(sender, req.callId, req.position, req.throughResponse);
         }
         return { ok: true };

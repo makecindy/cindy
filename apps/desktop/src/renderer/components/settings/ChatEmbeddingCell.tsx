@@ -17,7 +17,7 @@ const log = createLogger('ChatEmbeddingCell');
 
 export function ChatEmbeddingCell() {
   const { t } = useTranslation();
-  const { enabled, isCustomized, beginMutation, completeMutation, rollbackMutation } =
+  const { enabled, configuredEnabled, available, isCustomized, beginMutation, completeMutation, rollbackMutation } =
     useChatEmbedding();
   const [pending, setPending] = useState(false);
 
@@ -74,7 +74,8 @@ export function ChatEmbeddingCell() {
 
   return (
     <ChatEmbeddingCellView
-      enabled={enabled}
+      enabled={configuredEnabled ?? enabled}
+      available={available}
       isCustomized={isCustomized}
       pending={pending}
       handleToggle={handleToggle}
@@ -85,12 +86,14 @@ export function ChatEmbeddingCell() {
 
 export function ChatEmbeddingCellView({
   enabled,
+  available,
   isCustomized,
   pending,
   handleToggle,
   handleReset,
 }: {
   enabled: boolean;
+  available?: boolean;
   isCustomized: boolean;
   pending: boolean;
   handleToggle: (next: boolean) => Promise<void>;
@@ -113,7 +116,7 @@ export function ChatEmbeddingCellView({
         </span>
       }
       title={setting.title}
-      hint={setting.description}
+      hint={available === false ? t('settings.chatEmbedding.cell.runtimeUnavailable') : setting.description}
       trailing={
         <div className="flex items-center gap-2">
           <DefaultOverrideControls
@@ -124,7 +127,7 @@ export function ChatEmbeddingCellView({
           <Switch
             {...setting.controlProps}
             checked={enabled}
-            disabled={pending}
+            disabled={pending || (available === false && !enabled)}
             onCheckedChange={(v) => void handleToggle(v)}
             aria-label={t('settings.chatEmbedding.toggleAria')}
           />

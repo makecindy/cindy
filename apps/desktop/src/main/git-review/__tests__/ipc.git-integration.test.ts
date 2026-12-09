@@ -40,6 +40,7 @@ import {
 } from '../ipc';
 import { readDiffs } from '../diffReader';
 import { runGit } from '../gitRunner';
+import { resolveReviewOpenTarget } from '../readCore';
 import { readStatus } from '../statusReader';
 import type { FileDiff, GitReviewDeps, ReviewDiffReadOptions, ReviewScope } from '../types';
 
@@ -233,6 +234,31 @@ describe('git-review scoped open file', () => {
       { resolveScope: vi.fn(async () => scope(repoPath)) },
       openPath,
     )).rejects.toThrow(/\[PRECONDITION_FAILED\].*does not exist/);
+    expect(openPath).not.toHaveBeenCalled();
+  });
+
+  it('refuses a disabled review scope before resolving any path', async () => {
+    const repoPath = await initRepo();
+    await fs.writeFile(path.join(repoPath, 'present.txt'), 'present\n');
+    const openPath = vi.fn(async () => '');
+    const disabled = { ...scope(repoPath), disabledReason: 'non-git', disabledMessage: 'Not a git repository' } as ReviewScope;
+
+    await expect(resolveReviewOpenTarget('s1', 'present.txt', { resolveScope: vi.fn(async () => disabled) }))
+      .rejects.toThrow(/\[PRECONDITION_FAILED\] No git repository is available for this session/);
+    await expect(openReviewFile('s1', 'present.txt', { resolveScope: vi.fn(async () => disabled) }, openPath))
+      .rejects.toThrow(/\[PRECONDITION_FAILED\]/);
+    expect(openPath).not.toHaveBeenCalled();
+  });
+
+  it('refuses a directory inside the repository as not a file', async () => {
+    const repoPath = await initRepo();
+    await fs.mkdir(path.join(repoPath, 'docs'));
+    const openPath = vi.fn(async () => '');
+
+    await expect(resolveReviewOpenTarget('s1', 'docs', { resolveScope: vi.fn(async () => scope(repoPath)) }))
+      .rejects.toThrow(/\[PRECONDITION_FAILED\] Path is not a file/);
+    await expect(openReviewFile('s1', 'docs', { resolveScope: vi.fn(async () => scope(repoPath)) }, openPath))
+      .rejects.toThrow(/\[PRECONDITION_FAILED\] Path is not a file/);
     expect(openPath).not.toHaveBeenCalled();
   });
 

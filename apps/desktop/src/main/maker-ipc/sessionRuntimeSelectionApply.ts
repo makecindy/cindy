@@ -1132,6 +1132,10 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
             ? 'Pi final context window could not be verified'
             : 'target context window or current usage could not be verified';
           const message = `${prefix} (${windowGateFailure.category}: ${windowGateFailure.detail}); runtime selection was not changed`;
+          if (windowGateFailure.category === 'target-window-unverified') {
+            throwIpcError('MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN',
+              `${message}. Choose a model with a known window, or configure its window on the task computer and select it again.`);
+          }
           throwIpcError('PRECONDITION_FAILED',
             `${message}. Switch back to the previous model or switch models on the computer running this task.`);
         }

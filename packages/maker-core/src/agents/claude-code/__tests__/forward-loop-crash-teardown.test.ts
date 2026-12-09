@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { SpawnOptions, SpawnedProcess } from '@anthropic-ai/claude-agent-sdk';
 
 import type { AgentDeps } from '../../base-agent.js';
 import type { AuthAdapter } from '../../../interfaces/auth-adapter.js';
@@ -146,7 +147,9 @@ async function startCrashableSession(opts?: { collect?: boolean }) {
     return fakeQuery;
   });
 
-  const agent = new ClaudeCodeAgent(createDeps());
+  const deps = createDeps();
+  const logError = vi.spyOn(deps.logger, 'error');
+  const agent = new ClaudeCodeAgent({ ...deps, registerLocalAgentProcess: () => {} });
   const handle = await agent.startSession({
     sessionId: 'session-crash',
     model: 'claude-opus-4-6',
@@ -163,7 +166,7 @@ async function startCrashableSession(opts?: { collect?: boolean }) {
         }
       })();
 
-  return { agent, handle, stream, fakeQuery, events, collected };
+  return { agent, handle, stream, fakeQuery, events, collected, logError };
 }
 
 async function withTimeout(p: Promise<void>, label: string): Promise<void> {
@@ -187,6 +190,57 @@ afterEach(async () => {
 });
 
 describe('ClaudeCodeAgent forward loop crash teardown', () => {
+  it('joins a silent exit of the observed child to the active protocol frame exactly once', async () => {
+    const { handle, stream, events, collected, logError } = await startCrashableSession();
+    await handle.send({ type: 'user', content: 'private prompt' });
+    stream.emit({
+      type: 'stream_event', request_id: 'req_123abc', parent_tool_use_id: null,
+      event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'visible reply' } },
+    });
+    await vi.waitFor(() => expect(events.some(e => e.type === 'text')).toBe(true));
+    const { options } = sdkMock.query.mock.lastCall![0] as {
+      options: { spawnClaudeCodeProcess: (options: SpawnOptions) => SpawnedProcess };
+    };
+    const child = options.spawnClaudeCodeProcess({
+      command: process.execPath, args: ['-e', 'process.exit(1)'], cwd: process.cwd(),
+      env: {}, signal: new AbortController().signal,
+    });
+    await new Promise<void>(resolve => child.on('exit', () => resolve()));
+    stream.fail(new Error('Claude Code process exited with code 1'));
+    await collected;
+
+    const errors = events.filter(e => e.type === 'error');
+    expect(errors).toHaveLength(1);
+    expect(errors[0]?.data).toMatchObject({
+      reason: 'sdk_stream_crashed', sdkError: 'unknown', isTerminal: true,
+      message: expect.stringContaining('Cause unknown'),
+      processExit: {
+        pid: expect.any(Number), exitCode: 1, signal: null, abortRequested: false,
+        lastEventType: 'content_block_delta', lastRequestId: 'req_123abc',
+      },
+    });
+    expect(events.filter(e => e.type === 'done')).toHaveLength(1);
+    expect(JSON.stringify([errors, logError.mock.calls])).not.toMatch(/private prompt|visible reply/);
+  });
+
+  it('drops SDK stderr and previous-turn evidence when the next turn exits before its first frame', async () => {
+    const { handle, stream, events, collected, logError } = await startCrashableSession();
+    await handle.send({ type: 'user', content: 'first' });
+    stream.emit({ type: 'result', subtype: 'success', result: 'ok', request_id: 'req_previous' });
+    await vi.waitFor(() => expect(handle.isTurnRunning?.()).toBe(false));
+    await handle.send({ type: 'user', content: 'second' });
+    stream.fail(new Error('Claude Code process exited with code 401. stderr: HTTP 429 private HTTP body with bearer token'));
+    await collected;
+    const errors = events.filter(e => e.type === 'error');
+    expect(errors).toHaveLength(1);
+    expect(errors[0]?.data).toMatchObject({
+      errorStatus: 429,
+      processExit: { pid: null, exitCode: 401, signal: null, abortRequested: null, lastEventType: null, lastRequestId: null },
+    });
+    expect(events.filter(e => e.type === 'done')).toHaveLength(2);
+    expect(JSON.stringify([errors, logError.mock.calls])).not.toMatch(/req_previous|private HTTP body|bearer token/);
+  });
+
   it('mid-turn stream crash tears the handle down with a full failure tail', async () => {
     const { handle, stream, events, collected } = await startCrashableSession();
 
@@ -275,6 +329,16 @@ describe('ClaudeCodeAgent forward loop crash teardown', () => {
 
     expect(handle.isTurnRunning?.()).toBe(false);
     await expect(handle.send({ type: 'user', content: 'follow-up' })).rejects.toThrow(/input queue is closed/i);
+  });
+
+  it('keeps a user stop followed by process exit out of the crash terminal path', async () => {
+    const { handle, stream, events, collected } = await startCrashableSession();
+    await handle.send({ type: 'user', content: 'hello' });
+    await handle.abort();
+    stream.fail(new Error('Claude Code process exited with code 1'));
+    await collected;
+    expect(events.some(e => e.type === 'error')).toBe(false);
+    expect(handle.isTurnRunning?.()).toBe(false);
   });
 
   it('does not re-emit a queued continuation terminal when the stream dies mid-dispatch', async () => {

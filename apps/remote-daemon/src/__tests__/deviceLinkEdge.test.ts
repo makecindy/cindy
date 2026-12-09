@@ -1030,6 +1030,7 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
 
       let queuedAuthorized = true;
       let queuedChecks = 0;
+      const onQueuedWritten = vi.fn();
       const extraFrame = relay.nextFrame((e) => e.kind === 'invoke' && e.dst === 'remote-mac');
       let leakedExtraFrame = false;
       void extraFrame.then(() => { leakedExtraFrame = true; }).catch(() => {});
@@ -1040,6 +1041,7 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
         { channel: 'maker:provider:list', args: [{ slot: 'revoked-while-queued' }] },
         10_000,
         {
+          onRequestWritten: onQueuedWritten,
           preSend: () => {
             queuedChecks += 1;
             if (!queuedAuthorized) throw new Error('PLUGIN_REVOKED');
@@ -1049,6 +1051,7 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
 
       await vi.waitFor(() => expect(invokeSpy).toHaveBeenCalledTimes(1));
       expect(queuedChecks).toBe(1);
+      expect(onQueuedWritten).not.toHaveBeenCalled();
       expect(leakedExtraFrame).toBe(false);
 
       queuedAuthorized = false;
@@ -1064,8 +1067,9 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
       }
       await Promise.all(occupying);
 
-      await expect(queuedRequest).rejects.toThrow('PLUGIN_REVOKED');
+      await expect(queuedRequest).rejects.toMatchObject({ message: 'PLUGIN_REVOKED', inFlight: false });
       expect(queuedChecks).toBe(2);
+      expect(onQueuedWritten).not.toHaveBeenCalled();
       expect(leakedExtraFrame).toBe(false);
 
       const legacyTmp = path.join(tmpRoot, 'legacy-daemon-presend');
@@ -1077,8 +1081,12 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
       const legacyMessages: unknown[] = [];
       legacyServer.on('connection', (ws) => {
         ws.on('message', (raw) => {
-          const msg = JSON.parse(String(raw)) as { type?: string };
+          const msg = JSON.parse(String(raw)) as { type?: string; id?: string };
           legacyMessages.push(msg);
+          if (msg.type === 'outbound-invoke') {
+            ws.send(JSON.stringify({ type: 'outbound-invoke-result', id: msg.id, ok: false,
+              errorCode: 'LINK_NOT_OPEN', error: 'legacy result without delivery tracking' }));
+          }
           if (msg.type === 'hello') {
             ws.send(JSON.stringify({
               type: 'welcome',
@@ -1147,6 +1155,10 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
           ),
         ).rejects.toMatchObject({ code: 'VERSION_MISMATCH' });
         expect(legacyMessages.filter((m) => (m as { type?: string }).type !== 'hello')).toEqual([]);
+        const onLegacyWritten = vi.fn();
+        await expect(legacyClient.invokeOutbound('remote-mac', { channel: 'maker:provider:list', args: [] },
+          5_000, { onRequestWritten: onLegacyWritten })).rejects.toMatchObject({ code: 'LINK_NOT_OPEN', inFlight: true });
+        expect(onLegacyWritten).not.toHaveBeenCalled();
       } finally {
         legacyClient.disconnect();
         await new Promise<void>((resolve) => legacyServer.close(() => resolve()));
@@ -1442,14 +1454,18 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     });
 
     let okChecks = 0;
+    const onRequestWritten = vi.fn();
+    let writtenResolve!: () => void;
+    const written = new Promise<void>(resolve => { writtenResolve = resolve; });
     const okInvoke = desktop.invokeOutbound(
       'reliable-peer',
       { channel: 'maker:provider:list', args: [] },
       5_000,
-      { preSend: () => { okChecks += 1; } },
+      { preSend: () => { okChecks += 1; }, onRequestWritten: () => { onRequestWritten(); writtenResolve(); } },
     );
     await secondProbe;
     expect(okChecks).toBe(2);
+    expect(onRequestWritten).not.toHaveBeenCalled();
 
     peerStates.set('reliable-peer', 'ready');
     relay.sendToDaemon({
@@ -1462,6 +1478,8 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     });
 
     const seq2Wire = await seq2InvokePromise;
+    await written;
+    expect(onRequestWritten).toHaveBeenCalledOnce();
     expect(okChecks).toBe(3);
     const seq2Parsed = parseTransportPayload(seq2Wire.payload);
     expect(seq2Parsed).not.toBeNull();
@@ -1484,5 +1502,6 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
       relay.sendToDaemon(frame);
     }
     await expect(okInvoke).resolves.toEqual({ ok: true, result: [{ id: 'anthropic' }] });
+    expect(onRequestWritten).toHaveBeenCalledOnce();
   });
 });

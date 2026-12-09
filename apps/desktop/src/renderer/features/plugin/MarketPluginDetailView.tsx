@@ -17,7 +17,7 @@ import type { PluginMarketDetail, PluginMarketItem } from '../../../shared/plugi
 import { cn } from '@/lib/utils';
 import { PluginPublisherDescription } from './PluginPublisherBadge';
 import { usePluginMarketIcon } from './lib/usePluginMarketIcon';
-import { pluginPresentationAuthor, pluginPresentationOrigin, publicPublisherFilter } from './lib/pluginMarketPresentation';
+import { isOrganizationAdoptedPlugin, pluginPresentationAuthor, pluginPresentationOrigin, publicPublisherFilter } from './lib/pluginMarketPresentation';
 import { PluginDetailTopBar, usePluginDetailScrolled } from './PluginDetailTopBar';
 import { PluginDetailReviewNavigation } from './PluginReviewPage';
 import { PLUGIN_MANAGEMENT_FRAME_CLASS } from './PluginManagementLayout';
@@ -158,6 +158,7 @@ export function MarketPluginDetailView({
           onReviews={openReviews}
           origin={presentationOrigin}
           publisherKind={detail.publisherKind}
+          organizationAdopted={isOrganizationAdoptedPlugin(detail)}
           iconContainerRef={marketIcon.containerRef}
           iconDataUrl={marketIcon.iconDataUrl}
           officialCatalog={officialCatalog}
@@ -283,9 +284,9 @@ const MarketPluginDetailBody = memo(function MarketPluginDetailBody({ detail, er
         { key: 'source', label: t('mcpApps.sourceLabel'), value: source },
         { key: 'identifier', label: t('settings.ghosts.detail.infoId'), value: detail.ghostId, monospace: true },
       ]}>
-        {origin === 'public' && detail.publisherKind === 'personal' ? null : (
-          <PluginPublisherDescription origin={origin} kind={detail.publisherKind} />
-        )}
+        <PluginPublisherDescription origin={origin} kind={detail.publisherKind}
+          hidePublisher={origin === 'public' && detail.publisherKind === 'personal'}
+          organizationAdopted={isOrganizationAdoptedPlugin(detail)} />
         {manifest?.tools ? <ToolsSection tools={pluginDetailTools(manifest)} /> : null}
       </PluginDetailFactsSection>
     </PluginDetailRecord>
