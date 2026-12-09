@@ -3858,6 +3858,13 @@ function forkSession(db: Database.Database, args: unknown, assertCommit?: () => 
   const toolParentUuids = normalizeStringSet(payload.toolParentUuids, 'toolParentUuids');
   const detachAgentSwitchSessions = payload.detachAgentSwitchSessions === true;
   const resetHandoffBoundaryClientId = nullableString(payload.resetHandoffBoundaryClientId);
+  const handoff = payload.resetHandoff == null ? null : asRecord(payload.resetHandoff, 'resetHandoff');
+  const resetHandoff = handoff ? {
+    handoff: expectString(handoff.handoff, 'resetHandoff.handoff'),
+    handoffChars: expectNumber(handoff.handoffChars, 'resetHandoff.handoffChars'),
+    handoffTokens: expectNumber(handoff.handoffTokens, 'resetHandoff.handoffTokens'),
+    handoffCoverage: expectString(handoff.handoffCoverage, 'resetHandoff.handoffCoverage'),
+  } : null;
   const newMessageIds = normalizeNewMessageIds(payload.newMessageIds);
   const transaction = db.transaction(() => {
     assertCommit?.();
@@ -3996,6 +4003,7 @@ function forkSession(db: Database.Database, args: unknown, assertCommit?: () => 
           detachAgentSwitchSessions,
           resetHandoffBoundaryClientId,
           getForkClientIds,
+          resetHandoff,
         }),
         message.tool_use_id,
         remapForkedAgentMeta(
@@ -4062,6 +4070,7 @@ function sanitizeForkedMessageContent(
     detachAgentSwitchSessions: boolean;
     resetHandoffBoundaryClientId: string | null;
     getForkClientIds: () => Map<string, string>;
+    resetHandoff: Record<string, unknown> | null;
   },
 ): string {
   if (message.role !== 'agent_switch') {
@@ -4079,7 +4088,7 @@ function sanitizeForkedMessageContent(
       ...parsed,
       ...(refusedTurnClientId ? { refusedTurnClientId } : {}),
       ...(opts.detachAgentSwitchSessions ? { fromSdkSessionId: null } : {}),
-      ...(resetConsumed ? { consumed: false } : {}),
+      ...(resetConsumed ? { ...opts.resetHandoff, consumed: false } : {}),
     });
   } catch {
     return message.content;

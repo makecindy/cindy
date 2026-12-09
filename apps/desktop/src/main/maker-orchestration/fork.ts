@@ -393,26 +393,17 @@ function withoutInputsClaudeNeverReceived<T extends ForkDeliveryRow>(rows: T[]):
   return rows.slice(delivered).some(isClaudeSessionOwnerRefusal) ? rows.slice(0, delivered) : rows;
 }
 
-function buildForkRecoveryMarker(opts: {
-  source: { model: string; providerId: string | null; sdkSessionId: string | null };
+function buildForkHandoff(opts: {
   agentKind: ForkEngineKind;
   reason: NonNullable<ForkNativeSource['rebuildReason']>;
   rows: Array<Pick<ForkTimelineMessage, 'clientId' | 'role' | 'content' | 'createdAt' | 'toolUseId' | 'agentMeta' | 'agentKind'>>;
   targetContextWindow?: number | null;
-  newMessageIds: Array<{ clientId: string }>;
   sessionId: string;
-  now: number;
-  chatHistoryOnly?: boolean;
-  replayBeforeIndex?: number;
+  includeContextBoundaries?: boolean;
 }) {
   const label = opts.agentKind === 'codex' ? 'Codex' : opts.agentKind === 'pi' ? 'Pi'
     : opts.agentKind === 'acp' ? 'plugin' : 'Claude Code';
-  const nativeCodexRecovery = !opts.chatHistoryOnly
-    && opts.agentKind === 'codex'
-    && opts.reason === 'native-session-recovery'
-    && Boolean(opts.source.sdkSessionId);
-  const replayPrefix = opts.replayBeforeIndex === undefined ? opts.rows : opts.rows.slice(0, opts.replayBeforeIndex);
-  const handoffRows = replayPrefix.filter((row) => nativeCodexRecovery
+  const handoffRows = opts.rows.filter((row) => opts.includeContextBoundaries
     || (row.role !== 'context_rebuild' && row.role !== 'agent_switch'));
   const deliveredRows = opts.agentKind === 'cc' ? withoutInputsClaudeNeverReceived(handoffRows) : handoffRows;
   const replayRows = deliveredRows.map((row) => ({
@@ -423,7 +414,7 @@ function buildForkRecoveryMarker(opts: {
     toolUseId: row.toolUseId,
     agentMeta: row.agentMeta,
   })).filter((row) => row.role !== 'error' || isHandoffSafetyRefusal(row));
-  const replay = buildHandoff(replayRows, {
+  return buildHandoff(replayRows, {
     fromLabel: label,
     toLabel: label,
     fromAgentKind: dbToMakerEngineKind(opts.agentKind),
@@ -431,6 +422,19 @@ function buildForkRecoveryMarker(opts: {
     sessionId: opts.sessionId,
     reason: opts.reason === 'idle-gap' ? 'native-session-recovery' : opts.reason,
   });
+}
+
+function buildForkRecoveryMarker(opts: Omit<Parameters<typeof buildForkHandoff>[0], 'includeContextBoundaries'> & {
+  source: { model: string; providerId: string | null; sdkSessionId: string | null };
+  newMessageIds: Array<{ clientId: string }>;
+  now: number;
+  chatHistoryOnly?: boolean;
+}) {
+  const nativeCodexRecovery = !opts.chatHistoryOnly
+    && opts.agentKind === 'codex'
+    && opts.reason === 'native-session-recovery'
+    && Boolean(opts.source.sdkSessionId);
+  const replay = buildForkHandoff({ ...opts, includeContextBoundaries: nativeCodexRecovery });
   return {
     id: createId(),
     clientId: createId(),
@@ -443,7 +447,7 @@ function buildForkRecoveryMarker(opts: {
       sourceModel: opts.source.model,
       sourceProviderId: opts.source.providerId,
       ...(nativeCodexRecovery ? { sourceSdkSessionId: opts.source.sdkSessionId } : {}),
-      sourceUserClientId: opts.newMessageIds[replayPrefix.findLastIndex((row) => row.role === 'user')]?.clientId ?? null,
+      sourceUserClientId: opts.newMessageIds[opts.rows.findLastIndex((row) => row.role === 'user')]?.clientId ?? null,
       ...replay,
       handoffPreview: handoffPreviewText(replay.handoff),
     }),
@@ -932,7 +936,7 @@ function findFirstUserAfterSwitchBoundary(
   freshLocalCodexRecovery: boolean;
   nativeCodexReplayBeforeIndex?: number;
 } | null {
-  if (targetRole !== 'user' || targetAgentKind === 'acp') return null;
+  if (targetAgentKind === 'acp') return null;
   let boundaryIndex = -1;
   for (let i = rows.length - 1; i >= 0; i -= 1) {
     if (rows[i].role === 'agent_switch') {
@@ -957,6 +961,7 @@ function findFirstUserAfterSwitchBoundary(
     const anchor = parseCodexNativeForkAnchor(row.agentMeta);
     return anchor?.sdkSessionId === freshLocalCodexSource.sdkSessionId;
   });
+  if (targetRole !== 'user' && !hasNativeCodexTurn) return null;
   if (!eligibleFreshCodexSwitch && interveningRows.some((row) => row.role === 'user')) return null;
   return {
     clientId: rows[boundaryIndex].clientId,
@@ -1592,10 +1597,10 @@ async function forkSessionAtMessage(
     : copyBoundary;
   const forkContextTokens = normalizePositiveInt(initialContextTokens);
   const pluginEngineFork = forkSource.agentKind === 'acp';
-  const nativeCodexReplayBeforeIndex = newSdkSessionId ? firstUserSwitchBoundary?.nativeCodexReplayBeforeIndex : undefined;
+  const nativeCodexReplayBeforeIndex = newSdkSessionId && firstUserSwitchBoundary?.handoffCompacted
+    ? firstUserSwitchBoundary.nativeCodexReplayBeforeIndex : undefined;
   const rebuildSwitchHandoff = rebuildFreshCodexHandoff
-    || (firstUserSwitchBoundary?.handoffCompacted === true
-      && (!newSdkSessionId || nativeCodexReplayBeforeIndex !== undefined));
+    || (firstUserSwitchBoundary?.handoffCompacted === true && !newSdkSessionId);
   const handoffReason = needsHistoryRecovery || claudeHistoryHandoff || rebuildSwitchHandoff
     ? 'native-session-recovery' as const
     : !forkSource.reuseVendorSession ? forkSource.rebuildReason : undefined;
@@ -1610,17 +1615,24 @@ async function forkSessionAtMessage(
     id: createMonotonicUuidV7(now),
     clientId: createMonotonicUuidV7(now),
   }));
+  const targetContextWindow = needsHandoff || nativeCodexReplayBeforeIndex !== undefined
+    ? pluginEngineFork
+      ? (selectedTarget ? null : source.contextWindow && source.contextWindow > 0 ? source.contextWindow : null)
+      : await ports.resolveHandoffWindow(sourceSessionId, {
+          ...forkSource, agentKind: dbToMakerAgentKind(forkSource.agentKind), remoteHostId: source.remoteHostId,
+        })
+    : null;
+  const resetHandoff = nativeCodexReplayBeforeIndex !== undefined ? buildForkHandoff({
+    rows: sourceMessages.slice(0, nativeCodexReplayBeforeIndex),
+    agentKind: forkSource.agentKind, reason: 'native-session-recovery',
+    sessionId: newSessionId, targetContextWindow,
+  }) : undefined;
   const recoveryMarker = needsHandoff ? buildForkRecoveryMarker({
     source: forkSource, rows: sourceMessages, newMessageIds, sessionId: newSessionId, now,
     agentKind: forkSource.agentKind,
     chatHistoryOnly: Boolean(selectedTarget) || rebuildSwitchHandoff,
-    replayBeforeIndex: nativeCodexReplayBeforeIndex,
     reason: handoffReason,
-    targetContextWindow: pluginEngineFork
-      ? (selectedTarget ? null : source.contextWindow && source.contextWindow > 0 ? source.contextWindow : null)
-      : await ports.resolveHandoffWindow(sourceSessionId, {
-          ...forkSource, agentKind: dbToMakerAgentKind(forkSource.agentKind), remoteHostId: source.remoteHostId,
-        }),
+    targetContextWindow,
   }) : undefined;
   const txUuidMap = usesTailTurnFork
     ? uuidMap
@@ -1690,6 +1702,12 @@ async function forkSessionAtMessage(
       resetHandoffBoundaryClientId: rebuildSwitchHandoff || claudeHistoryHandoff
         ? null
         : firstUserSwitchBoundary?.clientId ?? null,
+      ...(resetHandoff ? { resetHandoff: {
+        handoff: resetHandoff.handoff,
+        handoffChars: resetHandoff.handoff.length,
+        handoffTokens: resetHandoff.handoffTokens,
+        handoffCoverage: resetHandoff.handoffCoverage,
+      } } : {}),
       newMessageIds,
       recoveryMarker,
     },
