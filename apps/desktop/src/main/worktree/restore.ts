@@ -28,6 +28,7 @@ import * as store from './worktreeStore';
 import { getDbClient } from '../localDb/client/current';
 import { sessions } from '../localDb/schema';
 import { createLogger } from '../logger';
+import { runBoundedWorkdirOperation } from '../workdir-probe-host/index';
 import { getManagedWorktreeBranchCandidates, isManagedWorktreeBranchForName } from '../../shared/managedWorktreeBranches';
 
 
@@ -423,10 +424,21 @@ export async function ensureAttachedWorktreeReadyForSession(
 
   let record: WorktreeRecycleRecord | null;
   try {
-    record = await readRecycleRecord(worktreePath, sessionId);
+    record = await runBoundedWorkdirOperation(
+      worktreePath,
+      Symbol('attached-worktree-send-journal'),
+      5000,
+      () => readRecycleRecord(worktreePath, sessionId),
+    );
   } catch (error) {
     if (error instanceof InvalidRecycleRecordError) {
-      if (!(await pathIsDirectory(worktreePath)) || error.phase === 'removing' || error.phase === 'restoring') {
+      const dirExists = await runBoundedWorkdirOperation(
+        worktreePath,
+        Symbol('attached-worktree-send-stat'),
+        5000,
+        () => pathIsDirectory(worktreePath),
+      ).catch(() => false);
+      if (!dirExists || error.phase === 'removing' || error.phase === 'restoring') {
         return { status: 'retry', worktreePath };
       }
       return { status: 'ready' };

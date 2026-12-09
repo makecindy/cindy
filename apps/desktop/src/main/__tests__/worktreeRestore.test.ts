@@ -1403,5 +1403,22 @@ describe('worktree restore', () => {
       fsSync.rmSync(wtPath, { recursive: true, force: true });
       await expect(mod.getWorktreeRestoreStatus('s1')).resolves.toMatchObject({ state: 'restorable', autoRestoreFailed: false });
     });
+
+    it('bounds attached-worktree journal lookup on a stalled mount and returns retry on timeout', async () => {
+      dbBindingRows = [{ workingDir: baseRepo, worktreePath: wtPath }];
+      const stalled = Promise.withResolvers<string>();
+      const fsPromises = await import('node:fs/promises');
+      const realpathSpy = vi.spyOn(fsPromises.default, 'realpath').mockImplementation((() => stalled.promise) as never);
+      vi.useFakeTimers();
+      try {
+        const pending = mod.ensureAttachedWorktreeReadyForSession('s1', baseRepo);
+        await vi.advanceTimersByTimeAsync(5_000);
+        await expect(pending).resolves.toEqual({ status: 'retry', worktreePath: path.resolve(wtPath) });
+      } finally {
+        stalled.resolve(path.resolve(wtPath));
+        vi.useRealTimers();
+        realpathSpy.mockRestore();
+      }
+    });
   });
 });
