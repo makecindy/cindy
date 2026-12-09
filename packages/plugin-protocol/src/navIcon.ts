@@ -15,18 +15,48 @@ export type NavIconResult =
   | { ok: true; svg: string; changes: string[]; warnings: NavIconWarning[] }
   | { ok: false; code: 'NAV_ICON_INPUT_TOO_LARGE' | 'NAV_ICON_MALFORMED' | 'NAV_ICON_INVALID_VIEWBOX' | 'NAV_ICON_NO_GRAPHICS' | 'NAV_ICON_TOO_LARGE'; reason: string };
 
-function unsafeCss(css: string): boolean {
+type CssIssue = { reason: string; advice: string };
+
+const externalCssUrl: CssIssue = {
+  reason: '含有非文件内引用的 url()，导航图标只允许引用文件内的 #id',
+  advice: '请移除外部资源引用，或使用 SVG 文件内的矢量图形。',
+};
+const invalidCssUrl: CssIssue = {
+  reason: '含有无效的 url()，导航图标只允许引用文件内的 #id',
+  advice: '请检查 url() 写法并移除外部资源引用。',
+};
+
+function unsafeCssIssue(css: string): CssIssue | undefined {
   const tokens = tokenize({ css }).filter(t => t[0] !== TokenType.Whitespace && t[0] !== TokenType.Comment);
-  return tokens.some((t, i) => {
-    if (t[0] === TokenType.AtKeyword) return t[4].value.toLowerCase() === 'import';
-    if (t[0] === TokenType.BadURL || t[0] === TokenType.BadString) return true;
-    if (t[0] === TokenType.URL) return !/^#[^\s]+$/.test(t[4].value);
+  for (const [i, t] of tokens.entries()) {
+    if (t[0] === TokenType.AtKeyword) {
+      if (t[4].value.toLowerCase() === 'import') return { reason: '含有 @import，导航图标不允许导入外部样式', advice: '请移除 @import，只保留 SVG 文件内的样式。' };
+      continue;
+    }
+    if (t[0] === TokenType.BadURL) return invalidCssUrl;
+    if (t[0] === TokenType.BadString) return { reason: '含有无效的带引号字符串', advice: '请检查引号并改用不带引号的合法 CSS 写法。' };
+    if (t[0] === TokenType.URL) {
+      if (!/^#[^\s]+$/.test(t[4].value)) return externalCssUrl;
+      continue;
+    }
     const prev = tokens[i - 1];
-    if (t[0] === TokenType.String) return prev?.[0] !== TokenType.Function || prev[4].value.toLowerCase() !== 'url';
-    if (t[0] !== TokenType.Function || t[4].value.toLowerCase() !== 'url') return false;
+    if (t[0] === TokenType.String) {
+      if (prev?.[0] !== TokenType.Function || prev[4].value.toLowerCase() !== 'url') {
+        const sample = /^[\p{L}\p{N} _.-]{1,40}$/u.test(t[4].value) ? '（' + JSON.stringify(t[4].value) + '）' : '';
+        return { reason: '含有带引号的字符串' + sample + '，导航图标不允许这种写法', advice: '请改用不带引号的合法 CSS 写法后重试。' };
+      }
+      continue;
+    }
+    if (t[0] !== TokenType.Function || t[4].value.toLowerCase() !== 'url') continue;
     const target = tokens[i + 1];
-    return target?.[0] !== TokenType.String || !/^#[^\s]+$/.test(target[4].value) || tokens[i + 2]?.[0] !== TokenType.CloseParen;
-  });
+    if (target?.[0] !== TokenType.String || tokens[i + 2]?.[0] !== TokenType.CloseParen) return invalidCssUrl;
+    if (!/^#[^\s]+$/.test(target[4].value)) return externalCssUrl;
+  }
+}
+
+function removedStyleMessage(issue: CssIssue, inline: boolean): string {
+  return (inline ? 'style 属性中' : '<style> 中') + issue.reason + '。' +
+    (inline ? '该 style 属性已被移除，其中的样式不会生效。' : '整段样式已被移除，其中的深色配色也不会生效。') + issue.advice;
 }
 
 function containsGraphic(root: Element, elements: Element[]): boolean {
@@ -126,9 +156,11 @@ export function sanitizeNavIcon(input: string, file = 'mainView.navIcon'): NavIc
         const allowedNamespace = !attr.namespaceURI ||
           (attr.name === 'xlink:href' && attr.namespaceURI === 'http://www.w3.org/1999/xlink') ||
           (attr.prefix === 'xml' && attr.namespaceURI === 'http://www.w3.org/XML/1998/namespace');
-        if (!allowedNamespace || !svgAttributes.has(name) || /^(?:xlink:)?href$/.test(name) && !/^#[^\s]+$/.test(attr.value) || unsafeCss(attr.value)) {
+        const invalidAttribute = !allowedNamespace || !svgAttributes.has(name) || /^(?:xlink:)?href$/.test(name) && !/^#[^\s]+$/.test(attr.value);
+        const cssIssue = invalidAttribute ? undefined : unsafeCssIssue(attr.value);
+        if (invalidAttribute || cssIssue) {
           el.removeAttributeNode(attr);
-          changes.add('已移除属性 ' + attr.name);
+          changes.add(name === 'style' && cssIssue ? removedStyleMessage(cssIssue, true) : '已移除属性 ' + attr.name);
         }
       }
       if (el.tagName === 'style') {
@@ -142,17 +174,20 @@ export function sanitizeNavIcon(input: string, file = 'mainView.navIcon'): NavIc
       }
       const preserve = preserveWhitespace || ['text', 'tspan', 'textPath', 'title', 'desc'].includes(el.tagName) || el.getAttribute('xml:space') === 'preserve';
       for (const child of Array.from(el.childNodes)) {
+        let cssIssue: CssIssue | undefined;
         if (child.nodeType === 1) {
           const nested = child as Element;
-          if (nested.namespaceURI === namespace && !nested.prefix && svgElements.has(nested.tagName.toLowerCase()) &&
-              !(nested.tagName === 'style' && unsafeCss(nested.textContent ?? ''))) {
-            visit(nested, preserve);
-            continue;
+          if (nested.namespaceURI === namespace && !nested.prefix && svgElements.has(nested.tagName.toLowerCase())) {
+            cssIssue = nested.tagName === 'style' ? unsafeCssIssue(nested.textContent ?? '') : undefined;
+            if (!cssIssue) {
+              visit(nested, preserve);
+              continue;
+            }
           }
         } else if ((child.nodeType === 3 || child.nodeType === 4) && (preserve || child.textContent?.trim())) continue;
         el.removeChild(child);
         if (child.nodeType === 1 && (child as Element).localName?.toLowerCase() === 'image') removedBitmap = true;
-        if (child.nodeType !== 3) changes.add('已移除 ' + child.nodeName);
+        if (child.nodeType !== 3) changes.add(cssIssue ? removedStyleMessage(cssIssue, false) : '已移除 ' + child.nodeName);
       }
     };
     visit(root, false);

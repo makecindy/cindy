@@ -34,6 +34,9 @@
     "messagesContain": [
       "<path> 的 fill 为 #1f2937",
       "1.21:1"
+    ],
+    "changesContain": [
+      "<style> 中含有 @import，导航图标不允许导入外部样式。整段样式已被移除，其中的深色配色也不会生效。请移除 @import，只保留 SVG 文件内的样式。"
     ]
   },
   "gradient.svg": {
@@ -400,5 +403,20 @@
   "gradient-inline-all.svg": {
     "ok": true,
     "unchanged": true
+  },
+  "quoted-style.svg": {
+    "ok": true,
+    "absent": [
+      "<style",
+      " style=",
+      "Inter",
+      "other.svg"
+    ],
+    "warnings": [],
+    "changesContain": [
+      "<style> 中含有带引号的字符串（\"Inter\"），导航图标不允许这种写法。整段样式已被移除，其中的深色配色也不会生效。请改用不带引号的合法 CSS 写法后重试。",
+      "style 属性中含有带引号的字符串（\"Inter\"），导航图标不允许这种写法。该 style 属性已被移除，其中的样式不会生效。请改用不带引号的合法 CSS 写法后重试。",
+      "style 属性中含有非文件内引用的 url()，导航图标只允许引用文件内的 #id。该 style 属性已被移除，其中的样式不会生效。请移除外部资源引用，或使用 SVG 文件内的矢量图形。"
+    ]
   }
 }
