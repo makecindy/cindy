@@ -8,7 +8,7 @@ import { AcpAgent, type AcpLineTransport, type Logger } from '@cindy/maker-core'
 
 import { createCheckoutService } from '../worktree/checkout';
 import '../worktree/WorktreeManagerPorts.desktop';
-import { awaitBackgroundCheckout, createWorktree, detectCwd } from '../worktree/WorktreeManager';
+import { awaitBackgroundCheckout, createWorktree, detectCwd, ensureBackgroundCheckoutReady } from '../worktree/WorktreeManager';
 import { createWorkerWorktree } from '../maker-ipc/orcaWorkerProject';
 import { app } from 'electron';
 import type { WorktreeMeta } from '../worktree/types';
@@ -21,6 +21,7 @@ vi.mock('../worktree/worktreeStore', () => ({
   set: async (id: string, meta: WorktreeMeta) => {
     metadata.set(id, meta);
   },
+  captureOwnerStamp: () => ({ dataOwnerId: 'test-owner', ownerGeneration: 1 }),
   del: (id: string) => metadata.delete(id),
 }));
 vi.mock('../worktree/runtimeLeases', () => ({
@@ -35,10 +36,6 @@ vi.mock('../logger', () => ({
 const exec = promisify(execFile);
 let fixture: string | undefined;
 
-// #11157: createWorktree must preserve repository/inherited hooks and Git's unset
-// default. Mocked creation tests cannot observe shared config or hook execution.
-// Minimal failure: a repo with core.hooksPath=.custom-hooks, then one creation.
-// Real Git config + main/sibling/new-checkout commits belong in git-integration.
 it.each(['relative', 'absolute', 'inherited', 'unset'] as const)(
   'preserves hooks configuration and execution when creating a worktree: %s',
   async (mode) => {
@@ -187,9 +184,6 @@ it('preserves real Git snapshots for attached, detached, unborn, missing and nes
   }
 }, 30_000);
 
-// #6409: existing snapshots never crossed a directory symlink. Exercise detectCwd
-// with A/link -> B/workspace/project, where Git can mix absolute git-dir and
-// physical-cwd-relative common-dir. Real Git belongs in the git-integration tier.
 it.for(['unborn', 'committed'] as const)(
   'does not label a symlink into a %s ordinary repository as a linked worktree',
   async (state, context) => {
@@ -233,12 +227,6 @@ it.for(['unborn', 'committed'] as const)(
   },
 );
 
-// Rule C: Desktop creation refreshes its selected remote default before checkout;
-// automatic/mobile paths keep the old behavior. Existing detection tests never
-// exercised the created tree. Real Git + local bare remote, git-integration tier.
-// #11956 / git-integration: HEAD alone is insufficient. Have a synthetic
-// ACP endpoint read a file absent from the base checkout on its first prompt,
-// and exercise a real Git checkout error after ref resolution succeeds.
 it.each(['fresh', 'offline', 'other-source', 'legacy', 'checkout-fails'] as const)(
   'creates from the expected source with default refresh: %s',
   async (mode) => {
@@ -269,7 +257,6 @@ it.each(['fresh', 'offline', 'other-source', 'legacy', 'checkout-fails'] as cons
     const latest = await git(seed, 'rev-parse', 'HEAD');
     if (mode === 'offline')
       await git(repo, 'remote', 'set-url', 'origin', path.join(fixture, 'missing.git'));
-    // A fork's upstream must never silently replace the selected origin default.
     await git(repo, 'remote', 'add', 'upstream', path.join(fixture, 'missing-upstream.git'));
     if (mode === 'checkout-fails') {
       await git(repo, 'config', 'filter.fixture-marker.smudge', 'false');
@@ -361,10 +348,181 @@ it.each(['fresh', 'offline', 'other-source', 'legacy', 'checkout-fails'] as cons
   30_000,
 );
 
-// Orca Workers based on the origin default used to skip the refresh, so whole
-// batches started behind main. Tool calls name it as `origin/main`, which the
-// Desktop-only refresh did not recognize. Minimal failure: the remote advances
-// after the local fetch. Real Git + local bare remote, git-integration tier.
+it.each([
+  { sparse: false, userFile: false },
+  { sparse: true, userFile: false },
+  { sparse: true, userFile: true },
+])('rolls back queued checkout and preserves user changes (sparse=$sparse userFile=$userFile)', async ({ sparse, userFile }) => {
+  fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-queued-wt-'));
+  vi.spyOn(app, 'getPath').mockReturnValue(fixture);
+  const refs = await import('../worktree/liveSessionRefs');
+  vi.spyOn(refs, 'loadLiveSessionPathKeys').mockResolvedValue(new Set());
+  const repo = path.join(fixture, 'repo');
+  await fs.mkdir(repo);
+  const git = (...args: string[]) => exec('git', args, { cwd: repo, windowsHide: true });
+  await git('init', '-b', 'main');
+  await fs.writeFile(path.join(repo, 'AGENTS.md'), 'tracked');
+  await git('add', '.');
+  await git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'init');
+  if (sparse) await git('sparse-checkout', 'set', '--no-cone', '/AGENTS.md');
+
+  const queue = await import('../worktree/worktreeConcurrency');
+  const hold = Promise.withResolvers<void>();
+  const entered = Promise.withResolvers<void>();
+  const enqueue = queue.withCheckoutQueue;
+  const occupied = [enqueue(() => hold.promise), enqueue(() => hold.promise)];
+  vi.spyOn(queue, 'withCheckoutQueue').mockImplementation((fn, signal, onWait) => {
+    const result = enqueue(fn, signal, onWait);
+    entered.resolve();
+    return result;
+  });
+  const controller = new AbortController();
+  const creating = createWorktree(
+    { sessionId: 'queued', baseRepo: repo, name: 'queued', sourceBranch: 'main' },
+    { signal: controller.signal },
+  );
+  const worktree = path.join(repo, '.cindy-worktrees', 'queued');
+  try {
+    await Promise.race([entered.promise, creating.then(() => { throw new Error('creation ended before checkout'); })]);
+    if (userFile) await fs.writeFile(path.join(worktree, 'notes'), 'keep');
+    controller.abort();
+    expect(await creating).toMatchObject({ ok: false });
+    expect(metadata.has('queued')).toBe(false);
+    const { stdout } = await git('worktree', 'list', '--porcelain');
+    expect(stdout.includes('branch refs/heads/cindy/queued')).toBe(userFile);
+    if (userFile) expect(await fs.readFile(path.join(worktree, 'notes'), 'utf8')).toBe('keep');
+    else await expect(fs.access(worktree)).rejects.toMatchObject({ code: 'ENOENT' });
+  } finally {
+    controller.abort();
+    hold.resolve();
+    await Promise.allSettled([creating, ...occupied]);
+  }
+});
+
+it.each([false, true])('preserves sparse scope when awaitFullCheckout=%s', async (awaitFullCheckout) => {
+  fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-sparse-wt-'));
+  vi.spyOn(app, 'getPath').mockReturnValue(fixture);
+  const repo = path.join(fixture, 'repo');
+  await fs.mkdir(repo);
+  const git = async (cwd: string, ...args: string[]) =>
+    (await exec('git', args, { cwd, windowsHide: true })).stdout.trim();
+  await git(repo, 'init', '-b', 'main');
+  await fs.mkdir(path.join(repo, '.agents'));
+  await fs.writeFile(path.join(repo, '.agents', 'excluded'), 'outside');
+  await fs.writeFile(path.join(repo, 'AGENTS.md'), 'inside');
+  await git(repo, 'add', '.');
+  await git(repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'init');
+  await git(repo, 'sparse-checkout', 'set', '--no-cone', '/AGENTS.md');
+
+  const hookDir = path.join(fixture, 'custom hooks');
+  await fs.mkdir(hookDir);
+  await git(repo, 'config', 'core.hooksPath', hookDir);
+  const hook = path.join(hookDir, 'post-checkout');
+  const shellHeader = '#!' + '/bin' + '/sh';
+  const hookBody = [shellHeader, 'test -f AGENTS.md && test ! -e .agents/excluded || exit 12', 'echo "$@" >> hook-calls'];
+  await fs.writeFile(hook, hookBody.join('\n') + '\n', { mode: 0o755 });
+  const head = await git(repo, 'rev-parse', 'HEAD');
+
+  const created = await createWorktree(
+    { sessionId: 'sparse', baseRepo: repo, name: 'sparse', sourceBranch: 'main' },
+    { awaitFullCheckout, trackBackgroundCheckout: true },
+  );
+  expect(created.ok).toBe(true);
+  if (!created.ok) return;
+  expect(await fs.readFile(path.join(created.meta.path, 'hook-calls'), 'utf8')).toBe(`${head} ${head} 0\n`);
+  await ensureBackgroundCheckoutReady('sparse');
+  expect(await fs.readFile(path.join(created.meta.path, 'AGENTS.md'), 'utf8')).toBe('inside');
+  await expect(fs.access(path.join(created.meta.path, '.agents', 'excluded'))).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(await git(created.meta.path, 'ls-files', '-t', '.agents/excluded')).toBe('S .agents/excluded');
+
+  if (awaitFullCheckout) {
+    await fs.writeFile(hook, [shellHeader, 'exit 7', ''].join('\n'));
+    const failed = await createWorktree(
+      { sessionId: 'hook-failure', baseRepo: repo, name: 'hook-failure', sourceBranch: 'main' },
+      { awaitFullCheckout },
+    );
+    expect(failed.ok).toBe(false);
+    expect(metadata.has('hook-failure')).toBe(false);
+  }
+});
+
+it('defers local ACP full checkout until ensureBackgroundCheckoutReady before session/prompt', async () => {
+  fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-acp-deferred-wt-'));
+  vi.spyOn(app, 'getPath').mockReturnValue(fixture);
+  const repo = path.join(fixture, 'repo');
+  await fs.mkdir(repo);
+  const git = async (cwd: string, ...args: string[]) =>
+    (await exec('git', args, { cwd, windowsHide: true })).stdout.trim();
+  await git(repo, 'init', '-b', 'main');
+  await git(repo, 'config', 'user.name', 'Test');
+  await git(repo, 'config', 'user.email', 'test@example.com');
+  await fs.writeFile(path.join(repo, 'AGENTS.md'), '# rules\n');
+  await fs.writeFile(path.join(repo, 'marker.txt'), 'deferred full checkout content');
+  await git(repo, 'add', 'AGENTS.md', 'marker.txt');
+  await git(repo, 'commit', '-m', 'init');
+
+  const { createWorktree, ensureBackgroundCheckoutReady } = await import('../worktree/WorktreeManager');
+  const created = await createWorktree(
+    { sessionId: 'local-acp-deferred', baseRepo: repo, name: 'local-acp', sourceBranch: 'main' },
+    { trackBackgroundCheckout: true },
+  );
+  expect(created.ok).toBe(true);
+  if (!created.ok) return;
+  expect(await fs.readFile(path.join(created.meta.path, 'AGENTS.md'), 'utf8')).toBe('# rules\n');
+
+  const read = Promise.withResolvers<string>();
+  const logger: Logger = {
+    trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child: () => logger,
+  };
+  let onLine: ((line: string) => void) | undefined;
+  let pluginCwd = '';
+  const transport: AcpLineTransport = {
+    write(line) {
+      const { id, method, params } = JSON.parse(line);
+      const reply = (result: object) => queueMicrotask(() => {
+        onLine?.(JSON.stringify({ jsonrpc: '2.0', id, result }));
+      });
+      if (method === 'initialize') reply({ protocolVersion: 1, agentCapabilities: {}, authMethods: [] });
+      if (method === 'session/new') {
+        pluginCwd = params.cwd;
+        reply({ sessionId: 'deferred-fixture-session' });
+      }
+      if (method === 'session/prompt') {
+        void fs.readFile(path.join(pluginCwd, 'marker.txt'), 'utf8').then((content) => {
+          read.resolve(content);
+          reply({ stopReason: 'end_turn' });
+        }, read.reject);
+      }
+    },
+    onLine(listener) {
+      onLine = listener;
+      return () => { onLine = undefined; };
+    },
+    onClose: () => () => {},
+    close: async () => {},
+  };
+  const agent = new AcpAgent({
+    auth: {
+      getState: async () => ({ authenticated: true }),
+      triggerLogin: async () => ({ authenticated: true }),
+      logout: async () => {},
+      getAuthEnv: async () => ({}),
+    },
+    binaryPath: '', runtimeConfig: {}, logger, clientInfo: { name: 'fixture', version: '1' },
+    endpoints: { connect: async () => transport },
+  });
+  const session = await agent.startSession({
+    workingDir: created.meta.path, providerId: 'acp-plugin:fixture:marker', model: '',
+  });
+  try {
+    await ensureBackgroundCheckoutReady('local-acp-deferred');
+    await session.send({ type: 'user', content: 'Read marker.txt' });
+    await expect(read.promise).resolves.toBe('deferred full checkout content');
+  } finally {
+    await session.close();
+  }
+}, 30_000);
+
 it('creates an Orca Worker from the freshly fetched origin default', async () => {
   fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-worker-default-'));
   vi.spyOn(app, 'getPath').mockReturnValue(fixture);
@@ -389,8 +547,6 @@ it('creates an Orca Worker from the freshly fetched origin default', async () =>
   await git(seed, 'push', remote, 'main');
   const latest = await git(seed, 'rev-parse', 'HEAD');
 
-  // #12391 P1: the Desktop source picker supplies a local short name while
-  // the Orca tool uses the same string as a remote default shorthand.
   const desktop = await createWorktree(
     { sessionId: 'desktop-local', baseRepo: repo, name: 'desktop-local', sourceBranch: 'origin/main' },
     { refreshDefaultSource: true, awaitFullCheckout: true },
@@ -401,8 +557,6 @@ it('creates an Orca Worker from the freshly fetched origin default', async () =>
   expect(desktop.meta.sourceBranch).toBe('refs/heads/origin/main');
   expect(await git(repo, 'rev-parse', 'refs/remotes/origin/main')).toBe(old);
 
-  // #12391 review: a colliding local branch made the short remote name
-  // ambiguous at checkout. A full local ref must still select the local branch.
   const localWorker = await createWorkerWorktree('orca-local', repo, 'refs/heads/origin/main');
   await awaitBackgroundCheckout('orca-local');
   expect(await git(localWorker, 'rev-parse', 'HEAD')).toBe(old);
@@ -414,8 +568,6 @@ it('creates an Orca Worker from the freshly fetched origin default', async () =>
   expect(await fs.readFile(path.join(workerDir, 'tracked.txt'), 'utf8')).toBe('new');
   expect(metadata.get('orca-worker')?.sourceBranch).toBe('refs/remotes/origin/main');
 
-  // #12391: once origin's default changes, keep the selected tracking ref
-  // and its local commit. The same-named local branch remains at the old commit.
   await git(repo, 'update-ref', 'refs/remotes/origin/trunk', latest);
   await git(repo, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/trunk');
   await git(seed, 'commit', '--allow-empty', '-m', 'after the default changed');
@@ -431,10 +583,6 @@ it('creates an Orca Worker from the freshly fetched origin default', async () =>
   expect(metadata.has('orca-missing-remote')).toBe(false);
 }, 30_000);
 
-// #6792: createWorktree must populate the linked worktree's full index after
-// background checkout. Existing checks use ordinary repositories. Reproduce
-// with a local submodule and inherited recursion before its linked gitdir exists.
-// Real Git configuration and index behavior belong in git-integration.
 it('completes staged checkout with inherited submodule recursion', async () => {
   fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-submodule-trial-'));
   vi.spyOn(app, 'getPath').mockReturnValue(fixture);
@@ -468,4 +616,86 @@ it('completes staged checkout with inherited submodule recursion', async () => {
   expect(await git(result.meta.path, 'status', '--porcelain=v1')).toBe('');
   expect(await fs.readFile(path.join(result.meta.path, 'tracked.txt'), 'utf8')).toBe('fixture\n');
   expect(await git(repo, 'config', '--local', 'submodule.recurse')).toBe('true');
+});
+
+it('cuts a task worktree from an explicit base, fetching a remote branch another computer just pushed', async () => {
+  fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-explicit-base-'));
+  vi.spyOn(app, 'getPath').mockReturnValue(fixture);
+  const git = async (cwd: string, ...args: string[]) =>
+    (await exec('git', args, { cwd, windowsHide: true, timeout: 10_000 })).stdout.trim();
+  const identify = async (cwd: string) => {
+    await git(cwd, 'config', 'user.name', 'Test');
+    await git(cwd, 'config', 'user.email', 'test@example.invalid');
+  };
+  const seed = path.join(fixture, 'seed');
+  await fs.mkdir(seed);
+  await git(seed, 'init', '--initial-branch=main');
+  await identify(seed);
+  await fs.writeFile(path.join(seed, 'tracked.txt'), 'base');
+  await git(seed, 'add', 'tracked.txt');
+  await git(seed, 'commit', '-m', 'base');
+  const remote = path.join(fixture, 'remote.git');
+  await git(fixture, 'clone', '--bare', seed, remote);
+  const repo = path.join(fixture, 'repo');
+  const other = path.join(fixture, 'other');
+  await git(fixture, 'clone', remote, repo);
+  await git(fixture, 'clone', remote, other);
+  await identify(other);
+  const push = async (branch: string, content: string) => {
+    await git(other, 'checkout', '-B', branch);
+    await fs.writeFile(path.join(other, 'tracked.txt'), content);
+    await git(other, 'commit', '-am', content);
+    await git(other, 'push', 'origin', branch);
+    return git(other, 'rev-parse', 'HEAD');
+  };
+  const { prepareHandoffWorktree } = await import('../maker-ipc/handoffWorktree');
+  const { resolveExplicitSourceRef } = await import('../worktree/freshBase');
+  const { listBranches, revParseCommit } = await import('../worktree/WorktreeManager');
+  let sequence = 0;
+  const prepare = (sourceRef: string) => prepareHandoffWorktree({
+    getForSession: () => null, listAll: () => [], detectCwd, listBranches, resolveCommit: revParseCommit,
+    suggestName: async () => `base-${++sequence}`, createId: () => `explicit-base-${sequence}`,
+    createWorktree: (request) => createWorktree(request, { awaitFullCheckout: true }),
+    resolveExplicitSource: resolveExplicitSourceRef,
+  }, undefined, repo, { sourceRef });
+
+  await push('team/work', 'first push');
+  await git(repo, 'fetch', 'origin');
+  const latest = await push('team/work', 'second push');
+  expect(await git(repo, 'rev-parse', 'refs/remotes/origin/team/work')).not.toBe(latest);
+  const created = await prepare('origin/team/work');
+  expect(created.ok, JSON.stringify(created)).toBe(true);
+  if (!created.ok) return;
+  expect(created.meta.sourceBranch).toBe('refs/remotes/origin/team/work');
+  expect(created.staleBaseReason).toBeUndefined();
+  expect(await git(created.meta.path, 'rev-parse', 'HEAD')).toBe(latest);
+  expect(await fs.readFile(path.join(created.meta.path, 'tracked.txt'), 'utf8')).toBe('second push');
+  expect(await git(repo, 'branch', '--show-current')).toBe('main');
+
+  const fresh = await push('team/fresh', 'never fetched');
+  expect(await resolveExplicitSourceRef(repo, 'origin/team/fresh'))
+    .toEqual({ sourceBranch: 'refs/remotes/origin/team/fresh', fetched: true });
+  expect(await git(repo, 'rev-parse', 'refs/remotes/origin/team/fresh')).toBe(fresh);
+
+  const before = metadata.size;
+  const bare = await prepare('team/fresh');
+  expect(bare.ok === false && bare.message).toContain('pass it as "origin/<branch>"');
+  const missing = await prepare('origin/team/missing');
+  expect(missing.ok === false && missing.message).toContain('The remote has no such branch');
+  expect(metadata.size).toBe(before);
+
+  await git(repo, 'update-ref', 'refs/remotes/origin/team/gone', latest);
+  expect(await resolveExplicitSourceRef(repo, 'origin/team/gone'))
+    .toEqual({ sourceBranch: 'refs/remotes/origin/team/gone', fetched: false, reason: 'not-on-remote' });
+
+  await git(repo, 'branch', 'origin/team/work', 'main');
+  for (const ref of ['main', latest, 'origin/team/work', 'refs/heads/main', 'origin/HEAD', 'origin/team/fresh~0']) {
+    expect(await resolveExplicitSourceRef(repo, ref)).toEqual({ sourceBranch: ref });
+  }
+  expect(await resolveExplicitSourceRef(repo, 'refs/remotes/origin/team/work'))
+    .toEqual({ sourceBranch: 'refs/remotes/origin/team/work', fetched: true });
+
+  await git(repo, 'remote', 'set-url', 'origin', path.join(fixture, 'unreachable.git'));
+  expect(await resolveExplicitSourceRef(repo, 'refs/remotes/origin/team/work'))
+    .toEqual({ sourceBranch: 'refs/remotes/origin/team/work', fetched: false, reason: 'fetch-failed' });
 });

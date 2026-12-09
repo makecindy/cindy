@@ -7,7 +7,6 @@ import { shouldBlockLegacyRemoteModelWindowSwitch } from '@cindy/maker-shared/ag
 
 vi.mock('react-native', () => ({ Alert: { alert: vi.fn() } }));
 
-// Run the production callbacks without mounting native controls or remote services.
 const source = ts.createSourceFile('session.tsx', readFileSync(
   resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8',
 ), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -42,8 +41,7 @@ function setup(orcaRole: 'lead' | 'worker' | null, supported = true, agentDevice
     currentAgentDeviceId: agentDeviceId,
     capabilities: windowState.relocation ? { supportsOrcaAgentRelocation: true } : null,
     remoteAgentCatalogs: ['current', 'other'].map(deviceId => ({ deviceId, providers: [] })),
-    // Built-in tasks only; plugin-engine tasks never reach Orca.
-    pluginEngineTask: false, currentPluginEngine: null, PLUGIN_ENGINE_DEFAULT_MODEL: 'default',
+    pluginEngineTask: false, pluginEngineSwitchIntent: null, currentPluginEngine: null, PLUGIN_ENGINE_DEFAULT_MODEL: 'default',
     resolvePluginEngineEffort: () => null,
     sessionAgentSwitchSupported: supported, sessionAgentKind: windowState.agent ?? 'codex', modelSheetAgentKind: windowState.agent ?? 'codex',
     canUseRemoteSessionControls: true, canConfigureSessionModel: true, controlBusy: false,
@@ -58,7 +56,6 @@ function setup(orcaRole: 'lead' | 'worker' | null, supported = true, agentDevice
     maker: { getCapabilities: vi.fn(), setEffort: vi.fn(), setFastMode: vi.fn() },
     executionMakerForDevice: vi.fn((_id: string) => ({ getCapabilities: remoteCapabilities })),
     isProviderShareAgentDeviceId: (id: unknown) => typeof id === 'string' && id.startsWith('share:'),
-    // 隔离换机的结果，验证三条选择路径都跳过原地缩窗保护。
     resolveAgentLocationPick: windowState.relocateTo !== undefined
       ? vi.fn(() => ({ agentDeviceId: windowState.relocateTo }))
       : resolveAgentLocationPick,
@@ -140,7 +137,6 @@ describe('Orca model-only selection', () => {
   });
 
   it.each(['lead', 'worker'] as const)('does not apply the in-place window guard when %s moves to another computer', async role => {
-    // 换电脑在新位置重建会话再交接：已用 240k 也能换到另一台的 200k 模型。
     for (const [name, input] of picks) {
       const h = setup(role, true, null, { used: 240000, current: 1000000, relocation: true, relocateTo: 'other' });
       await h.handlers[name](input, ...(name === 'selectUnifiedComposerModel' ? [{ deviceId: 'other' }] : []));
@@ -181,9 +177,6 @@ describe('Orca model-only selection', () => {
     expect(h.bindings.showRemoteModelWindowUnsupported).toHaveBeenCalledWith(200000);
   });
 
-  // 2026-11-18 owner Device Link decision. The picker guard used to block a known 240k/200k
-  // shrink. The existing legacy cases lack the new capability. This guard-tier case runs the
-  // same production select callback and observes the notice and the exact intent sent to the host.
   it('stages a pressured ordinary owner selection with a notice and without a window number', async () => {
     const agent = 'claude-code';
     const h = setup(null, true, null, { agent, used: 240000, current: 1000000, ownerRebuild: true });
@@ -219,7 +212,6 @@ describe('Orca model-only selection', () => {
   });
 
   it.each(['lead', 'worker'] as const)('lists every remote catalog for %s when the controlled computer allows relocation', role => {
-    // 被控电脑声明 supportsOrcaAgentRelocation：协同任务与普通任务一样可换电脑，不再锁定在 Agent 当前那台。
     const h = setup(role, true, 'current', { relocation: true });
     expect(h.handlers.catalogs.map((item: { deviceId: string }) => item.deviceId)).toEqual(['current', 'other']);
   });
@@ -260,6 +252,30 @@ describe('Orca model-only selection', () => {
     h.handlers.changeComposerSelectedFastMode(false);
     expect(h.write).toHaveBeenNthCalledWith(1, { ...h.bindings.agentSwitchIntent, effort: 'medium' });
     expect(h.write).toHaveBeenNthCalledWith(2, { ...h.bindings.agentSwitchIntent, fastMode: false });
+    expect(h.bindings.maker.setEffort).not.toHaveBeenCalled();
+    expect(h.bindings.maker.setFastMode).not.toHaveBeenCalled();
+  });
+
+  it('updates pending claude-code switch intent effort and Fast on a plugin-engine task', () => {
+    const h = setup(null, true, null, { agent: 'claude-code' });
+    h.bindings.pluginEngineTask = true;
+    h.bindings.agentSwitchIntent = { targetAgentKind: 'claude-code', model: 'claude-opus-4', providerId: 'anthropic', effort: 'high', fastMode: false };
+    const compiled = ts.transpileModule(
+      `return {
+        changeComposerSelectedEffort: ${callbacks.get('changeComposerSelectedEffort')},
+        changeComposerSelectedFastMode: ${callbacks.get('changeComposerSelectedFastMode')},
+      };`,
+      { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
+    ).outputText;
+    const fns = new Function(
+      ...Object.keys(h.bindings),
+      'orcaModelSelectionUsesIntent',
+      compiled,
+    )(...Object.values(h.bindings), false);
+    fns.changeComposerSelectedEffort('max');
+    fns.changeComposerSelectedFastMode(true);
+    expect(h.write).toHaveBeenNthCalledWith(1, { ...h.bindings.agentSwitchIntent, effort: 'max' });
+    expect(h.write).toHaveBeenNthCalledWith(2, { ...h.bindings.agentSwitchIntent, fastMode: true });
     expect(h.bindings.maker.setEffort).not.toHaveBeenCalled();
     expect(h.bindings.maker.setFastMode).not.toHaveBeenCalled();
   });

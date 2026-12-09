@@ -1,18 +1,3 @@
-/**
- * title-one-shot —— 会话标题「单次 HTTP」生成器测试。
- *
- * 覆盖三块:
- *   1. provider 解析(WYSIWYG):DB 显式来源优先 / 无显式则 nativeDefaultSourceId / 零已连接→null。
- *   2. buildTitleTarget:据 catalog titleModel 组装目标(模型 / 最低 effort / wire / upstream)
- *      —— 同时锁定 providers.json 里三家 titleModel 的配置(haiku / gpt-5.4-mini / gpt-5.4-mini)。
- *   3. generateTitleViaProvider:三家 wire 各发一次 fetch,断言 URL/headers/body 形状 + 响应解析;
- *      凭证缺失 / 非 2xx → 返回 null(不抛;有标题 wire 的供应商不试别家)。
- *      无标题 wire 的会话供应商在官方 `xd` 已连接时回落官方通道。
- *
- * electron 在此 mock(stub app.getPath)纯粹是为了让 import 链(auth-adapters 顶层单例)能在
- * 无 electron 的 vitest 里加载;真正的凭证 / fetch / 会话 provider 全部经 deps 注入,不碰真实实现。
- */
-
 import { describe, expect, it, vi } from 'vitest';
 
 const { mockGetAppCapabilities, mockReadModelDisableOverrides } = vi.hoisted(() => ({
@@ -24,13 +9,10 @@ vi.mock('../../appCapabilities.js', () => ({
   getAppCapabilities: mockGetAppCapabilities,
 }));
 
-// 用户停用覆盖(disable override store)在测试里可控;默认空 = 无停用。
 vi.mock('../model-disable-store.js', () => ({
   readModelDisableOverrides: mockReadModelDisableOverrides,
 }));
 
-// xd 网关上游运行期来自 model-access server 下发(effectiveXdGatewayBaseUrl),
-// 端点清单已不承载网关端点(2026-07-17 退役)——单测 mock 成 fixture 值。
 import { TEST_XD_GATEWAY_BASE_URL as XD_GATEWAY_BASE_URL } from '../../../test/vitest/clientEndpointsFixture';
 
 vi.mock('electron', () => ({
@@ -42,13 +24,10 @@ vi.mock('electron', () => ({
   safeStorage: { isEncryptionAvailable: vi.fn(() => false) },
 }));
 
-// 只取 toSdkModelString,避免在 vitest 里加载整个 maker-core runtime(含 agent SDK 图)。
 vi.mock('@cindy/maker-core', () => ({
   toSdkModelString: (m: string) => (m === 'claude-haiku-4-5' ? 'claude-haiku-4-5-20251001' : m),
 }));
 
-// SUT 链(runtime-configs.claudeUpstreamEndpoint → effectiveXdGatewayBaseUrl)运行期读
-// model-access 下发的 endpoint;单测 mock 成 fixture 值(与 XD_GATEWAY_BASE_URL 断言值同源)。
 vi.mock('../../model-access/effectiveEndpoint.js', async () => {
   const { TEST_XD_GATEWAY_BASE_URL } = await import('../../../test/vitest/clientEndpointsFixture');
   return { effectiveXdGatewayBaseUrl: () => TEST_XD_GATEWAY_BASE_URL };
@@ -86,7 +65,6 @@ function xdGatewayModel(
   };
 }
 
-/** openai 是动态清单供应商(2026-07-19 统一重构):注入 codex 注册表快照模拟运行时形态。 */
 async function withDiscoveredMini<T>(fn: () => T | Promise<T>): Promise<T> {
   setDiscoveredCodexModels([
     {
@@ -108,7 +86,6 @@ async function withDiscoveredMini<T>(fn: () => T | Promise<T>): Promise<T> {
 }
 import { BUNDLED_CATALOG, type Catalog, type ProviderView } from '@cindy/model-providers';
 
-/** 造一个 fetch 替身:按传入 handler 返回类 Response 对象,并记录调用。 */
 function fakeFetch(
   handler: (
     url: string,
@@ -134,7 +111,6 @@ function fakeFetch(
   }) as unknown as NonNullable<TitleOneShotDeps['fetchImpl']>;
 }
 
-/** 造一个最小 ProviderView stub(nativeDefaultSourceId 只用 .id)。 */
 function providerStub(id: string): ProviderView {
   return {
     id,
@@ -146,8 +122,6 @@ function providerStub(id: string): ProviderView {
   } as unknown as ProviderView;
 }
 
-// ── Provider 解析(WYSIWYG)─────────────────────────────────────────────────
-
 describe('generateTitleViaProvider — provider 解析', () => {
   it('DB 有显式来源且在可路由 rail 内 → 走该来源(不落默认解析)', async () => {
     const fetchImpl = fakeFetch(() => ({
@@ -158,7 +132,6 @@ describe('generateTitleViaProvider — provider 解析', () => {
       {
         fetchImpl,
         readSessionProviderId: async () => 'anthropic',
-        // rail 同时含默认来源 xd:显式选择必须压过 nativeDefault。
         listConnectedProviders: async () => [providerStub('xd'), providerStub('anthropic')],
         readAnthropicOAuth: () => ({ accessToken: 'tok' }),
       },
@@ -176,7 +149,6 @@ describe('generateTitleViaProvider — provider 解析', () => {
       {
         fetchImpl,
         readSessionProviderId: async () => 'anthropic',
-        // rail 只有 xd:显式来源 anthropic 已停用/断开 → 跳过,不回落默认来源。
         listConnectedProviders: async () => [providerStub('xd')],
         readAnthropicOAuth: () => ({ accessToken: 'tok' }),
       },
@@ -359,7 +331,6 @@ describe('generateTitleViaProviderResult — 手动重命名失败语义', () =>
     ).resolves.toEqual({ status: 'unsupported-provider' });
     expect(fetchImpl).not.toHaveBeenCalled();
 
-    // 自动起名的旧入口仍折叠为 null，保持启发式 fallback 契约。
     await expect(
       generateTitleViaProvider(
         { sessionId: 's-deepseek', agentKind: 'claude-code', prompt: 'x' },
@@ -392,7 +363,6 @@ describe('generateTitleViaProviderResult — 手动重命名失败语义', () =>
       ).resolves.toEqual({ status: 'ok', title: '官方标题' });
       expect(String(vi.mocked(fetchImpl).mock.calls[0][0])).toContain('/v1/chat/completions');
 
-      // 自动起名同样走官方,不再折叠为启发式。
       await expect(
         generateTitleViaProvider(
           { sessionId: 's-deepseek-official', agentKind: 'claude-code', prompt: 'x' },
@@ -444,7 +414,6 @@ describe('generateTitleViaProviderResult — beforeDispatch 派发紧前复查',
     );
 
     expect(result).toEqual({ status: 'ok', title: '标题' });
-    // 复查发生在凭证到手、请求发出的紧前,并收到本次 one-shot 的解析口径。
     expect(beforeDispatch).toHaveBeenCalledWith({ sessionId: 's-bd', agentKind: 'claude-code', providerId: 'anthropic' });
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
@@ -489,8 +458,6 @@ describe('generateTitleViaProviderResult — beforeDispatch 派发紧前复查',
   });
 });
 
-// ── buildTitleTarget(锁定 catalog titleModel 配置)────────────────────────
-
 describe('buildTitleTarget(锁定 catalog titleModel 配置)', () => {
   it('本地模式不构造 XD 网关标题请求', () => {
     mockGetAppCapabilities.mockReturnValueOnce({ canUseCindyGateway: false });
@@ -517,8 +484,6 @@ describe('buildTitleTarget(锁定 catalog titleModel 配置)', () => {
     });
   });
   it('openai 注册表未注入(清单为空、无 registry)→ effort=null(SDK 默认档),标题请求仍可发', () => {
-    // registry-free:bundled registry 的实体化条目会带出 efforts(那是 modelPlane
-    // 的预期行为);本用例守的是「零能力信息也能发标题请求」的兜底语义。
     const catalog = JSON.parse(JSON.stringify(BUNDLED_CATALOG)) as Catalog;
     delete catalog.modelRegistry;
     setActiveCatalog(catalog);
@@ -533,8 +498,6 @@ describe('buildTitleTarget(锁定 catalog titleModel 配置)', () => {
     }
   });
   it('xd → 从网关实时清单选可用聊天模型 / 网关 chat-completions(/v1 upstream)', () => {
-    // xd 模型以网关实时清单为准(2026-08-06 #1891 修复:不再读静态 titleModel):
-    // 注入清单含聊天模型与图像模型,标题应选聊天模型(最经济)。
     setXdGatewayModels([
       xdGatewayModel('deepseek/deepseek-v4-flash', 'chat'),
       xdGatewayModel('gpt-image-2', 'image'),
@@ -574,7 +537,6 @@ describe('buildTitleTarget(锁定 catalog titleModel 配置)', () => {
     ]);
     try {
       const target = buildTitleTarget('xd');
-      // 两个 chat 模型无 cost 信息 → 都保持可用,选中任意一个 chat 模型(非图像)
       expect(['deepseek/deepseek-v4-flash', 'moonshotai/kimi-k3']).toContain(target?.model);
       expect(target?.model).not.toBe('gpt-image-2');
     } finally {
@@ -582,8 +544,6 @@ describe('buildTitleTarget(锁定 catalog titleModel 配置)', () => {
     }
   });
   it('xd 清单含 responses 模型 → 跳过,只选原生 chat(Greptile P2)', () => {
-    // responses 模型需要 Codex Responses wire,标题通道固定 gateway-chat——
-    // 选中会被网关拒收,必须排除。
     setXdGatewayModels([
       xdGatewayModel('qwen/qwen3.8-max', 'responses'),
       xdGatewayModel('deepseek/deepseek-v4-flash', 'chat'),
@@ -612,7 +572,6 @@ describe('buildTitleTarget(锁定 catalog titleModel 配置)', () => {
       disabledModels: { 'xd:deepseek/deepseek-v4-flash': true },
     });
     try {
-      // 最便宜的 deepseek 被用户停用 → 应跳过,选 kimi-k3
       expect(buildTitleTarget('xd')?.model).toBe('moonshotai/kimi-k3');
     } finally {
       setXdGatewayModels([]);
@@ -639,8 +598,6 @@ describe('buildTitleTarget(锁定 catalog titleModel 配置)', () => {
     expect(buildTitleTarget('does-not-exist')).toBeNull();
   });
 });
-
-// ── generateTitleViaProvider — anthropic(Messages)────────────────────────
 
 describe('generateTitleViaProvider — anthropic(Messages)', () => {
   it.each(['retired', 'deleted'] as const)('独立账号在凭证等待期间 %s 时不派发标题请求', async (change) => {
@@ -714,9 +671,9 @@ describe('generateTitleViaProvider — anthropic(Messages)', () => {
     expect(init.headers.authorization).toBe('Bearer atok');
     expect(init.headers['anthropic-beta']).toBe('oauth-2025-04-20');
     const body = JSON.parse(init.body);
-    expect(body.model).toBe('claude-haiku-4-5-20251001'); // 经 toSdkModelString 还原
+    expect(body.model).toBe('claude-haiku-4-5-20251001');
     expect(body.messages).toEqual([{ role: 'user', content: '为这条消息起标题：编译报错' }]);
-    expect(body.system).toBeUndefined(); // 不注入身份段
+    expect(body.system).toBeUndefined();
     expect(body.thinking).toEqual({ type: 'disabled' });
   });
   it('先验证完整响应再按旧契约截到 40 个 Unicode 字符', async () => {
@@ -792,8 +749,6 @@ describe('generateTitleViaProvider — anthropic(Messages)', () => {
   });
 });
 
-// ── generateTitleViaProvider — openai(codex Responses SSE)───────────────
-
 describe('generateTitleViaProvider — openai(codex Responses SSE)', () => {
   const SSE = [
     'data: {"type":"response.output_text.delta","delta":"接力"}',
@@ -856,8 +811,6 @@ describe('generateTitleViaProvider — openai(codex Responses SSE)', () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 });
-
-// ── generateTitleViaProvider — xd(网关 chat-completions)─────────────────
 
 describe('generateTitleViaProvider — xd(网关 chat-completions)', () => {
   it('200 → 解析 choices[].message.content;请求形状正确(模型取自网关清单)', async () => {
@@ -962,8 +915,6 @@ describe('generateTitleViaProvider — xd(网关 chat-completions)', () => {
     }
   });
 });
-
-// ── parseResponsesSse ─────────────────────────────────────────────────────
 
 describe('parseResponsesSse', () => {
   it('优先 response.completed 的 final 文本', () => {

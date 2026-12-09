@@ -1,11 +1,10 @@
 // @vitest-environment jsdom
-// PR #7031: unit/jsdom coverage through the real hook. Existing service tests cannot
-// catch renderer results surviving an engine/connection change or a disabled query.
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import type { ProviderAccountUsageResult } from '../../../shared/providerAccountUsage';
 import { useProviderAccountUsage } from '../useProviderAccountUsage';
+import { setDataOwnerGeneration } from '../../contexts/dataOwnerGeneration';
 
 const provider = {
   id: 'deepseek',
@@ -40,6 +39,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  setDataOwnerGeneration(null);
   vi.useRealTimers();
 });
 
@@ -135,8 +135,6 @@ const opencodeGoReady: ProviderAccountUsageResult = {
   status: 'ready', stale: false, snapshot: { kind: 'opencode-go-quota', fetchedAt: 10,
     windows: [{ id: 'weekly', usedPercent: 35, limited: false, resetsAt: null }] },
 };
-// Unit/jsdom: same provider id on two computers must not borrow local quota or trust
-// malformed remote values. No live network or credentials are used.
 it('reads only the selected remote Kimi account and rejects malformed remote quota', async () => {
   const invoke = vi.fn().mockResolvedValueOnce(kimiReady).mockResolvedValueOnce({ status: 'ready', stale: false, snapshot: { kind: 'kimi-coding-quota', fetchedAt: 10, windows: [{ id: 'limit_5h', usedPercent: 'bad' }] } });
   Object.assign(window.electronAPI, { deviceLink: { invoke } });
@@ -166,8 +164,47 @@ it('reads OpenCode Go quota from the selected computer on its own allowlisted ch
   expect(fetchUsage).not.toHaveBeenCalled();
 });
 
-// Unit r4480935567: pooling automatic live reads must not change explicit
-// refresh's existing newer-request-wins behavior for a mounted observer.
+it.each(['provider-group:changed', 'maker:provider:changed'])(
+  'reloads remote quota once for a burst of %s notifications from the current host',
+  async channel => {
+    setDataOwnerGeneration('usage-owner', 5);
+    const currentStamp = { dataOwnerId: 'usage-owner', ownerGeneration: 5 };
+    type Listener = (push: { deviceId: string; channel: string }, stamp: unknown) => void;
+    const subscribers = new Set<Listener>();
+    const send = (deviceId: string, stamp: unknown) => {
+      for (const receive of [...subscribers]) receive({ deviceId, channel }, stamp);
+    };
+    let finish!: (value: ProviderAccountUsageResult) => void;
+    const fresh = { status: 'unavailable', error: 'auth' } as const;
+    const invoke = vi.fn()
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValue(fresh);
+    Object.assign(window.electronAPI, { deviceLink: { invoke, onRemotePush: (fn: Listener) => {
+      subscribers.add(fn);
+      return () => subscribers.delete(fn);
+    } } });
+    const remoteProvider = { ...opencodeGoProvider, routing: {}, opencodeGoUsageAgents: ['codex'] } as unknown as ProviderView;
+    const hook = renderHook(() => useProviderAccountUsage(remoteProvider, 'codex', 'usage-host', { live: true }));
+    await act(async () => {});
+    await act(async () => {
+      send('other-host', currentStamp);
+      send('usage-host', { ...currentStamp, ownerGeneration: 4 });
+    });
+    expect(invoke).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      send('usage-host', currentStamp);
+      send('usage-host', currentStamp);
+    });
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(hook.result.current.result).toEqual(fresh);
+    await act(async () => finish(opencodeGoReady));
+    expect(hook.result.current.result).toEqual(fresh);
+    setDataOwnerGeneration('next-owner', 6);
+    await act(async () => send('usage-host', currentStamp));
+    expect(invoke).toHaveBeenCalledTimes(2);
+  },
+);
+
 it('keeps an explicit OpenCode refresh newer than an automatic pending read', async () => {
   let finish!: (value: ProviderAccountUsageResult) => void;
   const fresh = { ...opencodeGoReady, snapshot: { ...opencodeGoReady.snapshot, fetchedAt: 99 } } as ProviderAccountUsageResult;
@@ -194,9 +231,6 @@ it('clears Kimi quota when the host broadcasts a credential change on the same c
   expect(fetchUsage).toHaveBeenCalledTimes(2);
 });
 
-// Unit: live pending coalescing must survive StrictMode's observation replay;
-// ordinary cancellation tests do not retain the first pending request. Minimal
-// input: one pending read during replay, followed by a successful fresh read.
 it('settles live Kimi quota after StrictMode replays the observation', async () => {
   let finish!: (result: ProviderAccountUsageResult) => void;
   fetchUsage.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))

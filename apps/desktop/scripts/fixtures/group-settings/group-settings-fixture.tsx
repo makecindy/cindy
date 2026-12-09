@@ -1,29 +1,28 @@
-/** Isolated test adapter: a shared group's settings drawer, seen as its owner, an admin or a member. */
 import { useEffect, useRef, useState } from 'react';
 import { useLocation, useSearchParams } from 'react-router-dom';
 import { ctx, forbid, mountPage, subscription } from '../../ui-page/harness';
 import { BotGroupSettingsDrawer } from '../../../src/renderer/features/bots/BotGroupSettingsDrawer';
 import { BOT_GROUP_SETTINGS_PARAM } from '../../../src/renderer/features/bots/botGroupPresentation';
 import { refreshBotGroups } from '../../../src/renderer/features/bots/botGroupStore';
+import groupPicture from '../../../src/renderer/assets/agent-island-blackcat.png';
 
 interface Data {
   role: 'owner' | 'admin' | 'member';
-  /** You created the group and nobody else joined yet. */
   alone?: boolean;
   archived?: boolean;
   activeRemoval?: boolean;
   dissolved?: boolean;
-  /** No 群介绍 yet. */
   noAbout?: boolean;
-  /** Teammates of yours that are not in the group yet, offered by 邀请伙伴. */
   spare?: number;
-  /** A server with the group's own Cindy (bot-group-chat.md §9): on, or switched off. */
   assistant?: 'on' | 'off';
   computers?: boolean;
+  unregisteredFolder?: boolean;
+  picture?: boolean;
 }
 
 const data = ctx.data as unknown as Data;
 const groupId = 'group-settings-fixture';
+const GROUP_PICTURE_URL = 'https://cdn.example.com/group-settings-fixture.png';
 const T0 = new Date(2026, 9, 28, 14, 30).getTime();
 const person = (actorId: string, name: string, role: 'owner' | 'admin' | 'member', isSelf = false) => ({
   actorId, botId: actorId, actorKind: 'human', name, displayName: name, role, isSelf, isOwned: isSelf,
@@ -52,11 +51,13 @@ const group = {
   replyMode: data.assistant ? 'all' : 'mentioned', speakingMode: 'auto', singleSpeaker: !!data.assistant, members,
   ...(data.assistant ? { supportsGroupAssistant: true, assistantEnabled: data.assistant === 'on', supportsGroupProject: true,
     project: { kind: 'github', repo: 'makecindy/cindy' } } : {}),
-  ...(data.computers ? { assistantDeviceId: 'mac', assistantComputers: [{ id: 'mac', name: 'MacBook Pro' }, { id: 'windows', name: 'Windows' }] } : {}),
-  organizerBotId: data.alone ? null : 'aster', projectDir: data.role === 'member' ? null : '/Users/nana/Projects/cindy', autoContinue: false,
+  ...(data.computers ? { assistantDeviceId: null, assistantComputers: [{ id: 'mac', name: 'QA-Mac.local' }, { id: 'windows', name: 'Windows' }, { id: 'a'.repeat(64), name: 'a'.repeat(64) }] } : {}),
+  organizerBotId: data.alone ? null : 'aster', projectDir: data.unregisteredFolder || data.role === 'member' ? null : '/Users/nana/Projects/cindy', autoContinue: false,
   supportsMentionAudiences: true, allowMentionAllBots: true,
+  supportsMemberMentionAll: true, allowMemberMentionAll: false,
   supportsMemberInvites: true, allowMemberInvites: data.memberInvites === true,
   supportsDissolve: true, supportsGroupLeave: true, supportsListRemoval: true, supportsMemberAvatar: true,
+  supportsGroupAvatar: true, ...(data.picture ? { avatarUrl: GROUP_PICTURE_URL } : {}),
   canInvite: data.role !== 'member', archived: !!data.archived, dissolvedAt: data.dissolved ? '2026-10-29T08:00:00Z' : null,
   lastMessage: null, speakingBotIds: [], planningBotId: null, openPlan: null, plans: [], messages: [],
   hasMoreBefore: false, round: { status: data.activeRemoval ? 'running' : 'idle', speakers: data.activeRemoval ? [{ botId: 'aster', sessionId: 'group-lane', activity: 'reply' }] : [], canContinue: false }, createdAt: T0, updatedAt: T0,
@@ -70,27 +71,25 @@ void mountPage({
       listBotGroups: async () => ({ ok: true, groups: [group] }),
       getBotGroup: async () => ({ ok: true, group }),
       onBotGroupChanged: subscription('botGroupChanged'),
-      updateBotGroup: forbid('maker.updateBotGroup'),
+      resolveCompanionAvatar: async ({ avatar }: { avatar: string }) => avatar === GROUP_PICTURE_URL ? groupPicture : null,
+      updateBotGroup: data.unregisteredFolder ? async () => ({ ok: false, errorCode: 'PROJECT_NOT_REGISTERED' }) : forbid('maker.updateBotGroup'),
       chatServer: {
         ownedBots: async () => ({ ok: true, bots: [{ actorId: 'aster', botId: 'aster', name: 'Aster' }, { actorId: 'pico', botId: 'pico', name: 'Pico' }, ...spare] }),
         manage: forbid('maker.chatServer.manage'),
         createInvite: forbid('maker.chatServer.createInvite'),
       },
     },
-    dialog: { showOpenDirectory: forbid('dialog.showOpenDirectory') },
+    dialog: { showOpenDirectory: data.unregisteredFolder ? async () => ({ success: true, path: '/work/site' }) : forbid('dialog.showOpenDirectory') },
     profileGetState: forbid('profileGetState'),
     profileUpdate: forbid('profileUpdate'),
   },
   render: () => <OpenSettings />,
 });
 
-/** The drawer is route-owned: open it the way the header button does. */
 function OpenSettings() {
   const location = useLocation();
   const [backgroundClicks, setBackgroundClicks] = useState(0);
   const [, setSearchParams] = useSearchParams();
-  // The drawer reads the shared group list, which the sidebar normally loads. Open it once:
-  // setSearchParams changes with every page the drawer opens.
   const opened = useRef(false);
   useEffect(() => {
     if (opened.current) return;

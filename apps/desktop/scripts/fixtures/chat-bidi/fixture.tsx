@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { mountPage, subscription } from '../../ui-page/harness';
 import { MarkdownRenderer } from '../../../src/renderer/components/chat/MarkdownRenderer';
+import { AssistantMessage } from '../../../src/renderer/components/chat/AssistantMessage';
 import { UserMessage } from '../../../src/renderer/components/chat/UserMessage';
 import { ChatInput } from '../../../src/renderer/components/new-chat/ChatInput';
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '../../../src/renderer/cindy-brain/PluginUiContributions';
@@ -8,7 +9,6 @@ import { getDefaultVoiceInputSettings } from '../../../src/shared/voiceInputData
 import { useAttachments } from '../../../src/renderer/hooks/useAttachments';
 import { UI_MOCK_BIDI_TASK, UI_MOCK_BIDI_TEXT, UI_MOCK_BIDI_MARKDOWN } from '../../../../../packages/maker-shared/src/uiMockBidi';
 
-// Teammate reports reach the card as Markdown, like assistant output.
 const ORCA_MARKDOWN = [
   '## 汇报',
   '',
@@ -76,18 +76,34 @@ function HookContextFixture() {
 }
 
 function LongInlineCodeFixture() {
-  // #11312: a single unbroken inline-code token (long path / long identifier)
-  // must wrap inside the bubble instead of widening the bubble past its
-  // max width. Mirrors the issue screenshot, where one long `*.tsx` name pushed
-  // the whole paragraph outside the bubble edge.
   const longToken = 'src/renderer/features/workflow/components/JudgeAttributeFieldWithVeryLongName.tsx';
+  const serviceNames = [
+    'order-sync',
+    'inventory-ledger',
+    'payment-router',
+    'shipping-orchestrator',
+    'catalog-indexer',
+    'notification-relay',
+    'pricing-engine',
+    'tax-calculator',
+    'fulfillment-planner',
+    'customer-profile',
+  ];
+  const longServiceName = 'ShippingOrchestrationDispatchRegistryClientFacade';
   const content = [
     `工作区里还有另一处正在修改的改动不属于我，涉及 \`${longToken}\`、\`attributeJudge.ts\`、\`useWorkflowModelDict.ts\`。我都没有改动，也没有提交。`,
     '',
     `单个超长 token 独占一段时的极限情况：\`${'a'.repeat(220)}.tsx\``,
+    '',
+    `这一段是十个用顿号连起来的独立服务名：${serviceNames.map((name) => `\`${name}\``).join('、')}。`,
+    '',
+    `这一段里有一个名字比消息列还长：${[...serviceNames.slice(0, 5), longServiceName].map((name) => `\`${name}\``).join('、')}。`,
   ].join('\n');
   return <main className="p-4" data-ui-page-subject>
-    <section data-testid="long-inline"><MarkdownRenderer content={content} workingDir="" allowPrivilegedLinks={false} /></section>
+    <section data-testid="long-inline"><AssistantMessage
+      pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
+      content={content} workingDir="" currentSessionId="fixture-bidi"
+      messageClientId="long-inline-code" agentKind="cc" /></section>
   </main>;
 }
 

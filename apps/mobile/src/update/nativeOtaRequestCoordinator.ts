@@ -28,11 +28,6 @@ function withTimeout<T>(promise: Promise<T>, milliseconds: number): Promise<T> {
   });
 }
 
-/**
- * The JS queue owns scheduling only. The native write-ahead journal owns header
- * restoration, downloaded candidates, successful launches and cross-process
- * recovery. A timeout does not cancel an Expo request or release this queue.
- */
 export function createNativeOtaRequestCoordinator(bridge: NativeOtaBridge, client: OtaRequestClient) {
   let queue: Promise<void> = Promise.resolve();
 
@@ -43,8 +38,6 @@ export function createNativeOtaRequestCoordinator(bridge: NativeOtaBridge, clien
         if (capability.version !== 1 || !capability.available ||
           !options.runtimeVersion || capability.runtimeVersion !== options.runtimeVersion ||
           !capability.updateUrl.startsWith('https://')) {
-          // Do not fall back to the legacy full override API on an incompatible
-          // or unavailable native adapter: anti-bricking intentionally forbids it.
           throw new Error('native-ota-contract-unavailable');
         }
         const token = bridge.cindyBeginSelfHostOtaRequest(options.channel);
@@ -77,8 +70,6 @@ export function createNativeOtaRequestCoordinator(bridge: NativeOtaBridge, clien
           },
           reloadAsync: async () => {
             await Promise.allSettled(requests);
-            // A React reload destroys this queue too. Close the request before
-            // reloading; the native candidate receipt remains until CONTENT_APPEARED.
             finish();
             await client.reloadAsync();
           },
@@ -90,8 +81,6 @@ export function createNativeOtaRequestCoordinator(bridge: NativeOtaBridge, clien
         });
         return { result, drained };
       });
-      // An ordinary completed request reports restoration errors to its caller.
-      // A timed-out request can fail open while native completion still drains.
       const result = transaction.then(async ({ result, drained }) => {
         const value = await result;
         await drained;

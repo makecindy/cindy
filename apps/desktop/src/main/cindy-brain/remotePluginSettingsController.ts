@@ -1,12 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import {
   BrowserWindow,
-  dialog,
   session,
   shell,
-  type MessageBoxOptions,
   type WebContents,
 } from 'electron';
+import { confirmInWindow } from '../mainConfirmation.js';
 import {
   PLUGIN_OAUTH_CHANNEL,
   PLUGIN_SETTINGS_ACTION,
@@ -160,7 +159,6 @@ export async function answerRemotePluginSettingsModelPicker(host: WebContents, r
   return view.answerModelPicker(parsed.command.requestId, parsed.command.route);
 }
 
-/** Main owns the encrypted exchange and the isolated page session. No values enter the app Renderer. */
 export async function openRemotePluginSettings(
   host: WebContents,
   deps: LocalOauthDeps,
@@ -211,7 +209,6 @@ export async function openRemotePluginSettings(
     try {
       host.send(REMOTE_PLUGIN_SETTINGS_STATUS, value, getSafeDataOwnerPushStamp());
     } catch {
-      // The app renderer may be exiting. Reporting must not stop lease cleanup.
     }
   };
   const origin = 'cindy-ghost://' + doc.manifestId;
@@ -246,8 +243,6 @@ export async function openRemotePluginSettings(
   };
   const send = async (command: PluginSettingsCommand) => {
     assertCurrent();
-    // Reserve before sending; leave room under the Host's 1024-message limit.
-    // A lost response must never cause a submitted command to be replayed.
     while (!exchange || Date.now() - renewedAt > 240_000 || sent >= 1000) {
       renew ??= connect().finally(() => {
         renew = undefined;
@@ -281,33 +276,23 @@ export async function openRemotePluginSettings(
     modelPickers.delete(requestId);
     if (!host.isDestroyed()) host.send('ghosts:model-picker:dismissed', { requestId }, getSafeDataOwnerPushStamp());
   };
-  const prompt = (options: MessageBoxOptions) => {
-    assertCurrent();
-    const parent = BrowserWindow.fromWebContents(host);
-    if (!parent || parent.isDestroyed()) throw unavailable();
-    return dialog.showMessageBox(parent, options);
-  };
   const confirm = async (value: PluginPagePoll['confirms'][number]) => {
     if (confirmations.has(value.id)) return;
     confirmations.add(value.id);
     if (confirmations.size > 256) confirmations.delete(confirmations.values().next().value!);
     try {
       assertCurrent();
-      const { response } = await prompt({
-        type: 'question',
+      const parent = BrowserWindow.fromWebContents(host);
+      if (!parent || parent.isDestroyed()) throw unavailable();
+      const accepted = await confirmInWindow(parent, {
+        title: value.title ?? value.body,
         message: value.body,
-        title: value.title,
-        buttons: [
-          value.confirmText ?? t('settings.ghosts.connections.confirmAllow'),
-          value.cancelText ?? t('settings.ghosts.connections.confirmCancel'),
-        ],
-        defaultId: 1,
-        cancelId: 1,
+        confirmText: value.confirmText ?? t('settings.ghosts.connections.confirmAllow'),
+        cancelText: value.cancelText ?? t('settings.ghosts.connections.confirmCancel'),
       });
       assertCurrent();
-      await send({ kind: 'confirm', requestId: value.id, accepted: response === 0 });
+      await send({ kind: 'confirm', requestId: value.id, accepted });
     } catch {
-      /* A closed lease cannot approve a pending mutation. */
     }
   };
   const poll = async (after: number) => {
@@ -355,7 +340,6 @@ export async function openRemotePluginSettings(
           ...action,
         });
       } catch {
-        /* The original endpoint supplies the result, including cancellation. */
       }
       assertCurrent();
       return (await send({
@@ -511,7 +495,6 @@ export async function openRemotePluginSettings(
     },
     close: () => {
       if (closed) return;
-      // Best-effort with the existing key. Starting a renewal here would outlive the local view.
       void exchange?.({ op: 'settings', id: doc.pageId, command: { kind: 'close' } }).catch(() => {});
       closed = true;
       for (const requestId of [...modelPickers]) dismissModelPicker(requestId);
@@ -545,18 +528,17 @@ export async function openRemotePluginSettings(
           event.preventDefault();
           if (['https:', 'http:'].includes(target.protocol))
             void (async () => {
-              const answer = await prompt({
-                type: 'question',
+              assertCurrent();
+              const parent = BrowserWindow.fromWebContents(host);
+              if (!parent || parent.isDestroyed()) throw unavailable();
+              const accepted = await confirmInWindow(parent, {
+                title: t('ghostPanel.externalLinkConfirm.title'),
                 message: url,
-                buttons: [
-                  t('settings.ghosts.connections.confirmAllow'),
-                  t('settings.ghosts.connections.confirmCancel'),
-                ],
-                defaultId: 1,
-                cancelId: 1,
+                confirmText: t('settings.ghosts.connections.confirmAllow'),
+                cancelText: t('settings.ghosts.connections.confirmCancel'),
               });
               assertCurrent();
-              if (answer.response === 0) await shell.openExternal(url);
+              if (accepted) await shell.openExternal(url);
             })().catch(() => {});
         } catch {
           event.preventDefault();

@@ -3,6 +3,7 @@ import { getHostBrowserBackendStore } from '../browser-backend-settings-store.de
 import { nativeWorkspaceProviderSettings } from './additionalWorkspaceProviders.js';
 import { commitHostBrowserBackendKind } from '../mcp-integrations/browser.desktop.js';
 import type { OverrideSettingsCommitOptions } from '../maker-host/override-settings-file.js';
+import { isBrowserBackendKind } from '../../shared/browserBackend.js';
 import type { SettingsEditableValue } from '../../shared/settingsEditableCatalog.js';
 import { HostSettingsError } from './operations.js';
 import { BUILTIN_THEME_FAMILIES } from '../../shared/themeFamilies.js';
@@ -16,7 +17,6 @@ import { wecomGroupNotificationService } from '../wecomGroupNotification.js';
 import { nativeWorkspaceSettings } from './additionalWorkspaces.js';
 
 type Values = Record<string, SettingsEditableValue>;
-/** Assembly of native lifecycle services; no new renderer or remote invoke surface. */
 export const nativeSettingsOperations = {
   imWorkspaceProviders: nativeWorkspaceProviderSettings,
   workspaceTools: nativeProjectToolSettings,
@@ -46,7 +46,7 @@ export const nativeSettingsOperations = {
     assertCurrent();
     try {
       const kind = change.clear.includes('kind') ? 'external' : change.set.kind;
-      if (kind !== 'external' && kind !== 'rsb-webview') throw new HostSettingsError('INVALID_PARAMS');
+      if (!isBrowserBackendKind(kind)) throw new HostSettingsError('INVALID_PARAMS');
       await commitHostBrowserBackendKind(kind, async () => {
         receipt = await store.commitAtomic(change as never, { ...options, assertCurrent });
       });
@@ -54,8 +54,6 @@ export const nativeSettingsOperations = {
       options.assertCurrent?.();
       return { ...receipt, applicationFailed: false };
     } catch (error) {
-      // The receipt is produced at persistence. Later runtime failures must never
-      // invite the caller to retry a write that already happened.
       if (receipt) return { ...receipt, applicationFailed: true };
       throw error;
     }

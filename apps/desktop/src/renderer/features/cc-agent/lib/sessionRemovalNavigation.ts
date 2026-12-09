@@ -1,6 +1,5 @@
 import { matchPath } from 'react-router-dom';
 
-/** Read HashRouter's current URL at navigation time, even if the initiating view unmounted. */
 export function isSessionRemovalRouteCurrent(sessionId: string): boolean {
   const pathname = window.location.hash.slice(1).split(/[?#]/, 1)[0];
   return [
@@ -15,7 +14,6 @@ export function isSessionRemovalRouteCurrent(sessionId: string): boolean {
 const SESSION_ROW = '[data-sidebar-session-row="true"][data-session-id]';
 
 function visibleSidebarRows(root: Document | Element, selector: string): HTMLElement[] {
-  // Shared ancestors are checked once per scan. Visibility can change between scans.
   const styleVisibility = new Map<HTMLElement, boolean>();
   const coveringAncestors = findSearchOverlayCoveringAncestors(root);
   return Array.from(root.querySelectorAll<HTMLElement>(selector))
@@ -31,15 +29,13 @@ export function getVisibleSidebarSessionIds(root?: Document | Element | null): s
   return [...ids];
 }
 
-type InboxTarget = { sessionId: string } | { route: string };
+type InboxTarget = { sessionId: string };
 
-/** The pending section renders both row kinds in display order, including during a hover freeze. */
 export function getVisibleInboxTargets(section: Element): Map<string, InboxTarget> {
   const targets = new Map<string, InboxTarget>();
-  for (const row of visibleSidebarRows(section, `${SESSION_ROW}, [data-teammate-inbox-route]`)) {
-    const { sessionId, teammateInboxRoute } = row.dataset;
-    if (teammateInboxRoute) targets.set(`teammate:${teammateInboxRoute}`, { route: teammateInboxRoute });
-    else if (sessionId) targets.set(`session:${sessionId}`, { sessionId });
+  for (const row of visibleSidebarRows(section, SESSION_ROW)) {
+    const { sessionId } = row.dataset;
+    if (sessionId) targets.set(`session:${sessionId}`, { sessionId });
   }
   return targets;
 }
@@ -108,7 +104,6 @@ function hasVisibleStyleChain(node: HTMLElement, cache: Map<HTMLElement, boolean
   return visible;
 }
 
-/** Sidebar search sits on top of the real list without hiding it. */
 function isCoveredBySearchOverlay(
   node: HTMLElement,
   coveringAncestors: readonly Element[],

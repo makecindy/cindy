@@ -1,18 +1,10 @@
-/**
- * 新建会话乐观管线(newSessionCreation)状态机测试:
- *  - start 同步段:合成会话行(pendingLocalCreation)+ 乐观排队气泡即时入 store;
- *  - createSession 收到预生成 id;瞬态失败 probe-before-retry(回执丢失不重复建会话);
- *    确定性失败不盲重、直接 create-failed;
- *  - enqueue 失败的分辨:队列 / 消息含 clientId → 按成功收敛;确认未应用 →
- *    enqueue-failed(乐观气泡摘除,草稿留给会话页回填);
- *  - retry(同 id 幂等)与 dismiss(返回编辑)收口。
- */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import type { RemoteSerializedAttachment } from '@/session/types';
-import { createDurableOutbox, type DurableOutboxRecord } from '@/session/durableOutbox';
+import { createDurableOutbox, isDurableCreationDraft, isInterruptedCreationDraft, needsHostCreation, type DurableOutboxRecord } from '@/session/durableOutbox';
 import { buildOutboxItem } from '@/session/sessionOutbox';
 import { createOutboxMessageLeases, outboxNeedsReconciliation, outboxSessionIsHidden } from '@/session/mobileOutboxSessionAdapter';
+import { newSessionAttachment } from './fixtures/newSession';
 
 const recoveryStorage = vi.hoisted(() => new Map<string, string>());
 const persistCancelledDraft = vi.hoisted(() => vi.fn(async () => {}));
@@ -26,6 +18,7 @@ vi.mock('@/session/mobileDurableOutbox', () => ({
 }));
 import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { setMobileDebugSink } from '@/debug/mobileDebugLog';
+import { i18n } from '@/i18n';
 import { returnNewSessionToEdit } from '@/session/returnNewSessionToEdit';
 const recoveryAsyncStorage = vi.hoisted(() => ({
   getItem: vi.fn(async (key: string) => recoveryStorage.get(key) ?? null),
@@ -41,25 +34,27 @@ vi.mock('@react-native-async-storage/async-storage', () => ({
   default: recoveryAsyncStorage,
 }));
 
-// expo-crypto 是原生模块(createUuid 的 CSPRNG 兜底;node 环境有 crypto.randomUUID
-// 不会走到),node 下 import 副作用不可控,mock 掉。
 vi.mock('expo-crypto', () => ({
   getRandomBytes: (n: number) => new Uint8Array(n).fill(7),
 }));
 import {
   completeNewSessionDurableEdit,
   findNewSessionEditDraft,
+  findFailedCreationForEditor,
   appendNewSessionEditComposer,
   dismissNewSessionCreation,
   dismissRecoveredPrecreatedSession,
   drainStashedNewSessionDraft,
   getNewSessionCreationTask,
+  cancelPendingAttachmentCreation,
+  hasPendingHostDialogueCreation,
   prepareNewSessionCreationForEdit,
   retryNewSessionCreation,
   restoreNewSessionDurableEdit,
   shouldBlockSessionSync,
   stashNewSessionDraftForEdit,
   startNewSessionCreation,
+  subscribeNewSessionCreationTasks,
   withNewSessionCreationRemoval,
   type NewSessionCreationParams,
 } from '@/session/newSessionCreation';
@@ -84,8 +79,6 @@ const DRAFT: NewSessionDraft = {
   firstMessage: 'hello world',
 };
 
-// Exercise the production lease manager with the real session store, including
-// hydration, cancellation cleanup and message-work lease release.
 function outboxLeaseHarness(initial: DurableOutboxRecord[]) {
   let records = initial;
   const visible = new Set<string>();
@@ -162,22 +155,141 @@ function makeParams(sessionId: string, maker: MakerMock, patch: Partial<NewSessi
       openLink: vi.fn(async () => undefined),
       subscribe: vi.fn(async () => undefined),
     },
-    // 退避 / enqueue 分辨轮询的 sleep 注入为立即返回,测试不真等。
     sleep: async () => undefined,
     ...patch,
   };
 }
 
 async function flushPipeline(): Promise<void> {
-  // 管线全程无真实网络且 sleep 已注入为立即返回,靠让出事件循环多个宏任务收敛
-  //(enqueue 分辨轮询最多 4 轮 × 每轮 2 个远程查询)。setImmediate 不受
-  // Windows 约 15ms 的 setTimeout(0) 粒度影响；8 轮覆盖管线所有异步边界。
   for (let i = 0; i < 8; i += 1) {
     await new Promise<void>((resolve) => setImmediate(resolve));
   }
 }
 
 describe('newSessionCreation pipeline', () => {
+  it.each(['complete', 'retry', 'leave', 'account', 'target'] as const)(
+    'owns the visible first attachment through %s', async outcome => {
+      const maker = makeMaker();
+      const sessionId = `upload-${outcome}`;
+      const params = makeParams(sessionId, maker, { firstMessageClientId: 'first-photo' });
+      let activeTarget = true;
+      params.isCurrentOwner = () => activeTarget;
+      let finish!: () => void;
+      const gate = new Promise<void>(resolve => { finish = resolve; });
+      const preview = buildOutboxItem({ sessionId, clientId: 'first-photo', text: DRAFT.firstMessage,
+        readyAttachments: [], permissionModeAtSend: 'ask',
+        claimedUploads: [{ localId: 'photo', kind: 'image', previewUri: 'file:///picker.jpg', failed: false }] });
+      const photo = newSessionAttachment({ name: 'picker.jpg', path: 'cindy-peer-attach://retained-photo', mimeType: 'image/jpeg' });
+      let attempts = 0;
+      const entry = { preview, createRequest: { written: false, cancelled: false }, releaseEditor: vi.fn(), prepare: async () => {
+        await gate;
+        if (++attempts === 1 && outcome === 'retry') throw new Error('upload interrupted');
+        return { ...params, attachments: [photo] };
+      } };
+      startNewSessionCreation({ ...params, attachmentEntry: entry });
+      expect(getNewSessionCreationTask(sessionId)).toMatchObject({ status: 'running',
+        attachmentPreview: { text: DRAFT.firstMessage, slotMeta: [{ previewUri: 'file:///picker.jpg' }] } });
+      expect(maker.createSession).not.toHaveBeenCalled();
+      if (outcome === 'leave') cancelPendingAttachmentCreation(sessionId, params.deviceId);
+      if (outcome === 'account') setMobileAuthOwner('another-account');
+      if (outcome === 'target') activeTarget = false;
+      finish();
+      await flushPipeline();
+      if (outcome === 'retry') {
+        expect(getNewSessionCreationTask(sessionId)?.error).toBe('upload interrupted');
+        retryNewSessionCreation(sessionId);
+        retryNewSessionCreation(sessionId);
+        await flushPipeline();
+      }
+      const delivered = outcome === 'complete' || outcome === 'retry';
+      expect(maker.createSession).toHaveBeenCalledTimes(delivered ? 1 : 0);
+      expect(maker.input.enqueue).toHaveBeenCalledTimes(delivered ? 1 : 0);
+      if (delivered) {
+        const message = maker.input.enqueue.mock.calls[0]![1];
+        expect(message).toMatchObject({ clientId: 'first-photo', files: [photo] });
+        expect(JSON.parse(message.persistedContent)).toMatchObject({ images: [{ url: photo.path, originalName: photo.name }] });
+      }
+    });
+
+  it.each(['queued', 'written-missing', 'written-accepted'] as const)(
+    'reconciles a create after the user leaves while it is %s', async outcome => {
+      const sessionId = `leave-${outcome}`;
+      const createRequest = { written: outcome !== 'queued', cancelled: false };
+      let loseReply!: (error: Error) => void;
+      const pendingCreate = new Promise<never>((_, reject) => { loseReply = reject; });
+      const maker = makeMaker({ createSession: vi.fn(() => pendingCreate) });
+      if (outcome === 'written-accepted') maker.getSession.mockResolvedValue({ id: sessionId, workingDir: '/repo' });
+      const params = makeParams(sessionId, maker, { firstMessageClientId: 'first-photo' });
+      startNewSessionCreation({ ...params, attachmentEntry: {
+        preview: recoveryOutboxRecord(sessionId).item, createRequest, releaseEditor: vi.fn(), prepare: async () => params,
+      } });
+      await flushPipeline();
+      expect(maker.createSession).toHaveBeenCalledTimes(1);
+      cancelPendingAttachmentCreation(sessionId, params.deviceId);
+      expect(createRequest.cancelled).toBe(true);
+      loseReply(new Error('INVOKE_TIMEOUT'));
+      await flushPipeline();
+      expect(maker.createSession).toHaveBeenCalledTimes(1);
+      expect(maker.input.enqueue).toHaveBeenCalledTimes(outcome === 'written-accepted' ? 1 : 0);
+      expect(getNewSessionCreationTask(sessionId)).toBeNull();
+    });
+
+  it('publishes creation progress to the screen and completion to the outbox', async () => {
+    const params = makeParams('wake-first', makeMaker());
+    params.transport.handoffFirstMessage = async () => {};
+    const screen: string[] = [];
+    const delivery: string[] = [];
+    const phase = () => getNewSessionCreationTask(params.sessionId)?.phase ?? 'finished';
+    const offScreen = subscribeNewSessionCreationTasks(() => screen.push(phase()));
+    const offDelivery = subscribeNewSessionCreationTasks(() => delivery.push(phase()), 'delivery');
+    try {
+      startNewSessionCreation(params);
+      await flushPipeline();
+      expect(screen).toEqual(['connecting', 'checkingModel', 'creating', 'sending', 'finished']);
+      expect(delivery).toEqual(['connecting', 'finished']);
+    } finally {
+      offScreen();
+      offDelivery();
+    }
+  });
+
+  it('releases a submitted dialogue for delivery after a transient creation failure', async () => {
+    const record = recoveryOutboxRecord('pending-dialogue');
+    record.state = 'queued';
+    record.creation = { ...record.creation!, draft: { ...DRAFT, workspaceKind: 'dialogue' }, needsHostCreation: true };
+    editOutbox.records.mockReturnValue([record]);
+    try {
+      const endBackgroundDelivery = vi.fn();
+      const maker = makeMaker({ createSession: vi.fn(async () => { throw new Error('[NOT_CONNECTED] offline'); }) });
+      const params = makeParams(record.item.sessionId, maker, {
+        firstMessageClientId: record.item.clientId,
+        endBackgroundDelivery,
+      });
+      params.transport.handoffFirstMessage = vi.fn();
+      startNewSessionCreation(params);
+      await flushPipeline();
+      expect(maker.createSession).toHaveBeenCalled();
+      expect(getNewSessionCreationTask(record.item.sessionId)).toBeNull();
+      expect(endBackgroundDelivery).not.toHaveBeenCalled();
+      expect(shouldBlockSessionSync(record.item.sessionId, record.deviceId)).toBe(true);
+      expect(hasPendingHostDialogueCreation(record.item.sessionId, record.deviceId)).toBe(true);
+      expect(hasPendingHostDialogueCreation(record.item.sessionId, 'other-device')).toBe(false);
+      expect(hasPendingHostDialogueCreation(record.item.sessionId, '')).toBe(false);
+      expect(editOutbox.update).not.toHaveBeenCalledWith(record, expect.objectContaining({ state: 'failed' }));
+      editOutbox.records.mockReturnValue([{ ...record, state: 'failed', error: 'unauthenticated' }]);
+      expect(shouldBlockSessionSync(record.item.sessionId, record.deviceId)).toBe(true);
+      expect(hasPendingHostDialogueCreation(record.item.sessionId, record.deviceId)).toBe(true);
+      editOutbox.records.mockReturnValue([{
+        ...record, state: 'failed',
+        creation: { ...record.creation!, needsHostCreation: undefined, hostCreated: true },
+      }]);
+      expect(shouldBlockSessionSync(record.item.sessionId, record.deviceId)).toBe(false);
+      expect(hasPendingHostDialogueCreation(record.item.sessionId, record.deviceId)).toBe(false);
+    } finally {
+      editOutbox.records.mockReturnValue([]);
+    }
+  });
+
   it('carries unsent composer text and files through legacy memory recovery', async () => {
     const maker = makeMaker({ createSession: vi.fn(async () => { throw new Error('[MODEL_UNAVAILABLE] unavailable'); }) });
     startNewSessionCreation(makeParams('s1', maker));
@@ -214,12 +326,8 @@ describe('newSessionCreation pipeline', () => {
     expect(remove).not.toHaveBeenCalled();
   });
 
-  // 测试价值：经 startNewSessionCreation 跑真实管线，断言写进本机诊断的分段计时。用户反馈
-  // 「手机新任务点发送后二三十秒才发出去」(2026-11-25)时，本机没有任何分段证据能区分建链、
-  // 查模型、电脑建会话和交出首条消息；耗时必须落在对应阶段、失败时停在失败处，且不带正文。
   it.each([
     ['handed-off', undefined, { link: 1_000, modelCheck: 2_000, create: 5_000, handoff: 200 }, 0],
-    // 失败那一步没有走到下一个计时点：卡在 create 的 5 秒留在 restMs，不会被算进别的阶段。
     ['create-failed', '[MODEL_UNAVAILABLE] unavailable', { link: 1_000, modelCheck: 2_000 }, 5_000],
   ] as const)('records per-stage creation timing (%s)', async (outcome, createError, stages, restMs) => {
     let clock = 50_000;
@@ -271,7 +379,6 @@ describe('newSessionCreation pipeline', () => {
     recoveryStorage.clear();
     recoveryTesting.resetVolatileLedgers();
     remoteSessionStore.clear();
-    // 清残留 task(上个用例失败态)。
     for (const id of [
       's1',
       's2',
@@ -389,7 +496,6 @@ describe('newSessionCreation pipeline', () => {
       expect(remoteSessionStore.getSessions().some(row => row.id === 's1')).toBe(true);
       remoteSessionStore.clear();
     }
-    // If the editor is lost in another restart before submitting, the saved draft is reachable again.
     setMobileAuthOwner(null);
     setMobileAuthOwner('owner-a');
     const secondRestart = createDurableOutbox(storage);
@@ -559,7 +665,6 @@ describe('newSessionCreation pipeline', () => {
     expect(editOutbox.update).toHaveBeenCalledWith(record, expect.objectContaining({ suspended: true, state: 'failed' }));
     expect(getNewSessionCreationTask('s1')?.status).toBe('create-failed');
     current = false;
-    // A fresh page has no local busy flag: the task itself must exclude both actions.
     expect(getNewSessionCreationTask('s1')?.returningToEdit).toBe(true);
     const createCalls = maker.createSession.mock.calls.length;
     retryNewSessionCreation('s1');
@@ -732,12 +837,13 @@ describe('newSessionCreation pipeline', () => {
 
   it('start 同步段即入 store:合成行带 pendingLocalCreation,首条消息以排队气泡上屏', () => {
     const maker = makeMaker({
-      // 挂起 createSession,锁定同步段状态。
       createSession: vi.fn(() => new Promise(() => undefined)),
     });
     startNewSessionCreation(makeParams('s1', maker));
     const row = remoteSessionStore.getSessions().find((s) => s.id === 's1');
     expect(row?.pendingLocalCreation).toBe(true);
+    expect(row?.creationPreviewOnly).toBe(true);
+    expect(remoteSessionStore.getHomeSessions().some(s => s.id === 's1')).toBe(false);
     expect(row?.workingDir).toBe('/repo');
     expect(row?.title).toBe('hello world');
     const projection = remoteSessionStore.getInputProjection('s1');
@@ -760,12 +866,11 @@ describe('newSessionCreation pipeline', () => {
     );
     expect(getNewSessionCreationTask('s2')).toBeNull();
     expect(shouldBlockSessionSync('s2')).toBe(false);
-    // fresh getSession 失败(makeMaker 默认抛 NOT_FOUND)时权威覆盖没发生,管线
-    // 收口前必须主动清 pendingLocalCreation 禁发标(codex P2)。
-    expect(remoteSessionStore.getSessions().find((s) => s.id === 's2')?.pendingLocalCreation).toBe(false);
-    // 没拿到权威行时乐观行仍须标明是普通任务,任务入口才不会在管线收口后切成「正在读取任务」。
+    const confirmed = remoteSessionStore.getSessions().find((s) => s.id === 's2');
+    expect(confirmed?.pendingLocalCreation).toBe(false);
+    expect(confirmed?.creationPreviewOnly).not.toBe(true);
+    expect(remoteSessionStore.getHomeSessions().some(s => s.id === 's2')).toBe(true);
     expect(remoteSessionStore.getSessions().find((s) => s.id === 's2')?.source).toBeNull();
-    // 入队成功只解禁,标题预览要等到权威标题离开哨兵才让位。
     remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [
       sessionFromCreateResult({ sessionId: 's2' }, { ...DRAFT, firstMessage: '' }),
     ]);
@@ -774,6 +879,24 @@ describe('newSessionCreation pipeline', () => {
       { ...sessionFromCreateResult({ sessionId: 's2' }, DRAFT), title: '登录失败排查' },
     ]);
     expect(remoteSessionStore.getSessions().find((s) => s.id === 's2')?.title).toBe('登录失败排查');
+  });
+
+  it('首条消息只在听写草稿上带 voiceDictation,打字首条消息的入队数据保持原样', async () => {
+    const typedMaker = makeMaker();
+    startNewSessionCreation(makeParams('s-typed', typedMaker));
+    await flushPipeline();
+    const dictatedMaker = makeMaker();
+    startNewSessionCreation(makeParams('s-voice', dictatedMaker, { draft: { ...DRAFT, voiceDictation: true } }));
+    const optimistic = remoteSessionStore.getInputProjection('s-voice').pendingQueue[0];
+    expect(optimistic?.voiceDictation).toBe(true);
+    await flushPipeline();
+
+    const typed = typedMaker.input.enqueue.mock.calls[0]![1] as Record<string, unknown>;
+    const dictated = dictatedMaker.input.enqueue.mock.calls[0]![1] as Record<string, unknown>;
+    expect('voiceDictation' in typed).toBe(false);
+    expect(dictated.voiceDictation).toBe(true);
+    expect(dictated.persistedContent).toBe(typed.persistedContent);
+    expect(JSON.stringify(dictated.chatMessage)).not.toContain('voiceDictation');
   });
 
   it('首条消息 enqueue 前应用手机控制端准备的可信引用快照', async () => {
@@ -787,16 +910,17 @@ describe('newSessionCreation pipeline', () => {
       ...item,
       trustedSessionReferenceContexts: [{
         sessionId: 'source',
+        messageClientId: 'anchor-1',
         source: 'device-link' as const,
         deviceId: 'dev-source',
         messages: [{ role: 'user' as const, content: 'trusted source' }],
-        range: 'recent' as const,
+        range: 'around-anchor' as const,
         messageCount: 1,
         truncated: false,
       }],
     }));
     startNewSessionCreation(makeParams('s12', maker, {
-      draft: { ...DRAFT, firstMessage: 'review cindy://session/source' },
+      draft: { ...DRAFT, firstMessage: 'review cindy://session/source?message=anchor-1' },
       transport: {
         maker: maker as unknown as MobileMakerTransport,
         openLink: vi.fn(async () => undefined),
@@ -806,21 +930,22 @@ describe('newSessionCreation pipeline', () => {
     }));
 
     expect(remoteSessionStore.getInputProjection('s12').pendingQueue[0]?.sessionRefs)
-      .toEqual([{ sessionId: 'source', deviceId: 'dev-source' }]);
+      .toEqual([{ sessionId: 'source', messageClientId: 'anchor-1', deviceId: 'dev-source' }]);
     remoteSessionStore.setDeviceSessions('dev-source', 'Source Mac', []);
 
     await flushPipeline();
 
     expect(prepareQueuedMessage).toHaveBeenCalledTimes(1);
     expect(prepareQueuedMessage).toHaveBeenCalledWith(expect.objectContaining({
-      sessionRefs: [{ sessionId: 'source', deviceId: 'dev-source' }],
+      sessionRefs: [{ sessionId: 'source', messageClientId: 'anchor-1', deviceId: 'dev-source' }],
     }));
     expect(maker.input.enqueue).toHaveBeenCalledWith(
       's12',
       expect.objectContaining({
-        sessionRefs: [{ sessionId: 'source', deviceId: 'dev-source' }],
+        sessionRefs: [{ sessionId: 'source', messageClientId: 'anchor-1', deviceId: 'dev-source' }],
         trustedSessionReferenceContexts: [expect.objectContaining({
           sessionId: 'source',
+          messageClientId: 'anchor-1',
           deviceId: 'dev-source',
         })],
       }),
@@ -832,7 +957,6 @@ describe('newSessionCreation pipeline', () => {
     const maker = makeMaker({
       getSession: vi.fn(async () => ({ id: 's10', status: 'active' })),
     });
-    // enqueue 永久挂起:锁定「getSession 已成功、首条消息还没入队」的窗口。
     maker.input.enqueue.mockImplementation(() => new Promise(() => undefined));
     startNewSessionCreation(makeParams('s10', maker));
     await flushPipeline();
@@ -843,7 +967,6 @@ describe('newSessionCreation pipeline', () => {
   it('dialogue 会话 getSession 失败时,queued.createOpts.workingDir 用 createSession 返回的分配目录兜底', async () => {
     const maker = makeMaker({
       createSession: vi.fn(async (opts: { id?: string }) => ({ sessionId: opts.id, workDir: '/allocated/dialogue-dir' })),
-      // getSession 恒失败:走 synthesizeSession fallback(dialogue 草稿 workingDir 为空)。
     });
     startNewSessionCreation(makeParams('s11', maker, {
       draft: { ...DRAFT, workspaceKind: 'dialogue', workingDir: '' },
@@ -861,10 +984,6 @@ describe('newSessionCreation pipeline', () => {
   });
 
   it('started 写盘后二次重验修正草稿 + getSession 失败 → 乐观行回写修正版(codex P1)', async () => {
-    // 首次 auth 刷新 fail-open(fresh:null → 管线内 draftPatch 保持 null),但
-    // started 写盘后二次重验拿到 fresh 并修正 (model, providerId);getSession
-    // 失败走合成 fallback——若乐观行回写只认 draftPatch,此处会跳过,UI/后续
-    // 发送仍用已删除来源;排队 lazy-create 材料与乐观行同源,必须一并修正。
     let authCalls = 0;
     const maker = makeMaker();
     startNewSessionCreation(makeParams('s21', maker, {
@@ -890,7 +1009,6 @@ describe('newSessionCreation pipeline', () => {
     }));
     await flushPipeline();
     expect(authCalls).toBe(2);
-    // 乐观行回写修正版(不修则 UI 显示 provider-a)
     const row = remoteSessionStore.getSessions().find((s) => s.id === 's21');
     expect(maker.createSession).toHaveBeenCalledWith(expect.objectContaining({
       workingDir: '/repo/.cindy-worktrees/auto-one', projectDir: '/repo',
@@ -898,7 +1016,6 @@ describe('newSessionCreation pipeline', () => {
     expect(row?.projectDir).toBe('/repo');
     expect(row?.providerId).toBe('provider-b');
     expect(row?.model).toBe('model-b');
-    // 排队 lazy-create 材料与乐观行同源
     expect(maker.input.enqueue).toHaveBeenCalledWith(
       's21',
       expect.objectContaining({
@@ -908,12 +1025,28 @@ describe('newSessionCreation pipeline', () => {
     );
   });
 
+  it.each([
+    ['The plugin is stopping or updating; try again after it is enabled', 'session.new.createRejectedResend'],
+    ['[NOT_CONNECTED] offline', 'session.new.worktreeCleanupPending'],
+  ] as const)('points a managed-worktree create failure at the step that helps (%s)', async (message, hintKey) => {
+    const maker = makeMaker({ createSession: vi.fn(async () => { throw new Error(message); }) });
+    startNewSessionCreation(makeParams('s23', maker, {
+      draft: { ...DRAFT, workingDir: '/repo/.cindy-worktrees/auto-three' },
+      precreatedWorktree: {
+        path: '/repo/.cindy-worktrees/auto-three',
+        recoveryKey: 'recovery-key-3333333333',
+        originalWorkingDir: '/repo',
+      },
+      precreatedWorktreeAccountId: 'owner-a',
+    }));
+    await flushPipeline();
+    const task = getNewSessionCreationTask('s23');
+    expect(task?.status).toBe('create-failed');
+    expect(task?.error).toContain(i18n.t(hintKey));
+    expect(maker.createSession).toHaveBeenCalledOnce();
+  });
+
   it('started 写盘后二次鉴权中止:账本降回 precreated,任务可返回编辑(codex P2)', async () => {
-    // 首次鉴权通过、precreated 账本写成 session-create-started 后,二次鉴权发现
-    // 来源全断开——createSession 尚未调用,必须先把账本降回 precreated 再失败:
-    // 否则 precreatedWorktreeSessionCreateStarted=true 会让 retry 拒绝重试、
-    // prepareForEdit 拒绝返回编辑、recovery 不回收未认领的 started 记录,
-    // 用户被困失败页且 worktree 无法自动回收(codex review P2 补强)。
     const precreated = {
       sessionId: 's22',
       deviceId: 'dev-1',
@@ -927,22 +1060,17 @@ describe('newSessionCreation pipeline', () => {
       draft: { ...DRAFT, workingDir: precreated.path },
       precreatedWorktree: precreated,
       precreatedWorktreeAccountId: 'owner-a',
-      // 第 1 次 = 管线内鉴权(persist 之前):通过,fresh fail-open;
-      // 第 2 次 = started 写盘后二次鉴权(persist 之后):来源全断开 → 中止,
-      // 但 createSession 尚未调用,必须先降级账本。
       confirmUnauthenticated: async () => {
         authCalls += 1;
         return authCalls === 1
           ? { unauthenticated: false, fresh: null }
           : { unauthenticated: true, fresh: null };
       },
-      // 二次鉴权分支的开关:revalidateDraftAfterAuth 非空才执行 started 写盘后重验
       revalidateDraftAfterAuth: async () => null,
     }));
     await flushPipeline();
     expect(getNewSessionCreationTask('s22')?.status).toBe('create-failed');
     expect(maker.createSession).not.toHaveBeenCalled();
-    // 账本降回 precreated(recovery 可回收未认领 worktree)
     const pending = await listPendingPrecreatedWorktrees('owner-a');
     expect(pending).toHaveLength(1);
     expect(pending[0]).toMatchObject({
@@ -952,7 +1080,6 @@ describe('newSessionCreation pipeline', () => {
       recoveryKey: 'recovery-key-2222222222',
       phase: 'precreated',
     });
-    // 任务可返回编辑(不再 retain-only 拒绝)——prepare 会 discard + forget
     const prepared = await prepareNewSessionCreationForEdit('s22');
     expect(prepared).not.toBeNull();
     expect(maker.worktree.discardPrecreated).toHaveBeenCalled();
@@ -960,10 +1087,6 @@ describe('newSessionCreation pipeline', () => {
   });
 
   it('started 二次鉴权中止 + 账本降级写盘失败:任务不锁死,可返回编辑(codex P1)', async () => {
-    // 降级(写回 precreated)罕见失败时,resolveStartedDowngradeOrCommit 走 commit
-    // 分支(restoreStarted 把账本写回 started)——第 60 轮无条件抛错会保留
-    // sessionCreateStarted=true → retry 拒绝/prepareForEdit 报 cleanup pending/
-    // recovery 不回收 = 永久锁死(codex review P1)。修复后两种结果都复位任务。
     const rec = await import('@/session/precreatedWorktreeRecovery');
     const original = rec.registerPendingPrecreatedWorktree;
     let precreatedWrites = 0;
@@ -971,8 +1094,6 @@ describe('newSessionCreation pipeline', () => {
       .mockImplementation(async (accountId, record) => {
         if (record.phase === 'precreated') {
           precreatedWrites += 1;
-          // 首次降级写盘失败(commit 分支),中止前重试一次持久降级成功——重试
-          // 必须真正走 original 写盘,否则调用方以为成功但账本未变。
           if (precreatedWrites <= 1) return false;
           return original(accountId, record);
         }
@@ -1003,8 +1124,6 @@ describe('newSessionCreation pipeline', () => {
       await flushPipeline();
       expect(getNewSessionCreationTask('s23')?.status).toBe('create-failed');
       expect(maker.createSession).not.toHaveBeenCalled();
-      // 降级失败 → 中止前重试一次持久降级成功 → 账本回 precreated(recovery 可
-      // 回收未认领 worktree),且任务可返回编辑(codex review P2)
       const pending = await listPendingPrecreatedWorktrees('owner-a');
       expect(pending[0]?.phase).toBe('precreated');
       expect(precreatedWrites).toBeGreaterThanOrEqual(2);
@@ -1024,7 +1143,6 @@ describe('newSessionCreation pipeline', () => {
     await flushPipeline();
     expect(getNewSessionCreationTask('s8')?.status).toBe('create-failed');
     expect(maker.input.enqueue).not.toHaveBeenCalled();
-    // 确定性失败不盲重:createSession 只调一次。
     expect(maker.createSession).toHaveBeenCalledTimes(1);
   });
 
@@ -1033,20 +1151,16 @@ describe('newSessionCreation pipeline', () => {
       createSession: vi.fn(async () => {
         throw new Error('INVOKE_TIMEOUT');
       }),
-      // probe 命中:会话其实已在被控端建成。
       getSession: vi.fn(async () => ({ id: 's3' })),
     });
     startNewSessionCreation(makeParams('s3', maker));
     await flushPipeline();
-    // 首次失败后 probe 即命中,不应再有第二次 createSession。
     expect(maker.createSession).toHaveBeenCalledTimes(1);
     expect(maker.input.enqueue).toHaveBeenCalledTimes(1);
     expect(getNewSessionCreationTask('s3')).toBeNull();
   });
 
   it('最后一次 createSession 瞬态超时但会话已建成 → 终局 probe 命中,按已创建收敛(codex P2)', async () => {
-    // createSession 恒瞬态超时;getSession 前两次 probe(attempt 1/2 前)仍 NOT_FOUND,
-    // 终局 probe(第 3 次)命中——不得误判 create-failed。
     let getSessionCalls = 0;
     const maker = makeMaker({
       createSession: vi.fn(async () => {
@@ -1077,7 +1191,9 @@ describe('newSessionCreation pipeline', () => {
     const task = getNewSessionCreationTask('s4');
     expect(task?.status).toBe('create-failed');
     expect(shouldBlockSessionSync('s4')).toBe(true);
-    // 重试(同 id 幂等):这次放行。
+    expect(remoteSessionStore.getHomeSessions().some(s => s.id === 's4')).toBe(false);
+    expect(findFailedCreationForEditor('dev-1', task?.draft.workingDir)?.sessionId).toBe('s4');
+    expect(findFailedCreationForEditor('other-device')).toBeUndefined();
     maker.createSession.mockImplementation(async (opts: { id?: string }) => ({ sessionId: opts.id }));
     retryNewSessionCreation('s4');
     await flushPipeline();
@@ -1095,10 +1211,8 @@ describe('newSessionCreation pipeline', () => {
     expect(task?.status).toBe('enqueue-failed');
     expect(task?.draft.firstMessage).toBe('hello world');
     expect(remoteSessionStore.getInputProjection('s5').pendingQueue).toHaveLength(0);
-    // 会话已建成:同步不再被挡(会话页可正常拉权威数据)。
     expect(shouldBlockSessionSync('s5')).toBe(false);
-    // 禁发标同步清除:用户要用 composer 重发回填草稿,不能被 pendingLocalCreation
-    // 卡到 load 成功才解禁(codex P2)。
+    expect(remoteSessionStore.getHomeSessions().some(s => s.id === 's5')).toBe(true);
     expect(remoteSessionStore.getSessions().find((s) => s.id === 's5')?.pendingLocalCreation).toBe(false);
     expect(remoteSessionStore.getSessions().find((s) => s.id === 's5')?.title).toBe('New Maker');
   });
@@ -1123,7 +1237,6 @@ describe('newSessionCreation pipeline', () => {
     maker.input.enqueue.mockImplementation(async () => {
       throw new Error('INVOKE_TIMEOUT');
     });
-    // 首轮分辨:队列空 + 消息列表空(drain 窗口);第二轮起消息 row 已落库回流。
     let listCalls = 0;
     startNewSessionCreation(makeParams('s7', maker));
     const clientId = getNewSessionCreationTask('s7')?.firstMessageClientId;
@@ -1132,7 +1245,6 @@ describe('newSessionCreation pipeline', () => {
       return listCalls >= 2 ? [{ clientId }] : [];
     });
     await flushPipeline();
-    // 第一轮 false 不足以判死(需连续两次确认),第二轮观测到已应用 → 成功收敛。
     expect(getNewSessionCreationTask('s7')).toBeNull();
     expect(remoteSessionStore.getInputProjection('s7')).toBeDefined();
   });
@@ -1144,7 +1256,6 @@ describe('newSessionCreation pipeline', () => {
     startNewSessionCreation(makeParams('s1', maker));
     dismissNewSessionCreation('s1', { removeSyntheticRow: true });
     expect(getNewSessionCreationTask('s1')).toBeNull();
-    // store 对 status:'deleted' 的 patch 是直接把行移出 shard(首页不再可见)。
     expect(remoteSessionStore.getSessions().find((s) => s.id === 's1')).toBeUndefined();
     expect(remoteSessionStore.getInputProjection('s1').pendingQueue).toHaveLength(0);
   });
@@ -1479,7 +1590,6 @@ describe('newSessionCreation pipeline', () => {
     bridge.visible.clear();
     bridge.refresh();
     expect(release).toHaveBeenCalledOnce();
-    // An explicit cancel still needs remote reconciliation while the task is hidden.
     bridge.setRecords([{ ...accepted, cancelRequested: true }]);
     bridge.refresh();
     expect(bridge.leases.has(JSON.stringify(['dev-1', 'accepted']))).toBe(true);
@@ -1739,6 +1849,390 @@ describe('newSessionCreation pipeline', () => {
       await flushPipeline();
       expect(enable).not.toHaveBeenCalled();
       expect(maker.input.enqueue).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('durable handoff session reuse and immediate wake-up', () => {
+    it('passes the freshly read session and epoch on stable connections and notifies creation task listeners on finish', async () => {
+      const enable = vi.fn(async () => ({ workerSessionId: 'worker-1' }));
+      const maker = Object.assign(makeMaker({
+        getSession: vi.fn(async (id: string) => sessionFromCreateResult({ sessionId: id }, DRAFT)),
+      }), {
+        getCapabilities: vi.fn(async () => ({ supportsOrcaWorkerPermissionMode: true })),
+        orca: { enable, listWorkers: vi.fn(async () => []) },
+      });
+      const handoffFirstMessage = vi.fn(async (_item: unknown, _handoff?: unknown) => {});
+      const onTaskChange = vi.fn();
+      const off = subscribeNewSessionCreationTasks(onTaskChange);
+      try {
+        const params = makeParams('durable-handoff-ok', maker, {
+          orcaEnable: { workerAgent: 'codex' as const, role: 'developer', label: 'developer', workerPermissionMode: 'auto' as const },
+        });
+        params.transport.getConnectionEpoch = () => 12;
+        params.transport.handoffFirstMessage = handoffFirstMessage;
+        startNewSessionCreation(params);
+        await flushPipeline();
+        expect(handoffFirstMessage).toHaveBeenCalledTimes(1);
+        expect(handoffFirstMessage.mock.calls[0]?.[1]).toEqual({
+          session: expect.objectContaining({ id: 'durable-handoff-ok', orcaRole: 'lead' }),
+          connectionEpoch: 12,
+        });
+        expect(getNewSessionCreationTask('durable-handoff-ok')).toBeNull();
+        expect(onTaskChange).toHaveBeenCalled();
+      } finally {
+        off();
+      }
+    });
+
+    it('omits session handoff metadata when the connection reconnects while reading the session', async () => {
+      let epoch = 3;
+      const maker = makeMaker({
+        getSession: vi.fn(async (id: string) => {
+          epoch = 4;
+          return sessionFromCreateResult({ sessionId: id }, DRAFT);
+        }),
+      });
+      const handoffFirstMessage = vi.fn(async (_item: unknown, _handoff?: unknown) => {});
+      const params = makeParams('durable-handoff-reconnect', maker);
+      params.transport.getConnectionEpoch = () => epoch;
+      params.transport.handoffFirstMessage = handoffFirstMessage;
+      startNewSessionCreation(params);
+      await flushPipeline();
+      expect(handoffFirstMessage).toHaveBeenCalledTimes(1);
+      expect(handoffFirstMessage.mock.calls[0]).toHaveLength(1);
+    });
+
+    it('defers runtime start for ordinary dialogues, skips getSession when host returns session, and guards reconnect epoch', async () => {
+      const dialogueDraft: NewSessionDraft = {
+        ...DRAFT,
+        agentKind: 'codex',
+        workspaceKind: 'dialogue',
+        workingDir: '',
+        model: 'gpt-5.4',
+      };
+      const authoritative = {
+        ...sessionFromCreateResult({ sessionId: 'deferred-ok', workDir: '/dialogues/deferred-ok' }, dialogueDraft),
+        source: null,
+        clearedAt: null,
+      };
+      const maker = makeMaker({
+        createSession: vi.fn(async () => ({
+          sessionId: 'deferred-ok',
+          agentKind: 'codex',
+          workDir: '/dialogues/deferred-ok',
+          session: authoritative,
+        })),
+      });
+      const handoffFirstMessage = vi.fn(async (_item: unknown, _handoff?: unknown) => {});
+      const params = makeParams('deferred-ok', maker, { draft: dialogueDraft });
+      params.transport.getConnectionEpoch = () => 15;
+      params.transport.handoffFirstMessage = handoffFirstMessage;
+      startNewSessionCreation(params);
+      await flushPipeline();
+
+      expect(maker.createSession).toHaveBeenCalledWith(expect.objectContaining({
+        id: 'deferred-ok',
+        workspaceKind: 'dialogue',
+        deferRuntimeStart: true,
+      }));
+      expect(maker.getSession).not.toHaveBeenCalled();
+      expect(handoffFirstMessage).toHaveBeenCalledTimes(1);
+      expect(handoffFirstMessage.mock.calls[0]?.[1]).toEqual({
+        session: authoritative,
+        connectionEpoch: 15,
+      });
+
+      let epoch = 20;
+      const reconnectSession = {
+        ...authoritative,
+        id: 'deferred-reconnect',
+        workingDir: '/dialogues/deferred-reconnect',
+      };
+      const reconnectMaker = makeMaker({
+        createSession: vi.fn(async () => {
+          epoch = 21;
+          return {
+            sessionId: 'deferred-reconnect',
+            agentKind: 'codex',
+            workDir: '/dialogues/deferred-reconnect',
+            session: reconnectSession,
+          };
+        }),
+      });
+      const reconnectHandoff = vi.fn(async (_item: unknown, _handoff?: unknown) => {});
+      const reconnectParams = makeParams('deferred-reconnect', reconnectMaker, { draft: dialogueDraft });
+      reconnectParams.transport.getConnectionEpoch = () => epoch;
+      reconnectParams.transport.handoffFirstMessage = reconnectHandoff;
+      startNewSessionCreation(reconnectParams);
+      await flushPipeline();
+      expect(reconnectMaker.getSession).not.toHaveBeenCalled();
+      expect(reconnectHandoff).toHaveBeenCalledTimes(1);
+      expect(reconnectHandoff.mock.calls[0]).toHaveLength(1);
+
+      const legacyMaker = makeMaker({
+        createSession: vi.fn(async () => ({
+          sessionId: 'deferred-legacy',
+          agentKind: 'codex',
+          workDir: '/dialogues/deferred-legacy',
+        })),
+      });
+      startNewSessionCreation(makeParams('deferred-legacy', legacyMaker, { draft: dialogueDraft }));
+      await flushPipeline();
+      expect(legacyMaker.getSession).toHaveBeenCalledWith('deferred-legacy');
+
+      const projectMaker = makeMaker();
+      startNewSessionCreation(makeParams('project-no-defer', projectMaker, { draft: DRAFT }));
+      await flushPipeline();
+      expect(projectMaker.createSession.mock.calls[0]?.[0]?.deferRuntimeStart).toBeUndefined();
+
+      const remoteAgentMaker = makeMaker();
+      startNewSessionCreation(makeParams('remote-agent-no-defer', remoteAgentMaker, {
+        draft: { ...dialogueDraft, agentDeviceId: 'other-pc' },
+      }));
+      await flushPipeline();
+      expect(remoteAgentMaker.createSession.mock.calls[0]?.[0]?.deferRuntimeStart).toBeUndefined();
+    });
+  });
+
+  describe('deferred model route resolution inside creation pipeline', () => {
+    it('keeps the routed model and the original workspace in a durable draft after create fails', async () => {
+      const bytes = new Map<string, string>();
+      const outbox = createDurableOutbox({
+        getAllKeys: async () => [...bytes.keys()],
+        getItem: async key => bytes.get(key) ?? null,
+        setItem: async (key, value) => { bytes.set(key, value); },
+        removeItem: async key => { bytes.delete(key); },
+      });
+      const original = recoveryOutboxRecord('s1');
+      const savedDraft = { ...DRAFT, workingDir: '/original', agentDeviceId: 'old-agent' };
+      const record = { ...original, accountId: getMobileAuthOwner().accountKey,
+        state: 'queued' as const, creation: { ...original.creation!, draft: savedDraft } };
+      await outbox.activate(record.accountId);
+      await outbox.add(record);
+      editOutbox.records.mockImplementation(() => [...outbox.getSnapshot()]);
+      editOutbox.update.mockImplementation(async (entry, patch) => { await outbox.update(entry, patch); });
+      const routedDraft: NewSessionDraft = { ...DRAFT, workingDir: '/runtime', agentKind: 'codex',
+        model: 'routed-model', providerId: 'routed-provider', effort: 'high' };
+      const maker = makeMaker({ createSession: vi.fn(async () => {
+        expect(outbox.getSnapshot()[0].creation?.draft.model).toBe('routed-model');
+        throw new Error('[MODEL_UNAVAILABLE] unavailable');
+      }) });
+      startNewSessionCreation(makeParams('s1', maker, { firstMessageClientId: record.item.clientId,
+        resolveModelRoute: async () => ({ draft: routedDraft }) }));
+      await flushPipeline();
+      const onReady = vi.fn();
+      await returnNewSessionToEdit({ sessionId: 's1', deviceId: 'dev-1', isCurrent: () => true, onReady });
+      expect(onReady).toHaveBeenCalledWith({ deviceId: 'dev-1', deviceName: 'Mac', recoverySessionId: 's1' });
+      expect(outbox.getSnapshot()[0].creation).toMatchObject({ editReady: true, draft: {
+        workingDir: '/original', firstMessage: savedDraft.firstMessage, agentKind: 'codex',
+        providerId: 'routed-provider', model: 'routed-model', effort: 'high',
+      } });
+      expect(outbox.getSnapshot()[0].creation?.draft.agentDeviceId).toBeUndefined();
+      expect(getNewSessionCreationTask('s1')?.error).toBe('[MODEL_UNAVAILABLE] unavailable');
+    });
+
+    it('resolves model route after openLink and before auth/create, and reuses the routed draft on retry', async () => {
+      const order: string[] = [];
+      let failCreateOnce = true;
+      const maker = makeMaker({
+        createSession: vi.fn(async (opts: Record<string, unknown>) => {
+          order.push(`create:${String(opts.agentKind)}:${String(opts.providerId)}:${String(opts.model)}`);
+          if (failCreateOnce) {
+            failCreateOnce = false;
+            throw new Error('INVALID_PARAMS: temporary create failure');
+          }
+          return { sessionId: String(opts.id), workingDir: '/repo' };
+        }),
+      });
+      const routedDraft: NewSessionDraft = {
+        ...DRAFT,
+        agentKind: 'codex',
+        providerId: 'openai-official',
+        model: 'gpt-5.4',
+        effort: 'high',
+      };
+      const routedConfirm = vi.fn(async () => {
+        order.push('routedConfirm');
+        return { unauthenticated: false, fresh: { providers: [] } };
+      });
+      const routedRevalidate = vi.fn(async () => {
+        order.push('routedRevalidate');
+        return null;
+      });
+      const routedOnCreated = vi.fn(async (id: string) => {
+        order.push(`routedOnCreated:${id}`);
+      });
+      const baseConfirm = vi.fn(async () => {
+        order.push('baseConfirm');
+        return { unauthenticated: false, fresh: null };
+      });
+      const resolveModelRoute = vi.fn(async (baseDraft: NewSessionDraft) => {
+        order.push(`resolveRoute:${baseDraft.agentKind}`);
+        return {
+          draft: routedDraft,
+          confirmUnauthenticated: routedConfirm,
+          revalidateDraftAfterAuth: routedRevalidate,
+          authGateHint: 'codex-auth-hint',
+          onSessionCreated: routedOnCreated,
+        };
+      });
+      const params = makeParams('deferred-route-1', maker, {
+        confirmUnauthenticated: baseConfirm,
+        resolveModelRoute,
+      });
+      const origOpenLink = params.transport.openLink;
+      params.transport.openLink = vi.fn(async (deviceId: string) => {
+        order.push('openLink');
+        return origOpenLink(deviceId);
+      });
+      startNewSessionCreation(params);
+      await flushPipeline();
+
+      expect(getNewSessionCreationTask('deferred-route-1')?.status).toBe('create-failed');
+      expect(baseConfirm).not.toHaveBeenCalled();
+      expect(resolveModelRoute).toHaveBeenCalledTimes(1);
+      expect(order).toEqual([
+        'openLink',
+        'resolveRoute:claude-code',
+        'routedConfirm',
+        'routedRevalidate',
+        'create:codex:openai-official:gpt-5.4',
+      ]);
+
+      retryNewSessionCreation('deferred-route-1');
+      await flushPipeline();
+
+      expect(getNewSessionCreationTask('deferred-route-1')).toBeNull();
+      expect(resolveModelRoute).toHaveBeenCalledTimes(1);
+      expect(routedOnCreated).toHaveBeenCalledWith('deferred-route-1');
+      expect(maker.input.enqueue).toHaveBeenCalledTimes(1);
+      expect(order.slice(5)).toEqual([
+        'openLink',
+        'routedConfirm',
+        'routedRevalidate',
+        'create:codex:openai-official:gpt-5.4',
+        'routedOnCreated:deferred-route-1',
+      ]);
+    });
+
+    it.each(['cancelled', 'late result', 'late rejection'] as const)('keeps cancelled route input editable after %s', async (outcome) => {
+      const maker = makeMaker();
+      const confirmUnauthenticated = vi.fn(async () => ({ unauthenticated: false, fresh: null }));
+      const sessionId = 'cancelled-route';
+      const draft = { ...DRAFT, model: '', modelGroup: { id: 'daily' } };
+      const owner = getMobileAuthOwner();
+      const original = recoveryOutboxRecord(sessionId);
+      const attachment = newSessionAttachment();
+      const record: DurableOutboxRecord = { ...original, accountId: owner.accountKey, suspended: true,
+        item: { ...original.item, attachmentSlots: [attachment] },
+        creation: { ...original.creation!, draft, editReady: true } };
+      const bytes = new Map<string, string>();
+      const outbox = createDurableOutbox({
+        getAllKeys: async () => [...bytes.keys()],
+        getItem: async key => bytes.get(key) ?? null,
+        setItem: async (key, value) => { bytes.set(key, value); },
+        removeItem: async key => { bytes.delete(key); },
+      });
+      await outbox.activate(owner.accountKey);
+      await outbox.add(record);
+      editOutbox.records.mockImplementation(() => [...outbox.getSnapshot()]);
+      editOutbox.update.mockImplementation(async (entry, patch) => { await outbox.update(entry, patch); });
+      let current = true;
+      let completeRoute!: () => void;
+      const pendingRoute = new Promise<Awaited<ReturnType<NonNullable<NewSessionCreationParams['resolveModelRoute']>>>>((resolve, reject) => {
+        completeRoute = () => {
+          if (outcome === 'late rejection') reject(new Error('link closed'));
+          else resolve(outcome === 'cancelled' ? 'cancelled' : { draft: { ...draft, model: 'late-model' } });
+        };
+      });
+      const resolveModelRoute = vi.fn(() => pendingRoute);
+      const handoffFirstMessage = vi.fn();
+      const params = makeParams(sessionId, maker);
+      startNewSessionCreation(makeParams(sessionId, maker, {
+        draft, firstMessageClientId: record.item.clientId,
+        confirmUnauthenticated,
+        resolveModelRoute,
+        isCurrentOwner: () => current,
+        transport: { ...params.transport, handoffFirstMessage },
+      }));
+      await flushPipeline();
+      expect(resolveModelRoute).toHaveBeenCalledOnce();
+      expect(isDurableCreationDraft(outbox.getSnapshot()[0])).toBe(true);
+      if (outcome !== 'cancelled') current = false;
+      completeRoute();
+      await flushPipeline();
+
+      expect(confirmUnauthenticated).not.toHaveBeenCalled();
+      expect(maker.createSession).not.toHaveBeenCalled();
+      expect(handoffFirstMessage).not.toHaveBeenCalled();
+      expect(remoteSessionStore.getSessions().some(session => session.id === sessionId)).toBe(false);
+      await outbox.activate('');
+      await outbox.activate(owner.accountKey);
+      const [saved] = outbox.getSnapshot();
+      expect(isDurableCreationDraft(saved)).toBe(true);
+      expect(isInterruptedCreationDraft(saved)).toBe(false);
+      expect(needsHostCreation(saved)).toBe(false);
+      expect(saved.creation?.draft).toEqual(draft);
+      expect(saved.item.attachmentSlots).toEqual([attachment]);
+      expect(getNewSessionCreationTask(sessionId)).toMatchObject({ readyForEdit: 'durable' });
+    });
+
+    it.each([true, false])('retries transient route resolution (explicit custom route: %s)', async (explicitCustomRoute) => {
+      let failCreateOnce = !explicitCustomRoute;
+      let routeCalls = 0;
+      const maker = makeMaker({
+        createSession: vi.fn(async (opts: Record<string, unknown>) => {
+          if (failCreateOnce) {
+            failCreateOnce = false;
+            throw new Error('INVALID_PARAMS: transient failure during route outage');
+          }
+          return { sessionId: String(opts.id), workingDir: '/repo' };
+        }),
+        getSession: vi.fn(async () => {
+          throw new Error('timeout reading authoritative session');
+        }),
+      });
+      const routedDraft: NewSessionDraft = {
+        ...DRAFT,
+        agentKind: 'codex',
+        providerId: 'openai-official',
+        model: 'gpt-5.4',
+        effort: 'high',
+      };
+      const routedOnCreated = vi.fn(async () => undefined);
+      const resolveModelRoute = vi.fn(async () => {
+        routeCalls += 1;
+        if (routeCalls === 1) return null;
+        return {
+          draft: routedDraft,
+          confirmUnauthenticated: async () => ({ unauthenticated: false, fresh: null }),
+          revalidateDraftAfterAuth: async () => null,
+          onSessionCreated: routedOnCreated,
+        };
+      });
+      const params = makeParams('deferred-route-fallback', maker, {
+        ...(explicitCustomRoute ? { draft: { ...DRAFT, model: '', modelGroup: { id: 'daily' } } } : {}),
+        resolveModelRoute,
+      });
+      startNewSessionCreation(params);
+      await flushPipeline();
+
+      expect(getNewSessionCreationTask('deferred-route-fallback')?.status).toBe('create-failed');
+      expect(resolveModelRoute).toHaveBeenCalledTimes(1);
+      if (explicitCustomRoute) expect(maker.createSession).not.toHaveBeenCalled();
+
+      retryNewSessionCreation('deferred-route-fallback');
+      await flushPipeline();
+
+      expect(getNewSessionCreationTask('deferred-route-fallback')).toBeNull();
+      expect(resolveModelRoute).toHaveBeenCalledTimes(2);
+      expect(routedOnCreated).toHaveBeenCalledWith('deferred-route-fallback');
+      const stored = remoteSessionStore.getSessions().find((s) => s.id === 'deferred-route-fallback');
+      expect(stored).toMatchObject({
+        agentKind: 'codex',
+        providerId: 'openai-official',
+        model: 'gpt-5.4',
+      });
     });
   });
 });

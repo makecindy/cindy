@@ -1,18 +1,4 @@
 import { validateAdditionalSettingsOverrides } from '../../shared/settingsEditableCatalog.js';
-/**
- * compaction-settings-store —— 原生压缩设置，按 owner 隔离。
- *
- * 文件:
- *   <userData>/compaction-settings.json       { "claudeCodeAutoCompactPct": 90 }
- *   <userData>/pi-compaction-settings.json    { "piAutoCompactPct": 90 }
- *   <userData>/codex-compaction-settings.json { "serverEnabled": false }
- *
- * 两个 agent 使用独立 override 文件，恢复其中一个默认值不会覆盖另一个设置；Codex
- * 不读这两份设置。
- *
- * 默认 90 —— Claude Code 与 Pi 对齐 Codex 的 90% 口径。范围固定 50–95，写入和读取都 clamp + round。
- * 同步 R/W —— 文件极小，Electron main 已是 background，不会卡 renderer 主线程。
- */
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -38,7 +24,6 @@ export function inspectCompactionSettings(ownerRoot: string) {
   });
 }
 
-/** 绕过 currentPiStore；它的首次访问会执行迁移并写入标记。 */
 export function inspectPiCompactionSettings(ownerRoot: string): SettingsFileInspection<PiCompactionSettings> {
   const result = inspectSettingsJson(piSettingsFilePath(ownerRoot), (raw) => {
     validateOptionalSettingsFields(raw, { piAutoCompactPct: isSettingNumber });
@@ -105,21 +90,25 @@ function currentStore() {
   return store;
 }
 
-/** 同步读取 Claude Code 自动压缩百分比。第一次从磁盘读, 后续走内存 cache。 */
 export function readCompactionPct(): number {
-  return currentStore().read().claudeCodeAutoCompactPct;
+  const store = currentStore();
+  store.invalidateIfChanged();
+  return store.read().claudeCodeAutoCompactPct;
 }
 
 export function readCompactionState(): OverrideSettingsState<CompactionSettings> {
-  return currentStore().readState();
+  const store = currentStore();
+  store.invalidateIfChanged();
+  return store.readState();
 }
 
-/** 写入 Claude Code 自动压缩百分比, 落盘 + 更新 cache。 */
 export function writeCompactionPct(value: number): void {
   const next: CompactionSettings = {
     claudeCodeAutoCompactPct: clampPct(value),
   };
-  currentStore().writePatch(next);
+  const store = currentStore();
+  store.invalidateIfChanged();
+  store.writePatch(next);
   log.info('compaction setting written', { pct: next.claudeCodeAutoCompactPct });
 }
 
@@ -222,18 +211,23 @@ function currentPiStore(migrate = true) {
   return store;
 }
 
-/** 同步读取 Pi 原生自动压缩百分比。下次 startSession / 恢复任务时读取。 */
 export function readPiCompactionPct(): number {
-  return currentPiStore().read().piAutoCompactPct;
+  const store = currentPiStore();
+  store.invalidateIfChanged();
+  return store.read().piAutoCompactPct;
 }
 
 export function readPiCompactionState(): OverrideSettingsState<PiCompactionSettings> {
-  return currentPiStore().readState();
+  const store = currentPiStore();
+  store.invalidateIfChanged();
+  return store.readState();
 }
 
 export function writePiCompactionPct(value: number): void {
   const next: PiCompactionSettings = { piAutoCompactPct: clampPct(value) };
-  currentPiStore().writePatch(next);
+  const store = currentPiStore();
+  store.invalidateIfChanged();
+  store.writePatch(next);
   log.info('pi compaction setting written', { pct: next.piAutoCompactPct });
 }
 
@@ -249,9 +243,7 @@ export const __testing = {
   },
 };
 
-/** New-computer setup: values the user changed here (docs/product-rules/new-device-setup-migration.md). */
 export const compactionPortableSettings = portableOverrideSettings(() => currentStore());
-/** null preserves native recovery; an explicit true also opts a saved local thread back in. */
 interface CodexCompactionSettings { serverEnabled: boolean | null }
 const codexStores = new Map<string, ReturnType<typeof createOverrideSettingsFile<CodexCompactionSettings>>>();
 function codexStore() {
@@ -272,17 +264,23 @@ function codexStore() {
   }
   return store;
 }
-export function readCodexCompactionState() { return codexStore().readState(); }
+export function readCodexCompactionState() {
+  const store = codexStore();
+  store.invalidateIfChanged();
+  return store.readState();
+}
 export function writeCodexServerCompaction(value: boolean | null): void {
-  if (value === null) codexStore().reset();
-  else codexStore().writePatch({ serverEnabled: value });
+  const store = codexStore();
+  if (value === null) store.reset();
+  else {
+    store.invalidateIfChanged();
+    store.writePatch({ serverEnabled: value });
+  }
 }
 
-/** Passive access never runs the legacy migration while opening a settings form. */
 export function getClaudeCompactionSettingsStore() { return currentStore(); }
 export function getPiCompactionSettingsStore() { return currentPiStore(false); }
 
-/** Called only inside an authorized settings commit, never by passive inspection. */
 export function sealExplicitPiCompactionChoice(): void {
   markPiMigrationDone(hasCommittedOwner() ? ownerScopedUserDataPath() : null);
 }

@@ -8,12 +8,11 @@ export interface AgentNetMediaBackend {
   available(): boolean;
   cacheScope(): string;
   upload(size: number, contentType: string, read: (offset: number, length: number) => Promise<Uint8Array>, options: Options): Promise<{ key: string; size: number; contentType: string; sha256: string } | null>;
-  open(key: string, range?: string, signal?: AbortSignal): Promise<Response>;
+  open(key: string, range?: string, signal?: AbortSignal, onByteProgress?: (bytes: number) => void): Promise<Response>;
   remove(key: string): Promise<void>;
 }
 let backend: AgentNetMediaBackend | null = null;
 const destination = new AsyncLocalStorage<{ peer: string; check?: () => void }>();
-/** Main installs the implementation; legacy media readers don't load network keys or the V2 runtime. */
 export function installAgentNetMediaBackend(value: AgentNetMediaBackend | null) { backend = value; }
 export function captureAgentNetMediaGuard(caller?: () => void): () => void {
   const guard = backend?.guard();
@@ -29,8 +28,8 @@ export function agentNetMediaCacheScope(): string { return backend?.cacheScope()
 export function uploadThroughAgentNet(size: number, contentType: string, read: (offset: number, length: number) => Promise<Uint8Array>, options: Options = {}) {
   return backend ? backend.upload(size, contentType, read, options) : Promise.resolve(null);
 }
-export function openThroughAgentNet(key: string, range?: string, signal?: AbortSignal) {
-  if (!backend) throw new Error('AGENT_NET_MEDIA_SOURCE_UNAVAILABLE'); return backend.open(key, range, signal);
+export function openThroughAgentNet(key: string, range?: string, signal?: AbortSignal, onByteProgress?: (bytes: number) => void) {
+  if (!backend) throw new Error('AGENT_NET_MEDIA_SOURCE_UNAVAILABLE'); return backend.open(key, range, signal, onByteProgress);
 }
 export function removeThroughAgentNet(key: string) {
   if (!backend) throw new Error('AGENT_NET_MEDIA_SOURCE_UNAVAILABLE'); return backend.remove(key);

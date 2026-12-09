@@ -1,8 +1,38 @@
-import type { HostTaskActivity } from '@cindy/device-link';
+import {
+  HOST_TASK_ACTIVITY_COMPANION_JPEG_MAX,
+  type HostTaskActivity,
+  type HostTaskActivityCompanion,
+} from '@cindy/device-link';
+import { taskInboxSection } from '@cindy/maker-shared/live-task-priority';
+import { resolveTeammateStatus } from '@cindy/maker-shared/teammate-status';
 import type { AgentIslandSessionSnapshot } from '../../shared/agentIsland.js';
+import type { SessionInboxFacts } from '../localDb/sessionInboxFacts.js';
 
-/** Execution-host counts from the island overview (not Home pagination), so the phone matches this computer. */
-export function projectHostTaskActivity(snapshots: readonly AgentIslandSessionSnapshot[]): HostTaskActivity {
+export function keepInboxCountedTasks(
+  rows: readonly AgentIslandSessionSnapshot[],
+  factsFor: (sessionId: string) => SessionInboxFacts | null | undefined,
+  now: number,
+): AgentIslandSessionSnapshot[] {
+  return rows.filter((row) => {
+    const facts = factsFor(row.sessionId);
+    if (!facts) return true;
+    if (facts.status === 'archived') return false;
+    const waiting = row.phase === 'needs-interaction';
+    const failed = row.phase === 'error' && row.attention;
+    const running = row.phase === 'running';
+    const unread = row.phase === 'completed' && row.attention;
+    if (facts.kind === 'canonical') {
+      return resolveTeammateStatus({ waiting, failed, working: running, unread }) !== 'idle';
+    }
+    const section = taskInboxSection(facts, { waiting: waiting || failed, running, unread, teammate: facts.kind === 'teammate-task' }, now);
+    return section === 'inbox' || section === 'working';
+  });
+}
+
+export function projectHostTaskActivity(
+  snapshots: readonly AgentIslandSessionSnapshot[],
+  options: { includeCompanion?: boolean } = {},
+): HostTaskActivity {
   const candidates = snapshots.filter(
     (row) =>
       !row.groupChat &&
@@ -11,6 +41,9 @@ export function projectHostTaskActivity(snapshots: readonly AgentIslandSessionSn
   const rank = { 'needs-interaction': 0, completed: 1, error: 1, running: 2 };
   candidates.sort((a, b) => rank[a.phase] - rank[b.phase]);
   const first = candidates[0];
+  const companion = options.includeCompanion && first && first.phase !== 'running'
+    ? hostTaskActivityCompanion(first.companion)
+    : undefined;
   return {
     schemaVersion: 1 as const,
     waitingCount: candidates.filter((row) => row.phase === 'needs-interaction').length,
@@ -22,13 +55,27 @@ export function projectHostTaskActivity(snapshots: readonly AgentIslandSessionSn
           sessionId: first.sessionId,
           title: [...first.title].slice(0, 100).join(''),
           status: first.phase === 'needs-interaction' ? 'attention' : first.phase,
+          ...(companion ? { companion } : {}),
         }
       : null,
   };
 }
 
-/** One outstanding whole snapshot, with a bounded trailing flush for event bursts.
- * Heartbeats refresh server freshness; no per-task polling or notification fanout. */
+function hostTaskActivityCompanion(
+  companion: AgentIslandSessionSnapshot['companion'],
+): HostTaskActivityCompanion | undefined {
+  if (!companion) return undefined;
+  const imageJpeg = companion.imageJpeg && companion.imageJpeg.length <= HOST_TASK_ACTIVITY_COMPANION_JPEG_MAX
+    ? companion.imageJpeg
+    : undefined;
+  return {
+    hue: companion.hue,
+    glyph: companion.glyph,
+    glyphIsInitial: companion.glyphIsInitial,
+    ...(imageJpeg ? { imageJpeg } : {}),
+  };
+}
+
 export function createTaskActivityPublisher(send: (signal: AbortSignal) => Promise<void>) {
   let active = false;
   let disposed = false;
@@ -47,7 +94,6 @@ export function createTaskActivityPublisher(send: (signal: AbortSignal) => Promi
     try {
       await send(controller.signal);
     } catch {
-      /* best effort; next state/heartbeat re-sends the full snapshot */
     } finally {
       if (captured === generation) {
         request = undefined;

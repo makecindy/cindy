@@ -44,10 +44,6 @@ export async function readMobileAgentNetDirectory(identity: PreparedMobileAgentN
     if (value.version !== 2 || !Number.isSafeInteger(value.receivedAt) || value.receivedAt < 0
       || value.receivedAt > Date.now() + 30_000 || value.receivedAt + CERT_LIFETIME_MS <= Date.now()
       || !Array.isArray(value.devices) || value.devices.length > 512 || typeof value.mac !== 'string') return null;
-    // The MAC first. Its key is this device's seed and it covers every certificate, and `writeMobileAgentNetDirectory`
-    // verified each certificate's signature before it wrote the record: an intact record holds exactly the certificates
-    // this device verified then. Their signatures are recorded as verified instead of verified again, which in pure JS
-    // took 28 ms each, about 0.7 s of every cold start with 24 devices (2026-11-21). Everything else is checked as before.
     const expected = mac(identity, value), supplied = fromBase64Url(value.mac);
     if (expected.length !== supplied.length) return null;
     let difference = 0;

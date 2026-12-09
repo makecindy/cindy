@@ -149,4 +149,40 @@ describe("list_session_queue", () => {
       data: { hint: "restore failed" },
     });
   });
+
+  it("supports cross-computer session ids and preserves remote error codes", async () => {
+    const listSessionQueue = vi
+      .fn<SessionQueueDeps["listSessionQueue"]>()
+      .mockResolvedValueOnce({ ok: true as const, messages: [] })
+      .mockResolvedValueOnce({ ok: true as const, messages: [] })
+      .mockResolvedValueOnce({
+        ok: false as const,
+        errorCode: "REMOTE_UNSUPPORTED" as const,
+        message: "update remote computer",
+      });
+    const registry = new XdtHelperToolRegistry();
+    registerListSessionQueueTool(
+      registry,
+      { listSessionQueue, listSessionQueuedCounts: vi.fn() },
+      () => ({ sessionId: "caller-1", agentKind: "codex", workingDir: "/repo" }),
+    );
+
+    expect(
+      parse(await registry.call("list_session_queue", { session_id: "local::s-1" })),
+    ).toMatchObject({ ok: true, session_id: "s-1", queued_count: 0 });
+    expect(listSessionQueue).toHaveBeenNthCalledWith(1, "s-1");
+
+    expect(
+      parse(await registry.call("list_session_queue", { session_id: "studio::r-1" })),
+    ).toMatchObject({ ok: true, session_id: "studio::r-1", queued_count: 0 });
+    expect(listSessionQueue).toHaveBeenNthCalledWith(2, "studio::r-1", "caller-1");
+
+    expect(
+      parse(await registry.call("list_session_queue", { session_id: "old::r-2" })),
+    ).toMatchObject({ ok: false, errorCode: "REMOTE_UNSUPPORTED" });
+
+    expect(
+      parse(await registry.call("list_session_queue", { session_id: "a::b::c" })),
+    ).toMatchObject({ ok: false, errorCode: "INVALID_ARGS" });
+  });
 });

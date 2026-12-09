@@ -8,8 +8,6 @@ import { CodexAgent } from './index.js';
 import type { AgentSessionHandle } from '../base-agent.js';
 import type { Logger } from '../../interfaces/logger.js';
 import type { AgentEvent, UsageSnapshot } from '../../types/events.js';
-// Integration tier: real Codex process + local Responses server, private home, no account.
-// Existing unit handlers cannot verify native timing boundaries and tool execution.
 it.skipIf(!process.env.CINDY_CODEX_TEST_BINARY)(
   'measures real native tool turns and resets on a new user send',
   async () => {
@@ -38,7 +36,6 @@ it.skipIf(!process.env.CINDY_CODEX_TEST_BINARY)(
       let requests = 0;
       const server = createServer(async (req, res) => {
         for await (const _ of req) {
-          /* drain local request */
         }
         if (!req.url?.endsWith('/responses')) {
           res.writeHead(404).end();
@@ -122,7 +119,6 @@ it.skipIf(!process.env.CINDY_CODEX_TEST_BINARY)(
               'analytics.enabled=false',
               '-c',
               'features.code_mode=false',
-              // Fresh profile: keep the adapter-disabled MCP transport syntactically valid.
               '-c',
               'mcp_servers.cindy_memory={command="false",enabled=false}',
             ],
@@ -252,7 +248,6 @@ it.skipIf(!process.env.CINDY_CODEX_TEST_BINARY)(
           await agent.dispose();
         }
       } finally {
-        // Independent scopes ensure an earlier cleanup failure cannot skip this one.
         try {
           server.closeAllConnections();
         } finally {

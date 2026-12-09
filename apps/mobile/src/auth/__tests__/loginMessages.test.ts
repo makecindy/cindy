@@ -1,12 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
 
-/**
- * 登录域 5 语 catalog 测试(zh-CN/zh-TW/en/ja/ko)：
- * key 全集 5 语一致非空、placeholder 逐语一致、系统 locale 解析规则
- * (简繁中文分别路由 / ja / ko / 兜底 en)。
- * expo-localization 依赖 RN 原生模块,node vitest 下用 vi.mock 隔离,
- * locale 解析走导出的纯函数 resolveLoginLocale 断言。
- */
 const mockLanguageTag = { current: "en-US" };
 vi.mock("expo-localization", () => ({
   getLocales: () => [{ languageTag: mockLanguageTag.current }],
@@ -23,7 +16,7 @@ import {
 } from "@/auth/loginMessages";
 import { LOGIN_CONSENT_DIALOG } from "@/auth/loginSkinLayout";
 
-const LOCALES: LoginLocale[] = ["zh-CN", "zh-TW", "en", "ja", "ko", "es", "fr", "de", "pt-PT", "pt-BR", "zh-Hant-x-lzh", "zh-Hans-x-lzh"];
+const LOCALES: LoginLocale[] = ["zh-CN", "zh-TW", "en", "ja", "ko", "es", "fr", "de", "pt-PT", "pt-BR", "id", "zh-Hant-x-lzh", "zh-Hans-x-lzh"];
 
 describe("loginMessages 5 语 catalog", () => {
   it("catalog 覆盖全部 5 个 locale", () => {

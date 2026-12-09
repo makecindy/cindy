@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
 
@@ -107,6 +107,54 @@ describe('BotLifecycleSettings v1 actions', () => {
     await waitFor(() => expect(screen.getByText('bots.historySearch.empty')).toBeTruthy());
     expect(window.electronAPI.localDb.bots.searchHistory).toHaveBeenCalledWith({ botId: 'bot-1', query: 'project', limit: 20 });
   });
+
+  it('submits the history search from the form and clears the last result with the clear button', async () => {
+    render(<MemoryRouter><BotLifecycleSettings bot={bot('active')} onOpenSession={vi.fn()} /></MemoryRouter>);
+    const box = screen.getByRole('textbox', { name: 'bots.historySearch.title' }) as HTMLInputElement;
+    fireEvent.change(box, { target: { value: 'project' } });
+    fireEvent.submit(box.form!);
+    await waitFor(() => expect(screen.getByText('bots.historySearch.empty')).toBeTruthy());
+    expect(window.electronAPI.localDb.bots.searchHistory).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'commonUi.clearSearch' }));
+    expect(box.value).toBe('');
+    expect(screen.queryByText('bots.historySearch.empty')).toBeNull();
+    expect(document.activeElement).toBe(box);
+    expect(window.electronAPI.localDb.bots.searchHistory).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['resolve', 'reject'] as const)(
+    'drops a pending history search cleared before it returns (%s)',
+    async (outcome) => {
+      let settle!: () => void;
+      vi.mocked(window.electronAPI.localDb.bots.searchHistory).mockImplementation(
+        () =>
+          new Promise((resolve, reject) => {
+            settle = () =>
+              outcome === 'resolve' ? resolve({ results: [] } as never) : reject(new Error('offline'));
+          }),
+      );
+      render(<MemoryRouter><BotLifecycleSettings bot={bot('active')} onOpenSession={vi.fn()} /></MemoryRouter>);
+      const box = screen.getByRole('textbox', { name: 'bots.historySearch.title' }) as HTMLInputElement;
+      fireEvent.change(box, { target: { value: 'project' } });
+      fireEvent.submit(box.form!);
+      await waitFor(() => expect(screen.getByRole('button', { name: 'bots.historySearch.searching' })).toBeTruthy());
+
+      fireEvent.click(screen.getByRole('button', { name: 'commonUi.clearSearch' }));
+      expect(box.value).toBe('');
+      expect(screen.getByRole('button', { name: 'bots.historySearch.search' })).toBeTruthy();
+
+      await act(async () => {
+        settle();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(screen.queryByText('bots.historySearch.empty')).toBeNull();
+      expect(screen.queryByText('bots.historySearch.failed')).toBeNull();
+      expect(screen.queryByRole('button', { name: 'bots.historySearch.searching' })).toBeNull();
+      expect(screen.getByRole('button', { name: 'bots.historySearch.search' })).toBeTruthy();
+    },
+  );
 
   it('offers deletion and restart without a pause action', async () => {
     render(

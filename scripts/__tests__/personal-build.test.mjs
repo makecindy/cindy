@@ -5,17 +5,11 @@ import path from 'node:path';
 import os from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import {mobileBuildNumber, mobileConfig, mobileFollowup, mobileNext, mobileReceipt} from '../personal-build/mobile.mjs';
+import {appendLocalOnnxPodFallback, mobileBuildNumber, mobileConfig, mobileFollowup, mobileNext, mobileReceipt, personalMobileBuildEnv} from '../personal-build/mobile.mjs';
 import { localPluginsIdentity } from '../personal-build/automatic.mjs';
 import { exportBuild, parseManifest, syncPlugins } from '../personal-build/managed.mjs';
 import { auditPlugins, configFrom, copyPlugin, discover, packageHash, prepare, prepareLocalPlugins, run, verifyReport, verifyFreshSelection, verifyUpgradeSnapshot } from '../personal-build.mjs';
 
-// Script integration tier, explicit in test:runner like the existing worktree runner tests.
-// Production entry: prepare/discover/copyPlugin/auditPlugins. Previous personal scripts hardcoded
-// the author/paths, truncated PR lists and missed independently installed local copies.
-// No existing runner covers composition. Fixtures use only temp repositories and fake GitHub
-// Measured standalone on macOS: ~1.8 seconds (7 cases).
-// GitHub replies are injected; real Git checks that dirty source checkouts survive and conflicts cannot look successful.
 const tmp = t => { const p = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-personal-test-')); t.after(() => fs.rmSync(p, { recursive: true, force: true })); return p; };
 const put = (file, value) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value)); };
 const repoId = { full_name: 'example/app' };
@@ -41,10 +35,6 @@ print(json.dumps(results))
   assert.deepEqual(JSON.parse(result).map(p => p.registrationEnvironment), ['sandbox', 'prod']);
 });
 
-// Delivery integration contract: earlier one-off scripts could reuse old signing profiles,
-// install into the other app/device, or reinstall after an interrupted tool call. Existing
-// composition tests do not cover device receipts. Minimal inputs are plugin metadata/errors;
-// this runner tier exercises production transitions without contacting a phone or Apple.
 const mobileIdentity = {
   enabled:true, platform:'ios', bundleId:'com.example.personal', appGroupId:'group.com.example.personal',
   teamId:'ABCDEFGHIJ', signingCertificateSha256:'A'.repeat(64), region:'global',
@@ -56,10 +46,6 @@ const appInfo = build => ({ok:true, result:{ok:true, udid:mobileIdentity.deviceI
   bundleId:mobileIdentity.bundleId, installed:true,
   app:{bundleIdentifier:mobileIdentity.bundleId, bundleVersion:build}, matchesLocal:null}});
 
-// Distribution regressions exercise mobileConfig and the production Python verifier/exporter.
-// Minimum failures: incomplete extension profiles, development/debug signing and a traversal IPA.
-// Script integration tier; existing registration tests do not cover native export.
-// Standalone file measured 4.37s on macOS; fixtures never read developer credentials.
 test('distribution is explicit without changing historical delivery identities', () => {
   const validate = value => mobileConfig(value, '/personal', 'global');
   assert.equal(Object.hasOwn(validate(mobileIdentity), 'distribution'), false);
@@ -69,6 +55,8 @@ test('distribution is explicit without changing historical delivery identities',
   const profiles = Object.fromEntries(['', '.CindyNotificationService', '.CindyHomeWidgets', '.expo-sharing-extension']
     .map((suffix, i) => [mobileIdentity.bundleId + suffix, `Fixture profile ${i}`]));
   assert.deepEqual(validate({...mobileIdentity, distribution:'ad-hoc', exportProvisioningProfiles:profiles}).exportProvisioningProfiles, profiles);
+  const withContent = {...profiles, [mobileIdentity.bundleId + '.CindyNotificationContent']:'Content fixture'};
+  assert.deepEqual(validate({...mobileIdentity, distribution:'ad-hoc', exportProvisioningProfiles:withContent}).exportProvisioningProfiles, withContent);
   for (const invalid of [null, [], {}, {...profiles, unexpected:'profile'}, {...profiles, [mobileIdentity.bundleId]:''},
     {...profiles, [mobileIdentity.bundleId]:'bad\nprofile'}]) {
     assert.throws(() => validate({...mobileIdentity, distribution:'ad-hoc', exportProvisioningProfiles:invalid}), /exportProvisioningProfiles/);
@@ -76,10 +64,39 @@ test('distribution is explicit without changing historical delivery identities',
   assert.throws(() => validate({...mobileIdentity, exportProvisioningProfiles:profiles}), /exportProvisioningProfiles/);
 });
 
+test('personalMobileBuildEnv marks personal builds and appendLocalOnnxPodFallback requires both podspecs', t => {
+  const env = personalMobileBuildEnv({
+    EXISTING: 'keep',
+    EXPO_PUBLIC_APP_VARIANT: 'dev',
+    EXPO_PUBLIC_XDT_OTA_SELFHOST: '1',
+    EAS_PROJECT_ID: 'eas',
+  }, '/tmp/regions.json');
+  assert.equal(env.EXISTING, 'keep');
+  assert.equal(env.EXPO_PUBLIC_CINDY_PERSONAL_BUILD, '1');
+  assert.equal(env.CINDY_SELF_HOST_REGIONS_FILE, '/tmp/regions.json');
+  assert.equal(env.NODE_ENV, 'production');
+  assert.equal(Object.hasOwn(env, 'EXPO_PUBLIC_APP_VARIANT'), false);
+  assert.equal(Object.hasOwn(env, 'EXPO_PUBLIC_XDT_OTA_SELFHOST'), false);
+  assert.equal(Object.hasOwn(env, 'EAS_PROJECT_ID'), false);
+
+  const mobileDir = path.join(tmp(t), 'mobile');
+  const podfile = path.join(mobileDir, 'ios', 'Podfile');
+  put(podfile, "target 'Cindy' do\nend\n");
+  assert.equal(appendLocalOnnxPodFallback(mobileDir), false);
+  put(path.join(mobileDir, 'vendor-pods', 'onnxruntime-c', 'onnxruntime-c.podspec'), 'Pod::Spec.new {}\n');
+  assert.equal(appendLocalOnnxPodFallback(mobileDir), false);
+  put(path.join(mobileDir, 'vendor-pods', 'onnxruntime-objc', 'onnxruntime-objc.podspec'), 'Pod::Spec.new {}\n');
+  assert.equal(appendLocalOnnxPodFallback(mobileDir), true);
+  assert.equal(appendLocalOnnxPodFallback(mobileDir), false);
+  const updated = fs.readFileSync(podfile, 'utf8');
+  assert.match(updated, /pod 'onnxruntime-c', :path => '\.\.\/vendor-pods\/onnxruntime-c'/);
+  assert.match(updated, /pod 'onnxruntime-objc', :path => '\.\.\/vendor-pods\/onnxruntime-objc'/);
+});
+
 test('Ad Hoc export and verification reject development, enterprise and unsafe archives', () => {
   const script = fileURLToPath(new URL('../personal-build/mobile-ios.py', import.meta.url));
   execFileSync(process.platform === 'win32' ? 'python' : 'python3', ['-c', `
-import pathlib, runpy, sys, tempfile, zipfile, stat
+import pathlib, runpy, sys, tempfile, zipfile, stat, datetime, hashlib, plistlib
 m = runpy.run_path(sys.argv[1])
 identity = {'distribution': 'ad-hoc', 'teamId': 'ABCDEFGHIJ'}
 assert m['export_options'](identity) == {'method':'release-testing', 'destination':'export',
@@ -90,6 +107,77 @@ manual = {**identity, 'bundleId':'com.example.personal', 'exportProvisioningProf
 options = m['export_options'](manual)
 assert options['signingStyle'] == 'manual' and options['signingCertificate'] == 'Apple Distribution'
 assert options['provisioningProfiles'] == profiles and options['manageAppVersionAndBuildNumber'] is False
+content_profiles = {**profiles, 'com.example.personal.CindyNotificationContent':'Content fixture'}
+assert m['export_options']({**manual, 'exportProvisioningProfiles':content_profiles}, True)['provisioningProfiles'] == content_profiles
+for identity_case, enabled in [(manual, True), ({**manual, 'exportProvisioningProfiles':content_profiles}, False)]:
+    try: m['export_options'](identity_case, enabled)
+    except RuntimeError: pass
+    else: raise AssertionError('accepted profiles inconsistent with generated native targets')
+
+# Regression: the content extension has no App Group, but must pass the same
+# certificate/device/signature checks and may not disappear from a five-target build.
+# Use the real verifier with only native signing commands replaced by public fixtures.
+verify = m['verify']
+native_output = verify.__globals__['output']
+with tempfile.TemporaryDirectory() as tmp:
+    app = pathlib.Path(tmp) / 'Fixture.app'
+    cert = b'fixture public certificate'
+    ident = {**identity, 'bundleId':'com.example.personal', 'appGroupId':'group.com.example.personal',
+             'hardwareUdid':'fixture-device', 'signingCertificateSha256':hashlib.sha256(cert).hexdigest()}
+    request = {'identity':ident, 'build':'1', 'notificationContent':True}
+    entries, signed, provisioned = {}, {}, {}
+    def write_plist(file, value):
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(plistlib.dumps(value))
+    for suffix in ['', '.CindyHomeWidgets', '.CindyNotificationService', '.expo-sharing-extension', '.CindyNotificationContent']:
+        bundle = ident['bundleId'] + suffix
+        entry = app if not suffix else app / 'PlugIns' / (suffix[1:] + '.appex')
+        entries[bundle] = entry
+        entitlements = {'get-task-allow':False, 'application-identifier':'ABCDEFGHIJ.' + bundle,
+                        'com.apple.developer.team-identifier':'ABCDEFGHIJ'}
+        info = {'CFBundleIdentifier':bundle, 'CFBundleVersion':'1'}
+        if suffix not in ['.CindyNotificationService', '.CindyNotificationContent']:
+            entitlements['com.apple.security.application-groups'] = [ident['appGroupId']]
+            key = 'ExpoShareIntoAppGroupId' if not suffix else ('CindyAppGroupId' if suffix == '.CindyHomeWidgets' else 'AppGroupId')
+            info[key] = ident['appGroupId']
+        if not suffix:
+            entitlements.update({'aps-environment':'production', 'com.apple.developer.usernotifications.communication':True})
+            info['CFBundleSupportedPlatforms'] = ['iPhoneOS']
+        write_plist(entry / 'Info.plist', info)
+        signed[str(entry)] = entitlements
+        provisioned[str(entry)] = {'Entitlements':dict(entitlements), 'DeveloperCertificates':[cert],
+                                  'ProvisionedDevices':['fixture-device'], 'ExpirationDate':datetime.datetime(2099, 1, 1)}
+    write_plist(app / 'Expo.plist', {'EXUpdatesEnabled':False})
+    (app / 'main.jsbundle').write_text('fixture')
+    def fake_output(*args):
+        if args[0] == 'security':
+            return plistlib.dumps(provisioned[str(pathlib.Path(args[-1]).parent)])
+        if '--entitlements' in args:
+            return plistlib.dumps(signed[args[-1]])
+        for arg in args:
+            if arg.startswith('--extract-certificates='):
+                pathlib.Path(arg.split('=', 1)[1] + '0').write_bytes(cert)
+        return b''
+    verify.__globals__['output'] = fake_output
+    try:
+        proof = verify(request, app)
+        assert len(proof['bundles']) == 5 and proof['pushEnvironment']['signedEnvironment'] == 'production'
+        content = entries[ident['bundleId'] + '.CindyNotificationContent']
+        for field, value in [('ProvisionedDevices', []), ('DeveloperCertificates', [b'another certificate'])]:
+            old = provisioned[str(content)][field]
+            provisioned[str(content)][field] = value
+            try: verify(request, app)
+            except RuntimeError: pass
+            else: raise AssertionError('content extension escaped signing verification')
+            provisioned[str(content)][field] = old
+        # A source that expects the content extension cannot silently export an older package.
+        content.rename(app.parent / 'removed-content.appex')
+        try: verify(request, app)
+        except RuntimeError as error: assert 'Missing or duplicate extension' in str(error)
+        else: raise AssertionError('accepted missing content extension')
+        assert len(verify({**request, 'notificationContent':False}, app)['bundles']) == 4
+    finally:
+        verify.__globals__['output'] = native_output
 for invalid in [None, {}, {**profiles, 'unexpected':'profile'}, {**profiles, 'com.example.personal':''}]:
     try: m['export_options']({**manual, 'exportProvisioningProfiles':invalid})
     except RuntimeError: pass
@@ -192,7 +280,7 @@ test('uncertain installation reconciles metadata instead of blindly retrying', (
   assert.equal(mobileNext(unresolved), null);
   const done = mobileReceipt(d, 'install', {udid:mobileIdentity.deviceId, bundleId:mobileIdentity.bundleId,
     installed:true, state:'done', execution:'executed'});
-  assert.equal(done.phase, 'installing'); // Tool success still requires installed metadata.
+  assert.equal(done.phase, 'installing');
   assert.equal(mobileReceipt(done, 'info', appInfo('2026110902')).phase, 'installed-metadata-verified');
 });
 
@@ -259,8 +347,6 @@ test('local plugins preserve source versions and compatibility instead of relabe
   assert.equal(packageHash(src), packageHash(dest));
   assert.equal(JSON.parse(fs.readFileSync(path.join(src, 'ghost.json'))).version, '1.2.0');
   put(path.join(dest, 'main.js'), 'changed'); assert.notEqual(packageHash(dest), copied.sha256);
-  // Windows file symlinks require an elevated token or Developer Mode. A
-  // junction exercises the same non-regular-entry rejection without either.
   if (process.platform === 'win32') fs.symlinkSync(dest, path.join(src, 'link'), 'junction');
   else fs.symlinkSync(path.join(dest, 'main.js'), path.join(src, 'link.js'));
   assert.throws(() => copyPlugin('sample', src, path.join(root, 'rejected'), {}), /non-regular/);
@@ -310,7 +396,6 @@ function fixture(t, conflict = false) {
       if (args[1].includes('/pulls?')) return JSON.stringify([{ ...pr(1, 'first'), head: { ...pr(1, 'first').head, sha: first } }, { ...pr(2, 'second'), head: { ...pr(2, 'second').head, sha: second } }]);
       return JSON.stringify({ default_branch: 'main' });
     }
-    // Fetch exact commits from the temp repo; no network, no user Git config writes.
     return run(cmd, args.map(a => a === 'https://github.com/example/app.git' ? checkout : a), cwd);
   };
   return { root, checkout, config, exec, baseSha };
@@ -321,7 +406,6 @@ test('prepare creates an immutable composition and report, preserving dirty sour
   const report = prepare(f.config, out, f.exec);
   assert.equal(report.state, 'prepared'); assert.equal(report.author, 'somebody');
   assert.equal(report.app.prs.length, 2);
-  // Git may check out CRLF on Windows runners (core.autocrlf); the content, not the EOL, is under test.
   const checkedOut = name => fs.readFileSync(path.join(report.directory, name), 'utf8').replace(/\r\n/g, '\n');
   assert.equal(checkedOut('file'), 'first\n');
   assert.equal(checkedOut('second'), 'second\n');
@@ -422,8 +506,6 @@ test('local plugin release identity ignores where and when a bundle was prepared
   assert.notEqual(localPluginsIdentity(a), localPluginsIdentity(b));
 });
 
-// Regression: an old checked build used to bypass current draft/new PRs during upgrades.
-// Integration-script tier, injected GitHub replies; exercise the real selection gate without network.
 test('upgrade freshness rejects changed main, draft heads, new/closed PRs and plugin selections', () => {
  const repo={repository:'example/app',checkout:'.'}, config={author:'somebody',app:repo,plugins:{...repo,repository:'example/plugins'}};
  let base='b'.repeat(40), app=[pr(1,'draft')], plugins=[];
@@ -440,8 +522,6 @@ test('upgrade freshness rejects changed main, draft heads, new/closed PRs and pl
  assert.throws(()=>verifyFreshSelection(config,report,()=>{throw Error('offline')}),/offline/);
 });
 
-// Upgrade-start policy: snapshot validation must stay offline while detecting omitted/changed PRs.
-// Existing freshness tests cover live comparison, not a long-running build's fixed selection.
 test('each preparation captures a new selection; activation checks the fixed snapshot offline', t => {
  const f=fixture(t), report=prepare(f.config,path.join(f.root,'first-build'),f.exec);
  assert.equal(verifyUpgradeSnapshot(f.config,report).author,'somebody');
@@ -475,4 +555,135 @@ test('browser seeds build native hosts before hashing and reject incomplete pack
   const entry = copyPlugin('my-browser', source, dest, { repositoryRoot: root });
   assert.equal(entry.sha256, packageHash(dest));
   assert.equal(fs.existsSync(path.join(source, 'native-host/bin')), false);
+});
+
+test('conflict forwarding keeps live context, gates push on both checks, and verifies the original branch', async (t) => {
+  const { forward, checkInventory } = await import('../personal-build/conflict-forward.mjs');
+  const { replayConflict } = await import('../personal-build/conflict-resolution.mjs');
+  const root = tmp(t),
+    src = path.join(root, 'src'),
+    upstream = path.join(root, 'upstream.git');
+  const runGit = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: 'pipe' }).trim();
+  fs.mkdirSync(src);
+  runGit(src, 'init', '-q', '-b', 'main');
+  runGit(src, 'config', 'user.name', 'Test');
+  runGit(src, 'config', 'user.email', 'test@example.invalid');
+  runGit(src, 'config', 'commit.gpgsign', 'false');
+  runGit(src, 'config', 'core.autocrlf', 'true');
+  const filename = 'settings.txt';
+  const initial = 'start\n1\n2\n3\n4\nold\n6\n7\n8\n9\nend\n';
+  const write = (value) => put(path.join(src, filename), value);
+  const commit = (msg) => {
+    runGit(src, 'add', '.');
+    runGit(src, 'commit', '-qm', msg);
+    return runGit(src, 'rev-parse', 'HEAD');
+  };
+  write(initial);
+  const baseSha = commit('base');
+  runGit(src, 'switch', '-qc', 'feature');
+  write(initial.replace('old', 'feature'));
+  const frozen = commit('original PR');
+  runGit(src, 'switch', '-qc', 'integration', baseSha);
+  write(initial.replace('old', 'base'));
+  put(path.join(src, 'private-only'), 'other unmerged PR');
+  commit('composition before this PR');
+  assert.throws(() => runGit(src, '-c', 'rerere.enabled=false', 'merge', '--no-commit', frozen));
+  write(initial.replace('old', 'combined'));
+  const target = commit('personal resolution');
+  const report = path.join(root, 'report.json');
+  put(report, {
+    author: 'alice',
+    app: { checkout: src, repository: 'example/app', baseSha, target, prs: [{ number: 11, sha: frozen }] },
+  });
+  const cli = fileURLToPath(new URL('../personal-build.mjs', import.meta.url));
+  const rows = JSON.parse(execFileSync(process.execPath, [cli, 'conflicts', 'list', report, report], { encoding: 'utf8' }));
+  assert.equal(rows.length, 1);
+  const row = rows[0];
+  assert.deepEqual(row.files, [filename]);
+  runGit(src, 'switch', '-q', 'main');
+  write(initial.replace('old', 'base').replace('start', 'new target context'));
+  const base = commit('new target');
+  runGit(src, 'switch', '-q', 'feature');
+  write(initial.replace('old', 'feature').replace('end', 'new PR context'));
+  const head = commit('later PR edit');
+  runGit(src, 'clone', '--bare', '.', upstream);
+  const remote = {
+    state: 'open',
+    head: { url: upstream, ref: 'refs/heads/feature', sha: head },
+    base: { url: upstream, ref: 'refs/heads/main', sha: base },
+  };
+  const pull = () => remote;
+  const worktree = path.join(root, 'forward');
+  assert.equal(checkInventory(rows, {}, pull).pending.length, 1);
+  const candidate = forward(row, worktree, null, { pull });
+  assert.equal(candidate.status, 'prepared');
+  assert.equal(
+    execFileSync('git', ['show', 'HEAD:' + filename], { cwd: worktree, encoding: 'utf8' }),
+    initial
+      .replace('old', 'combined')
+      .replace('start', 'new target context')
+      .replace('end', 'new PR context'),
+  );
+  assert.equal(fs.existsSync(path.join(worktree, 'private-only')), false);
+  const remoteHead = () => runGit(upstream, 'rev-parse', 'refs/heads/feature');
+  const subdirectory = path.join(worktree, 'nested directory');
+  fs.mkdirSync(subdirectory);
+  assert.throws(() => forward(row, subdirectory, null, { pull }), /Expected a worktree root/);
+  const pass = [process.execPath, '-e', 'process.exit(0)'];
+  const bad = [process.execPath, '-e', 'process.exit(1)'];
+  assert.throws(() => forward(row, worktree, [pass, bad], { pull }));
+  assert.equal(remoteHead(), head);
+  let reads = 0;
+  assert.throws(
+    () =>
+      forward(row, worktree, [pass, pass], { pull: () => (++reads === 1 ? remote : { state: 'closed' }) }),
+    /PR changed/,
+  );
+  assert.equal(remoteHead(), head);
+  let typecheck = pass;
+  if (process.platform === 'win32') {
+    const bin = path.join(root, 'tool shims');
+    fs.mkdirSync(bin);
+    put(path.join(bin, 'pnpm.cmd'), '@echo off\r\nexit /b 1\r\n');
+    const previous = process.env.PATH;
+    process.env.PATH = bin + path.delimiter + previous;
+    t.after(() => { process.env.PATH = previous; });
+    const args = ['types with spaces', '', 'A & B'];
+    const checkArgv = 'require("node:assert/strict").deepEqual(process.argv.slice(2), ' + JSON.stringify(args) + ')';
+    typecheck = ['pnpm', ...args];
+    assert.throws(() => forward(row, worktree, [pass, typecheck], { pull }), /pnpm entry point/);
+    assert.equal(remoteHead(), head);
+    const shimFor = (entry) => put(path.join(bin, 'pnpm.cmd'),
+      '@node "%~dp0\\node_modules\\' + entry + '" wrapper %*\r\n');
+    put(path.join(bin, 'node_modules/pnpm/bin/pnpm.cjs'), checkArgv);
+    put(path.join(bin, 'node_modules/corepack/dist/pnpm.js'), 'process.exit(1)');
+    shimFor('pnpm\\bin\\pnpm.cjs');
+    reads = 0;
+    assert.throws(
+      () => forward(row, worktree, [pass, typecheck], { pull: () => (++reads === 1 ? remote : { state: 'closed' }) }),
+      /PR changed/,
+    );
+    assert.equal(remoteHead(), head);
+    put(path.join(bin, 'node_modules/pnpm/bin/pnpm.cjs'), 'process.exit(1)');
+    shimFor('corepack\\dist\\pnpm.js');
+    put(path.join(bin, 'node_modules/corepack/dist/pnpm.js'), checkArgv);
+  }
+  const result = forward(row, worktree, [pass, typecheck], { pull });
+  assert.equal(remoteHead(), result.commit);
+  assert.equal(runGit(upstream, 'show', '-s', '--format=%P', result.commit), head + ' ' + base);
+  remote.head.sha = result.commit;
+  const clean = checkInventory(rows, {}, pull);
+  assert.equal(clean.open, 1);
+  assert.deepEqual(clean.pending, []);
+  assert.deepEqual(checkInventory(rows, clean.cache, pull), clean);
+  assert.equal(checkInventory(rows, clean.cache, () => ({ state: 'merged' })).open, 0);
+  assert.throws(
+    () =>
+      replayConflict(
+        'a\n<<<<<<< p\nb\n||||||| ancestor\na\n=======\nc\n>>>>>>> b\n',
+        'a\nfixed\n',
+        'a\n<<<<<<< p\nb\n||||||| ancestor\nNEW\n=======\nc\n>>>>>>> b\n',
+      ),
+    /blocks changed/,
+  );
 });

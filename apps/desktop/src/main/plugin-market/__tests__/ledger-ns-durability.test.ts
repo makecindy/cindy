@@ -26,6 +26,7 @@ vi.mock('../../utils/atomicWriteFile.js', async (importOriginal) => {
 import {
   NS_LEDGER_FILE,
   PluginMarketLedger,
+  pluginMarketLedgerRevision,
   type PluginMarketInstallationRecord,
 } from '../ledger';
 
@@ -113,5 +114,24 @@ describe('PluginMarketLedger namespace write order', () => {
       fs.readFileSync(path.join(path.dirname(filePath), NS_LEDGER_FILE), 'utf8'),
     ) as { installations: Record<string, { namespace?: string | null }> };
     expect(sidecar.installations['_ns__acme__helper']).toMatchObject({ namespace: 'acme' });
+  });
+});
+
+describe('PluginMarketLedger write revision', () => {
+  it('advances for a change that lands through the journal replay as well as for a direct write', () => {
+    const { ledger } = harness();
+    const start = pluginMarketLedgerRevision();
+    ledger.upsertInstallation(record());
+    const written = pluginMarketLedgerRevision();
+    expect(written).toBeGreaterThan(start);
+    expect(ledger.read()).toBeTruthy();
+    expect(pluginMarketLedgerRevision()).toBe(written);
+    crash.failMain = true;
+    expect(() => ledger.upsertInstallation(record({ version: '2.0.0' }))).toThrow(/simulated crash/);
+    crash.failMain = false;
+    const failed = pluginMarketLedgerRevision();
+    expect(failed).toBeGreaterThan(written);
+    expect(ledger.installationForPlugin({ ghostId: 'cindy-test', namespace: null })).toMatchObject({ version: '2.0.0' });
+    expect(pluginMarketLedgerRevision()).toBeGreaterThan(failed);
   });
 });

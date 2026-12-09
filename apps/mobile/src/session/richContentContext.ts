@@ -3,7 +3,6 @@ import type { RichContentRuntime } from './richContentRuntime';
 
 export const RichContentContext = createContext<RichContentRuntime | null>(null);
 
-/** Admission is sticky while visible: starting a drag must not blank a rendered block. */
 export function useDeferredRichContent(active: boolean, identity: string, defer = true): boolean {
   const runtime = useContext(RichContentContext);
   const [admitted, setAdmitted] = useState<{ runtime: RichContentRuntime; identity: string } | null>(null);

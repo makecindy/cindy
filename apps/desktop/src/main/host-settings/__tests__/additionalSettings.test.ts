@@ -5,7 +5,6 @@ import path from 'node:path';
 const context = vi.hoisted(() => ({ root: '', owner: 'first', generation: 1, pending: false,
   log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 vi.mock('electron', () => ({ app: { getPath: () => context.root } }));
-// electron-store binds its directory once per process; read the current profile file like it does in the app.
 vi.mock('electron-store', async () => {
   const nodeFs = await import('node:fs'); const nodePath = await import('node:path');
   return { default: class {
@@ -17,7 +16,7 @@ vi.mock('electron-store', async () => {
   } };
 });
 vi.mock('../../logger.js', () => ({ createLogger: () => context.log }));
-vi.mock('../../maker-host/logger-adapter.js', () => ({ desktopMakerLogger: { child: () => context.log } }));
+vi.mock('../../maker-host/logger-adapter.js', () => ({ desktopMakerLogger: { child: () => context.log }, createMakerLogger: () => context.log }));
 vi.mock('../../appSessionState.js', () => ({
   peekCommittedAppSession: () => ({ mode: 'cloud', dataOwnerId: context.owner, generation: context.generation }),
   getActiveAppSession: () => ({ mode: 'cloud', dataOwnerId: context.owner, generation: context.generation }),
@@ -26,8 +25,6 @@ vi.mock('../../appSessionState.js', () => ({
   dataOwnerStorageKey: (id: string) => `test-${id}`,
   ownerScopedUserDataPath: (...segments: string[]) => path.join(context.root, 'owners', `test-${context.owner}`, ...segments),
 }));
-// Native stores resolve the owner through the injected owner context that the real
-// appSessionState installs; it is mocked above, so keep the context on the same owner.
 vi.mock('../../ownerContext.js', () => ({
   configureOwnerContext: () => {},
   ownerScopedPath: (...segments: string[]) => path.join(context.root, 'owners', `test-${context.owner}`, ...segments),
@@ -39,7 +36,35 @@ vi.mock('../../ownerContext.js', () => ({
 vi.mock('../../im/ownerScopedStorage.js', () => ({
   ownerScopedImUserDataPath: (...segments: string[]) => path.join(context.root, 'owners', `test-${context.owner}`, ...segments),
 }));
+const browserCommit = vi.hoisted(() => ({
+  commitHostBrowserBackendKind: vi.fn(async (_kind: string, persist: () => Promise<void>) => {
+    await persist();
+    return true;
+  }),
+}));
+vi.mock('../additionalProjectTools.js', () => ({ nativeProjectToolSettings: {} }));
+vi.mock('../additionalWorkspaceProviders.js', () => ({ nativeWorkspaceProviderSettings: {} }));
+vi.mock('../additionalShortcuts.js', () => ({ nativeShortcutSettings: {} }));
+vi.mock('../additionalPlugins.js', () => ({ nativePluginSettings: {} }));
+vi.mock('../additionalTelegram.js', () => ({ nativeTelegramGroupSettings: {} }));
+vi.mock('../additionalHooks.js', () => ({ nativeHookSettings: {} }));
+vi.mock('../additionalWorkspaces.js', () => ({ nativeWorkspaceSettings: {} }));
+vi.mock('../../mcp-integrations/browser.desktop.js', () => ({
+  commitHostBrowserBackendKind: browserCommit.commitHostBrowserBackendKind,
+}));
+vi.mock('../../wecomGroupNotification.js', () => ({
+  wecomGroupNotificationService: {
+    inspectEnabledPreference: vi.fn(),
+    commitEnabledPreference: vi.fn(),
+  },
+}));
+vi.mock('../../local-themes/loader.js', () => ({
+  loadLocalThemesSync: () => ({ success: true, themes: [] }),
+}));
 import { getHostSettings, updateHostSettings } from '../index.js';
+import { additionalNativeOperations, configureAdditionalNativeOperations } from '../additionalRuntime.js';
+import { nativeSettingsOperations } from '../additionalNative.js';
+import { readBrowserBackendSettings } from '../../browser-backend-settings-store.desktop.js';
 import { normalizeHostSettingsChange, type HostSettingsDomain } from '../../../shared/hostSettings.js';
 import { readGitSafetySettings, writeGitSafetyMode } from '../../maker-host/git-safety-settings-store.js';
 import { readMemorySettings } from '../../maker-host/memory-settings-store.js';
@@ -64,7 +89,6 @@ describe('expanded settings use the real native stores', () => {
     for (const domain of ['collaboration', 'agentResource', 'gitSafety', 'memory', 'claudeCompaction', 'piCompaction', 'silentEncryptedRetry', 'lsp', 'privacy', 'diagnostics', 'telegramBehavior', 'terminal'] as const) {
       expect(await getHostSettings(caller, domain)).toMatchObject({ status: 'ready', customizedKeys: [] });
     }
-    // Smart Contacts live in a plugin; its retired domains stay readable as unavailable.
     for (const domain of ['contacts', 'contactsSync'] as const) {
       expect(await getHostSettings(caller, domain)).toMatchObject({ status: 'unavailable' });
     }
@@ -76,20 +100,20 @@ describe('expanded settings use the real native stores', () => {
     expect(readMemorySettings().maker).toBe(false);
     const file = path.join(context.root, 'owners', 'test-first', 'memory-settings.json');
     expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ maker: false });
-    await updateHostSettings(caller, await request('memory', { set: { pi: false } }));
+    await updateHostSettings(caller, await request('memory', { set: { codex: false } }));
     await updateHostSettings(caller, await request('memory', { clear: ['maker'] }));
-    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ pi: false });
-    expect(readMemorySettings()).toMatchObject({ maker: true, pi: false });
+    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ codex: false });
+    expect(readMemorySettings()).toMatchObject({ maker: true, codex: false });
   });
   it('rejects stale forms and cross-owner reuse without altering native values', async () => {
     const stale = await request('collaboration', { set: { workerSoftLimit: 3 } });
     await updateHostSettings(caller, await request('collaboration', { set: { workerSoftLimit: 4 } }));
     expect(await updateHostSettings(caller, stale)).toMatchObject({ saved: false, code: 'CONFLICT' });
     expect(readCollaborationSettings().workerSoftLimit).toBe(4);
-    const cross = await request('memory', { set: { pi: false } });
+    const cross = await request('memory', { set: { codex: false } });
     context.owner = 'second'; context.generation++;
     await expect(updateHostSettings(caller, cross)).rejects.toThrow();
-    expect(readMemorySettings().pi).toBe(true);
+    expect(readMemorySettings().codex).toBe(true);
   });
   it('preserves consent records and never exposes them as editable fields', async () => {
     const file = path.join(context.root, 'analytics-settings.json');
@@ -108,17 +132,15 @@ describe('expanded settings use the real native stores', () => {
     expect(() => normalizeHostSettingsChange({ domain: 'agentResource', set: { maxConcurrentCommands: 65 } })).toThrow();
   });
   it('lets only one of two controllers saving a section from the same revision succeed', async () => {
-    // Both read the same revision before either write lands.
     const first = await request('memory', { set: { maker: false } });
-    const second = await request('memory', { set: { pi: false } });
+    const second = await request('memory', { set: { codex: false } });
     expect(second.expectedRevision).toBe(first.expectedRevision);
     const receipts = await Promise.all([updateHostSettings(caller, first), updateHostSettings(caller, second)]);
     expect(receipts.filter(receipt => receipt.saved)).toHaveLength(1);
     expect(receipts.find(receipt => !receipt.saved)).toMatchObject({ status: 'rejected', code: 'CONFLICT' });
-    expect(readMemorySettings()).toMatchObject({ maker: false, pi: true });
+    expect(readMemorySettings()).toMatchObject({ maker: false, codex: true });
   });
   it('terminal writes are seen by existing native consumers and reset clears the override', async () => {
-    // Only a shell present on this host is accepted (`sh` does not exist on Windows).
     const shell = probeAvailableShells()[0]!.id;
     await updateHostSettings(caller, await request('terminal', { set: { defaultShellPref: shell } }));
     expect(getDefaultShellPref()).toBe(shell);
@@ -144,4 +166,36 @@ it('keeps the legacy cloud Git switch compatible with all native modes and stale
   expect(await updateHostSettings(caller, await request('gitSafety', { clear: ['autoSnapshotEnabled'] }))).toMatchObject({ saved: true });
   expect(readGitSafetySettings().mode).toBe('existing-git');
   expect(await getHostSettings(caller, 'gitSafety')).toMatchObject({ customizedKeys: [] });
+});
+
+it('reads, commits, and resets browserBackend including user-browser through host settings', async () => {
+  const previous = additionalNativeOperations();
+  configureAdditionalNativeOperations(nativeSettingsOperations);
+  try {
+    expect(normalizeHostSettingsChange({ domain: 'browserBackend', set: { kind: 'user-browser' } })).toMatchObject({
+      domain: 'browserBackend',
+      set: { kind: 'user-browser' },
+    });
+    expect(() => normalizeHostSettingsChange({ domain: 'browserBackend', set: { kind: 'invalid' } })).toThrow();
+
+    const initial = await getHostSettings(caller, 'browserBackend');
+    expect(initial).toMatchObject({ status: 'ready', value: { kind: 'external' }, customizedKeys: [] });
+
+    const saved = await updateHostSettings(caller, await request('browserBackend', { set: { kind: 'user-browser' } }));
+    expect(saved).toMatchObject({ saved: true });
+    expect(browserCommit.commitHostBrowserBackendKind).toHaveBeenCalledWith('user-browser', expect.any(Function));
+    expect(readBrowserBackendSettings().kind).toBe('user-browser');
+    expect(await getHostSettings(caller, 'browserBackend')).toMatchObject({
+      status: 'ready',
+      value: { kind: 'user-browser' },
+      customizedKeys: ['kind'],
+    });
+
+    const reset = await updateHostSettings(caller, await request('browserBackend', { clear: ['kind'] }));
+    expect(reset).toMatchObject({ saved: true });
+    expect(browserCommit.commitHostBrowserBackendKind).toHaveBeenLastCalledWith('external', expect.any(Function));
+    expect(readBrowserBackendSettings().kind).toBe('external');
+  } finally {
+    configureAdditionalNativeOperations(previous as Parameters<typeof configureAdditionalNativeOperations>[0]);
+  }
 });

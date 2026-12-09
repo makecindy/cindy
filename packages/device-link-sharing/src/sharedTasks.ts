@@ -3,9 +3,8 @@ import { AppError, conflict, invalidParams, notFound, permissionDenied } from '.
 
 const MAX_SHARED_TASKS = 5;
 const MAX_JOINED_SHARED_TASKS = 5;
-const MAX_GUESTS = 2;
+const MAX_GUESTS = 10;
 
-/** Identity supplied exclusively by the verified access-token adapter. */
 export interface SharedTaskActor { accountId: string; deviceId: string }
 export interface SharedTaskGuest {
   memberId: string;
@@ -23,6 +22,7 @@ export interface StoredSharedTask {
   ownerAccountId: string;
   hostDeviceId: string;
   title: string;
+  sessionSource?: string | null;
   status: 'active' | 'closed';
   revision: number;
   inviteSequence: number;
@@ -46,7 +46,6 @@ export interface SharedTaskRepository {
   find(sharedTaskId: string): Promise<StoredSharedTask | null>;
   findInvitation(digest: string): Promise<StoredSharedTaskInvitation | null>;
   listForActor(actor: SharedTaskActor): Promise<StoredSharedTask[]>;
-  /** Serializes every mutation for an owner across all server instances. */
   transaction<T>(ownerAccountId: string, work: (tx: SharedTaskTransaction) => Promise<T>, guestAccountId?: string): Promise<T>;
 }
 
@@ -60,18 +59,12 @@ const label = (value: unknown): string => {
 };
 function validateActor(actor: SharedTaskActor): void {
   id(actor.accountId);
-  // Device claims follow auth-server's 1..128 string contract, not internal IDs.
   if (typeof actor.deviceId !== 'string' || actor.deviceId.length < 1 || actor.deviceId.length > 128) {
     throw invalidParams('Invalid device identifier');
   }
 }
 const digest = (token: string) => createHash('sha256').update(token).digest('hex');
 
-/**
- * SharedTask lifecycle and account-scoped membership. The transport stays disabled
- * until the host can enforce task/tool boundaries; CRUD never grants full-device
- * access. Tokens are returned once, only their digest is stored.
- */
 export function createSharedTaskService(repo: SharedTaskRepository, now: () => number = Date.now) {
   async function modify<T>(actor: SharedTaskActor, sharedTaskId: string, work: (sharedTask: StoredSharedTask, tx: SharedTaskTransaction) => Promise<T>, guestAccountId?: string): Promise<T> {
     validateActor(actor);
@@ -98,8 +91,11 @@ export function createSharedTaskService(repo: SharedTaskRepository, now: () => n
   }
 
   return {
-    async create(actor: SharedTaskActor, sessionId: string, title: string) {
+    async create(actor: SharedTaskActor, sessionId: string, title: string, sessionSource?: string | null) {
       validateActor(actor); id(sessionId); label(title);
+      if (sessionSource !== undefined && sessionSource !== null && (typeof sessionSource !== 'string' || sessionSource.length > 64 || /[\u0000-\u001f\u007f]/.test(sessionSource))) {
+        throw invalidParams('Invalid sessionSource');
+      }
       return repo.transaction(actor.accountId, async (tx) => {
         const active = await tx.listActive();
         const existing = active.find((item) => item.sessionId === sessionId && item.hostDeviceId === actor.deviceId);
@@ -109,7 +105,8 @@ export function createSharedTaskService(repo: SharedTaskRepository, now: () => n
         }
         const sharedTask: StoredSharedTask = {
           sharedTaskId: randomUUID(), sessionId, ownerAccountId: actor.accountId, hostDeviceId: actor.deviceId,
-          title: label(title), status: 'active', revision: 1, inviteSequence: 0, guests: [],
+          title: label(title), ...(sessionSource !== undefined ? { sessionSource } : {}),
+          status: 'active', revision: 1, inviteSequence: 0, guests: [],
         };
         await tx.save(sharedTask);
         return sharedTask;
@@ -143,7 +140,7 @@ export function createSharedTaskService(repo: SharedTaskRepository, now: () => n
           return { sharedTaskId: sharedTask.sharedTaskId, memberId: member.memberId, status: member.status, created: false };
         }
         if (sharedTask.guests.filter((item) => item.status === 'joined').length >= MAX_GUESTS) {
-          throw new AppError('SHARED_TASK_GUEST_LIMIT', 409, 'At most two guests per shared task');
+          throw new AppError('SHARED_TASK_GUEST_LIMIT', 409, 'Shared task guest limit reached');
         }
         if (await tx.countJoinedActive() >= MAX_JOINED_SHARED_TASKS) {
           throw new AppError('SHARED_TASK_JOIN_LIMIT', 409, 'Joined shared task limit reached');
@@ -188,19 +185,11 @@ export function createSharedTaskService(repo: SharedTaskRepository, now: () => n
         return { sharedTaskId, status: sharedTask.status };
       });
     },
-    /** Close every active sharedTask hosted by one physical device.
-     *
-     * This is used by the relay when a host device connection is gone. The
-     * owner-scoped transaction keeps the operation serialized with create,
-     * join, and explicit close, so guest capacity is released atomically.
-     */
     async closeHostedByDevice(actor: SharedTaskActor, isOffline: () => Promise<boolean> = async () => true, sharedTaskIds?: readonly string[]) {
       validateActor(actor);
       return repo.transaction(actor.accountId, async (tx) => {
         const hosted = (await tx.listActive()).filter((sharedTask) => sharedTask.hostDeviceId === actor.deviceId
           && (!sharedTaskIds || sharedTaskIds.includes(sharedTask.sharedTaskId)));
-        // Recheck after waiting for the owner lock. A reconnect or new share
-        // must not be closed by a delayed cleanup of an older connection.
         if (hosted.length === 0 || !await isOffline()) return [];
         for (const sharedTask of hosted) {
           sharedTask.status = 'closed';
@@ -219,15 +208,13 @@ export function createSharedTaskService(repo: SharedTaskRepository, now: () => n
       return {
         sharedTaskId: sharedTask.sharedTaskId, sessionId: sharedTask.sessionId, ownerAccountId: sharedTask.ownerAccountId,
         hostDeviceId: sharedTask.hostDeviceId, revision: sharedTask.revision, status: sharedTask.status, title: sharedTask.title,
+        ...(sharedTask.sessionSource !== undefined ? { sessionSource: sharedTask.sessionSource } : {}),
         guests: sharedTask.guests.filter((item) => item.status === 'joined').map((item) => ({
           memberId: item.memberId, accountId: item.accountId, version: item.version, deviceIds: [...item.deviceIds],
           displayName: item.displayName, joinedAt: item.joinedAt,
         })),
       };
     },
-    /** First-hop link-open only. Account membership grants admission; device
-     * bindings remain the transport allowlist. Never revive a departed member
-     * or attach an old request to a replacement membership after rejoining. */
     async connectDevice(actor: SharedTaskActor, sharedTaskId: string, memberId: string, hostDeviceId: string) {
       validateActor(actor);
       const located = await repo.find(id(sharedTaskId));
@@ -254,6 +241,7 @@ export function createSharedTaskService(repo: SharedTaskRepository, now: () => n
       )).map((sharedTask) => ({
         sharedTaskId: sharedTask.sharedTaskId, sessionId: sharedTask.sessionId, hostDeviceId: sharedTask.hostDeviceId,
         ownerAccountId: sharedTask.ownerAccountId, title: sharedTask.title, revision: sharedTask.revision,
+        ...(sharedTask.sessionSource !== undefined ? { sessionSource: sharedTask.sessionSource } : {}),
       }));
     },
   };

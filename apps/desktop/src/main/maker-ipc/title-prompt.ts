@@ -13,6 +13,7 @@ export const TITLE_LANGUAGE_BY_LOCALE: Record<SupportedLocale, string> = {
   "de": "German",
   "pt-PT": "European Portuguese",
   "pt-BR": "Brazilian Portuguese",
+  "id": "Indonesian",
   "zh-Hant-x-lzh": "Classical Chinese (文言, Traditional characters)",
   "zh-Hans-x-lzh": "Classical Chinese (文言, Simplified characters)",
 };
@@ -25,12 +26,6 @@ function escapeReferenceData(value: string): string {
   });
 }
 
-/**
- * Prompt used by the shared auto-title path (first user message → session title).
- * The message goes inside delimiters as quoted data: weak title models otherwise
- * read the bare concatenation as one request and echo the instruction itself back
- * as the title (e.g. "生成简洁中文标题", issue #1688).
- */
 export const buildAutoTitlePrompt = (message: string, locale: SupportedLocale) =>
   [
     'Generate a concise title for the user message below.',
@@ -43,7 +38,6 @@ export const buildAutoTitlePrompt = (message: string, locale: SupportedLocale) =
     '</user_message>',
   ].join('\n');
 
-/** Prompt used by the Magic conversation-title regeneration path. */
 export const buildRegenerateTitlePrompt = (
   opening: string | null,
   transcript: string,

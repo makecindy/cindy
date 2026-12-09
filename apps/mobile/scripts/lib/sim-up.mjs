@@ -1,14 +1,9 @@
-// mobile:sim:up 的流程与判定:选设备、开机、Metro、原生包、启动、身份核对。
-// 所有进程与文件操作由 deps 注入,CLI 入口见 ../sim-up.mjs;实际工作仍由 start / rebuild / whoami 完成。
-
 export const SIM_UP_PORTS = Object.freeze([8081, 8082, 8083, 8084, 8085, 8086]);
 const DEFAULT_PORT = SIM_UP_PORTS[0];
 const BUNDLE_WAITS_MS = Object.freeze([30_000, 60_000, 120_000]);
-// 刚开机的十几秒里系统服务会打开其他 App,偶尔把刚启动的 App 挤到后台,所以开机后至少等这么久再确认前台。
 const BOOT_SETTLE_MS = 20_000;
 const FOREGROUND_CHECKS = 3;
 
-// 这些原因表示原生身份没查成,不等于需要重装;文档要求先处理探测故障。
 const NATIVE_PROBE_REASONS = new Set([
   "probe-timeout",
   "target-not-unique",
@@ -28,7 +23,6 @@ export class SimUpFailure extends Error {
   }
 }
 
-/** Parse the options only `up` owns; region, --mock, --udid and --port use the shared parsers. */
 export function extractSimUpArgs(args) {
   let deviceName = null;
   let takeover = false;
@@ -46,7 +40,6 @@ export function extractSimUpArgs(args) {
   return { deviceName: deviceName?.trim() ?? null, takeover, passthrough };
 }
 
-/** RCT_jsLocation 缺失时 App 回退到 8081。 */
 export function metroPortOfJsLocation(jsLocation) {
   const port = Number(/:(\d+)$/.exec(jsLocation ?? "")?.[1]);
   return Number.isInteger(port) && port > 0 ? port : DEFAULT_PORT;
@@ -56,11 +49,6 @@ function isOwnMetro(metro) {
   return metro.identity.code.startsWith("target-");
 }
 
-/**
- * 选一台设备,不打断其他任务,也不猜:连着本 worktree Metro 的已开机设备直接用;否则只有一台
- * 候选(装了 App 且没有 Metro 在服务的已开机设备,或装了 App 的关机设备)时才用,多台就交给
- * 用户指定。整台设备的使用时间反映不了 Cindy 是否在用,不作为依据。不新建设备。
- */
 export function selectSimUpDevice(
   devices,
   { bundleId, metros, deviceName, hasApp, readJsLocation, isPortListening },
@@ -85,7 +73,6 @@ export function selectSimUpDevice(
     const port = metroPortOfJsLocation(readJsLocation(device, bundleId));
     const metro = metroByPort.get(port);
     if (metro && isOwnMetro(metro)) return { device, choices: [] };
-    // 扫描范围之外的端口也可能有别的任务在用:没扫到不等于空闲,要探测设备实际指向的端口。
     if (!metro && !isPortListening(port)) free.push(device);
   }
   const shutdown = named.filter((device) => device.state === "Shutdown");
@@ -100,7 +87,6 @@ export function selectSimUpDevice(
     : { device: null, choices };
 }
 
-/** Decide which Metro this worktree uses. Another live worktree's Metro is never stopped implicitly. */
 export function planSimUpMetro({
   metros,
   busyPorts,
@@ -268,7 +254,6 @@ async function ensureNative(options, deps, target) {
     `原生包:${before.native.code},运行 rebuild(优先用缓存,否则完整编译,可能要 20–30 分钟)`,
   );
   const rebuilt = await deps.rebuild({ udid });
-  // 并行端口下 rebuild 会装好包再报 launch blocked,所以以装后的实际身份为准。
   const after = deps.whoami({ udid, port });
   if (after.native?.healthy) return { action: "rebuilt" };
   throw new SimUpFailure(
@@ -287,12 +272,10 @@ async function launchAndConfirmBundle(
   let bundle = { status: "timeout" };
   try {
     deps.setJsLocation(deviceSet, udid, bundleId, port);
-    // 没有日志(更新前启动的 Metro,或 sim-start 建不出日志)就无从确认,只启动一次。
     if (!logPath) {
       deps.launch(deviceSet, udid, bundleId);
       return false;
     }
-    // 刚开机时 launch 也会返回成功,但 App 可能留在后台不加载 JS,所以没等到就重新启动。
     for (const timeoutMs of BUNDLE_WAITS_MS) {
       deps.launch(deviceSet, udid, bundleId);
       bundle = await deps.waitForBundle(logPath, offset, timeoutMs);
@@ -316,7 +299,6 @@ async function launchAndConfirmBundle(
   );
 }
 
-// 2026-11-03 实测:开机后 calaccessd 打开日历,Cindy 已加载 JS 却停在后台,画面是桌面。
 async function confirmForeground(
   deps,
   { deviceSet, udid, bundleId, launchedAt, bootedAt },
@@ -345,7 +327,6 @@ async function confirmForeground(
   );
 }
 
-/** Bring the current worktree's app up on one device, idempotently. Throws SimUpFailure. */
 export async function runSimUp(options, deps) {
   const { region, mock, bundleId, worktreeRoot } = options;
   const metroState = deps.metroState();

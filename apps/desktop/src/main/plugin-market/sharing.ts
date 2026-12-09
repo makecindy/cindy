@@ -7,7 +7,6 @@ import { serverApiFetch, ServerApiError } from '../serverApiClient.desktop.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { rememberIssuedClipboardText } from '../textClipboard.js';
 
-/** The fixed Share Server owns the immutable resource/profile binding. */
 export async function preparePluginShare(
   pluginId: unknown,
   options: unknown = undefined,
@@ -24,7 +23,6 @@ export async function preparePluginShare(
   ) {
     throwIpcError('INVALID_PARAMS', 'Invalid share options');
   }
-  // Absent options preserve the existing anonymous IPC contract for old callers.
   const includeAttribution =
     (options as { includeAttribution?: boolean } | undefined)?.includeAttribution === true;
   const session = authManager.getAuthState();
@@ -38,7 +36,6 @@ export async function preparePluginShare(
       current.mode === session.mode
     );
   };
-  // Public sharing follows the installed edition, not a cross-realm organization session.
   const baseUrl = getBuildClientEndpoint('shareBaseUrl');
   if (!baseUrl) throwIpcError('SHARE_NOT_CONFIGURED', 'Sharing is not configured');
   const region = CURRENT_CINDY_REGION === 'global' ? 'global' : 'cn';
@@ -67,7 +64,6 @@ export async function preparePluginShare(
     } catch (error) {
       if (!signed || !isCurrent() || !(error instanceof ServerApiError) ||
         error.statusCode !== 401 || error.code !== 'TOKEN_EXPIRED') throw error;
-      // Refresh only the original owner, then retry once with that owner's current token.
       if (!(await authManager.refresh()) || !isCurrent()) throw error;
       raw = await request(authManager.getAccessToken());
     }
@@ -76,7 +72,6 @@ export async function preparePluginShare(
     if (row.schemaVersion !== 1 || row.kind !== 'plugin')
       throw new Error('Unsupported share response');
     const plugin = parsePublicPluginPresentation(row.plugin);
-    // The service can resolve legacy IDs, but cannot redirect the client to an arbitrary origin.
     if (typeof row.shareId !== 'string' || !/^[A-Za-z0-9_-]{32}$/.test(row.shareId) || row.includeAttribution !== signed)
       throw new Error('Invalid share binding');
     const url = `${baseUrl}/s/${row.shareId}`;

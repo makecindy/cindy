@@ -1,13 +1,4 @@
-/**
- * Single-consumer async queue — many-producers push + single end().
- *
- * Kept in sync with maker-core/src/agents/shared/async-queue.ts so this
- * package stays zero-internal-deps (manager binary is esbuild-bundled and
- * shipped to remote SSH machines, can't pull in maker-core).
- */
-
 export interface AsyncQueue<T> extends AsyncIterable<T> {
-  /** Returns false when the queue is already ended and did not accept input. */
   push(item: T): boolean;
   end(): void;
 }

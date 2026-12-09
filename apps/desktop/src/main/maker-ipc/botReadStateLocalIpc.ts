@@ -2,7 +2,6 @@ import type { BrowserWindow, IpcMainInvokeEvent, WebContents } from 'electron';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import type { createBotReadStateStorage } from './botReadStateStorage.js';
 
-/** app-content also includes detached panels. This feature belongs only to complete app shells. */
 export function createBotWindowAccess(deps: {
   mainWindow: () => BrowserWindow | null;
   isSecondary: (window: BrowserWindow) => boolean;
@@ -21,7 +20,6 @@ export function createBotWindowAccess(deps: {
   };
 }
 
-/** Local trusted-app adapter. A sender is checked before any owner path or saved fact is read. */
 export function createBotReadStateIpc(
   assertTrustedSender: (event: IpcMainInvokeEvent) => void,
   storage: ReturnType<typeof createBotReadStateStorage>,

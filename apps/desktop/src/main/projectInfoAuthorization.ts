@@ -20,16 +20,14 @@ export interface ProjectPickerSelection {
 export type ProjectRendererCheck =
   { kind: 'picker'; selection: ProjectPickerSelection } | ProjectConfirmation;
 
-/** Supplied by the transport/tool adapter, never deserialized from request data. */
 export type ProjectInfoAuthorization =
-  | { kind: 'host'; assertCurrent?: () => void }
+  | { kind: 'host'; assertCurrent?: () => void; preSend?: () => void }
   | {
       kind: 'renderer';
       assertCurrent?: () => void;
       check: (request: ProjectRendererCheck, signal?: AbortSignal) => Promise<void>;
     };
 
-/** A form's picker evidence cannot survive an account switch, even in the same window. */
 export function projectDirectoryGrantScope(owner: DataOwnerPushStamp, scope: unknown): string {
   if (typeof scope !== 'string' || !scope || scope.length > 128)
     throwIpcError(
@@ -39,7 +37,6 @@ export function projectDirectoryGrantScope(owner: DataOwnerPushStamp, scope: unk
   return JSON.stringify(['project', owner.dataOwnerId, owner.ownerGeneration, scope]);
 }
 
-/** A retained read grant does not cover a write upgrade. */
 export function newProjectDirectoryAccess(
   requested: readonly ProjectDirectory[],
   previous: readonly ProjectDirectory[],
@@ -97,7 +94,6 @@ export async function authorizeProjectDirectoryChanges(input: {
   });
 }
 
-/** Only Main has the window identity, the native picker ledger and the native sheet. */
 export function projectRendererAuthorization(
   senderId: number,
   scope: unknown,

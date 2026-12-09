@@ -4,8 +4,10 @@ import {
   createIdleReleaseRuntimeClose,
   createOrdinaryIdleReleaseTaskCheck,
   DEFAULT_CODEX_IDLE_RELEASE_MINUTES,
+  DEFAULT_PLUGIN_ENGINE_IDLE_RELEASE_MINUTES,
   ORDINARY_CLAUDE_TASK_SQL,
   ORDINARY_CODEX_TASK_SQL,
+  ORDINARY_PLUGIN_ENGINE_TASK_SQL,
 } from '../../../desktop/src/main/maker-ipc/claudeIdleReleaseWatcher.ts';
 import {
   createPiIdleReleaseCandidateQueries,
@@ -27,16 +29,6 @@ import { createLogger } from '../../../desktop/src/main/logger.ts';
 
 const log = createLogger('host-idle-release');
 
-/**
- * The desktop's idle-runtime release (register.ts: the Claude, Codex and Pi watchers) for one
- * owner's input runtime: ordinary local tasks idle for 30 minutes (Claude: the
- * claude-idle-release.json override in the profile root) release their runtime, and the next send
- * resumes the native session. Same watchers, same gates and the same send lock as the desktop.
- *
- * The desktop's facts arrive as ports: whether the turn is still settling (the desktop's
- * isSessionTurnPendingCompletion; the Host executor's running turn), whether an Agent interaction
- * is pending, and whether a credential switch waits for the task's turn to end.
- */
 export function createHostIdleRelease(deps: {
   coordinator: IdleReleaseInputCoordinator;
   getMaker(): Maker | null | undefined;
@@ -44,7 +36,6 @@ export function createHostIdleRelease(deps: {
   hasPendingInteraction(sessionId: string): boolean;
   hasPendingCredentialSwitch?(sessionId: string): boolean;
   readClaudeMinutes(): number;
-  /** Tests only: the clocks the watchers read (the desktop's performance.now and Date.now). */
   clock?: { monotonic(): number; wall(): number };
 }) {
   const { coordinator } = deps;
@@ -96,6 +87,22 @@ export function createHostIdleRelease(deps: {
     released: (sessionId, idleMs) => log.info('codexIdleWatcher: released idle runtime', { sessionId, idleMs }),
     warn: (message) => log.warn(message),
   });
+  const pluginEngine = createClaudeIdleReleaseWatcher({
+    agentKind: 'acp',
+    listSessions, getSession,
+    readMinutes: () => DEFAULT_PLUGIN_ENGINE_IDLE_RELEASE_MINUTES,
+    isOrdinaryTask: createOrdinaryIdleReleaseTaskCheck(getDbClient, ORDINARY_PLUGIN_ENGINE_TASK_SQL),
+    hasPendingInput,
+    isHostBusy: (id) => deps.isTurnPendingCompletion(id)
+      || deps.hasPendingInteraction(id)
+      || hasIdleReleaseQueuedWork(coordinator, id)
+      || pendingCredentialSwitch(id),
+    withLock: withSendToSessionLock,
+    close,
+    now: monotonic,
+    released: (sessionId, idleMs) => log.info('pluginEngineIdleWatcher: released idle runtime', { sessionId, idleMs }),
+    warn: (message) => log.warn(message),
+  });
   const pi = createPiIdleReleaseWatcher({
     closeSession: createPiIdleReleaseClose(makerPorts, withRehydrateCloseSuppressed),
     readIdleReleaseMinutes: () => DEFAULT_PI_IDLE_RELEASE_MINUTES,
@@ -110,11 +117,8 @@ export function createHostIdleRelease(deps: {
   });
 
   return {
-    /** Starts the three watchers once this owner's agent runtime is ready. */
-    start() { pi.start(); claude.start(); codex.start(); },
-    /** Stops them before the owner's runtime is disposed (shutdown, sign-out, account switch). */
-    stop() { claude.stop(); codex.stop(); pi.stop(); },
-    /** One scan of each watcher, for tests. */
-    async scanNow() { await claude.scanNow(); await codex.scanNow(); await pi.scanNow(); },
+    start() { pi.start(); claude.start(); codex.start(); pluginEngine.start(); },
+    stop() { claude.stop(); codex.stop(); pluginEngine.stop(); pi.stop(); },
+    async scanNow() { await claude.scanNow(); await codex.scanNow(); await pluginEngine.scanNow(); await pi.scanNow(); },
   };
 }

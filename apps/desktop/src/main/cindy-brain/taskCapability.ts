@@ -2,7 +2,6 @@ import { ghostPermissionItems, type InstalledGhost } from '../../shared/ghost.js
 import type { GhostInstallConsentFacts } from '../../shared/ghostInstallConsent.js';
 import { declaredGhostHostToolGroups, type GhostHostToolGroup } from '@cindy/plugin-protocol';
 
-/** One automatic attempt per owner/install identity. Only Host UI may retry. */
 export class PluginTaskApprovalGate {
   private readonly attempts = new Map<string, { identity: string; pending: boolean }>();
 
@@ -38,24 +37,26 @@ export function hasPluginDelegationApproval(ghost: InstalledGhost | null | undef
   return hasPluginTargetApproval(ghost) && ghost?.manifest.agent?.delegation === true && ghost.delegationCapabilityApproved === true;
 }
 
-export type PluginTaskCapability = 'tasks' | 'targets' | 'delegation' | 'observe' | 'companions';
+export type PluginTaskCapability = 'tasks' | 'targets' | 'delegation' | 'observe' | 'companions' | 'checks';
 
 export function pluginDeclaresCapability(manifest: InstalledGhost['manifest'], capability: PluginTaskCapability): boolean {
-  return capability === 'observe' || capability === 'companions'
+  return capability === 'observe' || capability === 'companions' || capability === 'checks'
     ? manifest.agent?.[capability] === true : manifest.agent?.tasks === true;
 }
 
-export function hasPluginHostToolGroupApproval(ghost: InstalledGhost | null | undefined, group: GhostHostToolGroup): boolean {
+export function hasPluginHostToolGroupApproval(
+  ghost: Pick<InstalledGhost, 'enabled' | 'approval' | 'manifest'> | null | undefined,
+  group: GhostHostToolGroup,
+): boolean {
   return ghost?.enabled === true && ghost.approval.state === 'approved' &&
     declaredGhostHostToolGroups(ghost.manifest).includes(group);
 }
 
 export function pluginCapabilityApproval(capability: PluginTaskCapability): (ghost: InstalledGhost | null | undefined) => boolean {
-  return capability === 'companions' ? hasPluginCompanionsApproval : capability === 'observe' ? hasPluginObserveApproval
+  return capability === 'checks' ? hasPluginChecksApproval : capability === 'companions' ? hasPluginCompanionsApproval : capability === 'observe' ? hasPluginObserveApproval
     : capability === 'delegation' ? hasPluginDelegationApproval : capability === 'targets' ? hasPluginTargetApproval : hasPluginTaskApproval;
 }
 
-/** Reading companions is independent of task creation, so it does not require tasks approval. */
 export function hasPluginCompanionsApproval(ghost: InstalledGhost | null | undefined): boolean {
   return (
     ghost?.enabled === true &&
@@ -65,7 +66,6 @@ export function hasPluginCompanionsApproval(ghost: InstalledGhost | null | undef
   );
 }
 
-/** Read-only observation is independent of task creation, so it does not require tasks approval. */
 export function hasPluginObserveApproval(ghost: InstalledGhost | null | undefined): boolean {
   return (
     ghost?.enabled === true &&
@@ -75,7 +75,6 @@ export function hasPluginObserveApproval(ghost: InstalledGhost | null | undefine
   );
 }
 
-/** Reuse Host permission UI; no plugin-supplied confirmation or manifest flag is authority. */
 export async function ensurePluginTaskApproval(
   id: string,
   deps: {
@@ -114,4 +113,9 @@ export async function ensurePluginTaskApproval(
   });
   if (!confirmed || !deps.isCurrent()) return false;
   return deps.approve(id, revision, deps.isCurrent);
+}
+
+export function hasPluginChecksApproval(ghost: InstalledGhost | null | undefined): boolean {
+  return ghost?.enabled === true && ghost.manifest.agent?.checks === true &&
+    ghost.approval?.state === 'approved' && ghost.checksCapabilityApproved === true;
 }

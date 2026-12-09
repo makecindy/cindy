@@ -34,6 +34,84 @@ function createDeps(overrides: Record<string, unknown> = {}) {
 }
 
 describe('maker session CREATE_SESSION IPC handler', () => {
+  it('durably opens a deferred dialogue without starting the Agent', async () => {
+    const harness = new IpcHarness();
+    const prepared = {
+      sessionId: 'session-1',
+      agentKind: 'codex',
+      workDir: '/dialogues/session-1',
+      session: { id: 'session-1', workingDir: '/dialogues/session-1', source: null },
+    };
+    const prepareSession = vi.fn().mockResolvedValue(prepared);
+    const deps = createDeps({ prepareSession, bootstrapSession: vi.fn(() => new Promise(() => {})) });
+    registerMakerSessionCreateHandler(harness, deps);
+    const pending = harness.invoke(MAKER_INVOKE.CREATE_SESSION, {
+      id: 'session-1',
+      agentKind: 'codex',
+      workspaceKind: 'dialogue',
+      workingDir: '/dialogues/session-1',
+      model: 'gpt-5.4',
+      deferRuntimeStart: true,
+    });
+    await vi.waitFor(() => expect(prepareSession).toHaveBeenCalledOnce());
+    await expect(pending).resolves.toEqual(prepared);
+    expect(deps.bootstrapSession).not.toHaveBeenCalled();
+    expect(deps.logCreateSession).toHaveBeenCalledWith(expect.objectContaining({
+      agentKind: 'codex',
+      model: 'gpt-5.4',
+      workDir: '/dialogues/session-1',
+      deferredRuntimeStart: true,
+    }));
+    expect(deps.markKnownNonOrcaIfApplicable).toHaveBeenCalledWith('session-1', expect.objectContaining({ id: 'session-1' }));
+    expect(deps.broadcastSessionCreated).toHaveBeenCalledWith('session-1');
+  });
+
+  it.each([
+    {},
+    { deferRuntimeStart: true, workspaceKind: 'project' },
+    { deferRuntimeStart: true, remoteHostId: 'ssh-host' },
+    { deferRuntimeStart: true, agentDeviceId: 'other-pc' },
+    { deferRuntimeStart: true, orcaRole: 'lead' },
+    { deferRuntimeStart: true, resumeSessionId: 'native-thread' },
+    { deferRuntimeStart: true, agentKind: 'acp', providerId: 'acp-plugin:test:harness' },
+  ])('keeps native creation for callers outside ordinary deferred dialogues: %j', async (patch) => {
+    const harness = new IpcHarness();
+    const prepareSession = vi.fn();
+    const deps = createDeps({ prepareSession });
+    registerMakerSessionCreateHandler(harness, deps);
+    await harness.invoke(MAKER_INVOKE.CREATE_SESSION, {
+      id: 'session-1',
+      agentKind: 'codex',
+      workspaceKind: 'dialogue',
+      workingDir: '/dialogue',
+      model: 'gpt-5.4',
+      ...patch,
+    });
+    expect(prepareSession).not.toHaveBeenCalled();
+    expect(deps.bootstrapSession).toHaveBeenCalledOnce();
+  });
+
+  it('falls back for existing tasks and never acknowledges failed deferred persistence', async () => {
+    const harness = new IpcHarness();
+    const prepareSession = vi.fn().mockResolvedValueOnce(null).mockRejectedValueOnce(new Error('disk full'));
+    const deps = createDeps({ prepareSession });
+    registerMakerSessionCreateHandler(harness, deps);
+    const args = {
+      id: 'session-1',
+      agentKind: 'codex',
+      workspaceKind: 'dialogue',
+      workingDir: '/dialogue',
+      model: 'gpt-5.4',
+      deferRuntimeStart: true,
+    };
+    await harness.invoke(MAKER_INVOKE.CREATE_SESSION, args);
+    expect(deps.bootstrapSession).toHaveBeenCalledOnce();
+    deps.broadcastSessionCreated.mockClear();
+    await expect(harness.invoke(MAKER_INVOKE.CREATE_SESSION, args)).rejects.toThrow('disk full');
+    expect(deps.bootstrapSession).toHaveBeenCalledOnce();
+    expect(deps.broadcastSessionCreated).not.toHaveBeenCalled();
+  });
+
   it.each([true, false])('passes initial plan mode %s to the creation transaction', async (planMode) => {
     const harness = new IpcHarness();
     const deps = createDeps();
@@ -184,8 +262,6 @@ describe('maker session CREATE_SESSION IPC handler', () => {
     ['[REMOTE_PROVIDER_UNSUPPORTED] provider "p" has no claude-code route on this desktop', 'REMOTE_PROVIDER_UNSUPPORTED'],
     ['[REMOTE_NATIVE_OAUTH_UNAVAILABLE] Anthropic subscription is not connected on this desktop', 'REMOTE_NATIVE_OAUTH_UNAVAILABLE'],
     ['[CLAUDE_SUBSCRIPTION_WORKSPACE_OVERRIDE] /repo/.claude/settings.json sets ANTHROPIC_BASE_URL', 'CLAUDE_SUBSCRIPTION_WORKSPACE_OVERRIDE'],
-    // 轮 40-w4-t3 HIGH:远端 Pi 会话启动时 Cindy AI gateway 未就绪 —— 必须映射
-    // 到 IPC code, renderer 走 5 语言可行动文案, 不显示 raw 英文。
     ['[REMOTE_GATEWAY_ENDPOINT_UNAVAILABLE] Remote Pi sessions need the XD gateway endpoint issued after sign-in (runtimeConfig.remoteEndpoint is empty)', 'REMOTE_GATEWAY_ENDPOINT_UNAVAILABLE'],
   ])('maps remote route error %s to %s', async (message, code) => {
     const harness = new IpcHarness();
@@ -308,8 +384,6 @@ describe('maker session CREATE_SESSION IPC handler', () => {
   });
 });
 
-// Unit, F6: a validated terminal request may resume after the old creation finished.
-// Capture its attempt before validation awaits; never cancel a replacement with the same UUID.
 it('a late terminal cancellation snapshot cannot cancel a replacement or sibling creation', async () => {
   const owner = {};
   let finishOld!: () => void, finishNew!: () => void, finishSibling!: () => void;
@@ -327,8 +401,6 @@ it('a late terminal cancellation snapshot cannot cancel a replacement or sibling
   expect(newState).toBe('resolved'); expect(siblingState).toBe('resolved');
 });
 
-// Unit, F6: once bootstrap returns, cancellation still owns that exact handle
-// until IPC publication. Delayed role persistence must not send/broadcast it.
 it('closes the returned instance once when terminal cancellation interrupts publication', async () => {
   const harness = new IpcHarness(), owner = {};
   let finishRole!: () => void;
