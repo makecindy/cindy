@@ -86,6 +86,7 @@ function skipJsxOpeningTag(source, start, end, ranges) {
 function skipJsxExpression(source, start, end, ranges = []) {
   if (source[start] !== '{') return start;
   let depth = 1;
+  let previousToken = null;
   for (let cursor = start + 1; cursor < end; cursor++) {
     const ch = source[cursor];
     if (ch === '"' || ch === "'" || ch === '`') {
@@ -103,6 +104,7 @@ function skipJsxExpression(source, start, end, ranges = []) {
         appendRanges(ranges, markdownLinksInText(source, contentStart, contentEnd));
       }
       cursor = closed ? contentEnd : Math.max(contentEnd - 1, cursor);
+      previousToken = { kind: 'value' };
       continue;
     }
     if (ch === '/' && source[cursor + 1] === '/') {
@@ -115,8 +117,41 @@ function skipJsxExpression(source, start, end, ranges = []) {
       cursor++;
       continue;
     }
+    // Regex braces and brackets are data, not JSX-expression delimiters.
+    if (ch === '/' && startsRegexLiteral(previousToken)) {
+      cursor = skipRegexLiteral(source, cursor) - 1;
+      previousToken = { kind: 'value' };
+      continue;
+    }
+    // JSX child elements inside an expression have their own text nodes.
+    // Scan those nodes for links while keeping their text out of surrounding
+    // JavaScript arguments and object literals.
+    if (ch === '<' && looksLikeJsxTag(source, cursor)) {
+      const elementEnd = scanJsxElement(source, cursor, end, ranges);
+      if (elementEnd > cursor) {
+        cursor = elementEnd - 1;
+        previousToken = { kind: 'value' };
+        continue;
+      }
+    }
     if (ch === '{') depth++;
     else if (ch === '}' && --depth === 0) return cursor + 1;
+
+    if (/[A-Za-z_$]/.test(ch)) {
+      const tokenStart = cursor;
+      while (/[A-Za-z0-9_$]/.test(source[cursor + 1] ?? '')) cursor++;
+      const word = source.slice(tokenStart, cursor + 1);
+      previousToken = REGEX_PREFIX_KEYWORDS.has(word)
+        ? { kind: 'keyword', text: word }
+        : { kind: 'value', text: word };
+    } else if (/[0-9]/.test(ch)) {
+      while (/[A-Za-z0-9_.]/.test(source[cursor + 1] ?? '')) cursor++;
+      previousToken = { kind: 'value' };
+    } else if (ch === ')' || ch === ']' || ch === '}') {
+      previousToken = { kind: 'value' };
+    } else if (!/\s/.test(ch)) {
+      previousToken = { kind: 'operator', text: ch };
+    }
   }
   return end;
 }
@@ -207,6 +242,8 @@ function markdownLinksInText(source, start, end, { jsxExpressions = false } = {}
     let depth = 1;
     let titleQuote = null;
     let angleDestination = false;
+    const nestedLabelOpens = [];
+    const nestedDestinations = [];
     let destinationEnd = cursor + 2;
     while (destinationEnd < end && depth > 0) {
       if (destinationScanBudget <= 0) return ranges;
@@ -236,6 +273,45 @@ function markdownLinksInText(source, start, end, { jsxExpressions = false } = {}
         destinationEnd++;
         continue;
       }
+      if (targetChar === '[') nestedLabelOpens.push(destinationEnd);
+      if (targetChar === ']' && source[destinationEnd + 1] === '(' && nestedLabelOpens.length > 0) {
+        nestedDestinations.push({
+          labelStart: nestedLabelOpens.pop() + 1,
+          labelEnd: destinationEnd,
+          targetStart: destinationEnd + 2,
+          depth: 1,
+          quote: null,
+          angle: false,
+        });
+      }
+      const nested = nestedDestinations[nestedDestinations.length - 1];
+      if (nested && destinationEnd >= nested.targetStart) {
+        if (nested.quote) {
+          if (targetChar === nested.quote) nested.quote = null;
+          destinationEnd++;
+          continue;
+        }
+        if (nested.angle) {
+          if (targetChar === '>') nested.angle = false;
+          destinationEnd++;
+          continue;
+        }
+        if (targetChar === '<' && destinationEnd === nested.targetStart) {
+          nested.angle = true;
+          destinationEnd++;
+          continue;
+        }
+        if ((targetChar === '"' || targetChar === "'") && /\s/.test(source[destinationEnd - 1] ?? '')) {
+          nested.quote = targetChar;
+          destinationEnd++;
+          continue;
+        }
+        if (targetChar === '(') nested.depth++;
+        else if (targetChar === ')' && --nested.depth === 0) {
+          ranges.push([nested.labelStart, nested.labelEnd]);
+          nestedDestinations.pop();
+        }
+      }
       if (targetChar === '(') depth++;
       else if (targetChar === ')') depth--;
       destinationEnd++;
@@ -249,6 +325,45 @@ function markdownLinksInText(source, start, end, { jsxExpressions = false } = {}
     }
   }
   return ranges;
+}
+
+/** Scan a JSX element's text children and embedded expressions. This is also
+ * used from inside `{...}` so conditional child elements keep their own text
+ * label exclusions without joining them to neighboring JavaScript arguments. */
+function scanJsxElement(source, start, end, ranges) {
+  const openingEnd = skipJsxOpeningTag(source, start, end, ranges);
+  if (openingEnd < 0) return start;
+  if (source[openingEnd - 2] === '/') return openingEnd;
+
+  let cursor = openingEnd;
+  let textStart = cursor;
+  while (cursor < end) {
+    if (source[cursor] === '<') {
+      const closingEnd = skipJsxClosingTag(source, cursor, end);
+      if (closingEnd >= 0) {
+        appendRanges(ranges, markdownLinksInText(source, textStart, cursor, { jsxExpressions: true }));
+        return closingEnd;
+      }
+      if (looksLikeJsxTag(source, cursor)) {
+        const childEnd = scanJsxElement(source, cursor, end, ranges);
+        if (childEnd > cursor) {
+          appendRanges(ranges, markdownLinksInText(source, textStart, cursor, { jsxExpressions: true }));
+          cursor = childEnd;
+          textStart = cursor;
+          continue;
+        }
+      }
+    }
+    if (source[cursor] === '{') {
+      appendRanges(ranges, markdownLinksInText(source, textStart, cursor, { jsxExpressions: true }));
+      cursor = skipJsxExpression(source, cursor, end, ranges);
+      textStart = cursor;
+      continue;
+    }
+    cursor++;
+  }
+  appendRanges(ranges, markdownLinksInText(source, textStart, end, { jsxExpressions: true }));
+  return end;
 }
 
 function appendRanges(target, ranges) {
@@ -587,4 +702,3 @@ export function findBareColors(text) {
 export function matchBareColors(text) {
   return findBareColors(text).map((hit) => hit.value);
 }
-
