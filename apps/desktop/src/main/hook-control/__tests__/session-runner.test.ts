@@ -6802,7 +6802,6 @@ describe('official hook external-IM cindy-ui degradation', () => {
     expect(lockHeld).toBe(false);
   });
 
-<<<<<<< HEAD
   it('emits localized source switch progress after pre-dispatch acquirePendingAgentSwitch recovery', async () => {
     setMainLocale('zh-CN');
     const { getSessionRowSnapshot } = await import('../../localDb/sessionDispatchSnapshot.js');
