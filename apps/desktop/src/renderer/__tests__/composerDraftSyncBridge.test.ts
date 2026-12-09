@@ -1311,13 +1311,15 @@ describe('composerDraftSyncBridge', () => {
   });
 
   it.each([
-    { entryPoint: 'save', applied: true },
-    { entryPoint: 'save', applied: false },
-    { entryPoint: 'reopen', applied: true },
-    { entryPoint: 'reopen', applied: false },
+    { entryPoint: 'save', applied: true, op: 'setText' },
+    { entryPoint: 'save', applied: false, op: 'setText' },
+    { entryPoint: 'reopen', applied: true, op: 'setText' },
+    { entryPoint: 'reopen', applied: false, op: 'setText' },
+    { entryPoint: 'save', applied: true, op: 'addAttachment' },
+    { entryPoint: 'reopen', applied: false, op: 'removeAttachment' },
   ])(
-    'preserves the local draft when an older remote text response follows a newer push ($entryPoint, applied: $applied)',
-    async ({ entryPoint, applied }) => {
+    'preserves local edits when a newer $op snapshot precedes an older response ($entryPoint, applied: $applied)',
+    async ({ entryPoint, applied, op }) => {
       const key = remoteNewMakerDraftKey('mac-mini');
       const bridge = createBridge();
       await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
@@ -1352,7 +1354,7 @@ describe('composerDraftSyncBridge', () => {
         deviceId: 'mac-mini',
         channel: COMPOSER_DRAFT_CHANGED_CHANNEL,
         payload: {
-          op: 'setText',
+          op,
           sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
           draft: remoteDraft,
           revision: 2,
@@ -1379,6 +1381,63 @@ describe('composerDraftSyncBridge', () => {
       expect(remoteInvoke).toHaveBeenCalledTimes(1);
     },
   );
+
+  it.each([
+    { entryPoint: 'save', op: 'addAttachment' },
+    { entryPoint: 'save', op: 'removeAttachment' },
+    { entryPoint: 'reopen', op: 'addAttachment' },
+    { entryPoint: 'reopen', op: 'removeAttachment' },
+  ])('settles text confirmed before a newer attachment snapshot ($entryPoint, $op)', async ({ entryPoint, op }) => {
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
+    const deviceId = 'mac-mini';
+    const sessionKey = COMPOSER_DRAFT_NEW_SESSION_KEY;
+    const key = remoteNewMakerDraftKey(deviceId);
+    const localDoc = plainTextToComposerDocument('local edit');
+    const savedDraft = { sessionKey, text: 'local edit', attachments: [], revision: 1, updatedAt: 1000 };
+    const addedFile = {
+      id: 'attachment-1', name: 'note.txt', size: 6, ext: '.txt', category: 'text', mimeType: 'text/plain',
+      stagedPath: '/tmp/note.txt', addedAt: 2000,
+    };
+    const attachmentSnapshot = {
+      ...savedDraft,
+      attachments: op === 'addAttachment' ? [addedFile] : [],
+      revision: 2,
+      updatedAt: 2000,
+    };
+    const sendPush = (kind: string, draft: typeof attachmentSnapshot) => {
+      remotePushCb?.({
+        deviceId,
+        channel: COMPOSER_DRAFT_CHANGED_CHANNEL,
+        payload: { op: kind, sessionKey, draft, revision: draft.revision, updatedAt: draft.updatedAt },
+      });
+    };
+
+    activeText.set(key, localDoc);
+    if (entryPoint === 'reopen') {
+      remoteInvoke.mockRejectedValueOnce(new Error('[NOT_CONNECTED] offline'));
+      await bridge.pushText(key, localDoc);
+    }
+    let acknowledge!: (value: unknown) => void;
+    remoteInvoke.mockReturnValueOnce(new Promise((resolve) => { acknowledge = resolve; }));
+    remoteInvoke.mockResolvedValueOnce({ sessionKey, draft: attachmentSnapshot, revision: 2 });
+    const write = entryPoint === 'save'
+      ? bridge.pushText(key, localDoc)
+      : bridge.syncRemoteDraft(deviceId, sessionKey);
+
+    sendPush(op, attachmentSnapshot);
+    acknowledge({ applied: true, draft: savedDraft, revision: 1 });
+    await write;
+
+    const hostEdit = { ...savedDraft, text: 'new host text', revision: 3, updatedAt: 3000 };
+    sendPush('setText', hostEdit);
+    expect(activeText.get(key)).toEqual(plainTextToComposerDocument('new host text'));
+
+    remoteInvoke.mockReset();
+    remoteInvoke.mockResolvedValue({ sessionKey, draft: hostEdit, revision: 3 });
+    await bridge.syncRemoteDraft(deviceId, sessionKey);
+    expect(remoteInvoke).toHaveBeenCalledExactlyOnceWith(deviceId, COMPOSER_DRAFT_GET_CHANNEL, [sessionKey]);
+  });
 
   it('clears dirty remote state when empty pushText receives applied=false with draft=null', async () => {
     const key = remoteNewMakerDraftKey('mac-mini');
