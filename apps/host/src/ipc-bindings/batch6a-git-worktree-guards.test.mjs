@@ -471,6 +471,7 @@ test('cancelling a browse request stops dispatching Git children', { timeout: 20
     assert.ok(signal === 'SIGTERM' || signal === 'SIGKILL');
     const reply = await handle.mock.calls[0].result;
     assert.equal(reply.status, 499);
+    await new Promise(resolve => setImmediate(resolve));
     assert.equal(launches.length, 1, 'no further Git child was dispatched before the Host handler finished');
   } finally {
     controller.abort();
