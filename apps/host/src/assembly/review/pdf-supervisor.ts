@@ -33,7 +33,7 @@ function serveParser() {
 
 async function supervise() {
   const deadline = Number(process.argv[2]);
-  const { cwd, recordWorker, remove } = process.argv[3]
+  const { cwd, recordWorker, remove, recordCleanupFailure } = process.argv[3]
     ? pdfWorkspace(process.argv[3], JSON.parse(process.argv[4]!))
     : await createPdfWorkspace();
   const worker = fork(new URL(import.meta.url), ['--parser'], {
@@ -78,7 +78,8 @@ async function supervise() {
     await Promise.all([samplerClosed, recorded]);
     try {
       await remove();
-    } catch {
+    } catch (error) {
+      await recordCleanupFailure(worker.pid, error).catch(() => {});
       reply = { ok: false, error: 'PDF workspace cleanup failed' };
     }
     if (process.connected) process.send?.(reply, () => { if (process.connected) process.disconnect?.(); });
@@ -92,7 +93,7 @@ async function supervise() {
     }
     if (!ready && process.connected) {
       ready = true;
-      process.send?.({ ready: true }, (error: Error | null) => { if (error) stop('Review owner exited'); });
+      process.send?.({ ready: true, parserPid: worker.pid }, (error: Error | null) => { if (error) stop('Review owner exited'); });
     }
   }
 

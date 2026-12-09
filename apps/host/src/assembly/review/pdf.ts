@@ -1,17 +1,21 @@
-import { fork } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import os from 'node:os';
 import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import { isReviewPdfTextProcessResult, type ReviewPdfTextProcessResult } from '../../../../desktop/src/main/reviewer/reviewPdfProcessProtocol.js';
 import type { ReviewPdfTextExtractor } from '../../../../desktop/src/main/reviewer/reviewArtifactContent.js';
-import { collectRetiredPdfWorkspaces, createPdfWorkspace, pdfEnvironment } from './pdf-workspace.js';
+import { collectRetiredPdfWorkspaces, createPdfWorkspace, pdfEnvironment, waitForPdfParserStop } from './pdf-workspace.js';
 
 type Workspace = Awaited<ReturnType<typeof createPdfWorkspace>>;
 
-function runJob(workspace: Workspace, entry: URL, signal: AbortSignal, data: Uint8Array, maxChars: number, maxPages: number, timeoutMs: number, assertCurrent?: () => void) {
+function runJob(workspace: Workspace, entry: URL, signal: AbortSignal, data: Uint8Array, maxChars: number, maxPages: number,
+  timeoutMs: number, recordParser: (pid: number) => void, assertCurrent?: () => void) {
   signal.throwIfAborted();
   const deadline = Date.now() + Math.min(5_000, timeoutMs);
-  const child = fork(entry, [String(deadline), workspace.cwd, JSON.stringify(workspace.owner)], {
-    cwd: os.tmpdir(), env: pdfEnvironment(os.tmpdir()), execArgv: ['--max-old-space-size=128', '--max-semi-space-size=8'],
+  const child = spawn(process.execPath, ['--max-old-space-size=128', '--max-semi-space-size=8', fileURLToPath(entry),
+    String(deadline), workspace.cwd, JSON.stringify(workspace.owner)], {
+    cwd: os.tmpdir(), env: pdfEnvironment(os.tmpdir()),
+    detached: process.platform === 'win32', windowsHide: true,
     stdio: ['ignore', 'ignore', 'pipe', 'ipc'], serialization: 'advanced',
   });
   child.stderr!.resume();
@@ -24,7 +28,7 @@ function runJob(workspace: Workspace, entry: URL, signal: AbortSignal, data: Uin
     const cancel = (reason: Error) => {
       failure ??= reason;
       if (child.connected) child.disconnect();
-      killTimer ??= setTimeout(() => child.kill('SIGKILL'), 1_000);
+      killTimer ??= setTimeout(() => child.kill('SIGKILL'), 2_000);
     };
     const abort = () => cancel(new Error('PDF extraction cancelled'));
     const timer = setTimeout(() => cancel(new Error('PDF extraction timed out')), Math.max(1, deadline - Date.now()));
@@ -48,6 +52,11 @@ function runJob(workspace: Workspace, entry: URL, signal: AbortSignal, data: Uin
       if (failure || !message || typeof message !== 'object') return;
       if ('ready' in message && message.ready === true) {
         if (!sent) {
+          if (!('parserPid' in message) || typeof message.parserPid !== 'number' || !Number.isSafeInteger(message.parserPid) || message.parserPid < 1) {
+            cancel(new Error('Invalid PDF parser identity'));
+            return;
+          }
+          recordParser(message.parserPid);
           try { assertCurrent?.(); } catch {
             cancel(new Error('PDF source is no longer current'));
             return;
@@ -73,11 +82,19 @@ export function createHostReviewPdf(supervisor = new URL(import.meta.url.endsWit
   let queued = false;
   let collected = false;
   let workspace: Workspace | undefined;
+  let parserPid: number | undefined;
 
   async function releaseWorkspace() {
     if (!workspace) return;
-    await workspace.remove();
+    if (parserPid !== undefined) await waitForPdfParserStop(parserPid);
+    try {
+      await workspace.remove();
+    } catch (error) {
+      await workspace.recordCleanupFailure(parserPid, error).catch(() => {});
+      throw error;
+    }
     workspace = undefined;
+    parserPid = undefined;
   }
 
   function extractor(signal: AbortSignal, assertCurrent?: () => void): ReviewPdfTextExtractor {
@@ -128,7 +145,8 @@ export function createHostReviewPdf(supervisor = new URL(import.meta.url.endsWit
         }
         workspace = await createPdfWorkspace();
         try {
-          return await runJob(workspace, supervisor, current, data, maxChars, options.maxPages, options.timeoutMs, assertCurrent);
+          return await runJob(workspace, supervisor, current, data, maxChars, options.maxPages, options.timeoutMs,
+            pid => { parserPid = pid; }, assertCurrent);
         } finally {
           await releaseWorkspace();
         }

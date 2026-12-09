@@ -1,13 +1,35 @@
 import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, rmdir, writeFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { promisify } from 'node:util';
 
 const ownerName = 'owner.json';
+const cleanupFailureName = 'cleanup-failed.json';
+const transientRemovalErrors = new Set(['EACCES', 'EBUSY', 'ENOTEMPTY', 'EPERM']);
+const exec = promisify(execFile);
 
 function retired(pid: number) {
   if (!Number.isSafeInteger(pid) || pid < 1) return false;
   try { process.kill(pid, 0); } catch (error) { return (error as NodeJS.ErrnoException).code === 'ESRCH'; }
   return false;
+}
+
+export async function waitForPdfParserStop(pid: number) {
+  const deadline = performance.now() + 1_000;
+  do {
+    if (retired(pid)) return;
+    if (process.platform === 'darwin') {
+      const status = await exec('/bin/ps', ['-p', String(pid), '-o', 'stat='], { timeout: 200 }).catch(() => null);
+      if (status?.stdout.trim().startsWith('Z')) return;
+    } else if (process.platform === 'linux') {
+      const status = await readFile('/proc/' + pid + '/stat', 'utf8').catch(() => '');
+      if (status.slice(status.lastIndexOf(')') + 1).startsWith(' Z ')) return;
+    }
+    await delay(25);
+  } while (performance.now() < deadline);
+  throw new Error('PDF parser exit could not be confirmed');
 }
 
 async function rootDirectory() {
@@ -40,19 +62,39 @@ export function pdfWorkspace(cwd: string, owner: { pid: number; dev: string; ino
     remove: () => removePdfWorkspace(cwd, owner),
     recordWorker: (workerPid: number) => writeFile(path.join(cwd, ownerName),
       JSON.stringify({ ...owner, workerPid }), { mode: 0o600 }),
+    recordCleanupFailure: async (workerPid: number | undefined, error: unknown) => {
+      if (!workerPid || !await verifyPdfWorkspace(cwd, owner)) return;
+      const code = (error as NodeJS.ErrnoException | null)?.code ?? '';
+      await writeFile(path.join(cwd, cleanupFailureName), JSON.stringify({ ...owner, workerPid,
+        cleanupError: transientRemovalErrors.has(code) ? code : 'PDF_WORKSPACE_CLEANUP_FAILED',
+      }), { flag: 'wx', mode: 0o600 });
+    },
   };
 }
 
-async function removePdfWorkspace(cwd: string, identity: { dev: string; ino: string }) {
+async function verifyPdfWorkspace(cwd: string, identity: { dev: string; ino: string }) {
   const st = await lstat(cwd, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== 'ENOENT') throw error;
     return null;
   });
-  if (!st) return;
+  if (!st) return false;
   if (!st.isDirectory() || String(st.dev) !== identity.dev || String(st.ino) !== identity.ino) {
     throw new Error('PDF workspace identity changed');
   }
-  await rm(cwd, { recursive: true, maxRetries: 3, retryDelay: 50 });
+  return true;
+}
+
+async function removePdfWorkspace(cwd: string, identity: { dev: string; ino: string }) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      if (await verifyPdfWorkspace(cwd, identity)) await rm(cwd, { force: true, recursive: true });
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (attempt === 8 || !code || !transientRemovalErrors.has(code)) throw error;
+      await delay(40 * attempt);
+    }
+  }
 }
 
 export async function collectRetiredPdfWorkspaces() {
@@ -63,12 +105,17 @@ export async function collectRetiredPdfWorkspaces() {
     const dir = path.join(root, entry.name);
     try {
       const st = await lstat(dir, { bigint: true });
-      const marker = path.join(dir, ownerName);
-      const info = await lstat(marker, { bigint: true });
-      if (!st.isDirectory() || st.ino === 0n || !info.isFile() || info.size > 512n) continue;
-      const owner = JSON.parse(await readFile(marker, 'utf8'));
-      if (retired(owner.workerPid) && owner.pid === Number(match[1]) && owner.dev === String(st.dev) && owner.ino === String(st.ino)) {
-        await removePdfWorkspace(dir, owner);
+      if (!st.isDirectory() || st.ino === 0n) continue;
+      for (const name of [ownerName, cleanupFailureName]) {
+        const marker = path.join(dir, name);
+        const info = await lstat(marker, { bigint: true }).catch(() => null);
+        if (!info?.isFile() || info.size > 512n) continue;
+        const owner = await readFile(marker, 'utf8').then(text => JSON.parse(text)).catch(() => null);
+        if (!owner) continue;
+        if (retired(owner.workerPid) && owner.pid === Number(match[1]) && owner.dev === String(st.dev) && owner.ino === String(st.ino)) {
+          await removePdfWorkspace(dir, owner);
+          break;
+        }
       }
     } catch { continue; }
   }
