@@ -4058,6 +4058,36 @@ describe('remoteSessionStore', () => {
       expect(remoteSessionStore.isSessionMakerTurnRunning('s1')).toBe(true);
     });
 
+    it.each([
+      ['status', { isRunning: false }],
+      ['done', {}],
+    ] as const)('notifies subscribers when a continuation %s first reveals the newer turn', (type, data) => {
+      remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1')]);
+      pushTurnEvent('status', 1, { isRunning: true, outputTokens: 99 });
+      const notify = vi.fn();
+      const unsubscribe = remoteSessionStore.subscribe(notify);
+      try {
+        remoteSessionStore.applyRemotePush('dev-1', 'maker:event', {
+          sessionId: 's1',
+          event: { type, data, turnContinuationId: 1, hostTurn: { runtime: 'rt-1', seq: 2 } },
+        });
+        expect(remoteSessionStore.getSessionRunStatus('s1').outputTokens).toBe(0);
+        expect(notify).toHaveBeenCalled();
+      } finally { unsubscribe(); }
+    });
+
+    it('clears the previous turn task cards when a retry opens the next turn', () => {
+      remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1')]);
+      pushTurnEvent('status', 1, { isRunning: true });
+      pushMakerTaskUpdate('s1', 'task-old');
+      expect(remoteSessionStore.getSessionTaskUpdates('s1').size).toBeGreaterThan(0);
+      pushTurnEvent('done', 1, {});
+      pushTurnEvent('error', 2, { message: 'overloaded', willRetry: true });
+      expect(remoteSessionStore.getSessionTaskUpdates('s1').size).toBe(0);
+      pushTurnEvent('status', 2, { isRunning: true });
+      expect(remoteSessionStore.getSessionTaskUpdates('s1').size).toBe(0);
+    });
+
     it('drops the previous turn failure when a newer turn reports first', () => {
       remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1')]);
       pushTurnEvent('status', 1, { isRunning: true });

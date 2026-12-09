@@ -5464,6 +5464,7 @@ export const remoteSessionStore = {
           ?? (retry ? { kind: 'retry' as const, ...retry } : null)
         : null;
       const turnOpened = newHostTurn && writeMakerTurnRunning(sessionId, true);
+      const taskUpdatesCleared = turnOpened && sweepStaleTaskUpdates(sessionId);
       const changed = writeSessionRunStatus(sessionId, {
         ...current,
         isRunning: true,
@@ -5471,7 +5472,7 @@ export const remoteSessionStore = {
         reconnectAttempt,
         startedAt: current.startedAt ?? Date.now(),
       });
-      if (changed || turnOpened || textFlushed || hostTurnReset) emit();
+      if (changed || turnOpened || taskUpdatesCleared || textFlushed || hostTurnReset) emit();
       return;
     }
     if (type === 'tool_use') {
@@ -5571,7 +5572,7 @@ export const remoteSessionStore = {
       }
       const isRunning = typeof data?.isRunning === 'boolean' ? data.isRunning : current.isRunning;
       if (!isRunning && isTurnContinuationBoundaryEvent(event)) {
-        if (textFlushed || reconnectCleared) emit();
+        if (textFlushed || reconnectCleared || hostTurnReset) emit();
         return;
       }
       const rawTokenUsage = readNumber(data, 'tokenUsage');
@@ -5646,7 +5647,7 @@ export const remoteSessionStore = {
       ) emit();
       return;
     }
-    if (textFlushed || reconnectCleared) emit();
+    if (textFlushed || reconnectCleared || hostTurnReset) emit();
   },
 
   markDeviceOffline(deviceId: string): void {
