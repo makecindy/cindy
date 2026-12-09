@@ -239,6 +239,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     noteSilentStopUserSend: cannotRun, onSilentStopSettled: cannotRun,
     agentHandoffPending: { peek: cannotRun, consume: cannotRun },
     getManagedWorktreeReadinessForSession: async (_id, dir) => (fs.existsSync(dir) ? 'ready' : 'retry'),
+    ensureAttachedWorktreeReadyForSession: async () => ({ status: 'ready' }),
   });
   await scheduleRuntime.start({ maker: {}, getDb: () => db.drizzle });
   let holdBeforeProjectWrite = false;

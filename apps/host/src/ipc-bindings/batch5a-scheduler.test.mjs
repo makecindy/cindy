@@ -355,6 +355,7 @@ async function createProductionSchedulerHarness(t, groupPorts = {}) {
     onSilentStopSettled: () => {},
     agentHandoffPending: { peek: () => false, consume: () => {} },
     getManagedWorktreeReadinessForSession: async (_id, dir) => (fs.existsSync(dir) ? 'ready' : 'retry'),
+    ensureAttachedWorktreeReadyForSession: async () => ({ status: 'ready' }),
   });
   await runtime.start({ maker: {}, getDb: () => dbClient.drizzle });
   t.after(async () => {

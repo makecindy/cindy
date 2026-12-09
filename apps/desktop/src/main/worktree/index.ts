@@ -77,11 +77,13 @@ export { reconcilePendingSafeDirectoryCleanups } from './WorktreeManager';
 export { startMultiboxAutoUpdate, stopMultiboxAutoUpdate } from './multiboxAutoUpdate';
 export { configureWorktreeStoreDbSync } from './worktreeStoreCore.js';
 export {
+  ensureAttachedWorktreeReadyForSession,
   getWorktreeRestoreStatus,
   getManagedWorktreeReadinessForSession,
   restoreMissingManagedWorktreeForSession,
   restoreWorktreeForSession,
   setWorktreeFreshStartListener,
+  type AttachedWorktreeReadiness,
   type WorktreeRestoreStatus,
   type WorktreeRestoreResult,
 } from './restore';

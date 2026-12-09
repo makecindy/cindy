@@ -13,7 +13,8 @@ import {
 } from './restoreLock';
 import { refreshMergedTaskBranch } from './mergedBranchRefresh';
 import { restoreRecordedWorktreeOutcome } from './restoreRecovery';
-import { readRecycleRecord } from './recycleJournal';
+import { InvalidRecycleRecordError, readRecycleRecord, type WorktreeRecycleRecord } from './recycleJournal';
+import { isPendingExplicitHibernationRecord } from './recycleRecordCore';
 import {
   getWorktreeRestorePlan,
   localBranchRef,
@@ -384,6 +385,64 @@ export async function getManagedWorktreeReadinessForSession(
   const ready = await ensureOwnedWorktreeReady(ownerSessionId, worktreePath);
   if (ready !== 'ready' || !(await pathIsDirectory(expectedWorkingDir))) return ready === 'ready' ? 'retry' : ready;
   return 'ready';
+}
+
+export type AttachedWorktreeReadiness =
+  | { status: 'ready' }
+  | { status: 'retry'; worktreePath?: string };
+
+export async function ensureAttachedWorktreeReadyForSession(
+  sessionId: string,
+  expectedWorkingDir: string,
+): Promise<AttachedWorktreeReadiness> {
+  const expectedKey = pathKey(expectedWorkingDir);
+  if (!expectedKey || findManagedWorktreeRoot(expectedWorkingDir)) return { status: 'ready' };
+
+  let binding: SessionWorktreeBinding | null;
+  try {
+    binding = await readSessionWorktreeBinding(sessionId);
+  } catch {
+    return { status: 'retry' };
+  }
+  if (!binding?.worktreePath) return { status: 'ready' };
+  if (pathKey(binding.workingDir) !== expectedKey) return { status: 'ready' };
+
+  if (!parseManagedWorktreePath(binding.worktreePath)) return { status: 'ready' };
+  const worktreePath = path.resolve(binding.worktreePath);
+  if (!pathKey(worktreePath)) return { status: 'ready' };
+
+  if (restoreInFlight.get(sessionId)) {
+    const ready = await ensureOwnedWorktreeReady(sessionId, worktreePath);
+    return ready === 'ready' && (await pathIsDirectory(worktreePath))
+      ? { status: 'ready' }
+      : { status: 'retry', worktreePath };
+  }
+
+  const mutating = getWorktreeRestoreMutation(sessionId);
+  if (mutating) await mutating;
+
+  let record: WorktreeRecycleRecord | null;
+  try {
+    record = await readRecycleRecord(worktreePath, sessionId);
+  } catch (error) {
+    if (error instanceof InvalidRecycleRecordError) {
+      if (!(await pathIsDirectory(worktreePath)) || error.phase === 'removing' || error.phase === 'restoring') {
+        return { status: 'retry', worktreePath };
+      }
+      return { status: 'ready' };
+    }
+    return { status: 'retry', worktreePath };
+  }
+
+  if (!isPendingExplicitHibernationRecord(record, sessionId)) {
+    return { status: 'ready' };
+  }
+
+  const ready = await ensureOwnedWorktreeReady(sessionId, worktreePath);
+  if (ready === 'ready' && (await pathIsDirectory(worktreePath))) {
+    return { status: 'ready' };
+  }
+  return { status: 'retry', worktreePath };
 }
 
 export async function restoreMissingManagedWorktreeForSession(sessionId: string, expectedWorkingDir: string): Promise<boolean> {

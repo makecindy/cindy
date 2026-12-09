@@ -30,7 +30,10 @@ import { lifoCleanup } from '../test-support/cleanup.mjs';
 
 const OWNER = 'host-hibernate-owner';
 
-async function createHostFixture(context: TestContext) {
+async function createHostFixture(
+  context: TestContext,
+  opts: { targetWorkingDir?: 'worktree' | 'repo' } = {},
+) {
   const t = lifoCleanup(context);
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-hibernate-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -121,7 +124,7 @@ async function createHostFixture(context: TestContext) {
       id: 'target-host',
       title: 'target',
       agentKind: 'claude-code',
-      workingDir: worktreePath,
+      workingDir: opts.targetWorkingDir === 'repo' ? repo : worktreePath,
       projectDir: repo,
       worktreePath,
       status: 'active',
@@ -155,6 +158,15 @@ test('Node Host hibernates managed worktree, blocks under profileHold, and auto-
 
   const ensureReady = (sessionId: string, workingDir: string) =>
     f.lifecycle.ensureReadyForSend(sessionId, workingDir, {
+      owner: { dataOwnerId: OWNER, ownerGeneration: 1 },
+      client: getCurrentDbClientSnapshot(),
+      assertWritable: () => {
+        if (held) throw new Error('held');
+      },
+      profileHoldGeneration: () => holdGen,
+    });
+  const ensureAttachedReady = (sessionId: string, workingDir: string) =>
+    f.lifecycle.ensureAttachedReadyForSend(sessionId, workingDir, {
       owner: { dataOwnerId: OWNER, ownerGeneration: 1 },
       client: getCurrentDbClientSnapshot(),
       assertWritable: () => {
@@ -201,6 +213,7 @@ test('Node Host hibernates managed worktree, blocks under profileHold, and auto-
     } as never,
     restoreArchivedSessionForSend: async () => {},
     getManagedWorktreeReadinessForSession: ensureReady,
+    ensureAttachedWorktreeReadyForSession: ensureAttachedReady,
     createMessage: async () => {
       throw new Error('unused');
     },
@@ -290,6 +303,7 @@ test('Node Host hibernates managed worktree, blocks under profileHold, and auto-
     readBoundWorkingDir: async () => [f.worktreePath],
     listActiveSessions: () => [],
     restoreManagedWorktree: ensureReady,
+    ensureAttachedWorktreeReady: ensureAttachedReady,
     log: { debug() {}, info() {}, warn() {} },
   });
   const readyForSend = await wd.checkWorkDirExists('target-host', f.worktreePath, 'claude-code');
@@ -385,4 +399,67 @@ test('Node Host hibernates managed worktree, blocks under profileHold, and auto-
   const resumedAfterCrash = await wd.checkWorkDirExists('target-host', f.worktreePath, 'claude-code');
   assert.equal(resumedAfterCrash, true);
   assert.equal(fs.readFileSync(path.join(f.worktreePath, 'uncommitted.txt'), 'utf8'), 'host-dirty-payload\n');
+});
+
+test('Node Host auto-restores a hibernated attached worktree on send while keeping repo workingDir, and blocks send on restore failure', async (t) => {
+  const f = await createHostFixture(t, { targetWorkingDir: 'repo' });
+  const admission = {
+    owner: { dataOwnerId: OWNER, ownerGeneration: 1 },
+    client: getCurrentDbClientSnapshot(),
+    assertWritable: () => {},
+    profileHoldGeneration: () => 0,
+  };
+  const ensureReady = (sessionId: string, workingDir: string) =>
+    f.lifecycle.ensureReadyForSend(sessionId, workingDir, admission);
+  const ensureAttachedReady = (sessionId: string, workingDir: string) =>
+    f.lifecycle.ensureAttachedReadyForSend(sessionId, workingDir, admission);
+
+  const hibernateService = createHibernateTaskWorktreeService({
+    fsOps: fsp,
+    withAccountContext: async (_callerId, run) =>
+      run({ client: f.client, ownerId: OWNER, assertCurrent: () => {} }),
+    getScheduler: () => ({
+      getInflightRunAttributions: () => [],
+      withWorkingDirFence: (_fence, run) => run(),
+    }),
+    getWorktreeForSession: (id) =>
+      f.lifecycle.getForSession(id, { dataOwnerId: OWNER, ownerGeneration: 1 }, getCurrentDbClientSnapshot()),
+    isSessionBusy: () => false,
+    isSessionWaitingOrPending: async () => false,
+    isSessionSharedTaskActive: () => false,
+    hasLiveRuntime: () => false,
+    quiesceIdleRuntime: async () => {},
+    hibernateWorktree: (meta, params) => f.lifecycle.hibernate(meta, params),
+    onWorktreeChanged: () => {},
+  });
+
+  const preservedHead = f.git(f.worktreePath, 'rev-parse', 'HEAD');
+  fs.writeFileSync(path.join(f.worktreePath, 'attached-host.txt'), 'attached-host-dirty\n');
+  const hib = await hibernateService({ callerSessionId: 'caller-host', sessionId: 'target-host' });
+  assert.equal(hib.ok, true, JSON.stringify(hib));
+  assert.equal(hib.snapshotHead, preservedHead);
+  assert.equal(fs.existsSync(f.worktreePath), false);
+
+  const wd = createHostWorkingDirectory({
+    readBoundWorkingDir: async () => [f.repo],
+    listActiveSessions: () => [],
+    restoreManagedWorktree: ensureReady,
+    ensureAttachedWorktreeReady: ensureAttachedReady,
+    log: { debug() {}, info() {}, warn() {} },
+  });
+
+  assert.equal(await wd.checkWorkDirExists('target-host', f.repo, 'claude-code'), true);
+  assert.equal(wd.resolveRecoveredWorkingDir('target-host', f.repo), f.repo);
+  assert.equal(fs.readFileSync(path.join(f.worktreePath, 'attached-host.txt'), 'utf8'), 'attached-host-dirty\n');
+  assert.equal(f.git(f.worktreePath, 'rev-parse', 'HEAD'), preservedHead);
+  assert.equal(f.git(f.worktreePath, 'symbolic-ref', '--short', 'HEAD'), f.branch);
+
+  const hib2 = await hibernateService({ callerSessionId: 'caller-host', sessionId: 'target-host' });
+  assert.equal(hib2.ok, true);
+  fs.writeFileSync(f.worktreePath, 'blocking-file');
+  assert.equal(await wd.checkWorkDirExists('target-host', f.repo, 'claude-code'), false);
+  assert.equal(wd.resolveRecoveredWorkingDir('target-host', f.repo), f.repo);
+  fs.rmSync(f.worktreePath, { force: true });
+  assert.equal(await wd.checkWorkDirExists('target-host', f.repo, 'claude-code'), true);
+  assert.equal(fs.readFileSync(path.join(f.worktreePath, 'attached-host.txt'), 'utf8'), 'attached-host-dirty\n');
 });
