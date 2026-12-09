@@ -551,9 +551,6 @@ it('revalidates a commit made after the final outbox stat and before unlink', as
 
 it.each(['zero-ref', 'cache', 'old-root-lock'] as const)(
   'retains a mixed root when a legacy writer publishes during %s cleanup', async mode => {
-    const protection = await import('../outboxProtection.js');
-    vi.mocked(protection.filterOutboxCandidates).mockRestore();
-
     const { createDesktopRemoteOutboxStore } = await import('../../maker-host/remoteOutboxStoreCore.js');
     const { withCrossProcessLock } = await import('../../device-link/crossProcessLock.js');
     const dir = path.join(tmpUserData, 'owners', 'legacy-writer');
@@ -581,7 +578,7 @@ it.each(['zero-ref', 'cache', 'old-root-lock'] as const)(
     let published = false;
     const interleave = vi.spyOn(fsp, 'lstat').mockImplementation(async (...args: Parameters<typeof fsp.lstat>) => {
       const observed = await stat(...args);
-      if (args[0] === file && ++samples === 2) {
+      if (args[0] === file && ++samples === 1) {
         await publish();
         published = true;
       }
@@ -590,17 +587,47 @@ it.each(['zero-ref', 'cache', 'old-root-lock'] as const)(
     try {
       const clean = mode === 'cache' ? recycler.evictCacheBlobs : recycler.deleteZeroRefBlobs;
       const result = await clean({ hashes: [hash], live: new Set() }, db);
-      if (!published) { expect(samples).toBe(0); await publish(); }
+      expect(published).toBe(true);
+      expect(samples).toBeGreaterThanOrEqual(2);
       expect((await legacy.list())[0]).toMatchObject({ queued: { attachments: [{ url }] } });
       expect(fs.readFileSync(revision, 'utf8')).toBe('0'.repeat(36));
-      expect({ deleted: result.deleted, ledger: !!await ledger.getBlobInfo(hash, db), bytes: fs.existsSync(blobPath(hash, ext)) })
-        .toEqual({ deleted: 0, ledger: true, bytes: true });
+      expect({ deleted: result.deleted, skipped: result.skipped, ledger: !!await ledger.getBlobInfo(hash, db), bytes: fs.existsSync(blobPath(hash, ext)) })
+        .toEqual({ deleted: 0, skipped: 1, ledger: true, bytes: true });
       expect(fs.readFileSync(blobPath(hash, ext), 'utf8')).toBe(bytes);
     } finally {
       interleave.mockRestore();
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+it('retains a mixed root when the recycler has no enrollment proof', async () => {
+  const protection = await import('../outboxProtection.js');
+  vi.mocked(protection.filterOutboxCandidates).mockRestore();
+  const { createDesktopRemoteOutboxStore } = await import('../../maker-host/remoteOutboxStoreCore.js');
+  const dir = path.join(tmpUserData, 'owners', 'legacy-writer-no-proof');
+  const file = path.join(dir, 'desktop-remote-outbox.json');
+  const legacy = createDesktopRemoteOutboxStore({
+    resolveOwnerScope: () => 'other-account', resolveFilePath: () => file,
+  });
+  const bytes = 'mixed version bytes without proof';
+  const { hash, ext } = await seedBlob(bytes, { ageMs: OLD });
+  const url = 'cindy-media://blobs/' + hash + ext;
+  const item = { kind: 'message', sessionId: 's', clientId: 'c', deviceId: 'peer', createdAt: Date.now(), updatedAt: Date.now() };
+  const queued = { clientId: 'c', content: '', createdAt: 'now' };
+  await legacy.upsert({ ...item, queued: { ...queued,
+    attachments: [{ id: 'a', category: 'image', name: 'a.png', url }] } });
+  const revision = path.join(tmpUserData, '.outbox-media-revision');
+  fs.writeFileSync(revision, '0'.repeat(36));
+  try {
+    expect(await recycler.deleteZeroRefBlobs({ hashes: [hash], live: new Set() }, db))
+      .toEqual({ deleted: 0, freedBytes: 0, skipped: 1 });
+    expect(await ledger.getBlobInfo(hash, db)).not.toBeNull();
+    expect(fs.readFileSync(blobPath(hash, ext), 'utf8')).toBe(bytes);
+    expect(fs.readFileSync(revision, 'utf8')).toBe('0'.repeat(36));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 it('retains a replacement physical blob root at the same profile path', async () => {
   const physical = blobStore.getBlobsRoot();
