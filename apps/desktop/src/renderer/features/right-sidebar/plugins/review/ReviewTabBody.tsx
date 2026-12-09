@@ -155,6 +155,17 @@ interface ReviewFileJumpRequest {
 
 type GetLocateFileAction = (diff: FileDiff) => (() => void) | undefined;
 
+async function canonicalReviewDirectory(workdir: string): Promise<string | null> {
+  try {
+    const stat = await window.electronAPI.fileBrowser.stat({
+      workdir, relPath: '', canonicalDirectory: true,
+    });
+    return stat.type === 'directory' ? stat.resolvedPath ?? null : null;
+  } catch {
+    return null;
+  }
+}
+
 type LoadImagePreview = (diff: FileDiff) => Promise<ReviewImagePreviewData>;
 type LoadMarkdownPreview = (diff: FileDiff) => Promise<ReviewMarkdownPreviewData>;
 
@@ -736,6 +747,29 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
     !svn && capabilities.canOpenFile && shouldOfferReviewOpenFile(ctx.remoteHostId, deviceLinkDeviceId)
       ? openReviewFile
       : undefined;
+  const locateRoots = useMemo(() => {
+    const roots = new Set<string>(sourceState.turnFileRoots?.values());
+    if (data?.scope.repoRoot) roots.add(data.scope.repoRoot);
+    roots.delete(ctx.workdir);
+    return ctx.workdir && roots.size > 0 ? [ctx.workdir, ...roots] : [];
+  }, [ctx.workdir, data?.scope.repoRoot, sourceState.turnFileRoots]);
+  const [resolvedLocateRoots, setResolvedLocateRoots] = useState<{
+    roots: string[];
+    paths: ReadonlyMap<string, string | null>;
+  } | null>(null);
+  useEffect(() => {
+    if (!reviewVisible || !sessionId || !shouldOfferReviewOpenFile(ctx.remoteHostId, deviceLinkDeviceId) || locateRoots.length === 0)
+      return;
+    let cancelled = false;
+    void Promise.all(locateRoots.map(async (root) => [root, await canonicalReviewDirectory(root)] as const))
+      .then((paths) => {
+        if (!cancelled) setResolvedLocateRoots({ roots: locateRoots, paths: new Map(paths) });
+      });
+    return () => { cancelled = true; };
+  }, [ctx.remoteHostId, deviceLinkDeviceId, locateRoots, reviewVisible, sessionId]);
+  const canonicalLocateRoots = resolvedLocateRoots?.roots === locateRoots
+    ? resolvedLocateRoots.paths
+    : undefined;
   const getLocateFileAction = useCallback<GetLocateFileAction>(
     (diff) => {
       if (!sessionId || !shouldOfferReviewOpenFile(ctx.remoteHostId, deviceLinkDeviceId)) return;
@@ -744,11 +778,22 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
         ? sourceState.turnFileRoots?.get(diff.id)
         : data?.scope.repoRoot;
       if (!root) return;
-      const relPath = toWorkdirRel(ctx.workdir, toOsAbsolutePath(root, diff.path));
+      const sameRoot = root === ctx.workdir;
+      const browserRoot = sameRoot ? ctx.workdir : canonicalLocateRoots?.get(ctx.workdir);
+      const sourceRoot = sameRoot ? root : canonicalLocateRoots?.get(root);
+      if (!browserRoot || !sourceRoot) return;
+      const relPath = toWorkdirRel(browserRoot, toOsAbsolutePath(sourceRoot, diff.path));
       if (!relPath) return;
       return () => {
         void (async () => {
           try {
+            if (!sameRoot) {
+              const [currentBrowserRoot, currentSourceRoot] = await Promise.all([
+                canonicalReviewDirectory(ctx.workdir), canonicalReviewDirectory(root),
+              ]);
+              if (currentBrowserRoot !== browserRoot || currentSourceRoot !== sourceRoot)
+                throw new Error('Workspace directory changed');
+            }
             const stat = await window.electronAPI.fileBrowser.stat({ workdir: ctx.workdir, relPath });
             if (stat.type !== 'file') throw new Error('Path is not a file');
             await openFileInSidebarFileBrowser(sessionId, relPath);
@@ -758,7 +803,7 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
         })();
       };
     },
-    [ctx.remoteHostId, ctx.workdir, data?.scope.repoRoot, deviceLinkDeviceId, sessionId, sourceState.turnFileRoots, t],
+    [canonicalLocateRoots, ctx.remoteHostId, ctx.workdir, data?.scope.repoRoot, deviceLinkDeviceId, sessionId, sourceState.turnFileRoots, t],
   );
   const localizeReviewError = useCallback(
     <T extends string | null>(message: T): T | string => {

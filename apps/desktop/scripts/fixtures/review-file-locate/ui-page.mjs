@@ -14,8 +14,8 @@ const patch = files.map((file, index) => [
     : ['--- a/' + file, '+++ b/' + file, '@@ -1 +1 @@', '-return ' + (index + 1), '+return ' + (index + 10)]),
 ].join('\n')).join('\n') + '\n';
 
-async function setup(workdir, independent) {
-  const repo = independent ? workdir + '-base' : workdir;
+async function setup(workdir, independent, symlinked) {
+  const repo = independent ? workdir + '-base' : symlinked ? workdir + '-physical' : workdir;
   await fs.mkdir(repo, { recursive: true });
   git(repo, 'init', '-b', 'main');
   for (const [index, file] of files.entries()) {
@@ -25,6 +25,7 @@ async function setup(workdir, independent) {
   git(repo, 'add', '.');
   git(repo, '-c', 'user.name=UI Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-m', 'fixture');
   if (independent) git(repo, 'worktree', 'add', '-b', 'fixture', workdir);
+  if (symlinked) await fs.symlink(repo, workdir, 'junction');
   await fs.writeFile(path.join(workdir, files[0]), 'return 10\n');
   await fs.writeFile(path.join(workdir, files[1]), 'return 11\n');
   await fs.unlink(path.join(workdir, files[2]));
@@ -33,6 +34,15 @@ async function setup(workdir, independent) {
 
 async function bridge(page, workdir) {
   await page.exposeFunction('fixtureFileOperation', async (op, request) => {
+    if (op === 'stat' && request.canonicalDirectory === true) {
+      assert.equal(request.relPath, '');
+      const physical = await fs.realpath(workdir);
+      assert.ok(request.workdir === workdir || request.workdir === physical);
+      const resolvedPath = await fs.realpath(request.workdir);
+      const stat = await fs.stat(resolvedPath);
+      assert.ok(stat.isDirectory());
+      return { relPath: '', type: 'directory', size: 0, mtimeMs: stat.mtimeMs, resolvedPath };
+    }
     assert.equal(request.workdir, workdir);
     const relPath = request.relPath ?? '';
     const target = path.resolve(workdir, relPath);
@@ -71,10 +81,11 @@ export default {
   cases: {
     default: { about: 'Locate same-named files from the turn review', data: { workdir: path.join(root, 'repo'), patch } },
     worktree: { about: 'Locate and save files in an independent worktree', data: { workdir: path.join(root, 'worktree'), patch } },
+    symlink: { about: 'Locate files when the session uses a symlink to the physical Git repository', data: { workdir: path.join(root, 'symlink'), patch } },
   },
   async check(page, ui) {
     const workdir = ui.data.workdir;
-    const repo = await setup(workdir, ui.case === 'worktree');
+    const repo = await setup(workdir, ui.case === 'worktree', ui.case === 'symlink');
     try {
       await bridge(page, workdir);
       const cardFile = page.getByRole('button', { name: new RegExp(files[0]) });
@@ -118,7 +129,7 @@ export default {
       assert.equal(await fs.readFile(path.join(workdir, files[0]), 'utf8'), 'return 20\n');
       assert.equal(await fs.readFile(path.join(workdir, files[1]), 'utf8'), 'return 21\n');
       await assert.rejects(fs.stat(path.join(workdir, files[2])), { code: 'ENOENT' });
-      if (repo !== workdir) {
+      if (ui.case === 'worktree') {
         assert.equal(await fs.readFile(path.join(repo, files[0]), 'utf8'), 'return 1\n');
         assert.equal(await fs.readFile(path.join(repo, files[1]), 'utf8'), 'return 2\n');
         assert.equal(await fs.readFile(path.join(repo, files[2]), 'utf8'), 'return 3\n');
@@ -132,9 +143,29 @@ export default {
       await fileRow(files[1]).getByText('return 21', { exact: false }).waitFor();
       assert.equal(await fileRow(files[2]).getByRole('button', { name: locate }).count(), 0);
       await ui.capture('live-review');
+      if (ui.case === 'symlink') {
+        assert.notEqual(workdir, await fs.realpath(workdir));
+        assert.equal(await fs.realpath(workdir), git(workdir, 'rev-parse', '--show-toplevel').trim());
+      }
       await fileRow(files[0]).getByRole('button', { name: locate }).click();
       await editor.getByText('return 20', { exact: true }).waitFor();
       await ui.capture('live-review-open-file');
+      if (ui.case === 'symlink') {
+        await editor.click();
+        await page.keyboard.press(ui.platform === 'darwin' ? 'Meta+A' : 'Control+A');
+        await page.keyboard.insertText('return 22\n');
+        await editor.getByText('return 22', { exact: true }).waitFor();
+        await editor.click({ button: 'right' });
+        await page.getByRole('menuitem', { name: await ui.t('ccAgent.workdirBrowse.fileBody.menuSave') }).click();
+        await page.getByText(await ui.t('ccAgent.workdirBrowse.fileBody.chip.unsaved'), { exact: true }).waitFor({ state: 'hidden' });
+        assert.equal(await fs.readFile(path.join(repo, files[0]), 'utf8'), 'return 22\n');
+        assert.equal(await fs.readFile(path.join(repo, files[1]), 'utf8'), 'return 21\n');
+        await page.getByRole('button', { name: 'Review tab', exact: true }).click();
+        await fileRow(files[0]).getByRole('button', { name: locate }).waitFor();
+        await page.getByRole('button', { name: await ui.t('rightSidebar.review.refreshGitData'), exact: true }).first().click();
+        await fileRow(files[0]).getByText('return 22', { exact: false }).waitFor();
+        await ui.capture('symlink-live-saved');
+      }
     } finally {
       await fs.rm(workdir, { recursive: true, force: true });
       if (repo !== workdir) await fs.rm(repo, { recursive: true, force: true });
