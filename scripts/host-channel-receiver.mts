@@ -23,6 +23,17 @@ export function receiverScope(receiver: ts.Expression, classify: (value: ts.Expr
   return receiverScope(receiver.whenFalse, classify) ?? left;
 }
 
+function couldMatchRegistrationKey(type: ts.Type, key: string, checker: ts.TypeChecker): boolean {
+  if (type.isUnion()) return type.types.some(part => couldMatchRegistrationKey(part, key, checker));
+  if (type.isStringLiteral()) return type.value === key;
+  if (type.flags & (ts.TypeFlags.TemplateLiteral | ts.TypeFlags.StringMapping)) {
+    return checker.isTypeAssignableTo(checker.getStringLiteralType(key), type);
+  }
+  const constraint = checker.getBaseConstraintOfType(type);
+  if (constraint && constraint !== type) return couldMatchRegistrationKey(constraint, key, checker);
+  return !(type.flags & (ts.TypeFlags.NumberLike | ts.TypeFlags.ESSymbolLike | ts.TypeFlags.Never));
+}
+
 export function hasDynamicRegistration(
   receiver: ts.Expression,
   index: ts.Expression,
@@ -31,12 +42,8 @@ export function hasDynamicRegistration(
   classify: (value: ts.Expression, method: string) => Scope,
 ): boolean {
   const type = checker.getTypeAtLocation(index);
-  const constrained = checker.getBaseConstraintOfType(type) ?? type;
-  const parts = constrained.isUnion() ? constrained.types : [constrained];
   for (const key of methods.keys()) {
-    const possible = parts.some(part => part.isStringLiteral() ? part.value === key
-      : !(part.flags & (ts.TypeFlags.NumberLike | ts.TypeFlags.ESSymbolLike | ts.TypeFlags.Never)));
-    if (possible && classify(receiver, key)) return true;
+    if (couldMatchRegistrationKey(type, key, checker) && classify(receiver, key)) return true;
   }
   return false;
 }

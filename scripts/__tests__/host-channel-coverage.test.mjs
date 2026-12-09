@@ -919,6 +919,22 @@ test('numeric indices and generic metadata keys on event ports exclude registrat
   assert.deepEqual(result.unresolved.map(({ line, expression }) => [line, expression]), [[5, 'port[key]']]);
 });
 
+test('patterned keys are unresolved only when a registration method matches', () => {
+  const result = scanDesktopFixture(`
+    import type { IpcMain } from 'electron';
+    type Events = Pick<IpcMain, 'on' | 'once'> & {
+      [key: \`meta:\${string}\`]: string;
+      [key: Uppercase<string>]: string;
+      [key: \`o\${string}\`]: IpcMain['on'];
+    };
+    function read<Key extends \`meta:\${string}\`>(port: Events, metadata: Key, upper: Uppercase<string>) {
+      return [port[metadata], port[upper]];
+    }
+    function register(port: Events, method: \`o\${string}\`) { port[method]('fixture:event', () => {}); }
+  `);
+  assert.deepEqual(result.unresolved.map(({ expression }) => expression), ['port[method]']);
+});
+
 test('loading the coverage scanner produces no ambiguous module type warning', () => {
   const scanner = new URL('../host-channel-coverage.mjs', import.meta.url).href;
   const result = spawnSync(process.execPath, ['--input-type=module', '--eval', `await import(${JSON.stringify(scanner)})`], { encoding: 'utf8' });
