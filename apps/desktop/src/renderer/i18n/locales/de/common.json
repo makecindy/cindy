@@ -444,7 +444,7 @@
     "title": "Aufgabe teilen",
     "hostLimit": "Du hast das aktuelle Limit für geteilte Aufgaben erreicht, die du hostest. Schließe geteilte Aufgaben, bis du unter dem Limit liegst, und versuche es erneut.",
     "joinLimit": "Du hast das aktuelle Limit für geteilte Aufgaben erreicht, denen du beigetreten bist. Verlasse geteilte Aufgaben, bis du unter dem Limit liegst, und versuche es erneut.",
-    "guestLimit": "Diese geteilte Aufgabe hat bereits 2 Gäste. Du kannst ihr noch nicht beitreten.",
+    "guestLimit": "Diese geteilte Aufgabe hat das aktuelle Gäste-Limit erreicht. Du kannst ihr noch nicht beitreten.",
     "invitationUnavailable": "Dieser Einladungslink ist ungültig oder abgelaufen. Bitte den Host um einen neuen Link.",
     "invitationRenew": "Mit diesem Einladungslink kannst du nicht erneut beitreten. Bitte den Host um einen neuen Link.",
     "unavailable": "Die Freigabe wurde beendet oder du hast keinen Zugriff mehr. Bitte den Host um einen neuen Einladungslink.",
@@ -465,7 +465,7 @@
     "offlineAutoClose": "Die Freigabe endet automatisch, wenn der Host-Computer offline bleibt.",
     "inviteBoxHint": "Sende den Link an dein Teammitglied. Es kann ihn zum Beitreten öffnen oder in Cindy unter „Geteilter Aufgabe beitreten“ einfügen.",
     "invitationMessage": "Du bist eingeladen, „{{title}}“ beizutreten\n{{link}}\nÖffne den Link, um beizutreten. Falls Cindy nicht geöffnet wird, wähle in Cindy „Geteilter Aufgabe beitreten“ und füge diesen Link ein.",
-    "membersWithLimit": "Mitglieder · {{count}} (bis zu 2 Gäste)",
+    "members": "Mitglieder · {{count}}",
     "me": "Ich",
     "thisDevice": "Dieses Gerät",
     "roleHost": "Host",
@@ -2822,10 +2822,10 @@
       "macRestartNote": "Starte unter macOS die App neu, damit die Änderungen wirksam werden.",
       "awayGuard": {
         "label": "Sichtschutz statt Sperren verwenden",
-        "hint": "Solange diese Option aktiv ist, schaltet dieser Computer den Bildschirm nicht automatisch aus und sperrt sich nicht. Ein Sichtschutz verdeckt ihn in deiner Abwesenheit, damit die KI jederzeit dahinter arbeiten kann. Ein Tastendruck oder Klick sperrt ihn sofort; entsperre ihn mit Touch ID oder deinem Passwort. Auch nach dem Ende einer Fernsteuerung schützt der Sichtschutz diesen Computer.",
+        "hint": "Das System schaltet den Bildschirm nicht mehr selbst aus und sperrt ihn nicht. In deiner Abwesenheit verdeckt ihn ein Sichtschutz, damit die KI weiterarbeiten kann; ein Tastendruck oder Klick sperrt ihn.",
         "permission": "Erlaube Cindy unter Systemeinstellungen > Datenschutz & Sicherheit > Bedienungshilfen, damit der Bildschirm sofort gesperrt wird, wenn jemand diesen Mac berührt. Bis dahin geht der Bildschirm wie gewohnt in den Ruhezustand und wird gesperrt.",
         "preview": "Jetzt ausprobieren",
-        "previewStarting": "Der Sichtschutz wird vorbereitet. Lass Maus und Tastatur los. Sobald der Bildschirm verdeckt ist, drücke zum Testen der Sperre eine Taste.",
+        "previewStarting": "Der Sichtschutz wird geöffnet. Sobald der Bildschirm verdeckt ist, drücke eine beliebige Taste, um die Sperre zu testen.",
         "previewUnavailable": "Der Sichtschutz konnte nicht aktiviert werden. Der Bildschirm des Computers ist möglicherweise noch sichtbar.",
         "delay": {
           "30": "30 s",
@@ -2834,13 +2834,22 @@
           "300": "5 Min.",
           "label": "Sichtschutz anzeigen nach",
           "hint": "So lange darf niemand Tastatur oder Maus berühren, bevor der Sichtschutz erscheint. Standard ist die Zeit, nach der das System den Bildschirm ausschaltet.",
-          "system": "System"
+          "system": "Zeit bis Bildschirm aus"
         },
-        "hintWindows": "Solange diese Option aktiv ist, schaltet dieser Computer den Bildschirm nicht automatisch aus und sperrt sich nicht. Ein Sichtschutz verdeckt ihn in deiner Abwesenheit, damit die KI jederzeit dahinter arbeiten kann. Ein Tastendruck oder Klick sperrt ihn sofort; entsperre ihn mit Windows Hello oder deinem Passwort. Auch nach dem Ende einer Fernsteuerung schützt der Sichtschutz diesen Computer.",
-        "hintLinux": "Solange diese Option aktiv ist, schaltet dieser Computer den Bildschirm nicht automatisch aus und sperrt sich nicht. Ein Sichtschutz verdeckt ihn in deiner Abwesenheit, damit die KI jederzeit dahinter arbeiten kann. Ein Tastendruck oder Klick sperrt ihn sofort; entsperre ihn mit deinem Passwort. Auch nach dem Ende einer Fernsteuerung schützt der Sichtschutz diesen Computer.",
+        "hintWindows": "Das System schaltet den Bildschirm nicht mehr selbst aus und sperrt ihn nicht. In deiner Abwesenheit verdeckt ihn ein Sichtschutz, damit die KI weiterarbeiten kann; ein Tastendruck oder Klick sperrt ihn.",
+        "hintLinux": "Das System schaltet den Bildschirm nicht mehr selbst aus und sperrt ihn nicht. In deiner Abwesenheit verdeckt ihn ein Sichtschutz, damit die KI weiterarbeiten kann; ein Tastendruck oder Klick sperrt ihn.",
         "permissionMissing": "Der Sichtschutz ist aus. Cindy benötigt die Berechtigung, den Mac bei einem Klick oder Tastendruck zu sperren.",
         "checkFailed": "Cindy konnte die Berechtigung für den Sichtschutz auf diesem Computer nicht prüfen.",
-        "saveFailed": "Die Einstellung für den Sichtschutz konnte nicht gespeichert werden."
+        "saveFailed": "Die Einstellung für den Sichtschutz konnte nicht gespeichert werden.",
+        "shortcut": {
+          "label": "Tastenkürzel für den Sichtschutz",
+          "hint": "Die Touch ID-Taste und ⌃⌘Q öffnen ebenfalls zuerst den Sichtschutz. Drücke erneut, um zu sperren.",
+          "change": "Ändern",
+          "set": "Tastenkürzel festlegen",
+          "permissionMissing": "Der Sichtschutz braucht die Berechtigung für Bedienungshilfen.",
+          "grant": "Zugriff erlauben",
+          "inactive": "Aktiv, solange „Sichtschutz statt Sperren verwenden“ eingeschaltet ist."
+        }
       }
     },
     "agentIsland": {
@@ -8207,7 +8216,6 @@
       "allowControl": "Geräten mit demselben Konto die Steuerung dieses Computers erlauben",
       "allowControlHint": "Wenn aktiviert, können andere Geräte mit demselben Konto diesen Computer ohne Freigabe jeder einzelnen Verbindung steuern. Während der Fernsteuerung wird ein sichtbarer Hinweis angezeigt, und du kannst die Verbindung jederzeit trennen.",
       "keepAwake": "Computer wach halten",
-      "keepAwakeHint": "Wenn aktiviert, wechselt dieser Computer nicht in den Ruhezustand, sodass Agents im Hintergrund und geplante Aufgaben weiterlaufen (du kannst weiterhin das Display ausschalten oder den Bildschirm sperren).",
       "linkStatus": {
         "stopped": "Nicht verbunden",
         "connecting": "Verbindung wird hergestellt…",
@@ -8296,7 +8304,6 @@
         "cindy": "Cindy",
         "cindyFriend": "Cindy Friend"
       },
-      "keepAwakeIncluded": "Im Sichtschutz enthalten: Dieser Computer geht nicht in den Ruhezustand.",
       "localNetwork": {
         "label": "Lokales Netzwerk",
         "deniedHint": "Ohne diese Berechtigung können sich Computer und Telefone im selben Netzwerk nicht direkt mit diesem Computer verbinden. Sie laufen über das Relay, was langsamer ist.",
@@ -8381,7 +8388,7 @@
         }
       },
       "remotePowerControl": "Ruhezustand und Neustart aus der Ferne erlauben",
-      "remotePowerControlHint": "Standardmäßig deaktiviert, um versehentliche Unterbrechungen zu vermeiden. Wenn aktiviert, können andere Geräte deines Kontos nach Bestätigung den Ruhezustand oder Neustart dieses Computers anfordern. Wake-on-LAN funktioniert ohne diese Option.",
+      "remotePowerControlHint": "Andere Geräte deines Kontos können diesen Computer nach Bestätigung in den Ruhezustand versetzen oder neu starten. Wake-on-LAN braucht diese Option nicht.",
       "wol": {
         "wakeButton": "Aufwecken",
         "wakeAria": "{{name}} über LAN aufwecken",
@@ -9093,7 +9100,7 @@
       "items": {
         "away-guard": {
           "label": "Sichtschutz öffnen",
-          "description": "Verdeckt die Bildschirme nach 3 Sekunden, damit die Arbeit während deiner Abwesenheit weitergeht. Lokale Eingaben sperren den Mac. Ab macOS 14."
+          "description": "Verdeckt sofort alle Bildschirme. Die KI arbeitet weiter; ein Tastendruck oder Klick sperrt den Mac."
         },
         "region-screenshot": {
           "label": "Screenshot",
@@ -11506,7 +11513,17 @@
       }
     },
     "awayFromComputer": {
-      "title": "Wenn du weg bist"
+      "title": "Wenn du weg bist",
+      "mode": {
+        "system": {
+          "label": "Systemeinstellung",
+          "hint": "Bildschirm aus, Sperre und Ruhezustand folgen deinen Systemeinstellungen. Im Ruhezustand pausieren KI-Aufgaben."
+        },
+        "awake": {
+          "label": "Bildschirm aus, wach bleiben",
+          "hint": "Der Computer schläft nicht ein, die KI arbeitet im Hintergrund weiter. Der Bildschirm schaltet sich trotzdem aus und sperrt; gesperrt kann die KI ihn nicht bedienen."
+        }
+      }
     },
     "navigation": {
       "unavailable": "Die Einstellungen des Zielcomputers konnten nicht geöffnet werden. Prüfe, ob er online ist und Fernsteuerung erlaubt. Aktualisiere Cindy bei einer älteren Version."

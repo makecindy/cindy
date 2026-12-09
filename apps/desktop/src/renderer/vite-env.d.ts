@@ -8075,6 +8075,7 @@ interface ElectronAPI {
         }
     >;
     writePlanFile: (params: {
+      sessionId?: string;
       requestId: string;
       planFilePath: string;
       content: string;
