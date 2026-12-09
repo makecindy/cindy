@@ -1542,7 +1542,7 @@ export class GhostManager {
               marker.approval !== approvalTokenFor(this.receiptStore.read(id)))) {
             blockedMutationIds.add(id);
             if (trashDir) removePackage();
-            if (!this.contendedUninstalls.has(this.isolationKey(id))) this.untrustedApprovals.delete(this.isolationKey(id));
+            this.contendedUninstalls.set(this.isolationKey(id), id);
             continue;
           }
           if (replacementPresent()) {
@@ -1804,9 +1804,12 @@ export class GhostManager {
       if (key !== this.isolationKey(id) || pendingScan.blocked) continue;
       try {
         using lock = acquireApprovalLockSync(this.receiptStore.rootDir(), id);
-        if (this.hasPendingMutationJournal(id) || !this.isRealDirChildRel(id)) continue;
+        if (!this.isRealDirChildRel(id)) continue;
+        const journal = this.receiptStore.readPendingMutationSync(id);
         const receipt = this.receiptStore.read(id);
         if (receipt.state !== 'approved') continue;
+        if (journal.state !== 'missing' && !(journal.state === 'valid' && journal.mutation.kind === 'uninstall' &&
+            journal.mutation.approval !== approvalTokenFor(receipt))) continue;
         const file = resolveGhostContentPathSync(this.contentPath(id), GHOST_MANIFEST_FILE, { expect: 'file', label: 'installed manifest' });
         const bytes = readBoundedFileNoFollowSync(file, MAX_GHOST_MANIFEST_BYTES);
         const installed = bytes && parseInstalledGhostManifest(JSON.parse(bytes.toString('utf8')));

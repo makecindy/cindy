@@ -184,7 +184,7 @@ async function fixture(t: TestContext, extra: Record<string, unknown> = {},
   if (failNodeStartup) await fs.writeFile(failedWorker, 'process.exit(1)');
   const checks: Array<() => void> = [];
   let cancelled = 0;
-  const created = await createHostPluginRuntime({
+  const runtimeFor = (manager: ReturnType<typeof createHostGhostManager>) => createHostPluginRuntime({
     profileDir: profile, ownerId, manager, assets: failNodeStartup ? { ...assets, nodeWorker: failedWorker } : assets, log: silentLog as never,
     credentials: { read: () => null, write: () => {}, remove: () => true },
     getLoginEmail: () => null, getSession: () => undefined, requestFileConfirmation: async () => false,
@@ -193,6 +193,7 @@ async function fixture(t: TestContext, extra: Record<string, unknown> = {},
     publish: () => {}, hostToolRequest,
     scheduleDeferredRestartCheck: (check: () => void) => { checks.push(check); return () => { cancelled++; }; },
   } as never);
+  const created = await runtimeFor(manager);
   runtime = created;
   cleanup.after(() => created.close());
   const installed = await manager.install(await writePackage('1.0.0'), { namespace: null, uiCapabilityApproved: true });
@@ -211,7 +212,7 @@ async function fixture(t: TestContext, extra: Record<string, unknown> = {},
     return release;
   };
   return {
-    profile, writePackage, manager, runtime: created, id, checks, cancelled: () => cancelled, current, engineTurn,
+    profile, writePackage, manager, runtimeFor, runtime: created, id, checks, cancelled: () => cancelled, current, engineTurn,
     async update(version: string, more: Record<string, unknown> = {}): Promise<InstalledGhost> {
       const result = await manager.update(await writePackage(version, more), {
         namespace: null, uiCapabilityApproved: true, expectedInstalledApproval: ghostInstallApprovalToken(current().approval),
@@ -933,6 +934,33 @@ test('approval contention reconciles the current installation on rescan', bounde
   assert.deepEqual(cold.list().find(item => item.dir === next.dir)?.approval, next.approval);
   assert.equal(cold.findInstalledInstance(f.id)?.enabled, true);
 });
+
+for (const kind of ['legacy', 'previous revision']) {
+  test(`retained uninstall intent (${kind}) keeps the approved resident callable`, bounded, async t => {
+    const f = await fixture(t);
+    const previous = ghostInstallApprovalToken(f.current().approval);
+    const next = await f.update('2.0.0');
+    const id = installedGhostPhysicalRelId(next);
+    const receipts = new GhostInstallReceiptStore(() => f.manager.approvalStateRoot());
+    const file = receipts.pendingMutationPath(id);
+    const journal = JSON.stringify({ version: 2, kind: 'uninstall', id, trashId: crypto.randomUUID(),
+      ...(kind === 'legacy' ? {} : { approval: previous }) });
+    await fs.writeFile(file, journal);
+    let cold!: ReturnType<typeof createHostGhostManager>;
+    await holdApproval(f, async () => {
+      cold = createHostGhostManager({ userDataDir: f.profile, ownerId: LOCAL_DATA_OWNER_ID });
+      t.after(() => cold.disposeNotificationIndex());
+      assert.equal(cold.hasPendingMutationRecovery(), true);
+    });
+    await cold.retryInterruptedMutationsAfterDbReady();
+    const runtime = await f.runtimeFor(cold);
+    t.after(() => runtime.close());
+    await runtime.reconcile();
+    assert.deepEqual(await runtime.node.handleRequest(f.id, { type: 'node-request', method: 'version' }), { ok: true, result: '2.0.0' });
+    assert.deepEqual(cold.findInstalledInstance(f.id)?.approval, next.approval);
+    assert.equal(await fs.readFile(file, 'utf8'), journal);
+  });
+}
 
 test('approval contention covers aliases of the same physical root', bounded, async t => {
   const f = await fixture(t);
