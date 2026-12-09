@@ -1003,10 +1003,11 @@ test('durable operation outcomes survive reopen, owner changes and later operati
   assert.equal(other.getOutcome(first,request),'unknown');
 });
 
-for (const phase of ['before','after'] as const) {
+for (const phase of ['before','after','rename'] as const) {
   test('recovery after writer death ' + phase + ' receipt publication settles the original operation', async t => {
     const { deps, fixture, source, target, to, identityKeys } = await recoveryFixture(t);
     const view = await discoverLibraryRecovery(deps);
+    const sourceIdentity = await readLibraryDirectoryIdentity(source);
     const child = spawn(process.execPath,['--import','./src/loaders/test-region.mjs','--import','tsx',
       '--import','./src/loaders/register-raw.mjs',
       ...(process.env.CINDY_TEST_SLOW_FS === '1' ? ['--import','./src/loaders/test-slow-fs.ts'] : []),
@@ -1025,6 +1026,19 @@ for (const phase of ['before','after'] as const) {
     const interrupted = await discoverLibraryRecovery(deps);
     assert.ok(interrupted.reattachStamp, 'recovery journal survives until the durable receipt');
     assert.ok(interrupted.data.pendingRelocation);
+    const lockFile = deps.bindingFile + '.lock';
+    const age = new Date(Date.now() - 60_000);
+    fs.utimesSync(lockFile,age,age);
+    if (phase === 'rename') {
+      const record = deps.operations.recovery(view.reattachStamp!)!;
+      assert.equal(record.result,null);
+      assert.deepEqual(await readLibraryDirectoryIdentity(source),sourceIdentity);
+      assert.equal(await beginLibraryRecovery(deps,interrupted)!.finish(),record.id);
+      assert.deepEqual(await readLibraryDirectoryIdentity(target),sourceIdentity);
+      assert.deepEqual(fs.readFileSync(path.join(target,'art.bin')),content);
+      assert.deepEqual((await discoverLibraryRecovery(deps)).ids,[]);
+      return;
+    }
     assert.ok(interrupted.data.bindings[to]);
     assert.equal(fs.existsSync(source),false);
     assert.deepEqual(fs.readFileSync(path.join(target,'art.bin')),content);
@@ -1032,9 +1046,6 @@ for (const phase of ['before','after'] as const) {
     assert.equal(record.result !== null,phase === 'after');
     const [scope,action,fingerprint,originalTarget] = JSON.parse(record.request);
     const request = { scope,action,fingerprint,target: originalTarget };
-    const lockFile = deps.bindingFile + '.lock';
-    const age = new Date(Date.now() - 60_000);
-    fs.utimesSync(lockFile,age,age);
     const recovered = await beginLibraryRecovery(deps,interrupted)!.finish();
     assert.equal(recovered,record.id);
     assert.equal(deps.operations.accept(recovered,request),'lookup');
@@ -1177,40 +1188,57 @@ for (const mode of ['local','cloud']) {
       });
     }
   }
-  test('recovery staging publication preserves occupied destinations and retries: ' + mode, async t => {
-    const { deps, stagingId, destination, displaced, displacedId, exactSource, identify, request, operationId, write } =
-      await stagedDefaultRecovery(t,mode,'both');
-    assert.equal(deps.operations.accept(operationId,request),'execute');
-    write(exactSource);
-    const view = await discoverLibraryRecovery(deps);
-    const finish = () => beginLibraryRecovery(deps,view)!.finish();
-    const rename = fs.promises.rename;
-    const mkdir = fs.promises.mkdir;
-    const busy = () => Object.assign(new Error('destination already exists'),{ code: 'EEXIST' });
-    const simulated = process.platform === 'win32'
-      ? t.mock.method(fs.promises,'rename',async (from: Parameters<typeof rename>[0], to: Parameters<typeof rename>[1]) => {
-        if (to === destination) throw busy();
-        return rename(from,to);
-      })
-      : t.mock.method(fs.promises,'mkdir',async (dir: Parameters<typeof mkdir>[0], options?: fs.MakeDirectoryOptions) => {
-        if (dir === destination) throw busy();
-        return mkdir(dir,options);
+  for (const fault of ['EIO','EACCES','ENOTEMPTY']) {
+    test('recovery staging publication retries ' + fault + ': ' + mode, async t => {
+      const { deps, stagingId, destination, displaced, displacedId, exactSource, identify, request, operationId, write } =
+        await stagedDefaultRecovery(t,mode,'both');
+      assert.equal(deps.operations.accept(operationId,request),'execute');
+      write(exactSource);
+      const view = await discoverLibraryRecovery(deps);
+      const finish = async () => beginLibraryRecovery(deps,await discoverLibraryRecovery(deps))!.finish();
+      const rename = fs.promises.rename;
+      const lstat = fs.promises.lstat;
+      const failure = Object.assign(new Error('fixture publication failure'),{ code: fault });
+      const retained = path.join(destination,'existing.bin');
+      let displacedPublished = false;
+      const replace = t.mock.method(fs.promises,'rename',async (...args: Parameters<typeof rename>) => {
+        if (args[1] === destination && fault !== 'EIO') {
+          if (fault === 'EACCES' || process.platform === 'win32') throw failure;
+          fs.mkdirSync(destination);
+          fs.writeFileSync(retained,content);
+        }
+        await rename(...args);
+        if (args[1] === displaced) displacedPublished = true;
       });
-    try { await assert.rejects(finish(),{ code: 'EEXIST' }); }
-    finally { simulated.mock.restore(); }
-    fs.mkdirSync(destination);
-    const occupied = identify(destination);
-    await assert.rejects(finish(),/recovery evidence/);
-    assert.deepEqual(identify(destination),occupied);
-    assert.deepEqual(fs.readdirSync(destination),[]);
-    assert.deepEqual(fs.readFileSync(path.join(displaced,'tasks',displacedId,'blob.bin')),content);
-    assert.equal(deps.operations.getOutcome(operationId,request),'unknown');
-    assert.ok(fs.existsSync(deps.reattachFile));
-    fs.rmdirSync(destination);
-    assert.equal(await finish(),operationId);
-    assert.deepEqual(identify(destination),exactSource.staging);
-    assert.deepEqual(fs.readFileSync(path.join(destination,'tasks',stagingId,'blob.bin')),content);
-  });
+      const inspect = t.mock.method(fs.promises,'lstat', (async (...args: Parameters<typeof lstat>) => {
+        if (args[0] === destination && displacedPublished && fault === 'EIO') throw failure;
+        return lstat(...args);
+      }) as typeof lstat);
+      try { await assert.rejects(finish(), error => (error as NodeJS.ErrnoException).code === fault ||
+        (fault === 'ENOTEMPTY' && (error as NodeJS.ErrnoException).code === 'EEXIST')); }
+      finally { replace.mock.restore(); inspect.mock.restore(); }
+      assert.deepEqual(fs.readFileSync(path.join(displaced,'tasks',displacedId,'blob.bin')),content);
+      assert.equal(deps.operations.getOutcome(operationId,request),'unknown');
+      assert.ok(fs.existsSync(deps.reattachFile));
+      assert.equal((await discoverLibraryRecovery(deps)).reattachStamp,view.reattachStamp);
+      if (fault === 'ENOTEMPTY' && process.platform !== 'win32') {
+        assert.deepEqual(fs.readFileSync(retained),content);
+        fs.unlinkSync(retained);
+        fs.rmdirSync(destination);
+      }
+      if (fault === 'EACCES') {
+        fs.mkdirSync(destination);
+        const occupied = identify(destination);
+        await assert.rejects(finish(),{ code: 'EEXIST' });
+        assert.deepEqual(identify(destination),occupied);
+        assert.deepEqual(fs.readdirSync(destination),[]);
+        fs.rmdirSync(destination);
+      }
+      assert.equal(await finish(),operationId);
+      assert.deepEqual(identify(destination),exactSource.staging);
+      assert.deepEqual(fs.readFileSync(path.join(destination,'tasks',stagingId,'blob.bin')),content);
+    });
+  }
 }
 
 test('recovery refuses blob-only staging without changing the profile', async t => {

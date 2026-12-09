@@ -161,29 +161,19 @@ async function stagingInventory(root: string, check: () => void, detached = fals
   return digest.digest('hex');
 }
 
+function occupiedRecoveryDestination() {
+  return Object.assign(new Error('Library recovery destination already exists'),{ code: 'EEXIST' });
+}
+
 async function publishDirectory(move: Rename, check: () => void) {
-  if (process.platform === 'win32') {
-    check();
-    await fs.promises.rename(move.from,move.to);
-    return;
-  }
-  await fs.promises.mkdir(move.to,{ mode: 0o700 });
-  const stat = () => fs.promises.lstat(move.to,{ bigint: true });
-  const reserved = await stat();
-  const stillReserved = async () => {
-    const current = await stat();
-    return current.isDirectory() && current.dev === reserved.dev && current.ino === reserved.ino &&
-      current.birthtimeNs === reserved.birthtimeNs;
-  };
   try {
-    requireEvidence(reserved.isDirectory() && reserved.ino > 0n && !equal(move.identity,{ dev: reserved.dev,ino: reserved.ino }));
-    requireEvidence((await fs.promises.readdir(move.to)).length === 0 && await stillReserved());
-    check();
-    await fs.promises.rename(move.from,move.to);
+    await fs.promises.lstat(move.to,{ bigint: true });
+    throw occupiedRecoveryDestination();
   } catch (error) {
-    if (await stillReserved().catch(() => false)) await fs.promises.rmdir(move.to).catch(() => {});
-    throw error;
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
+  check();
+  await fs.promises.rename(move.from,move.to);
 }
 
 async function planMoves(read: typeof readLibraryDirectoryIdentity, from: string, to: string, trash: string,
@@ -398,8 +388,9 @@ async function executeLocked(deps: RecoveryPorts, view: View, ownerScopeKey: str
       };
       await planStaging('displaced',newStaging,stagingTrash,to,displacedIdentity,next,saved);
       await planStaging('source',oldStaging,newStaging,from,sourceIdentity,old,next);
-      if (next && !equal(next,sourceIdentity) && !equal(next,displacedIdentity)) {
-        requireEvidence(!sourceIdentity && displacedIdentity && previous);
+      if (next && !equal(next,sourceIdentity) && !equal(next,displacedIdentity) &&
+        (sourceIdentity || !displacedIdentity || !previous)) {
+        throw occupiedRecoveryDestination();
       }
       if (stagingMoves.length) {
         const parentIdentity = await readLibraryDirectoryIdentity(parent);
@@ -462,7 +453,8 @@ async function executeLocked(deps: RecoveryPorts, view: View, ownerScopeKey: str
       }
       for (const move of stagingMoves) {
         const stamp = path.basename(move.parked) + '-' + await stagingInventory(move.parked,check,true);
-        requireEvidence(stamp === move.inventory && !await read(move.to));
+        requireEvidence(stamp === move.inventory);
+        if (await read(move.to)) throw occupiedRecoveryDestination();
         const tmp = path.join(move.parked,'.cindy-library','tmp');
         check();
         if (await fs.promises.rmdir(tmp).then(() => true,(error: NodeJS.ErrnoException) => {
@@ -475,7 +467,7 @@ async function executeLocked(deps: RecoveryPorts, view: View, ownerScopeKey: str
     for (const move of moves) {
       check();
       await fs.promises.mkdir(path.dirname(move.to),{ recursive: true });
-      requireEvidence(equal(await read(move.from),move.identity) && !await read(move.to));
+      requireEvidence(equal(await read(move.from),move.identity));
       check();
       await publishDirectory(move,check);
       await syncDirectory(path.dirname(move.from));

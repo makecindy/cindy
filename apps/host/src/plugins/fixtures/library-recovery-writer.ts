@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { writeSync } from 'node:fs';
+import fs, { writeSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { LibraryBindingStore } from '../../../../desktop/src/main/cindy-brain/libraryBinding.ts';
 import { createLibraryDrainEndpoint } from '../../../../desktop/src/main/cindy-brain/libraryDrain.ts';
@@ -41,6 +41,13 @@ async function run(root: string, phase: string, keys: string[]) {
     writeSync(process.stderr.fd, 'fixture interrupted ' + phase + ' publication\n');
     process.kill(process.pid,'SIGKILL');
   };
+  if (phase === 'rename') {
+    const rename = fs.promises.rename;
+    fs.promises.rename = async (from,to) => {
+      if (to === path.join(root,'custom','new-painter')) interrupt();
+      return rename(from,to);
+    };
+  }
   class InterruptedStore extends LibraryOperationStore {
     override publish(...args: Parameters<LibraryOperationStore['publish']>) {
       if (phase === 'before') interrupt();
