@@ -1,12 +1,3 @@
-/**
- * interrupted-turn-resume(简化版)单测。
- * 覆盖:started/ended 时间戳写入与保序、quit freeze、owner 边界 ended 写抑制
- * (有作用域、可释放、重入安全)、「疑似中断」pending 判定
- * (ended / cleared 边界、deleted / 不可见来源排除)、ended 落库后的注入回调通知
- * (广播假阳性修复:生效值读回 / 异常不断链 / ack resolve 前发出),以及 retry
- * 续跑判定 hasAssistantProgressAfterMessage 的正负路径。
- */
-
 import Database from 'better-sqlite3';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -195,8 +186,6 @@ describe('sessionActiveTurn', () => {
     const client = createTestDbClient();
     await seedSession(client, 's-short');
 
-    // 极短 turn:两个 fire-and-forget 写连续入队。链保证 started 先落、ended
-    // 后落 —— 否则可能留下 startedAt > endedAt 的假中断。
     markSessionTurnStarted('s-short');
     markSessionTurnEnded('s-short');
     await vi.waitFor(async () => {
@@ -205,12 +194,9 @@ describe('sessionActiveTurn', () => {
       expect(row?.last_turn_ended_at).toBeTypeOf('number');
     });
     const row = await readMarks(client, 's-short');
-    // ended >= started → 疑似中断判定不命中。
     expect(row!.last_turn_ended_at!).toBeGreaterThanOrEqual(row!.active_turn_started_at!);
   });
 
-  // Two real owner databases with the same task id expose late getDbClient()
-  // lookups. Neither a queued start nor a deferred completion may write B.
   it('queued turn markers retain their database across an owner switch', async () => {
     const { markSessionTurnStarted, markSessionTurnEndedAfterBarrier, drainSessionActiveTurnWrites } =
       await import('../sessionActiveTurn.js');
@@ -297,17 +283,13 @@ describe('sessionActiveTurn', () => {
     const client = createTestDbClient();
     await seedSession(client, 's-deferred');
 
-    // 模拟 register.ts 的延后打标:turn A 逻辑收尾时定格 endedAt,写入被推迟
-    // (等 error 行 durable),期间用户已启动新 turn B。ended 必须落定格值,
-    // 不能落"写入时刻",否则 B 会被伪装成已结束、B 再被中断时无提示。
     const frozenEndedAt = Date.now() - 60_000;
-    markSessionTurnStarted('s-deferred'); // turn B started = now,晚于定格值
+    markSessionTurnStarted('s-deferred');
     markSessionTurnEnded('s-deferred', frozenEndedAt);
     await vi.waitFor(async () => {
       expect((await readMarks(client, 's-deferred'))?.last_turn_ended_at).toBe(frozenEndedAt);
     });
     const row = await readMarks(client, 's-deferred');
-    // started(now) > ended(定格) → turn B 的中断判定仍然命中。
     expect(row!.active_turn_started_at!).toBeGreaterThan(row!.last_turn_ended_at!);
   });
 
@@ -317,8 +299,6 @@ describe('sessionActiveTurn', () => {
     const newerEndedAt = Date.now() - 1000;
     await seedSession(client, 's-max-guard', { startedAt: newerEndedAt - 500, endedAt: newerEndedAt });
 
-    // 延后的写(定格值更旧)晚入队:不能把后续 turn 已写下的更新 ended 回退,
-    // 否则已正常完成的后续 turn 重启后会误判为中断。
     markSessionTurnEnded('s-max-guard', newerEndedAt - 60_000);
     await new Promise((r) => setTimeout(r, 20));
     expect((await readMarks(client, 's-max-guard'))?.last_turn_ended_at).toBe(newerEndedAt);
@@ -330,8 +310,6 @@ describe('sessionActiveTurn', () => {
     await seedSession(client, 's-durable-ack');
     markSessionTurnStarted('s-durable-ack');
 
-    // 用户显式「忽略」:IPC handler await 本函数后才广播/返回 —— resolve 时刻
-    // DB 必须已可读到 ended(排在链上 started 写之后),点忽略后立刻退出也不丢。
     const endedAt = await ackSessionTurnEndedDurable('s-durable-ack');
     const row = await readMarks(client, 's-durable-ack');
     expect(row?.last_turn_ended_at).toBe(endedAt);
@@ -344,8 +322,6 @@ describe('sessionActiveTurn', () => {
     const ackAt = Date.now() - 1_000;
     await seedSession(client, 's-pre-dispatch-ack', { startedAt: ackAt - 1_000 });
 
-    // 模拟 vendor send 已同步发出新 turn started，随后 dispatched hook 才落旧中断 ack。
-    // ack 必须保留 send 前冻结值，不能改用 hook 执行时刻盖过新 started。
     markSessionTurnStarted('s-pre-dispatch-ack');
     const endedAt = await ackSessionTurnEndedDurable('s-pre-dispatch-ack', ackAt);
     const row = await readMarks(client, 's-pre-dispatch-ack');
@@ -362,8 +338,6 @@ describe('sessionActiveTurn', () => {
     await seedSession(client, 's-barrier-freeze');
     markSessionTurnStarted('s-barrier-freeze');
 
-    // done 已到(调用时刻未冻结)但 persist drain 未完成时 ⌘Q:该 ended 写必须
-    // 照常落盘,否则已完成的 turn 会在重启后误报"应用退出中断"(假阳性)。
     let releaseBarrier!: () => void;
     const barrier = new Promise<void>((r) => { releaseBarrier = r; });
     markSessionTurnEndedAfterBarrier('s-barrier-freeze', barrier);
@@ -386,7 +360,6 @@ describe('sessionActiveTurn', () => {
       expect((await readMarks(client, 's-barrier-frozen'))?.active_turn_started_at).toBeTypeOf('number');
     });
 
-    // shutdown close 触发的收尾:调用时刻已冻结 → 挡住,在飞 turn 保持中断态。
     freezeSessionActiveTurnMarkers();
     markSessionTurnEndedAfterBarrier('s-barrier-frozen', Promise.resolve());
     await new Promise((r) => setTimeout(r, 20));
@@ -404,8 +377,6 @@ describe('sessionActiveTurn', () => {
       expect((await readMarks(client, 's-quit'))?.active_turn_started_at).toBeTypeOf('number');
     });
 
-    // 模拟 ⌘Q:退出编排冻结后,shutdown-maker 关 session 触发的 ended 写必须
-    // no-op,否则"退出时还在飞的 turn"被伪装成正常收尾,重启后没有中断提示。
     freezeSessionActiveTurnMarkers();
     markSessionTurnEnded('s-quit');
     await new Promise((r) => setTimeout(r, 20));
@@ -428,17 +399,11 @@ describe('sessionActiveTurn', () => {
       );
     });
 
-    // 模拟切账号:owner 边界 teardown 抑制期间,maker.shutdown 关 session 触发的
-    // ended 写必须 no-op —— 否则被切换打断的在飞 turn 被伪装成正常收尾,重新打开
-    // 会话时既无中断横幅也无红点(2026-08-11 实报:跨区凭证误判触发账号切换,
-    // busy Codex 会话静默孤儿化)。
     const release = beginSessionTurnEndedSuppression();
     markSessionTurnEnded('s-owner-boundary');
     await new Promise((r) => setTimeout(r, 20));
     expect((await readMarks(client, 's-owner-boundary'))?.last_turn_ended_at).toBeNull();
 
-    // 释放后(新 owner 的运行期)正常收尾写恢复 —— 抑制必须有作用域,不能像
-    // quit freeze 一样永久生效,否则新 owner 每个正常完成的任务都会误报中断。
     release();
     markSessionTurnEnded('s-owner-boundary');
     await vi.waitFor(async () => {
@@ -455,11 +420,10 @@ describe('sessionActiveTurn', () => {
     const startedAt = Date.now() - 1_000;
     await seedSession(client, 's-owner-reentrant', { startedAt });
 
-    // 重入:两个边界流程重叠持有(极端但登出+切号竞态可达),任一释放不解除另一个。
     const releaseA = beginSessionTurnEndedSuppression();
     const releaseB = beginSessionTurnEndedSuppression();
     releaseA();
-    releaseA(); // 幂等:重复释放不把 B 的持有也计销。
+    releaseA();
     markSessionTurnEnded('s-owner-reentrant');
     await new Promise((r) => setTimeout(r, 20));
     expect((await readMarks(client, 's-owner-reentrant'))?.last_turn_ended_at).toBeNull();
@@ -484,7 +448,6 @@ describe('sessionActiveTurn', () => {
       expect((await readMarks(client, 's-owner-barrier'))?.active_turn_started_at).toBeTypeOf('number');
     });
 
-    // shutdown close 经 barrier 版收尾同样要被挡(与 quit freeze 的对应用例同构)。
     const release = beginSessionTurnEndedSuppression();
     markSessionTurnEndedAfterBarrier('s-owner-barrier', Promise.resolve());
     await new Promise((r) => setTimeout(r, 20));
@@ -500,9 +463,6 @@ describe('sessionActiveTurn', () => {
     const notified = vi.fn();
     setOnSessionTurnEndedPersisted(notified);
 
-    // 正常收尾:落库后必须通知(→ ipc 层广播 sessions:patched),否则 renderer
-    // 在飞行中/空窗期取的 startedAt > endedAt 快照永不纠正,任务正常结束后切回
-    // 会话仍弹「应用退出中断」假阳性(2026-07-07 实测 bug)。
     markSessionTurnStarted('s-notify');
     markSessionTurnEnded('s-notify');
     await vi.waitFor(() => expect(notified).toHaveBeenCalledOnce());
@@ -545,8 +505,6 @@ describe('sessionActiveTurn', () => {
     const notified: number[] = [];
     setOnSessionTurnEndedPersisted((_sid, patch) => notified.push(patch.lastTurnEndedAt));
 
-    // 延后定格写(值更旧)被 MAX 守卫挡下:广播必须发读回的生效值,盲播入参会把
-    // renderer 快照的 ended 回退、复活假中断。
     markSessionTurnEnded('s-notify-max', newerEndedAt - 60_000);
     await vi.waitFor(() => expect(notified.length).toBe(1));
     expect(notified[0]).toBe(newerEndedAt);
@@ -567,7 +525,6 @@ describe('sessionActiveTurn', () => {
     await vi.waitFor(async () => {
       expect((await readMarks(client, 's-notify-throw'))?.last_turn_ended_at).toBeTypeOf('number');
     });
-    // 后续写照常走链、照常通知(异常只吞不断链)。
     markSessionTurnEnded('s-notify-throw');
     await vi.waitFor(() => expect(calls).toBe(2));
   });
@@ -580,8 +537,6 @@ describe('sessionActiveTurn', () => {
     const notified: number[] = [];
     setOnSessionTurnEndedPersisted((_sid, patch) => notified.push(patch.lastTurnEndedAt));
 
-    // ack IPC handler 不再显式广播,完全依赖本回调:必须在 ack resolve 前发出,
-    // 否则「忽略」后其它窗口的 banner / 红点收敛丢失。
     markSessionTurnStarted('s-notify-ack');
     const endedAt = await ackSessionTurnEndedDurable('s-notify-ack');
     expect(notified).toEqual([endedAt]);
@@ -723,9 +678,6 @@ describe('sessionActiveTurn', () => {
     };
   }
 
-  // L341 / standard. Execute the directly imported Desktop continuation adapter
-  // and a real Session on fixture provider/DB ports. Reopening SQLite detects a
-  // missing start even when the previous SDK segment already wrote its end.
   it.each(['quit', 'logout', 'crash'] as const)('recovers a silent continuation across %s', async (boundary) => {
     const h = await silentContinuation();
     await h.run();
@@ -790,7 +742,7 @@ describe('sessionActiveTurn', () => {
     expect(h.clockResult()).toBe(doneAt - h.startedAt);
     expect(h.markers.getSessionNotificationTurnSignal(h.id)).toEqual(signal);
     expect((await readMarks(h.db, h.id))?.last_turn_ended_at).toBe(h.oldEndedAt);
-    h.markers.freezeSessionActiveTurnMarkers(); // A real done already captured its end.
+    h.markers.freezeSessionActiveTurnMarkers();
     h.releaseFinalEnd();
     await Promise.resolve();
     await h.markers.drainSessionActiveTurnWrites(h.id);
@@ -798,9 +750,6 @@ describe('sessionActiveTurn', () => {
     expect(await h.reopen()).toEqual([]);
   });
 
-  // L341 follow-up / standard. Exercise the real Desktop adapter, Session and
-  // SQLite statement. A live owner's rejected marker UPDATE must not turn a
-  // valid hidden continuation into a user-visible send failure.
   it('dispatches a silent continuation once when only its SQLite start marker fails', async () => {
     const h = await silentContinuation();
     const statement = vi.fn();
@@ -835,8 +784,6 @@ describe('sessionActiveTurn', () => {
     h.releaseFinalEnd();
     await Promise.resolve();
     await h.markers.drainSessionActiveTurnWrites(h.id);
-    // The live clock and completion advance. The already closed durable pair
-    // still belongs to the preceding segment whose start was saved.
     expect(patch).toHaveBeenCalledExactlyOnceWith(h.id, {
       activeTurnStartedAt: h.startedAt,
       lastTurnEndedAt: h.oldEndedAt,
@@ -1040,9 +987,6 @@ describe('sessionActiveTurn', () => {
     expect(await h.reopen()).toEqual([]);
   });
 
-  // L341 D4 / standard: provider rejection holds a real durable start while
-  // the owner connection is absent. Installing the same file reconciles the
-  // receipt, while an unrelated account or a replacement input cannot use it.
   it.each(['same product', 'new user turn'] as const)('retries an undispatched start after reconnect for %s', async (scenario) => {
     const h = await silentContinuation();
     const originalHandle = rawDb!;
@@ -1143,8 +1087,6 @@ describe('sessionActiveTurn', () => {
           onTestFinished(() => { oldHandle.close(); });
         }
         if (boundary === 'new instance') h.replaceBoundSession();
-        // Simulate the observed successor generation. Session itself serializes
-        // reservations. The previous test checks the real newer SQLite start.
         if (boundary === 'new generation') {
           vi.spyOn(h.session, 'getTurnGeneration').mockReturnValue(h.session.getTurnGeneration() + 1);
         }
@@ -1204,21 +1146,13 @@ describe('sessionActiveTurn', () => {
     const client = createTestDbClient();
     const now = Date.now();
 
-    // 命中:started 无 ended(崩溃/强杀后重启)。
     await seedSession(client, 's-pending', { startedAt: now - 1000 });
-    // 命中:started 晚于上次 ended(上一轮正常收尾后又启动了新 turn 才崩溃)。
     await seedSession(client, 's-pending-2', { startedAt: now - 1000, endedAt: now - 5000 });
-    // 不命中:正常收尾(ended >= started)。
     await seedSession(client, 's-done', { startedAt: now - 5000, endedAt: now - 1000 });
-    // 不命中:从未跑过 turn。
     await seedSession(client, 's-fresh');
-    // 不命中:/clear 越过了 started(任务现场已被用户主动丢弃)。
     await seedSession(client, 's-cleared', { startedAt: now - 5000, clearedAt: now - 1000 });
-    // 不命中:deleted 会话。
     await seedSession(client, 's-deleted', { status: 'deleted', startedAt: now - 1000 });
-    // 命中:IM(feishu)来源已进入桌面 sidebar 白名单,应正常渲染红点。
     await seedSession(client, 's-feishu', { startedAt: now - 1000, source: 'feishu' });
-    // 不命中:不在当前白名单里的旧来源,红点无处展示也无法清除。
     await seedSession(client, 's-hidden-source', {
       startedAt: now - 1000,
       source: 'legacy-hidden',
@@ -1242,12 +1176,10 @@ describe('sessionActiveTurn', () => {
         'INSERT INTO messages (id, client_id, session_id, role, content, created_at, rewind_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
         [id, id, sid, role, JSON.stringify(content), createdAt, rewindAt ?? null],
       );
-    // 上一轮的工具调用不属于被中断的这一轮。
     await insert('m-old', 's-tools', 'tool_use', { toolName: 'Read', input: { file_path: '/a' } }, startedAt - 1);
     await insert('m-1', 's-tools', 'tool_use', { toolName: 'Read', input: { file_path: '/b' } }, startedAt + 100);
     await insert('m-2', 's-tools', 'tool_use', { toolName: 'Bash', input: { command: 'pnpm test' } }, startedAt + 200);
     await insert('m-3', 's-tools', 'assistant', 'running tests', startedAt + 300);
-    // 被 rewind 的行既不算中断时间,也不算最后一次工具调用。
     await insert('m-4', 's-tools', 'tool_use', { toolName: 'Write', input: {} }, startedAt + 400, startedAt + 500);
     await insert('m-5', 's-silent', 'tool_use', { toolName: 'Read', input: {} }, startedAt - 1);
 
@@ -1266,7 +1198,6 @@ describe('sessionActiveTurn', () => {
     const { listInterruptedResumeCandidateRows } = await import('../interruptedResumeCandidates.js');
     const { listInterruptedPendingSessionIds } = await import('../sessionActiveTurn.js');
     const { botSessionInputBlockReason, isShadowedCompanionSession } = await import('../../maker-ipc/botSessionInputGuard.js');
-    // 与 sessions:interrupted-resume-candidates 注入的守卫同构:伙伴降级到别的电脑时 shadowed。
     const canResume = ({ botId, role, profileStatus }: { botId: string; role: string; profileStatus: string }) =>
       botSessionInputBlockReason({ source: 'bot', role, profileStatus }) === null
       && !isShadowedCompanionSession({ role, botId }, (id) => id === 'bot-shadowed');
@@ -1281,19 +1212,16 @@ describe('sessionActiveTurn', () => {
         [`link-${role}`, 'bot-1', `bot-${role}`, role, startedAt],
       );
     }
-    // 伙伴未启用时继续会被 botSessionInputGuard 拒绝,不提示。
     await seedSession(client, 'bot-paused-canonical', { startedAt, source: 'bot' });
     await client.exec(
       'INSERT INTO bot_session_links (id, bot_id, session_id, role, created_at) VALUES (?, ?, ?, ?, ?)',
       ['link-paused', 'bot-paused', 'bot-paused-canonical', 'canonical', startedAt],
     );
-    // 伙伴已降级到别的电脑:本机副本的主对话 / 例行发送一律被拒,不提示。
     await seedSession(client, 'bot-shadowed-canonical', { startedAt, source: 'bot' });
     await client.exec(
       'INSERT INTO bot_session_links (id, bot_id, session_id, role, created_at) VALUES (?, ?, ?, ?, ?)',
       ['link-shadowed', 'bot-shadowed', 'bot-shadowed-canonical', 'canonical', startedAt],
     );
-    // 没有伙伴关联的 bot 来源会话无处打开,不提示。
     await seedSession(client, 'bot-unlinked', { startedAt, source: 'bot' });
 
     expect((await listInterruptedResumeCandidateRows(canResume)).map((r) => r.sessionId).sort()).toEqual([
@@ -1303,7 +1231,6 @@ describe('sessionActiveTurn', () => {
       'bot-routine',
       's-desktop',
     ]);
-    // 侧栏红点不展示伙伴任务,口径不变。
     expect(await listInterruptedPendingSessionIds()).toEqual(['s-desktop']);
   });
 
@@ -1354,16 +1281,12 @@ describe('sessionActiveTurn', () => {
       );
 
     await insert('m-user', 'c-user', 'user', base);
-    // 尚无 agent 产出 → false。
     expect(await hasAssistantProgressAfterMessage('s-progress', 'c-user')).toBe(false);
-    // user 行不存在 → false(重发原文是安全兜底)。
     expect(await hasAssistantProgressAfterMessage('s-progress', 'c-missing')).toBe(false);
 
-    // 早于 user 行的历史 assistant 不算本轮进展。
     await insert('m-old-assistant', 'c-old-assistant', 'assistant', base - 5000);
     expect(await hasAssistantProgressAfterMessage('s-progress', 'c-user')).toBe(false);
 
-    // rewind 软删的产出不算。
     await insert('m-rewound', 'c-rewound', 'tool_use', base + 100, base + 200);
     expect(await hasAssistantProgressAfterMessage('s-progress', 'c-user')).toBe(false);
 
@@ -1382,16 +1305,12 @@ describe('sessionActiveTurn', () => {
         [id, id, 's-interaction', role, '{}', createdAt],
       );
 
-    // turn 持久化了 ask_user 交互后才失败:重发原文会重新生成已回答的问题,
-    // 必须判为"有产出"走续跑。plan_review 同理。
     await insert('c-user3', 'user', base);
     expect(await hasAssistantProgressAfterMessage('s-interaction', 'c-user3')).toBe(false);
     await insert('m-ask', 'ask_user', base + 100);
     expect(await hasAssistantProgressAfterMessage('s-interaction', 'c-user3')).toBe(true);
   });
 
-  // Regression: model dividers must neither force continuation nor displace real
-  // progress from the bounded checkpoint. Exercise both production DB readers.
   it('excludes empty model dividers from retry progress and checkpoint counts', async () => {
     const { hasAssistantProgressAfterMessage, getRecoveryContextSnapshot } = await import('../sessionActiveTurn.js');
     const client = createTestDbClient();
@@ -1415,8 +1334,6 @@ describe('sessionActiveTurn', () => {
     expect((await getRecoveryContextSnapshot('s-markers', 'user')).progressCount).toBe(2);
   });
 
-  // A syntactically valid object is not enough to authorize replay. Exercise
-  // both persisted progress readers with incomplete/incorrect producer metadata.
   it.each([
     {},
     { toModel: 'next', modelOnly: true },
@@ -1454,13 +1371,10 @@ describe('sessionActiveTurn', () => {
         [id, id, 's-same-ms', role, '{}', ts],
       );
 
-    // 上一 turn 的产出行与本 turn 的 user 行同毫秒:assistant 先插入(rowid 小),
-    // 不能被算作"user 行之后的产出"。
     await insert('prev-assistant', 'assistant');
     await insert('c-user2', 'user');
     expect(await hasAssistantProgressAfterMessage('s-same-ms', 'c-user2')).toBe(false);
 
-    // 本 turn 的产出同毫秒但 rowid 更大 → 算产出。
     await insert('this-turn-tool', 'tool_use');
     expect(await hasAssistantProgressAfterMessage('s-same-ms', 'c-user2')).toBe(true);
   });
@@ -1529,61 +1443,47 @@ describe('sessionActiveTurn', () => {
         [id, `client-${id}`, sessionId, role, content, createdAt, rewindAt],
       );
 
-    // 命中:尾行是未 dismissed 的 error。
     await seedSession(client, 's-err');
     await insert('s-err', 'e1-user', 'user', '{}', base);
     await insert('s-err', 'e1-err', 'error', '{"message":"boom"}', base + 100);
 
-    // 命中:content 是非法 JSON —— json_extract 会抛 malformed JSON,必须被
-    // json_valid 守卫挡住并按「未 dismissed」放行(fail-safe)。
     await seedSession(client, 's-err-bad-json');
     await insert('s-err-bad-json', 'e2-err', 'error', 'not json at all', base + 100);
 
-    // 命中:数组形态 content(合法 JSON 但取不到顶层键)同样按未 dismissed 处理。
     await seedSession(client, 's-err-array');
     await insert('s-err-array', 'e6-err', 'error', '["boom"]', base + 100);
 
-    // 不命中:用户点过「忽略」(mergeDismissedIntoErrorContent 写入顶层 dismissed)。
     await seedSession(client, 's-dismissed');
     await insert('s-dismissed', 'e3-older', 'error', '{}', base);
     await insert('s-dismissed', 'e3-err', 'error', '{"message":"boom","dismissed":true}', base + 100);
 
-    // 不命中:error 行之后又跑了新 turn,它已不是尾行(turn 重启即自然收敛)。
     await seedSession(client, 's-resumed');
     await insert('s-resumed', 'e4-err', 'error', '{"message":"boom"}', base + 100);
     await insert('s-resumed', 'e4-user', 'user', '{}', base + 200);
 
-    // 不命中:error 行被 rewind 软删,不算尾行。
     await seedSession(client, 's-rewound');
     await insert('s-rewound', 'e5-err', 'error', '{"message":"boom"}', base + 100, base + 150);
 
-    // 命中:error 行与后续 rewind 行同毫秒 —— rewind 的不参与尾行比较,
-    // error 仍是尾行(双键比较两侧都过滤 rewind_at IS NULL)。
     await seedSession(client, 's-same-ms-rewound');
     await insert('s-same-ms-rewound', 'e7-err', 'error', '{"message":"boom"}', base + 100);
     await insert('s-same-ms-rewound', 'e7-rewound', 'assistant', '{}', base + 100, base + 150);
 
-    // 不命中:同毫秒但 rowid 更大的活跃行在 error 之后 → error 不是尾行。
     await seedSession(client, 's-same-ms-after');
     await insert('s-same-ms-after', 'e8-err', 'error', '{"message":"boom"}', base + 100);
     await insert('s-same-ms-after', 'e8-user', 'user', '{}', base + 100);
 
-    // 同毫秒较早插入的非错误行不遮挡 error 尾行;不能只按 role 取尾行。
     await seedSession(client, 's-same-ms-before');
     await insert('s-same-ms-before', 'e8-before-user', 'user', '{}', base + 100);
     await insert('s-same-ms-before', 'e8-before-err', 'error', '{}', base + 100);
 
-    // 插入顺序不能盖过 created_at:晚插入的旧 error 仍不是尾行。
     await seedSession(client, 's-out-of-order');
     await insert('s-out-of-order', 'out-newer', 'assistant', '{}', base + 200);
     await insert('s-out-of-order', 'out-older', 'error', '{}', base + 100);
     await seedSession(client, 's-empty');
 
-    // 不命中:非 active 会话。
     await seedSession(client, 's-deleted-err', { status: 'deleted' });
     await insert('s-deleted-err', 'e9-err', 'error', '{"message":"boom"}', base + 100);
 
-    // 不命中:不在桌面可见来源白名单里,红点无处展示。
     await seedSession(client, 's-hidden-err', { source: 'legacy-hidden' });
     await insert('s-hidden-err', 'e10-err', 'error', '{"message":"boom"}', base + 100);
     await seedSession(client, 's-feishu-err', { source: 'feishu' });
@@ -1594,14 +1494,11 @@ describe('sessionActiveTurn', () => {
       await insert(source, source + '-error', 'error', '{"message":"boom"}', base + 100);
     }
 
-    // 不命中:/clear 越过了该 error 行 —— 消息读取路径靠 cleared_at 把它挡在视图外,
-    // 横幅根本不显示,红点若还挂着就永远无法处置(PR #879 review P1)。
     await seedSession(client, 's-cleared-err', { clearedAt: base + 500 });
     await insert('s-cleared-err', 'e11-err', 'error', '{"message":"boom"}', base + 100);
     await seedSession(client, 's-clear-equal', { clearedAt: base + 100 });
     await insert('s-clear-equal', 'clear-equal', 'error', '{}', base + 100);
 
-    // 命中:error 行在 /clear 之后产生(clear 后又跑了一轮并失败)。
     await seedSession(client, 's-cleared-then-err', { clearedAt: base + 100 });
     await insert('s-cleared-then-err', 'e12-err', 'error', '{"message":"boom"}', base + 500);
 
@@ -1616,13 +1513,6 @@ describe('sessionActiveTurn', () => {
     ]);
   });
 
-  // #6513: the old query scans non-rewound messages globally, blocking the shared
-  // worker. Inspect the executed production query's SQLite plan with the real
-  // message indexes; the previous index-free fixture only protected results.
-  // Both the outer row lookup and the tail subquery must stay bounded; a
-  // rowid lookup alone can conceal a full messages scan inside that subquery.
-  // Minimal failure: one eligible session/error plus these indexes. Unit tier;
-  // the 584k-row timing/worker validation stays outside the default unit suite.
   it('listErrorTailPendingRows looks up message rowids instead of scanning global candidates', async () => {
     const client = createTestDbClient();
     await seedSession(client, 's-plan');
@@ -1646,22 +1536,17 @@ describe('sessionActiveTurn', () => {
     expect(plan.some(({ detail }) => /SCAN (messages|tail)(\s|$)/.test(detail))).toBe(false);
   });
 
-  // 回归(PR #879 review P1):批量处置先取快照再逐个 ack,快照之后该会话可能已启动
-  // 新 turn。盲写 ended 会把刚启动的活跃 turn 记成已收尾,它真被中断时下次启动就
-  // 检测不到 —— 所以带上捕获的 startedAt 做 CAS。
   it('ackSessionTurnEndedIfUnchanged skips the write when a new turn already started', async () => {
     const { ackSessionTurnEndedIfUnchanged } = await import('../sessionActiveTurn.js');
     const client = createTestDbClient();
     const captured = Date.now() - 5000;
     await seedSession(client, 's-cas', { startedAt: captured });
 
-    // startedAt 未变 → 写入并回报成功。
     expect(await ackSessionTurnEndedIfUnchanged('s-cas', captured)).toBe(true);
     const after = await readMarks(client, 's-cas');
     expect(after?.last_turn_ended_at).toBeTypeOf('number');
     expect(after!.last_turn_ended_at!).toBeGreaterThanOrEqual(captured);
 
-    // 模拟「快照之后又启动了新 turn」:startedAt 前进,CAS 不再命中。
     await seedSession(client, 's-cas-restarted', { startedAt: captured });
     const restarted = Date.now();
     await client.exec('UPDATE sessions SET active_turn_started_at = ? WHERE id = ?', [
@@ -1670,15 +1555,10 @@ describe('sessionActiveTurn', () => {
     ]);
     expect(await ackSessionTurnEndedIfUnchanged('s-cas-restarted', captured)).toBe(false);
     const untouched = await readMarks(client, 's-cas-restarted');
-    // 活跃 turn 没被伪装成已收尾:ended 仍为空,中断判定对它照常成立。
     expect(untouched?.last_turn_ended_at).toBeNull();
     expect(untouched?.active_turn_started_at).toBe(restarted);
   });
 
-  // 回归(PR #879 review P1,两个 reviewer 独立指出):「中断」必须是**开始于本进程
-  // 启动之前**的未收尾 turn。只看 startedAt > endedAt 会把正在跑的 turn 也算进去 ——
-  // 红点侧给运行中的会话亮红点,批量处置侧更糟:对活跃 turn 写 lastTurnEndedAt,
-  // 把它伪装成已收尾,该 turn 真被中断时下次启动就检测不到了。
   it('interrupted leg only matches turns started before this process booted', async () => {
     const { listInterruptedPendingSessionIds, listErrorTailPendingSessionIds, _setBootAtMsForTests } =
       await import('../sessionActiveTurn.js');
@@ -1686,15 +1566,11 @@ describe('sessionActiveTurn', () => {
     const bootAt = Date.now();
     _setBootAtMsForTests(bootAt);
 
-    // 命中:turn 开始于本进程启动之前且未收尾 —— 只能是上一个进程留下的。
     await seedSession(client, 's-prev-process', { startedAt: bootAt - 5000 });
-    // 不命中:turn 开始于本进程启动之后 = 正在跑,不是中断。
     await seedSession(client, 's-live-turn', { startedAt: bootAt + 1000 });
 
     expect(await listInterruptedPendingSessionIds()).toEqual(['s-prev-process']);
 
-    // 错误尾行腿与 turn 是否在跑无关(turn 一跑起来就插入 user 行,error 不再是尾行),
-    // 所以它可以周期性重跑:这里飞行中的会话尾行是 user 行 → 不命中。
     await client.exec(
       'INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)',
       ['live-1', 'live-1', 's-live-turn', 'user', '{}', bootAt + 1000],

@@ -1,5 +1,4 @@
 // @vitest-environment jsdom
-// Unit: settings follow provider repairs and coalesce concurrent invalidations; only a failed custom session can notify.
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -31,7 +30,6 @@ const configProblem = (issue: 'provider_disabled' | 'signed_out'): AuxiliaryMode
   since: 1,
 });
 
-/** Main changes the state and announces it on the app-settings push. */
 async function push(next: AuxiliaryModelHealth): Promise<void> {
   mocks.health = next;
   await act(async () => {

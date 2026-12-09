@@ -1,10 +1,3 @@
-/**
- * SSH 远程主机智能路由候选过滤(纯 Node，Desktop 与 Node Host 共用)：
- * - 禁止跨 agentDeviceId(SSH 与远程 Agent / 分享供应商互斥)
- * - 禁止订阅直连前缀模型(chatgpt/、xai/ 等本机代理桥接模型)
- * - Codex 仅允许目标 SSH 主机原生 `openai` 订阅目录中存在的模型
- * - Claude Code / Pi 剔除 `isLocalOnlyProviderForAgent` 标为仅本机可用的来源
- */
 import {
   isLocalOnlyProviderForAgent,
   isSubscriptionDirectModel,
@@ -48,7 +41,6 @@ export function createSshModelGroupSupport(ports: {
       if (candidate.providerId !== 'openai') return false;
       const remoteViews = await sshCodexViews(sshHostId);
       const remoteModels = remoteViews?.[0]?.models.codex;
-      // 读不到远端 Codex 目录时拒绝，不把本机 Codex 错路由过去。
       return Boolean(remoteModels?.some((item) => item.id === candidate.model));
     }
     const agent: AgentKind = candidate.agentKind === 'cc' ? 'claude-code' : 'pi';

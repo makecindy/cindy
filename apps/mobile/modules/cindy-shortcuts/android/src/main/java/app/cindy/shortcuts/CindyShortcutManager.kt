@@ -10,11 +10,6 @@ import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
 
-/**
- * Coordinates Android Dynamic App Shortcuts (`ShortcutManagerCompat`) and
- * Quick Settings Tile refresh (`TileService.requestListeningState`) from the
- * latest non-sensitive catalog snapshot.
- */
 object CindyShortcutManager {
   private const val TAG = "CindyShortcuts"
 
@@ -41,14 +36,6 @@ object CindyShortcutManager {
     if (!draft.isNullOrBlank()) putExtra(CindyShortcutsCatalog.EXTRA_DRAFT, draft)
   }
 
-  /**
-   * Refreshes dynamic App Shortcuts and Quick Settings Tiles after catalog updates.
-   *
-   * Static XML already publishes 3 always-available shortcuts (`Voice New Task`, `Voice Call`,
-   * `Pending Tasks`). Dynamic shortcuts add contextual items up to the launcher budget:
-   * - Secondary Buddy direct Voice Call (when the user has multiple Buddies)
-   * - Primary online computer Remote Desktop (or Usage & Quota when no computer is online)
-   */
   fun syncFromCatalog(context: Context, snapshot: ShortcutCatalogSnapshot?) {
     val appContext = context.applicationContext
     updateDynamicShortcuts(appContext, snapshot)
@@ -71,7 +58,6 @@ object CindyShortcutManager {
       try {
         ShortcutManagerCompat.removeAllDynamicShortcuts(context)
       } catch (_: Exception) {
-        // Ignore on unsupported launchers.
       }
       return
     }
@@ -164,7 +150,6 @@ object CindyShortcutManager {
       try {
         TileService.requestListeningState(context, ComponentName(context, serviceClass))
       } catch (_: Exception) {
-        // Tile may not be added by the user or platform may throttle requests.
       }
     }
   }

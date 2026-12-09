@@ -41,7 +41,6 @@ afterEach(() => {
   cleanup();
   prStatuses.clear();
   vi.unstubAllGlobals();
-  // publishedIndex 是模块级状态，不清会让后续用例继承本条用例发布的 schedule 信息。
   resetAutomationSchedulePublishedIndexForTests();
 });
 
@@ -134,8 +133,6 @@ describe('SessionTooltip', () => {
     ['source', { prRefs: [], sourceLabel: 'XDMaker' }],
     ['automation', { prRefs: [], isAutomationSession: true }],
   ])('forwards close requests only, never Radix open requests (%s variant)', async (_label, variant) => {
-    // 行的 onPointerOver 谓词独占打开逻辑,进入内嵌动作按钮时会写 false。Radix Trigger
-    // 随后请求打开,若回灌给行就会绕过该谓词,让行级浮层压在动作 Tip 上。
     const onOpenChange = vi.fn();
 
     render(
@@ -155,7 +152,6 @@ describe('SessionTooltip', () => {
     await act(() => new Promise((resolve) => setTimeout(resolve, 30)));
     expect(onOpenChange.mock.calls).toEqual([]);
 
-    // 关闭请求仍要传出去,否则受控 open 在窗口失活 / 点别处后永远关不掉。
     fireEvent.blur(window);
     expect(onOpenChange.mock.calls).toEqual([[false]]);
   });
@@ -205,8 +201,6 @@ describe('SessionTooltip', () => {
     }
   });
 
-  // Unit: SessionTooltip PR line surfaces failed CI checks for open/draft PRs only,
-  // matching the sidebar attention dot and hiding historical failures on merged/closed PRs.
   it('shows failed CI checks in the PR tooltip for open PRs and omits them for merged PRs', async () => {
     const openRef = { ...prRef, id: 'pr-open', prNumber: 401 };
     const mergedRef = { ...prRef, id: 'pr-merged', prNumber: 402 };
@@ -247,17 +241,12 @@ describe('SessionTooltip', () => {
 
     fireEvent.pointerMove(screen.getByText('Session row'), { pointerType: 'mouse' });
     const failedBadges = await screen.findAllByLabelText('2 项检查失败');
-    // Radix Tooltip renders one visible content node plus one visually-hidden role="tooltip" copy;
-    // only the open PR carries the failed-checks badge, so each copy renders exactly once.
     const tooltip = screen.getByRole('tooltip');
     expect(tooltip.querySelectorAll('[aria-label="2 项检查失败"]')).toHaveLength(1);
     expect(failedBadges.length).toBeGreaterThanOrEqual(1);
   });
 
   it('replaces the countdown with the stopped state once the automation is paused', async () => {
-    // 停用只改 schedules.status,next_fire_at 保留旧值 —— 气泡若还拿着停用前的快照,
-    // 就会继续显示「还有 N 小时」。这里用真实索引入口(useAutomationScheduleSessionIndex
-    // + scheduler 'changed' 事件)驱动,验证气泡跟随实时状态。
     const runs: ScheduleSidebarIndexRun[] = [
       {
         runId: 'run-1',

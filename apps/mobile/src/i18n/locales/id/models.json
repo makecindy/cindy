@@ -1,5 +1,8 @@
 {
   "picker": {
+    "windowUnverified": "Jendela konteks belum terverifikasi",
+    "nativePermissions": "Aplikasi lokal · Akses penuh",
+    "clientPermissions": "Aplikasi lokal · Hanya alat aplikasi",
     "adjust": "Sesuaikan",
     "chooseToAdjust": "Pilih model untuk disesuaikan",
     "useModel": "Pakai model",
@@ -153,7 +156,7 @@
     "subTabAll": "Semua"
   },
   "modelGroups": {
-    "title": "Grup model",
+    "title": "Model cerdas",
     "routing": "Perutean cerdas",
     "sourceCount_one": "{{count}} sumber",
     "sourceCount_other": "{{count}} sumber",
@@ -212,13 +215,13 @@
       "managedBy": "Dikelola oleh “{{name}}”",
       "detach": "Lepaskan",
       "detached": "Dilepas dari perutean pintar. Model saat ini dipertahankan.",
-      "autoTab": "Otomatis",
+      "autoTab": "Model cerdas",
       "routeDefault": "Pengaturan default rute",
       "followRoute": "Ikuti rute",
       "taskEffortHint": "Hanya Tugas ini",
       "draftEffortHint": "Hanya Tugas ini",
       "allRoutes": "Semua",
-      "customRoutes": "Rute kustom"
+      "customRoutes": "Model cerdas"
     },
     "anotherDevice": "Komputer lain",
     "sourceRouteTitle_one": "{{name}} · Rute Pintar ({{count}} sumber)",

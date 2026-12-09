@@ -65,7 +65,6 @@ function fixture() {
     sendMessage: async () => {},
     connection: () => connection,
   });
-  // These budget cases model an active tool, not an orphan from a previous Host.
   record.connectionId = host.registerConnection(connection);
   hosts.push(host);
   return { host, resource, readResource, connection, contents };
@@ -105,7 +104,6 @@ async function initialized(host: McpAppsHost, caller: string) {
   return { viewId, after };
 }
 
-// Contract: size is measured on the actual shipped asset, not source spelling.
 it('keeps the two shipped helper modules within the fixed raw and gzip budget', () => {
   const addon = hostAppSdkAsset.addons['cindy/view-state'];
   const modules = [addon.source, addon.reactSource];
@@ -114,7 +112,6 @@ it('keeps the two shipped helper modules within the fixed raw and gzip budget', 
 });
 
 describe('MCP Apps serialized remote result budgets', () => {
-  // Ordinary metadata and an authored SDK prefix both keep the legacy wire budget.
   it.each([
     '<script>const packageName = "@modelcontextprotocol/ext-apps";</script>',
     '<script type="importmap">{"imports":{"@modelcontextprotocol/":"https://vendor.example/mcp/"}}</script><script type="module">import "@modelcontextprotocol/ext-apps";</script>',
@@ -128,7 +125,6 @@ describe('MCP Apps serialized remote result budgets', () => {
     expect(document.sdk).toBeUndefined();
     expect(Buffer.byteLength(JSON.stringify(document))).toBe(MCP_APPS_MAX_REMOTE_BYTES);
     expect(() => encodeReliableFrames(wire(document), 'stream', 1)).not.toThrow();
-    // Even the small reference must not reduce the legacy SDK-less page limit.
     const hash = createHash('sha256').update(JSON.stringify([empty.sdk!.source,
       empty.sdk!.addons?.['cindy/view-state']?.source ?? null,
       empty.sdk!.addons?.['cindy/view-state']?.reactSource ?? null])).digest('hex');
@@ -145,8 +141,6 @@ describe('MCP Apps serialized remote result budgets', () => {
     );
   });
 
-  // Always-on SDK cannot reduce the legacy page budget: real Host.open must
-  // open an otherwise valid page even when the optional environment bytes do not fit.
   it('opens a page without SDK bytes when only the appended SDK exceeds the remote budget', async () => {
     const f = fixture();
     const html = '<script type="module">import "@modelcontextprotocol/ext-apps";</script>' + 'x'.repeat(MCP_APPS_MAX_REMOTE_BYTES - 4096);
@@ -161,9 +155,6 @@ describe('MCP Apps serialized remote result budgets', () => {
     expect(() => encodeReliableFrames(wire(document), 'wire-id', 1)).not.toThrow();
   });
 
-  // Regression: the real operation/Host budget used to discard a warm SDK before
-  // reference negotiation. Unit tier: a controlled resource just below the wire
-  // cap must hydrate on the viewer; cold/mismatched declarations retain omission.
   it('negotiates a warm SDK reference before applying the large-page wire budget', async () => {
     const f = fixture();
     const cache = new McpAppSdkCache(text => createHash('sha256').update(text).digest('hex'));
@@ -194,14 +185,11 @@ describe('MCP Apps serialized remote result budgets', () => {
     }
   });
 
-  // Addons must not consume the SDK budget of an otherwise valid installed page.
   it('reuses the reduced SDK on a second boundary-page open without mutating later opens', async () => {
     const f = fixture(); const local = await f.host.open('renderer:local', 'task', 'card', {});
     const base = { ...local, html: '', sdk: { source: local.sdk!.source } };
     const html = 'x'.repeat(MCP_APPS_MAX_REMOTE_BYTES - Buffer.byteLength(JSON.stringify(base)));
     f.resource.mockResolvedValue({ result: f.contents(html) });
-    // Real operation/Host/cache regression: the first response fits only without
-    // addons; the next must recognize that cached variant (unit tier).
     const cache = new McpAppSdkCache(text => createHash('sha256').update(text).digest('hex'));
     const owner = {};
     let wireDocument!: McpAppDocument;

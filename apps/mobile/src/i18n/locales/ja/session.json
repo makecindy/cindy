@@ -1,4 +1,18 @@
 {
+  "questions": {
+    "title": "質問ナビゲーション",
+    "current": "閲覧中",
+    "loadEarlier": "以前の質問を読み込む",
+    "loading": "読み込み中…",
+    "count_one": "{{count}} 件",
+    "count_other": "{{count}} 件",
+    "attachments_one": "添付 {{count}} 件",
+    "attachments_other": "添付 {{count}} 件",
+    "all": "すべて",
+    "mine": "自分",
+    "showAll": "すべての質問を表示",
+    "onlyMine": "自分の質問だけ表示"
+  },
   "githubPrs": {
     "status": {
       "open": "オープン",
@@ -331,6 +345,8 @@
     }
   },
   "screen": {
+    "taskMoved": "このタスクは {{name}} で続いています。ここは読み取り専用です。",
+    "taskMoving": "{{name}} に移動中…移動が終わるまで新しいメッセージは受け付けません。",
     "thinking": "考えています…",
     "replyStreaming": "生成中…",
     "tokenCount": "{{tokens}} tok",
@@ -359,6 +375,8 @@
     "createFailedNotice": "セッションの作成に失敗しました：{{message}}",
     "backToEdit": "編集に戻る",
     "retry": "再試行",
+    "changeModel": "モデルを変更",
+    "useProjectFolder": "プロジェクトフォルダを使用",
     "firstMessageNotSent": "最初のメッセージは送信されませんでした。内容は入力欄に復元されました。",
     "attachmentsNotCarriedBack": "{{count}} 件の添付は復元できませんでした。もう一度追加してください。",
     "pendingAttachmentsNotCarriedBack": "選択中またはアップロード中の添付は復元できませんでした。もう一度追加してください。",
@@ -408,6 +426,7 @@
     "discardQueueEdit": "キュー内メッセージの編集を破棄",
     "savingHint": "変更を保存中です。完了してから操作してください。",
     "composerPlaceholder": "リモートメッセージを入力",
+    "holdToTalkPlaceholder": "続きを入力、または長押しで話す",
     "openSessionMenu": "セッションメニューを開く",
     "searchTitle": "このセッションを検索",
     "searchPlaceholder": "このセッションのメッセージを検索",
@@ -458,6 +477,7 @@
     "workspaceProject": "プロジェクト",
     "selectProject": "プロジェクトを選択",
     "composerPlaceholder": "今日は何をしましょうか〜",
+    "holdToTalkPlaceholder": "今日は何をしましょう？長押しで話すこともできます",
     "voiceSelectDeviceFirst": "デバイスを選択してから音声入力を使用してください。",
     "creatingSession": "セッションを作成中",
     "slowSend": {
@@ -689,6 +709,7 @@
     "readableHistoryRecoveryDescription": "チャット履歴を引き継ぎ、元のセッションも残します。新しいセッションで直前のメッセージを再送してください。",
     "requestFormatError": "アプリが送信したリクエストの形式に問題があり、返信を完了できませんでした。",
     "acpPluginUpdateInterrupted": "エンジンプラグインの更新で、この応答が中断されました。プラグインの再起動後、元のタスクで続行できます。",
+    "companionModelRequired": "仲間のメインコンピューターに利用できるモデルがありません。そのコンピューターの「設定 → モデルプロバイダー → スマートルーティング → 仲間のモデル」で有効なモデルを選び、元のメッセージをもう一度送信してください。",
     "replyFailed": "返信を完了できませんでした",
     "usageLimitReached": "モデルのアカウントは利用上限に達しました",
     "showErrorDetails": "エラーの詳細",
@@ -733,7 +754,9 @@
     "certificateError": "証明書の検証に失敗しました。ベース URL のホスト名と証明書が一致するか、証明書チェーンと組織の CA 信頼設定を確認してください。",
     "networkUnreachable": "ネットワークエラー:サービスに一時的に接続できません。",
     "networkUnreachableRetry": "ネットワークエラー:サービスに一時的に接続できません。「再試行」をタップしてください。",
+    "upstreamServerError": "モデルプロバイダーのサービスがエラー（server_error）を返しました。今回の返信は完了しませんでした。",
     "upstreamStatusError": "モデルプロバイダーのサービスがエラー（HTTP {{status}}）を返しました。今回の返信は完了しませんでした。",
+    "upstreamServerErrorWithProvider": "{{provider}} のサービスがエラー（server_error）を返しました。今回の返信は完了しませんでした。",
     "upstreamStatusErrorWithProvider": "{{provider}} のサービスがエラー（HTTP {{status}}）を返しました。今回の返信は完了しませんでした。",
     "modelAccessDenied": "現在のモデルプロバイダーアカウントはこのモデルへのアクセス権がありません。モデルを切り替えるか、プロバイダーの権限を確認してください。",
     "modelAccessDeniedWithProvider": "現在の {{provider}} アカウントはこのモデルへのアクセス権がありません。モデルを切り替えるか、アクセス権を確認してください。",
@@ -770,6 +793,7 @@
     "taskAlreadyCreated": "このセッションはコンピューターに作成済みです。保存されたメッセージは元のセッションで送信を再開します。"
   },
   "remoteError": {
+    "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "コンテキストウィンドウが確認済みのモデルを選ぶか、タスクを実行中のコンピューターでこのモデルのウィンドウを設定して選び直してください。その後、メッセージを再送してください。",
     "REMOTE_AGENT_GROUP_FULL": "このタスクを実行できるアカウントまたはパソコンはすべて同時実行数の上限に達しています。実行中のタスクが終わるのを待つか、プロバイダー設定で上限を引き上げてください。",
     "SUBSCRIPTION_ACCOUNTS_FULL": "このタスクを実行できるアカウントまたはパソコンはすべて同時実行数の上限に達しています。実行中のタスクが終わるのを待つか、プロバイダー設定で上限を引き上げてください。",
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "この SSH タスクでは Harness を切り替えられません。現在の Harness のモデルを選ぶか、必要な Harness で新しい SSH タスクを作成してください。",
@@ -1010,6 +1034,8 @@
     "restore": "既定に戻す"
   },
   "providerGroupRebalance": {
+    "pluginSwitchContinue": "{{label}} に切り替えて続ける",
+    "pluginSwitchUnavailable": "このコンピューターは利用できなくなりました。もう一度お試しください。",
     "title": "{{label}} に切り替えて続けますか？",
     "body": "各アカウントのクォータを均等に使い切るため、このメッセージは {{label}} から送ることをおすすめします（{{quota}}）。チャットのコンテキストは引き継がれます。以前のメッセージが圧縮される場合も、元のチャット履歴は残ります。",
     "quota": "残り {{left}}%",
@@ -1050,6 +1076,7 @@
   },
   "worktreeRestore": {
     "text": "このセッションの worktree「{{name}}」は回収されました（ディレクトリが存在しません）。",
+    "textAutoRestoreFailed": "メッセージ送信時に worktree「{{name}}」を自動で復元できませんでした：{{message}}。",
     "textPendingSnapshot": "このセッションの worktree「{{name}}」には未適用の変更スナップショットがあります。",
     "restoreAction": "worktree を復元",
     "applySnapshotAction": "変更を適用",

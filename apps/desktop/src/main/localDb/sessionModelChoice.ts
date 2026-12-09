@@ -71,20 +71,14 @@ function expectedChoiceClause(expected?: string | null) {
     : expected === undefined ? undefined : eq(sessions.pendingModelChoice, expected);
 }
 
-/** Landing a choice changes the runtime, so it only happens on an active task. */
 export function sessionChoicePredicate(sessionId: string, expected?: string | null) {
   return and(eq(sessions.id, sessionId), eq(sessions.status, 'active'), expectedChoiceClause(expected));
 }
 
-/**
- * A choice the user stages for the next send also belongs to an archived task: that send
- * restores the task before it applies the choice. Deleted tasks never keep one.
- */
 function stagedSessionChoicePredicate(sessionId: string, expected?: string | null) {
   return and(eq(sessions.id, sessionId), inArray(sessions.status, ['active', 'archived']), expectedChoiceClause(expected));
 }
 
-// This value and its matching predicate go into the same UPDATE as the runtime route.
 export function landedModelChoice(commit: SessionModelChoiceCommit): string {
   const current = parseSessionModelChoice(commit.expected);
   assertModelChoiceCurrent(current !== null && current.choice.kind !== 'applied');
@@ -122,8 +116,6 @@ export async function finalizeAppliedSessionModelChoice(
 }
 
 export function createSessionModelChoiceStore(db: () => Pick<DbClient, 'drizzle'>) {
-  // Only on a failed update: a missing task or a task that must be restored first is not
-  // "the selection changed", and reporting it as a Harness switch misleads the user.
   const assertUpdated = async (sessionId: string, updated: boolean, landing: boolean) => {
     if (updated) return;
     const [row] = await db().drizzle.select({ status: sessions.status }).from(sessions)

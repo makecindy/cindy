@@ -98,7 +98,6 @@ describe('ComposerEffortTrigger long-press drag scrubbing', () => {
     const trigger = screen.getByRole('button', { name: '思考强度 · 中' });
     const step = effortScrubStepPx(EFFORTS.length);
 
-    // 按下并长按达到阈值，自动弹出浮层进入拖动模式
     fireEvent(trigger, createPointerEvent('pointerdown', { clientX: 200, clientY: 500 }));
     expect(document.querySelector('[data-effort-quick-menu]')).toBeNull();
 
@@ -110,21 +109,17 @@ describe('ComposerEffortTrigger long-press drag scrubbing', () => {
     expect(onOpenPopover).toHaveBeenCalledTimes(1);
     expect(document.body.style.cursor).toBe('ew-resize');
 
-    // 向右拖动一档：中 -> 高
     fireEvent(document, createPointerEvent('pointermove', { clientX: 200 + step, clientY: 500 }));
     expect(trigger.textContent).toContain('高');
     expect(document.querySelector('[data-effort-quick-value]')?.getAttribute('data-effort-quick-value')).toBe('high');
     expect(onEffortChange).not.toHaveBeenCalled();
 
-    // 继续向右拖动一档：高 -> 最高
     fireEvent(document, createPointerEvent('pointermove', { clientX: 200 + step * 2, clientY: 500 }));
     expect(trigger.textContent).toContain('最高');
     expect(document.querySelector('[data-effort-quick-value]')?.getAttribute('data-effort-quick-value')).toBe('max');
 
-    // 松手即提交并自动收起浮层
     await act(async () => {
       fireEvent(document, createPointerEvent('pointerup', { clientX: 200 + step * 2, clientY: 500 }));
-      // 模拟浏览器在按钮上紧随派发的 click，不应把浮层重新打开
       fireEvent.click(trigger, { detail: 1 });
     });
 
@@ -191,7 +186,6 @@ describe('ComposerEffortTrigger long-press drag scrubbing', () => {
       vi.advanceTimersByTime(EFFORT_LONG_PRESS_MS);
     });
 
-    // 向左大距离拖动，钳位在最低档 low
     fireEvent(document, createPointerEvent('pointermove', { clientX: 20, clientY: 500 }));
     expect(trigger.textContent).toContain('低');
 
@@ -217,7 +211,6 @@ describe('ComposerEffortTrigger long-press drag scrubbing', () => {
     const step = effortScrubStepPx(EFFORTS.length);
 
     fireEvent(trigger, createPointerEvent('pointerdown', { clientX: 100, clientY: 500 }));
-    // 不等 200ms，直接向右拖动超过死区 + 一档步距
     fireEvent(
       document,
       createPointerEvent('pointermove', { clientX: 100 + EFFORT_DRAG_START_PX + step, clientY: 500 }),
@@ -255,7 +248,6 @@ describe('ComposerEffortTrigger long-press drag scrubbing', () => {
     expect(document.querySelector('[data-effort-quick-menu]')).not.toBeNull();
     expect(onEffortChange).not.toHaveBeenCalled();
 
-    // 再短按收起
     fireEvent(trigger, createPointerEvent('pointerdown', { clientX: 200, clientY: 500 }));
     fireEvent(document, createPointerEvent('pointerup', { clientX: 200, clientY: 500 }));
     fireEvent.click(trigger);
@@ -280,7 +272,6 @@ describe('ComposerEffortTrigger long-press drag scrubbing', () => {
     });
     expect(document.querySelector('[data-effort-quick-menu]')).not.toBeNull();
 
-    // 原地松手（未拖动）
     fireEvent(document, createPointerEvent('pointerup', { clientX: 200, clientY: 500 }));
     fireEvent.click(trigger, { detail: 1 });
 
@@ -354,9 +345,6 @@ describe('ComposerEffortTrigger long-press drag scrubbing', () => {
     expect(document.querySelector('[data-effort-quick-menu]')).toBeNull();
   });
 
-  // 2026-12-04 回归：混合分来源自定义路由未覆盖时 effort 为 null，显示「自定义」且滑块呈未选中态；
-  // 键盘按 Enter（或在中间档 medium 落点）必须提交 medium，不再因兜底 value==='medium' 吞掉点击；
-  // 点击底栏路由设置入口回调 action 并收起浮层，覆写态可点击重置按钮恢复自定义。
   it('handles unselected mixed-effort custom state, commits medium on selection, and supports reset and settings action', async () => {
     const onEffortChange = vi.fn();
     const onManage = vi.fn();

@@ -84,8 +84,6 @@ export default {
     if (ui.case === 'initial') {
       if (await toggle.getAttribute('aria-expanded') !== 'true') throw new Error('First setup should open once');
       await toggle.click();
-      // The harness resets localStorage on reload; remount the real detail as
-      // navigation does, keeping the app's local state intact.
       await page.evaluate(() => window.dispatchEvent(new Event('webhook-fixture-revisit')));
       await page.getByRole('status').first().waitFor();
       if (await toggle.getAttribute('aria-expanded') !== 'false') throw new Error('Revisited setup must stay collapsed even without a secret');

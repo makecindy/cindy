@@ -44,11 +44,8 @@ function makeProfile(
   print: Printing,
   grain?: number,
 ) {
-  // Build these once per material. A key press only moves the molded surfaces.
   const paint = StyleSheet.create({
     skirt: {
-      // Each gradient covers one molded part. Tiling creates native replicator
-      // layers and can exhaust the iOS compositor at fractional key sizes.
       experimental_backgroundRepeat: "no-repeat",
       backgroundColor: material.skirtMid,
       experimental_backgroundImage: `linear-gradient(180deg, ${material.skirtLight} 0%, ${material.skirtMid} 78%, ${material.faceShade} 90%, ${material.skirtShade} 100%)`,
@@ -137,10 +134,8 @@ export function RetroKeycap({
   depressed: boolean;
   travelDuration: number;
 }) {
-  // Keep the accessible key and its touch identity while the deck is measured.
   if (rect.width <= 1 || rect.height <= 1) return null;
   const { paint, print } = profile;
-  // Tooling dimensions follow key height, including on the six-unit spacebar.
   const side = Math.min(profile.shoulder, rect.height * profile.sideRatio);
   const lip = Math.min(profile.lip, rect.height * profile.lipRatio);
   const compact = rect.width < 26 || rect.height < 24;
@@ -250,7 +245,6 @@ const styles = StyleSheet.create({
     borderRadius: radius.micro,
     borderTopWidth: StyleSheet.hairlineWidth,
   },
-  // Only sample the unprinted center. Sidewalls and bevels remain continuous at any width.
   satin: {
     position: "absolute",
     top: "-18%",

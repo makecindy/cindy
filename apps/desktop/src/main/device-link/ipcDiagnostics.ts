@@ -2,8 +2,6 @@ import { createHmac, randomBytes } from 'node:crypto';
 import { REMOTE_INVOKE_ALLOWLIST, type DeviceLinkErrorCode } from '@cindy/device-link';
 import type { DeviceLinkIpcDeps } from './ipc';
 
-// Explicit vocabulary: never copy remote error messages/codes or IPC arguments
-// into diagnostics. Unknown errors still propagate unchanged to the caller.
 const ERROR_CODES = {
   DEVICE_OFFLINE: true,
   REMOTE_DISABLED: true,
@@ -27,15 +25,12 @@ const ERROR_CODES = {
   VOICE_DICTIONARY_LEARNING_FAILED: true,
   VOICE_DICTIONARY_GET_FAILED: true,
   IPC_ERROR: true,
-  // responsivenessTracker emits this Desktop-local code outside the wire union.
   DEVICE_UNRESPONSIVE: true,
 } satisfies Record<DeviceLinkErrorCode | 'IPC_ERROR' | 'DEVICE_UNRESPONSIVE', true>;
 
 function errorCode(error: unknown): string {
   const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
   if (typeof code === 'string' && Object.hasOwn(ERROR_CODES, code)) return code;
-  // The uninitialized main client already throws this mapped code. Do not
-  // misreport it as a known raw NOT_CONNECTED / BACKPRESSURE cause.
   if (error instanceof Error && error.message.startsWith('[DEVICE_LINK_NOT_CONNECTED]')) {
     return 'MAPPED_NOT_CONNECTED';
   }
@@ -54,17 +49,8 @@ interface Bucket {
 
 export type DeviceLinkIpcDiagnosticsLevel = 'info' | 'debug';
 
-/** Successful channels listed in the combined line; the rest are counted only. */
 const MAX_OK_CHANNELS = 8;
 
-/** Local diagnostics for completed transport calls originating at renderer IPC.
- * Counts before IPC error remapping; not wire sends or all main background work.
- * First failure per bucket is immediate; each 30s summary lists every failing
- * bucket (including that first event) and folds all successful buckets into one
- * baseline line. The baseline stays at debug unless the interval has failures,
- * so a healthy multi-peer link no longer writes one INFO line per bucket.
- * Bounded cardinality and no payloads/peer IDs.
- */
 export function createDeviceLinkIpcDiagnostics(
   emit: (event: string, fields: Record<string, unknown>, level?: DeviceLinkIpcDiagnosticsLevel) => void,
 ) {
@@ -80,11 +66,9 @@ export function createDeviceLinkIpcDiagnostics(
     event: string, fields: Record<string, unknown>, level: DeviceLinkIpcDiagnosticsLevel = 'info',
   ): void {
     try {
-      // INFO stays the two-argument default; only demoted lines carry a level.
       if (level === 'debug') emit(event, fields, 'debug');
       else emit(event, fields);
     } catch {
-      /* Diagnostics cannot change request behavior. */
     }
   }
 
@@ -180,7 +164,6 @@ export function createDeviceLinkIpcDiagnostics(
       try {
         record(windowId, deviceId, operation, channel, code);
       } catch {
-        /* Best effort. */
       }
     }
   }

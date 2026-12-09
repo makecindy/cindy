@@ -64,9 +64,9 @@ The left sidebar lists your sessions. It's the main way to navigate and organize
 
 **Searching:**
 
-- Click **Search** at the top of the sidebar and type. It matches session **titles and message content** (keyword and semantic matches), shows matching snippets, and jumps to the matching message when you click a result.
+- In the expanded sidebar, **Search** stays below **New** as you scroll past it. If you hid it using **Customize**, open **More → Search**. Type a session name or keyword. It matches session **titles and message content** (keyword and semantic matches), shows matching snippets, and jumps to the matching message when you click a result.
 - The sliders button in the search box opens **Search criteria**: **Sort by** (Relevance / Recently active / Oldest active), **Status** (Active / Archived / **All**, default All), **Harness** (All / Claude Code / Codex / Pi), **Last activity**, and **Projects**. A dot on the button means a filter is narrowing results. Filters other than sort reset when you close search.
-- To search inside one project, choose **Search sessions in this project** from the project's **⋮** menu; the Chat group's menu has **Search This Chat Group**.
+- To search inside one project, choose **Search sessions** from the project's **⋮** menu; the Chat group's menu has **Search This Chat Group**.
 
 **Right-click / ⋮ menu on a session:**
 
@@ -77,7 +77,7 @@ The left sidebar lists your sessions. It's the main way to navigate and organize
 
 **Project menu (⋮ or right-click on a project row):**
 
-- **Rename project**, **Pin project**, **Search sessions in this project**, **Show Files**, **Open in file manager**, **Copy Project Link**, **Sync Codex sessions for this project**, **Remove Project from Sidebar**, **Archive all** / **Restore all**. Remote projects show a shorter menu. The **+** button on a project row starts a new session in that directory.
+- **Rename project**, **Pin project**, **Search sessions**, **View task files**, **Open in file manager**, **Copy Project Link**, **Sync Codex sessions for this project**, **Remove Project from Sidebar**, **Archive all** / **Restore all**. Remote projects show a shorter menu. The **+** button on a project row starts a new session in that directory.
 
 **Removing a project from the sidebar:**
 

@@ -34,10 +34,8 @@ async function validateModelChain(chain: BotModelRoute[]) {
   if (resolved.some(route => !route)) throwIpcError('INVALID_PARAMS', 'Model route unavailable');
 }
 
-/** Loaded on use, like the other page-only services below. */
 const scheduleIpc = () => import('../../maker-ipc/schedule.js');
 
-/** Composition only: profile transactions, skill reads and lifecycle stay with their existing owners. */
 const deps = {
   owner: activeOwnerScopeKey,
   assertOwner(owner: string) {
@@ -54,7 +52,6 @@ const deps = {
     return updateBotProfile(input, version, validateBotCapabilityAdditions);
   },
   skills: listBotSkillsForBot,
-  // Model groups live on this computer; controllers pick one, this computer fills its current source (model-groups.md §6.2).
   modelGroups: listBotModelGroupsForRemote,
   fillModelGroups: fillBotModelGroupRoutes,
 };
@@ -66,7 +63,6 @@ const getEditor = createBotRemoteEditors({ ...deps,
     list: async botId => (await botLinkedProjectAccess(botId)).read(),
     set: async (botId, id, linked) => (await botLinkedProjectAccess(botId)).set(id, linked),
   },
-  // The teammate project's automations, through the same scheduler calls as the Automations page.
   automations: {
     workspace: botId => teammateWorkspaceDir(ownerScopedUserDataPath(), botId),
     list: async () => (await scheduleIpc()).scheduleHostAccess.list(),
@@ -81,8 +77,6 @@ const getEditor = createBotRemoteEditors({ ...deps,
     if (!chain.length) return [];
     const [primary] = await resolveAvailableTaskModels(chain.slice(0, 1));
     deps.assertOwner(owner);
-    // Creation shows the primary only. Do not silently promote a backup or
-    // rewrite the persisted default when its primary is no longer usable.
     return primary ? [primary, ...chain.slice(1)] : [];
   },
   async create(input) {
@@ -90,7 +84,6 @@ const getEditor = createBotRemoteEditors({ ...deps,
     const readIntent = async () => {
       try { return await getBotRemoteResourceSource(input.id); }
       catch (error) {
-        // Only an authoritative miss permits a new profile or a definite name rejection.
         if (extractIpcError(error)?.code !== 'NOT_FOUND') throw error;
         return null;
       } finally { deps.assertOwner(owner); }
@@ -102,8 +95,6 @@ const getEditor = createBotRemoteEditors({ ...deps,
         const chain = await readEffectiveBotModelChain({});
         deps.assertOwner(owner);
         if (!chain.length) throw new RemoteResourceRegistryError('INVALID_PARAMS', 'Model route unavailable');
-        // Match the primary advertised by the creation form, without rejecting
-        // an otherwise usable default because an optional backup is unavailable.
         try { await validateModelChain(chain.slice(0, 1)); }
         catch (error) {
           deps.assertOwner(owner);
@@ -118,8 +109,6 @@ const getEditor = createBotRemoteEditors({ ...deps,
       } catch (error) {
         deps.assertOwner(owner);
         if (extractIpcError(error)?.code !== 'ALREADY_EXISTS') throw error;
-        // A concurrent delivery of this intent may already own the ID. Reconcile it before
-        // allowing the controller to discard its request ID and start a renamed creation.
         source = await readIntent();
         if (!source) throw new RemoteResourceRegistryError('ALREADY_EXISTS', 'Buddy name already exists');
       }
@@ -137,7 +126,6 @@ const getEditor = createBotRemoteEditors({ ...deps,
     await setBotProfileAvatar(botId, image, version, expectedAvatar);
   },
   skill: readBotSkillForBot,
-  // Same save as the local settings page, so an imported skill keeps its own frontmatter.
   async saveSkill(botId, skill) {
     const owner = deps.owner();
     await saveBotSkillForSettings(botId, { slug: skill.slug, name: skill.name, description: skill.description, body: skill.body }, { remote: true });
@@ -148,13 +136,11 @@ const getEditor = createBotRemoteEditors({ ...deps,
     await deleteBotSkillForBot(botId, slug); deps.assertOwner(owner);
     if (source.canonicalSessionId) await requestBotRuntimeEpochRefresh(source.canonicalSessionId, 'resource');
   },
-  // Same move-and-refresh as the local settings page.
   setSkillEnabled: (botId, slug, enabled) => setBotSkillEnabledForSettings(botId, slug, enabled, { remote: true }),
   coreGuide: () => buildTeammateGuide(),
   async capabilities(callerSessionId, kind) {
     return listBotSettingsCapabilities({ callerSessionId, kind });
   },
-  // Resolved per call: the same service (locks, refresh coalescing) as the local Memory page.
   memory: {
     list: (botId, query) => getBotMemoryService().list(botId, query),
     read: (botId, filename) => getBotMemoryService().read(botId, filename),
@@ -178,25 +164,18 @@ async function getInvitation(context: RemoteResourceHostContext, botId: string) 
     return { effects: [{ kind: 'refresh-collection', collectionId: 'teammates' }] };
   });
 }
-/** The messaging stack is only needed by a remote Desktop's channels page. */
 const imRuntime = () => import('../../im/shared/botImConnectionRuntime.js');
 
-/** Loaded on use: the voice stack is large and only a voice page of a remote Desktop needs it. */
 async function settingsVoice() {
   const api = (await import('../../voice-conversation/index.js')).getVoiceSettingsHostApi();
   if (!api) throwIpcError('PRECONDITION_FAILED', 'Voice conversation is unavailable.');
   return api!;
 }
 
-/**
- * The teammate settings pages of a remote Desktop (`management:settings`): the same pages, with every read and
- * write executed here by the services the local IPC handlers call.
- */
 const settingsHost = createBotRemoteSettingsHost({
   owner: deps.owner,
   readOfficialTelegram: readOfficialTelegramRemoteStatus,
   isOwnerCurrent: owner => !isAppSessionBoundaryPending() && owner === activeOwnerScopeKey(),
-  // Same gate as the Skill / plugin management: a same-account controller the owner still allows.
   controllerAllowed: peer => {
     const current = readDeviceLinkSettings();
     return !isSharedTaskPeer(peer) && !isProviderSharePeer(peer) && current.remoteControlEnabled && !current.revokedControllers.includes(peer);
@@ -216,7 +195,6 @@ const settingsHost = createBotRemoteSettingsHost({
     defaultModelChain: () => readEffectiveBotModelChain({}),
     defaultModelGroups: listBotModelGroupsForRemote,
     async setDefaultModelChain(chain, assertCurrent) {
-      // Same checks as a buddy's own model: a picked smart route gets its current source here, and the route must be usable here.
       const filled = await fillBotModelGroupRoutes(chain);
       await validateModelChain(filled);
       assertCurrent();

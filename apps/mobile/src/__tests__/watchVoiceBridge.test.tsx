@@ -1,20 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 测试价值
- * - 生产入口与可观察结果：挂载真实 `WatchVoiceBridge` + `MobileVoiceCallHost` + `MobileVoiceCallController`
- *   + `mobileVoiceCallStore`，并通过 `MockWatchConnectivityBus` 接入 `SimulatedAppleWatchVoiceClient`，
- *   端到端验证 Apple Watch 连续双向语音通话（Watch 16 kHz 采集 -> IMA-ADPCM 上行 -> iPhone 解码 ->
- *   `device-link:voice:call` -> 桌面下行 24 kHz PCM -> iPhone 重采样+编码 -> Watch 播放）、
- *   锁屏保活、自动语音打断与 `playedMs` 截断回传、静音待机唤醒、落腕低功耗、断线重连与超时清理、
- *   旧桌面 `CHANNEL_NOT_ALLOWED`、账号切换清理、以及旧 iOS 安装包无原生模块时的静默降级。
- * - Bug／规则依据：docs/research/apple-watch-voice-first-version.md 与
- *   docs/dev-rules/protocol-compatibility/mobile-companion-voice-call.md。
- * - 现有覆盖缺口：`carPlayCompanionBridge.test.tsx` 与 `mobileVoiceCallController.test.ts` 未覆盖
- *   WatchConnectivity 配对桥接、`watch_audio` 外部音频句柄转发、IMA-ADPCM 双向链路与 Watch 模拟端闭环。
- * - 最小失败输入：iPhone 锁屏切后台中断 Watch 通话、打断后迟到旧代次下行音频仍被播放、Watch 失联超时后
- *   桌面端残留僵尸会话、旧桌面拒绝 `device-link:voice:call`、或旧原生包缺 `CindyWatchVoice` 时崩溃。
- * - tier：unit（jsdom，因为挂载真实 React 根桥与通话宿主组件）。
- */
 import { act, cleanup, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -394,11 +378,9 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
       await Promise.resolve();
     });
 
-    // Watch receives buddy roster synced from iPhone.
     expect(watch.getState().companions.map((c) => c.id)).toEqual(['cindy', 'dash']);
     expect(watch.getState().selectedCompanionId).toBe('cindy');
 
-    // Start a real-time watch_audio call (uses Watch mic/speaker, NOT iPhone's local mic!).
     await act(async () => {
       watch.startCall({ audioMode: 'watch_audio' });
       await Promise.resolve();
@@ -412,12 +394,10 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
     expect(callId).toBeTruthy();
     expect(watch.getState().callId).toBe(callId);
 
-    // iPhone locks in pocket: Watch call stays alive with background connection hold!
     await emitAppState('background');
     expect(mobileVoiceCallStore.getState().snapshot.phase).toBe('listening');
     expect(watch.getState().phase).toBe('listening');
 
-    // Feed continuous 16 kHz speech into Watch mic -> Watch VAD + IMA-ADPCM -> iPhone -> DL_VOICE_CALL_CHANNEL.
     const speech80ms = makeSinePcm16(1_280, 3_200, 16_000);
     await act(async () => {
       watch.feedMicrophonePcm16(speech80ms);
@@ -431,7 +411,6 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
     expect(audioInvokes[0]?.[3]).toEqual(expect.objectContaining({ background: true, noResultCache: true }));
     expect(watch.sentUplinkFrames[0]?.codec).toBe('ima_adpcm');
 
-    // Desktop streams 24 kHz downlink PCM -> iPhone transcodes to 16 kHz IMA-ADPCM -> Watch plays & reports speaking.
     const downlink24k100ms = encodeBytesToBase64(makeSinePcm16(2_400, 2_800, 24_000));
     await emitDesktopPush('pc', {
       callId,
@@ -453,8 +432,6 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
     expect(watch.getState().activePlaybackPlayedMs).toBe(100);
     expect(mobileVoiceCallStore.getState().snapshot.phase).toBe('speaking');
 
-    // Acoustic barge-in on Watch: user interrupts loudly -> Watch stops locally immediately, bumps
-    // playbackGeneration, and iPhone sends Desktop `op: 'interrupt'` with exact `{ itemId, playedMs }`.
     const loudInterrupt80ms = makeSinePcm16(1_280, 4_200, 16_000);
     await act(async () => {
       watch.feedMicrophonePcm16(loudInterrupt80ms);
@@ -472,7 +449,6 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
       position: { itemId: 'resp-1', playedMs: 100 },
     });
 
-    // Late in-flight downlink frame from pre-interrupt generation is dropped cleanly on Watch.
     const staleGenBefore = watch.getDroppedStaleDownlinkCount();
     await act(async () => {
       bus.phoneNativeModule.sendAudioFrame(
@@ -483,7 +459,7 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
             flags: 0,
             sampleRate: 16_000,
             seq: 99,
-            generation: 1, // stale pre-barge-in generation
+            generation: 1,
             timestampMs: 500,
             itemId: 'resp-1',
             payload: speech80ms,
@@ -494,7 +470,6 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
     });
     expect(watch.getDroppedStaleDownlinkCount()).toBe(staleGenBefore + 1);
 
-    // Hang up cleanly from Watch -> Desktop receives `end` and background holds are released.
     await act(async () => {
       watch.endCall();
       await Promise.resolve();
@@ -531,7 +506,6 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
     await vi.waitFor(() => expect(watch.getState().phase).toBe('listening'));
     const callId = lastStartedCallId();
 
-    // Desktop upstream realtime reconnects -> Watch enters reconnecting -> returns to listening.
     await emitDesktopPush('pc', {
       callId,
       event: { type: 'realtime-reconnecting', attempt: 1, maxAttempts: 3 },
@@ -545,8 +519,6 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
     });
     expect(watch.getState().phase).toBe('listening');
 
-    // User walks away from iPhone: Watch enters phone_link grace window, then pauses;
-    // iPhone also tears down the Desktop voice session after grace expiry so no ghost call remains.
     await act(async () => {
       bus.setLinkState({ phoneAway: true });
       await Promise.resolve();
@@ -567,7 +539,6 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
   });
 
   it('degrades cleanly on older Desktop hosts (CHANNEL_NOT_ALLOWED) and older iOS binaries (nativeModule=null)', async () => {
-    // Older iOS binary without CindyWatchVoice native module mounts without crashing.
     const legacy = render(
       <>
         <MobileVoiceCallHost />
@@ -577,7 +548,6 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
     expect(mobileVoiceCallStore.getState().watchConnected).toBe(false);
     legacy.unmount();
 
-    // Older Desktop host rejecting DL_VOICE_CALL_CHANNEL surfaces unsupported_host on Watch.
     h.invoke.mockImplementation(async (_deviceId, channel, args) => {
       if (channel === 'local-db:bots:get') {
         return { id: args?.[0], status: 'active', canonicalSessionId: 'sess-cindy' };

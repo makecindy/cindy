@@ -13,16 +13,11 @@ const fill = (template: string, values: Record<string, string>): string =>
 const MAX_FOCUS_CHARS = 200;
 const MAX_FOLLOW_UP_RESULT_CHARS = 24_000;
 
-/**
- * What the Reviewer task shows as its first message. The model receives the
- * full evidence prompt; people only need to know what was reviewed.
- */
 export function buildReviewInputSummary(input: {
   workingDir?: string;
   baseRef?: string;
   hasUncommittedChanges?: boolean;
   additionalWorkingDirs?: readonly string[];
-  /** Repositories the task touched that this review could not include. */
   uncoveredWorkingDirs?: readonly string[];
   uncheckedTaskDirs?: number;
   artifactCount: number;
@@ -71,14 +66,6 @@ export function buildReviewInputSummary(input: {
   return lines.join('\n');
 }
 
-/**
- * Model input for the source task's follow-up turn. It is a hidden host input:
- * the user already sees the conclusion in the review card, so nothing else is
- * shown. The note is written in English and names the language detected from
- * the user's own messages, so neither the note nor a review written in another
- * language pulls a Japanese or Korean task into it. The Reviewer can be wrong, so the source agent verifies
- * every finding against the current code before changing anything.
- */
 export function buildReviewFollowUpMessage(
   result: string,
   replyLanguage: ReviewReplyLanguage | null = null,

@@ -1,16 +1,7 @@
-/**
- * 已发布 migration 的已知等价 hash 兼容层。
- *
- * 这里只收敛经过人工确认、最终 schema 完全相同的精确 hash 迁移；未知 hash 仍保留为
- * drift，让正式版继续告警。更新只改 migration_history 的校验元数据，不执行 DDL，
- * 也不触碰用户业务数据。
- */
-
 import type Database from 'better-sqlite3';
 
 import type { DriftEntry, DriftReport } from './schemaDriftCore';
 
-/** 一次已确认等价的历史 migration hash 变更。from/to 必须都是完整 sha256。 */
 interface KnownEquivalentMigrationHash {
   seq: number;
   fileName: string;
@@ -18,10 +9,6 @@ interface KnownEquivalentMigrationHash {
   to: string;
 }
 
-/**
- * 0067 发布后只把 CREATE TABLE 改成了 CREATE TABLE IF NOT EXISTS；目标表结构没有变化。
- * 旧正式版用户记录的是 from，新正式版随包文件是 to。
- */
 const KNOWN_EQUIVALENT_MIGRATION_HASHES: readonly KnownEquivalentMigrationHash[] = [
   {
     seq: 67,
@@ -31,7 +18,6 @@ const KNOWN_EQUIVALENT_MIGRATION_HASHES: readonly KnownEquivalentMigrationHash[]
   },
 ];
 
-/** 一条已经从历史 hash 收敛到当前 canonical hash 的记录。 */
 export interface ReconciledMigrationHash {
   seq: number;
   fileName: string;
@@ -39,25 +25,17 @@ export interface ReconciledMigrationHash {
   to: string;
 }
 
-/** 一条未能收敛、必须继续按 drift 告警的记录及失败原因。 */
 export interface MigrationHashReconcileFailure {
   entry: DriftEntry;
   error: unknown;
 }
 
-/** 兼容收敛后的 drift 报告、已修复记录和失败记录。 */
 export interface MigrationHashReconcileResult {
   report: DriftReport;
   reconciled: ReconciledMigrationHash[];
   failures: MigrationHashReconcileFailure[];
 }
 
-/**
- * 用 compare-and-swap 方式收敛已知等价 hash。
- *
- * WHERE 同时约束 seq/file/hash，避免并发变化或未知 drift 被误覆盖。写入失败时保留原
- * drift entry 交给上层告警，绝不把失败伪装成 clean。
- */
 export function reconcileKnownEquivalentMigrationHashes(
   db: Database.Database,
   report: DriftReport,

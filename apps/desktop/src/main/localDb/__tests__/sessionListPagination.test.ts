@@ -6,10 +6,8 @@ import { sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, 
 import { selectSessionListRows, selectOrdinarySessionListRows, flattenSessionReadRow, projectSessionReadResult } from '../sessionQueries';
 import type { DbClient } from '../client/DbClient';
 
-// Unit: actual list SQL and mapper; imported tasks end with an empty, display-only marker row.
 it.each([
   { stored: null, storedRole: null, role: 'assistant', content: JSON.stringify('last real reply'), preview: 'last real reply' },
-  // An earlier backfill stored '' with the marker's role; the task may really end on a user message.
   { stored: '', storedRole: 'assistant', role: 'user', content: JSON.stringify({ text: 'last question' }), preview: 'last question' },
 ])('previews the last real message of an imported task (stored=$stored)', async ({ stored, storedRole, role, content, preview }) => {
   const sqlite = new Database(':memory:');
@@ -35,7 +33,6 @@ it.each([
 it('pages the actual list query across tied timestamps without skipping or repeating rows', async () => {
   const sqlite = new Database(':memory:');
   try {
-    // Derive columns from production schema; no account DB or migrations are touched.
     for (const table of [sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, pluginTaskRequests]) {
       sqlite.exec(
         `CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table))
@@ -81,7 +78,6 @@ it('pages the actual list query across tied timestamps without skipping or repea
   }
 });
 
-// Unit: actual list SQL and attribution projection, including previously hidden existing lanes.
 it('lists existing group lanes in their companion project including private digests without moving execution', async () => {
   const sqlite = new Database(':memory:');
   try {
@@ -95,7 +91,6 @@ it('lists existing group lanes in their companion project including private dige
     for (const role of ['routine', 'channel', 'canonical', 'group', 'thread']) {
       insert.run(role, 'bot', role === 'routine' ? 'archived' : 'active');
       link.run('owner', role, role, role === 'channel' ? 'im:feishu:chat'
-        // 「每次新建任务」的例行任务专线在规则 id 后追加 `:<uuid>`。
         : role === 'routine' ? 'routine:daily-1:3f2b8c1e-9a4d-4e7f-8b6a-1c2d3e4f5a6b' : null);
     }
     sqlite.exec("UPDATE sessions SET working_dir='/buddy/workspace', workspace_kind='project' WHERE id='canonical'; UPDATE sessions SET working_dir='/group/repository', project_dir='/group/repository', workspace_kind='project' WHERE id='group'");
@@ -121,7 +116,6 @@ it('lists existing group lanes in their companion project including private dige
     expect(group.companion).toMatchObject({ id: 'owner', role: 'group', taskProjectDir: '/group/repository' });
     expect(group.workingDir).toBe('/group/repository');
     expect(group.projectDir).toBe('/group/repository');
-    // 两种运行方式都投影出同一条规则 id，侧栏据此把同规则的运行收进一个文件夹。
     for (const id of ['routine', 'routine-persistent']) {
       expect(flattenSessionReadRow(rows.find(row => row.session.id === id)!).companion)
         .toEqual({ id: 'owner', role: 'routine', routineId: 'daily-1' });

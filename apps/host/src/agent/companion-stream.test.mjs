@@ -13,11 +13,13 @@ import { CompanionDeviceIdentityMismatch, createHostCompanionEntry } from './com
 import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { startHostCompanionRuntime } from './companion-runtime.ts';
 
-function stream(t, randomness = 0.5, firstRead, { readRegistryImpl, onInvalidate, onWarn } = {}) {
+function stream(t, randomness = 0.5, firstRead, { readRegistryImpl, onInvalidate, onWarn, onResumed } = {}) {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: 1000 });
   t.mock.method(Math, 'random', () => randomness);
   const sockets = [];
   const reads = [];
+  const preferenceKeys = [];
+  const resumed = [];
   const homes = createCompanionHomeRegistry();
   let deviceMismatch = false;
   let readError;
@@ -39,7 +41,9 @@ function stream(t, randomness = 0.5, firstRead, { readRegistryImpl, onInvalidate
     endpoint: 'https://chat.invalid', selfDeviceId: 'fixture', token: () => 'fixture-token',
     refreshToken: async () => { throw new Error('Fixture has a current token'); },
     request: async () => { throw new Error('Unexpected room request'); }, readProfiles: async () => [],
-    current: () => true, changed() {}, deliverClaimed: async () => { throw new Error('No fixtures to deliver'); },
+    current: () => true, changed() {}, accountPreferenceChanged(key) { preferenceKeys.push(key); },
+    accountChangesResumed(missed) { resumed.push(missed); onResumed?.(missed); },
+    deliverClaimed: async () => { throw new Error('No fixtures to deliver'); },
     host: {
       homes,
       openState: () => createCompanionCloudState({ filePath: '<fixture>', io: { read: () => null, write() {} } }),
@@ -59,7 +63,7 @@ function stream(t, randomness = 0.5, firstRead, { readRegistryImpl, onInvalidate
     },
   });
   t.after(() => runtime.dispose());
-  return { sockets, runtime, homes, readTimes: reads, reads: () => reads.length, mismatch: () => { deviceMismatch = true; },
+  return { sockets, runtime, homes, preferenceKeys, resumed, readTimes: reads, reads: () => reads.length, mismatch: () => { deviceMismatch = true; },
     setReadError(error) { readError = error; },
     async ackReady() {
       const ws = sockets.at(-1);
@@ -72,8 +76,6 @@ function stream(t, randomness = 0.5, firstRead, { readRegistryImpl, onInvalidate
   };
 }
 
-// §3.2 unit through the Host's stream assembly with a virtual clock. A ready
-// frame alone used to erase backoff every time the scope subscription broke.
 test('backs off after ready until the actor subscription succeeds and pings the quiet connection', async t => {
   const s = stream(t);
   await setImmediate();
@@ -102,8 +104,90 @@ test('backs off after ready until the actor subscription succeeds and pings the 
   assert.equal(s.sockets.length, 4, 'a valid change batch resets reconnect backoff');
 });
 
-// §3.2 unit: an authenticated server rejecting the actor identity does not
-// re-open this account's WebSocket or re-read its identity until auth_changed.
+test('hands account preference changes to their users and keeps the stream going', async t => {
+  const s = stream(t);
+  await setImmediate();
+  const ws = await s.ackReady();
+  ws.emit('message', JSON.stringify({ type: 'changes', scope: 'actor:human', cursor: '4', changes: [
+    { type: 'preference.changed', entityId: 'providers.index.v1' },
+    { type: 'preference.changed' },
+    { type: 'work.available', data: { work: [] } },
+    { type: 'preference.changed', entityId: 'providers.use.v1:device-a' },
+  ] }));
+  assert.deepEqual(s.preferenceKeys, ['providers.index.v1', 'providers.use.v1:device-a']);
+  assert.deepEqual(ws.sent.at(-1), { type: 'ack', scope: 'actor:human', cursor: '4' });
+  assert.equal(ws.readyState, ws.OPEN);
+  assert.equal(s.reads(), 2, 'a preference change is not a reason to re-read the account');
+});
+
+test('says when the account change stream is back, and whether the notices in between can be replayed', async t => {
+  const warnings = [];
+  let failing = false;
+  const s = stream(t, 0.5, undefined, {
+    onWarn: message => warnings.push(message),
+    onResumed() { if (failing) throw new Error('a user of account preferences failed'); },
+  });
+  await setImmediate();
+  assert.deepEqual(s.resumed, [], 'nothing is subscribed yet');
+  const first = await s.ackReady();
+  assert.deepEqual(s.resumed, [false]);
+  first.emit('message', '{"type":"changes","scope":"actor:human","cursor":"7","changes":[]}');
+  assert.deepEqual(s.resumed, [false], 'a batch of changes is not a reconnect');
+
+  first.emit('message', '{"type":"scope_error","scope":"actor:human","error":{"code":"RESET_REQUIRED","details":{"head":"99"}}}');
+  assert.deepEqual(s.resumed, [false], 'not before it has subscribed again');
+  await setImmediate();
+  assert.deepEqual(first.sent.at(-1), { type: 'subscribe', scope: 'actor:human', after: '99' });
+  assert.deepEqual(s.resumed, [false, true]);
+
+  first.emit('message', '{"type":"changes","scope":"actor:human","cursor":"100","changes":[]}');
+  first.terminate();
+  t.mock.timers.tick(60_000);
+  await setImmediate();
+  const second = await s.ackReady();
+  assert.deepEqual(second.sent.at(-1), { type: 'subscribe', scope: 'actor:human', after: '100' });
+  assert.deepEqual(s.resumed, [false, true, false]);
+
+  second.emit('message', '{"type":"scope_error","scope":"actor:human","error":{"code":"CURSOR_AHEAD"}}');
+  await setImmediate();
+  assert.deepEqual(second.sent.at(-1), { type: 'subscribe', scope: 'actor:human', after: '0' });
+  assert.deepEqual(s.resumed, [false, true, false, true]);
+
+  failing = true;
+  second.emit('message', '{"type":"changes","scope":"actor:human","cursor":"3","changes":[]}');
+  second.emit('message', '{"type":"scope_error","scope":"actor:human","error":{"code":"CURSOR_AHEAD"}}');
+  await setImmediate();
+  assert.deepEqual(s.resumed, [false, true, false, true, true]);
+  assert.equal(second.readyState, second.OPEN);
+  assert.deepEqual(warnings, ['Account change resume listener failed']);
+});
+
+test('still says that notices were lost when it could not pick the stream back up the first time', async t => {
+  const s = stream(t);
+  await setImmediate();
+  const first = await s.ackReady();
+  assert.deepEqual(s.resumed, [false]);
+
+  s.setReadError(new Error('the account cannot be read right now'));
+  first.emit('message', '{"type":"scope_error","scope":"actor:human","error":{"code":"RESET_REQUIRED","details":{"head":"99"}}}');
+  await setImmediate();
+  assert.notEqual(first.readyState, first.OPEN, 'the connection is given up');
+  assert.deepEqual(s.resumed, [false], 'nothing has been picked back up yet');
+
+  s.setReadError(undefined);
+  t.mock.timers.tick(60_000);
+  await setImmediate();
+  const second = await s.ackReady();
+  assert.deepEqual(second.sent.at(-1), { type: 'subscribe', scope: 'actor:human', after: '99' });
+  assert.deepEqual(s.resumed, [false, true], 'the notices before 99 will never be replayed');
+
+  second.terminate();
+  t.mock.timers.tick(60_000);
+  await setImmediate();
+  await s.ackReady();
+  assert.deepEqual(s.resumed, [false, true, false], 'and that is said once');
+});
+
 test('stops reconnecting for an identity mismatch until auth_changed', async t => {
   const s = stream(t);
   await setImmediate();
@@ -123,8 +207,6 @@ test('stops reconnecting for an identity mismatch until auth_changed', async t =
   assert.equal(s.sockets.length, 1);
 });
 
-// §3.2 unit (B2 review P3-5): HTTP and scope failures alone carry no device or
-// account mismatch evidence. Each must recover without waiting for auth_changed.
 test('recovers from a generic forbidden read and actor scope error', async t => {
   const s = stream(t);
   await setImmediate();
@@ -141,8 +223,6 @@ test('recovers from a generic forbidden read and actor scope error', async t => 
   assert.equal(s.homes.snapshot().enabled, true);
 });
 
-// §3.2 unit (B2 review N1/N2): a slow initial registry read cannot push the
-// fallback beyond its TTL. The range endpoints also verify the scan is spread out.
 for (const [randomness, delay] of [[0, 40_500], [0.99, 49_410]]) {
   test(`schedules the fallback ${delay}ms after the registry read started`, async t => {
     const release = Promise.withResolvers();
@@ -161,9 +241,6 @@ for (const [randomness, delay] of [[0, 40_500], [0.99, 49_410]]) {
   });
 }
 
-// Live-acceptance P1 #2: a stalled readRegistry (even one ignoring AbortSignal) must
-// time out cleanly, invalidate the entry cache, and self-heal on the next refresh
-// instead of permanently wedging ready() / companionCloudReceive at 0.
 test('recovers when a registry refresh hangs without settling', async t => {
   let invalidations = 0;
   const warnings = [];
@@ -185,25 +262,20 @@ test('recovers when a registry refresh hangs without settling', async t => {
   await setImmediate();
   await s.ackReady();
   assert.equal(s.runtime.ready(), true);
-  // Next scheduled refresh hangs forever; captureHome must not wedge indefinitely.
   hangNext = true;
   t.mock.timers.tick(65_000);
   await setImmediate();
   assert.equal(s.runtime.ready(), false, 'expired registry stops advertising readiness');
   const capture = s.runtime.captureHome('missing-bot');
-  // Advance past REFRESH_TIMEOUT_MS (30s): stalled flight aborts, invalidates entry, and settles waiters.
   t.mock.timers.tick(30_000);
   await setImmediate();
   assert.equal(await capture, null);
   assert.ok(invalidations >= 1, 'timed-out refresh invalidates the wedged entry');
   assert.ok(warnings.includes('Companion identity refresh timed out'));
-  // Subsequent scheduled refresh (or authChanged) immediately restores ready().
   await s.runtime.authChanged();
   assert.equal(s.runtime.ready(), true);
 });
 
-// Live-acceptance P1 #2: dispose() must unblock an in-flight captureHome() immediately
-// even if the underlying readRegistry ignores AbortSignal (no 90s systemd TimeoutStopSec).
 test('unblocks in-flight captureHome immediately on dispose even when readRegistry hangs', async t => {
   const s = stream(t, 0.5, undefined, {
     readRegistryImpl() {
@@ -215,8 +287,6 @@ test('unblocks in-flight captureHome immediately on dispose even when readRegist
   assert.equal(await pending, null);
 });
 
-// Live-acceptance P1 #2: actor.changed invalidation detaches a stalled refreshFlight so
-// the new refresh runs immediately and restores readiness without waiting on the old flight.
 test('actor.changed detaches a stalled refresh and restores readiness', async t => {
   let hangNext = false;
   const s = stream(t, 0.5, undefined, {
@@ -245,8 +315,6 @@ test('actor.changed detaches a stalled refresh and restores readiness', async t 
   assert.equal(s.runtime.ready(), true);
 });
 
-// Live-acceptance P1 #2: companion-entry must settle readRegistry on invalidate() or
-// caller AbortSignal even if ports.request ignores AbortSignal and never resolves.
 test('companion-entry settles readRegistry on invalidate and caller signal even when request hangs', async t => {
   const profile = mkdtempSync(path.join(os.tmpdir(), 'cindy-companion-entry-'));
   const sharedProfile = process.env.XDT_OFFICIAL_SHARED_PROFILE;

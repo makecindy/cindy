@@ -12,9 +12,6 @@ import { AskUserQuestionPrompt } from '../components/new-chat/AskUserQuestionPro
 import { AskUserQuestionBubble } from '../components/chat/AskUserQuestionBubble';
 import { BotGroupPendingInteraction } from '../features/bots/BotGroupPendingInteraction';
 import { Tooltip } from '@/components/ui/tooltip';
-// This test exercises keyboard ownership in the real preview, not its cold
-// bundle load. Preload once before rendering: React may start the lazy import
-// only when async act commits, after dynamicImportSettled has already returned.
 import '@/components/chat/TextLightbox';
 
 const links = vi.hoisted(() => ({ html: vi.fn(), url: vi.fn(), lane: {} as Record<string, unknown>, answer: vi.fn() }));
@@ -31,8 +28,6 @@ vi.mock('@/components/chat/useOpenWithMenu', async (original) => ({
   openHtmlFileByPreference: links.html,
   activateMessageUrl: links.url,
 }));
-// Navigation helpers moved out of the hook module; components import them
-// directly, so the test must mock that module too.
 vi.mock('@/components/chat/messageLinkActions', async (original) => ({
   ...await original<typeof import('@/components/chat/messageLinkActions')>(),
   openHtmlFileByPreference: links.html,
@@ -67,8 +62,6 @@ function renderAskUser(
 }
 
 describe('AskUserQuestionPrompt action labels', () => {
-  // Unit: previewing evidence must not answer the question while focus stays
-  // on its link. HTML-opening tests never mount the real TextLightbox.
   it('keeps number keys and Escape in the file preview without answering', async () => {
     _clearSmartResolveCache();
     vi.stubGlobal('requestAnimationFrame', vi.fn(() => 0));
@@ -85,8 +78,6 @@ describe('AskUserQuestionPrompt action labels', () => {
     })));
     const link = await view.findByRole('link', { name: 'notes.txt' });
     link.focus();
-    // PR #9754 CI: the real editor's cold import can exceed the DOM wait's
-    // 1s budget on Windows. Finish loading before checking keyboard behavior.
     await act(async () => {
       fireEvent.click(link);
       await import('../components/chat/TextLightbox');
@@ -94,8 +85,6 @@ describe('AskUserQuestionPrompt action labels', () => {
     await waitFor(() => expect(document.querySelector('[data-text-lightbox-card]')).not.toBeNull());
     await view.findByRole('tooltip');
     vi.useFakeTimers();
-    // The focused preview toolbar tooltip consumes the first Escape, preserving
-    // the preview and unanswered question; the next press dismisses the document.
     fireEvent.keyDown(link, { key: 'Escape' });
     expect(view.queryByRole('tooltip')).toBeNull();
     expect(document.querySelector('[data-text-lightbox-card]')).not.toBeNull();
@@ -107,8 +96,6 @@ describe('AskUserQuestionPrompt action labels', () => {
     expect(document.querySelector('[data-text-lightbox-card]')).toBeNull();
     expect(onAnswer).not.toHaveBeenCalled();
   });
-  // Unit: the real group prompt must resolve a relative file against the lane,
-  // not an empty directory. Task-page evidence tests do not exercise this caller.
   it('opens group question evidence from the lane directory without answering', async () => {
     _clearSmartResolveCache();
     links.html.mockClear();
@@ -122,17 +109,12 @@ describe('AskUserQuestionPrompt action labels', () => {
         ? { status: 'unique', candidates: ['/group-project/sidebar-layout-v1.html'], kind: 'file' }
         : { status: 'none', candidates: [] }])));
     Object.defineProperty(window, 'electronAPI', { configurable: true, value: { localDb: { sessions: { get } }, resolvePathBatch } });
-    // #8033: the real group surface has a router for the original-task entry.
-    // Keep the evidence/answer assertions below on that same production component.
     const view = render(createElement(BotGroupPendingInteraction, { sessionId: 'lane', bot: { id: 'bot', name: 'Bot', avatar: '', avatarColor: 'red' } }), { wrapper: MemoryRouter });
     fireEvent.click(await view.findByRole('link', { name: 'sidebar-layout-v1.html' }));
     expect(links.html).toHaveBeenCalledWith('lane', '/group-project/sidebar-layout-v1.html', expect.any(Function),
       expect.objectContaining({ workingDir: '/group-project' }));
     expect(links.answer).not.toHaveBeenCalled();
   });
-  // Unit regression: the existing answer tests never opened evidence in a title.
-  // Minimal input: a bare HTML filename + URL. The real prompt/resolver must
-  // open the correct origin without answering, and preserve the original answer key.
   it.each([null, 'ssh-host'])('opens verified question evidence for origin %s without answering', async (remoteHostId) => {
     _clearSmartResolveCache();
     links.html.mockClear();
@@ -259,7 +241,6 @@ describe('AskUserQuestionPrompt action labels', () => {
       ja: ['次へ', '回答を送信'],
       ko: ['다음', '답변 보내기'],
     } as const;
-    // 非英文语言包按需加载；t(key, { lng }) 只读已加载的语言。
     await i18n.loadLanguages(Object.keys(expected));
 
     for (const [locale, labels] of Object.entries(expected)) {
@@ -274,9 +255,6 @@ describe('AskUserQuestionPrompt action labels', () => {
     }
   });
 
-  // Regression: multi-question cards and pending queues needed random-access navigation without
-  // premature submit on Q4 while Q1-Q3 are unanswered, and a lightweight jump link back to source images.
-  // Entry: real AskUserQuestionPrompt; tier: unit.
   it('supports pending overview switching, random-access 4-question navigation without premature submit, and source image jump', async () => {
     const onAnswer = vi.fn();
     const onSelectQuestion = vi.fn();
@@ -329,30 +307,25 @@ describe('AskUserQuestionPrompt action labels', () => {
       ),
     );
 
-    // Pending overview bar lets user switch directly to another queued question.
     expect(view.getByTestId('ask-user-pending-overview')).toBeTruthy();
     expect(view.getByTestId('ask-user-close-all')).toBeTruthy();
     fireEvent.click(view.getByTestId('ask-user-queue-item-1'));
     expect(onSelectQuestion).toHaveBeenCalledWith('req-other');
 
-    // Option preview and source jump soft-link render; jumping to source images does NOT answer.
     expect(view.getByText('Preview snippet A')).toBeTruthy();
     fireEvent.click(view.getByTestId('ask-user-source-jump'));
     expect(onJumpToMessage).toHaveBeenCalledWith('msg-source-images');
     expect(onAnswer).not.toHaveBeenCalled();
 
-    // Jump straight to Q4 via step pills and pick PNG: must NOT submit early while Q1-Q3 unanswered.
     fireEvent.click(view.getByTestId('ask-user-step-3'));
     expect(view.getByText('Pick export')).toBeTruthy();
     fireEvent.click(view.getByText('PNG'));
     expect(onAnswer).not.toHaveBeenCalled();
-    // Should wrap back to first unanswered question (Q1) once slide transition finishes.
     await waitFor(() => {
       expect(view.queryByText('Pick cover image')).not.toBeNull();
       expect(view.queryByRole('button', { name: 'Skip' })).not.toBeNull();
     });
 
-    // Finish Q1, skip Q2 explicitly, answer Q3 -> all 4 addressed -> submits with skippedKeys.
     fireEvent.click(view.getByText('Option A'));
     await waitFor(() => {
       expect(view.queryByText('Pick tone')).not.toBeNull();
@@ -400,15 +373,12 @@ describe('AskUserQuestionPrompt action labels', () => {
 
     expect(view.getByText('Answered by Fico')).toBeTruthy();
     expect(view.getByText('Partially answered (1/4)')).toBeTruthy();
-    // Unanswered sub-questions must show Unanswered, never Skipped.
     expect(view.getAllByText('Unanswered')).toHaveLength(3);
     expect(view.queryByText('Skipped')).toBeNull();
-    // P3-3: only an offered answer is projected in history; a literal custom answer survives.
     expect(view.getByText('Done')).toBeTruthy();
     expect(view.getByText('Recommended', { exact: true })).toBeTruthy();
     expect(view.getByText(custom)).toBeTruthy();
 
-    // Inline follow-up answers unanswered sub-questions without faking live RPC approval.
     fireEvent.click(view.getByTestId('ask-user-followup-toggle'));
     fireEvent.click(view.getByRole('button', { name: 'Keep Recommended' }));
     fireEvent.click(view.getByTestId('ask-user-followup-submit'));
@@ -420,9 +390,6 @@ describe('AskUserQuestionPrompt action labels', () => {
     );
   });
 
-  // Regression: unstarted async cards and multi-card queues need one-click Close / Close all (dismissed {}),
-  // and history cards must surface existing follow-ups, source-image jump links, readOnly gating, and accurate badges.
-  // Entry: AskUserQuestionPrompt + AskUserQuestionBubble; tier: unit.
   it('supports unstarted async close, close-all overview, follow-up indicators, and history badges', () => {
     const onAnswer = vi.fn();
     const q1: PendingAskUser = {
@@ -452,11 +419,9 @@ describe('AskUserQuestionPrompt action labels', () => {
         }),
       ),
     );
-    // Unstarted async card exposes single Close without requiring a draft first.
     fireEvent.click(promptView.getByTestId('ask-user-close'));
     expect(onAnswer).toHaveBeenCalledWith('req-async-1', {});
     onAnswer.mockClear();
-    // Multi-card overview exposes Close all to dismiss every queued async card with {}.
     fireEvent.click(promptView.getByTestId('ask-user-close-all'));
     expect(onAnswer).toHaveBeenNthCalledWith(1, 'req-async-1', {});
     expect(onAnswer).toHaveBeenNthCalledWith(2, 'req-async-2', {});
@@ -558,10 +523,6 @@ describe('AskUserQuestionPrompt action labels', () => {
     expect(ownerView.getByTestId('ask-user-collaborator-badge').textContent).toBe('Answered by owner');
   });
 
-  // Regression (PR #14278 Codex review): clearing or modifying a previously confirmed multi-select
-  // or free-text answer and switching away via step pills / Back must drop confirmation and stale
-  // answers so submitting another question cannot send deselected choices or unvalidated drafts.
-  // Entry: AskUserQuestionPrompt; minimal input: confirm Q1 -> jump back -> clear/edit -> jump Q2 -> answer Q2; tier: unit.
   it('clears confirmation and stale answers when clearing or editing a confirmed question before switching', async () => {
     const onAnswer = vi.fn();
     const pending: PendingAskUser = {
@@ -600,7 +561,6 @@ describe('AskUserQuestionPrompt action labels', () => {
       ),
     );
 
-    // Confirm Q1 multi-select ("Alpha"), advance to Q2.
     fireEvent.click(view.getByText('Alpha'));
     fireEvent.click(view.getByRole('button', { name: 'Next' }));
     await waitFor(() => {
@@ -608,14 +568,12 @@ describe('AskUserQuestionPrompt action labels', () => {
       expect((view.getByTestId('ask-user-step-0') as HTMLButtonElement).disabled).toBe(false);
     });
 
-    // Jump back to Q1, uncheck "Alpha", and jump to Q2 without confirming.
     fireEvent.click(view.getByTestId('ask-user-step-0'));
     expect(view.getByText('Pick targets')).toBeTruthy();
     fireEvent.click(view.getByText('Alpha'));
     fireEvent.click(view.getByTestId('ask-user-step-1'));
     expect(view.getByText('Write note')).toBeTruthy();
 
-    // Answering Q2 must NOT submit the cleared stale Q1 answer; it wraps back to Q1 (unchecked).
     const q2Input = view.getByRole('textbox') as HTMLTextAreaElement;
     fireEvent.change(q2Input, { target: { value: 'hello' } });
     fireEvent.keyDown(q2Input, { key: 'Enter' });
@@ -627,7 +585,6 @@ describe('AskUserQuestionPrompt action labels', () => {
     const alphaBox = view.getAllByRole('checkbox')[0] as HTMLInputElement;
     expect(alphaBox.checked).toBe(false);
 
-    // Jump to Q2, clear the previously confirmed free-text ("hello"), then use Back to return to Q1.
     fireEvent.click(view.getByTestId('ask-user-step-1'));
     const q2InputAgain = view.getByRole('textbox') as HTMLTextAreaElement;
     expect(q2InputAgain.value).toBe('hello');
@@ -638,7 +595,6 @@ describe('AskUserQuestionPrompt action labels', () => {
       expect((view.getByTestId('ask-user-step-1') as HTMLButtonElement).disabled).toBe(false);
     });
 
-    // Now confirming Q1 ("Beta") must NOT submit stale Q2 ("hello"); it advances to Q2 with empty text.
     fireEvent.click(view.getByText('Beta'));
     fireEvent.click(view.getByRole('button', { name: 'Next' }));
     expect(onAnswer).not.toHaveBeenCalled();
@@ -649,7 +605,6 @@ describe('AskUserQuestionPrompt action labels', () => {
     const q2Empty = view.getByRole('textbox') as HTMLTextAreaElement;
     expect(q2Empty.value).toBe('');
 
-    // Re-enter valid Q2 and submit: only current confirmed answers are emitted.
     fireEvent.change(q2Empty, { target: { value: 'final' } });
     fireEvent.keyDown(q2Empty, { key: 'Enter' });
     expect(onAnswer).toHaveBeenCalledWith('req-clear-confirm', {

@@ -43,7 +43,6 @@ const outbox = createOverrideSettingsFile<{ entries: Record<string, Pending> | n
   },
   log, label: 'provider-share-standby-usage', maxBytes: 32 * 1024 * 1024, preserveUnreadableFile: true, logLoadedValue: false,
 });
-/** Local cumulative totals survive an unavailable owner/server and ambiguous acknowledgements. */
 export async function recordStandbyUsage(identity: Pick<Pending, 'shareId' | 'memberId' | 'guestDeviceId' | 'sessionId' | 'generation'>,
   samples: readonly GuestUsageSample[]): Promise<void> {
   const assertCurrent = captureProviderManagementScope();
@@ -74,7 +73,6 @@ function usageImportKey(shareId: string): string {
 function usageReportKey(shareId: string, entryKey: string): string {
   return JSON.stringify([activeOwnerScopeKey(), providerShareOwnerKey(), getClientEndpoint('deviceLinkApiBaseUrl'), shareId, entryKey]);
 }
-/** Rotate past the last scanned key and interleave by shareId so a failing backlog never starves healthy shares. */
 const flushCursors = new Map<string, string>();
 function selectFlushBatch(entries: Record<string, Pending>, scopePrefix: string, limit: number): Array<[string, Pending]> {
   const all = Object.entries(entries);
@@ -122,7 +120,6 @@ export function flushStandbyUsage(): Promise<void> {
     const entries = outbox.read().entries;
     if (!entries) throw new Error('Standby usage history is unavailable');
     const scopePrefix = usageScopePrefix();
-    // Bound one background pass. Cooled-down entries do not starve healthy shares.
     const pending = selectFlushBatch(entries, scopePrefix, 100);
     for (const [key, row] of pending) {
       assertCurrent();
@@ -168,7 +165,6 @@ export async function importStandbyUsage(shareId: string): Promise<void> {
   const priorKind = standbyUsageImportBackoff.kind(key);
   const probeOptions = priorKind ? { expectedErrors: expectedErrorsForStandbyProbe(priorKind) } : undefined;
   let cursor = '';
-  // Pages are bounded server-side. Re-reading is idempotent, including after restart.
   for (;;) {
     let rows: StandbyUsageTotal[];
     try {
@@ -194,7 +190,6 @@ export async function importStandbyUsage(shareId: string): Promise<void> {
     for (const row of rows) await usage.importStandbyTotal(shareId, row);
     assertCurrent();
     if (rows.length < 100) {
-      // 仅在全部页面拉取并导入完成后清除退避，避免首页成功重置后续页失败的指数退避。
       standbyUsageImportBackoff.success(key);
       return;
     }

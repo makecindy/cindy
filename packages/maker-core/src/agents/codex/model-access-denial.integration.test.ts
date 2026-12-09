@@ -1,8 +1,3 @@
-/** #11061: unit notifications cannot prove native retries actually stop.
- * Real CodexAgent + a private native home + loopback Responses server exercise
- * automatic compaction after one successful request, followed by model denial.
- * Integration tier: needs CINDY_CODEX_TEST_BINARY; no cloud/account or shared data.
- */
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -17,7 +12,6 @@ const logger: Logger = {
   trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child: () => logger,
 };
 
-// #11484: nested gateway 407 must stop native requests, not just change the UI.
 it.skipIf(!binaryPath).each([{ deny: 403, compact: true }, { deny: 407, compact: true },
   { deny: 407, compact: false }, { deny: 0, compact: true },
   { deny: 403, compact: true, bridge: 'http' }, { deny: 403, compact: true, bridge: 'sse' },
@@ -30,7 +24,7 @@ it.skipIf(!binaryPath).each([{ deny: 403, compact: true }, { deny: 407, compact:
   let deniedRequests = 0;
   let compactPhase = !compact;
   const server = createServer(async (req, res) => {
-    for await (const _ of req) { /* drain the synthetic request */ }
+    for await (const _ of req) { }
     if (!req.url?.endsWith('/responses')) { res.writeHead(404).end(); return; }
     requests++;
     if (compactPhase && deny) {

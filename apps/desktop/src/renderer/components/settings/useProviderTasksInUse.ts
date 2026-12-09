@@ -36,8 +36,6 @@ export function useProviderTasksInUse(providerId: string, providers: readonly Pr
     return { candidates, names };
   }, [sessions, providers, providerId, selfDeviceId, index]);
   const { candidates, names } = matches;
-  // The sidebar also projects pending issue cards and worktree creation/failure.
-  // Subscribe once for the selected provider rather than mounting a listener per row.
   const getExtraStatus = useMemo(() => {
     let previous = '';
     let result = new Map<string, { pendingIssueConfirm: boolean; worktreeStatus?: 'creating' | 'failed' }>();
@@ -60,8 +58,6 @@ export function useProviderTasksInUse(providerId: string, providers: readonly Pr
   }, [candidates]);
   const localStatus = useSyncExternalStore(subscribeExtraStatus, getExtraStatus, getExtraStatus);
   const rows = useMemo(() => rankProviderTasks(candidates, displayRunningSessionIds, localActivities, attention, schedules, localStatus).map(row => ({ ...row, modelName: names.get(row.session.id) })), [candidates, displayRunningSessionIds, localActivities, attention, schedules, localStatus, names]);
-  // The hook already subscribes to this bucket. Check the raw cache, not the
-  // filtered provider candidates or the snapshot with optimistic creation previews.
   const truncated = sessionsStore.isAtLimit('active');
   return useMemo(() => ({ rows, summary: providerTaskSummary(rows, truncated) }), [rows, truncated]);
 }

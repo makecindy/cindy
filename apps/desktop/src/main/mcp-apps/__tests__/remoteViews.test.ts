@@ -29,10 +29,10 @@ vi.mock('../sandboxProtocol.js', () => ({
 }));
 import { MCP_APPS_MAX_REMOTE_BYTES } from '../protocol.js';
 import { RemoteMcpAppViews } from '../remoteViews.js';
+import { DEVICE_LINK_PUSH } from '../../../shared/deviceLinkIpc.js';
 const document = { viewId: 'remote-view', html: '<p>Private server-authored App</p>',
   csp: "default-src 'none'; connect-src https://private-app.example.invalid", prefersBorder: true,
   policy: { connectDomains: ['https://private-app.example.invalid'] } };
-// Exercise the production close generation without starting Electron's device-link singleton.
 const linkSource = ts.createSourceFile('index.ts', readFileSync(new URL('../../device-link/index.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
 const closeCode = ts.transpileModule(linkSource.statements.filter((node): node is ts.FunctionDeclaration =>
   ts.isFunctionDeclaration(node) && ['getRemoteLinkCloseEpoch', 'closeRemoteLink'].includes(node.name?.text ?? ''))
@@ -51,6 +51,7 @@ function linkFixture(): { closeEpoch: (device: string) => number; close: (device
     cancelSubscriptionReplay: vi.fn(), linkedShareUpgrade: null, client: { closeLink }, stopFilePeers,
     daemonOutboundLinks: new Set<string>(), isDelegatedToLiveDaemon: () => false,
     closeOutboundLinkViaRemoteDaemon: vi.fn(),
+    broadcast: vi.fn(), DEVICE_LINK_PUSH,
   };
   const api = new Function(...Object.keys(deps), closeCode +
     '; return { closeEpoch: getRemoteLinkCloseEpoch, close: closeRemoteLink };')(...Object.values(deps));
@@ -77,8 +78,6 @@ beforeEach(() => { state.mounts.clear(); state.next = 0; });
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
 describe('Main-bound remote MCP App Views', () => {
-  // MCP Apps compatibility, unit: only a same-account viewer negotiates support
-  // when opening the View; the existing relay then uses its bound computer.
   it.each(['device-a', sharedTaskHostPeer('sharedTask', 'host')])('binds in-app link support to viewer %s', async deviceId => {
     const url = 'cindy://session/target';
     const open = vi.fn();
@@ -103,8 +102,6 @@ describe('Main-bound remote MCP App Views', () => {
     expect(f.openLink).not.toHaveBeenCalled();
     await expect(frame({ op: 'open-link', ...action })).rejects.toThrow('MCP_APP_INVALID_LINK');
   });
-  // 2026-11-27: the same viewer may browse identifiers used on more than one host.
-  // Unit transport: an existing shared peer and a same-account peer both open via the bound device only.
   it.each(['device-a', sharedTaskHostPeer('sharedTask', 'host')])('forwards a primary page and its subsequent calls to %s', async deviceId => {
     const f = fixture();
     f.invoke.mockImplementation(async (_device, _session, input, preSend) => {
@@ -152,7 +149,6 @@ describe('Main-bound remote MCP App Views', () => {
       expect(await otherFrame({ op: 'poll' })).toEqual([]);
       expect(f.link.closeLink).toHaveBeenCalledExactlyOnceWith('device-a', 'user');
       expect(f.link.stopFilePeers).toHaveBeenCalledExactlyOnceWith('device-a');
-      // A fresh explicit open can use the new generation; the old frame stays revoked.
       expect(await f.open()).toHaveProperty('transport', 'sandbox');
       await expect(frame({ op: 'poll' })).rejects.toThrow('MCP_APP_LINK_CLOSED');
     },
@@ -236,7 +232,6 @@ describe('Main-bound remote MCP App Views', () => {
     f.invoke.mockResolvedValueOnce([{ seq: 1, openLink: link }]);
     await frame({ op: 'poll' });
     await expect(frame({ op: 'open-link', linkId: 'link', url: 'https://forged.invalid' })).rejects.toThrow('MCP_APP_INVALID_LINK');
-    // Old Hosts/missing receipts cannot grant the browser action.
     await expect(frame({ op: 'open-link', linkId: 'link', url: link.url })).rejects.toThrow('MCP_APP_LINK_NOT_AUTHORIZED');
     expect(f.openLink).not.toHaveBeenCalled();
     await expect(frame({ op: 'open-link', linkId: 'link', url: link.url })).rejects.toThrow('MCP_APP_INVALID_LINK');
@@ -359,8 +354,6 @@ describe('Main-bound remote MCP App Views', () => {
     await vi.advanceTimersByTimeAsync(30_000);
     expect(f.invoke).toHaveBeenCalledOnce();
   });
-  // PR #11917, unit: a local slot was returned on a definitive refusal, but
-  // the card controller stayed loading until the best-effort cancellation finished.
   it.each([
     ['MCP_APP_SERVER_CHANGED', true], ['DEVICE_LINK_TIMEOUT', false],
   ] as const)('returns local capacity while the remote cancellation request is still pending only for an ended open (%s)', async (reason, ended) => {
@@ -382,7 +375,6 @@ describe('Main-bound remote MCP App Views', () => {
     await expect(f.open()).rejects.toThrow('MCP_APP_VIEW_LIMIT');
     pending[0](originalError);
     await cancelStarted;
-    // Observe the caller after pending promise reactions, while the remote cancel still has no reply.
     await new Promise<void>(resolve => setImmediate(resolve));
     const errorBeforeCleanup = observedError;
     const releasesBeforeCleanup = f.released.mock.calls.slice();
@@ -397,8 +389,6 @@ describe('Main-bound remote MCP App Views', () => {
     expect(releasesBeforeCleanup).toEqual(ended ? [localRelease] : []);
     expect(firstReleases).toEqual([localRelease]);
   });
-  // Unit: the executor returned a real page, but it cannot be mounted locally.
-  // Its confirmed teardown must grant a single opportunity across both quotas.
   it('releases a rejected oversized remote document as one closed page', async () => {
     const f = fixture();
     f.invoke.mockResolvedValueOnce({ ...document, html: 'x'.repeat(MCP_APPS_MAX_REMOTE_BYTES) });
@@ -422,8 +412,6 @@ describe('Main-bound remote MCP App Views', () => {
     finishes.forEach((finish) => finish(document));
     await Promise.all(pending);
     expect(state.mounts.size).toBe(1);
-    // Cancellation frees the local reservations immediately. A late remote allocation
-    // frees executor capacity only after the executor confirms its teardown.
     expect(f.released.mock.calls).toEqual([
       ...Array(16).fill([expect.any(Object), 'renderer:1', undefined, 'pending']),
       ...Array(16).fill([expect.any(Object), 'renderer:1', 'device-a', undefined]),
@@ -437,8 +425,6 @@ describe('Main-bound remote MCP App Views', () => {
     expect(f.released).toHaveBeenCalledTimes(2);
     expect(f.invoke.mock.calls.at(-1)?.[2]).toEqual({ op: 'teardown', viewId: 'remote-view' });
   });
-  // Unit: a revoked plugin is a final poll result. A second read can see only
-  // the removed View and lose the cause seen by the open desktop card.
   it('ends a remote poll on plugin revocation before the View disappears', async () => {
     const f = fixture();
     const local = await f.open();
@@ -478,7 +464,6 @@ describe('Main-bound remote MCP App Views', () => {
   });
 });
 
-// Unit: real remote open must preserve the optional executor SDK. Old hosts omit it.
 it.each([undefined, { source: 'export class App {}' }, { source: 'sdk', addons: { 'cindy/view-state': { source: 'core', reactSource: 'react' } } }])('forwards optional executor SDK %j', async sdk => {
   const f = fixture();
   f.invoke.mockResolvedValueOnce({ ...document, ...(sdk ? { sdk } : {}) });
@@ -487,7 +472,6 @@ it.each([undefined, { source: 'export class App {}' }, { source: 'sdk', addons: 
   await f.views.releaseCaller('renderer:1');
 });
 
-// Lead R6: an optional extension cannot make a valid historical document unloadable.
 it.each([null, 4, {}, { source: 4 }])('drops malformed SDK metadata while opening the document: %j', async sdk => {
   const f = fixture();
   f.invoke.mockResolvedValueOnce({ ...document, sdk });
@@ -502,8 +486,6 @@ it('accepts SDK source without version metadata', async () => {
   expect(state.mounts.get(local.viewId)!.document.sdk).toEqual({ source: 'export class App {}' });
 });
 
-// 4429469516: a real mounted frame replaces its document while Host link
-// authorization is in flight. Unit: closing-View tests did not cover same-View replacement.
 it('revokes pending remote link authorization on a replacement handshake', async () => {
   const f = fixture();
   const local = await f.open();
@@ -521,7 +503,6 @@ it('revokes pending remote link authorization on a replacement handshake', async
   authorize({ authorized: true, validForMs: 30_000 });
   await rejected;
   expect(f.openLink).not.toHaveBeenCalled();
-  // Replacement cancels only the old authorization, not the card/View or later links.
   const next = { id: 'next', url: 'https://example.org/next' };
   f.invoke.mockResolvedValueOnce([{ seq: 2, generation: 1, openLink: next }]);
   await frame({ op: 'poll' });
@@ -531,7 +512,6 @@ it('revokes pending remote link authorization on a replacement handshake', async
   await f.views.releaseCaller('renderer:1');
 });
 
-// Optional malformed addons must not remove the old official SDK.
 it('drops invalid addon metadata independently of the official SDK', async () => {
   const f = fixture();
   f.invoke.mockResolvedValueOnce({ ...document, sdk: { source: 'sdk', addons: { 'cindy/view-state': { source: 7 } } } });
@@ -568,7 +548,7 @@ it('retires an unresolved SDK reference before a single source fallback and bind
   expect(mounted.document.sdk).toEqual(sdk);
   await mounted.frame({ op: 'poll' });
   expect(f.invoke.mock.calls.at(-1)![2].viewId).toBe('full-source');
-  expect(f.released).not.toHaveBeenCalled(); // The source replacement used the same slot.
+  expect(f.released).not.toHaveBeenCalled();
   for (const reason of ['MCP_APP_SERVER_CHANGED', 'MCP_APP_TOOL_LIST_TOO_LARGE', 'MCP_APP_INVALID_PAGINATION', 'MCP_APP_CONNECTION_CLOSED']) {
     f.invoke.mockResolvedValueOnce({ ...document, sdkRef: 'f'.repeat(64) })
       .mockResolvedValueOnce({}).mockRejectedValueOnce(new Error(reason));

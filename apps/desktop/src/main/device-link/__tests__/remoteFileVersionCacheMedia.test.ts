@@ -63,7 +63,6 @@ async function seedOtherCache(bytes: number, integration = 'other') {
     },
     state.db,
   );
-  // Exercise the real global accounting without allocating a 512 MiB fixture.
   await state
     .db!.update(schema.mediaBlobs)
     .set({ bytes })

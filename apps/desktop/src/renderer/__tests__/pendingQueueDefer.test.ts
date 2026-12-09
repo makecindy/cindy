@@ -1,16 +1,3 @@
-/**
- * pendingQueueDefer.test.ts
- * ---------------------------------------------------------------------------
- * Renderer-side contract for queued input after queue/steer moved to main.
- *
- * The old tests asserted reducer-owned drain behavior in the renderer. That was
- * the architectural bug: renderer only sees a local UI slice, while one user
- * input crosses queue projection, visible bubble, SQLite persistence and the
- * maker-core accepted boundary. These tests now pin the renderer as a thin
- * intent/projection facade. Transaction behavior lives in
- * `agent-input-coordinator.test.ts`.
- */
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentInputProjection, AgentInputQueuedMessage } from '../../shared/agentInputQueue';
 import type { AttachedFile } from '@/lib/fileTypes';
@@ -74,16 +61,32 @@ vi.mock('@/lib/imageRef', () => ({
   ),
 }));
 
-vi.mock('@/lib/composerDraftStore', () => ({
+const composerDraftMocks = vi.hoisted(() => ({
   saveDraft: vi.fn(),
+  flushDraft: vi.fn(),
+  restoreRemoteOptimisticDraft: vi.fn(),
   setRemoteOptimisticAttachmentUrls: vi.fn(),
+}));
+
+vi.mock('@/lib/composerDraftStore', () => ({
+  saveDraft: composerDraftMocks.saveDraft,
+  flushDraft: composerDraftMocks.flushDraft,
+  restoreRemoteOptimisticDraft: composerDraftMocks.restoreRemoteOptimisticDraft,
+  setRemoteOptimisticAttachmentUrls: composerDraftMocks.setRemoteOptimisticAttachmentUrls,
   plainTextToTiptapDoc: (s: string) => ({
     type: 'doc',
     content: [{ type: 'paragraph', content: [{ type: 'text', text: s }] }],
   }),
 }));
 
-import { makerChatStore, type QueuedMessage } from '@/lib/makerChatStore';
+import {
+  createRecoveredRemoteOptimisticFailureHandler,
+  makerChatStore,
+  type QueuedMessage,
+} from '@/lib/makerChatStore';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { resetDesktopRemoteOutboxForTest } from '@/lib/desktopRemoteOutbox';
+import type { DesktopRemoteOutboxMessageRecord } from '../../main/maker-host/remoteOutboxStoreCore';
 import { AnnotationBurnInError } from '@/lib/annotationBurnIn';
 import { toast } from '@/lib/toast';
 import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../../main/maker-ipc/agent-input-coordinator';
@@ -266,9 +269,6 @@ afterEach(() => {
 });
 
 describe('renderer input queue facade', () => {
-  // #14996, unit: real coordinator -> input projection -> store deletion push
-  // -> MessageStream render items. Existing helper-only de-dup tests cannot see
-  // this race. Minimum input: one persisted image steer, delayed deletion.
   it('shows the reclaimed image row after deletion and resumes it only once', async () => {
     const sid = 'reclaimed-steer-render-projection';
     makerChatStore.initGlobalListeners();
@@ -308,7 +308,6 @@ describe('renderer input queue facade', () => {
     coordinator.stop(sid, { keepQueue: true, pauseQueue: true });
     coordinator.reclaimDiscardedSteers(sid, [uuid]);
     await expect.poll(() => coordinator.getProjection(sid).queueAbortPending).toBe(false);
-    // This is the real pre-delete overlap, not a duplicate-ID helper fixture.
     expect(coordinator.getProjection(sid).pendingQueue).toHaveLength(1);
     releaseDeletion();
     await expect.poll(() => rendered().filter(row => row.type === 'message' && row.pending).length).toBe(1);
@@ -391,6 +390,90 @@ describe('renderer input queue facade', () => {
     expect(snap.isFirstMessage).toBe(false);
   });
 
+  it('marks only dictated composer sends; typed queue items keep their exact shape', async () => {
+    const sid = `voice-${Math.random().toString(36).slice(2, 8)}`;
+    const identity = (clientId: string) => ({ clientId, createdAt: '2026-12-07T00:00:00.000Z' });
+
+    makerChatStore.sendMessage(sid, 'same text', MODEL, EFFORT, PERM, WD, undefined, undefined, {
+      firstMessageIdentity: identity('typed'),
+    });
+    makerChatStore.sendMessage(sid, 'same text', MODEL, EFFORT, PERM, WD, undefined, undefined, {
+      firstMessageIdentity: identity('dictated'),
+      voiceDictation: true,
+    });
+    await makerChatStore.steerMessage(sid, 'steer text', MODEL, EFFORT, PERM, WD, undefined, undefined, {
+      voiceDictation: true,
+    });
+    await flushPromises();
+
+    const items = input.enqueue.mock.calls.map((call) => call[1] as AgentInputQueuedMessage);
+    const typed = items.find((item) => item.clientId === 'typed')!;
+    const dictated = items.find((item) => item.clientId === 'dictated')!;
+    expect('voiceDictation' in typed).toBe(false);
+    expect(dictated.voiceDictation).toBe(true);
+    const { voiceDictation: _marker, ...dictatedWithoutMarker } = dictated;
+    const normalize = (item: object) => JSON.stringify(item).replace(/"(typed|dictated)"/g, '"<id>"');
+    expect(normalize(dictatedWithoutMarker)).toBe(normalize(typed));
+    expect(dictated.persistedContent).toBe(typed.persistedContent);
+    expect(JSON.stringify(dictated.chatMessage)).not.toContain('voiceDictation');
+    expect(input.steer).toHaveBeenCalledWith(
+      sid,
+      expect.objectContaining({ text: 'steer text', voiceDictation: true }),
+      { touchUserSend: true },
+    );
+  });
+
+  it('keeps the voice dictation marker when a queued row is edited', async () => {
+    const dictated = { ...queued('q-voice', 'dictated text'), voiceDictation: true as const };
+    const typed = queued('q-typed', 'typed text');
+
+    makerChatStore.initGlobalListeners();
+    for (const item of [dictated, typed]) {
+      const sid = `voice-edit-${item.clientId}-${Math.random().toString(36).slice(2, 8)}`;
+      projectionHandler?.(projection(sid, { pendingQueue: [item] }));
+      await makerChatStore.updateQueueItemContent(sid, item.clientId, {
+        content: {
+          text: `${item.text} edited`,
+          mentions: [],
+          hasQuotes: false,
+          agentReferences: [],
+          pastedTextRanges: [],
+          slashCommandRanges: [],
+        },
+        files: [],
+      });
+    }
+
+    const replacements = input.updateContent.mock.calls.map((call) => call[2] as AgentInputQueuedMessage);
+    expect(replacements.find((item) => item.clientId === 'q-voice')?.voiceDictation).toBe(true);
+    expect('voiceDictation' in replacements.find((item) => item.clientId === 'q-typed')!).toBe(false);
+  });
+
+  it('marks a typed queued row once the edit adds dictated text', async () => {
+    const typed = queued('q-typed-then-voice', 'typed text');
+    const sid = `voice-edit-added-${Math.random().toString(36).slice(2, 8)}`;
+
+    makerChatStore.initGlobalListeners();
+    projectionHandler?.(projection(sid, { pendingQueue: [typed] }));
+    await makerChatStore.updateQueueItemContent(sid, typed.clientId, {
+      content: {
+        text: 'typed text plus dictated words',
+        mentions: [],
+        hasQuotes: false,
+        agentReferences: [],
+        pastedTextRanges: [],
+        slashCommandRanges: [],
+      },
+      files: [],
+      voiceDictation: true,
+    });
+
+    const replacement = input.updateContent.mock.calls
+      .map((call) => call[2] as AgentInputQueuedMessage)
+      .find((item) => item.clientId === typed.clientId);
+    expect(replacement?.voiceDictation).toBe(true);
+  });
+
   it('clears first-message state when main broadcasts the persisted user row', () => {
     const sid = `db-user-${Math.random().toString(36).slice(2, 8)}`;
 
@@ -446,16 +529,12 @@ describe('renderer input queue facade', () => {
     expect(snap.queueInteractionLocks).toEqual(['drag']);
     expect(snap.queueEditLocks).toEqual(['q-1']);
     expect(snap.queueAbortPending).toBe(true);
-    // Queue menus subscribe to the lightweight view, not the full message store.
-    // The full-state assertions alone cannot catch missing lock/stop projection.
     expect(makerChatStore.getLightSnapshot(sid)).toMatchObject({
       queueEditLocks: ['q-1'], queueInteractionLocks: ['drag'], queueAbortPending: true,
     });
     expect(snap.error).toBe('paused');
     expect(snap.errorRetryText).toBe('from main');
 
-    // 旧被控端 projection 缺省新字段时回落 null，不能把前一轮 in-flight
-    // Continue 标记永久留在 renderer。
     projectionHandler?.(projection(sid));
     expect(makerChatStore.getSnapshot(sid).continuationInFlightClientId).toBeNull();
     expect(makerChatStore.getLightSnapshot(sid)).toMatchObject({
@@ -1257,9 +1336,6 @@ describe('renderer input queue facade', () => {
   });
 
   it('settles a materialized composer steer as handled so the composer draft clears', async () => {
-    // review #939 第五轮:投递结果不确定时 coordinator 把 composer 插话物化进
-    // 暂停队列;steer IPC 返回 false 但文本已由队列行接管,steerMessage 必须
-    // 按"已处置"返回 true,否则草稿保留 + 暂停行并存,再发送会双份消费。
     const sid = `steer-materialized-${Math.random().toString(36).slice(2, 8)}`;
     input.steer.mockResolvedValueOnce(false);
     input.getProjection.mockImplementationOnce(async (sessionId: string) => {
@@ -1289,7 +1365,6 @@ describe('renderer input queue facade', () => {
 });
 
 describe('annotation burn-in in the renderer send / queue-edit paths', () => {
-  /** 最近一次物化调用的选项(mock 签名只声明了 files,这里按真实签名取第三参)。 */
   function materializeOptions(): Record<string, unknown> | undefined {
     const call = annotationBurnInMocks.materialize.mock.calls.at(-1) as unknown as
       | [unknown, unknown, Record<string, unknown> | undefined]
@@ -1329,7 +1404,6 @@ describe('annotation burn-in in the renderer send / queue-edit paths', () => {
       cacheUrlShared: true,
     };
     item.chatMessage.retryFiles = [retryFile];
-    // 队列编辑草稿里的可编辑态(queueMessageToComposerEditDraft 的产物形态)。
     const editableFile: AttachedFile = {
       ...item.files[0],
       path: sourceUrl,
@@ -1361,7 +1435,6 @@ describe('annotation burn-in in the renderer send / queue-edit paths', () => {
 
     expect(saved).toBe(true);
     const [materializeInput] = annotationBurnInMocks.materialize.mock.calls.at(-1) ?? [];
-    // 交给物化的是队列里的烧录附件本身(retryFile,含所有权标记与元数据),不再重烧。
     expect(materializeInput?.[0]).toBe(retryFile);
     const replacement = input.updateContent.mock.calls.at(-1)?.[2] as unknown as QueuedMessage;
     expect(replacement.files?.[0]).toMatchObject({
@@ -1535,5 +1608,341 @@ describe('annotation burn-in in the renderer send / queue-edit paths', () => {
     });
     expect(input.enqueue).toHaveBeenCalledTimes(1);
     expect(warningToast).toHaveBeenCalledTimes(1);
+  });
+
+  it('persists planModeAtSend on remote outbox messages and restores createOpts.planMode after restart', async () => {
+    setDataOwnerGeneration('owner-plan');
+    resetDesktopRemoteOutboxForTest();
+    const persisted = new Map<string, DesktopRemoteOutboxMessageRecord>();
+    const w = globalThis as unknown as {
+      window: { electronAPI: Record<string, unknown> };
+    };
+    w.window.electronAPI.remoteOutbox = {
+      list: vi.fn(async () => [...persisted.values()]),
+      upsert: vi.fn(async (rec: DesktopRemoteOutboxMessageRecord) => {
+        persisted.set(rec.id, rec);
+      }),
+      remove: vi.fn(async () => {}),
+      removeSession: vi.fn(async () => {}),
+    };
+
+    const sid = `remote-plan-outbox-${Math.random().toString(36).slice(2, 8)}`;
+    remoteProjectsStore.pinSessionOrigin('mac-mini', sid);
+    makerChatStore.setSessionRuntime(sid, { planModeEnabled: true });
+    remoteInvoke.mockRejectedValue(new Error('[NOT_CONNECTED] offline'));
+
+    await makerChatStore.sendMessage(sid, 'plan only change', MODEL, EFFORT, PERM, WD);
+    await flushPromises();
+
+    const saved = [...persisted.values()].find((r) => r.sessionId === sid);
+    expect(saved?.queued.planModeAtSend).toBe(true);
+
+    const recoveredSid = `${sid}-restarted`;
+    const recoveredRecord: DesktopRemoteOutboxMessageRecord = {
+      ...saved!,
+      id: `message:${saved!.clientId}-restarted`,
+      sessionId: recoveredSid,
+      clientId: `${saved!.clientId}-restarted`,
+      queued: {
+        ...saved!.queued,
+        clientId: `${saved!.clientId}-restarted`,
+      },
+    };
+    remoteProjectsStore.pinSessionOrigin('mac-mini', recoveredSid);
+    const dispatchedCreateOpts: Array<{ planMode?: boolean }> = [];
+    remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === 'maker:input:enqueue') {
+        const item = args[1] as AgentInputQueuedMessage;
+        dispatchedCreateOpts.push({ planMode: item.createOpts?.planMode });
+        return projection(recoveredSid, { pendingQueue: [item] });
+      }
+      return undefined;
+    });
+
+    makerChatStore.rehydratePersistedRemoteOptimisticSend(recoveredRecord);
+    await vi.waitFor(() => {
+      expect(dispatchedCreateOpts).toHaveLength(1);
+    });
+    expect(dispatchedCreateOpts[0]?.planMode).toBe(true);
+    resetDesktopRemoteOutboxForTest();
+  });
+
+  it('persists burned annotations on materialization completion and rematerializes unburned outbox annotations on replay', async () => {
+    setDataOwnerGeneration('owner-ann');
+    resetDesktopRemoteOutboxForTest();
+    const persisted = new Map<string, DesktopRemoteOutboxMessageRecord>();
+    const w = globalThis as unknown as {
+      window: { electronAPI: Record<string, unknown> };
+    };
+    w.window.electronAPI.remoteOutbox = {
+      list: vi.fn(async () => [...persisted.values()]),
+      upsert: vi.fn(async (rec: DesktopRemoteOutboxMessageRecord) => {
+        persisted.set(rec.id, rec);
+      }),
+      remove: vi.fn(async () => {}),
+      removeSession: vi.fn(async () => {}),
+    };
+
+    const burnedUrl = `cindy-media://blobs/${'9'.repeat(64)}.png`;
+    annotationBurnInMocks.materialize.mockImplementation(async (files) =>
+      files?.map((f) => ({
+        ...f,
+        url: burnedUrl,
+        path: burnedUrl,
+        annotated: true,
+        annotationStrokes: undefined,
+      })),
+    );
+
+    const sid = `remote-ann-outbox-${Math.random().toString(36).slice(2, 8)}`;
+    remoteProjectsStore.pinSessionOrigin('mac-mini', sid);
+    remoteInvoke.mockRejectedValue(new Error('[NOT_CONNECTED] offline'));
+
+    const unburnedFile: AttachedFile = {
+      id: 'ann-img-1',
+      name: 'shot.png',
+      path: '/tmp/shot.png',
+      ext: '.png',
+      size: 100,
+      category: 'image',
+      mimeType: 'image/png',
+      url: `cindy-media://blobs/${'1'.repeat(64)}.png`,
+      annotationStrokes: strokes,
+    };
+
+    await makerChatStore.sendMessage(sid, 'annotated offline', MODEL, EFFORT, PERM, WD, [unburnedFile]);
+    await vi.waitFor(() => {
+      const saved = [...persisted.values()].find((r) => r.sessionId === sid);
+      expect(saved?.queued.attachments?.[0]?.url).toBe(burnedUrl);
+      expect(saved?.queued.attachments?.[0]?.annotated).toBe(true);
+    });
+
+    const replaySid = `${sid}-replay`;
+    const dispatchedUrls: string[] = [];
+    remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === 'maker:input:enqueue') {
+        const item = args[1] as AgentInputQueuedMessage;
+        dispatchedUrls.push(item.files?.[0]?.url ?? '');
+        return projection(replaySid, { pendingQueue: [item] });
+      }
+      return undefined;
+    });
+
+    annotationBurnInMocks.materialize.mockClear();
+    const unburnedRecord: DesktopRemoteOutboxMessageRecord = {
+      kind: 'message',
+      id: 'message:unburned-replay-1',
+      deviceId: 'mac-mini',
+      sessionId: replaySid,
+      clientId: 'unburned-replay-1',
+      createdAt: 1000,
+      updatedAt: 1000,
+      localSeq: 1,
+      deliveryMode: 'queue',
+      state: 'queued',
+      queued: {
+        clientId: 'unburned-replay-1',
+        content: 'needs burn on restart',
+        createdAt: '2026-12-09T00:00:00.000Z',
+        model: MODEL,
+        effort: EFFORT,
+        workingDir: WD,
+        permissionModeAtSend: PERM,
+        planModeAtSend: true,
+        attachments: [
+          {
+            id: 'ann-img-2',
+            name: 'shot2.png',
+            path: '/tmp/shot2.png',
+            ext: '.png',
+            size: 100,
+            category: 'image',
+            mimeType: 'image/png',
+            url: `cindy-media://blobs/${'2'.repeat(64)}.png`,
+            annotationStrokes: strokes,
+          },
+        ],
+      },
+    };
+
+    makerChatStore.rehydratePersistedRemoteOptimisticSend(unburnedRecord);
+    await vi.waitFor(() => {
+      expect(dispatchedUrls).toEqual([burnedUrl]);
+    });
+    expect(annotationBurnInMocks.materialize).toHaveBeenCalledTimes(1);
+    resetDesktopRemoteOutboxForTest();
+  });
+
+  it('restores recovered outbox text and attachments to composer draft when replay fails', async () => {
+    resetDesktopRemoteOutboxForTest();
+    composerDraftMocks.flushDraft.mockClear();
+    composerDraftMocks.restoreRemoteOptimisticDraft.mockClear();
+    const owner = 'owner-replay-fail';
+    setDataOwnerGeneration(owner);
+
+    const burnFailSid = 'remote-replay-burn-fail';
+    annotationBurnInMocks.materialize.mockRejectedValueOnce(
+      new AnnotationBurnInError('disk full'),
+    );
+    const strokes = [
+      { id: 's-fail', tool: 'pen' as const, color: '#ff0000', width: 2, points: [{ x: 0.1, y: 0.1 }] },
+    ];
+    const burnFailRecord: DesktopRemoteOutboxMessageRecord = {
+      kind: 'message',
+      id: 'message:burn-fail-1',
+      deviceId: 'mac-mini',
+      sessionId: burnFailSid,
+      clientId: 'burn-fail-1',
+      createdAt: 1000,
+      updatedAt: 1000,
+      localSeq: 1,
+      deliveryMode: 'queue',
+      state: 'queued',
+      queued: {
+        clientId: 'burn-fail-1',
+        content: 'recover me after burn failure',
+        createdAt: '2026-12-09T00:00:00.000Z',
+        model: MODEL,
+        effort: EFFORT,
+        workingDir: WD,
+        permissionModeAtSend: PERM,
+        attachments: [
+          {
+            id: 'att-fail-1',
+            name: 'shot.png',
+            path: '/tmp/shot.png',
+            ext: '.png',
+            size: 100,
+            category: 'image',
+            mimeType: 'image/png',
+            url: `cindy-media://blobs/${'3'.repeat(64)}.png`,
+            annotationStrokes: strokes,
+          },
+        ],
+      },
+    };
+
+    makerChatStore.rehydratePersistedRemoteOptimisticSend(burnFailRecord);
+    await vi.waitFor(() => {
+      expect(composerDraftMocks.restoreRemoteOptimisticDraft).toHaveBeenCalledWith(
+        burnFailSid,
+        expect.objectContaining({
+          clientId: 'burn-fail-1',
+          text: {
+            type: 'doc',
+            content: [{ type: 'paragraph', content: [{ type: 'text', text: 'recover me after burn failure' }] }],
+          },
+          attachments: [expect.objectContaining({ id: 'att-fail-1', annotationStrokes: strokes })],
+          browserComments: [],
+        }),
+      );
+    });
+    expect(composerDraftMocks.flushDraft).toHaveBeenCalledWith(burnFailSid);
+
+    composerDraftMocks.restoreRemoteOptimisticDraft.mockClear();
+    const dispatchFailSid = 'remote-replay-dispatch-fail';
+    remoteInvoke.mockImplementation(async (_deviceId: string, channel: string) => {
+      if (channel === 'maker:input:enqueue') {
+        throw new Error('[DEVICE_LINK_MEDIA_ACCESS_DENIED] denied');
+      }
+      return undefined;
+    });
+    const dispatchFailRecord: DesktopRemoteOutboxMessageRecord = {
+      kind: 'message',
+      id: 'message:dispatch-fail-1',
+      deviceId: 'mac-mini',
+      sessionId: dispatchFailSid,
+      clientId: 'dispatch-fail-1',
+      createdAt: 1000,
+      updatedAt: 1000,
+      localSeq: 2,
+      deliveryMode: 'queue',
+      state: 'queued',
+      queued: {
+        clientId: 'dispatch-fail-1',
+        content: 'recover me after dispatch failure',
+        createdAt: '2026-12-09T00:00:00.000Z',
+        model: MODEL,
+        effort: EFFORT,
+        workingDir: WD,
+        permissionModeAtSend: PERM,
+      },
+    };
+
+    makerChatStore.rehydratePersistedRemoteOptimisticSend(dispatchFailRecord);
+    await vi.waitFor(() => {
+      expect(composerDraftMocks.restoreRemoteOptimisticDraft).toHaveBeenCalledWith(
+        dispatchFailSid,
+        expect.objectContaining({
+          clientId: 'dispatch-fail-1',
+          text: {
+            type: 'doc',
+            content: [{ type: 'paragraph', content: [{ type: 'text', text: 'recover me after dispatch failure' }] }],
+          },
+          attachments: [],
+          browserComments: [],
+        }),
+      );
+    });
+
+    composerDraftMocks.restoreRemoteOptimisticDraft.mockClear();
+    const creationSid = 'remote-creation-first-fail';
+    remoteProjectsStore.pinSessionOrigin('mac-mini', creationSid);
+    const onAfterRestore = vi.fn();
+    annotationBurnInMocks.materialize.mockRejectedValueOnce(
+      new AnnotationBurnInError('creation burn failed'),
+    );
+    const creationFiles: AttachedFile[] = [
+      {
+        id: 'creation-att-1',
+        name: 'creation.png',
+        path: '/tmp/creation.png',
+        ext: '.png',
+        size: 100,
+        category: 'image',
+        mimeType: 'image/png',
+        url: `cindy-media://blobs/${'4'.repeat(64)}.png`,
+        annotationStrokes: strokes,
+      },
+    ];
+    const accepted = await makerChatStore.sendMessage(
+      creationSid,
+      'recover creation first message',
+      MODEL,
+      EFFORT,
+      PERM,
+      WD,
+      creationFiles,
+      undefined,
+      {
+        firstMessageIdentity: {
+          clientId: 'creation-first-1',
+          createdAt: '2026-12-09T00:00:00.000Z',
+        },
+        onRemoteOptimisticFailure: createRecoveredRemoteOptimisticFailureHandler(
+          creationSid,
+          'recover creation first message',
+          creationFiles,
+          onAfterRestore,
+        ),
+      },
+    );
+    expect(accepted).toBe(true);
+    await vi.waitFor(() => {
+      expect(composerDraftMocks.restoreRemoteOptimisticDraft).toHaveBeenCalledWith(
+        creationSid,
+        expect.objectContaining({
+          clientId: 'creation-first-1',
+          text: {
+            type: 'doc',
+            content: [{ type: 'paragraph', content: [{ type: 'text', text: 'recover creation first message' }] }],
+          },
+          attachments: [expect.objectContaining({ id: 'creation-att-1', annotationStrokes: strokes })],
+          browserComments: [],
+        }),
+      );
+    });
+    expect(onAfterRestore).toHaveBeenCalledTimes(1);
+    resetDesktopRemoteOutboxForTest();
   });
 });

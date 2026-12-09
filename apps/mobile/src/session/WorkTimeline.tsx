@@ -16,7 +16,6 @@ const styles = StyleSheet.create({
   rail: { width: 1 },
   railTop: { height: 8 },
   railBottom: { flex: 1 },
-  // Center the 5pt marker on the 28pt row's first line, leaving a gap on either side.
   junction: { height: 12, alignItems: 'center', justifyContent: 'center' },
   node: { width: 5, height: 5 },
   round: { borderRadius: radius.pill },
@@ -33,7 +32,6 @@ function useWorkMotion() {
   return useLoopingAnimation(useContext(MessageListItemViewableContext) !== false);
 }
 
-/** The whole cycle, including its resting interval, stays on the UI thread. */
 function useNativeCycle(enabled: boolean, duration: number) {
   const [progress] = useState(() => new Animated.Value(0));
   useEffect(() => {
@@ -47,21 +45,9 @@ function useNativeCycle(enabled: boolean, duration: number) {
   return progress;
 }
 
-/**
- * Without a mask, three windows of decreasing width share one moving centre; their stacked
- * opacity (0.4, 0.7, 1) gives the beam soft edges. Each window shows a brighter copy of the
- * text and slides right while the copy slides left by the same distance, so the letters hold
- * still and only native transforms run.
- */
 const SWEEP_BANDS = [{ share: 0.42, opacity: 0.4 }, { share: 0.28, opacity: 0.5 }, { share: 0.14, opacity: 1 }] as const;
-/** The beam crosses in the first 60% of the cycle, then rests. */
 const SWEEP_INPUT = [0, 0.6, 1];
 
-/**
- * The live step's text. One beam crosses it, then rests, while unlit text sits at the soft
- * secondary tone. Without motion (reduced motion, off screen, background) the text stays one
- * notch brighter instead. Other steps render plain text.
- */
 export function WorkStepText({ live, style, numberOfLines, boxStyle, children }: {
   live: boolean;
   style: StyleProp<TextStyle>;
@@ -78,7 +64,6 @@ export function WorkStepText({ live, style, numberOfLines, boxStyle, children }:
   const color = live ? (tone ? colors.textSecondary : colors.textPrimary) : undefined;
   const lead = width * SWEEP_BANDS[0].share / 2;
   return (
-    // Measured on every step: a step that becomes live may not lay out again.
     <View style={boxStyle} onLayout={(event) => setWidth(Math.round(event.nativeEvent.layout.width))}>
       <Text numberOfLines={numberOfLines} style={[style, color !== undefined && { color }]}>{children}</Text>
       {animate && (
@@ -106,8 +91,6 @@ export function WorkStepText({ live, style, numberOfLines, boxStyle, children }:
   );
 }
 
-/** This overlay includes the expanded detail height and leaves the whole row pressable.
- * The live dot is a still anchor; the motion is the beam on the step's text. */
 export function WorkTimelineTrack({ node }: { node: WorkTimelineNode }) {
   const { colors, colorBlindFriendly } = useTheme();
   const color = node.state === 'error' ? colors.statusError
@@ -135,7 +118,6 @@ export const workStepStatusKey = {
   error: 'message.renderer.statusFailed',
 } as const;
 
-/** Mount animated values only for a run this header witnessed; historic summaries are static. */
 export function WorkTimelineHeading({ title, running, elapsed }: { title: string; running: boolean; elapsed?: ReactNode }) {
   const { colors } = useTheme();
   const [wasRunning, setWasRunning] = useState(running);
@@ -194,7 +176,6 @@ function MovingHeading({ running, onRest, label }: { running: boolean; onRest():
 
 type RhythmLevel = 1 | 2 | 3 | 4;
 
-/** Tick height by kind: thinking, looking, acting, editing. Shared with the desktop strip. */
 const RHYTHM_BEAT_HEIGHT = { 1: 2, 2: 5, 3: 9, 4: 13 } as const;
 
 const rhythmStyles = StyleSheet.create({
@@ -206,7 +187,6 @@ const rhythmStyles = StyleSheet.create({
   countText: { fontSize: typeScale.caption, lineHeight: lineHeight.caption, fontWeight: fontWeight.regular },
 });
 
-/** A tick as the strip draws it: height by kind, ink by weight, error color for a failed step. */
 function RhythmBeat({ level, error, testID }: { level: RhythmLevel; error: boolean; testID?: string }) {
   const { colors } = useTheme();
   const ink = level === 4 ? colors.textPrimary : level === 3 ? colors.textSecondary : colors.textTertiary;
@@ -216,13 +196,6 @@ function RhythmBeat({ level, error, testID }: { level: RhythmLevel; error: boole
   }]} />;
 }
 
-/**
- * Rhythm bar after a work summary header (P4-2): one tick per step, one cluster per phase. Height
- * and ink grow with the weight of the step — thinking, looking, acting, editing — and a failed
- * step takes the error color at its own height. Decorative here: the header toggles the fold and
- * the overview line of the opened fold names the ticks.
- * `rhythm` is serialised (`2341|13e2`) so the strip re-renders only when a tick changes.
- */
 export const WorkRhythmBar = memo(function WorkRhythmBar({ rhythm }: { rhythm: string }) {
   const clusters = rhythm.split('|').map((cluster) => [...cluster.matchAll(/([1-4])(e?)/g)].map((tick) => ({
     level: Number(tick[1]) as RhythmLevel,
@@ -244,11 +217,6 @@ export const WorkRhythmBar = memo(function WorkRhythmBar({ rhythm }: { rhythm: s
   );
 });
 
-/**
- * First line of an opened work summary: how many steps the turn took and how many of each kind,
- * each beside the tick that stands for it — the legend of the rhythm bar. `counts` lists
- * thinking, looking, acting, editing and failed steps; `labels` name them in the same order.
- */
 export const WorkOverviewLine = memo(function WorkOverviewLine({ counts, total, labels }: {
   counts: readonly number[];
   total: string;

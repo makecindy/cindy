@@ -1,14 +1,3 @@
-/**
- * 设置 → 任务导入。
- *
- * 列出这台电脑上其他 AI 编程工具里的任务（只读扫描），用户勾选后在后台导入；导入过程与结果
- * 留在本页，可以离开页面再回来。界面状态按「扫描中 → 列表 / 没找到 → 导入中 → 结果」走，
- * 导入任务的真实进度由主进程推送（session-import:progress）。
- *
- * 噪音（Cindy 自己运行过的、临时文件夹里的、Agent 内部会话、已导入的）默认不列，收在
- * 「已隐藏 N 个」里，前两类可以手动显示。来源图标与名称见 ImportSourceMark。
- */
-
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -71,14 +60,12 @@ import { SettingsPageHeader } from '@/components/ui/settings-rows';
 
 const MB = 1024 * 1024;
 const DAY_MS = 24 * 60 * 60 * 1000;
-/** 结果里「可以继续」超过这么多条时折叠成一行。 */
 const READY_COLLAPSE_AT = 8;
 
 type TimeRangeFilter = 'all' | '7d' | '30d';
 
 const HARNESS_LABEL: Record<NativeHarness, string> = { cc: 'Claude Code', codex: 'Codex', pi: 'Pi' };
 
-/** 离开页面再回来时直接显示上次扫描结果，后台再刷新。 */
 let cachedScan: ImportScanResult | null = null;
 
 interface Group {
@@ -114,7 +101,6 @@ export function useFormatSize(): (bytes: number) => string {
   );
 }
 
-/** 大致时间：按约 12 MB/s 的读写速度加每条任务的固定开销估算，至少 1 分钟。 */
 export function estimateMinutes(count: number, bytes: number): number {
   return Math.max(1, Math.ceil((bytes / (12 * MB) + count * 0.6) / 60));
 }
@@ -133,7 +119,6 @@ function buildGroups(candidates: ImportCandidate[]): Group[] {
   }
   const groups = [...map.values()];
   for (const g of groups) g.items.sort((a, b) => b.updatedAt - a.updatedAt);
-  // 对话放最后，其余按最近更新排。
   return groups.sort((a, b) => Number(a.dialogue) - Number(b.dialogue) || b.latest - a.latest);
 }
 
@@ -142,7 +127,6 @@ function checkStateOf(items: ImportCandidate[], selected: Set<string>): CheckSta
   return n === 0 ? 'off' : n === items.length ? 'on' : 'mixed';
 }
 
-/** 菜单项里的勾选外观：共享 Checkbox 只作显示，勾选由菜单项本身承担。 */
 function MenuCheckMark({ checked }: { checked: boolean }) {
   return (
     <Checkbox
@@ -156,7 +140,6 @@ function MenuCheckMark({ checked }: { checked: boolean }) {
   );
 }
 
-/** 用户点过「完成」的那次导入结果；重新打开页面时不再显示它。 */
 const DISMISSED_JOB_KEY = 'cindy.sessionImport.dismissedJob';
 
 function dismissedJobId(): string | null {
@@ -196,7 +179,6 @@ export function SessionImportSection() {
       const result = await window.electronAPI.localDb.sessionImport.scan({ force });
       cachedScan = result;
       setScan(result);
-      // 已经不在列表里的勾选（刚导入的、被隐藏的）一并去掉。
       setSelected((prev) => {
         const keys = new Set(result.candidates.map((c) => c.key));
         return new Set([...prev].filter((k) => keys.has(k)));
@@ -208,7 +190,6 @@ export function SessionImportSection() {
     }
   }, []);
 
-  // 打开页面只扫描一次（StrictMode 双挂载也不重复扫）。
   const initialScanStartedRef = useRef(false);
   useEffect(() => {
     if (initialScanStartedRef.current) return;
@@ -216,7 +197,6 @@ export function SessionImportSection() {
     void runScan(false);
   }, [runScan]);
 
-  // 接上正在进行的导入，或还没点「完成」的上次结果（离开页面期间导入完成也能看到重试与选择文件夹）。
   useEffect(() => {
     let alive = true;
     void window.electronAPI.localDb.sessionImport.status().then((view) => {
@@ -342,7 +322,7 @@ export function SessionImportSection() {
     if (jobIdRef.current) {
       try {
         window.localStorage.setItem(DISMISSED_JOB_KEY, jobIdRef.current);
-      } catch { /* storage unavailable: the result simply shows again next time */ }
+      } catch { }
     }
     jobIdRef.current = null;
     setJob(null);
@@ -369,7 +349,6 @@ export function SessionImportSection() {
   } else if (!scan) {
     body = scanFailed ? <ScanFailed onRetry={() => void runScan(true)} /> : <ScanningSkeleton />;
   } else if (scan.candidates.length === 0 && !projectKey) {
-    // 只有真的没有记录时才显示空状态；记录都被默认隐藏时留在列表里，右上角可以打开隐藏项。
     body = <EmptyState onRescan={() => void runScan(true)} scanning={scanning} />;
   } else {
     const allState = checkStateOf(selectable, selected);
@@ -568,12 +547,9 @@ function SourceFilter({
   onChange: (value: ImportSourceId | 'all') => void;
 }) {
   const { t } = useTranslation();
-  // A single-value field is the shared Select, not a menu (DESIGN.md §4 Desktop settings controls).
   const count = (n: number) => (
     <span className="text-12 tabular-nums text-[var(--text-tertiary)]">{n}</span>
   );
-  // Importing every task of the chosen source drops it from the rescan counts; keep it as a
-  // 0-count option so the trigger still names the active filter (as the old menu trigger did).
   const options: Array<[ImportSourceId, number]> =
     value !== 'all' && !counts.some(([id]) => id === value) ? [...counts, [value, 0]] : counts;
   return (

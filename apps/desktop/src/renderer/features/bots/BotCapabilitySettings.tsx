@@ -16,7 +16,6 @@ import { useBotSettingsTarget } from './useBotSettingsTarget';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 
 const kinds: Kind[] = ['toolset', 'mcp', 'skill'];
-/** Rows shown per group before "Show N more"; enabled rows come first. */
 const FOLD = 4;
 
 type Row = Entry & { checked: boolean; disabled: boolean };
@@ -24,16 +23,10 @@ type Row = Entry & { checked: boolean; disabled: boolean };
 function folded(rows: Row[], open: boolean, searching: boolean) {
   const rank = (row: Row) => (!row.available ? 2 : row.checked ? 0 : 1);
   const ordered = [...rows].sort((a, b) => rank(a) - rank(b));
-  // One hidden row is not worth a "Show 1 more" line.
   if (searching || ordered.length <= FOLD + 1) return { shown: ordered, hidden: [] as Row[] };
   return { shown: ordered.slice(0, FOLD), hidden: ordered.slice(FOLD) };
 }
 
-/**
- * The capability page (cindy-bots-runtime.md §6「伙伴技能分层」): the shared core, its learned
- * Skills, then shared references (Skills on this computer, built-in tools, MCP) and permissions. References are edited per companion; installations and connections stay
- * host-owned.
- */
 export function BotCapabilitySettings({
   bot,
   capabilities,
@@ -54,9 +47,7 @@ export function BotCapabilitySettings({
   skills: string[];
   onChange: (kind: Kind, values: string[]) => void;
   onInputHandoffChange?: (allowed: boolean) => void;
-  /** The settings page's back button steps out of a Skill page first. */
   backRef?: MutableRefObject<(() => Promise<boolean>) | null>;
-  /** Set while a learned Skill is being edited: closing settings asks before discarding the draft. */
   leaveRef?: MutableRefObject<(() => Promise<boolean>) | null>;
 }) {
   const { t } = useBotTranslation();
@@ -69,6 +60,7 @@ export function BotCapabilitySettings({
   const [localOpen, setOpen] = useState(false);
   const open = expanded ?? localOpen;
   const [revision, setRevision] = useState(0);
+  const [retryCount, setRetryCount] = useState(0);
   const requestRef = useRef(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
@@ -78,8 +70,6 @@ export function BotCapabilitySettings({
   const [pendingSkill, setPendingSkill] = useState<string | null>(null);
   const selected = { skill: skills, mcp: capabilities.mcpServers, toolset: capabilities.toolsets };
   const target = useBotSettingsTarget();
-  // Followed defaults can change when providers / available harnesses change, even
-  // if the profile still holds the previous modelChain snapshot.
   const defaultChain = target.useDefaultModelChain();
   const modelChain = capabilities.modelChainOverride === null ? defaultChain : capabilities.modelChain;
   const modelChainKey = JSON.stringify(modelChain);
@@ -90,14 +80,12 @@ export function BotCapabilitySettings({
     revision,
     open,
   ]);
-  // Invalidate during render as well as effect cleanup: stale checkboxes must never stay selectable.
   const entries = catalog.key === catalogKey ? catalog.entries : {};
   const refresh = useCallback(() => {
     requestRef.current += 1;
     setRevision((value) => value + 1);
   }, []);
 
-  // Same unsaved-changes question as memory.
   const confirmDiscard = useCallback(async () => !editorDirtyRef.current?.() || confirm({
     title: t('bots.capabilities.learned.unsavedTitle'),
     description: t('bots.capabilities.learned.unsavedDescription'),
@@ -153,7 +141,7 @@ export function BotCapabilitySettings({
     return () => {
       requestRef.current += 1;
     };
-  }, [open, catalogKey, bot.id, bot.canonicalSessionId, modelChainKey, target]);
+  }, [open, catalogKey, bot.id, bot.canonicalSessionId, modelChainKey, target, retryCount]);
 
   const setLearnedEnabled = async (slug: string, enabled: boolean) => {
     if (!target.skills || pendingSkill) return;
@@ -190,7 +178,6 @@ export function BotCapabilitySettings({
         name: t(`settings.builtinTools.plugins.${item.id}.name`, { defaultValue: item.name }),
         description: t(`settings.builtinTools.plugins.${item.id}.description`, { defaultValue: item.description ?? '' }),
       } : item);
-    // A kept reference this computer does not have: its name (not its internal id), flagged as not here.
     if (!personal) for (const id of selected[kind])
       if (!rows.some((item) => item.id === id)) rows.push({
         id,
@@ -200,8 +187,6 @@ export function BotCapabilitySettings({
         missing: true,
       });
     const mode = kind === 'mcp' ? capabilities.mcpMode : kind === 'toolset' ? capabilities.toolsetMode : 'allowlist';
-    // Inheritance can only become an explicit selection from a complete
-    // catalog of this kind. Missing/refreshing entries must not drop tools.
     const canEdit = mode !== 'inherit' || entries[kind] !== undefined;
     const selectedIds = mode === 'inherit'
       ? [...new Set([...selected[kind], ...rows.filter((item) => item.available).map((item) => item.id)])]
@@ -225,10 +210,20 @@ export function BotCapabilitySettings({
 
   const groups: ReactNode[] = [];
 
-  // V2: every session of the teammate has the tools, MCP and Skills an ordinary task here has,
-  // and its own Skills live in its project, so there is no core Skill and nothing to select.
   const projectMode = capabilities.projectMode === true;
-  // Core: always on, opens a read-only explanation.
+  const mcpFailed = error && target.kind === 'local' && catalog.key === catalogKey && !entries.mcp;
+  const retryButton = (
+    <Button variant="secondary" size="md" tone="danger" compact type="button"
+      onClick={mcpFailed ? () => setRetryCount(count => count + 1) : refresh}>
+      {t('bots.retry')}
+    </Button>
+  );
+  const mcpError = mcpFailed && (
+    <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+      <span role="alert" className="text-12 text-[var(--text-secondary)]">{t('bots.capabilities.mcpLoadFailed')}</span>
+      {retryButton}
+    </div>
+  );
   if (!projectMode && matches(t('bots.capabilities.core.name'), t('bots.capabilities.core.hint'), 'teammate-guide')) {
     groups.push(
       <Group key="core" title={t('bots.capabilities.core.group')}>
@@ -242,9 +237,7 @@ export function BotCapabilitySettings({
     );
   }
 
-  // Learned Skills: switch, then view / edit / delete on their own page.
   const learned = rowsOf('skill', true);
-  // Groups wait for their catalog: an empty card while loading reads as "nothing here".
   if (entries.skill && (learned.rows.length || !needle)) {
     const fold = folded(learned.rows, Boolean(unfolded.learned), Boolean(needle));
     const row = (item: Row) => {
@@ -268,10 +261,12 @@ export function BotCapabilitySettings({
     );
   }
 
-  // Shared references: Skills on this computer, built-in tools, MCP.
+  if (projectMode && mcpFailed)
+    groups.push(<Group key="mcp-error" title={t('bots.capabilities.mcp')}>{mcpError}</Group>);
+
   for (const kind of projectMode ? [] : ['skill', 'toolset', 'mcp'] as const) {
     const data = rowsOf(kind, false);
-    if (!data.rows.length && (needle || !entries[kind])) continue;
+    if (!data.rows.length && (needle || !entries[kind]) && !(kind === 'mcp' && mcpFailed)) continue;
     const key = `shared-${kind}`;
     const fold = folded(data.rows, Boolean(unfolded[key]), Boolean(needle));
     const checkedCount = data.rows.filter((item) => item.checked).length;
@@ -302,6 +297,7 @@ export function BotCapabilitySettings({
           label: t(kind === 'toolset' ? 'bots.capabilities.toolSettings' : 'bots.capabilities.manage'),
           onClick: () => onConfigure(kind),
         } : undefined}>
+        {kind === 'mcp' && mcpError}
         {fold.shown.map(row)}
         <Fold hidden={fold.hidden.map(row)} count={fold.hidden.length} open={Boolean(unfolded[key])}
           onToggle={() => setUnfolded((value) => ({ ...value, [key]: !value[key] }))} />
@@ -312,7 +308,6 @@ export function BotCapabilitySettings({
     );
   }
 
-  // Permissions: a switch for the owner, not a Skill.
   if (onInputHandoffChange && matches(t('bots.capabilities.inputHandoff.title'), t('bots.capabilities.inputHandoff.description'))) {
     groups.push(
       <Group key="permissions" title={t('bots.capabilities.permissions')}>
@@ -335,7 +330,6 @@ export function BotCapabilitySettings({
         if (expanded === undefined) setOpen(event.currentTarget.open);
       }}
     >
-      {/* A page-owned editor has its own title; `hidden` alone loses to `flex`. */}
       <summary
         hidden={expanded !== undefined}
         className={cn(
@@ -356,11 +350,7 @@ export function BotCapabilitySettings({
             onChange={setQuery}
           />
           {busy ? <p className="text-12 text-[var(--text-secondary)]">{t('bots.capabilities.loading')}</p> : null}
-          {error ? (
-            <Button variant="secondary" size="md" tone="danger" compact type="button" onClick={refresh}>
-              {t('bots.retry')}
-            </Button>
-          ) : null}
+          {error && !mcpFailed && retryButton}
         </div>
         {groups}
         {showPayloadPlugins ? (
@@ -376,7 +366,6 @@ export function BotCapabilitySettings({
 const linkClass =
   'rounded-[4px] text-12 font-medium text-[var(--text-secondary)] outline-none hover:text-[var(--text-primary)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]';
 
-/** One group: a quiet heading with its count, and the rows on one card (as on the Memory page). */
 function CompanionPayloadPlugins({ botId, needle, onlyGroup }: { botId: string; needle: string; onlyGroup: boolean }) {
   const { t } = useBotTranslation();
   const [candidates, setCandidates] = useState<GhostControlPointCandidate[] | null>(null);
@@ -466,10 +455,6 @@ function Group({ title, meta, action, children }: {
   );
 }
 
-/**
- * A row: name and a one-line description on the left, a switch and/or a chevron on the right.
- * Rows that open a page are buttons; the switch stays a separate control.
- */
 function ListRow({ title, hint, note, control, trailing, onOpen, dim, wrapHint }: {
   title: string;
   hint?: string;
@@ -491,7 +476,6 @@ function ListRow({ title, hint, note, control, trailing, onOpen, dim, wrapHint }
       {note ? <span className="mt-0.5 block text-12 leading-[1.5] text-[var(--text-tertiary)]">{note}</span> : null}
     </span>
   );
-  // The whole row opens the page; the switch keeps its own click.
   return (
     <div onClick={onOpen}
       className={cn('flex min-h-[52px] items-center gap-3 px-4 py-3 transition-colors duration-fast',
@@ -516,10 +500,6 @@ function ListRow({ title, hint, note, control, trailing, onOpen, dim, wrapHint }
   );
 }
 
-/**
- * "Show N more" / "Show less" with the hidden rows unfolding underneath. One child of the card's
- * divided list, so it draws a single divider above it; the unfolded rows bring their own.
- */
 function Fold({ hidden, count, open, onToggle }: { hidden: ReactNode[]; count: number; open: boolean; onToggle: () => void }) {
   const { t } = useBotTranslation();
   if (!count && !open) return null;

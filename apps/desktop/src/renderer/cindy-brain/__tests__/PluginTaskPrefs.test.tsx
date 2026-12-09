@@ -8,7 +8,9 @@ import { modelCatalogKey } from '../../../shared/controlledModelCatalog';
 const state = vi.hoisted(() => ({
   config: {} as Record<string, unknown>,
   auxiliaryModelLabel: 'Grok 4.6' as string | null | undefined,
+  ready: undefined as boolean | undefined,
   save: vi.fn(),
+  listeners: new Set<(payload: { ghostId: string | null }) => void>(),
 }));
 vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty', init: vi.fn() },
@@ -19,7 +21,6 @@ vi.mock('react-i18next', () => ({
 }));
 vi.mock('@/hooks/useAvailableAgents', () => ({ useModelPickerAgents: () => [] }));
 vi.mock('@/hooks/useModelRouteDevices', () => ({
-  // Like the real hook: a controlled computer that lists its own sources reads them through itself.
   useModelRouteDevices: ({ controlledDeviceId }: { controlledDeviceId: string | null }) => ({
     leadAgentDeviceId: null,
     devices: [{ deviceId: 'share:abc', name: 'Shared' }],
@@ -76,15 +77,26 @@ vi.mock('@/components/new-chat/PermissionSelector', () => ({ PermissionSelector:
 beforeEach(() => {
   state.config = {};
   state.auxiliaryModelLabel = 'Grok 4.6';
-  state.save.mockReset().mockImplementation(async (_id, config) => ({ config }));
+  state.ready = undefined;
+  state.listeners.clear();
+  state.save.mockReset().mockImplementation(async (_id, config) => {
+    state.config = (config ?? {}) as Record<string, unknown>;
+    return { config: state.config };
+  });
   (window as unknown as { electronAPI: unknown }).electronAPI = { ghosts: {
-    errandPrefsSync: () => ({ config: state.config, auxiliaryModelLabel: state.auxiliaryModelLabel }),
+    errandPrefsSync: () => ({
+      config: state.config,
+      auxiliaryModelLabel: state.auxiliaryModelLabel,
+      ...(state.ready === undefined ? {} : { ready: state.ready }),
+    }),
     setErrandConfig: state.save,
+    onErrandPrefsChanged: (listener: (payload: { ghostId: string | null }) => void) => {
+      state.listeners.add(listener);
+      return () => { state.listeners.delete(listener); };
+    },
   } };
 });
 afterEach(cleanup);
-// unit: the shared picker must expose and persist the ordinary three modes,
-// without silently changing a retained legacy setting just by opening the page.
 it('offers full access and saves only after the user changes the legacy choice', async () => {
   state.config = { permissionMode: 'acceptEdits' };
   render(<PluginTaskPrefs ghostId="plugin" />);
@@ -95,6 +107,82 @@ it('offers full access and saves only after the user changes the legacy choice',
   fireEvent.click(screen.getByTestId('permission-mode-bypassPermissions'));
   await waitFor(() => expect(state.save).toHaveBeenCalledWith('plugin', { permissionMode: 'bypassPermissions' }));
 });
+it('blocks a whole-card save until the client-mode snapshot lands, then re-reads it', async () => {
+  state.ready = false;
+  render(<PluginTaskPrefs ghostId="plugin" />);
+  fireEvent.click(screen.getByTestId('permission-mode-auto'));
+  expect(state.save).not.toHaveBeenCalled();
+
+  state.ready = true;
+  state.config = { agentKind: 'codex', providerId: 'openai', model: 'synth-model' };
+  act(() => { for (const listener of state.listeners) listener({ ghostId: 'plugin' }); });
+
+  expect(screen.getByTestId('model').textContent).toBe('codex/openai/synth-model');
+  fireEvent.click(screen.getByTestId('permission-mode-auto'));
+  await waitFor(() => expect(state.save).toHaveBeenCalledWith('plugin', {
+    agentKind: 'codex', providerId: 'openai', model: 'synth-model', permissionMode: 'auto',
+  }));
+});
+
+it('re-reads once after subscribing so a snapshot that lands in the gap is not missed', async () => {
+  let reads = 0;
+  (window as unknown as { electronAPI: { ghosts: { errandPrefsSync: () => unknown } } }).electronAPI.ghosts.errandPrefsSync = () => {
+    reads += 1;
+    return reads === 1
+      ? { config: {}, auxiliaryModelLabel: null, ready: false }
+      : { config: { agentKind: 'codex', providerId: 'openai', model: 'snap-model' }, auxiliaryModelLabel: null, ready: true };
+  };
+  render(<PluginTaskPrefs ghostId="plugin" />);
+  await waitFor(() => expect(screen.getByTestId('model').textContent).toBe('codex/openai/snap-model'));
+  fireEvent.click(screen.getByTestId('permission-mode-auto'));
+  await waitFor(() => expect(state.save).toHaveBeenCalledWith('plugin', {
+    agentKind: 'codex', providerId: 'openai', model: 'snap-model', permissionMode: 'auto',
+  }));
+});
+
+it('keeps the card locked when a not-ready notification lands during a whole-card save', async () => {
+  state.config = { permissionMode: 'ask' };
+  let settle!: (value: { config: Record<string, unknown> }) => void;
+  state.save.mockImplementationOnce(() => new Promise((resolve) => { settle = resolve; }));
+  render(<PluginTaskPrefs ghostId="plugin" />);
+
+  fireEvent.click(screen.getByTestId('permission-mode-auto'));
+  await waitFor(() => expect(state.save).toHaveBeenCalledTimes(1));
+
+  state.ready = false;
+  act(() => { for (const listener of state.listeners) listener({ ghostId: 'plugin' }); });
+  await act(async () => { settle({ config: { permissionMode: 'auto' } }); });
+
+  await waitFor(() => expect((screen.getByTestId('permission') as HTMLButtonElement).disabled).toBe(true));
+  fireEvent.click(screen.getByTestId('permission-mode-bypassPermissions'));
+  expect(state.save).toHaveBeenCalledTimes(1);
+});
+
+it('re-reads the mirror after a stale save receipt so the next edit keeps the recovered model', async () => {
+  state.config = { permissionMode: 'ask' };
+  let settle!: (value: { config: Record<string, unknown> }) => void;
+  state.save.mockImplementationOnce(() => new Promise((resolve) => { settle = resolve; }));
+  render(<PluginTaskPrefs ghostId="plugin" />);
+
+  fireEvent.click(screen.getByTestId('permission-mode-auto'));
+  await waitFor(() => expect(state.save).toHaveBeenCalledTimes(1));
+
+  state.config = { agentKind: 'codex', providerId: 'openai', model: 'fixture-old-model', permissionMode: 'ask' };
+  act(() => { for (const listener of state.listeners) listener({ ghostId: 'plugin' }); });
+  await act(async () => { settle({ config: { permissionMode: 'ask' } }); });
+
+  expect(screen.getByTestId('model').textContent).toBe('codex/openai/fixture-old-model');
+  state.save.mockImplementationOnce(async (_id, config) => ({ config }));
+  fireEvent.click(screen.getByTestId('permission-mode-bypassPermissions'));
+  await waitFor(() => expect(state.save).toHaveBeenCalledTimes(2));
+  expect(state.save.mock.calls[1][1]).toEqual({
+    agentKind: 'codex',
+    providerId: 'openai',
+    model: 'fixture-old-model',
+    permissionMode: 'bypassPermissions',
+  });
+});
+
 it.each([undefined, 'medium'])('changing Fast preserves only the configured effort (%s), never the display fallback', async effort => {
   state.config = {agentKind:'codex',providerId:'openai',model:'configured-model',effort};
   render(<PluginTaskPrefs ghostId="plugin" />);
@@ -107,7 +195,6 @@ it('follows the system auxiliary model by default, without previewing a new-task
   expect(screen.getByText('settings.ghosts.detail.errandPrefs.title')).toBeTruthy();
   expect(screen.getByText('settings.ghosts.detail.errandPrefs.desc')).toBeTruthy();
   expect(screen.getByTestId('permission').textContent).toBe('ask');
-  // Following the default is already the state; selecting it again writes nothing.
   fireEvent.click(screen.getByTestId('follow'));
   expect(state.save).not.toHaveBeenCalled();
 });
@@ -125,8 +212,6 @@ it('saves the complete selected combination as the plugin model', async () => {
   }));
   expect(screen.getByTestId('model').textContent).toBe('codex/openai/chosen');
 });
-// Rule (2026-11-16, model-selector-unified.md): a task-creating plugin lists other computers and
-// shares like an ordinary task, and a row there is saved with its run location. tier: unit.
 it('saves a remote row together with its run location and explains the quick-answer fallback', async () => {
   render(<PluginTaskPrefs ghostId="plugin" />);
   fireEvent.click(screen.getByTestId('remote-row'));
@@ -135,12 +220,6 @@ it('saves a remote row together with its run location and explains the quick-ans
   }));
   expect(screen.getByText('settings.ghosts.detail.errandPrefs.remoteQuickAnswerHint')).toBeTruthy();
 });
-// Production entry: the real PluginTaskPrefs hands the saved route's catalog to the model field
-// (ModelSelector's deviceId contract: non-empty = resolve the trigger on that catalog).
-// Bug: a model saved from another computer or a received share was saved, but the field resolved it
-// on the plugin computer's own catalog and showed "model info unavailable". Gap: the case above
-// checks only the save, not how the saved route is shown again. Minimal failing input: a saved
-// agentDeviceId 'share:abc', locally or on a controlled plugin computer. tier: unit (jsdom).
 it.each([
   ['a saved share on this computer resolves on its own catalog', 'share:abc', false, true, 'share:abc'],
   ['a saved share of a controlled computer is read through that computer', 'share:abc', true, true,
@@ -159,10 +238,6 @@ it.each([
   } } : {})} />);
   expect(screen.getByTestId('trigger-catalog').textContent).toBe(expected);
 });
-// Test value (unit/jsdom): model-groups.md §6.3 requires reopening to fetch the remote
-// snapshot. The existing panel test covers mounting the selector, but not the settings
-// caller's wiring. A transient failure in the first GET must still allow a successful
-// GET from the model field. The picker double only exposes the read and returned routes.
 it('reloads remote plugin routes from the model field after the initial read fails', async () => {
   const owner = getDataOwnerGeneration();
   setDataOwnerGeneration('plugin-prefs-test', owner.generation + 1);
@@ -253,8 +328,6 @@ it('saves a plugin-engine (acp) selection with fastMode false for task-capable p
   }));
 });
 
-// 回归依据：PluginTaskPrefs 此前对合并供应商路由走 onAttach，既跳过实时选路又触发二次保存；
-// 改为 onPickMerged 后须 dry-run 解析带 effort/fastMode 上下文并单次落盘，快问快答模式限定本机。tier: unit。
 it('resolves merged provider routes via onPickMerged with context and localOnly when showTaskRows is false', async () => {
   const resolve = vi.fn(async () => ({
     outcome: 'routed',

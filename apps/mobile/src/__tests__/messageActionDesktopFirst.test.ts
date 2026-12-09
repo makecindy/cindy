@@ -24,11 +24,7 @@ import type { RemoteMessage } from '@/session/types';
 import { iconSize, iconStroke, lightColors } from '@/theme/tokens';
 import { executeRenderer, rendererFunction, rendererSource } from './fixtures/messageRendererComponents';
 
-// §3.2: actual component bodies, React hooks and shared folding memory protect
-// lazy work-detail reads, retained pending lines and generic tool input fallback.
-// The prior source/geometry scans never exercised these visible transitions.
 function View({ children, testID, onPress, disabled, accessibilityValue, onLayout, style }: any) {
-  // A laid-out box reports a width, which the live step's beam needs before it starts.
   const ref = onLayout && motion.layout !== false ? () => onLayout({ nativeEvent: { layout: { width: 120 } } }) : undefined;
   const flatten = (value: any): Record<string, unknown> => Array.isArray(value)
     ? Object.assign({}, ...value.map(flatten))
@@ -118,9 +114,6 @@ beforeEach(async () => {
   await i18n.changeLanguage('zh-CN');
 });
 
-// Basis: the live step's text darkens to leave room for the beam once motion is allowed.
-// Gap: width arrives after the first render, so keying the tone off it flashed textPrimary.
-// Minimum: motion enabled, live text, layout held back → textSecondary and no beam. Tier: unit.
 it('keeps a live step on its motion tone before layout starts the beam', () => {
   setReducedMotion(false);
   motion.layout = false;
@@ -137,7 +130,6 @@ it('keeps a live step on its motion tone before layout starts the beam', () => {
   } finally { h.unmount(); }
 });
 const url = `cindy-media://blobs/${'a'.repeat(64)}.png`;
-/** A Read call whose saved history result carries one desktop-held image. */
 function decodedReadImageTool() {
   const base = { sessionId: 'image-task', toolUseId: 'read-image', agentMeta: null,
     createdAt: '2026-01-01T00:00:00.000Z' };
@@ -152,10 +144,6 @@ function decodedReadImageTool() {
   return normalizeRemoteMessages(rows)[0];
 }
 describe('message detail lifecycle', () => {
-  // Basis: the live marker follows execution through a fast result; reduced motion still shows its position.
-  // P4-1: only the heading ring and the live step's text beam loop (no title sweep, no dot halo).
-  // Gap: a projection-only test cannot see a stale memoized row or a loop surviving a setting change.
-  // Minimum: a running line before a completed tail, then the first result arrives. Tier: unit.
   it('moves the visible live marker, stops its two native cycles, and lands only on witnessed completion', () => {
     const tool = (key: string, status: 'done' | 'running') => ({
       kind: 'tool', key, toolName: 'Read', descriptor: { kind: 'file', action: 'read', filePath: key, fileName: key }, status,
@@ -194,10 +182,6 @@ describe('message detail lifecycle', () => {
     try { expect(motion.land).toHaveBeenCalledOnce(); } finally { history.unmount(); }
   });
 
-  // Phone preview regression / unit: the actual tool row must render a decoded
-  // saved image result and open the existing media viewer. Prior fixtures used
-  // string results or supplied normalized media directly, missing text unwrapping.
-  // Single-file Vitest run on Windows: 3.91s (including module collection).
   it('opens a saved tool image from a decoded history result', () => {
     const tool = decodedReadImageTool();
     const onOpenPayload = vi.fn(), onResolveRemoteMedia = vi.fn();
@@ -216,12 +200,6 @@ describe('message detail lifecycle', () => {
     } finally { h.unmount(); }
   });
 
-  // Phone regression / unit: images under a work group's tool rows showed
-  // "需要从电脑端取回媒体" until tapped, because WorkGroupCard narrowed actions
-  // for its rows without onResolveRemoteMedia, so thumbnails never auto-fetched.
-  // The row case above receives actions directly and never crossed this group.
-  // Minimal input: one expanded work group holding a Read image result.
-  // Single-file run on the same busy Windows host: 5.6s, 5.5s before this case.
   it('lets images in expanded work details fetch their thumbnails without a tap', () => {
     const onResolveRemoteMedia = vi.fn();
     const item: any = { type: 'work_group', key: 'work-media', isStreaming: false, durationMs: 0,
@@ -268,8 +246,6 @@ describe('message detail lifecycle', () => {
     try { expect(h.host.textContent).toContain('original input summary'); } finally { h.unmount(); }
   });
 
-  // The group supplies its full-input action separately from the clipped row
-  // detail. Exercise the real row's disclosure and button, not a JSX scan.
   it('offers the group full-input action only inside the expanded tool row', () => {
     const onOpenInput = vi.fn();
     const props = { actions: {}, onOpenInput, contentLayout: {},

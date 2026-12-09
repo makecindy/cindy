@@ -30,13 +30,8 @@ import { createSharedTaskSettingGuard } from '../../maker-ipc/sharedTaskSetting.
 import { applyScheduledBaselineSelection } from '../../maker-ipc/scheduledBaselineSelection.js';
 import { parseScheduledModelBaseline } from '../../../shared/scheduledModelBaseline.js';
 
-// Execute the full production closures, not copied branches or source assertions.
-// Electron ingress, owner, catalog metadata and UI broadcasts are fixture inputs;
-// pending selection, runtime replacement, native fork and SQLite CAS stay real.
 const source = fs.readFileSync(path.resolve(__dirname, '../../maker-ipc/register.ts'), 'utf8');
 const ast = ts.createSourceFile('register.ts', source, ts.ScriptTarget.Latest, true);
-// handleSetModel moved verbatim into sessionRuntimeSelectionApply.ts; it reads its register.ts names
-// through bindPorts(), which this harness answers with the same evaluation scope.
 const applySource = fs.readFileSync(path.resolve(__dirname, '../../maker-ipc/sessionRuntimeSelectionApply.ts'), 'utf8');
 const applyAst = ts.createSourceFile('sessionRuntimeSelectionApply.ts', applySource, ts.ScriptTarget.Latest, true);
 function closure(name: string, tree: ts.SourceFile = ast): string {
@@ -72,7 +67,6 @@ export function createCodexPickerHarness(input: {
   const env: Record<string, unknown> = {
     ...providers, ...efforts, ...routeGuard, ...control, ...axes, ...relink, ...windowGate, ...overflow,
     maker, sessions, eq, log, agentSwitchPending: pending,
-    // Active local fixture: no scheduled model override or pending window budget.
     parseScheduledModelBaseline,
     applyScheduledBaselineSelection,
     scheduledModelScope: { restoreBeforeSend: asyncNoop },
@@ -80,7 +74,6 @@ export function createCodexPickerHarness(input: {
     isUserPendingAgentSwitchIntent, restoreArchivedSessionForSend: asyncNoop,
     replayPendingSessionContextWindowBudgetUnderLock: asyncNoop,
     readStoredSessionContextWindowBudget: async () => null,
-    // Ordinary local picker has no shared-task invocation context.
     captureSharedTaskSettingGuard: (id: string) => createSharedTaskSettingGuard(undefined, id, { admitted: false }),
     normalizeDeviceLinkSetModelWireArgs, applyRuntimeSetModelChange, CredentialModeSwitchBusyError,
     projectPendingAgentSwitchIntent, acquireSendToSessionLock, withSendToSessionLock, applyPendingAgentSwitchIfIdle,

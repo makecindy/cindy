@@ -44,8 +44,6 @@ describe("sealed original settings commands", () => {
     );
     expect(parsePluginOauthRequest(request(command))).toEqual(request(command));
   });
-  // Bug: strict picker replies rejected agentDeviceId. A shared route must survive the
-  // existing remote-settings envelope; malformed locations must never turn local. Tier: unit.
   it('preserves an exact share selection and rejects invalid locations', () => {
     const route = { agentKind: 'codex', providerId: 'account', model: 'model', effort: '', fastMode: false,
       agentDeviceId: 'share:fixture' };

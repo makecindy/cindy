@@ -50,7 +50,6 @@ vi.mock('@/components/chat/MarkdownRenderer', () => ({
     </div>;
   },
 }));
-// The surrounding chat is a confirmed-local task; the card's nested provider decides the child's.
 vi.mock('@/components/chat/ChatSessionFileContext', async () => {
   const { createContext, createElement, useContext } = await import('react');
   type FileContextValue = { origin: { kind: string }; sessionId?: string; workingDir: string; localConfirmed?: boolean };
@@ -202,7 +201,6 @@ it('shows the current action and elapsed time while the original task runs, with
   }
 });
 it.each(['queued', 'running', 'waiting'])('shows a stored %s row as unknown once the original task is not running', async (status) => {
-  // Nothing updates V1 task rows any more: a stored unfinished status is never shown as live.
   mocks.row = delegation({ status, pendingInteraction: status === 'waiting' ? { summary: 'Allow npm install', kind: 'permission' } : null });
   render(<BotSessionTaskCard data={data()} sessionId="parent" />);
   await screen.findByRole('button', { name: 'Current title' });
@@ -218,7 +216,6 @@ it('shows the result summary when completed and expands the result in place', as
     artifacts: [{ path: 'a.ts', absolutePath: '/child/a.ts', status: 'modified' }] });
   render(<BotSessionTaskCard data={data()} sessionId="parent" />);
   expect(cardState()).toBe('completed');
-  // The child session (title, working directory) has loaded.
   await screen.findByRole('button', { name: 'Current title' });
   expect(screen.getByText('Retry capped at 3.')).toBeTruthy();
   expect(screen.getByText(/bots\.collab\.tookTime/)).toBeTruthy();
@@ -228,7 +225,6 @@ it('shows the result summary when completed and expands the result in place', as
   fireEvent.click(toggle);
   expect(screen.getAllByTestId('markdown').map((node) => node.textContent))
     .toEqual(['Retry capped at 3.', '[a.ts](</child/a.ts>)']);
-  // Relative links in a live result resolve against the background task's own directory, not the chat's.
   expect(screen.getAllByTestId('markdown').map((node) => node.getAttribute('data-working-dir'))).toEqual(['/child', '/child']);
   expect(screen.getByRole('button', { name: /bots\.collab\.collapseResult/ }).getAttribute('aria-expanded')).toBe('true');
   expect(screen.getByRole('button', { name: /bots\.collab\.artifactCount/ })).toBeTruthy();
@@ -325,10 +321,6 @@ it('keeps a newer remote mirror instead of publishing a stale GET', async () => 
   expect(screen.getByText('bots.collab.backgroundTask · Codex')).toBeTruthy();
 });
 
-// Tier 1, PR #6871: existing result tests lacked a writable parent context.
-// A child result's Markdown consumer must not acquire the parent's send capability.
-// The expanded result belongs to the child task. A confirmed-local chat must not let a child that
-// runs on another device, over SSH or with a conflicting origin search its directory on this machine.
 it.each([
   ['a local child', undefined, {}, 'true'],
   ['a child on the parent\'s remote device', 'mac-a', {}, 'false'],

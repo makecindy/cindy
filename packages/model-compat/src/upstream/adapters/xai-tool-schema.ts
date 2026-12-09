@@ -4,15 +4,12 @@ import { isSchemaObject, lookupLocalJsonPointer, xaiSchemasArePairwiseDisjoint }
 
 export function isXaiSchemaTarget(provider: Pick<OcxProviderConfig, "baseUrl">): boolean {
   try {
-    // Public api.x.ai accepts native root object unions. Only the Grok CLI proxy
-    // 400s on a root oneOf/anyOf, so flattening/omitting is scoped to that host.
     return new URL(provider.baseUrl).hostname === "cli-chat-proxy.grok.com";
   } catch {
     return false;
   }
 }
 
-/** A tool this proxy had to omit is still named by `tool_choice`; the caller maps this to a 400. */
 export class XaiToolSchemaCompatibilityError extends Error {}
 
 function stringRequiredFields(value: unknown): string[] {
@@ -21,7 +18,6 @@ function stringRequiredFields(value: unknown): string[] {
     : [];
 }
 
-/** Variant keys the merger can keep. Anything else is refused, not silently dropped. */
 const XAI_VARIANT_MERGE_KEYS = new Set([
   "type",
   "properties",
@@ -34,29 +30,19 @@ const XAI_VARIANT_MERGE_KEYS = new Set([
   "definitions",
 ]);
 
-/**
- * A root union expands combinatorially: n nested binary unions yield 2^n variants, and a
- * diamond of `$ref`s amplifies node count the same way without ever cycling. Either one can
- * exhaust memory before the schema is judged unflattenable, so depth, node, and variant
- * budgets bound the walk. Exceeding any of them omits that one function — the same fallback
- * an unflattenable schema already takes. Mirrors the node budgets in openai-chat.ts.
- */
 const XAI_MAX_SCHEMA_DEPTH = 64;
 const XAI_MAX_SCHEMA_NODES = 4_096;
 const XAI_MAX_ROOT_VARIANTS = 256;
 
-/** Mutable walk budget, shared across ref resolution and root-union expansion for one tool. */
 interface XaiSchemaBudget {
   remainingNodes: number;
   remainingVariants: number;
 }
 
-/** One budget per tool: a large catalog must not let one schema spend another's allowance. */
 function createXaiSchemaBudget(): XaiSchemaBudget {
   return { remainingNodes: XAI_MAX_SCHEMA_NODES, remainingVariants: XAI_MAX_ROOT_VARIANTS };
 }
 
-/** Resolve local `#/` `$ref`s. Unresolvable, cyclic, or over-budget refs return undefined. */
 function resolveXaiSchemaRefs(
   schema: unknown,
   root: Record<string, unknown>,
@@ -113,7 +99,6 @@ function resolveXaiSchemaRefs(
   return resolved;
 }
 
-/** A variant is mergeable only when it is an object whose every key the merger preserves. */
 function xaiVariantIsConcreteObject(variant: Record<string, unknown>): boolean {
   if (variant.type !== undefined && variant.type !== "object") return false;
   return Object.keys(variant).every(key => XAI_VARIANT_MERGE_KEYS.has(key));
@@ -123,12 +108,6 @@ function variantProperties(variant: Record<string, unknown>): Record<string, unk
   return isSchemaObject(variant.properties) ? variant.properties : {};
 }
 
-/**
- * Independent per-property anyOf is lossless only when every property name exists
- * on every variant (absence is meaningful under xAI's default additionalProperties:
- * false, and promoting a branch-local key also tightens explicit-true variants)
- * and at most one property schema differs.
- */
 function xaiPropertyMergeIsLossless(variants: Record<string, unknown>[]): boolean {
   const names = new Set<string>();
   const props = variants.map(variant => {
@@ -150,7 +129,6 @@ function xaiRequiredSetsMatch(variants: Record<string, unknown>[]): boolean {
   return serialized.every(value => value === serialized[0]);
 }
 
-/** Deduplicate schemas by serialized shape, preserving first-seen order. */
 function uniqueXaiSchemas(values: unknown[]): unknown[] {
   const unique: unknown[] = [];
   const serialized = new Set<string>();
@@ -179,7 +157,6 @@ function mergeXaiAdditionalProperties(
   return { ok: true, value: unique[0] };
 }
 
-/** Compose root siblings into a branch so properties/required are not overwritten. */
 function composeXaiObjectSchemas(
   inherited: Record<string, unknown>,
   branch: Record<string, unknown>,
@@ -206,22 +183,10 @@ function composeXaiObjectSchemas(
   return composed;
 }
 
-/** Flattened root variants, plus the shape of the union tree they came from. */
 interface XaiRootExpansion {
   variants: Record<string, unknown>[];
-  /** This node was itself a union, as opposed to a plain object leaf. */
   isUnion: boolean;
-  /**
-   * True when a `oneOf` was expanded anywhere in the tree. `oneOf` rejects an instance that
-   * matches more than one branch, so its variants must stay mutually exclusive after merging;
-   * `anyOf` carries no such obligation.
-   */
   exclusive: boolean;
-  /**
-   * True when a branch was itself a union. Nested `anyOf` flattens associatively and stays
-   * exact, but a `oneOf` mixed into a nest no longer maps onto one flat variant list: its
-   * exclusivity binds only its own branch group, which a merged root cannot express.
-   */
   nestedUnion: boolean;
 }
 
@@ -255,33 +220,6 @@ function expandXaiRootObjectSchemas(
   return expanded.length > 0 ? { variants: expanded, isUnion: true, exclusive, nestedUnion } : undefined;
 }
 
-/**
- * The Grok CLI proxy rejects a function parameter schema whose root remains oneOf/anyOf.
- * Flatten only when the merge is lossless: local $refs resolve inside the walk budget, every
- * variant is a concrete object whose keys we can preserve, required sets match,
- * additionalProperties does not change meaning, every property name exists on every variant,
- * and at most one property schema differs.
- *
- * A `oneOf` carries one more obligation than `anyOf`: it rejects an instance matching several
- * branches. Only the destination's ROOT rejects a union, so exclusivity survives by moving the
- * union down onto the one differing property rather than by widening it — with every other
- * property, the required set, and additionalProperties already identical across branches, a
- * property-level `oneOf` accepts exactly what the root `oneOf` accepted. Branches that are
- * provably disjoint keep emitting `anyOf`, since there the two keywords describe the same set.
- * The remaining hole is an optional discriminator: absent, it matches every branch, which the
- * root `oneOf` rejects and a per-property union would accept, so that property is promoted into
- * `required`.
- *
- * Two deliberate widenings remain, and both widen only from the EMPTY set. A `oneOf` listing the
- * same branch twice accepts nothing at all. Neither does a root `additionalProperties: false`
- * placed over branches that declare properties the root itself does not: the restriction cannot
- * see into an applicator, so it forbids the very keys those branches require (same for a `$ref`
- * target's restriction against a sibling's properties). No author intends either, no root object
- * schema can express "accepts nothing", and the emitted schema still carries the restriction — so
- * the tool stays usable instead of disappearing over a source-schema bug. A union whose branch
- * properties ARE declared on the root is satisfiable and is normalized losslessly, which is why
- * the presence of `additionalProperties` alone is not grounds to refuse.
- */
 export function normalizeXaiToolParameters(parameters: unknown): Record<string, unknown> | undefined {
   if (!isSchemaObject(parameters)) return undefined;
   const budget = createXaiSchemaBudget();
@@ -325,12 +263,8 @@ export function normalizeXaiToolParameters(parameters: unknown): Record<string, 
       properties[name] = unique[0];
       continue;
     }
-    // A `oneOf` nested among other unions binds exclusivity to its own branch group only, so a
-    // single flat variant list cannot say what the original said — in either direction. Refuse.
     if (exclusive && nestedUnion) return undefined;
     differingNames.push(name);
-    // Disjoint branches make `anyOf` and `oneOf` describe the same set, so prefer the keyword
-    // already proven on this wire; overlapping branches need the exclusivity kept verbatim.
     properties[name] = exclusive && !xaiSchemasArePairwiseDisjoint(unique)
       ? { oneOf: unique }
       : { anyOf: unique };

@@ -8,14 +8,6 @@ import { createXdtHelperMcpServer } from '../lizi_xdtHelperMcpServer.js';
 import { CAPABILITIES, findCapability, listCapabilityIndex } from '../xdt-helper/capabilities.js';
 import type { LiziMcpLogger } from '../types.js';
 
-/**
- * get_capabilities 的行为契约测试。
- *
- * 此前只有 toolErrorTelemetry.test.ts 覆盖了它的 schema / 遥测,没有任何测试校验
- * 「能力索引与按 key 查询」这条真正被模型走的路径 —— 新增或改名 capability 时,
- * 索引缺项、detail 为空、UNKNOWN_KEY 的 available 列表过期都不会被发现。
- */
-
 const sessionCtx = {
   agentKind: 'claude-code' as const,
   workingDir: '/tmp',
@@ -39,7 +31,6 @@ async function connect(server: McpServer) {
   };
 }
 
-/** call_tool 的返回体是 JSON 文本块,取出来解析。 */
 function parsePayload(result: unknown): Record<string, unknown> {
   const content = (result as { content?: Array<{ type: string; text?: string }> }).content;
   const first = content?.[0];
@@ -75,15 +66,11 @@ describe('capabilities data source', () => {
     const entry = findCapability('about-cindy');
     expect(entry).toBeDefined();
     expect(entry!.detail).toContain('https://github.com/makecindy/cindy');
-    // 执行位置不能被写死成客户端:SSH 远程工作区下 agent 进程在远端主机。
     expect(entry!.detail).toContain('SSH 远程工作区');
-    // 官网是区域敏感的:两个都要给,只给国际版会把大陆用户导错。
     expect(entry!.detail).toContain('https://cindy.cn');
     expect(entry!.detail).toContain('https://cindy.app');
   });
 
-  // #12282 (unit): follow the page advertised to the agent into the real host tool.
-  // Checking only the tool name allowed the unrelated Built-in Tools page to pass.
   it('guides a task without desktop tools to Computer automation on its own device', async () => {
     const call = vi.fn();
     const server = createXdtHelperMcpServer({
@@ -120,7 +107,6 @@ describe('capabilities data source', () => {
     expect(entry!.detail).toContain('target_session_id 必传');
     expect(entry!.detail).toContain('list_sessions');
     expect(entry!.detail).toContain('wake_kind=created');
-    // jump 撞忙已改为入队,旧的「本工具不排队」说法会误导 skill 自己 retry/backoff。
     expect(entry!.detail).not.toContain('本工具不排队');
     expect(entry!.detail).toContain('wake_kind=queued');
     expect(entry!.detail).toContain('[任务标题](sessionUrl)');
@@ -138,8 +124,6 @@ describe('capabilities data source', () => {
 });
 
 describe('get_capabilities tool', () => {
-  // Pi uses this route for advanced syntax beyond its resident basic protocol.
-  // Verify the real public envelope returns the complete protocol.
   it('serves the complete rich answer protocol through call_tool for Pi', async () => {
     const h = await connect(createXdtHelperMcpServer({ logger: makeLogger() }, { ...sessionCtx, agentKind: 'pi' }));
     try {
@@ -149,8 +133,6 @@ describe('get_capabilities tool', () => {
       expect(payload).toMatchObject({ ok: true, capability: { key: 'rich-answers', detail: RICH_ANSWER_GUIDE } });
     } finally { await h.cleanup(); }
   });
-  // Unit protocol regression: the public MCP schema must forward the page/filter
-  // rather than silently stripping them and returning the same oversized page.
   it('forwards runtime tool search and pagination through the actual MCP entry', async () => {
     const read = vi.fn(async (_ctx: unknown, query: unknown) => ({ ok: true, query, tools: [{ name: 'matching_tool' }] }));
     const h = await connect(createXdtHelperMcpServer({ logger: makeLogger(), runtimeCapabilities: read }, sessionCtx));
@@ -162,7 +144,6 @@ describe('get_capabilities tool', () => {
     } finally { await h.cleanup(); }
   });
 
-  // 帮助文档原先只接给设置页帮助助手,Agent 被问「归档的任务在哪」时只能编造入口。
   it('scope=help 先返回目录再按 key 返回整篇;宿主未注入时明确不可用', async () => {
     const productHelpDocs = [{ id: 'sidebar', title: 'Sidebar', summary: 'Find sessions.', content: 'Status — active / archived / all.' }];
     const call = async (server: McpServer, args: Record<string, unknown>) => {
@@ -192,7 +173,6 @@ describe('get_capabilities tool', () => {
       expect(payload.ok).toBe(true);
       const caps = payload.capabilities as Array<{ key: string; detail?: unknown }>;
       expect(caps.map((c) => c.key)).toContain('about-cindy');
-      // 索引不应该带 detail —— 否则渐进式发现省 token 的意义就没了。
       expect(caps.every((c) => c.detail === undefined)).toBe(true);
     } finally {
       await h.cleanup();

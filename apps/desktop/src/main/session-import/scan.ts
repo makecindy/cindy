@@ -1,13 +1,3 @@
-/**
- * 扫描服务：并行跑所有来源适配器，合并成界面候选。
- *
- * - 只读：不写数据库、不改任何来源文件；
- * - 单个来源失败只记在 sourceErrors，不影响其它来源；
- * - 已在 Cindy 里的（来源记录或同一原生编号的任务）只计数；
- * - Cindy 自己运行过的、临时目录里的，标记 hidden，由界面决定是否显示；
- * - 结果按账号缓存 30 秒，导入时按 key 取回含 locator 的完整来源记录。
- */
-
 import os from 'node:os';
 import path from 'node:path';
 
@@ -31,9 +21,7 @@ export function candidateKey(source: ImportSourceId, id: string): string {
 }
 
 export interface ExistingKeyIndex {
-  /** 仍在 Cindy 里的来源键（未删除任务当前或历史使用过，以及有效 session_imports）：不再列出。 */
   imported: Set<string>;
-  /** 已被用户删除的 Cindy 原生任务（非导入来源）的底层编号：归入 cindy 隐藏分类，不冒充外部任务回流。 */
   nativeDeleted: Set<string>;
 }
 
@@ -50,7 +38,6 @@ interface ExistingKeysDb {
 
 let historicalSdkCache: HistoricalSdkCacheState | null = null;
 
-/** 把一条 Cindy 任务或消息上的 (agentKind, sdkSessionId) 映射成所有可能碰撞的外部来源键。 */
 export function sdkKeysFor(agentKind: string | null | undefined, sdkSessionId: string): string[] {
   const id = sdkSessionId.trim();
   if (!id) return [];
@@ -76,9 +63,7 @@ interface ScanSnapshot {
   scope: string;
   expiresAt: number;
   result: ImportScanResult;
-  /** 本机全部来源记录，含已在 Cindy 里的（续做未完成的导入、旧版任务补历史、换文件夹都要读原记录）。 */
   sessions: Map<string, SourceSession>;
-  /** 已在 Cindy 里的来源 key：不进候选，用户发起的导入也不再重复导入它们。 */
   imported: Set<string>;
 }
 
@@ -93,13 +78,6 @@ function scope(): string {
   return getCurrentDbClientUserId() ?? '__no-user__';
 }
 
-/**
- * 读取已在 Cindy 里的来源键：
- * 1. `session_imports`（未删除的导入任务）；
- * 2. `sessions.sdk_session_id`（覆盖 cc / codex / pi / acp）；
- * 3. `messages.agent_meta` 里的历史 `$.sdkSessionId`（按 rowid 增量切片缓存，解决切引擎或压缩换号后旧 ID 回流）；
- * 4. 已被删除的 Cindy 原生任务（非外部导入）归入 `nativeDeleted` → 默认按 `cindy` 隐藏。
- */
 export async function readExistingKeysFromDb(
   db: ExistingKeysDb,
   cache: HistoricalSdkCacheState,
@@ -150,7 +128,6 @@ export async function readExistingKeysFromDb(
     if (r.sdkSessionId) recordSdk(r.id, r.agentKind, r.sdkSessionId);
   }
 
-  // 增量分片扫 messages.agent_meta 里的历史 sdkSessionId，避免在大库上一次性阻塞 DB worker。
   try {
     const maxRows = await db.query<{ maxRowid: number }>('SELECT COALESCE(MAX(rowid), 0) AS maxRowid FROM messages');
     const maxRowid = Number(maxRows[0]?.maxRowid ?? 0);
@@ -215,12 +192,6 @@ function classifyEnv(): ClassifyEnv {
   return defaultClassifyEnv({ appDataDir: appData, dialogueRoots: dialogueWorkspaceRoots() });
 }
 
-/**
- * 合并各适配器扫描结果：
- * 1. 先写入独立原生来源，再处理编排外壳（带 underlyingNativeKey）；
- * 2. 外壳指向的底层原生任务若已在 Cindy 或已由原生适配器扫出，自动跨源去重（绝不重复列出），
- *    并在原生仅剩占位标题时借用外壳更清晰的标题。
- */
 export function mergeScannedSessions(params: {
   settled: Array<{ adapter: { id: ImportSourceId; label: string }; result: { sessions: SourceSession[]; internalCount: number } | null; error: string | null }>;
   existing: ExistingKeyIndex;
@@ -303,7 +274,6 @@ export function mergeScannedSessions(params: {
     }
     const nativeCandidate = candidatesByKey.get(nativeKey);
     if (nativeCandidate) {
-      // 底层原生记录已扫出：保留原生项（具备原样续做能力），仅在原生标题为占位名或纯时间戳时借用外壳标题。
       if (s.title && (GENERIC_NATIVE_TITLES.has(nativeCandidate.title) || isTimestampTitle(nativeCandidate.title))) {
         nativeCandidate.title = s.title;
         const nativeSession = sessions.get(nativeKey);
@@ -387,10 +357,6 @@ export async function scanImportSources(force = false): Promise<ImportScanResult
   return (await snapshot(force)).result;
 }
 
-/**
- * 按 key 取回来源记录；缓存过期则重新扫描一次。用户发起的新导入（默认）不返回已在 Cindy 里的记录；
- * 续做中断的导入、旧版任务补历史与换文件夹传 includeImported 读取已登记来源的原记录。
- */
 export async function resolveSourceSessions(
   keys: string[],
   options: { includeImported?: boolean } = {},

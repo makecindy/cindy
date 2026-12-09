@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Alert, Platform } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import type { MobileScheduleDraft } from '@cindy/maker-shared/schedule-form';
 import { findCatalogModel } from '@cindy/model-providers';
+import type { AgentKind } from '@cindy/model-providers/types';
 import { useAuth } from '@/auth/AuthContext';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { useDeviceProviders } from '@/device-link/useDeviceProviders';
@@ -33,7 +34,6 @@ export interface AutomationModelDisplayOverride {
   routeName?: string | null;
 }
 
-/** Pure summary formatter for the Automation form's Model row (no network side effects). */
 export function automationDraftModelLabel(
   draft: MobileScheduleDraft,
   t: TFunction,
@@ -69,7 +69,12 @@ export interface AutomationModelPickerSheetProps {
   onClosed?(): void;
 }
 
-/** Unified model picker sheet for creating/editing an Automation on iOS & Android. */
+const ALL_AUTOMATION_AGENTS: readonly AgentKind[] = ['claude-code', 'codex', 'pi'];
+const EMPTY_STRING_LIST: readonly string[] = [];
+const EMPTY_FLAT_OPTIONS: readonly never[] = [];
+const EMPTY_PERMISSION_OPTIONS: readonly never[] = [];
+const NOOP = () => {};
+
 export function AutomationModelPickerSheet({
   visible,
   deviceId,
@@ -103,10 +108,14 @@ export function AutomationModelPickerSheet({
     };
   }, [deviceId, maker, visible]);
 
+  const keepDeviceIds = useMemo(
+    () => (draft.modelAgentDeviceId ? [draft.modelAgentDeviceId] : EMPTY_STRING_LIST),
+    [draft.modelAgentDeviceId],
+  );
   const remoteCatalogs = useRemoteAgentCatalogs({
     enabled: visible && remoteSupported,
     controlledDeviceId: deviceId,
-    keepDeviceIds: draft.modelAgentDeviceId ? [draft.modelAgentDeviceId] : [],
+    keepDeviceIds,
   });
   const pluginEngines = usePluginEngines(maker, deviceId, visible, visible);
   const remotePluginEngines = useControlledRemotePluginEngines({
@@ -116,13 +125,15 @@ export function AutomationModelPickerSheet({
     discoverAll: visible && remoteSupported,
     invoke: link.invoke,
     remoteCatalogs,
-    keepDeviceIds: draft.modelAgentDeviceId ? [draft.modelAgentDeviceId] : [],
+    keepDeviceIds,
     connectionEpoch: link.connectionEpoch,
   });
-  const allPluginEngines = [
-    ...pluginEngines.engines,
-    ...(remoteSupported ? remotePluginEngines.engines : []),
-  ];
+  const allPluginEngines = useMemo(
+    () => (remoteSupported && remotePluginEngines.engines.length > 0
+      ? [...pluginEngines.engines, ...remotePluginEngines.engines]
+      : pluginEngines.engines),
+    [pluginEngines.engines, remotePluginEngines.engines, remoteSupported],
+  );
   const onPluginEnginesOpen = useCallback(() => {
     pluginEngines.refresh();
     if (remoteSupported) remotePluginEngines.refresh();
@@ -211,7 +222,7 @@ export function AutomationModelPickerSheet({
       providersReady={providers.ready}
       providersUnsupported={providers.unsupported}
       modelVisibilityOverrides={providers.modelVisibilityOverrides}
-      flatOptions={[]}
+      flatOptions={EMPTY_FLAT_OPTIONS}
       capabilities={capabilities}
       activeModelId={draftIsPluginEngine ? '' : draft.model}
       selectedProviderId={draftIsPluginEngine ? null : (draft.providerId || null)}
@@ -221,10 +232,10 @@ export function AutomationModelPickerSheet({
       disabled={false}
       hidePermissionTrigger
       activePermissionMode=""
-      permissionOptions={[]}
-      onSelectPermissionMode={() => {}}
-      onSelectFlatModel={() => {}}
-      onSelectProviderRow={() => {}}
+      permissionOptions={EMPTY_PERMISSION_OPTIONS}
+      onSelectPermissionMode={NOOP}
+      onSelectFlatModel={NOOP}
+      onSelectProviderRow={NOOP}
       keyboardAvoidingBehavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       emptyHint={t('plugins.modelsUnavailable')}
       unified={{
@@ -265,7 +276,7 @@ export function AutomationModelPickerSheet({
           },
         },
         scope: JSON.stringify([auth.user?.id, deviceId, 'automation']),
-        agents: ['claude-code', 'codex', 'pi'],
+        agents: ALL_AUTOMATION_AGENTS,
         ...(modelGroups ? { modelGroups } : {}),
         loadCapabilities: async (kind) => {
           const caps = normalizeMobileAgentCapabilities(await maker.getCapabilities(kind));

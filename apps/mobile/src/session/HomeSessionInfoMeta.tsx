@@ -35,11 +35,6 @@ import { prStatusVisual } from './prStatusVisual';
 import { useRemoteSessionStoreVisibility, useRemoteSessionUsage, type RemoteSessionUsage } from './remoteSessionStore';
 import { formatRemoteSessionSidebarTime, type RemoteSessionListItem } from './sessionList';
 
-/**
- * 首页任务行的显示设置(显示形态 + 任务信息)。行组件已 memo 化,经 context 下发,
- * 切换设置时只有任务行重渲染,不必改动列表数据。默认值 = 手机首页原来的样子
- * (列表形态 + 只显示时间),其它复用任务行的页面不提供 Provider 时保持原样。
- */
 export interface HomeRowDisplay {
   viewMode: HomeListViewMode;
   pinnedView?: HomePinnedView;
@@ -55,11 +50,6 @@ export function useHomeRowDisplay(): HomeRowDisplay {
   return useContext(HomeRowDisplayContext);
 }
 
-/**
- * 行右侧相对时间标签(「刚刚 / N 分钟前」)的独家保鲜叶子:行主体 memo 化后不再逐
- * emit 重渲染,时间标签失去偶然保鲜会无限期冻结;而把分钟订阅挂在行本体又等于每分钟
- * 重画全列表重型子树。下沉到只渲染一个 Text 的叶子组件独家订阅 useMinuteNow。
- */
 export function SessionRelativeTime({ lastActivityAt, style }: { lastActivityAt: string; style: StyleProp<TextStyle> }) {
   useMinuteNow();
   return (
@@ -69,10 +59,6 @@ export function SessionRelativeTime({ lastActivityAt, style }: { lastActivityAt:
   );
 }
 
-/**
- * 任务信息槽(对齐桌面 SessionInfoMeta):按勾选顺序显示 时间 / PR / Token / 费用
- *(worktree 仅本机 Desktop,见 homeDisplaySettings),以「·」分隔;无数据的项不占位,全不选时不渲染。文字统一沿用行内时间的样式。
- */
 type InfoSession = RemoteSessionListItem['session'] & {
   deviceLinkDeviceId?: string;
   totalCostUsd?: number;
@@ -89,14 +75,11 @@ export function HomeSessionInfoMeta(props: InfoMetaProps) {
   const { taskInfoFields } = useHomeRowDisplay();
   const needsPr = taskInfoFields.includes('pr');
   const needsUsage = taskInfoFields.includes('tokens') || taskInfoFields.includes('cost');
-  // 只有勾选了 PR / Token / 费用的行才订阅对应数据;只显示时间等字段的行保持零额外订阅,
-  // 不让设备在线状态或用量推送惊动整张 memo 化的列表。
   if (needsPr) return <InfoMetaWithPr {...props} fields={taskInfoFields} needsUsage={needsUsage} />;
   if (needsUsage) return <InfoMetaWithUsage {...props} fields={taskInfoFields} />;
   return <InfoMetaContent {...props} fields={taskInfoFields} pr={null} usage={null} />;
 }
 
-/** 首页列表投影不带用量(避免用量推送重排分组),勾选 Token / 费用时按任务单独订阅。 */
 function InfoMetaWithUsage(props: InfoMetaProps & { fields: readonly HomeTaskInfoField[] }) {
   const usage = useRemoteSessionUsage(props.item.session.id);
   return <InfoMetaContent {...props} pr={null} usage={usage} />;
@@ -133,7 +116,6 @@ function InfoMetaContent({
     <View style={styles.row} testID={`home.sessionInfo.${session.id}`}>
       {pieces.map((piece, index) => (
         <Fragment key={piece.key}>
-          {/* 分隔符与行内时间同一文字角色与语义字色,不用透明度另造一档灰。 */}
           {index > 0 ? <Text accessible={false} style={textStyle}>·</Text> : null}
           {piece.key === 'time' ? (
             <SessionRelativeTime lastActivityAt={item.lastActivityAt} style={textStyle} />
@@ -163,7 +145,6 @@ function InfoMetaContent({
   );
 }
 
-/** 实时用量缺字段时保留列表缓存里的值(冷启动先显示缓存,连上后再被实时值覆盖)。 */
 function pickDefinedUsage(usage: RemoteSessionUsage): RemoteSessionUsage {
   const out: RemoteSessionUsage = {};
   if (usage.totalMoney !== undefined) out.totalMoney = usage.totalMoney;
@@ -173,10 +154,6 @@ function pickDefinedUsage(usage: RemoteSessionUsage): RemoteSessionUsage {
   return out;
 }
 
-/**
- * 行内 PR 信息。enabled=false(未勾选 PR / 非远程任务)时不订阅、不查询。
- * refreshKey 传任务的 updatedAt:任务有新动静时(可能刚提了 PR)提前重查。
- */
 export function useHomeSessionPr(
   deviceId: string | undefined,
   sessionId: string,
@@ -192,7 +169,6 @@ export function useHomeSessionPr(
   const key = enabled && deviceId
     ? homeSessionPrCacheKey(scope, deviceId, sessionId, includeRelated)
     : null;
-  // 冷启动先显示上次保存的结果,不等连上电脑;读回只按账号代次做一次。
   useEffect(() => {
     if (key) void hydrateHomeSessionPr(scope, userId);
   }, [key, scope, userId]);
@@ -204,32 +180,29 @@ export function useHomeSessionPr(
   const online = !!deviceId
     && link.status === 'online'
     && link.getPresenceAvailability(deviceId) !== false;
-  // 首页被别的页面盖住时任务行仍挂载;只在列表可见时查询,回到首页时按新鲜度补查一次。
   const { isActive, onResume } = useRemoteSessionStoreVisibility();
   useEffect(() => {
     if (!key || !deviceId || !online) return;
     let retry: ReturnType<typeof setTimeout> | undefined;
-    // eventful = 回到首页 / 回到前台:期间的轮询被跳过,PR 可能已合并或关闭,不沿用 90 秒缓存。
-    const refresh = (eventful = false, periodic = false) => {
+    const refresh = (eventful = false, periodic = false, reuseRecentStatuses = false) => {
       if (AppState.currentState !== 'active' || (!foreground && !isActive())) return;
       const retryIn = refreshHomeSessionPr(key, (previous, load) => loadHomeSessionPr(link.invoke, deviceId, sessionId, previous, includeRelated, load?.reuseStatuses, periodic), {
         eventful,
         now: Date.now(),
         persist: userId ? { deviceId, related: includeRelated, scope, sessionId, userId } : undefined,
         refreshKey,
+        ...(reuseRecentStatuses ? { reuseRecentStatuses: true } : {}),
       });
-      // 事件触发却撞上在途请求或 10 秒防抖:到点补查一次,不等下一轮轮询。
-      // 保留原始 eventful 语义:普通 refreshKey 变动延迟重试时仍复用 60s 主机状态缓存,不强刷 pr-status。
       if (retryIn > 0 && retry === undefined) {
         retry = setTimeout(() => {
           retry = undefined;
-          refresh(eventful);
+          refresh(eventful, false, reuseRecentStatuses);
         }, retryIn);
       }
     };
     refresh();
     const timer = setInterval(() => refresh(false, true), PR_STATUS_REFRESH_INTERVAL_MS);
-    const stopResume = onResume(() => refresh(true));
+    const stopResume = onResume(() => refresh(true, false, true));
     const appState = AppState.addEventListener('change', (state) => {
       if (state === 'active') refresh(true);
     });

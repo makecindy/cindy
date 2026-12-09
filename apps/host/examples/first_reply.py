@@ -18,7 +18,6 @@ class Unverified(Exception):
 
 
 def read_reply(stream, session_id, client_id):
-    # Host emits one JSON data line per SSE event.
     name = ""
     event = None
     confirmed = done = False
@@ -38,8 +37,6 @@ def read_reply(stream, session_id, client_id):
             name, event = "", None
             if e.get("type") == "error" and e.get("reason") == "chat_failed":
                 raise TaskFailed("Host refused the input")
-            # Before admission Host may send HTTP 500 with just a chat_failed frame.
-            # No other frame on an unsuccessful HTTP response proves a task outcome.
             if stream.status != 200 or e.get("sessionId") != session_id:
                 continue
             kind = e.get("type")
@@ -71,8 +68,6 @@ def read_reply(stream, session_id, client_id):
                     raise TaskFailed("task cancelled or failed")
                 if any(s not in (None, "completed") for s in statuses):
                     raise Unverified("unrecognized task completion status")
-                # Codex's completed turn carries the selected answer, even when
-                # a later unphased item or commentary also emitted final text.
                 answer = data.get("result", final_answer if final_answer is not None else answer)
                 if isinstance(answer, str):
                     answer = answer.strip()
@@ -136,6 +131,5 @@ if __name__ == "__main__":
         print(error, file=sys.stderr)
         sys.exit(2)
     except (ValueError, OSError, KeyError, TypeError, AttributeError, http.client.HTTPException) as error:
-        # Never echo arbitrary HTTP bodies, authorization headers or profile data.
         print(f"Could not verify the task ({type(error).__name__})", file=sys.stderr)
         sys.exit(2)

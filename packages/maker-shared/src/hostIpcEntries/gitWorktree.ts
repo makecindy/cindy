@@ -1,14 +1,5 @@
 import type { HostIpcEntry, HostIpcSchema } from '../hostIpcRegistry.js';
 
-/**
- * Git context and Worktree state reads.
- *
- * Every channel here is a read: the window needs the current HEAD, the session's resolved
- * working directory, Worktree metadata, restore state or branch sync counters, and none of them
- * changes user data. Writes (create/checkout/sync/restore/cleanup) stay on their desktop-only
- * channels until a later batch carries their guards.
- */
-
 const text = { type: 'string' } as const;
 const number = { type: 'number' } as const;
 const boolean = { type: 'boolean' } as const;
@@ -28,7 +19,7 @@ const head = object({
   branch: nullable(text),
   shortSha: nullable(text),
 });
-const prRef = object({
+export const hostSessionPrRef = object({
   id: text,
   sessionId: text,
   firstSeenAt: number,
@@ -80,7 +71,50 @@ const branchSyncStatus = object({
   inProgressOp: optional(boolean),
 });
 
+const detectCwd = object({ cwd: absolutePath });
+const candidate = object({
+  path: text,
+  name: text,
+  branch: optional(text),
+  managed: boolean,
+  category: choice('safe', 'caution', 'protected'),
+  sizeBytes: optional(number),
+  sizeApproximate: optional(boolean),
+  dirtyFiles: number,
+  unpushedCommits: number,
+  merged: boolean,
+  hasKeepSentinel: boolean,
+  failedRecycle: boolean,
+  idleDays: number,
+  protectedReason: optional(choice('running-session', 'active-session', 'keep-sentinel', 'locked', 'check-unavailable')),
+});
+const removalPreview = object({
+  hasWorktree: boolean,
+  dirty: boolean,
+  state: optional(choice('clean', 'dirty', 'git-operation', 'timed-out', 'check-failed')),
+  orphanRebaseHead: optional(boolean),
+  unmerged: optional(boolean),
+});
+const clutterSummary = object({
+  localBranchCount: number,
+  cindyBranchCount: number,
+  worktreeCount: number,
+  idleWorktreeCount: number,
+  activeWorktreeCount: number,
+  failedCleanupCount: number,
+  protectedWorktreePaths: array(text),
+  estimatedIdleBytes: optional(number),
+  tier: choice('healthy', 'suggest', 'urgent'),
+});
 const read = { contractVersion: 1, audience: ['local'], access: 'read', sender: 'trusted-app-renderer' } as const;
+const write = { ...read, access: 'write' } as const;
+const yes = { type: 'boolean', literal: true } as const;
+const no = { type: 'boolean', literal: false } as const;
+const precreatedLocator = { type: 'oneOf', variants: [
+  object({ sessionId: bounded(256), path: bounded(4096) }),
+  object({ sessionId: bounded(256), recoveryKey: bounded(256) }),
+] } as const satisfies HostIpcSchema;
+const discardResult = object({ discarded: yes, branchDeleted: optional(boolean) });
 
 export const GIT_WORKTREE_IPC: readonly HostIpcEntry[] = [
   { ...read, channel: 'git-context:find-linked-worktree', params: [object({ sessionId })],
@@ -97,13 +131,93 @@ export const GIT_WORKTREE_IPC: readonly HostIpcEntry[] = [
     head: nullable(head),
     source: nullable(choice('telemetry', 'worktree', 'workingDir', 'remote')),
   }) },
-  { ...read, channel: 'git-context:pr-refs:list', params: [sessionId], result: array(prRef) },
-  { ...read, channel: 'git-context:pr-refs:list-all', params: [], result: nullable(array(prRef)) },
+  { ...read, channel: 'git-context:pr-refs:list', params: [sessionId], result: array(hostSessionPrRef) },
+  { ...read, channel: 'git-context:pr-refs:list-all', params: [], result: nullable(array(hostSessionPrRef)) },
   { ...read, channel: 'worktree:branch-sync-status', params: [object({
     baseRepo: absolutePath,
     branch: bounded(1024),
     strategy: optional(choice('ff-only', 'rebase')),
   })], result: branchSyncStatus },
+  { ...read, channel: 'worktree:cleanup-candidates', params: [object({ baseRepo: absolutePath })], result: object({
+    baseRepo: text,
+    items: array(candidate),
+    totalIdleBytes: number,
+    safeReclaimableBytes: number,
+    isMacOs: boolean,
+  }) },
+  { ...read, channel: 'worktree:detect-cwd', params: [detectCwd], result: object({
+    isGitRepo: boolean,
+    isInsideWorktree: boolean,
+    gitInstalled: boolean,
+    currentBranch: optional(text),
+    repoRoot: optional(text),
+    supportsRecoveryKeyDiscard: optional(boolean),
+    supportsCheckout: optional(boolean),
+  }) },
   { ...read, channel: 'worktree:get-for-session', params: [sessionId], result: nullable(worktreeMeta) },
   { ...read, channel: 'worktree:list-all', params: [], result: array(worktreeMeta) },
+  { ...read, channel: 'worktree:list-branches', params: [object({ baseRepo: absolutePath })], result: object({
+    branches: array(text),
+    current: text,
+    remoteDefaultBranch: optional(text),
+  }) },
+  { ...read, channel: 'worktree:provisioning:list', params: [], result: array(object({
+    sessionId: text,
+    status: choice('provisioning', 'failed'),
+    stage: optional(choice('queued', 'creating')),
+    name: optional(text),
+    startedAt: number,
+    progress: optional(object({
+      phase: choice('cloning', 'checkout', 'refreshing'),
+      percent: optional(number),
+      filesDone: optional(number),
+      filesTotal: optional(number),
+      bytesText: optional(text),
+    })),
+    error: optional(text),
+    interruptedOnRestart: optional(boolean),
+  })) },
+  { ...read, channel: 'worktree:removal-preview', params: [sessionId], result: removalPreview },
+  { ...read, access: 'write', timeoutMs: 300_000, awaitsAcceptedWork: true, channel: 'worktree:restore-for-session', params: [sessionId], result: object({
+    ok: boolean, snapshotApplied: optional(boolean), reason: optional(choice('gone', 'no-worktree', 'git-error')),
+  }) },
+  { ...read, channel: 'worktree:restore-status', params: [sessionId], result: {
+    type: 'oneOf', variants: [
+      object({ state: choice('no-worktree') }),
+      object({ state: choice('present'), worktreePath: absolutePath, hasSnapshot: optional(boolean) }),
+      object({ state: choice('restorable'), worktreePath: absolutePath, hasSnapshot: boolean }),
+      object({ state: choice('gone'), worktreePath: absolutePath }),
+    ],
+  } },
+  { ...read, channel: 'worktree:storage-overview', params: [], result: object({
+    repos: array(object({
+      baseRepo: text, name: text, idleCount: number, safeCount: number, activeCount: number,
+      totalIdleBytes: number, safeReclaimableBytes: number, safePaths: array(text),
+    })),
+    totalIdleBytes: number,
+    safeReclaimableBytes: number,
+    unavailableCount: optional(number),
+    isMacOs: boolean,
+  }) },
+  { ...read, channel: 'worktree:suggest-name', params: [object({ baseRepo: absolutePath })], result: object({ name: text }) },
+  { ...read, channel: 'worktree:workspace-clutter-summary', params: [object({ baseRepo: absolutePath })], result: clutterSummary },
+];
+
+const createdWorktreeMeta = object({ ...worktreeMeta.properties, multiboxWarnings: optional(array(text)) });
+
+export const WORKTREE_LIFECYCLE_IPC: readonly HostIpcEntry[] = [
+  { ...write, channel: 'worktree:cancel-precreated', params: [precreatedLocator], result: discardResult },
+  { ...write, timeoutMs: 300_000, channel: 'worktree:create', params: [object({
+    sessionId: bounded(256), baseRepo: absolutePath,
+    name: { type: 'string', maxLength: 20 }, sourceBranch: bounded(1024),
+    recoveryKey: optional(bounded(256)), ephemeral: optional(boolean),
+  })], result: { type: 'oneOf', variants: [
+    object({ ok: yes, meta: createdWorktreeMeta, temporaryLocation: optional(yes) }),
+    object({ ok: no, error: object({
+      kind: choice('permission-denied', 'git-crypt-locked', 'dubious-ownership', 'lfs-error',
+        'not-a-git-repo', 'git-not-installed', 'unknown'),
+      message: text, hint: optional(text),
+    }), recoverable: optional(yes), meta: optional(createdWorktreeMeta) }),
+  ] } },
+  { ...write, channel: 'worktree:discard-precreated', params: [precreatedLocator], result: discardResult },
 ];

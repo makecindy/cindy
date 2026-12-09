@@ -65,9 +65,6 @@ function fixture() {
     listen: () => () => {},
     close: async () => {},
   } as unknown as AppConnection;
-  // Await the matching SDK response instead of polling/scanning all prior messages.
-  // The 256-context boundary must exercise real Host/SDK calls without accumulating
-  // hundreds of Windows timer ticks and quadratic deep-equality comparisons.
   const responses = new Map<number, (message: JSONRPCMessage) => void>();
   const connect = AppBridge.prototype.connect;
   vi.spyOn(AppBridge.prototype, 'connect').mockImplementation(function (
@@ -83,7 +80,6 @@ function fixture() {
     };
     return connect.call(this, transport);
   });
-  // Context budgeting does not exercise the separate teardown handshake.
   vi.spyOn(AppBridge.prototype, 'teardownResource').mockResolvedValue({});
   const readCard = vi.fn(async (sessionId: string, clientId: string) => {
     if (!visible) throw new Error('MCP_APP_CARD_UNAVAILABLE');

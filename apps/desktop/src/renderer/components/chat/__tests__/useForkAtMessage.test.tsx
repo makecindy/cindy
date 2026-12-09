@@ -29,8 +29,6 @@ vi.mock('@/lib/sessionService', () => ({
   getForkCapabilities: vi.fn(async () => ({})),
   requestFork: vi.fn(),
 }));
-// The introduction owns confirmation/navigation, not the model catalog. The
-// production picker is exercised by chat-fork's real-component UI fixture.
 vi.mock('../ForkTargetPicker', () => ({ ForkTargetPicker: () => null }));
 
 vi.mock('@/lib/composerDraftStore', () => ({

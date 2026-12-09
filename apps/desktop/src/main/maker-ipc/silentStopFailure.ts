@@ -15,18 +15,15 @@ const FAILURE_DETAILS: Record<SilentStopFailureCause, string> = {
   'dispatch-error': '派发自动续跑请求时发生错误。',
 };
 
-/** Bounded host facts only: never claim why the upstream response was empty. */
 export function buildSilentStopFailure(cause: SilentStopFailureCause) {
   return {
     message: `检测到空响应，自动续跑已暂停。${FAILURE_DETAILS[cause]}\nsilentStopFailureCause=${cause}`,
     isTerminal: true as const,
-    // Existing clients and Continue actions depend on this stable reason.
     reason: 'silent-stop-exhausted' as const,
     silentStopFailureCause: cause,
   };
 }
 
-/** Persist and broadcast the same diagnostic, including when persistence fails. */
 export async function surfaceSilentStopFailureWithPorts(
   sessionId: string,
   cause: SilentStopFailureCause,

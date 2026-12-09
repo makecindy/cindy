@@ -1,9 +1,5 @@
 const { withAppBuildGradle } = require('@expo/config-plugins');
 
-// expo-build-properties enables R8, but Expo's Android template still selects
-// proguard-android.txt, which contains -dontoptimize. Apply the optimizing defaults
-// during prebuild so every region and build entry point gets the same rules,
-// including clean prebuilds that replace the generated Android project.
 function enableDefaultProguardOptimizations(source) {
   const defaultFile = /getDefaultProguardFile\(\s*(['"])proguard-android(?:-optimize)?\.txt\1\s*\)/g;
   if (!defaultFile.test(source)) {

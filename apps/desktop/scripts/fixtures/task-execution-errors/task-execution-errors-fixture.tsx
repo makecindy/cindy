@@ -3,7 +3,7 @@ import { ErrorMessageCard } from '../../../src/renderer/components/chat/ErrorMes
 import { ErrorBanner } from '../../../src/renderer/components/chat/ErrorBanner';
 import { UnreadFailedScheduleBanner } from '../../../src/renderer/components/chat/UnreadFailedScheduleBanner';
 import { SubagentErrorNotice } from '../../../src/renderer/features/right-sidebar/plugins/subagents/SubagentChrome';
-import { mountPage } from '../../ui-page/harness';
+import { mountPage, subscription } from '../../ui-page/harness';
 
 const error = 'queued heartbeat Codex thread provider identity does not match the current session route; api_key=private-fixture-value';
 const resumeError = 'LAZY_CREATE_FAILED: [REMOTE_AGENT_INVALID] this conversation cannot be resumed on this computer';
@@ -20,7 +20,12 @@ function Fixture({ kind }: { kind: string }) {
   const embedded = kind === 'embedded-schedule';
   return (
     <div className="p-4" data-diagnosis-count={count} data-retry-count={retryCount} data-choose-count={chooseCount}>
-      {kind.startsWith('review-') ? (
+      {kind === 'unsent-recovery' || kind === 'started-recovery' ? (
+        <ErrorBanner error="[REHYDRATE_FAILED] Could not complete the project operation."
+          agentKind="codex" inputNotDispatched={kind === 'unsent-recovery'} retryText="Original queued message"
+          getRecoveryClientId={() => 'original-client'}
+          onRetry={(_text, clientId) => { if (clientId === 'original-client') setRetryCount(value => value + 1); }} />
+      ) : kind.startsWith('review-') ? (
         kind === 'review-remote-narrow'
           ? <ErrorBanner error={reviewError} deviceLinkDeviceId="mock-execution-computer" />
           : kind === 'review-history-narrow'
@@ -63,4 +68,18 @@ function Fixture({ kind }: { kind: string }) {
   );
 }
 
-void mountPage({ route: '/tasks/fixture', render: (ctx) => <Fixture kind={ctx.case} /> });
+void mountPage({
+  route: '/tasks/fixture',
+  host: {
+    maker: {
+      codexRuntimeRouteGet: async () => ({ authInjection: 'env-key' }),
+      onCodexRuntimeRouteChanged: subscription('codexRuntimeRouteChanged'),
+      auth: {
+        getState: async () => ({ authenticated: false }),
+        onStateChanged: subscription('authStateChanged'),
+        onLoginProgress: subscription('loginProgress'),
+      },
+    },
+  },
+  render: (ctx) => <Fixture kind={ctx.case} />,
+});

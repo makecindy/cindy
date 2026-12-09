@@ -122,8 +122,6 @@ describe('RolePillDropdown worker on another computer', () => {
   });
 });
 
-// Guard: actual remote session origin + execution-device projection must prevent local
-// project reads/badges. Existing device-name tests did not install a projectLabel endpoint.
 describe('Worker project badge device boundary', () => {
   afterEach(() => {
     cleanup();
@@ -170,9 +168,6 @@ describe('Worker project badge device boundary', () => {
     },
   );
 
-  // PR #11591 review：插件引擎 Worker 跑在 Lead 所在电脑。生产入口 WorkerListToolbar(经 OrcaWorkerPanel)；
-  // 缺口：控制端以前会取本机图标，详情也未显示引擎名。最小输入是同一引擎在本机与 Lead
-  // 目录中的图标和名称不同。unit/jsdom，用真实工具栏验证图标和详情。
   it('uses the engine icon and name from the Lead computer under Device Link', async () => {
     const REMOTE_ICON = 'data:image/png;base64,UkVNT1RF';
     const engines = (name: string, iconDataUrl: string) => [{

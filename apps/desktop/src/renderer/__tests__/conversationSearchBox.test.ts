@@ -166,7 +166,6 @@ const projectNodeSource = readFileSync(
   resolve(__dirname, '..', 'features', 'cc-agent', 'sidebar', 'sections', 'ProjectNode.tsx'),
   'utf8',
 );
-// Review P1, unit: the actual expanded provider and source control share filter state.
 it('carries a selected plugin instance into the expanded search', async () => {
   vi.mocked(searchConversations).mockResolvedValue({
     query: 'needle', results: [], vectorUsed: false, vectorSkipReason: null, poolCapped: false,
@@ -231,7 +230,6 @@ const projects: ProjectNodeData[] = [
 const navigate = vi.fn() as unknown as NavigateFunction;
 const hiddenProjectKeys = new Set<string>();
 
-// Review P1, unit: the rail popover forwards the task source to the actual search entry.
 it('carries the sidebar task source into a collapsed search request', async () => {
   vi.mocked(searchConversations).mockResolvedValue({
     query: 'needle', results: [], vectorUsed: false, vectorSkipReason: null, poolCapped: false,
@@ -248,8 +246,6 @@ it('carries the sidebar task source into a collapsed search request', async () =
   ), { timeout: SEARCH_WAIT_TIMEOUT_MS });
 });
 
-// Unit: a remote project pin and a separate task pin on the same device must both
-// reach the search service before ranking. Existing project tests exercise only one range.
 it('combines project and task pins, then restores the global scope with the same query', async () => {
   const settings = {
     loadSnapshot: () => ({
@@ -331,8 +327,6 @@ function pinnedProjectsOption(): HTMLButtonElement {
   }) as HTMLButtonElement;
 }
 
-// Unit: collapsing the whole sidebar leaves its provider mounted. While it is
-// hidden it must not send a second-stage request or subscribe to pin updates.
 it('stops the hidden expanded search before the next query stage', async () => {
   vi.useFakeTimers();
   const request = vi.mocked(searchConversations);
@@ -353,8 +347,6 @@ it('stops the hidden expanded search before the next query stage', async () => {
   expect(request).toHaveBeenCalledTimes(1);
 });
 
-// Unit: change the real popover's selection and check the request/search rows;
-// the old state combined project IDs with the pin origins for the same query.
 it('switches between project results and the whole pin scope, then clears without reviving projects', async () => {
   vi.useFakeTimers();
   Object.defineProperty(window.electronAPI, 'sidebarSettings', { value: {
@@ -425,8 +417,6 @@ it('switches between project results and the whole pin scope, then clears withou
   expect(screen.getByText('global-task')).toBeTruthy();
 });
 
-// Unit: alongside the rail, the expanded provider must not consume a group-menu
-// request or restore its pre-lock scope when the sidebar switches back.
 it('keeps the task-group lock exclusive when changing sidebar presentation', async () => {
   vi.useFakeTimers();
   setSearchDraft('needle');
@@ -491,7 +481,6 @@ describe('ConversationSearchBox live search', () => {
 
 
   it('opens with a locked project filter and searches only that project at runtime', async () => {
-    // A project-menu request replaces the active pinned scope, including its chip and query origins.
     setSearchProjectScope('pinned');
     vi.mocked(searchConversations).mockResolvedValue({
       query: 'needle',
@@ -721,9 +710,6 @@ describe('ConversationSearchBox live search', () => {
     await waitFor(() => expect(allProjectsOption().disabled).toBe(false));
   });
 
-  // 搜索结果行是「列表之外」的第二个标题出口:本 PR 早前只投影了侧边栏 / 会话头 / tab,
-  // 结果行仍渲染原始 title,于是列表写「未命名任务」、搜索结果写 "New Maker"。
-  // 匹配串(main 算下标)与渲染串(这里)必须是同一个 conversationSearchTitle 的结果。
   it('未起名会话在结果行里显示兜底文案,并把 unnamedLabel 带进请求', async () => {
     vi.mocked(searchConversations).mockResolvedValue({
       query: 'needle',
@@ -731,7 +717,6 @@ describe('ConversationSearchBox live search', () => {
         {
           session: {
             id: 'session-draft',
-            // main 返回的 summary 仍是**原始存储值**(投影只发生在渲染这一刻)。
             title: 'New Maker',
             workingDir: '/repo-a',
             workspaceKind: 'project',
@@ -769,7 +754,6 @@ describe('ConversationSearchBox live search', () => {
       );
     }, { timeout: SEARCH_WAIT_TIMEOUT_MS });
 
-    // mock 的 t 对未识别 key 原样返回 key,所以兜底文案就是这个 key 串。
     await waitFor(() => {
       expect(screen.getAllByText('ccAgent.common.unnamedSession').length).toBeGreaterThan(0);
     }, { timeout: SEARCH_WAIT_TIMEOUT_MS });
@@ -1026,9 +1010,6 @@ describe('ConversationSearchBox live search', () => {
   });
 });
 
-// Explicit search opens the exact ordinary task regardless of companion role;
-// clicking the title card opens the latest messages, while clicking a content hit
-// keeps the selected message anchor even without a loaded roster. Unit tier.
 it.each(['canonical', 'history', 'channel'] as const)('opens %s companion search results without the loaded roster', async role => {
   const hit = { messageId: 'message', messageClientId: 'client', role: 'assistant' as const,
     createdAt: '2026-10-20T00:00:00Z', snippet: null, preview: 'needle reply', score: 1, ftsRank: 1, vectorRank: null };
@@ -1059,9 +1040,6 @@ it.each(['canonical', 'history', 'channel'] as const)('opens %s companion search
   ));
 });
 
-// Title card clicks open the task at its latest chat (clearing saved scroll restore
-// and requesting follow-latest for already-mounted views), whereas nested hit rows
-// jump to that exact matched message without touching follow-latest. Unit tier.
 it('opens latest chat when clicking the title card and jumps to a matched message only on hit rows', async () => {
   const sessionId = 'carplay-title-jump';
   const hitA = {

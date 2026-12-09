@@ -41,8 +41,6 @@ vi.mock('@/device-link/remoteResourceCache', () => ({ markRemoteResourceRead: h.
 vi.mock('@/device-link/focusedTopicSubscription', () => ({ startFocusedTopicSubscription: () => () => {} }));
 vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: h.store }));
 import { useRemoteResourceSession } from '@/session/useRemoteResourceSession';
-// Evaluate the real screen's hook argument so this regression also catches a
-// missing recovery fence at the call site, rather than testing a copied gate.
 const screen = ts.createSourceFile('screen.tsx', readFileSync(
   resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8',
 ), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -76,16 +74,12 @@ function Probe({ canMarkRead }: { canMarkRead: boolean }) {
 async function render(canMarkRead = false) {
   if (!root) { container = document.createElement('div'); root = createRoot(container); }
   await act(async () => root!.render(createElement(Probe, { canMarkRead })));
-  // A viewport receipt is separate from loading/entering the chat.
   result.markReadThrough(200);
 }
 beforeEach(() => { vi.clearAllMocks(); h.link.openLink.mockResolvedValue(undefined); h.openSearch = ''; h.resourceHistorySessionId = ''; h.resourceThreadRootSessionId = ''; h.resourceThreadRootClientId = ''; h.auth.accountGeneration = 1; h.metadataVerified = true; h.focused = true; h.language = "en"; h.resourceId = 'bot-1'; h.sessionId = 'task-1'; h.link.status = 'online'; h.link.connectionEpoch = 1; h.store.getSessionDeviceId.mockReturnValue(undefined); });
 afterEach(() => { act(() => root?.unmount()); root = undefined; vi.useRealTimers(); });
 
 describe('companion task visibility refresh', () => {
-  // The detail and history requests are independent: a newly rendered reply can
-  // be newer than the profile snapshot. Previously its receipt was capped at 200,
-  // leaving the roster's newer reply unread indefinitely (unit regression).
   it('acknowledges only the rendered reply, even when the profile snapshot lags behind it', async () => {
     h.get.mockResolvedValue({ links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'task-1' } }], display: { lastReplyAt: 200 } });
     container = document.createElement('div'); root = createRoot(container);
@@ -104,17 +98,15 @@ describe('companion task visibility refresh', () => {
     expect(h.markRead).toHaveBeenCalledWith('owner', 'mac', 'bot-1', 200);
   });
   it('keeps the gap reply unread until the snapshot after the exact subscription ACK is applied', async () => {
-    // Old history has rendered and the ordinary read ACK gate is open, but the
-    // resource already advertises a reply produced in the subscription gap.
     h.get.mockResolvedValue({ links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'task-1' } }], display: { lastReplyAt: 200 } });
     await render(screenReadGate(null, null));
     expect(h.markRead).not.toHaveBeenCalled();
     const ack = JSON.stringify(['mac', 'task-1', 1, 7]);
-    await render(screenReadGate(ack, null)); // ACK arrived; recovery read pending.
+    await render(screenReadGate(ack, null));
     expect(h.markRead).not.toHaveBeenCalled();
     await render(screenReadGate(ack, JSON.stringify(['mac', 'task-1', 1, 6])));
-    expect(h.markRead).not.toHaveBeenCalled(); // A prior ACK snapshot is insufficient.
-    await render(screenReadGate(ack, ack)); // Gap reply has now been applied.
+    expect(h.markRead).not.toHaveBeenCalled();
+    await render(screenReadGate(ack, ack));
     expect(h.markRead).toHaveBeenCalledExactlyOnceWith('owner', 'mac', 'bot-1', 200);
   });
   it.each(['resource', 'link', 'session', 'disconnect'])('preserves unread when opening fails at %s', async (stage) => {
@@ -125,8 +117,6 @@ describe('companion task visibility refresh', () => {
     expect(h.markRead).not.toHaveBeenCalled();
     expect(h.onCanonicalRedirect).not.toHaveBeenCalled();
   });
-  // Unit #15369: the real resolver must signal the stable resource before changing
-  // the route key. The old unread check alone missed this ordering.
   it('waits for the replacement task to enter instead of clearing unread on navigation', async () => {
     h.get.mockResolvedValue({ links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'task-2' } }], display: { lastReplyAt: 200 } });
     h.link.invoke.mockResolvedValue({ id: 'task-2', source: 'bot' });
@@ -136,7 +126,6 @@ describe('companion task visibility refresh', () => {
     expect(h.router.setParams).toHaveBeenCalledWith({ sessionId: 'task-2' });
     expect(h.markRead).not.toHaveBeenCalled();
   });
-  // Persisted notification identities must not reopen a task after an explicit access rejection (unit).
   it.each([Object.assign(new Error('gone'), { code: 'NOT_FOUND' }), new Error('[NOT_FOUND] resource missing'),
     Object.assign(new Error('revoked'), { code: 'ACCESS_REVOKED' }), new Error('[PERMISSION_DENIED] resource revoked')])('leaves the cached task when the host rejects the resource', async (error) => {
     h.get.mockRejectedValue(error);
@@ -146,7 +135,6 @@ describe('companion task visibility refresh', () => {
     } });
     expect(h.forget).toHaveBeenCalledWith('owner', 'bot-1');
   });
-  // Unit: an actor change can return NOT_FOUND while the phone is still awaiting its own delete.
   it('keeps the deletion settings mounted until the Host responds', async () => {
     h.get.mockResolvedValue({ links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'task-1' } }], display: { title: 'Test buddy' } });
     await render();
@@ -212,7 +200,7 @@ it('shows the clicked identity immediately but waits for resource and session va
   expect(result.ready).toBe(true);
   expect(h.markRead).toHaveBeenCalledExactlyOnceWith('owner', 'mac', 'bot-1', 200);
   expect(h.get).toHaveBeenCalledTimes(1);
-  expect(h.link.invoke).not.toHaveBeenCalled(); // Session metadata is the screen's existing read.
+  expect(h.link.invoke).not.toHaveBeenCalled();
 });
 it('does not refetch the profile when history becomes readable', async () => {
   h.get.mockResolvedValue({ links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'task-1' } }], display: { title: 'Teammate', lastReplyAt: 12 } });
@@ -336,7 +324,6 @@ it.each(['failed', 'identity'])('keeps %s invitation history visible without ena
   expect(result.ready).toBe(false);
   expect(h.markRead).not.toHaveBeenCalled();
 
-  // The same invitation still redirects on ordinary entry.
   h.openSearch = '';
   h.resourceHistorySessionId = '';
   await render(true);
@@ -387,7 +374,6 @@ it('keeps local editing and durable queuing available offline, and reopens only 
   await render();
   expect(h.link.openLink).toHaveBeenCalledExactlyOnceWith('mac');
   expect(result.ready).toBe(true); expect(container.textContent).toBe('Recovered teammate');
-  // No mutation or automatic read receipt merely for opening and reconnecting.
   expect(h.link.invoke).not.toHaveBeenCalled(); expect(h.markRead).not.toHaveBeenCalled();
 });
 
@@ -427,8 +413,6 @@ it.each(['/context', '/learn keep this', '/help', 'keep this message'])('preserv
   }
 });
 
-// A search hit in an old thread must not silently jump to today's main chat.
-// Real hook entry; existing cases only covered following the canonical link. Unit tier.
 it.each([true, false])('keeps a searched historical transcript read-only after verifying ownership (%s)', async owned => {
   h.resourceHistorySessionId = 'task-1';
   h.get.mockResolvedValue({ display: { title: 'Melody' }, links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'current-chat' } }] });
@@ -441,8 +425,6 @@ it.each([true, false])('keeps a searched historical transcript read-only after v
   expect(h.markRead).not.toHaveBeenCalled();
 });
 
-// Mobile topics: the canonical redirect must not steal a reply; a forged root must
-// never unlock sending. Existing transcript tests did not cover writable hidden lanes (unit).
 it.each([true, false])('verifies the exact private-topic binding before enabling replies (%s)', async (matches) => {
   h.sessionId = 'topic-1'; h.resourceThreadRootSessionId = 'task-1'; h.resourceThreadRootClientId = 'root-1';
   h.get.mockResolvedValue({ links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'task-1' } }], display: { lastReplyAt: 200 } });
@@ -463,9 +445,6 @@ it.each([true, false])('verifies the exact private-topic binding before enabling
   expect(result.ready).toBe(false);
 });
 
-// The computer keeps one read position per conversation for every device: the phone reports what
-// it showed, a failed report is retried by the next read of the same reply, and a topic reports on
-// its own position without touching the main chat's.
 describe('reporting reads to the computer', () => {
   const readRequest = (input: Record<string, unknown>) => [expect.anything(), { deviceId: 'mac', deviceName: 'My Mac' },
     { collectionId: 'teammates', actionId: 'read', resourceRef: { collectionId: 'teammates', kind: 'bot', id: 'bot-1' }, input }, 'en'];
@@ -476,10 +455,10 @@ describe('reporting reads to the computer', () => {
     await act(async () => root!.render(createElement(Probe, { canMarkRead: true })));
     await act(async () => result.markReadThrough(200));
     expect(h.reportRead).toHaveBeenLastCalledWith(...readRequest({ at: 200 }));
-    await act(async () => result.markReadThrough(200)); // the failed report is sent again
+    await act(async () => result.markReadThrough(200));
     expect(h.reportRead).toHaveBeenCalledTimes(2);
-    await act(async () => result.markReadThrough(200)); // acknowledged: not again
-    await act(async () => result.markReadThrough(50)); // not past what the computer has
+    await act(async () => result.markReadThrough(200));
+    await act(async () => result.markReadThrough(50));
     expect(h.reportRead).toHaveBeenCalledTimes(2);
     h.get.mockResolvedValue({ links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'task-1' } }], display: { lastReplyAt: 300 } });
     h.reportRead.mockClear();
@@ -498,7 +477,6 @@ describe('reporting reads to the computer', () => {
     container = document.createElement('div'); root = createRoot(container);
     await act(async () => root!.render(createElement(Probe, { canMarkRead: true })));
     await act(async () => result.markReadThrough(250));
-    // Older than the main chat's position, yet the topic still reports its own.
     expect(h.reportRead).toHaveBeenLastCalledWith(...readRequest({ at: 250, threadSessionId: 'topic-1' }));
     expect(h.markRead).not.toHaveBeenCalled();
   });

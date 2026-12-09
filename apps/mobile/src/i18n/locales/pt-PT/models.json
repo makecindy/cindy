@@ -1,5 +1,8 @@
 {
   "picker": {
+    "windowUnverified": "Janela de contexto por verificar",
+    "nativePermissions": "Aplicação local · Acesso total",
+    "clientPermissions": "Aplicação local · Apenas ferramentas da aplicação",
     "adjust": "Ajustar",
     "chooseToAdjust": "Escolha o modelo a ajustar",
     "useModel": "Usar modelo",
@@ -157,7 +160,7 @@
     "subTabAll": "Todos"
   },
   "modelGroups": {
-    "title": "Grupos de modelos",
+    "title": "Modelos inteligentes",
     "routing": "Roteamento inteligente",
     "sourceCount_one": "{{count}} fonte",
     "sourceCount_many": "{{count}} fontes",
@@ -217,13 +220,13 @@
       "managedBy": "Gerido por «{{name}}»",
       "detach": "Desassociar",
       "detached": "Desassociado do roteamento inteligente. O modelo atual mantém-se.",
-      "autoTab": "Auto",
+      "autoTab": "Modelos inteligentes",
       "routeDefault": "Padrão da rota",
       "followRoute": "Seguir a rota",
       "taskEffortHint": "Apenas esta tarefa",
       "draftEffortHint": "Apenas esta tarefa",
       "allRoutes": "Todos",
-      "customRoutes": "Rotas personalizadas"
+      "customRoutes": "Modelos inteligentes"
     },
     "anotherDevice": "Outro computador",
     "sourceRouteTitle_one": "{{name}} · Rota inteligente ({{count}} fonte)",

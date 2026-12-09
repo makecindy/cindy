@@ -1,7 +1,3 @@
-/**
- * 私聊话题在主对话里的入口行（docs/product-rules/cindy-bots-runtime.md「私聊话题」），
- * 与群聊话题入口同一外观。单独成文件：消息气泡引用它，不能顺带引入话题面板（面板内嵌任务视图）。
- */
 import { ChevronRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
@@ -15,13 +11,8 @@ import { BotAvatar } from './BotAvatar';
 const groupKey = (name: string) => `bots.groupChat.server.${name}`;
 const FOCUS = 'outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]';
 
-/**
- * One line under a root message, flush with its bubble: the companion, how many messages the topic
- * has and when the last one came — or a dot while a companion reply there is still unread.
- */
 export function BotDmThreadPreview({ thread, bot, unread, onOpen, align = 'left' }: {
   thread: BotDmThreadSummary;
-  /** Flush with the bubble: the companion's on the left, the owner's own on the right. */
   align?: 'left' | 'right';
   bot: Pick<BotChatIdentity, 'name' | 'avatar' | 'avatarColor'>;
   unread: boolean;
@@ -42,7 +33,6 @@ export function BotDmThreadPreview({ thread, bot, unread, onOpen, align = 'left'
       <span className="shrink-0 font-medium text-[var(--text-primary)] underline-offset-[3px] group-hover/thread:underline">
         {t(groupKey('replyCount'), { count })}
       </span>
-      {/* Unread replaces the last-reply time: a dot in the unread color, the words stay neutral. */}
       {unread ? (
         <span className="flex min-w-0 items-center gap-1.5 text-12 font-medium text-[var(--text-primary)]" data-dm-thread-unread="">
           <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-[var(--bot-unread-bg)]" />

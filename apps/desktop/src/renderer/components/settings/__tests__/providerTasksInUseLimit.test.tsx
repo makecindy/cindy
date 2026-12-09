@@ -29,10 +29,6 @@ function Harness() {
 }
 
 describe('provider tasks in use — capped cache', () => {
-  // Real capped active bucket -> production task hook -> pill/dialog.
-  // 999/1000 rows with only one matching provider prevent using the filtered count;
-  // the English resource verifies the exact singular/plural lower-bound wording.
-  // Starting state exercises the same running projection as the sidebar. Unit tier.
   it('marks lower bounds only when the raw active cache is full, leaving running counts exact', async () => {
     const i18n = createInstance();
     await i18n.init({ lng: 'en', resources: { en: { translation: en } } });

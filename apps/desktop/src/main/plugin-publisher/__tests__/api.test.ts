@@ -149,7 +149,6 @@ describe('PluginPublisherApi', () => {
     for (let index = 0; index <= UNKNOWN_FAILURE_CODE_REPORT_LIMIT; index += 1) {
       reporter.report(`FUTURE_CODE_${index}`);
     }
-    // An eviction policy would report the 65th code and could keep warning forever.
     reporter.report('FUTURE_CODE_0');
 
     expect(onUnknownFailureCode).toHaveBeenCalledTimes(UNKNOWN_FAILURE_CODE_REPORT_LIMIT);

@@ -1,15 +1,28 @@
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import { ChevronRight } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import type { MobileUsageWidgetSnapshot as Snapshot } from '@cindy/maker-shared/device-link-contract';
+import { buildAllComputersUsageView, type AllComputersUsageView } from './allComputersUsage';
 import { UsageQuotaColumns } from './UsageQuotaColumns';
 import { CountUp, useOpeningMotion } from './usageOpeningMotion';
 import { Text } from '@/components/AppText';
 import { useAuth } from '@/auth/AuthContext';
-import { automaticUsageState, readUsageWidgetStore, subscribeUsageWidgetStore } from './usageWidgetSync';
+import {
+  automaticUsageState,
+  readUsageWidgetStore,
+  subscribeUsageWidgetStore,
+  usageWidgetStoreForAccount,
+  type UsageWidgetStore,
+} from './usageWidgetSync';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, iconSize, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
+
+export function useUsageWidgetStore(): UsageWidgetStore | null {
+  const { user, isAuthenticated } = useAuth();
+  const store = useSyncExternalStore(subscribeUsageWidgetStore, readUsageWidgetStore, () => null);
+  return usageWidgetStoreForAccount(store, isAuthenticated ? user?.id : undefined);
+}
 
 export function useAutomaticUsage() {
   const { user, isAuthenticated } = useAuth();
@@ -17,23 +30,40 @@ export function useAutomaticUsage() {
   return automaticUsageState(store, isAuthenticated ? user?.id : undefined);
 }
 
-/** Like the widgets: readings an hour old are shown as old, whatever the computer last reported. */
 const STALE_AFTER_MS = 3_600_000;
-function useStaleNotice(snapshot: Snapshot | null) {
-  const { t, i18n } = useTranslation();
-  const [now, setNow] = useState(Date.now);
+function formatStaleNotice(
+  snapshot: Snapshot | null,
+  now: number,
+  fallback: (updatedMs: number) => string,
+): string | null {
   const updated = snapshot ? snapshot.updatedAtMs ?? snapshot.generatedAtMs : null;
-  useEffect(() => {
-    if (updated == null) return;
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 60_000);
-    return () => clearInterval(timer);
-  }, [updated]);
   if (!snapshot || updated == null || now - updated < STALE_AFTER_MS) return null;
   const hours = Math.floor((now - updated) / 3_600_000);
   const template = hours < 24 ? snapshot.strings.updatedHours : snapshot.strings.updatedDays;
   return template?.replace('{{n}}', String(hours < 24 ? hours : Math.floor(hours / 24)))
-    ?? t('session.menu.usage.lastUpdated', { time: new Date(updated).toLocaleString(i18n.language) });
+    ?? fallback(updated);
+}
+
+function useStaleClock(active: boolean) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!active) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(timer);
+  }, [active]);
+  return now;
+}
+
+function useStaleNotice(snapshot: Snapshot | null) {
+  const { t, i18n } = useTranslation();
+  const updated = snapshot ? snapshot.updatedAtMs ?? snapshot.generatedAtMs : null;
+  const now = useStaleClock(updated != null);
+  return formatStaleNotice(
+    snapshot,
+    now,
+    updatedMs => t('session.menu.usage.lastUpdated', { time: new Date(updatedMs).toLocaleString(i18n.language) }),
+  );
 }
 
 function usageDayLabel(snapshot: Snapshot, today: string) {
@@ -51,8 +81,6 @@ function compact(value: number, locale: string) {
     : value.toLocaleString(locale);
 }
 
-// Match the widget: accept model buckets only when the complete period has the
-// expected layout. Earlier desktops expose three harness buckets instead.
 function chartBuckets(usage: Snapshot['usage'], colors: ThemeColors, other: string, pluginEngine: string) {
   const models = usage.models;
   if (models?.length && usage.daily.every(day =>
@@ -71,10 +99,6 @@ function chartBuckets(usage: Snapshot['usage'], colors: ThemeColors, other: stri
   }));
 }
 
-/**
- * The one grouping behind both the bars and the share list, in stacking order. With more
- * than four non-empty buckets, the three largest models stay and everything else is "Other".
- */
 function usageSeries(usage: Snapshot['usage'], colors: ThemeColors, other: string, pluginEngine: string) {
   const buckets = chartBuckets(usage, colors, other, pluginEngine).map(bucket => ({ ...bucket,
     tokens: usage.daily.reduce((total, day) => total + bucket.value(day), 0) })).filter(bucket => bucket.tokens > 0);
@@ -123,7 +147,6 @@ export function DrawerUsage({ onOpen }: { onOpen(): void }) {
   const preview = accounts.slice(0, 4);
   const day = snapshot?.usage.daily.at(-1);
   const staleNotice = useStaleNotice(snapshot);
-  // The drawer mounts this card each time it opens, so every opening plays once.
   const opening = useOpeningMotion();
   return <Pressable accessibilityRole="button" onPress={onOpen} testID="home.chromeDrawer.usage"
     style={({ pressed }) => [s.drawer, pressed && { backgroundColor: colors.surfaceChip }]}>
@@ -154,48 +177,54 @@ export function DrawerUsage({ onOpen }: { onOpen(): void }) {
   </Pressable>;
 }
 
-export function UsageDashboard({ snapshot, name }: { snapshot: Snapshot; name?: string }) {
+function UsageTokenCard({ snapshot, name }: { snapshot: Snapshot; name?: string }) {
   const { t, i18n } = useTranslation();
   const { colors } = useTheme();
   const s = useThemedStyles(styles);
-  const { user } = useAuth();
-  const { sources, usage, strings } = snapshot;
+  const { usage, strings } = snapshot;
   const day = usage.daily.at(-1);
   const money = (amount: number) => snapshot.moneySymbol + amount.toLocaleString(i18n.language, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const grouped = usageSeries(usage, colors, t('devices.usageOther'), t('models.pluginEngines.genericName'));
-  // Largest first; a merged "Other" always closes the list.
   const series = [...grouped].sort((a, b) => (a.index < 0 ? 1 : b.index < 0 ? -1 : b.tokens - a.tokens));
+  const periodTotal = usage.daily.reduce((total, item) => total + sum(item.tokens), 0);
+  return <View style={s.card}>
+    <View style={s.between}><Text style={s.section}>{usageDayLabel(snapshot, t('session.menu.usage.today'))}</Text>
+      <TokenScope scope={usage.scope} name={name} /></View>
+    {day ? <>
+      <View><Text style={s.hero}>{compact(sum(day.tokens), i18n.language)} <Text style={s.meta}>{t('session.menu.usage.tokenUnit')}</Text></Text>
+        <Text style={s.meta}>{t('session.menu.usage.estimatedValue')} {money(sum(day.money) + (day.acpEstimate ?? 0))} · {t('session.menu.usage.actualCost')} {money(day.paid)}</Text></View>
+      <View>{strings.dailyAverage && <Text style={[s.meta, { textAlign: 'right', marginBottom: spacing.sm }]}>
+        {strings.dailyAverage} {compact(periodTotal / usage.daily.length, i18n.language)} {t('session.menu.usage.tokenUnit')}</Text>}
+        <HistoryBars snapshot={snapshot} />
+        <View style={s.between}><Text style={s.meta}>{usage.days.at(-Math.min(30, usage.days.length))}</Text><Text style={s.meta}>{usage.days.at(-1)}</Text></View></View>
+      <View style={s.breakdown}>
+        <View style={s.between}><Text style={s.section}>{t('session.menu.usage.totalTokens')}</Text>
+          <Text style={s.section}>{compact(periodTotal, i18n.language)}</Text></View>
+        {series.map((item, index) => <View key={index} style={s.between}>
+          <View style={s.legendItem}><View style={{ width: 8, height: 8, borderRadius: radius.pill, backgroundColor: item.color }} />
+            <Text style={s.meta}>{item.label}</Text></View>
+          <Text style={s.meta}>{Math.round(item.tokens / periodTotal * 100)}% · {compact(item.tokens, i18n.language)}</Text>
+        </View>)}
+      </View>
+    </> : <Text style={s.meta}>{t('session.menu.usage.unavailable')}</Text>}
+  </View>;
+}
+
+export function UsageDashboard({ snapshot, name }: { snapshot: Snapshot; name?: string }) {
+  const { t, i18n } = useTranslation();
+  const s = useThemedStyles(styles);
+  const { user } = useAuth();
+  const { sources, strings } = snapshot;
   const staleNotice = useStaleNotice(snapshot);
-  const periodTotal = usage.daily.reduce((total, day) => total + sum(day.tokens), 0);
   const accounts = sources.filter(source => source.kind === 'subscription');
   return <View style={{ gap: spacing.lg }}>
     {name ? <Text style={s.section}>{name}</Text> : null}
-      {accounts.length > 0 && <View style={s.card}>
-        <View style={s.between}><Text style={s.section}>{t('devices.usagePlans')}</Text>
-          {staleNotice && <Text style={s.stale} numberOfLines={1}>{staleNotice}</Text>}</View>
-        <UsageQuotaColumns sources={accounts} strings={strings} stale={!!staleNotice} />
-      </View>}
-    <View style={s.card}>
-      <View style={s.between}><Text style={s.section}>{usageDayLabel(snapshot, t('session.menu.usage.today'))}</Text>
-        <TokenScope scope={usage.scope} name={name} /></View>
-      {day ? <>
-        <View><Text style={s.hero}>{compact(sum(day.tokens), i18n.language)} <Text style={s.meta}>{t('session.menu.usage.tokenUnit')}</Text></Text>
-          <Text style={s.meta}>{t('session.menu.usage.estimatedValue')} {money(sum(day.money) + (day.acpEstimate ?? 0))} · {t('session.menu.usage.actualCost')} {money(day.paid)}</Text></View>
-        <View>{strings.dailyAverage && <Text style={[s.meta, { textAlign: 'right', marginBottom: spacing.sm }]}>
-          {strings.dailyAverage} {compact(periodTotal / usage.daily.length, i18n.language)} {t('session.menu.usage.tokenUnit')}</Text>}
-          <HistoryBars snapshot={snapshot} />
-          <View style={s.between}><Text style={s.meta}>{usage.days.at(-Math.min(30, usage.days.length))}</Text><Text style={s.meta}>{usage.days.at(-1)}</Text></View></View>
-        <View style={s.breakdown}>
-          <View style={s.between}><Text style={s.section}>{t('session.menu.usage.totalTokens')}</Text>
-            <Text style={s.section}>{compact(periodTotal, i18n.language)}</Text></View>
-          {series.map((item, index) => <View key={index} style={s.between}>
-            <View style={s.legendItem}><View style={{ width: 8, height: 8, borderRadius: radius.pill, backgroundColor: item.color }} />
-              <Text style={s.meta}>{item.label}</Text></View>
-            <Text style={s.meta}>{Math.round(item.tokens / periodTotal * 100)}% · {compact(item.tokens, i18n.language)}</Text>
-          </View>)}
-        </View>
-      </> : <Text style={s.meta}>{t('session.menu.usage.unavailable')}</Text>}
-    </View>
+    {accounts.length > 0 && <View style={s.card}>
+      <View style={s.between}><Text style={s.section}>{t('devices.usagePlans')}</Text>
+        {staleNotice && <Text style={s.stale} numberOfLines={1}>{staleNotice}</Text>}</View>
+      <UsageQuotaColumns sources={accounts} strings={strings} stale={!!staleNotice} />
+    </View>}
+    <UsageTokenCard snapshot={snapshot} name={name} />
     {sources.filter(source => source.kind === 'balance' && (source.value != null || source.label != null)).map(source => (
       <View style={s.between} key={source.id}>
         <Text style={s.meta}>{user?.membershipKind === 'org' ? t('devices.usageBudget') : source.detail?.title || source.name}</Text>
@@ -203,6 +232,76 @@ export function UsageDashboard({ snapshot, name }: { snapshot: Snapshot; name?: 
       </View>
     ))}
     {snapshot.updatedAtMs != null && <Text style={s.meta}>{t('session.menu.usage.lastUpdated', { time: new Date(snapshot.updatedAtMs).toLocaleString(i18n.language) })}</Text>}
+  </View>;
+}
+
+export function AllComputersUsageDashboard({
+  store,
+  view: providedView,
+}: {
+  store?: UsageWidgetStore | null;
+  view?: AllComputersUsageView;
+}) {
+  const { t, i18n } = useTranslation();
+  const s = useThemedStyles(styles);
+  const { user } = useAuth();
+  const view = useMemo(
+    () => providedView ?? buildAllComputersUsageView(store ?? null),
+    [providedView, store],
+  );
+  const now = useStaleClock(view.planSections.length > 0);
+  if (view.snapshotCount === 0) return null;
+  const showPlansCard = view.planSections.length > 0
+    || view.outdatedDevices.length > 0
+    || view.waitingDevices.length > 0;
+  const staleFallback = (updatedMs: number) =>
+    t('session.menu.usage.lastUpdated', { time: new Date(updatedMs).toLocaleString(i18n.language) });
+  return <View style={{ gap: spacing.lg }} testID="usage.all.dashboard">
+    {showPlansCard && <View style={s.card} testID="usage.all.plansCard">
+      <Text style={s.section}>{t('devices.usagePlans')}</Text>
+      {view.planSections.map((section, index) => {
+        const staleNotice = formatStaleNotice(section.snapshot, now, staleFallback);
+        return <View
+          key={section.deviceId}
+          style={[s.deviceSection, index > 0 && s.deviceSectionDivider]}
+          testID={`usage.all.device.${section.deviceId}`}
+        >
+          <View style={s.between}>
+            <Text style={s.deviceName} numberOfLines={1}>{section.deviceName}</Text>
+            {staleNotice && <Text style={s.stale} numberOfLines={1}>{staleNotice}</Text>}
+          </View>
+          <UsageQuotaColumns sources={section.sources} strings={section.snapshot.strings} stale={!!staleNotice} />
+        </View>;
+      })}
+      {(view.outdatedDevices.length > 0 || view.waitingDevices.length > 0) && (
+        <View style={[s.notices, view.planSections.length > 0 && s.deviceSectionDivider]}>
+          {view.outdatedDevices.length > 0 && (
+            <Text style={s.meta} testID="usage.all.outdatedNotice">
+              {t('devices.usageAllOutdatedNotice', { names: view.outdatedDevices.map(d => d.name).join(' · ') })}
+            </Text>
+          )}
+          {view.waitingDevices.length > 0 && (
+            <Text style={s.meta} testID="usage.all.waitingNotice">
+              {t('devices.usageAllWaitingNotice', { names: view.waitingDevices.map(d => d.name).join(' · ') })}
+            </Text>
+          )}
+        </View>
+      )}
+    </View>}
+    {view.tokenCard && <UsageTokenCard snapshot={view.tokenCard.snapshot} name={view.tokenCard.deviceName} />}
+    {view.balances.map((item) => {
+      const baseTitle = user?.membershipKind === 'org'
+        ? t('devices.usageBudget')
+        : (item.source.detail?.title || item.source.name);
+      const label = item.disambiguateDevice && item.deviceName ? `${baseTitle} · ${item.deviceName}` : baseTitle;
+      return <View style={s.between} key={item.key}>
+        <Text style={s.meta}>{label}</Text>
+        <Text style={s.meta}>{item.source.value ?? item.source.label}</Text>
+      </View>;
+    })}
+    {view.latestUpdatedAtMs != null && (
+      <Text style={s.meta}>{t('session.menu.usage.lastUpdated', { time: new Date(view.latestUpdatedAtMs).toLocaleString(i18n.language) })}</Text>
+    )}
   </View>;
 }
 
@@ -215,9 +314,12 @@ const styles = (c: ThemeColors) => StyleSheet.create({
   spark: { flex: 1, paddingBottom: spacing.xs },
   compactPlans: { gap: spacing.sm },
   usageDivider: { borderTopWidth: StyleSheet.hairlineWidth, borderColor: c.borderTranslucent, paddingTop: spacing.sm },
+  deviceSection: { gap: spacing.md },
+  deviceSectionDivider: { borderTopWidth: StyleSheet.hairlineWidth, borderColor: c.borderTranslucent, paddingTop: spacing.lg },
+  deviceName: { fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall, fontWeight: fontWeight.semibold, color: c.textPrimary, flexShrink: 1 },
+  notices: { gap: spacing.xs },
   section: { fontSize: typeScale.body, lineHeight: lineHeight.body, fontWeight: fontWeight.semibold, color: c.textPrimary },
   meta: { fontSize: typeScale.footnote, lineHeight: lineHeight.caption, color: c.textSecondary },
-  // The widget's old-data line: orange, and only once the readings are old.
   stale: { fontSize: typeScale.micro, lineHeight: lineHeight.micro, fontWeight: fontWeight.medium, color: c.statusAccent, flexShrink: 1 },
   number: { fontSize: typeScale.headline, lineHeight: lineHeight.headline, fontWeight: fontWeight.semibold, color: c.textPrimary, fontVariant: ['tabular-nums'] },
   hero: { fontSize: typeScale.largeTitle, lineHeight: lineHeight.largeTitle, fontWeight: fontWeight.semibold, color: c.textPrimary, fontVariant: ['tabular-nums'] },

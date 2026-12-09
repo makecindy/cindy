@@ -1,16 +1,3 @@
-/**
- * SwipeNavigationIndicator —— 双指水平滑动前进/后退时的边缘胶囊箭头指示器。
- *
- * 视觉与动效约束（DESIGN.md §2 / §6 / §14.4）：
- *  - 颜色全部走语义 Token：未达阈值用浮层底（--surface-elevated / --border-default /
- *    --text-secondary），达阈值松手即触发态切换为高对比反色（--tooltip-bg / --tooltip-text）；
- *    阴影使用唯一登记浮层阴影 --shadow-menu。
- *  - 跟手阶段（visible=true）对位移不做缓动（直接操纵 1:1 跟手）；收起阶段使用
- *    --motion-instant / --motion-ease-in，零硬编码时长与曲线。
- *  - 同时服务主窗任务历史（scope="window"，fixed z-float）与右侧栏内置浏览器
- *    （scope="local"，absolute z-raised）。
- */
-
 import * as React from 'react';
 import { ArrowLeft, ArrowRight } from 'lucide-react';
 
@@ -19,7 +6,6 @@ import { cn } from '@/lib/utils';
 
 export interface SwipeNavigationIndicatorProps {
   state: SwipeIndicatorState | null;
-  /** 'window' 贴整窗左右边缘；'local' 贴当前相对定位容器（如内置浏览器 slot）左右边缘。 */
   scope?: 'window' | 'local';
 }
 

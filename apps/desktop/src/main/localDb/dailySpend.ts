@@ -48,22 +48,10 @@ function rowMoney(row: SpendRow | undefined): RegionalMoney {
   return current ?? (legacy.amount > 0 ? legacy : zeroUsageMoney());
 }
 
-/** 一天里各币种各自的金额（每币种一行，故至多一种币出现一次）。 */
 function dayMonies(rows: readonly SpendRow[]): RegionalMoney[] {
   return rows.map(rowMoney).filter((money) => money.amount > 0);
 }
 
-/**
- * 把一天的多币种金额折叠成展示用的单值。
- *
- * 一天可能有多个币种行(换号 / 跨租户 / 上游漏发币种)。展示侧仍是单币种，按账本币种
- * 挑那一行；账本币种缺席时 addCompatibleRegionalMoney 会挑真实计费里的第一种。
- *
- * **币种参数必须由调用方显式传入**：折叠是一个依赖账本币种的决定，而账本币种在冷启动
- * 期间要等报价快照恢复才确定。此前这里直接读 currentLedgerCurrency()，于是
- * getAllSpendDays() 与 getGatewayModelPricing() 并发时会先按兜底币种把 CNY 行全丢掉，
- * 调用方拿到的已经是折叠过的错值，首页整段历史短暂显示为 0。
- */
 export function collapseDayMonies(
   monies: readonly RegionalMoney[],
   ledgerCurrency: MoneyCurrency,
@@ -92,11 +80,6 @@ async function getSpendMoniesForDay(day: string): Promise<RegionalMoney[]> {
   return dayMonies(rows);
 }
 
-/**
- * 今日展示与写入回执共用：调用方须保证账本币种已就绪。
- * 单币种日直接保留原币种（与 usageHistory 单币种窗口一致）；
- * 同日既有美元又有人民币时在读侧按参考汇率统一换成美元，不改写库里的原币种行。
- */
 async function getSpendForDay(day: string): Promise<RegionalMoney> {
   const monies = await getSpendMoniesForDay(day);
   const displayCurrency = aggregateDisplayCurrency(
@@ -118,7 +101,6 @@ export async function incrementDailySpend(
   if (!normalized || normalized.amount < 1e-10) {
     return { day, money: await getSpendForDay(day) };
   }
-  // A provider can charge either currency on the same day.
   const db = getDbClient().drizzle;
   await db
     .insert(dailySpend)
@@ -142,20 +124,10 @@ export async function incrementDailySpend(
   return { day, money: persisted };
 }
 
-/**
- * 今日金额。调用方须保证账本币种已就绪（见 usageBroadcaster.readTodaySpend），
- * 否则冷启动首帧会按兜底币种折叠掉其它币种行。
- */
 export function getTodaySpend(): Promise<RegionalMoney> {
   return getSpendForDay(localDayKey());
 }
 
-/**
- * 每日金额，**按币种拆开不折叠**。
- *
- * 与 getModelUsageSince 同口径：读侧只负责把事实取出来，「按哪个币种展示」交给调用方在
- * 账本币种确定之后决定。折叠用 collapseDayMonies。
- */
 export async function getAllSpendDays(): Promise<
   Array<{ day: string; monies: RegionalMoney[] }>
 > {

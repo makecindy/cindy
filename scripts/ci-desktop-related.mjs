@@ -1,19 +1,4 @@
 #!/usr/bin/env node
-/**
- * Desktop CI unit-test selector and shard runner.
- *
- * Modes:
- * - full:     run the entire Desktop unit tier (existing test-workspaces behavior).
- * - scoped:   build the static reverse-import graph across apps/desktop/src and
- *             apps/desktop/scripts, include every impacted unit test (plus legacy
- *             source-reading unit tests from test-hygiene-baseline.json when a
- *             production file changed), shard deterministically across the N CI
- *             shards via assignByDuration + fileTimings.json, and run only this
- *             shard's slice. Any unsafe input or budget overflow falls back to
- *             `full` identically on every shard.
- * - targeted: run only the directly changed Desktop unit test files (and any unit
- *             tests that import them) on a single runner without sharding.
- */
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -44,12 +29,8 @@ const TEST_HYGIENE_BASELINE_REL = "scripts/test-hygiene-baseline.json";
 export const MAX_SCOPED_DESKTOP_CHANGED_FILES = 30;
 export const MAX_SCOPED_DESKTOP_TESTS = 1800;
 export const MAX_TARGETED_DESKTOP_TESTS = 50;
-// Windows CreateProcessW caps total command-line length at 32,767 characters.
-// Keep each shard well below that ceiling including Vitest flags and excludes.
 export const MAX_SHARD_CMD_CHARS = 24_000;
 
-// Mirrors `desktopTestInclude` in apps/desktop/vitest.config.ts (locked by
-// scripts/__tests__/dev-docs-contract.test.mjs).
 export const DESKTOP_VITEST_UNIT_INCLUDE = Object.freeze([
 	"src/main/__tests__/**/*.test.ts",
 	"src/main/**/__tests__/**/*.test.ts",
@@ -74,8 +55,6 @@ const SCOPED_SOURCE_EXT_RE = /\.(?:[cm]?[jt]s|[jt]sx)$/;
 const VITEST_REGEX_SPECIAL_RE = /[\[\]()+$^*?{}]/;
 const INDEX_CANDIDATES = CODE_EXTENSIONS.map((ext) => `/index${ext}`);
 
-// Files under apps/desktop/src that act as wide runtime/test entrypoints or
-// non-code contracts; changes to these always run the full Desktop unit suite.
 const UNSAFE_SCOPED_DESKTOP_PREFIXES = [
 	"apps/desktop/src/main/localDb/",
 	"apps/desktop/src/renderer/i18n/locales/",
@@ -168,13 +147,9 @@ export function extractImportSpecifiers(source) {
 	const globs = new Set();
 
 	const patterns = [
-		// import ... from 'x', export ... from 'x', import 'x'
 		/(?:^|[^\w$])(?:from\s+|(?:import|export)\s+)(['"])([^'"\r\n]+)\1/gm,
-		// dynamic import('x') and require('x')
 		/(?:^|[^\w$])(?:import|require)\s*\(\s*(['"])([^'"\r\n]+)\1\s*\)/gm,
-		// vi.mock / vi.doMock / vi.unmock / vi.importActual / vi.importMock
 		/\bvi\.(?:mock|doMock|unmock|importActual|importMock)\s*(?:<[^>()]*>)?\s*\(\s*(['"])([^'"\r\n]+)\1/gm,
-		// new URL('./worker.js', import.meta.url)
 		/\bnew\s+URL\s*\(\s*(['"])([^'"\r\n]+)\1\s*,\s*import\.meta\.url\s*\)/gm,
 	];
 
@@ -185,7 +160,6 @@ export function extractImportSpecifiers(source) {
 		}
 	}
 
-	// import.meta.glob('./**/*.ts') or import.meta.glob(['./a/*.ts', './b/*.ts'])
 	const globPattern = /\bimport\.meta\.glob\s*(?:<[^>()]*>)?\s*\(\s*(\[[\s\S]*?\]|['"][^'"\r\n]+['"])/gm;
 	for (const match of source.matchAll(globPattern)) {
 		const raw = match[1];
@@ -202,7 +176,6 @@ function resolveCandidateInKnown(basePath, knownFiles) {
 	const normalized = path.posix.normalize(basePath);
 	if (knownFiles.has(normalized)) return normalized;
 
-	// TypeScript ESM imports often end with .js/.mjs/.cjs/.jsx for .ts/.tsx sources.
 	const stripped = normalized.replace(/\.(?:[cm]?js|jsx)$/, "");
 	if (stripped !== normalized) {
 		for (const ext of CODE_EXTENSIONS) {
@@ -321,7 +294,6 @@ export function loadDesktopFileTimings(root = ROOT) {
 			return new Map(Object.entries(parsed.files));
 		}
 	} catch {
-		// Fall through to uniform weights if timings file is absent.
 	}
 	return new Map();
 }
@@ -364,7 +336,6 @@ export function selectDesktopShardFiles(selectedFiles, shardCount, timings = new
 
 function estimateDesktopCommandChars(files, desktopWorkspace) {
 	const exclude = desktopWorkspace.tiers?.unit?.exclude ?? [];
-	// Base: node path + vitest.mjs + flags + reporters (~1.5KB conservative buffer).
 	let total = 1500;
 	for (const pattern of exclude) total += 11 + pattern.length;
 	for (const file of files) {
@@ -444,10 +415,6 @@ export function planScopedDesktopUnitFiles({
 		if (unitTestSet.has(node)) impacted.add(node);
 	}
 
-	// Legacy Desktop unit tests recorded with sourceReads > 0 in test-hygiene-baseline.json
-	// read source text via fs.readFileSync without static imports. check:test-hygiene
-	// forbids adding any new sourceReads, so including this bounded baseline whenever a
-	// production file changes guarantees those tests cannot be missed by static scoping.
 	if (hasNonTestSource) {
 		const sourceReadTests =
 			baselineSourceReadTests !== undefined
@@ -527,8 +494,6 @@ export function planTargetedDesktopUnitFiles({
 		}
 	}
 
-	// Follow reverse imports so if another unit test imports a changed test helper/file,
-	// it is executed too.
 	const reverseGraph = buildDesktopReverseImportGraph({
 		root,
 		files: desktopFiles,
@@ -575,9 +540,6 @@ export function buildExplicitDesktopVitestArgs({
 		...unitTier.command,
 		args: (unitTier.command.args ?? []).filter((arg) => !arg.startsWith("--shard=")),
 	};
-	// Passing non-empty `include` causes buildPnpmArgs to forward `selectedFiles`
-	// as explicit workspace-relative Vitest file arguments while keeping --pool,
-	// --maxWorkers, --retry, reporters, and all --exclude patterns intact.
 	const explicitTierConfig = {
 		...unitTier,
 		include: ["__explicit__"],

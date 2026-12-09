@@ -3,22 +3,17 @@ import { BotGroupProcessEntries } from './BotGroupProcess';
 import { isBotGroupProcessMessageVisible, type BotGroupProcessMessage } from '../../../shared/botGroupChat';
 import { useRemoteSessionSync } from '@/features/cc-agent/hooks/useRemoteSessionSync';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
-/** Latest public progress in the current turn, including the note before a tool call.
- * Remote work uses the authenticated activity summary and opens the original task. */
 import { useCallback, useEffect, useLayoutEffect, useSyncExternalStore } from 'react';
 
 import { makerChatStore, type ChatMessage } from '@/lib/makerChatStore';
 import { cn } from '@/lib/utils';
 import { isBotGroupNoReplyPrefix } from '../../../shared/botGroupChat';
 
-/** The last `lines` non-empty lines of the streaming reply, or ''. */
 export function botGroupLiveTail(text: string, lines: number): string {
   if (isBotGroupNoReplyPrefix(text)) return '';
   return text.split('\n').map((line) => line.trim()).filter(Boolean).slice(-lines).join('\n');
 }
 
-/** Keep the latest progress note visible while tools run; never revive an older turn,
- * private reply or reasoning block when streamingText is cleared between messages. */
 export function botGroupWorkPreview(state: {
   streamingText: string;
   messages: readonly ChatMessage[];
@@ -39,7 +34,6 @@ export function botGroupWorkPreview(state: {
 
 export function BotGroupLivePreview({ sessionId, lines = 2, className }: { sessionId: string; lines?: number; className?: string }) {
   const subscribe = useCallback((listener: () => void) => makerChatStore.subscribe(sessionId, listener), [sessionId]);
-  // A string snapshot: unrelated store updates of this Session do not re-render.
   const read = useCallback(() => botGroupWorkPreview(makerChatStore.getSnapshot(sessionId), lines), [sessionId, lines]);
   const tail = useSyncExternalStore(subscribe, read, read);
   if (!tail) return null;
@@ -52,10 +46,7 @@ export function BotGroupLivePreview({ sessionId, lines = 2, className }: { sessi
   );
 }
 
-/** All public stage notes from this execution, kept in original order between tool calls. */
 export function BotGroupProcessNotes({ sessionId, executionId, since }: { sessionId: string; executionId?: string; since: number }) {
-  // 这个面板直接读这个会话的 messages —— 它是可见界面正在消费这些行，
-  // 后台裁剪（MEM-OPT-3）不能把它们当成「没人看的历史」丢掉。
   useEffect(() => makerChatStore.pinVisibleSurfaceSession(sessionId), [sessionId]);
   const subscribe = useCallback((listener: () => void) => makerChatStore.subscribe(sessionId, listener), [sessionId]);
   const read = useCallback(() => JSON.stringify(makerChatStore.getSnapshot(sessionId).messages

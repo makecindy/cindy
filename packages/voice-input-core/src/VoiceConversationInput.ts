@@ -2,9 +2,6 @@ import type { AsrEndpointing, AsrProvider, AsrSegment, AudioTrace } from "./type
 import { ConversationActivity } from "./conversationActivity.js";
 import type { AudioGate } from "./SpeakerGate.js";
 
-// Endpointing only: this input layer never ends voice mode for prolonged silence.
-// The host owns idle/intent/lifecycle exits using task and playback activity too;
-// ASR transport rotation is separate from that policy.
 const AUTO_SEND_QUIET_MS = 1_250;
 const FINAL_STABLE_MS = 350;
 const BLOCKED_DIAGNOSTIC_INTERVAL_MS = 5_000;
@@ -60,11 +57,6 @@ export type ConversationInputEvent =
   | { type: "utterance"; id: string; text: string }
   | { type: "error"; text: string };
 
-/**
- * Continuous ASR ownership and endpointing. Provider IDs, never string-prefix
- * subtraction, identify submitted speech. Connections rotate below the managed
- * service's default lifetime while capture is buffered; the product call lives on.
- */
 export class VoiceConversationInput {
   private provider: AsrProvider | null = null;
   private generation = 0;
@@ -76,7 +68,6 @@ export class VoiceConversationInput {
   private manual = false;
   private segments = new Map<string, AsrSegment & {
     generation: number;
-    // Global released-audio clock, surviving provider rotation.
     audioEndPositionMs?: number;
     textQuietAfter: number;
   }>();
@@ -104,11 +95,9 @@ export class VoiceConversationInput {
     private readonly options: {
       createProvider: () => Promise<AsrProvider>;
       audioGate?: AudioGate;
-      // Recheck ownership when asynchronously filtered audio is released.
       isCurrent?: () => boolean;
       emit: (event: ConversationInputEvent) => void;
       rotationMs?: number;
-      // Numeric endpointing evidence only; the host owns logging and storage.
       diagnostic?: (event: {
         trigger: "manual" | "silence";
         inactiveMs: number;
@@ -141,9 +130,6 @@ export class VoiceConversationInput {
 
   async start(): Promise<void> {
     if (this.closed) return;
-    // One gate per microphone run, not per ASR transport. Rotation must retain
-    // held onsets and accepted short-phrase context. No second debounce here:
-    // accepted audio immediately reaches activity detection and ASR together.
     this.options.audioGate?.begin((pcm, trace) =>
       this.forwardAudio(pcm, trace),
     );
@@ -167,17 +153,12 @@ export class VoiceConversationInput {
     this.lastActivity = activity;
     this.lastForwardedAt = Date.now();
     this.speaking = activity.active;
-    // Wall-clock silence while the gate is still deciding a speaker is not a
-    // pause. Require actual released quiet audio too, without adding another
-    // 1.25s timer after it. Rejected speech arrives as silence from AudioGate.
     this.filteredQuietMs = activity.sound
       ? 0
       : Math.min(
           AUTO_SEND_QUIET_MS,
           this.filteredQuietMs + pcm.byteLength / 32,
         );
-    // Acoustic silence and transcript stability have independent clocks. The
-    // 900ms release commits manual ASR buffers, never submits a user message.
     if (activity.sound) {
       this.acousticQuietAfter = Date.now() + AUTO_SEND_QUIET_MS;
       if (!this.manual) clearTimeout(this.settleTimer);
@@ -191,7 +172,6 @@ export class VoiceConversationInput {
     if (!this.provider || this.rotating) {
       this.pending.push({ pcm, trace });
       this.pendingBytes += pcm.byteLength;
-      // Five seconds of 16 kHz PCM. Never silently discard a user's speech.
       if (this.pendingBytes > 160_000) this.fail("audio_buffer_overflow");
       return;
     }
@@ -208,8 +188,6 @@ export class VoiceConversationInput {
   finishUtterance(force = false): void {
     if (this.closed) return;
     this.manual ||= force;
-    // Send commits the already recognized text. Do not finish()/bypass the
-    // continuous gate: audio awaiting verification must still be judged.
     this.provider?.commitUtterance?.();
     this.scheduleSettlement();
     this.startFinalWait();
@@ -278,9 +256,6 @@ export class VoiceConversationInput {
       this.markAwaitingSettlement();
       this.lastAsrUpdateAt = Date.now();
       const text = segment.text.trim();
-      // Only provider audio offsets can prove that delayed/revised text belongs
-      // to speech whose quiet window has already elapsed. Without them, keep the
-      // conservative text-arrival fallback for soft speech missed by local VAD.
       const audioEndPositionMs = segment.final
         && typeof segment.audioEndMs === "number"
         && Number.isFinite(segment.audioEndMs)
@@ -298,10 +273,6 @@ export class VoiceConversationInput {
       this.segments.set(key, {
         ...segment, generation, audioEndPositionMs, textQuietAfter,
       });
-      // ASR can hear soft speech below local VAD's threshold. Such a partial
-      // has no activity.ended to arm finalization: use its quiet boundary.
-      // New words extend that boundary; repeated partials do not. Real acoustic
-      // speech clears this timer above, and a final still follows normal settling.
       if (!segment.final && !this.speaking && !this.manual
         && (textChanged || this.finalWaitStartedAt === null))
         this.startFinalWait(Math.max(textQuietAfter, this.acousticQuietAfter, Date.now()));
@@ -350,8 +321,6 @@ export class VoiceConversationInput {
     const segments = [...this.segments.values()];
     if (segments.some((segment) => !segment.final)) return null;
     if (this.manual) return 0;
-    // No wall-clock timeout may stand in for audio still held by the speaker
-    // filter or still needed to establish silence after ASR-only soft speech.
     if (this.options.audioGate && this.filteredQuietMs < AUTO_SEND_QUIET_MS)
       return null;
     if (segments.some((segment) => segment.audioEndPositionMs !== undefined
@@ -360,9 +329,6 @@ export class VoiceConversationInput {
     const textQuietAfter = Math.max(0, ...segments
       .filter((segment) => segment.audioEndPositionMs === undefined)
       .map((segment) => segment.textQuietAfter));
-    // Capability and boundary evidence are deliberately separate from `final`.
-    // This phase keeps 1.25s even for a semantic-capable provider. Enabling eager
-    // semantic endpointing requires a separately validated policy, not a flag.
     return Math.max(0, this.acousticQuietAfter - Date.now(),
       textQuietAfter - Date.now(), this.stableAfter - Date.now());
   }
@@ -371,8 +337,6 @@ export class VoiceConversationInput {
     if (this.awaitingSettlement) return;
     this.awaitingSettlement = true;
     this.pendingSince = Date.now();
-    // Independent of audio/ASR callbacks: stalled capture must remain observable.
-    // This timer only reports evidence; settlementWait remains the send policy.
     if (this.options.blockedDiagnostic) {
       this.blockedDiagnosticTimer = setInterval(
         () => this.reportSettlementBlockers(),
@@ -445,8 +409,6 @@ export class VoiceConversationInput {
         const remaining = this.settlementWait();
         if (remaining === null) return;
         if (remaining > 0) {
-          // A timer can fire before the wall-clock deadline. Without another
-          // audio or ASR event, nothing else would pick up the finalized text.
           this.scheduleSettlement();
           return;
         }
@@ -502,8 +464,6 @@ export class VoiceConversationInput {
     this.rotating = true;
     clearTimeout(this.settleTimer);
     const previous = this.provider;
-    // Finalize the previous transport before accepting its last segments. New
-    // audio is already buffered for the replacement, so boundaries cannot overlap.
     await previous.flushAudio();
     if (this.closed) return;
     if ([...this.segments.values()].some((segment) => !segment.final)) {
@@ -523,8 +483,6 @@ export class VoiceConversationInput {
     if (this.closed) return;
     const now = Date.now();
     const segments = [...this.segments.values()];
-    // Stable, content-free reason codes. Never log the upstream error message,
-    // segment IDs, recognized words or audio; the host owns the existing logger.
     this.options.failureDiagnostic?.({
       reason,
       endpointing: this.provider?.endpointing ?? "segment-final",
@@ -536,8 +494,6 @@ export class VoiceConversationInput {
       pendingFinalSegments: segments.filter((segment) => !segment.final).length,
       characters: this.draft().length,
       pendingMs: this.awaitingSettlement ? now - this.pendingSince : 0,
-      // A soft-speech timer includes the quiet window. Until that ends, an
-      // upstream failure is not time spent waiting for finalization.
       finalWaitMs: this.finalWaitStartedAt === null || now < this.finalWaitStartedAt
         ? null : now - this.finalWaitStartedAt,
       asrUpdateAgeMs: this.lastAsrUpdateAt === null ? null : now - this.lastAsrUpdateAt,

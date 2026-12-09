@@ -46,6 +46,25 @@
     }
   },
   "providerAccountUsage": {
+    "qianfan": {
+      "title": "Baidu Qianfan Token Plan",
+      "note": "Read quota for the Baidu account you sign in to. This does not verify a match with the model key. The connection lasts until Cindy closes.",
+      "connect": "Connect Qianfan quota",
+      "disconnect": "Disconnect Qianfan quota",
+      "tokensLine": "{{remaining}} / {{total}} tokens left"
+    },
+    "copilot": {
+      "dashboard": "GitHub Copilot",
+      "credits": "AI Credits",
+      "premiumRequests": "premium requests",
+      "chatRequests": "chat requests",
+      "completions": "completions",
+      "used": "Used {{value}} {{unit}}",
+      "remaining": "Remaining {{value}} {{unit}}",
+      "shared": "Organization shared quota",
+      "sharedExhausted": "Organization shared quota unavailable",
+      "unlimited": "Unlimited"
+    },
     "bailianCodingConfirm": "Confirm account binding",
     "bailianCodingNote": "Confirm that the Coding Plan under the Bailian account you signed into is the one used by this connection. Quota comes from the account you bind for this app session.",
     "stepFunPlan": {
@@ -95,6 +114,9 @@
     },
     "openDashboard": "Open DeepSeek usage dashboard",
     "deepSeek": {
+      "refresh": "Refresh balance",
+      "lastSuccessfulRead": "Last successful check: {{time}}",
+      "refreshFailed": "Refresh failed. Showing the previous balance.",
       "balanceLine": "Balance {{total}} (topped up {{toppedUp}} / granted {{granted}})",
       "chipBalance": "Balance {{balance}}",
       "unavailable": "This DeepSeek account is currently not available for spending. Open the usage dashboard to check the account."
@@ -136,6 +158,9 @@
     }
   },
   "localAgent": {
+    "nativePermissions": "Local app · Full Access",
+    "clientPermissions": "Local app · App tools only",
+    "permissionsManaged": "The local app controls permissions for this task.",
     "createVisibleSessions": "Create visible sessions in Cindy",
     "createVisibleSessionsHint": "Applies to sessions this app opens from now on. Messages are saved in Cindy; existing sessions are kept when turned off.",
     "saveFailed": "Could not save this setting. Try again.",
@@ -238,101 +263,145 @@
     "uploaded": "Logs uploaded. Upload code: {{code}}. Include this code when reporting the problem.",
     "close": "Close",
     "uploadDescription": "Include the upload code when reporting the problem.",
-    "uploadDetails": "What gets uploaded"
+    "uploadDetails": "What gets uploaded",
+    "openOfficialGroup": "Open Cindy Community"
   },
   "taskMove": {
-    "upgradeComputer": "This computer’s Cindy version does not support moving tasks. Update Cindy on “{{name}}” to use this feature.",
     "sourceProjects": "Projects on the task’s computer",
-    "otherComputers": "Copy to another computer",
     "offline": "Offline",
     "loading": "Loading…",
     "retry": "Could not load. Retry",
     "moved": "Task moved",
-    "failed": "Could not move the task. Stop it, check the destination directory and retry."
+    "failed": "Could not move the task. Stop it, check the destination directory and retry.",
+    "otherComputers": "Continue on another computer",
+    "toComputer": "{{name}}…",
+    "running": {
+      "wait": "Move when this turn ends",
+      "description": "The task can move to {{name}} once this turn ends. You can wait for it or stop it now."
+    },
+    "dialog": {
+      "title": "Continue on another computer",
+      "description": "The task moves to that computer with its conversation and project files, and continues there. The copy on this computer becomes read-only.",
+      "device": "Move to",
+      "unavailable": {
+        "offline": "Offline",
+        "remoteControl": "Remote control is off",
+        "upgrade": "Needs a Cindy update",
+        "model": "No model for this task",
+        "unreachable": "Can’t reach it"
+      },
+      "sourceUpgrade": "Update Cindy on the computer this task is on to move it.",
+      "autoContinue": "Continue automatically when it arrives",
+      "autoContinueOn": "The task picks up where it left off as soon as it arrives.",
+      "autoContinueOff": "The task waits on that computer for your next message.",
+      "running": "The task is running",
+      "whenRunning": {
+        "wait": "Move when this turn ends (a new message keeps it here)",
+        "stop": "Stop now and move it"
+      },
+      "bindings": "These stay on this computer and are paused once the task moves. Set them up again there if you need them:",
+      "bindingsMove": "These go along with the task and keep working there:",
+      "leavesBehind": "Not included: anything outside the project folder, running processes and servers, and this computer’s sign-ins and settings.",
+      "start": "Move to {{name}}"
+    },
+    "bindings": {
+      "schedule": "Automation",
+      "scheduleNamed": "Automation “{{name}}”",
+      "goal": "Goal",
+      "share": "Share link",
+      "im": "IM conversation",
+      "bot-route": "Bot conversation",
+      "withReason": "{{label}} ({{reason}})"
+    },
+    "bindingReasons": {
+      "webhook": "its Webhook address belongs to this computer",
+      "script": "the script runs on this computer",
+      "teammate": "a Buddy's routine",
+      "failed": "could not be set up there"
+    },
+    "banner": {
+      "waiting": "This task moves to {{name}} when this turn ends.",
+      "keepHere": "Keep it here",
+      "moving": "Moving to {{name}}…",
+      "movingProgress": "Moving to {{name}}… {{percent}}%",
+      "movingLocked": "It takes no new messages until the move ends.",
+      "cancel": "Cancel move",
+      "confirming": "Couldn’t confirm whether {{name}} received this task. It stays locked here until that’s clear.",
+      "interrupted": "Moving to {{name}} was interrupted.",
+      "retry": "Try again",
+      "moved": "This task now continues on {{name}}. This copy is read-only.",
+      "open": "Open on {{name}}",
+      "pausedBindings_one": "Paused on this computer: {{list}}. Set it up again on {{name}} if you need it.",
+      "pausedBindings_other": "Paused on this computer: {{list}}. Set them up again on {{name}} if you need them.",
+      "movedBindings_one": "Moved with the task to {{name}}: {{list}}.",
+      "movedBindings_other": "Moved with the task to {{name}}: {{list}}.",
+      "listSeparator": ", ",
+      "skipped_one": "{{count}} item left behind",
+      "skipped_other": "{{count}} items left behind",
+      "failed": "Couldn’t move to {{name}}. {{reason}} The task is still here and works as before.",
+      "dismiss": "Dismiss"
+    },
+    "divider": {
+      "moved": "Moved from {{from}} to {{to}}",
+      "modelChanged": "{{from}} isn’t available here, so it continues on {{to}}",
+      "anotherComputer": "another computer"
+    }
   },
   "taskMigration": {
-    "title": "Copy to {{name}}",
-    "description": "Create a task copy on {{name}}.",
-    "bindingsNotice": "Automations and messaging connections stay on the source computer and are not copied.",
-    "limits": "Both computers need this feature and remote control enabled. Stop tasks using this directory first. Available disk space and memory on the destination are checked before transfer. The destination uses its own model settings; Cindy sign-in credentials and machine settings are not transferred.",
-    "device": "Copy to",
     "project": "Save location",
     "newFolder": "Creates a new folder without overwriting existing files.",
     "dialogue": "Chat",
     "newProject": "New Project",
+    "sameRepository": "Same repository (cloned if missing)",
+    "sameRepositoryHint": "If that computer has this repository, the task gets a new worktree in it; otherwise the repository is cloned there first.",
     "noDevices": "No available computers. Connect another computer and enable remote control on both computers.",
-    "openTarget": "Open newly copied task",
-    "close": "Close",
     "cancel": "Cancel",
-    "start": "Copy task",
-    "failed": "Copy did not finish. Check both computers before copying again. ({{code}})",
+    "failed": "The move didn’t finish. ({{code}})",
     "errorPath": "File: {{path}}",
     "errorSize": "Needs about {{needed}}; the limit is about {{limit}}.",
-    "stages": {
-      "preparing": "Preparing a snapshot…",
-      "transferring": "Transferring and checking files…",
-      "complete": "Copy complete",
-      "cancelled": "Copy cancelled.",
-      "receiving": "Receiving files…",
-      "active": "Task is ready on this computer."
-    },
     "errors": {
-      "MIGRATION_TASK_RUNNING": "Stop the task before copying it.",
+      "MIGRATION_TASK_RUNNING": "The task started running again. Try moving it once this turn ends.",
       "MIGRATION_SHARED_DIRECTORY_BUSY": "Another task is using this directory. Stop it before retrying.",
-      "MIGRATION_TASK_UNSUPPORTED": "This task's type or current state does not support copying to another computer.",
-      "MIGRATION_NO_MEMORY": "The task history is too large for a copy to process.",
-      "MIGRATION_INCOMPLETE_CONTEXT": "The complete task history is unavailable. Copy stopped to avoid losing context.",
+      "MIGRATION_TASK_UNSUPPORTED": "This task’s type or current state doesn’t support moving to another computer.",
+      "MIGRATION_NO_MEMORY": "The task history is too large to move.",
+      "MIGRATION_INCOMPLETE_CONTEXT": "The complete task history is unavailable. The move stopped to avoid losing context.",
       "MIGRATION_EXTERNAL_LINK": "The project contains links outside this directory or unsupported link chains. Source files are unchanged.",
       "MIGRATION_REQUIRES_REPOSITORY_ROOT": "For Git projects, the task directory must be the repository root.",
-      "MIGRATION_SUBMODULE_UNSUPPORTED": "Projects with Git submodules cannot be copied yet.",
+      "MIGRATION_SUBMODULE_UNSUPPORTED": "Projects with Git submodules can’t move yet.",
       "MIGRATION_NO_SPACE": "Not enough space on the destination computer.",
       "MIGRATION_TARGET_MODEL_UNAVAILABLE": "The destination has no available model for this task’s engine. Connect a provider there first.",
-      "MIGRATION_UNSUPPORTED": "Update both computers to a version that supports task copy.",
-      "MIGRATION_TASK_QUEUED": "This task has queued messages. Finish or remove them before copying it.",
-      "MIGRATION_SOURCE_CHANGED": "The source task changed during preparation. Retry the copy.",
+      "MIGRATION_UNSUPPORTED": "Update Cindy on both computers to move tasks between them.",
+      "MIGRATION_TASK_QUEUED": "This task has queued messages. Finish or remove them before moving it.",
+      "MIGRATION_SOURCE_CHANGED": "The task changed while it was being packed. Try moving it again.",
       "MIGRATION_TIMEOUT": "The source computer did not respond in time. Try again later.",
-      "MIGRATION_CANNOT_CANCEL": "The target computer has started creating the task. The copy can no longer be cancelled.",
-      "MIGRATION_WORKSPACE_CHANGED": "The project's Git commit or staged changes changed while packing. Try copying again later.",
-      "MIGRATION_TEAM_CHANGED": "The members of this collaboration task changed. Start the copy again.",
+      "MIGRATION_CANNOT_CANCEL": "The other computer is already setting up the task. The move can no longer be cancelled.",
+      "MIGRATION_WORKSPACE_CHANGED": "The project’s Git commit or staged changes changed while packing. Try moving it again later.",
+      "MIGRATION_TEAM_CHANGED": "The members of this collaboration task changed. Start the move again.",
       "MIGRATION_NONPORTABLE_PATH": "The project contains file names that other systems cannot use. Source files are unchanged.",
       "MIGRATION_PATH_COLLISION": "The project contains file names that differ only in letter case. Source files are unchanged.",
       "MIGRATION_NOT_CONNECTED": "This computer is not connected. Make sure you are signed in and remote control is on, then try again.",
-      "MIGRATION_TASK_BUSY": "This task is already being copied or is in use by another operation. Try again later."
+      "MIGRATION_TASK_BUSY": "This task is already moving or is in use by another operation. Try again later.",
+      "MIGRATION_TASK_MOVED": "This task already continues on another computer.",
+      "MIGRATION_FEISHU_TASK": "Tasks from a Feishu / Lark chat can’t move yet: its messages would keep arriving on this computer.",
+      "MIGRATION_KEPT_HERE": "You sent a new message before the turn ended, so the task stayed here.",
+      "MIGRATION_TARGET_UNREACHABLE": "Can’t reach the other computer to confirm whether it has the task. Try again once it’s online.",
+      "MIGRATION_HOST_NOT_READY": "Cindy is still starting. Try again in a moment.",
+      "MIGRATION_TARGET_NOT_READY": "The task isn’t ready on that computer yet. Try again in a moment."
     },
-    "successTitle": "Copy complete",
-    "successDescription": "Copied to {{name}}.",
-    "skippedTitle_one": "{{count}} file or folder was not copied. Everything else was copied in full:",
-    "skippedTitle_other": "{{count}} files or folders were not copied. Everything else was copied in full:",
     "skippedMore_one": "{{count}} more not listed.",
     "skippedMore_other": "{{count}} more not listed.",
-    "completeWithSkipped_one": "Copied, {{count}} item skipped",
-    "completeWithSkipped_other": "Copied, {{count}} items skipped",
     "skippedReasons": {
       "MIGRATION_EXTERNAL_LINK": "Link points outside the project folder",
       "MIGRATION_NONPORTABLE_PATH": "Name is not usable on other systems",
       "MIGRATION_PATH_COLLISION": "Differs from another file only in letter case",
-      "MIGRATION_UNSUPPORTED_ENTRY": "Special file (such as a socket or pipe) that cannot be copied"
+      "MIGRATION_UNSUPPORTED_ENTRY": "Special file (such as a socket or pipe) that can’t move"
     },
-    "copyingTitle": "Copying to {{name}}",
-    "keepOpen": "Copying to {{name}}. Closing this window won't stop the copy; check progress at the top of the original task.",
-    "runInBackground": "Continue in background",
-    "cancelCopy": "Cancel copy",
-    "cancelling": "Cancelling…",
-    "failureTitle": "Copy failed",
-    "failureDescription": "Close this window and start a new copy from the task menu.",
-    "finishing": "{{name}} is receiving, checking and creating the task…",
-    "transferProgress": "Transferred {{sent}} / {{total}} · Average {{speed}}/s",
-    "thisComputer": "this computer",
     "selectedComputer": "selected computer",
-    "sourceComputer": "the source computer",
-    "waitingForSource": "Waiting for {{name}} to come back online. Copying will continue then.",
     "estimating": "Counting files and calculating size…",
     "fileSummary": "Project files: {{count}}, totaling {{size}}",
-    "estimateNote": "Pre-copy estimate including hidden files. Git history, conversation and attachments are copied separately and excluded from this size. Files may change before copying.",
-    "estimateFailed": "Could not count files. Check the source computer’s connection and version, then close and try again.",
-    "estimateFailedWithCode": "Could not count files. Check the source computer’s connection and version, then close and try again. ({{code}})",
-    "estimateTimeout": "Counting timed out: the project has too many files for the source computer to finish in time. Try copying a project with fewer files.",
-    "estimateTooManyFiles": "The project has more than {{limit, number}} files and cannot be copied. Copy a project with fewer files instead."
+    "changesSummary": "Only code changes go: {{count}} files, totaling {{size}}. Dependencies, build output and other files Git ignores stay here, except those listed in .worktreeinclude.",
+    "estimateTimeout": "Counting timed out: the project has too many files for the task’s computer to count in time.",
+    "estimateTooManyFiles": "The project has more than {{limit, number}} files and can’t move."
   },
   "sharedTask": {
     "officialRelayNote": "Agent-Net shares use the relay specified in the invitation; legacy shares still use the Cindy relay.",
@@ -378,7 +447,7 @@
     "title": "Share Task",
     "hostLimit": "You've reached the current limit for hosted shared tasks. Close shared tasks until you're below the limit, then try again.",
     "joinLimit": "You've reached the current limit for joined shared tasks. Leave shared tasks until you're below the limit, then try again.",
-    "guestLimit": "This shared task already has 2 guests. You cannot join it yet.",
+    "guestLimit": "This shared task has reached the current guest limit. You cannot join it yet.",
     "invitationUnavailable": "This invitation link is invalid or expired. Ask the host for a new link.",
     "invitationRenew": "This invitation link cannot be used to rejoin. Ask the host for a new link.",
     "unavailable": "Sharing has ended or you no longer have access. Ask the host for a new invitation link.",
@@ -399,7 +468,7 @@
     "offlineAutoClose": "Sharing ends automatically if the host computer stays offline.",
     "inviteBoxHint": "Send the link to your collaborator. They can open it to join, or paste it into Join Shared Task in Cindy.",
     "invitationMessage": "You’re invited to join “{{title}}”\n{{link}}\nOpen the link to join. If Cindy doesn’t open, choose Join Shared Task in Cindy and paste this link.",
-    "membersWithLimit": "Members · {{count}} (up to 2 guests)",
+    "members": "Members · {{count}}",
     "me": "Me",
     "thisDevice": "This device",
     "roleHost": "Host",
@@ -816,6 +885,8 @@
     }
   },
   "providerGroup": {
+    "pluginSwitchContinue": "Switch to {{label}} and continue",
+    "pluginSwitchUnavailable": "This computer is no longer available. Try again.",
     "management": {
       "note": "Managing the computer group on {{device}}. Changes are saved on that computer; keep it online.",
       "unsupported": "The Cindy version on the computer with this group does not support remote management yet. Update Cindy on that computer first."
@@ -1441,6 +1512,7 @@
     "openPermissionInNewWindow": "Open in a new window"
   },
   "ipcError": {
+    "TERMINAL_JOB_LIMIT": "The limit for running terminals has been reached. Close a running terminal and try again.",
     "taskActionSourceControlOff": "Remote control is off on the computer that started this action. To continue, open the target task and perform the action there.",
     "DEVICE_LINK_STANDBY": "Another Cindy instance on this computer is using the remote connection. Close it and this instance takes over automatically.",
     "DEVICE_LINK_NOT_CONNECTED": "Remote connection is not ready. Check your network and try again.",
@@ -1751,6 +1823,8 @@
     },
     "detail": {
       "balanceCaption": "Balance",
+      "allowanceCredits": "{{remaining}} / {{total}} credits",
+      "allowanceTokens": "{{remaining}} / {{total}} tokens",
       "quotaCaption": "Quota left",
       "apiKey": "API Key",
       "subscription": "Subscription",
@@ -2344,6 +2418,12 @@
         "errorWorkdirEmpty": "Enter a remote working directory",
         "modelCatalogLoading": "The model catalog is not ready yet. Try again shortly.",
         "modelCatalogFailed": "Could not load the model catalog. Refresh it in model settings and try again.",
+        "codexNotInstalled": "Codex is not installed on the SSH host. Set up Codex there, then retry.",
+        "codexIncompatible": "Codex on the SSH host does not support this connection. Update it there, then retry.",
+        "codexNotSignedIn": "Sign in to Codex on the SSH host, then retry.",
+        "codexDaemonUnavailable": "The Codex daemon on the SSH host is not ready. Start it there, then retry.",
+        "sshTrustRequired": "Verify the host fingerprint when connecting over SSH, then retry.",
+        "sshPassphraseRequired": "Connect to the SSH host and enter the private key passphrase, then retry.",
         "noCompatibleModel": "No model is available for SSH. Connect a compatible provider in model settings first.",
         "errorWorkdirIsFile": "{{path}} exists but is not a directory; pick another path",
         "confirmCreateTitle": "Directory does not exist — create it?",
@@ -2395,6 +2475,8 @@
         "failed": "Failed to install {{agent}} on {{hostId}}: {{message}}. Open Settings → Remote → expand {{hostId}} for the full log."
       },
       "hostKey": {
+        "firstCheck": "Compare this fingerprint with the server administrator or another trusted source before connecting.",
+        "trustFingerprint": "Trust Fingerprint",
         "title": "SSH Host Key Changed",
         "review": "Review Host Key",
         "explanation": "The identity key for {{host}} no longer matches the key Cindy saved. Verify the new fingerprint with the server administrator before updating trust.",
@@ -2743,10 +2825,10 @@
       "macRestartNote": "On macOS, restart the app for changes to take effect.",
       "awayGuard": {
         "label": "Use privacy screen instead of locking",
-        "hint": "While this is on, this computer won’t turn off its display or lock automatically. A privacy screen covers it while you’re away so AI can work behind it anytime. Pressing a key or clicking locks it right away; unlock with Touch ID or your password. After a remote session ends, the privacy screen protects this computer too.",
+        "hint": "The system stops turning off and locking the screen on its own. A privacy screen covers it while you’re away so AI can keep working; a key press or click locks it.",
         "permission": "Allow Cindy in System Settings > Privacy & Security > Accessibility so it can lock the screen as soon as someone touches this Mac. Until then, the screen sleeps and locks as usual.",
         "preview": "Try it now",
-        "previewStarting": "Preparing the privacy screen. Let go of the mouse and keyboard. Once the screen is covered, press a key to test locking.",
+        "previewStarting": "Opening the privacy screen. Once it covers the screen, press any key to test locking.",
         "previewUnavailable": "Couldn't turn on the privacy screen. The computer's screen may still be visible.",
         "delay": {
           "30": "30 sec",
@@ -2755,13 +2837,22 @@
           "300": "5 min",
           "label": "Show privacy screen after",
           "hint": "How long nobody touches the keyboard or mouse before the privacy screen appears. Defaults to the system’s display-off time.",
-          "system": "System"
+          "system": "Display-off time"
         },
-        "hintWindows": "While this is on, this computer won’t turn off its display or lock automatically. A privacy screen covers it while you’re away so AI can work behind it anytime. Pressing a key or clicking locks it right away; unlock with Windows Hello or your password. After a remote session ends, the privacy screen protects this computer too.",
-        "hintLinux": "While this is on, this computer won’t turn off its display or lock automatically. A privacy screen covers it while you’re away so AI can work behind it anytime. Pressing a key or clicking locks it right away; unlock with your password. After a remote session ends, the privacy screen protects this computer too.",
+        "hintWindows": "The system stops turning off and locking the screen on its own. A privacy screen covers it while you’re away so AI can keep working; a key press or click locks it.",
+        "hintLinux": "The system stops turning off and locking the screen on its own. A privacy screen covers it while you’re away so AI can keep working; a key press or click locks it.",
         "permissionMissing": "The privacy screen is off. Cindy needs permission to lock the Mac when someone clicks or presses a key.",
         "checkFailed": "Cindy couldn’t check the privacy screen permissions on this computer.",
-        "saveFailed": "Could not save the privacy screen setting."
+        "saveFailed": "Could not save the privacy screen setting.",
+        "shortcut": {
+          "label": "Privacy screen shortcut",
+          "hint": "The Touch ID button and ⌃⌘Q also open the privacy screen first. Press again to lock.",
+          "change": "Change",
+          "set": "Set shortcut",
+          "permissionMissing": "The privacy screen needs Accessibility permission.",
+          "grant": "Grant access",
+          "inactive": "Works while “Use privacy screen instead of locking” is on."
+        }
       }
     },
     "agentIsland": {
@@ -2948,7 +3039,8 @@
           "zoomOut": "Zoom out",
           "exportFailed": "Couldn't export the adjusted avatar"
         }
-      }
+      },
+      "myQrCode": "My QR code"
     },
     "contactChange": {
       "phone": {
@@ -3057,12 +3149,18 @@
       "panelAriaLabel": "Help Assistant panel",
       "newSession": "New session",
       "threadEmptyTitle": "Ask me anything",
-      "threadEmptyHint": "Tell me what you want to do. You can ask follow-up questions."
+      "threadEmptyHint": "Tell me what you want to do. You can ask follow-up questions.",
+      "communityTitle": "Cindy Community",
+      "communityDescription": "Join the official group chat to report issues, share suggestions, and exchange tips with the team and other users.",
+      "joinCommunity": "Join Group"
     },
     "about": {
       "title": "About",
       "description": "Runtime versions of the app and integrated Agents.",
       "appVersionLabel": "App version",
+      "desktopClientVersionLabel": "Desktop client version",
+      "hostVersionLabel": "{{name}} version (background service)",
+      "hostHarnessUpdateUnavailable": "The Cindy background service manages engine updates. Updating from the desktop client is unavailable in this version.",
       "claudeCodeVersionLabel": "Claude Code version",
       "codexVersionLabel": "Codex version",
       "piVersionLabel": "Pi version",
@@ -3144,7 +3242,7 @@
       "autoUpdateDisabledToast": "Idle update installation disabled",
       "autoUpdateSaveFailed": "Failed to save auto-update settings",
       "analyticsLabel": "Usage statistics",
-      "analyticsDescription": "When this is on, we use aliases in place of your account and device IDs to understand return visits and model usage totals so we can improve the product. Your chats, files, and prompts are excluded, and unlisted model names, provider names, and endpoint addresses are never uploaded.",
+      "analyticsDescription": "When this is on, we use aliases in place of your account and device IDs to understand return visits and model usage totals so we can improve the product. We also compile totals for plugin install sources, uninstalls, disabling, enabled plugins, usage, and failed calls. We use short-lived account aliases to avoid double counting. We never upload your chats, files, prompts, search terms, or error details for these statistics. Unlisted model names, provider names, and endpoint addresses are also excluded.",
       "analyticsEnabledToast": "Usage statistics enabled",
       "analyticsDisabledToast": "Usage statistics disabled",
       "analyticsSaveFailed": "Failed to save usage statistics settings",
@@ -3158,8 +3256,8 @@
       },
       "social": {
         "title": "Connect with Cindy",
-        "discordLabel": "Discord",
-        "discordDescription": "Join the community",
+        "officialGroupLabel": "Cindy Community",
+        "officialGroupDescription": "Join the official feedback group",
         "xLabel": "X",
         "xDescription": "Follow updates",
         "xiaohongshuLabel": "Xiaohongshu",
@@ -3203,6 +3301,9 @@
         "databaseSectionTitle": "Database",
         "overviewTitle": "Local storage overview",
         "overviewDescription": "Your database and media cache stay on this computer. Cindy does not delete your history automatically.",
+        "locationsSectionTitle": "Storage locations",
+        "locationsSectionHint": "Changes apply to new items only",
+        "databaseThresholdStatus": "Database at {{percent}}% of {{threshold}} G reminder threshold",
         "mediaSectionHint": "Manage separately; review items before clearing",
         "databaseUsage": "Using {{size}}",
         "databaseWarningNote": "Scan first, then choose what to clean. Scanning does not delete files immediately.",
@@ -3351,14 +3452,34 @@
         "busy": "Another Pi update is in progress.",
         "installFailed": "Pi installation failed. The previous version is still selected. Check your connection and available disk space, then retry.",
         "openFailed": "Could not open the release notes.",
-        "restartRequired": "Pi {{version}} is installed. Restart Cindy to enable Pi."
+        "restartRequired": "Pi {{version}} is installed. Restart Cindy to enable Pi.",
+        "verifying": "Confirming the result…",
+        "selectedRestart": "{{version}} selected. Restart Cindy to use it",
+        "notApplied": "Pi {{version}} was not installed. The previous version is still selected. You can retry.",
+        "notNewer": "This Pi version or a newer one is already in use.",
+        "versionUnknown": "Couldn’t confirm the current Pi version right now. Try again in a moment.",
+        "selectionInvalid": "Selected version unavailable. Install a version to recover."
       },
       "autoUpdateWindowLabel": "Auto-update window",
       "autoUpdateWindowDescription": "Only relaunch to apply updates during this window when the computer is idle and no tasks are running.",
       "autoUpdateWindowDescriptionWithTimezone": "Uses local time ({{timeZone}}). Updates apply only during this window while idle with no running tasks.",
       "autoUpdateWindowAnytime": "Anytime when idle",
       "autoUpdateWindowDailyRange": "Daily {{range}}",
-      "autoUpdateWindowSavedToast": "Auto-update window saved"
+      "autoUpdateWindowSavedToast": "Auto-update window saved",
+      "scheduledRelaunchConfirm": "Turn On",
+      "scheduledRelaunchLabel": "Force-install updates on a schedule",
+      "scheduledRelaunchDescription": "At the set time, if an update has been downloaded, restart to install it after a 1-minute notice, without waiting for idle time or tasks to finish.",
+      "scheduledRelaunchEnabledToast": "Scheduled forced update installation enabled",
+      "scheduledRelaunchDisabledToast": "Scheduled forced update installation disabled",
+      "scheduledRelaunchConfirmTitle": "Force-install updates on a schedule?",
+      "scheduledRelaunchConfirmDescription": "At the set time (every day at {{time}} by default; you can change it), if an update has been downloaded, {{appName}} will restart to install it after a 1-minute notice, even if you are using the computer or tasks are running. You can skip that day from the notice. Running tasks continue automatically after the restart, but background commands and content being generated will be interrupted. This option can only be turned off in this computer’s settings.",
+      "scheduledRelaunchTimeLabel": "Install time",
+      "scheduledRelaunchTimeSavedToast": "Install time saved",
+      "scheduledRelaunchDaysLabel": "Repeat",
+      "scheduledRelaunchDaysDescription": "Choose at least one day.",
+      "scheduledRelaunchDaysSavedToast": "Repeat days saved",
+      "scheduledRelaunchTimeDescription": "Uses local time. Choose at least one day. If the time is missed (for example, while the computer is asleep), the update waits until the next selected day.",
+      "scheduledRelaunchTimeDescriptionWithTimezone": "Uses local time ({{timeZone}}). Choose at least one day. If the time is missed (for example, while the computer is asleep), the update waits until the next selected day."
     },
     "apiKey": {
       "showKey": "Show key",
@@ -4045,6 +4166,7 @@
       }
     },
     "providers": {
+      "imagesOnly": "Images only",
       "tasksInUse": {
         "count": {
           "running_one": "{{count}} running",
@@ -4407,8 +4529,6 @@
           "apiKeyEditPlaceholder": "Unchanged (saved)",
           "apiKeyHelp": "Optional. Leave empty if you manage auth via request headers.",
           "apiKeySaved": "Saved",
-          "models": "Models",
-          "modelIdPlaceholder": "model-id",
           "modelNamePlaceholder": "Display name",
           "modelContextWindowPlaceholder": "Context (tokens)",
           "modelType": "Model type",
@@ -4491,7 +4611,8 @@
           "updated": "Provider updated",
           "saveFailed": "Save failed",
           "deleted": "Provider deleted",
-          "deleteFailed": "Delete failed"
+          "deleteFailed": "Delete failed",
+          "credentialsNotWritten": "The Cindy desktop app is using the settings, so this connection wasn’t fully saved and may be missing its key. Open it again in a moment, check it and enter the key again."
         },
         "deleteConfirm": {
           "title": "Delete provider?",
@@ -4926,7 +5047,6 @@
       "wizard": {
         "title": "Add provider",
         "titleWith": "Add · {{name}}",
-        "closeAria": "Close",
         "stepPick": "Choose provider",
         "stepConnect": "Connect",
         "stepModels": "Choose models",
@@ -4940,15 +5060,20 @@
           "subscription": "Subscription account"
         },
         "groupApiKey": "More providers",
-        "groupCustom": "Custom",
         "metaOAuth": "Subscription account",
         "metaApiKey": "API key",
         "metaNoAuth": "Local / self-hosted · no authentication",
         "customAction": "Not listed? Add custom",
         "oauthDesc": "Sign in through your browser. No API key required.",
         "deviceOAuthDesc": "Authorize on the provider's verification page with a one-time device code",
-        "authorizeInBrowser": "Authorize in browser",
         "authorizeWithDeviceCode": "Use device code",
+        "copilot": {
+          "hostLabel": "GitHub account type",
+          "enterpriseDomain": "Company GitHub Enterprise domain",
+          "enterpriseDomainHint": "Your company's GitHub address, such as company.ghe.com.",
+          "enterpriseDomainInvalid": "Enter a GitHub Enterprise domain such as company.ghe.com.",
+          "notEntitled": "This GitHub account doesn't have Copilot. Subscribe to Copilot, or ask your organization to assign you a seat."
+        },
         "preparingDeviceCode": "Preparing a device code…",
         "deviceCodePrompt": "Enter this one-time device code on the verification page:",
         "deviceCodeWaiting": "Keep this window open while you complete authorization.",
@@ -5897,60 +6022,68 @@
       "aria": "Log out"
     },
     "memory": {
+      "migrationPending": "Memory settings are waiting to migrate.",
       "title": "Memory",
-      "description": "Powers workspace-scoped memory. After changing settings you usually need to start a new agent session for it to take effect. If memory misbehaves, click Reset or turn it off.",
+      "description": "Lets agents remember things about you and your projects across sessions. Memories are stored only on this computer. Switch changes take effect on the next agent session.",
+      "entries": {
+        "open": "View Memories",
+        "title": "Saved Memories",
+        "description": "Memories under “About you” apply in every project. A project’s memories apply only in that repository or folder. Edits and deletions take effect on the next agent session.",
+        "disabledNotice": "Cindy memory is off, so memories aren't read or saved. You can still view, edit, and delete saved memories.",
+        "scope": "Choose which memories to view",
+        "userScope": "About you",
+        "userScopeNote": "Applies in every project",
+        "deleteConfirm": "Cindy will no longer refer to “{{title}}”.",
+        "changed": "Cindy just updated this memory"
+      },
       "maker": {
         "label": "Cindy",
-        "description": "Memory is managed by the agent entry, not by each model. Claude Code and Codex sessions can share memory within the same working directory.",
+        "description": "Shared by Claude Code, Codex and Pi. One memory about you, plus one for each project.",
         "toggleAria": "Toggle Cindy memory",
-        "resetAria": "Reset Cindy memories",
+        "resetAria": "Clear Cindy memories",
         "resetConfirm": {
-          "title": "Reset Cindy memories?",
-          "description": "This will permanently delete all Cindy memories across every project (stored under user-data, not in your repos). This action cannot be undone.",
-          "confirm": "Reset",
+          "title": "Clear Cindy Memories?",
+          "description": "This permanently deletes the memories about you and every project’s memories. They can’t be recovered. Buddies’ memories and the files in your projects aren’t affected.",
+          "confirm": "Clear Memories",
           "cancel": "Cancel"
         },
         "toast": {
-          "enabled": "Cindy memory enabled",
-          "disabled": "Cindy memory disabled",
-          "deferredSuffix": " — running Codex sessions will apply this after their current task finishes",
-          "toggleFailed": "Failed to toggle Cindy memory",
-          "resetSuccess_one": "Cindy memories reset — removed {{count}} workdir",
-          "resetSuccess_other": "Cindy memories reset — removed {{count}} workdirs",
-          "resetFailed": "Failed to reset Cindy memories"
+          "enabled": "Cindy memory turned on",
+          "disabled": "Cindy memory turned off",
+          "deferredSuffix": " — running Codex sessions will apply this after their current turn finishes",
+          "toggleFailed": "Couldn’t change the Cindy memory switch",
+          "resetSuccess_one": "Cindy memories cleared",
+          "resetSuccess_other": "Cindy memories cleared",
+          "resetFailed": "Couldn’t clear Cindy memories"
         }
       },
       "agents": {
         "claude-code": {
           "label": "Claude Code",
-          "description": "All models used through the Claude Code entry share the same memory."
+          "description": "When Cindy memory is off, Claude Code uses its own built-in memory."
         },
         "codex": {
           "label": "Codex",
-          "description": "All models used through the Codex entry share the same memory."
-        },
-        "pi": {
-          "label": "Pi",
-          "description": "Saves long-session compression summaries to Cindy memory for future Pi sessions."
+          "description": "When Cindy memory is off, Codex uses its own built-in memory."
         }
       },
       "agent": {
         "toggleAria": "Toggle {{label}} memory",
-        "resetAria": "Reset {{label}} memories",
+        "resetAria": "Clear {{label}} memories",
         "toast": {
-          "enabled": "{{label}} memory enabled",
-          "disabled": "{{label}} memory disabled",
+          "enabled": "{{label}} memory turned on",
+          "disabled": "{{label}} memory turned off",
           "takesEffectSuffix": " — takes effect on the next agent session",
-          "toggleFailed": "Failed to update memory setting",
-          "resetSuccess_one": "{{label}} memories reset — removed {{count}} entry",
-          "resetSuccess_other": "{{label}} memories reset — removed {{count}} entries",
-          "resetSuccessGeneric": "{{label}} memories reset",
-          "resetFailed": "Failed to reset memory"
+          "toggleFailed": "Couldn’t change the memory switch",
+          "resetSuccess_one": "{{label}} memories cleared — {{count}} entry removed",
+          "resetSuccess_other": "{{label}} memories cleared — {{count}} entries removed",
+          "resetSuccessGeneric": "{{label}} memories cleared",
+          "resetFailed": "Couldn’t clear memories"
         },
         "resetConfirm": {
-          "title": "Reset {{label}} memories?",
-          "description": "This will permanently delete all memories {{label}} has accumulated across every project. This action cannot be undone.",
-          "confirm": "Reset",
+          "title": "Clear {{label}} Memories?",
+          "description": "This permanently deletes all of {{label}}’s own memories. They can’t be recovered. Memories it saved while you used {{label}} outside Cindy may be deleted too.",
+          "confirm": "Clear Memories",
           "cancel": "Cancel"
         }
       },
@@ -6015,6 +6148,7 @@
       },
       "emptySlot": "Not selected",
       "customHint": "Models are tried in your chosen order and also back up Auto-review when its built-in models are unavailable. Selected providers receive review context: messages and references, the agent's public text (reference only), task and action details (including blocked actions), identity and permissions, file paths, and operating system.",
+      "compatibilityHint": "Only compatible text models are listed. Image-only sources and unsupported protocols, including native Google, are omitted. For Gemini text, add the Google Gemini API connection with OpenAI Chat.",
       "claudeSubscriptionHint": "Claude subscriptions work in the built-in Claude Code engine. To use a Claude model here, choose a compatible provider configured with an API key. API usage is billed separately from your subscription.",
       "signInHint": "Sign in to Cindy to use the automatic recommendations. While signed out, choose a configured model from another provider under Custom.",
       "chooseAgent": "Choose an Agent",
@@ -6255,7 +6389,8 @@
         "options": {
           "sparkle": "Sparkle",
           "orb": "Orb",
-          "cat": "Pixel Cat"
+          "cat": "Pixel Cat",
+          "matrix": "Dot Matrix"
         }
       },
       "sparkleColor": {
@@ -6280,6 +6415,17 @@
           "silver": "Silver"
         }
       },
+      "matrixColor": {
+        "label": "Dot matrix color",
+        "presets": {
+          "orange": "Warm orange",
+          "green": "Phosphor",
+          "crimson": "Crimson",
+          "ocean": "Ocean",
+          "violet": "Violet",
+          "silver": "Silver"
+        }
+      },
       "colorPicker": {
         "hue": "Hue",
         "hex": "Hex color",
@@ -6289,6 +6435,7 @@
     },
     "chatEmbedding": {
       "cell": {
+        "runtimeUnavailable": "Chat semantic indexing is unavailable in this mode. Your preference is saved.",
         "label": "Enable chat semantic indexing",
         "description": "New messages and semantic search queries are sent to the vector model (voyage-4) to create vectors. Message vectors are stored in a local index. Only messages created after this setting is enabled are indexed; existing chat history is not backfilled."
       },
@@ -7236,7 +7383,8 @@
         "allowInboundAria": "Toggle whether {{name}} can control this device",
         "peerControlOff": "Remote control not enabled on that device",
         "masterOffHint": "Turn on the master switch above first",
-        "controllingThisMac": "Connected to Cindy"
+        "controllingThisMac": "Connected to Cindy",
+        "identityUntrustedHint": "This device failed Agent-Net identity verification, so connections are blocked for security. Rejoin Agent-Net in Remote Connection on that device; if still refused, remove it here first and then rejoin."
       },
       "toast": {
         "revoked": "Access revoked for this device",
@@ -7607,7 +7755,8 @@
           "offline": "Offline"
         },
         "attention": {
-          "unresponsive": "Not responding, retrying"
+          "unresponsive": "Not responding, retrying",
+          "identityUntrusted": "Agent-Net verification failed"
         },
         "relay": {
           "official": "Cindy relay"
@@ -7805,8 +7954,8 @@
             "selfTitle": "Update Cindy on this computer?",
             "description": "Cindy will update from {{from}} to {{to}} and restart on that device. Remote connections will drop briefly.",
             "selfDescription": "Cindy will update from {{from}} to {{to}} and restart on this computer.",
-            "busyWarning": "Running tasks or background work on that device will be interrupted by the restart.",
-            "selfBusyWarning": "Running tasks or background work on this computer will be interrupted by the restart.",
+            "busyWarning": "Tasks or background work are running on that device. Eligible conversation tasks will continue automatically after restarting, while background commands and in-flight generation will be stopped.",
+            "selfBusyWarning": "Tasks or background work are running on this computer. Eligible conversation tasks will continue automatically after restarting, while background commands and in-flight generation will be stopped.",
             "linuxPermissionHint": "Managed Linux installations may prompt for a system password on the target computer.",
             "windowsPermissionHint": "Installations in a protected folder may prompt for system permission on the target computer.",
             "action": "Update now"
@@ -7918,6 +8067,30 @@
           "agentNet": "Provides end-to-end encryption (E2EE) and LAN/P2P direct connections for lower latency, plus live connection topology, latency, and recent activity.",
           "deviceLink": "Routes all traffic through the relay server without end-to-end encryption. Useful for network troubleshooting or older devices; topology view is unavailable.",
           "interopNote": "Applies only to this computer. When two devices use different protocols, they automatically fall back to a shared protocol."
+        },
+        "refused": "This device's Agent-Net identity was refused, so it fell back to Device Link. Other devices using Agent-Net won't be able to connect to it.",
+        "refusedNeedsApproval": "This device's Agent-Net identity doesn't match the cloud record, so it fell back to Device Link and other Agent-Net devices can't connect to it. Try rejoining below, or remove this device from My Devices on another device first, then rejoin here.",
+        "refusedRejoin": "Rejoin Agent-Net",
+        "refusedRejoining": "Rejoining…",
+        "refusedRejoinRequiresRemoval": "An older Agent-Net identity for this device is still active. Remove this device from My Devices on another device first, then select Rejoin Agent-Net here.",
+        "unreadableCredentials": {
+          "bannerMessage": "This computer’s local encrypted Agent-Net credentials can’t be decrypted. Regular shared providers continue over Device Link, while encrypted Agent-Net features are paused.",
+          "bannerMessageOnlyEncrypted": "This computer’s local encrypted Agent-Net credentials can’t be decrypted. Encrypted-only connections and sharing are paused until local credentials are reset.",
+          "bannerAction": "Back up & reset",
+          "bannerDismiss": "Dismiss notice",
+          "cardHint": "This computer’s local encrypted Agent-Net credential files can’t be decrypted by system secure storage (for example, after a Windows credential change). Regular Device Link connections and shared providers keep working; back up and reset local credentials to restore Agent-Net.",
+          "cardHintOnlyEncrypted": "This computer’s local encrypted Agent-Net credential files can’t be decrypted by system secure storage. Because encrypted-only mode is enabled, connections and sharing stay paused until you back up and reset local credentials.",
+          "cardAction": "Back up & reset local credentials",
+          "dialogTitle": "Back up & reset local Agent-Net credentials",
+          "dialogIntro": "System secure storage can’t decrypt the local encrypted Agent-Net files on this computer.",
+          "dialogStepBackup": "Unreadable encrypted files are renamed as .bak backups on this computer and won’t be deleted.",
+          "dialogStepRegenerate": "Cindy generates new local Agent-Net credentials and reconnects this device automatically.",
+          "dialogStepReshare": "Private encrypted shares previously joined on this device may need to be joined again; regular shared providers keep working.",
+          "dialogOnlyEncryptedNote": "Encrypted-only mode stays enforced until local credentials are reset.",
+          "confirmAction": "Back up & reset credentials",
+          "resetting": "Resetting…",
+          "resetDone": "Backed up unreadable credentials and started reconnecting",
+          "resetFailed": "Couldn’t reset local Agent-Net credentials"
         }
       },
       "sshAccess": {
@@ -8046,7 +8219,6 @@
       "allowControl": "Allow same-account devices to control this machine",
       "allowControlHint": "When enabled, other devices signed in with the same account can control this machine without per-connection approval. A visible indicator is shown while being controlled, and you can disconnect at any time.",
       "keepAwake": "Keep computer awake",
-      "keepAwakeHint": "When enabled, this machine won't go to sleep, so background agents and scheduled tasks keep running (you can still turn off the display or lock the screen).",
       "linkStatus": {
         "stopped": "Not connected",
         "connecting": "Connecting…",
@@ -8135,7 +8307,6 @@
         "cindy": "Cindy",
         "cindyFriend": "Cindy Friend"
       },
-      "keepAwakeIncluded": "Included in the privacy screen: this computer won't sleep.",
       "localNetwork": {
         "label": "Local network",
         "deniedHint": "Without this permission, computers and phones on the same network can't connect to this computer directly. They go through the relay, which is slower.",
@@ -8170,7 +8341,7 @@
         "hostNote": "Update the Cindy background service with the computer’s package manager or command line. To update the Pi kernel, open Remote settings.",
         "openRemoteSettings": "Open remote settings",
         "availableNote": "Update from {{current}} to {{target}}. Updating now downloads the release on this device and restarts Cindy.",
-        "busyHint": "This device currently has active tasks or background work. Updating now will interrupt them; conversation tasks can be resumed afterward with “Continue task”.",
+        "busyHint": "This device has active tasks or background work. Eligible conversation tasks will continue automatically after updating, while background commands and in-flight generation will be stopped.",
         "downloadingNote": "Downloading {{version}} on this device. Cindy will restart automatically once ready. You can close this dialog.",
         "relaunchingNote": "Restarting to apply {{version}}. The connection will briefly drop.",
         "upToDateNote": "Version {{version}} is already the latest release on this device's channel.",
@@ -8185,14 +8356,42 @@
         "installNow": "Update now to {{version}}",
         "done": "Done",
         "activityIdle": "No tasks are currently in progress. Ready to update.",
-        "activityTasksOnly_one": "{{count}} task is currently in progress. Restarting to update will pause it temporarily, and you can click “Continue task” to resume after updating.",
-        "activityTasksOnly_other": "{{count}} tasks are currently in progress. Restarting to update will pause them temporarily, and you can click “Continue task” in each task to resume after updating.",
-        "activityTasksAndBackground_one": "{{count}} task and background work (commands, generation, or schedules) are active. You can resume the task with “Continue task” after updating, while background commands and in-flight generation will be stopped.",
-        "activityTasksAndBackground_other": "{{count}} tasks and background work (commands, generation, or schedules) are active. You can resume tasks with “Continue task” after updating, while background commands and in-flight generation will be stopped.",
-        "activityBackgroundOnly": "No conversation tasks are in progress, but background commands, generation, or scheduled runs are active and will be stopped on restart."
+        "activityTasksOnly_one": "{{count}} task is active. Eligible tasks resume automatically after restarting.",
+        "activityTasksOnly_other": "{{count}} tasks are active. Eligible tasks resume automatically after restarting.",
+        "activityTasksAndBackground_one": "{{count}} task and background work (commands, generation, or background scripts) are active. Eligible conversation tasks will continue automatically after updating, while background commands and in-flight generation will be stopped.",
+        "activityTasksAndBackground_other": "{{count}} tasks and background work (commands, generation, or background scripts) are active. Eligible conversation tasks will continue automatically after updating, while background commands and in-flight generation will be stopped.",
+        "activityBackgroundOnly": "No conversation tasks are in progress, but background commands, in-flight generation, or background scripts are active and will be stopped on restart.",
+        "cloudHost": {
+          "statusUpdating": "Updating",
+          "statusBlocked": "Can’t update now",
+          "availableNote": "Can update from {{current}} to {{target}}. Updating restarts the Cindy background service for about 1–2 minutes.",
+          "availableNoteNoCurrent": "Can update to {{target}}. Updating restarts the Cindy background service for about 1–2 minutes.",
+          "updatingNote": "Updating to {{version}}. The Cindy background service will restart. You can close this window and wait.",
+          "updatingNoteNoVersion": "Updating. The Cindy background service will restart. You can close this window and wait.",
+          "readFailed": "Couldn’t get the update status. Try again later.",
+          "reasonNotRunning": "Start the cloud computer to update it.",
+          "reasonNotDelivered": "You can update it once the cloud computer is delivered.",
+          "reasonExpired": "The cloud computer’s paid term has ended. Renew it to update it.",
+          "reasonReleaseUnavailable": "The new version isn’t available right now. Try again later.",
+          "reasonUnsupported": "This cloud computer can’t be updated here yet.",
+          "outcomeUpdated": "Updated to {{version}}.",
+          "outcomeAlreadyCurrent": "Already up to date.",
+          "outcomeBusy": "A task was running, so it wasn’t updated.",
+          "outcomeNotChanged": "The update didn’t go through. The current version is still running.",
+          "outcomeRolledBack": "The new version didn’t start properly, so the previous version was restored.",
+          "outcomeFailed": "The update failed. Try again later.",
+          "outcomeUnreachable": "Couldn’t reach this cloud computer. Make sure it’s running and try again.",
+          "forceUpdate": "Update anyway",
+          "confirmDescription": "Updates from {{from}} to {{to}}. The Cindy background service restarts for about 1–2 minutes; it won’t update while a task is running.",
+          "confirmDescriptionNoCurrent": "Updates to {{to}}. The Cindy background service restarts for about 1–2 minutes; it won’t update while a task is running.",
+          "forceConfirmDescription": "The Cindy background service restarts right away and running tasks are interrupted.",
+          "toastUnavailable": "Can’t update right now. Check again and retry.",
+          "toastResultUnknown": "The update may already have been requested. Check the result in a moment.",
+          "toastFailed": "Couldn’t request the update. Try again later."
+        }
       },
       "remotePowerControl": "Allow remote sleep and restart",
-      "remotePowerControlHint": "Off by default to prevent accidental power interruption. When enabled, other devices on your account can request this computer to sleep or restart after confirmation. Wake-on-LAN works without enabling this.",
+      "remotePowerControlHint": "Other devices on your account can put this computer to sleep or restart it after confirmation. Wake-on-LAN doesn’t need this.",
       "wol": {
         "wakeButton": "Wake",
         "wakeAria": "Wake {{name}} over LAN",
@@ -8902,6 +9101,10 @@
         "globalOccupied": "Already in use by another app. Choose a different combination."
       },
       "items": {
+        "away-guard": {
+          "label": "Open privacy screen",
+          "description": "Cover every display right away. AI keeps working; a key press or click locks the Mac."
+        },
         "region-screenshot": {
           "label": "Screenshot",
           "description": "Take a screenshot in any app, then annotate it, pin it to the screen, or send it to {{appName}}"
@@ -9420,7 +9623,8 @@
         "composer": "Composer & Model",
         "workspace": "Workspace & Panels",
         "document": "Documents & Editing",
-        "browser": "Built-in Browser"
+        "browser": "Built-in Browser",
+        "companions": "Buddies"
       },
       "conflictBar": {
         "message": "“{{combo}}” is already assigned to “{{name}}”.",
@@ -9460,6 +9664,30 @@
           "label": "Message send shortcut",
           "description": "Choose between Enter and Mod+Enter to send messages in General settings"
         }
+      },
+      "cheatsheetButton": "Cheatsheet",
+      "clearBinding": "Clear shortcut",
+      "customizedBadge": "Customized",
+      "recordingHint": "Esc cancel · ⌫ clear",
+      "recordingHintUnset": "Esc cancel",
+      "recordingWaitKey": "Press key…",
+      "emptyFilterReset": "Clear filters",
+      "captureSearch": {
+        "enable": "Filter by pressing a shortcut",
+        "active": "Listening for shortcut (Esc to cancel)",
+        "placeholder": "Press any shortcut to filter (Esc to cancel)…"
+      },
+      "unsetGroup": {
+        "expand": "{{count}} unset commands",
+        "collapse": "Hide unset commands",
+        "optionalTag": "Optional"
+      },
+      "jumpNav": {
+        "aria": "Jump to shortcut group"
+      },
+      "resetAllConfirm": {
+        "heading": "Reset all shortcuts to defaults?",
+        "message": "This restores {{count}} customized shortcuts to their default key combinations."
       }
     },
     "ghosts": {
@@ -9489,6 +9717,18 @@
         "recommendedSection": "Recommended",
         "allPlugins": "All plugins",
         "searchResults": "Search results",
+        "categories": {
+          "label": "Filter plugins by category",
+          "all": "All categories",
+          "productivity": "Productivity",
+          "communication": "Communication",
+          "creative": "Creative",
+          "knowledge": "Search & knowledge",
+          "development": "Developer tools",
+          "assistant": "AI assistants",
+          "lifestyle": "Lifestyle",
+          "other": "Other"
+        },
         "marketSort": {
           "label": "Sort"
         },
@@ -9964,6 +10204,8 @@
         "agentModelPreferencesDetail": "Can read the model favorites and recently used models on this computer, including effort and Fast settings, and add, change or remove favorites. Changes also appear in Cindy’s model picker. Models chosen in the plugin are not added to recently used. Models on your other computers or shared with you are not included, and no credentials are shared.",
         "harnesses": "Provides task engines: {{names}}",
         "harnessesDetail": "In your tasks, it can read and write the working directory, run commands and use the same Cindy tools as the built-in Pi.",
+        "byokModelRelay": "Use enterprise BYOK models: {{names}}",
+        "byokModelRelayDetail": "These task engines can use the BYOK models your organization configured for you through Cindy. Usage is recorded for the current task. The plugin does not receive the key.",
         "runtimeDefaultOn": "On by default for every task on this computer",
         "runtimeDefaultOnDetail": "In every task on this computer it can read and adjust what is sent to the model, including the system prompt and the conversation history. If it fails or times out, the request is sent unchanged. It stops applying when you disable or uninstall the plugin.",
         "agentErrand": "Create tasks, perform work, and read results",
@@ -10093,6 +10335,11 @@
         "mcpUi": "Display interactive pages in the conversation",
         "mcpUiDomains": "Page network domains: {{domains}}",
         "mcpAppOnly": "Page only",
+        "pageBrowserFeatureSummary": "Some pages use {{features}}.",
+        "pageBrowserFeatureDetail": "These features help pages run calculations faster. The same permissions still control which files the plugin can read and which sites it can reach.",
+        "pageBrowserFeatures": "{{page}}: {{features}}",
+        "pageWorker": "Background threads",
+        "pageWasm": "WASM",
         "uiPageAccess": "Pages: {{pages}}; domains: {{domains}}; tools available to pages: {{tools}}",
         "uiHost": "Provide interfaces and Host actions in Cindy",
         "uiHostAccess": "{{subject}}: {{access}}",
@@ -10621,6 +10868,8 @@
         "updateRequired": "Update Cindy on {{device}} to read its plugins.",
         "fileInstallUnavailable": "{{device}} cannot install plugins from a file right now. Installed plugins keep their enabled and approval settings. Plugins that need a browser cannot run for now.",
         "managingTarget": "Managing {{device}}",
+        "managingDeviceCaption": "Managing remotely",
+        "managingCloudCaption": "Managing Cloud Cindy",
         "managingDescription": "Changes are saved on this computer.",
         "viewingTarget": "Installed on {{device}}",
         "unsupported": "The Cindy version on {{device}} does not support remote management yet. You can view its installed plugins here. To install, update, uninstall, enable, disable or configure plugins and manage project settings, update Cindy on that computer.",
@@ -10689,27 +10938,7 @@
         "downloadExplanation": "Cumulative download URL requests. Each package URL that is issued counts once, including updates, reinstalls and retries that request a new URL. This is not a count of completed installations.",
         "downloadsValue": "{{value}} downloads",
         "usesValue": "{{value}} uses",
-        "usesExplanation": "Cumulative shared tool calls across all releases in the authorized audience.",
-        "author": {
-          "title": "Active devices",
-          "average": "7-day daily average",
-          "caption": "Days use UTC. A device can appear in several categories. The total counts each device once per day.",
-          "kind": "Category",
-          "below_minimum": "Fewer than 5",
-          "suppressed": "Hidden",
-          "unavailable": "No data",
-          "kinds": {
-            "total": "Total",
-            "tool": "Tool calls",
-            "execution": "Executions",
-            "main-view": "Plugin pages",
-            "panel": "Side panels",
-            "task-view": "Task pages",
-            "card-action": "Card actions",
-            "control-point": "Control points",
-            "engine-turn": "Engine turns"
-          }
-        }
+        "usesExplanation": "Cumulative shared tool calls across all releases in the authorized audience."
       },
       "contribution": {
         "unreadReview": "New plugin result",
@@ -10836,6 +11065,9 @@
           "CONTRIBUTION_REVISION_STALE": "The target version changed. Refresh and review it, then prepare again explicitly.",
           "RELEASE_VERSION_CONFLICT": "This version cannot replace its existing runtime content. Update the plugin version before submitting.",
           "PLUGIN_GHOST_ID_CONFLICT": "This plugin identifier is already in use. Choose a different identifier for a new plugin, or sign in with the original publishing account to update the existing plugin.",
+          "PLUGIN_GHOST_ID_RESERVED": "This plugin ID is reserved. Choose an ID without the cindy- prefix in ghost.json, then reinstall the plugin from your updated package.",
+          "PUBLISH_GHOST_ID_INVALID": "A new plugin ID must start with a letter. Update the ID in ghost.json and reinstall the plugin from your updated package.",
+          "PLUGIN_AUTHOR_UNVERIFIED": "The plugin’s author has not been verified. Contact an administrator before submitting.",
           "CONTRIBUTION_OPERATION_NOT_FOUND": "This account cannot view this submission.",
           "PRECONDITION_FAILED": "This plugin cannot currently be submitted for review.",
           "PERSONAL_CONTEXT_REQUIRED": "Sign in to manage plugins you submit to the public marketplace.",
@@ -10880,7 +11112,7 @@
         "releaseSha": "Release package SHA-256",
         "uploadedSha": "Uploaded package SHA-256",
         "publishPlugin": "Publish Plugin",
-        "chooseLocal": "Choose a local plugin you developed, check its version, and submit it for review.",
+        "chooseLocal": "Choose a plugin you developed on this device, check its version, then submit it for community review.",
         "noLocalPlugins": "No installed plugins yet. Install and use a plugin you developed first.",
         "noPublishablePlugins": "No installed plugins are available to publish. Install and use a plugin you developed, then check its installation identity and permission approval in the details.",
         "unavailable": {
@@ -10913,7 +11145,7 @@
         "loadMoreVersions": "Load more versions",
         "notSubmitted": "Not submitted for review",
         "publishingVersion": "Version for Review · {{version}}",
-        "refreshSummary": "Refresh publishing summary",
+        "refreshSummary": "Check again",
         "versionConsumedHint": "Once a submission is accepted for review, its version number cannot be reused, even after cancellation or rejection.",
         "cancelReview": "Cancel this review",
         "cancelReviewTitle": "Cancel review of {{name}} {{version}}?",
@@ -11208,11 +11440,17 @@
     "worktreeRecycle": {
       "title": "Worktree cleanup",
       "refresh": "Refresh",
-      "empty": "No worktrees awaiting cleanup",
       "loadFailed": "Could not load cleanup status",
       "actionFailed": "Could not update cleanup. Refresh and try again.",
       "retry": "Retry cleanup",
       "keep": "Keep directory",
+      "attentionTitle": "Pending recycle items",
+      "attentionSummary": "{{count}} item(s) could not be recycled automatically. Retry all or expand to review.",
+      "attentionKeptSummary": "{{count}} retained directory(ies). Expand to retry recycling if needed.",
+      "retryAll": "Retry all",
+      "showDetails": "Show details",
+      "hideDetails": "Hide details",
+      "openDirectory": "Open directory",
       "state": {
         "retrying": "Awaiting cleanup",
         "waiting": "Waiting for release",
@@ -11278,7 +11516,17 @@
       }
     },
     "awayFromComputer": {
-      "title": "When You're Away"
+      "title": "When You're Away",
+      "mode": {
+        "system": {
+          "label": "Follow system",
+          "hint": "The screen turns off, locks and sleeps per your system settings. AI tasks pause while the computer sleeps."
+        },
+        "awake": {
+          "label": "Screen off, stay awake",
+          "hint": "The computer doesn’t sleep, so AI keeps running in the background. The screen still turns off and locks, and AI can’t use it while it’s locked."
+        }
+      }
     },
     "navigation": {
       "unavailable": "Could not open settings on the target computer. Check that it is online and allows remote control; update Cindy if it is an older version."
@@ -11297,6 +11545,7 @@
       "overviewTitle": "Local project usage",
       "overviewNotScanned": "Scans local projects for idle worktrees.",
       "overviewEmpty": "No idle worktrees found.",
+      "overviewIncomplete": "Some worktrees could not be checked. The overview may be incomplete.",
       "overviewSummary": "{{count}} idle worktrees (~{{size}}), including {{safeCount}} safe to clean (~{{safeSize}}).",
       "rescan": "Rescan",
       "cleanAllSafe": "Clean all safe",
@@ -11357,7 +11606,8 @@
       "lastRun": "Last run {{time}}",
       "expired": "Expired",
       "resumed": "Resumed “{{name}}”",
-      "paused": "Paused “{{name}}”"
+      "paused": "Paused “{{name}}”",
+      "manageInAutomations": "Open in Automations"
     },
     "menu": {
       "devicesStatus": "Devices & Status"
@@ -11639,6 +11889,9 @@
     "completeSignIn": "Complete sign-in",
     "preparing": "Connecting to sign-in",
     "preparingSubtitle": "Loading the methods available for this region",
+    "recoveringTitle": "Restoring sign-in",
+    "recoveringSubtitle": "Your saved sign-in is kept and will resume automatically once connected",
+    "signInAnotherWay": "Use another account",
     "unavailable": "Sign-in is temporarily unavailable",
     "hostUnavailable": {
       "title": "Cindy background service didn't start",
@@ -11691,6 +11944,7 @@
       "AUTH_SERVICE_UNAVAILABLE": "The sign-in service is temporarily unavailable.",
       "AUTH_REQUEST_FAILED": "The sign-in request failed. Try again.",
       "CREDENTIAL_STORE_UNAVAILABLE": "Sign-in storage is unavailable. View solutions.",
+      "SUBAGENT_BOUNDARY_BLOCKED": "Background subtask status could not be confirmed. View solutions.",
       "BROWSER_OPEN_FAILED": "Could not open the browser. Try again.",
       "BROWSER_OPEN_TIMEOUT": "The browser did not start in time. Try again.",
       "NETWORK_ERROR": "Could not connect. Check your network and try again.",
@@ -11724,6 +11978,17 @@
       "intro": "The sign-in service is temporarily limiting requests. This is separate from a local credential-storage error.",
       "guidance": "Wait before requesting another code. Restarting, reinstalling, or changing networks does not guarantee that the limit will be lifted.",
       "support": "If this continues after waiting, privately send logs to feedback@cindy.app with your OS, Cindy version, error time, and the code below. Do not post logs publicly."
+    },
+    "subagentBoundary": {
+      "title": "Background subtask needs attention",
+      "subtitle": "Cindy paused switching accounts because a background subtask may still be running or its status file was damaged.",
+      "intro": "To protect your data and credentials, Cindy confirms that local background subtasks have stopped before switching accounts or entering local mode.",
+      "stepRetry": "Wait a moment for any active background subtask to finish, or restart Cindy and try again.",
+      "stepBackup": "If this started after a crash or power loss, open the background subtask folder, back up any damaged run folder to another location, and move it out before retrying.",
+      "stepSupport": "If this still blocks sign-in, privately send logs to feedback@cindy.app with your OS, Cindy version, error time, and the code below.",
+      "preserveData": "Do not delete folders before backing them up. Your tasks and transcripts remain preserved on disk.",
+      "openDir": "Open subtask folder",
+      "openDirFailed": "Could not open the background subtask folder."
     },
     "signup": {
       "title": "No Cindy account yet",
@@ -11762,6 +12027,7 @@
       "updating": "Updating Cindy…",
       "updateDone": "Update complete, restarting shortly…",
       "checkingEnv": "Checking runtime environment…",
+      "hostManagedEngines": "The Cindy background service manages the engines.",
       "waking": "Waking Cindy…",
       "envFailed": "Environment setup failed — click to retry"
     },
@@ -11969,7 +12235,33 @@
     "paceTrendSlow": "Trending slowly at the current average pace (rough estimate)",
     "includedLabel": "Including {{name}}",
     "capacityLine": "{{remaining}} left / {{full}} full (~{{tokens}} tokens)",
-    "capacityLineNoTokens": "{{remaining}} left / {{full}} full"
+    "capacityLineNoTokens": "{{remaining}} left / {{full}} full",
+    "smartRouteHeader": "Smart routing · {{route}}",
+    "autoSwitchBadge": "Auto-switch",
+    "selectedProvider": "Using",
+    "currentSelection": "Selected",
+    "switchReasonQuota": "Quota reached",
+    "switchReasonUnavailable": "Source unavailable",
+    "switchReasonVision": "Vision needed",
+    "switchReasonCacheExpired": "Cache expired",
+    "switchReasonFallback": "Auto fallback",
+    "switchSummaryFallback": "Fell back from {{from}} to {{to}}",
+    "switchSummaryRoute": "Smart routing switched from {{from}} to {{to}}",
+    "switchSummaryManual": "Switched from {{from}} to {{to}}",
+    "switchSummaryWithReason": "{{reason}} — {{summary}}",
+    "switchModelDetail": "Model: {{from}} → {{to}}",
+    "sessionTotalConsumption": "Task total",
+    "tokensCountShort": "{{tokens}} tokens",
+    "consumptionCurrent": "Current",
+    "consumptionPreviousProvider": "Previous",
+    "consumptionPreviousModel": "Previous",
+    "consumptionEarlier": "Earlier",
+    "earlierProvidersFolded": "{{count}} earlier sources",
+    "segmentNoUsageYet": "No usage yet",
+    "sessionMixedComposition": "Charged {{actual}} · Est. value {{estimated}}",
+    "showItemizedCost": "View cost breakdown",
+    "hideItemizedCost": "Hide cost breakdown",
+    "unknownProvider": "Other source"
   },
   "usageDetails": {
     "durationSeconds": "{{value}}s",
@@ -12127,6 +12419,7 @@
         "hook-generation": "Automation scripts",
         "automation-verification": "Import verification",
         "plugin-text": "Plugin text",
+        "decisions": "Decision models",
         "voice-dialogue": "Voice conversations",
         "voice-exit": "Voice exit decisions",
         "voice-refinement": "Voice refinement",
@@ -12376,8 +12669,10 @@
       "processExited": "Process exited (code {{code}})",
       "processKilled": "Process killed (signal {{signal}})",
       "restart": "Restart",
+      "capacityReached": "The limit for running terminals has been reached. Close one running terminal and try again.",
       "shellNotFound": "Shell not found: {{detail}}",
       "spawnFailed": "Failed to start terminal: {{detail}}",
+      "restoreFailed": "Couldn’t restore terminal output.",
       "remoteUnavailableTitle": "Unavailable for remote sessions",
       "remoteUnavailableDescription": "Terminal is currently available only for sessions running on this device."
     },
@@ -12703,7 +12998,11 @@
       "touchCountAria_one": "Edited {{count}} time",
       "touchCountAria_other": "Edited {{count}} times",
       "expandAllAria": "Expand all files",
-      "collapseAllAria": "Collapse all files"
+      "collapseAllAria": "Collapse all files",
+      "sshError": {
+        "SSH_HOST_UNVERIFIED": "This server’s fingerprint hasn’t been confirmed yet. Connect to it once in Remote Connection settings and confirm the fingerprint, then come back to review the changes.",
+        "SSH_PASSPHRASE_REQUIRED": "The key for this server needs its passphrase. Connect to it once in Remote Connection settings and enter the passphrase, then come back to review the changes."
+      }
     },
     "subagents": {
       "running": "Running",
@@ -12825,7 +13124,32 @@
       "back": "Back",
       "progressSummary": "{{done}}/{{total}} agents",
       "tokens": "{{value}} tokens",
-      "noProgress": "No progress details yet"
+      "noProgress": "No progress details yet",
+      "serviceRunning": "Service · running",
+      "exitCode": "Exit code {{code}}",
+      "duration": "Took {{duration}}",
+      "startedAt": "Started",
+      "endedAt": "Ended",
+      "lastOutput": "Last output",
+      "ago": "{{time}} ago",
+      "outputSize": "Output size",
+      "runsOn": "Running on {{name}}",
+      "serviceUrlHint": "Local address found in the output",
+      "openInSidebar": "Open in sidebar",
+      "command": "Command",
+      "output": "Output",
+      "outputUpdated": "updated {{time}} ago",
+      "finalOutput": "final result",
+      "wrap": "Wrap lines",
+      "revealOutput": "Show full output in folder",
+      "truncated": "Showing the last {{limit}} · full output {{size}}",
+      "jumpToLatest": "Jump to latest",
+      "locateInChat": "Show in conversation",
+      "viewInChat": "View in conversation",
+      "hintWork": "{{appName}} continues the task automatically when this finishes",
+      "hintService": "Services keep running and don’t end on their own",
+      "hintEnded": "{{appName}} has received this result",
+      "outputUnavailableTitle": "Output unavailable"
     },
     "resourceUsage": {
       "sections": {
@@ -12894,8 +13218,10 @@
       "preparingTooltip": "Preparing newer version…",
       "preparingAria": "Preparing newer version…",
       "confirmTitle": "A task is still running",
-      "confirmBusyHint": "Restarting will interrupt it",
-      "confirmBusyActivities": "Restarting will interrupt {{activities}}.",
+      "confirmBusyHint": "Eligible conversation tasks will continue automatically; background commands and in-flight generation will be stopped",
+      "confirmBusyActivities": "Restarting will stop {{activities}}.",
+      "confirmBusyResumable": "After restarting, eligible work resumes automatically: {{activities}}.",
+      "confirmBusyMixed": "After restarting, eligible work resumes automatically: {{resumable}}. Restarting stops {{nonResumable}}.",
       "activityJoiner": ", ",
       "activityJoinerPair": " and ",
       "activityJoinerLast": ", and ",
@@ -12914,9 +13240,9 @@
       },
       "confirmButton": "Restart App Anyway",
       "cancel": "Cancel",
-      "confirmTooltip": "A task is still running — restarting will interrupt it",
+      "confirmTooltip": "Tasks are still running — eligible conversation tasks will continue automatically after restarting, while background work will be stopped",
       "cancelTooltip": "Cancel",
-      "confirmAria": "Restart anyway and apply the update, interrupting the running task",
+      "confirmAria": "Restart and apply the update; eligible conversation tasks will continue automatically, while background work will be stopped",
       "cancelAria": "Cancel update",
       "dismiss": "Later",
       "dismissAria": "Dismiss update banner for now"
@@ -12964,8 +13290,8 @@
     "agentInstall": {
       "title": "Update {{appName}} to {{version}}?",
       "versions": "Update from {{from}} to {{to}}. After you confirm, {{appName}} downloads and installs it with the built-in updater, then restarts.",
-      "otherTasks": "{{count}} other task(s) are running and will be interrupted by the restart. Afterwards, click Continue in each task to resume.",
-      "backgroundWork": "Background work is also in progress (such as background commands, media generation, Subagents or automation runs) and will be interrupted by the restart.",
+      "otherTasks": "Other active tasks: {{count}}. Eligible tasks resume automatically after restarting.",
+      "backgroundWork": "Restarting stops background work such as commands, media generation, Subagents, and automation scripts.",
       "noOtherTasks": "No other tasks are running.",
       "thisTask": "This task restarts with {{appName}} after the current reply finishes.",
       "remote": "Phones and other remote connections disconnect briefly during the restart. Reconnect to see the result in this task.",
@@ -12993,6 +13319,12 @@
       "enableDescription": "When an update finishes downloading, {{appName}} restarts to install it once this computer has been idle for 10 minutes and no tasks are running.",
       "disableDescription": "Downloaded updates will wait until you restart manually.",
       "settingsHint": "You can change this anytime in Settings → About."
+    },
+    "scheduledRelaunch": {
+      "title": "Restarting to install update",
+      "message": "{{appName}} will restart in 1 minute to install an update. Running tasks continue automatically after the restart.",
+      "restartNow": "Restart Now",
+      "skipToday": "Skip Today"
     }
   },
   "sidebar": {
@@ -13147,7 +13479,8 @@
       "unread": "Unread result",
       "outputs": "Outputs",
       "outputMeta": "{{time}} · {{task}}",
-      "openFailed": "Couldn't open the file"
+      "openFailed": "Couldn't open the file",
+      "tabTitle": "Glance"
     },
     "remoteSettings": {
       "empty": "Nothing here yet.",
@@ -13595,7 +13928,7 @@
         "hours": "Reply hours",
         "ownerOnly": "Only you can see and change these settings."
       },
-      "migrationPending": "Some earlier history is still uploading. It will retry automatically; this chat remains available.",
+      "migrationPending": "Some earlier messages are still syncing and will retry automatically.\nYou can keep chatting in this group.",
       "memberSeparator": ", ",
       "ownerOf": "With {{name}}",
       "elapsed": {
@@ -13712,7 +14045,15 @@
         "placeholderQueueRunning": "What you say goes to {{name}}, who’s speaking…",
         "tooManyAttachments": "Too many attachments. The limit is {{max}} per message.",
         "attachmentsFailed": "Attachments not sent. Check that the files still exist, or remove them and try again.",
-        "folderNotSupported": "Folders can’t be attached. Choose the files inside instead."
+        "folderNotSupported": "Folders can’t be attached. Choose the files inside instead.",
+        "topicPlaceholder": "Start a new topic…",
+        "topicTitlePlaceholder": "Topic title (optional)",
+        "topicTitleLabel": "Topic title",
+        "addTopicTitle": "Add topic title",
+        "removeTopicTitle": "Remove topic title",
+        "topicPostManagersOnly": "Only the group owner and admins can start new topics. Open any existing topic to join the discussion.",
+        "newTopic": "New topic",
+        "closeNewTopic": "Close topic composer"
       },
       "outbox": {
         "sending": "Sending…",
@@ -13750,7 +14091,11 @@
         "planDone_one": "The step is done",
         "planDone_other": "All {{count}} steps are done",
         "planDoneGeneric": "Work split finished",
-        "endTalk": "End"
+        "endTalk": "End",
+        "deleteMessage": "Delete",
+        "deleteMessageTitle": "Delete this message?",
+        "deleteMessageHint": "This removes the message for everyone in the group.",
+        "deleteMessageFailed": "Could not delete the message."
       },
       "notice": {
         "memberJoined": "{{name}} joined the group",
@@ -13766,20 +14111,25 @@
         "stepTimeout": "{{name}} took too long, so this step was stopped",
         "stepUnavailable": "{{name}} is unavailable and can’t do this step",
         "runtimeFailureReason": {
-          "unclaimed_timeout": "{{name}} did not start processing within the waiting period. This request has ended.\nAsk the buddy’s owner to check that Cindy is running and the network is connected on its computer."
+          "unclaimed_timeout": "{{name}} didn’t start processing in time, so this request ended.\nAsk the buddy’s owner to check that Cindy is running and online on its computer."
+        },
+        "modelUnavailableRecovery": {
+          "assistant": "If you sent the request, check the execution computer in group settings. On that computer, choose an available model or smart route in New task, then try a new topic.",
+          "buddy": "Choose a connected, available model in the buddy settings, then send your message again.",
+          "unknown": "Identify which member was replying and check that its model is available before resending."
         },
         "runtimeFailure": {
-          "REMOTE_DEVICE_LIMIT": "{{name}} can’t reply: the buddy’s device has reached its remote session limit.\nAsk the buddy’s owner to archive unused sessions, or ask the remote computer’s owner to raise the limit in Remote & sharing.",
-          "REMOTE_TOTAL_LIMIT": "{{name}} can’t reply: the remote computer has reached its total remote session limit.\nAsk that computer’s owner to release unused sessions or raise the limit in Remote & sharing.",
-          "IMAGE_INPUT_UNSUPPORTED": "{{name}} could not reply: the current model does not support images.\nChoose an image-capable model.",
-          "MODEL_UNAVAILABLE": "{{name}} could not reply: no model is available.\nChoose a connected, available model in the buddy settings, then send your message again.",
-          "AUTH_REQUIRED": "{{name}} could not reply: the model connection needs authentication.\nReconnect the model provider in Settings, then send your message again.",
-          "RATE_LIMITED": "{{name}} could not reply: too many model requests.\nSend your message again later, or choose another available model.",
-          "UPSTREAM_OVERLOADED": "{{name}} could not reply: the model service is temporarily overloaded.\nTry sending again later, or choose another available model.",
-          "QUOTA_EXCEEDED": "{{name}} could not reply: the model usage limit was reached.\nCheck the provider quota, or choose another available model.",
-          "NETWORK_ERROR": "{{name}} could not reply: the network connection failed.\nCheck your network or proxy, then send your message again.",
-          "RUNTIME_TIMEOUT": "{{name}} did not reply before the timeout.\nSend your message again, or choose another available model.",
-          "RUNTIME_ERROR": "{{name}} could not reply this time.\nSend your message again. If it still fails, check the logs and report the issue."
+          "REMOTE_DEVICE_LIMIT": "{{name}} can’t reply right now because its device reached the remote task limit.\nAsk the buddy’s owner to archive unused tasks, or ask the remote computer’s owner to raise the limit in Remote & sharing.",
+          "REMOTE_TOTAL_LIMIT": "{{name}} can’t reply right now because the remote computer reached its total task limit.\nAsk that computer’s owner to free up unused tasks or raise the limit in Remote & sharing.",
+          "IMAGE_INPUT_UNSUPPORTED": "{{name}} can’t reply because the current model doesn’t support images.\nSwitch to an image-capable model and try again.",
+          "MODEL_UNAVAILABLE": "{{name}} can’t reply because no model is available.",
+          "AUTH_REQUIRED": "{{name}} can’t reply because the model connection needs re-authentication.\nReconnect the model provider in Settings, then try again.",
+          "RATE_LIMITED": "{{name}} can’t reply right now because of too many requests.\nTry again in a moment, or switch to another available model.",
+          "UPSTREAM_OVERLOADED": "{{name}} can’t reply right now because the model service is busy.\nTry again in a moment, or switch to another available model.",
+          "QUOTA_EXCEEDED": "{{name}} can’t reply because the model usage limit was reached.\nCheck the provider’s quota, or switch to another available model.",
+          "NETWORK_ERROR": "{{name}} can’t reply because the network connection failed.\nCheck your network or proxy settings, then try again.",
+          "RUNTIME_TIMEOUT": "{{name}} timed out before replying.\nTry sending again, or switch to another available model.",
+          "RUNTIME_ERROR": "{{name}} couldn’t reply this time.\nTry sending again. If it keeps failing, check the error details or send feedback."
         },
         "runtimeFailureDiagnostic": {
           "show": "View error details",
@@ -13788,15 +14138,16 @@
           "copied": "Copied"
         },
         "capability": {
-          "GROUP_AUTHORIZATION_REQUIRED": "{{name}} could not run this tool: group authorization has expired or does not allow this action. The buddy’s owner can make the request again in this group.",
-          "GROUP_AUTHORIZATION_UNAVAILABLE": "Group authorization for {{name}} could not be verified, so this tool did not run. Try again after the connection recovers.",
-          "ATTACHMENTS_UNAVAILABLE": "Some attachments were not delivered to {{name}} because of a download failure or attachment limit. Resend the attachments needed for this request.",
-          "ATTACHMENTS_DOWNLOAD_FAILED": "Some attachments were not delivered to {{name}} because of a download failure. Resend the attachments needed for this request.",
-          "ATTACHMENTS_LIMIT_REACHED": "Some attachments were not delivered to {{name}} because of the attachment limit. Resend the attachments needed for this request.",
-          "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Some attachments were not delivered to {{name}} because of a download failure and the attachment limit. Resend the attachments needed for this request.",
-          "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}, connect your Cindy so Cindy can work for you (none of your computers has Cindy online right now).",
-          "GROUP_ASSISTANT_DEVICE_REQUIRED": "Choose the computer that should handle this request for {{name}}.",
-          "GROUP_ASSISTANT_DEVICE_OFFLINE": "The computer {{name}} selected for this group is offline."
+          "GROUP_AUTHORIZATION_REQUIRED": "{{name}} couldn’t run this action because group authorization expired or isn’t allowed.\nHave the buddy’s owner start the request again in this group.",
+          "GROUP_AUTHORIZATION_UNAVAILABLE": "Couldn’t verify group authorization for {{name}}, so this action didn’t run.\nTry again once the connection recovers.",
+          "ATTACHMENTS_UNAVAILABLE": "Some attachments weren’t delivered to {{name}} due to a download failure or the attachment limit.\nSend the needed attachments again.",
+          "ATTACHMENTS_DOWNLOAD_FAILED": "Some attachments failed to download and weren’t delivered to {{name}}.\nSend the needed attachments again.",
+          "ATTACHMENTS_LIMIT_REACHED": "This turn hit the attachment limit, so some attachments weren’t delivered to {{name}}.\nSend the remaining attachments in another message.",
+          "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Some attachments failed to download and others exceeded the limit, so they weren’t delivered to {{name}}.\nSend the needed attachments again in smaller batches.",
+          "GROUP_ASSISTANT_UNAVAILABLE": "{{name}} doesn’t have Cindy online on any computer right now.\nOpen and connect Cindy on your computer, then try again.",
+          "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}} hasn’t selected a computer for this group yet.\nChoose a computer and this request will continue automatically.",
+          "GROUP_ASSISTANT_DEVICE_OFFLINE": "The computer {{name}} selected for this group is offline.\nBring Cindy online on that computer, or choose another one.",
+          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} can’t reply here: its current model can’t open the project read-only. The buddy’s owner can switch it, for this group, to a Codex, Claude Code or Pi model on their own computer."
         }
       },
       "settings": {
@@ -13874,7 +14225,11 @@
         "lastOwner": "Transfer ownership or dissolve this group before leaving.",
         "allBotsMentionDisabled": "The group owner has not enabled @all buddies.",
         "allHumansMentionForbidden": "Only the group owner and admins can @everyone.",
-        "turnAlreadyStarted": "This buddy has already started and cannot be skipped"
+        "turnAlreadyStarted": "This buddy has already started and cannot be skipped",
+        "topicPostForbidden": "Only the group owner and admins can start new topics.",
+        "threadShareForbidden": "Topic replies cannot be shared to the main timeline in topic mode.",
+        "topicRootDeleted": "This topic was deleted. New replies are disabled.",
+        "messageDeleteForbidden": "You cannot delete this message."
       },
       "organizer": "Organizer",
       "plan": {
@@ -14050,6 +14405,9 @@
           "indexEmptySearch": "No matching threads",
           "viewAllThreads": "View all threads",
           "syncingHistory": "Loading earlier threads…",
+          "loadMore": "Load more threads",
+          "loadingMore": "Loading more threads…",
+          "loadFailed": "Failed to load, retry",
           "rootKind": {
             "task": "Task",
             "image": "Image",
@@ -14138,6 +14496,9 @@
           "myProfile": "My profile in this group",
           "groupAvatar": "Change group avatar",
           "groupAvatarHint": "Only shown in this group. Your account and other groups stay unchanged. Reset to use your account avatar.",
+          "groupPicture": "Group photo",
+          "changeGroupPicture": "Change group photo",
+          "groupPictureHint": "Everyone in this group sees it. Reset to show members' photos.",
           "editProfile": "Edit name and photo",
           "nickname": "My name in this group",
           "nicknameHint": "Only shown here. Leave empty to use your profile name.",
@@ -14341,13 +14702,28 @@
               "pausedNotice": "Member replies paused after {{count}} consecutive replies without you.",
               "resume": "Resume"
             }
-          }
+          },
+          "topicModeSection": "Topic mode",
+          "topicMode": "Topic mode",
+          "topicModeHint": "Each main post starts a topic, and replies stay inside that topic. Group owner and admins can switch anytime.",
+          "topicModeSwitchTitle": "Switch to topic mode?",
+          "topicModeSwitchHint": "To avoid unwanted auto-replies in large groups, replies without @mentions will switch to @mentioned only. You can change this anytime in group settings.",
+          "topicModeSwitchConfirm": "Switch to topic mode",
+          "topicPostPermission": "Who can start new topics",
+          "topicPostPermissionAll": "All members",
+          "topicPostPermissionManagers": "Owner and admins only",
+          "topicPostPermissionAllHint": "All group members can start new topics.",
+          "topicPostPermissionManagersHint": "Only the group owner and admins can start new topics; other members can still reply inside existing topics.",
+          "replyModeTopicAllNote": "In topic mode, unmentioned auto-replies apply only to new topic posts; replies inside topics still require an @mention or quote."
         }
       },
       "lifecycle": {
         "dissolve": "Dissolve group",
         "dissolveNote": "This cannot be undone. Messaging will stop for everyone, active work will stop, and invitations will expire. Members keep access to the history they can already read.",
         "hide": "Remove from my list",
+        "hiddenGroups": "Hidden group chats",
+        "hiddenGroupsEmpty": "No hidden group chats",
+        "unhide": "Unhide",
         "hideNote": "Remove this chat from your list on all your devices. This does not change membership, delete history, stop ongoing work, or affect other members.",
         "leave": "Leave group",
         "leaveNote": "You and your companions will leave this group. You will no longer receive new messages or have access to its history.",
@@ -14368,6 +14744,20 @@
           "release": "Release",
           "repo": "Repository"
         }
+      },
+      "failureHint": {
+        "title": "Buddy failed to reply",
+        "one": "{{name}} couldn’t reply",
+        "oneAnonymous": "Buddy couldn’t reply",
+        "many_one": "{{count}} failed reply",
+        "many_other": "{{count}} failed replies",
+        "inlineMany": "{{names}} and {{count}} buddies failed to reply",
+        "dismissAll": "Clear all"
+      },
+      "topicCard": {
+        "replyTopic": "Reply to topic",
+        "expand": "Expand",
+        "collapse": "Collapse"
       }
     },
     "joined": {
@@ -14423,6 +14813,7 @@
       "unavailableHint": "Unavailable on this computer or execution target. Configure its connection or system access first.",
       "notOnThisComputer": "Not available on this computer",
       "empty_toolset": "No built-in tools are available on this execution target.",
+      "mcpLoadFailed": "Couldn’t load the MCP server list.",
       "empty_mcp": "No custom MCP servers have been added.",
       "empty_skill": "No skills are available to select.",
       "inputHandoff": {
@@ -14604,7 +14995,10 @@
     "learning": {
       "memory": "Remembered: {{title}}",
       "skillCreated": "Created skill: {{title}}",
-      "skillUpdated": "Updated skill: {{title}}"
+      "skillUpdated": "Updated skill: {{title}}",
+      "memoryReads_one": "Read {{count}} memory",
+      "memoryReads_other": "Read {{count}} memories",
+      "memoryScopeProject": "Project"
     },
     "cloud": {
       "homeLabel": "Main Computer",
@@ -14656,7 +15050,7 @@
       "desktopSkillTargetOutdated": "“{{device}}” can’t receive Skills with a body larger than 64 KB. {{name}} is still running on the original computer. Update Cindy on that computer or choose another computer.",
       "desktopSkillTargetOutdated_skill": "“{{device}}” can’t receive the Skill “{{slug}}”. Its body is {{bodyBytes, number}} bytes, over the 64 KB limit. {{name}} is still running on the original computer. Update Cindy on that computer or choose another computer.",
       "shadowTitle": "This buddy now runs on “{{device}}”",
-      "shadowHint": "The conversation here is read only.",
+      "shadowHint": "This computer keeps a read-only copy of its conversation. Open the main computer to see later messages.",
       "openOnHome": "Open on “{{device}}”",
       "runsOn": "Runs on “{{device}}”",
       "runsHere": "Runs on this computer",
@@ -14667,6 +15061,7 @@
       "switchDescription": "From now on {{name}} runs on “{{device}}”, and the chat history comes along. Working directories, connections and local files stay on the computer they are on.",
       "switchAction": "Move to “{{device}}”",
       "switched": "{{name}} now runs on “{{device}}”",
+      "operationResultUnknown": "The result could not be confirmed. Refresh the buddy’s status before trying again.",
       "switchConflict": "{{name}}’s main computer has already changed, so it wasn’t moved",
       "switchOffline": "Couldn’t connect. {{name}}’s main computer hasn’t changed",
       "switchFailed": "Couldn’t move {{name}} to “{{device}}”",
@@ -14721,6 +15116,30 @@
         "backupFailed": "Couldn’t back up the original profile; your correction has not been applied. Check available disk space and retry.",
         "saveFailed": "The buddy has not been restored. Your edits are still here; try again.",
         "reload": "Reload Profile"
+      },
+      "sync": {
+        "label": "Cloud sync",
+        "onHint": "Keeps a copy of conversations, profile and memories in the cloud, so it can carry on from another computer or while this one is offline",
+        "offHint": "Runs on this computer only. Conversations and profile never go through the cloud",
+        "clearing": "Runs on this computer only · Deleting what the cloud kept…",
+        "cleared": "Runs on this computer only · What the cloud kept has been deleted",
+        "clearAction": "Delete what the cloud kept",
+        "offTitle": "Turn off cloud sync for “{{name}}”?",
+        "offDescription": "{{name}} will run on this computer only. Conversations, profile, memories and skills stop uploading, and your other devices reach it through device link.",
+        "offDescriptionClear": "{{name}} will run on this computer only. Conversations, profile, memories and skills stop uploading, and your other devices reach it through device link. Files attached to messages are fully removed only once the server supports it.",
+        "offLimits": "While sync is off, {{name}} can’t join group chats or move to another computer, and your other devices can’t see it while this computer is offline.",
+        "offClear": "Also delete the conversations and profile already in the cloud",
+        "offConfirm": "Turn off sync",
+        "onTitle": "Turn on cloud sync for “{{name}}”?",
+        "onDescription": "Profile, memories and skills upload again. Only conversations from now on sync to the cloud.",
+        "onConfirm": "Turn on sync",
+        "clearTitle": "Delete what the cloud kept for “{{name}}”?",
+        "clearDescription": "Deletes the conversations, profile, memories and skills kept in the cloud. Records on this computer stay. Files attached to messages are fully removed only once the server supports it.",
+        "clearConfirm": "Delete",
+        "notHere": "Cloud sync can only be changed on the computer {{name}} runs on",
+        "offline": "Can’t reach the cloud. Try again later",
+        "stillClearing": "Still deleting what the cloud kept. Turn sync back on once it’s done",
+        "failed": "Couldn’t change cloud sync for {{name}}. Try again later"
       }
     },
     "market": {
@@ -14977,7 +15396,8 @@
         "standardOptionHint": "~{{price}}/min · Standard tier, fast response, billed by usage",
         "proOptionHint": "~{{price}}/min · Pro tier, stronger understanding, billed by usage",
         "byokHint": "You can also bring your own API key (OpenAI, Alibaba Cloud Model Studio, Zhipu GLM, or compatible proxies).",
-        "manageByok": "Bring Your Own Key"
+        "manageByok": "Bring Your Own Key",
+        "repeatAfterReconnect": "Connection restored. Repeat what you just said."
       },
       "openConversation": "Open conversation",
       "dragFloatingBar": "Drag to move, double-click to reset",
@@ -15078,7 +15498,10 @@
         "send": "This message was not accepted. Your text is kept below.",
         "speech": "Could not read the reply aloud. The text reply remains in the conversation.",
         "guideOutdated": "The model’s voice settings changed. Open Voice settings and try again.",
-        "speechTimeout": "Speech response timed out"
+        "speechTimeout": "Speech response timed out",
+        "modelUnavailable": "No voice model is configured on the remote computer. Check Settings → Voice on that computer.",
+        "unsupportedHost": "The remote computer does not support remote voice calls. Update it and try again.",
+        "hostOffline": "The remote computer is offline or disconnected. Reconnect and try again."
       },
       "voiceIdHint": "Enter a voice ID available to this provider account.",
       "speed": "Speech speed",
@@ -15171,6 +15594,55 @@
       "aria": "Buddy wallpaper selection",
       "followApp": "Follow app",
       "followAppHint": "Currently following app wallpaper: {{name}}"
+    },
+    "workspace": {
+      "needsYou": "Needs you",
+      "inProgress": "In progress",
+      "openInMain": "Open in main view",
+      "prevTask": "Previous task",
+      "nextTask": "Next task",
+      "summaryNeedsYou_one": "{{count}} needs you",
+      "summaryNeedsYou_other": "{{count}} needs you",
+      "summaryInProgress_one": "{{count}} in progress",
+      "summaryInProgress_other": "{{count}} in progress",
+      "summaryTotal_one": "{{count}} recent task",
+      "summaryTotal_other": "{{count}} recent tasks",
+      "summaryIdle": "No tasks in progress",
+      "emptyTitle": "No tasks yet",
+      "emptyHint": "Tasks handed off to this buddy appear here so you can watch progress or reply without leaving chat.",
+      "showMoreCount_one": "Show {{count}} more",
+      "showMoreCount_other": "Show {{count}} more",
+      "nestedCount_one": "{{count}} task",
+      "nestedCount_other": "{{count}} tasks",
+      "viewAllTasks_one": "View all {{count}}",
+      "viewAllTasks_other": "View all {{count}}",
+      "collapseNested": "Collapse buddy tasks",
+      "separateWindowNotice": "Open this task in the main window to view live progress.",
+      "addAutomation": "New",
+      "noAutomations": "No automations yet",
+      "channelsSubtitle": "Connected messaging platforms for {{name}}",
+      "manage": "Manage",
+      "channelsEmptyTitle": "No messaging platforms connected",
+      "channelsEmptyHint": "Connect Feishu, WeChat, Telegram, or Discord to collaborate from external chats.",
+      "connectChannel": "Connect",
+      "memorySubtitle": "Preferences and context remembered by {{name}}",
+      "memorySearchPlaceholder": "Search memory…",
+      "memoryEmptyTitle": "No saved memories yet",
+      "memoryEmptyHint": "Rules, preferences, and context learned from chat will appear here.",
+      "outputsEmptyTitle": "No outputs yet",
+      "outputsEmptyHint": "Pull requests and generated files produced by this buddy appear here.",
+      "viewAllShort": "All",
+      "prevShort": "Prev",
+      "nextShort": "Next",
+      "homeChat": "Home chat",
+      "homeChatWithPartner": "{{name}} home chat",
+      "done": "Completed",
+      "planned": "Planned",
+      "summaryDone_one": "{{count}} completed",
+      "summaryDone_other": "{{count}} completed",
+      "metaSource": "Source",
+      "metaWorkspace": "Workspace",
+      "metaGoal": "Goal"
     }
   },
   "common": {
@@ -15625,6 +16097,14 @@
           "taskLabel": "{{title}} ({{id}})",
           "untitledTask": "Task"
         },
+        "remoteAgent": {
+          "offlineNamed": "The computer running the Agent (“{{device}}”) is offline, so this task can’t continue for now.",
+          "accessDeniedNamed": "Remote access to “{{device}}” was denied, so this task can’t continue for now.",
+          "unresponsiveNamed": "The computer running the Agent (“{{device}}”) repeatedly failed to respond, so calls were temporarily paused.",
+          "recoveryModelCommand": "Send /model to switch the model for this task, then resend this message.",
+          "recoveryOpenTaskOrNew": "Open this task in Cindy to switch models, or send /new to start a new task.",
+          "recoveryOpenTask": "Open this task in Cindy to switch models, then come back and resend this message."
+        },
         "outputLimit": {
           "usage": "This model request produced {{outputTokens}} tokens.",
           "usageWithReasoning": "This model request produced {{outputTokens}} tokens, {{reasoningTokens}} of them for thinking.",
@@ -15653,7 +16133,10 @@
         "takeover": {
           "summaryFailedThread": "_(Couldn't load the recap. Just send a message in this thread to keep going.)_",
           "summaryFailed": "_(Couldn't load the recap. Just send a message to keep going.)_",
-          "lastMessage": "Last handled message: {{text}}"
+          "lastMessage": "Last handled message: {{text}}",
+          "movedAway": "📦 This task moved to {{name}} and continues there. Control from this chat has ended; new messages here no longer go to it.",
+          "movingAway": "📦 This task is moving to {{name}} right now and takes no messages until the move ends. Try again in a moment.",
+          "anotherComputer": "another computer"
         },
         "source": {
           "origin": "Source: {{channel}} · {{chat}}",
@@ -15737,7 +16220,9 @@
           "telegramOfficialBot": "Telegram official bot"
         },
         "dispatch": {
-          "dirUnmapped": "This task's directory no longer belongs to any project, so this message was not run. Add its directory as a project in the sidebar, then send it again."
+          "dirUnmapped": "This task's directory no longer belongs to any project, so this message was not run. Add its directory as a project in the sidebar, then send it again.",
+          "preparingWorktree": "Preparing worktree…",
+          "preparingWorktreeProgress": "Preparing worktree ({{percent}}%)…"
         }
       },
       "wecom": {
@@ -15925,6 +16410,7 @@
         },
         "agent": {
           "completedNoText": "✅ Done (the Agent didn't say anything this turn)",
+          "deliveryUnconfirmed": "Feishu delivery could not be confirmed. The result remains in this task. Check the original chat and message receipt before resending.",
           "runtimeError": "⚠️ The Agent ran into a problem: {{error}}",
           "sendInternalError": "❌ Internal error: {{error}}",
           "apiKeyMissing": "⚠️ Cindy AI Key isn't set up yet~\nConnect Cindy AI in the desktop app under Settings → Providers, then ping me again",
@@ -16724,6 +17210,7 @@
         "favoriteConfig": "Saved setup",
         "recommended": "Recommended",
         "deviceCatalog": "Models on {{device}}",
+        "manageDeviceProvidersAria": "Configure models on {{device}}",
         "recommendedConfig": "Recommended setup",
         "customized": "Customized",
         "reset": "Reset to recommended",
@@ -16843,6 +17330,9 @@
       }
     },
     "takeoverMask": {
+      "revokeUnavailable": "Take-back is unavailable in this window.",
+      "desktopOnly": "Task takeover and take-back are available in desktop mode.",
+      "bindingUnavailable": "Takeover status is temporarily unavailable.",
       "remoteUser": "Remote user",
       "channels": {
         "feishu": "FeiShu"
@@ -17077,7 +17567,6 @@
       },
       "credentialSwitchDeferred": "Model provider switched — it takes effect after the current task finishes.",
       "effortRuntimeDirty": "Reasoning effort is still updating. Wait a moment, then send again.",
-      "tooManyTaskReferences": "A message can include up to {{max}} task references. Remove the extra task links.",
       "steerNotSent": "Message not sent. Steer is temporarily unavailable; your draft has been kept.",
       "credentialSwitchApplied": "Model provider switch is now in effect.",
       "credentialSwitchFailed": "Model provider switch failed. Choose the model again.",
@@ -17147,7 +17636,13 @@
       "saveEdit": "Save Text"
     },
     "sharedProviderCredential": {
-      "description": "This task uses a shared provider, so what the Agent reads passes through the sharer’s computer or another computer they arrange. This step may involve credentials (such as keys or .env) and needs your confirmation. “Always allow for this session” skips further shared-provider credential confirmations in this task. Changing its permission mode or Plan mode, or quitting Cindy, requires confirmation again."
+      "description": "This task uses a shared provider, so what the Agent reads passes through the sharer’s computer or another computer they arrange. This step may involve credentials (such as keys or .env) and needs your confirmation. “Always allow for this session” skips further shared-provider credential confirmations in this task. Changing its permission mode or Plan mode, or quitting Cindy, requires confirmation again.",
+      "descriptionWithOwner": "This task uses a provider shared by {{name}}, so what the Agent reads passes through their computer or another computer they arrange. This step may involve credentials (such as keys or .env) and needs your confirmation.",
+      "sessionApprovalHint": "Skips further credential confirmations in this task. Changing permission mode or Plan mode, or quitting Cindy, requires confirmation again.",
+      "trustHint": "Trust {{name}} to skip future prompts",
+      "trustHintWithProvider": "Trust {{name}} ({{provider}}) to skip future prompts",
+      "trustScope": "Applies to this share on this computer only. You can turn it off anytime in Settings → Providers.",
+      "trustAction": "Trust & allow"
     },
     "mediaDownload": {
       "title": "Download the generated media?",
@@ -17974,9 +18469,13 @@
       "acpImagePromptTooLarge": "Your message was not sent. Send fewer images at once or reduce their size and try again.",
       "piRetryHistoryTooLarge": "Your message was not sent. Pi could not read the history needed to retry after a frame exceeded the local 16 MiB limit. You can continue in a new task.",
       "piRetryHistoryUnavailable": "Your message was not sent. Pi could not read the history needed to send it. You can retry, or continue in a new task.",
+      "upstreamServerError": "The model provider service returned an error (server_error). This reply did not complete.",
       "upstreamStatusError": "The model provider service returned an error (HTTP {{status}}). This reply did not complete.",
       "messageNotSent": "Your message was not sent.",
+      "sharedTurnBusy": "Your message was not sent. The computer running the Agent is still handling the previous message. Try again in a moment.",
+      "sharedTurnStopped": "Your message was not sent. The computer running the Agent stopped it before sending.",
       "acpPluginUpdateInterrupted": "The engine plugin stopped for an update, interrupting this reply. You can continue in this task after it restarts.",
+      "byokModelRelayRevoked": "Authorization to use enterprise BYOK models is no longer valid. Check that you still have access, then try again.",
       "replyFailed": "Could not complete the reply",
       "queuedSendRecovery": "Your message wasn’t sent. Select Retry to send it as is. Sending a new message will replace it.",
       "retryTitle": "Resend the last message",
@@ -18071,6 +18570,7 @@
       "overloadBusyNoRetryWithProvider": "{{provider}} is temporarily busy and has no available capacity. Try again later or switch to another model.",
       "streamInterruptedWithProvider": "The reply stream from {{provider}} was interrupted mid-response. Click Retry to try again.",
       "streamInterruptedNoRetryWithProvider": "The reply stream from {{provider}} was interrupted mid-response. Try again later.",
+      "upstreamServerErrorWithProvider": "{{provider}} returned an error (server_error). This reply did not complete.",
       "upstreamStatusErrorWithProvider": "{{provider}} returned an error (HTTP {{status}}). This reply did not complete.",
       "modelAccessDeniedWithProvider": "Your {{provider}} account does not have access to this model. Switch models or verify model access.",
       "providerQuotaExhaustedWithProvider": "Your {{provider}} account has insufficient quota or balance. Check your account.",
@@ -18092,6 +18592,35 @@
       "stopping": "Stopping…",
       "remoteStopUnsupported": "The {{appName}} version on the remote computer is too old to stop background tasks from here. Update it and try again",
       "remoteStopUnreachable": "The remote computer isn't responding right now, so the background task wasn't stopped. Try again later"
+    },
+    "backgroundCommands": {
+      "title": "Background commands",
+      "viewTooltip": "View background commands",
+      "workingCount_one": "{{count}} working",
+      "workingCount_other": "{{count}} working",
+      "serviceCount_one": "{{count}} service",
+      "serviceCount_other": "{{count}} services",
+      "openInPanel": "Open in panel",
+      "groupWork": "Working",
+      "groupService": "Services",
+      "service": "Service",
+      "outputAgo": "Output {{time}} ago",
+      "stalled": "No new output for {{time}}",
+      "expand": "Show details",
+      "collapse": "Hide details",
+      "stop": "Stop this command",
+      "copyCommand": "Copy command",
+      "copyOutput": "Copy output",
+      "copied": "Copied",
+      "openService": "Open {{url}} in the sidebar browser",
+      "serviceOnOtherComputer": "This address is on the computer running the command and can’t be opened here",
+      "footerWork": "When the command finishes, {{appName}} picks this task up again automatically",
+      "footerMixed": "{{appName}} continues automatically when work commands finish; services keep running until you stop them",
+      "footerService": "The task is done, but the service is still running. Stop it when you no longer need it to free its port and resources",
+      "outputUnavailable": "Can’t read this command’s output right now",
+      "outputUnavailableRemote": "Output from the other computer isn’t available. Its {{appName}} may be out of date; update it to see the output here",
+      "outputUnavailableEnded": "The command has ended and its output can no longer be read",
+      "outputCleaned": "The output file has been cleaned up"
     },
     "interruptedBanner": {
       "text": "This task was interrupted because the app exited while it was running.",
@@ -18146,6 +18675,7 @@
     },
     "worktreeRestoreBanner": {
       "text": "This session's worktree “{{name}}” has been cleaned up (directory missing).",
+      "textAutoRestoreFailed": "Worktree “{{name}}” couldn't be restored automatically when your message was sent: {{message}}.",
       "textPendingSnapshot": "This session's worktree “{{name}}” has an unapplied change snapshot.",
       "restoreAction": "Restore worktree",
       "applySnapshotAction": "Apply changes",
@@ -19041,6 +19571,10 @@
       "expandFields": "Expand",
       "collapseFields": "Collapse",
       "formSyncFailed": "Card edits have not synced. Check the connection and continue editing; the message has not been sent.",
+      "actionSlow": "The network is slow. Still working…",
+      "actionUnconfirmed": "The last click wasn’t confirmed. You can try again.",
+      "actionRejected": "That action didn’t go through. Try again.",
+      "actionNotSent": "Couldn’t send that action. Check the connection and try again.",
       "attachmentNotAdded": "Attachment not added. Choose the file again.",
       "linkOpenFailed": "Failed to open link",
       "modelSelectFailed": "The model wasn’t changed. Choose again.",
@@ -19128,11 +19662,29 @@
       "untitled": "Untitled task",
       "startedOne": "Started",
       "handedToOne": "Handed to",
+      "orcaHandedTo": "Handed to",
+      "orcaSeparator": ", ",
+      "orcaAnd": " and ",
+      "orcaUnnamed_one": "{{count}} unnamed Worker",
+      "orcaUnnamed_other": "{{count}} unnamed Workers",
+      "orcaMore": "and {{count}} Workers in all",
+      "orcaCollapse": "Show less",
       "status": {
         "running": "Running",
         "needsAction": "Waiting for you",
         "error": "Error",
         "idle": "Idle"
+      },
+      "replyAccess": {
+        "offSent": "Message sent, but this computer doesn't allow control from devices on the same account, so replies can't come back.",
+        "offNotSent": "Not sent. The other computer runs an older version and can only receive it if this computer allows control from devices on the same account.",
+        "revokedSent": "Message sent, but you revoked that computer's control of this one, so replies can't come back.",
+        "revokedNotSent": "Not sent. The other computer runs an older version and can only receive it after you restore its control of this computer.",
+        "allow": "Allow control",
+        "restore": "Restore control",
+        "grantedSent": "Allowed. Replies can now come back here.",
+        "grantedNotSent": "Allowed. Ask this task to send it again.",
+        "failed": "Couldn't change the setting. Try again later."
       }
     },
     "botTaskLetter": {
@@ -19160,6 +19712,9 @@
       "licenseRequired": "The Google account used by this task has no license for this service. For a work or school account, ask your administrator to assign a license. For a personal account, update Antigravity to the latest version, sign in again, then retry. You can also switch to another account in the model provider settings.",
       "signingIn": "The subscription account used by this task is signing in. Retry after sign-in finishes.",
       "unavailable": "The subscription account assigned to this task is unavailable for this request. Check the account in model provider settings on the computer running the task, or choose another model source.",
+      "providerGroupMemberPaused": "The computer assigned to this task is paused in its computer group, and no replacement is available. Check the computer group settings or choose another model source.",
+      "providerGroupMemberRemoved": "The computer assigned to this task was removed from its computer group, and no replacement is available. Check the computer group settings or choose another model source.",
+      "providerGroupMemberUnavailable": "The computer assigned to this task is paused or no longer available in its computer group. Check the computer group settings or choose another model source.",
       "legacy": "The subscription account assigned to this task is unavailable. Check its sign-in and usage status on the computer running the task, or choose another model source. This task does not switch accounts automatically."
     },
     "forkRecovery": {
@@ -19278,7 +19833,7 @@
       "unknown": "No data yet",
       "continueHint": "Keep going. No adjustment needed yet.",
       "unknownHint": "Current usage appears when the model reports it.",
-      "tokens": "{{used}} / {{total}} tokens",
+      "tokens": "{{used}} / {{total}} tokens · {{remaining}} left",
       "compact": "Compact context",
       "compactHelp": "Summarize earlier content to free space. Some details may be omitted.",
       "adjust": "Adjust window",
@@ -19289,7 +19844,19 @@
       "costHint": "A larger window holds more content and may cost more.",
       "technical": "Technical details",
       "auto": "Automatic compaction",
-      "autoHelp": "Codex automatically compacts context near its compaction threshold."
+      "autoHelp": "Codex automatically compacts context near its compaction threshold.",
+      "breakdownTitle": "Breakdown",
+      "breakdownEstimated": "Estimated",
+      "breakdownTopItems": "Top Items",
+      "breakdownNote": "Categories and top items are estimated from local history. Total tokens are reported by the model runtime.",
+      "breakdownCategoryUser": "User",
+      "breakdownCategoryAssistant": "Assistant",
+      "breakdownCategoryTools": "Tools",
+      "breakdownCategoryMedia": "Media",
+      "breakdownCategoryUnattributed": "Unattributed",
+      "breakdownTruncatedBadge": "Truncated",
+      "breakdownTruncatedNote": "Some persisted tool outputs were truncated and are partially estimated; remaining runtime usage is shown under Unattributed.",
+      "breakdownJumpHint": "Jump to message in chat"
     },
     "contextWindowBudget": {
       "menuTitle": "Task context window",
@@ -19357,7 +19924,9 @@
         "version-mismatch": "Protocol version doesn't match the server — update the app and retry",
         "unstable": "This computer keeps losing and re-establishing its connection, so remote actions may keep timing out — check the network, or restart Cindy and retry",
         "agent-net-relay-down": "This computer can't reach the Agent-Net relay and is reconnecting. Remote actions fail unless the other computer is connected directly"
-      }
+      },
+      "identityUntrusted": "This device failed Agent-Net identity verification, so sync is paused — rejoin Agent-Net on that device",
+      "openRemoteSettings": "Open settings"
     },
     "common": {
       "openFolderFailed": "Failed to open folder",
@@ -19407,6 +19976,11 @@
       "markedAsRead_one": "Marked {{count}} run as read",
       "markedAsRead_other": "Marked {{count}} runs as read",
       "markAllReadFailed": "Failed to mark all read: {{error}}",
+      "markAllReadRefreshReason": {
+        "superseded": "Remote connection state changed; try again",
+        "gaveUp": "Remote computer is temporarily unreachable; check the connection and try again",
+        "revoked": "Access to this computer was revoked"
+      },
       "apiKeyDialog": {
         "title": "Cindy AI required",
         "description": "Connect Cindy AI in Model Providers before sending messages — click below to open settings",
@@ -19542,7 +20116,8 @@
         "deselect": "Deselect",
         "menuTrigger": "Session scope",
         "selectedCount_one": "{{count}} device",
-        "selectedCount_other": "{{count}} devices"
+        "selectedCount_other": "{{count}} devices",
+        "tasksIdentityUntrusted": "{{device}} failed Agent-Net identity verification, so the connection was refused. Rejoin Agent-Net in Remote Connection on that device."
       },
       "pinned": "Pinned",
       "pinnedToggleExpand": "Expand pinned",
@@ -19622,6 +20197,13 @@
         "collapse": "Collapse this device",
         "expand": "Expand this device"
       },
+      "deviceView": {
+        "devices": "By device",
+        "moreDevices": "More devices",
+        "deviceBar": "Device bar",
+        "barShown": "Show",
+        "barHidden": "Hide"
+      },
       "foldAll": {
         "collapseGroups": "Collapse all groups",
         "collapseProjects": "Collapse project groups",
@@ -19691,6 +20273,7 @@
       "taskInfo": {
         "harness": "Harness icon",
         "project": "Project icon",
+        "projectPinnedHint": "Always shown in Pinned",
         "projectName": "Project name",
         "automation": "Automation icon",
         "teammate": "Buddy avatar",
@@ -19946,7 +20529,6 @@
         "moveToProjectFailed": "Failed to move to project",
         "moveToDialogueDone": "Moved to Chat",
         "moveToDialogueFailed": "Failed to move to Chat",
-        "moveToProjectRunningBlocked": "This session is running. Move it after it finishes.",
         "moveToProjectAttachedBlocked": "This session is being controlled remotely. Move it after control ends.",
         "moveToProjectRemoteUnsupported": "Moving remote sessions is not supported yet",
         "moveToProjectWorktreeBlocked": "This session’s working directory is a worktree, so it can’t be moved to another project yet",
@@ -20013,15 +20595,15 @@
         "removedArchived": "Tasks to move to Archived: {{count}}.",
         "removeAndArchive": "Remove project and archive tasks",
         "removeKeepFiles": "The project pin, custom name and icon will be cleared. Files and folders will stay on disk.",
-        "showFiles": "View task files in sidebar",
+        "showFiles": "View task files",
         "archivedAll": "Archive all tasks",
         "unarchiveAll": "Restore all tasks",
-        "openInFinder": "Open project folder in Finder",
-        "openInExplorer": "Open project folder in File Explorer",
-        "openInFileManager": "Open project folder in file manager",
+        "openInFinder": "Open in Finder",
+        "openInExplorer": "Open in File Explorer",
+        "openInFileManager": "Open in file manager",
         "newInDirectory": "New session in this directory",
         "copyDeepLink": "Copy Project Link",
-        "search": "Search sessions in this project"
+        "search": "Search sessions"
       },
       "deepLink": {
         "copied": "Link copied",
@@ -20275,6 +20857,10 @@
           "install": {
             "hint": "Click to connect GitHub",
             "aria": "PR #{{number}} status unavailable: connect GitHub"
+          },
+          "refresh": {
+            "hint": "Click to refresh GitHub organization authorization",
+            "aria": "PR #{{number}} requires SAML SSO authorization: refresh GitHub authorization"
           }
         },
         "setup": {
@@ -20283,7 +20869,7 @@
           "cancel": "Cancel",
           "retry": "Try again",
           "done": "Done",
-          "openBrowser": "Open GitHub to authorize",
+          "openBrowser": "Copy code and open GitHub",
           "deviceCode": "Device code",
           "copyCode": "Copy code",
           "copied": "Copied",
@@ -20332,6 +20918,11 @@
             },
             "error": {
               "title": "Connection not completed"
+            },
+            "refresh": {
+              "title": "Refresh GitHub authorization",
+              "description": "Re-authorize GitHub CLI to grant SAML SSO organization access or updated permissions while keeping your existing Git configuration.",
+              "descriptionOrg": "Re-authorize GitHub CLI for {{org}} (SAML SSO) while keeping your existing Git configuration."
             }
           },
           "errors": {
@@ -20413,7 +21004,10 @@
             "cliDescription": "Keep using your local sign-in. Personal notifications and other features unsupported by GitHub Apps still require it.",
             "disconnect": "Disconnect GitHub App",
             "repositories": "Repositories watched: {{count}}"
-          }
+          },
+          "refresh": "Refresh authorization",
+          "ssoHint": "For organizations enforcing SAML SSO, click Authorize next to that organization on GitHub’s authorization page.",
+          "ssoHintOrg": "On GitHub’s authorization page, click Authorize next to {{org}} (SAML SSO), then approve GitHub CLI."
         },
         "unresolved": "Unresolved review threads: {{count}}",
         "checksFailed": "Failed checks: {{count}}",
@@ -20472,7 +21066,8 @@
           "notFound": "MR not found, or the current account cannot view it"
         },
         "merge": "Merge",
-        "conflicts": "Conflicts"
+        "conflicts": "Conflicts",
+        "ghSsoRequired": "This organization enforces GitHub SAML SSO, so PR status is unavailable until authorized"
       }
     },
     "schedule": {
@@ -20627,6 +21222,13 @@
           "truncatedNotice": "Showing first {{shownRows}} rows and {{shownCols}} columns of {{totalRows}} rows and {{totalCols}} columns",
           "truncatedRowsNotice": "Showing first {{shownRows}} of {{totalRows}} rows",
           "truncatedColsNotice": "Showing first {{shownCols}} of {{totalCols}} columns"
+        },
+        "outline": {
+          "title": "Outline",
+          "ariaLabel": "Document outline",
+          "toggleAria": "Toggle document outline",
+          "showTooltip": "Show outline",
+          "hideTooltip": "Hide outline"
         }
       },
       "sessionTabs": {
@@ -20716,6 +21318,7 @@
     }
   },
   "effortLevels": {
+    "unknown": "Unknown",
     "off": "Off",
     "minimal": "Minimal",
     "low": "Low",
@@ -20758,6 +21361,9 @@
     "remotePiNotFoundHint": "The Pi session on the selected remote computer reported this error during the turn. Check the Pi logs and model connection on that computer.",
     "billingWait": "Waiting for credits or subscription recovery. After restoring access, send a message using this connection to resume scheduled runs.",
     "prTrigger": {
+      "githubReviewHint": "Review activity does not include ordinary comments in the PR conversation. Without GitHub App events, replies in existing review threads may also be missed.",
+      "githubHookTimedHint": "Scheduled checks only read PR status. The pre-run script runs when the selected change occurs. Choose Activity to run the script on every scheduled check.",
+      "githubHookEventHint": "The pre-run script runs only for the selected change. Choose Activity to let the script filter PR events, and enable scheduled checks to run it on a schedule.",
       "fallback": "Scheduled checks will continue while GitHub App notifications are unavailable.",
       "label": "PR / MR",
       "url": "PR or MR URL",
@@ -20835,7 +21441,8 @@
     },
     "empty": {
       "promptHeading": "No Automations yet",
-      "promptDescription": "Create a cron Automation to run your prompt on a schedule."
+      "promptDescription": "Create a cron Automation to run your prompt on a schedule.",
+      "remoteHeading": "No automations on {{device}} yet"
     },
     "template": {
       "useTemplate": "Getting Started",
@@ -20852,7 +21459,8 @@
         "pr": "PR automation",
         "web": "Web search",
         "params": "Customizable"
-      }
+      },
+      "dialogTitle": "Create from template"
     },
     "projectAutomation": {
       "import": {
@@ -20881,7 +21489,10 @@
       "edit": "Edit",
       "enable": "Enable",
       "disable": "Disable",
-      "delete": "Delete"
+      "delete": "Delete",
+      "moreCreateOptionsAria": "More create options",
+      "newBlankAutomation": "New blank automation",
+      "createFromTemplate": "Create from template…"
     },
     "list": {
       "filterAria": "Filter (Status: {{status}})",
@@ -20900,7 +21511,9 @@
         "openConfigFailed": "Failed to open file",
         "reload": "Reload",
         "reloadAria": "Reload project automation",
-        "teammate": "{{name}} · Buddy"
+        "teammate": "{{name}} · Buddy",
+        "copyConfigPath": "Copy config path",
+        "copyConfigPathAria": "Copy automation config path"
       },
       "promote": {
         "menu": "Promote to project automation",
@@ -20924,7 +21537,15 @@
         "demote": "Remove and keep personal copy",
         "demoteSuccess": "Removed from project, kept as personal"
       },
-      "resizeAria": "Resize task list pane"
+      "resizeAria": "Resize task list pane",
+      "deviceOfflineCached": "{{device}} is offline · showing cached automations (read-only)",
+      "searchPlaceholder": "Search automations…",
+      "searchAria": "Search automations",
+      "clearSearchAria": "Clear search",
+      "clearSearch": "Clear search",
+      "noSearchResults": "No matching automations",
+      "markAllRead": "Mark read",
+      "markAllReadTitle": "Mark all unread runs in this list as read"
     },
     "cell": {
       "subtitlePaused": "Paused",
@@ -20942,7 +21563,8 @@
         "rename": "Rename",
         "resume": "Resume",
         "pause": "Pause",
-        "deleteAutomation": "Delete Automation"
+        "deleteAutomation": "Delete Automation",
+        "duplicate": "Duplicate / Copy to device…"
       },
       "tagWebhook": "Webhook",
       "tagPluginEvent": "Plugin event"
@@ -20951,6 +21573,9 @@
       "manualTrigger": "Manual trigger",
       "deferredBanner": "{{reason}} · deferred {{count}} time(s) since {{since}}",
       "recentRuns": "RECENT RUNS · {{count}}",
+      "runsBreakdown": "{{executed}} executed · {{skipped}} skipped",
+      "totalTokensSummary": "Total {{tokens}} tokens",
+      "highRoundsNotice": "High run frequency ({{count}})",
       "noRunsHeading": "No runs yet",
       "noRunsHint": "Click “Run now” or wait for the next scheduled run.",
       "runsLoadFailed": "Failed to load: {{error}}",
@@ -20959,7 +21584,22 @@
         "pause": "Pause",
         "deleteAutomation": "Delete Automation"
       },
-      "openWorkdirFailed": "Failed to open folder"
+      "openWorkdirFailed": "Failed to open folder",
+      "deviceOfflineBanner": "{{device}} is offline. Editing, pausing, deleting, and running are unavailable until it reconnects.",
+      "copyRemotePathTitle": "Copy remote path: {{path}}",
+      "remotePathCopied": "Path copied",
+      "remotePathCopyFailed": "Unable to copy path",
+      "selectPrompt": "Select an automation to inspect details and run history",
+      "moreActionsAria": "More actions",
+      "brief": {
+        "promptLabel": "Prompt",
+        "scriptLabel": "Script",
+        "precheckOnly": "Pre-run check configured",
+        "hasPrecheck": "Pre-run check",
+        "modelLabel": "Model:",
+        "precheckCommandLabel": "Pre-run script:",
+        "workdirLabel": "Directory:"
+      }
     },
     "runs": {
       "boundPluginEngineRecovery": "The automation could not run with the plugin engine. Open the error details to check the reason.",
@@ -20968,6 +21608,7 @@
       "boundPluginEngineTaskLocationRecovery": "The linked task’s plugin engine location cannot run this automation. Move the task’s engine to a supported computer or link a compatible task.",
       "boundPluginEngineModelRecovery": "The automation’s model settings do not match the linked task’s plugin engine. Set the automation to follow the task’s model.",
       "queueWaitTimeoutRecovery": "Queue wait expired before the prompt was sent. When the target session is idle, choose {{action}} to run it.",
+      "prHookStatusOnlyRecovery": "This round only checked PR status; the pre-run script was not executed. It runs when the selected change occurs. To run it every round, change the trigger to Activity.",
       "automationHost": {
         "notSelected": "No automation host has been selected for this plugin.",
         "mismatch": "This computer is not the selected automation host.",
@@ -21029,7 +21670,21 @@
         "stderr": "stderr",
         "truncated": "output truncated",
         "noOutput": "No output"
-      }
+      },
+      "sparkbarAria": "Recent run outcomes",
+      "filterAria": "Filter run history",
+      "filter": {
+        "all": "All",
+        "actionable": "Actionable",
+        "actionableCount": "Actionable ({{count}})",
+        "failed": "Failed",
+        "failedCount": "Failed ({{count}})",
+        "showAll": "Show all runs"
+      },
+      "filterEmpty": "No runs match this filter",
+      "skippedGroupSummary": "Skipped {{count}} consecutive times ({{start}} – {{end}})",
+      "expandSkippedGroup": "Expand",
+      "collapseSkippedGroup": "Collapse"
     },
     "editor": {
       "reviewModelReadFailed": "Could not read the automation’s model preference. Close and reopen the editor to retry.",
@@ -21104,7 +21759,11 @@
         "finishSendToFeishu": "Send result to Feishu bot",
         "finishSendToWecomGroup": "Send result to WeCom group",
         "configWecomGroup": "Configure WeCom group notifications",
-        "configFeishu": "Configure Feishu bot"
+        "configFeishu": "Configure Feishu bot",
+        "finishSendToGroup": "Post to Cindy group",
+        "groupPickerPlaceholder": "Select group",
+        "groupSenderAssistant": "@Cindy",
+        "device": "Computer"
       },
       "runSession": {
         "label": "Run session",
@@ -21171,7 +21830,8 @@
             "requestFailed": "request failed"
           }
         },
-        "browse": "Choose a script file (or drag one onto the input)"
+        "browse": "Choose a script file (or drag one onto the input)",
+        "remoteTestDisabled": "Running pre-run hook tests and AI generation is only available on the target computer."
       },
       "preRunPlugin": {
         "sourceLabel": "Check with",
@@ -21420,7 +22080,9 @@
         "timed": "Scheduled",
         "event": "Event"
       },
-      "runSettings": "Run settings"
+      "runSettings": "Run settings",
+      "deviceOfflineWarning": "{{device}} is offline. Your draft is kept and can be saved once it reconnects.",
+      "remoteWorkingDirPlaceholder": "Enter a folder path on the target computer (optional)"
     },
     "chips": {
       "selectProject": "Select project",
@@ -21512,7 +22174,11 @@
       "renameFailed": "Rename failed: {{error}}",
       "deleteFailed": "Failed to delete: {{error}}",
       "restartFailed": "Failed to restart: {{error}}",
-      "pluginDraftIgnoredFormOpen": "“{{name}}” asked to create an automation, but a form is already open. Your edits were kept — save or close it, then trigger the request again."
+      "pluginDraftIgnoredFormOpen": "“{{name}}” asked to create an automation, but a form is already open. Your edits were kept — save or close it, then trigger the request again.",
+      "markedAllRead": "Marked unread runs as read",
+      "markAllReadFailed": "Failed to mark runs as read",
+      "markAllReadPartial": "Marked {{processed}} as read; {{failed}} failed",
+      "hydrateFailed": "Failed to load automation details: {{error}}"
     },
     "deleteDialog": {
       "title": "Delete automation “{{name}}”?",
@@ -21711,7 +22377,8 @@
         "reconnectConfirmHint": "This uses one slot and creates a new receiving address. Update the sender with the new address and secret.",
         "reconnectFailed": "Could not reconnect. Check the available slots before trying again."
       },
-      "pluginTitle": "Plugin event trigger"
+      "pluginTitle": "Plugin event trigger",
+      "remoteManageHint": "Manage webhook secrets and URL rotation directly on the target computer."
     },
     "pause": {
       "prBarTitle": "{{count}} paused PR follow-ups",
@@ -21741,6 +22408,51 @@
       "singlePrompt": "Investigate this blocked automation, find the root cause, and identify available fixes:\n\nAutomation: {{name}}\n{{details}}\n\nUse the available automation, subscription usage, provider, and log tools to check current status and healthy alternatives first. Present a clear diagnosis and recommended options so I can confirm in one step before you change automation settings, switch model routes, or re-run it.",
       "multiPrompt_one": "Investigate this blocked automation, find the root cause, and identify available fixes:\n\n{{details}}\n\nUse the available automation, subscription usage, provider, and log tools to check current status and healthy alternatives first. Present a clear diagnosis and recommended options so I can confirm in one step before you change automation settings, switch model routes, or re-run it.",
       "multiPrompt_other": "Investigate these {{count}} blocked automations, summarize shared and individual causes, and identify available fixes:\n\n{{details}}\n\nUse the available automation, subscription usage, provider, and log tools to check current status and healthy alternatives first. Present a clear diagnosis and recommended options so I can confirm in one step before you change automation settings, switch model routes, or re-run them."
+    },
+    "groupConfirm": "Confirm sending future results to {{name}}",
+    "groupUnavailable": "Results stay on this computer. Check the Cindy group connection and member access.",
+    "groupConfirmChanged": "The plan or its group binding changed. Reopen details to confirm.",
+    "groupDeliveryBadge": "Delivers to group {{name}} as {{sender}}",
+    "groupDelivery": {
+      "SILENT": "Silent, not sent to group",
+      "boundGroup": "the Cindy group bound to {{name}}",
+      "sent": "Sent to Cindy group",
+      "failed": "Could not send to Cindy group. {{reason}}",
+      "unknown": "Group delivery status unknown. Check the group.",
+      "CONFIRM": "Not authorized yet, or the plan/group binding changed. Confirm in plan details.",
+      "CONNECTION": "Cindy group connection is unavailable.",
+      "GROUP_UNAVAILABLE": "The target group is archived, dissolved, or unavailable.",
+      "NOT_GROUP_MEMBER": "The selected buddy is not a member of this group.",
+      "ASSISTANT_DISABLED": "@Cindy is disabled in this group.",
+      "BOT_UNAVAILABLE": "The selected buddy cannot post from this computer.",
+      "RATE_LIMITED": "Sending too frequently.",
+      "UNKNOWN": "Delivery status could not be confirmed.",
+      "FAILED": "The group service rejected this message."
+    },
+    "devicePicker": {
+      "heading": "Computer",
+      "ariaLabel": "Computer scope: {{device}}",
+      "allDevices": "All computers",
+      "thisComputer": "This computer",
+      "thisComputerNamed": "This computer ({{name}})",
+      "offline": "Offline",
+      "revoked": "Access revoked",
+      "revokedHint": "Remote control for {{name}} is turned off.",
+      "loadFailedShort": "Load failed",
+      "deviceLoadFailed": "Unable to load automations from this computer.",
+      "deviceEmptyInFilter": "No matching automations",
+      "retry": "Retry",
+      "offlineActionHint": "This computer is offline. Reconnect it to make changes.",
+      "offlineStateTitle": "{{device}} is offline",
+      "offlineStateDesc": "Automations on this computer will sync automatically when it comes back online.",
+      "errorStateTitle": "Unable to load automations on {{device}}",
+      "loadingDevice": "Loading automations from {{device}}…",
+      "backToThisComputer": "Switch to this computer",
+      "onlineSection": "Online",
+      "offlineSection": "Offline"
+    },
+    "duplicate": {
+      "nameCopy": "{{name}} (Copy)"
     }
   },
   "issueTracker": {
@@ -22504,6 +23216,8 @@
       "notFound": "This Skill no longer exists. Go back to the list and refresh",
       "managementApiUnavailable": "Hub management API is not ready. Try again later.",
       "invalidVisibility": "This organization does not support that visibility. Choose Public",
+      "unsupportedCapability": "This action is not available while connected to this computer.",
+      "resultUnknown": "The result is unconfirmed. Refresh to check again before retrying.",
       "default": "The action couldn’t be completed."
     },
     "installPicker": {
@@ -23046,6 +23760,10 @@
       "remoteCodexNoSourceDescription": "“{{device}}” has no model source connected for Codex, so sessions can’t be started from here. Open {{appName}} on that device, sign in to OpenAI or connect another source under Settings → Providers, then try again.",
       "remoteCcNoSourceTitle": "No Claude source connected on the remote device",
       "remoteCcNoSourceDescription": "“{{device}}” has no Claude model source connected, so sessions can’t be started from here. Open {{appName}} on that device, connect a source under Settings → Providers, then try again.",
+      "remoteModelUnavailableTitle": "Unable to use this model",
+      "remoteModelUnavailableDescription": "This model could not be loaded right now. Try again later, or choose another model to continue.",
+      "remotePiNoSourceTitle": "No Pi source connected on the remote device",
+      "remotePiNoSourceDescription": "“{{device}}” has no Pi model source connected, so sessions can’t be started from here. Open {{appName}} on that device, connect a source under Settings → Providers, then try again.",
       "gotIt": "Got it"
     },
     "fileTypes": {
@@ -23127,6 +23845,7 @@
       "moreSettings": "More Settings",
       "executionDeviceLabel": "Run on",
       "thisComputer": "Local",
+      "leadComputer": "Lead's computer",
       "deviceOnline": "Online",
       "deviceNeedsUpdate": "Needs update",
       "executionDeviceHint": "Only computers on this account that are online and have remote control enabled are listed.",
@@ -23134,7 +23853,8 @@
       "remoteDirLabel": "Folder on {{device}}",
       "remoteDirChat": "Chat",
       "remoteDirPath": "Specify folder",
-      "remoteDirChatHint": "Create a chat session on {{device}} without linking it to a project.",
+      "remoteDirChatHint": "Worker will use a new directory of its own on {{device}}, without modifying any project.",
+      "remoteDirProjectHint": "Worker will make changes directly in {{project}} on {{device}}. Creating a new worktree for a Worker on another computer is not supported yet.",
       "remoteDirPathHint": "Checked on {{device}}. If it doesn't exist, creation fails; a folder on this computer is never used instead.",
       "remoteDirInvalid": "Enter an absolute path on {{device}}.",
       "errors": {
@@ -23142,7 +23862,21 @@
         "deviceOutdated": "Cindy on {{device}} is out of date. Update it to run Workers there.",
         "dirRejected": "The folder wasn't found on {{device}} or can't be used. The Worker wasn't created.",
         "dirUnavailable": "The folder on {{device}} is temporarily unavailable. Check the connection or network drive, then try again. The Worker wasn't created."
-      }
+      },
+      "memberLabel": "Collaborator",
+      "plainWorker": "Worker",
+      "companionHint": "Uses this companion’s model, memory, skills, and capabilities.",
+      "enableBotCollabTitle": "Start collaboration with {{name}}",
+      "enableBotCollabDescription": "Create a dedicated collaboration task led by {{name}}, and pick a companion or Worker to join.",
+      "companionLeadDefaultTitle": "{{name}} · Collaboration",
+      "companionGoalLabel": "What should we work on together?",
+      "carrySourceContext": "Include recent chat with {{name}} ({{count}} msgs)",
+      "companionGoalPlaceholderWithContext": "Describe the goal or assignment (leave blank to continue from recent chat with {{name}})",
+      "companionGoalPlaceholderNoContext": "Describe what you want to work on together or assign…",
+      "companionDefaultContinueTask": "Review the recent conversation context with {{name}} above, share your recommendations or next steps, and report back to {{name}}.",
+      "companionNeedsUpdate": "Update required",
+      "companionNeedsUpdateTip": "Update Cindy on “{{device}}” to invite Buddies from that computer.",
+      "remoteCompanionHint": "Runs as this Buddy on “{{device}}”, reusing its memory, Skills, and model settings there."
     },
     "rolePill": {
       "unread": "Unread update",
@@ -23194,7 +23928,11 @@
       "viewWorkerInMainWindow": "View in main window",
       "remoteWorkerLoading": "Loading the task on {{device}}…",
       "remoteWorkerUnreachable": "{{device}} can't be reached right now. This Worker's task will appear again once it reconnects.",
-      "closeAria": "Close"
+      "closeAria": "Close",
+      "leadCompanionLabel": "Lead · {{name}}",
+      "expandSplitWorkers": "Show two worker panes side by side",
+      "collapseSplitWorkers": "Switch back to single worker pane",
+      "carriedSourceContextBadge": "Recent context included"
     },
     "workerProject": {
       "missingDirectory": "This directory no longer exists. Choose another directory.",
@@ -23213,7 +23951,10 @@
       "emptyRepo": "This repository has no commits yet, so a worktree cannot be created. The Worker will work in {{directory}}.",
       "detachedHead": "Detached HEAD · {{sha}}",
       "directDetached": "Changes will be made directly in {{project}} at {{branch}}",
-      "loadFailed": "Could not read the project directory."
+      "loadFailed": "Could not read the project directory.",
+      "remoteUnsupported": "Could not confirm Worker project support on the remote computer. No Worker was created.",
+      "fallbackDefault": "You can still create the Worker in the Lead’s default directory.",
+      "useDefault": "Use Lead’s default directory"
     },
     "editWorker": {
       "title": "Edit worker",
@@ -23666,9 +24407,42 @@
         "emailSubject": "Cindy refund request - {{orderId}}",
         "sendAction": "Send Refund Request",
         "gmailFallbackDescription": "Your refund request includes order details. Opening Gmail will share this information with Google. Continue?",
-        "emailBody": "Hello, I would like to request a refund for the following order. Could you help me with this?\n\nOrder ID: {{orderId}}\nProvider transaction ID: {{providerTransactionId}}\nApplication: {{application}}\nPayment method: {{paymentMethod}}\nAmount paid: {{amount}}\n\nIssue encountered:\n(Briefly describe what happened)\n\nThank you.",
+        "emailBody": "Hello, I would like to request a refund for the following order. Could you help me with this?\n\nOrder ID: {{orderId}}\nProvider transaction ID: {{providerTransactionId}}\nApplication: {{application}}\nPayment method: {{paymentMethod}}\nAmount paid: {{amount}}\n\nIssue encountered:\n{{reason}}\n\nThank you.",
         "fields": {
           "amount": "Amount paid"
+        }
+      },
+      "refundRequest": {
+        "title": "Request Refund",
+        "progressTitle": "Refund Status",
+        "viewAction": "View Status",
+        "description": "Tell us briefly why you want a refund. Once approved, the money goes back to your original payment method, and we'll email you the result.",
+        "reasonLabel": "Reason",
+        "reasonPlaceholder": "For example: bought by mistake, charged twice, not what I expected",
+        "submit": "Submit Request",
+        "submitted": "Refund request submitted",
+        "submitFailed": "Couldn't submit. Try again later.",
+        "notAvailable": "This order can't be refunded right now",
+        "cancelAction": "Withdraw Request",
+        "canceled": "Refund request withdrawn",
+        "cancelFailed": "Couldn't withdraw. Try again later.",
+        "status": {
+          "SUBMITTED": "Refund under review",
+          "WAITING_INVOICE_VOID": "Awaiting invoice void",
+          "REFUNDING": "Refund in progress",
+          "REFUNDED": "Refunded",
+          "REJECTED": "Refund declined",
+          "ESCALATED": "Under manual review",
+          "CANCELED": "Withdrawn"
+        },
+        "statusHint": {
+          "SUBMITTED": "We've received your request and are reviewing it. We'll email you the result.",
+          "WAITING_INVOICE_VOID": "An invoice was issued for this order. It has to be voided first, then the refund goes through automatically.",
+          "REFUNDING": "The refund has been sent and is on its way through the payment provider.",
+          "REFUNDED": "The money has been returned to your original payment method.",
+          "REJECTED": "This request wasn't approved. If you have questions, you can request again with more details.",
+          "ESCALATED": "A team member needs to take a closer look. We'll email you the result.",
+          "CANCELED": "You withdrew this request."
         }
       },
       "invoice": {
@@ -25174,8 +25948,8 @@
     "sharedTaskReadOnly": "Only the session owner can interact with this card.",
     "retry": "Reload",
     "loadFailed": "The app could not load. Check the connection and reload.",
-    "updateRequired": "This computer does not support MCP Apps yet. Update Cindy on that computer and try again.",
-    "appName": "MCP App",
+    "updateRequired": "This computer does not support interactive views yet. Update Cindy on that computer and try again.",
+    "appName": "Interactive view",
     "cardTitle": "{{title}}",
     "messageSource": "Sent by $t(mcpApps.appName) “{{name}}”",
     "serverId": "MCP Server ID: {{id}}",
@@ -25190,6 +25964,7 @@
     "pluginRevoked": "The plugin was disabled or changed. This page is no longer available.",
     "invalidCspDomain": "The app declared an invalid domain in its content security policy. The preview was blocked.",
     "pluginCspRejected": "The page requested an undeclared domain and was blocked.",
+    "openOnPluginComputer": "Open this page on the computer running this plugin.",
     "filesOnExecutionComputer": "View file contents on the execution computer",
     "awaitingApproval": "Waiting for your approval",
     "pendingApprovals": "{{count}} pending approvals",
@@ -25920,6 +26695,7 @@
     "refresh": "Refresh quota"
   },
   "subscriptionAccounts": {
+    "refreshUsage": "Refresh remaining quota",
     "managementUnavailable": "Subscription accounts can’t be managed in this window.",
     "pluginLoginTimeout": "Sign-in timed out. Try signing in again.",
     "pluginLoginBusy": "A sign-in is already in progress. Wait for it to finish.",
@@ -26107,7 +26883,7 @@
     "title": "Smart routing",
     "description": "Combine sources you already have under Model providers into one choice. Pick it under Smart routing in the model picker and Cindy decides which source to use.",
     "routes": "Routes",
-    "routesDescription": "Combine several sources into one choice. A custom route puts several specific models together and picks one to use. A combined provider merges several accounts or computers of the same provider into one: pick a model as usual and the route decides which one runs it. Providers of the same brand are combined automatically.",
+    "routesDescription": "Combine several sources into one choice. A smart model puts several specific models together and picks one to use. A smart provider merges several accounts or computers of the same provider into one: pick a model as usual and the route decides which one runs it. Providers of the same brand are combined automatically.",
     "sourceCount_one": "{{count}} source",
     "sourceCount_other": "{{count}} sources",
     "strategy": {
@@ -26159,7 +26935,7 @@
       "managedBy": "Managed by “{{name}}”",
       "detach": "Detach",
       "detached": "Detached from smart routing. Keeping the current model.",
-      "autoTab": "Auto",
+      "autoTab": "Smart models",
       "routeDefault": "Route default",
       "taskEffortHint": "This task only",
       "draftEffortHint": "This task only",
@@ -26223,8 +26999,8 @@
       "noteHint": "Explain when to use this route so AI can choose it automatically.",
       "notePlaceholder": "e.g. Complex architecture, deep debugging, or high-stakes reviews",
       "routeType": "Route type",
-      "routeTypeModel": "Custom route",
-      "routeTypeProvider": "Combined provider",
+      "routeTypeModel": "Smart model",
+      "routeTypeProvider": "Smart provider",
       "switchTypeConfirmTitle": "Switch route type?",
       "switchTypeConfirmDescription": "Sources already added will be removed. The name, pick rule, and exceptions stay.",
       "switchTypeConfirmTargetWarning": "Time exceptions in other routes that point to this route will also be removed.",
@@ -26249,8 +27025,8 @@
       "chooseModel": "Choose a model",
       "editSource": "Edit source",
       "duplicateSource": "This combination of source, model, and harness is already in the route.",
-      "mergedUnavailable": "Combined provider unavailable",
-      "coveredByMerged": "Already part of combined {{name}}; counted once",
+      "mergedUnavailable": "Smart provider unavailable",
+      "coveredByMerged": "Already part of smart provider {{name}}; counted once",
       "notConnected": "Not connected",
       "remove": "Remove from this route",
       "useSource": "Let this route use {{name}}",
@@ -26371,8 +27147,8 @@
       "sameModelsCount_other": "Only {{count}} matching models"
     },
     "kinds": {
-      "byModel": "Custom routes",
-      "byProvider": "Combined providers"
+      "byModel": "Smart models",
+      "byProvider": "Smart providers"
     },
     "buddies": {
       "title": "Buddy models",
@@ -26467,7 +27243,32 @@
     "keepEditing": "Keep editing",
     "discard": "Discard",
     "colors": {
-      "default": "Default (follow theme)"
+      "default": "Default (follow theme)",
+      "soft": "Soft",
+      "vivid": "Vivid",
+      "gradient": "Gradient",
+      "peach": "Peach",
+      "apricot": "Apricot",
+      "butter": "Butter",
+      "lime": "Lime",
+      "mint": "Mint",
+      "aqua": "Aqua",
+      "sky": "Sky",
+      "periwinkle": "Periwinkle",
+      "lilac": "Lilac",
+      "orchid": "Orchid",
+      "sakura": "Sakura",
+      "rosy": "Rosy",
+      "gradient-sunset": "Sunset",
+      "gradient-glow": "Afterglow",
+      "gradient-grape": "Grape",
+      "gradient-ocean": "Ocean",
+      "gradient-forest": "Forest",
+      "gradient-lime": "Lime",
+      "gradient-rainbow": "Rainbow",
+      "gradient-holo": "Holographic",
+      "gradient-polar": "Polar",
+      "gradient-tropic": "Tropical"
     },
     "directories": "Project directories",
     "directoriesHint": "Applies to all tasks in this project from their next turn. Existing task-specific directories are kept.",
@@ -26634,6 +27435,7 @@
     }
   },
   "cloudComputer": {
+    "operationResultUnknown": "The result could not be confirmed. Check the cloud computer status before trying again.",
     "badge": "Cloud computer",
     "defaultNameWithPlace": "Cloud computer · {{place}}",
     "specs": {

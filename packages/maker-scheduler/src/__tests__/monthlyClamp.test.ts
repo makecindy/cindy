@@ -42,20 +42,16 @@ describe('tryParseMonthlyPreset', () => {
 });
 
 describe('nextMonthlyFire', () => {
-  // Use Asia/Shanghai (UTC+8, no DST) for most cases — matches default UI timezone.
 
   it('day=31 from mid-Jan → fires this month (1/31)', () => {
-    // 2026-01-15 12:00 CST
-    const from = Date.UTC(2026, 0, 15, 4, 0); // 12:00 CST = 04:00 UTC
+    const from = Date.UTC(2026, 0, 15, 4, 0);
     const next = nextMonthlyFire({ minute: 0, hour: 9, day: 31 }, from, 'Asia/Shanghai');
-    // Expect 2026-01-31 09:00 CST = 01:00 UTC
     expect(next).toBe(Date.UTC(2026, 0, 31, 1, 0));
   });
 
   it('day=31 from 1/31 09:00 sharp → next is 2/28 (clamp, non-leap year 2026)', () => {
-    const from = Date.UTC(2026, 0, 31, 1, 0); // 09:00 CST sharp
+    const from = Date.UTC(2026, 0, 31, 1, 0);
     const next = nextMonthlyFire({ minute: 0, hour: 9, day: 31 }, from, 'Asia/Shanghai');
-    // 2026-02-28 09:00 CST
     expect(next).toBe(Date.UTC(2026, 1, 28, 1, 0));
   });
 
@@ -78,7 +74,6 @@ describe('nextMonthlyFire', () => {
   });
 
   it('day=29 in leap-year Feb (2024) → fires 2/29', () => {
-    // 2024-02-15 12:00 CST
     const from = Date.UTC(2024, 1, 15, 4, 0);
     const next = nextMonthlyFire({ minute: 0, hour: 9, day: 29 }, from, 'Asia/Shanghai');
     expect(next).toBe(Date.UTC(2024, 1, 29, 1, 0));
@@ -97,9 +92,8 @@ describe('nextMonthlyFire', () => {
   });
 
   it('day=1 always fires on the 1st (no clamp ever needed)', () => {
-    const from = Date.UTC(2026, 0, 1, 1, 0); // 09:00 CST sharp on 1st
+    const from = Date.UTC(2026, 0, 1, 1, 0);
     const next = nextMonthlyFire({ minute: 0, hour: 9, day: 1 }, from, 'Asia/Shanghai');
-    // sharp boundary skips to next month's 1st
     expect(next).toBe(Date.UTC(2026, 1, 1, 1, 0));
   });
 
@@ -116,51 +110,27 @@ describe('nextCronOrMonthlyFire (dispatch)', () => {
   it('routes monthly preset through clamp algorithm', () => {
     const from = Date.UTC(2026, 1, 15, 4, 0);
     const result = nextCronOrMonthlyFire('0 9 31 * *', from, 'Asia/Shanghai');
-    // Monthly preset clamp: Feb 28 (non-leap) at 09:00 CST
     expect(result).toBe(Date.UTC(2026, 1, 28, 1, 0));
   });
 
   it('falls back to standard cron for non-preset shapes', () => {
-    // `0 9 * * *` daily → not a monthly preset, goes through nextRun
-    const from = Date.UTC(2026, 0, 15, 4, 0); // 12:00 CST
+    const from = Date.UTC(2026, 0, 15, 4, 0);
     const result = nextCronOrMonthlyFire('0 9 * * *', from, 'Asia/Shanghai');
-    // next 09:00 CST after 12:00 CST = next day 09:00 CST
     expect(result).toBe(Date.UTC(2026, 0, 16, 1, 0));
   });
 
   it('falls back to standard cron for custom DOM lists (no clamp)', () => {
-    // `0 9 31 * *` would clamp; `0 9 1,31 * *` is custom and stays vixie-cron
-    const from = Date.UTC(2026, 1, 15, 4, 0); // mid-Feb
+    const from = Date.UTC(2026, 1, 15, 4, 0);
     const result = nextCronOrMonthlyFire('0 9 1,31 * *', from, 'Asia/Shanghai');
-    // Standard cron: Feb has no 31, Feb 1 already past → next is March 1 09:00 CST
     expect(result).toBe(Date.UTC(2026, 2, 1, 1, 0));
   });
 
   it('monthly preset in the DST fall-back overlap does not skip the month', () => {
-    // 2026-11-01 06:31Z = 01:31 EST (second pass of the repeated 01:xx hour).
-    // `45 1 1 * *` fires at wall 01:45 on the 1st; the earlier occurrence
-    // (05:45Z) is in the past, which used to push the fire to Dec 1 and skip
-    // November entirely.
     const from = Date.UTC(2026, 10, 1, 6, 31, 0);
     const result = nextCronOrMonthlyFire('45 1 1 * *', from, 'America/New_York');
     expect(result).toBe(Date.UTC(2026, 10, 1, 6, 45, 0));
   });
 });
-
-// ---------------------------------------------------------------------------
-// Properties from fix history
-//
-// 测试价值
-// - 生产入口与可观察结果：nextMonthlyFire（经 nextCronOrMonthlyFire 被 scheduler 写成 nextFireAt）。
-//   返回过去时刻 = 已跑完的月度任务每个 tick 重跑；跳到下个月 = 用户这个月漏跑。
-// - Bug／规则依据：25a437cc041（#4972：DST 回拨重复段里重排时 fromWallClock 取了较早一次，
-//   月度 preset 因此「跳过整个月」）；monthlyClamp 的 clamp 语义（31 号在小月落到月末）。
-// - 现有覆盖缺口：上面的样例集中在 Asia/Shanghai（无 DST）与单个 NY 时刻；这里对任意配置日 ×
-//   DST 时区 × 转换点附近起点断言「严格未来、落在 clamp 后的那一天、不跳过本月仍在未来的槽位」。
-// - 最小失败输入：revert 25a437cc041 后 fast-check 收缩到 NY 回拨日重复的 01:xx 小时内起点。
-// - tier：unit；纯 Intl 计算，固定 seed。
-// - 实测耗时：整文件定向运行 < 1.5s。
-// ---------------------------------------------------------------------------
 
 const MC_TZS = ['America/New_York', 'Europe/London', 'Australia/Sydney', 'Australia/Lord_Howe', 'America/St_Johns', 'Asia/Shanghai'] as const;
 
@@ -189,7 +159,6 @@ const lexLE = (a: number[], b: number[]) => {
   return true;
 };
 
-/** 2026 DST transition instants (found by bisection on the zone's UTC offset). */
 function mcTransitions(tz: string): number[] {
   const off = (t: number) => {
     const [y, mo, d, h, mi] = mcWall(t, tz);
@@ -235,7 +204,6 @@ describe('properties from fix history (monthly clamp)', () => {
       fc.property(
         presetArb,
         fromArb,
-        // On transition days, aim the preset at the transition's own day and hour half the time.
         fc.boolean(),
         (preset, { tz, from }, aim) => {
           const p = { ...preset };
@@ -246,12 +214,9 @@ describe('properties from fix history (monthly clamp)', () => {
           }
           const next = nextMonthlyFire(p, from, tz);
           expect(next).toBeGreaterThan(from);
-          // Same answer through the scheduler's unified entry.
           expect(nextCronOrMonthlyFire(`${p.minute} ${p.hour} ${p.day} * *`, from, tz)).toBe(next);
           const [y, mo, d] = mcWall(next, tz);
           expect(d).toBe(Math.min(p.day, dim(y, mo)));
-          // No skipped month: if the fire is not in the starting wall month, this month's slot
-          // must not have been after the starting wall minute.
           const start = mcWall(Math.floor(from / 60_000) * 60_000, tz);
           if (y * 12 + mo !== start[0] * 12 + start[1]) {
             expect(y * 12 + mo).toBe(start[0] * 12 + start[1] + 1);

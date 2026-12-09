@@ -1,15 +1,3 @@
-/**
- * Alias regression coverage uses the production grouping projection: the same remote directory
- * must display its host alias, retain local overrides, and avoid leaking a name across identities.
- * Existing grouping tests only supplied controller-local names. Minimal input: one remote session
- * and its host snapshot (or two host identities sharing a legacy group). Pure unit tier.
- */
-/**
- * projectGrouping — vitest unit tests
- *
- * 覆盖：normalize、displayName 同名消歧、groupSessions 边界。
- */
-
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -36,13 +24,9 @@ import {
 import type { Session } from '@/lib/ccAgent.types';
 import { findProjectRepresentativeKey } from '@/features/cc-agent/lib/sidebarProjectVisibility';
 
-/* ---------------- helpers ---------------- */
-
 let id = 0;
 function s(partial: Partial<Session>): Session {
   id += 1;
-  // 默认把 userSendAt 与 updatedAt 对齐 —— 表示该 session 已开聊（非草稿），
-  // 应按 workingDir 归类。模拟"未发过任何消息的草稿"时显式传 userSendAt: null。
   const updatedAt = partial.updatedAt ?? '2026-01-01T00:00:00.000Z';
   const userSendAt = partial.userSendAt !== undefined ? partial.userSendAt : updatedAt;
   return {
@@ -78,11 +62,7 @@ function s(partial: Partial<Session>): Session {
   };
 }
 
-/* ============================== normalizeWorkingDir ============================== */
-
 describe('host project alias display', () => {
-  // Unit: arbitrary sibling worktrees used to grow separate sidebar projects.
-  // Membership must also drive aliases and remote controller grouping.
   it.each([undefined, 'remote-device'])('keeps execution directories under the selected project (%s)', deviceLinkDeviceId => {
     const sessions = [
       s({ id: 'one', projectDir: '/product', workingDir: '/tmp/checkout-one', deviceLinkDeviceId }),
@@ -124,7 +104,6 @@ describe('host project alias display', () => {
     expect(groups.projects[0]).toMatchObject({ projectKey: 'device:a:C:/Repo', displayName: 'Windows project' });
   });
 
-  // Regression: pinning or filtering must not change a mixed remote project's identity.
   it.each(['local', 'ssh'])('keeps a mixed host directory name when %s is pinned', (kind) => {
     const local = s({ workingDir: '/repo', deviceLinkDeviceId: 'a', pinnedAt: kind === 'local' ? '2026-10-01' : null });
     const ssh = s({ workingDir: '/repo', deviceLinkDeviceId: 'a', remoteHostId: 'ssh-a', pinnedAt: kind === 'ssh' ? '2026-10-01' : null });
@@ -206,8 +185,6 @@ describe('normalizeWorkingDir', () => {
   });
 });
 
-/* ============================== normalizeProjectKey ============================== */
-
 describe('normalizeProjectKey', () => {
   it('maps legacy bare workingDir keys to local keys', () => {
     expect(normalizeProjectKey('/Users/sam/xdt-maker')).toBe('local:/Users/sam/xdt-maker');
@@ -221,8 +198,6 @@ describe('normalizeProjectKey', () => {
     expect(normalizeProjectKey('remote:host-a:/repo/')).toBe('remote:host-a:/repo');
   });
 });
-
-/* ============================== extractDisplayName ============================== */
 
 describe('extractDisplayName', () => {
   it('returns 1-segment basename when no collision', () => {
@@ -286,25 +261,16 @@ describe('extractDisplayName', () => {
   });
 
   it('handles single-segment workingDir', () => {
-    // 验证：own 只有 1 段 ['projects'] 时，basename 与 '/Users/me/projects' 冲突
-    //   → segments=1 时两边 tailJoin(1) 都是 'projects'，冲突；
-    //   → 升到 segments=2：own.tailJoin(2) 仍是 'projects'（不足 2 段取全部），
-    //     other.tailJoin(2)='me/projects'，不再冲突 → 算法返回 segments=2。
-    //   注意 name 仍是 'projects'（own 段数不足），但 segments 字段记 2，反映
-    //   "在 2 段消歧层级被接受"——这是算法对单段输入的合理结果。
     const r = extractDisplayName('/projects', ['/Users/me/projects']);
     expect(r.segments).toBe(2);
     expect(r.name).toBe('projects');
   });
 
   it('honors minSegments=2 to skip 1-segment shortcut', () => {
-    // 即使无冲突，也强制至少 2 段——用于"先创建保留 basename，后创建必须加 parent"
     const r = extractDisplayName('/Users/sam/xdt-maker', ['/workspace/xdt-maker'], 2);
     expect(r).toEqual({ name: 'sam/xdt-maker', segments: 2 });
   });
 });
-
-/* ============================== groupSessions ============================== */
 
 describe('groupSessions', () => {
   it('returns empty result for empty input', () => {
@@ -685,7 +651,7 @@ describe('groupSessions', () => {
     expect(r.projects.length).toBe(2);
     const xdt = r.projects.find((p) => p.displayName === 'xdt-maker');
     const mem = r.projects.find((p) => p.displayName === 'claude-mem');
-    expect(xdt?.sessions.map((x) => x.title)).toEqual(['b', 'a']); // updatedAt desc
+    expect(xdt?.sessions.map((x) => x.title)).toEqual(['b', 'a']);
     expect(mem?.sessions.map((x) => x.title)).toEqual(['c']);
   });
 
@@ -730,7 +696,6 @@ describe('groupSessions', () => {
   });
 
   it('disambiguates same-basename projects: earliest createdAt keeps basename, others get parent', () => {
-    // A 先创建（createdAt 更早）→ 保留纯 basename；B 后创建 → 加 parent 段
     const a = s({
       workingDir: '/Users/sam/xdt-maker',
       createdAt: '2026-04-01T00:00:00.000Z',
@@ -751,8 +716,6 @@ describe('groupSessions', () => {
   });
 
   it('same-basename: keeps the project containing the earliest-created session as the basename winner', () => {
-    // dir-A 包含更早的 session（4/1）→ 即便 dir-A 有别的 session 比 dir-B 晚，
-    // dir-A 仍获胜
     const a1 = s({
       workingDir: '/foo/proj',
       createdAt: '2026-04-01T00:00:00.000Z',
@@ -776,7 +739,6 @@ describe('groupSessions', () => {
   });
 
   it('same-basename: createdAt tie falls back to dir lexicographic order', () => {
-    // 两个 dir createdAt 完全相同 → 字典序 /a/proj < /z/proj，/a/proj 获胜
     const a = s({
       workingDir: '/z/proj',
       createdAt: '2026-04-10T00:00:00.000Z',
@@ -790,7 +752,7 @@ describe('groupSessions', () => {
     const r = groupSessions([a, b]);
     const aNode = r.projects.find((p) => p.workingDir === '/a/proj');
     const zNode = r.projects.find((p) => p.workingDir === '/z/proj');
-    expect(aNode?.displayName).toBe('proj'); // 字典序更小 → 获胜
+    expect(aNode?.displayName).toBe('proj');
     expect(zNode?.displayName).toBe('z/proj');
   });
 
@@ -866,10 +828,9 @@ describe('groupSessions', () => {
     expect(r.projects).toEqual([]);
   });
 
-  // 草稿判定：userSendAt == null（未真正发过消息）即便选了 folder 也留在未分类
   it('keeps null-userSendAt draft in unclassified even when workingDir is set', () => {
     const draft = s({ workingDir: '/p/foo', userSendAt: null });
-    const real = s({ workingDir: '/p/foo' }); // 默认 userSendAt = updatedAt
+    const real = s({ workingDir: '/p/foo' });
     const r = groupSessions([draft, real]);
     expect(r.unclassified).toHaveLength(1);
     expect(r.unclassified[0]).toBe(draft);
@@ -878,7 +839,6 @@ describe('groupSessions', () => {
     expect(r.projects[0].sessions[0]).toBe(real);
   });
 
-  // 新建页里正在输入的未发送任务：已选好项目就放在项目下，不进未分类。
   it('places the new-task page\'s unsent task under its chosen project', () => {
     const unsent = s({ workingDir: '/p/foo', userSendAt: null });
     const otherDraft = s({ workingDir: '/p/foo', userSendAt: null });
@@ -888,8 +848,6 @@ describe('groupSessions', () => {
     expect(r.projects[0].sessions).toEqual([unsent]);
   });
 
-  // SDK echo 失败 / 老数据 backfill 漏掉的孤儿：userSendAt 没写上但 messages
-  // 表里有 row 的 session 不是草稿，应入 Project，避免堆到未分类。
   it('treats null-userSendAt with messages>0 as non-draft (SDK echo failure fallback)', () => {
     const orphan = s({
       workingDir: '/p/foo',
@@ -902,9 +860,6 @@ describe('groupSessions', () => {
     expect(r.projects[0].sessions[0]).toBe(orphan);
   });
 
-  // scheduler / plugin 来源豁免草稿判定:零消息也落项目分组。scheduler 由
-  // 自动化任务显式绑定目录;plugin 是 workspace 槽建的空会话入口——零消息
-  // 落在项目分组正是功能本身,掉未分类则功能不成立。
   it('keeps zero-message scheduler/plugin sessions in their project group (draft exemption)', () => {
     const scheduler = s({ workingDir: '/p/auto', userSendAt: null, source: 'scheduler' });
     const plugin = s({ workingDir: '/p/auto', userSendAt: null, source: 'plugin' });
@@ -983,23 +938,17 @@ describe('groupSessions', () => {
     );
   });
 
-  // 兜底回落：userSendAt 缺失（老数据）时回落到 updatedAt
   it('falls back to updatedAt when userSendAt is null but workingDir present', () => {
-    // 老数据场景：workingDir 有，userSendAt 没有，但实际有消息历史 —— 通过
-    // _count 表达"非草稿"在新模型里没用了，改成显式 userSendAt: null 等价于草稿。
-    // 这里测的是排序回落：两个 session 都有 userSendAt，但比较时混合 fallback。
     const a = s({
       workingDir: '/p/alpha',
       userSendAt: null,
       updatedAt: '2026-04-19T00:00:00.000Z',
     });
-    // a 是 userSendAt == null → 进未分类
     const b = s({
       workingDir: '/p/beta',
       userSendAt: '2026-04-18T00:00:00.000Z',
       updatedAt: '2026-04-20T00:00:00.000Z',
     });
-    // b 进 Project，sortTime = userSendAt = 4/18
     const r = groupSessions([a, b]);
     expect(r.unclassified).toHaveLength(1);
     expect(r.unclassified[0]).toBe(a);
@@ -1007,10 +956,8 @@ describe('groupSessions', () => {
     expect(r.projects[0].displayName).toBe('beta');
   });
 
-  // 2026-04-21 Lizi: filter='all' 时 active 排在 archived 之上，同状态按时间 desc
   describe('status-then-time ordering (filter=all)', () => {
     it('within a project: active sessions sit above archived; each group time-sorted', () => {
-      // active 较旧 / 较新 + archived 较旧 / 较新 混在同一 project
       const archivedNew = s({
         title: 'arch-new',
         workingDir: '/p/proj',
@@ -1037,7 +984,6 @@ describe('groupSessions', () => {
       });
       const r = groupSessions([archivedNew, activeOld, archivedOld, activeNew]);
       expect(r.projects).toHaveLength(1);
-      // 期望：先 active（按时间 desc），再 archived（按时间 desc）
       expect(r.projects[0].sessions.map((x) => x.title)).toEqual([
         'act-new',
         'act-old',
@@ -1084,11 +1030,6 @@ describe('groupSessions', () => {
     });
 
     it('Mac 路径与父级不同的 Windows 路径分别归为独立 project', () => {
-      // 模拟导入场景：同一 basename `proj` 在 Mac `/Users/foo/proj` 与 Windows
-      // `C:\Work\proj` 上分别有 session（不同机器的导入），分组时应该：
-      //   1. 反斜杠归一为正斜杠后，两条 workingDir 不相等 → 两个独立 project
-      //   2. 同名消歧：先创建的（Mac，createdAt=4/1）保留纯 basename `proj`，
-      //      Windows 那条 2 段消歧得到 `Work/proj`。
       const mac = s({
         workingDir: '/Users/foo/proj',
         createdAt: '2026-04-01T00:00:00.000Z',
@@ -1110,12 +1051,6 @@ describe('groupSessions', () => {
     });
 
     it('Mac 路径与同尾 Windows 路径 (`/Users/foo/proj` vs `C:\\Users\\foo\\proj`) 追溯到 drive 段消歧', () => {
-      // 边界场景：两条路径除盘符 `C:` 段外完全相同，algorithms 的 split('/').filter(Boolean)
-      // 会把 `C:` 当作普通段保留，于是：
-      //   tail2: 双方都是 `foo/proj` → 冲突
-      //   tail3: 双方都是 `Users/foo/proj` → 仍冲突
-      //   tail4: Win 变成 `C:/Users/foo/proj`，消歧成功
-      // Mac 是先创建者（winner），强制保留 basename `proj`；Win 继续向上追溯到 drive 段。
       const mac = s({
         workingDir: '/Users/foo/proj',
         createdAt: '2026-04-01T00:00:00.000Z',
@@ -1137,8 +1072,6 @@ describe('groupSessions', () => {
     });
 
     it('多条全 Windows 路径 session 在同一 drive 下正常分组', () => {
-      // 全 Windows 路径场景：两条 session 同盘符同 basename 不同父目录 →
-      // 既要分到不同 project，又要按 createdAt 的同名消歧规则生成 displayName。
       const a = s({
         workingDir: 'C:\\Users\\foo\\proj',
         createdAt: '2026-04-01T00:00:00.000Z',
@@ -1153,14 +1086,11 @@ describe('groupSessions', () => {
       expect(r.projects).toHaveLength(2);
       const aNode = r.projects.find((p) => p.workingDir === 'C:/Users/foo/proj');
       const bNode = r.projects.find((p) => p.workingDir === 'C:/workspace/proj');
-      expect(aNode?.displayName).toBe('proj'); // 先创建者保留 basename
+      expect(aNode?.displayName).toBe('proj');
       expect(bNode?.displayName).toBe('workspace/proj');
     });
 
     it('project-level latestUpdatedAt 仍取真实最新（不被 active-first 污染）', () => {
-      // Project A: active 较旧 + archived 较新 → latestUpdatedAt 应是 archived 的时间
-      // Project B: active 较新                → latestUpdatedAt = active 的时间
-      // 两 project 间排序仍按 latestUpdatedAt desc → A(4/21) > B(4/19)
       const aActive = s({
         workingDir: '/p/alpha',
         status: 'active',
@@ -1182,13 +1112,10 @@ describe('groupSessions', () => {
   });
 });
 
-/* ============================== device-link 远程项目 ============================== */
-
 describe('device-link remote projects', () => {
   it('deviceLinkProjectKey uses an isolated device: prefix and normalizes workingDir', () => {
     expect(deviceLinkProjectKey('dev-B', '/Users/bob/proj/')).toBe('device:dev-B:/Users/bob/proj');
     expect(deviceLinkProjectKey('dev-B', 'C:\\work\\app')).toBe('device:dev-B:C:/work/app');
-    // deviceId 含特殊字符要被 encodeURIComponent 编码
     expect(deviceLinkProjectKey('a:b/c', '/p')).toBe('device:a%3Ab%2Fc:/p');
   });
 
@@ -1244,7 +1171,6 @@ describe('device-link remote projects', () => {
         'device:dev-C:/p/app',
       ].sort(),
     );
-    // device-link 项目带设备身份、不带 SSH host;SSH 项目反之
     const devProj = r.projects.find((p) => p.projectKey === 'device:dev-B:/p/app');
     if (!devProj) throw new Error('expected device-link project');
     expect(devProj.deviceLinkDeviceId).toBe('dev-B');
@@ -1267,7 +1193,7 @@ describe('device-link remote projects', () => {
       'device:dev-B:/Users/bob/proj',
     );
     expect(normalizeProjectKey('device:a%3Ab:/p')).toBe('device:a%3Ab:/p');
-    expect(normalizeProjectKey('device:dev-B')).toBeNull(); // 缺 workingDir 段
+    expect(normalizeProjectKey('device:dev-B')).toBeNull();
   });
 });
 
@@ -1280,7 +1206,6 @@ describe('pinnedSessionIdsInDisplayOrder（拖拽 baseline:与置顶段同序 st
       s({ id: 'p-archived', pinnedAt: '2026-02-01T00:00:00.000Z', status: 'archived' }),
       s({ id: 'p-mid', pinnedAt: '2026-02-15T00:00:00.000Z' }),
     ];
-    // active 段按 pinnedAt desc: p-new, p-mid, p-old;归档置顶排在所有 active 之后。
     expect(pinnedSessionIdsInDisplayOrder(sessions)).toEqual([
       'p-new',
       'p-mid',
@@ -1302,8 +1227,6 @@ describe('pinnedSessionIdsInDisplayOrder（拖拽 baseline:与置顶段同序 st
   });
 });
 
-// Group-lane visibility: zero-message failures must stay in the owner's project (unit).
-// Existing cases only cover tasks whose execution directory also defines membership.
 it('groups a group lane under its buddy before the first message without changing its cwd', () => {
   const lane = { ...s({ workingDir: '/group/repo', projectDir: '/group/repo', workspaceKind: 'dialogue', userSendAt: null }),
     source: 'bot' as const, companion: { id: 'buddy', role: 'group', taskProjectDir: '/buddy/workspace' }, _count: { messages: 0 } };

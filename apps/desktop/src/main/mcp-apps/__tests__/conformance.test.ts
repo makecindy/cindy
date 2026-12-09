@@ -45,7 +45,6 @@ afterEach(async () => {
   clearAppServerConfigs();
 });
 
-/** Independent JSON-RPC peer. No View SDK and no access to Host internals. */
 class RawPeer {
   readonly notifications: Rpc[] = [];
   readonly hostRequests: Rpc[] = [];
@@ -418,8 +417,6 @@ describe('2026-01-26 MCP Apps conformance against an independent local server', 
     ] as const;
     for (const [method, params, expected] of operations) {
       const previous = await f.connection.getClient();
-      // Simulate the transport's close event without permanently closing the
-      // shared AppConnection, so the next request must create a new client.
       previous.onclose?.();
       await previous.close();
       expect(await f.peer.request(method, params)).toMatchObject(expected);
@@ -523,7 +520,6 @@ describe('2026-01-26 MCP Apps conformance against an independent local server', 
     );
     expect(f.peer.links).toEqual(['https://example.org/metrics', 'https://example.org/denied']);
   });
-  // #10625
   it('always returns to inline when the user exits fullscreen', async () => {
     const f = await fixture('http', true, ['fullscreen']);
     expect(await f.peer.request('ui/request-display-mode', { mode: 'fullscreen' })).toEqual({
@@ -595,8 +591,6 @@ describe('2026-01-26 MCP Apps conformance against an independent local server', 
     await rejection;
     expect((await f.state()).slowStarted).toBe(1);
   });
-  // Real loopback peer. A closed document may disappear before replying, so
-  // verify the same View becomes unavailable even when teardown is unanswered.
   it.each([true, false])('releases the View after teardown (peer replies: %s)', async reply => {
     const f = await fixture();
     f.peer.replyToTeardown = reply;

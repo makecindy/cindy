@@ -1,17 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * 测试价值
- * - 生产入口与可观察结果：伙伴聊天头部的近况按钮（BotGlanceButton）。用户看到的电脑行、点待办后输入框收到的
- *   引用、右键删除与撤销、输出内容的打开，以及到期红点何时亮、何时灭。
- * - Bug／规则依据：docs/product-rules/cindy-bots-runtime.md「伙伴近况」；近况取代右侧栏工作台后，待办不再有
- *   行内按钮（点一条只交给对话），切电脑并进这里。
- * - 现有覆盖缺口：这是新入口；头部测试只验证按钮存在，不覆盖浮层内的行为。
- * - 「帮我查查」与「每天帮我查一次」：空待办收起；有待办时紧凑检查动作走普通发送，关闭每天检查经原宿主入口停用。
- * - 最小失败输入：一条今天到期的待办 + 一份带成品文件的委派 + Cindy 在另一台在线、一台离线的电脑上。
- * - tier：unit（jsdom 渲染真实组件，宿主 API 用内存 fake）。
- * - 实测耗时：见 PR（pnpm --dir apps/desktop exec vitest run 本文件）。
- */
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BotChatIdentity } from '../BotSessionContentHeader';
@@ -155,7 +143,6 @@ describe('BotGlanceButton', () => {
     expect(h.navigate).toHaveBeenCalledWith(expect.stringContaining('mini'));
   });
 
-  // #13982 follow-up: a cloud target lacks project automation, while an old desktop can be updated.
   it.each([
     ['cloud-device-0123456789abcdef01234567', 'bots.cloud.projectUnavailableMeta'],
     ['old-laptop', 'bots.cloud.targetOutdatedMeta'],
@@ -190,7 +177,6 @@ describe('BotGlanceButton', () => {
     await waitFor(() => expect(openPath).toHaveBeenCalledWith('/w/out/report.docx'));
   });
 
-  // PR + file entries share one chronology and one fold; separate lists hid newer files below older PRs.
   it('mixes PRs and files by time with one shared show-more control', async () => {
     h.sessions = [{ id: 'task', title: 'Task', status: 'active' }];
     h.scopes = [{ sessionId: 'task' }];

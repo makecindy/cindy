@@ -3,8 +3,6 @@ import type { IpcMain } from 'electron';
 import { dataOwnerStorageKey } from '../dataOwnerPath';
 import { registerWorkerPrefsOwnerScopeIpc } from '../workerPrefsOwnerScopeIpc';
 
-// Unit: use the real main-process registration and the same owner-key derivation
-// as owner-scoped files. The renderer never receives the raw id back.
 it('returns the owner directory scope through the bounded Worker preference IPC', () => {
   let listener: ((event: { returnValue: unknown }, ownerId: unknown) => void) | undefined;
   const on = (channel: string, callback: (event: { returnValue: unknown }, ownerId: unknown) => void) => {

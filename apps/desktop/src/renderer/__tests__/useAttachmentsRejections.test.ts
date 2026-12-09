@@ -1,15 +1,4 @@
 // @vitest-environment jsdom
-/**
- * useAttachmentsRejections.test.ts
- * ---------------------------------------------------------------------------
- * Regression for the inline attachment-rejection feedback. A non-attachable
- * file (here: a 0-byte empty file) must surface as an inline `rejections`
- * entry (rendered in the composer) rather than a transient top-center toast
- * that users missed.
- *
- * 对标 Codex Desktop 去掉大小 / 数量 / 类型校验后,rejection 的触发源收敛为
- * "文件本身不可用"(fileEmpty / readFailed);这里用空文件触发。
- */
 import { useLayoutEffect } from 'react';
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -24,7 +13,6 @@ vi.mock('@/cindy-brain/useInstalledGhosts', () => ({ useInstalledGhosts: () => p
 
 vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty', init: vi.fn() },
-  // Echo the key + interpolate name/reason so the assertions stay readable.
   useTranslation: () => ({
     t: (key: string, vars?: Record<string, unknown>) =>
       vars ? `${key}:${JSON.stringify(vars)}` : key,
@@ -49,7 +37,6 @@ import {
   setDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 
-/** Build a minimal FileList-like object addFiles can iterate. */
 function fileListOf(files: Array<{ name: string; size: number }>): FileList {
   const arr = files.map((f) => new BrowserFile([new Uint8Array(f.size)], f.name)) as unknown as File[];
   return Object.assign(arr, { item: (i: number) => arr[i] }) as unknown as FileList;
@@ -102,9 +89,6 @@ afterEach(() => {
 });
 
 describe('useAttachments inline rejections', () => {
-  // Tier: unit at the production MCP App → composer boundary. The mounted
-  // composer must mirror a Main-delivered attachment written through the same
-  // helper used by McpAppCard, while preserving the existing text draft.
   it('shows a MCP App attachment in the mounted composer without replacing text', () => {
     const sessionId = 'mcp-app-mounted-composer';
     const text = { type: 'doc' as const, content: [{ type: 'paragraph' as const, content: [{ type: 'text' as const, text: 'keep this draft' }] }] };
@@ -123,9 +107,6 @@ describe('useAttachments inline rejections', () => {
     clearDraft(sessionId);
   });
 
-  // B, unit: the real add/drop hook must keep the user's file while processing,
-  // append text through the same draft and discard late output after removal.
-  // Existing read/cache failures do not exercise plugin processing.
   it('keeps the original attachment during processing and applies the result to its own draft', async () => {
     enableAttachmentProvider();
     const pending = deferred<unknown>(); plugins.call.mockReturnValue(pending.promise);
@@ -139,8 +120,6 @@ describe('useAttachments inline rejections', () => {
     expect(result.current.attachments).toEqual([]);
     act(() => discardDraft('plugin-attachment'));
   });
-  // Unit, #10649: real File/Blob bytes, never the cached or disk path, reach
-  // the provider. Ordinary adds keep the original no-read behavior.
   it('reads selected File bytes only for a matching provider and reuses clipboard bytes', async () => {
     const files = fileListOf([{ name: 'input.pdf', size: 5 }]);
     const read = vi.spyOn(files[0]!, 'arrayBuffer');
@@ -182,9 +161,6 @@ describe('useAttachments inline rejections', () => {
     expect(plugins.call).not.toHaveBeenCalled();
     act(() => discardDraft('late-file-bytes'));
   });
-  // Unit, #9987: addFiles must adopt a valid result across an unrelated roster
-  // broadcast. Removal/revocation coverage does not rebuild the provider entry;
-  // the minimal failure is a cloned roster while its tool call is pending.
   it('applies the attachment result after an unrelated plugin refresh rebuilds the roster', async () => {
     enableAttachmentProvider();
     const key = 'plugin-unrelated-refresh';
@@ -228,9 +204,6 @@ describe('useAttachments inline rejections', () => {
     expect(cleanupStaged).toHaveBeenCalledWith(['/cache/output.txt.bin']);
     act(() => discardDraft(key));
   });
-  // Unit, #9987: removal/revocation did not cover editing the same attachment id.
-  // Saving image annotations during an in-flight provider call must win, and
-  // returned staged files must be released without deleting the annotated image.
   it('preserves saved image annotations when the attachment provider finishes late', async () => {
     enableAttachmentProvider(['.png']);
     const key = 'plugin-late-annotation';
@@ -266,7 +239,6 @@ describe('useAttachments inline rejections', () => {
     let sent = false;
     const { result, unmount } = renderHook(() => {
       const attachments = useAttachments(key, key);
-      // PR #8937: send can clear the tray before the selected file's draft effect runs.
       useLayoutEffect(() => {
         if (!sent && attachments.attachments.length > 0) {
           sent = true;
@@ -330,7 +302,6 @@ describe('useAttachments inline rejections', () => {
     });
     expect(result.current.rejections).toHaveLength(1);
 
-    // Switching to another session must not leave A's pill above B's composer.
     act(() => rerender({ sid: 'session-B' }));
     expect(result.current.rejections).toHaveLength(0);
   });

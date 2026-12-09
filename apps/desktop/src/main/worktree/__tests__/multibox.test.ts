@@ -71,7 +71,6 @@ describe('multibox config parsing & zero-regression routing', () => {
     expect(await shouldUseMultibox(tmpRoot)).toBe(false);
     expect(gitExecMock).not.toHaveBeenCalled();
 
-    // Even with explicit [carry] and a Unity cache, enabled = false wins.
     await fs.mkdir(path.join(tmpRoot, 'Client', 'ProjectSettings'), { recursive: true });
     await fs.writeFile(path.join(tmpRoot, 'Client', 'ProjectSettings', 'ProjectVersion.txt'), 'm_EditorVersion: 2022.3.1f1\n');
     await fs.mkdir(path.join(tmpRoot, 'Client', 'Library'), { recursive: true });
@@ -99,7 +98,6 @@ describe('multibox config parsing & zero-regression routing', () => {
       path.join(tmpRoot, 'Client', 'ProjectSettings', 'ProjectVersion.txt'),
       'm_EditorVersion: 6000.0.1f1\n',
     );
-    // Without Library/, not yet a Unity cache.
     expect(await shouldUseMultibox(tmpRoot)).toBe(false);
     expect(gitExecMock).not.toHaveBeenCalled();
 
@@ -112,7 +110,6 @@ describe('multibox config parsing & zero-regression routing', () => {
     await fs.writeFile(path.join(tmpRoot, '.multibox.toml'), 'enabled = true\n');
     await fs.writeFile(path.join(tmpRoot, 'Cargo.toml'), '[package]\nname = "demo"\n');
     await fs.mkdir(path.join(tmpRoot, 'target'), { recursive: true });
-    // Empty target dir without Cargo markers does not count.
     expect(await shouldUseMultibox(tmpRoot)).toBe(false);
 
     await fs.writeFile(path.join(tmpRoot, 'target', 'CACHEDIR.TAG'), 'Signature: 8a477f597d28d172789f06886806bc55\n');

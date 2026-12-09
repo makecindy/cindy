@@ -16,8 +16,6 @@ afterEach(() => {
   clearAllProviderShareCatalogs();
 });
 
-// #11693: exercise the screen's send decision with live device caches. The old guard
-// read only the controlled computer even after a retained lookup or a pending move.
 describe('existing task hidden-model send guard', () => {
   it('uses the pending cross-agent selection, including its execution computer', async () => {
     await read('host', { [modelKey]: false, [nextKey]: true });
@@ -60,5 +58,29 @@ describe('existing task hidden-model send guard', () => {
     await read(guestHost, { [modelKey]: false });
     await read('executor', { [modelKey]: true });
     expect(blockedSessionModelAtSend({ ...session, agentDeviceId: 'executor' }, guestHost)?.modelId).toBe('old');
+  });
+
+  it('does not block sends for plugin engine switch intents, acp tasks, or pending model-group switches', async () => {
+    await read('host', { [modelKey]: false, 'claude-code:acp-plugin:demo:default': false, [nextKey]: false });
+    expect(blockedSessionModelAtSend({
+      ...session,
+      pluginEngineSwitchIntent: { providerId: 'acp-plugin:demo', model: 'default' },
+    }, 'host')).toBeUndefined();
+    expect(blockedSessionModelAtSend({
+      agentKind: 'acp', model: 'default', providerId: 'acp-plugin:demo',
+    }, 'host')).toBeUndefined();
+    expect(blockedSessionModelAtSend({
+      agentKind: 'acp', model: 'default', providerId: 'acp-plugin:demo',
+      agentSwitchIntent: target,
+    }, 'host')).toEqual({ reason: 'hidden', agent: 'pi', modelId: 'next', providerId: 'source' });
+    expect(blockedSessionModelAtSend({
+      ...session,
+      modelGroupBinding: {
+        selection: { type: 'route', id: 'route-1' },
+        routeName: 'Route',
+        autoSwitch: true,
+        pendingSwitch: true,
+      },
+    }, 'host')).toBeUndefined();
   });
 });

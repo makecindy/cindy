@@ -11,7 +11,6 @@ export function validateLocalProjectDirectory(
   if (!path.isAbsolute(workingDir) || workingDir.includes('\0')) {
     return fail('INVALID_ARGS', 'working_dir must be an absolute local directory path.');
   }
-  // Shared project identity treats backslashes as separators, even on POSIX.
   if (process.platform !== 'win32' && workingDir.includes('\\')) {
     return fail(
       'INVALID_ARGS',
@@ -32,7 +31,6 @@ function isWithinDirectory(directory: string, root: string): boolean {
   );
 }
 
-/** Check physical targets without changing the caller's normalized project identity. */
 export async function validateExistingLocalProjectDirectory(workingDir: string) {
   const roots = dialogueWorkspaceRoots();
   if (roots.some((root) => isWithinDirectory(workingDir, root))) {
@@ -40,12 +38,9 @@ export async function validateExistingLocalProjectDirectory(workingDir: string) 
   }
   if (!(await stat(workingDir)).isDirectory())
     return fail('NOT_A_DIRECTORY', 'working_dir is not a directory.');
-  // Resolve both sides: userData itself may use a symlink (e.g. /var on macOS).
   const physicalDirectory = await realpath(workingDir);
   for (const root of roots) {
     const physicalRoot = await realpath(root).catch((error: NodeJS.ErrnoException) => {
-      // Unavailable current or historical roots must not block unrelated projects.
-      // Keep their lexical boundary (also checked above), and still resolve accessible aliases.
       if (typeof error.code === 'string') return root;
       throw error;
     });

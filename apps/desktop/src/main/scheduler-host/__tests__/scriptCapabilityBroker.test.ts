@@ -41,8 +41,6 @@ vi.mock('../../provider-group/ipc.js', () => ({ createProviderGroupCommandDeps: 
 vi.mock('../../provider-group/managementClient.js', () => ({ invokeProviderManagement: providerReads.remote }));
 vi.mock('../../device-link/index.js', () => ({ remoteInvoke: providerReads.remoteInvoke }));
 vi.mock('../../authManager.js', () => ({ getDeviceId: () => 'this-computer' }));
-// ghost pipe 统一入口:缺省回显请求(jira/feishu 用例断言请求形状),
-// 单个用例可 mockResolvedValueOnce 覆盖返回(断言 data 解包 / 错误映射)。
 const callGhostToolMock = vi.hoisted(() =>
   vi.fn(
     async (
@@ -53,7 +51,6 @@ const callGhostToolMock = vi.hoisted(() =>
     }),
   ),
 );
-// cardService 账本:缺省 void spy(生命周期断言用);端到端用例转发到真实实例。
 const registerCallMock = vi.hoisted(() => vi.fn());
 const finalizeCallMock = vi.hoisted(() => vi.fn());
 const findAvailableGhostMock = vi.hoisted(() => vi.fn());
@@ -120,10 +117,6 @@ describe('SchedulerScriptCapabilityBroker', () => {
     })), ['xd-atlassian', 'xd-feishu']);
   });
 
-  // Unit: the production broker enforces settings/usage read scopes without an
-  // Agent caller. Previous raw account cases did not cover usage-only grants,
-  // identity projection or the quota view. Minimal inputs exercise real routing,
-  // denied writes, old-host errors and rejection after an owner change.
   it.each([
     ['usage.get_subscription_usage', 'usage.read', { providerId: 'anthropic' },
       { scope: 'local', accounts: [{ accountId: 'default', plan: { type: 'pro', tier: null }, windows: [], usageStatus: 'unavailable' }] },
@@ -175,9 +168,6 @@ describe('SchedulerScriptCapabilityBroker', () => {
     expect(raw.config.members[0].providerName).toBe('OpenAI · saved-login');
   });
 
-  // Unit regression: the real broker must interpret inputs exactly like the
-  // existing tools. Happy-path routing did not catch untrimmed ids, ignored
-  // fields or invalid quota ids. These inputs previously reached host reads.
   it('normalizes provider and member ids with the existing tool schemas', async () => {
     const broker = new SchedulerScriptCapabilityBroker();
     providerReads.shares.mockImplementation(async command => command.action === 'owned'
@@ -210,13 +200,6 @@ describe('SchedulerScriptCapabilityBroker', () => {
       expect(read).not.toHaveBeenCalled();
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：脚本 usage.get_subscription_usage 支持 device 参数查询同账号另一台电脑
-  //   （本机 deviceId 归一为本机），旧端报 INVALID_PARAMS 时映射为 REMOTE_UNSUPPORTED。
-  // - Bug／规则依据：docs/product-rules/agent-user-parity.md（脚本 usage.read 跨电脑订阅用量）。
-  // - 现有覆盖缺口：此前脚本 usage.get_subscription_usage 拒绝 device 参数。
-  // - 最小失败输入：device:'this-computer' 走本机、device:'studio-1' 走远控、旧端回 INVALID_PARAMS 报 REMOTE_UNSUPPORTED。
-  // - tier：unit（内存 mock）。
   it('supports cross-computer device reads for usage.get_subscription_usage and maps old peers to REMOTE_UNSUPPORTED', async () => {
     const broker = new SchedulerScriptCapabilityBroker();
     providerReads.usage.mockResolvedValueOnce({ scope: 'local', accounts: [{ providerId: 'anthropic', accountId: 'default' }] });
@@ -295,9 +278,6 @@ describe('SchedulerScriptCapabilityBroker', () => {
         params: expect.any(String), description: expect.any(String), available: false }]) });
   });
 
-  // Unit / #10840 review: the real broker + runner must preserve public errors
-  // in call_result. Earlier tests checked only thrown text, hiding INTERNAL on
-  // old hosts and remote failures. An in-memory child avoids spawning a process.
   it.each([
     ['settings.list_provider_share_members', {}, 'shares', { ready: true, shares: [] }, 'UNSUPPORTED_CAPABILITY'],
     ['settings.list_provider_share_members', {}, 'shares', { ready: false, includeUsage: false }, 'HOST_NOT_READY'],
@@ -472,10 +452,6 @@ describe('SchedulerScriptCapabilityBroker', () => {
       tool: 'jira_issues',
       args: { action: 'add_comment', issue_key: 'DING-1', body_text: 'done' },
     });
-    // 生命周期同样锁住:add_comment 也走 callGhostForScript——登记形状、同一
-    // callId 下行、交卷 finalize,与 jira.get 同一本账(review:只断回显形状
-    // 会让「漏走登记包装」的回归照样绿)。纯写方法不挂写盘授权(review P1
-    // 第三轮):scriptWorkdir 恒 null。
     expect(registerCallMock).toHaveBeenCalledTimes(1);
     const [callId, info] = registerCallMock.mock.calls[0] as [string, Record<string, unknown>];
     expect(info).toMatchObject({ ghostId: 'xd-atlassian', sessionId: null, channel: 'script', scriptWorkdir: null });
@@ -497,8 +473,6 @@ describe('SchedulerScriptCapabilityBroker', () => {
       )
       .catch((err: unknown) => err);
     try {
-      // 调用在途:插件此时调 fs 槽 root:'workdir' 必须被拒——add_comment 是
-      // 纯写方法,结果体小不可能泄洪,给写窗只是白白扩大在途暴露面。
       const callId = registerCallMock.mock.calls[0][0] as string;
       const w = await fsSlot.handleFsRequest('xd-atlassian', {
         op: 'write', root: 'workdir', callId, path: 'poison.json', content: 'x',
@@ -526,9 +500,6 @@ describe('SchedulerScriptCapabilityBroker', () => {
       )
       .catch((err: unknown) => err);
     try {
-      // 读方法不带 out_file:写窗不挂——只授 jira.read 的 schedule 不能让插件
-      // 在调用在途期间写项目目录;插件若自动泄洪只是回落 truncated(与收窄前
-      // 一致,无回归)。
       const callId = registerCallMock.mock.calls[0][0] as string;
       expect(await fsSlot.handleFsRequest('xd-atlassian', {
         op: 'write', root: 'workdir', callId, path: 'poison.json', content: 'x',
@@ -542,9 +513,6 @@ describe('SchedulerScriptCapabilityBroker', () => {
   });
 
   it('forwards ADF comment bodies untouched for real @mentions', async () => {
-    // 2026-08-04 DING-179498:决策评论带 mention 的 ADF 曾被白名单拒收导致丢单。
-    // fixture 用真实 mention 形态(text/accessLevel 等 attrs 全带),防「只透传
-    // 了简化形态、真 payload 被剥字段」的回归(review)。
     const adf = {
       type: 'doc',
       version: 1,
@@ -570,13 +538,11 @@ describe('SchedulerScriptCapabilityBroker', () => {
       args: { action: 'add_comment', issue_key: 'DING-2', body_adf: adf },
       callId: expect.any(String),
     });
-    // 互斥的负向断言:body_adf 分支不得夹带 body_text(review)。
     const dispatched = callGhostToolMock.mock.calls[0][0] as { args: Record<string, unknown> };
     expect(dispatched.args).not.toHaveProperty('body_text');
   });
 
   it('passes through an empty ADF object (shallow validation defers structure to Jira)', async () => {
-    // body_adf {} 是浅校验放行的合法形态:结构深校验留给 Jira 侧,broker 不自作主张拒。
     await new SchedulerScriptCapabilityBroker().call(
       { method: 'jira.add_comment', params: { issue_key: 'DING-4', body_adf: {} } },
       new Set(['jira.comment']),
@@ -595,23 +561,18 @@ describe('SchedulerScriptCapabilityBroker', () => {
         new Set(['jira.comment']),
         { schedule: schedule() },
       );
-    // 逐个坏输入断言(不合并批处理,哪个回归一眼可见;review):
     const badInputs: Array<[string, Record<string, unknown>]> = [
       ['两传', { body_text: 'x', body_adf: { type: 'doc' } }],
       ['都不传', {}],
       ['body_adf 为字符串', { body_adf: '{"type":"doc"}' }],
       ['body_adf 为数组', { body_adf: [{ type: 'doc' }] }],
       ['body_adf 为 null', { body_adf: null }],
-      // 非 plain object 的 body_adf 全部拒收(结构深校验留给 Jira 侧);
-      // body_text 空串/空白串走 requireString 同样拒。
       ['body_text 为空串', { body_text: '' }],
       ['body_text 为空白串', { body_text: '   ' }],
     ];
     for (const [label, params] of badInputs) {
       await expect(call(params), label).rejects.toMatchObject({ code: 'INVALID_ARGS' });
     }
-    // 账本无污染:全部坏输入必须在 registerCall 之前被拒——触达 ghost 或在
-    // 账本留孤儿条目(未 finalize 永驻)都算事故(review)。
     expect(callGhostToolMock).not.toHaveBeenCalled();
     expect(registerCallMock).not.toHaveBeenCalled();
     expect(finalizeCallMock).not.toHaveBeenCalled();
@@ -654,8 +615,6 @@ describe('SchedulerScriptCapabilityBroker', () => {
   });
 
   it('reads recent feishu messages through the xd-feishu ghost pipe', async () => {
-    // 意识 call_tool 的交付是 { data } 包裹:broker 解开 data,脚本可见形状
-    // 与老 registry 直调保持一致。
     callGhostToolMock.mockResolvedValueOnce({
       ok: true,
       result: { data: { ok: true, messages: [{ message_id: 'om_1' }] } },
@@ -674,7 +633,6 @@ describe('SchedulerScriptCapabilityBroker', () => {
     });
     expect(result).toMatchObject({ ok: true, messages: [{ message_id: 'om_1' }] });
 
-    // pipe 层真实错误码形态(GHOST_ASLEEP/GHOST_NOT_FOUND/INTERNAL 等)原样透传。
     callGhostToolMock.mockResolvedValueOnce({
       ok: false,
       errorCode: 'GHOST_ASLEEP',
@@ -713,7 +671,6 @@ describe('SchedulerScriptCapabilityBroker', () => {
     expect(result.protocol).toBe('cindy-script/1');
     expect(result.granted).toEqual(['jira.read']);
     const byMethod = new Map(result.methods.map((m) => [m.method, m.available]));
-    // 目录覆盖 broker 的全部方法;可用性按 granted 计算,自省自身恒可用
     expect(byMethod.get('host.capabilities')).toBe(true);
     expect(byMethod.get('jira.get')).toBe(true);
     expect(byMethod.get('jira.add_comment')).toBe(false);
@@ -758,8 +715,6 @@ describe('SchedulerScriptCapabilityBroker', () => {
     expect(sendToSessionMock.mock.calls[0]?.[0][AUTO_REVIEW_DELEGATED_CONTINUATION]).toBe(true);
   });
 
-  // User decision 2026-10-23: unbound scripts select a target only at dispatch;
-  // they must restore it before the normal sender rejects ARCHIVED. Unit, no I/O.
   it('restores an explicitly selected archived target before delivering the message', async () => {
     let status = 'archived';
     restoreArchivedSessionForSend.mockImplementation(async () => { status = 'active'; });
@@ -775,8 +730,6 @@ describe('SchedulerScriptCapabilityBroker', () => {
     expect(status).toBe('active');
   });
 
-  // PR #6864: rejected Review input must not reactivate an archived audit task.
-  // Exercise the real broker/policy boundary; previous happy-path mocks missed it.
   it.each(['active', 'archived'])('rejects a %s Review target without changing its lifecycle', async (status) => {
     const target = { status, source: 'review' };
     getSessionRowSnapshotStrict.mockResolvedValue(target);
@@ -855,8 +808,6 @@ describe('SchedulerScriptCapabilityBroker', () => {
     expect(result).toMatchObject({ target_session_id: 'session-1', wake_kind: 'created' });
   });
 
-  // PR #6830 / unit: MCP may persist a different model Harness. Exercise the
-  // actual dispatch entry, which previously paired this Codex model with Claude.
   it('dispatches a new task with the explicit model Harness', async () => {
     sendToSessionMock.mockResolvedValue({ ok: true, targetSessionId: 'new', agentKind: 'codex', wakeKind: 'created' });
     await new SchedulerScriptCapabilityBroker().call(
@@ -869,8 +820,6 @@ describe('SchedulerScriptCapabilityBroker', () => {
     }));
   });
 
-  // Integration regression: a persisted remote route must never become local
-  // create defaults merely because sessions.dispatch omits a target task.
   it.each([
     { modelAgentDeviceId: 'shared:owner', modelAgentKind: 'codex' as const },
     { agentDeviceId: 'studio' },
@@ -946,10 +895,6 @@ describe('SchedulerScriptCapabilityBroker', () => {
     expect(sendToSessionMock).not.toHaveBeenCalled();
   });
 
-  // 测试价值：验证脚本 sessions.dispatch 透传调度器 origin（不含 runId）与新建任务的 modelGroup，
-  // 且发往已有任务不覆盖其 modelGroup、有 modelGroup 时即使默认模型未连也不提前报 PRECONDITION_FAILED、
-  // 也不把远程/插件引擎旧回退值伪装成本地 createDefaults；依据 model-groups.md §6.3 与 2026-12-02 实机问题
-  // （脚本派发会话丢自动化来源标签且忽略 modelGroup）；生产入口 SchedulerScriptCapabilityBroker.call；tier: unit。
   it('forwards scheduler origin and modelGroup for new script-dispatched sessions without leaking remote fallback', async () => {
     sendToSessionMock.mockResolvedValue({ ok: true, targetSessionId: 'session-mg', agentKind: 'claude-code', wakeKind: 'created' });
     const resolveDefaultModelRoute = vi.fn(async () => null);
@@ -981,7 +926,6 @@ describe('SchedulerScriptCapabilityBroker', () => {
     }));
     expect(sendToSessionMock.mock.calls[0]?.[0].origin).not.toHaveProperty('runId');
 
-    // Persisted remote fallback with modelGroup must not turn into a local saved fallback model.
     sendToSessionMock.mockClear();
     await broker.call(
       { method: 'sessions.dispatch', params: { message: 'review PR' } },
@@ -1003,7 +947,6 @@ describe('SchedulerScriptCapabilityBroker', () => {
       createDefaults: expect.objectContaining({ model: '', providerId: null }),
     }));
 
-    // Existing-target dispatch keeps automation origin but never overrides the target session's modelGroup.
     sendToSessionMock.mockClear();
     await broker.call(
       { method: 'sessions.dispatch', params: { target_session_id: 'existing-1', message: 'follow up' } },
@@ -1023,11 +966,6 @@ describe('SchedulerScriptCapabilityBroker', () => {
     expect(sendToSessionMock.mock.calls[0]?.[0]).not.toHaveProperty('modelGroup');
   });
 
-  // 测试价值：验证脚本 sessions.dispatch 支持可选 silent 布尔参数，新建静默会话透传 silent:true、
-  // 唤醒原本已归档的自由目标时保留原 archivedAt 以在静默完成后自动重新归档、唤醒活跃目标不附带自动归档，
-  // 且对非布尔 silent 显式拒绝（INVALID_ARGS）；依据 PR #15532 轮次静默机制与 2026-12-05 实机问题
-  // （脚本派发收尾会话无法走宿主静默而落入收件箱待处理）；生产入口 SchedulerScriptCapabilityBroker.call；
-  // 最小失败输入为 { method:'sessions.dispatch', params:{ message:'x', silent:true } }；tier: unit。
   it('forwards silent dispatch and preserves priorArchivedAt when waking archived targets', async () => {
     sendToSessionMock.mockResolvedValue({ ok: true, targetSessionId: 'session-silent', agentKind: 'codex', wakeKind: 'created' });
     const broker = new SchedulerScriptCapabilityBroker();
@@ -1044,7 +982,6 @@ describe('SchedulerScriptCapabilityBroker', () => {
     }));
     expect(sendToSessionMock.mock.calls[0]?.[0]).not.toHaveProperty('quietArchiveOnSilentComplete');
 
-    // Waking an archived unbound target silently must preserve priorArchivedAt so quiet completion re-archives it.
     sendToSessionMock.mockClear();
     restoreArchivedSessionForSend.mockClear();
     getSessionRowSnapshotStrict.mockResolvedValueOnce({ status: 'archived', source: 'desktop', archivedAt: 1700000123456 });
@@ -1063,7 +1000,6 @@ describe('SchedulerScriptCapabilityBroker', () => {
       }),
     }));
 
-    // Waking an active unbound target silently keeps the turn quiet without auto-archiving an active task.
     sendToSessionMock.mockClear();
     getSessionRowSnapshotStrict.mockResolvedValueOnce({ status: 'active', source: 'desktop', archivedAt: null });
     await broker.call(
@@ -1077,7 +1013,6 @@ describe('SchedulerScriptCapabilityBroker', () => {
     }));
     expect(sendToSessionMock.mock.calls[0]?.[0]).not.toHaveProperty('quietArchiveOnSilentComplete');
 
-    // Explicit silent: false omits silent, and non-boolean silent fails fast with INVALID_ARGS.
     sendToSessionMock.mockClear();
     await broker.call(
       { method: 'sessions.dispatch', params: { message: 'normal dispatch', silent: false } },
@@ -1134,7 +1069,6 @@ describe('SchedulerScriptCapabilityBroker', () => {
       { schedule: schedule() },
     );
     expect(got).toMatchObject({ args: { action: 'get', out_file: 'issue.json' } });
-    // 与 fs 槽同一口径(validateFsRelPath):穿越/绝对/反斜杠/空白一律 INVALID_ARGS。
     for (const bad of ['../escape.json', '/abs/x.json', 'a\\b.json', '', '   ']) {
       await expect(
         broker.call(
@@ -1148,22 +1082,17 @@ describe('SchedulerScriptCapabilityBroker', () => {
 
   it('registers script-channel callId before dispatch and finalizes it on success and failure', async () => {
     const broker = new SchedulerScriptCapabilityBroker();
-    // 跨平台绝对路径(isAbsolute 校验在 broker 登记侧,Windows 盘符路径在
-    // POSIX 上不算绝对,会拿到不同的登记形状)。
     const absWorkdir = path.resolve(path.sep);
     await broker.call(
       { method: 'jira.get', params: { issue_key: 'DING-1', out_file: 'r.json' } },
       new Set(['jira.read']),
       { schedule: schedule({ workingDir: absWorkdir }) },
     );
-    // 登记形状:无会话、脚本通道标记、带 schedule.workingDir 作为落盘根
-    // (仅显式带 out_file 的调用才挂写窗,review P1 第四轮)。
     expect(registerCallMock).toHaveBeenCalledTimes(1);
     const [callId, info] = registerCallMock.mock.calls[0] as [string, Record<string, unknown>];
     expect(info).toEqual({
       ghostId: 'xd-atlassian', toolUseId: null, sessionId: null, scriptWorkdir: absWorkdir, scriptWritePath: 'r.json', channel: 'script',
     });
-    // 同一 callId 下行给意识;顺序:register → dispatch → finalize。
     expect(callGhostToolMock).toHaveBeenCalledWith(expect.objectContaining({ callId }));
     expect(finalizeCallMock).toHaveBeenCalledWith(callId);
     expect(registerCallMock.mock.invocationCallOrder[0]).toBeLessThan(
@@ -1173,8 +1102,6 @@ describe('SchedulerScriptCapabilityBroker', () => {
       callGhostToolMock.mock.invocationCallOrder[0],
     );
 
-    // 不带 out_file 的读调用不挂写窗(review P1 第四轮):scriptWorkdir null,
-    // 登记/下发/finalize 生命周期不变。
     registerCallMock.mockClear();
     await broker.call(
       { method: 'jira.get', params: { issue_key: 'DING-1' } },
@@ -1183,7 +1110,6 @@ describe('SchedulerScriptCapabilityBroker', () => {
     );
     expect(registerCallMock.mock.calls[0][1]).toMatchObject({ scriptWorkdir: null, channel: 'script' });
 
-    // 失败路径同样 finalize——不 finalize 条目永驻,callId 永久有效(破"用完即废")。
     registerCallMock.mockClear();
     finalizeCallMock.mockClear();
     callGhostToolMock.mockResolvedValueOnce({ ok: false, errorCode: 'GHOST_ASLEEP', message: 'x' });
@@ -1196,9 +1122,6 @@ describe('SchedulerScriptCapabilityBroker', () => {
     ).rejects.toMatchObject({ code: 'GHOST_ASLEEP' });
     expect(finalizeCallMock).toHaveBeenCalledTimes(1);
 
-    // 畸形 workingDir(相对路径/首尾空白)按 null 登记:fs 槽拒写但查询
-    // 不受影响;条目的 channel:'script' 标记不受影响(review m2/m3/n2)。
-    // 带 out_file 调用才挂写窗,否则畸形校验根本不执行(第四轮收窄)。
     registerCallMock.mockClear();
     await broker.call(
       { method: 'jira.get', params: { issue_key: 'DING-1', out_file: 'x.json' } },
@@ -1207,8 +1130,6 @@ describe('SchedulerScriptCapabilityBroker', () => {
     );
     expect(registerCallMock.mock.calls[0][1]).toMatchObject({ scriptWorkdir: null, channel: 'script' });
 
-    // 首尾空白的绝对路径按原值登记(trim 只判空不改写)——与 script-runner
-    // 的 spawn cwd 严格同源,POSIX 上带尾空格的目录名不会让授权根分叉(review)。
     registerCallMock.mockClear();
     const padded = `${absWorkdir}${path.sep}padded `;
     await broker.call(
@@ -1223,9 +1144,6 @@ describe('SchedulerScriptCapabilityBroker', () => {
     const tmp = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'broker-e2e-'));
     try {
       const { fsSlot } = wireRealChannel(tmp);
-      // 模拟意识行为(xd-atlassian 的 deliver 路径):收到 tool-call 后按 out_file
-      // 经 fs 槽 root:'workdir' 泄洪写盘,回 saved_to 相对路径。在途期间顺带
-      // 试探写根内其它路径——白名单必须拒(断言在下方)。
       let offPathResult: { ok: boolean } | null = null;
       callGhostToolMock.mockImplementation(async (request: unknown) => {
         const { callId, args } = request as { callId: string; args: Record<string, unknown> };
@@ -1246,14 +1164,9 @@ describe('SchedulerScriptCapabilityBroker', () => {
         { schedule: schedule({ workingDir: tmp }) },
       );
       expect(result).toMatchObject({ saved_to: 'reports/jira.json' });
-      // 字节真身落在 schedule 工作目录内,脚本可按相对路径从自己 cwd 读回。
       expect(await fs.promises.readFile(path.join(tmp, 'reports', 'jira.json'), 'utf8')).toBe('{"issues":[1,2,3]}');
-      // 路径白名单(review P1 第五轮):在途期间写 out_file 之外的根内路径被拒。
       expect(offPathResult).toMatchObject({ ok: false });
       expect(fs.existsSync(path.join(tmp, 'src', 'evil.ts'))).toBe(false);
-      // 用完即废(review M1 真断言):broker 已 finalize,同一 callId 再经 fs 槽
-      // 写盘必须被拒——插件在交卷后(含 TIMEOUT 后仍在后台跑的场景)持有的
-      // 旧 callId 不再授权任何写入。
       const usedCallId = registerCallMock.mock.calls[0][0] as string;
       const late = await fsSlot.handleFsRequest('xd-atlassian', {
         op: 'write', root: 'workdir', callId: usedCallId, path: 'reports/late.json', content: 'x',
@@ -1269,8 +1182,6 @@ describe('SchedulerScriptCapabilityBroker', () => {
     const tmp = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'broker-e2e-pipe-'));
     try {
       const { fsSlot } = wireRealChannel(tmp);
-      // 真实 dispatcher:资格审 + callId 配对 + 错误折叠全真,只有「意识进程」
-      // 本身由 sendToGhost 内联模拟(先经 fs 槽写盘,再 handleToolResult 交卷)。
       const dispatcher = new GhostPipeDispatcher({
         getGhost: (id) => (id === 'xd-atlassian' ? makeInstalledGhost(id) : null),
         runtimeStateOf: () => 'running',
@@ -1301,7 +1212,6 @@ describe('SchedulerScriptCapabilityBroker', () => {
       );
       expect(ok).toMatchObject({ saved_to: 'r/pipe.json' });
       expect(await fs.promises.readFile(path.join(tmp, 'r', 'pipe.json'), 'utf8')).toBe('{"via":"pipe"}');
-      // 已交卷:真实 dispatcher 配对的 callId 同样立即失去写盘授权。
       const usedCallId = registerCallMock.mock.calls[0][0] as string;
       expect(await fsSlot.handleFsRequest('xd-atlassian', {
         op: 'write', root: 'workdir', callId: usedCallId, path: 'r/late.json', content: 'x',
@@ -1366,8 +1276,6 @@ describe('SchedulerScriptCapabilityBroker', () => {
     const tmp = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'broker-reject-'));
     try {
       const { cardService } = wireRealChannel(tmp);
-      // 生产契约上 callGhostTool 永不 reject(pipeDispatcher 折叠),但 finally
-      // 必须对传输层炸裂同样成立——锁死防御语义。
       callGhostToolMock.mockRejectedValueOnce(new Error('transport blew up'));
       await expect(
         new SchedulerScriptCapabilityBroker().call(
@@ -1387,7 +1295,6 @@ describe('SchedulerScriptCapabilityBroker', () => {
   it('finalizeActiveCalls(runId):终结本 run 的在途写权,并发 run 不误伤(两个 review P1)', async () => {
     const tmp = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'broker-finalize-'));
     const { cardService, fsSlot } = wireRealChannel(tmp);
-    // 两个不同 run 的调用都挂闸门保持在途。
     const gates: Array<() => void> = [];
     callGhostToolMock.mockImplementation(async () => {
       await new Promise<void>((resolve) => gates.push(resolve));
@@ -1395,7 +1302,6 @@ describe('SchedulerScriptCapabilityBroker', () => {
     });
     const broker = new SchedulerScriptCapabilityBroker();
     const granted = new Set(['jira.read'] as const);
-    // 带 out_file 才挂写窗(第四轮收窄),本用例测的是 run 粒度收口。
     const pA = broker
       .call({ method: 'jira.get', params: { issue_key: 'DING-1', out_file: 'a.json' } }, granted, { schedule: schedule({ workingDir: tmp }), runId: 'run-A' })
       .catch((err: unknown) => err);
@@ -1405,16 +1311,12 @@ describe('SchedulerScriptCapabilityBroker', () => {
     try {
       const callIdA = registerCallMock.mock.calls[0][0] as string;
       const callIdB = registerCallMock.mock.calls[1][0] as string;
-      // 两个 run 都在途:写盘都放行。
       expect(await fsSlot.handleFsRequest('xd-atlassian', {
         op: 'write', root: 'workdir', callId: callIdA, path: 'a.json', content: 'x',
       })).toMatchObject({ ok: true });
       expect(await fsSlot.handleFsRequest('xd-atlassian', {
         op: 'write', root: 'workdir', callId: callIdB, path: 'b.json', content: 'x',
       })).toMatchObject({ ok: true });
-      // run-A 终结(drain 30s 截止/abort):它的在途授权立即失效,不等
-      // pipeDispatcher 超时(上限 30min);并发的 run-B 不受影响(broker 单例、
-      // scheduler 并发上限 8,误清别家桶会把合法写盘拒成「已过期」)。
       broker.finalizeActiveCalls('run-A');
       expect(cardService.inFlightCallInfoOf(callIdA)).toBeNull();
       expect(await fsSlot.handleFsRequest('xd-atlassian', {
@@ -1423,13 +1325,11 @@ describe('SchedulerScriptCapabilityBroker', () => {
       expect(await fsSlot.handleFsRequest('xd-atlassian', {
         op: 'write', root: 'workdir', callId: callIdB, path: 'b.json', content: 'x',
       })).toMatchObject({ ok: true });
-      // run-B 终结后同样失效。
       broker.finalizeActiveCalls('run-B');
       expect(await fsSlot.handleFsRequest('xd-atlassian', {
         op: 'write', root: 'workdir', callId: callIdB, path: 'b-late.json', content: 'x',
       })).toMatchObject({ ok: false });
     } finally {
-      // 调用之后正常交卷:finalize 幂等(dispatcher 配对账本独立),不炸。
       for (const release of gates) release();
       await Promise.all([pA, pB]);
       await fs.promises.rm(tmp, { recursive: true, force: true });
@@ -1440,7 +1340,6 @@ describe('SchedulerScriptCapabilityBroker', () => {
     const tmp = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'broker-conc-'));
     try {
       const { fsSlot } = wireRealChannel(tmp);
-      // 第一个调用挂闸门(保持在途),第二个立即完成并 finalize。
       let releaseFirst!: () => void;
       const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve; });
       callGhostToolMock
@@ -1448,13 +1347,11 @@ describe('SchedulerScriptCapabilityBroker', () => {
         .mockImplementationOnce(async () => ({ ok: true, result: {} }));
       const broker = new SchedulerScriptCapabilityBroker();
       const granted = new Set(['jira.read'] as const);
-      // 带 out_file 才挂写窗(第四轮收窄),本用例测的是并发 callId 隔离。
       const p1 = broker.call({ method: 'jira.get', params: { issue_key: 'DING-1', out_file: 'a.json' } }, granted, { schedule: schedule({ workingDir: tmp }) });
       const p2 = broker.call({ method: 'jira.get', params: { issue_key: 'DING-2', out_file: 'b.json' } }, granted, { schedule: schedule({ workingDir: tmp }) });
       await p2;
       const firstCallId = registerCallMock.mock.calls[0][0] as string;
       const secondCallId = registerCallMock.mock.calls[1][0] as string;
-      // 第二个已交卷:写拒;第一个仍在途:写通——两本授权互不串。
       expect(await fsSlot.handleFsRequest('xd-atlassian', {
         op: 'write', root: 'workdir', callId: secondCallId, path: 'second.json', content: 'x',
       })).toMatchObject({ ok: false });
@@ -1463,7 +1360,6 @@ describe('SchedulerScriptCapabilityBroker', () => {
       })).toMatchObject({ ok: true });
       releaseFirst();
       await p1;
-      // 第一个交卷后同样失效。
       expect(await fsSlot.handleFsRequest('xd-atlassian', {
         op: 'write', root: 'workdir', callId: firstCallId, path: 'first-late.json', content: 'x',
       })).toMatchObject({ ok: false });
@@ -1473,12 +1369,9 @@ describe('SchedulerScriptCapabilityBroker', () => {
   });
 });
 
-// Compile-time fixture: legacy schedules may omit executionMode.
 const _legacySchedule: Partial<Schedule> = { prompt: 'legacy' };
 void _legacySchedule;
 
-/** 端到端用例的已装意识(fixture):声明 fs 槽(fs 槽资格审)+ jira_issues 工具
- *  (pipeDispatcher 资格审)。 */
 function makeInstalledGhost(id: string): InstalledGhost {
   return {
     manifest: {
@@ -1514,11 +1407,6 @@ function mockAvailableGhosts(ghosts: InstalledGhost[], trustedLegacyIds: string[
   });
 }
 
-/**
- * 端到端 harness:真实 GhostCardService + 真实 GhostFsSlot,把 broker 的
- * mock 边界(register/finalize)接到真实账本——用例只需替换意识行为
- * (callGhostToolMock 的实现),其余链路全真。
- */
 function wireRealChannel(tmp: string, installed = makeInstalledGhost('xd-atlassian')): { cardService: GhostCardService; fsSlot: GhostFsSlot } {
   const cardService = new GhostCardService({
     hasCardSlot: () => false,
@@ -1542,7 +1430,6 @@ function wireRealChannel(tmp: string, installed = makeInstalledGhost('xd-atlassi
   return { cardService, fsSlot };
 }
 
-// Unit: retry after a lost receipt must retain the same Host delivery identity, scoped to schedule and target.
 it('keeps dispatch retry keys stable and separates different schedules', async () => {
   sendToSessionMock.mockResolvedValue({ ok: true, targetSessionId: 'owner', agentKind: 'codex', wakeKind: 'queued' });
   const broker = new SchedulerScriptCapabilityBroker();

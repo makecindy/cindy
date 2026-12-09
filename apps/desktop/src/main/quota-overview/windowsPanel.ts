@@ -11,8 +11,6 @@ import { sanitizeMenubarSettingsPatch } from '../menubar/settingsStore.js';
 import { placeTrayCard } from './trayCardPlacement.js';
 
 function withoutWindowAnimation(changeVisibility: () => void): void {
-  // A Chromium hide fade leaves the reused layer transparent if the next show
-  // skips its fade. Both transitions must use the same animation policy.
   const flag = 'wm-window-animations-disabled';
   if (app.commandLine.hasSwitch(flag)) return changeVisibility();
   app.commandLine.appendSwitch(flag);
@@ -23,6 +21,17 @@ function withoutWindowAnimation(changeVisibility: () => void): void {
   }
 }
 
+export function widestQuotaPanelTubes(view: MenubarView | null): number {
+  if (!view || view.gate) return 0;
+  const routing = view.routing;
+  if (!routing) return view.sources.filter(source => source.fill !== null).length;
+  const measured = (ids: readonly string[]) => ids.filter(id => routing.nodes[id]?.cell.fill !== null && routing.nodes[id]?.cell.fill !== undefined).length;
+  let tubes = 0;
+  for (const scope of routing.scopes) tubes = Math.max(tubes, measured(scope.nodeIds));
+  for (const node of Object.values(routing.nodes)) tubes = Math.max(tubes, measured(node.childIds));
+  return routing.allModels ? Math.max(tubes, 5) : tubes;
+}
+
 export class WindowsQuotaPanel {
   private window: BrowserWindow | null = null;
   private active = false;
@@ -30,7 +39,6 @@ export class WindowsQuotaPanel {
   private pendingHover?: NodeJS.Timeout;
   private hoverWatch?: NodeJS.Timeout;
   private anchor?: Rectangle;
-  /** Pinned anchor for the currently open presentation; cleared on dismiss/hide so subsequent opens sample fresh. */
   private openAnchor?: Rectangle;
   private contentHeight = 580;
   private readonly panel = new QuotaPanelController({
@@ -41,8 +49,6 @@ export class WindowsQuotaPanel {
     createWindow: () => this.createWindow(),
     isOpenSender: sender => sender === this.owner()?.webContents,
     resolveNativeTitle: () => 'Cindy',
-    // Activity means "card presented" here: hidden prewarm only loads the renderer, on every
-    // platform. The data prefetch runs through `panel.start()` in `prewarm()` instead.
     prewarmWork: false,
     onBeforeShow: win => this.position(win),
     showWindow: win => withoutWindowAnimation(() => {
@@ -88,7 +94,6 @@ export class WindowsQuotaPanel {
       else {
         this.dismiss();
         this.panel.stop();
-        // Reuse the mounted renderer on the next enable, without retaining account data.
         this.send(null);
       }
       this.onEnabledChanged?.(this.panel.settings.enabled);
@@ -212,7 +217,6 @@ export class WindowsQuotaPanel {
         this.panel.handle({ type: 'refresh' });
       } else if (action === 'settings' && this.panel.view && !this.panel.view.gate) {
         const patch = sanitizeMenubarSettingsPatch(id);
-        // The tray remains the app's entry point. Its visibility/text belong to the OS.
         delete patch.enabled;
         delete patch.statusText;
         this.panel.handle({ type: 'settings', patch });
@@ -268,7 +272,6 @@ export class WindowsQuotaPanel {
   }
 
   private position(win: BrowserWindow): void {
-    // Reuse the anchor pinned at open time so resize/refresh never jumps with pointer motion.
     const anchor =
       this.openAnchor ??
       (this.anchor?.width && this.anchor.height
@@ -276,7 +279,7 @@ export class WindowsQuotaPanel {
         : { ...screen.getCursorScreenPoint(), width: 0, height: 0 });
     const area = screen.getDisplayNearestPoint({ x: anchor.x + anchor.width / 2, y: anchor.y + anchor.height / 2 }).workArea;
     const zoom = win.webContents.getZoomFactor();
-    const width = Math.min(Math.ceil(quotaPanelWidth(this.panel.view?.sources.filter(source => source.fill !== null).length ?? 0) * zoom), area.width);
+    const width = Math.min(Math.ceil(quotaPanelWidth(widestQuotaPanelTubes(this.panel.view)) * zoom), area.width);
     const height = Math.min(Math.ceil(this.contentHeight * zoom), Math.floor(area.height * QUOTA_PANEL_DESIGN.metrics.heightShare));
     const next = placeTrayCard({ anchor, area, width, height });
     const current = win.getBounds();

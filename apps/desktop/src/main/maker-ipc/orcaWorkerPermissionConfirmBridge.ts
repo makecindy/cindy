@@ -15,7 +15,6 @@ export type OrcaWorkerPermissionConfirmDecision =
 export interface OrcaWorkerPermissionConfirmCopy {
   title: string;
   description: string;
-  /** Optional Host-owned action. These fields are never accepted from an Agent decision. */
   action?: { toolName: string; input: Record<string, unknown>; confirmation: string };
 }
 
@@ -34,12 +33,6 @@ interface PendingConfirmEntry {
   timeoutId: ReturnType<typeof setTimeout>;
 }
 
-/**
- * start_team 把 Worker 默认权限从 Auto 提升到 Full access 前的宿主确认桥。
- *
- * 这条确认由 Main 主动发起，不依赖 MCP / Agent 自己的审批回调，因此即使 Lead
- * 当前已是 Full access、底层 SDK 跳过 canUseTool，模型也不能自行越过它。
- */
 export class OrcaWorkerPermissionConfirmBridge {
   private readonly pending = new Map<string, PendingConfirmEntry>();
   private readonly pendingRequestIdBySession = new Map<string, string>();
@@ -53,7 +46,6 @@ export class OrcaWorkerPermissionConfirmBridge {
   ): Promise<OrcaWorkerPermissionConfirmDecision> {
     const existingRequestId = this.pendingRequestIdBySession.get(sessionId);
     const existing = existingRequestId ? this.pending.get(existingRequestId) : undefined;
-    // A confirmation for one action must never approve another concurrent call.
     if (existing) return copy.action
       ? Promise.resolve({ confirmed: false, reason: 'cancelled' })
       : existing.promise;
@@ -97,7 +89,6 @@ export class OrcaWorkerPermissionConfirmBridge {
       .map((entry) => ({ sessionId: entry.sessionId, request: entry.request }));
   }
 
-  /** Match a sidebar row to the owner that started the confirmation. */
   hasPendingForSession(sessionId: string): boolean {
     const requestId = this.pendingRequestIdBySession.get(sessionId);
     return requestId !== undefined && this.pending.get(requestId)?.isCurrentOwner?.() === true;

@@ -1,17 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * GhostSummonCard chip 形态(2026-07-29 改版)回归:
- * - 标注行渲染意识名 + 状态文字;不再渲「调用插件 · GHOST」overline,
- *   也不再吞用户 prompt(合并形态已取消,正文由 UserMessage 气泡承载)。
- * - 状态文字对齐兑现事实:running「调用中…」;turn 结束后按
- *   GhostFulfillmentContext 区分「已调用/已完成」,不替 AI 撒谎。
- * - 法阵终态编舞:running→false 时缺口收拢(dasharray → 100 0)+ ✓ 弹出;
- *   历史消息(挂载即非 running)直接静态落终态帧,不播编舞。
- * - 展开抽屉保留透明性:$指令 徽章 + 指令原文双色分段。
- * - 未兑现软提示保持低调胶囊形态不变。
- */
-
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
@@ -66,7 +54,6 @@ const hostCapabilityDirective: HostCapabilityDirectiveDisplay = {
   raw: '[Cindy Host 能力] iOS 模拟器',
 };
 
-/** 模拟 prefers-reduced-motion 匹配结果(jsdom 默认无 matchMedia)。 */
 function stubMatchMedia(matches: boolean) {
   window.matchMedia = ((query: string) => ({
     matches,
@@ -92,24 +79,18 @@ afterEach(() => {
   cleanup();
   installedGhostsMock.mockReturnValue([]);
   vi.useRealTimers();
-  // biome-ignore lint/performance/noDelete: 还原 jsdom 默认(无 matchMedia)。
   delete (window as { matchMedia?: unknown }).matchMedia;
 });
 
 const ROOT_ICON = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFklEQVR4nGOwbvpGEmIY1TCqYfhqAACHB7MQtEO1oAAAAABJRU5ErkJggg==';
 const ORG_ICON = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFklEQVR4nGOYbPyKJMQwqmFUw/DVAABSy7AQ0SGg2gAAAABJRU5ErkJggg==';
 
-// The review entry is a second, independent disclosure. Keep these original
-// directive tests aimed at the directive toggle rather than the review toggle.
 function directiveToggle() {
   return screen.getByRole('button', { expanded: false,
     name: name => name !== i18n.t('settings.ghosts.reviews.open') });
 }
 
 describe('GhostSummonCard(chip 形态)', () => {
-  // Review regression: explicit/mentioned A used to hide other actual calls and
-  // could complete as soon as A returned. Exercise the production user bubble,
-  // including the symmetric case where only B is called; keep A's directive.
   it.each([
     { kind: 'command', callSelected: true },
     { kind: 'mention', callSelected: true },
@@ -184,16 +165,10 @@ describe('GhostSummonCard(chip 形态)', () => {
     expect(view.container.querySelector('svg.lucide-check')).toBeTruthy();
     expect(view.container.querySelector('.summon-seal-spin')).toBeNull();
     expect(view.container.querySelector('.summon-seal-halo')).toBeNull();
-    // Collapse also observes this preference and owns a 280ms unmount fallback;
-    // let that finish, while any restarted seal timers would still be pending.
     act(() => vi.advanceTimersByTime(280));
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  // PR #6392 P2 reviews: existing coverage starts with a prebuilt directive and
-  // misses persisted directives through UserMessage's pill/chip decision.
-  // Unit tier: one user message plus root/org ghost_call messages are parsed and
-  // projected by production code; only the installed-list hook is replaced.
   describe('legacy directive fulfillment compatibility', () => {
     const legacyCommand = {
       kind: 'command',
@@ -446,9 +421,6 @@ describe('GhostSummonCard(chip 形态)', () => {
     );
   });
 
-  // #6386: existing tests covered org calls and ambiguous bare history, but not
-  // explicit root messages through the production projection into this chip.
-  // Unit tier: only the installed-list hook is replaced; no runtime/credentials.
   it.each([
     {
       label: 'explicit root',
@@ -777,9 +749,6 @@ describe('GhostSummonCard(chip 形态)', () => {
     expect(screen.getByText('已选择')).toBeTruthy();
   });
 
-  // #9235 regression: selecting one plugin must not borrow another call's spinner;
-  // an interrupted real call may say it was invoked, but cannot show a completion tick.
-  // Existing animation tests supplied visual props only; this unit exercises actual call facts.
   it('keeps an uncalled selection static and does not fake completion after interruption', () => {
     const selected = render(<GhostFulfillmentContext.Provider value={new Map()}>
       <GhostSummonCard directive={commandDirective} messageClientId="m1" running />
@@ -821,7 +790,6 @@ describe('GhostSummonCard(chip 形态)', () => {
     for (const arc of arcs) {
       expect(arc.getAttribute('stroke-dasharray')).toBe('100 0');
     }
-    // 静态终态:✓ 直显(fulfilled)但不挂弹出动画(历史消息零动画)。
     expect(container.querySelector('svg.lucide-check')).toBeTruthy();
     expect(container.querySelector('.summon-seal-tick-pop')).toBeNull();
   });
@@ -835,7 +803,6 @@ describe('GhostSummonCard(chip 形态)', () => {
     act(() => {
       vi.advanceTimersByTime(1500);
     });
-    // 环中性闭合 = turn 结束;不放 ✓/光晕伪造成功,状态文字为「已完成」。
     for (const arc of container.querySelectorAll('circle.summon-seal-arc')) {
       expect(arc.getAttribute('stroke-dasharray')).toBe('100 0');
     }
@@ -860,14 +827,12 @@ describe('GhostSummonCard(chip 形态)', () => {
         <GhostSummonCard directive={commandDirective} messageClientId="m1" running={false} />
       </GhostFulfillmentContext.Provider>,
     );
-    // closing:缺口已收拢,旋转仍挂着(满圆前不摘)。
     arcs = container.querySelectorAll('circle.summon-seal-arc');
     for (const arc of arcs) {
       expect(arc.getAttribute('stroke-dasharray')).toBe('100 0');
     }
     expect(container.querySelector('.summon-seal-spin')).toBeTruthy();
 
-    // settling:光晕 + ✓ 弹出,旋转已摘除。
     act(() => {
       vi.advanceTimersByTime(600);
     });
@@ -875,7 +840,6 @@ describe('GhostSummonCard(chip 形态)', () => {
     expect(container.querySelector('.summon-seal-tick-pop')).toBeTruthy();
     expect(container.querySelector('.summon-seal-spin')).toBeNull();
 
-    // done:光晕一次性卸载,✓ 常驻。
     act(() => {
       vi.advanceTimersByTime(900);
     });
@@ -896,7 +860,6 @@ describe('GhostSummonCard(chip 形态)', () => {
         <GhostSummonCard directive={commandDirective} messageClientId="m1" running={false} />
       </GhostFulfillmentContext.Provider>,
     );
-    // 不走 closing/settling 计时:立即闭合 + ✓ 直显 + 无旋转、无光晕。
     const arcs = container.querySelectorAll('circle.summon-seal-arc');
     for (const arc of arcs) {
       expect(arc.getAttribute('stroke-dasharray')).toBe('100 0');
@@ -909,7 +872,6 @@ describe('GhostSummonCard(chip 形态)', () => {
   it('keeps transparency: expanding reveals the $command badge and directive text', () => {
     render(<GhostSummonCard directive={commandDirective} messageClientId="m1" />);
     fireEvent.click(directiveToggle());
-    // $指令 徽章 + 指令原文里的注入值,至少各出现一次。
     expect(screen.getAllByText('$xd-feishu').length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText('追加给模型的指令')).toBeTruthy();
   });
@@ -917,7 +879,6 @@ describe('GhostSummonCard(chip 形态)', () => {
   it('keeps the low-key pill for unfulfilled mentions', () => {
     render(<GhostSummonCard directive={mentionDirective} messageClientId="m1" />);
     expect(screen.getByText(/提及插件/)).toBeTruthy();
-    // 胶囊形态没有法阵。
     expect(document.querySelector('circle.summon-seal-arc')).toBeNull();
   });
 

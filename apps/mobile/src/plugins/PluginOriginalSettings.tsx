@@ -23,7 +23,6 @@ import { receiveMobilePluginOauthLoopback } from "./pluginOauthLoopbackNative";
 import { pluginOauthPlatformCrypto } from "./pluginOauthPlatformCrypto";
 import type { PluginSettingsIdentity } from "./pluginSettingsClient";
 
-/** Native prompts and the original author page share one captured target and owner. */
 export function PluginOriginalSettings({
   identity,
   active,
@@ -201,7 +200,6 @@ export function PluginOriginalSettings({
       });
     } catch (error) {
       assertCurrent();
-      // Card forwards only a sanitized code in a new Error instance.
       authorizationFailure.current =
         error instanceof Error && /^[A-Z_]{1,80}$/.test(error.message)
           ? error.message
@@ -284,7 +282,6 @@ export function PluginOriginalSettings({
                 url.password
               )
                 throw new Error("PLUGIN_SETTINGS_LINK_UNAVAILABLE");
-              // A target computer's loopback URL is not a service on this phone.
               const host = url.hostname.toLowerCase().replace(/\.$/, "");
               if (
                 host === "localhost" ||
@@ -374,7 +371,6 @@ export function PluginOriginalSettings({
                 return;
               }
               authorizationFailure.current = undefined;
-              // The original form receives command failures; only bridge-only failures need native recovery UI.
               if (reportedToPage) return;
               setFailed(true);
               if (context === "load") setCardUnavailable(true);

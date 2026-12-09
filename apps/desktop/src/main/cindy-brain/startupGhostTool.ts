@@ -10,8 +10,6 @@ interface StartupGhostToolTarget {
   tool: string;
 }
 
-// Task catalogs strongly own the binding. The lookup for Agent approvals
-// should neither scan installations nor keep ended task catalogs alive.
 const startupTargets = new Map<string, WeakRef<StartupGhostToolTarget>>();
 const releasedTargets = new FinalizationRegistry<string>(name => {
   if (!startupTargets.get(name)?.deref()) startupTargets.delete(name);
@@ -34,7 +32,6 @@ export function registerStartupGhostToolTarget(
   return target;
 }
 
-/** One identity for MCP discovery, the approval classifier and live execution. */
 export function startupGhostToolName(ghost: InstalledGhost, tool: GhostToolDecl): string | undefined {
   if (!ghost.enabled || ghost.retirement || ghost.approval.state !== 'approved' ||
       ghost.namespaceState === 'pending' || tool.exposure !== 'startup' ||

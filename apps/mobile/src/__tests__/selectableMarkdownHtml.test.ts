@@ -3,11 +3,11 @@ import { describe, expect, it } from 'vitest';
 import { buildSelectableMarkdownHtml } from '@/session/selectableMarkdownHtml';
 
 const DOC = [
-  '# 标题',        // 0
+  '# 标题',
   '',
-  '第一段',        // 2
+  '第一段',
   '',
-  '第二段',        // 4
+  '第二段',
 ].join('\n');
 
 describe('buildSelectableMarkdownHtml 渲染态行定位', () => {
@@ -26,7 +26,6 @@ describe('buildSelectableMarkdownHtml 渲染态行定位', () => {
     const html = buildSelectableMarkdownHtml(DOC, { targetLine: 5 });
     expect(html).toContain('n<=4');
     expect(html).toContain('xdt-line-flash');
-    // 高亮不驻留:动画两次迭代 + animationend 移除 class。
     expect(html).toContain('ease-in-out 2;');
     expect(html).toContain("addEventListener('animationend'");
     expect(html).toContain('classList.remove');
@@ -58,17 +57,6 @@ describe('buildSelectableMarkdownHtml 移动阅读视口', () => {
   });
 });
 
-/**
- * 代码块语法着色的 WebView 输出。
- *
- * 这里有两条性质必须同时成立,而且它们互相拉扯:着色要求把源码切片后**包上标签**,
- * 而 WebView 要求每一片都**转义**。`highlightCodeHtml` 是逐 token 拼字符串的,漏掉
- * 任何一个分支的 escapeHtml 都会变成 HTML 注入面 —— 而且注入的正是「用户/agent 贴进
- * 聊天或文档里的代码」,这类内容里带 `<script>` 完全正常。
- *
- * 单测 codeHighlight.test.ts 只覆盖分词本身(kind 与无损),不看 HTML;所以这一层的
- * 转义必须在这里钉住,不能靠"实现里写了 escapeHtml"。
- */
 describe('buildSelectableMarkdownHtml 代码块语法着色', () => {
   const fence = (code: string, lang = 'ts') => ['```' + lang, code, '```'].join('\n');
 
@@ -80,12 +68,10 @@ describe('buildSelectableMarkdownHtml 代码块语法着色', () => {
   });
 
   it('着色片段与 plain 片段都经过转义,原始尖括号不落地', () => {
-    // `<script>` 落在 plain 片段;`"x"` 落在 string 片段 —— 两条分支都要转义。
     const html = buildSelectableMarkdownHtml(fence('const s = "<script>alert(1)</script>";'));
     expect(html).not.toContain('<script>');
     expect(html).not.toContain('</script>');
     expect(html).toContain('&lt;script&gt;');
-    // 引号也转义,避免从 span 属性里逃出去。
     expect(html).toContain('&quot;');
   });
 
@@ -105,21 +91,6 @@ describe('buildSelectableMarkdownHtml 代码块语法着色', () => {
   });
 });
 
-/**
- * 代码块里的 `<code>` 不带行内 code 的装饰 —— 三端同一条判据:**看祖先结构,
- * 不看语言标注**。
- *
- * - 这里(WebView 面):`pre code` 祖先选择器复位,与 GitHub 的
- *   `pre code { background: transparent; padding: 0 }` 同形。
- * - 原生聊天流:解析阶段就分出 code 块 / 行内 code 两个类型(见
- *   messageMarkdown.test.ts 的无语言围栏用例)。
- * - 桌面端:rehypeFencedCodeMarker 给 `pre > code` 打结构标记(见 apps/desktop 的
- *   markdownFencedCodeInline.test.ts)。桌面端曾按「有没有 className」近似判断,
- *   ```(无语言)围栏因此被整块套上行内底色,一行一个灰条。
- *
- * 这条 CSS 规则是纯样式、没有行为面,靠代码 review 容易被当冗余删掉,所以在这里
- * 钉住。
- */
 describe('buildSelectableMarkdownHtml 代码块内不套行内 code 装饰', () => {
   const css = (): string => buildSelectableMarkdownHtml('# 标题');
 
@@ -130,7 +101,6 @@ describe('buildSelectableMarkdownHtml 代码块内不套行内 code 装饰', () 
   });
 
   it('行内 code 自己的规则仍在(复位只针对代码块内,不是全局取消)', () => {
-    // `code { ... }` 独立规则:行内 code 的压暗色与等宽字体。
     expect(css()).toMatch(/\n\s*code \{[^}]*font-family/);
   });
 
@@ -142,10 +112,6 @@ describe('buildSelectableMarkdownHtml 代码块内不套行内 code 装饰', () 
 });
 
 describe('buildSelectableMarkdownHtml 本地路径不出死链', () => {
-  // 本模块只服务文件阅读器 WebView,而 MarkdownFileReader 的 interceptNavigation
-  // 只放行 http(s)、其余一律拦下 —— 本地路径若渲染成 <a> 就是「蓝色但点不动」的死链。
-  // 阅读器里没有 chip / 远端 stat 基础设施,所以按纯文本呈现(与原生侧「未点亮 →
-  // 纯文本」同语义)。
 
   it('markdown 形态的本地路径链接渲染成纯文本,不出 <a>', () => {
     const html = buildSelectableMarkdownHtml('见 [README.md](/Users/me/proj/README.md:17) 补充');
@@ -178,8 +144,6 @@ describe('buildSelectableMarkdownHtml 本地路径不出死链', () => {
     const html = buildSelectableMarkdownHtml('[某会话](cindy://session/abc123)');
     expect(html).toContain('xdt-session-chip');
     expect(html).toContain('某会话');
-    // 阅读器无 bridge、interceptNavigation 只放行 http(s) → 会话 chip 点不动,
-    // 不该是锚点,更不该把 cindy:// 暴露成 href(PR #1144 review 实捉)。
     expect(html).not.toContain('cindy://session/abc123');
     expect(html).not.toMatch(/<a[^>]*xdt-session-chip/);
   });
@@ -193,10 +157,6 @@ describe('buildSelectableMarkdownHtml 本地路径不出死链', () => {
 });
 
 describe('阅读器里「有下划线 = 可点」不得出现反例(DESIGN.md §14.5 规则 1)', () => {
-  // 这个面唯一真的可点的是 http(s):MarkdownFileReader.interceptNavigation 只把
-  // http(s) 交给 Linking.openURL,其余导航一律 return false;而且它没有任何
-  // postMessage bridge,所以 chip 类元素的点击也无处可去。
-  // 于是规则在这里的落地是反过来的:**只有 http(s) 能带下划线**。
   const css = (): string => buildSelectableMarkdownHtml(DOC);
   const ruleBody = (selector: string): string => {
     const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -210,21 +170,12 @@ describe('阅读器里「有下划线 = 可点」不得出现反例(DESIGN.md §
   });
 
   it('外链 a 必须显式 color: inherit —— 留空会掉回 UA 蓝', () => {
-    // 本文件是手写 CSS 模板,没有 Tailwind preflight 的 `a { color: inherit }` 复位。
-    // 留空时 UA 样式表 `a:link { color: -webkit-link }` 会盖过从 body 继承的颜色,
-    // 外链渲染成浏览器默认蓝 —— 既违反「可点态只多一条下划线」,又不随 light/dark
-    // 适配(PR #1144 review 实捉)。桌面靠 preflight、RN Text 靠天然继承,唯独这里
-    // 需要显式声明。
     const body = ruleBody('a');
     expect(body, 'a 缺少显式 color: inherit').toMatch(/color:\s*inherit/);
-    // 也不能写死某个具体色值(那是「除下划线之外还变色」的另一种形式)。
     expect(body, 'a 不得写死具体颜色').not.toMatch(/color:\s*(#|rgb|hsl)/i);
   });
 
   it('点不动的元素一律不带下划线,也不带 pointer', () => {
-    // `img` 是直连图片(![图](https://...)):这个面没有 postMessage bridge、生成的
-    // <img> 也不在链接内,点它毫无响应。上一轮只清了两个 chip、漏了这对称的另一半
-    // (PR #1144 review 实捉),所以它必须和 chip 同列在这个循环里。
     for (const selector of ['img', '.xdt-image-chip', '.xdt-session-chip']) {
       const body = ruleBody(selector);
       expect(body, `${selector} 点不动却带了下划线 —— 会成为「有下划线 = 可点」的反例`)
@@ -252,7 +203,6 @@ describe('buildSelectableMarkdownHtml remote images', () => {
   });
 });
 
-// #8603 / unit: inspect the actual HTML product consumed by the file reader.
 it('preserves nested list rows and source-line locations in the file reader', () => {
   const html = buildSelectableMarkdownHtml('- A\n  - B\n    2. C', { targetLine: 3 });
   expect(html).toContain('<div class="list-row" style="margin-left:1em"><span class="list-marker">◦</span>');
@@ -261,9 +211,6 @@ it('preserves nested list rows and source-line locations in the file reader', ()
 });
 
 describe('buildSelectableMarkdownHtml carousel & interactive images', () => {
-  // Value: Markdown document preview on Mobile renders ````carousel blocks and
-  // progressive image slots with tap-to-open bridge, while preserving strict
-  // imageSources allowlists and default non-interactive HTML contracts.
   it('renders carousel blocks with slide switcher and interactive image slots when interactiveImages is enabled', () => {
     const md = [
       '````carousel',
@@ -287,8 +234,6 @@ describe('buildSelectableMarkdownHtml carousel & interactive images', () => {
     expect(html).toContain("markdown-image:open:");
     expect(html).toContain("status==='deferred'");
     expect(html).toContain('xdt-md-img-deferred');
-    // Only truly unresolvable slots (`xdt-md-img-error`) block click-to-open;
-    // deferred slots remain tappable to open full-res ImageLightbox on demand.
     expect(html).toContain("host.classList.contains('xdt-md-img-error')");
     expect(html).not.toContain("host.classList.contains('xdt-md-img-deferred')");
   });

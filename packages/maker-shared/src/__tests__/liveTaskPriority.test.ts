@@ -22,7 +22,6 @@ describe('liveTaskPriorityRank', () => {
   });
 });
 
-// Unit: the same persisted task must move identically on desktop and mobile, even after sleep.
 describe('task inbox lifecycle', () => {
   const now = Date.parse('2026-11-12T08:00:00Z');
   const task = { status: 'active', snoozedAt: new Date(now).toISOString(), snoozedUntil: new Date(now + 3600000).toISOString() };
@@ -55,15 +54,12 @@ it('keeps a quiet follow-up in working; results, waiting, snooze and archive tak
   expect(taskInboxSection({}, signals, now)).toBe('working');
   expect(taskInboxSection({}, { ...signals, following: false }, now)).toBe('inbox');
   expect(taskInboxSection({}, { ...signals, waiting: true }, now)).toBe('inbox');
-  // Bug 2026-11-17: a followed task stayed in working after a round left a result.
   expect(taskInboxSection({}, { ...signals, unread: true }, now)).toBe('inbox');
   expect(taskInboxSection({}, { ...signals, unread: true, running: true }, now)).toBe('working');
   expect(taskInboxSection({ snoozedUntil: new Date(now + 1000).toISOString() }, signals, now)).toBe('snoozed');
   expect(taskInboxSection({ status: 'archived' }, signals, now)).toBe('archived');
 });
 
-// 2026-11-18 user decision: the phone's inbox filled with teammates' routine results. A teammate's
-// task is listed only while it needs the user (Pending) or runs (Working); idle ones are left out.
 it('lists a teammate task only while it needs the user or runs', () => {
   const now = Date.parse('2026-11-18T08:00:00Z');
   const teammate = { running: false, waiting: false, teammate: true };
@@ -75,17 +71,12 @@ it('lists a teammate task only while it needs the user or runs', () => {
   expect(taskInboxSection({ status: 'archived' }, teammate, now)).toBe('archived');
 });
 
-// 2026-11-22 user decision: a task a teammate opened in the owner's project was left out of the
-// inbox with its result, while the hand-off skill told the teammate not to ask for it back: the
-// result was in neither place and work went unfinished. Only the teammate's own conversations and
-// its own project's tasks stay with the teammate; what it opens elsewhere is the owner's work.
 it('keeps only a teammate\'s own conversations and project tasks with the teammate', () => {
   const project = '/Users/me/Library/Application Support/Cindy/owners/o1/bots/bot_mia/workspace';
   expect(isTeammateOwnInboxTask({ source: 'bot', companion: { role: 'channel' } })).toBe(true);
   expect(isTeammateOwnInboxTask({ source: 'bot', companion: { role: 'group' } })).toBe(true);
   expect(isTeammateOwnInboxTask({ source: 'scheduler', workingDir: project })).toBe(true);
   expect(isTeammateOwnInboxTask({ source: 'desktop', projectDir: project, workingDir: '/tmp/elsewhere' })).toBe(true);
-  // Opened by the teammate in the owner's repository (or a worktree of it): ordinary work.
   expect(isTeammateOwnInboxTask({ source: 'desktop', workingDir: '/Users/me/code/app' })).toBe(false);
   expect(isTeammateOwnInboxTask({ source: 'desktop', workingDir: '/Users/me/code/app/.cindy-worktrees/calm-ada' })).toBe(false);
   const now = Date.now();
@@ -94,7 +85,6 @@ it('keeps only a teammate\'s own conversations and project tasks with the teamma
 });
 
 
-// Unit regression: both inboxes must drop the read, idle pin and surface its next result.
 it('keeps idle read pins out of Pending until they need attention again', () => {
   const pin = { status: 'active', pinnedAt: '2026-11-25T00:00:00Z' };
   const idle = { waiting: false, running: false, unread: false };
@@ -103,10 +93,6 @@ it('keeps idle read pins out of Pending until they need attention again', () => 
   expect(taskInboxSection(pin, { ...idle, waiting: true }, 0)).toBe('inbox');
 });
 
-// 2026-12-05 user decision: a PR follow-up task left Pending as soon as it was read, so its updates
-// were never confirmed. Reading never settles a task; only Done (inboxHandledAt) does, until the
-// next visible activity. Minimal failing input before the fix: a read, idle, followed task with
-// inboxHandledAt: null landed in 'working'. Hosts that predate the field (undefined) keep the old rule.
 it('keeps read automation-bound and pinned tasks in Pending until Done covers their latest activity', () => {
   const at = (minute: number) => new Date(Date.UTC(2026, 11, 5, 8, minute)).toISOString();
   const idle = { running: false, waiting: false };
@@ -129,8 +115,6 @@ it('keeps read automation-bound and pinned tasks in Pending until Done covers th
   }
 });
 
-// Unit: Project-level Do-Not-Disturb (Plan B) keeps normal/unread tasks out of Inbox Pending,
-// while running stays in Working and errors / pending interactions (`waiting: true`) still enter Pending.
 it('keeps muted-project tasks out of Pending while preserving Working, Waiting, Snoozed, and Archived', () => {
   const now = Date.parse('2026-12-04T08:00:00Z');
   const muted = { running: false, waiting: false, projectMuted: true };

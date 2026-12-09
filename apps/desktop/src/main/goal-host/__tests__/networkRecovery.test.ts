@@ -1,4 +1,3 @@
-// Standard tier: Goal Mode network-outage waiting, probe-gated resume, event wake, and 24h cap.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AgentEvent, SessionSendResult } from '@cindy/maker-core';
 import { GoalController } from '../controller.js';
@@ -124,7 +123,6 @@ describe('GoalController network outage auto-recovery', () => {
     await controller.setGoal({ sessionId: session.id, objective: 'finish migration' });
     expect(session.sendCount).toBe(1);
 
-    // Terminal network error -> usageLimited with NETWORK_OUTAGE_LAST_REASON, does not burn turnsUsed.
     session.emit({
       type: 'error',
       source: 'codex',
@@ -142,14 +140,12 @@ describe('GoalController network outage auto-recovery', () => {
     expect(parked?.turnsUsed).toBe(0);
     expect(parked?.usageResetAt).toBe(now + GOAL_NETWORK_RECOVERY_BACKOFF_MS[0]);
 
-    // First timer fires while still offline: probe returns false, no notice, stays usageLimited.
     now += GOAL_NETWORK_RECOVERY_BACKOFF_MS[0];
     await vi.advanceTimersByTimeAsync(GOAL_NETWORK_RECOVERY_BACKOFF_MS[0]);
     expect(notices).toHaveLength(0);
     expect(session.sendCount).toBe(1);
     expect((await storage.get(session.id))?.status).toBe('usageLimited');
 
-    // Connectivity returns -> event wakes Goal after settle debounce, persists network-resumed notice, resumes turn!
     online = true;
     await controller.notifyConnectivityRecovered();
     now += 500;
@@ -245,14 +241,12 @@ describe('GoalController network outage auto-recovery', () => {
     await vi.advanceTimersByTimeAsync(10);
     expect((await storage.get(session.id))?.status).toBe('usageLimited');
 
-    // First timer fires: local probe is online, but remote session cannot hydrate yet -> must reschedule, not strand!
     now += GOAL_NETWORK_RECOVERY_BACKOFF_MS[0];
     await vi.advanceTimersByTimeAsync(GOAL_NETWORK_RECOVERY_BACKOFF_MS[0]);
     expect(notices).toHaveLength(0);
     expect((await storage.get(session.id))?.status).toBe('usageLimited');
     expect((await storage.get(session.id))?.usageResetAt).toBe(now + GOAL_NETWORK_RECOVERY_BACKOFF_MS[1]);
 
-    // Remote peer comes online -> notifyConnectivityRecovered wakes the rescheduled timer and resumes!
     remoteAvailable = true;
     await controller.notifyConnectivityRecovered();
     now += 1_600;
@@ -298,8 +292,6 @@ describe('GoalController network outage auto-recovery', () => {
       networkOnlineAttempts: 0,
     });
 
-    // One confirmed-online retry fails; both the original start and the used attempt
-    // must be persisted before the process can disappear.
     online = true;
     await first.notifyConnectivityRecovered();
     now += 1_600;
@@ -311,7 +303,6 @@ describe('GoalController network outage auto-recovery', () => {
     });
     await first.dispose();
 
-    // Restart 23 hours later: the restored wait keeps the original 24h window.
     now = firstFailedAt + 23 * 60 * 60 * 1000;
     online = false;
     const second = createController();
@@ -322,8 +313,6 @@ describe('GoalController network outage auto-recovery', () => {
       networkOnlineAttempts: 1,
     });
 
-    // Crossing the original deadline after restart stops auto-resume instead of
-    // granting a fresh 24h window.
     now = firstFailedAt + GOAL_NETWORK_RECOVERY_MAX_WAIT_MS + 1_000;
     const sendsBeforeExpiry = session.sendCount;
     await vi.advanceTimersByTimeAsync(1);
@@ -366,7 +355,6 @@ describe('GoalController network outage auto-recovery', () => {
     expect(parked?.status).toBe('usageLimited');
     expect(parked?.lastReason).toBe(NETWORK_OUTAGE_LAST_REASON);
 
-    // Jump clock past 24h cap -> expires cleanly to blocked without firing another send.
     const sendsBeforeExpiry = session.sendCount;
     now += GOAL_NETWORK_RECOVERY_MAX_WAIT_MS + 60_000;
     await vi.advanceTimersByTimeAsync(GOAL_NETWORK_RECOVERY_BACKOFF_MS[0] + 100);

@@ -110,7 +110,6 @@ vi.mock("react-native-svg", () => ({
   G: ({ children }: { children?: ReactNode }) => createElement("g", null, children),
   Path: ({ fill }: { fill: string }) => createElement("path", { fill }),
 }));
-// 图标编辑面板的预览和选中框用 Reanimated 过渡;这里只验证安卓设备管理的结构,用静态替身。
 vi.mock("react-native-reanimated", () => ({
   default: {
     View: ({ children }: { children?: ReactNode }) => createElement("div", null, children),
@@ -168,7 +167,6 @@ vi.mock("@expo/ui", () => ({
 vi.mock("@expo/ui/swift-ui", () => {
   const container = ({ children }: { children?: ReactNode }) => createElement("div", null, children);
   const SwipeActions = Object.assign(container, { Actions: container });
-  // iOS 行主体与更新胶囊都是原生 Button;带 testID 的按钮记录下来供断言点击目标。
   const Button = (props: Captured & { children?: ReactNode }) => {
     if (props.testID) captured.listItems.push(props);
     return createElement("div", null, props.label as ReactNode, props.children);
@@ -288,7 +286,6 @@ function device(id: string, online: boolean): DeviceView {
   return { deviceId: id, name: `Mac ${id}`, online, lastSeenAt: null } as DeviceView;
 }
 
-/** Online desktop Cindy with remote control on and a release build: eligible for remote update. */
 function updatable(id: string): DeviceView {
   return { ...device(id, true), app: 'cindy', appVersion: '2.3.1', remoteControlEnabled: true, isSelf: false } as DeviceView;
 }
@@ -369,7 +366,6 @@ describe("Android device management follows iOS interactions", () => {
     const trash = captured.icons.find((icon) => icon.name === "Trash2");
     expect(pencil?.props.color).toBe(lightColors.textPrimary);
     expect(trash?.props.color).toBe(lightColors.destructive);
-    // 滑动按钮里不再渲染文字标签。
     const labels = captured.texts.map((text) => text.children);
     expect(labels).not.toContain("devices.common.delete");
     expect(labels).not.toContain("devices.list.menu.renameDevice");
@@ -379,7 +375,6 @@ describe("Android device management follows iOS interactions", () => {
     expect(onDelete).toHaveBeenCalledWith(target);
   });
 
-  // 分组列表:离线分组标题已说明「离线」,行内只留时间;在线行显示「状态 · 说明」。名称始终用主字色。
   it("keeps status · detail for online rows and only the time inside the offline group", () => {
     renderToStaticMarkup(
       createElement(DeviceManagementList, {
@@ -404,8 +399,6 @@ describe("Android device management follows iOS interactions", () => {
     expect(onlineName?.style.color).toBe(lightColors.textPrimary);
   });
 
-  // P1-1 / unit: previously both lists drew every peer as a monitor. An online roster entry
-  // or a closed legacy link must never gain an E2EE badge or inherit another carrier's latency.
   it.each([DeviceManagementList, IOSDeviceManagementList])('shows the observed carrier, grade and missing RTT on each platform', List => {
     const cloud = 'cloud-device-0102030405060708090a0b0c';
     const computers = [
@@ -453,8 +446,6 @@ describe("Android device management follows iOS interactions", () => {
     }
   });
 
-  // P1-6 / unit: a revoked online row and an offline Linux row must keep the
-  // selected palette in both renderers. A palette-only test cannot detect a bypass.
   it.each([
     ['light', false], ['light', true], ['dark', false], ['dark', true],
   ] as const)('renders unavailable devices in the %s palette (friendly %s)', (mode, friendly) => {
@@ -497,8 +488,6 @@ describe("Android device management follows iOS interactions", () => {
     });
   });
 
-  // Unit: the actual device route must render the declared status and keep the native
-  // details unchanged for a target whose existing settings reply omits the new field.
   it('shows official Telegram status when the target declares it', () => {
     captured.official = undefined;
     expect(renderToStaticMarkup(createElement(DeviceInformationScreen))).not.toContain('channelPlatforms.telegram');
@@ -515,14 +504,11 @@ describe("Android device management follows iOS interactions", () => {
     expect(row).toBeDefined();
   });
 
-  // 这台电脑分享出去的供应商(provider-sharing.md §7.6)：能远程打开时设备详情里有入口，进「我分享的供应商」只看这一台；
-  // 打不开(没开远程控制)时不给入口。
   it('links a computer that can be opened to the providers it shares', () => {
     captured.official = undefined;
     renderToStaticMarkup(createElement(DeviceInformationScreen));
     const entry = captured.pressables.find((p) => p.testID === 'deviceInformation.providerShares');
     expect(entry).toMatchObject({ label: 'providerShare.manage.list.title' });
-    // 在「管理」分组里，排在「从其他工具导入」之后。
     const sessionImport = captured.pressables.find((p) => p.testID === 'deviceInformation.sessionImport');
     expect(sessionImport).toBeDefined();
     expect(captured.pressables.indexOf(entry!)).toBeGreaterThan(captured.pressables.indexOf(sessionImport!));
@@ -540,7 +526,6 @@ describe("Android device management follows iOS interactions", () => {
     }
   });
 
-  // Unit: a new route/RTT sample must coexist with a live load warning and an independent update action.
   it.each([DeviceManagementList, IOSDeviceManagementList])('keeps connection readings, high-load alerts and update actions on the same list', List => {
     const onRequestPeerUpdate = vi.fn();
     const onOpen = vi.fn();
@@ -604,14 +589,11 @@ describe("Android device management follows iOS interactions", () => {
       }),
     );
     expect(html).toContain('2.4.0');
-    // The registry row says ready but the live device reports running tasks.
     const dotColorProperty = List === DeviceManagementList ? 'background-color' : 'color';
     expect(html).toContain(`style="${dotColorProperty}:${lightColors.statusAccent}"`);
-    // Healthy device omits dense CPU/memory/disk readings on the list screen.
     expect(html).not.toContain('35%');
     expect(html).not.toContain('20 GB');
     expect(html).not.toContain('200 GB');
-    // High-load device (>= 85%) surfaces a subtle anomaly alert.
     expect(html).toContain('devices.management.liveStatus.cpuLabel 92%');
     expect(html).toContain('18 ms');
     expect(html).toContain('156 ms');
@@ -630,9 +612,6 @@ describe("Android device management follows iOS interactions", () => {
     });
   });
 
-  // Regression: the iOS list rendered the available version as plain text, so iOS users could
-  // not start a remote update from the list. The capsule must request confirmation for its own
-  // row without opening details, and the row must show progress while the request is pending.
   it('lets iOS rows request a remote update from the version capsule and show pending progress', () => {
     const onRequestPeerUpdate = vi.fn();
     const onOpen = vi.fn();
@@ -660,9 +639,6 @@ describe("Android device management follows iOS interactions", () => {
     expect(captured.listItems.some((item) => item.testID === 'deviceManagement.updateBadge.mac')).toBe(false);
   });
 
-  // Regression: module-level caches outlive a device's reachability. A row that went offline, or is
-  // online but no longer controllable (remote control off / access revoked), kept showing the cached
-  // "idle" headline and version capsule instead of its real status, and the update only failed on tap.
   it.each([['android', DeviceManagementList], ['ios', IOSDeviceManagementList]] as const)(
     '%s ignores cached live status and update entries for offline, uncontrollable or no-longer-updatable rows',
     (platform, List) => {
@@ -685,7 +661,6 @@ describe("Android device management follows iOS interactions", () => {
       };
       const locked = { ...updatable('locked'), platform: 'darwin' };
       const gone = { ...updatable('gone'), online: false, platform: 'darwin' };
-      // Still openable, but no longer eligible for remote update (remote control turned off).
       const noRemote = { ...updatable('noremote'), platform: 'darwin', remoteControlEnabled: false };
       const html = renderToStaticMarkup(createElement(List, {
         busy: false, onDelete: vi.fn(), onOpen: vi.fn(), onRename: vi.fn(), onRefresh: vi.fn(async () => undefined),
@@ -706,8 +681,6 @@ describe("Android device management follows iOS interactions", () => {
     },
   );
 
-  // Regression: passing no roster made two cached ID-as-name devices indistinguishable.
-  // Both production lists must label across sections without changing their action targets.
   it.each([['android', DeviceManagementList], ['ios', IOSDeviceManagementList]] as const)(
     '%s disambiguates unnamed rows and their screen-reader labels using the complete list',
     (platform, List) => {
@@ -736,9 +709,6 @@ describe("Android device management follows iOS interactions", () => {
     },
   );
 
-  // Unit: DeviceInformationScreen (Android) and DeviceInformationNativeList (iOS) keep Hero pure
-  // identity, move remote desktop to the top header right slot, drop "show tasks", and place
-  // "import from other tools" quietly inside the manage section when the device can be opened.
   it('places remote desktop in the header, moves session import to the manage section, and drops show-tasks on Android and iOS', () => {
     renderToStaticMarkup(createElement(DeviceInformationScreen));
     expect(captured.pressables.some((p) => p.testID === 'deviceInformation.tasks')).toBe(false);
@@ -786,7 +756,6 @@ describe("Android device management follows iOS interactions", () => {
     expect(iosImport).toMatchObject({ label: 'devices.sessionImport.entry' });
     (iosImport?.onPress as () => void)();
     expect(onImportSessions).toHaveBeenCalledTimes(1);
-    // 这台电脑分享出去的供应商：同在「管理」分组，排在导入之后。
     const iosShares = captured.listItems.find((item) => item.testID === 'deviceInformation.providerShares');
     expect(iosShares).toMatchObject({ label: 'providerShare.manage.list.title' });
     expect(captured.listItems.indexOf(iosShares!)).toBeGreaterThan(captured.listItems.indexOf(iosImport!));

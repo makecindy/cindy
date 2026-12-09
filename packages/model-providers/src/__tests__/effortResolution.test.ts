@@ -1,7 +1,3 @@
-/**
- * effortResolution 单测 —— 用例与 apps/desktop 的 sourceSwitch.test.ts 同源(实现从那里下沉,
- * 桌面侧继续经 re-export 覆盖同一实现;这里保证共享包独立可测、手机端消费口径有据可依)。
- */
 import { describe, it, expect } from 'vitest';
 
 import {
@@ -43,7 +39,7 @@ describe('resolveEffort —— 选中模型后 effort 落档优先级', () => {
         efforts: ['low', 'medium', 'high'],
         defaultEffort: 'high',
         activeEffort: 'low',
-        preferred: 'max', // 不在 efforts
+        preferred: 'max',
         providerEffort: 'medium',
         rememberedEffort: 'high',
       }),
@@ -79,8 +75,8 @@ describe('resolveEffort —— 选中模型后 effort 落档优先级', () => {
         efforts: ['low', 'medium', 'high'],
         defaultEffort: 'high',
         activeEffort: 'medium',
-        providerEffort: 'max', // 不在 efforts
-        rememberedEffort: 'xhigh', // 不在 efforts
+        providerEffort: 'max',
+        rememberedEffort: 'xhigh',
       }),
     ).toBe('medium');
   });
@@ -90,7 +86,7 @@ describe('resolveEffort —— 选中模型后 effort 落档优先级', () => {
       resolveEffort({
         efforts: ['low', 'medium', 'high', 'xhigh'],
         defaultEffort: 'high',
-        activeEffort: 'max', // 不在 efforts
+        activeEffort: 'max',
       }),
     ).toBe('high');
   });
@@ -100,7 +96,7 @@ describe('resolveEffort —— 选中模型后 effort 落档优先级', () => {
       resolveEffort({
         efforts: ['low', 'high'],
         defaultEffort: null,
-        activeEffort: 'medium', // 不在 efforts
+        activeEffort: 'medium',
       }),
     ).toBe('low');
   });
@@ -296,7 +292,7 @@ describe('resolveProviderSwitchEffort —— 同模型只切来源(严格 per-�
         efforts: EFFORTS,
         defaultEffort: 'high',
         providerEffort: undefined,
-        fallbackEffort: 'max', // = A 来源当前档,绝不能被选中
+        fallbackEffort: 'max',
       }),
     ).toBe('high');
   });
@@ -306,7 +302,7 @@ describe('resolveProviderSwitchEffort —— 同模型只切来源(严格 per-�
       resolveProviderSwitchEffort({
         efforts: ['low', 'medium', 'high'],
         defaultEffort: 'high',
-        providerEffort: 'max', // 不在 efforts
+        providerEffort: 'max',
         fallbackEffort: 'low',
       }),
     ).toBe('high');
@@ -334,8 +330,8 @@ describe('resolveProviderSwitchEffort —— 同模型只切来源(严格 per-�
 });
 
 describe('clampEffortToSupported —— 未门控入口按模型能力 clamp(issue #456)', () => {
-  const XHIGH_MODEL: readonly Effort[] = ['low', 'medium', 'high', 'xhigh']; // 如 gpt-5.5
-  const ULTRA_MODEL: readonly Effort[] = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']; // 如 gpt-5.6-sol
+  const XHIGH_MODEL: readonly Effort[] = ['low', 'medium', 'high', 'xhigh'];
+  const ULTRA_MODEL: readonly Effort[] = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 
   it('模型支持该档 → 原样保留,不降级(保 #352)', () => {
     expect(clampEffortToSupported('ultra', ULTRA_MODEL)).toBe('ultra');
@@ -349,17 +345,15 @@ describe('clampEffortToSupported —— 未门控入口按模型能力 clamp(iss
   });
 
   it('clamp 到「rank ≤ 请求档」的最高受支持档(跳过缺失中间档)', () => {
-    const SPARSE: readonly Effort[] = ['low', 'high']; // 无 medium/xhigh/max
-    expect(clampEffortToSupported('xhigh', SPARSE)).toBe('high'); // high(3) ≤ xhigh(4)
-    expect(clampEffortToSupported('medium', SPARSE)).toBe('low'); // low(1) ≤ medium(2);high(3) 超了
+    const SPARSE: readonly Effort[] = ['low', 'high'];
+    expect(clampEffortToSupported('xhigh', SPARSE)).toBe('high');
+    expect(clampEffortToSupported('medium', SPARSE)).toBe('low');
   });
 
   it('请求档低于全部受支持档 → 最低受支持档(floor,绝不上调到模型默认,#456 review)', () => {
-    // minimal 落在只支持 low+ 的模型:clamp 到 floor(low),不上调到 default(high)——
-    // 否则存量 minimal 定时任务被静默升级、变贵(codex 旧行为是 minimal→low)。
     expect(clampEffortToSupported('minimal', XHIGH_MODEL)).toBe('low');
-    expect(clampEffortToSupported('minimal', ['medium', 'high', 'xhigh'])).toBe('medium'); // floor=medium
-    expect(clampEffortToSupported('low', ['high', 'xhigh'])).toBe('high'); // 请求 low 低于全部 → floor=high
+    expect(clampEffortToSupported('minimal', ['medium', 'high', 'xhigh'])).toBe('medium');
+    expect(clampEffortToSupported('low', ['high', 'xhigh'])).toBe('high');
   });
 
   it('efforts 空/缺失 → 原样透传(模型未声明门控,no-break)', () => {
@@ -370,14 +364,11 @@ describe('clampEffortToSupported —— 未门控入口按模型能力 clamp(iss
   it('effort 为空(null/undefined/空串)→ 原样返回(留空 = 不改,不被 clamp 上调)', () => {
     expect(clampEffortToSupported(undefined, XHIGH_MODEL)).toBeUndefined();
     expect(clampEffortToSupported(null, XHIGH_MODEL)).toBeNull();
-    // 空串:不在 EFFORT_ORDER 内,若不透传会被当"未知档"clamp 到模型最高受支持档(#456 review)。
     expect(clampEffortToSupported('', XHIGH_MODEL)).toBe('');
   });
 });
 
 describe('resolveRemoteSwitchEffort —— 远程切模时目录未知不据占位档', () => {
-  // Bug:远程会话切到 pi 模型时镜像只聚合 cc+codex → efforts 空 → 占位 'low' 进乐观态与
-  // SET_MODEL 快照 → 被控端 effort 轴被清空 → 胶囊渲染「低」,而 DB/实跑仍是 max。
   it('目录未知(efforts 空)→ 保留会话当前档,不拿占位 low', () => {
     expect(resolveRemoteSwitchEffort({ efforts: [], requested: 'low', currentEffort: 'max' })).toBe(
       'max',

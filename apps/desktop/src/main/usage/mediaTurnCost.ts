@@ -12,7 +12,6 @@ import { buildTurnUsageDetails, normalizeTurnUsageDetails } from '../../shared/t
 const realUser = `m.role = 'user' AND CASE WHEN json_valid(m.agent_meta)
   THEN json_extract(m.agent_meta, '$.autoResume') END IS NOT 1`;
 
-/** Run in the message persistence FIFO before dispatch, while this turn owns the tool call. */
 export async function captureMediaUserTurn(db: DbClient, sessionId: string) {
   const row = await db.queryOne<{ clientId: string; agentMeta: string | null }>(
     `SELECT m.client_id AS clientId, m.agent_meta AS agentMeta FROM messages m
@@ -30,12 +29,10 @@ export async function captureMediaUserTurn(db: DbClient, sessionId: string) {
       scheduleId = origin.scheduleId;
     }
   } catch {
-    /* metadata without a scheduler origin */
   }
   return { clientId: row.clientId, scheduleId };
 }
 
-/** Refresh an already finished response too, without moving a late fee into the next user turn. */
 export async function refreshMediaUserTurnCost(
   db: DbClient,
   sessionId: string,
@@ -60,7 +57,6 @@ export async function refreshMediaUserTurnCost(
   try {
     meta = JSON.parse(row.agentMeta ?? '{}') ?? {};
   } catch {
-    /* legacy metadata */
   }
   const prior = await readPriorUserRoundCost(sessionId, row.clientId, db);
   const raw =
@@ -79,7 +75,6 @@ export async function refreshMediaUserTurnCost(
       additionalCosts: prior.additionalCosts, userTurnAmounts }),
     userTurnCost: money,
     userTurnCostIsEstimate: isEstimate,
-    // JSON merge patch removes a stale USD compatibility projection for CNY.
     userTurnCostUsd: money.currency === 'USD' ? money.amount : null,
   };
   await db.exec(

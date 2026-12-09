@@ -55,8 +55,6 @@ it('preserves sidebar presentation while replacing every old conversation parame
   expect(replaceParams).toHaveBeenCalledExactlyOnceWith({ deviceId: 'mac', deviceName: 'Mac', sessionId: 'next', taskListEntry: 'sidebar', sessionEntry: 'taskList' });
 });
 
-// Unit, #11621: every task drill-down must keep its source in the stack, even
-// when the destination already exists. The prior fix only marked message links.
 it('pushes drill-down destinations with return ownership and preserves the message anchor', () => {
   const push = vi.fn();
   pushSessionDrillDown({ push }, {
@@ -71,9 +69,6 @@ it('pushes drill-down destinations with return ownership and preserves the messa
   expect(options.dangerouslySingular('sessions/[sessionId]', href.params)).toBeUndefined();
 });
 
-// Unit, #11621: resource cards and companion cards pushed unmarked task routes.
-// Read the real predecessor, including for a retained background route, and
-// verify that selecting another task from its drawer resets swipe ownership.
 it.each(['sessions/[sessionId]', 'companions/groups/[groupId]', 'resources/[collectionId]/[resourceId]'])(
   'returns to an unmarked source %s and restores list swiping after list selection', name => {
     const state = { routes: [
@@ -103,9 +98,6 @@ it('keeps legacy history normalization separate from selecting a task from the l
   ] }, 'history')).toBe(true);
 });
 
-// Unit regression: dual-pane archive/complete must advance to the next visible
-// task in sidebar display order (mirroring desktop pickSessionIdAfterRemoval /
-// advanceInbox) instead of returning to Home.
 describe('dual-pane session removal navigation', () => {
   const makeItem = (
     id: string,
@@ -161,11 +153,9 @@ describe('dual-pane session removal navigation', () => {
       { key: 'inbox-archived', title: 'Done', data: [sessionRow(done)] },
     ];
     const before = collectVisibleHomeSessionItems({ sections, projectPreviewLimit: 5 });
-    // Completing pinned p1 inside Inbox Pending must move to b (its Inbox neighbor), not p2.
     const nextFromInbox = pickNextSessionAfterRemoval(before, before, { sessionId: 'p1' }, { preferInboxPending: true });
     expect(nextFromInbox?.session.id).toBe('b');
 
-    // When Inbox Pending becomes empty, fall back to visible non-archived tasks, never inbox-archived.
     const clearedSections: HomeSection[] = [
       { key: 'pinned', title: 'Pinned', data: [sessionRow(p1, 'pinned')] },
       { key: 'inbox-inbox', title: 'Pending', data: [] },
@@ -182,7 +172,6 @@ describe('dual-pane session removal navigation', () => {
     const afterLastPending = collectVisibleHomeSessionItems({ sections: clearedSections, projectPreviewLimit: 5 });
     expect(pickNextSessionAfterRemoval(beforeLastPending, afterLastPending, { sessionId: 'a' }, { preferInboxPending: true })?.session.id).toBe('p1');
 
-    // When only inbox-archived rows remain, return null so we do not open an archived task.
     const onlyArchived = collectVisibleHomeSessionItems({
       sections: [
         { key: 'inbox-inbox', title: 'Pending', data: [] },
@@ -239,8 +228,6 @@ describe('dual-pane session removal navigation', () => {
       expandedAutomationGroups: ['sched:1'],
       projectPreviewLimit: 2,
     });
-    // p3 is hidden behind previewLimit=2, collapsed-1 is inside a collapsed folder,
-    // autoGroup is expanded into [auto-1, auto-2], and pageA/pageB stay distinct by device.
     expect(snapshot.visibleItems.map((item) => `${item.session.deviceLinkDeviceId}:${item.session.id}`)).toEqual([
       'mac:p-1',
       'mac:p-2',

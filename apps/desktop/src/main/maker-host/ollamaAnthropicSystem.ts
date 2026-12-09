@@ -32,11 +32,6 @@ function toSystemBlocks(system: unknown): Array<Record<string, unknown>> {
   return system.filter(isPlainObject);
 }
 
-/**
- * Ollama / qwen3.8：最终消息列表只允许 index 0 一条 system。
- * 把 messages[].role=system 全部移出，文本并进顶层 system；空的 late system 也要删掉。
- * 顶层已是 Anthropic text-block 数组时原样保留（含 cache_control）。
- */
 export function coalesceAnthropicMessagesForOllama(body: unknown): Record<string, unknown> | null {
   if (!isPlainObject(body) || !Array.isArray(body.messages)) return null;
   const extras: string[] = [];

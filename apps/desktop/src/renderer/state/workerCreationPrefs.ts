@@ -30,36 +30,29 @@ export interface WorkerAgentPrefs {
   model: string;
   effort: Effort;
   fast: boolean | 'ultrafast';
-  /** 上次显式选定的模型来源；null = 未显式选择，跟随默认路由解析。 */
   providerId: string | null;
 }
 
-/** 手动选定并提交的内置模型路线；null 位置表示任务所在电脑。 */
 export interface WorkerModelSelection extends WorkerAgentPrefs {
   agent: WorkerAgentKind;
   agentDeviceId: string | null;
-  /** 挂载的合并供应商路由（`src:...`）；仅在从合并供应商行选择时带上。 */
   modelGroup?: string;
 }
 
-/** 手动选定并提交的插件引擎路线；null 位置表示任务所在电脑。 */
 export interface WorkerPluginEngineSelection {
   agent: 'acp';
   providerId: string;
   model: string;
   effort?: string;
   agentDeviceId: string | null;
-  /** 挂载的合并供应商路由（`src:...`）；缺省表示直接用该引擎。 */
   modelGroup?: string;
 }
 
-/** 手动选定并提交的自定义智能路由。 */
 export interface WorkerModelGroupSelection {
   kind: 'model-group';
   modelGroup: string;
 }
 
-/** 手动选定并提交的完整模型路线（内置模型、插件引擎或自定义智能路由）。 */
 export type WorkerSavedModelRoute =
   | WorkerModelSelection
   | WorkerPluginEngineSelection
@@ -83,18 +76,15 @@ export function isWorkerBuiltInModelSelection(
   return !!route && 'agent' in route && route.agent !== 'acp';
 }
 
-/** 当前主任务（Lead）正在使用的模型配置；在尚无上次 Worker 模型记忆时作为默认模型。 */
 export interface WorkerLeadModelDefault {
   agent: 'claude-code' | 'codex' | 'pi' | 'acp';
   model: string;
   effort?: string | null;
   fast?: boolean | 'ultrafast';
   providerId?: string | null;
-  /** Lead 当前选中的智能路由 id（仅同宿主路由，不含跨机 deviceId）。 */
   modelGroup?: string | null;
 }
 
-/** 从现有会话快照派生 Worker 默认跟随的主任务模型。 */
 export function leadModelDefaultFromSession(
   session: {
     agentKind?: string | null;
@@ -132,10 +122,6 @@ export function leadModelDefaultFromSession(
   };
 }
 
-/**
- * 新建任务草稿里 Worker 默认跟随的 Lead 模型及 Lead 的 Agent 所在电脑(null = 任务所在电脑)。
- * 选中插件引擎时草稿的 agentDeviceId 已清空，引擎所在的电脑或分享只记在引擎上，位置随引擎取。
- */
 export function leadDefaultFromDraft(draft: {
   pluginEngine: ActivePluginEngine | null;
   agent: WorkerAgentKind;
@@ -180,39 +166,27 @@ export interface WorkerCreationPrefs {
   codex: WorkerAgentPrefs;
   'claude-code': WorkerAgentPrefs;
   pi: WorkerAgentPrefs;
-  /** 从旧版读取的权限偏好；新选择只写当前账号。 */
   workerPermissionMode: OrcaWorkerPermissionMode | null;
   workerPermissionOverrideByOwner?: Record<string, OrcaWorkerPermissionMode | null>;
-  /** 按账号与任务所在电脑隔离（JSON 二元组）；缺项时跟随当前主任务模型。 */
   modelSelectionByHost?: Record<string, WorkerSavedModelRoute>;
-  /** 角色预设的记忆，按账号隔离（key 见 workerRoleOwnerKey）：任务文字是用户内容，不带到另一个账号。 */
   rolesByOwner?: Record<string, WorkerRolePrefs>;
 }
 
-/** 一个角色（内置预设或用户添加的）上次提交时的内容；缺省的字段表示没有自己的记忆，跟随通用默认。 */
 export interface WorkerRoleMemory {
-  /** 上次提交的首条任务；提交时为空或与预设自带的任务相同则不记。 */
   task?: string;
   permission?: OrcaWorkerPermissionMode;
-  /** 手动选定并提交的模型路线，key 与 WorkerCreationPrefs.modelSelectionByHost 相同。 */
   modelSelectionByHost?: Record<string, WorkerSavedModelRoute>;
 }
 
 export interface WorkerRolePrefs {
-  /** 用过的角色（内置或用户添加的），最近用的在前；第一个也就是上次用的角色。 */
   recentRoles: string[];
-  /** 用户移除的内置预设；再用这个角色创建一次就回来。 */
   removedBuiltinRoles: string[];
-  /** 只保留仍列在预设里的角色。 */
   memory: Record<string, WorkerRoleMemory>;
 }
 
-/** 用户添加的角色最多保留这么多；再添加时最久没用的让位，避免这一排无限变长。 */
 export const MAX_CUSTOM_WORKER_ROLES = 12;
-/** 超过这个长度的任务不记：那样长的内容基本是一次性的，也不该撑大本机偏好。 */
 export const MAX_REMEMBERED_WORKER_TASK_LENGTH = 2000;
 
-/** 还没有任何记录时的角色记忆：只列内置预设。 */
 export const EMPTY_WORKER_ROLE_PREFS: WorkerRolePrefs = {
   recentRoles: [],
   removedBuiltinRoles: [],
@@ -231,7 +205,7 @@ function scopedOwner(ownerId: string | null): [string, string | null] {
   try {
     const scope = window.electronAPI?.workerPrefsOwnerScopeKey?.(ownerId);
     if (typeof scope === 'string' && /^[a-f0-9]{20}$/.test(scope)) return ['v2', scope];
-  } catch { /* Keep the window usable while its main-process bridge is unavailable. */ }
+  } catch { }
   let transient = unavailableOwnerScopes.get(ownerId);
   if (!transient) {
     transient = `pending-${++unavailableOwnerSequence}`;
@@ -261,12 +235,10 @@ export function withWorkerPermissionOverride(
   };
 }
 
-/** Versioned account scope shared by local and remote model-selection memories. */
 export function workerModelSelectionScope(ownerId: string | null, host: string): string {
   return JSON.stringify([...scopedOwner(ownerId), host]);
 }
 
-/** 当前账号的角色预设记忆；没有时返回空表。 */
 export function readWorkerRolePrefs(
   prefs: WorkerCreationPrefs,
   ownerId: string | null,
@@ -274,10 +246,6 @@ export function readWorkerRolePrefs(
   return prefs.rolesByOwner?.[workerRoleOwnerKey(ownerId)] ?? EMPTY_WORKER_ROLE_PREFS;
 }
 
-/**
- * 预设这一排列出的角色：用过的按最近使用排在前面，没用过的内置预设按默认顺序跟在后面，
- * 被移除的内置预设不列。
- */
 export function listedWorkerRoles(roles: WorkerRolePrefs): string[] {
   return [
     ...roles.recentRoles,
@@ -287,10 +255,6 @@ export function listedWorkerRoles(roles: WorkerRolePrefs): string[] {
   ];
 }
 
-/**
- * 某个角色记下的内容。角色名是用户起的，可能与对象的内置属性同名(constructor、__proto__ 等)，
- * 只认自己的属性，不读到原型上去。
- */
 export function workerRoleMemory(
   roles: WorkerRolePrefs,
   role: string,
@@ -300,18 +264,11 @@ export function workerRoleMemory(
 
 export interface WorkerRoleSubmission {
   role: string;
-  /** 这次要记的任务文字；undefined = 不记（清掉这个角色之前记的）。 */
   task?: string;
-  /** undefined = 这次没有可记的权限选择，保留之前记的。 */
   permission?: OrcaWorkerPermissionMode;
-  /** 有手动选定的模型路线时带上；缺省 = 保留这个角色之前记的。 */
   model?: { scope: string; selection: WorkerSavedModelRoute };
 }
 
-/**
- * 提交创建后记下这个角色这次的内容，并把它排到最前。内置预设之外的角色名同时成为新的预设；
- * 之前移除过的内置预设再次使用即恢复。
- */
 export function rememberWorkerRoleSubmission(
   prefs: WorkerCreationPrefs,
   ownerId: string | null,
@@ -320,7 +277,6 @@ export function rememberWorkerRoleSubmission(
   const role = normalizeOrcaWorkerRole(submission.role);
   if (!role.ok) return prefs;
   const current = readWorkerRolePrefs(prefs, ownerId);
-  // 用 Map 逐项增删再整体生成对象：角色名可以是任意文字，不能当普通属性直接赋值。
   const memory = new Map(Object.entries(current.memory));
   let recentRoles = [role.value, ...current.recentRoles.filter((item) => item !== role.value)];
   const customRoles = recentRoles.filter((item) => !isPredefinedWorkerRole(item));
@@ -358,7 +314,6 @@ export function rememberWorkerRoleSubmission(
   };
 }
 
-/** 把一个角色从预设里移除，连同它记下的内容；内置预设记为已移除，用户添加的直接删掉。 */
 export function forgetWorkerRole(
   prefs: WorkerCreationPrefs,
   ownerId: string | null,
@@ -381,7 +336,6 @@ export function forgetWorkerRole(
   };
 }
 
-/** 这台电脑上本机任务的模型路线在 modelSelectionByHost 里的 key。 */
 function localModelScope(ownerId: string | null): string {
   return workerModelSelectionScope(ownerId, 'local');
 }
@@ -426,11 +380,6 @@ function fromRemoteRouteFields(fields: {
   return undefined;
 }
 
-/**
- * 当前账号的角色清单，按远程读写的形态给出：顺序即显示顺序，每个角色带它记的内容；同时带上
- * 这台电脑不分角色的「上次选择」(上次用的 Agent、各 Agent 的模型、权限、手动选定的路线)。
- * 模型路线只给这台电脑本机任务的那一条 —— 远程读它的一端操作的正是这台电脑上的任务。
- */
 export function toRemoteWorkerRoles(
   prefs: WorkerCreationPrefs,
   ownerId: string | null,
@@ -458,10 +407,6 @@ export function toRemoteWorkerRoles(
   };
 }
 
-/**
- * 远程读到的「上次选择」还原成弹窗用的偏好：完整路线挂在调用方给的 scope 下。那台电脑没给
- * (读不懂)时返回 null，弹窗按首次默认值起步。
- */
 export function fromRemoteWorkerDefaults(
   remote: OrcaWorkerRoles,
   scope: string,
@@ -479,10 +424,6 @@ export function fromRemoteWorkerDefaults(
   };
 }
 
-/**
- * 把远程读到的角色清单还原成弹窗用的形态：清单里的顺序原样保留，不在清单里的内置预设算作已移除；
- * 模型路线挂在调用方给的 scope 下，弹窗按同一个 scope 查。
- */
 export function fromRemoteWorkerRoles(remote: OrcaWorkerRoles, scope: string): WorkerRolePrefs {
   const recentRoles = remote.roles.map((entry) => entry.role);
   return {
@@ -499,7 +440,6 @@ export function fromRemoteWorkerRoles(remote: OrcaWorkerRoles, scope: string): W
   };
 }
 
-/** 手机或远程控制的电脑发来的一次改动，落到这台电脑当前账号的角色清单上。 */
 export function applyWorkerRolesMutation(
   prefs: WorkerCreationPrefs,
   ownerId: string | null,
@@ -516,7 +456,6 @@ export function applyWorkerRolesMutation(
   });
   const choice = mutation.choice;
   if (!choice) return remembered;
-  // 同一次创建也更新不分角色的「上次选择」，与在这台电脑上提交弹窗时记的内容相同。
   const nextRoute = fromRemoteRouteFields({
     model: choice.route ?? undefined,
     pluginEngine: choice.pluginEngine ?? undefined,
@@ -530,7 +469,6 @@ export function applyWorkerRolesMutation(
     delete next[scope];
     modelSelectionByHost = next;
   }
-  // 插件引擎与自定义智能路由不覆盖旧版逐内置 Agent 的记忆槽，避免把底层未生效的内置模型写脏。
   const nonBuiltInRoute = nextRoute && !isWorkerBuiltInModelSelection(nextRoute);
   const updated: WorkerCreationPrefs = nonBuiltInRoute
     ? {
@@ -546,7 +484,6 @@ export function applyWorkerRolesMutation(
   return mutation.permission ? withWorkerPermissionOverride(updated, ownerId, mutation.permission) : updated;
 }
 
-// 首次默认值与手机端共用(@cindy/maker-shared/orca-team)。
 export const DEFAULT_WORKER_CREATION_PREFS: WorkerCreationPrefs = {
   lastAgent: DEFAULT_ORCA_WORKER_AGENT,
   codex: { model: DEFAULT_ORCA_WORKER_MODELS.codex, effort: DEFAULT_ORCA_WORKER_EFFORT as Effort, fast: false, providerId: null },
@@ -564,11 +501,8 @@ function defaultPrefs(): WorkerCreationPrefs {
   };
 }
 
-/** Re-key the one legacy localStorage document before any read or write. New
- * entries win if a previous migration was interrupted after adding them. */
 function migrateStoredScopes<T extends Partial<WorkerCreationPrefs>>(value: T): { prefs: T; changed: boolean } | null {
   const derive = window.electronAPI?.workerPrefsOwnerScopeKey;
-  // A missing or throwing bridge must never turn legacy account keys into an empty document.
   if (typeof derive !== 'function') return null;
   try { return migrateStoredScopesReady(value, derive); }
   catch { return null; }
@@ -678,7 +612,7 @@ export function readWorkerCreationPrefs(): WorkerCreationPrefs {
     const prefs = normalizeWorkerCreationPrefs(migrated.prefs);
     if (migrated.changed) {
       try { window.localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs)); }
-      catch { /* Keep the readable in-memory migration if storage is temporarily unavailable. */ }
+      catch { }
     }
     return prefs;
   } catch {
@@ -691,7 +625,6 @@ function readRole(value: unknown): string | null {
   return role?.ok ? role.value : null;
 }
 
-/** 本机存储可能被手工改过：逐项校验，读不懂的项丢掉，不让整份偏好作废。 */
 function readRolesByOwner(value: unknown): { rolesByOwner?: Record<string, WorkerRolePrefs> } {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
   const roleList = (raw: unknown): string[] => [...new Set(
@@ -705,7 +638,6 @@ function readRolesByOwner(value: unknown): { rolesByOwner?: Record<string, Worke
       recentRoles.filter((role) => !isPredefinedWorkerRole(role)).slice(MAX_CUSTOM_WORKER_ROLES),
     );
     recentRoles = recentRoles.filter((role) => !overflow.has(role));
-    // 同一个内置预设不能既用过又被移除：以用过为准。
     const removedBuiltinRoles = roleList(item.removedBuiltinRoles)
       .filter((role) => isPredefinedWorkerRole(role) && !recentRoles.includes(role));
     const roles: WorkerRolePrefs = { recentRoles, removedBuiltinRoles, memory: {} };
@@ -790,7 +722,6 @@ export function writeWorkerCreationPrefs(prefs: WorkerCreationPrefs): void {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(migrated.prefs));
     window.dispatchEvent(new Event(CHANGE_EVENT));
   } catch {
-    // localStorage 在受限上下文中可能不可用；偏好保存是 best-effort。
   }
 }
 
@@ -822,7 +753,6 @@ export function subscribeWorkerCreationPrefs(listener: () => void): () => void {
   };
 }
 
-/** Only the current owner's local, submitted route is eligible for tool defaults. */
 export function readLocalWorkerCreationSelection(owner: string | null): WorkerCreationSelection | null {
   try {
     return normalizeWorkerCreationSelection(readWorkerCreationPrefs().modelSelectionByHost?.[localModelScope(owner)]);

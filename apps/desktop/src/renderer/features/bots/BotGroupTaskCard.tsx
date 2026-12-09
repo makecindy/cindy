@@ -1,11 +1,3 @@
-/**
- * An independent task a teammate started from this group (bot-group-chat.md §10).
- *
- * My own teammate's task, when this computer is its home: the same background-task card as in
- * its chat (live status, result, files, 补一句), read from the delegation row here. Someone
- * else's teammate, or mine opened on another of my computers: the card as it was posted —
- * title and state — because that task runs on the companion's home computer.
- */
 import { ArrowUpRight, ListTodo } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
@@ -46,17 +38,11 @@ export function BotGroupTaskCard({ task, owned, botId }: { task: BotGroupTaskCar
   );
 }
 
-/**
- * An ordinary task a teammate opened from this group (bot-group-chat.md §10, card revision 2): title,
- * who asked, the task's state and where it stopped, as the teammate's owner's computer last posted it. That owner opens
- * the task itself (here, or on the computer that runs it); other members see the card only.
- */
 export function BotGroupLiveTaskCard({ task }: { task: NonNullable<BotGroupMessageView['liveTask']> }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const state = t(`bots.groupChat.task.live.${task.state}`);
   const asked = task.requesterName ? t('bots.groupChat.task.askedBy', { requester: task.requesterName }) : '';
-  // Where the task stopped follows its state on the same line, cut at the card's edge.
   const status = [asked, state, task.summary].filter(Boolean).join(' · ');
   const open = () => {
     if (!task.here && task.deviceId) remoteProjectsStore.pinSessionOrigin(task.deviceId, task.taskId);

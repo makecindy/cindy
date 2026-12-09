@@ -3,7 +3,6 @@ import { mountPage, subscription } from '../../ui-page/harness';
 import { MessageStream } from '../../../src/renderer/components/chat/MessageStream';
 import type { ChatMessage } from '../../../src/renderer/lib/makerChatStore';
 
-/** A long ordinary task, by phase: each phase is a line of narration and a group of steps. */
 const startedAt = Date.now() - 95_000;
 const at = (seconds: number) => new Date(startedAt + seconds * 1000).toISOString();
 const say = (clientId: string, seconds: number, content: string, extra: Partial<ChatMessage> = {}): ChatMessage => ({
@@ -41,7 +40,6 @@ function rowsFor(scenario: string): ChatMessage[] {
 }
 
 function WorkFoldFixture({ scenario }: { scenario: string }) {
-  // The same locator a task page owns: the narration button and the fold's rhythm bar both ask it.
   const [focus, setFocus] = useState<{ clientId: string; requestId: number }>();
   const locate = (clientId: string) => setFocus((current) => ({ clientId, requestId: (current?.requestId ?? 0) + 1 }));
   return (

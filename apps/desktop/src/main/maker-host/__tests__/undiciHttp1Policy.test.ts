@@ -12,15 +12,14 @@ interface ParsedClientHello {
   sni: string | null;
 }
 
-/** Parses TLS ClientHello SNI (0x0000) and ALPN (0x0010) extensions from raw bytes. */
 function parseTlsClientHello(buf: Buffer): ParsedClientHello | null {
   if (buf.length < 9 || buf[0] !== 0x16) return null;
   const recordLen = buf.readUInt16BE(3);
   if (buf.length < 5 + recordLen) return null;
   let offset = 5;
-  if (buf[offset] !== 0x01) return null; // ClientHello
-  offset += 4; // handshake header
-  offset += 2 + 32; // legacy_version + random
+  if (buf[offset] !== 0x01) return null;
+  offset += 4;
+  offset += 2 + 32;
   if (offset >= buf.length) return null;
   const sessionIdLen = buf[offset]!;
   offset += 1 + sessionIdLen;
@@ -44,8 +43,7 @@ function parseTlsClientHello(buf: Buffer): ParsedClientHello | null {
     if (extEnd > extensionsEnd) break;
 
     if (extType === 0x0000 && extLen >= 5) {
-      // server_name extension
-      let p = extStart + 2; // list length
+      let p = extStart + 2;
       while (p + 3 <= extEnd) {
         const nameType = buf[p]!;
         const nameLen = buf.readUInt16BE(p + 1);
@@ -55,8 +53,7 @@ function parseTlsClientHello(buf: Buffer): ParsedClientHello | null {
         p += nameLen;
       }
     } else if (extType === 0x0010 && extLen >= 2) {
-      // ALPN extension
-      let p = extStart + 2; // list length
+      let p = extStart + 2;
       while (p + 1 <= extEnd) {
         const protoLen = buf[p]!;
         p += 1;
@@ -70,7 +67,6 @@ function parseTlsClientHello(buf: Buffer): ParsedClientHello | null {
   return { alpn, sni };
 }
 
-/** Captures the first TLS ClientHello on a loopback TCP listener, then closes the socket. */
 async function startClientHelloCaptureServer(): Promise<{
   port: number;
   nextHello: () => Promise<ParsedClientHello>;
@@ -109,7 +105,6 @@ async function startClientHelloCaptureServer(): Promise<{
   };
 }
 
-/** Minimal HTTP CONNECT proxy forwarding every CONNECT tunnel to `targetPort` on 127.0.0.1. */
 async function startHttpConnectProxy(targetPort: number): Promise<{
   url: string;
   close: () => Promise<void>;
@@ -133,7 +128,6 @@ async function startHttpConnectProxy(targetPort: number): Promise<{
   };
 }
 
-/** Minimal no-auth SOCKS5 proxy forwarding every CONNECT command to `targetPort` on 127.0.0.1. */
 async function startSocks5Proxy(targetPort: number): Promise<{
   url: string;
   close: () => Promise<void>;
@@ -187,7 +181,6 @@ describe('undici HTTP/1.1-only policy (prevents node:http2 SendPendingData OOM)'
     const capture = await startClientHelloCaptureServer();
     cleanups.push(() => capture.close());
 
-    // Control: bare undici v8 Agent advertises h2 by default.
     const defaultAgent = new Agent();
     cleanups.push(() => defaultAgent.close());
     const controlHelloPromise = capture.nextHello();
@@ -195,7 +188,6 @@ describe('undici HTTP/1.1-only policy (prevents node:http2 SendPendingData OOM)'
     const controlHello = await controlHelloPromise;
     expect(controlHello.alpn).toContain('h2');
 
-    // Fix: global dispatcher installed at desktop startup advertises HTTP/1.1 only.
     const installed = configureUndiciHttp1GlobalDispatcher();
     cleanups.push(() => installed.close());
     const globalHelloPromise = capture.nextHello();
@@ -212,7 +204,6 @@ describe('undici HTTP/1.1-only policy (prevents node:http2 SendPendingData OOM)'
     const socksProxy = await startSocks5Proxy(capture.port);
     cleanups.push(() => socksProxy.close());
 
-    // 1. Direct outboundUndiciFetch path (no global dispatcher override needed).
     const directTransport = createOutboundTransport(async () => null, silentLog);
     cleanups.push(async () => directTransport.resetOutboundFetchStateForTest());
     const directHelloPromise = capture.nextHello();
@@ -220,7 +211,6 @@ describe('undici HTTP/1.1-only policy (prevents node:http2 SendPendingData OOM)'
     const directHello = await directHelloPromise;
     expect(directHello.alpn).toEqual(['http/1.1']);
 
-    // 2. HTTP CONNECT proxy path: ALPN must exclude h2 AND SNI must still carry the upstream hostname.
     const httpProxyTransport = createOutboundTransport(async () => httpProxy.url, silentLog);
     cleanups.push(async () => httpProxyTransport.resetOutboundFetchStateForTest());
     const httpProxyHelloPromise = capture.nextHello();
@@ -229,7 +219,6 @@ describe('undici HTTP/1.1-only policy (prevents node:http2 SendPendingData OOM)'
     expect(httpProxyHello.alpn).toEqual(['http/1.1']);
     expect(httpProxyHello.sni).toBe('api.cindy.test');
 
-    // 3. SOCKS5 proxy path: ALPN must exclude h2 AND SNI must carry the upstream hostname.
     const socksTransport = createOutboundTransport(async () => socksProxy.url, silentLog);
     cleanups.push(async () => socksTransport.resetOutboundFetchStateForTest());
     const socksHelloPromise = capture.nextHello();
@@ -268,7 +257,6 @@ describe('undici HTTP/1.1-only policy (prevents node:http2 SendPendingData OOM)'
     cleanups.push(proxy.close);
     const transport = createOutboundTransport(async () => proxy.url, silentLog);
     cleanups.push(async () => transport.resetOutboundFetchStateForTest());
-    // Host uses the npm undici default unless a dispatcher is passed explicitly.
     const defaultAgent = new Agent();
     cleanups.push(() => defaultAgent.close());
     setGlobalDispatcher(defaultAgent);

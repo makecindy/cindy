@@ -71,9 +71,7 @@ export interface DingTalkStreamClient {
 }
 
 export interface DingTalkIMOptions {
-  /** 凭证键名前缀(伙伴自有连接各一个, 缺省空 = 设置页那份)。 */
   secretKeyPrefix?: string;
-  /** 是否注册 `dingtalkBot:*` 设置卡 IPC 并广播状态(缺省 true; 伙伴连接关掉)。 */
   ipc?: boolean;
   fetcher?: DingTalkFetch;
   clientFactory?: (credentials: {
@@ -136,7 +134,6 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     try {
       await this.connect(credentials);
     } catch {
-      // connect publishes the failure and schedules recovery for saved credentials.
     }
   }
 
@@ -155,21 +152,14 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     this.setStatus({ kind: "idle" });
   }
 
-  /** 本实例的 secret 键名(见 DingTalkIMOptions.secretKeyPrefix)。 */
   private key(base: string): string {
     return `${this.options.secretKeyPrefix ?? ""}${base}`;
   }
 
-  /** TOFU 认定的用户(首个私聊发言人); 还没人私聊过时为空串。 */
   getOwnerUserId(): string {
     return this.ownerUserId;
   }
 
-  /**
-   * 直接认定用户(不等首个私聊): 宿主把设置页那份个人 bot 移给伙伴时带上原用户,
-   * 避免 TOFU 在迁移后换人。须在 saveCredentials 之后调用(换 AppKey 会清用户)。
-   * 写不进安全存储时返回 false, 内存态不变。
-   */
   presetOwnerUserId(ownerUserId: string): boolean {
     const next = ownerUserId.trim();
     if (!next) return false;
@@ -178,10 +168,6 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     return true;
   }
 
-  /**
-   * 保存凭证并建连(设置卡与伙伴连接共用): 先连通再落盘, 连不上抛错并回滚到
-   * 之前的凭证。
-   */
   saveCredentials(credentials: {
     appKey: string;
     appSecret: string;
@@ -194,13 +180,11 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     return this.runInAccountScope(() => this.saveAndConnect({ appKey, appSecret }));
   }
 
-  /** 断开并清掉本实例的全部凭证(含 TOFU 用户)。 */
   clearCredentials(): Promise<void> {
     return this.clearAndDisconnect();
   }
 
   registerIpc(): void {
-    // 伙伴自有连接不注册设置卡 IPC(通道名固定, 第二份实例会重复注册)。
     if (this.options.ipc === false) return;
     this.host.ipc.handle("dingtalkBot:get-state", () => this.getPublicState());
     this.host.ipc.handle("dingtalkBot:save", async (payload) => {
@@ -473,7 +457,6 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
         try {
           await this.connect(previous);
         } catch {
-          // The original error is more useful to the Settings surface.
         }
       } else {
         await this.stopConnection();
@@ -575,7 +558,6 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
       closeAttempt();
       throw createConnectionError("DINGTALK_STREAM_CONNECTION_FAILED");
     }
-    // Own retries here: the SDK retries every second with uncancellable timers.
     this.client = client;
     this.appKey = credentials.appKey;
     this.api = api;
@@ -744,7 +726,6 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
       try {
         handler(event);
       } catch {
-        // One consumer must not prevent the remaining subscribers from receiving the message.
       }
     }
   }
@@ -779,7 +760,6 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     senderId: string,
     text: string,
   ): boolean {
-    // Explicit ordinary-question answers are handled by the shared Host gate, not a pending permission.
     if (/^\s*\[?Q[0-9a-f]{8}\]?\s+/i.test(text)) return false;
     const pending = this.pendingReplies.get(userId);
     if (!pending) return false;
@@ -863,7 +843,6 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
       try {
         handler(status);
       } catch {
-        // Status fan-out is best effort.
       }
     }
   }
@@ -972,8 +951,6 @@ function hasSupportedMarkdown(text: string): boolean {
   );
 }
 
-// Residual image references stay literal. Uploaded images already use the
-// guarded native-image path; no Markdown parsing is needed for this boundary.
 function hasUnuploadedImage(text: string): boolean {
   return /!\[|<(?:[\w-]+:)?(?:img|image)\b/i.test(text);
 }
@@ -981,12 +958,8 @@ function hasUnuploadedImage(text: string): boolean {
 function chunkMarkdownText(text: string): string[] | null {
   if (hasUnuploadedImage(text)) return null;
   const maxChunks = Math.max(2, Math.ceil(text.length / OUTBOUND_CHUNK_SIZE) * 2);
-  // At the cap, reject every candidate so the shared splitter stops and
-  // returns its unsplit remainder instead of materializing more parts.
   const chunks = splitMarkdownForCards(text, (chunk, index) =>
     index < maxChunks && chunk.length <= OUTBOUND_CHUNK_SIZE);
-  // Validate all parts before sending any of them. The shared splitter returns
-  // an unsplittable remainder for its caller to handle.
   return chunks.length <= maxChunks && chunks.every((chunk) =>
     chunk.length <= OUTBOUND_CHUNK_SIZE && !hasUnuploadedImage(chunk)) ? chunks : null;
 }

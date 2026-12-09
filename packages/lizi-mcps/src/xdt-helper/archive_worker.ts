@@ -1,8 +1,3 @@
-/**
- * xdt-helper/archive_worker.ts —— 归档单个 worker (abort + close SDK + archive DB)。
- * 不影响同 workflow 其他 worker。
- */
-
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { z } from 'zod';
 
@@ -17,14 +12,14 @@ export interface ArchiveWorkerDeps {
   archiveWorker: (params: {
     callerLeadSessionId: string;
     workerId: string;
-  }) => Promise<ControlResult<{ workerId: string; withdrawnFailureNotices?: number }, 'WORKER_NOT_FOUND'>>;
+  }) => Promise<ControlResult<{ workerId: string; withdrawnFailureNotices?: number }, 'WORKER_NOT_FOUND' | 'UNSUPPORTED_CAPABILITY' | 'WORKER_STATE_CHANGED'>>;
 }
 
 const DESCRIPTION =
   '归档单个 worker(不影响同 team 其他 worker)。归档后该 worker 的上下文不再可用，名字可由新 worker 重新使用；' +
   'worker 只是出错(用量上限、模型不可用等)时不必归档：它原样保留，可直接 send_to_worker 继续，需要时先换模型。' +
   '该 worker 排在你队列里、你还没读到的异常终止回报会一并撤下(withdrawn_failure_notices)，不会再单独唤醒你。' +
-  '失败码: LEAD_NOT_SUPPORTED / WORKER_NOT_FOUND。';
+  '失败码: LEAD_NOT_SUPPORTED / WORKER_NOT_FOUND / UNSUPPORTED_CAPABILITY / WORKER_STATE_CHANGED。';
 
 export function registerArchiveWorkerTool(
   registry: XdtHelperToolRegistry,

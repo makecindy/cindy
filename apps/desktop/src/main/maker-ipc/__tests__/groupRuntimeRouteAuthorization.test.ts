@@ -10,8 +10,6 @@ import { applyRuntimeSetModelChange } from '../runtimeSetModel.js';
 import { getSessionRuntimeControlSnapshot } from '../sessionRuntimeControl.js';
 import { clearSessionProvider, getSessionProvider, setSessionProvider } from '../../maker-host/session-provider-store.js';
 
-// The complete writer is importable. Retain the separate assertion across the
-// native mutation inside the larger handleSetModel assembly.
 const applySource = readFileSync(resolve(__dirname, '../sessionRuntimeSelectionApply.ts'), 'utf8').replace(/\r\n?/g, '\n');
 const mutationStart = applySource.indexOf('? await applyRuntimeSetModelChange({');
 const mutationEnd = applySource.indexOf('})', applySource.indexOf('              logger: log,', mutationStart)) + 2;
@@ -53,7 +51,6 @@ it.each(['catalog', 'harness-read', 'native-preview', 'valid-harness', 'valid-mo
         return [{ id: 'provider', connected: true, models: { codex: [{ id: 'next', efforts: [] }] } }];
       } }),
       runtimeSelectionRequiresModelWindowConfirmation: () => false,
-      // A deliberate choice becomes the task's own; this boundary does not inspect that bookkeeping.
       keepSessionTaskChoice: async () => {},
       agentSwitchDeps: {
         getSessionRow: async () => {
@@ -64,20 +61,15 @@ it.each(['catalog', 'harness-read', 'native-preview', 'valid-harness', 'valid-mo
         log: { info: vi.fn() },
       },
       applySessionRuntimeSelection: async (_id: string, model: string, providerId: string, _selection: unknown, options: { beforeMutation?: () => Promise<void> }) => {
-        // Execute the host's real native-mutation adapter as well, so dropping the
-        // callback at either host boundary makes the revocation case fail.
         const mutationDeps = {
           applyRuntimeSetModelChange, maker, internalOptions: options, sessionId: 'route-child', model,
           effectiveProviderId: providerId, assertRuntimeOwnerCurrent: vi.fn(), assertSharedTaskCurrent: { admit: vi.fn() },
           piConfigurationRefresh: false, canTransferThread: false, atomicSelection: { effort: null, fastMode: false },
           rebuildLiveOrcaWorker: false, runtimeAgentKind: 'pi', runtimeRouteChanged: true,
-          // The adapter computes these before this slice. Pi uses neither Claude/Codex selection path.
           configuredCredentialSelection: false, deferredSelection: undefined,
           isSessionInTurn: () => false, registerPendingCredentialSwitchForSession: vi.fn(),
           clearPendingCredentialSwitchForSession: vi.fn(), getPendingCredentialSwitchTarget: () => null,
           getCodexProxyAuthInjectionState: () => null, log: { debug: vi.fn(), info: vi.fn() },
-          // 任务级窗口预算：切片里的重建判定会读它。这里 = 本用例的场景（无预算），
-          // 两项窗口都未知 → 条件短路，与本文件其余注入同一约定。
           sessionContextWindowBudget: null, targetContextWindow: undefined, budgetCompareWindow: undefined,
         };
         const result = await new Function(...Object.keys(mutationDeps), mutation)(...Object.values(mutationDeps));
@@ -108,9 +100,9 @@ it.each(['catalog', 'harness-read', 'native-preview', 'valid-harness', 'valid-mo
 );
 
 it.each([true, false])('refreshes after the final deferred-route read (revoked=%s)', async revoked => {
-  // Execute the production deferred commit closure, with its asynchronous metadata boundary.
   const begin = applySource.indexOf('      const deferLockedSelection = async () => {');
-  const finish = applySource.indexOf('      // 远端回合中不能 live', begin);
+  const finish = applySource.indexOf('      if (runtimeStatus.remoteHostId && isSessionInTurn(sessionId)) {', begin);
+  if (begin < 0 || finish <= begin) throw new Error('deferLockedSelection slice not found');
   const js = transpileModule(`${applySource.slice(begin, finish)}\nreturn deferLockedSelection;`, {
     compilerOptions: { target: ScriptTarget.ES2022 },
   }).outputText;

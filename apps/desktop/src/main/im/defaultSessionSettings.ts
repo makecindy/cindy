@@ -1,11 +1,3 @@
-/**
- * IM 新会话默认值解析。
- *
- * 这里是唯一把「系统默认 + 用户 override + 当前模型目录」合成 session 初始
- * agent/model/effort/provider 的入口。每个渠道传入自己的 scope，Feishu、
- * Slack、Discord 和 `/new` 都走这里，避免渠道之间借用同一份用户选择。
- */
-
 import { getImMaker as getMaker, listImProviders, readImDefaults as readImDefaultSettings, readImRuntimePorts } from './shared/runtimePorts.js';
 import type { AgentKind, Effort, EngineKind, PermissionMode } from '@cindy/maker-core';
 import { resolvedImDefaultFingerprint, usesAutomaticImModel } from '../../shared/imAutomaticModel.js';
@@ -49,7 +41,6 @@ import { isImDefaultEffort } from '../../shared/imDefaultSettings.js';
 
 const log = createLogger('im:defaults');
 
-/** Read-only projection; never save the resolved automatic route back as a user preference. */
 export async function resolveImAutomaticDefaults<T extends ImDefaultSettings>(
   raw: T,
   channel?: ImDefaultSettingsChannel,
@@ -66,13 +57,10 @@ export async function resolveImAutomaticDefaults<T extends ImDefaultSettings>(
   }, agentKind);
 }
 
-/** Resolve every automatic slot for settings/official workspace rows, using one catalog snapshot. */
 export async function projectImDefaultSettings<T extends ImDefaultSettings>(raw: T, channel?: ImDefaultSettingsChannel): Promise<T> {
   const providers = await listProvidersForDefaults();
   return projectImDefaultSettingsWithPorts(raw, channel, {
     providers,
-    // Only a projection with an automatic slot waits for the visibility mirror; a page where all
-    // three engines carry a chosen model renders without the mirror (even before it is ready).
     resolveVisibilityOverride: () => readImRuntimePorts().prepareModelVisibility(),
     capabilitySupported: (agent) => getMaker().getCapabilities(agent).turnPermissionPolicy?.supported.supported === true,
   });
@@ -86,9 +74,7 @@ export interface ResolvedImSessionDefaults {
   providerId: string | null;
   permissionMode: PermissionMode;
   fastMode: boolean | 'ultrafast';
-  /** 本次解析所读原始设置的指纹(与上面的值出自同一次读取), 写进任务的跟随记录。 */
   fingerprint: string;
-  /** 本次解析命中的智能路由启动凭据(非 dryRun 且选中路由时才有；建会话后 attach 绑定并持续托管)。 */
   modelGroupStart?: string;
 }
 
@@ -107,11 +93,6 @@ export function getImDefaultEffortFor(
   return model?.defaultEffort ?? model?.efforts[0] ?? 'high';
 }
 
-/**
- * 把路由键的固定路由(个人飞书 bot 的按群模型)叠到渠道设置上: 选中它的 Agent, 并用它
- * 替换那个 Agent 的模型、来源、执行位置与推理强度。其余字段(权限档等)不动。
- * 叠加后的设置照常走解析与指纹, 所以跟随记录能分辨「这个群换了模型」。
- */
 export function applyImRouteOverride<T extends ImDefaultSettings>(
   raw: T,
   override: ImLaneRouteOverride | null | undefined,
@@ -277,10 +258,6 @@ export async function resolveImSessionDefaults(
   const model = pickModel(requestedAgent, requestedSettings, config, providers);
   const agentKind = model.agentKind;
   const agentSettings = raw.agents[agentKind] ?? requestedSettings;
-  // 先定来源再定 effort:effort 支持是 per-(来源, 模型) 的,保存的来源被停用改道后,
-  // 必须按**最终落地来源**的拷贝 reconcile —— 按第一份 connected 拷贝(可能正是那份
-  // 停用拷贝)算出的档位,启用替代来源未必支持,直建会话会被上游拒
-  // (PR #744 review 第二十五轮)。
   const providerId = resolveProviderId(
     providers,
     agentKind,
@@ -307,7 +284,6 @@ export async function resolveImSessionDefaults(
   };
 }
 
-/** 渠道当前原始设置(叠上路由键的固定路由)的指纹 —— 不读供应商列表, 供每条消息的廉价比对。 */
 export function readImDefaultSettingsFingerprint(
   channel?: ImDefaultSettingsChannel,
   routeOverride?: ImLaneRouteOverride | null,
@@ -315,14 +291,6 @@ export function readImDefaultSettingsFingerprint(
   return fingerprintImDefaultSettings(applyImRouteOverride(readImDefaultSettings(channel), routeOverride));
 }
 
-/**
- * 保存的原始默认路由 —— **不经过**模型可用性回落 / 来源改道。
- *
- * `resolveImSessionDefaults` 在旧默认失效(来源断开、模型停用/下架)时会把落点
- * 挪到别的可用路由上; 而历史任务记录的是当年真实落到的旧路由。给「按旧默认认领
- * 历史任务」这类值比较用的必须是这份原始值, 否则旧默认一坏就永远匹配不到
- * (PR #5155 review P2)。
- */
 export function readImRawDefaultRoute(channel?: ImDefaultSettingsChannel): ImDefaultRoute {
   const raw = readImDefaultSettings(channel);
   const settings = activeImDefaultAgentSettings(raw);
@@ -335,15 +303,6 @@ export function readImRawDefaultRoute(channel?: ImDefaultSettingsChannel): ImDef
   };
 }
 
-/**
- * 校验「默认设置里选的来源」对某个最终模型是否可用, 不可用回落 null(默认路由)。
- *
- * 与 resolveImSessionDefaults 内部的 providerId 校验同一实现 —— 供 hook 等
- * 「模型取值链自有一套、但来源语义要与 IM/桌面端新会话一致」的无人值守
- * 建会话入口复用: 来源必须是已连接供应商且真实提供该模型, 否则宁可回落
- * 默认路由也不落一个路由层解析不了的 id。目录读取失败(providers=null)时
- * 放行原值, 与 IM 同款降级(路由层仍有兜底)。
- */
 export async function resolveDefaultProviderIdForModel(
   agentKind: AgentKind,
   modelId: string,
@@ -393,9 +352,6 @@ function pickModel(
     return { agentKind: config.agentKind, modelId: config.defaultModel };
   }
 
-  // 硬编码系统兜底同样过准入(PR #744 review 第十五轮):走到这里时该 agent 的
-  // 启用来源已全部耗尽,目录可用而硬编码模型也被停用 ⇒ 抛错走 IM 既有失败路径,
-  // 绝不让 turnRunner 拿停用模型直建付费会话;目录不可用保持旧兜底(降级窗口)。
   const systemAgent = IM_DEFAULT_SETTINGS.agentKind;
   const systemFallbackModel = IM_DEFAULT_SETTINGS.agents[systemAgent].model;
   if (providers) {
@@ -422,9 +378,6 @@ function hasModel(
   providers: ProviderView[] | null,
 ): boolean {
   if (providers) {
-    // chatEligibleSourcesForModel(不是裸 sourcesForModel):否则一个已下架/从未是
-    // 聊天模型的 id(image/embedding/...)会被判定为可用默认值(issue #882 第 3 点,
-    // 2026-07 review)。
     return chatEligibleSourcesForModel(providers, modelId, agentKind).length > 0;
   }
   return getMaker()
@@ -434,10 +387,6 @@ function hasModel(
 
 function firstModel(agentKind: AgentKind, providers: ProviderView[] | null): string | null {
   if (providers) {
-    // 兜底选模型与宽松降级同口径(pickEnabledFallbackModel):跳过停用条目与非聊天
-    // 模型(图像/视频/TTS/STT/实时/Embedding/压缩等,issue #882 第 3 点),否则
-    // 「保存的默认模型失效 → 取目录第一个」可能落在一份被停用或根本不是聊天模型
-    // 的条目上(PR #744 review 第十轮)。
     return pickEnabledFallbackModel(providers, agentKind)?.model ?? null;
   }
   return getMaker().getCapabilities(agentKind).availableModels[0]?.id ?? null;
@@ -473,18 +422,12 @@ function resolveProviderId(
   modelId: string,
   providerId: string | null,
 ): string | null {
-  // 保存的 Auto 路由在使用时跟随服务端：Auto 被挪到另一家 Cindy 来源后改用新来源，
-  // 与新建任务同一规则；渠道设置里存的值不改写。
   const movedAuto = providers
     ? movedCindyAutoSourceId(providers, { agent: agentKind, model: modelId, providerId })
     : null;
   if (movedAuto) return movedAuto;
   if (!providerId) {
     if (!providers) return null;
-    // 隐式默认(未选来源)同样过裁决:原生默认落点的拷贝被停用而有启用替代时,
-    // 必须显式改道 —— turnRunner 直建会话不过路由守卫,返回 null 会让 provider-route
-    // 照旧落到停用的原生默认拷贝(PR #744 review 第十六轮)。pass(隐式安全)保持
-    // null;reject 不应到达(pickModel 已按启用口径选模)兜底也保持 null。
     const verdict = checkModelRoute(providers, agentKind, modelId, null);
     if (verdict.kind === 'reroute') {
       log.warn('im default implicit route disabled; rerouting to enabled source', {
@@ -502,10 +445,6 @@ function resolveProviderId(
   );
   const model = provider ? getModel(provider, modelId, agentKind) : undefined;
   if (!provider || !model || model.disabled === true) {
-    // 不存在,或该 (来源, 模型) 拷贝被停用:经**启用 rail** 解析替代来源并显式
-    // 落地,而不是返回 null 走隐式默认 —— turnRunner 直建会话不过路由守卫,隐式
-    // 默认落点可能恰是被停用的那份拷贝(provider-route 不查停用标志)。零启用
-    // 来源 ⇒ null,交给既有失败路径(PR #744 review 第十轮)。
     const fallback = effectiveSourceIdForModel(providers, null, modelId, agentKind);
     log.warn('im default provider unavailable; rerouting to enabled source', {
       agentKind,
@@ -516,16 +455,6 @@ function resolveProviderId(
     return fallback;
   }
   if (!isModelSelectableForNewRoute(model, { userProvider: provider.source === 'user' })) {
-    // hasModel() 只证明"这个 id 在某个来源上是聊天模型"(any-source),不代表**这个**被
-    // 保存的 providerId 本身也是——同一 id 若在不同来源上 mode 不一致(如 A 是
-    // image_generation、B 是 chat),model 存在性校验会因 B 通过,但这里若只查
-    // providerOffersModel(仅看 id 是否存在,不看 mode),仍会把会话钉死在 A 上
-    // (2026-07 review:fresh evidence,与 hasModel 校验的是两件不同的事)。
-    // 必须**显式**解析聊天可用的替代来源,不能返回 null 了事:null 的语义是隐式
-    // 默认路由,运行时会落回原生默认来源——保存的 providerId 若恰好就是原生默认
-    // (如 XD),null 等于原路发回那份非聊天拷贝,什么也没挡住(2026-07 review 第
-    // 25 轮)。effectiveSourceIdForModel 走 chat 准入 rail,零可用 ⇒ null 交给既有
-    // 失败路径;数据异常本身留 warn 供排查。
     const fallback = effectiveSourceIdForModel(providers, null, modelId, agentKind);
     log.warn('im default provider is non-chat for this model; rerouting to chat-eligible source', {
       agentKind,
@@ -549,12 +478,6 @@ async function listProvidersForDefaults(): Promise<ProviderView[] | null> {
   }
 }
 
-/**
- * 取 effort reconcile 用的模型条目:显式来源给定时取**该来源**的拷贝(effort 支持
- * per-(来源, 模型),改道后必须按落地拷贝算);隐式(null)取启用 rail 里第一份
- * **未停用**拷贝 —— 第一份 connected 拷贝可能正是被停用的那份,按它算档位会把
- * 停用拷贝的 effort 钉给启用替代来源(PR #744 review 第二十五轮)。
- */
 function findModel(
   agentKind: AgentKind,
   modelId: string,
@@ -562,18 +485,11 @@ function findModel(
   providerId?: string | null,
 ) {
   if (providers) {
-    // 显式来源由调用方(resolveProviderId)已经裁决过存在性/停用/chat 准入,这里
-    // 直接取该来源自己的拷贝,不重复校验。
     if (providerId) {
       const provider = providers.find((p) => p.id === providerId);
       const model = provider ? getModel(provider, modelId, agentKind) : undefined;
       if (model) return model;
     }
-    // 隐式(无显式来源):跳过被停用的拷贝(PR #744 review 第二十五轮)与非聊天
-    // 来源的同 id 条目(2026-07 review,fresh evidence)——同一 id 若在排序更靠前
-    // 的来源上是停用或非聊天(efforts 元数据可能完全不同),这里不挡的话
-    // resolveEffort 会拿着错的 efforts/defaultEffort 去校验,即便 resolveProviderId
-    // 已经把会话正确路由到了后面那个启用的聊天来源。
     for (const provider of connectedProvidersForAgent(providers, agentKind)) {
       const model = getModel(provider, modelId, agentKind);
       if (

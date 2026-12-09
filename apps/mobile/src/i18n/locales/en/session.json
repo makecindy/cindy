@@ -1,4 +1,18 @@
 {
+  "questions": {
+    "title": "Question navigation",
+    "current": "Current",
+    "loadEarlier": "Load earlier questions",
+    "loading": "Loading…",
+    "count_one": "{{count}} question",
+    "count_other": "{{count}} questions",
+    "attachments_one": "{{count}} attachment",
+    "attachments_other": "{{count}} attachments",
+    "all": "All",
+    "mine": "Mine",
+    "showAll": "Show all questions",
+    "onlyMine": "Show only my questions"
+  },
   "githubPrs": {
     "status": {
       "open": "Open",
@@ -359,6 +373,8 @@
     "createFailedNotice": "Session creation failed: {{message}}",
     "backToEdit": "Back to Edit",
     "retry": "Retry",
+    "changeModel": "Change Model",
+    "useProjectFolder": "Use Project Folder",
     "firstMessageNotSent": "The first message wasn't sent; its content has been restored to the input box.",
     "attachmentsNotCarriedBack": "{{count}} attachment(s) couldn't be brought back. Add them again.",
     "pendingAttachmentsNotCarriedBack": "Attachments still being selected or uploaded couldn't be brought back. Add them again.",
@@ -408,6 +424,7 @@
     "discardQueueEdit": "Discard queued message edit",
     "savingHint": "Saving changes; wait until it finishes.",
     "composerPlaceholder": "Type a remote message",
+    "holdToTalkPlaceholder": "Continue chatting, or hold to talk",
     "openSessionMenu": "Open session menu",
     "searchTitle": "Search this session",
     "searchPlaceholder": "Search messages in this session",
@@ -437,7 +454,9 @@
       "preparing": "Preparing…",
       "failed": "Switch failed",
       "usingPrevious": "This message uses {{actual}}; {{target}} is not ready."
-    }
+    },
+    "taskMoved": "This task now continues on {{name}}. This copy is read-only.",
+    "taskMoving": "Moving to {{name}}… It takes no new messages until the move ends."
   },
   "shareImage": {
     "title": "Share Conversation",
@@ -458,6 +477,7 @@
     "workspaceProject": "Project",
     "selectProject": "Select a project",
     "composerPlaceholder": "What should we work on today?",
+    "holdToTalkPlaceholder": "What should we work on today? Or hold to talk",
     "voiceSelectDeviceFirst": "Select a device before using voice input.",
     "creatingSession": "Creating session…",
     "slowSend": {
@@ -689,6 +709,7 @@
     "readableHistoryRecoveryDescription": "Keep your chat history and original session. Resend your last message in the new session.",
     "requestFormatError": "The app sent an invalid request, so this reply could not be completed.",
     "acpPluginUpdateInterrupted": "The engine plugin stopped for an update, interrupting this reply. You can continue in this task after it restarts.",
+    "companionModelRequired": "No buddy model is available on this buddy’s main computer. On that computer, choose an enabled model in Settings → Model Providers → Smart Routing → Buddy Models, then retry the original message.",
     "replyFailed": "Could not complete the reply",
     "usageLimitReached": "This model account has reached its usage limit",
     "showErrorDetails": "Error Details",
@@ -733,7 +754,9 @@
     "certificateError": "Certificate verification failed. Check that the base URL hostname matches the certificate, as well as the certificate chain and your organization’s CA trust configuration.",
     "networkUnreachable": "Network error: the service is temporarily unreachable.",
     "networkUnreachableRetry": "Network error: the service is temporarily unreachable. Tap Retry to try again.",
+    "upstreamServerError": "The model provider service returned an error (server_error). This reply did not complete.",
     "upstreamStatusError": "The model provider service returned an error (HTTP {{status}}). This reply did not complete.",
+    "upstreamServerErrorWithProvider": "{{provider}} returned an error (server_error). This reply did not complete.",
     "upstreamStatusErrorWithProvider": "{{provider}} returned an error (HTTP {{status}}). This reply did not complete.",
     "modelAccessDenied": "Your current model provider account does not have access to this model. Switch models or verify access with the provider.",
     "modelAccessDeniedWithProvider": "Your {{provider}} account does not have access to this model. Switch models or verify model access.",
@@ -770,6 +793,7 @@
     "taskAlreadyCreated": "This task already exists on the computer. Its saved messages will resume there."
   },
   "remoteError": {
+    "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "Choose a model with a known context window, or set this model’s window on the task computer and select it again. Then resend your message.",
     "REMOTE_AGENT_GROUP_FULL": "Every account or computer that can run this task has reached its concurrency limit. Wait for a running task to finish, or raise the limit in the provider settings.",
     "SUBSCRIPTION_ACCOUNTS_FULL": "Every account or computer that can run this task has reached its concurrency limit. Wait for a running task to finish, or raise the limit in the provider settings.",
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "This SSH task cannot switch Harness. Choose a model in its current Harness, or create a new SSH task with the Harness you need.",
@@ -1010,6 +1034,8 @@
     "restore": "Restore defaults"
   },
   "providerGroupRebalance": {
+    "pluginSwitchContinue": "Switch to {{label}} and continue",
+    "pluginSwitchUnavailable": "This computer is no longer available. Try again.",
     "title": "Continue on {{label}}?",
     "body": "To use every account’s quota evenly, send this message from {{label}} ({{quota}}). Context from this chat will carry over. Earlier messages may be condensed, and the full chat history will remain available.",
     "quota": "{{left}}% left",
@@ -1050,6 +1076,7 @@
   },
   "worktreeRestore": {
     "text": "This session's worktree “{{name}}” has been cleaned up (directory missing).",
+    "textAutoRestoreFailed": "Worktree “{{name}}” couldn't be restored automatically when your message was sent: {{message}}.",
     "textPendingSnapshot": "This session's worktree “{{name}}” has an unapplied change snapshot.",
     "restoreAction": "Restore worktree",
     "applySnapshotAction": "Apply changes",

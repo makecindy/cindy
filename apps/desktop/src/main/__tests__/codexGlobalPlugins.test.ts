@@ -20,7 +20,6 @@ async function makeTmpDir(): Promise<string> {
   return dir;
 }
 
-/** 造一个 marketplace 缓存目录: <cache>/<marketplace>/<plugin>/<version>/plugin.json */
 async function writePluginCache(
   cacheDir: string,
   marketplace: string,
@@ -911,7 +910,6 @@ describe('prepareCodexGlobalPluginsBridge', () => {
     ).toBe(true);
 
     const destText = await fs.readFile(paths.configFile, 'utf8');
-    // 新建的 config 不应以空行开头(与 codex 原生写出的格式一致)
     expect(destText.startsWith('\n')).toBe(false);
     const plugins = pluginsTableOf(destText);
     expect(plugins['superpowers@superpowers-dev']).toEqual({ enabled: true });
@@ -958,8 +956,6 @@ describe('prepareCodexGlobalPluginsBridge', () => {
     expect(plugins['superpowers@superpowers-dev']).toEqual({ enabled: false });
   });
 
-  // #11025 unit: sync must parse BOM-prefixed source/destination while retaining
-  // the exact destination bytes for compare-before-rename (old fixtures had no BOM).
   it.each(['', '\uFEFF'])('preserves existing isolated config content when appending (prefix=%j)', async prefix => {
     const { homeDir, codexHome, paths } = await setup();
     await writePluginCache(paths.sourceCacheDir, 'superpowers-dev', 'superpowers');
@@ -994,7 +990,6 @@ describe('prepareCodexGlobalPluginsBridge', () => {
 
     const entry = result.marketplaces.find((m) => m.name === 'openai-curated-remote');
     expect(entry?.status).toBe('conflict');
-    // conflict 是稳态,不应该刷 warning
     expect(result.warnings).toEqual([]);
     await expect(fs.readFile(path.join(realDir, 'keep.txt'), 'utf8')).resolves.toBe(
       'do not remove',
@@ -1055,7 +1050,6 @@ describe('prepareCodexGlobalPluginsBridge', () => {
         '[plugins."superpowers@superpowers-dev"]',
         'enabled = true',
         '',
-        // openai-bundled 的缓存不在 plugins/cache 下(bundled snapshot 随 home 自愈),不桥接
         '[plugins."sites@openai-bundled"]',
         'enabled = true',
         '',
@@ -1103,7 +1097,6 @@ describe('prepareCodexGlobalPluginsBridge', () => {
     const root = await makeTmpDir();
     const file = path.join(root, 'config.toml');
     await fs.writeFile(file, 'model = "a"\n', 'utf8');
-    // 快照(expectedText)是旧内容,但文件已被"并发写入者"改成新内容
     const snapshot = 'model = "a"\n';
     await fs.writeFile(file, 'model = "a"\n\n[projects.x]\ntrust_level = "trusted"\n', 'utf8');
 
@@ -1114,7 +1107,6 @@ describe('prepareCodexGlobalPluginsBridge', () => {
     );
 
     expect(applied).toBe(false);
-    // 并发写入者的内容原样保留,tmp 文件不残留
     await expect(fs.readFile(file, 'utf8')).resolves.toBe(
       'model = "a"\n\n[projects.x]\ntrust_level = "trusted"\n',
     );

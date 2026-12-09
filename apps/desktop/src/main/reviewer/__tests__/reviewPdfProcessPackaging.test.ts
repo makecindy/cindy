@@ -86,9 +86,6 @@ process.stdout.write(canvas.createCanvas(1, 1).toBuffer('image/png').subarray(1,
         {
           cwd: temp,
           encoding: 'utf8',
-          // This contract probes packaging and PNG encoding, neither of which
-          // needs the host's installed fonts. Keep native loading real while
-          // excluding machine-dependent system/user font enumeration.
           env: { ...process.env, DISABLE_SYSTEM_FONTS_LOAD: '1' },
           timeout: 15_000,
           killSignal: 'SIGKILL',
@@ -105,9 +102,6 @@ process.stdout.write(canvas.createCanvas(1, 1).toBuffer('image/png').subarray(1,
       console.info('[review-pdf-package] cleanup after ' + phase);
       await fs.promises.rm(temp, { recursive: true, force: true });
     }
-    // Keep real staging/loading and the existing IO budget, but yield while copying
-    // and probing: synchronous IO took 64s on Windows CI and can starve Vitest 3 RPC
-    // responses past their independent 60s deadline. execFile rejects nonzero exits.
   }, 120_000);
 
   it('maps every packaged Desktop target to its canvas binding', () => {

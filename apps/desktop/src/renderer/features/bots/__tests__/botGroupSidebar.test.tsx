@@ -15,8 +15,6 @@ vi.mock('@/hooks/useProviderOnboarding', () => ({
 vi.mock('@/components/onboarding/ConnectProviderCard', () => ({
   ConnectProviderCard: () => null,
 }));
-// The shared creation entry reads the owner for import; this sidebar test does
-// not mount the application authentication/provider runtime.
 vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => ({ dataOwnerId: 'owner' }),
 }));
@@ -51,12 +49,13 @@ vi.mock('@/contexts/dataOwnerGeneration', () => ({
   subscribeDataOwnerGeneration: () => () => {},
 }));
 
-vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => [] }));
+vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => [], useRemoteCindyIds: () => new Set() }));
 vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
   useDeviceLinkDeviceList: () => [],
 }));
 vi.mock('@/state/agentIslandActivity', () => ({
   useAgentIslandActivityMap: () => mocks.islandActivity,
+  useLocalTurnInboxPolicies: () => new Map(),
 }));
 vi.mock('react-router-dom', async importOriginal => ({
   ...await importOriginal<typeof import('react-router-dom')>(),
@@ -80,9 +79,10 @@ vi.mock('../botGroupStore', () => ({
   useBotGroupList: () => ({ groups: mocks.groups, loaded: true }),
   refreshBotGroups: mocks.refreshGroups,
 }));
-vi.mock('@/lib/makerChatStore', () => ({
-  makerChatStore: { ensureInitialMessages: vi.fn() },
-}));
+vi.mock('@/lib/makerChatStore', () => {
+  const running = new Map();
+  return { makerChatStore: { ensureInitialMessages: vi.fn(), getRunningSnapshot: () => running, subscribeAll: () => () => {} } };
+});
 vi.mock('../BotDeleteDialog', () => ({ BotDeleteDialog: () => null }));
 vi.mock('../BotGroupCreateDialog', () => ({
   BotGroupCreateDialog: () => <div role="dialog">create-group-dialog</div>,
@@ -189,8 +189,22 @@ afterEach(() => {
 });
 
 describe('TeammatesSection group chats', () => {
-  // #10822 / unit: exercise the real group row with an already-read server
-  // group and a retained hidden error. Earlier sidebar cases omit this overlap.
+  it('finds and restores a personally hidden group from the sidebar display menu', async () => {
+    const hiddenGroups = vi.fn()
+      .mockResolvedValueOnce({ ok: true, groups: [{ id: 'hidden-group', name: 'Hidden project', revision: 3 }] })
+      .mockResolvedValueOnce({ ok: true, groups: [] });
+    window.electronAPI.maker.chatServer.hiddenGroups = hiddenGroups;
+    await renderSidebar();
+    expect(screen.queryByText('Hidden project')).toBeNull();
+    expect(hiddenGroups).not.toHaveBeenCalled();
+    fireEvent.keyDown(screen.getByRole('button', { name: 'ccAgent.sidebar.viewStyle' }), { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.groupChat.lifecycle.hiddenGroups' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'bots.list.unhideNamed:{"name":"Hidden project"}' }));
+    await screen.findByText('bots.groupChat.lifecycle.hiddenGroupsEmpty');
+    expect(hiddenGroups.mock.calls).toEqual([[{ type: 'list' }], [{ type: 'restore', id: 'hidden-group', revision: 3 }]]);
+    expect(mocks.refreshGroups).toHaveBeenCalledOnce();
+  });
+
   it('uses the server group result after stopping while preserving new failures and decisions', async () => {
     mocks.profiles = [bot('mimi', '咪咪', [{ id: 'failed-step', kind: 'group', role: 'group', groupId: 'g1' }])];
     mocks.islandActivity = new Map([['failed-step', { sessionId: 'failed-step', phase: 'error' }]]);
@@ -202,7 +216,6 @@ describe('TeammatesSection group chats', () => {
     mocks.groups = [{ ...mocks.groups[0]!, teammateActivity: { phase: 'idle' } }];
     view.rerender(<TeammatesSection />);
     expect(status()).toBeUndefined();
-    // The original Session may already have disappeared; it is not needed to settle the group.
     mocks.profiles = [];
     view.rerender(<TeammatesSection />);
     expect(status()).toBeUndefined();
@@ -214,7 +227,6 @@ describe('TeammatesSection group chats', () => {
     expect(status()).toBe('awaiting');
   });
 
-  // 归档的群不在段内列出,经侧栏总搜索找回(见 teammateSearchResults.test.tsx)。
   it('leaves archived groups out of the section', async () => {
     mocks.groups = [group(), group({ id: 'saved', name: '已完成的旅行', archived: true })];
     const view = await renderSidebar();
@@ -316,7 +328,6 @@ describe('TeammatesSection group chats', () => {
     expect(mocks.refreshGroups).not.toHaveBeenCalled();
   });
 
-  // #13097 review / standard: the existing list test missed the collapsed subtree in icon view.
   it.each(['list', 'icons'] as const)('shows an archive error and restores the group focus in %s view', async mode => {
     writeTeammatesViewMode('owner', mode);
     try {
@@ -465,8 +476,6 @@ describe('TeammatesSection group chats', () => {
     expect(order()).toEqual(['小满', '周末出游', '咪咪']);
   });
 
-  // #10535 · unit: render the real sidebar and check the visible row order.
-  // The single-pin case above cannot expose reordering between two pins.
   it.each([
     { case: 'most recent pin', mimiPin: 1, xiaomanPin: 2, first: '小满', second: '咪咪' },
     { case: 'teammate ID on a tie', mimiPin: 2, xiaomanPin: 2, first: '咪咪', second: '小满' },
@@ -506,7 +515,6 @@ describe('TeammatesSection group chats', () => {
     expect(screen.queryByTestId('bot-group-running')).toBeNull();
     expect(screen.getByText('bots.groupChat.sidebar.preview:{"name":"咪咪","text":"周六去莫干山"}')).toBeTruthy();
     expect(screen.queryByText('generation:lane-mimi')).toBeNull();
-    // The teammate row keeps its private-chat preview.
     expect(screen.getByText('咪咪 private preview')).toBeTruthy();
   });
 
@@ -532,7 +540,6 @@ describe('TeammatesSection group chats', () => {
     expect(screen.getByText('bots.groupChat.sidebar.planStepDone:{"name":"咪咪"}')).toBeTruthy();
     expect(screen.getByText('bots.groupChat.sidebar.planStepFailed:{"name":"小满"}')).toBeTruthy();
     expect(screen.getByText('bots.groupChat.sidebar.planWaitingAnonymous')).toBeTruthy();
-    // The latest message only comes back once no plan needs the user.
     expect(screen.queryByText(/sidebar\.preview:/)).toBeNull();
     expect(screen.queryByTestId('bot-group-running')).toBeNull();
   });
@@ -614,8 +621,6 @@ it.each([[false, 'bots.groupChat.sidebar.sharedReply:{"name":"Alice"}'], [true, 
     expect(screen.queryByText(/冒充|卡片文字/)).toBeNull();
   });
 
-// #8047: list summaries carry the execution snapshot, even before a lane starts;
-// the sidebar keeps showing the latest message instead of queued/running status.
 it.each(['reply', 'step'] as const)('keeps showing the latest message when a %s is queued in the group', async activity => {
   mocks.groups = [group({ speakingBotIds: ['mimi'],
     ...(activity === 'step' ? { openPlan: openPlan({ status: 'running', currentStepStatus: 'running' }) } : {}),
@@ -648,7 +653,6 @@ it.each([false, true])('keeps showing the latest message and real message timest
 
 describe('icon strip mentions', () => {
   const mentionLabel = 'bots.groupChat.server.thread.hintMentioned';
-  // Icon/list is independent of collapse; preserve the existing status/overflow coverage.
   const switchView = () => {
     const wasIcons = readTeammatesViewMode('owner') === 'icons';
     fireEvent.keyDown(screen.getByRole('button', { name: 'ccAgent.sidebar.viewStyle' }), { key: 'Enter' });
@@ -664,13 +668,11 @@ describe('icon strip mentions', () => {
     mocks.islandActivity = new Map([['lane-mimi', { sessionId: 'lane-mimi', phase: 'running' }]]);
     await renderSidebar();
     switchView();
-    // Executing inside a group never replaces unread with an orange running point.
     const marked = screen.getByRole('button', { name: new RegExp(`^周末出游 · bots\\.avatarStatus\\.(done|unread) · ${mentionLabel}$`) });
     expect(marked.querySelectorAll('[data-teammate-status]')).toHaveLength(1);
     const point = marked.querySelector<HTMLElement>('[data-teammate-mention]');
     expect(point?.getAttribute('data-teammate-status')).not.toBe('running');
     expect((point?.firstElementChild as HTMLElement)?.style.backgroundColor).toBe('var(--bot-unread-bg)');
-    // Ordinary group unread uses blue in icon mode.
     const plain = screen.getByRole('button', { name: /^读书会 · / });
     expect(plain.getAttribute('aria-label')).not.toContain(mentionLabel);
     expect(plain.querySelector<HTMLElement>('[data-teammate-status] > span')?.style.backgroundColor).toBe('var(--bot-unread-bg)');
@@ -788,7 +790,6 @@ describe('icon strip mentions', () => {
 
   it('carries a hidden group mention onto the +N overflow entry', async () => {
     const original = globalThis.ResizeObserver;
-    // One slot: every chat folds into +N.
     globalThis.ResizeObserver = class {
       constructor(private readonly callback: ResizeObserverCallback) {}
       observe() { this.callback([{ contentRect: { width: 48 } } as ResizeObserverEntry], this as unknown as ResizeObserver); }
@@ -801,7 +802,6 @@ describe('icon strip mentions', () => {
       switchView();
       const more = screen.getByRole('button', { name: `bots.list.sectionExpand · +3 · ${mentionLabel}` });
       expect(more.querySelector('[data-teammate-mention]')).not.toBeNull();
-      // Mouse users read the same words as the accessible name.
       fireEvent.pointerEnter(more);
       fireEvent.pointerMove(more, { pointerType: 'mouse' });
       expect(await screen.findByRole('tooltip', { name: `bots.list.sectionExpand · +3 · ${mentionLabel}` })).toBeTruthy();
@@ -812,9 +812,6 @@ describe('icon strip mentions', () => {
 });
 
 
-// Rule: bot-group-chat.md「群里显示什么」第 2 条 (2026-12-01). The host never sends a topic reply as the
-// row's message any more, so the old 「话题回复」 label is gone; a task card names its teammate and title,
-// never the progress line the teammate wrote.
 describe('group row line', () => {
   const preview = (name: string, text: string) => `bots.groupChat.sidebar.preview:${JSON.stringify({ name, text })}`;
   it('quotes a task card as its speaker and 「[任务] 标题」, inside the one row button', async () => {
@@ -838,8 +835,6 @@ describe('group row line', () => {
   });
 });
 
-// Unit: in multi-user server groups, neither list view nor icon strip may show "working" when
-// a peer or this account's own companion is active.
 describe('server group own-agent working status', () => {
   const members = [
     { botId: 'cindy', actorKind: 'bot' as const, assistant: true, isOwned: false, name: 'Cindy', avatar: '', avatarColor: 'violet', status: 'active' as const },
@@ -929,9 +924,6 @@ describe('server group own-agent working status', () => {
   });
 });
 
-// Unit: groups share the teammate sidebar's pin/unpin lifecycle in both list and icon
-// modes, stay ordered by pin timestamp alongside pinned bots, sync via storage events,
-// and clear their pin when archived.
 describe('group pinning and unpinning', () => {
   beforeEach(() => window.localStorage.clear());
   afterEach(() => window.localStorage.clear());
@@ -960,7 +952,6 @@ describe('group pinning and unpinning', () => {
     expect(visibleOrder(view.container, names)).toEqual(['小满', '咪咪', '读书会', '周末出游']);
     expect(view.container.querySelector('[data-bot-group-id="g1"] [aria-label="bots.list.pinned"]')).toBeNull();
 
-    // Pin the oldest group: it jumps above the earlier-pinned bot and shows the pin icon.
     fireEvent.contextMenu(screen.getByRole('button', { name: '周末出游' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.list.pin' }));
 
@@ -968,7 +959,6 @@ describe('group pinning and unpinning', () => {
     expect(view.container.querySelector('[data-bot-group-id="g1"] [aria-label="bots.list.pinned"]')).not.toBeNull();
     expect(readPinnedBotGroups('owner').g1).toBeGreaterThan(100);
 
-    // New activity on the earlier-pinned bot does not displace the more recently pinned group.
     mocks.profiles = [
       { ...bot('mimi', '咪咪'), lastMessageAt: 500 },
       { ...bot('xiaoman', '小满'), pinnedAt: 100, lastMessageAt: 999 },
@@ -976,13 +966,11 @@ describe('group pinning and unpinning', () => {
     view.rerender(<TeammatesSection />);
     expect(visibleOrder(view.container, names)).toEqual(['周末出游', '小满', '咪咪', '读书会']);
 
-    // Remount restores persisted group pin.
     view.unmount();
     const remounted = await renderSidebar();
     expect(visibleOrder(remounted.container, names)).toEqual(['周末出游', '小满', '咪咪', '读书会']);
     expect(remounted.container.querySelector('[data-bot-group-id="g1"] [aria-label="bots.list.pinned"]')).not.toBeNull();
 
-    // Unpin restores natural activity order and removes the pin indicator.
     fireEvent.contextMenu(screen.getByRole('button', { name: '周末出游' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.list.unpin' }));
 
@@ -1006,7 +994,6 @@ describe('group pinning and unpinning', () => {
     fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.list.pin' }));
     expect(stripOrder()).toEqual(['周末出游', '咪咪']);
 
-    // Another window unpins the group and fires a storage event.
     act(() => {
       writePinnedBotGroups('owner', {});
       window.dispatchEvent(new StorageEvent('storage', { key: 'sidebar.pinnedBotGroups.v1.owner.owner' }));

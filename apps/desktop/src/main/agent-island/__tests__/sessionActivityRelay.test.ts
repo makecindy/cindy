@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentIslandSessionActivity } from '../../../shared/agentIsland.js';
-import { SessionActivityRelay } from '../sessionActivityRelay.js';
+import { isOrcaWorkerActivityPayload, SessionActivityRelay } from '../sessionActivityRelay.js';
 
 function activity(
   sessionId: string,
@@ -25,8 +25,6 @@ function activity(
 }
 
 describe('SessionActivityRelay', () => {
-  // Unit: scoped replay must repair missing terminal history without clearing
-  // a live turn or exposing another task. Existing replay tests cover lists only.
   it.each([
     { phase: 'running' as const, attention: false },
     { phase: 'needs-interaction' as const, attention: true },
@@ -53,6 +51,42 @@ describe('SessionActivityRelay', () => {
     vi.useRealTimers();
   });
 
+  it('sends only Worker phase changes and ignores progress, unread receipts and terminal errors', () => {
+    const emit = vi.fn();
+    const relay = new SessionActivityRelay(emit, { isOrcaWorker: id => id === 'worker' });
+    const worker = activity('worker', 'Starting', { attention: true, completionToken: 'turn' });
+    relay.publish([worker]);
+    vi.advanceTimersByTime(2_000);
+    relay.publish([{ ...worker, compactDetail: 'New progress' }]);
+    vi.advanceTimersByTime(2_000);
+    relay.publish([{ ...worker, phase: 'needs-interaction', interactionKind: 'permission' }]);
+    relay.publish([{ ...worker, phase: 'error' }]);
+    relay.ensureSessionTerminalClear('worker');
+    relay.publish([{ ...worker, phase: 'error', compactDetail: 'Late error details' }]);
+    expect(emit.mock.calls.map(([payload]) => payload)).toEqual([
+      { sessionId: 'worker', phase: 'running', compactDetail: '', attention: false },
+      { sessionId: 'worker', phase: 'needs-interaction', interactionKind: 'permission', compactDetail: '', attention: false },
+      { sessionId: 'worker', phase: 'completed', compactDetail: '', attention: false },
+    ]);
+    expect(emit.mock.calls.every(([payload]) => isOrcaWorkerActivityPayload(payload))).toBe(true);
+    relay.dispose();
+  });
+
+  it('keeps ordinary terminal replay history even after many Worker turns', () => {
+    const relay = new SessionActivityRelay(vi.fn(), { isOrcaWorker: id => id.startsWith('worker-') });
+    relay.publish([activity('ordinary', 'Running')]);
+    relay.publish([]);
+    for (let i = 0; i < 201; i++) {
+      relay.publish([activity(`worker-${i}`, 'Running')]);
+      relay.publish([]);
+    }
+    const replay = vi.fn();
+    relay.replay([], replay);
+    expect(replay).toHaveBeenCalledWith({ sessionId: 'ordinary', phase: 'completed', compactDetail: '', attention: false });
+    expect(replay).toHaveBeenCalledTimes(201);
+    relay.dispose();
+  });
+
   it('keeps a silent completion through replay', () => {
     const emit = vi.fn();
     const relay = new SessionActivityRelay(emit);
@@ -72,7 +106,6 @@ describe('SessionActivityRelay', () => {
     relay.publish([activity('s1', 'Thinking')]);
     expect(emit).toHaveBeenCalledTimes(1);
 
-    // 刚发过 running(仍在 1.5s 窗口内)→ 完成未读必须立即透传,不得排队等 timer
     relay.publish([activity('s1', 'run tests', { phase: 'completed', attention: true })]);
     expect(emit).toHaveBeenCalledTimes(2);
     expect(emit).toHaveBeenLastCalledWith(expect.objectContaining({
@@ -86,7 +119,6 @@ describe('SessionActivityRelay', () => {
     const emit = vi.fn();
     const relay = new SessionActivityRelay(emit, { minIntervalMs: 0 });
 
-    // 完成但未读:必须透传(手机端右侧完成绿点靠 phase+attention 点亮)
     relay.publish([activity('s1', 'run tests', { phase: 'completed', attention: true })]);
     expect(emit).toHaveBeenLastCalledWith(expect.objectContaining({
       sessionId: 's1',
@@ -94,7 +126,6 @@ describe('SessionActivityRelay', () => {
       attention: true,
     }));
 
-    // 已读(attention 翻 false)→ 不再可发布 → 收尾清除包
     emit.mockClear();
     relay.publish([activity('s1', 'run tests', { phase: 'completed', attention: false })]);
     expect(emit).toHaveBeenCalledWith(expect.objectContaining({
@@ -183,7 +214,6 @@ describe('SessionActivityRelay', () => {
     relay.publish([activity('s1', 'Thinking')]);
     emit.mockClear();
 
-    // 定向 replay:快照只进 scoped sink(刚订阅的控制端),默认广播通道零流量
     relay.replay([activity('s1', 'Thinking')], scopedEmit);
     expect(scopedEmit).toHaveBeenCalledTimes(1);
     expect(scopedEmit).toHaveBeenCalledWith(expect.objectContaining({
@@ -192,7 +222,6 @@ describe('SessionActivityRelay', () => {
     }));
     expect(emit).not.toHaveBeenCalled();
 
-    // replay 不改变节流状态:窗口内的后续 publish 仍按原节奏走默认通道
     relay.publish([activity('s1', 'Editing README')]);
     expect(emit).not.toHaveBeenCalled();
     vi.advanceTimersByTime(1_500);
@@ -242,8 +271,6 @@ describe('SessionActivityRelay', () => {
     const emit = vi.fn();
     const relay = new SessionActivityRelay(emit, { minIntervalMs: 1_500 });
 
-    // 桌面重启 / 收尾包推送丢失后 entries 为空:已读回执仍必须发出收尾包,
-    // 否则远端列表行挂着的 attention=true 旧条目永远无法收敛。
     relay.ensureSessionTerminalClear('s1');
 
     expect(emit).toHaveBeenCalledTimes(1);
@@ -254,7 +281,6 @@ describe('SessionActivityRelay', () => {
       attention: false,
     });
 
-    // 收尾包同时记入 terminal replay:发送当下推送丢失,重连 replay 也能补上。
     emit.mockClear();
     relay.replay([]);
     expect(emit).toHaveBeenCalledTimes(1);
@@ -268,8 +294,6 @@ describe('SessionActivityRelay', () => {
     const emit = vi.fn();
     const relay = new SessionActivityRelay(emit, { minIntervalMs: 1_500 });
 
-    // entry 存在(此处是 live running 帧)说明与远端有活跃同步流:ensure 不得
-    // 插手 —— 发收尾包会把远端的 running / needs-interaction 指示误清成"已完成"。
     relay.publish([activity('s1', 'Thinking')]);
     emit.mockClear();
 
@@ -277,7 +301,6 @@ describe('SessionActivityRelay', () => {
 
     expect(emit).not.toHaveBeenCalled();
 
-    // entry 保留:正常 publish 路径继续收敛(会话消失 → clear 收尾包)。
     relay.publish([]);
     expect(emit).toHaveBeenCalledTimes(1);
     expect(emit).toHaveBeenCalledWith(expect.objectContaining({
@@ -291,8 +314,6 @@ describe('SessionActivityRelay', () => {
     const emit = vi.fn();
     const relay = new SessionActivityRelay(emit, { minIntervalMs: 1_500 });
 
-    // 异步 not-found 回执可能在查询窗口内碰上新一轮 completed。ensure 若因
-    // 「entries 是终态」就 clear,会把新绿点误清。未读由独立账本 + publish 收敛。
     relay.publish([activity('s1', 'run tests', { phase: 'completed', attention: true })]);
     emit.mockClear();
 

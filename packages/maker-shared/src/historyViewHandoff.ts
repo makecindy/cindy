@@ -1,13 +1,11 @@
 import { historyViewLeaves, historyWorkSummaries, historyCacheReceiptFollows, isHistoryCacheReceipt, type HistoryMessageSource } from './historyView.js';
 import type { HistoryViewSnapshot } from './historyViewController.js';
 
-/** Live content may be newer, but its provisional timestamp must not replace known history order. */
 export function liveContentWithHistoryOrder<T extends HistoryMessageSource>(live: T, history: T): T {
   if (live.createdAt === history.createdAt && live.rowid === history.rowid) return live;
   return { ...live, createdAt: history.createdAt, rowid: history.rowid };
 }
 
-/** Latest moment the snapshot covers: its newest row or the end of its newest work run. */
 export function historyViewEndMs<T extends HistoryMessageSource>(snapshot: Pick<HistoryViewSnapshot<T>, 'items'>): number {
   let endMs = 0;
   for (const item of historyViewLeaves(snapshot.items)) {
@@ -29,7 +27,6 @@ function bodyText(content: unknown): string | null {
   return typeof text === 'string' ? text : null;
 }
 
-/** True when a saved body is a strictly shorter start of the live body. */
 function savedBodyIsPrefixOf(saved: unknown, live: unknown): boolean {
   const savedText = bodyText(saved);
   const liveText = bodyText(live);
@@ -37,17 +34,8 @@ function savedBodyIsPrefixOf(saved: unknown, live: unknown): boolean {
     && savedText.length < liveText.length && liveText.startsWith(savedText);
 }
 
-/** View-local identities only; message bodies remain in the existing raw store.
- * A finalized live row stays visible until history takes over. Removing it from
- * the raw store (delete/rewind/clear) cancels the handoff rather than reviving it.
- *
- * A stale snapshot (restored from disk, or kept while the view was away) may end
- * before user/assistant rows the raw store already received. Those rows form the
- * `tail` and are shown after the snapshot until the next page read covers them.
- */
 export class HistoryViewHandoff<T extends HistoryMessageSource> {
   private readonly pending = new Set<string>();
-  // Shown below a stale snapshot. A later page read before such a row existed must not hide it.
   private readonly tail = new Set<string>();
   private ready = false;
 
@@ -59,12 +47,7 @@ export class HistoryViewHandoff<T extends HistoryMessageSource> {
     const available = historyViewLeaves(snapshot.items).flatMap((item) => item.type === 'messages' ? item.messages : []);
     for (const detail of snapshot.details.values()) available.push(...detail.messages);
     const history = new Map(available.map(row => [row.clientId, row]));
-    // IDs and createdAt do not change when a saved body is updated. A push
-    // received after this page's read began must remain visible even if that
-    // older page arrives later. Fresh reads also retire receipts from an earlier run.
     const receivedAfterRead = (row: T) => historyCacheReceiptFollows(row.cacheReceipt, snapshot.readReceipt, snapshot.stale);
-    // Only a complete, authoritative empty read can prove an absent body was
-    // removed. Apply the same receipt evidence before either handoff is merged.
     const cleared = snapshot.ready && !snapshot.stale && !snapshot.hasMore && snapshot.items.length === 0;
     const supersededByEmptyRead = (row: T) => cleared
       && isHistoryCacheReceipt(row.cacheReceipt) && isHistoryCacheReceipt(snapshot.readReceipt)
@@ -77,8 +60,6 @@ export class HistoryViewHandoff<T extends HistoryMessageSource> {
       else if (this.streaming(row)) this.pending.add(row.clientId);
       else {
         const saved = history.get(row.clientId);
-        // The Host may save a reply before its final text drains and complete the
-        // same row later. A read between those writes is not a takeover.
         if (saved && !this.streaming(saved) && !savedBodyIsPrefixOf(saved.content, row.content)) {
           this.pending.delete(row.clientId);
         }
@@ -108,8 +89,6 @@ export class HistoryViewHandoff<T extends HistoryMessageSource> {
         }
         continue;
       }
-      // Once receipt order is available, wall-clock fallback must not revive an
-      // already superseded body when this fresh view becomes stale on blur.
       if (receivedAfterRead(row) || (!isHistoryCacheReceipt(row.cacheReceipt)
         && snapshot.stale && Date.parse(row.createdAt) > endMs)) this.tail.add(row.clientId);
       if (this.tail.has(row.clientId)) history.set(row.clientId, row);

@@ -28,6 +28,8 @@
     "contentSummary": "{{matches}} Treffer · {{files}} Dateien",
     "contentSummaryTruncated": " · Am Limit abgeschnitten",
     "indexing": "Dateiindex wird erstellt…",
+    "partialNameSearch": "Nur die ersten {{n}} Dateien wurden durchsucht.",
+    "noPartialNameMatch": "Keine passenden Dateinamen in den ersten {{n}} durchsuchten Dateien.",
     "noNameMatch": "Keine passenden Dateinamen.",
     "nameSearchPrompt": "Gib einen Suchbegriff ein, um nach Dateinamen zu suchen.",
     "nameResultSummary": "{{n}} Ergebnisse · nach Name gefunden",

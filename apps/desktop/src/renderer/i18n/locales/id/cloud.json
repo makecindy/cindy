@@ -90,12 +90,6 @@
     "authTrial": "Hanya demo interaktif. Tidak ada situs pihak ketiga yang dibuka atau akun nyata yang terhubung.",
     "authConnected": "Terhubung",
     "authDisconnected": "Belum terhubung",
-    "cliDetect": {
-      "groupLabel": "CLI di Cindy cloud",
-      "action": "Gunakan akunnya",
-      "hintLoggedIn": "{{cli}} sudah masuk di Cindy cloud. Kamu bisa terhubung dengan akun itu",
-      "hintInstalled": "{{cli}} terpasang di Cindy cloud"
-    },
     "mcpCredentials": "Autentikasi",
     "mcpCredentialsAfterSave": "Setelah disimpan, tambahkan kredensial di Autentikasi.",
     "mcpClearCredentialsBeforeUrl": "Hapus token dan header tersimpan sebelum mengubah URL.",

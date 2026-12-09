@@ -1,11 +1,7 @@
-/** A DOM text consumer can request complete text from each current logical
- * window. This only changes mounting; it never fetches or extends history. */
 const leases = new Set<symbol>();
 const listeners = new Set<() => void>();
 export const PAGE_TEXT_NAVIGATION_EVENT = 'cindy-page-text-navigation';
 
-/** Give an owning scroll coordinator first refusal before generic DOM scrolling.
- * A handled request must preserve the text target and its pagination boundary. */
 export function requestPageTextNavigation(range: Range): boolean {
   const element = range.startContainer.parentElement;
   if (!element) return false;

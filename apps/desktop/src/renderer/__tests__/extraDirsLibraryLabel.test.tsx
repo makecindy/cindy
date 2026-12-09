@@ -43,12 +43,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-/**
- * #5929: real AtMentionPanel + locale resources, without mocking translation or Tip.
- * Existing quota/path tests cannot observe localized rows or mounted language changes;
- * the menu highlight tests replace useTranslation. Unit/jsdom is needed for this DOM
- * behavior; the minimum failure is one library slot rendered in English.
- */
 describe('library reference directory labels', () => {
   it.each([false, true])('updates row and tooltip language with embedded=%s', async (embedded) => {
     const i18n = createInstance();
@@ -60,7 +54,6 @@ describe('library reference directory labels', () => {
       interpolation: { escapeValue: false },
     });
     const onRemove = vi.fn();
-    // Logical fixture paths: exercise both the system-slot marker and Windows basename.
     const ordinaryDir = 'D:\\reference\\reports\\';
     render(
       <I18nextProvider i18n={i18n}>
@@ -84,7 +77,6 @@ describe('library reference directory labels', () => {
         await i18n.changeLanguage(locale);
       });
       const label = screen.getByText(expected, { selector: 'span' });
-      // Inspect each locale itself, so English fallback cannot hide a missing resource.
       expect(i18n.getResource(locale, 'common', 'extraDirs.libraryReadOnlyLabel')).toBe(expected);
       const row = label.closest<HTMLElement>('[data-menu-row]')!;
       expect(within(row).queryByRole('button')).toBeNull();

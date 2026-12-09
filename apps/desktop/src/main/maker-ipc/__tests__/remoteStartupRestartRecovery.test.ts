@@ -9,18 +9,6 @@ import {
   remoteStartupRestartBackoffMs,
 } from '../remoteStartupRestartRecovery.js';
 
-// Unit integration (engineering-conventions §3.2): drives the real shared
-// `AgentInputCoordinator` queue-head startup recovery lease (Contract 1) plus
-// pure backoff helpers. Verifies:
-// - 5 silent retries without notice & 6 with `providerRestarting: true` + instant wakeup;
-// - terminal errors & non-replayable `allocate` / post-allocate failures fail fast;
-// - local/SSH sessions skip startup takeover;
-// - fixed 3-minute deadline enforced across slow probes, 1h sleep wake, boundary clamp, and slow `isEligible`;
-// - parent remaining deadline propagated to `createOpts` on retry;
-// - Stop / remove / reorder / dispatch success / dispose cleanly end lease & unsubscribe listeners;
-// - stale async `isEligible` cannot delete or corrupt a newer generation's lease.
-// Tier: unit with fake timers and synthetic `sendToAgent` outcomes (no network, DB, or model).
-
 interface HarnessOptions {
   remoteAgentDeviceId?: string | null;
   restarting?: () => boolean;
@@ -162,7 +150,6 @@ describe('remoteStartupRestartRecovery (coordinator-owned queue-head lease)', ()
     expect(firstProj.error).toBeNull();
     expect(wakeCb).toBeTypeOf('function');
 
-    // Wake immediately via peer recovery before the 5s timer fires.
     wakeCb!();
     await vi.advanceTimersByTimeAsync(0);
     expect(calls).toBe(2);
@@ -170,7 +157,6 @@ describe('remoteStartupRestartRecovery (coordinator-owned queue-head lease)', ()
     expect(observedRemaining[1]!).toBeLessThanOrEqual(REMOTE_STARTUP_WINDOW_MS);
     expect(coordinator.getProjection('sess-1').autoResumePending).toMatchObject({ attempt: 2, maxAttempts: 5 });
 
-    // Exhaust remaining attempts (3, 4, 5 -> 6th failure surfaces error).
     for (let next = 3; next <= REMOTE_STARTUP_DEFAULT_MAX_ATTEMPTS + 1; next += 1) {
       await vi.advanceTimersByTimeAsync(5_000);
       expect(calls).toBe(next);
@@ -212,7 +198,6 @@ describe('remoteStartupRestartRecovery (coordinator-owned queue-head lease)', ()
         providerRestarting: true,
       });
     }
-    // 7th failure exceeds 6 attempts -> surfaces error.
     await vi.advanceTimersByTimeAsync(1_000);
     expect(calls).toBe(REMOTE_STARTUP_RESTARTING_MAX_ATTEMPTS + 1);
     expect(coordinator.getProjection('sess-r').autoResumePending).toBeUndefined();
@@ -292,7 +277,6 @@ describe('remoteStartupRestartRecovery (coordinator-owned queue-head lease)', ()
       delayMs: () => 500,
       sendToAgent: async () => {
         calls += 1;
-        // Simulate a slow startup probe taking 4 minutes (> 3m deadline) on the 2nd attempt.
         if (calls === 2) clock += 240_000;
         return createHostSendFailure('LAZY_CREATE_FAILED', '[SHARED_TASK_RECOVERY_timeout] [SHARED_TASK_STAGE_owner]', {
           remoteAgentDeviceId: 'share:s1',
@@ -307,7 +291,6 @@ describe('remoteStartupRestartRecovery (coordinator-owned queue-head lease)', ()
     clock += 500;
     await vi.advanceTimersByTimeAsync(500);
     expect(calls).toBe(2);
-    // 2nd failure landed past the fixed 3-minute deadline -> must give up, NOT reset to attempt 1.
     expect(coordinator.getProjection('sess-slow').autoResumePending).toBeUndefined();
     expect(coordinator.getProjection('sess-slow').error).toContain('SHARED_TASK_RECOVERY_timeout');
     coordinator.disposeRemoteStartupRecoveries();
@@ -316,7 +299,6 @@ describe('remoteStartupRestartRecovery (coordinator-owned queue-head lease)', ()
   it('abandons without retrying when 1h sleep, boundary clamp, or slow isEligible crosses the 3-minute deadline', async () => {
     vi.useFakeTimers();
 
-    // Case A: laptop sleeps for 1h before timer callback fires -> abandon immediately without calling isEligible/send.
     let clockA = 0;
     let timerCbA: (() => void) | null = null;
     const isEligibleA = vi.fn(async () => true);
@@ -347,7 +329,6 @@ describe('remoteStartupRestartRecovery (coordinator-owned queue-head lease)', ()
     expect(coordA.getProjection('sess-sleep').autoResumePending).toBeUndefined();
     expect(coordA.getProjection('sess-sleep').error).toContain('[TIMEOUT] sleep');
 
-    // Case B: failure 1s before 3m deadline with 5s backoff clamps timer to 1s and abandons cleanly.
     let clockB = 0;
     let callsB = 0;
     const { coordinator: coordB } = createHarness({
@@ -373,7 +354,6 @@ describe('remoteStartupRestartRecovery (coordinator-owned queue-head lease)', ()
     expect(coordB.getProjection('sess-boundary').autoResumePending).toBeUndefined();
     expect(coordB.getProjection('sess-boundary').error).toContain('[TIMEOUT] boundary');
 
-    // Case C: `isEligible()` starts before deadline but settles after 3m deadline -> abandon, no retry.
     let clockC = 0;
     let resolveEligibleC: ((ok: boolean) => void) | null = null;
     let callsC = 0;
@@ -432,14 +412,12 @@ describe('remoteStartupRestartRecovery (coordinator-owned queue-head lease)', ()
       },
     });
 
-    // Generation 1 fails and fires timer -> enters async `isEligible`.
     coordinator.enqueue('sess-gen', remoteItem('c-gen1', 'share:s1'));
     await vi.advanceTimersByTimeAsync(0);
     await vi.advanceTimersByTimeAsync(500);
     expect(eligibleResolvers).toHaveLength(1);
     expect(eligibleSignals[0]!.aborted).toBe(false);
 
-    // User stops and enqueues a fresh message (Generation 2) while Gen 1 `isEligible` is still in flight.
     coordinator.stop('sess-gen');
     expect(eligibleSignals[0]!.aborted).toBe(true);
     expect(unsubs[0]).toHaveBeenCalledOnce();
@@ -451,13 +429,11 @@ describe('remoteStartupRestartRecovery (coordinator-owned queue-head lease)', ()
     expect(unsubs).toHaveLength(2);
     expect(unsubs[1]).not.toHaveBeenCalled();
 
-    // Stale Gen 1 `isEligible` resolves (false or true): MUST NOT cancel Gen 2 or unsubscribe Gen 2's listener!
     eligibleResolvers[0]!(false);
     await vi.advanceTimersByTimeAsync(0);
     expect(coordinator.getProjection('sess-gen').autoResumePending).toMatchObject({ attempt: 1 });
     expect(unsubs[1]).not.toHaveBeenCalled();
 
-    // Gen 2 still wakes and retries normally.
     await vi.advanceTimersByTimeAsync(500);
     expect(eligibleResolvers).toHaveLength(2);
     eligibleResolvers[1]!(true);
@@ -491,7 +467,6 @@ describe('remoteStartupRestartRecovery (coordinator-owned queue-head lease)', ()
       },
     });
 
-    // 1) Head removal cancels lease & listener immediately.
     coordinator.enqueue('sess-clean', remoteItem('c-rem', 'share:s1'));
     await vi.advanceTimersByTimeAsync(0);
     expect(coordinator.getProjection('sess-clean').autoResumePending).toMatchObject({ attempt: 1 });
@@ -499,7 +474,6 @@ describe('remoteStartupRestartRecovery (coordinator-owned queue-head lease)', ()
     expect(unsubs[0]).toHaveBeenCalledOnce();
     expect(coordinator.getProjection('sess-clean').autoResumePending).toBeUndefined();
 
-    // 2) Reordering a queued item ahead of the retrying head cancels the old head's lease immediately.
     running = true;
     coordinator.enqueue('sess-move', remoteItem('c-head', 'share:s1'));
     coordinator.enqueue('sess-move', remoteItem('c-second', 'share:s1'));
@@ -517,7 +491,6 @@ describe('remoteStartupRestartRecovery (coordinator-owned queue-head lease)', ()
     expect(coordinator.getProjection('sess-move').pendingQueue.map((item) => item.clientId)).toEqual(['c-head']);
     coordinator.clearSession('sess-move');
 
-    // 3) Dispatch acceptance on retry cancels lease cleanly.
     shouldSucceed = false;
     coordinator.enqueue('sess-ok', remoteItem('c-ok', 'share:s1'));
     await vi.advanceTimersByTimeAsync(0);
@@ -531,9 +504,6 @@ describe('remoteStartupRestartRecovery (coordinator-owned queue-head lease)', ()
     coordinator.disposeRemoteStartupRecoveries();
   });
 
-  // Regression (Carbon P1-2): `autoResumeAttemptToken` must be disjoint (negative), per-session
-  // `sessionTotal` must not bleed across sessions, and token + lease must clear on dispatch
-  // acceptance, thrown `sendToAgent` errors, and `screenUserMessage` blocks.
   it('clears autoResumeAttemptToken and lease on dispatch acceptance, catch, and screening block without bleeding sessionTotal', async () => {
     vi.useFakeTimers();
     let mode: 'fail' | 'dispatch' | 'throw' | 'block' = 'fail';
@@ -548,7 +518,6 @@ describe('remoteStartupRestartRecovery (coordinator-owned queue-head lease)', ()
       },
     });
 
-    // Session 1 enters recovery -> negative token, sessionTotal = 1.
     coordinator.enqueue('sess-tok-1', remoteItem('c-tok-1', 'share:s1'));
     await vi.advanceTimersByTimeAsync(0);
     const token1 = coordinator.getAutoResumeAttemptToken('sess-tok-1');
@@ -556,24 +525,20 @@ describe('remoteStartupRestartRecovery (coordinator-owned queue-head lease)', ()
     expect(token1!).toBeLessThan(0);
     expect(coordinator.getProjection('sess-tok-1').autoResumePending).toMatchObject({ attempt: 1, sessionTotal: 1 });
 
-    // Dispatch succeeds on retry -> token MUST clear to null (never leaked).
     mode = 'dispatch';
     await vi.advanceTimersByTimeAsync(1_000);
     expect(coordinator.getAutoResumeAttemptToken('sess-tok-1')).toBeNull();
     expect(coordinator.getProjection('sess-tok-1').autoResumePending).toBeUndefined();
 
-    // Session 2 starts fresh -> sessionTotal MUST be 1 (not 2 from Session 1).
     mode = 'fail';
     coordinator.enqueue('sess-tok-2', remoteItem('c-tok-2', 'share:s1'));
     await vi.advanceTimersByTimeAsync(0);
     expect(coordinator.getProjection('sess-tok-2').autoResumePending).toMatchObject({ attempt: 1, sessionTotal: 1 });
-    // Retry throws inside sendToAgent -> catch branch clears lease and token cleanly.
     mode = 'throw';
     await vi.advanceTimersByTimeAsync(1_000);
     expect(coordinator.getAutoResumeAttemptToken('sess-tok-2')).toBeNull();
     expect(coordinator.getProjection('sess-tok-2').autoResumePending).toBeUndefined();
 
-    // Session 3 enters recovery then retry is blocked by screenUserMessage -> lease and token clear cleanly.
     mode = 'fail';
     coordinator.enqueue('sess-tok-3', remoteItem('c-tok-3', 'share:s1'));
     await vi.advanceTimersByTimeAsync(0);
@@ -585,8 +550,6 @@ describe('remoteStartupRestartRecovery (coordinator-owned queue-head lease)', ()
     coordinator.disposeRemoteStartupRecoveries();
   });
 
-  // Regression (Carbon P1-3): account switch / logout / same-account relogin changes `ownerScope`;
-  // any pending lease must drop silently without calling `emitProjection` or dispatching into the new owner.
   it('silently drops pending lease across ownerScope change without emitting cross-account projections', async () => {
     vi.useFakeTimers();
     let ownerScope: string | null = 'cloud:acct-a:1';
@@ -608,7 +571,6 @@ describe('remoteStartupRestartRecovery (coordinator-owned queue-head lease)', ()
     expect(calls).toBe(1);
     emitProjection.mockClear();
 
-    // Switch to account B (or logout + relogin same account A with generation 2).
     ownerScope = 'cloud:acct-a:2';
     await vi.advanceTimersByTimeAsync(2_000);
     expect(calls).toBe(1);
@@ -618,7 +580,6 @@ describe('remoteStartupRestartRecovery (coordinator-owned queue-head lease)', ()
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  // Regression (Carbon P2-2): removing the recovering queue-head must still notify `onUserEnqueue`.
   it('invokes onUserEnqueue when the user removes a recovering remote startup queue-head', async () => {
     vi.useFakeTimers();
     const onUserEnqueue = vi.fn();
@@ -637,9 +598,6 @@ describe('remoteStartupRestartRecovery (coordinator-owned queue-head lease)', ()
     coordinator.disposeRemoteStartupRecoveries();
   });
 
-  // Regression (Greptile P2): when a parent `deadlineAt` has already elapsed before a sequential
-  // `probeSharedTask` starts (e.g. `caps` after `openRemoteLink` finished past deadline), attempt 0
-  // must fail fast with timeout without issuing another RPC.
   it('fails fast before attempt 0 in probeSharedTask when parent deadlineAt has already elapsed', async () => {
     const probe = vi.fn(async () => 'should-not-run');
     const expiredDeadline = performance.now();

@@ -1,19 +1,3 @@
-/**
- * 客户端日志上报的 **electron 接线层** —— 本目录里唯一 import electron 的文件。
- *
- * 职责：
- *  - 把注入依赖（文件系统、时钟、fetch、授权读取、随机数）接到纯逻辑管道上；
- *  - 注册 `log-upload:*` IPC 与设置变更广播；
- *  - 接线三条自动路径：崩溃即时（`lifecycle.onFatalShutdown`）、启动补传、原生崩溃兜底
- *    （`startup-diagnostics.getPreviousRunReports`）。
- *
- * 时序约束（需求 §4.5）：
- *  - **不阻塞启动**：`scheduleStartupBackfill()` 由 bootstrap 在主窗口 `ready-to-show`
- *    之后延迟调用，采集本身是 async 流式读 + 定期让出事件循环。
- *  - **不拖慢退出**：崩溃即时路径只同步写一个 <400B 的标记文件，随后 fire-and-forget 发起
- *    上传；它注册在 `onFatalShutdown`（不是 `onQuit`），因此不占 disposer 超时预算。
- */
-
 import { app, BrowserWindow, ipcMain } from 'electron';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -71,9 +55,7 @@ import { submitPerformanceReport } from '../performance-trace/upload';
 
 const log = createLogger('log-upload');
 
-/** 启动补传的延迟：让主窗口先出来、首帧的 IO 争用先过去。 */
 const STARTUP_BACKFILL_DELAY_MS = 15_000;
-/** 发送前预览快照在内存中的最长有效期（避免过久陈旧或占用内存）。 */
 const MANUAL_PREVIEW_TTL_MS = 10 * 60 * 1000;
 
 interface CachedManualPreview {
@@ -85,15 +67,11 @@ interface CachedManualPreview {
 
 let ipcRegistered = false;
 let markerStore: PendingMarkerStore | null = null;
-/** 手动上传的并发闸：同一时刻只允许一次（采集会读几 MB，重入没有意义）。 */
 let manualUploadInFlight = false;
 let startupBackfillTimer: ReturnType<typeof setTimeout> | null = null;
-/** 单槽内存快照：用户点「确认上传」时发送的正是刚才审阅过的脱敏记录，到期、退出或完成后即清。 */
 let cachedManualPreview: CachedManualPreview | null = null;
 let manualPreviewExpiryTimer: ReturnType<typeof setTimeout> | null = null;
 let manualPreviewGeneration = 0;
-
-// ── 依赖装配 ────────────────────────────────────────────────────────────────
 
 function markerDir(): string {
   return path.join(app.getPath('userData'), 'diagnostics', 'log-upload');
@@ -125,32 +103,16 @@ function ensureMarkerStore(): PendingMarkerStore {
   return markerStore;
 }
 
-/**
- * 本构建的上报目标。值由打包期注入（见 `logUploadTarget.ts`），这里只做区域交叉校验后取用。
- *
- * 不再看 `app.isPackaged`：目标是打包脚本按构建区域注入的，dev server 与本地 `pnpm dev`
- * 根本拿不到注入值 ⇒ 天然关闭。开发者要联调时显式设 `XDT_LOG_UPLOAD_TARGET`（且其中的
- * region 必须与本构建区域一致），那是一次明确的动作，不是意外。
- */
 function currentTarget(): LogUploadTarget | null {
   return resolveLogUploadTarget({ region: CURRENT_CINDY_REGION });
 }
 
-/**
- * 授权闸的依赖。`refreshFromDisk` 同时刷两份 store —— 同意事实在 analytics 那份，
- * 崩溃开关在本功能自己那份，两者都可能被另一个实例改过。
- */
 const gateDeps: ConsentGateDeps = {
   isTargetConfigured: () => currentTarget() !== null,
   refreshFromDisk: () => {
     refreshAnalyticsSettingsFromDisk();
     refreshLogUploadSettingsFromDisk();
   },
-  // ⚠️ 读不出来必须**抛**,不能返回 false(2026-08-04 review P2)。
-  // 两个 store 都基于 createOverrideSettingsFile,它读到坏 JSON 会吞掉异常并返回默认值
-  // ——于是「文件损坏」和「用户明确没同意 / 明确关掉开关」在返回值上完全一样。闸把前者
-  // 判成「明确拒绝」的后果是 runUpload 走 denied 分支**清空待补传标记**:一次设置文件
-  // 读取故障就永久丢掉一个崩溃现场。抛出来才能让闸判 `unknown`(不传、也不清、留给下次启动)。
   readPrivacyConsentAccepted: () => {
     if (!isAnalyticsConsentRecordReadable()) {
       throw new Error('analytics settings record is present but unreadable');
@@ -166,7 +128,6 @@ const gateDeps: ConsentGateDeps = {
 };
 
 function manualConsentPath(): string {
-  // Separate from crash overrides so another instance can change those without erasing the grant.
   return path.join(app.getPath('userData'), 'manual-log-upload-consent.json');
 }
 
@@ -304,8 +265,6 @@ function runnerDeps(evaluateManualConsent?: () => Promise<GateVerdict>) {
   };
 }
 
-/** Explicit full-file performance upload. Files are selected by the recording controller,
- * redacted before compression, and sent separately from the ordinary log source allowlist. */
 export async function uploadPerformanceTraceReport(
   report: TraceReport,
   note: string,
@@ -324,8 +283,6 @@ export async function uploadPerformanceTraceReport(
     note,
   );
 }
-
-// ── 设置 payload 与广播 ─────────────────────────────────────────────────────
 
 async function logUploadSettingsPayload(): Promise<LogUploadSettingsPayload> {
   const targetConfigured = currentTarget() !== null;
@@ -356,32 +313,19 @@ function broadcastSettingsChange(payload: LogUploadSettingsPayload): void {
   }
 }
 
-// ── 三条自动路径 ────────────────────────────────────────────────────────────
-
-/**
- * 崩溃即时：`lifecycle` 判定为致命 shutdown 的那一刻。
- *
- * 先**同步**写标记（进程可能马上就没了），再 fire-and-forget 发起一次尽最大努力的上传。
- * 即时上传拿不到崩溃后的收尾日志，所以**成功也不清标记**——完整现场靠下次启动补传
- * （需求 §4.1）。这里刻意不认领任何标记，`claimed` 传空数组即表达了这一点。
- */
 function handleFatalShutdown(reason: string): void {
   try {
     const target = currentTarget();
-    if (!target) return; // 功能整体关闭:不写标记、不发字节
-    // 授权判定要现读盘(用户可能刚在另一个实例里关掉)。denied 时连标记都不写。
+    if (!target) return;
     const verdict = evaluateGate(gateDeps, 'crash-immediate');
     if (verdict.kind === 'denied') {
-      // 明确拒绝 ⇒ 顺手清掉存量标记(授权已关闭,不得在下次启动补传)。
       ensureMarkerStore().clearAll();
       return;
     }
     const crashAtMs = Date.now();
-    // unknown(读不出授权)也要写标记:把最终判定留给下次启动的可靠读取。
     const marker = ensureMarkerStore().write('crash', crashAtMs);
     if (verdict.kind !== 'allowed') return;
     log.warn(`fatal shutdown (${reason}) — attempting immediate log upload (best effort)`);
-    // 不 await:退出链不等它,进程没了就没了。
     void runUpload(runnerDeps(), {
       reason: 'crash-immediate',
       anchors: [crashAtMs],
@@ -390,17 +334,10 @@ function handleFatalShutdown(reason: string): void {
       crashAtMs,
     }).catch(() => undefined);
   } catch (err) {
-    // 崩溃处理链上绝不能抛第二个异常。
     log.warn('fatal-shutdown log upload hook failed (non-fatal)', err);
   }
 }
 
-/**
- * 原生崩溃兜底：启动尸检判定上次运行「异常退出且无任何退出记录」时补写标记。
- *
- * segfault / 被系统 kill / 主线程 hang 这类崩溃 JS 层根本没机会反应，只有 run marker 的
- * 尸检能发现。补写的标记会被同一次启动的补传路径捡走。
- */
 function backfillMarkersFromPostmortem(): void {
   const store = ensureMarkerStore();
   for (const report of getPreviousRunReports()) {
@@ -414,20 +351,12 @@ function backfillMarkersFromPostmortem(): void {
   }
 }
 
-/**
- * 启动补传 —— **崩溃场景的主力**。崩溃当时的收尾日志此刻已完整落盘。
- *
- * 一次处理所有已认领的标记：窗口按最早一次未传崩溃放宽，裁剪以「离任一崩溃时刻最近」为准，
- * 所以多次未传崩溃能在同一次上报里都被覆盖（需求 §4.5）。
- */
 async function runStartupBackfill(): Promise<void> {
   const store = ensureMarkerStore();
   const claimed = store.claimAll();
   if (claimed.length === 0) return;
   const anchors = claimed.map((c) => c.marker.crashAtMs);
   log.info(`startup log-upload backfill: ${claimed.length} pending crash marker(s)`);
-  // 归组令牌与崩溃时刻都取**最早那次崩溃**的同一个标记(claimAll 按 readdir 顺序返回,
-  // claimed[0] 不一定是最早那次——token 与 crashAtMs 取自不同标记会归错组,见 selectBackfillGrouping)。
   const grouping = selectBackfillGrouping(claimed);
   const outcome = await runUpload(runnerDeps(), {
     reason: 'crash-backfill',
@@ -439,12 +368,10 @@ async function runStartupBackfill(): Promise<void> {
   log.info(`startup log-upload backfill outcome=${outcome.kind}`);
 }
 
-/** 由 bootstrap 在主窗口 ready-to-show 之后调用。幂等。 */
 export function scheduleStartupBackfill(): void {
   if (startupBackfillTimer) return;
   startupBackfillTimer = setTimeout(() => {
     startupBackfillTimer = null;
-    // 尸检补标记排在补传之前:同一次启动就能把原生崩溃的现场传上来。
     try {
       backfillMarkersFromPostmortem();
     } catch (err) {
@@ -454,13 +381,9 @@ export function scheduleStartupBackfill(): void {
       log.warn('startup log-upload backfill failed (non-fatal)', err);
     });
   }, STARTUP_BACKFILL_DELAY_MS);
-  // 不阻止进程退出。
   startupBackfillTimer.unref?.();
 }
 
-// ── IPC ─────────────────────────────────────────────────────────────────────
-
-/** outcome → IPC 错误码。renderer 据此给出可区分的本地化文案。 */
 function throwForOutcome(outcome: UploadOutcome): never {
   switch (outcome.kind) {
     case 'skipped-not-configured':
@@ -490,7 +413,6 @@ export function initLogUploadService(): void {
       `region=${CURRENT_CINDY_REGION} packaged=${app.isPackaged === true}`,
   );
 
-  // 崩溃即时路径。注册在 onFatalShutdown 而不是 onQuit:见 lifecycle.onFatalShutdown 注释。
   onFatalShutdown(handleFatalShutdown);
 
   ipcMain.handle('log-upload:settings-get', (event) => {
@@ -500,7 +422,6 @@ export function initLogUploadService(): void {
 
   ipcMain.handle('log-upload:set-crash-auto', async (event, rawEnabled: unknown) => {
     assertTrustedAppRendererEvent(event);
-    // 非布尔一律当关闭处理(fail closed)。
     const enabled = rawEnabled === true;
     try {
       setCrashAutoUploadEnabled(enabled);
@@ -508,7 +429,6 @@ export function initLogUploadService(): void {
       log.error('write log-upload setting failed', err);
       return throwIpcError('INTERNAL', 'failed to persist log upload settings');
     }
-    // 关掉开关 ⇒ 立刻清掉待补传标记(需求 §4.3 末条:不得在下次启动补传)。
     if (!enabled) {
       const removed = ensureMarkerStore().clearAll();
       if (removed > 0) {
@@ -528,7 +448,6 @@ export function initLogUploadService(): void {
       log.error('clear log-upload override failed', err);
       return throwIpcError('INTERNAL', 'failed to reset log upload settings');
     }
-    // 恢复默认 = 回到默认关闭,同样要清标记(此刻自动上传已不再被授权)。
     if (!isCrashAutoUploadEnabled()) ensureMarkerStore().clearAll();
     const payload = await logUploadSettingsPayload();
     broadcastSettingsChange(payload);
@@ -612,8 +531,6 @@ export function initLogUploadService(): void {
     manualUploadInFlight = true;
     try {
       if (previewToken !== undefined) {
-        // 复用 runUpload 的授权闸与拒绝收尾（含明确撤权时清 pending markers、无目标/读取失败保留），
-        // 获准后再在采集阶段校验快照，避免撤权漏清标记或用「预览过期」掩盖授权错误。
         let previewExpired = false;
         let resolvedSnapshot: CachedManualPreview | null = null;
         const deps = runnerDeps(evaluateManualConsent);

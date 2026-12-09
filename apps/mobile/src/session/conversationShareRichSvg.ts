@@ -39,8 +39,6 @@ type Run = Pick<
 > & { text: string };
 
 export function conservativeArialGlyphWidthEm(character: string): number {
-  // Native SVG has no synchronous glyph measurement. Round wide glyphs up so
-  // both the rich and redacted fallback layouts wrap before clipping.
   if (character === " ") return 0.33;
   if (character.codePointAt(0)! > 0x7f) return 1;
   if (character === "@") return 1.05;
@@ -56,9 +54,6 @@ export function conservativeArialGlyphWidthEm(character: string): number {
   return 0.68;
 }
 
-/** Pure native fallback layout. Keep Markdown structure instead of flattening it.
- * The caller retains whole-message redaction before choosing this path.
- */
 export function layoutConversationShareRichBody(
   message: ConversationShareMessage,
   colors: ConversationShareWebViewColors,
@@ -82,8 +77,6 @@ export function layoutConversationShareRichBody(
     leading: number = lineHeight.bodyLarge,
   ): number {
     if (available <= 0) return 0;
-    // Even a single wide, bold glyph must fit in a narrow table cell.
-    // Keep the normal line spacing while shrinking only constrained text.
     size = Math.min(size, available / (1.05 * 1.08));
     let dx = 0;
     let dy = 0;
@@ -175,7 +168,6 @@ export function layoutConversationShareRichBody(
         bold: bold || mobileMarkdownInlineHasMark(inline, "strong"),
         italic: mobileMarkdownInlineHasMark(inline, "emphasis"),
         monospace: inline.type === "code",
-        // SVG 只能画一种装饰线;图片里的链接点不动,删除线(内容已作废)优先于链接下划线。
         decoration: mobileMarkdownInlineHasMark(inline, "strikethrough")
           ? "line-through"
           : inline.type === "link"

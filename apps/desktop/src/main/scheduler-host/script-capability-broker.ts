@@ -19,14 +19,12 @@ import { runProviderReadRequest, type ProviderReadPorts } from '../mcp-integrati
 import { runSubscriptionUsageRequest, type SubscriptionUsageRemotePorts } from '../mcp-integrations/subscriptionUsageRemote.js';
 import type { ProviderGroupLocalCommand } from '../../shared/providerGroup.js';
 import type { ScriptCapabilityBroker, ScriptCapabilityCall } from './script-runner.desktop';
-// model 兜底与 runner 同源(2026-06 曾因多份拷贝不同步导致 UI 显示与实跑模型不一致)
 
 export interface SchedulerScriptRuntime {
   findTrustedXdGhostForScript: typeof import('../cindy-brain/index.js').findTrustedXdGhostForScript;
   getGhostCardService: typeof import('../cindy-brain/index.js').getGhostCardService;
   getGhostPipeDispatcher: typeof import('../cindy-brain/index.js').getGhostPipeDispatcher;
   tryGetOrcaCollabService: () => Pick<NonNullable<ReturnType<typeof import('../maker-ipc/register.js').tryGetOrcaCollabService>>, 'sendToSession'> | null;
-  /** Host can omit the Desktop collaboration service without advertising dispatch. */
   sessionDispatchAvailable?: () => boolean;
   getSessionRowSnapshotStrict: typeof import('../localDb/sessionDispatchSnapshot.js').getSessionRowSnapshotStrict;
   restoreArchivedSessionForSend: typeof import('../localDb/ipc/sessions').restoreArchivedSessionForSend;
@@ -83,19 +81,6 @@ function rejectHostOwnedParams(params: Record<string, unknown>, keys: string[]):
   }
 }
 
-/**
- * 脚本通道的意识调用包装(2026-08-04):自铸 callId 并向 cardService 登记
- * scriptWorkdir(= schedule.workingDir)——意识在调用内经 fs 槽 root:'workdir'
- * 泄洪落盘(如大结果 out_file)时,主机凭这个 callId 把写入钳在该目录内;
- * 交卷后 finalize 记账,条目随宽限窗+懒清扫失效(在途有效、用完即废,与
- * 会话通道同一本账)。不 finalize 的话条目永驻,callId 永久有效——绝不允许。
- *
- * active 登记簿(runId → 在途 callId):供 runner 在本轮 fire 终结(放弃等待
- * 在途调用)时按 run finalize——否则 runner 的 30s drain 截止后,调用要等
- * pipeDispatcher 超时(上限 GHOST_PIPE_CALL_MAX_TOTAL_MS = 30min)才交卷,
- * 这段 gap 里旧 callId 仍有写权而下一轮 fire 可能已开始(review P1)。
- * runId 缺省(非 runner 调用方)归入共享桶,保持原行为。
- */
 async function callGhostForScript(
   runtime: SchedulerScriptRuntime,
   request: { ghostId: string; tool: string; args: Record<string, unknown> },
@@ -107,22 +92,12 @@ async function callGhostForScript(
   const ghost = runtime.findTrustedXdGhostForScript(request.ghostId);
   const pendingLegacy = ghost?.namespaceState === 'pending'
     && !hasDeliveryNamespace(ghost) && ghost.approval.state === 'approved';
-  // Unconfirmed still projects the last namespace. That is not a grant.
   if (!ghost || ghost.manifest.id !== request.ghostId || ghost.namespaceState === 'unconfirmed' ||
       (ghost.namespace !== 'xd' && !pendingLegacy)) {
     fail('GHOST_NOT_FOUND', 'XD plugin ' + request.ghostId + ' is not available in the current session');
   }
   const ghostId = installedGhostStoragePart(ghost);
   const callId = randomUUID();
-  // 登记值与 script-runner 的 spawn cwd 严格同源(同一字符串,不 trim 改写):
-  // POSIX 允许首尾空白的目录名,trim 后登记会让授权根与脚本实际 cwd 分叉
-  // (review)。trim 只用于「全空白 = 未配置」判空;相对/畸形按 null 登记
-  // (fs 槽会以「脚本通道未配置有效的工作目录」拒写,查询本身不受影响)。
-  // writePath(= 脚本显式声明的 out_file)是唯一可写目标:只有显式带 out_file
-  // 的调用才挂写窗,且 fs 槽只放行恰好等于它的路径——调用在途期间插件也
-  // 写不了根内其它文件(经四轮 review 收敛的最小授权口径)。纯写方法
-  // (add_comment)与无 out_file 契约的 feishu 方法传 null:不挂写窗;读调用
-  // 不带 out_file 时若触发插件自动泄洪,只是回落 truncated,无回归。
   const rawWorkdir = typeof schedule.workingDir === 'string' ? schedule.workingDir : '';
   const scriptWorkdir = writePath !== null && rawWorkdir.trim() && isAbsolute(rawWorkdir) ? rawWorkdir : null;
   const cardService = runtime.getGhostCardService();
@@ -149,10 +124,6 @@ async function callGhostForScript(
   }
 }
 
-/**
- * out_file 可选参数校验:脚本指定的大结果落盘相对路径(相对 schedule 工作
- * 目录)。与 fs 槽同一口径(validateFsRelPath),拒绝原因原样回给脚本。
- */
 function optionalOutFile(params: Record<string, unknown>): string | undefined {
   const value = params.out_file;
   if (value === undefined) return undefined;
@@ -162,13 +133,6 @@ function optionalOutFile(params: Record<string, unknown>): string | undefined {
   return value;
 }
 
-/**
- * 飞书能力走 xd-feishu 意识 ghost pipe(2026-07-17 起,与 callJira 同套路):
- * 主机飞书 token 链已随 refresh-feishu 退役,工具真身与凭证(OAuth broker)
- * 都在意识侧。意识 call_tool 的交付形状是 { data } 包裹(超大结果为
- * saved_to / truncated 形态)——这里解开 data,保持脚本可见形状与老
- * registry 直调一致;非 data 形态原样透传(自带 hint,脚本能看懂)。
- */
 async function callFeishu(
   runtime: SchedulerScriptRuntime,
   name: string,
@@ -183,8 +147,6 @@ async function callFeishu(
     schedule,
     runId,
     active,
-    // feishu 方法没有 out_file 契约,不挂写窗(收窄口径见 callGhostForScript
-    // 头注释;插件若自动泄洪会回落 truncated,与未挂写窗前的行为一致)。
     null,
   );
   if (!result.ok) fail(result.errorCode, result.message);
@@ -212,10 +174,6 @@ async function callJira(
   return result.result;
 }
 
-/**
- * 方法目录(单一来源):host.capabilities 的自省输出,脚本靠它"先发现再调用"。
- * 新增方法时同步补一行——目录漏登记 = 脚本发现不了(broker case 才是执行真身)。
- */
 const SCRIPT_METHOD_CATALOG: ReadonlyArray<{
   method: string;
   capability: ScriptCapability | null;
@@ -237,12 +195,7 @@ const SCRIPT_METHOD_CATALOG: ReadonlyArray<{
   { method: 'sessions.dispatch', capability: 'sessions.dispatch', params: '{message, title?, target_session_id?, idempotency_key?, silent?}', description: '创建或唤醒 Cindy 会话并投递消息（silent=true 时本轮静默，正常完成不进收件箱待处理）' },
 ];
 
-/**
- * Narrow host capability broker for scheduler scripts. It maps stable script
- * methods to current host APIs and rejects every method/action not listed here.
- */
 export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
-  /** 在途脚本通道调用登记簿:runId → callId 集(runner 按 run 收口用)。 */
   private readonly activeScriptCallIds = new Map<string, Set<string>>();
 
   constructor(private readonly deps: {
@@ -253,7 +206,6 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
     ) => Promise<{ model: string; providerId: string | null; catalogKnown?: boolean } | null>;
   }, private readonly runtime: SchedulerScriptRuntime) {}
 
-  /** 新建任务的配置:模型留空时按新建任务口径实时解析,不写死型号。 */
   private async createDefaultsFor(schedule: Schedule) {
     const modelGroup = schedule.modelGroup?.trim() || undefined;
     const hasRemoteFallback = Boolean(schedule.modelAgentDeviceId ?? schedule.agentDeviceId);
@@ -261,7 +213,6 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
       fail('PRECONDITION_FAILED', 'script execution does not support remote model sources; select a local model before switching modes');
     }
     const scheduleAgentKind = schedule.modelAgentKind ?? schedule.agentKind;
-    // 插件引擎不用于脚本执行(保存时已拒绝)；旧数据走到这里也明确拒绝，不当成内置引擎。
     if (!modelGroup && scheduleAgentKind === 'acp') fail('PRECONDITION_FAILED', 'script execution does not support plugin engines');
     const fallbackAgentKind: AgentKind | null = scheduleAgentKind === 'acp' ? null : scheduleAgentKind;
     const canUseSavedFallback = !hasRemoteFallback && fallbackAgentKind !== null;
@@ -285,15 +236,6 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
     };
   }
 
-  /**
-   * runner 判定本轮 fire 终结(drain 截止/abort/超时放弃等待在途调用)时调用:
-   * 让**本 run** 的残留脚本通道 callId 立即失去写盘授权,不等 pipeDispatcher
-   * 超时(上限 30min)——runId 维度隔离:broker 是单例而 scheduler 可并发跑
-   * 多个 schedule(DEFAULT_MAX_CONCURRENT_RUNS=8),误清并发 run 的在途 callId
-   * 会把别家插件的合法写盘拒成「已过期」(review P1 第二轮)。
-   * cardService.finalizeCall 幂等:被提前 finalize 的调用之后正常交卷不受影响
-   * (dispatcher 配对账本独立)。
-   */
   finalizeActiveCalls(runId: string): void {
     const bucket = this.activeScriptCallIds.get(runId);
     if (!bucket || bucket.size === 0) return;
@@ -308,12 +250,9 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
     context: { schedule: Schedule; runId?: string },
   ): Promise<unknown> {
     const params = request.params;
-    // runId 维度隔离:scheduler 并发跑多个 schedule 时,broker 单例的在途
-    // 登记簿按 run 分桶,finalizeActiveCalls 只收本 run(缺省进共享桶)。
     const runId = context.runId ?? '';
     switch (request.method) {
       case 'host.capabilities':
-        // 元方法,免授权(纯自省、无副作用、不触达外部系统):脚本先 list 再决定怎么 call。
         return {
           protocol: 'cindy-script/1',
           granted: [...granted].sort(),
@@ -426,8 +365,6 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
           jql: requireString(params, 'jql'),
           ...(fields ? { fields } : {}),
           ...(maxResults === undefined ? {} : { max_results: maxResults }),
-          // 大结果集意识侧会整包截断(deliver 50K chars),脚本靠分页拿全量;
-          // 或传 out_file 让意识把整包落盘到 schedule 工作目录,脚本自己读回。
           ...(nextPageToken === undefined ? {} : { next_page_token: nextPageToken }),
           ...(outFile ? { out_file: outFile } : {}),
         }, context.schedule, runId, this.activeScriptCallIds, outFile ?? null);
@@ -435,10 +372,6 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
       case 'jira.add_comment': {
         requireCapability(granted, 'jira.comment');
         const issueKey = requireString(params, 'issue_key');
-        // body_text / body_adf 恰好二选一。body_adf 校验「非 null、非数组的
-        // object」:经 JSONL 协议到达的 object 必为 plain object(JSON.parse
-        // 产物,Date/Map/class 实例穿不过协议边界),无需更严;文档结构由
-        // Jira 侧把关(下游 xd-atlassian add_comment 本就支持 body_adf)。
         const hasBodyText = params.body_text !== undefined;
         const hasBodyAdf = params.body_adf !== undefined;
         if (hasBodyText === hasBodyAdf) {
@@ -458,9 +391,6 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
         }, context.schedule, runId, this.activeScriptCallIds, null);
       }
       case 'feishu.recent_chats': {
-        // 按活跃时间倒序列最近会话(群/单聊)。配合 feishu.recent_messages 的
-        // start_time 可拼出"扫最近发给我的任意新消息"的 bot 入口轮询:
-        // recent_chats → 逐会话增量拉取 → 本地游标去重 → 匹配关键指令。
         requireCapability(granted, 'feishu.read');
         const chatCount = params.count;
         if (
@@ -475,8 +405,6 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
         }, context.schedule, runId, this.activeScriptCallIds);
       }
       case 'feishu.recent_messages': {
-        // 拉某个飞书会话(群/单聊)最近 N 条消息,新→旧;实现走 xd-feishu 意识
-        // 的 im_read_messages(含 sender_name 解析),供轮询型脚本按消息驱动后续动作。
         requireCapability(granted, 'feishu.read');
         const count = params.count;
         if (
@@ -492,7 +420,6 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
         return callFeishu(this.runtime, 'im_read_messages', {
           container_id: requireString(params, 'chat_id'),
           ...(count === undefined ? {} : { page_size: count }),
-          // 增量扫描游标:只取该时刻之后的消息(配本地已处理游标去重)
           ...(startTime === undefined ? {} : { start_time: String(startTime) }),
         }, context.schedule, runId, this.activeScriptCallIds);
       }
@@ -533,12 +460,9 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
           fail('INVALID_ARGS', 'idempotency_key requires a target and 1–512 characters');
         const deliveryClientId = typeof deliveryKey === 'string'
           ? `schedule-delivery:${createHash('sha256').update(JSON.stringify([schedule.id, targetSessionId, deliveryKey])).digest('hex')}` : undefined;
-        // Bound owners are restored once at fire admission. A later archive must
-        // not be undone by the same run. Unbound scripts first choose their target here.
         let restoredFromArchive: { startedAtMs: number; priorArchivedAt: number | null } | undefined;
         if (targetSessionId && !schedule.targetSessionId) {
           const target = await this.runtime.getSessionRowSnapshotStrict(targetSessionId);
-          // Use the dispatcher's Review policy before any lifecycle mutation.
           await assertReviewSessionExternalInputAllowed(targetSessionId, () => target?.source ?? null);
           if (target && !isManagedScheduledTarget(target)) {
             if (silent && target.status === 'archived') {
@@ -551,8 +475,6 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
           }
         }
         const modelGroup = !targetSessionId ? schedule.modelGroup?.trim() || undefined : undefined;
-        // 脚本轮次会在派发后立即收口且可一次派发多个会话，不附带 runId，避免把
-        // 独立会话的限额/断链恢复错绑到已结束的脚本 run 上。
         const origin = {
           kind: 'scheduler' as const,
           scheduleId: schedule.id,
@@ -576,7 +498,6 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
               }
             : {}),
           ...(modelGroup ? { modelGroup } : {}),
-          // 投递到已有任务时沿用该任务自己的配置,只有新建任务才需要默认路由。
           ...(targetSessionId
             ? { [AUTO_REVIEW_DELEGATED_CONTINUATION]: true as const }
             : { createDefaults: await this.createDefaultsFor(schedule) }),

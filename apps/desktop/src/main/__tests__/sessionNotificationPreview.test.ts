@@ -46,7 +46,6 @@ it('uses insertion order for a tool and final arriving in the same millisecond',
   add('z-tool', 'tool_result', 'tool output', 150);
   add('a-final', 'assistant', 'Current answer', 150, { turnCompleted: true, assistantPhase: 'final_answer' });
   expect(await readSessionNotificationPreview('main')).toMatchObject({ reply: { clientId: 'a-final', text: 'Current answer' } });
-  // A subsequent tool at the same timestamp must still prevent a stale preamble.
   add('0-next-tool', 'tool_use', 'next action', 150);
   expect(await readSessionNotificationPreview('main')).toHaveProperty('reply', undefined);
 });

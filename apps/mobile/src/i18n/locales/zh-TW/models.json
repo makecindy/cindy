@@ -1,5 +1,8 @@
 {
   "picker": {
+    "windowUnverified": "上下文視窗尚未確認",
+    "nativePermissions": "本機應用程式 · 完整存取",
+    "clientPermissions": "本機應用程式 · 僅限應用程式工具",
     "adjust": "調整",
     "chooseToAdjust": "選擇要調整的模型",
     "useModel": "使用模型",
@@ -153,7 +156,7 @@
     "subTabAll": "全部"
   },
   "modelGroups": {
-    "title": "模型組",
+    "title": "智慧模型",
     "routing": "智慧路由",
     "sourceCount_one": "{{count}} 個來源",
     "sourceCount_other": "{{count}} 個來源",
@@ -212,13 +215,13 @@
       "managedBy": "目前由「{{name}}」持續託管",
       "detach": "解除託管",
       "detached": "已解除智慧路由託管，保留目前模型",
-      "autoTab": "自動",
+      "autoTab": "智慧模型",
       "routeDefault": "路由預設",
       "followRoute": "跟隨路由",
       "taskEffortHint": "僅目前任務",
       "draftEffortHint": "僅此次任務",
       "allRoutes": "全部",
-      "customRoutes": "自訂路由"
+      "customRoutes": "智慧模型"
     },
     "anotherDevice": "另一台電腦",
     "sourceRouteTitle_one": "{{name}} · 智慧路由（{{count}} 個來源）",

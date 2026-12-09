@@ -1,7 +1,3 @@
-/**
- * useRelativeTime — chat message-action-bar relative timestamps follow app language.
- */
-
 // @vitest-environment jsdom
 import { act, render, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -152,7 +148,6 @@ describe('useRelativeTime', () => {
     });
     expect(view.container.textContent).toBe('6 minutes ago');
 
-    // Back after 23 minutes: the label catches up at once, before any tick.
     act(() => setDocumentHidden(false));
     expect(view.container.textContent).toBe('29 minutes ago');
     expect(vi.getTimerCount()).toBe(1);

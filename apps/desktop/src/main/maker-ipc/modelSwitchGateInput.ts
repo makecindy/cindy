@@ -1,9 +1,5 @@
 import { lookupVerifiedContextWindow } from './contextOverflowRollover.js';
 
-/**
- * The verified target and current windows a model change is judged by (register.ts,
- * applySessionRuntimeSelection), shared with the Node Host's model-change gate.
- */
 export function resolveModelSwitchWindows(input: {
   runtimeAgentKind: string;
   resolveRouteWindow: (agentKind: string, modelId: string, pid: string | null) => number | null;
@@ -12,7 +8,6 @@ export function resolveModelSwitchWindows(input: {
   currentRuntimeModel: string | null | undefined;
   currentProviderId: string | null | undefined;
   piPreview: { windowVerified?: boolean; targetContextWindow?: number | null } | null | undefined;
-  /** The running runtime's reported window, read where the caller reads it. */
   liveCurrentWindow: number | undefined;
 }): { verifiedTargetWindow: number | null; verifiedCurrentWindow: number | undefined } {
   const {
@@ -39,7 +34,6 @@ export function resolveModelSwitchWindows(input: {
       currentProviderId,
       runtimeAgentKind,
     ) ?? undefined;
-  // Pi 的有效窗口只能相信运行时上报值；其它引擎的缩窗闸门只接受目录核实值。
   const verifiedCurrentWindow =
     runtimeAgentKind === 'pi'
       ? typeof liveCurrentWindow === 'number' &&
@@ -51,13 +45,8 @@ export function resolveModelSwitchWindows(input: {
   return { verifiedTargetWindow, verifiedCurrentWindow };
 }
 
-/**
- * The context usage a model change is judged by: the running runtime's reading when it is
- * authoritative, otherwise the task row's persisted reading (register.ts, as above).
- */
 export function resolveModelSwitchContextTokens(
   runtimeStatus: { contextTokens?: number | null },
-  /** The running runtime's reported usage, read where the caller reads it. */
   liveContextTokens: number | undefined,
 ): { contextTokensKnown: boolean; contextTokens: number } {
   const persistedContextTokens =
@@ -80,11 +69,6 @@ export function resolveModelSwitchContextTokens(
   return { contextTokensKnown, contextTokens };
 }
 
-/**
- * Why the destructive-rebuild window gate refused a remote owner model change. Report every
- * missing window or usage reading while keeping the first failing check as the category.
- * Return null when the gate passes.
- */
 export function describeModelWindowGateFailure(input: {
   contextTokensKnown: boolean;
   verifiedCurrentWindow: number | undefined;
@@ -95,9 +79,6 @@ export function describeModelWindowGateFailure(input: {
   rebuildLiveOrcaWorker: boolean;
   piPreview: { action?: string; reason?: string } | null | undefined;
 }): { category: string; detail: string } | null {
-  // Claude can try the selected route with its existing native history. Missing
-  // catalog metadata is not evidence of overflow; the shared pressure planner
-  // and the existing overflow recovery handle an actual capacity problem.
   if (input.runtimeAgentKind !== 'pi') return null;
   const route = input.targetRouteProviderId ? `${input.targetRouteProviderId}/${input.model}` : input.model;
   const missingChecks: { category: string; detail: string }[] = [];

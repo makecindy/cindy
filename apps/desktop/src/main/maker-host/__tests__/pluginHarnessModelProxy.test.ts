@@ -1,12 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 import { acpHarnessKeyFromProviderId, acpHostProviderIdFromProviderId } from '@cindy/maker-core';
-import type { CustomProviderConfig } from '@cindy/model-providers';
+import { BUNDLED_CATALOG, type CustomProviderConfig } from '@cindy/model-providers';
+import { presetConnectionRuntime } from '../../../shared/presetConnectionRuntime.js';
 
 import {
   pluginEngineHostProviderIdFromProviderId,
   pluginEngineKeyFromProviderId,
 } from '../../../shared/pluginEngines.js';
 import { parsePluginEngineProviderId } from '../../plugin-engine-accounts/ids.js';
+import { getBaseOfficialCatalog, setActiveCatalog } from '../active-catalog.js';
 import {
   createPluginHarnessModelProxyOpener,
   openPluginHarnessModelProxy,
@@ -14,17 +16,57 @@ import {
   type PluginHarnessModelProxyRoute,
 } from '../pluginHarnessModelProxy.js';
 
-// 测试价值
-// - 生产入口与可观察结果：openPluginHarnessModelProxy / resolveHostModelProxyRoute（宿主路由插件 Harness
-//   启动时由 acpHostCore 调用的公开入口）；验证一次性 token 鉴权、模型钉死、真凭证注入、SSE 透传、
-//   owner 边界阻断、401/403 回调以及 close 立即吊销。
-// - Bug／规则依据：docs/dev-rules/protocol-compatibility/plugin-harnesses.md「宿主模型路由（2026-12-04）」
-//   与 docs/dev-rules/plugin-security-and-authoring.md 凭证不出主进程红线。
-// - 现有覆盖缺口：全新模块，此前不存在单会话环回模型代理测试。
-// - 最小失败输入：伪造/错误 Bearer token、请求未授权路径、或请求体篡改 model 字段越权调用其他模型。
-// - tier：unit（仅绑定 127.0.0.1:0 环回端口并用内存 fetch fake 代替上游，无外网、无真实等待）。
-
 describe('pluginHarnessModelProxy', () => {
+  it('routes a saved OpenCode Go model through Responses and rechecks the same route before forwarding', async () => {
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'opencode-go')!;
+    const modelId = 'subq-savant-1.4-free';
+    const model = preset.runtimes.pi!.models.find(item => item.id === modelId)!;
+    const config: CustomProviderConfig = JSON.parse(JSON.stringify({
+      id: 'saved-opencode-go', name: preset.name, runtimes: { pi: presetConnectionRuntime(preset, 'pi', [model]) },
+    }));
+    const resolve = (requestedModel: string, protocol: 'openai-responses' | 'anthropic-messages') =>
+      resolveHostModelProxyRoute(
+        { hostProviderId: config.id, modelId: requestedModel, supportedProtocols: [protocol] },
+        {
+          isXaiSubscriptionProviderId: () => false,
+          hasGrokOAuthLogin: () => false,
+          getGrokAccessToken: async () => '',
+          getCustomProvider: async () => config,
+          readCustomProviderKey: () => 'fixture-key',
+        },
+      );
+    const route = await resolve(modelId, 'openai-responses');
+    expect(route).toMatchObject({
+      protocol: 'openai-responses',
+      upstreamBaseUrl: 'https://opencode.ai/inference/go/openai/v1',
+      upstreamModelId: modelId,
+    });
+    await expect(route.assertAuthorized?.()).resolves.toBeUndefined();
+
+    config.runtimes.pi!.baseUrl = 'https://custom.example/v1';
+    await expect(route.assertAuthorized?.()).rejects.toThrow('endpoint changed');
+
+    const previousCatalog = getBaseOfficialCatalog();
+    const modelRegistry = structuredClone(BUNDLED_CATALOG.modelRegistry!);
+    modelRegistry.interfaceProfiles!.push({
+      id: 'relay-chat', providerId: 'fixture-relay', api: 'openai-completions',
+      inputBaseUrls: ['https://relay.example'], baseUrl: 'https://relay.example/v1',
+      defaultFor: ['claude-code'], modelIds: ['relay-model'],
+    });
+    config.runtimes['claude-code'] = {
+      catalogPresetId: 'fixture-relay', baseUrl: 'https://relay.example', wireProtocol: 'anthropic-messages',
+      models: [{ id: 'relay-model', name: 'Relay model' }],
+    };
+    setActiveCatalog({ ...BUNDLED_CATALOG, modelRegistry });
+    try {
+      await expect(resolve('relay-model', 'anthropic-messages')).resolves.toMatchObject({
+        protocol: 'anthropic-messages', upstreamBaseUrl: 'https://relay.example',
+      });
+    } finally {
+      setActiveCatalog(previousCatalog);
+    }
+  });
+
   it('enforces ephemeral bearer auth, pins model id, injects live credentials, and streams SSE', async () => {
     const forwarded: Array<{ url: string; headers: Record<string, string>; body: Record<string, unknown> }> = [];
     let authorized = true;
@@ -71,7 +113,6 @@ describe('pluginHarnessModelProxy', () => {
     });
 
     try {
-      // Missing/wrong token is rejected with 401.
       const unauth = await fetch(`${proxy.url}/models`);
       expect(unauth.status).toBe(401);
       const badToken = await fetch(`${proxy.url}/models`, {
@@ -79,7 +120,6 @@ describe('pluginHarnessModelProxy', () => {
       });
       expect(badToken.status).toBe(401);
 
-      // Scoped /v1/models returns only the single authorized model; /v1/api-key stays local.
       const modelsRes = await fetch(`${proxy.url}/models`, {
         headers: { authorization: `Bearer ${proxy.token}` },
       });
@@ -94,7 +134,6 @@ describe('pluginHarnessModelProxy', () => {
       expect(apiKeyRes.status).toBe(200);
       expect(forwarded).toHaveLength(0);
 
-      // Unsupported protocol path fails closed with 404.
       const wrongPath = await fetch(`${proxy.url}/chat/completions`, {
         method: 'POST',
         headers: { authorization: `Bearer ${proxy.token}`, 'content-type': 'application/json' },
@@ -102,8 +141,6 @@ describe('pluginHarnessModelProxy', () => {
       });
       expect(wrongPath.status).toBe(404);
 
-      // Model tampering in POST /v1/responses is overridden to the session's pinned model;
-      // ephemeral token is replaced with live upstream OAuth token and SSE streams cleanly.
       const inferenceRes = await fetch(`${proxy.url}/responses`, {
         method: 'POST',
         headers: {
@@ -123,7 +160,6 @@ describe('pluginHarnessModelProxy', () => {
       expect(forwarded[0].headers['x-xai-token-auth']).toBe('xai-grok-cli');
       expect(forwarded[0].headers['x-grok-client-version']).toBe('1.0.100');
 
-      // Upstream 401 invokes onUpstreamError for host auth recovery.
       const errRes = await fetch(`${proxy.url}/responses`, {
         method: 'POST',
         headers: { authorization: `Bearer ${proxy.token}`, 'content-type': 'application/json' },
@@ -135,7 +171,6 @@ describe('pluginHarnessModelProxy', () => {
         body: '{"error":"token_revoked"}',
       }));
 
-      // Owner boundary change blocks further requests with 403.
       authorized = false;
       const boundaryRes = await fetch(`${proxy.url}/models`, {
         headers: { authorization: `Bearer ${proxy.token}` },
@@ -155,7 +190,7 @@ describe('pluginHarnessModelProxy', () => {
         codex: {
           baseUrl: 'https://relay.example.com/v1',
           wireProtocol: 'openai-responses',
-          models: [{ id: 'gpt-5', name: 'GPT-5' }],
+          models: [{ id: 'gpt-5', name: 'GPT-5', contextWindow: 100_000, maxOutputTokens: 16_000 }],
         },
       },
     };
@@ -190,6 +225,12 @@ describe('pluginHarnessModelProxy', () => {
     );
     expect(customRoute.upstreamBaseUrl).toBe('https://relay.example.com/v1');
     expect(customRoute.upstreamModelId).toBe('gpt-5');
+    expect(customRoute).toMatchObject({ contextWindow: 100_000, maxOutputTokens: 16_000 });
+    const freeform = await resolveHostModelProxyRoute(
+      { hostProviderId: 'my-openai', modelId: 'unlisted-model', supportedProtocols: ['openai-responses'] }, deps,
+    );
+    expect(freeform).not.toHaveProperty('contextWindow');
+    expect(freeform).not.toHaveProperty('maxOutputTokens');
     expect(await customRoute.resolveUpstreamHeaders()).toEqual({
       'x-custom': 'yes',
       authorization: 'Bearer sk-custom-key',
@@ -281,7 +322,6 @@ describe('pluginHarnessModelProxy', () => {
       readCustomProviderKey: () => 'sk-or-1',
     };
 
-    // Custom providers must keep `x-ai/` namespace intact (only xAI subscription strips it).
     const chatRoute = await resolveHostModelProxyRoute(
       { hostProviderId: 'openrouter', modelId: 'x-ai/grok-4', supportedProtocols: ['openai-chat'] },
       deps,
@@ -290,7 +330,6 @@ describe('pluginHarnessModelProxy', () => {
     expect(chatRoute.protocol).toBe('openai-chat');
     expect(chatRoute.requestPath).toBe('/legacy-chat');
 
-    // Per-model route override (baseUrl, wireProtocol, requestPath) wins over runtime default.
     const modelOverrideRoute = await resolveHostModelProxyRoute(
       { hostProviderId: 'openrouter', modelId: 'x-ai/grok-responses', supportedProtocols: ['openai-responses'] },
       deps,
@@ -300,7 +339,6 @@ describe('pluginHarnessModelProxy', () => {
     expect(modelOverrideRoute.requestPath).toBe('/custom/responses');
     expect(modelOverrideRoute.upstreamModelId).toBe('x-ai/grok-responses');
 
-    // Per-model route without explicit requestPath clears inherited runtime requestPath (matching providerRoutingForModel).
     const clearedPathRoute = await resolveHostModelProxyRoute(
       { hostProviderId: 'openrouter', modelId: 'x-ai/grok-responses-default-path', supportedProtocols: ['openai-responses'] },
       deps,
@@ -309,7 +347,6 @@ describe('pluginHarnessModelProxy', () => {
     expect(clearedPathRoute.upstreamBaseUrl).toBe('https://responses.openrouter.example/v1');
     expect(clearedPathRoute.requestPath).toBeUndefined();
 
-    // Pi per-model `piApi` override routes to Pi runtime and clears inherited runtime requestPath.
     const piRoute = await resolveHostModelProxyRoute(
       { hostProviderId: 'openrouter', modelId: 'x-ai/grok-pi-responses', supportedProtocols: ['openai-responses'] },
       deps,
@@ -319,7 +356,6 @@ describe('pluginHarnessModelProxy', () => {
     expect(piRoute.requestPath).toBeUndefined();
     expect(piRoute.upstreamModelId).toBe('x-ai/grok-pi-responses');
 
-    // Listed model whose effective protocol is incompatible fails closed instead of falling back to another runtime.
     await expect(resolveHostModelProxyRoute(
       { hostProviderId: 'openrouter', modelId: 'x-ai/grok-4', supportedProtocols: ['openai-responses'] },
       deps,
@@ -361,7 +397,6 @@ describe('pluginHarnessModelProxy', () => {
     expect(raceRes.status).toBe(503);
     expect(outboundFetch).not.toHaveBeenCalled();
 
-    // Downstream stream disconnect must abort the upstream fetch AbortSignal.
     let upstreamSignal: AbortSignal | undefined;
     let upstreamStarted!: () => void;
     const upstreamStartedPromise = new Promise<void>((resolve) => { upstreamStarted = resolve; });
@@ -407,9 +442,10 @@ describe('pluginHarnessModelProxy', () => {
   it('createPluginHarnessModelProxyOpener enforces harness declaration, provider allowlist, and owner scope', async () => {
     let ownerScope = 'owner-a';
     let boundaryPending = false;
+    let providers = ['xai'];
     const open = createPluginHarnessModelProxyOpener({
       getHarness: (key) => key === 'grok-acp:grok'
-        ? { name: 'Grok', hostModelRouting: { protocols: ['openai-responses'], providers: ['xai'] } }
+        ? { name: 'Grok', hostModelRouting: { protocols: ['openai-responses'], providers } }
         : undefined,
       getOwnerScope: () => ownerScope,
       isBoundaryPending: () => boundaryPending,
@@ -437,6 +473,11 @@ describe('pluginHarnessModelProxy', () => {
       await handle.close();
     }
 
+    providers = ['byok'];
+    for (const providerId of ['byok-fixture', 'byok', 'my-openai', 'xai']) {
+      await expect(open('grok-acp:grok', { providerId, model: 'fixture' })).rejects.toThrow(/does not support host provider/);
+    }
+    providers = ['byok', 'xai'];
     boundaryPending = true;
     await expect(open('grok-acp:grok', { providerId: 'xai', model: 'grok-4.6' })).rejects.toThrow(/boundary/);
   });
@@ -581,7 +622,6 @@ describe('pluginHarnessModelProxy', () => {
       expect(forwarded).toEqual([{ url: 'https://old.example/v1/responses', auth: 'Bearer sk-old' }]);
       expect(revokedCount).toBe(0);
 
-      // User updates both endpoint and key while the session is alive.
       baseUrl = 'https://new.example/v1';
       apiKey = 'sk-new';
 
@@ -593,15 +633,12 @@ describe('pluginHarnessModelProxy', () => {
       expect(rejected.status).toBe(403);
       await revokedPromise;
       expect(revokedCount).toBe(1);
-      // Updated key must never be sent to the stale cached endpoint.
       expect(forwarded).toHaveLength(1);
     } finally {
       await proxy.close();
     }
   });
 
-  // 回归：自定义 GitHub Copilot OAuth 供应商默认配置 Individual 端点，但登录令牌含 Business/Enterprise
-  // proxy-ep 时，代理必须按本次令牌实时解析实际账号域名，与内置引擎保持一致。
   it('resolves GitHub Copilot OAuth Business/Enterprise account host from the live token per request', async () => {
     const forwarded: Array<{ url: string; auth?: string; integration?: string }> = [];
     const route = await resolveHostModelProxyRoute(
@@ -705,7 +742,6 @@ describe('pluginHarnessModelProxy', () => {
     expect(res.status).toBe(503);
   });
 
-  // 回归：上游 200 SSE 流中途断开/报错时必须销毁下游连接，不得用 res.end() 把半截流伪装成正常 EOF。
   it('destroys downstream response instead of ending cleanly when upstream SSE stream errors mid-body', async () => {
     let failStream!: () => void;
     const proxy = await openPluginHarnessModelProxy(

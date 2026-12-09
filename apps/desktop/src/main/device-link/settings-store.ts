@@ -1,27 +1,4 @@
 import type { withAvailabilityPolicyMutation } from './providerShareAvailabilityPolicy.js';
-/**
- * device-link-settings-store —— 跨设备远程控制的 main 端持久化设置。
- *
- * 文件: <userData>/device-link-settings.json
- *
- * 字段:
- *  - remoteControlEnabled: 「允许同账号设备控制本机」全局开关,默认 false(授权语义:
- *    开关打开即授权,同账号设备无需逐次批准;详见 device-link 设计稿)
- *  - revokedControllers: 逐设备访问黑名单(被撤销访问权限的控制端 deviceId 列表)。
- *    全局开着时,名单内的设备单独被挡;持久化,被控端重启 / 离线后仍生效(恢复才解除)。
- *  - disabledControlDeviceIds: 本机不再主动控制的目标设备 deviceId 列表。它只影响本机
- *    控制其它设备的镜像 / 入口,不改变对方的被控授权。
- *  - lastKnownDeviceNames: 本机最后一次看见的有效设备名缓存。relay 离线后 Redis presence
- *    消失,DB 里只有用户手动重命名 name;未重命名设备会回落 unknown/no,这里用于本地补齐展示名。
- *
- * 模式对齐 maker-host/collaboration-settings-store.ts:同步 IO + tmp+rename 原子写 + 内存缓存。
- *
- * 多实例语义:多个实例共享同一 userData 时本文件也是共享的(device-link 单持有者
- * 仲裁场景,见 ./ownership.ts)。缓存按文件 mtime 失效——任何实例写入后,其它实例
- * 下一次 read 会检测到 mtime 变化并从盘上重载,保证被动实例改的授权(允许被控开关 /
- * 撤销控制端)能被持有 relay 连接的实例看到;持有者对变化的响应轮询在 index.ts。
- * 分享准入可显式复用最长 60 秒的文件检查窗口；普通读取与锁内写入仍即时检查。
- */
 
 import type { app } from 'electron';
 import fs from 'node:fs';
@@ -31,67 +8,37 @@ import { createLogger } from '../logger';
 import { isPreservingUnreadableSettingsFilesByDefault } from '../maker-host/override-settings-file.js';
 
 import { inspectSettingsFile, isSettingBoolean, isSettingStringList, isSettingsObject, validateOptionalSettingsFields } from '../maker-host/settings-inspection.js';
+import { DEVICE_LINK_SETTINGS_FILE } from './newProfileDefaults.js';
 
 export interface DeviceLinkSettings {
-  /** Device-local Agent-Net preference; defaults to true when absent. */
   agentNetEnabled?: boolean;
   agentNetOnlyEncrypted?: boolean;
-  /** 同账号另一台电脑最近一次远程打开 / 关闭 Agent-Net(开关下面写「由谁在几点」);本机再改后清除。 */
   agentNetChangedBy?: { deviceId: string; deviceName: string; at: number; enabled: boolean } | null;
-  /** 远程打开 Agent-Net 后等待确认的那一次;没确认前由被切的电脑自己兜底退回(agentNetRemoteSwitch.ts)。 */
   agentNetPendingSwitch?: { switchId: string; controllerId: string; previous: boolean; deadlineAt: number; pid: number; restoring?: boolean } | null;
-  /**
-   * 开关是因为这台电脑在账号里被移除过才自动关掉的（selfHostedRelayRuntime.ts，2026-11-26）；远程连接页据此提示重新打开即可重新加入，
-   * 开关再变就清掉。只在为真时出现，旧文件与默认值的形状不变。
-   */
   agentNetRemoved?: boolean;
-  /** Full desktop viewing/input is a separate, local opt-in. */
   remoteDesktopEnabled: boolean;
-  /** Interactive remote terminal (CLI) over Device Link is a separate, local opt-in (default false). */
   remoteTerminalEnabled?: boolean;
   remoteControlEnabled: boolean;
-  /**
-   * 「保持电脑唤醒」:开启后 main 用 powerSaveBlocker('prevent-app-suspension')
-   * 阻止系统休眠(后台 agent 持续运行),但允许显示器熄屏 / 锁屏。默认 false。
-   * 本机本地偏好,与被控授权无关。
-   */
   keepAwake: boolean;
-  /**
-   * 「允许同账号设备远程休眠/重启本机」:默认关闭（省略或 false），防止意外断电或中断任务。
-   * 仅由本机用户在设置中显式开启；唤醒（WOL）始终无需此开关。
-   */
   remotePowerControlEnabled?: boolean;
-  /**
-   * 获本机显式授权接收原始 WOL 网卡档案（MAC/私网子网）的同账号代理设备 ID 映射：
-   * 按账号哈希（hashWolAccountScope）隔离，绑定到账号与已认证设备身份（而非客户端自报 platform）；
-   * 默认空（fail-closed）；为空时省略。
-   */
   wolTrustedProxyDeviceIdsByAccount?: Record<string, string[]>;
-  /** 被撤销访问权限的控制端 deviceId 列表(逐设备黑名单)。 */
   revokedControllers: string[];
-  /** 本机主动关闭控制的目标设备 deviceId 列表(控制端本地偏好)。 */
   disabledControlDeviceIds: string[];
-  /** deviceId → last known non-placeholder display name, local-only cache. */
   lastKnownDeviceNames: Record<string, string>;
-  /** 逐设备的 Agent-Net 选路偏好覆盖（仅存非 auto 的手动选择；缺省或空时省略，保持旧文件形状不变）。 */
   peerPathPreferences?: Record<string, 'direct' | 'relay'>;
-  /**
-   * 「允许我的其他设备 SSH 到这台电脑」的本机选择（ssh-access/sshAccessTargetCore.ts）。只存用户明确的选择；缺省时
-   * 跟随默认（Cindy 云电脑开、其它电脑关），恢复默认即删除。登录时不写入。
-   */
   sshAccessEnabled?: boolean;
 }
 export interface DeviceLinkSettingsStorePorts {
 getUserDataDir: () => string;
 withAvailabilityPolicyMutation: typeof withAvailabilityPolicyMutation;
+preserveUnreadable: boolean;
 }
 export function createDeviceLinkSettingsStore(ports: DeviceLinkSettingsStorePorts) {
-const { getUserDataDir, withAvailabilityPolicyMutation } = ports;
+const { getUserDataDir, withAvailabilityPolicyMutation, preserveUnreadable } = ports;
 
 
 const log = createLogger('device-link-settings');
 
-/** 只读持久偏好，不探测设备、relay、powerSaveBlocker 或系统授权。 */
 function inspectDeviceLinkSettings() {
   return inspectSettingsFile({ filePath: settingsFilePath, defaults: DEFAULTS, normalize, savedSource: 'unknown',
     validate: (raw) => validateOptionalSettingsFields(raw, {
@@ -119,7 +66,7 @@ const DEFAULTS: DeviceLinkSettings = {
 };
 
 function settingsFilePath(): string {
-  return path.join(getUserDataDir(), 'device-link-settings.json');
+  return path.join(getUserDataDir(), DEVICE_LINK_SETTINGS_FILE);
 }
 
 function normalize(raw: unknown): DeviceLinkSettings {
@@ -128,7 +75,6 @@ function normalize(raw: unknown): DeviceLinkSettings {
   return {
     agentNetEnabled: r.agentNetEnabled !== false,
     agentNetOnlyEncrypted: r.agentNetOnlyEncrypted === true,
-    // 远程切换的两条记录只在发生过时出现，旧文件与默认值的形状不变。
     ...optional('agentNetChangedBy', normalizeAgentNetChange(r.agentNetChangedBy)),
     ...optional('agentNetPendingSwitch', normalizeAgentNetPendingSwitch(r.agentNetPendingSwitch)),
     ...(r.agentNetRemoved === true ? { agentNetRemoved: true } : {}),
@@ -224,14 +170,9 @@ function normalizeDeviceNameMap(raw: unknown): Record<string, string> {
 }
 
 let cached: DeviceLinkSettings | null = null;
-/** Identity also detects atomic replacements whose mtime was preserved. Missing is null. */
 let cachedIdentity: string | null = null;
 let cachedPath: string | null = null;
 let lastCheckedAt = -Infinity;
-/**
- * Writes require a readable baseline after a filesystem failure or when the Host preserves
- * malformed JSON. Both cases use fail-closed defaults while the file is unreadable.
- */
 let cachedUnreadable = false;
 const READ_RETRY_DELAY_MS = 1_000;
 let retryReadAt = 0;
@@ -246,7 +187,6 @@ function statFileIdentity(file: string): string | null {
   }
 }
 
-/** Share admission may reuse a bounded file check; other readers and writers stay fresh. */
 function readDeviceLinkSettings(forceRead = false, maxAgeMs = 0): DeviceLinkSettings {
   const file = settingsFilePath();
   if (cachedPath !== file) {
@@ -268,8 +208,6 @@ function readDeviceLinkSettings(forceRead = false, maxAgeMs = 0): DeviceLinkSett
     if (!forceRead && cached && identity === cachedIdentity) return cached;
     if (identity !== null) contents = fs.readFileSync(file, 'utf-8');
   } catch (error) {
-    // An I/O error does not tell us whether the file is valid. Keep it intact, drop the
-    // old grant, and let the next eligible read retry even if the mtime hasn't changed.
     const now = performance.now();
     if (now >= retryReadAt) {
       log.warn('device-link-settings.json read failed → falling back to defaults', {
@@ -295,13 +233,13 @@ function readDeviceLinkSettings(forceRead = false, maxAgeMs = 0): DeviceLinkSett
       error: err instanceof Error ? err.message : String(err),
       path: file,
     });
-    if (isPreservingUnreadableSettingsFilesByDefault()) {
+    if (preserveUnreadable || isPreservingUnreadableSettingsFilesByDefault()) {
       cached = { ...DEFAULTS };
       cachedIdentity = identity;
       cachedUnreadable = true;
       return cached;
     }
-    try { fs.unlinkSync(file); } catch { /* no-op */ }
+    try { fs.unlinkSync(file); } catch { }
   }
   cached = { ...DEFAULTS };
   cachedIdentity = null;
@@ -309,41 +247,17 @@ function readDeviceLinkSettings(forceRead = false, maxAgeMs = 0): DeviceLinkSett
   return cached;
 }
 
-// ── 跨进程写互斥(共享 userData 多实例)────────────────────────────────────────
-//
-// 写入是整文件替换(read-modify-write):没有互斥时,两个实例读到同一基线后
-// 先后 rename,后者会把前者的改动整文件覆盖掉,丢失静默发生。这里用 O_EXCL
-// 锁文件做真正的跨进程互斥:锁内完成 read-merge-write-rename(临界区全同步,
-// 进程内不可分割)。锁等待是异步 setTimeout(不阻塞主进程 event loop),同进程
-// 写者经 writeChain 先排队;持有者崩溃留下的陈旧锁按 mtime 阈值回收。
-
-/**
- * 锁文件 mtime 超过该阈值视为持有者崩溃遗留,直接回收。临界区(一次小 JSON 的
- * read + write + rename)正常是 µs 级,取 10s 意味着只有持有者在单次 fs op 上
- * 停顿超过 10s(机器已处于病态)才可能被误判 —— 阈值刻意远大于任何可信的
- * AV 扫描 / 磁盘抖动 / GC 停顿,以保证"慢但活着的持有者"不会被回收破坏互斥。
- * 代价是崩溃遗留的锁最长挡写 10s:写操作是低频用户动作,可接受。
- */
 const LOCK_STALE_MS = 10_000;
-/**
- * 锁等待上限。必须 > LOCK_STALE_MS:活着的持有者会在期限内释放,死的会被陈旧
- * 回收 —— 两种情况在本上限内都能拿到锁。仍拿不到(fs 持续报错等病态情况)则
- * **失败抛错**,绝不做无锁写:无锁的整文件写会与真正的持有者互踩,静默丢授权
- * 比显式失败更糟。等待是异步 setTimeout,不阻塞主进程 event loop。
- */
 const LOCK_WAIT_MS = 12_000;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms).unref?.());
 }
 
-/** 获取写锁;成功返回释放函数,超时返回 null(调用方失败抛错,不做无锁写) */
 async function acquireWriteLock(file: string): Promise<(() => void) | null> {
   const lock = `${file}.lock`;
   const deadline = Date.now() + LOCK_WAIT_MS;
   for (;;) {
-    // 期限判定必须在环顶:open / stat 双双持续抛错(fs mock 不全、EPERM 等病态
-    // 情况)时,任何 continue 路径都不能绕过它,否则退化成无限热自旋。
     if (Date.now() >= deadline) return null;
     try {
       const fd = fs.openSync(lock, 'wx');
@@ -353,31 +267,25 @@ async function acquireWriteLock(file: string): Promise<(() => void) | null> {
         try {
           fs.unlinkSync(lock);
         } catch {
-          /* no-op:已被陈旧回收也无妨 */
         }
       };
     } catch {
-      /* 已被占用或 fs 异常:走下方陈旧检查 + 等待 */
     }
     try {
       const st = fs.statSync(lock);
       if (Date.now() - st.mtimeMs > LOCK_STALE_MS) {
-        // 持有者崩溃遗留:回收后立刻重试(多个等待者并发 unlink 也安全,'wx' 保证只有一个建成)
         try {
           fs.unlinkSync(lock);
         } catch {
-          /* no-op */
         }
         continue;
       }
     } catch {
-      /* 锁刚被释放(下轮直接抢)或 stat 异常(不可热自旋):都小睡后重试 */
     }
     await sleep(25);
   }
 }
 
-/** 进程内写序列化:异步 acquire 之间可能交错,同进程写者先排队再抢跨进程锁 */
 let writeChain: Promise<unknown> = Promise.resolve();
 const settingsChangeListeners = new Set<(key: keyof DeviceLinkSettings) => void>();
 function onDeviceLinkSettingChanged(listener: (key: keyof DeviceLinkSettings) => void): () => void {
@@ -385,19 +293,12 @@ function onDeviceLinkSettingChanged(listener: (key: keyof DeviceLinkSettings) =>
   return () => { settingsChangeListeners.delete(listener); };
 }
 
-/**
- * 锁内单次写:取盘上最新基线 → 在最新值上跑 updater → 整文件写回。
- * updater 必须在这里(拿到锁 / 每轮重试后)执行,不能由调用方在锁外预计算整值:
- * 数组 / map 类 key 的预计算值基于旧读,锁只能序列化写入顺序,救不回"第二个
- * 写者用旧数组整体覆盖第一个写者刚加进去的元素"。返回本次实际写入的值。
- */
 function writeMergedOnce<K extends keyof DeviceLinkSettings>(
   file: string,
   key: K,
   updater: (current: DeviceLinkSettings[K]) => DeviceLinkSettings[K],
   tag: string,
 ): DeviceLinkSettings[K] {
-  // 强制丢缓存取盘上最新基线(mtime 粒度粗时缓存可能骗过 read)
   const current = readDeviceLinkSettings(true);
   if (cachedUnreadable) throw new Error('device-link settings file is unreadable; refusing to overwrite it');
   const nextValue = updater(current[key]);
@@ -405,37 +306,24 @@ function writeMergedOnce<K extends keyof DeviceLinkSettings>(
   const tmp = `${file}.${process.pid}.${tag}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(next, null, 2), 'utf-8');
   fs.renameSync(tmp, file);
-  // 不把 next 记入缓存:rename 与下一次 stat 之间理论上仍可能被替换(锁外读者),
-  // 直接失效缓存,下一次 read 从盘上重载。
   cached = null;
   cachedIdentity = null;
   return nextValue;
 }
 
-/**
- * 以 updater 形式更新某个 key:updater 在写锁内基于盘上最新值执行。
- * 数组 / map 类 key(revokedControllers / disabledControlDeviceIds /
- * lastKnownDeviceNames)的增删改**必须**走本函数,不要在锁外算好整值再
- * writeDeviceLinkSetting(见 writeMergedOnce 注释)。返回最终写入的值。
- */
 function updateDeviceLinkSetting<K extends keyof DeviceLinkSettings>(
   key: K,
   updater: (current: DeviceLinkSettings[K]) => DeviceLinkSettings[K],
 ): Promise<DeviceLinkSettings[K]> {
-  // 同进程写者先排队(异步 acquire 之间会交错),队内再抢跨进程锁
   const write = async () => {
     const file = settingsFilePath();
     const unlock = await acquireWriteLock(file);
     if (!unlock) {
-      // 等待上限内活持有者必已释放、死持有者必已可陈旧回收,走到这里只剩 fs
-      // 持续报错等病态情况。显式失败(调用方 IPC 会把错误如实带给 UI),不做
-      // 无锁写:无锁整文件写会与真正持有者互踩,静默丢授权比显式失败更糟。
       log.error('device-link settings write lock unavailable, refusing unlocked write', { key });
       throw new Error(`device-link settings write lock unavailable (key=${String(key)})`);
     }
     let written: DeviceLinkSettings[K];
     try {
-      // 临界区保持全同步(无 await):进程内不可分割,跨进程由锁保护
       written = writeMergedOnce(file, key, updater, 'locked');
     } finally {
       unlock();
@@ -449,11 +337,10 @@ function updateDeviceLinkSetting<K extends keyof DeviceLinkSettings>(
   };
   const task = writeChain.then(() => ['remoteControlEnabled', 'disabledControlDeviceIds', 'revokedControllers', 'wolTrustedProxyDeviceIdsByAccount'].includes(key)
     ? withAvailabilityPolicyMutation(undefined, write) : write());
-  writeChain = task.catch(() => undefined); // 队列不因单次失败断链
+  writeChain = task.catch(() => undefined);
   return task;
 }
 
-/** 整值覆盖写(布尔开关等标量 key 用;数组 / map 增删改请用 updateDeviceLinkSetting) */
 function writeDeviceLinkSetting<K extends keyof DeviceLinkSettings>(
   key: K,
   value: DeviceLinkSettings[K],
@@ -474,12 +361,7 @@ function writeLastKnownDeviceNames(names: Record<string, string>): Promise<void>
   return writeDeviceLinkSetting('lastKnownDeviceNames', { ...names });
 }
 
-/** 同一设备的名称判重与写入必须同序，避免旧删除覆盖紧随其后的同名恢复。 */
 const lastKnownDeviceNameMutationByDevice = new Map<string, Promise<unknown>>();
-/**
- * presence 已生效、但设置文件写入仍在队列/跨实例锁中等待时的同步覆盖层。
- * relay 重连 seed 必须先看到这里的最新意图，不能用旧磁盘快照覆盖当前提示。
- */
 const pendingLastKnownDeviceNameByDevice = new Map<
   string,
   { name: string | null }
@@ -514,7 +396,6 @@ async function setDeviceControlEnabled(
   const normalizedDeviceId = deviceId.trim();
   const current = readDeviceLinkSettings().disabledControlDeviceIds;
   if (!normalizedDeviceId) return current;
-  // 无变化直接返回(免写盘);有变化走锁内 updater,增删基于盘上最新数组
   const wouldChange = enabled
     ? current.includes(normalizedDeviceId)
     : !current.includes(normalizedDeviceId);
@@ -534,7 +415,6 @@ async function rememberLastKnownDeviceName(deviceId: string, name: string): Prom
     const settings = readDeviceLinkSettings();
     if (settings.lastKnownDeviceNames[deviceId] === normalizedName) return false;
     try {
-      // 锁内基于盘上最新 map 合并单条,避免用旧 map 整体覆盖并发写入的其它条目
       await updateDeviceLinkSetting('lastKnownDeviceNames', (latest) =>
         latest[deviceId] === normalizedName ? latest : { ...latest, [deviceId]: normalizedName },
       );
@@ -590,7 +470,6 @@ async function setPeerPathPreference(
 ): Promise<Record<string, 'direct' | 'relay'>> {
   const trimmed = deviceId.trim();
   if (!trimmed) return readDeviceLinkSettings().peerPathPreferences ?? {};
-  // 不在写队列外拿磁盘旧值判重：快速连点（如 auto → relay → auto）必须按队列内最新值串行落地，防止先入队的旧写覆盖最后选择。
   const next = await updateDeviceLinkSetting('peerPathPreferences', (latest) => {
     const copy: Record<string, 'direct' | 'relay'> = { ...(latest ?? {}) };
     if (preference === 'auto') delete copy[trimmed];

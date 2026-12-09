@@ -1,8 +1,3 @@
-/**
- * 测试价值：生产 archiveQuietScheduledTarget 写入入口；安静轮次不得覆盖本轮用户延期或新运行。
- * 规则：archive-pauses-automations.md；此前只有 runner wrapper 测试，未覆盖持锁后的变化。
- * 最小失败输入：查询期间另一轮开始，或 snoozedAt >= sinceMs；unit，内存 DB/runtime 替身，无 I/O。
- */
 import { beforeEach, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
   busy: false, pending: false, action: 0, used: false, dirty: false,
@@ -72,7 +67,6 @@ it('deletes an untouched unused per-round session with unusedOnly and skips used
     expect.objectContaining({ routeLockHeld: true, unusedOnly: true }),
   );
 
-  // Used (messages / user_send_at / active_turn_started_at) or user-touched tasks are preserved.
   h.patch.mockClear();
   h.used = true;
   await deleteUnusedScheduledTask('orphan', 1000);
@@ -85,7 +79,6 @@ it('deletes an untouched unused per-round session with unusedOnly and skips used
     expect(h.patch).not.toHaveBeenCalled();
   }
 
-  // Flushes pending async queue-snapshot deletes before reading CANDIDATE_SQL (`row.queued`).
   h.patch.mockClear();
   h.row = { status: 'active', pinnedAt: null, queued: 1, snoozedAt: null };
   h.flushSnapshots.mockImplementationOnce(async () => { h.row.queued = 0; });
@@ -97,7 +90,6 @@ it('deletes an untouched unused per-round session with unusedOnly and skips used
     expect.objectContaining({ routeLockHeld: true, unusedOnly: true }),
   );
 
-  // Atomic `unusedOnly` race (PRECONDITION_FAILED) is treated as a benign no-op.
   Object.assign(h.row, { snoozedAt: null, pinnedAt: null, queued: 0 });
   h.patch.mockRejectedValueOnce(Object.assign(new Error('Task is no longer unused'), { code: 'PRECONDITION_FAILED' }));
   await expect(deleteUnusedScheduledTask('orphan', 1000)).resolves.toBeUndefined();
@@ -112,8 +104,6 @@ it.each(['busy', 'pending', 'action'] as const)('skips deleteUnusedScheduledTask
   expect(wrote).toBe(false);
 });
 
-// Unit: archiveQuietSilentTask auto-archives clean newly created silent tasks (excluding silentInput
-// user rows from owner intervention SQL) and keeps tasks open when a worktree has uncommitted changes.
 it('archiveQuietSilentTask archives clean tasks, excludes silentInput from owner-message SQL, and keeps dirty worktrees open', async () => {
   h.row = { status: 'active', pinnedAt: null, queued: 0, snoozedAt: null, worktreePath: '/repo/.cindy-worktrees/w1' };
   h.dirty = false;
@@ -127,13 +117,11 @@ it('archiveQuietSilentTask archives clean tasks, excludes silentInput from owner
   const ownerMessageSql = h.query.mock.calls.find(([sql]) => typeof sql === 'string' && sql.includes("role = 'user'"))?.[0] as string;
   expect(ownerMessageSql).toContain("$.silentInput");
 
-  // Dirty worktree stays open so uncommitted edits are never silently recycled.
   h.patch.mockClear();
   h.dirty = true;
   await archiveQuietSilentTask('silent-task', 1000, null);
   expect(h.patch).not.toHaveBeenCalled();
 
-  // Fail closed when git status probe fails.
   h.isWorktreeDirty.mockRejectedValueOnce(new Error('git failed'));
   await archiveQuietSilentTask('silent-task', 1000, null);
   expect(h.patch).not.toHaveBeenCalled();

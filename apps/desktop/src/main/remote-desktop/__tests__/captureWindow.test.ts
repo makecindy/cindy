@@ -97,9 +97,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-// #9437 / unit: real host startup and visibility methods. Existing capture tests
-// covered transport/security but could not distinguish JS activation from native
-// show events. A hidden host being shown is the minimum diagnostic input.
 it('records sanitized JS callers separately from native events without changing visibility', async () => {
   const owner = new DesktopCaptureWindow(vi.fn(), 'direct');
   const ready = owner.start(), win = fake.windows[0];
@@ -107,7 +104,7 @@ it('records sanitized JS callers separately from native events without changing 
   expect(win.visible).toBe(false);
   expect(fake.warn).not.toHaveBeenCalled();
   expect(fake.info.mock.calls[0][1]).toMatchObject({ mode: 'direct', nativeHandle: '00120406' });
-  win.emit('show'); // Native event without a JS method call is not a caller stack.
+  win.emit('show');
   expect(fake.warn.mock.calls[0][1]).toMatchObject({ action: 'show', origin: 'native-event' });
   expect(fake.warn.mock.calls[0][1]).not.toHaveProperty('stack');
   win.show();
@@ -169,8 +166,6 @@ it('only admits the registered top frame and kills the whole process on stop', a
   expect(win.webContents.setWebRTCIPHandlingPolicy).not.toHaveBeenCalled();
   expect(isCaptureWindowWebContents(win.webContents)).toBe(true);
   owner.dispose();
-  // Unit regression: native gone may reach app after local destroyed cleanup.
-  // Keep this factory's identity so a capture crash cannot tear down device-link.
   expect(isCaptureWindowWebContents(win.webContents)).toBe(true);
   expect(win.destroyed).toBe(true);
   expect(owner.contents).toBeNull();
@@ -194,13 +189,10 @@ it('cancels pending readiness and rejects late old events without touching the r
   expect(failed).not.toHaveBeenCalled();
   owner.registered(event(next));
   await second;
-  expect(fake.sessions).toHaveLength(1); // bounded in-memory session, never persistent profiles
+  expect(fake.sessions).toHaveLength(1);
   owner.dispose();
 });
 
-// Unit, Electron security §3/§5: local recording adds physical audio only to
-// its isolated process. Existing remote desktop tests never enable microphones.
-// Minimal failure: audio-enabled host receives camera or foreign-frame request.
 it.each([
   { system: true, microphone: false },
   { system: false, microphone: true },
@@ -223,8 +215,6 @@ it.each([
   expect(check(win.webContents, ['audio'])).toBe(false);
 });
 
-// Unit regression from the packaged Electron smoke: a second recording shares
-// the partition and must neither register its protocol twice nor keep old grants.
 it('reuses recording assets while granting media only to the new owner', async () => {
   vi.stubGlobal('DESKTOP_CAPTURE_VITE_DEV_SERVER_URL', undefined);
   const first = new DesktopCaptureWindow(vi.fn(), 'recording', { system: true, microphone: false });
@@ -277,9 +267,6 @@ it.each(['timeout', 'load'])('bounds %s failure without recreating a process', a
   expect(vi.getTimerCount()).toBe(0);
 });
 
-// #14019 / unit: start the real file host with a hanging navigation or a loaded
-// renderer that never registers. The existing timeout test only sees a generic
-// stop and cannot diagnose which wait consumed the 10-second budget.
 it.each([
   { stage: 'load-page', loadStalled: true },
   { stage: 'register-renderer', loadStalled: false },
@@ -339,9 +326,6 @@ it('denies app display/legacy capture while preserving physical microphone and c
   expect(reply).toHaveBeenLastCalledWith(true);
   request(voice, 'media', reply, { ...details, mediaTypes: ['audio'] });
   expect(reply).toHaveBeenLastCalledWith(true);
-  // Regression: the capture filter also denied the native video Fullscreen API.
-  // Tier 1: real permission handlers must allow host playback but keep automatic
-  // entry, foreign frames, voice windows and desktop capture denied.
   expect(check(owner, 'fullscreen', '', details)).toBe(true);
   request(owner, 'fullscreen', reply, details);
   expect(reply).toHaveBeenLastCalledWith(true);
@@ -376,10 +360,6 @@ it('denies app display/legacy capture while preserving physical microphone and c
   expect(reply).toHaveBeenLastCalledWith({});
 });
 
-// User regression: the recording preview's native fullscreen button did nothing.
-// Existing permission cases only cover app/voice owners, not playback-only windows.
-// Minimal input: registered preview top frame requests fullscreen; both production
-// handlers must allow it without granting capture or trusting a foreign frame. Tier: unit.
 it('grants registered playback windows only user-initiated fullscreen', () => {
   const ses = {
     setDisplayMediaRequestHandler: vi.fn(),
@@ -429,14 +409,6 @@ it.each(['files', 'direct'] as const)('keeps %s transport separate and denies ca
   const ready = owner.start();
   const win = fake.windows[0], ses = fake.sessions[0];
   expect(isCaptureWindowWebContents(win.webContents)).toBe(true);
-  // Unit regression: routed private networks cannot resolve Chromium's default
-  // mDNS candidates, and neither can a peer when either OS withholds multicast:
-  // two computers on one LAN then moved files over TURN (2026-11) while their
-  // control link was direct. Exercise the real window factory: both data windows
-  // opt in before navigation, without granting media; the desktop video window
-  // keeps Chromium's default (asserted above) because its capture permission
-  // already publishes real addresses. Actual ICE and byte transfer are covered
-  // by provider-share-direct-smoke.mjs and file-peer-smoke.mjs.
   expect(win.webContents.setWebRTCIPHandlingPolicy).toHaveBeenCalledExactlyOnceWith('default_public_and_private_interfaces');
   expect(win.webContents.setWebRTCIPHandlingPolicy.mock.invocationCallOrder[0])
     .toBeLessThan(win.loadURL.mock.invocationCallOrder[0]);
@@ -460,12 +432,6 @@ it.each(['files', 'direct'] as const)('keeps %s transport separate and denies ca
   owner.dispose();
 });
 
-// Production crash CN-5C2Q-K2ZC / unit: forceQuit() destroys every BrowserWindow before
-// before-quit runs stopFilePeers(). Reading win.webContents on a destroyed BrowserWindow
-// throws TypeError("Object has been destroyed") in Electron. Existing tests only mock a
-// plain object property for webContents and never hit a destroyed/half-destroyed getter.
-// Minimal failure: win.isDestroyed() is true (or webContents getter throws) while contents
-// or dispose() is read.
 it('returns null from contents and disposes safely when BrowserWindow is already destroyed externally', async () => {
   const failed = vi.fn();
   const owner = new DesktopCaptureWindow(failed, 'files');
@@ -475,8 +441,6 @@ it('returns null from contents and disposes safely when BrowserWindow is already
   owner.registered(valid);
   await ready;
 
-  // Simulate forceQuit() destroying the native BrowserWindow before webContents 'destroyed' fires:
-  // Electron's native win.webContents getter synchronously throws TypeError("Object has been destroyed").
   win.destroyed = true;
   Object.defineProperty(win, 'webContents', {
     configurable: true,
@@ -502,7 +466,6 @@ it('handles a half-destroyed webContents getter during contents read and dispose
   owner.registered(event(win));
   await ready;
 
-  // Half-destroyed native window: isDestroyed() still false, but webContents getter throws.
   Object.defineProperty(win, 'webContents', {
     configurable: true,
     get() {
@@ -519,7 +482,6 @@ it('handles a half-destroyed webContents getter during contents read and dispose
   expect(finishDataTraffic).not.toHaveBeenCalled();
   expect(destroySpy).toHaveBeenCalledOnce();
 
-  // Separate owner: external BrowserWindow 'closed' detaches once even if webContents 'destroyed' follows.
   const failedOnClose = vi.fn();
   const next = new DesktopCaptureWindow(failedOnClose, 'files');
   const nextReady = next.start();
@@ -534,17 +496,10 @@ it('handles a half-destroyed webContents getter during contents read and dispose
   expect(failedOnClose).toHaveBeenCalledTimes(1);
 });
 
-// Regression: destroying the desktop capture window synchronously in stopVideo() killed the
-// renderer before RTCPeerConnection.close() flushed TURN REFRESH lifetime=0, leaking coturn
-// allocations for 600s and exhausting user-quota. Existing captureWindow tests only exercised
-// beforeDestroy on files/direct modes. Minimal input: registered desktop window disposed with
-// beforeDestroy detaches IPC immediately, lets a replacement start, and skips beforeDestroy
-// before registration or in recording mode. Tier: unit.
 it('runs beforeDestroy on registered desktop capture windows without blocking a replacement owner', async () => {
   const failed = vi.fn();
   const owner = new DesktopCaptureWindow(failed, 'desktop');
 
-  // Unregistered desktop window must still destroy immediately without invoking beforeDestroy.
   const earlyReady = owner.start();
   const earlyWin = fake.windows[0];
   const earlyHook = vi.fn();
@@ -553,7 +508,6 @@ it('runs beforeDestroy on registered desktop capture windows without blocking a 
   expect(earlyHook).not.toHaveBeenCalled();
   expect(earlyWin.destroyed).toBe(true);
 
-  // Registered desktop window detaches IPC immediately and hands teardown to beforeDestroy.
   const ready = owner.start();
   const firstWin = fake.windows[1];
   const firstEvent = event(firstWin);
@@ -571,7 +525,6 @@ it('runs beforeDestroy on registered desktop capture windows without blocking a 
   expect(owner.contents).toBeNull();
   expect(() => owner.assertSender(firstEvent)).toThrow('PERMISSION_DENIED');
 
-  // A replacement capture window can start before the old window finishes closing.
   const replacementReady = owner.start();
   const secondWin = fake.windows[2];
   owner.registered(event(secondWin));
@@ -583,7 +536,6 @@ it('runs beforeDestroy on registered desktop capture windows without blocking a 
   expect(failed).not.toHaveBeenCalled();
   owner.dispose();
 
-  // Recording mode never defers destruction.
   const recording = new DesktopCaptureWindow(vi.fn(), 'recording');
   const recReady = recording.start();
   const recWin = fake.windows[3];

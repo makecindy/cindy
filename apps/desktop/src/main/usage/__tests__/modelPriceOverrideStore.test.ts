@@ -185,9 +185,6 @@ describe('model price override sparse persistence', () => {
     ).toBe(false);
   });
 
-  // Settings expose a single cache-write price. The 1h tariff must follow that
-  // edit (keeping the provider's 1h/5m ratio) and, being non-editable, must
-  // not turn an existing saved override into a "reference changed" conflict.
   it('projects the 1h cache-write price with cache-write edits and keeps it out of conflicts', () => {
     const target = { providerId: 'anthropic', agent: 'claude-code' as const, modelId: 'claude-opus-5-5' };
     const reference = providerReferencePriceQuote(
@@ -404,8 +401,6 @@ describe('model price override sparse persistence', () => {
       { inputPerMtok: 4 },
       savedBase,
     );
-    // 未覆盖的基础价跟随远端;分段价保留保存基底的相对倍率(输入 2×、输出 2×),
-    // 锚回远端新基础价后再按覆盖投影:输入档 2×4=8,输出档 2×9=18。
     expect(merged).toMatchObject({
       source: 'user-override',
       currency: 'USD',
@@ -565,8 +560,6 @@ describe('model price override sparse persistence', () => {
   });
 });
 
-// PR #8489 review: historical usage valuation re-merges sparse overrides against the tariff
-// effective on that day; the baked current-date catalog cannot be reused for old rows.
 it('merges sparse overrides against the reference tariff effective on the requested day', () => {
   const registry = BUNDLED_CATALOG.modelRegistry!;
   const route = registry.models.find((model) => model.id === 'openai/gpt-5.6-luna')!.routes[0];

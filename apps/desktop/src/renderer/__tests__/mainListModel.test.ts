@@ -1,9 +1,3 @@
-/**
- * mainListModel — 主列表混排模型单测(sidebar-redesign D 期)。
- * 覆盖:混排口径(项目行与散排对话平级竞争位置)、任务排序、对话组开关、
- * flat 平铺、自定义项目顺序只管项目行的收窄语义。
- */
-
 import fc from 'fast-check';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -291,7 +285,6 @@ describe('buildMainListEntries — 混排(recency)', () => {
       sortBy: 'recency',
       manualProjectOrder: [],
     });
-    // 两分钟前活跃的对话排在昨天的项目上面——项目不是特权层级。
     expect(labels(entries)).toEqual(['p:alpha', 's:mid-dlg', 'p:beta']);
   });
 
@@ -307,13 +300,11 @@ describe('buildMainListEntries — 混排(recency)', () => {
       sortBy: 'recency',
       manualProjectOrder: [],
     });
-    // 对话组按组内最新活动(dlgA)参与排序 → 排在项目前。
     expect(labels(entries)).toEqual(['dlg-group', 'p:alpha']);
     const group = entries[0];
     expect(group.kind === 'dialogue-group' && group.sessions).toHaveLength(2);
   });
 
-  // A plugin page uses the dialogue workspace, but its source controls grouping.
   it.each(['project', 'flat'] as const)('groups plugin pages independently of dialogues in %s mode', (groupBy) => {
     const regular = session({ source: 'desktop', title: 'Same title', updatedAt: '2026-11-27T10:00:00Z' });
     const legacy = session({ source: 'plugin', updatedAt: '2026-11-27T09:00:00Z' });
@@ -647,7 +638,6 @@ describe('automations sidebar group', () => {
       'dlg-group',
       'p:/saved',
     ]);
-    // Off: runs stay where they ran; a teammate project with tasks is shown as before.
     expect(labels(buildMainListEntries(input))).toEqual([
       `p:${teammateDir}`, 'p:/repo', 'dlg-group', 'p:/saved',
     ]);
@@ -671,8 +661,6 @@ describe('automations sidebar group', () => {
 });
 
 describe('buildMainListEntries — 排序口径', () => {
-  // 2026-08-12 用户裁决:「最早优先」(旧 sortBy 'time')删除,时间排序只保留
-  // 最近活动在前一档(recency,菜单文案「按时间排序」)。
   it("sorts newest-first under 'recency'", () => {
     const projNew = project('alpha', [session({ updatedAt: '2026-08-12T10:00:00Z' })]);
     const dlgOld = session({ updatedAt: '2026-08-01T10:00:00Z', title: 'old' });
@@ -688,7 +676,6 @@ describe('buildMainListEntries — 排序口径', () => {
   });
 
   it("floats waiting > unread > running > rest under 'priority', recency within tiers", () => {
-    // 四档对齐 Codex(waiting:0 / unread:1 / active:2 / idle:3,2026-08-13 裁决)。
     const waiting = session({ updatedAt: '2026-07-20T00:00:00Z', title: 'needs-input' });
     const unread = session({ updatedAt: '2026-08-01T00:00:00Z', title: 'done-unread' });
     const running = session({ updatedAt: '2026-08-05T00:00:00Z', title: 'running' });
@@ -715,8 +702,6 @@ describe('buildMainListEntries — 排序口径', () => {
   });
 
   it('keeps a just-sent session at the top of running before the agent is actually live', () => {
-    // 组装层把 starting 并进 runningSessionIds。新发送比已在跑的更新,应压在运行中档顶;
-    // 更新的空闲任务仍在其余档,不能因为它更新就插到运行中前面。
     const justSent = session({ updatedAt: '2026-08-12T12:00:00Z', title: 'just-sent' });
     const runningOlder = session({ updatedAt: '2026-08-12T11:00:00Z', title: 'running-older' });
     const idleNewer = session({ updatedAt: '2026-08-12T13:00:00Z', title: 'idle-newer' });
@@ -1101,8 +1086,6 @@ describe('buildMainListEntries — 排序口径', () => {
   });
 
   it('re-sorts project and dialogue groups by recency even when input is active-first', () => {
-    // groupSessions 会先把 active 排在 archived 前。状态=全部时若组内沿用该序,
-    // 刚归档的任务会沉到陈旧活跃任务下面,项目组和对话组都不符合「按时间」。
     const archivedNew = session({
       updatedAt: '2026-08-13T00:00:00Z',
       title: 'archived-new',
@@ -1203,7 +1186,6 @@ describe('buildMainListEntries — 排序口径', () => {
       manualProjectOrder: ['local:beta', 'local:alpha'],
       priorityContext: NO_PRIORITY,
     });
-    // 项目按自定义顺序;最新的散排对话也排在项目之后(自定义只管项目行)。
     expect(labels(entries)).toEqual(['p:beta', 'p:alpha', 's:newest-dlg']);
   });
 
@@ -1264,13 +1246,10 @@ describe('splitEntriesByDevice — 拆段后按本段重排', () => {
       ['a', { online: true }],
       ['b', { online: true }],
     ]);
-    // 单机范围选中一台正在首次读取 / 读取失败的远程设备:空段头不能遮掉整屏提示。
     expect(hasSettledOnlineDeviceSection(devices, ['a'], new Set(['a']))).toBe(false);
     expect(hasSettledOnlineDeviceSection(devices, ['a', 'b'], new Set(['a', 'b']))).toBe(false);
-    // 读取就绪后,在线空段照常算作已有内容。
     expect(hasSettledOnlineDeviceSection(devices, ['a'], new Set())).toBe(true);
     expect(hasSettledOnlineDeviceSection(devices, ['a', 'b'], new Set(['a']))).toBe(true);
-    // 本机段不受远程读取状态影响。
     expect(hasSettledOnlineDeviceSection(devices, ['local'], new Set(['a']))).toBe(true);
     expect(hasSettledOnlineDeviceSection(devices, 'all', new Set(['a', 'b']))).toBe(true);
   });
@@ -1491,19 +1470,6 @@ describe('per-sort numeric keys', () => {
   });
 });
 
-/*
- * 测试价值（properties from fix history）
- * - 生产入口与可观察结果：sortSessionsForMainList / buildMainListEntries / splitEntriesByDevice /
- *   groupAutomationSidebarEntries / advanceViewedPriorityHold + holdViewedPriorityRank；用户看到的
- *   侧栏任务行（不丢、不重复、归到对的组和设备段）与「按优先级」排序在浏览时是否乱跳。
- * - Bug／规则依据：0199e382fbf（组内沿用 active-first 入参序）、9bf83981380（同 id 的自动化运行
- *   跨电脑被合并丢行）、1629961e875（自动化子组按 device+id 归属）、629014819c0（设备段内重排、
- *   草稿进对应设备）、0613b13dd01（浏览已读已完成任务改了优先级序）、9406fed1e19（正在看的
- *   任务在离开前就换了位置）、af35139f9c3（运行中的任务被旧 hold 抬回高档）。
- * - 现有覆盖缺口：上面的样例各自只钉一个形状；同 id 跨设备、任意开关组合、任意浏览序列都没有覆盖。
- * - 最小失败输入：见各性质注释（revert 实测的收缩反例）。
- * - tier：unit（纯函数，node 环境）；实测耗时：整文件约 1.5 s。
- */
 describe('properties from fix history', () => {
   const HOUR = 3_600_000;
   const BASE = Date.UTC(2026, 10, 1);
@@ -1527,7 +1493,6 @@ describe('properties from fix history', () => {
     title: fc.constantFrom('x', 'y'),
     place: fc.constantFrom<Place>('p1', 'p2', 'dialogue', 'unclassified'),
   }).map((spec) => (spec.place === 'p1' || spec.place === 'p2' ? { ...spec, device: undefined } : spec));
-  // One sidebar row per (device, id): the same id may exist on two computers (restored / copied DB).
   const specsArb = fc.uniqueArray(specArb, { maxLength: 10, selector: (spec) => `${spec.device ?? ''}:${spec.id}` });
   const toSession = (spec: Spec) =>
     session({
@@ -1549,7 +1514,6 @@ describe('properties from fix history', () => {
   const rowKeys = (sessions: readonly Session[]) => sessions.map(sessionRowKey).sort();
   const sortByArb = fc.constantFrom('recency' as const, 'created' as const, 'priority' as const);
 
-  // 0199e382fbf: recency used to keep the caller's active-first order inside a group.
   it('sortSessionsForMainList is a permutation ordered by the selected clock', () => {
     fc.assert(
       fc.property(specsArb, sortByArb, (specs, sortBy) => {
@@ -1569,8 +1533,6 @@ describe('properties from fix history', () => {
     );
   });
 
-  // 9bf83981380 / 629014819c0: every visible row lands in exactly one entry and one device section,
-  // for every grouping switch; the dialogue-group menu acts on exactly the dialogue group's rows.
   it('buildMainListEntries and splitEntriesByDevice partition the rows for any switch combination', () => {
     fc.assert(
       fc.property(
@@ -1604,8 +1566,6 @@ describe('properties from fix history', () => {
               rowKeys(dialogueGroupActionSessions(dialogues, { groupAutomation: flags.groupAutomation })),
             );
           }
-          // Flat mode too: only dialogue rows join the dialogue group, even when a project task on
-          // another computer shares the id (found by this property; same id class as 9bf83981380).
           const dialogueRows = new Set(dialogues.map(sessionRowKey));
           for (const row of dialogueGroup) expect(dialogueRows.has(sessionRowKey(row))).toBe(true);
 
@@ -1624,8 +1584,6 @@ describe('properties from fix history', () => {
     );
   });
 
-  // 1629961e875: automation sub-groups are keyed by device + id; a group never mixes devices or keys,
-  // and every row appears once, in the order of its first member.
   it('groupAutomationSidebarEntries partitions rows into single-key, single-device groups', () => {
     fc.assert(
       fc.property(specsArb, (specs) => {
@@ -1651,14 +1609,6 @@ describe('properties from fix history', () => {
     );
   });
 
-  /*
-   * Priority browsing model. Events: a task gets a waiting / unread notification, starts or stops
-   * running, or the user opens a task (opening clears its attention) or leaves. Laws:
-   *  - 9406fed1e19: opening a task that is not running does not move it (or anything else) until
-   *    the user leaves;
-   *  - af35139f9c3: a running task ranks by its live state, never by an older hold;
-   *  - 0613b13dd01: when no task ever needs attention or runs, browsing keeps the recency order.
-   */
   type PriorityEvent =
     | { kind: 'notify'; id: string; waiting: boolean }
     | { kind: 'run'; id: string; on: boolean }
@@ -1676,7 +1626,6 @@ describe('properties from fix history', () => {
       { maxLength },
     );
   const eventsArb = eventsOver(fc.constantFrom(...ids), 25);
-  // Re-opening a task after a new notification needs repeats on few ids; search those densely.
   const focusedId = fc.constantFrom('a', 'b');
   const focusedEventsArb: fc.Arbitrary<PriorityEvent[]> = fc.array(
     fc.oneof(
@@ -1718,11 +1667,9 @@ describe('properties from fix history', () => {
         waiting.delete(event.id);
         advanceViewedPriorityHold(state, event.id, ctx(), now);
         viewing = event.id;
-        // A running task deliberately drops its hold (af35139f9c3); every other open keeps the order.
         if (!running.has(event.id)) expect(order()).toEqual(before);
       }
       for (const s of sessions) {
-        // A running task follows its live state; an earlier hold must not lift it (af35139f9c3).
         if (running.has(s.id)) expect(sessionPriorityRank(s, ctx())).toBe(sessionNaturalPriorityRank(s, ctx()));
       }
       if (quiet) expect(order()).toEqual(sortSessionsForMainList(sessions, 'recency').map((s) => s.id));
@@ -1756,8 +1703,6 @@ describe('properties from fix history', () => {
   });
 });
 
-// Unit: groupIm partitions built-in IM, official X/Slack, companion IM channels, and IM plugin tasks into a
-// dedicated im-group across projects/dialogues, splits per device, and excludes them from dialogue batch actions.
 describe('IM sidebar group (groupIm)', () => {
   it('groups IM sessions from projects and dialogues while leaving desktop, ordinary plugin, and bot groups intact', () => {
     const wechatPlugin = session({ id: 'im-plugin', title: 'WeChat group', source: 'plugin', imChannel: 'wechat', updatedAt: '2026-12-03T10:00:00Z' });
@@ -1793,6 +1738,19 @@ describe('IM sidebar group (groupIm)', () => {
       'im-bot',
       'desktop',
     ]);
+  });
+
+  it('keeps WeCom project tasks under their project when both groupings are enabled', () => {
+    const updatedAt = '2026-12-07T03:00:00Z';
+    const bound = session({ id: 'bound', title: 'Bound', source: 'wecom', workspaceKind: 'project', workingDir: '/repos/Cindy', updatedAt });
+    const dm = session({ id: 'dm', title: 'DM', source: 'wecom', workspaceKind: 'dialogue', updatedAt });
+    const input = { projects: [project('Cindy', [bound])], dialogues: [dm], groupDialogue: true,
+      groupIm: true, sortBy: 'recency' as const, manualProjectOrder: [] };
+    const grouped = buildMainListEntries({ ...input, groupBy: 'project' });
+    expect(grouped.find(e => e.kind === 'project')?.project.sessions).toEqual([bound]);
+    expect(grouped.find(e => e.kind === 'im-group')?.sessions).toEqual([dm]);
+    const flat = buildMainListEntries({ ...input, groupBy: 'flat' });
+    expect(flat.find(e => e.kind === 'im-group')?.sessions).toHaveLength(2);
   });
 
   it('splits im-group sessions by device when device grouping is active', () => {

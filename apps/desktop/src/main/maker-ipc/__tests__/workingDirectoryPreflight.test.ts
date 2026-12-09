@@ -16,7 +16,6 @@ describe('working directory send preflight', () => {
     expect(h.log.warn).not.toHaveBeenCalled();
     expect(h.recovery.resolve('s', h.dir)).toBe(h.dir);
 
-    // No cached permission to continue: the next send checks again.
     await expect(h.check('s', h.dir, 'codex')).resolves.toBe(true);
     expect(h.io.stat).toHaveBeenCalledTimes(2);
     h.io.stat.mockRejectedValue(filesystemError('ENOENT'));

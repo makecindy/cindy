@@ -1,11 +1,3 @@
-/**
- * 0-task empty state fallback card for the local new-task home.
- *
- * Shown only when the user has zero local tasks, a usable model is already connected,
- * the get-started guide is closed, the card has not been dismissed for this owner,
- * and a read-only local scan finds recent external tasks to continue.
- * Disappears permanently once dismissed or once any task exists.
- */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -39,7 +31,6 @@ export function dismissHomeEmptyImport(ownerId: string | null): void {
   try {
     if (!readDismissed(ownerId)) window.localStorage.setItem(dismissStorageKey(ownerId), '1');
   } catch {
-    // Ignore storage restrictions; dismissal still holds in memory for this session.
   }
 }
 

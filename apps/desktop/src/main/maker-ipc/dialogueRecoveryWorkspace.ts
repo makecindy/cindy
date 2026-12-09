@@ -4,7 +4,6 @@ import { ownerScopedUserDataPath } from '../appSessionState.js';
 import { dialogueWorkspaceRoots } from '../dialogue-workspace-settings.js';
 import { dialogueConversationFallbackDir, worktreeConversationFallbackDir } from './workingDirectoryRecovery.js';
 
-/** Saved custom roots remain required after restart and after changing the setting. */
 export function requiredDialogueRecoveryRoot(workingDir: string): string | undefined {
   const defaultRoot = ownerScopedUserDataPath('dialogues');
   return dialogueWorkspaceRoots()
@@ -16,7 +15,6 @@ export function requiredDialogueRecoveryRoot(workingDir: string): string | undef
     .sort((a, b) => b.length - a.length)[0];
 }
 
-/** An existing ordinary recovery directory preserves the selection across restarts. */
 export async function findDialogueRecoveryWorkspace(sessionId: string, workingDir: string): Promise<string | undefined> {
   const directory = dialogueConversationFallbackDir(ownerScopedUserDataPath('dialogues'), sessionId, workingDir);
   try {
@@ -28,7 +26,6 @@ export async function findDialogueRecoveryWorkspace(sessionId: string, workingDi
   }
 }
 
-/** Emergency storage must not depend on the custom volume that may have failed. */
 export async function allocateDialogueRecoveryWorkspace(
   sessionId: string,
   workingDir: string,

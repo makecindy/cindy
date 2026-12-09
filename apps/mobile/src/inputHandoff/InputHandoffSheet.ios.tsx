@@ -1,10 +1,3 @@
-/**
- * The 代输入 form on iOS: a native SwiftUI sheet sized to its content, with
- * system text and secure fields. Their content types let AutoFill, Passwords
- * and 1Password offer the right item; the eye only swaps the field kind and
- * keeps the typed text in native state. Values reach this component through
- * change events and leave only through the card's sealed per-step channel.
- */
 import { useRef, useState, type ReactNode } from "react";
 import { View, useWindowDimensions } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -75,13 +68,11 @@ import {
 
 const SIDE = 24;
 
-/** Fields, the icon tile and the command sit on the sheet like its action rows: filled and outlined in both modes. */
 const sheetRow = (colors: { sheetActionSurface: string; sheetActionBorder: string }, cornerRadius: number) => [
   background(colors.sheetActionSurface, shapes.roundedRectangle({ cornerRadius, roundedCornerStyle: "continuous" })),
   strokeBorder({ color: colors.sheetActionBorder, shape: "roundedRectangle", cornerRadius, style: { lineWidth: 1 } }),
 ];
 const FIELD_HEIGHT = 50;
-/** Window heights below this get the compact header. */
 const COMPACT_HEIGHT = 760;
 const BUTTON_HEIGHT = 52;
 
@@ -106,7 +97,6 @@ export function InputHandoffSheet(props: InputHandoffSheetProps) {
         : { width: size.containerWidth, height: size.contentHeight },
     );
   });
-  // Native scroll geometry is local; the floating sheet scales global geometry.
   const localHeight = (size: { width: number; height: number }) =>
     size.height *
     (bodySize.width && size.width ? bodySize.width / size.width : 1);
@@ -135,7 +125,6 @@ export function InputHandoffSheet(props: InputHandoffSheetProps) {
           disabled: busy || (mode === "fields" && !remote),
           onPress: mode === "code" ? props.onDone : props.onSubmit,
         };
-  // A QR step shows just the code; the whole window stays one tap away.
   const quietPicture = !snapshot.accountVerification && !snapshot.command && !snapshot.agentPicture && (!snapshot.picture || mode === "qr");
   const presentation = useNativeSheetPresentation({
     kind: "handoff-sheet",
@@ -155,11 +144,9 @@ export function InputHandoffSheet(props: InputHandoffSheetProps) {
         }}
         onDismiss={presentation.markDismissed}
       >
-        {/* Reflow native focus after text size/orientation changes; in-memory drafts restore the fields. */}
         <Group key={`${width}:${fontScale}`} modifiers={[presentationDragIndicator("visible"), presentationDetents([{ height: sheetHeight }])]}>
           <VStack spacing={spacing.lg} modifiers={[padding({ top: 28, leading: SIDE, trailing: SIDE, bottom: spacing.md })]}>
             <VStack modifiers={[frame({ maxWidth: Infinity }), layoutPriority(1), onGeometryChange(setHeaderSize)]}>
-              {/* Short screens (iPhone SE, a folded iPhone Duo) drop the icon so the fields stay in view. */}
               <SheetHeader snapshot={snapshot} compact={fields.length > 3 || width > height || height < COMPACT_HEIGHT || fontScale > 1.3} />
             </VStack>
             <ScrollView modifiers={[frame({ maxHeight: bodySize.height || Infinity }), scrollDismissesKeyboard("interactively"), ...(geometry ? [geometry] : [])]}>
@@ -279,7 +266,6 @@ function SheetHeader({ snapshot, compact }: { snapshot: InputHandoffSnapshot; co
         color={colors.textPrimary}
         modifiers={[frame({ width: 60, height: 60 }), ...sheetRow(colors, radius.container)]}
       /> : null}
-      {/* Up to three full lines, never squeezed to one: the header stays bounded so the fields keep room to scroll. */}
       <Text modifiers={[font({ textStyle: "title3", weight: "semibold" }), multilineTextAlignment("center"), lineLimit(3), fixedSize({ horizontal: false, vertical: true }), padding({ top: spacing.xs })]}>
         {snapshot.purpose}
       </Text>
@@ -318,7 +304,6 @@ function SheetContext({ snapshot }: { snapshot: InputHandoffSnapshot }) {
       {inputHandoffWarnings(snapshot, t).map((warning) => (
         <HStack key={warning} spacing={6} alignment="top">
           <Image systemName="exclamationmark.triangle.fill" size={iconSize.sm} color={colors.warningFg} />
-          {/* Wraps in full: the AI-screenshot warning carries the check-the-site instruction. */}
           <Text modifiers={[font({ textStyle: "footnote" }), foregroundStyle(colors.textPrimary), frame({ maxWidth: Infinity, alignment: "leading" }), fixedSize({ horizontal: false, vertical: true })]}>{warning}</Text>
         </HStack>
       ))}
@@ -347,7 +332,6 @@ function SheetField({
 }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
-  // Shared by both field kinds, so revealing a password keeps what was typed.
   const text = useNativeState(initialValue);
   const [revealed, setRevealed] = useState(false);
   const secure = control.contentType === "password";
@@ -428,8 +412,6 @@ function SheetField({
   );
 }
 
-/** Scan-to-sign-in: open the link here (the app that handles it takes over), or save or share the code. */
-/** `onDone`: an agent's screenshot, where Cindy cannot see the scan finish; the owner hands back. */
 function QrActions({ qr, busy, onClose, onDone }: { qr: InputHandoffQrSheet; busy: boolean; onClose(): void; onDone?: () => void }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
@@ -529,10 +511,7 @@ function QuietLink({ label, disabled = false, onPress }: { label: string; disabl
   );
 }
 
-/** React Native content (screenshot step, sign-in code) inside the native sheet. */
 function Embedded({ children }: { children: ReactNode }) {
-  // Width comes from the sheet, height from the content. The sheet can be narrower than the
-  // window (iPhone Duo keeps its status bar on the side), so a window-derived width overflows.
   return (
     <RNHostView matchContents={{ vertical: true }}>
       <View>{children}</View>

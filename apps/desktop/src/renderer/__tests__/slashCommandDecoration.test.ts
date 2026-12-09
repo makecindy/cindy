@@ -47,8 +47,6 @@ function decorationRanges(plugin: ReturnType<typeof createSlashCommandPlugin>, s
   }));
 }
 
-// §3.2: use the actual composer plugin state plus a palette replacement.
-// Identical typed text must not keep an older explicit Agent choice.
 it('retains an explicit window collision selection until the leading token is edited', () => {
   const choice = { kind: 'agent-builtin', name: 'help', description: '' } as const;
   let state = EditorState.create({ doc: doc(p(txt('/he'))), plugins: [createSlashCommandPlugin()] });
@@ -124,7 +122,6 @@ describe('SlashCommandDecoration', () => {
       schema,
       doc: doc(p(txt('、learn 已有草稿'))),
     });
-    // 触发符位置与 `/` 同算法:顿号也是单个 UTF-16 单元,from 仍指住它本身。
     const runEnd = resolveSlashCommandRunEnd(state.doc, 1, 'lea', ['learn']);
 
     state = state.apply(replaceSlashCommandRunWithText(state.tr, schema, 1, runEnd, 'learn'));

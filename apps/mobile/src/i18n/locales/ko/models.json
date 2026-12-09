@@ -1,5 +1,8 @@
 {
   "picker": {
+    "windowUnverified": "컨텍스트 창 미확인",
+    "nativePermissions": "로컬 앱 · 전체 접근",
+    "clientPermissions": "로컬 앱 · 앱 도구만",
     "adjust": "조정",
     "chooseToAdjust": "조정할 모델 선택",
     "useModel": "모델 사용",
@@ -153,7 +156,7 @@
     "subTabAll": "전체"
   },
   "modelGroups": {
-    "title": "모델 그룹",
+    "title": "스마트 모델",
     "routing": "스마트 라우팅",
     "sourceCount_one": "소스 {{count}}개",
     "sourceCount_other": "소스 {{count}}개",
@@ -212,13 +215,13 @@
       "managedBy": "“{{name}}”에서 계속 관리 중",
       "detach": "관리 해제",
       "detached": "스마트 라우팅 관리를 해제했습니다. 현재 모델을 유지합니다.",
-      "autoTab": "자동",
+      "autoTab": "스마트 모델",
       "routeDefault": "경로 기본",
       "followRoute": "경로 따르기",
       "taskEffortHint": "이 작업만",
       "draftEffortHint": "이 작업만",
       "allRoutes": "전체",
-      "customRoutes": "사용자 지정 경로"
+      "customRoutes": "스마트 모델"
     },
     "anotherDevice": "다른 컴퓨터",
     "sourceRouteTitle_one": "{{name}} · 스마트 라우트({{count}}개 소스)",

@@ -43,8 +43,6 @@ describe('Bot canonical Session registry', () => {
     h.db = null;
   });
 
-  // DB boundary: the existing Bot-to-Session lookup cannot prove the inverse
-  // authority for a supplied Session id or detect a stale owner snapshot.
   it('only proves an active local canonical link in the captured account', async () => {
     sqlite.exec(`
       CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, remote_host_id TEXT, orca_role TEXT);

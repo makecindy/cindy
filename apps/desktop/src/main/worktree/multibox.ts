@@ -1,35 +1,3 @@
-/**
- * Multibox（`git multibox`）托管 worktree 后端。
- *
- * Multibox 是 `git worktree` 的替代品：参数与 `git worktree add/remove` 相同，产物仍是
- * 普通 git worktree，但会从当前 checkout 克隆引擎缓存（Unity `Library/`、Rust `target/`
- * 等，同盘 ReFS/APFS 上用 reflink），省掉新工作区的重新导入与重新编译。
- *
- * 选择规则（零负优化路由）：
- *   1. 仓库根必须有 `.multibox.toml`，且未显式关闭（`enabled = false` 一律走原生 git worktree）。
- *   2. 若 `.multibox.toml` 仅有裸 `enabled = true`（无显式 `[carry]`/`[engines]`/`[finish]` 等配置），
- *      快速本地检测（纯 fs，无额外 git 子进程）确认仓库存在实际收益才启用：
- *      - `.worktreeinclude` / `.xdtworktreeinclude` 含有效条目，或
- *      - 本地存在可克隆的引擎缓存（Unity `ProjectSettings/ProjectVersion.txt` + `Library/`、
- *        Rust `Cargo.toml` + 已构建 `target/`、TypeScript `tsconfig*.json` + `*.tsbuildinfo`），或
- *      - 大型仓库索引（`.git/index` ≥ 10 MiB，避免全量 git checkout 解压开销）。
- *      无缓存的小仓库（仅裸 `enabled = true`）走 Cindy 原生分段检出，避免 0 收益前台等待。
- *   3. 本机能运行 `git multibox --version`（进程级 TTL 缓存，避免每次操作多 spawn 一次）。
- *
- * 按「是否启用」选，不按「是否失败」选：Multibox 报错时原样返回错误，不自动改用 `git worktree`
- * 重试（`-b` 建的分支可能已存在，重试只会制造更多错误）。
- *
- * 与原生流程的差异：
- *   - 不能带 `--no-checkout`：带上后 multibox 直接退回普通 `git worktree add`，一份缓存
- *     都不复制。因此 Multibox 一次给出完整目录，跳过 Cindy 的分段检出与后台全量 checkout。
- *   - 删除默认不带 `--wait`：multibox 在退出前会先把原目录原子 rename 到 `.multibox-trash-*`
- *     并注销 Git worktree 记录，因此返回时原路径已不存在（`lstat` 为 `ENOENT`）；真正的大目录
- *     unlink 交给后台 `__purge` 低优限流执行，避免前台满并发删文件阻塞回收队列或打满 APFS 锁。
- *     仅当调用方需要同步收回磁盘块时才显式传 `{ wait: true }`。
- *   - 安全语义与 `git worktree remove` 一致：不带 `-f` 时拒绝删除有改动的工作区，
- *     另外编辑器打开着该工作区时也会拒绝。
- */
-
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
@@ -42,17 +10,13 @@ const log = createLogger('WorktreeMultibox');
 
 export const MULTIBOX_CONFIG_FILE = '.multibox.toml';
 
-/** `git multibox --version` 探测上限；只为防止异常卡住，正常几十毫秒返回。 */
 const MULTIBOX_PROBE_TIMEOUT_MS = 10_000;
 
-/** 探测成功缓存 5 分钟；失败缓存 1 分钟，方便用户在运行时安装或升级后尽快生效。 */
 const MULTIBOX_PROBE_OK_TTL_MS = 5 * 60_000;
 const MULTIBOX_PROBE_FAIL_TTL_MS = 60_000;
 
-/** `.git/index` 达到该大小（约 ~100k+ 跟踪文件）时，即使暂无引擎缓存也值得走 Multibox APFS 克隆。 */
 const LARGE_REPO_INDEX_BYTES = 10 * 1024 * 1024;
 
-/** 深度 1 子目录引擎探测时跳过明显非项目目录，保证探测毫秒级完成。 */
 const SKIP_SCAN_DIRS = new Set([
   '.git',
   '.cindy-worktrees',
@@ -83,17 +47,11 @@ const SKIP_SCAN_DIRS = new Set([
 ]);
 
 export interface ParsedMultiboxConfig {
-  /** Top-level `enabled` (defaults to true, matching multibox-core Config::default). */
   enabled: boolean;
-  /** True when `.multibox.toml` declares explicit sections or non-`enabled` keys. */
   hasExplicitConfig: boolean;
-  /** Engines explicitly disabled under `[engines]` (e.g. `unity = false`). */
   disabledEngines: ReadonlySet<string>;
 }
 
-/**
- * Strip a TOML `#` comment outside single/double-quoted strings.
- */
 function stripTomlComment(line: string): string {
   let inSingle = false;
   let inDouble = false;
@@ -125,10 +83,6 @@ function stripTomlComment(line: string): string {
   return line;
 }
 
-/**
- * Lightweight parser for `.multibox.toml` aligned with `multibox-core/src/config.rs`.
- * Invalid or unrecognized lines fail open (never crash worktree creation).
- */
 export function parseMultiboxConfig(text: string): ParsedMultiboxConfig {
   let enabled = true;
   let hasExplicitConfig = false;
@@ -139,7 +93,6 @@ export function parseMultiboxConfig(text: string): ParsedMultiboxConfig {
     const line = stripTomlComment(rawLine).trim();
     if (!line) continue;
 
-    // Table header: [carry], [engines], [finish], [[...]]
     const sectionMatch = /^\[{1,2}\s*([^\]]+?)\s*\]{1,2}$/.exec(line);
     if (sectionMatch) {
       currentSection = sectionMatch[1].trim().toLowerCase();
@@ -196,7 +149,6 @@ async function hasNonEmptyIncludeFile(baseRepo: string): Promise<boolean> {
         if (trimmed && !trimmed.startsWith('#')) return true;
       }
     } catch {
-      // missing or unreadable
     }
   }
   return false;
@@ -250,13 +202,6 @@ async function isLargeGitIndex(baseRepo: string): Promise<boolean> {
   }
 }
 
-/**
- * Fast, pure-filesystem check (<2ms) for whether a repository with a bare
- * `enabled = true` `.multibox.toml` will actually benefit from Multibox
- * (engine caches on disk, `.worktreeinclude` entries, or a large Git index).
- * Small zero-cache repos skip Multibox so Cindy's sub-second staged checkout
- * is never regressed.
- */
 export async function hasMultiboxBenefit(
   baseRepo: string,
   config: Pick<ParsedMultiboxConfig, 'disabledEngines'>,
@@ -277,7 +222,6 @@ export async function hasMultiboxBenefit(
 
   if (await checkDir(baseRepo)) return true;
 
-  // Check depth-1 subdirectories (e.g. `Client/` for Unity, `backend/` for Cargo).
   try {
     const entries = await fs.readdir(baseRepo, { withFileTypes: true });
     for (const entry of entries) {
@@ -286,13 +230,10 @@ export async function hasMultiboxBenefit(
       if (await checkDir(path.join(baseRepo, entry.name))) return true;
     }
   } catch {
-    // ignore unreadable repo root
   }
 
   return false;
 }
-
-// ── Binary availability probe (with process-level TTL cache) ───────────────
 
 export interface MultiboxProbeResult {
   available: boolean;
@@ -308,16 +249,13 @@ let probeCacheEnabledOverride: boolean | null = null;
 
 function isProbeCacheEnabled(): boolean {
   if (probeCacheEnabledOverride !== null) return probeCacheEnabledOverride;
-  // Bypass cross-test cache pollution in Vitest suites that re-mock gitExec per test.
   return process.env.VITEST !== 'true';
 }
 
-/** Clear the cached `git multibox --version` probe result (e.g. after auto-update). */
 export function invalidateMultiboxProbeCache(): void {
   probeCache = null;
 }
 
-/** Test-only toggle for explicitly testing probe TTL caching under Vitest. */
 export function setMultiboxProbeCacheEnabledForTests(enabled: boolean | null): void {
   probeCacheEnabledOverride = enabled;
   probeCache = null;
@@ -328,10 +266,6 @@ export function parseMultiboxVersionOutput(stdout: string): string | null {
   return match ? match[1] : null;
 }
 
-/**
- * Probe whether `git multibox` is installed and return its semantic version if parseable.
- * Results are cached in-process (5 min on success, 1 min on failure).
- */
 export async function probeMultiboxVersion(
   cwd?: string,
   options?: { forceRefresh?: boolean },
@@ -372,18 +306,9 @@ export async function probeMultiboxVersion(
 }
 
 export interface ShouldUseMultiboxOptions {
-  /**
-   * Operation intent. Currently `create`, `restore`, and `remove` share the same
-   * zero-regression routing so small bare-`enabled = true` repos never pay
-   * Multibox spawn overhead on either creation or removal.
-   */
   purpose?: 'create' | 'restore' | 'remove';
 }
 
-/**
- * 仓库根有有效 `.multibox.toml`（未设 `enabled = false` 且有显式配置或本地缓存/大仓收益）
- * 且本机装了 `git multibox` 时返回 true。
- */
 export async function shouldUseMultibox(
   baseRepo: string,
   options?: ShouldUseMultiboxOptions,
@@ -416,14 +341,6 @@ export async function shouldUseMultibox(
   return probe.available;
 }
 
-/**
- * `git multibox` 执行环境变量：通过 `GIT_CONFIG_*` 禁掉 `core.fsmonitor`。
- *
- * `git-multibox` 内部会再拉起 `git diff-tree` 等子进程，它们会继承环境变量而
- * 不一定会收到外层额外的 CLI 参数。主仓开了 `core.fsmonitor = true` 且
- * `git fsmonitor--daemon` 死锁时，这些子进程读 index 会永久卡在 IPC `read()`。
- * 在已有 `GIT_CONFIG_COUNT` 后追加条目，避免覆盖调用方其它配置。
- */
 export function buildMultiboxGitEnv(
   baseEnv: NodeJS.ProcessEnv = process.env,
 ): Record<string, string> {
@@ -436,10 +353,6 @@ export function buildMultiboxGitEnv(
   };
 }
 
-/**
- * `git multibox add` 参数。与 buildWorktreeAddArgs 保持同一分支边界（`--no-track`），
- * 但去掉 `--no-checkout`（见文件头）；`--json` 让结果可解析。
- */
 export function buildMultiboxAddArgs(
   branch: string,
   worktreePath: string,
@@ -459,12 +372,10 @@ export function buildMultiboxAddArgs(
   ];
 }
 
-/** 恢复时在已有分支上重建目录：`git multibox add <path> <branch>`。 */
 export function buildMultiboxRestoreArgs(worktreePath: string, branch: string, options: { detach?: boolean } = {}): string[] {
   return ['-c', 'core.longpaths=true', 'multibox', 'add', '--json', ...(options.detach ? ['--detach'] : []), worktreePath, branch];
 }
 
-/** Only the CLI's automatically carried local config may be extra to a saved file tree. */
 export async function isCarriedMultiboxConfig(baseRepo: string, worktreePath: string, relative: string): Promise<boolean> {
   if (relative !== MULTIBOX_CONFIG_FILE) return false;
   try {
@@ -477,36 +388,23 @@ export async function isCarriedMultiboxConfig(baseRepo: string, worktreePath: st
   } catch { return false; }
 }
 
-/** Called only immediately after a fresh Multibox add, before any task can own the directory. */
 export async function deferCarriedMultiboxConfig(baseRepo: string, worktreePath: string, snapshot: string): Promise<void> {
   let listed: string;
   try {
-    // Legacy stash-form snapshots keep untracked files in the third parent.
     listed = (await gitExec(['ls-tree', '-r', '--name-only', '-z', `${snapshot}^3`, '--', MULTIBOX_CONFIG_FILE], baseRepo)).stdout;
-  } catch { return; } // No untracked parent: retain the config and the ordinary apply/error path.
+  } catch { return; }
   if (!listed.split('\0').includes(MULTIBOX_CONFIG_FILE)) return;
   if (!(await isCarriedMultiboxConfig(baseRepo, worktreePath, MULTIBOX_CONFIG_FILE))) {
     throw new Error('Multibox configuration changed before snapshot restoration; preserving it');
   }
-  // This byte-identical generated copy is reproducible from base. The user's saved
-  // version takes its place during stash apply; the snapshot is retained on failure.
   await fs.unlink(path.join(worktreePath, MULTIBOX_CONFIG_FILE));
 }
 
 export interface MultiboxRemoveArgsOptions {
   force?: boolean;
-  /**
-   * Wait synchronously for `.multibox-trash-*` deletion before returning.
-   * Defaults to `false` so `git multibox remove` detaches `<worktree>` atomically
-   * and lets the detached `__purge` worker drain files at low CPU/disk priority.
-   */
   wait?: boolean;
 }
 
-/**
- * `git multibox remove [--wait] [-f] <path>`：默认原子移出原目录并由后台 `__purge`
- * 低优清理，返回时原路径已不存在且 Git worktree 记录已清除。
- */
 export function buildMultiboxRemoveArgs(
   worktreePath: string,
   opts: MultiboxRemoveArgsOptions = {},
@@ -522,20 +420,8 @@ export function buildMultiboxRemoveArgs(
   ];
 }
 
-// ── Progress parsing & structured result ───────────────────────────────────
-
 export type MultiboxProgressUpdate = WorktreeProvisioningProgress;
 
-/**
- * Parse a single stderr line from `git multibox add` into a structured progress update.
- * Renderer formats all user-facing strings via i18n from these structured fields.
- * Examples emitted by `git-multibox`:
- *   - `multibox: cloning 1097082 files ...`
- *   - `multibox: 35.6%  390744/1097082 files  29.7/95.9 GiB  51s`
- *   - `multibox: 100.0%  1097082/1097082 files  95.9/95.9 GiB  in 58.2s`
- *   - `multibox: checking out ...`
- *   - `multibox: refreshing index ...`
- */
 export function parseMultiboxProgressLine(rawLine: string): MultiboxProgressUpdate | null {
   const line = rawLine.trim();
   if (!line.toLowerCase().startsWith('multibox:')) return null;
@@ -600,10 +486,6 @@ export interface MultiboxAddSummary {
 const MAX_MULTIBOX_WARNINGS = 10;
 const MAX_MULTIBOX_WARNING_LENGTH = 500;
 
-/**
- * Trim, deduplicate, and bound Multibox CLI warnings so they can be safely persisted
- * on `WorktreeMeta` and surfaced in UI toasts or MCP tool receipts.
- */
 export function normalizeMultiboxWarnings(warnings: readonly unknown[]): string[] | undefined {
   const normalized: string[] = [];
   const seen = new Set<string>();
@@ -623,10 +505,6 @@ export function normalizeMultiboxWarnings(warnings: readonly unknown[]): string[
   return normalized.length > 0 ? normalized : undefined;
 }
 
-/**
- * Parse the JSON summary emitted by `git multibox add --json`.
- * Returns null if stdout has no valid JSON summary line (never throws).
- */
 export function parseMultiboxAddResult(stdout: string): MultiboxAddSummary | null {
   const line = stdout
     .split(/\r?\n/)
@@ -662,10 +540,6 @@ export function parseMultiboxAddResult(stdout: string): MultiboxAddSummary | nul
   }
 }
 
-/**
- * 记录 `--json` 结果：克隆方式、耗时、缓存数量、需要设置的环境变量名与警告。
- * 只用于诊断，解析失败不影响创建结果。
- */
 export function logMultiboxAddResult(
   worktreePath: string,
   stdout: string,

@@ -12,10 +12,6 @@ import type {
 } from '../taskBridge.js';
 import { tx as runInprocTx } from '../../localDb/worker/opHandlers/tx.js';
 
-// Regression: a real call could not start because its createMessage options
-// combined incompatible publication guards. The old resolved create mock hid
-// this contract. Unit tier: real dialogue + createMessage + in-memory SQLite
-// transaction, with owner/clear races; no user data, devices or paid requests.
 const h = vi.hoisted(() => ({
   owner: 'owner-a',
   boundaryPending: false,
@@ -299,8 +295,6 @@ it('persists one UI-only record and uses the selected route with read-only conte
     ),
   ).toBe(true);
 });
-// A task model change can happen before an utterance or while its request is
-// waiting to dispatch. A superseded request fails only its own reply.
 it('uses the current task route per reply and rejects a route superseded before dispatch', async () => {
   const call = new CompanionCallDialogue({
     callId: 'call',
@@ -356,7 +350,6 @@ it('compound exits wait for task acceptance and preserve host input provenance',
   const input = h.dispatch.mock.calls[0][0];
   expect(input.persistedContent).toBe('Make a plan, then leave.');
   expect(input.message).toBe('Make a plan, then leave.');
-  // The owner's own words in the call are their request; the ids find the work it started.
   expect(input.autoReviewUserText).toEqual({ kind: 'agent-request', request: { sessionId: 'main', clientId: 'input',
     plainBody: true, delegatedText: 'Make a plan, then leave.' } });
   expect(verifiedOwnerRequestText(input.autoReviewUserText)).toBe('Make a plan, then leave.');
@@ -364,8 +357,6 @@ it('compound exits wait for task acceptance and preserve host input provenance',
   accept(true);
   expect(await pending).toBe(true);
 });
-// 2026-11-05: the call model's handoff note is context, not the owner's request. Unit: a real
-// model action reaches the main task after the owner's words; review stays on those words.
 it('appends the call model handoff note as context after the owner words', async () => {
   h.generate.mockResolvedValue({ ok: true, text: JSON.stringify({ handoff: 'Save the recap to notes.md' }) });
   const call = await start();
@@ -383,10 +374,6 @@ it('does not read or dispatch through a replaced owner/database', async () => {
   expect(h.generate).not.toHaveBeenCalled();
   expect(h.dispatch).not.toHaveBeenCalled();
 });
-// Regression: completed main replies are stored as bare text by createMessage;
-// JSON.parse alone silently discarded them. Unit tier: submit through the real dialogue, write
-// a canonical reply through createMessage into SQLite, then observe the saved
-// call result/reply. Also retain compatibility with JSON-encoded text.
 it.each(['plain', 'json', 'numeric'] as const)('returns a completed %s-text main reply to the call once', async (format) => {
   const call = await start();
   await call.submit('input', 'Check my task list.', true);
@@ -600,14 +587,12 @@ it('delivers overlapping handoff results via replyToClientId even after another 
     clientId: secondId, role: 'user', content: '再查任务二',
   });
 
-  // First handoff finishes AFTER second user turn was inserted.
   await messageStore.createMessage('main', {
     clientId: 'reply-1',
     role: 'assistant',
     content: '任务一已完成',
     agentMeta: { replyToClientId: firstId, assistantPhase: 'final_answer', turnCompleted: true },
   });
-  // Broadcast wakeup delivers within 50ms (well before the 600ms fallback timer).
   await vi.advanceTimersByTimeAsync(80);
   expect(delivered).toEqual([[firstId, '任务一已完成']]);
 
@@ -642,8 +627,6 @@ it('derives transcription language without emitting echo-prone keyword prompts, 
   calls.push(call);
   await call.start();
   expect(call.nativeTranscriptionLanguage()).toBe('zh');
-  // Comma-separated dictionary terms must NOT be sent in transcription.prompt
-  // because Whisper / 4o-transcribe echoes them verbatim on silence/noise.
   expect(call.nativeTranscriptionPrompt()).toBe('');
 
   call.beginNativeTurn('u1');
@@ -652,6 +635,14 @@ it('derives transcription language without emitting echo-prone keyword prompts, 
   call.nativeTurn('a1', 'assistant', '好，我让后台去查一下这周的合并记录。', true);
   const resumed = call.nativeReconnectContext();
   expect(resumed.callResumeTurns).toEqual([
+    { role: 'user', content: '看看这周合并了哪些 PR' },
+    { role: 'assistant', content: '好，我让后台去查一下这周的合并记录。' },
+  ]);
+
+  call.beginNativeTurn('a2');
+  call.nativeTurn('a2', 'assistant', '这条回复中途被打断了。', true);
+  call.nativeInterrupt('a2', true);
+  expect(call.nativeReconnectContext().callResumeTurns).toEqual([
     { role: 'user', content: '看看这周合并了哪些 PR' },
     { role: 'assistant', content: '好，我让后台去查一下这周的合并记录。' },
   ]);
@@ -683,7 +674,6 @@ it('emits throttled taskProgress milestones for long handoffs and retries if voi
   const taskId = h.dispatch.mock.calls[0][0].clientId;
   await messageStore.createMessage('main', { clientId: taskId, role: 'user', content: '查一下心动小镇的进度' });
 
-  // Tool call arrives at 10s (before 18s threshold): should not emit progress yet.
   clock = 20_000;
   await messageStore.createMessage('main', {
     clientId: 'tu-1',
@@ -697,12 +687,10 @@ it('emits throttled taskProgress milestones for long handoffs and retries if voi
   await vi.advanceTimersByTimeAsync(100);
   expect(progressEvents).toEqual([]);
 
-  // At 19s, voice is still busy (allowProgress = false): attempt returns false without consuming throttle.
   clock = 29_000;
   await vi.advanceTimersByTimeAsync(650);
   expect(progressEvents).toEqual([]);
 
-  // At 20s, voice becomes idle: emits the single bounded milestone cleanly!
   allowProgress = true;
   clock = 30_000;
   await vi.advanceTimersByTimeAsync(650);
@@ -710,8 +698,7 @@ it('emits throttled taskProgress milestones for long handoffs and retries if voi
     { taskId, elapsedSec: 20, summary: '正在跨电脑检索关于“心动小镇”的任务记录' },
   ]);
 
-  // Same phase or before 60s min-interval: must stay quiet and not spam.
-  clock = 65_000; // +35s after 1st update (<60s min interval)
+  clock = 65_000;
   await messageStore.createMessage('main', {
     clientId: 'tu-2',
     role: 'tool_use',
@@ -724,8 +711,7 @@ it('emits throttled taskProgress milestones for long handoffs and retries if voi
   await vi.advanceTimersByTimeAsync(650);
   expect(progressEvents).toHaveLength(1);
 
-  // After >=60s interval with a distinct milestone key, emits 2nd milestone cleanly!
-  clock = 95_000; // +65s after 1st update (>=60s)
+  clock = 95_000;
   await vi.advanceTimersByTimeAsync(650);
   expect(progressEvents).toHaveLength(2);
   expect(progressEvents[1]).toEqual({
@@ -734,12 +720,10 @@ it('emits throttled taskProgress milestones for long handoffs and retries if voi
     summary: '已定位到目标任务，正在拉取最新进度',
   });
 
-  // Same milestone key even after another 65s is suppressed (no duplicate narration).
   clock = 160_000;
   await vi.advanceTimersByTimeAsync(650);
   expect(progressEvents).toHaveLength(2);
 
-  // Two more distinct milestones spaced >=60s apart reach cap of 4; 5th is suppressed.
   for (const [idx, nextClock, toolInput] of [
     [3, 165_000, { toolName: 'Bash', input: { command: 'pnpm vitest run' } }],
     [4, 230_000, { toolName: 'Bash', input: { command: 'pnpm build' } }],
@@ -756,7 +740,6 @@ it('emits throttled taskProgress milestones for long handoffs and retries if voi
   }
   expect(progressEvents).toHaveLength(4);
 
-  // Final result delivers cleanly and ends progress tracking.
   await messageStore.createMessage('main', {
     clientId: 'final-1',
     role: 'assistant',
@@ -767,10 +750,6 @@ it('emits throttled taskProgress milestones for long handoffs and retries if voi
   expect(results).toEqual([[taskId, '心动小镇已完成表情接入']]);
 });
 
-// Regression (P0-1): interrupted-turn autoResume inserts a synthetic user row
-// with agentMeta.autoResume + recoveryCheckpoint.rootUserClientId/failedUserClientId.
-// Poll must follow that chain (ignoring superseded pre-resume error rows) and
-// deliver the final assistant reply instead of stopping at the synthetic user row.
 it('follows interrupted-turn autoResume chains to deliver final taskResult and ignores superseded errors', async () => {
   const delivered: Array<[string, string]> = [];
   const call = new CompanionCallDialogue({
@@ -792,7 +771,6 @@ it('follows interrupted-turn autoResume chains to deliver final taskResult and i
     content: '看看最近日志有什么异常',
   });
 
-  // Initial attempt hits a transient error and triggers auto-resume #1, then #2.
   await messageStore.createMessage('main', {
     clientId: 'err-1',
     role: 'error',
@@ -835,7 +813,6 @@ it('follows interrupted-turn autoResume chains to deliver final taskResult and i
       recoveryCheckpoint: makeCheckpoint('auto-resume-1', taskId, 2),
     },
   });
-  // Unrelated auto-resume belonging to a different root must NOT hijack this task.
   await messageStore.createMessage('main', {
     clientId: 'other-auto-resume',
     role: 'user',
@@ -854,7 +831,6 @@ it('follows interrupted-turn autoResume chains to deliver final taskResult and i
   await vi.advanceTimersByTimeAsync(100);
   expect(delivered).toEqual([]);
 
-  // Final reply attached to auto-resume-2 delivers to the original voice handoff.
   await messageStore.createMessage('main', {
     clientId: 'final-resumed',
     role: 'assistant',
@@ -869,13 +845,9 @@ it('follows interrupted-turn autoResume chains to deliver final taskResult and i
   expect(delivered).toEqual([[taskId, '日志查完了，发现静音重连循环。']]);
 });
 
-// Regression (P0-2): ACP plugin-engine companions have no utility-text route
-// (readVoiceCompanionRoute returns null), but realtime calls and handoff_task
-// must still succeed while the canonical companion binding stays valid.
 it('allows realtime call startup and handoff_task on ACP companions while still rejecting invalid bindings', async () => {
   h.route = null;
   h.bindingValid = true;
-  // Legacy speech mode still requires a utility-text route for generate().
   const speechCall = new CompanionCallDialogue({
     callId: 'speech-acp',
     botId: 'bot',
@@ -885,7 +857,6 @@ it('allows realtime call startup and handoff_task on ACP companions while still 
   });
   await expect(speechCall.start()).rejects.toThrow('call_model_unavailable');
 
-  // Realtime mode succeeds on ACP and validates handoff_task cleanly.
   const realtimeCall = new CompanionCallDialogue({
     callId: 'realtime-acp',
     botId: 'bot',
@@ -902,7 +873,6 @@ it('allows realtime call startup and handoff_task on ACP companions while still 
   realtimeCall.nativeTurn('u1', 'user', '查下 PR 状态', true);
   expect(await realtimeCall.nativeHandoff('u1', '查 PR')).toBe(true);
 
-  // If the companion binding itself becomes invalid (archived/hidden), handoff fails closed.
   h.bindingValid = false;
   h.dispatch.mockImplementationOnce(async (input) => {
     await input.authorizationGuard.validate();
@@ -967,7 +937,6 @@ it('splices local ASR sidecar subtitles into chronological native slots and keep
   calls.push(call);
   await call.start();
 
-  // Casual turn: realtime begins user slot, starts assistant reply, then late SAUC sidecar final arrives.
   call.beginNativeTurn('item-u1', 'user');
   call.beginNativeTurn('item-a1', 'assistant');
   call.nativeTurn('item-a1', 'assistant', '嗨，听得很清楚。', true);
@@ -979,8 +948,6 @@ it('splices local ASR sidecar subtitles into chronological native slots and keep
     ['assistant', '嗨，听得很清楚。'],
   ]);
 
-  // Handoff turn where realtime fires BEFORE SAUC finishes: realtime request dispatches immediately,
-  // and trailing SAUC final for the same speech does not create a duplicate user bubble.
   clock = 55_000;
   call.beginNativeTurn('item-u2', 'user');
   expect(await call.nativeHandoff('item-u2', '查股价', '查一下 Anthropic 股票现在多少钱')).toBe(true);
@@ -1022,7 +989,6 @@ it('injects liveSessionState at start, continuously syncs non-voice chat message
 
   expect(call.nativeContext().liveSessionState).toEqual(h.liveState);
 
-  // User types a message directly in main chat (not via voice): broadcast syncs it cleanly.
   await messageStore.createMessage('main', {
     clientId: 'typed-u1',
     role: 'user',
@@ -1034,8 +1000,6 @@ it('injects liveSessionState at start, continuously syncs non-voice chat message
     expect.objectContaining({ role: 'user', text: '手动发的文字消息' }),
   ]);
 
-  // Streaming assistant reply starts (not turnCompleted yet): must NOT sync prematurely,
-  // and must sync once updated to turnCompleted: true.
   await messageStore.createMessage('main', {
     clientId: 'typed-a1',
     role: 'assistant',
@@ -1045,14 +1009,12 @@ it('injects liveSessionState at start, continuously syncs non-voice chat message
   await vi.advanceTimersByTimeAsync(200);
   expect(syncUpdates).toHaveLength(1);
 
-  // Mid-stream getChatState exposes the in-progress assistant text with completed: false.
   const midState = await call.getChatState(5);
   expect(midState.session).toEqual(h.liveState);
   expect(midState.recentMessages.at(-1)).toEqual(
     expect.objectContaining({ role: 'assistant', text: '正在处理中...', completed: false }),
   );
 
-  // Assistant row completes in-place and broadcasts again -> now synced once!
   h.sqlite!.prepare(
     `UPDATE messages SET content = ?, agent_meta = ? WHERE session_id = 'main' AND client_id = 'typed-a1'`,
   ).run('处理完了，测试全绿。', JSON.stringify({ replyToClientId: 'typed-u1', turnCompleted: true }));
@@ -1063,7 +1025,6 @@ it('injects liveSessionState at start, continuously syncs non-voice chat message
     expect.objectContaining({ role: 'assistant', text: '处理完了，测试全绿。', completed: true }),
   ]);
 
-  // Reconnect context preserves newly observed chat turns.
   const reconnect = call.nativeReconnectContext();
   expect(reconnect.mainChat?.some((m) => m.content.includes('处理完了，测试全绿。'))).toBe(true);
 });
@@ -1084,7 +1045,6 @@ it('settles a chain of voice steers once and removes a cancelled queued handoff'
   calls.push(call);
   await call.start();
 
-  // Turn 1 starts normally.
   h.dispatchWithReceipt = async (input) => ({
     ok: true,
     delivery: 'started',
@@ -1103,7 +1063,6 @@ it('settles a chain of voice steers once and removes a cancelled queued handoff'
     content: '先改桌面端',
   });
 
-  // Turn 2 steers directly into Turn 1's active turn.
   h.dispatchWithReceipt = async () => ({
     ok: true,
     delivery: 'steered',
@@ -1150,7 +1109,6 @@ it('settles a chain of voice steers once and removes a cancelled queued handoff'
     content: '也检查一下测试结果',
   });
 
-  // The original receipt chain has two edges, and the final reply is attributed to the last input.
   await messageStore.createMessage('main', {
     clientId: 'a-combined',
     role: 'assistant',
@@ -1178,7 +1136,6 @@ it('settles a chain of voice steers once and removes a cancelled queued handoff'
     afterCancel.handoffs.some((item: { id: string }) => item.id === 'voice-task:call-steer:u4'),
   ).toBe(false);
 
-  // Chained steers onto a non-voice turn settle together even when the reply attributes the root turn.
   h.dispatchWithReceipt = async () => ({
     ok: true,
     delivery: 'steered',
@@ -1223,15 +1180,11 @@ it('settles a chain of voice steers once and removes a cancelled queued handoff'
   const afterRootReply = h.emit.mock.calls.at(-1)?.[0];
   expect(afterRootReply.handoffs.every((item: { state: string }) => item.state === 'completed')).toBe(true);
 
-  // stopCurrentTurn forwards authorizationGuard cleanly.
   const stopRes = await call.stopCurrentTurn();
   expect(stopRes).toEqual({ ok: true, status: 'stopped' });
   expect(h.stopTurn).toHaveBeenCalledTimes(1);
 });
 
-// 测试价值：生产入口 classifyVoiceTaskErrorRow 与 CompanionCallDialogue 终态错误/waiting_interaction 观察；
-// 保护后台错误行按原因脱敏分类回流（不泄露原始密钥/堆栈）以及 waiting_interaction 跳过 18s 延迟即时播报并按 requestId 去重；
-// 最小失败输入为含 quota/rate_limit/silent_stop 的 error 行和 waiting_interaction 挂起状态；现有用例未覆盖非终态审批或错误分类；tier unit。
 it('classifies error rows into sanitized structured results and emits immediate waiting_interaction alerts', async () => {
   expect(classifyVoiceTaskErrorRow(JSON.stringify({ status: 402, message: 'insufficient_quota sk-secret-999' }))).toEqual({
     kind: 'quota',
@@ -1265,7 +1218,6 @@ it('classifies error rows into sanitized structured results and emits immediate 
     kind: 'context_too_long',
     retryable: false,
   });
-  // Bare numbers without HTTP/status context must not false-positive as auth/upstream.
   expect(classifyVoiceTaskErrorRow(JSON.stringify({ message: 'Compilation failed at line 401' }))).toEqual({
     kind: 'unknown',
     retryable: false,
@@ -1318,7 +1270,6 @@ it('classifies error rows into sanitized structured results and emits immediate 
   const taskId = 'voice-task:call-nonterminal:u-wait';
   await messageStore.createMessage('main', { clientId: taskId, role: 'user', content: '跑一下迁移' });
 
-  // Busy voice rejects first attempt -> retried on next poll (<18s!) and then deduplicated by requestId.
   await vi.advanceTimersByTimeAsync(700);
   expect(progresses).toHaveLength(0);
   acceptProgress = true;
@@ -1337,7 +1288,6 @@ it('classifies error rows into sanitized structured results and emits immediate 
   expect(progresses).toHaveLength(1);
   expect(call.nativeReconnectContext().liveSessionState?.phase).toBe('waiting_interaction');
 
-  // Terminal quota error delivers sanitized structured JSON (never raw secret text).
   h.readLiveStateImpl = null;
   h.liveState = { phase: 'idle', activeTurnRunning: false, pendingInteractionCount: 0, queue: [] };
   await messageStore.createMessage('main', {
@@ -1353,9 +1303,6 @@ it('classifies error rows into sanitized structured results and emits immediate 
   expect(results[0]!.text).not.toContain('sk-live-raw-secret');
 });
 
-// 测试价值：生产入口 CompanionCallDialogue.syncLiveChat / requestChatSync / getChatState / nativeReconnectContext；
-// 保护同步游标仅在投递回执非 false 时推进、慢读取超时保留上次状态、跨任务活跃态转空发送 changedToEmpty 及在途 handoffs 注入；
-// 最小失败输入为拒收同步回调、挂起 >1.5s 的 liveState 读取及活跃任务清零；现有用例未测回执失败重试与超时兜底；tier unit。
 it('gates sync cursors on delivery receipts, preserves state on read timeout, tracks inFlightHandoffs, and signals empty active-task transitions', async () => {
   let acceptSync = false;
   const syncUpdates: Array<{
@@ -1408,7 +1355,6 @@ it('gates sync cursors on delivery receipts, preserves state on read timeout, tr
   calls.push(call);
   await call.start();
 
-  // Message arrives while transport cannot accept sync (returns false) -> cursor must NOT advance.
   await messageStore.createMessage('main', {
     clientId: 'typed-retry-1',
     role: 'user',
@@ -1417,14 +1363,12 @@ it('gates sync cursors on delivery receipts, preserves state on read timeout, tr
   await vi.advanceTimersByTimeAsync(200);
   expect(syncUpdates).toHaveLength(0);
 
-  // Reconnect succeeds -> requestChatSync flushes the missed message cleanly.
   acceptSync = true;
   call.requestChatSync();
   await vi.advanceTimersByTimeAsync(200);
   expect(syncUpdates).toHaveLength(1);
   expect(syncUpdates[0]!.messages[0]?.text).toBe('断线窗口内手打的消息');
 
-  // Host-maintained inFlightHandoffs appears in getChatState and reconnect context.
   h.dispatchWithReceipt = async (input) => ({
     ok: true,
     delivery: 'started',
@@ -1457,9 +1401,6 @@ it('gates sync cursors on delivery receipts, preserves state on read timeout, tr
   resolveOldRead({ phase: 'idle', activeTurnRunning: false, queue: [] });
   expect((await staleLookup).session?.phase).toBe('running');
 
-  // Slow read (>1.5s) falls back without clearing previously known latestLiveState,
-  // while cross-task transition from active -> empty emits changedToEmpty: true and
-  // reconnect context does not resurrect stale call-start activeTasks.
   runningTasks = [];
   listTasks.mockImplementationOnce(() => new Promise(() => undefined));
   h.readLiveStateImpl = () => new Promise<VoiceCallLiveSessionState | null>(() => undefined);
@@ -1494,7 +1435,6 @@ it('gates sync cursors on delivery receipts, preserves state on read timeout, tr
   });
   expect(call.nativeReconnectContext().activeTasks).toBeUndefined();
 
-  // Settling the in-flight handoff strips inFlightHandoffs from latestLiveState / reconnect context.
   h.readLiveStateImpl = null;
   await messageStore.createMessage('main', {
     clientId: 'a-inflight-done',
@@ -1504,4 +1444,18 @@ it('gates sync cursors on delivery receipts, preserves state on read timeout, tr
   });
   await vi.advanceTimersByTimeAsync(700);
   expect(call.nativeReconnectContext().liveSessionState?.inFlightHandoffs).toBeUndefined();
+
+  call.nativeTurn('u-replayed', 'user', '待重放的用户发言', true);
+  expect(call.hasCompletedNativeUserTurn('u-replayed')).toBe(true);
+  expect(
+    call.nativeReconnectContext({ excludeTurnId: 'u-replayed' }).callResumeTurns?.map((t) => t.content),
+  ).not.toContain('待重放的用户发言');
+  expect(
+    call.nativeReconnectContext().callResumeTurns?.map((t) => t.content),
+  ).toContain('待重放的用户发言');
+  call.beginNativeTurn('u-replayed', 'user');
+  expect(call.sidecarUserTurn('asr-after-replay', '重连后的下一句')).toBe(true);
+  expect(
+    call.nativeReconnectContext().callResumeTurns?.map((t) => t.content),
+  ).toContain('重连后的下一句');
 });

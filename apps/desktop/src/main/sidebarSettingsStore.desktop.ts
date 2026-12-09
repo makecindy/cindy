@@ -25,6 +25,7 @@ import type {
   SidebarMainViewHiddenWriteRequest,
 } from '../shared/sidebarSettings.js';
 export {
+  broadcastSidebarSettingsFromFile,
   commitHostSidebarHidden,
   inspectHostSidebarSettings,
   inspectSidebarSettings,
@@ -59,7 +60,6 @@ export function registerSidebarSettingsIpc(): void {
         'sidebar-settings:claim-renderer-legacy-owner-sync',
       )
     ) {
-      // sendSync 必须回值，否则渲染进程永久阻塞；preload 对 null 回落为未认领安全默认值。
       event.returnValue = null;
       return;
     }

@@ -1,12 +1,3 @@
-/**
- * Pure static policy validators for SQLite Drizzle migrations.
- *
- * Replaces manual review checklist rules from docs/dev-rules/database-and-migrations.md:
- *   1. Companion scripts must align 1:1 with a matching SQL migration basename.
- *   2. Persistent triggers/views/generated columns/indexes must never reference connection-level UDFs.
- *   3. Newly added (unfrozen) migration SQL and companion scripts must contain zero comments.
- */
-
 import { createRequire } from 'node:module';
 
 const CONNECTION_LEVEL_UDFS = ['cjk_seg', 'cindy_compact_tool_result'];
@@ -20,10 +11,6 @@ function loadTs() {
   return cachedTs;
 }
 
-/**
- * Single-pass SQLite lexer distinguishing comments, single-quoted strings,
- * quoted/unquoted identifiers, and punctuation.
- */
 function tokenizeSql(sql) {
   const tokens = [];
   let i = 0;
@@ -38,7 +25,6 @@ function tokenizeSql(sql) {
       continue;
     }
 
-    // Line comment: -- ...
     if (ch === '-' && next === '-') {
       const start = i;
       while (i < len && sql[i] !== '\n') i += 1;
@@ -46,7 +32,6 @@ function tokenizeSql(sql) {
       continue;
     }
 
-    // Block comment: /* ... */
     if (ch === '/' && next === '*') {
       const start = i;
       i += 2;
@@ -56,7 +41,6 @@ function tokenizeSql(sql) {
       continue;
     }
 
-    // Single-quoted SQL string literal ('' escapes ')
     if (ch === "'") {
       const start = i;
       i += 1;
@@ -75,7 +59,6 @@ function tokenizeSql(sql) {
       continue;
     }
 
-    // Double-quoted or backtick-quoted SQLite identifier (doubled quote escapes)
     if (ch === '"' || ch === '`') {
       const quote = ch;
       const start = i;
@@ -98,7 +81,6 @@ function tokenizeSql(sql) {
       continue;
     }
 
-    // Bracket-quoted SQLite identifier: [name]
     if (ch === '[') {
       const start = i;
       i += 1;
@@ -112,7 +94,6 @@ function tokenizeSql(sql) {
       continue;
     }
 
-    // Blob literal prefix x'...' / X'...'
     if ((ch === 'x' || ch === 'X') && next === "'") {
       const start = i;
       i += 2;
@@ -131,7 +112,6 @@ function tokenizeSql(sql) {
       continue;
     }
 
-    // Unquoted identifier or keyword
     if (/[A-Za-z_\u0080-\uffff]/.test(ch)) {
       const start = i;
       i += 1;
@@ -140,7 +120,6 @@ function tokenizeSql(sql) {
       continue;
     }
 
-    // Numeric literal
     if (ch >= '0' && ch <= '9') {
       const start = i;
       i += 1;
@@ -171,10 +150,6 @@ function isCreateTriggerHeader(stmtTokens) {
   return false;
 }
 
-/**
- * Split at SQLite statement boundaries: semicolons in CREATE TRIGGER only
- * terminate the statement as part of the closing ; END ; sequence.
- */
 function splitSqlStatements(tokens) {
   const statements = [];
   let current = [];
@@ -246,11 +221,6 @@ function isTempQualifiedName(stmtTokens, index) {
   return schema === 'temp' || schema === 'temporary';
 }
 
-/**
- * Return true iff a SQLite statement persists schema DDL (trigger, view, table
- * column/constraint/generated-column definition, index, or ALTER TABLE) into sqlite_schema.
- * One-shot DML backfills, CTAS (`CREATE TABLE ... AS SELECT`), and TEMP objects return false.
- */
 function isPersistentDdlStatement(stmtTokens) {
   const k0 = unquotedKeyword(stmtTokens[0]);
   const k1 = unquotedKeyword(stmtTokens[1]);
@@ -279,7 +249,6 @@ function isPersistentDdlStatement(stmtTokens) {
         idx += 2;
       }
       if (stmtTokens[idx]?.type === 'ident') idx += 1;
-      // `CREATE TABLE foo AS SELECT ...` evaluates SELECT once and does not persist expressions.
       if (unquotedKeyword(stmtTokens[idx]) === 'AS') return false;
       return true;
     }
@@ -294,7 +263,6 @@ function isPersistentDdlStatement(stmtTokens) {
   return false;
 }
 
-/** Check that every companion TS script `NNNN_name.ts` pairs with `NNNN_name.sql`. */
 export function findCompanionBasenameViolations(sqlTags, scriptFiles) {
   const tagSet = new Set(sqlTags);
   const violations = [];
@@ -311,12 +279,6 @@ export function findCompanionBasenameViolations(sqlTags, scriptFiles) {
   return violations;
 }
 
-/**
- * Reject connection-level UDF calls inside persistent SQLite DDL (triggers, views,
- * generated columns, check/default constraints, expression/partial indexes) in SQL files
- * and direct exec/prepare string or template arguments in companion scripts.
- * One-shot DML backfills and TEMP objects are allowed.
- */
 export function findPersistentUdfViolations(migrationFiles) {
   const violations = [];
   for (const { file, kind, text } of migrationFiles) {
@@ -385,7 +347,6 @@ function isDrizzleBreakpoint(token) {
   return token.type === 'line_comment' && token.text.trimEnd() === DRIZZLE_BREAKPOINT;
 }
 
-/** Detect SQL comments outside string/identifier literals, ignoring Drizzle's `--> statement-breakpoint`. */
 export function hasSqlComment(sql, allowDrizzleBreakpoint = true) {
   for (const tok of tokenizeSql(sql)) {
     if (tok.type === 'block_comment') return true;
@@ -394,7 +355,6 @@ export function hasSqlComment(sql, allowDrizzleBreakpoint = true) {
   return false;
 }
 
-/** Detect JS/TS comments using TypeScript's parser so regexes and template interpolations are handled accurately. */
 export function hasTsComment(source) {
   const ts = loadTs();
   const sf = ts.createSourceFile('migration.ts', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
@@ -419,10 +379,6 @@ export function hasTsComment(source) {
   return visit(sf);
 }
 
-/**
- * Enforce zero comments in newly added (unfrozen) migration SQL and companion TS files.
- * Historical migrations already frozen on main are exempted so the append-only invariant holds.
- */
 export function findNewMigrationCommentViolations(entries, frozenGitPaths) {
   const frozen = frozenGitPaths instanceof Set ? frozenGitPaths : new Set(frozenGitPaths);
   const violations = [];

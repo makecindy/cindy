@@ -31,10 +31,6 @@ import { useSessionLinkTarget } from './SessionLinkChip';
 
 import { imLabel } from './HookTaskCard';
 
-/**
- * 来源任务的实时标题：远程任务查所在设备的任务镜像，本机任务查本机任务列表，
- * 都按 id 索引取值（不随无关任务变化逐条扫描）；拿不到返回 null，由调用方回退快照。
- */
 function useLiveSessionTitle(sessionId: string | undefined, remote: boolean): string | null {
   const localTitle = useSyncExternalStore(
     (onChange) => sessionsStore.subscribe(onChange),
@@ -47,10 +43,6 @@ function useLiveSessionTitle(sessionId: string | undefined, remote: boolean): st
 const sourceLabelClassName =
   'inline-flex max-w-full items-center gap-1 text-11 text-[var(--cmd-palette-item-meta)]';
 
-/**
- * 气泡上方来源标签的统一外壳：可点击时是按钮（悬停变色，按需带下划线），否则是静态文字。
- * 悬停提示首行说明点击去向，其后逐行列出对应 id。
- */
 export function MessageSourceLabelShell({
   kind,
   icon,
@@ -63,9 +55,7 @@ export function MessageSourceLabelShell({
   icon: ReactNode;
   label: string;
   tooltip?: string;
-  /** null / undefined：只展示，不可点击（embedded 视图、已脱敏或无去向）。 */
   onOpen?: (() => void) | null;
-  /** 为 true 且可点击时常显下划线，表达来源本身是可点跳转链接。 */
   underlined?: boolean;
 }) {
   const content = (
@@ -101,25 +91,17 @@ export function MessageSourceLabelShell({
   );
 }
 
-/** 这条来源是否会出标签（Orca 来源只在记下发送方任务时出）。 */
 export function hasAutomationOriginBadge(origin: MessageAutomationOrigin): boolean {
   return !(origin.kind === 'session' && origin.orca && !origin.senderSessionId);
 }
 
-/**
- * 非用户手动输入的消息来源标签：自动化发送的跳自动化页，其他任务经工具发送的
- * 跳来源任务。embedded 会话中只展示身份，不拥有跳转主窗口路由的能力。
- * Hook 渠道消息复用自动化来源，这里显示渠道（「来自 Slack」），不可点击。
- */
 export function AutomationOriginBadge({
   automationOrigin,
   hostSessionId,
   hookIm,
 }: {
   automationOrigin: MessageAutomationOrigin;
-  /** 标签所在的任务；远程任务据此把来源任务钉到同一台设备再跳转。 */
   hostSessionId?: string;
-  /** Hook 消息的 IM 平台（hookSource.im）；有它时渠道名取平台名。 */
   hookIm?: string;
 }) {
   const { t } = useTranslation();
@@ -141,9 +123,6 @@ export function AutomationOriginBadge({
       : '',
   );
   const botProfiles = useBotProfiles();
-  // 远程任务的来源任务与伙伴资料都在那台设备上，本机同 id 资料不可信（与 BotDirectMessageCard 同口径）。
-  // 粘滞归属：relay 瞬时重连会清空镜像索引，此窗口内仍要把远程任务当远程处理，
-  // 否则来源任务会被当成本机任务打开。
   const hostDeviceId = getStickySessionDeviceId(hostSessionId);
   const liveSenderTitle = useLiveSessionTitle(sourceTarget?.deviceId ? undefined : senderSessionId, Boolean(hostDeviceId));
   const senderBot =
@@ -218,7 +197,6 @@ export function AutomationOriginBadge({
   let label: string;
   let viewTitle: string;
   const idLines: string[] = [];
-  // null：来源身份已被主机脱敏（共享任务访客），只展示不可点击的通用文案。
   let open: (() => void) | null;
   if (automationOrigin.kind === 'session') {
     const targetSessionId = automationOrigin.senderSessionId;
@@ -235,14 +213,12 @@ export function AutomationOriginBadge({
     if (targetSessionId) {
       idLines.push(t('chat.userMessage.sourceIds.session', { id: targetSessionId }));
     }
-    // 带设备的来源复用任务深链导航，支持返回本机及打开尚未同步的远程任务。
     open = sourceTarget?.deviceId
       ? () => {
           void openCrossDeviceTarget(false).catch(() => toast.error(t('chat.markdownRenderer.openLinkFailed')));
         }
       : targetSessionId && sourceTarget
       ? () => {
-          // 其余来源任务与当前任务在同一台设备上：远程任务的来源任务也在那台设备上。
           if (hostDeviceId) remoteProjectsStore.pinSessionOrigin(hostDeviceId, targetSessionId);
           reportSessionNavigation?.(targetSessionId, targetSessionId);
           const route = `/cc-agent/${encodeURIComponent(targetSessionId)}`;
@@ -272,7 +248,6 @@ export function AutomationOriginBadge({
     if (scheduleId) {
       idLines.push(t('chat.userMessage.sourceIds.automation', { id: scheduleId }));
     }
-    // 共享任务访客收到的自动化来源已脱敏（无 id）：没有可跳转的自动化条目。
     open = scheduleId ? () => navigate(scheduleFocusPath(scheduleId)) : null;
   }
 

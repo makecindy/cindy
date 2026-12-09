@@ -1,13 +1,3 @@
-/**
- * libraryDbWorker.ts — 插件 Library SQLite 的专属 worker 入口。
- * ---------------------------------------------------------------------------
- * 与 dbWorker 同款装配:better-sqlite3 经**绝对路径 require**(packaged app 的
- * asar.unpacked 解析,bare require 会解析错),构造器在 worker 侧实例化,
- * 执行体是 libraryDbCore(与单测共用同一份逻辑,无双份漂移)。
- * 一个 worker 服务一个插件:恶意慢查询只能饿死自己,宿主可 terminate
- * (WAL 保证 terminate 不损坏库)。
- */
-
 import { createRequire } from 'node:module';
 import { parentPort, workerData } from 'node:worker_threads';
 
@@ -42,7 +32,6 @@ const core = createLibraryDbCore({
   DatabaseCtor: loadDatabaseConstructor(startup.betterSqliteModulePath),
   nativeBinding: startup.betterSqliteNativeBinding,
   onLog: () => {
-    /* worker 侧静默;错误经 RPC 结果回传,不落日志(不含用户内容) */
   },
 });
 

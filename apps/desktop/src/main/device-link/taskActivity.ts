@@ -8,14 +8,6 @@ import { resolveTeammateStatus } from '@cindy/maker-shared/teammate-status';
 import type { AgentIslandSessionSnapshot } from '../../shared/agentIsland.js';
 import type { SessionInboxFacts } from '../localDb/sessionInboxFacts.js';
 
-/**
- * The phone counts only what the app shows and lets the user clear. Tasks follow the inbox
- * rules: a snoozed task, or a teammate's own task with nothing but a result, is not in the inbox
- * and cannot be cleared from it, so it does not count. A teammate's main conversation is not an
- * inbox row (2026-11-28): the teammate section shows its waiting, error, running and unread
- * states, there is no snooze for it, and opening it clears them, so it counts unless idle.
- * A row whose facts are not loaded yet keeps counting; the loader republishes once they arrive.
- */
 export function keepInboxCountedTasks(
   rows: readonly AgentIslandSessionSnapshot[],
   factsFor: (sessionId: string) => SessionInboxFacts | null | undefined,
@@ -37,11 +29,6 @@ export function keepInboxCountedTasks(
   });
 }
 
-/**
- * Execution-host counts from the island overview (not Home pagination), so the phone matches this computer.
- * `includeCompanion` adds the selected task's companion identity for the same-account
- * device-link snapshot. The official task-activity upload keeps its documented body.
- */
 export function projectHostTaskActivity(
   snapshots: readonly AgentIslandSessionSnapshot[],
   options: { includeCompanion?: boolean } = {},
@@ -74,7 +61,6 @@ export function projectHostTaskActivity(
   };
 }
 
-/** Same identity and thumbnail bound as the macOS Live Activity companion. */
 function hostTaskActivityCompanion(
   companion: AgentIslandSessionSnapshot['companion'],
 ): HostTaskActivityCompanion | undefined {
@@ -90,8 +76,6 @@ function hostTaskActivityCompanion(
   };
 }
 
-/** One outstanding whole snapshot, with a bounded trailing flush for event bursts.
- * Heartbeats refresh server freshness; no per-task polling or notification fanout. */
 export function createTaskActivityPublisher(send: (signal: AbortSignal) => Promise<void>) {
   let active = false;
   let disposed = false;
@@ -110,7 +94,6 @@ export function createTaskActivityPublisher(send: (signal: AbortSignal) => Promi
     try {
       await send(controller.signal);
     } catch {
-      /* best effort; next state/heartbeat re-sends the full snapshot */
     } finally {
       if (captured === generation) {
         request = undefined;

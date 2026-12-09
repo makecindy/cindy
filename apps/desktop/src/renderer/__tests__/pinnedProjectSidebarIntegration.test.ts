@@ -1,8 +1,3 @@
-/**
- * Project pinning must stay reachable and deduplicated across expanded, rail,
- * and date-grouped sidebar presentations.
- */
-
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
@@ -41,14 +36,6 @@ describe('pinned project sidebar integration', () => {
     expect(filterHookSource).toContain('durablePinnedOrderRef.current = snapshot;');
   });
 
-  // (侧边栏重设计 D 期:按日期分组已删除,visibleDateSessions 的置顶项目剔除
-  //  断言随之下线;置顶项目剔除现由 visibleProjectsWithVendor 的
-  //  pinnedProjectKeys 过滤承担,上方断言已覆盖。)
-
-  // #7469, unit: the old source-string assertion required eager useMemo and
-  // failed after lazy collection, without testing restore/filter outcomes.
-  // An empty catalogue gains one project while IPC is pending; exercise the
-  // real collector, restore transaction and filter reducer together.
   it('restores against the latest project catalogue and re-admits the active filter', async () => {
     const projectKey = 'local:/workspace/restored';
     let catalogue: PersistentLocalProject[] = [];

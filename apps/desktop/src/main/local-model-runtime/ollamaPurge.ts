@@ -18,7 +18,6 @@ export function blobFileName(digest: string): string {
   return digest.replace(/^sha256:/, 'sha256-');
 }
 
-/** Ollama 半截文件是 `sha256-xxx.tmp`，有时也会写成 `-partial`。 */
 export function blobBaseName(file: string): string {
   if (!file.startsWith('sha256-')) return '';
   return file.replace(/-partial(?:\.[^.]+)?$/, '').replace(/\.[^.]+$/, '');
@@ -55,7 +54,6 @@ async function incompleteBlobSnapshot(
   return parts.join('|');
 }
 
-/** Ollama 取消 HTTP 后还会在后台把当前层写完，等 .tmp 不再长大再删。 */
 export async function waitForIncompleteBlobsToSettle(opts: {
   modelsDir: string;
   digests?: readonly string[];
@@ -121,7 +119,6 @@ export async function collectReferencedBlobNames(modelsDir: string): Promise<Set
     try {
       collectDigestsFromManifest(JSON.parse(await readFile(file, 'utf8')), used);
     } catch {
-      /* skip unreadable / non-json */
     }
   }
   return used;
@@ -184,7 +181,6 @@ export async function purgeCancelledOllamaPull(opts: {
     try {
       collectDigestsFromManifest(JSON.parse(await readFile(manifestPath, 'utf8')), names);
     } catch {
-      /* no complete manifest yet */
     }
     if (opts.deleteManifest !== false && (await unlinkRetry(manifestPath))) {
       deleted.push(manifestPath);

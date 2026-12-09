@@ -1,15 +1,3 @@
-/**
- * 输入框上的模型胶囊。
- *
- * 能就地调推理强度或速度时，是连在一起的两半：
- *   - 左半：来源标 + 模型名，点开完整的模型面板；
- *   - 右半：现在的档位(开了快速带一个速度标)和一个向下的小箭头，点开系统菜单，就地换推理强度和速度，选完菜单自己收起。
- * 不能就地调(不足两档又不能调速、来源断开)时是一整枚胶囊，档位照旧写在模型名后面。
- *
- * 菜单是系统的(iOS 的 UIMenu、Android 的下拉菜单，见 `NativePullDownMenu`)：贴着按钮弹出、读屏和键盘都认，
- * 不自己画浮层。还没编进系统菜单的 iOS 旧包上，右半和左半一样打开模型面板(在那里调)。
- * 规则见 docs/product-rules/model-selector-unified.md。
- */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Pressable, StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
 import { ChevronDown } from 'lucide-react-native';
@@ -43,33 +31,23 @@ type WriteResult = void | boolean | Promise<void | boolean>;
 
 export interface ComposerEffortSpeed {
   value: SpeedValue;
-  /** 这个模型多一档「超快」。 */
   ultrafast: boolean;
   onChange(value: SpeedValue): WriteResult;
 }
 
-/** 输入框上能就地调的那一份：哪几档强度、现在哪一档、能不能调速，以及怎么写回去。 */
 export interface ComposerEffortShortcut {
   kind: 'model' | 'engine' | 'route';
-  /** 右半上写的字：现在的档位名；没有强度可调、只能调速的模型写速度那一档。 */
   label: string;
   efforts: readonly string[];
   effort: string | null;
   recommended?: string | null;
   recommendedLabel?: string;
-  /** 一档都没选中时(路由里各模型各用各的档)右半上写的字。 */
   unselectedLabel?: string | null;
   labelOf(effort: string): string;
   onEffortChange(effort: string): WriteResult;
   speed?: ComposerEffortSpeed | null;
-  /** 这一档管多大范围的一句话(如「只对这个任务」)，写在菜单里「推理强度」那一节的标题上。 */
   hint?: string | null;
-  /** 路由上统一选了一档以后，回到各模型各用各的档。 */
   resetAction?: { label: string; onClick(): void } | null;
-  /**
-   * 路由里有来源单独设了档时，强度那一节最前面多一项「跟随路由」：没给任务定档(effort 为 null)时勾着它，
-   * 胶囊上仍写路由默认档(label)，不写「自定义」。
-   */
   followOption?: { label: string; onSelect(): void } | null;
 }
 
@@ -102,18 +80,12 @@ export function ComposerModelEffortPill({
   accessibilityLabel: string;
   disabled?: boolean;
   effortTestID?: string;
-  /** 选中的来源连不上：整枚胶囊用报错的字色，不拆出右半。 */
   errorTone?: boolean;
-  /** 没拆出右半时，模型名后面的速度标。 */
   fallbackFastOn?: SpeedValue;
-  /** 没拆出右半时，跟在模型名后面的字(如 ` · 超高`)。 */
   fallbackSuffixLabel?: string;
   label: string;
-  /** 模型名前面的来源标。 */
   leading?: ReactNode;
-  /** 点左半(没拆时是整枚)：打开模型面板。 */
   onPress(): void;
-  /** 次要信息(如自定义路由名后面括号里的模型短名)。 */
   secondaryLabel?: string;
   shortcut?: ComposerEffortShortcut | null;
   style?: StyleProp<ViewStyle>;
@@ -127,7 +99,6 @@ export function ComposerModelEffortPill({
   const shortcutRef = useRef(shortcut);
   shortcutRef.current = shortcut;
 
-  // 选完马上按新的显示；写回去要等执行端确认，确认(或失败)以后以它报回来的为准。
   const [pendingEffort, setPendingEffort] = useState<{ base: string | null; next: string } | null>(null);
   const [pendingSpeed, setPendingSpeed] = useState<{ base: SpeedValue; next: SpeedValue } | null>(null);
   const currentEffort = shortcut?.effort ?? null;
@@ -217,7 +188,6 @@ export function ComposerModelEffortPill({
       });
     }
     if (shortcut.resetAction) {
-      // 只写字，与 Desktop 的「恢复推荐」一致(iOS 系统菜单画不了 lucide 图形，不拿 SF Symbol 顶替)。
       list.push({
         id: RESET_ACTION,
         title: shortcut.resetAction.label,
@@ -233,7 +203,6 @@ export function ComposerModelEffortPill({
         ? shownEffort === shortcut.effort ? shortcut.label : shortcut.labelOf(shownEffort)
         : shortcut.unselectedLabel ?? shortcut.label
       : t(`models.options.speed.${speedKeyOf(shownSpeed)}`);
-  // 档位和速度都能调时，右半只写档位，快速用一个小标带过；只能调速的模型已经把速度写成字了。
   const speedMark = shortcut && shortcut.efforts.length >= 2 && shownSpeed ? shownSpeed : false;
   const inkColor = errorTone ? colors.errorText : colors.textTertiary;
   const nativeMenu = usesNativePullDownMenu();
@@ -247,7 +216,6 @@ export function ComposerModelEffortPill({
       accessibilityRole="button"
       disabled={disabled}
       hitSlop={{ top: HIT_SLOP_Y, bottom: HIT_SLOP_Y, left: 0, right: HIT_SLOP_Y }}
-      // 有系统菜单时点按归菜单；没有时退回打开模型面板。
       onPress={nativeMenu ? undefined : onPress}
       style={({ pressed }) => [styles.effortHalf, pressed && styles.pressed, disabled && styles.disabled]}
       testID={nativeMenu ? undefined : effortTestID}
@@ -311,7 +279,6 @@ const PILL_HEIGHT = 34;
 
 const makeStyles = (c: ThemeColors) =>
   StyleSheet.create({
-    // 不设 maxWidth：模型名尽量写全，工具排放不下时才收缩截断；右半不收缩，档位永远看得全。
     pill: {
       alignItems: 'center',
       backgroundColor: c.sheetActionSurface,

@@ -52,6 +52,7 @@
 | **Organization app** | 组织自建应用 | 組織自建應用程式 | 組織のカスタムアプリ | 조직 자체 앱 | Application de l’organisation | Aplicación de la organización | Organisations-App | Aplicação da organização | Aplicativo da organização | 組織自建應用 | 组织自建应用 | Aplikasi organisasi | — |
 | **Store app** | 商店应用 | 商店應用程式 | ストアアプリ | 스토어 앱 | Application de la boutique | Aplicación de la tienda | Store-App | Aplicação da loja | Aplicativo da loja | 商店應用 | 商店应用 | Aplikasi toko | — |
 | **MR** | `MR`（保留英文） | `MR`（保留英文） | `MR`（保留英文） | `MR`（保留英文） | `MR`（保留英文） | `MR`（保留英文） | `MR`（保留英文） | `MR`（保留英文） | `MR`（保留英文） | `MR`（保留英文） | `MR`（保留英文） | `MR`（保留英文） | — |
+| **Interactive view** | 交互视图 | 互動視圖 | インタラクティブビュー | 대화형 보기 | Vue interactive | Vista interactiva | Interaktive Ansicht | Vista interativa | Visualização interativa | 互動視圖 | 交互视图 | Tampilan interaktif | — |
 | **Subtle reminders** | 轻提醒 | 輕提醒 | 控えめな通知 | 은은한 알림 | Alertes discrètes | Avisos discretos | Dezente Hinweise | Avisos discretos | Avisos discretos | 輕提醒 | 轻提醒 | Pengingat halus | — |
 | **Issue** | `Issue`（保留英文） | `Issue`（保留英文） | `Issue`（保留英文） | 이슈 | issue | Incidencia | `Issue`（保留英文） | `Issue`（保留英文） | `Issue`（保留英文） | `Issue`（保留英文） | `Issue`（保留英文） | `Issue`（保留英文） | zh-CN: 工单；zh-CN: 议题；zh-TW: 工單；zh-TW: 議題；zh-Hant-x-lzh: 工單；zh-Hant-x-lzh: 議題；zh-Hans-x-lzh: 工单；zh-Hans-x-lzh: 议题；ja: 課題（仅当英文含 Issue） |
 | **Lark** | `Lark`（保留英文） | `Lark`（保留英文） | `Lark`（保留英文） | `Lark`（保留英文） | `Lark`（保留英文） | `Lark`（保留英文） | `Lark`（保留英文） | `Lark`（保留英文） | `Lark`（保留英文） | `Lark`（保留英文） | `Lark`（保留英文） | `Lark`（保留英文） | — |
@@ -63,6 +64,7 @@
 | **Responses** | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | — |
 | **OpenClaw** | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | — |
 | **Plugin** | 插件 | 插件 | プラグイン | 플러그인 | plugin | Complemento | `Plugin`（保留英文） | plugin | plugin | 法器 | 法器 | `Plugin`（保留英文） | zh-CN: Plugin；zh-CN: plugin；zh-TW: Plugin；zh-TW: plugin；zh-TW: 外掛；zh-Hant-x-lzh: 外掛；zh-Hans-x-lzh: 插件 |
+| **Plugin view** | 插件交互视图 | 插件互動視圖 | プラグインビュー | 플러그인 보기 | Vue de plugin | Vista de complemento | Plugin-Ansicht | Vista de plugin | Visualização de plugin | 法器互動視圖 | 法器交互视图 | Tampilan plugin | — |
 | **Privacy Policy** | 隐私政策 | 隱私政策 | プライバシーポリシー | 개인정보 처리방침 | Politique de confidentialité | Política de privacidad | Datenschutzerklärung | Política de Privacidade | Política de Privacidade | 隱私政策 | 隐私政策 | Kebijakan Privasi | zh-TW: 隱私協議（仅当英文含 Privacy Policy） |
 | **Project** | 项目 | 專案 | プロジェクト | 프로젝트 | projet | Proyecto | Projekt | Projeto | Projeto | 案 | 案 | Proyek | zh-CN: Project；zh-TW: Project |
 | **Provider** | 供应商 | 供應商 | プロバイダー | 제공자 | fournisseur | Proveedor | Anbieter | Fornecedor | Provedor | 供方 | 供方 | Penyedia | zh-CN: 提供方；zh-CN: 提供商；zh-TW: 提供方；zh-TW: 提供商；ja: 提供元（仅当英文含 Provider）；ja: 事業者（仅当英文含 Provider）；ko: 공급자；ko: 제공업체 |
@@ -77,6 +79,8 @@
 | **Session** | 任务 | 任務 | セッション | 세션 | session | Sesión | Sitzung | Sessão | Sessão | 差事 | 差事 | Sesi | zh-CN: 会话；zh-TW: 會話；zh-Hant-x-lzh: 會話；zh-Hans-x-lzh: 会话 |
 | **Skill** | 技能 | 技能 | スキル | 스킬 | skill | Habilidad | `Skill`（保留英文） | `Skill`（保留英文） | `Skill`（保留英文） | 技藝 | 技艺 | `Skill`（保留英文） | ja: 技能；ko: 기술 |
 | **SkillHub** | `SkillHub`（保留英文） | `SkillHub`（保留英文） | `SkillHub`（保留英文） | `SkillHub`（保留英文） | `SkillHub`（保留英文） | `SkillHub`（保留英文） | `SkillHub`（保留英文） | `SkillHub`（保留英文） | `SkillHub`（保留英文） | `SkillHub`（保留英文） | `SkillHub`（保留英文） | `SkillHub`（保留英文） | ja: スキルハブ；ko: 스킬 허브 |
+| **Smart model** | 智能模型 | 智慧模型 | スマートモデル | 스마트 모델 | Modèle intelligent | Modelo inteligente | Smartes Modell | Modelo inteligente | Modelo inteligente | 智慧模型 | 智能模型 | Model cerdas | zh-CN: 自定义路由；zh-TW: 自訂路由 |
+| **Smart provider** | 智能供应商 | 智慧供應商 | スマートプロバイダー | 스마트 제공자 | Fournisseur intelligent | Proveedor inteligente | Smarter Anbieter | Fornecedor inteligente | Provedor inteligente | 智慧供方 | 智能供方 | Penyedia cerdas | zh-CN: 合并的供应商；zh-TW: 合併的供應商 |
 | **Subagent** | `Subagent`（保留英文） | `Subagent`（保留英文） | サブエージェント | 하위 에이전트 | sous-Agent | `Subagent`（保留英文） | `Subagent`（保留英文） | `Subagent`（保留英文） | `Subagent`（保留英文） | `Subagent`（保留英文） | `Subagent`（保留英文） | `Subagent`（保留英文） | zh-CN: 代理（仅当英文含 Subagent）；zh-TW: 代理（仅当英文含 Subagent）；zh-Hant-x-lzh: 代理（仅当英文含 Subagent）；zh-Hans-x-lzh: 代理（仅当英文含 Subagent） |
 | **Task** | 任务 | 任務 | タスク | 작업 | tâche | Tarea | Aufgabe | Tarefa | Tarefa | 差事 | 差事 | Tugas | — |
 | **Buddy** | 伙伴 | 夥伴 | 仲間 | 동반자 | Ami | Amigo | Freund | Amigo | Amigo | 同伴 | 同伴 | Rekan | en: teammate；en: teammates；en: Teammate；en: Teammates；ja: チームメイト；ja: パートナー；ko: 동료；ko: 파트너；es: compañero；es: compañera；es: compañeros；es: compañeras；es: Compañero；es: Compañera；es: Compañeros；es: Compañeras；es: amigo de equipo；es: amigos de equipo；es: Amigo de equipo；es: Amigos de equipo；fr: coéquipier；fr: coéquipière；fr: coéquipiers；fr: coéquipières；fr: Coéquipier；fr: Coéquipière；fr: Coéquipiers；fr: Coéquipières；de: Teammitglied；de: Teammitglieds；de: Teammitglieder；de: Teammitgliedern；pt-PT: colega；pt-PT: colegas；pt-PT: Colega；pt-PT: Colegas；pt-BR: colega；pt-BR: colegas；pt-BR: Colega；pt-BR: Colegas；zh-Hant-x-lzh: 同僚；zh-Hans-x-lzh: 同僚 |
@@ -114,6 +118,8 @@
 | Active | pt-BR | ativo | 句中使用小写首字母；标题仍可使用大写首字母。 |
 | Active | pt-BR | Ativa | 阴性名词（如 tarefa）作标题或状态标签时使用 Ativa / Ativas。 |
 | Active | pt-BR | ativa | 阴性名词（如 tarefa）在句中使用 ativa / ativas；阳性仍用 ativo。 |
+| Active | pt-BR | Ativos | 阳性复数 |
+| Active | pt-BR | Ativas | 阴性复数 |
 | **Active** | id | Aktif | 默认 |
 | Active | id | aktif | 印尼语 sentence case：该词在句中（非句首）出现时为小写。 |
 | **Agent session** | es | Sesión de Agent | 默认 |
@@ -291,6 +297,39 @@
 | Skill | zh-TW | Skill | 技術語境下指代具體的 skill 檔案 / 目錄結構時，可保留英文 |
 | **Skill** | es | Habilidad | 默认 |
 | Skill | es | habilidad | 句中使用小写首字母；复数 habilidades 使用同一词干。 |
+| **Smart model** | es | Modelo inteligente | 默认 |
+| Smart model | es | modelo inteligente | 句中使用小写首字母；标题仍可使用大写首字母。 |
+| Smart model | es | Modelos inteligentes | 复数列表或页签标题。 |
+| **Smart model** | fr | Modèle intelligent | 默认 |
+| Smart model | fr | modèle intelligent | 句中使用小写首字母；标题仍可使用大写首字母。 |
+| Smart model | fr | Modèles intelligents | 复数列表或页签标题。 |
+| **Smart model** | de | Smartes Modell | 默认 |
+| Smart model | de | smartes Modell | 句中不定冠词后的小写形态。 |
+| Smart model | de | Smarte Modelle | 复数列表或页签标题。 |
+| **Smart model** | pt-PT | Modelo inteligente | 默认 |
+| Smart model | pt-PT | modelo inteligente | 句中使用小写首字母；标题仍可使用大写首字母。 |
+| Smart model | pt-PT | Modelos inteligentes | 复数列表或页签标题。 |
+| **Smart model** | pt-BR | Modelo inteligente | 默认 |
+| Smart model | pt-BR | modelo inteligente | 句中使用小写首字母；标题仍可使用大写首字母。 |
+| Smart model | pt-BR | Modelos inteligentes | 复数列表或页签标题。 |
+| **Smart provider** | es | Proveedor inteligente | 默认 |
+| Smart provider | es | proveedor inteligente | 句中使用小写首字母；标题仍可使用大写首字母。 |
+| Smart provider | es | Proveedores inteligentes | 复数列表或分组标题。 |
+| **Smart provider** | fr | Fournisseur intelligent | 默认 |
+| Smart provider | fr | fournisseur intelligent | 句中使用小写首字母；标题仍可使用大写首字母。 |
+| Smart provider | fr | Fournisseurs intelligents | 复数列表或分组标题。 |
+| **Smart provider** | de | Smarter Anbieter | 默认 |
+| Smart provider | de | smarter Anbieter | 句中不定冠词后的小写形态。 |
+| Smart provider | de | smarten Anbieters | 句中属格屈折形态。 |
+| Smart provider | de | Smarte Anbieter | 复数列表或分组标题。 |
+| **Smart provider** | pt-PT | Fornecedor inteligente | 默认 |
+| Smart provider | pt-PT | fornecedor inteligente | 句中使用小写首字母；标题仍可使用大写首字母。 |
+| Smart provider | pt-PT | Fornecedores inteligentes | 复数列表或分组标题。 |
+| **Smart provider** | pt-BR | Provedor inteligente | 默认 |
+| Smart provider | pt-BR | provedor inteligente | 句中使用小写首字母；标题仍可使用大写首字母。 |
+| Smart provider | pt-BR | Provedores inteligentes | 复数列表或分组标题。 |
+| **Smart provider** | id | Penyedia cerdas | 默认 |
+| Smart provider | id | penyedia cerdas | 印尼语 sentence case：该词在句中（非句首）出现时为小写。 |
 | **Task** | es | Tarea | 默认 |
 | Task | es | tarea | 句中使用小写首字母；标题仍可使用大写首字母。 |
 | **Task** | pt-PT | Tarefa | 默认 |
@@ -386,6 +425,7 @@
 - **Organization app** — 飞书应用类型标识，供组织切换提示识别新旧机器人；不同于 Cindy 个人/组织身份。用户确认不展示 App ID。
 - **Store app** — 飞书应用类型标识，供组织切换提示识别新旧机器人；不同于 Cindy 个人/组织身份。用户确认不展示 App ID。
 - **MR** — GitLab Merge Request 的平台名称，界面保留 MR 与 !编号；不同于 GitHub PR。
+- **Interactive view** — 插件和自定义 MCP 都可提供交互视图。卡片默认标题、版本提示等两种来源共用的界面文案用此词。
 - **Subtle reminders** — 灵动岛设置：新消息、待回复和错误通过图标变化提示，不向下弹出通知卡片；手动点击展开完整任务列表保持不变。
 - **Issue** — 保留英文（2026-07 裁决）。现状「工单」32 /「议题」4 是既有 bug 的来源：列表按钮写「新建议题」、点进去页面标题写「新建工单」。「问题」不入 forbidden——它在「修复问题和失败」这类泛指语境下是正常中文，不是 Issue 的误译。checkCase 关闭：issue 同时是常用英语单词，prompt 模板里的 "fix the issue" 是正常用法，做大小写约束会制造 9 处假阳性。（2026-07 修正：ko 原声明 Issue 仅 3 处，实测 이슈 45 处才是主流，改随本语言主流；ja 的 Issue 43:2 保持不变。）ja 的「課題」同样是多义词（问题 / 课题），按 whenEn=Issue 条件禁用——插件创建 prompt 里的 "define the problem" 用「課題」是正确的。豁免两个 Jira capability:那里指的是 Jira 自己的记录类型,日文 UI 的既定叫法是「課題」,保留英文反而与用户实际看到的 Jira 界面对不上。产品自身的 Issue 不受影响。 菜单入口(titleBar.menuItems.issues 与系统菜单 labels.issues)刻意不用术语:那里回答的是「点这里能干什么」,邻居全是动作短语(帮助 / 检查更新 / 最新更新介绍),夹一个英文名词既断风格,也让不熟悉 GitHub 的用户不知道该不该点 —— zh-CN 用「问题反馈」、ja 用「フィードバック」(ja 同级项同样全是日文,原先的 Issue 一样孤立)。这不是把 Issue 译成那些词:指代该类对象的位置(页面标题、正文、提示)仍写 Issue,因为点进去就跳 GitHub,名字必须对得上 —— 判据与 ja 的 Jira 豁免同源(跟用户实际看到的外部界面一致)。en 保持 Issues、ko 保持 이슈(各自在本语言里本就是自然的入口词)。
   - 豁免范围：`desktop:scheduler.editor.script.capabilityDescs.jira_comment`、`desktop:scheduler.editor.script.capabilityDescs.jira_read`
@@ -399,6 +439,7 @@
 - **OpenClaw** — 腾讯授权页可能展示的外部产品名称，客户端仅按原品牌名展示；先登记为 proposed，待产品术语评审后再决定是否固化。
 - **Plugin** — 中文一律「插件」，不保留英文原词（现状 94:4）。历史上 Ghost / Plugin 两种叫法并存，对外统一为「插件」。
   - 豁免范围：`desktop:settings.ghosts.market.sources.sourcePlaceholder`、`desktop:settings.ghosts.market.sources.sparsePlaceholder`
+- **Plugin view** — 仅指插件提供的交互视图。适用于能确定来源是插件的文案；与自定义 MCP 共用的文案用 Interactive view。
 - **Privacy Policy** — Privacy Policy 是同一份法律文件。繁中设置页与日志上传提示已统一使用「隱私政策」，登录文案曾漂移为「隱私協議」，因此在 zh-TW 中统一为「隱私政策」。禁用项按英文源限定，避免误伤真正指 Agreement 的文案；本次只锁定新增繁中 catalog，不借此改写既有简中口径。
 - **Project** — 中文一律「项目」（现状 119:15）。同一个侧边栏里筛选叫「项目」、批量操作提示叫「Project」是既有 bug。小写 project 不入 forbidden——它常出现在路径与文件名里（project.json）。
 - **Provider** — 中文用「供应商」（现状 36:18 领先简称）。全称「模型供应商」在需要消歧的位置仍可用。「提供商」「提供方」是同义漂移，禁用——设置页标题写「模型供应商」、它自己的表单写「提供商」是既有 bug。豁免 ssoVerificationSubtitle：那里的「身份提供方」是 SSO / SAML 领域 Identity Provider 的标准中文术语，与模型供应商是两个概念。该文案在 desktop locale 与 mobile 影子 catalog 各有一份副本，两处都要豁免。（2026-07 修正：ko 原声明 제공업체 仅 6 处，实测 제공자 32 处为主流，改随主流。）ja 的「提供元」是多义词——同时表示 "source"（来源），因此按 whenEn=Provider 条件禁用；无条件禁会把「共有元の提供元を信頼できるか」这类 source 语境一并换掉。豁免 creditParity 两条:那里的 third-party providers 指支付渠道/收单机构,不是模型供应商——ja 用「事業者」、zh-CN 用「第三方渠道」都对,套上「プロバイダー」反而会让用户以为是模型服务商在收钱。(2026-07 更新:billing 弃用「点数」概念改用金额/余额,creditParityCny/Usd 两条文案已删除,对应豁免一并移除。)
@@ -413,10 +454,12 @@
 - **Request Refund** — 订单行的邮件退款申请入口；由用户确认使用客服邮件处理，不代表自动退款。
 - **Running** — 状态标签用「运行中」（现状 16:9）。条件禁用是必需的——「进行中」是 In Progress 的正确译法、「执行中」在别处也可能对，无条件禁会大面积误伤。mobile/devices 的自动化面板上「运行中 / 执行中 / 重跑中」三种写法同屏出现。
 - **Session** — 面向用户叫「任务」——它是左侧列表里可单独打开/删除/分享的条目，有自己的独立空间、可以同时跑多个；「对话」表达不出这个并行性（2026-07-31 裁决，替代此前的「对话」）。任务内人与 AI 交流的过程与内容仍叫「对话」，见 alsoAllowed 与 chat 条目。「会话」继续禁用于产品概念。但英文的 session 在本仓实际承载**五个**不同概念，其中最容易译错、也最影响用户行为的是 Agent 运行时会话——已单独立为 agent-session 条目，中文叫「Agent 会话」，务必先读它再改这类文案；余下三类（登录/绑定校验、SSH 远程与传输、操作系统桌面）与 mobile 语音连接会话都与产品无关，存量译法不在本条约束内，见本条 exempt。代码与内部标识仍用 Session，本条只约束 UI 文案。ja / ko 用音译 `セッション` / `세션`，本次一并收敛：改名前这两种语言就在混用（音译 271 / 277 处 vs `会話`・`대화` 16 / 11 处），改完英文后不一致放大到 133 处，2026-07-31 逐条判断后统一到音译（详见 docs/product-rules/task-and-conversation-naming.md §5.1）。日韩不存在中文那种一词多义问题，所以 `タスク` / `작업`（task）无需像中文那样改写成「自动化」。交流过程仍用 `会話` / `대화`，chat history 仍用 `チャット履歴` / `채팅 기록`。概念分层与判定规则见 docs/product-rules/task-and-conversation-naming.md。
-  - 豁免范围：`desktop:settings.providers.custom.fields.modelSupportsReasoningHelp`、`desktop:chat.backgroundActivity.stopBashTitle`、`desktop:chat.remoteError.REMOTE_COMPAT_MODE_UNSUPPORTED`、`desktop:chat.rewind.errors.remoteNotSupported`、`desktop:chat.systemCard.context.noLiveSession`、`desktop:chat.userMessage.forkErrors.codexStateUnavailable`、`desktop:chat.rewind.errors.noLiveQuery`、`desktop:chat.userMessage.forkErrors.unsupportedHistory`、`desktop:login.errors.INVALID_BIND_TICKET`、`desktop:login.errors.INVALID_LOGIN_TICKET`、`desktop:newChat.atMention.typeToSearchFiles`、`desktop:newChat.collaboration.archiveWorkerConfirmDesc`、`desktop:newChat.collaboration.stopConfirmDesc`、`desktop:settings.about.debugLogDescription`、`desktop:settings.builtinTools.toast.disabled`、`desktop:settings.builtinTools.toast.enabled`、`desktop:settings.builtinTools.toggleHint`、`desktop:settings.builtinTools.description`、`desktop:settings.builtinTools.scopePicker.userDefault`、`desktop:settings.builtinTools.scopePicker.userDefaultDescription`、`desktop:settings.builtinTools.source.userTooltip`、`desktop:settings.computerUse.android.toggleHint`、`desktop:settings.computerUse.browser.toggleHint`、`desktop:settings.computerUse.codexRefreshDeferred`、`desktop:settings.computerUse.directControl.permissions.linuxHint`、`desktop:settings.voiceInput.shortcut.linuxUnsupported`、`desktop:settings.computerUse.directControl.toggleHint`、`desktop:settings.lspMode.toast.disabled`、`desktop:settings.memory.agent.toast.takesEffectSuffix`、`desktop:settings.sessionImport.description`、`desktop:settings.sessionImport.summary.filteredHint`、`desktop:settings.mcp.dialog.desc`、`desktop:settings.mcp.deleteConfirm.message`、`desktop:settings.memory.description`、`desktop:settings.lspMode.toast.enabled`、`desktop:settings.personalization.placeholder`、`desktop:settings.subagentModels.hint`、`desktop:newChat.modelSelector.subscriptionDirectDisabled.chatgpt`、`desktop:newChat.modelSelector.subscriptionDirectDisabled.xai`、`desktop:newChat.modelSelector.subscriptionDirectDisabled.generic`、`desktop:ccAgent.draft.remoteProviderUnsupported`、`desktop:ipcError.REMOTE_PROVIDER_UNSUPPORTED`、`mobile/composer:voice.invalidSession`、`mobile/composer:voice.missingConnectionProvider`、`mobile/composer:voice.missingRefinerTargetProvider`、`mobile/composer:voice.sessionExpiredOrForbidden`、`mobile/composer:voice.sessionNotConnected`、`desktop:settings.remoteControl.sshAccess.`
+  - 豁免范围：`desktop:settings.providers.custom.fields.modelSupportsReasoningHelp`、`desktop:chat.backgroundActivity.stopBashTitle`、`desktop:chat.remoteError.REMOTE_COMPAT_MODE_UNSUPPORTED`、`desktop:chat.rewind.errors.remoteNotSupported`、`desktop:chat.systemCard.context.noLiveSession`、`desktop:chat.userMessage.forkErrors.codexStateUnavailable`、`desktop:chat.rewind.errors.noLiveQuery`、`desktop:chat.userMessage.forkErrors.unsupportedHistory`、`desktop:login.errors.INVALID_BIND_TICKET`、`desktop:login.errors.INVALID_LOGIN_TICKET`、`desktop:newChat.atMention.typeToSearchFiles`、`desktop:newChat.collaboration.archiveWorkerConfirmDesc`、`desktop:newChat.collaboration.stopConfirmDesc`、`desktop:settings.about.debugLogDescription`、`desktop:settings.builtinTools.toast.disabled`、`desktop:settings.builtinTools.toast.enabled`、`desktop:settings.builtinTools.toggleHint`、`desktop:settings.builtinTools.description`、`desktop:settings.builtinTools.scopePicker.userDefault`、`desktop:settings.builtinTools.scopePicker.userDefaultDescription`、`desktop:settings.builtinTools.source.userTooltip`、`desktop:settings.computerUse.android.toggleHint`、`desktop:settings.computerUse.browser.toggleHint`、`desktop:settings.computerUse.codexRefreshDeferred`、`desktop:settings.computerUse.directControl.permissions.linuxHint`、`desktop:settings.voiceInput.shortcut.linuxUnsupported`、`desktop:settings.computerUse.directControl.toggleHint`、`desktop:settings.lspMode.toast.disabled`、`desktop:settings.memory.agent.toast.takesEffectSuffix`、`desktop:settings.memory.entries.description`、`desktop:settings.sessionImport.description`、`desktop:settings.sessionImport.summary.filteredHint`、`desktop:settings.mcp.dialog.desc`、`desktop:settings.mcp.deleteConfirm.message`、`desktop:settings.memory.description`、`desktop:settings.lspMode.toast.enabled`、`desktop:settings.personalization.placeholder`、`desktop:settings.subagentModels.hint`、`desktop:newChat.modelSelector.subscriptionDirectDisabled.chatgpt`、`desktop:newChat.modelSelector.subscriptionDirectDisabled.xai`、`desktop:newChat.modelSelector.subscriptionDirectDisabled.generic`、`desktop:ccAgent.draft.remoteProviderUnsupported`、`desktop:ipcError.REMOTE_PROVIDER_UNSUPPORTED`、`mobile/composer:voice.invalidSession`、`mobile/composer:voice.missingConnectionProvider`、`mobile/composer:voice.missingRefinerTargetProvider`、`mobile/composer:voice.sessionExpiredOrForbidden`、`mobile/composer:voice.sessionNotConnected`、`desktop:settings.remoteControl.sshAccess.`
 - **Skill** — 中文用「技能」（现状 32:26 领先），偶尔保留英文 Skill 也允许，故 zh-CN 不设 forbidden——硬性禁用会逼出别扭的中文。ja / ko 则禁用 技能 / 기술：那是与 スキル / 스킬 并存的同义漂移，且只出现在 skillhub 内部（3 / 3 处）。ko 的 기술 是多义词（技术 / 记述 / 技能），两处非 Skill 义已按 key 豁免。SkillHub 作为产品名单独登记在 skillhub 条目。(2026-07 补充:alsoAllowed 允许保留英文,那就必须是规范形态 Skill——caseStandardFor 会把这类条目一并纳入大小写检查,skillhub 里原有 10 处小写 skill 已统一。) 葡萄牙葡语和巴西葡语沿用现有界面技术名 Skill（含复数 Skills），与文件、SkillHub 和引擎资源名称一致；不另造 Competência / Habilidade 作为资源名称。
   - 豁免范围：`desktop:bots.homeFolder.contents`、`desktop:localDbFatal.details`、`desktop:issueTracker.create.descriptionPlaceholder`
 - **SkillHub** — 产品名，五语一律保留英文原样（暂定保留，未来若做中文名再改）。注意与 skill 条目区分：侧边栏 tab 现在叫「技能」但实际指 SkillHub，创建面板的「技能」指 Skills——这是既有 bug，两者不是一个东西不该同名，清理存量时需一并处理。
+- **Smart model** — 2026-12-07 用户裁决：智能路由下把几个指定模型合为一个可选项的路由类型由「自定义路由」改名为「智能模型」（与「智能供应商」成对），模型选择器顶部二级页签也统一叫「智能模型」。
+- **Smart provider** — 2026-12-07 用户裁决：智能路由下合并同一家或几个来源、模型照常自己选的路由类型由「合并的供应商」改名为「智能供应商」，与「智能模型」组成一套统一的「智能路由」命名体系。
 - **Subagent** — Agent 的派生概念，中文跟随 Agent 保留英文原词，不译「子代理」。「代理」在此条下按 whenEn=Subagent 登记：同一个中文词在 Agent / Subagent / Proxy 三处各有来源，只有按英文源区分，自动替换才知道该换成哪个词。ja / ko 沿用既有音译。
 - **Task** — 指 Agent 正在执行的一件活，与 Session（也叫「任务」）同名。**同一句里同时出现两者时必须消解歧义**：task 一侧优先动词化（"当前任务正在运行" / "执行完成"），确需名词时用「执行」或「作业」——"当前任务正在执行任务" 这类写法一律不可接受。不同句、语境清晰时沿用「任务」（现状 104 处）。定时任务（Schedule）与后台作业各有限定词，不歧义。判定规则见 docs/product-rules/task-and-conversation-naming.md §3。
 - **Buddy** — Cindy 的持久 AI 伙伴。英文单数 Buddy、复数 Buddies，句中小写；V2 默认项目名为 Buddy <名字>。其它语言按本表自然变格。内部 teammate/bot 标识保持兼容。Telegram Bot、Discord Bot 等平台机器人不使用本术语。豁免理由（同形异义，逐组）：① desktop:sharedTask. 与 mobile/sharedTask 四键——邀请对象是用自己的 Cindy 账号加入的真人协作者（docs/product-rules/shared-task-mode.md）；② desktop:imBot.conflictDialog. 与 desktop:logic.toasts.feishuBotConflict——共用同一个 App ID 的真人同事；③ desktop:issueTracker.——仓库/组织里的真人成员；④ desktop:settings.agentIsland.skins.boli/muffin.description——桌宠角色的修辞用法。
@@ -734,10 +777,6 @@ Apple 的实时活动（ActivityKit）。沿用 Apple 各地区官方译名；Ci
 
 灵动岛角色皮肤名(设置页「图标皮肤」列表)。角色本体是黑猫形象,四语先采用直译并登记为待讨论,避免后续界面出现「ブラックキャット / 블랙캣」等音译与直译混用。
 
-### MCP App
-
-标准 MCP Apps 协议提供的交互应用；卡片标题与消息来源沿用协议名称，各语言保留 MCP App，待术语评审后固化。
-
 ### Merge conflict
 
 GitHub PR / GitLab MR 的合并冲突。数据行标签为 Merge / 合并，状态值为 Conflicts / 有冲突；与检查失败及应用崩溃区分。
@@ -780,7 +819,7 @@ issue #882：模型管理/新对话选择器的分类标签，对应 Gateway mod
 
 ### Model Group
 
-用户把模型供应商里已连接的几个来源合成的可选项（docs/product-rules/model-groups.md），也是设置页与模型选择器那一格的名字。里面是一个个「模式」（几个来源加一种选法，可选推理强度，英文 Mode；2026-11-11 原「模式」并入当时叫「路线」的这一项，2026-11-13 用户决定统一叫「模式」，不再用「路线」）；这个词在模型组语境下这样用，不约束协同模式、计划模式等其它「模式」。与「供应商组」不同：供应商组为一个供应商选电脑，模型组为用到它的任务选来源（新任务、进行中的任务、定时任务等能挑模型的地方，见 model-groups.md §6.3）。
+早期界面名（docs/product-rules/model-groups.md），后整体改称「智能路由」（Smart routing），2026-12-07 起其下两类正式定名为「智能模型」（Smart model，见 smart-model）与「智能供应商」（Smart provider，见 smart-provider）。与「供应商组」不同：供应商组为一个供应商选电脑，智能路由为用到它的任务选来源。
 
 ### Model ID
 

@@ -49,19 +49,6 @@ async function until(read, ready = Boolean) {
   assert.fail('Timed out waiting for fixture state');
 }
 
-/**
- * Test value (engineering conventions §3.2):
- * - Entry: real Host Device Link dispatcher and plugins collection over two independently
- *   certified Agent-Net controllers, real install/approval directories and one in-memory DB.
- * - Contract: only the initiating device can answer, retry or observe its operation. Host must
- *   keep the old on-disk approvals/Skills and report the original result after response loss.
- * - Gap: Desktop's receipt tests do not invoke the Host's production device link or local stores.
- * - Smallest regressions: bare legacy directory and disabled marker, the wrong physical instance,
- *   one dropped reply and one duplicate operation ID; with Chromium, one real attachment and
- *   a second device's answer/revocation during the resulting confirmation.
- * - Tier: Host integration. Private loopback relay, prebuilt production WASM, synthetic keys,
- *   no account services. Chromium uses an isolated test profile when available.
- */
 test('Host serves plugin management to certified controllers and binds package consent to its issuer', {
   timeout: 50_000,
 }, async t => {
@@ -79,7 +66,6 @@ test('Host serves plugin management to certified controllers and binds package c
     new URL('../../../../packages/agent-net-core/prebuilt/core.wasm', import.meta.url),
   ));
   const hostApi = new AgentNetClient(relay.url, hostIdentity, bootstrap.ownerCertificate, bootstrap.rootPublicKey);
-  // The first close per fixture endpoint distinguishes a relay rejection from a peer handshake failure.
   const firstRelayClose = new Map();
   const openSocket = (api, label) => AgentNetSocket.open({
     client: api, userId: ownerId, module, udp: false, lanDiscovery: false,
@@ -96,8 +82,6 @@ test('Host serves plugin management to certified controllers and binds package c
     await hostApi.request('POST', '/join-requests/' + join.requestId + '/approve', { certificate: cert });
     return new AgentNetClient(relay.url, member, cert, bootstrap.rootPublicKey);
   }
-  // Give all three nodes the same authenticated roster at startup. This test
-  // exercises plugin admission and revocation once the peer link is ready.
   const desktopApi = await enroll('plugin-desktop');
   const phoneApi = await enroll('plugin-phone');
   const sqlite = new Database(':memory:');
@@ -181,7 +165,6 @@ test('Host serves plugin management to certified controllers and binds package c
         const socket = await openSocket(api, name);
         socketForLink = socket;
         const emit = socket.emit;
-        // Drop an application response only after the production encrypted transport verified it.
         socket.emit = function(event, ...args) {
           if (event === 'message' && suppress(JSON.parse(args[0].toString()))) return false;
           return emit.call(this, event, ...args);
@@ -246,8 +229,6 @@ test('Host serves plugin management to certified controllers and binds package c
   assert.equal(snapshotWorkers, workersBeforeDisable, 'disabling must not launch a Skill snapshot worker');
   assert.ok(await manager.verifyApprovedSkillSnapshot((await manager.listAsync())[0]), 'disabling retains the approved Skill bytes');
 
-  // These tasks came from Desktop before the upgrade. Only the removed
-  // instance loses ownership and has its previously hidden task revealed.
   for (const { instanceKey } of legacy) {
     const taskId = 'background-' + instanceKey;
     sqlite.prepare("INSERT INTO sessions(id,source,status,hidden_at) VALUES (?, 'plugin', 'active', 1)").run(taskId);
@@ -255,19 +236,29 @@ test('Host serves plugin management to certified controllers and binds package c
       .run(taskId, instanceKey);
   }
   const operationId = randomUUID();
-  const uninstall = { kind: 'uninstall', operationId, expectedInstalledApproval: approval };
+  assert.equal((await read(desk, 'snapshot', { read: 'capabilities' })).agentPluginUninstall, true);
+  const uninstall = { kind: 'agent-write', operationId, agentRequest: {
+    kind: 'uninstall', target: { ghostId: first.manifest.id, instanceId: first.instanceKey },
+  } };
+  const pending = await read(desk, 'begin', uninstall);
+  assert.equal(pending.phase, 'confirmation');
+  assert.equal(pending.uninstallTarget.instance_id, first.instanceKey);
+  assert.equal(seenCleanup.length, 0, 'uninstall waits for scoped confirmation');
+  const answer = { operationId, requestId: pending.writeConfirmationId, confirmed: true };
+  assert.equal((await phone.management('answer', answer)).ok, false);
   let lost = false;
   desk.suppress(frame => {
     if (frame.kind !== 'invoke-result') return false;
     lost = true;
     return true;
   });
-  void desk.management('begin', uninstall, first.instanceKey).catch(() => {});
+  void desk.management('answer', answer).catch(() => {});
   await until(() => lost);
   desk.suppress(() => false);
   const verdict = await until(() => read(desk, 'operation', { operationId }), result => result.phase !== 'running');
   assert.equal(verdict.phase, 'succeeded', JSON.stringify(verdict));
-  assert.deepEqual(await read(desk, 'begin', uninstall, first.instanceKey), verdict);
+  assert.equal(verdict.value.status, 'uninstalled');
+  assert.deepEqual(await read(desk, 'begin', uninstall), verdict);
   assert.equal((await phone.management('operation', { operationId })).ok, false);
   assert.deepEqual((await manager.listAsync()).map(g => g.instanceKey), [legacy[1].instanceKey]);
   assert.deepEqual(seenCleanup, [first.instanceKey]);
@@ -366,7 +357,6 @@ test('Host serves plugin management to certified controllers and binds package c
     await assert.rejects(fs.stat(replacement.dir), { code: 'ENOENT' });
     assert.deepEqual((await manager.listAsync()).map(g => g.instanceKey), [legacy[1].instanceKey]);
   });
-  // Run the signed-link revocation check even on CI hosts without Chromium.
   await host.revoke('plugin-phone');
   const revoked = await phone.management('snapshot', { read: 'installed' }).catch(() => ({ ok: false }));
   assert.equal(revoked.ok, false);

@@ -1,10 +1,3 @@
-/**
- * Session 的 per-turn origin 打标(turnOrigin)。
- *
- * 验证 send(opts.origin) → Session 把 origin 打到本轮每个 AgentEvent.turnOrigin,
- * turn 终止后清空、下一轮不被污染、多 listener 一致。这是 IM 转播自动任务的地基
- * (共享 session 下区分"这一轮是谁发起的")。
- */
 import { describe, expect, it, vi } from 'vitest';
 import path from 'node:path';
 
@@ -30,10 +23,6 @@ function createLogger() {
   return logger;
 }
 
-/**
- * 可控事件流的 fake handle:send 后通过 emit() 往事件流逐条推 AgentEvent。
- * isTurnRunning 跟随 send/terminal 翻转,模拟真实 turn 边界。
- */
 function createControllableHandle(opts?: {
   sendError?: Error;
   sendErrorOnSend?: number;
@@ -70,7 +59,7 @@ function createControllableHandle(opts?: {
       lastSendOptions = sendOptions;
       sendCount += 1;
       if (opts?.sendError && (opts.sendErrorOnSend ?? 1) === sendCount) {
-        throw opts.sendError; // 模拟 dispatch 失败(SESSION_RUNNING race)
+        throw opts.sendError;
       }
       if (opts?.dispatchEvent && (opts.dispatchOnSend ?? 1) === sendCount) {
         deliver(opts.dispatchEvent);
@@ -118,19 +107,13 @@ function createControllableHandle(opts?: {
       if (!interactionResolver) throw new Error('missing interaction resolver');
       return interactionResolver(req);
     },
-    /**
-     * 推一条事件;done/终止型 error 自动把 turnRunning 翻回 false(对齐真实 handle)。
-     * keepRunning=true 时不翻转,模拟 forward loop 的 "pending>0 保持 turnInFlight" 语义
-     * (排队 turn 存在:例如 rewind rebuild 尾部先 push /compact 再 push 用户消息,
-     * SDK 处理 /compact 后发 done 但 handle 端 turnInFlight 仍是 true)。
-     */
     async emit(e: AgentEvent, opts: { keepRunning?: boolean } = {}) {
       const terminalError =
         e.type === 'error' &&
         (e.data as { isTerminal?: unknown } | null | undefined)?.isTerminal === true;
       if ((e.type === 'done' || terminalError) && !opts.keepRunning) turnRunning = false;
       deliver(e);
-      await new Promise((r) => setTimeout(r, 0)); // 让事件循环把它 fan-out 出去
+      await new Promise((r) => setTimeout(r, 0));
     },
     setTurnRunning(running: boolean) {
       turnRunning = running;
@@ -150,8 +133,6 @@ function createControllableHandle(opts?: {
 }
 
 describe('dispatch authorization refresh', () => {
-  // Permission can change during preparation or even in the caller's final
-  // callback. The Host lifecycle check must still prevent any provider send.
   it('runs the Host dispatch authorization last and unwinds a rejected reservation', async () => {
     const h = createControllableHandle();
     const send = vi.spyOn(h.handle, 'send');
@@ -278,23 +259,30 @@ function makeSession(
 
 const SCHED_ORIGIN: SendOrigin = { kind: 'scheduler', scheduleId: 's1', scheduleName: 'PR 跟进' };
 
+describe('Session route attachment during send preparation', () => {
+  it('excludes the preparing input but preserves a running provider', async () => {
+    const h = createControllableHandle();
+    const session = makeSession(h.handle);
+    const observed: boolean[] = [];
+    session.setTurnLifecycleObserver({
+      beforeProviderStart() {
+        observed.push(session.isTurnRunning(), session.isTurnRunning({ excludePreparingSend: true }));
+      },
+      onUndispatched() {},
+      onTerminal() {},
+    });
+    await session.send('new topic');
+    expect(observed).toEqual([true, false]);
+    expect(session.isTurnRunning({ excludePreparingSend: true })).toBe(true);
+    await session.close();
+  });
+});
+
 describe('Session interaction fallback', () => {
-  /**
-   * `Session` 构造函数**必定**注入 interaction resolver(构造函数里那次
-   * `this.handle.setInteractionResolver(...)`)。这是 harness
-   * 侧 fail-closed 分支的前提:`canUseTool` 里 `interactionResolver === null` 只可能是
-   * misconfiguration / 裸 handle 直用,**不是**「这个会话没有界面」。
-   *
-   * Telegram / 飞书 bot、scheduler 定时任务、Orca headless worker 都经 Session 创建,
-   * 所以都**有** resolver;它们缺的是 interactionListener,安全默认由这一层给出 deny。
-   * 两件事分清楚,才不会把 harness 的裸 handle 边界误当成 headless 缺陷去改
-   * (见 issue #1577)。
-   */
   it('injects a resolver at construction and denies listenerless permission requests', async () => {
     const { handle, resolveInteraction } = createControllableHandle();
     makeSession(handle);
 
-    // 这里没抛 'missing interaction resolver' 本身就是断言:构造时已经注入。
     await expect(resolveInteraction({
       kind: 'permission',
       requestId: 'perm-1',
@@ -415,18 +403,13 @@ describe('Session per-turn origin 打标', () => {
 
     expect(seen.map((e) => e.type)).toEqual(['text', 'done']);
     expect(seen[0]!.turnOrigin).toEqual(origin);
-    expect(seen[1]!.turnOrigin).toEqual(origin); // 终止事件本身也带 origin
+    expect(seen[1]!.turnOrigin).toEqual(origin);
 
-    // done 之后的事件(下一轮还没 send)不应再带 origin —— 已清空
     await emit({ type: 'status', data: { isRunning: false } });
     expect(seen[2]!.turnOrigin).toBeUndefined();
   });
 
   it('end-status(isRunning=false) 紧接 done:done 仍带 origin(回归 P1)', async () => {
-    // translator 收尾顺序是先 push end-status(isRunning=false)、紧接着 push done
-    // (claude/codex 同序)。清 origin 若发生在 end-status 上,done 就会丢 origin,
-    // 而 IM 转播按 scheduler-origin 的 done 收口卡片 → 卡片永不 finalize。此用例锁死
-    // "done 必须带 origin"。
     const { handle, emit } = createControllableHandle();
     const session = makeSession(handle);
     const seen: AgentEvent[] = [];
@@ -437,10 +420,9 @@ describe('Session per-turn origin 打标', () => {
     await emit({ type: 'done', data: {} });
 
     expect(seen.map((e) => e.type)).toEqual(['status', 'done']);
-    expect(seen[0]!.turnOrigin).toEqual(SCHED_ORIGIN); // end-status 带 origin
-    expect(seen[1]!.turnOrigin).toEqual(SCHED_ORIGIN); // ★ done 不能丢(转播按 done 收口)
+    expect(seen[0]!.turnOrigin).toEqual(SCHED_ORIGIN);
+    expect(seen[1]!.turnOrigin).toEqual(SCHED_ORIGIN);
 
-    // done 之后才清:下一轮事件无 origin
     await emit({ type: 'status', data: { isRunning: false } });
     expect(seen[2]!.turnOrigin).toBeUndefined();
   });
@@ -1385,8 +1367,6 @@ describe('Session per-turn origin 打标', () => {
   });
 
   it('handle.send 抛错(dispatch 失败)→ 清掉本次乐观 origin,不污染后续(别的 turn)事件', async () => {
-    // SESSION_RUNNING race:isTurnRunning 检查通过但 handle.send reject。此前 origin
-    // 已在 dispatch 边界装好,若不清,事件循环里别的正在跑的 turn 的事件会被打 stale origin。
     const { handle, emit } = createControllableHandle({ sendError: new Error('boom-dispatch') });
     const session = makeSession(handle);
     const seen: AgentEvent[] = [];
@@ -1394,9 +1374,8 @@ describe('Session per-turn origin 打标', () => {
 
     await expect(session.send('go', { origin: SCHED_ORIGIN })).rejects.toThrow('boom-dispatch');
 
-    // 事件循环已起(startEventLoopIfNeeded 在 handle.send 前调),别的 turn 的事件流进来
     await emit({ type: 'text', data: { text: '别的 turn 的事件', isFinal: true } });
-    expect(seen.at(-1)?.turnOrigin).toBeUndefined(); // origin 已清,不误打
+    expect(seen.at(-1)?.turnOrigin).toBeUndefined();
   });
 
   it('dispatch 失败且没有旧尾事件时，drain 超时关闭歧义 session', async () => {
@@ -1438,10 +1417,6 @@ describe('Session per-turn origin 打标', () => {
   });
 
   it('失败 send 还原(而非清空)正在跑 turn 的 origin —— turn1 的 done 仍带 origin(回归 Greptile P1)', async () => {
-    // 场景:turn1(scheduler)还在跑、currentTurnOrigin=ORIGIN_1。turn2 在 turn1 的
-    // done 尚未 fan-out 的窗口里发起(isTurnRunning 已翻 false → 越过 137 守卫),装上
-    // ORIGIN_2 后 handle.send 抛 SESSION_RUNNING。若 finally 清 null,turn1 的 done 会
-    // 丢 origin → 转播卡永不 finalize。还原语义保证 turn1 的 done 仍带 ORIGIN_1。
     const ORIGIN_1: SendOrigin = { kind: 'scheduler', scheduleId: 's1', scheduleName: 'turn1' };
     const ORIGIN_2: SendOrigin = { kind: 'scheduler', scheduleId: 's2', scheduleName: 'turn2' };
     let sendCalls = 0;
@@ -1451,8 +1426,8 @@ describe('Session per-turn origin 打标', () => {
       id: 'h', agentKind: 'codex', model: 'gpt-5.4',
       async send() {
         sendCalls += 1;
-        if (sendCalls === 1) { turnRunning = true; return; } // turn1 派发成功
-        throw new Error('SESSION_RUNNING'); // turn2 撞忙
+        if (sendCalls === 1) { turnRunning = true; return; }
+        throw new Error('SESSION_RUNNING');
       },
       async steer() {}, async abort() {}, async close() {},
       async *events() {
@@ -1475,19 +1450,16 @@ describe('Session per-turn origin 打标', () => {
     const seen: AgentEvent[] = [];
     session.onEvent((e) => seen.push({ ...e }));
 
-    await session.send('go-1', { origin: ORIGIN_1 }); // turn1 派发,currentTurnOrigin=ORIGIN_1
-    turnRunning = false; // 模拟 turn1 在 handle 层已结束、但 done 还没 fan-out
+    await session.send('go-1', { origin: ORIGIN_1 });
+    turnRunning = false;
     await expect(session.send('go-2', { origin: ORIGIN_2 })).rejects.toThrow('SESSION_RUNNING');
 
-    await emit({ type: 'done', data: {} }); // turn1 的 done 现在才到
+    await emit({ type: 'done', data: {} });
     const done = seen.find((e) => e.type === 'done');
-    expect(done?.turnOrigin).toEqual(ORIGIN_1); // 被还原,不是 undefined
+    expect(done?.turnOrigin).toEqual(ORIGIN_1);
   });
 
   it('standalone auto-compact after origin turn must not inherit origin', async () => {
-    // 场景: goal/scheduler turn 的 done 到达时,agent 已经因普通 auto-compact 又把
-    // isTurnRunning() 置回 true。Session 仍必须把到达自身的终止事件视作
-    // 产品层 turn 结束并清 origin,否则后台 /compact 事件会被 goal/scheduler 误收口。
     const { handle, emit } = createControllableHandle();
     const session = makeSession(handle);
     const seen: AgentEvent[] = [];
@@ -1520,9 +1492,6 @@ describe('Session per-turn origin 打标', () => {
       { keepRunning: true },
     );
 
-    // The provider claim is still the same product turn. Session must keep
-    // attribution for the auto-continuation instead of clearing it at the
-    // foreground SDK boundary.
     await emit(
       { type: 'text', data: { text: 'background result', isFinal: true } },
       { keepRunning: true },
@@ -1560,9 +1529,6 @@ describe('Session per-turn origin 打标', () => {
     session.onEvent((event) => seen.push({ ...event }));
 
     await session.send('go-1', { origin: origin1, turnAttemptToken: 11 });
-    // Cancellation may win before Session consumes the original foreground
-    // done. The claim-bearing event remains an SDK boundary; the stopped task
-    // and provider's following unclaimed done still belong to turn 1.
     setContinuationState(7, 'cancelled');
     await emit(
       { type: 'done', data: { reason: 'foreground-done' }, turnContinuationId: 7 },
@@ -1578,8 +1544,6 @@ describe('Session per-turn origin 打标', () => {
     await emit({ type: 'done', data: { reason: 'turn_continuation_cancelled' } });
 
     await session.send('go-2', { origin: origin2, turnAttemptToken: 22 });
-    // No text event: a result-only provider turn must still be adopted as the
-    // new generation instead of inheriting turn 1's origin/token.
     await emit({ type: 'done', data: { reason: 'result-only' } });
 
     expect(seen[0]?.turnOrigin).toEqual(origin1);
@@ -1644,7 +1608,6 @@ describe('Session per-turn origin 打标', () => {
     });
   });
 
-  // #10119: normalization must not promote a text-only control denial into provider status.
   it.each([undefined, 403])('preserves permission-denial status provenance (%s)', async (errorStatus) => {
     const { handle, emit } = createControllableHandle();
     const session = makeSession(handle);
@@ -1904,10 +1867,8 @@ describe('Session provider-initiated turns (harness wake-ups)', () => {
     await h.emit({ type: 'done', data: {} });
     expect(wakes).toEqual([1]);
     expect(order.slice(order.indexOf('wake'))).toEqual(['wake', 'thinking', 'text', 'done']);
-    // A wake-up reuses the previous generation and carries no origin of its own.
     expect(seen.every((event) => event.sessionTurnGeneration === 1 && event.turnOrigin === undefined)).toBe(true);
 
-    // Each later wake-up is announced again.
     h.setTurnRunning(true);
     await h.emit({ type: 'tool_use', data: { toolName: 'Read', input: {} } }, { keepRunning: true });
     await h.emit({ type: 'done', data: {} });
@@ -1930,7 +1891,6 @@ describe('Session provider-initiated turns (harness wake-ups)', () => {
 
     await session.send('launch background agents', { origin: SCHED_ORIGIN });
     await h.emit({ type: 'done', data: {} });
-    // A late error right after that done is still the previous turn's leftover.
     await h.emit({ type: 'error', data: { message: 'late' } });
     expect(terminals).toEqual(['done']);
 
@@ -1955,12 +1915,10 @@ describe('Session provider-initiated turns (harness wake-ups)', () => {
     await h.emit({ type: 'text', data: { text: 'reply' } }, { keepRunning: true });
     h.setContinuationState(1, 'awaiting');
     await h.emit({ type: 'done', data: {}, turnContinuationId: 1 }, { keepRunning: true });
-    // The automatic continuation still belongs to the sent turn.
     h.setContinuationState(1, 'active');
     await h.emit({ type: 'text', data: { text: 'continuation result' } }, { keepRunning: true });
     await h.emit({ type: 'done', data: {} });
 
-    // Background subagent output while the parent is idle is not a wake-up.
     await h.emit({ type: 'text', data: { text: 'subagent' }, agentMeta: { parentUuid: 'toolu_1' } });
     await h.emit({ type: 'status', data: { status: 'idle', isRunning: false } });
     await h.emit({ type: 'status', source: 'claude-code', data: { isRunning: true } });
@@ -1975,9 +1933,6 @@ describe('Session provider-initiated turns (harness wake-ups)', () => {
     await session.close();
   });
 
-  // Unit: real Session.send/steer, recording only the native handle. A live
-  // user input can be added or replaced without losing the earlier request;
-  // the per-input note must not become the input screened by Auto review.
   it('adds a wire-only steer note, keeping attachments and raw review intent intact', async () => {
     const h = createControllableHandle({ agentKind: 'claude-code' });
     const session = makeSteerableSession(h.handle);
@@ -2007,8 +1962,6 @@ describe('Session provider-initiated turns (harness wake-ups)', () => {
     } finally { await session.close(); }
   });
 
-  // A retry or next turn uses the original message. Body-only context also
-  // cannot corrupt native slash commands or create a sendable empty input.
   it('leaves native commands and ordinary sends untouched', async () => {
     const h = createControllableHandle({ agentKind: 'claude-code' });
     const session = makeSteerableSession(h.handle);
@@ -2020,7 +1973,6 @@ describe('Session provider-initiated turns (harness wake-ups)', () => {
       await session.steer('/compact');
       await session.steer('   ');
       await session.steer(raw);
-      // Ordinary absolute path input is not a slash command (#15772).
       const pathInput = '/tmp/report.txt 也请检查';
       await session.steer(pathInput);
       await session.steer('/skill:example/nested');
@@ -2036,8 +1988,6 @@ describe('Session provider-initiated turns (harness wake-ups)', () => {
     } finally { await session.close(); }
   });
 
-  // A slash in the name is normally a path, but a provider that actually
-  // advertises that command must still receive the unchanged original input.
   it.each(['pi', 'acp'] as const)('preserves a path-like command advertised by %s', async (agentKind) => {
     const h = createControllableHandle({ agentKind: 'pi' });
     const handle: AgentSessionHandle = {
@@ -2071,7 +2021,6 @@ describe('Session provider-initiated turns (harness wake-ups)', () => {
     await session.send('first');
     await session.steer('one more thing');
     await h.emit({ type: 'done', data: {} });
-    // Claude runs a steer that missed the ending turn as its own SDK turn.
     h.setTurnRunning(true);
     await h.emit({ type: 'text', data: { text: 'steer reply' } }, { keepRunning: true });
     await h.emit({ type: 'done', data: {} });
@@ -2086,9 +2035,6 @@ describe('Session provider-initiated turns (harness wake-ups)', () => {
 });
 
 describe('Session host event-stream hold', () => {
-  // Codex native image generation is persisted by the host after its `image`
-  // event. IM / hook listeners must see the stored result before the turn's
-  // `done`, which the provider usually enqueues right behind the image.
   const imageEvent: AgentEvent = { type: 'image', source: 'codex', data: { kind: 'generation', blockId: 'ig-1' } };
   const followUps: AgentEvent[] = [
     { type: 'tool_use', source: 'codex', data: { toolUseId: 'img', toolName: 'imagegen', input: {} } },
@@ -2201,7 +2147,6 @@ describe('Session host event-stream hold', () => {
       await session.send('draw it');
       h.queue(imageEvent);
       h.queue({ type: 'done', data: {} });
-      // Enqueueing the image does not start the hold. Wait for its listener first.
       expect(await holdAccepted.promise).toBe(true);
       expect(seen.map((event) => event.type)).toEqual(['image']);
 
@@ -2228,7 +2173,6 @@ describe('Session host event-stream hold', () => {
     });
 
     await session.send('draw it');
-    // The provider already finished: its handle is idle with done queued behind the image.
     h.queue(imageEvent);
     h.queue({ type: 'done', data: {} });
     h.setTurnRunning(false);
@@ -2268,9 +2212,6 @@ describe('Session host event-stream hold', () => {
   });
 });
 
-// Removal regression (unit): exercise Session's real send/steer boundary.
-// The deleted bridge suite also contained Host grant and turn-race coverage;
-// those contracts still apply without image conversion and must survive here.
 describe('Session native attachments and Host dispatch grants', () => {
   function harness() {
     const h = createControllableHandle({ agentKind: 'claude-code' });
@@ -2350,7 +2291,6 @@ describe('Session native attachments and Host dispatch grants', () => {
   });
 });
 
-// Project grants must be refreshed before provider dispatch, never while another turn is running.
 describe("Host per-turn settings refresh", () => {
   it("refreshes each accepted turn, skips concurrent sends and releases failed reservations", async () => {
     const h = createControllableHandle();
@@ -2374,10 +2314,6 @@ describe("Host per-turn settings refresh", () => {
     }
   });
 
-  // Regression: a resumed/fresh Session (turnGeneration 0 -> 1) awaiting onAccepted
-  // must fence unsolicited idle/done/error terminals (including multi-event bursts
-  // across event-loop iterations) instead of promoting waitStartGeneration 0 to 1.
-  // Unit tier: in-memory controllable handle, no real SDK or timers.
   it("fences unsolicited startup terminals arriving while the first send awaits onAccepted", async () => {
     const h = createControllableHandle();
     const session = makeSession(h.handle, "claude-code");
@@ -2403,8 +2339,6 @@ describe("Host per-turn settings refresh", () => {
       });
       await vi.waitFor(() => expect(session.getTurnGeneration()).toBe(1));
 
-      // Emit session_id + idle status + done while onAccepted is still blocked,
-      // exercising both the initial wait (generation 0) and subsequent loop iterations.
       await h.emit({ type: "session_id", data: "sdk-resumed-1", source: "claude-code" });
       await h.emit({ type: "status", data: { status: "Done", isRunning: false }, source: "claude-code" });
       await h.emit({ type: "done", data: {}, source: "claude-code" });
@@ -2426,7 +2360,6 @@ describe("Host per-turn settings refresh", () => {
       releaseAccepted();
       await expect(sending).resolves.toEqual({ accepted: true });
 
-      // Real turn after handle.send() completes with generation 1 and its origin intact.
       await h.emit({ type: "text", data: { text: "real reply", isFinal: false }, source: "claude-code" });
       await h.emit({ type: "done", data: {}, source: "claude-code" });
 
@@ -2443,11 +2376,6 @@ describe("Host per-turn settings refresh", () => {
     }
   });
 
-  // Regression: an unsettled prior turn's real terminal arriving while the next
-  // send is only reserved (`accepting`, not yet dispatching) must still settle
-  // on the prior generation, fence any duplicate tail, and let the next turn
-  // adopt its own generation once dispatched.
-  // Unit tier: in-memory controllable handle, no real SDK or timers.
   it("settles an unsettled prior turn during pre-dispatch reservation without polluting the next turn", async () => {
     const h = createControllableHandle();
     const session = makeSession(h.handle, "claude-code");
@@ -2476,9 +2404,7 @@ describe("Host per-turn settings refresh", () => {
       });
       await vi.waitFor(() => expect(session.getTurnGeneration()).toBe(2));
 
-      // Turn 1's real terminal arrives while Turn 2 is still in `accepting`.
       await h.emit({ type: "done", data: { turn: 1 }, source: "claude-code" });
-      // A duplicate stray tail during the same `accepting` window must be fenced.
       await h.emit({ type: "done", data: { turn: "dup" }, source: "claude-code" });
 
       const priorDones = seen.filter((event) => event.type === "done");
@@ -2491,7 +2417,6 @@ describe("Host per-turn settings refresh", () => {
       releaseAccepted();
       await expect(secondSend).resolves.toEqual({ accepted: true });
 
-      // Result-only Turn 2 still adopts generation 2 and carries its own origin.
       await h.emit({ type: "done", data: { turn: 2 }, source: "claude-code" });
 
       const allDones = seen.filter((event) => event.type === "done");

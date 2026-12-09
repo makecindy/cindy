@@ -501,7 +501,12 @@
     "learnBusyBody": "A learning task is already running. Try again after it finishes.",
     "learnFailedBody": "Failed to start: {{detail}}",
     "unknownError": "Unknown error",
-    "goalNetworkResumed": "Network restored — resuming the goal"
+    "goalNetworkResumed": "Network restored — resuming the goal",
+    "taskMove": {
+      "moved": "Moved from {{from}} to {{to}}",
+      "modelChanged": "{{from}} isn’t available here, so it continues on {{to}}",
+      "anotherComputer": "another computer"
+    }
   },
   "queuePresentation": {
     "panel": {
@@ -595,7 +600,11 @@
   "learning": {
     "memory": "Remembered: {{title}}",
     "skillCreated": "Created skill: {{title}}",
-    "skillUpdated": "Updated skill: {{title}}"
+    "skillUpdated": "Updated skill: {{title}}",
+    "memoryReads_one": "Read {{count}} memory",
+    "memoryReads_other": "Read {{count}} memories",
+    "memoryScopeUser": "About you",
+    "memoryScopeProject": "Project"
   },
   "richAnswer": {
     "send": "Send Message",
@@ -801,6 +810,13 @@
     "untitled": "Untitled task",
     "startedOne": "Started",
     "handedToOne": "Handed to",
+    "orcaHandedTo": "Handed to",
+    "orcaSeparator": ", ",
+    "orcaAnd": " and ",
+    "orcaUnnamed_one": "{{count}} unnamed Worker",
+    "orcaUnnamed_other": "{{count}} unnamed Workers",
+    "orcaMore": "and {{count}} Workers in all",
+    "orcaCollapse": "Show less",
     "status": {
       "running": "Running",
       "needsAction": "Waiting for you",

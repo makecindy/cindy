@@ -30,7 +30,6 @@ export function captureHostTaskWriteAdmission(
   };
 }
 
-/** Both explicit client commit routes share admission and serialize with sends. */
 export function createHostProvisionalSessionCommit(deps: HostTaskWriteAdmissionDeps & { drafts: SessionDraftPorts }) {
   return async (id: string, caller?: TaskWriteCaller): Promise<{ committed: boolean }> => {
     const owner = caller?.owner ?? deps.readOwnerStamp();

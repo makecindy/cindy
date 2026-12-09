@@ -1,14 +1,3 @@
-/**
- * Host IPC bindings for the `maker-mcp` registry family:
- * - `maker:mcp:custom:create`
- * - `maker:mcp:custom:delete`
- * - `maker:mcp:custom:list`
- * - `maker:mcp:custom:refresh`
- * - `maker:mcp:custom:update`
- * - `maker:mcp:duplicates:choose`
- * - `maker:mcp:duplicates:list`
- */
-
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import type { AgentKind, EngineKind, McpProvider } from '@cindy/maker-core';
 import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
@@ -113,10 +102,6 @@ export interface MakerMcpDeps {
   assertWritable(): void;
 }
 
-/**
- * Capture the active Codex refresher and Pi MCP runtime before awaiting so a
- * slow refresh started by Account A can never invalidate Account B's runtime.
- */
 export function createHostMcpHarnessRefresher(deps: {
   getCodexRefresher(): ((reason: string) => Promise<unknown>) | null;
   getMcpRuntime(): { invalidatePiEnvironment(): void } | null;
@@ -377,7 +362,6 @@ export function makerMcpIpcBindings(
     try {
       await deps.refreshMcpHarnesses(ingressOwner);
     } catch {
-      // Best-effort: Codex/Pi bridge invalidation must not fail an already persisted CRUD write.
     }
   };
 

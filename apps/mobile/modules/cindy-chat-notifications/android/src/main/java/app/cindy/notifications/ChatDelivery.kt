@@ -20,7 +20,6 @@ import expo.modules.notifications.notifications.model.NotificationBehaviorRecord
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Only account/actor/message IDs persist. Credentials and notification bodies never enter this store. */
 object ChatDelivery {
   private const val STORE = "cindy-chat-notification-ids"
   @Synchronized fun owner(context: Context, owner: String) {
@@ -42,8 +41,6 @@ object ChatDelivery {
     var body = try { JSONObject(data["body"] ?: "{}") } catch (_: Exception) { return }
     val display = data.toMutableMap()
     if (body.optString("deepLink").startsWith("cindy://agent-net-notification")) {
-      // Optional native module: old installations continue their existing notification path.
-      // Reflection avoids a Gradle dependency cycle; the target class is explicitly kept by R8.
       val decoded = try {
         Class.forName("app.cindy.agentnet.AgentNetNotifications")
           .getMethod("open", Context::class.java, String::class.java).invoke(null, context, body.getString("deepLink")) as? String
@@ -55,7 +52,6 @@ object ChatDelivery {
       display["body"] = body.toString()
     }
     body.optJSONObject("taskActivity")?.let { TaskBadgeDelivery.apply(context, it) }
-    // Badge-only FCM is consumed natively even when JS is suspended. No empty alert.
     if (body.optString("category") == "task-badge") return
     if (body.optString("category") == "chat-message") {
       val prefs = context.getSharedPreferences(STORE, Context.MODE_PRIVATE)
@@ -84,11 +80,7 @@ object ChatDelivery {
         next.put(id); prefs.edit().putString("ids", next.toString()).apply()
       }
     }
-    // FCM, the direct connection and decrypted Agent-Net alerts must all use the
-    // event ID. A task-wide tag can be replaced between enumeration and cleanup.
     body.optString("notificationId").takeIf { it.matches(Regex("[a-fA-F0-9-]{36}")) }?.let { display["tag"] = it }
-    // The version-aware native writer owns this number. Expo must not apply an
-    // older notification's numeric value after a newer badge-only message.
     if (body.has("taskActivity")) { display.remove("badge"); display.remove("notification_count") }
     if (!context.getSharedPreferences("cindy-chat-background", Context.MODE_PRIVATE).getBoolean("preview", true)) {
       body.remove("sender"); body.remove("senderName"); body.remove("body")
@@ -102,7 +94,6 @@ class ChatFirebaseService : ExpoFirebaseMessagingService() {
   override fun onMessageReceived(remoteMessage: RemoteMessage) = ChatDelivery.receive(this, remoteMessage.data)
 }
 
-/** Keep Expo's pending-intent, cold-start response and foreground suppression contracts. */
 class ChatNotificationsService : NotificationsService() {
   override fun getPresentationDelegate(context: Context): PresentationDelegate = object : ExpoPresentationDelegate(context) {
     override suspend fun createNotification(notification: Notification, notificationBehavior: NotificationBehaviorRecord?): android.app.Notification {
@@ -150,12 +141,11 @@ private fun avatar(context: Context, data: JSONObject?, name: String): Bitmap {
       if (bounds.outWidth in 1..128 && bounds.outHeight in 1..128) {
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.let { return it }
       }
-    } catch (_: Exception) { /* readable identity fallback */ }
+    } catch (_: Exception) { }
   }
   val bitmap = Bitmap.createBitmap(80, 80, Bitmap.Config.ARGB_8888)
   val canvas = Canvas(bitmap)
   val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-  // Native system notification identity placeholder, independent of application themes.
   val colors = context.obtainStyledAttributes(intArrayOf(android.R.attr.colorBackground, android.R.attr.textColorPrimary))
   paint.color = colors.getColor(0, android.graphics.Color.TRANSPARENT); canvas.drawCircle(40f,40f,40f,paint)
   paint.color = colors.getColor(1, android.graphics.Color.TRANSPARENT); colors.recycle()

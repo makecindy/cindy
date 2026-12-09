@@ -740,13 +740,14 @@ jobs:
   host-regressions:
     needs: changes
     if: needs.changes.outputs.host == 'true'
-    name: Host regressions (${{ matrix.os }})
+    name: Host regressions (${{ matrix.os }}, ${{ matrix.shard }}/2)
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
+        shard: [1, 2]
     steps:
       - name: Checkout client
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -805,14 +806,17 @@ jobs:
           pnpm_config_cache_dir: ${{ runner.temp }}/pnpm-cache
         run: pnpm install --frozen-lockfile
       - name: Save verified lockfile from main
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.pnpm-verification.outputs.cache-hit != 'true'
+        if: matrix.shard == 1 && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.pnpm-verification.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/pnpm-cache/lockfile-verified.jsonl
           key: ${{ steps.pnpm-verification.outputs.cache-primary-key }}
       - name: Run Host regressions
-        run: pnpm --filter @cindy/host test
+        run: pnpm --filter @cindy/host test:shard ${{ matrix.shard }}/2
+      # Split acceptance work between shards. Each step still runs once on every
+      # OS for which it was enabled before sharding.
       - name: Run Host companion integration
+        if: matrix.shard == 1
         run: pnpm --filter @cindy/host test:companion-integration
       # Most acceptance scripts in apps/host/scripts need native engines or a browser and
       # are not run here. Load each one's imports without running it, so a shared desktop
@@ -820,33 +824,36 @@ jobs:
       # Module import graph is platform independent: running once on Linux saves ~5 min of
       # macOS + Windows runner time per PR without reducing coverage.
       - name: Load Host acceptance scripts (imports only)
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.os == 'ubuntu-latest' && matrix.shard == 1
         working-directory: apps/host
         run: node scripts/check-e2e-imports.mjs
       # These acceptances use isolated profiles with no real account or vendor calls.
       - name: Host acceptance - provider configuration
+        if: matrix.shard == 1
         working-directory: apps/host
         run: node --import tsx --import ./src/loaders/register-raw.mjs scripts/provider-config.e2e.mjs
       - name: Host acceptance - scheduler runtime
+        if: matrix.shard == 2
         run: pnpm --filter @cindy/host test:scheduler
       - name: Host acceptance - IPC route
+        if: matrix.shard == 1
         run: pnpm --filter @cindy/host test:ipc-route
       # Not on Windows: stopping the background Host is refused there (ECONNREFUSED in the
       # final stop), a recorded baseline gap (docs/host/personal-migration-release-table.md).
       - name: Host acceptance - lifecycle
-        if: matrix.os != 'windows-latest'
+        if: matrix.os != 'windows-latest' && matrix.shard == 2
         run: pnpm --filter @cindy/host test:lifecycle
       # Types are platform independent: once is enough. A shared desktop body that
       # gains a port wired only in the desktop assembly passes the desktop checks
       # and fails here instead of at runtime in the Host.
       - name: Typecheck Host
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.os == 'ubuntu-latest' && matrix.shard == 1
         run: pnpm --filter @cindy/host typecheck
       # Static channel inventory invariants are platform independent: ensure no new
       # IPC registration escapes static analysis and no window-class channel drops
       # out of client mode.
       - name: Check Host channel coverage invariants
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.os == 'ubuntu-latest' && matrix.shard == 2
         run: pnpm check:host-channels
 
   # 保留原 required check 名 verify；各分组仅允许明确无关时跳过，分类失败或任一必需组失败均阻断。

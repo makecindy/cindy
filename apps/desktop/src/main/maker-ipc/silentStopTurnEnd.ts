@@ -12,10 +12,8 @@ import type { SilentStopFailureCause } from './silentStopFailure.js';
 
 type SilentStopSession = NonNullable<ReturnType<Maker['getSession']>>;
 
-/** What settling a silent-stop turn end reads and acts through (the desktop: register.ts). */
 export interface SilentStopTurnEndPorts {
   silentStopTurnLeaseGate: Pick<SilentStopTurnLeaseGate, 'claim'>;
-  /** The input coordinator as it is when the decision timer fires. */
   agentInputCoordinatorHolder: Pick<
     AgentInputCoordinator,
     'hasPendingQueuedWork' | 'noteHostTurnContinuation' | 'noteHostTurnContinuationFailed'
@@ -40,11 +38,6 @@ export interface SilentStopTurnEndPorts {
   };
 }
 
-/**
- * A silent-stop turn end, once its decision timer fires: continue the turn with a hidden
- * continuation when the guard grants it, otherwise settle it (skip) or surface the exhausted
- * banner. Shared by the desktop and the Node Host.
- */
 export async function handleSilentStopTurnEndWithPorts(
   session: SilentStopSession,
   doneAt: number,
@@ -55,7 +48,6 @@ export async function handleSilentStopTurnEndWithPorts(
     productTurnWallClockTracker, advanceRuntimeRecoveryNotice, createDbMessage, settleSilentStopDone,
     surfaceSilentStopExhaustedBanner, log,
   }: SilentStopTurnEndPorts,
-  /** Best-effort Desktop recovery evidence, after the hidden input is saved. */
   startContinuationMarker?: (generation: number, signal?: AbortSignal) => Promise<(() => void) | undefined>,
 ): Promise<void> {
   const generation = session.getTurnGeneration();
@@ -73,15 +65,10 @@ export async function handleSilentStopTurnEndWithPorts(
     await settleSilentStopDone(session.id, 'skip', turnLeaseId, session, generation);
     return;
   }
-  // 先快照:守卫在 exhausted 分支内把 breakerWarned 置位,之后再读恒为 true。
   const breakerAlreadyWarned = silentStopAutoResumeGuard.isBreakerWarned(session.id);
   const decision = silentStopAutoResumeGuard.onSilentStop(session.id, doneAt);
   if (decision.action === 'resume') {
     const discardEndedActivity = sessionListActivityTracker.captureContinuation(session.id);
-    // 续跑绕过 send 事务:generation 的绑定/失败回滚接线集中在 binding 对象
-    // (bindSilentStopContinuationGeneration,见该文件头)。漏掉任一半边会让
-    // 协调器残留的 activeTurn 与续跑的真实 done 永久失配，输入边界卡在忙
-    // (僵尸 activeTurn)。声明在 try 外，未派发/抛出两条失败收口都要用。
     const binding = bindSilentStopContinuationGeneration(session.id, {
       noteHostTurnContinuation: (bindingSessionId, generation) =>
         agentInputCoordinatorHolder?.noteHostTurnContinuation(bindingSessionId, generation),
@@ -94,8 +81,6 @@ export async function handleSilentStopTurnEndWithPorts(
     let undoMarker: (() => void) | undefined;
     let reservedGeneration: number | undefined;
     try {
-      // The next Claude running boundary belongs to the same user-visible turn.
-      // Mark it before send(), which may synchronously emit status events.
       productTurnWallClockTracker.preserveForContinuation(session.id);
       const clientId = randomUUID();
       const sendResult = await session.sendHostTurnContinuation(
@@ -103,8 +88,6 @@ export async function handleSilentStopTurnEndWithPorts(
         {
           origin: turnOrigin,
           onDispatching: () => advanceRuntimeRecoveryNotice(session),
-          // 预约(onTurnReserved)在 binding.sendOpts；语义与不变量见
-          // silentStopContinuationBinding.ts 文件头。
           ...binding.sendOpts,
           ...(startContinuationMarker && {
             onTurnReserved: (reserved: number) => {
@@ -117,8 +100,6 @@ export async function handleSilentStopTurnEndWithPorts(
               clientId,
               role: 'user',
               content: SILENT_STOP_RESUME_PROMPT,
-              // autoResume: renderer 据此隐藏用户气泡、渲染「已自动继续」分隔线;
-              // 也是审计标记(DB/transcript 里可查每次自动续跑)。
               agentMeta: {
                 delivery: 'turn',
                 autoResume: true,
@@ -142,17 +123,12 @@ export async function handleSilentStopTurnEndWithPorts(
           },
         },
       );
-      // send outcome 统一走 toDesktopSessionDispatchOutcome 消费(directSessionSendGuard
-      // 强制的调用点协议),不手检 accepted。
       const outcome = toDesktopSessionDispatchOutcome(sendResult, {
         source: 'silent-stop-auto-resume',
         context: `maker-ipc.silent-stop.auto-resume sessionId=${session.id}`,
       });
       if (!outcome.dispatched) {
         silentStopAutoResumeGuard.noteResumeSendFailed(session.id);
-        // Session 在派发确认前失败会回滚 turnGeneration;绑定必须跟着回滚,
-        // 否则失败收口合成的 done 会因 generation 不匹配被 ownership 守卫丢弃,
-        // 形成与本次修复对称的反向僵尸(输入边界永久忙)。
         binding.rollbackBinding();
         undoMarker?.();
         log.warn('silent-stop auto-resume send not accepted', {
@@ -162,7 +138,6 @@ export async function handleSilentStopTurnEndWithPorts(
         await surfaceSilentStopExhaustedBanner(session.id, 'dispatch-not-accepted');
         await settleSilentStopDone(session.id, 'exhausted', turnLeaseId, session, generation);
       } else {
-        // 只在供应商确认派发后丢弃原结束时间；未派发或抛出时由失败收口按原时间提交。
         discardEndedActivity();
         log.info('silent-stop auto-resume dispatched', { sessionId: session.id });
       }
@@ -180,10 +155,6 @@ export async function handleSilentStopTurnEndWithPorts(
     return;
   }
   if (decision.action === 'exhausted') {
-    // 熔断已提示过后,后续的 session-breaker exhausted 不再重复弹横幅——
-    // #12759:汇报仍在陆续到达,但熔断状态没变,横幅再弹一次没有新信息,
-    // 只会让用户以为又出新错。首次提示照弹;banner 已提示过的后续到达
-    // 只走日志(守卫仍返回 exhausted,上游空响应在熔断解除前始终不续跑)。
     if (decision.cause !== 'session-breaker' || !breakerAlreadyWarned) {
       await surfaceSilentStopExhaustedBanner(session.id, decision.cause);
     } else {

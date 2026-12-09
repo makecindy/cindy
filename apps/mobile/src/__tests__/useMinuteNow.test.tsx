@@ -27,7 +27,6 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const MINUTE = 60_000;
 const createdAt = Date.parse('2026-06-16T11:55:00.000Z');
 
-/** A label leaf like SessionRelativeTime / MessageRelativeTimeText: formats against wall time. */
 function MinutesAgo({ id }: { id: string }) {
   useMinuteNow();
   return el('span', { 'data-id': id }, String(Math.floor((Date.now() - createdAt) / MINUTE)));
@@ -80,7 +79,6 @@ describe('useMinuteNow', () => {
     act(() => setAppState('background'));
     expect(vi.getTimerCount()).toBe(0);
 
-    // Locked for 23 minutes: no tick runs in the background.
     act(() => {
       vi.advanceTimersByTime(23 * MINUTE);
     });

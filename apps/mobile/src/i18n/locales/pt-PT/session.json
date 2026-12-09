@@ -1,4 +1,20 @@
 {
+  "questions": {
+    "title": "Navegação de perguntas",
+    "current": "A ler",
+    "loadEarlier": "Carregar perguntas anteriores",
+    "loading": "A carregar…",
+    "count_one": "{{count}} pergunta",
+    "count_other": "{{count}} perguntas",
+    "attachments_one": "{{count}} anexo",
+    "attachments_other": "{{count}} anexos",
+    "count_many": "{{count}} perguntas",
+    "attachments_many": "{{count}} anexos",
+    "all": "Todas",
+    "mine": "Minhas",
+    "showAll": "Mostrar todas as perguntas",
+    "onlyMine": "Mostrar apenas as minhas perguntas"
+  },
   "githubPrs": {
     "status": {
       "open": "Aberto",
@@ -331,6 +347,8 @@
     }
   },
   "screen": {
+    "taskMoved": "Esta tarefa continua agora em {{name}}. Esta cópia é só de leitura.",
+    "taskMoving": "A mover para {{name}}… Não aceita novas mensagens até a mudança terminar.",
     "thinking": "A raciocinar…",
     "replyStreaming": "A gerar…",
     "tokenCount": "{{tokens}} tok",
@@ -359,6 +377,8 @@
     "createFailedNotice": "A criação da sessão falhou: {{message}}",
     "backToEdit": "Voltar à edição",
     "retry": "Tentar novamente",
+    "changeModel": "Mudar de modelo",
+    "useProjectFolder": "Usar pasta do projeto",
     "firstMessageNotSent": "A primeira mensagem não foi enviada; o respetivo conteúdo foi reposto na caixa de texto.",
     "attachmentsNotCarriedBack": "Não foi possível recuperar {{count}} anexo(s) — adicione-os novamente.",
     "pendingAttachmentsNotCarriedBack": "Não foi possível recuperar os anexos que ainda estavam a ser selecionados ou carregados. Adicione-os novamente.",
@@ -408,6 +428,7 @@
     "discardQueueEdit": "Descartar a edição da mensagem em fila",
     "savingHint": "A guardar alterações; aguarde até terminar.",
     "composerPlaceholder": "Escrever uma mensagem remota",
+    "holdToTalkPlaceholder": "Continue a conversa ou mantenha premido para falar",
     "openSessionMenu": "Abrir o menu da sessão",
     "searchTitle": "Pesquisar nesta sessão",
     "searchPlaceholder": "Pesquisar mensagens nesta sessão",
@@ -459,6 +480,7 @@
     "workspaceProject": "Projeto",
     "selectProject": "Selecionar um projeto",
     "composerPlaceholder": "Em que vamos trabalhar hoje?",
+    "holdToTalkPlaceholder": "Em que vamos trabalhar hoje? Ou mantenha premido para falar",
     "voiceSelectDeviceFirst": "Selecione um dispositivo antes de utilizar a entrada de voz.",
     "creatingSession": "A criar sessão",
     "slowSend": {
@@ -692,6 +714,7 @@
     "readableHistoryRecoveryDescription": "Mantenha o histórico da conversa e a sessão original. Reenvie a sua última mensagem na nova sessão.",
     "requestFormatError": "A aplicação enviou um pedido inválido, pelo que não foi possível concluir esta resposta.",
     "acpPluginUpdateInterrupted": "O plugin do motor foi parado para uma atualização, interrompendo esta resposta. Podes continuar nesta tarefa depois de reiniciar.",
+    "companionModelRequired": "Não há um modelo disponível para este amigo no computador principal. Nesse computador, selecione um modelo ativo em Definições → Fornecedores de modelos → Encaminhamento inteligente → Modelos dos amigos e tente enviar novamente a mensagem original.",
     "replyFailed": "Não foi possível concluir a resposta",
     "usageLimitReached": "A conta do modelo atingiu o limite de utilização",
     "showErrorDetails": "Detalhes do erro",
@@ -736,7 +759,9 @@
     "certificateError": "A verificação do certificado falhou. Verifica se o nome do anfitrião do URL base corresponde ao certificado, bem como a cadeia de certificados e a configuração de confiança da CA da tua organização.",
     "networkUnreachable": "Erro de rede: o serviço está temporariamente inacessível.",
     "networkUnreachableRetry": "Erro de rede: o serviço está temporariamente inacessível. Toca em «Tentar novamente».",
+    "upstreamServerError": "O serviço do fornecedor de modelos devolveu um erro (server_error). Esta resposta não foi concluída.",
     "upstreamStatusError": "O serviço do fornecedor de modelos devolveu um erro (HTTP {{status}}). Esta resposta não foi concluída.",
+    "upstreamServerErrorWithProvider": "O serviço de {{provider}} devolveu um erro (server_error). Esta resposta não foi concluída.",
     "upstreamStatusErrorWithProvider": "O serviço de {{provider}} devolveu um erro (HTTP {{status}}). Esta resposta não foi concluída.",
     "modelAccessDenied": "A tua conta atual do fornecedor de modelos não tem acesso a este modelo. Muda de modelo ou confirma as permissões.",
     "modelAccessDeniedWithProvider": "A tua conta {{provider}} não tem acesso a este modelo. Muda de modelo ou confirma as permissões de acesso.",
@@ -773,6 +798,7 @@
     "taskAlreadyCreated": "Esta tarefa já existe no computador. As respetivas mensagens guardadas serão retomadas aí."
   },
   "remoteError": {
+    "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "Escolha um modelo com uma janela de contexto conhecida ou configure a deste modelo no computador que executa a tarefa e volte a selecioná-lo. Depois, reenvie a mensagem.",
     "REMOTE_AGENT_GROUP_FULL": "Todas as contas ou computadores que podem executar esta tarefa atingiram o limite de tarefas simultâneas. Aguarde que uma tarefa em curso termine ou aumente o limite nas definições do fornecedor.",
     "SUBSCRIPTION_ACCOUNTS_FULL": "Todas as contas ou computadores que podem executar esta tarefa atingiram o limite de tarefas simultâneas. Aguarde que uma tarefa em curso termine ou aumente o limite nas definições do fornecedor.",
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "Esta tarefa SSH não pode mudar de Harness. Escolha um modelo no Harness atual ou crie uma nova tarefa SSH com o Harness de que precisa.",
@@ -1017,6 +1043,8 @@
     "restore": "Repor predefinições"
   },
   "providerGroupRebalance": {
+    "pluginSwitchContinue": "Mudar para {{label}} e continuar",
+    "pluginSwitchUnavailable": "Este computador já não está disponível. Tenta novamente.",
     "title": "Continuar em {{label}}?",
     "body": "Para usar a quota de todas as contas de forma equilibrada, envie esta mensagem a partir de {{label}} ({{quota}}). O contexto desta conversa será levado para o outro computador. As mensagens mais antigas poderão ser condensadas e o histórico completo continuará disponível.",
     "quota": "{{left}}% restante",
@@ -1057,6 +1085,7 @@
   },
   "worktreeRestore": {
     "text": "O worktree «{{name}}» desta sessão foi limpo (diretório em falta).",
+    "textAutoRestoreFailed": "Não foi possível restaurar automaticamente o worktree «{{name}}» ao enviar a mensagem: {{message}}.",
     "textPendingSnapshot": "O worktree «{{name}}» desta sessão tem um instantâneo de alterações por aplicar.",
     "restoreAction": "Restaurar worktree",
     "applySnapshotAction": "Aplicar alterações",

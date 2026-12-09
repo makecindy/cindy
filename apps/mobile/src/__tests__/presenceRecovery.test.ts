@@ -132,15 +132,10 @@ describe('unavailable mirror wipe timer', () => {
     const { states, timers, wipe } = timerHarness();
     vi.advanceTimersByTime(2_000);
 
-    // 收到 transport-timeout:可达性冲销回 unknown(非明确 true)+ 同步清
-    // 掉此前 unavailable 建的 wipe timer(context 分支调 clearPresenceWipeTimer)。
     reconcileAvailabilityAfterInboundFrame(states, new Set(), new Map(), 'dev-1');
     clearPresenceWipeTimer(timers, 'dev-1', clearTimeout);
-    expect(states.has('dev-1')).toBe(false); // unknown,不是明确 true
+    expect(states.has('dev-1')).toBe(false);
 
-    // 随后 open/subscribe/rehydrate 瞬时失败、没有任何恢复进展——旧 timer
-    // 若未被清除,到点时 availability 仍非明确 true,会把刚被直接证明可达
-    // 的设备镜像误删。
     vi.advanceTimersByTime(60_000);
     expect(wipe).not.toHaveBeenCalled();
     vi.useRealTimers();
@@ -249,11 +244,6 @@ describe('unavailable mirror wipe timer', () => {
     vi.useRealTimers();
   });
 
-  // Basis: Nara #100 (2026-12-02): an Agent-Net connection drop reports the computer offline while its directory entry stays
-  // online and the socket redials it with backoff (1 s, 2 s, 4 s ...); a redial past the 5 s grace wiped the cached tasks and
-  // catalogs of a computer that was coming back. Gap: no case had a pending redial. Minimal failing input: a redial still
-  // pending at the grace deadline. Contrast: it stops deferring once the redial is no longer pending (offline in the
-  // directory, revoked, control off) and at the first-offline lifetime even while still pending. Tier: unit.
   it('defers cleanup while the connection is being redialed, up to the first-offline lifetime', () => {
     const { deps, wipe } = timerHarness();
     let redialing = true;
@@ -320,17 +310,12 @@ describe('invoke reachability evidence', () => {
 
 describe('inbound frame availability reconciliation (transport-timeout)', () => {
   it('无 verdict 的 stale presence=false 被入站帧直接冲销,设备重新可发起远程请求', () => {
-    // 场景:增量 presence 漏掉恢复边,availability 遗留 false 但没有任何
-    // verdict——reconcileOfflineVerdictAfterResponse 对此无能为力(要求 verdict
-    // 存在),而收到 transport-timeout 本身已证明对端可达。
     const states = new Map<string, boolean>([['dev-1', false]]);
     const pendingRecovery = new Set<string>();
     const verdicts = new Map<string, PresenceUnavailableVerdict>();
 
     expect(isPresenceEligibleForRemoteRequest(states, 'dev-1')).toBe(false);
     expect(reconcileAvailabilityAfterInboundFrame(states, pendingRecovery, verdicts, 'dev-1')).toBe(true);
-    // 回到 unknown 乐观补齐 → 本轮 rehydrate 的 availablePlans 不再排除它,
-    // link-open/订阅恢复得以发起
     expect(isPresenceEligibleForRemoteRequest(states, 'dev-1')).toBe(true);
     expect(pendingRecovery).toEqual(new Set(['dev-1']));
   });
@@ -347,7 +332,6 @@ describe('inbound frame availability reconciliation (transport-timeout)', () => 
       expect(isPresenceEligibleForRemoteRequest(states, 'dev-1')).toBe(true);
     }
 
-    // disabled 与可达性无关(被控开关关闭),只能由权威 presence 恢复
     const states = new Map<string, boolean>([['dev-1', false]]);
     const pendingRecovery = new Set<string>();
     const verdicts = new Map<string, PresenceUnavailableVerdict>([
@@ -608,13 +592,6 @@ describe('presence availability epochs', () => {
   });
 });
 
-// 测试价值
-// - 生产入口与可观察结果：shouldAdvanceDeviceAvailabilityEpoch 决定 DeviceLinkContext.getDevicePresenceEpoch 是否推进，
-//   从而控制新建任务页是否触发 worktree 重探与分支偏好缓存清空。
-// - Bug／规则依据：2026-11-29 手机新建页分支来回跳动；快速换连的 hello 可能只改变 busy。
-// - 现有覆盖缺口：在线 WS 快照没有连接代次，不能可靠区分普通更新和快速换连。
-// - 最小失败输入：已在线设备的快速换连只改变 busy，旧逻辑未重探。
-// - tier：unit（纯函数表驱动，零 I/O）。
 describe('shouldAdvanceDeviceAvailabilityEpoch', () => {
   it.each([
     {

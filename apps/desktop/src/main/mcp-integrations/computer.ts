@@ -9,8 +9,8 @@ import { hasProxyEnvConfig, parseOutboundProxyUrl } from '@cindy/anthropic-compa
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv';
 import type { JsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/index.js';
+import { getSharedMcpJsonSchemaValidator } from 'cindy-tools/json-schema-validator';
 import type {
   ComputerMcpCallContext,
   ComputerDriverPermissionGrant,
@@ -21,7 +21,6 @@ import type {
   ComputerMcpToolName,
 } from '@cindy/mcps';
 import { createLogger } from '../logger.js';
-// progressReporter only (not the downloader facade): this module must not pull in Electron's net transport.
 import { createDownloadProgressReporter } from '../downloader/progressReporter.js';
 import type { DownloadProgress } from '../../shared/downloadProgress.js';
 import {
@@ -52,16 +51,13 @@ interface ExecResult {
 
 interface RunDriverOptions {
   stdin?: string;
-  /** Opt-in recovery at the deadline when the driver exited but pipes are still open. */
   acceptExitedOutput?: (stdout: string) => boolean;
-  /** spawn 后回调子进程句柄(grant 流程需要持有以便 stale 时收割)。 */
   onChild?: (child: ChildProcess) => void;
 }
 
 interface DaemonStatus {
   running: boolean;
   message: string;
-  /** daemon 进程 pid(从 `cua-driver status` 输出解析);解析不出为 null。 */
   pid: number | null;
 }
 
@@ -100,12 +96,6 @@ interface WindowIdentity {
   workspace_root?: string;
   confidence: number;
   labels: string[];
-  /**
-   * Model-facing routing facts about this target that the driver cannot tell
-   * from the window alone. Written from the 2026-10 audit: every simulator
-   * session tried synthetic clicks first, every Electron text session tried
-   * keystrokes first; both routes fail and the hint names the working one.
-   */
   hints?: string[];
 }
 
@@ -127,41 +117,25 @@ export interface ComputerDriverInstallResult {
   updateSource?: 'background' | 'status-only';
 }
 
-/**
- * cua-driver 更新检查结果。检查状态和已知可安装版本分别保留，网络失败
- * 不能伪装成“已是最新”，也不能抹掉此前已发现的更新。
- * updating 表示 main 侧此刻有一个更新安装在跑(设置面板关闭不影响它),
- * renderer 重新打开面板时据此恢复「更新中」态并 join 完成时刻。
- */
 export interface ComputerDriverUpdateCheck {
   currentVersion: string | null;
   latestVersion: string | null;
   updateAvailable: boolean;
   updating: boolean;
   updatingInBackground?: true;
-  /** Optional on the wire for older desktop peers. */
   checkStatus?: 'success' | 'error';
   checkedAt?: number;
-  /**
-   * 失败原因分类。checkStatus 只有 success/error 两态,无法区分「等一会就能好」
-   * 与「需要用户处理」;这里单独给出可执行的那一类。旧版 renderer 忽略该字段,
-   * 仍按 checkStatus 显示原来的失败文案。
-   */
   checkError?: { kind: 'rate_limited' | 'network' };
-  /** The latest background update in this app run; older renderers ignore it. */
   autoUpdated?: ComputerDriverAutoUpdateRecord;
 }
 
-/** One background driver update that completed in this app run. */
 export interface ComputerDriverAutoUpdateRecord {
   fromVersion: string;
   version: string;
   at: number;
-  /** macOS only: permissions were ready before the update and are missing after it. */
   permissionsNeedAttention: boolean;
 }
 
-/** What one background update attempt did; the desktop scheduler paces the next attempt from it. */
 export type ComputerDriverAutoUpdateOutcome =
   | { kind: 'unavailable' }
   | { kind: 'busy' }
@@ -180,33 +154,15 @@ export interface ComputerDriverPermissionGrantResult {
 
 export interface ComputerMcpDepsOptions {
   isComputerUseEnabled?: (context?: ComputerMcpCallContext) => boolean;
-  /** Optional provider gate before the first status/tool request. */
   prepareRuntimeBeforeUse?: () => Promise<void>;
 }
 
 interface ComputerDriverStatusOptions {
   includeDoctor?: boolean;
   forcePermissionProbe?: boolean;
-  /** Passive surfaces must not trigger ScreenCaptureKit authorization prompts. */
   skipPermissionProbe?: boolean;
-  /**
-   * 显式用户动作(重新检查 / 开启开关)专用:先重启 daemon 再实测。
-   * 背景:辅助功能(AX)被用户在系统设置里撤销后,**正在运行的 daemon 感知不到**
-   * (AXIsProcessTrusted 对撤销不生效,授予方向才是实时的;而屏幕录制的任何改动
-   * macOS 都会直接杀掉 daemon),不重启就永远报 stale 的 granted。
-   * 护栏(见 getComputerDriverStatus 实现):有 cua MCP 会话在跑、或已知屏幕录制
-   * 处于「探测会弹窗」的坏状态时,跳过重启走普通探测。
-   */
   freshPermissionProbe?: boolean;
-  /**
-   * 跳过「坏状态探测结果」的 pid 门控缓存,强制现场重新探测(不重启 daemon)。
-   * 使用方:grant 流程刷新状态(main 内部),以及 renderer 授权引导轮询——引导
-   * 期间权限逐项变化(授予方向 daemon 实时可见),复用缓存会把进度冻住,导致
-   * 「授完第一个权限后第二个设置页永远不弹」(2026-07-03 实踩);此时系统本就在
-   * 弹授权对话框,实测可能再触发的弹窗与引导语义一致。
-   */
   bypassPermissionProbeCache?: boolean;
-  /** Never fall back to a status implementation that may open a macOS TCC prompt. */
   passivePermissionProbeOnly?: boolean;
 }
 
@@ -214,11 +170,8 @@ export interface ActivityTimeoutOptions {
   idleTimeoutMs: number;
   hardTimeoutMs: number;
   pollIntervalMs: number;
-  /** 测试注入:进程树采样器。返回 null 表示本平台/本次不可采样。 */
   sampleTree?: (rootPid: number) => Promise<string | null>;
-  /** 子进程 spawn 后回调其 pid(供下载进度采样定位进程组)。 */
   onSpawn?: (pid: number | undefined) => void;
-  /** 附加环境变量(如 CUA_DRIVER_RS_VERSION 版本 pin)。 */
   extraEnv?: Record<string, string>;
 }
 
@@ -227,25 +180,16 @@ export interface CuaDriverReleaseAsset {
   size: number;
 }
 
-// ── 更新下载进度采样 ──────────────────────────────────────────────────────
-// 上游安装脚本用静默 curl 下载(无输出、落在随机 mktemp 目录),字节级进度
-// 只能从外部观测:在安装进程组里找 curl 的命令行,取 `-o <file>` 目标文件
-// stat 其大小 = 已下载字节;总字节用文件名匹配 release asset 的 size。
-// Windows 无进程组/ps,不采样(renderer 退化为不定态文案)。
-
 export interface ComputerDriverUpdateProgress {
-  /** downloading = 正在下载 tarball;installing = 下载完成后的解压/落盘阶段;done = 本次更新结束(成功或失败)。 */
   phase: 'downloading' | 'installing' | 'done';
   downloadedBytes: number | null;
   totalBytes: number | null;
   background?: true;
-  /** Standard progress (speed, time left) for the shared DownloadMeter. */
   download?: DownloadProgress;
 }
 
 const DRIVER_SPEED_WINDOW_MS = 5_000;
 
-/** Adds the shared DownloadProgress to sampled installer progress; speed comes from file-size samples. */
 function withStandardDriverProgress(
   onProgress: (progress: ComputerDriverUpdateProgress) => void,
 ): (progress: ComputerDriverUpdateProgress) => void {
@@ -277,9 +221,7 @@ function withStandardDriverProgress(
 }
 export interface ComputerRuntimePorts {
   downloadEdition: 'cn' | 'global' | 'dev';
-  /** Host monitor liveness check; never treat unavailable OS facts as idle. */
   assertAvailable?(): void;
-  /** Cross-process input coordinator readiness, checked before every write. */
   assertInputAvailable?(): void;
   beforeCall?(): Promise<void>;
   getPath(name: 'home' | 'temp'): string;
@@ -293,7 +235,6 @@ export interface ComputerRuntimePorts {
   resolveOutboundProxy(url: string): string | null | undefined | Promise<string | null | undefined>;
   isSecureTarget: NonNullable<ComputerMcpDeps['isSecureTarget']>;
 }
-/** One runtime per execution owner; a UI attachment must never construct or dispose it. */
 export function createComputerRuntime(ports: ComputerRuntimePorts) {
 const app = { getPath: ports.getPath };
 const { powerMonitor, outboundFetch } = ports;
@@ -309,26 +250,15 @@ const LIGHTWEIGHT_CALL_TIMEOUT_MS = 10_000;
 const CLI_FALLBACK_TIMEOUT_MS = 8_000;
 const WINDOWS_WIN32_FALLBACK_TIMEOUT_MS = 4_000;
 const AT_MENTION_WINDOW_CACHE_MS = 3_000;
-// 安装/更新超时按「活动」而非总时长计:上游安装脚本要从 GitHub Releases
-// 下载数十 MB 二进制,慢网下总时长不可预算(2026-07-02 实测固定 180s 超时
-// 误杀安装、还把内层脚本的安装锁留成死锁)。活动信号 = stdout/stderr 输出
-// 或安装进程树快照(pid 集合 + 累计 CPU time)变化——下载中的 curl 会持续
-// 消耗 CPU,挂死的连接则完全冻结。连续 3 分钟无任何活动才判失败;另设
-// 30 分钟硬上限兜底防真僵死。该操作由用户显式发起且 UI 有 pending 态。
 const INSTALL_IDLE_TIMEOUT_MS = 180_000;
 const INSTALL_HARD_TIMEOUT_MS = 1_800_000;
 const INSTALL_ACTIVITY_POLL_MS = 15_000;
 const PERMISSIONS_GRANT_TIMEOUT_MS = 210_000;
 const PERMISSIONS_GRANT_SETTLE_WAIT_MS = 750;
-// grant 流程的在途复用只在这个窗口内有效:上游 `permissions grant` 会一直等到
-// 用户完成授权(上限 210s),用户中途走开再回来点「去授权」时,复用一个已经
-// 等了很久的旧流程看起来就是「按钮点了没反应」——超过该窗口就杀旧起新。
 const PERMISSIONS_GRANT_REUSE_MAX_AGE_MS = 15_000;
 const MAX_STDOUT_BYTES = 5 * 1024 * 1024;
 const MAX_STDERR_BYTES = 512 * 1024;
 const DOCS_URL = 'https://cua.ai/docs/cua-driver';
-// These origins serve executable scripts. Bind them to the installed edition rather
-// than accepting an account-, project- or environment-controlled URL in a shell.
 const mirrorBase = ports.downloadEdition === 'dev' ? null : ports.downloadEdition === 'cn'
   ? 'https://hotfix.cindy.com.cn/cindy/dependencies/cua-driver'
   : 'https://hotfix.cindy.app/cindy/dependencies/cua-driver';
@@ -337,22 +267,15 @@ const upstreamVersion = 'https://raw.githubusercontent.com/trycua/cua/main/.gith
 const upstreamReleases = 'https://github.com/trycua/cua/releases/download';
 const unixInstallUrl = `${mirrorBase ?? upstreamScripts}/install.sh`;
 const windowsInstallUrl = `${mirrorBase ?? upstreamScripts}/install.ps1`;
-// SWR 后台刷新节流:打开面板即触发刷新,频繁开合面板会放大上游请求量。
 const UPDATE_CHECK_REFRESH_MIN_INTERVAL_MS = 10 * 60_000;
-// Background updates read only this mirror entry. The mirror workflow moves it
-// after the public install test passed for a release that has soaked for a day.
 const AUTO_UPDATE_VERSION_FILE = 'auto-update-version';
-// A driver MCP server launched by path, from the app bundle, or as cua-driver.exe on Windows.
 const FOREIGN_DRIVER_MCP_COMMAND = /(?:^|[\\/])cua-driver(?:\.exe)?"?\s+mcp(?:\s|$)/i;
-// A task that starts during a driver update waits this long, then gets a retryable error.
 const DRIVER_UPDATE_SESSION_WAIT_MS = 120_000;
 const CUA_DRIVER_RELEASE_TAG_PREFIX = 'cua-driver-rs-v';
 const UPDATE_CHECK_TIMEOUT_MS = 10_000;
 const LOG_OUTPUT_PREVIEW_CHARS = 2_000;
 const TYPE_TEXT_CHUNK_CHARS = 400;
 const CUA_DRIVER_SESSION_PROCESS_NONCE = randomUUID().replace(/-/g, '').slice(0, 12);
-// 0.12.2 changed `permissions status` into a strictly read-only daemon query.
-// Older builds may touch ScreenCaptureKit while checking capturability.
 const PASSIVE_PERMISSION_STATUS_MIN_VERSION = '0.12.2';
 const SCREENSHOT_OUTPUT_TOOL_NAMES = new Set<ComputerMcpToolName>(['get_window_state', 'get_desktop_state']);
 const DRIVER_SESSION_ARG_TOOL_NAMES = new Set<ComputerMcpToolName>([
@@ -404,8 +327,6 @@ const CLI_FALLBACK_TOOL_NAMES = new Set<ComputerMcpToolName>([
   'get_screen_size',
   'get_cursor_position',
 ]);
-// The out-of-process driver cannot consume renderer theme tokens, so keep the
-// concrete Cindy brand palette here in sync with DESIGN.md §15.16 and exceptions/brand-surfaces.md.
 const CINDY_CURSOR_STYLE = {
   gradient_colors: ['#DF0C27', '#A61629'],
   bloom_color: '#DF0C27',
@@ -417,8 +338,6 @@ const CINDY_CURSOR_MOTION = {
   cursor_size: 30,
   cursor_opacity: 0.96,
 } as const;
-// cua-driver 0.45+ replaced cursor_color/cursor_label with session-scoped
-// signature motion presets and visual effect toggles.
 const CINDY_CURSOR_MOTION_V2 = {
   style: 'signature_arc',
   timing: 'relaxed',
@@ -437,16 +356,10 @@ const PROCESS_SNAPSHOT_CACHE_MS = 2_000;
 const LIST_WINDOWS_LOCAL_ARG_NAMES = new Set(['query', 'workspace_root', 'process_name']);
 const WIN32_FALLBACK_SOURCE = 'xdmaker_win32_fallback';
 const WINDOWS_WIN32_FALLBACK_TOOL_NAMES = new Set<ComputerMcpToolName>(['list_windows', 'list_apps']);
-// Phase one uses the upstream CuaDriver app as the real runtime and TCC
-// identity.
 const CUA_DRIVER_APP_BUNDLE_PATH = '/Applications/CuaDriver.app';
 
 let computerDriverPermissionProbePaused = false;
 
-/**
- * macOS permission panes accept application bundles as native file drags.
- * Keep the technical bundle path in main; renderer only sees "Computer Use".
- */
 function getComputerDriverAppBundlePath(): string | null {
   if (process.platform !== 'darwin') return null;
   if (!existsSync(CUA_DRIVER_APP_BUNDLE_PATH)) return null;
@@ -581,20 +494,12 @@ let permissionGrantStartedAt = 0;
 let permissionGrantChild: ChildProcess | null = null;
 let lastPermissionGrantResult: ExecResult | null = null;
 let lastPermissionGrantError: string | null = null;
-/**
- * macOS 权限探测结果缓存(按 daemon pid 门控)。daemon 端回答 `permissions status`
- * 时总会跑一次 ScreenCaptureKit 实测(screen_recording_capturable),该查询在授权
- * 缺失 / 失效状态下每次都会让 macOS 弹「CuaDriver 想要录制屏幕」系统框(status 并非
- * 真正只读,2026-07-03 经 TCC 日志实锤)。缓存 + pid 门控把 status 引发的系统弹窗
- * 压到每个 daemon 生命周期至多一次,详见 getComputerDriverStatus 内的复用条件注释。
- */
 let cachedPermissionProbe: {
   daemonPid: number | null;
   raw: unknown;
   state: ComputerDriverPermissionState;
 } | null = null;
 
-/** 测试隔离用:清空权限探测缓存与 daemon 自愈启动节流。 */
 function resetComputerDriverPermissionProbeCacheForTests(): void {
   cachedPermissionProbe = null;
   lastDaemonAutostartAt = 0;
@@ -602,14 +507,6 @@ function resetComputerDriverPermissionProbeCacheForTests(): void {
   computerDriverPermissionProbePaused = false;
 }
 
-// ── macOS daemon 自愈启动 ────────────────────────────────────────────────
-// macOS 修改屏幕录制授权会直接杀掉 CuaDriver daemon,而 macOS 侧上游没有
-// autostart(仅 Windows 有)。daemon 掉线时 `permissions status` 只能如实报
-// unknown,设置面板会一直停在「未知」。因此设置面板的权限探测(带
-// forcePermissionProbe 的 status 调用)在 daemon 掉线时先按上游文档的方式把
-// 它拉起来(LaunchServices 启动,TCC 归因才是 com.trycua.driver),再做探测。
-// --no-permissions-gate 必带:serve 的首启 gate 缺权限时会主动弹授权框、打开
-// 系统设置并阻塞启动 —— 「打开设置面板」绝不能触发那一套。
 const DAEMON_AUTOSTART_MIN_INTERVAL_MS = 30_000;
 const DAEMON_AUTOSTART_OPEN_TIMEOUT_MS = 5_000;
 const DAEMON_AUTOSTART_WAIT_MS = 3_000;
@@ -623,7 +520,6 @@ async function tryAutostartCuaDaemonOnce(): Promise<DaemonStatus | null> {
     ['-n', '-g', '-a', 'CuaDriver', '--args', 'serve', '--no-permissions-gate'],
     DAEMON_AUTOSTART_OPEN_TIMEOUT_MS,
   );
-  // app bundle 不存在(仅 CLI 安装)等情况 open 非零退出:放弃,维持 unknown 现状。
   if (res.exitCode !== 0) return null;
   const deadline = Date.now() + DAEMON_AUTOSTART_WAIT_MS;
   while (Date.now() < deadline) {
@@ -638,11 +534,6 @@ async function tryAutostartCuaDaemonOnce(): Promise<DaemonStatus | null> {
   return null;
 }
 
-/**
- * 节流 + 并发去重的 daemon 自愈启动;失败静默返回 null(状态维持 unknown)。
- * ignoreThrottle:fresh 探测(用户显式点重新检查/开关)刚主动停掉 daemon,
- * 必须立刻拉起,不能被 30s 节流挡住。
- */
 function tryAutostartCuaDaemon(options: { ignoreThrottle?: boolean } = {}): Promise<DaemonStatus | null> {
   if (daemonAutostartInFlight) return daemonAutostartInFlight;
   if (
@@ -654,9 +545,6 @@ function tryAutostartCuaDaemon(options: { ignoreThrottle?: boolean } = {}): Prom
   lastDaemonAutostartAt = Date.now();
   const run = tryAutostartCuaDaemonOnce()
     .then((status) => {
-      // 节流只针对「起不来」的失败重试(防 spawn 风暴);成功启动后清零冷却——
-      // daemon 之后再被 macOS 杀掉(如授权引导中用户授了屏幕录制)时必须能立刻
-      // 再拉起,否则引导流程要干等 30s 才能确认「已全部授权」。
       if (status?.running) lastDaemonAutostartAt = 0;
       return status;
     })
@@ -668,15 +556,6 @@ function tryAutostartCuaDaemon(options: { ignoreThrottle?: boolean } = {}): Prom
   return run;
 }
 
-/**
- * 进行中的权限探测 —— 并发调用(设置面板初载 + 开关切换等同时触发)复用同一次
- * 在途探测,避免坏状态下短时间连出两个系统授权弹窗。结果不做时间缓存,缓存语义
- * 由上面的 pid 门控承担。
- * forceNew:fresh / bypass 这类「必须第一手结论」的调用不许 join 在途探测——
- * 在途的那次可能是对重启前旧 daemon 发起的,会把 stale granted 交给刚做完
- * daemon 重启的 fresh 检查(review P2);新探测会顶替为最新在途,后续被动调用
- * join 到最新的这次。
- */
 let permissionProbeInFlight: Promise<unknown> | null = null;
 
 function probeDriverPermissionsOnce(options: { forceNew?: boolean } = {}): Promise<unknown> {
@@ -694,11 +573,8 @@ function probeDriverPermissionsOnce(options: { forceNew?: boolean } = {}): Promi
 }
 const cuaMcpSessions = new Map<string, CuaMcpSessionEntry>();
 const cuaMcpSessionCleanups = new Map<string, Promise<void>>();
-// 永久的能力/策略拒绝属于逻辑 MCP session，而不是某一代 driver transport。
-// applied/pending 仍保留在 entry 内，因为新 generation 必须重新应用成功的设置。
 const cuaMcpSessionCursorCapabilities = new Map<string, CuaMcpSessionCursorCapabilities>();
 const cuaDriverSessionGenerations = new Map<string, number>();
-// Retained across transport retries; cleared only when the owning run closes.
 const cuaDriverSessionNames = new Map<string, string>();
 let cuaDriverNamedRunSequence = 0;
 const cuaMcpSessionCloseVersions = new Map<string, number>();
@@ -712,16 +588,11 @@ function getInstallCommand(useUpstream = false): string {
     const fallback = mirrorBase && !useUpstream
       ? `try { $cuaScript = ${download} } catch { $cuaScript = Invoke-RestMethod -ErrorAction Stop -Uri '${upstreamScripts}/install.ps1' }`
       : `$cuaScript = ${download}`;
-    // Keep upstream install.ps1 from running `cua-driver connect` (which writes
-    // raw cua-driver MCP/Skill entries into other local agents) or `cua-driver test`.
     return `$env:CUA_DRIVER_NO_CONNECT='1'; $env:CUA_DRIVER_NO_TEST='1'; ${fallback}; & ([ScriptBlock]::Create($cuaScript))`;
   }
   const url = useUpstream ? `${upstreamScripts}/install.sh` : unixInstallUrl;
   const download = `curl -fsSL '${url}'`;
   const fallback = mirrorBase && !useUpstream ? ` || cua_script="$(curl -fsSL '${upstreamScripts}/install.sh')"` : '';
-  // Capture each fetch separately: partial bytes from a failed mirror transfer
-  // must never be concatenated with a successful upstream script.
-  // Keep upstream install.sh from running `cua-driver connect` or `cua-driver test`.
   return `cua_script="$(${download})"${fallback}; [ $? -eq 0 ] && CUA_DRIVER_NO_CONNECT=1 CUA_DRIVER_NO_TEST=1 /bin/bash -c "$cua_script"`;
 }
 
@@ -771,7 +642,6 @@ function resolveDriverInvocation(args: readonly string[]): {
   return { command: resolveDriverCommand(), args: [...args] };
 }
 
-/** Whether permission onboarding is deliberately waiting for a real app drag. */
 function isComputerDriverPermissionProbePaused(): boolean {
   return computerDriverPermissionProbePaused;
 }
@@ -784,12 +654,6 @@ function assertComputerDriverToolDispatchAvailable(): void {
   }
 }
 
-/**
- * Pause permission probes while the app is absent from the current macOS
- * permission pane. Close active agent MCP sessions and reject new tool calls
- * so they cannot re-register a deleted app row while the guide waits for a
- * fresh drag.
- */
 async function pauseComputerDriverPermissionProbe(): Promise<void> {
   computerDriverPermissionProbePaused = true;
   cachedPermissionProbe = null;
@@ -797,7 +661,6 @@ async function pauseComputerDriverPermissionProbe(): Promise<void> {
   await cleanupActiveComputerDriverSessions();
 }
 
-/** Resume live permission checks after System Settings contains Computer Use. */
 function resumeComputerDriverPermissionProbe(): void {
   computerDriverPermissionProbePaused = false;
   cachedPermissionProbe = null;
@@ -830,8 +693,6 @@ function runDriver(args: string[], timeoutMs: number, options: RunDriverOptions 
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
-      // A descendant can inherit the pipes and keep 'close' pending after the
-      // driver exits. Give normal output the full drain window before falling back.
       if (exitedSuccessfully) {
         child.stdout?.destroy();
         child.stderr?.destroy();
@@ -853,7 +714,6 @@ function runDriver(args: string[], timeoutMs: number, options: RunDriverOptions 
     });
     if (options.stdin !== undefined) {
       child.stdin?.on('error', () => {
-        /* Child process errors are handled through the child error/close events. */
       });
       child.stdin?.end(options.stdin);
     }
@@ -872,22 +732,11 @@ function runDriver(args: string[], timeoutMs: number, options: RunDriverOptions 
   });
 }
 
-/**
- * 安装前清理上游安装脚本残留的 stale 锁。
- *
- * 上游 _install-rust.sh 用 `$HOME/.cua-driver/packages/.install.lock.d`
- * (mkdir 原子锁,info 里写 holder pid)串行化并发安装;持有者被强杀时锁
- * 不会释放,后续安装会卡在 1s 轮询里等它的 600s stale 自愈——2026-07-02
- * 实测这正是「更新一直没进度」的根源。锁路径与 info 格式是上游脚本注释
- * 明确公开的行为;这里只在 holder 确认已死(kill -0 ESRCH)时才敢清,
- * 活着的慢安装绝不抢锁。返回是否清了锁,便于测试与日志。
- */
 function isInstallLockHolderAlive(holderPid: number): boolean {
   try {
     process.kill(holderPid, 0);
     return true;
   } catch (err) {
-    // EPERM = 存活但无权限探测,保守视为活着
     return (err as NodeJS.ErrnoException).code === 'EPERM';
   }
 }
@@ -903,7 +752,7 @@ function clearStaleCuaInstallLock(
     const pidMatch = info.match(/^pid=(\d+)/m);
     if (!pidMatch) return false;
     const holderPid = Number(pidMatch[1]);
-    if (isHolderAlive(holderPid)) return false; // 真的在装,别动它的锁
+    if (isHolderAlive(holderPid)) return false;
     rmSync(lockDir, { recursive: true, force: true });
     logger.warn('cleared stale cua-driver install lock left by a dead installer', {
       lockDir,
@@ -918,13 +767,6 @@ function clearStaleCuaInstallLock(
   }
 }
 
-/**
- * 采样安装进程树快照(POSIX:同进程组的 pid + 累计 CPU time + 下载文件
- * 字节数)。慢速下载阻塞在网络 IO 时 CPU TIME 的秒值可能长时间不变,单靠
- * 进程快照会误杀健康下载——把 curl `-o` 目标文件的当前大小并入快照,文件
- * 在涨即算活动。Windows 无进程组概念,返回 null(活动检测退化为仅
- * stdout/stderr,硬上限兜底)。导出仅供测试。
- */
 async function sampleInstallProcessTree(rootPid: number): Promise<string | null> {
   if (process.platform === 'win32') return null;
   return new Promise((resolve) => {
@@ -949,7 +791,6 @@ async function sampleInstallProcessTree(rootPid: number): Promise<string | null>
             try {
               snapshot += `|bytes:${statSync(outFile).size}`;
             } catch {
-              /* 下载文件瞬时消失(改名/清理),忽略 */
             }
           }
         }
@@ -959,7 +800,6 @@ async function sampleInstallProcessTree(rootPid: number): Promise<string | null>
   });
 }
 
-/** 超时/失败时终止整个安装进程组,防止内层脚本残留并占着安装锁。 */
 function killInstallTree(child: { pid?: number; kill: (signal?: NodeJS.Signals) => boolean }): void {
   const pid = child.pid;
   if (process.platform === 'win32') {
@@ -978,18 +818,11 @@ function killInstallTree(child: { pid?: number; kill: (signal?: NodeJS.Signals) 
       try {
         process.kill(-pid, 'SIGKILL');
       } catch {
-        /* 进程组已退出 */
       }
     }, 2_000).unref();
   }
 }
 
-/**
- * 活动感知地运行安装命令:stdout/stderr 有输出、或安装进程树快照有变化,
- * 都视为「有进度」并重置 idle 计时;连续 idleTimeoutMs 无任何活动才判失败,
- * hardTimeoutMs 是防僵死的总时长兜底。POSIX 下 detached 起新进程组,超时
- * 时整组终止(而不是只杀外层 bash 留下持锁孤儿)。
- */
 function runProcessWithActivityTimeout(
   command: string,
   args: string[],
@@ -1006,10 +839,6 @@ function runProcessWithActivityTimeout(
         ...process.env,
         CUA_DRIVER_NO_MODIFY_PATH: '1',
         CUA_DRIVER_RS_NO_MODIFY_PATH: '1',
-        // Cindy owns desktop automation via cindy_computer. Never let the
-        // upstream installer auto-run `cua-driver connect` (which registers raw
-        // cua-driver MCP in Claude/Codex/Cursor and links the cua-driver Skill
-        // into ~/.agents/skills + ~/.claude/skills) or `cua-driver test`.
         CUA_DRIVER_NO_CONNECT: '1',
         CUA_DRIVER_NO_TEST: '1',
         ...options.extraEnv,
@@ -1059,7 +888,6 @@ function runProcessWithActivityTimeout(
             }
           })
           .catch(() => {
-            /* 采样失败不算活动,也不判死 */
           })
           .finally(() => pollTree());
       }, pollIntervalMs);
@@ -1096,17 +924,10 @@ function runProcessWithActivityTimeout(
   });
 }
 
-/**
- * Windows 上没有进程组/ps 的活动采样,且上游 install.ps1 在下载 asset 阶段
- * 静默(Invoke-WebRequest 进度被关掉)—— idle 检测只剩 stdout/stderr 一个
- * 信号,慢网下载会被误杀。因此 Windows 退化为「仅硬上限兜底」:idle 窗口
- * 拉满到硬上限,等价于不做 idle 判死。POSIX 保持 3 分钟无活动即失败。
- */
 function installIdleTimeoutForPlatform(platform: NodeJS.Platform = process.platform): number {
   return platform === 'win32' ? INSTALL_HARD_TIMEOUT_MS : INSTALL_IDLE_TIMEOUT_MS;
 }
 
-/** Translate Cindy's validated system proxy decision into env understood by installer tools. */
 function buildCuaInstallerProxyEnv(
   proxyUrl: string | null | undefined,
 ): Record<string, string> | undefined {
@@ -1127,7 +948,6 @@ function buildCuaInstallerProxyEnv(
 async function resolveCuaInstallerProxyEnv(
   installUrl: string,
 ): Promise<Record<string, string> | undefined> {
-  // Explicit env already reaches the child unchanged and keeps its per-host NO_PROXY semantics.
   if (hasProxyEnvConfig()) return undefined;
   try {
     return buildCuaInstallerProxyEnv(await resolveDesktopOutboundProxy(installUrl));
@@ -1151,9 +971,6 @@ async function runInstallCommand(
     hardTimeoutMs: INSTALL_HARD_TIMEOUT_MS,
     pollIntervalMs: INSTALL_ACTIVITY_POLL_MS,
     onSpawn,
-    // 更新场景把检测到的版本 pin 给上游脚本(env 是其最高优先级版本源)。
-    // 不 pin 时上游会用脚本内 baked 默认值,该值可能滞后于真实最新版,
-    // 导致「更新到 0.7.0」实际装回旧版(review P1)。
     extraEnv: versionEnv,
   };
   if (process.platform === 'win32') {
@@ -1169,13 +986,9 @@ async function runInstallCommand(
       activityOptions,
     );
   }
-  // A PAC can choose a different proxy for each origin. Keep the bootstrap
-  // fetch and its installer in the same environment, scoped to this attempt.
   const deadline = Date.now() + INSTALL_HARD_TIMEOUT_MS;
   const runFrom = async (url: string) => {
     const proxyEnv = await resolveCuaInstallerProxyEnv(url);
-    // Reserve one status for bootstrap fetch failure. Once an installer starts,
-    // even a signature failure or an identical exit code must never retry it.
     const command = `cua_script="$(curl -fsSL '${url}')" || exit ${INSTALL_SCRIPT_FETCH_FAILED}
       /bin/bash -c "$cua_script"
       status=$?
@@ -1199,20 +1012,10 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-/**
- * 收割在途的 grant 流程(幂等)。触发时机:流程 stale(用户走开后再回来点授权)、
- * 权限已被 status 确认 granted(上游 grant 子进程还在傻等,留着只会占住 in-flight
- * 复用位)、以及应用清理。
- */
 function stopPermissionGrantFlow(
   reason: string,
   options: { expectedFlow?: Promise<ExecResult> | null } = {},
 ): void {
-  // expectedFlow 门控:调用方基于「某一代 grant 流程」的证据要求收割时,只有该流程
-  // 仍是当前在途流程才执行。否则一个过期 status 探测的晚到 continuation(stale
-  // granted)会误杀用户刚发起的新 grant 子进程 —— 引导弹窗还开着,原生授权流程却被
-  // 静默终止(review P2)。不传 expectedFlow 表示无条件收割(stale 重启 / 用户取消 /
-  // 应用清理这类不依赖探测证据的场景)。
   if (options.expectedFlow !== undefined && permissionGrantInFlight !== options.expectedFlow) {
     return;
   }
@@ -1228,7 +1031,6 @@ function stopPermissionGrantFlow(
     try {
       child.kill();
     } catch {
-      /* 进程已退出 */
     }
   }
 }
@@ -1240,7 +1042,6 @@ function startPermissionGrantFlow(): Promise<ExecResult> {
       logger.info('cua-driver permission grant flow already in flight; reusing it', { ageMs });
       return permissionGrantInFlight;
     }
-    // 旧流程可能已在等一个用户早就关掉的系统弹窗——复用它等于按钮无响应。
     logger.warn('cua-driver permission grant flow is stale; restarting it', {
       ageMs,
       staleAfterMs: PERMISSIONS_GRANT_REUSE_MAX_AGE_MS,
@@ -1260,7 +1061,6 @@ function startPermissionGrantFlow(): Promise<ExecResult> {
     },
   })
     .then((res) => {
-      // 已被 stopPermissionGrantFlow 换代的旧流程不许覆盖新流程的结果。
       if (permissionGrantInFlight === flow) {
         lastPermissionGrantResult = res;
       }
@@ -1332,9 +1132,6 @@ function runProcess(command: string, args: string[], timeoutMs: number): Promise
   });
 }
 
-// cua-driver's running status has a mandatory socket and PID line. Versions
-// that report authorization diagnostics append a block; require the whole
-// known block when present. Unknown output can still use the normal close path.
 const daemonStatusHeader = /^Cua Driver daemon is running\r?\n {2}socket: [^\r\n\x00\uFFFD]+\r?\n {2}pid: (?:[1-9]\d*|unknown \(no pid file\))\r?\n/;
 const statusAuthorizationDetails = new RegExp([
   String.raw`^ {2}permission mode: [\w -]+ \([\w -]+\)\r?\n`,
@@ -1359,8 +1156,6 @@ async function readDaemonStatus(): Promise<DaemonStatus> {
     acceptExitedOutput: isCompleteDaemonStatus,
   });
   const message = (res.stdout || res.stderr).trim();
-  // 输出形如 "  pid: 58564"。pid 用作 daemon 生命周期标识(权限探测缓存的门控键):
-  // macOS 改屏幕录制授权必然杀掉目标进程,pid 变化 = 授权状态可能已变,需要重新实测。
   const pidMatch = message.match(/^\s*pid:\s*(\d+)\s*$/m);
   return {
     running: res.exitCode === 0,
@@ -1820,9 +1615,6 @@ function inferWindowIdentity(
   workspaceRootCache: Map<string, string | undefined>,
 ): WindowIdentity {
   const labels: string[] = [];
-  // Every kind comes from the app and its process only. A window title is page or
-  // document content: a Chrome tab titled "Node.js documentation" or "iOS Simulator
-  // guide" must not be classified (or routed) as the thing it talks about.
   const haystack = [
     typeof window.app_name === 'string' ? window.app_name : '',
     processInfo?.name ?? '',
@@ -1839,9 +1631,6 @@ function inferWindowIdentity(
   let kind: WindowIdentity['kind'] = 'unknown';
   let confidence = 0;
   const hints: string[] = [];
-  // Simulator first: its process line also mentions node/electron-free paths,
-  // and a Device Hub (Cindy's simulator surface) window must never fall into
-  // the generic branches below.
   if (isIosSimulator) {
     kind = 'ios-simulator';
     confidence = 0.8;
@@ -2167,17 +1956,6 @@ async function buildLinuxX11EwmhListAppsFallback(): Promise<unknown> {
   };
 }
 
-/**
- * Cheap, read-only window catalog for the Composer's `@` palette.
- *
- * Windows uses the bounded Win32 snapshot directly instead of starting a CUA
- * MCP session. On macOS a cold app cache first refreshes permission state via
- * the driver's strictly read-only status command; unsupported/older drivers
- * fail closed, so opening the palette can never become a permission prompt.
- * On local Linux X11 sessions, a failing/unavailable CUA CLI falls back to
- * the read-only EWMH (_NET_CLIENT_LIST + /proc) snapshot.
- * Results are briefly cached because the palette rescans while the user types.
- */
 async function listComputerWindowsForAtMention(): Promise<unknown> {
   const now = Date.now();
   if (cachedAtMentionWindows && cachedAtMentionWindows.expiresAt > now) {
@@ -2189,9 +1967,6 @@ async function listComputerWindowsForAtMention(): Promise<unknown> {
     result = await buildWindowsWin32ListWindowsFallback({});
   } else {
     if (process.platform === 'darwin' && cachedPermissionProbe === null) {
-      // App restarts clear the in-memory permission cache even when TCC still
-      // grants Accessibility. Bootstrap it once through the read-only status
-      // command; older drivers fail closed without probing or prompting.
       await getComputerDriverStatus({
         passivePermissionProbeOnly: true,
       });
@@ -2279,7 +2054,6 @@ function sweepStaleWindowScreenshotsOnce(dir: string): void {
         unlinkSync(candidate);
       }
     } catch {
-      // Best-effort sweep only.
     }
   }
 }
@@ -2352,14 +2126,11 @@ const desktopScreenshots = new Map<string, Set<DesktopScreenshot>>();
 
 function removeDesktopScreenshot(sessionId: string, screenshot: DesktopScreenshot): void {
   try {
-    // Only directories created by this host call are owned here. Never trust
-    // a returned driver path or an explicit screenshot_out_file for deletion.
     rmSync(screenshot.directory, { recursive: true, force: true });
     const owned = desktopScreenshots.get(sessionId);
     owned?.delete(screenshot);
     if (owned?.size === 0) desktopScreenshots.delete(sessionId);
   } catch (err) {
-    // Keep ownership so the next observation or session cleanup can retry.
     logger.warn('Desktop screenshot cleanup failed', { sessionId, error: err instanceof Error ? err.message : String(err) });
   }
 }
@@ -2367,8 +2138,6 @@ function removeDesktopScreenshot(sessionId: string, screenshot: DesktopScreensho
 function retireDesktopScreenshots(sessionId: string): void {
   for (const screenshot of desktopScreenshots.get(sessionId) ?? []) {
     screenshot.current = false;
-    // An in-flight driver may still write its file. Its finally owns cleanup;
-    // it must not delete a later read's directory, even if the session reopened.
     if (!screenshot.pending) removeDesktopScreenshot(sessionId, screenshot);
   }
 }
@@ -2478,7 +2247,6 @@ function applyDriverSessionArgs(
     ? ['cursor_id', ...(schema?.properties && 'session' in schema.properties ? ['session'] : [])]
     : name === 'move_cursor' ? ['cursor_id', 'session'] : ['session'];
   for (const key of keys) {
-    // Host-owned routing metadata is injected only when the installed tool accepts it.
     if (schema?.additionalProperties === false && !(key in (schema.properties ?? {}))) delete result[key];
     else result[key] = driverSessionId;
   }
@@ -2495,11 +2263,6 @@ function splitTypeTextChunks(text: string, chunkChars = TYPE_TEXT_CHUNK_CHARS): 
   return chunks;
 }
 
-/**
- * Cua MCP session 已失效时可能出现的错误标记。这里同时供
- * `callCuaMcpTool` 和 `shouldRetryWithFreshCuaSession` 使用，避免某种
- * plain text 结果被提升成错误后却没有进入一次性重试分支。
- */
 const STALE_CUA_SESSION_MARKER_RE =
   /session(?:\s+['"`][^'"`\r\n]+['"`])?\s+(?:has\s+)?ended\b|not connected/i;
 
@@ -2635,10 +2398,16 @@ function createCuaMcpSession(sessionId: string): CuaMcpSessionEntry {
   });
   const stderr = transport.stderr;
   if (stderr) logCuaMcpStderr(sessionId, stderr);
-  const client = new Client({
-    name: 'xdt-maker-cua-driver',
-    version: '0.1.0',
-  });
+  const jsonSchemaValidator = getSharedMcpJsonSchemaValidator();
+  const client = new Client(
+    {
+      name: 'xdt-maker-cua-driver',
+      version: '0.1.0',
+    },
+    {
+      jsonSchemaValidator,
+    },
+  );
   const capabilities = cuaMcpSessionCursorCapabilities.get(sessionId);
   const entry: CuaMcpSessionEntry = {
     logicalSessionId: sessionId,
@@ -2653,18 +2422,16 @@ function createCuaMcpSession(sessionId: string): CuaMcpSessionEntry {
     },
     ready: withTimeout(
       client.connect(transport).then(async () => {
-        const outputValidator = new AjvJsonSchemaValidator();
         let cursor: string | undefined;
         const seen = new Set<string>();
         do {
           const page = await client.listTools(cursor ? { cursor } : undefined);
           for (const tool of page.tools) {
             entry.toolSchemas.set(tool.name, tool.inputSchema as ComputerDriverToolSchema);
-            // Required-task tools must stay on SDK callTool's task protocol guard.
             if (tool.outputSchema && tool.execution?.taskSupport !== 'required') {
               entry.outputValidators.set(
                 tool.name,
-                outputValidator.getValidator(tool.outputSchema),
+                jsonSchemaValidator.getValidator(tool.outputSchema),
               );
             }
           }
@@ -2684,7 +2451,6 @@ function createCuaMcpSession(sessionId: string): CuaMcpSessionEntry {
         try {
           await transport.close();
         } catch {
-          /* ignore startup cleanup failure */
         }
       }
       throw err;
@@ -2694,7 +2460,6 @@ function createCuaMcpSession(sessionId: string): CuaMcpSessionEntry {
   return entry;
 }
 
-/** Cancel this caller's wait without cancelling shared startup or another caller. */
 async function waitForCuaSession<T>(pending: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return pending;
   signal.throwIfAborted();
@@ -2729,8 +2494,6 @@ async function getCuaMcpSession(sessionId: string, signal?: AbortSignal): Promis
       return next;
     }
   }
-  // The installer stops the daemon and swaps the binary. A new session waits for
-  // it instead of connecting to the driver that is about to be replaced.
   const installing = driverUpdateInstallInFlight?.promise;
   if (installing) {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -2760,14 +2523,6 @@ async function getCuaMcpSession(sessionId: string, signal?: AbortSignal): Promis
   return entry;
 }
 
-/**
- * AppKit apps answer some AX actions they performed with an error: Finder's AXOpen on a
- * folder navigates the window and returns -25205 (bench 2026-12-05). cua-driver 0.73
- * treats kAXErrorFailure (-25200), AttributeUnsupported (-25205) and ActionUnsupported
- * (-25206) as "may have acted" (click.rs press_error_may_have_acted); older drivers report
- * them as a plain failure. Mark them uncertain so the caller observes instead of retrying.
- * Errors that mean the request never reached the app (-25201/-25202/-25204/-25211) stay failures.
- */
 const AX_ACTION_MAY_HAVE_ACTED_RE = /AXUIElementPerformAction\([^)]{0,64}\) returned -252(?:00|05|06)\b/;
 
 async function callCuaMcpTool(
@@ -2784,13 +2539,9 @@ async function callCuaMcpTool(
     args.delivery_mode === undefined &&
     Object.hasOwn(entry.toolSchemas.get(name)?.properties ?? {}, 'delivery_mode')
   ) {
-    // Never implicitly take foreground input from the person using this Mac.
-    // Older drivers may not accept delivery_mode; adapt only advertised capabilities.
     args = { ...args, delivery_mode: 'background' };
   }
   const driverArgs = adaptComputerDriverArgs(name, args, entry.toolSchemas, {
-    // The input queue's assertCurrent has already checked this session's
-    // latest capture immediately before dispatching desktop pointer input.
     desktopCaptureValidated: name === 'drag' && isDesktopComputerTarget(args),
   });
   const result = await withTimeout(
@@ -2815,15 +2566,11 @@ async function callCuaMcpTool(
       : (text ?? `cua-driver mcp tool ${name} returned an error`);
     const reportedCode = typeof details?.code === 'string'
       ? details.code
-      // The driver also reports snake_case codes (tool_invocation_failed);
-      // keep them instead of collapsing to the generic code.
       : typeof details?.error === 'string' && /^[A-Za-z][A-Za-z0-9_]+$/.test(details.error)
         ? details.error
         : 'COMPUTER_DRIVER_ERROR';
     throw new ComputerDriverError(
       message,
-      // cua-driver 0.37 reports a missing app as the generic tool_invocation_failed;
-      // older drivers named it. Keep the stable name the MCP recovery and smoke rely on.
       name === 'launch_app' && reportedCode !== 'APP_NOT_INSTALLED'
         && /^No installed macOS app found (?:for |with )?name\b/i.test(message)
         ? 'APP_NOT_INSTALLED'
@@ -2861,8 +2608,6 @@ async function callCuaMcpToolWithTypeTextChunks(
     try {
       return await callCuaMcpTool(entry, name, input, timeoutMs, signal);
     } catch (error) {
-      // Cancellation/timeout is not proof that native input stopped. Keep
-      // all competing input waiting through the existing driver-session teardown.
       if (getComputerTool(name)?.readOnly !== true
         && (signal?.aborted || shouldCleanupCuaMcpSessionAfterError(error))) {
         await settleFailedInput();
@@ -2874,7 +2619,6 @@ async function callCuaMcpToolWithTypeTextChunks(
     return dispatch(args);
   }
 
-  // Slow per-character typing must also offer frequent handoff boundaries.
   const chunkChars = hasRemoteDesktopInput() && typeof args.delay_ms === 'number' && args.delay_ms > 0
     ? Math.max(1, Math.min(TYPE_TEXT_CHUNK_CHARS, Math.floor(300 / args.delay_ms)))
     : TYPE_TEXT_CHUNK_CHARS;
@@ -2895,8 +2639,6 @@ async function callCuaMcpToolWithTypeTextChunks(
       attempted = true;
       lastResult = await dispatch({ ...args, text: chunk });
     } catch (error) {
-      // A completed prefix must survive cancellation/yield/transport errors.
-      // Never encourage replay of the whole string or guess the in-flight chunk.
       throw Object.assign(error instanceof Error ? error : new Error(String(error)), {
         outcomeUnknown: attempted || inserted > 0,
         inputProgress: {
@@ -3046,12 +2788,6 @@ async function initializeDefaultCursorStyle(
   }
 }
 
-/**
- * Driver capability/policy failures cannot recover while the same logical MCP
- * session remains alive. Remember them outside the generation-specific entry
- * so an optional cursor decoration never adds a rejected tool call after a
- * stale driver transport is replaced.
- */
 function isCursorSetupUnavailableError(message: string): boolean {
   return /has no reviewed risk classification|method not found|unknown tool|tool .+ not found/i.test(message);
 }
@@ -3120,12 +2856,6 @@ function normalizePermissionState(raw: unknown): ComputerDriverPermissionState {
   const screenRecording = readBooleanGrant(obj.screen_recording);
   const screenRecordingCapturable = readBooleanGrant(obj.screen_recording_capturable);
   const grantsBelongToDriver = !sourceAttribution || sourceAttribution === 'driver-daemon';
-  // capturable 是 daemon 用 ScreenCaptureKit 实测「此刻能否真正截屏」;screen_recording
-  // 只是 TCC 数据库的 preflight 记录。driver 二进制更新后会出现「记录还在、授权实际已
-  // 失效」的 stale grant(screen_recording=true / capturable=false),此时截屏必失败且
-  // macOS 会反复弹重新授权框 —— 必须以实测为准报 missing,把用户指回系统设置重新授权;
-  // 反向(preflight 读不到但实测可截)同样信实测。只有 capturable 字段缺席(unknown,
-  // 旧版 driver)才回退信 preflight 记录。
   const screenCaptureReady =
     screenRecordingCapturable === 'granted' ||
     (screenRecordingCapturable === 'unknown' && screenRecording === 'granted');
@@ -3170,14 +2900,6 @@ async function getComputerDriverStatus(
       message: err instanceof Error ? err.message : String(err),
       pid: null,
     }));
-    // fresh 探测(重新检查 / 开启开关):先主动停掉 daemon,再由下方自愈分支立刻
-    // 拉起并对新进程实测 —— 这是读到「辅助功能已被撤销」的唯一途径(运行中的
-    // daemon 对 AX 撤销无感知)。fresh 是用户显式动作,必须永远给出第一手结论,
-    // 绝不能被弹窗抑制缓存挡成「点了没反应」(2026-07-03 实踩);坏状态下重启后的
-    // 实测可能让 macOS 弹一次授权框,但此时 UI 已如实显示未授权,语义一致。护栏:
-    //   - 有 cua MCP 会话在跑 → 不重启(别打断正在操作电脑的 agent),退化为
-    //     不重启的现场实测(AX 撤销此时读不到,但至少刷新其余状态);
-    //   - stop 失败(daemon 仍在)→ 同上,静默回落不重启的现场实测。
     if (
       process.platform === 'darwin' &&
       !computerDriverPermissionProbePaused &&
@@ -3185,9 +2907,6 @@ async function getComputerDriverStatus(
       passivePermissionProbeSupported &&
       daemon.running &&
       cuaMcpSessions.size === 0 &&
-      // CLI-only 安装(无 app bundle)时自愈的 `open` 必然失败:停了就拉不回来,
-      // 宁可保留运行中的 daemon(此时读不到 AX 撤销)也不能让「重新检查」这种
-      // 看似只读的动作变成破坏性操作(review P2)。
       Boolean(getComputerDriverAppBundlePath())
     ) {
       await runDriver(['stop'], STATUS_TIMEOUT_MS).catch((err: unknown) => {
@@ -3201,9 +2920,6 @@ async function getComputerDriverStatus(
         pid: null,
       }));
     }
-    // daemon 掉线时的自愈:仅设置面板的显式探测路径(forcePermissionProbe)触发,
-    // 拉起成功后按新 daemon 继续走权限探测,失败维持 unknown 现状(节流 30s;
-    // fresh 探测刚主动停掉 daemon,豁免节流立即拉起)。
     if (
       process.platform === 'darwin' &&
       !computerDriverPermissionProbePaused &&
@@ -3222,9 +2938,6 @@ async function getComputerDriverStatus(
           error: err instanceof Error ? err.message : String(err),
         }))
       : undefined;
-    // 在采集权限证据(探测/缓存判读)之前捕获当前 grant 流程身份:下方
-    // 「granted → 收割 grant 子进程」只允许作用于证据采集开始时就在途的那一代
-    // 流程,防止过期探测误杀采集期间新启动的 grant(见 stopPermissionGrantFlow)。
     const grantFlowAtProbeStart = permissionGrantInFlight;
     const shouldProbePermissions =
       process.platform === 'darwin' &&
@@ -3236,14 +2949,9 @@ async function getComputerDriverStatus(
     let permissionProbe: 'run' | 'cached' | 'skipped' = 'skipped';
     let permissionState: ComputerDriverPermissionState;
     if (shouldProbePermissions) {
-      // 弹窗抑制:上次实测已知「探测会触发系统授权弹窗」(capturable=missing)且 daemon
-      // 没有重启过(pid 未变;macOS 修改屏幕录制授权必然杀掉目标进程,因此 pid 不变 ⇒
-      // 授权状态不可能自愈)时,复用上次结果、不再戳 daemon。pid 变化或上次是健康态
-      // (健康态的 SCK 实测是静默的)则照常现场探测,保证授权修复后状态立即回真。
       const cached = cachedPermissionProbe;
       const reuseCachedProbe =
         options.bypassPermissionProbeCache !== true &&
-        // fresh(用户显式动作)永远现场实测,即使上面因会话在跑/stop 失败没重启。
         options.freshPermissionProbe !== true &&
         cached !== null &&
         cached.state.screenRecordingCapturable === 'missing' &&
@@ -3261,8 +2969,6 @@ async function getComputerDriverStatus(
         });
         permissionState = normalizePermissionState(permissions);
         permissionProbe = 'run';
-        // 只缓存「daemon 在跑且拿到确定结论」的探测。unknown(daemon 掉线 / 探测失败)
-        // 本身是静默路径,无需抑制;缓存它反而会挡住 daemon 恢复后的第一手数据。
         if (daemon.running && permissionState.status !== 'unknown') {
           cachedPermissionProbe = { daemonPid: daemon.pid, raw: permissions, state: permissionState };
         } else {
@@ -3283,8 +2989,6 @@ async function getComputerDriverStatus(
           }
         : normalizePermissionState(null);
     }
-    // 权限已确认到位时,收割仍在傻等系统弹窗的 grant 子进程(用户可能是在系统
-    // 设置里手动授的权,上游 `permissions grant` 不会自己退出)。
     if (permissionState.status === 'granted' && permissionGrantInFlight) {
       stopPermissionGrantFlow('permissions verified by status', {
         expectedFlow: grantFlowAtProbeStart,
@@ -3362,17 +3066,12 @@ async function installComputerDriver(
   }
 }
 
-/**
- * 从 `cua-driver --version` 的原始输出中提取 x.y.z 语义化版本号。
- * 输出形态不保证稳定(可能是 "0.5.8" 或 "cua-driver 0.5.8"),取第一个匹配。
- */
 function extractDriverSemver(raw: string | null): string | null {
   if (!raw) return null;
   const match = raw.match(/\d+\.\d+\.\d+/);
   return match ? match[0] : null;
 }
 
-/** 数值逐段比较两个 x.y.z 版本。a<b 返回负数,a>b 返回正数,相等返回 0。 */
 function compareSemver(a: string, b: string): number {
   const pa = a.split('.').map(Number);
   const pb = b.split('.').map(Number);
@@ -3383,12 +3082,10 @@ function compareSemver(a: string, b: string): number {
   return 0;
 }
 
-/** 只接受完整的稳定版 x.y.z,避免把 prerelease 后缀截断后误认成正式版本。 */
 function isStableCuaDriverVersion(value: string): boolean {
   return /^\d+\.\d+\.\d+$/.test(value);
 }
 
-/** 将 `os.machine()` / installer 使用的原生机器架构归一化。 */
 function normalizeCuaDriverMachineArch(machineArch: string): 'x64' | 'arm64' | null {
   const normalized = machineArch.toLowerCase();
   if (normalized === 'x64' || normalized === 'x86_64' || normalized === 'amd64') return 'x64';
@@ -3396,11 +3093,6 @@ function normalizeCuaDriverMachineArch(machineArch: string): 'x64' | 'arm64' | n
   return null;
 }
 
-/**
- * 解析当前宿主架构:优先 `os.machine()`(与官方 installer 一致),Windows 上
- * Node 可能返回 `unknown`(nodejs#62232) 时回退 `PROCESSOR_ARCHITECTURE`,
- * 再回退 `process.arch`。
- */
 function resolveCuaDriverHostArch(
   platform: NodeJS.Platform = process.platform,
   machineArch: string = os.machine(),
@@ -3408,7 +3100,6 @@ function resolveCuaDriverHostArch(
 ): 'x64' | 'arm64' | null {
   const fromMachine = normalizeCuaDriverMachineArch(machineArch);
   if (fromMachine) return fromMachine;
-  // 只有 machine 不可用(空 / Node 的 "unknown") 才回退;riscv64 这类明确不支持的值直接 null。
   const machineLabel = machineArch.trim().toLowerCase();
   const machineUsable = machineLabel.length > 0 && machineLabel !== 'unknown';
   if (machineUsable) return null;
@@ -3420,10 +3111,6 @@ function resolveCuaDriverHostArch(
   return normalizeCuaDriverMachineArch(options?.processArch ?? process.arch);
 }
 
-/**
- * 返回官方安装脚本在指定平台会下载的 release asset 文件名。优先原生机器架构,
- * 避免 Windows ARM64 上 x64 仿真进程用错包;machine 未知时再按宿主探测回退。
- */
 function getCuaDriverReleaseAssetName(
   version: string,
   platform: NodeJS.Platform = process.platform,
@@ -3445,11 +3132,6 @@ function getCuaDriverReleaseAssetName(
   return null;
 }
 
-/**
- * GitHub 主动限流(429;旧 REST 配额见底的 403 也归到这里)。更新检查走的是
- * raw.githubusercontent.com 与 releases 下载端点,失败只可能是上游/CDN 限流,
- * 「等一会儿再试就能成功」,需要和真正的网络故障区分开。
- */
 class GitHubRateLimitError extends Error {
   constructor(readonly status: number, readonly resetAt: number | null) {
     super(`GitHub rate limit reached (${status})`);
@@ -3457,10 +3139,6 @@ class GitHubRateLimitError extends Error {
   }
 }
 
-/**
- * 403 也可能是路径/权限问题;只有配额确认见底(x-ratelimit-remaining: 0)
- * 或显式 429 才按限流处理,避免把别的问题报成「稍后重试」。
- */
 function toGitHubRateLimitError(res: {
   ok: boolean;
   status: number;
@@ -3474,7 +3152,6 @@ function toGitHubRateLimitError(res: {
   return new GitHubRateLimitError(res.status, resetAt);
 }
 
-/** 读上游「已发布安装版本」清单。格式不对就报错,不让一次上游改动静默变成「无更新」。 */
 async function fetchPublishedCuaDriverVersion(fetchImpl: typeof fetch): Promise<{ version: string; upstream: boolean }> {
   const request = (url: string) => fetchImpl(url, {
     headers: { 'User-Agent': 'xdt-maker' },
@@ -3501,10 +3178,6 @@ async function fetchPublishedCuaDriverVersion(fetchImpl: typeof fetch): Promise<
   return { version, upstream: !fromMirror };
 }
 
-/**
- * HEAD 该版本的平台安装包,确认真的可下载并取总字节数(进度条换算用)。
- * 上游先推 tag、后传 asset 的窗口里 404 → 本次不提供更新。
- */
 async function probeCuaDriverReleaseAsset(
   version: string,
   fetchImpl: typeof fetch,
@@ -3522,7 +3195,6 @@ async function probeCuaDriverReleaseAsset(
   );
   const releaseBase = mirrorBase && !useUpstream ? `${mirrorBase}/releases/download` : upstreamReleases;
   const res = await request(releaseBase);
-  // 204 与 404 同义:这个版本没有可下载的平台包。
   if (res.status === 404 || res.status === 204) {
     logger.debug('skipping cua-driver release without a downloadable platform asset', { version, name });
     return null;
@@ -3533,33 +3205,25 @@ async function probeCuaDriverReleaseAsset(
     throw new Error(`cua-driver release download responded ${res.status} for ${version}`);
   }
   const declared = (res.headers?.get('content-length') ?? '').trim();
-  // 没有字节数(代理抹掉头)不影响能不能装,只是进度条退化成无总长;
-  // 但明确声明 0 字节的是个空包,不能当作可装目标。
   if (declared === '') return { name, size: 0 };
   const size = Number(declared);
   if (Number.isFinite(size) && size <= 0) return null;
   return { name, size: Number.isFinite(size) ? size : 0 };
 }
 
-// ── cua-driver 更新检查 / 更新执行的 main 侧状态 ──────────────────────────
-// 缓存与 in-flight 都托管在 main:设置面板只是显示层,关闭/重开不丢状态。
 let cachedDriverUpdateCheck: Omit<ComputerDriverUpdateCheck, 'updating'> | null = null;
 let driverUpdateCheckInFlight: Promise<Omit<ComputerDriverUpdateCheck, 'updating'>> | null = null;
 let driverUpdateInstallInFlight: {
   promise: Promise<ComputerDriverInstallResult>;
   background: boolean;
 } | null = null;
-// 当前更新目标的 asset(name + size),供更新进度采样换算总字节数。
 let upstreamFallbackVersion: string | null = null;
 let cachedDriverReleaseAssets: CuaDriverReleaseAsset[] = [];
-// 上次检查(成功或失败)完成时刻,自动检查节流用。
 let driverUpdateCheckLastFetchAt = 0;
 let lastAutoUpdate: ComputerDriverAutoUpdateRecord | null = null;
 
-/** 测试隔离用:清空更新检查缓存与 in-flight 状态。 */
 function resetComputerDriverUpdateStateForTests(): void {
   lastAutoUpdate = null;
-  // A test that leaves an installer hanging must not make later idle checks busy.
   driverInstallInFlightCount = 0;
   upstreamFallbackVersion = null;
   cachedDriverUpdateCheck = null;
@@ -3569,21 +3233,16 @@ function resetComputerDriverUpdateStateForTests(): void {
   driverUpdateCheckLastFetchAt = 0;
 }
 
-/** 一次检查的结果,外加「被这次检查证伪的那个版本」——它只给缓存判断用,不下发给界面。 */
 interface DriverUpdateCheckProbe {
   result: Omit<ComputerDriverUpdateCheck, 'updating'>;
-  /** 读到清单、但这个版本明确没有可下载包(404/204/空包)或刚被预检排除的版本。 */
   missingVersion: string | null;
 }
 
-/** 真正执行一次「本地版本 + 上游已发布版本」的检查,无缓存语义。 */
 async function fetchDriverUpdateCheck(
   fetchImpl: typeof fetch,
   rejectedVersion: string | null = null,
-  /** 缓存里正在兜售的入口:清单推进到缺包的新版本时,复用前先重新 HEAD 它自己。 */
   keepTarget: string | null = null,
 ): Promise<DriverUpdateCheckProbe> {
-  // 只在这场检查读到清单后才有值:网络失败与限流不产生它,缓存就此保留旧入口。
   let missingVersion: string | null = null;
   const done = (
     result: Omit<ComputerDriverUpdateCheck, 'updating'>,
@@ -3592,7 +3251,6 @@ async function fetchDriverUpdateCheck(
   try {
     currentVersion = extractDriverSemver(await readDriverVersion());
   } catch {
-    // 本地未安装或版本读取失败:没有比较基准,直接视为无更新。
     return done({ currentVersion: null, latestVersion: null, updateAvailable: false });
   }
   if (!currentVersion) {
@@ -3606,19 +3264,14 @@ async function fetchDriverUpdateCheck(
       return done({ currentVersion, latestVersion, updateAvailable: false });
     }
 
-    // 点击更新时的预检刚证伪这个版本、上游清单也还没变:不重复 HEAD 同一个包。
     if (rejectedVersion !== null && latestVersion === rejectedVersion) {
       missingVersion = latestVersion;
       return done({ currentVersion, latestVersion: null, updateAvailable: false });
     }
 
     const asset = await probeCuaDriverReleaseAsset(latestVersion, fetchImpl, upstream);
-    // 上游已推进版本号但安装包还没传全(或当前平台没有包):本次不给入口,
-    // 下一次检查会重试。latestVersion 保持 null,由 commit 决定旧入口留不留。
     if (!asset) {
       missingVersion = latestVersion;
-      // 复用旧入口之前重新核对它自己:新版本缺包不代表旧目标还能下,撤过包的旧目标
-      // 不能因为「清单停在一个缺包的版本上」而永久留在设置页里。
       if (keepTarget !== null && keepTarget !== latestVersion) {
         const kept = await probeCuaDriverReleaseAsset(keepTarget, fetchImpl);
         if (!kept) missingVersion = keepTarget;
@@ -3632,7 +3285,6 @@ async function fetchDriverUpdateCheck(
     return done({ currentVersion, latestVersion, updateAvailable: true });
   } catch (err) {
     if (err instanceof GitHubRateLimitError) {
-      // 限流不是用户侧故障,但它是「现在查不到」的主因;warn 级别让日志能自证。
       logger.warn('cua-driver update check rate limited by GitHub', {
         status: err.status,
         resetAt: err.resetAt === null ? null : new Date(err.resetAt).toISOString(),
@@ -3656,21 +3308,10 @@ async function fetchDriverUpdateCheck(
   }
 }
 
-/**
- * 网络失败(latestVersion 拿不到、带 checkError)时不覆盖已有的"发现新版"缓存,避免一次
- * 离线刷新把更新入口抹掉;本地 driver 都读不到版本(currentVersion null,
- * 例如被卸载)时则如实覆盖。
- *
- * 没有 checkError 的 latestVersion=null 是另一种事:上游清单读到了,但这个版本明确没有
- * 可下载包(404/204/空包),或者点击前的预检刚证伪它。缓存里正在兜售的入口已经被证伪,
- * 再留着只会让用户点下去在预检里再失败一次,所以这里如实覆盖并清掉可安装包。
- */
 function commitDriverUpdateCheck(
   result: Omit<ComputerDriverUpdateCheck, 'updating'>,
   missingVersion: string | null = null,
 ): void {
-  // 只清「刚被这次检查证伪的那个版本」:清单已推进到尚未传包的 0.8.0 时,缓存的
-  // 0.7.0 并没有被重新探测过,那个仍可下载的入口要留着。
   const disprovedTarget =
     missingVersion !== null &&
     cachedDriverUpdateCheck?.latestVersion === missingVersion &&
@@ -3717,13 +3358,10 @@ function startDriverUpdateCheck(fetchImpl: typeof fetch): Promise<Omit<ComputerD
     )
       .then(({ result, missingVersion }) => {
         const completed = completedDriverUpdateCheck(result);
-        // An installation can invalidate a check that started against the old binary.
         if (driverUpdateCheckInFlight === pending) {
           commitDriverUpdateCheck(completed, missingVersion);
           return cachedDriverUpdateCheck!;
         }
-        // Existing callers must also receive the post-install state, not only
-        // callers of a later check. Reuse the current check/cache when available.
         return driverUpdateCheckInFlight ?? cachedDriverUpdateCheck ?? startDriverUpdateCheck(fetchImpl);
       })
       .finally(() => {
@@ -3737,19 +3375,12 @@ function startDriverUpdateCheck(fetchImpl: typeof fetch): Promise<Omit<ComputerD
   return driverUpdateCheckInFlight;
 }
 
-/**
- * 打开设置时自动检查，十分钟内复用结果；手动检查绕过节流。
- * 到期后等待共享的检查 Promise，让当前页面收到新结果，无需轮询或重开。
- * 安装期间只返回已有状态，避免对正在替换的二进制发起检查。
- */
 async function checkComputerDriverUpdate(
-  // 默认吃系统代理:api.github.com / raw.githubusercontent.com 都是境外端点。
   fetchImpl: typeof fetch = outboundFetch,
   options?: { force?: boolean },
 ): Promise<ComputerDriverUpdateCheck> {
   const updating = driverUpdateInstallInFlight !== null;
   if (cachedDriverUpdateCheck) {
-    // 自动检查节流:面板频繁开合时不重复打 GitHub API(未鉴权限额有限)。
     const refreshDue =
       Date.now() - driverUpdateCheckLastFetchAt >= UPDATE_CHECK_REFRESH_MIN_INTERVAL_MS;
     if (updating || (!options?.force && !refreshDue && !driverUpdateCheckInFlight)) {
@@ -3769,7 +3400,6 @@ function withDriverUpdateState(check: Omit<ComputerDriverUpdateCheck, 'updating'
   };
 }
 
-/** 点击更新时再次核对目标;失效时排除它并回退到下一个可安装版本。 */
 async function revalidateComputerDriverUpdateTarget(fetchImpl: typeof fetch): Promise<string | null> {
   const cachedTarget = cachedDriverUpdateCheck?.updateAvailable
     ? cachedDriverUpdateCheck.latestVersion
@@ -3783,19 +3413,15 @@ async function revalidateComputerDriverUpdateTarget(fetchImpl: typeof fetch): Pr
       return cachedTarget;
     }
 
-    // 已确认缓存目标不可安装:重新读上游。刷新失败时 completedDriverUpdateCheck
-    // 会带上 error 状态,入口不会留着指向一个下不下来的包。
     const refreshed = completedDriverUpdateCheck((await fetchDriverUpdateCheck(fetchImpl, cachedTarget)).result);
     cachedDriverUpdateCheck = refreshed;
     if (!refreshed.updateAvailable) cachedDriverReleaseAssets = [];
     return refreshed.updateAvailable ? refreshed.latestVersion : null;
   } finally {
-    // 安装前校验也是一次完整的上游刷新,避免面板重开后立即重复请求。
     driverUpdateCheckLastFetchAt = Date.now();
   }
 }
 
-/** 从 curl 命令行里提取 `-o` 的输出文件路径(支持 -o <path> 与 -o<path>)。 */
 function extractCurlOutputPath(command: string): string | null {
   const spaced = command.match(/(?:^|\s)-o\s+("[^"]+"|\S+)/);
   const joined = command.match(/(?:^|\s)-o("[^"]+"|[^\s"]\S*)/);
@@ -3804,7 +3430,6 @@ function extractCurlOutputPath(command: string): string | null {
   return raw.replace(/^"|"$/g, '');
 }
 
-/** 用下载目标文件名匹配 release asset,拿总字节数;匹配不到返回 null。 */
 function matchAssetSizeByFilename(
   assets: CuaDriverReleaseAsset[],
   filePath: string,
@@ -3815,11 +3440,6 @@ function matchAssetSizeByFilename(
 
 const INSTALL_PROGRESS_POLL_MS = 1_000;
 
-/**
- * 周期采样安装进程组里 curl 的下载进度并回调。返回 stop 函数。
- * 采样失败静默(进度条消失好过误报);曾观测到下载、后来 curl 消失且安装
- * 仍在进行时,上报 installing 阶段。
- */
 function startInstallProgressSampler(
   rootPid: number | undefined,
   onProgress: (progress: ComputerDriverUpdateProgress) => void,
@@ -3860,7 +3480,6 @@ function startInstallProgressSampler(
           onProgress({ phase: 'installing', downloadedBytes: null, totalBytes: null });
         }
       } catch {
-        /* 采样失败静默 */
       }
       schedule();
     });
@@ -3877,18 +3496,6 @@ function startInstallProgressSampler(
   };
 }
 
-/**
- * 执行 cua-driver 更新(复用官方安装脚本,装最新版覆盖旧版)。
- * in-flight 复用:更新过程托管在 main,设置面板关闭它照常跑完;面板重开
- * 后再调用本函数会 join 同一个安装 Promise,不会重复起安装进程。
- * 安装尝试结束后清掉更新检查缓存(报错时也可能已经替换了本地版本)。
- * onProgress 只在发起安装的那次调用被采纳(进度经 IPC 广播给所有窗口,
- * join 的调用方天然共享),结束时保证发一条 phase='done'。
- * opts.joinOnly:仅 join 既有安装,绝不起新安装——renderer 的 resume 路径
- * (checkUpdate 返回 updating=true 后重挂)用它防竞态:checkUpdate resolve
- * 到 updateDriver IPC 到达之间原安装恰好完成时,无 in-flight 会误起一次
- * 全新的未 pin 安装(review P2);join-only 命空时直接返回当前状态。
- */
 async function updateComputerDriver(
   onProgress?: (progress: ComputerDriverUpdateProgress) => void,
   opts?: { joinOnly?: boolean; fetchImpl?: typeof fetch },
@@ -3921,11 +3528,6 @@ function isComputerDriverBackgroundUpdateInstalling(): boolean {
   return driverUpdateInstallInFlight?.background === true;
 }
 
-/**
- * Manual and background updates share one in-flight install, so the settings
- * page can join either one and a second install never starts beside it.
- * `afterInstall` runs before the shared promise settles; it must not throw.
- */
 function startDriverUpdateInstall(
   resolveTarget: () => Promise<string | null>,
   onProgress?: (progress: ComputerDriverUpdateProgress) => void,
@@ -3940,7 +3542,6 @@ function startDriverUpdateInstall(
       logger.debug('could not deliver cua-driver update progress', { error: String(error) });
     }
   }) : undefined;
-  // preflight + install 立即收进同一个 Promise,避免并发点击各起一轮安装。
   const pending = (async () => {
     const targetVersion = await resolveTarget();
     if (!targetVersion) {
@@ -3959,8 +3560,6 @@ function startDriverUpdateInstall(
       }
       return afterInstall ? await afterInstall(result) : result;
     } finally {
-      // Failed installers can still replace the binary. The next check must
-      // read it again, including when the settings panel was closed meanwhile.
       cachedDriverUpdateCheck = null;
       cachedDriverReleaseAssets = [];
       driverUpdateCheckInFlight = null;
@@ -3975,23 +3574,15 @@ function startDriverUpdateInstall(
   return pending;
 }
 
-/**
- * Another app or agent (for example a second Cindy build sharing this driver)
- * holds an MCP connection. Replacing the driver would cut it off, so background
- * updates wait. Null when the process list cannot be read.
- */
 async function hasForeignCuaDriverClients(): Promise<boolean | null> {
   const snapshot = await readProcessSnapshotResult({ forceFresh: true });
   if (!snapshot.available) return null;
   for (const entry of snapshot.processes.values()) {
-    // Match the raw command: the parsed name of an app-bundle launch
-    // (…/CuaDriver.app/Contents/MacOS/cua-driver mcp) keeps its arguments.
     if (FOREIGN_DRIVER_MCP_COMMAND.test((entry.command ?? '').trim())) return true;
   }
   return false;
 }
 
-/** No task holds the driver, no install or grant runs, and onboarding is not waiting for a drag. */
 function isComputerDriverIdleForAutoUpdate(): boolean {
   return cuaMcpSessions.size === 0
     && cuaMcpSessionCleanups.size === 0
@@ -4012,18 +3603,10 @@ async function fetchAutoUpdateCuaDriverVersion(base: string, fetchImpl: typeof f
   return version;
 }
 
-/**
- * One background update attempt. It installs the mirror's released version only
- * while the driver is idle, and on macOS compares permissions with the state
- * before the update so a signing change that cleared them can be reported.
- * Development builds and a custom XDT_CUA_DRIVER_PATH are left to their owner.
- */
 async function autoUpdateComputerDriver(options: {
   onProgress?: (progress: ComputerDriverUpdateProgress) => void;
   fetchImpl?: typeof fetch;
-  /** Host-side work (maintenance lease, permission guide) that must not be interrupted. */
   isBusy?: () => boolean;
-  /** Versions the caller gave up on in this run, such as after repeated install failures. */
   shouldSkip?: (version: string) => boolean;
 } = {}): Promise<ComputerDriverAutoUpdateOutcome> {
   if (!mirrorBase || process.env.XDT_CUA_DRIVER_PATH?.trim()) return { kind: 'unavailable' };
@@ -4034,11 +3617,8 @@ async function autoUpdateComputerDriver(options: {
   try {
     currentVersion = extractDriverSemver(await readDriverVersion());
   } catch {
-    // Not installed: first installation stays an explicit user action.
   }
   if (!currentVersion) return { kind: 'unavailable' };
-  // Our own sessions are idle, so any driver MCP process belongs to someone else.
-  // Checked before any request: busy retries come every 15 minutes and stay local.
   if ((await hasForeignCuaDriverClients()) !== false) return { kind: 'busy' };
   const fetchImpl = options.fetchImpl ?? outboundFetch;
   let target: string;
@@ -4053,13 +3633,10 @@ async function autoUpdateComputerDriver(options: {
   }
   if (!asset) return { kind: 'check-failed', message: `no downloadable cua-driver ${target} asset` };
   const releaseAsset = asset;
-  // Only a loss caused by this update is reported; permissions missing before stay as they were.
   const before = process.platform === 'darwin'
     ? await getComputerDriverStatus({ passivePermissionProbeOnly: true }).catch(() => null)
     : null;
-  // Someone may have connected during the network checks and the status probe.
   if ((await hasForeignCuaDriverClients()) !== false) return { kind: 'busy' };
-  // Recheck in the same tick that claims the install slot; later sessions wait for it.
   if (!idle()) return { kind: 'busy' };
   const fromVersion = currentVersion;
   const outcome: { record?: ComputerDriverAutoUpdateRecord } = {};
@@ -4072,8 +3649,6 @@ async function autoUpdateComputerDriver(options: {
       },
       options.onProgress,
       async (result) => {
-        // The installer stops the daemon. Restart it only if it was running,
-        // then read permissions without opening any macOS prompt.
         const recheck = before?.installed === true && before.daemonRunning;
         const status = recheck
           ? await getComputerDriverStatus({
@@ -4086,8 +3661,6 @@ async function autoUpdateComputerDriver(options: {
           fromVersion,
           version: extractDriverSemver(result.status.version) ?? target,
           at: Date.now(),
-          // Only the restarted daemon's own answer counts. Without a daemon the
-          // probe cannot tell a lost grant from one it could not read.
           permissionsNeedAttention: recheck
             && before.permissionState?.status === 'granted'
             && status.daemonRunning
@@ -4115,21 +3688,8 @@ async function autoUpdateComputerDriver(options: {
   return { kind: 'updated', record };
 }
 
-// CuaDriver.app 图标 dataURL 缓存:安装位置与图标在一次运行内不变,取一次即可。
 let cachedDriverAppIconDataUrl: string | null | undefined;
 
-/**
- * 返回本机 CuaDriver.app 的真实图标(PNG dataURL)。授权引导弹窗用它当识别参照——
- * 用户要去系统设置的权限列表里找这个 App,给到和列表里一模一样的图标最直观。
- *
- * 实现刻意走**进程外**管线:plutil 读 Info.plist 拿 icns 文件名 → sips(macOS 自带)
- * 转成 64px PNG → 读文件转 dataURL。不用 Electron app.getFileIcon —— 该调用在
- * Chromium ThreadPool 工作线程执行原生取图,2026-07-03 在 macOS 26.5 上首次调用后
- * 主进程即 SIGTRAP 崩溃(DiagnosticReports Electron-*-161054.ips,崩溃线程正是
- * ThreadPoolForegroundWorker;符号缺失无法完全定罪,但它是当次改动唯一的新增
- * 进程内原生调用)。子进程方案再怎么失败也只是取不到图标,绝不可能带崩应用。
- * 非 macOS / 未装 app bundle / 任一步失败一律返回 null,调用方降级为通用图标。
- */
 async function getComputerDriverAppIcon(): Promise<string | null> {
   if (process.platform !== 'darwin') return null;
   if (cachedDriverAppIconDataUrl !== undefined) return cachedDriverAppIconDataUrl;
@@ -4154,8 +3714,6 @@ async function getComputerDriverAppIcon(): Promise<string | null> {
     const icnsPath = icnsCandidates.find((candidate) => existsSync(candidate));
     if (!icnsPath) return null;
     const outPng = path.join(app.getPath('temp'), `xdt-cua-driver-icon-${Date.now()}.png`);
-    // 128px:UI 里按 40px 显示,Retina @2x/@3x 下仍然清晰;圆角遮罩由 renderer CSS
-    // 负责(icns 原始画布是无圆角的方形,系统列表里的圆角是 macOS 显示时加的)。
     const sipsRes = await runProcess(
       '/usr/bin/sips',
       ['-s', 'format', 'png', '-z', '128', '128', icnsPath, '--out', outPng],
@@ -4176,16 +3734,10 @@ async function getComputerDriverAppIcon(): Promise<string | null> {
   return cachedDriverAppIconDataUrl;
 }
 
-/** 测试隔离用:清空图标缓存。 */
 function resetComputerDriverAppIconCacheForTests(): void {
   cachedDriverAppIconDataUrl = undefined;
 }
 
-/**
- * 用户在授权引导弹窗点「取消」时调用:收割在途的 `permissions grant` 子进程,
- * 让原生授权流程真正停下——否则它会继续等待/驱动系统弹窗直至 210s 超时,
- * 且 15s 复用窗口内下一次点击会复用这个已被放弃的流程(review P2)。幂等。
- */
 function cancelComputerDriverPermissionGrant(): void {
   stopPermissionGrantFlow('user cancelled permission guide');
 }
@@ -4205,10 +3757,6 @@ async function grantComputerDriverPermissions(
       };
     }
 
-    // The phase-one macOS guide owns the drag/enable interaction. While it is
-    // waiting for the real CuaDriver.app row, do not run upstream
-    // `permissions grant`: that command would recreate the row and replace the
-    // designed drag step with its own legacy onboarding.
     if (computerDriverPermissionProbePaused) {
       const status = knownStatus
         ?? await getComputerDriverStatus({ skipPermissionProbe: true });
@@ -4220,20 +3768,17 @@ async function grantComputerDriverPermissions(
       };
     }
 
-    // Legacy callers without the new guide retain upstream CuaDriver's grant.
     const grantFlow = startPermissionGrantFlow();
     await Promise.race([
       grantFlow.catch(() => null),
       sleep(PERMISSIONS_GRANT_SETTLE_WAIT_MS),
     ]);
-    // 授权流程本就伴随系统弹窗,这里必须拿第一手状态(同时刷新弹窗抑制缓存)。
     const status = await getComputerDriverStatus({
       forcePermissionProbe: true,
       bypassPermissionProbeCache: true,
     });
     const granted = status.permissionState?.status === 'granted';
     if (granted && permissionGrantInFlight) {
-      // 只收割本次调用发起/复用的那一代流程;若期间已被 stale 重启换代,新流程归新调用管。
       stopPermissionGrantFlow('permissions verified', { expectedFlow: grantFlow });
     }
     const res = lastPermissionGrantResult;
@@ -4248,7 +3793,6 @@ async function grantComputerDriverPermissions(
   }
 }
 
-/** Whether any CuaDriver install, update, or permission-grant operation is in flight. */
 function hasActiveComputerDriverOperations(): boolean {
   return (
     driverInstallInFlightCount > 0
@@ -4258,43 +3802,19 @@ function hasActiveComputerDriverOperations(): boolean {
   );
 }
 
-// Human input and other tasks invalidate observed targets after ownership ends.
-// Own sequential primitives retain their observations; overlapping reads do not.
 const inputObservations = new Map<string, {
   windows: Map<string, number | symbol>;
   requiresObservation: boolean;
   desktopCapture?: { id: string; startedAt: number };
 }>();
 
-/**
- * Foreground delivery shares the keyboard and mouse with whoever is at this
- * Mac. The 2026-10 audit found eight sessions where the Agent's foreground
- * input landed while the person was typing in Slack / Chrome / another Cindy;
- * the model only noticed from a later screenshot. Foreground admission must
- * use the unadjusted system idle clock: it cannot distinguish the person's
- * input from Agent HID events, including during dispatch and its delivery tail.
- * Unknown activity is not permission to take the keyboard or pointer.
- */
 const USER_INPUT_ACTIVE_WINDOW_MS = 3_000;
-/**
- * The tail after an Agent HID action returns in which the driver may still be
- * delivering its own events (2026-10-31 smoke run: a background click that had
- * returned 2.2 s earlier left the idle clock at 1 s). Input inside this tail is
- * indistinguishable from the Agent's and is attributed to it; the cost is that a
- * person's input within this long of an Agent action is not seen by one check.
- * This heuristic is for presence detection only, never foreground admission.
- */
 const AGENT_INPUT_ATTRIBUTION_SLACK_MS = 1_500;
 let lastAgentInputEndedAt = 0;
 let agentInputsInFlight = 0;
 let screenLockedByEvent: boolean | undefined;
 let powerMonitorHooked = false;
 
-/**
- * Tools that synthesize keyboard / pointer events and therefore move the system
- * idle clock. `set_value` (AX write), `launch_app`, recording and the like do not,
- * so they must not take the credit for a person's input that follows them.
- */
 const HID_SYNTHESIZING_TOOLS: ReadonlySet<string> = new Set([
   'click', 'double_click', 'right_click', 'drag', 'type_text', 'press_key', 'hotkey', 'scroll',
 ]);
@@ -4305,21 +3825,12 @@ function isRefusedDriverResult(result: unknown): boolean {
   return candidate.effect === 'refused' || candidate.ok === false;
 }
 
-/**
- * Called around every non-read driver dispatch. Only an input that may really
- * have produced HID events is attributed to the Agent: the tool must synthesize
- * events, and the call must have returned or failed with an unknown outcome
- * (partial typing). A refusal (background_unavailable, USER_INPUT_ACTIVE, stale
- * snapshot) sent nothing and leaves the person's activity record untouched.
- */
 async function trackAgentInputDispatch<T>(name: string, run: () => Promise<T>): Promise<T> {
   if (!HID_SYNTHESIZING_TOOLS.has(name)) return run();
   agentInputsInFlight += 1;
   let attributable = false;
   try {
     const result = await run();
-    // A driver refusal comes back as a normal result (`effect: "refused"`, e.g.
-    // background_unavailable) and sent nothing, so it must not take the credit either.
     attributable = !isRefusedDriverResult(result);
     return result;
   } catch (err) {
@@ -4346,22 +3857,14 @@ function hookPowerMonitor(): void {
     powerMonitor.on('lock-screen', onScreenLocked);
     powerMonitor.on('unlock-screen', onScreenUnlocked);
   } catch {
-    // powerMonitor is unavailable before app ready in some test harnesses; the
-    // idle-state probe below still answers.
   }
 }
 
-/**
- * Lock state read from the console session at startup, before any lock/unlock event:
- * Electron's idle-state probe never reports 'locked' on macOS, so a Cindy started on a
- * locked screen would otherwise believe it is unlocked. A later event always wins.
- */
 function seedDesktopScreenLocked(locked: boolean): void {
   hookPowerMonitor();
   if (screenLockedByEvent === undefined) screenLockedByEvent = locked;
 }
 
-/** True when the screen is locked, from events (or the startup seed), else the idle-state probe. */
 function isDesktopScreenLocked(): boolean {
   hookPowerMonitor();
   if (screenLockedByEvent !== undefined) return screenLockedByEvent;
@@ -4372,10 +3875,6 @@ function isDesktopScreenLocked(): boolean {
   }
 }
 
-/**
- * Milliseconds since the last system HID input not explained by the Agent's own dispatch, or null when unknown.
- * Also tells the away guard whether its owner is still at this Mac.
- */
 function msSinceForeignDesktopInput(now = Date.now()): number | null {
   let idleSeconds: number;
   try {
@@ -4384,26 +3883,17 @@ function msSinceForeignDesktopInput(now = Date.now()): number | null {
     return null;
   }
   if (!Number.isFinite(idleSeconds) || idleSeconds < 0) return null;
-  // Another Agent input is still being delivered: its events are ours.
   if (agentInputsInFlight > 0) return Number.POSITIVE_INFINITY;
-  // The idle clock is floored to whole seconds: the last input happened at or before
-  // this instant, and at most a second earlier. Only when even the latest possible
-  // moment lies within the Agent's delivery tail is the whole range the Agent's.
   const latestInputAt = now - idleSeconds * 1000;
   if (latestInputAt <= lastAgentInputEndedAt + AGENT_INPUT_ATTRIBUTION_SLACK_MS) return Number.POSITIVE_INFINITY;
   return idleSeconds * 1000;
 }
 
 let physicalInputShielded: () => boolean = () => false;
-/**
- * The away cover swallows all physical input and locks on a deliberate press, so
- * device noise under it (a drifting mouse) is not a person using this computer.
- */
 function setPhysicalInputShielded(isShielded: () => boolean): void {
   physicalInputShielded = isShielded;
 }
 
-/** Refuse foreground delivery while a person is using this computer. */
 function assertNoRecentUserInput(name: ComputerMcpToolName, args: Record<string, unknown>): void {
   if (
     getComputerTool(name)?.readOnly === true
@@ -4428,15 +3918,10 @@ function assertNoRecentUserInput(name: ComputerMcpToolName, args: Record<string,
   );
 }
 
-/** A quiet user is not proof that an earlier desktop picture is still current. */
 function hasNoInputSinceDesktopCapture(startedAt: number): boolean {
   try {
     const idleSeconds = powerMonitor.getSystemIdleTime();
     const now = Date.now();
-    // Unlike the busy guard, do not attribute HID events to our previous action:
-    // even its late events can invalidate a picture taken in the meantime.
-    // Subtracting floored idle seconds gives the latest possible input instant.
-    // When it overlaps capture, require another observation, not a grace period.
     return Number.isFinite(idleSeconds) && idleSeconds >= 0 && now >= startedAt
       && now - idleSeconds * 1000 < startedAt;
   } catch {
@@ -4471,8 +3956,6 @@ async function callComputerDriverTool(
     if (explicitObservation) {
       if (observations) observations.requiresObservation = true;
       if (desktop && observations) observations.desktopCapture = undefined;
-      // Revoke old permission and prevent an older concurrent read from
-      // restoring it after this read fails or is cancelled.
       observations?.windows.set(window, observation);
       if (!desktop) observations?.windows.set(app, observation);
     }
@@ -4490,14 +3973,10 @@ async function callComputerDriverTool(
           startedAt: observationStartedAt,
         };
       }
-      // App-scoped actions may omit window_id; a successful observation of
-      // that app also refreshes its focus, without refreshing other windows.
       if (!desktop && observations?.windows.get(app) === observation) observations.windows.set(app, revision);
     }
     return result;
   }
-  // Preparation can be slow and does not inject input. Reserve ownership only
-  // around the logical input, and recheck this observation after queue admission.
   const assertCurrent = () => {
     if (desktopInputRevision() !== revision) {
       throw new ComputerDriverError('Remote desktop input arrived. Agent yielded before further input; previous input may have completed. Get fresh window state before continuing.', 'DESKTOP_INPUT_YIELDED');
@@ -4553,8 +4032,6 @@ async function callComputerDriverToolImpl(
   };
   const rawArgs = args ?? {};
   const { session_goal: sessionGoal, ...operationArgs } = rawArgs;
-  // Claim synchronously before shared startup, so concurrent first calls cannot
-  // rename an in-flight cursor. Even callers without a goal lock their old name.
   if (!cuaDriverSessionNames.has(sessionId)) {
     const goal = typeof sessionGoal === 'string'
       ? Array.from(sessionGoal.replace(/[\p{Cc}\p{Cf}]/gu, ' ').replace(/\s+/gu, ' ').trim()).slice(0, 40).join('')
@@ -4599,13 +4076,9 @@ async function callComputerDriverToolImpl(
           observation.requiresObservation = true;
           observation.windows.clear();
         }
-        // Only HID-synthesizing input moves the system idle clock; neither a read nor
-        // an AX write may mask a person's input.
         try {
           return await trackAgentInputDispatch(name, invoke);
         } finally {
-          // CUA 0.47.6 can retain earlier captures. Any input (including own
-          // window input) may change the desktop; require a new picture next.
           const observation = inputObservations.get(sessionId);
           if (observation) observation.desktopCapture = undefined;
         }
@@ -4714,7 +4187,6 @@ async function cleanupComputerDriverSessionEntry(sessionId: string, entry: CuaMc
   try {
     await entry.ready;
   } catch {
-    // Startup failed; close below is still best-effort.
   }
   try {
     await callCuaMcpTool(
@@ -4818,7 +4290,6 @@ function getComputerMcpDeps(options: ComputerMcpDepsOptions = {}): ComputerMcpDe
         if (!plugin || context?.sessionId !== undefined || caller.pluginId !== plugin.caller.pluginId ||
             caller.dataOwnerId !== plugin.caller.dataOwnerId || caller.ownerGeneration !== plugin.caller.ownerGeneration)
           throw new Error('PERMISSION_DENIED');
-        // Only the native driver's connection key: no Cindy task is created or looked up.
         context = { ...context, sessionId: pluginDriverScope(caller), assertCurrent: plugin.assertCurrent };
       }
       if (options.isComputerUseEnabled && !options.isComputerUseEnabled(context)) {

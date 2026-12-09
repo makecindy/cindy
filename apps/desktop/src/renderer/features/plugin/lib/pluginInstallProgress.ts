@@ -1,19 +1,3 @@
-/**
- * Window-level progress of market installs and updates this window started, keyed by market
- * pluginId (GitHub Release updates use their own `github:<instanceId>` key).
- *
- * Display only. Whoever runs one (the Plugin page's market flow and update button, or the
- * "update all" batch, which keeps running after the page unmounts) brackets it with begin / end
- * and marks success or failure; Main's `plugin-market:install-progress` pushes fill in the steps
- * between. Outcomes, toasts and the busy lease stay with the runner. Pushes for installs nobody
- * began here (Computer Use setup, in-place installs) are ignored.
- *
- * Every entry belongs to the data owner that started it. After an account, mode or owner
- * generation change its entries are hidden and dropped, and Main's pushes carry the owner stamp
- * of the install that sent them, so a late push from the previous owner never reaches the new one.
- * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
- */
-
 import { useSyncExternalStore } from 'react';
 
 import {
@@ -28,15 +12,12 @@ import {
 } from '../../../../shared/downloadProgress';
 import type { PluginMarketInstallProgress } from '../../../../shared/pluginMarket';
 
-/** A first install says "Installed" when done; an update or replacement says "Updated". */
 export type PluginInstallIntent = 'install' | 'update';
 
 export interface PluginInstallProgressState {
   intent: PluginInstallIntent;
   download: DownloadProgress;
-  /** The downloaded package is waiting for the user to confirm its permissions. */
   awaitingConsent: boolean;
-  /** Why it failed, already translated; the same words the failure toast showed. */
   failure?: string;
 }
 
@@ -44,7 +25,6 @@ interface Entry extends PluginInstallProgressState {
   owner: DataOwnerGeneration;
 }
 
-/** How long "Installed" / "Updated" stays in place before the surface returns to normal. */
 export const PLUGIN_INSTALL_DONE_HOLD_MS = 900;
 
 let entries: ReadonlyMap<string, Entry> = new Map();
@@ -64,7 +44,6 @@ function cancelDoneHold(pluginId: string): void {
 
 function commit(next: Map<string, Entry>): void {
   entries = next;
-  // Listen only while an install or update is on screen.
   if (entries.size === 0) {
     stopListening?.();
     stopListening = null;
@@ -79,7 +58,6 @@ function write(pluginId: string, next: Entry | null): void {
   commit(copy);
 }
 
-/** The entry for this plugin if it still belongs to the current owner; a stale one is dropped. */
 function currentEntry(pluginId: string): Entry | undefined {
   const entry = entries.get(pluginId);
   if (entry && !isCurrent(entry)) {
@@ -93,7 +71,6 @@ function currentEntry(pluginId: string): Entry | undefined {
 function applyStep(pluginId: string, download: DownloadProgress, awaitingConsent: boolean): void {
   const current = currentEntry(pluginId);
   if (!current) return;
-  // Declining the permission confirmation is not an outcome to show.
   if (download.phase === 'cancelled') {
     write(pluginId, null);
     return;
@@ -104,7 +81,6 @@ function applyStep(pluginId: string, download: DownloadProgress, awaitingConsent
     intent: current.intent,
     download,
     awaitingConsent,
-    // Main's failure push carries no words; keep the reason the runner may already have given.
     ...(failed && current.failure ? { failure: current.failure } : {}),
   });
 }
@@ -114,19 +90,11 @@ function onPush(event: PluginMarketInstallProgress, ownerStamp?: unknown): void 
   applyStep(event.pluginId, event.download, event.awaitingConsent === true);
 }
 
-/**
- * Steps for an update whose download reports on its own channel (GitHub Release updates, keyed
- * by the runner's progress key). Like Main's market pushes, it only fills an entry already begun.
- */
 export function reportPluginInstallProgress(pluginId: string, download: DownloadProgress): void {
   if (doneHolds.has(pluginId)) return;
   applyStep(pluginId, download, false);
 }
 
-/**
- * Drop entries left by a previous account, mode or owner generation. The Plugin page calls this
- * when the owner changes, so rings it still shows disappear at once.
- */
 export function dropStalePluginInstallProgress(): void {
   const next = new Map(entries);
   for (const [pluginId, entry] of entries) {
@@ -137,7 +105,6 @@ export function dropStalePluginInstallProgress(): void {
   if (next.size !== entries.size) commit(next);
 }
 
-/** Call when the user (or the batch) starts installing or updating, before any request is made. */
 export function beginPluginInstallProgress(
   pluginId: string,
   intent: PluginInstallIntent = 'update',
@@ -153,7 +120,6 @@ export function beginPluginInstallProgress(
   });
 }
 
-/** It failed: keep the ring and the reason where it stopped until the next attempt. */
 export function failPluginInstallProgress(pluginId: string, failure?: string): void {
   const current = currentEntry(pluginId);
   if (!current) return;
@@ -166,10 +132,6 @@ export function failPluginInstallProgress(pluginId: string, failure?: string): v
   });
 }
 
-/**
- * It landed: show "Installed" / "Updated" briefly, then return to normal. The runner says so
- * itself rather than relying on Main's last push arriving before the install result.
- */
 export function succeedPluginInstallProgress(pluginId: string): void {
   const current = currentEntry(pluginId);
   if (!current) return;
@@ -196,17 +158,12 @@ export function succeedPluginInstallProgress(pluginId: string): void {
   );
 }
 
-/**
- * Call once the install settled, whatever the outcome. Success and failure were already marked;
- * anything else (declined, superseded by an account switch) is dropped.
- */
 export function endPluginInstallProgress(pluginId: string): void {
   const phase = currentEntry(pluginId)?.download.phase;
   if (phase === undefined || phase === 'failed' || doneHolds.has(pluginId)) return;
   write(pluginId, null);
 }
 
-/** Drop failures the user has already been told about, e.g. when leaving the Plugin page. */
 export function clearFailedPluginInstallProgress(): void {
   const next = new Map(entries);
   for (const [pluginId, entry] of entries) {
@@ -231,7 +188,6 @@ export function usePluginInstallProgress(
 
 let visible: { from: ReadonlyMap<string, Entry>; owner: DataOwnerGeneration; map: ReadonlyMap<string, PluginInstallProgressState> } | null = null;
 
-/** Every running or failed install of the current owner, for surfaces that list several plugins. */
 export function usePluginInstallProgressMap(): ReadonlyMap<string, PluginInstallProgressState> {
   return useSyncExternalStore(subscribe, () => {
     const owner = getDataOwnerGeneration();

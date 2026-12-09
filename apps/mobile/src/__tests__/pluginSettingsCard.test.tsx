@@ -5,14 +5,6 @@ import { afterEach, expect, it, vi } from "vitest";
 import { PluginSettingsCard } from "../plugins/PluginSettingsCard";
 import { openPluginSettingsClient } from "../plugins/pluginSettingsClient";
 
-/* 测试价值
- * 生产入口与结果：PluginSettingsCard，浏览器授权覆盖/后台期间保留lease，返回后重建原资源且不重放保存。
- * 规则依据：plugin-mobile-implementation 配置与授权；原生预览资源后台停止的既有生命周期。
- * 覆盖缺口：client/资源测试不执行React effect，无法发现AppState造成授权中途销毁或回前台重复提交。
- * 最小输入：一个挂起的授权请求、background→active、一次真实结果；资源/Host均为内存假对象。
- * tier：unit；不启动原生应用、不读用户数据、不验证真实OAuth。
- * 实测耗时：单文件墙钟 1.71s。
- */
 const state = vi.hoisted(() => ({
   windowHeight: 800,
   cardStyle: undefined as any,
@@ -168,7 +160,6 @@ it.each([false, true])(
       root.render(createElement(PluginSettingsCard, props)),
     );
     expect(state.clients).toHaveLength(1);
-    // A poll can finish after the browser covers the page; Host notices are consumed on read.
     let finishPoll!: (value: unknown) => void;
     state.clients[0].send.mockImplementationOnce(
       () =>
@@ -233,7 +224,6 @@ it.each([false, true])(
   },
 );
 
-// A failed opening and an unacknowledged write previously became the same notice.
 it.each(["load", "read", "unknown", "readBridge"] as const)(
   "reports %s in the actual card callback without replaying a request",
   async (context) => {
@@ -305,8 +295,6 @@ it.each(["load", "read", "unknown", "readBridge"] as const)(
   },
 );
 
-// 用户要求配置卡片有内边距和高度上限；现有授权用例未覆盖页面高度消息。
-// unit：同一生产组件依次接收短/长页面高度，再改变窗口尺寸，检查滚动及原会话保留。
 it("bounds original settings content and resizes without replacing its document or lease", async () => {
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
   const props = {
@@ -410,8 +398,6 @@ it("routes external anchors and new windows once, keeps package navigation local
   expect(onOpenLink).toHaveBeenCalledTimes(1);
 });
 
-// Regression: downloading the package is not a rendered WebView. Unit callback sequence
-// covers the reported spinner-free blank interval, navigation, failure and stale pages.
 it("keeps loading through resource preparation until WebView loads, including reload and failure", async () => {
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
   const onLoading = vi.fn(),
@@ -453,8 +439,6 @@ it("keeps loading through resource preparation until WebView loads, including re
   expect(onLoading).toHaveBeenLastCalledWith(true);
 });
 
-// Each HTML document restarts its bridge request IDs. A late response must not
-// resolve the new document's request with the same ID, or report its old error.
 it.each([false, true])(
   "discards pending replies after in-package navigation (failed=%s)",
   async (failed) => {
@@ -526,8 +510,6 @@ it.each([false, true])(
   },
 );
 
-// Production document lifecycle: late polls retain consumed Host notices but cannot
-// deliver A's broadcasts or prompts to B; pending native answers belong to A too.
 it.each(["poll", "prompt"])("isolates a pending %s across package navigation", async (pending) => {
   vi.useFakeTimers();
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -552,7 +534,6 @@ it.each(["poll", "prompt"])("isolates a pending %s across package navigation", a
   expect(onNotice).toHaveBeenCalledWith("Saved on Host");
   expect(onConfirm).toHaveBeenCalledTimes(pending === "poll" ? 0 : 1);
   expect(state.clients[0].send.mock.calls.some(([command]: any[]) => command.kind === "confirm")).toBe(false);
-  // Host repeats unanswered prompts: they must not reappear on B's next poll.
   state.clients[0].send.mockResolvedValueOnce({ ...old, events: [], notifications: [] });
   await act(async () => vi.advanceTimersByTimeAsync(800));
   expect(onConfirm).toHaveBeenCalledTimes(pending === "poll" ? 0 : 1);
@@ -585,9 +566,6 @@ it("releases old subscriptions before the new document subscribes, including an 
   ]);
 });
 
-// #6680 unseen-confirm gap: activate the new Host document before reads/posts,
-// without serializing a confirmation-dependent fetch ahead of its cancellation.
-// Production component; memory transport, fake clock; tier: unit.
 it("activates the Host document before commands and does not deadlock navigation behind a pending fetch", async () => {
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
   const root = createRoot(document.createElement("div"));

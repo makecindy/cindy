@@ -15,7 +15,6 @@ export type EnsureBotChannelLaneResult =
   | { ok: true; sessionId: string; created: boolean }
   | { ok: false; errorCode: 'BOT_UNAVAILABLE' | 'NO_MODEL'; message: string };
 
-/** Read-only lookup of an active IM channel lane (`role = 'channel'`). */
 export async function findBotChannelLaneSession(botId: string, routeKey: string): Promise<string | null> {
   return findBotOwnedLaneSession(botId, routeKey, 'channel');
 }
@@ -50,12 +49,6 @@ export function createBotChannelLanes(ports: {
   syncLane(id: string): Promise<void>; syncLinked(id: string): Promise<void>;
   onDeletedArchive(id: string): void; created(id: string): void;
 }) {
-  /**
-   * The owner can archive these lanes from the task list. Like an archived automation
-   * target, the next trigger resumes the same Session (and its context) instead of
-   * starting another one. Only a lane deleted meanwhile falls through to a new Session;
-   * any other failure propagates so the caller retries rather than losing the context.
-   */
   async function resumeArchivedBotOwnedLaneSession(
     botId: string,
     routeKey: string,
@@ -73,13 +66,6 @@ export function createBotChannelLanes(ports: {
     return archived;
   }
 
-  /**
-   * The Bot's hidden lane for one personal-IM group / topic (or an admitted guest
-   * DM) once the whole connection is handed to the Bot. Same Profile, Home
-   * workspace, model chain and permission profile as the canonical Chat; never a
-   * second canonical Session. Channel work retains its ordinary task-list entry. Route keys:
-   * `im:<channel>:<botContextId>:g:<chatId>[:t:<threadId>]` / `…:dm:<userId>`.
-   */
   async function ensureBotChannelLaneSession(input: {
     botId: string;
     routeKey: string;

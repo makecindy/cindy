@@ -163,7 +163,6 @@ describe('local sources use the existing secret draft lifecycle', () => {
     const item = register();
     const view = previewProviderImport(item.importId, owner, []);
     beginProviderImportConfirm(item.importId, owner, []);
-    // Cancellation cannot erase an in-flight write.
     cancelProviderImport(item.importId);
     finishProviderImportConfirm(item.importId, true);
     await expect(checkLocalProviderImportSource(item.importId, owner)).resolves.toBe(

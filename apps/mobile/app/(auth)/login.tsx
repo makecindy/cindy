@@ -98,13 +98,6 @@ import {
 } from '@/session/remoteSessionStore';
 import { fontWeight, iconSize, iconStroke, lineHeight, loginPalettes, loginSizes, radius, spacing, typeScale } from '@/theme/tokens';
 
-/**
- * Auth-server login presentation(PR4a 全登录态皮肤化,implementation-plan Step 5 WHAT3)。
- * Credentials and tickets remain in AuthContext——本次仅换渲染层:
- * 状态机分支 / dispatchLoginAction 调用 / testID / 双端差异措辞全部 verbatim 保留;
- * 布局改为 MobileLoginHandoffStage(背景+品牌)+ 750 stage 坐标的 Log_in 组
- * (x=35,loginY,680×560,figma §5.1 移动帧;键盘位移归 PR4b)。
- */
 export interface LoginScreenProps {
   additionalAccount?: boolean;
   closeOnQrCancel?: boolean;
@@ -113,7 +106,6 @@ export interface LoginScreenProps {
 
 const NO_SOCIAL_PROVIDERS: readonly SocialProvider[] = [];
 
-/** 注册前确认里的三方名称:品牌名原样,微信按语言;未知渠道显示原值。 */
 function socialProviderName(channel: string): string {
   if (channel === 'apple') return 'Apple';
   if (channel === 'google') return 'Google';
@@ -126,8 +118,6 @@ export function LoginScreen({
   closeOnQrCancel = false,
   onClose,
 }: LoginScreenProps = {}) {
-  // 订阅语言变化:本屏文案走 loginText()(非响应式),useTranslation 保证
-  // 手动语言 override 恢复/切换时本屏跟着重渲(P2-a:不依赖 auth 重渲兜底)。
   const { t } = useTranslation();
   const auth = useAuth();
   const router = useRouter();
@@ -143,8 +133,6 @@ export function LoginScreen({
   const loginWindow = useAdaptiveWindow();
   const systemBack = useSystemNavigationBack() && !additionalAccount;
   const insets = useSafeAreaInsets();
-  // 舞台有效主题(首启亮色门可强制 light,与系统主题可能不一致):状态栏样式
-  // 必须跟舞台而不是系统,经 screen option 走 VC-based 通道(见 _layout 注释)。
   const { colors, mode: systemTheme } = useTheme();
   const firstLaunchGate = useLoginFirstLaunchLight();
   const stageTheme =
@@ -152,14 +140,11 @@ export function LoginScreen({
     systemTheme;
   const handoff = useLoginHandoffOptional();
   const handoffDispatch = handoff?.dispatch;
-  // readiness 锚之一(v6.3):登录面板已挂载(防面板未挂载先播 panel 步)
   useEffect(() => {
     handoffDispatch?.({ type: 'panel-mounted' });
   }, [handoffDispatch]);
   const handoffPhase: LoginHandoffPhase = handoff?.state.phase ?? 'done';
   const initializedLoginRef = useRef(false);
-  // identifier 形态 = 构建区域确定性推导(用户拍板 2026-07-21:手机/邮箱分区互斥,
-  // 双 tab 切换移除);providers 仅兜底区域首选方式未下发的场景。
   const identifierKind: VerificationKind = useMemo(
     () =>
       auth.loginState?.step === 'identifier'
@@ -170,13 +155,8 @@ export function LoginScreen({
     [auth.loginState],
   );
   const [identifier, setIdentifier] = useState('');
-  // identifier 本地格式校验错误(设计稿 347:1727:非法邮箱/手机号 → 输入框红边 +
-  // 底部红字「请输入正确邮箱」/「请输入正确手机号」)。提交前本地拦截、不 dispatch
-  // (规则 9;与桌面 LoginPage 同源语义),与 server authError 互斥展示(本地优先),
-  // 输入变更即清除。null = 无本地格式错误。
   const [identifierFormatError, setIdentifierFormatError] =
     useState<VerificationKind | null>(null);
-  // 企业 SSO 入口子视图:在 identifier 步骤内输入组织标识(本地展示态)
   const [ssoOrgMode, setSsoOrgMode] = useState(false);
   const [ssoOrg, setSsoOrg] = useState('');
   const [ssoOrgHistory, setSsoOrgHistory] = useState(() =>
@@ -189,13 +169,6 @@ export function LoginScreen({
     auth.loginState?.step === 'realm-confirmation'
       ? auth.loginState
       : null;
-  /* ── 协议同意链路(consent PR,与桌面 LoginPage 同源语义):radio 状态 +
-     未勾选拦截弹窗 + 同意后续接。过门点(产品拍板 2026-07-24 二次):手机号提交、
-     邮箱提交(discover 前)、method-choice 个人行发码、社交圆钮(Apple/Google/
-     未来微信)——个人登录一律先同意再发起,含仅触发方式查询的 email discover
-     (拍板压过审查侧「无副作用可放行」建议)。豁免仅限显式企业 SSO 入口。
-     手机端无游客登录(远程连接客户端必须有账号,产品拍板 2026-07-24)。
-     pending 动作只存本组件(不进 AuthContext 状态机;仓规 9)。 ── */
   const [consentAccepted, setConsentAccepted] = useState(false);
   const [manualConsentDialogOpen, setConsentDialogOpen] = useState(false);
   const pendingQrLogin = usePendingQrLoginIntent();
@@ -206,20 +179,12 @@ export function LoginScreen({
     ? pendingQrLogin.id
     : undefined;
   const consentDialogOpen = manualConsentDialogOpen || qrConsentId !== undefined;
-  // pending 带开门时刻快照(stamp),同意时复验防陈旧续接(codex 审查 P1;consentGate 单测覆盖)
   const pendingConsentAction = useRef<{
     action: () => void;
     stamp: ConsentStamp;
   } | null>(null);
-  /* 把「用户明示同意《隐私政策》」这个事实落到本机。它是 TapDB 采集的前置条件
-     (见 src/analytics/analyticsConsentStore.ts):没有这条记录,统计 SDK 根本不会
-     初始化。写在**放行时刻**而不是勾 radio 时刻——勾了又取消不算同意,同意并继续
-     使用才算。幂等,失败不阻断登录(闸保持关闭)。 */
   const persistPrivacyConsent = () => {
     void acceptPrivacyConsent()
-      // 同意即可开始统计,不必等到登录成功——「未登录用户的启动与留存」本来就是
-      // 这份埋点要回答的问题。冷启动那次 initMobileTapdb 当时被同意闸挡住了,
-      // 这里补一次。
       .then(() => initMobileTapdb())
       .catch(() => undefined);
   };
@@ -230,8 +195,6 @@ export function LoginScreen({
       action();
       return;
     }
-    // 弹窗非原生 Modal、不参与键盘避让:从输入框 onSubmitEditing 进来时先收键盘,
-    // 否则小屏上「同意」钮会被键盘盖住(codex 审查 P1)
     Keyboard.dismiss();
     pendingConsentAction.current = {
       action,
@@ -244,15 +207,12 @@ export function LoginScreen({
     setConsentDialogOpen(true);
   };
   const agreeConsent = () => {
-    // 同意 = 自动勾选 radio + 续接用户刚才点的那条登录链路(产品拍板)
     setConsentAccepted(true);
     setConsentDialogOpen(false);
-    // 点了弹窗上的「同意」即为明示同意,与下面 pending 是否还能续接无关。
     persistPrivacyConsent();
     const pending = pendingConsentAction.current;
     pendingConsentAction.current = null;
     if (!pending) return;
-    // 复验:弹窗期间认证状态被异步推进(深链回调/另一路完成/步骤切换)则丢弃动作
     const current = makeConsentStamp(
       auth.loginState?.step,
       auth.isBusy,
@@ -261,7 +221,6 @@ export function LoginScreen({
     if (canResumePendingConsent(pending.stamp, current)) pending.action();
   };
   const dismissConsent = () => {
-    // 不同意 = 退回登录页,radio 保持未勾选
     pendingConsentAction.current = null;
     setConsentDialogOpen(false);
   };
@@ -275,8 +234,6 @@ export function LoginScreen({
   const dismissQrConsent = () => {
     if (qrConsentId !== undefined) takePendingQrLoginIntent(qrConsentId);
   };
-  // 弹窗打开期间登录上下文漂移(认证完成/步骤切换)→ 自动收窗弃 pending,
-  // 避免用户对着一个已失效来源视图的弹窗做决定
   useEffect(() => {
     if (!manualConsentDialogOpen) return;
     const pending = pendingConsentAction.current;
@@ -300,7 +257,6 @@ export function LoginScreen({
     auth.loginState?.step,
   ]);
   const openLegalLink = (kind: 'terms' | 'privacy') => {
-    // 系统默认浏览器打开(settings.tsx 同款 Linking 模式);URL 按构建区域分流
     void Linking.openURL(
       kind === 'terms' ? LEGAL_LINKS.termsOfService : LEGAL_LINKS.privacyPolicy,
     ).catch(() => undefined);
@@ -309,8 +265,6 @@ export function LoginScreen({
   const [ssoVerificationCode, setSsoVerificationCode] = useState('');
   const [bindingContact, setBindingContact] = useState('');
   const [bindingCode, setBindingCode] = useState('');
-  // 60s 重发倒计时(Step 3a 契约):绝对 deadline,进入 verification-code 步骤
-  // (= request-code 成功返回)起算;重发成功重置、失败保持;离开步骤清空。
   const [resendDeadline, setResendDeadline] = useState<number | null>(null);
   const [accountDeletionStatus, setAccountDeletionStatus] =
     useState<AccountDeletionStatus | null>(null);
@@ -377,8 +331,6 @@ export function LoginScreen({
     setIdentifierFormatError(null);
   }, [auth.loginState]);
 
-  // 倒计时起算/清理:进入 verification-code(request-code 成功)即重置 deadline;
-  // 离开该步骤置 null(unmount 时组件内部 interval 一并清理)。
   const verificationIdentity =
     auth.loginState?.step === 'verification-code'
       ? `${auth.loginState.kind}:${auth.loginState.identifier}`
@@ -433,8 +385,6 @@ export function LoginScreen({
           cause instanceof AuthApiError &&
           cause.code === 'INVALID_RESPONSE'
         ) {
-          // 契约漂移不是可重试网络错误：停止本次页面轮询，但保留 receipt，避免
-          // 丢失唯一查询能力；下次挂载仍可在服务端恢复后重试。
           stopPolling();
           if (!cancelled) setAccountDeletionStatus(null);
         }
@@ -462,8 +412,6 @@ export function LoginScreen({
   };
   const cancelQr = closeOnQrCancel && onClose ? onClose : reset;
 
-  // 返回按钮改为面板内左上角(figma §4.6 @(20,20)):首屏(identifier)无返回;
-  // SSO 组织标识 子视图退回首屏输入;其余步骤(选方式/验证码/选身份/绑定)整体重置。
   const step = auth.loginState?.step;
   const backAction =
     step === 'identifier'
@@ -509,11 +457,7 @@ export function LoginScreen({
     const socialProviders = providers.social.filter((provider) =>
       socialProviderModes.has(provider),
     );
-    // Apple 保持官方 Logo-only 样式:iOS 走原生凭据,Global Android
-    // 走系统浏览器 PKCE;其余(Google/微信/SSO)保留原有圆钮。
     const nonAppleProviders = socialProviders.filter(
-      // type guard 收窄为 Google/微信(SSO 由行内末位单独渲染),与 LoginSocialGlyph
-      // 收窄后的 provider 类型对齐;Apple 走圆钮行第一颗(AppleLogoGlyph,variant='apple')。
       (provider): provider is Exclude<SocialProvider, 'apple'> =>
         provider !== 'apple',
     );
@@ -522,8 +466,6 @@ export function LoginScreen({
         const value = ssoOrg.trim();
         if (!value) return;
         setSsoOrgHistoryOpen(false);
-        // 先静默发现组织区域；只有跨出安装包区域时 AuthContext 才进入
-        // realm-confirmation，并由页面底部弹窗在继续 SSO 前确认。
         void auth
           .dispatchLoginAction({
             type: 'discover-sso-org',
@@ -619,22 +561,16 @@ export function LoginScreen({
       if (identifierKind === 'email') {
         const value = identifier.trim();
         if (!value) return;
-        // 非法邮箱格式本地拦截 → 红边 + 红字「请输入正确邮箱」(设计稿 347:1727),
-        // 不 dispatch discover(与桌面 LoginPage 同源)。
         if (!isValidEmail(value)) {
           auth.clearAuthError();
           setIdentifierFormatError('email');
           return;
         }
         setIdentifierFormatError(null);
-        // 邮箱提交先过协议门(产品拍板 2026-07-24 二次:手机号/邮箱提交一律先弹
-        // 协议弹窗,压过审查侧「discover 纯查询可放行」建议;显式 SSO 入口仍豁免)
         requireConsent(() =>
           void auth.dispatchLoginAction({ type: 'discover', email: value }),
         );
       } else {
-        // 手机号登录只支持中国大陆号码:UI 固定 +86,输入框只存本地号,提交时拼回完整号码。
-        // 号段不合法本地拦截并提示「请输入正确手机号」(设计稿同款红边+红字)。
         if (!isCompleteCnPhone(identifier)) {
           auth.clearAuthError();
           setIdentifierFormatError('phone');
@@ -650,7 +586,6 @@ export function LoginScreen({
         );
       }
     };
-    // 本地格式错误优先展示(设计稿「请输入正确邮箱/手机号」),否则回退 server 错误文案。
     const formatErrorText = identifierFormatError
       ? loginText(identifierFormatError === 'email' ? 'invalidEmail' : 'invalidPhone')
       : null;
@@ -718,10 +653,6 @@ export function LoginScreen({
           {accountRecoveryNode}
           {identifierErrorNode}
         </LoginPanel>
-        {/* Apple 入口为圆钮行第一颗:iOS 走原生 Sign in with Apple,
-            Global Android 复用系统浏览器 PKCE。圆钮底色用 ADR 官方 Black/White 配色(appleCircleBg)、
-            logo 用官方 Logo-only artwork(AppleLogoGlyph,path 逐字节原样未改)、无描边。
-            HIG 允许 logo-only 自定义按钮(圆形),artwork 来自 Apple Design Resources。 */}
         <LoginSocialRow
           count={
             (socialProviders.includes('apple') ? 1 : 0) +
@@ -736,9 +667,7 @@ export function LoginScreen({
               busy={auth.isBusy}
               variant="apple"
               onPress={() => {
-                // SC-SOC-7: in-flight 期间 no-op(行为层 guard,无 disabled 视觉回填)。
                 if (disabled) return;
-                // Apple 属个人登录链路,过协议门(未勾选先弹协议弹窗,同意后续接当前平台路径)
                 requireConsent(() => {
                   const mode = socialProviderModes.get('apple');
                   if (mode === 'browser') {
@@ -766,10 +695,7 @@ export function LoginScreen({
               label={socialLabel(provider)}
               busy={auth.isBusy}
               onPress={() => {
-                // SC-SOC-7: in-flight(disabled)期间 no-op 防重复发起;行为层 guard,
-                // 零视觉变化(圆钮已无 disabled 态 per §10 拍板,不回填 disabled 视觉)。
                 if (disabled) return;
-                // Google/微信属个人登录链路,过协议门;同意后续接本次 native-social
                 requireConsent(() =>
                   void auth.dispatchLoginAction({
                     type: 'native-social',
@@ -777,19 +703,15 @@ export function LoginScreen({
                   }),
                 );
               }}
-              // 对象展开保持 testID: 键形态(mobileAuthServerLogin 守护测试锚定该字面)
               {...{ testID: `login.${provider}Button` }}
             >
               <LoginSocialGlyph provider={provider} />
             </LoginSocialButton>
           ))}
-          {/* 企业 SSO 入口:输入组织标识 发起单点登录(国内版隐藏邮箱后企业用户的登录路径)。
-              企业 SSO 豁免协议门(产品拍板),不过 requireConsent。 */}
           <LoginSocialButton
             label={loginText('ssoEntry')}
             busy={auth.isBusy}
             onPress={() => {
-              // SC-SOC-7: in-flight 期间 no-op(行为层 guard,无 disabled 视觉回填)。
               if (disabled) return;
               auth.clearAuthError();
               const history = getSsoOrgHistorySnapshot();
@@ -805,8 +727,6 @@ export function LoginScreen({
             <LoginSocialGlyph provider="sso" />
           </LoginSocialButton>
         </LoginSocialRow>
-        {/* 协议同意行(figma 600:660:圆钮行下方 22 设计px,组坐标 y=582;
-            渲染门 = 所在 identifier 主视图分支,流程底边恒 622 已含其区间) */}
         <LoginConsentRow
           checked={consentAccepted}
           onToggle={() => setConsentAccepted((prev) => !prev)}
@@ -825,9 +745,7 @@ export function LoginScreen({
     const emailAllowed =
       state.methods.some((method) => method.type === 'email_code') &&
       !ssoMethods.some((method) => method.ssoRequired);
-    // 命中企业域名时按 console 同款框架提示「企业身份 / 个人身份」;无 SSO 时保持纯邮箱确认
     const orgName = ssoMethods[0]?.orgName;
-    // sso-org 入口来源(无邮箱上下文)行起点 148,邮箱 discovery 来源 158(demo 呈现仲裁)
     const firstRowTop = state.email
       ? LOGIN_METHOD_ROW.firstRowTopDefault
       : LOGIN_METHOD_ROW.firstRowTopSsoOrg;
@@ -842,7 +760,7 @@ export function LoginScreen({
                 ? loginText('orgDetected')
                     .replace('{org}', orgName)
                     .replace('{email}', state.email)
-                : // 企业 SSO 入口路径没有邮箱上下文,只提示命中的企业
+                :
                   loginText('ssoOrgDetected').replace('{org}', orgName)
               : state.email
           }
@@ -871,8 +789,6 @@ export function LoginScreen({
           <LoginMethodRow
             disabled={disabled}
             icon="person"
-            // 个人邮箱发码 = 个人链路实际发起点,在此过协议门(discover 已放行,
-            // 保证企业用户经 discover→SSO 全程无门)
             onPress={() =>
               requireConsent(() =>
                 void auth.dispatchLoginAction({
@@ -909,7 +825,6 @@ export function LoginScreen({
         code: verificationCode,
       });
     };
-    // 重发:成功(dispatch 返回 true)重置 deadline,失败保持当前 deadline(Step 3a)
     const resend = async () => {
       const ok = await auth.dispatchLoginAction({
         type: 'request-code',
@@ -940,7 +855,6 @@ export function LoginScreen({
           resendLabel={loginText('resendCode')}
           testID="login.resendButton"
         />
-        {/* 账号不存在时验证后进入「还没有 Cindy 账号」确认,不再直接登录,所以用「继续」(与桌面一致)。 */}
         <LoginPrimaryButton
           busy={auth.isBusy}
           disabled={disabled || verificationCode.length !== 6}
@@ -1033,8 +947,6 @@ export function LoginScreen({
               onSubmit={verify}
               value={ssoVerificationCode}
             />
-            {/* 无倒计时:deadline=null → 重发常驻可点(照 origin/main sso-verification,
-                与 verification-code 屏的 resendDeadline 契约不同——SSO 验证码无冷却) */}
             <LoginResendCountdown
               countdownTemplate={loginText('resendCountdown')}
               deadline={null}
@@ -1043,8 +955,6 @@ export function LoginScreen({
               resendLabel={loginText('resendCode')}
               testID="login.ssoVerificationResendButton"
             />
-            {/* GAP7:SSO 验证主按钮文案跨端有意差异——mobile 用 signIn(登录)、
-                desktop 用 completeSignIn(完成登录),不统一;勿改文案。 */}
             <LoginPrimaryButton
               busy={auth.isBusy}
               disabled={disabled || ssoVerificationCode.length !== 6}
@@ -1063,7 +973,6 @@ export function LoginScreen({
     const state = auth.loginState;
     if (state?.step !== 'binding') return null;
     const isEmail = state.bindType === 'email';
-    // 绑定手机号与登录同规则:只支持中国大陆号码,输入框存本地号,提交拼回 +86。
     const contact =
       state.contact ?? (isEmail ? bindingContact : toCnE164(bindingContact));
     const contactReady = isEmail
@@ -1159,10 +1068,6 @@ export function LoginScreen({
     );
   };
 
-  /**
-   * 注册前确认:验证通过但账号不存在。行一创建新账号;行二扫已登录电脑的二维码登录
-   * (老原生包没有相机模块时不显示)。返回 = 整体重置,用其他方式登录。
-   */
   const renderSignupConfirmation = () => {
     const state = auth.loginState;
     if (state?.step !== 'signup-confirmation') return null;
@@ -1209,7 +1114,6 @@ export function LoginScreen({
     );
   };
 
-  /** 扫码认领后等电脑点「允许」:状态机按 2 秒轮询,过期 / 被拒回到首屏并提示。 */
   const renderQrWaiting = () => {
     const state = auth.loginState;
     if (state?.step !== 'qr-waiting') return null;
@@ -1233,7 +1137,6 @@ export function LoginScreen({
     );
   };
 
-  /** 电脑装的是另一个版本:先问是否切换,同意后才向那个版本发请求。 */
   const renderQrRegionSwitch = () => {
     const state = auth.loginState;
     if (state?.step !== 'qr-region-switch') return null;
@@ -1268,7 +1171,6 @@ export function LoginScreen({
     );
   };
 
-  /** browser-redirect:panel + 64 loading 环(figma §5.2 y=158)+ 取消。 */
   const renderBrowserRedirect = () => {
     const state = auth.loginState;
     if (state?.step !== 'browser-redirect') return null;
@@ -1292,7 +1194,6 @@ export function LoginScreen({
     );
   };
 
-  /** error 步骤:全屏面板 + 重试(文案走 authErrorText / errorFallback 兜底)。 */
   const renderErrorStep = () => {
     const state = auth.loginState;
     if (state?.step !== 'error') return null;
@@ -1314,7 +1215,6 @@ export function LoginScreen({
     );
   };
 
-  /** config issue 面板(闸门态,样式走 loginError 族;messageKey → 5 语)。 */
   const renderConfigIssues = () => {
     if (configIssues.length === 0) return null;
     return (
@@ -1331,7 +1231,6 @@ export function LoginScreen({
     );
   };
 
-  /** preparing 伪态:auth 尚未初始化(loginState 未就绪),figma §5.2 loading 64 @(308,193)。 */
   const renderPreparing = () => {
     if (auth.loginState || auth.initialized || configIssues.length > 0)
       return null;
@@ -1346,7 +1245,6 @@ export function LoginScreen({
     );
   };
 
-  /** 无 loginState 兜底单按钮态(默认/busy 双格;reset 重新拉起状态机)。 */
   const renderNoLoginState = () => {
     if (auth.loginState || !auth.initialized || configIssues.length > 0)
       return null;
@@ -1366,7 +1264,6 @@ export function LoginScreen({
     );
   };
 
-  // completed:瞬态,品牌 stage 保持、面板留空(NavigationGate 随即跳转首页)
   const stateContent =
     auth.loginState?.step === 'completed'
       ? null
@@ -1386,18 +1283,10 @@ export function LoginScreen({
           renderPreparing() ??
           renderNoLoginState());
 
-  // Log_in 组落位:x/y = surface.loginX/loginY(stage 设计 px)→ 物理 px;
-  // 组内容缩放 = stage.scale × loginGroupScale(§3.6 pad 构图 0.794117 / 0.655357,
-  // 手机 1)。Safe Area:背景 edge-to-edge(stage 宿主不裁),功能区保持 insets 内——
-  // 组底边越过 bottom inset 时整组按差值上移(附录 C §3.4 工程定案)。
   const keyboard = useLoginKeyboardRect();
   const foldedLogin = loginWindow.regions.some(r => r.kind === 'division');
   const scrollForKeyboard = foldedLogin || (stage.mode === 'compact-wide' && stage.viewportHeight < 480
     && (!keyboard.visible || (keyboard.rect != null && keyboard.rect.width >= loginWindow.width * 0.95)));
-  // consent PR:identifier 主视图下方多出协议行(视觉底 622、居中触摸区底 648 超出组高 560 共 88 设计px)。
-  // 流程底边全步骤恒取 648(含协议行完整触摸区):一防步骤切换时 lift 释放产生
-  // 整组纵向跳变(规则 7,codex 审查 P1),二让下方外层/ScrollView/内层容器 bounds 恒包住
-  // 协议行下半触摸区——RN(ScrollView clipsToBounds / Android)对父 bounds 外子节点不派发触摸。
   const flowBottomDesignPx = loginSizes.flowHeight + LOGIN_CONSENT_ROW.hitBottomOverflow;
   const { x: groupLeftPx, y: groupTopPx, height: groupVisibleHeight, scale: groupScale } = resolveLoginGroupPlacement(
     loginWindow, stage, flowBottomDesignPx,
@@ -1405,10 +1294,6 @@ export function LoginScreen({
       ? Math.max(0, loginWindow.height - keyboard.rect.y) : 0,
   );
 
-  // 键盘契约(Step 5b.1,方案 B):唯一位移源 = 自定义 translate。
-  // v5 冻结测量拓扑:基线只在下方「外层未变换测量 wrapper」上 measureInWindow
-  // (天然不含 translate);键盘事件 / viewport 变化(Android resize)后重测,
-  // 基线随 resize 更新 → 位移只计一次,无系统/自定义双算。
   const outerGroupRef = useRef<ViewInstance>(null);
   const [groupBaseline, setGroupBaseline] = useState<{
     x: number;
@@ -1430,9 +1315,6 @@ export function LoginScreen({
     stage.viewportWidth,
     stage.viewportHeight,
   ]);
-  // 全高(键盘未显示时的 viewportHeight):Android edge-to-edge 下键盘以 insets 处理、
-  // viewport 不缩窗,需独立跟踪全高以算「全高 - 键盘高 - 系统栏底」键盘顶(见
-  // loginKeyboardAvoidance computeDockedKeyboardTop)。取 max 抗缩窗/旋转噪声。
   const [fullViewportHeight, setFullViewportHeight] = useState(stage.viewportHeight);
   const fullViewportWidthRef = useRef(stage.viewportWidth);
   useEffect(() => {
@@ -1456,10 +1338,7 @@ export function LoginScreen({
       platform: Platform.OS === 'android' ? 'android' : 'ios',
       visible: keyboard.visible,
       keyboard: keyboard.rect,
-      // 候选层已收在面板内，停靠锚始终保持面板底；不同屏幕尺寸只通过
-      // groupScale 与基线测量适配，避免展开列表时整组额外跳动。
       panelBottomY: groupBaseline.y + loginSizes.panelHeight * groupScale,
-      // 悬浮相交判定锚仍覆盖输入框、主按钮与展开后的候选层并集。
       controlsUnion: {
         x: groupBaseline.x + LOGIN_CONTROL.x * groupScale,
         y: groupBaseline.y + LOGIN_CONTROL.inputY * groupScale,
@@ -1486,26 +1365,15 @@ export function LoginScreen({
   ]);
   const keyboardShift = scrollForKeyboard ? 0 : shiftResult.shift;
 
-  // handoff 面板入场(demo:300+moveMs 起步,自下而上 20px + 渐显 420ms;
-  // reduced-motion/已登录直入由 Provider 收敛为 done,此处直落终态)
   const panelEntrance = usePanelEntrance(handoffPhase, stage.mode, stage.scale);
 
-  // 注销提示气泡(figma 678:1075):登录屏根容器 absolute 浮层,viewport 物理坐标,
-  // 不随键盘位移、不参与 stage 缩放;渲染序在登录组之后 = 盖过立绘/字标/面板/社交行,
-  // 协议弹窗仍在更上层(modal 拦截优先)。
   const deletionBubbleFrame = accountDeletionStatus
     ? resolveDeletionBubbleFrame(stage, insets.top)
     : null;
-  // 气泡对读屏隐藏的条件:① 协议弹窗打开(气泡是弹窗兄弟浮层,不隐藏则 TalkBack 可
-  // 穿透读到文案、completed 态还能激活「我知道了」);② 入场未完成(opacity/pointerEvents
-  // 只管渲染与命中,读屏仍会念出不可见的注销状态)。iOS 走 accessibilityElementsHidden、
-  // Android 走 importantForAccessibility,两端都要给(PR #464 codex)。
   const realmConsentOpen = realmConfirmation !== null;
   const captchaChallengeOpen = auth.captchaChallenge !== null;
   const deletionBubbleA11yHidden =
     consentDialogOpen || realmConsentOpen || captchaChallengeOpen || handoffPhase !== 'done';
-  // Stack.Screen applies options from a layout effect; keep its object identity
-  // stable while this screen rerenders for auth or device-link state updates.
   const loginStatusBarOptions = useMemo(() => ({
     statusBarStyle: stageTheme === 'dark' ? 'light' : 'dark',
   } as const), [stageTheme]);
@@ -1515,9 +1383,6 @@ export function LoginScreen({
       keyboardShiftPx={keyboardShift}
       testID="login.screen"
     >
-      {/* 渲染为 null,仅把状态栏样式写进本屏 screen options。iOS 走 VC-based 通道；
-          Android 同步写入 RNS ScreenWindowTraits，避免浅色首启门或从全屏页返回时被
-          ScreenWindowTraits 回退成默认 light 白字。 */}
       {!additionalAccount ? <SystemNavigationBack available={!!backAction} disabled={auth.isBusy}
         label={loginText('back')} onPress={() => backAction?.()} /> : null}
       {Platform.OS === 'ios' || Platform.OS === 'android' ? (
@@ -1532,11 +1397,8 @@ export function LoginScreen({
           </HomeHeaderGlassButton>
         </View>
       ) : null}
-      {/* 外层未变换测量 wrapper(v5 冻结拓扑):持布局基线,不参与任何 translate */}
       <View
         collapsable={false}
-        // Android 读屏:弹窗打开时隐藏背景登录组(accessibilityViewIsModal 仅 iOS
-        // 生效;codex 审查 P2)。iOS 忽略此属性,无副作用。
         importantForAccessibility={
           consentDialogOpen || realmConsentOpen || captchaChallengeOpen
             ? 'no-hide-descendants'
@@ -1545,7 +1407,6 @@ export function LoginScreen({
         onLayout={measureBaseline}
         ref={outerGroupRef}
         style={{
-          // 恒含协议行区间(622 设计px):协议行必须在父 bounds 内才可命中(见 flowBottomDesignPx 注)
           height: groupVisibleHeight,
           left: groupLeftPx,
           position: 'absolute',
@@ -1553,7 +1414,6 @@ export function LoginScreen({
           width: LOGIN_GROUP.width * groupScale,
         }}
       >
-        {/* 内层 translate 容器:键盘位移唯一施加处(方案 B) */}
         <ScrollView
           style={{ flex: 1, transform: [{ translateY: -keyboardShift }] }}
           contentContainerStyle={{ height: flowBottomDesignPx * groupScale }}
@@ -1568,8 +1428,6 @@ export function LoginScreen({
               transform: [{ translateY: panelEntrance.translateY }],
             }}
           >
-            {/* 内层 680 宽设计 px 坐标系,整层 transform 缩放(demo loginGroup 同构);
-                高度恒 622(组 560 + 协议行 overflow 62),保证协议行在 bounds 内可命中 */}
             <View
               style={{
                 height: flowBottomDesignPx,
@@ -1596,19 +1454,11 @@ export function LoginScreen({
         visible={accountSwitcherVisible}
       />
       {accountDeletionStatus && deletionBubbleFrame ? (
-        // 入场门(PR #464 review,与桌面同口径):opacity 结构性跟随面板入场的
-        // Animated 值(splash=0 → handoff 渐显 → done=1,同一 usePanelEntrance 输出,
-        // 不新造状态机);pointerEvents 仅 done 放行——入场完成前气泡不可见也不可点。
         <Animated.View
-          // 读屏隔离(见 deletionBubbleA11yHidden 注):iOS + Android 双端属性都给,
-          // 覆盖「协议弹窗打开」与「入场未完成」两种不该被念出的时刻。
           accessibilityElementsHidden={deletionBubbleA11yHidden}
           importantForAccessibility={
             deletionBubbleA11yHidden ? 'no-hide-descendants' : 'auto'
           }
-          // box-none 而非 auto:包装层铺满全屏(absoluteFill),RN 下全屏 View 即使透明
-          // 也会吃掉命中区、挡住下方登录组的输入框/按钮/社交入口(web 的穿透直觉不适用)。
-          // box-none = 自身不作触摸目标、子节点(气泡)照常可点(Greptile 审查 P1)。
           pointerEvents={handoffPhase === 'done' ? 'box-none' : 'none'}
           style={[StyleSheet.absoluteFill, { opacity: panelEntrance.opacity }]}
         >
@@ -1623,9 +1473,6 @@ export function LoginScreen({
           />
         </Animated.View>
       ) : null}
-      {/* 服务条款和隐私协议确认弹窗(figma 602:822/602:1249):个人登录链路在
-          radio 未勾选时统一拦截;同意=勾选并续接,不同意=留在登录页。stage 内
-          全屏遮罩(继承首启亮色门主题上下文),zIndex 盖过登录组。 */}
       {consentDialogOpen ? (
         <LoginConsentDialog
           scale={groupScale}
@@ -1665,8 +1512,6 @@ export function LoginScreen({
           onOpenPrivacy={() => undefined}
         />
       ) : null}
-      {/* 人机验证挑战层(global 邮箱发码前置闸):incognito WebView 装载
-          auth-server 托管的 Turnstile 页,结果回 AuthContext 挂起的发码动作。 */}
       {auth.captchaChallenge ? (
         <LoginCaptchaWebView
           url={auth.captchaChallenge.url}
@@ -1681,11 +1526,6 @@ export default function LoginRoute() {
   return <LoginScreen />;
 }
 
-/**
- * handoff 面板入场动画(demo splashHandoff:登录 UI 在立绘/字标落定后马上出现——
- * 自下而上 20px + 渐显,420ms cubic-bezier(.35,.1,.25,1);起步 = 300 + moveMs,
- * iPad 横屏 moveMs=0)。transform/opacity + useNativeDriver(compositor-only)。
- */
 function usePanelEntrance(
   phase: LoginHandoffPhase,
   mode: LoginSurfaceMode,
@@ -1728,7 +1568,6 @@ function usePanelEntrance(
     opacity.setValue(0);
     rise.setValue(1);
   }, [phase, mode, opacity, rise]);
-  // 20 设计 px 自下而上(stage 坐标 → 物理 px 随 stage.scale)
   const translateY = rise.interpolate({
     inputRange: [0, 1],
     outputRange: [0, LOGIN_HANDOFF_TIMING.panelInOffsetPx * stageScale],
@@ -1736,15 +1575,6 @@ function usePanelEntrance(
   return { opacity, translateY };
 }
 
-/**
- * 注销状态提示气泡(figma 678:1075「注销状态」组件集)。
- *
- * 浮层:落位与宽度由 `resolveDeletionBubbleFrame` 给出(物理 pt),内部几何(圆角 /
- * padding / 字号 / 行高 / 间距)是 **stage 设计单位**,与登录组同乘 `frame.scale`
- * 折算成物理 pt——故 figma 数值可逐字落码,气泡与登录面板保持设计稿里的比例关系。
- * (2026-07-26 修正:初版把设计单位当物理 pt 用、宽度写死 335,比例失真。)
- * 描边保持 1pt 物理细线;高度由内容撑开,禁止固定高;无图标 / 阴影 / 动画。
- */
 function AccountDeletionStatusPanel({
   frame,
   onDismiss,
@@ -1844,7 +1674,6 @@ function socialLabel(provider: SocialProvider): string {
   return loginText(provider);
 }
 
-/** 验证码输入(figma §4.2 居中变体;verification 与 binding 阶段二共用,testID 沿旧)。 */
 function CodeInput({
   disabled,
   error,
@@ -1876,7 +1705,6 @@ function CodeInput({
   );
 }
 
-/** config issue 列表样式(loginError 族;绝对定位落在副标题至输入区之间)。 */
 const configIssueStyles = {
   list: {
     gap: 10,
@@ -1886,7 +1714,6 @@ const configIssueStyles = {
     width: LOGIN_SUBTITLE.width,
   },
   line: {
-    // loginError 语义豁免跨模式同值(#D91F37),静态样式取 light 侧即可
     color: loginPalettes.light.loginError,
     fontSize: LOGIN_ERROR_TEXT.font,
     fontWeight: fontWeight.regular,
@@ -1952,10 +1779,6 @@ const makeStyles = (colors: ThemeColors) =>
       gap: spacing.md,
       padding: spacing.lg,
     },
-    // 注销提示气泡(figma 678:1075):不透明底 + 1px 描边(浮层盖立绘,必须不透明);
-    // 与缩放相关的几何(圆角/padding/字号/行高/间距)在组件内按 frame.scale 行内折算,
-    // left/top/width 由 resolveDeletionBubbleFrame 注入;描边保持 1pt 物理细线
-    // (设计 1 单位折算后不足半点,会在部分密度下消失);无图标/阴影/动画,高度内容撑开。
     deletionBubble: {
       backgroundColor: colors.login.deletionBubbleBg,
       borderColor: colors.login.deletionBubbleBorder,

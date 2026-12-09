@@ -42,16 +42,6 @@ export function normalizeProjectKey(raw: string | null | undefined): string | nu
   return workingDir == null ? null : `local:${workingDir}`;
 }
 
-/**
- * Returns a stable identity used only when comparing project keys.
- *
- * Keep the normalized key's original spelling for display, persistence, and
- * filesystem access. Local Windows drive and UNC paths are case-insensitive,
- * though, and can arrive with different casing from session data and the native
- * directory picker. Fold only those keys when the local platform is Windows;
- * remote/device paths retain exact-case semantics because their host filesystem
- * is unknown here.
- */
 export function projectKeyComparisonKey(
   raw: string | null | undefined,
   localPlatform: string,
@@ -82,7 +72,6 @@ export function deviceLinkProjectKey(deviceId: string, workingDir: string): stri
   return `device:${encodeURIComponent(deviceId)}:${wd}`;
 }
 
-/** A link to this device's own project resolves to the local sidebar row. */
 export function projectKeyForDeepLink(target: string, localDeviceId: string | null): string | null {
   const prefix = localDeviceId ? `device:${encodeURIComponent(localDeviceId)}:` : null;
   return normalizeProjectKey(prefix && target.startsWith(prefix) ? target.slice(prefix.length) : target);

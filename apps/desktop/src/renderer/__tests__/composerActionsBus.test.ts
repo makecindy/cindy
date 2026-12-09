@@ -13,7 +13,6 @@ import {
 } from '@/lib/composerActionsBus';
 
 describe('composerActionsBus', () => {
-  // Unit: queued screenshot sends must not survive an account/runtime boundary.
   it.each(['same-owner', 'other-owner'])('drops queued submission after %s changes generation', change => {
     const previous = getDataOwnerGeneration();
     try {
@@ -40,9 +39,6 @@ describe('composerActionsBus', () => {
     expect(handler).toHaveBeenCalledTimes(1);
   });
 
-  // 截图「翻译」等一键动作会先写草稿、再切到新任务页: 请求可能早于输入框挂载。
-  // 失效后果: 请求丢失 = 点了没反应; 取走后还能再取 = 同一张截图被发两次;
-  // 过期请求还生效 = 用户之后自己编辑的草稿被意外发出。
   it('keeps a submit request for a composer that mounts later, sends it once, and expires it', async () => {
     vi.useFakeTimers();
     try {

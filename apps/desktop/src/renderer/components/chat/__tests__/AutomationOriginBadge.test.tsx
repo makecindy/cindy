@@ -54,9 +54,7 @@ afterEach(() => {
 describe('AutomationOriginBadge', () => {
   it('keeps a remote host task remote while the relay mirror is being rebuilt', () => {
     remoteProjectsStore.setDeviceSessions('dev-A', 'A', [remoteSession('host-task')]);
-    // The session view has already resolved (and cached) this task as remote.
     expect(getStickySessionDeviceId('host-task')).toBe('dev-A');
-    // Relay reconnect: the live registry is cleared before the snapshot returns.
     remoteProjectsStore.clear();
     const pin = vi.spyOn(remoteProjectsStore, 'pinSessionOrigin');
 
@@ -157,7 +155,6 @@ describe('AutomationOriginBadge', () => {
     expect(mocks.navigate).not.toHaveBeenCalled();
   });
 
-  // Regression: cross-device source labels were inert. Exercise the real link routing hook.
   it.each(['dev-A', 'local-device'])('opens a device-qualified source on %s', async (deviceId) => {
     const pin = vi.spyOn(remoteProjectsStore, 'pinSessionOrigin');
     pin.mockClear();
@@ -260,8 +257,6 @@ describe('AutomationOriginBadge', () => {
     expect(container.innerHTML).toBe('');
   });
 
-  // Unit regression (message-source.md「来源对话段定位」2026-12-05):
-  // clicking a session or group source with an anchor jumps directly to that conversation segment.
   it('jumps to the anchored conversation turn for both same-device and cross-device session sources', async () => {
     const onSessionNavigate = vi.fn();
     const { unmount } = render(

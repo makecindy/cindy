@@ -6,12 +6,6 @@ import { InputHandoffRecordRow, readInputHandoffRecordData } from '@/features/in
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { BotSessionTaskResultCard } from '@/features/bots/BotSessionTaskResultCard';
-/**
- * SystemCard
- * ---------------------------------------------------------------------------
- * F-CMD: Local-only system information cards for slash commands.
- * Renders /help, /cost, /context, /pwd, /status as styled info panels in the chat stream.
- */
 
 import { BotAuthorizationCardView } from '@/features/bots/BotAuthorizationCard';
 import { useState, type ReactNode } from 'react';
@@ -24,6 +18,7 @@ import {
   ChevronRight,
   Info,
   Layers,
+  MonitorUp,
   Plug,
   RefreshCw,
   Sparkles,
@@ -98,19 +93,12 @@ interface SystemCardProps {
     | 'bot-direct-message'
     | 'bot-authorization'
     | 'context-rebuild'
-    | 'session-import';
+    | 'session-import'
+    | 'task-move';
   data?: Record<string, unknown>;
-  /**
-   * 这条自愈记录此刻是否真的在飞（会话有在跑的 turn，且它就是那个 turn 的发起者）。
-   * 由 MessageStream 注入，判据见那里的注释。只影响 `auto-resume` 卡。
-   */
   autoResumeInFlight?: boolean;
-  /** 卡片所在消息流的 sessionId(MessageStream 注入)。learn 卡按它路由 / 判定
-   *  归属会话 —— 嵌入式视图(Orca split pane)里 URL 参数是 lead 而非本 pane,
-   *  不能用 useParams(Codex review #548)。 */
   sessionId?: string;
   workingDir?: string;
-  /** 历史语音通话卡的对方说话人无障碍标签：普通任务为 Cindy，伙伴会话默认回退「伙伴」。 */
   voiceCallAssistantLabel?: string;
 }
 
@@ -223,7 +211,6 @@ function ContextCard({ data }: { data?: Record<string, unknown> }) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
   const [expandedDetails, setExpandedDetails] = useState<Record<string, boolean>>({});
-  // null = session not live / unsupported; undefined = still loading
   const rawUsage = data?.usage;
   const usage =
     rawUsage === undefined || rawUsage === null || isContextUsageData(rawUsage) ? rawUsage : null;
@@ -797,12 +784,6 @@ function StatusCard({ data }: { data?: Record<string, unknown> }) {
   );
 }
 
-/**
- * F-COMPACT-1 — horizontal divider rendered when SDK auto-compacts the
- * conversation. Visually distinct from the other "info panel" cards because
- * this isn't info to read — it's a transition marker telling the user
- * "old context was summarized; everything below this line is the new context."
- */
 function CompactBoundaryCard({ data }: { data?: Record<string, unknown> }) {
   const { t } = useTranslation();
   const trigger = (data?.trigger as 'manual' | 'auto') ?? 'auto';
@@ -812,10 +793,6 @@ function CompactBoundaryCard({ data }: { data?: Record<string, unknown> }) {
   const postTokens = tokenCount(data?.postTokens);
   const durationMs = typeof data?.durationMs === 'number' ? data.durationMs : 0;
 
-  // Build a single line of stats — only show pieces that have real data. The
-  // context before and after appear together only when both are known and it
-  // shrank: Codex reports zeros, and an engine that compacted on its own may
-  // know only the size before (a missing size after is not "everything saved").
   const stats: string[] = [];
   if (preTokens !== undefined && postTokens !== undefined && preTokens > postTokens) {
     stats.push(t('chat.systemCard.compact.tokensBeforeAfter', {
@@ -851,11 +828,6 @@ function CompactBoundaryCard({ data }: { data?: Record<string, unknown> }) {
   );
 }
 
-/**
- * /goal 达成分隔记录 —— 复用 CompactBoundaryCard 的"分隔条 + 居中 chip"语言:
- * 它不是要读的信息面板,而是会话里的一条达成标记("目标已达成 · N 轮 · 耗时 X")。
- * 由 mapServerMessages 从持久化的 agentMeta.goalCompletion 派生(重开会话仍在)。
- */
 function GoalCompleteCard({ data }: { data?: Record<string, unknown> }) {
   const { t } = useTranslation();
   const turnsUsed = typeof data?.turnsUsed === 'number' ? data.turnsUsed : 0;
@@ -883,10 +855,6 @@ function GoalCompleteCard({ data }: { data?: Record<string, unknown> }) {
   );
 }
 
-/**
- * 新任务「让插件选」的结果：第一条消息下方一行，左对齐、次级小字(设计稿 2026-10-31 r1)。
- * routed 说插件为这个任务选了什么；kept 说明插件没给可用结果、沿用了原来的模型。
- */
 function PluginModelRouteCard({ data }: { data?: Partial<PluginModelRouteNote> }) {
   const { t } = useTranslation();
   if (!data?.pluginName || !data.modelName) return null;
@@ -915,18 +883,8 @@ function PluginModelRouteCard({ data }: { data?: Partial<PluginModelRouteNote> }
   );
 }
 
-/**
- * /goal 提示分隔条(目前:usageLimited 到点自动续跑的"用量已恢复,继续目标")。
- * 同 GoalCompleteCard 复用 CompactBoundaryCard 的分隔条语言。
- */
 function GoalResumedCard({ data }: { data?: { kind?: string } }) {
   const { t } = useTranslation();
-  // 两种续跑原因共用同一张分隔条,但说法必须分开:
-  //   - 账号限流续跑:重置时刻来自账号额度信息, 说「用量已恢复」有依据;
-  //   - 上游过载续跑:只是干等了 60s, **没有**任何容量探测。因此文案只能说
-  //     「正在重试目标」—— 说「模型服务已恢复」在持续故障期会在每次重试前插一条
-  //     假恢复通知, 紧接着又是一次容量失败(review #844 codex P1)。
-  // 存档里的 kind 仍是 'capacity-resumed'(已落库的卡片按这个值渲染), 只有文案改。
   const label =
     data?.kind === 'capacity-resumed'
       ? t('goal.capacityRetryNotice')
@@ -949,15 +907,6 @@ function GoalResumedCard({ data }: { data?: { kind?: string } }) {
   );
 }
 
-/**
- * 把中断原文压成一行摘要，放进活动行的 param 位（对齐 AgentActionRow 的
- * 「动词 + 命令 / 文件名」结构）。
- *
- * 为什么必须有这一位：只写「已重新连接」是句没有信息量的结论，而这条行存在的唯一理由
- * 就是解释「这里的回复为什么断成两段」。原因得直接看得见，不能只藏在展开区里。
- *
- * 处理：去掉 `API Error:` 这类前缀噪音、只取首句、压掉换行、限长；完整原文仍在展开区。
- */
 function summarizeInterruption(detail?: string): string | undefined {
   if (!detail) return undefined;
   const compact = detail
@@ -969,7 +918,6 @@ function summarizeInterruption(detail?: string): string | undefined {
   return firstSentence.length > 72 ? `${firstSentence.slice(0, 71)}…` : firstSentence;
 }
 
-/** 上游回复为空时，使用独立分隔条说明已自动继续。 */
 function AutoResumeSeparator() {
   const { t } = useTranslation();
   const label = t('chat.systemCard.autoResumeSeparator.label');
@@ -989,58 +937,23 @@ function AutoResumeSeparator() {
   );
 }
 
-/**
- * 中断自愈活动行（进行中 / 已完成共用）。
- *
- * **形态刻意对齐 AgentActionRow（工具活动行）**：inner-control 8px / `px-2 py-[3px]` / 16px 状态
- * 图标槽位 / 14px `--msg-tool-card-chevron` 文字 / param 位 / 尾部 18×18 槽始终占位 / hover 抬到
- * `--msg-code-inline-bg`。产品语义就是「这是 agent 干活流程里的一步，只不过这一步在
- * 重连」，而不是一条系统公告——所以它读起来必须像正常工作行，不是横幅、不是警告。
- *
- * 展开详情给三件事：为什么重连（完整原文）、本轮第几次 / 上限、本会话累计多少次。
- * 自愈成功时 error 行**不落库**，所以这里是中断原因唯一的用户可见出口。
- *
- * **只服务「中断重连」这一条路径**：silent-stop 那套（空回复后自动续跑）没有中断原因也
- * 没有重试次数，它继续用原来的 `AutoResumeSeparator`。判据见 `hasInterruptionContext`。
- */
 function AutoResumeActionRow({
   state,
   info,
   inFlight,
 }: {
-  /**
-   * `live` = 退避窗口里的 ephemeral 行（一定是"正在重连"）。
-   * `recorded` = 落库的那条续跑记录，结果看 `info.outcome` 与 `inFlight`。
-   */
   state: 'live' | 'recorded';
   info: AutoResumeCardInfo;
-  /**
-   * 落库记录**此刻是否真的在飞**：会话有在跑的 turn，且这条续跑指令就是那个 turn 的
-   * 发起者（判据在 MessageStream）。为真且结果还没回填时，这一行按"正在重连"呈现。
-   */
   inFlight?: boolean;
 }) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
-  // 用量上限重置或断网恢复后的自动继续不是重连：不展示「第几次重试 / 累计重连」。
   const usageLimitReset = info.usageLimitReset === true;
   const networkRecovery = info.networkRecovery === true;
   const hasProgress =
     !usageLimitReset && !networkRecovery && info.recoveryAction !== 'switch-source'
     && info.attempt !== undefined && info.maxAttempts !== undefined;
   const showSessionTotal = !usageLimitReset && !networkRecovery && !info.recoveryAction && info.sessionTotal !== undefined;
-  // **转圈的判据是"此刻真的有 turn 在跑",不是"是不是 ephemeral 行"。**
-  //
-  // 一次中断的进行中状态跨两种载体:退避那 3–20 秒是 ephemeral 行(state='live'),续跑
-  // 指令发出去之后交棒给落库的这一行 —— 那时任务确实在跑,只是还没吐出第一个可见字符。
-  // 早先把"落库行"一律做成静态,导致转圈在交棒那一刻断掉,用户看到一个静止的「重新连接」
-  // 却不知道是不是还在跑(实测截图)。
-  //
-  // 但也**不能**只看"结果未回填":app 在回填前退出的话 outcome 永远回不来,会话重开后
-  // 一堆历史记录会集体转圈,那是假的。所以由 `inFlight` 把两者分开:
-  //   - 未回填 + 正在飞 → 「重新连接中 N/5」+ 转圈(与退避那段文案连续,不跳变)
-  //   - 未回填 + 没在飞 → 静态 ⟳ +「重新连接」(中性、无时态,不骗人)
-  //   - 已回填          → ✓ / ✗ 定格,`inFlight` 不参与(终态优先)
   const live = state === 'live' || (inFlight === true && info.outcome === undefined);
   const outcome = live ? undefined : info.outcome;
   const routeRecovery = formatModelRecoveryAction(info, live, t);
@@ -1085,7 +998,6 @@ function AutoResumeActionRow({
       : outcome === 'failed'
         ? t('chat.systemCard.autoResume.labelFailed')
         : t('chat.systemCard.autoResume.labelNeutral');
-  // 供应商组正在换电脑时错误先不呈现：行内不带原始错误(它只用来认出终态 event 的回声)。
   const shownError = info.groupSwitchPending ? undefined : info.error;
   const summary = live && info.recoveryAction && !info.agentSwitch ? undefined : info.reconnectStalled && !info.groupSwitchPending
     ? t('logic.errors.codexReconnectStalled')
@@ -1097,9 +1009,6 @@ function AutoResumeActionRow({
         type="button"
         onClick={canExpand ? () => setExpanded((v) => !v) : undefined}
         aria-expanded={canExpand ? expanded : undefined}
-        // 刻意**不设 aria-label**:设了会覆盖按钮的可见文本,读屏就只念得到「已重新连接」,
-        // 听不到紧跟其后的中断原因摘要 —— 而那句摘要正是这行存在的理由(copilot review)。
-        // 图标与 chevron 都是 aria-hidden,可见文本(动词 + 摘要)本身就是正确的无障碍名。
         disabled={!canExpand}
         className={cn(
           'flex w-full items-center gap-1.5',
@@ -1115,9 +1024,6 @@ function AutoResumeActionRow({
             : 'cursor-default select-none',
         )}
       >
-        {/* 固定 16px 状态槽位:三态只在同槽位换图标,零布局位移(规则 7)。成功用 Check
-            (与工具活动行 done 完全一致)、失败用 X;两者都走同一个灰 token —— 设计规范
-            禁止在正文引入 chromatic 色,失败**不给红**,靠图形与文案区分。 */}
         <span
           aria-hidden="true"
           className="inline-flex h-[18px] w-4 items-center justify-center shrink-0 text-[var(--msg-tool-card-chevron)]"
@@ -1136,8 +1042,6 @@ function AutoResumeActionRow({
           aria-live={live && routeRecovery ? 'polite' : undefined}
           className={cn('text-14 text-[var(--msg-tool-card-chevron)]', routeRecovery ? 'min-w-0 break-words' : 'shrink-0')}
         >{label}</span>
-        {/* param 位:中断原因摘要。与动词同色同字号(工具行的命令同款处理),
-            不加色 —— 设计规范禁止在正文里引入 chromatic 色。 */}
         {summary && (
           <span
             title={summary}
@@ -1196,34 +1100,12 @@ function AutoResumeActionRow({
   );
 }
 
-/**
- * 交接正文是否为英文格式。
- *
- * `content.handoff` 是持久化数据:英文化之前落库的行仍是中文正文,升级后展开老卡片
- * 看到的就是中文。标题里"原文为英文"那句只能对新格式说,否则会自相矛盾。判据取英文
- * 结束标记的公共尾巴——三种英文标记(handoff / rebuild / fork)都含它,旧中文标记不含。
- * main 侧对应常量见 maker-ipc/agentHandoff.ts 的 *_TERMINATOR。
- */
 const ENGLISH_HANDOFF_TERMINATOR_TAIL = "; the user's new message follows ==";
 
 function isEnglishSourceHandoff(handoff: string): boolean {
-  // 锚在**尾部**而不是 includes:交接正文里嵌着用户与助手的历史原文,里面完全可能
-  // 出现这段尾串(比如聊过这段代码),那样旧中文交接会被误判成英文。结束标记只可能
-  // 在整段的最末尾。
   return handoff.trimEnd().endsWith(ENGLISH_HANDOFF_TERMINATOR_TAIL);
 }
 
-/**
- * session-agent-switch 边界分隔条:复用 CompactBoundaryCard 的"分隔线 + 居中
- * chip"语言标记"此处引擎从 X 切换到 Y"。chip 可点展开交接内容面板(发给新引擎
- * 的上下文摘要全文)——默认不打扰,想看时可核查我们替用户做了什么交接。
- * 全灰度(docs/design-rules/cindy-design-system.md §4),无 chromatic 色;展开面板复用 msg-tool 系 token。
- */
-/**
- * 远程 Agent 换电脑的分隔条文案:只有边界行带 toAgentDeviceId 时才是换电脑。null = 任务所在电脑 ——
- * 在本机打开的任务就是「本机」;远程控制另一台电脑上的任务时那台不是本机,用切换时快照的名字。
- * 用户确认为了先用那台的配额换过去的(switchReason: 'quota-rebalance')在后面写明原因。
- */
 function agentRelocationLabel(
   data: Record<string, unknown> | undefined,
   sessionId: string | undefined,
@@ -1260,7 +1142,6 @@ function handoffCoverageKey(data: Record<string, unknown> | undefined) {
 function AgentSwitchCard({ data, sessionId }: { data?: Record<string, unknown>; sessionId?: string }) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
-  // 'acp' = 插件引擎(docs/plans/acp-plugin-bridge.md)：用切换时记下的引擎名，缺名称时用通用名称。
   const engineLabel = (kind: unknown, name: unknown): string =>
     kind === 'acp'
       ? (typeof name === 'string' && name ? name : t('newChat.pluginEngines.genericName'))
@@ -1268,7 +1149,6 @@ function AgentSwitchCard({ data, sessionId }: { data?: Record<string, unknown>; 
   const fromLabel = engineLabel(data?.fromAgentKind, data?.fromEngineName);
   const toLabel = engineLabel(data?.toAgentKind, data?.toEngineName);
   const rawToModel = typeof data?.toModel === 'string' ? data.toModel : '';
-  // 插件引擎的 'default' 是「让引擎自己选」，不把内部取值当模型名显示。
   const toModel = data?.toAgentKind === 'acp' && rawToModel === PLUGIN_ENGINE_DEFAULT_MODEL
     ? t('newChat.pluginEngines.defaultModel')
     : rawToModel;
@@ -1288,8 +1168,6 @@ function AgentSwitchCard({ data, sessionId }: { data?: Record<string, unknown>; 
           type="button"
           onClick={() => handoff && setExpanded((v) => !v)}
           className={cn(
-            // min-w-0(而非 shrink-0):自定义供应商的模型 id 可以很长,胶囊必须
-            // 能收缩、由内部模型名 truncate 让位,不许把整行顶出卡片宽度。
             'flex min-w-0 items-center gap-1.5 rounded-full border border-[var(--msg-tool-card-border)]',
             'bg-background/50 px-2.5 py-1 text-11 text-muted-foreground',
             handoff && 'cursor-pointer hover:bg-[var(--msg-tool-card-bg)]',
@@ -1438,9 +1316,39 @@ function ContextRebuildCard({ data }: { data?: Record<string, unknown> }) {
   );
 }
 
+function TaskMoveSeparator({ data }: { data?: Record<string, unknown> }) {
+  const { t } = useTranslation();
+  const text = (value: unknown) => (typeof value === 'string' && value.trim() ? value.trim() : '');
+  const from = text(data?.from) || t('taskMove.divider.anotherComputer');
+  const to = text(data?.to) || t('taskMove.divider.anotherComputer');
+  const label = t('taskMove.divider.moved', { from, to });
+  const model =
+    data?.model && typeof data.model === 'object'
+      ? (data.model as { from?: unknown; to?: unknown })
+      : null;
+  const modelNote =
+    model && text(model.from) && text(model.to)
+      ? t('taskMove.divider.modelChanged', { from: text(model.from), to: text(model.to) })
+      : '';
+  return (
+    <div className="flex w-full select-none flex-col items-center gap-1 py-2" role="separator" aria-label={label}>
+      <div className="flex w-full items-center gap-3">
+        <div className="h-px flex-1 bg-[var(--msg-tool-card-border)]" />
+        <div className="flex max-w-[78%] shrink-0 items-center gap-1.5 rounded-[12px] border border-[var(--msg-tool-card-border)] bg-background/50 px-2.5 py-1 text-11 text-muted-foreground">
+          <MonitorUp size={12} className="shrink-0" />
+          <span className="min-w-0 [overflow-wrap:anywhere]">{label}</span>
+        </div>
+        <div className="h-px flex-1 bg-[var(--msg-tool-card-border)]" />
+      </div>
+      {modelNote && (
+        <span className="max-w-[78%] text-center text-11 text-[var(--text-tertiary)]">{modelNote}</span>
+      )}
+    </div>
+  );
+}
+
 const IMPORT_HARNESS_LABEL: Record<string, string> = { cc: 'Claude Code', codex: 'Codex', pi: 'Pi' };
 
-/** 任务导入的时间线标记：开头说明来源与原文件夹，结尾一条分隔说明之后由谁接着做。 */
 function SessionImportCard({ data }: { data?: Record<string, unknown> }) {
   const { t, i18n } = useTranslation();
   const source = typeof data?.source === 'string' && isImportSourceId(data.source) ? data.source : null;
@@ -1630,8 +1538,6 @@ export function SystemCard({
     case 'plugin-model-route':
       return <PluginModelRouteCard data={data as Partial<PluginModelRouteNote> | undefined} />;
     case 'auto-resume': {
-      // 同一个卡类型承载两套自愈:带中断上下文的是本份的「重连」记录,没有的是 silent-stop
-      // 的「已自动继续」分隔条 —— 后者保持原形态原文案,不被重连三态改写(copilot review)。
       const info = readAutoResumeInfo(data);
       return hasInterruptionContext(info) ? (
         <AutoResumeActionRow state="recorded" info={info} inFlight={autoResumeInFlight === true} />
@@ -1647,6 +1553,8 @@ export function SystemCard({
       return <ContextRebuildCard data={data} />;
     case 'session-import':
       return <SessionImportCard data={data} />;
+    case 'task-move':
+      return <TaskMoveSeparator data={data} />;
     case 'learn':
       return <LearnStatusCard data={data} contextSessionId={sessionId} />;
     case 'review':
@@ -1678,14 +1586,6 @@ export function SystemCard({
   }
 }
 
-// ── CmdCard ──────────────────────────────────────────────────────────────
-// /cmd shell 执行结果 —— 终端风格, 严格遵守 docs/design-rules/cindy-design-system.md 的"全灰度"规则:
-//   - 不允许任何 chromatic 色 (无绿/红/橙)
-//   - 状态/cmdLine/输出全部走 msg-* 灰度 token
-//   - exit 0 / exit !=0 / TIMEOUT 通过文案区分, 不通过颜色
-// 字段从 main 端 CmdExecutionResult broadcast 过来, 形状契约见
-// apps/desktop/src/main/commands/builtins.ts:CmdExecutionResult。
-
 function CmdCard({ data }: { data?: Record<string, unknown> }) {
   const { t } = useTranslation();
   const cmdLine = (data?.cmdLine as string) ?? '';
@@ -1697,8 +1597,6 @@ function CmdCard({ data }: { data?: Record<string, unknown> }) {
   const timedOut = Boolean(data?.timedOut);
   const spawnError = data?.spawnError as string | undefined;
 
-  // 状态 chip —— 全灰度, pill 形状 (docs/design-rules/cindy-design-system.md §4 Chip & Button Neutrals)。
-  // 文案区分 ok / timeout / spawn-err / exit code。
   const statusText = timedOut ? 'timeout' : spawnError ? 'spawn err' : `exit ${exitCode}`;
   const statusChip = (
     <Badge tone="outline" mono className="bg-[var(--msg-tool-card-bg)] text-[var(--msg-tool-text)]">
@@ -1706,9 +1604,6 @@ function CmdCard({ data }: { data?: Record<string, unknown> }) {
     </Badge>
   );
 
-  // cmdLine + 各种输出块共用同一个等宽 + 灰度 Card-tone block (12px radius 是
-  // docs/design-rules/cindy-design-system.md §5 内置容器圆角)。stderr 和 stdout 视觉一致, 仅靠上方 label 区分,
-  // 不用红色 (违反 §2 grayscale 硬规则)。
   const blockClass = cn(
     'mt-1 max-h-[320px] overflow-auto whitespace-pre-wrap break-words',
     'rounded-xl px-3 py-2.5',

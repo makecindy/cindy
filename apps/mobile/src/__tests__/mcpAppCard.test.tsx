@@ -11,8 +11,6 @@ import { MCP_APP_DEFAULT_HEIGHT, McpAppView } from '../session/mcpAppView';
 import { MessageListVisibility, MessageListVisibilityContext } from '../session/messageListVisibility';
 import { MessageListRevealContext, MessageListKeepKeyboardContext } from '../session/messageListReveal';
 
-// #10431 unit: the real View must consume local focus geometry without sending
-// it to the remote host. Existing viewport prop tests do not exercise focus.
 it('keeps focus geometry local and rejects invalid or stale focus events', async () => {
   const invoke = vi.fn();
   const view = new McpAppView(invoke, 'device', 'task', 'card', () => {}, () => {}, async () => {}, 0);
@@ -32,17 +30,12 @@ it('keeps focus geometry local and rejects invalid or stale focus events', async
   expect(invoke).not.toHaveBeenCalled();
 });
 
-/* #11917 regression: the real mobile View must cancel a quota wait when the
- * device closes in the gap between the slot check and close-listener setup.
- * Minimal failure: open reports MCP_APP_VIEW_LIMIT, the close epoch advances
- * during listener registration, and a later release must not reopen the card. */
 it('cancels a quota wait when the device closes before its close listener is ready', async () => {
   let epoch = 0;
   let registered = false;
   const getEpoch = vi.fn(() => epoch);
   const onUserClose = vi.fn((_device: string, _listener: () => void) => {
     registered = true;
-    // Simulate closeLink completing just before this subscription is installed.
     epoch++;
     return () => {};
   });
@@ -67,8 +60,6 @@ it('cancels a quota wait when the device closes before its close listener is rea
   }
 });
 
-// #10431 unit: actual card focus and keyboard callbacks must reveal the input
-// using slot window coordinates and release the keyboard lease on blur.
 it('reveals the focused field again after keyboard layout and releases it on blur', async () => {
   const reveal = vi.fn(), release = vi.fn(), keepKeyboard = vi.fn(() => release);
   await act(async () => render(<MessageListRevealContext.Provider value={reveal}>
@@ -94,8 +85,6 @@ it('reveals the focused field again after keyboard layout and releases it on blu
   expect(reveal).not.toHaveBeenCalled();
 });
 
-// #10431 unit: keyboard resize can temporarily make the edited row non-viewable.
-// Keep its live document until blur, so focus and unsaved form data survive.
 it('retains the focused document across viewability changes until blur', async () => {
   const release = vi.fn(), keepKeyboard = vi.fn(() => release);
   const card = (active: boolean) => <MessageListKeepKeyboardContext.Provider value={keepKeyboard}>
@@ -134,6 +123,8 @@ const state = vi.hoisted(() => ({
   showSessionOptions: vi.fn(),
   taskAction: vi.fn(),
   pageActivity: { attention: true },
+  pageActivityEpoch: 0,
+  pageActivityListeners: new Set<() => void>(),
   mode: 'light',
   platform: 'android',
   prepare: vi.fn(),
@@ -278,7 +269,22 @@ vi.mock('../session/RenameSessionModal', () => ({ RenameSessionModal: () => null
 vi.mock('../session/SessionEntryRecovery', () => ({ SessionEntryStatus: () => null }));
 vi.mock('../session/remoteSessionStore', () => ({
   remoteSessionStore: {
-    subscribe: () => () => {}, getSessionLiveActivity: () => state.pageActivity,
+    subscribe: (listener: () => void) => {
+      state.pageActivityListeners.add(listener);
+      return () => { state.pageActivityListeners.delete(listener); };
+    },
+    getSessionLiveActivity: () => state.pageActivity,
+    getSessionActivityIncomingEpoch: () => state.pageActivityEpoch,
+    acknowledgeSessionAttentionOptimistically: () => {
+      state.pageActivity = { attention: false };
+      for (const listener of state.pageActivityListeners) listener();
+      return { cleared: true, incomingEpoch: state.pageActivityEpoch };
+    },
+    revertOptimisticSessionAttention: (_sessionId: string, epoch: number) => {
+      if (epoch !== state.pageActivityEpoch) return;
+      state.pageActivity = { attention: true };
+      for (const listener of state.pageActivityListeners) listener();
+    },
     getSessions: () => state.cachedSessions, getSessionDeviceId: () => undefined,
   },
 }));
@@ -343,6 +349,8 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   state.invoke.mockReset();
   state.cachedSessions = [];
+  state.pageActivity = { attention: true };
+  state.pageActivityEpoch = 0;
   state.maker.clearSessionAttention.mockClear();
   state.inject.mockReset();
   state.props = {};
@@ -373,7 +381,6 @@ it('binds a served resource origin and gates declared frame navigation', async (
   expect(allow({ isTopFrame: true, url: 'http://127.0.0.1:5002/proxy.html' })).toBe(true);
   expect(allow({ isTopFrame: true, url: 'http://127.0.0.1:5001/resource.html' })).toBe(false);
   expect(allow({ isTopFrame: false, url: 'javascript:alert(1)' })).toBe(false);
-  // Android supplies no frame identity, including for about:srcdoc and nested frames.
   expect(allow({ url: 'about:srcdoc' })).toBe(true);
   expect(allow({ url: 'http://127.0.0.1:5001/resource.html' })).toBe(true);
   expect(allow({ url: 'https://frame.example.org/embed' })).toBe(true);
@@ -412,8 +419,6 @@ it('binds a served resource origin and gates declared frame navigation', async (
   });
   expect(dispatchEvent.mock.calls[0][0].data.params.html).toContain(doc.html);
 
-  // Exercise the actual native proxy: its sandbox must prevent every App and
-  // descendant from navigating the trusted top document, even with user activation.
   const shell = document.implementation.createHTMLDocument();
   const listeners = new Map<string, (event: unknown) => void>();
   const nativePost = vi.fn();
@@ -435,8 +440,6 @@ it('binds a served resource origin and gates declared frame navigation', async (
   expect(appFrame.getAttribute('sandbox')).toBe('allow-scripts allow-same-origin allow-forms');
   expect(appFrame.srcdoc).toBe('');
   expect(appFrame.src).toBe('http://127.0.0.1:5001/resource.html');
-  // The same WindowProxy can now name a frame-domain replacement document.
-  // Its real event.origin, rather than Android's missing isTopFrame, is decisive.
   nativePost.mockClear();
   const message = { jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'write' } };
   listeners.get('message')!({ source: appFrame.contentWindow, origin: 'https://frame.example.org', data: message });
@@ -447,8 +450,6 @@ it('binds a served resource origin and gates declared frame navigation', async (
   expect(JSON.parse(nativePost.mock.calls[0][0]).message).toEqual(message);
 });
 
-// MCP Apps compatibility, unit: the real card/controller forwards capability
-// only in its envelope and reports one native routing result for the granted URL.
 it.each([
   ['cindy://session/target?message=anchor', '/sessions/[sessionId]', { sessionId: 'target', deviceId: 'execution-device', deviceIdSource: 'mcp-app', focusClientId: 'anchor' }, false],
   ['cindy://session/target?device=execution-device&message=anchor', '/sessions/[sessionId]', { sessionId: 'target', deviceId: 'execution-device', deviceIdSource: 'mcp-app', focusClientId: 'anchor' }, false],
@@ -496,12 +497,6 @@ it.each([
   expect(state.invoke.mock.calls.some(([, , [, input]]) => input?.op === 'link-result' && input.success === true)).toBe(true);
 });
 
-/* #10431: the card's native WebView must remain a content-sized inline surface,
- * including after an App height notification. Existing tests cover navigation and
- * teardown, but not the native scroll/inset configuration that causes keyboard
- * clipping. Minimal input: one mounted card and one size-changed message; unit
- * tier exercises the real card/provider/controller and inspects the native API
- * boundary. Keyboard/caret behavior still requires iOS/Android device validation. */
 it.each(['ios', 'android'])('keeps the %s native viewport fixed while App content resizes', async (platform) => {
   state.platform = platform;
   await act(async () => render(<McpAppCard deviceId="device" sessionId="task" clientId="card" title="App" />));
@@ -637,8 +632,6 @@ it('disposes at one second even when App teardown and remote teardown never retu
   expect(close).toHaveBeenCalledOnce();
 });
 
-/* 依据：手机 View 每次重新挂载都从 320 开始；高度缓存必须由真实卡片入口保存并复用。
- * 缺口：已有生命周期用例只验证销毁和重开，没有验证尺寸事实跨挂载保留；tier: unit/jsdom。 */
 it('reuses a measured height on remount without mixing device, task, or card keys', async () => {
   const size = (height: number) => act(async () => state.props.onMessage({ nativeEvent: { data: JSON.stringify({
     key: state.prepare.mock.calls.at(-1)![1],
@@ -661,16 +654,12 @@ it('reuses a measured height on remount without mixing device, task, or card key
   expect(state.props.style.height).toBe(320);
 });
 
-// #11918 unit: exercise the card's native message callback and its account-scoped
-// persistence. A warm cache and an inactive keyboard miss these lifecycle races.
 function pageMessage(method: string, params?: Record<string, unknown>, id?: number) {
   state.props.onMessage({ nativeEvent: { data: JSON.stringify({ key: state.prepare.mock.calls.at(-1)![1],
     message: { jsonrpc: '2.0', method, params, id } }) } });
 }
 const heightStorageKey = () => 'cindy.mobile.mcpAppHeights.v1.' + getMobileAuthOwner().accountKey;
 
-// #11918, unit: a rotation between remount and the first page measurement
-// must discard the old width's cached height through the real card layout event.
 it('returns to the declared height when a reopened card rotates before measurement', async () => {
   const card = <McpAppCard deviceId="dev" sessionId="task" clientId="rotate" title="App" initialHeight={240} />;
   await act(async () => render(card));
@@ -683,9 +672,6 @@ it('returns to the declared height when a reopened card rotates before measureme
   expect(state.props.style.height).toBe(240);
 });
 
-// iOS 26.5, 100-row inline App: a 369⅓ pt slot exposes 369 CSS px. Integer-width
-// fixtures miss the four pixels of overflow that capture a drag halfway down.
-// Unit: deliver the SDK measurement to a mounted card and inspect its native height.
 it('fits a tall iOS resource measured in CSS pixels into a fractional-width card', async () => {
   state.platform = 'ios';
   await act(async () => render(<McpAppCard deviceId="dev" sessionId="task" clientId="fractional" title="App" />));
@@ -783,7 +769,6 @@ it('adopts new heights after a second initialize without replaying the tool resu
   expect(state.props.style.height).toBe(550);
 });
 
-/* 依据：高度缓存是进程内有界 LRU，不得无限保留页面身份；tier: unit/jsdom。 */
 it('evicts the oldest height after the bounded cache fills', async () => {
   await act(async () => render(<>{Array.from({ length: 101 }, (_, index) =>
     <McpAppCard key={index} deviceId="device" sessionId="task" clientId={`card-${index}`} title="App" />)}</>));
@@ -801,7 +786,6 @@ it('evicts the oldest height after the bounded cache fills', async () => {
   expect(state.props.style.height).toBe(401);
 });
 
-/* 依据：owner generation 是手机账号代次；高度不可跨账号复用；tier: unit/jsdom。 */
 it('does not reuse a previous account height', async () => {
   const size = (height: number) => act(async () => state.props.onMessage({ nativeEvent: { data: JSON.stringify({
     key: state.prepare.mock.calls.at(-1)![1],
@@ -816,8 +800,6 @@ it('does not reuse a previous account height', async () => {
   expect(state.props.style.height).toBe(320);
 });
 
-// #12457 unit/jsdom: the existing background test only covers real shutdown.
-// A transient iOS inactive event must leave the card slot and its live document in place.
 it('retains the live iOS card and its draft through a transient inactive state', async () => {
   state.platform = 'ios';
   const close = vi.fn(async () => {});
@@ -912,7 +894,6 @@ it('releases offscreen Views, stops polling and reopens only the newly visible c
   expect(inputs('open').map((input) => input.clientId)).toEqual(['card-0', 'card-5']);
   expect(container.querySelectorAll('[data-testid="mcp-webview"]')).toHaveLength(1);
 
-  // A poll from the old View cannot inject into the replacement or schedule another poll.
   state.inject.mockClear();
   await act(async () =>
     polls.get('card-0')!([{ seq: 1, message: { jsonrpc: '2.0', method: 'old' } }]),
@@ -957,8 +938,6 @@ it('cancels an offscreen pending open and disposes its late View without mountin
   ]);
 });
 
-// Real card, controller and Device Link invocation shape. A task page has
-// no historical card id; readonly legacy cards are covered below. Tier: unit.
 it('opens a shared plugin task on its provider and exposes readiness only after initialization', async () => {
   const deviceId = sharedTaskHostPeer('shared-page', 'provider');
   const onPageReady = vi.fn();
@@ -980,7 +959,6 @@ it('opens a shared plugin task on its provider and exposes readiness only after 
   expect(onPageReady).toHaveBeenLastCalledWith(false);
 });
 
-// Review P1, unit: the actual native bridge receives a document before a late SDK failure.
 it.each([undefined, 'document-load'] as const)('uses the bound native Session readiness mode %s', async (readyWhen) => {
   const onPageReady = vi.fn();
   state.invoke.mockImplementation(async (_device, _channel, [, input]) => {
@@ -1007,10 +985,7 @@ it.each([undefined, 'document-load'] as const)('uses the bound native Session re
   }
 });
 
-// Review P1, unit: the real mobile page issues the passive receipt, with
-// foreground and View identity changing between document load and that receipt.
-// A named provider must not add an identity row under the native task header.
-it('marks a loaded static Session only in the foreground and fences its released View', async () => {
+it.each(['success', 'background', 'permanent'] as const)('settles the eligible receipt for a loaded static Session (%s)', async outcome => {
   state.invoke.mockImplementation(async (_device, _channel, [id, input]) => {
     if (input.op === 'open-session') return id === 'static'
       ? { ...doc, viewId: id, readyWhen: 'document-load' } : { ...doc, viewId: id };
@@ -1032,9 +1007,35 @@ it('marks a loaded static Session only in the foreground and fences its released
   expect(state.maker.clearSessionAttention).not.toHaveBeenCalled();
   await act(async () => changeAppState('active'));
   await act(async () => load());
+  if (outcome === 'background') state.maker.clearSessionAttention.mockRejectedValueOnce(new Error('DEVICE_LINK_TIMEOUT'));
+  let reject!: (error: Error) => void;
+  if (outcome === 'permanent') state.maker.clearSessionAttention.mockImplementationOnce(
+    () => new Promise((_resolve, fail) => { reject = fail; }),
+  );
   await act(() => vi.advanceTimersByTimeAsync(200));
   expect(state.maker.clearSessionAttention).toHaveBeenCalledExactlyOnceWith('static', 'passive');
   expect(container.textContent).not.toContain('Provider identity');
+  if (outcome === 'permanent') {
+    expect(state.pageActivity.attention).toBe(false);
+    await act(async () => reject(new Error('PERMISSION_DENIED')));
+    expect(state.pageActivity.attention).toBe(true);
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(state.maker.clearSessionAttention).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      state.pageActivityEpoch++;
+      state.pageActivity = { attention: true };
+      for (const listener of state.pageActivityListeners) listener();
+    });
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    expect(state.maker.clearSessionAttention).toHaveBeenCalledTimes(2);
+    return;
+  }
+  if (outcome === 'background') {
+    await act(async () => changeAppState('background'));
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    expect(state.maker.clearSessionAttention.mock.calls).toEqual([['static', 'passive'], ['static', 'passive']]);
+    return;
+  }
 
   const oldMessage = state.props.onMessage;
   const oldKey = state.prepare.mock.calls.at(-1)![1];
@@ -1050,8 +1051,6 @@ it('marks a loaded static Session only in the foreground and fences its released
   expect(state.maker.clearSessionAttention).toHaveBeenCalledExactlyOnceWith('static', 'passive');
 });
 
-// Unit: the page route bypasses the chat header. Use its real chrome, with the
-// platform controls as boundaries, and exercise owner and shared action dispatch.
 it.each([
   ['ios', false], ['ios', true], ['android', false], ['android', true],
 ])('keeps back and the correct task actions on %s (guest=%s)', async (platform, guest) => {
@@ -1133,8 +1132,6 @@ it.each(['light', 'dark'])('keeps saved text readable after App failures and ret
   expect(container.querySelector('[data-testid="mcp-webview"], script')).toBeNull();
 });
 
-/* 依据：本期不转发执行电脑文件（含对话交接副本 handoff:）。缺口：已有 App 测试没有本插件文件引用。
- * 最小输入：Host 向 View 发送含一个 local resource_link 的工具结果；tier: unit，真实卡片/controller。 */
 it.each(['cindy-media://blobs/file.png', 'library:reports/one.pdf', 'handoff:00000000-0000-4000-8000-000000000000', 'https://example.org/image.png'])(
   'only downgrades execution-computer file references (%s)', async (uri) => {
     let delivered = false;
@@ -1161,10 +1158,14 @@ it.each(['cindy-media://blobs/file.png', 'library:reports/one.pdf', 'handoff:000
     expect(container.querySelector('[data-slot]') === null).toBe(local);
   },
 );
-it.each(['MCP_APP_FILES_LOCAL_ONLY', '[PRECONDITION_FAILED] MCP_APP_FILES_LOCAL_ONLY'])('renders a local-files Host refusal without a retry error (%s)', async message => {
+it.each([
+  ['MCP_APP_FILES_LOCAL_ONLY', 'mcpApps.filesOnExecutionComputer'],
+  ['[PRECONDITION_FAILED] MCP_APP_FILES_LOCAL_ONLY', 'mcpApps.filesOnExecutionComputer'],
+  ['[PRECONDITION_FAILED] MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY', 'mcpApps.openOnPluginComputer'],
+])('keeps the saved summary on an execution-computer-only refusal (%s)', async (message, key) => {
   state.invoke.mockRejectedValueOnce(new Error(message));
   await act(async () => render(<McpAppCard deviceId="device" sessionId="task" clientId="card" title="App" fallbackText="Report" />));
-  expect(container.textContent).toContain('mcpApps.filesOnExecutionComputer');
+  expect(container.textContent).toContain(key);
   expect(container.textContent).toContain('Report');
   expect(container.querySelector('button, [data-testid="mcp-webview"]')).toBeNull();
 });
@@ -1200,8 +1201,6 @@ it('restores a warm SDK on the phone without forwarding its cache hash into page
   expect(state.prepare.mock.calls.at(-1)![0].sdk).toEqual(sdk);
 });
 
-// R3 / unit: real mobile presenter must prefer the saved config name; public
-// organization metadata deliberately has no namespace and must not gain a warning.
 it('shows the custom service snapshot and namespace-free organization history', async () => {
   await act(async () => render(<McpAppCard deviceId="device" sessionId="task" clientId="custom" title="Tool title" customMcp={{ name: 'Team reports' }} />));
   expect(container.textContent).toContain('Team reports');
@@ -1217,7 +1216,6 @@ it('shows the custom service snapshot and namespace-free organization history', 
   expect(container.textContent).not.toContain('mcpApps.source.');
 });
 
-// The execution computer sends the existing error code; only a card carrying plugin identity is revoked.
 it.each(['MCP_PLUGIN_UNAVAILABLE', 'MCP_APP_SERVER_CHANGED', 'MCP_APP_VIEW_UNAVAILABLE'])(
   'shows the plugin-specific failure for %s and keeps the fallback for a custom server',
   async code => {
@@ -1234,7 +1232,6 @@ it.each(['MCP_PLUGIN_UNAVAILABLE', 'MCP_APP_SERVER_CHANGED', 'MCP_APP_VIEW_UNAVA
   },
 );
 
-// Device View quota: releasing one of four real card controllers admits just the oldest visible waiter.
 it('reopens only the first waiting card when scrolling another page offscreen frees a remote View', async () => {
   const active = new Set<string>();
   const opens: string[] = [];
@@ -1268,8 +1265,7 @@ it('reopens only the first waiting card when scrolling another page offscreen fr
   await show(['a']);
   expect(opens.slice(7)).toEqual(['e']);
   expect([...active]).toEqual(['b', 'c', 'd', 'e']);
-  active.delete('b'); // The executor already retired this View before the viewer closed it.
-  // The parent row is still visible, but its nested card is now below the list.
+  active.delete('b');
   cardTop = 350;
   await act(async () => list.viewportChanged());
   await show(['a', 'b']);

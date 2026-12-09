@@ -29,14 +29,12 @@ interface BoundaryProps {
 }
 
 const runtime = vi.hoisted(() => ({
-  // The native-boundary mock assigns both values before any render/assertion.
   props: null as unknown as BoundaryProps, release: 0, width: 400, rowWidth: 400, freezeAnimations: false,
   translation: null as unknown as BoundaryTranslation,
   listeners: new Map<string, (event: { value: number }) => void>(),
   removed: vi.fn(), stopped: vi.fn(), close: vi.fn(), reset: vi.fn(),
   holdRelease: vi.fn(), holdDisclosure: vi.fn(),
 }));
-// Keep the UI-to-JS bridge at the native boundary, like the other row fixtures.
 vi.mock('react-native-reanimated', () => ({ runOnJS: (fn: unknown) => fn }));
 vi.mock('react-native', async () => {
   const { createElement: el, useLayoutEffect } = await import('react');
@@ -83,7 +81,6 @@ vi.mock('@/platform/gestureHandler', async () => {
     __getValue: () => runtime.release,
     interpolate: (config: unknown) => {
       const input = new Animated.Value(0);
-      // Native gesture node is read live when the animation graph is evaluated.
       Object.assign(input, { __getValue: () => runtime.release });
       return input.interpolate(config as Parameters<typeof input.interpolate>[0]) as unknown as BoundaryTranslation;
     },
@@ -107,7 +104,6 @@ vi.mock('lucide-react-native', () => Object.fromEntries(
   ['Check', 'CircleDashed', 'Archive', 'ArchiveRestore', 'Ellipsis', 'Pin', 'PinOff', 'List', 'Search', 'Settings', 'SquarePen'].map((name) => [name, () => null]),
 ));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
-// Registry ownership is real; locale startup is outside this native-boundary fixture.
 vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
 vi.mock('@/session/listDisclosureTransition', () => ({
   useDisclosurePrepare: () => () => {},
@@ -149,12 +145,7 @@ beforeEach(() => {
 });
 afterEach(() => act(() => root.unmount()));
 
-// Unit: render the production classic row at a mocked native boundary. These
-// regressions protect release-position archiving, lazy native trees and disposal;
-// the old import/substring/layout checks never invoked a gesture or React cleanup.
 describe('classic swipe row lifecycle', () => {
-  // Unit regression: the floating task list can be narrower than the app window,
-  // while tablet/wide rows cap full-swipe ergonomically at 248pt.
   it.each([[320, 176], [240, 160], [1024, 248]])('archives a %i-point row at %i points', (width, threshold) => {
     runtime.width = 900;
     runtime.rowWidth = width;
@@ -195,10 +186,6 @@ describe('classic swipe row lifecycle', () => {
     expect(host.querySelector('button')).toBeNull();
   });
 
-  // Unit regression for PR #11650 / discussion_r4637949451. The production
-  // row's label must disappear when its shrinking capsule cannot contain it,
-  // even while the 150ms armed animation remains at 1. Existing lifecycle tests
-  // only check action dispatch/disposal, not this interrupted visual state.
   it.each([1, -1])('hides overflowing labels during fast return (%s)', (direction) => {
     render();
     act(() => runtime.props.onSwipeableOpenStartDrag());
@@ -230,9 +217,6 @@ describe('classic swipe row lifecycle', () => {
     expect(controls.registry.onRowClose).toHaveBeenCalledWith(expect.stringMatching(/:row$/));
   });
 
-  // Unit regression (docs/product-rules/task-inbox.md, 2026-12-03):
-  // Classic/Android SwipeableSessionRow omits renderRightActions and suppresses full left swipe
-  // for Inbox Working rows while keeping right swipe (Pin/MarkRead) intact.
   it('omits right actions and ignores full left swipe when hideRightActions is enabled', () => {
     render('working');
     expect(runtime.props.renderRightActions).toBeTypeOf('function');
@@ -256,11 +240,9 @@ describe('classic swipe row lifecycle', () => {
     runtime.holdRelease.mockImplementation(() => order.push('release-hold'));
     controls.onArchive.mockImplementation(() => order.push('archive'));
     render('row');
-    // Starting a short swipe does not eagerly hold disclosure.
     act(() => runtime.props.onSwipeableOpenStartDrag('right'));
     expect(runtime.holdDisclosure).not.toHaveBeenCalled();
 
-    // Extending past RIGHT_PANEL_WIDTH (148) acquires the hold before full-swipe release.
     act(() => {
       for (const listener of runtime.listeners.values()) listener({ value: -160 });
     });
@@ -288,7 +270,6 @@ describe('classic swipe row lifecycle', () => {
   });
 });
 
-// Unit, #10586: exercise Android's production project entry at the native boundary.
 describe('Android project swipe actions', () => {
   let registry: SwipeRowRegistry;
   beforeEach(() => { registry = createSwipeRowRegistry(); });

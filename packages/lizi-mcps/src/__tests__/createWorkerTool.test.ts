@@ -1,8 +1,3 @@
-/**
- * create_worker 工具单测 —— schema 校验 + host 透传。
- * label 是 switch_focus 的稳定定位键，工具层要和 desktop 创建边界共用同一组约束。
- */
-
 import { describe, expect, it, vi } from 'vitest';
 
 import { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
@@ -50,8 +45,6 @@ function setupWorkerSession() {
 }
 
 describe('create_worker tool', () => {
-  // PR2: the public tool must preserve a new worktree request and return actual spawn facts.
-  // Existing directory tests only cover an explicit existing path. Unit, real registry schema.
   it.each([{}, { source_branch: 'release' }])('passes new_worktree %j and returns the actual directory and owned checkout', async (request) => {
     const registry = new XdtHelperToolRegistry();
     const createWorker = vi.fn(async () => ({ ok: true as const, workerId: 'worker', workerSessionId: 'session',
@@ -115,7 +108,6 @@ describe('create_worker tool', () => {
   });
 
   it('flattens a one-level-nested images array instead of failing schema validation', async () => {
-    // 模型常见误传是多套一层([[/a.png],[/b.png]]); 接口要自愈而不是报参数错。
     const { registry, createWorker } = setup();
     const result = await registry.call('create_worker', {
       role: 'developer', agent: 'codex', label: 'worker',
@@ -128,7 +120,6 @@ describe('create_worker tool', () => {
   });
 
   it('unwraps the XML-style {item:[...]} wrapper instead of failing schema validation', async () => {
-    // 实测形态: 模型/兼容层把数组参数输出成 {item:[...]}(TapTap 会话 5 连败的元凶)。
     const { registry, createWorker } = setup();
     const result = await registry.call('create_worker', {
       role: 'developer', agent: 'codex', label: 'worker',
@@ -142,7 +133,6 @@ describe('create_worker tool', () => {
   });
 
   it('wraps a single-element-collapsed {item:string} and bare string into an array', async () => {
-    // 实测形态: 单图时 <item> 单实例被兼容层折叠成标量 —— scout 单图 4 连拒的根因。
     const { registry, createWorker } = setup();
     const wrapped = await registry.call('create_worker', {
       role: 'developer', agent: 'codex', label: 'w1',
@@ -173,7 +163,6 @@ describe('create_worker tool', () => {
     expect(createWorker).not.toHaveBeenCalled();
   });
 
-  // #13619, unit: a created Worker can have either a rejected or an unconfirmed first input.
   it.each([['DELIVERY_UNKNOWN', 'unknown'], ['SEND_FAILED', 'not_delivered']])(
     'reports the first task separately from creation for %s', async (code, expected) => {
       const { registry, createWorker } = setup();
@@ -225,7 +214,6 @@ describe('create_worker tool', () => {
       },
     });
 
-    // 满载只是不能新建：面向用户的句子要说清剩余额度、既有 Worker 照常可用、下一步怎么做。
     const data = (parse(result) as { data: { user_report: string; suggestions: string[] } }).data;
     expect(data.user_report).toContain('上限 3');
     expect(data.user_report).toContain('剩余 0');
@@ -369,8 +357,6 @@ describe('create_worker tool', () => {
   });
 });
 
-// Unit/public registry: optional agent schema and actual route/default provenance are wire behavior.
-// Previous cases supplied agent and could not catch echoing request fields instead of resolved fields.
 it('accepts omitted agent and returns the resolved route and branch fallback', async () => {
   const { registry, createWorker } = setup();
   createWorker.mockResolvedValueOnce({ ok: true, workerId: 'worker', workerSessionId: 'session',
@@ -382,8 +368,6 @@ it('accepts omitted agent and returns the resolved route and branch fallback', a
     defaults: { source: 'memory' }, worktree_source: { source_branch: 'main', fallback_reason: 'saved branch missing' } });
 });
 
-// 2026-12-01 回归：create_worker 须支持 model_group 透传与互斥校验，并在回执暴露实际绑定的 model_group。
-// 生产入口：registerCreateWorkerTool；最小输入：仅传 model_group+effort 与混传 agent/model 冲突；tier: unit。
 it('forwards model_group on create_worker, echoes resolved model_group, and rejects conflicting route overrides', async () => {
   const { registry, createWorker } = setup();
   createWorker.mockResolvedValueOnce({
@@ -424,7 +408,6 @@ it('forwards model_group on create_worker, echoes resolved model_group, and reje
   }
   expect(createWorker).toHaveBeenCalledTimes(1);
 
-  // 2026-12-02：跨电脑 Worker 允许 execution_device_id + model_group（由执行电脑解析自身路由）。
   createWorker.mockResolvedValueOnce({
     ok: true,
     workerId: 'worker-remote-mg',

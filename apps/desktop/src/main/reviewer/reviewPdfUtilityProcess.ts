@@ -1,21 +1,5 @@
-/**
- * One-shot packaged Electron utility process for bounded PDF reading.
- *
- * 两种作业共用这一条链路(同一个 forge entry —— pdfjs 只打包一份,也只在这里跑):
- *  - 'extract' : Reviewer 读 PDF 交付物正文。
- *  - 'inspect' : cindy_docs 的 inspect_pdf,回读刚生成的 PDF 做产出自检。
- * 正式包关闭 RunAsNode,PDF.js 一律在这个一次性进程里跑,超时直接 kill。
- */
-
-// Electron utility processes have `process.type="utility"`, so PDF.js does not
-// run its own Node bootstrap. This import must stay before both PDF.js bundles.
 import './pdfNodeDomPolyfills.js';
 
-// PDF.js uses a fake worker under Node and otherwise loads `./pdf.worker.mjs`
-// with a variable dynamic import. Forge/Vite cannot discover or copy that
-// sibling into the packaged `.vite/build` directory. Importing it here both
-// bundles the worker implementation and initializes `globalThis.pdfjsWorker`,
-// so the fake worker never depends on an unshipped runtime file.
 import 'pdfjs-dist/legacy/build/pdf.worker.mjs';
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
 
@@ -34,7 +18,6 @@ interface ParentPortLike {
 
 const parentPort = (process as unknown as { parentPort?: ParentPortLike }).parentPort;
 
-/** 两种请求共有的字节与页数护栏。 */
 function hasValidEnvelope(request: Partial<ReviewPdfUtilityRequest>): boolean {
   return (
     typeof request.id === 'string' &&
@@ -138,7 +121,6 @@ export async function extractReviewPdfText(
   }
 }
 
-/** pdfjs 里代表"画了一张图"的算子。用于区分「这页有图」和「这页什么都没有」。 */
 const IMAGE_OPS: readonly number[] = [
   pdfjs.OPS.paintImageXObject,
   pdfjs.OPS.paintInlineImageXObject,
@@ -150,10 +132,6 @@ const IMAGE_OPS: readonly number[] = [
   pdfjs.OPS.paintSolidColorImageMask,
 ].filter((op): op is number => typeof op === 'number');
 
-/**
- * 真正会留下可见像素的算子。save/restore、transform、clip、构造但未描边的
- * path 等控制算子不能算“画过”，否则合法的 `q Q` 空白页会被误报为非空。
- */
 const VISIBLE_PAINT_OPS: readonly number[] = [
   pdfjs.OPS.stroke,
   pdfjs.OPS.closeStroke,
@@ -177,9 +155,6 @@ export function pageVisibilityUnverified(
   imageOps: number | null,
   textFailed = false,
 ): boolean {
-  // This flag denotes an incomplete structural read, not every page that
-  // legitimately contains content. A successful operator parse must still
-  // allow the normal structural verdict to be `ok`.
   void textChars;
   return textFailed || drawOps === null || imageOps === null;
 }
@@ -200,26 +175,6 @@ export function selectPdfPageNumbers(
   return Array.from({ length: count }, (_, index) => index + 1);
 }
 
-/**
- * 读 PDF 的结构快照:页数、每页尺寸/旋转、文本量与开头片段、绘图与图像算子数,
- * 并据此判定结构上空白页。这里不做位图渲染,但算子读取成功的页面仍可
- * 正常给出结构 verdict;只有算子解析失败/未完成才标记 visibilityUnverified。
- *
- * 这是 cindy_docs 产出自检的数据来源 —— 生成 PDF 最常见也最难自查的翻车是
- * 「文件生成了、打开是白的」,它在字节数上完全正常。这里给的是确定性证据:
- * 某页 textChars=0 且 drawOps=0 且 imageOps=0,那它在结构上就是白的；反之
- * 仅能证明存在结构内容,不能证明最终像素肉眼可见;这不把每一页都降级成 warning。
- *
- * 算子表单独 try/catch:损坏页或超预算时降级成 null 而不是让整次检查失败 ——
- * 半份结构信息也比"检查工具自己挂了"有用。null 时 blank 恒为 false,并标记
- * visibilityUnverified,不把未完成的结构检查当成通过。
- *
- * 文字提取同样逐页 try/catch。pdf.js 对部分合法文件会在 getTextContent 里抛错
- * (例如内容流开头先以字号 0 显示文字、此前未设字体时的
- * "Cannot read properties of null (reading 'name')",常见于隐形水印),此时
- * 文件本身可正常渲染。该页记为 textError + visibilityUnverified,blank 恒为 false,
- * 其余页照常检查;整份文件打不开(InvalidPDFException 等)仍然整体抛错。
- */
 export async function inspectPdfPages(
   data: Uint8Array,
   requestedPages: readonly number[],
@@ -231,8 +186,6 @@ export async function inspectPdfPages(
     useWorkerFetch: false,
     useWasm: false,
     stopAtErrors: true,
-    // 与 extract 不同:这里要数图像算子,不能把 maxImageSize 卡到 1(那会让含图页
-    // 直接报错)。仍然不解码到位图 —— 只读算子表,内存占用与页面复杂度成正比。
     isOffscreenCanvasSupported: false,
     isImageDecoderSupported: false,
     disableFontFace: true,
@@ -247,7 +200,6 @@ export async function inspectPdfPages(
     document = await loadingTask.promise;
     const numPages = document.numPages;
 
-    // 去重 + 升序 + 丢掉越界页码;不传则从第 1 页顺序取。
     const selected = selectPdfPageNumbers(numPages, requestedPages, maxPages);
 
     const pages: ReviewPdfPageInspection[] = [];

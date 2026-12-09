@@ -11,7 +11,6 @@ vi.mock('../companionCloudStore', () => ({ useCompanionCloud: () => stores.cloud
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key.replace('bots.groupChat.task.state.', 'state:') }),
 }));
-// The live card reads stores of its own; this card only decides whether to show it.
 vi.mock('../BotCollaborationCard', () => ({
   BotTaskCard: ({ sessionId }: { sessionId?: string }) => <span data-testid="live-card">live:{sessionId}</span>,
 }));
@@ -69,19 +68,16 @@ describe('BotGroupTaskCard', () => {
   });
 
   it('shows my own teammate\'s task as the snapshot on another of my computers: it runs on its home', () => {
-    // A local copy whose home is elsewhere holds neither the group lane nor the task.
     stores.cloud = homedOn('home-desktop');
     render(<BotGroupTaskCard task={task('started')} owned botId="bot-a" />);
     expect(screen.queryByTestId('live-card')).toBeNull();
     expect(screen.getByTestId('bot-group-task').textContent).toContain('Launch post');
     cleanup();
-    // No copy here at all.
     stores.cloud = EMPTY_COMPANION_CLOUD_SNAPSHOT;
     stores.profileIds = [];
     render(<BotGroupTaskCard task={task('started')} owned botId="bot-a" />);
     expect(screen.queryByTestId('live-card')).toBeNull();
     cleanup();
-    // A copy shadowed after its home moved away.
     stores.profileIds = ['bot-a'];
     stores.cloud = { ...EMPTY_COMPANION_CLOUD_SNAPSHOT, demotedBotIds: ['bot-a'] };
     render(<BotGroupTaskCard task={task('started')} owned botId="bot-a" />);
@@ -89,7 +85,6 @@ describe('BotGroupTaskCard', () => {
   });
 });
 
-// bot-group-chat.md §10, revision 2: the teammate's owner opens the task where it runs; others see the card.
 describe('BotGroupLiveTaskCard', () => {
   const live = { taskId: 'task-1', deviceId: 'other-mac', title: 'Fix login', state: 'waiting' as const, requesterName: 'Ann', botName: 'Cindy' };
   it.each([[true, false], [true, true], [false, true]])('opens the task only for its owner (owner: %s, here: %s)', async (openable, here) => {
@@ -104,7 +99,6 @@ describe('BotGroupLiveTaskCard', () => {
     else expect(nav.pin).toHaveBeenCalledWith('other-mac', 'task-1');
   });
 
-  // 2026-11-11 owner decision: where the task stopped follows its state on the same line.
   it('shows where the task stopped after its state', () => {
     render(<BotGroupLiveTaskCard task={{ ...live, state: 'idle', summary: 'Preflight failed' }} />);
     expect(screen.getByTitle('bots.groupChat.task.askedBy · bots.groupChat.task.live.idle · Preflight failed')).toBeTruthy();

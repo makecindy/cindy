@@ -1,7 +1,3 @@
-/**
- * 企业微信个人 bot 的控制文案包。文案跟随用户在 Cindy 里选的界面语言
- * (`imBot.text.wecom.*`), 每个叶子在读取 / 调用时现取, 切换语言后下一条消息即生效。
- */
 import type { IMUnsupportedEntry } from '@cindy/im';
 
 import { imText } from '../shared/imText.desktop';
@@ -176,7 +172,6 @@ export const ui = {
       takeoverLoadingPrompts: [
         (sessionTitle: string) => imText(`${K}.cards.control.takeoverLoadingPrompt`, { sessionTitle }),
       ],
-      // 发给 Agent 的同步指令(当前无消费方), 不属于控制文案, 保持原样。
       sessionAttachedOneshotPrompts: [
         '我已从企业微信接管此任务。请简要同步当前进度，并询问下一步指令。',
       ],

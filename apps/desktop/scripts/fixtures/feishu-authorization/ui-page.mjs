@@ -9,7 +9,6 @@ export default {
     'Live Feishu authorization, browser navigation, credentials, bot provisioning and WebSocket handshake',
   stubs: {
     'src/renderer/components/settings/ImDefaultSettingsSection':
-      // ImBotDefaultsField 是 ImChannelProjectRows 用的行包装, 替身要一起给。
       'export const ImDefaultSettingsSection = () => null;\nexport const ImBotDefaultsField = ({ label, children }) => (<div>{label}{children}</div>);',
     'src/renderer/components/settings/FeishuBotNotificationSection':
       'export const FeishuBotNotificationSection = () => null;',
@@ -42,8 +41,6 @@ export default {
     if (ui.data.denied) {
       await ui.emit('feishu-registration', {
         status: 'error',
-        // runId 必须与 registrationBegin 返回的一致: renderer 据此判定结果
-        // 属于当前这一轮，带不上就会被当作旧轮次收尾而忽略。
         runId: 1,
         error: 'Authorization denied (fixture)',
       });

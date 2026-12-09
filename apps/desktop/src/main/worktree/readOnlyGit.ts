@@ -1,11 +1,3 @@
-/**
- * Read-only Git execution for the Node Host's browse channels.
- *
- * A Host read must never change the repository it is asked about: no index refresh, no
- * auto-maintenance, no global trust repair, no lazy fetch of missing objects in a partial clone,
- * no filter programs, and no loose objects from a merge-tree preflight. Desktop keeps its
- * historical behaviour; only callers that opt into this budget get the stricter contract.
- */
 import { lstat, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -15,21 +7,14 @@ import { gitExec, GitExecError, type GitExecOpts, type GitExecResult } from './g
 
 const log = createLogger('readOnlyGit');
 
-/** One request's budget; every Git child of the request shares the same deadline. */
 export interface ReadOnlyGitBudget {
   signal?: AbortSignal;
   timeoutMs?: number;
-  /** Absolute performance.now() deadline already computed by the caller. */
   deadlineAtMs?: number;
 }
 
-/** Default ceiling for a browse read, matching the Profile-hold probe budget. */
 export const READ_ONLY_GIT_TIMEOUT_MS = 10_000;
 
-/**
- * The read is impossible without changing the repository (or without knowing it would not).
- * Callers answer with a conservative "unknown" instead of running the command.
- */
 export class ReadOnlyGitUnavailableError extends Error {
   constructor(readonly reason: string) {
     super(`Read-only Git unavailable: ${reason}`);
@@ -37,7 +22,6 @@ export class ReadOnlyGitUnavailableError extends Error {
   }
 }
 
-/** Build the shared deadline once so a request cannot restart the clock per command. */
 export function createReadOnlyGitBudget(
   budget: ReadOnlyGitBudget = {},
 ): Required<Pick<ReadOnlyGitBudget, 'timeoutMs' | 'deadlineAtMs'>> & ReadOnlyGitBudget {
@@ -46,10 +30,6 @@ export function createReadOnlyGitBudget(
   return { ...budget, timeoutMs, deadlineAtMs };
 }
 
-/**
- * Late-bound env for every observation: optional locks off and lazy fetch disabled, so a partial
- * clone cannot silently download missing objects into the repository.
- */
 export const READ_ONLY_GIT_ENV = {
   LC_ALL: 'C',
   GIT_OPTIONAL_LOCKS: '0',
@@ -67,7 +47,6 @@ export function readOnlyGitOptions(budget: ReadOnlyGitBudget = {}): GitExecOpts 
   };
 }
 
-/** First Git version that honours GIT_NO_LAZY_FETCH. */
 const NO_LAZY_FETCH_MAJOR = 2;
 const NO_LAZY_FETCH_MINOR = 45;
 
@@ -98,10 +77,6 @@ function supportsNoLazyFetch(version: [number, number] | null): boolean {
   return version[1] >= NO_LAZY_FETCH_MINOR;
 }
 
-/**
- * git config --get exits 1 when the key is absent. That is an answer (no such key), not a
- * failed probe; an exit code of null (spawn failure) or any other code means we learned nothing.
- */
 async function configOrAbsent(
   args: readonly string[],
   cwd: string,
@@ -115,28 +90,19 @@ async function configOrAbsent(
   }
 }
 
-/** A partial clone is the only repository shape where a read can trigger a network fetch. */
 async function isPartialClone(cwd: string, budget: ReadOnlyGitBudget): Promise<boolean | 'unknown'> {
   try {
     const options = readOnlyGitOptions(budget);
-    // Two independent signals. Treeless clones commonly set only remote.*.promisor and leave
-    // extensions.partialClone absent, so the first exit 1 must not skip the second query.
     const extension = await configOrAbsent(['config', '--get', 'extensions.partialClone'], cwd, options);
     const promisors = extension?.trim()
       ? null
       : await configOrAbsent(['config', '--get-regexp', '^remote\\..*\\.promisor$'], cwd, options);
     return Boolean(extension?.trim()) || Boolean(promisors?.trim());
   } catch {
-    // The probe itself failed: we cannot prove this is not a partial clone, so do not cache a
-    // negative and let the caller answer "unknown".
     return 'unknown';
   }
 }
 
-/**
- * Refuse a read whose Git cannot guarantee "no lazy fetch" against a partial clone. Old Git
- * ignores GIT_NO_LAZY_FETCH silently, and running the command would download objects.
- */
 export async function assertReadOnlyGitReady(cwd: string, budget: ReadOnlyGitBudget): Promise<void> {
   const version = await readGitVersion(budget);
   if (supportsNoLazyFetch(version)) return;
@@ -149,7 +115,6 @@ export async function assertReadOnlyGitReady(cwd: string, budget: ReadOnlyGitBud
   }
 }
 
-/** Git that may only observe: optional locks off, no ownership repair, no lazy fetch. */
 export function readOnlyGitExec(
   args: readonly string[],
   cwd: string | undefined,
@@ -163,7 +128,6 @@ export function readOnlyGitExec(
   });
 }
 
-/** Names of configured filter drivers that define one of `kinds` (e.g. `clean|process`). */
 async function configuredFilterDrivers(cwd: string, budget: ReadOnlyGitBudget, kinds: string): Promise<Set<string>> {
   const names = await configOrAbsent(
     ['config', '--name-only', '-z', '--get-regexp', `^filter\\..*\\.(${kinds})$`],
@@ -175,10 +139,6 @@ async function configuredFilterDrivers(cwd: string, budget: ReadOnlyGitBudget, k
   );
 }
 
-/**
- * Git inspects a submodule's worktree only when `<path>/.git` exists. That child `git status`
- * reads the submodule's own config, whose filter drivers the parent cannot list or override.
- */
 async function assertNoPopulatedSubmodule(cwd: string, budget: ReadOnlyGitBudget): Promise<void> {
   let stdout: string;
   try {
@@ -197,33 +157,17 @@ async function assertNoPopulatedSubmodule(cwd: string, budget: ReadOnlyGitBudget
   }
 }
 
-/**
- * Leading options and subcommand for a dirty-state read (`git status`) that runs no filter
- * program. A clean or process filter is external, and Git LFS stores objects under .git/lfs while
- * it cleans, so every configured driver is blanked. Without the filter Git hashes the raw bytes: a
- * filtered file whose stat changed may be reported as modified, an over-count rather than a write.
- * Submodules are not recursed into; a populated one makes the dirty state unknown.
- */
 export async function readOnlyStatusArgs(cwd: string, budget: ReadOnlyGitBudget): Promise<string[]> {
   const drivers = await configuredFilterDrivers(cwd, budget, 'clean|process');
   await assertNoPopulatedSubmodule(cwd, budget);
   const args: string[] = [];
   for (const driver of drivers) {
-    // `-c` splits at the first "=", so such a driver cannot be overridden.
     if (driver.includes('=')) throw new ReadOnlyGitUnavailableError('filter driver name contains "="');
-    // A required driver with no command makes Git fail instead of comparing raw bytes.
     args.push('-c', `filter.${driver}.clean=`, '-c', `filter.${driver}.process=`, '-c', `filter.${driver}.required=false`);
   }
-  // Without recursion a populated submodule could appear between the check and the status.
   return [...args, 'status', '--ignore-submodules=dirty'];
 }
 
-/**
- * merge-tree runs a configured `merge.<name>.driver` on files both sides changed, and with
- * `merge.renormalize` also their smudge and clean filters. A temporary object store redirects
- * Git's own writes, not an external program's, so refuse the read. Built-in drivers such as
- * `union` or `binary` run inside Git and need no configuration.
- */
 export async function assertMergeTreeRunsNoProgram(cwd: string, budget: ReadOnlyGitBudget): Promise<void> {
   const drivers = await configOrAbsent(
     ['config', '--name-only', '-z', '--get-regexp', '^merge\\..*\\.driver$'],
@@ -244,7 +188,6 @@ export async function assertMergeTreeRunsNoProgram(cwd: string, budget: ReadOnly
   }
 }
 
-/** Missing objects mean the answer cannot be proven without fetching; callers report unknown. */
 export function isMissingObjectError(error: unknown): boolean {
   if (!(error instanceof GitExecError)) return false;
   return /missing (?:tree|blob|commit|object)|unable to read tree|promisor|partial clone|bad (?:tree|blob|commit)? ?object/i
@@ -269,14 +212,6 @@ async function removeTemporaryDirectory(directory: string): Promise<void> {
   }
 }
 
-/**
- * Run one command against a disposable object store that borrows the repository's objects as
- * alternates. `merge-tree --write-tree` then leaves its tree in the temporary directory instead
- * of the user's repository. The alternates file is used instead of the colon-separated environment
- * variable, so a repository path containing a path separator character still works.
- *
- * Throws ReadOnlyGitUnavailableError when the object directory cannot be represented safely.
- */
 export async function withTemporaryObjectStore<T>(
   cwd: string,
   budget: ReadOnlyGitBudget,

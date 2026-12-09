@@ -30,19 +30,10 @@ function withoutSessionAttribution<T extends LiziMcpSessionContext>(fallback: T)
 export function resolveLiziMcpSessionContext<T extends LiziMcpSessionContext>(
   fallback: T,
 ): T {
-  // Host-provided accessors carry the provenance of this MCP server. Claude
-  // returns its per-session closure; Codex / Pi resolve the current request.
-  // An accessor that cannot resolve a context is authoritative too: returning
-  // the captured fallback (or an unrelated ambient ALS store) would silently
-  // impersonate another session, so strip all session attribution instead.
   if (fallback.getSessionContext) {
     return (fallback.getSessionContext() as T | undefined) ?? withoutSessionAttribution(fallback);
   }
 
-  // Backward compatibility for direct package consumers that construct bridge
-  // servers without the newer explicit accessor. A concrete captured context
-  // is still authoritative; only an unmistakably empty bridge placeholder may
-  // consult the ambient ALS store.
   if (
     fallback.sessionId ||
     fallback.hostCaller ||

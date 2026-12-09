@@ -35,11 +35,6 @@ export function areSessionsStructurallyEqual(a: Session, b: Session): boolean {
   return areValuesEqual(a, b);
 }
 
-/**
- * Reuse previous `Session` object references for rows whose contents did not
- * change across a full snapshot refresh, preserving `React.memo` on sidebar rows.
- * Returns the previous array reference itself when order and every item match.
- */
 export function reconcileSessionListIdentity(
   previous: readonly Session[] | undefined,
   incoming: Session[],

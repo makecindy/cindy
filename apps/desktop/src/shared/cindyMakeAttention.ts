@@ -1,4 +1,3 @@
-/** Native Make results share the task's existing dots without faking Agent turns. */
 export interface CindyMakeAttention {
   kind: 'done' | 'error' | 'running' | 'none';
   key: string;
@@ -17,7 +16,6 @@ function object(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
-/** Accepts both persisted JSON columns and decoded message broadcasts. */
 export function getCindyMakeMessageAttention(message: {
   role?: string;
   agentMeta?: unknown;

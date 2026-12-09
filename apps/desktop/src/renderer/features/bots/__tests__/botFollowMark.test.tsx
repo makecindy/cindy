@@ -137,7 +137,6 @@ describe('useSessionDelegatingBot', () => {
       { botId: 'bot-2', sessionIds: ['s1'], delegatedSessionIds: [] },
     ]);
     await act(async () => render(<><Owner session={session()} /><Owner session={session({ id: 's2' })} /></>));
-    // s1 is the owner's task both Bots follow; s2 is Dash's background task.
     expect(screen.getAllByTestId('owner').map((node) => node.textContent)).toEqual(['none', 'Dash']);
     expect(followScopes).toHaveBeenCalledTimes(1);
   });
@@ -181,7 +180,6 @@ it('ignores a late responsibility snapshot after switching owners', async () => 
   expect(screen.queryByTestId('bot-follow-mark')).toBeNull();
 });
 
-// Regression: Desktop ignored advertised remote following links and excluded remote rows.
 it('uses the remote computer identity for marks and never borrows a same-ID local Bot', async () => {
   h.remote = [{ ...bot('bot-1', 'Remote Dash'), deviceId: 'laptop', followingSessionIds: ['s1'] }];
   const view = render(<Row session={session({ deviceLinkDeviceId: 'laptop' })} />);
@@ -224,7 +222,6 @@ it('filters single and multiple creators, including archived tasks, independentl
   expect(matching([local, remote])).toEqual([tasks[1], tasks[3]]);
 });
 
-// User decision (2026-11-08): a teammate's project is not a project choice; its tasks follow the teammate filter.
 it('counts every task in a teammate project as that teammate, on this computer and on another', async () => {
   followScopes.mockResolvedValueOnce([]);
   h.remote = [{ ...bot('bot-1', 'Remote Dash'), deviceId: 'laptop' }];
@@ -244,7 +241,6 @@ it('counts every task in a teammate project as that teammate, on this computer a
   expect(matching('none')).toEqual([tasks[3]]);
 });
 
-// User regression: one built-in Cindy must filter local and remote creations together.
 it('offers one Cindy across computers without merging a custom namesake or unrelated same-ID bots', async () => {
   h.profiles = [bot('cindy-default', 'Cindy'), bot('custom', 'Cindy')];
   h.remote = [
@@ -270,7 +266,6 @@ it('offers one Cindy across computers without merging a custom namesake or unrel
   expect(matchesTaskCreators(session({ id: 'new-child', deviceLinkDeviceId: 'new-host' }), selected, result.current.index)).toBe(true);
 });
 
-// The filter must reuse the main roster's retired-copy rules, not resurrect a demoted local Cindy.
 it('hides retired copies and filters one cloud companion across its old and current computers', async () => {
   h.profiles = [bot('cindy-default', 'Cindy'), bot('cloud-bot', 'Cindy')];
   h.remote = [{ ...bot('cloud-bot', 'Cindy'), deviceId: 'laptop', delegatedSessionIds: ['remote-child'] }];
@@ -290,7 +285,6 @@ it('hides retired copies and filters one cloud companion across its old and curr
   expect(matchesTaskCreators(session({ id: 'remote-child', deviceLinkDeviceId: 'laptop' }), selection, result.current.index)).toBe(true);
 });
 
-// Unit: the same bot id on another device must not steal ownership; archived lanes retain their avatar.
 it.each(['routine', 'channel'])('uses exact local/remote ownership for %s avatars and filtering', async role => {
   h.remote = [bot('bot-1', 'Remote Dash', { deviceId: 'remote', deviceName: 'Mac' })];
   const local = session({ source: 'bot', companion: { id: 'bot-1', role }, status: 'archived' });
@@ -309,8 +303,6 @@ it.each(['routine', 'channel'])('uses exact local/remote ownership for %s avatar
   expect(matchesTaskCreators(remote, 'none', new Map())).toBe(false);
 });
 
-// Unit / review4390134785: existing coverage starts with a real roster, missing
-// the cloud-only -> known-Cindy -> online transition and saved companion alias.
 it('keeps a cloud-only Cindy selection valid when identity and its home roster arrive', async () => {
   resetCompanionCloudStoreForTests({ enabled: true, selfDeviceId: 'desktop', humanActorId: 'human', demotedBotIds: [],
     actors: [{ id: 'actor', externalId: 'cloud-cindy', name: 'Cindy', avatar: null, homeDeviceId: 'laptop' }] });
@@ -330,4 +322,38 @@ it('keeps a cloud-only Cindy selection valid when identity and its home roster a
   const selected = normalizeTaskCreators(old, result.current.options);
   expect(matchesTaskCreators(session({ id: 'child', deviceLinkDeviceId: 'laptop' }), selected, result.current.index)).toBe(true);
   expect(normalizeTaskCreators([...old, cindyKey], result.current.options)).toEqual([cindyKey]);
+});
+
+it('matches modern V2 remote send_to_session tasks via followingSessionIds and archived createdBySession.botId', async () => {
+  h.remote = [
+    {
+      ...bot('bot-remote', 'Remote Helper'),
+      deviceId: 'win-host',
+      followingSessionIds: ['v2-active-child'],
+      delegatedSessionIds: [],
+    },
+  ];
+  const { result } = renderHook(useTaskCreatorIndex);
+  await act(async () => {});
+  const remoteKey = taskBotKey({ id: 'bot-remote', deviceId: 'win-host' });
+  const activeProjectTask = session({
+    id: 'v2-active-child',
+    deviceLinkDeviceId: 'win-host',
+    projectDir: 'C:\\Users\\me\\projects\\app',
+  });
+  const archivedProjectTask = session({
+    id: 'v2-archived-child',
+    status: 'archived',
+    deviceLinkDeviceId: 'win-host',
+    projectDir: 'C:\\Users\\me\\projects\\app',
+    createdBySession: {
+      kind: 'session',
+      sessionId: 'main-remote',
+      deviceId: 'win-host',
+      botId: 'bot-remote',
+    },
+  });
+  expect(matchesTaskCreators(activeProjectTask, [remoteKey], result.current)).toBe(true);
+  expect(matchesTaskCreators(archivedProjectTask, [remoteKey], result.current)).toBe(true);
+  expect(matchesTaskCreators(activeProjectTask, 'none', result.current)).toBe(false);
 });

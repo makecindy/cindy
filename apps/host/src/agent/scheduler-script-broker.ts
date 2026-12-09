@@ -9,7 +9,6 @@ import type { createHostPluginRuntime } from '../plugins/runtime.js';
 
 type Plugins = Awaited<ReturnType<typeof createHostPluginRuntime>>;
 
-/** Bind the Desktop script capability broker to this owner's Host services. */
 export function createHostSchedulerScriptBroker(ports: {
   plugins(): Plugins | null;
   listProviders(): Promise<ProviderView[]>;
@@ -38,8 +37,6 @@ export function createHostSchedulerScriptBroker(ports: {
     },
     getGhostCardService: () => plugins().cards,
     getGhostPipeDispatcher: () => plugins().dispatcher,
-    // The Desktop collaboration service is not present on Node Host. A granted
-    // sessions.dispatch request is rejected explicitly and omitted from discovery.
     tryGetOrcaCollabService: () => null,
     sessionDispatchAvailable: () => false,
     getSessionRowSnapshotStrict,

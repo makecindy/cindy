@@ -320,12 +320,24 @@ export type GhostHarnessDecl = {
   locales?: {
     [key: string]: GhostHarnessText;
   };
+  /** Optional static declaration that this harness pairs with Cindy's own model providers via
+   * host model routing (`CINDY_HOST_MODEL_PROXY_*`) rather than managing its own sign-in. */
+  hostModelRouting?: GhostHarnessHostModelRouting;
+  standaloneProvider?: false | true;
   [key: string]: unknown;
 };
 
 export type GhostHarnessText = {
   name?: string;
   description?: string;
+};
+
+export type GhostHarnessHostModelRouting = {
+  /** Wire protocols the harness accepts on CINDY_HOST_MODEL_PROXY_URL. */
+  protocols: Array<"openai-responses" | "openai-chat" | "anthropic-messages">;
+  /** Optional provider family allowlist (e.g. `['xai']`). Absent = any Cindy provider whose model
+   * speaks one of `protocols`. */
+  providers?: Array<string>;
 };
 
 export type GhostFileOpenerDecl = {

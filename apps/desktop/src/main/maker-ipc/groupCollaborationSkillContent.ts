@@ -1,13 +1,6 @@
-/**
- * 「群协作」(bot-group-chat.md §9): the one Skill that guides the task of a group's Cindy, shipped
- * with the app like the teammate core and mounted only on those tasks (the task runs in the user's
- * own repository, where Cindy writes no template). Kept short and neutral; how the reply reaches
- * the group is the host's job, so the Skill never asks the model to post there.
- */
 export const GROUP_COLLABORATION_SKILL_NAME = 'group-collaboration';
 export const GROUP_COLLABORATION_SKILL_DESCRIPTION = '群协作: handling a request from a Cindy group chat (a message labeled 来自群「…」): how to coordinate the group’s teammates with @mentions, answer directly, or open a task.';
 
-// Also supplied with the member list, so a harness that loads Skills on demand knows how @ delivery works.
 export const GROUP_TEAMMATE_HANDOFF_GUIDANCE =
   'Answer whoever asked. For a user, reply in the group. Use replyToMention when supplied to return your result or blocker to the requesting teammate. '
   + 'When you need help, use the group introductions to choose whom to @ and say what you need from each. Their replies are results: use them to answer your requester.';

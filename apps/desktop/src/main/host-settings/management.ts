@@ -28,7 +28,6 @@ export interface ManagementAction {
   intent: ManagementItem['actions'][number]['intent'];
   fields?: ManagementField[];
   confirmation?: string;
-  /** Shared resource identity, independent of the browser session. */
   resource: string;
   run(values: Record<string, string>, execution: ManagementExecution): Promise<void>;
 }
@@ -61,10 +60,6 @@ const error = (code: string): never => {
 };
 const terminal = (phase: Operation['view']['phase']) => !['running', 'waiting'].includes(phase);
 
-/** Private cloud web operations: session-bound action tickets and at-most-once execution.
- * Restarts return unknown; neither a lost response nor a new request replays a mutation.
- * No password, callback value, raw domain result or raw error appears in a view.
- */
 export function createSettingsManagement(provider: ManagementProvider, now = Date.now) {
   const tickets = new Map<string, Ticket>();
   const operations = new Map<string, Operation>();
@@ -89,7 +84,6 @@ export function createSettingsManagement(provider: ManagementProvider, now = Dat
           try {
             cancel();
           } catch {
-            /* no raw errors */
           }
         }
         op.view = {
@@ -155,17 +149,14 @@ export function createSettingsManagement(provider: ManagementProvider, now = Dat
           try {
             cancel();
           } catch {
-            /* no raw errors */
           }
         }
-        // Cancellation is a request, not proof that a dispatched write was undone.
         op.view = { kind: 'operation', operationId: command.operationId, phase: 'unknown' };
         op.respond = undefined;
       }
       if (command.operation === 'respond') {
         if (op.view.phase !== 'waiting' || !op.respond) error('MANAGEMENT_RESPONSE_UNAVAILABLE');
         const respond = op.respond!;
-        // Consume before awaiting so duplicate callbacks cannot race each other.
         op.respond = undefined;
         try {
           caller.assertCurrent();
@@ -213,7 +204,6 @@ export function createSettingsManagement(provider: ManagementProvider, now = Dat
       error('MANAGEMENT_INVALID_INPUT');
     if (busy.has(action.resource) || operations.size >= 512) error('MANAGEMENT_BUSY');
     caller.assertCurrent();
-    // Once maintenance has begun a new action is refused, with its ticket still unused.
     admitRemoteChange();
     ticket!.used = command.operationId;
     busy.add(action.resource);
@@ -250,7 +240,6 @@ export function createSettingsManagement(provider: ManagementProvider, now = Dat
         created.cancel.push(cancel);
       },
     };
-    // Counted as in flight until the action settles, so maintenance cannot seal under it.
     void runRemoteChange(() => Promise.resolve()
       .then(async () => {
         assertCurrent();
@@ -284,7 +273,6 @@ export function createSettingsManagement(provider: ManagementProvider, now = Dat
           try {
             cancel();
           } catch {
-            /* no raw errors */
           }
         }
       }

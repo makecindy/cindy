@@ -53,8 +53,6 @@ afterEach(() => {
 });
 
 describe('mobile native app config', () => {
-  // Unit: OS permission sheets bypass i18next. Resolve the real Expo config
-  // through Expo's native localization entry point, including platform scoping.
   it('resolves localized iOS permission resources without leaking them into Android', async () => {
     const buildConfig = require(resolve(process.cwd(), 'app.config.js'));
     const { getResolvedLocalesAsync } = require(join(dirname(require.resolve('@expo/config-plugins')), 'utils/locales.js'));
@@ -205,19 +203,15 @@ describe('mobile native app config', () => {
     );
     const buildConfig = require(resolve(process.cwd(), 'app.config.js'));
 
-    // 仓库不带账号绑定:app.json 无 owner / updates / extra.eas。
     expect(appJson.expo.owner).toBeUndefined();
     expect(appJson.expo.updates).toBeUndefined();
     expect(appJson.expo.extra?.eas).toBeUndefined();
 
-    // env 未设(dev / 外部 fork)→ resolved config 不带账号绑定。
     const bare = buildConfig({ config: appJson.expo });
     expect(bare.owner).toBeUndefined();
     expect(bare.updates).toBeUndefined();
     expect(bare.extra.eas).toBeUndefined();
 
-    // env 注入(官方发布路径)→ owner / projectId / updates.url 就位;
-    // 注回原值时 resolved config 逐字节不变,故不触发冷更(见 mobile-development.md)。
     process.env.EAS_OWNER = 'acme-org';
     process.env.EAS_PROJECT_ID = '11111111-2222-3333-4444-555555555555';
     const injected = buildConfig({ config: appJson.expo });
@@ -238,7 +232,6 @@ describe('mobile native app config', () => {
     const buildConfig = require(resolve(process.cwd(), 'app.config.js'));
 
     const regular = buildConfig({ config: appJson.expo });
-    // 账号绑定改为 env 注入后,app.json 不再带 updates;env 未设 → 无 OTA 配置。
     expect(regular.updates).toBeUndefined();
     expect(regular.android.permissions).not.toContain('android.permission.REQUEST_INSTALL_PACKAGES');
 
@@ -264,7 +257,6 @@ describe('mobile native app config', () => {
     }));
     process.env.CINDY_SELF_HOST_REGIONS_FILE = regionsPath;
     process.env.EXPO_PUBLIC_XDT_OTA_SELFHOST = '1';
-    // 即使调用环境残留旧变量,自建原生 config 也不得再消费真实更新地址。
     process.env.EXPO_PUBLIC_XDT_OTA_URL = 'https://must-not-be-baked.example.com';
     process.env.EXPO_PUBLIC_CINDY_GOOGLE_WEB_CLIENT_ID = 'ambient-web';
     process.env.EXPO_PUBLIC_CINDY_GOOGLE_IOS_CLIENT_ID = 'ambient-ios';
@@ -275,10 +267,8 @@ describe('mobile native app config', () => {
       checkAutomatically: 'NEVER',
       disableAntiBrickingMeasures: true,
     });
-    // 共享 EAS-Client-ID 只能由 JS 事务式覆盖；写入原生 requestHeaders 会改变 fingerprint。
     expect(selfHosted.updates).not.toHaveProperty('requestHeaders');
     expect(JSON.stringify(selfHosted)).not.toContain('must-not-be-baked.example.com');
-    // 自建 app 身份按 region 从 self-host-regions.json(.example 回落)取,而非写死。
     expect(selfHosted.ios.bundleIdentifier).toBe('com.xd.cindycn');
     expect(selfHosted.android.package).toBe('com.xd.cindycn');
     expect(selfHosted.android.permissions).toContain('android.permission.REQUEST_INSTALL_PACKAGES');
@@ -321,7 +311,6 @@ describe('mobile native app config', () => {
       tapdb: { clientId: 'test-id', clientToken: 'test-token' },
     } }));
     process.env.CINDY_MOBILE_OTA_NATIVE = '1';
-    // A stale self-host build variable cannot install a module into EAS.
     expect(buildConfig({ config })).toEqual(regular);
     process.env.EXPO_PUBLIC_XDT_OTA_SELFHOST = '1';
     expect(() => buildConfig({ config })).toThrow('CINDY_MOBILE_UPDATES_URL');
@@ -438,13 +427,11 @@ describe('mobile native app config', () => {
     process.env.CINDY_SELF_HOST_REGIONS_FILE = regionsPath;
     process.env.CINDY_USE_LOCAL_REGION_CONFIG = '1';
 
-    // 本地构建:TapDB 留空 → 正常构建,extra.cindy 不烘焙 tapdb 键(运行时统计 no-op)。
     const cn = buildConfig({ config: appJson.expo });
     expect(cn.ios.bundleIdentifier).toBe('com.local.cindycn');
     expect(cn.extra.cindy.regionConfigSource).toBe('self-host-regions');
     expect(cn.extra.cindy).not.toHaveProperty('tapdb');
 
-    // 本地 global:google 全空 → 跳过 Google 登录插件,不报错。
     process.env.EXPO_PUBLIC_CINDY_AUTH_REGION = 'global';
     const globalLocal = buildConfig({ config: appJson.expo });
     expect(globalLocal.extra.cindy).not.toHaveProperty('google');
@@ -452,7 +439,6 @@ describe('mobile native app config', () => {
       expect.arrayContaining(['@react-native-google-signin/google-signin']),
     );
 
-    // google 部分填写 → 明确报错,不静默丢弃。
     writeFileSync(regionsPath, JSON.stringify({
       cn: {
         iosBundleId: 'com.local.cindycn',
@@ -472,7 +458,6 @@ describe('mobile native app config', () => {
     }));
     expect(() => buildConfig({ config: appJson.expo })).toThrow(/global\.google 三个字段/);
 
-    // 自建发布线:TapDB 留空必须 fail-closed,防止静默发出无统计的正式包。
     delete process.env.CINDY_USE_LOCAL_REGION_CONFIG;
     delete process.env.EXPO_PUBLIC_CINDY_AUTH_REGION;
     process.env.EXPO_PUBLIC_XDT_OTA_SELFHOST = '1';
@@ -484,7 +469,6 @@ describe('mobile native app config', () => {
       readFileSync(resolve(process.cwd(), 'app.json'), 'utf8'),
     );
     const buildConfig = require(resolve(process.cwd(), 'app.config.js'));
-    // 指向一个不存在的文件:本地构建应回落仓内空白模板,不阻断。
     process.env.CINDY_SELF_HOST_REGIONS_FILE = join(
       tmpdir(),
       `cindy-missing-${process.pid}`,
@@ -499,7 +483,6 @@ describe('mobile native app config', () => {
     expect(cn.extra.cindy).not.toHaveProperty('tapdb');
     expect(cn.extra.cindy).not.toHaveProperty('google');
 
-    // 自建发布线缺文件仍硬报错。
     delete process.env.CINDY_USE_LOCAL_REGION_CONFIG;
     process.env.EXPO_PUBLIC_XDT_OTA_SELFHOST = '1';
     expect(() => buildConfig({ config: appJson.expo })).toThrow(/缺少地区构建配置/);
@@ -565,13 +548,9 @@ describe('mobile native app config', () => {
     );
     const buildConfig = require(resolve(process.cwd(), 'app.config.js'));
 
-    // iOS 27 起 RN StatusBar 的废弃全局链路失效,状态栏样式依赖 VC-based 通道
-    // (react-native-screens screen options)。该键被误删/翻回 false 时,浅色模式
-    // 状态栏会停在白字且无法 JS 热修(冷更锁定),必须由本断言挡住。
     expect(
       appJson.expo.ios.infoPlist.UIViewControllerBasedStatusBarAppearance,
     ).toBe(true);
-    // app.config.js 不得剥离该键:以 resolved config 为准再断言一次。
     const cn = buildConfig({ config: appJson.expo });
     expect(cn.ios.infoPlist.UIViewControllerBasedStatusBarAppearance).toBe(true);
   });
@@ -583,19 +562,10 @@ describe('mobile native app config', () => {
       const properties = config.plugins.find(
         (plugin: unknown) => Array.isArray(plugin) && plugin[0] === 'expo-build-properties',
       );
-      // SDK 58 generates UIScene support by default; the old opt-in was removed.
       expect(properties?.[1]?.ios?.enableSceneSupport).toBeUndefined();
     }
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：解析真实 app.config.js，确认普通构建的 resolved Expo
-  //   config 不含 CarPlay config plugin，而显式 CarPlay 构建才注册它。
-  // - Bug／规则依据：PR #14088 review P1；config plugin 会进入 iOS / Android
-  //   runtime fingerprint，即使插件收到 enabled: false 也会污染普通构建。
-  // - 现有覆盖缺口：此前没有断言 CarPlay 插件是否从 resolved config 完全剥离。
-  // - 最小失败输入：未设置 CINDY_MOBILE_CARPLAY 的普通构建仍包含 with-carplay。
-  // - tier：unit；不启动原生工程，只验证生产配置入口的 resolved plugin 列表。
   it('keeps the CarPlay config plugin out of ordinary resolved configs', () => {
     const buildConfig = require(resolve(process.cwd(), 'app.config.js'));
     const ordinary = buildConfig();
@@ -611,14 +581,6 @@ describe('mobile native app config', () => {
     ]);
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：解析真实 app.config.js，确认普通构建的 resolved Expo
-  //   config 不含 Apple Watch config plugin，而显式 CINDY_MOBILE_WATCH=1 才注册它。
-  // - Bug／规则依据：docs/dev-rules/mobile-development.md 冷更与签名边界，避免在 Watch
-  //   App ID / provisioning profile 就绪前污染默认 iOS/Android 构建。
-  // - 现有覆盖缺口：此前无 watchOS companion plugin 门控用例。
-  // - 最小失败输入：未设置 CINDY_MOBILE_WATCH 的普通构建仍包含 with-watch-voice。
-  // - tier：unit；仅校验生产配置入口的 resolved plugin 列表。
   it('keeps the Apple Watch config plugin out of ordinary resolved configs', () => {
     const buildConfig = require(resolve(process.cwd(), 'app.config.js'));
     const ordinary = buildConfig();
@@ -662,8 +624,6 @@ describe('mobile native app config', () => {
           'Cindy needs microphone access for voice input in remote sessions.',
       }),
     ]);
-    // 扫码登录的相机插件:microphonePermission 写 false 会删掉 Info.plist 里语音输入要用的
-    // NSMicrophoneUsageDescription,必须与语音输入同一条说明。
     const cameraPlugin = appJson.expo.plugins.find(
       (plugin: unknown) => Array.isArray(plugin) && plugin[0] === 'expo-camera',
     );
@@ -717,21 +677,15 @@ describe('mobile native app config', () => {
   });
 
   it('Metro nodeModulesPaths 覆盖 workspace TS 源码包各自的 node_modules(pnpm hoisted 布局下 workspace: 链接不提升到根,只在消费方包自己的 node_modules)', () => {
-    // 2026-07-16 iOS 冷更实踩:disableHierarchicalLookup 后漏列这些目录,
-    // packages/device-link 引用的仓内 @cindy/device-link-protocol
-    // 在 expo export:embed 打 bundle 时 Unable to resolve → ARCHIVE FAILED。
-    // 期望路径从 metro.config.js 自身位置推导(它内部用 __dirname 计算),不依赖测试进程 cwd。
     const metroConfigPath = require.resolve('../../metro.config.js');
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const metroConfig = require(metroConfigPath);
     const appDir = dirname(metroConfigPath);
     const paths: string[] = metroConfig.resolver.nodeModulesPaths;
-    // path.join 产物在 Windows 上是反斜杠,比较前统一归一为 POSIX 分隔符(规则 15)。
     const posix = (p: string) => p.split(sep).join('/');
     for (const packageName of ['auth-client', 'device-link', 'maker-shared', 'model-providers']) {
       expect(paths.some((p) => posix(p).endsWith(`packages/${packageName}/node_modules`))).toBe(true);
     }
-    // 追加在 app / workspace 根之后:常规依赖命中顺序不变(精确断言前两位,防止顺序被换)。
     expect(paths[0]).toBe(join(appDir, 'node_modules'));
     expect(paths[1]).toBe(join(resolve(appDir, '../..'), 'node_modules'));
   });
@@ -758,13 +712,10 @@ end
     expect(plugin.injectPostInstallHooks(upgradedPodfile)).toBe(upgradedPodfile);
   });
 
-  // Contract: with-shortcuts ships all 11 iOS localizations, injects CindyURLScheme,
-  // patches SceneDelegate idempotently, and composes cleanly with CarPlay (no duplicate scene override).
   it('configures iOS Shortcuts plugin, SceneDelegate adoption, and 11-locale strings cleanly', () => {
     const shortcutsPlugin = require(
       resolve(process.cwd(), 'plugins/with-shortcuts.js'),
     ) as {
-      patchSceneDelegate(source: string): string;
       mergeStringsContent(existing: string, incoming: string): string;
       buildAndroidShortcutsXml(androidPackage: string): string;
       attachAndroidShortcutsMetaData(manifest: unknown): {
@@ -783,8 +734,38 @@ end
     const carplayPlugin = require(
       resolve(process.cwd(), 'plugins/with-carplay.js'),
     ) as {
+      patchAppDelegate(source: string, enabled?: boolean): string;
       patchSceneDelegate(source: string, enabled?: boolean): string;
     };
+
+    const baseAppDelegate = `internal import Expo
+import React
+
+@main
+class AppDelegate: ExpoAppDelegate, ExpoReactNativeFactoryProvider {
+  public override func application(
+    _ application: UIApplication,
+    didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+  ) -> Bool {
+    reactNativeFactory = factory
+    return super.application(application, didFinishLaunchingWithOptions: launchOptions)
+  }
+}
+`;
+    const patchedAppDelegate = carplayPlugin.patchAppDelegate(baseAppDelegate, true);
+    expect(patchedAppDelegate).toContain('internal import CindyCarPlay');
+    expect(patchedAppDelegate).toContain('CindyCarPlayBootstrap.start =');
+    expect(patchedAppDelegate).toContain('configurationForConnecting connectingSceneSession: UISceneSession');
+    expect(patchedAppDelegate).toContain('CindyCarPlayBootstrap.sceneConfiguration(for: connectingSceneSession)');
+    expect(carplayPlugin.patchAppDelegate(patchedAppDelegate, true)).toBe(patchedAppDelegate);
+    expect(carplayPlugin.patchAppDelegate(patchedAppDelegate, false)).toBe(baseAppDelegate);
+
+    const easJson = JSON.parse(readFileSync(resolve(process.cwd(), 'eas.json'), 'utf8')) as {
+      build: Record<string, { env?: Record<string, string> }>;
+    };
+    expect(easJson.build['store-cn-base'].env?.CINDY_MOBILE_CARPLAY).toBe('1');
+    expect(easJson.build['store-global-base'].env?.CINDY_MOBILE_CARPLAY).toBe('1');
+    expect(easJson.build.adhoc.env?.CINDY_MOBILE_CARPLAY).toBeUndefined();
 
     const baseScene = `import Expo
 import UIKit
@@ -793,21 +774,39 @@ class SceneDelegate: ExpoAppSceneDelegate {
   // Extension point for config plugins.
 }
 `;
-    const patchedDefault = shortcutsPlugin.patchSceneDelegate(baseScene);
-    expect(patchedDefault).toContain('internal import CindyShortcuts');
-    expect(patchedDefault).toContain('CindyShortcutsBootstrap.adoptIfNeeded');
-    expect(patchedDefault.match(/override func scene\(/g)).toHaveLength(1);
-    expect(shortcutsPlugin.patchSceneDelegate(patchedDefault)).toBe(patchedDefault);
-    // Running disabled CarPlay cleanup after Shortcuts must not strip Shortcuts' import.
-    expect(carplayPlugin.patchSceneDelegate(patchedDefault, false)).toBe(patchedDefault);
+    const legacyShortcutsScene = `internal import CindyShortcuts
+import Expo
+import UIKit
+
+class SceneDelegate: ExpoAppSceneDelegate {
+  // Cindy Shortcuts: adopt a headless React Native root booted by a background App Intent.
+  override func scene(_ scene: UIScene, willConnectTo session: UISceneSession,
+                      options connectionOptions: UIScene.ConnectionOptions) {
+    if let windowScene = scene as? UIWindowScene,
+       let adopted = CindyShortcutsBootstrap.adoptIfNeeded(into: windowScene) {
+      window = adopted
+      super.scene(scene, openURLContexts: connectionOptions.urlContexts)
+      for activity in connectionOptions.userActivities { super.scene(scene, continue: activity) }
+      if let shortcut = connectionOptions.shortcutItem {
+        super.windowScene(windowScene, performActionFor: shortcut) { _ in }
+      }
+      return
+    }
+    super.scene(scene, willConnectTo: session, options: connectionOptions)
+  }
+}
+`;
+    expect(carplayPlugin.patchSceneDelegate(legacyShortcutsScene, false)).toBe(legacyShortcutsScene);
 
     const patchedCarPlay = carplayPlugin.patchSceneDelegate(baseScene, true);
     expect(patchedCarPlay).toContain('internal import CindyCarPlay');
     expect(patchedCarPlay).toContain('internal import CindyShortcuts');
+    expect(patchedCarPlay.match(/^import UIKit$/gm)).toHaveLength(1);
     expect(patchedCarPlay).toContain('CindyShortcutsBootstrap.adoptIfNeeded');
     expect(patchedCarPlay.match(/override func scene\(/g)).toHaveLength(1);
-    // Running shortcuts patch after CarPlay must stay a no-op (no duplicate override).
-    expect(shortcutsPlugin.patchSceneDelegate(patchedCarPlay)).toBe(patchedCarPlay);
+    expect(carplayPlugin.patchSceneDelegate(legacyShortcutsScene, true)).toBe(patchedCarPlay);
+    expect(carplayPlugin.patchSceneDelegate(patchedCarPlay, true)).toBe(patchedCarPlay);
+    expect(carplayPlugin.patchSceneDelegate(patchedCarPlay, false)).toBe(baseScene);
 
     const merged = shortcutsPlugin.mergeStringsContent(
       '"Existing" = "Keep";\n"Computer" = "Custom";\n',
@@ -828,7 +827,6 @@ class SceneDelegate: ExpoAppSceneDelegate {
       expect(existsSync(resolve(process.cwd(), `plugins/shortcuts/${source}`))).toBe(true);
     }
 
-    // Android static shortcuts XML, MainActivity meta-data idempotency, and 11-locale string resources.
     const cnXml = shortcutsPlugin.buildAndroidShortcutsXml('com.xd.cindycn');
     expect(cnXml).toContain('android:targetPackage="com.xd.cindycn"');
     expect(cnXml).toContain('android:targetClass="app.cindy.shortcuts.ShortcutLaunchActivity"');

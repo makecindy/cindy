@@ -1,29 +1,9 @@
-/**
- * New-computer setup, secret and SSH part (docs/product-rules/new-device-setup-migration.md).
- *
- * After reading the non-secret snapshot (`setupSnapshot.ts`), the new computer may ask the other
- * computer of the same account, in one request, to
- * - copy the API keys / access tokens of chosen connections, sealed for this request only, and
- * - add this computer's new SSH public key to the servers it can already reach.
- *
- * Nothing is sent before a person allows it on that computer: it shows the requesting computer,
- * every item by name and a short code that the new computer shows too. OAuth sign-ins and
- * private keys never travel; the target still writes everything through its own stores.
- *
- * Older Desktops do not list the channel → CHANNEL_NOT_ALLOWED, and those items stay on the
- * one-time checklist.
- */
 export const SETUP_TRANSFER_CHANNEL = 'maker:setup-transfer';
 export const SETUP_TRANSFER_VERSION = 1;
-/** Protocol version that also supports chunked encrypted transfer of local/handwritten skills. */
 export const SETUP_TRANSFER_SKILLS_VERSION = 2;
-/** Raw zip chunk size before base64 + AES-GCM wrapping (stays safely under the 2 MiB relay frame). */
 export const SETUP_TRANSFER_SKILL_CHUNK_BYTES = 700 * 1024;
-/** Maximum packed zip archive size per local skill (matches SkillHub's 10 MiB limit). */
 export const SETUP_TRANSFER_SKILL_MAX_BYTES = 10 * 1024 * 1024;
-/** Waiting for a person on the other computer, then up to a few SSH servers at a time. */
 export const SETUP_TRANSFER_TIMEOUT_MS = 5 * 60_000;
-/** How long the other computer waits for its confirmation before refusing. */
 export const SETUP_TRANSFER_CONFIRM_MS = 2 * 60_000;
 
 export const SETUP_TRANSFER_LIMITS = {
@@ -34,7 +14,6 @@ export const SETUP_TRANSFER_LIMITS = {
   sshHosts: 64,
   skills: 100,
   skillChunks: 32,
-  /** Sealed reply budget, kept below the relay frame together with the envelope. */
   sealedBytes: 1_400_000,
 } as const;
 
@@ -43,7 +22,6 @@ export interface SetupTransferPluginRef {
   namespace: string | null;
 }
 
-/** What the new computer asks for; the other computer sends only what it has. */
 export interface SetupTransferSecretsRequest {
   providers: string[];
   mcpServers: string[];
@@ -52,9 +30,7 @@ export interface SetupTransferSecretsRequest {
 }
 
 export interface SetupTransferSshRequest {
-  /** One OpenSSH public key line generated on the new computer. */
   publicKey: string;
-  /** Host aliases from the snapshot. */
   hosts: string[];
 }
 
@@ -63,11 +39,9 @@ export type SetupTransferRequest =
   | {
       action: 'transfer';
       requestId: string;
-      /** X25519 public key (SPKI DER, base64url) of this request only. */
       publicKey: string;
       secrets: SetupTransferSecretsRequest | null;
       ssh: SetupTransferSshRequest | null;
-      /** Local/handwritten skill names to authorize for encrypted chunked transfer (v2+). */
       skills?: string[] | null;
     }
   | {
@@ -90,7 +64,6 @@ export type SetupTransferSshOutcome = 'added' | 'present' | 'failed';
 export interface SetupTransferSshResult {
   host: string;
   outcome: SetupTransferSshOutcome;
-  /** Stable code when it failed (e.g. `SSH_CONNECT_FAILED`). */
   code?: string;
 }
 
@@ -99,45 +72,34 @@ export type SetupTransferSkillOutcome = 'approved' | 'failed';
 export interface SetupTransferSkillResult {
   name: string;
   outcome: SetupTransferSkillOutcome;
-  /** Stable code when the skill could not be approved/packed (e.g. `SKILL_NOT_FOUND`). */
   code?: string;
 }
 
 export interface SetupTransferReply {
-  /** X25519 public key of the other computer for this request; null when no secrets were asked. */
   publicKey: string | null;
-  /** AES-GCM sealed `SetupSecretBundle`; null when no secrets were asked. */
   sealed: string | null;
   ssh: SetupTransferSshResult[] | null;
-  /** Approved or unavailable local skills when `skills` were requested (v2+). */
   skills?: SetupTransferSkillResult[] | null;
 }
 
-/** One sealed chunk of a local skill zip archive, encrypted for the approved request key. */
 export interface SetupTransferSkillChunkReply {
   publicKey: string;
   sealed: string;
 }
 
-/** Plain chunk payload, only ever inside `SetupTransferSkillChunkReply.sealed` and Main memory. */
 export interface SetupTransferSkillChunkPayload {
   skillName: string;
   chunkIndex: number;
   totalChunks: number;
   totalBytes: number;
-  /** SHA-256 hex digest of the complete packed zip archive. */
   sha256: string;
-  /** Base64-encoded bytes of this chunk. */
   dataBase64: string;
 }
 
-/** Plain secret values, only ever inside `sealed` and the target's Main memory. */
 export interface SetupSecretBundle {
   providers: Array<{
     id: string;
-    /** The connection exactly as stored there, including addresses and request headers. */
     config: Record<string, unknown>;
-    /** Runtime agent → API key. */
     keys: Record<string, string>;
   }>;
   mcpServers: Array<{
@@ -150,7 +112,6 @@ export interface SetupSecretBundle {
   plugins: Array<{ ghostId: string; namespace: string | null; secrets: Record<string, string> }>;
 }
 
-/** Built-in keys that are plain API keys. OAuth blobs and paired settings never travel. */
 export const SETUP_TRANSFER_BUILTIN_KEY_IDS: readonly string[] = ['brave', 'tavily', 'mivo', 'gemini', 'openai-images'];
 
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@%+~-]{0,255}$/;
@@ -161,7 +122,6 @@ const SSH_ALIAS_RE = /^[A-Za-z0-9._@:+-]{1,255}$/;
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 const BASE64_RE = /^[A-Za-z0-9+/]*={0,2}$/;
 const MAX_SKILL_CHUNK_BASE64_LEN = Math.ceil(SETUP_TRANSFER_SKILL_CHUNK_BYTES / 3) * 4;
-/** Only the key type this feature generates. */
 const ED25519_PUBLIC_KEY_RE = /^ssh-ed25519 [A-Za-z0-9+/]{68}(?: [A-Za-z0-9._@+-]{1,128})?$/;
 
 export function isSetupTransferPublicKeyLine(value: unknown): value is string {
@@ -354,7 +314,6 @@ export function parseSetupTransferSkillChunkPayload(value: unknown): SetupTransf
   return { skillName: value.skillName, chunkIndex, totalChunks, totalBytes, sha256, dataBase64 };
 }
 
-/** Bounds a decrypted bundle; anything malformed is dropped, never applied. */
 export function parseSetupSecretBundle(value: unknown): SetupSecretBundle {
   if (!isRecord(value)) throw new Error('SETUP_TRANSFER_INVALID');
   return {
@@ -366,7 +325,6 @@ export function parseSetupSecretBundle(value: unknown): SetupSecretBundle {
       if (!isRecord(item) || !isId(item.id) || typeof item.url !== 'string' || item.url.length > 4096) return null;
       if (!/^https?:\/\//i.test(item.url)) return null;
       const token = typeof item.token === 'string' && item.token.length > 0 && item.token.length <= 16_384 ? item.token : null;
-      // Do not turn a partially filtered MCP credential into a successful copy.
       if (item.token != null && token === null) return null;
       if (item.headers != null && (!isRecord(item.headers) || Array.isArray(item.headers))) return null;
       const rawHeaders = isRecord(item.headers) ? item.headers : {};

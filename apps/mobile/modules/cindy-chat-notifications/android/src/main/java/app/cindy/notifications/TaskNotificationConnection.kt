@@ -8,7 +8,6 @@ import org.json.JSONObject
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
-/** One bounded streaming reader, independent of chat and the interactive device-link socket. */
 internal class TaskNotificationConnection(private val context: Context) {
   private val executor = Executors.newSingleThreadExecutor()
   private val http = OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS)
@@ -29,7 +28,6 @@ internal class TaskNotificationConnection(private val context: Context) {
     if (!current(config)) return
     if (config.taskBase.isEmpty() || config.taskUser.isEmpty()) return
     val preferences = context.getSharedPreferences("cindy-task-notification-cursor", Context.MODE_PRIVATE)
-    // Session generations fence live work; replay survives process restarts for the same account/endpoint.
     val cursorOwner = "${config.taskUser}:${config.taskBase}"
     if (preferences.getString("owner", "") != cursorOwner) {
       preferences.edit().clear().putString("owner", cursorOwner).apply()
@@ -78,7 +76,7 @@ internal class TaskNotificationConnection(private val context: Context) {
             }
           }
         }
-      } catch (_: Exception) { /* The bounded retry retains the cursor for replay. */ }
+      } catch (_: Exception) { }
       if (!current(config)) return
       try { synchronized(wake) { if (current(config)) wake.wait(retry + (Math.random() * 1000).toLong()) } } catch (_: InterruptedException) { return }
       retry = minOf(retry * 2, 60_000)

@@ -9,11 +9,6 @@ import {
 
 const log = createLogger('maker-ipc:bot-group-remote-resource');
 
-/**
- * Tell controllers that a group projection must be re-read. Every group change touches the
- * collection row (preview, running state), so the payload names the collection and the group.
- * Only the device-link tap needs it: local windows already listen to `maker:bot-group:changed`.
- */
 export function broadcastBotGroupRemoteResourceChanged(groupId: string): void {
   const payload: RemoteResourceChangedPayload = {
     collectionId: BOT_GROUP_REMOTE_COLLECTION_ID,

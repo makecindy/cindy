@@ -10,7 +10,6 @@ export type InputProjectionErrorI18nKey =
   | 'message.queue.codexResumeNotReady'
   | 'message.queue.piImageInputUnsupported';
 
-/** Resolve stable host markers without freezing the current Mobile locale. */
 export function inputProjectionErrorI18nKey(error: string): InputProjectionErrorI18nKey | null {
   if (isCodexResumeNotReadyProjectionError(error)) return 'message.queue.codexResumeNotReady';
   if (isPiImageInputUnsupportedProjectionError(error)) return 'message.queue.piImageInputUnsupported';

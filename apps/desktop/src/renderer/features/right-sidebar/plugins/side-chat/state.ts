@@ -3,7 +3,6 @@ export interface SideChatState {
   deviceId: string | null;
 }
 
-/** Keep the execution host in history even before the remote mirror reaches disk. */
 export function sideChatTaskRoute(sessionId: string, deviceId?: string | null): string {
   return `/cc-agent/${encodeURIComponent(sessionId)}${deviceId ? `?device=${encodeURIComponent(deviceId)}` : ''}`;
 }

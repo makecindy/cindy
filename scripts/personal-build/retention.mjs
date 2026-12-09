@@ -1,5 +1,3 @@
-/** Read-only retention inventory. No deletion: worktrees, live processes and receipts need a
- * separate revalidation at deletion time. Never infer ownership from a directory name alone. */
 import fs from 'node:fs';
 import path from 'node:path';
 import {readJournal} from './recovery.mjs';
@@ -25,7 +23,7 @@ export function retentionPlan(c) {
     for(const item of fs.readdirSync(root,{withFileTypes:true})) {
       if(!item.isDirectory() || item.isSymbolicLink())continue;
       const directory=path.join(root,item.name), file=path.join(directory,'report.json');
-      if(!fs.existsSync(file))continue; // Unrecognized directories are never cleanup candidates.
+      if(!fs.existsSync(file))continue;
       try {
         const report=JSON.parse(fs.readFileSync(file,'utf8')), checkout=path.join(directory,'app');
         if(report.version!==1 || report.directory!==checkout || report.name!==c.name || report.region!==c.region || !Number.isFinite(Date.parse(report.createdAt))) {

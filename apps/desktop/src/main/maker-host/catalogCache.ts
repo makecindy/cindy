@@ -3,7 +3,6 @@ import { promises as fsp } from 'node:fs';
 import path from 'node:path';
 import { parseCatalog, decideModelRegistrySnapshot } from '@cindy/model-providers';
 
-/** Endpoint-scoped last-known-good catalog, shared by graphical and Node launchers. */
 export function createCatalogCache(getUserDataDir: () => string) {
 const CATALOG_LKG_VERSION = 2;
 
@@ -61,11 +60,6 @@ async function readCatalogLkg(scope: string): Promise<string | null> {
   return null;
 }
 
-/**
- * Replace an existing LKG without depending on POSIX rename-overwrite semantics. Windows may
- * reject that operation while the destination exists, so preserve the prior snapshot until the
- * new file is in place and restore it if the second rename fails.
- */
 async function replaceCatalogLkgFile(
   temporary: string,
   file: string,
@@ -106,7 +100,6 @@ function catalogLkgTemporaryPath(file: string, nonce = randomUUID()): string {
   return `${file}.${process.pid}.${nonce}.tmp`;
 }
 
-/** Serialize the complete replace transaction per scope while leaving different scopes parallel. */
 async function serializeCatalogLkgWrite<T>(file: string, write: () => Promise<T>): Promise<T> {
   const previous = catalogLkgWriteTails.get(file) ?? Promise.resolve();
   const current = previous.catch(() => undefined).then(write);
@@ -129,12 +122,9 @@ function selectCatalogLkgSnapshot(incoming: string, current: string | null): str
     const currentRegistry = parseCatalog(current).modelRegistry;
     const decision = decideModelRegistrySnapshot(incomingRegistry, currentRegistry);
     if (decision !== 'accept-incoming') {
-      // Registry 缺失、revision 回退或同 revision 异内容都不能覆盖磁盘 LKG；否则
-      // 下一次启动已经失去可对照的 last-good，source 层的守卫也无法再救回旧快照。
       return current;
     }
   } catch {
-    // An invalid current envelope payload is not an LKG; replace it with the already-validated input.
   }
   return incoming;
 }

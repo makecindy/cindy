@@ -232,7 +232,6 @@ describe('orca-workers tab actions', () => {
       searchJump,
     });
 
-    // Focusing another (or unanchored) worker without a new searchJump must clear any lingering jump.
     await ensureOrcaWorkersTab('s1', { focusWorkerSessionId: 'worker-b' });
     expect(getBucket('s1').tabs.find((candidate) => candidate.kind === 'orca-workers')?.state).toEqual({
       focusWorkerSessionId: 'worker-b',

@@ -1,14 +1,7 @@
 import { TEAMMATE_CONTROL_GUIDANCE, TEAMMATE_CORE_TOPICS } from '@cindy/mcps';
 
-/**
- * The teammate core (cindy-bots-runtime.md §6「伙伴技能分层」): the always-on Skill every teammate shares,
- * updated with the app. It holds orchestration only; details are read on
- * demand with `read_teammate_skill`, so the preloaded text stays under TEAMMATE_CORE_MAX_CHARS.
- * Preloaded text and the native SKILL.md share this source.
- */
 export const TEAMMATE_GUIDE_NAME = 'teammate-guide';
 export const TEAMMATE_GUIDE_DESCRIPTION = 'Shared buddy core: task and computer control scope, buddies, models, tools, memory, capabilities and Cindy settings.';
-/** Hard cap for the core in its largest variant; `teammateGuide.test.ts` enforces it. */
 export const TEAMMATE_CORE_MAX_CHARS = 6000;
 
 export interface TeammateGuideOptions {
@@ -22,12 +15,7 @@ const topics = (names: string[]) => names.map((name) => `\`${name}\``).join(', '
 
 export function buildTeammateGuide(options: TeammateGuideOptions = {}): string {
   const helperAvailable = options.helperAvailable !== false;
-  // Use the same capability signal as runtime Skill mounting and learning.
   const ownSkillsEnabled = helperAvailable && options.ownSkillsEnabled !== false;
-  // cindy / ghost_* live on the local builtin gateway. SSH Claude/Codex only
-  // inject collab, memory and helper (REMOTE_ALLOWED_SERVER_NAMES); advertising
-  // plugins there would tell the model to call tools it cannot reach. Remote Pi
-  // tunnels cindy, so keep plugin guidance there.
   const cindyAvailable = options.cindyAvailable !== false;
   const cardsEnabled = options.pluginAuthorizationCardsEnabled !== false;
   const lines = [

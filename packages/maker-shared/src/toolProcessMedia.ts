@@ -1,4 +1,3 @@
-/** Native tool media stays with its tool step; explicit delivered media is unchanged. */
 export interface NativeToolMedia {
   kind: "image" | "video";
   data?: string;
@@ -16,7 +15,6 @@ const record = (v: unknown): Record<string, unknown> | null =>
     ? (v as Record<string, unknown>)
     : null;
 
-/** MCP, Anthropic and Pi content blocks. Never infer media from prose or commands. */
 export function collectNativeToolMedia(content: unknown): NativeToolMedia[] {
   if (!Array.isArray(content)) return [];
   const result: NativeToolMedia[] = [];
@@ -76,7 +74,6 @@ export function readToolProcessMedia(
   }
 }
 
-/** Strip only our presentation envelope; keep ordinary JSON tool output intact. */
 export function readToolProcessText(text: string | undefined): string | undefined {
   if (!text?.includes("cindy_process_media")) return text;
   try {
@@ -96,12 +93,9 @@ export function withToolProcessMedia(
   try {
     payload = record(JSON.parse(text)) ?? payload;
   } catch {
-    /* ordinary tool text */
   }
   const bytes = new TextEncoder();
   const kept: ProcessMediaRef[] = [];
-  // Reserve the complete envelope and an omitted-count field before adding references.
-  // A single oversized signed URL must not prevent later small references from fitting.
   let remaining = 8192 - bytes.encode(JSON.stringify({
     text: "", cindy_process_media: [], cindy_process_media_omitted: media.length,
   })).length;
@@ -118,12 +112,10 @@ export function withToolProcessMedia(
       ...(omitted ? { cindy_process_media_omitted: omitted } : {}) });
   };
   const encoded = encode(payload);
-  // Remote history has an 8KB byte budget. Truncate prose, never cut JSON or a URL.
   if (bytes.encode(encoded).length <= 8192) return encoded;
   const originalText = typeof payload.text === 'string' ? payload.text : text;
   const truncatedPayload = (value: string) =>
     typeof payload.text === 'string' ? { ...payload, text: value } : { text: value };
-  // 同级字段本身已超限时无法全部保留，退回有界的纯文本 envelope，仍不能超出预算。
   if (bytes.encode(encode(truncatedPayload(''))).length > 8192) {
     return encode({ text: '' });
   }
@@ -146,7 +138,6 @@ export function nativeToolMediaFields(content: unknown): {
   return processMedia.length ? { processMedia } : {};
 }
 
-/** Only the Host-issued delivery record enables retry; arbitrary paths/URLs never do. */
 export function readFailedImageDelivery(text: string | undefined): string | null {
   if (!text?.includes('native_image_delivery')) return null;
   try {

@@ -40,8 +40,6 @@ export default {
       return;
     }
     const name = '我的云端 Cindy';
-    // Cloud settings are opened from My devices, not the task sidebar. The header
-    // renders as for any remote device: no settings link, at rest or on hover.
     assert.equal(await page.getByRole('link').count(), 0);
     await ui.capture('resting');
     await page.getByText(name).first().hover();

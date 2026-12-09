@@ -1,9 +1,3 @@
-/**
- * libraryStaging.ts — LibraryVault adapter for owner-scoped upload staging.
- * File bytes/fsync/rename/hash go through LibraryVault. This layer only owns
- * task identity, hard quota, recovery manifests, tombstones, and release.
- */
-
 import { randomUUID } from 'node:crypto';
 import { lstat } from 'node:fs/promises';
 import * as path from 'node:path';
@@ -48,7 +42,6 @@ export interface LibraryStagingLimits {
   maxConcurrentWrites: number;
   maxChunkBytes: number;
   reserveBytes: number;
-  /** Incomplete upload idle timeout; durables/commitPending are never swept. */
   streamIdleTimeoutMs: number;
   maxRecoveryMetadataBytes: number;
   defaultListLimit: number;
@@ -234,7 +227,6 @@ interface UploadRecord {
   lastChunk: Buffer | null;
   lastAt: number;
   written: number;
-  /** writeCommit succeeded; keep mapping until manifest+dirsync durable. */
   commitPending: boolean;
 }
 
@@ -282,7 +274,6 @@ function receiptOf(record: DurableRecord): LibraryStagingReceipt {
   };
 }
 
-/** Disk identity ignores process-lifetime generation (`local:id:2` ≡ `local:id:0`). */
 function durableOwnerScopeKey(scopeKey: string): string {
   const parsed = /^(local|cloud|signed-out):(.+):(\d+)$/.exec(scopeKey);
   return parsed ? `${parsed[1]}:${parsed[2]}` : scopeKey;
@@ -557,9 +548,6 @@ export class LibraryStagingStore {
         if (!marker.ok) return marker;
         const cleaned = (await this.finishReleaseUnlocked(stagingId)).failure;
         if (cleaned) {
-          // Fail closed without installing a partial journal. Retry after repair
-          // must not see a half-loaded durables map. Do not count the pre-delete
-          // leftover size as orphan quota: cleanup already removed those bytes.
           return cleaned;
         }
         continue;
@@ -595,7 +583,6 @@ export class LibraryStagingStore {
     return null;
   }
 
-  /** In-memory uploads already reserve their declared size; do not also add vault stream bytes. */
   private trackedUploadBytes(): number {
     let total = 0;
     for (const upload of this.uploads.values()) total += upload.totalBytes;
@@ -609,7 +596,6 @@ export class LibraryStagingStore {
       + this.trackedUploadBytes();
   }
 
-  /** Idle incomplete uploads only. Durables and commitPending originals are never TTL-deleted. */
   private async sweepIdleUploadsUnlocked(): Promise<void> {
     const cutoff = this.now() - this.limits.streamIdleTimeoutMs;
     for (const upload of [...this.uploads.values()]) {
@@ -622,7 +608,6 @@ export class LibraryStagingStore {
     }
   }
 
-  /** Bytes declared but not yet on disk. commitPending blobs are already landed. */
   private unwrittenReservationBytes(): number {
     let total = 0;
     for (const upload of this.uploads.values()) {
@@ -667,7 +652,6 @@ export class LibraryStagingStore {
     return null;
   }
 
-  /** New tasks/<id> is not durable until the parent tasks dir, vault root, and any newly created root ancestors are fsynced. */
   private async fsyncDurablePath(stagingId: string): Promise<LibraryStagingFailure | null> {
     for (const rel of [`tasks/${stagingId}`, 'tasks', ''] as const) {
       const synced = await this.vault.fsyncDir(rel);
@@ -840,10 +824,6 @@ export class LibraryStagingStore {
     return { error: null };
   }
 
-  /**
-   * 锚定 staging 根 → tasks → 任务目录这条链。库操作后的账本落盘可能在 win32 上退避，等待期间
-   * staging 根若被换成库外链接，后续删除会按新根解析、删到库外；删除前用返回的函数复验。
-   */
   private captureTaskChain(stagingId: string): Promise<() => Promise<boolean>> {
     return captureWin32RetryAnchors([
       this.deps.rootDir,
@@ -857,12 +837,10 @@ export class LibraryStagingStore {
     confirmLibrary?: () => Promise<LibraryStagingFailure | null>,
     anchoredChain?: () => Promise<boolean>,
   ): Promise<{ failure: LibraryStagingFailure | null; libraryUnconfirmed: boolean }> {
-    // 调用方在写释放标记前已锚定时沿用那份锚点（写标记后的账本等待也要覆盖），否则此处锚定。
     const isTaskChainCurrent = anchoredChain ?? await this.captureTaskChain(stagingId);
     if (!(await isTaskChainCurrent())) {
       return { failure: fail('LIBRARY_UNAVAILABLE', 'staging 目录在等待期间已变更，已停止清理'), libraryUnconfirmed: false };
     }
-    // win32 删原件遇锁会退避重试：每次重试前重新确认 Library 正本，等待期间正本被删或被改时不再删原件。
     const confirmState: { failure: LibraryStagingFailure | null } = { failure: null };
     const blob = await this.vault.delete({
       path: blobPath(stagingId),
@@ -879,8 +857,6 @@ export class LibraryStagingStore {
         }
         : {}),
     });
-    // 复核只在原件删除前有意义：删除成功后账本落盘的退避也会调用同一复核，此时原件已不在，
-    // 撤回释放标记会留下没有 blob 的 manifest，故只在删除未成功时按复核失败处理。
     if (confirmState.failure && !blob.ok) return { failure: confirmState.failure, libraryUnconfirmed: true };
     return {
       failure: await this.finishReleaseMetadataUnlocked(stagingId, blob, isTaskChainCurrent),
@@ -894,7 +870,6 @@ export class LibraryStagingStore {
     isTaskChainCurrent: () => Promise<boolean>,
   ): Promise<LibraryStagingFailure | null> {
     if (!blob.ok && blob.errorCode !== 'NOT_FOUND') return vaultFail(blob);
-    // 目录链变了就停止清理、保留释放标记，由下次加载在原目录里续删。
     const chainChanged = () => fail('LIBRARY_UNAVAILABLE', 'staging 目录在等待期间已变更，已停止清理');
     if (!(await isTaskChainCurrent())) return chainChanged();
     const manifest = await this.vault.delete({ path: manifestPath(stagingId) });
@@ -1241,7 +1216,6 @@ export class LibraryStagingStore {
     ghostId: string;
     stagingId: unknown;
     ack: LibraryStagingAck;
-    /** Recheck Library session/epoch and re-hash the unique original before irreversible staging delete. */
     confirmLibrary?: () => LibraryStagingFailure | null | Promise<LibraryStagingFailure | null>;
   }): Promise<LibraryStagingResult<{ stagingId: string; released: boolean }>> {
     return this.runSerialized(async () => {
@@ -1256,7 +1230,6 @@ export class LibraryStagingStore {
         if (owner) return owner;
         return (await req.confirmLibrary?.()) ?? null;
       };
-      // 写释放标记本身也可能触发账本落盘退避：在写之前锚定目录链，撤回标记与后续清理都复验它。
       let isTaskChainCurrent: (() => Promise<boolean>) | undefined;
       const rollbackTombstone = async (): Promise<LibraryStagingFailure | null> => {
         if (isTaskChainCurrent && !(await isTaskChainCurrent())) {

@@ -8,9 +8,6 @@ import type { LiziMcpSessionContext } from '../types.js';
 
 const TARGET_SESSION_ID = "11111111-1111-4111-8111-111111111111";
 
-// #10568 / unit: ordinary tasks must discover the local migration primitive through
-// the production index; caller identity is host supplied, and SSH/plugin callers
-// cannot redirect a local buddy by supplying it in tool arguments.
 it('discovers local workspace relocation and validates its caller and action arguments', async () => {
   const run = vi.fn(async () => ({ phase: 'pending', scope: 'local' }));
   const context: LiziMcpSessionContext = { agentKind: 'codex', workingDir: '/project', sessionId: 'task', sessionInstanceId: 'instance' };
@@ -33,8 +30,6 @@ it('discovers local workspace relocation and validates its caller and action arg
   } finally { await client.close(); await server.close(); }
 });
 
-// Unit: native catalog discovery/mutation through the real host-tool registry.
-// Existing runtime controls lack native method argument and stdio boundaries.
 it('exposes native catalogs on demand and rejects process MCP configuration', async () => {
   const call = vi.fn(async () => ({ ok: true as const, engine: 'pi', result: ['read'] }));
   const server = createXdtHelperMcpServer({ sessionToolCatalog: { call } }, {
@@ -59,9 +54,6 @@ it('exposes native catalogs on demand and rejects process MCP configuration', as
   } finally { await server.close(); }
 });
 
-// Unit / #10794 permission boundary: the real registry must not expose the raw
-// account view or provider directory to a plugin without a task. The original
-// plugin read case allowed both. Minimal input is subscriptionAccounts/read.
 it('keeps raw account reads and provider management unavailable to plugins without a Session', async () => {
   const models = vi.fn(async () => ({ providers: [] }));
   const server = createXdtHelperMcpServer({ modelSettings: { call: models } }, {
@@ -85,11 +77,6 @@ it('keeps raw account reads and provider management unavailable to plugins witho
   } finally { await server.close(); }
 });
 
-// Unit, through the registry Agents and plugins share. 2026-11-28: list_model_providers returned
-// the settings page's whole catalog (320 KB) to an Agent. The Agent now reads a compact catalog
-// by provider and page; plugin code keeps the shape it was installed against (plugin
-// compatibility red line). Gap: no test covered what the tool asks the host for. Minimal input:
-// one filtered read by an Agent and one plain read by a plugin in the same task.
 it('reads the provider catalog compactly for an Agent and unchanged for plugin code', async () => {
   const models = vi.fn(async (_input: Record<string, unknown>) => ({ scope: 'local', providers: [] }));
   const task = { agentKind: 'codex' as const, workingDir: '/fixture', sessionId: 'task' };
@@ -109,9 +96,6 @@ it('reads the provider catalog compactly for an Agent and unchanged for plugin c
   } finally { await agent.close(); await plugin.close(); }
 });
 
-// Unit / existing provider-group management query: keep original payloads and
-// truncation instead of calculating a plugin-only aggregate. Minimal one-row
-// response exercises new discovery and no-session plugin routing.
 it('exposes original usage history and provider group views through the shared registry', async () => {
   const history = { providerId: 'anthropic', todayKey: '2026-11-16', coverageStart: '2026-11-15',
     self: { lastUsedAt: null, days: [] }, relays: [], members: [{ shareId: 's', memberId: 'm', lastUsedAt: 1, days: [
@@ -143,9 +127,6 @@ it('exposes original usage history and provider group views through the shared r
   } finally { await client.close(); await server.close(); }
 });
 
-// Unit, provider-sharing.md §7 / agent-user-parity.md: the real registry must
-// expose owner management to an installed plugin without borrowing a task.
-// Existing model/settings tests do not exercise member operations or their schema.
 it('offers provider share member tools to plugins without a Session and validates writes', async () => {
   const call = vi.fn(async () => ({ members: [{ memberId: 'member', status: 'paused' }] }));
   const server = createXdtHelperMcpServer({ providerSharing: { call } }, {
@@ -177,9 +158,6 @@ it('offers provider share member tools to plugins without a Session and validate
   } finally { await client.close(); await server.close(); }
 });
 
-// Unit, capability list #10/#15: the existing registry had no native package
-// transfer. A named task or file is enough to exercise discovery, caller identity
-// and scope rejection; no filesystem, network or engine process is needed.
 it('offers native package transfer to Agents and plugins through the same registry', async () => {
   const sessionShare = {
     export: vi.fn(async () => ({ ok: true as const, status: 'ok', attachment_ref: 'handoff:00000000-0000-4000-8000-000000000000' })),
@@ -225,8 +203,6 @@ it('denies native package export outside the existing history scope before file 
   await server.close();
 });
 
-// Item 28, unit: the ordinary helper registry and public plugin entry must
-// expose the same read-only catalog, with no self-reported caller fields.
 it('discovers Host services through the common validated registry', async () => {
   const list = vi.fn(() => ({ scope: 'local', services: [{ group: 'scheduler', available: false }] }));
   const server = createXdtHelperMcpServer({ hostServices: { list } }, { agentKind: 'codex', workingDir: '' });
@@ -238,8 +214,6 @@ it('discovers Host services through the common validated registry', async () => 
   } finally { await server.close(); }
 });
 
-// Unit: read-only host diagnostics tools stay under category 'cindy' (not in plugin hostTool groups)
-// and support local and remote device queries with strict date/lines validation.
 it('registers read-only host diagnostics tools under cindy category and forwards arguments', async () => {
   const getPluginRuntimeStatus = vi.fn(async () => ({ ok: true, scope: 'local', plugins: [] }));
   const readHostLogs = vi.fn(async () => ({ ok: true, scope: 'remote', deviceId: 'mac-mini', entries: [], redacted: true }));
@@ -264,8 +238,6 @@ it('registers read-only host diagnostics tools under cindy category and forwards
       .toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
   } finally { await server.close(); }
 });
-// Unit: plugin callers have no Session; the new usage entry must use their attested
-// context and reject arbitrary owner/path/refresh parameters before touching host data.
 it('exposes read-only subscription usage to the common validated tool registry', async () => {
   const read = vi.fn(async () => ({ scope: 'local', accounts: [{ accountId: 'second', windows: [] }] }));
   const hostCaller = { kind: 'plugin' as const, pluginId: 'dashboard', dataOwnerId: 'owner', ownerGeneration: 1 };
@@ -293,7 +265,6 @@ it('exposes read-only subscription usage to the common validated tool registry',
   } finally { await server.close(); }
 });
 
-// #11274: only the target task ID is accepted and the existing usage group admits the read.
 it('exposes session quota without accepting caller-supplied routing', async () => {
   const readSession = vi.fn(async () => ({ status: 'unavailable' }));
   const hostCaller = { kind: 'plugin' as const, pluginId: 'dashboard', dataOwnerId: 'owner', ownerGeneration: 1 };
@@ -309,10 +280,6 @@ it('exposes session quota without accepting caller-supplied routing', async () =
   } finally { await server.close(); }
 });
 
-// Unit, #9801 / 4537273680: external-history scan/status callbacks also recover
-// interrupted imports. Existing task tests did not cover a plugin caller. The
-// real shared dispatcher must reject all three tools before any callback (and
-// therefore recovery or source scan) runs, while preserving Agent behavior.
 it('rejects plugin external-history imports without invoking recovery callbacks', async () => {
   const job = { requestId: 'import-1', status: 'running', items: [] };
   const sessionImport = {
@@ -341,8 +308,6 @@ it('rejects plugin external-history imports without invoking recovery callbacks'
   } finally { await agent.close(); }
 });
 
-// Unit production dispatcher, parity #13: deletion was absent. An explicit target must
-// reach the same Host operation for task/plugin callers, while the current task stays protected.
 it('deletes an explicit target through the shared lifecycle handler and protects the caller', async () => {
   const deleteSession = vi.fn(async ({ sessionId }: { sessionId: string }) => ({ ok: true as const, sessionId, status: 'deleted' as const }));
   for (const context of [
@@ -358,8 +323,6 @@ it('deletes an explicit target through the shared lifecycle handler and protects
   expect(deleteSession).toHaveBeenCalledTimes(2);
 });
 
-// Unit: the real MCP registry validates terminal parameters and resolves caller identity per call.
-// Existing helper tests cover history/control, not Host-managed commands (requirement 22).
 it('discovers and dispatches terminal jobs through the shared schema for tasks and plugins', async () => {
   const caller = { kind: 'plugin' as const, pluginId: 'console', dataOwnerId: 'owner', ownerGeneration: 1 };
   let context: LiziMcpSessionContext = { agentKind: 'codex', workingDir: '/task', sessionId: 'task' };
@@ -382,8 +345,6 @@ it('discovers and dispatches terminal jobs through the shared schema for tasks a
   } finally { await client.close(); await server.close(); }
 });
 
-// Unit: a managed-job admission failure must survive the shared MCP dispatcher;
-// earlier dispatch tests only returned success, losing actionable capacity data.
 it('returns the stable managed-job limit and capacity through the shared terminal tool', async () => {
   const call = vi.fn(async () => { throw Object.assign(new Error('TERMINAL_JOB_LIMIT'), { current: 10, limit: 10 }); });
   const server = createXdtHelperMcpServer({ terminal: { call } }, { agentKind: 'codex', workingDir: '' });
@@ -394,9 +355,6 @@ it('returns the stable managed-job limit and capacity through the shared termina
   } finally { await server.close(); }
 });
 
-// §21 unit: production registry discovery and schema validation were missing
-// for authorized directory IO. One plugin reference must be forwarded intact;
-// malformed operations must be rejected before the Host touches any files.
 it('discovers the shared files service and validates its opaque directory requests', async () => {
   const context = { agentKind: 'codex' as const, workingDir: '', hostCaller: {
     kind: 'plugin' as const, pluginId: 'files', dataOwnerId: 'owner', ownerGeneration: 1,
@@ -414,8 +372,6 @@ it('discovers the shared files service and validates its opaque directory reques
   } finally { await server.close(); }
 });
 
-// §27 unit: provider selection and explicit snapshot sharing must use the same
-// public registry. Existing directory tests do not cover storage providers.
 it('discovers storage providers through the public tool and rejects undeclared request shapes', async () => {
   const call = vi.fn(async (): Promise<Record<string, unknown>> => ({ ok: true, providers: [{ id: 'library' }] }));
   const server = createXdtHelperMcpServer({ storage: { call } }, { agentKind: 'codex', workingDir: '' });
@@ -443,7 +399,6 @@ it('validates attachment reads against the same history scope before host I/O', 
   expect(parsePayload(await server.hostTools.call('read_session_attachment', { session_id: 'target', message_id: 'm', attachment_index: 0, mediaHash: 'a'.repeat(64) })))
     .toMatchObject({ ok: true, base64: 'dGV4dA==' });
   expect(readSessionAttachment).toHaveBeenCalledWith(expect.objectContaining({ mediaHash: 'a'.repeat(64) }), expect.any(Object));
-  // Scope reduction: remote attachments must not enter any history/file transport.
   expect(parsePayload(await server.hostTools.call('read_session_attachment', { session_id: 'device::target', message_id: 'm', attachment_index: 0 })))
     .toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
   expect(parsePayload(await server.hostTools.call('read_session_attachment', { session_id: 'target', message_id: 'm', attachment_index: 0, mediaHash: 'invalid' })))
@@ -457,7 +412,6 @@ it('validates attachment reads against the same history scope before host I/O', 
   await server.close();
 });
 
-// Unit: explicit remote targets need a plugin actor, never a fabricated dispatcher Session.
 it('sends a plugin message to an explicit remote task without borrowing a sender task', async () => {
   const sendToRemoteSession = vi.fn(async () => ({ ok: true as const, agentKind: 'codex' as const, wakeKind: 'queued' as const, targetTitle: null, targetLastUserSendAt: null }));
   const server = createXdtHelperMcpServer({ sendToRemoteSession, sendToSession: vi.fn() }, { agentKind: 'codex', workingDir: '',
@@ -467,8 +421,6 @@ it('sends a plugin message to an explicit remote task without borrowing a sender
   await server.close();
 });
 
-// Unit via real registry: parity #15 adds exact message boundaries; old task controls
-// cannot invoke fork/rewind. Plugins must name a target and never inherit a session.
 it.each(['fork_session', 'rewind_session'] as const)('routes %s to the existing Host history operation', async tool => {
   const sessionHistory = vi.fn(async () => ({ ok: true as const, sessionId: 'result-task' }));
   const server = createXdtHelperMcpServer({ sessionHistory } as Parameters<typeof createXdtHelperMcpServer>[0], {
@@ -482,9 +434,6 @@ it.each(['fork_session', 'rewind_session'] as const)('routes %s to the existing 
   await server.close();
 });
 
-// Unit, real shared handler: ordinary tasks and plugins need the account directory,
-// Fork parity regression: the real tool registry must carry the same request and
-// explicit target to creation/status; missing IDs cannot silently use legacy fork.
 it('carries fork recovery identity and target through the public tool', async () => {
   const sessionHistory = vi.fn(async () => ({ ok: true as const, sessionId: 'child', forkOutcome: 'history-handoff' as const }));
   const server = createXdtHelperMcpServer({ sessionHistory }, { agentKind: 'codex', workingDir: '', sessionId: 'caller' });
@@ -501,8 +450,6 @@ it('carries fork recovery identity and target through the public tool', async ()
   await server.close();
 });
 
-// Unit, real shared handler: ordinary tasks and plugins need the account directory,
-// including paused/hidden companions and stored relationships, without a bot identity.
 it('discovers the complete teammate directory through history for task and plugin callers', async () => {
   const listTeammates = vi.fn(async () => ({ ok: true as const, page: { items: [{ id: 'paused', status: 'paused', hiddenAt: 1 }],
     hasMore: true, nextCursor: { createdAt: 0, id: 'paused' } } }));
@@ -521,8 +468,6 @@ it('discovers the complete teammate directory through history for task and plugi
   await server.close();
 });
 
-// §1.2 Host tools: a plugin is a caller, never an impersonated Session. Native MCP and
-// in-process callers must execute the same schema, handler, result and authorization path.
 it('offers the same in-process handler to a plugin without borrowing a Session', async () => {
   const setSessionsStatus = vi.fn(async ({ sessionIds, status }) => ({ ok: true as const,
     changed: sessionIds.map((sessionId: string) => ({ sessionId, title: 'Task', workingDir: null, status })) }));
@@ -539,8 +484,6 @@ it('offers the same in-process handler to a plugin without borrowing a Session',
   await server.close();
 });
 
-// Unit, real MCP wire: three harness contexts discover one shared capability.
-// A read must never dispatch an association write; shared guests cannot use it.
 it('exposes GitHub to all harnesses without implicit association', async () => {
   for (const agentKind of ['codex', 'claude-code', 'pi'] as const) {
     let restricted = false;
@@ -565,9 +508,6 @@ it('exposes GitHub to all harnesses without implicit association', async () => {
   }
 });
 
-// Unit: the real helper registry must serve GitHub reads without a task and
-// require an explicit target for plugin association management. The harness
-// test above always binds a task. One approved plugin context is enough.
 it('lets a plugin read GitHub data and requires an explicit task for association management', async () => {
   const call = vi.fn(async (_caller: string | undefined, method: string) => ({ ok: true, method }));
   const server = createXdtHelperMcpServer({ github: { call } }, {
@@ -606,8 +546,6 @@ function parsePayload(result: unknown): Record<string, unknown> {
 }
 
 describe("cindy_helper MCP server", () => {
-  // Unit through MCP discovery and call_tool. A shared-task link must reach the guest reader
-  // for an owner task, and stay outside a bot's local-only history even if the session IDs match.
   it('discovers shared progress and checks the live history scope before reading the link', async () => {
     const context = { agentKind: 'codex' as const, workingDir: '', sessionId: 'mine', sessionInstanceId: 'instance' };
     const link = 'cindy://session/session?device=fixture';
@@ -633,9 +571,6 @@ describe("cindy_helper MCP server", () => {
     } finally { await client.close(); await server.close(); }
   });
 
-  // Unit through real MCP wire. Shared-task mode requires an authoritative current
-  // task, never a selected window or caller-supplied target. Existing control tests
-  // did not cover invitation discovery, live context loss or transferable receipts.
   it.each(['codex', 'claude-code', 'pi'] as const)('offers native current-task invitations to %s with live context and restricted-surface checks', async (agentKind) => {
     let context: LiziMcpSessionContext | undefined = {
       agentKind, workingDir: '/fixture', sessionId: 'current-task', sessionInstanceId: 'instance',
@@ -686,8 +621,6 @@ describe("cindy_helper MCP server", () => {
     } finally { await client.close(); await server.close(); }
   });
 
-  // Unit: direct discovery advertises precisely the user-facing purpose, never
-  // a model-selected phone ID. Existing input-handoff coverage uses another tool.
   it('requests phone diagnostics through the current task callback without waiting for the phone', async () => {
     const phoneDiagnostics = vi.fn(() => ({ ok: true as const, message: 'Request sent.' }));
     const server = createXdtHelperMcpServer({ phoneDiagnostics }, {
@@ -707,10 +640,6 @@ describe("cindy_helper MCP server", () => {
     } finally { await client.close(); await server.close(); }
   });
 
-  // The agent never found input handoff behind list_tools(auth) (2026-10-30).
-  // Unit: a fresh client sees it in tools/list, with the window/title arguments,
-  // before its first call. Removing ask_owner must preserve screenshot QR input,
-  // which the old target-only entry could not accept. Minimal input: image without target.
   it.each(['codex', 'claude-code', 'pi'] as const)('offers %s independent input handoff for windows and screenshot QR codes', async (agentKind) => {
     const start = vi.fn(async () => ({ ok: true as const, requestId: 'handoff-1' }));
     const startImage = vi.fn(async () => ({ ok: true as const, requestId: 'handoff-image' }));
@@ -727,9 +656,6 @@ describe("cindy_helper MCP server", () => {
     try {
       const owner = (await client.listTools()).tools.find((tool) => tool.name === 'request_input_handoff')!;
       expect(owner.description).toContain('password');
-      // #11508: tools/list must disclose the host restriction before any call.
-      // Existing discovery coverage only checked purpose/schema. Minimal input:
-      // a fresh client's tools/list (unit, in-memory transport; all three harnesses).
       expect(owner.description).toContain('only on a macOS host');
       expect(owner.description).toContain('Windows and Linux hosts are unsupported');
       expect(owner.description).toContain('both window targets and screenshot QR codes');
@@ -750,7 +676,6 @@ describe("cindy_helper MCP server", () => {
       expect(start).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'current-task' }), {
         purpose: 'Sign in to continue', target: { app: 'Google Chrome' },
       });
-      // The public tool must preserve a logical field plan through every harness.
       const fields = [{ label: 'Code', contentType: 'one-time-code', targets: [{ label: 'Code 0', length: 1 }, { label: 'Code 1', length: 1 }] }];
       expect(parsePayload(await client.callTool({ name: 'request_input_handoff', arguments: {
         purpose: 'Enter code', target: {}, fields,
@@ -767,7 +692,6 @@ describe("cindy_helper MCP server", () => {
           purpose: 'Sign in', ...args,
         } }))).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
       }
-      // Preserve admission and immediate host failures when switching from the wrapper.
       context = { ...context, mcpCallerKind: 'descendant' };
       expect(parsePayload(await client.callTool({ name: 'request_input_handoff', arguments: {
         purpose: 'Sign in', image: 'qr.png',
@@ -792,11 +716,6 @@ describe("cindy_helper MCP server", () => {
     } finally { await client.close(); await server.close(); }
   });
 
-  // Unit, real MCP tools/list and list_tools(name/category) through InMemoryTransport.
-  // Regression: Pi's SDK list exposed a host-local handoff in SSH/restricted
-  // tasks, and all harnesses could discover it through auth on SSH. Existing
-  // handoff tests checked admission and the local schema, not remote discovery.
-  // Minimal failure: remoteHostId or a restricted surface with inputHandoff registered.
   it.each((['codex', 'claude-code', 'pi'] as const).flatMap(agentKind => [
     { agentKind, state: 'local', remoteHostId: undefined, surface: 'default' as const, available: true },
     { agentKind, state: 'remote', remoteHostId: 'ssh-host', surface: 'default' as const, available: false },
@@ -873,8 +792,6 @@ describe("cindy_helper MCP server", () => {
       name: 'call_tool', arguments: { name, args: {} },
     }));
     try {
-      // Unit regression: natural update requests must discover the existing
-      // install path without executing it; previously "更新 Cindy" returned none.
       for (const query of ['更新 Cindy', '升级 Cindy', 'update Cindy', 'upgrade Cindy']) {
         expect(parsePayload(await client.callTool({ name: 'list_tools', arguments: { query } })))
           .toMatchObject({ items: expect.arrayContaining([expect.objectContaining({ key: 'application.update' })]) });
@@ -933,8 +850,6 @@ describe("cindy_helper MCP server", () => {
         ok: false, errorCode: 'OWNER_TURN_REQUIRED', data: { hint: 'owner only' },
       });
       expect(setAutoUpdate).toHaveBeenNthCalledWith(1, caller, true);
-      // The update receipt carries recovery guidance after the global prompt
-      // removal, preserving the host's status/reason and actual error code.
       check.mockImplementationOnce(async () => ({ status: 'idle', currentVersion: '0.1.90', targetVersion: '0.1.90', reason: 'channel_current' }));
       expect(await call('check_app_update')).toMatchObject({
         status: 'idle', reason: 'channel_current', guidance: expect.any(String),
@@ -1014,7 +929,6 @@ describe("cindy_helper MCP server", () => {
     await Promise.all([server.connect(st), client.connect(ct)]);
     try {
       const overview = parsePayload(await client.callTool({ name: 'list_tools', arguments: {} }));
-      // The dedicated sign-in entry is discoverable with its status and cancel tools.
       expect(overview.categories).toEqual([
         { name: 'cindy', tool_count: 2, description: expect.stringContaining('self-management') },
         { name: 'auth', tool_count: 3, description: expect.any(String) },
@@ -1081,12 +995,6 @@ describe("cindy_helper MCP server", () => {
     }
   });
 
-  // Unit through MCP tools/list and tools/call: on 11/19 the user's wording only
-  // found runtime settings despite handoff being registered. Follow the result
-  // to the existing task, and keep title-only requests on the rename path.
-  // Unit MCP integration: the runtime index/schema previously offered only local
-  // and same-account IDs, so a copied guest link could not reach its Host.
-  // shared-task-mode.md; minimal input is one shared target. No network beyond MCP in-memory transport.
   it('discovers received shared-task delivery and exposes the same schema over the real MCP entry', async () => {
     const sendToSession = vi.fn();
     const sendToSharedTask = vi.fn(async () => ({ ok: true as const,
@@ -1195,7 +1103,6 @@ describe("cindy_helper MCP server", () => {
         availability: "available",
         summary: expect.stringContaining("仅本机"),
       });
-      // PR #11583: the exact action should still match with polite prefixes or sentence punctuation.
       for (const query of [
         "向另一个任务发送消息",
         "send a message to another task",
@@ -1278,7 +1185,6 @@ describe("cindy_helper MCP server", () => {
     }
   });
 
-  // Unit/runtime surface: ordinary tasks need the model catalog even when Orca is disabled.
   it.each(['codex', 'pi', 'claude-code'] as const)('exposes the shared model catalog to ordinary %s tasks without worker tools', async agentKind => {
     const listAvailableModels = vi.fn(async () => ({ ok: true as const, codex: [{ id: 'gpt-model', label: 'Test' }],
       ...(agentKind === 'codex' ? { pluginEngineCatalogUnavailable: true as const } : {}) }));
@@ -1299,8 +1205,6 @@ describe("cindy_helper MCP server", () => {
     } finally { await client.close(); await server.close(); }
   });
 
-  // V2 retired send_to_agent / check_agent_message; teammates are reached through
-  // send_to_session with the main-chat address list_agents returns.
   it.each(["bot", "default"] as const)("discovers teammates from %s without the retired message tools", async surface => {
     const listAgents = vi.fn(async () => ({ ok: true as const,
       agents: [{ id: 'studio::bot-b', name: 'Mimi', deviceName: 'Studio', session_id: 'studio::b-main' }], unavailableDevices: [] }));
@@ -1607,7 +1511,6 @@ describe("cindy_helper MCP server", () => {
         expect.objectContaining({ name: 'handoff' }),
         expect.objectContaining({ name: 'bots' }),
       ]));
-      // 概览阶段就写明每类的用途与作用范围;可跨电脑的类目必须在这一步可见。
       const described = Object.fromEntries(
         (overview.categories as Array<{ name: string; description: string }>).map((c) => [c.name, c.description]),
       );
@@ -1820,7 +1723,6 @@ describe("cindy_helper MCP server", () => {
       const available = parsePayload(await client.callTool({ name: "list_tools", arguments: { query: "发消息给另一个任务会话" } }));
       expect((available.items as unknown[])[0]).toMatchObject({ summary: expect.stringContaining("本机或已授权电脑") });
       canClassify = false;
-      // Pi fingerprints descriptions, so the lookup instruction stays stable.
       expect(await listDescription()).toBe(description);
       const overview = parsePayload(
         await client.callTool({ name: "list_tools", arguments: {} }),
@@ -1980,7 +1882,6 @@ describe("direct Bot MCP tools", () => {
       expect(tool?.description).toBe(discovered.find(item => item.name === "list_agents")?.description);
       expect(await client.listTools()).toEqual(first);
       expect(parsePayload(await client.callTool({ name: "list_agents", arguments: {} }))).toMatchObject({ ok: true });
-      // A shared Codex bridge must re-check the caller for both listing and execution.
       for (const next of ["ordinary-task", undefined]) {
         sessionId = next;
         expect((await client.listTools()).tools.map(t => t.name).sort()).toEqual(["call_tool", "list_tools"]);
@@ -1995,7 +1896,6 @@ describe("direct Bot MCP tools", () => {
   });
 });
 
-// Unit: discover and invoke the same local Settings form for all three harnesses.
 it.each(['claude-code', 'codex', 'pi'] as const)('opens MCP Settings through the %s helper and returns only metadata', async agentKind => {
   const request = vi.fn(async () => ({ status: 'saved' as const, serverId: 'custom_example' }));
   const context = { agentKind, workingDir: '/repo', sessionId: 'task', sessionInstanceId: 'instance' };
@@ -2019,8 +1919,6 @@ it.each(['claude-code', 'codex', 'pi'] as const)('opens MCP Settings through the
   } finally { await client.close(); await server.close(); }
 });
 
-// Unit, real MCP wire: ordinary tasks could not discover app defaults/settings.
-// Cover all harnesses, schema failure without writes, and live visitor denial.
 it('discovers native app settings in all three harnesses and rejects invalid or guest writes', async () => {
   for (const agentKind of ['codex', 'claude-code', 'pi'] as const) {
     let restricted = false;
@@ -2058,8 +1956,6 @@ it('discovers native app settings in all three harnesses and rejects invalid or 
       expect(models).not.toHaveBeenCalled();
       await call('configure_model_connection', { change: { action: 'presets' } });
       expect(models).toHaveBeenCalledExactlyOnceWith({ callerSessionId: 'settings-owner', operation: 'connection', change: { action: 'presets' } }, expect.any(AbortSignal));
-      // Unit, real MCP: unknown image/video models were rejected by the public
-      // connection schema, so agents could only repair them through SQLite.
       const mediaChange = { action: 'setModels', providerId: 'relay', agent: 'pi', models: [
         { id: 'new-image', mode: 'image_generation', modalities: { input: ['text', 'image'], output: ['image'] } },
         { id: 'new-video', mode: 'video_generation', modalities: { input: ['text', 'image'], output: ['video'] } },
@@ -2079,8 +1975,6 @@ it('discovers native app settings in all three harnesses and rejects invalid or 
   }
 });
 
-// Real MCP wire: evidence describes a source type; raw examples (which may
-// contain credentials) must be rejected before the settings callback runs.
 it.each(['codex', 'claude-code', 'pi'] as const)('accepts kind-only media evidence and rejects raw references in %s', async agentKind => {
   const models = vi.fn(async () => ({ ok: true as const, saved: true }));
   const server = createXdtHelperMcpServer({ modelSettings: { call: models } },
@@ -2103,9 +1997,6 @@ it.each(['codex', 'claude-code', 'pi'] as const)('accepts kind-only media eviden
   } finally { await client.close(); await server.close(); }
 });
 
-// Unit, parity #7: plugins use the existing settings callbacks with no current task.
-// The task-only MCP case above would miss CAPABILITY_NOT_AVAILABLE for this caller.
-// Minimal input: list/get/update via Host handlers, with no sessionId in the context.
 it('reads and updates app settings through the shared handler for a plugin caller', async () => {
   let state = { uiSize: 16, animation: true };
   const settings = vi.fn(async (input: { callerSessionId?: string; operation: string; patch?: Record<string, unknown> }) => {
@@ -2129,8 +2020,6 @@ it('reads and updates app settings through the shared handler for a plugin calle
   } finally { await server.close(); }
 });
 
-// #9276, unit real MCP: cancellation previously stopped the caller but left Main
-// waiting for a key. Existing discovery tests never cancelled an in-flight call.
 it('forwards connection tool cancellation to the host in all three harnesses', async () => {
   for (const agentKind of ['codex', 'claude-code', 'pi'] as const) {
     let entered!: () => void;
@@ -2160,10 +2049,6 @@ it('forwards connection tool cancellation to the host in all three harnesses', a
   }
 });
 
-// Screenshot regression: an authored theme could be dropped into the UI, but
-// its task could not discover an importer and launched another Cindy instead.
-// Unit, real MCP wire: existing settings tests never import theme files. One
-// .cindy path must be discoverable/callable; wrong types, SSH and guests cannot write.
 it('discovers theme imports in each harness and keeps them on the authorized local host', async () => {
   for (const agentKind of ['codex', 'claude-code', 'pi'] as const) {
     let restricted = false;
@@ -2200,9 +2085,6 @@ it('discovers theme imports in each harness and keeps them on the authorized loc
   }
 });
 
-// Regression: settings discovery was buried behind a second-level tool. Unit,
-// real MCP transport: a fresh client follows returned calls, reads the exact
-// schema without executing it, then saves through the original authorized tool.
 it.each(['default', 'bot-main'] as const)('discovers controls from the root and executes their returned binding in %s', async surface => {
   for (const agentKind of ['codex', 'claude-code', 'pi'] as const) {
     let restricted = false;
@@ -2225,8 +2107,6 @@ it.each(['default', 'bot-main'] as const)('discovers controls from the root and 
       expect(write.call.args.args).toEqual({ section: 'appearance' });
       const schema = (parsePayload(await follow(write.describe)).control as any).operations[0];
       expect(schema).toMatchObject({ schemaComplete: true, inputSchema: { required: ['section', 'patch'] } });
-      // Preferences has per-field writes only; appearance still offers reset.
-      // Follow the actual catalog contract, including explicit operation lookup.
       expect(detail.operations.map((op: any) => op.name)).toContain('reset_app_settings');
       const preferences = parsePayload(await client.callTool({ name: root.name, arguments: { key: 'application.preferences' } })).control as any;
       expect(preferences.operations.map((op: any) => op.name)).toEqual(['get_app_settings', 'update_app_settings']);
@@ -2245,8 +2125,6 @@ it.each(['default', 'bot-main'] as const)('discovers controls from the root and 
   }
 });
 
-// Unit: distinguish an unexposed control from an available one, and keep a
-// cursor tied to its query. Neither a bad key nor a bad cursor starts a write.
 it('keeps the control directory compact and reports gaps and invalid continuations', async () => {
   const rename = vi.fn(async (input: { sessionId: string; title: string }) => ({ ok: true as const, ...input }));
   const server = createXdtHelperMcpServer({ setCurrentSessionTitle: rename }, { agentKind: 'codex', workingDir: '/fixture', sessionId: 'owner' });
@@ -2267,7 +2145,6 @@ it('keeps the control directory compact and reports gaps and invalid continuatio
       .toMatchObject({ ok: false, errorCode: 'CAPABILITY_NOT_AVAILABLE' });
     expect(rename).not.toHaveBeenCalled();
     expect(await read({ key: 'missing' })).toMatchObject({ ok: false, errorCode: 'UNKNOWN_CONTROL' });
-    // 2026-11-08: a teammate told to use list_agents searched that exact name and found nothing.
     expect(await read({ toolQuery: 'list_agents' })).toMatchObject({ items: [expect.objectContaining({ key: 'teammates.management' })] });
     const page = await read({ toolQuery: '模型' });
     expect(page.complete).toBe(false);
@@ -2278,11 +2155,6 @@ it('keeps the control directory compact and reports gaps and invalid continuatio
   } finally { await client.close(); await server.close(); }
 });
 
-// Unit, through list_tools (the agent's only search entry). Rule: agent-user-parity.md
-// 「第一时间能发现」. 2026-11-28: “archive session task” and “归档任务 archive session” returned
-// only tasks.runtime, and the agent told the user there was no archive tool. Gap: every earlier
-// search case was one alias or one exact tool name; none had several words or a tool outside
-// the hand-written catalog. Minimal failing input: the first query below.
 it('finds tools by the words of a request, whatever their order or language', async () => {
   const write = vi.fn(async () => ({ ok: true as const, changed: [] }));
   const server = createXdtHelperMcpServer({ setSessionsStatus: write, setSessionsPinned: write, setSessionsSnooze: write,
@@ -2298,12 +2170,9 @@ it('finds tools by the words of a request, whatever their order or language', as
       '置顶任务', '稍后处理', 'unpin tasks', 'snooze a session']) {
       expect((await search(query))[0], query).toMatchObject({ key: 'tasks.organization', availability: 'available' });
     }
-    // A registered tool nobody wrote a catalog entry for is found by the words of its name.
     expect((await search('current session title'))[0]).toMatchObject({ key: 'native.set_current_session_title' });
-    // Words every task tool shares do not bury the one that names the setting.
     expect((await search('自动归档任务'))[0]).toMatchObject({ key: 'tasks.auto-archive' });
     expect((await search('任务权限'))[0]).toMatchObject({ key: 'tasks.runtime' });
-    // An exact tool name still answers with its own entry alone.
     expect((await search('archive_sessions')).map(item => item.key)).toEqual(['tasks.organization']);
     const detail = parsePayload(await client.callTool({ name: 'list_tools', arguments: { key: 'tasks.organization' } })).control as
       { operations: Array<{ name: string }>; missingOperations: string[] };
@@ -2314,8 +2183,6 @@ it('finds tools by the words of a request, whatever their order or language', as
   } finally { await client.close(); await server.close(); }
 });
 
-// Unit: Pi management is one device-local native operation. Discovery and
-// checks never install; malformed versions and remote callers cannot mutate it.
 it('routes Pi version checks and exact-version installs to the managed runtime', async () => {
   let remoteHostId: string | undefined;
   const call = vi.fn(async () => ({ currentVersion: '1.4.0' }));
@@ -2345,8 +2212,6 @@ it('routes Pi version checks and exact-version installs to the managed runtime',
   } finally { await client.close(); await server.close(); }
 });
 
-// Unit: the public discovery/Host tool must return a real, device-bound navigation link,
-// not mutate settings or claim that the user has already completed setup.
 it('discovers and generates settings links on the task computer', async () => {
   const call = vi.fn();
   const server = createXdtHelperMcpServer({ appSettings: { call, navigationDeviceId: () => 'computer-a' } }, {
@@ -2362,9 +2227,6 @@ it('discovers and generates settings links on the task computer', async () => {
   } finally { await server.close(); }
 });
 
-// Unit, agent-user-parity.md「第一时间能发现」(PR #12041 review): the first
-// list_tools overview must name snooze and its cross-computer scope, not only
-// the expanded control list.
 it('names snooze_sessions and its cross-computer scope in the control overview', async () => {
   const setSessionsSnooze = vi.fn(async () => ({ ok: true as const, changed: [] }));
   const server = createXdtHelperMcpServer({ setSessionsSnooze }, { agentKind: 'codex', workingDir: '/tmp', sessionId: 's' });
@@ -2379,10 +2241,6 @@ it('names snooze_sessions and its cross-computer scope in the control overview',
   } finally { await client.close(); await server.close(); }
 });
 
-// Unit / plugin engine accounts (subscription-account-pools.md 插件引擎的账号, 2026-11-23): the
-// configure_model_provider input contract the model sees. Plugin engine providers (and providers
-// taken out of them) are accepted with a sign-in methodId; a key can never be passed by an Agent.
-// Minimal inputs: a plugin engine add with methodId; the same with a secret; a malformed plugin id.
 it('accepts plugin engine providers for account management but never a secret', () => {
   const change = (command: Record<string, unknown>, providerId = 'acp-plugin:zcode-plugin:zcode') =>
     appProviderChange.safeParse({ action: 'subscriptionAccounts', providerId, command });
@@ -2393,9 +2251,6 @@ it('accepts plugin engine providers for account management but never a secret', 
   expect(change({ action: 'read' }, 'acp-plugin:zcode-plugin:ZCode').success).toBe(false);
 });
 
-// Unit, agent-user-parity.md: createXdtHelperMcpServer must forward either top-level
-// sessionUrl or history.sessionUrl into send_to_session so Desktop and standalone hosts
-// return clickable links without a follow-up get_task_digest call.
 it('wires sessionUrl from top-level or history deps into send_to_session', async () => {
   const buildUrl = (key: string) =>
     key.includes('::')
@@ -2456,8 +2311,6 @@ it('wires sessionUrl from top-level or history deps into send_to_session', async
   }
 });
 
-// 2026-12-02 回归：manage_custom_routes 在本机 settings 分类与控制索引中可被自然语言发现并读写自定义路由 note，
-// 远端任务（remoteHostId）中不可用且不暴露给控制索引。
 it('discovers and calls manage_custom_routes locally and hides it from remote tasks', async () => {
   const manageAppModels = vi.fn(async (req: unknown) => ({ ok: true as const, received: req }));
   let remoteHostId: string | undefined;
@@ -2517,7 +2370,6 @@ it('discovers and calls manage_custom_routes locally and hides it from remote ta
   }
 });
 
-// manage_custom_routes 的增删改动作按设置页同一组上限在工具层先校验，再原样转给本机宿主；宿主的结构化错误带回给 AI。
 it('forwards custom route create, update, delete and merged route edits with the settings limits', async () => {
   const manageAppModels = vi.fn(async (req: { change: { action: string } }) => (req.change.action === 'delete'
     ? { ok: false as const, errorCode: 'ROUTE_NOT_FOUND', message: '找不到路由' }
@@ -2578,14 +2430,6 @@ it('forwards custom route create, update, delete and merged route edits with the
   }
 });
 
-/*
-测试价值
-- 生产入口与可观察结果：createXdtHelperMcpServer + MCP Client (list_tools / call_tool)；验证群消息工具集按需惰性发现（类目列表不内联全量 schema、单工具 list_tools({name}) 按需取 schema）、老对话/历史查询优先命中 tasks.history 而非 groups.messages、8 个工具参数转发与校验、SSH 远程伙伴可用性及 restricted surface 拦截。
-- Bug／规则依据：docs/product-rules/agent-user-parity.md（工具索引与作用范围说明）与群消息工具误抢占老对话检索回归。
-- 现有覆盖缺口：lizi_xdtHelperMcpServer.test.ts 此前未覆盖老对话/历史查询优先命中 tasks.history 且不返回 groups.messages、groups 排在 history 之后且不内联全量 inputSchema。
-- 最小失败输入：1) list_tools({query:'老对话'|'历史'|'聊天记录'}) 未首选 tasks.history 或误命中 groups.messages；2) list_tools({category:'groups'}) 内联全量 inputSchema 或排在 history 之前；3) read_group_messages 同时传 message_ids 与 before_seq；4) resolveSurface='restricted' 仍暴露 groups。
-- tier：unit（内存 MCP transport，无外部进程与磁盘 I/O）
-*/
 describe('cindy_helper groups progressive tools', () => {
   const SAMPLE_GROUP_ID = '22222222-2222-4222-8222-222222222222';
   const SAMPLE_MSG_ID = '33333333-3333-4333-8333-333333333333';
@@ -2747,7 +2591,6 @@ describe('cindy_helper groups progressive tools', () => {
         },
       });
 
-      // Conflicting anchor parameters fail fast before reaching callbacks.
       expect(
         await call('read_group_messages', {
           message_ids: [SAMPLE_MSG_ID],
@@ -2815,6 +2658,18 @@ describe('cindy_helper groups progressive tools', () => {
       expect(names.indexOf('groups')).toBeGreaterThan(names.indexOf('history'));
       expect(overview.categories.find(c => c.name === 'groups')?.description).toContain('history');
 
+      const groupQuery = parsePayload(await client.callTool({ name: 'list_tools', arguments: { query: '以伙伴身份发群消息' } })) as {
+        items: Array<{ key: string; summary: string }>;
+      };
+      expect(groupQuery.items[0]?.key).toBe('groups.messages');
+      const product = parsePayload(await client.callTool({
+        name: 'call_tool', arguments: { name: 'get_capabilities', args: { key: 'self-management' } },
+      })) as { capability: { detail: string } };
+      for (const guide of [groupQuery.items[0]?.summary, overview.categories.find(c => c.name === 'groups')?.description, product.capability.detail]) {
+        expect(guide).toContain('as_teammate=true');
+        expect(guide).toContain('group_id');
+      }
+
       for (const query of ['老对话', '查老对话', '聊天记录']) {
         const res = parsePayload(await client.callTool({ name: 'list_tools', arguments: { query } })) as {
           items: Array<{ key: string }>;
@@ -2830,7 +2685,6 @@ describe('cindy_helper groups progressive tools', () => {
         expect(res.items[0]?.key, `query=${query}`).toBe('tasks.history');
       }
 
-      // Neighboring primary controls must not be hijacked by tasks.history or groups.messages.
       const archiveSession = parsePayload(await client.callTool({ name: 'list_tools', arguments: { query: '归档会话' } })) as {
         items: Array<{ key: string }>;
       };

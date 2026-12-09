@@ -43,7 +43,6 @@ const previous = path.join(dist, 'CindyAgentNetNative-previous-' + process.pid +
 if (existsSync(framework)) renameSync(framework, previous);
 renameSync(temporary, framework);
 writeFileSync(receipt, digest + '\n');
-// Only the generated predecessor in this package's dist directory is removed.
 if (path.dirname(previous) !== dist || !path.basename(previous).startsWith('CindyAgentNetNative-previous-')) throw new Error('UNSAFE_NATIVE_OUTPUT');
 rmSync(previous, { recursive: true, force: true });
 console.log('Agent-Net device and simulator framework built from current source.');

@@ -14,11 +14,6 @@ export interface DocModeSwitchProject {
   activeSessionCount: number;
 }
 
-/**
- * Builds the doc-mode project switcher from active local sessions.
- * Pinned sessions are included here because the switcher is project-scoped,
- * not sidebar-bucket-scoped.
- */
 export function buildDocModeSwitchProjects(
   sessions: readonly Session[],
 ): DocModeSwitchProject[] {
@@ -74,7 +69,6 @@ export function hasSwitchableDocModeProject(
   );
 }
 
-/** Open the active task's workspace if it belongs to this project, otherwise a project member's. */
 export function projectFilesRoute(
   project: Pick<ProjectNode, 'projectKey' | 'sessions'>,
   activeSessionId: string | undefined,
@@ -98,8 +92,6 @@ export function resolveDocModeFilesSession(
   deviceId: string | null = null,
 ): Session | null {
   if (!sessionId) return null;
-  // An explicitly targeted device must never fall back to the controller or a
-  // different mirror while its task list is reconnecting.
   if (deviceId) {
     return remoteSessions.find((s) => s.id === sessionId && s.deviceLinkDeviceId === deviceId) ?? null;
   }

@@ -1,18 +1,3 @@
-/**
- * Bounded guard for Electron WebContents async operations (such as `capturePage()` and
- * `printToPDF()`) that can hang indefinitely when a guest webview or its host window is
- * hidden and stops producing compositor frames.
- *
- * Races the operation against:
- *  - a finite timeout (`timeoutMs`),
- *  - an optional `AbortSignal` (e.g. backend disposal / generation replacement),
- *  - `destroyed` / `render-process-gone` on the target WebContents, and
- *  - `destroyed` on any additional WebContents (e.g. the requesting host renderer).
- *
- * Always cleans up timers and listeners and swallows late rejections from an abandoned
- * operation so `finally` blocks (such as tab-pin release) are guaranteed to run.
- */
-
 import type { WebContents } from 'electron';
 
 export type GuardedWebContentsEvent = 'destroyed' | 'render-process-gone';
@@ -52,7 +37,6 @@ function attachOnce(
         removeFn.call(target, event, listener);
       }
     } catch {
-      // Target may already be torn down.
     }
   };
 }
@@ -133,7 +117,6 @@ export async function runWebContentsOpWithGuard<T>(
   } finally {
     if (timer !== undefined) clearTimeout(timer);
     for (const cleanup of cleanups) cleanup();
-    // Swallow late rejections from an abandoned Electron capture/PDF call after timeout or abort.
     opPromise.catch(() => undefined);
     guardPromise.catch(() => undefined);
   }

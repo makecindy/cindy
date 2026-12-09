@@ -118,8 +118,6 @@ export async function applyCardKit(
   }
   if (!state.entityId || !state.messageId) throw new Error('CARD_UNAVAILABLE');
   const endpoint = root + '/' + encodeURIComponent(state.entityId);
-  // Close has two native operations. Reserve their sequences before the first write
-  // so replay after an ambiguous response repeats exactly the same native mutation.
   const seq = sequence;
   if (req.op === 'update') {
     await api({ path: endpoint, method: 'PUT', data: { card: json(req.card, false), sequence: seq, uuid: req.operationId } });

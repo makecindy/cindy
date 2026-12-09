@@ -1,4 +1,3 @@
-/** Resolve an application's initial group route without creating a Cindy task. */
 import type { AgentKind } from '@cindy/maker-core';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import type { ProviderGroupRemoteClient } from '../provider-group/remoteClient.js';
@@ -19,9 +18,6 @@ export type LocalAgentRouteResolver = (input: LocalAgentExecutionRoute & {
   model: string;
 }) => Promise<LocalAgentExecutionRoute>;
 
-// Stored only inside the server's existing owner/grant-scoped opaque binding.
-// Older bindings remain raw native ids; a downgraded runtime cannot interpret
-// this envelope as another member's native thread id.
 const RESUME_PREFIX = 'local-agent-group-v1:';
 export function localAgentResumeId(native: string, route: LocalAgentExecutionRoute): string {
   return route.groupAssigned
@@ -58,8 +54,6 @@ export function createLocalAgentGroupRouteResolver(deps: {
 }): LocalAgentRouteResolver {
   return async ({ sessionId, agentKind, model, ...route }) => {
     deps.assertCurrent();
-    // Shared providers are assigned by their owner; they cannot use the
-    // same-account group management channel.
     if (route.agentDeviceId && isProviderShareAgentDeviceId(route.agentDeviceId)) return route;
     const self = deps.localDeviceId();
     const pick = route.agentDeviceId ? await deps.remote.pick(route.agentDeviceId, {
@@ -67,7 +61,7 @@ export function createLocalAgentGroupRouteResolver(deps: {
     }) : await deps.local?.pick({ providerId: route.providerId, agentKind, model,
       localTask: true, reserveFor: sessionId }) ?? { kind: 'none' as const };
     deps.assertCurrent();
-    if (pick.kind === 'none') return route; // No group, or an older peer.
+    if (pick.kind === 'none') return route;
     if (pick.kind === 'unavailable') {
       if (pick.full) throw new Error(PROVIDER_GROUP_FULL_ERROR);
       throw new Error('[REMOTE_AGENT_UNAVAILABLE] No provider group member is available.');

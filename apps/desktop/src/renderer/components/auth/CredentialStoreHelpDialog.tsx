@@ -3,7 +3,6 @@ import { useTranslation } from 'react-i18next';
 
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 
-/** Shared by signed-out recovery and the signed-in warning; never modifies credentials. */
 export function CredentialStoreHelpDialog({
   open,
   onOpenChange,
@@ -11,14 +10,18 @@ export function CredentialStoreHelpDialog({
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  reason?: 'credentials' | 'rate-limit';
+  reason?: 'credentials' | 'rate-limit' | 'subagent-boundary';
 }) {
   const { t } = useTranslation();
   const [logsFailed, setLogsFailed] = useState(false);
+  const [subagentDirFailed, setSubagentDirFailed] = useState(false);
   const platform = window.electronAPI?.platform;
 
   useEffect(() => {
-    if (!open) setLogsFailed(false);
+    if (!open) {
+      setLogsFailed(false);
+      setSubagentDirFailed(false);
+    }
   }, [open]);
 
   const openLogs = async () => {
@@ -30,26 +33,59 @@ export function CredentialStoreHelpDialog({
     }
   };
 
+  const openSubagentRuns = async () => {
+    try {
+      const opener = window.electronAPI?.openSubagentRunsDir;
+      if (!opener) {
+        setSubagentDirFailed(true);
+        return;
+      }
+      const result = await opener();
+      setSubagentDirFailed(!result.success);
+    } catch {
+      setSubagentDirFailed(true);
+    }
+  };
+
   const rateLimited = reason === 'rate-limit';
+  const subagentBoundary = reason === 'subagent-boundary';
   const steps = rateLimited
     ? [t('login.rateLimit.guidance'), t('login.rateLimit.support')]
-    : [
-        ...(platform === 'darwin' ? [t('credentialStore.dialog.stepMacKeychain')] : []),
-        ...(platform === 'linux' ? [t('credentialStore.dialog.stepLinuxKeyring')] : []),
-        t(
-          platform === 'darwin'
-            ? 'credentialStore.dialog.stepRestartMac'
-            : 'credentialStore.dialog.stepRestart',
-        ),
-        t('credentialStore.dialog.stepSupport'),
-      ];
+    : subagentBoundary
+      ? [
+          t('login.subagentBoundary.stepRetry'),
+          t('login.subagentBoundary.stepBackup'),
+          t('login.subagentBoundary.stepSupport'),
+        ]
+      : [
+          ...(platform === 'darwin' ? [t('credentialStore.dialog.stepMacKeychain')] : []),
+          ...(platform === 'linux' ? [t('credentialStore.dialog.stepLinuxKeyring')] : []),
+          t(
+            platform === 'darwin'
+              ? 'credentialStore.dialog.stepRestartMac'
+              : 'credentialStore.dialog.stepRestart',
+          ),
+          t('credentialStore.dialog.stepSupport'),
+        ];
 
   return (
     <ConfirmDialog
       open={open}
       onOpenChange={onOpenChange}
-      title={t(rateLimited ? 'login.errors.RATE_LIMITED' : 'credentialStore.dialog.title')}
-      description={t(rateLimited ? 'login.rateLimit.intro' : 'credentialStore.dialog.intro')}
+      title={t(
+        rateLimited
+          ? 'login.errors.RATE_LIMITED'
+          : subagentBoundary
+            ? 'login.subagentBoundary.title'
+            : 'credentialStore.dialog.title',
+      )}
+      description={t(
+        rateLimited
+          ? 'login.rateLimit.intro'
+          : subagentBoundary
+            ? 'login.subagentBoundary.intro'
+            : 'credentialStore.dialog.intro',
+      )}
       contentSelectable
       content={
         <div className="space-y-3 text-13 leading-relaxed text-[var(--confirm-desc)]">
@@ -58,18 +94,26 @@ export function CredentialStoreHelpDialog({
               <li key={step}>{step}</li>
             ))}
           </ol>
-          {!rateLimited && <p>{t('credentialStore.dialog.preserveData')}</p>}
+          {subagentBoundary && <p>{t('login.subagentBoundary.preserveData')}</p>}
+          {!rateLimited && !subagentBoundary && <p>{t('credentialStore.dialog.preserveData')}</p>}
           <p className="break-words">
-            {rateLimited ? 'RATE_LIMITED' : 'CREDENTIAL_STORE_UNAVAILABLE'}
+            {rateLimited
+              ? 'RATE_LIMITED'
+              : subagentBoundary
+                ? 'SUBAGENT_BOUNDARY_BLOCKED'
+                : 'CREDENTIAL_STORE_UNAVAILABLE'}
           </p>
+          {subagentDirFailed && <p role="alert">{t('login.subagentBoundary.openDirFailed')}</p>}
           {logsFailed && <p role="alert">{t('credentialStore.dialog.logsFailed')}</p>}
         </div>
       }
       confirmText={t('credentialStore.dialog.confirm')}
       showCancel={false}
       onConfirm={() => onOpenChange(false)}
-      tertiaryText={t('credentialStore.dialog.openLogs')}
-      onTertiary={() => void openLogs()}
+      tertiaryText={t(
+        subagentBoundary ? 'login.subagentBoundary.openDir' : 'credentialStore.dialog.openLogs',
+      )}
+      onTertiary={() => void (subagentBoundary ? openSubagentRuns() : openLogs())}
     />
   );
 }

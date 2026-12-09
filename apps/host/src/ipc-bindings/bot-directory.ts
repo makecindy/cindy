@@ -8,7 +8,6 @@ type Failure = Extract<BotGroupListResult, { ok: false }>;
 type Group = Groups['groups'][number];
 type LastMessage = NonNullable<Group['lastMessage']>;
 type Member = Group['members'][number];
-// The companion and the group's own Cindy carry different member fields.
 type UnionKeys<T> = T extends unknown ? keyof T : never;
 type MemberValue<K, T = Member> = T extends unknown ? K extends keyof T ? T[K] : undefined : never;
 type MemberFields = {
@@ -62,6 +61,10 @@ export const BOT_DIRECTORY_RESULT_FIELDS = {
       organizerBotId: 'required',
       supportsGroupAssistant: 'optional',
       assistantEnabled: 'optional',
+      supportsTopicMode: 'optional',
+      chatMode: 'optional',
+      topicPostPermission: 'optional',
+      supportsMessageDelete: 'optional',
       lastMessage: 'required',
       lastReplyAt: 'required',
       incomingMessageTimes: 'required',

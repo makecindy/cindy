@@ -3,7 +3,6 @@ import type { CindyMakeHistoryRecord, MakeFeatureReceipt } from '../../shared/ci
 import type { ContentGit } from './sourceContent.js';
 
 const HASH = /^[a-f0-9]{40,64}$/i;
-/** Old build records are adopted only when Git proves the exact integration commit and both file trees. */
 export async function readLegacyFeatureReceipts(
   record: CindyMakeHistoryRecord,
   git: ContentGit,
@@ -47,7 +46,6 @@ export async function readLegacyFeatureReceipts(
         taskTree: completion.tree,
       });
     } catch {
-      /* Missing pre-upgrade objects cannot be replaced with guessed undo data. */
     }
   }
   return receipts;

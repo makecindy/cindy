@@ -56,7 +56,6 @@ vi.mock('../session/remoteSessionStore', () => ({
   useRemoteSessionLinkTarget: () => null,
   useRemoteSessionDetail: () => ({ source: state.source }),
 }));
-// Plugin pages are a separate content boundary; this suite drives side-chat chrome.
 vi.mock('../session/PluginSessionPage', () => ({ PluginSessionPage: () => null }));
 vi.mock('../session/CindyMakeSessionGate', () => ({
   CindyMakeSessionGate: ({ children }: { children: React.ReactNode }) => children,
@@ -81,10 +80,6 @@ vi.mock('../session/SessionListDrawer', () => ({ SessionListDrawer: (props: Comp
   return <textarea aria-label="Sidebar search" />;
 } }));
 
-// Unit, black-box regression 2026-10-20: a deleted follow-up kept its editor.
-// Picker/count tests do not mount this route boundary. Minimal input: an own
-// removal signal, with the route focused or hidden. Full pages must unmount the
-// editor and return without waiting for the retired sheet's onClosed callback.
 describe('side chat task lifecycle', () => {
   let host: HTMLDivElement;
   let root: ReturnType<typeof createRoot>;
@@ -115,10 +110,6 @@ describe('side chat task lifecycle', () => {
     expect(state.listeners.size).toBe(0);
   });
 
-  // Unit regression #7082: sidebar navigation could cover a pending new task,
-  // whose late completion then replaced the selected task. Existing tests only
-  // exercise completed-task drawers. Use the real layout's navigation handler
-  // while the shared submission ref changes without a React rerender.
   it('blocks new-task sidebar navigation until a pending creation returns to editing', () => {
     const creatingRef = { current: false };
     act(() => root.render(<NewSessionLayout creatingRef={creatingRef}><textarea aria-label="New task" /></NewSessionLayout>));
@@ -130,8 +121,6 @@ describe('side chat task lifecycle', () => {
     creatingRef.current = true;
     navigate(() => { route = 'existing'; });
     expect(route).toBe('new');
-    // A failed/pre-submit-aborted creation clears the same lock; retrying the
-    // sidebar action works immediately. Successful handoff keeps it locked.
     creatingRef.current = false;
     navigate(() => { route = 'existing'; });
     expect(route).toBe('existing');
@@ -146,7 +135,6 @@ describe('side chat task lifecycle', () => {
     expect(host.querySelector('textarea')).toBeNull();
     expect(state.dismissKeyboard).toHaveBeenCalled();
     expect(state.back).toHaveBeenCalledTimes(1);
-    // Removal also clears task metadata; losing source must not revive content.
     render(false);
     remove();
     expect(host.querySelector('textarea')).toBeNull();
@@ -180,9 +168,6 @@ describe('side chat task lifecycle', () => {
     expect(state.replace).toHaveBeenCalledExactlyOnceWith('/');
   });
 
-  // Unit regression 2026-10-24 (#6976 review): preserving the entire task leaked
-  // local state and late completions. Exercise the production layout boundary
-  // with stateful children; the sidebar must survive while detail is replaced.
   it.each([false, true])('returns to the parent exactly once after a local close with persistent sidebar=%s', (persistent) => {
     state.persistent = persistent;
     state.source = 'side-chat';
@@ -256,8 +241,6 @@ describe('side chat task lifecycle', () => {
     expect(state.replaceParams).toHaveBeenCalledWith({ deviceId: 'host', deviceName: 'another computer', sessionId: 'old', focusClientId: 'message', ...(taskListEntry ? { taskListEntry } : {}) });
   });
 
-  // #7105: a same-ID search hit must exit the companion resource skin, whereas
-  // selecting the already-open ordinary row is a no-op. Unit, actual layout consumer.
   it.each([false, true])('handles the current task selected from search=%s', (search) => {
     state.route = { deviceId: 'host', sessionId: 'child', resourceCollectionId: 'teammates', resourceKind: 'bot', resourceId: 'bot' };
     act(() => root.render(<SessionTaskLayout>{() => <textarea />}</SessionTaskLayout>));
@@ -333,10 +316,6 @@ describe('side chat task lifecycle', () => {
     ] }, 'selected')).toBe(false);
   });
 
-  // PR #11841 split (send handoff navigation): persistent wide-screen sidebar switches,
-  // companion drawer navigation, and sidebar route actions must wait for an in-flight
-  // local send handoff before discarding composer state or leaving the originating
-  // session. Unit, real SessionTaskLayout.
   it('defers persistent sidebar switches and sidebar routes until send handoff finishes', () => {
     const order: string[] = [];
     let pendingLeave: (() => void) | null = null;
@@ -354,7 +333,6 @@ describe('side chat task lifecycle', () => {
       return <Probe />;
     }}</SessionTaskLayout>));
 
-    // 1. Direct sidebar task switch waits for handoff release before discard + navigate.
     const target = {
       session: { id: 'next', canonicalDeviceId: 'canonical-host', deviceLinkDeviceId: 'old-host', deviceLinkDeviceName: 'Mac' },
     } as unknown as RemoteSessionListItem;
@@ -370,7 +348,6 @@ describe('side chat task lifecycle', () => {
     expect(order).toEqual(['discard', 'navigate']);
     expect(state.replaceParams).toHaveBeenCalledTimes(1);
 
-    // 2. SessionDrawerNavigationContext switch returns true immediately and replays on release.
     order.length = 0;
     const companionParams = {
       sessionId: 'companion-chat', deviceId: 'other-host', deviceName: 'Mac',
@@ -386,7 +363,6 @@ describe('side chat task lifecycle', () => {
     expect(order).toEqual(['discard', 'navigate']);
     expect(state.replaceParams).toHaveBeenCalledTimes(2);
 
-    // 3. Sidebar route navigation (e.g. New Session / Settings) defers while active and runs immediately once idle.
     const routeAction = vi.fn();
     act(() => state.sidebar!.runNavigation!(routeAction));
     expect(routeAction).not.toHaveBeenCalled();
@@ -436,10 +412,6 @@ describe('side chat task lifecycle', () => {
     expect(host.querySelector('textarea')).toBeNull();
   });
 
-  // Unit regression: in dual-pane mode, archiving/completing the open task (via
-  // detail chrome OR sidebar bridge) switches in place to the next task without
-  // returning to Home; non-current rows, single-column mode, and intervening
-  // navigation must not hijack the open screen.
   it('advances in place to the next task in dual-pane mode and guards non-current / single-column transitions', () => {
     const order: string[] = [];
     state.replaceParams.mockImplementation(() => order.push('navigate'));
@@ -466,18 +438,15 @@ describe('side chat task lifecycle', () => {
     bridge.readSnapshot = () => ({ inboxPendingItems: inboxPending, visibleItems: visible });
     bridge.prepareNextSelection = prepareNextSelection;
 
-    // 1. Archiving a different task from the sidebar never changes the open task.
     const otherAdvance = bridge.prepareAdvance!({ sessionId: 'a', deviceId: 'host' });
     expect(otherAdvance).toBeNull();
     expect(state.replaceParams).not.toHaveBeenCalled();
 
-    // 2. Archiving the current task snapshots before removal, cleans outgoing state,
-    //    and switches in-place to the next task (even after the row was preview-hidden).
     const advance = chromeRef.prepareSessionRemovalAdvance({ sessionId: 'b', deviceId: 'host' });
     visible = [item('a'), item('c')];
     inboxPending = [item('a'), item('c')];
     expect(advance?.commit()).toBe(true);
-    expect(advance?.commit()).toBe(false); // one-shot
+    expect(advance?.commit()).toBe(false);
     expect(order).toEqual(['discard', 'navigate']);
     expect(prepareNextSelection).toHaveBeenCalledWith(expect.objectContaining({ title: 'c' }));
     expect(state.replaceParams).toHaveBeenCalledExactlyOnceWith({
@@ -485,7 +454,6 @@ describe('side chat task lifecycle', () => {
     });
     expect(state.back).not.toHaveBeenCalled();
 
-    // 3. Intervening navigation before commit cancels the stale advance.
     state.replaceParams.mockClear();
     state.route = { deviceId: 'host', sessionId: 'c' };
     renderLayout();
@@ -495,7 +463,6 @@ describe('side chat task lifecycle', () => {
     expect(staleAdvance?.commit()).toBe(false);
     expect(state.replaceParams).not.toHaveBeenCalled();
 
-    // 4. Single-column mode (or rotation to single-column before commit) does not advance.
     const rotatingAdvance = chromeRef.prepareSessionRemovalAdvance({ sessionId: 'a', deviceId: 'host' });
     state.persistent = false;
     renderLayout();
@@ -522,10 +489,6 @@ describe('side chat task lifecycle', () => {
     expect(onNoNext).toHaveBeenCalledOnce();
   });
 
-  // Unit regression (PR #14606 Codex P2): in dual-pane mode, an initiated archive/delete
-  // of a side-chat task triggers an optimistic onSessionRemoved before the RPC finishes.
-  // SideChatTaskBoundary must defer to the in-flight dual-pane removal instead of blanking
-  // and popping via goBackGuarded, and release its guard on cancellation/failure.
   it('advances only for local side-chat removals and preserves external dismissal after focus returns', () => {
     let chromeRef!: Parameters<ComponentProps<typeof SessionTaskLayout>['children']>[0];
     const renderLayout = () => act(() => root.render(
@@ -546,15 +509,13 @@ describe('side chat task lifecycle', () => {
     const bridge = state.sidebar!.sessionRemovalBridgeRef!.current;
     bridge.readSnapshot = () => ({ inboxPendingItems: [], visibleItems: [item('next-task'), item('second-task')] });
 
-    // 1. Optimistic + reconciliation onSessionRemoved during in-flight dual-pane removal
-    //    must neither unmount content nor pop via goBackGuarded; commit advances in place.
     const onNoNext = vi.fn();
     const handle = chromeRef.prepareSessionRemovalAdvance({
       sessionId: 'child', deviceId: 'host', source: 'side-chat',
     }, { onNoNext });
     expect(handle).not.toBeNull();
-    remove('host', 'child'); // optimistic applySessionPatch
-    remove('host', 'child'); // post-RPC reconciliation applySessionPatch
+    remove('host', 'child');
+    remove('host', 'child');
     expect(host.querySelector('[aria-label="Side chat body"]')).not.toBeNull();
     expect(state.back).not.toHaveBeenCalled();
     expect(state.replace).not.toHaveBeenCalled();
@@ -567,8 +528,6 @@ describe('side chat task lifecycle', () => {
     expect(state.back).not.toHaveBeenCalled();
     expect(onNoNext).not.toHaveBeenCalled();
 
-    // 2. Cancelled / failed local removal keeps detail mounted and releases the deferral guard
-    //    (including overlapping handles: cancelling one does not drop another in-flight handle).
     state.replaceParams.mockClear();
     const first = chromeRef.prepareSessionRemovalAdvance({ sessionId: 'child', deviceId: 'host', source: 'side-chat' });
     const second = chromeRef.prepareSessionRemovalAdvance({ sessionId: 'child', deviceId: 'host', source: 'side-chat' });
@@ -649,12 +608,10 @@ describe('side chat task lifecycle', () => {
     expect(host.querySelector('textarea')).toBeNull();
     expect(state.back).toHaveBeenCalledTimes(1);
 
-    // Switching in-place on the same boundary instance immediately clears removed state.
     renderWithoutKey('next');
     expect(host.querySelector('[aria-label="Body next"]')).not.toBeNull();
     expect(state.back).toHaveBeenCalledTimes(1);
 
-    // Returning to the earlier identity later is also clean and can handle a fresh removal.
     renderWithoutKey('child');
     expect(host.querySelector('[aria-label="Body child"]')).not.toBeNull();
     remove('host', 'child');

@@ -1,10 +1,3 @@
-/**
- * runner.fire 前置检查脚本(Pre-run Hook)的 cwd 解析回归:
- *   - heartbeat(绑定会话)任务 schedule.workingDir 通常为空,hook 必须在绑定
- *     会话 meta.workDir 下执行 —— 否则回落 homedir,仓库相关检查会失败并阻止任务
- *     (PR #608 review thread:Resolve heartbeat workdir before running hooks)。
- *   - 显式 workingDir 任务保持原行为,不额外查 meta。
- */
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -137,7 +130,6 @@ describe('MakerScheduleRunner pre-run hook cwd 解析', () => {
     mocks.getSessionRowSnapshot.mockReset();
     mocks.restoreArchivedSessionForSend.mockReset();
     mocks.getManagedWorktreeReadinessForSession.mockResolvedValue('ready');
-    // hook 判 skip → fire 在 hook 分支内早退,不进 session 创建,测试聚焦 cwd 传参
     mocks.executePreRunHook.mockResolvedValue({
       status: 'skipped',
       decision: 'skip',
@@ -154,9 +146,6 @@ describe('MakerScheduleRunner pre-run hook cwd 解析', () => {
     mocks.buildSkipResultText.mockReturnValue('skipped');
   });
 
-  // User decision 2026-10-23: scheduled input restores an archived task like a
-  // user message. Existing tests retired it before hooks. Minimal unit case:
-  // archived target with a recycled managed worktree; hook must see restored files.
   it.each([false, true])('restores the same archived task and its worktree before the hook (persistent=%s)', async (persistentSession) => {
     const target = { status: 'archived', workingDir: '/repo/.cindy-worktrees/task' };
     mocks.getSessionRowSnapshot.mockImplementation(async () => ({ ...target }));
@@ -182,8 +171,6 @@ describe('MakerScheduleRunner pre-run hook cwd 解析', () => {
     expect(maker.createSession).not.toHaveBeenCalled();
   });
 
-  // PR #6864: source=user schedules can target managed sessions too. The target's
-  // lifecycle, not just the schedule source, must keep archive retirement intact.
   it.each([
     { source: 'bot' },
     { orcaRole: 'worker' },
@@ -353,7 +340,6 @@ describe('MakerScheduleRunner pre-run hook cwd 解析', () => {
     );
   });
 
-  // #8237: confirmed imports retain the same hook execution as authored schedules.
   it.each(['user', 'project'] as const)('显式 workingDir 任务 (%s) → 直接用任务目录,不查 session meta', async (source) => {
     const getSessionMeta = vi.fn(async () => null);
     const { runner } = createRunner(getSessionMeta as never);
@@ -372,9 +358,6 @@ describe('MakerScheduleRunner pre-run hook cwd 解析', () => {
     );
   });
 
-  // Rule (2026-11-06): a host status change runs a PR follow-up at once, and its check must know
-  // the run was triggered so it skips its own pacing. Minimal input: the same fire with and without
-  // ctx.trigger (unit); a cron fire must not carry the field.
   it('passes the host trigger to the hook input only when the run was triggered', async () => {
     const { runner } = createRunner(vi.fn(async () => null) as never);
     const trigger = { kind: 'watch' as const, source: 'pr-status', detail: 'https://github.com/o/r/pull/1' };
@@ -385,10 +368,6 @@ describe('MakerScheduleRunner pre-run hook cwd 解析', () => {
     expect(payloads[1]).not.toHaveProperty('trigger');
   });
 
-  // Regression (2026-11-26): when a bound task's managed worktree and branch are permanently gone
-  // (`ready === 'gone'`), interactive sends already continue in `dialogues/worktree-recovery/<hash>`,
-  // but scheduled runs threw `Scheduled task worktree could not be restored` on every fire.
-  // Rule: docs/dev-rules/development-workflow.md §2「托管 worktree 不可用时的任务连续性」.
   describe('bound target with permanently gone managed worktree', () => {
     const tempRoots: string[] = [];
     let priorUserDataDir: string;
@@ -442,7 +421,6 @@ describe('MakerScheduleRunner pre-run hook cwd 解析', () => {
       expect((await fs.stat(expectedFallback)).isDirectory()).toBe(true);
       await expect(fs.stat(missingWorktree)).rejects.toMatchObject({ code: 'ENOENT' });
 
-      // Same process keeps the fallback without re-probing Git worktree restoration.
       await expect(
         runner.fire(baseSchedule({ targetSessionId: sessionId }), createFireContext()),
       ).resolves.toMatchObject({ skipped: true });
@@ -520,7 +498,6 @@ describe('MakerScheduleRunner pre-run hook cwd 解析', () => {
       expect(sentContents[0]).toContain(JSON.stringify(missingWorktree));
       expect(sentContents[0]).toContain(JSON.stringify(expectedFallback));
 
-      // Subsequent run in the same process must not repeat the already-consumed recovery note.
       await runner.fire(schedule, createFireContext());
       expect(sentContents).toHaveLength(2);
       expect(sentContents[1]).not.toContain('[Working directory recovery]');
@@ -593,7 +570,6 @@ describe('MakerScheduleRunner pre-run hook cwd 解析', () => {
         activeSessions.delete(id);
       });
       const createSession = vi.fn(async (opts: { id: string; workingDir: string }) => {
-        // Mirror real Maker.createSession: return an existing active instance unchanged.
         const existing = activeSessions.get(opts.id);
         if (existing) return existing;
         const created = makeSession(opts.workingDir);
@@ -622,14 +598,12 @@ describe('MakerScheduleRunner pre-run hook cwd 解析', () => {
 
       const schedule = baseSchedule({ targetSessionId: sessionId, model: 'gpt-6-astra' });
 
-      // While the stale live session is still mid-turn, defer instead of killing the turn or consuming the note.
       const busyResult = await runner.fire(schedule, createFireContext());
       expect(busyResult).toMatchObject({ deferred: true });
       expect(closeSession).not.toHaveBeenCalled();
       expect(sentByDir).toHaveLength(0);
       expect(workingDirectoryRecovery.peek(sessionId, missingWorktree)).toContain('[Working directory recovery]');
 
-      // Once idle, close the stale live session and rebuild in the fallback directory before sending.
       staleTurnRunning = false;
       await runner.fire(schedule, createFireContext());
       expect(closeSession).toHaveBeenCalledTimes(1);
@@ -641,7 +615,6 @@ describe('MakerScheduleRunner pre-run hook cwd 解析', () => {
       expect(sentByDir[0]!.workDir).toBe(expectedFallback);
       expect(sentByDir[0]!.content).toContain('[Working directory recovery]');
 
-      // Subsequent fire reuses the already-rebuilt fallback live session without closing it or repeating the note.
       await runner.fire(schedule, createFireContext());
       expect(closeSession).toHaveBeenCalledTimes(1);
       expect(sentByDir).toHaveLength(2);
@@ -691,12 +664,6 @@ describe('MakerScheduleRunner pre-run hook cwd 解析', () => {
       );
     });
 
-    // 测试价值
-    // - 生产入口与可观察结果：MakerScheduleRunner.fire 执行定时任务前置检查前，将跨实例缺失的同 owner 插件技能路径重映射后交给 executePreRunHook。
-    // - Bug／规则依据：已落盘定时任务在切到同机正式版 CindyGlobal 后仍指向 CindyGlobal-dev2-personal/.../_root__cindy-github--pr，持续 MODULE_NOT_FOUND。
-    // - 现有覆盖缺口：hookScriptGenerator 仅单测纯函数，未覆盖 MakerScheduleRunner.fire 生产执行入口的接线。
-    // - 最小失败输入：schedule.preRunHook.command 指向另一实例缺失的 _root__cindy-github--pr 路径，而当前 owner 投影目录存在 cindy-github--pr。
-    // - tier：unit（临时目录真实文件 + mock executePreRunHook 观察最终执行命令）。
     it('remaps a missing cross-instance plugin skill hook path to the active owner projection before running', async () => {
       const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-runner-hook-remap-'));
       try {

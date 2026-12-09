@@ -1,12 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * review plugin 注册 + state 序列化 / 反序列化容错单测。
- *
- * 不测 ReviewTabBody 完整渲染(复杂 DOM 树 + 多个被 mock 的依赖),只测 plugin
- * 本身的契约:registry 命中、defaultState 形状、hydrateState 对非法 raw 的容错。
- */
-
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 
 import * as registry from '../../../registry';
@@ -300,7 +293,6 @@ describe('review plugin', () => {
     ).toBe(true);
   });
 
-  // 引用 pluginMod 让 lint 满意 + 验证 module load 成功
   it('module imports without throwing', () => {
     expect(pluginMod).toBeTruthy();
   });

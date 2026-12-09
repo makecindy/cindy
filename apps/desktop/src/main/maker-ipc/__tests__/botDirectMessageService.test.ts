@@ -113,9 +113,6 @@ describe('botDirectMessageService', () => {
   });
   afterEach(() => sqlite.close());
 
-  // V2 retired send_to_agent: teammates talk through send_to_session, so discovery must hand
-  // back each main chat. Unit/persistence: a routine lane still speaks as its companion (#7256),
-  // a teammate without a main chat has no address, and a remote one is deviceId::sessionId.
   it('lists each teammate with the main-chat address send_to_session takes', async () => {
     const list = vi.fn(async () => ({
       agents: [
@@ -164,7 +161,6 @@ describe('botDirectMessageService', () => {
       mode: 'owner', isCurrent: () => true, validate: async () => {} });
     const input = { callerSessionId: 'a-group', message: 'Private reply', idempotencyKey: 'stable-recovery-key' };
     const clientId = `bot-group-private:a-group:${input.idempotencyKey}`;
-    // A matching key in another teammate's private history cannot claim this receipt.
     sqlite.prepare('INSERT INTO messages(id,session_id,client_id,content) VALUES(?,?,?,?)')
       .run('other-receipt', 'b-main', clientId, 'Different private content');
     h.createMessage.mockImplementationOnce(async (sessionId, body) => {
@@ -222,7 +218,6 @@ describe('botDirectMessageService', () => {
     const service = createBotDirectMessageService({ directory: { list } });
     const calls = [service.listAgents('a-main'), service.listAgents('b-main')];
     await start;
-    // Drain the other caller's local roster reads before settling the shared flight.
     await new Promise<void>(resolve => setImmediate(resolve));
     expect(list).toHaveBeenCalledOnce();
     fail(new Error('offline'));

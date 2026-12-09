@@ -1,10 +1,3 @@
-/**
- * slack-hook-protocol 协议包测试:
- *   1. 每种消息 构造 -> 序列化 -> 解析 的 round-trip 等价
- *   2. 信封层坏帧拒收(版本 / 类型 / id / ts / payload / 非 JSON / 超长帧)
- *   3. 各 payload 的字段联动约束(dispatch 二选一、ack 三态联动、turn.end 状态联动)
- */
-
 import { describe, it, expect } from 'vitest';
 
 import {
@@ -30,7 +23,6 @@ import {
   type TurnDeliveryPayload,
 } from '../index';
 
-/** 构造 -> 序列化 -> 解析, 断言等价并返回解析结果(供进一步断言)。 */
 function roundTrip(message: HookMessage): HookMessage {
   const parsed = parseHookMessage(serializeHookMessage(message));
   expect(parsed.ok, parsed.ok ? '' : parsed.error).toBe(true);
@@ -39,7 +31,6 @@ function roundTrip(message: HookMessage): HookMessage {
   return parsed.message;
 }
 
-/** 基于合法消息改坏某些字段, 断言解析失败且错误信息含关键词。 */
 function expectReject(mutated: unknown, keyword: string): void {
   const parsed = parseHookMessage(mutated);
   expect(parsed.ok).toBe(false);
@@ -85,7 +76,6 @@ describe('round-trip: 每种消息构造后可被解析且等价', () => {
       }),
     );
     if (msg.type !== 'hello') throw new Error('unreachable');
-    // protocolVersion 由包内固定, 不由调用方传
     expect(msg.payload.protocolVersion).toBe(HOOK_PROTOCOL_VERSION);
     expect(msg.v).toBe(HOOK_PROTOCOL_VERSION);
     expect(msg.id.length).toBeGreaterThan(0);
@@ -99,7 +89,7 @@ describe('round-trip: 每种消息构造后可被解析且等价', () => {
       workspaces: [],
       agents: [],
     });
-    roundTrip(hello); // Old desktop remains accepted.
+    roundTrip(hello);
     const palette = {
       queued: 'eyes',
       processing: ['female-technologist::skin-tone-2'],
@@ -202,7 +192,6 @@ describe('round-trip: 每种消息构造后可被解析且等价', () => {
       }),
     );
     if (msg.type !== 'task.dispatch') throw new Error('unreachable');
-    // 构造器给出显式默认: sessionId null
     expect(msg.payload.sessionId).toBeNull();
   });
 
@@ -245,7 +234,6 @@ describe('round-trip: 每种消息构造后可被解析且等价', () => {
     expect(msg.payload.source?.im).toBe('slack');
     expect(msg.payload.source?.userText).toBe('看看有没有优化空间');
     expect(msg.payload.source?.threadContext).toHaveLength(2);
-    // 负例: im 空串 / threadContext 条目缺 text / userText 非 string
     const base = makeTaskDispatch({
       requestId: 'r',
       externalKey: 'k',
@@ -307,7 +295,6 @@ describe('round-trip: 每种消息构造后可被解析且等价', () => {
     const msg = roundTrip(makeSessionArchive({ externalKey: 'slack:dm:U123:g2' }));
     if (msg.type !== 'session.archive') throw new Error('unreachable');
     expect(msg.payload.externalKey).toBe('slack:dm:U123:g2');
-    // externalKey 必须非空
     expectReject({ ...msg, payload: { externalKey: '' } }, 'session.archive.externalKey');
   });
 
@@ -348,7 +335,6 @@ describe('信封层坏帧拒收', () => {
   });
 
   it('未知消息类型', () => {
-    // task.cancel 已在 v2 转正, 换一个仍未定义的类型验证拒收
     expectReject({ ...base, type: 'task.pause' }, 'unknown message type');
   });
 
@@ -664,7 +650,7 @@ describe('turn.delivery 状态联动约束', () => {
 describe('辅助函数', () => {
   it('isHookMessageType', () => {
     expect(isHookMessageType('task.dispatch')).toBe(true);
-    expect(isHookMessageType('task.cancel')).toBe(true); // v2 转正
+    expect(isHookMessageType('task.cancel')).toBe(true);
     expect(isHookMessageType('turn.delivery')).toBe(true);
     expect(isHookMessageType('task.pause')).toBe(false);
   });

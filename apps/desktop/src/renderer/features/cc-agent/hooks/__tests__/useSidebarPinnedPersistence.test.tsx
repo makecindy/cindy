@@ -123,7 +123,6 @@ function renderFilter() {
   return renderHook(() => useSidebarFilter(new Set(), SNAPSHOT));
 }
 
-// Regression: mode switches used to reuse one saved set of project, creator, harness and time filters.
 it('restores separate sidebar filters across mode switches, resets and remounts', () => {
   const mode = renderHook(useTaskListMode);
   act(() => mode.result.current.setMode('tasks'));
@@ -137,8 +136,6 @@ it('restores separate sidebar filters across mode switches, resets and remounts'
   });
   const ordinary = { projects: ['local:/ordinary'], creators: ['teammate-a'], vendor: ['pi'], lastActivity: '30d', hideAutomations: true };
   const unrestricted = { projects: 'all', creators: 'all', vendor: 'all', lastActivity: 'all', hideAutomations: false };
-  // 「重置筛选」只清「只看哪些」；「隐藏」是菜单里独立的一行，重置不动它(2026-11-28)。
-  // 隐藏伙伴的任务（creators 'none'）也归「隐藏」，同样保留。
   const resetButStillHiding = { ...unrestricted, hideAutomations: true };
   act(() => mode.result.current.setMode('inbox'));
   expect(view.result.current).toMatchObject(unrestricted);
@@ -164,11 +161,6 @@ it('restores separate sidebar filters across mode switches, resets and remounts'
   expect(reopened.result.current).toMatchObject(resetButStillHiding);
 });
 
-// Production entry: sidebar GC + useSidebarFilter; stale project filters fall back
-// to all after switching modes (PR #11559 / Greptile P2). Existing mode tests only
-// restore/reset filters and never run the orchestration guard. Minimal unit input:
-// two saved filters and different complete catalogues; also wait through empty load.
-// Standalone file: 2.48s (22 tests, default TMPDIR unset; LANG=zh_CN.UTF-8).
 it.each(['tasks', 'inbox'] as const)('cleans each mode independently when starting in %s', (initialMode) => {
   const mode = renderHook(useTaskListMode);
   const otherMode = initialMode === 'tasks' ? 'inbox' : 'tasks';
@@ -197,7 +189,6 @@ it.each(['tasks', 'inbox'] as const)('cleans each mode independently when starti
   expect(view.result.current.projects).toEqual(['local:/kept']);
 });
 
-// Unit: external writes used to restore only on remount. Check global and inactive-mode settings.
 it('applies external sidebar changes to the active list and inbox projection', () => {
   const { result, unmount } = renderHook(() => useSidebarFilter(new Set(), SNAPSHOT));
   const write = (key: string, value: string) => {
@@ -222,8 +213,6 @@ it('applies external sidebar changes to the active list and inbox projection', (
 });
 
 describe('pinned sidebar persistence', () => {
-  // 用户回归：最近活动下拖拽把显示顺序写成手动顺序。现有用例只测切换偏好，
-  // 未覆盖 reorder 入口。两条手动置顶在跨窗口切换时取消拖拽，拒绝反序回调；unit。
   it('ignores drag reorders in recency mode and keeps manual dragging available', async () => {
     durablePinnedOrder = ['older', 'newer'];
     pinnedOrderIsAuthoritative = true;
@@ -266,8 +255,6 @@ describe('pinned sidebar persistence', () => {
     expect(durablePinnedOrder).toEqual(['newer', 'older']);
   });
 
-  // 测试价值：置顶排序偏好可保存但不能改掉用户的拖拽顺序。现有用例只覆盖顺序写入。
-  // 最小输入：已有两条手动置顶，切到最近活动后重新挂载；并验证另一窗口切回。unit。
   it('remembers display sorting independently of the durable manual pins', () => {
     durablePinnedOrder = ['older', 'newer'];
     pinnedOrderIsAuthoritative = true;

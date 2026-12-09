@@ -3,7 +3,6 @@ import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
 import type { LastTeammateIdentity } from './homeViewPreferenceStore';
 import type { RemoteSession } from './types';
 
-/** Presentation skeleton only; cacheSeeded blocks dispatch until host metadata replaces it. */
 export function teammateSessionPreview(hosted: HostedRemoteCollectionItem, userId: string, locale: string): RemoteSession | null {
   const target = hosted.item.links.find(link => link.rel === 'conversation')?.target;
   if (hosted.item.ref.kind !== 'bot' || target?.kind !== 'session' || !target.sessionId) return null;
@@ -21,11 +20,8 @@ export function teammateIdentity(hosted: HostedRemoteCollectionItem): LastTeamma
     resourceKind: 'bot', resourceId: hosted.item.ref.id,
   } : null;
 }
-/** `settings` opens the teammate's own settings on that page once its conversation is shown. */
 export function teammateResourceRoute(hosted: HostedRemoteCollectionItem, locale: string, settings?: 'capabilities') {
   const conversation = hosted.item.links.find(link => link.rel === 'conversation')?.target;
-  // The link is a display/navigation hint only. The destination revalidates the
-  // permanent resource before allowing sends, controls or read receipts.
   if (hosted.item.ref.kind === 'bot' && conversation?.kind === 'session') return {
     pathname: '/sessions/[sessionId]' as const,
     params: {
@@ -47,10 +43,6 @@ export function teammateResourceRoute(hosted: HostedRemoteCollectionItem, locale
   };
 }
 
-/**
- * The read-only cloud view of a companion whose main computer is offline
- * (docs/product-rules/cloud-companions.md §3.1). The row's computer is that main computer.
- */
 export function cloudCompanionRoute(hosted: HostedRemoteCollectionItem, actorId: string, locale: string) {
   return {
     pathname: '/companions/cloud/[actorId]' as const,
@@ -62,10 +54,6 @@ export function cloudCompanionRoute(hosted: HostedRemoteCollectionItem, actorId:
   };
 }
 
-/**
- * Chat screens of one companion on one computer stacked right under the top route, counted from just below it.
- * The cloud view opened from a chat leaves that chat underneath; once the companion runs elsewhere, back must skip it.
- */
 export function staleCompanionChatCount(routes: readonly { name: string; params?: unknown }[], botId: string, deviceId: string): number {
   let count = 0;
   for (let index = routes.length - 2; index >= 0; index--) {
@@ -78,7 +66,6 @@ export function staleCompanionChatCount(routes: readonly { name: string; params?
   return count;
 }
 
-/** Reuse the actual home route; retired collection routes are replaced. */
 export function homeDismissCount(routes: readonly { name: string; params?: unknown }[]): number | null {
   for (let index = routes.length - 1; index >= 0; index--) {
     const route = routes[index];

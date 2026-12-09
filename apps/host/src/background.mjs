@@ -9,9 +9,6 @@ function processExists(pid) {
   catch (error) { if (error.code === 'ESRCH') return false; throw error; }
 }
 
-/** Read-only attachment. An unreachable live Host must not be replaced: it may
- * still be executing a tool. The authenticated health result binds the address
- * to the endpoint's instance, rather than trusting a reused port or PID. */
 export async function existingHost(profile, deps = {}) {
   const endpoint = (deps.readEndpoint ?? readHostEndpoint)(profile);
   if (!endpoint) return null;
@@ -26,10 +23,6 @@ export async function existingHost(profile, deps = {}) {
   return status;
 }
 
-/** Developer opt-in. The backend belongs to the profile, not to the desktop
- * child or its terminal. No signal/exit handler here stops a Host. On timeout
- * leave the process and its log available for diagnosis, never infer it is idle.
- * The Host's existing OS lease arbitrates simultaneous launchers. */
 export async function ensureBackgroundHost({ profile, command, args, cwd, env = process.env,
   timeoutMs = 60_000 }, deps = {}) {
   const inspect = deps.existingHost ?? existingHost;
@@ -39,7 +32,6 @@ export async function ensureBackgroundHost({ profile, command, args, cwd, env = 
   const log = path.join(profile, 'host-background.log');
   const output = fs.openSync(log, 'a', 0o600);
   const childEnv = { ...env, CINDY_HOST_DATA_DIR: profile };
-  // Never become another writer of the launching Desktop's health heartbeat.
   for (const key of ['CINDY_PERSONAL_MONITOR_DIR', 'CINDY_PERSONAL_GENERATION', 'CINDY_HOST_API',
     'CINDY_HOST_INSTANCE', 'ELECTRON_RUN_AS_NODE', 'NODE_CHANNEL_FD', 'NODE_CHANNEL_SERIALIZATION_MODE']) delete childEnv[key];
   let child, launchError;

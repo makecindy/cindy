@@ -5,8 +5,6 @@ import { MODEL_INTERFACE_CAPABILITIES } from '@cindy/model-providers';
 import type { AgentKind, CatalogModel, ModelInterfaceSnapshot, ModelRegistry } from '@cindy/model-providers';
 import { getLocalCatalogOverridesSnapshot } from './active-catalog.js';
 
-// Only non-secret interface metadata is pinned. Credentials and provider membership
-// remain live. The owner-scoped root is supplied by the host, never by a request.
 let storageRoot: () => string | null = () => null;
 const cache = new Map<string, Pin>();
 interface Pin { providerId: string; agent: AgentKind; modelId: string; selection: ModelInterfaceSnapshot }
@@ -33,8 +31,6 @@ function readPin(key: string, file: string | null): Pin | undefined {
   return value;
 }
 export function assertModelInterfaceAvailable(selection: ModelInterfaceSnapshot, modelId: string, registry?: ModelRegistry): void {
-  // An old-server compatibility response cannot revoke a previously accepted V6
-  // snapshot. In V6, deletion/retirement is authoritative; bundled data cannot revive it.
   if (!registry || registry.schemaVersion < 6) return;
   const profile = registry.interfaceProfiles?.find(p => p.id === selection.profileId);
   const matches = registry.models.flatMap(entry => entry.routes
@@ -48,15 +44,10 @@ export function assertModelInterfaceAvailable(selection: ModelInterfaceSnapshot,
       (!matches[0]?.route.interfaces && profile.modelIds && !profile.modelIds.includes(modelId))) throw new Error('MODEL_INTERFACE_RETIRED');
 }
 
-/** First dispatch captures a complete choice. Catalog refreshes and app restart
- * reuse it; an explicit provider/model change captures a new choice. No network retry. */
 export function sessionModelInterface(
   sessionId: string, providerId: string, agent: AgentKind, model: CatalogModel,
   registry?: ModelRegistry, legacyWire?: string, options?: { readOnly?: boolean },
 ): ModelInterfaceSnapshot | undefined {
-  // A pinned transport survives catalog refreshes; an explicit local capability
-  // edit remains live. Do not persist the override in the pin: reset must reveal
-  // the accepted interface's original metadata, including after a cold restore.
   const withLocalImageInput = (selection: ModelInterfaceSnapshot): ModelInterfaceSnapshot => {
     const patch = getLocalCatalogOverridesSnapshot().patches[`${encodeURIComponent(providerId)}:${model.id}`];
     const value = patch && (!patch.agents || patch.agents.includes(agent))
@@ -81,7 +72,6 @@ export function sessionModelInterface(
   }
   if (model.interfaceUnavailable) throw new Error('MODEL_INTERFACE_UNAVAILABLE');
   let selection = model.selectedInterface;
-  // A resumed pre-V6 task has no snapshot. Keep its saved transport on first migration.
   if (legacyWire && !model.userModelConfig?.interfaceId && !model.userModelConfig?.api && !model.userModelConfig?.piApi && !model.userModelConfig?.route) {
     const legacy = model.availableInterfaces?.find(p => p.route.wireProtocol === legacyWire);
     if (legacy) selection = { ...legacy, defaults: { ...selection?.defaults, ...legacy.defaults } };

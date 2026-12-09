@@ -30,14 +30,10 @@ vi.mock('../mediaStaging', async (importOriginal) => {
   };
 });
 
-// 断言用的是中文控制文案：固定主进程语言，避免跟随测试机系统语言。
 beforeEach(() => setMainLocale('zh-CN'));
 afterEach(() => setMainLocale('en'));
 
 describe('WechatIM host boundary', () => {
-  // #9486: discovery must use the credential-verified owner and current inbox
-  // context, not the most recent peer or a source=wechat session. Unit tier,
-  // exercising the real host lifecycle/store with only DB and network fakes.
   it.each([true, false])('discovers the owner only with known reply context: %s', async (known) => {
     const { im, db, transport } = restoredConnection(() => 0);
     transport.sendMessage = vi.fn(async () => { throw new Error('Unexpected send during discovery'); });
@@ -86,7 +82,6 @@ describe('WechatIM host boundary', () => {
     } finally { await im.dispose(); }
   });
 
-  // #12845, unit: a single empty poll misses listeners retained across idle waits.
   it('releases completed idle waits while the connection keeps polling', async () => {
     vi.useFakeTimers();
     const { im, transport, db } = restoredConnection(() => 0);
@@ -140,7 +135,6 @@ describe('WechatIM host boundary', () => {
     }
   });
 
-  // #12592, unit: exercise the pump through init, with a bounded queue and a simulated transport.
   it('settles a plugin engine refusal and continues pumping the inbox', async () => {
     const { im, db, transport } = restoredConnection(() => 0);
     const pending = ['unsupported', 'next'];
@@ -176,8 +170,6 @@ describe('WechatIM host boundary', () => {
     } finally { await im.dispose(); }
   });
 
-  // #15756 / unit: a pending turn used to send a fifth identical notice.
-  // The real inbox pump uses a fake clock and transport to observe sends and typing.
   it('limits processing notices while a personal WeChat turn stays pending', async () => {
     vi.useFakeTimers();
     const { im, db, transport } = restoredConnection(() => 0, false, Date.now);
@@ -221,8 +213,6 @@ describe('WechatIM host boundary', () => {
     }
   });
 
-  // Exercise the durable inbox through the public host lifecycle. Only the
-  // credential-verified owner can request native permissions on a resolved companion route.
   it.each([
     { companion: true, peer: 'owner' },
     { companion: true, peer: 'guest' },
@@ -265,8 +255,6 @@ describe('WechatIM host boundary', () => {
     } finally { await im.dispose(); }
   });
 
-  // A paused / unavailable companion is rejected by the runner with a composed notice. WeChat
-  // used to discard it and send the generic "try again" text, hiding that the buddy is paused.
   it('sends the runner’s companion-unavailable notice through the durable outbox', async () => {
     const { im, db } = restoredConnection(() => 0);
     let leased = false;
@@ -405,15 +393,12 @@ describe('WechatIM host boundary', () => {
   });
 
   it('distinguishes agent-unsupported from permission-mode-unsupported pre-dispatch failures', () => {
-    // 未声明 turnPermissionPolicy 的 Agent：换权限模式无效。
     expect(__testing.wechatPreDispatchFailureText('TURN_PERMISSION_POLICY_UNSUPPORTED:agent:ask')).toContain(
       '换成 Claude Code 或 Codex',
     );
     expect(__testing.wechatPreDispatchFailureText('TURN_PERMISSION_POLICY_UNSUPPORTED:agent:auto')).not.toContain(
       '权限模式',
     );
-    // 当前权限模式若是换 Agent 后仍不兼容的档位(bypassPermissions / acceptEdits),
-    // 换 Agent 指引应附带 /permission 提示,避免新 Agent 再次命中权限模式错误。
     expect(
       __testing.wechatPreDispatchFailureText(
         'TURN_PERMISSION_POLICY_UNSUPPORTED:agent:bypassPermissions',
@@ -425,19 +410,15 @@ describe('WechatIM host boundary', () => {
     expect(__testing.wechatPreDispatchFailureText('TURN_PERMISSION_POLICY_UNSUPPORTED:agent:ask')).not.toContain(
       '/permission',
     );
-    // 权限模式在 unsupportedPermissionModes 里(如 bypassPermissions):文案引导调权限模式。
     expect(
       __testing.wechatPreDispatchFailureText('TURN_PERMISSION_POLICY_UNSUPPORTED:mode:bypassPermissions'),
     ).toContain('权限模式');
-    // 旧格式 / 渠道侧 unsupported_turn_permission 兼容分支:同样按权限模式处理。
     expect(__testing.wechatPreDispatchFailureText('TURN_PERMISSION_POLICY_UNSUPPORTED:ask')).toContain(
       '权限模式',
     );
     expect(__testing.wechatPreDispatchFailureText('unsupported_turn_permission')).toContain('权限模式');
     expect(__testing.wechatPreDispatchFailureText('missing_auth')).toContain('模型服务');
     expect(__testing.wechatPreDispatchFailureText('boom')).toContain('稍后重试');
-    // Linked companions inherit their runtime: the personal-channel settings and
-    // /permission advice cannot fix their configuration (PR #6492, unit).
     const companionFailure = __testing.wechatPreDispatchFailureText(
       'TURN_PERMISSION_POLICY_UNSUPPORTED:agent:bypassPermissions', true,
     );
@@ -639,9 +620,6 @@ describe('WechatIM host boundary', () => {
     });
   });
 
-  // PR #6492 security regression (unit): existing text parser tests did not exercise
-  // a companion guest asking for a tool permission. Use the real router + adapter:
-  // no guest prompt/reply slot, owner decision wins, missing owner surface times out.
   it.each([true, false])('keeps guest tool approval on the owner surface (available=%s)', async (hasDesktop) => {
     const im = new WechatIM(deps());
     im.attachTurnRuntime({ runner: { companionBotIdFor: () => 'cindy' } } as never);
@@ -734,9 +712,6 @@ describe('WechatIM host boundary', () => {
     expect(im.getState()).toMatchObject({ phase: 'disconnected', bound: false });
   });
 
-  // #6492 r4318608094, unit: existing policy-cancel coverage missed teammate
-  // deletion during QR confirmation. Public lifecycle must cancel, finish cleanup,
-  // and ignore a late authorization result without writing shared credentials.
   it.each(['policy', 'companion-deletion'])('drops late authorization credentials after %s cancellation', async (reason) => {
     const testHost = host();
     let resolveCredentials!: (credentials: WechatCredentials) => void;
@@ -847,8 +822,6 @@ describe('WechatIM host boundary', () => {
     await im.dispose();
   });
 
-  // Regression: changing a teammate must retain credentials and cannot reroute queued messages.
-  // tier: unit; exercise the public lifecycle with a restored authorization and real task store.
   it('switches an idle connection without reauthorizing and refuses queued work', async () => {
     let queued = 0;
     const { im, transport, testHost } = restoredConnection(() => queued);
@@ -871,8 +844,6 @@ describe('WechatIM host boundary', () => {
       expect(disposeAllSessions).not.toHaveBeenCalled();
       queued = 0;
       const changing = im.updateCompanionBinding(update);
-      // r4318350746: old background-output listeners must be gone before routing
-      // changes or polling restarts. Exercise the public lifecycle, tier: unit.
       await Promise.race([disposing, changing]);
       expect(disposeAllSessions).toHaveBeenCalledOnce();
       expect(update).not.toHaveBeenCalled();
@@ -887,8 +858,6 @@ describe('WechatIM host boundary', () => {
     } finally { await im.dispose(); }
   });
 
-  // #6492 unit regression: disabling polling must not allow persisted input to
-  // switch owners, including a cold start where no credential-backed store exists.
   it.each([false, true])('protects the policy-disabled inbox (cold start=%s)', async (cold) => {
     let queued = 1;
     const { im, transport, testHost } = restoredConnection(() => queued, cold);
@@ -908,9 +877,6 @@ describe('WechatIM host boundary', () => {
     } finally { await im.dispose(); }
   });
 
-  // PR #6492: idle-switch coverage missed a poll response arriving during abort.
-  // Unit: public binding switch + real task-store boundary must retain the owner
-  // task and original bot context, then reject switching once that task is queued.
   it('retains the old owner identity while draining a late poll response', async () => {
     let queued = 0;
     const { im, transport, db } = restoredConnection(() => queued);
@@ -945,10 +911,6 @@ describe('WechatIM host boundary', () => {
     } finally { await im.dispose(); }
   });
 
-  // #6492 unit regression: deletion must include the late poll batch in its
-  // cancellation, preserve authorization, and never restart after settlement failure.
-  // r4318071189: one released file must reach the bounded file cleanup before
-  // ownership changes; the previous regression only checked database settlement.
   it.each([false, true])('settles deletion after poll drain (failure=%s)', async (fail) => {
     const { im, transport, db, testHost } = restoredConnection(() => 1);
     const order: string[] = [];
@@ -1010,8 +972,6 @@ describe('WechatIM host boundary', () => {
     expect(transport.notifyStart).not.toHaveBeenCalled();
   });
 
-  // Regression: the durable inbox used to claim a personal session even for companion messages.
-  // tier: unit; feed transport ingress and inspect the real task-store transaction boundary.
   it('persists companion ingress against the resolved task before dispatch', async () => {
     const { im, transport, db } = restoredConnection(() => 0);
     let receive!: (result: Awaited<ReturnType<WechatTransport['poll']>>) => void;

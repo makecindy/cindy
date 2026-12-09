@@ -144,7 +144,7 @@ export async function openMobileAgentNetMedia(key: string, options: { signal?: A
     for (const entry of directory.list()) {
       if (entry instanceof File && /^[a-f0-9-]{36}$/i.test(entry.name) && !stagingFiles.has(entry.uri)
         && entry.modificationTime !== null && Date.now() - entry.modificationTime > 24 * 60 * 60_000) {
-        try { entry.delete(); } catch { /* OS cache cleanup may have raced this sweep. */ }
+        try { entry.delete(); } catch { }
       }
     }
   }
@@ -175,5 +175,4 @@ export async function deleteMobileAgentNetMedia(key: string, enrollment?: Mobile
   const identity = await identityFor(enrollment); guard();
   if (reference.slot !== slot() || reference.networkId !== identity.api.certificate.networkId || reference.grantId) throw new Error('AGENT_NET_MEDIA_SCOPE_MISMATCH');
   await identity.api.request('DELETE', '/media/' + reference.id); guard();
-  // A completed consumer copy remains subject to the ordinary cache lifetime.
 }

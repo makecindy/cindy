@@ -1,10 +1,3 @@
-/**
- * Read-only commit source for git-review.
- *
- * The commit view compares a commit against its first parent. Root commits use
- * git's synthetic empty tree via `diff-tree --root`.
- */
-
 import { runGit, GitRunError } from './gitRunner.js';
 import { parseGitDiff, parseGitDiffs } from './diffParser.js';
 import { isSafeBranchBaseRef, listBranchBaseCandidates, pickDefaultBranchBaseCandidate } from './branchReader.js';

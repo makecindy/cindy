@@ -1,9 +1,3 @@
-/**
- * 依据：移动端 Worktree 完整管理（恢复横幅、分支同步、切换分支）与项目管理（整项目归档、最近目录同步与清理）。
- * 覆盖缺口：新增的 worktreeRestoreBannerModel / remoteRecentWorkdirs / projectArchive / transport 通道尚无单测保护。
- * 最小失败输入：旧被控端返回 CHANNEL_NOT_ALLOWED、归档预检含脏 worktree 与置顶/运行中跳过项、Windows/POSIX 路径混合去重。
- * Tier: unit
- */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import {
@@ -58,7 +52,7 @@ describe('worktreeRestoreBannerModel', () => {
         worktreePath: '/repo/.cindy-worktrees/wt-1',
         hasSnapshot: true,
       }),
-    ).toEqual({ variant: 'missing', worktreePath: '/repo/.cindy-worktrees/wt-1' });
+    ).toEqual({ variant: 'missing', worktreePath: '/repo/.cindy-worktrees/wt-1', autoRestoreFailed: false });
 
     expect(
       resolveWorktreeRestoreBannerVariant({
@@ -66,11 +60,19 @@ describe('worktreeRestoreBannerModel', () => {
         worktreePath: '/repo/.cindy-worktrees/wt-1',
         hasSnapshot: true,
       }),
-    ).toEqual({ variant: 'pending', worktreePath: '/repo/.cindy-worktrees/wt-1' });
+    ).toEqual({ variant: 'pending', worktreePath: '/repo/.cindy-worktrees/wt-1', autoRestoreFailed: false });
 
     expect(resolveWorktreeRestoreBannerVariant({ state: 'present', worktreePath: '/repo/.cindy-worktrees/wt-1', hasSnapshot: false })).toBeNull();
     expect(resolveWorktreeRestoreBannerVariant({ state: 'no-worktree' })).toBeNull();
     expect(resolveWorktreeRestoreBannerVariant({ state: 'gone', worktreePath: '/repo/.cindy-worktrees/wt-1' })).toBeNull();
+  });
+
+  it('hides a rebuildable recycled worktree and surfaces a failed automatic rebuild', () => {
+    const recycled = { state: 'restorable', worktreePath: '/repo/.cindy-worktrees/wt-1', hasSnapshot: false } as const;
+    expect(resolveWorktreeRestoreBannerVariant({ ...recycled, autoRestoreFailed: false })).toBeNull();
+    expect(resolveWorktreeRestoreBannerVariant({ ...recycled, autoRestoreFailed: true })).toEqual({
+      variant: 'missing', worktreePath: '/repo/.cindy-worktrees/wt-1', autoRestoreFailed: true,
+    });
   });
 
   it('persists dismissal per (deviceId, sessionId, signature) and clears on restore', async () => {
@@ -78,7 +80,6 @@ describe('worktreeRestoreBannerModel', () => {
     expect(await isWorktreeRestoreBannerDismissed('dev-1', 's-1', sig)).toBe(false);
     await dismissWorktreeRestoreBanner('dev-1', 's-1', sig);
     expect(await isWorktreeRestoreBannerDismissed('dev-1', 's-1', sig)).toBe(true);
-    // Different variant signature should still surface.
     const pendingSig = worktreeRestoreBannerSignature('pending', '/repo/.cindy-worktrees/wt-1');
     expect(await isWorktreeRestoreBannerDismissed('dev-1', 's-1', pendingSig)).toBe(false);
     await clearWorktreeRestoreBannerDismissal('dev-1', 's-1');
@@ -159,12 +160,9 @@ describe('remoteRecentWorkdirs', () => {
       rows: [{ path: '/Users/demo/Projects/app', lastUsedAt: '2026-11-30T00:00:00Z', exists: true }],
     });
 
-    // Transient errors keep the last loaded cache intact.
     expect(applyRemoteRecentWorkdirsResult(loaded, 'dev-1', { kind: 'error', error: new Error('timeout') })).toBe(loaded);
-    // An unsupported result for a different device does not disturb dev-1's cache.
     expect(applyRemoteRecentWorkdirsResult(loaded, 'dev-2', { kind: 'unsupported' })).toBe(loaded);
 
-    // Reconnecting the same device to an older host clears authoritative state so session workspaces recover.
     const downgraded = applyRemoteRecentWorkdirsResult(loaded, 'dev-1', { kind: 'unsupported' });
     expect(downgraded).toEqual(EMPTY_HOST_RECENT_WORKDIRS_STATE);
     const merged = mergeRecentWorkspaceOptions({
@@ -305,7 +303,6 @@ describe('projectArchive', () => {
       hasLateSkips: false,
     });
 
-    // Zero successes and zero failures, but a member became running during confirmation: must surface late-skip feedback.
     expect(
       classifyProjectArchiveApplyOutcome({
         succeededIds: [],
@@ -323,7 +320,6 @@ describe('projectArchive', () => {
       hasLateSkips: true,
     });
 
-    // Partial success plus late-pinned/attached skips and a failure: not fully completed, both flags surfaced.
     expect(
       classifyProjectArchiveApplyOutcome({
         succeededIds: ['s1'],
@@ -398,9 +394,6 @@ describe('mobileMakerTransport worktree extensions', () => {
 
 describe('createMobileCheckoutOperationId', () => {
   it('always emits a 36-char lowercase UUID accepted by desktop checkoutHandler across crypto environments', () => {
-    // Regression: React Native Hermes lacks globalThis.crypto.randomUUID (may only expose
-    // getRandomValues or neither); the previous `op-...` fallback failed desktop
-    // checkoutHandler's `/^[a-f0-9-]{36}$/` check.
     const uuidV4Re = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
     expect(createMobileCheckoutOperationId()).toMatch(/^[a-f0-9-]{36}$/);
     const originalCrypto = globalThis.crypto;
@@ -434,7 +427,6 @@ describe('previewRemoteProjectArchive cancellation and old-host short-circuit', 
       blocked: null,
     }));
 
-    // 1. Old host returning DEVICE_LINK_CHANNEL_NOT_ALLOWED short-circuits remaining worktrees.
     let callsUnsupported = 0;
     const invokeUnsupported = async <T,>(_dev: string, channel: string): Promise<T> => {
       if (channel === 'local-db:sessions:project-archive') return members as unknown as T;
@@ -448,10 +440,8 @@ describe('previewRemoteProjectArchive cancellation and old-host short-circuit', 
       action: 'archive',
     });
     expect(res1.ok).toBe(true);
-    // At most the initial concurrency wave (<= 4), never all 10.
     expect(callsUnsupported).toBeLessThanOrEqual(4);
 
-    // 2. isCurrent returning false stops remaining removal-preview probes immediately.
     let active = true;
     let callsCancelled = 0;
     const invokeCancelled = async <T,>(_dev: string, channel: string): Promise<T> => {

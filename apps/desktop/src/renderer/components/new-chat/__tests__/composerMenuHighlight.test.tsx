@@ -1,11 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * Composer panels on the shared menu look (DESIGN §4 Composer dropdown rows): the / and @
- * lists keep focus in the editor and drive the glide highlight from their focused index,
- * and MorphPopover keeps its container-transform motion while ending on the shared menu
- * surface. jsdom has no layout, so these cover the target row, focus and styles only.
- */
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -62,7 +56,6 @@ const COMMANDS = ['plan', 'review', 'goal'].map(
   (name) => ({ name, kind: 'agent-skill', description: '' }) as unknown as UnifiedCommand,
 );
 
-/** Editor stand-in: owns the focused index and moves it with the arrow keys, like ChatInput. */
 function SlashHarness() {
   const [focused, setFocused] = useState(0);
   return (
@@ -87,7 +80,6 @@ function SlashHarness() {
   );
 }
 
-// The highlight re-reads the current row from a MutationObserver (a microtask).
 async function press(target: Element, key: string) {
   await act(async () => {
     fireEvent.keyDown(target, { key });
@@ -109,7 +101,6 @@ describe('composer lists on the shared glide highlight', () => {
     const rows = Array.from(document.querySelectorAll<HTMLElement>('[data-menu-row]'));
     const panel = panelOf(rows[0]);
     expect(rows).toHaveLength(3);
-    // One decorative layer, rows without their own fill, the focused row marked current.
     expect(panel.querySelectorAll('[data-menu-highlight-layer]')).toHaveLength(1);
     expect(rows[0].hasAttribute(MENU_CURRENT_ROW_ATTR)).toBe(true);
     expect(rows.every((row) => !/(?:^|\s)(?:hover|focus):bg-|bg-\[var/.test(row.className))).toBe(
@@ -117,7 +108,6 @@ describe('composer lists on the shared glide highlight', () => {
     );
     expect(rows[0].className).toContain('rounded-lg');
     expect(rows[0].className).toContain('text-14');
-    // The focused index shows from the start, before any key or pointer input.
     expect(visibleRow(panel)).toBe(0);
 
     await press(editor, 'ArrowDown');
@@ -127,9 +117,7 @@ describe('composer lists on the shared glide highlight', () => {
     expect(visibleRow(panel)).toBe(2);
     await press(editor, 'ArrowUp');
     expect(visibleRow(panel)).toBe(1);
-    // The highlight is decoration only: the editor never loses focus to a row.
     expect(document.activeElement).toBe(editor);
-    // The row under the layer turns 500 (data-menu-active), like the shared menu rows.
     expect(rows[1].hasAttribute('data-menu-active')).toBe(true);
     expect(rows[1].className).toContain('data-[menu-active]:font-medium');
   });
@@ -199,7 +187,6 @@ describe('MorphPopover on the shared menu surface', () => {
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
-    // §14.4 container transform: 220ms, the registered easing, geometry + fill + shadow.
     for (const property of [
       'width',
       'height',

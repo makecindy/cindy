@@ -1,8 +1,3 @@
-/**
- * serverApiClient retry contract: auth refresh may switch memberships, so
- * dynamic request bodies must be rebuilt together with the refreshed token.
- */
-
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -70,9 +65,6 @@ describe('serverApiFetch', () => {
     mocks.authRealm = 'global';
   });
 
-  // Unit, engineering-conventions §3.2: the shared production HTTP entry must
-  // honor credit-usage Retry-After across callers. Existing tests only checked
-  // header parsing. Minimal regression: 429, then a second read before expiry.
   it('does not physically reread credit usage before Retry-After expires', async () => {
     vi.useFakeTimers();
     const baseUrl = 'https://credit-limit.example.test';
@@ -102,8 +94,6 @@ describe('serverApiFetch', () => {
     expect(mocks.netFetch).toHaveBeenCalledTimes(2);
   });
 
-  // Same production client/fake transport, unit: isolate members and endpoints,
-  // but retain the server's deadline when only the window generation is repaired.
   it('keeps retry deadlines scoped to membership and endpoint across generation repairs', async () => {
     const h = creditHarness();
     h.transport.mockResolvedValueOnce(h.limited());
@@ -120,10 +110,6 @@ describe('serverApiFetch', () => {
     expect(h.transport).toHaveBeenCalledTimes(3);
   });
 
-  // #13008 review: the production HTTP entry must stop another Credits read
-  // as soon as 429 headers arrive. Existing tests waited for rejection/abort,
-  // missing the interval where the response body was still pending. Unit;
-  // minimal input: a 429 with Retry-After and an unresolved body, then reread.
   it('blocks another credit read while the rate-limited response body is still pending', async () => {
     const h = creditHarness();
     let entered!: () => void, finish!: (body: object) => void;
@@ -169,6 +155,29 @@ describe('serverApiFetch', () => {
     expect(h.transport).toHaveBeenCalledTimes(2);
   });
 
+  it('awaits and preserves an async authorization refusal on a refreshed write', async () => {
+    const fetch = vi.fn().mockResolvedValueOnce(new Response('{"error":{"code":"TOKEN_EXPIRED"}}', { status: 401 }));
+    let allowed = true;
+    const refresh = vi.fn(async () => { allowed = false; return true; });
+    const request = createServerApiClient({
+      fetch, locale: () => 'en', log: mocks.logger,
+      auth: { getAccessToken: () => 'fixture-token', refresh, invalidateSession: vi.fn() },
+    });
+    const refusal = new Error('GROUP_SCHEDULE_NEEDS_CONFIRMATION');
+    const prepareHop = vi.fn(async () => {
+      await Promise.resolve();
+      if (!allowed) throw refusal;
+    });
+    const beforeHop = vi.fn();
+    await expect(request('/v1/conversations/group/messages', {
+      method: 'POST', baseUrl: 'https://chat.example.test', body: { text: 'scheduled result' }, prepareHop, beforeHop,
+    })).rejects.toBe(refusal);
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(prepareHop).toHaveBeenCalledTimes(2);
+    expect(beforeHop).toHaveBeenCalledOnce();
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
   it('does not clear a concurrent 429 when an earlier success arrives late', async () => {
     const h = creditHarness();
     let finish!: (response: Response) => void;
@@ -196,9 +205,6 @@ describe('serverApiFetch', () => {
     expect(h.transport).toHaveBeenCalledOnce();
   });
 
-  // Unit, engineering-conventions §3.2 & server-channel-review: 503 Service Unavailable with
-  // Retry-After must parse retryAt and share the deadline across credit-usage callers without
-  // blocking a different account/realm/endpoint. Minimal input: one 503 + Retry-After header.
   it('shares a 503 Retry-After deadline for credit usage and isolates it by account/endpoint', async () => {
     vi.useFakeTimers();
     const h = creditHarness();
@@ -211,19 +217,16 @@ describe('serverApiFetch', () => {
       expect(physical).toMatchObject({ statusCode: 503, retryAt: Date.now() + 90_000 });
       expect(isCreditUsageTransportGated(physical)).toBe(false);
 
-      // Same account + endpoint is blocked locally with 503 before Retry-After expires.
       const gated = await h.read().catch((err: unknown) => err);
       expect(gated).toMatchObject({ statusCode: 503, retryAt: Date.now() + 90_000 });
       expect(isCreditUsageTransportGated(gated)).toBe(true);
       expect(h.transport).toHaveBeenCalledTimes(1);
 
-      // Switching endpoint bypasses the old endpoint's 503 deadline immediately.
       h.state.endpoint = 'https://credit-b.example.test';
       h.transport.mockResolvedValueOnce(new Response('{"available":"5"}'));
       await expect(h.read()).resolves.toEqual({ available: '5' });
       expect(h.transport).toHaveBeenCalledTimes(2);
 
-      // Switching back to original endpoint still honors remaining 503 deadline until expiry.
       h.state.endpoint = 'https://credit-a.example.test';
       await expect(h.read()).rejects.toMatchObject({ statusCode: 503 });
       await vi.advanceTimersByTimeAsync(90_000);
@@ -291,8 +294,6 @@ describe('serverApiFetch', () => {
     expect(h.transport).toHaveBeenCalledTimes(6);
   });
 
-  // Unit: plugin review withdrawal returns HTTP 204 with no JSON body. The shared
-  // client used to reject this successful mutation and leave the UI stale.
   it('accepts 204 without a body while retaining malformed JSON rejection', async () => {
     mocks.netFetch.mockResolvedValueOnce(new Response(null, { status: 204 }));
     await expect(serverApiFetch<void>('/api/plugins/example/reviews/mine', {
@@ -305,8 +306,6 @@ describe('serverApiFetch', () => {
     })).rejects.toMatchObject({ code: 'EMPTY_RESPONSE', statusCode: 200 });
   });
 
-  // Unit: cancellation must cover HTTP and a shared auth refresh. Existing retry
-  // tests did not abort during either stage, allowing a late query after its deadline.
   it.each(['fetch', 'refresh'] as const)('cancels during %s without a late HTTP retry or logout', async stage => {
     const controller = new AbortController(), expired = new Error('query deadline expired');
     let entered!: () => void, finish!: (value: boolean) => void;
@@ -339,8 +338,6 @@ describe('serverApiFetch', () => {
     } finally { finish(true); }
   });
 
-  // Unit: a real HTTP rejection must retain only its parsed retry deadline.
-  // Previously rawFetch discarded headers, so delegation checks could not obey 429.
   it.each([
     { retryAfter: '120', delay: 120_000 },
     { retryAfter: 'Wed, 07 Oct 2026 06:02:00 GMT', date: 'Wed, 07 Oct 2026 06:00:00 GMT', delay: 120_000 },
@@ -371,10 +368,6 @@ describe('serverApiFetch', () => {
     expect(JSON.stringify(mocks.logger.warn.mock.calls)).not.toContain('private upstream details');
   });
 
-  // Unit: a response body that stalls past our own deadline is a **timeout**, not
-  // an empty 200. Swallowing it made the caller see EMPTY_RESPONSE/200, which reads
-  // as an authoritative answer — the device directory then dropped its bounded
-  // snapshot for a failure it had meant to treat as temporary.
   it('reports a stalled response body as a temporary status-0 failure', async () => {
     mocks.netFetch.mockImplementationOnce((_url: string, opts: RequestInit) => Promise.resolve({
       ok: true,
@@ -397,9 +390,6 @@ describe('serverApiFetch', () => {
     }
   });
 
-  // Unit: a 429 whose **body** stalls must still carry the server's retry deadline.
-  // The deadline lives in the response headers; reading the body first used to lose
-  // it, so the caller kept polling on its own cadence and the limit window slid.
   it('keeps the 429 retry deadline when the response body stalls', async () => {
     const now = Date.now();
     const headers = new Headers({ 'Retry-After': '120' });
@@ -427,9 +417,6 @@ describe('serverApiFetch', () => {
     }
   });
 
-  // 限流期限要记在**真正服务了这次响应**的线路上:401 之后的共享刷新会把重试发到另一个
-  // 端点,抛出的 ServerApiError 必须带出那一跳实际用的 base URL(servedBaseUrl)——
-  // 调用方按它分桶记限流期限,记错桶会把没限流的端点也限住(Codex review #9360)。
   it('carries the base URL that actually served the 429 (servedBaseUrl) after a region-switching refresh', async () => {
     let baseUrl = 'https://resource.cn.example.com';
     mocks.getAccessToken.mockReturnValueOnce('token-cn').mockReturnValueOnce('token-global');
@@ -455,15 +442,9 @@ describe('serverApiFetch', () => {
     expect(error).toBeInstanceOf(ServerApiError);
     expect((error as ServerApiError).statusCode).toBe(429);
     expect((error as ServerApiError).retryAt).toBeGreaterThan(Date.now());
-    // 服务这次响应的是刷新后的新端点:期限属于它,不是进请求时的旧端点。
     expect((error as ServerApiError).servedBaseUrl).toBe('https://resource.global.example.com');
   });
 
-  // Unit: a 429 whose **headers** arrived but whose body stalls must still hand the
-  // caller its rate-limit deadline when the **caller's** own deadline fires. The
-  // device-link reader arms a signal for the whole read and registers it first, so
-  // rawFetch rethrows the bare abort reason — without the deadline the caller keeps
-  // polling inside the server's window (Codex review #9360).
   it('keeps the 429 retry deadline when the caller deadline fires while the body stalls', async () => {
     const now = Date.now();
     const headers = new Headers({ 'Retry-After': '120' });
@@ -487,23 +468,11 @@ describe('serverApiFetch', () => {
     await vi.waitFor(() => expect(mocks.netFetch).toHaveBeenCalledTimes(1));
     controller.abort(expired);
     const error = await pending;
-    // 中止本身照样是调用方给的那个原因(身份不变),只是上面补了期限与线路。
     expect(error).toBe(expired);
     expect(error).toHaveProperty('retryAt', expect.any(Number));
     expect((error as { retryAt: number }).retryAt).toBeGreaterThanOrEqual(now + 120_000);
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果:`serverApiFetch` 读响应体时调用方总期限到点,抛给调用方的
-  //   中止原因上带出的 `httpStatus`。
-  // - Bug/规则依据:Codex review #9360「Preserve terminal status across response-body
-  //   timeouts」—— 响应头已到、服务端已表态(401/403/404/429),只是正文卡住。状态被丢掉
-  //   后调用方只能把它归一成「连不上」:设备目录那一路的失效广播不触发、终态也不停重读,
-  //   渲染侧退避带着旧快照每 5–60 秒重试那个端点。
-  // - 现有覆盖缺口:上面两个「正文卡住」用例只断言 retryAt(429)与身份不变,没有一个
-  //   覆盖「非 OK 状态要被带出去」;也没有覆盖反例(200 + 卡住的正文不该带状态)。
-  // - 最小失败输入:响应 ok:false/status:401 + json() 永不 settle + 调用方 abort。
-  // - tier:unit(electron net 为进程内 fake)。
   it('carries the already-known non-OK status on the abort reason when the body stalls', async () => {
     mocks.netFetch.mockImplementationOnce((_url: string, opts: RequestInit) => Promise.resolve({
       ok: false,
@@ -524,13 +493,10 @@ describe('serverApiFetch', () => {
     await vi.waitFor(() => expect(mocks.netFetch).toHaveBeenCalledTimes(1));
     controller.abort(expired);
     const error = await pending;
-    // 身份不变(仍是调用方给的中止原因),只是上面补了已知的响应状态。
     expect(error).toBe(expired);
     expect(error).toHaveProperty('httpStatus', 401);
   });
 
-  // 反例:200 + 卡住的正文是**暂时性**失败。带了状态上去,调用方会把一次超时当成权威
-  // 响应处理,把有界旧快照一起丢掉(Codex review #9360 同一处)。
   it('does not attach a status when a 200 response body stalls', async () => {
     mocks.netFetch.mockImplementationOnce((_url: string, opts: RequestInit) => Promise.resolve({
       ok: true,
@@ -555,17 +521,6 @@ describe('serverApiFetch', () => {
     expect(error).not.toHaveProperty('httpStatus');
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果:`serverApiFetch` 的真实入口,**只有 timeoutMs**(没有调用方
-  //   signal)时响应头已到但正文卡住 → 抛出的 ServerApiError 带真实状态码,且 401 仍然
-  //   走共享刷新路径。
-  // - Bug/规则依据:Codex review #9360「Preserve HTTP status on internal response-body
-  //   timeouts」—— 自己的超时把正文掐断时状态被归一成 0,已知的 401 不再进刷新 / 登出
-  //   路径,400/403/404 也被当成连不上。
-  // - 现有覆盖缺口:上面两个「正文卡住」用例都带调用方 signal(状态挂在中止原因上),
-  //   没有覆盖**只有 timeoutMs** 的调用方(状态无处可挂,只能由响应本身带出去)。
-  // - 最小失败输入:ok:false/status:401 + json() 永不 settle + 只传 timeoutMs。
-  // - tier:unit(electron net 为进程内 fake)。
   it('keeps the known status when our own deadline cuts a non-OK body short', async () => {
     mocks.getAccessToken.mockReturnValue('token-a');
     mocks.netFetch.mockImplementation((_url: string, opts: RequestInit) => Promise.resolve({
@@ -584,7 +539,6 @@ describe('serverApiFetch', () => {
     }).then(() => { throw new Error('the stalled body must reject'); }, (error: unknown) => error);
     expect(error).toBeInstanceOf(ServerApiError);
     expect((error as ServerApiError).statusCode).toBe(401);
-    // 状态保住之后,401 仍然走共享刷新(归一成 status 0 时这一步不会发生)。
     expect(mocks.refresh).toHaveBeenCalled();
   });
 
@@ -607,7 +561,6 @@ describe('serverApiFetch', () => {
     expect(logged).not.toContain('private-token');
   });
 
-  // Native JSON errors can quote the response body; transport read failures must stay diagnosable.
   it.each([
     { response: new Response('private display name'), logged: 'SyntaxError' },
     { response: { ok: true, status: 200,
@@ -918,8 +871,6 @@ describe('serverApiFetch', () => {
   });
 
   it('⚠️ logLabel 路由模板代替真实 path 记日志（插件 ID 在浅层、redactedLogPath 挡不住）', async () => {
-    // 2026-08-06 review：`/api/plugins/<pluginId>` 的 id 是第 3 段,redactedLogPath 会保留它 →
-    // 外泄用户装的第三方插件身份。带 logLabel 的调用一律用模板记日志,真实 path / id 不落日志。
     mocks.getAccessToken.mockReturnValue('token-a');
     mocks.netFetch
       .mockResolvedValueOnce({
@@ -948,7 +899,7 @@ describe('serverApiFetch', () => {
       error: mocks.logger.error.mock.calls,
       warn: mocks.logger.warn.mock.calls,
     });
-    expect(logged).not.toContain('cindy-github'); // 插件身份不进日志
+    expect(logged).not.toContain('cindy-github');
     expect(logged).not.toContain('rel-9');
     expect(mocks.logger.warn).toHaveBeenCalledWith(
       'serverApiFetch.redacted_not_ok',
@@ -973,12 +924,12 @@ describe('serverApiFetch', () => {
         baseUrl: 'https://skills.example.com',
         logLabel: '/api/skills-hub',
       }),
-    ).rejects.toMatchObject({ code: 'SKILL_NOT_FOUND' }); // 抛出的 code 不受影响,业务分支仍可用
+    ).rejects.toMatchObject({ code: 'SKILL_NOT_FOUND' });
     const logged = JSON.stringify(mocks.logger.warn.mock.calls);
-    expect(logged).not.toContain('secret-skill-name'); // path 与 msg 都不外泄身份
+    expect(logged).not.toContain('secret-skill-name');
     expect(logged).not.toContain('msg=');
     expect(logged).toContain('path=/api/skills-hub');
-    expect(logged).toContain('code=SKILL_NOT_FOUND'); // 业务 code 仍记(它不是身份)
+    expect(logged).toContain('code=SKILL_NOT_FOUND');
   });
 
   it.each(['providers', 'credentials'])('logs the BYOK %s endpoint and allowed upstream code without response details', async (endpoint) => {
@@ -1063,8 +1014,6 @@ describe('serverApiFetch', () => {
     expect(logged).not.toContain('PRIVATE_SUBSCRIPTION_STATE');
   });
 
-  // Regression: a 401 from an unauthenticated request (no Authorization header sent)
-  // is not evidence of a rejected/expired token and must not trigger auth.refresh().
   it('does not auto-refresh on 401 when no Authorization token was sent', async () => {
     mocks.getAccessToken.mockReturnValue(null);
     mocks.netFetch.mockResolvedValueOnce({
@@ -1086,13 +1035,6 @@ describe('serverApiFetch', () => {
     expect(mocks.invalidateSession).not.toHaveBeenCalled();
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：`createServerApiClient` 对显式声明 `transientGatewayRetries: 1` 的幂等请求，
-  //   在首次遇到瞬时网关 502/503/504 时按 200–600ms 抖动退避后重试一次并成功返回。
-  // - 依据：供应商组多机日志显示单点瞬时 502 直接导致委托分配与只读查询失败；docs/dev-rules/server-channel-review.md。
-  // - 现有覆盖缺口：此前无任何瞬时网关重试契约测试。
-  // - 最小失败输入：首次 502/503/504，第二次 200；默认不开启重试时首次 502 直接抛错。
-  // - tier：unit（进程内 fake fetch + fake timers）。
   it.each([
     { status: 502, body: '<html>502 Bad Gateway</html>', randomValue: 0, expectedDelay: 200 },
     { status: 503, body: 'Service Temporarily Unavailable', randomValue: 0.5, expectedDelay: 400 },
@@ -1233,7 +1175,7 @@ describe('serverApiFetch', () => {
           locale: () => 'zh-CN',
           log: mocks.logger,
           auth: { getAccessToken: () => 'token-a', refresh: mocks.refresh, invalidateSession: mocks.invalidateSession },
-          random: () => 0.5, // 400ms delay
+          random: () => 0.5,
         });
 
         const pending = client('/api/device-link/provider-shares/delegations', {
@@ -1271,9 +1213,6 @@ describe('serverApiFetch', () => {
     },
   );
 
-  // Unit: when a 401 refresh succeeds after the caller's timeoutMs budget is already
-  // exhausted, no post-refresh retry is sent; the client must report a timeout (status 0)
-  // and must never set refreshedAndRetried / invalidateSession on the valid refreshed account.
   it('returns timeout without invalidating session when 401 refresh finishes after deadline', async () => {
     vi.useFakeTimers();
     try {
@@ -1311,8 +1250,6 @@ describe('serverApiFetch', () => {
     }
   });
 
-  // Live-acceptance P1 #2: rawFetch must enforce timeoutMs and caller AbortSignal even
-  // when the underlying fetch() or response.json() ignores abort and never settles.
   it('enforces timeoutMs and caller abort even when fetch or response.json ignores signal', async () => {
     vi.useFakeTimers();
     try {

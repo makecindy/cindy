@@ -15,7 +15,6 @@ import { capReferenceMessageRows } from './history.js';
 import { getDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
 import { requireObject, throwIpcError } from '../../utils/ipcValidate.js';
 
-/** Reuse MCP's strict input validation and the exact same readers/formatters on the source host. */
 export function createHistoryQueryHandler(
   deps: Pick<XdtHelperHistoryDeps, 'listSessions' | 'searchChatHistory' | 'listTeammates'>,
 ) {
@@ -46,7 +45,6 @@ export function createHistoryQueryHandler(
     if (Array.isArray(result.hits)) {
       result.hits = result.hits.map((hit) => ({
         ...hit,
-        // Snippets are bounded; full text remains available via get_chat_history.
         context: capReferenceMessageRows(
           hit.context.map((row: Record<string, unknown>) => ({ ...row, agentMeta: null })),
           2000,
@@ -71,7 +69,6 @@ export function registerHistoryQueryIpc(): void {
   });
   ipcMain.handle(DL_HISTORY_QUERY_CHANNEL, async (_event, value: unknown) => {
     const context = getDeviceLinkInvokeContext();
-    // Not exposed through preload. Only the authenticated same-account tunnel may dispatch it.
     if (!context || context.sharedTask || context.channel !== DL_HISTORY_QUERY_CHANNEL) {
       throwIpcError('PERMISSION_DENIED', 'An authorized device link is required');
     }

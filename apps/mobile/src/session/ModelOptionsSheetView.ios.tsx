@@ -97,7 +97,6 @@ export function ModelOptionsSheetView(p: ModelOptionsSheetViewProps) {
                   value,
                 );
             }}
-            // 表单 Toggle 显式用统一开关蓝,不继承 Host 的 textPrimary 黑白 seed。
             modifiers={[disabled(!!p.disabled), tint(colors.inputCaret)]}
             testID={`${p.testID}.fastToggle`}
           />

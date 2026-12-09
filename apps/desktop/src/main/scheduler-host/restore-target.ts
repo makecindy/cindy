@@ -7,25 +7,15 @@ import type { getManagedWorktreeReadinessForSession } from '../worktree/restore'
 
 type ScheduledTargetLifecycle = Pick<SessionRowSnapshot, 'source' | 'orcaRole' | 'orcaRemoteLead'>;
 
-/** Service-owned tasks keep their existing archive/retirement lifecycle. */
 export function isManagedScheduledTarget(target: ScheduledTargetLifecycle): boolean {
   return target.source === 'bot' || target.source === 'review'
     || target.orcaRole === 'worker' || !!target.orcaRemoteLead;
 }
 
 export interface RestoreScheduledTargetOptions {
-  /**
-   * Whether a permanently gone managed worktree (`ready === 'gone'`) may fall back to the task's
-   * unrestored-worktree conversation workspace (matching interactive send preflight).
-   * Defaults to `true`; bound script runs whose own `workingDir` points at the gone worktree
-   * pass `false` so shell scripts never execute in an empty conversation workspace.
-   */
   allowUnrestoredWorktreeFallback?: boolean;
 }
 
-/** Scheduled input uses the ordinary restore boundary, including its managed-task
- * exclusions and multi-device status broadcast. Only a quiet round re-archives the task,
- * outside this restorer (quietRunArchive.ts). */
 export function createScheduledTargetRestorer(runtime: {
   getSessionRowSnapshotStrict: typeof import('../localDb/sessionDispatchSnapshot').getSessionRowSnapshotStrict;
   restoreArchivedSessionForSend: typeof import('../localDb/ipc/sessions').restoreArchivedSessionForSend;
@@ -58,10 +48,6 @@ return async function restoreScheduledTarget(
       }
       if (current.workingDir !== undefined) effectiveDir = current.workingDir;
     }
-    // Hooks run before native session startup. Reuse send-time snapshot recovery
-    // before either a hook or an Agent can touch a recycled managed worktree.
-    // Match ordinary send preflight for permanently gone worktrees: stay on an
-    // active runtime fallback or fall back on `gone`, while keeping `retry` fail-closed.
     if (isManagedDir(effectiveDir) && effectiveDir) {
       const allowFallback = options?.allowUnrestoredWorktreeFallback !== false;
       if (allowFallback && runtime.isWorkingDirectoryFallback?.(sessionId, effectiveDir)) {

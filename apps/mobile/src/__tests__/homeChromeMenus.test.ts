@@ -69,7 +69,6 @@ describe("home chrome menus", () => {
     vendorFilter: "all",
     viewMode: "list",
   };
-  // 用 key 本身当文案,断言不依赖具体语言。
   const t = (key: string, options?: Record<string, unknown>) =>
     options?.count === undefined ? key : `${key}:${String(options.count)}`;
   const build = (
@@ -98,8 +97,6 @@ describe("home chrome menus", () => {
     return undefined;
   };
 
-  // Unit: native mobile pull-down menu keeps single-row direct mode switch at the top
-  // (using native UIMenu / Material row idiom rather than a custom segmented palette).
   it.each([
     ["tasks", "taskListMode.inbox", "devices.list.menu.taskListMode.enterInbox", "inbox"],
     ["inbox", "taskListMode.tasks", "devices.list.menu.taskListMode.leaveInbox", "tasks"],
@@ -117,8 +114,6 @@ describe("home chrome menus", () => {
     expect(homeDisplayActionPatch(expectedId, state)).toEqual({ taskListMode: targetMode });
   });
 
-  // Unit: standalone Hide row separates exclusions from Filter in both tasks and inbox modes;
-  // Reset filters clears narrow filters without clearing any Hide toggle (including hidden buddies).
   it("separates standalone Hide options from Filter and preserves Hide on filter.reset", () => {
     const inboxState: HomeDisplayMenuState = { ...displayState, taskListMode: "inbox", statusFilter: "archived" };
     const inboxActions = build(inboxState);
@@ -177,7 +172,6 @@ describe("home chrome menus", () => {
       "taskInfo",
     ]);
 
-    // Grouping order: device → project → dialogue → automation → im with hints.
     expect(find(actions, "group")?.subactions?.map((item) => [item.id, item.subtitle, !!item.keepPresented])).toEqual([
       ["group.device", "devices.list.menu.groupHint.device", true],
       ["group.project", undefined, false],
@@ -186,7 +180,6 @@ describe("home chrome menus", () => {
       ["group.im", "devices.list.menu.groupHint.im", true],
     ]);
 
-    // Merged Sort submenu: two titled inline sections (task sort + project order) with hints.
     expect(find(actions, "sort")?.title).toBe("devices.list.menu.sortByHeading");
     expect(find(actions, "sort")?.subtitle).toBe("devices.list.menu.sortBy.recency");
     expect(find(actions, "sort")?.subactions?.map((sec) => [sec.id, sec.title, sec.displayInline])).toEqual([
@@ -203,7 +196,6 @@ describe("home chrome menus", () => {
       ["projectOrder.custom", "devices.list.menu.projectOrderHint.custom"],
     ]);
 
-    // Status, View & Last activity stay native submenus with current-value subtitles and no reminder dots.
     const status = find(actions, "status")!;
     expect(status).toMatchObject({
       title: "devices.list.menu.statusHeading",
@@ -230,7 +222,6 @@ describe("home chrome menus", () => {
     });
     expect(find(actions, "filter.lastActivity")?.displayInline).toBeUndefined();
 
-    // Task info splits into identity & meta sections and numbers checked meta items when 2+ selected.
     const numbered = build({ taskInfoFields: ["harness", "cost", "time"] });
     expect(find(numbered, "taskInfo")?.subactions?.map((sec) => [sec.id, sec.title, sec.displayInline])).toEqual([
       ["taskInfo.identity", "devices.list.menu.taskInfoSection.identity", true],
@@ -250,13 +241,10 @@ describe("home chrome menus", () => {
       ["taskInfo.tokens", "off", undefined, true],
       ["taskInfo.cost", "on", "1", true],
     ]);
-    // Only 1 meta field selected: no order number hint.
     expect(find(actions, "taskInfo.time")?.subtitle).toBeUndefined();
   });
 
   it("keeps the menu shape stable for every option that keeps the menu presented", () => {
-    // iOS 只能原地刷新结构相同的菜单;结构一变就得整份替换,打开中的菜单会退回根层。
-    // 不变量:任何 keepPresented 选项点下去后,菜单的 id 层级不变(只允许勾选 / 副标题 / 禁用变化)。
     const shape = (actions: readonly NativePullDownAction[]): unknown =>
       actions.map((action) => [action.id, action.subactions ? shape(action.subactions) : null]);
     const keepPresentedIds = (actions: readonly NativePullDownAction[]): string[] =>
@@ -283,7 +271,6 @@ describe("home chrome menus", () => {
         expect(shape(build({ ...base, ...patch }, extra)), id).toEqual(shape(before));
       }
     }
-    // 「按项目分组」会增删「排序」里的「项目排序」段,因此选完收起。
     expect(find(build(), "group.project")?.keepPresented).toBeFalsy();
   });
 
@@ -303,7 +290,6 @@ describe("home chrome menus", () => {
       ["filter.project:p1", "off", "MacBook · 3"],
       ["filter.project:p2", "on", "1"],
     ]);
-    // 「全部」时只勾「所有项目」(它是重置动作,点完收起);项目行只给明确选中的打勾。
     const allRows = find(build(), "filter.projects")?.subactions?.flatMap((item) => item.subactions ?? []) ?? [];
     expect(allRows.map((item) => [item.id, item.state, !!item.keepPresented])).toEqual([
       ["filter.projects.all", "on", false],
@@ -316,8 +302,6 @@ describe("home chrome menus", () => {
     expect(find(active, "filter.reset")?.disabled).toBe(false);
   });
 
-  // Unit: multi-select Harness filter lists built-ins + dynamic plugin harnesses under "From plugins",
-  // keeps explicit selection checks for iOS keepPresented, and keeps orphan persisted plugin keys removable.
   it("supports multi-select Harness filtering with dynamic plugin harnesses", () => {
     const pluginHarnesses = [
       { key: "acp-plugin:antigravity:default", title: "Antigravity" },
@@ -351,7 +335,6 @@ describe("home chrome menus", () => {
     state = { ...state, ...homeDisplayActionPatch("filter.vendor.all", state) };
     expect(state.vendorFilter).toBe("all");
 
-    // Orphan persisted plugin key stays listed so user can uncheck it (without keepPresented).
     const orphanActions = build({ vendorFilter: ["acp-plugin:removed:eng"] });
     expect(find(orphanActions, "filter.vendor:acp-plugin:removed:eng")).toMatchObject({
       state: "on",

@@ -54,9 +54,6 @@ vi.mock('../../cindy-brain/ghostContentTree.js', async (importOriginal) => {
 import { resetAppServers, setMcpAppsHost, readAppServer } from '../../mcp-apps/runtime.js';
 import { pagePermissionGrants } from '../../mcp-apps/pagePermissions.js';
 import { refreshPluginApps, pluginAppServerId, readPluginHostUi } from '../plugin-app-registry.js';
-// Production registration entry, no Node process or network. Existing App host tests
-// do not own plugin receipts. Minimal failure: missing ui fact or old owner callback.
-// Tier: unit; mocks only external account/storage boundaries, real SDK discovery.
 afterEach(() => {
   resetAppServers();
   state.owner = 'A';
@@ -107,8 +104,6 @@ function fixture() {
   };
 }
 
-// Registered native settings do not imply approval for an MCP App transport.
-// Minimal failure: a settings-approved plugin with UI approval absent (unit).
 it('projects all installed Host declarations while keeping unapproved legacy pages out of their registry', () => {
   const f = fixture();
   f.ghost.manifest.mcpApps = { ui: getPluginToolUi(f.ghost.manifest), host: {
@@ -126,8 +121,6 @@ it('projects all installed Host declarations while keeping unapproved legacy pag
   expect(state.configs.size).toBe(0);
 });
 
-// Stable binding identity is part of View lifecycle: list/localization updates
-// cannot reload a live resource, while actual approval changes must revoke it (unit).
 it('preserves Host UI bindings across unchanged directory refreshes and revokes changed approval', () => {
   const f = fixture();
   f.ghost.manifest.mcpApps = { ui: getPluginToolUi(f.ghost.manifest), host: {
@@ -148,9 +141,6 @@ it('preserves Host UI bindings across unchanged directory refreshes and revokes 
   expect(() => binding!.config.plugin!.assertCurrent()).toThrow();
 });
 
-// PR #8752: locale-only refresh skipped App registry localization, so new cards
-// retained the old title. Unit through the real locale entry, registry and card writer;
-// the existing direct-registry refresh test cannot catch the missing caller update.
 const localeCallbacks = createGhostProductionCallbacks<{ refreshGhostLocalization(locale: string): void }>({
   functions: ['refreshGhostLocalization'],
 });
@@ -200,8 +190,6 @@ it.each(['unapproved', 'disabled', 'invalid'] as const)(
     expect(state.reads).toBe(0);
   },
 );
-// #11918, unit: use the installed receipt reader, production registry and SDK
-// resource read. Existing discovery tests did not open a historical typed-wrong page.
 it.each([['240', undefined], [-1, 80], [240, 240], [900, 720]] as const)(
   'opens the approved page and projects its initialHeight %s', async (initialHeight, expected) => {
     const f = fixture();
@@ -274,9 +262,6 @@ it('keeps organization and personal instances separate', () => {
   );
 });
 
-// PR #7924: list broadcasts discarded every remembered page approval. Unit through
-// production refresh/registry + page grant store; previous tests mocked replacement.
-// Minimum failure: refresh the unchanged approved package after granting one task/tool.
 it('preserves unchanged page grants across localization and unrelated plugin updates', () => {
   const f = fixture();
   const other = { ...f.ghost, manifest: { ...f.ghost.manifest, id: 'other' } };
@@ -315,8 +300,6 @@ it.each(['revision', 'resource-package', 'approval', 'instance', 'owner'] as con
   },
 );
 
-// #7924 / 4420763923: real SDK resources/read + disk file must honor the App host's
-// 4 MiB contract. Prior tests never read HTML. Unit; 4 MiB is valid, +1 byte is not.
 it('reads a 4 MiB plugin page and rejects an oversized resource', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'plugin-ui-resource-'));
   const client = new Client({ name: 'host', version: '1' });
@@ -337,9 +320,6 @@ it('reads a 4 MiB plugin page and rejects an oversized resource', async () => {
   }
 });
 
-// 4421388596: owner recovery can move an approved instance without changing its
-// revision/hash. Unit through real registry, Host, SDK and disk; existing tests
-// never moved the directory. Old transport/View must retire and new reads use it.
 it('revokes old Views and transports when the approved package moves directories', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'plugin-ui-move-'));
   const beforeDir = path.join(root, 'before');
@@ -392,23 +372,60 @@ it('revokes old Views and transports when the approved package moves directories
   }
 });
 
-/*
- * 测试价值（线上性能报告 GLOBAL-54SD-M26R：消除 assertCurrent 双重读盘与 assertCurrentView 3–4× 放大）
- * - 生产入口与可观察结果：真实 GhostManager.readInstalledInstanceAppAuth + createPluginAppRegistry +
- *   McpAppsHost(assertViewAuthorized / poll) + 真实 PluginMarketLedger 与 migration-ledger.json；
- *   断言单次 assertCurrent() 与 assertViewAuthorized() 仅打开一次 receipt、零市场账本读取、零 migration
- *   ledger 读取，单次 poll() 仅在 await 前后各校验一次（2 次 receipt 读取，不再放大至 14 次）；
- *   同时对照旧 findInstalledInstance + approvedInstallEvidence 路径验证其确实触发 2× receipt + 市场账本 +
- *   migration ledger 读取。
- * - Bug／规则依据：GLOBAL-54SD-M26R 主进程 profile（assertCurrentView/view/assertCurrent 占 3,565.9ms / 17.3%）；
- *   docs/dev-rules/plugin-security-and-authoring.md 权限安全不变量与存量兼容红线。
- * - 现有覆盖缺口：上方测试全部使用内存 mock 的 find/evidence，无法观测真实 GhostManager 同步读盘次数、
- *   市场账本／migration ledger 读取与 McpAppsHost.assertCurrentView 的同步重复放大。
- * - 最小失败输入：安装 1 个真实带 UI/Host View 的 .cindy 插件并落盘 migration-ledger.json，执行一次
- *   assertCurrent()、assertViewAuthorized() 与 poll()。
- * - tier：unit（临时目录、真实 zip 与 receipt 文件，无子进程／网络）。
- * - 实测耗时：见单测运行输出（< 1s，pnpm --dir apps/desktop exec vitest run src/main/mcp-integrations/__tests__/pluginAppRegistry.test.ts）。
- */
+it('opens an already approved pre-assetRoot installation without changing its grants', async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'plugin-app-upgrade-'));
+  state.realFiles = true;
+  const manager = new GhostManager({ getRootDir: () => path.join(tmp, 'brain') });
+  let host: McpAppsHost | undefined;
+  try {
+    await fs.cp(new URL('./fixtures/pre-asset-root/', import.meta.url), tmp, { recursive: true });
+    const receiptPath = path.join(tmp, 'brain-install-state', '_ns', '_root', 'perf-app.json');
+    const before = await fs.readFile(receiptPath, 'utf8');
+    const receipt = JSON.parse(before);
+    const ghosts = manager.list();
+    expect(ghosts).toHaveLength(1);
+    const ghost = ghosts[0]!;
+    expect(ghost).toMatchObject({ enabled: true, approval: { state: 'approved', revision: receipt.revision } });
+
+    let configs = new Map<string, () => AppServerConfig>();
+    const registry = createPluginAppRegistry(next => { configs = next; });
+    registry.refreshPluginApps(ghosts, {
+      available: () => true,
+      find: id => manager.findInstalledInstance(id) ?? null,
+      evidence: id => manager.approvedInstallEvidence(id),
+      verify: id => manager.readInstalledInstanceAppAuth(id),
+    });
+    const config = configs.get(pluginAppServerId(ghost))!();
+    const uri = 'ui://page';
+    expect(config.plugin!.assetPage(uri)).toBeUndefined();
+    expect(config.plugin!.browserFeatures(uri)).toBeUndefined();
+    const owner = {};
+    host = new McpAppsHost({
+      owner: () => owner, config: id => configs.get(id)?.(),
+      readCard: async () => { throw new Error('unexpected card read'); },
+      writeCard: async () => {}, authorizeTool: async () => {}, sendMessage: async () => {},
+      pluginFiles: { describe: async () => null, read: async () => new Response(null, { status: 404 }) },
+    });
+    const doc = await host.openResource('renderer:1', 'task', {
+      config, id: 'main', title: 'Main', serverId: config.id, serverRevision: host.serverRevision(config),
+      resourceUri: uri, assertCurrent: () => config.plugin!.assertCurrent(),
+    }, {});
+    expect(doc.html).toContain('<body>Page</body>');
+    await host.dispatch('renderer:1', 'task', doc.viewId, { jsonrpc: '2.0', id: 1, method: 'ui/initialize',
+      params: { protocolVersion: '2026-01-26', appInfo: { name: 'Perf App', version: '1' }, appCapabilities: {} } });
+    const events = await host.poll('renderer:1', 'task', doc.viewId, 0);
+    const initialized = events.map(event => event.message).find(message => message && 'id' in message && message.id === 1);
+    const capabilities = initialized && 'result' in initialized ? initialized.result.hostCapabilities : undefined;
+    expect(capabilities).toBeDefined();
+    expect(capabilities).not.toHaveProperty(['experimental', 'cindy/package-assets']);
+    expect(await fs.readFile(receiptPath, 'utf8')).toBe(before);
+  } finally {
+    await host?.reset();
+    manager.disposeNotificationIndex();
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
 async function installRealUiPlugin(tmp: string, id = 'perf-app') {
   const rootDir = path.join(tmp, 'brain');
   const ledgerDir = path.join(tmp, 'plugin-market');
@@ -528,28 +545,24 @@ it('verifies plugin apps in one receipt read with zero market or migration ledge
     const reset = () => { touched.length = 0; env.resetSourceProjections(); assertSpy.mockClear(); };
 
     try {
-      // 1. Single assertCurrent(): 1 receipt open, 0 market ledger, 0 migration ledger.
       reset();
       entry.config.plugin!.assertCurrent();
       expect(countReads()).toEqual({
         assertCalls: 1, sources: 0, receiptOpens: 1, migrationTouches: 0, marketLedgerTouches: 0,
       });
 
-      // 2. Single assertViewAuthorized(): no sync amplification (1 assertCurrent, 1 receipt open).
       reset();
       await host.assertViewAuthorized('renderer:1', 'task-1', doc.viewId);
       expect(countReads()).toEqual({
         assertCalls: 1, sources: 0, receiptOpens: 1, migrationTouches: 0, marketLedgerTouches: 0,
       });
 
-      // 3. Single poll(): 1 pre-await + 1 post-await check (2 receipt opens, 0 ledgers).
       reset();
       await host.poll('renderer:1', 'task-1', doc.viewId, 0);
       expect(countReads()).toEqual({
         assertCalls: 2, sources: 0, receiptOpens: 2, migrationTouches: 0, marketLedgerTouches: 0,
       });
 
-      // 4. Control group: legacy findInstalledInstance + approvedInstallEvidence reads 2 receipts + both ledgers.
       reset();
       expect(env.manager.findInstalledInstance(env.instance)).toBeDefined();
       expect(env.manager.approvedInstallEvidence(env.instance)?.packageSha256).toBeTruthy();
@@ -569,20 +582,6 @@ it('verifies plugin apps in one receipt read with zero market or migration ledge
   }
 });
 
-/*
- * 测试价值（GLOBAL-54SD-M26R 安全边界回归：单次核验、UI 资源实时校验与异步 await 边界必须保持 fail-closed）
- * - 生产入口与可观察结果：真实 GhostManager.readInstalledInstanceAppAuth + GhostInstallReceiptStore +
- *   createPluginAppRegistry + McpAppsHost；逐项验证 packageSha256 变更、revision 变更、UI 权限撤销、
- *   UI HTML 文件删除/超限（MCP_APPS_MAX_BYTES）、disabled 标记、目录变更、pending mutation journal、
- *   receipt 篡改损坏、插件卸载、跨账号切 owner、以及跨异步 await（async resourceBinding 与 card readCard）
- *   期间撤权均严格抛出 MCP_APP_SERVER_CHANGED，且正常注册表下权威拒绝（null）绝不回退调用 find/evidence/list。
- * - Bug／规则依据：docs/dev-rules/plugin-security-and-authoring.md 权限隔离红线；消除同步重复校验不得弱化
- *   任何 fail-closed 不变量、UI 文件可用性核验或异步边界后的新鲜复核。
- * - 现有覆盖缺口：原有 mock 测试未验证真实 GhostManager.readInstalledInstanceAppAuth 对 pending mutation
- *   journal、receipt 篡改、UI HTML 文件删除/膨胀超限、卸载以及权威 null 不回退 list() 的行为。
- * - 最小失败输入：上述 11 类状态变更（表驱动）及 async await 期间撤销权限。
- * - tier：unit（临时目录、真实 receipt 读写与 McpAppsHost）。
- */
 it.each([
   'packageSha256',
   'revision',
@@ -658,17 +657,6 @@ it.each([
   }
 });
 
-/*
- * 测试价值（GLOBAL-54SD-M26R 存量兼容红线：注册表降级/阻塞时必须回退 find + evidence，不静默丢弃存量插件）
- * - 生产入口与可观察结果：真实 GhostManager（破坏 plugin-instances.v2.json 触发 instanceRegistryService.isBlocked()）
- *   + createPluginAppRegistry；断言 readInstalledInstanceAppAuth 返回 undefined，refreshPluginApps 与
- *   assertCurrent() 自动回退至 find + evidence 仍成功注册已批准的存量 MCP App / Host UI 并通过鉴权。
- * - Bug／规则依据：docs/dev-rules/plugin-security-and-authoring.md 存量插件兼容红线；复审 P1 #1。
- * - 现有覆盖缺口：正常注册表测试不会命中 isBlocked() 分支；若 verify 误将降级态返回 null 或阻止回退，
- *   会导致存量已装插件在注册表降级时被静默丢弃或误报 MCP_APP_SERVER_CHANGED。
- * - 最小失败输入：安装 1 个真实 UI 插件后将 stateDir/plugin-instances.v2.json 写入损坏内容并重启 GhostManager。
- * - tier：unit（临时目录、真实 GhostManager 与 registry 落盘文件）。
- */
 it('falls back to find + evidence when the instance registry is blocked so installed apps remain available', async () => {
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'plugin-app-registry-blocked-'));
   state.realFiles = true;
@@ -677,13 +665,11 @@ it('falls back to find + evidence when the instance registry is blocked so insta
   try {
     const env = await installRealUiPlugin(tmp);
     manager = env.manager;
-    // Write an unknown future registry schema so a fresh GhostManager enters degraded/blocked mode.
     await fs.writeFile(
       path.join(env.stateDir, 'plugin-instances.v2.json'),
       JSON.stringify({ schemaVersion: 999, census: null, instances: {} }),
     );
     degraded = new GhostManager({ getRootDir: () => path.join(tmp, 'brain') });
-    // Before initial list() scan, registry is not yet loaded -> undefined (fallback allowed).
     expect(degraded.readInstalledInstanceAppAuth(env.instance)).toBeUndefined();
     const degradedGhosts = degraded.list();
     expect(degradedGhosts).toHaveLength(1);
@@ -753,7 +739,6 @@ it('revalidates plugin authority after async await boundaries in assertViewAutho
     }) as never,
   });
   try {
-    // 1. Async resourceBinding.assertCurrent(): revoking during await must fail post-await check.
     const asyncBinding: McpAppResourceBinding = {
       config,
       id: 'planner:async',
@@ -771,7 +756,6 @@ it('revalidates plugin authority after async await boundaries in assertViewAutho
     await expect(host.assertViewAuthorized('renderer:1', 'task-1', resourceDoc.viewId))
       .rejects.toThrow('MCP_APP_SERVER_CHANGED');
 
-    // 2. Card view with async readCard(): revoking during readCard await must fail post-await check.
     const f2 = fixture();
     f2.refresh();
     const config2 = state.configs.get(pluginAppServerId(f2.ghost))!();

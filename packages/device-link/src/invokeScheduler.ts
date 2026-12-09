@@ -12,20 +12,10 @@ export interface InvokeDiagnostic {
 
 const MAX_ACTIVE = 12;
 const MAX_BACKGROUND_ACTIVE = 4;
-/**
- * Interactive writes (send / steer / stop / answer) may run beyond MAX_ACTIVE by this
- * many. The ordinary limit stays exactly where it was for reads, so a task view that
- * keeps twelve history and list reads in flight can never make a send wait for one of
- * them to settle. The allowance is small on purpose: it only has to cover what a person
- * can trigger by hand, and it is local admission only, not transport capacity.
- */
 const INTERACTIVE_EXTRA_ACTIVE = 2;
 const MAX_QUEUED = 128;
-// Background refreshes cannot consume the last waiting positions for user actions.
 const MAX_BACKGROUND_QUEUED = 96;
 
-// Capacity belongs to the physical host, while each job keeps its complete
-// authorization scope. This never coalesces results or cancels a sibling share.
 function capacityKey(peerId: string): string {
   return parseSharedTaskPeer(peerId)?.deviceId ?? parseProviderSharePeer(peerId)?.deviceId ?? peerId;
 }
@@ -46,7 +36,6 @@ interface PeerQueue {
   running: Set<Job>;
 }
 
-/** Local admission only: never retries or cancels an operation already sent. */
 export class InvokeScheduler {
   private readonly peers = new Map<string, PeerQueue>();
 
@@ -78,7 +67,7 @@ export class InvokeScheduler {
   private report(peer: string, reason: 'full' | 'expired' | 'slow', diagnostic?: InvokeDiagnostic, waitMs?: number): void {
     if (!this.observe) return;
     try { this.observe(peer, reason, { ...this.snapshot(peer), channel: diagnosticChannel(diagnostic?.channel ?? 'unknown'),
-      request: diagnosticRef(diagnostic?.request), source: diagnostic?.source ?? 'client', waitMs }); } catch { /* Diagnostics cannot reject work. */ }
+      request: diagnosticRef(diagnostic?.request), source: diagnostic?.source ?? 'client', waitMs }); } catch { }
   }
 
   run<T>(
@@ -90,13 +79,10 @@ export class InvokeScheduler {
     cancelWhileQueued?: AbortSignal,
   ): Promise<T> {
     if (cancelWhileQueued?.aborted) return Promise.reject(cancelWhileQueued.reason);
-    // Older callers pass the background flag; keep that contract.
     const resolved: InvokePriority = typeof priority === "boolean"
       ? (priority ? "background" : "foreground")
       : priority;
     const background = resolved === "background";
-    // Shared-task and provider-share handles share physical host capacity, but keep their
-    // scoped peer identity for cancellation and all transport bookkeeping.
     const deviceId = capacityKey(peerId);
     let peer = this.peers.get(deviceId);
     if (!peer) {
@@ -106,8 +92,6 @@ export class InvokeScheduler {
     const state = peer;
     if (
       state.jobs.length >= (background ? MAX_BACKGROUND_QUEUED : MAX_QUEUED)
-      // A full ordinary queue must not hide an idle interactive slot. drain()
-      // starts this job synchronously, so no additional waiting position is held.
       && !(resolved === 'interactive' && state.active < MAX_ACTIVE + INTERACTIVE_EXTRA_ACTIVE)
     ) {
       this.report(peerId, 'full', diagnostic);
@@ -127,12 +111,10 @@ export class InvokeScheduler {
         queuedAt: this.now(),
         cancel: (error) => {
           cleanup();
-          // The transport may mark its error inFlight later; queued calls were never sent.
           reject(new DeviceLinkError(error.code, error.message));
         },
         start: () => {
           cleanup();
-          // A suspended app may resume before its expired timers run. Never send stale work.
           if (Date.now() - queuedAt >= waitMs) {
             this.report(peerId, 'expired', diagnostic, Math.round(this.now() - job.queuedAt));
             reject(
@@ -199,7 +181,6 @@ export class InvokeScheduler {
     return !!state && state.jobs.some((job) => job.peerId === peerId);
   }
 
-  /** Keep active slots until their promises settle, including across reconnects. */
   cancel(peerId: string, error: DeviceLinkError): void {
     const deviceId = capacityKey(peerId);
     const state = this.peers.get(deviceId);
@@ -220,11 +201,6 @@ export class InvokeScheduler {
     }
   }
 
-  /**
-   * Admission order: interactive (own allowance, always first), then foreground, then
-   * background under its own cap. A queue is drained front to back within one priority,
-   * so two sends still go out in the order they were made.
-   */
   private drain(deviceId: string, state: PeerQueue): void {
     while (state.jobs.length) {
       let index = -1;
@@ -235,8 +211,6 @@ export class InvokeScheduler {
         index = state.jobs.findIndex((job) => job.priority === "foreground");
         if (index < 0) {
           index = state.jobs.findIndex((job) => job.priority === "background");
-          // Keep one background read progressing, but do not refill a slow
-          // transport with four new reads every time old requests time out.
           const limit = index >= 0 && this.isPressured(state.jobs[index].peerId) ? 1 : MAX_BACKGROUND_ACTIVE;
           if (index >= 0 && state.background >= limit) index = -1;
         }

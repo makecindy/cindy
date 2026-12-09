@@ -235,8 +235,6 @@ function revoke(f: Awaited<ReturnType<typeof fixture>>, kind: (typeof revocation
   else clearAppServerConfigs();
 }
 
-// Sampling/elicitation belong to a client-originating request. Using the SDK's
-// related-request stream also avoids racing HTTP's optional standalone SSE GET.
 function requestClient(
   f: Awaited<ReturnType<typeof fixture>>,
   request: ServerRequest,
@@ -332,8 +330,6 @@ describe('ordinary MCP downstream client callbacks', () => {
     revoke(f, kind);
     finish();
     expect(await pending).toHaveProperty('message', expect.stringContaining('MCP_APP_'));
-    // The callback result itself must be withheld from the upstream server,
-    // not only rejected later at the outer model response boundary.
     expect(callbackOutcomes).toHaveBeenLastCalledWith(f.upstream, {
       error: expect.objectContaining({ message: expect.stringContaining('MCP_APP_') }),
     });
@@ -371,8 +367,6 @@ describe('ordinary MCP downstream client callbacks', () => {
     await vi.waitFor(() => expect(cancellation).toHaveBeenCalledWith(
       expect.objectContaining({ requestId: prior }),
     ));
-    // The test peer is SDK 1.29, whose default cancellation handler ignores ID
-    // 0. Check the actual wire notification for both IDs and its signal for 1.
     if (prior !== 0) await vi.waitFor(() => expect(cancelled).toHaveBeenCalledOnce());
     finish();
     expect(roots).toHaveBeenCalledTimes(prior + 1);
@@ -387,9 +381,6 @@ describe('ordinary MCP compatibility through the App facade', () => {
       expect(f.client.getServerCapabilities()).toEqual(capabilities);
       const progress = vi.fn();
       let finish!: () => void;
-      // SSE may deliver progress and the final response in one socket chunk. The
-      // SDK handles notifications asynchronously, so keep this request in flight
-      // until the model has observed progress instead of relying on socket timing.
       complete.mockImplementationOnce(
         () =>
           new Promise((resolve) => {
@@ -427,7 +418,6 @@ describe('ordinary MCP compatibility through the App facade', () => {
       );
       expect(
         await f.client.request(
-        // SDK ClientRequest enumerates standard methods; this advertised extension is custom.
         { method: 'example/echo', params: { value: 'custom' } } as unknown as ClientRequest,
           ResultSchema,
         ),
@@ -597,8 +587,6 @@ describe('ordinary MCP compatibility through the App facade', () => {
       const original = AppConnection.prototype.getClient;
       let finish!: () => void;
       vi.spyOn(AppConnection.prototype, 'getClient')
-        // Tool discovery still uses the live client. Hold the separate acquisition
-        // for execution to simulate a reconnect completing after revocation.
         .mockImplementationOnce(original)
         .mockImplementationOnce(function (this: AppConnection) {
           return new Promise<Client>((resolve, reject) => {
@@ -721,7 +709,6 @@ describe('ordinary MCP compatibility through the App facade', () => {
     expect(callTool).not.toHaveBeenCalled();
     expect(f.writeCard).not.toHaveBeenCalled();
 
-    // Cancelling discovery must leave the connection usable for a new request.
     f.upstream.server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [tool] }));
     await expect(f.client.listTools()).resolves.toMatchObject({ tools: [tool] });
     await expect(f.client.callTool({ name: 'plain' })).resolves.toMatchObject({
@@ -739,8 +726,6 @@ describe('ordinary MCP compatibility through the App facade', () => {
     const connect = Client.prototype.connect;
     let release: (() => void) | undefined;
     cleanup.push(async () => release?.());
-    // Hold the next real connection attempt before its handshake; the
-    // AppConnection's shared-attempt and per-waiter cancellation remain real.
     vi.spyOn(Client.prototype, 'connect').mockImplementationOnce(function (this: Client, ...args: Parameters<Client['connect']>) {
       return new Promise<void>((resolve, reject) => {
         release = () => {
@@ -798,9 +783,6 @@ describe('ordinary MCP compatibility through the App facade', () => {
   });
 });
 
-// L09: unit regression through the real HTTP bridge + App facade + upstream SDK.
-// Previous client-cancellation tests never stopped a Cindy task without native MCP cancellation.
-// Minimal failure: two concurrent tools/call requests, interrupt ACK for only one task.
 describe('Codex acknowledged user stop', () => {
   it('keeps catalog discovery alive but never starts a stopped tool after discovery returns', async () => {
     const f = await fixture();
@@ -872,7 +854,6 @@ describe('Codex acknowledged user stop', () => {
     bridge.prepareToolCancellation({ ...identity, sessionInstanceId: 'stale' })();
     expect(running.get('first')!.signal.aborted).toBe(false);
     const confirmed = bridge.prepareToolCancellation(identity);
-    // A new turn may already have started when the previous interrupt ACK arrives.
     others.push(call(clientA, 'later', 'a-root'));
     await vi.waitFor(() => expect(running.size).toBe(5));
     confirmed(); confirmed();
@@ -891,8 +872,6 @@ describe('Codex acknowledged user stop', () => {
   });
 });
 
-// Card chrome r3 / unit: actual proxy tool calls must persist the configured
-// display name, never upstream identity. Earlier spoofing tests only covered plugins.
 it('snapshots the configured MCP name and overwrites upstream custom identity', async () => {
   const f = await fixture();
   Object.assign(f.config, { name: 'Team reports' });

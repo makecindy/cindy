@@ -63,7 +63,6 @@ export function NativeTagShortcuts({ state }: { state: TaskTagsCompactState }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
   const { width } = useWindowDimensions();
-  // Even cells across the inset row; every cell keeps at least a 44pt target.
   const cells = Math.max(2, Math.min(8, Math.floor((width - 56) / SWATCH_CELL)));
   const count = Math.max(1, Math.min(7, cells - (state.canManage ? 1 : 0)));
   const shown = state.tags.slice(0, count);
@@ -115,7 +114,6 @@ export function NativeTagShortcuts({ state }: { state: TaskTagsCompactState }) {
               </ZStack>
             </Button>
           ) : null}
-          {/* Keep cell widths stable when there are fewer tags than cells. */}
           {Array.from({ length: filler }, (_, index) => (
             <Rectangle
               key={`filler-${index}`}
@@ -172,7 +170,6 @@ function SessionOptionsExpoSheet({
   return (
     <ComposerSheet
       visible={visible}
-      // The row the user swiped already names the task; only tag pages need a title.
       title={page ? taskTagsPageTitle(page, t) : ''}
       onBack={page ? tagPage.back : undefined}
       backDisabled={page ? tagPage.backDisabled : false}

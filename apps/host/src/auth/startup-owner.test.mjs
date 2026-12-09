@@ -1,19 +1,3 @@
-/*
- * Test value (docs/host/client-mode-account-switch.md §§3.3, 8.3, 9)
- * - Production entry: `resolveHostStartupOwner` (`apps/host/src/auth/startup-owner.ts`) with real
- *   `reconcileHostSkillProjectionOwner` (`apps/host/src/agent/skill-projection-owner.ts`) and real
- *   projection boundary files on disk.
- * - Rules:
- *   1. Startup always resolves owner from the committed session, regardless of whether 0, 1, or 2+
- *      `cindy-*.db` files exist on disk (two DBs pick session owner; one DB for A with session B picks B).
- *   2. Crash point (i) (session B written while boundary is `stable(A)` or `pending`) reconciles
- *      boundary to `stable(B)` via the §3.1 scoped capability and opens B.
- *   3. Tier 2(b) rollback crash (session A restored while boundary is `stable(B)` or `pending`)
- *      reconciles boundary back to `stable(A)` and opens A.
- *   4. Desktop coexistence hold skips boundary reconciliation (never touches shared projections while
- *      an embedded desktop owns the profile).
- * - Tier: unit/integration using temp dirs and real boundary files, no network or SQLite needed.
- */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -89,7 +73,6 @@ test('crash point (i): session B on disk with boundary stable(A) or pending reco
   const dir = setupProfileDir(t);
   await reconcileHostSkillProjectionOwner({ userDataDir: dir, ownerId: 'owner-a' });
 
-  // Subcase 1: boundary is stable(A) while session is B
   const resolved1 = await resolveHostStartupOwner({
     userDataDir: dir,
     readAdoptedSessionState: async () => ({ authenticated: true, realm: 'global' }),
@@ -102,7 +85,6 @@ test('crash point (i): session B on disk with boundary stable(A) or pending reco
   assert.equal(readGhostSkillProjectionBoundaryState(dir)?.ownerId, 'owner-b');
   assert.equal(readGhostSkillProjectionBoundaryState(dir)?.phase, 'stable');
 
-  // Subcase 2: boundary file is stuck in `pending` after crash during sweep
   const boundaryFile = path.join(dir, 'ghost-skill-projection-boundary.json');
   fs.writeFileSync(boundaryFile, JSON.stringify({
     version: 1,

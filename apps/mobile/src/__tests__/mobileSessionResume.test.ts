@@ -3,8 +3,6 @@ import * as cache from '@/session/mobileColdStartCache';
 import { createSessionResume } from '@/session/mobileSessionResume';
 import { accountVaultKey } from '@cindy/auth-client';
 
-// 生产入口为详情聚焦、真实首页聚焦和启动来源判定。依据 P1-4 的两小时窗口与显式导航优先契约。
-// 现有 recentTasks/通知测试没有重建进程。最小输入是一条上次会话和一个延迟启动来源。tier: unit。
 const owner = accountVaultKey('global', 'example');
 const route = { deviceId: 'studio', sessionId: 'task-1' };
 const entries = new Map<string, string>();

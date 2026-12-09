@@ -8,6 +8,7 @@ import { classifyInlineCodePathCandidate } from './chatPathCandidate';
 import { isCindyDeepLinkUrl, parseProjectDeepLinkUrl, parseSessionDeepLinkUrl, projectDisplayName } from './sessionLinks';
 import { parseSettingsNavigationUrl } from '@cindy/maker-shared/settings-navigation';
 import { fontWeight, lineHeight, radius, spacing, typeScale, type ThemeColors } from '@/theme/tokens';
+import type { WallpaperTableSurface } from '@/theme/wallpaper';
 
 export interface TableMessageLink { id: string; inline: MobileMarkdownInline; text: string; code: boolean }
 export interface TableMessageCopy { id: string; kind: 'code' | 'table'; text: string }
@@ -21,7 +22,6 @@ export type TableMessageObservation =
   | { kind: 'selection'; revision: string; active: boolean }
   | { kind: 'link'; revision: string; id: string; action: 'open' | 'long-press' };
 
-/** Media/cards retain their existing carrier; never replace them with static text. */
 export function supportsTableMessageDocument(blocks: readonly MobileMarkdownBlock[]): boolean {
   return blocks.length > 0 && blocks.every(block => {
     if (block.type === 'mermaid' || block.type === 'math' || block.type === 'carousel') return false;
@@ -63,7 +63,6 @@ export function buildTableMessageContent(blocks: readonly MobileMarkdownBlock[],
     const widths = block.type === 'table' ? buildMobileMarkdownTableColumnWidths({
       header: block.header, rows: block.rows, availableWidth: width, minWidth: layout.markdownTableCellMinWidth,
     }) : [];
-    // Native tables render the widest row's full grid, including omitted cells.
     const padded = block.type === 'table' ? { ...block,
       header: widths.map((_, index) => block.header[index] ?? []),
       rows: block.rows.map(row => ({ ...row, cells: widths.map((_, index) => row.cells[index] ?? []) })),
@@ -76,7 +75,6 @@ export function buildTableMessageContent(blocks: readonly MobileMarkdownBlock[],
     const id = copy.trim() ? String(copies.length) : null;
     if (id !== null) copies.push({ id, kind: kind!, text: copy });
     if (block.type === 'table') {
-      // Resize the grid without replacing its selected text nodes.
       widths.forEach((width, column) => {
         tableStyles.push(`.doc-table[data-table-index="${blockIndex}"] tr > :nth-child(${column + 1}){width:${width}px;min-width:${width}px;max-width:${width}px}`);
       });
@@ -88,7 +86,13 @@ export function buildTableMessageContent(blocks: readonly MobileMarkdownBlock[],
   return { html, tableStyles: tableStyles.join('\n'), links, copies };
 }
 
-export function tableMessageCss(colors: ThemeColors, scale: number, layout: MessageContentLayout, borderWidth: number): string {
+export function tableMessageCss(
+  colors: ThemeColors,
+  scale: number,
+  layout: MessageContentLayout,
+  borderWidth: number,
+  tableSurface?: WallpaperTableSurface,
+): string {
   return buildSelectableMarkdownCss({ fontSize: typeScale.bodyLarge * scale,
     lineHeight: lineHeight.bodyLarge * scale, horizontalPadding: 0,
     bodyGap: layout.markdownBodyGap, markerWidth: layout.markdownListMarkerWidth,
@@ -112,14 +116,14 @@ export function tableMessageCss(colors: ThemeColors, scale: number, layout: Mess
   code,.doc-inline-code{font-family:monospace;font-size:${typeScale.bodySmall * scale}px;line-height:${lineHeight.bodySmall * scale}px;background:transparent;color:${colors.chatInlineCodeText}}
   .doc-table table{box-sizing:border-box;display:block;max-width:100%;overflow-x:auto;border-spacing:0;border-collapse:collapse;margin:0}
   .doc-table th,.doc-table td{box-sizing:border-box;padding:${spacing.xs}px ${spacing.sm}px;border:${borderWidth}px solid ${colors.border};font-size:${typeScale.bodySmall * scale}px;line-height:${lineHeight.bodySmall * scale}px;overflow-wrap:anywhere}
-  .doc-table th{background:${colors.surfaceElevated};color:${colors.textSecondary};font-weight:${fontWeight.medium}}
+  .doc-table th{background:${tableSurface?.headerFill ?? colors.surfaceElevated};color:${colors.textSecondary};font-weight:${fontWeight.medium}}
+  ${tableSurface ? `.doc-table td{background:${tableSurface.bodyFill}}` : ''}
   .doc-table-copy{height:${spacing.xxl + spacing.xs * 2}px;user-select:none}
   [data-chat-link][role=link]{text-decoration:underline;cursor:pointer}
   [data-chat-link][data-session]{background:${colors.surfaceChip}}
   `;
 }
 
-/** Bridge messages only identify parser-owned nodes; no URL/path/clipboard execution. */
 export function parseTableMessageObservation(data: string, revision: string, maxHeight: number): TableMessageObservation | null {
   if (data.length > 100_000) return null;
   try {
@@ -140,7 +144,6 @@ export function parseTableMessageObservation(data: string, revision: string, max
   } catch { return null; }
 }
 
-/** Empty trusted shell. Every author string enters later as escaped parser output. */
 export const TABLE_MESSAGE_SHELL = withHtmlPreviewCsp(`<!doctype html><html><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
 <style id="chat-style"></style><style id="chat-selection"></style></head><body><div id="xdt-content"></div>
@@ -171,6 +174,5 @@ document.addEventListener('contextmenu',event=>{const el=link(event);if(el?.hasA
 })();</script></body></html>`);
 
 export function tableMessageUpdateScript(document: TableMessageDocument): string {
-  // JSON string encoding keeps author quotes, backticks and newlines as data.
   return `window.__cindyTableMessageUpdate?.(${JSON.stringify(document)});true;`;
 }

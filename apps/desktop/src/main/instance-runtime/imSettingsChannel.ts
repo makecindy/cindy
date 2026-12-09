@@ -10,10 +10,8 @@ import type { ManagementExecution } from '../host-settings/management.js';
 import { runReportedRemoteChange } from './maintenance.js';
 
 export interface ImSettingsChannelDeps {
-  /** The managed instance exists and its signed-in member is the instance owner. */
   isInstanceOwner(): boolean;
   owner(): SettingsOwnerStamp | null;
-  /** Native IM handlers through the closed cloud management call set. */
   call(channel: string, args: unknown[], execution: ManagementExecution): Promise<unknown>;
   timeoutMs?: number;
 }
@@ -22,7 +20,6 @@ const fail = (code: string, message: string): never => {
   throw new Error(`[${code}] ${message}`);
 };
 
-/** Saved credentials never leave the instance: status replies keep only `has…` facts. */
 const SECRET_KEY = /secret|token|password|webhook/i;
 function redactSecrets(value: unknown): unknown {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
@@ -33,11 +30,6 @@ function redactSecrets(value: unknown): unknown {
   );
 }
 
-/**
- * The owner's cloud settings page runs the local IM settings handlers of this instance. The
- * request names one call from the shared closed list; handler errors keep their `[CODE]`, and
- * the reply carries the owner generation so the page drops answers for a previous account.
- */
 export function createImSettingsChannel(deps: ImSettingsChannelDeps) {
   const ownerAtIngress = (): SettingsOwnerStamp => {
     if (!deps.isInstanceOwner()) fail('PERMISSION_DENIED', 'not the instance owner');
@@ -72,7 +64,6 @@ export function createImSettingsChannel(deps: ImSettingsChannelDeps) {
       const parsed = cloudImSettingsRequestSchema.safeParse(raw);
       if (!parsed.success) fail('INVALID_PARAMS', 'invalid IM settings request');
       const request = parsed.data!;
-      // Turning Slack on starts an authorization; that runs as a cloud authorization ticket.
       if (
         request.call === 'maker:hook-control:set-enabled' &&
         (request.args[0] as { enabled?: unknown } | undefined)?.enabled !== false
@@ -86,14 +77,12 @@ export function createImSettingsChannel(deps: ImSettingsChannelDeps) {
       const run = execution(owner);
       let result: unknown;
       try {
-        // A change counts as maintenance work until it settles; reads do not.
         const call = () => deps.call(request.call, request.args, run);
         result = CLOUD_IM_SETTINGS_READS.has(request.call) ? await call() : await runReportedRemoteChange(call);
       } catch (error) {
         const code = (error as { code?: unknown })?.code;
         const message = error instanceof Error ? error.message : '';
         if (/^\[[A-Z_]+\]/.test(message)) throw error;
-        // Native IPC errors carry a code; their message is the localized-free English text.
         if (typeof code === 'string' && /^[A-Z_]+$/.test(code))
           fail(code, message.slice(0, 300) || 'IM settings request failed');
         if (message === 'MANAGEMENT_UNAVAILABLE') fail('UNAVAILABLE', 'this IM setting is not available');

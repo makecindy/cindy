@@ -1,21 +1,3 @@
-/**
- * Assembles `GhostFirstPartyFacts` for `resolveGhostFirstPartyPrivilege`.
- *
- * This loader only collects facts. It does not grant or refuse privileges.
- *
- * Do not return a bare `GhostFirstPartyFacts` object: callers must be able to
- * tell "facts are complete" from "a required fact could not be obtained".
- * `marketRecord: null` means the ledger confirmed there is no row — never
- * "the ledger could not be read".
- *
- * `currentOrganization.pluginPrefix: null` is a positive server statement
- * ("this org has no registered prefix"). Cache `absent` / `unavailable` must
- * not be folded into that shape.
- *
- * Builtin official plugins (priority 1 of the pure function) do not need the
- * organization prefix. Their conclusion stays available on a personal identity
- * and when the prefix cache has never been filled.
- */
 import type { PluginMarketInstallationRecord } from '../plugin-market/ledger.js';
 import type { OrganizationPrefixLookup } from '../plugin-market/organizationPrefixStore.js';
 import { isTrustedPublicCindyResource } from './ghostFirstPartyPrivilege.js';
@@ -69,20 +51,10 @@ export interface GhostFirstPartyFactsLoader {
 export interface LoadGhostFirstPartyFactsLoaderOptions {
   readInstalledBuiltin(ghostId: string): boolean;
   readMarketInstallation(ghostId: string): PluginMarketInstallationRecord | null;
-  /** Missing or legacy package evidence must return null. */
   readApprovedPackageSha256(ghostId: string): string | null;
   lookupOrganizationPrefix(orgId: string): OrganizationPrefixLookup;
-  /** 显式 ghost_forge_install 返回 agent-forge；其它入口返回 manual。 */
   readInstallOrigin(ghostId: string): 'manual' | 'agent-forge';
-  /**
-   * Trusted receipt namespace. `undefined` means no delivery field; explicit
-   * `null` is root. Do not invent the current org slug here.
-   */
   readInstallNamespace?(ghostId: string): string | null | undefined;
-  /**
-   * unknown: no registry row, or the registry is blocked. Only then may the
-   * loader parse a namespace out of the install path. unconfirmed must not.
-   */
   readNamespaceState?(ghostId: string): 'confirmed' | 'pending' | 'unconfirmed' | 'unknown';
   isPendingLegacyForge?(ghostId: string): boolean;
   isPendingLegacyNamespace?(installRelId: string): boolean;
@@ -113,11 +85,6 @@ export type GhostFirstPartyPendingMarketRecord = Omit<
   'approvedPackageSha256'
 >;
 
-/**
- * The pending install exception is Host-built only after inspecting the real
- * `.cindy` bytes. The caller supplies the ledger Release hash, never the
- * approved side of the comparison.
- */
 export function bindPendingMarketRecordToInspectedPackage(
   record: GhostFirstPartyPendingMarketRecord,
   inspectedPackageSha256: string,
@@ -128,11 +95,6 @@ export function bindPendingMarketRecordToInspectedPackage(
 export type GhostFirstPartyFactsOverrides = {
   installOrigin?: 'manual' | 'agent-forge';
   marketRecord?: GhostFirstPartyMarketRecord | null;
-  /**
-   * Install-time delivery namespace. Runtime keeps parsing the storage part /
-   * install rel id; callers must not invent the current org slug at runtime.
-   * `undefined` means "parse from ghostId"; explicit `null` is root.
-   */
   namespace?: string | null;
   trustedSource?: GhostFirstPartyTrustedSource | null;
   legacyFirstPartyEligible?: boolean;
@@ -146,8 +108,6 @@ export function loadGhostFirstPartyFactsLoader(
       const parsed =
         parsePluginStoragePart(ghostId) ?? parsePluginInstallRelId(ghostId);
       const logicalGhostId = parsed?.ghostId ?? ghostId;
-      // Receipts / origin live under install rel id (`helper` or `_ns/acme/helper`).
-      // Runtime oauth may pass a storage part (`_ns__acme__helper`).
       const installRelId = pluginInstanceInstallRelId(ghostId) ?? ghostId;
       const recordedNamespace =
         overrides?.namespace !== undefined
@@ -225,8 +185,6 @@ export function loadGhostFirstPartyFactsLoader(
             ? toMarketRecord(installation, approvedPackageSha256)
             : null;
         } catch {
-          // Builtin official plugins and explicit Forge self-tests do not depend
-          // on the ledger. A corrupt cache must not take either qualification away.
           if (!builtin && !trustedSource && !legacyFirstPartyEligible && installOrigin !== 'agent-forge') {
             return unavailable('market-installation-read-failed');
           }
@@ -250,21 +208,6 @@ export function loadGhostFirstPartyFactsLoader(
         };
       }
 
-      /**
-       * 随包插件的结论不依赖组织事实，所以前缀取不到时它照旧可求值。
-       *
-       * ⚠️ 这里填的 `currentOrganization: null` **不是一个真事实**：当前身份确实是
-       * 组织身份，只是前缀这个事实拿不到，而输入类型没有「是组织但前缀未知」这种
-       * 表示（`{organizationId, pluginPrefix: null}` 的含义是「该组织确实没登记
-       * 前缀」，那是服务端才能给出的正面声明，用在这里会是更严重的失真）。
-       *
-       * 之所以安全，靠的是一条不变量：**纯函数的优先级 1（`facts.builtin`）在返回前
-       * 不读 `currentOrganization` 与 `marketRecord`。** 这条不变量已由
-       * `__tests__/ghostFirstPartyPrivilege.test.ts` 里
-       * 「priority 1 is independent of ledger and organization facts」钉住——
-       * 哪天有人让优先级 1 开始读这两个字段，那条测试会红，
-       * 提醒他这里的填充值会变成静默误报。
-       */
       const builtinOnlyFacts = (): Extract<GhostFirstPartyFactsLoad, { kind: 'ready' }> => ({
         kind: 'ready',
         facts: { ghostId: logicalGhostId, namespace, builtin, marketRecord, currentOrganization: null, installOrigin, ...(legacyPendingForge ? { legacyPendingForge: true } : {}), ...privilegeEvidence },
@@ -317,8 +260,6 @@ export function loadGhostFirstPartyFactsLoader(
         };
       }
 
-      // Prefix is required for non-builtin evaluation. Builtin still concludes
-      // from `facts.builtin` and must not wait on a market-list cache fill.
       if (builtin || trustedSource || legacyFirstPartyEligible) return builtinOnlyFacts();
 
       return unavailable(

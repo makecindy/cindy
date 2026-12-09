@@ -41,11 +41,9 @@ describe('mobile session Agent switch contract', () => {
     expect(normalizeSessionAgentSwitchIntent({
       targetAgentKind: 'gemini', model: 'x', providerId: null,
     })).toBeNull();
-    // providerId 缺失(undefined)按 null 处理,不丢弃合法 intent(对齐桌面 `providerId ?? null`)。
     expect(normalizeSessionAgentSwitchIntent({
       targetAgentKind: 'codex', model: 'gpt-5.5',
     })).toEqual({ targetAgentKind: 'codex', model: 'gpt-5.5', providerId: null });
-    // 只有非 string / 非 null / 非 undefined 的脏值才判非法。
     expect(normalizeSessionAgentSwitchIntent({
       targetAgentKind: 'codex', model: 'gpt-5.5', providerId: 123,
     })).toBeNull();
@@ -112,11 +110,9 @@ describe('remote Agent location (Agent runs on another computer)', () => {
     })).toEqual({
       targetAgentKind: 'codex', model: 'gpt-5.5', providerId: null, agentDeviceId: 'device-office-pc',
     });
-    // 缺省 = 位置不变,不补出该键。
     expect(normalizeSessionAgentSwitchIntent({
       targetAgentKind: 'codex', model: 'gpt-5.5', providerId: null,
     })).not.toHaveProperty('agentDeviceId');
-    // 脏值与其它字段同口径判非法。
     expect(normalizeSessionAgentSwitchIntent({
       targetAgentKind: 'codex', model: 'gpt-5.5', providerId: null, agentDeviceId: 42,
     })).toBeNull();
@@ -139,7 +135,6 @@ describe('remote Agent location (Agent runs on another computer)', () => {
     expect(effectiveAgentDeviceId(localSession, null)).toBeNull();
     expect(effectiveAgentDeviceId(remoteSession, intentTo(null))).toBeNull();
     expect(effectiveAgentDeviceId(localSession, intentTo('device-studio-mac'))).toBe('device-studio-mac');
-    // 不带位置的意图(只换引擎 / 模型)不改位置。
     expect(effectiveAgentDeviceId(remoteSession, {
       targetAgentKind: 'codex', model: 'm', providerId: null,
     })).toBe('device-office-pc');
@@ -173,9 +168,6 @@ describe('remote Agent location (Agent runs on another computer)', () => {
   });
 });
 
-// 依据：docs/product-rules/model-selector-unified.md §1.1（2026-11-30 裁决，PR #13993 桌面已落地）。
-// 覆盖缺口：移动端此前在待生效切换时给药丸加「下条消息」和引擎名前缀，且缺少药丸文案纯函数单测。
-// 最小失败输入 / tier：unit，传入无 preparation 的跨引擎或插件引擎待切换意图，断言药丸不含待生效或引擎名前缀、仅 preparing/failed 与默认模型保留对应前缀。
 describe('composer model pill copy (aligned with desktop §1.1)', () => {
   const labels = {
     preparation: (state: 'preparing' | 'failed') => (state === 'preparing' ? '准备中…' : '切换失败'),

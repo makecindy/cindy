@@ -1,10 +1,3 @@
-/**
- * `maker:auto-title` 的授权边界与 payload 校验。
- *
- * 该 handler 会改写会话标题、并可能触发一次付费模型调用,属于新增特权入口:
- * 按 docs/dev-rules/electron-security-and-process-boundaries.md §5,执行副作用前
- * 必须做 sender 断言 + 运行期结构/长度/枚举校验(TS 类型不等于运行期校验)。
- */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TitleOneShotResult } from '../../maker-host/title-one-shot.js';
 
@@ -76,8 +69,6 @@ vi.mock('../../security/trustedAppRenderer.js', () => ({
     }
   },
 }));
-// title.ts imports promptPrediction statically; this boundary suite does not
-// exercise prediction itself, so keep the maker-host graph out of collection.
 vi.mock('../promptPrediction.js', () => ({
   generatePromptPrediction: vi.fn(),
 }));
@@ -293,8 +284,6 @@ describe('maker title IPC — 本机 / device-link 来源边界', () => {
     expect(h.drainPersistQueue).toHaveBeenCalledOnce();
   });
 
-  // Unit, #12820: an active ACP row reaches the production regenerate IPC and uses
-  // only the auxiliary model. The earlier boundary test rejected ACP before model selection.
   it('活动 ACP 任务只用辅助模型重新起名', async () => {
     mockTitleSessionRows([{ agentKind: 'acp', status: 'active' }]);
 

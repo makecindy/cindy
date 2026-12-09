@@ -35,9 +35,6 @@ vi.mock('expo-router', () => ({ useFocusEffect: (callback: () => (() => void) | 
   React.useEffect(() => focused ? callback() : undefined, [focused, callback]);
 } }));
 
-// Unit: new picker lifecycle. A native close callback arrives after visible=false;
-// selection must survive that render, but not a reopen or a different task's load.
-// Execute production hooks; only native presentation and theme are substituted.
 const source = ts.createSourceFile('SideChatsSheet.tsx', readFileSync(resolve(process.cwd(), 'src/session/SideChatsSheet.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const component = source.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === 'SideChatsSheet');
 if (!component) throw new Error('SideChatsSheet production component is missing');
@@ -66,13 +63,6 @@ const Picker = new Function(...Object.keys(bindings), compiled)(...Object.values
 const main = { id: 'main', status: 'active' };
 const child = { id: 'child', source: 'side-chat', parentSessionId: main.id, status: 'active' };
 
-// PR #6529 CI regression: the old guard required an exact Worker-only predicate,
-// so adding side chats failed CI even though the header behaved correctly.
-// Existing picker tests do not render the header. Unit tier: execute the real
-// action projection, header and buttons; substitute platform/title rendering. The minimal
-// matrix is an ordinary task, a Worker and a side chat with a working directory.
-// Both native-title branches must receive detailsOnly; Android must hide the
-// desktop/files buttons while keeping the details action usable.
 const headerSource = ts.createSourceFile('session.tsx', readFileSync(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const headerFunctions = ['SessionHeaderBar', 'SessionHeaderIconButton', 'sessionHeaderActionIcon'];
 const headerCode = headerFunctions.map(name => {
@@ -99,8 +89,6 @@ const headerBindings = {
   useSystemNavigationBack: () => false, ScreenBackButton: () => null,
   SystemNavigationBack: () => null, SessionHeaderNativeBack: () => null,
   SessionHeaderNativeTitle: nativeTitle, SessionHeaderNativeActions: nativeActions,
-  // The extracted system header is exercised with the real iOS controls in
-  // SessionStackHeader.test.tsx; here the page's projection is the boundary.
   SessionStackHeader: (props: unknown) => { nativeTitle(props); return nativeActions(props); },
   TaskTagDots: () => null, QuietSyncIndicator: () => null,
   Monitor: icon, Folder: icon, List: icon, Search: icon, Ellipsis: icon,
@@ -114,8 +102,6 @@ const compiledHeader = ts.transpileModule(`${actionIds.getText(headerSource)}\n$
 const Header = new Function(...Object.keys(headerBindings), compiledHeader)(...Object.values(headerBindings));
 
 describe('Worker and side-chat task headers', () => {
-  // Replaces the old source-count assertion for title tags: both page branches
-  // must forward live tags/settings and remove tags after access is revoked.
   it.each([false, true])('keeps tags and their action current (system header: %s)', horizontalSystemHeader => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     headerPlatform.OS = 'ios';
@@ -163,9 +149,6 @@ describe('Worker and side-chat task headers', () => {
 });
 
 describe('side chat picker', () => {
-  // Unit, PR #6529: generic task menus can archive a side chat. Previous picker
-  // cases only had active rows; an archived child must remain selectable while
-  // deleted/foreign children remain absent, including after the native close.
   it('keeps archived children selectable and labels their status', async () => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     const archived = { ...child, id: 'archived', status: 'archived' };
@@ -368,9 +351,6 @@ describe('side chat picker', () => {
   });
 });
 
-// Unit: the low-frequency summary must reflect the host list (including unseen
-// children), disappear after the last deletion, and never leak a late count to
-// a different task. Picker-only coverage above does not exercise this query.
 describe('side chat summary count', () => {
   function mount(
     maker: Parameters<typeof useSideChatCount>[0]['maker'],
@@ -419,8 +399,6 @@ describe('side chat summary count', () => {
       listSideChats.mockResolvedValue([child]);
       await notify([{ ...child, deviceLinkDeviceId: 'device' }]);
       expect(ui.count()).toBe(1);
-      // Archiving keeps the child discoverable; deleting that archived child
-      // must still refresh membership without requiring a screen refocus.
       await notify([{ ...child, status: 'archived', deviceLinkDeviceId: 'device' }]);
       expect(ui.count()).toBe(1);
       listSideChats.mockResolvedValue([]);
@@ -430,9 +408,6 @@ describe('side chat summary count', () => {
     expect(summaryStore.listeners.size).toBe(0);
   });
 
-  // Regression: sessions:created carries only an id, and side chats are excluded
-  // from the ordinary list. The existing membership tests cannot see this event.
-  // remoteSessionStore.test.ts covers push -> per-device reseed dispatch.
   it('refreshes unseen children from a device reseed while the parent stays focused', async () => {
     const listSideChats = vi.fn(async () => [] as { id: string }[]);
     const ui = mount({ listSideChats });
@@ -474,8 +449,6 @@ describe('side chat summary count', () => {
     try { await ui.render(); expect(ui.count()).toBe(0); } finally { ui.close(); }
   });
 
-  // Regression: skipping the picker from active main-task menus relies on the
-  // summary bar to surface persisted unfinished drafts after an app restart.
   it('counts persisted pending drafts, deduplicates host IDs, and skips stale draft reads', async () => {
     const pending: Array<(rows: { id: string }[]) => void> = [];
     const readPendingIds = vi.fn(async (hostIds?: ReadonlySet<string>) =>

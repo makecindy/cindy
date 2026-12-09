@@ -1,10 +1,3 @@
-/**
- * cc-remote-mcp 的 buildCcRemoteHttpMcpServers:
- * bridge 不可用时降级为空;server 名单按白名单过滤;session ctx 注册进 bridge
- * 并以 ?session=&instance= query + persistent token 下发;cleanup 注销 ctx;同 session
- * 重建直接覆盖注册不累积。
- */
-
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { RemoteHost } from '@cindy/maker-remote-ssh';
@@ -117,7 +110,6 @@ describe('buildCcRemoteHttpMcpServers', () => {
     vi.clearAllMocks();
   });
 
-  // #8406: ordinary SSH tasks need the same instance-bound introspection transport.
   it.each([true, false])('injects the helper for an identified remote task (bot=%s)', async (botSession) => {
     const { bridge, registered } = fakeBridge();
     const allowed = resolveBotAllowedBuiltinPluginIds([{
@@ -153,8 +145,6 @@ describe('buildCcRemoteHttpMcpServers', () => {
   });
 
   it('returns empty when collab is globally disabled even though the bridge still lists cindy_orca (R20 P2)', async () => {
-    // provider 层为工具面稳定在禁用时仍注册 cindy_orca — bridge 名单不
-    // 反映开关, 远端 cc 注入以同一全局闸门为准: 禁用即整个不注入。
     const { bridge, registered } = fakeBridge();
     const { servers, cleanup } = await buildCcRemoteHttpMcpServers(
       { host: HOST, sessionId: 's1', workingDir: '/remote/repo' },
@@ -170,7 +160,7 @@ describe('buildCcRemoteHttpMcpServers', () => {
       },
     );
     expect(servers).toEqual({});
-    expect(registered.size).toBe(0); // 不注册任何 session ctx
+    expect(registered.size).toBe(0);
     expect(() => cleanup()).not.toThrow();
   });
 
@@ -201,12 +191,6 @@ describe('buildCcRemoteHttpMcpServers', () => {
     expect(registered.size).toBe(0);
   });
 
-  /**
-   * 远端 Bot 会话的 Maker Memory scope key 必须写进注册的 session ctx。
-   * 不写的话 cindy_memory 的 withStore 只剩 buildMemoryScopeKey(workingDir,
-   * remoteHostId) 回落 —— 本地 prompt 段注入的是 `bot:<botId>` 索引,工具却写
-   * 远端项目记忆(伙伴记忆终验发现的两张皮)。
-   */
   it('registers the Bot Maker Memory scope key on the remote session ctx', async () => {
     const { bridge, registered } = fakeBridge();
     await buildCcRemoteHttpMcpServers(
@@ -234,8 +218,6 @@ describe('buildCcRemoteHttpMcpServers', () => {
   });
 
   it('flags needsFreshStart when the bridge token is unavailable (R21 P2)', async () => {
-    // token 失效但本要注入:调用方必须 forceFresh — 否则 attach 回带旧
-    // Authorization header 的 alive query, 协同 MCP 持续 401。
     const { bridge } = fakeBridge();
     const { servers, needsFreshStart } = await buildCcRemoteHttpMcpServers(
       { host: HOST, sessionId: 's1', workingDir: '/remote/repo' },
@@ -271,8 +253,6 @@ describe('buildCcRemoteHttpMcpServers', () => {
   });
 
   it('unregisters the stale session ctx when collab is disabled (R26 P2: no leftover auth route)', async () => {
-    // 此前注入注册过 ctx 的 session, collab 禁用后 build 必须摘掉它 —
-    // 否则 ?session=<id> 的授权路由在禁用后仍可用到 bridge 关闭。
     const { bridge, registered } = fakeBridge();
     registered.set('s-disable', {
       sessionId: 's-disable',
@@ -294,7 +274,7 @@ describe('buildCcRemoteHttpMcpServers', () => {
     );
     expect(servers).toEqual({});
     expect(fingerprint).toBe('disabled');
-    expect(registered.has('s-disable')).toBe(false); // 旧 ctx 已摘
+    expect(registered.has('s-disable')).toBe(false);
   });
 
   it('returns a generation fingerprint on successful injection, and the disabled constant when gated off (R23 P2)', async () => {
@@ -376,7 +356,6 @@ describe('buildCcRemoteHttpMcpServers', () => {
       url: 'http://127.0.0.1:47921/mcp/cindy_orca?session=s1&instance=instance-1',
       headers: { Authorization: 'Bearer persistent-test-token' },
     });
-    // ctx 以 sessionId 为 key 注册,带 agentKind / vendorOptions。
     expect(registered.get('s1')).toMatchObject({
       sessionId: 's1',
       sessionInstanceId: 'instance-1',
@@ -415,15 +394,12 @@ describe('buildCcRemoteHttpMcpServers', () => {
     };
     await buildCcRemoteHttpMcpServers({ host: HOST, sessionId: 's1', workingDir: '/a' }, deps);
     await buildCcRemoteHttpMcpServers({ host: HOST, sessionId: 's1', workingDir: '/b' }, deps);
-    // sessionId 即 key:两次注册只是覆盖,不累积,也无需先清。
     expect(spies.registerSessionCtx).toHaveBeenCalledTimes(2);
     expect(registered.size).toBe(1);
     expect(registered.get('s1')).toMatchObject({ sessionId: 's1' });
   });
 
   it('a stale cleanup from the previous query does not delete the rebuilt ctx', async () => {
-    // race P1 回归:Q1 register → Q2 重建覆盖 → Q1 close 的迟到 cleanup
-    // 不得误删 Q2 的 ctx (代际比较)。
     const { bridge, registered } = fakeBridge();
     const deps = {
       ensureBridgeStarted: async () => ({ port: 38080, serverNames: ['cindy_orca'], bridge }),
@@ -441,9 +417,6 @@ describe('buildCcRemoteHttpMcpServers', () => {
   });
 
   it('prefers the session vendorOptions over the DB synthesize (worker bootstrap race)', async () => {
-    // 验收实锤回归:worker 首次创建时 DB 的 orca 标记在 bootstrap 之后才写,
-    // 现场查库会拿到空角色, worker 的 send_to_lead 被 fail-closed 成
-    // "not an orca worker session"。session 透传的 vendorOptions 必须优先。
     const { bridge, registered } = fakeBridge();
     const synthesize = vi.fn(async () => ({}));
     const workerVendorOptions = {
@@ -488,7 +461,6 @@ describe('buildCcRemoteHttpMcpServers', () => {
   });
 
   it('returns empty without registering when the bridge token is unavailable', async () => {
-    // race P1 回归:token null 不得下发 "Bearer null", 也不得残留已注册 ctx。
     const { bridge, registered } = fakeBridge();
     const { servers, cleanup } = await buildCcRemoteHttpMcpServers(
       { host: HOST, sessionId: 's1', workingDir: '/remote/repo' },
@@ -505,8 +477,6 @@ describe('buildCcRemoteHttpMcpServers', () => {
   });
 
   it('leaves no registered ctx when a pre-register step fails', async () => {
-    // race P1 回归:token 已前置确认, synthesize 等失败发生在 register 之前,
-    // 不得残留 ctx;register 之后的构建段另有 try/catch 回滚兜底。
     const { bridge, registered } = fakeBridge();
     await expect(
       buildCcRemoteHttpMcpServers(
@@ -563,8 +533,6 @@ describe('buildCcRemoteHttpMcpServers', () => {
       url: 'http://127.0.0.1:47921/mcp/cindy_memory?session=s1',
       headers: { Authorization: 'Bearer persistent-test-token' },
     });
-    // ctx 必须带 remoteHostId — cindy_memory 据此把远端路径隔离到
-    // ssh:<hostId>:<path> 的独立 store。
     expect(registered.get('s1')).toMatchObject({
       remoteHostId: 'host-1',
       workingDir: '/remote/repo',
@@ -612,8 +580,6 @@ describe('buildCcRemoteHttpMcpServers', () => {
     );
     expect(withMemory.fingerprint).toBeDefined();
     expect(withoutMemory.fingerprint).toBeDefined();
-    // 开关翻转 = 注入集合变化 = 新代际, attach 回旧集合的 alive query 必须
-    // 被判 drift 重建。
     expect(withMemory.fingerprint).not.toBe(withoutMemory.fingerprint);
   });
 
@@ -652,27 +618,11 @@ describe('buildCcRemoteHttpMcpServers', () => {
     expect(replacement.fingerprint).toBeDefined();
     expect(first.fingerprint).not.toBe(replacement.fingerprint);
   });
-  /*
-    注入面不得宽于执行面 —— 冻结策略两键必须与调用期同判据。
-    ------------------------------------------------------------------
-    bridge 在调用期用 isFrozenBuiltinPluginAllowed(ctx.vendorOptions, pluginId)
-    (codexHttpBridge.ts) 判定,语义是「allowed 键存在时以 allowed 为准,否则才看
-    disabled」。而伙伴会话**会**写 allowed 键:maker-host/index.ts 在
-    botRuntimeSnapshot 存在时把伙伴配置的 toolset 白名单写进
-    CODEX_ALLOWED_BUILTIN_PLUGIN_IDS_KEY,且不分 agentKind —— SSH 远端的
-    Claude Code 伙伴会话同样带着它。
-
-    这里过去只读 disabled 一键,于是「白名单里没有 collab、collab 又不在 disabled
-    列表里」时,注入侧放行、调用侧拒绝:远端 agent 看得见一整排协同工具,每次调用
-    都被拒。下面两个用例把注入侧与执行侧的判据钉在一起。
-  */
   it('does not advertise collab when the Bot toolset allowlist omits it', async () => {
     const { bridge, registered } = fakeBridge();
     const vendorOptions = {
-      // 伙伴只勾了 memory —— collab 不在白名单里,但也不在 disabled 列表里。
       [CODEX_ALLOWED_BUILTIN_PLUGIN_IDS_KEY]: ['memory'],
     };
-    // 前提校验:调用期判据确实会拒绝 collab。
     expect(isFrozenBuiltinPluginAllowed(vendorOptions, 'collab')).toBe(false);
 
     const { servers, fingerprint } = await buildCcRemoteHttpMcpServers(
@@ -694,7 +644,6 @@ describe('buildCcRemoteHttpMcpServers', () => {
       },
     );
 
-    // 执行面会拒 → 注入面就不该通告。
     expect(servers).toEqual({});
     expect(fingerprint).toBe('disabled');
     expect(registered.size).toBe(0);
@@ -730,7 +679,6 @@ describe('buildCcRemoteHttpMcpServers', () => {
   });
 
   it('keeps the disabled-only behaviour byte-for-byte when no allowlist is present', async () => {
-    // allowed 键不存在 → 回落到 disabled 语义,行为与改动前逐字一致。
     const { bridge } = fakeBridge();
     const vendorOptions = { [CODEX_DISABLED_BUILTIN_PLUGIN_IDS_KEY]: ['browser'] };
     expect(isFrozenBuiltinPluginAllowed(vendorOptions, 'collab')).toBe(true);

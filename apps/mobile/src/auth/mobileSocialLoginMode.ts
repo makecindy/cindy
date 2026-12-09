@@ -4,11 +4,6 @@ export type MobileSocialLoginMode = 'native' | 'browser';
 
 export const MOBILE_WECHAT_LOGIN_ENABLED = true;
 
-/**
- * Chooses the credential path for a provider advertised by auth-server.
- * Native support remains the default; Global Android falls back to the
- * existing browser PKCE flow for Apple instead of hiding the provider.
- */
 export function resolveMobileSocialLoginMode(input: {
   provider: SocialProvider;
   region: AuthRegion;

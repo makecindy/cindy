@@ -1,6 +1,3 @@
-/** Shared scope semantics for the Host reviewer and native Codex tenant policy.
- * This does not approve an action; each reviewer still assesses its actual scope.
- */
 export const AUTO_REVIEW_CONTINUATION_POLICY = `Auto is a serious-harm backstop, not a second planner. Prefer allow for bounded,
 recoverable steps serving the user's goal; accept rework. Preserve explicit limits,
 revocations, requester identity, read-only grants and delegated scope.

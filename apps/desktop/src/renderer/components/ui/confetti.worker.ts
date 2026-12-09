@@ -1,11 +1,3 @@
-/**
- * Dedicated OffscreenCanvas worker for Desktop confetti bursts.
- *
- * Runs particle integration and batched Canvas 2D drawing completely off the
- * renderer main thread so Chromium's Viz compositor presents frames directly
- * from the worker at native refresh rate without blocking React commits,
- * streaming markdown, or user input.
- */
 import {
   runConfettiAnimation,
   type ConfettiAnimationHandle,

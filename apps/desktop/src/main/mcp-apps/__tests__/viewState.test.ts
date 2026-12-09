@@ -6,9 +6,6 @@ import type { AppConnection } from '../connection.js';
 import { McpAppsHost, appServerRevision } from '../host.js';
 import { viewStateSnapshot, viewStateError, type ViewStateSnapshot } from '../viewState.js';
 
-// Unit: real Host dispatch/initialize/poll, with a controllable storage port.
-// Existing model-context tests do not cover private persistence or commit acknowledgements.
-// Minimal failures: one remount, a failed read, or A in flight followed by B/C.
 const hosts: McpAppsHost[] = [];
 afterEach(async () => {
   await Promise.all(hosts.splice(0).map(host => host.reset()));
@@ -68,9 +65,6 @@ async function fixture(resourceSessionId?: string | null, caller = 'device:test'
   return { host, doc, open, initialize, dispatch, reply, set, read, save, viewState, config,
     changeOwner() { owner = {}; }, connection };
 }
-// Unit regression for the merged resource-view entry: no persisted card means no
-// persistence authority, even with a task ID. Existing card tests never open resources.
-// The minimum input is openResource -> initialize -> set; no DB or real wait needed.
 it.each([null, 'task'])('does not offer card state to an independent resource (session %s)', async sessionId => {
   const f = await fixture(sessionId);
   const init = await f.initialize();
@@ -136,8 +130,6 @@ it('merges B/C only behind A and reports the same failed commit to both callers'
   expect((await f.reply(f.doc.viewId, 3)).error?.code).toBe(-32603);
   expect((await f.reply(f.doc.viewId, 4)).error?.code).toBe(-32603);
 });
-// Unit regression: a failed old write must not short-circuit waiting for a pending
-// successful write or suppress the replacement page's independent storage read.
 it('restores the successful pending batch after the old in-flight batch fails', async () => {
   const f = await fixture(); await f.initialize();
   const a = deferred(), b = deferred();
@@ -224,9 +216,6 @@ it('isolates captured account clients and runs deleted-task cleanup once per cli
   expect(clients[1].exec).toHaveBeenCalledTimes(1);
 });
 
-// PR-E / #10482, unit: real Host dispatch, writer and initialize restoration.
-// The old immediate close never retained a save; dropping a held save at close
-// would lose the helper's already in-flight final edit. Fake time covers the budget.
 it('retained input survives five-second expiry close and reopen via Host state restoration', async () => {
   const f = await fixture(undefined, 'renderer:1'); await f.initialize();
   const teardown = vi.mocked(AppBridge.prototype.teardownResource);

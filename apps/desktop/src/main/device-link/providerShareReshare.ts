@@ -1,13 +1,3 @@
-/**
- * 供应商分享 · 转分享的同意(分享者这台电脑；docs/product-rules/provider-sharing.md §4.3)。
- *
- * 受邀者把这里分享出去的供应商加进了它自己的供应商组，又把那个组分享给了别人：组转来的受邀者任务要在这台
- * 运行，必须先由这台电脑的拥有者逐人同意。受邀者的组所在电脑经远程 Agent 的 op `reshare` 把它分享的人整体报上来
- * (整体替换那台上一份)，新出现的人记成待处理；用户在「远程与分享」页同意或拒绝，之后随时可以撤回或改成同意。
- *
- * 记录按账号存在本机 `provider-share-reshare.json`，不经服务端：分享、成员与组所在电脑的设备 id、组所在电脑给的
- * 不透明键，以及它转述的昵称与头像(只用来让用户认出是谁)。成员被删除或退出时，删掉它名下的全部记录。
- */
 import { randomUUID } from 'node:crypto';
 
 import {
@@ -27,7 +17,6 @@ import { providerShareGuestAccess } from './providerShareHost.js';
 
 const log = createLogger('provider-share:reshare');
 
-/** 组所在电脑(受邀者那台电脑)的身份：分享、成员与那台的设备 id(本地 peer key 里的三项)。 */
 export interface ProviderShareResharePeer {
   shareId: string;
   memberId: string;
@@ -35,9 +24,7 @@ export interface ProviderShareResharePeer {
 }
 
 export interface ProviderShareReshareRecord extends ProviderShareResharePeer {
-  /** 本机给这条记录取的 id(管理页操作用)。 */
   id: string;
-  /** 组所在电脑为它分享的那个人取的不透明键(打开中转任务时随载荷带来)。 */
   key: string;
   name: string;
   avatar: string | null;
@@ -50,11 +37,8 @@ interface ReshareFile {
   records: ProviderShareReshareRecord[];
 }
 
-/** 文件按字节设硬上限；人数不按固定条数截断，超限时原子写入失败并保留旧快照。 */
 const RESHARE_STORE_MAX_BYTES = 4 * 1024 * 1024;
-/** 未收齐的分片只在内存保留一小段时间；新批次会替换同一组所在电脑的旧批次。 */
 const RESHARE_BATCH_TTL_MS = 10 * 60_000;
-/** 未完成批次按序列化后的条目字节数计入全局预算，避免多个来源共同耗尽主进程内存。 */
 const RESHARE_BATCH_MEMORY_BUDGET_BYTES = 16 * 1024 * 1024;
 const RESHARE_BATCH_METADATA_BYTES = 512;
 const ID_PATTERN = /^[A-Za-z0-9_.:-]{1,128}$/;
@@ -137,7 +121,6 @@ const store = createOverrideSettingsFile<ReshareFile>({
   log,
   label: 'provider-share-reshare',
   maxBytes: RESHARE_STORE_MAX_BYTES,
-  // 记录里有别人的昵称与头像：不进日志。
   logLoadedValue: false,
 });
 
@@ -148,18 +131,11 @@ function read(): ProviderShareReshareRecord[] {
 
 export interface ProviderShareReshareSyncResult {
   result: RemoteAgentReshareResult;
-  /** 新出现、等用户处理的人。 */
   added: ProviderShareReshareRecord[];
-  /** 组所在电脑不再报上来的人里已经同意过的(要结束他们经组转来的任务)。 */
   droppedApproved: ProviderShareReshareRecord[];
-  /** 管理页可见的记录集合或展示字段发生变化。 */
   changed: boolean;
 }
 
-/**
- * 组所在电脑报上它此刻分享的人(整体替换这台组所在电脑上一份)：已有的人保留用户的决定，只更新昵称与头像；
- * 新出现的人记成待处理；不再报上来的人删掉(那人已不在它的分享里，或那台已把这台移出组)。
- */
 export async function syncProviderShareReshare(
   peer: ProviderShareResharePeer,
   entries: readonly RemoteAgentReshareEntry[],
@@ -217,13 +193,11 @@ export async function syncProviderShareReshare(
   };
 }
 
-/** 组转来的受邀者任务能不能在这台运行：用户同意过这台组所在电脑报上来的这个人。 */
 export function isProviderShareReshareApproved(peer: ProviderShareResharePeer, key: string | undefined): boolean {
   if (!key) return false;
   return read().some((record) => samePeer(record, peer) && record.key === key && record.state === 'approved');
 }
 
-/** 用户同意或拒绝(拒绝已同意的 = 撤回)。返回改动后的记录与之前的状态；记录不在了返回 null。 */
 export async function decideProviderShareReshare(
   id: string,
   decision: 'approve' | 'reject',
@@ -254,7 +228,6 @@ export function listProviderShareReshares(): readonly ProviderShareReshareRecord
   return read();
 }
 
-/** 删掉匹配的记录(成员被删除或退出、分享已不在这台)。返回删掉的。 */
 export async function pruneProviderShareReshares(
   match: (record: ProviderShareReshareRecord) => boolean,
 ): Promise<ProviderShareReshareRecord[]> {
@@ -270,14 +243,9 @@ export async function pruneProviderShareReshares(
   return removed;
 }
 
-// ─── 远程 Agent op `reshare` 与本机接线 ─────────────────────────────
-
 export interface ProviderShareReshareEvents {
-  /** 新出现、等用户处理的人(待处理一栏与系统通知)。 */
   requested(records: readonly ProviderShareReshareRecord[]): void;
-  /** 记录变了(管理页重读)。 */
   changed(): void;
-  /** 这些人不再被同意(撤回、组所在电脑不再报上来)：结束他们经组转来的任务。 */
   revoked(records: readonly ProviderShareReshareRecord[]): void;
 }
 
@@ -292,7 +260,6 @@ interface PendingReshareBatch {
 
 const pendingBatches = new Map<string, PendingReshareBatch>();
 const completedBatches = new Map<string, { batch: RemoteAgentReshareBatch; touchedAt: number }>();
-/** 同一来源的片段按到达顺序处理，避免旧批次完成回写覆盖刚开始的新批次。 */
 const reshareLocks = new Map<string, Promise<void>>();
 let pendingBatchBytes = 0;
 
@@ -331,7 +298,6 @@ function provisionalStates(
   return entries.map((entry) => ({ key: entry.key, state: states.get(entry.key) ?? 'pending' }));
 }
 
-/** providerShareRuntime 启动时接上，停止时清掉。 */
 export function setProviderShareReshareEvents(next: ProviderShareReshareEvents | null): void {
   events = next;
   if (!next) {
@@ -341,16 +307,11 @@ export function setProviderShareReshareEvents(next: ProviderShareReshareEvents |
   }
 }
 
-/** 受邀者对端 → 组所在电脑的身份；不是受邀者返回 null。 */
 export function providerShareResharePeerOf(controller: string): ProviderShareResharePeer | null {
   const peer = parseProviderSharePeer(controller);
   return peer?.role === 'guest' ? { shareId: peer.shareId, memberId: peer.memberId, deviceId: peer.deviceId } : null;
 }
 
-/**
- * 远程 Agent 的 op `reshare`(调用方已按分享准入)：记下组所在电脑此刻分享的人，返回每个人的结果。
- * 只有受邀者能报，同账号电脑经组使用不需要同意。
- */
 async function handleProviderShareReshareNow(
   controller: string,
   entries: readonly RemoteAgentReshareEntry[],
@@ -364,7 +325,6 @@ async function handleProviderShareReshareNow(
     pruneBatchState(now);
     const completed = completedBatches.get(batchKey);
     if (completed && completed.batch.id === batch.id && completed.batch.count === batch.count) {
-      // 完成后的重发只需重读当前条目的已落盘状态，避免再次替换或新增待处理记录。
       return { entries: provisionalStates(peer, entries), batch: { ...batch, complete: true } };
     }
     const previous = pendingBatches.get(batchKey);
@@ -428,7 +388,6 @@ async function handleProviderShareReshareNow(
   return synced.result;
 }
 
-/** 同一来源上的并发片段必须串行，避免旧批次的慢落盘结果覆盖后到的新批次。 */
 export function handleProviderShareReshare(
   controller: string,
   entries: readonly RemoteAgentReshareEntry[],
@@ -450,7 +409,6 @@ export function handleProviderShareReshare(
   });
 }
 
-/** 组转来的受邀者任务能不能在这台运行(远程 Agent 打开任务时核对)。 */
 export function providerShareReshareAllows(controller: string, key: string | undefined): boolean {
   const peer = providerShareResharePeerOf(controller);
   return !!peer && isProviderShareReshareApproved(peer, key);

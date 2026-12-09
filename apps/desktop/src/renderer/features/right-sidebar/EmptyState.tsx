@@ -1,7 +1,3 @@
-/**
- * The welcome panel and + menu present the same creation actions.
- * Only their layout differs; labels, order, availability and handlers come from the host.
- */
 import { ChevronRight, LoaderCircle } from 'lucide-react';
 import { useId } from 'react';
 import { useTranslation } from 'react-i18next';

@@ -30,7 +30,6 @@ export function submitOfficialCardOperation(session: FeishuBotHostSession, input
   return operateTaskCard(sessionId, { ...caller, assertCurrent: check }, input);
 }
 function refusedBeforeUpdate(error?: string) {
-  // OUTCOME_UNKNOWN and CARD_UNAVAILABLE can arrive after a remote mutation.
   return error === 'FEISHU_300301' || error === 'FEISHU_99991672' || error === 'CARD_PERMISSION_MISSING_ORG_APP' ||
     error === 'CARD_PERMISSION_MISSING_STORE_APP' || error === 'CARD_REVISION_CONFLICT' || error === 'IDEMPOTENCY_CONFLICT' ||
     error === 'CARD_STREAM_STATE';
@@ -45,31 +44,37 @@ function officialCardFailure(error?: string) {
       return 'CARD_OPERATION_REJECTED';
   }
 }
-/** One registry per authenticated hook manager, never shared by accounts/connections. */
 export function createOfficialCardRequests() {
   const waiting = new Map<string, (result: FeishuCardResult) => void>();
   return {
     result(result: FeishuCardResult) { waiting.get(result.operationId)?.(result); },
     send(req: FeishuCardRequest, send: (frame: HookMessage) => boolean, preserveCode = false) {
       return new Promise<void>((resolve, reject) => {
-        const finish = (error?: string, refused = false) => {
+        const finish = (error?: string, serverCode?: string, refused = false) => {
           clearTimeout(timer); waiting.delete(req.operationId);
-          if (error) reject(refused ? new CardUpdateRefused(error) : new Error(error)); else resolve();
+          if (error) {
+            const errorCode = serverCode === undefined ? error
+              : /^(?:FEISHU_[0-9]{1,12}|CARD_[A-Z_]{1,64}|OUTCOME_UNKNOWN)$/.test(serverCode) ? serverCode : 'UNRECOGNIZED_CODE';
+            log.warn('Official Feishu card request failed', {
+              op: req.op, errorCode, operationSuffix: req.operationId.slice(-8),
+            });
+            const unknown = serverCode === 'OUTCOME_UNKNOWN' || serverCode === 'CARD_SEND_UNKNOWN' ||
+              serverCode === 'CARD_DELIVERY_UNKNOWN' || serverCode === 'CARD_UNAVAILABLE';
+            reject(refused ? new CardUpdateRefused(error) : new Error(error, unknown ? { cause: 'CARD_DELIVERY_UNKNOWN' } : undefined));
+          } else resolve();
         };
         const timer = setTimeout(() => finish('CARD_DELIVERY_UNKNOWN'), 15000);
         timer.unref?.();
         waiting.set(req.operationId, res => {
           if (res.cardId === req.cardId && res.revision === req.revision && res.requestId === req.requestId)
-            finish(res.ok ? undefined : (preserveCode && res.error || officialCardFailure(res.error)), refusedBeforeUpdate(res.error));
+            finish(res.ok ? undefined : (preserveCode && res.error || officialCardFailure(res.error)), res.error, refusedBeforeUpdate(res.error));
         });
-        if (!send(makeFeishuCardRequest(req))) finish('CARD_CONNECTION_UNAVAILABLE', true);
+        if (!send(makeFeishuCardRequest(req))) finish('CARD_CONNECTION_UNAVAILABLE', undefined, true);
       });
     },
   };
 }
 
-// An original task may update its own recorded card after the originating turn ended.
-// Resolve the current authenticated connection again, including after a host restart.
 type OfficialCaller = CardCaller & { sendReply(text: string, key: string): Promise<void> };
 const officialRoutes = new WeakMap<object, (row: CardRecord) => OfficialCaller>();
 export function registerOfficialCardRoute(resolve: (row: CardRecord) => OfficialCaller) {
@@ -113,7 +118,6 @@ export function scheduledOfficialChannel(...args: Parameters<ResolveScheduled>) 
 export const FEISHU_CARD_REPLY_FEATURE = 'im-outbound-v1';
 const log = createLogger('feishu-card-reply');
 
-// Called only for the input admitted by receiveTaskCard. An edited/merged input loses its reply route.
 export async function prepareFeishuCardReply(sessionId: string, clientId: string, text: string,
   receipt: NonNullable<AgentInputQueuedMessage['feishuCardReply']>) {
   if (cardInputDigest(clientId, text) !== receipt.inputDigest) return;
@@ -149,8 +153,6 @@ export function observeOfficialFeishuReply(sessionId: string, send: (final: stri
   };
 }
 
-/** Uses the deployed official outbound gateway. Serialize long replies by acknowledgment,
- * and use the same idempotency key if the same submission is presented again. */
 export function createCardReplySender() {
   const pending = new Map<string, (response: ToolResponsePayload) => void>();
   async function request(tool: string, args: Record<string, unknown>, transmit: (frame: HookMessage) => boolean) {
@@ -185,12 +187,11 @@ export function createCardReplySender() {
       const [, kind, appId, chatId, root] = row.route.conversation.split(':');
       const identity = feishuLaneIdentityOf(row.route.conversation);
       if (!identity || appId !== row.route.scopeId || identity.openId !== row.route.respondent) throw new Error('CARD_ROUTE_CHANGED');
-      // The main group lane repeats chatId in the root slot. A topic carries its root message ID.
       const target = kind === 'topic' ? { kind: 'group', chatId, threadId: root === chatId ? null : root }
         : { kind: 'dm', chatId: identity.openId };
       let offset = 0;
       while (offset < text.length) {
-        let end = Math.min(text.length, offset + 32000); // gateway limit in UTF-16 units
+        let end = Math.min(text.length, offset + 32000);
         if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1]!)) end--;
         const idempotencyKey = key + '-' + offset;
         await beforeSend?.();

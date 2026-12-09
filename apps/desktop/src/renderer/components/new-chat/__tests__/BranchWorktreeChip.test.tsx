@@ -1,10 +1,4 @@
 // @vitest-environment jsdom
-/** Test value: shared capsule is a new interactive protocol consumer. Verify real
- * component selection values, stale responses, retry and old-host fallback.
- * Previously only source-text guards covered the capsule. Minimal inputs: one
- * remote ref and a local origin/main namesake, an unresolved fetch, missing caps.
- * Tier: unit; mocked bridge only, no Git or real timers.
- */
 import React from 'react';
 import {
   act,
@@ -138,8 +132,6 @@ const toggleWorktreeSwitch = async () => {
 };
 const refreshButton = () => screen.getByTestId('workspace-sync-header-btn');
 const syncButton = () => screen.getByRole('button', { name: 'newChat.workspaceCapsule.syncNow' });
-// Regression: remote Git continues after the old 90s request budget; follow the
-// operation handle rather than repeating the mutation. Unit tier, real hook/UI.
 it('continues waiting for the same remote fetch and shows its final result', async () => {
   const operationId = '8a7768e7-e652-4458-9c15-96af310bc9cb';
   const replies = [
@@ -164,9 +156,6 @@ it('continues waiting for the same remote fetch and shows its final result', asy
   expect(mocks.toast).not.toHaveBeenCalled();
 });
 
-// PR #7464: a transport rejection used to lose the operation handle. Drive the
-// real component through a failed continuation and an explicit retry; terminal
-// failures must instead release the handle so a later click can start new work.
 it.each(['transport', 'terminal', 'selection-change'] as const)(
   'retries after a %s failure with the correct operation identity',
   async (failure) => {
@@ -230,9 +219,6 @@ it('shares counts with the selected row and keeps full remote refs distinct duri
   fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Enter' });
   expect(props.onPick).toHaveBeenLastCalledWith('origin/main');
 });
-// Regression: after separating the notices from the list viewport, locating a
-// selected row must scroll only that viewport. Unit tier with simulated geometry;
-// the browser fixture also checks real layout with main first and last.
 it.each([false, true])(
   'keeps the current branch visible without moving notices (below=%s)',
   async (below) => {
@@ -279,9 +265,6 @@ it.each([false, true])(
   },
 );
 
-// Regression: a late notice / Popover resize can clip the selected branch after
-// the first animation frame. Unit tier; geometry changes after opening, then a
-// user gesture must prevent the resize observer from taking over the scroll.
 it.each(['wheel', 'search'])(
   'keeps the current branch visible after resize until %s',
   async (gesture) => {
@@ -352,8 +335,6 @@ it.each(['wheel', 'search'])(
   },
 );
 
-// Product rule: diverged branch details name the remote once and retain dirty-file counts.
-// Standard tier: exercise the real capsule with both counts positive; the existing case covers behind-only.
 it('combines diverged counts into one status segment and keeps dirty files', async () => {
   status.mockResolvedValue({ ...baseStatus, ahead: 1, behind: 1, blocked: 'diverged' });
   render(<BranchWorktreeChip {...props} />);
@@ -482,7 +463,6 @@ it('keeps a fetched missing-remote result disabled across local rechecks, but cl
   const blocked = await screen.findByText(/newChat.branchSync.missing-remote/);
   expect(blocked).toBeTruthy();
   expect(mocks.toast).not.toHaveBeenCalled();
-  // Close and reopen popover to trigger local recheck
   await act(async () => {
     fireEvent.click(branchButton());
   });
@@ -493,8 +473,6 @@ it('keeps a fetched missing-remote result disabled across local rechecks, but cl
   await waitFor(() => expect(refreshButton().hasAttribute('disabled')).toBe(false));
 });
 
-// F01: a rejected user action should notify only its current target. Existing
-// stale-read coverage cannot catch a delayed mutation response causing a toast.
 it('does not warn for a blocked click result after changing branch or project', async () => {
   let resolve!: (value: unknown) => void;
   sync.mockReturnValue(
@@ -512,8 +490,6 @@ it('does not warn for a blocked click result after changing branch or project', 
   expect(mocks.toast).not.toHaveBeenCalled();
 });
 
-// Regression: the unchecked chip used the remembered worktree source while the
-// session would run on main. Exercise the real row and hooks, mocking only IPC.
 const checkoutStatus = {
   current: 'main',
   head: 'head',
@@ -592,9 +568,6 @@ function CheckoutRow({
     />
   );
 }
-// #14750: the production draft row must display a saved SSH project's HEAD with
-// worktree disabled. Existing checkout tests cover local and Device Link only.
-// Minimal input: SSH host plus a POSIX directory. Tier: unit, preload stub.
 it('shows the SSH branch read-only and drops old results across host and directory switches', async () => {
   setupCheckout();
   const detect = vi.mocked(window.electronAPI.worktreeDetectCwd);
@@ -662,9 +635,6 @@ it('refreshes the selected SSH HEAD on a ready edge and keeps the remembered wor
   expect(unsubscribe).toHaveBeenCalledOnce();
 });
 
-// A pending checkout now occupies the former chevron slot. Verify the real row
-// announces pending work and prevents another pick until the IPC completes;
-// the checkout UI fixture measures its width and right-aligned position.
 it('shows pending checkout until its reply arrives and prevents duplicate branch picks', async () => {
   const checkout = setupCheckout();
   let resolve!: (reply: unknown) => void;
@@ -745,18 +715,12 @@ it('shows actual checkout when off and the remembered source when on; toggles ne
   await toggleWorktreeSwitch();
   expect(branchName()).toBe('main');
   expect(checkout.mock.calls.every(([req]) => req.action === 'status')).toBe(true);
-  // The explicit-start check must read the same OFF label and refresh that row
-  // after an external checkout; source preference remains independent.
   expect(branchView.mock.lastCall?.[0]?.displayedBranch).toBe(branchName());
   checkout.mockResolvedValue({ status: { ...checkoutStatus, current: 'feature' } });
   await act(async () => branchView.mock.lastCall?.[0]?.refresh());
   await waitFor(() => expect(branchName()).toBe('feature'));
   expect(branchView.mock.lastCall?.[0]?.displayedBranch).toBe('feature');
 });
-// Feature regression (P0-1 one-off fallback): when main checkout is blocked by a running task,
-// in-progress Git operation, or occupied branch and worktree is available, picking another branch
-// activates ONE-OFF worktree for this draft ONLY without mutating persisted worktree preferences.
-// The user can either exit in 1 click (×) or explicitly promote to default. Tier: unit.
 it.each([
   {
     name: 'busy main repo activates one-off worktree on picking origin/main without mutating default',
@@ -806,7 +770,6 @@ it.each([
     fireEvent.click(option);
   });
   expect(screen.queryByRole('listbox')).toBeNull();
-  // One-off fallback must NEVER mutate persisted default switch or source preference.
   expect(onEnabledChange).not.toHaveBeenCalled();
   expect(onSourceChange).not.toHaveBeenCalled();
   expect(branchName()).toBe(expectedLabel);
@@ -821,7 +784,6 @@ it.each([
   expect(mocks.toast).not.toHaveBeenCalled();
   expect(checkout.mock.calls.every(([req]) => req.action === 'status')).toBe(true);
 
-  // 1-click × exit returns cleanly to main branch without touching persisted preferences.
   await act(async () => {
     fireEvent.click(screen.getByTestId('create-agent-worktree-exit'));
   });
@@ -956,7 +918,6 @@ it('lets the user cancel dirty checkout or choose worktree without any Git mutat
   expect(mocks.info).not.toHaveBeenCalled();
   expect(checkout.mock.calls.every(([req]) => req.action === 'status')).toBe(true);
 });
-// A clean porcelain status can still hide ignored files that the target would overwrite.
 it('explains ignored-only collisions before any checkout or stash request', async () => {
   const checkout = setupCheckout();
   checkout.mockImplementation(async (req) => ({
@@ -991,8 +952,6 @@ it('keeps an old execution host branch list read-only while letting worktree swi
   render(<CheckoutRow branchView={branchView} />);
   await waitFor(() => expect(branchName()).toBe('main'));
   expect(checkout).not.toHaveBeenCalled();
-  // An explicit start can detect an external checkout even on a legacy host.
-  // Refresh its label through detect-cwd, never the unsupported checkout channel.
   vi.mocked(window.electronAPI.worktreeDetectCwd).mockResolvedValue({
     isGitRepo: true,
     gitInstalled: true,
@@ -1008,9 +967,6 @@ it('keeps an old execution host branch list read-only while letting worktree swi
   expect(checkout).not.toHaveBeenCalled();
 });
 
-// Regression: a lost mutation/result response must recover the same operation's
-// receipt, with bounded read retries and no second Git write. Checkout and undo
-// must leave worktree preferences untouched (user rule B); old tests expected writes.
 it.each(['direct', 'lost-write', 'lost-result', 'unreachable'])(
   'recovers checkout and undo through the execution computer: %s',
   async (mode) => {
@@ -1101,8 +1057,6 @@ it.each(['direct', 'lost-write', 'lost-result', 'unreachable'])(
   },
 );
 
-// Saved changes remain discoverable after the toast expires, without adding any
-// inline recovery content to the controls row. Re-reading status does not re-toast.
 it.each(['toast', 'menu'])('restores saved changes from the %s action', async (entry) => {
   const checkout = setupCheckout();
   let stashes = [{ id: 'saved', branch: 'main' }];
@@ -1165,7 +1119,6 @@ it.each(['unmount', 'directory'])(
   },
 );
 
-// When worktree cannot be enabled, occupancy remains a preflight error naming the branch.
 it('reports occupied branch error after preflight when worktree is disabled', async () => {
   const checkout = setupCheckout();
   checkout.mockImplementation(async (req) => ({
@@ -1189,8 +1142,6 @@ it('reports occupied branch error after preflight when worktree is disabled', as
   expect(checkout.mock.calls.every(([req]) => req.action === 'status')).toBe(true);
 });
 
-// Unit regression: a previous checkout error must not linger over the next successful
-// switch. Existing tests only checked the error itself, not its lifetime across picks.
 it('dismisses the previous checkout error when another branch switch starts', async () => {
   const checkout = setupCheckout();
   let current = 'before';
@@ -1217,8 +1168,6 @@ it('dismisses the previous checkout error when another branch switch starts', as
   expect(mocks.toast).toHaveBeenCalledOnce();
 });
 
-// Toasts are reserved for information beyond the branch name itself, including
-// the optional fetch count in newer host receipts. A plain/older receipt stays quiet.
 it.each(['plain', 'carry', 'stash', 'idle', 'fetched'])(
   'only shows a success toast when checkout has extra information: %s',
   async (mode) => {
@@ -1294,9 +1243,6 @@ it.each(['plain', 'carry', 'stash', 'idle', 'fetched'])(
   },
 );
 
-// Rule C: an unremembered worktree starts at the repository default, without
-// persisting that default. Existing coverage only had a remembered feature source.
-// Production row supplies the same derived value to creation. Tier: unit.
 it.each([
   {
     remembered: '',
@@ -1345,7 +1291,6 @@ it.each([
   },
 );
 
-// Redesign regression: selection has no Git side effect until explicit confirmation.
 it.each([true, false])(
   'defaults dirty checkout to a usable choice (carry=%s)',
   async (carryAllowed) => {
@@ -1373,7 +1318,6 @@ it.each([true, false])(
   },
 );
 
-// Busy is a menu-level reason, not a description duplicated on each branch.
 it('places one busy notice outside the scrollable branch list', async () => {
   setupCheckout(true, { blocked: 'busy' });
   render(<CheckoutRow />);
@@ -1388,8 +1332,6 @@ it('places one busy notice outside the scrollable branch list', async () => {
   expect(option.textContent).toBe('feature');
 });
 
-// A late sync-status response must not steal keyboard focus from notice actions.
-// Unit tier, real row and delayed bridge response; covers the two surviving actions.
 it.each(['busy', 'recover'])(
   'keeps keyboard focus on the %s notice action after refresh',
   async (kind) => {
@@ -1450,7 +1392,6 @@ it('explains worktree isolation directly inside the popover with expandable comp
   expect(screen.getByText('newChat.workspaceCapsule.compareIsolatedTitle')).toBeTruthy();
 });
 
-// Large dirty checkouts show a stable sample, not a scrollable full file list.
 it('previews the first three of sixty changed files and reports the remainder', async () => {
   const files = Array.from({ length: 60 }, (_, i) => `file-${i}.txt`);
   setupCheckout(true, { files });
@@ -1465,8 +1406,6 @@ it('previews the first three of sixty changed files and reports the remainder', 
   expect(screen.getByText(mocks.t('newChat.checkout.moreFiles', { count: 57 }))).toBeTruthy();
 });
 
-// Unit regression: a cached saved change may disappear before restore's authoritative
-// reply. Existing stale-action tests only cover absence from the renderer cache.
 it.each([
   ['main', 'savedMissing'],
   ['feature', 'restoreChanged'],
@@ -1490,7 +1429,6 @@ it.each([
   expect(mocks.success).not.toHaveBeenCalled();
 });
 
-// The same changed reply must retain undo guidance for an undo request.
 it('keeps undo-specific guidance when undo is rejected after an external branch change', async () => {
   const checkout = setupCheckout();
   render(<CheckoutRow />);
@@ -1520,7 +1458,6 @@ it('keeps undo-specific guidance when undo is rejected after an external branch 
   expect(mocks.toast).toHaveBeenCalledOnce();
 });
 
-// Stale recovery actions must re-read facts once, then act or explain why not.
 it.each([true, false, 'unknown'] as const)(
   'refreshes a stale restore action and gives visible feedback (available=%s)',
   async (available) => {
@@ -1668,8 +1605,6 @@ it('disables the restore toast while its request is running', async () => {
   await waitFor(() => expect(mocks.success).toHaveBeenCalledWith('newChat.checkout.restored'));
 });
 
-// Unit regression: an open busy menu used to remain stale after task completion.
-// Drive the sidebar store notification through the real row; no polling or real waits.
 it('refreshes an open checkout menu on relevant running edges and coalesces bursts', async () => {
   mocks.running.set('a', { isRunning: true });
   mocks.running.set('b', { isRunning: true });
@@ -1739,7 +1674,7 @@ it('refreshes an open checkout menu on relevant running edges and coalesces burs
     );
     const beforeToggle = checkout.mock.calls.length;
     mocks.running.set('a', { isRunning: false });
-    notify(); // A queued refresh is cancelled when worktree is enabled.
+    notify();
     fireEvent.click(screen.getByRole('switch', { name: 'newChat.worktree.toggleAria' }));
     expect(mocks.activityListeners.size).toBe(0);
     await act(async () => {
@@ -1754,8 +1689,6 @@ it('refreshes an open checkout menu on relevant running edges and coalesces burs
   }
 });
 
-// Unit: remote task ids are scoped to their execution computer. An unrelated
-// device completion must not cause a relay read or unblock this directory.
 it('refreshes remote checkout status only for the matching device activity', async () => {
   clearRemoteSessionActivity();
   const checkout = setupCheckout(true, {
@@ -1804,7 +1737,6 @@ it('refreshes remote checkout status only for the matching device activity', asy
   }
 });
 
-// PR #10696 / unit: an already-started write survives unmount, reads do not.
 it.each(['pending', 'lost-reply'])('stops result reads after unmount: %s', async (mode) => {
   const checkout = setupCheckout();
   let finish!: (value: unknown) => void;
@@ -1833,7 +1765,6 @@ it.each(['pending', 'lost-reply'])('stops result reads after unmount: %s', async
   expect(checkout.mock.calls.filter(([req]) => req.action === 'switch')).toHaveLength(1);
 });
 
-// PR #10696: probe and chip must agree on detached/unborn HEAD, not a commit SHA.
 it.each([{ current: 'abc123', head: 'abc123' }, { current: 'HEAD', head: '' }])(
   'publishes HEAD for an unnamed checkout %j', async (status) => {
     setupCheckout(true, status);
@@ -1855,8 +1786,6 @@ it.each([
   expect(mocks.toast).not.toHaveBeenCalledWith('newChat.checkout.errors.git');
 });
 
-// Feature: zero-token clean rebase on diverged branch and one-click Agent handoff on conflicts.
-// Unit tier: exercises BranchWorktreeChip + useBranchSync directly against mocked IPC.
 it('enables one-click rebase sync when a diverged branch is clean and conflict-free', async () => {
   status.mockResolvedValue({
     ...baseStatus,
@@ -1927,7 +1856,6 @@ it('progressively reveals AI workspace cleanup by clutter tier, supports 7-day r
   const clutterApi = vi.fn();
   Object.assign(window.electronAPI, { worktreeWorkspaceClutterSummary: clutterApi });
 
-  // L0 healthy -> hidden cleanup entry, no red dot
   clutterApi.mockResolvedValueOnce({
     localBranchCount: 4,
     cindyBranchCount: 1,
@@ -1944,13 +1872,11 @@ it('progressively reveals AI workspace cleanup by clutter tier, supports 7-day r
   await openPopover();
   expect(screen.queryByTestId('workspace-cleanup-entry')).toBeNull();
 
-  // Open inline 30-second visual guide and return cleanly
   fireEvent.click(screen.getByTestId('workspace-guide-footer-btn'));
   expect(screen.getByTestId('workspace-guide-pane')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'newChat.workspaceCapsule.back' }));
   expect(screen.queryByTestId('workspace-guide-pane')).toBeNull();
 
-  // L2 urgent -> red dot visible on capsule, snoozable for 7 days, and triggers organize callback
   clutterApi.mockResolvedValue({
     localBranchCount: 24,
     cindyBranchCount: 16,
@@ -1967,12 +1893,10 @@ it('progressively reveals AI workspace cleanup by clutter tier, supports 7-day r
   fireEvent.click(cleanupEntry);
   expect(screen.getByTestId('workspace-cleanup-pane')).toBeTruthy();
 
-  // Snooze red dot for 7 days
   fireEvent.click(screen.getByTestId('snooze-cleanup-red-dot-btn'));
   expect(screen.queryByTestId('workspace-clutter-red-dot')).toBeNull();
   expect(mocks.info).toHaveBeenCalledWith('newChat.workspaceCleanup.snoozedToast');
 
-  // Entry remains available inside popover and starts cleanup audit
   fireEvent.click(screen.getByTestId('workspace-cleanup-entry'));
   fireEvent.click(screen.getByTestId('start-ai-cleanup-btn'));
   expect(onOrganizeWorkspace).toHaveBeenCalledWith({
@@ -2008,14 +1932,12 @@ it('keeps the origin/main capsule label stable while opening the popover refresh
   await toggleWorktreeSwitch();
   await waitFor(() => expect(branchName()).toBe('origin/main'));
 
-  // Close first (toggleWorktreeSwitch opened the popover), then reopen to trigger background refresh
   fireEvent.keyDown(document, { key: 'Escape' });
   await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull());
 
   fireEvent.click(branchButton());
   await waitFor(() => expect(listBranches).toHaveBeenCalledTimes(2));
 
-  // Capsule label must remain `origin/main` (not collapse to `main`) and listbox stays visible
   expect(branchName()).toBe('origin/main');
   expect(screen.getByRole('listbox')).toBeTruthy();
 
@@ -2031,10 +1953,6 @@ it('keeps the origin/main capsule label stable while opening the popover refresh
   expect(screen.getByRole('option', { name: 'next' })).toBeTruthy();
 });
 
-// 回归: worktreeDetectCwd 探测中或探测失败时，WorktreeChipsRow 不得上报伪造的 'HEAD'
-// 作为 displayedBranch（否则切分支检测会在加载期误报 branchChanged 或在探测失败时把非
-// worktree 新建任务堵死在 branchCheckFailed）。
-// 生产入口: WorktreeChipsRow -> onCheckoutBranchViewChange; tier: unit (jsdom)。
 it('reports null branch view while detectCwd is pending and null displayedBranch when detectCwd fails', async () => {
   setupCheckout();
   let rejectDetect!: (err: Error) => void;
@@ -2044,10 +1962,8 @@ it('reports null branch view while detectCwd is pending and null displayedBranch
   const branchView = vi.fn();
   render(<CheckoutRow branchView={branchView} />);
 
-  // While initial detectCwd is still loading, no fake 'HEAD' branch may be published.
   expect(branchView.mock.lastCall?.[0]).toBeNull();
 
-  // After detectCwd fails, publish settled view with displayedBranch: null (no branch chip shown).
   await act(async () => {
     rejectDetect(new Error('[INTERNAL] Worktree directory probe failed'));
   });
@@ -2060,17 +1976,6 @@ it('reports null branch view while detectCwd is pending and null displayedBranch
   });
 });
 
-/*
- * Test value (engineering-conventions §3.2)
- * - Production entry: WorktreeChipsRow + BranchWorktreeChip existing worktree selection, dirty source warning,
- *   and direct zero-AI cleanup pane.
- * - Bug/rule basis: selecting a branch checked out in an existing worktree previously flipped global worktree ON
- *   and created redundant copies missing uncommitted edits; idle worktrees had no zero-AI direct batch cleanup.
- * - Existing coverage gap: BranchWorktreeChip tests had no coverage for linkedWorktrees Group 1, busy inline
- *   choice, dirty-source rescue banner, or direct cleanup pane execution.
- * - Minimal failing inputs: linkedWorktrees entries (idle dirty + running), switch ON pointing at dirty branch,
- *   and mocked worktreeCleanupCandidates/worktreeCleanupIdle IPCs.
- */
 describe('worktree workspace UX (P0+P1+P2)', () => {
   afterEach(() => {
     const api = window.electronAPI as unknown as Record<string, unknown>;
@@ -2114,7 +2019,6 @@ describe('worktree workspace UX (P0+P1+P2)', () => {
       'existing',
     );
 
-    // 1-click × exit returns cleanly to main branch.
     await act(async () => {
       fireEvent.click(screen.getByTestId('create-agent-worktree-exit'));
     });
@@ -2165,13 +2069,11 @@ describe('worktree workspace UX (P0+P1+P2)', () => {
     await waitFor(() => expect(branchName()).toBe('main'));
     await openPopover();
 
-    // Clicking running linked worktree shows inline choice instead of silently mutating state.
     await act(async () => {
       fireEvent.click(screen.getByTestId('existing-worktree-option'));
     });
     expect(screen.getByTestId('existing-worktree-busy-choice')).toBeTruthy();
 
-    // Choosing "new copy (this task)" activates one-off mode without flipping persisted switch.
     await act(async () => {
       fireEvent.click(screen.getByTestId('existing-wt-busy-new-copy'));
     });
@@ -2180,7 +2082,6 @@ describe('worktree workspace UX (P0+P1+P2)', () => {
       'oneoff',
     );
 
-    // Reopening popover shows P0-2 DirtySourceWorktreeBanner with rescue CTA to enter existing worktree.
     await openPopover();
     expect(screen.getByTestId('dirty-source-worktree-banner')).toBeTruthy();
     await act(async () => {
@@ -2265,7 +2166,6 @@ describe('worktree workspace UX (P0+P1+P2)', () => {
     fireEvent.click(await screen.findByTestId('workspace-cleanup-entry'));
     await waitFor(() => expect(candidatesApi).toHaveBeenCalledWith({ baseRepo: '/repo' }));
 
-    // Safe item is pre-selected; clicking Clean triggers direct IPC without AI prompt.
     const cleanBtn = await screen.findByTestId('run-direct-cleanup-btn');
     await act(async () => {
       fireEvent.click(cleanBtn);

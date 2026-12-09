@@ -153,6 +153,14 @@
           {
             "text": "ativa",
             "when": "阴性名词（如 tarefa）在句中使用 ativa / ativas；阳性仍用 ativo。"
+          },
+          {
+            "text": "Ativos",
+            "when": "阳性复数"
+          },
+          {
+            "text": "Ativas",
+            "when": "阴性复数"
           }
         ],
         "id": [
@@ -2176,6 +2184,27 @@
       "note": "Agent 遇到需要用户填写的界面（选择、文本、密码、验证码、授权）时，由宿主读出当前一步，用户在本机或远程设备上填写，值只交给宿主、不进模型与记录。不是远程控制。"
     },
     {
+      "id": "interactive-view",
+      "status": "decided",
+      "en": "Interactive view",
+      "translations": {
+        "zh-CN": "交互视图",
+        "zh-TW": "互動視圖",
+        "ja": "インタラクティブビュー",
+        "ko": "대화형 보기",
+        "fr": "Vue interactive",
+        "es": "Vista interactiva",
+        "de": "Interaktive Ansicht",
+        "pt-PT": "Vista interativa",
+        "pt-BR": "Visualização interativa",
+        "zh-Hant-x-lzh": "互動視圖",
+        "zh-Hans-x-lzh": "交互视图",
+        "id": "Tampilan interaktif"
+      },
+      "note": "插件和自定义 MCP 都可提供交互视图。卡片默认标题、版本提示等两种来源共用的界面文案用此词。",
+      "checkCase": false
+    },
+    {
       "id": "invitation-code",
       "status": "proposed",
       "en": "Invitation Code",
@@ -2505,24 +2534,6 @@
       "checkCase": false
     },
     {
-      "id": "mcp-app",
-      "status": "proposed",
-      "en": "MCP App",
-      "translations": {
-        "zh-CN": "MCP App",
-        "zh-TW": "MCP App",
-        "ja": "MCP App",
-        "ko": "MCP App",
-        "id": "MCP App",
-        "fr": "MCP App",
-        "de": "MCP App",
-        "zh-Hant-x-lzh": "MCP App",
-        "zh-Hans-x-lzh": "MCP App"
-      },
-      "note": "标准 MCP Apps 协议提供的交互应用；卡片标题与消息来源沿用协议名称，各语言保留 MCP App，待术语评审后固化。",
-      "checkCase": false
-    },
-    {
       "id": "merge-conflict",
       "status": "proposed",
       "en": "Merge conflict",
@@ -2760,7 +2771,7 @@
         "id": "Grup model"
       },
       "checkCase": false,
-      "note": "用户把模型供应商里已连接的几个来源合成的可选项（docs/product-rules/model-groups.md），也是设置页与模型选择器那一格的名字。里面是一个个「模式」（几个来源加一种选法，可选推理强度，英文 Mode；2026-11-11 原「模式」并入当时叫「路线」的这一项，2026-11-13 用户决定统一叫「模式」，不再用「路线」）；这个词在模型组语境下这样用，不约束协同模式、计划模式等其它「模式」。与「供应商组」不同：供应商组为一个供应商选电脑，模型组为用到它的任务选来源（新任务、进行中的任务、定时任务等能挑模型的地方，见 model-groups.md §6.3）。"
+      "note": "早期界面名（docs/product-rules/model-groups.md），后整体改称「智能路由」（Smart routing），2026-12-07 起其下两类正式定名为「智能模型」（Smart model，见 smart-model）与「智能供应商」（Smart provider，见 smart-provider）。与「供应商组」不同：供应商组为一个供应商选电脑，智能路由为用到它的任务选来源。"
     },
     {
       "id": "model-id",
@@ -3248,6 +3259,27 @@
       },
       "checkCase": false,
       "note": "插件安装来源的展示文案，独立于签名与运行权限；由宿主安装事实生成。"
+    },
+    {
+      "id": "plugin-view",
+      "status": "decided",
+      "en": "Plugin view",
+      "translations": {
+        "zh-CN": "插件交互视图",
+        "zh-TW": "插件互動視圖",
+        "ja": "プラグインビュー",
+        "ko": "플러그인 보기",
+        "fr": "Vue de plugin",
+        "es": "Vista de complemento",
+        "de": "Plugin-Ansicht",
+        "pt-PT": "Vista de plugin",
+        "pt-BR": "Visualização de plugin",
+        "zh-Hant-x-lzh": "法器互動視圖",
+        "zh-Hans-x-lzh": "法器交互视图",
+        "id": "Tampilan plugin"
+      },
+      "note": "仅指插件提供的交互视图。适用于能确定来源是插件的文案；与自定义 MCP 共用的文案用 Interactive view。",
+      "checkCase": false
     },
     {
       "id": "plugin-visibility-audience",
@@ -4361,6 +4393,7 @@
         "desktop:settings.computerUse.directControl.toggleHint",
         "desktop:settings.lspMode.toast.disabled",
         "desktop:settings.memory.agent.toast.takesEffectSuffix",
+        "desktop:settings.memory.entries.description",
         "desktop:settings.sessionImport.description",
         "desktop:settings.sessionImport.summary.filteredHint",
         "desktop:settings.mcp.dialog.desc",
@@ -4637,6 +4670,178 @@
       },
       "note": "登录页免账号入口的动作名（面板内文字按钮 + 登录服务不可用时的 error 步逃生按钮，#697 起取代原游客圆钮）。与 not-signed-in 成对：动作叫「跳过登录」，进入后的状态叫「未登录」。历史说法「本地模式」「游客登录」已废弃——前者暗示另一种服务端连接方式，后者在本产品里没有对应的 guest 账号概念（代码里 GuestRoute 等内部标识不受本条约束）。先登记 proposed：en 的 Title Case 形态（Skip Sign-In）与本仓其它按钮的句首大写风格不一致，待随登录页文案统一时裁决。",
       "checkCase": false
+    },
+    {
+      "id": "smart-model",
+      "status": "decided",
+      "en": "Smart model",
+      "translations": {
+        "zh-CN": "智能模型",
+        "zh-TW": "智慧模型",
+        "ja": "スマートモデル",
+        "ko": "스마트 모델",
+        "es": "Modelo inteligente",
+        "fr": "Modèle intelligent",
+        "de": "Smartes Modell",
+        "pt-PT": "Modelo inteligente",
+        "pt-BR": "Modelo inteligente",
+        "zh-Hant-x-lzh": "智慧模型",
+        "zh-Hans-x-lzh": "智能模型",
+        "id": "Model cerdas"
+      },
+      "alsoAllowed": {
+        "es": [
+          {
+            "text": "modelo inteligente",
+            "when": "句中使用小写首字母；标题仍可使用大写首字母。"
+          },
+          {
+            "text": "Modelos inteligentes",
+            "when": "复数列表或页签标题。"
+          }
+        ],
+        "fr": [
+          {
+            "text": "modèle intelligent",
+            "when": "句中使用小写首字母；标题仍可使用大写首字母。"
+          },
+          {
+            "text": "Modèles intelligents",
+            "when": "复数列表或页签标题。"
+          }
+        ],
+        "de": [
+          {
+            "text": "smartes Modell",
+            "when": "句中不定冠词后的小写形态。"
+          },
+          {
+            "text": "Smarte Modelle",
+            "when": "复数列表或页签标题。"
+          }
+        ],
+        "pt-PT": [
+          {
+            "text": "modelo inteligente",
+            "when": "句中使用小写首字母；标题仍可使用大写首字母。"
+          },
+          {
+            "text": "Modelos inteligentes",
+            "when": "复数列表或页签标题。"
+          }
+        ],
+        "pt-BR": [
+          {
+            "text": "modelo inteligente",
+            "when": "句中使用小写首字母；标题仍可使用大写首字母。"
+          },
+          {
+            "text": "Modelos inteligentes",
+            "when": "复数列表或页签标题。"
+          }
+        ]
+      },
+      "forbidden": {
+        "zh-CN": [
+          "自定义路由"
+        ],
+        "zh-TW": [
+          "自訂路由"
+        ]
+      },
+      "checkCase": false,
+      "note": "2026-12-07 用户裁决：智能路由下把几个指定模型合为一个可选项的路由类型由「自定义路由」改名为「智能模型」（与「智能供应商」成对），模型选择器顶部二级页签也统一叫「智能模型」。"
+    },
+    {
+      "id": "smart-provider",
+      "status": "decided",
+      "en": "Smart provider",
+      "translations": {
+        "zh-CN": "智能供应商",
+        "zh-TW": "智慧供應商",
+        "ja": "スマートプロバイダー",
+        "ko": "스마트 제공자",
+        "es": "Proveedor inteligente",
+        "fr": "Fournisseur intelligent",
+        "de": "Smarter Anbieter",
+        "pt-PT": "Fornecedor inteligente",
+        "pt-BR": "Provedor inteligente",
+        "zh-Hant-x-lzh": "智慧供方",
+        "zh-Hans-x-lzh": "智能供方",
+        "id": "Penyedia cerdas"
+      },
+      "alsoAllowed": {
+        "es": [
+          {
+            "text": "proveedor inteligente",
+            "when": "句中使用小写首字母；标题仍可使用大写首字母。"
+          },
+          {
+            "text": "Proveedores inteligentes",
+            "when": "复数列表或分组标题。"
+          }
+        ],
+        "fr": [
+          {
+            "text": "fournisseur intelligent",
+            "when": "句中使用小写首字母；标题仍可使用大写首字母。"
+          },
+          {
+            "text": "Fournisseurs intelligents",
+            "when": "复数列表或分组标题。"
+          }
+        ],
+        "de": [
+          {
+            "text": "smarter Anbieter",
+            "when": "句中不定冠词后的小写形态。"
+          },
+          {
+            "text": "smarten Anbieters",
+            "when": "句中属格屈折形态。"
+          },
+          {
+            "text": "Smarte Anbieter",
+            "when": "复数列表或分组标题。"
+          }
+        ],
+        "pt-PT": [
+          {
+            "text": "fornecedor inteligente",
+            "when": "句中使用小写首字母；标题仍可使用大写首字母。"
+          },
+          {
+            "text": "Fornecedores inteligentes",
+            "when": "复数列表或分组标题。"
+          }
+        ],
+        "pt-BR": [
+          {
+            "text": "provedor inteligente",
+            "when": "句中使用小写首字母；标题仍可使用大写首字母。"
+          },
+          {
+            "text": "Provedores inteligentes",
+            "when": "复数列表或分组标题。"
+          }
+        ],
+        "id": [
+          {
+            "text": "penyedia cerdas",
+            "when": "印尼语 sentence case：该词在句中（非句首）出现时为小写。"
+          }
+        ]
+      },
+      "forbidden": {
+        "zh-CN": [
+          "合并的供应商"
+        ],
+        "zh-TW": [
+          "合併的供應商"
+        ]
+      },
+      "checkCase": false,
+      "note": "2026-12-07 用户裁决：智能路由下合并同一家或几个来源、模型照常自己选的路由类型由「合并的供应商」改名为「智能供应商」，与「智能模型」组成一套统一的「智能路由」命名体系。"
     },
     {
       "id": "smart-subagent-routing",

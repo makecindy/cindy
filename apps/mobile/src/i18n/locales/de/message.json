@@ -501,7 +501,12 @@
     "learnBusyBody": "Es läuft bereits eine Lernaufgabe. Versuche es nach deren Abschluss erneut.",
     "learnFailedBody": "Start fehlgeschlagen: {{detail}}",
     "unknownError": "Unbekannter Fehler",
-    "goalNetworkResumed": "Netzwerk wiederhergestellt — Ziel wird fortgesetzt"
+    "goalNetworkResumed": "Netzwerk wiederhergestellt — Ziel wird fortgesetzt",
+    "taskMove": {
+      "moved": "Von {{from}} nach {{to}} verschoben",
+      "modelChanged": "{{from}} ist hier nicht verfügbar, daher geht es mit {{to}} weiter",
+      "anotherComputer": "einem anderen Computer"
+    }
   },
   "queuePresentation": {
     "panel": {
@@ -595,7 +600,11 @@
   "learning": {
     "memory": "Gemerkt: {{title}}",
     "skillCreated": "Skill erstellt: {{title}}",
-    "skillUpdated": "Skill aktualisiert: {{title}}"
+    "skillUpdated": "Skill aktualisiert: {{title}}",
+    "memoryReads_one": "{{count}} Erinnerung gelesen",
+    "memoryReads_other": "{{count}} Erinnerungen gelesen",
+    "memoryScopeUser": "Über dich",
+    "memoryScopeProject": "Projekt"
   },
   "richAnswer": {
     "send": "Nachricht senden",
@@ -801,6 +810,13 @@
     "untitled": "Unbenannte Aufgabe",
     "startedOne": "Gestartet",
     "handedToOne": "Übergeben an",
+    "orcaHandedTo": "Übergeben an",
+    "orcaSeparator": ", ",
+    "orcaAnd": " und ",
+    "orcaUnnamed_one": "{{count}} unbenannten Worker",
+    "orcaUnnamed_other": "{{count}} unbenannte Worker",
+    "orcaMore": "insgesamt {{count}} Worker",
+    "orcaCollapse": "Weniger anzeigen",
     "status": {
       "running": "Läuft",
       "needsAction": "Wartet auf dich",

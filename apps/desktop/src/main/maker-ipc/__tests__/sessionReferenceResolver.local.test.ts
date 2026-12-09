@@ -61,113 +61,55 @@ describe('sessionReferenceResolver local visibility', () => {
   let sqlite: Database.Database;
 
   beforeEach(() => {
+    remoteInvoke.mockReset();
     sqlite = createDb();
     sqlite.prepare(
       `INSERT INTO sessions (id, title, cleared_at, remote_host_id) VALUES ('local-session', 'Local', 100, NULL)`,
     ).run();
   });
 
-  it('filters /clear, rewind and non-conversation roles before applying the limit', async () => {
+  it('returns empty for plain session links so history is not pre-injected', async () => {
+    insertMessage(sqlite, { id: 'visible-user', role: 'user', content: 'visible question', createdAt: 103 });
+    insertMessage(sqlite, { id: 'visible-assistant', role: 'assistant', content: 'visible answer', createdAt: 104 });
+
+    await expect(resolveSessionReferences([{ sessionId: 'local-session' }])).resolves.toEqual([]);
+  });
+
+  it('fetches only the targeted anchor message and rejects cleared, rewound, or non-conversation anchors', async () => {
     insertMessage(sqlite, { id: 'old', role: 'user', content: 'before clear', createdAt: 99 });
     insertMessage(sqlite, { id: 'rewound', role: 'assistant', content: 'rewound', createdAt: 101, rewindAt: 999 });
     insertMessage(sqlite, { id: 'tool', role: 'tool_use', content: 'tool body', createdAt: 102 });
     insertMessage(sqlite, { id: 'visible-user', role: 'user', content: 'visible question', createdAt: 103 });
     insertMessage(sqlite, { id: 'visible-assistant', role: 'assistant', content: 'visible answer', createdAt: 104 });
 
-    const [context] = await resolveSessionReferences([{ sessionId: 'local-session' }]);
-    expect(context.messages.map((message) => message.content)).toEqual([
-      'visible question',
-      'visible answer',
+    const [context] = await resolveSessionReferences([
+      { sessionId: 'local-session', messageClientId: 'visible-assistant' },
     ]);
-    expect(context.messageCount).toBe(2);
+    expect(context.messages).toEqual([{ role: 'assistant', content: 'visible answer', createdAt: 104 }]);
+    expect(context.messageCount).toBe(1);
+    expect(context.range).toBe('around-anchor');
     expect(context.truncated).toBe(false);
+
+    for (const hiddenId of ['old', 'rewound', 'tool']) {
+      await expect(
+        resolveSessionReferences([{ sessionId: 'local-session', messageClientId: hiddenId }]),
+      ).rejects.toMatchObject({ code: 'SESSION_REFERENCE_NOT_FOUND' });
+    }
   });
 
-  it('allows SSH session history already mirrored in the controller SQLite', async () => {
+  it('allows SSH session anchor history already mirrored in the controller SQLite', async () => {
     sqlite.prepare(`UPDATE sessions SET remote_host_id = 'ssh-prod' WHERE id = 'local-session'`).run();
     insertMessage(sqlite, { id: 'ssh-message', role: 'user', content: 'ssh history', createdAt: 101 });
-    const [context] = await resolveSessionReferences([{ sessionId: 'local-session' }]);
+    const [context] = await resolveSessionReferences([
+      { sessionId: 'local-session', messageClientId: 'ssh-message' },
+    ]);
     expect(context.messages).toEqual([{ role: 'user', content: 'ssh history', createdAt: 101 }]);
   });
 
-  it('marks a recent local quote whose last turn ended with an error without exposing the error body', async () => {
-    insertMessage(sqlite, { id: 'partial-user', role: 'user', content: '请继续', createdAt: 101 });
-    insertMessage(sqlite, { id: 'partial-assistant', role: 'assistant', content: '我已经看到，但', createdAt: 102 });
-    insertMessage(sqlite, {
-      id: 'turn-error',
-      role: 'error',
-      content: { message: 'provider secret should not cross the quote boundary', reason: 'turn-failed' },
-      createdAt: 103,
-    });
-
-    const [context] = await resolveSessionReferences([{ sessionId: 'local-session' }]);
-
-    expect(context.messages).toEqual([
-      { role: 'user', content: '请继续', createdAt: 101 },
-      { role: 'assistant', content: '我已经看到，但', createdAt: 102 },
-    ]);
-    expect(context.terminal).toEqual({ status: 'error', createdAt: 103 });
-    expect(JSON.stringify(context)).not.toContain('provider secret');
-  });
-
-  it('does not mark an error that the user already dismissed', async () => {
-    insertMessage(sqlite, { id: 'user', role: 'user', content: 'question', createdAt: 101 });
-    insertMessage(sqlite, { id: 'assistant', role: 'assistant', content: 'partial', createdAt: 102 });
-    insertMessage(sqlite, {
-      id: 'dismissed-error',
-      role: 'error',
-      content: { message: 'failed', dismissed: true },
-      createdAt: 103,
-    });
-
-    const [context] = await resolveSessionReferences([{ sessionId: 'local-session' }]);
-
-    expect(context.terminal).toBeUndefined();
-  });
-
-  it('does not mark an error row that was rewound out of the visible history', async () => {
-    insertMessage(sqlite, { id: 'user', role: 'user', content: 'question', createdAt: 101 });
-    insertMessage(sqlite, { id: 'assistant', role: 'assistant', content: 'partial', createdAt: 102 });
-    insertMessage(sqlite, {
-      id: 'rewound-error',
-      role: 'error',
-      content: { message: 'old failure' },
-      createdAt: 103,
-      rewindAt: 104,
-    });
-
-    const [context] = await resolveSessionReferences([{ sessionId: 'local-session' }]);
-
-    expect(context.terminal).toBeUndefined();
-  });
-
-  it('does not mark an older error when a newer visible message is the tail', async () => {
-    insertMessage(sqlite, { id: 'user', role: 'user', content: 'question', createdAt: 101 });
-    insertMessage(sqlite, {
-      id: 'error',
-      role: 'error',
-      content: { message: 'recovered failure' },
-      createdAt: 103,
-    });
-    // Same-timestamp rows use rowid as the deterministic tail tie-breaker.
-    insertMessage(sqlite, { id: 'assistant', role: 'assistant', content: 'continued', createdAt: 103 });
-
-    const [context] = await resolveSessionReferences([{ sessionId: 'local-session' }]);
-
-    expect(context.messages).toEqual([
-      { role: 'user', content: 'question', createdAt: 101 },
-      { role: 'assistant', content: 'continued', createdAt: 103 },
-    ]);
-    expect(context.terminal).toBeUndefined();
-  });
-
-  // 深链是可复制的字符串:控制端生成的 `?device=` 链接被带回归属设备本机
-  // 粘贴发送时,ref.deviceId 指向本机自己——必须按本地会话解析,不得对
-  // 自己发起 device-link 隧道。
-  it('resolves refs pointing at the own device locally instead of tunneling', async () => {
+  it('resolves anchor refs pointing at the own device locally instead of tunneling', async () => {
     insertMessage(sqlite, { id: 'own', role: 'user', content: 'own history', createdAt: 101 });
     const [context] = await resolveSessionReferences([
-      { sessionId: 'local-session', deviceId: 'self-device' },
+      { sessionId: 'local-session', deviceId: 'self-device', messageClientId: 'own' },
     ]);
     expect(context.messages).toEqual([{ role: 'user', content: 'own history', createdAt: 101 }]);
     expect(context.source).toBe('local');

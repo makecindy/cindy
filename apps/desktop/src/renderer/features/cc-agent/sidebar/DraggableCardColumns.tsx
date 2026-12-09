@@ -1,18 +1,3 @@
-/**
- * DraggableCardColumns — 置顶卡片的多列可拖拽瀑布流。
- * ---------------------------------------------------------------------------
- * 单列仍走 SortableList；2/3 列时这里把同一份 1 维 manualPinnedOrder 轮转铺到多列：
- *   - 下标 i → 第 (i % N) 列、列内第 Math.floor(i / N) 行。
- *   - drop 后按目标列/行换算回 1 维插入点(row * N + col)，继续复用现有
- *     manualPinnedOrder 持久化契约。列归属不是额外状态，重渲染后会按 round-robin
- *     重新分桶。
- *
- * SortableJS 会直接移动 DOM。onEnd 里先读取用户落点，再把所有列按拖拽前快照恢复，
- * 最后交给 React 用新的 items 顺序重渲染，避免 React 与 Sortable 同时拥有 DOM。
- * 多列 DOM 本身仍按列分组；每个卡片 wrapper 会标出 row-major 顺序，供
- * getVisibleSidebarSessionIds 维持 shift 多选 / 删除跳转的共享 pinned 顺序。
- */
-
 import { useEffect, useMemo, useRef, type ReactNode } from 'react';
 import Sortable from 'sortablejs';
 import { isSortableCancellationRequested } from '@/components/sidebar/SortableList';
@@ -26,7 +11,6 @@ export interface DraggableCardColumnsProps<T> {
   reducedMotion: boolean;
   disabled?: boolean;
   groupId?: string;
-  /** 与 SortableList 同口径；置顶卡片用原生 DnD 兼容分屏 drop。 */
   forceFallback?: boolean;
 }
 
@@ -136,9 +120,6 @@ export function DraggableCardColumns<T>({
   const columnsRef = useRef(columns);
   const originalBucketsRef = useRef<string[][] | null>(null);
   const abortNextEndRef = useRef(false);
-  // Native DnD may move a card between columns while the pointer passes over
-  // the sidebar. Only persist a reorder when the final drop lands in one of
-  // this component's columns; external drops must restore the transient DOM.
   const nativeDropDispositionRef = useRef<'internal' | 'external' | null>(null);
 
   itemsRef.current = items;
@@ -206,8 +187,6 @@ export function DraggableCardColumns<T>({
         fallbackTolerance: 4,
         forceFallback,
         setData: (dataTransfer, dragEl) => {
-          // Keep the browser-required plain-text slot empty: DOM text can contain
-          // task titles/previews and would leak if the drag leaves the app.
           dataTransfer.setData('Text', '');
           const rect = dragEl.getBoundingClientRect();
           dataTransfer.setDragImage(
@@ -221,9 +200,6 @@ export function DraggableCardColumns<T>({
       }),
     );
 
-    // Native Sortable receives the document `drop` event after capture. Record
-    // whether the final target is inside any of this component's columns so
-    // onEnd can restore external drops without persisting an intermediate move.
     const markDropDisposition = (event: Event) => {
       const active = Sortable.active;
       if (!active || !instances.includes(active)) return;

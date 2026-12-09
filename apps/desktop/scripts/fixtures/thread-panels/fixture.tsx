@@ -12,7 +12,6 @@ import fixturePhoto from '../../../src/renderer/assets/bot-presets/cindy.png';
 const sends: unknown[] = [];
 const imageCacheControl: { finish?: () => void } = {};
 const photoUrl = fixturePhoto;
-// The fixture's HTTP test origin is not a secure context; production localhost has this API.
 if (!crypto.randomUUID) {
   let sequence = 0;
   crypto.randomUUID = () => `00000000-0000-4000-8000-${String(++sequence).padStart(12, '0')}`;
@@ -25,15 +24,14 @@ const root = { id: 'root', sequence: 1, kind: 'message' as const, authorKind: 'b
   authorBotId: bot.id, authorName: bot.name, content: text, mentions: { all: false, botIds: [] },
   noticeCode: null, planId: null, files: [], attachments: [], createdAt: 1792990000000 };
 
-// Real topic rows with read receipts and action menus.
 const actionRoot = { ...root, authorKind: 'user' as const, isSelf: true,
   content: '请核对这条消息。', readByOthers: true };
 const actionReplies = [
   { ...root, id: 'reply-bot', sequence: 2, content: '已核对，说明完整。' },
   { ...actionRoot, id: 'reply-self', sequence: 3, content: '好的。' },
-  // The attribution avatar consumes row width even though the bubble's max-width is percentage based.
+  { ...actionRoot, id: 'reply-self-continued', sequence: 4, content: '补充一条跟进说明。', readByOthers: false },
   ...[false, true].map((withReactions, index) => ({ ...actionRoot,
-    id: withReactions ? 'reply-mask-reactions' : 'reply-mask', sequence: 4 + index,
+    id: withReactions ? 'reply-mask-reactions' : 'reply-mask', sequence: 5 + index,
     content: '这是一条由伙伴代答的长消息，需要保留归属头像、已读标记和可点击的外侧操作栏。'.repeat(3),
     maskAttribution: { self: { id: 'me', name: 'You', avatarUrl: null },
       companion: { id: bot.id, name: bot.name, avatarUrl: null }, sourceMessageId: 'root' },
@@ -129,7 +127,6 @@ void mountPage({
     };
   },
   render: ctx => {
-    // Only the source snapshot is simulated; both panels and root rendering are real.
     (window as unknown as { __threadRoot: unknown }).__threadRoot = {
       messages: [{ clientId: 'root', role: 'assistant', content: text, createdAt: new Date(root.createdAt).toISOString() }],
     };

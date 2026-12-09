@@ -65,8 +65,6 @@ export function useUnifiedModelWindow({ enabled, sections, scrollRef, listRef, s
   }, [items]);
   const rangeExtractor = useCallback((range: Range) => {
     const indexes = defaultRangeExtractor(range);
-    // Scrolling must not remove an active DOM focus or the configuration portal's anchor.
-    // Keep one fallback Tab stop for viewports filled with disabled rows.
     for (const index of [focusedIndex, flyIndex, firstSelectableIndex]) {
       if (index !== undefined && index >= 0 && !indexes.includes(index)) indexes.push(index);
     }

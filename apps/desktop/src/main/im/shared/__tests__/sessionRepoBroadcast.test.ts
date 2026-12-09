@@ -1,8 +1,3 @@
-/**
- * 回归:IM 渠道 repo.createSession 建行后必须广播 `local-db:sessions:created`
- * (本机窗口 + device-link tap)。漏广播时 Slack / 飞书消息自动建的会话不会
- * 出现在 sidebar,要用户手动刷新才可见(2026-07 Slack 实踩)。
- */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => {
@@ -11,7 +6,6 @@ const mocks = vi.hoisted(() => {
     logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
     insertConflict,
     insertValues: vi.fn(() => ({ onConflictDoUpdate: insertConflict })),
-    // createSession upsert 后回读持久化行;返回空数组时回落 prepared row
     selectLimit: vi.fn<() => Promise<Array<{ title?: string | null }>>>(async () => []),
     updateSet: vi.fn(),
     updateWhere: vi.fn(() => ({ returning: async () => [{ id: 'slack-bot-user' }] })),
@@ -20,8 +14,6 @@ const mocks = vi.hoisted(() => {
   };
 });
 
-// 新任务经公共入口 openSession(模型准入)—— 准入本身由 sessionOpening 的测试覆盖, 这里
-// 只把准入前的路由原样透传给建行回调。
 vi.mock('../../../localDb/sessionOpening', () => ({
   openSession: vi.fn(
     async (
@@ -54,13 +46,11 @@ vi.mock('../../../logger', () => ({
 }));
 const STABLE_ACCOUNT = vi.hoisted(() => ({}));
 vi.mock('../../../localDb/client/current', () => ({
-  // 账号快照: 同一引用 = 账号没变(sessionRepo 建任务前按它复核账号代次)。
   getCurrentDbClientSnapshot: () => STABLE_ACCOUNT,
   getDbClient: () => ({
     drizzle: {
       insert: () => ({ values: mocks.insertValues }),
       select: () => ({ from: () => ({ where: () => ({ limit: mocks.selectLimit }) }) }),
-      // resolveSessionTitle 标题回写链: update().set().where()
       update: () => ({
         set: mocks.updateSet.mockReturnValue({ where: mocks.updateWhere }),
       }),
@@ -195,8 +185,6 @@ describe('sessionRepo.createSession broadcast', () => {
   });
 
   it('resolveSessionTitle 只对新建行生效 — 复活行保留历史标题不回调解析器', async () => {
-    // upsert 前预检 select 返回已存在的行 → 复活路径, 不解析标题
-    // (oneshot 拼装过的话题名不能被渠道解析结果刷掉)。
     mocks.selectLimit.mockResolvedValueOnce([{ title: '[飞书·群名·简介] abc123' }]);
     const resolveSessionTitle = vi.fn<
       (userId: string, scopeKey?: string) => Promise<string | null>

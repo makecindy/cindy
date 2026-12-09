@@ -1,10 +1,3 @@
-/**
- * useMakerSession — maker-experimental 诊断页的最小会话 hook。
- *
- * 本 hook 只暴露最小能力（create/send/abort/close + 事件 list），
- * 配合 /maker-experimental 诊断 Maker IPC 与 agent event 链路。
- */
-
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 interface MakerEvent {
@@ -24,7 +17,6 @@ interface CreateSessionParams {
   agentKind: 'claude-code' | 'codex' | 'pi';
   workingDir: string;
   model: string;
-  /** 与 maker-core/types/common.ts 的 Effort union 一致 */
   effort?: 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
   fastMode?: boolean | 'ultrafast';
   permissionMode?: 'ask' | 'auto' | 'bypassPermissions' | 'acceptEdits' | 'plan' | 'default';
@@ -58,7 +50,6 @@ interface MakerApi {
   onInteractionDismissed: (cb: (data: unknown) => void) => () => void;
   resolveInteraction: (
     requestId: string,
-    // InteractionDecision union (permission/ask_user_question/plan_review)
     decision: Record<string, unknown>,
   ) => Promise<void>;
 }
@@ -79,7 +70,6 @@ export function useMakerSession(): UseMakerSession {
   const api = getMakerApi();
   const isReady = api !== null;
 
-  // 订阅事件：只关注本 session
   useEffect(() => {
     if (!api) return;
     const off = api.onEvent((data: unknown) => {
@@ -101,11 +91,6 @@ export function useMakerSession(): UseMakerSession {
     return off;
   }, [api]);
 
-  // interaction request 自动处理(一阶段实验页不接 UI):
-  // - permission: deny
-  // - ask_user_question: 空 answers
-  // - plan_review: deny
-  // 实际产品 chat 走 makerChatStore + useCCAgentChat 弹真 UI; 实验页只做 IPC 验证。
   useEffect(() => {
     if (!api) return;
     const off = api.onInteractionRequest((data: unknown) => {

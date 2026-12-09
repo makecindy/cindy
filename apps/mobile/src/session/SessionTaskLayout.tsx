@@ -38,15 +38,12 @@ export interface SessionTaskChrome {
   beforeSessionSwitchRef: RefObject<(() => void) | null>;
   deferSendNavigationRef: RefObject<((leave: () => void) => boolean) | null>;
   newSessionActionRef: RefObject<(() => void) | null>;
-  /** Snapshot sidebar order before removing the current task; commit switches in-place in dual-pane mode, cancel releases pending coordination. */
   prepareSessionRemovalAdvance: (
     target: SessionRemovalIdentity,
     options?: SessionRemovalAdvanceOptions,
   ) => SessionRemovalAdvanceHandle | null;
 }
 
-/** Keep sidebar chrome outside the task lifetime. The keyed detail owns all
- * task-local state and pending completions, including when switching computers. */
 export function SessionTaskLayout({ children }: {
   children(chrome: SessionTaskChrome): ReactNode;
 }) {
@@ -208,7 +205,6 @@ export function SessionTaskLayout({ children }: {
     if (!deferSendNavigationRef.current?.(performSwitch)) performSwitch();
     return true;
   }, [navigation, deviceId, sessionId, params.resourceId]);
-  // In-place navigation has no native transitionEnd. Release after the new identity commits.
   const committedIdentity = useRef(JSON.stringify([deviceId, sessionId]));
   useEffect(() => {
     const identity = JSON.stringify([deviceId, sessionId]);

@@ -1,7 +1,5 @@
 import assert from 'node:assert/strict';
 
-/** P4-2: a long task folds its finished phases into one summary line with a rhythm bar; a cluster
- *  of the bar is one phase, with a card on hover and a jump on click. */
 export default {
   name: 'work-fold', entry: './fold-fixture.tsx', viewport: { width: 760, height: 720 },
   stubs: {
@@ -42,21 +40,17 @@ export default {
       return;
     }
     if (ui.case === 'completed') {
-      // Three phases, three clusters: pointing at one explains it with its narration and its files.
       const clusters = summary.locator('.work-rhythm-cluster');
       assert.equal(await clusters.count(), 3);
-      // Radix keeps a second, visually hidden copy of the tooltip for assistive tech.
       const card = page.locator('[data-work-rhythm-card]').first();
       await clusters.nth(1).hover();
       await card.waitFor({ state: 'visible' });
       assert.match(await card.textContent(), /config\.ts/);
       await ui.capture('phase-card');
-      // The phase with the failed build opens on that step, with the fold and the phase expanded.
       await clusters.nth(0).click();
       await summary.locator('[data-located] [data-message-client-id="build-1"]').waitFor({ state: 'visible' });
       await page.mouse.move(0, 0);
       await ui.capture('failed-step');
-      // The overview line is the legend: pointing at a kind lights its ticks in the strip.
       await summary.locator('[data-work-rhythm-overview] [data-rhythm-kind="4"]').hover();
       assert.equal(await summary.locator('.work-rhythm[data-brush="4"]').count(), 1);
       await ui.capture('legend');
@@ -67,13 +61,11 @@ export default {
     }
     if (ui.case === 'default') {
       assert.equal(await page.locator('[data-work-group-headless]').count(), 1);
-      // Only the summary carries a heading; the current group shows its live steps directly.
       assert.equal(await page.locator('.work-group-title').count(), 1);
     }
     await summary.locator('button[data-scroll-disclosure-header]').first().click();
     await page.waitForTimeout(400);
     await ui.capture('expanded');
-    // Close it again so the final capture (the one a PR shows) is the default, folded form.
     await summary.locator('button[data-scroll-disclosure-header]').first().click();
     await page.waitForTimeout(400);
   },

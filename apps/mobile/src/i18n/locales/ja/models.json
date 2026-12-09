@@ -1,5 +1,8 @@
 {
   "picker": {
+    "windowUnverified": "コンテキストウィンドウ未確認",
+    "nativePermissions": "ローカルアプリ · フルアクセス",
+    "clientPermissions": "ローカルアプリ · アプリのツールのみ",
     "adjust": "調整",
     "chooseToAdjust": "調整するモデルを選択",
     "useModel": "このモデルを使う",
@@ -153,7 +156,7 @@
     "subTabAll": "すべて"
   },
   "modelGroups": {
-    "title": "モデルグループ",
+    "title": "スマートモデル",
     "routing": "スマートルーティング",
     "sourceCount_one": "ソース {{count}} 件",
     "sourceCount_other": "ソース {{count}} 件",
@@ -212,13 +215,13 @@
       "managedBy": "「{{name}}」で継続管理中",
       "detach": "管理を解除",
       "detached": "スマートルーティングの管理を解除しました。現在のモデルを維持します。",
-      "autoTab": "自動",
+      "autoTab": "スマートモデル",
       "routeDefault": "ルート既定",
       "followRoute": "ルートに従う",
       "taskEffortHint": "このタスクのみ",
       "draftEffortHint": "このタスクのみ",
       "allRoutes": "すべて",
-      "customRoutes": "カスタムルート"
+      "customRoutes": "スマートモデル"
     },
     "anotherDevice": "別のコンピュータ",
     "sourceRouteTitle_one": "{{name}} · スマートルート（{{count}} 件のソース）",

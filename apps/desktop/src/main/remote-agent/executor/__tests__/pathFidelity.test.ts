@@ -1,7 +1,3 @@
-/**
- * 远程供应商的文件读写与引用：Agent 看到的虚拟路径、它写进文件和回复里的路径、命令与文件操作实际
- * 落盘的位置必须是同一个地方；没改动的文件内容写回后逐字节不变。
- */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -30,7 +26,6 @@ const VIRTUAL_ROOT = '/Users/agent/Library/Application Support/Cindy/remote-agen
 const SHADOW = VIRTUAL_ROOT + '/workspace/p/p';
 const PARENT = VIRTUAL_ROOT + '/workspace/p';
 
-/** 与控制端 shadowAliases 一致：工作目录和它的上级目录各对应一个虚拟目录。 */
 function setup(workingDir = path.join(root, 'fp2', 'flash-party-retro')) {
   fs.mkdirSync(workingDir, { recursive: true });
   const parent = path.dirname(workingDir);
@@ -40,7 +35,6 @@ function setup(workingDir = path.join(root, 'fp2', 'flash-party-retro')) {
   return { parent, workingDir, workspace, executor };
 }
 
-/** Agent 写的 `/` 路径还原到本机时的写法(Windows 上沿用 `/`)。 */
 const agentStyle = (local: string) => local.replace(/\\/g, '/');
 
 function markdownLinks(markdown: string): string[] {
@@ -85,18 +79,15 @@ describe('remote provider file paths', () => {
     const real = path.join(parent, sibling, 'fp-devlog', 'v20', '验收报告.html');
     fs.mkdirSync(path.dirname(real), { recursive: true });
     try {
-      // Agent 看到的是按完整目录段换算的路径，不会把 `flash-party-retro` 当成 `.git` 目录的前缀。
       const seen = workspace.mapTextForAgent('report: ' + real).slice('report: '.length);
       expect(seen).toBe(PARENT + '/' + sibling + '/fp-devlog/v20/验收报告.html');
       expect(workspace.resolve(seen)).toBe(real);
       await executor.callTool('Write', { file_path: seen, content: 'v20' });
       expect(fs.readFileSync(real, 'utf8')).toBe('v20');
       expect(fs.readdirSync(parent).sort()).toEqual(['flash-party-retro', sibling].sort());
-      // 回复里的链接和命令里的路径指向写文件的同一处。
       const [link] = markdownLinks(workspace.mapTextFromAgent('请你验收：[报告](<' + seen + '>)'));
       expect(fs.readFileSync(link, 'utf8')).toBe('v20');
       expect(workspace.mapCommand('cat "' + seen + '"')).toBe('cat "' + agentStyle(real) + '"');
-      // 以前把它投影成 `…/p.git` 的旧会话里，同一个写法在文字、命令和文件操作中也落在同一处。
       const legacy = SHADOW + sibling.slice('flash-party-retro'.length) + '/a.txt';
       const literal = path.join(parent, 'p' + sibling.slice('flash-party-retro'.length), 'a.txt');
       expect(workspace.resolve(legacy)).toBe(literal);
@@ -117,7 +108,6 @@ describe('remote provider file paths', () => {
         expect(seen.startsWith(PARENT + '/flash-party-retro')).toBe(true);
         expect(workspace.resolve(seen)).toBe(real);
       }
-      // 没有这样的同级目录时，空格、标点后面就是正文。
       expect(workspace.mapTextForAgent(workingDir + ' is ready, ' + workingDir + '. Done')).toBe(SHADOW + ' is ready, ' + SHADOW + '. Done');
       const local = agentStyle(workingDir);
       expect(workspace.mapTextFromAgent('在 ' + SHADOW + '。见 `' + SHADOW + '/src/a.ts:12`, ' + SHADOW + '.'))
@@ -182,7 +172,6 @@ describe('remote provider file paths', () => {
         expect(workspace.mapCommand('echo ' + quote + 'PATH=' + SHADOW + ':literal' + quote))
           .toBe('echo ' + quote + 'PATH=' + agentStyle(workspace.resolve(SHADOW + ':literal')) + quote);
       }
-      // 单引号里的变量和 glob、双引号里的 glob 是目录名的字面部分，必须按父目录别名解析。
       for (const suffix of ['$suffix', '*', '?', '[ab]']) {
         const virtual = SHADOW + suffix;
         expect(workspace.mapCommand("ls '" + virtual + "'")).toBe("ls '" + agentStyle(workspace.resolve(virtual)) + "'");
@@ -266,7 +255,6 @@ describe('remote provider file paths', () => {
     const actual = path.join(root, 'actual', 'project');
     const link = path.join(root, 'actual', 'PROJECT');
     fs.mkdirSync(actual, { recursive: true });
-    // macOS 等主机也可能使用大小写不敏感的卷，按当前临时目录的实际能力判断。
     if (fs.existsSync(link)) return skip();
     fs.symlinkSync(actual, link, 'dir');
     const workspace = new ExecutorWorkspace({ workingDir: link, aliases: [{ from: SHADOW, to: link }] });
@@ -292,7 +280,6 @@ describe('remote provider file paths', () => {
       ...spellings.map((item, index) => 'const p' + index + ' = ' + JSON.stringify(item) + ';'),
       'raw: ' + spellings.join(' '),
     ];
-    // Read 工具按行给出内容(不带行尾)，换行风格由 Write 决定，与路径无关；Pi 与 Codex 整文件读写保留 CRLF。
     const original = lines.join('\n');
     const crlf = lines.join('\r\n');
     const json = JSON.stringify({ root: workingDir, nested: { file: spellings.at(-1) } }, null, 2);
@@ -300,13 +287,11 @@ describe('remote provider file paths', () => {
     const config = path.join(workingDir, 'config.json');
     fs.writeFileSync(target, original);
     try {
-      // Claude：Read 后原样 Write 回去。
       const seen = readBack(await executor.callTool('Read', { file_path: SHADOW + '/paths.ts' }));
       expect(seen).not.toContain(path.join('fp2', 'flash-party-retro'));
       expect(seen).toContain(SHADOW + '/src/a.ts');
       await executor.callTool('Write', { file_path: SHADOW + '/paths.ts', content: seen });
       expect(fs.readFileSync(target, 'utf8')).toBe(original);
-      // Pi：fs.read 后原样 fs.write。
       fs.writeFileSync(target, crlf);
       fs.writeFileSync(config, json);
       for (const file of ['paths.ts', 'config.json']) {
@@ -316,7 +301,6 @@ describe('remote provider file paths', () => {
       }
       expect(fs.readFileSync(target, 'utf8')).toBe(crlf);
       expect(fs.readFileSync(config, 'utf8')).toBe(json);
-      // Codex：整文件写入同一份虚拟内容。
       const virtual = workspace.mapTextForAgent(crlf);
       const params = mapExecServerParams({ path: SHADOW + '/paths.ts', dataBase64: Buffer.from(virtual).toString('base64') }, workspace, 'fs/writeFile') as { dataBase64: string };
       expect(Buffer.from(params.dataBase64, 'base64').toString('utf8')).toBe(crlf);
@@ -342,7 +326,6 @@ describe('remote provider file paths', () => {
     fs.mkdirSync(actual, { recursive: true });
     const link = path.join(root, 'link');
     fs.symlinkSync(actual, link, process.platform === 'win32' ? 'junction' : 'dir');
-    // 任务工作目录是链接，文件里记的是真实目录；两者对 Agent 都是同一个虚拟目录。
     const { workspace, executor } = setup(link);
     const file = path.join(actual, 'notes.md');
     const content = [
@@ -366,7 +349,6 @@ describe('remote provider file paths', () => {
         'again: ' + path.join(actual, 'out', 'a.txt') + ' (checked)',
       ));
       if (process.platform === 'win32') {
-        // 文件里用 `/` 写的路径同样找得到；新写的路径用任务工作目录的写法和 Agent 的分隔符。
         const slash = await executor.callTool('Edit', { file_path: SHADOW + '/notes.md', old_string: SHADOW + '/out/b.txt', new_string: SHADOW + '/out/c.txt' });
         expect(slash.isError).toBeFalsy();
         expect(fs.readFileSync(file, 'utf8')).toContain('slash: ' + agentStyle(link) + '/out/c.txt');

@@ -46,12 +46,7 @@ async function eventsFrom(controller: ReturnType<typeof setup>['controller'], in
   return output;
 }
 
-// Unit regression: a quota terminal followed by a missing remote run must keep
-// the actionable error (and its reset time), rather than replacing it with EXPIRED.
 describe('remote terminal error ownership', () => {
-  // Unit regression: Session graceful Stop cancels SendOptions.signal before
-  // invoking the remote stop method. The real proxy + client must reject the
-  // unaccepted send locally; client-only abort tests miss this handoff.
   it('keeps a cancelled preparation undispatched while allowing the next send', async () => {
     const requests: unknown[] = [];
     const client = new RemoteAgentRunClient(randomUUID(), {
@@ -82,8 +77,6 @@ describe('remote terminal error ownership', () => {
     controller.onClosed('closed');
   });
 
-  // Unit regression: local in-flight tracking must not turn a rejected send into
-  // a restart candidate, or acknowledge an uncertain steer as delivered.
   it('leaves a rejected send idle and does not manufacture a restart continuation', async () => {
     const { controller } = setup('/remote/workspace', async () => { throw new Error('rejected'); });
     await expect(controller.handle.send({ type: 'user', content: 'work' })).rejects.toThrow('rejected');
@@ -112,8 +105,6 @@ describe('remote terminal error ownership', () => {
       message: "You've hit your weekly limit · resets 9am (Pacific/Auckland)",
       sdkError: 'rate_limit', usageResetAt: 1792612800000,
     } };
-    // An automatic turn can fail before producing any text. Its explicit start
-    // must survive the same remote projection as the quota error and deadline.
     const start: AgentEvent = { type: 'status', source: 'claude-code', data: {
       isRunning: true, providerInitiatedTurn: true,
     } };
@@ -150,7 +141,6 @@ describe('remote terminal error ownership', () => {
 
 function text(event: AgentEvent): string { return (event.data as { text: string }).text; }
 
-/** 正文里还原的路径沿用 Agent 写的分隔符(Markdown 会把 `\.git` 这类反斜杠当转义)；结构化路径字段仍用本机写法。 */
 function written(local: string, virtual = '/'): string { return virtual.startsWith('C:') ? local : local.replace(/\\/g, '/'); }
 
 function remoteFileUrl(value: string): string {
@@ -283,10 +273,6 @@ describe('remote file references on the task computer', () => {
     if (boundary === 'done') expect(output.at(-1)?.type).toBe('done');
   });
 
-  // X 的 @askmycindy 回帖，unit：投影 + 出站收集都走生产入口，用户看到的是视频附件而不是「附件未能发送」。
-  // 修复前 localFileUrl 只认 ?path= 形态，`xdt-file:///影子路径` 原样落库，收集器按目录外跳过。
-  // 相邻用例只覆盖 file:// 与 ?path=；模型按渠道说明写的正是无 host 形态。Windows 与带裸空格的 Mac
-  // 影子目录各是一条独立分支：前者要去掉盘符前的斜杠，后者不能被 URL 分词在空格处截断。
   describe.each([['完整回复', true], ['逐字流式', false]])('%s', (_delivery, final) => it.each([
     ['Windows 影子路径', 'C:\\Agent\\workspace', 'intro.mp4', (target: string) => target.replace(/\\/g, '/')],
     ['编码后的路径', '/Users/a/Application Support/workspace', 'intro (1).mp4', (target: string) => encodeURI(target).replace('(', '%28').replace(')', '%29')],
@@ -315,7 +301,6 @@ describe('remote file references on the task computer', () => {
     }]);
   }));
 
-  // 同一缺陷的图片写法：模型把示例里的 xdt-file 换成 xdt-image 时，渠道导入靠 localTaskImagePath 读本机文件。
   it('restores a hostless xdt-image reference for the channel image importer', async () => {
     const { real, controller } = setup('C:\\Agent\\workspace');
     fs.writeFileSync(path.join(real, 'a.png'), 'image bytes');
@@ -323,16 +308,10 @@ describe('remote file references on the task computer', () => {
       { type: 'text', source: 'codex', data: { text: '![图](xdt-image:///C:/Agent/workspace/a.png)', isFinal: true } },
     ]);
     const imagePath = localTaskImagePath(/\((.+)\)/.exec(text(output[0]))![1]);
-    // 本机文件路径按宿主语义比较：从 URI 解码出的 Windows 路径可以保留正斜杠。
     expect(imagePath && path.normalize(imagePath)).toBe(path.join(real, 'a.png'));
     expect(fs.readFileSync(imagePath!, 'utf8')).toBe('image bytes');
   });
 
-  // 远程供应商(尤其 macOS 宿主)的影子目录含空格(Library/Application Support/...)，模型输出
-  // 未编码空格的 `[文件名](file:///...)`、`<file:///...>` 或裸 `file:///...` 时，旧逻辑在空格处
-  // 截断 URL 导致影子路径原样露出且 Markdown 链接失效。插件引擎(Antigravity)还会把绝对路径直接接在
-  // `file:///` 后，写成 `file:////Users/...`，旧逻辑把多出的斜杠当成路径的一部分而漏掉还原。
-  // tier：unit(内存与临时目录)。
   describe.each([['完整回复', true], ['逐字流式', false]])('file:// links with bare spaces (%s)', (_delivery, final) => it.each([
     ['macOS 影子目录', '/Users/agent/Library/Application Support/Cindy/remote-agent/workspaces/run-1/fs/workspace'],
     ['Windows 影子目录', 'C:\\Users\\Agent Name\\Cindy\\workspaces\\run-1\\fs\\workspace'],
@@ -603,13 +582,11 @@ describe('remote file references on the task computer', () => {
     const streamed = output.filter((event) => event.type === 'text' && !(event.data as { isFinal?: boolean }).isFinal).map(text).join('');
     const final = output.find((event) => event.type === 'text' && (event.data as { isFinal?: boolean }).isFinal)!;
     expect(text(final)).toBe('报告在 \x60' + written(local) + '\x60 [打开](<' + pathToFileURL(local).href + '>)');
-    // Claude 的非 isFullText 终态仅在正文仍是其前缀时才会补齐持久消息。
     expect(text(final).startsWith(streamed)).toBe(true);
     expect(streamed).not.toContain('/Users/ag');
   });
 });
 
-// #6412: source-local image paths and Base64 are not workspace path projections.
 it('preserves native image bytes and marks source-local paths across the controller boundary', async () => {
   const { controller } = setup('/linux/agent');
   const input: AgentEvent = { type: 'image', source: 'codex', data: {
@@ -619,15 +596,6 @@ it('preserves native image bytes and marks source-local paths across the control
   expect(output.data).toEqual({ ...(input.data as object), pathOrigin: 'remote-agent' });
 });
 
-/**
- * 远程文件变更事件含约 10 万字符单行 Base64（ASCII JSON 编码后几乎不含 `/`）时，旧 `URL_TEXT` 正则
- * `[a-z][a-z0-9+.-]*://` 会在每个字母位置重复扫描整段，同步阻塞主进程数秒；`splitMarkdownLinkTarget`
- * 的尾部空白与括号标题正则在长水平空白上亦有同类二次方回溯。
- * - 生产入口：createRemoteAgentHandle().onEvent -> RemoteEventProjection.project -> localValue -> localText
- * - 现有覆盖缺口：相邻用例均为短文本，未覆盖长 Base64 diff（含/不含 URL）、长空白 Markdown 链接与 scheme 边界
- * - 最小失败输入：约 100k 单行 ASCII JSON Base64 的 Codex file_change diff，以及 80k 空格的 file:// Markdown 链接
- * - tier：unit（内存与临时目录，无真实等待）
- */
 describe('linear-time URL scanning in remote event projection', () => {
   const longBase64 = Buffer.from(
     JSON.stringify({ items: Array.from({ length: 1600 }, (_, index) => ({ id: index, status: 'ok', text: 'receipt-' + index })) }),
@@ -720,16 +688,6 @@ describe('linear-time URL scanning in remote event projection', () => {
   });
 });
 
-/**
- * 回归：流式投影 `pendingPathIndex` 与大 JSON 载荷的线性复杂度保护。
- * - 生产入口与可观察结果：经 `RemoteEventProjection.project`（流式 `text` 分片）与 `localText`
- *   投影大流式文本、重复未闭合/已结束文件 URL 与 Markdown 链接及大 JSON，验证线性耗时且还原语义不变。
- * - 现有覆盖缺口：上方 `linear-time URL scanning` 仅测 `isFinal: true` / `tool_use` 路径，未覆盖
- *   流式 `pendingPathIndex`（重复未闭合 scheme、上千条重复已结束 `file://` 与 Markdown 链接、跨 delta 链接）
- *   及 `mapJsonPathText` 大 JSON 载荷和大小写/非文件回退 scheme 边界。
- * - 最小失败输入：15,000 次重复未闭合 `https://`、数千条重复已结束 `file://` / Markdown 链接流式文本。
- * - tier：unit（纯内存与临时目录，无真实等待）。
- */
 describe('linear streaming path projection and large JSON payloads', () => {
   it('projects large streamed chunks, repeated unended prefixes and large JSON linearly', () => {
     const virtual = '/Users/agent/workspace';
@@ -804,7 +762,6 @@ describe('linear streaming path projection and large JSON payloads', () => {
     expect(bareOut).toBe(repeatedEndedBare);
     expect(delimitedOut).toBe(`${localUrlA} `.repeat(500));
     expect(markdownOut).toBe(repeatedEndedMarkdown);
-    // 线性处理 8,500 条已结束链接在本机仅需约百毫秒；留足共享 Windows CI 抖动余量。
     expect(elapsed).toBeLessThan(4000);
   });
 

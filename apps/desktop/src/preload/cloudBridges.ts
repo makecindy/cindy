@@ -5,13 +5,8 @@ import type { CloudSettingsRendererApi } from '../shared/cloudSettingsClient';
 import type { HostSettingsRendererApi } from '../shared/hostSettings';
 import { readCloudWindowRole } from '../shared/cloudWindow';
 
-/** What the main window may do with the cloud login window: open it and hear it finish. */
 export type CloudLoginWindowOpener = Pick<CloudLoginWindowApi, 'open' | 'onCompleted'>;
 
-/**
- * The cloud bridges for the main window, which Main marks with a launch argument. Every other
- * window that loads this preload gets none of them, and no window asks Main synchronously.
- */
 export function cloudWindowBridges(argv: readonly string[]): {
   cloudLoginWindow?: CloudLoginWindowOpener;
   cloudSettings?: CloudSettingsRendererApi;

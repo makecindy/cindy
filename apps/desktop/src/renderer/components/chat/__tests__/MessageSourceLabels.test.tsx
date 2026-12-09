@@ -76,7 +76,6 @@ describe('MessageSourceLabels device label', () => {
   });
 
   it('is hidden when this desktop controlled a remote host and sent the message', () => {
-    // 本机是控制端：被控电脑盖的是本机 device-link id，列表里 isSelf 那一行。
     mocks.authDeviceId = null;
     mocks.devices = [{ deviceId: 'controller-mac', name: 'My Mac', isSelf: true }];
     const { container } = render(
@@ -122,7 +121,6 @@ describe('MessageSourceLabels device label', () => {
 });
 
 describe('MessageSourceLabels plugin and row', () => {
-  // #7631: local app source IDs must not open an unrelated plugin page.
   it('identifies a local application and shows its app ID without plugin navigation', () => {
     render(<MessageSourceLabels sourcePlugin={{ pluginId: 'local-app:com.taptap.pc', name: 'TapTap' }} />);
     const label = screen.getByText('localAgent.messageSource:TapTap');
@@ -161,7 +159,6 @@ describe('MessageSourceLabels plugin and row', () => {
     expect(screen.getByRole('button').textContent).toBe('chat.userMessage.pluginSent');
   });
 
-  // A received plugin message belongs to the source computer, even in a local task.
   it('shows a remote plugin source without opening an unrelated local installation', () => {
     render(<MessageSourceLabels sourcePlugin={{ pluginId: 'other-device::dashboard', name: 'Dashboard' }} />);
     expect(screen.queryByRole('button')).toBeNull();
@@ -176,7 +173,6 @@ describe('MessageSourceLabels plugin and row', () => {
         sourceDevice={phone}
       />,
     );
-    // 插件优先(与 messageSourceSenderFromMeta 同序):插件在某任务里派发时同时带来源任务 origin。
     expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual([
       'chat.userMessage.pluginSentNamed:Notes',
       'chat.userMessage.deviceSentMobileNamed:Dash iPhone',

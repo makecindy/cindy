@@ -11,12 +11,6 @@ import * as sessionService from '@/lib/sessionService';
 import type { ConversationSearchSessionSummary } from '../../../../shared/conversationSearch';
 import type { SessionMoveTarget } from './sessionMoveTarget';
 
-/**
- * Surfaces considered "inside" an active conversation search interaction so
- * pointer/focus events inside right-click menus, submenus, tag/export/share/
- * migration/confirm dialogs, or modal scrims do not dismiss the search overlay
- * or rail popover and unmount an open dialog mid-interaction.
- */
 export const CONVERSATION_SEARCH_KEEPALIVE_SELECTOR =
   '[data-conversation-search-surface],[data-radix-popper-content-wrapper],[role="dialog"],[role="alertdialog"],.modal-scrim';
 
@@ -41,11 +35,8 @@ export interface SearchResultTaskMenuProps {
 }
 
 export interface SearchResultTaskMenuActions {
-  /** Concrete task context menu renderer supplied by the sidebar shell. */
   MenuComponent: ComponentType<SearchResultTaskMenuProps>;
-  /** Look up the latest live Session from sidebar/remote stores when available. */
   resolveSession: (summary: ConversationSearchSessionSummary) => Session | null;
-  /** Connection status for remote sessions outside the sidebar mirror window. */
   getRemoteConnectionStatus?: (deviceId: string) => DeviceLinkConnectionStatus | null;
   onAction: (
     sessionId: string,
@@ -66,21 +57,11 @@ export interface SearchResultTaskMenuActions {
   projectOptions?: readonly FolderPickerOption[];
 }
 
-/**
- * Companion canonical chats and archived companion histories are teammate chats
- * rather than user-managed tasks (they use BotSessionContentHeader rather than
- * SessionTaskMenu). Every other search result opens the standard task menu.
- */
 export function canOpenSearchResultTaskMenu(summary: ConversationSearchSessionSummary): boolean {
   const role = summary.companion?.role;
   return role !== 'canonical' && role !== 'history';
 }
 
-/**
- * Fallback Session projection when a search hit falls outside the sidebar's
- * bounded in-memory session cache (e.g. >1000 archived local tasks or an older
- * remote task outside the mirror window).
- */
 export function buildFallbackSessionFromSearchSummary(
   summary: ConversationSearchSessionSummary,
   remoteConnectionStatus?: DeviceLinkConnectionStatus | null,
@@ -105,8 +86,6 @@ export function buildFallbackSessionFromSearchSummary(
     pinnedAt: null,
     userSendAt: summary.userSendAt,
     status: summary.status,
-    // Runtime Session rows preserve 'acp' for plugin-engine tasks while
-    // ccAgent.types.ts keeps AgentKind narrowed to built-in engines.
     agentKind: summary.agentKind as Session['agentKind'],
     source: summary.source,
     orcaRole: summary.orcaRole,
@@ -126,15 +105,6 @@ export function buildFallbackSessionFromSearchSummary(
   };
 }
 
-/**
- * On-demand authoritative session fetch for search hits absent from live stores
- * so pinnedAt, notificationsMuted, remoteHostId, runtimePluginsSelected, etc.
- * match the sidebar task menu even for out-of-window tasks.
- *
- * Until authoritative data arrives, `hydrationStatus` stays `'loading'` (or
- * `'failed'` on error/missing row) so callers can gate mutations that depend on
- * fields absent from the search summary and offer an explicit retry.
- */
 export function useHydratedSearchSession({
   summary,
   liveSession,

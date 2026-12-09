@@ -1,8 +1,3 @@
-/**
- * makerTransport orca 路由单测:远程会话开协同时,团队读 / 管理 + worker-changed 订阅按
- * ctx session 来源正确路由 —— 远程走 deviceLink.invoke(对齐 preload channel/args),本机走
- * window.electronAPI.localDb.orcaWorkflows。这是手机版(纯控制端)复用的同一套契约的回归保护。
- */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '@/lib/ccAgent.types';
 
@@ -72,6 +67,8 @@ describe('orcaWorkflowsFor 路由', () => {
     await orca.endTeam('lead');
     await orca.getCollaborationSettings();
     await orca.listExecutionDevices();
+    await orca.projectContext('lead');
+    await orca.projectContext('lead', '/other');
 
     expect(invoke).toHaveBeenCalledWith('dev-1', 'local-db:orca-workflows:list-workers-by-lead', ['lead']);
     expect(invoke).toHaveBeenCalledWith('dev-1', 'local-db:orca-workflows:get-by-lead', ['lead']);
@@ -84,8 +81,8 @@ describe('orcaWorkflowsFor 路由', () => {
     expect(invoke).toHaveBeenCalledWith('dev-1', 'maker:team:end', ['lead']);
     expect(invoke).toHaveBeenCalledWith('dev-1', 'maker:collaboration-settings:get', []);
     expect(invoke).toHaveBeenCalledWith('dev-1', 'maker:orca:execution-devices', []);
-    // 注:setCollaborationSetting / create / addWorker / updateWorkerStatus 刻意不在远程可路由集
-    // (channel 不在 allowlist、无远程调用方);本机走 window.electronAPI.localDb.orcaWorkflows。
+    expect(invoke).toHaveBeenCalledWith('dev-1', 'maker:worker:project-context', ['lead']);
+    expect(invoke).toHaveBeenCalledWith('dev-1', 'maker:worker:project-context', ['lead', '/other']);
   });
 
   it('getByWorkerSession 按 worker session 的 deviceId 路由', async () => {
@@ -102,7 +99,7 @@ describe('orcaWorkflowsFor 路由', () => {
     const { orcaSpies, invoke } = stubElectron();
     const { orcaWorkflowsFor } = await import('@/lib/makerTransport');
 
-    const orca = orcaWorkflowsFor('local-lead'); // 未注册进 remoteProjectsStore → 本机
+    const orca = orcaWorkflowsFor('local-lead');
     await orca.listWorkersByLead('local-lead');
     await orca.createWorker({ leadSessionId: 'local-lead' });
 
@@ -123,14 +120,11 @@ describe('subscribeOrcaWorkerChanged 分流', () => {
     expect(onRemotePush).not.toHaveBeenCalled();
 
     const handler = orcaSpies.onOrcaWorkerChanged.mock.calls[0][0];
-    handler({ leadSessionId: 'local-lead' }); // match → cb
-    handler({ leadSessionId: 'other' }); // no
+    handler({ leadSessionId: 'local-lead' });
+    handler({ leadSessionId: 'other' });
     expect(cb).toHaveBeenCalledTimes(1);
   });
 
-  // Production subscription: a route attach/detach is a session patch, not a
-  // worker-state event. Filter by the actual worker and originating device so
-  // unrelated session updates cannot fan out a list refresh. Unit tier.
   it.each(['local', 'remote'] as const)('refreshes only relevant %s worker runtime patches', async origin => {
     const { onPatched, onRemotePush } = stubElectron();
     const { subscribeOrcaWorkerChanged } = await import('@/lib/makerTransport');
@@ -168,9 +162,9 @@ describe('subscribeOrcaWorkerChanged 分流', () => {
     expect(orcaSpies.onOrcaWorkerChanged).not.toHaveBeenCalled();
 
     const handler = onRemotePush.mock.calls[0][0];
-    handler({ deviceId: 'dev-1', channel: 'maker:orca:worker-changed', payload: { leadSessionId: 'rlead' } }); // match
-    handler({ deviceId: 'dev-1', channel: 'maker:event', payload: { sessionId: 'rlead' } }); // wrong channel
-    handler({ deviceId: 'dev-1', channel: 'maker:orca:worker-changed', payload: { leadSessionId: 'other' } }); // wrong lead
+    handler({ deviceId: 'dev-1', channel: 'maker:orca:worker-changed', payload: { leadSessionId: 'rlead' } });
+    handler({ deviceId: 'dev-1', channel: 'maker:event', payload: { sessionId: 'rlead' } });
+    handler({ deviceId: 'dev-1', channel: 'maker:orca:worker-changed', payload: { leadSessionId: 'other' } });
     expect(cb).toHaveBeenCalledTimes(1);
   });
 
