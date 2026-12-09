@@ -187,6 +187,9 @@ import { getSessionRowSnapshot } from '../../desktop/src/main/localDb/sessionDis
 import { parseOrcaRemoteLead } from '../../desktop/src/shared/orcaRemoteWorker.js';
 import { StartupQueuedInputResumeRunner } from '../../desktop/src/main/maker-ipc/startupQueuedInputResume.js';
 import { createStartupResumeCore, hostStartupResumePorts } from './agent/startupResumeCore.js';
+import { createStartupResumeDispatcher, startupResumeQueuePorts, type StartupResumeInputQueue } from './agent/startupResumeDispatcher.js';
+import { readCompanionFailoverSnapshot } from '../../desktop/src/main/localDb/companionFailoverSnapshot.js';
+import { isSessionSharedTaskActive } from '../../desktop/src/main/device-link/sharedTaskDispatch.js';
 import { createUsageLimitRecoveryStore, USAGE_LIMIT_WAITS_FILENAME } from '../../desktop/src/main/maker-ipc/usageLimitRecoveryStore.js';
 import { createNetworkRecoveryStore, NETWORK_RECOVERY_WAITS_FILENAME } from '../../desktop/src/main/maker-ipc/networkRecoveryStore.js';
 import { markGoalTurnEndedDurable, markSessionTurnStartedDurable, markSessionTurnEnded, drainSessionActiveTurnWrites, ackSessionTurnEndedDurable,
@@ -1925,16 +1928,6 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         !isAppSessionBoundaryPending() &&
         !authClosed &&
         !inputQueue.isHeldForDesktop();
-      const usageLimitRecoveryStore = createUsageLimitRecoveryStore({
-        filePath: () => ownerScopedUserDataPath(USAGE_LIMIT_WAITS_FILENAME),
-        scopeKey: activeOwnerScopeKey,
-        log: hostLog,
-      });
-      const networkRecoveryStore = createNetworkRecoveryStore({
-        filePath: () => ownerScopedUserDataPath(NETWORK_RECOVERY_WAITS_FILENAME),
-        scopeKey: activeOwnerScopeKey,
-        log: hostLog,
-      });
       const runner = new StartupQueuedInputResumeRunner({
         isCurrent,
         listCandidateSessionIds: listResumableQueuedSessionIds,
@@ -1950,8 +1943,8 @@ async function ensureRuntime(ownerId: string): Promise<void> {
           }
           if (row.orcaRole === 'worker' || !!parseOrcaRemoteLead(row.orcaRemoteLead)) return false;
           return !(await hasPendingStartupQueueError(sessionId)) && isCurrent()
-            && !usageLimitRecoveryStore.blocksStartupQueueResume(sessionId)
-            && !networkRecoveryStore.blocksStartupQueueResume(sessionId);
+            && !startupUsageLimitWaits.blocksStartupQueueResume(sessionId)
+            && !startupNetworkWaits.blocksStartupQueueResume(sessionId);
         },
         resumeSessionQueue: (sessionId) => inputQueue.resumeRestoredQueueForStartup(sessionId),
         setTimer: (fn, delayMs) => {
@@ -2569,10 +2562,58 @@ configureBotModelSelectionCoordinator(createBotModelSelectionCoordinator({
 }));
 
 let startupQueuedResumeRunner: StartupQueuedInputResumeRunner | null = null;
+const startupUsageLimitWaits = createUsageLimitRecoveryStore({
+  filePath: () => ownerScopedUserDataPath(USAGE_LIMIT_WAITS_FILENAME),
+  scopeKey: activeOwnerScopeKey,
+  log: hostLog,
+});
+const startupNetworkWaits = createNetworkRecoveryStore({
+  filePath: () => ownerScopedUserDataPath(NETWORK_RECOVERY_WAITS_FILENAME),
+  scopeKey: activeOwnerScopeKey,
+  log: hostLog,
+});
+const hostCompanionShadow = (): ((botId: string) => boolean) | null => companionAssembly?.runtime()?.shadowCheck() ?? null;
+const startupConnectivityProbeUrl = (): string | null => {
+  let endpoints: ReturnType<typeof readAuthEndpoints>;
+  try {
+    endpoints = readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global');
+  } catch {
+    return null;
+  }
+  for (const base of [endpoints.authApiBaseUrl, endpoints.cdnBaseUrl]) {
+    try {
+      if (base) return new URL(base).origin;
+    } catch {}
+  }
+  return null;
+};
+let startupResumeDeclared = false;
 const startupResume = createStartupResumeCore(hostStartupResumePorts({
-  dispatcher: null, profileDir, isHeld: () => inputQueue.isHeldForDesktop(), holdGeneration: () => inputQueue.profileHoldGeneration(),
+  dispatcher: createStartupResumeDispatcher({
+    ...startupResumeQueuePorts(inputQueue as unknown as StartupResumeInputQueue),
+    readRow: getSessionRowSnapshot,
+    networkWaits: () => startupNetworkWaits,
+    usageLimitWaits: () => startupUsageLimitWaits,
+    isSharedTaskActive: isSessionSharedTaskActive,
+    goalOwnsProbe: async () => false,
+    companionShadow: hostCompanionShadow,
+    readCompanion: readCompanionFailoverSnapshot,
+    readQueue: async id => (await loadAgentInputQueueSnapshotState(id, { repair: false })).items,
+    scope: activeOwnerScopeKey,
+    isBoundaryPending: isAppSessionBoundaryPending,
+    probeUrl: startupConnectivityProbeUrl,
+    fetch: (url, init) => fetch(url, init),
+    log: (message, fields) => hostLog.info(message, fields),
+  }),
+  profileDir, isHeld: () => inputQueue.isHeldForDesktop(), holdGeneration: () => inputQueue.profileHoldGeneration(),
+  isDeclared: () => startupResumeDeclared, companionShadow: hostCompanionShadow,
   publish: event => eventHub.publish(event), log: hostLog,
 }));
+const declareStartupResume = (): void => {
+  if (startupResumeDeclared) return;
+  startupResumeDeclared = true;
+  if (startupQueuedResumeRunner) startupResume.start();
+};
 
 const ownerBoundary = createOwnerBoundaryStop({ beginStop: () => {
   windowTerminalAssembly.windowTerminal.service.disposeScoped();
@@ -4321,7 +4362,7 @@ const loginFlow = createHostLoginFlow({
 });
 
 const service = createHostService(serverDeps);
-const server = createHostServer({ ...serverDeps, service, platformClient: () => platformClient,
+const server = createHostServer({ ...serverDeps, service, platformClient: () => platformClient, declareStartupResume,
   telegramControl: (body: Record<string, unknown>, scope: ImControlScope) => {
     if (!telegram) throwIpcError('PRECONDITION_FAILED', 'Telegram is unavailable');
     return telegram.control(body, scope);

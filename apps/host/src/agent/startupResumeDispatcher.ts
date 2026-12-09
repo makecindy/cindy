@@ -45,9 +45,33 @@ export interface StartupResumeDispatcherPorts {
     enqueue: (item: AgentInputQueuedMessage) => Promise<void>,
   ): Promise<StartupScheduledResume | null>;
   enqueue(sessionId: string, item: AgentInputQueuedMessage, isCurrent: () => boolean): Promise<boolean>;
+  releaseRestored(sessionId: string): Promise<boolean>;
   probeUrl(): string | null;
   fetch(url: string, init: { method: 'HEAD'; signal: AbortSignal; cache: 'no-store' }): Promise<{ status: number }>;
   log(message: string, fields?: Record<string, unknown>): void;
+}
+
+export interface StartupResumeInputQueue {
+  orcaCoordinator(): StartupResumeCoordinator | null;
+  ensureQueueRestored(sessionId: string): Promise<unknown>;
+  isTurnRunning(sessionId: string): boolean;
+  resumeStartupScheduledContinuation: StartupResumeDispatcherPorts['resumeScheduled'];
+  enqueueStartupContinuation: StartupResumeDispatcherPorts['enqueue'];
+  resumeRestoredQueueForStartup(sessionId: string): boolean;
+}
+
+export type StartupResumeQueuePorts = Pick<StartupResumeDispatcherPorts,
+  'coordinator' | 'ensureQueueRestored' | 'isTurnRunning' | 'resumeScheduled' | 'enqueue' | 'releaseRestored'>;
+
+export function startupResumeQueuePorts(queue: StartupResumeInputQueue): StartupResumeQueuePorts {
+  return {
+    coordinator: () => queue.orcaCoordinator(),
+    ensureQueueRestored: async (sessionId) => { await queue.ensureQueueRestored(sessionId); },
+    isTurnRunning: sessionId => queue.isTurnRunning(sessionId),
+    resumeScheduled: (sessionId, item, isCurrent, enqueue) => queue.resumeStartupScheduledContinuation(sessionId, item, isCurrent, enqueue),
+    enqueue: (sessionId, item, isCurrent) => queue.enqueueStartupContinuation(sessionId, item, isCurrent),
+    releaseRestored: async sessionId => queue.resumeRestoredQueueForStartup(sessionId),
+  };
 }
 
 export function createStartupResumeDispatcher(ports: StartupResumeDispatcherPorts): StartupResumeDispatcher {
@@ -118,7 +142,7 @@ export function createStartupResumeDispatcher(ports: StartupResumeDispatcherPort
       }
     },
 
-    async resume(sessionId, itemId, isCurrentBatch) {
+    async resume(sessionId, itemId, isCurrentBatch, onAbandoned) {
       const coordinator = ports.coordinator();
       if (!coordinator) return 'rejected';
       const scope = ports.scope();
@@ -142,12 +166,13 @@ export function createStartupResumeDispatcher(ports: StartupResumeDispatcherPort
       if (!isCurrent()) return settle(false, isCurrentBatch);
       const scheduled = await ports.resumeScheduled(sessionId, item, isCurrent, enqueue);
       if (scheduled) {
-        void scheduled.completion.catch(error =>
+        void scheduled.completion.catch((error) => {
           ports.log('startup auto-resume scheduled continuation failed', {
             sessionId,
             error: error instanceof Error ? error.message : String(error),
-          }),
-        );
+          });
+          onAbandoned?.();
+        });
         return 'accepted';
       }
       if (!isCurrent()) return settle(false, isCurrentBatch);
@@ -156,6 +181,10 @@ export function createStartupResumeDispatcher(ports: StartupResumeDispatcherPort
 
     async park() {
       return 'rejected';
+    },
+
+    releaseRestored(sessionId) {
+      return ports.releaseRestored(sessionId);
     },
   };
 }

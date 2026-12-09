@@ -9,12 +9,13 @@ import { createDbClientForHandle } from '../../../desktop/src/main/localDb/clien
 import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { listInterruptedResumeCandidateRows } from '../../../desktop/src/main/localDb/interruptedResumeCandidates.js';
-import { messages, sessions } from '../../../desktop/src/main/localDb/schema.js';
+import { botProfiles, botSessionLinks, messages, sessionGoals, sessions } from '../../../desktop/src/main/localDb/schema.js';
+import { HOST_IPC_DEFAULT_TIMEOUT_MS } from '@cindy/maker-shared/host-ipc-registry';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import {
-  createStartupResumeCore, hostStartupResumePorts,
+  createStartupResumeCore, hostStartupResumePorts, listHostInterruptedCandidates, STARTUP_RESUME_SUMMARY_WAIT_MS,
   type StartupResumeDispatcher, type StartupResumeOutcome, type StartupResumeReceipt,
 } from './startupResumeCore.js';
 
@@ -89,13 +90,20 @@ function manualTimers() {
     clearTimer: (handle: unknown) => { due.delete(handle as { fn: () => void; delayMs: number }); },
     flushStagger() {
       for (const handle of [...due]) {
-        if (handle.delayMs >= 60_000) continue;
+        if (handle.delayMs >= 60_000 || handle.delayMs === STARTUP_RESUME_SUMMARY_WAIT_MS) continue;
         due.delete(handle);
         handle.fn();
       }
     },
     pending(delayMs: number) {
       return [...due].filter(handle => handle.delayMs === delayMs).length;
+    },
+    flushSummaryBudget() {
+      for (const handle of [...due]) {
+        if (handle.delayMs !== STARTUP_RESUME_SUMMARY_WAIT_MS) continue;
+        due.delete(handle);
+        handle.fn();
+      }
     },
     flushDecisionTimeout() {
       for (const handle of [...due]) {
@@ -115,10 +123,12 @@ function manualTimers() {
 }
 
 function testDispatcher(store: Map<string, StartupResumeReceipt>) {
-  const calls = { receipt: 0, probe: 0, resume: [] as string[], park: [] as string[], models: 0 };
+  const calls = { receipt: 0, probe: 0, resume: [] as string[], park: [] as string[], models: 0, released: [] as string[] };
   const control = {
     online: true,
     unreadable: new Set<string>(),
+    released: true,
+    abandons: new Map<string, () => void>(),
     ineligible: new Set<string>(),
     onReceipt: (_sessionId: string) => {},
     receiptGates: new Map<string, { reached: PromiseWithResolvers<void>; release: Promise<void> }>(),
@@ -156,8 +166,9 @@ function testDispatcher(store: Map<string, StartupResumeReceipt>) {
       await control.probeGate;
       return control.online;
     },
-    async resume(sessionId, itemId, isCurrent) {
+    async resume(sessionId, itemId, isCurrent, onAbandoned) {
       calls.resume.push(`${sessionId}:${itemId}`);
+      if (onAbandoned) control.abandons.set(sessionId, onAbandoned);
       const gate = control.resumeGate;
       if (gate) {
         control.resumeGate = null;
@@ -170,13 +181,17 @@ function testDispatcher(store: Map<string, StartupResumeReceipt>) {
       calls.park.push(`${sessionId}:${itemId}`);
       return settle(sessionId, itemId, 'waiting', isCurrent);
     },
+    async releaseRestored(sessionId) {
+      calls.released.push(sessionId);
+      return control.released;
+    },
   };
   return { dispatcher, calls, control };
 }
 
 function harness(root: string, store: Map<string, StartupResumeReceipt>) {
   const state = {
-    scope: 'owner-a:1', held: false, holdGeneration: 0,
+    scope: 'owner-a:1', held: false, holdGeneration: 0, declared: true,
     heldSeen: Promise.withResolvers<void>(),
     interruptionGates: new Map<string, { reached: PromiseWithResolvers<void>; release: Promise<void> }>(),
     failDispatchTimer: false,
@@ -184,6 +199,7 @@ function harness(root: string, store: Map<string, StartupResumeReceipt>) {
   };
   const timers = manualTimers();
   const patches: Array<{ sessionId: string; patch: Record<string, unknown> }> = [];
+  const logs: Array<{ message: string; fields?: Record<string, unknown> }> = [];
   const { dispatcher, calls, control } = testDispatcher(store);
   const create = () => {
     const ports = hostStartupResumePorts({
@@ -194,11 +210,13 @@ function harness(root: string, store: Map<string, StartupResumeReceipt>) {
         return state.held;
       },
       holdGeneration: () => state.holdGeneration,
+      isDeclared: () => state.declared,
+      companionShadow: () => null,
       publish: (event) => {
         if (state.publishFaults.has(event.sessionId)) throw new Error('session patch publish failed');
         patches.push(event);
       },
-      log: quiet,
+      log: { info: (message, fields) => { logs.push({ message, fields }); } },
     });
     return createStartupResumeCore({
       ...ports,
@@ -221,7 +239,7 @@ function harness(root: string, store: Map<string, StartupResumeReceipt>) {
       clearTimer: timers.clearTimer,
     });
   };
-  return { state, timers, patches, calls, control, create };
+  return { state, timers, patches, logs, calls, control, create };
 }
 
 test('production assembly leaves candidates and the summary as on main and dispatches nothing', async (t) => {
@@ -231,7 +249,8 @@ test('production assembly leaves candidates and the summary as on main and dispa
   seed(client, 'plain-task', 2_000);
   const published: unknown[] = [];
   const core = createStartupResumeCore(hostStartupResumePorts({
-    dispatcher: null, profileDir: root, isHeld: () => false, holdGeneration: () => 0, publish: event => published.push(event), log: quiet,
+    dispatcher: null, profileDir: root, isHeld: () => false, holdGeneration: () => 0, isDeclared: () => true, companionShadow: () => null,
+    publish: event => published.push(event), log: quiet,
   }));
   core.start();
   core.resumeAfterHold();
@@ -258,7 +277,7 @@ test('with the resume switch off a test dispatcher is never consulted', async (t
   h.timers.flushStagger();
   await core.settled();
 
-  assert.deepEqual(h.calls, { receipt: 0, probe: 0, resume: [], park: [], models: 0 });
+  assert.deepEqual(h.calls, { receipt: 0, probe: 0, resume: [], park: [], models: 0, released: [] });
   assert.deepEqual(h.patches, []);
 });
 
@@ -411,17 +430,17 @@ test('a database replaced under the same owner scope retires the batch until a n
 
   await open('owner-a');
   assert.equal(core.receiptId('swapped-task'), null);
-  assert.deepEqual(await core.summary(), { mode: 'none', count: 0 });
   assert.deepEqual(await core.candidates(), await mainCandidates());
+  const waiting = core.summary();
   core.resumeAfterHold();
-  assert.deepEqual(await core.summary(), { mode: 'resumed', count: 1 });
+  assert.deepEqual(await waiting, { mode: 'resumed', count: 1 });
   assert.equal(core.receiptId('swapped-task'), itemId);
   assert.equal(core.isAutoContinuePending('swapped-task', 1_000), true);
   assert.deepEqual(await core.candidates(), []);
   assert.equal(h.calls.models, 1);
 });
 
-test('an unreadable receipt keeps the task hidden and undispatched until a later start reads it', async (t) => {
+test('an unreadable receipt is counted, marked and hidden, and a recheck that still fails keeps it hidden without dispatching', async (t) => {
   const { root, open } = await fixture(t);
   seed(await open('owner-a'), 'unreadable-task', 1_000);
   const store = new Map<string, StartupResumeReceipt>([['unreadable-task', { kind: 'queued', id: 'queued-1' }]]);
@@ -430,12 +449,19 @@ test('an unreadable receipt keeps the task hidden and undispatched until a later
   const core = h.create();
   core.start();
 
-  assert.deepEqual(await core.summary(), { mode: 'none', count: 0 });
+  assert.deepEqual(await core.summary(), { mode: 'resumed', count: 1 });
   h.timers.flushStagger();
   await core.settled();
   assert.deepEqual(await core.candidates(), []);
+  assert.equal(core.isAutoContinuePending('unreadable-task', 1_000), true);
   assert.equal(core.receiptId('unreadable-task'), null);
+  h.timers.flushDispatchTimeouts();
+  await drain();
+  assert.deepEqual(await core.candidates(), []);
+  assert.ok(h.logs.some(entry => entry.message === 'startup resume receipt still unknown'
+    && entry.fields?.sessionId === 'unreadable-task' && entry.fields?.failures === 2));
   assert.deepEqual(h.calls.resume, []);
+  assert.deepEqual(h.calls.released, []);
   core.cancel();
   h.control.unreadable.clear();
   await open('owner-a');
@@ -447,7 +473,197 @@ test('an unreadable receipt keeps the task hidden and undispatched until a later
   assert.equal(restarted.isAutoContinuePending('unreadable-task', 1_000), true);
   assert.deepEqual(await restarted.candidates(), []);
   assert.deepEqual(h.calls.resume, []);
+  assert.deepEqual(h.calls.released, ['unreadable-task']);
   assert.equal(h.calls.models, 0);
+});
+
+test('a recheck that finds no continuation returns the task to the manual list, and one that finds it covers and releases it', async (t) => {
+  const { root, open } = await fixture(t);
+  const client = await open('owner-a');
+  seed(client, 'empty-task', 1_000);
+  seed(client, 'queued-task', 2_000);
+  const store = new Map<string, StartupResumeReceipt>([['queued-task', { kind: 'queued', id: 'queued-2' }]]);
+  const h = harness(root, store);
+  h.control.unreadable.add('empty-task');
+  h.control.unreadable.add('queued-task');
+  const core = h.create();
+  core.start();
+  assert.deepEqual(await core.summary(), { mode: 'resumed', count: 2 });
+  h.timers.flushStagger();
+  await core.settled();
+  assert.deepEqual(await core.candidates(), []);
+
+  h.control.unreadable.clear();
+  h.timers.flushDispatchTimeouts();
+  await drain();
+  assert.deepEqual((await core.candidates()).map(row => row.sessionId), ['empty-task']);
+  assert.equal(core.receiptId('queued-task'), 'queued-2');
+  assert.deepEqual(h.calls.released, ['queued-task']);
+  assert.deepEqual(h.calls.resume, []);
+  assert.deepEqual(h.calls.park, []);
+});
+
+test('a queued receipt on restart releases the paused continuation, and a refused release still covers it', async (t) => {
+  const { root, open } = await fixture(t);
+  const client = await open('owner-a');
+  seed(client, 'released-task', 1_000);
+  seed(client, 'stale-input-task', 2_000);
+  const store = new Map<string, StartupResumeReceipt>([
+    ['released-task', { kind: 'queued', id: 'queued-1' }],
+    ['stale-input-task', { kind: 'queued', id: 'queued-2' }],
+  ]);
+  const h = harness(root, store);
+  const releases: Record<string, boolean> = { 'released-task': true, 'stale-input-task': false };
+  const core = h.create();
+  h.control.onReceipt = sessionId => { h.control.released = releases[sessionId]!; };
+  core.start();
+
+  assert.deepEqual(await core.summary(), { mode: 'resumed', count: 2 });
+  h.timers.flushStagger();
+  await core.settled();
+  assert.deepEqual(h.calls.released, ['released-task', 'stale-input-task']);
+  assert.equal(core.receiptId('stale-input-task'), 'queued-2');
+  assert.deepEqual(await core.candidates(), []);
+  assert.deepEqual(h.calls.resume, []);
+});
+
+test('a declared Host answers the summary from the batch once it starts, within the budget and never as disabled', async (t) => {
+  const { root, open } = await fixture(t);
+  seed(await open('owner-a'), 'task', 1_000);
+  const h = harness(root, new Map());
+  const core = h.create();
+  const early = core.summary();
+  await drain();
+  assert.equal(h.timers.pending(STARTUP_RESUME_SUMMARY_WAIT_MS), 1);
+  assert.ok(STARTUP_RESUME_SUMMARY_WAIT_MS < HOST_IPC_DEFAULT_TIMEOUT_MS);
+  core.start();
+  assert.deepEqual(await early, { mode: 'resumed', count: 1 });
+
+  const late = harness(root, new Map());
+  const idle = late.create();
+  const waiting = idle.summary();
+  await drain();
+  late.timers.flushSummaryBudget();
+  assert.deepEqual(await waiting, { mode: 'none', count: 0 });
+  idle.start();
+  assert.deepEqual(await idle.summary(), { mode: 'resumed', count: 1 });
+});
+
+test('any disabled answer latches the owner scope against a later batch', async (t) => {
+  const { root, open } = await fixture(t);
+  seed(await open('owner-a'), 'task', 1_000);
+  const undeclared = harness(root, new Map());
+  undeclared.state.declared = false;
+  const first = undeclared.create();
+  assert.deepEqual(await first.summary(), { mode: 'disabled', count: 0 });
+  undeclared.state.declared = true;
+  first.start();
+  await first.settled();
+  assert.deepEqual(await first.summary(), { mode: 'disabled', count: 0 });
+  assert.equal(undeclared.calls.receipt, 0);
+
+  const settings = path.join(root, 'interrupted-turn-auto-resume-settings.json');
+  fs.writeFileSync(settings, JSON.stringify({ enabled: false }));
+  const switchedOff = harness(root, new Map());
+  const second = switchedOff.create();
+  assert.deepEqual(await second.summary(), { mode: 'disabled', count: 0 });
+  fs.writeFileSync(settings, JSON.stringify({ enabled: true }));
+  second.start();
+  await second.settled();
+  assert.deepEqual(await second.summary(), { mode: 'disabled', count: 0 });
+  assert.equal(switchedOff.calls.receipt, 0);
+  assert.deepEqual(switchedOff.patches, []);
+});
+
+test('turning the switch off mid-batch keeps the batch result for the summary and the manual candidates', async (t) => {
+  const { root, open } = await fixture(t);
+  seed(await open('owner-a'), 'task', 1_000);
+  const h = harness(root, new Map());
+  const core = h.create();
+  core.start();
+  assert.deepEqual(await core.summary(), { mode: 'resumed', count: 1 });
+  h.timers.flushStagger();
+  await core.settled();
+  fs.writeFileSync(path.join(root, 'interrupted-turn-auto-resume-settings.json'), JSON.stringify({ enabled: false }));
+
+  assert.deepEqual(await core.summary(), { mode: 'resumed', count: 1 });
+  assert.deepEqual(await core.candidates(), []);
+  assert.equal(h.calls.resume.length, 1);
+});
+
+test('a continuation the scheduler took but could not queue returns to the manual list without changing the summary', async (t) => {
+  const { root, open } = await fixture(t);
+  const client = await open('owner-a');
+  seed(client, 'abandoned-task', 1_000);
+  seed(client, 'sent-task', 2_000);
+  const h = harness(root, new Map());
+  const core = h.create();
+  core.start();
+  assert.deepEqual(await core.summary(), { mode: 'resumed', count: 2 });
+  h.timers.flushStagger();
+  await core.settled();
+  assert.deepEqual(await core.candidates(), []);
+  assert.equal(core.isAutoContinuePending('abandoned-task', 1_000), true);
+
+  h.control.abandons.get('abandoned-task')!();
+  assert.deepEqual((await core.candidates()).map(row => row.sessionId), ['abandoned-task']);
+  assert.equal(core.receiptId('abandoned-task'), null);
+  await patchArrives(h.patches, 'abandoned-task', { interruptedTurnStartedAt: 1_000, autoContinuePending: false });
+  assert.equal(core.isAutoContinuePending('sent-task', 2_000), true);
+  assert.deepEqual(await core.summary(), { mode: 'resumed', count: 2 });
+
+  core.cancel();
+  h.control.abandons.get('sent-task')!();
+  assert.deepEqual(h.patches.map(event => event.sessionId), ['abandoned-task']);
+});
+
+test('an interrupted task with an active goal is continued once as an ordinary task and counted once', async (t) => {
+  const { root, open } = await fixture(t);
+  const client = await open('owner-a');
+  seed(client, 'goal-task', 1_000);
+  client.drizzle.insert(sessionGoals).values({
+    sessionId: 'goal-task', objective: 'finish the report', status: 'active', agentKind: 'claude-code', startedAt: 500, updatedAt: 900,
+  }).run();
+  const store = new Map<string, StartupResumeReceipt>();
+  const h = harness(root, store);
+  const first = h.create();
+  first.start();
+  assert.deepEqual(await first.summary(), { mode: 'resumed', count: 1 });
+  h.timers.flushStagger();
+  await first.settled();
+  assert.deepEqual(await first.candidates(), []);
+  first.cancel();
+
+  await open('owner-a');
+  const restarted = h.create();
+  restarted.start();
+  assert.deepEqual(await restarted.summary(), { mode: 'resumed', count: 1 });
+  assert.deepEqual(await restarted.candidates(), []);
+  assert.deepEqual(h.calls.resume.map(call => call.split(':')[0]), ['goal-task']);
+  assert.equal(h.calls.models, 1);
+});
+
+test('manual candidates keep bot tasks the user can still continue and drop shadowed companion tasks', async (t) => {
+  const { open } = await fixture(t);
+  const client = await open('owner-a');
+  const seedBot = (id: string, role: typeof botSessionLinks.$inferInsert['role'], status: 'active' | 'paused', startedAt: number) => {
+    seed(client, id, startedAt);
+    client.drizzle.update(sessions).set({ source: 'bot' }).where(eq(sessions.id, id)).run();
+    client.drizzle.insert(botProfiles).values({ id: `bot-${id}`, displayName: id, status, createdAt: 1, updatedAt: 1 }).run();
+    client.drizzle.insert(botSessionLinks).values({ id: `link-${id}`, botId: `bot-${id}`, sessionId: id, role, createdAt: 1 }).run();
+  };
+  seed(client, 'desktop-task', 1_000);
+  seedBot('canonical', 'canonical', 'active', 2_000);
+  seedBot('canonical-shadowed', 'canonical', 'active', 3_000);
+  seedBot('delegation-shadowed', 'delegation', 'active', 4_000);
+  seedBot('history', 'history', 'active', 5_000);
+  seedBot('paused', 'canonical', 'paused', 6_000);
+  const shadowed = new Set(['bot-canonical-shadowed', 'bot-delegation-shadowed']);
+  const ids = async (isShadowed: ((botId: string) => boolean) | null) =>
+    (await listHostInterruptedCandidates(isShadowed)).map(row => row.sessionId).sort();
+
+  assert.deepEqual(await ids(botId => shadowed.has(botId)), ['canonical', 'delegation-shadowed', 'desktop-task']);
+  assert.deepEqual(await ids(null), ['canonical', 'canonical-shadowed', 'delegation-shadowed', 'desktop-task']);
 });
 
 test('a restored continuation whose interruption ends before its marker is read leaves no lasting pending marker', async (t) => {

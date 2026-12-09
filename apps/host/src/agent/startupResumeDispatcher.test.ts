@@ -144,6 +144,7 @@ async function fixture(t: TestContext) {
       state.beforeEnqueue();
       return isCurrent() && state.coordinator!.enqueueStartupInterruptedContinuation(id, item);
     },
+    releaseRestored: async id => state.coordinator!.resumeRestoredQueueForStartup(id),
     probeUrl: () => state.probeUrl,
     fetch: async url => {
       state.fetched.push(url);
@@ -350,6 +351,26 @@ test('a scheduled task continuation goes through the scheduler with the same fre
   assert.equal(await f.dispatcher.resume('scheduled', 'item-scheduled', () => true), 'accepted');
   assert.equal(seen!.clientId, 'item-scheduled');
   await eventually(() => continuations(f.sent) === 1, 'the scheduled continuation to be sent');
+});
+
+test('a scheduled continuation the scheduler took but could not queue is reported back as abandoned', async t => {
+  const f = await fixture(t);
+  f.seed('scheduled-refused');
+  f.seed('scheduled-ok');
+  const abandoned: string[] = [];
+  f.state.scheduled = async (item, _isCurrent, enqueue) => {
+    f.state.generationOffset = 1;
+    return { completion: enqueue(item) };
+  };
+  assert.equal(await f.dispatcher.resume('scheduled-refused', 'item-refused', () => true, () => abandoned.push('scheduled-refused')), 'accepted');
+  await eventually(() => abandoned.length === 1, 'the refused scheduled continuation to be reported');
+  f.state.generationOffset = 0;
+  f.state.scheduled = async (item, _isCurrent, enqueue) => ({ completion: enqueue(item) });
+  assert.equal(await f.dispatcher.resume('scheduled-ok', 'item-ok', () => true, () => abandoned.push('scheduled-ok')), 'accepted');
+  await eventually(() => continuations(f.sent) === 1, 'the accepted scheduled continuation to be sent');
+  await quiesce();
+  assert.deepEqual(abandoned, ['scheduled-refused']);
+  assert.equal(f.coordinator.getProjection('scheduled-refused').pendingQueue.length, 0);
 });
 
 test('any continuation already in the saved queue counts as queued, whoever wrote it and however old it is', async t => {
