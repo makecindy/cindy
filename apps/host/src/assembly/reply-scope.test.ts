@@ -43,7 +43,7 @@ test('the registry answers each claimed channel with its own captured scope and 
   }
   assert.deepEqual(HOST_INLINE_REPLY_SCOPES.flatMap(c => c.replyChannels).sort(),
     ['builtin-api-key-has', 'builtin-api-key-remove', 'builtin-api-key-store',
-      'maker:schedule:list-cost-summaries', 'maker:schedule:list-templates', 'maker:schedule:script-capability-status',
+      'maker:schedule:feishu-delivery', 'maker:schedule:list-cost-summaries', 'maker:schedule:list-templates', 'maker:schedule:script-capability-status',
       'skillhub:delete-published', 'skillhub:set-published-visibility']);
 });
 
@@ -177,6 +177,14 @@ test('each Learn channel is claimed only by the Learn family', () => {
   assert.throws(() => createHostReplyScopes(ctx, HOST_FAMILY_ASSEMBLY, [{
     family: 'provider-custom', replyChannels: ['learn:apply'], replyScope: () => () => true,
   }]), /learn:apply has two reply scopes/);
+});
+
+test('every companion profile channel participates in the shared reply scope', () => {
+  const manifest = HOST_FAMILY_ASSEMBLY.find(entry => entry.family === 'companion-profile')!;
+  const channels = HOST_IPC_FAMILIES['companion-profile'].map(entry => entry.channel).sort();
+  assert.deepEqual([...manifest.replyChannels ?? []].sort(), channels);
+  const scopes = createHostReplyScopes(testAssemblyContext());
+  for (const channel of channels) assert.equal(typeof scopes(channel), 'function', channel);
 });
 
 test('a channel claimed twice, outside its family, or a scope and channels not declared together stops startup', () => {

@@ -325,7 +325,7 @@ export type AgentInputSendResult =
 
 export interface AgentInputCoordinatorDeps {
   now?: () => number;
-  sendToSessionHint?: (sessionId: string, receiver: 'live' | 'send') => AgentSendToSessionHint | undefined;
+  sendToSessionHint?: (sessionId: string, receiver: 'live' | 'send') => AgentSendToSessionHint | undefined | Promise<AgentSendToSessionHint | undefined>;
   sessionReadHint?: (sessionId: string, receiver: 'live' | 'send') => AgentSessionReadHint | undefined;
   mayStartQueuedDispatch?: (sessionId: string) => boolean;
   assertQueuedOrcaAuthority?(sessionId: string, item: AgentInputQueuedMessage): Promise<void>;
@@ -2719,9 +2719,14 @@ export class AgentInputCoordinator {
         await this.deps.awaitQueuePersistence(sessionId);
       }
       const referenceContexts = await this.resolveReferenceContexts(item);
+      const deliveryHint = item.toolsDisabled ? undefined : this.deps.sendToSessionHint?.(sessionId, 'live');
+      const sendToSession = deliveryHint instanceof Promise ? await deliveryHint : deliveryHint;
       await assertSteerAuthority();
       const current = this.getState(sessionId);
-      if (!matchesExpectedTurn() || current.queueInteractionLocks.length > 0
+      const deliveryRuntimeCurrent = !(deliveryHint instanceof Promise)
+        || ((steerVendorTurnGeneration === null || this.deps.getTurnGeneration?.(sessionId) === steerVendorTurnGeneration)
+          && (!steerRuntime || this.deps.getTurnSessionIdentity?.(sessionId) === steerRuntime));
+      if (!matchesExpectedTurn() || !deliveryRuntimeCurrent || current.queueInteractionLocks.length > 0
         || current.queueAbortPending || inputBoundarySignal.aborted || steerAbort.signal.aborted
         || !this.isCurrentSteerRequest(current, item.clientId, steerGeneration, steerRequestToken)
         || (opts?.controlInput !== undefined && this.isControlSteerBlocked(
@@ -2797,7 +2802,7 @@ export class AgentInputCoordinator {
         }
       }
       await this.deps.steerToAgent(sessionId, buildMakerUserMessage(item, referenceContexts, {
-        sendToSession: this.deps.sendToSessionHint?.(sessionId, 'live'),
+        sendToSession,
         sessionRead: this.deps.sessionReadHint?.(sessionId, 'live'),
       }), {
         ...(opts?.beforeMutation ? { beforeProviderStart: async () => {
@@ -6066,11 +6071,13 @@ export class AgentInputCoordinator {
       const referenceContextsByItem = new Map<AgentInputQueuedMessage, AgentInputSessionReferenceContext[]>();
       for (const item of items) {
         const referenceContexts = await this.resolveReferenceContexts(item);
+        const deliveryHint = item.toolsDisabled ? undefined : this.deps.sendToSessionHint?.(sessionId, 'send');
+        const sendToSession = deliveryHint instanceof Promise ? await deliveryHint : deliveryHint;
         referenceContextsByItem.set(item, referenceContexts);
         if (!this.isActiveTurnCurrent(sessionId, active)) return;
         item.persistedContent = attachSessionReferenceMetadata(item.persistedContent, referenceContexts);
         const message = buildMakerUserMessage(item, referenceContexts, {
-          sendToSession: this.deps.sendToSessionHint?.(sessionId, 'send'),
+          sendToSession,
           sessionRead: this.deps.sessionReadHint?.(sessionId, 'send'),
         });
         makerMessages.set(item, this.restoredUnconfirmedBatch.has(item)

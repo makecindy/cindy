@@ -166,6 +166,8 @@ export const CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1 = 'orca-catalog
 
 export const CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1 = 'orca-worker-activity-v1';
 
+export const DEVICE_LINK_CAPABILITY_AGENT_STATUS_BINARY_ONLY_V1 = 'agent-status-binary-only-v1';
+
 export interface LinkAcceptPayload {
   appVersion: string;
   allowlistHash: string;

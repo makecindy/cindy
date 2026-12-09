@@ -42,6 +42,7 @@ import type { RemotePushChannelListener } from '../device-link.ts';
 
 export interface FixtureOptions {
   receivedShares?: Parameters<typeof createHostProviderGroupRuntime>[0]['receivedShares'];
+  pluginGroups?: Parameters<typeof createHostProviderGroupRuntime>[0]['pluginGroups'];
   profileHold?: { held: boolean };
 }
 
@@ -131,6 +132,9 @@ export async function providerGroupFixture(context: TestContext, options: Fixtur
   await seed('s-remote', { providerId: 'openai' });
   await seed('s-review', { providerId: 'anthropic', source: 'review' });
   await seed('s-account', { providerId: 'lab-key' });
+  if (options.pluginGroups) {
+    await seed('s-plugin', { agentKind: 'acp', providerId: 'acp-plugin:_root__example:engine', agentDeviceId: 'mini', sdkSessionId: 'native' });
+  }
 
   const files = {
     groups: ownerScopedUserDataPath('provider-group-prefs.json'),
@@ -149,6 +153,8 @@ export async function providerGroupFixture(context: TestContext, options: Fixtur
     's-moved': { providerId: 'anthropic', memberKey: 'local', at: 1 },
     's-review': { providerId: 'anthropic', memberKey: 'local', at: 1 },
     's-account': { providerId: 'work-key', memberKey: 'local:lab-key', at: 1 },
+    ...(options.pluginGroups ? { 's-plugin': { providerId: 'acp-plugin:example:engine',
+      memberKey: 'device:mini:acp-plugin:_root__example:engine', at: 1 } } : {}),
   } });
   replaceAtomically(files.remoteBindings, { sessions: {
     's-remote': { providerId: 'openai', memberKey: `device:${self}:openai`, groupDeviceId: 'desk', at: 1 },
@@ -220,6 +226,7 @@ export async function providerGroupFixture(context: TestContext, options: Fixtur
   };
   let currentLink: typeof link = link;
   const runtime = createHostProviderGroupRuntime({
+    pluginGroups: options.pluginGroups ?? null,
     ownerKey: activeOwnerScopeKey, isBoundaryPending: isAppSessionBoundaryPending,
     deviceLink: () => currentLink,
     listLocalProviders: listProviderViews,
@@ -232,6 +239,7 @@ export async function providerGroupFixture(context: TestContext, options: Fixtur
   });
   t.after(runtime.attachDeviceLink(link));
   const desktopRuntime = () => withDesktopReaders(createProviderGroupRuntime({
+    pluginGroups: options.pluginGroups ?? null,
     ownerKey: activeOwnerScopeKey, isBoundaryPending: isAppSessionBoundaryPending,
     onSubscriptionAccountsChanged: () => () => {}, onRemotePushChannel: () => () => {},
     remoteBackgroundInvoke: async (peer, channel, args, invokeOptions) => {
@@ -260,7 +268,7 @@ export async function providerGroupFixture(context: TestContext, options: Fixtur
   const readBindings = providerGroupReadBindings({
     groups,
     readProviderGroupBinding: bindings.readProviderGroupBinding,
-    readSessionRow: id => readProviderGroupSessionRow(database.drizzle, id),
+    readSessionRow: id => readProviderGroupSessionRow(database.drizzle, id, true),
     listProviderViews,
     localDeviceId: () => self,
     ownerKey: activeOwnerScopeKey,

@@ -254,18 +254,18 @@ test('every panel read over the Host route equals the direct Desktop reader on t
   assert.deepEqual(f.events.filter(event => event.outcome !== 'ok'), []);
 });
 
-test('a session outside this account or on an SSH host reveals no path and never dials', async t => {
+test('a session outside this account, or an SSH session on a Host without SSH, reveals no path and never dials', async t => {
   const f = await fixture(t);
   const missing = await f.read('git-review:get', { sessionId: 'session-of-another-account' });
   assert.equal(missing.scope.disabledReason, 'no-session');
   assert.doesNotMatch(JSON.stringify(missing), new RegExp(f.root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
-  const remote = await f.read('git-review:get', { sessionId: 'session-remote' });
-  assert.equal(remote.scope.disabledReason, 'remote-session');
-  assert.deepEqual(remote.scope.resolutionChain, [{ source: 'remote', path: '/srv/remote-repo', ok: false, reason: 'ssh-fixture' }]);
+  const remote = await f.call('git-review:get', { sessionId: 'session-remote' });
+  assert.equal(remote.error?.code, 'SSH_NOT_CONNECTED');
+  assert.doesNotMatch(JSON.stringify(remote), /remote-repo|ssh-fixture/);
   const previewed = await f.call('git-review:markdown-preview', {
     sessionId: 'session-remote', diff: { id: 'unstaged:a.md', source: 'unstaged', path: 'a.md', index: {} },
   });
-  assert.equal(previewed.error?.code, 'PRECONDITION_FAILED');
+  assert.equal(previewed.error?.code, 'SSH_NOT_CONNECTED');
 });
 
 test('a gitfile, a symlinked .git or a common dir outside the account projects is refused, not shown as non-git', async t => {

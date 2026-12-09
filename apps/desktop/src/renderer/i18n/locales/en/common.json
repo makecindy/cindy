@@ -881,6 +881,8 @@
     }
   },
   "providerGroup": {
+    "pluginSwitchContinue": "Switch to {{label}} and continue",
+    "pluginSwitchUnavailable": "This computer is no longer available. Try again.",
     "management": {
       "note": "Managing the computer group on {{device}}. Changes are saved on that computer; keep it online.",
       "unsupported": "The Cindy version on the computer with this group does not support remote management yet. Update Cindy on that computer first."
@@ -3247,8 +3249,8 @@
       },
       "social": {
         "title": "Connect with Cindy",
-        "discordLabel": "Discord",
-        "discordDescription": "Join the community",
+        "officialGroupLabel": "Cindy Community",
+        "officialGroupDescription": "Join the official feedback group",
         "xLabel": "X",
         "xDescription": "Follow updates",
         "xiaohongshuLabel": "Xiaohongshu",
@@ -6001,59 +6003,66 @@
     "memory": {
       "migrationPending": "Memory settings are waiting to migrate.",
       "title": "Memory",
-      "description": "Powers workspace-scoped memory. After changing settings you usually need to start a new agent session for it to take effect. If memory misbehaves, click Reset or turn it off.",
+      "description": "Lets agents remember things about you and your projects across sessions. Memories are stored only on this computer. Switch changes take effect on the next agent session.",
+      "entries": {
+        "open": "View Memories",
+        "title": "Saved Memories",
+        "description": "Memories under “About you” apply in every project. A project’s memories apply only in that repository or folder. Edits and deletions take effect on the next agent session.",
+        "disabledNotice": "Cindy memory is off, so memories aren't read or saved. You can still view, edit, and delete saved memories.",
+        "scope": "Choose which memories to view",
+        "userScope": "About you",
+        "userScopeNote": "Applies in every project",
+        "deleteConfirm": "Cindy will no longer refer to “{{title}}”.",
+        "changed": "Cindy just updated this memory"
+      },
       "maker": {
         "label": "Cindy",
-        "description": "Memory is managed by the agent entry, not by each model. Claude Code and Codex sessions can share memory within the same working directory.",
+        "description": "Shared by Claude Code, Codex and Pi. One memory about you, plus one for each project.",
         "toggleAria": "Toggle Cindy memory",
-        "resetAria": "Reset Cindy memories",
+        "resetAria": "Clear Cindy memories",
         "resetConfirm": {
-          "title": "Reset Cindy memories?",
-          "description": "This will permanently delete all Cindy memories across every project (stored under user-data, not in your repos). This action cannot be undone.",
-          "confirm": "Reset",
+          "title": "Clear Cindy Memories?",
+          "description": "This permanently deletes the memories about you and every project’s memories. They can’t be recovered. Buddies’ memories and the files in your projects aren’t affected.",
+          "confirm": "Clear Memories",
           "cancel": "Cancel"
         },
         "toast": {
-          "enabled": "Cindy memory enabled",
-          "disabled": "Cindy memory disabled",
-          "deferredSuffix": " — running Codex sessions will apply this after their current task finishes",
-          "toggleFailed": "Failed to toggle Cindy memory",
-          "resetSuccess_one": "Cindy memories reset — removed {{count}} workdir",
-          "resetSuccess_other": "Cindy memories reset — removed {{count}} workdirs",
-          "resetFailed": "Failed to reset Cindy memories"
+          "enabled": "Cindy memory turned on",
+          "disabled": "Cindy memory turned off",
+          "deferredSuffix": " — running Codex sessions will apply this after their current turn finishes",
+          "toggleFailed": "Couldn’t change the Cindy memory switch",
+          "resetSuccess_one": "Cindy memories cleared",
+          "resetSuccess_other": "Cindy memories cleared",
+          "resetFailed": "Couldn’t clear Cindy memories"
         }
       },
       "agents": {
         "claude-code": {
           "label": "Claude Code",
-          "description": "All models used through the Claude Code entry share the same memory."
+          "description": "When Cindy memory is off, Claude Code uses its own built-in memory."
         },
         "codex": {
           "label": "Codex",
-          "description": "All models used through the Codex entry share the same memory."
-        },
-        "pi": {
-          "label": "Pi",
-          "description": "Saves long-session compression summaries to Cindy memory for future Pi sessions."
+          "description": "When Cindy memory is off, Codex uses its own built-in memory."
         }
       },
       "agent": {
         "toggleAria": "Toggle {{label}} memory",
-        "resetAria": "Reset {{label}} memories",
+        "resetAria": "Clear {{label}} memories",
         "toast": {
-          "enabled": "{{label}} memory enabled",
-          "disabled": "{{label}} memory disabled",
+          "enabled": "{{label}} memory turned on",
+          "disabled": "{{label}} memory turned off",
           "takesEffectSuffix": " — takes effect on the next agent session",
-          "toggleFailed": "Failed to update memory setting",
-          "resetSuccess_one": "{{label}} memories reset — removed {{count}} entry",
-          "resetSuccess_other": "{{label}} memories reset — removed {{count}} entries",
-          "resetSuccessGeneric": "{{label}} memories reset",
-          "resetFailed": "Failed to reset memory"
+          "toggleFailed": "Couldn’t change the memory switch",
+          "resetSuccess_one": "{{label}} memories cleared — {{count}} entry removed",
+          "resetSuccess_other": "{{label}} memories cleared — {{count}} entries removed",
+          "resetSuccessGeneric": "{{label}} memories cleared",
+          "resetFailed": "Couldn’t clear memories"
         },
         "resetConfirm": {
-          "title": "Reset {{label}} memories?",
-          "description": "This will permanently delete all memories {{label}} has accumulated across every project. This action cannot be undone.",
-          "confirm": "Reset",
+          "title": "Clear {{label}} Memories?",
+          "description": "This permanently deletes all of {{label}}’s own memories. They can’t be recovered. Memories it saved while you used {{label}} outside Cindy may be deleted too.",
+          "confirm": "Clear Memories",
           "cancel": "Cancel"
         }
       },
@@ -7923,8 +7932,8 @@
             "selfTitle": "Update Cindy on this computer?",
             "description": "Cindy will update from {{from}} to {{to}} and restart on that device. Remote connections will drop briefly.",
             "selfDescription": "Cindy will update from {{from}} to {{to}} and restart on this computer.",
-            "busyWarning": "Running tasks or background work on that device will be interrupted by the restart.",
-            "selfBusyWarning": "Running tasks or background work on this computer will be interrupted by the restart.",
+            "busyWarning": "Tasks or background work are running on that device. Eligible conversation tasks will continue automatically after restarting, while background commands and in-flight generation will be stopped.",
+            "selfBusyWarning": "Tasks or background work are running on this computer. Eligible conversation tasks will continue automatically after restarting, while background commands and in-flight generation will be stopped.",
             "linuxPermissionHint": "Managed Linux installations may prompt for a system password on the target computer.",
             "windowsPermissionHint": "Installations in a protected folder may prompt for system permission on the target computer.",
             "action": "Update now"
@@ -8310,7 +8319,7 @@
         "hostNote": "Update the Cindy background service with the computer’s package manager or command line. To update the Pi kernel, open Remote settings.",
         "openRemoteSettings": "Open remote settings",
         "availableNote": "Update from {{current}} to {{target}}. Updating now downloads the release on this device and restarts Cindy.",
-        "busyHint": "This device currently has active tasks or background work. Updating now will interrupt them; conversation tasks can be resumed afterward with “Continue task”.",
+        "busyHint": "This device has active tasks or background work. Eligible conversation tasks will continue automatically after updating, while background commands and in-flight generation will be stopped.",
         "downloadingNote": "Downloading {{version}} on this device. Cindy will restart automatically once ready. You can close this dialog.",
         "relaunchingNote": "Restarting to apply {{version}}. The connection will briefly drop.",
         "upToDateNote": "Version {{version}} is already the latest release on this device's channel.",
@@ -8325,11 +8334,11 @@
         "installNow": "Update now to {{version}}",
         "done": "Done",
         "activityIdle": "No tasks are currently in progress. Ready to update.",
-        "activityTasksOnly_one": "{{count}} task is currently in progress. Restarting to update will pause it temporarily, and you can click “Continue task” to resume after updating.",
-        "activityTasksOnly_other": "{{count}} tasks are currently in progress. Restarting to update will pause them temporarily, and you can click “Continue task” in each task to resume after updating.",
-        "activityTasksAndBackground_one": "{{count}} task and background work (commands, generation, or schedules) are active. You can resume the task with “Continue task” after updating, while background commands and in-flight generation will be stopped.",
-        "activityTasksAndBackground_other": "{{count}} tasks and background work (commands, generation, or schedules) are active. You can resume tasks with “Continue task” after updating, while background commands and in-flight generation will be stopped.",
-        "activityBackgroundOnly": "No conversation tasks are in progress, but background commands, generation, or scheduled runs are active and will be stopped on restart.",
+        "activityTasksOnly_one": "{{count}} task is active. Eligible tasks resume automatically after restarting.",
+        "activityTasksOnly_other": "{{count}} tasks are active. Eligible tasks resume automatically after restarting.",
+        "activityTasksAndBackground_one": "{{count}} task and background work (commands, generation, or background scripts) are active. Eligible conversation tasks will continue automatically after updating, while background commands and in-flight generation will be stopped.",
+        "activityTasksAndBackground_other": "{{count}} tasks and background work (commands, generation, or background scripts) are active. Eligible conversation tasks will continue automatically after updating, while background commands and in-flight generation will be stopped.",
+        "activityBackgroundOnly": "No conversation tasks are in progress, but background commands, in-flight generation, or background scripts are active and will be stopped on restart.",
         "cloudHost": {
           "statusUpdating": "Updating",
           "statusBlocked": "Can’t update now",
@@ -10304,6 +10313,11 @@
         "mcpUi": "Display interactive pages in the conversation",
         "mcpUiDomains": "Page network domains: {{domains}}",
         "mcpAppOnly": "Page only",
+        "pageBrowserFeatureSummary": "Some pages use {{features}}.",
+        "pageBrowserFeatureDetail": "These features help pages run calculations faster. The same permissions still control which files the plugin can read and which sites it can reach.",
+        "pageBrowserFeatures": "{{page}}: {{features}}",
+        "pageWorker": "Background threads",
+        "pageWasm": "WASM",
         "uiPageAccess": "Pages: {{pages}}; domains: {{domains}}; tools available to pages: {{tools}}",
         "uiHost": "Provide interfaces and Host actions in Cindy",
         "uiHostAccess": "{{subject}}: {{access}}",
@@ -11029,6 +11043,9 @@
           "CONTRIBUTION_REVISION_STALE": "The target version changed. Refresh and review it, then prepare again explicitly.",
           "RELEASE_VERSION_CONFLICT": "This version cannot replace its existing runtime content. Update the plugin version before submitting.",
           "PLUGIN_GHOST_ID_CONFLICT": "This plugin identifier is already in use. Choose a different identifier for a new plugin, or sign in with the original publishing account to update the existing plugin.",
+          "PLUGIN_GHOST_ID_RESERVED": "This plugin ID is reserved. Choose an ID without the cindy- prefix in ghost.json, then reinstall the plugin from your updated package.",
+          "PUBLISH_GHOST_ID_INVALID": "A new plugin ID must start with a letter. Update the ID in ghost.json and reinstall the plugin from your updated package.",
+          "PLUGIN_AUTHOR_UNVERIFIED": "The plugin’s author has not been verified. Contact an administrator before submitting.",
           "CONTRIBUTION_OPERATION_NOT_FOUND": "This account cannot view this submission.",
           "PRECONDITION_FAILED": "This plugin cannot currently be submitted for review.",
           "PERSONAL_CONTEXT_REQUIRED": "Sign in to manage plugins you submit to the public marketplace.",
@@ -11073,7 +11090,7 @@
         "releaseSha": "Release package SHA-256",
         "uploadedSha": "Uploaded package SHA-256",
         "publishPlugin": "Publish Plugin",
-        "chooseLocal": "Choose a local plugin you developed, check its version, and submit it for review.",
+        "chooseLocal": "Choose a plugin you developed on this device, check its version, then submit it for community review.",
         "noLocalPlugins": "No installed plugins yet. Install and use a plugin you developed first.",
         "noPublishablePlugins": "No installed plugins are available to publish. Install and use a plugin you developed, then check its installation identity and permission approval in the details.",
         "unavailable": {
@@ -11106,7 +11123,7 @@
         "loadMoreVersions": "Load more versions",
         "notSubmitted": "Not submitted for review",
         "publishingVersion": "Version for Review · {{version}}",
-        "refreshSummary": "Refresh publishing summary",
+        "refreshSummary": "Check again",
         "versionConsumedHint": "Once a submission is accepted for review, its version number cannot be reused, even after cancellation or rejection.",
         "cancelReview": "Cancel this review",
         "cancelReviewTitle": "Cancel review of {{name}} {{version}}?",
@@ -11850,6 +11867,9 @@
     "completeSignIn": "Complete sign-in",
     "preparing": "Connecting to sign-in",
     "preparingSubtitle": "Loading the methods available for this region",
+    "recoveringTitle": "Restoring sign-in",
+    "recoveringSubtitle": "Your saved sign-in is kept and will resume automatically once connected",
+    "signInAnotherWay": "Use another account",
     "unavailable": "Sign-in is temporarily unavailable",
     "hostUnavailable": {
       "title": "Cindy background service didn't start",
@@ -12955,7 +12975,11 @@
       "touchCountAria_one": "Edited {{count}} time",
       "touchCountAria_other": "Edited {{count}} times",
       "expandAllAria": "Expand all files",
-      "collapseAllAria": "Collapse all files"
+      "collapseAllAria": "Collapse all files",
+      "sshError": {
+        "SSH_HOST_UNVERIFIED": "This server’s fingerprint hasn’t been confirmed yet. Connect to it once in Remote Connection settings and confirm the fingerprint, then come back to review the changes.",
+        "SSH_PASSPHRASE_REQUIRED": "The key for this server needs its passphrase. Connect to it once in Remote Connection settings and enter the passphrase, then come back to review the changes."
+      }
     },
     "subagents": {
       "running": "Running",
@@ -13171,8 +13195,10 @@
       "preparingTooltip": "Preparing newer version…",
       "preparingAria": "Preparing newer version…",
       "confirmTitle": "A task is still running",
-      "confirmBusyHint": "Restarting will interrupt it",
-      "confirmBusyActivities": "Restarting will interrupt {{activities}}.",
+      "confirmBusyHint": "Eligible conversation tasks will continue automatically; background commands and in-flight generation will be stopped",
+      "confirmBusyActivities": "Restarting will stop {{activities}}.",
+      "confirmBusyResumable": "After restarting, eligible work resumes automatically: {{activities}}.",
+      "confirmBusyMixed": "After restarting, eligible work resumes automatically: {{resumable}}. Restarting stops {{nonResumable}}.",
       "activityJoiner": ", ",
       "activityJoinerPair": " and ",
       "activityJoinerLast": ", and ",
@@ -13191,9 +13217,9 @@
       },
       "confirmButton": "Restart App Anyway",
       "cancel": "Cancel",
-      "confirmTooltip": "A task is still running — restarting will interrupt it",
+      "confirmTooltip": "Tasks are still running — eligible conversation tasks will continue automatically after restarting, while background work will be stopped",
       "cancelTooltip": "Cancel",
-      "confirmAria": "Restart anyway and apply the update, interrupting the running task",
+      "confirmAria": "Restart and apply the update; eligible conversation tasks will continue automatically, while background work will be stopped",
       "cancelAria": "Cancel update",
       "dismiss": "Later",
       "dismissAria": "Dismiss update banner for now"
@@ -13241,8 +13267,8 @@
     "agentInstall": {
       "title": "Update {{appName}} to {{version}}?",
       "versions": "Update from {{from}} to {{to}}. After you confirm, {{appName}} downloads and installs it with the built-in updater, then restarts.",
-      "otherTasks": "{{count}} other task(s) are running and will be interrupted by the restart. Afterwards, click Continue in each task to resume.",
-      "backgroundWork": "Background work is also in progress (such as background commands, media generation, Subagents or automation runs) and will be interrupted by the restart.",
+      "otherTasks": "Other active tasks: {{count}}. Eligible tasks resume automatically after restarting.",
+      "backgroundWork": "Restarting stops background work such as commands, media generation, Subagents, and automation scripts.",
       "noOtherTasks": "No other tasks are running.",
       "thisTask": "This task restarts with {{appName}} after the current reply finishes.",
       "remote": "Phones and other remote connections disconnect briefly during the restart. Reconnect to see the result in this task.",
@@ -14046,11 +14072,16 @@
         "runtimeFailureReason": {
           "unclaimed_timeout": "{{name}} did not start processing within the waiting period. This request has ended.\nAsk the buddy’s owner to check that Cindy is running and the network is connected on its computer."
         },
+        "modelUnavailableRecovery": {
+          "assistant": "If you sent the request, check the execution computer in group settings. On that computer, choose an available model or smart route in New task, then try a new topic.",
+          "buddy": "Choose a connected, available model in the buddy settings, then send your message again.",
+          "unknown": "Identify which member was replying and check that its model is available before resending."
+        },
         "runtimeFailure": {
           "REMOTE_DEVICE_LIMIT": "{{name}} can’t reply: the buddy’s device has reached its remote session limit.\nAsk the buddy’s owner to archive unused sessions, or ask the remote computer’s owner to raise the limit in Remote & sharing.",
           "REMOTE_TOTAL_LIMIT": "{{name}} can’t reply: the remote computer has reached its total remote session limit.\nAsk that computer’s owner to release unused sessions or raise the limit in Remote & sharing.",
           "IMAGE_INPUT_UNSUPPORTED": "{{name}} could not reply: the current model does not support images.\nChoose an image-capable model.",
-          "MODEL_UNAVAILABLE": "{{name}} could not reply: no model is available.\nChoose a connected, available model in the buddy settings, then send your message again.",
+          "MODEL_UNAVAILABLE": "{{name}} could not reply: no model is available.",
           "AUTH_REQUIRED": "{{name}} could not reply: the model connection needs authentication.\nReconnect the model provider in Settings, then send your message again.",
           "RATE_LIMITED": "{{name}} could not reply: too many model requests.\nSend your message again later, or choose another available model.",
           "UPSTREAM_OVERLOADED": "{{name}} could not reply: the model service is temporarily overloaded.\nTry sending again later, or choose another available model.",
@@ -14902,7 +14933,10 @@
     "learning": {
       "memory": "Remembered: {{title}}",
       "skillCreated": "Created skill: {{title}}",
-      "skillUpdated": "Updated skill: {{title}}"
+      "skillUpdated": "Updated skill: {{title}}",
+      "memoryReads_one": "Read {{count}} memory",
+      "memoryReads_other": "Read {{count}} memories",
+      "memoryScopeProject": "Project"
     },
     "cloud": {
       "homeLabel": "Main Computer",
@@ -15402,7 +15436,10 @@
         "send": "This message was not accepted. Your text is kept below.",
         "speech": "Could not read the reply aloud. The text reply remains in the conversation.",
         "guideOutdated": "The model’s voice settings changed. Open Voice settings and try again.",
-        "speechTimeout": "Speech response timed out"
+        "speechTimeout": "Speech response timed out",
+        "modelUnavailable": "No voice model is configured on the remote computer. Check Settings → Voice on that computer.",
+        "unsupportedHost": "The remote computer does not support remote voice calls. Update it and try again.",
+        "hostOffline": "The remote computer is offline or disconnected. Reconnect and try again."
       },
       "voiceIdHint": "Enter a voice ID available to this provider account.",
       "speed": "Speech speed",

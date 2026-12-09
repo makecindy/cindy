@@ -6788,7 +6788,8 @@ const MessageItem = memo(function MessageItem({
             failedSamplingAttempt={message.failedSamplingAttempt}
             ghostReplyPending={message.ghostReplyPending}
             simplifiedBotConversation={simplifiedBotConversation}
-            botLearning={message.botLearning}
+            botLearning={simplifiedBotConversation || sessionSource !== 'bot' ? message.botLearning : undefined}
+            memoryReads={simplifiedBotConversation || sessionSource !== 'bot' ? message.memoryReads : undefined}
             botStarterOptions={message.botStarterOptions}
             starterOptionsLocked={starterOptionsLocked}
             botTaskResults={message.turnCompleted === true ? message.botTaskResults : undefined}
