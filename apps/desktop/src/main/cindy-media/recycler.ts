@@ -100,7 +100,6 @@ export async function deleteZeroRefBlobs(
 }
 
 export async function recycleRolledBackBlob(hash: string, db: LedgerDb): Promise<void> {
-  // The unaccepted attachment has no grace period. Include writes from this millisecond.
   await deleteZeroRefBefore([hash], new Set(), Date.now() + 1, db);
 }
 

@@ -28,8 +28,6 @@ function revisionPath(): string {
   return path.join(app.getPath('userData'), '.outbox-media-revision');
 }
 
-// A fresh on-disk revision also invalidates scans in other processes. Advance it
-// under the root lock before each rename, including normalization on a read.
 export function withOutboxMediaLock<T>(work: (beforePublish: () => void) => Promise<T>): Promise<T> {
   return withRootLock(() => work(() => {
     const file = revisionPath();
@@ -53,7 +51,7 @@ export function assertOutboxMediaAvailable(url: string): void {
   if (blob && !hasContainedBlobSync(blob.hash, blob.ext)) throw new Error('Outbox attachment is unavailable');
 }
 
-async function stat(file: string) {
+async function lstatBigintIfPresent(file: string) {
   try { return await fs.lstat(file, { bigint: true }); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
 }
@@ -62,7 +60,7 @@ async function sources(): Promise<Map<string, string>> {
   const profile = app.getPath('userData');
   const files = [path.join(profile, filename)];
   for (const root of [path.join(profile, 'owners'), path.join(os.tmpdir(), 'cindy-no-session')]) {
-    const info = await stat(root);
+    const info = await lstatBigintIfPresent(root);
     if (!info) continue;
     if (!info.isDirectory()) throw new Error('Unknown outbox directory');
     for (const entry of await fs.readdir(root, { withFileTypes: true })) {
@@ -72,7 +70,7 @@ async function sources(): Promise<Map<string, string>> {
   }
   const result = new Map<string, string>();
   for (const file of files) {
-    const info = await stat(file);
+    const info = await lstatBigintIfPresent(file);
     if (!info) continue;
     if (!info.isFile()) throw new Error('Unreadable outbox source');
     result.set(file, [info.dev, info.ino, info.ctimeNs, info.mtimeNs, info.size].join('/'));
@@ -84,9 +82,6 @@ function sameSources(a: Map<string, string>, b: Map<string, string>): boolean {
   return a.size === b.size && [...a].every(([file, stamp]) => b.get(file) === stamp);
 }
 
-// Only the owner of an exclusively provisioned physical root can supply this
-// proof. It must exclude late legacy writers for the entire delete operation.
-// Current Desktop profiles (including custom/isolated profiles) have no such owner.
 export async function filterOutboxCandidates(
   hashes: string[], consume: (hash: string) => Promise<void>, assertEnrolledRoot?: (blobRoot: string) => void,
 ): Promise<number> {

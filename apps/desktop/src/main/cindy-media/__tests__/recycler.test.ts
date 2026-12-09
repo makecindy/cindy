@@ -573,7 +573,6 @@ it.each(['zero-ref', 'cache', 'old-root-lock'] as const)(
     const queued = { clientId: 'c', content: '', createdAt: 'now' };
     await legacy.upsert({ ...item, queued });
     const revision = path.join(tmpUserData, '.outbox-media-revision');
-    // A previous new-version publication is compatible with a later old writer.
     fs.writeFileSync(revision, '0'.repeat(36));
     const publish = () => legacy.upsert({ ...item, queued: { ...queued,
       attachments: [{ id: 'a', category: 'image', name: 'a.png', url }] } });
@@ -591,7 +590,6 @@ it.each(['zero-ref', 'cache', 'old-root-lock'] as const)(
     try {
       const clean = mode === 'cache' ? recycler.evictCacheBlobs : recycler.deleteZeroRefBlobs;
       const result = await clean({ hashes: [hash], live: new Set() }, db);
-      // A collector declining admission before enumeration also has to leave bytes for a late writer.
       if (!published) { expect(samples).toBe(0); await publish(); }
       expect((await legacy.list())[0]).toMatchObject({ queued: { attachments: [{ url }] } });
       expect(fs.readFileSync(revision, 'utf8')).toBe('0'.repeat(36));

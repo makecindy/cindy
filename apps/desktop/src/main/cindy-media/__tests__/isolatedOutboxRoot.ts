@@ -3,8 +3,6 @@ import path from 'node:path';
 import { onTestFinished, vi } from 'vitest';
 import * as media from '../outboxProtection.js';
 
-// The fixture allocates this profile with mkdtemp and controls every writer
-// for its lifetime. Bind that ownership to the directory's identity.
 export function useIsolatedOutboxRoot(profile: string) {
   const blobs = path.join(profile, 'cindy-media', 'blobs');
   fs.mkdirSync(blobs, { recursive: true });
