@@ -1588,7 +1588,12 @@ export function readCachedSubscriptionPoolUsage(
 
 export function readSessionBoundSubscriptionAccount(sessionId: string, providerId: string): string | undefined {
   const ref = resolveSubscriptionPoolProvider(providerId);
-  return ref ? readAccountBinding(`task:${sessionId}`, ref.kind)?.accountId : undefined;
+  if (!ref) return undefined;
+  const binding = readAccountBinding(`task:${sessionId}`, ref.kind);
+  if (!binding) return undefined;
+  const belongs = ref.providerId === (binding.via ?? ref.kind)
+    || accountProviderId(ref.kind, binding.accountId) === ref.providerId;
+  return belongs ? binding.accountId : undefined;
 }
 
 export async function bindSessionSubscriptionAccount(
