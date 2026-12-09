@@ -960,6 +960,7 @@ function translatePiEventInternal(
           agentMeta: {
             model: message.model,
             stopReason: message.stopReason,
+            ...(Number.isSafeInteger(message.timestamp) ? { piNativeTimestamp: message.timestamp } : {}),
             usage: message.usage,
           },
         });

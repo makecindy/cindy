@@ -652,6 +652,35 @@ export const orcaWorkers = sqliteTable(
   }),
 );
 
+export const orcaForkStaging = sqliteTable('orca_fork_staging', {
+  childId: text('child_id').primaryKey(),
+  token: text('token').notNull(),
+  files: text('files').notNull(),
+  abandoned: integer('abandoned', { mode: 'boolean' }).notNull().default(false),
+});
+
+export const orcaForkTrackedSessions = sqliteTable('orca_fork_tracked_sessions', {
+  sessionId: text('session_id').notNull(),
+  teamId: text('team_id').notNull().references(() => orcaTeams.id, { onDelete: 'cascade' }),
+}, t => ({ pk: primaryKey({ columns: [t.sessionId, t.teamId] }) }));
+
+export const orcaForkCheckpoints = sqliteTable(
+  'orca_fork_checkpoints',
+  {
+    id: integer('id').primaryKey(),
+    teamId: text('team_id').notNull().references(() => orcaTeams.id, { onDelete: 'cascade' }),
+    leadSessionId: text('lead_session_id').notNull(),
+    messageId: text('message_id').references(() => messages.id, { onDelete: 'cascade' }),
+    recordedAt: integer('recorded_at').notNull(),
+    workerPermissionMode: text('worker_permission_mode').notNull(),
+    roster: text('roster').notNull(),
+  },
+  t => ({
+    byMessage: uniqueIndex('uniq_orca_fork_message').on(t.messageId),
+    byTeam: index('idx_orca_fork_team').on(t.teamId, t.id),
+  }),
+);
+
 export const orcaWorkerCreationReservations = sqliteTable(
   'orca_worker_creation_reservations',
   {

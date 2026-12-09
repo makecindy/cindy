@@ -1,3 +1,5 @@
+import { discardInterruptedTeamFork, forkTeamAtCheckpoint } from './team-fork';
+import { withCrossProcessLock } from '../device-link/crossProcessLock';
 import { createHash, randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
@@ -34,8 +36,25 @@ export function configureForkTargetAdmission(admit: NonNullable<typeof admitTarg
   admitTarget = admit;
 }
 
-export function forkRequestCapabilities() {
-  return { forkRequestVersion: 1, historyHandoff: Boolean(admitTarget) };
+export async function forkRequestCapabilities(sourceSessionId?: unknown, messageClientId?: unknown) {
+  await assertTaskActionCurrent();
+  const team = typeof sourceSessionId === 'string' && await getDbClient().queryOne<{ id: string }>(
+    "SELECT t.id FROM orca_teams t JOIN sessions s ON s.id = t.lead_session_id WHERE s.id = ? AND s.orca_role = 'lead' AND s.status != 'deleted' AND t.status = 'active'",
+    [sourceSessionId],
+  );
+  const checkpoint = team && typeof messageClientId === 'string' && await getDbClient().queryOne<{ roster: string }>(
+    'SELECT c.roster FROM orca_fork_checkpoints c JOIN messages m ON c.message_id=m.id WHERE m.session_id=? AND m.client_id=? AND m.rewind_at IS NULL',
+    [sourceSessionId as string, messageClientId],
+  );
+  const roster = checkpoint ? JSON.parse(checkpoint.roster) as {
+    lead: { agentKind: string }; members: { emptyAtCut?: number; agentKind: string; role: string; label: string | null }[];
+  } : undefined;
+  const handoffMembers = roster ? [
+    ...(roster.lead.agentKind === 'acp' ? ['Lead'] : []),
+    ...roster.members.filter(member => member.agentKind === 'acp' && member.emptyAtCut !== 1).map(member => member.label || member.role),
+  ] : [];
+  await assertTaskActionCurrent();
+  return { ...(handoffMembers.length ? { handoffMembers } : {}), ...(team ? { forkTeamContext: true } : {}), forkRequestVersion: 1, historyHandoff: Boolean(admitTarget) };
 }
 
 function digest(value: unknown): string {
@@ -74,7 +93,7 @@ export async function runForkRequest(request: ForkRequest): Promise<ForkReceipt<
   const caller = getDeviceLinkInvokeContext()?.controllerDeviceId ?? taskActionCallerKey() ?? 'renderer';
   const key = digest([owner, caller, request.requestId]);
   const file = ownerScopedPath('fork-requests', `${key}.json`);
-  const fingerprint = digest([request.sourceSessionId, request.messageClientId, request.target ?? null]);
+  const fingerprint = digest([request.sourceSessionId, request.messageClientId, request.target ?? null, ...(request.forkTeamContext ? [true] : []), ...(request.allowPluginHandoff ? ['plugin-handoff'] : [])]);
   const assertCurrent = async () => {
     await assertTaskActionCurrent();
     if (activeDataOwnerId() !== owner || ownerGeneration() !== generation || isOwnerBoundaryPending()
@@ -107,13 +126,33 @@ export async function runForkRequest(request: ForkRequest): Promise<ForkReceipt<
       throw error;
     }
   };
+  const write = async (record: RecordV1) => {
+    await assertCurrent();
+    const temporary = `${file}.${randomUUID()}.tmp`;
+    try {
+      const handle = await fs.open(temporary, 'wx', 0o600);
+      try { await handle.writeFile(JSON.stringify(record)); await handle.sync(); } finally { await handle.close(); }
+      await assertCurrent();
+      await fs.rename(temporary, file);
+    } finally { await fs.unlink(temporary).catch(() => undefined); }
+  };
   const result = async (record: RecordV1): Promise<ForkReceipt<Session>> => {
     await assertCurrent();
     const [source] = await client.drizzle.select({ id: sessions.id, status: sessions.status }).from(sessions)
       .where(eq(sessions.id, request.sourceSessionId)).limit(1);
-    if (!source || source.status === 'deleted') throwIpcError('NOT_FOUND', 'Source task is unavailable');
     const [child] = await client.drizzle.select().from(sessions).where(eq(sessions.id, record.childId)).limit(1);
     await assertCurrent();
+    if (request.forkTeamContext && !inFlight.has(key) && !child && record.phase !== 'complete') {
+      await discardInterruptedTeamFork(client, record.childId, assertCurrent);
+      await assertCurrent();
+      const published = await client.queryOne<{id:string}>('SELECT id FROM sessions WHERE id = ?', [record.childId]);
+      if (published) return result({ ...record, phase: 'complete' });
+      if (record.phase !== 'failed') {
+        record.phase = 'failed';
+        await write(record);
+      }
+    }
+    if (!source || source.status === 'deleted') throwIpcError('NOT_FOUND', 'Source task is unavailable');
     if (child) {
       if (child.parentSessionId !== request.sourceSessionId || child.forkedAtMessageId !== request.messageClientId
         || child.status === 'deleted') throwIpcError('NOT_FOUND', 'Fork result is unavailable');
@@ -125,84 +164,94 @@ export async function runForkRequest(request: ForkRequest): Promise<ForkReceipt<
     if (record.phase === 'complete') throwIpcError('NOT_FOUND', 'Fork result is unavailable');
     return { state: record.phase === 'failed' ? 'failed' : inFlight.has(key) ? 'pending' : 'unknown' };
   };
-  const existing = await read();
-  await assertCurrent();
-  if (request.action === 'status') return existing ? result(existing) : { state: 'not-sent' };
-  if (existing && existing.phase !== 'failed') return result(existing);
-  if (inFlight.has(key)) return { state: 'pending' };
-  const operation = (async (): Promise<ForkReceipt<Session>> => {
-    let record: RecordV1 = existing ?? { version: 1, fingerprint, childId: randomUUID(), phase: 'preparing' };
-    let remoteNativeWriteDispatched = false;
-    const write = async () => {
-      await assertCurrent();
-      const temporary = `${file}.${randomUUID()}.tmp`;
-      try {
-        const handle = await fs.open(temporary, 'wx', 0o600);
-        try { await handle.writeFile(JSON.stringify(record)); await handle.sync(); } finally { await handle.close(); }
-        await assertCurrent();
-        await fs.rename(temporary, file);
-      } finally { await fs.unlink(temporary).catch(() => undefined); }
-    };
-    if (!existing) {
-      await fs.mkdir(path.dirname(file), { recursive: true });
-      await assertCurrent();
-      try {
-        const handle = await fs.open(file, 'wx', 0o600);
-        try { await handle.writeFile(JSON.stringify(record)); await handle.sync(); } finally { await handle.close(); }
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-        const winner = await read();
-        if (!winner) throw error;
-        return result(winner);
-      }
+  const execute = async (): Promise<ForkReceipt<Session>> => {
+    const existing = await read();
+    await assertCurrent();
+    if (request.action === 'status') return existing ? result(existing) : { state: 'not-sent' };
+    if (existing && (existing.phase !== 'failed' || request.forkTeamContext)) {
+      const recovered = await result(existing);
+      if (!request.forkTeamContext || recovered.state !== 'failed') return recovered;
     }
-    record.phase = 'preparing';
-    try {
-      const session = await forkSessionAtMessage(request.sourceSessionId, request.messageClientId, {
-        childId: record.childId,
-        ...(request.target ? { target: request.target,
-          admitTarget: async target => {
-            if (!admitTarget) throwIpcError('UNSUPPORTED_CAPABILITY', 'History handoff is unavailable');
-            const admitted = await admitTarget(target, record.childId);
-            await assertCurrent();
-            return admitted;
-          } } : {}),
-        assertCurrent,
-        onPrepared: async snapshot => {
+    if (inFlight.has(key)) return { state: 'pending' };
+    const operation = (async (): Promise<ForkReceipt<Session>> => {
+      let record: RecordV1 = existing ?? { version: 1, fingerprint, childId: randomUUID(), phase: 'preparing' };
+      let remoteNativeWriteDispatched = false;
+      if (!existing) {
+        await fs.mkdir(path.dirname(file), { recursive: true });
+        await assertCurrent();
+        try {
+          const handle = await fs.open(file, 'wx', 0o600);
+          try { await handle.writeFile(JSON.stringify(record)); await handle.sync(); } finally { await handle.close(); }
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+          const winner = await read();
+          if (!winner) throw error;
+          return result(winner);
+        }
+      }
+      record.phase = 'preparing';
+      try {
+        const onPrepared = async (snapshot: string, outcome?: ForkOutcome) => {
           if (record.snapshot && record.snapshot !== digest(snapshot)) {
             throwIpcError('PRECONDITION_FAILED', 'Source history changed; choose the fork point again');
           }
           record.snapshot = digest(snapshot);
-          await write();
-        },
-        beforeNativeWrite: async scope => {
-          record.phase = 'native-write';
-          await write();
-          await assertCurrent();
-          if (scope === 'remote') remoteNativeWriteDispatched = true;
-        },
-        onOutcome: async outcome => {
-          remoteNativeWriteDispatched = false;
-          record.outcome = outcome;
-          await write();
-        },
-      });
-      await assertCurrent();
-      record.phase = 'complete';
-      record.outcome = session.forkOutcome;
-      await write().catch(() => undefined);
-      return { state: 'complete', session, outcome: session.forkOutcome };
-    } catch (error) {
-      const completed = await result(record);
-      if (completed.state === 'complete') return completed;
-      record.phase = isDbTransportOutcomeUnknown(error)
-        || (remoteNativeWriteDispatched && isRemoteNativeOutcomeUnknown(error))
-        ? 'unknown' : 'failed';
-      await write();
-      if (record.phase === 'unknown') return { state: 'unknown' };
-      throw error;
+          if (outcome) record.outcome = outcome;
+          await write(record);
+        };
+        if (request.forkTeamContext && request.target) throwIpcError('PRECONDITION_FAILED', '[TEAM_FORK_UNAVAILABLE] NATIVE_HISTORY');
+        const session = request.forkTeamContext
+          ? await forkTeamAtCheckpoint(client, request.sourceSessionId, request.messageClientId, record.childId, assertCurrent, onPrepared, { allowPluginHandoff: request.allowPluginHandoff })
+          : await forkSessionAtMessage(request.sourceSessionId, request.messageClientId, {
+          childId: record.childId,
+          ...(request.target ? { target: request.target,
+            admitTarget: async target => {
+              if (!admitTarget) throwIpcError('UNSUPPORTED_CAPABILITY', 'History handoff is unavailable');
+              const admitted = await admitTarget(target, record.childId);
+              await assertCurrent();
+              return admitted;
+            } } : {}),
+          assertCurrent,
+          onPrepared,
+          beforeNativeWrite: async scope => {
+            record.phase = 'native-write';
+            await write(record);
+            await assertCurrent();
+            if (scope === 'remote') remoteNativeWriteDispatched = true;
+          },
+          onOutcome: async outcome => {
+            remoteNativeWriteDispatched = false;
+            record.outcome = outcome;
+            await write(record);
+          },
+        });
+        await assertCurrent();
+        record.phase = 'complete';
+        record.outcome = session.forkOutcome;
+        await write(record).catch(() => undefined);
+        return { state: 'complete', session, outcome: session.forkOutcome };
+      } catch (error) {
+        const completed = await result(record);
+        if (completed.state === 'complete') return completed;
+        record.phase = isDbTransportOutcomeUnknown(error)
+          || (remoteNativeWriteDispatched && isRemoteNativeOutcomeUnknown(error))
+          ? 'unknown' : 'failed';
+        await write(record);
+        if (record.phase === 'unknown') return { state: 'unknown' };
+        throw error;
+      }
+    })();
+    inFlight.set(key, { fingerprint, operation });
+    try { return await operation; } finally { if (inFlight.get(key)?.operation === operation) inFlight.delete(key); }
+  };
+  if (!request.forkTeamContext) return execute();
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  return withCrossProcessLock(file + '.lock', { label: 'team fork', waitMs: 0 }, async lock => {
+    if (!lock.held) {
+      if (lock.reason === 'busy') return { state: 'pending' };
+      throwIpcError('PRECONDITION_FAILED', 'Fork receipt lock unavailable');
     }
-  })();
-  inFlight.set(key, { fingerprint, operation });
-  try { return await operation; } finally { if (inFlight.get(key)?.operation === operation) inFlight.delete(key); }
+    await assertCurrent();
+    return execute();
+  });
 }

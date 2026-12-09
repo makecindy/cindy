@@ -40,6 +40,8 @@ export async function forkTaskAtMessage(sessionId: string, messageClientId: stri
 const forkRequestSchema = z.object({
   version: z.literal(1), action: z.enum(['create', 'status']), requestId: z.string().uuid(),
   sourceSessionId: z.string().min(1).max(512), messageClientId: z.string().min(1).max(512),
+  forkTeamContext: z.literal(true).optional(),
+  allowPluginHandoff: z.literal(true).optional(),
   target: z.object({
     agentKind: z.enum(['claude-code', 'codex', 'pi', 'acp']), model: z.string().min(1).max(512),
     providerId: z.string().min(1).max(512).nullable(),
@@ -106,7 +108,8 @@ export function registerMakerForkIpc(): void {
     ) => {
       if (typeof sourceSessionId === 'object' && sourceSessionId !== null) {
         assertOwnedTaskCaller(_event, MAKER_INVOKE.FORK);
-        if ((sourceSessionId as { action?: unknown }).action === 'capabilities') return forkRequestCapabilities();
+        const capability = sourceSessionId as { action?: unknown; sourceSessionId?: unknown; messageClientId?: unknown };
+        if (capability.action === 'capabilities') return forkRequestCapabilities(capability.sourceSessionId, capability.messageClientId);
         const request = parseForkRequest(sourceSessionId);
         try {
           return await forkTaskAtMessage(request.sourceSessionId, request.messageClientId, request);

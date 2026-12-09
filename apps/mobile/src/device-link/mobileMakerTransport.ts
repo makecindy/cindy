@@ -661,7 +661,7 @@ export interface MobileMakerTransport {
     sourceSessionId: string,
     messageClientId: string,
   ): Promise<RemoteSession>;
-  getForkCapabilities(): Promise<{ forkRequestVersion?: number; historyHandoff?: boolean }>;
+  getForkCapabilities(sourceSessionId?: string, messageClientId?: string): Promise<{ handoffMembers?: string[]; forkTeamContext?: boolean; forkRequestVersion?: number; historyHandoff?: boolean }>;
   requestFork(request: import('@cindy/maker-shared/fork-request').ForkRequest): Promise<import('@cindy/maker-shared/fork-request').ForkReceipt<RemoteSession>>;
   forkStripEncrypted(sourceSessionId: string): Promise<RemoteSession>;
   rewindPreview(
@@ -1472,7 +1472,7 @@ export function createMobileMakerTransport({
       call("maker:get-context-usage", [sessionId, createOpts]),
     fork: (sourceSessionId, messageClientId) =>
       call("maker:fork", [sourceSessionId, messageClientId]),
-    getForkCapabilities: () => call('maker:fork', [{ action: 'capabilities' }]),
+    getForkCapabilities: (sourceSessionId, messageClientId) => call('maker:fork', [{ action: 'capabilities', ...(messageClientId ? { messageClientId } : {}), ...(sourceSessionId ? { sourceSessionId } : {}) }]),
     requestFork: (request) => call('maker:fork', [request]),
     forkStripEncrypted: (sourceSessionId) =>
       call("maker:fork-strip-encrypted", [sourceSessionId]),

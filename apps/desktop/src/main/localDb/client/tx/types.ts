@@ -135,6 +135,13 @@ export interface SessionTreeRehydrateArgs {
 
 export interface ForkSessionArgs {
   sourceAnchorClientId?: string;
+  checkpointSource?: { sdkSessionId: string | null; model: string; effort: string; projectDir: string | null; fastMode: number };
+  checkpointTeam?: {
+    token: string;
+    teamId: string;
+    checkpointId: number;
+    members: Array<{ id: string; role: string; label: string | null; fork: ForkSessionArgs }>;
+  };
   sourceMessagesDigest?: string;
   sourceSessionId: string;
   sourceClearedAt?: number | null;
@@ -142,6 +149,8 @@ export interface ForkSessionArgs {
   targetRowid?: number | null;
   newSession: {
     source?: string;
+    agentDeviceId?: string | null;
+    remoteHostId?: string | null;
     id: string;
     title: string;
     workingDir: string | null;

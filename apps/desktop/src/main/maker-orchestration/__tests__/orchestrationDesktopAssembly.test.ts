@@ -13,7 +13,7 @@ const state = vi.hoisted(() => ({
   release: vi.fn(async () => undefined),
   invoke: vi.fn(async () => ({ ok: true })),
   setLastAssistantTranscriptUuid: vi.fn(),
-  boundFork: { createSideChat: vi.fn(), forkSessionAtMessage: vi.fn(), forkSessionStripEncrypted: vi.fn() },
+  boundFork: { prepareSessionForkAtMessage: vi.fn(), createSideChat: vi.fn(), forkSessionAtMessage: vi.fn(), forkSessionStripEncrypted: vi.fn() },
   boundRewind: { previewRewindAtMessage: vi.fn(), commitRewindAtMessage: vi.fn() },
 }));
 
@@ -44,6 +44,7 @@ describe('Desktop assembly of the orchestration ports', () => {
   it('loads without a runtime and reaches the Desktop runtime only when a port is called', () => {
     expect(state.getMaker).not.toHaveBeenCalled();
     expect(fork.forkSessionAtMessage).toBe(state.boundFork.forkSessionAtMessage);
+    expect(fork.prepareSessionForkAtMessage).toBe(state.boundFork.prepareSessionForkAtMessage);
     expect(fork.createSideChat).toBe(state.boundFork.createSideChat);
     expect(fork.forkSessionStripEncrypted).toBe(state.boundFork.forkSessionStripEncrypted);
     expect(rewind.commitRewindAtMessage).toBe(state.boundRewind.commitRewindAtMessage);

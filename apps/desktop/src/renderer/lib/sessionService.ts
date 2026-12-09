@@ -263,9 +263,9 @@ export async function forkAtMessage(
   );
 }
 
-export async function getForkCapabilities(sourceSessionId: string): Promise<{ forkRequestVersion?: number; historyHandoff?: boolean }> {
+export async function getForkCapabilities(sourceSessionId: string, messageClientId?: string): Promise<{ forkRequestVersion?: number; historyHandoff?: boolean; forkTeamContext?: boolean; handoffMembers?: string[] }> {
   try {
-    return await wrap(makerApiFor(sourceSessionId).fork({ action: 'capabilities' })) as { forkRequestVersion?: number; historyHandoff?: boolean };
+    return await wrap(makerApiFor(sourceSessionId).fork({ action: 'capabilities', sourceSessionId, messageClientId })) as { forkRequestVersion?: number; historyHandoff?: boolean; forkTeamContext?: boolean; handoffMembers?: string[] };
   } catch (error) {
     const code = error instanceof ApiError ? error.code : undefined;
     if (code === 'INVALID_PARAMS' || code === 'CHANNEL_NOT_ALLOWED' || code === 'UNSUPPORTED_CAPABILITY') return {};

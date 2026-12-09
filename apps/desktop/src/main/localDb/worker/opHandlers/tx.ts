@@ -2964,6 +2964,14 @@ function forkSession(db: Database.Database, args: unknown): { messageCount: numb
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
   );
   const transaction = db.transaction(() => {
+    if (payload.checkpointSource != null) {
+      const config = asRecord(payload.checkpointSource, 'checkpointSource');
+      if (!db.prepare(
+        "SELECT 1 FROM sessions s WHERE id = ? AND status != 'deleted' AND source = 'desktop' AND agent_kind = ? AND sdk_session_id IS ? AND model = ? AND provider_id IS ? AND working_dir = ? AND project_dir IS ? AND workspace_kind = ? AND permission_mode = ? AND effort = ? AND fast_mode = ? AND extra_dirs = '[]' AND writable_dirs = '[]' AND cleared_at IS NULL AND worktree_path IS NULL AND remote_host_id IS NULL AND agent_device_id IS NULL AND orca_remote_lead IS NULL AND created_by_session IS NULL AND plan_mode_enabled = 0 AND NOT EXISTS(SELECT 1 FROM bot_session_links b WHERE b.session_id=s.id AND b.archived_at IS NULL)",
+      ).get(sourceSessionId, newSession.agentKind, config.sdkSessionId,
+        config.model, newSession.providerId, newSession.workingDir, config.projectDir, newSession.workspaceKind,
+        newSession.permissionMode, config.effort, config.fastMode)) throw invalidArgs('Source team configuration changed');
+    }
     if (payload.sourceAnchorClientId != null && !db.prepare(
       `SELECT 1 FROM sessions s JOIN messages m ON m.session_id = s.id
        WHERE s.id = ? AND s.status != 'deleted' AND s.cleared_at IS ?
@@ -3118,6 +3126,28 @@ function forkSession(db: Database.Database, args: unknown): { messageCount: numb
         expectString(newSession.agentKind, 'newSession.agentKind'),
         markerCreatedAt,
       );
+    }
+    if (payload.checkpointTeam != null) {
+      const team = asRecord(payload.checkpointTeam, 'checkpointTeam');
+      const childId = expectString(newSession.id, 'newSession.id');
+      const teamId = expectString(team.teamId, 'teamId');
+      const reservation = db.prepare("DELETE FROM orca_fork_staging WHERE child_id = ? AND token = ? AND abandoned = 0")
+        .run(childId, expectString(team.token, 'team token'));
+      if (reservation.changes !== 1) throw invalidArgs('Team fork was interrupted');
+      const inserted = db.prepare(
+        "INSERT INTO orca_teams (id, lead_session_id, status, worker_permission_mode, created_at, updated_at) SELECT ?, ?, 'active', CASE WHEN c.worker_permission_mode = 'bypassPermissions' AND t.worker_permission_mode = 'bypassPermissions' THEN 'bypassPermissions' ELSE 'auto' END, ?, ? FROM orca_fork_checkpoints c JOIN orca_teams t ON t.id = c.team_id JOIN messages m ON m.id = c.message_id WHERE t.status = 'active' AND c.id = ? AND c.lead_session_id = ? AND m.client_id = ? AND m.rewind_at IS NULL",
+      ).run(teamId, childId, childCreatedAt, childCreatedAt, expectNumber(team.checkpointId, 'checkpointId'), sourceSessionId, payload.sourceAnchorClientId);
+      if (inserted.changes !== 1) throw invalidArgs('Team checkpoint unavailable');
+      db.prepare("UPDATE sessions SET orca_role = 'lead' WHERE id = ?").run(childId);
+      for (const value of expectArray(team.members, 'members')) {
+        const member = asRecord(value, 'member');
+        const fork = asRecord(member.fork, 'member.fork');
+        forkSession(db, fork);
+        const workerId = expectString(asRecord(fork.newSession, 'newSession').id, 'workerSessionId');
+        db.prepare("UPDATE sessions SET orca_role = 'worker' WHERE id = ?").run(workerId);
+        db.prepare("INSERT INTO orca_workers (id, team_id, session_id, role, label, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'idle', ?, ?)")
+          .run(expectString(member.id, 'workerId'), teamId, workerId, expectString(member.role, 'role'), nullableString(member.label), childCreatedAt, childCreatedAt);
+      }
     }
     return { messageCount: sourceMessages.length };
   });

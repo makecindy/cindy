@@ -140,6 +140,7 @@ CREATE UNIQUE INDEX shared_task_events_revision_idx
 CREATE INDEX shared_task_events_session_idx
   ON shared_task_events (session_id, id);
 CREATE TABLE orca_teams (
+  worker_permission_mode TEXT,
   id TEXT PRIMARY KEY,
   lead_session_id TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'active',

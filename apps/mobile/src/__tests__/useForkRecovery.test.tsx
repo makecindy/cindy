@@ -39,6 +39,32 @@ describe('phone fork recovery', () => {
     storage.clear();
     capabilities.mockResolvedValue({ forkRequestVersion: 1, historyHandoff: true });
   });
+  it('keeps pending requests separate for each confirmed scope', async () => {
+    capabilities.mockResolvedValue({ forkRequestVersion: 1, forkTeamContext: true });
+    requestFork.mockResolvedValue({ state: 'pending' });
+    const { result } = renderHook(() => useForkRecovery(input()));
+    for (const mode of ['handoff', true, undefined, 'handoff'] as const) {
+      await act(async () => result.current.run('anchor', undefined, undefined, false, mode));
+    }
+    const requests = requestFork.mock.calls.map(([value]) => value);
+    expect(new Set(requests.map(value => value.requestId)).size).toBe(3);
+    expect(requests[1].allowPluginHandoff).toBeUndefined();
+    expect(requests[2].forkTeamContext).toBeUndefined();
+    expect(requests[3]).toEqual({ ...requests[0], action: 'status' });
+  });
+  it.each([true, false])('requires host support before submitting a collaboration fork (supported=%s)', async supported => {
+    capabilities.mockResolvedValue({ forkRequestVersion: 1, forkTeamContext: supported });
+    requestFork.mockResolvedValue({ state: 'complete', session: { id: 'child' } });
+    const { result } = renderHook(() => useForkRecovery(input()));
+    await act(async () => result.current.run('anchor', undefined, undefined, false, true));
+    if (supported) {
+      expect(requestFork).toHaveBeenCalledWith(expect.objectContaining({ forkTeamContext: true }));
+    } else {
+      expect(requestFork).not.toHaveBeenCalled();
+      expect(onError).toHaveBeenCalledWith('session.forkRecovery.update');
+    }
+    expect(legacyFork).not.toHaveBeenCalled();
+  });
   it.each(['failed', 'not-sent'])('forgets a confirmed %s request before cancellation and starts fresh', async state => {
     requestFork.mockResolvedValueOnce({ state }).mockResolvedValueOnce({ state: 'complete', session: { id: 'fresh' } });
     const first = renderHook(() => useForkRecovery(input()));

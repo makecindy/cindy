@@ -268,6 +268,7 @@ import { useSideChatCount } from '@/session/useSideChatCount';
 import { SessionTaskLayout, type SessionTaskChrome } from '@/session/SessionTaskLayout';
 import { buildMobileSessionRenderWindow, mobileSessionHistoryBoundary } from '@/session/mobileHistoryRender';
 import { createMobileMakerTransport } from '@/device-link/mobileMakerTransport';
+import { showForkConfirmation } from '@/session/showForkConfirmation';
 import { useForkRecovery } from '@/session/useForkRecovery';
 import { startFocusedTopicSubscription } from '@/device-link/focusedTopicSubscription';
 import { InteractionPanel, type MobilePlanViewerState } from '@/session/InteractionPanel';
@@ -11043,9 +11044,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       pushSessionDrillDown(router, { sessionId: forked.id, deviceId, deviceName });
     },
   });
-  const performForkAtMessage = useCallback(async (clientId: string, draft?: MobileMessageDraft) => {
+  const performForkAtMessage = useCallback(async (clientId: string, draft?: MobileMessageDraft, forkTeamContext?: true | 'handoff') => {
     if (!deviceId || messageActionBusy) return;
-    await forkRecovery.run(clientId, draft);
+    await forkRecovery.run(clientId, draft, undefined, false, forkTeamContext);
   }, [deviceId, messageActionBusy, forkRecovery]);
 
   const pickForkModelGroup = useCallback(async (
@@ -11325,20 +11326,22 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
   }, [auth.getAccessToken, probeFailedOutboxCreationForEdit, deviceId, deviceName, maker, router, sessionId, t]);
 
-  const forkAtMessage = useCallback((clientId: string, draft?: MobileMessageDraft) => {
+  const forkAtMessage = useCallback(async (clientId: string, draft?: MobileMessageDraft) => {
     if (!deviceId || messageActionBusy) return;
-    Alert.alert(
-      t('session.screen.forkConfirmTitle'),
-      t('session.screen.forkConfirmDescription'),
-      [
-        { text: t('session.screen.forkCancel'), style: 'cancel' },
-        {
-          text: t('session.screen.forkConfirm'),
-          onPress: () => void performForkAtMessage(clientId, draft),
-        },
-      ],
-    );
-  }, [deviceId, messageActionBusy, performForkAtMessage, t]);
+    const owner = getMobileAuthOwner();
+    const capabilities = currentSession?.orcaRole === 'lead'
+      ? await maker.getForkCapabilities(sessionId, clientId).catch(() => undefined) : undefined;
+    if (!isMobileAuthOwnerCurrent(owner) || outboxSessionAliveRef.current !== sessionId) return;
+    showForkConfirmation({
+      t, title: t('session.screen.forkConfirmTitle'), ordinaryDescription: t('session.screen.forkConfirmDescription'),
+      isLead: currentSession?.orcaRole === 'lead', capabilities,
+      onSelect: choice => {
+        if (isMobileAuthOwnerCurrent(owner) && outboxSessionAliveRef.current === sessionId) {
+          return performForkAtMessage(clientId, draft, choice);
+        }
+      },
+    });
+  }, [currentSession?.orcaRole, deviceId, maker, sessionId, messageActionBusy, performForkAtMessage, t]);
 
   const historyRecoveryError = inputProjection.error ?? (tailBannerState?.kind === 'error-tail'
     ? (tailBannerState.rawError ?? tailBannerState.text)

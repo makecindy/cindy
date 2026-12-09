@@ -26,7 +26,7 @@ vi.mock('react-i18next', () => ({
     init: vi.fn(),
   },
   useTranslation: () => ({
-    t: (key: string) => key,
+    t: (key: string, values?: { members?: string }) => values?.members ? key + ' ' + values.members : key,
   }),
 }));
 
@@ -91,6 +91,53 @@ describe('useForkAtMessage', () => {
     confirm.mockResolvedValue(true);
     getForkCapabilities.mockResolvedValue({});
     confirmThree.mockResolvedValue('cancel');
+  });
+
+  it('starts an ordinary request while a team receipt is pending', async () => {
+    getForkCapabilities.mockResolvedValue({ forkRequestVersion: 1, forkTeamContext: true, handoffMembers: ['Review'] });
+    confirmThree.mockResolvedValueOnce('confirm').mockResolvedValueOnce('cancel').mockResolvedValueOnce('tertiary');
+    requestFork.mockResolvedValueOnce({ state: 'pending' }).mockResolvedValueOnce({ state: 'complete', session: { id: 'old-team' } });
+    const { result } = renderHook(() => useForkAtMessage({ sessionId: 'lead', messageClientId: 'anchor' }));
+    await act(async () => { await result.current(); });
+    await act(async () => { await result.current(); });
+    const [first, next] = requestFork.mock.calls.map(([request]) => request);
+    expect(next.action).toBe('create');
+    expect(next.requestId).not.toBe(first.requestId);
+    expect(next.forkTeamContext).toBeUndefined();
+    expect(next.allowPluginHandoff).toBeUndefined();
+    expect(requestFork).toHaveBeenCalledTimes(2);
+  });
+
+  it('retries only the last confirmed ordinary choice', async () => {
+    getForkCapabilities.mockResolvedValue({ forkRequestVersion: 1, forkTeamContext: true, handoffMembers: ['Review'] });
+    confirmThree.mockResolvedValueOnce('confirm').mockResolvedValueOnce('cancel').mockResolvedValueOnce('tertiary').mockResolvedValueOnce('confirm');
+    requestFork.mockResolvedValueOnce({ state: 'pending' }).mockResolvedValueOnce({state:'failed'}).mockResolvedValueOnce({state:'complete',session:{id:'another-team'}});
+    const { result } = renderHook(() => useForkAtMessage({ sessionId: 'lead', messageClientId: 'anchor' }));
+    await act(async () => { await result.current(); });
+    await act(async () => { await result.current(); });
+    const [first,,third] = requestFork.mock.calls.map(([request]) => request);
+    expect(third.action).toBe('create');
+    expect(third.forkTeamContext).toBeUndefined();
+    expect(third.allowPluginHandoff).toBeUndefined();
+    expect(third.requestId).not.toBe(first.requestId);
+  });
+
+  it.each(['confirm', 'tertiary', 'cancel'])('applies the collaboration fork choice %s', async choice => {
+    getForkCapabilities.mockResolvedValue({ forkRequestVersion: 1, forkTeamContext: true, handoffMembers: ['Review'] });
+    confirmThree.mockResolvedValue(choice);
+    requestFork.mockResolvedValue({ state: 'complete', session: { id: 'forked' } });
+    const { result } = renderHook(() => useForkAtMessage({ sessionId: 'lead', messageClientId: 'anchor' }));
+    await act(async () => { await result.current(); });
+    expect(confirm).not.toHaveBeenCalled();
+    expect(confirmThree.mock.calls[0]?.[0].description).toContain('forkTeamHandoff Review');
+    if (choice === 'cancel') {
+      expect(requestFork).not.toHaveBeenCalled();
+      expect(localStorage.length).toBe(0);
+    } else {
+      expect(requestFork).toHaveBeenCalledTimes(1);
+      expect(requestFork.mock.calls[0]![0].allowPluginHandoff).toBe(choice === 'confirm' || undefined);
+      expect(requestFork.mock.calls[0]![0].forkTeamContext).toBe(choice === 'confirm' || undefined);
+    }
   });
 
   it.each(['failed', 'not-sent'])('forgets %s before cancel so the anchor can fork again', async state => {

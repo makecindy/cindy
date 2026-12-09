@@ -11,6 +11,7 @@ import { createLogger } from '@/lib/logger';
 const log = createLogger('workLouderCodexTaskActions');
 
 export interface WorkLouderCodexTaskActionHost {
+  forkWithChoice?(anchorClientId: string): Promise<void>;
   navigate(path: string): void;
   t(key: string): string;
 }
@@ -26,6 +27,10 @@ export async function forkCurrentTaskFromKeyboard(
     );
     if (!latestAssistant?.clientId) {
       toast.error(host.t('chat.userMessage.forkErrors.noPriorAssistant'));
+      return;
+    }
+    if (host.forkWithChoice) {
+      await host.forkWithChoice(latestAssistant.clientId);
       return;
     }
     const newSession = await forkAtMessage(sessionId, latestAssistant.clientId);

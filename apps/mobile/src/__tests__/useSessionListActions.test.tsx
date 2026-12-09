@@ -48,7 +48,7 @@ vi.mock('react-native', () => ({
 }));
 vi.mock('react-i18next', async (original) => ({
   ...await original<typeof import('react-i18next')>(),
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({ t: (key: string, values?: { members?: string }) => values?.members ? key + ' ' + values.members : key }),
 }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({
   invoke: mocks.invoke,
@@ -134,12 +134,31 @@ describe('fork from the task options sheet', () => {
       if (channel === 'local-db:sessions:get') return row;
       if (channel === 'local-db:messages:list') return list(...args);
       if (channel === 'maker:fork') {
-        if ((args[0] as { action?: string }).action === 'capabilities') return { forkRequestVersion: 1 };
+        if ((args[0] as { action?: string }).action === 'capabilities') return { forkRequestVersion: 1, forkTeamContext: true, handoffMembers: ['Review'] };
         return handleFork(args[0] as ForkRequest | string, args[1] as string | undefined);
       }
       throw new Error('Unexpected channel ' + channel);
     });
     render('all');
+  });
+
+  it.each(['forkCancel', 'forkOrdinary', 'forkTeam'])('handles a Lead list fork choice %s', async selection => {
+    act(() => actions.showSessionOptions({ ...row, orcaRole: 'lead' }));
+    act(() => actions.handleSessionSheetAction('fork'));
+    await act(async () => actions.handleSessionSheetClosed());
+    const dialog = vi.mocked(Alert.alert).mock.lastCall;
+    expect(dialog?.[1]).toContain('forkTeamHandoff Review');
+    list.mockReturnValue([message('later-reply', 200)]);
+    const button = dialog?.[2]?.find(item => item.text === 'session.screen.' + selection);
+    expect(button).toBeDefined();
+    await act(async () => { await button?.onPress?.(); });
+    if (selection === 'forkCancel') expect(writes()).toEqual([]);
+    else {
+      expect(writes()).toHaveLength(1);
+      expect((writes()[0] as ForkRequest).messageClientId).toBe('answer');
+      expect((writes()[0] as ForkRequest).allowPluginHandoff).toBe(selection === 'forkTeam' || undefined);
+      expect((writes()[0] as ForkRequest).forkTeamContext).toBe(selection === 'forkTeam' || undefined);
+    }
   });
 
   it('waits for dismissal, takes the latest completed reply and opens the child once on its computer', async () => {
@@ -156,6 +175,28 @@ describe('fork from the task options sheet', () => {
     expect(mocks.invoke.mock.calls.every(([device]) => device === 'host')).toBe(true);
     expect(open).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: child.id, deviceLinkDeviceId: 'host' }));
     expect(remoteSessionStore.getSessions().find(item => item.id === child.id)).toMatchObject({ title: child.title });
+  });
+
+  it('checks the confirmed team request and keeps other modes and cutoffs independent', async () => {
+    handleFork.mockReturnValue({state:'pending'});
+    const select = async (button: string) => {
+      act(() => actions.showSessionOptions({ ...row, orcaRole: 'lead' }));
+      act(() => actions.handleSessionSheetAction('fork'));
+      await act(async () => actions.handleSessionSheetClosed());
+      const choice = vi.mocked(Alert.alert).mock.lastCall![2]!.find(item => item.text === 'session.screen.' + button)!;
+      await act(async () => { await choice.onPress!(); });
+    };
+    await select('forkTeam');
+    const check = vi.mocked(Alert.alert).mock.lastCall![2]![1]!;
+    await act(async () => { await check.onPress!(); });
+    await select('forkOrdinary');
+    list.mockReturnValue([message('later', 200)]);
+    await select('forkTeam');
+    const [team, status, ordinary, later] = writes() as ForkRequest[];
+    expect(status).toEqual({...team, action:'status'});
+    expect(ordinary!.forkTeamContext).toBeUndefined();
+    expect(later).toMatchObject({messageClientId:'later', allowPluginHandoff:true});
+    expect(new Set([team, ordinary, later].map(request => request!.requestId)).size).toBe(3);
   });
 
   it('recovers a lost create by its original ID after reopening even when a newer reply arrives', async () => {

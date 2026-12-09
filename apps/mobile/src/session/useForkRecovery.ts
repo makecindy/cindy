@@ -5,7 +5,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { useTranslation } from 'react-i18next';
 import {
-  recoverForkRequest, shouldForgetForkRequest,
+  forkChoiceKey, recoverForkRequest, teamForkFailure, shouldForgetForkRequest,
   type ForkRequest, type ForkTarget, type ForkOutcome, type ForkClientReceipt,
 } from '@cindy/maker-shared/fork-request';
 import { remoteAgentErrorCode } from '@cindy/device-link';
@@ -32,22 +32,26 @@ export function useForkRecovery(input: {
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   const request = useRef<{ scope: string; value: ForkRequest } | undefined>(undefined);
-  const selection = useRef<{ scope: string; clientId: string; draft?: MobileMessageDraft;
+  const selection = useRef<{ scope: string; clientId: string; draft?: MobileMessageDraft; forkTeamContext?: true | 'handoff';
     owner: ReturnType<typeof getMobileAuthOwner> } | undefined>(undefined);
   const pickedTarget = useRef<ForkTarget | undefined>(undefined);
   return useMemo(() => {
-    const run = async (clientId: string, draft?: MobileMessageDraft, target?: ForkTarget, checkOnly = false) => {
+    const run = async (clientId: string, draft?: MobileMessageDraft, target?: ForkTarget, checkOnly = false, forkTeamContext?: true | 'handoff') => {
       const captured = current.current;
       if (active.current === captured.scope) return;
       const translate = tRef.current;
       const owner = getMobileAuthOwner();
       const isCurrent = () => alive.current && current.current.scope === captured.scope && isMobileAuthOwnerCurrent(owner);
-      const storageKey = `cindy.fork-request.v1:${JSON.stringify([owner.accountKey, captured.storageScope, clientId])}`;
+      const legacyKey = `cindy.fork-request.v1:${JSON.stringify([owner.accountKey, captured.storageScope, clientId])}`;
+      const choice = { ...(forkTeamContext ? { forkTeamContext: true as const } : {}), ...(forkTeamContext === 'handoff' ? { allowPluginHandoff: true as const } : {}) };
+      const mode = forkChoiceKey(choice);
+      const storageKey = legacyKey + ':' + mode;
+      if (request.current && forkChoiceKey(request.current.value) !== mode) request.current = undefined;
       active.current = captured.scope;
       captured.onBusy(clientId);
       const choose = () => {
         if (!isCurrent()) return;
-        selection.current = { scope: captured.scope, clientId, draft, owner };
+        selection.current = { scope: captured.scope, clientId, draft, owner, forkTeamContext };
         pickedTarget.current = undefined;
         captured.setPickerOpen(true);
       };
@@ -66,22 +70,30 @@ export function useForkRecovery(input: {
           translate(pending ? 'session.forkRecovery.pendingDescription' : failedTarget ? 'session.forkRecovery.handoffDescription' : historyUnavailable ? 'session.forkRecovery.unavailableDescription' : 'session.screen.createFailedDefault'), [
             { text: translate('session.screen.forkCancel'), style: 'cancel' },
             { text: translate(pending ? 'session.forkRecovery.check' : 'session.forkRecovery.retry'),
-              onPress: () => { if (isCurrent()) void run(clientId, draft, unconfirmed ? undefined : failedTarget, pending || unconfirmed); } },
+              onPress: () => { if (isCurrent()) void run(clientId, draft, unconfirmed ? undefined : failedTarget, pending || unconfirmed, forkTeamContext); } },
             { text: translate(supported ? 'session.forkRecovery.choose' : 'session.forkRecovery.update'),
               onPress: supported ? choose : () => captured.onError(translate('session.forkRecovery.update')) },
           ]);
       };
       try {
-        let caps: { forkRequestVersion?: number; historyHandoff?: boolean } = {};
-        try { caps = await captured.maker.getForkCapabilities(); }
+        const legacy = await AsyncStorage.getItem(legacyKey);
+        if (!isCurrent()) return;
+        if (legacy && legacy.length > 8192) throw new Error(translate('session.forkRecovery.pendingDescription'));
+        if (legacy && forkChoiceKey(JSON.parse(legacy)) === mode) {
+          if (!await AsyncStorage.getItem(storageKey)) await AsyncStorage.setItem(storageKey, legacy);
+          await AsyncStorage.removeItem(legacyKey);
+        }
+        let caps: { forkTeamContext?: boolean; forkRequestVersion?: number; historyHandoff?: boolean } = {};
+        try { caps = await captured.maker.getForkCapabilities(forkTeamContext ? captured.sessionId : undefined); }
         catch (error) {
           if (!/INVALID_PARAMS|CHANNEL_NOT_ALLOWED|UNSUPPORTED_CAPABILITY/.test(formatRemoteError(error))) throw error;
         }
         if (!isCurrent()) return;
+        if (forkTeamContext && !caps.forkTeamContext) { captured.onError(translate('session.forkRecovery.update')); return; }
         if (caps.forkRequestVersion !== 1) {
           const saved = await AsyncStorage.getItem(storageKey);
           if (!isCurrent()) return;
-          if (target || checkOnly || saved || request.current?.scope === captured.scope) { captured.onError(translate('session.forkRecovery.update')); return; }
+          if (forkTeamContext || target || checkOnly || saved || legacy || request.current?.scope === captured.scope) { captured.onError(translate('session.forkRecovery.update')); return; }
           try {
             const session = await captured.maker.fork(captured.sessionId, clientId);
             if (isCurrent()) captured.onComplete(session, draft);
@@ -100,11 +112,11 @@ export function useForkRecovery(input: {
           if (saved) {
             if (saved.length > 8192) throw new Error(translate('session.forkRecovery.pendingDescription'));
             value = JSON.parse(saved) as ForkRequest;
-            if (value.version !== 1 || value.sourceSessionId !== captured.sessionId || value.messageClientId !== clientId || !value.requestId) {
+            if (forkChoiceKey(value) !== mode || value.version !== 1 || value.sourceSessionId !== captured.sessionId || value.messageClientId !== clientId || !value.requestId) {
               throw new Error(translate('session.forkRecovery.pendingDescription'));
             }
           } else value = { version: 1, action: 'create', requestId: randomUUID(),
-            sourceSessionId: captured.sessionId, messageClientId: clientId, ...(target ? { target } : {}) };
+            sourceSessionId: captured.sessionId, messageClientId: clientId, ...choice, ...(target ? { target } : {}) };
           await AsyncStorage.setItem(storageKey, JSON.stringify(value));
           if (!isCurrent()) return;
           request.current = { scope: captured.scope, value };
@@ -147,7 +159,8 @@ export function useForkRecovery(input: {
       } catch (error) {
         if (isCurrent()) {
           const message = formatRemoteError(error);
-          const key = inputProjectionErrorI18nKey(message) ?? remoteActionErrorI18nKey(message);
+          const reason = teamForkFailure(message);
+          const key = reason ? 'session.screen.forkTeamFailure.' + reason : inputProjectionErrorI18nKey(message) ?? remoteActionErrorI18nKey(message);
           captured.onError(key ? translate(key) : message);
         }
       } finally {
@@ -173,7 +186,7 @@ export function useForkRecovery(input: {
         Alert.alert(translate('session.forkRecovery.choose'), translate('session.forkRecovery.handoffDescription'), [
           { text: translate('session.screen.forkCancel'), style: 'cancel' },
           { text: translate('session.forkRecovery.continue'), onPress: () => {
-            if (alive.current && current.current.scope === pending.scope && isMobileAuthOwnerCurrent(pending.owner)) void run(pending.clientId, pending.draft, target);
+            if (alive.current && current.current.scope === pending.scope && isMobileAuthOwnerCurrent(pending.owner)) void run(pending.clientId, pending.draft, target, false, pending.forkTeamContext);
           } },
         ]);
       },

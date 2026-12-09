@@ -5,7 +5,7 @@ import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { toast } from '@/lib/toast';
 import { ApiError } from '@/lib/httpClient';
 import { forkAtMessage, getForkCapabilities, requestFork } from '@/lib/sessionService';
-import { createForkRequestId, shouldForgetForkRequest, type ForkRequest, type ForkTarget, type ForkOutcome } from '@cindy/maker-shared/fork-request';
+import { forkChoiceKey, createForkRequestId, teamForkFailure, shouldForgetForkRequest, type ForkRequest, type ForkTarget, type ForkOutcome } from '@cindy/maker-shared/fork-request';
 import { ForkTargetPicker } from './ForkTargetPicker';
 import { saveDraft as saveComposerDraft } from '@/lib/composerDraftStore';
 import type { JSONContent } from '@tiptap/core';
@@ -49,12 +49,13 @@ interface UseForkAtMessageOptions {
 }
 
 export interface ForkAtMessageRunOptions {
+  anchorClientId?: string;
   onConfirmed?: () => void;
 }
 
 export function useForkAtMessage({
   sessionId,
-  messageClientId,
+  messageClientId: defaultAnchor,
   forkBlocked,
   draftText,
   draftDocument,
@@ -67,21 +68,24 @@ export function useForkAtMessage({
   const active = useRef(false);
   const generation = useRef(0);
   const request = useRef<ForkRequest | undefined>(undefined);
-  const sourceKey = `${sessionId ?? ''}\u0000${messageClientId ?? ''}`;
+  const sourceKey = `${sessionId ?? ''}\u0000${defaultAnchor ?? ''}`;
   const sourceKeyRef = useRef(sourceKey);
   sourceKeyRef.current = sourceKey;
   useEffect(() => {
     generation.current += 1;
     request.current = undefined;
     return () => { generation.current += 1; };
-  }, [sessionId, messageClientId]);
+  }, [sessionId, defaultAnchor]);
 
   return useCallback(async (options?: ForkAtMessageRunOptions) => {
-    if (!sessionId || !messageClientId || active.current) return;
+    const messageClientId = options?.anchorClientId ?? defaultAnchor;
+    if (!sessionId || !messageClientId || active.current || sourceKeyRef.current !== sourceKey) return;
+    if (request.current?.messageClientId !== messageClientId) request.current = undefined;
     const captured = generation.current;
     const owner = getDataOwnerGeneration();
     const current = () => generation.current === captured && sourceKeyRef.current === sourceKey && isDataOwnerGenerationCurrent(owner);
-    const storageKey = `cindy.fork-request.v1:${JSON.stringify([owner.dataOwnerId, getSessionDeviceId(sessionId), sessionId, messageClientId])}`;
+    const legacyKey = `cindy.fork-request.v1:${JSON.stringify([owner.dataOwnerId, getSessionDeviceId(sessionId), sessionId, messageClientId])}`;
+    let storageKey = legacyKey;
     const remember = (next: ForkRequest) => {
       if (!current()) return;
       localStorage.setItem(storageKey, JSON.stringify(next));
@@ -102,20 +106,40 @@ export function useForkAtMessage({
       toast.error(t('chat.userMessage.forkBusy'));
       return;
     }
-    const confirmed = await confirm({
-      title: t('chat.messageActionBar.forkConfirmTitle'),
-      description: t('chat.messageActionBar.forkConfirmDescription'),
-      confirmText: t('chat.messageActionBar.forkConfirm'),
-      cancelText: t('chat.messageActionBar.forkCancel'),
-      autoFocusConfirm: true,
-    });
-    if (!confirmed) return;
-    if (!current() || active.current) return;
     active.current = true;
-    options?.onConfirmed?.();
     try {
-      const capabilities = await getForkCapabilities(sessionId);
+      const capabilities = await getForkCapabilities(sessionId, messageClientId);
+      const members = capabilities.handoffMembers;
       if (!current()) return;
+      const choice = capabilities.forkTeamContext ? await confirmThree({
+        title: t('chat.messageActionBar.forkConfirmTitle'),
+        description: [t('chat.messageActionBar.forkTeamDescription'), members?.length && t('chat.messageActionBar.forkTeamHandoff', { members: members.join(t('commonUi.listSeparator')) })].filter(Boolean).join('\n\n'),
+        textClassName: 'whitespace-pre-line [overflow-wrap:anywhere]',
+        maxWidth: 520,
+        autoFocusConfirm: true,
+        confirmText: t('chat.messageActionBar.forkTeam'),
+        tertiaryText: t('chat.messageActionBar.forkOrdinary'),
+        cancelText: t('chat.messageActionBar.forkCancel'),
+      }) : undefined;
+      const confirmed = choice === undefined ? await confirm({
+        title: t('chat.messageActionBar.forkConfirmTitle'),
+        description: t('chat.messageActionBar.forkConfirmDescription'),
+        confirmText: t('chat.messageActionBar.forkConfirm'),
+        cancelText: t('chat.messageActionBar.forkCancel'),
+        autoFocusConfirm: true,
+      }) : choice !== 'cancel';
+      if (!confirmed || !current()) return;
+      const collaboration = choice === 'confirm' ? { forkTeamContext: true as const, ...(members?.length ? { allowPluginHandoff: true as const } : {}) } : {};
+      const mode = forkChoiceKey(collaboration);
+      storageKey = legacyKey + ':' + mode;
+      request.current = undefined;
+      const legacy = localStorage.getItem(legacyKey);
+      if (legacy && legacy.length > 8192) throw new Error(t('chat.forkRecovery.pendingDescription'));
+      if (legacy && forkChoiceKey(JSON.parse(legacy)) === mode) {
+        if (!localStorage.getItem(storageKey)) localStorage.setItem(storageKey, legacy);
+        localStorage.removeItem(legacyKey);
+      }
+      options?.onConfirmed?.();
       let outcome: ForkOutcome | undefined;
       let completedRequest: ForkRequest | undefined;
       let selectedTarget: ForkTarget | undefined;
@@ -133,7 +157,7 @@ export function useForkAtMessage({
         if (!target) { toast.error(t('chat.forkRecovery.selectModel')); return false; }
         selectedTarget = target;
         remember({ version: 1, action: 'create', requestId: createForkRequestId(), sourceSessionId: sessionId,
-          messageClientId, target });
+          messageClientId, ...collaboration, target });
         return true;
       };
       let newSession;
@@ -142,12 +166,12 @@ export function useForkAtMessage({
         if (!request.current && saved) {
           if (saved.length > 8192) throw new Error(t('chat.forkRecovery.pendingDescription'));
           const prior = JSON.parse(saved) as ForkRequest;
-          if (prior.version !== 1 || prior.sourceSessionId !== sessionId || prior.messageClientId !== messageClientId || !prior.requestId) {
+          if (forkChoiceKey(prior) !== mode || prior.version !== 1 || prior.sourceSessionId !== sessionId || prior.messageClientId !== messageClientId || !prior.requestId) {
             throw new Error(t('chat.forkRecovery.pendingDescription'));
           }
           request.current = prior;
         }
-        if (!request.current) remember({ version: 1, action: 'create', requestId: createForkRequestId(), sourceSessionId: sessionId, messageClientId });
+        if (!request.current) remember({ version: 1, action: 'create', requestId: createForkRequestId(), sourceSessionId: sessionId, messageClientId, ...collaboration });
         while (current()) {
           const attempt = request.current!;
           let confirmedFailure = false;
@@ -203,7 +227,7 @@ export function useForkAtMessage({
           }
         }
       } else {
-        if (request.current || localStorage.getItem(storageKey)) {
+        if (choice === 'confirm' || request.current || localStorage.getItem(storageKey) || localStorage.getItem(legacyKey)) {
           toast.error(t('chat.forkRecovery.update'));
           return;
         }
@@ -251,6 +275,8 @@ export function useForkAtMessage({
       if (outcome) toast.success(t(outcome === 'native' ? 'chat.forkRecovery.nativeSuccess' : 'chat.forkRecovery.handoffSuccess'));
     } catch (err) {
       if (!current()) return;
+      const reason = teamForkFailure(err);
+      if (reason) { toast.error(t('chat.messageActionBar.forkTeamFailure.' + reason)); return; }
       const code = err instanceof ApiError ? err.code : 'UNKNOWN';
       const detail = err instanceof Error ? err.message : String(err);
       const formattedRemote = formatRemoteError(err);
@@ -282,7 +308,8 @@ export function useForkAtMessage({
     }
   }, [
     sessionId,
-    messageClientId,
+    defaultAnchor,
+    sourceKey,
     navigationMode,
     reportSessionNavigation,
     forkBlocked,
