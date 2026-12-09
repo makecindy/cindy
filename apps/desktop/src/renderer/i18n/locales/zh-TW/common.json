@@ -26854,7 +26854,7 @@
       },
       "rotate": {
         "title": "輪流",
-        "hint": "每個新任務換下一個來源，平均分擔。"
+        "hint": "每個任務換下一個來源，平均分擔。"
       },
       "cheapest": {
         "title": "最省錢",
@@ -26870,7 +26870,7 @@
       },
       "weighted": {
         "title": "按比例分配",
-        "hint": "新任務按各來源設定的比例交錯分配；用不了的來源這次不參與。"
+        "hint": "任務按各來源設定的比例交錯分配；用不了的來源這次不參與。"
       }
     },
     "picker": {
@@ -26974,7 +26974,7 @@
       "temporarilyUnavailable": "暫時無法使用",
       "billingRecovery": "餘額不足，測試連線成功後恢復",
       "quotaResetTime": "配額用完，{{time}} 重設",
-      "weightHint": "按比例分配時，比例數值越大分到的新任務越多，1–1000。",
+      "weightHint": "按比例分配時，比例數值越大分到的任務越多，1–1000。",
       "sources": "可以用的來源",
       "sourcesEmpty": "可以放不同的模型 · 實際呼叫了哪個會顯示在任務裡 · 從下面加入已經連線的模型",
       "sourcesEmptyMerged": "還沒有來源。從下面加入已經連線的供應商。",
@@ -26988,6 +26988,7 @@
       "notConnected": "沒有連線",
       "remove": "移出這個路由",
       "useSource": "讓這個路由使用 {{name}}",
+      "sourceOffHint": "關掉後，正在用它的對話下一則訊息會自動換走。",
       "try": {
         "title": "試一下",
         "hint": "看看現在開新任務會用誰。不傳訊息，不花配額。",
@@ -27009,7 +27010,7 @@
       "exceptions": {
         "title": "例外",
         "hint": "按選法挑之前先看這些情況，從上到下。",
-        "empty": "還沒有例外，每個新任務都按上面的選法挑。",
+        "empty": "還沒有例外，每個任務都按上面的選法挑。",
         "imageRule": "訊息裡有圖片時，只用能看圖的來源",
         "hoursRule": "{{from}}–{{to}} 改走「{{name}}」",
         "hoursRuleDays": "{{days}} {{from}}–{{to}} 改走「{{name}}」",
@@ -27124,6 +27125,9 @@
     },
     "turnSwitch": {
       "preflightUnavailable": "目前來源暫不可用或配額已滿，傳送前自動切換",
+      "sourceDisabled": "{{from}} 已在路由裡停用，按「{{strategy}}」換過來繼續",
+      "sourceDisabledPlain": "{{from}} 已在路由裡停用，已換過來繼續",
+      "sourceDisabledKept": "這個來源已在路由裡停用，暫時沒有別的來源可換，先繼續用它",
       "imageInput": "本輪包含圖片，自動切換至支援視覺的來源",
       "cacheExpired": "任務隔了較久才繼續，依路由重新挑選來源"
     },

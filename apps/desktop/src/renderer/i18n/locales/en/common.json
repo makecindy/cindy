@@ -27008,7 +27008,7 @@
       },
       "rotate": {
         "title": "Rotate",
-        "hint": "Each new session goes to the next source, sharing the load evenly."
+        "hint": "Each session goes to the next source, sharing the load evenly."
       },
       "cheapest": {
         "title": "Cheapest",
@@ -27024,7 +27024,7 @@
       },
       "weighted": {
         "title": "Split by ratio",
-        "hint": "Spreads new sessions across sources by their ratio, interleaved; unavailable sources sit out this time."
+        "hint": "Spreads sessions across sources by their ratio, interleaved; unavailable sources sit out this time."
       }
     },
     "picker": {
@@ -27129,7 +27129,7 @@
       "temporarilyUnavailable": "Temporarily unavailable",
       "billingRecovery": "Insufficient balance. A successful connection test restores allocation.",
       "quotaResetTime": "Quota exhausted · resets at {{time}}",
-      "weightHint": "With “Split by ratio”, a higher value gets more new sessions. 1–1000.",
+      "weightHint": "With “Split by ratio”, a higher value gets more sessions. 1–1000.",
       "sources": "Sources it can use",
       "sourcesEmpty": "Different models can sit together · The session shows which one was used · Add a connected model below",
       "sourcesEmptyMerged": "No sources yet. Add a connected provider below.",
@@ -27143,6 +27143,7 @@
       "notConnected": "Not connected",
       "remove": "Remove from this route",
       "useSource": "Let this route use {{name}}",
+      "sourceOffHint": "When turned off, chats using it switch away on their next message.",
       "try": {
         "title": "Try it",
         "hint": "See which source a new session would use right now. Nothing is sent and no quota is used.",
@@ -27164,7 +27165,7 @@
       "exceptions": {
         "title": "Exceptions",
         "hint": "Checked before the pick rule, from top to bottom.",
-        "empty": "No exceptions yet. Every new session uses the pick rule above.",
+        "empty": "No exceptions yet. Every session uses the pick rule above.",
         "imageRule": "When the message has images, use only sources that can see images",
         "hoursRule": "{{from}}–{{to}}: use “{{name}}” instead",
         "hoursRuleDays": "{{days}} {{from}}–{{to}}: use “{{name}}” instead",
@@ -27285,6 +27286,9 @@
     },
     "turnSwitch": {
       "preflightUnavailable": "Current source unavailable or out of quota; switched before sending",
+      "sourceDisabled": "{{from}} was turned off in the route; switched here by “{{strategy}}”",
+      "sourceDisabledPlain": "{{from}} was turned off in the route; switched here",
+      "sourceDisabledKept": "This source was turned off in the route and no other source is available; still using it for now",
       "imageInput": "Message includes images; switched to a vision-capable source",
       "cacheExpired": "Session resumed after a long break; re-selected source by route"
     },

@@ -22,6 +22,7 @@ import type {
   ModelGroupTurnCurrentRoute,
   ModelGroupTurnDecision,
   ModelGroupTurnDecisionSwitch,
+  ModelGroupTurnSwitchNoteDetail,
 } from './turnRouting.js';
 
 const log = createLogger('model-groups:turn-routing');
@@ -130,15 +131,42 @@ export interface RunModelGroupBeforeSendPorts {
   pinLocalSource?(sessionId: string, route: { providerId: string; accountId?: string }): Promise<void> | void;
   releaseLocalProviderGroup?(sessionId: string, providerId: string): Promise<void> | void;
   writeSwitchNote?(sessionId: string, note: ModelGroupRouteNote, clientId: string): Promise<void>;
-  describeCause?(cause: ModelGroupTurnDecisionSwitch['cause']): string;
+  describeCause?(cause: ModelGroupTurnDecisionSwitch['cause'], detail?: ModelGroupTurnSwitchNoteDetail): string;
+  commitRoutePick(decisionId: string): void;
   runAsOwner?<T>(work: () => Promise<T>): Promise<T>;
 }
 
 const DEFAULT_CAUSE_LABELS: Record<ModelGroupTurnDecisionSwitch['cause'], string> = {
   'preflight-unavailable': 'Current source unavailable before send',
+  'source-disabled': 'Source turned off in the route',
   'image-input': 'Switched to a vision-capable source for images',
   'cache-expired': 'Re-evaluated after prompt cache expired',
 };
+
+export function describeModelGroupTurnSwitchCause(
+  translate: (key: string) => string,
+  cause: ModelGroupTurnDecisionSwitch['cause'],
+  detail?: ModelGroupTurnSwitchNoteDetail,
+): string {
+  if (cause === 'preflight-unavailable') return translate('modelGroups.turnSwitch.preflightUnavailable');
+  if (cause === 'image-input') return translate('modelGroups.turnSwitch.imageInput');
+  if (cause === 'cache-expired') return translate('modelGroups.turnSwitch.cacheExpired');
+  if (detail?.kept) return translate('modelGroups.turnSwitch.sourceDisabledKept');
+  const from = detail?.fromLabel ?? '';
+  const strategy = detail?.strategy ? translate(`modelGroups.strategy.${detail.strategy}.title`) : '';
+  return strategy
+    ? translate('modelGroups.turnSwitch.sourceDisabled').replaceAll('{{from}}', from).replaceAll('{{strategy}}', strategy)
+    : translate('modelGroups.turnSwitch.sourceDisabledPlain').replaceAll('{{from}}', from);
+}
+
+function describeSwitchReason(
+  ports: Pick<RunModelGroupBeforeSendPorts, 'describeCause'>,
+  cause: ModelGroupTurnDecisionSwitch['cause'],
+  detail: ModelGroupTurnSwitchNoteDetail,
+): string {
+  if (cause === 'source-disabled' && ports.describeCause) return ports.describeCause(cause, detail);
+  return `${detail.fromLabel} → ${ports.describeCause?.(cause, detail) ?? DEFAULT_CAUSE_LABELS[cause]}`;
+}
 
 function asModelGroupAgentKind(value: string | null | undefined): ModelGroupAgentKind | null {
   if (value === 'cc' || value === 'claude-code') return 'cc';
@@ -470,14 +498,18 @@ export async function runModelGroupBeforeSend(
         return { switched: true, decision: switchDecision };
       }
 
+      if (switchDecision.decisionId) ports.commitRoutePick(switchDecision.decisionId);
+
       if (ports.writeSwitchNote) {
-        const reason = ports.describeCause?.(switchDecision.cause) ?? DEFAULT_CAUSE_LABELS[switchDecision.cause];
         const note: ModelGroupRouteNote = {
           pluginName: switchDecision.groupName,
           outcome: 'routed',
           modelName: switchDecision.toLabel,
           ...(switchDecision.target.effort ? { effort: switchDecision.target.effort } : {}),
-          reason: `${switchDecision.fromLabel} → ${reason}`,
+          reason: describeSwitchReason(ports, switchDecision.cause, {
+            fromLabel: switchDecision.fromLabel,
+            ...(switchDecision.strategy ? { strategy: switchDecision.strategy } : {}),
+          }),
           source: 'model-group',
         };
         await ports.writeSwitchNote(sessionId, note, `model-group-turn:${sessionId}:${randomUUID()}`).catch((error) => {
@@ -520,11 +552,32 @@ export async function runModelGroupBeforeSend(
             excludedCandidateKeys,
             ...(options.forceCurrentUnavailable ? { forceCurrentUnavailable: true } : {}),
           });
-      if (currentDecision.action !== 'switch' || options.signal?.aborted) {
+      if (options.signal?.aborted) return { switched: false };
+      if (currentDecision.action === 'keep' && currentDecision.reason === 'source-disabled-no-alternative') {
+        await ports.writeSwitchNote?.(sessionId, {
+          pluginName: currentDecision.groupName,
+          outcome: 'routed',
+          modelName: currentDecision.fromLabel,
+          reason: describeSwitchReason(ports, 'source-disabled', {
+            fromLabel: currentDecision.fromLabel,
+            strategy: currentDecision.strategy,
+            kept: true,
+          }),
+          source: 'model-group',
+        }, `model-group-turn:${sessionId}:${randomUUID()}`).catch((error) => {
+          log.warn('model group disabled-source note failed', {
+            sessionId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
         return { switched: false };
       }
-      const canRetryNextCandidate =
-        currentDecision.cause === 'preflight-unavailable' || currentDecision.cause === 'image-input';
+      if (currentDecision.action !== 'switch') {
+        return { switched: false };
+      }
+      const canRetryNextCandidate = currentDecision.cause === 'preflight-unavailable'
+        || currentDecision.cause === 'source-disabled'
+        || currentDecision.cause === 'image-input';
       try {
         const applied = await applySwitchDecision(currentDecision);
         if (applied.stopRetry) return { switched: false };

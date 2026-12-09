@@ -2383,6 +2383,7 @@ describe('maker SEND transaction', () => {
     const { deps } = createDeps({
       applyPendingAgentSwitch: async id => {
         await runModelGroupBeforeSend({
+          commitRoutePick: () => {},
           readSession: async () => ({ ...profile, source: 'bot', scheduledModelBaseline: null }),
           readDeferredChoice: store.read,
           evaluateTurnRouting: async () => ({ action: 'keep', reason: 'unbound' }),

@@ -27326,7 +27326,7 @@
       },
       "rotate": {
         "title": "À tour de rôle",
-        "hint": "Chaque nouvelle tâche passe à la source suivante et répartit la charge."
+        "hint": "Chaque tâche passe à la source suivante et répartit la charge."
       },
       "cheapest": {
         "title": "Le moins cher",
@@ -27342,7 +27342,7 @@
       },
       "weighted": {
         "title": "Répartir par ratio",
-        "hint": "Répartit les nouvelles tâches en alternance selon le ratio de chaque source ; les sources indisponibles passent leur tour."
+        "hint": "Répartit les tâches en alternance selon le ratio de chaque source ; les sources indisponibles passent leur tour."
       }
     },
     "picker": {
@@ -27448,7 +27448,7 @@
       "temporarilyUnavailable": "Temporairement indisponible",
       "billingRecovery": "Solde insuffisant. Un test de connexion réussi rétablit la répartition.",
       "quotaResetTime": "Quota épuisé, réinitialisation à {{time}}",
-      "weightHint": "Avec « Répartir par ratio », une valeur plus élevée reçoit plus de nouvelles tâches. 1–1000.",
+      "weightHint": "Avec « Répartir par ratio », une valeur plus élevée reçoit plus de tâches. 1–1000.",
       "sources": "Sources utilisables",
       "sourcesEmpty": "Des modèles différents peuvent cohabiter · La tâche indique lequel a été utilisé · Ajoutez ci-dessous un modèle connecté",
       "sourcesEmptyMerged": "Aucune source pour l'instant. Ajoutez ci-dessous un fournisseur connecté.",
@@ -27462,6 +27462,7 @@
       "notConnected": "Non connectée",
       "remove": "Retirer de cette route",
       "useSource": "Autoriser cette route à utiliser {{name}}",
+      "sourceOffHint": "Une fois désactivée, les discussions qui l’utilisent changent de source au message suivant.",
       "try": {
         "title": "Essayer",
         "hint": "Voyez quelle source une nouvelle tâche utiliserait maintenant. Rien n'est envoyé et aucun quota n'est consommé.",
@@ -27483,7 +27484,7 @@
       "exceptions": {
         "title": "Exceptions",
         "hint": "Vérifiées avant la règle de choix, de haut en bas.",
-        "empty": "Aucune exception pour l'instant. Chaque nouvelle tâche suit la règle de choix ci-dessus.",
+        "empty": "Aucune exception pour l'instant. Chaque tâche suit la règle de choix ci-dessus.",
         "imageRule": "Quand le message contient des images, n'utiliser que les sources capables de les voir",
         "hoursRule": "{{from}}–{{to}} : utiliser « {{name}} » à la place",
         "hoursRuleDays": "{{days}} {{from}}–{{to}} : utiliser « {{name}} » à la place",
@@ -27610,6 +27611,9 @@
     },
     "turnSwitch": {
       "preflightUnavailable": "Source actuelle indisponible ou quota épuisé ; bascule avant envoi",
+      "sourceDisabled": "{{from}} a été désactivée dans la route ; bascule ici selon « {{strategy}} »",
+      "sourceDisabledPlain": "{{from}} a été désactivée dans la route ; bascule ici",
+      "sourceDisabledKept": "Cette source a été désactivée dans la route et aucune autre n’est disponible ; elle reste utilisée pour l’instant",
       "imageInput": "Le message contient des images ; bascule vers une source compatible vision",
       "cacheExpired": "Tâche reprise après une longue pause ; source réévaluée selon la route"
     },

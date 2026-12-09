@@ -26854,7 +26854,7 @@
       },
       "rotate": {
         "title": "轮流",
-        "hint": "每个新任务换下一个来源，平均分担。"
+        "hint": "每个任务换下一个来源，平均分担。"
       },
       "cheapest": {
         "title": "最省钱",
@@ -26870,7 +26870,7 @@
       },
       "weighted": {
         "title": "按比例分配",
-        "hint": "新任务按各来源设定的比例交错分配；用不了的来源这次不参与。"
+        "hint": "任务按各来源设定的比例交错分配；用不了的来源这次不参与。"
       }
     },
     "picker": {
@@ -26974,7 +26974,7 @@
       "temporarilyUnavailable": "暂时不能用",
       "billingRecovery": "余额不足，测试连接成功后恢复",
       "quotaResetTime": "配额用完，{{time}} 重置",
-      "weightHint": "按比例分配时，比例数值越大分到的新任务越多，1–1000。",
+      "weightHint": "按比例分配时，比例数值越大分到的任务越多，1–1000。",
       "sources": "可以用的来源",
       "sourcesEmpty": "可以放不同的模型 · 实际调用了哪个会显示在任务里 · 从下面添加已经连接的模型",
       "sourcesEmptyMerged": "还没有来源。从下面添加已经连接的供应商。",
@@ -26988,6 +26988,7 @@
       "notConnected": "没有连接",
       "remove": "移出这个路由",
       "useSource": "让这个路由使用 {{name}}",
+      "sourceOffHint": "关掉后，正在用它的对话下一条消息会自动换走。",
       "try": {
         "title": "试一下",
         "hint": "看看现在开新任务会用谁。不发消息，不花配额。",
@@ -27009,7 +27010,7 @@
       "exceptions": {
         "title": "例外",
         "hint": "按选法挑之前先看这些情况，从上到下。",
-        "empty": "还没有例外，每个新任务都按上面的选法挑。",
+        "empty": "还没有例外，每个任务都按上面的选法挑。",
         "imageRule": "消息里有图片时，只用能看图的来源",
         "hoursRule": "{{from}}–{{to}} 改走「{{name}}」",
         "hoursRuleDays": "{{days}} {{from}}–{{to}} 改走「{{name}}」",
@@ -27124,6 +27125,9 @@
     },
     "turnSwitch": {
       "preflightUnavailable": "当前来源暂不可用或配额已满，发前自动切换",
+      "sourceDisabled": "{{from}} 已在路由里停用，按「{{strategy}}」换过来继续",
+      "sourceDisabledPlain": "{{from}} 已在路由里停用，已换过来继续",
+      "sourceDisabledKept": "这个来源已在路由里停用，暂时没有别的来源可换，先继续用它",
       "imageInput": "本轮包含图片，自动切换到支持视觉的来源",
       "cacheExpired": "任务隔了较久才继续，按路由重新挑选来源"
     },

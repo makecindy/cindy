@@ -343,6 +343,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
           return readModelGroupsConfigForSelected();
         },
         candidateFacts: (route, context, options) => resolver.candidateFacts(route, context, options),
+        pickWithRouteState: (input) => resolver.pickWithRouteState(input),
         now,
       },
       sessionId,
