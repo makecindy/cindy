@@ -34,7 +34,7 @@
 - R：主进程发请求、界面用本地存储里的数据回执。Host 要这些数据得经窗口往返一次，不是普通的“接一个接口”；先标出来，不排期。
 - C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做的（终端优先级低）。C-两段式：窗口保留处理者做界面动作，数据那一半调 Host，每个需要一个 Host 接口，计入但低频、排在后面。C-窗口本地：路径来自用户在本窗口的选择，客户端模式下照常注册，不计入。C-专项设计：安全边界，先读 docs/product-rules/input-handoff.md，方案出来前不动。
 
-合同一侧（`hostChannelContract.ts`、`host-delegation.ts`、客户端模式预取、Host 通用路由的登记表 `hostIpcEntries/`）的通道名全部静态解析：解析不出任何一个时脚本直接失败，不会生成本清单。
+合同一侧（`hostChannelContract.ts`、`host-delegation.ts`、客户端模式预取、Host 通用路由的登记表 `hostIpcEntries/`）的通道名全部静态解析：解析不出任何一个时脚本直接失败，不会生成本清单。插件同步镜像按 `host-ghost-mirrors.ts` 的 `HOST_GHOST_MIRROR_REQUIREMENTS` 计入合同：只有它要求的读写通道都已在上述合同里，才算客户端模式由 Host 回答。
 
 ## 归属规则
 
@@ -57,6 +57,7 @@
 | B | 原生对话框、剪贴板、系统外壳与通知 | <code>^(dialog:&#124;show-open-directory-dialog&#124;clipboard:&#124;shell:&#124;open-with:&#124;notification:&#124;media:copy-(png-)?to-clipboard&#124;media:open-with-default-app&#124;media:save-as&#124;chat-attachment:save-as&#124;login-item:&#124;accessibility-support)</code> | <code>^(notificationService&#124;appBadgeService&#124;login-item-ipc&#124;accessibility-support-ipc)&#92;b</code> |
 | B | 本机屏幕截取、录制、远程桌面与本机隐私权限 | <code>^(region-screenshot&#124;recording-preview&#124;recording-audio&#124;remote-desktop&#124;away-guard&#124;local-network:)</code> | <code>^(region-screenshot&#124;remote-desktop&#124;remote-desktop-viewer&#124;local-network)&#92;b</code> |
 | B | 图形能力，由窗口替 Agent 执行（平台 RPC） | <code>^(maker:computer&#124;browser-backend&#124;rsb-browser-bridge&#124;rsb-native-popup)</code> | <code>^(rsb-browser-bridge)&#92;b</code> |
+| W | 窗口持有的新任务偏好，Host 经平台连接按需读取，无连接时用内置默认值 | `^desktop:cc-prefs-changed$` | — |
 | B | 本机输入设备与语音 | <code>^(voice-input&#124;voice-conversation&#124;xbox-gamepad&#124;worklouder-codex&#124;codex-micro-guard&#124;app-shortcuts:set-recording)</code> | <code>^(voice-input&#124;voice-conversation&#124;xbox-gamepad&#124;worklouder-codex)&#92;b</code> |
 | B | Windows 托盘额度面板：只属于面板窗口自身的事件（就绪、绘制、尺寸与收起），只有发出事件的那个面板窗口能收到 | `^quota-tray:` | <code>^quota-overview&#92;/windowsPanel&#92;b</code> |
 | B | 桌面安装包自身：更新、版本、日志与诊断 | <code>^(update-(?!relaunch:)&#124;get-app-version&#124;get-app-display-version-info&#124;get-os-release&#124;release-notes:&#124;app:get-arm64-translation&#124;app:open-logs-dir&#124;crash-diagnosis&#124;log-upload&#124;performance-trace&#124;renderer:log&#124;dev:&#124;cc:set-debug-net&#124;deep-link:)</code> | <code>^(updateService&#124;crash-diagnosis&#124;log-upload&#124;performance-trace)&#92;b</code> |
@@ -341,7 +342,7 @@
 | `database-size-warning:set-settings` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `deep-link:take-pending` | invoke | B（桌面安装包自身：更新、版本、日志与诊断） | 窗口本地照常处理 | 1 | `bootstrap-electron.ts` |
 | `desktop-cmd:run` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `commands/remoteCmdIpc.ts` |
-| `desktop:cc-prefs-changed` | event | A（伙伴与 IM） | — | 4 | `im/index.ts` |
+| `desktop:cc-prefs-changed` | event | W（窗口持有的新任务偏好，Host 经平台连接按需读取，无连接时用内置默认值） | 窗口本地照常处理 | 4 | `im/index.ts` 等 2 个文件 |
 | `desktop:remote-outbox:list` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/composerDraftSync.ts` |
 | `desktop:remote-outbox:remove` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/composerDraftSync.ts` |
 | `desktop:remote-outbox:remove-session` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/composerDraftSync.ts` |
@@ -423,14 +424,14 @@
 | `discordBot:check-session-auth` | invoke | A（伙伴与 IM） | — | 0 | `im/discord/sessionAuth.ts` |
 | `discordBot:disconnect` | invoke | A（伙伴与 IM） | — | 0 | `packages/lizi-im/src/discord/index.ts` |
 | `discordBot:get-channel-access` | invoke | A（伙伴与 IM） | — | 0 | `packages/lizi-im/src/discord/index.ts` |
-| `discordBot:get-status` | invoke | A（伙伴与 IM） | — | 1 | `packages/lizi-im/src/discord/index.ts` |
+| `discordBot:get-status` | invoke | contract | — | 1 | `packages/lizi-im/src/discord/index.ts` |
 | `discordBot:list-channels` | invoke | A（伙伴与 IM） | — | 0 | `packages/lizi-im/src/discord/index.ts` |
 | `discordBot:reconnect` | invoke | A（伙伴与 IM） | — | 0 | `packages/lizi-im/src/discord/index.ts` |
 | `discordBot:set-channel-access` | invoke | A（伙伴与 IM） | — | 0 | `packages/lizi-im/src/discord/index.ts` |
 | `discordBot:set-config` | invoke | A（伙伴与 IM） | — | 0 | `packages/lizi-im/src/discord/index.ts` |
 | `discordBot:set-lifecycle-announcement` | invoke | A（伙伴与 IM） | — | 0 | `packages/lizi-im/src/discord/index.ts` |
 | `feishuBot:clear` | invoke | A（伙伴与 IM） | — | 0 | `packages/lizi-im/src/feishu/ipc.ts` |
-| `feishuBot:get-state` | invoke | A（伙伴与 IM） | — | 2 | `packages/lizi-im/src/feishu/ipc.ts` |
+| `feishuBot:get-state` | invoke | contract | — | 2 | `packages/lizi-im/src/feishu/ipc.ts` |
 | `feishuBot:reconnect` | invoke | A（伙伴与 IM） | — | 0 | `im/index.ts` |
 | `feishuBot:registration-begin` | invoke | A（伙伴与 IM） | — | 0 | `packages/lizi-im/src/feishu/ipc.ts` |
 | `feishuBot:registration-cancel` | invoke | A（伙伴与 IM） | — | 0 | `packages/lizi-im/src/feishu/ipc.ts` |
@@ -483,7 +484,7 @@
 | `ghosts:control-points:get` | invoke | contract | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:defer-ui-prompt` | invoke | B（插件 UI 提示的稍后状态随桌面进程退出清空） | 窗口本地照常处理 | 0 | `cindy-brain/index.ts` |
 | `ghosts:dev-runtime` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
-| `ghosts:errand-prefs` | event | 同步·数据归 Host（需窗口缓存镜像）（同步通道·插件、技能与 MCP：数据归 Host，需窗口缓存镜像（Host 经事件流推送，窗口同步回答缓存）或改界面为异步，放进对应小批单独设计） | — | 0 | `cindy-brain/index.ts` |
+| `ghosts:errand-prefs` | event | contract | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:errand-prefs:set` | invoke | contract | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:event-sources` | invoke | contract | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:export` | invoke | C-两段式（窗口做界面动作，数据调 Host）（插件、技能与 MCP，但处理函数用到窗口 API：BrowserWindow.fromWebContents、dialog；窗口做界面动作，数据那一半调 Host） | — | 0 | `cindy-brain/index.ts` |
@@ -515,8 +516,8 @@
 | `ghosts:open-retirement` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:pick-file` | invoke | C-两段式（窗口做界面动作，数据调 Host）（弹出系统选择框后写入后台数据：选择在窗口，结果归后台） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:readme` | invoke | contract | — | 0 | `cindy-brain/index.ts` |
-| `ghosts:recent-usage` | event | 同步·数据归 Host（需窗口缓存镜像）（同步通道·插件、技能与 MCP：数据归 Host，需窗口缓存镜像（Host 经事件流推送，窗口同步回答缓存）或改界面为异步，放进对应小批单独设计） | — | 2 | `cindy-brain/index.ts` |
-| `ghosts:recommendations` | event | 同步·数据归 Host（需窗口缓存镜像）（同步通道·插件、技能与 MCP：数据归 Host，需窗口缓存镜像（Host 经事件流推送，窗口同步回答缓存）或改界面为异步，放进对应小批单独设计） | — | 8 | `cindy-brain/index.ts` |
+| `ghosts:recent-usage` | event | contract | — | 2 | `cindy-brain/index.ts` |
+| `ghosts:recommendations` | event | contract | — | 8 | `cindy-brain/index.ts` |
 | `ghosts:record-view-activation` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:reload` | invoke | contract | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:request-task-approval` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
@@ -537,7 +538,7 @@
 | `ghosts:uninstall` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:unread` | event | 同步·数据归 Host（需窗口缓存镜像）（同步通道·插件、技能与 MCP：数据归 Host，需窗口缓存镜像（Host 经事件流推送，窗口同步回答缓存）或改界面为异步，放进对应小批单独设计） | — | 1 | `cindy-brain/index.ts` |
 | `ghosts:update` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
-| `ghosts:workdir-prefs` | event | 同步·数据归 Host（需窗口缓存镜像）（同步通道·插件、技能与 MCP：数据归 Host，需窗口缓存镜像（Host 经事件流推送，窗口同步回答缓存）或改界面为异步，放进对应小批单独设计） | — | 0 | `cindy-brain/index.ts` |
+| `ghosts:workdir-prefs` | event | contract | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:workdir-prefs` | invoke | contract | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:workdir-prefs:set` | invoke | contract | — | 0 | `cindy-brain/index.ts` |
 | `git-context:find-linked-worktree` | invoke | contract | — | 17 | `git-context/ipc.ts` |
@@ -1627,7 +1628,7 @@
 | `telegramBot:disconnect` | invoke | A（伙伴与 IM） | — | 0 | `packages/lizi-im/src/telegram/index.ts` |
 | `telegramBot:get-behavior` | invoke | A（伙伴与 IM） | — | 0 | `im/host.ts` |
 | `telegramBot:get-persona` | invoke | A（伙伴与 IM） | — | 0 | `im/host.ts` |
-| `telegramBot:get-status` | invoke | A（伙伴与 IM） | — | 1 | `packages/lizi-im/src/telegram/index.ts` |
+| `telegramBot:get-status` | invoke | contract | — | 1 | `packages/lizi-im/src/telegram/index.ts` |
 | `telegramBot:list-groups` | invoke | A（伙伴与 IM） | — | 0 | `im/host.ts` |
 | `telegramBot:set-behavior` | invoke | A（伙伴与 IM） | — | 0 | `im/host.ts` |
 | `telegramBot:set-config` | invoke | A（伙伴与 IM） | — | 0 | `packages/lizi-im/src/telegram/index.ts` |
