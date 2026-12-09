@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef } from 'react';
 import {
   COMPOSER_DRAFT_GET_CHANNEL,
   COMPOSER_DRAFT_MUTATE_CHANNEL,
+  createComposerDraftUnsupportedPeers,
   isValidComposerDraftRemoteRef,
   parseComposerDraftGetResult,
   parseComposerDraftMutateResult,
@@ -34,7 +35,7 @@ import type {
 
 const TEXT_SYNC_DEBOUNCE_MS = 400;
 
-const unsupportedDraftSyncDevices = new Set<string>();
+const unsupportedDraftSyncDevices = createComposerDraftUnsupportedPeers();
 
 function subscribeMobileAuthOwnerSafe(listener: () => void): () => void {
   try {
