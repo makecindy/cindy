@@ -514,6 +514,15 @@ function markdownLinkLabels(source, { plainMarkdown = false } = {}) {
     && !/\b(?:const|let|var|function|class|import|export|return|interface|type)\b/.test(source)
     && !hasCallExpression(source));
   if (rawText) appendRanges(ranges, markdownLinksInText(source, 0, source.length));
+  else {
+    // Preserve bare PR/issue links in unquoted prose and JSX expressions while
+    // keeping JavaScript string contents on the lexical scanning path below.
+    const masked = source.replace(/(["'`])(?:\\.|(?!\\1)[^\\\\])*?\\1/g, part => ' '.repeat(part.length));
+    const rawRanges = markdownLinksInText(masked, 0, masked.length);
+    for (const range of rawRanges) {
+      if (/#\\d+/.test(source.slice(range[0], range[1]))) ranges.push(range);
+    }
+  }
   let i = 0;
   let previousToken = null;
   let jsxDepth = 0;
