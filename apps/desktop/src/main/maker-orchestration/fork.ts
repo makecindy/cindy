@@ -688,11 +688,8 @@ function findFirstUserAfterSwitchBoundary(
     && boundary.resumed === false
     && interveningRows.every((row) => row.role !== 'context_rebuild'
       && (row.role !== 'user' || isPlainCodexCompact(row.content)));
-  const hasNativeCodexTurn = eligibleFreshCodexSwitch && interveningRows.some((row) => {
-    if (row.role !== 'assistant' || isSyntheticCodexAssistantRow(row)) return false;
-    const anchor = parseCodexNativeForkAnchor(row.agentMeta);
-    return anchor?.sdkSessionId === freshLocalCodexSource.sdkSessionId;
-  });
+  const hasNativeCodexTurn = eligibleFreshCodexSwitch && Boolean(freshLocalCodexSource.sdkSessionId)
+    && interveningRows.some(isCodexForkEvent);
   if (targetRole !== 'user' && !hasNativeCodexTurn) return null;
   if (!eligibleFreshCodexSwitch && interveningRows.some((row) => row.role === 'user')) return null;
   return {
@@ -804,14 +801,16 @@ export function resolveCodexTurnAnchor(
   return undefined;
 }
 
+function isCodexForkEvent(row: CodexNativeBoundaryRow): boolean {
+  if (row.role === 'assistant') return !isSyntheticCodexAssistantRow(row);
+  return row.role === 'tool_use' || row.role === 'tool_result' || row.role === 'thinking';
+}
+
 export function resolveCodexForkEventTimestamp(rows: CodexNativeBoundaryRow[]): number | undefined {
   for (let i = rows.length - 1; i >= 0; i -= 1) {
     const row = rows[i]!;
     if (row.role === 'agent_switch' || row.role === 'context_rebuild' || row.role === 'user') return undefined;
-    if (row.role === 'assistant' && isSyntheticCodexAssistantRow(row)) continue;
-    if (['assistant', 'tool_use', 'tool_result', 'thinking'].includes(row.role)) {
-      return row.createdAt;
-    }
+    if (isCodexForkEvent(row)) return row.createdAt;
   }
   return undefined;
 }
