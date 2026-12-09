@@ -45,6 +45,7 @@ export interface ImRuntimePorts {
       canUseBotRuntimeFallback?: typeof sessionControl.canUseBotRuntimeFallback;
       tryChannelModelGroupOverloadFallback?: typeof sessionControl.tryChannelModelGroupOverloadFallback;
     };
+  persistDispatchError(sessionId: string, content: { reason: string; message: string; source: string }): Promise<void>;
   persistUserMessage: typeof persistence.persistUserMessage;
   readAutoReviewHistory?(sessionId: string): Promise<AutoReviewHistory>;
   enqueueDurableWrite<T>(sessionId: string, label: string, write: () => Promise<T>): Promise<T>;

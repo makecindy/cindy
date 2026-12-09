@@ -26,7 +26,7 @@ import { isImSubagentEvent } from './agentEventScope';
 import { isExpiredPermissionDecision, type SharedPermission } from '../../maker-ipc/sharedPermission';
 import { permissionExpiredText, presentSharedPermissionCard } from './permissionPresentation';
 import { describeInteractionSource } from './interactionSource';
-import { hasSessionPermissionUpdates } from '@cindy/maker-core';
+import { hasSessionPermissionUpdates, SESSION_UNAVAILABLE_CODES } from '@cindy/maker-core';
 
 function groupApprovalOwnerDmOptions(sourceMessageId?: string) {
   return {
@@ -961,6 +961,11 @@ export function createTurnRunner(
       await waitForAckCleanupBounded(discardHandedOverAck(userMessageId, args.ackReactionIdPromise));
       return { kind: 'rejected', reason: 'aborted' };
     };
+    const rejectPreparation = async (target: RouteTarget, err: unknown, source: string): Promise<ImTurnDispatch> => {
+      await waitForAckCleanupBounded(discardHandedOverAck(userMessageId, args.ackReactionIdPromise));
+      if (!isCurrent()) return { kind: 'rejected', reason: 'aborted' };
+      return rejectBeforeWiring(args, target, err, source, isCurrent);
+    };
     if (coldCompanion && deps.companion?.prepareSend) {
       if (!isCurrent()) return rejectCancelled();
       preWireTurns.add(preWireTurn);
@@ -1020,29 +1025,7 @@ export function createTurnRunner(
       }
       if (!isCurrent()) return rejectCancelled();
       if (hasPrepError) {
-        const normalized = normalizeSendError(prepError);
-        const rejection = formatPreDispatchRejection(prepError, normalized);
-        log.error(`${channel} companion preparation failed before dispatch`, {
-          kind: 'session-dispatch',
-          source: 'companion.prepareSend',
-          sessionId: hashLogSessionId(target.row.id),
-          reason: rejection.reason,
-          error: normalized.error,
-        });
-        await waitForAckCleanupBounded(discardHandedOverAck(userMessageId, args.ackReactionIdPromise));
-        const friendly = await formatPersonalImFailureMessage(prepError, target.row.id, {
-          modelLabel: target.row.model,
-          agentDeviceId: target.row.agentDeviceId,
-        });
-        if (args.queueMode === 'internal') {
-          try {
-            const text = friendly ?? rejection.text;
-            const consumed = (await args.onEarlyReject?.(rejection.reason, text)) ?? false;
-            if (!consumed) await sendTextClaimingOpener(userId, text, target.scopeKey);
-          } catch {
-          }
-        }
-        return { kind: 'rejected', reason: rejection.reason, ...(friendly || rejection.localizedError ? { notice: friendly ?? rejection.text } : {}) };
+        return await rejectPreparation(target, prepError, 'companion.prepareSend');
       }
       if (blocked) {
         const text = ui.agent.companionUnavailable?.(blocked) ?? ui.agent.runtimeError(blocked);
@@ -1115,21 +1098,7 @@ export function createTurnRunner(
         } catch (err) {
           if (isImAccountScopeClosedError(err)) throw err;
           if (!isCurrent()) return rejectCancelled();
-          const normalized = normalizeSendError(err);
-          const rejection = formatPreDispatchRejection(err, normalized);
-          await waitForAckCleanupBounded(discardHandedOverAck(userMessageId, args.ackReactionIdPromise));
-          const friendly = await formatPersonalImFailureMessage(err, id, {
-            modelLabel: target.row.model,
-            agentDeviceId: target.row.agentDeviceId,
-          });
-          if (args.queueMode === 'internal') {
-            try {
-              const text = friendly ?? rejection.text;
-              const consumed = (await args.onEarlyReject?.(rejection.reason, text)) ?? false;
-              if (!consumed) await sendTextClaimingOpener(userId, text, target.scopeKey);
-            } catch { }
-          }
-          return { kind: 'rejected', reason: rejection.reason, ...(friendly || rejection.localizedError ? { notice: friendly ?? rejection.text } : {}) };
+          return await rejectPreparation(target, err, 'session.prepare');
         }
       }
       return await dispatchPreparedAgentTurn(args, cold ? { ...target, authChecked: false } : target, {
@@ -1197,7 +1166,7 @@ export function createTurnRunner(
         });
       } catch (fallbackErr) {
         log.warn(
-          `[${channel}/turn] ${stage} Smart Routing fallback failed: ${fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr)}`,
+          `[${channel}/turn] ${stage} Smart Routing fallback failed`, { reason: normalizeSendError(fallbackErr).reason },
         );
         return null;
       }
@@ -1464,31 +1433,10 @@ export function createTurnRunner(
           wireTarget = { ...wireTarget, row: refreshed };
           continue;
         }
-        const friendly = await formatPersonalImFailureMessage(err, wireTarget.row.id, {
-          modelLabel: wireTarget.row.model,
-          agentDeviceId: wireTarget.row.agentDeviceId,
-        });
         await completeTurnCallbackAfterAck(turn);
         if (!preWire.isCurrent()) return { kind: 'rejected', reason: 'aborted' };
-        if (friendly) {
-          const normalized = normalizeSendError(err, 'session.wire');
-          log.error(`${channel} session wiring failed before dispatch`, {
-            kind: 'session-dispatch',
-            source: normalized.source,
-            sessionId: hashLogSessionId(row.id),
-            reason: normalized.reason,
-            error: normalized.error,
-          });
-          if (args.queueMode === 'internal') {
-            try {
-              const consumed = (await args.onEarlyReject?.(normalized.reason, friendly)) ?? false;
-              if (!consumed) await sendTextClaimingOpener(userId, friendly, target.scopeKey);
-            } catch {
-            }
-          }
-          return { kind: 'rejected', reason: normalized.reason, notice: friendly };
-        }
-        throw err;
+        if (isImAccountScopeClosedError(err)) throw err;
+        return await rejectBeforeWiring(args, wireTarget, err, 'session.wire', preWire.isCurrent);
       }
     }
 
@@ -2302,7 +2250,7 @@ export function createTurnRunner(
           });
         } catch (fallbackErr) {
           log.warn(
-            `[${channel}/turn] startup Smart Routing fallback failed: ${fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr)}`,
+            `[${channel}/turn] startup Smart Routing fallback failed`, { reason: normalizeSendError(fallbackErr).reason },
           );
           return false;
         } finally {
@@ -2339,12 +2287,20 @@ export function createTurnRunner(
           return await dispatchQueuedSend(state, userId, item);
         }
         const localizedStartupError = subscriptionAccountErrorNotice(startupErrorData);
+        const rejectedBeforeDispatch = outcome.reason === 'provider-rejected-before-dispatch';
+        const category = rejectedBeforeDispatch
+          ? remoteAgentFailureLogReason(startupErrorData)
+            ?? (isQuotaExhaustionFailure(startupErrorData) ? 'provider_quota_limit' : outcome.reason)
+          : outcome.reason;
         await handleSendPreDispatchFailure(state, userId, {
           turn: item.turn,
           source: outcome.source,
           reason: outcome.reason,
+          category: rejected?.diagnostic === 'acp-image-prompt-too-large' ? rejected.diagnostic : category,
           context: outcome.context,
           rawError: startupErrorData,
+          recordFailure: rejectedBeforeDispatch && !item.protectedContent && !item.turn.stopRequested && !state.disposalIntent
+            && rejected?.diagnostic !== 'shared-turn-stopped' && rejected?.diagnostic !== 'shared-turn-busy',
           ...(rejected?.diagnostic === 'acp-image-prompt-too-large' ? { diagnostic: rejected.diagnostic } : {}),
           ...(localizedStartupError ? { localizedError: localizedStartupError } : {}),
           onEarlyReject: item.onEarlyReject,
@@ -2464,7 +2420,7 @@ export function createTurnRunner(
           } catch (accountErr) {
             if (isImAccountScopeClosedError(accountErr)) throw accountErr;
             log.warn(
-              `[${channel}/turn] warm preparation subscription account failover failed: ${accountErr instanceof Error ? accountErr.message : String(accountErr)}`,
+              `[${channel}/turn] warm preparation subscription account failover failed`, { reason: normalizeSendError(accountErr).reason },
             );
           }
           if (
@@ -2524,7 +2480,7 @@ export function createTurnRunner(
             });
           } catch (fallbackErr) {
             log.warn(
-              `[${channel}/turn] send-exception Smart Routing fallback failed: ${fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr)}`,
+              `[${channel}/turn] send-exception Smart Routing fallback failed`, { reason: normalizeSendError(fallbackErr).reason },
             );
           } finally {
             expectedSessionCloses.delete(rowId);
@@ -2556,6 +2512,8 @@ export function createTurnRunner(
         context: buildSendContext(rowId),
         error: normalized.error,
         rawError: err,
+        recordFailure: !item.protectedContent && !item.turn.stopRequested && !state.disposalIntent
+          && rejection.reason !== 'TURN_DISPATCH_UNCONFIRMED' && !sessionUnavailable(rejection.reason),
         ...(rejection.localizedError ? { localizedError: rejection.localizedError } : {}),
         onEarlyReject: item.onEarlyReject,
       });
@@ -4083,6 +4041,8 @@ export function createTurnRunner(
       context: string;
       error?: SanitizedSendOutcomeError;
       rawError?: unknown;
+      category?: string;
+      recordFailure?: boolean;
       diagnostic?: 'acp-image-prompt-too-large';
       localizedError?: string;
       onEarlyReject?: (reason: string, text: string) => Promise<boolean> | boolean;
@@ -4099,6 +4059,7 @@ export function createTurnRunner(
       action: 'send-user-message',
       reason: failure.reason,
       context: failure.context,
+      ...(failure.category && failure.category !== failure.reason ? { category: failure.category } : {}),
       ...(failure.diagnostic ? { diagnostic: failure.diagnostic } : {}),
       ...(failure.error ? { error: failure.error } : {}),
     });
@@ -4106,6 +4067,7 @@ export function createTurnRunner(
     if (index >= 0) {
       state.queue.splice(index, 1);
     }
+    if (failure.recordFailure) await recordDispatchError(state.makerSession.id, failure.source, failure.category ?? failure.reason);
     await completeTurnCallbackAfterAck(failure.turn);
     if (failure.turn.queueMode === 'internal') {
       try {
@@ -4127,7 +4089,9 @@ export function createTurnRunner(
               : unsupportedCopy
             : friendlyError ?? (failure.localizedError
               ? imText('imBot.text.shared.turn.error', { message: failure.localizedError })
-              : imText('imBot.text.shared.turn.agentStartFailed', { reason: failure.reason })));
+              : failure.recordFailure || failure.reason === 'unknown_startup_failure'
+                ? dispatchFailureNotice(failure.category ?? failure.reason)
+                : imText('imBot.text.shared.turn.agentStartFailed', { reason: failure.reason })));
         const consumed =
           (await failure.onEarlyReject?.(failure.reason, message)) ?? false;
         if (!consumed) {
@@ -4190,6 +4154,56 @@ export function createTurnRunner(
     ].join(' ');
   }
 
+  function sessionUnavailable(reason: string): boolean {
+    return SESSION_UNAVAILABLE_CODES.some(code => code === reason)
+      || reason === 'SESSION_NOT_FOUND' || reason === 'SESSION_CLEANUP_PENDING';
+  }
+
+  async function rejectBeforeWiring(
+    args: Parameters<typeof dispatchAgentTurnInternal>[0],
+    target: RouteTarget,
+    err: unknown,
+    source: string,
+    isCurrent: () => boolean,
+  ): Promise<ImTurnDispatch> {
+    const { row, scopeKey } = target;
+    const normalized = normalizeSendError(err, source);
+    const friendly = await formatPersonalImFailureMessage(err, row.id, {
+      modelLabel: row.model, agentDeviceId: row.agentDeviceId,
+    });
+    if (!isCurrent()) return { kind: 'rejected', reason: 'aborted' };
+    const unavailable = sessionUnavailable(normalized.reason) || normalized.reason === 'SESSION_RUNNING';
+    if (source === 'session.wire' && !friendly && unavailable) throw err;
+    const { reason, text } = formatPreDispatchRejection(err, normalized);
+    const notice = friendly ?? text;
+    log.error(`${channel} session ${source === 'session.wire' ? 'wiring' : 'preparation'} failed before dispatch`, {
+      kind: 'session-dispatch', source, sessionId: hashLogSessionId(row.id), reason, error: normalized.error,
+    });
+    if (!args.protectedContent && !unavailable) await recordDispatchError(row.id, source, reason);
+    if (!isCurrent()) return { kind: 'rejected', reason: 'aborted' };
+    if (args.queueMode === 'internal') {
+      try {
+        const consumed = await args.onEarlyReject?.(reason, notice);
+        if (!consumed) await sendTextClaimingOpener(args.userId, notice, scopeKey);
+      } catch {}
+    }
+    return { kind: 'rejected', reason, notice };
+  }
+
+  function dispatchFailureNotice(reason: string): string {
+    return imText('imBot.text.shared.turn.dispatchFailed', {
+      reason: reason === 'unknown_startup_failure' ? imText('ccAgent.common.unknownError') : reason,
+    });
+  }
+
+  async function recordDispatchError(sessionId: string, source: string, reason: string): Promise<void> {
+    try {
+      await runtime.persistDispatchError(sessionId, { source, reason, message: dispatchFailureNotice(reason) });
+    } catch {
+      log.warn('IM dispatch error could not be persisted', { sessionId: hashLogSessionId(sessionId), source, reason });
+    }
+  }
+
   function formatPreDispatchRejection(
     err: unknown,
     normalized: { source: string; reason: string; error: SanitizedSendOutcomeError },
@@ -4199,14 +4213,14 @@ export function createTurnRunner(
       const rawMessage = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
       const code = parseAgentErrorCode(rawMessage)?.code;
       return {
-        reason: code ?? normalized.reason,
+        reason: code?.startsWith('REMOTE_') ? normalized.reason : code ?? 'subscription_account_unavailable',
         text: imText('imBot.text.shared.turn.error', { message: localizedError }),
         localizedError,
       };
     }
     return {
       reason: normalized.reason,
-      text: ui.agent.sendInternalError(normalized.reason),
+      text: dispatchFailureNotice(normalized.reason),
     };
   }
 
@@ -4256,7 +4270,7 @@ export function createTurnRunner(
         } catch (fallbackErr) {
           if (isImAccountScopeClosedError(fallbackErr)) throw fallbackErr;
           log.warn(
-            `[${channel}/turn] cold preparation Smart Routing fallback failed: ${fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr)}`,
+            `[${channel}/turn] cold preparation Smart Routing fallback failed`, { reason: normalizeSendError(fallbackErr).reason },
           );
         }
       }
@@ -4269,7 +4283,7 @@ export function createTurnRunner(
       } catch (accountErr) {
         if (isImAccountScopeClosedError(accountErr)) throw accountErr;
         log.warn(
-          `[${channel}/turn] cold preparation subscription account failover failed: ${accountErr instanceof Error ? accountErr.message : String(accountErr)}`,
+          `[${channel}/turn] cold preparation subscription account failover failed`, { reason: normalizeSendError(accountErr).reason },
         );
       }
     }
@@ -4301,7 +4315,7 @@ export function createTurnRunner(
         } catch (fallbackErr) {
           if (isImAccountScopeClosedError(fallbackErr)) throw fallbackErr;
           log.warn(
-            `[${channel}/turn] cold preparation companion fallback failed: ${fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr)}`,
+            `[${channel}/turn] cold preparation companion fallback failed`, { reason: normalizeSendError(fallbackErr).reason },
           );
         }
       }
@@ -4328,8 +4342,11 @@ export function createTurnRunner(
     }
     return {
       source: err instanceof SessionCreationCleanupPendingError ? 'session-cleanup' : source,
-      reason: error.safeMessage ?? error.errorName ?? error.errorKind ?? 'unknown',
-      error,
+      reason: err instanceof Error && 'code' in err && err.code === 'TURN_DISPATCH_UNCONFIRMED'
+        ? 'TURN_DISPATCH_UNCONFIRMED'
+        : error.errorCode ?? remoteAgentFailureLogReason(err)
+        ?? (isQuotaExhaustionFailure(err) ? 'provider_quota_limit' : 'unknown_startup_failure'),
+      error: error.errorName ? { ...error, errorName: 'Error', safeMessage: error.errorCode ?? 'Error' } : error,
     };
   }
 

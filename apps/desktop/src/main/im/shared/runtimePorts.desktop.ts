@@ -6,7 +6,7 @@ import { getDesktopProviderService } from '../../maker-host/createDesktopProvide
 import * as sessionControl from '../../maker-ipc/register.js';
 import { enqueueDurableWrite, redactToolInputForUntrustedBoundary } from '../../messagePersistBroadcaster.desktop.js';
 import { readImDefaultSettings } from '../defaultSettingsStore.js';
-import { persistUserMessage } from '../messagePersistence.js';
+import { persistDispatchError, persistUserMessage } from '../messagePersistence.js';
 import { getDesktopCcPrefs } from '../index.js';
 import { resolveLenientSessionRoute, resolveNewTaskDefaultModelRoute } from '../../maker-host/model-route-guard-live.js';
 import { listPluginEngineViews } from '../../maker-ipc/pluginEnginesIpc.js';
@@ -39,6 +39,7 @@ export function bindDesktopImRuntime(): void {
     },
     readDefaults: channel => readImDefaultSettings(channel),
     sessionControl,
+    persistDispatchError: (id, content) => persistDispatchError(id, content),
     persistUserMessage: input => persistUserMessage(input),
     readAutoReviewHistory: async (sessionId) => {
       if (!tryGetDbClient()) return [];

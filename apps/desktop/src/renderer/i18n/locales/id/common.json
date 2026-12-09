@@ -16083,6 +16083,7 @@
         },
         "turn": {
           "groupApprovalOwnerDm": "🔐 Tugas di obrolan grup butuh izinmu. Kartu izin tidak dikirim ke grup — konfirmasi di sini saja.",
+          "dispatchFailed": "Agent gagal dimulai ({{reason}}). Kirim ulang pesan. Jika masih gagal, buka tugas di Cindy untuk melihat kesalahannya.",
           "agentStartFailed": "❌ Gagal menjalankan Agent: {{reason}}",
           "personalBotLabel": "bot pribadi {{channel}}",
           "error": "❌ Error: {{message}}"
