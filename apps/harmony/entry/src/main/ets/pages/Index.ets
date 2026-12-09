@@ -17,6 +17,8 @@ import { ModelSettings, ModelParameterChange } from '../services/workspace';
 import { AccountSwitcher } from './AccountSwitcher';
 import { HomeManagementPage } from './HomeManagementPage';
 import { HomeConnectionAvatar, HomeDrawerMenu } from './HomeDrawerMenu';
+import { HomeConnectionNotice } from './HomeConnectionNotice';
+import { homeConnectionNotice, HomeNoticeView } from '../services/homeConnection';
 import { HomeNetwork } from '../services/homeNetwork';
 import { managementText } from '../services/homeManagement';
 import { HomeDrawerFrame } from './HomeDrawerFrame';
@@ -2000,11 +2002,26 @@ struct Index {
     }
   }
 
+  private homeNotice(): HomeNoticeView {
+    return homeConnectionNotice({
+      relay: this.view.relay,
+      networkUnavailable: this.view.networkUnavailable === true,
+      connectionIssue: this.view.connectionIssue || '',
+      devices: this.view.devices,
+      homeIndex: this.view.homeIndex || [],
+      scope: this.scope,
+      manualUnsyncedHosts: this.view.manualUnsyncedHosts || [],
+      hostName: (id: string) => this.hostName(id),
+    }, this.interfaceLocale);
+  }
+
   @Builder
   homeBar() {
     Row({ space: 4 }) {
       Button({type:ButtonType.Circle}) {
         HomeConnectionAvatar({name:this.view.account,image:this.view.accountAvatar,connection:this.view.avatarConnection || 'connecting',
+          networkUnavailable:this.view.networkUnavailable === true,connectionIssue:this.view.connectionIssue || '',
+          backgrounded:this.view.backgrounded === true,
           active:this.pageVisible && !this.drawerOpen && !this.panel && !this.view.task && !this.view.cloudCompanion && !this.creating && !this.projectList && !this.automationList})
       }.id('navigation').width(44).height(44).padding(0).backgroundColor(Color.Transparent)
         .accessibilityText($r('app.string.navigation')).accessibilityDescription(managementText(this.interfaceLocale,'connection.'+(this.view.avatarConnection || 'connecting')))
@@ -2197,7 +2214,9 @@ struct Index {
     HomeDrawerMenu({active:this.drawerOpen && this.pageVisible, binding:this.workspace.management.drawer.binding(),
       reads:this.workspace.management.drawer, badgeRevision:this.view.drawerBadgeRevision || 0, locale:this.interfaceLocale,
       name:this.view.account, email:this.view.accountEmail, image:this.view.accountAvatar, organization:this.view.accountOrg,
-      orgLogo:this.view.accountOrgLogo, connection:this.view.avatarConnection || 'connecting', logoutBusy:this.logoutBusy,
+      orgLogo:this.view.accountOrgLogo, connection:this.view.avatarConnection || 'connecting',
+      networkUnavailable:this.view.networkUnavailable === true, connectionIssue:this.view.connectionIssue || '',
+      backgrounded:this.view.backgrounded === true, logoutBusy:this.logoutBusy,
       choose:(key:string,host?:string)=>this.chooseDrawer(key,host)})
   }
 
@@ -2885,25 +2904,31 @@ struct Index {
     if (page === 'share' && this.view.devices.some((d: Item) => !this.hostOffline(d.id))) {
       OptionRow({ label: $r('app.string.create_new'), value: '', action: () => this.run(() => this.createShareTarget()), control: 'share-new-task' })
     }
-    Stack({ alignContent: Alignment.BottomEnd }) {
-      List({ space: 0, scroller: page === 'project' || page === 'automation' ? this.projectScroller : page === 'share' ? this.shareScroller : this.homeScroller }) {
-        if (page === 'home' && this.showsBuddies()) {
-          this.companionSection()
-        }
-        ForEach(this.directoryEntries(page), (entry: DirectoryEntry) => {
-          if (entry.kind === 'device') {
-            ListItem() {
-              Button({ type: ButtonType.Normal }) {
-                Row({ space: 8 }) {
-                  SymbolGlyph(this.collapsed.includes(entry.key) ? $r('sys.symbol.chevron_right') : $r('sys.symbol.chevron_down'))
-                    .fontSize(14).width(22).fontColor([$r('app.color.muted')])
-                  Text(this.hostName(entry.group!.head.host || '')).fontSize(16 * this.uiScale)
-                    .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
-                }.width('100%')
-              }.id('device-section-' + entry.group!.head.host).height(56).width('100%').padding(DIRECTORY_ROW_INSETS).backgroundColor(Color.Transparent)
-                .onClick(() => this.toggleHomeGroup(entry.key))
-            }
-          } else if (entry.kind === 'heading') {
+    Stack({ alignContent: Alignment.Top }) {
+      Stack({ alignContent: Alignment.BottomEnd }) {
+        List({ space: 0, scroller: page === 'project' || page === 'automation' ? this.projectScroller : page === 'share' ? this.shareScroller : this.homeScroller }) {
+          if (page === 'home' && this.showsBuddies()) {
+            this.companionSection()
+          }
+          ForEach(this.directoryEntries(page), (entry: DirectoryEntry) => {
+            if (entry.kind === 'device') {
+              ListItem() {
+                Button({ type: ButtonType.Normal }) {
+                  Row({ space: 8 }) {
+                    SymbolGlyph(this.collapsed.includes(entry.key) ? $r('sys.symbol.chevron_right') : $r('sys.symbol.chevron_down'))
+                      .fontSize(14).width(16).fontColor([this.hostOffline(entry.group!.head.host || '') ? $r('app.color.faint') : $r('app.color.muted')])
+                    SymbolGlyph($r('sys.symbol.desktop'))
+                      .fontSize(18).width(22).fontColor([this.hostOffline(entry.group!.head.host || '') ? $r('app.color.faint') : $r('app.color.muted')])
+                    Text(this.hostName(entry.group!.head.host || '')).fontSize(16 * this.uiScale)
+                      .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).flexShrink(1)
+                    if (this.hostOffline(entry.group!.head.host || '')) {
+                      Text($r('app.string.offline')).fontSize(13 * this.uiScale).fontColor($r('app.color.faint'))
+                    }
+                  }.width('100%').opacity(this.hostOffline(entry.group!.head.host || '') ? 0.55 : 1)
+                }.id('device-section-' + entry.group!.head.host).height(56).width('100%').padding(DIRECTORY_ROW_INSETS).backgroundColor(Color.Transparent)
+                  .onClick(() => this.toggleHomeGroup(entry.key))
+              }
+            } else if (entry.kind === 'heading') {
             ListItem() { this.projectHeading({ group: entry.group!, attention: entry.attention || '' }) }
           } else if (entry.kind === 'task') {
             this.taskListItem({ item: this.currentTask(entry), child: false })
@@ -2941,6 +2966,7 @@ struct Index {
             }
           }
         }, (entry: DirectoryEntry) => {
+          if (entry.kind === 'device') return entry.key + (this.hostOffline(entry.group!.head.host || '') ? ':off' : ':on');
           if (entry.kind === 'heading') return JSON.stringify([entry.key, entry.group!.total, entry.attention, entry.group!.head.projectSettings, entry.group!.head.projectName, entry.group!.head.projectIcon, entry.group!.head.id]);
           if (entry.kind === 'moreGroup') return JSON.stringify([entry.key, entry.group!.total]);
           if (entry.kind === 'moreAutomation') return JSON.stringify([entry.key, entry.automation!.total, this.interfaceLocale]);
@@ -2955,6 +2981,14 @@ struct Index {
         Button({ type: ButtonType.Circle }) { SymbolGlyph($r('sys.symbol.square_and_pencil')).fontSize(23).fontColor([$r('app.color.on_action')]) }
           .id('new-task').width(55).height(55).margin({ right: 16, bottom: 8 }).backgroundColor($r('app.color.action'))
           .accessibilityText($r('app.string.create_new')).onClick(() => this.startNew())
+      }
+      }.width('100%').height('100%')
+      if (page === 'home') {
+        HomeConnectionNotice({
+          notice: this.homeNotice(),
+          busy: this.busy,
+          onRefresh: () => this.run(() => this.workspace.refreshHome()),
+        })
       }
     }.layoutWeight(1).width('100%')
   }
@@ -3242,7 +3276,8 @@ struct Index {
     if (item.scheduled) parts.push(resources.getStringSync((item.scheduleStopped ? $r('app.string.row_stopped_schedule') : $r('app.string.row_scheduled')).id));
     const status = this.rowStatus(item);
     const offline = this.hostOffline(item.host || '');
-    parts.push(!offline && status === 'time' ? this.rowTime(item) : resources.getStringSync((offline ? $r('app.string.offline') : this.statusLabel(status)).id));
+    parts.push(offline || status === 'time' ? this.rowTime(item) : resources.getStringSync(this.statusLabel(status).id));
+    if (offline) parts.push(resources.getStringSync($r('app.string.offline').id));
     return parts.filter((part: string) => !!part).join(' · ');
   }
 
@@ -3261,8 +3296,10 @@ struct Index {
   @Builder
   taskStatus($$: TaskRowContent) {
     if (this.hostOffline($$.item.host || '') || this.rowStatus($$.item) === 'time') {
-      if (this.listOptions().fields.includes('time') || this.hostOffline($$.item.host || '')) { Text(this.hostOffline($$.item.host || '') ? $r('app.string.offline') : this.rowTime($$.item))
-        .fontSize(13 * this.uiScale).lineHeight(18 * this.uiScale).fontColor($r('app.color.faint')) }
+      if (this.listOptions().fields.includes('time')) {
+        Text(this.rowTime($$.item))
+          .fontSize(13 * this.uiScale).lineHeight(18 * this.uiScale).fontColor($r('app.color.faint'))
+      }
     } else { this.statusMark({ status: this.rowStatus($$.item), key: $$.item.id }) }
   }
 
@@ -3311,15 +3348,6 @@ struct Index {
 
   @Builder
   pageNotices(page: string) {
-    if (page === 'home' && this.view.unsyncedHosts?.length) {
-      Row({ space: 8 }) {
-        Text(this.view.unsyncedHosts.map((host: string) => this.hostName(host)).filter((name: string) => !!name).join(' · ') + '　' +
-          this.getUIContext().getHostContext()!.resourceManager.getStringSync($r('app.string.home_opt_network').id))
-          .fontSize(14 * this.uiScale).fontColor($r('app.color.muted')).layoutWeight(1)
-        IconAction({ icon: $r('sys.symbol.arrow_clockwise'), label: $r('app.string.refresh'), controlId: 'retry-home-sync',
-          onTap: () => this.run(() => this.workspace.refreshHome()) })
-      }.padding({ left: 16, right: 8 }).width('100%').backgroundColor($r('app.color.chip'))
-    }
     if (this.view.shareLabel && (page === 'share' || page === 'task')) {
       Column({ space: 4 }) {
         if (this.view.shareText) { Text(this.view.shareText).maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis }).fontSize(15 * this.uiScale).fontColor($r('app.color.ink')) }
@@ -3347,10 +3375,10 @@ struct Index {
         }
       }.width('100%').alignItems(HorizontalAlign.Start).padding(8).backgroundColor($r('app.color.panel')).borderRadius(12)
     }
-    if (page !== 'settings' && this.view.device && !this.view.linked) {
+    if (page !== 'home' && page !== 'settings' && this.view.device && !this.view.linked) {
       PillAction({ label: $r('app.string.reconnect'), available: !this.busy && this.view.relay === 'online',
         onTap: () => this.run(() => this.workspace.reconnect()) })
-    } else if (page !== 'settings' && this.view.relay !== 'online') {
+    } else if (page !== 'home' && page !== 'settings' && this.view.relay !== 'online') {
       Text($r('app.string.connecting')).fontSize(13 * this.uiScale).fontColor($r('app.color.muted'))
     }
     this.errorNotice()

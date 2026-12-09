@@ -79,7 +79,7 @@ export interface ViewState {savedAccounts?:Row[]; callPhase?:string;callMuted?:b
   taskDirectory?: string; extraDirs?: string[]; taskMark?: ProjectMark; dialogue?: boolean; taskTools?: boolean;
   cloudRoot?: Row; cloudThread?: string; cloudPending?: RoomPending; homeMove?: string; homeTarget?: string; companionQuote?: ReplyQuote;
   editingMessage?: string; editSubmitting?: boolean; editFileCount?: number; editRecoverable?: boolean;
-  unsyncedHosts?:string[]; homeDisplay?:import('./homeList').HomeDisplay; companionsCollapsed: boolean; showCollapsedCompanionAvatars: boolean;
+  unsyncedHosts?:string[]; manualUnsyncedHosts?:string[]; connectionIssue?:string; networkUnavailable?:boolean; backgrounded?:boolean; homeDisplay?:import('./homeList').HomeDisplay; companionsCollapsed: boolean; showCollapsedCompanionAvatars: boolean;
   creationHosts?:CreationHost[]; companions?: Companion[]; companionError?: boolean; taskCompanion?: Companion; cloudCompanion?: Companion; cloudProfile?: GroupProfile; cloudMessages?: Row[]; cloudOlder?: boolean; cloudLoading?: boolean; cloudError?: boolean;
   liveHosts?: string[]; uploadPending?: boolean; legacyPicker?: boolean; homeIndex?: Row[]; attachments: Attachment[]; transfer: string; voice: string; pushEnabled: boolean; pushPreview?: boolean; selfName?: string; pushStatus: string; pushDetail?: string; shareLabel: string;
   ssoWaiting: boolean; ssoMethods: Row[]; verification: string; accounts: Row[]; account: string; accountEmail?: string; accountAvatar?: string; accountOrg?: string; accountOrgLogo?: string; avatarConnection?: string; drawerBadgeRevision?: number; relay: string; devices: Row[]; tasks: Row[]; messages: Row[];

@@ -14,7 +14,23 @@ for (const locale of ['en','zh-CN','zh-TW','zh-Hans-x-lzh','de','es','fr','ja','
   const { details, fields, currentlyOnline, availableSection, offlineSection, showAllOffline, showFewerOffline, unknown } = devices.management;
   const shared = JSON.parse(readFileSync(resolve(directory, 'sharedTask.json'), 'utf8'));
   const plugins = JSON.parse(readFileSync(resolve(directory, 'plugins.json'), 'utf8'));
-  const connection = JSON.parse(readFileSync(resolve(directory, 'deviceLink.json'), 'utf8')).avatarConnection;
+  const deviceLink = JSON.parse(readFileSync(resolve(directory, 'deviceLink.json'), 'utf8'));
+  const connection = deviceLink.avatarConnection;
+  const connectionNotice = {
+    cachedHistoryTitle: deviceLink.cachedHistory.title,
+    cachedHistoryHint: deviceLink.cachedHistory.hint,
+    syncing: deviceLink.recovery.syncing,
+    syncingHint: deviceLink.recovery.syncingHint,
+    syncFailed: devices.list.syncFailed,
+    authFailedTitle: deviceLink.authFailedTitle,
+    authFailedHint: deviceLink.authFailedHint,
+    deviceRemovedTitle: deviceLink.deviceRemovedTitle,
+    deviceRemovedHint: deviceLink.deviceRemovedHint,
+    tooManyConnectionsTitle: deviceLink.tooManyConnectionsTitle,
+    tooManyConnectionsHint: deviceLink.tooManyConnectionsHint,
+    versionMismatchTitle: deviceLink.versionMismatchTitle,
+    versionMismatchHint: deviceLink.versionMismatchHint,
+  };
   const session = JSON.parse(readFileSync(resolve(directory, 'session.json'), 'utf8'));
   const message = JSON.parse(readFileSync(resolve(directory, 'message.json'), 'utf8'));
   const group = JSON.parse(readFileSync(resolve(directory, 'groupChat.json'), 'utf8'));
@@ -23,7 +39,7 @@ for (const locale of ['en','zh-CN','zh-TW','zh-Hans-x-lzh','de','es','fr','ja','
     availableSection, offlineSection, showAllOffline, showFewerOffline, unknown, other: devices.usageOther,
     unnamed: devices.cloudCompanion.unknownDevice, tasks: devices.list.menu.showDeviceTasks, current: devices.glance.current,
     installed: plugins.installed, joinedEmpty: shared.joinedEmptyTitle, filters: automations.filters,
-    searchSchedules: automations.searchPlaceholder, searchPlugins: plugins.search, plans: devices.usagePlans, connection,
+    searchSchedules: automations.searchPlaceholder, searchPlugins: plugins.search, plans: devices.usagePlans, connection, connectionNotice,
     mentions: { ambiguous: group.errors.mentionAmbiguous, all: group.mention.all, allBots: group.mention.allBots, allHint: group.mention.allHint,
       allBotsHint: group.mention.allBotsHint, assistant: group.mention.groupBuddyTag, buddy: group.groupSettings.teammateTag,
       owner: group.settings.roles.owner, admin: group.settings.roles.admin, member: group.settings.roles.member, guest: group.settings.roles.guest,
@@ -135,7 +151,9 @@ const bundle = await build({
       export { collectBotMessageTimeGroups, formatBotMessageGroupTime } from './packages/maker-shared/src/botTimeline.ts';
       export { ambiguousBotGroupMentionLabels, findBotGroupMentionQuery, insertBotGroupMention, resolveBotGroupMentions, retainBotGroupTrackedMentions } from './packages/maker-shared/src/botGroupMentions.ts';
       export { botGroupQuoteFromMessage, buildBotGroupQuoteCard, readBotGroupQuoteCard } from './packages/maker-shared/src/botGroupQuote.ts';
-      export { resolveHomeAvatarConnection } from './apps/mobile/src/session/homeAvatarConnection.ts';
+      export { resolveHomeAvatarConnection, resolveHomeAvatarNoticeState } from './apps/mobile/src/session/homeAvatarConnection.ts';
+      export { isBlockingConnectionIssue, isOptimisticConnectionError, resolveConnectionBannerVisibility, resolveConnectionBannerSyncActionVisibility, resolveHomeDeviceDisconnected } from './apps/mobile/src/components/connectionBannerVisibility.ts';
+      export { CONNECTION_NOTICE_DELAY_MS } from './apps/mobile/src/components/connectionNoticeDelay.ts';
       export const managementMessages = ${JSON.stringify(managementMessages)};
       export { isMobilePlatform, deviceDisplayName, compareDevicesByName, toDeviceListItems, toDeviceListItem, platformLabel } from './packages/maker-shared/src/deviceList.ts';
       export { buildDeviceManagementSections, DEVICE_MANAGEMENT_OFFLINE_PREVIEW_COUNT, deviceManagementStatusText } from './apps/mobile/src/session/deviceManagementSections.ts';
@@ -237,6 +255,7 @@ const bundle = await build({
         "export * from './packages/device-link/src/voiceCall'; export { remoteVoiceExitIntent } from './packages/device-link/src/voiceExitIntent';"}));
       b.onResolve({filter:/^@cindy\/voice-input-core$/}, ({importer}) =>
         importer.endsWith('/MobileVoiceCallController.ts') ? {path:resolve(root,'packages/voice-input-core/src/SpeakerGate.ts')} : undefined);
+      b.onResolve({filter:/^@\/api\/expoAndroidDnsFailure$/}, () => ({path:resolve(root,'apps/mobile/src/api/expoAndroidDnsFailure.ts')}));
       b.onResolve({filter:/^@\/debug\/mobileDebugLog$/}, ({importer})=>
         importer.endsWith('/mobileVoiceDiagnostics.ts') ? {path:'voice-diagnostic',namespace:'harmony'}:undefined);
       b.onLoad({filter:/^voice-diagnostic$/,namespace:'harmony'},()=>({contents:'export function mobileDebugLog() {}'}));

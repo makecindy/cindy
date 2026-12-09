@@ -6,13 +6,18 @@ export struct AccountAvatar {
   @Prop name:string='';
   @Prop image:string='';
   @Prop diameter:number=40;
+  @Prop monochrome:boolean=false;
   @State private failed:string='';
   build(){
     Stack(){
-      Text(Array.from(this.name.trim())[0]?.toLocaleUpperCase()||'C').fontSize(this.diameter*0.45*this.uiScale).fontColor($r('app.color.ink'))
+      Text(Array.from(this.name.trim())[0]?.toLocaleUpperCase()||'C')
+        .fontSize(this.diameter*0.45*this.uiScale)
+        .fontColor(this.monochrome ? $r('app.color.muted') : $r('app.color.ink'))
       if(this.image && this.image!==this.failed) {
         ForEach([this.image],(url:string)=>{
-          Image(url).width(this.diameter).height(this.diameter).objectFit(ImageFit.Cover).onError(()=>{if(this.image===url)this.failed=url;})
+          Image(url).width(this.diameter).height(this.diameter).objectFit(ImageFit.Cover)
+            .grayscale(this.monochrome ? 1 : 0).opacity(this.monochrome ? 0.65 : 1)
+            .onError(()=>{if(this.image===url)this.failed=url;})
         },(url:string)=>url)
       }
     }.width(this.diameter).height(this.diameter).borderRadius(this.diameter/2).clip(true).backgroundColor($r('app.color.chip')).accessibilityLevel('no-hide-descendants')

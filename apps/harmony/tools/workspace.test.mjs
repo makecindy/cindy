@@ -8,7 +8,7 @@ import { build } from 'esbuild';
 import './build-protocol.mjs';
 
 const bundled = await build({
-  stdin: { contents: "export { projectHistoryView } from '../../../../../../../packages/maker-shared/src/historyViewProjection'; export { setFeedbackResources } from './interfaceFeedback'; export { Workspace } from './workspace'; export { RoomMentionPicker } from './roomMentions'; export { roomMessageBlocks, roomMentionIdentity } from './roomMessageText'; export { serverMessage } from './companionTimeline'; export { hostGroupHistory } from './groupChats'; export {HtmlPreview} from './htmlPreview'; export {TaskTimeline} from './taskTimeline'; export {messageMedia} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage, messageActionRows, redactErrorDetails, userMessageCollapseInfo} from './taskModel'; export { buildTaskError, queueProjection } from './taskInputActions'; export { defaultProjectMark, projectMark } from './taskTools'; export { managementText } from './homeManagement'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { groupHomeRows, matchingCompanions, homeTask, inboxGroups, readHomeDisplay, matchesHomeDisplay, formatDeviceLabel, automationPreviewText, automationViewAllText, collapseAutomationChildren } from './homeList';",
+  stdin: { contents: "export { projectHistoryView } from '../../../../../../../packages/maker-shared/src/historyViewProjection'; export { setFeedbackResources } from './interfaceFeedback'; export { Workspace } from './workspace'; export { homeAvatarNotice, homeConnectionNotice, CONNECTION_NOTICE_DELAY_MS } from './homeConnection'; export { RoomMentionPicker } from './roomMentions'; export { roomMessageBlocks, roomMentionIdentity } from './roomMessageText'; export { serverMessage } from './companionTimeline'; export { hostGroupHistory } from './groupChats'; export {HtmlPreview} from './htmlPreview'; export {TaskTimeline} from './taskTimeline'; export {messageMedia} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage, messageActionRows, redactErrorDetails, userMessageCollapseInfo} from './taskModel'; export { buildTaskError, queueProjection } from './taskInputActions'; export { defaultProjectMark, projectMark } from './taskTools'; export { managementText } from './homeManagement'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { groupHomeRows, matchingCompanions, homeTask, inboxGroups, readHomeDisplay, matchesHomeDisplay, formatDeviceLabel, automationPreviewText, automationViewAllText, collapseAutomationChildren } from './homeList';",
     resolveDir: fileURLToPath(new URL('../entry/src/main/ets/services', import.meta.url)) },
   platform: 'node', format: 'esm', bundle: true, write: false,
   plugins: [{
@@ -4839,4 +4839,136 @@ test('task detail parses error rows, projects retryable errors, reads automation
     'filo',
   );
   assert.deepEqual(emojiMark, { emoji: '🚀' });
+});
+
+test('home connection notice and avatar delay align with Mobile across offline, blocking issue, and manual sync failures', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace, homeAvatarNotice, homeConnectionNotice, CONNECTION_NOTICE_DELAY_MS } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#home-connection-ui');
+  assert.equal(CONNECTION_NOTICE_DELAY_MS, 3000);
+
+  assert.deepEqual(homeAvatarNotice('connected', false, '', false), { active: false, immediate: false });
+  assert.deepEqual(homeAvatarNotice('connecting', false, '', false), { active: true, immediate: false });
+  assert.deepEqual(homeAvatarNotice('waiting', false, '', false), { active: true, immediate: false });
+  assert.deepEqual(homeAvatarNotice('connecting', false, '', true), { active: false, immediate: false });
+  assert.deepEqual(homeAvatarNotice('offline', true, '', false), { active: true, immediate: true });
+  assert.deepEqual(homeAvatarNotice('offline', true, '', true), { active: true, immediate: true });
+  assert.deepEqual(homeAvatarNotice('offline', false, 'auth-failed', false), { active: true, immediate: true });
+  assert.deepEqual(homeAvatarNotice('offline', false, 'unstable', false), { active: true, immediate: false });
+
+  const twoDevices = [
+    { id: 'mac-a', title: 'MacBook Pro', offline: false },
+    { id: 'mac-b', title: 'Mac Mini', offline: true },
+  ];
+  const cachedRows = [
+    { id: 't1', host: 'mac-a' },
+    { id: 't2', host: 'mac-b' },
+  ];
+
+  assert.equal(homeConnectionNotice({
+    relay: 'connecting', networkUnavailable: true, connectionIssue: 'auth-failed',
+    devices: twoDevices, homeIndex: cachedRows, scope: '', manualUnsyncedHosts: ['mac-a'],
+  }, 'zh-CN').visible, false);
+
+  assert.equal(homeConnectionNotice({
+    relay: 'connecting', networkUnavailable: false, connectionIssue: '',
+    devices: twoDevices, homeIndex: cachedRows, scope: '', manualUnsyncedHosts: [],
+  }, 'zh-CN').visible, false);
+
+  assert.equal(homeConnectionNotice({
+    relay: 'connecting', networkUnavailable: false, connectionIssue: 'unstable',
+    devices: twoDevices, homeIndex: cachedRows, scope: '', manualUnsyncedHosts: [],
+  }, 'zh-CN').visible, false);
+
+  const authNotice = homeConnectionNotice({
+    relay: 'stopped', networkUnavailable: false, connectionIssue: 'auth-failed',
+    devices: twoDevices, homeIndex: cachedRows, scope: '', manualUnsyncedHosts: [],
+  }, 'zh-CN');
+  assert.equal(authNotice.visible, true);
+  assert.equal(authNotice.title, '登录已失效');
+  assert.equal(authNotice.showRefresh, false);
+  assert.equal(authNotice.errorTone, true);
+
+  assert.equal(homeConnectionNotice({
+    relay: 'online', networkUnavailable: false, connectionIssue: '',
+    devices: twoDevices, homeIndex: cachedRows, scope: '', manualUnsyncedHosts: [],
+  }, 'zh-CN').visible, false);
+
+  const scopedOffline = homeConnectionNotice({
+    relay: 'online', networkUnavailable: false, connectionIssue: '',
+    devices: twoDevices, homeIndex: cachedRows, scope: 'mac-b', manualUnsyncedHosts: [],
+  }, 'zh-CN');
+  assert.equal(scopedOffline.visible, true);
+  assert.equal(scopedOffline.title, '电脑未连接');
+  assert.equal(scopedOffline.hint, '可查看已缓存内容，更多内容需电脑在线后加载。');
+  assert.equal(scopedOffline.showRefresh, false);
+  assert.equal(scopedOffline.errorTone, false);
+
+  assert.equal(homeConnectionNotice({
+    relay: 'online', networkUnavailable: false, connectionIssue: '',
+    devices: [{ id: 'mac-b', title: 'Mac Mini', offline: true }], homeIndex: [], scope: '', manualUnsyncedHosts: [],
+  }, 'zh-CN').visible, false);
+
+  const syncFailed = homeConnectionNotice({
+    relay: 'online', networkUnavailable: false, connectionIssue: '',
+    devices: twoDevices, homeIndex: cachedRows, scope: '', manualUnsyncedHosts: ['mac-a'],
+  }, 'zh-CN');
+  assert.equal(syncFailed.visible, true);
+  assert.equal(syncFailed.title, '同步失败');
+  assert.equal(syncFailed.hint, 'MacBook Pro');
+  assert.equal(syncFailed.showRefresh, true);
+  assert.equal(syncFailed.errorTone, true);
+
+  const app = new Workspace(() => {}, true);
+  app.session = { id: 'owner-conn', name: 'Tester' };
+  app.cache = { read: async () => undefined, write: async () => {} };
+  app.directoryReady = true;
+  let currentIssue = null;
+  app.client = { getConnectionIssue: () => currentIssue, closeLink() {} };
+  app.show({ relay: 'online', devices: [{ id: 'mac-a', title: 'MacBook Pro', offline: false }] });
+  assert.equal(app.state.avatarConnection, 'connected');
+  assert.equal(app.state.connectionIssue, '');
+
+  currentIssue = { kind: 'auth-failed' };
+  app.show({ relay: 'stopped', connectionSignal: true });
+  assert.equal(app.state.connectionIssue, 'auth-failed');
+  assert.equal(app.state.avatarConnection, 'offline');
+
+  app.background();
+  assert.equal(app.state.backgrounded, true);
+  app.foreground();
+  assert.equal(app.state.backgrounded, false);
+
+  app.state.device = 'mac-a';
+  app.state.linked = true;
+  app.state.task = '';
+  app.peerClosed('mac-a', 'offline');
+  assert.equal(app.state.error, '');
+
+  app.state.device = 'mac-a';
+  app.state.linked = true;
+  app.state.task = 'task-1';
+  app.peerClosed('mac-a', 'offline');
+  assert.ok(app.state.error.length > 0);
+
+  const recoveryRequested = [];
+  app.show({ relay: 'online', devices: [
+    { id: 'mac-transient', title: 'Transient Mac', offline: false },
+    { id: 'mac-manual', title: 'Manual Mac', offline: false },
+  ] });
+  app.peerRecovery = {
+    getSnapshot: id => ({ phase: recoveryRequested.includes(id) ? 'scheduled' : 'idle' }),
+    request: id => { recoveryRequested.push(id); },
+    cancel() {},
+  };
+  app.home.peers.set('mac-transient', { id: 'mac-transient' });
+  app.home.peers.set('mac-manual', { id: 'mac-manual' });
+  app.home.load = async id => {
+    if (id === 'mac-transient') throw Object.assign(new Error('Link closed'), { code: 'LINK_NOT_OPEN' });
+    throw new Error('Permission denied by host policy');
+  };
+  await app.home.sync();
+  assert.deepEqual(app.state.unsyncedHosts, ['mac-transient', 'mac-manual']);
+  assert.deepEqual(app.state.manualUnsyncedHosts, ['mac-manual']);
+  assert.deepEqual(recoveryRequested, ['mac-transient']);
 });

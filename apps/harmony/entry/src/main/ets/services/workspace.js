@@ -19,7 +19,7 @@ import { DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1, projectDirectoryName } from './
 import { desktopViewer, defaultProjectMark, projectMark, readTaskFiles, TaskFileSearch, taskMedia } from './taskTools';
 import { cachedWorkRow, taskWorkRows } from './taskWork';
 import { TaskPlanStream } from './taskPlanStream';
-import { HOME_LIST_FOCUS_REUSE_MAX_MS, PeerRecoveryScheduler, isScopedPeer, isTransientRemoteError } from './protocol.generated';
+import { HOME_LIST_FOCUS_REUSE_MAX_MS, PeerRecoveryScheduler, isScopedPeer, isTransientRemoteError, isOptimisticConnectionError } from './protocol.generated';
 import { feedbackError, feedbackText, setFeedbackResources } from './interfaceFeedback';
 import { conversationRows } from './companionTimeline';
 import { editAttachments, updateEditRanges } from './messageEdit';
@@ -94,6 +94,7 @@ export class Workspace {
       if (!allowed.has(this.home.scope)) this.home.scope = '';
       patch.homeIndex = (this.state.homeIndex || []).filter(row => allowed.has(row.host));
       if (this.state.unsyncedHosts?.length) patch.unsyncedHosts = this.state.unsyncedHosts.filter(id => allowed.has(id));
+      if (this.state.manualUnsyncedHosts?.length) patch.manualUnsyncedHosts = this.state.manualUnsyncedHosts.filter(id => allowed.has(id));
       for (const host of devices) {
         if (!owner || this.home.peers.get(host.id)?.loaded) continue;
         Promise.all([this.cache.read([owner, host.id, '', 'tasks']), this.cache.draftTasks?.(owner, host.id)])
@@ -134,8 +135,10 @@ export class Workspace {
     Object.assign(this.state, patch);
     if ('devices' in patch || 'relay' in patch || 'account' in patch || 'networkUnavailable' in patch || 'connectionSignal' in patch) {
       const devices = this.directoryReady ? this.state.devices : [];
+      const issueKind = this.client?.getConnectionIssue?.()?.kind || '';
+      this.state.connectionIssue = issueKind;
       this.state.avatarConnection = resolveHomeAvatarConnection(this.state.networkUnavailable === true, this.state.relay || 'connecting',
-        this.client?.getConnectionIssue?.()?.kind, devices.map(row => ({ canOpen: !row.offline, device: { deviceId: row.id } })),
+        issueKind || undefined, devices.map(row => ({ canOpen: !row.offline, device: { deviceId: row.id } })),
         id => this.homePresence?.get(id) ?? true);
     }
     if (this.home) {
@@ -677,7 +680,8 @@ export class Workspace {
       this.cancelTransfer();
       this.discardFailed();
       if(status!=='online' && this.guestTasks.active) { this.guestTasks.lost(); }
-      this.show({ relay: status, linked: false, cards: [], running: false, activity: '', paused: false });
+      this.show({ relay: status, linked: false, cards: [], running: false, activity: '', paused: false,
+        ...(status !== 'online' ? { manualUnsyncedHosts: [] } : {}) });
       if (status === 'online') this.recover().catch(e => { if (this.client === client) this.report(e); });
     });
     client.onFrame(env => {
@@ -717,7 +721,8 @@ export class Workspace {
       this.version++;
       this.ready = false;
       this.cancelVoice(); this.cancelTransfer(); this.discardFailed();
-      this.show({ linked: false, cards: [], running: false, paused: false, activity: '', live: '', error: feedbackText('host_disconnected') });
+      this.show({ linked: false, cards: [], running: false, paused: false, activity: '', live: '',
+        error: this.state.task || this.newDraft ? feedbackText('host_disconnected') : '' });
     } else if (this.home) this.show({});
     if (reason === 'transport-timeout') this.requestPeerRecovery(id);
     else this.peerRecovery?.cancel(id);
@@ -740,12 +745,28 @@ export class Workspace {
         if (this.state.task && !this.ready) await this.attachTask(version);
         else if (this.newDraft && !this.state.agent) await this.configureNew();
       }
-      if (current() && this.state.unsyncedHosts?.includes(id)) this.show({ unsyncedHosts: this.state.unsyncedHosts.filter(host => host !== id) });
+      if (current() && (this.state.unsyncedHosts?.includes(id) || this.state.manualUnsyncedHosts?.includes(id))) {
+        this.show({
+          unsyncedHosts: (this.state.unsyncedHosts || []).filter(host => host !== id),
+          manualUnsyncedHosts: (this.state.manualUnsyncedHosts || []).filter(host => host !== id),
+        });
+      }
       return { retry: false };
     } catch (error) {
       if (!current()) return { retry: false };
-      if (this.home && !this.state.unsyncedHosts?.includes(id)) this.show({ unsyncedHosts: [...(this.state.unsyncedHosts || []), id] });
-      return { retry: isTransientRemoteError(error) };
+      const transient = isTransientRemoteError(error);
+      const errorText = (error?.code ? '[' + error.code + '] ' : '') + (error?.message || String(error || ''));
+      const manual = !transient && !isOptimisticConnectionError(errorText);
+      if (this.home) {
+        const nextUnsynced = this.state.unsyncedHosts?.includes(id) ? this.state.unsyncedHosts : [...(this.state.unsyncedHosts || []), id];
+        const nextManual = manual && !this.state.manualUnsyncedHosts?.includes(id)
+          ? [...(this.state.manualUnsyncedHosts || []), id]
+          : (this.state.manualUnsyncedHosts || []);
+        if (nextUnsynced !== this.state.unsyncedHosts || nextManual !== this.state.manualUnsyncedHosts) {
+          this.show({ unsyncedHosts: nextUnsynced, manualUnsyncedHosts: nextManual });
+        }
+      }
+      return { retry: transient };
     }
   }
   homePresenceChanged(snapshot) {
@@ -2568,6 +2589,7 @@ export class Workspace {
   }
   background() {
     this.backgrounded = true;
+    if (!this.state.backgrounded) this.show({ backgrounded: true });
     this.peerRecovery?.pause();
     this.cancelDiscovery();
     this.cancelVoice();
@@ -2587,6 +2609,7 @@ export class Workspace {
   }
   foreground() {
     this.backgrounded = false;
+    if (this.state.backgrounded) this.show({ backgrounded: false });
     if (this.context) this.native?.cleanExpiredShares?.(this.context).catch(() => {});
     this.peerRecovery?.resume();
     if (this.state.task && this.state.linked) this.refreshAfterTask = true;

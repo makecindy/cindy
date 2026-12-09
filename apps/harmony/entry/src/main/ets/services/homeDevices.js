@@ -1,6 +1,6 @@
 import { CONTROLLER_CAPABILITIES, openControllerLink } from './controllerLink';
 import { botGroupResourceRef, REMOTE_RESOURCE_PROTOCOL_VERSION, BOT_GROUP_CLIENT_PRIMITIVES } from './protocol.generated';
-import { HomeDeviceSyncLimiter, readHomeSessionList, isTransientRemoteError, buildSessionScheduleIndex, normalizeScheduleList, normalizeScheduleRuns, CINDY_MAKE_ENABLED, isCindyMakeSource, isTeammateTask, indexActiveOrcaWorkersByLead, getActiveOrcaWorkersForLead } from './protocol.generated';
+import { HomeDeviceSyncLimiter, readHomeSessionList, isTransientRemoteError, isOptimisticConnectionError, buildSessionScheduleIndex, normalizeScheduleList, normalizeScheduleRuns, CINDY_MAKE_ENABLED, isCindyMakeSource, isTeammateTask, indexActiveOrcaWorkersByLead, getActiveOrcaWorkersForLead } from './protocol.generated';
 import { hostGroups, hostGroupHistory } from './groupChats';
 import { hostCompanions } from './companions';
 import { hasMessageContent, taskPage } from './taskModel';
@@ -92,13 +92,23 @@ export class HomeDevices {
     if (removed.length) app.show({});
     return Promise.allSettled(ids.map(id => this.load(id, refresh, details))).then(results => {
       if (app.home !== this || app.session?.id !== owner || this.syncRequest !== request) return;
-      const unsyncedHosts = ids.filter((id, i) => results[i].status === 'rejected' && this.peers.has(id));
-      if (unsyncedHosts.length || app.state.unsyncedHosts?.length) app.show({ unsyncedHosts });
       results.forEach((result, i) => {
         const id = ids[i];
         if (result.status === 'rejected' && this.peers.has(id) && isTransientRemoteError(result.reason) &&
             app.peerRecovery?.getSnapshot(id).phase === 'idle') app.requestPeerRecovery(id);
       });
+      const unsyncedHosts = ids.filter((id, i) => results[i].status === 'rejected' && this.peers.has(id));
+      const manualUnsyncedHosts = ids.filter((id, i) => {
+        if (results[i].status !== 'rejected' || !this.peers.has(id)) return false;
+        const reason = results[i].reason;
+        const phase = app.peerRecovery?.getSnapshot(id).phase;
+        if (phase && phase !== 'idle') return false;
+        const text = (reason?.code ? '[' + reason.code + '] ' : '') + (reason?.message || String(reason || ''));
+        return !isTransientRemoteError(reason) && !isOptimisticConnectionError(text);
+      });
+      if (unsyncedHosts.length || app.state.unsyncedHosts?.length || manualUnsyncedHosts.length || app.state.manualUnsyncedHosts?.length) {
+        app.show({ unsyncedHosts, manualUnsyncedHosts });
+      }
     });
   }
   load(id, refresh = false, details = false) {

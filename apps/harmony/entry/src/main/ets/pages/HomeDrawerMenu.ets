@@ -1,6 +1,7 @@
 import { accessibility } from '@kit.AccessibilityKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { AccountAvatar } from './AccountSwitcher';
+import { CONNECTION_NOTICE_DELAY_MS, homeAvatarNotice } from '../services/homeConnection';
 import { DrawerDay, DrawerPlan, DrawerReads, DrawerUsage, managementText } from '../services/homeManagement';
 
 @Component
@@ -8,22 +9,167 @@ export struct HomeConnectionAvatar {
   @Prop name: string = '';
   @Prop image: string = '';
   @Prop diameter: number = 32;
-  @Prop connection: string = 'connecting';
-  @Prop active: boolean = false;
+  @Prop @Watch('syncNotice') connection: string = 'connecting';
+  @Prop @Watch('syncNotice') networkUnavailable: boolean = false;
+  @Prop @Watch('syncNotice') connectionIssue: string = '';
+  @Prop @Watch('syncNotice') backgrounded: boolean = false;
+  @Prop @Watch('syncAnimation') active: boolean = false;
+  @State private noticeVisible: boolean = false;
+  @State private cometAngle: number = 0;
+  @State private avatarScale: number = 1;
+  private delayTimer: number = -1;
+  private settleTimer: number = -1;
+  private spinning: boolean = false;
+  private wasWaiting: boolean = false;
+  private mounted: boolean = false;
+
+  aboutToAppear(): void {
+    this.mounted = true;
+    this.syncNotice();
+  }
+
+  aboutToDisappear(): void {
+    this.mounted = false;
+    this.clearTimers();
+    this.spinning = false;
+  }
+
+  private clearTimers(): void {
+    if (this.delayTimer >= 0) {
+      clearTimeout(this.delayTimer);
+      this.delayTimer = -1;
+    }
+    if (this.settleTimer >= 0) {
+      clearTimeout(this.settleTimer);
+      this.settleTimer = -1;
+    }
+  }
+
+  private reducedMotion(): boolean {
+    return deviceInfo.sdkApiVersion >= 23 && accessibility.isAnimationReduceEnabledSync();
+  }
+
+  private displayedConnection(): string {
+    const notice = homeAvatarNotice(this.connection, this.networkUnavailable, this.connectionIssue, this.backgrounded);
+    return notice.active && (notice.immediate || this.noticeVisible) ? this.connection : 'connected';
+  }
+
+  private syncNotice(): void {
+    const notice = homeAvatarNotice(this.connection, this.networkUnavailable, this.connectionIssue, this.backgrounded);
+    if (notice.active && notice.immediate) {
+      if (this.delayTimer >= 0) {
+        clearTimeout(this.delayTimer);
+        this.delayTimer = -1;
+      }
+      this.noticeVisible = true;
+    } else if (notice.active) {
+      if (!this.noticeVisible && this.delayTimer < 0) {
+        this.delayTimer = setTimeout(() => {
+          this.delayTimer = -1;
+          this.noticeVisible = true;
+          this.syncAnimation();
+        }, CONNECTION_NOTICE_DELAY_MS);
+      }
+    } else {
+      if (this.delayTimer >= 0) {
+        clearTimeout(this.delayTimer);
+        this.delayTimer = -1;
+      }
+      this.noticeVisible = false;
+    }
+    this.syncAnimation();
+  }
+
+  private syncAnimation(): void {
+    const displayed = this.displayedConnection();
+    const waiting = displayed === 'waiting' || displayed === 'connecting';
+    const canAnimate = this.mounted && this.active && !this.reducedMotion();
+    const justConnected = !waiting && displayed === 'connected' && this.wasWaiting;
+    this.wasWaiting = waiting;
+    if (waiting && canAnimate) {
+      if (!this.spinning) {
+        this.spinning = true;
+        this.cometAngle = 0;
+        this.getUIContext().animateTo({ duration: 3400, curve: Curve.Linear, iterations: -1 }, () => {
+          this.cometAngle = 360;
+        });
+      }
+    } else if (this.spinning) {
+      this.spinning = false;
+      if (this.mounted) {
+        this.getUIContext().animateTo({ duration: 0 }, () => {
+          this.cometAngle = 0;
+        });
+      } else {
+        this.cometAngle = 0;
+      }
+    }
+    if (justConnected && canAnimate) {
+      if (this.settleTimer >= 0) {
+        clearTimeout(this.settleTimer);
+        this.settleTimer = -1;
+      }
+      this.getUIContext().animateTo({ duration: 80, curve: Curve.EaseInOut }, () => {
+        this.avatarScale = 0.95;
+      });
+      this.settleTimer = setTimeout(() => {
+        if (!this.mounted) return;
+        this.getUIContext().animateTo({ duration: 150, curve: Curve.EaseOut }, () => {
+          this.avatarScale = 1.025;
+        });
+        this.settleTimer = setTimeout(() => {
+          this.settleTimer = -1;
+          if (!this.mounted) return;
+          this.getUIContext().animateTo({ duration: 200, curve: Curve.EaseInOut }, () => {
+            this.avatarScale = 1;
+          });
+        }, 150);
+      }, 80);
+    } else if (!justConnected && this.avatarScale !== 1) {
+      if (this.settleTimer >= 0) {
+        clearTimeout(this.settleTimer);
+        this.settleTimer = -1;
+      }
+      this.avatarScale = 1;
+    }
+  }
 
   build() {
     Stack() {
-      if (this.connection === 'waiting' || this.connection === 'connecting') {
-        if (this.active && !(deviceInfo.sdkApiVersion >= 23 && accessibility.isAnimationReduceEnabledSync())) {
-          LoadingProgress().width(this.diameter).height(this.diameter).color($r('app.color.warning'))
-        }
+      if (this.displayedConnection() === 'waiting' || this.displayedConnection() === 'connecting') {
+        Row()
+          .width(this.diameter)
+          .height(this.diameter)
+          .borderRadius(this.diameter / 2)
+          .sweepGradient({
+            center: [this.diameter / 2, this.diameter / 2],
+            start: 0,
+            end: 252,
+            colors: [
+              [Color.Transparent, 0.0],
+              [$r('app.color.tag_green'), 0.14],
+              [$r('app.color.tag_teal'), 0.28],
+              [$r('app.color.tag_blue'), 0.42],
+              [$r('app.color.tag_indigo'), 0.56],
+              [$r('app.color.tag_purple'), 0.70],
+              [$r('app.color.tag_pink'), 0.82],
+              [$r('app.color.tag_red'), 0.92],
+              [$r('app.color.tag_orange'), 1.0],
+            ],
+          })
+          .rotate({ angle: this.cometAngle })
       }
-      AccountAvatar({ name: this.name, image: this.image, diameter: this.diameter - 7 })
-    }.width(this.diameter).height(this.diameter).borderRadius(this.diameter / 2)
-      .border({ width: this.connection === 'offline' ? 1 : 1.5,
-        style: this.connection === 'offline' ? BorderStyle.Dashed : BorderStyle.Solid,
-        color: this.connection === 'connected' ? $r('app.color.status_done') :
-          this.connection === 'offline' ? $r('app.color.faint') : $r('app.color.tag_orange') })
+      AccountAvatar({
+        name: this.name,
+        image: this.image,
+        diameter: this.displayedConnection() === 'waiting' || this.displayedConnection() === 'connecting' ? this.diameter - 4 : this.diameter,
+        monochrome: this.displayedConnection() !== 'connected',
+      })
+    }
+      .width(this.diameter)
+      .height(this.diameter)
+      .borderRadius(this.diameter / 2)
+      .scale({ x: this.avatarScale, y: this.avatarScale })
       .accessibilityLevel('no-hide-descendants')
   }
 }
@@ -122,6 +268,9 @@ export struct HomeDrawerMenu {
   @Prop organization: string = '';
   @Prop orgLogo: string = '';
   @Prop connection: string = 'connecting';
+  @Prop networkUnavailable: boolean = false;
+  @Prop connectionIssue: string = '';
+  @Prop backgrounded: boolean = false;
   @Prop logoutBusy: boolean = false;
   reads?: DrawerReads;
   choose: (key: string, host?: string) => void = () => {};
@@ -154,7 +303,7 @@ export struct HomeDrawerMenu {
   }
   @Builder header() {
     Row({space:12}) {
-      HomeConnectionAvatar({name:this.name,image:this.image,connection:this.connection,active:this.active,diameter:44})
+      HomeConnectionAvatar({name:this.name,image:this.image,connection:this.connection,networkUnavailable:this.networkUnavailable,connectionIssue:this.connectionIssue,backgrounded:this.backgrounded,active:this.active,diameter:44})
       Column({space:3}) {
         Text(this.name).fontSize(20*this.uiScale).fontWeight(600).fontColor($r('app.color.ink'))
           .maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis})
