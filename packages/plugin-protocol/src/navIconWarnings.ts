@@ -12,6 +12,8 @@ export type NavIconWarning =
 const paints = new Set(['fill', 'stroke', 'stop-color', 'color', 'flood-color', 'lighting-color']);
 const opacities = new Set(['opacity', 'fill-opacity', 'stroke-opacity', 'stop-opacity']);
 const unpainted = new Set(['mask', 'clippath', 'filter']);
+const definitions = new Set(['defs', 'symbol', 'lineargradient', 'radialgradient', 'pattern', 'marker']);
+const maxUseInstances = 4096;
 const shapes = new Set(['path', 'circle', 'rect', 'ellipse', 'polyline', 'polygon', 'text', 'tspan', 'line']);
 type Declared = { value: string; source: string };
 type Finding = { color: string; ratio: number; scheme: Scheme; source: string; origin: 'explicit' | 'currentColor' | 'default'; prop: string; text: boolean; opacity: number };
@@ -175,13 +177,13 @@ export function navIconWarnings(elements: Element[], file: string, changes: Set<
   for (const scheme of ['light', 'dark'] as const) {
     const inherited = new Map<Element, Map<string, Declared>>();
     const hidden = new Map<Element, boolean>();
+    const definitionOnly = new Map<Element, boolean>();
+    const localStyles = new Map<Element, Map<string, Declared>>();
     const groupOpacity = new Map<Element, number>();
     const gradientOpacity = new Map<Element, number>();
     const samples: { el: Element; prop: string; finding: Pick<Finding, 'color' | 'source' | 'origin'>; paintOpacity: number }[] = [];
     for (const el of elements) {
-      const parent = el.parentNode as Element;
-      const computed = new Map(inherited.get(parent));
-      computed.delete('opacity');
+      const computed = new Map<string, Declared>();
       const priorities = new Map<string, number>();
       for (const prop of [...paints, ...opacities]) {
         if (el.hasAttribute(prop)) computed.set(prop, { value: el.getAttribute(prop)!, source: `${describe(el)} 的 ${prop}` });
@@ -212,11 +214,7 @@ export function navIconWarnings(elements: Element[], file: string, changes: Set<
           });
         } catch { }
       }
-      inherited.set(el, computed);
-      const opacity = (groupOpacity.get(parent) ?? 1) * opacityValue(computed, 'opacity');
-      groupOpacity.set(el, opacity);
-      const skip = !!hidden.get(parent) || unpainted.has(el.tagName.toLowerCase());
-      hidden.set(el, skip);
+      localStyles.set(el, computed);
       if (mayMaterializeStopPaint && el.tagName === 'stop' && scheme === 'light' && defaultStopPaint && !style) {
         const paint = computed.get('stop-color')!.value;
         if (el.getAttribute('stop-color') !== paint) {
@@ -224,11 +222,18 @@ export function navIconWarnings(elements: Element[], file: string, changes: Set<
           changes.add('已将渐变颜色写入 <stop> 属性');
         }
       }
-      if (skip) continue;
+    }
+    const contextFor = (el: Element, parent: Map<string, Declared> | undefined) => {
+      const computed = new Map(parent);
+      computed.delete('opacity');
+      for (const [prop, decl] of localStyles.get(el) ?? []) computed.set(prop, decl);
+      return computed;
+    };
+    const sample = (el: Element, computed: Map<string, Declared>, opacity: number) => {
       let props: string[];
       if (el.tagName === 'stop') props = ['stop-color'];
       else if (shapes.has(el.tagName)) props = el.tagName === 'line' ? ['stroke'] : ['stroke', 'fill'];
-      else continue;
+      else return;
       for (const prop of props) {
         const paintOpacity = prop === 'stop-color'
           ? opacityValue(computed, 'stop-opacity')
@@ -250,6 +255,49 @@ export function navIconWarnings(elements: Element[], file: string, changes: Set<
         if (gradient) {
           gradientOpacity.set(gradient, Math.min(gradientOpacity.get(gradient) ?? 1, paintOpacity));
         } else samples.push({ el, prop, finding, paintOpacity });
+      }
+    }
+    type Instance = { el: Element; parent: Map<string, Declared>; opacity: number; ancestors: Set<Element>; reference: boolean };
+    const instances: Instance[] = [];
+    const enqueue = (instance: Instance) => {
+      if (instances.length < maxUseInstances && instance.opacity > 0 && !instance.ancestors.has(instance.el)) instances.push(instance);
+    };
+    const followUse = (el: Element, computed: Map<string, Declared>, opacity: number, ancestors: Set<Element>) => {
+      const href = el.getAttribute('href') ?? el.getAttribute('xlink:href');
+      const target = href?.startsWith('#') ? byId.get(href.slice(1)) : undefined;
+      if (target) enqueue({ el: target, parent: computed, opacity, ancestors, reference: true });
+    };
+    for (const el of elements) {
+      const parent = el.parentNode as Element;
+      const computed = contextFor(el, inherited.get(parent));
+      inherited.set(el, computed);
+      const opacity = (groupOpacity.get(parent) ?? 1) * opacityValue(computed, 'opacity');
+      groupOpacity.set(el, opacity);
+      const skip = !!hidden.get(parent) || unpainted.has(el.tagName.toLowerCase());
+      hidden.set(el, skip);
+      const inDefinition = !!definitionOnly.get(parent) || definitions.has(el.tagName.toLowerCase());
+      definitionOnly.set(el, inDefinition);
+      if (skip) continue;
+      if (el.tagName === 'stop') sample(el, computed, opacity);
+      else if (!inDefinition && opacity > 0) {
+        if (el.tagName === 'use') followUse(el, computed, opacity, new Set([el]));
+        else sample(el, computed, opacity);
+      }
+    }
+    for (const instance of instances) {
+      const { el, parent, ancestors, reference } = instance;
+      const tag = el.tagName.toLowerCase();
+      if (unpainted.has(tag) || definitions.has(tag) && !(reference && tag === 'symbol')) continue;
+      const computed = contextFor(el, parent);
+      const opacity = instance.opacity * opacityValue(computed, 'opacity');
+      if (opacity === 0) continue;
+      const path = new Set(ancestors).add(el);
+      if (tag === 'use') followUse(el, computed, opacity, path);
+      else {
+        sample(el, computed, opacity);
+        for (const child of Array.from(el.childNodes)) {
+          if (child.nodeType === 1) enqueue({ el: child as Element, parent: computed, opacity, ancestors: path, reference: false });
+        }
       }
     }
     for (const { el, prop, finding, paintOpacity } of samples) {

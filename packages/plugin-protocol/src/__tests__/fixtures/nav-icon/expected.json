@@ -655,5 +655,103 @@
       "stop-color=\"#000\"",
       "href=\"#cycle2\""
     ]
+  },
+  "use-opacity.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warningCodes": [
+      "NAV_ICON_NO_DARK_SCHEME",
+      "NAV_ICON_LOW_CONTRAST"
+    ],
+    "expectedWarnings": [
+      {
+        "code": "NAV_ICON_NO_DARK_SCHEME"
+      },
+      {
+        "code": "NAV_ICON_LOW_CONTRAST",
+        "color": "#3b82f6",
+        "scheme": "light",
+        "source": "<path id=\"mark\"> 的 fill"
+      }
+    ],
+    "messagesContain": [
+      "有效不透明度为 1%",
+      "1.01:1"
+    ]
+  },
+  "use-group-opacity.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warningCodes": [
+      "NAV_ICON_NO_DARK_SCHEME",
+      "NAV_ICON_LOW_CONTRAST"
+    ],
+    "expectedWarnings": [
+      {
+        "code": "NAV_ICON_NO_DARK_SCHEME"
+      },
+      {
+        "code": "NAV_ICON_LOW_CONTRAST",
+        "color": "#767676",
+        "scheme": "light",
+        "source": "<circle> 的 fill"
+      }
+    ],
+    "messagesContain": [
+      "有效不透明度为 1%",
+      "1.01:1"
+    ]
+  },
+  "use-inherited-fill.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warningCodes": [
+      "NAV_ICON_NO_DARK_SCHEME",
+      "NAV_ICON_LOW_CONTRAST"
+    ],
+    "expectedWarnings": [
+      {
+        "code": "NAV_ICON_NO_DARK_SCHEME"
+      },
+      {
+        "code": "NAV_ICON_LOW_CONTRAST",
+        "color": "#eeeee9",
+        "scheme": "light",
+        "source": "<g> 的 fill"
+      }
+    ],
+    "messagesContain": [
+      "<g> 的 fill 为 #eeeee9",
+      "<use id=\"own\"> 的 fill 为 #181818",
+      "1.00:1"
+    ]
+  },
+  "use-multiple-opacity.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warningCodes": [
+      "NAV_ICON_NO_DARK_SCHEME",
+      "NAV_ICON_LOW_CONTRAST"
+    ],
+    "expectedWarnings": [
+      {
+        "code": "NAV_ICON_NO_DARK_SCHEME"
+      },
+      {
+        "code": "NAV_ICON_LOW_CONTRAST",
+        "color": "#767676",
+        "scheme": "light",
+        "source": "<path id=\"mark\"> 的 fill"
+      }
+    ],
+    "messagesContain": [
+      "有效不透明度为 1%",
+      "1.01:1"
+    ]
+  },
+  "use-opacity-sufficient.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warnings": []
   }
 }

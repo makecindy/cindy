@@ -69,7 +69,7 @@
 
 - 文件须为包内安全相对路径的 SVG。源文件最多 65536 字节，清洗后的 UTF-8 文本最多 6144 字节。请提供有效的 `viewBox` 或正数宽高。Forge 会将宽高转为可缩放的画布，并压缩路径空白。
 - 请将渐变颜色直接写为 `<stop offset="0" stop-color="#245766"/>`。脚本、事件属性、外部图片、`foreignObject` 和 `feImage` 会被移除。`href` 和 `url()` 只允许引用文件内的 `#id`，样式中禁止 `@import`。
-- Forge 会把干净副本写进安装包，保留作者的源文件；已签名的源码目录会在包里保留原文件，避免签名失效，安装后同样只显示清洗后的副本。打包结果的 `navIcon.changes` 列出改动，`navIcon.warnings` 给出深色配色及对比度提醒。每条提醒都有稳定的 `code` 和中文 `message`；对比度提醒还包含 `color`、`ratio`、`scheme`、`background`，以及说明颜色出处（元素或样式规则，及 `fill`、`stroke` 或 `stop-color`）的 `source`。`mask`、`clipPath`、滤镜内部和不透明度为 0 的颜色不参与检查。按提示调整颜色，使图形与背景的对比度至少为 3:1，再预览两种主题。清洗后缺少图形、画布无效或仍超限时，请根据错误修改源文件后重试。
+- Forge 会把干净副本写进安装包，保留作者的源文件；已签名的源码目录会在包里保留原文件，避免签名失效，安装后同样只显示清洗后的副本。打包结果的 `navIcon.changes` 列出改动，`navIcon.warnings` 给出深色配色及对比度提醒。每条提醒都有稳定的 `code` 和中文 `message`；对比度提醒还包含 `color`、`ratio`、`scheme`、`background`，以及说明颜色出处（元素或样式规则，及 `fill`、`stroke` 或 `stop-color`）的 `source`。`mask`、`clipPath`、滤镜内部和不透明度为 0 的颜色不参与检查。对比度提醒仅对能静态解析的颜色、透明度、渐变和 <use> 引用进行有限分析，不模拟遮罩、裁剪、滤镜、图案填充、混合模式或完整的 SVG 渲染效果。提醒只用于辅助，上架审核仍以浅色和深色主题下的实际预览为准。按提示调整颜色，使图形与背景的对比度至少为 3:1，再预览两种主题。清洗后缺少图形、画布无效或仍超限时，请根据错误修改源文件后重试。
 - 安装或读取已安装的插件时，图标损坏或加载失败会回退到系统图标。导航图标不增加权限。
 - 支持 CSS 动画：用 `@keyframes` 定义，再通过 `animation` 或 `animation-name` 引用。SVG 自带的动画元素（`animate`、`set`、`animateTransform`、`animateMotion`）会被删除，要做动画请改用 CSS。导航图标会一直显示在侧栏，含有动画时 `navIcon.warnings` 会给出 `NAV_ICON_ANIMATION` 提示（`infinite` 表示是否无限循环），上架审核时会重点检查动画是否干扰使用。建议只在表示状态时使用动画，并在 `@media (prefers-reduced-motion: reduce)` 里停止动画，响应系统的「减少动态效果」设置。 Cindy 会在窗口不在前台、侧栏完全隐藏或用户启用「减少动态效果」时暂停导航图标的动画。
 
