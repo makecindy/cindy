@@ -1158,7 +1158,7 @@ describe('host IPC proxy · chat embedding settings in client mode', () => {
     const sender = Object.assign(new EventEmitter(), { id: 1 });
     await expect(handles.get(channels[1]!)!({ sender, trusted: false }, false, stamp)).rejects.toThrow('untrusted');
     expect(host.ipc).toHaveLength(0);
-    const wire = { enabled: false, isCustomized: true, defaultEnabled: false };
+    const wire = { enabled: false, isCustomized: true, defaultEnabled: false, available: false, configuredEnabled: false };
     host.replies.push(() => ({ status: 200, body: { ok: true, result: wire } }));
     await expect(handles.get(channels[1]!)!({ sender, trusted: true }, false, stamp)).resolves.toEqual(wire);
     expect(host.ipc).toHaveLength(1);

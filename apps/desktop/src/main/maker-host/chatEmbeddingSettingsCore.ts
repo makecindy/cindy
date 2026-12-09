@@ -442,8 +442,8 @@ export interface ChatEmbeddingControlPorts {
   readonly logPersistError: (message: string, error: unknown) => void;
 }
 
-export function createChatEmbeddingControl(ports: ChatEmbeddingControlPorts) {
-  const wire = () => projectChatEmbeddingWire(ports.store.readChatEmbeddingSettingsState(ports.context()), ports.available());
+export function createChatEmbeddingControl(ports: ChatEmbeddingControlPorts, project = projectChatEmbeddingWire) {
+  const wire = () => project(ports.store.readChatEmbeddingSettingsState(ports.context()), ports.available());
   async function persist(message: string, write: () => Promise<unknown>): Promise<ChatEmbeddingWire> {
     try {
       await write();

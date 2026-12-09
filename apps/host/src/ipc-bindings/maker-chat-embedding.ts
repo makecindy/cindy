@@ -14,7 +14,10 @@ export interface MakerChatEmbeddingDeps {
   readonly changed: (owner: HostIpcOwnerStamp) => void;
 }
 
-const WIRE = { enabled: 'required', isCustomized: 'required', defaultEnabled: 'required' } as const satisfies ResultFields<ChatEmbeddingWire>;
+export type HostChatEmbeddingWire = ChatEmbeddingWire & { configuredEnabled: boolean; available: boolean };
+const WIRE = {
+  enabled: 'required', isCustomized: 'required', defaultEnabled: 'required', configuredEnabled: 'required', available: 'required',
+} as const satisfies ResultFields<HostChatEmbeddingWire>;
 
 export const MAKER_CHAT_EMBEDDING_RESULT_FIELDS = {
   [CHAT_EMBEDDING_GET]: { result: WIRE },

@@ -14,6 +14,8 @@ const CHAT_EMBEDDING_RESULT: HostIpcSchema = {
     enabled: { type: 'boolean' },
     isCustomized: { type: 'boolean' },
     defaultEnabled: { type: 'boolean' },
+    configuredEnabled: { type: 'boolean' },
+    available: { type: 'boolean' },
   },
 };
 

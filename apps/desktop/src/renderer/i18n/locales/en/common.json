@@ -6405,6 +6405,7 @@
     },
     "chatEmbedding": {
       "cell": {
+        "runtimeUnavailable": "Chat semantic indexing is unavailable in this mode. Your preference is saved.",
         "label": "Enable chat semantic indexing",
         "description": "New messages and semantic search queries are sent to the vector model (voyage-4) to create vectors. Message vectors are stored in a local index. Only messages created after this setting is enabled are indexed; existing chat history is not backfilled."
       },

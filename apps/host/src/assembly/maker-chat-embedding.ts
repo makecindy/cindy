@@ -1,9 +1,9 @@
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import {
-  createChatEmbeddingControl, createChatEmbeddingSettingsStore, type ChatEmbeddingDefaultContext,
+  createChatEmbeddingControl, createChatEmbeddingSettingsStore, projectChatEmbeddingWire, type ChatEmbeddingDefaultContext,
 } from '../../../desktop/src/main/maker-host/chatEmbeddingSettingsCore.js';
 import {
-  CHAT_EMBEDDING_CHANGED, CHAT_EMBEDDING_GET, CHAT_EMBEDDING_RESET, CHAT_EMBEDDING_SET, MAKER_CHAT_EMBEDDING_RESULT_FIELDS, makerChatEmbeddingIpcBindings,
+  CHAT_EMBEDDING_CHANGED, CHAT_EMBEDDING_GET, CHAT_EMBEDDING_RESET, CHAT_EMBEDDING_SET, MAKER_CHAT_EMBEDDING_RESULT_FIELDS, makerChatEmbeddingIpcBindings, type HostChatEmbeddingWire,
 } from '../ipc-bindings/maker-chat-embedding.js';
 import type { HostFamilyAssembly } from './context.js';
 import { captureReplyIdentity } from './reply-scope.js';
@@ -30,7 +30,11 @@ export function createHostChatEmbeddingControl(sources: HostChatEmbeddingSources
     boundaryPending: isAppSessionBoundaryPending,
     reconcile: async () => undefined,
     logPersistError: (message, error) => sources.logPersistError(message, error),
-  });
+  }, (state, available): HostChatEmbeddingWire => ({
+    ...projectChatEmbeddingWire(state, available),
+    configuredEnabled: state.value.enabled,
+    available,
+  }));
 }
 
 export const makerChatEmbeddingAssembly = {

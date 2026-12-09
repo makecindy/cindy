@@ -93,13 +93,29 @@ async function fixture(context: TestContext, holdAt?: 'lock' | 'changed') {
 
 test('turning it off and restoring the default each persist to the owner profile and push one stamped change', { timeout: 8000 }, async t => {
   const f = await fixture(t);
-  assert.deepEqual(await f.call(GET, []), { enabled: false, isCustomized: false, defaultEnabled: false });
-  assert.deepEqual(await f.call(SET, [false, f.stamp()]), { enabled: false, isCustomized: true, defaultEnabled: false });
+  assert.deepEqual(await f.call(GET, []), { enabled: false, isCustomized: false, defaultEnabled: false, configuredEnabled: true, available: false });
+  assert.deepEqual(await f.call(SET, [false, f.stamp()]), { enabled: false, isCustomized: true, defaultEnabled: false, configuredEnabled: false, available: false });
   assert.equal(f.readOwnerFile()?.enabled, false);
-  assert.deepEqual(await f.call(RESET, [f.stamp()]), { enabled: false, isCustomized: false, defaultEnabled: false });
+  assert.deepEqual(await f.call(RESET, [f.stamp()]), { enabled: false, isCustomized: false, defaultEnabled: false, configuredEnabled: true, available: false });
   assert.equal(f.readOwnerFile()?.enabled, undefined);
   assert.deepEqual(f.pushes.map(({ payload, ownerStamp }) => ({ payload, ownerStamp })),
     [{ payload: null, ownerStamp: f.stamp() }, { payload: null, ownerStamp: f.stamp() }]);
+});
+
+test('an upgraded account can read its saved preference and explicitly turn it off while the runtime is unavailable', async t => {
+  const f = await fixture(t);
+  fs.mkdirSync(path.dirname(f.ownerFile), { recursive: true });
+  const original = JSON.stringify({ enabled: true });
+  fs.writeFileSync(f.ownerFile, original);
+  const inspect = () => f.call(GET, []);
+  const wire = (configuredEnabled: boolean) => ({ enabled: false, isCustomized: true, defaultEnabled: false, configuredEnabled, available: false });
+  assert.deepEqual(await inspect(), wire(true));
+  assert.equal(fs.readFileSync(f.ownerFile, 'utf8'), original);
+  assert.deepEqual(f.pushes, []);
+  assert.deepEqual(await f.call(SET, [false, f.stamp()]), wire(false));
+  assert.equal(f.readOwnerFile()?.enabled, false);
+  assert.deepEqual(await inspect(), wire(false));
+  assert.equal(f.pushes.length, 1);
 });
 
 test('turning it on is refused as unsupported while the Host has no embedder, with nothing written or pushed', { timeout: 8000 }, async t => {
@@ -115,7 +131,7 @@ test('a stale renderer stamp or a held profile is refused before any write while
   f.hold();
   await assert.rejects(f.call(SET, [false, f.stamp()]));
   await assert.rejects(f.call(RESET, [f.stamp()]));
-  assert.deepEqual(await f.call(GET, []), { enabled: false, isCustomized: false, defaultEnabled: false });
+  assert.deepEqual(await f.call(GET, []), { enabled: false, isCustomized: false, defaultEnabled: false, configuredEnabled: true, available: false });
   assert.equal(fs.existsSync(f.ownerFile), false);
   assert.deepEqual(f.pushes, []);
 });
@@ -134,7 +150,7 @@ test('a hold before the locked commit refuses both writes, and a hold after comm
     });
   }
   const f = await fixture(t, 'changed');
-  assert.deepEqual(await f.call(SET, [false, f.stamp()]), { enabled: false, isCustomized: true, defaultEnabled: false });
+  assert.deepEqual(await f.call(SET, [false, f.stamp()]), { enabled: false, isCustomized: true, defaultEnabled: false, configuredEnabled: false, available: false });
   assert.equal(f.readOwnerFile()?.enabled, false);
   assert.equal(f.pushes.length, 1);
 });
@@ -143,7 +159,7 @@ test('reads never migrate a shared legacy opt-out, which the Host cannot claim e
   const f = await fixture(t);
   fs.writeFileSync(path.join(f.root, SETTINGS), JSON.stringify({ enabled: false }));
   const before = fs.readdirSync(f.root).sort();
-  assert.deepEqual(await f.call(GET, []), { enabled: false, isCustomized: true, defaultEnabled: false });
+  assert.deepEqual(await f.call(GET, []), { enabled: false, isCustomized: true, defaultEnabled: false, configuredEnabled: false, available: false });
   await assert.rejects(f.call(RESET, [f.stamp()]), { code: 'INTERNAL' });
   assert.deepEqual(fs.readdirSync(f.root).sort(), before);
   assert.equal(fs.existsSync(f.ownerFile), false);
