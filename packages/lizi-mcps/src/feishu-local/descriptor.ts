@@ -486,15 +486,11 @@ function canonicalFingerprintCell(cell: unknown, depth = 0): unknown {
   if (depth > 4) throw new CellFingerprintDepthExceeded();
   if (Array.isArray(cell)) return cell.map(entry => canonicalFingerprintCell(entry, depth + 1));
   const record = cell as Record<string, unknown>;
-  if (Object.prototype.hasOwnProperty.call(record, 'value')) {
+  const contentKeys = Object.keys(record).filter(key => !FINGERPRINT_METADATA_KEYS.has(key)).sort();
+  if (contentKeys.length === 1 && contentKeys[0] === 'value') {
     return canonicalFingerprintCell(record.value, depth + 1);
   }
-  const projection: Record<string, unknown> = {};
-  for (const key of Object.keys(record).sort()) {
-    if (FINGERPRINT_METADATA_KEYS.has(key)) continue;
-    projection[key] = canonicalFingerprintCell(record[key], depth + 1);
-  }
-  return projection;
+  return Object.fromEntries(contentKeys.map(key => [key, canonicalFingerprintCell(record[key], depth + 1)]));
 }
 
 export function canonicalCellProjection(values: unknown[][]): unknown[][] | null {

@@ -5,6 +5,7 @@ import { createFeishuLocalMcpServer } from '../cindy_feishuLocalMcpServer.js';
 import {
   FEISHU_LOCAL_REQUIRED_SCOPES,
   a1RangeCovers,
+  canonicalCellProjection,
   parseA1Range,
   rowHash,
   sameCanonicalCellValues,
@@ -1155,6 +1156,25 @@ describe('cindy_feishu_local MCP server', () => {
       });
       expect(clear.reason_code).toBe('OK');
     });
+  });
+
+  it('normalizes metadata without losing structured cell content', () => {
+    const text = { type: 'text', text: 'fixture label' };
+    const image = { type: 'embed-image', file_token: 'fixture-image-token' };
+    const cellsWithMetadata = [[
+      { value: { value: text.text, rich_text: [{ style: { bold: true }, ...text }] }, style: { wrap: true } },
+      { value: null, ...image, comment: 'fixture comment' },
+      { value: 'plain label', style: { italic: true } },
+    ]];
+    const content = [[
+      { rich_text: [text], value: text.text },
+      { ...image, value: null },
+      'plain label',
+    ]];
+
+    expect(canonicalCellProjection(cellsWithMetadata)).toEqual(content);
+    expect(rowHash(cellsWithMetadata)).toBe(rowHash(content));
+    expect(sameCanonicalCellValues(cellsWithMetadata, content)).toBe(true);
   });
 
   it('uses the styled rich-text fingerprint for both write guards', async () => {
