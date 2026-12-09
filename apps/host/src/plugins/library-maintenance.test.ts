@@ -575,6 +575,35 @@ test('a failed staging close keeps the actual store and both gates for retry', a
   assert.throws(() => hold.release(), /expired/);
 });
 
+test('a failed strict close of an active upload blocks both drain and writes until retry', async t => {
+  const f = await routed(t);
+  const started = await f.endpoint.library(f.id, { op: 'writeBegin', path: 'stream.bin', totalBytes: 1 });
+  assert.ok(started.ok && 'op' in started && started.op === 'writeBegin', JSON.stringify(started));
+  const { streamId } = started;
+  let staged: string | undefined;
+  const unlink = fs.promises.unlink;
+  const failCleanup = t.mock.method(fs.promises, 'unlink', async (file: Parameters<typeof unlink>[0]) => {
+    if (typeof file === 'string' && path.basename(file) === `${streamId}.stream`) {
+      staged = file;
+      throw new Error('upload cleanup failed');
+    }
+    return unlink(file);
+  });
+  const hold = f.endpoint.hold({ ...operation, ids: [f.id] });
+  await assert.rejects(hold.drain(AbortSignal.timeout(15_000)));
+  assert.ok(staged);
+  assert.throws(() => hold.assertDrained());
+  assert.throws(() => hold.release());
+  assert.equal((await f.endpoint.library(f.id, { op: 'writeChunk', streamId, seq: 1, content: 'X' })).ok, false);
+  assert.equal((await f.endpoint.library(f.id, { op: 'writeCommit', streamId })).ok, false);
+  assert.equal(fs.statSync(staged).size, 0);
+  assert.equal(fs.existsSync(path.join(path.dirname(f.source), 'stream.bin')), false);
+  failCleanup.mock.restore();
+  await hold.drain(AbortSignal.timeout(15_000));
+  assert.equal(fs.existsSync(staged), false);
+  hold.release();
+});
+
 test('a grant must exist in the original session and leaving the document revokes it', async t => {
   const f = await routed(t);
   const check = async () => (await f.dispatch({ op: 'open' }) as { authorizedReadonly: boolean }).authorizedReadonly;
@@ -668,7 +697,7 @@ function assertUnavailableWithoutGrant(result: unknown): void {
   assert.ok(result && typeof result === 'object' && 'ok' in result);
   assert.ok(!('authorizedReadonly' in result && result.authorizedReadonly === true));
   if (result.ok) assert.ok('state' in result && result.state === 'unavailable');
-  else assert.ok('errorCode' in result && result.errorCode === 'LIBRARY_UNAVAILABLE');
+  else assert.ok('errorCode' in result && result.errorCode === 'LIBRARY_UNAVAILABLE', JSON.stringify(result));
 }
 
 test('routed library entrypoints revoke on root loss and never replay the revoked readonly epoch', async t => {
@@ -744,6 +773,8 @@ test('routed library entrypoints revoke on root loss and never replay the revoke
     });
   }
   await t.test('vault initialization after installation approval replacement', async () => {
+    const aborted = await f.endpoint.library(f.id, { op: 'writeAbort', streamId });
+    assert.ok(aborted.ok && 'op' in aborted && aborted.op === 'writeAbort' && aborted.aborted, JSON.stringify(aborted));
     const prior = f.readonlySessions.at(-1);
     const grants = f.readonlySessions.length;
     const doc = { ...reconnected, approval: f.replaceApproval() };
