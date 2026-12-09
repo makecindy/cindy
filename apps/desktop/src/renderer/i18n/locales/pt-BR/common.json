@@ -891,6 +891,8 @@
     }
   },
   "providerGroup": {
+    "pluginSwitchContinue": "Mudar para {{label}} e continuar",
+    "pluginSwitchUnavailable": "Este computador não está mais disponível. Tente novamente.",
     "management": {
       "note": "Gerenciando o grupo de computadores em {{device}}. As alterações são salvas nesse computador; mantenha-o online.",
       "unsupported": "A versão do Cindy no computador com este grupo ainda não oferece gerenciamento remoto. Atualize o Cindy nesse computador primeiro."
@@ -3286,8 +3288,8 @@
       },
       "social": {
         "title": "Conecte-se com Cindy",
-        "discordLabel": "Discord",
-        "discordDescription": "Participe da comunidade",
+        "officialGroupLabel": "Comunidade Cindy",
+        "officialGroupDescription": "Entre no grupo oficial no Cindy",
         "xLabel": "X",
         "xDescription": "Acompanhe as novidades",
         "xiaohongshuLabel": "Xiaohongshu",
@@ -13071,7 +13073,11 @@
       "collapseAllAria": "Recolher todos os arquivos",
       "fileCount_many": "{{count}} arquivos",
       "unmodifiedLines_many": "{{count}} linhas não modificadas",
-      "touchCountAria_many": "Editado {{count}} vezes"
+      "touchCountAria_many": "Editado {{count}} vezes",
+      "sshError": {
+        "SSH_HOST_UNVERIFIED": "A impressão digital deste servidor ainda não foi confirmada. Conecte-se uma vez em Conexão remota, nas Configurações, e confirme a impressão digital; depois volte aqui para revisar as alterações.",
+        "SSH_PASSPHRASE_REQUIRED": "A chave deste servidor precisa da frase secreta. Conecte-se uma vez em Conexão remota, nas Configurações, e digite a frase secreta; depois volte aqui para revisar as alterações."
+      }
     },
     "subagents": {
       "running": "Em execução",
@@ -14174,11 +14180,16 @@
         "runtimeFailureReason": {
           "unclaimed_timeout": "{{name}} não começou a processar dentro do prazo de espera. Esta solicitação foi encerrada.\nPeça ao proprietário do amigo para verificar se a Cindy está funcionando e se o computador está conectado à rede."
         },
+        "modelUnavailableRecovery": {
+          "assistant": "Se você enviou a solicitação, confira nas configurações do grupo o computador escolhido para o assistente. Nesse computador, escolha um modelo disponível ou uma rota inteligente em Nova tarefa e tente novamente em um novo tópico.",
+          "buddy": "Escolha um modelo conectado e disponível nas configurações do amigo e envie sua mensagem novamente.",
+          "unknown": "Verifique qual membro ia responder e se o modelo dele está disponível. Depois, reenvie a mensagem."
+        },
         "runtimeFailure": {
           "REMOTE_DEVICE_LIMIT": "{{name}} não pode responder: o dispositivo do amigo atingiu o limite de sessões remotas.\nPeça ao proprietário do amigo para arquivar as sessões não utilizadas ou ao proprietário do computador remoto para aumentar o limite em Acesso remoto e compartilhamento.",
           "REMOTE_TOTAL_LIMIT": "{{name}} não pode responder: o computador remoto atingiu o limite total de sessões remotas.\nPeça ao proprietário desse computador para liberar as sessões não utilizadas ou aumentar o limite em Acesso remoto e compartilhamento.",
           "IMAGE_INPUT_UNSUPPORTED": "{{name}} não conseguiu responder: o modelo atual não aceita imagens.\nEscolha um modelo compatível com imagens.",
-          "MODEL_UNAVAILABLE": "{{name}} não conseguiu responder: nenhum modelo está disponível.\nEscolha um modelo conectado e disponível nas configurações do amigo e envie sua mensagem novamente.",
+          "MODEL_UNAVAILABLE": "{{name}} não conseguiu responder: nenhum modelo está disponível.",
           "AUTH_REQUIRED": "{{name}} não conseguiu responder: a conexão do modelo precisa de autenticação.\nReconecte o provedor do modelo em Configurações e envie sua mensagem novamente.",
           "RATE_LIMITED": "{{name}} não conseguiu responder: há solicitações demais ao modelo.\nEnvie sua mensagem novamente mais tarde ou escolha outro modelo disponível.",
           "UPSTREAM_OVERLOADED": "{{name}} não conseguiu responder: o serviço do modelo está temporariamente sobrecarregado.\nTente enviar novamente mais tarde ou escolha outro modelo disponível.",

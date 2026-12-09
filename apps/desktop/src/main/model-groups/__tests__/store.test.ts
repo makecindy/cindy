@@ -458,4 +458,26 @@ describe('model groups store', () => {
     await settle();
     expect(remoteViews).toHaveBeenCalledTimes(3);
   });
+
+  it('persists, preserves via keep, normalizes, and clears autoName overrides', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-model-groups-autoname-'));
+    paths.file = path.join(dir, 'model-groups.json');
+    try {
+      const saved = writeModelGroupsConfig(normalizeModelGroupsConfig({
+        routes: [ROUTE],
+        autoName: { 'auto:openai': '  主力 OpenAI  ', 'manual:bad': 'ignored', 'auto:empty': '   ' },
+      }));
+      expect(saved.autoName).toEqual({ 'auto:openai': '主力 OpenAI' });
+      expect(readModelGroupsConfig().autoName).toEqual({ 'auto:openai': '主力 OpenAI' });
+
+      const kept = writeModelGroupsConfig({ routes: [ROUTE] }, ['autoName']);
+      expect(kept.autoName).toEqual({ 'auto:openai': '主力 OpenAI' });
+
+      const cleared = writeModelGroupsConfig({ routes: [ROUTE], autoName: {} });
+      expect(cleared.autoName).toBeUndefined();
+      expect(readModelGroupsConfig().autoName).toBeUndefined();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
