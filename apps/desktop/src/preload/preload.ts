@@ -667,6 +667,7 @@ const fanOutUpdateChannelSettings = createIpcFanOut('update-channel-settings');
 const fanOutWindowBackdropMaterialChanged = createIpcFanOut(
   WINDOW_BACKDROP_MATERIAL_CHANGED_CHANNEL,
 );
+const fanOutHostOrcaMembers = createIpcFanOut('host-client:orca-members-changed');
 const fanOutOrcaWorkerChanged = createIpcFanOut('maker:orca:worker-changed');
 const fanOutRsbWindowStateChanged = createIpcFanOut(RSB_WINDOW_STATE_CHANGED_CHANNEL);
 const fanOutRsbWindowContextChanged = createIpcFanOut(RSB_WINDOW_CONTEXT_CHANGED_CHANNEL);
@@ -5778,6 +5779,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   worktreeSyncBranch: (req: import('../shared/worktreeBranchSync').BranchSyncRequest): Promise<import('../shared/worktreeBranchSync').BranchSyncReply> => ipcRenderer.invoke('worktree:sync-branch', req),
   worktreeWorkspaceClutterSummary: (req: import('../shared/worktreeWorkspaceClutter').WorkspaceClutterRequest): Promise<import('../shared/worktreeWorkspaceClutter').WorkspaceClutterSummary> => ipcRenderer.invoke('worktree:workspace-clutter-summary', req),
   worktreeCleanupCandidates: (req: import('../shared/worktreeWorkspaceClutter').WorktreeCleanupCandidatesRequest): Promise<import('../shared/worktreeWorkspaceClutter').WorktreeCleanupCandidatesResponse> => ipcRenderer.invoke('worktree:cleanup-candidates', req),
+  worktreeOpenMultiboxUi: (req: import('../shared/worktreeWorkspaceClutter').WorktreeOpenMultiboxUiRequest): Promise<import('../shared/worktreeWorkspaceClutter').WorktreeOpenMultiboxUiResult> => ipcRenderer.invoke('worktree:open-multibox-ui', req),
   worktreeCleanupIdle: (req: import('../shared/worktreeWorkspaceClutter').WorktreeDirectCleanupRequest): Promise<import('../shared/worktreeWorkspaceClutter').WorktreeDirectCleanupResult> => ipcRenderer.invoke('worktree:cleanup-idle', req),
   worktreeGetAutoCleanupPolicy: (): Promise<import('../shared/worktreeWorkspaceClutter').WorktreeAutoCleanupPolicy> => ipcRenderer.invoke('worktree:get-auto-cleanup-policy'),
   worktreeSetAutoCleanupPolicy: (patch: import('../shared/worktreeWorkspaceClutter').WorktreeAutoCleanupPolicyPatch): Promise<import('../shared/worktreeWorkspaceClutter').WorktreeAutoCleanupPolicy> => ipcRenderer.invoke('worktree:set-auto-cleanup-policy', patch),
@@ -6350,8 +6352,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('local-db:sessions:update', id, patch),
       archiveLinkedSideChat: (id: string, parentId: string): Promise<unknown> =>
         ipcRenderer.invoke('local-db:sessions:patch-meta', id, { status: 'archived', archiveSideChatParentId: parentId }),
-      touchUserSend: (id: string, atMs?: number): Promise<void> =>
-        ipcRenderer.invoke('local-db:sessions:touchUserSend', id, atMs),
+      touchUserSend: (id: string, atMs: number | undefined, owner: DataOwnerPushStamp): Promise<void> =>
+        ipcRenderer.invoke('local-db:sessions:touchUserSend', id, Number.isFinite(atMs) ? atMs : undefined, owner),
       setPinnedCardSummaries: (enabled: boolean): Promise<void> =>
         ipcRenderer.invoke('local-db:sessions:set-pinned-card-summaries', enabled),
       interruptedPending: (): Promise<string[]> =>
@@ -6366,9 +6368,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
       errorTailPending: (): Promise<string[]> =>
         ipcRenderer.invoke('local-db:sessions:error-tail-pending'),
       dismissPendingAlerts: (
-        sessionIds: string[],
+        sessionIds: string[], owner: DataOwnerPushStamp,
       ): Promise<{ dismissed: number; processed: string[]; failed: string[] }> =>
-        ipcRenderer.invoke('local-db:sessions:dismiss-pending-alerts', sessionIds),
+        ipcRenderer.invoke('local-db:sessions:dismiss-pending-alerts', sessionIds, owner),
       ackInterrupted: (id: string): Promise<void> =>
         ipcRenderer.invoke('local-db:sessions:ack-interrupted', id),
     },
@@ -6639,6 +6641,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('local-db:orca-workflows:list-workers-by-leads', leadSessionIds),
       updateWorkerStatus: (workerId: string, status: string): Promise<void> =>
         ipcRenderer.invoke('local-db:orca-workflows:update-worker-status', workerId, status),
+      ...(process.argv.includes(HOST_CLIENT_MODE_ARGUMENT) && {
+        onHostMembersChanged: (cb: IpcCallback) => fanOutHostOrcaMembers(cb),
+      }),
       onOrcaWorkerChanged: (cb: (payload: unknown) => void) =>
         fanOutOrcaWorkerChanged(cb as IpcCallback),
       createWorker: (input: Record<string, unknown>): Promise<unknown> =>

@@ -1,3 +1,4 @@
+import { throwIpcError } from '../utils/ipcValidate.js';
 import { localAppToolPolicy } from '../local-agent/visibleSessions.js';
 import { historyCompanionJson, parseHistoryCompanion } from './historyCompanion';
 import { normalizeTaskTags } from '@cindy/maker-shared';
@@ -262,6 +263,12 @@ export function selectSessionListRows(
     .orderBy(desc(sessions.updatedAt), desc(sessions.id));
 }
 
+export function userSendTimestamp(atMs?: number): number {
+  const ts = typeof atMs === 'number' && Number.isFinite(atMs) && atMs > 0 ? Math.floor(atMs) : Date.now();
+  if (ts > 8_640_000_000_000_000) throwIpcError('INVALID_PARAMS', 'Send time exceeds the Date range');
+  return ts;
+}
+
 export async function touchUserSendRow(db: DbClient['drizzle'], id: string, ts: number) {
   return db
     .update(sessions)
@@ -286,5 +293,5 @@ export async function touchUserSendRow(db: DbClient['drizzle'], id: string, ts: 
       remoteHostId: sessions.remoteHostId,
       source: sessions.source,
       orcaRole: sessions.orcaRole,
-    });
+    }).all();
 }

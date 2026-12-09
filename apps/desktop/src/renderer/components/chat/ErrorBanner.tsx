@@ -735,7 +735,10 @@ export function ErrorBanner({
     } else {
       if (canRetryQueueHead && agentKind === 'codex' && isLocalAuthSession
         && !localizedReasonError && preconditionMessage === undefined) {
-        displayError = t('newChat.pendingQueue.queued');
+        const hasInvalidMcpTransport = /\binvalid configuration:\s*invalid transport\s+in `mcp_servers\.[^`\r\n]+`/i.test(error)
+          || /\bfailed to load configuration:[^\r\n]+[/\\]\.codex[/\\]config\.toml:\d+:\d+:\s*invalid transport\b/i.test(error);
+        displayError = t(hasInvalidMcpTransport
+          ? 'chat.errorBanner.messageNotSent' : 'newChat.pendingQueue.queued');
         showQueuedSendRecovery = true;
       } else {
         displayError = localizedReasonError ?? t(inputNotDispatched && !isRecoverable
