@@ -3424,7 +3424,21 @@
       "autoUpdateWindowDescriptionWithTimezone": "로컬 시간({{timeZone}}) 기준으로 지정 시간대 내 유휴 상태이며 실행 중인 작업이 없을 때만 자동 업데이트합니다.",
       "autoUpdateWindowAnytime": "시간 제한 없음 (유휴 시 업데이트)",
       "autoUpdateWindowDailyRange": "매일 {{range}}",
-      "autoUpdateWindowSavedToast": "자동 업데이트 시간대가 저장되었습니다"
+      "autoUpdateWindowSavedToast": "자동 업데이트 시간대가 저장되었습니다",
+      "scheduledRelaunchConfirm": "켜기",
+      "scheduledRelaunchLabel": "정해진 시간에 업데이트 강제 설치",
+      "scheduledRelaunchDescription": "설정한 시간에 다운로드된 업데이트가 있으면 1분 전에 알린 뒤 재시작해 설치합니다. 유휴 상태나 작업 완료를 기다리지 않습니다.",
+      "scheduledRelaunchEnabledToast": "업데이트 강제 설치 예약을 켰습니다",
+      "scheduledRelaunchDisabledToast": "업데이트 강제 설치 예약을 껐습니다",
+      "scheduledRelaunchConfirmTitle": "정해진 시간에 업데이트를 강제로 설치할까요?",
+      "scheduledRelaunchConfirmDescription": "켜면 설정한 시간(기본값: 매일 {{time}}, 변경 가능)에 다운로드된 업데이트가 있을 경우, 컴퓨터를 사용 중이거나 작업이 실행 중이어도 {{appName}}가 1분 전에 알린 뒤 재시작해 설치합니다. 알림에서 오늘은 건너뛸 수 있습니다. 실행 중인 작업은 재시작 후 자동으로 이어지지만, 백그라운드 명령과 생성 중인 콘텐츠 등은 중단됩니다. 이 옵션은 이 컴퓨터의 설정에서만 끌 수 있습니다.",
+      "scheduledRelaunchTimeLabel": "설치 시간",
+      "scheduledRelaunchTimeSavedToast": "설치 시간을 저장했습니다",
+      "scheduledRelaunchDaysLabel": "반복",
+      "scheduledRelaunchDaysDescription": "하루 이상 선택하세요.",
+      "scheduledRelaunchDaysSavedToast": "반복 요일을 저장했습니다",
+      "scheduledRelaunchTimeDescription": "이 컴퓨터의 시간을 기준으로 합니다. 하루 이상 선택하세요. 절전 모드 등으로 시간을 놓치면 다음 선택한 요일까지 기다립니다.",
+      "scheduledRelaunchTimeDescriptionWithTimezone": "이 컴퓨터의 시간({{timeZone}})을 기준으로 합니다. 하루 이상 선택하세요. 절전 모드 등으로 시간을 놓치면 다음 선택한 요일까지 기다립니다."
     },
     "apiKey": {
       "showKey": "키 표시",
@@ -6357,6 +6371,7 @@
     },
     "chatEmbedding": {
       "cell": {
+        "runtimeUnavailable": "이 모드에서는 대화 의미 색인을 만들 수 없습니다. 설정은 유지됩니다.",
         "label": "채팅 기록 의미 색인 활성화",
         "description": "새 메시지와 의미 검색 쿼리는 벡터 생성을 위해 벡터 모델(voyage-4)로 전송됩니다. 메시지 벡터는 로컬 색인에 저장됩니다. 활성화 후 생성된 메시지만 색인되며 기존 채팅 기록은 소급하여 색인되지 않습니다."
       },
@@ -13234,6 +13249,12 @@
       "enableDescription": "업데이트 다운로드가 끝난 뒤 이 컴퓨터가 10분 동안 유휴 상태이고 실행 중인 작업이 없으면 {{appName}}이(가) 자동으로 다시 시작해 설치합니다.",
       "disableDescription": "다운로드된 업데이트는 직접 다시 시작할 때까지 설치되지 않습니다.",
       "settingsHint": "\"설정 → 정보\"에서 언제든지 변경할 수 있습니다."
+    },
+    "scheduledRelaunch": {
+      "title": "업데이트 설치를 위해 재시작합니다",
+      "message": "{{appName}}가 1분 후 재시작해 업데이트를 설치합니다. 실행 중인 작업은 재시작 후 자동으로 이어집니다.",
+      "restartNow": "지금 재시작",
+      "skipToday": "오늘은 건너뛰기"
     }
   },
   "sidebar": {
@@ -20433,15 +20454,15 @@
         "removedArchived": "작업 {{count}}개가 보관함으로 이동합니다.",
         "removeAndArchive": "프로젝트 제거 및 작업 보관",
         "removeKeepFiles": "프로젝트 고정, 사용자 지정 이름과 아이콘이 해제됩니다. 파일과 폴더는 유지됩니다.",
-        "showFiles": "사이드바에서 작업 파일 보기",
+        "showFiles": "작업 파일 보기",
         "archivedAll": "모든 작업 보관",
         "unarchiveAll": "모든 작업 보관 해제",
-        "openInFinder": "Finder에서 프로젝트 폴더 열기",
-        "openInExplorer": "파일 탐색기에서 프로젝트 폴더 열기",
-        "openInFileManager": "파일 관리자에서 프로젝트 폴더 열기",
+        "openInFinder": "Finder에서 열기",
+        "openInExplorer": "파일 탐색기에서 열기",
+        "openInFileManager": "파일 관리자에서 열기",
         "newInDirectory": "이 디렉터리에서 새 세션",
         "copyDeepLink": "프로젝트 링크 복사",
-        "search": "이 프로젝트에서 세션 검색"
+        "search": "세션 검색"
       },
       "deepLink": {
         "copied": "링크를 복사했습니다",

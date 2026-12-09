@@ -4,6 +4,7 @@ description: "Choose a folder, isolate changes and continue in the same task."
 sidebar:
   order: 1
 sources:
+  - "apps/mobile/app/sessions/new.tsx"
   - "apps/desktop/src/renderer/hooks/useSidebarHierarchy.ts"
   - "apps/desktop/src/renderer/features/cc-agent/CCAgentSidebarUpper.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/SidebarFilterPopover.tsx"
@@ -31,7 +32,7 @@ verifiedRevision: bcc0e9bc0f9d63a93db362136ecaa6bdc9b484d9
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
-2. In a Git project, open the branch control and turn on **Run in isolated copy** to give the task its own worktree. This is useful when two tasks change the same project at once.
+2. In a Git project, open the branch control and turn on **Run in isolated copy** to give the task its own worktree. This is useful when two tasks change the same project at once. On a phone, tap **Use worktree**, open the source branch picker, and choose a local branch or a remote branch the computer has already fetched, such as `origin/feature/example`.
 3. Review the result in the task and send follow-up instructions there. For work with several steps, give a completion condition, such as “continue until these three tests pass”.
 
 For independent pieces of work, ask Cindy to create Workers and give each a scope. Open a Worker's task to see progress or add a request. With the GitHub or GitLab plugin connected, you can also ask Cindy to follow a particular PR or MR.

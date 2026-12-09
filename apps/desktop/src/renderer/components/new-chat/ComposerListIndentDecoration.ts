@@ -272,7 +272,7 @@ export function buildListIndentDecorations(
     flushLine();
 
     const compatibilityMatch = (line: (typeof lines)[number]) => {
-      return matchListPrefix(line.text);
+      return /[\r\n]/.test(line.text) ? null : matchListPrefix(line.text);
     };
     const lineMatches = lines.map((line) => ({
       line,
