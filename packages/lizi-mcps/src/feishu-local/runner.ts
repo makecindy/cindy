@@ -1,5 +1,4 @@
 import {
-  CELL_FORMAT_KEYS,
   FEISHU_LOCAL_CAPABILITIES,
   FEISHU_LOCAL_MIN_VERSION,
   FEISHU_LOCAL_REQUIRED_SCOPES,
@@ -8,6 +7,7 @@ import {
   buildReadCellsArgs,
   buildSetCellImageArgs,
   hasCellFormats,
+  isCellContentEmpty,
   isValidImageRef,
   mapCliFailure,
   matchesEmbeddedImage,
@@ -118,22 +118,6 @@ function error(reason_code: FeishuLocalReasonCode, message: string, target_devic
 
 function hasRequiredScopes(scopes: readonly string[]): boolean {
   return FEISHU_LOCAL_REQUIRED_SCOPES.every(scope => scopes.includes(scope));
-}
-
-function isEmptyCell(cell: unknown): boolean {
-  if (cell === null || cell === undefined || cell === '') return true;
-  if (typeof cell === 'object' && !Array.isArray(cell)) {
-    return Object.values(cell as Record<string, unknown>).every(value => isEmptyCell(value));
-  }
-  return false;
-}
-
-function isClearedValues(values: unknown[][]): boolean {
-  return values.every(row => row.every(cell => {
-    if (!cell || typeof cell !== 'object' || Array.isArray(cell)) return isEmptyCell(cell);
-    return Object.entries(cell).every(([key, value]) =>
-      CELL_FORMAT_KEYS.some(format => key === format) || isEmptyCell(value));
-  }));
 }
 
 function hasVerifiableCells(values: unknown[][]): boolean {
@@ -563,7 +547,7 @@ export class FeishuLocalRunner {
         if (!hasVerifiableCells(readback.values)) {
           return error('VERIFY_FAILED', 'The clear operation could not be verified by readback.', target!.target_device);
         }
-        if (scope !== 'formats' && !isClearedValues(readback.values)) {
+        if (scope !== 'formats' && !readback.values.every(row => row.every(isCellContentEmpty))) {
           return error('VERIFY_FAILED', 'The target range was not empty after the clear operation.', target!.target_device);
         }
         if (needsFormats && hasResidualFormats(readback.values)) {

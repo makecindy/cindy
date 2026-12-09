@@ -407,9 +407,24 @@ export function parseSetCellImageToken(stdout: string): string | null {
   return token?.trim() ? token : null;
 }
 
-export const CELL_FORMAT_KEYS = ['style', 'format', 'textStyle', 'cellStyle', 'data_validation'] as const;
+const CELL_FORMAT_KEYS = ['style', 'format', 'textStyle', 'cellStyle', 'data_validation'] as const;
 
 const FINGERPRINT_METADATA_KEYS = new Set<string>([...CELL_FORMAT_KEYS, 'comment', 'formula']);
+
+export function isCellContentEmpty(cell: unknown): boolean {
+  const record = cellRecord(cell);
+  const pending = record
+    ? Object.entries(record).filter(([key]) => !CELL_FORMAT_KEYS.some(format => format === key)).map(([, value]) => value)
+    : [cell];
+  while (pending.length > 0) {
+    const value = pending.pop();
+    if (value === null || value === undefined || value === '' || (Array.isArray(value) && value.length === 0)) continue;
+    const nested = cellRecord(value);
+    if (!nested) return false;
+    for (const entry of Object.values(nested)) pending.push(entry);
+  }
+  return true;
+}
 
 const CELL_VALUE_WRAPPERS = ['value', 'rich_text'] as const;
 const IMAGE_CELL_WRAPPERS = [...CELL_VALUE_WRAPPERS, 'image', 'embedImage', 'data'] as const;

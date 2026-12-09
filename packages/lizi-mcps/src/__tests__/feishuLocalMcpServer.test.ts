@@ -265,6 +265,30 @@ describe('cindy_feishu_local MCP server', () => {
       expect(verifyArgs?.includes('--include')).toBe(scope !== 'content');
     });
 
+    it.each((['content', 'all'] as const).flatMap(scope => [
+      { scope, shape: 'an empty array', cell: [], verified: true },
+      { scope, shape: 'an empty rich_text wrapper', cell: { rich_text: [] }, verified: true },
+      { scope, shape: 'an empty value wrapper', cell: { value: [] }, verified: true },
+      { scope, shape: 'nested empty wrappers', cell: { value: { rich_text: [] } }, verified: true },
+      { scope, shape: 'empty content with residual formats', cell: { value: [], style: { bold: true } }, verified: scope === 'content' },
+      { scope, shape: 'remaining text runs', cell: [{ type: 'text', text: 'still here' }], verified: false },
+      { scope, shape: 'a remaining image in a wrapper', cell: { value: [{ type: 'embed-image', image_token: 'fixture-image-token' }] }, verified: false },
+    ]))('verifies a $scope clear with $shape', async ({ scope, cell, verified }) => {
+      const guarded = [['identity', 'original']];
+      const { port } = makeFakePort(range => range === target
+        ? indexedCells([92], ['I'], [[cell]])
+        : indexedCells([92], ['H', 'I'], guarded));
+      const args = { ...sheet, range: target, row_range: rowRange, expected_row_hash: rowHash(guarded), scope };
+      const preview = await callTool(port, 'clear_cells', args);
+      expect(preview.ok).toBe(true);
+      const cleared = await callTool(port, 'clear_cells', {
+        ...args, dry_run: false, confirm: true, confirmation_token: preview.confirmation_token,
+      });
+      expect(cleared.ok).toBe(verified);
+      expect(cleared.reason_code).toBe(verified ? 'OK' : 'VERIFY_FAILED');
+      expect(cleared.verified).toBe(verified ? true : undefined);
+    });
+
     it.each([
       ['unchanged value', { value: 'keep', style: {} }, true],
       ['deleted value', null, false],
