@@ -97,6 +97,7 @@ export function WorkdirBrowseSidebar({
   const lastResetWorkdirRef = useRef<string | null>(null);
   const lastRestoredWorkdirRef = useRef<string | null>(null);
   const search = useProjectSearch({
+    sessionId,
     workdir,
     remoteHostId,
     deviceId,

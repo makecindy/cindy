@@ -20,11 +20,17 @@ import { readStatus } from '../../../desktop/src/main/git-review/statusReader.ts
 import type { FileDiff, GitReviewDeps } from '../../../desktop/src/main/git-review/types.ts';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
-import { sessions } from '../../../desktop/src/main/localDb/schema.ts';
+import { mediaRefs, messages, sessions } from '../../../desktop/src/main/localDb/schema.ts';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { createGitReadAdmission, type GitReadAdmission } from '../agent/git-read-admission.ts';
 import { createReadOnlyReviewBackend } from '../agent/git-review-backend.ts';
+import { createImageCacheStore } from '../../../desktop/src/main/imageCacheStore.ts';
+import { hostBlobStore } from '../media-store.ts';
+import { reviewPdfFixture } from '../../scripts/host-package-pdf.ts';
+import { hostReviewPdf } from '../assembly/review/pdf.ts';
+import { authorizeReviewExplicitArtifacts } from '../../../desktop/src/main/reviewer/reviewArtifactAuthorization.ts';
+import { createHostReviewEvidence } from '../assembly/review/evidence.ts';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { gitReviewIpcBindings } from './git-review.ts';
@@ -196,7 +202,7 @@ async function fixture(context: TestContext) {
   const gitOnly = { resolveScope: (id: string) => resolveReviewScope(id) };
   const preview = { ...gitOnly, createRemotePreviewDeps: () => { throw new Error('remote preview is out of scope'); } };
   return {
-    root, scratch, profile, repo, split, detached, featureOid, bulkOid, events, read, call, panel, gitOnly, preview, openDb, git,
+    db, root, scratch, profile, repo, split, detached, featureOid, bulkOid, events, read, call, panel, gitOnly, preview, openDb, git,
     owner: () => owner,
     setHeld: (value: boolean) => { held = value; },
     countOwnerChecks: () => ownerChecks,
@@ -473,4 +479,105 @@ test('the index copy leaves nothing behind after a sibling git failure, a cancel
   await assert.rejects(exhausted.run(diff, { cwd: f.detached }), /time budget/);
   await exhausted.dispose();
   assert.deepEqual(leftovers(), []);
+});
+
+
+test('local review evidence binds conversation, workspace and media reads to the active source', async t => {
+  const f = await fixture(t);
+  f.db.prepare("UPDATE sessions SET status = 'active' WHERE id = ?").run('session-a');
+  for (const table of [messages, mediaRefs]) {
+    f.db.exec('CREATE TABLE ' + getTableName(table) + ' (' + Object.values(getTableColumns(table))
+      .map(column => column.name + ' ' + column.getSQLType()).join(',') + ')');
+  }
+  f.db.prepare('INSERT INTO messages (id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?)')
+    .run('first', 'session-a', 'user', 'First request', 1);
+  const reader = createHostReviewEvidence({
+    isOwnerCurrent: stamp => stamp.ownerGeneration === f.owner().ownerGeneration,
+    isOwnerBoundaryPending: () => false,
+    getWorktree: () => ({ getForSession: async () => null }),
+  });
+  const ctx = { caller: 'local' as const, signal: new AbortController().signal, owner: f.owner() };
+  const index = fs.readFileSync(path.join(f.repo, '.git/index'));
+  await reader.withEvidence(ctx, 'session-a', async evidence => {
+    const before = await evidence.readReviewContextFingerprint('session-a');
+    f.db.prepare("UPDATE messages SET content = 'Changed request' WHERE id = 'first'").run();
+    assert.notEqual(await evidence.readReviewContextFingerprint('session-a'), before);
+    await assert.rejects(evidence.readReviewContextFingerprint('session-detached'), /PERMISSION_DENIED/);
+    const snapshot = await evidence.readReviewWorkspaceSnapshot('session-a');
+    assert.ok(snapshot?.workspace.dirty);
+    assert.ok(snapshot.fingerprint);
+    assert.ok(await evidence.reviewWorkspaceFingerprintIsCurrent('session-a', snapshot.fingerprint));
+    assert.deepEqual(fs.readFileSync(path.join(f.repo, '.git/index')), index);
+    const cache = createImageCacheStore(() => f.profile);
+    for (const id of ['session-a', 'session-detached']) {
+      fs.mkdirSync(cache.getSessionDir(id), { recursive: true });
+      fs.writeFileSync(path.join(cache.getSessionDir(id), 'photo.png'), Buffer.from(PNG_A, 'base64'));
+    }
+    assert.equal((await evidence.resolveReviewArtifactPath('xdt-image://session-a/photo.png', f.repo))?.managed, true);
+    assert.equal(await evidence.resolveReviewArtifactPath('xdt-image://session-detached/photo.png', f.repo), null);
+    const hash = 'a'.repeat(64);
+    const url = hostBlobStore.blobUrl(hash, '.png');
+    const blob = hostBlobStore.resolveSafe(url);
+    fs.mkdirSync(path.dirname(blob.absPath), { recursive: true });
+    fs.writeFileSync(blob.absPath, Buffer.from(PNG_B, 'base64'));
+    assert.equal(await evidence.resolveReviewArtifactPath(url, f.repo), null);
+    f.db.prepare('INSERT INTO media_refs (hash, origin_session_id) VALUES (?, ?)').run(hash, 'session-a');
+    assert.equal((await evidence.resolveReviewArtifactPath(url, f.repo))?.absPath, blob.absPath);
+  });
+  await assert.rejects(reader.withEvidence(ctx, 'session-remote', async () => assert.fail()), /NOT_FOUND/);
+  await reader.withEvidence(ctx, 'session-a', async evidence => {
+    const setRemote = f.db.prepare('UPDATE sessions SET remote_host_id = ? WHERE id = ?');
+    setRemote.run('ssh-fixture', 'session-a');
+    try {
+      await assert.rejects(evidence.readReviewWorkspaceSnapshot('session-a'), /Review evidence requires a local source/);
+    } finally {
+      setRemote.run(null, 'session-a');
+    }
+  });
+  let restore: (() => void) | undefined;
+  try {
+    await assert.rejects(reader.withEvidence(ctx, 'session-a', async evidence => {
+      restore = f.swapClient();
+      await evidence.readReviewContextFingerprint('session-a');
+    }), /OWNER_CHANGED/);
+  } finally { restore?.(); }
+});
+
+test('a saturated PDF queue keeps an authorized inline attachment encoded until admission', async t => {
+  const f = await fixture(t);
+  f.db.prepare("UPDATE sessions SET status = 'active' WHERE id = ?").run('session-a');
+  f.db.exec('CREATE TABLE messages (' + Object.values(getTableColumns(messages))
+    .map(column => column.name + ' ' + column.getSQLType()).join(',') + ')');
+  const reader = createHostReviewEvidence({ isOwnerCurrent: () => true, isOwnerBoundaryPending: () => false,
+    getWorktree: () => ({ getForSession: async () => null }) });
+  const ctx = { caller: 'local' as const, signal: new AbortController().signal, owner: f.owner() };
+  const base64 = Buffer.from(reviewPdfFixture()).toString('base64');
+  const attachments = [{ name: 'inline.pdf', category: 'pdf' as const, base64 }];
+  const grant = await authorizeReviewExplicitArtifacts({ workingDir: f.repo, attachments,
+    resolvePath: async () => null, confirm: async () => true });
+  const load = () => reader.withEvidence(ctx, 'session-a', evidence => evidence.loadReviewEvidence({
+    sourceSessionId: 'session-a', workingDir: f.repo, attachments, explicitArtifactGrant: grant,
+  }));
+  const decode = t.mock.method(Buffer, 'from');
+  const decoded = () => decode.mock.calls.filter(call => call.arguments[0] === base64).length;
+  const stop = new AbortController();
+  const run = hostReviewPdf.extractor(stop.signal);
+  const limits = { maxInputBytes: 1024, maxPages: 1, timeoutMs: 5000 };
+  const entered = Promise.withResolvers<void>();
+  const late = Promise.withResolvers<Uint8Array>();
+  const active = assert.rejects(run(() => { entered.resolve(); return late.promise; }, 500, limits), /abort/i);
+  await entered.promise;
+  const queued = assert.rejects(run(async () => assert.fail('cancelled waiter read its snapshot'), 500, limits), /cancel/i);
+  try {
+    const busy = await load();
+    assert.ok(busy.artifactWarnings.some(warning => warning.message.includes('busy')));
+    assert.equal(decoded(), 0);
+  } finally {
+    stop.abort();
+    late.resolve(reviewPdfFixture());
+    await Promise.all([active, queued]);
+  }
+  const accepted = await load();
+  assert.equal(decoded(), 1);
+  assert.ok(accepted.artifactExcerpts.some(excerpt => excerpt.content.includes('Host PDF package')));
 });

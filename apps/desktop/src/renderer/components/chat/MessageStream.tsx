@@ -324,8 +324,10 @@ import {
   extractAnchorCardId,
   extractGhostCardId,
   extractToolResultMedia,
+  GeneratedImagesShownOutsideContext,
   type ToolMediaItem,
 } from './AgentActionRow';
+import { generatedImageStepImages } from '@cindy/maker-shared/tool-process-media';
 import { CARD_EXPAND_TOGGLE_EVENT, GhostToolCard } from './GhostToolCard';
 import {
   ensureCard,
@@ -2022,7 +2024,7 @@ export function buildRenderItems(
         ghostCardItemByCallId.set(live.callId, liveCardItem);
       };
       const collectResultMedia = (result: string): void => {
-        let media = extractToolResultMedia(result);
+        let media: ToolMediaItem[] = [...extractToolResultMedia(result), ...generatedImageStepImages(toolName, result)];
         const inlineMediaUrls = inlineMediaUrlsByTurnStart.get(turnStartIdx);
         if (inlineMediaUrls?.size) {
           media = media.filter((item) => !inlineMediaUrls.has(item.url));
@@ -6275,6 +6277,7 @@ export function MessageStream({
                   </div>
                 )}
 
+                <GeneratedImagesShownOutsideContext.Provider value>
                 <MessageViewport apiRef={messageViewportRef} options={{
                   entries: viewportEntries, scrollRef, itemsRef, followRef: isNearBottomRef,
                   initialAnchor: restoringRef.current ? restoreSnapshotRef.current?.viewportTopKey : undefined,
@@ -6629,6 +6632,7 @@ export function MessageStream({
                       ))}
                 </div>
                   )}</MessageViewport>
+                </GeneratedImagesShownOutsideContext.Provider>
                 {footer ? (
                   <div className="mt-3.5" data-message-stream-footer>{footer}</div>
                 ) : null}

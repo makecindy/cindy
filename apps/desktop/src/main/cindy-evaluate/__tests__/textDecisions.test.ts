@@ -54,8 +54,21 @@ describe('planTextDecisions', () => {
 });
 
 describe('readTextDecisionAnswers', () => {
+  it.each([
+    { criteria: { '1': 'Price', '2': 'Refund', '3': 'Complaint' }, choice: '2', probabilities: { '1': 0.05, '2': 0.9, '3': 0.05 } },
+    { criteria: { price: 'Price', refund: 'Refund', complaint: 'Complaint' }, choice: 'refund', probabilities: { price: 0.05, refund: 0.9, complaint: 0.05 } },
+  ])('selects "$choice" from a probability array in prompt order', ({ criteria, choice, probabilities }) => {
+    const intent = plan({ intent: { type: 'choice', instructions: 'Intent?', criteria } });
+    expect(readTextDecisionAnswers('{"intent":[0.05,0.9,0.05]}', intent)).toEqual({
+      intent: { type: 'choice', choice, confidence: 0.9, probabilities },
+    });
+  });
+  it.each(['[0.05,0.9]', '[0.05,0.9,0.05,1]'])('rejects a choice array with the wrong number of weights: %s', weights => {
+    const intent = plan({ intent: { type: 'choice', instructions: 'Intent?', criteria: { '1': 'Price', '2': 'Refund', '3': 'Complaint' } } });
+    expect(readTextDecisionAnswers(`{"intent":${weights}}`, intent)).toBeNull();
+  });
   it('returns answers in the decisions response shape', () => {
-    expect(readTextDecisionAnswers('Here you go: {"ask":{"p":0.8},"kind":{"task":0.7,"chat":0.2,"info":0.1},"urgency":[0.1,0.3,0.6]}', plan())).toEqual({
+    expect(readTextDecisionAnswers('Here you go: {"urgency":[0.1,0.3,0.6],"kind":{"info":0.1,"chat":0.2,"task":0.7},"ask":{"p":0.8}}', plan())).toEqual({
       ask: { type: 'noul', noul: 0.8 },
       kind: { type: 'choice', choice: 'task', confidence: 0.7, probabilities: { task: 0.7, chat: 0.2, info: 0.1 } },
       urgency: { type: 'score', score: 1.5, confidence: 0.6, probabilities: { 0: 0.1, 1: 0.3, 2: 0.6 }, legend: { 0: 'low', 1: 'medium', 2: 'high' } },

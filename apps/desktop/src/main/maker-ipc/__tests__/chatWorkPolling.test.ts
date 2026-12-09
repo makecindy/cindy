@@ -17,12 +17,12 @@ function fixture(count = 2) {
   const claim = vi.fn(async (_id: string): Promise<Execution | null> => null);
   const scan = vi.fn(async (_id: string) => {});
   const accept = vi.fn((execution: Execution) => { actors.find(actor => actor.id === execution.actor)!.busy = true; });
-  const empty = vi.fn(), disabled = vi.fn(), failed = vi.fn();
+  const empty = vi.fn(), disabled = vi.fn(), failed = vi.fn(), unnoticed = vi.fn();
   const poller = createChatWorkPolling({ current: () => active, actors: () => actors, gate, errorInfo,
-    canProbe: () => probeEnabled, longIdle: () => longIdle, probe, claim, scan, accept, empty, disabled, failed });
+    canProbe: () => probeEnabled, longIdle: () => longIdle, probe, claim, scan, unnoticed, accept, empty, disabled, failed });
   const timer = setInterval(poller.tick, 2000);
   cleanups.push(() => { clearInterval(timer); poller.dispose(); });
-  return { actors, gate, probe, claim, scan, accept, empty, failed, poller,
+  return { actors, gate, probe, claim, scan, unnoticed, accept, empty, failed, poller,
     stop: () => { active = false; }, legacy: () => { probeEnabled = false; poller.reset(); },
     disconnect: () => { longIdle = false; poller.shortenIdle(); } };
 }
@@ -66,6 +66,58 @@ it('accepts a healthy actor result while another claim and another busy scan rem
   claim.resolve({ actor: 'actor-1' }); scan.resolve();
   await vi.advanceTimersByTimeAsync(2);
   expect(f.accept).toHaveBeenCalledWith({ actor: 'actor-1' });
+});
+
+it('probes a busy actor that asks for it at most every 30 s and reports pending work without a broad claim', async () => {
+  const f = fixture(2);
+  f.actors.forEach(actor => { actor.busy = true; });
+  f.actors[0]!.probeWhileBusy = true;
+  f.probe.mockImplementation(async ids => ids.map(botId => ({ botId, pending: true, enabled: true })));
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(f.probe.mock.calls).toEqual([[['actor-0']], [['actor-0']]]);
+  expect(f.unnoticed.mock.calls).toEqual([['actor-0'], ['actor-0']]);
+  expect(f.claim).not.toHaveBeenCalled();
+  f.probe.mockImplementation(async ids => ids.map(botId => ({ botId, pending: false, enabled: true })));
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(f.probe).toHaveBeenCalledTimes(3);
+  expect(f.unnoticed).toHaveBeenCalledTimes(2);
+});
+
+it('records a failed busy probe while that actor scan is still in flight', async () => {
+  const f = fixture(1);
+  Object.assign(f.actors[0]!, { busy: true, probeWhileBusy: true });
+  f.scan.mockReturnValue(new Promise<void>(() => {}));
+  f.probe.mockRejectedValue({ status: 429, retryAt: Date.now() + 120_000 });
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(f.scan).toHaveBeenCalledOnce();
+  expect(f.failed).toHaveBeenCalledWith(expect.objectContaining({ status: 429 }), 'probe');
+  expect(() => f.gate.check()).toThrow(WorkRequestDeferred);
+});
+
+it('backs off busy probes on shared transport cooldown and per-actor errors while scanning', async () => {
+  const f = fixture(2);
+  Object.assign(f.actors[1]!, { busy: true, probeWhileBusy: true, ready: false });
+  f.probe.mockRejectedValueOnce(new Error('REQUEST_TIMEOUT'));
+  f.poller.tick();
+  await vi.advanceTimersByTimeAsync(0);
+  f.actors[1]!.ready = true;
+  f.poller.tick();
+  await vi.advanceTimersByTimeAsync(1999);
+  expect(f.probe).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(f.probe.mock.lastCall![0]).toEqual(['actor-0', 'actor-1']);
+  f.stop(); f.poller.dispose();
+
+  const g = fixture(1);
+  Object.assign(g.actors[0]!, { busy: true, probeWhileBusy: true });
+  g.scan.mockReturnValue(new Promise<void>(() => {}));
+  g.probe.mockRejectedValue({ status: 503 });
+  for (let i = 0; i < 5; i++) await vi.advanceTimersByTimeAsync(i === 0 ? 2000 : 30_000);
+  expect(g.probe).toHaveBeenCalledTimes(5);
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(g.probe).toHaveBeenCalledTimes(5);
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(g.probe).toHaveBeenCalledTimes(6);
 });
 
 it('does not let a stale empty probe erase newer hints even after the intervening claim returned empty', async () => {

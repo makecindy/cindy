@@ -6,10 +6,8 @@ import { useHeaderProjectMenu, useProjectSettings, setProjectSettings } from '@/
 import { rememberDeviceTaskWorkspace } from '@/state/lastCreatedTaskWorkspace';
 import { HeaderProjectDropdown } from './sidebar/HeaderProjectDropdown';
 import { InboxUnreadReporter, useTaskListMode } from '@/hooks/useTaskListMode';
-import {
-  useTaskCreatorIndex,
-  useTaskCreatorOptions,
-} from '@/features/bots/botFollowScopes';
+import { useTaskCreatorOptions } from '@/features/bots/botFollowScopes';
+import { useTaskCreatorIndexWithGroupTasks } from '@/features/bots/useBotWorkspaceData';
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { Button } from '@/components/ui/button';
@@ -273,6 +271,7 @@ import {
   type SearchResultTaskMenuActions,
 } from './sidebar/SearchResultTaskMenu';
 import { useConversationSearchContext, useSidebarSearchSources } from './sidebar/conversationSearchContext';
+import { registerSessionMenuActions } from './sidebar/sessionMenuActionsStore';
 import {
   SidebarIconButton,
   SIDEBAR_RAIL_ICON_BUTTON_CLASS,
@@ -418,8 +417,8 @@ function buildSearchResultTaskMenu(
       searchLiveSessionByKey.get(`${summary.deviceLinkDeviceId ?? ''}:${summary.id}`) ?? null,
     getRemoteConnectionStatus: (deviceId) =>
       remoteConnectionStatusByDeviceId.get(deviceId) ?? null,
-    onAction: (sessionId, action, session) =>
-      searchTaskMenuHandlersRef.current?.onAction(sessionId, action, session),
+    onAction: (sessionId, action, session, onDeleteSuccess) =>
+      searchTaskMenuHandlersRef.current?.onAction(sessionId, action, session, onDeleteSuccess),
     onRename: (sessionId, newTitle, session) =>
       searchTaskMenuHandlersRef.current?.onRename(sessionId, newTitle, session),
     onTogglePin: (sessionId, currentlyPinned, session) =>
@@ -450,6 +449,7 @@ function buildSearchTaskMenuHandlers(handlers: {
     action: 'delete' | 'archive' | 'archive-now' | 'complete' | 'unarchive',
     sharedTaskId?: string,
     sessionOverride?: Session,
+    onDeleteSuccess?: () => void,
   ) => Promise<unknown>;
   handleRename: (sessionId: string, editedTitle: string, sessionOverride?: Session) => Promise<boolean>;
   handleTogglePin: (sessionId: string, currentlyPinned: boolean, sessionOverride?: Session) => Promise<boolean>;
@@ -461,9 +461,9 @@ function buildSearchTaskMenuHandlers(handlers: {
     }
   };
   return {
-    onAction: (sessionId, action, session) => {
+    onAction: (sessionId, action, session, onDeleteSuccess) => {
       pinIfRemote(session);
-      return handlers.handleActionClick(sessionId, action, undefined, session);
+      return handlers.handleActionClick(sessionId, action, undefined, session, onDeleteSuccess);
     },
     onRename: (sessionId, newTitle, session) => {
       pinIfRemote(session);
@@ -1041,6 +1041,7 @@ interface ConfirmState {
   worktreeWarningKey: DeleteWorktreeWarningKey | null;
   sharedTaskId?: string;
   session?: Session;
+  onDeleteSuccess?: () => void;
 }
 
 const CONFIRM_INITIAL: ConfirmState = {
@@ -1618,7 +1619,7 @@ function ExpandedView({
     [scopedSidebarSessions, hiddenProjectKeys, localPlatform],
   );
 
-  const taskCreatorIndex = useTaskCreatorIndex();
+  const taskCreatorIndex = useTaskCreatorIndexWithGroupTasks(projectAliasMembers);
   const { hideAutomations, hideIm, hideTaskCreated, creators, lastActivity } = filter;
   const [nestedTaskKeys, setNestedTaskKeys] = useState<ReadonlySet<string>>(() => new Set());
   const updateNestedTaskKeys = useCallback((next: ReadonlySet<string>) => {
@@ -3099,6 +3100,7 @@ function ExpandedView({
       action: 'delete' | 'archive' | 'archive-now' | 'complete' | 'unarchive',
       sharedTaskId?: string,
       sessionOverride?: Session,
+      onDeleteSuccess?: () => void,
       advanceInInbox = true,
     ) => {
       const session = sessionOverride ?? sessionsByIdRef.current.get(sessionId);
@@ -3233,14 +3235,11 @@ function ExpandedView({
         const worktreeWarningKey = deleteWorktreeWarningKey(
           await resolveWorktreeRemovalPreflight(sessionId, session?.deviceLinkDeviceId),
         );
-        setConfirm({ open: true, sessionId, action, worktreeWarningKey });
-        if (sharedTaskId || sessionOverride) {
-          setConfirm((previous) => ({
-            ...previous,
-            ...(sharedTaskId ? { sharedTaskId } : {}),
-            ...(sessionOverride ? { session: sessionOverride } : {}),
-          }));
-        }
+        setConfirm({ open: true, sessionId, action, worktreeWarningKey,
+          ...(sharedTaskId ? { sharedTaskId } : {}),
+          ...(sessionOverride ? { session: sessionOverride } : {}),
+          ...(onDeleteSuccess ? { onDeleteSuccess } : {}),
+        });
         return;
       }
       await unarchiveSession(sessionId, statusWriteTarget);
@@ -3255,7 +3254,7 @@ function ExpandedView({
   const inboxCompletionSettlement = useTaskInboxSettlement(activeSessionId);
   const handlePartnerTaskComplete = useStableCallback(async (session: Session) => {
     const viewedId = activeSessionIdRef.current;
-    const result = await handleActionClick(session.id, 'complete', undefined, session, false);
+    const result = await handleActionClick(session.id, 'complete', undefined, session, undefined, false);
     if (result === 'marked-read') {
       inboxCompletionSettlement.settleMarkedRead(session, viewedId);
     }
@@ -3345,10 +3344,11 @@ function ExpandedView({
       handleTogglePin,
       handleMoveSession,
     });
-  }, [handleActionClick, handleMoveSession, handleRename, handleTogglePin, searchTaskMenuHandlersRef]);
+    return registerSessionMenuActions(searchResultTaskMenu);
+  }, [handleActionClick, handleMoveSession, handleRename, handleTogglePin, searchResultTaskMenu, searchTaskMenuHandlersRef]);
 
   const handleConfirm = useStableCallback(async () => {
-    const { sessionId, action, sharedTaskId, session: confirmSession } = confirm;
+    const { sessionId, action, sharedTaskId, session: confirmSession, onDeleteSuccess } = confirm;
     const session = confirmSession ?? sessionsById.get(sessionId);
     if (isRemoteSessionWriteBlocked(session)) {
       toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
@@ -3362,7 +3362,7 @@ function ExpandedView({
       sessionId === viewedSessionId
         ? await resolveSessionRemovalRedirect(new Set([sessionId]), sessionId)
         : null;
-    await runSessionAction(sessionId, action, {
+    const deleted = await runSessionAction(sessionId, action, {
       activeSessionId: viewedSessionId,
       ...(confirmSession && { statusWriteTarget: confirmSession.deviceLinkDeviceId
         ? { kind: 'device-link', deviceId: confirmSession.deviceLinkDeviceId } as const
@@ -3378,6 +3378,7 @@ function ExpandedView({
           : undefined,
     });
     setConfirm(CONFIRM_INITIAL);
+    if (deleted) onDeleteSuccess?.();
   });
 
   const handleCancelConfirm = useStableCallback(() => {
@@ -3781,7 +3782,7 @@ function ExpandedView({
             </div>
           ) : null}
           <div hidden={searchActive} className="flex flex-col gap-2">
-            <TeammatesSection onNestedTaskKeys={updateNestedTaskKeys} inboxNow={inboxNow} onCompleteTask={handlePartnerTaskComplete} />
+            <TeammatesSection onNestedTaskKeys={updateNestedTaskKeys} inboxNow={inboxNow} onTaskAction={handleInboxAction} onCompleteTask={handlePartnerTaskComplete} />
             <SharedTasksSection activeSessionId={activeSessionId} localSessions={sessions}
               runningSessionIds={displayRunningSessionIds} attachedSessionIds={attachedSessionIds} notifications={sidebarNotifications}
               onAction={handleActionClick} onRename={handleRename} onTogglePin={handleTogglePin}

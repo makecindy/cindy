@@ -152,6 +152,7 @@ function FileBrowserBodyWithWorkdir({
     [filterQuery, projectFiles.files],
   );
   const search = useProjectSearch({
+    sessionId: ctx.sessionId,
     workdir,
     remoteHostId,
     deviceId,
