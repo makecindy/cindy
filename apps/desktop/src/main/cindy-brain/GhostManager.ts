@@ -332,7 +332,7 @@ export interface InstalledGhostTargetFacts {
 
 export interface GhostManagerOptions {
   sourcesForInstance?: (record: PluginInstanceRecord, receipt: PluginInstanceReceiptFact | null | undefined) =>
-    Pick<InstalledGhost, 'publishingSource' | 'installationSource' | 'defaultSidebarPlacement'>;
+    Pick<InstalledGhost, 'publishingSource' | 'installationSource' | 'defaultSidebarPlacement' | 'organizationAdopted'>;
   prepareListingSources?: () => {
     project: NonNullable<GhostManagerOptions['sourcesForInstance']>;
     isCurrent: () => boolean;
@@ -993,6 +993,7 @@ export class GhostManager {
     publishingSource?: InstalledGhost['publishingSource'];
     installationSource?: InstalledGhost['installationSource'];
     defaultSidebarPlacement?: InstalledGhost['defaultSidebarPlacement'];
+    organizationAdopted?: InstalledGhost['organizationAdopted'];
     namespace?: string | null;
     namespaceState?: PluginInstanceRecord['namespaceState'];
   } {

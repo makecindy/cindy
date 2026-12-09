@@ -114,6 +114,9 @@
     },
     "openDashboard": "Open DeepSeek usage dashboard",
     "deepSeek": {
+      "refresh": "Refresh balance",
+      "lastSuccessfulRead": "Last successful check: {{time}}",
+      "refreshFailed": "Refresh failed. Showing the previous balance.",
       "balanceLine": "Balance {{total}} (topped up {{toppedUp}} / granted {{granted}})",
       "chipBalance": "Balance {{balance}}",
       "unavailable": "This DeepSeek account is currently not available for spending. Open the usage dashboard to check the account."
@@ -3462,7 +3465,21 @@
       "autoUpdateWindowDescriptionWithTimezone": "Uses local time ({{timeZone}}). Updates apply only during this window while idle with no running tasks.",
       "autoUpdateWindowAnytime": "Anytime when idle",
       "autoUpdateWindowDailyRange": "Daily {{range}}",
-      "autoUpdateWindowSavedToast": "Auto-update window saved"
+      "autoUpdateWindowSavedToast": "Auto-update window saved",
+      "scheduledRelaunchConfirm": "Turn On",
+      "scheduledRelaunchLabel": "Force-install updates on a schedule",
+      "scheduledRelaunchDescription": "At the set time, if an update has been downloaded, restart to install it after a 1-minute notice, without waiting for idle time or tasks to finish.",
+      "scheduledRelaunchEnabledToast": "Scheduled forced update installation enabled",
+      "scheduledRelaunchDisabledToast": "Scheduled forced update installation disabled",
+      "scheduledRelaunchConfirmTitle": "Force-install updates on a schedule?",
+      "scheduledRelaunchConfirmDescription": "At the set time (every day at {{time}} by default; you can change it), if an update has been downloaded, {{appName}} will restart to install it after a 1-minute notice, even if you are using the computer or tasks are running. You can skip that day from the notice. Running tasks continue automatically after the restart, but background commands and content being generated will be interrupted. This option can only be turned off in this computer’s settings.",
+      "scheduledRelaunchTimeLabel": "Install time",
+      "scheduledRelaunchTimeSavedToast": "Install time saved",
+      "scheduledRelaunchDaysLabel": "Repeat",
+      "scheduledRelaunchDaysDescription": "Choose at least one day.",
+      "scheduledRelaunchDaysSavedToast": "Repeat days saved",
+      "scheduledRelaunchTimeDescription": "Uses local time. Choose at least one day. If the time is missed (for example, while the computer is asleep), the update waits until the next selected day.",
+      "scheduledRelaunchTimeDescriptionWithTimezone": "Uses local time ({{timeZone}}). Choose at least one day. If the time is missed (for example, while the computer is asleep), the update waits until the next selected day."
     },
     "apiKey": {
       "showKey": "Show key",
@@ -6418,6 +6435,7 @@
     },
     "chatEmbedding": {
       "cell": {
+        "runtimeUnavailable": "Chat semantic indexing is unavailable in this mode. Your preference is saved.",
         "label": "Enable chat semantic indexing",
         "description": "New messages and semantic search queries are sent to the vector model (voyage-4) to create vectors. Message vectors are stored in a local index. Only messages created after this setting is enabled are indexed; existing chat history is not backfilled."
       },
@@ -12401,6 +12419,7 @@
         "hook-generation": "Automation scripts",
         "automation-verification": "Import verification",
         "plugin-text": "Plugin text",
+        "decisions": "Decision models",
         "voice-dialogue": "Voice conversations",
         "voice-exit": "Voice exit decisions",
         "voice-refinement": "Voice refinement",
@@ -13300,6 +13319,12 @@
       "enableDescription": "When an update finishes downloading, {{appName}} restarts to install it once this computer has been idle for 10 minutes and no tasks are running.",
       "disableDescription": "Downloaded updates will wait until you restart manually.",
       "settingsHint": "You can change this anytime in Settings → About."
+    },
+    "scheduledRelaunch": {
+      "title": "Restarting to install update",
+      "message": "{{appName}} will restart in 1 minute to install an update. Running tasks continue automatically after the restart.",
+      "restartNow": "Restart Now",
+      "skipToday": "Skip Today"
     }
   },
   "sidebar": {
@@ -14020,7 +14045,15 @@
         "placeholderQueueRunning": "What you say goes to {{name}}, who’s speaking…",
         "tooManyAttachments": "Too many attachments. The limit is {{max}} per message.",
         "attachmentsFailed": "Attachments not sent. Check that the files still exist, or remove them and try again.",
-        "folderNotSupported": "Folders can’t be attached. Choose the files inside instead."
+        "folderNotSupported": "Folders can’t be attached. Choose the files inside instead.",
+        "topicPlaceholder": "Start a new topic…",
+        "topicTitlePlaceholder": "Topic title (optional)",
+        "topicTitleLabel": "Topic title",
+        "addTopicTitle": "Add topic title",
+        "removeTopicTitle": "Remove topic title",
+        "topicPostManagersOnly": "Only the group owner and admins can start new topics. Open any existing topic to join the discussion.",
+        "newTopic": "New topic",
+        "closeNewTopic": "Close topic composer"
       },
       "outbox": {
         "sending": "Sending…",
@@ -14058,7 +14091,11 @@
         "planDone_one": "The step is done",
         "planDone_other": "All {{count}} steps are done",
         "planDoneGeneric": "Work split finished",
-        "endTalk": "End"
+        "endTalk": "End",
+        "deleteMessage": "Delete",
+        "deleteMessageTitle": "Delete this message?",
+        "deleteMessageHint": "This removes the message for everyone in the group.",
+        "deleteMessageFailed": "Could not delete the message."
       },
       "notice": {
         "memberJoined": "{{name}} joined the group",
@@ -14188,7 +14225,11 @@
         "lastOwner": "Transfer ownership or dissolve this group before leaving.",
         "allBotsMentionDisabled": "The group owner has not enabled @all buddies.",
         "allHumansMentionForbidden": "Only the group owner and admins can @everyone.",
-        "turnAlreadyStarted": "This buddy has already started and cannot be skipped"
+        "turnAlreadyStarted": "This buddy has already started and cannot be skipped",
+        "topicPostForbidden": "Only the group owner and admins can start new topics.",
+        "threadShareForbidden": "Topic replies cannot be shared to the main timeline in topic mode.",
+        "topicRootDeleted": "This topic was deleted. New replies are disabled.",
+        "messageDeleteForbidden": "You cannot delete this message."
       },
       "organizer": "Organizer",
       "plan": {
@@ -14661,7 +14702,19 @@
               "pausedNotice": "Member replies paused after {{count}} consecutive replies without you.",
               "resume": "Resume"
             }
-          }
+          },
+          "topicModeSection": "Topic mode",
+          "topicMode": "Topic mode",
+          "topicModeHint": "Each main post starts a topic, and replies stay inside that topic. Group owner and admins can switch anytime.",
+          "topicModeSwitchTitle": "Switch to topic mode?",
+          "topicModeSwitchHint": "To avoid unwanted auto-replies in large groups, replies without @mentions will switch to @mentioned only. You can change this anytime in group settings.",
+          "topicModeSwitchConfirm": "Switch to topic mode",
+          "topicPostPermission": "Who can start new topics",
+          "topicPostPermissionAll": "All members",
+          "topicPostPermissionManagers": "Owner and admins only",
+          "topicPostPermissionAllHint": "All group members can start new topics.",
+          "topicPostPermissionManagersHint": "Only the group owner and admins can start new topics; other members can still reply inside existing topics.",
+          "replyModeTopicAllNote": "In topic mode, unmentioned auto-replies apply only to new topic posts; replies inside topics still require an @mention or quote."
         }
       },
       "lifecycle": {
@@ -14700,6 +14753,11 @@
         "many_other": "{{count}} failed replies",
         "inlineMany": "{{names}} and {{count}} buddies failed to reply",
         "dismissAll": "Clear all"
+      },
+      "topicCard": {
+        "replyTopic": "Reply to topic",
+        "expand": "Expand",
+        "collapse": "Collapse"
       }
     },
     "joined": {
@@ -20535,15 +20593,15 @@
         "removedArchived": "Tasks to move to Archived: {{count}}.",
         "removeAndArchive": "Remove project and archive tasks",
         "removeKeepFiles": "The project pin, custom name and icon will be cleared. Files and folders will stay on disk.",
-        "showFiles": "View task files in sidebar",
+        "showFiles": "View task files",
         "archivedAll": "Archive all tasks",
         "unarchiveAll": "Restore all tasks",
-        "openInFinder": "Open project folder in Finder",
-        "openInExplorer": "Open project folder in File Explorer",
-        "openInFileManager": "Open project folder in file manager",
+        "openInFinder": "Open in Finder",
+        "openInExplorer": "Open in File Explorer",
+        "openInFileManager": "Open in file manager",
         "newInDirectory": "New session in this directory",
         "copyDeepLink": "Copy Project Link",
-        "search": "Search sessions in this project"
+        "search": "Search sessions"
       },
       "deepLink": {
         "copied": "Link copied",

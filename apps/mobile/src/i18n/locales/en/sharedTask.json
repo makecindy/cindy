@@ -104,5 +104,14 @@
   "returnToTasks": "Back to Tasks",
   "closeAllLabel": "Stop All Sharing",
   "closeAllDescription": "Guests will lose access. Task history is kept.",
-  "joinedManageIntro": "Leaving removes your access. The host and other members are not affected."
+  "joinedManageIntro": "Leaving removes your access. The host and other members are not affected.",
+  "agentNetRequired": "This shared task uses Agent-Net, which is off on this phone. Turn on Agent-Net in Settings → Connection, then try again.",
+  "agentNetUpdateRequired": "This shared task uses Agent-Net. Update the app to enter this task.",
+  "agentNetIdentityRequired": "This phone’s Agent-Net connection is not ready. Check or rejoin Agent-Net in Settings → Connection, then try again.",
+  "onlyEncryptedBlocksLegacy": "This shared task uses the legacy channel, which is blocked while “Only use encrypted connections” is on. Turn it off or ask the host to enable Agent-Net, then try again.",
+  "relayBlocksLegacy": "This shared task uses the legacy channel, which is blocked because the current relay requires encrypted Agent-Net connections. Switch relays in Settings → Connection or ask the host to enable Agent-Net, then try again.",
+  "legacyChannelBlocked": "This shared task uses the legacy channel, which is blocked by your current relay or encrypted-connection settings. Check Settings → Connection or ask the host to enable Agent-Net, then try again.",
+  "hostOffline": "The host computer is offline. Try entering again when it’s back online.",
+  "hostRemoteDisabled": "Remote control is turned off on the host computer, so this task cannot be opened right now.",
+  "openConnectionSettings": "Open Connection Settings"
 }

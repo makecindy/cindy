@@ -12,6 +12,7 @@ import { assertRemoteTaskActionReceiptCurrent, releaseRemoteTaskActionReceipt, r
 import { captureAgentRequest } from '../../maker-ipc/forwardedRequest.js';
 import { admitPluginTaskAction } from '../../maker-ipc/taskActionAuthorization.js';
 import { matchesForwardedRequest } from '../../../shared/forwardedRequest.js';
+import { AgentNetSessionLinks, type SessionHandle, type SessionRequestOptions, type SessionResult } from '@cindy/agent-net';
 
 const issued: string[] = [];
 afterEach(() => { issued.splice(0).forEach(releaseRemoteTaskActionReceipt); });
@@ -42,6 +43,88 @@ function setup(outcome: unknown = { ok: true, result: accepted }) {
 }
 
 describe('cross-device send_to_session sender', () => {
+  it.each(['normal', 'resume', 'revoked-after-write', 'revoked-before-write', 'refused', 'resume-refused'] as const)(
+    'tracks actual Agent-Net continuation delivery and receipts (%s)', async mode => {
+      let approved = true;
+      let writes = 0;
+      const requests: SessionRequestOptions[] = [];
+      let session: SessionHandle;
+      const makeSession = (): SessionHandle => ({
+        bufferedAmount: 0, closedReason: null,
+        open: async (_payload, _timeout, onSettled) => {
+          const opened = { protocolVersion: 2, capabilities: [], agentNetResumeOnly: true, agentNetInvokeEpoch: 'fixture-epoch' };
+          onSettled?.({ opened });
+          return opened;
+        },
+        accept() {}, reject() {}, close() {}, presence() {}, respond() {}, push() {}, dispose() {}, cancelRequest() {},
+        request: async (_channel, args, options): Promise<SessionResult> => {
+          const wire = args[0] as { action?: string; taskActionReceipt?: string };
+          if (wire.action === 'task-action-capability') {
+            return { ok: true, result: { ok: true, result: { taskActionVersion: 1, taskActionLease: 1, pluginCaller: 1 } } };
+          }
+          if (!wire.taskActionReceipt || !options) throw new Error('Expected task-action request');
+          if (!issued.includes(wire.taskActionReceipt)) issued.push(wire.taskActionReceipt);
+          requests.push(options);
+          writes += 1;
+          if (writes === 1 && (mode === 'resume' || mode === 'revoked-after-write' || mode === 'resume-refused')) {
+            if (mode === 'revoked-after-write') approved = false;
+            session = makeSession();
+            await links.openLink('mbp', {});
+            return { ok: false, error: { code: 'SESSION_REPLACED', message: 'fixture replacement after write' } };
+          }
+          if (mode === 'refused' || mode === 'resume-refused') {
+            return { ok: true, result: { ok: false, error: { code: 'REMOTE_DISABLED', message: 'remote control disabled' } } };
+          }
+          return { ok: true, result: { ok: true, result: accepted } };
+        },
+      });
+      session = makeSession();
+      const links = new AgentNetSessionLinks({
+        session: () => session, connectionEpoch: () => 1, selfDeviceId: () => 'controller',
+        log: { debug() {}, info() {}, warn() {}, error() {} },
+      });
+      const send = createRemoteSessionHandoff({
+        captureAccess: () => () => {},
+        invoke: (device, channel, args, options) => links.invoke(device, { channel, args }, 1000, {
+          ...options,
+          preSend: () => {
+            const wire = args[0] as { taskActionReceipt?: string };
+            if (wire.taskActionReceipt) {
+              if (!issued.includes(wire.taskActionReceipt)) issued.push(wire.taskActionReceipt);
+              if (mode === 'revoked-before-write') approved = false;
+            }
+            options?.preSend?.();
+          },
+        }),
+      });
+      const admission = admitPluginTaskAction({
+        sessionId: undefined, caller: { kind: 'plugin', pluginId: 'fixture', dataOwnerId: 'owner', ownerGeneration: 1 },
+        server: 'cindy_helper', tool: 'send_to_session', args: {},
+      }, () => { if (!approved) throw new Error('Plugin approval revoked'); });
+      if (!admission.ok || !admission.run) throw new Error('Expected plugin admission');
+      try {
+        await links.openLink('mbp', {});
+        const result = await admission.run(() => send({ deviceId: 'mbp', sessionId: 's9' }, {
+          message: 'hi', sender: async () => ({ kind: 'plugin', pluginId: 'fixture' }),
+        }));
+        expect(result).toMatchObject(mode === 'revoked-after-write' || mode === 'resume-refused' ? { ok: false, errorCode: 'DELIVERY_UNKNOWN' }
+          : mode === 'refused' ? { ok: false, errorCode: 'REMOTE_DISABLED' }
+          : mode === 'revoked-before-write' ? { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' } : accepted);
+        expect(writes).toBe(mode === 'resume' || mode === 'resume-refused' ? 2 : mode === 'revoked-before-write' ? 0 : 1);
+        if (mode === 'resume' || mode === 'resume-refused') {
+          expect(requests[1]?.id).toBe(requests[0]?.id);
+          expect(requests[1]?.extra).toMatchObject({ agentNetResumeOnly: true });
+        }
+        approved = true;
+        if (mode === 'revoked-before-write' || mode === 'refused') {
+          await expect(assertRemoteTaskActionReceiptCurrent(issued.at(-1)!)).rejects.toThrow('TASK_ACTION_AUTHORIZATION_EXPIRED');
+        } else {
+          await expect(assertRemoteTaskActionReceiptCurrent(issued.at(-1)!)).resolves.toBeUndefined();
+        }
+      } finally { links.stop(); }
+    },
+  );
+
   it('does not write a leased message when the task action loses authorization while waiting to send', async () => {
     let approved = true;
     let written = false;
@@ -69,6 +152,36 @@ describe('cross-device send_to_session sender', () => {
     expect(written).toBe(false);
     approved = true;
     await expect(assertRemoteTaskActionReceiptCurrent(issued.at(-1)!)).rejects.toThrow('TASK_ACTION_AUTHORIZATION_EXPIRED');
+  });
+
+  it.each([true, false])('retains delivery uncertainty when authorization fails without a write callback (inFlight=%s)', async inFlight => {
+    let approved = true;
+    const send = createRemoteSessionHandoff({
+      captureAccess: () => () => {},
+      invoke: async (_device, _channel, args, options) => {
+        const wire = args[0] as { action?: string; taskActionReceipt: string };
+        if (wire.action === 'task-action-capability') return { ok: true, result: { taskActionVersion: 1, pluginCaller: 1 } };
+        issued.push(wire.taskActionReceipt);
+        options?.preSend?.();
+        approved = false;
+        try { options?.preSend?.(); } catch {
+          throw Object.assign(new DeviceLinkError('LINK_NOT_OPEN', 'authorization refused'), { inFlight });
+        }
+        throw new Error('Expected authorization refusal');
+      },
+    });
+    const admission = admitPluginTaskAction({
+      sessionId: undefined, caller: { kind: 'plugin', pluginId: 'fixture', dataOwnerId: 'owner', ownerGeneration: 1 },
+      server: 'cindy_helper', tool: 'send_to_session', args: {},
+    }, () => { if (!approved) throw new Error('Plugin approval revoked'); });
+    if (!admission.ok || !admission.run) throw new Error('Expected plugin admission');
+    expect(await admission.run(() => send({ deviceId: 'mbp', sessionId: 's9' }, {
+      message: 'hi', sender: async () => ({ kind: 'plugin', pluginId: 'fixture' }),
+    }))).toMatchObject({ ok: false, errorCode: inFlight ? 'DELIVERY_UNKNOWN' : 'UNSUPPORTED_CAPABILITY' });
+    approved = true;
+    expect(await validateRemoteTaskActionReceipt('mbp', {
+      receiptId: issued.at(-1)!, pluginId: 'fixture', targetSessionId: 's9', message: 'hi',
+    })).toBe(inFlight);
   });
 
   it.each(['send', 'create'] as const)('can revoke a leased %s that timed out before admission', async action => {
@@ -352,7 +465,7 @@ describe('cross-device send_to_session sender', () => {
       'mbp',
       DL_SESSION_HANDOFF_CHANNEL,
       [{ sessionId: 's9', message: 'hi', sender: { sessionId: 'me', title: 'T' }, taskActionReceipt: expect.any(String) }],
-      { preSend: expect.any(Function) },
+      { preSend: expect.any(Function), onRequestWritten: expect.any(Function) },
     );
   });
 

@@ -195,6 +195,29 @@ test('managed stop requires the profile bearer and the current instance, never a
   assert.equal(stopped, 1);
 });
 
+test('an attach request declares startup resume only with the capability in its body, and the Host advertises it only when wired', async t => {
+  const declared = [];
+  const probe = () => ({ pid: 42, runtime: { state: 'ready' }, remote: { status: 'online' } });
+  const request = await withServer(t, { instanceId: 'current', probe, declareStartupResume: () => declared.push('declared') });
+  const headers = { authorization: `Bearer ${TOKEN}`, 'x-cindy-host-instance': 'current' };
+  const attach = body => request('/control/attachment', { method: 'POST', headers, ...(body === undefined ? {} : { body }) });
+
+  for (const body of [undefined, 'null', '{ not json', JSON.stringify({ capabilities: 'startup-resume-v1' }), JSON.stringify({ capabilities: ['other'] })]) {
+    const reply = await attach(body);
+    assert.equal(reply.status, 200);
+    assert.deepEqual(reply.body.capabilities, ['ghosts-mirrors', 'ghosts-composer-list', 'startup-resume-v1']);
+  }
+  assert.deepEqual(declared, []);
+  assert.equal((await attach(JSON.stringify({ capabilities: ['startup-resume-v1'] }))).status, 200);
+  assert.deepEqual(declared, ['declared']);
+  assert.equal((await attach(undefined)).status, 200);
+  assert.deepEqual(declared, ['declared']);
+
+  const unwired = await withServer(t, { instanceId: 'current', probe });
+  const reply = await unwired('/control/attachment', { method: 'POST', headers, body: JSON.stringify({ capabilities: ['startup-resume-v1'] }) });
+  assert.deepEqual(reply.body.capabilities, ['ghosts-mirrors', 'ghosts-composer-list']);
+});
+
 test('a pinned client can inspect its Host but cannot write to or subscribe to a replacement', async t => {
   let writes = 0;
   const request = await withServer(t, { instanceId: 'current',
