@@ -1440,6 +1440,10 @@ export class WechatIM extends BaseIM implements RichChannelIM {
             await this.#commitSimpleReply(task, imText('imBot.text.wechat.reply.companionDmNew'));
             return;
           }
+          if (result === 'rotated') {
+            await this.#commitSimpleReply(task, imText('imBot.text.wechat.reply.newConversation'));
+            return;
+          }
           if (typeof result === 'object') {
             await this.#commitSimpleReply(task, result.unavailable);
             return;
@@ -1451,22 +1455,32 @@ export class WechatIM extends BaseIM implements RichChannelIM {
           this.#epoch?.credentials.ilinkBotId ?? '',
           task.peerId,
         );
-        const existing = await runtime.repo.findActiveSession(
-          this.#epoch?.credentials.ilinkBotId ?? '',
-          task.peerId,
-        );
-        const row =
-          existing ??
-          (await runtime.repo.createSession(
+        if (runtime.repo.createFreshSession) {
+          const { previous } = await runtime.repo.createFreshSession(
             this.#epoch?.credentials.ilinkBotId ?? '',
             task.peerId,
             undefined,
             prepared,
-          ));
-        if (existing) {
-          await runtime.resetSessionToDefaults(row.id, runtime.config, prepared);
+          );
+          if (previous) await runtime.runner.disposeOneSession(previous.id);
+        } else {
+          const existing = await runtime.repo.findActiveSession(
+            this.#epoch?.credentials.ilinkBotId ?? '',
+            task.peerId,
+          );
+          const row =
+            existing ??
+            (await runtime.repo.createSession(
+              this.#epoch?.credentials.ilinkBotId ?? '',
+              task.peerId,
+              undefined,
+              prepared,
+            ));
+          if (existing) {
+            await runtime.resetSessionToDefaults(row.id, runtime.config, prepared);
+          }
+          await runtime.runner.disposeOneSession(row.id);
         }
-        await runtime.runner.disposeOneSession(row.id);
         await this.#requireStore().advanceConversationEpoch(
           task.bindingEpoch,
           task.id,

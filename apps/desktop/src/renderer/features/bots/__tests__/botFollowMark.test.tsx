@@ -26,7 +26,16 @@ vi.mock('../botStore', () => ({
 vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => h.remote, useRemoteCindyIds: () => h.cindyIds }));
 
 import { BotFollowMark, useSessionFollowers } from '../BotFollowMark';
-import { __testing, useSessionDelegatingBot, useTaskCreatorIndex, useTaskCreatorOptions, matchesTaskCreators, taskBotKey } from '../botFollowScopes';
+import {
+  __testing,
+  isSessionOwnedByExplicitPartner,
+  matchesTaskCreators,
+  taskBotKey,
+  useSessionDelegatingBot,
+  useTaskCreatorIndex,
+  useTaskCreatorOptions,
+  withGroupAssistantSessions,
+} from '../botFollowScopes';
 import { resetCompanionCloudStoreForTests } from '../companionCloudStore';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
@@ -356,4 +365,34 @@ it('matches modern V2 remote send_to_session tasks via followingSessionIds and a
   expect(matchesTaskCreators(activeProjectTask, [remoteKey], result.current)).toBe(true);
   expect(matchesTaskCreators(archivedProjectTask, [remoteKey], result.current)).toBe(true);
   expect(matchesTaskCreators(activeProjectTask, 'none', result.current)).toBe(false);
+});
+
+it('hides group assistant tasks and group-spawned children under creators=none without marking them as explicit partner tasks', () => {
+  h.profiles = [bot('bot-a', 'Alpha')];
+  const { result } = renderHook(() => useTaskCreatorIndex());
+  const groupMain = session({ id: 'group-cindy-main' });
+  const groupArchived = session({ id: 'group-cindy-archived', status: 'archived' });
+  const groupChild = session({
+    id: 'group-cindy-child',
+    createdBySession: { kind: 'session', sessionId: 'group-cindy-main', groupId: 'g-1', groupName: 'Team' },
+  });
+  const groupGrandchild = session({
+    id: 'group-cindy-grandchild',
+    createdBySession: { kind: 'session', sessionId: 'group-cindy-child' },
+  });
+  const ownTask = session({ id: 'own-task' });
+  const index = withGroupAssistantSessions(
+    result.current,
+    new Map([['g-1', [groupMain, groupArchived, groupChild, groupGrandchild]]]),
+  );
+  const alphaKey = taskBotKey({ id: 'bot-a' });
+
+  for (const task of [groupMain, groupArchived, groupChild, groupGrandchild]) {
+    expect(isSessionOwnedByExplicitPartner(task, index)).toBe(false);
+    expect(matchesTaskCreators(task, 'none', index)).toBe(false);
+    expect(matchesTaskCreators(task, [alphaKey], index)).toBe(false);
+    expect(matchesTaskCreators(task, 'all', index)).toBe(true);
+  }
+  expect(matchesTaskCreators(groupChild, 'none', new Map())).toBe(false);
+  expect(matchesTaskCreators(ownTask, 'none', index)).toBe(true);
 });

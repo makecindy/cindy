@@ -1147,18 +1147,17 @@ describe('hook session 精确接管边界', () => {
   });
 
   it.each([
-    { status: 'archived', workDir: process.cwd(), canResume: true },
-    { status: 'archived', workDir: path.join(process.cwd(), 'package.json'), canResume: false },
-    { status: 'deleted', workDir: process.cwd(), canResume: false },
-  ])('归档绑定能否续聊取决于任务状态和目录 ($status, $canResume)', async ({ status, workDir, canResume }) => {
+    { status: 'archived', workDir: process.cwd() },
+    { status: 'archived', workDir: path.join(process.cwd(), 'package.json') },
+    { status: 'deleted', workDir: process.cwd() },
+  ])('归档和删除的任务在 inspect 时一律不可复用 ($status)', async ({ status, workDir }) => {
     const { getSessionRowSnapshotStrict } = await import('../../localDb/sessionDispatchSnapshot.js');
     vi.mocked(getSessionRowSnapshotStrict).mockResolvedValueOnce({
       status, workingDir: workDir, title: null, userSendAt: null, workspaceKind: 'project', providerId: null,
     });
     fakeMaker.getSessionMeta.mockResolvedValueOnce({ ...await fakeMaker.getSessionMeta(), workDir });
-    const info = await createMakerHookSessionRunner({ log }).inspect('previous', () => true);
+    const info = await createMakerHookSessionRunner({ log }).inspect('previous');
     expect(info?.usable).toBe(false);
-    expect(info?.resumableArchive === true).toBe(canResume);
   });
 
   it('identifies teammate-owned tasks during hook target inspection', async () => {

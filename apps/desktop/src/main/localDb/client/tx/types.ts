@@ -872,8 +872,10 @@ export interface ImRotateSessionArgs {
     providerId: string | null;
     agentDeviceId?: string | null;
     imDefaultRoute?: string | null;
-    imBotContextId: string;
-    imUserId: string;
+    imBotContextId?: string | null;
+    imUserId?: string | null;
+    feishuBotAppId?: string | null;
+    feishuOpenId?: string | null;
   };
   now: number;
 }

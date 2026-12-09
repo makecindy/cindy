@@ -9,7 +9,10 @@ import { InboxUnreadReporter, useTaskListMode } from '@/hooks/useTaskListMode';
 import {
   useTaskCreatorIndex,
   useTaskCreatorOptions,
+  withGroupAssistantSessions,
 } from '@/features/bots/botFollowScopes';
+import { useBotGroupList } from '@/features/bots/botGroupStore';
+import { collectGroupAssistantSessions } from '@/features/bots/useBotWorkspaceData';
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { Button } from '@/components/ui/button';
@@ -1610,7 +1613,13 @@ function ExpandedView({
     [scopedSidebarSessions, hiddenProjectKeys, localPlatform],
   );
 
-  const taskCreatorIndex = useTaskCreatorIndex();
+  const baseTaskCreatorIndex = useTaskCreatorIndex();
+  const { groups: botGroups } = useBotGroupList();
+  const taskCreatorIndex = useMemo(() => {
+    if (botGroups.length === 0) return baseTaskCreatorIndex;
+    const byGroup = collectGroupAssistantSessions(projectAliasMembers, botGroups, baseTaskCreatorIndex);
+    return withGroupAssistantSessions(baseTaskCreatorIndex, byGroup);
+  }, [projectAliasMembers, botGroups, baseTaskCreatorIndex]);
   const { hideAutomations, hideIm, hideTaskCreated, creators, lastActivity } = filter;
   const [nestedTaskKeys, setNestedTaskKeys] = useState<ReadonlySet<string>>(() => new Set());
   const updateNestedTaskKeys = useCallback((next: ReadonlySet<string>) => {
