@@ -145,7 +145,7 @@ export function inspectFile(file, source, changed, exemptions, spacingVariables,
   };
   const scope = colorScope(file);
   const clean = maskColorComments(source);
-  const colors = findBareColors(source).flatMap(hit => {
+  const colors = findBareColors(source, { plainMarkdown: /\\.mdx?$/i.test(file) }).flatMap(hit => {
     const pos = locate(hit.index);
     const end = locate(hit.end - 1).line;
     const addedLine = [...changed].filter(line => line >= pos.line && line <= end).sort((a, b) => a - b)[0];
