@@ -70,15 +70,61 @@ export const TRANSIENT_PRECHECK_SPAWN_ERROR_CODES = [
 
 const TRANSIENT_SPAWN_TAIL_PREFIXES = [' ', '(', '[', '=', ':'] as const;
 
-const WORKDIR_UNAVAILABLE_RE =
-  /(?:working directory does not exist|working directory is not a directory|working directory is not accessible|cannot access [\s\S]*working directory)/i;
+const WORKDIR_UNAVAILABLE_PHRASES = [
+  'working directory does not exist',
+  'working directory is not a directory',
+  'working directory is not accessible',
+] as const;
+
+const CANNOT_ACCESS_PREFIX = 'cannot access ';
+const WORKING_DIRECTORY_SUBSTRING = 'working directory';
+
+function hasWorkdirUnavailableLowerMessage(lower: string): boolean {
+  if (WORKDIR_UNAVAILABLE_PHRASES.some((phrase) => lower.includes(phrase))) {
+    return true;
+  }
+  const cannotAccessIdx = lower.indexOf(CANNOT_ACCESS_PREFIX);
+  return (
+    cannotAccessIdx !== -1 &&
+    lower.indexOf(WORKING_DIRECTORY_SUBSTRING, cannotAccessIdx + CANNOT_ACCESS_PREFIX.length) !== -1
+  );
+}
+
+function isAsciiWhitespaceCode(code: number): boolean {
+  return code === 0x20 || code === 0x09 || code === 0x0d || code === 0x0a;
+}
+
+function isSpawnTailPunctuationCode(code: number): boolean {
+  return code === 0x20 || code === 0x2e || code === 0x29 || code === 0x5d;
+}
+
+function trimAsciiWhitespace(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && isAsciiWhitespaceCode(value.charCodeAt(start))) {
+    start += 1;
+  }
+  while (end > start && isAsciiWhitespaceCode(value.charCodeAt(end - 1))) {
+    end -= 1;
+  }
+  return value.slice(start, end);
+}
+
+function stripTrailingSpawnPunctuation(value: string): string {
+  let end = value.length;
+  while (end > 0 && isSpawnTailPunctuationCode(value.charCodeAt(end - 1))) {
+    end -= 1;
+  }
+  return value.slice(0, end);
+}
 
 export function isTransientPrecheckSpawnError(spawnError: string | null | undefined): boolean {
   if (typeof spawnError !== 'string' || !spawnError) return false;
-  if (WORKDIR_UNAVAILABLE_RE.test(spawnError)) return false;
-  const trimmed = spawnError.toLowerCase().replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '');
+  const lower = spawnError.toLowerCase();
+  if (hasWorkdirUnavailableLowerMessage(lower)) return false;
+  const trimmed = trimAsciiWhitespace(lower);
   if (!trimmed) return false;
-  const tail = trimmed.replace(/[ .)\]]+$/, '');
+  const tail = stripTrailingSpawnPunctuation(trimmed);
   for (const code of TRANSIENT_PRECHECK_SPAWN_ERROR_CODES) {
     if (tail === code) return true;
     if (trimmed.startsWith(`${code}:`) || trimmed.startsWith(`error: ${code}:`)) return true;
@@ -184,7 +230,7 @@ export function classifyPersistentPrecheckHookFailure(
     .join('\n');
   const lower = combined.toLowerCase();
 
-  if (WORKDIR_UNAVAILABLE_RE.test(combined)) return 'workdir-unavailable';
+  if (hasWorkdirUnavailableLowerMessage(lower)) return 'workdir-unavailable';
   if (
     SHELL_SYNTAX_ERROR_RE.test(combined) ||
     PERSISTENT_PRECHECK_STDERR_TOKENS.some((token) => lower.includes(token))

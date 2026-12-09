@@ -21,6 +21,7 @@ import {
   classifyPersistentPrecheckHookFailure,
   computePersistentPrecheckBackoffMs,
   isTransientPrecheckHookFailure,
+  isTransientPrecheckSpawnError,
   TRANSIENT_PRECHECK_ESCALATION_MS,
   type TransientPrecheckOutageState,
 } from '../precheck-transient.js';
@@ -10427,6 +10428,14 @@ describe('persistent pre-run hook failure bounded exponential backoff', () => {
       expect(isTransientPrecheckHookFailure(exeNamedLikeErrno)).toBe(false);
       expect(classifyPersistentPrecheckHookFailure(exeNamedLikeErrno)).toBe('spawn-error');
     }
+
+    expect(isTransientPrecheckSpawnError(' \t\r\nError: EAGAIN: temporary failure\r\n\t ')).toBe(true);
+    expect(isTransientPrecheckSpawnError('  spawn /bin/sh (ETIMEDOUT)]. \n')).toBe(true);
+    expect(isTransientPrecheckSpawnError(' \t\r\n ')).toBe(false);
+    expect(isTransientPrecheckSpawnError(`${'\t'.repeat(50_000)}ENOENT`)).toBe(false);
+    expect(isTransientPrecheckSpawnError(`spawn /bin/sh ${' '.repeat(50_000)}ENOENT`)).toBe(false);
+    expect(isTransientPrecheckSpawnError(`${'cannot access '.repeat(10_000)}EAGAIN`)).toBe(true);
+    expect(isTransientPrecheckSpawnError(`${'cannot access '.repeat(10_000)}working directory EAGAIN`)).toBe(false);
 
     expect(computePersistentPrecheckBackoffMs(1)).toBeUndefined();
     expect(computePersistentPrecheckBackoffMs(2)).toBeUndefined();
