@@ -1,3 +1,4 @@
+import { PluginRetirement } from '../pluginRetirement.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -325,10 +326,12 @@ it('completes source replacement and another plugin uninstall without reversing 
   expect(cleanup).toBeGreaterThan(cleanupStart);
   expect(cleanupEnd).toBeGreaterThan(cleanup);
   const code = ts.transpileModule(`return (async () => {
-    let releaseSync;
+    let releaseSync, releaseAdmission;
+    try {
     ${source.slice(start, cleanupStart)}
     ${source.slice(cleanup, cleanupEnd)}
     if (removalFailure) throw removalFailure.error;
+    } finally { releaseAdmission?.(); releaseSync?.(); }
   })();`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
@@ -337,6 +340,10 @@ it('completes source replacement and another plugin uninstall without reversing 
   const noOp = () => undefined;
   const dependencies = {
     manager,
+    pluginRetirement: new PluginRetirement({ identity: id => {
+      const ghost = manager.findInstalledInstance(id);
+      return ghost?.approval.state === 'approved' ? { owner: 'fixture', revision: ghost.approval.revision } : null;
+    }, invalidate() {}, revoke: async () => {} }),
     storagePart: '_root__other',
     relId: '_ns/_root/other',
     pluginTaskUninstaller: (id: string, callback: () => Promise<void>) => service.withUninstall(id, callback),

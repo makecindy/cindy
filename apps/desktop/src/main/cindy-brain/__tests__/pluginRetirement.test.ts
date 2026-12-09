@@ -22,6 +22,55 @@ function setup(revoke = async (_id: string) => {}) {
 afterEach(() => vi.useRealTimers());
 
 describe('instance retirement', () => {
+  it.each(['updated', 'removed', 'owner-changed', 'exit-failed'] as const)(
+    'retires captured Host operations across Desktop handover: %s', async scenario => {
+    const exit = deferred();
+    let revision: string | null = 'r1';
+    let current = true;
+    const fixture = createGhostProductionCallbacks<{
+      retirement: PluginRetirement;
+      pauseForDesktop(reason: string): void;
+      resumeAfterDesktop(): Promise<boolean>;
+    }>({
+      source: new URL('../../../../../host/src/plugins/runtime.ts', import.meta.url),
+      variables: ['retirement', 'pausedReason'], functions: ['pauseForDesktop', 'resumeAfterDesktop', 'cleanPausedPlugins'],
+      initialize: 'let desktopPause = null, restoring = null, delivery = new AbortController();',
+    })({
+      PluginRetirement, current: () => current, closed: false, owner: 'owner', suspended: new Set(),
+      getGhost: () => revision ? { ...ghost, approval: { state: 'approved', revision } } : undefined,
+      options: { invalidateFileConfirmations() {}, manager: {
+        hasPendingMutationRecovery: () => false, listAsync: async () => [],
+      } },
+      runtime: { stop() {}, listStates: () => ({ anonymous: 'running' }) },
+      node: { stopAndWait: async () => { await exit.promise; if (scenario === 'exit-failed') throw Error('exit failed'); } },
+      known: new Map([['anonymous', 'r1']]), clearDeferredRestarts() {},
+      download: { abortAll() {} }, library: { disposeGhost: async () => {} }, track: (p: Promise<unknown>) => p,
+      log: { warn() {} }, profileLeaseHeld: () => false, newDeliveryController: () => new AbortController(),
+      releaseFailure: () => 'HOST_PROFILE_RELEASE_FAILED', reconcile: async () => {}, installationChanges: Promise.resolve(),
+      flushDeferredUninstallCleanup: async () => {}, recoveryCleanupPushes: [], sweepRevokedUnread() {},
+      startResident() {}, publish() {}, refreshRuntimePluginDefaults() {},
+    });
+    const old = fixture.retirement.begin('anonymous');
+    fixture.pauseForDesktop('held');
+    revision = scenario === 'removed' ? null : 'r2';
+    current = scenario !== 'owner-changed';
+    expect(old.current()).toBe(false);
+    expect(fixture.retirement.admit('anonymous')).not.toBeNull();
+    const resume = fixture.resumeAfterDesktop();
+    exit.resolve();
+    await Promise.resolve();
+    expect(old.generationCurrent()).toBe(false);
+    old.release();
+    expect(await resume).toBe(scenario === 'updated' || scenario === 'removed');
+    if (scenario === 'updated') {
+      const next = fixture.retirement.begin('anonymous');
+      expect(next.current()).toBe(true); next.release();
+    } else {
+      expect(fixture.retirement.admit('anonymous')).not.toBeNull();
+    }
+    expect(old.generationCurrent()).toBe(false);
+  });
+
   it('keeps Host suspended installations unavailable after draining until commit or rollback', async () => {
     const suspended = new Set<string>();
     let revision = 'r1';
@@ -30,7 +79,7 @@ describe('instance retirement', () => {
       source: new URL('../../../../../host/src/plugins/runtime.ts', import.meta.url),
       variables: ['retirement'], functions: ['stopInstallation'],
     })({
-      PluginRetirement, suspended, owner: 'owner', current: () => true, getGhost: currentGhost,
+      PluginRetirement, suspended, owner: 'owner', current: () => true, getGhost: currentGhost, pausedReason: () => undefined,
       options: { invalidateFileConfirmations() {}, manager: { list: () => [ghost] } },
       runtime: { stop() {} }, node: { stopAndWait: async () => {} },
       taskPlugins: { dropGhost() {} }, network: { disposeGhost() {} },

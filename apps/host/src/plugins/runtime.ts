@@ -179,7 +179,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     return controller;
   };
   let delivery = newDeliveryController();
-  type CleanupJob = { id: string; kind: 'node' | 'library'; run(): Promise<void> };
+  type CleanupJob = { id: string; kind: 'retirement' | 'node' | 'library'; run(): Promise<void> };
   type Pause = { reason: ProfileHold; cleanup: Promise<CleanupJob[]>; resuming: boolean; signal: AbortSignal };
   let desktopPause: Pause | null = null;
   const unknownDelivery = {
@@ -445,7 +445,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   const ownerScope = { capture: () => owner, isCurrent: (value: unknown) => value === owner && current(), isStable: (value: unknown) => value === owner && current() };
   const retirement = new PluginRetirement({
     scopeOwner: () => current() ? owner : null,
-    identity: id => { const ghost = getGhost(id); return current() && !suspended.has(id) && ghost?.approval.state === 'approved'
+    identity: id => { const ghost = getGhost(id); return current() && !pausedReason() && !suspended.has(id) && ghost?.approval.state === 'approved'
       ? { owner, revision: ghost.approval.revision } : null; },
     invalidate: id => options.invalidateFileConfirmations(id),
     revoke: async (id, reason) => { runtime.stop(id); await node.stopAndWait(id, reason); },
@@ -966,7 +966,8 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     delivery.abort();
     for (const id of ids) runtime.stop(id);
     pause.cleanup = cleanPausedPlugins([
-      ...[...ids].map(id => ({ id, kind: 'node' as const, run: async () => { await retirement.retire(id); await node.stopAndWait(id); } })),
+      { id: 'profile', kind: 'retirement', run: () => retirement.retireAllForAccountBoundary() },
+      ...[...ids].map(id => ({ id, kind: 'node' as const, run: () => node.stopAndWait(id) })),
       ...[...ids].map(id => ({ id, kind: 'library' as const, run: () => library.disposeGhost(id) })),
     ]);
     download.abortAll();
