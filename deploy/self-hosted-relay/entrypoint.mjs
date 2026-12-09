@@ -266,11 +266,14 @@ export async function applyClaim(options, payload) {
   const { dataDir, nodeExec = process.execPath, relayBundle } = options;
   await mkdir(dataDir, { recursive: true, mode: 0o700 });
   const statePath = path.join(dataDir, 'relay-state.json');
-  if (await fileExists(statePath)) {
+  const bootstrapPath = path.join(dataDir, 'agent-net-bootstrap.json');
+  const configPath = path.join(dataDir, 'docker-config.json');
+  if ((await fileExists(statePath)) && (await fileExists(bootstrapPath))) {
     const err = new Error('ALREADY_INITIALIZED');
     err.status = 409;
     throw err;
   }
+  await rm(statePath, { force: true }).catch(() => undefined);
   const { init, agentNetBootstrap, publicUrl, auth } = payload;
   const initArgs = [
     relayBundle,
@@ -294,9 +297,20 @@ export async function applyClaim(options, payload) {
     '--owner-cert',
     Buffer.from(JSON.stringify(init.ownerCert)).toString('base64url'),
   ];
+  await writeJsonAtomic(bootstrapPath, agentNetBootstrap, 0o600);
+  await writeJsonAtomic(
+    configPath,
+    {
+      ...(publicUrl ? { publicUrl } : {}),
+      ...(auth ? { auth } : {}),
+    },
+    0o600,
+  );
   try {
     await execFileAsync(nodeExec, initArgs, { timeout: 30_000 });
   } catch (error) {
+    await rm(bootstrapPath, { force: true }).catch(() => undefined);
+    await rm(configPath, { force: true }).catch(() => undefined);
     const stdout = typeof error?.stdout === 'string' ? error.stdout.trim() : '';
     let parsed;
     try {
@@ -308,21 +322,6 @@ export async function applyClaim(options, payload) {
     err.status = parsed?.code === 'ALREADY_INITIALIZED' ? 409 : 400;
     err.detail = typeof parsed?.message === 'string' ? parsed.message : 'relay init failed';
     throw err;
-  }
-
-  try {
-    await writeJsonAtomic(path.join(dataDir, 'agent-net-bootstrap.json'), agentNetBootstrap, 0o600);
-    await writeJsonAtomic(
-      path.join(dataDir, 'docker-config.json'),
-      {
-        ...(publicUrl ? { publicUrl } : {}),
-        ...(auth ? { auth } : {}),
-      },
-      0o600,
-    );
-  } catch (error) {
-    await rm(statePath, { force: true }).catch(() => undefined);
-    throw error;
   }
 }
 

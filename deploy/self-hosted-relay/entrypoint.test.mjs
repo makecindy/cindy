@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import {
+  applyClaim,
   buildChildArgs,
   createTrustedProxyMatcher,
   resolveClientIp,
@@ -314,5 +315,47 @@ describe('buildChildArgs', () => {
     assert.equal(agentNetArgs[agentNetArgs.indexOf('--trusted-proxies') + 1], '127.0.0.0/8,172.16.0.0/12');
     assert.equal(agentNetArgs[agentNetArgs.indexOf('--auth-issuer') + 1], 'https://auth.example.com');
     assert.equal(agentNetArgs[agentNetArgs.indexOf('--auth-peer-region') + 1], 'cn');
+  });
+});
+
+describe('applyClaim', () => {
+  it('recovers an interrupted state-only volume and rejects once both state and bootstrap exist', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'cindy-relay-claim-'));
+    const dataDir = path.join(dir, 'data');
+    const fakeRelay = path.join(dir, 'fake-relay.mjs');
+    try {
+      await writeFile(
+        fakeRelay,
+        [
+          "import { writeFileSync } from 'node:fs';",
+          "import path from 'node:path';",
+          "const dataDir = process.argv[process.argv.indexOf('--data') + 1];",
+          "writeFileSync(path.join(dataDir, 'relay-state.json'), JSON.stringify({ initialized: true }));",
+          "process.stdout.write(JSON.stringify({ event: 'initialized' }) + '\\n');",
+        ].join('\n'),
+        'utf8',
+      );
+      await applyClaim({ dataDir, relayBundle: fakeRelay }, samplePayload());
+      assert.ok(JSON.parse(await readFile(path.join(dataDir, 'relay-state.json'), 'utf8')).initialized);
+      assert.equal(
+        JSON.parse(await readFile(path.join(dataDir, 'agent-net-bootstrap.json'), 'utf8')).networkId,
+        samplePayload().agentNetBootstrap.networkId,
+      );
+
+      await assert.rejects(
+        () => applyClaim({ dataDir, relayBundle: fakeRelay }, samplePayload()),
+        (err) => err?.message === 'ALREADY_INITIALIZED' && err?.status === 409,
+      );
+
+      await rm(path.join(dataDir, 'agent-net-bootstrap.json'));
+      await applyClaim({ dataDir, relayBundle: fakeRelay }, samplePayload());
+      assert.ok(JSON.parse(await readFile(path.join(dataDir, 'relay-state.json'), 'utf8')).initialized);
+      assert.equal(
+        JSON.parse(await readFile(path.join(dataDir, 'agent-net-bootstrap.json'), 'utf8')).networkId,
+        samplePayload().agentNetBootstrap.networkId,
+      );
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

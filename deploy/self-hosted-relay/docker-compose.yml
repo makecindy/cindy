@@ -15,7 +15,8 @@ services:
     restart: unless-stopped
     environment:
       PUBLIC_URL: ${PUBLIC_URL:?set PUBLIC_URL, e.g. https://relay.example.com}
-      SETUP_TOKEN: ${SETUP_TOKEN:?set a random SETUP_TOKEN (>= 16 chars)}
+      SETUP_TOKEN: ${SETUP_TOKEN:-}
+      SETUP_TOKEN_FILE: ${SETUP_TOKEN_FILE:-}
       TRUSTED_PROXIES: ${TRUSTED_PROXIES:-127.0.0.0/8,::1,172.16.0.0/12,192.168.0.0/16,10.0.0.0/8}
       UDP_PORT: ${UDP_PORT:-13479}
     volumes:
