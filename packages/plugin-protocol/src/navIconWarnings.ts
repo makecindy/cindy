@@ -74,6 +74,7 @@ export function navIconWarnings(elements: Element[], file: string, changes: Set<
       const computed = new Map(inherited.get(el.parentNode as Element));
       const priorities = new Map<string, number>();
       for (const prop of paints) if (el.hasAttribute(prop)) computed.set(prop, el.getAttribute(prop)!);
+      let defaultStopPaint = false;
       for (const rule of rules) {
         if (rule.scheme && rule.scheme !== scheme) continue;
         const score = Math.max(...rule.selectors.map(s => specificity(s, el)));
@@ -82,6 +83,7 @@ export function navIconWarnings(elements: Element[], file: string, changes: Set<
         if (priority < (priorities.get(rule.prop) ?? -1)) continue;
         priorities.set(rule.prop, priority);
         computed.set(rule.prop, rule.value);
+        if (rule.prop === 'stop-color') defaultStopPaint = !rule.scheme;
       }
       const style = el.getAttribute('style');
       if (style) {
@@ -92,7 +94,7 @@ export function navIconWarnings(elements: Element[], file: string, changes: Set<
         } catch { }
       }
       inherited.set(el, computed);
-      if (el.tagName === 'stop' && scheme === 'light' && priorities.has('stop-color')) {
+      if (el.tagName === 'stop' && scheme === 'light' && defaultStopPaint && !style) {
         const paint = computed.get('stop-color')!;
         if (el.getAttribute('stop-color') !== paint) {
           el.setAttribute('stop-color', paint);

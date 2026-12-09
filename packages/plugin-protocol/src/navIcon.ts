@@ -70,7 +70,7 @@ function normalizeDimensions(root: Element, changes: Set<string>): boolean {
   return true;
 }
 
-function moveStopStyle(el: Element, changes: Set<string>) {
+function moveStopStyle(el: Element, changes: Set<string>, hasStylesheet: boolean) {
   const inline = el.getAttribute('style');
   if (!inline) return;
   let declarations;
@@ -83,8 +83,9 @@ function moveStopStyle(el: Element, changes: Set<string>) {
   }
   declarations.walkDecls(/^stop-(color|opacity)$/i, decl => {
     if (decl.important) return;
+    if (hasStylesheet && el.getAttribute(decl.prop.toLowerCase()) === decl.value) return;
     el.setAttribute(decl.prop.toLowerCase(), decl.value);
-    decl.remove();
+    if (!hasStylesheet) decl.remove();
     changes.add('已将渐变色标的行内样式移到 <stop> 属性');
   });
   const rest = declarations.toString().trim();
@@ -133,7 +134,6 @@ export function sanitizeNavIcon(input: string, file = 'mainView.navIcon'): NavIc
         const compact = d.trim().replace(/[\s,]+/g, ' ').replace(/\s*([MmZzLlHhVvCcSsQqTtAa])\s*/g, '$1').replace(/ (?=-)/g, '');
         if (compact !== d) { el.setAttribute('d', compact); changes.add('已压缩路径数据'); }
       }
-      if (el.tagName === 'stop') moveStopStyle(el, changes);
       const preserve = preserveWhitespace || ['text', 'tspan', 'textPath', 'title', 'desc'].includes(el.tagName) || el.getAttribute('xml:space') === 'preserve';
       for (const child of Array.from(el.childNodes)) {
         if (child.nodeType === 1) {
@@ -151,6 +151,8 @@ export function sanitizeNavIcon(input: string, file = 'mainView.navIcon'): NavIc
     visit(root, false);
     if (!normalizeDimensions(root, changes)) return { ok: false, code: 'NAV_ICON_INVALID_VIEWBOX', reason: '请提供有效的 viewBox，或正数宽高' };
     if (!containsGraphic(root, elements)) return { ok: false, code: 'NAV_ICON_NO_GRAPHICS', reason: '清洗后没有图形，请添加路径或形状' };
+    const hasStylesheet = elements.some(el => el.tagName === 'style');
+    for (const el of elements) if (el.tagName === 'stop') moveStopStyle(el, changes, hasStylesheet);
     const serializer = new XMLSerializer();
     const oversize = { ok: false, code: 'NAV_ICON_TOO_LARGE', reason: '清洗后的 SVG 仍超过 6144 字节，请精简路径' } as const;
     if (Buffer.byteLength(serializer.serializeToString(root)) > 6144) return oversize;
