@@ -298,6 +298,7 @@ export function decideNextGoalState(prev: GoalCounters, outcome: TurnOutcome): G
 
 interface TurnAccumulator {
   editTerminal?: Promise<void>;
+  terminalRevision?: number;
   editing?: { generation: number; gate: ReturnType<typeof createGoalEditBoundary> };
   reservation?: GoalTurnReservation;
   terminalSubmitted?: boolean;
@@ -679,6 +680,31 @@ export class GoalController {
   }
 
   async updateGoal(sessionId: string, patch: GoalUpdatePatch): Promise<GoalState | null> {
+    let committed = false;
+    const deadline = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        const error = new Error(committed
+          ? 'Goal edit committed; settlement is pending. Refresh the goal before editing again.'
+          : 'Goal edit outcome pending. Refresh the goal before editing again.');
+        deadline.abort(error);
+        reject(error);
+      }, 10_000);
+    });
+    try {
+      return await Promise.race([
+        this.applyGoalUpdate(sessionId, patch, deadline.signal, () => { committed = true; }),
+        timeout,
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async applyGoalUpdate(
+    sessionId: string, patch: GoalUpdatePatch, deadline: AbortSignal, noteCommitted: () => void,
+  ): Promise<GoalState | null> {
     if (this.disposed || this.disposing) return null;
     const normalized = normalizeGoalUpdatePatch(patch);
     const existingBoundary = this.turns.get(sessionId);
@@ -738,8 +764,10 @@ export class GoalController {
           );
         }
       }
-      const committed = await this.commitEdit(operationBoundary, state, normalized);
-      if (operationBoundary.editTerminal) {
+      const beforeTerminal = operationBoundary.terminalRevision;
+      const committed = await this.commitEdit(operationBoundary, state, normalized, deadline);
+      noteCommitted();
+      if (operationBoundary.editTerminal || operationBoundary.terminalRevision !== beforeTerminal) {
         await operationBoundary.editTerminal;
         return reconcileLifecycleChange();
       }
@@ -801,13 +829,16 @@ export class GoalController {
     }
   }
 
-  private commitEdit(turn: TurnAccumulator, expected: GoalState, normalized: GoalUpdatePatch) {
+  private commitEdit(turn: TurnAccumulator, expected: GoalState, normalized: GoalUpdatePatch, deadline?: AbortSignal) {
     const { sessionId } = expected;
     const generation = turn.generation;
     const reservation = turn.reservation;
     const isCurrent = () => !this.disposed && !this.disposing && this.turns.get(sessionId) === turn
       && turn.generation === generation;
-    const assertCurrent = () => { if (!isCurrent()) throw new GoalUpdateSupersededError(); };
+    const assertCurrent = () => {
+      deadline?.throwIfAborted();
+      if (!isCurrent()) throw new GoalUpdateSupersededError();
+    };
     const commit = this.deps.commitEdit;
     if (!commit) throw new Error('Goal edit storage is unavailable');
     if (turn.editing?.generation !== generation) {
@@ -1681,17 +1712,26 @@ export class GoalController {
         await this.finalizeTurn(sessionId, event, errored);
       }
     };
-    const finish = () => {
-      if (turn.editing?.generation !== generation) return settle();
-      const completion = turn.editing.gate.done(settle);
-      turn.editTerminal = completion;
-      return completion.finally(() => {
-        if (turn.editTerminal === completion) turn.editTerminal = undefined;
-      });
-    };
     const submit = () => {
+      const completion = Promise.withResolvers<void>();
+      turn.terminalRevision = (turn.terminalRevision ?? 0) + 1;
+      turn.editTerminal = completion.promise;
+      const clear = () => {
+        if (turn.editTerminal === completion.promise) turn.editTerminal = undefined;
+      };
+      void completion.promise.then(clear, clear);
+      const finish = async () => {
+        try {
+          if (turn.editing?.generation === generation) await turn.editing.gate.done(settle);
+          else await settle();
+          completion.resolve();
+        } catch (error) {
+          completion.reject(error);
+          throw error;
+        }
+      };
       if (reservation && this.deps.afterTurnPersistence) this.deps.afterTurnPersistence(reservation, finish);
-      else void finish();
+      else void finish().catch(error => this.deps.logger.error('[goal] terminal settlement failed', { error: String(error) }));
     };
     const pending = this.acceptingGoals.get(sessionId);
     if (pending) pending.terminal ??= submit;

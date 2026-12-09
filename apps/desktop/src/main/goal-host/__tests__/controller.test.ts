@@ -1973,6 +1973,45 @@ describe('GoalController', () => {
     });
   });
 
+  it('reports a committed goal edit when terminal settlement stalls in the account lookup', async () => {
+    const written = Promise.withResolvers<void>();
+    const deliver = Promise.withResolvers<void>();
+    const lookup = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const local = makeController({
+      persistUserMessage: async (_id, _content, options) => {
+        if (options?.goalObjective?.updated) {
+          written.resolve();
+          await deliver.promise;
+        }
+      },
+      getAccountLimit: async () => {
+        lookup.resolve();
+        await resume.promise;
+        return null;
+      },
+    });
+    await local.controller.setGoal({ sessionId: 's1', objective: 'old' });
+    vi.useFakeTimers();
+    try {
+      const edit = local.controller.updateGoal('s1', { objective: 'new' });
+      await written.promise;
+      local.session.emitGoalTurn({ toolUse: true, tokens: 25 });
+      deliver.resolve();
+      await lookup.promise;
+      const result = vi.fn();
+      void edit.then(result, result);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(result.mock.calls[0]?.[0]).toBeInstanceOf(Error);
+      expect(result.mock.calls[0][0].message).toMatch(/edit committed.*refresh/i);
+      expect((await local.storage.get('s1'))?.objective).toBe('new');
+    } finally {
+      resume.resolve();
+      vi.useRealTimers();
+      await local.controller.dispose();
+    }
+  });
+
   it('rejects a committed update when a turn refinement supersedes its objective', async () => {
     let requestedMarkerCalls = 0;
     let refinedMarkerCalls = 0;

@@ -302,6 +302,27 @@ describe('db worker tx handlers', () => {
       expect(await client.queryOne(goal)).toEqual({ objective: 'old', status: 'active', max_turns: 10 });
       expect(await client.query('SELECT client_id FROM messages')).toEqual([]);
       await client.exec('DROP TRIGGER refuse_history');
+      const databases = await client.query<{ name: string; file: string }>('PRAGMA database_list');
+      const blocker = new Database(databases.find(row => row.name === 'main')!.file);
+      try {
+        blocker.exec('BEGIN EXCLUSIVE');
+        let current = true;
+        let queued = false;
+        const revoked = writeGoalEdit(client, edit, () => {
+          if (!current) throw new Error('goal authority revoked');
+          if (queued) return;
+          queued = true;
+          setImmediate(() => {
+            current = false;
+            blocker.exec('ROLLBACK');
+          });
+        });
+        await expect(revoked).rejects.toThrow('goal authority revoked');
+        expect(await client.queryOne(goal)).toEqual({ objective: 'old', status: 'active', max_turns: 10 });
+        expect(await client.query('SELECT client_id FROM messages')).toEqual([]);
+      } finally {
+        blocker.close();
+      }
       await expect(write()).resolves.toMatchObject({ result: { retireTurn: true } });
       await expect(write()).rejects.toThrow('Goal changed');
       const reopened = await reopen();
