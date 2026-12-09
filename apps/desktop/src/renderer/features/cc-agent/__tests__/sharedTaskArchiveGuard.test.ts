@@ -1,6 +1,4 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
-import ts from 'typescript';
+import { callbacksFromSessionModule, loadSidebarCallback as callback } from './loadSidebarCallback';
 import { pickSessionIdAfterRemoval } from '../lib/sessionRemovalNavigation';
 import { describe, expect, it, vi } from 'vitest';
 import { shouldKeepCompletedTaskActive } from '../lib/taskInboxCompletion';
@@ -14,24 +12,6 @@ import {
 vi.mock('@/features/scheduler/lib/archiveScheduleWarning', () => ({
   loadActiveBoundScheduleNames: vi.fn(),
 }));
-
-const source = ts.createSourceFile('sidebar.tsx', readFileSync(resolve(process.cwd(),
-  'src/renderer/features/cc-agent/CCAgentSidebarUpper.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-function callback(name: string, bindings: Record<string, unknown>, callbackSource = source) {
-  let expression: ts.Node | undefined;
-  const visit = (node: ts.Node) => {
-    if (ts.isVariableDeclaration(node) && node.name.getText(callbackSource) === name && node.initializer && ts.isCallExpression(node.initializer)) {
-      expression = node.initializer.arguments[0];
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(callbackSource);
-  if (!expression) throw new Error('Missing sidebar callback: ' + name);
-  const js = ts.transpileModule('const callback = ' + expression.getText(callbackSource), {
-    compilerOptions: { target: ts.ScriptTarget.ES2022 },
-  }).outputText;
-  return new Function(...Object.keys(bindings), js + '; return callback;')(...Object.values(bindings));
-}
 
 function harness(result: unknown, reject = false, sharedTaskId: string | undefined = 'share') {
   const account = reject ? vi.fn().mockRejectedValue(result) : vi.fn().mockResolvedValue(result);
@@ -197,6 +177,8 @@ describe('sidebar inbox Done with a bound automation', () => {
     const markCompletedTaskHandled = vi.fn(async (_id: string, _session: unknown) => true);
     const toast = { warning: vi.fn(), error: vi.fn() };
     const session = { id: 'task', deviceLinkDeviceId: undefined, pinnedAt: null as string | null };
+    const settleMarkedRead = vi.fn();
+    const inboxCompletionSettlement = { settleMarkedRead };
     const targets = (ids: string[]) => new Map<string, { sessionId: string }>(
       ids.map(id => [`session:${id}`, { sessionId: id }] as const),
     );
@@ -212,10 +194,12 @@ describe('sidebar inbox Done with a bound automation', () => {
       isSessionRemovalRouteCurrent: () => current,
       runSessionAction: (id: string, action: string) => runSessionAction(id, action),
     });
-    return { session, run: () => {
+    return { session, run: (fromPartner = false) => {
       vi.mocked(loadActiveBoundScheduleNames).mockResolvedValue(names);
-      return handler('task', 'complete');
-    }, runSessionAction, markSessionsRead, markCompletedTaskHandled, toast, handleSessionClick, navigate };
+      return fromPartner
+        ? callback('handlePartnerTaskComplete', { handleActionClick: handler, inboxCompletionSettlement, activeSessionIdRef: { current: 'task' } })(session)
+        : handler('task', 'complete');
+    }, runSessionAction, markSessionsRead, markCompletedTaskHandled, toast, handleSessionClick, navigate, settleMarkedRead };
   }
   it('marks the task read and keeps it when an active automation is bound', async () => {
     const h = done(new Map([['task', ['Nightly check']]]));
@@ -254,6 +238,27 @@ describe('sidebar inbox Done with a bound automation', () => {
     expect(h.runSessionAction).toHaveBeenCalledWith('task', 'archive');
     expect(h.handleSessionClick).toHaveBeenCalledWith('after');
   });
+  it('completes a partner task without advancing the unrelated main inbox', async () => {
+    const ordinary = done(new Map());
+    expect(await ordinary.run(true)).toBe('handled');
+    expect(ordinary.runSessionAction).toHaveBeenCalledWith('task', 'archive');
+    expect(ordinary.handleSessionClick).not.toHaveBeenCalled();
+    expect(ordinary.navigate).not.toHaveBeenCalled();
+    expect(ordinary.settleMarkedRead).not.toHaveBeenCalled();
+
+    const scheduled = done(new Map([['task', ['Follow-up']]]));
+    expect(await scheduled.run(true)).toBe('marked-read');
+    expect(scheduled.markCompletedTaskHandled).toHaveBeenCalledWith('task', scheduled.session);
+    expect(scheduled.runSessionAction).not.toHaveBeenCalled();
+    expect(scheduled.handleSessionClick).not.toHaveBeenCalled();
+    expect(scheduled.navigate).not.toHaveBeenCalled();
+    expect(scheduled.settleMarkedRead).toHaveBeenCalledExactlyOnceWith(scheduled.session, 'task');
+
+    const blocked = done(new Map([['task', ['Follow-up']]]));
+    blocked.markCompletedTaskHandled.mockResolvedValue(false);
+    expect(await blocked.run(true)).toBeUndefined();
+    expect(blocked.settleMarkedRead).not.toHaveBeenCalled();
+  });
   it('selects the preceding task at the end and clears the detail when the queue is empty', async () => {
     const last = done(new Map(), true, ['before', 'task']);
     await last.run();
@@ -287,8 +292,34 @@ describe('sidebar inbox Done with a bound automation', () => {
 });
 
 describe('explicit read of a remote automation result', () => {
-  const readSource = ts.createSourceFile('useMarkSessionsRead.ts', readFileSync(resolve(process.cwd(),
-    'src/renderer/features/cc-agent/hooks/useMarkSessionsRead.ts'), 'utf8'), ts.ScriptTarget.Latest, true);
+  const readCallback = callbacksFromSessionModule('hooks/useMarkSessionsRead.ts');
+  it('keeps a newer account generation’s reminder when an earlier local acknowledgement arrives', async () => {
+    const waiting = deferred<{ processed: string[]; failed: string[] }>();
+    const dismissPendingAlerts = vi.fn(() => waiting.promise);
+    const clearSessionAttentionMany = vi.fn();
+    const refreshPendingAlerts = vi.fn();
+    const invalidateSessionScrollBookmark = vi.fn();
+    const original = { dataOwnerId: 'alice', generation: 1 };
+    let current = original;
+    const read = readCallback('markSessionsRead', {
+      getDataOwnerGeneration: () => current,
+      isDataOwnerGenerationCurrent: (stamp: typeof original) => stamp.generation === current.generation
+        && stamp.dataOwnerId === current.dataOwnerId,
+      window: { electronAPI: { localDb: { sessions: { dismissPendingAlerts } } } },
+      clearSessionAttentionMany, refreshPendingAlerts, invalidateSessionScrollBookmark,
+      invalidateLocalSessionReadFlight: vi.fn(), getPublishedAutomationScheduleSessionIndex: () => new Map(),
+    });
+    const action = read(['same-task'], undefined, { announce: true });
+    expect(dismissPendingAlerts).toHaveBeenCalledWith(['same-task'], { dataOwnerId: 'alice', ownerGeneration: 1 });
+    current = { dataOwnerId: 'bob', generation: 2 };
+    current = { dataOwnerId: 'alice', generation: 3 };
+    waiting.resolve({ processed: ['same-task'], failed: [] });
+    expect(await action).toBe(false);
+    expect(clearSessionAttentionMany).toHaveBeenCalledTimes(1);
+    expect(refreshPendingAlerts).not.toHaveBeenCalled();
+    expect(invalidateSessionScrollBookmark).not.toHaveBeenCalled();
+  });
+
   function remoteRead(announce = false) {
     const remoteIndex = new Map([
       ['task', { unreadRunIds: ['current-run'] }],
@@ -309,7 +340,7 @@ describe('explicit read of a remote automation result', () => {
     const invalidateSessionScrollBookmark = vi.fn();
     const toast = { error: vi.fn(), success: vi.fn() };
     const log = { warn: vi.fn() };
-    const read = callback('markSessionsRead', {
+    const read = readCallback('markSessionsRead', {
       clearSessionAttentionMany: vi.fn(),
       invalidateSessionScrollBookmark,
       readAndSyncRemoteScheduleIndex,
@@ -321,7 +352,7 @@ describe('explicit read of a remote automation result', () => {
       log,
       t: (key: string, params?: Record<string, unknown>) =>
         params?.error !== undefined ? `${key}:${String(params.error)}` : key,
-    }, readSource);
+    });
     return {
       read: () => read(['task'], 'studio', { announce }),
       readAndSyncRemoteScheduleIndex,
@@ -397,8 +428,7 @@ describe('archive preserves the current task until preflight and confirmation fi
   ];
 
   function archiveHarness(entry: typeof entrypoints[number], scheduleNames: string[] = []) {
-    const entrySource = ts.createSourceFile(entry.file, readFileSync(resolve(process.cwd(),
-      'src/renderer/features/cc-agent', entry.file), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    const entryCallback = callbacksFromSessionModule(entry.file);
     const preflight = deferred<'clean' | 'dirty' | 'unknown'>();
     const decision = deferred<boolean>();
     const session = { id: 'task', deviceLinkDeviceId: 'device-1', pinnedAt: null as string | null };
@@ -455,25 +485,25 @@ describe('archive preserves the current task until preflight and confirmation fi
       selected: () => selectedTask, visible: () => rowVisible,
       session, markSessionsRead: bindings.markSessionsRead,
       archive: () => entry.name === 'header'
-        ? callback(entry.handler, bindings, entrySource)()
-        : callback(entry.handler, bindings, entrySource)('task', 'archive'),
+        ? entryCallback(entry.handler, bindings)()
+        : entryCallback(entry.handler, bindings)('task', 'archive'),
       completeInHeader: async () => {
         vi.mocked(loadActiveBoundScheduleNames).mockResolvedValue(new Map(
           scheduleNames.length ? [['task', scheduleNames]] : [],
         ));
-        const handleArchive = vi.fn(callback(entry.handler, bindings, entrySource));
-        const listener = callback('unsubFallback', {
+        const handleArchive = vi.fn(entryCallback(entry.handler, bindings));
+        const listener = entryCallback('unsubFallback', {
           sharedGuest: false, isArchived: false, isEmpty: false, isInboxWorking: false, taskListMode: 'inbox', handleArchive,
-        }, entrySource);
+        });
         expect(listener({ type: 'archive-or-complete-task' })).toBe(true);
         expect(handleArchive).toHaveBeenCalledWith('complete');
         await handleArchive.mock.results[0]?.value;
       },
       completeInHeaderWhileWorking: () => {
         const handleArchive = vi.fn();
-        const listener = callback('unsubFallback', {
+        const listener = entryCallback('unsubFallback', {
           sharedGuest: false, isArchived: false, isEmpty: false, isInboxWorking: true, taskListMode: 'inbox', handleArchive,
-        }, entrySource);
+        });
         expect(listener({ type: 'archive-or-complete-task' })).toBe(false);
         expect(handleArchive).not.toHaveBeenCalled();
       },

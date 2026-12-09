@@ -737,6 +737,7 @@ export function PluginCatalogBrowser({ cacheRef, ownerKey, revision, catalogKey 
     .find(entry => entry?.metadata && !entry.hasNext && entry.error === null && !entry.metadata.unavailableReason && entry.refreshedRevision === revision);
   function filterCount(value: PluginCatalogFilter) {
     const count = cache.counts?.[value];
+    if (value === 'organization' && count !== undefined) return count + (cache.counts?.organizationAdopted ?? 0);
     if (count !== undefined || (value !== 'official' && value !== 'community')) return count;
     if (!complete) return cache.counts?.public === 0 ? 0 : undefined;
     return Array.from(complete.sizes.values()).reduce((total, size) => total + size[value], 0);

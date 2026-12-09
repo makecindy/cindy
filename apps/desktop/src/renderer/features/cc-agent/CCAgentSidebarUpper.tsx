@@ -6,10 +6,8 @@ import { useHeaderProjectMenu, useProjectSettings, setProjectSettings } from '@/
 import { rememberDeviceTaskWorkspace } from '@/state/lastCreatedTaskWorkspace';
 import { HeaderProjectDropdown } from './sidebar/HeaderProjectDropdown';
 import { InboxUnreadReporter, useTaskListMode } from '@/hooks/useTaskListMode';
-import {
-  useTaskCreatorIndex,
-  useTaskCreatorOptions,
-} from '@/features/bots/botFollowScopes';
+import { useTaskCreatorOptions } from '@/features/bots/botFollowScopes';
+import { useTaskCreatorIndexWithGroupTasks } from '@/features/bots/useBotWorkspaceData';
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { Button } from '@/components/ui/button';
@@ -142,7 +140,6 @@ import {
   useOrcaLeadWorkerAttention,
   useSessionAttentionKindsWithOrcaLeads,
 } from './lib/orcaLeadWorkerAttention';
-import { patchDraft as patchNewMakerDraft } from '@/state/newMakerDraft';
 import {
   consumePendingProjectFocus,
   markProjectLocated,
@@ -238,6 +235,7 @@ import {
   getVisibleSidebarSessionIds,
   isSessionRemovalRouteCurrent,
   pickSessionIdAfterRemoval,
+  useCanRedirectAfterDelete,
 } from './lib/sessionRemovalNavigation';
 import { onRequestSessionSwitch, pickAdjacentSessionId } from './lib/sessionSwitchCommands';
 import {
@@ -271,6 +269,7 @@ import {
   type SearchResultTaskMenuActions,
 } from './sidebar/SearchResultTaskMenu';
 import { useConversationSearchContext, useSidebarSearchSources } from './sidebar/conversationSearchContext';
+import { registerSessionMenuActions } from './sidebar/sessionMenuActionsStore';
 import {
   SidebarIconButton,
   SIDEBAR_RAIL_ICON_BUTTON_CLASS,
@@ -285,6 +284,7 @@ import {
 import { SessionEntryList } from './sidebar/SessionEntryList';
 import { getInboxWorkingRow } from './sidebar/inboxWorkingRegistry';
 import { sessionRowKey } from './sidebar/sessionRowKey';
+import { useTaskInboxSettlement } from './sidebar/TaskInbox';
 import { useInboxUnread } from './sidebar/useInboxUnread';
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
 import {
@@ -387,7 +387,7 @@ import {
   loadActiveBoundSchedules,
 } from '@/features/scheduler/lib/archiveScheduleWarning';
 import { resolveDialogueDeviceTarget, type DialogueDeviceTarget } from './lib/dialogueCreateTarget';
-import { makeDialogueNewMakerRouteState } from './lib/newMakerRouteState';
+import { makeDialogueNewMakerRouteState, makeProjectNewMakerRouteState } from './lib/newMakerRouteState';
 import { makeGenericNewMakerRouteState } from './lib/genericNewMakerRouteState';
 import {
   isNewWindowClickModifier,
@@ -400,9 +400,6 @@ const perfLog = createLogger('perf/session-switch');
 
 const EMPTY_DEVICE_LAMP_SESSIONS: readonly Session[] = [];
 
-function makeNewMakerRouteState(workspacePrompt: 'generic' | 'dialogue') {
-  return { workspacePrompt };
-}
 
 function buildSearchResultTaskMenu(
   searchLiveSessionByKey: ReadonlyMap<string, Session>,
@@ -418,8 +415,8 @@ function buildSearchResultTaskMenu(
       searchLiveSessionByKey.get(`${summary.deviceLinkDeviceId ?? ''}:${summary.id}`) ?? null,
     getRemoteConnectionStatus: (deviceId) =>
       remoteConnectionStatusByDeviceId.get(deviceId) ?? null,
-    onAction: (sessionId, action, session) =>
-      searchTaskMenuHandlersRef.current?.onAction(sessionId, action, session),
+    onAction: (sessionId, action, session, onDeleteSuccess) =>
+      searchTaskMenuHandlersRef.current?.onAction(sessionId, action, session, onDeleteSuccess),
     onRename: (sessionId, newTitle, session) =>
       searchTaskMenuHandlersRef.current?.onRename(sessionId, newTitle, session),
     onTogglePin: (sessionId, currentlyPinned, session) =>
@@ -450,6 +447,7 @@ function buildSearchTaskMenuHandlers(handlers: {
     action: 'delete' | 'archive' | 'archive-now' | 'complete' | 'unarchive',
     sharedTaskId?: string,
     sessionOverride?: Session,
+    onDeleteSuccess?: () => void,
   ) => Promise<unknown>;
   handleRename: (sessionId: string, editedTitle: string, sessionOverride?: Session) => Promise<boolean>;
   handleTogglePin: (sessionId: string, currentlyPinned: boolean, sessionOverride?: Session) => Promise<boolean>;
@@ -461,9 +459,9 @@ function buildSearchTaskMenuHandlers(handlers: {
     }
   };
   return {
-    onAction: (sessionId, action, session) => {
+    onAction: (sessionId, action, session, onDeleteSuccess) => {
       pinIfRemote(session);
-      return handlers.handleActionClick(sessionId, action, undefined, session);
+      return handlers.handleActionClick(sessionId, action, undefined, session, onDeleteSuccess);
     },
     onRename: (sessionId, newTitle, session) => {
       pinIfRemote(session);
@@ -1039,6 +1037,7 @@ interface ConfirmState {
   worktreeWarningKey: DeleteWorktreeWarningKey | null;
   sharedTaskId?: string;
   session?: Session;
+  onDeleteSuccess?: () => void;
 }
 
 const CONFIRM_INITIAL: ConfirmState = {
@@ -1615,7 +1614,7 @@ function ExpandedView({
     [scopedSidebarSessions, hiddenProjectKeys, localPlatform],
   );
 
-  const taskCreatorIndex = useTaskCreatorIndex();
+  const taskCreatorIndex = useTaskCreatorIndexWithGroupTasks(projectAliasMembers);
   const { hideAutomations, hideIm, hideTaskCreated, creators, lastActivity } = filter;
   const [nestedTaskKeys, setNestedTaskKeys] = useState<ReadonlySet<string>>(() => new Set());
   const updateNestedTaskKeys = useCallback((next: ReadonlySet<string>) => {
@@ -2822,13 +2821,14 @@ function ExpandedView({
           workingDir: project.workingDir,
         },
       );
-      patchNewMakerDraft({
-        workingDir: project.workingDir,
-        remoteHostId: project.deviceLinkDeviceId ? null : project.remoteHostId,
-        deviceLinkDeviceId: project.deviceLinkDeviceId ?? null,
-        deviceLinkDeviceName: project.deviceLinkDeviceName ?? null,
+      navigate('/cc-agent/new', {
+        state: makeProjectNewMakerRouteState({
+          deviceId: project.deviceLinkDeviceId ?? null,
+          deviceName: project.deviceLinkDeviceName ?? null,
+          remoteHostId: project.deviceLinkDeviceId ? null : project.remoteHostId,
+          workingDir: project.workingDir,
+        }),
       });
-      navigate('/cc-agent/new', { state: makeNewMakerRouteState('dialogue') });
     });
 
   const [creatingProject, setCreatingProject] = useState<{
@@ -3095,6 +3095,8 @@ function ExpandedView({
       action: 'delete' | 'archive' | 'archive-now' | 'complete' | 'unarchive',
       sharedTaskId?: string,
       sessionOverride?: Session,
+      onDeleteSuccess?: () => void,
+      advanceInInbox = true,
     ) => {
       const session = sessionOverride ?? sessionsByIdRef.current.get(sessionId);
       const offlineDeviceId = session?.deviceLinkDeviceId;
@@ -3123,7 +3125,7 @@ function ExpandedView({
         toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
         return;
       }
-      const inbox = action === 'complete' && viewedSessionIdRef.current === sessionId
+      const inbox = advanceInInbox && action === 'complete' && viewedSessionIdRef.current === sessionId
         ? sidebarScrollRef.current?.querySelector('[data-task-inbox-section="inbox"]')
         : null;
       const anchor = `session:${sessionId}`;
@@ -3228,14 +3230,11 @@ function ExpandedView({
         const worktreeWarningKey = deleteWorktreeWarningKey(
           await resolveWorktreeRemovalPreflight(sessionId, session?.deviceLinkDeviceId),
         );
-        setConfirm({ open: true, sessionId, action, worktreeWarningKey });
-        if (sharedTaskId || sessionOverride) {
-          setConfirm((previous) => ({
-            ...previous,
-            ...(sharedTaskId ? { sharedTaskId } : {}),
-            ...(sessionOverride ? { session: sessionOverride } : {}),
-          }));
-        }
+        setConfirm({ open: true, sessionId, action, worktreeWarningKey,
+          ...(sharedTaskId ? { sharedTaskId } : {}),
+          ...(sessionOverride ? { session: sessionOverride } : {}),
+          ...(onDeleteSuccess ? { onDeleteSuccess } : {}),
+        });
         return;
       }
       await unarchiveSession(sessionId, statusWriteTarget);
@@ -3246,6 +3245,16 @@ function ExpandedView({
     (id: string, action: Parameters<typeof handleActionClick>[1], session: Session) =>
       handleActionClick(id, action, undefined, session),
   );
+
+  const inboxCompletionSettlement = useTaskInboxSettlement(activeSessionId);
+  const handlePartnerTaskComplete = useStableCallback(async (session: Session) => {
+    const viewedId = activeSessionIdRef.current;
+    const result = await handleActionClick(session.id, 'complete', undefined, session, undefined, false);
+    if (result === 'marked-read') {
+      inboxCompletionSettlement.settleMarkedRead(session, viewedId);
+    }
+    return result;
+  });
 
   const taskListModeRef = useRef(taskListMode);
   taskListModeRef.current = taskListMode;
@@ -3330,10 +3339,11 @@ function ExpandedView({
       handleTogglePin,
       handleMoveSession,
     });
-  }, [handleActionClick, handleMoveSession, handleRename, handleTogglePin, searchTaskMenuHandlersRef]);
+    return registerSessionMenuActions(searchResultTaskMenu);
+  }, [handleActionClick, handleMoveSession, handleRename, handleTogglePin, searchResultTaskMenu, searchTaskMenuHandlersRef]);
 
   const handleConfirm = useStableCallback(async () => {
-    const { sessionId, action, sharedTaskId, session: confirmSession } = confirm;
+    const { sessionId, action, sharedTaskId, session: confirmSession, onDeleteSuccess } = confirm;
     const session = confirmSession ?? sessionsById.get(sessionId);
     if (isRemoteSessionWriteBlocked(session)) {
       toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
@@ -3347,7 +3357,7 @@ function ExpandedView({
       sessionId === viewedSessionId
         ? await resolveSessionRemovalRedirect(new Set([sessionId]), sessionId)
         : null;
-    await runSessionAction(sessionId, action, {
+    const deleted = await runSessionAction(sessionId, action, {
       activeSessionId: viewedSessionId,
       ...(confirmSession && { statusWriteTarget: confirmSession.deviceLinkDeviceId
         ? { kind: 'device-link', deviceId: confirmSession.deviceLinkDeviceId } as const
@@ -3363,12 +3373,14 @@ function ExpandedView({
           : undefined,
     });
     setConfirm(CONFIRM_INITIAL);
+    if (deleted) onDeleteSuccess?.();
   });
 
   const handleCancelConfirm = useStableCallback(() => {
     setConfirm(CONFIRM_INITIAL);
   });
 
+  const canRedirectAfterDelete = useCanRedirectAfterDelete();
   const handleBulkDelete = useStableCallback(async () => {
     if (bulkActionPending !== null) return;
     if (selectedSessions.some(isRemoteSessionWriteBlocked)) {
@@ -3455,7 +3467,7 @@ function ExpandedView({
           viewedSessionId,
           orderedSessionIdsBeforeDelete,
         );
-        navigate(redirectRoute ?? '/cc-agent');
+        if (canRedirectAfterDelete()) navigate(redirectRoute ?? '/cc-agent');
       }
 
       setSelectedSessionIds((prev) => {
@@ -3603,13 +3615,30 @@ function ExpandedView({
                 : `local:${directory}`,
             );
             handleClearSelection();
-            patchNewMakerDraft({
-              workingDir: directory,
-              remoteHostId: null,
-              deviceLinkDeviceId: creatingProject.target?.deviceId ?? null,
-              deviceLinkDeviceName: creatingProject.target?.deviceName ?? null,
+            const targetDeviceId = creatingProject.target?.deviceId ?? null;
+            if (targetDeviceId) {
+              evictDeviceGitSafetySettings(targetDeviceId);
+              void Promise.all([
+                prefetchDeviceCapabilities(targetDeviceId),
+                prefetchDeviceProviders(targetDeviceId),
+                prefetchDeviceGitSafetySettings(targetDeviceId),
+              ]);
+            }
+            rememberDeviceTaskWorkspace(
+              getDataOwnerGeneration().dataOwnerId,
+              targetDeviceId,
+              {
+                remoteHostId: null,
+                workingDir: directory,
+              },
+            );
+            navigate('/cc-agent/new', {
+              state: makeProjectNewMakerRouteState({
+                deviceId: targetDeviceId,
+                deviceName: creatingProject.target?.deviceName ?? null,
+                workingDir: directory,
+              }),
             });
-            navigate('/cc-agent/new', { state: makeNewMakerRouteState('dialogue') });
           }}
         />
       )}
@@ -3744,7 +3773,7 @@ function ExpandedView({
             </div>
           ) : null}
           <div hidden={searchActive} className="flex flex-col gap-2">
-            <TeammatesSection onNestedTaskKeys={updateNestedTaskKeys} inboxNow={inboxNow} />
+            <TeammatesSection onNestedTaskKeys={updateNestedTaskKeys} inboxNow={inboxNow} onTaskAction={handleInboxAction} onCompleteTask={handlePartnerTaskComplete} />
             <SharedTasksSection activeSessionId={activeSessionId} localSessions={sessions}
               runningSessionIds={displayRunningSessionIds} attachedSessionIds={attachedSessionIds} notifications={sidebarNotifications}
               onAction={handleActionClick} onRename={handleRename} onTogglePin={handleTogglePin}
@@ -3901,6 +3930,7 @@ function ExpandedView({
                   inboxLocalUrgentSessionIds={inboxLocalUrgentSessionIds}
                   inboxPriorityContext={inboxPriorityContext}
                   onInboxAction={handleInboxAction}
+                  inboxCompletionSettlement={inboxCompletionSettlement}
                   isInboxTeammateTask={isInboxTeammateTask}
                   inboxHealthAlerts={inboxEnvironmentHealth.alerts}
                   onInboxHealthAlertAction={inboxEnvironmentHealth.onAction}

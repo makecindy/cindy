@@ -57,6 +57,12 @@ BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改�
 - `maker:input:resume` 沿用原通道，追加可选的 `options.resumeExecution`。Desktop 仅在显式传 `true` 且不属于共享任务协作者时解除任务暂停；Node Host 保留无参数的旧行为，传 `false` 时只恢复队列，不释放任务暂停或延迟交互。
 - 新客户端补交回答时，若入队回执已包含 `execution-pause`，不发送恢复请求，兼容忽略新选项的旧宿主；否则发送 `resumeExecution: false`，由支持该选项的宿主在提交时保留随后加上的任务暂停。不新增通道或往返。
 
+## 失败任务的收尾恢复
+
+- 输入投影追加可选的 `tailRecovery: { id, action, targetClientId? }`，由 Desktop 与 Node Host 共用的输入协调器声明。`action` 为 `retry`（`targetClientId` 指向待重试的输入）、`continue` 或 `dismiss`；需要改配置或换模型才能成功的失败只给 `dismiss`，投影里只要有协调器给出的 `error` 就带该字段（Node Host 用本地存储错误覆盖 `error` 时不带）。`id` 绑定失败的那一次发生：同一次失败在落库或补上重试目标后保持不变；错误清除或再次失败（即使文案相同）后重新生成。
+- `maker:input:retry-last-error` 与 `maker:input:clear-error` 沿用原通道，选项追加可选的 `expectedTailRecoveryId`。宿主在入口和修改队列前各核对一次，仅在它等于当前 `tailRecovery.id`（重试还要求仍有可重试的输入，因此改配置后对同一次失败重试仍被接受）时执行，否则原样返回投影，重试结果记为 `superseded`；值存在但格式不合法时返回 `INVALID_PARAMS`。
+- 旧宿主不发 `tailRecovery`，控制端不带该选项，沿用原行为；新手机端在字段存在时按 `action` 决定是否显示“重试”“继续”；旧控制端不带该选项，新宿主按原逻辑执行。“继续”仍由控制端入队续写提示，本字段只提供宿主判断，暂不按 `id` 去重。无新通道、无新 frame，relay 原样透传。
+
 ## 跨电脑任务窗口与退出智能路由
 
 - `DL_SESSION_HANDOFF_CHANNEL` 追加 `get-context-window` / `set-context-window` 动作（`window` 为 `default`、`max` 或整数 tokens），接收端在 `task-action-capability` 申报 `sessionControlContextWindow: 1`；`set-runtime` 的 `patch.modelGroup` 可为 `null`（退出智能路由，必须单独提交），接收端申报 `sessionControlModelGroupDetach: 1`。
@@ -137,3 +143,15 @@ BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改�
 - 客户端用 `@cindy/maker-shared` 的 `createHostTurnTracker` 判断，只看这三类事件上的字段：同一 `runtime` 内按 `seq` 排序，较小的是旧轮次，其读数、结束与错误一律忽略，不改变运行状态，不推进活动时间，也不修改未指明轮次的计划卡片；较大的是新轮次，清零 token 用量与生成速度，可直接打开运行状态。客户端仍认为上一轮在运行（漏收结束）时重新计时，否则保留已有起始时间；流式回复与子任务卡片只在确实收到上一轮结束时才按轮次开始收尾，漏收时保持原样，以免误收新轮次先到的内容。`runtime` 变化时只有运行中的 `status` 才切换，之后该任务所有旧 `runtime` 的事件按旧轮次处理；其余无法排序的事件按原规则处理。同一轮次结束后补发的最终用量照常接收。
 - `seq` 按发送计数：Claude Code 未经发送自行唤醒的轮次沿用上一次发送的 `seq`，客户端对它按原规则识别轮次开始。
 - 旧宿主不发送该字段，事件按原规则处理；旧客户端忽略未知字段。手机端已接入；桌面端作为远程控制端暂未使用该字段。不新增通道、往返或中转帧。
+
+### 本机 Host 的插件名册通知
+
+Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插件变更后，经受信回环 POST `/api/ghosts/roster-changed`，携带当前数据所有者和代次。Host 按盘上的安装回执重新加载。旧客户端继续使用原有通道。新客户端连接旧 Host 时保留待通知记录，旧 Host 在启动时扫描安装目录；Desktop 在客户端模式下始终由 Host 拉起常驻插件。
+
+安装事务尚未结算时，Host 可返回 HTTP 202 和 `{ deferred: true, updating: true }`。Desktop 保留待通知记录，5 秒后用当前连接重试。只返回 `deferred` 的持有状态仍按原重连流程补发。
+
+## 插件交互视图代码包
+
+- 执行端在同账号建链回执追加 `view-package-v1`。查看端仅在收到此能力且自身可以挂载代码包时，才在既有 `maker:mcp-apps:v1` 的 `open` 或 `open-session` 请求追加 `viewPackage: 1`。旧端、缺能力和未开启时沿用原请求与 `MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY` 提示；单文件和自定义 MCP 沿用原文档格式。
+- 代码包文档的入口由 `viewPackage` 描述（`format: 'tar+gzip'`、`ticket`、`entry`、`size`、`sha256`、`installSha256`）。`html` 为空，入口字节在包中。每次 `package-read` 携带 `viewId`、`ticket` 和按 64 KiB 对齐的 `offset`，返回 `offset` 和 Base64 数据 `data`；末块可短于 64 KiB。压缩后最多 4 MiB，包中文件最多 512 个、单个 4 MiB、总计 8 MiB。`package-ready` 使用同一 View 和票据复核挂载许可并释放宿主的临时包，缓存命中也复核。关闭沿用 `teardown` / `cancel-open`。
+- 票据仅绑定已授权的设备、任务和文档代次，60 秒失效。每次取块校验当前来源及批准版本，延迟发送继续复核，块结果不进完成缓存。只有验证整个包和接到挂载许可才可提供文件。远端的后台线程、WASM 执行和本机文件访问能力维持原边界。同账号中转保留既有通道及帧格式。由 remote daemon 代理的连接沿用原提示。

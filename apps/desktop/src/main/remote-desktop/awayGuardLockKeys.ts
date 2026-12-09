@@ -25,14 +25,16 @@ export interface LockKeyTarget {
   lockCover(): Promise<boolean>;
   canCover(): Promise<boolean>;
   cover(): Promise<void>;
-  lockScreen(): Promise<unknown>;
+  lockScreen(): Promise<boolean>;
 }
 
-export async function answerLockKey(target: LockKeyTarget): Promise<'ignored' | 'covered' | 'locked'> {
+export type LockKeyOutcome = 'ignored' | 'covered' | 'locked' | 'failed';
+
+export async function answerLockKey(target: LockKeyTarget): Promise<LockKeyOutcome> {
   if (target.screenLocked()) return 'ignored';
   if (target.covered()) {
-    if (!(await target.lockCover())) await target.lockScreen();
-    return 'locked';
+    if (await target.lockCover()) return 'locked';
+    return (await target.lockScreen()) ? 'locked' : 'failed';
   }
   try {
     if (await target.canCover()) {
@@ -42,8 +44,7 @@ export async function answerLockKey(target: LockKeyTarget): Promise<'ignored' | 
   } catch (error) {
     log.warn('lock key cover failed; locking instead', error);
   }
-  await target.lockScreen();
-  return 'locked';
+  return (await target.lockScreen()) ? 'locked' : 'failed';
 }
 
 export interface LockKeysRuntime {
@@ -78,15 +79,16 @@ export function installAwayGuardLockKeys(
   let helperRetryAt = 0;
   let heartbeat: ReturnType<typeof setInterval> | null = null;
   let pressedAt = -Infinity;
-  const press = (source: LockKeySource): Promise<void> | undefined => {
+  let handling: Promise<boolean> | undefined;
+  const press = (source: LockKeySource): Promise<boolean> | undefined => {
     const now = runtime.now();
-    if (now - pressedAt < LOCK_KEY_DEBOUNCE_MS) return;
+    if (now - pressedAt < LOCK_KEY_DEBOUNCE_MS) return handling;
     pressedAt = now;
     const result = pressed(source);
-    if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
-      return Promise.resolve(result).then(() => {}, () => {});
-    }
-    return undefined;
+    handling = result && typeof (result as PromiseLike<unknown>).then === 'function'
+      ? Promise.resolve(result).then((outcome) => outcome !== 'failed', () => false)
+      : undefined;
+    return handling;
   };
 
   const shortcutTaken = () => {
@@ -150,8 +152,8 @@ export function installAwayGuardLockKeys(
           if (child !== spawned) continue;
           const handling = press('touch-id');
           if (handling) {
-            void handling.finally(() => {
-              if (child === spawned) write('ack');
+            void handling.then((handled) => {
+              if (handled && child === spawned) write('ack');
             });
           } else {
             write('ack');

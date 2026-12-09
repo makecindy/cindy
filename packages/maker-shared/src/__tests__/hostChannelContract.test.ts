@@ -126,6 +126,14 @@ it('maps ack-interrupted and dismiss-error to their Host routes', () => {
     confirmedRecoveryClientId: 'r-1',
   });
   expect(retry.body?.(['s1', { ownerConfirmed: false, confirmedRecoveryClientId: 'r-1' }])).toEqual({ sessionId: 's1' });
+  expect(retry.body?.(['s1', { expectedTailRecoveryId: 't-1' }])).toEqual({ sessionId: 's1', expectedTailRecoveryId: 't-1' });
+  expect(retry.body?.(['s1', { ownerConfirmed: true, confirmedRecoveryClientId: 'r-1', expectedTailRecoveryId: 't-1' }])).toEqual({
+    sessionId: 's1', ownerConfirmed: true, confirmedRecoveryClientId: 'r-1', expectedTailRecoveryId: 't-1',
+  });
+  const clearError = HOST_CONTRACT_CHANNELS.find(c => c.desktopChannel === 'maker:input:clear-error')!;
+  expect(clearError.body?.(['s1'])).toEqual({ sessionId: 's1' });
+  expect(clearError.body?.(['s1', { expectedClearBoundaryMs: 1 }])).toEqual({ sessionId: 's1' });
+  expect(clearError.body?.(['s1', { expectedTailRecoveryId: 7 }])).toEqual({ sessionId: 's1', expectedTailRecoveryId: 7 });
 });
 
 it('maps session runtime-control and around-client-id routes with trustedRenderer admission', () => {

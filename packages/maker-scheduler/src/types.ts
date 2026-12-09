@@ -262,6 +262,7 @@ export interface Schedule {
   effort?: string;
   modelGroup?: string;
   fastMode?: boolean | 'ultrafast';
+  modelSelectionWarning?: string;
   workspaceKind: ScheduleWorkspaceKind;
   workingDir?: string;
   inheritedProjectDir?: string;

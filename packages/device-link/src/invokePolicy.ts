@@ -58,6 +58,9 @@ const BACKGROUND_INVOKE_CHANNELS = new Set([
 
 export function isBackgroundInvoke(channel: string, args?: readonly unknown[]): boolean {
   if (BACKGROUND_INVOKE_CHANNELS.has(channel)) return true;
+  const appOperation = args?.[1];
+  if (channel === 'maker:mcp-apps:v1' && appOperation && typeof appOperation === 'object' &&
+      'op' in appOperation && appOperation.op === 'package-read') return true;
   if (channel === REMOTE_DESKTOP_CHANNEL) {
     const request = args?.[0];
     if (!request || typeof request !== 'object' || Array.isArray(request)) return false;

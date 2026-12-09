@@ -1,3 +1,5 @@
+import { HOST_CLIENT_MODE_ARGUMENT } from '../../shared/windowSlashCommands.js';
+import { isHostClientMode } from '../host-client-mode.js';
 import { BrowserWindow, app, nativeTheme } from 'electron';
 import path from 'node:path';
 import windowStateKeeper from 'electron-window-state';
@@ -65,6 +67,7 @@ export function createSidebarHostWindow(options: SidebarHostWindowOptions): Brow
     ...platformOptions,
     webPreferences: {
       preload: path.join(__dirname, 'sidebarWindowPreload.js'),
+      additionalArguments: isHostClientMode() ? [HOST_CLIENT_MODE_ARGUMENT] : [],
       sandbox: true,
       contextIsolation: true,
       nodeIntegration: false,

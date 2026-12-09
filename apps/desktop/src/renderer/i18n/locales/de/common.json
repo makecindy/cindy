@@ -114,6 +114,9 @@
     },
     "openDashboard": "DeepSeek-Nutzungsübersicht öffnen",
     "deepSeek": {
+      "refresh": "Guthaben aktualisieren",
+      "lastSuccessfulRead": "Letzte erfolgreiche Abfrage: {{time}}",
+      "refreshFailed": "Aktualisierung fehlgeschlagen. Das bisherige Guthaben wird angezeigt.",
       "balanceLine": "Guthaben {{total}} (aufgeladen {{toppedUp}} / gewährt {{granted}})",
       "chipBalance": "Guthaben {{balance}}",
       "unavailable": "Dieses DeepSeek-Konto kann derzeit nicht für Ausgaben verwendet werden. Öffne die Nutzungsübersicht, um das Konto zu prüfen."
@@ -3462,7 +3465,21 @@
       "autoUpdateWindowDescriptionWithTimezone": "Nach Ortszeit ({{timeZone}}). Updates werden nur in diesem Fenster im Leerlauf ohne aktive Aufgaben angewendet.",
       "autoUpdateWindowAnytime": "Jederzeit im Leerlauf",
       "autoUpdateWindowDailyRange": "Täglich {{range}}",
-      "autoUpdateWindowSavedToast": "Update-Zeitfenster gespeichert"
+      "autoUpdateWindowSavedToast": "Update-Zeitfenster gespeichert",
+      "scheduledRelaunchConfirm": "Einschalten",
+      "scheduledRelaunchLabel": "Updates zu festen Zeiten erzwungen installieren",
+      "scheduledRelaunchDescription": "Ist zur festgelegten Uhrzeit ein Update heruntergeladen, startet {{appName}} nach einer Vorwarnung von 1 Minute neu und installiert es – ohne auf Leerlauf oder das Ende von Aufgaben zu warten.",
+      "scheduledRelaunchEnabledToast": "Erzwungene Update-Installation nach Zeitplan aktiviert",
+      "scheduledRelaunchDisabledToast": "Erzwungene Update-Installation nach Zeitplan deaktiviert",
+      "scheduledRelaunchConfirmTitle": "Updates zu festen Zeiten erzwungen installieren?",
+      "scheduledRelaunchConfirmDescription": "Ist zur festgelegten Uhrzeit (standardmäßig täglich um {{time}}, änderbar) ein Update heruntergeladen, startet {{appName}} nach einer Vorwarnung von 1 Minute neu und installiert es – auch wenn du den Computer gerade nutzt oder Aufgaben laufen. In der Vorwarnung kannst du den Tag überspringen. Laufende Aufgaben werden nach dem Neustart automatisch fortgesetzt, Hintergrundbefehle und gerade erzeugte Inhalte werden jedoch unterbrochen. Diese Option lässt sich nur in den Einstellungen dieses Computers ausschalten.",
+      "scheduledRelaunchTimeLabel": "Installationszeit",
+      "scheduledRelaunchTimeSavedToast": "Installationszeit gespeichert",
+      "scheduledRelaunchDaysLabel": "Wiederholen",
+      "scheduledRelaunchDaysDescription": "Wähle mindestens einen Tag aus.",
+      "scheduledRelaunchDaysSavedToast": "Wiederholungstage gespeichert",
+      "scheduledRelaunchTimeDescription": "Richtet sich nach der Ortszeit. Wähle mindestens einen Tag aus. Wird die Uhrzeit verpasst (etwa im Ruhezustand), wartet das Update bis zum nächsten ausgewählten Tag.",
+      "scheduledRelaunchTimeDescriptionWithTimezone": "Richtet sich nach der Ortszeit ({{timeZone}}). Wähle mindestens einen Tag aus. Wird die Uhrzeit verpasst (etwa im Ruhezustand), wartet das Update bis zum nächsten ausgewählten Tag."
     },
     "apiKey": {
       "showKey": "Schlüssel anzeigen",
@@ -6419,6 +6436,7 @@
     },
     "chatEmbedding": {
       "cell": {
+        "runtimeUnavailable": "Die semantische Chat-Indizierung ist in diesem Modus nicht verfügbar. Deine Einstellung bleibt gespeichert.",
         "label": "Semantische Chat-Indexierung aktivieren",
         "description": "Neue Nachrichten und semantische Suchanfragen werden an das Vektormodell (voyage-4) gesendet, um Vektoren zu erstellen. Nachrichtenvektoren werden in einem lokalen Index gespeichert. Nur Nachrichten, die nach der Aktivierung dieser Einstellung erstellt wurden, werden indiziert. Vorhandener Chatverlauf wird nicht aufgefüllt."
       },
@@ -11537,6 +11555,8 @@
       "cleanedToast": "{{count}} Worktree(s) bereinigt, ~{{size}} freigegeben",
       "nothingCleanedToast": "Keine sicheren Worktrees zum Bereinigen",
       "cleanFailed": "Worktrees konnten nicht bereinigt werden",
+      "cleanFailedFileLocked": "Worktree konnte nicht bereinigt werden: Dateien darin werden von einer anderen App verwendet. Schließen Sie sie und versuchen Sie es erneut.",
+      "cleanFailedBusy": "Dieses Worktree wird bereits im Hintergrund bereinigt. Versuchen Sie es gleich noch einmal.",
       "policySaveFailed": "Auto-Bereinigung konnte nicht gespeichert werden"
     }
   },
@@ -12402,6 +12422,7 @@
         "hook-generation": "Automatisierungsskripte",
         "automation-verification": "Importprüfung",
         "plugin-text": "Plugin-Text",
+        "decisions": "Entscheidungsmodelle",
         "voice-dialogue": "Sprachgespräche",
         "voice-exit": "Entscheidungen zum Gesprächsende",
         "voice-refinement": "Überarbeitung von Sprachtext",
@@ -13301,6 +13322,12 @@
       "enableDescription": "Sobald ein Update heruntergeladen ist, startet {{appName}} zur Installation neu, wenn dieser Computer seit 10 Minuten inaktiv ist und keine Aufgaben laufen.",
       "disableDescription": "Heruntergeladene Updates warten, bis du manuell neu startest.",
       "settingsHint": "Das kannst du jederzeit unter Einstellungen → Info ändern."
+    },
+    "scheduledRelaunch": {
+      "title": "Neustart zur Update-Installation",
+      "message": "{{appName}} startet in 1 Minute neu, um ein Update zu installieren. Laufende Aufgaben werden nach dem Neustart automatisch fortgesetzt.",
+      "restartNow": "Jetzt neu starten",
+      "skipToday": "Heute überspringen"
     }
   },
   "sidebar": {
@@ -14021,7 +14048,15 @@
         "placeholderQueueRunning": "Deine Nachricht geht an {{name}}, der gerade spricht…",
         "tooManyAttachments": "Zu viele Anhänge. Maximal {{max}} pro Nachricht.",
         "attachmentsFailed": "Anhänge nicht gesendet. Prüfe, ob die Dateien noch vorhanden sind, oder entferne sie und versuch es erneut.",
-        "folderNotSupported": "Ordner können nicht angehängt werden. Wähle stattdessen die enthaltenen Dateien."
+        "folderNotSupported": "Ordner können nicht angehängt werden. Wähle stattdessen die enthaltenen Dateien.",
+        "topicPlaceholder": "Neues Thema starten…",
+        "topicTitlePlaceholder": "Thementitel (optional)",
+        "topicTitleLabel": "Thementitel",
+        "addTopicTitle": "Thementitel hinzufügen",
+        "removeTopicTitle": "Thementitel entfernen",
+        "topicPostManagersOnly": "Nur Gruppenbesitzer und Admins können neue Themen starten. Öffne ein vorhandenes Thema, um mitzudiskutieren.",
+        "newTopic": "Neues Thema",
+        "closeNewTopic": "Eingabefeld schließen"
       },
       "outbox": {
         "sending": "Wird gesendet…",
@@ -14059,7 +14094,11 @@
         "planDone_one": "Der Schritt ist erledigt",
         "planDone_other": "Alle {{count}} Schritte sind erledigt",
         "planDoneGeneric": "Arbeitsaufteilung abgeschlossen",
-        "endTalk": "Beenden"
+        "endTalk": "Beenden",
+        "deleteMessage": "Löschen",
+        "deleteMessageTitle": "Diese Nachricht löschen?",
+        "deleteMessageHint": "Die Nachricht wird für alle Mitglieder in der Gruppe entfernt.",
+        "deleteMessageFailed": "Nachricht konnte nicht gelöscht werden."
       },
       "notice": {
         "memberJoined": "{{name}} ist der Gruppe beigetreten",
@@ -14189,7 +14228,11 @@
         "lastOwner": "Übertrage die Inhaberschaft oder löse diese Gruppe auf, bevor du sie verlässt.",
         "allBotsMentionDisabled": "Der Gruppeninhaber hat @Alle Freunde noch nicht aktiviert.",
         "allHumansMentionForbidden": "Nur der Gruppeninhaber und Admins können @Alle verwenden.",
-        "turnAlreadyStarted": "Dieser Freund hat bereits begonnen und kann nicht übersprungen werden"
+        "turnAlreadyStarted": "Dieser Freund hat bereits begonnen und kann nicht übersprungen werden",
+        "topicPostForbidden": "Nur Gruppenbesitzer und Admins können neue Themen erstellen.",
+        "threadShareForbidden": "Im Themenmodus können Antworten nicht in den Hauptverlauf geteilt werden.",
+        "topicRootDeleted": "Dieses Thema wurde gelöscht. Neue Antworten sind nicht mehr möglich.",
+        "messageDeleteForbidden": "Du kannst diese Nachricht nicht löschen."
       },
       "organizer": "Organisator",
       "plan": {
@@ -14662,7 +14705,19 @@
               "pausedNotice": "Member replies paused after {{count}} consecutive replies without you.",
               "resume": "Resume"
             }
-          }
+          },
+          "topicModeSection": "Themenmodus",
+          "topicMode": "Themenmodus",
+          "topicModeHint": "Jeder Hauptbeitrag startet ein Thema und Antworten bleiben darin. Gruppenbesitzer und Admins können jederzeit wechseln.",
+          "topicModeSwitchTitle": "Zum Themenmodus wechseln?",
+          "topicModeSwitchHint": "Um unnötige Antworten in großen Gruppen zu vermeiden, wird die Einstellung auf „Nur bei @Erwähnung“ umgestellt. Du kannst dies jederzeit ändern.",
+          "topicModeSwitchConfirm": "In Themenmodus wechseln",
+          "topicPostPermission": "Wer neue Themen starten darf",
+          "topicPostPermissionAll": "Alle Mitglieder",
+          "topicPostPermissionManagers": "Nur Besitzer und Admins",
+          "topicPostPermissionAllHint": "Alle Gruppenmitglieder können neue Themen starten.",
+          "topicPostPermissionManagersHint": "Nur Gruppenbesitzer und Admins können neue Themen starten; andere Mitglieder können in bestehenden Themen antworten.",
+          "replyModeTopicAllNote": "Im Themenmodus gelten automatische Antworten ohne @Erwähnung nur für neue Themenbeiträge; Antworten im Thema erfordern weiterhin eine @Erwähnung oder ein Zitat."
         }
       },
       "lifecycle": {
@@ -14701,6 +14756,11 @@
         "many_other": "{{count}} fehlgeschlagene Antworten",
         "inlineMany": "{{names}} und {{count}} Begleiter konnten nicht antworten",
         "dismissAll": "Alle löschen"
+      },
+      "topicCard": {
+        "replyTopic": "Auf Thema antworten",
+        "expand": "Erweitern",
+        "collapse": "Einklappen"
       }
     },
     "joined": {
@@ -16100,6 +16160,7 @@
         },
         "turn": {
           "groupApprovalOwnerDm": "🔐 Eine Aufgabe in einem Gruppenchat braucht deine Freigabe. Die Freigabekarte wird nicht in der Gruppe gepostet – bestätige sie hier.",
+          "dispatchFailed": "Agent konnte nicht gestartet werden ({{reason}}). Sende die Nachricht erneut. Öffne bei erneutem Fehler die Aufgabe in Cindy.",
           "agentStartFailed": "❌ Agent konnte nicht gestartet werden: {{reason}}",
           "personalBotLabel": "persönlicher {{channel}}-Bot",
           "error": "❌ Fehler: {{message}}"
@@ -16163,7 +16224,9 @@
           "telegramOfficialBot": "offizieller Telegram-Bot"
         },
         "dispatch": {
-          "dirUnmapped": "Das Verzeichnis dieser Aufgabe gehört zu keinem Projekt mehr, daher wurde diese Nachricht nicht ausgeführt. Füge das Verzeichnis in der Seitenleiste als Projekt hinzu und sende die Nachricht dann erneut."
+          "dirUnmapped": "Das Verzeichnis dieser Aufgabe gehört zu keinem Projekt mehr, daher wurde diese Nachricht nicht ausgeführt. Füge das Verzeichnis in der Seitenleiste als Projekt hinzu und sende die Nachricht dann erneut.",
+          "preparingWorktree": "Worktree wird vorbereitet…",
+          "preparingWorktreeProgress": "Worktree wird vorbereitet ({{percent}} %)…"
         }
       },
       "wecom": {
@@ -18592,6 +18655,7 @@
       "failures": {
         "gone": "Der Branch zur Wiederherstellung existiert nicht mehr. Eine Wiederherstellung in der App ist daher nicht möglich",
         "noWorktree": "Diese Sitzung hat keinen wiederherstellbaren Worktree",
+        "referencesUnverified": "Es ließ sich nicht prüfen, ob eine andere Aufgabe diesen Worktree noch verwendet",
         "gitError": "Git konnte diesen Worktree nicht neu erstellen",
         "unknown": "Unbekannter Fehler"
       },
@@ -20537,15 +20601,15 @@
         "removedArchived": "Aufgaben, die ins Archiv verschoben werden: {{count}}.",
         "removeAndArchive": "Projekt entfernen und Aufgaben archivieren",
         "removeKeepFiles": "Anheftung, eigener Name und Symbol werden entfernt. Dateien und Ordner bleiben erhalten.",
-        "showFiles": "Aufgabendateien in der Seitenleiste anzeigen",
+        "showFiles": "Aufgabendateien anzeigen",
         "archivedAll": "Alle Aufgaben archivieren",
         "unarchiveAll": "Alle Aufgaben wiederherstellen",
-        "openInFinder": "Projektordner im Finder öffnen",
-        "openInExplorer": "Projektordner im Explorer öffnen",
-        "openInFileManager": "Projektordner im Dateimanager öffnen",
+        "openInFinder": "Im Finder öffnen",
+        "openInExplorer": "Im Datei-Explorer öffnen",
+        "openInFileManager": "Im Dateimanager öffnen",
         "newInDirectory": "Neue Sitzung in diesem Verzeichnis",
         "copyDeepLink": "Projektlink kopieren",
-        "search": "Sitzungen in diesem Projekt durchsuchen"
+        "search": "Sitzungen durchsuchen"
       },
       "deepLink": {
         "copied": "Link kopiert",
@@ -21257,6 +21321,102 @@
         "help": "Wähle alle Schlüsselwörter und trenne sie durch Leerzeichen, damit sie in derselben Nachricht vorkommen müssen. “Exakte Phrase” sucht zusammenhängenden Text. Titel werden separat geprüft.",
         "partial": "Die Ergebnisse sind möglicherweise unvollständig. Verwenden Sie genauere Suchbegriffe oder wählen Sie ein Projekt."
       }
+    },
+    "worktreeStorage": {
+      "triggerAria": "Worktree-Speicherplatz anzeigen",
+      "currentSummary": "Aktuell {{name}} belegt {{size}}",
+      "repoCountSummary": "{{count}} Worktrees gesamt",
+      "openDir": "Ordner öffnen",
+      "tabInUse": "In Nutzung ({{count}})",
+      "tabReclaimable": "Bereinigbar ({{count}})",
+      "currentBadge": "Aktuell",
+      "cleanOne": "Bereinigen",
+      "emptyReclaimable": "Keine bereinigbaren Worktrees",
+      "emptyInUse": "Keine aktiven Worktrees",
+      "archiveRelease": "Archivieren & Worktree bereinigen",
+      "cleanedDone": "{{count}} Worktree(s) bereinigt, {{size}} freigegeben",
+      "archivedDone": "Archiviert und {{size}} Freigabe geplant (Chat bleibt erhalten)",
+      "reasonMerged": "Gemergt",
+      "reasonPushed": "Gepusht",
+      "reasonClean": "Archiviert",
+      "reasonResidual": "Ausstehende Bereinigung",
+      "daysAgo": "vor {{days}} T.",
+      "inactiveDays": "{{days}} T. inaktiv",
+      "activeRecently": "Heute",
+      "statusRunning": "Läuft",
+      "lockRunning": "Geschützt, da Aufgabe läuft",
+      "lockDirty": "Geschützt: {{count}} ungespeicherte Änderungen",
+      "lockUnpushed": "Geschützt: {{count}} lokale Commits nicht hochgeladen",
+      "lockLocked": "Gesperrtes Worktree, übersprungen",
+      "lockKeep": "Zum Behalten markiert, übersprungen",
+      "lockUnmanaged": "Externes Worktree, geschützt",
+      "lockUnavailable": "Status nicht lesbar, geschützt",
+      "autoCleanPrefix": "Nach",
+      "autoCleanSuffix": "automatisch bereinigen",
+      "infoAria": "Hinweise zu Speicher und Bereinigung",
+      "infoMultibox": "Mit git multibox kompatibel (nutzt multibox remove). Gemeinsame Caches sind Schätzwerte; automatisch werden nur saubere gemergte oder gepushte Worktrees entfernt.",
+      "infoGit": "Entfernt nur saubere gemergte oder gepushte ungenutzte Worktrees. Aktive Aufgaben und lokale Änderungen bleiben geschützt.",
+      "infoMacOsNote": "Unter macOS APFS sind Größen aufgrund geteilter Blöcke Obergrenzen.",
+      "loadingTip": "Worktree-Speicher wird geprüft…",
+      "diskLowSummary": "Freier Speicher: {{free}} ({{percent}} %)",
+      "shortDirty": "{{count}} ungespeicherte Änderungen",
+      "shortUnpushed": "{{count}} lokale Commits nicht hochgeladen",
+      "shortLocked": "Gesperrt",
+      "shortKeep": "Behalten",
+      "shortUnmanaged": "Externer Worktree",
+      "shortUnavailable": "Status unlesbar",
+      "confirmUnpushedSingle": "{{name}} hat lokale Commits, die noch nicht hochgeladen wurden (wenn bereits gemergt, problemlos löschbar). Vor dem Entfernen wird automatisch eine Sicherung erstellt.",
+      "confirmUnpushedBatch": "Diese {{count}} alten Kopien haben weder laufende Aufgaben noch ungespeicherte Dateiänderungen, sondern nur lokale Commits (häufig nach einem Merge). Vor dem Freigeben von {{size}} wird automatisch eine Sicherung erstellt.",
+      "confirmUnpushedAction": "Trotzdem bereinigen",
+      "tipCurrent": "Aktueller Worktree: {{size}}",
+      "tipProjectTotal": "In Verwendung: {{size}} ({{count}})",
+      "tipReclaimable": "Bereinigbar: {{size}} ({{count}})",
+      "tipDiskLow": "Freier Speicher: {{free}} ({{percent}} %)",
+      "riskLinkedTask": "Mit Aufgabe {{title}} verknüpft",
+      "lockClickForceHint": "Zum erzwungenen Löschen klicken",
+      "forceConfirmTitle": "Zwangsweise löschen · {{name}}",
+      "forceConfirmSnapshotNote": "{{reasons}}. Beim erzwungenen Löschen wird dieser Ordner entfernt (zuvor wird eine Sicherung versucht; lokale Branches bleiben erhalten).",
+      "forceConfirmWarningNote": "{{reasons}}. Beim erzwungenen Löschen wird dieser Ordner unwiderruflich entfernt.",
+      "forceDeleteAction": "Erzwingen",
+      "runningBlockedNotice": "{{name}} läuft gerade. Beende die Aufgabe vor dem Löschen.",
+      "cleanUnpushedTip": "Bereinigen (mit Rückfrage)",
+      "confirmUnpushedTitleSingle": "Worktree bereinigen · {{name}}",
+      "confirmUnpushedTitleBatch": "{{count}} alte Kopien entfernen",
+      "runningBlockedTitle": "Aufgabe läuft",
+      "jumpSessionTip": "Klicken, um zu dieser Aufgabe zu wechseln",
+      "jumpSessionTitle": "Zur Aufgabe wechseln · {{title}}",
+      "jumpSessionDesc": "Zur Aufgabe {{title}} wechseln, die diesen Worktree nutzt?",
+      "jumpSessionAction": "Aufgabe öffnen",
+      "batchSafeSummary": "Alle bereinigen · {{size}}",
+      "cleanAllTip": "Alle ungenutzten Kopien entfernen",
+      "confirmSafeBatchTitle": "{{count}} ungenutzte Worktrees bereinigen",
+      "confirmSafeBatchDesc": "Diese {{count}} ungenutzten alten Kopien entfernen und {{size}} freigeben?",
+      "confirmMixedBatchDesc": "Diese {{count}} ungenutzten Kopien entfernen und {{size}} freigeben? ({{unpushedCount}} enthalten lokale Commits, die vor dem Entfernen automatisch gesichert werden.)",
+      "cleaning": "Wird bereinigt…",
+      "archiveCurrentTip": "Aktuelle Aufgabe archivieren & Worktree bereinigen",
+      "archiveReleaseConfirmDesc": "Diese Aufgabe wird aus der Liste entfernt und ihr Worktree automatisch bereinigt ({{size}} werden frei).",
+      "archiveReleaseConfirmDescPlain": "Diese Aufgabe wird aus der Liste entfernt und ihr Worktree automatisch bereinigt.",
+      "openMultiboxUiTip": "Multibox-Fenster öffnen",
+      "openMultiboxUiMissing": "Das Multibox-Fenster ist noch nicht installiert. Aktualisiere Multibox und versuche es erneut.",
+      "openMultiboxUiFailed": "Multibox-Fenster konnte nicht geöffnet werden",
+      "mainBranchSummary": "Hauptordner auf {{branch}}",
+      "cleanResidualTip": "Übrig gebliebene Kopie bereinigen (mit Bestätigung)",
+      "confirmResidualTitleSingle": "Restkopie bereinigen · {{name}}",
+      "confirmResidualSingle": "{{name}} ist ein nach einer früheren Archivierung verbliebener Ordner (Sicherung vorhanden und wird vor dem Löschen erneut versucht). Bestätige zum endgültigen Entfernen.",
+      "confirmResidualBatchDesc": "Diese {{count}} Ordner blieben nach früheren Archivierungen zurück (Sicherung wird vor dem Löschen versucht). Endgültig löschen und {{size}} freigeben?",
+      "confirmMixedResidualBatchDesc": "Diese {{count}} ungenutzten Kopien entfernen (darunter {{residualCount}} Archivierungsreste; Sicherung wird vor dem Löschen versucht) und {{size}} freigeben?",
+      "archiveMainBranchTip": "Aktuelle Aufgabe archivieren & zu {{branch}} wechseln",
+      "archiveMainAutoDesc": "Die Aufgabe wird aus der Liste entfernt und der Hauptordner wechselt automatisch von {{current}} zurück zu {{branch}}.",
+      "archiveMainOptionalCarryDesc": "Im Hauptordner gibt es {{count}} uncommittete Änderung(en). Standardmäßig bleibt der aktuelle Branch erhalten und nur die Aufgabe wird archiviert.",
+      "archiveMainCarrySwitchCheckbox": "Änderungen behalten und zu {{branch}} wechseln",
+      "archiveMainCarrySwitchDesc": "{{count}} uncommittete Änderung(en) behalten, Hauptordner zu {{branch}} wechseln und diese Aufgabe archivieren.",
+      "archiveMainBlockedSessionsDesc": "Eine andere nicht archivierte Aufgabe nutzt noch den Hauptordner. Der Branch bleibt erhalten und nur diese Aufgabe wird archiviert.",
+      "archiveMainBlockedOccupiedDesc": "{{branch}} ist in einem anderen Worktree ausgecheckt und kann nicht automatisch gewechselt werden. Nur diese Aufgabe wird archiviert.",
+      "archiveMainBlockedDirtyDesc": "Im Hauptordner gibt es {{count}} uncommittete Änderung(en), die mit {{branch}} kollidieren. Der Branch bleibt erhalten und nur diese Aufgabe wird archiviert.",
+      "archiveMainBlockedOtherDesc": "Der Hauptordner kann derzeit nicht automatisch zu {{branch}} wechseln. Nur diese Aufgabe wird archiviert.",
+      "archiveMainConfirmSwitch": "Archivieren & zu {{branch}}",
+      "archiveMainConfirmOnly": "Nur Aufgabe archivieren",
+      "archiveMainSwitchFallback": "Aufgabe archiviert, aber der Hauptordner konnte nicht zu {{branch}} zurückwechseln"
     }
   },
   "effortLevels": {

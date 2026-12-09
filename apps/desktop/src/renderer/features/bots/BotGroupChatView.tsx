@@ -11,17 +11,18 @@ import { BotGroupRouteDetailContext, newerGroupSummary, withBotGroupMembership }
 import { botOpenRoute } from './botNavigation';
 import { MessageViewport, type MessageViewportApi } from '@/components/chat/MessageViewport';
 import { BotGroupUnreadWindow, GROUP_READING_PAGE_SIZE, mergeBotGroupReadingFailures, mergeReadingMessages } from '@cindy/maker-shared/bot-group-unread-window';
-import { canStopBotGroupSpeaker } from '@cindy/maker-shared/botGroupChat';
+import { canPostNewBotGroupTopic, canStopBotGroupSpeaker } from '@cindy/maker-shared/botGroupChat';
 import { chatGroupOwnedCompanionLabels, hasActionableGroupThreads, interleaveBotGroupWork, latestBotGroupMainReadMessage, type BotGroupThreadFilter } from '@cindy/maker-shared/botGroupPresentation';
 import { copyChatSelection } from '@/components/chat/chatSelectionClipboard';
 import { usePluginUiMessageCandidates } from '@/cindy-brain/PluginUiContributions';
 import { useProcessDisclosureScroll } from './useProcessDisclosureScroll';
 import { RemoveChatFromListButton } from './RemoveChatFromListButton';
 import { ChatInviteDialog } from './ChatInviteDialog';
+import { chatErrorKey } from './chatError';
 import { useThreadPanelResize } from './useThreadPanelResize';
 import { cn } from '@/lib/utils';
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type DragEvent } from 'react';
-import { ArrowLeft, CircleAlert, MessagesSquare, RefreshCcw, Settings2 } from 'lucide-react';
+import { ArrowLeft, CircleAlert, MessagesSquare, RefreshCcw, Settings2, Trash2 } from 'lucide-react';
 import { useBotGroupWorkTargets } from './useBotGroupWorkTargets';
 import { useRemoteDevices } from '@/features/device-link/remoteProjectsStore';
 import { useTranslation } from 'react-i18next';
@@ -37,6 +38,7 @@ import { shareSelectionStore, useShareSelectionActive } from '@/components/chat/
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { ChromeIconButton } from '@/components/title-bar/ChromeIconButton';
 import { Button } from '@/components/ui/button';
+import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { Spinner } from '@/components/ui/spinner';
 import { Tip } from '@/components/ui/tooltip';
 import {
@@ -410,7 +412,31 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   const [dragOver, setDragOver] = useState(false);
   const dragCounterRef = useRef(0);
   const composerRef = useRef<BotGroupComposerHandle>(null);
+  const { confirm } = useConfirmDialog();
   const localBots = useBotProfiles();
+  const onDeleteMessage = useCallback(async (messageId: string) => {
+    const owner = getDataOwnerGeneration();
+    const accepted = await confirm({
+      title: t('bots.groupChat.timeline.deleteMessageTitle'),
+      description: t('bots.groupChat.timeline.deleteMessageHint'),
+      confirmText: t('bots.groupChat.timeline.deleteMessage'),
+      cancelText: t('bots.cancel'),
+      confirmVariant: 'destructive',
+    });
+    if (!accepted || !isDataOwnerGenerationCurrent(owner)) return;
+    try {
+      const result = await window.electronAPI.maker.chatServer.manage({
+        groupId,
+        action: { type: 'deleteMessage', messageId },
+      });
+      if (!isDataOwnerGenerationCurrent(owner)) return;
+      if (!result.ok) {
+        toast.error(t(result.errorCode ? chatErrorKey(result.errorCode) : 'bots.groupChat.timeline.deleteMessageFailed'));
+      }
+    } catch {
+      if (isDataOwnerGenerationCurrent(owner)) toast.error(t('bots.groupChat.timeline.deleteMessageFailed'));
+    }
+  }, [confirm, groupId, t]);
   const [memberContextMenu, setMemberContextMenu] = useState<BotGroupMemberContextMenuState | null>(null);
   const closeMemberContextMenu = useCallback(() => setMemberContextMenu(null), []);
   const onMentionMember = useCallback((memberId: string) => {
@@ -2153,7 +2179,13 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   const continueId = continuableRoundEndId(realMessages, group.round);
   const pendingFor = (planId: string | null) =>
     planId && planPending?.planId === planId ? planPending.action : null;
-  const canQuote = !!group.serverBacked && !group.archived && !group.dissolvedAt;
+  const topicMode = !direct && group.chatMode === 'topic';
+  const canPostTopic = !topicMode || canPostNewBotGroupTopic({
+    chatMode: group.chatMode,
+    topicPostPermission: group.topicPostPermission,
+    viewerRole: members.find(member => member.isSelf === true)?.role ?? null,
+  });
+  const canQuote = !!group.serverBacked && !topicMode && !group.archived && !group.dissolvedAt;
   const enterAfter = enterAfterRef.current;
 
   return (
@@ -2297,6 +2329,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
                   failureReadGroupId={group.serverBacked && !direct && focused && mainFailurePaneFocused && !sharing && !waitingForServerRead
                     && isDataOwnerGenerationCurrent(readOwner.current) ? group.id : undefined}
                   pluginUi={pluginUi}
+                  topicMode={topicMode}
                   message={message}
                   firstRow={timelineIndex === 0}
                   continued={timeline[timelineIndex - 1]?.kind !== 'work' && message.id !== firstUnreadId && (rowLayout?.continued ?? false)}
@@ -2347,6 +2380,14 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
                   assistantEnabled={group.assistantEnabled}
                   onMentionMember={!direct && !sharing ? onMentionMember : undefined}
                   onMemberContextMenu={!direct && !sharing ? onMemberContextMenu : undefined}
+                  menuActions={!group.archived && !group.dissolvedAt && !message.pending && !message.deleted && message.canDelete ? [
+                    {
+                      key: 'delete-message',
+                      label: t('bots.groupChat.timeline.deleteMessage'),
+                      icon: <Trash2 size={14} strokeWidth={2} className="shrink-0 text-[var(--error-fg)]" />,
+                      onSelect: () => void onDeleteMessage(message.id),
+                    },
+                  ] : undefined}
                 />
               </div>
             );
@@ -2413,6 +2454,8 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
             ) : <BotGroupComposer ref={composerRef} assistantEnabled={group.assistantEnabled} allowMentionAll={canMentionAllInBotGroup(group)} allowMentionAllBots={group.supportsMentionAudiences === true && group.allowMentionAllBots === true}
             groupId={group.id}
             conversationKind={direct ? 'direct' : undefined}
+            topicMode={topicMode}
+            canPostTopic={canPostTopic}
             draftKey={attachmentScope}
             members={group.members}
             running={running} canStop={group.round.canStop !== false && (!group.serverBacked || allSpeakers.some(speaker => canStopBotGroupSpeaker(group, { ...speaker, botId: speaker.member.botId })))}
@@ -2472,7 +2515,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     </BotGroupChatMain>
     {!useNativeSidebar && group.serverBacked && !direct && threadRootId ? (
       <ChatThreadPanel key={`${group.id}:${threadRootId}`} timelineDay={timelineDay} group={group} rootId={threadRootId} speakers={allSpeakers.filter(speaker => speaker.threadRootId === threadRootId)} onStop={scope => void stopRound(scope)} stopping={stopping} quoteSources={quoteSources}
-        focus={threadFocus} sharedReplies={sharedReplies} onPostPending={beginPendingShare} onRevealShare={revealMainMessage}
+        focus={threadFocus} sharedReplies={sharedReplies} onPostPending={beginPendingShare} onRevealShare={revealMainMessage} onDeleteMessage={onDeleteMessage}
         onOpenBotChat={openMemberDirectChat} canOpenBotChat={canOpenMemberDirectChat}
         onBack={threadOpenedFromList ? backToThreadList : undefined} onClose={closeThread} resize={threadResize} />
     ) : !useNativeSidebar && group.serverBacked && !direct && threadListOpen ? (
