@@ -18,6 +18,8 @@ import { BOT_IM_CHANNELS_VENDOR_KEY, type BotImChannel } from '../../../shared/b
 
 const SOUL = '我是小满，你的老搭档。\n\n说话简短直接，群里少说话。\n';
 
+const ownershipMarker = 'The user is working inside Cindy';
+
 function seed(
   role: string,
   routeKey: string | null,
@@ -35,20 +37,43 @@ function prompt(opts: MakerSessionCreateOpts): string {
 }
 
 describe('IM channel lanes hydrate the full Bot profile', () => {
+  it.each(['pi', 'codex'] as const)('scopes teammate group posting guidance to private chats on %s', async agentKind => {
+    for (const [role, routeKey, privateChat] of [
+      ['canonical', null, true],
+      ['thread', 'thread:t1', true],
+      ['group', 'group:g1:access:owner:1', false],
+      ['group', 'group:g1:access:chat:1', false],
+      ['routine', null, false],
+    ] as const) {
+      seed(role, routeKey);
+      const opts: MakerSessionCreateOpts = { id: 'lane', agentKind, workingDir: '/bots/bot/workspace', model: 'm' };
+      await hydrateBotProfileRuntime(opts, {}, { persistSnapshot: false });
+      const text = prompt(opts);
+      expect(text).toContain('我是小满');
+      expect(text, role).not.toContain('cannot post to a Cindy group');
+      expect(text, role).not.toContain('text the user can paste');
+      for (const parameter of ['as_teammate=true', 'mention_actor_ids', 'group_id', 'reply_group_thread', 'target_message_id']) {
+        expect(text.includes(parameter), role).toBe(privateChat);
+      }
+    }
+  });
+
   it.each([
     ['canonical', null, true],
     ['thread', 'thread:t1', true],
-    ['group', 'group:g1', false],
+    ['group', 'group:g1:access:owner:1', false],
+    ['group', 'group:g1:access:chat:1', false],
     ['routine', null, false],
-  ] as const)('scopes group forwarding guidance for %s', async (role, routeKey, privateChat) => {
+  ] as const)('scopes the missing-helper fallback to private chats (%s, %s)', async (role, routeKey, privateChat) => {
     seed(role, routeKey);
-    const opts = { id: 'lane', agentKind: 'codex', workingDir: '/bots/bot/workspace', model: 'm' } as MakerSessionCreateOpts;
-    await hydrateBotProfileRuntime(opts, {}, { persistSnapshot: false });
+    const opts: MakerSessionCreateOpts = {
+      id: 'lane', agentKind: 'codex', workingDir: '/workspace', model: 'm', remoteHostId: 'ssh',
+    };
+    await hydrateBotProfileRuntime(opts, { listToolsets: async () => [] }, { persistSnapshot: false });
     const text = prompt(opts);
-    expect(text).toContain('我是小满');
-    expect(text.includes('cannot post to a Cindy group or @mention')).toBe(privateChat);
+    expect(text).not.toContain('as_teammate=true');
     expect(text.includes('nothing was sent')).toBe(privateChat);
-    expect(text.includes('paste in the target group')).toBe(privateChat);
+    expect(text.includes('text the user can paste in the target group')).toBe(privateChat);
   });
 
   it.each([
@@ -387,6 +412,7 @@ describe('IM channel lanes hydrate the full Bot profile', () => {
     expect(main.botProfileContextPrompt).toContain('/bots/bot/workspace');
     expect(main.botProfileContextPrompt).not.toContain('# 你会做什么');
     expect(main.botProfileContextPrompt).not.toContain('teammate-guide');
+    expect(main.botProfileContextPrompt).not.toContain(ownershipMarker);
 
     seed('canonical', null, { ...narrow, projectMode: true });
     const elsewhere = { id: 'plan', agentKind: 'pi', workingDir: '/code/app', model: 'm' } as MakerSessionCreateOpts;
@@ -405,6 +431,7 @@ describe('IM channel lanes hydrate the full Bot profile', () => {
       const lane = { id: 'lane', agentKind: 'pi', workingDir: path.resolve('/bots/bot/workspace'), model: 'm' } as MakerSessionCreateOpts;
       const laneSnapshot = await hydrateBotProfileRuntime(lane, deps, { persistSnapshot: false });
       expect(lane.botRuntimeProfile?.projectContext, routeKey).toBe(true);
+      expect(lane.botProfileContextPrompt, routeKey).not.toContain(ownershipMarker);
       expect(laneSnapshot?.disabledToolsets, routeKey).toEqual([]);
       expect(lane.botRuntimeProfile?.toolsetPolicy.configured, routeKey).toEqual(['browser', 'docs']);
       expect(lane.makerMemoryEnabled, routeKey).toBe(true);
@@ -418,11 +445,13 @@ describe('IM channel lanes hydrate the full Bot profile', () => {
     await hydrateBotProfileRuntime(chatOnly, deps, { persistSnapshot: false });
     expect(chatOnly.botRuntimeProfile?.toolsetPolicy.configured).toEqual([]);
     expect(chatOnly.botRuntimeProfile?.projectContext).toBeUndefined();
+    expect(chatOnly.botProfileContextPrompt?.split(ownershipMarker)).toHaveLength(2);
 
     seed('canonical', null, narrow);
     const classic = { id: 'main', agentKind: 'pi', workingDir: '/bots/bot/workspace', model: 'm' } as MakerSessionCreateOpts;
     await hydrateBotProfileRuntime(classic, deps, { persistSnapshot: false });
     expect(classic.botRuntimeProfile?.projectContext).toBeUndefined();
+    expect(classic.botProfileContextPrompt?.split(ownershipMarker)).toHaveLength(2);
     expect(classic.makerMemoryScopeKey).toBe('bot:bot');
     expect(classic.extraDirs).toBeUndefined();
   });

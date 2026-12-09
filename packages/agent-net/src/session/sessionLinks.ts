@@ -168,6 +168,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
   }
   ownsOutbound(deviceId: string): boolean { return this.peers.get(deviceId)?.outbound !== undefined && this.peers.get(deviceId)!.outbound !== 'idle'; }
   ownsInbound(deviceId: string): boolean { const peer = this.peers.get(deviceId); return !!peer && (peer.inbound || peer.offers.size > 0); }
+  hasInboundReplaceGrace(deviceId: string): boolean { return this.peers.get(deviceId)?.pendingReplaceOffline?.hadInbound === true; }
   ownsLinkOpen(deviceId: string, requestId: string): boolean { return this.peers.get(deviceId)?.offers.has(requestId) === true; }
   ownsRequest(deviceId: string, requestId: string): boolean { return this.peers.get(deviceId)?.requests.has(requestId) === true; }
   knows(deviceId: string): boolean { return this.ownsOutbound(deviceId) || this.ownsInbound(deviceId) || this.peers.get(deviceId)?.outboundLost === true; }
@@ -468,6 +469,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
       wireTimeoutMs: number | undefined,
       checkBeforeSend: () => void,
       checkBeforeRetry: () => void,
+      checkBeforeResend: () => void,
       setUnderlyingControls?: (controls: ListingUnderlyingControls) => void,
     ): Promise<InvokeResultPayload> => {
       if (this.remoteControlDisabled.has(dst)) throw new DeviceLinkError('REMOTE_DISABLED', 'remote control is disabled by the target');
@@ -505,6 +507,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
           dst,
           outboundPayload,
           timeout,
+          checkBeforeResend,
           priority === 'background' || backgroundLane,
           retired && retired.length > 0 ? () => this.retiredReadInvokes.acknowledge(dst, retired) : undefined,
           setUnderlyingControls,
@@ -549,7 +552,8 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
           exec,
           { channel: payload.channel, request: `session-${Math.round(queuedAt)}`, source: options?.diagnosticSource ?? 'client' },
         ),
-        (ctx) => executeWire(ctx.payload, ctx.timeoutMs, () => {}, ctx.recheckBeforeRetry, ctx.setUnderlyingControls),
+        (ctx) => executeWire(ctx.payload, ctx.timeoutMs, () => {}, ctx.recheckBeforeRetry,
+          () => ctx.recheckBeforeRetry({ preSendOnly: true }), ctx.setUnderlyingControls),
       );
       if (coalesced) return coalesced;
     }
@@ -557,7 +561,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
       options?.preSend?.();
       options?.beforeDispatch?.();
     };
-    const send = () => executeWire(payload, timeoutMs, directGuards, directGuards);
+    const send = () => executeWire(payload, timeoutMs, directGuards, directGuards, () => options?.preSend?.());
     return (bypassInvokeScheduling(payload) ? send() : this.scheduler.run(dst, priority, slotBudgetMs, send,
       { channel: payload.channel, request: `session-${Math.round(queuedAt)}`, source: options?.diagnosticSource ?? 'client' }));
   }
@@ -843,6 +847,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     dst: string,
     payload: InvokePayload,
     timeoutMs: number | undefined,
+    checkBeforeResend: () => void,
     background?: boolean,
     onDispatched?: () => void,
     setUnderlyingControls?: (controls: ListingUnderlyingControls) => void,
@@ -873,9 +878,10 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
       for (let attempt = 0; ; attempt++) {
         attempts = attempt + 1;
         const generation = peer.generation;
-        if (attempt === 0) onDispatched?.();
         const activeSession: SessionHandle = session;
         const resumeOnlyReplay = attempt > 0 && continuable;
+        if (attempt === 0) onDispatched?.();
+        else checkBeforeResend();
         const pending = activeSession.request(channel, args ?? [], { id, timeoutMs: Math.max(1, Math.round(deadline - performance.now())), background,
           unordered: idempotentRead,
           ...(lane ? { lane } : {}), ...(resumeOnlyReplay ? { extra: { ...extra, agentNetResumeOnly: true } }
@@ -906,7 +912,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
             break;
           }
           session = next;
-          this.options.log.info(`agent-net session request sent again on the re-opened link peer=${shortDeviceRef(dst)} attempt=${attempt + 2}`);
+          this.options.log.info(`agent-net session re-opened for a pending request peer=${shortDeviceRef(dst)}`);
           continue;
         }
         if (outcome.error.code === 'SESSION_REPLACED' && idempotentRead && attempt === 0) {
@@ -931,7 +937,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
           if (!next || cancelledByCaller || this.stopped || peer.outboundClosed || performance.now() >= deadline) break;
           id = newSessionRequestId();
           session = next;
-          this.options.log.debug(`agent-net session idempotent read retried after session replacement peer=${shortDeviceRef(dst)} channel=${diagnosticChannel(channel)}`);
+          this.options.log.debug(`agent-net session replaced during an idempotent read peer=${shortDeviceRef(dst)} channel=${diagnosticChannel(channel)}`);
           continue;
         }
         break;

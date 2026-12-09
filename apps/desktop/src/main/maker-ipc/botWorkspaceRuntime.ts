@@ -132,8 +132,8 @@ export async function prepareBotWorkspaceRuntime(
   }
 }
 
-export async function readTeammateProjectMode(botId: string): Promise<boolean> {
-  const [row] = await getDbClient().drizzle
+export async function readTeammateProjectMode(botId: string, client = getDbClient()): Promise<boolean> {
+  const [row] = await client.drizzle
     .select({ config: botProfileVersions.capabilitiesJson })
     .from(botProfiles)
     .innerJoin(botProfileVersions, and(

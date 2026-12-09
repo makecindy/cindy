@@ -71,6 +71,11 @@ export const OWNERSHIP_RULES = [
     module: /^(rsb-browser-bridge)\b/,
   },
   {
+    owner: 'W',
+    reason: '窗口持有的新任务偏好，Host 经平台连接按需读取，无连接时用内置默认值',
+    channel: /^desktop:cc-prefs-changed$/,
+  },
+  {
     owner: 'B',
     reason: '本机输入设备与语音',
     channel: /^(voice-input|voice-conversation|xbox-gamepad|worklouder-codex|codex-micro-guard|app-shortcuts:set-recording)/,
@@ -112,6 +117,11 @@ export const OWNERSHIP_RULES = [
     owner: 'C', sub: 'backend',
     reason: '终端 PTY：换窗口时不能断，网页和手机也要用（优先级低，放后面批次）',
     channel: /^terminal:/,
+  },
+  {
+    owner: 'B',
+    reason: '文件浏览的远端文件缓存与目录监视：缓存只由桌面写，监视绑定发起窗口，设备分支随 Desktop；客户端模式下照常注册，SSH 请求不受理',
+    channel: /^maker:file-browser:(fetch-remote|cache-put|read-cached|start-watch|stop-watch)$/,
   },
   {
     owner: 'C', sub: 'backend',
@@ -895,7 +905,7 @@ export function embeddedOnlyRegistrars(sf, clientRegistrars = clientModeRegistra
   return onlyEmbedded;
 }
 
-function readContract(program, checker, constValues) {
+export function readContract(program, checker, constValues) {
   const contractFile = program.getSourceFiles().find((sf) => rel(sf.fileName) === 'packages/maker-shared/src/hostChannelContract.ts');
   const delegationFile = program.getSourceFile(path.join(mainRoot, 'host-delegation.ts'));
   const bootstrapFile = program.getSourceFile(path.join(mainRoot, 'bootstrap-electron.ts'));
@@ -909,7 +919,83 @@ function readContract(program, checker, constValues) {
     ...registryFiles.map((sf) => collectContractChannels(sf, 'channel', constValues)),
   ];
   requireResolvedContract(parts.flatMap((part) => part.unresolved));
-  return new Set(parts.flatMap((part) => part.values));
+  const contract = new Set(parts.flatMap((part) => part.values));
+  const mirrorsFile = program.getSourceFile(path.join(mainRoot, HOST_GHOST_MIRRORS_FILE));
+  if (!mirrorsFile) throw new Error('host ghost mirror requirements not found');
+  const mirrors = hostGhostMirrorChannels(mirrorsFile, checker, contract);
+  requireResolvedContract(mirrors.unresolved);
+  for (const value of mirrors.values) contract.add(value);
+  return contract;
+}
+
+export const HOST_GHOST_MIRRORS_FILE = 'host-ghost-mirrors.ts';
+
+export function hostGhostMirrorChannels(sf, checker, contract) {
+  const unresolved = [];
+  const where = (node) => ({
+    file: rel(sf.fileName),
+    line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1,
+    expression: node.getText(sf).slice(0, 80),
+  });
+  const unwrap = (expr) => {
+    let current = expr;
+    while (current && (ts.isParenthesizedExpression(current) || ts.isAsExpression(current) || ts.isSatisfiesExpression?.(current))) {
+      current = current.expression;
+    }
+    return current;
+  };
+  const strings = (input, depth = 0) => {
+    const expr = unwrap(input);
+    if (!expr || depth > 4) return null;
+    if (ts.isStringLiteralLike(expr)) return [expr.text];
+    if (ts.isArrayLiteralExpression(expr)) {
+      const values = [];
+      for (const element of expr.elements) {
+        const spread = ts.isSpreadElement(element);
+        const resolved = strings(spread ? element.expression : element, depth + 1);
+        if (!resolved || (!spread && resolved.length !== 1)) return null;
+        values.push(...resolved);
+      }
+      return values;
+    }
+    if (ts.isIdentifier(expr)) {
+      const decl = checker.getSymbolAtLocation(expr)?.valueDeclaration;
+      return decl && ts.isVariableDeclaration(decl) && decl.initializer ? strings(decl.initializer, depth + 1) : null;
+    }
+    return null;
+  };
+  let table;
+  const visit = (node) => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === 'HOST_GHOST_MIRROR_REQUIREMENTS') {
+      table = unwrap(node.initializer);
+      return;
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  if (!table || !ts.isObjectLiteralExpression(table)) {
+    throw new Error(`${rel(sf.fileName)}: HOST_GHOST_MIRROR_REQUIREMENTS must be an object literal`);
+  }
+  const routedToHost = (channel) => ['invoke', 'event', 'sync'].some((kind) => contract.has(`${kind}:${channel}`));
+  const values = [];
+  for (const property of table.properties) {
+    const body = ts.isPropertyAssignment(property) ? unwrap(property.initializer) : null;
+    const name = ts.isPropertyAssignment(property) && ts.isStringLiteralLike(property.name) ? property.name.text : null;
+    if (!name || !body || !ts.isObjectLiteralExpression(body)) {
+      unresolved.push(where(property));
+      continue;
+    }
+    const required = ['hostReads', 'hostWriters'].map((key) => {
+      const field = body.properties.find((candidate) => ts.isPropertyAssignment(candidate)
+        && ts.isIdentifier(candidate.name) && candidate.name.text === key);
+      const list = field ? strings(field.initializer) : null;
+      if (!list) unresolved.push(where(field ?? body));
+      return list;
+    });
+    if (required.some((list) => !list)) continue;
+    if (required.flat().every(routedToHost)) values.push(`sync:${name}`);
+  }
+  return { values, unresolved };
 }
 
 const MAIN_PREFIX = 'apps/desktop/src/main/';
@@ -1202,7 +1288,7 @@ export function renderMarkdown(summary) {
   push('- C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做的（终端优先级低）。C-两段式：窗口保留处理者做界面动作，数据那一半调 Host，'
     + '每个需要一个 Host 接口，计入但低频、排在后面。C-窗口本地：路径来自用户在本窗口的选择，客户端模式下照常注册，不计入。'
     + 'C-专项设计：安全边界，先读 docs/product-rules/input-handoff.md，方案出来前不动。', '');
-  push('合同一侧（`hostChannelContract.ts`、`host-delegation.ts`、客户端模式预取、Host 通用路由的登记表 `hostIpcEntries/`）的通道名全部静态解析：解析不出任何一个时脚本直接失败，不会生成本清单。', '');
+  push('合同一侧（`hostChannelContract.ts`、`host-delegation.ts`、客户端模式预取、Host 通用路由的登记表 `hostIpcEntries/`）的通道名全部静态解析：解析不出任何一个时脚本直接失败，不会生成本清单。插件同步镜像按 `host-ghost-mirrors.ts` 的 `HOST_GHOST_MIRROR_REQUIREMENTS` 计入合同：只有它要求的读写通道都已在上述合同里，才算客户端模式由 Host 回答。', '');
 
   push('## 归属规则', '');
   push('按顺序匹配，先中先得；通道名或注册模块（`apps/desktop/src/main` 下的路径）命中即算。');

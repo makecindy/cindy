@@ -330,6 +330,7 @@ export interface DeviceLinkClientOptions {
   reliablePeerTransport?: () => boolean;
   peerResetReadRetry?: boolean;
   backoffOfflineLinkOpen?: boolean;
+  shouldCloseRevokedLinkAccept?(accepted: LinkAcceptPayload | undefined): boolean;
   transferCodec?: DeviceLinkTransferCodec;
   invokeMetrics?: {
     enabled(): boolean;
@@ -988,16 +989,19 @@ export class DeviceLinkClient {
     if (!options?.keepPrimary) this.restartConnection(reason);
   }
 
-  suspendConnectionsForSystemSleep(reason?: string): void {
-    this.suspendForSystemSleep(reason);
+  suspendConnectionsForSystemSleep(reason?: string, onHoldExpired?: () => void): void {
+    this.suspendForSystemSleep(reason, onHoldExpired);
   }
 
-  suspendForSystemSleep(reason = 'system-suspend'): void {
+  suspendForSystemSleep(reason = 'system-suspend', onHoldExpired?: () => void): void {
     if (this.stopped) return;
     this.clearSystemSuspendHold();
     this.systemSuspendHoldTimer = setTimeout(() => {
       this.systemSuspendHoldTimer = null;
       if (this.stopped) return;
+      try {
+        onHoldExpired?.();
+      } catch {}
       this.log.info('system suspend hold expired without resume; reconnecting');
       this.connectNow('system-suspend-expired');
     }, SYSTEM_SUSPEND_RECONNECT_HOLD_MS);
@@ -1209,6 +1213,7 @@ export class DeviceLinkClient {
   canSendPush(dst: string, hasStagedPush?: () => boolean): boolean {
     if (this.status !== 'online' && !this.hasOfflineDirectPath(dst)) return false;
     const peer = this.peerTransport.get(dst);
+    if (peer?.explicitlyClosed && !this.isPeerSendReady(peer)) return false;
     if (hasStagedPush && peer?.reliable && peer.linkAcceptedInbound && !this.isPeerSendReady(peer)
       && (peer.stalledRecovery?.resets ?? 0) < STALLED_PEER_RESET_LIMIT && hasStagedPush()) {
       const recovery = peer.stalledRecovery ??= { resets: 0 };
@@ -1734,6 +1739,10 @@ export class DeviceLinkClient {
       }
     }
     this.detachDirectPath(dst, 'link-closed');
+    this.notifyLinkClosed(dst, reason);
+  }
+
+  private notifyLinkClosed(dst: string, reason: LinkCloseReason, sendGuard?: OutboundSendGuard): void {
     if (this.status !== 'online') return;
     try {
       this.sendBestEffortRoutedEnvelope({
@@ -1741,7 +1750,7 @@ export class DeviceLinkClient {
         kind: 'link-close',
         dst,
         payload: { reason } satisfies LinkClosePayload,
-      });
+      }, undefined, sendGuard);
     } catch (err) {
       this.log.debug(`link-close notification failed for ${shortDeviceRef(dst)}`, err);
     }
@@ -2081,6 +2090,7 @@ export class DeviceLinkClient {
       );
       if (peerSupportsReliable) this.issueProviderShareDirectLease(dst);
     } else {
+      peer.explicitlyClosed = false;
       this.setPeerPushDeflate(dst, peer, []);
     }
     peer.linkAcceptedInbound = true;
@@ -2141,8 +2151,10 @@ export class DeviceLinkClient {
     return this.peerTransport.get(dst)?.pending.size ?? 0;
   }
 
-  hasReliableSendProgress(_dst: string): boolean {
-    return true;
+  hasReliableSendProgress(dst: string): boolean {
+    if (this.status !== 'online' && !this.hasOfflineDirectPath(dst)) return true;
+    const peer = this.peerTransport.get(dst);
+    return !!peer && (peer.reliable || peer.explicitlyClosed);
   }
 
   onPeerSendProgress(cb: (peer: string) => void): () => void {
@@ -3484,6 +3496,11 @@ export class DeviceLinkClient {
         if (p && p.expectKind === env.kind) {
           if (env.kind === 'link-accept' && env.src) {
             const accepted = env.payload as LinkAcceptPayload | undefined;
+            try { p.preSend?.(); } catch (error) {
+              this.rejectPendingPreSend(env.src, env.id!, p, error);
+              if (this.opts.shouldCloseRevokedLinkAccept?.(accepted)) this.notifyAbandonedLinkAccept(env.src);
+              return true;
+            }
             this.setPeerCapabilities(
               env.src,
               accepted?.capabilities,
@@ -5101,6 +5118,25 @@ export class DeviceLinkClient {
     );
     this.rejectedSignatureLogAt = now;
     this.rejectedSignatureCount = 0;
+  }
+
+  private notifyAbandonedLinkAccept(dst: string): void {
+    const isUnclaimed = () => !this.isPeerLinkHeld(dst);
+    if (isUnclaimed()) this.notifyLinkClosed(dst, 'user', { isAuthorized: isUnclaimed });
+  }
+
+  private isPeerLinkHeld(dst: string): boolean {
+    if (this.pendingInboundLinkOffers.has(dst) || this.hasPendingRequestsTo(dst)) return true;
+    for (const pending of this.pending.values()) {
+      if (pending.dst === dst && pending.expectKind === 'link-accept') return true;
+    }
+    const peer = this.peerTransport.get(dst);
+    if (!peer || peer.explicitlyClosed || peer.linkGeneration === 0) return false;
+    if (peer.reliable) {
+      return peer.sendPhase !== 'down' || peer.receiveReady || peer.linkAcceptedInbound
+        || peer.pendingLinkConfirmation !== null || peer.pending.size > 0;
+    }
+    return this.peerOfflineNotifiedGeneration.get(dst)?.linkGeneration !== peer.linkGeneration;
   }
 
   private rejectPendingPreSend(dst: string, id: string, pending: PendingRequest, error: unknown): void {

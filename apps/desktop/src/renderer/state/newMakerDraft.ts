@@ -10,6 +10,7 @@ import {
 } from '../../shared/modelGroups';
 import { isPluginEngineEffort, isPluginEnginePermissionModeId, pluginEngineKeyFromProviderId } from '../../shared/pluginEngines';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare';
+import { sanitizeAgentDeviceId } from '../../shared/agentDeviceId';
 import { isSharedPermissionMode, resolvePermissionModeForOptions } from '@cindy/maker-shared/permission-mode';
 import type { PluginEngineSelection } from '@/lib/pluginEngineSelection';
 import { useSyncExternalStore } from 'react';
@@ -1640,6 +1641,46 @@ export function applyRemoteDraftModelGroupPreference(
   currentDraft = next;
   scheduleWrite({ preserveStoredDefaultTuplePreference: false });
   emit();
+  return true;
+}
+
+export interface AgentDeviceModelChoice {
+  agentDeviceId: string;
+  agentDeviceName?: string | null;
+  agent: 'claude-code' | 'codex' | 'pi';
+  providerId: string;
+  model: string;
+  effort: Effort;
+  fastMode: boolean | 'ultrafast';
+}
+
+export function applyAgentDeviceModelChoice(choice: AgentDeviceModelChoice): boolean {
+  const agentDeviceId = sanitizeAgentDeviceId(choice.agentDeviceId);
+  const providerId = choice.providerId.trim();
+  const model = choice.model.trim();
+  if (!agentDeviceId || !providerId || !model) return false;
+  const vendor: MakerVendor = choice.agent === 'claude-code' ? 'cc' : choice.agent;
+  rebaseStoredDefaultTuplePreference();
+  const knownName = currentDraft.remoteModelChoice?.deviceId === agentDeviceId
+    ? currentDraft.remoteModelChoice.deviceName
+    : undefined;
+  const agentDeviceName = (typeof choice.agentDeviceName === 'string' && choice.agentDeviceName.trim()) || knownName;
+  const isLocalTaskDraft = !currentDraft.deviceLinkDeviceId && !currentDraft.remoteHostId;
+  patchDraft({ pluginModel: null, modelGroup: null, pluginEngine: null });
+  patchDraft({
+    ...(isLocalTaskDraft ? { agentDeviceId, agentDeviceName: agentDeviceName ?? null } : {}),
+    remoteModelChoice: {
+      deviceId: agentDeviceId,
+      ...(agentDeviceName ? { deviceName: agentDeviceName } : {}),
+      vendor,
+      model,
+      providerId,
+      effort: choice.effort,
+      fastMode: choice.fastMode,
+      sourcePinned: true,
+    },
+  });
+  switchVendor(vendor, { userSelected: true });
   return true;
 }
 

@@ -228,6 +228,7 @@ import {
   persistToolProcessMedia,
   onToolUseEvent,
   onAgentTaskUpdateEvent,
+  persistAcpPlanTerminal,
   persistCodexPlanOnDone,
   persistCodexPlanOnTerminalError,
   onToolResultEvent,
@@ -948,6 +949,41 @@ describe('browser proxy credential persistence', () => {
 });
 
 describe('update_plan tool_use persistence', () => {
+  it.each([
+    ['done', { stopReason: 'end_turn' }, 'sealed'],
+    ['done', { stopReason: 'cancelled' }, 'interrupted'],
+    ['done', { stopReason: 'max_tokens', status: 'completed' }, 'interrupted'],
+    ['error', { isTerminal: true }, 'interrupted'],
+  ] as const)('settles the latest ACP snapshot for %s %j', async (type, data, state) => {
+    noteSessionAgentKind(SESSION, 'acp');
+    const tool = { toolName: 'update_plan', toolUseId: 'plan:owned', runtimeActivity: 'snapshot' };
+    const plan = [{ step: 'Run tests', status: 'in_progress' }];
+    const first = onToolUseEvent(SESSION, { ...tool, input: { plan: [] } }, null, 'turn', undefined, undefined, true);
+    resetTurnPersistState(SESSION);
+    const second = onToolUseEvent(SESSION, { ...tool, input: { plan } }, null, 'turn', undefined, undefined, true);
+    expect(first).toBe(second);
+    const event = { type, data: { ...data, acpPlanTurnId: 'owned' } };
+    expect(persistAcpPlanTerminal(SESSION, { type, data })).toBe(false);
+    expect(persistAcpPlanTerminal(SESSION, event)).toBe(true);
+    expect(persistAcpPlanTerminal(SESSION, event)).toBe(false);
+    resetTurnPersistState(SESSION);
+    const late = { ...tool, input: { plan: [] } };
+    expect(onToolUseEvent(SESSION, late, null, 'turn', undefined, undefined, true)).toBeUndefined();
+    await flushWrites();
+    expect(createMessage).toHaveBeenCalledTimes(1);
+    expect(writeCodexPlanUpdate).toHaveBeenLastCalledWith(SESSION, { turnId: 'owned', plan });
+    expect(writeCodexPlanTerminal).toHaveBeenCalledWith(SESSION, { turnId: 'owned', plan: null, state });
+    expect(updateMessageContent).toHaveBeenLastCalledWith(SESSION, first, expect.objectContaining({
+      input: { plan }, ...(state === 'sealed' ? { terminalPlanSnapshot: true } : { turnCompleted: false }),
+    }));
+    const next = { ...late, toolUseId: 'plan:next' };
+    expect(onToolUseEvent(SESSION, next, null, 'turn', undefined, undefined, true)).toBeTruthy();
+    expect(onToolUseEvent(SESSION, late, null, 'turn', undefined, undefined, true)).toBeUndefined();
+    await flushWrites();
+    expect(createMessage).toHaveBeenCalledTimes(2);
+    expect(writeCodexPlanUpdate).toHaveBeenLastCalledWith(SESSION, { turnId: 'next', plan: [] });
+  });
+
   it('persists native Codex plan state without relying on the session agent cache', async () => {
     noteSessionAgentKind(SESSION, 'codex');
     onToolUseEvent(
@@ -1605,6 +1641,20 @@ describe('agent task terminal persistence', () => {
       );
     },
   );
+
+  it('persists observed Pi thinking changes once on the parent tool row', async () => {
+    const persistId = onToolUseEvent(SESSION, { toolUseId: 'pi-1', toolName: 'subagent', input: {} }, null);
+    const progress = { provider: 'pi', taskId: 'pi-1', status: 'running', observedThinking: 'low' };
+    expect(onAgentTaskUpdateEvent(SESSION, progress)).toBe(true);
+    expect(onAgentTaskUpdateEvent(SESSION, progress)).toBe(false);
+    await flushWrites();
+    expect(patchMessageAgentMetaWithResult).toHaveBeenCalledExactlyOnceWith(
+      SESSION, persistId, { observedThinking: 'low' },
+    );
+    onAgentTaskUpdateEvent(SESSION, { ...progress, observedThinking: null });
+    await flushWrites();
+    expect(patchMessageAgentMetaWithResult).toHaveBeenLastCalledWith(SESSION, persistId, { observedThinking: null });
+  });
 
   it('does not persist running progress updates', async () => {
     onToolUseEvent(

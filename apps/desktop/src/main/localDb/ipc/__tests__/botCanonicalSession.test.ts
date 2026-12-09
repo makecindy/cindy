@@ -2163,6 +2163,26 @@ describe('Bot canonical Session lifecycle', () => {
     expect(readProvenance(untrusted.id)).toBeUndefined();
   });
 
+  it('changes the cloud sync switch only through its own trusted write', async () => {
+    const created = await createBotProfile({ name: 'Kept local', avatar: '🤖', capabilities: { cloudSync: false } });
+    const read = () => {
+      const row = h.sqlite!.prepare(`SELECT v.capabilities_json AS json FROM bot_profiles p
+        JOIN bot_profile_versions v ON v.bot_id = p.id AND v.version = p.current_version WHERE p.id = ?`)
+        .get(created.id) as { json: string };
+      const config = JSON.parse(row.json) as Record<string, unknown>;
+      return { cloudSync: config.cloudSync, cloudSyncSince: config.cloudSyncSince };
+    };
+    expect(read()).toEqual({ cloudSync: undefined, cloudSyncSince: undefined });
+    await updateStoredBotProfile({ id: created.id }, undefined, undefined, { cloudSync: { enabled: false, at: 10 } });
+    expect(read()).toEqual({ cloudSync: false, cloudSyncSince: undefined });
+    await updateStoredBotProfile({ id: created.id, name: 'Still local', capabilities: { cloudSync: true, cloudSyncSince: 1, memory: true } });
+    expect(read()).toEqual({ cloudSync: false, cloudSyncSince: undefined });
+    await updateStoredBotProfile({ id: created.id }, undefined, undefined, { cloudSync: { enabled: true, at: 20 } });
+    expect(read()).toEqual({ cloudSync: undefined, cloudSyncSince: 20 });
+    await updateStoredBotProfile({ id: created.id, capabilities: { cloudSync: false } });
+    expect(read()).toEqual({ cloudSync: undefined, cloudSyncSince: 20 });
+  });
+
   it('creates a real gallery portrait when the shared tool entry receives only a name', async () => {
     const { createBotProfile } = await import('../bots');
     const created = await createBotProfile({ name: 'Name only' });
@@ -2775,6 +2795,91 @@ describe('Bot canonical Session lifecycle', () => {
     });
     if (!roLane.ok) throw new Error(roLane.message);
     expect(read(roLane.sessionId)).toMatchObject({ permission_mode: 'ask', status: 'active' });
+  });
+
+  it('picks a read-only guest lane model group route on this computer and moves a lane stranded elsewhere back', async () => {
+    h.sqlite!.exec("CREATE TABLE bot_group_members(group_id TEXT, bot_id TEXT); INSERT INTO bot_group_members VALUES ('room','bot-1')");
+    h.sqlite!.prepare("UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = 'bot-1'").run(JSON.stringify({
+      harness: 'codex', model: 'gpt', providerId: 'openai',
+      modelChain: [{ harness: 'codex', model: 'gpt', providerId: 'openai', effort: '', fastMode: false, modelGroup: 'src:openai', agentDeviceId: 'other-mac' }],
+    }));
+    const remote: BotModelRoute = { harness: 'codex', model: 'gpt', providerId: 'openai', effort: '', fastMode: false, agentDeviceId: 'other-mac' };
+    const local: BotModelRoute = { harness: 'codex', model: 'gpt', providerId: 'openai', effort: '', fastMode: false };
+    const preview = vi.fn(async (_groupId: string, pick?: { localOnly?: boolean }): Promise<BotModelRoute | null> => (pick?.localOnly ? local : remote));
+    const device = (id: string) => (h.sqlite!.prepare('SELECT agent_device_id FROM sessions WHERE id = ?').get(id) as { agent_device_id: string | null }).agent_device_id;
+    const roAccess = { mode: 'tools' as const, revision: 2, guestPolicy: 'ro' as const };
+    modelSettings.setBotModelGroupPreview(preview);
+    try {
+      const owner = await ensureBotGroupLaneSession({ botId: 'bot-1', groupId: 'room', title: 'Group', chatAccess: { mode: 'owner', revision: 1 } });
+      if (!owner.ok) throw new Error(owner.message);
+      expect(device(owner.sessionId)).toBe('other-mac');
+
+      const guest = await ensureBotGroupLaneSession({ botId: 'bot-1', groupId: 'room', title: 'Group RO', chatAccess: roAccess, projectDir: '/development' });
+      if (!guest.ok) throw new Error(guest.message);
+      expect(device(guest.sessionId)).toBeNull();
+      expect(preview).toHaveBeenLastCalledWith('src:openai', { localOnly: true });
+
+      h.sqlite!.prepare("UPDATE sessions SET agent_device_id = 'other-mac' WHERE id = ?").run(guest.sessionId);
+      preview.mockResolvedValueOnce(null);
+      await expect(ensureBotGroupLaneSession({ botId: 'bot-1', groupId: 'room', title: 'Group RO', chatAccess: roAccess, projectDir: '/development' }))
+        .resolves.toMatchObject({ ok: false, errorCode: 'READ_ONLY_ENGINE_UNSUPPORTED' });
+      expect(h.sqlite!.prepare('SELECT status, agent_device_id FROM sessions WHERE id = ?').get(guest.sessionId))
+        .toMatchObject({ status: 'active', agent_device_id: 'other-mac' });
+
+      const moved = await ensureBotGroupLaneSession({ botId: 'bot-1', groupId: 'room', title: 'Group RO', chatAccess: roAccess, projectDir: '/development' });
+      if (!moved.ok) throw new Error(moved.message);
+      expect(moved.sessionId).not.toBe(guest.sessionId);
+      expect(device(moved.sessionId)).toBeNull();
+
+      const settled = await ensureBotGroupLaneSession({ botId: 'bot-1', groupId: 'room', title: 'Group RO', chatAccess: roAccess, projectDir: '/development' });
+      expect(settled).toMatchObject({ ok: true, sessionId: moved.sessionId, created: false });
+    } finally {
+      modelSettings.setBotModelGroupPreview(null);
+    }
+  });
+
+  it('refuses a read-only guest lane on an engine that cannot open the project read-only, before creating a session', async () => {
+    h.sqlite!.exec("CREATE TABLE bot_group_members(group_id TEXT, bot_id TEXT); INSERT INTO bot_group_members VALUES ('room','bot-1')");
+    h.sqlite!.prepare("UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = 'bot-1'")
+      .run(JSON.stringify({ harness: 'codex', model: 'gpt-5-primary' }));
+    const sessionCount = () => (h.sqlite!.prepare('SELECT COUNT(*) AS n FROM sessions').get() as { n: number }).n;
+    const roAccess = { mode: 'tools' as const, revision: 2, guestPolicy: 'ro' as const };
+    const acpRoute = { agentKind: 'acp' as const, model: 'default', providerId: 'acp-plugin:gemini:gemini' };
+    const before = sessionCount();
+
+    await expect(ensureBotGroupLaneSession({
+      botId: 'bot-1', groupId: 'room', title: 'Group RO', chatAccess: roAccess, projectDir: '/development', modelRoute: acpRoute,
+    })).resolves.toMatchObject({ ok: false, errorCode: 'READ_ONLY_ENGINE_UNSUPPORTED' });
+    await expect(ensureBotGroupLaneSession({
+      botId: 'bot-1', groupId: 'room', title: 'Group RO', chatAccess: roAccess, projectDir: '/development',
+      modelRoute: { agentKind: 'codex', model: 'gpt-5-primary', providerId: null, agentDeviceId: 'device-2' },
+    })).resolves.toMatchObject({ ok: false, errorCode: 'READ_ONLY_ENGINE_UNSUPPORTED' });
+    expect(sessionCount()).toBe(before);
+
+    const ownerLane = await ensureBotGroupLaneSession({
+      botId: 'bot-1', groupId: 'room', title: 'Group', chatAccess: { mode: 'owner', revision: 1 }, modelRoute: acpRoute,
+    });
+    expect(ownerLane.ok).toBe(true);
+  });
+
+  it.each([['acp', null], ['codex', 'device-2']])('reuses a read-only guest lane with stale %s route fields after the default returns to a local engine', async (agentKind, agentDeviceId) => {
+    h.sqlite!.exec("CREATE TABLE bot_group_members(group_id TEXT, bot_id TEXT); INSERT INTO bot_group_members VALUES ('room','bot-1')");
+    h.sqlite!.prepare("UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = 'bot-1'")
+      .run(JSON.stringify({ harness: 'codex', model: 'gpt-5-primary' }));
+    const input = {
+      botId: 'bot-1', groupId: 'room', title: 'Group RO', projectDir: '/development',
+      chatAccess: { mode: 'tools' as const, revision: 2, guestPolicy: 'ro' as const },
+    };
+    const roLane = await ensureBotGroupLaneSession(input);
+    if (!roLane.ok) throw new Error(roLane.message);
+    h.sqlite!.prepare('UPDATE sessions SET agent_kind = ?, agent_device_id = ? WHERE id = ?')
+      .run(agentKind, agentDeviceId, roLane.sessionId);
+    await expect(ensureBotGroupLaneSession(input)).resolves.toMatchObject({
+      ok: true, created: false, sessionId: roLane.sessionId, permissionSynced: true,
+    });
+    await expect(ensureBotGroupLaneSession({
+      ...input, modelRoute: { agentKind: 'acp', model: 'default', providerId: 'acp-plugin:gemini:gemini' },
+    })).resolves.toMatchObject({ ok: false, errorCode: 'READ_ONLY_ENGINE_UNSUPPORTED' });
   });
 
   it('resolves Bot history ids in main and never accepts a renderer-owned search scope', async () => {

@@ -132,6 +132,7 @@ function service(overrides: Partial<SessionControlServiceDeps> = {}) {
     sessionExists: async (id: string) => id !== 'missing',
     isPluginEngineTask: async (id: string) => id === 'acp',
     getLiveSession: () => null,
+    readQueueBlock: async () => undefined,
     getSessionRuntimeDetails: async (id: string) => {
       const effective = id === 'acp' ? { ...profile, agentKind: 'acp', providerId: 'plugin-engine:fixture' } : profile;
       return { runtimeGeneration: generation, effectiveProfile: effective, baselineProfile: effective, pendingMutation: null };

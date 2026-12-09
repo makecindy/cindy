@@ -2216,7 +2216,6 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
     req: IncomingMessage,
     res: ServerResponse,
     reqId: number,
-    settlement: TransformSettlement,
     replayStore: ReplaySourceStore,
   ): Promise<PreparedForward | null> => {
     const method = req.method ?? 'GET';
@@ -2707,7 +2706,6 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         }
       }
     } catch (err) {
-      settlement.setTransformsCompleted(true);
       logger.warn?.('request transform rejected request', { reqId, err: String(err) });
       res.writeHead(502, { 'content-type': 'application/json' });
       res.end(JSON.stringify({
@@ -2718,7 +2716,6 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       }));
       return null;
     }
-    settlement.setTransformsCompleted(true);
     let outBody = transformed ?? bodyForTransforms;
     if (requestGuard) {
       try { outBody = requestGuard.transformBody(outBody, transformCtx); }
@@ -3008,7 +3005,8 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       onSettled();
     });
 
-    const prepared = await prepareInboundRequest(req, res, reqId, settlement, replayStore);
+    const prepared = await prepareInboundRequest(req, res, reqId, replayStore)
+      .finally(() => settlement.setTransformsCompleted(true));
     if (!prepared) {
       void replayStore.release();
       return;

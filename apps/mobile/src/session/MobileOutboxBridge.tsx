@@ -324,6 +324,7 @@ export function MobileOutboxBridge() {
             pastedTextRanges: item.pastedTextRanges,
             slashCommandRanges: item.slashCommandRanges,
             replyQuote: readChatReplyQuote(item.replyQuote) ?? undefined,
+            voiceDictation: item.voiceDictation === true,
           },
         );
         guard();

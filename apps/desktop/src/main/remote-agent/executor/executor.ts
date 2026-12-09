@@ -44,7 +44,7 @@ export interface ExecutorCaptureHooks {
   noteOpaqueWrite(): void;
 }
 
-export type ExecutorConfirmation = boolean | 'session';
+export type ExecutorConfirmation = boolean | 'session' | 'trust';
 
 export interface RemoteExecutorOptions {
   workspace: ExecutorWorkspace;
@@ -229,7 +229,8 @@ export class RemoteExecutor {
       onPrompt?.();
       return Promise.race([confirm(action, confirmationSignal, credential).catch(() => false), aborted]);
     };
-    const isApproved = (answer: ExecutorConfirmation) => isCurrent() && (answer === true || answer === 'session');
+    const isApproved = (answer: ExecutorConfirmation) =>
+      isCurrent() && (answer === true || answer === 'session' || answer === 'trust');
     try {
       if (previous) await Promise.race([previous, aborted]);
       if (!isCurrent()) return false;
