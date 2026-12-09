@@ -387,6 +387,7 @@
     "networkRecoveryAutoContinue": "Continua automaticamente quando a rede voltar",
     "networkRecoveryRemoteDeviceAutoContinue": "Continua automaticamente quando o dispositivo reconectar",
     "noRetryContent": "Não há conteúdo disponível para reenviar. Limpe o erro e insira sua entrada novamente.",
+    "piRestoreTimeoutQueued": "O tempo para o Pi retomar a tarefa se esgotou. Sua mensagem ainda não foi enviada e continua na fila.",
     "piImageInputUnsupported": "A entrada de imagens não está habilitada para o modelo Pi atual. Mude para um modelo compatível com imagens. Para um modelo personalizado, habilite “Suporta entrada de imagens” nas configurações do provedor e inicie uma nova tarefa Pi.",
     "codexResumeNotReady": "O Codex não pode retomar esta tarefa agora. Tente novamente daqui a pouco.",
     "credentialSwitchWait": "Aguardando outra tarefa do Codex terminar; o envio será automático quando ela terminar",
