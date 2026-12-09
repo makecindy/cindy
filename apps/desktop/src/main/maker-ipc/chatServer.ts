@@ -2852,7 +2852,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     actors: () => [
       ...(localProfilesRead === localProfilesRevision ? actors.filter(actor => claimable(actor) && !disabledUntilRead.has(actor.id)).map(actor => actor.id) : []),
       ...(boundAssistantDevice && assistantActorId && selfId ? [assistantActorId] : []),
-    ].map(executionCore.workStatus),
+    ].map(id => ({ ...executionCore.workStatus(id), probeWhileBusy: id === assistantActorId })),
     canProbe: () => workAvailability,
     longIdle: () => workNotifications && connected,
     probe: async ids => {
@@ -2872,6 +2872,14 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     },
     claim: executionCore.claim,
     scan: actorId => executionCore.scan(actorId, () => current() && Date.now() >= workGate.until),
+    unnoticed: actorId => {
+      const cache = history();
+      for (const roomId of rooms.keys()) {
+        const s = cache?.committedSnapshot<Snapshot>(roomId);
+        if (!s || cache?.metadataStale(roomId) || (!!selfDeviceId && s.room.assistant_device_id === selfDeviceId))
+          executionCore.noteRoomWork(actorId, roomId);
+      }
+    },
     accept: executionCore.acceptClaim,
     empty: executionCore.clearWorkHints,
     disabled: actorId => { actorsStale = true; disabledUntilRead.add(actorId); },
