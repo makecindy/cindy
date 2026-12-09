@@ -1,9 +1,9 @@
 import { useEffect } from 'react';
 import { createLogger } from '@/lib/logger';
-import { rewriteToRemoteMediaOrigin } from '@/../shared/remoteMediaUrl';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { isManagedBotAvatarUrl } from '../../../../shared/botAvatarValue';
 import { ANIMATED_PORTRAIT_SOURCE, type PortraitMatch } from '../../../../shared/companionPortraitFingerprint';
-import { chooseBotAvatar, useBotProfiles, type BotProfile } from '../botStore';
+import { chooseBotAvatar, getBotProfiles, useBotProfiles, type BotProfile } from '../botStore';
 import { galleryPortrait } from './companionPortraitArt';
 import { identifyCompanionPortrait } from './companionPortraitIdentity';
 
@@ -14,12 +14,14 @@ export interface CompanionPortraitMigrationDeps {
   identify(artwork: string): Promise<PortraitMatch | null>;
   render(index: number): Promise<string>;
   save(botId: string, imageBase64: string): Promise<unknown>;
+  readAvatar(botId: string): string | null;
 }
 
 const defaultDeps: CompanionPortraitMigrationDeps = {
-  identify: (artwork) => identifyCompanionPortrait(rewriteToRemoteMediaOrigin(artwork, undefined)),
+  identify: (artwork) => identifyCompanionPortrait(artwork),
   render: galleryPortrait,
   save: chooseBotAvatar,
+  readAvatar: (botId) => getBotProfiles().find((profile) => profile.id === botId)?.avatar ?? null,
 };
 
 export async function migrateLegacyCompanionPortrait(
@@ -28,9 +30,18 @@ export async function migrateLegacyCompanionPortrait(
 ): Promise<boolean> {
   const avatar = bot.avatar.trim();
   if (!isManagedBotAvatarUrl(avatar)) return false;
+  const owner = getDataOwnerGeneration();
   const match = await deps.identify(avatar);
   if (!match || match.source === ANIMATED_PORTRAIT_SOURCE) return false;
   const portrait = await deps.render(match.index);
+  if (!isDataOwnerGenerationCurrent(owner)) {
+    log.warn('legacy portrait migration abandoned: data owner changed', { botId: bot.id });
+    return false;
+  }
+  if (deps.readAvatar(bot.id) !== bot.avatar) {
+    log.warn('legacy portrait migration abandoned: avatar changed', { botId: bot.id });
+    return false;
+  }
   await deps.save(bot.id, portrait.slice(portrait.indexOf(',') + 1));
   return true;
 }

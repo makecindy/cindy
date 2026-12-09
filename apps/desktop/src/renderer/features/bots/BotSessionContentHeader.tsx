@@ -9,15 +9,21 @@ import {
   useRightSidebarHost,
   type RightSidebarHostBridge,
 } from '@/features/right-sidebar/lib/rightSidebarHostContext';
-import { useAgentIslandActivity } from '@/state/agentIslandActivity';
+import { useAgentIslandActivityMap } from '@/state/agentIslandActivity';
 import { useRegisterContentHeader } from '../feature-context';
 import { BotAddToGroupMenu } from './BotAddToGroupMenu';
 import { BotAvatar } from './BotAvatar';
-import { companionAvatarOwnerKey } from './animated-avatar/companionAvatarState';
+import {
+  companionAvatarOwnerKey,
+  type CompanionAvatarActivity,
+} from './animated-avatar/companionAvatarState';
 import { BotChatContentActions } from './BotChatContentActions';
 import { BotGlanceButton } from './BotGlancePopover';
 import { preloadBotSettingsDrawer } from './botRoutePreload';
+import { useBotProfiles } from './botStore';
 import { useCompanionCloud } from './companionCloudStore';
+import { localCompanionAvatarActivity, remoteCompanionAvatarActivity } from './teammateRosterStatus';
+import { useRemoteBots } from './useRemoteBots';
 
 export interface BotChatIdentity {
   id: string;
@@ -75,6 +81,21 @@ function BotSessionActions({
   );
 }
 
+function useHeaderCompanionActivity(bot: BotChatIdentity): CompanionAvatarActivity | null {
+  const activities = useAgentIslandActivityMap();
+  const profiles = useBotProfiles();
+  const remoteBots = useRemoteBots();
+  return useMemo(() => {
+    const sessionActivity = activities.get(bot.sessionId ?? '') ?? null;
+    if (bot.deviceId) {
+      const remote = remoteBots.find((candidate) => candidate.id === bot.id && candidate.deviceId === bot.deviceId);
+      return remote ? remoteCompanionAvatarActivity(remote) : sessionActivity;
+    }
+    const profile = profiles.find((candidate) => candidate.id === bot.id);
+    return profile ? localCompanionAvatarActivity(profile, activities) : sessionActivity;
+  }, [activities, bot.deviceId, bot.id, bot.sessionId, profiles, remoteBots]);
+}
+
 export function BotSessionContentHeader({
   bot,
   showActions = true,
@@ -86,7 +107,7 @@ export function BotSessionContentHeader({
 }) {
   const { t } = useTranslation();
   const openSettings = useOpenBotSettings();
-  const activity = useAgentIslandActivity(bot.sessionId ?? '');
+  const activity = useHeaderCompanionActivity(bot);
   return (
     <div
       data-testid="bot-session-content-header"

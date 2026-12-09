@@ -12579,6 +12579,8 @@ export function mapAgentEventToAvatarState(event) {
   }
 }
 
+let uidSeq = 1;
+
 /**
  * Shared 60fps Avatar Hub: drives all mounted slots (sidebar 44px, header 20px,
  * live chat bubble 28px, historical calm bubbles 28px, system tray 20px) in ONE rAF loop
@@ -12590,8 +12592,6 @@ export function createCindyAvatarHub(options = {}) {
     pauseWhenHidden = true,
     defaultState = 'idle',
   } = options;
-
-  let uidSeq = 1;
   let rafId = null;
   let destroyed = false;
   let lastTs = typeof performance !== 'undefined' ? performance.now() : 0;

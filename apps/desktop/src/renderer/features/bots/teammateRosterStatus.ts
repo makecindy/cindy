@@ -18,7 +18,17 @@ export function localCompanionAvatarActivity(
 
 export function remoteCompanionAvatarActivity(bot: RemoteBot): CompanionAvatarActivity | null {
   if (bot.generation) return { phase: 'running', workingPhase: bot.generation.phase };
-  return bot.teammateActivity?.phase === 'running' ? { phase: 'running' } : null;
+  const phase = bot.teammateActivity?.phase;
+  if (phase === 'running') return { phase: 'running' };
+  if (phase !== 'completed' && phase !== 'error') return null;
+  const lastActivityAtMs = remoteActivityAtMs(bot);
+  return lastActivityAtMs === null ? null : { phase, lastActivityAtMs };
+}
+
+function remoteActivityAtMs(bot: RemoteBot): number | null {
+  const candidates = [bot.activityAt, bot.lastReplyAt]
+    .filter((value): value is number => typeof value === 'number' && Number.isFinite(value) && value > 0);
+  return candidates.length > 0 ? Math.max(...candidates) : null;
 }
 
 export function localTeammateStatus(bot: BotProfile, activities: ReadonlyMap<string, AgentIslandSessionActivity>, unread: boolean) {

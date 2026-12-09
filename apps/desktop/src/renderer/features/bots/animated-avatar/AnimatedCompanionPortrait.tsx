@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { CindyAvatarHub, PartnerId } from '@/vendor/cindy-avatars/cindy-avatars.js';
+import { useWindowShown } from '@/hooks/useWindowVisible';
 import { cn } from '@/lib/utils';
 import type { CompanionAvatarState } from './companionAvatarState';
 import {
@@ -32,8 +33,10 @@ export function AnimatedCompanionPortrait({
   const hostRef = useRef<HTMLSpanElement | null>(null);
   const previousState = useRef<CompanionAvatarState | null>(null);
   const [binding, setBinding] = useState<PortraitBinding | null>(null);
+  const windowShown = useWindowShown();
 
   useEffect(() => {
+    if (!windowShown) return;
     let active = true;
     let release: (() => void) | null = null;
     void loadCompanionPortraitSdk().then(
@@ -57,7 +60,7 @@ export function AnimatedCompanionPortrait({
       previousState.current = null;
       setBinding(null);
     };
-  }, [ownerKey, portraitIndex, pokeOnClick]);
+  }, [ownerKey, portraitIndex, pokeOnClick, windowShown]);
 
   useEffect(() => {
     if (!binding) return;

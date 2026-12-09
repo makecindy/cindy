@@ -1,15 +1,57 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const motionPreference = vi.hoisted(() => ({ reduced: false }));
 
+const portraitRuntime = vi.hoisted(() => ({
+  hubs: [] as Array<{
+    ownerKey: string;
+    mounted: number;
+    destroyed: boolean;
+    states: string[];
+    partners: string[];
+  }>,
+  sdk: { PARTNER_BY_CLIENT_INDEX: { 0: 'cindy' } as Record<number, string> },
+}));
+
 vi.mock('@/hooks/useReducedMotion', () => ({ useReducedMotion: () => motionPreference.reduced }));
-vi.mock('../animated-avatar/AnimatedCompanionPortrait', () => ({
-  AnimatedCompanionPortrait: ({ state, portraitIndex }: { state: string; portraitIndex: number }) => (
-    <span data-testid="animated-portrait" data-state={state} data-index={portraitIndex} />
-  ),
+vi.mock('../animated-avatar/companionPortraitRuntime', () => ({
+  loadCompanionPortraitSdk: () => Promise.resolve(portraitRuntime.sdk),
+  portraitPartnerId: (sdk: typeof portraitRuntime.sdk, index: number) =>
+    sdk.PARTNER_BY_CLIENT_INDEX[index] ?? null,
+  acquireCompanionPortraitHub: (_sdk: unknown, ownerKey: string) => {
+    const record = {
+      ownerKey,
+      mounted: 0,
+      destroyed: false,
+      states: [] as string[],
+      partners: [] as string[],
+    };
+    portraitRuntime.hubs.push(record);
+    return {
+      mount: (host: HTMLElement, partnerId: string) => {
+        record.mounted += 1;
+        record.partners.push(partnerId);
+        host.innerHTML = '<svg data-companion-portrait-art=""></svg>';
+        return {
+          partnerId,
+          unmount: () => {
+            record.mounted -= 1;
+            host.innerHTML = '';
+          },
+        };
+      },
+      setState: (_partnerId: string, state: string) => {
+        record.states.push(state);
+      },
+    };
+  },
+  releaseCompanionPortraitHub: (ownerKey: string) => {
+    const record = [...portraitRuntime.hubs].reverse().find((hub) => hub.ownerKey === ownerKey && !hub.destroyed);
+    if (record) record.destroyed = true;
+  },
 }));
 vi.mock('../animated-avatar/companionPortraitArt', () => ({ useCompanionPortraitArt: () => null }));
 
@@ -20,8 +62,12 @@ import { resetCompanionAvatarCacheForTests } from '../companionAvatarCache';
 
 const CINDY = { name: 'Cindy', avatar: 'cindy://avatar/preset/cindy' };
 
-function portrait() {
-  return screen.queryByTestId('animated-portrait');
+function portrait(): HTMLElement | null {
+  return document.querySelector<HTMLElement>('[data-companion-portrait-state]');
+}
+
+function lastHub() {
+  return portraitRuntime.hubs.at(-1);
 }
 
 function renderAvatar(activity: CompanionAvatarActivity | null, options: { animateWhenIdle?: boolean; bot?: typeof CINDY } = {}) {
@@ -33,34 +79,55 @@ function renderAvatar(activity: CompanionAvatarActivity | null, options: { anima
   );
 }
 
+function installWindowHiddenBridge(): (hidden: boolean) => void {
+  let notify: ((hidden: boolean) => void) | null = null;
+  Object.defineProperty(window, 'electronAPI', {
+    configurable: true,
+    value: {
+      onWindowHiddenChange: (callback: (hidden: boolean) => void) => {
+        notify = callback;
+        return () => {
+          notify = null;
+        };
+      },
+    },
+  });
+  return (hidden) => notify?.(hidden);
+}
+
 beforeEach(() => {
   motionPreference.reduced = false;
+  portraitRuntime.hubs.length = 0;
 });
 
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  vi.restoreAllMocks();
+  Object.defineProperty(window, 'electronAPI', { configurable: true, value: undefined });
   resetCompanionAvatarCacheForTests();
   resetCompanionPortraitIdentityForTests();
 });
 
 describe('BotAvatar companion motion', () => {
-  it('keeps an idle companion static unless the surface animates idle companions', () => {
+  it('keeps an idle companion static unless the surface animates idle companions', async () => {
     const view = renderAvatar(null);
     expect(portrait()).toBeNull();
     view.unmount();
     renderAvatar(null, { animateWhenIdle: true });
-    expect(portrait()?.dataset.state).toBe('idle');
-    expect(portrait()?.dataset.index).toBe('0');
+    expect(portrait()?.getAttribute('data-companion-portrait-state')).toBe('idle');
+    await act(async () => {});
+    expect(lastHub()?.partners).toEqual(['cindy']);
   });
 
-  it('animates a working companion as thinking or coding by its working phase', () => {
+  it('animates a working companion as thinking or coding by its working phase', async () => {
     const view = renderAvatar({ phase: 'running' });
-    expect(portrait()?.dataset.state).toBe('thinking');
+    expect(portrait()?.getAttribute('data-companion-portrait-state')).toBe('thinking');
     view.rerender(
       <BotAvatar bot={CINDY} motion={{ ownerKey: 'cindy-default', activity: { phase: 'running', workingPhase: 'reading-file' } }} />,
     );
-    expect(portrait()?.dataset.state).toBe('coding');
+    expect(portrait()?.getAttribute('data-companion-portrait-state')).toBe('coding');
+    await act(async () => {});
   });
 
   it('keeps every surface static when reduced motion is on', () => {
@@ -90,14 +157,47 @@ describe('BotAvatar companion motion', () => {
     fetchSpy.mockRestore();
   });
 
-  it('shows done briefly and then settles back to the static portrait', () => {
+  it('shows done briefly and then settles back to the static portrait', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(1_000_000);
     renderAvatar({ phase: 'completed', lastActivityAtMs: 1_000_000 });
-    expect(portrait()?.dataset.state).toBe('done');
+    expect(portrait()?.getAttribute('data-companion-portrait-state')).toBe('done');
+    await act(async () => {});
     act(() => {
       vi.advanceTimersByTime(COMPANION_AVATAR_DONE_MS + 1);
     });
     expect(portrait()).toBeNull();
+  });
+});
+
+describe('BotAvatar companion motion window visibility', () => {
+  it('releases the portrait hub while the window is hidden or minimized by the host and resumes the current state when shown again', async () => {
+    const reportHidden = installWindowHiddenBridge();
+    renderAvatar({ phase: 'running' });
+    await act(async () => {});
+    expect(lastHub()?.mounted).toBe(1);
+    expect(lastHub()?.states).toEqual(['thinking']);
+    act(() => reportHidden(true));
+    expect(lastHub()?.mounted).toBe(0);
+    expect(lastHub()?.destroyed).toBe(true);
+    act(() => reportHidden(false));
+    await act(async () => {});
+    expect(portraitRuntime.hubs).toHaveLength(2);
+    expect(lastHub()?.mounted).toBe(1);
+    expect(lastHub()?.states).toEqual(['thinking']);
+  });
+
+  it('releases the portrait hub while the document is hidden', async () => {
+    renderAvatar({ phase: 'running' });
+    await act(async () => {});
+    const hub = lastHub();
+    expect(hub?.mounted).toBe(1);
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(hub?.mounted).toBe(0);
+    expect(hub?.destroyed).toBe(true);
+    expect(document.querySelector('[data-companion-portrait-art]')).toBeNull();
   });
 });
