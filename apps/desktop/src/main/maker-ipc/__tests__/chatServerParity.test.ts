@@ -1711,6 +1711,63 @@ describe('server group feature parity', () => {
   });
 
   it.each([
+    { sameSource: true, newEdit: false, readFails: false },
+    { sameSource: true, newEdit: false, readFails: true },
+    { sameSource: true, newEdit: true, readFails: false },
+    { sameSource: false, newEdit: false, readFails: false },
+  ])('rechecks remote executions during edit backoff, sameSource=$sameSource, newEdit=$newEdit, readFails=$readFails', async ({ sameSource, newEdit, readFails }) => {
+    arrange();
+    const msgId = execution.source_message_id;
+    const message = { id: msgId, seq: '10', authorId: selfId, revision: 1, origin: 'user',
+      content: [{ type: 'text', text: 'Original' }], createdAt: '2026-10-03T00:00:00Z' };
+    const route = `/conversations/${roomId}/messages/${msgId}`;
+    const runs = [{ ...execution }];
+    const posts: string[] = [];
+    let failNextRead = false;
+    const base = fixture.handle.getMockImplementation()!;
+    fixture.handle.mockImplementation((path, method, body) => {
+      if (path === route && method === 'GET') return { body: message };
+      if (path === route && method === 'PATCH') {
+        message.content = body.content;
+        runs[0]!.status = 'stopping';
+        return { body: { id: msgId, revision: ++message.revision } };
+      }
+      if (path.endsWith('/executions')) {
+        if (failNextRead) {
+          failNextRead = false;
+          return { status: 503, body: { error: { code: 'SERVICE_UNAVAILABLE' } } };
+        }
+        return { body: runs };
+      }
+      if (path === `${route}/continue` && method === 'POST') {
+        posts.push(body.operationId);
+        if (posts.length === 1) return { status: 409, body: { error: { code: 'DISCUSSION_ACTIVE' } } };
+        return { body: { round: 2 } };
+      }
+      return base(path, method, body);
+    });
+    const edit = (text: string, expectedRevision: number) => service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text, expectedRevision, clientId: `edit-backoff-remote-${expectedRevision}`,
+    });
+    const saved = edit('First edit', 1);
+    await flush();
+    expect(posts).toHaveLength(1);
+    runs[0]!.status = 'cancelled';
+    runs.push({ ...execution, id: '40000000-0000-4000-8000-000000000099', status: 'succeeded',
+      source_message_id: sameSource ? msgId : '50000000-0000-4000-8000-000000000099' });
+    if (readFails) {
+      failNextRead = true;
+      await vi.advanceTimersByTimeAsync(150);
+      expect(failNextRead).toBe(false);
+      expect(posts).toHaveLength(1);
+    }
+    if (newEdit) expect(await edit('Second edit', 2)).toEqual({ ok: true, revision: 3 });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(await saved).toEqual({ ok: true, revision: 2, rerun: sameSource ? 'skipped' : 'restarted' });
+    expect(posts).toEqual(sameSource ? [posts[0]] : [posts[0], posts[0]]);
+  });
+
+  it.each([
     { committed: true, readFails: false },
     { committed: true, readFails: true },
     { committed: false, readFails: false },

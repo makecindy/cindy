@@ -3396,6 +3396,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
           const deadline = Date.now() + 12_000;
           const delays = [150, 250, 400, 500];
           let attempt = 0;
+          let reconcileBeforeRetry = false;
           let rerun: 'restarted' | 'stop_timeout' | 'blocked_by_plan' | 'failed' | 'skipped' = 'stop_timeout';
           while (current()) {
             while (current()) {
@@ -3417,13 +3418,24 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
               rerun = 'skipped';
               break;
             }
-            const continueDone = Promise.withResolvers<void>();
-            inFlightEditContinues.set(continueDone.promise, { room, messageId: i.messageId, revision: targetRev });
-            const activeEntry = pendingEditReruns.get(rerunKey);
-            if (activeEntry && activeEntry.continueOpId === continueOpId) activeEntry.phase = 'continuing';
+            if (attempt > 0 && Date.now() >= deadline) break;
+            const activeEntry = pendingEditReruns.get(rerunKey)!;
+            let continueDone: ReturnType<typeof Promise.withResolvers<void>> | undefined;
             let waitMs = 0;
             let done = false;
             try {
+              if (reconcileBeforeRetry) {
+                const executions = await api<Execution[]>(`/conversations/${room}/executions`);
+                if (executions.some(e => matchesExecution(e) && !activeEntry.knownExecutionIds.has(e.id))) {
+                  rerun = 'skipped';
+                  break;
+                }
+                reconcileBeforeRetry = false;
+                continue;
+              }
+              continueDone = Promise.withResolvers<void>();
+              inFlightEditContinues.set(continueDone.promise, { room, messageId: i.messageId, revision: targetRev });
+              activeEntry.phase = 'continuing';
               await request(
                 `/conversations/${room}/messages/${i.messageId}/continue`,
                 'POST',
@@ -3454,20 +3466,10 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
                 done = true;
               } else {
                 const waitingStop = continueError instanceof ChatResponseError && continueError.message === 'DISCUSSION_ACTIVE';
-                const serverRejectedRetryable = continueError instanceof ChatResponseError && (waitingStop || retryableResponse(continueError));
                 const transient = !(continueError instanceof ChatResponseError) || retryableResponse(continueError);
-                if (serverRejectedRetryable) {
-                  const retryEntry = pendingEditReruns.get(rerunKey);
-                  if (retryEntry && retryEntry.continueOpId === continueOpId) {
-                    retryEntry.phase = 'waiting_stop';
-                    retryEntry.uncertainContinue = false;
-                  }
-                } else if (transient) {
-                  const retryEntry = pendingEditReruns.get(rerunKey);
-                  if (retryEntry && retryEntry.continueOpId === continueOpId) {
-                    retryEntry.phase = 'waiting_stop';
-                    retryEntry.uncertainContinue = true;
-                  }
+                if (continueDone && (waitingStop || transient) && pendingEditReruns.get(rerunKey) === activeEntry) {
+                  activeEntry.phase = 'waiting_stop';
+                  activeEntry.uncertainContinue = !(continueError instanceof ChatResponseError);
                 }
                 if (!waitingStop && !transient) {
                   if (pendingEditReruns.get(rerunKey)?.continueOpId === continueOpId) pendingEditReruns.delete(rerunKey);
@@ -3490,10 +3492,13 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
                 }
               }
             } finally {
-              inFlightEditContinues.delete(continueDone.promise);
-              continueDone.resolve();
+              if (continueDone) {
+                inFlightEditContinues.delete(continueDone.promise);
+                continueDone.resolve();
+              }
             }
             if (done) break;
+            reconcileBeforeRetry = true;
             await new Promise(resolve => setTimeout(resolve, waitMs));
           }
           if (!current() && rerun !== 'restarted') rerun = 'skipped';
@@ -3622,8 +3627,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
           for (const [key, entry] of pendingEditReruns) {
             if (entry.room !== room || entry.messageId !== i.messageId || entry.targetRevision !== currentRevision
               || entry.phase === 'continuing') continue;
-            const confirmedPending = entry.patchInFlight || (entry.phase === 'waiting_stop' && !entry.uncertainContinue);
-            if (confirmedPending || ((manualContinuedRevisions.get(msgKey) ?? 0) < currentRevision
+            if (entry.patchInFlight || ((manualContinuedRevisions.get(msgKey) ?? 0) < currentRevision
               && !executions.some(e => !entry.knownExecutionIds.has(e.id)))) {
               shouldRerun = true;
             } else {
