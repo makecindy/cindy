@@ -450,6 +450,37 @@ describe('Chat Server result delivery and refresh', () => {
     expect(newerFailure.ok && newerFailure.group.teammateActivity?.phase).toBe('error');
   });
 
+  it.each([[21, false], [21, true], [267, false]] as const)('checks %i failure sources (last source reachable: %s)', async (total, reachable) => {
+    const failures = Array.from({ length: total }, (_, i) => {
+      const suffix = String(i + 1).padStart(12, '0');
+      return { ...execution, id: `40000000-0000-4000-8000-${suffix}`, source_message_id: `50000000-0000-4000-8000-${suffix}`,
+        requester_id: selfId, status: 'failed', failure_code: 'RUNTIME_TIMEOUT', updated_at: new Date(Date.now() - i * 1000).toISOString() };
+    });
+    const oldest = failures.at(-1)!.source_message_id;
+    const reads: string[] = [];
+    fixture.handle.mockImplementation(route => {
+      if (route.startsWith('/conversations?')) return { body: [room(roomId)] };
+      if (route.endsWith('/executions')) return { body: failures };
+      const source = failures.find(row => route.endsWith(`/messages/${row.source_message_id}`));
+      if (source) {
+        reads.push(source.source_message_id);
+        if (reachable && source.source_message_id === oldest) return { body: { id: oldest, seq: '1', authorId: selfId,
+          author: { kind: 'human' }, content: [{ type: 'text', text: 'Still reachable' }], threadRootId: null, createdAt: source.updated_at } };
+        return { status: 404, body: { error: { code: 'NOT_FOUND' } } };
+      }
+      return response(route);
+    });
+    for (let count = 10; count < total; count += 10) {
+      expect(await service.getGroup(roomId)).toMatchObject({ ok: true, group: { teammateActivity: { phase: 'error' } } });
+      expect(reads).toHaveLength(count);
+    }
+    const expected = { teammateActivity: { phase: reachable ? 'error' : 'idle' },
+      failureAlerts: reachable ? [{ sourceMessageId: oldest }] : [] };
+    expect(await service.getGroup(roomId)).toMatchObject({ ok: true, group: expected });
+    expect(await service.listGroups()).toMatchObject({ ok: true, groups: [expected] });
+    expect(reads).toEqual(failures.map(row => row.source_message_id));
+  });
+
   it.each([403, 404, 410])('omits an inaccessible failure source (%i) from both the sidebar and the group', async status => {
     const sourceId = '30000000-0000-4000-8000-000000000022';
     const sourceRoute = `/conversations/${roomId}/messages/${sourceId}`;
