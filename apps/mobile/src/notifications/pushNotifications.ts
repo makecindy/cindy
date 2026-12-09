@@ -2,6 +2,7 @@ import { setAndroidPushAvailability } from './androidPushAvailability';
 import { i18n } from '@/i18n';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent, type MobileAuthOwnerGeneration } from '@/auth/authOwnerGeneration';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
+import { reportMobileDiagnosticError } from '@/debug/reportMobileError';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Platform } from 'react-native';
 import type { ClientEndpointRegion } from '@cindy/maker-shared/client-endpoints';
@@ -640,6 +641,12 @@ export function syncPushRegistration(opts: {
           ...(typeof status === 'number' ? { status } : {}),
           ...(code ? { code } : {}),
           ...(!code && typeof status !== 'number' ? { failedAt: failureStage } : {}) });
+        reportMobileDiagnosticError({
+          domain: 'mobile',
+          code: code ?? 'PUSH_REGISTRATION_FAILED',
+          stage: failureStage,
+          status: typeof status === 'number' ? status : undefined,
+        });
         throw error;
       } finally {
         if (opts.enabled && advanced) await saveRegistrationStatus({ ...registration, at: Date.now() }, scope);

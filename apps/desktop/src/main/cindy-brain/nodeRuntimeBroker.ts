@@ -7,6 +7,7 @@ import type {
 import { parseDeviceAuthorizationUrl } from '@cindy/device-link';
 import { AcpConnectionClosedError, AgentStartupCleanupPendingError, AgentStartupStoppedError } from '@cindy/maker-core';
 import { ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
+import { reportDiagnosticError } from '../log-upload/reportDiagnosticError.js';
 import { bindDeviceAuthorizationTarget, bindPluginAuthorizationTarget } from '../plugin-oauth/targetPolicy.js';
 
 import { randomUUID } from 'node:crypto';
@@ -1290,7 +1291,7 @@ export class GhostNodeRuntimeBroker {
         b64: Buffer.from(chunk).toString('base64'),
       });
     });
-    proc.on('exit', (code) => this.handleChildExit(entry, child, code));
+    proc.on('exit', (code, signal) => this.handleChildExit(entry, child, code, signal));
     proc.on('error', () => this.stopChild(entry, child, false));
     this.deps.log?.info('ghost node child spawned', {
       ghostId,
@@ -1307,7 +1308,12 @@ export class GhostNodeRuntimeBroker {
     });
   }
 
-  private handleChildExit(entry: WorkerEntry, child: ChildProcEntry, code: number | null): void {
+  private handleChildExit(
+    entry: WorkerEntry,
+    child: ChildProcEntry,
+    code: number | null,
+    signal: string | null = null,
+  ): void {
     if (entry.children.get(child.childId) !== child) return;
     entry.children.delete(child.childId);
     if (child.hardKillTimer) {
@@ -1315,6 +1321,18 @@ export class GhostNodeRuntimeBroker {
       child.hardKillTimer = null;
     }
     if (!entry.stopping) {
+      if (!child.stopping && ((code !== null && code !== 0) || signal !== null)) {
+        reportDiagnosticError({
+          domain: 'plugin',
+          code: 'PLUGIN_CHILD_EXIT',
+          severity: 'warn',
+          component: 'node-runtime-broker',
+          context: {
+            ...(code !== null ? { exitCode: code } : {}),
+            ...(signal ? { signal } : {}),
+          },
+        });
+      }
       this.replyToWorker(entry, { type: 'child-exit', childId: child.childId, code });
       this.scheduleIdleStop(entry);
     }

@@ -51,3 +51,7 @@ export { providerShareMembersInputSchema, providerShareModelAccessInputSchema, p
 export { providerGroupChange, providerPolicyChange, projectProviderSettingsError, isProviderSettingsWrite, type ProviderSettingsRequest, type ProviderGroupChange, type ProviderPolicyChange } from './xdt-helper/provider_settings.js';
 export { subscriptionUsageInputSchema, projectSubscriptionUsageError } from './xdt-helper/subscription_usage.js';
 export type { HostDiagnosticsLogArgs, HostDiagnosticsToolCallbacks } from './xdt-helper/host_diagnostics.js';
+export {
+  registerToolErrorDiagnosticSink,
+  type ToolErrorDiagnosticEvent,
+} from './tool-error-telemetry.js';

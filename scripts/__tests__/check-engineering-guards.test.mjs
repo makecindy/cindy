@@ -5,6 +5,48 @@ import {
   scanFileSource,
 } from '../check-engineering-guards.mjs';
 
+test('errorBoundaryReportsDiagnostics enforces structured diagnostic emission in React ErrorBoundaries', () => {
+  const bad = scanFileSource(
+    'apps/desktop/src/renderer/components/error/CustomBoundary.tsx',
+    `class CustomBoundary {
+  componentDidCatch(error: unknown) {
+    log.error('boom', error);
+  }
+}`,
+  );
+  assert.equal(bad.filter((h) => h.rule === 'errorBoundaryReportsDiagnostics').length, 1);
+
+  const badDerivedOnly = scanFileSource(
+    'apps/mobile/src/session/DerivedOnlyBoundary.tsx',
+    `class DerivedOnlyBoundary {
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+}`,
+  );
+  assert.equal(badDerivedOnly.filter((h) => h.rule === 'errorBoundaryReportsDiagnostics').length, 1);
+
+  const goodDesktop = scanFileSource(
+    'apps/desktop/src/renderer/components/error/CustomBoundary.tsx',
+    `class CustomBoundary {
+  componentDidCatch(error: unknown) {
+    reportRendererUnknownError({ code: 'CRASH', component: 'custom', error });
+  }
+}`,
+  );
+  assert.equal(goodDesktop.filter((h) => h.rule === 'errorBoundaryReportsDiagnostics').length, 0);
+
+  const goodMobile = scanFileSource(
+    'apps/mobile/src/components/CustomBoundary.tsx',
+    `class CustomBoundary {
+  componentDidCatch(error: unknown) {
+    recordJsError('render', error);
+  }
+}`,
+  );
+  assert.equal(goodMobile.filter((h) => h.rule === 'errorBoundaryReportsDiagnostics').length, 0);
+});
+
 test('pkgNoAppImports blocks runtime package imports and re-exports of apps/desktop or apps/mobile', () => {
   const bad = scanFileSource(
     'packages/maker-core/src/foo.ts',

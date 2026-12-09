@@ -12,12 +12,16 @@ const ALLOWED_ROOT_SCOPES: readonly string[] = [
   'csp',
   'secondary-windows',
   'windows-tray',
-  'dock-icon',
   'relaunch-activity',
+
+  'log-upload',
+  'log-support',
 
   'updateService',
   'update-presentation',
   'releaseNotesService',
+  'agent-binaries',
+  'managed-tools',
 
   'clientEndpoints',
   'manifestService',
@@ -26,8 +30,11 @@ const ALLOWED_ROOT_SCOPES: readonly string[] = [
 
   'DbClient',
   'db-worker',
+  'db-rpc',
   'schema-drift-detector',
   'schema-drift-repair',
+
+  'remote-daemon-bridge',
 
   'authManager',
   'auth-adapters',
@@ -41,8 +48,15 @@ const ALLOWED_ROOT_SCOPES: readonly string[] = [
 ];
 
 const ALLOWED_EXACT_SCOPES: readonly string[] = [
+  'diag-error',
+  'renderer-error',
+  'host-error',
   'workdir-diagnostics',
+  'agent-net',
   'device-link',
+  'device-link:direct',
+  'device-link:compression',
+  'device-link-ownership',
   'device-link:ipc-diagnostics',
   'device-link:execution-diagnostics',
   'device-link-transfer',
@@ -52,6 +66,9 @@ const ALLOWED_EXACT_SCOPES: readonly string[] = [
   'remote-desktop:display-backend',
   'session-start-timing',
   'explicit-stop',
+  'exec-file-diagnostic',
+  'model-group-decisions',
+  'main-window-maximize-recovery',
 ];
 
 const DENIED_SUB_SCOPES: readonly string[] = [

@@ -1,3 +1,4 @@
+import { isDiagnosticDomain } from "@cindy/maker-shared/diagnostic-errors";
 import { isSyncErrorCode } from "./syncErrorCode";
 
 export type DiagnosticEvent = {
@@ -12,7 +13,9 @@ const names = [
   "app background",
   "app inactive",
   "js stall",
+  "ui thread stall",
   "js error",
+  "client error",
   "recovery phase",
   "getToken failed",
   "createWebSocket failed",
@@ -27,6 +30,14 @@ const names = [
   "discarding live socket for reconnect",
   "device-link request timeout",
   "network probe timed out",
+  "auth request failed",
+  "push registration failed",
+  "agent-net session failed",
+  "remote desktop error",
+  "voice error",
+  "ota update failed",
+  "plugin error",
+  "file transfer failed",
 ] as const;
 const numericKeys = [
   "generation",
@@ -37,10 +48,24 @@ const numericKeys = [
   "foregroundElapsedMs",
   "wallElapsedMs",
   "lifecycleElapsedMs",
+  "lagMs",
   "count",
 ];
 const phases = ["subscription", "history", "pending", "projection", "goal"];
-export const JS_ERROR_KINDS = ["render", "uncaught"] as const;
+export const JS_ERROR_KINDS = ["render", "uncaught", "unhandled_rejection"] as const;
+const CLIENT_ERROR_CODE_RE = /^[A-Za-z0-9_.:-]{1,64}$/;
+const CLIENT_ERROR_STAGE_RE = /^[a-z0-9_.-]{1,32}$/;
+const STRUCTURED_ERROR_EVENTS = new Set<string>([
+  "client error",
+  "auth request failed",
+  "push registration failed",
+  "agent-net session failed",
+  "remote desktop error",
+  "voice error",
+  "ota update failed",
+  "plugin error",
+  "file transfer failed",
+]);
 export const JS_ERROR_NAMES = [
   "Error",
   "TypeError",
@@ -91,7 +116,7 @@ export function projectDiagnostic(
   );
   if (!event) return null;
   const fields: DiagnosticEvent["fields"] = {};
-  if (event === "recovery phase" || event === "js stall") {
+  if (event === "recovery phase" || event === "js stall" || event === "ui thread stall") {
     const data = args[1];
     if (data && typeof data === "object") {
       const record = data as Record<string, unknown>;
@@ -110,6 +135,26 @@ export function projectDiagnostic(
           if (isSyncErrorCode(code)) fields.errorCode = code;
         }
       }
+    }
+  }
+  if (STRUCTURED_ERROR_EVENTS.has(event)) {
+    const data = args[1];
+    if (data && typeof data === "object") {
+      const record = data as Record<string, unknown>;
+      if (isDiagnosticDomain(record.domain)) fields.domain = record.domain;
+      if (typeof record.code === "string" && CLIENT_ERROR_CODE_RE.test(record.code))
+        fields.code = record.code;
+      if (typeof record.stage === "string" && CLIENT_ERROR_STAGE_RE.test(record.stage))
+        fields.stage = record.stage;
+      if (
+        typeof record.status === "number" &&
+        Number.isInteger(record.status) &&
+        record.status >= 0 &&
+        record.status <= 999
+      ) {
+        fields.status = record.status;
+      }
+      if (boundedNumber(record.elapsedMs)) fields.elapsedMs = record.elapsedMs;
     }
   }
   if (event === "js error") {

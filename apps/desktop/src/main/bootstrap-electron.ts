@@ -671,6 +671,11 @@ import { initStartupDiagnostics, noteSystemResume, noteSystemSuspend } from './s
 import { isRunningUnderArm64Translation } from './arm64Translation';
 import { createStartupGateStallReporter } from './startupGateStallReport';
 import { STARTUP_GATE_STALL_CHANNEL } from '../shared/startupGateStall';
+import { createRendererErrorReporter } from './log-upload/rendererErrorReport';
+import { registerBoundHostLogDir } from './log-upload/collectRuntime';
+import { reportDiagnosticError } from './log-upload/reportDiagnosticError';
+import { RENDERER_ERROR_REPORT_CHANNEL } from '../shared/rendererErrorReport';
+import { registerToolErrorDiagnosticSink } from '@cindy/mcps';
 import {
   installPowerEventDiagnostics,
   installWindowResponsivenessDiagnostics,
@@ -718,6 +723,7 @@ import {
 import {
   assertTrustedAppRendererEvent,
   guardTrustedAppRendererIpcOnEvent,
+  guardTrustedTopLevelCindyRendererIpcOnEvent,
   isTrustedAppRendererEvent,
   isTrustedAppRendererWindow,
   isTrustedCindyRendererWindow,
@@ -1604,6 +1610,7 @@ function projectWindowOwnerStamp() {
   return { dataOwnerId, ownerGeneration };
 }
 if (hostClientMode) {
+  registerBoundHostLogDir(path.join(path.resolve(app.getPath('userData')), 'logs'));
   console.log('[bootstrap-electron] client mode requested at startup');
 }
 
@@ -6052,6 +6059,33 @@ const registerIpcHandlers = () => {
     event.returnValue = getAppDisplayVersionInfo();
   });
 
+  const rendererErrorLog = createLogger('renderer-error');
+  ipcMain.on(
+    RENDERER_ERROR_REPORT_CHANNEL,
+    createRendererErrorReporter({
+      isTrustedEvent: (event) =>
+        guardTrustedTopLevelCindyRendererIpcOnEvent(
+          event as Electron.IpcMainEvent,
+          RENDERER_ERROR_REPORT_CHANNEL,
+        ),
+      write: (severity, message) => {
+        if (severity === 'warn') rendererErrorLog.warn(message);
+        else if (severity === 'fatal') rendererErrorLog.fatal(message);
+        else rendererErrorLog.error(message);
+      },
+    }),
+  );
+
+  registerToolErrorDiagnosticSink(({ server, tool, errorCode }) => {
+    reportDiagnosticError({
+      domain: 'mcp',
+      code: errorCode ?? 'TOOL_ERROR',
+      severity: 'warn',
+      component: server,
+      context: { tool },
+    });
+  });
+
   ipcMain.on(
     STARTUP_GATE_STALL_CHANNEL,
     createStartupGateStallReporter({
@@ -6077,6 +6111,47 @@ const registerIpcHandlers = () => {
         const win = event.sender.isDestroyed() ? null : BrowserWindow.fromWebContents(event.sender);
         const context = getRenderWatchdogContext(event.sender, win);
         writeFromRenderer(level, scope, `${msg} ${JSON.stringify(context)}`);
+        if (isTrustedTopLevelCindyRendererEvent(event)) {
+          const code = msg.startsWith('可见状态下动画帧探针超时')
+            ? 'RENDER_LOOP_FRAME_TIMEOUT'
+            : msg.startsWith('动画帧回调恢复')
+              ? 'RENDER_LOOP_RECOVERED'
+              : msg.startsWith('renderer 定时器漂移')
+                ? 'RENDER_LOOP_TIMER_DRIFT'
+                : null;
+          if (code) {
+            const diagContext: Record<string, unknown> = {};
+            if ('backgroundThrottling' in context && typeof context.backgroundThrottling === 'boolean') {
+              diagContext.backgroundThrottling = context.backgroundThrottling;
+            }
+            if ('nativeVisible' in context && typeof context.nativeVisible === 'boolean') {
+              diagContext.nativeVisible = context.nativeVisible;
+            }
+            if ('nativeMinimized' in context && typeof context.nativeMinimized === 'boolean') {
+              diagContext.nativeMinimized = context.nativeMinimized;
+            }
+            const jsonStart = msg.indexOf('{');
+            if (jsonStart >= 0) {
+              try {
+                const parsed = JSON.parse(msg.slice(jsonStart)) as Record<string, unknown>;
+                for (const key of ['driftMs', 'stalledDurationMs', 'probeTimeoutMs']) {
+                  const val = parsed[key];
+                  if (typeof val === 'number' && Number.isFinite(val) && val >= 0) {
+                    diagContext[key] = Math.round(val);
+                  }
+                }
+              } catch {
+              }
+            }
+            reportDiagnosticError({
+              domain: 'renderer',
+              code,
+              severity: 'warn',
+              component: 'render-watchdog',
+              context: diagContext,
+            });
+          }
+        }
       } else {
         writeFromRenderer(level, scope, msg);
       }

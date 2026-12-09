@@ -45,6 +45,7 @@
     "./device-link-revocation": "./src/deviceLinkRevocation.ts",
     "./device-responsiveness": "./src/deviceResponsiveness.ts",
     "./context-overflow-error": "./src/contextOverflowError.ts",
+    "./diagnostic-errors": "./src/diagnosticErrors.ts",
     "./error-redaction": "./src/errorRedaction.ts",
     "./external-link": "./src/externalLink.ts",
     "./expanded-block-memory": "./src/expandedBlockMemory.ts",

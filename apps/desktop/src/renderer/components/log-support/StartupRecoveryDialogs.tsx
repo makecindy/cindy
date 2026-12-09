@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
+import { DiagnosticUploadButton } from '@/components/log-support/DiagnosticUploadButton';
 import { useAppShellCover } from '@/contexts/AppShellCoverContext';
 import { useAuth } from '@/contexts/AuthContext';
 import { useLoginHandoff } from '@/contexts/LoginHandoffContext';
@@ -153,6 +154,7 @@ export function StartupRecoveryDialogs({ suspended = false }: { suspended?: bool
       onOpenChange={(open) => { if (!open && !busy.current) dismiss(); }}
       title={t('crashDiagnosis.title')}
       description={t('crashDiagnosis.description')}
+      content={<DiagnosticUploadButton palette="confirmation" />}
       confirmText={t('crashDiagnosis.diagnose')}
       cancelText={t('crashDiagnosis.later')}
       loading={loading}

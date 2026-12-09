@@ -467,6 +467,118 @@ describe('computeCoveredAnchors：以 main 为准，agent 不得冒充覆盖', (
   });
 });
 
+describe('扩展采集：更新脚本日志、Host 主日志与 Remote Daemon 错误日志', () => {
+  it('cindy-update.log 只采集白名单更新行，过滤未识别输出/超窗旧行/无时间戳行，且绝不采集 cindy-relaunch.log', async () => {
+    const logDir = path.join('/tmp', 'cindy-logs');
+    const today = dayKey(NOW);
+    const formatUnixLocalDate = (tsMs: number, tzLabel: string): string => {
+      const d = new Date(tsMs);
+      const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+      const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+      const pad = (n: number) => String(n).padStart(2, '0');
+      return `${days[d.getDay()]} ${months[d.getMonth()]} ${String(d.getDate()).padStart(2, ' ')} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())} ${tzLabel} ${d.getFullYear()}`;
+    };
+    const formatWinLocalDate = (tsMs: number): string => {
+      const d = new Date(tsMs);
+      const pad = (n: number, w = 2) => String(n).padStart(w, '0');
+      return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(d.getMilliseconds(), 3)}`;
+    };
+    const { deps } = harness({
+      [path.join(logDir, `main-${today}.log`)]: [
+        SENTINEL,
+        mainLine(NOW - 10_000, 'INFO ', 'updateService', 'launched updater'),
+      ].join('\n'),
+      [path.join(logDir, 'cindy-update.log')]: [
+        `[${formatUnixLocalDate(NOW - 9_000, 'CST')}] Extracting: ditto -x -k "/Users/tester/Library/Caches/cindy.zip" "/tmp/out"`,
+        `[${formatUnixLocalDate(NOW - 5_000, 'CST')}] FATAL: APP MISSING at "/Applications/Cindy.app" after mv`,
+        `[${formatWinLocalDate(NOW - 4_000)}] [WARN] [installer] retryable copy error`,
+        '[2020-01-01 00:00:00.000] [ERROR] [installer] stale entry outside lookback',
+        'undated arbitrary child stdout with private prompt',
+        `[${formatUnixLocalDate(NOW - 3_000, 'CST')}] arbitrary unrecognized tool stderr line`,
+      ].join('\n'),
+      [path.join(logDir, 'cindy-relaunch.log')]: [
+        `[${formatUnixLocalDate(NOW - 2_000, 'CST')}] relaunched app raw stdout secret`,
+      ].join('\n'),
+    });
+
+    const result = await collectLogs(deps, { reason: 'manual', anchors: [] });
+    const updateRecords = result.records.filter((r) => r.scope === 'update-script');
+    expect(updateRecords).toHaveLength(3);
+    expect(updateRecords[0].level).toBe('info');
+    expect(updateRecords[0].msg).not.toContain('tester');
+    expect(updateRecords[1].level).toBe('error');
+    expect(updateRecords[1].msg).toContain('APP MISSING');
+    expect(updateRecords[2].level).toBe('warn');
+    expect(updateRecords[2].msg).toContain('retryable copy error');
+    expect(JSON.stringify(result.records)).not.toContain('stale entry');
+    expect(JSON.stringify(result.records)).not.toContain('private prompt');
+    expect(JSON.stringify(result.records)).not.toContain('unrecognized tool stderr');
+    expect(JSON.stringify(result.records)).not.toContain('relaunched app raw stdout');
+  });
+
+  it('采集 extraMainLogDirs 与 Remote Daemon diag-error 时保留 severity 且不影响桌面崩溃锚点覆盖判定', async () => {
+    const logDir = path.join('/tmp', 'cindy-logs');
+    const hostLogDir = path.join('/tmp', 'cindy-host-logs');
+    const today = dayKey(NOW);
+    const anchorMs = NOW - 15_000;
+    const files: Record<string, string> = {
+      [path.join(logDir, `main-${today}.log`)]: 'legacy unescaped file without sentinel\n',
+      [path.join(hostLogDir, `main-${today}.log`)]: [
+        SENTINEL,
+        mainLine(anchorMs, 'ERROR', 'diag-error', 'diag-error {"v":1,"domain":"host","code":"HOST_BOOM","severity":"error"}'),
+        mainLine(NOW - 14_000, 'INFO ', 'host-message-stream', '用户对话正文绝不能带出'),
+      ].join('\n'),
+      [path.join('/tmp/remote-daemon', 'remote-daemon-errors.log')]: [
+        `${new Date(NOW - 12_000).toISOString()} diag-error {"v":1,"domain":"remote-daemon","code":"DAEMON_RETRY","severity":"warn"}`,
+        `${new Date(NOW - 11_000).toISOString()} diag-error {"v":1,"domain":"remote-daemon","code":"DAEMON_CRASH","severity":"fatal"}`,
+        '2020-01-01T00:00:00.000Z diag-error {"v":1,"domain":"remote-daemon","code":"STALE_CRASH","severity":"fatal"}',
+      ].join('\n'),
+    };
+
+    const deps: CollectDeps = {
+      logDir,
+      extraMainLogDirs: [{ prefix: 'host', dir: hostLogDir }],
+      extraAuxiliaryFiles: [
+        {
+          path: path.join('/tmp/remote-daemon', 'remote-daemon-errors.log'),
+          scope: 'remote-daemon/diag-error',
+          format: 'diag-error',
+        },
+      ],
+      listDir: async (dir) => {
+        if (dir === logDir) return [`main-${today}.log`];
+        if (dir === hostLogDir) return [`main-${today}.log`];
+        return [];
+      },
+      openFile: async (filePath) => {
+        const content = files[filePath];
+        if (content === undefined) return null;
+        const buf = Buffer.from(content, 'utf8');
+        return {
+          size: async () => buf.length,
+          read: async (offset: number, length: number) =>
+            buf.subarray(offset, Math.min(offset + length, buf.length)),
+          close: async () => undefined,
+        };
+      },
+      now: () => NOW,
+      homeDir: '/Users/tester',
+      yieldToEventLoop: async () => undefined,
+      joinPath: (...parts) => path.join(...parts),
+    };
+
+    const result = await collectLogs(deps, { reason: 'crash-immediate', anchors: [anchorMs] });
+    expect(result.records.some((r) => r.scope === 'host/diag-error' && r.msg.includes('HOST_BOOM'))).toBe(true);
+    const daemonRecords = result.records.filter((r) => r.scope === 'remote-daemon/diag-error');
+    expect(daemonRecords).toHaveLength(2);
+    expect(daemonRecords.find((r) => r.msg.includes('DAEMON_RETRY'))?.level).toBe('warn');
+    expect(daemonRecords.find((r) => r.msg.includes('DAEMON_CRASH'))?.level).toBe('fatal');
+    expect(JSON.stringify(result.records)).not.toContain('STALE_CRASH');
+    expect(JSON.stringify(result.records)).not.toContain('用户对话正文');
+    expect(result.coveredAnchors).toEqual([]);
+  });
+});
+
 describe('第四层：上报记录只有五个白名单字段', () => {
   it('产出的对象没有 tsMs 等内部字段', async () => {
     const logDir = path.join('/tmp', 'cindy-logs');

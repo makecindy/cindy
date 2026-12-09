@@ -2,6 +2,10 @@ import {
   JS_ERROR_NAMES,
   type JS_ERROR_KINDS,
 } from "./diagnosticEvents";
+import {
+  recordVolatileDiagnostic,
+  runWithSuppressedDiagnosticProjection,
+} from "./volatileDiagnostics";
 import { mobileDebugLog } from "./mobileDebugLog";
 
 export const LAUNCH_WINDOW_MS = 20_000;
@@ -37,9 +41,13 @@ export function describeJsError(
 }
 
 export function recordJsError(kind: JsErrorKind, error: unknown): void {
-  mobileDebugLog("error", "lifecycle", "js error", {
+  const fields = {
     kind,
     ...describeJsError(error),
+  };
+  recordVolatileDiagnostic("js error", fields);
+  runWithSuppressedDiagnosticProjection(() => {
+    mobileDebugLog("error", "lifecycle", "js error", fields);
   });
 }
 
@@ -83,4 +91,62 @@ export function installJsErrorGuard(): void {
   if (!errorUtils) return;
   installed = true;
   guard.install(errorUtils);
+}
+
+export interface UnhandledRejectionTarget {
+  addEventListener?: (type: string, listener: (event: { reason?: unknown }) => void) => void;
+  removeEventListener?: (type: string, listener: (event: { reason?: unknown }) => void) => void;
+  HermesInternal?: {
+    hasPromise?: () => boolean;
+    enablePromiseRejectionTracker?: (options: {
+      allRejections: boolean;
+      onUnhandled: (id: number, error: unknown) => void;
+      onHandled?: (id: number) => void;
+    }) => void;
+  };
+}
+
+export function installUnhandledRejectionCapture(
+  target: UnhandledRejectionTarget = globalThis as UnhandledRejectionTarget,
+  record: (kind: JsErrorKind, error: unknown) => void = recordJsError,
+  options?: { isDev?: boolean },
+): () => void {
+  let active = true;
+  const disposers: Array<() => void> = [];
+  const isDev = options?.isDev ?? (typeof __DEV__ === "boolean" ? __DEV__ : false);
+
+  const hermesTracker = target.HermesInternal?.enablePromiseRejectionTracker;
+  const hermesReady =
+    !isDev &&
+    typeof hermesTracker === "function" &&
+    (typeof target.HermesInternal?.hasPromise !== "function" ||
+      target.HermesInternal.hasPromise() === true);
+  if (hermesReady) {
+    hermesTracker({
+      allRejections: true,
+      onUnhandled: (_id, reason) => {
+        if (!active) return;
+        record("unhandled_rejection", reason);
+      },
+    });
+    disposers.push(() => {
+      active = false;
+    });
+  }
+
+  if (typeof target.addEventListener === "function") {
+    const listener = (event: { reason?: unknown }) => {
+      if (!active) return;
+      record("unhandled_rejection", event?.reason);
+    };
+    target.addEventListener("unhandledrejection", listener);
+    disposers.push(() => {
+      target.removeEventListener?.("unhandledrejection", listener);
+    });
+  }
+
+  return () => {
+    active = false;
+    for (const dispose of disposers) dispose();
+  };
 }

@@ -14,6 +14,7 @@ import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOr
 import { buildSessionDeepLink } from '@/lib/deepLink';
 import { buildErrorDiagnosisPrompt, prefillErrorDiagnosisDraft } from '@/lib/errorDiagnosisPrompt';
 import { createLogger } from '@/lib/logger';
+import { reportRendererUnknownError } from '@/lib/rendererErrorCapture';
 import { AppCrashScreen } from './AppCrashScreen';
 
 const log = createLogger('route-error-fallback');
@@ -73,8 +74,15 @@ export function RouteErrorFallback({
   }, [variant, enterRouteErrorFallback]);
 
   useEffect(() => {
+    reportRendererUnknownError({
+      code: 'ROUTE_RENDER_CRASH',
+      severity: 'error',
+      component: 'route-error-fallback',
+      error,
+      context: { variant },
+    });
     log.error('route render crashed', { variant, message, stack });
-  }, [variant, message, stack]);
+  }, [error, variant, message, stack]);
 
   const handleDiagnose = () => {
     const session = crashedSession(pathname);

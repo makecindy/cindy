@@ -22,6 +22,12 @@ import {
   restoreDiagnosticEvents,
   type DiagnosticEvent,
 } from "./diagnosticEvents";
+import {
+  clearVolatileDiagnostics,
+  getVolatileDiagnostics,
+  isVolatileProjectionSuppressed,
+  setVolatilePersistedSink,
+} from "./volatileDiagnostics";
 
 const LOOP_LAG_SAMPLE_MS = 250;
 const KEY = "cindy.mobile.localDiagnostics.v1";
@@ -50,11 +56,22 @@ let dropped = 0;
 const MAX_PENDING_BYTES = 512 * 1024;
 const JANK_METRICS_EVERY_TICKS = 15;
 
+const PROJECTABLE_SCOPES = new Set([
+  "device-link",
+  "lifecycle",
+  "auth",
+  "network",
+  "voice",
+  "files",
+  "remote-desktop",
+  "performance",
+]);
+
 function updateDebugSink(): void {
   setMobileDebugSink(
     enabled
       ? (level, scope, args) => {
-          if (scope === "device-link" || scope === "lifecycle")
+          if (PROJECTABLE_SCOPES.has(scope) && !isVolatileProjectionSuppressed())
             recordDiagnostic(...args);
           const line = serializeMobileDebugRecord(level, scope, args);
           const bytes = new TextEncoder().encode(line).byteLength;
@@ -127,17 +144,29 @@ export function diagnosticsEnabled(): boolean {
 
 export async function diagnosticSnapshot(): Promise<DiagnosticEvent[]> {
   await hydrateDiagnostics();
-  return retainedEvents(events);
+  const persisted = retainedEvents(events);
+  const volatile = retainedEvents(getVolatileDiagnostics());
+  if (volatile.length === 0) return persisted;
+  const merged = [...persisted, ...volatile].sort((a, b) => a.at - b.at);
+  return merged.slice(-MAX_DIAGNOSTIC_EVENTS);
 }
+
+function recordProjectedDiagnostic(event: DiagnosticEvent): boolean {
+  if (!ready || !enabled) return false;
+  events.push(event);
+  if (events.length > MAX_DIAGNOSTIC_EVENTS)
+    events.splice(0, events.length - MAX_DIAGNOSTIC_EVENTS);
+  dirty = true;
+  return true;
+}
+
+setVolatilePersistedSink(recordProjectedDiagnostic);
 
 export function recordDiagnostic(...args: unknown[]): void {
   if (!ready || !enabled) return;
   const event = projectDiagnostic(args);
   if (!event) return;
-  events.push(event);
-  if (events.length > MAX_DIAGNOSTIC_EVENTS)
-    events.splice(0, events.length - MAX_DIAGNOSTIC_EVENTS);
-  dirty = true;
+  recordProjectedDiagnostic(event);
 }
 
 export function flushDiagnostics(): Promise<void> {
@@ -249,6 +278,7 @@ function expireCardRecording(): void {
 export async function clearDiagnostics(): Promise<void> {
   await hydrateDiagnostics();
   events = [];
+  clearVolatileDiagnostics();
   debugBatch = "";
   debugBytes = 0;
   dropped = 0;

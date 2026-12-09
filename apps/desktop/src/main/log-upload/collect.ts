@@ -1,4 +1,10 @@
 import {
+  formatDiagnosticErrorLine,
+  sanitizeDiagnosticError,
+  type DiagnosticErrorInput,
+} from '@cindy/maker-shared/diagnostic-errors';
+
+import {
   ANCHOR_PRE_ROLL_MS,
   MAX_BYTES_PER_FILE,
   MAX_BYTES_TOTAL,
@@ -13,13 +19,28 @@ import {
   parseMainHeadTimestamp,
   parseMainLogText,
   startsWithFormatSentinel,
+  truncateMsg,
   type RandomAccessFile,
 } from './mainLogReader';
+import { redact } from './redact';
 import type { CollectResult, CollectStats, ParsedRecord, UploadRecord } from './types';
 import type { LogUploadReason } from '../../shared/logUpload';
 
+export interface ExtraMainLogDir {
+  prefix: string;
+  dir: string;
+}
+
+export interface ExtraAuxiliaryFile {
+  path: string;
+  scope: string;
+  format?: 'update-script' | 'diag-error';
+}
+
 export interface CollectDeps {
   logDir: string;
+  extraMainLogDirs?: readonly ExtraMainLogDir[];
+  extraAuxiliaryFiles?: readonly ExtraAuxiliaryFile[];
   listDir(dir: string): Promise<string[]>;
   openFile(filePath: string): Promise<(RandomAccessFile & { close(): Promise<void> }) | null>;
   now(): number;
@@ -62,9 +83,162 @@ export function windowDateKeys(nowMs: number, lookbackDays: number): string[] {
 
 interface FilePlan {
   path: string;
-  kind: 'main' | 'agent';
+  kind: 'main' | 'agent' | 'aux';
   dateKey: string;
   anchorDistanceMs: number;
+  scopePrefix?: string;
+  auxScope?: string;
+  auxFormat?: 'update-script' | 'diag-error';
+}
+
+interface CollectedRecord extends ParsedRecord {
+  coverageKind?: 'main' | 'agent';
+}
+
+const AUXILIARY_LOG_FILES: ReadonlyArray<{
+  name: string;
+  scope: string;
+  format: 'update-script' | 'diag-error';
+}> = [{ name: 'cindy-update.log', scope: 'update-script', format: 'update-script' }];
+
+const MAX_AUXILIARY_BYTES = 64 * 1024;
+const MAX_AUXILIARY_LINES = 100;
+const FUTURE_TS_SKEW_MS = 5 * 60 * 1000;
+const UNIX_DATE_RE =
+  /^[A-Za-z]{3}\s+([A-Za-z]{3})\s+(\d{1,2})\s+(\d{2}):(\d{2}):(\d{2})\s+([A-Za-z0-9_+-]{2,6})\s+(\d{4})$/;
+const WINDOWS_UPDATER_LINE_RE =
+  /^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d{3})?)\]\s+\[(INFO|WARN|ERROR)\]\s+(\[(?:cindy-updater|installer|pid_wait|command|logger)\].*)$/;
+const UNIX_UPDATER_LINE_RE = /^\[([^\]]+)\]\s+(.+)$/;
+const KNOWN_UPDATE_SCRIPT_MSG_RE =
+  /^(?:Update script started|target app=|PID \d+ still alive|FATAL:|Process \d+ exited|Extracting:|ditto exit code:|DITTO FAILED|new app found:|instance\(s\) launched|SIGKILL stragglers|Removing old app:|Moving new app|mv exit code:|xattr cleared|Starting app:|open exit code:|initial open failed|PROCESS VERIFIED:|PROCESS START FAILED:|Cleanup done|invoking elevated installer|install exit code:|INSTALL FAILED|relaunch spawn exit code:|launched pid |still not up|WARNING: relaunch not verified|Update script finished)/;
+const DIAG_ERROR_AUX_LINE_RE =
+  /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:?\d{2}))\s+diag-error\s+(\{.*\})$/;
+
+function parseAuxTimestamp(raw: string): number | null {
+  const trimmed = raw.trim();
+  const unix = UNIX_DATE_RE.exec(trimmed);
+  if (unix) {
+    const tz = unix[6].toUpperCase();
+    if (tz === 'UTC' || tz === 'GMT' || /^[+-]\d{4}$/.test(tz)) {
+      const explicit = Date.parse(
+        `${unix[1]} ${unix[2]} ${unix[7]} ${unix[3]}:${unix[4]}:${unix[5]} ${tz}`,
+      );
+      return Number.isFinite(explicit) ? explicit : null;
+    }
+    const local = Date.parse(`${unix[1]} ${unix[2]} ${unix[7]} ${unix[3]}:${unix[4]}:${unix[5]}`);
+    return Number.isFinite(local) ? local : null;
+  }
+  const direct = Date.parse(trimmed);
+  return Number.isFinite(direct) ? direct : null;
+}
+
+function classifyUpdateScriptLevel(body: string): 'info' | 'warn' | 'error' {
+  if (/^(?:FATAL:|DITTO FAILED|INSTALL FAILED|PROCESS START FAILED)/.test(body)) return 'error';
+  if (/^(?:WARNING:|initial open failed|still not up|PID \d+ still alive|SIGKILL stragglers)/.test(body)) {
+    return 'warn';
+  }
+  return 'info';
+}
+
+function parseAuxiliaryFile(
+  text: string,
+  options: {
+    scope: string;
+    format: 'update-script' | 'diag-error';
+    minTsMs: number;
+    maxTsMs: number;
+    fromFileStart: boolean;
+    homeDir: string;
+  },
+): { records: CollectedRecord[]; linesScanned: number; droppedBySource: number } {
+  const rawLines = text.split('\n');
+  const startIdx = options.fromFileStart ? 0 : 1;
+  const parsed: CollectedRecord[] = [];
+  let droppedBySource = 0;
+
+  for (let i = startIdx; i < rawLines.length; i += 1) {
+    const line = rawLines[i].replace(/\r$/, '').trim();
+    if (!line) continue;
+
+    if (options.format === 'diag-error') {
+      const m = DIAG_ERROR_AUX_LINE_RE.exec(line);
+      if (!m) {
+        droppedBySource += 1;
+        continue;
+      }
+      const tsMs = parseAuxTimestamp(m[1]);
+      if (tsMs === null || tsMs < options.minTsMs || tsMs > options.maxTsMs) {
+        droppedBySource += 1;
+        continue;
+      }
+      let rawJson: unknown;
+      try {
+        rawJson = JSON.parse(m[2]);
+      } catch {
+        droppedBySource += 1;
+        continue;
+      }
+      const sanitized = sanitizeDiagnosticError(rawJson as DiagnosticErrorInput);
+      if (!sanitized) {
+        droppedBySource += 1;
+        continue;
+      }
+      parsed.push({
+        ts: new Date(tsMs).toISOString(),
+        tsMs,
+        level: sanitized.severity,
+        src: 'main',
+        scope: options.scope,
+        msg: truncateMsg(redact(formatDiagnosticErrorLine(sanitized), options.homeDir)),
+      });
+      continue;
+    }
+
+    const win = WINDOWS_UPDATER_LINE_RE.exec(line);
+    if (win) {
+      const tsMs = parseAuxTimestamp(win[1]);
+      if (tsMs === null || tsMs < options.minTsMs || tsMs > options.maxTsMs) {
+        droppedBySource += 1;
+        continue;
+      }
+      parsed.push({
+        ts: new Date(tsMs).toISOString(),
+        tsMs,
+        level: win[2].toLowerCase(),
+        src: 'main',
+        scope: options.scope,
+        msg: truncateMsg(redact(win[3], options.homeDir)),
+      });
+      continue;
+    }
+
+    const unix = UNIX_UPDATER_LINE_RE.exec(line);
+    if (unix && KNOWN_UPDATE_SCRIPT_MSG_RE.test(unix[2])) {
+      const tsMs = parseAuxTimestamp(unix[1]);
+      if (tsMs === null || tsMs < options.minTsMs || tsMs > options.maxTsMs) {
+        droppedBySource += 1;
+        continue;
+      }
+      parsed.push({
+        ts: new Date(tsMs).toISOString(),
+        tsMs,
+        level: classifyUpdateScriptLevel(unix[2]),
+        src: 'main',
+        scope: options.scope,
+        msg: truncateMsg(redact(unix[2], options.homeDir)),
+      });
+      continue;
+    }
+
+    droppedBySource += 1;
+  }
+
+  const records = parsed.length > MAX_AUXILIARY_LINES ? parsed.slice(-MAX_AUXILIARY_LINES) : parsed;
+  return {
+    records,
+    linesScanned: Math.max(0, rawLines.length - startIdx),
+    droppedBySource,
+  };
 }
 
 function dayAnchorDistance(dateKey: string, anchors: readonly number[]): number {
@@ -104,7 +278,7 @@ export async function collectLogs(
   const lookbackDays = resolveLookbackDays(nowMs, anchors);
   const dateKeys = windowDateKeys(nowMs, lookbackDays);
 
-  const existing = new Set(await safeListDir(deps));
+  const existing = new Set(await safeListDir(deps, deps.logDir));
   const plans: FilePlan[] = [];
   for (const dateKey of dateKeys) {
     const distance = dayAnchorDistance(dateKey, trimAnchors);
@@ -129,6 +303,52 @@ export async function collectLogs(
       }
     }
   }
+  const oldestDateKey = dateKeys[dateKeys.length - 1] ?? dateKeyLocal(nowMs);
+  const oldestDayStart = Date.parse(`${oldestDateKey}T00:00:00`);
+  const auxMinTsMs = Number.isFinite(oldestDayStart)
+    ? oldestDayStart
+    : nowMs - lookbackDays * DAY_MS;
+  const auxMaxTsMs = nowMs + FUTURE_TS_SKEW_MS;
+
+  for (const aux of AUXILIARY_LOG_FILES) {
+    if (existing.has(aux.name)) {
+      plans.push({
+        path: deps.joinPath(deps.logDir, aux.name),
+        kind: 'aux',
+        dateKey: dateKeys[0] ?? dateKeyLocal(nowMs),
+        anchorDistanceMs: Number.MAX_SAFE_INTEGER - 1,
+        auxScope: aux.scope,
+        auxFormat: aux.format,
+      });
+    }
+  }
+  for (const extra of deps.extraMainLogDirs ?? []) {
+    if (!extra.dir || extra.dir === deps.logDir) continue;
+    const extraExisting = new Set(await safeListDir(deps, extra.dir));
+    for (const dateKey of dateKeys) {
+      const mainName = `main-${dateKey}.log`;
+      if (!extraExisting.has(mainName)) continue;
+      plans.push({
+        path: deps.joinPath(extra.dir, mainName),
+        kind: 'main',
+        dateKey,
+        anchorDistanceMs: dayAnchorDistance(dateKey, trimAnchors) + 1,
+        scopePrefix: extra.prefix,
+      });
+    }
+  }
+  for (const extraAux of deps.extraAuxiliaryFiles ?? []) {
+    if (!extraAux.path) continue;
+    plans.push({
+      path: extraAux.path,
+      kind: 'aux',
+      dateKey: dateKeys[0] ?? dateKeyLocal(nowMs),
+      anchorDistanceMs: Number.MAX_SAFE_INTEGER,
+      auxScope: extraAux.scope,
+      auxFormat:
+        extraAux.format ?? (extraAux.scope.endsWith('diag-error') ? 'diag-error' : 'update-script'),
+    });
+  }
   plans.sort((a, b) => a.anchorDistanceMs - b.anchorDistanceMs);
 
   const stats: CollectStats = {
@@ -142,7 +362,7 @@ export async function collectLogs(
     mainFilesStoppedAtViolation: 0,
     lookbackDays,
   };
-  const all: ParsedRecord[] = [];
+  const all: CollectedRecord[] = [];
   const fileReadMeta = new Map<string, { whole: boolean; allCount: number }>();
   const noteRead = (
     dateKey: string,
@@ -172,9 +392,12 @@ export async function collectLogs(
         continue;
       }
 
-      const perFileBudget = Math.min(MAX_BYTES_PER_FILE, budget);
+      const perFileBudget =
+        plan.kind === 'aux'
+          ? Math.min(MAX_AUXILIARY_BYTES, budget)
+          : Math.min(MAX_BYTES_PER_FILE, budget);
 
-      const dayAnchor = earliestAnchorOnDay(plan.dateKey, anchors);
+      const dayAnchor = plan.kind === 'aux' ? null : earliestAnchorOnDay(plan.dateKey, anchors);
       let startOffset: number;
       let fromFileStart: boolean;
       if (size <= perFileBudget) {
@@ -206,23 +429,41 @@ export async function collectLogs(
           windowEndsAtEof,
           homeDir: deps.homeDir,
         });
-        all.push(...parsed.records);
+        const scopedRecords: CollectedRecord[] = plan.scopePrefix
+          ? parsed.records.map((r) => ({ ...r, scope: `${plan.scopePrefix}/${r.scope}` }))
+          : parsed.records.map((r) => ({ ...r, coverageKind: 'main' }));
+        all.push(...scopedRecords);
         stats.linesScanned += parsed.linesScanned;
         stats.droppedBySource += parsed.droppedBySource;
         if (parsed.stoppedAtFormatViolation) stats.mainFilesStoppedAtViolation += 1;
-        noteRead(
-          plan.dateKey,
-          'main',
-          wholeRead && !parsed.stoppedAtFormatViolation,
-          parsed.records.length,
-        );
+        if (!plan.scopePrefix) {
+          noteRead(
+            plan.dateKey,
+            'main',
+            wholeRead && !parsed.stoppedAtFormatViolation,
+            parsed.records.length,
+          );
+        }
+        sinceLastYield += parsed.linesScanned;
+      } else if (plan.kind === 'aux') {
+        const parsed = parseAuxiliaryFile(text, {
+          scope: plan.auxScope ?? 'update-script',
+          format: plan.auxFormat ?? 'update-script',
+          minTsMs: auxMinTsMs,
+          maxTsMs: auxMaxTsMs,
+          fromFileStart,
+          homeDir: deps.homeDir,
+        });
+        all.push(...parsed.records);
+        stats.linesScanned += parsed.linesScanned;
+        stats.droppedBySource += parsed.droppedBySource;
         sinceLastYield += parsed.linesScanned;
       } else {
         const parsed = parseAgentLogText(text, {
           fromFileStart,
           homeDir: deps.homeDir,
         });
-        all.push(...parsed.records);
+        all.push(...parsed.records.map((r) => ({ ...r, coverageKind: 'agent' as const })));
         stats.linesScanned += parsed.linesScanned;
         stats.droppedBySource += parsed.droppedBySource;
         noteRead(plan.dateKey, 'agent', wholeRead, parsed.records.length);
@@ -290,7 +531,7 @@ export function computeCoveredAnchors(anchors: readonly number[], inputs: Covera
 }
 
 function buildFileCoverage(
-  trimmed: readonly ParsedRecord[],
+  trimmed: readonly CollectedRecord[],
   readMeta: ReadonlyMap<string, { whole: boolean; allCount: number }>,
 ): FileCoverageMap {
   const coverage: FileCoverageMap = new Map();
@@ -303,9 +544,8 @@ function buildFileCoverage(
     return cov;
   };
   for (const r of trimmed) {
-    if (!Number.isFinite(r.tsMs)) continue;
-    const kind = r.src === 'main' ? 'main' : 'agent';
-    const key = `${dateKeyLocal(r.tsMs)}|${kind}`;
+    if (!r.coverageKind || !Number.isFinite(r.tsMs)) continue;
+    const key = `${dateKeyLocal(r.tsMs)}|${r.coverageKind}`;
     touch(key).survivorTs.push(r.tsMs);
   }
   for (const [key, meta] of readMeta) {
@@ -316,9 +556,9 @@ function buildFileCoverage(
   return coverage;
 }
 
-async function safeListDir(deps: CollectDeps): Promise<string[]> {
+async function safeListDir(deps: CollectDeps, dir: string): Promise<string[]> {
   try {
-    return await deps.listDir(deps.logDir);
+    return await deps.listDir(dir);
   } catch {
     return [];
   }
@@ -334,10 +574,10 @@ function toUploadRecord(record: ParsedRecord): UploadRecord {
   };
 }
 
-export function trimByAnchors(
-  records: readonly ParsedRecord[],
+export function trimByAnchors<T extends ParsedRecord>(
+  records: readonly T[],
   anchors: readonly number[],
-): ParsedRecord[] {
+): T[] {
   const sorted = [...records].sort((a, b) => a.tsMs - b.tsMs);
   if (sorted.length <= MAX_RECORDS) return sorted;
   const scored = sorted.map((record, index) => ({

@@ -3,8 +3,10 @@ import { RotateCcw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { Button } from '@/components/ui/button';
+import { DiagnosticUploadButton } from '@/components/log-support/DiagnosticUploadButton';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { createLogger } from '@/lib/logger';
+import { reportRendererUnknownError } from '@/lib/rendererErrorCapture';
 import { cn } from '@/lib/utils';
 
 const log = createLogger('section-error-boundary');
@@ -39,10 +41,13 @@ function SectionCrashCard({
         description={t('appError.description')}
         details={error.stack ?? error.message}
         actions={
-          <Button size="sm" compact onClick={onRetry}>
-            <RotateCcw size={13} />
-            {t('appError.reload')}
-          </Button>
+          <>
+            <Button size="sm" compact onClick={onRetry}>
+              <RotateCcw size={13} />
+              {t('appError.reload')}
+            </Button>
+            <DiagnosticUploadButton compact />
+          </>
         }
       />
     </div>
@@ -72,6 +77,12 @@ export class SectionErrorBoundary extends Component<
 
   componentDidCatch(error: unknown, info: ErrorInfo): void {
     const { message, stack } = normalizeError(error);
+    reportRendererUnknownError({
+      code: 'SECTION_RENDER_CRASH',
+      severity: 'error',
+      component: this.props.source,
+      error,
+    });
     log.error('section render crashed', {
       source: this.props.source,
       message,

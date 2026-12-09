@@ -1,4 +1,11 @@
 import { i18nReady } from './i18n';
+import {
+  installRendererErrorCapture,
+  reportRendererUnknownError,
+} from './lib/rendererErrorCapture';
+
+const disposeRendererErrorCapture = installRendererErrorCapture();
+import.meta.hot?.dispose(disposeRendererErrorCapture);
 
 const urlParams = new URLSearchParams(window.location.search);
 const view = urlParams.get('view');
@@ -42,6 +49,12 @@ void i18nReady
                 : import('./main-entry'),
   )
   .catch((error: unknown) => {
+    reportRendererUnknownError({
+      code: 'RENDERER_ENTRY_LOAD_FAILED',
+      severity: 'fatal',
+      component: 'renderer/entry',
+      error,
+    });
     window.electronAPI?.logToMain?.(
       'error',
       'renderer/entry',

@@ -47,6 +47,7 @@ export const STRICT_RULES = [
   'noUnsafeInodeIsInteger',
   'noOrdinaryComments',
   'noUnapprovedNativeMessageBox',
+  'errorBoundaryReportsDiagnostics',
 ];
 
 export const RATCHET_RULES = [
@@ -800,6 +801,52 @@ export function scanFileSource(relPath, code) {
       }
     }
 
+    if (
+      (inDesktopRenderer || rel.startsWith('apps/mobile/src/')) &&
+      (ts.isClassDeclaration(node) || ts.isClassExpression(node))
+    ) {
+      const catchMember = node.members.find(
+        (m) =>
+          (ts.isMethodDeclaration(m) ||
+            (ts.isPropertyDeclaration(m) &&
+              m.initializer &&
+              (ts.isArrowFunction(m.initializer) || ts.isFunctionExpression(m.initializer)))) &&
+          ts.isIdentifier(m.name) &&
+          m.name.text === 'componentDidCatch',
+      );
+      const derivedMethod = node.members.find(
+        (m) =>
+          ts.isMethodDeclaration(m) &&
+          ts.isIdentifier(m.name) &&
+          m.name.text === 'getDerivedStateFromError',
+      );
+      if (catchMember) {
+        const bodyNode = ts.isMethodDeclaration(catchMember)
+          ? catchMember.body
+          : catchMember.initializer;
+        if (bodyNode) {
+          const bodyText = bodyNode.getText(sf);
+          if (
+            !/\b(?:reportRendererUnknownError|reportRendererDiagnosticError|recordJsError|reportMobileDiagnosticError)\s*\(/.test(
+              bodyText,
+            )
+          ) {
+            add(
+              'errorBoundaryReportsDiagnostics',
+              lineOf(sf, catchMember),
+              'React ErrorBoundary componentDidCatch must emit structured diagnostics (reportRendererUnknownError / reportRendererDiagnosticError / recordJsError / reportMobileDiagnosticError)',
+            );
+          }
+        }
+      } else if (derivedMethod) {
+        add(
+          'errorBoundaryReportsDiagnostics',
+          lineOf(sf, derivedMethod),
+          'React ErrorBoundary with getDerivedStateFromError must also implement componentDidCatch emitting structured diagnostics',
+        );
+      }
+    }
+
     if (ts.isPropertyAccessExpression(node) && node.name.text === 'ino') {
       fileReadsIno = true;
     }
@@ -839,7 +886,7 @@ function walkSourceFiles(rootDir) {
 }
 
 const FAST_PREFILTER_RE =
-  /apps\/(?:desktop|mobile)|['"`](?:electron|node:)|\bimport\s*\(|\bconsole\.log\b|\bBrowserWindow\b|\bonHeadersReceived\b|\bsetWindowOpenHandler\b|\bsetPermissionRequestHandler\b|will-navigate|will-redirect|\bIpcErrorCode\b|\.message\.match\b|\banimate-(?:spinner|spin|pulse|bounce|ping)\b|\bsendSync\b|\.prepare\s*\(|\.ino\b|\bisInteger\s*\(|\bmemo\s*(?:<[^>]*>)?\s*\(|\bshowMessageBox\b/;
+  /apps\/(?:desktop|mobile)|['"`](?:electron|node:)|\bimport\s*\(|\bconsole\.log\b|\bBrowserWindow\b|\bonHeadersReceived\b|\bsetWindowOpenHandler\b|\bsetPermissionRequestHandler\b|will-navigate|will-redirect|\bIpcErrorCode\b|\.message\.match\b|\banimate-(?:spinner|spin|pulse|bounce|ping)\b|\bsendSync\b|\.prepare\s*\(|\.ino\b|\bisInteger\s*\(|\bmemo\s*(?:<[^>]*>)?\s*\(|\bshowMessageBox\b|\bcomponentDidCatch\b/;
 
 export function scanRepository(rootDir = ROOT) {
   const allHits = [];

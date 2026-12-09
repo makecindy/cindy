@@ -122,6 +122,58 @@ describe("local diagnostic privacy boundary", () => {
         ?.fields,
     ).toEqual({ elapsedMs: 200 });
   });
+  it("projects structured client errors with strict domain/code validation and strips free-form text", () => {
+    const projected = projectDiagnostic(
+      [
+        "client error",
+        {
+          domain: "voice",
+          code: "ASR_CONNECT_TIMEOUT",
+          stage: "handshake",
+          status: 504,
+          elapsedMs: 3200,
+          message: "user transcript secret",
+          url: "wss://private.internal?token=abc",
+        },
+      ],
+      40,
+    );
+    expect(projected).toEqual({
+      at: 40,
+      event: "client error",
+      fields: {
+        domain: "voice",
+        code: "ASR_CONNECT_TIMEOUT",
+        stage: "handshake",
+        status: 504,
+        elapsedMs: 3200,
+      },
+    });
+    expect(restoreDiagnosticEvents([projected])).toEqual([projected]);
+
+    const rejected = projectDiagnostic(
+      [
+        "client error",
+        {
+          domain: "unknown-domain",
+          code: "contains spaces and secret",
+          stage: "BAD STAGE!",
+          status: 9999,
+        },
+      ],
+      41,
+    );
+    expect(rejected).toEqual({ at: 41, event: "client error", fields: {} });
+  });
+
+  it("preserves lagMs on ui thread stall events", () => {
+    expect(projectDiagnostic(["ui thread stall", { lagMs: 420, extra: "drop" }], 50)).toEqual({
+      at: 50,
+      event: "ui thread stall",
+      fields: { lagMs: 420 },
+    });
+  });
+
   it("revalidates saved fields and bounds history", () => {
     const events = restoreDiagnosticEvents(
       Array.from({ length: 1000 }, (_, at) => ({

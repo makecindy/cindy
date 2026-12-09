@@ -246,7 +246,9 @@ import { bindOrcaTeamStoreOutput, getRemoteOrcaSession } from '../../desktop/src
 import { createOrcaRemoteWorkerForwarder } from '../../desktop/src/main/maker-ipc/orcaRemoteWorkerBridge.js';
 import { compactSessionToolResults } from '../../desktop/src/main/localDb/toolResultCompactionCore.js';
 import { createHostAgentAuth } from './agent/auth-service.js';
-import { createLogger, getCurrentMainLogPath, getLogDir, getLogStreamHealth, initLogger, setCcDebugTailingEnabled } from '../../desktop/src/main/logger.js';
+import { createLogger, flushMainLogSync, getCurrentMainLogPath, getLogDir, getLogStreamHealth, initLogger, isBrokenStdioError, isTransientNetworkError, setCcDebugTailingEnabled } from '../../desktop/src/main/logger.js';
+import { reportDiagnosticError, reportUnknownDiagnosticError } from '../../desktop/src/main/log-upload/reportDiagnosticError.js';
+import { registerToolErrorDiagnosticSink } from '@cindy/mcps';
 import { readHostMainLogTail, readPluginRuntimeDiagnostics } from '../../desktop/src/main/diagnostics/hostDiagnosticsCore.js';
 import { reapCodexToolTreesSync } from '../../desktop/src/main/codex-tool-tree-reaper.js';
 import { SKILLHUB_LOCAL_STATE_CHANGED, SKILLHUB_PUBLISH_PROGRESS } from '@cindy/maker-shared/host-channel-contract';
@@ -679,6 +681,15 @@ const serviceLease = acquireHostServiceLease(profileDir);
 if (!serviceLease.held) throw new Error(`Cindy Host profile is busy (${serviceLease.reason}). Use status or stop for this profile.`);
 initLogger({ userDataDir: profileDir, isPackaged: true, logDir: path.join(profileDir, 'logs') });
 setCcDebugTailingEnabled(process.env.XDT_CC_DEBUG_NET === '1');
+registerToolErrorDiagnosticSink(({ server, tool, errorCode }) => {
+  reportDiagnosticError({
+    domain: 'mcp',
+    code: errorCode ?? 'TOOL_ERROR',
+    severity: 'warn',
+    component: server,
+    context: { tool },
+  });
+});
 const instanceId = randomUUID();
 let removeEndpoint: (() => void) | undefined;
 const releaseService = () => {
@@ -686,6 +697,28 @@ const releaseService = () => {
   finally { serviceLease.release(); }
 };
 process.once('exit', releaseService);
+process.on('unhandledRejection', (reason) => {
+  reportUnknownDiagnosticError('host', 'HOST_UNHANDLED_REJECTION', reason, {
+    component: 'host-process',
+  });
+});
+process.on('uncaughtException', (err) => {
+  if (isBrokenStdioError(err)) return;
+  if (isTransientNetworkError(err)) {
+    reportUnknownDiagnosticError('host', 'HOST_TRANSIENT_NETWORK_ERROR', err, {
+      severity: 'warn',
+      component: 'host-process',
+    });
+    return;
+  }
+  reportUnknownDiagnosticError('host', 'HOST_UNCAUGHT_EXCEPTION', err, {
+    severity: 'fatal',
+    component: 'host-process',
+  });
+  flushMainLogSync({ enterSyncMode: true });
+  releaseService();
+  process.exit(1);
+});
 const layout = hostRuntimeLayout();
 const chromiumExecutable = resolveHostChromiumExecutable(layout.packaged, layout.chromiumExecutable);
 const probeChromium = createHostChromiumProbe({ executablePath: chromiumExecutable, release: layout.chromiumInventory });

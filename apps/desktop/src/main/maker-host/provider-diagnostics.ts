@@ -30,6 +30,7 @@ import { getModelVisibilityOverride } from './model-visibility-mirror.js';
 import { withOpenCodeGoSessionHeader } from './opencode-go-session.js';
 import { withProviderAppAttribution } from './provider-app-attribution.js';
 import { createMakerLogger } from './logger-adapter.js';
+import { reportDiagnosticError } from '../log-upload/reportDiagnosticError.js';
 import { outboundFetch } from './outbound-fetch.desktop.js';
 import { bedrockFailureDiagnostic, hostCredentialEndpointAllowed, invocationModelRecord, probePiProvider, readBoundedResponseText, requiresNativeProviderAuth } from './pi-provider-transport.js';
 import { getProviderRouteCredentialRevision, isProviderRouteMutationInProgress, buildRouteDecision, providerRoutingForModel } from './provider-route.js';
@@ -377,6 +378,19 @@ function logProbeFailure(spec: ProviderProbeSpec, result: ProviderTestResult): P
     code: result.code,
     latencyMs: result.latencyMs,
     detail,
+  });
+  reportDiagnosticError({
+    domain: 'model-proxy',
+    code: result.code ?? 'PROBE_FAILED',
+    severity: 'warn',
+    component: 'provider-probe',
+    status: result.status,
+    context: {
+      agent: spec.agent,
+      provider: spec.catalogPresetId ?? 'custom',
+      wireProtocol: spec.wireProtocol ?? spec.api ?? 'default',
+      latencyMs: result.latencyMs,
+    },
   });
   return detail === result.detail ? result : { ...result, detail };
 }

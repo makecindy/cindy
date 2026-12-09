@@ -164,6 +164,15 @@ export function guardTrustedAppRendererIpcOnEvent(
   return guardTrustedAppRendererIpcOnEventForLocation(event, channel, currentRendererUrlOptions());
 }
 
+export function guardTrustedTopLevelCindyRendererIpcOnEvent(
+  event: IpcMainEvent,
+  channel: string,
+): boolean {
+  if (isTrustedTopLevelCindyRendererEventForLocation(event, currentRendererUrlOptions())) return true;
+  logRejectedIpcOnEvent(channel, isDisposedOrDestroyedIpcOnEvent(event));
+  return false;
+}
+
 export function resetTrustedAppRendererIpcOnLogThrottleForTest(): void {
   ipcOnRejectLastLogAt.clear();
 }

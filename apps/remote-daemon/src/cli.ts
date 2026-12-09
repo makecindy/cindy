@@ -4,6 +4,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveRemoteDaemonRoot, buildRemoteDaemonPaths } from './paths.js';
+import {
+  installRemoteDaemonErrorHandlers,
+  recordRemoteDaemonError,
+} from './diagnosticLog.js';
 import { REMOTE_DAEMON_VERSION, type DaemonEndpointRecord } from './protocol.js';
 import { RemoteDaemonServer } from './edge/daemonServer.js';
 import { RemoteDaemonEdgeManager } from './edge/edgeManager.js';
@@ -59,6 +63,8 @@ export async function runCli(argv: string[]): Promise<number> {
 
   if (command === 'start') {
     const store = new VersionedDaemonStore(rootDir);
+    const paths = store.paths;
+    installRemoteDaemonErrorHandlers(paths.logsDir);
     const managed = rest.includes('--managed');
     const rollback = managed ? null : await store.evaluateStartupRollback();
     if (rollback?.rolledBack) {
@@ -91,10 +97,22 @@ export async function runCli(argv: string[]): Promise<number> {
     daemon.attachEdgeManager(edgeManager);
 
     const endpoint = await daemon.start({ requireMedia: !synthetic }).catch(async (error) => {
+      recordRemoteDaemonError(paths.logsDir, {
+        code: 'DAEMON_START_FAILED',
+        severity: 'fatal',
+        component: 'daemon',
+        error,
+      });
       await daemon.close().catch(() => {});
       throw error;
     });
     await edgeManager.startFromEnvOrStore().catch((error) => {
+      recordRemoteDaemonError(paths.logsDir, {
+        code: 'EDGE_STARTUP_SKIPPED',
+        severity: 'warn',
+        component: 'edge-manager',
+        error,
+      });
       process.stderr.write(
         `[cindy-remote-daemon] initial edge startup skipped: ${error instanceof Error ? error.message : String(error)}\n`,
       );

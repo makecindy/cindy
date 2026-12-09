@@ -77,6 +77,10 @@ import {
   STARTUP_GATE_STALL_CHANNEL,
   type StartupGateStallSnapshot,
 } from '../shared/startupGateStall';
+import {
+  RENDERER_ERROR_REPORT_CHANNEL,
+  type RendererErrorReportInput,
+} from '../shared/rendererErrorReport';
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import { createRemoteReadBridge } from './remoteReadBridge';
 import { createChatFolderUpload } from './chatFolderUpload';
@@ -1457,6 +1461,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   reportStartupGateStall: (snapshot: StartupGateStallSnapshot): void =>
     ipcRenderer.send(STARTUP_GATE_STALL_CHANNEL, snapshot),
+
+  reportRendererError: (input: RendererErrorReportInput): void =>
+    ipcRenderer.send(RENDERER_ERROR_REPORT_CHANNEL, input),
 
   cindyFiles: {
     open: (filePath: string): Promise<CindyFileOpenResult> => ipcRenderer.invoke('cindy-files:open', filePath),

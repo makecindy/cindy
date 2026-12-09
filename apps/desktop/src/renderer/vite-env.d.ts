@@ -22,6 +22,7 @@ type LogUploadResult = import('../shared/logUpload').LogUploadResult;
 type LogUploadPreviewPayload = import('../shared/logUpload').LogUploadPreviewPayload;
 type ManualLogUploadOptions = import('../shared/logUpload').ManualLogUploadOptions;
 type StartupGateStallSnapshot = import('../shared/startupGateStall').StartupGateStallSnapshot;
+type RendererErrorReportInput = import('../shared/rendererErrorReport').RendererErrorReportInput;
 type CustomProviderUpdateOptions =
   import('../shared/customProviderUpdate').CustomProviderUpdateOptions;
 type CustomProviderUpdateResult =
@@ -1422,6 +1423,7 @@ interface ElectronAPI {
 
   /** 开屏卡住时上报一次启动门快照;main 校验字段后写进可上传的诊断日志。仅主窗 preload 提供。 */
   reportStartupGateStall?: (snapshot: StartupGateStallSnapshot) => void;
+  reportRendererError?: (input: RendererErrorReportInput) => void;
 
   cindyFiles: {
     open: (filePath: string) => Promise<import('../shared/cindyFile').CindyFileOpenResult>;
