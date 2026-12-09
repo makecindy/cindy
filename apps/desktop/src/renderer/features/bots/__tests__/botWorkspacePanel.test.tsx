@@ -11,6 +11,7 @@ import type { Session } from '@/lib/ccAgent.types';
 import * as sessionService from '@/lib/sessionService';
 import { botTaskLiveDetail, classifyBotWorkspaceTasks, collectGroupAssistantSessions } from '../useBotWorkspaceData';
 import { useTaskSnoozeClock } from '@/features/cc-agent/sidebar/useInboxUnread';
+import { usePartnerInboxTaskAction } from '@/features/cc-agent/hooks/usePartnerInboxTaskAction';
 import { projectIdentityKeyForSession } from '@/features/cc-agent/lib/projectGrouping';
 import { parseQualifiedSessionRef } from '../botFollowScopes';
 import { isTabKindDetachable } from '@/features/right-sidebar/registry';
@@ -548,6 +549,52 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
         selectedTaskDeviceId: null,
       }),
     );
+  });
+
+  it.each(['text', 'list'] as const)('keeps shared task rows navigation-only in %s mode', (mode) => {
+    h.mainViewMode.mockReturnValue({ mode });
+    const deviceLinkDeviceId = sharedTaskGuestPeer('task', 'member', 'other-device');
+    const createdBySession = { kind: 'session' as const, sessionId: 'partner-root', botId: 'bot-1' };
+    h.remoteSessions = [
+      makeSession({ id: 'shared-pending', title: 'Shared pending task', deviceLinkDeviceId, deviceLinkConnectionStatus: 'connected', createdBySession, userSendAt: '2026-12-06T09:40:00Z' }),
+      makeSession({ id: 'shared-archived', title: 'Shared archived task', deviceLinkDeviceId, deviceLinkConnectionStatus: 'connected', createdBySession, status: 'archived', userSendAt: '2026-12-06T09:10:00Z' }),
+    ];
+
+    render(<UnavailableWorktreeProvider>
+      <BotGlanceTabBody state={{ botId: 'bot-1', botName: 'Cindy' }} ctx={ctx} active shellVisible />
+    </UnavailableWorktreeProvider>);
+
+    for (const [bucket, title] of [['inbox', 'Shared pending task'], ['archived', 'Shared archived task']]) {
+      const section = within(screen.getByTestId(`bot-glance-section-${bucket}`));
+      expect(section.getByRole('button', { name: new RegExp(title) })).toBeTruthy();
+      expect(section.getByRole('button', { name: 'bots.workspace.openInMain' })).toBeTruthy();
+      expect(section.queryByRole('button', { name: 'ccAgent.sidebar.inbox.complete' })).toBeNull();
+      expect(section.queryByRole('button', { name: 'ccAgent.sidebar.inbox.snooze' })).toBeNull();
+      expect(section.queryByRole('button', { name: 'ccAgent.sidebar.sessionMenu.unarchive' })).toBeNull();
+    }
+  });
+
+  it('forwards unarchive while a remote completion is still in flight', async () => {
+    const remote = makeSession({
+      id: 'remote-task',
+      title: 'Remote task',
+      deviceLinkDeviceId: 'other-device',
+      deviceLinkConnectionStatus: 'connected',
+    });
+    const write = Promise.withResolvers<undefined>();
+    h.runSessionAction.mockReturnValueOnce(write.promise);
+    const { result } = renderHook(usePartnerInboxTaskAction);
+    const complete = result.current(remote, 'complete');
+    try {
+      await waitFor(() => expect(h.runSessionAction).toHaveBeenCalledTimes(1));
+      await result.current(remote, 'complete');
+      expect(h.runSessionAction).toHaveBeenCalledTimes(1);
+      await result.current({ ...remote, status: 'archived' }, 'unarchive');
+      expect(h.unarchiveSession).toHaveBeenCalledExactlyOnceWith(remote.id, { kind: 'device-link', deviceId: 'other-device' });
+    } finally {
+      write.resolve(undefined);
+      await complete;
+    }
   });
 
   it.each(['text', 'list'] as const)('supports complete, snooze, and unarchive alongside open-in-main in %s mode while hiding inbox actions on working rows', async (mode) => {

@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { MemoryRouter, useInRouterContext, useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import { isSharedTaskPeer } from '@cindy/device-link';
 import { prNumberLabel, prStatusKey, sessionPrUrl, type SessionPrRef } from '@cindy/maker-shared';
 
 import { FileTypeIcon } from '@/components/ui/file-type-icon';
@@ -99,7 +100,7 @@ function TaskRow({
     session: item.session,
     inboxMode: true,
     hideInboxActions: item.bucket === 'working',
-    allowInboxActions: true,
+    allowInboxActions: !isSharedTaskPeer(item.session.deviceLinkDeviceId ?? ''),
     taskInfoMode: 'inbox',
     sourceLabel,
     navigationOnly: true,

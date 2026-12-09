@@ -34,18 +34,17 @@ export function usePartnerInboxTaskAction() {
 
   return useCallback(
     async (session: Session, action: PartnerInboxTaskActionKind) => {
-      const rowKey = sessionRowKey(session);
-      if (inflightKeysRef.current.has(rowKey)) return;
-      inflightKeysRef.current.add(rowKey);
+      const offlineDeviceId = session.deviceLinkDeviceId;
+      if (isSharedTaskPeer(offlineDeviceId ?? '')) return;
+
+      const actionKey = `${action}:${sessionRowKey(session)}`;
+      if (inflightKeysRef.current.has(actionKey)) return;
+      inflightKeysRef.current.add(actionKey);
       try {
-        const offlineDeviceId = session.deviceLinkDeviceId;
         const statusWriteTarget: sessionService.SessionStatusWriteTarget = offlineDeviceId
           ? { kind: 'device-link', deviceId: offlineDeviceId }
           : { kind: 'local' };
-        const canHandleOfflineInbox =
-          Boolean(offlineDeviceId) &&
-          isRemoteSessionWriteBlocked(session) &&
-          !isSharedTaskPeer(offlineDeviceId ?? '');
+        const canHandleOfflineInbox = Boolean(offlineDeviceId) && isRemoteSessionWriteBlocked(session);
 
         if (action === 'unarchive') {
           if (canHandleOfflineInbox && offlineDeviceId) {
@@ -65,8 +64,6 @@ export function usePartnerInboxTaskAction() {
           await unarchiveSession(session.id, statusWriteTarget);
           return;
         }
-
-        if (isSharedTaskPeer(offlineDeviceId ?? '')) return;
 
         if (canHandleOfflineInbox && offlineDeviceId) {
           const rawHostSession =
@@ -136,7 +133,7 @@ export function usePartnerInboxTaskAction() {
         });
         return archived ? ('handled' as const) : undefined;
       } finally {
-        inflightKeysRef.current.delete(rowKey);
+        inflightKeysRef.current.delete(actionKey);
       }
     },
     [
