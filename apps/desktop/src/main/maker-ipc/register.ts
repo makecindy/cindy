@@ -1972,7 +1972,7 @@ import { createRemoteWorkingDirGuard } from '../device-link/remote-workdir-guard
 import { assertReviewSessionExternalInputAllowed } from '../reviewer/reviewSessionInputPolicy.js';
 import { createWorkerTurnStartSequencer } from './workerTurnStartSequencer.js';
 import { createBusinessSessionId } from '../sessionIds.js';
-import { forkSessionAtMessage } from '../maker-orchestration/fork.js';
+import { forkSessionAtMessage } from '../maker-orchestration/fork.desktop.js';
 import {
   isSessionAutoTitleEligible,
   refineCreatedTaskTitle,
