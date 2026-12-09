@@ -200,7 +200,7 @@ export function setComposerDraftOwner(ownerId: string | null): void {
   const ownerChanged = activeDataOwnerId !== ownerId;
   if (ownerChanged) {
     setBotGroupThreadAttachmentUrls([]);
-    for (const { timer } of persistTimers.values()) clearTimeout(timer);
+    for (const timer of persistTimers.values()) clearTimeout(timer);
     persistTimers.clear();
   }
   activeDataOwnerId = ownerId;
@@ -212,7 +212,7 @@ export function setComposerDraftOwner(ownerId: string | null): void {
 
 const SIGNED_OUT_OWNER_PREFIX = `owner:${encodeURIComponent('signed-out')}:`;
 const hydratedOwnerPrefixes = new Set<string>();
-const persistTimers = new Map<string, { timer: ReturnType<typeof setTimeout>; flushRemote?: () => boolean }>();
+const persistTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const persistedTextSnapshots = new Map<string, string>();
 let flushOnPageHideRegistered = false;
 let crossWindowSyncRegistered = false;
@@ -370,7 +370,6 @@ export function setComposerDraftRemoteSessionResolver(
 }
 
 export function recheckLocalComposerDraftReplayRoutes(): void {
-  for (const [key, { flushRemote }] of persistTimers) if (flushRemote?.()) cancelPersistDraft(key);
   syncBridge.recheckLocalReplayRoutes();
 }
 
@@ -491,7 +490,7 @@ function persistDraftText(sessionId: string, key: string): void {
 
 function cancelPersistDraft(key: string): void {
   const pending = persistTimers.get(key);
-  if (pending) clearTimeout(pending.timer);
+  if (pending !== undefined) clearTimeout(pending);
   persistTimers.delete(key);
 }
 
@@ -501,14 +500,13 @@ function schedulePersistDraft(sessionId: string, key: string): void {
     void syncBridge.syncAttachmentDiff(sessionId, drafts.get(key)?.attachments ?? []);
   }
   cancelPersistDraft(key);
-  const flushRemote = syncBridge.captureRemoteDebounce(sessionId, drafts.get(key)?.text ?? null);
-  persistTimers.set(key, {
-    flushRemote,
-    timer: setTimeout(() => {
+  persistTimers.set(
+    key,
+    setTimeout(() => {
       persistTimers.delete(key);
-      if (!flushRemote?.()) persistDraftText(sessionId, key);
+      persistDraftText(sessionId, key);
     }, COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS),
-  });
+  );
   if (!flushOnPageHideRegistered) {
     flushOnPageHideRegistered = true;
     try {
@@ -543,10 +541,10 @@ export function flushComposerDraftPersistence(): void {
   }
   if (isHostComposerDraftBridgeAvailable()) syncBridge.flushImeDeferredText();
   const prefix = ownerPrefix();
-  for (const [key, { flushRemote }] of [...persistTimers]) {
+  for (const key of [...persistTimers.keys()]) {
     cancelPersistDraft(key);
     const sessionId = key.startsWith(prefix) ? key.slice(prefix.length) : key;
-    if (!flushRemote?.()) persistDraftText(sessionId, key);
+    persistDraftText(sessionId, key);
   }
 }
 
@@ -1141,7 +1139,7 @@ export function resetComposerDraftSyncForTest(): void {
   syncBridge.resetForTest();
   hydratedOwnerPrefixes.clear();
   persistedTextSnapshots.clear();
-  for (const { timer } of persistTimers.values()) clearTimeout(timer);
+  for (const timer of persistTimers.values()) clearTimeout(timer);
   persistTimers.clear();
   drafts.clear();
   presenceCache.clear();

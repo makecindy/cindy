@@ -39,7 +39,6 @@ import {
   flushComposerDraftPersistence,
   getDraft,
   markComposerDraftTextEdited,
-  markRemoteDraftDeviceReconnected,
   mergeIncomingAttachments,
   recheckLocalComposerDraftReplayRoutes,
   registerDraftFlush,
@@ -48,7 +47,6 @@ import {
   setComposerDraftImeComposing,
   setComposerDraftOwner,
   setComposerDraftRemoteSessionResolver,
-  syncRemoteComposerDraft,
 } from '@/lib/composerDraftStore';
 import { isRemoteMediaUrl, parseRemoteMediaUrl } from '../../shared/remoteMediaUrl';
 
@@ -585,7 +583,7 @@ describe('composerDraftSyncBridge', () => {
         await fs.rm(dir, { recursive: true, force: true });
       }
     });
-    it.each(['fast', 'ordinary online', 'no baseline', 'offline'] as const)('keeps route-switch writes separate: %s', async (mode) => {
+    it.each([['W', 'D'], ['D', 'E'], ['D', null]] as const)('saves remote %s then %s while restoring only the local snapshot', async (first, next) => {
       const listed = { drafts: [{ sessionKey: key, text: 'B', revision: 3, updatedAt: Date.now(), attachments: [] }], revision: 3 };
       await recoverC(listed);
       const setRoute = (device: string | null) => {
@@ -593,21 +591,19 @@ describe('composerDraftSyncBridge', () => {
         recheckLocalComposerDraftReplayRoutes();
       };
       setRoute('mac-mini');
-      if (mode !== 'no baseline') {
-        remoteInvoke.mockResolvedValueOnce({ sessionKey: key, revision: 0, draft: null });
-        await syncRemoteComposerDraft('mac-mini', key);
-        remoteInvoke.mockClear();
-      }
-      remoteInvoke.mockResolvedValue({ applied: true, revision: 1, draft: null });
-      if (mode === 'offline') remoteInvoke.mockRejectedValueOnce(new Error('offline before write'));
-      edit('D');
-      if (mode === 'ordinary online') await vi.waitFor(() => expect(remoteInvoke).toHaveBeenCalledTimes(1));
-      setRoute(null);
+      remoteInvoke.mockResolvedValue({ applied: true, revision: 4, draft: null });
+      const held = Promise.withResolvers<{ applied: boolean; revision: number; draft: null }>();
+      if (next) remoteInvoke.mockReturnValueOnce(held.promise);
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        edit(first);
+        if (first === 'W') { await vi.advanceTimersByTimeAsync(400); edit('D'); }
+        setRoute(null);
+        await vi.advanceTimersByTimeAsync(400);
+        if (next === 'E') { setRoute('mac-mini'); edit('E'); await vi.advanceTimersByTimeAsync(400); setRoute(null); }
+      } finally { vi.useRealTimers(); held.resolve({ applied: true, revision: 1, draft: null }); }
       await vi.waitFor(() => expect(localMutate).toHaveBeenCalledTimes(2));
-      if (mode === 'offline') await markRemoteDraftDeviceReconnected('mac-mini');
-      if (mode === 'no baseline') expect(remoteInvoke).not.toHaveBeenCalled();
-      else expect(remoteInvoke).toHaveBeenCalledExactlyOnceWith('mac-mini', COMPOSER_DRAFT_MUTATE_CHANNEL, [expect.objectContaining({ baseRevision: 0, text: 'D' })]);
-      if (mode !== 'ordinary online') expect(readPersistedRemoteComposerDrafts(ownerPrefix)).toEqual([]);
+      expect(remoteInvoke.mock.calls).toEqual((next ? [first, next] : [first]).map(text => ['mac-mini', COMPOSER_DRAFT_MUTATE_CHANNEL, [expect.objectContaining({ text })]]));
       expect(localMutate.mock.calls.map(([mutation]) => mutation.text)).toEqual(['C', 'C']);
     });
   });
