@@ -402,19 +402,28 @@ export function ModelAdvancedDrawer({
   const videoModel = videoAgent ? row?.byAgent[videoAgent] : undefined;
   const imageInputAgent = imageAgent ?? videoAgent ?? primaryAgent;
   const imageInputSourceModel = imageAgent ? imageModel : videoAgent ? videoModel : primaryModel;
-  const imageInputTarget = imageInputAgent && imageInputSourceModel ? {
+  const mediaImageInputTarget = imageInputAgent && imageInputSourceModel ? {
     providerId: provider.id,
     agent: imageInputAgent,
     modelId: imageInputSourceModel.id,
     relatedTargets: [],
   } : null;
+  // The declaration picker applies to every chat alias in the row; media mode
+  // controls must stay scoped to the actual image/video route.
+  const imageInputTarget = contextTarget ?? mediaImageInputTarget;
   const imageInputOverride = useModelImageInputOverride(open ? imageInputTarget : null);
+  const separateMediaImageInputOverride = useModelImageInputOverride(
+    open && contextTarget ? mediaImageInputTarget : null,
+  );
+  const mediaCapabilityImageInputOverride = contextTarget
+    ? separateMediaImageInputOverride
+    : imageInputOverride;
   const videoCapability = videoModel?.userModelConfig?.mode === 'video_generation'
     ? videoModel.userModelConfig.modalities?.input.includes('image') ? 'edit' : 'generate' : 'default';
   const setImageCapability = async (value: string, kind: 'image' | 'video' = 'image') => {
     const agent = kind === 'image' ? imageAgent : videoAgent;
     const sourceModel = kind === 'image' ? imageModel : videoModel;
-    if (drawerSavingRef.current || imageInputOverride.loading || !agent || !sourceModel
+    if (drawerSavingRef.current || mediaCapabilityImageInputOverride.loading || !agent || !sourceModel
       || !['default', 'generate', 'edit'].includes(value)) return;
     const ownerAtStart = getDataOwnerGeneration();
     const baseline = pendingConfigRef.current?.base === provider
@@ -426,7 +435,7 @@ export function ModelAdvancedDrawer({
       const model = baseline.runtimes[agent]?.models.find(item => item.id === sourceModel.id);
       imageCapabilityBaselineRef.current.set(baselineKey, {
         supportsImageInput: model?.supportsImageInput,
-        imageOverride: imageInputOverride.value,
+        imageOverride: mediaCapabilityImageInputOverride.value,
       });
     }
     const restoreBaseline = value === 'default' ? imageCapabilityBaselineRef.current.get(baselineKey) : undefined;
@@ -453,7 +462,7 @@ export function ModelAdvancedDrawer({
         : value === 'edit';
       // Clear or restore only the local override owned by this media control.
       const overrideSaved = restoreBaseline || value !== 'default'
-        ? await imageInputOverride.setValue(targetOverride, ownerAtStart)
+        ? await mediaCapabilityImageInputOverride.setValue(targetOverride, ownerAtStart)
         : true;
       if (!overrideSaved || !isDataOwnerGenerationCurrent(ownerAtStart)) {
         if (!isDataOwnerGenerationCurrent(ownerAtStart)) return false;
