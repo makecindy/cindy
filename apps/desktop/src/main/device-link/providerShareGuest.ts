@@ -117,6 +117,7 @@ export const {
   onReceivedShareCatalogChanged,
   onProviderSharePeerRestart,
   getConfirmedReceivedShareIds,
+  assertReceivedShareNotRemoved,
   isReceivedShareExplicitlyLeft,
   findReceivedShare,
   receivedShareCredentialTrustInfo,
