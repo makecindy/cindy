@@ -1589,8 +1589,23 @@ export function useRemoteUnreadScheduleRows(): ReadonlySet<string> {
   return useSyncExternalStore(subscribe, () => unreadScheduleRows, () => unreadScheduleRows);
 }
 
-export function useRemoteFailedScheduleRows(): ReadonlySet<string> {
-  return useSyncExternalStore(subscribe, () => failedScheduleRows, () => failedScheduleRows);
+const EMPTY_REMOTE_FAILED_SCHEDULE_ROWS: ReadonlySet<string> = new Set();
+const subscribeNeverRemoteSchedules = () => () => {};
+
+function getRemoteFailedScheduleRowsSnapshot(): ReadonlySet<string> {
+  return failedScheduleRows;
+}
+
+function getEmptyRemoteFailedScheduleRows(): ReadonlySet<string> {
+  return EMPTY_REMOTE_FAILED_SCHEDULE_ROWS;
+}
+
+export function useRemoteFailedScheduleRows(enabled = true): ReadonlySet<string> {
+  return useSyncExternalStore(
+    enabled ? subscribe : subscribeNeverRemoteSchedules,
+    enabled ? getRemoteFailedScheduleRowsSnapshot : getEmptyRemoteFailedScheduleRows,
+    enabled ? getRemoteFailedScheduleRowsSnapshot : getEmptyRemoteFailedScheduleRows,
+  );
 }
 
 export function useRemoteSessionScheduleBindings(

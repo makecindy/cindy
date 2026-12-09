@@ -1983,7 +1983,7 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
 
   it('asks for the live route on steer and the send route on dispatch', async () => {
     const route = { agentKind: 'claude-code' as const, supportsRemote: false };
-    const sendToSessionHint = vi.fn((_id: string, receiver: 'live' | 'send') => receiver === 'live' ? route : undefined);
+    const sendToSessionHint = vi.fn(async (_id: string, receiver: 'live' | 'send') => receiver === 'live' ? route : undefined);
     const h = createHarness({ sendToSessionHint });
     const href = 'cindy://session/target';
     const referenced = (clientId: string) => makeItem(clientId, href, {
@@ -1997,6 +1997,24 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
     await vi.waitFor(() => expect(h.sendToAgent).toHaveBeenCalledOnce());
     expect(JSON.stringify(h.sendToAgent.mock.calls[0]?.[1])).not.toContain('send_to_session');
     expect(sendToSessionHint.mock.calls).toEqual([['route-steer', 'live'], ['route-send', 'send']]);
+  });
+
+  it('does not steer a late ACP capability result into a later turn', async () => {
+    let release!: () => void;
+    const ready = new Promise<void>(resolve => { release = resolve; });
+    const sendToSessionHint = vi.fn(async () => {
+      await ready;
+      return { agentKind: 'acp' as const, supportsRemote: false };
+    });
+    const h = createHarness({ sendToSessionHint });
+    h.setRunning(true);
+    h.setTurnGeneration(1);
+    const steering = h.coordinator.steer('acp-late-capability', makeItem('late-capability', 'Status?'));
+    await vi.waitFor(() => expect(sendToSessionHint).toHaveBeenCalledOnce());
+    h.setTurnGeneration(2);
+    release();
+    await steering;
+    expect(h.steerToAgent).not.toHaveBeenCalled();
   });
 
   it('carries message sources through steer delivery and the steer user row', async () => {

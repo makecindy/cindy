@@ -277,7 +277,7 @@ export function BotGroupNameTag({ children, title }: { children: ReactNode; titl
 export function BotGroupDateDivider({ timestamp, locale, timelineDay }: { timestamp: number; locale: string; timelineDay: number }) {
   return (
     <div data-testid="bot-group-date-divider" className="mt-6 flex select-none justify-center first:mt-0">
-      <span className="text-11 leading-4 text-[var(--text-tertiary)]">
+      <span className="text-12 leading-[1.667] text-[var(--text-tertiary)]">
         {formatBotTimelineDate(timestamp, locale, timelineDay)}
       </span>
     </div>
@@ -390,7 +390,7 @@ function Row({ message, highlighted, focusable, entering, block, children, first
 
 function SystemLine({ children, testId }: { children: ReactNode; testId?: string }) {
   return (
-    <div data-testid={testId} className="flex select-none items-center gap-3 text-12 text-[var(--text-tertiary)]">
+    <div data-testid={testId} className="flex select-none items-center gap-3 text-12 leading-[1.667] text-[var(--text-tertiary)]">
       <span aria-hidden className="h-px min-w-6 flex-1 bg-[var(--border-default)]" />
       {children}
       <span aria-hidden className="h-px min-w-6 flex-1 bg-[var(--border-default)]" />
@@ -497,6 +497,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
           <BotGroupRuntimeFailureNotice
             groupId={props.failureReadGroupId} noticeId={message.id} updatedAt={message.createdAt}
             name={name}
+            member={members.find(candidate => candidate.botId === message.authorBotId)}
             code={message.runtimeFailureCode}
             reason={message.runtimeFailureReason}
             diagnostic={message.runtimeFailureDiagnostic}
@@ -514,7 +515,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
     const key = botGroupNoticeKey(message.noticeCode, message.planId !== null);
     return (
       <Row {...rowProps} block="system">
-        <p className="select-none text-center text-12 leading-5 text-[var(--text-tertiary)]">{key ? t(key, { name }) : message.content}</p>
+        <p className="select-none text-center text-12 leading-[1.667] text-[var(--text-tertiary)]">{key ? t(key, { name }) : message.content}</p>
       </Row>
     );
   }
@@ -555,7 +556,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
       onOpen={() => props.onOpenThread!(message.id)} />
   ) : null;
   const inlineFailure = !message.pending && !message.deleted && props.runtimeFailures?.length ? (
-    <BotGroupInlineFailureNote groupId={props.failureReadGroupId} sourceCreatedAt={message.createdAt} failures={props.runtimeFailures} align={self && !thread ? 'end' : 'start'} />
+    <BotGroupInlineFailureNote members={members} groupId={props.failureReadGroupId} sourceCreatedAt={message.createdAt} failures={props.runtimeFailures} align={self && !thread ? 'end' : 'start'} />
   ) : null;
   const threadOrFailureRow = threadPreview && inlineFailure ? (
     <div

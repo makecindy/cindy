@@ -14,7 +14,7 @@ declare module './family-ports.js' {
 export const billingFamily = {
   ports: { billing: 'lazy' },
   family: 'billing',
-  resultFields: {},
+  resultFields: { 'billing:open-subscription-portal': { result: { url: 'required' } } },
   bind: ctx => billingIpcBindings(ctx.billing),
   replyChannels: [firstChannel, ...otherChannels],
   replyScope: () => captureReplyIdentity(),

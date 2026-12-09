@@ -453,19 +453,99 @@ await publish();
 
 使用包内文件的单页应用请用 hash 路由（如 `#/settings`），更改入口 URL 的路径或查询参数后，读取包内文件会失败。
 
-依赖包内文件时，把 `minCindyVersion` 设为实际首个支持此能力的发行版本。手动安装仍可能发生在旧客户端上。多文件页面必须把能力检测脚本和升级提示直接写在入口 HTML 内。先显示可读的提示，等 SDK 连接并确认 `cindy/package-assets` 后，再加载本页的外部模块。例如，下面的 `board.js` 与入口同目录，导出的 `render` 负责替换提示并显示正文：
+依赖包内文件时，把 `minCindyVersion` 设为实际首个支持此能力的发行版本。手动安装仍可能发生在旧客户端上。多文件页面必须把能力检测脚本和升级提示直接写在入口 HTML 内。升级提示默认隐藏，在入口内处理 SDK 缺失与能力检查，再加载外部模块。例如：
 
 ```html
-<main>如果页面没有打开，请升级 Cindy 后再试。</main>
+<main>正在打开看板…</main>
+<p id="upgrade" hidden>请升级 Cindy 后重新打开看板。</p>
 <script type="module">
-  import { App } from '@modelcontextprotocol/ext-apps';
-  const app = new App({ name: '看板', version: '1.0.0' }, {});
-  await app.connect();
-  if (app.getHostCapabilities()?.experimental?.['cindy/package-assets']) {
-    const { render } = await import('./board.js');
-    render(document.querySelector('main'));
+  const main = document.querySelector('main');
+  const showUpgrade = () => {
+    main.hidden = true;
+    document.querySelector('#upgrade').hidden = false;
+  };
+  const sdk = await import('@modelcontextprotocol/ext-apps').catch(() => null);
+  if (!sdk) showUpgrade();
+  else {
+    try {
+      const app = new sdk.App({ name: '看板', version: '1.0.0' }, {});
+      await app.connect();
+      if (app.getHostCapabilities()?.experimental?.['cindy/package-assets']) {
+        const { render } = await import('./board.js');
+        render(main);
+      } else showUpgrade();
+    } catch {
+      main.textContent = '看板加载失败，请重新打开。';
+    }
   }
 </script>
 ```
 
-这样即使旧宿主没有提供 SDK，HTML 里的提示也能显示。工具卡片需要处理初始结果时，在 `app.connect()` 前注册回调。声明了 `assetRoot` 的页面仅在运行插件的电脑上打开。远程打开时，新宿主会在读取入口 HTML 前提示用户前往该电脑，卡片仍可展示已有的文字摘要。要在手机、远程电脑或旧宿主上提供完整功能，请提供不声明该字段的单文件页面。设置或调整目录沿用页面原有批准，联网域与页面工具仍单独核对。
+工具卡片需要处理初始结果时，在 `app.connect()` 前注册回调。声明了 `assetRoot` 的页面仅在运行插件的电脑上打开。远程打开时，新宿主会在读取入口 HTML 前提示用户前往该电脑，卡片仍可展示已有的文字摘要。要在手机、远程电脑或旧宿主上提供完整功能，请提供不声明该字段的单文件页面。设置或调整目录沿用页面原有批准，联网域与页面工具仍单独核对。
+
+## 交互视图中的后台计算与音频处理
+
+执行电脑本机的插件页面可以在对应的 `mcpApps.ui.resources[]` 声明 `"browserFeatures": ["worker", "wasm"]`。按需选择其中一项或两项。只有该页面会开启所选能力，原有联网域和工具授权继续生效。必须依赖这些能力的插件，应按首个包含该功能的实际发行版本填写 `minCindyVersion`。
+
+在 `await app.connect()` 后分别检查所需能力。即使页面能访问 `Worker` 或 `WebAssembly` 对象，宿主策略也可能禁止执行。旧客户端、手机和远程查看端缺少所需能力时，可以显示基础结果；如果这项功能离不开它们，就显示操作提示。例如，下面的计算需要同时使用后台线程和 WASM，`runCalculation()` 是页面自己的计算函数：
+
+```js
+const features = app.getHostCapabilities()?.experimental?.['cindy/browser-features'];
+if (features?.worker === true && features?.wasm === true) {
+  await runCalculation();
+} else {
+  document.querySelector('main').textContent = '请在运行此插件的电脑上升级 Cindy 后再使用此功能。';
+}
+```
+
+如果只需要其中一项，只检查对应字段。多文件页面把这段判断放在上一节的入口检测之后。
+
+**后台线程。** 把 Worker 及其依赖打成单个 JavaScript 文件，放入页面声明的 `assetRoot`。例如，用 esbuild 打包含相对导入的入口：
+
+```sh
+esbuild src/worker.js --bundle --format=iife --outfile=ui/worker.js
+```
+
+在同目录的页面中读取脚本并启动 Worker：
+
+```js
+async function compute() {
+  const response = await fetch('./worker.js');
+  if (!response.ok) throw new Error(`Worker 脚本加载失败（${response.status}）`);
+  const input = await fetch('./input.json');
+  if (!input.ok) throw new Error(`输入加载失败（${input.status}）`);
+  const data = await input.json();
+  const url = URL.createObjectURL(await response.blob());
+  let worker;
+  try {
+    worker = new Worker(url);
+    return await new Promise((resolve, reject) => {
+      worker.onmessage = event => resolve(event.data);
+      worker.onerror = reject;
+      worker.postMessage(data);
+    });
+  } finally {
+    worker?.terminate();
+    URL.revokeObjectURL(url);
+  }
+}
+```
+
+宿主只允许用 blob URL 启动 Worker。`new Worker('./x.js')` 和 `new Worker(new URL('./x.js', import.meta.url))` 都不支持。blob Worker 没有包目录作为基准，脚本中的相对 `import` 和 `importScripts('./x.js')` 无法加载包内依赖；Worker 也不能直接 `fetch` 包内文件。它对外发出的请求仍受页面 `connectDomains` 限制。需要画布时在 Worker 内检测 `typeof OffscreenCanvas === 'function'`。
+
+**WebAssembly。** 推荐将 `calc.wasm` 放在页面声明的 `assetRoot` 内。页面确认宿主提供 `wasm` 能力后，按相对路径读取；宿主以 `application/wasm` 供应文件，可以直接流式编译。下面的函数也适用于已获联网授权、但返回其他 Content-Type 的服务：
+
+```js
+async function loadWasm(url = './calc.wasm') {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`WASM 加载失败（${response.status}）`);
+  if (response.headers.get('Content-Type')?.trim().toLowerCase() === 'application/wasm') {
+    return WebAssembly.instantiateStreaming(response);
+  }
+  return WebAssembly.instantiate(await response.arrayBuffer());
+}
+```
+
+如需在单个脚本里交付模块，也可以用 esbuild 将字节内联：在源码中从 `./calc.wasm` 默认导入 `bytes`，打包时使用 `--bundle --format=esm --loader:.wasm=binary`，执行 `await WebAssembly.instantiate(bytes)`。这两种写法都需要 WASM 能力，JavaScript 的 `eval` 和 `new Function` 仍被禁止。
+
+AudioWorklet 沿用浏览器已有能力。将处理器模块放在页面声明的 `assetRoot` 内，或从已声明的 `resourceDomains` 加载。blob 地址不受支持。使用时检查 `globalThis.isSecureContext && typeof AudioWorkletNode === 'function' && !!context.audioWorklet`，其中 `context` 是页面创建的 AudioContext 或 OfflineAudioContext。用 `await context.audioWorklet.addModule(url)` 确认模块加载成功后再创建处理节点。

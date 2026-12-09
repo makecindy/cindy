@@ -16,7 +16,7 @@
 | [Cindy Design System（不可约简视觉裁决）](../design-rules/DESIGN.md) | 新增或修改任何 Desktop/Mobile UI 组件、样式、布局、动效或文案之前 | 路径 |
 | [菜单栏与托盘的设备页及用量页](../design-rules/macos-menu-bar-quota.md) | 修改 macOS 菜单栏或 Windows 托盘额度面板的额度页签、设备入口、设备列表、远程控制状态或用量页之前 | 路径 |
 | [ACP 插件执行引擎与插件模型不可约简契约](acp-plugin-harness.md) | 修改 `EngineKind` 分发、ACP 引擎、插件引擎准入/切换/收藏/账号池或插件路由模型之前 | 路径 |
-| [架构原则与不变量](architecture-invariants.md) | 修改主界面布局树、双启动器端口装配、Orca 注意力状态或回报派发、跨端 Inbox 分组或自定义 `React.memo` 比较器之前 | 路径 |
+| [架构原则与不变量](architecture-invariants.md) | 修改主界面布局树、双启动器端口装配、Orca 注意力状态或回报派发、跨端 Inbox 分组或自定义 `React.memo` 比较器之前；新增主进程 IPC 通道或本机能力之前 | 路径 |
 | [cindy-updater 高风险模块（红线）](cindy-updater.md) | 修改自动更新服务或统一下载器传输/重试/超时逻辑之前 | 路径 |
 | [上下文预算、引擎能力矩阵与 Prompt Cache 守门](context-budget-and-capabilities.md) | 调整会话上下文注入、MCP 工具面门控、系统提示词分段、工具默认返回上限或新增上下文瘦身 PR 之前 | 路径 |
 | [凭证与本地存储安全（红线）](credentials-and-local-storage.md) | 修改凭证存储、safeStorage、OAuth/CLI 登录、userData 落盘或临时目录之前 | 路径 |
@@ -40,6 +40,7 @@
 | [仓库结构与核心入口速查](repo-map.md) | 首次定位模块归属、跨端入口或不确定改动影响面之前 | 主题 |
 | [服务器通道调用审查](server-channel-review.md) | 新增或修改直接/间接的服务器请求、订阅、推送、同步、轮询或重试之前 | 路径 |
 | [伙伴工具装配](../product-rules/cindy-bots-runtime.md) | 修改伙伴的 MCP 挂载、工具权限、Codex 能力路由或 IM 连接之前 | 路径 |
+| [Cindy 记忆（普通任务的长期记忆）](../product-rules/cindy-memory.md) | 改动 Cindy 记忆的作用域、索引、写入与读取工具、记忆页或保存回执前。 | 路径 |
 | [Cindy 核心产品原则](../product-rules/core-product-principles.md) | 新增或调整产品功能、判断能力应进入 Core / Skill / 插件、设计人机交互或多端体验之前 | 主题 |
 | [代输入与续接](../product-rules/input-handoff.md) | 修改代输入卡、宿主读页与执行、终端 askpass 或表单值传递之前 | 路径 |
 | [插件交互视图](../product-rules/plugin-views.md) | 为插件或自定义 MCP 页面命名、设计新能力或调整跨设备体验之前 | 路径 |
@@ -53,7 +54,7 @@
 | [Cindy Design System（不可约简视觉裁决）](../design-rules/DESIGN.md) | `apps/desktop/src/renderer/**`<br>`apps/mobile/app/**`<br>`apps/mobile/src/**/*.tsx`<br>`apps/mobile/src/theme/**`<br>`packages/design-tokens/**` |
 | [菜单栏与托盘的设备页及用量页](../design-rules/macos-menu-bar-quota.md) | `apps/desktop/native/menubar/**`<br>`apps/desktop/src/main/menubar/**`<br>`apps/desktop/src/main/quota-overview/**`<br>`apps/desktop/src/renderer/quota-tray-*.tsx`<br>`apps/desktop/src/renderer/styles/quota-tray.css` |
 | [ACP 插件执行引擎与插件模型不可约简契约](acp-plugin-harness.md) | `packages/maker-core/src/agents/acp/**`<br>`packages/maker-core/src/types/common.ts`<br>`packages/device-link/src/modelFavorites.ts`<br>`apps/desktop/src/main/cindy-brain/pluginHarnesses.ts`<br>`apps/desktop/src/main/plugin-engine-accounts/**`<br>`apps/desktop/src/main/maker-ipc/{pluginEngineSessionAdmission,sessionAgentSwitchHandler,pluginEnginesIpc}*`<br>`apps/desktop/src/shared/{agentKindConversion,pluginEngines,pluginModelPicker}.ts` |
-| [架构原则与不变量](architecture-invariants.md) | `apps/host/**`<br>`apps/desktop/src/main/**/*.desktop.ts`<br>`apps/desktop/src/main/**/*Core.ts`<br>`apps/desktop/src/main/maker-ipc/**`<br>`apps/desktop/src/main/layout/**`<br>`apps/desktop/src/shared/layoutTree.ts`<br>`apps/desktop/src/renderer/panels/registry.ts`<br>`apps/desktop/src/renderer/features/cc-agent/**`<br>`apps/desktop/src/renderer/features/right-sidebar/plugins/orca-workers/**`<br>`apps/mobile/src/session/HomeSurface.tsx`<br>`packages/maker-shared/src/liveTaskPriority.ts` |
+| [架构原则与不变量](architecture-invariants.md) | `apps/host/**`<br>`apps/desktop/src/main/**/*.desktop.ts`<br>`apps/desktop/src/main/**/*Core.ts`<br>`apps/desktop/src/main/**`<br>`apps/desktop/src/main/maker-ipc/**`<br>`apps/desktop/src/main/layout/**`<br>`apps/desktop/src/shared/layoutTree.ts`<br>`apps/desktop/src/renderer/panels/registry.ts`<br>`apps/desktop/src/renderer/features/cc-agent/**`<br>`apps/desktop/src/renderer/features/right-sidebar/plugins/orca-workers/**`<br>`apps/mobile/src/session/HomeSurface.tsx`<br>`packages/maker-shared/src/liveTaskPriority.ts` |
 | [cindy-updater 高风险模块（红线）](cindy-updater.md) | `apps/desktop/cindy-updater/**`<br>`apps/desktop/src/main/downloader/**`<br>`apps/desktop/src/main/update*.ts` |
 | [上下文预算、引擎能力矩阵与 Prompt Cache 守门](context-budget-and-capabilities.md) | `packages/maker-core/src/agents/shared/context-{footprint,capability-matrix}.ts`<br>`apps/desktop/src/main/mcp-integrations/{codexEnvironment,piEnvironment,sessionMcpGating,ghost}.ts` |
 | [凭证与本地存储安全（红线）](credentials-and-local-storage.md) | `apps/desktop/src/main/secrets/**`<br>`apps/desktop/src/main/**/*{C,c}redential*.ts`<br>`apps/desktop/src/main/{devKeychain,safeStorage,authManager}.ts`<br>`apps/mobile/src/auth/secureStorage.ts` |
@@ -75,6 +76,7 @@
 | [远程连接与手机端适配](remote-and-mobile-adaptation.md) | `packages/{device-link,remote-file-service,maker-remote-ssh}/**`<br>`apps/desktop/src/main/device-link/**`<br>`apps/mobile/src/device-link/**` |
 | [服务器通道调用审查](server-channel-review.md) | `packages/{device-link,device-link-relay,heartbeat-client}/**`<br>`apps/desktop/src/main/{heartbeatService,clientEndpointsService,serverApiClient*}.ts`<br>`apps/desktop/src/main/companion-cloud/**` |
 | [伙伴工具装配](../product-rules/cindy-bots-runtime.md) | `packages/maker-core/src/agents/codex/capability-routing.ts`<br>`apps/desktop/src/main/maker-host/**/{botMcpCatalog,botToolsetAvailability}*` |
+| [Cindy 记忆（普通任务的长期记忆）](../product-rules/cindy-memory.md) | `packages/maker-core/src/memory/**`<br>`packages/lizi-mcps/src/memory/**`<br>`apps/desktop/src/main/maker-ipc/makerMemoryEntriesService.ts`<br>`apps/desktop/src/renderer/components/memory/**` |
 | [代输入与续接](../product-rules/input-handoff.md) | `apps/desktop/src/main/input-handoff/**`<br>`apps/desktop/src/renderer/features/input-handoff/**`<br>`apps/mobile/src/inputHandoff/**`<br>`packages/device-link/src/**/inputHandoff*` |
 | [插件交互视图](../product-rules/plugin-views.md) | `apps/desktop/src/main/mcp-apps/**`<br>`packages/plugin-protocol/src/toolUi.ts`<br>`apps/desktop/src/renderer/cindy-brain/PluginUiView.tsx`<br>`apps/desktop/src/renderer/components/chat/McpAppCard.tsx`<br>`apps/mobile/src/session/McpAppCard.tsx` |
 | [区域与版本关系](../product-rules/region-and-editions.md) | `apps/desktop/src/shared/{brandRegion,regionCode}.ts`<br>`packages/maker-shared/src/brandIdentity.ts`<br>`packages/maker-shared/src/{clientEndpoints,clientEndpointSchema}.ts`<br>`config/endpoint*.json`<br>`scripts/shared/{client-endpoint-build-env.cjs,desktop-dev-region.mjs}`<br>`apps/desktop/src/main/{clientEndpointsService,regionUserData}.ts`<br>`apps/desktop/scripts/package-desktop.mjs`<br>`apps/mobile/app.config.js`<br>`apps/mobile/src/config/clientEndpointStartup.ts`<br>`apps/mobile/scripts/lib/mobile-dev-region.mjs`<br>`scripts/brand-terminology-guard.mjs` |

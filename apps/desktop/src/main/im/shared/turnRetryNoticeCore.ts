@@ -414,6 +414,10 @@ export function createTurnRetryNotices(
       return imText('imBot.text.shared.outputLimit.silentStopExhausted');
     }
     const { message, errorStatus, codexErrorInfo } = terminalErrorRecord(data);
+    if (data && typeof data === 'object' && 'reason' in data
+      && data.reason === 'provider-rejected-before-dispatch' && message === 'acp-image-prompt-too-large') {
+      return imText('chat.errorBanner.acpImagePromptTooLarge');
+    }
     if (/(?:^|"message"\s*:\s*")Audio input is not (?:supported for this request|available)\.?(?:"|$)/i.test(message.trim())) {
       return imText('imBot.text.shared.audioInputUnavailable');
     }
