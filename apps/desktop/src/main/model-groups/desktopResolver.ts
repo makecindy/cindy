@@ -130,7 +130,7 @@ function evaluatePoolQuota(
 ): ModelGroupPoolQuotaFact {
   const usable = accounts.filter((account) => !account.paused && (account.status === 'ready' || account.status === 'limited'));
   if (usable.length === 0) return { available: false, windows: null };
-  const normalizedModel = source.model.replace(/^chatgpt\//, '');
+  const normalizedModel = source.agentKind === 'acp' ? source.model : source.model.replace(/^chatgpt\//, '');
   const modelScope = coolingScope(normalizedModel);
   const evaluated = usable.map((account) => {
     const applicable = filterPoolWindowsForModel(toModelGroupWindows(account.windows), source, now);
@@ -224,7 +224,15 @@ function readPoolQuota(
   );
 
   if (source.agentDeviceId) {
-    if (matchedPool) return evaluatePoolQuota(matchedPool.accounts, source, now, true);
+    if (matchedPool) {
+      if (isProviderShareAgentDeviceId(source.agentDeviceId) && source.agentKind === 'acp') {
+        if (source.model === PLUGIN_ENGINE_DEFAULT_MODEL || !matchedPool.accounts.some(account =>
+          account.windows.some(window => window.models?.includes(source.model)))) return null;
+        return evaluatePoolQuota(matchedPool.accounts.filter(account =>
+          account.routingModelIds?.includes(source.model)), source, now, true);
+      }
+      return evaluatePoolQuota(matchedPool.accounts, source, now, true);
+    }
     if (build && !build.routing) {
       const pooledInputs = (build.input.sources ?? []).filter(
         (item): item is MenubarSubscriptionInput =>

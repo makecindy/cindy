@@ -4,7 +4,7 @@ import type { ProviderView } from '@cindy/model-providers';
 import { modelGroupCandidateKey, type ModelGroupRoute } from '../../../shared/modelGroups.js';
 import type { PluginEngineView } from '../../../shared/pluginEngines.js';
 import type { ProviderGroupConfig, ProviderGroupMember } from '../../../shared/providerGroup.js';
-import type { ProviderShareInsights } from '../../../shared/providerShareInsights.js';
+import type { ProviderShareInsights, ProviderShareQuotaAccount } from '../../../shared/providerShareInsights.js';
 import type { SubscriptionAccountUsage } from '../../../shared/subscriptionAccounts.js';
 import { pluginEngineSource } from '../../menubar/collect.js';
 import { SharedQuotaReader, sharedSubscription } from '../../menubar/sharedSubscriptions.js';
@@ -1305,8 +1305,9 @@ it.each([false, true])('routes a shared Antigravity pool by the requested model 
     models: [{ id: gemini, displayName: 'Gemini 4 Neon' }, { id: opus, displayName: 'Claude Opus 4.6' }],
     permissionModes: [], defaultPermissionMode: 'ask',
   };
-  const accounts = (reversed ? [gemini, opus] : [opus, gemini]).map(depleted => ({
+  const accounts: ProviderShareQuotaAccount[] = (reversed ? [gemini, opus] : [opus, gemini]).map(depleted => ({
     state: 'ready' as const, updatedAt: now, balance: null,
+    routing: { models: [gemini, opus], coolingScopes: {} as Record<string, number> },
     windows: [gemini, opus].flatMap(model => [300, 10080].map(windowMinutes => ({
       kind: windowMinutes === 300 ? 'session' as const : 'week' as const,
       label: `${model === gemini ? 'Gemini Models' : 'Claude and GPT models'} · ${windowMinutes === 300 ? '5h' : 'weekly'}`,
@@ -1344,6 +1345,49 @@ it.each([false, true])('routes a shared Antigravity pool by the requested model 
     };
     await select(gemini, true);
     await select(opus, true);
+    const primary = accounts[reversed ? 1 : 0]!;
+    const other = accounts[reversed ? 0 : 1]!;
+    const originalRouting = other.routing;
+    other.routing = { models: [gemini, opus], coolingScopes: { '': now + 60_000 } };
+    reader.refresh();
+    await reader.settled();
+    await select(gemini, true);
+    await select(opus, false, 10);
+    other.routing = { models: [gemini, opus], coolingScopes: { 'claude:opus': now + 60_000 } };
+    reader.refresh();
+    await reader.settled();
+    await select(opus, false, 10);
+    other.routing = originalRouting;
+    primary.routing = { models: [gemini, opus], coolingScopes: { [`model:${gemini}`]: now + 60_000 } };
+    reader.refresh();
+    await reader.settled();
+    await select(gemini, false, 10);
+    await select(opus, true);
+    primary.routing = originalRouting;
+    const originalWindows = accounts.map(account => account.windows);
+    other.windows = other.windows.map(window => ({ ...window, models: undefined }));
+    reader.refresh();
+    await reader.settled();
+    expect(host.quotaRouting?.pools).toHaveLength(0);
+    await select(opus, false);
+    for (const account of accounts) {
+      account.windows = account.windows.map(window => ({ ...window, models: undefined }));
+    }
+    reader.refresh();
+    await reader.settled();
+    expect(host.quotaRouting?.pools).toHaveLength(0);
+    await select(gemini, true);
+    await select(opus, false);
+    for (const [index, account] of accounts.entries()) account.windows = originalWindows[index]!;
+    delete other.routing;
+    reader.refresh();
+    await reader.settled();
+    expect(host.quotaRouting?.pools).toHaveLength(0);
+    await select(opus, false);
+    other.routing = originalRouting;
+    reader.refresh();
+    await reader.settled();
+    await select(opus, true);
     for (const account of insights.quota!.accounts) {
       for (const window of account.windows) if (window.models?.includes(opus)) window.remainingPercent = 0;
     }
@@ -1352,24 +1396,23 @@ it.each([false, true])('routes a shared Antigravity pool by the requested model 
     await select(gemini, true);
     await select(opus, false);
 
-    const primary = accounts[reversed ? 1 : 0]!;
-    const other = accounts[reversed ? 0 : 1]!;
     const allWindows = primary.windows;
     for (const depleted of [opus, gemini]) {
       const healthy = depleted === opus ? gemini : opus;
       primary.windows = allWindows.map(window => ({
         ...window,
-        remainingPercent: window.models.includes(depleted) ? 0 : window.kind === 'session' ? 98 : 90,
+        remainingPercent: window.models?.includes(depleted) ? 0 : window.kind === 'session' ? 98 : 90,
       }));
-      other.windows = allWindows.filter(window => window.models.includes(healthy))
+      other.windows = allWindows.filter(window => window.models?.includes(healthy))
         .map(window => ({ ...window, remainingPercent: 50 }));
+      other.routing = { models: [healthy], coolingScopes: {} };
       reader.refresh();
       await reader.settled();
       await select(healthy, true);
       await select(depleted, false);
     }
 
-    primary.windows = primary.windows.filter(window => window.models.includes(opus));
+    primary.windows = primary.windows.filter(window => window.models?.includes(opus));
     reader.refresh();
     await reader.settled();
     await select(gemini, true, null);

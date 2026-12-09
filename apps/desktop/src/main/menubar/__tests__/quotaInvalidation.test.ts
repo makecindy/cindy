@@ -1360,7 +1360,7 @@ it('keeps all readable Antigravity share account windows in routing across repub
   const opus = 'claude-opus-4-6-thinking';
   mocks.sharedProviderId = providerId;
   const account = (geminiLeft: number, opusLeft: number, opusReset: number) => ({
-    state: 'ready', updatedAt: now, balance: null, windows: [
+    state: 'ready', updatedAt: now, balance: null, routing: { models: [gemini, opus], coolingScopes: { '': now + 500 } }, windows: [
       { kind: 'week', label: 'Gemini Models · weekly', models: [gemini], remainingPercent: geminiLeft, resetsAt: now + 60_000, windowMinutes: 10_080 },
       { kind: 'week', label: 'Claude and GPT models · weekly', models: [opus], remainingPercent: opusLeft, resetsAt: opusReset, windowMinutes: 10_080 },
     ],
@@ -1382,7 +1382,11 @@ it('keeps all readable Antigravity share account windows in routing across repub
     ] });
     expect(overview.latest()?.input.sources).toMatchObject([{ id: 'share:share-one', windows: [{ usedPercent: 10 }, { usedPercent: 100 }] }]);
     expect(mocks.sharedRead).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(1_000);
+    expect(sharePool()?.accounts[0]?.coolingScopes).toEqual({ '': now + 500 });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(sharePool()?.accounts[0]?.coolingScopes).toEqual({});
+    expect(mocks.sharedRead).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(500);
     expect(snapshot()?.pools).toHaveLength(2);
     expect(sharePool()?.accounts[1]?.windows).toMatchObject([{ models: [gemini], usedPercent: 100 }]);
     expect(mocks.sharedRead).toHaveBeenCalledTimes(1);

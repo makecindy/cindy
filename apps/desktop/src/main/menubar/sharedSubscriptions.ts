@@ -1,6 +1,7 @@
 import type { ProviderShareReceived } from '@cindy/device-link';
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import { parsePluginQuotaWindowLabel } from '@cindy/maker-shared/plugin-engine-quota';
+import { labelHasModelScope } from '@cindy/maker-shared/mixed-balance';
 import { parseProviderShareInsights, type ProviderShareQuotaAccount } from '../../shared/providerShareInsights.js';
 import { providerLogo } from './logos.js';
 import type { MenubarSubscriptionInput, MenubarWindowInput, QuotaRoutingPoolSummary } from './snapshot.js';
@@ -55,10 +56,18 @@ function sharedQuotaProjection(share: ProviderShareReceived, raw: unknown, nowMs
       highestWeekly: view.quota.group || view.quota.partial || view.quota.accounts.length > 1 },
   };
   if (!isAntigravity || view.quota.accounts.length < 2) return { source };
+  const readyAccounts = view.quota.accounts.filter(entry => entry.state === 'ready' && !entry.balance);
+  if (readyAccounts.some(entry => !entry.routing || entry.windows.some(window =>
+    (window.resetsAt === null || window.resetsAt > nowMs)
+    && window.models === undefined && labelHasModelScope(window.label)))) return { source };
   const routingAccounts = view.quota.accounts.flatMap((entry, index) => {
-    if (entry.state !== 'ready' || entry.balance) return [];
+    if (entry.state !== 'ready' || entry.balance || !entry.routing) return [];
     const windows = sharedAccountWindows(entry, nowMs, isAntigravity);
-    return windows.length > 0 ? [{ id: `shared-${index}`, paused: false, status: 'ready' as const, windows }] : [];
+    return windows.length > 0 ? [{
+      id: `shared-${index}`, paused: false, status: 'ready' as const, windows,
+      routingModelIds: entry.routing.models,
+      coolingScopes: Object.fromEntries(Object.entries(entry.routing.coolingScopes).filter(([, until]) => until > nowMs)),
+    }] : [];
   });
   return routingAccounts.length > 1 ? {
     source,
@@ -259,7 +268,10 @@ export class SharedQuotaReader {
     const routingPools = projections.flatMap(projection => projection.routingPool ? [projection.routingPool] : []);
     this.deps.publish(sources, routingPools);
     const windows = [...sources.flatMap(source => source.windows), ...routingPools.flatMap(pool => pool.accounts.flatMap(account => account.windows))];
-    const resets = windows.flatMap(window => window.resetsAtMs !== null ? [window.resetsAtMs] : []);
+    const resets = [
+      ...windows.flatMap(window => window.resetsAtMs !== null ? [window.resetsAtMs] : []),
+      ...routingPools.flatMap(pool => pool.accounts.flatMap(account => Object.values(account.coolingScopes ?? {}))),
+    ];
     if (resets.length) this.expiryTimer = setTimeout(() => {
       this.expiryTimer = null;
       this.publishReadings();
