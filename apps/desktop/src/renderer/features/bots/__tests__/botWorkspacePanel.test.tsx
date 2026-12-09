@@ -8,6 +8,7 @@ import { parseQualifiedSessionRef } from '../botFollowScopes';
 import { isTabKindDetachable } from '@/features/right-sidebar/registry';
 import { buildSessionCreatedBy, parseSessionCreatedBy } from '../../../../shared/sessionOrigin';
 import { resolveEmbeddedSidebarHost } from '@/features/right-sidebar/lib/embeddedSidebarHost';
+import { registerSessionMenuActions } from '@/features/cc-agent/sidebar/sessionMenuActionsStore';
 
 const h = vi.hoisted(() => ({
   navigate: vi.fn(),
@@ -428,19 +429,39 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
       workspaceKind: 'project',
       userSendAt: '2026-12-06T09:40:00Z',
     });
-    h.sessions = [session];
-    render(<BotGlanceTabBody
-      state={{ botId: 'bot-1', botName: 'Cindy', selectedTaskId: session.id }}
-      ctx={ctx}
-      active
-      shellVisible
-    />);
-    fireEvent.keyDown(screen.getByTestId('bot-glance-task-menu'), { key: 'Enter' });
-    for (const key of ['rename', 'copySessionLink', 'exportShare', 'openInNewWindow', 'archived', 'delete']) {
-      expect(screen.getByRole('menuitem', { name: `ccAgent.sidebar.sessionMenu.${key}` })).toBeTruthy();
+    const onAction = vi.fn((_id: string, _action: string, _session?: Session, _onDeleteSuccess?: () => void) => {});
+    const unregister = registerSessionMenuActions({
+      MenuComponent: () => null,
+      resolveSession: () => null,
+      onAction,
+      onRename: vi.fn(),
+      onTogglePin: vi.fn(),
+      onMoveSession: vi.fn(),
+    });
+    try {
+      h.sessions = [session];
+      render(<BotGlanceTabBody
+        state={{ botId: 'bot-1', botName: 'Cindy', selectedTaskId: session.id }}
+        ctx={ctx}
+        active
+        shellVisible
+      />);
+      fireEvent.keyDown(screen.getByTestId('bot-glance-task-menu'), { key: 'Enter' });
+      for (const key of ['rename', 'copySessionLink', 'exportShare', 'openInNewWindow', 'archived', 'delete']) {
+        expect(screen.getByRole('menuitem', { name: `ccAgent.sidebar.sessionMenu.${key}` })).toBeTruthy();
+      }
+      expect(screen.queryByRole('menuitem', { name: 'ccAgent.sidebar.sessionMenu.pin' })).toBeNull();
+      expect(screen.queryByRole('menuitem', { name: 'projectSettings.title' })).toBeNull();
+
+      fireEvent.click(screen.getByRole('menuitem', { name: 'ccAgent.sidebar.sessionMenu.delete' }));
+      expect(onAction).toHaveBeenCalledExactlyOnceWith(session.id, 'delete', session, expect.any(Function));
+      expect(h.patchState).not.toHaveBeenCalledWith(expect.objectContaining({ selectedTaskId: null }));
+      act(() => onAction.mock.calls[0]?.[3]?.());
+      expect(h.patchState).toHaveBeenCalledWith(expect.objectContaining({ selectedTaskId: null }));
+    } finally {
+      cleanup();
+      unregister();
     }
-    expect(screen.queryByRole('menuitem', { name: 'ccAgent.sidebar.sessionMenu.pin' })).toBeNull();
-    expect(screen.queryByRole('menuitem', { name: 'projectSettings.title' })).toBeNull();
   });
 
   it('clears passive done attention when viewing a completed task in Level-2, but preserves awaiting/error and blocks Esc during awaiting prompts', () => {

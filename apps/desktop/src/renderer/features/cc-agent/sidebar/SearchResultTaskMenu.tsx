@@ -69,6 +69,7 @@ export function SearchResultTaskMenu(props: SearchResultTaskMenuProps) {
 type SessionTaskMenuBodyProps = Omit<SearchResultTaskMenuProps, 'actions' | 'menuPos' | 'isEditing'> &
   Pick<ComponentProps<typeof SessionTaskMenu>, 'open' | 'teammateTask' | 'contextItems' |
     'contextMenuEvents' | 'showActiveTaskShortcuts'> & {
+    onDeleteSuccess?: () => void;
     actions: Pick<SearchResultTaskMenuActions, 'onAction' | 'onMoveSession' | 'projectOptions'> &
       Partial<Pick<SearchResultTaskMenuActions, 'onTogglePin'>>;
   };
@@ -88,6 +89,7 @@ export function SessionTaskMenuBody({
   contextItems,
   contextMenuEvents,
   showActiveTaskShortcuts,
+  onDeleteSuccess,
 }: SessionTaskMenuBodyProps) {
   const { t } = useTranslation();
   const [tagEditorOpen, setTagEditorOpen] = useState(false);
@@ -175,8 +177,9 @@ export function SessionTaskMenuBody({
       return;
     }
     ensureRemoteOriginPinned();
-    void actions.onAction(session.id, 'delete', session);
-  }, [actions, ensureRemoteOriginPinned, hydrationBlocked, remoteWritesBlocked, session, t]);
+    if (onDeleteSuccess) void actions.onAction(session.id, 'delete', session, onDeleteSuccess);
+    else void actions.onAction(session.id, 'delete', session);
+  }, [actions, ensureRemoteOriginPinned, hydrationBlocked, onDeleteSuccess, remoteWritesBlocked, session, t]);
 
   const handleOpenInNewWindowSelect = useCallback(() => {
     if (hydrationBlocked) return;

@@ -419,8 +419,8 @@ function buildSearchResultTaskMenu(
       searchLiveSessionByKey.get(`${summary.deviceLinkDeviceId ?? ''}:${summary.id}`) ?? null,
     getRemoteConnectionStatus: (deviceId) =>
       remoteConnectionStatusByDeviceId.get(deviceId) ?? null,
-    onAction: (sessionId, action, session) =>
-      searchTaskMenuHandlersRef.current?.onAction(sessionId, action, session),
+    onAction: (sessionId, action, session, onDeleteSuccess) =>
+      searchTaskMenuHandlersRef.current?.onAction(sessionId, action, session, onDeleteSuccess),
     onRename: (sessionId, newTitle, session) =>
       searchTaskMenuHandlersRef.current?.onRename(sessionId, newTitle, session),
     onTogglePin: (sessionId, currentlyPinned, session) =>
@@ -451,6 +451,7 @@ function buildSearchTaskMenuHandlers(handlers: {
     action: 'delete' | 'archive' | 'archive-now' | 'complete' | 'unarchive',
     sharedTaskId?: string,
     sessionOverride?: Session,
+    onDeleteSuccess?: () => void,
   ) => Promise<unknown>;
   handleRename: (sessionId: string, editedTitle: string, sessionOverride?: Session) => Promise<boolean>;
   handleTogglePin: (sessionId: string, currentlyPinned: boolean, sessionOverride?: Session) => Promise<boolean>;
@@ -462,9 +463,9 @@ function buildSearchTaskMenuHandlers(handlers: {
     }
   };
   return {
-    onAction: (sessionId, action, session) => {
+    onAction: (sessionId, action, session, onDeleteSuccess) => {
       pinIfRemote(session);
-      return handlers.handleActionClick(sessionId, action, undefined, session);
+      return handlers.handleActionClick(sessionId, action, undefined, session, onDeleteSuccess);
     },
     onRename: (sessionId, newTitle, session) => {
       pinIfRemote(session);
@@ -1040,6 +1041,7 @@ interface ConfirmState {
   worktreeWarningKey: DeleteWorktreeWarningKey | null;
   sharedTaskId?: string;
   session?: Session;
+  onDeleteSuccess?: () => void;
 }
 
 const CONFIRM_INITIAL: ConfirmState = {
@@ -3096,6 +3098,7 @@ function ExpandedView({
       action: 'delete' | 'archive' | 'archive-now' | 'complete' | 'unarchive',
       sharedTaskId?: string,
       sessionOverride?: Session,
+      onDeleteSuccess?: () => void,
     ) => {
       const session = sessionOverride ?? sessionsByIdRef.current.get(sessionId);
       const offlineDeviceId = session?.deviceLinkDeviceId;
@@ -3229,14 +3232,11 @@ function ExpandedView({
         const worktreeWarningKey = deleteWorktreeWarningKey(
           await resolveWorktreeRemovalPreflight(sessionId, session?.deviceLinkDeviceId),
         );
-        setConfirm({ open: true, sessionId, action, worktreeWarningKey });
-        if (sharedTaskId || sessionOverride) {
-          setConfirm((previous) => ({
-            ...previous,
-            ...(sharedTaskId ? { sharedTaskId } : {}),
-            ...(sessionOverride ? { session: sessionOverride } : {}),
-          }));
-        }
+        setConfirm({ open: true, sessionId, action, worktreeWarningKey,
+          ...(sharedTaskId ? { sharedTaskId } : {}),
+          ...(sessionOverride ? { session: sessionOverride } : {}),
+          ...(onDeleteSuccess ? { onDeleteSuccess } : {}),
+        });
         return;
       }
       await unarchiveSession(sessionId, statusWriteTarget);
@@ -3335,7 +3335,7 @@ function ExpandedView({
   }, [handleActionClick, handleMoveSession, handleRename, handleTogglePin, searchResultTaskMenu, searchTaskMenuHandlersRef]);
 
   const handleConfirm = useStableCallback(async () => {
-    const { sessionId, action, sharedTaskId, session: confirmSession } = confirm;
+    const { sessionId, action, sharedTaskId, session: confirmSession, onDeleteSuccess } = confirm;
     const session = confirmSession ?? sessionsById.get(sessionId);
     if (isRemoteSessionWriteBlocked(session)) {
       toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
@@ -3349,7 +3349,7 @@ function ExpandedView({
       sessionId === viewedSessionId
         ? await resolveSessionRemovalRedirect(new Set([sessionId]), sessionId)
         : null;
-    await runSessionAction(sessionId, action, {
+    const deleted = await runSessionAction(sessionId, action, {
       activeSessionId: viewedSessionId,
       ...(confirmSession && { statusWriteTarget: confirmSession.deviceLinkDeviceId
         ? { kind: 'device-link', deviceId: confirmSession.deviceLinkDeviceId } as const
@@ -3365,6 +3365,7 @@ function ExpandedView({
           : undefined,
     });
     setConfirm(CONFIRM_INITIAL);
+    if (deleted) onDeleteSuccess?.();
   });
 
   const handleCancelConfirm = useStableCallback(() => {

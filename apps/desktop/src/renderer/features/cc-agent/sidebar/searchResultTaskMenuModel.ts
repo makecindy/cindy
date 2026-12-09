@@ -42,6 +42,7 @@ export interface SearchResultTaskMenuActions {
     sessionId: string,
     action: 'delete' | 'archive' | 'unarchive',
     session?: Session,
+    onDeleteSuccess?: () => void,
   ) => void | Promise<unknown>;
   onRename: (sessionId: string, newTitle: string, session?: Session) => void | Promise<unknown>;
   onTogglePin: (

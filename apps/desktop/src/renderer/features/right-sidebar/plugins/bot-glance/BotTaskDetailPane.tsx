@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowUpRight,
@@ -130,6 +130,14 @@ export function BotTaskDetailPane({
     effectiveDeviceId && (!localDeviceId || effectiveDeviceId !== localDeviceId),
   );
   const taskOriginKey = selectedTaskId ? `${effectiveDeviceId ?? ''}:${selectedTaskId}` : '';
+  const activeTaskKey = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    activeTaskKey.current = taskOriginKey;
+    return () => { activeTaskKey.current = null; };
+  }, [taskOriginKey]);
+  const returnAfterDelete = useCallback(() => {
+    if (activeTaskKey.current === taskOriginKey) onBack();
+  }, [onBack, taskOriginKey]);
   const originReady = Boolean(selectedTaskId) && (!isRemoteHost || pinnedTaskKey === taskOriginKey);
   const remoteWritesBlocked = Boolean(
     taskItem?.session.deviceLinkDeviceId &&
@@ -272,9 +280,8 @@ export function BotTaskDetailPane({
       confirmVariant: 'destructive',
     });
     if (!confirmed) return;
-    await runSessionAction(session.id, 'delete', { activeSessionId: undefined });
-    onBack();
-  }, [confirm, onBack, remoteWritesBlocked, runSessionAction, t, taskItem?.session]);
+    if (await runSessionAction(session.id, 'delete', { activeSessionId: undefined })) returnAfterDelete();
+  }, [confirm, remoteWritesBlocked, returnAfterDelete, runSessionAction, t, taskItem?.session]);
 
   const handleOpenWorkdir = useCallback(async () => {
     const dirPath = taskItem?.session.worktreePath ?? taskItem?.session.workingDir;
@@ -379,6 +386,7 @@ export function BotTaskDetailPane({
                 onCloseMenu={() => setMenuOpen(false)}
                 returnFocus={() => menuTriggerRef.current?.focus()}
                 onStartRename={startRename}
+                onDeleteSuccess={returnAfterDelete}
                 fallbackAction={(_id, action) => action === 'archive'
                   ? handleArchive()
                   : action === 'unarchive' ? handleUnarchive() : handleDelete()}
