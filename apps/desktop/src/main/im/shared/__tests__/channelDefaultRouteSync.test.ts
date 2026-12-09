@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   cancelPending: vi.fn(),
   ownerScopeKey: vi.fn((): string => 'owner-1'),
   boundaryPending: vi.fn((): boolean => false),
+  modelGroupAttach: vi.fn(),
 }));
 
 vi.mock('../../../localDb/sessionOpening', () => ({
@@ -67,6 +68,9 @@ vi.mock('../../../maker-ipc/register', () => ({
   applySessionRouteUnderSendLock: mocks.applyRoute,
   readPendingAgentSwitchRoute: mocks.readPendingRoute,
   cancelPendingAgentSwitchForSession: mocks.cancelPending,
+}));
+vi.mock('../../../model-groups/startBridge.js', () => ({
+  getModelGroupStartBridge: () => ({ attach: mocks.modelGroupAttach }),
 }));
 vi.mock('../../../maker-ipc/sendToSessionLock', () => ({
   withSendToSessionLock: async <T>(_id: string, run: () => Promise<T>) => run(),
@@ -318,6 +322,16 @@ describe('syncUnderLock', () => {
     expect(mocks.applyRoute).toHaveBeenCalledTimes(1);
     expect((await rowOf('manual')).model).toBe(NEW.model);
   });
+  it('lands the new default as a fresh execution so the previous engine account is not inherited', async () => {
+    await insertTask('switched', OLD);
+    mocks.resolveDefaults.mockResolvedValue({ ...NEW, permissionMode: 'auto', fastMode: false, fingerprint: 'fp-new', modelGroupStart: 'tok-attach' });
+
+    await sync().syncUnderLock('switched');
+
+    expect((await rowOf('switched')).model).toBe(NEW.model);
+    expect(mocks.modelGroupAttach).toHaveBeenCalledWith('switched', 'tok-attach', { freshExecution: true });
+  });
+
   it('Auto 被服务端挪到另一家 Cindy 来源、任务已跟过去时，仍算在跟随渠道默认', async () => {
     const auto = 'auto/group-1';
     const view = (id: string, source: string, models: string[]) => ({
