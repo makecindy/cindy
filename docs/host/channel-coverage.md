@@ -867,7 +867,7 @@
 | `maker:chat-server:acceptInvite` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
 | `maker:chat-server:createInvite` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
 | `maker:chat-server:followThread` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
-| `maker:chat-server:hiddenGroups` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
+| `maker:chat-server:hiddenGroups` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:chat-server:listThreads` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
 | `maker:chat-server:manage` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
 | `maker:chat-server:mask` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
