@@ -1542,6 +1542,47 @@ describe('Phase 2:切回停泊引擎(resume + 增量交接)', () => {
     });
   });
 
+  it.each([
+    { label: 'atomic fallback transaction', boundaryInsertFails: false, fallbackCalls: 2 },
+    { label: 'fallback boundary insert', boundaryInsertFails: true, fallbackCalls: 1 },
+  ])('preserves baseline recovery ownership when the $label fails', async ({ boundaryInsertFails, fallbackCalls }) => {
+    const pending = createPendingAgentSwitchRegistry();
+    const fallback = vi.fn(async () => {}).mockRejectedValueOnce(new Error('db temporarily locked'));
+    const retireBaseline = vi.fn(async () => {});
+    const insertBoundaryMessage = vi.fn()
+      .mockRejectedValueOnce(new Error('boundary unavailable'))
+      .mockResolvedValue('boundary-retry');
+    const { deps } = makeResumeDeps({
+      pendingSwitches: pending,
+      bootstrapSwitchedSession: vi.fn(async () => { throw new Error('parked session missing'); }),
+      applyResumeFallbackAtomically: fallback,
+      onAgentRouteSelectionLanded: retireBaseline,
+      ...(boundaryInsertFails ? { insertBoundaryMessage } : {}),
+    });
+    pending.set('s1', {
+      configStaged: true,
+      preserveScheduledBaseline: true,
+      targetAgentKind: 'codex',
+      model: 'gpt-5.5',
+      providerId: null,
+    });
+
+    await applyPendingAgentSwitchIfIdle(deps, 's1');
+    expect(pending.get('s1')).toMatchObject({
+      configStaged: true,
+      preserveScheduledBaseline: true,
+      resumeFallbackRecovery: {
+        boundaryClientId: boundaryInsertFails ? null : 'boundary-client-1',
+      },
+    });
+
+    await applyPendingAgentSwitchIfIdle(deps, 's1');
+
+    expect(fallback).toHaveBeenCalledTimes(fallbackCalls);
+    expect(retireBaseline).not.toHaveBeenCalled();
+    expect(pending.get('s1')).toBeUndefined();
+  });
+
   it('resume 原子回落失败后,下一次 send 自动重试恢复并清 intent', async () => {
     const store = new Map<string, Parameters<NonNullable<MakerSessionAgentSwitchHandlerDeps['pendingSwitches']>['set']>[1]>();
     const fallback = vi
