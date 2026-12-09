@@ -957,8 +957,11 @@ test('window receiver provenance follows parameters and shorthand fields at each
     function add(port: IpcMain, channel: string) { port.handle(channel, () => {}); }
     add(ipcMain, 'review:main');
     add(wc.ipc, 'review:param');
+    function forward(channel: string, port: IpcMain) { add(port, channel); }
+    forward('review:forward-main', ipcMain);
+    forward('review:forward-window', wc.ipc);
   `);
   assert.deepEqual(result.unresolved, []);
-  assert.deepEqual(result.rows.filter(isWindowClass).map(debtKey).sort(), ['invoke:review:param', 'invoke:review:shorthand']);
-  assert.deepEqual(result.rows.filter(isDebt).map(debtKey), ['invoke:review:main']);
+  assert.deepEqual(result.rows.filter(isWindowClass).map(debtKey).sort(), ['invoke:review:forward-window', 'invoke:review:param', 'invoke:review:shorthand']);
+  assert.deepEqual(result.rows.filter(isDebt).map(debtKey).sort(), ['invoke:review:forward-main', 'invoke:review:main']);
 });

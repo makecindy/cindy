@@ -866,11 +866,17 @@ export function scanIpcRegistrations(program, service, sources) {
     return decl && ts.isParameter(decl) ? decl : undefined;
   };
 
-  const resolveChannel = (expr, depth = 0) => {
+  const receiverAtCall = (receiver, parameter, argument) => {
+    const receiverParameter = receiver && parameterOf(unwrapTransparent(receiver));
+    if (!receiverParameter || receiverParameter.parent !== parameter.parent || !ts.isCallExpression(argument.parent)) return receiver;
+    return argument.parent.arguments[receiverParameter.parent.parameters.indexOf(receiverParameter)] ?? receiver;
+  };
+
+  const resolveChannel = (expr, depth = 0, receiver) => {
     const parameter = parameterOf(expr);
     if (parameter && !literalStrings(checker.getTypeAtLocation(expr)) && depth < 3) {
       const args = wrapperArguments(parameter);
-      if (args && args.length) return args.flatMap((arg) => resolveChannel(arg, depth + 1));
+      if (args && args.length) return args.flatMap((arg) => resolveChannel(arg, depth + 1, receiverAtCall(receiver, parameter, arg)));
     }
     if (ts.isPropertyAccessExpression(expr) && depth < 3 && !literalStrings(checker.getTypeAtLocation(expr))) {
       const baseParam = parameterOf(expr.expression);
@@ -889,7 +895,7 @@ export function scanIpcRegistrations(program, service, sources) {
               sawUnresolved = true;
               break;
             }
-            if (values && values.length) resolved.push({ values, site: arg });
+            if (values && values.length) resolved.push({ values, site: arg, receiver: receiverAtCall(receiver, baseParam, arg) });
             else { sawUnresolved = true; break; }
           }
           if (resolved.length && !sawUnresolved) return resolved;
@@ -897,12 +903,12 @@ export function scanIpcRegistrations(program, service, sources) {
       }
     }
     const direct = constValues(expr);
-    if (direct) return [{ values: direct, site: expr }];
+    if (direct) return [{ values: direct, site: expr, receiver }];
     if (ts.isIdentifier(expr)) {
       const keys = entriesKeys(expr);
-      if (keys) return [{ values: keys, site: expr }];
+      if (keys) return [{ values: keys, site: expr, receiver }];
     }
-    return [{ values: null, site: expr }];
+    return [{ values: null, site: expr, receiver }];
   };
 
   const isForwardingAdapter = (expr) => {
@@ -954,7 +960,7 @@ export function scanIpcRegistrations(program, service, sources) {
     if (call.arguments.length < 2) return unsupported(call);
     const registeredAt = position(call);
     const enclosing = enclosingFunctionName(call);
-    for (const { values, site } of resolveChannel(call.arguments[0])) {
+    for (const { values, site, receiver: resolvedReceiver } of resolveChannel(call.arguments[0], 0, receiver)) {
       const at = position(site);
       if (!values) {
         const parameter = parameterOf(site);
@@ -967,13 +973,7 @@ export function scanIpcRegistrations(program, service, sources) {
         } else unsupported(site);
         continue;
       }
-      let atWindow = scope === 'window';
-      const receiverParam = receiver && parameterOf(receiver);
-      const channelParam = parameterOf(call.arguments[0]);
-      if (receiverParam && channelParam?.parent === receiverParam.parent && ts.isCallExpression(site.parent)) {
-        const source = site.parent.arguments[receiverParam.parent.parameters.indexOf(receiverParam)];
-        if (source) atWindow = Boolean(windowReceiver(source));
-      }
+      const atWindow = resolvedReceiver && resolvedReceiver !== receiver ? Boolean(windowReceiver(resolvedReceiver)) : scope === 'window';
       const gui = handlerGui(site);
       const sync = kind === 'event' && handlerSync(site);
       for (const channel of values) registrations.push({
