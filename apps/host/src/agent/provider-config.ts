@@ -82,6 +82,7 @@ export interface BuiltinApiKeyWriter {
 
 export function createHostProviderConfig(options: { profileDir: string; ownerId: string; openExternal(url: string): Promise<void>;
   gatewayConnected?(): boolean; getCodexBinary?(): string | null; getClaudeBinary?(): string | null; publish?(channel: string, payload: unknown): void;
+  readByokDisplayProviders?(): Promise<import('@cindy/model-providers').ProviderView[]>;
   getRemoteProviderInvocationEnabled?(providerId: string): boolean;
   isProfileHeld?(): boolean;
   profileHoldGeneration?(): number;
@@ -338,7 +339,10 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
         builtinApiKeyConnected: id => safeRead('built-in key', () => isBuiltinApiKeyProviderId(id) && Boolean(builtinStore.get(id)?.trim()), false),
       });
       const views = await service.listProviders({ allowSideEffects: false }); check();
-      return views.map(provider => {
+      const display = await options.readByokDisplayProviders?.() ?? [];
+      check();
+      const ids = new Set(views.map(provider => provider.id));
+      return [...views, ...display.filter(provider => !ids.has(provider.id))].map(provider => {
         const safe = withoutProviderHeaderCredentials(provider);
         const runLocation = readProviderRunLocation(provider.id);
         const located = runLocation ? { ...safe, runLocation } : safe;

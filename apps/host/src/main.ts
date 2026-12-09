@@ -1326,6 +1326,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   const harnessBinaryPaths = await harnessBinaries.resolve();
   warnIfNoAgentBinaries(harnessBinaryPaths);
   providerConfig = createHostProviderConfig({ profileDir: dataDir, ownerId, credentials,
+    readByokDisplayProviders: async () => { refreshByokOwner(); return byokProjection?.getDisplayProviders() ?? []; },
     isProfileHeld: () => inputQueue.isHeldForDesktop(),
     profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
     gatewayConnected: () => Boolean(currentGateway()),

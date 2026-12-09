@@ -1,3 +1,4 @@
+import type { ProviderView } from '@cindy/model-providers';
 import { byokCacheKey, parseByokCache } from '../../../desktop/src/main/model-access/byokCache.js';
 import { ownerStoragePrefix } from '../../../desktop/src/main/secrets/providerSecretOwnerKey.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
@@ -8,14 +9,25 @@ interface SnapshotSource {
   observeSnapshot(key: string, changed: () => void): () => void;
 }
 
-export function createByokProjection(ownerId: string, store: SnapshotSource) {
+export function createByokProjection(ownerId: string, store: SnapshotSource, now = Date.now) {
   let identity: object = {};
   let scope: string | null = null;
   let unwatch: (() => void) | undefined;
   let status: ByokStatus = { state: 'idle', providers: [] };
+  let providers: ProviderView[] = [];
+  let reread: (() => void) | undefined;
+  let retryAt = Infinity;
+  let delay = 5000;
   let expiresAt = Infinity;
   let loading: Promise<void> = Promise.resolve();
   let version = 0;
+  async function ready() {
+    const start = identity;
+    if (now() >= retryAt) reread?.();
+    await loading;
+    if (start !== identity) throwIpcError('OWNER_CHANGED', 'Active account changed');
+    return now() <= expiresAt;
+  }
   return {
     get identity() { return identity; },
     setOwner(userId: string | null, realm: string | null, orgId: string | null, generation: number) {
@@ -24,6 +36,10 @@ export function createByokProjection(ownerId: string, store: SnapshotSource) {
       if (next === scope) return;
       unwatch?.();
       unwatch = undefined;
+      reread = undefined;
+      providers = [];
+      retryAt = Infinity;
+      delay = 5000;
       scope = next;
       identity = {};
       version++;
@@ -36,17 +52,23 @@ export function createByokProjection(ownerId: string, store: SnapshotSource) {
       const lifetime = identity;
       const refresh = () => {
         if (lifetime !== identity) return;
+        retryAt = Infinity;
         const original = ++version;
         loading = (async () => {
           let nextStatus: ByokStatus = { state: 'idle', providers: [] };
           let expiry = Infinity;
+          let nextProviders: ProviderView[] = [];
           try {
             const raw = await store.readSnapshot(key);
             if (raw !== null) {
-              const saved = parseByokCache(owner, raw);
+              const saved = parseByokCache(owner, raw, now);
               if (!saved) throw new Error();
               expiry = saved.expiresAt;
               const ready = new Set(saved.connections.map(entry => entry.provider.id));
+              nextProviders = saved.catalog.providers.map(({ id, name }) => ({
+                id, name, connected: false, source: 'organization', auth: { method: 'managed' },
+                access: { kind: 'managed' }, agents: [], routing: {}, models: {},
+              }));
               nextStatus.providers = saved.catalog.providers.map(({ id }) => ({
                 providerId: id, state: ready.has(id) ? 'ready' : 'unavailable',
               }));
@@ -55,19 +77,25 @@ export function createByokProjection(ownerId: string, store: SnapshotSource) {
             nextStatus = { state: 'failed', providers: [] };
           }
           if (original === version) {
+            if (nextStatus.state === 'failed') {
+              retryAt = now() + delay;
+              delay = Math.min(delay * 2, 60000);
+            } else delay = 5000;
+            providers = nextProviders;
             expiresAt = expiry;
             status = nextStatus;
           }
         })();
       };
+      reread = refresh;
       unwatch = store.observeSnapshot(key, refresh);
       refresh();
     },
     async getStatus() {
-      const start = identity;
-      await loading;
-      if (start !== identity) throwIpcError('OWNER_CHANGED', 'Active account changed');
-      return Date.now() > expiresAt ? { state: 'failed' as const, providers: [] } : structuredClone(status);
+      return await ready() ? structuredClone(status) : { state: 'failed' as const, providers: [] };
+    },
+    async getDisplayProviders() {
+      return await ready() ? structuredClone(providers) : [];
     },
     async sync() {
       throwIpcError('PRECONDITION_FAILED', 'Enterprise provider sync requires exclusive profile write access');

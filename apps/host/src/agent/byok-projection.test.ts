@@ -51,6 +51,9 @@ test('shared profiles project the existing Desktop record and never replace it o
   await writeFile(file, ciphertext);
   open();
   assert.deepEqual(await runtime.getStatus(), { state: 'idle', providers: [{ providerId: 'byok-a', state: 'ready' }] });
+  const [display] = await runtime.getDisplayProviders();
+  assert.deepEqual(display, { id: 'byok-a', name: 'Fixture', source: 'organization', connected: false,
+    auth: { method: 'managed' }, access: { kind: 'managed' }, agents: [], routing: {}, models: {} });
   for (const value of ['unreadable', Buffer.from('{}').toString('base64')]) {
     await writeFile(file, value);
     open();
@@ -74,4 +77,26 @@ test('an old org read cannot be delivered after leaving and re-entering the acco
   finish(record());
   await assert.rejects(old, /Active account changed/);
   assert.deepEqual(await runtime.getStatus(), { state: 'idle', providers: [] });
+});
+
+test('polls recover from a locked backend on the same account without a file change', async () => {
+  let now = Date.now();
+  let reads = 0;
+  const runtime = createByokProjection('member-a', {
+    async readSnapshot() {
+      if (++reads === 1) throw new Error('locked');
+      return record();
+    },
+    observeSnapshot: () => () => {},
+  }, () => now);
+  runtime.setOwner('member-a', 'cn', 'org-a', 1);
+  assert.equal((await runtime.getStatus()).state, 'failed');
+  assert.deepEqual(await runtime.getDisplayProviders(), []);
+  assert.equal(reads, 1);
+  now += 5000;
+  const [status, display] = await Promise.all([runtime.getStatus(), runtime.getDisplayProviders()]);
+  assert.equal(reads, 2);
+  assert.equal(display[0]?.id, status.providers[0]?.providerId);
+  assert.equal(status.providers[0]?.state, 'ready');
+  await assert.rejects(runtime.sync());
 });

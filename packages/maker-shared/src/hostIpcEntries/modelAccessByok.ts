@@ -8,6 +8,6 @@ const result: HostIpcSchema = { type: 'object', properties: {
 } };
 const common = { contractVersion: 1, audience: ['local'], nativeOnly: true, sender: 'trusted-app-renderer', params: [], result } as const;
 export const MODEL_ACCESS_BYOK_IPC: readonly HostIpcEntry[] = [
-  { ...common, channel: 'model-access:byok-status', access: 'read' },
   { ...common, channel: 'model-access:byok-retry', access: 'write' },
+  { ...common, channel: 'model-access:byok-status', access: 'read' },
 ];
