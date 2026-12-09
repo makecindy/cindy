@@ -194,6 +194,26 @@ describe('usePendingAlertAttention (派生收敛)', () => {
     expect(addMock).toHaveBeenCalledWith('s-boot-tail', 'error');
   });
 
+  it('启动查询重试期间收到新消息会复查，即使普通刷新已经成功', async () => {
+    vi.useFakeTimers();
+    try {
+      errorTailPendingMock.mockRejectedValueOnce(new Error('db not ready'));
+      renderHook(() => usePendingAlertAttention());
+      await vi.advanceTimersByTimeAsync(0);
+      await reconcile([]);
+      let finishRetry!: (ids: string[]) => void;
+      errorTailPendingMock.mockReturnValueOnce(new Promise((resolve) => { finishRetry = resolve; }));
+      await vi.advanceTimersByTimeAsync(2000);
+      createdListeners[0]!({ sessionId: 'recovered', message: { role: 'user' } });
+      await vi.advanceTimersByTimeAsync(0);
+      finishRetry(['recovered']);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(addMock).not.toHaveBeenCalledWith('recovered', 'error');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('认领了错误尾行时,该会话的 user 行触发重算;告警已消失则 explicit 清点', async () => {
     await reconcile(['s1']);
     interruptedPendingMock.mockResolvedValue([]);

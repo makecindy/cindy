@@ -18,6 +18,7 @@ let _refreshInFlight: Promise<void> | null = null;
 let _refreshDirty = false;
 let _queryGen = 0;
 let _appliedGen = 0;
+let _initialQueryGen = 0;
 const _interruptedAckedEarly = new Set<string>();
 
 export function _resetPendingAlertAttentionForTests(): void {
@@ -29,6 +30,7 @@ export function _resetPendingAlertAttentionForTests(): void {
   _refreshDirty = false;
   _queryGen = 0;
   _appliedGen = 0;
+  _initialQueryGen = 0;
 }
 
 function markAlert(sessionId: string): void {
@@ -91,7 +93,7 @@ function noteInterruptedAck(sessionId: string): void {
 }
 
 function refreshIfErrorTailMayHaveChanged(sessionId: string): void {
-  if (_errorTailOwned.has(sessionId) || _refreshInFlight || (_startedThisWindow && _appliedGen === 0)) {
+  if (_errorTailOwned.has(sessionId) || _refreshInFlight || _initialQueryGen > _appliedGen) {
     void refreshPendingAlerts();
   }
 }
@@ -102,6 +104,7 @@ export function noteSessionTurnStartedForAlerts(sessionId: string): void {
 
 async function initialFetch(): Promise<void> {
   const gen = ++_queryGen;
+  _initialQueryGen = gen;
   const sessions = window.electronAPI.localDb.sessions;
   const [interrupted, errorTail] = await Promise.all([
     sessions.interruptedPending(),
@@ -134,7 +137,7 @@ export function usePendingAlertAttention(): void {
           return;
         }
         setTimeout(() => tryFetch(attempt + 1), 2000 * attempt);
-      });
+      }).finally(() => { _initialQueryGen = 0; });
     };
     tryFetch(1);
   }, []);
