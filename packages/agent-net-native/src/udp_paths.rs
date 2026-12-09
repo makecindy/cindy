@@ -1354,7 +1354,9 @@ mod tests {
             let mut path = RelayUdp::new(&relay.local_addr().expect("addr").to_string()).expect("relay");
             path.set_credentials(Some(credentials.clone()));
             let mut fixture = Self { relay, udp: Udp::new(client), credentials, path, now: 1_000_000, registrations: Vec::new() };
+            let reg_before = fixture.path.registered_at;
             fixture.path.tick(fixture.now, &fixture.udp);
+            fixture.answer_registrations(fixture.path.registered_at != reg_before);
             fixture.step(100);
             assert!(fixture.path.up(fixture.now));
             fixture
@@ -1365,14 +1367,17 @@ mod tests {
                 let jump = remaining.min(1_000);
                 remaining -= jump;
                 self.now += jump * 1_000;
+                let reg_before = self.path.registered_at;
                 self.path.tick(self.now, &self.udp);
-                self.answer_registrations();
+                self.answer_registrations(self.path.registered_at != reg_before);
             }
         }
-        fn answer_registrations(&mut self) {
+        fn answer_registrations(&mut self, expect_register: bool) {
             let mut buf = [0u8; 2048];
             let cookie = [9; COOKIE_BYTES];
-            for _ in 0..32 {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(200);
+            let mut saw_register = false;
+            for _ in 0..256 {
                 match self.relay.recv_from(&mut buf) {
                     Ok((len, _)) => {
                         let pkt = &buf[..len];
@@ -1382,7 +1387,15 @@ mod tests {
                             self.registrations.push(receiving);
                             let ack = encode_register_ack_test(&self.credentials, counter, true, cookie);
                             assert!(matches!(self.path.intercept(self.now, &self.udp, &ack), Intercepted::Consumed));
+                            saw_register = true;
                         }
+                    },
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        if expect_register && !saw_register && std::time::Instant::now() < deadline {
+                            std::thread::sleep(std::time::Duration::from_millis(1));
+                            continue;
+                        }
+                        break;
                     },
                     Err(_) => break,
                 }
