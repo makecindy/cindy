@@ -21,12 +21,15 @@ export function createByokProjection(ownerId: string, store: SnapshotSource, now
   let expiresAt = Infinity;
   let loading: Promise<void> = Promise.resolve();
   let version = 0;
-  async function ready() {
+  async function readCurrent<Result>(project: (fresh: boolean) => Result): Promise<Result> {
     const start = identity;
     if (now() >= retryAt) reread?.();
-    await loading;
-    if (start !== identity) throwIpcError('OWNER_CHANGED', 'Active account changed');
-    return now() <= expiresAt;
+    for (;;) {
+      const pending = loading;
+      await pending;
+      if (start !== identity) throwIpcError('OWNER_CHANGED', 'Active account changed');
+      if (pending === loading) return project(now() <= expiresAt);
+    }
   }
   return {
     get identity() { return identity; },
@@ -93,13 +96,14 @@ export function createByokProjection(ownerId: string, store: SnapshotSource, now
       unwatch = store.observeSnapshot(key, refresh);
       refresh();
     },
-    async getStatus() {
-      return await ready() ? structuredClone(status) : { state: 'failed' as const, providers: [] };
+    getStatus() {
+      return readCurrent(fresh => fresh ? structuredClone(status) : { state: 'failed' as const, providers: [] });
     },
-    async getDisplayProviders(onUnavailable?: () => void) {
-      const fresh = await ready();
-      if (Number.isFinite(retryAt)) onUnavailable?.();
-      return fresh ? structuredClone(providers) : [];
+    getDisplayProviders(onUnavailable?: () => void) {
+      return readCurrent(fresh => {
+        if (Number.isFinite(retryAt)) onUnavailable?.();
+        return fresh ? structuredClone(providers) : [];
+      });
     },
     async sync() {
       throwIpcError('PRECONDITION_FAILED', 'Enterprise provider sync requires exclusive profile write access');

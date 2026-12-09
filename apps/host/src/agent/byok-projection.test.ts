@@ -79,6 +79,38 @@ test('an old org read cannot be delivered after leaving and re-entering the acco
   assert.deepEqual(await runtime.getStatus(), { state: 'idle', providers: [] });
 });
 
+for (const replacementFails of [false, true]) {
+  const title = replacementFails ? 'reports a replacement read failure to the catalog' : 'projects the replacement snapshot to the waiting catalog';
+  test(title, async () => {
+    const first = Promise.withResolvers<string | null>();
+    const replacement = Promise.withResolvers<string | null>();
+    let reads = 0;
+    let refresh!: () => void;
+    const runtime = createByokProjection('member-a', {
+      readSnapshot: () => (++reads === 1 ? first : replacement).promise,
+      observeSnapshot: (_key, changed) => {
+        refresh = changed;
+        return () => {};
+      },
+    });
+    runtime.setOwner('member-a', 'cn', 'org-a', 1);
+    let unavailable = false;
+    const display = runtime.getDisplayProviders(() => { unavailable = true; });
+    const status = runtime.getStatus();
+    refresh();
+    first.resolve(null);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    if (replacementFails) replacement.reject(new Error('locked'));
+    else replacement.resolve(record());
+    assert.equal(reads, 2);
+    assert.deepEqual((await display).map(provider => provider.id), replacementFails ? [] : ['byok-a']);
+    assert.equal(unavailable, replacementFails);
+    assert.deepEqual(await status, replacementFails
+      ? { state: 'failed', providers: [] }
+      : { state: 'idle', providers: [{ providerId: 'byok-a', state: 'ready' }] });
+  });
+}
+
 test('polls recover from a locked backend on the same account without a file change', async () => {
   let now = Date.now();
   let reads = 0;
