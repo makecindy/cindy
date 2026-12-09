@@ -243,7 +243,10 @@
     "liveActivityHint": "Mostra tarefas em andamento na Tela Bloqueada e na Dynamic Island. É separado das notificações; desativar um não afeta o outro.",
     "liveActivitySystemOff": "As Atividades ao Vivo do {{appName}} estão desativadas nos Ajustes do iOS. Ative-as lá para ver as tarefas.",
     "liveActivityOpenSystem": "Abrir Ajustes",
-    "liveActivitySaveFailed": "A configuração vale por enquanto, mas não foi possível salvá-la."
+    "liveActivitySaveFailed": "A configuração vale por enquanto, mas não foi possível salvá-la.",
+    "liveUpdates": "Atualizações ao Vivo",
+    "liveUpdatesHint": "Mostra tarefas em andamento na Tela Bloqueada e na barra de status. É separado das notificações; desativar um não afeta o outro.",
+    "liveUpdatesSystemOff": "As Atualizações ao Vivo do {{appName}} estão desativadas nas Configurações do Android. Ative-as lá para ver as tarefas."
   },
   "about": {
     "sectionTitle": "Sobre este celular",
