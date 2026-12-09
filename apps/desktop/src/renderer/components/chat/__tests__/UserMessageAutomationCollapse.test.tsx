@@ -1,6 +1,10 @@
 // @vitest-environment jsdom
 
-import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
+import {
+  EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+  type PluginUiEntry,
+  type PluginUiMessageCandidates,
+} from '@/cindy-brain/PluginUiContributions';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -31,13 +35,14 @@ function renderMessage(options: {
   automationOrigin?: MessageAutomationOrigin;
   simplifiedBotConversation?: boolean;
   embedded?: boolean;
+  pluginUi?: PluginUiMessageCandidates;
 }) {
   const inner = (
     <MemoryRouter>
       <Tooltip.Provider>
         <ConfirmDialogProvider>
           <UserMessage
-            pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
+            pluginUi={options.pluginUi ?? EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
             content={options.content}
             workingDir=""
             sessionId="sess-1"
@@ -63,6 +68,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   cleanup();
+  vi.unstubAllGlobals();
   await i18n.changeLanguage('en');
 });
 
@@ -101,6 +107,49 @@ describe('UserMessage scheduled automation collapse', () => {
     fireEvent.click(pill);
     expect(pill.getAttribute('aria-expanded')).toBe('false');
     expect(screen.getByTestId('automation-request-body').classList.contains('hidden')).toBe(true);
+  });
+
+  it('shows user plugin actions when the left-aligned request is expanded', async () => {
+    vi.stubGlobal('electronAPI', {
+      maker: {
+        mcpApps: vi.fn(async () => ({ updates: [] })),
+        onPluginUiState: vi.fn(() => () => {}),
+      },
+    });
+    const ghost: PluginUiEntry['ghost'] = {
+      enabled: true,
+      dir: '/fixture',
+      manifest: {
+        schemaVersion: 3,
+        id: 'review-fixture',
+        name: 'Review fixture',
+        kind: 'chip',
+        entry: 'index.js',
+        version: '1',
+        tools: [],
+      },
+    };
+    const entry = (role: 'user' | 'assistant', title: string): PluginUiEntry => ({
+      ghost,
+      instanceId: ghost.manifest.id,
+      contribution: { id: role, position: 'message.menu', title, tool: 'inspect', match: { roles: [role] } },
+    });
+    renderMessage({
+      content: '汇总最近一次构建的结果',
+      automationOrigin: { kind: 'scheduler', scheduleId: 'sched-build' },
+      simplifiedBotConversation: true,
+      pluginUi: {
+        ...EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+        userMenu: [entry('user', 'User plugin action')],
+        assistantMenu: [entry('assistant', 'Assistant plugin action')],
+      },
+    });
+
+    fireEvent.click(screen.getByTestId('automation-request-pill'));
+    const more = await screen.findByRole('button', { name: '更多消息操作' });
+    fireEvent.keyDown(more, { key: 'Enter' });
+    expect(await screen.findByRole('menuitem', { name: /User plugin action/ })).toBeTruthy();
+    expect(screen.queryByRole('menuitem', { name: /Assistant plugin action/ })).toBeNull();
   });
 
   it('exports a selected automation request while the chat row is still collapsed', () => {

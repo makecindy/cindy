@@ -1030,6 +1030,7 @@ export function UserMessage({
       copyText={copyText}
       copyLinkText={messageDeepLink}
       align={hookSource || botLetter || collapsedAutomationRequest ? 'left' : 'right'}
+      messageRole={collapsedAutomationRequest ? 'user' : undefined}
       hovered={hovered}
       simplifiedBotConversation={simplifiedBotConversation}
       companionFooter={bubbleActions}
