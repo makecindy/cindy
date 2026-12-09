@@ -417,6 +417,10 @@ export function ModelAdvancedDrawer({
     const agent = kind === 'image' ? imageAgent : videoAgent;
     const sourceModel = kind === 'image' ? imageModel : videoModel;
     if (drawerSavingRef.current || !agent || !sourceModel || !['default', 'generate', 'edit'].includes(value)) return;
+    const ownerAtStart = getDataOwnerGeneration();
+    const baseline = pendingConfigRef.current?.base === provider
+      ? pendingConfigRef.current.config
+      : providerViewToCustomProviderConfig(provider);
     await saveProviderConfig((config) => {
       const model = config.runtimes[agent]?.models.find(item => item.id === sourceModel.id);
       if (!model) return false;
@@ -426,11 +430,23 @@ export function ModelAdvancedDrawer({
       } else {
         model.mode = kind === 'image' ? 'image_generation' : 'video_generation';
         model.modalities = { input: value === 'edit' ? ['text', 'image'] : ['text'], output: [kind] };
-        // An edit route consumes image input, so keep the explicit capability
-        // declaration consistent with the effective media modalities.
-        if (value === 'edit') model.supportsImageInput = true;
+        // Keep the declared input and the selected generation/edit mode aligned:
+        // generation-only rejects image input, while edit consumes it.
+        model.supportsImageInput = value === 'edit';
       }
       return true;
+    }, ownerAtStart, value === 'default' ? undefined : async () => {
+      // The per-agent override is the final layer used by the media runtime.
+      // Update it with the config so a stale local denial/allowance cannot
+      // contradict the just-selected generation-only or edit mode.
+      const overrideSaved = await imageInputOverride.setValue(value === 'edit', ownerAtStart);
+      if (overrideSaved || !isDataOwnerGenerationCurrent(ownerAtStart)) return overrideSaved;
+      const rollback = await updateCustomProvider(baseline, {}, { source: 'manual-settings' });
+      if (rollback.ok && isDataOwnerGenerationCurrent(ownerAtStart)) {
+        pendingConfigRef.current = { base: provider, config: structuredClone(baseline) };
+      }
+      toast.error(t('settings.providers.custom.toast.saveFailed'));
+      return false;
     });
   };
   const setModelApi = async (agent: AgentKind, api: string) => {
@@ -523,9 +539,13 @@ export function ModelAdvancedDrawer({
   }
 
   const capabilityModel = primaryModel.mode === 'video_generation' ? videoModel ?? primaryModel : imageModel ?? videoModel ?? primaryModel;
-  /** 三态声明的持久化真值：user 存储里的 supportsImageInput（缺省 = 未声明，跟随目录/名称推断）。 */
+  /** 本地 account override 优先于 provider declaration；两者都未声明才回退目录/名称推断。 */
   const imageInputDeclared = primaryModel.userModelConfig?.supportsImageInput;
-  const imageInputValue = imageInputDeclared === true ? 'supported' : imageInputDeclared === false ? 'unsupported' : 'undeclared';
+  const imageInputValue = imageInputOverride.mixed
+    ? 'mixed'
+    : imageInputOverride.value !== null
+      ? imageInputOverride.value ? 'supported' : 'unsupported'
+      : imageInputDeclared === true ? 'supported' : imageInputDeclared === false ? 'unsupported' : 'undeclared';
   /**
    * 保存「支持图片输入」三态声明。写进该 id 存在的每个 runtime —— 同一模型常同时
    * 挂在 pi/cc/codex 下，只写主引擎会让用户在另一个引擎的发图拦截继续读旧值。
@@ -1148,12 +1168,17 @@ export function ModelAdvancedDrawer({
                           <Select
                             label={t('settings.providers.custom.fields.modelSupportsImageInput')}
                             value={imageInputValue}
-                            options={(['supported', 'unsupported', 'undeclared'] as const).map((value) => ({
-                              value,
-                              label: t(`settings.providers.models.advanced.${value}`),
-                            }))}
+                            options={[
+                              ...(imageInputOverride.mixed
+                                ? [{ value: 'mixed', label: t('settings.providers.models.advanced.imageInputMixed') }]
+                                : []),
+                              ...(['supported', 'unsupported', 'undeclared'] as const).map((value) => ({
+                                value,
+                                label: t(`settings.providers.models.advanced.${value}`),
+                              })),
+                            ]}
                             onValueChange={(value) => void setImageInput(value)}
-                            disabled={drawerSaving || !selectionAvailable || paymentRequired}
+                            disabled={drawerSaving || imageInputOverride.loading || !selectionAvailable || paymentRequired}
                             className="min-h-8 w-auto px-2"
                           />
                         </Row>
