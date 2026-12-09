@@ -19,13 +19,20 @@ export interface RestoreScheduledTargetOptions {
   allowUnrestoredWorktreeFallback?: boolean;
 }
 
+function isMissingDirectoryError(error: unknown): boolean {
+  return (error as NodeJS.ErrnoException | null)?.code === 'ENOENT';
+}
+
 export function createScheduledTargetRestorer(runtime: {
   getSessionRowSnapshotStrict: typeof import('../localDb/sessionDispatchSnapshot').getSessionRowSnapshotStrict;
   restoreArchivedSessionForSend: typeof import('../localDb/ipc/sessions').restoreArchivedSessionForSend;
   getManagedWorktreeReadinessForSession: typeof getManagedWorktreeReadinessForSession;
   ensureAttachedWorktreeReadyForSession: typeof ensureAttachedWorktreeReadyForSession;
-  isWorkingDirectoryFallback?: (sessionId: string, workingDir: string) => boolean;
-  recoverUnrestoredWorktree?: (sessionId: string, workingDir: string) => Promise<boolean>;
+  statWorkingDirectory: (workingDir: string) => Promise<{ isDirectory(): boolean }>;
+  isCindyMakeWorktreePath: (workingDir: string) => boolean;
+  isWorkingDirectoryFallback: (sessionId: string, workingDir: string) => boolean;
+  recoverUnrestoredWorktree: (sessionId: string, workingDir: string) => Promise<boolean>;
+  recoverMissingWorkingDir: (sessionId: string, workingDir: string) => Promise<boolean>;
 }) {
 return async function restoreScheduledTarget(
   sessionId: string,
@@ -35,30 +42,63 @@ return async function restoreScheduledTarget(
 ): Promise<void> {
   signal?.throwIfAborted();
   if (isManagedScheduledTarget(target)) return;
+  const allowFallback = options?.allowUnrestoredWorktreeFallback !== false;
+  const isManagedLocalDir = (
+    candidate: string | null | undefined,
+    remoteHostId: string | null | undefined,
+  ): boolean =>
+    Boolean(!remoteHostId && candidate && getManagedWorktreeBasePath(path.resolve(candidate).replace(/\\/g, '/')));
+  const isNonManagedLocalDir = (
+    candidate: string | null | undefined,
+    remoteHostId: string | null | undefined,
+  ): candidate is string =>
+    Boolean(
+      !remoteHostId &&
+      candidate?.trim() &&
+      !isManagedLocalDir(candidate, remoteHostId) &&
+      !runtime.isCindyMakeWorktreePath(candidate),
+    );
+  const probeDirMissing = async (dir: string): Promise<boolean> => {
+    try {
+      await runtime.statWorkingDirectory(dir);
+      return false;
+    } catch (error) {
+      return isMissingDirectoryError(error);
+    }
+  };
   const dir = target.workingDir;
-  const isManagedDir = (candidate: string | null | undefined): boolean =>
-    Boolean(!target.remoteHostId && candidate && getManagedWorktreeBasePath(path.resolve(candidate).replace(/\\/g, '/')));
-  const managed = isManagedDir(dir);
-  const attachedManaged = !managed && isManagedDir(target.worktreePath);
-  if (target.status !== 'archived' && !managed && !attachedManaged) return;
+  const managed = isManagedLocalDir(dir, target.remoteHostId);
+  const attachedManaged = !managed && isManagedLocalDir(target.worktreePath, target.remoteHostId);
+  if (target.status !== 'archived' && !managed && !attachedManaged) {
+    if (!isNonManagedLocalDir(dir, target.remoteHostId)) return;
+    const inFallback = allowFallback && runtime.isWorkingDirectoryFallback(sessionId, dir);
+    if (!inFallback) {
+      const missing = await probeDirMissing(dir);
+      signal?.throwIfAborted();
+      if (!missing) return;
+    }
+  }
   await withSessionRouteLock(sessionId, async () => {
     signal?.throwIfAborted();
-    let effectiveDir = dir;
-    let effectiveWorktreePath = target.worktreePath;
-    if (target.status === 'archived') {
-      await runtime.restoreArchivedSessionForSend(sessionId, { routeLockHeld: true, signal });
-    } else {
-      const current = await runtime.getSessionRowSnapshotStrict(sessionId);
-      if (!current || current.status === 'archived' || current.status === 'deleted') {
-        throw new Error('Scheduled target became unavailable during preparation');
-      }
-      if (current.workingDir !== undefined) effectiveDir = current.workingDir;
-      if (current.worktreePath !== undefined) effectiveWorktreePath = current.worktreePath;
+    let current = await runtime.getSessionRowSnapshotStrict(sessionId);
+    if (!current || current.status === 'deleted') {
+      throw new Error('Scheduled target became unavailable during preparation');
     }
-    if (isManagedDir(effectiveDir) && effectiveDir) {
-      const allowFallback = options?.allowUnrestoredWorktreeFallback !== false;
-      if (allowFallback && runtime.isWorkingDirectoryFallback?.(sessionId, effectiveDir)) {
-        const ok = (await runtime.recoverUnrestoredWorktree?.(sessionId, effectiveDir)) === true;
+    if (isManagedScheduledTarget(current)) return;
+    if (target.status === 'archived' && current.status === 'archived') {
+      await runtime.restoreArchivedSessionForSend(sessionId, { routeLockHeld: true, signal });
+      current = await runtime.getSessionRowSnapshotStrict(sessionId);
+    }
+    if (!current || current.status === 'archived' || current.status === 'deleted') {
+      throw new Error('Scheduled target became unavailable during preparation');
+    }
+    if (isManagedScheduledTarget(current)) return;
+    const effectiveDir = current.workingDir ?? null;
+    const effectiveWorktreePath = current.worktreePath ?? null;
+    const effectiveRemoteHostId = current.remoteHostId ?? null;
+    if (isManagedLocalDir(effectiveDir, effectiveRemoteHostId) && effectiveDir) {
+      if (allowFallback && runtime.isWorkingDirectoryFallback(sessionId, effectiveDir)) {
+        const ok = (await runtime.recoverUnrestoredWorktree(sessionId, effectiveDir)) === true;
         if (!ok) throw new Error('Scheduled task worktree could not be restored');
       } else {
         const ready = await runtime.getManagedWorktreeReadinessForSession(sessionId, effectiveDir);
@@ -66,14 +106,27 @@ return async function restoreScheduledTarget(
           const recovered =
             ready === 'gone' &&
             allowFallback &&
-            (await runtime.recoverUnrestoredWorktree?.(sessionId, effectiveDir)) === true;
+            (await runtime.recoverUnrestoredWorktree(sessionId, effectiveDir)) === true;
           if (!recovered) throw new Error('Scheduled task worktree could not be restored');
         }
       }
-    } else if (effectiveDir && isManagedDir(effectiveWorktreePath)) {
-      const attached = await runtime.ensureAttachedWorktreeReadyForSession(sessionId, effectiveDir);
-      if (attached.status !== 'ready') {
-        throw new Error('Scheduled task worktree could not be restored');
+    } else {
+      if (effectiveDir && isManagedLocalDir(effectiveWorktreePath, effectiveRemoteHostId)) {
+        const attached = await runtime.ensureAttachedWorktreeReadyForSession(sessionId, effectiveDir);
+        if (attached.status !== 'ready') {
+          throw new Error('Scheduled task worktree could not be restored');
+        }
+      }
+      if (isNonManagedLocalDir(effectiveDir, effectiveRemoteHostId)) {
+        if (allowFallback && runtime.isWorkingDirectoryFallback(sessionId, effectiveDir)) {
+          const ok = (await runtime.recoverMissingWorkingDir(sessionId, effectiveDir)) === true;
+          if (!ok) throw new Error('Scheduled task working directory could not be recovered');
+        } else if (await probeDirMissing(effectiveDir)) {
+          signal?.throwIfAborted();
+          if (!allowFallback) throw new Error('Scheduled task working directory does not exist');
+          const recovered = (await runtime.recoverMissingWorkingDir(sessionId, effectiveDir)) === true;
+          if (!recovered) throw new Error('Scheduled task working directory could not be recovered');
+        }
       }
     }
     signal?.throwIfAborted();

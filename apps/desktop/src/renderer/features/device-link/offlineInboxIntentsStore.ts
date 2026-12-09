@@ -28,6 +28,24 @@ let revision = 0;
 let writeSeq = 0;
 const keyWriteSeq = new Map<string, number>();
 const listeners = new Set<() => void>();
+const archiveReplayWrites = new Map<string, { owner: ReturnType<typeof getDataOwnerGeneration>; settled: Promise<void> }>();
+
+export function getOfflineArchiveReplayWrite(deviceId: string, sessionId: string): Promise<void> | undefined {
+  const write = archiveReplayWrites.get(offlineInboxIntentKey(deviceId, sessionId));
+  return write && isDataOwnerGenerationCurrent(write.owner) ? write.settled : undefined;
+}
+
+export function beginOfflineArchiveReplayWrite(deviceId: string, sessionId: string): () => void {
+  const key = offlineInboxIntentKey(deviceId, sessionId);
+  let settle!: () => void;
+  const settled = new Promise<void>((resolve) => { settle = resolve; });
+  const write = { owner: getDataOwnerGeneration(), settled };
+  archiveReplayWrites.set(key, write);
+  return () => {
+    if (archiveReplayWrites.get(key) === write) archiveReplayWrites.delete(key);
+    settle();
+  };
+}
 
 function emit(): void {
   revision += 1;
