@@ -1,28 +1,19 @@
 import type { ChatMessage } from '@/hooks/useCCAgentChat';
 import { isRealAutomationOrigin } from '@/lib/messageAutomationOrigin';
 import { isOwnQuestion, NAV_RAIL_PROMPT_MAX_CHARS, promptPreviewLine, parseOrcaCommunicationContent, resolveUserDisplayText } from '@cindy/maker-shared/message-search';
+import {
+  NAV_RAIL_EXCERPT_MAX_CHARS,
+  normalizeExcerpt,
+  type NavRailEntry,
+} from '../../../shared/messageNavIndex';
 export { NAV_RAIL_PROMPT_MAX_CHARS, promptPreviewLine } from '@cindy/maker-shared/message-search';
-
-export interface NavRailEntry {
-  id: string;
-  sender: Pick<ChatMessage,
-    'sourceDevice' | 'sourcePlugin' | 'automationOrigin' | 'hookSource' | 'sharedAuthorName' | 'createdAt'
-  >;
-  orcaSource?: 'lead' | 'worker';
-  isOwn: boolean;
-  isAutomation?: boolean;
-  preview: string;
-  attachmentsOnly?: number;
-  answerExcerpt?: string;
-}
+export { NAV_RAIL_EXCERPT_MAX_CHARS, normalizeExcerpt, type NavRailEntry };
 
 export const NAV_RAIL_MIN_ENTRIES = 4;
 
 export const NAV_RAIL_JUMP_TOP_OFFSET_PX = 12;
 
 export const NAV_RAIL_ACTIVE_FUDGE_PX = 40;
-
-export const NAV_RAIL_EXCERPT_MAX_CHARS = 200;
 
 export const NAV_RAIL_BACKFILL_TARGET_ENTRIES = 8;
 
@@ -46,6 +37,126 @@ export const NAV_RAIL_TICK_PITCH_PX = 9;
 export const NAV_RAIL_MAX_TICKS = 50;
 
 export const NAV_RAIL_MIN_AVAIL_HEIGHT_PX = NAV_RAIL_MIN_ENTRIES * NAV_RAIL_TICK_PITCH_PX;
+
+export const NAV_RAIL_MAX_HEIGHT_RATIO = 0.7;
+
+export interface NavRailScrollLayout {
+  pitchPx: number;
+  totalHeightPx: number;
+  maxHeightPx: number;
+  scrollable: boolean;
+}
+
+export function planNavRailScrollLayout(
+  entryCount: number,
+  availableHeightPx: number,
+): NavRailScrollLayout {
+  const pitchPx = NAV_RAIL_TICK_PITCH_PX;
+  const totalHeightPx = Math.max(0, entryCount) * pitchPx;
+  const maxHeightPx =
+    availableHeightPx <= 0
+      ? 0
+      : Math.min(
+          availableHeightPx,
+          Math.max(
+            NAV_RAIL_MIN_AVAIL_HEIGHT_PX,
+            Math.floor(availableHeightPx * NAV_RAIL_MAX_HEIGHT_RATIO),
+          ),
+        );
+  return {
+    pitchPx,
+    totalHeightPx,
+    maxHeightPx,
+    scrollable: maxHeightPx > 0 && totalHeightPx > maxHeightPx,
+  };
+}
+
+export function mergeNavRailEntries(
+  indexedEntries: readonly NavRailEntry[] | null,
+  loadedEntries: readonly NavRailEntry[],
+  hasUnloadedHistory: boolean,
+): NavRailEntry[] {
+  if (!indexedEntries) return loadedEntries as NavRailEntry[];
+  if (!hasUnloadedHistory) return loadedEntries as NavRailEntry[];
+  if (indexedEntries.length === 0) return loadedEntries as NavRailEntry[];
+
+  const loadedById = new Map<string, NavRailEntry>();
+  for (const entry of loadedEntries) {
+    loadedById.set(entry.id, entry);
+  }
+  const merged: NavRailEntry[] = [];
+  const seenIds = new Set<string>();
+  for (const entry of indexedEntries) {
+    seenIds.add(entry.id);
+    merged.push(loadedById.get(entry.id) ?? entry);
+  }
+  for (const entry of loadedEntries) {
+    if (!seenIds.has(entry.id)) {
+      merged.push(entry);
+    }
+  }
+  return merged;
+}
+
+export interface MountedNavAnchor {
+  index: number;
+  top: number;
+}
+
+export function pickActiveNavIdFromMounted(
+  ids: ReadonlyArray<string>,
+  thresholdTop: number,
+  mounted: readonly MountedNavAnchor[],
+): string | null {
+  if (ids.length === 0 || mounted.length === 0) return null;
+  let found: number | null = null;
+  for (const item of mounted) {
+    if (item.top <= thresholdTop) {
+      found = item.index;
+    } else {
+      break;
+    }
+  }
+  if (found !== null) return ids[found] ?? null;
+  const firstIndex = mounted[0].index;
+  return ids[firstIndex > 0 ? firstIndex - 1 : 0] ?? null;
+}
+
+export function pickVisibleNavRangeFromMounted(
+  ids: ReadonlyArray<string>,
+  viewTop: number,
+  viewBottom: number,
+  mounted: readonly MountedNavAnchor[],
+): NavRailVisibleRange | null {
+  if (ids.length === 0 || mounted.length === 0) return null;
+  let endIndex = -1;
+  for (const item of mounted) {
+    if (item.top < viewBottom) {
+      endIndex = item.index;
+    } else {
+      break;
+    }
+  }
+  const firstMountedIndex = mounted[0].index;
+  if (endIndex < 0) {
+    if (firstMountedIndex > 0) {
+      const prev = firstMountedIndex - 1;
+      return { startIndex: prev, endIndex: prev };
+    }
+    return null;
+  }
+  let startIndex = -1;
+  for (const item of mounted) {
+    if (item.top <= viewTop) {
+      startIndex = item.index;
+    } else {
+      break;
+    }
+  }
+  const resolvedStart =
+    startIndex >= 0 ? startIndex : firstMountedIndex > 0 ? firstMountedIndex - 1 : 0;
+  return { startIndex: Math.min(endIndex, resolvedStart), endIndex };
+}
 
 export function deriveNavRailEntries(messages: readonly ChatMessage[]): NavRailEntry[] {
   const entries: NavRailEntry[] = [];
@@ -140,32 +251,6 @@ function isSealedAssistantAnswer(message: ChatMessage): boolean {
     (typeof message.turnCostUsd === 'number' && message.turnCostUsd > 0) ||
     message.turnUsageDetails !== undefined
   );
-}
-
-const HTML_COMMENT_STRIP_MAX_PASSES = 8;
-
-function stripHtmlComments(raw: string): string {
-  let stripped = raw;
-  let previous: string;
-  let passes = 0;
-  do {
-    previous = stripped;
-    stripped = stripped.replace(/<!--[\s\S]*?-->/g, '');
-    passes += 1;
-  } while (stripped !== previous && passes < HTML_COMMENT_STRIP_MAX_PASSES);
-  return stripped;
-}
-
-export function normalizeExcerpt(raw: string): string {
-  return stripHtmlComments(raw)
-    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/^#{1,6}\s+/gm, '')
-    .replace(/^>\s?/gm, '')
-    .replace(/^[-+]\s+/gm, '')
-    .replace(/[*`]/g, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, NAV_RAIL_EXCERPT_MAX_CHARS);
 }
 
 export function nearestOwnNavIndex(entries: readonly NavRailEntry[], index: number): number {

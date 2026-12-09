@@ -18490,13 +18490,7 @@
       "jumpAria": "Ir al prompt {{index}}: {{preview}}",
       "attachmentOnly_one": "{{count}} archivo adjunto",
       "attachmentOnly_other": "{{count}} archivos adjuntos",
-      "hiddenEarlierOwn_one": "No se muestra {{count}} pregunta tuya anterior",
-      "hiddenEarlierOwn_other": "No se muestran {{count}} preguntas tuyas anteriores",
-      "hiddenEarlierOwn_many": "No se muestran {{count}} preguntas tuyas anteriores",
-      "hiddenEarlier_one": "No se muestra {{count}} prompt anterior",
-      "hiddenEarlier_other": "No se muestran {{count}} prompts anteriores",
-      "attachmentOnly_many": "{{count}} archivos adjuntos",
-      "hiddenEarlier_many": "No se muestran {{count}} prompts anteriores"
+      "attachmentOnly_many": "{{count}} archivos adjuntos"
     },
     "messageActionBar": {
       "copy": "Copiar mensaje",

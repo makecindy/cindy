@@ -18490,13 +18490,7 @@
       "jumpAria": "Ir para o pedido {{index}}: {{preview}}",
       "attachmentOnly_one": "{{count}} anexo",
       "attachmentOnly_other": "{{count}} anexos",
-      "hiddenEarlierOwn_one": "{{count}} pergunta anterior tua não apresentada",
-      "hiddenEarlierOwn_other": "{{count}} perguntas anteriores tuas não apresentadas",
-      "hiddenEarlierOwn_many": "{{count}} perguntas anteriores tuas não apresentadas",
-      "hiddenEarlier_one": "{{count}} pedido anterior não apresentado",
-      "hiddenEarlier_other": "{{count}} pedidos anteriores não apresentados",
-      "attachmentOnly_many": "{{count}} anexos",
-      "hiddenEarlier_many": "{{count}} pedidos anteriores não apresentados"
+      "attachmentOnly_many": "{{count}} anexos"
     },
     "messageActionBar": {
       "copy": "Copiar mensagem",

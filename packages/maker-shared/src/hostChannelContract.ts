@@ -221,6 +221,12 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     }),
   },
   {
+    desktopChannel: 'local-db:messages:nav-index',
+    webPath: 'localDb.messages.navIndex',
+    hostPath: '/api/messages/nav-index',
+    body: ([sessionId]) => ({ sessionId }),
+  },
+  {
     desktopChannel: 'local-db:messages:list',
     webPath: 'localDb.messages.list',
     hostPath: '/api/messages/list',

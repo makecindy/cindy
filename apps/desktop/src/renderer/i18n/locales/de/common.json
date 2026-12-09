@@ -18311,11 +18311,7 @@
       "aria": "Prompt-Navigation",
       "jumpAria": "Zu Prompt {{index}} springen: {{preview}}",
       "attachmentOnly_one": "{{count}} Anhang",
-      "attachmentOnly_other": "{{count}} Anhänge",
-      "hiddenEarlierOwn_one": "{{count}} frühere Frage von dir nicht angezeigt",
-      "hiddenEarlierOwn_other": "{{count}} frühere Fragen von dir nicht angezeigt",
-      "hiddenEarlier_one": "{{count}} früherer Prompt nicht angezeigt",
-      "hiddenEarlier_other": "{{count}} frühere Prompts nicht angezeigt"
+      "attachmentOnly_other": "{{count}} Anhänge"
     },
     "messageActionBar": {
       "copy": "Nachricht kopieren",

@@ -9,6 +9,8 @@ import { DeviceLinkError, isScopedPeer, parseHistoryViewDeltaOptions } from '@ci
 import { historyViewLeaves, isHistoryViewUnavailable } from '@cindy/maker-shared/message-window';
 import { messageToCamel } from '../../../desktop/src/main/localDb/mapper.js';
 import { writeMessageContentRow } from '../../../desktop/src/main/localDb/messageMutations.js';
+import { readSessionNavIndex } from '../../../desktop/src/main/localDb/messageNavIndex.js';
+import type { NavRailEntry } from '../../../desktop/src/shared/messageNavIndex.js';
 import { mergeDismissedIntoErrorContent } from '../../../desktop/src/shared/interruptedTurn.js';
 import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent } from '../../../desktop/src/main/device-link/broadcast-tap.js';
 import { messages as messageTable, sessions as sessionTable } from '../../../desktop/src/main/localDb/schema.js';
@@ -354,4 +356,11 @@ export async function readHostSessionActivityMeta(sessionId: string): Promise<{
     .where(and(eq(sessionTable.id, sessionId), ne(sessionTable.status, 'deleted')))
     .limit(1);
   return row ?? null;
+}
+
+export async function readHostSessionNavIndex(session: unknown): Promise<NavRailEntry[]> {
+  const sessionId = requireString(session, 'sessionId');
+  const dbClient = getDbClient();
+  if (!dbClient) throw new Error('DbClient not ready');
+  return readSessionNavIndex(sessionId, dbClient);
 }

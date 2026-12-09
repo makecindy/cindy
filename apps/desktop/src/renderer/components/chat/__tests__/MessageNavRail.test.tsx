@@ -357,31 +357,87 @@ describe('MessageNavRail', () => {
     expect(stroke(1)?.className).toContain('bg-[var(--text-secondary)]');
   });
 
-  it.each([2, 0])('过滤时较早提问占位只提示 %i 条本人提问，零条不显示提示', async (ownEarlier) => {
+  it('长会话渲染全部刻度而非折叠省略号，导轨高度上限为 70% 并开启滚动且过滤保持槽位对齐', async () => {
     const entries = Array.from({ length: 60 }, (_, i): NavRailEntry => ({
-      id: `long-${i}`, preview: `问题 ${i}`, sender: {}, isOwn: i < ownEarlier || i === 59,
+      id: `long-${i}`, preview: `问题 ${i}`, sender: {}, isOwn: i < 2 || i === 59,
     }));
     const root = buildScrollContainer(1000, []);
     const { container } = render(<MemoryRouter><MessageNavRail entries={entries} scrollRef={{ current: root }}
       contentMaxWidth={880} bottomOffset={200} onJump={vi.fn()} /></MemoryRouter>);
     const toggle = await screen.findByRole('button', { name: 'chat.messageNavRail.onlyMine' });
+    const list = container.querySelector<HTMLElement>('[data-testid="message-nav-rail-list"]');
+    expect(list?.dataset.scrollable).toBe('true');
+    expect(list?.style.maxHeight).toBe('301px');
+    expect(screen.queryByText('⋯')).toBeNull();
     const ticks = () => Array.from(container.querySelectorAll<HTMLButtonElement>('[data-message-nav-index]'));
-    const slots = () => ticks().map(tick => [tick.dataset.messageNavIndex, tick.style.height]);
-    const before = slots();
-    const hiddenBefore = Number(ticks()[0].dataset.messageNavIndex);
-    const markerHeight = screen.getByText('⋯').parentElement?.style.height;
-    expect(hiddenBefore).toBeGreaterThan(ownEarlier);
-    expect(screen.getByText(`chat.messageNavRail.hiddenEarlier ${hiddenBefore}`)).toBeTruthy();
+    expect(ticks()).toHaveLength(60);
+    const before = ticks().map(tick => [tick.dataset.messageNavIndex, tick.style.height]);
     fireEvent.click(toggle);
-    expect(slots()).toEqual(before);
-    expect(screen.getByText('⋯').parentElement?.style.height).toBe(markerHeight);
-    expect(screen.queryByText(`chat.messageNavRail.hiddenEarlier ${hiddenBefore}`)).toBeNull();
-    if (ownEarlier) {
-      expect(screen.getByText(`chat.messageNavRail.hiddenEarlierOwn ${ownEarlier}`)).toBeTruthy();
-    } else {
-      expect(screen.getByText('⋯').style.opacity).toBe('0.4');
-      expect(screen.queryByText(/^chat.messageNavRail.hiddenEarlierOwn/)).toBeNull();
-    }
+    expect(ticks()).toHaveLength(60);
+    expect(ticks().map(tick => [tick.dataset.messageNavIndex, tick.style.height])).toEqual(before);
+    expect(ticks()[10].tabIndex).toBe(-1);
+    expect(ticks()[59].tabIndex).toBe(0);
+  });
+
+  it('导轨溢出时滚轮由导轨内部接管不转发给聊天区，未溢出时转发给聊天区', async () => {
+    const shortRoot = buildScrollContainer(1000, []);
+    const shortScrollBy = vi.fn();
+    shortRoot.scrollBy = shortScrollBy;
+    const shortRender = render(
+      <MessageNavRail entries={ENTRIES} scrollRef={{ current: shortRoot }}
+        contentMaxWidth={880} bottomOffset={200} onJump={vi.fn()} />,
+    );
+    const shortList = await waitFor(() => {
+      const el = shortRender.container.querySelector<HTMLElement>('[data-testid="message-nav-rail-list"]');
+      expect(el?.dataset.scrollable).toBe('false');
+      return el!;
+    });
+    fireEvent.wheel(shortList, { deltaY: 120 });
+    expect(shortScrollBy).toHaveBeenCalledWith({ left: 0, top: 120 });
+    shortRender.unmount();
+
+    const longEntries = Array.from({ length: 80 }, (_, i): NavRailEntry => ({
+      id: `l-${i}`, preview: `问题 ${i}`, sender: {}, isOwn: true,
+    }));
+    const longRoot = buildScrollContainer(1000, []);
+    const longScrollBy = vi.fn();
+    longRoot.scrollBy = longScrollBy;
+    const longRender = render(
+      <MessageNavRail entries={longEntries} scrollRef={{ current: longRoot }}
+        contentMaxWidth={880} bottomOffset={200} onJump={vi.fn()} />,
+    );
+    const longList = await waitFor(() => {
+      const el = longRender.container.querySelector<HTMLElement>('[data-testid="message-nav-rail-list"]');
+      expect(el?.dataset.scrollable).toBe('true');
+      return el!;
+    });
+    fireEvent.wheel(longList, { deltaY: 120 });
+    expect(longScrollBy).not.toHaveBeenCalled();
+    longRender.unmount();
+  });
+
+  it('拖动经过未加载历史条目时不在途中触发跳转，松手后再跳转一次', async () => {
+    const onJump = vi.fn();
+    const root = buildScrollContainer(1000, [{ id: 'u5', top: 200 }]);
+    render(
+      <MessageNavRail
+        entries={ENTRIES}
+        loadedEntryIds={new Set(['u5'])}
+        scrollRef={{ current: root }}
+        contentMaxWidth={880}
+        bottomOffset={200}
+        onJump={onJump}
+      />,
+    );
+    await waitFor(() => expect(screen.getAllByRole('button')).toHaveLength(5));
+    const buttons = screen.getAllByRole('button');
+    buttons.forEach((button, index) => mockRect(button, { top: index * 20, height: 10 }));
+    fireEvent.pointerDown(buttons[4], { pointerId: 9, button: 0, clientY: 85 });
+    fireEvent.pointerMove(buttons[4], { pointerId: 9, clientY: 25 });
+    expect(onJump).not.toHaveBeenCalled();
+    fireEvent.pointerUp(buttons[4], { pointerId: 9, clientY: 25 });
+    expect(onJump).toHaveBeenCalledTimes(1);
+    expect(onJump).toHaveBeenCalledWith('u2');
   });
 
   it('整条导轨只挂一个 TooltipProvider(而不是每根刻度一个)', async () => {

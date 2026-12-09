@@ -18346,11 +18346,7 @@
       "aria": "Prompt navigation",
       "jumpAria": "Jump to prompt {{index}}: {{preview}}",
       "attachmentOnly_one": "{{count}} attachment",
-      "attachmentOnly_other": "{{count}} attachments",
-      "hiddenEarlierOwn_one": "{{count}} earlier question of yours not shown",
-      "hiddenEarlierOwn_other": "{{count}} earlier questions of yours not shown",
-      "hiddenEarlier_one": "{{count}} earlier prompt not shown",
-      "hiddenEarlier_other": "{{count}} earlier prompts not shown"
+      "attachmentOnly_other": "{{count}} attachments"
     },
     "messageActionBar": {
       "copy": "Copy message",

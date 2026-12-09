@@ -18249,11 +18249,7 @@
       "aria": "提問導航",
       "jumpAria": "跳轉到第 {{index}} 則提問：{{preview}}",
       "attachmentOnly_one": "附件 {{count}} 件",
-      "attachmentOnly_other": "附件 {{count}} 件",
-      "hiddenEarlierOwn_one": "更早還有 {{count}} 則你的提問",
-      "hiddenEarlierOwn_other": "更早還有 {{count}} 則你的提問",
-      "hiddenEarlier_one": "更早還有 {{count}} 則提問",
-      "hiddenEarlier_other": "更早還有 {{count}} 則提問"
+      "attachmentOnly_other": "附件 {{count}} 件"
     },
     "messageActionBar": {
       "copy": "複製訊息",

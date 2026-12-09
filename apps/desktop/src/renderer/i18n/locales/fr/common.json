@@ -18490,13 +18490,7 @@
       "jumpAria": "Aller au prompt {{index}} : {{preview}}",
       "attachmentOnly_one": "{{count}} pièce jointe",
       "attachmentOnly_other": "{{count}} pièces jointes",
-      "hiddenEarlierOwn_one": "{{count}} question précédente de votre part non affichée",
-      "hiddenEarlierOwn_other": "{{count}} questions précédentes de votre part non affichées",
-      "hiddenEarlierOwn_many": "{{count}} questions précédentes de votre part non affichées",
-      "hiddenEarlier_one": "{{count}} prompt précédent non affiché",
-      "hiddenEarlier_other": "{{count}} prompts précédents non affichés",
-      "attachmentOnly_many": "{{count}} pièces jointes",
-      "hiddenEarlier_many": "{{count}} prompts précédents non affichés"
+      "attachmentOnly_many": "{{count}} pièces jointes"
     },
     "messageActionBar": {
       "copy": "Copier le message",

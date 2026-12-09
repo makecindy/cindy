@@ -8,16 +8,21 @@ import {
   NAV_RAIL_BACKFILL_TARGET_ENTRIES,
   NAV_RAIL_EXCERPT_MAX_CHARS,
   NAV_RAIL_JUMP_TOP_OFFSET_PX,
+  NAV_RAIL_MAX_HEIGHT_RATIO,
   NAV_RAIL_MAX_TICKS,
   NAV_RAIL_MIN_ENTRIES,
   NAV_RAIL_MIN_GUTTER_PX,
   NAV_RAIL_TICK_PITCH_PX,
   deriveNavRailEntries,
   hasNavRailRoom,
+  mergeNavRailEntries,
   normalizeExcerpt,
   pickActiveNavId,
+  pickActiveNavIdFromMounted,
   pickScrubEdgeDirection,
   pickVisibleNavRange,
+  pickVisibleNavRangeFromMounted,
+  planNavRailScrollLayout,
   planNavRailWindow,
   planNavRailTickWidth,
   planNavRailTickProgress,
@@ -859,5 +864,59 @@ describe('pickScrubEdgeDirection', () => {
     expect(
       pickScrubEdgeDirection({ ...base, clientY: 695, clientX: base.railLeft - 24 }),
     ).toBe(1);
+  });
+});
+
+describe('planNavRailScrollLayout', () => {
+  it('将导轨最大高度限制为可用高度的 70% 并在溢出时开启滚动', () => {
+    expect(NAV_RAIL_MAX_HEIGHT_RATIO).toBe(0.7);
+    const shortLayout = planNavRailScrollLayout(5, 600);
+    expect(shortLayout.scrollable).toBe(false);
+    expect(shortLayout.maxHeightPx).toBe(420);
+    expect(shortLayout.totalHeightPx).toBe(5 * NAV_RAIL_TICK_PITCH_PX);
+
+    const longLayout = planNavRailScrollLayout(120, 600);
+    expect(longLayout.scrollable).toBe(true);
+    expect(longLayout.maxHeightPx).toBe(420);
+    expect(longLayout.totalHeightPx).toBe(120 * NAV_RAIL_TICK_PITCH_PX);
+  });
+});
+
+describe('mergeNavRailEntries', () => {
+  it('合并全量索引与已加载窗口并保留已加载项的实时摘要', () => {
+    const indexed = [
+      { id: 'u1', preview: '第一问', sender: {}, isOwn: true, answerExcerpt: '旧摘要' },
+      { id: 'u2', preview: '第二问', sender: {}, isOwn: true, answerExcerpt: '二旧' },
+    ];
+    const loaded = [
+      { id: 'u2', preview: '第二问', sender: {}, isOwn: true, answerExcerpt: '二新' },
+      { id: 'u3', preview: '第三问', sender: {}, isOwn: true },
+    ];
+    expect(mergeNavRailEntries(indexed, loaded, true).map((e) => [e.id, e.answerExcerpt])).toEqual([
+      ['u1', '旧摘要'],
+      ['u2', '二新'],
+      ['u3', undefined],
+    ]);
+    expect(mergeNavRailEntries(null, loaded, true).map((e) => e.id)).toEqual(['u2', 'u3']);
+    expect(mergeNavRailEntries(indexed, loaded, false).map((e) => e.id)).toEqual(['u2', 'u3']);
+  });
+});
+
+describe('pickActiveNavIdFromMounted / pickVisibleNavRangeFromMounted', () => {
+  it('只基于已挂载的 DOM 锚点定位当前项与可视范围，忽略未加载条目', () => {
+    const ids = Array.from({ length: 15 }, (_, i) => `u${i}`);
+    const anchors = [
+      { index: 10, top: -120 },
+      { index: 11, top: 40 },
+      { index: 12, top: 420 },
+      { index: 13, top: 960 },
+    ];
+    expect(pickActiveNavIdFromMounted(ids, 40, anchors)).toBe('u11');
+    expect(pickVisibleNavRangeFromMounted(ids, 0, 600, anchors)).toEqual({
+      startIndex: 10,
+      endIndex: 12,
+    });
+    expect(pickActiveNavIdFromMounted(ids, 40, [])).toBeNull();
+    expect(pickVisibleNavRangeFromMounted(ids, 0, 600, [])).toBeNull();
   });
 });

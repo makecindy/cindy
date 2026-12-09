@@ -7582,6 +7582,7 @@ const UNLINKED_LEGACY_INVOKE_CHANNELS = new Set([
   'local-db:messages:view-intent',
   'local-db:messages:around',
   'local-db:messages:around-client-id',
+  'local-db:messages:nav-index',
   'local-db:messages:estimatedSessionValue',
   'local-db:recent-workdirs:list',
   'local-db:sessions:interrupted-pending',

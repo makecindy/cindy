@@ -173,4 +173,8 @@ it('maps session runtime-control and around-client-id routes with trustedRendere
   expect(around.body?.(['s1', 'c1', { before: 10, after: 10 }])).toEqual({
     sessionId: 's1', clientId: 'c1', opts: { before: 10, after: 10 },
   });
+  const navIndex = HOST_CONTRACT_CHANNELS.find(c => c.desktopChannel === 'local-db:messages:nav-index')!;
+  expect(navIndex.hostPath).toBe('/api/messages/nav-index');
+  expect(navIndex.webPath).toBe('localDb.messages.navIndex');
+  expect(navIndex.body?.(['s1'])).toEqual({ sessionId: 's1' });
 });

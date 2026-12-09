@@ -252,6 +252,7 @@ const PEER_RESET_RETRYABLE_READ_CHANNELS = new Set([
   'local-db:messages:work-details',
   'local-db:messages:around',
   'local-db:messages:around-client-id',
+  'local-db:messages:nav-index',
   'local-db:messages:estimatedSessionValue',
   'local-db:recent-workdirs:list',
   'local-db:subagent-runs:list',

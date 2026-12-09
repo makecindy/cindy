@@ -6384,6 +6384,7 @@ function CCAgentSessionContent({
       historyLoaded={historyLoaded || !!firstMessagePreview || awaitingSessionCreation || creationFailed}
       historyReadSource={historyReadSource}
       historyCleared={Boolean(session?.clearedAt)}
+      historyClearedAtMs={session?.clearedAt ? Date.parse(session.clearedAt) : null}
       taskUpdates={taskUpdates}
       subagentRunStatuses={subagentRunStatuses}
       isSessionStreaming={isStreaming || pluginEngineBackgroundWork}

@@ -297,7 +297,7 @@ import { buildModelsSyncRequest, parseModelsSyncPayload, withModelsSyncOverallDe
 import { applyUsdCnyRate } from '../../desktop/src/shared/usdCnyRate.js';
 import { createHostProviderConfig } from './agent/provider-config.js';
 import { createProviderRouteResolver } from './agent/provider-credentials.mjs';
-import { createHostHistoryReader, dismissHostErrorMessage, readHostHistoryView, readHostSessionActivityMeta, readHostWorkDetails, readMessagesList, readMessagesAroundClientId } from './agent/history.js';
+import { createHostHistoryReader, dismissHostErrorMessage, readHostHistoryView, readHostSessionActivityMeta, readHostSessionNavIndex, readHostWorkDetails, readMessagesList, readMessagesAroundClientId } from './agent/history.js';
 import { requireString } from '../../desktop/src/main/utils/ipcValidate.js';
 import { reportLoginCommandFailure, runLoginCommand } from './login-cli.mjs';
 import { readOrCreateApiToken } from './api-token.mjs';
@@ -4048,6 +4048,7 @@ const serverDeps = {
     );
   },
   messagesAroundClientId: readMessagesAroundClientId,
+  messagesNavIndex: readHostSessionNavIndex,
   messagesList: async (sessionId: string, limit?: number, before?: string | null) => {
     return readMessagesList(sessionId, { limit: limit ?? 200, before: before ?? undefined });
   },

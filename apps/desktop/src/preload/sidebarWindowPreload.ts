@@ -609,6 +609,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('local-db:messages:dismiss-error', sessionId, clientId),
       estimatedSessionValue: (sessionId: string): Promise<unknown> =>
         ipcRenderer.invoke('local-db:messages:estimatedSessionValue', sessionId),
+      navIndex: (sessionId: string): Promise<unknown> =>
+        ipcRenderer.invoke('local-db:messages:nav-index', sessionId),
       onCreated: (cb: (payload: unknown, ownerStamp?: unknown) => void): (() => void) =>
         onPayloadWithMetadata('local-db:messages:created', cb),
       onDeleted: (cb: (payload: unknown, ownerStamp?: unknown) => void): (() => void) =>

@@ -18330,11 +18330,7 @@
       "aria": "Navigasi pertanyaan",
       "jumpAria": "Lompat ke pertanyaan {{index}}: {{preview}}",
       "attachmentOnly_one": "{{count}} lampiran",
-      "attachmentOnly_other": "{{count}} lampiran",
-      "hiddenEarlierOwn_one": "Masih ada {{count}} pertanyaan Anda yang lebih awal",
-      "hiddenEarlierOwn_other": "Masih ada {{count}} pertanyaan Anda yang lebih awal",
-      "hiddenEarlier_one": "Masih ada {{count}} pertanyaan lebih awal",
-      "hiddenEarlier_other": "Masih ada {{count}} pertanyaan lebih awal"
+      "attachmentOnly_other": "{{count}} lampiran"
     },
     "messageActionBar": {
       "copy": "Salin pesan",

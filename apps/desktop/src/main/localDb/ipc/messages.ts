@@ -31,6 +31,7 @@ import { getDbClient } from '../client/current';
 import type { DbClient } from '../client/DbClient';
 import type { ContextRebuildArgs } from '../client/tx/types';
 import { latestVisiblePreviewRow } from '../latestMessageText';
+import { readSessionNavIndex } from '../messageNavIndex';
 import { isEmptyAssistantContent } from '../sessionListProjection.sql';
 import { dailySessionUsage, messages, sessions } from '../schema';
 import { messageRowid, supersedeRetriedUserTurnWithPorts } from '../retriedUserTurnSupersede.js';
@@ -498,6 +499,11 @@ export function registerMessageIpc(
       return capReferenceMessageRows(rows, contentCharLimit);
     },
   );
+
+  ipcMain.handle('local-db:messages:nav-index', async (_e, sessionId: unknown) => {
+    const sid = requireString(sessionId, 'sessionId');
+    return readSessionNavIndex(sid);
+  });
 
   ipcMain.handle('local-db:messages:estimatedSessionValue', async (_e, sessionId: unknown, options?: { includeBreakdown?: boolean; clientId?: unknown }) => {
     const sid = requireString(sessionId, 'sessionId');

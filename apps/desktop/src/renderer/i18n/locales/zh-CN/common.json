@@ -18250,11 +18250,7 @@
       "aria": "提问导航",
       "jumpAria": "跳转到第 {{index}} 条提问：{{preview}}",
       "attachmentOnly_one": "附件 {{count}} 件",
-      "attachmentOnly_other": "附件 {{count}} 件",
-      "hiddenEarlierOwn_one": "更早还有 {{count}} 条你的提问",
-      "hiddenEarlierOwn_other": "更早还有 {{count}} 条你的提问",
-      "hiddenEarlier_one": "更早还有 {{count}} 条提问",
-      "hiddenEarlier_other": "更早还有 {{count}} 条提问"
+      "attachmentOnly_other": "附件 {{count}} 件"
     },
     "messageActionBar": {
       "copy": "复制消息",

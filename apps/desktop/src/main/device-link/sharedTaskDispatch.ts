@@ -66,6 +66,7 @@ const sessionReads = new Set([
   'local-db:sessions:get', 'local-db:messages:list', 'local-db:messages:view',
   'local-db:messages:view-intent', 'local-db:messages:work-details',
   'local-db:messages:around', 'local-db:messages:around-client-id',
+  'local-db:messages:nav-index',
   'local-db:messages:estimatedSessionValue', 'maker:input:get-projection',
   'maker:session-in-turn', 'maker:session-background-activity',
   'maker:session-background-tasks:list', 'maker:background-task:output-tail', 'maker:get-context-usage',

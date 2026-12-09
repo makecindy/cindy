@@ -27,17 +27,16 @@ import {
   NAV_RAIL_MIN_AVAIL_HEIGHT_PX,
   NAV_RAIL_MIN_ENTRIES,
   NAV_RAIL_PROMPT_MAX_CHARS,
-  nearestOwnNavIndex,
-  previousOwnNavIndex,
   NAV_RAIL_RANGE_BOTTOM_EDGE_PX,
   hasNavRailRoom,
-  pickActiveNavId,
-  pickVisibleNavRange,
-  planNavRailWindow,
-  planNavRailTickWidth,
-  pickScrubEdgeDirection,
+  nearestOwnNavIndex,
+  pickActiveNavIdFromMounted,
+  pickVisibleNavRangeFromMounted,
+  planNavRailScrollLayout,
   planNavRailTickProgress,
-  stepNavRailWindow,
+  planNavRailTickWidth,
+  previousOwnNavIndex,
+  type MountedNavAnchor,
   type NavRailEntry,
 } from './messageNavRailModel';
 import { forwardNavRailWheel } from './messageNavRailWheel';
@@ -51,10 +50,13 @@ const FILTER_SLOT_PX = 26;
 const WAKE_GUTTER_PX = 48;
 const RAIL_TOP_PX = 28;
 const RAIL_BOTTOM_EXTRA_PX = 16;
-const SCRUB_ADVANCE_INTERVAL_MS = 30;
+const ACTIVE_SCROLL_MARGIN_PX = 18;
+const PREVIEW_OPEN_DELAY_MS = 150;
+const PREVIEW_SKIP_DELAY_MS = 700;
 
 export interface MessageNavRailProps {
   entries: NavRailEntry[];
+  loadedEntryIds?: ReadonlySet<string>;
   scrollRef: { readonly current: HTMLDivElement | null };
   contentMaxWidth: number;
   getContentMaxWidth?: () => number;
@@ -135,6 +137,7 @@ function NavRailPreview({ entry, preview, sessionId, preserveDuringScrub = false
 
 export const MessageNavRail = memo(function MessageNavRail({
   entries,
+  loadedEntryIds,
   scrollRef,
   contentMaxWidth,
   getContentMaxWidth,
@@ -157,40 +160,57 @@ export const MessageNavRail = memo(function MessageNavRail({
   const [visibleRange, setVisibleRange] = useState<{ startId: string; endId: string } | null>(null);
   const [pendingId, setPendingId] = useState<string | null>(null);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [focusedId, setFocusedId] = useState<string | null>(null);
   const [scrubId, setScrubId] = useState<string | null>(null);
+  const [previewReady, setPreviewReady] = useState(false);
   const [hasRoom, setHasRoom] = useState(false);
   const [availHeight, setAvailHeight] = useState(0);
   const [awake, setAwake] = useState(true);
-  const [scrubBandStart, setScrubBandStart] = useState<number | null>(null);
+  const [edgeFade, setEdgeFade] = useState<{ top: boolean; bottom: boolean }>({
+    top: false,
+    bottom: false,
+  });
 
   const rafRef = useRef<number | null>(null);
   const pendingTimerRef = useRef<number | null>(null);
   const idleTimerRef = useRef<number | null>(null);
+  const previewOpenTimerRef = useRef<number | null>(null);
+  const previewSkipTimerRef = useRef<number | null>(null);
+  const previewWarmRef = useRef(false);
   const hoveringRef = useRef(false);
+  const pointerYRef = useRef<number | null>(null);
   const railRef = useRef<HTMLElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const initialScrollDoneRef = useRef(false);
   const scrubRef = useRef<{
     pointerId: number;
     startY: number;
     moved: boolean;
     lastJumpedIndex: number | null;
+    pendingDeferredIndex: number | null;
     button: HTMLButtonElement;
   } | null>(null);
   const suppressClickRef = useRef(false);
-  const anchorStartRef = useRef<number | null>(null);
-  const scrubBandRef = useRef<number | null>(null);
-  const scrubAdvanceRef = useRef<{ dir: number; raf: number | null; lastStepAt: number }>({
-    dir: 0,
-    raf: null,
-    lastStepAt: 0,
-  });
   const detachScrubEndRef = useRef<(() => void) | null>(null);
   const containerLeftRef = useRef(0);
-  const measureIdsRef = useRef<{ source: readonly NavRailEntry[] | null; ids: string[] }>({
+  const measureIndexRef = useRef<{
+    source: readonly NavRailEntry[] | null;
+    ids: string[];
+    idToIndex: Map<string, number>;
+  }>({
     source: null,
     ids: [],
+    idToIndex: new Map(),
   });
-  if (measureIdsRef.current.source !== entries) {
-    measureIdsRef.current = { source: entries, ids: entries.map((e) => e.id) };
+  if (measureIndexRef.current.source !== entries) {
+    const ids = new Array<string>(entries.length);
+    const idToIndex = new Map<string, number>();
+    for (let i = 0; i < entries.length; i++) {
+      const id = entries[i].id;
+      ids[i] = id;
+      idToIndex.set(id, i);
+    }
+    measureIndexRef.current = { source: entries, ids, idToIndex };
   }
   const contentMaxWidthRef = useRef(contentMaxWidth);
   contentMaxWidthRef.current = contentMaxWidth;
@@ -199,12 +219,14 @@ export const MessageNavRail = memo(function MessageNavRail({
   const bottomOffsetRef = useRef(bottomOffset);
   bottomOffsetRef.current = bottomOffset;
 
-  const stopScrubAdvance = useCallback(() => {
-    const state = scrubAdvanceRef.current;
-    state.dir = 0;
-    if (state.raf !== null) {
-      cancelAnimationFrame(state.raf);
-      state.raf = null;
+  const clearPreviewTimers = useCallback(() => {
+    if (previewOpenTimerRef.current !== null) {
+      window.clearTimeout(previewOpenTimerRef.current);
+      previewOpenTimerRef.current = null;
+    }
+    if (previewSkipTimerRef.current !== null) {
+      window.clearTimeout(previewSkipTimerRef.current);
+      previewSkipTimerRef.current = null;
     }
   }, []);
 
@@ -213,15 +235,18 @@ export const MessageNavRail = memo(function MessageNavRail({
     setFilterFocused(false);
     setFilteredPreviewOpen(false);
     hoveringRef.current = false;
+    pointerYRef.current = null;
+    previewWarmRef.current = false;
+    initialScrollDoneRef.current = false;
     setActiveId(null);
     setVisibleRange(null);
     setPendingId(null);
     setHoveredId(null);
+    setFocusedId(null);
     setScrubId(null);
+    setPreviewReady(false);
+    setEdgeFade({ top: false, bottom: false });
     scrubRef.current = null;
-    scrubBandRef.current = null;
-    setScrubBandStart(null);
-    anchorStartRef.current = null;
     setAwake(true);
   }, [resetKey]);
 
@@ -249,6 +274,17 @@ export const MessageNavRail = memo(function MessageNavRail({
     scheduleHide();
   }, []);
 
+  const syncEdgeFade = useCallback(() => {
+    const list = listRef.current;
+    if (!list) {
+      setEdgeFade((cur) => (cur.top || cur.bottom ? { top: false, bottom: false } : cur));
+      return;
+    }
+    const top = list.scrollTop > 1;
+    const bottom = list.scrollTop + list.clientHeight < list.scrollHeight - 1;
+    setEdgeFade((cur) => (cur.top === top && cur.bottom === bottom ? cur : { top, bottom }));
+  }, []);
+
   const measure = useCallback(() => {
     rafRef.current = null;
     const root = scrollRef.current;
@@ -263,30 +299,34 @@ export const MessageNavRail = memo(function MessageNavRail({
       containerRect.height - bottomOffsetRef.current - RAIL_TOP_PX - RAIL_BOTTOM_EXTRA_PX,
     );
     setAvailHeight(avail);
-    const ids = measureIdsRef.current.ids;
+    const { ids, idToIndex } = measureIndexRef.current;
     if (ids.length < NAV_RAIL_MIN_ENTRIES || !roomOk || avail < NAV_RAIL_MIN_AVAIL_HEIGHT_PX) {
       setActiveId((cur) => (cur === null ? cur : null));
       setVisibleRange((cur) => (cur === null ? cur : null));
       return;
     }
-    const topCache = new Map<number, number | null>();
-    const topAt = (i: number): number | null => {
-      const cached = topCache.get(i);
-      if (cached !== undefined) return cached;
-      const el = root.querySelector(
-        `[data-message-client-id="${CSS.escape(ids[i])}"]`,
-      ) as HTMLElement | null;
-      const top = el ? el.getBoundingClientRect().top : null;
-      topCache.set(i, top);
-      return top;
-    };
-    const next = pickActiveNavId(ids, containerRect.top + NAV_RAIL_ACTIVE_FUDGE_PX, topAt);
+    const mounted: MountedNavAnchor[] = [];
+    for (const el of root.querySelectorAll<HTMLElement>('[data-message-client-id]')) {
+      const clientId = el.getAttribute('data-message-client-id');
+      if (!clientId) continue;
+      const index = idToIndex.get(clientId);
+      if (index === undefined) continue;
+      mounted.push({ index, top: el.getBoundingClientRect().top });
+    }
+    if (mounted.length > 1) {
+      mounted.sort((a, b) => a.index - b.index);
+    }
+    const next = pickActiveNavIdFromMounted(
+      ids,
+      containerRect.top + NAV_RAIL_ACTIVE_FUDGE_PX,
+      mounted,
+    );
     setActiveId((cur) => (cur === next ? cur : next));
-    const range = pickVisibleNavRange(
+    const range = pickVisibleNavRangeFromMounted(
       ids,
       containerRect.top + NAV_RAIL_ACTIVE_FUDGE_PX,
       containerRect.bottom - NAV_RAIL_RANGE_BOTTOM_EDGE_PX,
-      topAt,
+      mounted,
     );
     const nextRange = range ? { startId: ids[range.startIndex], endId: ids[range.endIndex] } : null;
     setVisibleRange((cur) =>
@@ -357,25 +397,16 @@ export const MessageNavRail = memo(function MessageNavRail({
     hasRoom &&
     availHeight >= NAV_RAIL_MIN_AVAIL_HEIGHT_PX + (mixed ? FILTER_SLOT_PX : 0);
   const displayActiveId = pendingId ?? activeId;
-  const foundIndex =
-    displayActiveId === null ? null : entries.findIndex((entry) => entry.id === displayActiveId);
-  const activeIndex = foundIndex !== null && foundIndex >= 0 ? foundIndex : null;
-  const plan = planNavRailWindow({
-    entryCount: entries.length,
-    availableHeightPx: availHeight - (mixed ? FILTER_SLOT_PX : 0),
-    activeIndex,
-    anchorStart: anchorStartRef.current,
-    frozenStart: scrubBandStart,
-  });
-  const earlierCount = useMemo(() => {
-    if (!filtered) return plan.hiddenBefore;
-    let count = 0;
-    for (let i = 0; i < plan.hiddenBefore; i++) {
-      if (entries[i].isOwn) count++;
-    }
-    return count;
-  }, [entries, filtered, plan.hiddenBefore]);
-  if (scrubBandStart === null) anchorStartRef.current = plan.startIndex;
+  const activeIndex = useMemo(() => {
+    if (displayActiveId === null) return null;
+    const found = measureIndexRef.current.idToIndex.get(displayActiveId);
+    return found === undefined ? null : found;
+  }, [displayActiveId, entries]);
+
+  const layout = planNavRailScrollLayout(
+    entries.length,
+    availHeight - (mixed ? FILTER_SLOT_PX : 0),
+  );
   const railCoversNav = eligible;
   useEffect(() => {
     onNavCoverageChange?.(railCoversNav);
@@ -394,10 +425,45 @@ export const MessageNavRail = memo(function MessageNavRail({
       if (idleTimerRef.current !== null) {
         window.clearTimeout(idleTimerRef.current);
       }
+      clearPreviewTimers();
       detachScrubEndRef.current?.();
-      stopScrubAdvance();
     };
-  }, [stopScrubAdvance]);
+  }, [clearPreviewTimers]);
+
+  useEffect(() => {
+    if (!eligible || !layout.scrollable) {
+      setEdgeFade((cur) => (cur.top || cur.bottom ? { top: false, bottom: false } : cur));
+      return;
+    }
+    const list = listRef.current;
+    if (!list) return;
+    if (
+      activeIndex !== null &&
+      (!initialScrollDoneRef.current || (!hoveringRef.current && !scrubRef.current))
+    ) {
+      const itemTop = activeIndex * layout.pitchPx;
+      const itemBottom = itemTop + layout.pitchPx;
+      const viewHeight = list.clientHeight || layout.maxHeightPx;
+      if (!initialScrollDoneRef.current) {
+        const centeredTop = Math.max(0, itemTop - (viewHeight - layout.pitchPx) / 2);
+        list.scrollTop = centeredTop;
+        initialScrollDoneRef.current = true;
+      } else if (itemTop < list.scrollTop + ACTIVE_SCROLL_MARGIN_PX) {
+        list.scrollTop = Math.max(0, itemTop - ACTIVE_SCROLL_MARGIN_PX);
+      } else if (itemBottom > list.scrollTop + viewHeight - ACTIVE_SCROLL_MARGIN_PX) {
+        list.scrollTop = Math.max(0, itemBottom - viewHeight + ACTIVE_SCROLL_MARGIN_PX);
+      }
+    }
+    syncEdgeFade();
+  }, [
+    eligible,
+    layout.scrollable,
+    layout.pitchPx,
+    layout.maxHeightPx,
+    activeIndex,
+    entries.length,
+    syncEdgeFade,
+  ]);
 
   const handleTickClick = useCallback(
     (clientId: string) => {
@@ -418,29 +484,24 @@ export const MessageNavRail = memo(function MessageNavRail({
     [onJump],
   );
 
-  const findScrubHit = useCallback(
-    (clientY: number): { index: number; top: number; bottom: number } | null => {
-      const rail = railRef.current;
-      if (!rail) return null;
-      let nearest: { index: number; distance: number } | null = null;
-      let top = Number.POSITIVE_INFINITY;
-      let bottom = Number.NEGATIVE_INFINITY;
-      for (const button of rail.querySelectorAll<HTMLButtonElement>('[data-message-nav-index]')) {
-        const index = Number(button.dataset.messageNavIndex);
-        if (!Number.isInteger(index)) continue;
-        const rect = button.getBoundingClientRect();
-        top = Math.min(top, rect.top);
-        bottom = Math.max(bottom, rect.bottom);
-        const distance = Math.abs(clientY - (rect.top + rect.height / 2));
-        if (nearest === null || distance < nearest.distance) nearest = { index, distance };
-      }
-      return nearest === null ? null : { index: nearest.index, top, bottom };
-    },
-    [],
-  );
+  const findScrubIndex = useCallback((clientY: number): number | null => {
+    const rail = railRef.current;
+    if (!rail) return null;
+    let nearest: { index: number; distance: number } | null = null;
+    for (const button of rail.querySelectorAll<HTMLButtonElement>('[data-message-nav-index]')) {
+      const index = Number(button.dataset.messageNavIndex);
+      if (!Number.isInteger(index)) continue;
+      const rect = button.getBoundingClientRect();
+      const distance = Math.abs(clientY - (rect.top + rect.height / 2));
+      if (nearest === null || distance < nearest.distance) nearest = { index, distance };
+    }
+    return nearest?.index ?? null;
+  }, []);
 
-  const resolveTargetIndex = useCallback((index: number) =>
-    filtered ? nearestOwnNavIndex(entries, index) : index, [entries, filtered]);
+  const resolveTargetIndex = useCallback(
+    (index: number) => (filtered ? nearestOwnNavIndex(entries, index) : index),
+    [entries, filtered],
+  );
 
   const jumpToScrubIndex = useCallback(
     (index: number) => {
@@ -462,72 +523,6 @@ export const MessageNavRail = memo(function MessageNavRail({
     [entries, onJump, resolveTargetIndex],
   );
 
-  const setScrubBand = useCallback((value: number | null) => {
-    scrubBandRef.current = value;
-    setScrubBandStart(value);
-  }, []);
-
-  const stepScrubRef = useRef<(dir: number) => boolean>(() => false);
-  stepScrubRef.current = (dir) => {
-    const current = scrubBandRef.current;
-    if (current === null) return false;
-    const step = stepNavRailWindow({
-      start: current,
-      dir,
-      entryCount: entries.length,
-      capacity: plan.capacity,
-    });
-    if (step === null) return false;
-    setScrubBand(step.start);
-    jumpToScrubIndex(step.targetIndex);
-    return true;
-  };
-
-  const driveScrubAdvance = useCallback(
-    (dir: number) => {
-      const state = scrubAdvanceRef.current;
-      state.dir = dir;
-      if (dir === 0 || scrubBandRef.current === null) {
-        stopScrubAdvance();
-        return;
-      }
-      if (state.raf !== null) return;
-      const tick = (now: number) => {
-        const live = scrubAdvanceRef.current;
-        live.raf = null;
-        if (live.dir === 0 || scrubBandRef.current === null) return;
-        if (now - live.lastStepAt >= SCRUB_ADVANCE_INTERVAL_MS) {
-          live.lastStepAt = now;
-          if (!stepScrubRef.current(live.dir)) {
-            live.dir = 0;
-            return;
-          }
-        }
-        live.raf = requestAnimationFrame(tick);
-      };
-      state.raf = requestAnimationFrame(tick);
-    },
-    [stopScrubAdvance],
-  );
-
-  const scrubEdgeDir = useCallback(
-    (clientX: number, clientY: number, top: number, bottom: number): -1 | 0 | 1 => {
-      const rect = railRef.current?.getBoundingClientRect();
-      return pickScrubEdgeDirection({
-        clientX,
-        clientY,
-        railLeft: rect?.left ?? clientX,
-        railRight: rect?.right ?? clientX,
-        bandTop: top,
-        bandBottom: bottom,
-        startIndex: scrubBandRef.current ?? plan.startIndex,
-        slotCount: plan.slotCount,
-        entryCount: entries.length,
-      });
-    },
-    [entries.length, plan.slotCount, plan.startIndex],
-  );
-
   const endScrub = useCallback(
     (suppressFollowUpClick: boolean) => {
       const scrub = scrubRef.current;
@@ -536,33 +531,60 @@ export const MessageNavRail = memo(function MessageNavRail({
       if (scrub.button.hasPointerCapture?.(scrub.pointerId)) {
         scrub.button.releasePointerCapture?.(scrub.pointerId);
       }
+      const deferredIndex = suppressFollowUpClick && scrub.moved ? scrub.pendingDeferredIndex : null;
       suppressClickRef.current = suppressFollowUpClick && scrub.moved;
       scrubRef.current = null;
       setScrubId(null);
-      stopScrubAdvance();
-      setScrubBand(null);
+      if (deferredIndex !== null) {
+        jumpToScrubIndex(deferredIndex);
+      }
     },
-    [setScrubBand, stopScrubAdvance],
+    [jumpToScrubIndex],
   );
   const endScrubRef = useRef(endScrub);
   endScrubRef.current = endScrub;
+
+  const handleScrubPointerMove = useCallback(
+    (_clientX: number, clientY: number, pointerId: number) => {
+      pointerYRef.current = clientY;
+      const scrub = scrubRef.current;
+      if (!scrub || scrub.pointerId !== pointerId) return;
+      if (!scrub.moved && Math.abs(clientY - scrub.startY) < 3) return;
+      scrub.moved = true;
+      const index = findScrubIndex(clientY);
+      if (index === null) return;
+      const targetIndex = resolveTargetIndex(index);
+      const entry = entries[targetIndex];
+      if (!entry) return;
+      setScrubId(entry.id);
+      if (loadedEntryIds && !loadedEntryIds.has(entry.id)) {
+        scrub.pendingDeferredIndex = targetIndex;
+        return;
+      }
+      scrub.pendingDeferredIndex = null;
+      jumpToScrubIndex(targetIndex);
+    },
+    [entries, findScrubIndex, jumpToScrubIndex, loadedEntryIds, resolveTargetIndex],
+  );
+  const scrubMoveRef = useRef(handleScrubPointerMove);
+  scrubMoveRef.current = handleScrubPointerMove;
 
   const handleTickPointerDown = useCallback(
     (index: number, event: ReactPointerEvent<HTMLButtonElement>) => {
       if (event.button !== 0) return;
       event.preventDefault();
       suppressClickRef.current = false;
+      pointerYRef.current = event.clientY;
       const button = event.currentTarget;
       scrubRef.current = {
         pointerId: event.pointerId,
         startY: event.clientY,
         moved: false,
         lastJumpedIndex: null,
+        pendingDeferredIndex: null,
         button,
       };
       setScrubId(entries[resolveTargetIndex(index)]?.id ?? null);
-      stopScrubAdvance();
-      setScrubBand(plan.startIndex);
       wake();
       button.setPointerCapture?.(event.pointerId);
       const pointerId = event.pointerId;
@@ -591,24 +613,8 @@ export const MessageNavRail = memo(function MessageNavRail({
       window.addEventListener('pointerup', onEnd);
       window.addEventListener('pointercancel', onCancel);
     },
-    [entries, plan.startIndex, resolveTargetIndex, setScrubBand, stopScrubAdvance, wake],
+    [entries, resolveTargetIndex, wake],
   );
-
-  const handleScrubPointerMove = useCallback(
-    (clientX: number, clientY: number, pointerId: number) => {
-      const scrub = scrubRef.current;
-      if (!scrub || scrub.pointerId !== pointerId) return;
-      if (!scrub.moved && Math.abs(clientY - scrub.startY) < 3) return;
-      scrub.moved = true;
-      const hit = findScrubHit(clientY);
-      if (!hit) return;
-      jumpToScrubIndex(hit.index);
-      driveScrubAdvance(scrubEdgeDir(clientX, clientY, hit.top, hit.bottom));
-    },
-    [driveScrubAdvance, findScrubHit, jumpToScrubIndex, scrubEdgeDir],
-  );
-  const scrubMoveRef = useRef(handleScrubPointerMove);
-  scrubMoveRef.current = handleScrubPointerMove;
 
   const finishScrub = useCallback(
     (event: ReactPointerEvent<HTMLButtonElement>, suppressFollowUpClick: boolean) => {
@@ -627,18 +633,71 @@ export const MessageNavRail = memo(function MessageNavRail({
     hoveringRef.current = false;
   }, []);
 
+  const handleListScroll = useCallback(() => {
+    wake();
+    syncEdgeFade();
+    if (hoveringRef.current && pointerYRef.current !== null && !scrubRef.current) {
+      const index = findScrubIndex(pointerYRef.current);
+      if (index !== null && entries[index]) {
+        const nextId = entries[index].id;
+        setHoveredId((cur) => (cur === nextId ? cur : nextId));
+      }
+    }
+  }, [entries, findScrubIndex, syncEdgeFade, wake]);
+
   const handleRailWheel = useCallback(
     (e: ReactWheelEvent<HTMLElement>) => {
+      if (layout.scrollable) {
+        e.stopPropagation();
+        wake();
+        return;
+      }
       const root = scrollRef.current;
       if (!root) return;
       root.dispatchEvent(new WheelEvent('wheel', { deltaX: e.deltaX, deltaY: e.deltaY }));
       forwardNavRailWheel(root, e);
     },
-    [scrollRef],
+    [layout.scrollable, scrollRef, wake],
   );
 
+  const activePreviewCandidateId = scrubId ?? hoveredId ?? focusedId;
+  useEffect(() => {
+    if (previewOpenTimerRef.current !== null) {
+      window.clearTimeout(previewOpenTimerRef.current);
+      previewOpenTimerRef.current = null;
+    }
+    if (!activePreviewCandidateId) {
+      setPreviewReady(false);
+      if (previewWarmRef.current) {
+        if (previewSkipTimerRef.current !== null) {
+          window.clearTimeout(previewSkipTimerRef.current);
+        }
+        previewSkipTimerRef.current = window.setTimeout(() => {
+          previewSkipTimerRef.current = null;
+          previewWarmRef.current = false;
+        }, PREVIEW_SKIP_DELAY_MS);
+      }
+      return;
+    }
+    if (previewSkipTimerRef.current !== null) {
+      window.clearTimeout(previewSkipTimerRef.current);
+      previewSkipTimerRef.current = null;
+    }
+    if (scrubId !== null || previewWarmRef.current) {
+      previewWarmRef.current = true;
+      setPreviewReady(true);
+      return;
+    }
+    previewOpenTimerRef.current = window.setTimeout(() => {
+      previewOpenTimerRef.current = null;
+      previewWarmRef.current = true;
+      setPreviewReady(true);
+    }, PREVIEW_OPEN_DELAY_MS);
+  }, [activePreviewCandidateId, scrubId]);
+
   const interactionId = scrubId ?? hoveredId;
-  const rawInteractionIndex = interactionId === null ? -1 : entries.findIndex(e => e.id === interactionId);
+  const rawInteractionIndex =
+    interactionId === null ? -1 : (measureIndexRef.current.idToIndex.get(interactionId) ?? -1);
   const interactionIndex = rawInteractionIndex < 0 ? -1 : resolveTargetIndex(rawInteractionIndex);
   const hasFilteredPreview = filtered && eligible && interactionIndex >= 0;
   useEffect(() => {
@@ -646,68 +705,51 @@ export const MessageNavRail = memo(function MessageNavRail({
       setFilteredPreviewOpen(false);
       return;
     }
-    const timer = window.setTimeout(() => setFilteredPreviewOpen(true), 150);
+    const timer = window.setTimeout(() => setFilteredPreviewOpen(true), PREVIEW_OPEN_DELAY_MS);
     return () => window.clearTimeout(timer);
   }, [hasFilteredPreview]);
 
   if (!eligible) return null;
 
-  const shown = entries.slice(plan.startIndex, plan.startIndex + plan.slotCount);
-  let rangeStartIdx = -1;
-  let rangeEndIdx = -1;
-  if (visibleRange) {
-    for (let i = 0; i < entries.length; i++) {
-      if (entries[i].id === visibleRange.startId) rangeStartIdx = i;
-      if (entries[i].id === visibleRange.endId) {
-        rangeEndIdx = i;
-        if (rangeStartIdx >= 0) break;
-      }
-    }
-  }
-  const readingIndex = filtered && activeIndex !== null
-    ? previousOwnNavIndex(entries, activeIndex)
-    : activeIndex;
+  let rangeStartIdx = visibleRange
+    ? (measureIndexRef.current.idToIndex.get(visibleRange.startId) ?? -1)
+    : -1;
+  let rangeEndIdx = visibleRange
+    ? (measureIndexRef.current.idToIndex.get(visibleRange.endId) ?? -1)
+    : -1;
+  const readingIndex =
+    filtered && activeIndex !== null ? previousOwnNavIndex(entries, activeIndex) : activeIndex;
   if (filtered && visibleRange) {
     rangeStartIdx = previousOwnNavIndex(entries, rangeStartIdx);
     rangeEndIdx = previousOwnNavIndex(entries, rangeEndIdx);
   }
-  const firstOwnIndex = filtered ? entries.findIndex(e => e.isOwn) : -1;
+  const firstOwnIndex = filtered ? entries.findIndex((e) => e.isOwn) : -1;
   const highlightedIndex = filtered && readingIndex === -1 ? firstOwnIndex : readingIndex;
-  const previewIndex = Math.max(plan.startIndex, Math.min(interactionIndex, plan.startIndex + plan.slotCount - 1));
   const filterLabel = t(filtered ? 'chat.messageNavRail.showAll' : 'chat.messageNavRail.onlyMine');
-  const previewForEntry = (entry: NavRailEntry) => entry.preview || (entry.attachmentsOnly
-    ? t('chat.messageNavRail.attachmentOnly', { count: entry.attachmentsOnly }) : '');
-
+  const previewForEntry = (entry: NavRailEntry) =>
+    entry.preview ||
+    (entry.attachmentsOnly
+      ? t('chat.messageNavRail.attachmentOnly', { count: entry.attachmentsOnly })
+      : '');
+  const openPreviewId = previewReady ? activePreviewCandidateId : null;
   const tickEvents = 'pointer-events-auto';
-  const earlierMarker = (
-    <div
-      className={cn('flex items-center justify-center', tickEvents)}
-      style={{ height: plan.pitchPx }}
-      onMouseEnter={handleTickMouseEnter}
-      onMouseLeave={mixed ? undefined : handleTickMouseLeave}
-    >
-      <span
-        aria-hidden="true"
-        className="text-10 leading-none text-[var(--text-tertiary)]"
-        style={{ opacity: earlierCount === 0 ? NAV_RAIL_IDLE_OPACITY : undefined }}
-      >
-        ⋯
-      </span>
-    </div>
-  );
 
   return (
     <nav
       ref={railRef}
       aria-label={t('chat.messageNavRail.aria')}
       className={cn(
-        'pointer-events-none absolute inset-y-0 left-2 z-page-overlay flex w-6 flex-col items-stretch justify-center',
+        'pointer-events-none absolute inset-y-0 left-2 z-page-overlay flex w-7 flex-col items-stretch justify-center',
         'transition-opacity duration-[var(--motion-fast)] ease-[var(--motion-ease-out)]',
       )}
-      style={{ paddingTop: RAIL_TOP_PX, paddingBottom: bottomOffset + RAIL_BOTTOM_EXTRA_PX, opacity: awake || filterFocused ? 1 : NAV_RAIL_IDLE_OPACITY }}
+      style={{
+        paddingTop: RAIL_TOP_PX,
+        paddingBottom: bottomOffset + RAIL_BOTTOM_EXTRA_PX,
+        opacity: awake || filterFocused ? 1 : NAV_RAIL_IDLE_OPACITY,
+      }}
       onWheel={handleRailWheel}
     >
-      <Tooltip.Provider delayDuration={150} skipDelayDuration={700}>
+      <Tooltip.Provider delayDuration={PREVIEW_OPEN_DELAY_MS} skipDelayDuration={PREVIEW_SKIP_DELAY_MS}>
         <div
           className={cn('relative flex flex-col items-stretch', mixed && 'pointer-events-auto')}
           onMouseEnter={() => {
@@ -715,6 +757,7 @@ export const MessageNavRail = memo(function MessageNavRail({
             handleTickMouseEnter();
           }}
           onMouseMove={event => {
+            pointerYRef.current = event.clientY;
             if (mixed) setRailHovered(true);
             if (!filtered) return;
             const target = event.target instanceof Element
@@ -722,6 +765,7 @@ export const MessageNavRail = memo(function MessageNavRail({
             setHoveredId(target ? entries[Number(target.dataset.messageNavIndex)]?.id ?? null : null);
           }}
           onMouseLeave={() => {
+            pointerYRef.current = null;
             setRailHovered(false);
             setHoveredId(null);
             handleTickMouseLeave();
@@ -760,114 +804,147 @@ export const MessageNavRail = memo(function MessageNavRail({
               </Tooltip.Root>
             </div>
           )}
-          {plan.hiddenBefore > 0 && (earlierCount === 0 ? earlierMarker : (
-            <Tooltip.Root>
-              <Tooltip.Trigger asChild>{earlierMarker}</Tooltip.Trigger>
-              <Tooltip.Content side="right">
-                {t(filtered ? 'chat.messageNavRail.hiddenEarlierOwn' : 'chat.messageNavRail.hiddenEarlier', { count: earlierCount })}
-              </Tooltip.Content>
-            </Tooltip.Root>
-          ))}
-          {shown.map((entry, i) => {
-            const preview = previewForEntry(entry);
-            const fullIdx = plan.startIndex + i;
-            const dimmed = filtered && !entry.isOwn;
-            const isActive = !dimmed && fullIdx === highlightedIndex;
-            const interactionDistance =
-              dimmed || interactionIndex < 0 ? null : Math.abs(fullIdx - interactionIndex);
-            const inView = !dimmed && (filtered || rangeStartIdx >= 0)
-              && fullIdx >= Math.max(0, rangeStartIdx) && fullIdx <= rangeEndIdx;
-            const tickWidthClass = planNavRailTickWidth({
-              distance: interactionDistance,
-              isActive,
-              inView,
-              isAutomation: entry.isAutomation,
-            });
-            const tickOpacity = dimmed ? NAV_RAIL_TICK_OPACITY * NAV_RAIL_IDLE_OPACITY
-              : interactionDistance === 0 ? 1
-              : interactionDistance !== null ? NAV_RAIL_TICK_OPACITY
-              : isActive ? 0.9 : NAV_RAIL_TICK_OPACITY;
-            const markerProgress = planNavRailTickProgress(interactionDistance);
-            const descriptionId = filtered && !dimmed && entry.answerExcerpt
-              ? `${previewDescriptionPrefix}-answer-${fullIdx}` : undefined;
-            const tick = (
-              <button
-                type="button"
-                aria-label={t('chat.messageNavRail.jumpAria', {
-                  index: plan.startIndex + i + 1,
-                  preview: preview.slice(0, NAV_RAIL_PROMPT_MAX_CHARS),
-                })}
-                aria-describedby={descriptionId}
-                tabIndex={dimmed ? -1 : undefined}
-                aria-hidden={dimmed || undefined}
-                aria-current={isActive ? 'true' : undefined}
-                data-message-nav-automation={entry.isAutomation ? 'true' : undefined}
-                data-message-nav-index={fullIdx}
-                onClick={() => {
-                  const target = entries[resolveTargetIndex(fullIdx)];
-                  if (target) handleTickClick(target.id);
-                }}
-                onMouseLeave={() => {
-                  if (!mixed) handleTickMouseLeave();
-                  if (!filtered) setHoveredId((current) => (current === entry.id ? null : current));
-                }}
-                onFocus={() => { if (filtered && !dimmed) setHoveredId(entry.id); }}
-                onBlur={() => { if (filtered) setHoveredId(null); }}
-                onPointerEnter={() => {
-                  setHoveredId(entry.id);
-                  handleTickMouseEnter();
-                }}
-                onPointerDown={(event) => handleTickPointerDown(fullIdx, event)}
-                onPointerUp={(event) => finishScrub(event, true)}
-                onPointerCancel={(event) => finishScrub(event, false)}
-                onLostPointerCapture={(event) => finishScrub(event, false)}
-                onMouseEnter={() => {
-                  setHoveredId(entry.id);
-                  handleTickMouseEnter();
-                }}
-                className={cn(
-                  'group flex w-full items-center rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
-                  tickEvents,
-                )}
-                style={{ height: plan.pitchPx }}
-              >
-                <span
-                  className={cn(
-                    'h-[2px] w-[26px] origin-left rounded-full',
-                    'transition-[transform,background-color] duration-[var(--motion-base)]',
-                    'ease-[var(--motion-ease-move)]',
-                    tickWidthClass,
-                    interactionDistance === 0 ||
-                      (interactionDistance === null && (isActive || inView))
-                      ? 'bg-[var(--text-primary)]'
-                      : 'bg-[var(--text-secondary)]',
-                    !filtered && 'group-hover:bg-[var(--text-primary)]',
-                  )}
-                  style={{
-                    transform: `scaleX(${0.2308 + 0.7692 * markerProgress})`,
-                    opacity: tickOpacity,
+          <div
+            ref={listRef}
+            data-testid="message-nav-rail-list"
+            data-scrollable={layout.scrollable ? 'true' : 'false'}
+            className={cn(
+              'relative flex w-full flex-col',
+              layout.scrollable
+                ? 'pointer-events-auto overflow-y-auto overflow-x-hidden overscroll-contain scrollbar-hide'
+                : 'pointer-events-none',
+              layout.scrollable && edgeFade.top && 'folder-picker-fade-top',
+              layout.scrollable && edgeFade.bottom && 'folder-picker-fade-bottom',
+            )}
+            style={layout.maxHeightPx > 0 ? { maxHeight: layout.maxHeightPx } : undefined}
+            onScroll={layout.scrollable ? handleListScroll : undefined}
+          >
+            {entries.map((entry, fullIdx) => {
+              const preview = previewForEntry(entry);
+              const dimmed = filtered && !entry.isOwn;
+              const isActive = !dimmed && fullIdx === highlightedIndex;
+              const interactionDistance =
+                dimmed || interactionIndex < 0 ? null : Math.abs(fullIdx - interactionIndex);
+              const inView = !dimmed && (filtered || rangeStartIdx >= 0)
+                && fullIdx >= Math.max(0, rangeStartIdx) && fullIdx <= rangeEndIdx;
+              const tickWidthClass = planNavRailTickWidth({
+                distance: interactionDistance,
+                isActive,
+                inView,
+                isAutomation: entry.isAutomation,
+              });
+              const tickOpacity = dimmed ? NAV_RAIL_TICK_OPACITY * NAV_RAIL_IDLE_OPACITY
+                : interactionDistance === 0 ? 1
+                : interactionDistance !== null ? NAV_RAIL_TICK_OPACITY
+                : isActive ? 0.9 : NAV_RAIL_TICK_OPACITY;
+              const markerProgress = planNavRailTickProgress(interactionDistance);
+              const descriptionId = filtered && !dimmed && entry.answerExcerpt
+                ? `${previewDescriptionPrefix}-answer-${fullIdx}` : undefined;
+              const tick = (
+                <button
+                  type="button"
+                  aria-label={t('chat.messageNavRail.jumpAria', {
+                    index: fullIdx + 1,
+                    preview: preview.slice(0, NAV_RAIL_PROMPT_MAX_CHARS),
+                  })}
+                  aria-describedby={descriptionId}
+                  tabIndex={dimmed ? -1 : undefined}
+                  aria-hidden={dimmed || undefined}
+                  aria-current={isActive ? 'true' : undefined}
+                  data-message-nav-automation={entry.isAutomation ? 'true' : undefined}
+                  data-message-nav-index={fullIdx}
+                  onClick={() => {
+                    const target = entries[resolveTargetIndex(fullIdx)];
+                    if (target) handleTickClick(target.id);
                   }}
-                />
-                {descriptionId && <span id={descriptionId} hidden>{entry.answerExcerpt}</span>}
-              </button>
-            );
-            return filtered ? <Fragment key={entry.id}>{tick}</Fragment> : (
-              <Tooltip.Root key={entry.id}>
-                <Tooltip.Trigger asChild>{tick}</Tooltip.Trigger>
-                <NavRailPreview entry={entry} preview={preview} sessionId={sessionId} />
+                  onMouseLeave={() => {
+                    if (!mixed) handleTickMouseLeave();
+                    if (!filtered) setHoveredId((current) => (current === entry.id ? null : current));
+                  }}
+                  onFocus={() => {
+                    if (filtered && !dimmed) setHoveredId(entry.id);
+                    else if (!filtered) setFocusedId(entry.id);
+                    wake();
+                  }}
+                  onBlur={() => {
+                    if (filtered) setHoveredId(null);
+                    else setFocusedId((cur) => (cur === entry.id ? null : cur));
+                  }}
+                  onPointerEnter={(event) => {
+                    pointerYRef.current = event.clientY;
+                    setHoveredId(entry.id);
+                    handleTickMouseEnter();
+                  }}
+                  onPointerDown={(event) => handleTickPointerDown(fullIdx, event)}
+                  onPointerUp={(event) => finishScrub(event, true)}
+                  onPointerCancel={(event) => finishScrub(event, false)}
+                  onLostPointerCapture={(event) => finishScrub(event, false)}
+                  onMouseEnter={(event) => {
+                    pointerYRef.current = event.clientY;
+                    setHoveredId(entry.id);
+                    handleTickMouseEnter();
+                  }}
+                  className={cn(
+                    'group flex w-full shrink-0 items-center rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+                    tickEvents,
+                  )}
+                  style={{ height: layout.pitchPx }}
+                >
+                  <span
+                    className={cn(
+                      'h-[2px] w-[26px] origin-left rounded-full',
+                      'transition-[transform,background-color] duration-[var(--motion-base)]',
+                      'ease-[var(--motion-ease-move)]',
+                      tickWidthClass,
+                      interactionDistance === 0 ||
+                        (interactionDistance === null && (isActive || inView))
+                        ? 'bg-[var(--text-primary)]'
+                        : 'bg-[var(--text-secondary)]',
+                      !filtered && 'group-hover:bg-[var(--text-primary)]',
+                    )}
+                    style={{
+                      transform: `scaleX(${0.2308 + 0.7692 * markerProgress})`,
+                      opacity: tickOpacity,
+                    }}
+                  />
+                  {descriptionId && <span id={descriptionId} hidden>{entry.answerExcerpt}</span>}
+                </button>
+              );
+              const isTooltipOpen = !filtered && Boolean(preview) && openPreviewId === entry.id;
+              return filtered ? <Fragment key={entry.id}>{tick}</Fragment> : (
+                <Tooltip.Root
+                  key={entry.id}
+                  open={isTooltipOpen}
+                  onOpenChange={(nextOpen) => {
+                    if (!nextOpen) {
+                      setHoveredId((cur) => (cur === entry.id ? null : cur));
+                      setFocusedId((cur) => (cur === entry.id ? null : cur));
+                    }
+                  }}
+                >
+                  <Tooltip.Trigger asChild>{tick}</Tooltip.Trigger>
+                  <NavRailPreview entry={entry} preview={preview} sessionId={sessionId} />
+                </Tooltip.Root>
+              );
+            })}
+            {filtered && (
+              <Tooltip.Root open={filteredPreviewOpen && hasFilteredPreview}
+                onOpenChange={open => { if (!open) { setHoveredId(null); setFilteredPreviewOpen(false); } }}>
+                <Tooltip.Trigger asChild>
+                  <span aria-hidden="true" className="pointer-events-none absolute left-0 w-full"
+                    style={{ top: Math.max(0, interactionIndex) * layout.pitchPx, height: layout.pitchPx }} />
+                </Tooltip.Trigger>
+                {hasFilteredPreview && (
+                  <NavRailPreview
+                    entry={entries[interactionIndex]}
+                    preview={previewForEntry(entries[interactionIndex])}
+                    sessionId={sessionId}
+                    preserveDuringScrub
+                  />
+                )}
               </Tooltip.Root>
-            );
-          })}
-          {filtered && (
-            <Tooltip.Root open={filteredPreviewOpen && hasFilteredPreview}
-              onOpenChange={open => { if (!open) { setHoveredId(null); setFilteredPreviewOpen(false); } }}>
-              <Tooltip.Trigger asChild>
-                <span aria-hidden="true" className="pointer-events-none absolute left-0 w-full"
-                  style={{ top: FILTER_SLOT_PX + (previewIndex - plan.startIndex + (plan.hiddenBefore ? 1 : 0)) * plan.pitchPx, height: plan.pitchPx }} />
-              </Tooltip.Trigger>
-              {hasFilteredPreview && <NavRailPreview entry={entries[interactionIndex]} preview={previewForEntry(entries[interactionIndex])} sessionId={sessionId} preserveDuringScrub />}
-            </Tooltip.Root>
-          )}
+            )}
+          </div>
         </div>
       </Tooltip.Provider>
     </nav>

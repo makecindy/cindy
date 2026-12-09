@@ -18241,11 +18241,7 @@
       "aria": "问目导览",
       "jumpAria": "至第 {{index}} 问：{{preview}}",
       "attachmentOnly_one": "附卷 {{count}} 件",
-      "attachmentOnly_other": "附卷 {{count}} 件",
-      "hiddenEarlierOwn_one": "其前尚有汝 {{count}} 问",
-      "hiddenEarlierOwn_other": "其前尚有汝 {{count}} 问",
-      "hiddenEarlier_one": "其前尚有 {{count}} 问",
-      "hiddenEarlier_other": "其前尚有 {{count}} 问"
+      "attachmentOnly_other": "附卷 {{count}} 件"
     },
     "messageActionBar": {
       "copy": "录此讯",

@@ -2363,3 +2363,107 @@ describe('media user-round costs', () => {
       .toBe(original ? JSON.stringify(original) : null);
   });
 });
+
+describe('local-db:messages:nav-index', () => {
+  it('按 cleared_at 与回滚状态投影全量导航索引并过滤工具/插话/自动续跑/子代理行', async () => {
+    const sqlite = createDb();
+    sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, ?)').run('s-nav', 1500);
+    const insert = sqlite.prepare(`
+      INSERT INTO messages (
+        id, client_id, session_id, role, content, tool_use_id, agent_meta, created_at, rewind_at
+      ) VALUES (?, ?, 's-nav', ?, ?, NULL, ?, ?, ?)
+    `);
+    insert.run('m0', 'u-before-clear', 'user', JSON.stringify('清空前'), null, 1000, null);
+    insert.run('m1', 'u-first', 'user', JSON.stringify('第一问\n补充'), null, 2000, null);
+    insert.run('m2', 't-1', 'tool_use', JSON.stringify('{}'), null, 2050, null);
+    insert.run(
+      'm3',
+      'u-steer',
+      'user',
+      JSON.stringify('运行中插话'),
+      JSON.stringify({ delivery: 'steer' }),
+      2100,
+      null,
+    );
+    insert.run(
+      'm4',
+      'a-1',
+      'assistant',
+      JSON.stringify('最终回答'),
+      JSON.stringify({ turnCompleted: true }),
+      2200,
+      null,
+    );
+    insert.run(
+      'm5',
+      'u-auto-resume',
+      'user',
+      JSON.stringify('自动续跑'),
+      JSON.stringify({ autoResume: true }),
+      2300,
+      null,
+    );
+    insert.run(
+      'm6',
+      'u-subagent',
+      'user',
+      JSON.stringify('子代理消息'),
+      JSON.stringify({ parentToolUseId: 'tool-99' }),
+      2400,
+      null,
+    );
+    insert.run('m7', 'u-rewound', 'user', JSON.stringify('已回滚'), null, 2500, 2600);
+    insert.run(
+      'm8',
+      'u-scheduled',
+      'user',
+      JSON.stringify('定时巡检'),
+      JSON.stringify({ origin: { kind: 'scheduler', scheduleId: 'sched-1' } }),
+      2700,
+      null,
+    );
+    insert.run(
+      'm9',
+      'u-img',
+      'user',
+      JSON.stringify({ text: '', images: [{ mediaId: 'img-1' }] }),
+      null,
+      2800,
+      null,
+    );
+
+    registerMessageIpc();
+    const handler = h.handlers.get('local-db:messages:nav-index')!;
+    expect(handler).toBeTypeOf('function');
+
+    const rows = (await handler({}, 's-nav')) as Array<Record<string, unknown>>;
+    expect(rows).toEqual([
+      {
+        id: 'u-first',
+        preview: '第一问 补充',
+        sender: { createdAt: new Date(2000).toISOString() },
+        isOwn: true,
+        answerExcerpt: '最终回答',
+      },
+      {
+        id: 'u-scheduled',
+        preview: '定时巡检',
+        sender: {
+          automationOrigin: { kind: 'scheduler', scheduleId: 'sched-1' },
+          createdAt: new Date(2700).toISOString(),
+        },
+        isOwn: false,
+        isAutomation: true,
+      },
+      {
+        id: 'u-img',
+        preview: '',
+        attachmentsOnly: 1,
+        sender: { createdAt: new Date(2800).toISOString() },
+        isOwn: true,
+      },
+    ]);
+
+    expect(await handler({}, 'missing-session')).toEqual([]);
+  });
+});

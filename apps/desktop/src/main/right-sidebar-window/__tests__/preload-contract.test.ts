@@ -347,7 +347,7 @@ describe('sidebar nested namespace contract', () => {
     );
     expect(exposedNestedKeys(localDbBody, 'messages')).toEqual(
       expect.arrayContaining([
-        'list', 'around', 'aroundClientId', 'estimatedSessionValue',
+        'list', 'around', 'aroundClientId', 'navIndex', 'estimatedSessionValue',
         'onCreated', 'onDeleted', 'onErrorPersisted',
       ]),
     );
