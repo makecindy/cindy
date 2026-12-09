@@ -8,7 +8,7 @@ import { GHOST_SAVED_CREDENTIAL_MARKER } from '../../shared/pluginAccountReuse.j
 import { sniffMediaMime, additionalMp3BytesNeeded } from '../cindy-media/sniffMediaMime.js';
 import { classifyFetchNetworkFailure, fetchTimeoutFailure } from './fetchFailure.js';
 import { connectionTokenFailureMessage } from './connectionIdentityMessages.js';
-import type { ConnectionTokenKind } from './connectionTokenProvider.js';
+import { ConnectionTokenError, type ConnectionTokenKind } from './connectionTokenProvider.js';
 import { canUseGithubHostCredentials, canUseGitlabHostCredentials } from './GhostManager.js';
 import {
   applyMcpAppsManualHeaders,
@@ -1972,11 +1972,13 @@ export class GhostNetworkSlot {
           } : undefined,
         };
       } catch (error) {
-        this.deps.log?.warn('ghost Connection token issuance failed', { ghostId: instanceKey,
-          host: hostname,
-          kind: tokenKind,
-          error: error instanceof Error ? error.message : String(error),
-        });
+        if (!(error instanceof ConnectionTokenError && error.cached)) {
+          this.deps.log?.warn('ghost Connection token issuance failed', { ghostId: instanceKey,
+            host: hostname,
+            kind: tokenKind,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
         return { error: connectionTokenFailureMessage(tokenKind, error) };
       }
     }

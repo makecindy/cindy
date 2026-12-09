@@ -1,11 +1,15 @@
-import type { ConnectionTokenError, ConnectionTokenKind } from './connectionTokenProvider.js';
+import {
+  PLUGIN_IDENTITY_REJECTED_BY_PLUGIN,
+  type ConnectionTokenError,
+  type ConnectionTokenKind,
+} from './connectionTokenProvider.js';
 
 const ORGANIZATION_FAILURE = '暂时无法获取 Cindy 企业身份，请检查网络后重试';
 const GENERIC_FAILURE = '暂时无法获取 Cindy 身份，请检查网络后重试';
 
 const DENIAL_MESSAGES: Readonly<Record<string, string>> = {
   PLUGIN_NOT_LISTED: '此插件已下架，暂时不能使用 Cindy 身份',
-  PLUGIN_IDENTITY_DEFAULT_INSTALL: '此插件由平台默认安装，不能使用 Cindy 身份；请从插件市场自行安装后再使用',
+  PLUGIN_IDENTITY_DEFAULT_INSTALL: '此插件被设为平台默认安装，不能使用 Cindy 身份',
   RELEASE_NOT_APPROVED: '已安装的插件版本未通过审核，不能使用 Cindy 身份；请更新插件后重试',
   AUDIENCE_MISMATCH: '插件的 Cindy 身份与当前安装不匹配，请重新安装此插件',
   HOST_NOT_DECLARED: '此插件没有声明向该服务地址提供 Cindy 身份，请更新插件后重试',
@@ -14,6 +18,14 @@ const DENIAL_MESSAGES: Readonly<Record<string, string>> = {
   DEBUG_AUDIENCE_FORBIDDEN: '此插件 id 已被其他作者占用，调试身份只提供给插件作者本人',
   PERMISSION_DENIED: '当前会话没有使用 Cindy 身份的权限，请确认已登录本人账号且企业角色允许使用',
   MEMBERSHIP_DISABLED: '当前身份已停用，不能使用 Cindy 身份',
+};
+
+const UNAVAILABLE_MESSAGES: Readonly<Record<string, string>> = {
+  PLUGIN_IDENTITY_DISABLED: 'Cindy 身份签发已暂停，请稍后再试',
+};
+
+const UNAUTHORIZED_MESSAGES: Readonly<Record<string, string>> = {
+  [PLUGIN_IDENTITY_REJECTED_BY_PLUGIN]: '插件服务多次拒绝了你的 Cindy 身份，已暂停发送；请稍后重试，仍有问题请联系插件作者',
 };
 
 export function connectionTokenFailureMessage(
@@ -25,15 +37,16 @@ export function connectionTokenFailureMessage(
   if (!failure || typeof failure !== 'object' || typeof failure.failure !== 'string') {
     return GENERIC_FAILURE;
   }
+  const code = failure.code ?? '';
   switch (failure.failure) {
     case 'denied':
-      return DENIAL_MESSAGES[failure.code ?? ''] ?? '当前不能为此插件提供 Cindy 身份';
+      return DENIAL_MESSAGES[code] ?? '当前不能为此插件提供 Cindy 身份';
     case 'unavailable':
-      return 'Cindy 身份服务暂时不可用，请稍后重试';
+      return UNAVAILABLE_MESSAGES[code] ?? 'Cindy 身份服务暂时不可用，请稍后重试';
     case 'rate-limited':
       return 'Cindy 身份请求过于频繁，请稍后重试';
     case 'unauthorized':
-      return 'Cindy 登录状态暂时无法确认，请稍后重试或重新登录';
+      return UNAUTHORIZED_MESSAGES[code] ?? 'Cindy 登录状态暂时无法确认，请稍后重试或重新登录';
     default:
       return GENERIC_FAILURE;
   }

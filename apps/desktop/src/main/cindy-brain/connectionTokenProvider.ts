@@ -41,7 +41,7 @@ export class ConnectionTokenError extends Error {
   }
 }
 
-export const PLUGIN_IDENTITY_ERROR_CODES = Object.freeze([
+export const PLUGIN_IDENTITY_DENIAL_CODES = Object.freeze([
   'PLUGIN_NOT_LISTED',
   'PLUGIN_IDENTITY_DEFAULT_INSTALL',
   'RELEASE_NOT_APPROVED',
@@ -50,13 +50,24 @@ export const PLUGIN_IDENTITY_ERROR_CODES = Object.freeze([
   'ORG_NOT_ADOPTED',
   'MEMBER_NOT_IN_AUDIENCE',
   'DEBUG_AUDIENCE_FORBIDDEN',
+] as const);
+
+export const PLUGIN_IDENTITY_ERROR_CODES = Object.freeze([
+  ...PLUGIN_IDENTITY_DENIAL_CODES,
   'PERMISSION_DENIED',
   'MEMBERSHIP_DISABLED',
   'INVALID_PARAMS',
   'RATE_LIMITED',
   'PLUGIN_IDENTITY_ELIGIBILITY_UNAVAILABLE',
   'PLUGIN_IDENTITY_KEY_NOT_READY',
+  'PLUGIN_IDENTITY_DISABLED',
 ] as const);
+
+export const PLUGIN_IDENTITY_REJECTED_BY_PLUGIN = 'REJECTED_BY_PLUGIN';
+
+function isCachedIdentityDenial(code: string | null): code is string {
+  return code !== null && (PLUGIN_IDENTITY_DENIAL_CODES as readonly string[]).includes(code);
+}
 
 export interface ConnectionTokenHttpRequest {
   path: string;
@@ -185,13 +196,9 @@ export class ConnectionTokenProvider {
     }
     window.count += 1;
     if (window.count > INVALIDATION_STORM_LIMIT) {
-      this.recordFailure(input.audience, 'unauthorized', 'REJECTED_BY_PLUGIN', null);
+      this.recordFailure(input.audience, 'unauthorized', PLUGIN_IDENTITY_REJECTED_BY_PLUGIN, null);
       this.invalidations.delete(input.audience);
     }
-  }
-
-  clearDenials(): void {
-    this.denials.clear();
   }
 
   clearAll(): void {
@@ -248,7 +255,7 @@ export class ConnectionTokenProvider {
     error: unknown,
   ): ConnectionTokenError {
     const { status, code, retryAt } = readFailure(error);
-    if (status === 403 && code) {
+    if (status === 403 && isCachedIdentityDenial(code)) {
       this.denials.set(denialKey(input), {
         code,
         releaseId: input.releaseId,
@@ -256,6 +263,10 @@ export class ConnectionTokenProvider {
         until: this.now() + DENIAL_CACHE_MS,
       });
       return new ConnectionTokenError('denied', code, kind);
+    }
+    if (status === 403) {
+      this.recordFailure(input.audience, 'denied', code ?? 'FORBIDDEN', retryAt);
+      return new ConnectionTokenError('denied', code ?? 'FORBIDDEN', kind);
     }
     if (status === 401) {
       this.recordFailure(input.audience, 'unauthorized', code ?? 'UNAUTHORIZED', retryAt);

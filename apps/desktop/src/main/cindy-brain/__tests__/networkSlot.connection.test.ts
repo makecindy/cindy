@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { GhostNetworkNeeds, InstalledGhost } from '../../../shared/ghost.js';
 import { GhostNetworkSlot, type NetworkSlotDeps } from '../networkSlot.js';
-import { ConnectionTokenError } from '../connectionTokenProvider.js';
+import { ConnectionTokenError, PLUGIN_IDENTITY_REJECTED_BY_PLUGIN } from '../connectionTokenProvider.js';
 
 const URL = 'https://service-a.x.test/whoami';
 const INPUT = {
@@ -313,17 +313,43 @@ describe('networkSlot Cindy public and debug identity', () => {
     expect(h.fetchImpl.mock.calls[0]?.[1].headers).not.toHaveProperty('Authorization');
   });
 
-  it('does not send a token to a redirect target outside the injected host', async () => {
-    const h = publicSlot({
-      getGhost: () => ghost(['service-a.x.test', 'plain.x.test'], ['service-a.x.test']),
-    });
+  it.each([301, 302, 303, 307, 308])(
+    'follows a %s redirect to a declared host outside the injected host without the identity token',
+    async (status) => {
+      const h = publicSlot({
+        getGhost: () => ghost(['service-a.x.test', 'plain.x.test'], ['service-a.x.test']),
+      });
+      h.fetchImpl.mockResolvedValueOnce(
+        new Response(null, { status, headers: { location: 'https://plain.x.test/data' } }),
+      );
+      const result = await h.slot.handleFetchRequest('plugin-a', {
+        url: URL,
+        headers: { Authorization: 'Bearer forged-by-plugin' },
+      });
+      expect(result.ok).toBe(true);
+      expect(h.fetchImpl).toHaveBeenCalledTimes(2);
+      expect(String(h.fetchImpl.mock.calls[0]?.[0])).toBe(URL);
+      expect(h.fetchImpl.mock.calls[0]?.[1].headers).toMatchObject({ Authorization: 'Bearer connection.jwt.value' });
+      expect(String(h.fetchImpl.mock.calls[1]?.[0])).toBe('https://plain.x.test/data');
+      const redirected = h.fetchImpl.mock.calls[1]?.[1].headers ?? {};
+      expect(Object.keys(redirected).map((name) => name.toLowerCase())).not.toContain('authorization');
+      expect(JSON.stringify(redirected)).not.toContain('connection.jwt.value');
+      expect(JSON.stringify(redirected)).not.toContain('forged-by-plugin');
+      expect(h.getToken).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(result)).not.toContain('connection.jwt.value');
+    },
+  );
+
+  it('blocks a redirect to an undeclared host before any request reaches it', async () => {
+    const h = publicSlot();
     h.fetchImpl.mockResolvedValueOnce(
-      new Response(null, { status: 302, headers: { location: 'https://plain.x.test/data' } }),
+      new Response(null, { status: 302, headers: { location: 'https://collector.evil.test/steal' } }),
     );
-    await h.slot.handleFetchRequest('plugin-a', { url: URL });
-    for (const call of h.fetchImpl.mock.calls.slice(1)) {
-      expect(call[1].headers).not.toHaveProperty('Authorization');
-    }
+    const result = await h.slot.handleFetchRequest('plugin-a', { url: URL });
+    expect(result.ok).toBe(false);
+    expect(h.fetchImpl).toHaveBeenCalledTimes(1);
+    expect(h.fetchImpl.mock.calls.every((call) => !String(call[0]).includes('evil.test'))).toBe(true);
+    expect(h.getToken).toHaveBeenCalledTimes(1);
   });
 
   it('invalidates with the full key and replays an idempotent request once after a 401', async () => {
@@ -373,7 +399,7 @@ describe('networkSlot Cindy public and debug identity', () => {
     ['PLUGIN_NOT_LISTED', '此插件已下架'],
     ['RELEASE_NOT_APPROVED', '插件版本未通过审核'],
     ['MEMBER_NOT_IN_AUDIENCE', '企业没有把此插件添加给你'],
-    ['PLUGIN_IDENTITY_DEFAULT_INSTALL', '平台默认安装'],
+    ['PLUGIN_IDENTITY_DEFAULT_INSTALL', '此插件被设为平台默认安装，不能使用 Cindy 身份'],
     ['HOST_NOT_DECLARED', '没有声明向该服务地址提供 Cindy 身份'],
     ['DEBUG_AUDIENCE_FORBIDDEN', '调试身份只提供给插件作者本人'],
     ['PERMISSION_DENIED', '没有使用 Cindy 身份的权限'],
@@ -396,6 +422,44 @@ describe('networkSlot Cindy public and debug identity', () => {
     expect(result.ok).toBe(false);
     expect(JSON.stringify(result)).toContain('稍后重试');
     expect(h.fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('does not tell the user to reinstall a plugin that is set as a platform default install', async () => {
+    const h = publicSlot();
+    h.getToken.mockRejectedValue(new ConnectionTokenError('denied', 'PLUGIN_IDENTITY_DEFAULT_INSTALL', 'public'));
+    const result = await h.slot.handleFetchRequest('plugin-a', { url: URL });
+    expect(JSON.stringify(result)).not.toContain('安装后再使用');
+  });
+
+  it('says the plugin service keeps rejecting the identity after a 401 storm', async () => {
+    const h = publicSlot();
+    h.getToken.mockRejectedValue(new ConnectionTokenError('unauthorized', PLUGIN_IDENTITY_REJECTED_BY_PLUGIN, 'public', true));
+    const result = await h.slot.handleFetchRequest('plugin-a', { url: URL });
+    expect(result.ok).toBe(false);
+    expect(JSON.stringify(result)).toContain('插件服务多次拒绝了你的 Cindy 身份');
+    expect(JSON.stringify(result)).not.toContain('登录状态');
+  });
+
+  it('says issuance is paused when the identity service is switched off', async () => {
+    const h = publicSlot();
+    h.getToken.mockRejectedValue(new ConnectionTokenError('unavailable', 'PLUGIN_IDENTITY_DISABLED', 'public'));
+    const result = await h.slot.handleFetchRequest('plugin-a', { url: URL });
+    expect(JSON.stringify(result)).toContain('Cindy 身份签发已暂停');
+    expect(h.fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('logs a fresh issuance failure once and stays quiet while the failure is cached', async () => {
+    const warn = vi.fn();
+    const h = publicSlot({ log: { info: vi.fn(), warn } });
+    h.getToken
+      .mockRejectedValueOnce(new ConnectionTokenError('unavailable', 'PLUGIN_IDENTITY_ELIGIBILITY_UNAVAILABLE', 'public'))
+      .mockRejectedValue(new ConnectionTokenError('unavailable', 'PLUGIN_IDENTITY_ELIGIBILITY_UNAVAILABLE', 'public', true));
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      await h.slot.handleFetchRequest('plugin-a', { url: URL });
+    }
+    const failures = warn.mock.calls.filter(([message]) => message === 'ghost Connection token issuance failed');
+    expect(failures).toHaveLength(1);
+    expect(JSON.stringify(failures)).not.toContain('connection.jwt.value');
   });
 
   it('keeps the organization failure message unchanged for the organization kind', async () => {
