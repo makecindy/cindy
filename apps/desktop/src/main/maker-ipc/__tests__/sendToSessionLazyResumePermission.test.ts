@@ -1868,6 +1868,7 @@ describe('group dispatch cancellation during preparation', () => {
 function dispatchColdLeadInput(h: ReturnType<typeof botTaskDispatchHarness>) {
   const unexpectedQueue = () => { throw new Error('Expected the cold non-queued Orca fallback'); };
   const dispatcher = createOrcaInterAgentDispatcher({
+    planOrcaRosterNote: async () => null,
     createId: () => 'orca-cold-input',
     getSessionMeta: async () => ({ agentKind: 'claude-code', workDir: '/fixture', model: 'fixture-model' }),
     getSessionRowSnapshot: async () => ({ title: 'child', status: 'active', userSendAt: null }),

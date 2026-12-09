@@ -51,6 +51,7 @@ export function sharedAccountSendTransaction(ports: Pick<MakerSendTransactionDep
     | 'prepareSendUserMessage'>>) {
   const noop = () => {};
   return createMakerSendTransaction({
+    planOrcaRosterNote: async () => null,
     getResolvedMainLocale: () => null,
     getMainClassicalStyle: () => 'plain',
     readMcpAppModelContext: async () => ({ text: '', assertCurrent: async () => {}, consume: noop }),

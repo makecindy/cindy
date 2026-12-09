@@ -50,6 +50,8 @@ import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../../mak
 import { InterruptedTurnAutoResumeGuard } from '../../maker-ipc/interruptedTurnAutoResume';
 import { CONTINUE_AFTER_ERROR_PROMPT } from '../../../shared/interruptedTurn';
 import { createOrcaInterAgentDispatcher } from '../../maker-ipc/orcaInterAgentDispatcher';
+import { clearOrcaMcpHydrated, rememberOrcaSessionRole } from '../../maker-ipc/orcaMcpHydrationCache';
+import { createOrcaTeamRosterNotes } from '../../maker-ipc/orcaTeamRosterNote';
 import { createGhostAgentTurnRunner } from '../../maker-ipc/ghostAgentTurnRunner';
 import { createUsageLimitedTurnErrorHarness } from '../../maker-ipc/__tests__/inputEnqueueHarness';
 import { createMessagePersistence, type MessagePersistencePorts } from '../../messagePersistBroadcaster';
@@ -608,10 +610,11 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
   async function exercise(original: 'a' | 'b', failure: 'cold' | 'run' | 'cold-auth' | 'send-auth' | 'idle-send' | 'reconnect' | 'scheduled-reconnect' | 'session-reconnect' | 'live-quota-reconnect',
     { disconnectHandoff = false, replayAttachments = false, orcaInput,
       stopRecoveryAt, automaticOrigin, liveQuotaInput, liveQuotaBoundary, inputBeforeQuotaReply, quotaInputStage = 'call',
-      quotaInvalidation, relayQuota = false, rejectIpcSelection = false, reviewEdge, reviewSetting, ordinarySend = false, reviewNew }: {
+      quotaInvalidation, relayQuota = false, rejectIpcSelection = false, reviewEdge, reviewSetting, ordinarySend = false, reviewNew, moveDuringQuotaRecovery = false }: {
         reviewNew?: 'direct-fifo' | 'mcp-unconfirmed' | 'mcp-transport-error' | 'direct-no-offer' | 'initial-transport-error' | 'clear-inflight' | 'admission-pause' | 'prepare-failed';
         reviewSetting?: 'permission' | 'plan';
         ordinarySend?: boolean;
+        moveDuringQuotaRecovery?: boolean;
         reviewEdge?: "commit-cancel" | "upload-cancel" | "direct-permit" | "boundary-published";
         disconnectHandoff?: boolean;
         replayAttachments?: boolean;
@@ -703,6 +706,15 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
       return deliver?.();
     };
     const checkQueuedTails = liveQuotaInput === 'report' || (!!inputBeforeQuotaReply && inputBeforeQuotaReply !== 'stop');
+    const rosterWorkerId = 'worker-added-during-quota-recovery';
+    let rosterWorkerLabel = 'Worker before probe';
+    const roster = moveDuringQuotaRecovery ? createOrcaTeamRosterNotes({
+      getOwner: activeOwnerScopeKey,
+      readTeamId: async () => 'quota-recovery-team',
+      readRoster: async () => ({ teamId: 'quota-recovery-team', members: [
+        { workerId: rosterWorkerId, label: rosterWorkerLabel, role: 'tester' },
+      ] }),
+    }) : undefined;
     let releaseQuotaResponse!: () => void;
     let sawRunningRequest!: () => void;
     const quotaResponse = new Promise<void>(resolve => { releaseQuotaResponse = resolve; });
@@ -866,7 +878,16 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
           providerId: row.providerId, permissionMode: 'bypassPermissions', ...(resume ? { resumeSessionId: resume } : {}) }, {
           invoke: async (args, invokeOptions) => {
             const request = JSON.parse(JSON.stringify(args[0]));
-            if (request.op === 'open') opens.push(request.payload.json);
+            if (request.op === 'open') {
+              opens.push(request.payload.json);
+              if (moveDuringQuotaRecovery && opens.length === 2) {
+                expect(orcaCoordinator!.getQueueControlSnapshot(task).pendingQueue.map(item => item.clientId))
+                  .toEqual(['queue-first', 'queue-second']);
+                const moved = orcaCoordinator!.move(task, 'queue-second', 0);
+                expect(moved.pendingQueue.map(item => item.clientId)).toEqual(['queue-second', 'queue-first']);
+                rosterWorkerLabel = 'Worker after probe';
+              }
+            }
             invokeOptions?.beforeDispatch?.();
             if (quotaInputStage === 'upload' && request.op === 'upload' && sends === 1) {
               quotaUploadChunks++;
@@ -1089,6 +1110,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
           log: noopLogger,
         });
         const dispatcher = createOrcaInterAgentDispatcher({
+          planOrcaRosterNote: async () => null,
           createId: () => retainedReport,
           getSessionMeta: async () => ({ agentKind: 'claude-code' as const }),
           getSessionRowSnapshot: async () => ({ ...row, title: 'Orca task', userSendAt: null }),
@@ -1393,6 +1415,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
         });
         const { sendToAgentAccepted } = sharedAccountSendTransaction({
           ...wiring,
+          ...(roster ? { planOrcaRosterNote: roster.plan } : {}),
           captureSharedReconnectRecovery: process.env.CINDY_TEST_DISABLE_SHARED_RECONNECT === '1'
             ? undefined : wiring.captureSharedReconnectRecovery,
           getSession: () => live,
@@ -1486,6 +1509,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
           chatMessage: { clientId, role: 'user' as const, content: continuation, isStreaming: false, createdAt: new Date().toISOString() },
         };
         if (liveQuota) orcaCoordinator = coordinator;
+        if (roster) rememberOrcaSessionRole(task, 'lead');
         if (reviewEdge === 'upload-cancel') {
           const ipc = new IpcHarness();
           registerSessionSetModelHandler(ipc, {
@@ -1823,6 +1847,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
           }
           const dispatcher = createOrcaInterAgentDispatcher({
             createId: () => clientId,
+            planOrcaRosterNote: roster?.plan ?? (async () => null),
             getSessionMeta: async () => ({ agentKind: 'claude-code' as const }),
             getSessionRowSnapshot: async () => ({ ...row, title: 'Lead', userSendAt: null }),
             getLiveSession: () => live,
@@ -2219,6 +2244,12 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
         expect(firstUser).not.toContain('guest-private-files');
       }
       expect(freshRequests[0].body.match(/Continue the remaining work\./g)).toHaveLength(1);
+      if (roster) {
+        expect(freshRequests[0].body).toContain(rosterWorkerLabel);
+        expect(freshRequests[0].body).not.toContain('Worker before probe');
+        expect(JSON.stringify(history)).not.toContain(rosterWorkerId);
+        expect(await roster.plan(task)).toBeNull();
+      }
       expect(events.some(event => event.type === 'text' && JSON.stringify(event.data).includes('Remaining step completed.'))).toBe(true);
       if (failure === 'run' || failure === 'idle-send') expect(oldRequestsWithContinuation()).toBeGreaterThan(0);
       else expect(oldRequestsWithContinuation()).toBe(0);
@@ -2235,13 +2266,15 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
           const users = (JSON.parse(body).messages as Array<{ role: string; content: unknown }>).filter(m => m.role === 'user');
           return contentText(users.at(-1)?.content).match(/Check that I can send a new message\. (first|second)/)?.[1];
         }).filter(Boolean);
-        expect(observedTails).toEqual(['first', 'second']);
+        const tailOrder = moveDuringQuotaRecovery ? ['second', 'first'] : ['first', 'second'];
+        expect(observedTails).toEqual(tailOrder);
         expect(history.filter(message => message.clientId.startsWith('queue-')).map(message => message.clientId))
-          .toEqual(['queue-first', 'queue-second']);
+          .toEqual(tailOrder.map(label => `queue-${label}`));
         expect(sends).toBe(5);
       }
     } finally {
       reviewReplyRelease.resolve();
+      if (roster) clearOrcaMcpHydrated(task);
       clearSessionRuntimeControlState(task);
       releaseQuotaResponse();
       releaseReplacementClose?.();
@@ -2294,6 +2327,8 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
   );
   it('sends the original input once when a live shared run rejects it before dispatch', { timeout: 90_000 },
     async () => exercise('a', 'live-quota-reconnect'));
+  it('keeps the recovering input and its roster ahead of reordered pending inputs', { timeout: 90_000 },
+    async () => exercise('a', 'live-quota-reconnect', { liveQuotaInput: 'report', inputBeforeQuotaReply: 'report', moveDuringQuotaRecovery: true }));
   it.each(['report', 'session', 'scheduler', 'plugin'] as const)(
     'recovers live shared quota rejection for %s', { timeout: 90_000 },
     async liveQuotaInput => exercise('a', 'live-quota-reconnect', { liveQuotaInput }));

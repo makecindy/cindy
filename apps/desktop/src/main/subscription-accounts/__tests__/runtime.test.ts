@@ -1660,6 +1660,7 @@ describe('accepted subscription route handoff before queued dispatch', () => {
           const createOpts = { agentKind: 'claude-code' as const, workingDir: row.workingDir,
             model: row.model, permissionMode: 'bypassPermissions' as const, orcaRole: 'worker' as const };
           const dispatcher = createOrcaInterAgentDispatcher({
+            planOrcaRosterNote: async () => null,
             createId: () => 'head-once', getSessionMeta: async () => createOpts,
             getSessionRowSnapshot: async () => ({ title: null, status: 'active', userSendAt: null }),
             getLiveSession: () => live, hasSavedModelChoice: async () => false,

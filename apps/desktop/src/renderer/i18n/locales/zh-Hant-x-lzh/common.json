@@ -1499,6 +1499,7 @@
     "openPermissionInNewWindow": "另啟一窗"
   },
   "ipcError": {
+    "CHAT_EMBEDDING_LEGACY_OPT_OUT_UNCLAIMED": "舊版停用之設尚無所屬帳號。請斷開與 Cindy 背景服務之連線，以原帳號於獨用此配置之桌面端復其預設。",
     "TERMINAL_JOB_LIMIT": "並行終端數已滿。請關閉其一，再試。",
     "taskActionSourceControlOff": "發起操作之電腦已關閉遠端控制。請開目標差事，於其中直接操作。",
     "DEVICE_LINK_STANDBY": "此機另一 Cindy 例項方用遠端連線。闔之後，此例項將自行接管。",
@@ -14661,6 +14662,8 @@
         "hide": "自我列表移除",
         "hiddenGroups": "已隱群聊",
         "hiddenGroupsEmpty": "並無已隱群聊",
+        "checkingRestore": "群聊或已復，正核其表。",
+        "restoreUnverified": "群聊復否未明，可再取其表。",
         "unhide": "復顯",
         "hideNote": "自君所有裝置之列表移除此群議。不改成員之屬，不刪舊訊、不止進行中之役，亦不涉他成員。",
         "leave": "退出群議",

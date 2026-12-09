@@ -1,4 +1,5 @@
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
+import type { PlanOrcaRosterNote } from './orcaTeamRosterNote.js';
 import type { DirectInputRecoveryReceipt } from './agent-input-coordinator.js';
 import { sanitizeSourceMessageClientId } from '@cindy/maker-shared/message-source';
 import { createQueuedAcceptedCallbacks } from './queuedAcceptedCallbacks.js';
@@ -35,7 +36,7 @@ import type {
   ControlSteerOutcome,
 } from './agent-input-coordinator.desktop.js';
 import { runAcceptedCallback, runAcceptedRollback } from './acceptedCallbackRunner.js';
-import { prependHandoffToUserMessage } from './agentHandoff.js';
+import { prependHandoffToUserMessage, prependNoteToWireUserMessage } from './agentHandoff.js';
 
 const defaultLog = createLogger('maker-ipc');
 
@@ -168,6 +169,7 @@ export interface OrcaInterAgentDispatcherLogger {
 }
 
 export interface OrcaInterAgentDispatcherDeps<TSessionMeta> {
+  planOrcaRosterNote: PlanOrcaRosterNote;
   prepareRestoredReportAcceptance?: (sessionId: string) => {
     accepted: () => void | Promise<void>;
     rollback: () => void | Promise<void>;
@@ -738,6 +740,7 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
         }
         const result = await sendPersistedUserMessageToSession(deps, {
           session: live,
+          includeRosterNote: params.source === 'worker',
           dbContent: persistedContent,
           agentMessage,
           clientId,
@@ -996,6 +999,7 @@ async function sendPersistedUserMessageToSession<TSessionMeta>(
   deps: OrcaInterAgentDispatcherDeps<TSessionMeta>,
   params: {
     session: PersistedUserMessageSession;
+    includeRosterNote: boolean;
     dbContent: string;
     agentMessage: UserMessage;
     clientId?: string;
@@ -1012,10 +1016,14 @@ async function sendPersistedUserMessageToSession<TSessionMeta>(
   let rejected = false;
   const humanIntent = restoreAutoReviewUserIntent(await deps.readAutoReviewHistory?.(session.id) ?? []);
   const pendingHandoff = await deps.peekPendingHandoff?.(session.id);
-  const outgoingMessage = pendingHandoff
+  const handoffMessage = pendingHandoff
     ? prependHandoffToUserMessage(agentMessage, pendingHandoff) as UserMessage
     : agentMessage;
+  const rosterNote = params.includeRosterNote ? await deps.planOrcaRosterNote(session.id) : null;
   if (params.shouldDefer?.()) return null;
+  const outgoingMessage = rosterNote
+    ? prependNoteToWireUserMessage(handoffMessage, rosterNote.note) as UserMessage
+    : handoffMessage;
   const interruptedAckAt = Math.max(0, Date.now() - 1);
   const result = await resolveCollabDispatchResult(
     async () => {
@@ -1039,6 +1047,7 @@ async function sendPersistedUserMessageToSession<TSessionMeta>(
         },
       });
       rejected = !sendResult.accepted;
+      if (sendResult.accepted) rosterNote?.accept();
       if (pendingHandoff && sendResult.accepted) deps.consumePendingHandoff?.(session.id);
       if (sendResult.accepted) await deps.onDirectInputDispatched?.(session.id, interruptedAckAt);
       return sendResult;
