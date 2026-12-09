@@ -71,7 +71,7 @@ export const OWNERSHIP_RULES = [
   {
     owner: 'B',
     reason: '原生对话框、剪贴板、系统外壳与通知',
-    channel: /^(dialog:|show-open-directory-dialog|clipboard:|shell:|open-with:|notification:|media:copy-(png-)?to-clipboard|media:open-with-default-app|media:save-as|chat-attachment:save-as|login-item:|accessibility-support)/,
+    channel: /^(dialog:|show-open-directory-dialog|clipboard:|shell:|open-with:|notification:|media:copy-(png-)?to-clipboard|media:open-with-default-app|media:save-as|chat-attachment:save-as|login-item:|accessibility-support|worktree:open-multibox-ui$)/,
     module: /^(notificationService|appBadgeService|login-item-ipc|accessibility-support-ipc)\b/,
   },
   {

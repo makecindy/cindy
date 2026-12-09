@@ -26,7 +26,10 @@ import { Tip } from '@/components/ui/tooltip';
 import { formatBytes } from '@/features/cc-agent/workdir-browse/lib/fileMeta';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
-import { cleanupWorktreeBatches } from '@/lib/worktreeCleanupBatches';
+import {
+  cleanupWorktreeBatches,
+  selectWorktreeCleanupFailureToastKey,
+} from '@/lib/worktreeCleanupBatches';
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
 import type { WorktreeRecycleStatus } from '../../../shared/worktreeRecycle';
 import {
@@ -126,6 +129,9 @@ export function WorktreeRecycleCard() {
       try {
         let totalRemoved = 0;
         let totalBytes = 0;
+        let totalFailed = 0;
+        let totalBusy = 0;
+        let totalLockedFile = 0;
         for (const repo of targets) {
           const res = await cleanupWorktreeBatches(cleanFn, {
             baseRepo: repo.baseRepo,
@@ -135,7 +141,15 @@ export function WorktreeRecycleCard() {
           });
           totalRemoved += res.removedCount;
           totalBytes += res.reclaimedBytes;
+          totalFailed += res.failedCount;
+          totalBusy += res.busyCount;
+          totalLockedFile += res.lockedFileCount;
         }
+        const failureToastKey = selectWorktreeCleanupFailureToastKey({
+          failedCount: totalFailed,
+          busyCount: totalBusy,
+          lockedFileCount: totalLockedFile,
+        });
         if (totalRemoved > 0) {
           toast.success(
             t('settings.worktreeStorage.cleanedToast', {
@@ -143,6 +157,11 @@ export function WorktreeRecycleCard() {
               size: formatBytes(totalBytes),
             }),
           );
+          if (failureToastKey) {
+            toast.error(t(failureToastKey));
+          }
+        } else if (failureToastKey) {
+          toast.error(t(failureToastKey));
         } else {
           toast.info(t('settings.worktreeStorage.nothingCleanedToast'));
         }
