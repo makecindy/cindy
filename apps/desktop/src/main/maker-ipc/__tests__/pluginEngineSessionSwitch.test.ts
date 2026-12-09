@@ -1163,6 +1163,8 @@ describe('parked session reuse for resumable ACP plugin engines', () => {
     }));
     expect(deps.insertBoundaryMessage).toHaveBeenCalledWith('s1', expect.objectContaining({
       fromAgentKind: 'codex', toAgentKind: 'acp', toProviderId: AGY, resumed: true,
+      consumed: false,
+      parkedReplayWatermark: { sdkSessionId: 'agy-parked-1', createdAt: 150, rowid: 2, contextTokens: 40_000 },
     }));
     const handoff = vi.mocked(deps.setPendingHandoff).mock.calls[0]?.[1] ?? '';
     expect(handoff).toContain('mode="delta"');
@@ -1266,6 +1268,7 @@ describe('parked session reuse for resumable ACP plugin engines', () => {
       'boundary-1',
       expect.objectContaining({
         resumed: false,
+        parkedReplayWatermark: undefined,
         handoff: expect.stringContaining('earlier prompt on agy'),
       }),
     );

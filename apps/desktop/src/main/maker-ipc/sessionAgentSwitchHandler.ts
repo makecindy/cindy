@@ -176,6 +176,7 @@ export interface AgentSwitchBoundaryContent {
   fromSdkSessionId: string | null;
   fromContextTokens?: number | null;
   fromNativeResumeSupported?: boolean;
+  parkedReplayWatermark?: { sdkSessionId: string; createdAt: number; rowid: number; contextTokens?: number | null };
   handoff: string;
   handoffCoverage?: HandoffCoverage;
   handoffChars?: number;
@@ -1725,6 +1726,14 @@ export async function performSessionAgentSwitch(
       fromSdkSessionId: row.sdkSessionId,
       ...(fromContextTokens !== null ? { fromContextTokens } : {}),
       ...(typeof fromNativeResumeSupported === 'boolean' ? { fromNativeResumeSupported } : {}),
+      ...(parked && !relocatedNativeId && handoff.length > 0 ? {
+        parkedReplayWatermark: {
+          sdkSessionId: parked.sdkSessionId,
+          createdAt: parked.watermarkCreatedAt,
+          rowid: parked.watermarkRowid,
+          contextTokens: parked.parkedContextTokens,
+        },
+      } : {}),
       handoff,
       ...(!relocatedNativeId ? {
         handoffCoverage: replay.handoffCoverage,
@@ -1801,6 +1810,7 @@ export async function performSessionAgentSwitch(
             handoffWorkLedgerCount: full.workLedgerCount,
             consumed: full.handoff.length === 0,
             resumed: false,
+            parkedReplayWatermark: undefined,
             ...(relocatedNativeId ? { nativeHistory: 'fallback' as const } : {}),
           };
           let fallbackCommitted = false;

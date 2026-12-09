@@ -160,6 +160,36 @@ export interface ParkedEngineSession {
   parkedNativeResumeSupported?: boolean;
 }
 
+function readUnconsumedParkedReplayWatermark(
+  content: string,
+  sdkSessionId: string,
+  targetDbKind: DbEngineKind,
+  targetProviderId?: string | null,
+) {
+  try {
+    const boundary = JSON.parse(content) as {
+      resumed?: unknown;
+      consumed?: unknown;
+      toAgentKind?: unknown;
+      toProviderId?: unknown;
+      parkedReplayWatermark?: { sdkSessionId?: unknown; createdAt?: unknown; rowid?: unknown; contextTokens?: unknown };
+    } | null;
+    const cursor = boundary?.parkedReplayWatermark;
+    if (boundary?.resumed !== true || boundary.consumed !== false || cursor?.sdkSessionId !== sdkSessionId) return null;
+    if (boundary.toAgentKind !== targetDbKind || (targetDbKind === 'acp' && boundary.toProviderId !== targetProviderId)) return null;
+    if (typeof cursor.createdAt !== 'number' || !Number.isSafeInteger(cursor.createdAt) ||
+      typeof cursor.rowid !== 'number' || !Number.isSafeInteger(cursor.rowid) || cursor.rowid <= 0) return null;
+    return {
+      createdAt: cursor.createdAt,
+      rowid: cursor.rowid,
+      contextTokens: typeof cursor.contextTokens === 'number' && Number.isFinite(cursor.contextTokens) && cursor.contextTokens >= 0
+        ? cursor.contextTokens : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function findParkedEngineSession(
   sessionId: string,
   targetDbKind: DbEngineKind,
@@ -201,7 +231,7 @@ export async function findParkedEngineSession(
     .orderBy(desc(messages.createdAt), desc(messageRowid))
     .limit(50);
   let deviceMovedAfterBoundary = false;
-  for (const row of rows) {
+  for (const [index, row] of rows.entries()) {
     let parsed: {
       fromAgentKind?: unknown;
       fromSdkSessionId?: unknown;
@@ -235,25 +265,34 @@ export async function findParkedEngineSession(
       }
       if (boundaryDeviceId !== undefined && boundaryDeviceId !== fromAgentDeviceId) return null;
     }
-    if (
-      contextRebuild &&
-      (contextRebuild.createdAt > row.createdAt ||
-        (contextRebuild.createdAt === row.createdAt && contextRebuild.rowid > row.rowid))
-    ) {
-      return null;
-    }
     if (parsed.fromNativeResumeSupported === false) {
       return null;
     }
     if (typeof parsed.fromSdkSessionId !== 'string' || parsed.fromSdkSessionId.length === 0) {
       return null;
     }
-    const parkedContextTokens =
+    const arrival = rows[index + 1];
+    const pendingReplay = arrival && readUnconsumedParkedReplayWatermark(
+      arrival.content, parsed.fromSdkSessionId, targetDbKind, targetProviderId,
+    );
+    const watermark = pendingReplay ?? row;
+    if (arrival && pendingReplay && (
+      (clearedAt !== null && pendingReplay.createdAt <= clearedAt) ||
+      pendingReplay.createdAt > arrival.createdAt ||
+      (pendingReplay.createdAt === arrival.createdAt && pendingReplay.rowid >= arrival.rowid)
+    )) return null;
+    if (
+      contextRebuild &&
+      (contextRebuild.createdAt > watermark.createdAt ||
+        (contextRebuild.createdAt === watermark.createdAt && contextRebuild.rowid > watermark.rowid))
+    ) return null;
+    const departureContextTokens =
       typeof parsed.fromContextTokens === 'number' &&
       Number.isFinite(parsed.fromContextTokens) &&
       parsed.fromContextTokens >= 0
         ? parsed.fromContextTokens
         : undefined;
+    const parkedContextTokens = pendingReplay?.contextTokens ?? departureContextTokens;
     const parkedProviderId =
       parsed.fromProviderId === null
         ? null
@@ -266,8 +305,8 @@ export async function findParkedEngineSession(
         : undefined;
     return {
       sdkSessionId: parsed.fromSdkSessionId,
-      watermarkCreatedAt: row.createdAt,
-      watermarkRowid: row.rowid,
+      watermarkCreatedAt: watermark.createdAt,
+      watermarkRowid: watermark.rowid,
       ...(parkedContextTokens !== undefined ? { parkedContextTokens } : {}),
       ...(parkedProviderId !== undefined ? { parkedProviderId } : {}),
       ...(parkedNativeResumeSupported !== undefined ? { parkedNativeResumeSupported } : {}),
