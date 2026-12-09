@@ -4,6 +4,7 @@ import {
   MODEL_GROUPS_DEFAULTS,
   findModelGroupRoute,
   modelGroupSourceKey,
+  replaceModelGroupSources,
   type ModelGroupSourceRowEdit,
   normalizeModelGroupsConfig,
   type ModelGroupsConfig,
@@ -147,8 +148,7 @@ function applySourceRouteEdits(
     } else if (route && !route.auto) {
       const original = stored.get(id);
       if (change === 'members') {
-        const { accountSettings: _settings, sourceOrder: _order, ...members } = route;
-        stored.set(id, members);
+        stored.set(id, replaceModelGroupSources(route, route.sources));
       } else if (edit.change === 'setting' || edit.change === 'order') {
         if (!original) throw new Error('Source route removed before the edit was saved');
         stored.set(id, applySourceRowEdit(original, route, edit, catalog?.scope === ownerScope() ? catalog.value : null));

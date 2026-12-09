@@ -264,6 +264,11 @@ export interface ModelGroupSourceRoute {
   hidden?: true;
 }
 
+export function replaceModelGroupSources(route: ModelGroupSourceRoute, sources: ModelGroupSource[]): ModelGroupSourceRoute {
+  const { accountSettings: _settings, sourceOrder: _order, ...rest } = route;
+  return { ...rest, sources };
+}
+
 export interface ModelGroupsConfig {
   routes: ModelGroupRoute[];
   sourceRoutes?: ModelGroupSourceRoute[];
