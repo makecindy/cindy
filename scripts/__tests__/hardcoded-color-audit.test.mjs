@@ -255,6 +255,17 @@ test('raw-text mode stays linear on dotted prose-like input', () => {
   assert.ok(performance.now() - start < 500, 'raw-text detection must not rescan dotted suffixes');
 });
 
+test('Markdown link exclusions survive mixed prose and fenced examples', () => {
+  const source = [
+    'This prose mentions {key}, an assignment = example, and the type keyword.',
+    'See [#4022](https://github.com/makecindy/cindy/pull/4022).',
+    '```ts',
+    'type Example = { color: "#fff" };',
+    '```',
+  ].join('\\n');
+  assert.deepEqual(inspect('docs/design-rules/design-governance.md', source), []);
+});
+
 test('generic arrow declarations do not create JSX text link exemptions', () => {
   const source = "const id = <T extends unknown>(x: T) => x; render('[', node.style.color = '#fff', '](help.md)');";
   assert.deepEqual(matchBareColors(source), ['#fff']);
