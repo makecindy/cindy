@@ -398,9 +398,30 @@ export function parseSetCellImageToken(stdout: string): string | null {
   return token?.trim() ? token : null;
 }
 
-const FINGERPRINT_METADATA_KEYS = new Set([
-  'style', 'format', 'textStyle', 'cellStyle', 'data_validation', 'comment', 'formula',
-]);
+export const CELL_FORMAT_KEYS = ['style', 'format', 'textStyle', 'cellStyle', 'data_validation'] as const;
+
+const FINGERPRINT_METADATA_KEYS = new Set<string>([...CELL_FORMAT_KEYS, 'comment', 'formula']);
+
+export function hasCellFormats(cell: unknown): boolean {
+  const pending = [cell];
+  while (pending.length > 0) {
+    const part = pending.pop();
+    if (Array.isArray(part)) {
+      for (const entry of part) pending.push(entry);
+      continue;
+    }
+    const record = cellRecord(part);
+    if (!record) continue;
+    if (CELL_FORMAT_KEYS.some(key => {
+      const format = record[key];
+      return format !== null && format !== undefined &&
+        (typeof format !== 'object' || Object.keys(format).length > 0);
+    })) return true;
+    if (record.value !== undefined) pending.push(record.value);
+    if (Array.isArray(record.rich_text)) pending.push(record.rich_text);
+  }
+  return false;
+}
 
 function canonicalFingerprintCell(cell: unknown, depth = 0): unknown {
   if (!cell || typeof cell !== 'object') return cell;

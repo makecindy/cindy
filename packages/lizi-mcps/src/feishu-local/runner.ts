@@ -1,4 +1,5 @@
 import {
+  CELL_FORMAT_KEYS,
   FEISHU_LOCAL_CAPABILITIES,
   FEISHU_LOCAL_MIN_VERSION,
   FEISHU_LOCAL_REQUIRED_SCOPES,
@@ -6,6 +7,7 @@ import {
   buildClearCellsArgs,
   buildReadCellsArgs,
   buildSetCellImageArgs,
+  hasCellFormats,
   isValidImageRef,
   mapCliFailure,
   parseA1Cell,
@@ -114,8 +116,6 @@ function hasRequiredScopes(scopes: readonly string[]): boolean {
   return FEISHU_LOCAL_REQUIRED_SCOPES.every(scope => scopes.includes(scope));
 }
 
-const FORMAT_KEYS = ['style', 'format', 'textStyle', 'cellStyle', 'data_validation'] as const;
-
 function isEmptyCell(cell: unknown): boolean {
   if (cell === null || cell === undefined || cell === '') return true;
   if (typeof cell === 'object' && !Array.isArray(cell)) {
@@ -128,7 +128,7 @@ function isClearedValues(values: unknown[][]): boolean {
   return values.every(row => row.every(cell => {
     if (!cell || typeof cell !== 'object' || Array.isArray(cell)) return isEmptyCell(cell);
     return Object.entries(cell).every(([key, value]) =>
-      FORMAT_KEYS.some(format => key === format) || isEmptyCell(value));
+      CELL_FORMAT_KEYS.some(format => key === format) || isEmptyCell(value));
   }));
 }
 
@@ -137,15 +137,7 @@ function hasVerifiableCells(values: unknown[][]): boolean {
 }
 
 function hasResidualFormats(values: unknown[][]): boolean {
-  return values.some(row => row.some(cell => {
-    if (!cell || typeof cell !== 'object' || Array.isArray(cell)) return false;
-    const record = cell as Record<string, unknown>;
-    return FORMAT_KEYS.some(key => {
-      const value = record[key];
-      return value !== null && value !== undefined &&
-        (typeof value !== 'object' || Object.keys(value as Record<string, unknown>).length > 0);
-    });
-  }));
+  return values.some(row => row.some(hasCellFormats));
 }
 
 const IMAGE_CELL_TOKEN_KEYS = ['image_token', 'file_token', 'token'] as const;

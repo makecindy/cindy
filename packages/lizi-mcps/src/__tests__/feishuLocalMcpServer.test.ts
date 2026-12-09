@@ -723,6 +723,32 @@ describe('cindy_feishu_local MCP server', () => {
       call.argv.some(arg => arg.includes('style')))).toBe(true);
   });
 
+  it.each([
+    ['rich text', { rich_text: [{ type: 'text', text: 'kept', style: { bold: true } }] }, false],
+    ['value wrapper', { value: { rich_text: [{ type: 'text', text: 'kept', format: { bold: true } }] } }, false],
+    ['array cell', [{ type: 'text', text: 'kept', textStyle: { bold: true } }], false],
+    ['empty styles', { value: [{ type: 'text', text: 'kept', style: {}, data_validation: null }] }, true],
+  ] as const)('verifies nested formats clearance (%s)', async (_shape, readback, verified) => {
+    const { port } = makeFakePort((range, include) => ({
+      values: range === 'I85' && include.includes('style') ? [[readback]] : identityRow,
+    }));
+    const base = {
+      spreadsheet: 'fixture-token',
+      sheet: { sheet_id: 'sheet-fixture' },
+      range: 'I85',
+      row_range: 'A85:K85',
+      expected_row_hash: rowHash(identityRow),
+      scope: 'formats',
+    };
+    const dryRun = await callTool(port, 'clear_cells', base);
+    const write = await callTool(port, 'clear_cells', {
+      ...base, dry_run: false, confirmation_token: dryRun.confirmation_token, confirm: true,
+    });
+    expect(write.ok).toBe(verified);
+    expect(write.reason_code).toBe(verified ? 'OK' : 'VERIFY_FAILED');
+    if (verified) expect(write.verified).toBe(true);
+  });
+
   it('reports SETUP_REQUIRED without projecting a terminal identity and does not cache it', async () => {
     const { port, state } = makeFakePort();
     port.readAuth = async () => ({
