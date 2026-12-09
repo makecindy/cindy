@@ -25,9 +25,16 @@ interface Loaded {
   defaultChain: BotModelRoute[];
   modelGroups?: ModelGroupsConfig;
   profiles: Record<string, BotProfile>;
+  stores: ReadonlyMap<string, RemoteProfileStore>;
 }
 
-export function RemoteBuddyModelsPage({ deviceId, onBack }: { deviceId: string; onBack(): void }) {
+type RemoteBuddyModelsPageProps = { deviceId: string; onBack(): void };
+
+export function RemoteBuddyModelsPage(props: RemoteBuddyModelsPageProps) {
+  return <RemoteBuddyModelsForDevice key={props.deviceId} {...props} />;
+}
+
+function RemoteBuddyModelsForDevice({ deviceId, onBack }: RemoteBuddyModelsPageProps) {
   const { t } = useBotTranslation();
   const rosterRemote = useRemoteBots();
   const cloud = useCompanionCloud();
@@ -37,49 +44,66 @@ export function RemoteBuddyModelsPage({ deviceId, onBack }: { deviceId: string; 
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [failed, setFailed] = useState(false);
   const [saving, setSaving] = useState(false);
-  const stores = useRef(new Map<string, RemoteProfileStore>());
+  const saveFailed = useCallback(() => toast.error(t('modelGroups.buddies.saveFailed')), [t]);
+  const latestRef = useRef({ loaded, saveFailed });
+  latestRef.current = { loaded, saveFailed };
 
   useEffect(() => {
     let cancelled = false;
     setFailed(false);
     void (async () => {
       const caps = await readBotSettingsCaps(deviceId);
+      if (cancelled) return;
       const ops = new Set(caps.ops);
       const defaults = ops.has('models.default')
         ? await invokeBotSettings<{ modelChain: BotModelRoute[]; modelGroups?: ModelGroupsConfig }>(deviceId, 'models.default', null)
         : { modelChain: [] };
+      if (cancelled) return;
       const ids = botIds ? botIds.split('\u0000') : [];
-      const profiles: Record<string, BotProfile> = {};
+      const previous = latestRef.current.loaded;
+      const supportsSelection = ops.has('profile.acceptModelSelection');
+      const previousStores = previous?.ops.has('profile.acceptModelSelection') === supportsSelection ? previous.stores : undefined;
+      const stores = new Map<string, RemoteProfileStore>();
       await Promise.all(ids.map(async (id) => {
-        const store = createRemoteProfileStore(deviceId, id, ops.has('profile.acceptModelSelection'));
-        stores.current.set(id, store);
-        profiles[id] = await store.load().catch(() => null as never);
+        const existing = previousStores?.get(id);
+        const store = existing ?? createRemoteProfileStore(deviceId, id, supportsSelection);
+        if (existing || await store.load().catch(() => null)) stores.set(id, store);
       }));
       if (cancelled) return;
-      setLoaded({
+      setLoaded((current) => ({
         ops,
         defaultChain: defaults.modelChain,
         ...(defaults.modelGroups?.routes.length ? { modelGroups: defaults.modelGroups } : {}),
-        profiles: Object.fromEntries(Object.entries(profiles).filter(([, profile]) => !!profile)),
-      });
+        stores,
+        profiles: Object.fromEntries([...stores].flatMap(([id, store]) => {
+          const profile = current?.stores.get(id) === store ? current.profiles[id] : store.get();
+          return profile ? [[id, profile]] : [];
+        })),
+      }));
     })().catch(() => { if (!cancelled) setFailed(true); });
     return () => { cancelled = true; };
   }, [deviceId, botIds]);
 
-  const saveFailed = useCallback(() => toast.error(t('modelGroups.buddies.saveFailed')), [t]);
-  const latestRef = useRef({ loaded, saveFailed });
-  latestRef.current = { loaded, saveFailed };
-  const run = async (work: () => Promise<void>) => {
-    setSaving(true);
-    try { await work(); } catch { saveFailed(); } finally { setSaving(false); }
-  };
   const saveQueueRef = useRef<ReturnType<typeof createBuddyModelSaveQueue> | null>(null);
+  const saveDefault = async (chain: BotModelRoute[]) => {
+    const sourceQueue = saveQueueRef.current;
+    if (!sourceQueue) return;
+    setSaving(true);
+    try {
+      const saved = await invokeBotSettings<{ modelChain: BotModelRoute[] }>(deviceId, 'models.setDefault', null, { modelChain: chain });
+      if (saveQueueRef.current === sourceQueue) setLoaded((current) => current && { ...current, defaultChain: saved.modelChain });
+    } catch {
+      if (saveQueueRef.current === sourceQueue) saveFailed();
+    } finally {
+      if (saveQueueRef.current === sourceQueue) setSaving(false);
+    }
+  };
   useEffect(() => {
     let active = true;
     const queue = createBuddyModelSaveQueue({
       async save(id, chain) {
-        const store = stores.current.get(id);
         const currentLoaded = latestRef.current.loaded;
+        const store = currentLoaded?.stores.get(id);
         const profile = currentLoaded?.profiles[id];
         if (!store || !currentLoaded || !profile) return;
         const next = chain
@@ -87,7 +111,9 @@ export function RemoteBuddyModelsPage({ deviceId, onBack }: { deviceId: string; 
           : capabilitiesFollowingDefault(profile.capabilities, currentLoaded.defaultChain);
         if (!next) return;
         const saved = await store.update({ capabilities: modelSelectionPatch(profile.capabilities, next) });
-        if (active) setLoaded((current) => current && { ...current, profiles: { ...current.profiles, [id]: saved } });
+        if (active) setLoaded((current) => current?.stores.get(id) === store
+          ? { ...current, profiles: { ...current.profiles, [id]: saved } }
+          : current);
       },
       onError: () => latestRef.current.saveFailed(),
       onBusyChange: setSaving,
@@ -97,7 +123,6 @@ export function RemoteBuddyModelsPage({ deviceId, onBack }: { deviceId: string; 
       active = false;
       queue.dispose();
       if (saveQueueRef.current === queue) saveQueueRef.current = null;
-      setSaving(false);
     };
   }, [deviceId]);
 
@@ -122,10 +147,7 @@ export function RemoteBuddyModelsPage({ deviceId, onBack }: { deviceId: string; 
               disabled={saving}
               defaultChain={loaded.defaultChain}
               {...(loaded.ops.has('models.setDefault') ? {
-                onDefaultChange: (chain: BotModelRoute[]) => void run(async () => {
-                  const saved = await invokeBotSettings<{ modelChain: BotModelRoute[] }>(deviceId, 'models.setDefault', null, { modelChain: chain });
-                  setLoaded((current) => current && { ...current, defaultChain: saved.modelChain });
-                }),
+                onDefaultChange: (chain: BotModelRoute[]) => void saveDefault(chain),
               } : { defaultNote: t('modelGroups.buddies.deviceDefaultReadOnly') })}
               buddies={bots.flatMap((bot) => {
                 const profile = loaded.profiles[bot.id];

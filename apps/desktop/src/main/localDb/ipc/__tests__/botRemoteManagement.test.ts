@@ -18,11 +18,51 @@ vi.mock('../botAvatarSelection.js', () => ({ decodeBotAvatarImage: vi.fn() }));
 vi.mock('../botRemoteSettingsResource.js', () => ({ createBotRemoteSettingsResource: () => ({ bindResource: vi.fn() }) }));
 vi.mock('../botRemoteEditors.js', () => ({ createBotRemoteEditors: vi.fn() }));
 
-import '../botRemoteManagement.js';
+import type { RemoteActionInvokeRequest } from '@cindy/device-link';
+import type { BotModelRoute } from '../../../../shared/botModelChain.js';
+import { BOT_SETTINGS_ACTION_ID } from '../../../../shared/botRemoteSettings.js';
+import { fillBotModelGroupRoutes } from '../../../maker-host/bot-model-chain-settings-store.js';
+import { botRemoteManagement } from '../botRemoteManagement.js';
 import { createBotRemoteEditors } from '../botRemoteEditors.js';
-import { getBotRemoteSettingsSource } from '../bots.js';
+import { getBotRemoteSettingsSource, readBotSettingsProfile, updateBotProfile } from '../bots.js';
 import { setBotSkillEnabledForBot } from '../../../maker-ipc/botSkillService.js';
 import { requestBotRuntimeEpochRefresh } from '../../../maker-ipc/botRuntimeEpochRefreshSignal.js';
+
+function callProfile(op: string, args?: Record<string, unknown>) {
+  const request: RemoteActionInvokeRequest = {
+    client: { protocolVersion: 1, primitives: [] },
+    collectionId: 'teammates',
+    actionId: BOT_SETTINGS_ACTION_ID,
+    resourceRef: { collectionId: 'teammates', kind: 'bot', id: 'bot-1' },
+    input: { v: 1, op, args },
+  };
+  return botRemoteManagement.settingsHost.invoke({ controllerDeviceId: 'desktop-a' }, request);
+}
+
+it.each(['profile.update', 'profile.acceptModelSelection'])('stores and returns the buddy host’s concrete model and group through %s', async (op) => {
+  const original: BotModelRoute = { harness: 'codex', providerId: 'openai', model: 'original', effort: 'medium', fastMode: false };
+  const selected: BotModelRoute = { ...original, modelGroup: 'host-b-group' };
+  const picked: BotModelRoute = { ...selected, model: 'from-host-b', effort: 'high' };
+  const mirror = ({ model, providerId, effort, fastMode }: BotModelRoute) => ({ model, providerId, effort, fastMode });
+  const modelCapabilities = (route: BotModelRoute) => ({ modelChain: [route], modelChainOverride: [route], modelOverride: mirror(route) });
+  let capabilities = { ...modelCapabilities(original), memory: true };
+  vi.mocked(fillBotModelGroupRoutes).mockResolvedValueOnce([picked]);
+  vi.mocked(readBotSettingsProfile).mockImplementation(async () => ({ id: 'bot-1', capabilities }) as never);
+  vi.mocked(updateBotProfile).mockImplementation(async (input) => {
+    const patch = input as { capabilities: typeof capabilities };
+    capabilities = { ...capabilities, ...patch.capabilities };
+    return { id: 'bot-1', capabilities } as never;
+  });
+  const update = (patch: { capabilities: object }) => callProfile(op, { patch, expectedVersion: 1 });
+
+  expect((await update({ capabilities: modelCapabilities(selected) })).result).toMatchObject({ ok: true, value: { profile: { capabilities: modelCapabilities(picked) } } });
+  expect((await callProfile('profile.get')).result).toMatchObject({ ok: true, value: { profile: { capabilities: modelCapabilities(picked) } } });
+  expect((await callProfile('profile.update', { patch: { capabilities: { memory: false } } })).result).toMatchObject({ ok: true, value: { profile: { capabilities: { ...modelCapabilities(picked), memory: false } } } });
+  expect((await update({ capabilities: modelCapabilities(original) })).result).toMatchObject({ ok: true, value: { profile: { capabilities: modelCapabilities(original) } } });
+  expect((await callProfile('profile.get')).result).toMatchObject({ ok: true, value: { profile: { capabilities: modelCapabilities(original) } } });
+  expect(vi.mocked(fillBotModelGroupRoutes).mock.calls).toEqual([[[selected]]]);
+  vi.mocked(fillBotModelGroupRoutes).mockClear();
+});
 
 it('moves a learned skill to the disabled store and refreshes the teammate through the phone composition', async () => {
   vi.mocked(getBotRemoteSettingsSource).mockResolvedValue({ source: { canonicalSessionId: 'main-1' } } as never);
