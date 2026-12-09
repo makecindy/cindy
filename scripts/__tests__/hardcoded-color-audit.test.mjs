@@ -1135,3 +1135,56 @@ test('nested comparisons do not recursively probe JSX suffixes', () => {
   assert.ok(performance.now() - started < 1500, 'nested comparison probes should stay bounded');
 });
 
+
+
+// Test value
+// - Production entry: inline script text remains in JavaScript lexical mode.
+// - Bug basis: PR #8543 review; labels in separate JS strings hid a HEX assignment.
+// - Existing coverage gap: embedded HTML was tested, but executable <script> bodies were scanned as prose.
+// - Minimal input: '[' and '](...)' strings around a DOM color assignment.
+// - Tier: unit; both the matcher and added-line inspector must retain the finding.
+test('inline script bodies keep JavaScript string boundaries', () => {
+  const source = `<script>const prefix = '['; document.body.style.color = '#fff'; const suffix = '](help.md)';</script>`;
+  assert.deepEqual(matchBareColors(source), ['#fff']);
+  const finding = inspect(`${renderer}index.html`, source).find(hit => hit.rule === 'bare-color');
+  assert.equal(finding?.value, '#fff');
+  assert.equal(finding?.disposition, 'block');
+});
+
+// Test value
+// - Production entry: Markdown labels continue across safe inline formatting tags.
+// - Bug basis: PR #8543 review; any tag boundary discarded an open PR-link label.
+// - Existing coverage gap: attribute boundaries were tested, but attribute-free emphasis tags were not.
+// - Minimal input: a PR number split by <em> inside an ordinary renderer string.
+// - Tier: unit; matcher and added-line inspector both preserve the PR-number exclusion.
+test('Markdown PR labels span attribute-free inline formatting tags', () => {
+  const source = 'const label = "[#4022 <em>fix</em>](pr.md)";';
+  assert.deepEqual(matchBareColors(source), [], source);
+  assert.deepEqual(inspect(`${renderer}components/Example.tsx`, source), [], source);
+});
+
+// Test value
+// - Production entry: attributes on inline tags cannot join surrounding Markdown label ranges.
+// - Bug basis: PR #8543 review; link-state retention must not hide style text in HTML attributes.
+// - Existing coverage gap: safe formatting tags had no paired attribute-bearing security case.
+// - Minimal input: an attributed <em> in a PR label with a HEX style value.
+// - Tier: unit; the HEX must still be reported.
+test('inline formatting tag attributes break Markdown label exclusions', () => {
+  const source = 'const label = "[#4022 <em title=\\"color: #fff\\">fix</em>](pr.md)";';
+  assert.deepEqual(matchBareColors(source), ['#4022', '#fff']);
+  const hits = inspect(`${renderer}components/Example.tsx`, source).filter(hit => hit.rule === 'bare-color');
+  assert.ok(hits.some(hit => hit.value === '#fff' && hit.disposition === 'block'));
+});
+
+// Test value
+// - Production entry: repeated JSX sibling probes stay linear on unmatched child parentheses.
+// - Bug basis: PR #8543 review; generic-arrow disambiguation rescanned the suffix per JSX element.
+// - Existing coverage gap: comparison stress covered tag probes, but not '<p>(</p>' siblings.
+// - Minimal input: 12,000 legal JSX array items whose child starts with an unmatched parenthesis.
+// - Tier: bounded-time unit performance guard.
+test('JSX siblings with unmatched parenthesized text avoid quadratic generic-arrow probes', () => {
+  const source = 'const views = [' + '<p>(</p>,'.repeat(12_000) + '];';
+  const started = performance.now();
+  assert.deepEqual(matchBareColors(source), []);
+  assert.ok(performance.now() - started < 1500, '108 KiB of JSX siblings should scan in under 1.5 seconds');
+});
