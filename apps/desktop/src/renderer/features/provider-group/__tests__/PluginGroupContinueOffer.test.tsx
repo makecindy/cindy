@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { usePluginGroupContinueOffer } from '../PluginGroupContinueOffer';
+import { pluginGroupContinueErrorId, usePluginGroupContinueOffer } from '../PluginGroupContinueOffer';
 import { ErrorTailErrorBanner } from '@/components/chat/InterruptedTurnBanner';
+import { ErrorBanner } from '@/components/chat/ErrorBanner';
 import { i18n } from '@/i18n';
 
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
@@ -66,4 +67,34 @@ it('leaves normal recovery actions available when the switch is rejected', async
   expect(onContinue).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: i18n.t('chat.errorBanner.retry') }));
   expect(onContinue).toHaveBeenCalledOnce();
+});
+
+it('offers an explicit switch on the stopped live error as soon as its persisted error matches, without resending the original prompt', async () => {
+  const memberKey = 'device:mini:acp-plugin:example:ag';
+  const command = vi.fn(async (request: { action: string }) => request.action === 'rebalance-suggestion'
+    ? { kind: 'plugin-switch', memberKey, label: 'Mini' } : { ok: true });
+  Object.defineProperty(window, 'electronAPI', { configurable: true, value: { providerGroup: { command } } });
+  const retry = vi.fn();
+  const continueTask = vi.fn(async () => {});
+  function LiveError({ liveErrorId, liveStopped }: { liveErrorId: string; liveStopped: boolean }) {
+    const errorId = pluginGroupContinueErrorId({
+      pluginEngineTask: true, tailErrorId: 'persisted', tailInterrupted: false,
+      showTail: false, liveErrorId, liveStopped,
+    });
+    const providerGroupSwitch = usePluginGroupContinueOffer({ sessionId: 's', errorId, onContinue: continueTask });
+    return <ErrorBanner error="You have exhausted your quota" errorReason="acp-usage-limit"
+      agentKind="acp" retryText="original prompt" onRetry={retry} providerGroupSwitch={providerGroupSwitch}
+      usageLimitWait={{ resumeAt: Date.now() + 3600000 }} onCancelUsageLimitWait={() => {}} />;
+  }
+  const view = render(<LiveError liveErrorId="other" liveStopped />);
+  expect(command).not.toHaveBeenCalled();
+  view.rerender(<LiveError liveErrorId="persisted" liveStopped={false} />);
+  expect(command).not.toHaveBeenCalled();
+  view.rerender(<LiveError liveErrorId="persisted" liveStopped />);
+  const button = await screen.findByRole('button', { name: i18n.t('providerGroup.pluginSwitchContinue', { label: 'Mini' }) });
+  expect(continueTask).not.toHaveBeenCalled();
+  fireEvent.click(button);
+  await waitFor(() => expect(continueTask).toHaveBeenCalledOnce());
+  expect(retry).not.toHaveBeenCalled();
+  expect(command).toHaveBeenLastCalledWith({ action: 'rebalance-decision', sessionId: 's', memberKey, remember: false });
 });
