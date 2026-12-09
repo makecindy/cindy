@@ -3,7 +3,10 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserWindow } from 'electron';
 
-import { buildHandoffText } from '../../../maker-ipc/agentHandoff';
+import { buildHandoff, buildHandoffText, estimateHandoffTokens } from '../../../maker-ipc/agentHandoff';
+import { defaultDecisionForPending, handleInteractionDismissedEvent, submittedPlanCancellationSource } from '../../../maker-ipc/sessionEventPreparationSteps';
+import { buildPlanDenyDecision } from '../../../im/shared/interactionCardModel';
+import { drainPersistQueue, onInteractionResolved } from '../../../messagePersistBroadcaster.desktop';
 import { messages, sessions } from '../../schema';
 import * as taskImages from '../../../cindy-media/taskImageDelivery';
 import * as currentDb from '../../client/current';
@@ -120,6 +123,29 @@ import {
   registerMessageIpc,
   updateMessageContent,
 } from '../messages';
+
+function seedHandoffRows(sqlite: Database.Database) {
+  const previous = 'Earlier decision: ' + 'do not send '.repeat(90) + 'CANCEL X';
+  const latest = 'Later decision: ' + 'review only '.repeat(90) + 'END';
+  const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at, agent_meta) VALUES (?, ?, 's1', 'user', ?, ?, ?)");
+  add.run('early', 'early', previous, 1, null);
+  for (let index = 0; index < 20; index++) {
+    const id = 'r-' + index;
+    add.run(id, id, index === 19 ? 'Latest report' : '任务回报 abc '.repeat(90), Date.now() + 10000 + index,
+      JSON.stringify({ origin: { kind: 'session', senderSessionId: id } }));
+  }
+  return { previous, latest };
+}
+
+function boundedReplay(rows: Awaited<ReturnType<typeof readAgentHandoffHistoryPage>>['messages'], window: number) {
+  const { handoff, handoffCoverage } = buildHandoff(rows, { fromLabel: 'Pi', toLabel: 'Codex', sessionId: 's1',
+    companion: true, targetContextWindow: window, maxUtf8Bytes: window * 0.75 });
+  expect(handoffCoverage).toBe('condensed');
+  expect(handoff).toContain('session_id: r-19) 发送]\nLatest report');
+  expect(estimateHandoffTokens(handoff)).toBeLessThanOrEqual(window * 0.3);
+  expect(Buffer.byteLength(handoff)).toBeLessThanOrEqual(window * 0.75);
+  return handoff;
+}
 
 function createDb(): Database.Database {
   const sqlite = new Database(':memory:');
@@ -368,6 +394,61 @@ describe('local-db:messages:list cursor', () => {
       expect(JSON.parse(row.agent_meta)).toEqual({ botStarterOptions: ['Start'] });
     }
     sqlite.close();
+  });
+
+  it.each([8000, 16000])('keeps invalid stored metadata distinct from SQL NULL under a %i window', async window => {
+    const sqlite = createDb();
+    try {
+      const { previous, latest } = seedHandoffRows(sqlite);
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at, agent_meta) VALUES ('later', 'later', 's1', 'user', ?, 2, ?)");
+      for (const metadata of [null, '{bad', '[]', 'null', 'false', '42', '"text"', '']) {
+        add.run(latest, metadata);
+        const { messages } = await readAgentHandoffHistoryPage('s1', { limit: null, role: 'replay' });
+        const row = messages.find(message => message.clientId === 'later')!;
+        if (metadata === null) expect(row.agentMeta).toBeNull();
+        else expect(row.agentMeta).not.toBeNull();
+        const text = boundedReplay(messages, window);
+        expect(text).toContain(metadata === null ? latest : previous);
+        expect(text).not.toContain(metadata === null ? previous : latest);
+        expect(text.indexOf(metadata === null ? latest : previous)).toBeLessThan(text.indexOf('Latest report'));
+        sqlite.prepare("DELETE FROM messages WHERE id='later'").run();
+      }
+    } finally { sqlite.close(); }
+  });
+
+  it.each(['system', 'user', 'legacy'] as const)('replays a %s plan cancellation after persistence', async source => {
+    const sqlite = createDb();
+    try {
+      const { previous } = seedHandoffRows(sqlite);
+      const id = 'plan-' + source;
+      insertCostMessage(sqlite, { id, role: 'plan_review', createdAt: 2 });
+      const request = { kind: 'plan_review' as const, requestId: id, plan: 'Plan body', planFilePath: '' };
+      if (source === 'system') {
+        handleInteractionDismissedEvent({ handleAgentIslandInteractionDismissed: vi.fn(),
+          clearPendingInteraction: () => ({ kind: request.kind, request, persistId: id, resolve: vi.fn() }),
+          defaultDecisionForPending, broadcastToAllWindows: vi.fn(),
+          persistInteractionDecision: (sessionId, persistId, _kind, _request, decision, replyId, cancellationSource) =>
+            onInteractionResolved(sessionId, persistId, request.kind, request, decision, replyId, cancellationSource),
+        }, { id: 's1' }, { type: 'interaction_dismissed', source: 'codex', data: { requestId: id } });
+      } else if (source === 'user') {
+        const decision = buildPlanDenyDecision('cancel');
+        onInteractionResolved('s1', id, request.kind, request, decision, undefined, submittedPlanCancellationSource(decision, false));
+      } else {
+        await updateMessageContent('s1', id, { status: 'cancelled' }, { text: '', acceptedAt: 2 });
+      }
+      await drainPersistQueue();
+      const { messages } = await readAgentHandoffHistoryPage('s1', { limit: null, role: 'replay' });
+      const row = messages.find(message => message.clientId === id)!;
+      expect(row.content).toMatchObject({ status: 'cancelled' });
+      expect(row.agentMeta?.autoReviewUserText).toMatchObject({ text: '', acceptedAt: expect.any(Number),
+        ...(source === 'legacy' ? {} : { planCancellationSource: source }) });
+      const text = boundedReplay(messages, 8000);
+      const label = '[Plan review: cancelled; historical decision only, no permission to execute]';
+      expect(buildHandoffText([row], { fromLabel: 'Pi', toLabel: 'Codex' })).toContain(label);
+      if (source === 'user') expect(text.indexOf(label)).toBeGreaterThanOrEqual(0);
+      expect(text.indexOf(source === 'user' ? label : previous)).toBeLessThan(text.indexOf('Latest report'));
+      expect(text.includes(previous)).toBe(source !== 'user');
+    } finally { sqlite.close(); }
   });
 
   it('atomically stores a Host answer and retains it across old renderer card PATCHes', async () => {

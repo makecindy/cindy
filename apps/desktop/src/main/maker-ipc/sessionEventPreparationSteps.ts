@@ -13,6 +13,10 @@ export interface DismissedInteraction {
   persistId?: string;
 }
 
+export function submittedPlanCancellationSource(decision: InteractionDecision, sharedTask: boolean): 'user' | undefined {
+  return !sharedTask && decision.kind === 'plan_review' && decision.behavior === 'deny' && decision.dismissed === true ? 'user' : undefined;
+}
+
 export function defaultDecisionForPending(
   kind: InteractionRequest['kind'],
   reason: string,
@@ -62,6 +66,8 @@ export interface InteractionDismissedDeps {
     kind: InteractionRequest['kind'],
     request: InteractionRequest,
     decision: InteractionDecision | Record<string, unknown>,
+    replyClientId?: string,
+    planCancellationSource?: 'system',
   ) => void;
   readonly broadcastToAllWindows: (channel: string, payload: unknown) => void;
 }
@@ -159,6 +165,7 @@ export function handleInteractionDismissedEvent(
           entry.kind,
           entry.request,
           persistedDecision,
+          ...(entry.kind === 'plan_review' ? [undefined, 'system'] as const : []),
         );
       }
     }

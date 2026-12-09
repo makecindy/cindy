@@ -2200,6 +2200,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     request: { requestId?: unknown; questions?: unknown; delivery?: unknown; plan?: unknown; planFilePath?: unknown },
     decision: Record<string, unknown>,
     replyClientId?: string,
+    planCancellationSource?: 'user' | 'system',
   ): void {
     if (!persistId) return;
     const requestId = typeof request.requestId === 'string' ? request.requestId : '';
@@ -2303,6 +2304,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
               : dismissed
                 ? ''
                 : (feedback ?? ''),
+          ...(dismissed && planCancellationSource ? { planCancellationSource } : {}),
         },
       );
       if (updated) broadcastMessageRow(sessionId, updated, ownerScope);

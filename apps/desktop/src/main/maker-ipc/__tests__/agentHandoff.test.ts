@@ -249,7 +249,7 @@ describe('source-scoped replay before display formatting', () => {
   });
   it.each(['approved', 'revised', 'cancelled'])('protects only the displayed %s plan decision', status => {
     const card = { status, plan: words, feedback: words };
-    const text = replay({ ...msg('plan_review', card, 2), agentMeta: { autoReviewUserText: receipt } });
+    const text = replay({ ...msg('plan_review', card, 2), agentMeta: { autoReviewUserText: { ...receipt, planCancellationSource: 'user' } } });
     expect(text).toContain('[Plan review: ' + status + '; historical decision only, no permission to execute]');
     if (status !== 'cancelled') expect(text).toContain(words);
     expect(text).not.toContain(receipt.text);
