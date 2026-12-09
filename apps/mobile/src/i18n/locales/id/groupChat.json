@@ -147,11 +147,11 @@
     "modelUnavailableRecovery": {
       "assistant": {
         "advice": "Periksa komputer yang menjalankan asisten di pengaturan grup.",
-        "details": "Minta pemilik grup memeriksa komputer yang menjalankan asisten di pengaturan grup. Di komputer itu, pilih model yang tersedia atau rute cerdas di Tugas baru, lalu coba lagi di topik baru."
+        "details": "Jika Anda yang mengirim permintaan, periksa komputer pilihan Anda untuk asisten di pengaturan grup. Di komputer itu, pilih model yang tersedia atau rute cerdas di Tugas baru, lalu coba lagi di topik baru."
       },
       "unknown": {
-        "advice": "Tanyakan kepada pemilik grup siapa yang akan membalas.",
-        "details": "Minta pemilik grup memeriksa anggota mana yang akan membalas dan memastikan modelnya tersedia, lalu kirim ulang pesan."
+        "advice": "Periksa anggota mana yang akan membalas.",
+        "details": "Periksa anggota mana yang akan membalas dan pastikan modelnya tersedia, lalu kirim ulang pesan."
       }
     },
     "runtimeFailure": {

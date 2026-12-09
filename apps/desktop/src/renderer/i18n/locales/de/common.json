@@ -14043,9 +14043,9 @@
           "unclaimed_timeout": "{{name}} hat die Verarbeitung nicht innerhalb der Wartezeit begonnen. Diese Anfrage ist beendet.\nBitte den Besitzer des Freundes zu prüfen, ob Cindy auf dem zugehörigen Computer läuft und eine Netzwerkverbindung besteht."
         },
         "modelUnavailableRecovery": {
-          "assistant": "Bitte die Gruppenleitung, in den Gruppeneinstellungen den Ausführungscomputer des Gruppenassistenten zu prüfen. Wähle dort unter Neue Aufgabe ein verfügbares Modell oder eine intelligente Route und versuche es in einem neuen Thema erneut.",
+          "assistant": "Wenn du die Anfrage gesendet hast, prüfe deinen Ausführungscomputer in den Gruppeneinstellungen. Wähle dort unter Neue Aufgabe ein verfügbares Modell oder eine intelligente Route und versuche es in einem neuen Thema erneut.",
           "buddy": "Wähle in den Einstellungen des Freundes ein verbundenes, verfügbares Modell und sende deine Nachricht erneut.",
-          "unknown": "Bitte die Gruppenleitung zu prüfen, welches Mitglied antworten wollte und ob dessen Modell verfügbar ist. Sende die Nachricht dann erneut."
+          "unknown": "Prüfe, welches Mitglied antworten wollte und ob dessen Modell verfügbar ist. Sende die Nachricht dann erneut."
         },
         "runtimeFailure": {
           "REMOTE_DEVICE_LIMIT": "{{name}} kann nicht antworten: Das Gerät des Freundes hat sein Limit für Remote-Sitzungen erreicht.\nBitte den Besitzer des Freundes, ungenutzte Sitzungen zu archivieren, oder den Besitzer des Remote-Computers, das Limit unter „Remote & Freigabe“ zu erhöhen.",

@@ -14167,9 +14167,9 @@
           "unclaimed_timeout": "{{name}} no empezó a procesar dentro del plazo de espera. Esta solicitud ha finalizado.\nPide al propietario del amigo que compruebe que Cindy está funcionando y que su ordenador tiene conexión de red."
         },
         "modelUnavailableRecovery": {
-          "assistant": "Pide a quien administra el grupo que compruebe en los ajustes del grupo en qué equipo se ejecuta el asistente. En ese equipo, elige un modelo disponible o una ruta inteligente en Nueva tarea y vuelve a probar en un tema nuevo.",
+          "assistant": "Si enviaste la solicitud, comprueba en los ajustes del grupo qué equipo elegiste para el asistente. En ese equipo, elige un modelo disponible o una ruta inteligente en Nueva tarea y vuelve a probar en un tema nuevo.",
           "buddy": "Elige un modelo conectado y disponible en la configuración del amigo y vuelve a enviar tu mensaje.",
-          "unknown": "Pide a quien administra el grupo que compruebe qué miembro iba a responder y si su modelo está disponible. Después, reenvía el mensaje."
+          "unknown": "Comprueba qué miembro iba a responder y si su modelo está disponible. Después, reenvía el mensaje."
         },
         "runtimeFailure": {
           "REMOTE_DEVICE_LIMIT": "{{name}} no puede responder: el dispositivo del amigo alcanzó su límite de sesiones remotas.\nPídele al propietario del amigo que archive las sesiones sin usar o al propietario de la computadora remota que aumente el límite en Acceso remoto y uso compartido.",

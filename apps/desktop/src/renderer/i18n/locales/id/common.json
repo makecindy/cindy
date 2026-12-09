@@ -14027,9 +14027,9 @@
           "unclaimed_timeout": "{{name}} tidak mulai memproses dalam batas waktu tunggu. Permintaan ini diakhiri.\nMinta pemilik Rekan memeriksa apakah Cindy berjalan dan jaringan terhubung di komputernya."
         },
         "modelUnavailableRecovery": {
-          "assistant": "Minta pemilik grup memeriksa komputer yang menjalankan asisten di pengaturan grup. Di komputer itu, pilih model yang tersedia atau rute cerdas di Tugas baru, lalu coba lagi di topik baru.",
+          "assistant": "Jika Anda yang mengirim permintaan, periksa komputer pilihan Anda untuk asisten di pengaturan grup. Di komputer itu, pilih model yang tersedia atau rute cerdas di Tugas baru, lalu coba lagi di topik baru.",
           "buddy": "Pilih model tersedia yang sudah terhubung di pengaturan Rekan, lalu kirim ulang pesanmu.",
-          "unknown": "Minta pemilik grup memeriksa anggota mana yang akan membalas dan memastikan modelnya tersedia, lalu kirim ulang pesan."
+          "unknown": "Periksa anggota mana yang akan membalas dan pastikan modelnya tersedia, lalu kirim ulang pesan."
         },
         "runtimeFailure": {
           "REMOTE_DEVICE_LIMIT": "{{name}} tidak bisa membalas: perangkat Rekan sudah mencapai batas sesi jarak jauh.\nMinta pemilik Rekan mengarsipkan sesi yang tidak dipakai, atau minta pemilik komputer jarak jauh menaikkan batas di “Jarak jauh & berbagi”.",

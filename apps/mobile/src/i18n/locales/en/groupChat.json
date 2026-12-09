@@ -147,11 +147,11 @@
     "modelUnavailableRecovery": {
       "assistant": {
         "advice": "Check the group assistant’s execution computer in group settings.",
-        "details": "Ask the group owner to check the execution computer in group settings. On that computer, choose an available model or smart route in New task, then try a new topic."
+        "details": "If you sent the request, check the execution computer in group settings. On that computer, choose an available model or smart route in New task, then try a new topic."
       },
       "unknown": {
-        "advice": "Ask the group owner which member was replying.",
-        "details": "Ask the group owner to identify which member was replying and check that its model is available before resending."
+        "advice": "Check which member was replying.",
+        "details": "Identify which member was replying and check that its model is available before resending."
       }
     },
     "runtimeFailure": {

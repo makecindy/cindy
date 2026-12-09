@@ -151,11 +151,11 @@
     "modelUnavailableRecovery": {
       "assistant": {
         "advice": "Verifique nas definições do grupo em que computador é executado o assistente.",
-        "details": "Peça a quem administra o grupo para verificar nas definições do grupo em que computador é executado o assistente. Nesse computador, escolha um modelo disponível ou uma rota inteligente em Nova tarefa e tente novamente num novo tópico."
+        "details": "Se enviou o pedido, verifique nas definições do grupo o computador escolhido para o assistente. Nesse computador, escolha um modelo disponível ou uma rota inteligente em Nova tarefa e tente novamente num novo tópico."
       },
       "unknown": {
-        "advice": "Pergunte a quem administra o grupo que membro ia responder.",
-        "details": "Peça a quem administra o grupo para verificar que membro ia responder e se o respetivo modelo está disponível. Depois, volte a enviar a mensagem."
+        "advice": "Verifique que membro ia responder.",
+        "details": "Verifique que membro ia responder e se o respetivo modelo está disponível. Depois, volte a enviar a mensagem."
       }
     },
     "runtimeFailure": {
