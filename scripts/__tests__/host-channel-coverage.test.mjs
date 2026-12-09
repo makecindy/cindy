@@ -880,6 +880,52 @@ test('opaque conditional forwarding reports the IPC branch but ignores a conditi
   assert.deepEqual(result.unresolved.map(({ line, expression }) => [line, expression]), [[5, 'ipcMain']]);
 });
 
+test('conditional IPC survives an object property passed to a destructured parameter', () => {
+  const result = scanDesktopFixture(`
+    import { ipcMain } from 'electron';
+    interface Events { on(name: string, cb: () => void): unknown }
+    export function choose(flag: boolean, local: Events) {
+      function install({ events }: { events: Events }) { events.on('fixture:r1-bag', () => {}); }
+      install({ events: flag ? ipcMain : local });
+    }
+  `);
+  assert.deepEqual(result.unresolved, []);
+  assert.throws(() => checkDebtBaseline(result.rows, { channels: [] }), /event:fixture:r1-bag/);
+});
+
+test('conditional window and local receivers have the same scope through a const alias', () => {
+  const result = scanDesktopFixture(`
+    import { ipcMain, type WebContents } from 'electron';
+    interface Events { on(name: string, cb: () => void): unknown }
+    declare const wc: WebContents, local: Events, flag: boolean;
+    (flag ? wc.ipc : local).on('fixture:direct', () => {});
+    const view = flag ? wc.ipc : local;
+    view.on('fixture:alias', () => {});
+    const mixed = flag ? wc.ipc : ipcMain;
+    mixed.on('fixture:mixed', () => {});
+  `);
+  assert.deepEqual(result.rows.filter(isWindowClass).map(debtKey).sort(), ['event:fixture:alias', 'event:fixture:direct']);
+  assert.deepEqual(result.rows.filter(isDebt).map(debtKey), ['event:fixture:mixed']);
+  assert.deepEqual(result.unresolved, []);
+});
+
+test('numeric indices and generic metadata keys on event ports exclude registration methods', () => {
+  const result = scanDesktopFixture(`
+    import type { IpcMain } from 'electron';
+    type Events = Pick<IpcMain, 'on' | 'once'> & { name: string; label: string; [i: number]: string };
+    function read<K extends 'name' | 'label'>(port: Events, i: number, key: K) { return [port[i], port[key]]; }
+    function register<K extends 'on' | 'once'>(port: Events, key: K) { port[key]('fixture:event', () => {}); }
+  `);
+  assert.deepEqual(result.unresolved.map(({ line, expression }) => [line, expression]), [[5, 'port[key]']]);
+});
+
+test('loading the coverage scanner produces no ambiguous module type warning', () => {
+  const scanner = new URL('../host-channel-coverage.mjs', import.meta.url).href;
+  const result = spawnSync(process.execPath, ['--input-type=module', '--eval', `await import(${JSON.stringify(scanner)})`], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(result.stderr, /MODULE_TYPELESS_PACKAGE_JSON/);
+});
+
 test('proxy call entries incur debt even when the forwarding body stays unchanged', () => {
   const body = `
     function registerHostIpcProxies(opts: { entries?: readonly unknown[] }) {}

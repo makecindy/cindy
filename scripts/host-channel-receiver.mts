@@ -25,12 +25,18 @@ export function receiverScope(receiver: ts.Expression, classify: (value: ts.Expr
 
 export function hasDynamicRegistration(
   receiver: ts.Expression,
-  possibleKeys: readonly string[] | null,
+  index: ts.Expression,
+  checker: ts.TypeChecker,
   methods: ReadonlyMap<string, string>,
   classify: (value: ts.Expression, method: string) => Scope,
 ): boolean {
-  for (const key of possibleKeys ?? methods.keys()) {
-    if (methods.has(key) && classify(receiver, key)) return true;
+  const type = checker.getTypeAtLocation(index);
+  const constrained = checker.getBaseConstraintOfType(type) ?? type;
+  const parts = constrained.isUnion() ? constrained.types : [constrained];
+  for (const key of methods.keys()) {
+    const possible = parts.some(part => part.isStringLiteral() ? part.value === key
+      : !(part.flags & (ts.TypeFlags.NumberLike | ts.TypeFlags.ESSymbolLike | ts.TypeFlags.Never)));
+    if (possible && classify(receiver, key)) return true;
   }
   return false;
 }

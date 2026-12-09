@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { hasDynamicRegistration, isReceiverWrapper, receiverScope, receiverUse } from './host-channel-receiver.ts';
+import { hasDynamicRegistration, isReceiverWrapper, receiverScope, receiverUse } from './host-channel-receiver.mts';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const desktopRoot = path.join(repoRoot, 'apps/desktop');
@@ -517,10 +517,8 @@ export function scanIpcRegistrations(program, service, sources) {
   const sourceScope = (node, seen = new Set()) => {
     const value = unwrapTransparent(node);
     if (ts.isConditionalExpression(value)) {
-      const left = sourceScope(value.whenTrue, new Set(seen));
-      const right = sourceScope(value.whenFalse, seen);
-      if (left === right) return left;
-      return 'global';
+      return receiverScope(value, branch => sourceScope(branch, new Set(seen))
+        ?? (knownRegistrarType(checker.getTypeAtLocation(branch)) ? 'global' : undefined));
     }
     const decl = localDeclaration(node);
     if (!decl || seen.has(decl)) return;
@@ -668,13 +666,35 @@ export function scanIpcRegistrations(program, service, sources) {
         receiverNames.get(decl.getSourceFile())?.add(parameter.name.getText());
         return;
       }
-    } else if (ts.isVariableDeclaration(parent) && ts.isIdentifier(parent.name)
-      && carriesRegistrar(checker.getTypeAtLocation(parent.name))) return;
-    else if (ts.isPropertyAssignment(parent) || ts.isShorthandPropertyAssignment(parent)) {
+    } else if (ts.isVariableDeclaration(parent) && ts.isIdentifier(parent.name)) {
+      const target = checker.getTypeAtLocation(parent.name);
+      if (carriesRegistrar(target)) return;
+      if ((parent.parent.flags & ts.NodeFlags.Const) && ts.isConditionalExpression(unwrapTransparent(value))
+        && traceInjection(target, parent, node)) {
+        receiverNames.get(parent.getSourceFile()).add(parent.name.text);
+        return;
+      }
+    } else if (ts.isPropertyAssignment(parent) || ts.isShorthandPropertyAssignment(parent)) {
       const call = parent.parent.parent;
       if (ts.isCallExpression(call) && proxyInputs.has(checker.getResolvedSignature(call)?.declaration) && parent.name.getText() === 'ipcMain') return;
       const contextual = checker.getContextualType(parent.parent);
       const target = contextual?.getProperty(parent.name.getText());
+      if (ts.isConditionalExpression(unwrapTransparent(value)) && ts.isCallExpression(call)) {
+        const fn = checker.getResolvedSignature(call)?.declaration;
+        const param = fn?.parameters[call.arguments.indexOf(parent.parent)];
+        if (!fn?.body || !param || !receiverNames.has(fn.getSourceFile())) return unsupported(node);
+        if (ts.isObjectBindingPattern(param.name)) {
+          const field = propertyName(parent.name);
+          const bindings = param.name.elements.filter(element => propertyName(element.propertyName ?? element.name) === field);
+          if (field === undefined || !bindings.length || param.name.elements.some(element =>
+            element.dotDotDotToken || propertyName(element.propertyName ?? element.name) === undefined)) return unsupported(node);
+          for (const binding of bindings) {
+            if (!ts.isIdentifier(binding.name) || !traceInjection(checker.getTypeAtLocation(binding.name), binding, node)) return unsupported(node);
+            receiverNames.get(fn.getSourceFile()).add(binding.name.text);
+          }
+          return;
+        }
+      }
       const holder = parent.parent.parent;
       if (ts.isVariableDeclaration(holder) && !traceContainer(holder, parent.name.getText(), node)) return unsupported(node);
       if (target && traceInjection(checker.getTypeOfSymbolAtLocation(target, node), target.valueDeclaration, node)) return;
@@ -1072,7 +1092,7 @@ export function scanIpcRegistrations(program, service, sources) {
           const scope = registrar(node.expression, method);
           if (scope) followMethod(node, method, scope);
         } else if (!method && ts.isElementAccessExpression(node) && hasDynamicRegistration(node.expression,
-          literalStrings(checker.getTypeAtLocation(node.argumentExpression)), REGISTER_METHODS, registrar)) unsupported(node);
+          node.argumentExpression, checker, REGISTER_METHODS, registrar)) unsupported(node);
       }
       ts.forEachChild(node, visit);
     };
