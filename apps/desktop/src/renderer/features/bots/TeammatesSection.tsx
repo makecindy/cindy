@@ -13,6 +13,7 @@ import {
   type BotNestedTaskAction,
   type IconStripPartnerTaskEntry,
 } from './BotSidebarNestedTasks';
+import { useTeammateMenuPointerGuard } from './useTeammateMenuPointerGuard';
 import {
   useBotNestedTasksMap,
   useGroupNestedTasksMap,
@@ -276,7 +277,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction }: {
   } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<BotProfile | null>(null);
   const menuOriginRef = useRef<HTMLButtonElement | null>(null);
-  const menuPointerDownRef = useRef(false);
+  const menuPointerGuard = useTeammateMenuPointerGuard(contextMenu);
   const menuRestoreFocusRef = useRef(true);
   const sidebarRef = useRef<HTMLDivElement | null>(null);
   const previousSelectedGroupRef = useRef(groups.find(group => group.id === selectedGroupId));
@@ -284,7 +285,6 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction }: {
 
   const openContextMenu = (kind: 'bot' | 'remote' | 'group', id: string, origin: HTMLButtonElement, x: number, y: number) => {
     menuOriginRef.current = origin;
-    menuPointerDownRef.current = false;
     menuRestoreFocusRef.current = true;
     setContextMenu({ kind, id, x, y });
   };
@@ -840,6 +840,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction }: {
         />
       </DropdownMenuTrigger>
       <DropdownMenuContent
+        {...menuPointerGuard}
         align="start"
         className="min-w-40"
         onCloseAutoFocus={(event) => {
@@ -847,21 +848,6 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction }: {
           if (menuRestoreFocusRef.current) menuOriginRef.current?.focus({ preventScroll: true });
         }}
         onInteractOutside={() => { menuRestoreFocusRef.current = false; }}
-        onPointerDownCapture={(event) => {
-          menuPointerDownRef.current = event.button === 0 && !event.ctrlKey;
-        }}
-        onPointerUpCapture={(event) => {
-          if (!menuPointerDownRef.current || event.button !== 0 || event.ctrlKey) {
-            event.preventDefault();
-          }
-          menuPointerDownRef.current = false;
-        }}
-        onClickCapture={(event) => {
-          if (event.button !== 0 || event.ctrlKey) {
-            event.preventDefault();
-            event.stopPropagation();
-          }
-        }}
       >
         {children}
       </DropdownMenuContent>

@@ -38,6 +38,7 @@ import { formatBotListTimestamp } from './botListDisplay';
 import type { BotChatIdentity } from './BotSessionContentHeader';
 import { BotTaskStatusIcon } from './BotTaskStatusIcon';
 import type { BotWorkspaceTaskItem, BotWorkspaceTasksSummary } from './useBotWorkspaceData';
+import { useTeammateMenuPointerGuard } from './useTeammateMenuPointerGuard';
 
 export const MAX_NESTED_VISIBLE = 4;
 
@@ -84,6 +85,7 @@ function NestedTaskContextMenu({
 }) {
   const { t } = useTranslation();
   const { patchLocal } = useCCSessions({ includeArchived: 'all' });
+  const pointerGuard = useTeammateMenuPointerGuard(state);
 
   if (!state) return null;
   const { item, x, y, trigger } = state;
@@ -116,6 +118,7 @@ function NestedTaskContextMenu({
     <DropdownMenu open onOpenChange={(open) => { if (!open) onClose(); }}>
       <DropdownMenuFixedAnchor x={x} y={y} />
       <DropdownMenuContent
+        {...pointerGuard}
         data-testid="bot-nested-task-context-menu"
         className="min-w-48"
         align="start"

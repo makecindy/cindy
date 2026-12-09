@@ -598,10 +598,10 @@ describe('BotSidebarNestedTasks', () => {
   });
 
   it.each([
-    ['list', 'connected'],
-    ['avatars', 'connected'],
-    ['list', 'disconnected'],
-  ] as const)('uses the standard actions and connection rules in %s view (%s)', async (view, connection) => {
+    ['list', 'connected', { button: 2, ctrlKey: false }],
+    ['avatars', 'connected', { button: 0, ctrlKey: true }],
+    ['list', 'disconnected', { button: 0, ctrlKey: false }],
+  ] as const)('uses the standard actions and connection rules in %s view (%s)', async (view, connection, openingPointer) => {
     const session = makeSession({
       id: 'remote-task',
       title: 'Review checkout',
@@ -641,8 +641,16 @@ describe('BotSidebarNestedTasks', () => {
     });
     expect(onTaskAction).not.toHaveBeenCalled();
 
-    fireEvent.contextMenu(row, { clientX: 280, clientY: 180 });
-    fireEvent.click(screen.getByRole('menuitem', { name: 'ccAgent.sidebar.sessionMenu.archived' }));
+    fireEvent.contextMenu(row, { clientX: 280, clientY: 180, ...openingPointer });
+    const archiveItem = screen.getByRole('menuitem', { name: 'ccAgent.sidebar.sessionMenu.archived' });
+    fireEvent(archiveItem, new MouseEvent('pointerup', { bubbles: true, cancelable: true, ...openingPointer }));
+    if (openingPointer.button !== 0 || openingPointer.ctrlKey) fireEvent.click(archiveItem, openingPointer);
+    expect(onTaskAction).not.toHaveBeenCalled();
+    expect(screen.getByRole('menu').contains(archiveItem)).toBe(true);
+
+    fireEvent(archiveItem, new MouseEvent('pointerdown', { bubbles: true, button: 0 }));
+    fireEvent(archiveItem, new MouseEvent('pointerup', { bubbles: true, button: 0 }));
+    fireEvent.click(archiveItem);
     expect(onTaskAction).toHaveBeenNthCalledWith(1, session.id, 'archive', session);
 
     fireEvent.contextMenu(row, { clientX: 280, clientY: 180 });
