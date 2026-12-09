@@ -262,7 +262,8 @@
     "uploaded": "Registros subidos. Código de carga: {{code}}. Incluye este código al informar del problema.",
     "close": "Cerrar",
     "uploadDescription": "Incluye el código de carga al informar del problema.",
-    "uploadDetails": "Qué se sube"
+    "uploadDetails": "Qué se sube",
+    "openOfficialGroup": "Abrir comunidad de Cindy"
   },
   "taskMove": {
     "sourceProjects": "Proyectos en la computadora de la tarea",
@@ -3184,7 +3185,10 @@
       "panelAriaLabel": "Panel del asistente de ayuda",
       "newSession": "Nueva tarea",
       "threadEmptyTitle": "Pregúntame cualquier cosa",
-      "threadEmptyHint": "Dime qué quieres hacer. Puedes hacer preguntas de seguimiento."
+      "threadEmptyHint": "Dime qué quieres hacer. Puedes hacer preguntas de seguimiento.",
+      "communityTitle": "Comunidad de Cindy",
+      "communityDescription": "Únete al grupo oficial en Cindy para reportar problemas, compartir sugerencias e intercambiar consejos con el equipo y otros usuarios.",
+      "joinCommunity": "Unirse al grupo"
     },
     "about": {
       "title": "Acerca de",

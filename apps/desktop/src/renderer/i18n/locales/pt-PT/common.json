@@ -262,7 +262,8 @@
     "uploaded": "Registos enviados. Código de envio: {{code}}. Inclua este código ao comunicar o problema.",
     "close": "Fechar",
     "uploadDescription": "Inclua o código de envio ao comunicar o problema.",
-    "uploadDetails": "O que é enviado"
+    "uploadDetails": "O que é enviado",
+    "openOfficialGroup": "Abrir comunidade Cindy"
   },
   "taskMove": {
     "sourceProjects": "Projetos no computador da tarefa",
@@ -3184,7 +3185,10 @@
       "panelAriaLabel": "Painel do assistente de ajuda",
       "newSession": "Nova tarefa",
       "threadEmptyTitle": "Pergunte-me o que quiser",
-      "threadEmptyHint": "Diga-me o que pretende fazer. Pode fazer perguntas de seguimento."
+      "threadEmptyHint": "Diga-me o que pretende fazer. Pode fazer perguntas de seguimento.",
+      "communityTitle": "Comunidade Cindy",
+      "communityDescription": "Adira ao grupo oficial no Cindy para reportar problemas, partilhar sugestões e trocar dicas com a equipa e outros utilizadores.",
+      "joinCommunity": "Aderir ao grupo"
     },
     "about": {
       "title": "Acerca de",

@@ -94,6 +94,7 @@ describe('useVendorAuthGate device-link 来源快照复用', () => {
         : { providers: [provider({ agents: [agent], routing: { [agent]: {} }, models: { [agent]: [] } })] },
     }));
     const read = createControlledModelCatalogReader({
+      assertReceivedShareNotRemoved: null,
       retryShareDirectory: async () => { throw new Error("Unexpected directory retry"); },
       assertCaller: () => {}, captureOwner: () => () => {},
       locations: async () => ({ status: 'complete', locations: [{ agentDeviceId: source, name: 'Source' }] }),
@@ -128,6 +129,7 @@ describe('useVendorAuthGate device-link 来源快照复用', () => {
 
   it('maps real controlled-host share offline and missing-location errors accurately', async () => {
     const offlineRead = createControlledModelCatalogReader({
+      assertReceivedShareNotRemoved: null,
       retryShareDirectory: async () => { throw new Error('Unexpected directory retry'); },
       assertCaller: () => {}, captureOwner: () => () => {},
       locations: async () => ({ status: 'complete', locations: [{ agentDeviceId: 'share:b-only', name: 'Shared' }] }),
@@ -143,6 +145,7 @@ describe('useVendorAuthGate device-link 来源快照复用', () => {
     }));
 
     const absentRead = createControlledModelCatalogReader({
+      assertReceivedShareNotRemoved: null,
       retryShareDirectory: async () => { throw new Error('Unexpected directory retry'); },
       assertCaller: () => {}, captureOwner: () => () => {},
       locations: async () => ({ status: 'complete', locations: [] }),
@@ -155,6 +158,30 @@ describe('useVendorAuthGate device-link 来源快照复用', () => {
       title: 'logic.confirm.remoteModelUnavailableTitle',
       description: 'logic.confirm.remoteModelUnavailableDescription',
     }));
+  });
+
+  it.each(['local', 'controlled'])('blocks Pi sends with the confirmed removal reason on the %s catalog', async catalog => {
+    const source = 'share:b-only';
+    const removal = new Error('[REMOTE_AGENT_SHARE_REMOVED] this shared provider is no longer available');
+    const assertReceivedShareNotRemoved = vi.fn(() => { throw removal; });
+    const sourceRead = vi.fn(async (): Promise<never> => { throw new Error('unexpected source read'); });
+    const read = createControlledModelCatalogReader({
+      assertCaller: () => {}, captureOwner: () => () => {}, assertReceivedShareNotRemoved,
+      locations: async () => ({ status: 'degraded', locations: [] }),
+      retryShareDirectory: async () => ({}), invoke: sourceRead,
+    });
+    invoke.mockImplementation(async (_host, _channel, args) => {
+      if (catalog === 'controlled') return read(args[0]);
+      throw removal;
+    });
+    const { result } = renderHook(() => useVendorAuthGate());
+    const deviceId = catalog === 'controlled' ? modelCatalogKey(source, 'host-b') : source;
+    await expect(result.current.checkAndConfirm('pi', { deviceId })).resolves.toEqual({ proceed: false });
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      description: 'chat.remoteError.REMOTE_AGENT_SHARE_REMOVED',
+    }));
+    if (catalog === 'controlled') expect(assertReceivedShareNotRemoved).toHaveBeenCalledWith('b-only');
+    expect(sourceRead).not.toHaveBeenCalled();
   });
 
   it('rejects a fresh-window continuity provider snapshot when live share status fails offline', async () => {
