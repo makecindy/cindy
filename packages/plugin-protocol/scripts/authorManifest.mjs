@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 
 const ts = createRequire(import.meta.url)('typescript');
 const src = new URL('../src/', import.meta.url);
-const revision = 'v3.3.0';
+const revision = 'v3.4.0';
 const output = new URL(`../author/${revision}/`, import.meta.url);
 const publicUrl = `https://raw.githubusercontent.com/makecindy/cindy/main/packages/plugin-protocol/author/${revision}/`;
 const publishedDeclaration = fileURLToPath(new URL('../author/v3.1.0/ghost.d.ts', import.meta.url));
@@ -105,6 +105,7 @@ subscription.fields.hooks.shape = { items: { type: 'string' } };
 subscription.index = { type: 'unknown' };
 manifest.fields.githubRelease.shape = { type: 'string' };
 manifest.fields.mcpApps.shape = reference('GhostMcpApps', declared('toolUi.ts', 'GhostMcpApps'));
+definitions.get('GhostUiResource').fields.browserFeatures.description = 'Local Desktop execution features enabled for this resource.';
 manifest.fields.recommendations.shape = { items: reference('GhostRecommendation', declared('recommendations.ts', 'GhostRecommendation')) };
 const cindy = definitions.get('GhostCindyNeeds');
 for (const field of Object.values(cindy.fields)) {
@@ -200,6 +201,7 @@ Object.assign(schema.properties, {
 });
 Object.assign(schema.properties.tools, { minItems: 1, maxItems: number('internal/toolsLimit.ts', 'GHOST_TOOLS_MAX') });
 Object.assign(schema.properties.subscribe, { minProperties: 1 });
+schema.definitions.GhostUiResource.properties.browserFeatures.uniqueItems = true;
 const eventNames = { minItems: 1, uniqueItems: true, items: { type: 'string', pattern: regexp('manifest.ts', 'GHOST_SLOT_NAME_RE') } };
 Object.assign(schema.definitions.GhostSubscribeNeeds.properties.topics, eventNames);
 Object.assign(schema.definitions.GhostSubscribeNeeds.properties.hooks, eventNames);
