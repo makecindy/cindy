@@ -536,7 +536,7 @@
 | `ghosts:form:resolve` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:github-release` | invoke | C-两段式（窗口做界面动作，数据调 Host）（插件、技能与 MCP，但处理函数用到窗口 API：BrowserWindow.getFocusedWindow；窗口做界面动作，数据那一半调 Host） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:handoff-delete` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
-| `ghosts:handoff-folder` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
+| `ghosts:handoff-folder` | invoke | contract | — | 0 | `cindy-brain/index.ts` 等 2 个文件 |
 | `ghosts:handoff-list` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:inspect` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:install` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
@@ -769,6 +769,7 @@
 | `local-db:sessions:error-tail-pending` | invoke | contract | — | 36 | `localDb/ipc/sessions.ts` |
 | `local-db:sessions:get` | invoke | contract | — | 32 | `localDb/ipc/sessions.ts` |
 | `local-db:sessions:get-many` | invoke | contract | — | 0 | `localDb/ipc/sessions.ts` 等 2 个文件 |
+| `local-db:sessions:interrupted-awaiting-answer` | invoke | contract | — | 0 | `localDb/ipc/sessions.ts` 等 2 个文件 |
 | `local-db:sessions:interrupted-pending` | invoke | contract | — | 1 | `localDb/ipc/sessions.ts` |
 | `local-db:sessions:interrupted-resume-candidates` | invoke | contract | — | 1 | `localDb/ipc/sessions.ts` |
 | `local-db:sessions:list` | invoke | contract | — | 12 | `localDb/ipc/sessions.ts` |
@@ -956,7 +957,7 @@
 | `maker:fork-strip-encrypted` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/fork.ts` |
 | `maker:generate-title` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/title.ts` |
 | `maker:get-capabilities` | invoke | contract | — | 15 | `maker-ipc/register.ts` |
-| `maker:get-context-breakdown` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/contextBreakdown.ts` |
+| `maker:get-context-breakdown` | invoke | contract | — | 0 | `maker-ipc/contextBreakdown.ts` 等 2 个文件 |
 | `maker:get-context-usage` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:get-context-window-bounds` | invoke | contract | — | 16 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:get-new-maker-defaults` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
@@ -1025,7 +1026,7 @@
 | `maker:input:compact` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/register.ts` |
 | `maker:input:enqueue` | invoke | contract | — | 1 | `maker-ipc/register.ts` |
 | `maker:input:get-projection` | invoke | contract | — | 15 | `maker-ipc/register.ts` |
-| `maker:input:move` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/register.ts` |
+| `maker:input:move` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:input:remove` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
 | `maker:input:resume` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
 | `maker:input:retry-last-error` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
