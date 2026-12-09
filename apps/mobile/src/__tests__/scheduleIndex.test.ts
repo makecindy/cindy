@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { DeviceLinkError } from '@cindy/device-link';
 import type { MobileMakerTransport, RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import { unresponsiveDevicesStore } from '@/device-link/unresponsiveDevicesStore';
+import { HomeDeviceSyncLimiter } from '@/session/homeDeviceSync';
 import {
   clearConfirmedScheduleRunReads,
   getScheduleIndexInvalidationVersion,
@@ -1115,6 +1116,38 @@ it('throttles repeated link-recovery invalidations within the cooldown while pre
   invalidateScheduleIndexesAfterLinkRecovery('dev-flap', now);
   await expect(loadSessionScheduleIndexThrottled('dev-flap', transientLoad, { now })).resolves.toBeInstanceOf(Map);
   expect(transientLoad).toHaveBeenCalledTimes(2);
+});
+
+it.each([false, true])('reads the index without joining limiter-queued Home work (explicit=%s)', async (explicitRefresh) => {
+  resetScheduleIndexThrottleForTesting();
+  const limiter = new HomeDeviceSyncLimiter(1);
+  let release!: () => void;
+  const blocked = limiter.run(() => new Promise<void>(resolve => { release = resolve; }), 'foreground');
+  let homeVisible = true;
+  const backgroundInvoke = vi.fn(async () => []);
+  const list = vi.fn(async () => []);
+  const listSidebarIndexRuns = vi.fn(async () => ({ runs: [] }));
+  const maker = { schedule: { list, listSidebarIndexRuns } } as unknown as Pick<MobileMakerTransport, 'schedule'>;
+  const homeRead = loadDeviceSessionScheduleIndex('limiter-queued', backgroundInvoke as unknown as RemoteInvoke, () => homeVisible, {
+    run: task => limiter.run(task),
+  });
+  void homeRead.catch(() => undefined);
+  let visibleRead: Promise<Map<string, RemoteSessionScheduleInfo>> | undefined;
+  try {
+    homeVisible = !explicitRefresh;
+    visibleRead = loadSharedSessionScheduleIndex('limiter-queued', maker, undefined, { explicitRefresh });
+    void visibleRead.catch(() => undefined);
+    expect(list).toHaveBeenCalledTimes(1);
+    const index = await visibleRead;
+    release();
+    if (homeVisible) await expect(homeRead).resolves.toBe(index);
+    else await expect(homeRead).rejects.toThrow('consumer inactive');
+    expect(backgroundInvoke).not.toHaveBeenCalled();
+    expect(listSidebarIndexRuns).toHaveBeenCalledTimes(1);
+  } finally {
+    release();
+    await Promise.allSettled([blocked, homeRead, visibleRead]);
+  }
 });
 
 it('flushes coalesced refreshes and bypasses throttle TTL on explicit refresh without holding limiter slots during coalesce waits', async () => {
