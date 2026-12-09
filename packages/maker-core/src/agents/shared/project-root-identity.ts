@@ -71,7 +71,7 @@ export function assertProjectRootSync(root: ProjectRootIdentity): void {
   if (alias) {
     const entry = lstatSync(alias, { bigint: true });
     if (entry.isSymbolicLink()) {
-      if (realpathSync(alias) !== '/private' + alias || entry.dev + ':' + entry.ino !== root.ancestors[index++]) {
+      if (realpathSync.native(alias) !== '/private' + alias || entry.dev + ':' + entry.ino !== root.ancestors[index++]) {
         throw registrationError();
       }
       physical = '/private' + absolute;
@@ -80,6 +80,6 @@ export function assertProjectRootSync(root: ProjectRootIdentity): void {
   for (const directory of directoryPaths(physical)) {
     if (directoryIdentity(lstatSync(directory, { bigint: true })) !== root.ancestors[index++]) throw registrationError();
   }
-  const canonical = realpathSync(absolute);
+  const canonical = realpathSync.native(absolute);
   if (index !== root.ancestors.length || canonical !== root.canonical || path.relative(physical, canonical)) throw registrationError();
 }
