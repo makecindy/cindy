@@ -86,6 +86,39 @@ function validCredentialFetcher() {
   );
 }
 
+it.each(["first request", "second request", "revocation"] as const)(
+  "reports DingTalk text delivery accurately after %s", async (failure) => {
+    const { host } = makeHost();
+    const sendFailure = new Error("request failed");
+    const revoked = new Error("CALLER_CHANGED");
+    const postMessage = vi.fn(async () => new Response("{}"));
+    if (failure === "first request") postMessage.mockRejectedValueOnce(sendFailure);
+    if (failure === "second request") postMessage.mockResolvedValueOnce(new Response("{}")).mockRejectedValueOnce(sendFailure);
+    const fetcher = vi.fn<typeof fetch>(async (url) => String(url).endsWith("/oToMessages/batchSend")
+      ? postMessage() : new Response(JSON.stringify({ accessToken: "test-token", expireIn: 7200 })));
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    try {
+      await im.init();
+      const result = im.sendText("owner", "line\n".repeat(2000), {
+        assertCurrent: () => {
+          if (failure === "revocation" && postMessage.mock.calls.length > 0) throw revoked;
+        },
+      });
+      if (failure === "first request") {
+        await expect(result).rejects.toBe(sendFailure);
+      } else {
+        await expect(result).rejects.toMatchObject({
+          code: "DELIVERY_UNKNOWN",
+          cause: failure === "revocation" ? revoked : sendFailure,
+        });
+      }
+      expect(postMessage).toHaveBeenCalledTimes(failure === "second request" ? 2 : 1);
+    } finally {
+      await im.dispose();
+    }
+  },
+);
+
 describe('DingTalk connection recovery', () => {
   it('backs off repeated failures and cancels retries when credentials are cleared', async () => {
     vi.useFakeTimers();

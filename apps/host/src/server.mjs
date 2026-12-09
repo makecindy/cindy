@@ -278,6 +278,28 @@ export function createHostServer(input) {
         }
         return;
       }
+      if (deps.maintenanceControl && request.method === 'POST' && url.pathname === '/control/maintenance-restart') {
+        if (!isTrustedNativeClient()) { send(response, 403, { error: 'maintenance_forbidden' }); return; }
+        const ingress = deps.readOwnerStamp?.();
+        const currentOwner = () => {
+          const current = deps.readOwnerStamp?.();
+          return Boolean(ingress?.dataOwnerId && current?.dataOwnerId === ingress.dataOwnerId
+            && current.ownerGeneration === ingress.ownerGeneration && !ownerRequestUnavailable()
+            && ownerDrainGeneration === ingressOwnerDrain);
+        };
+        if (!currentOwner()) { send(response, 409, { error: 'owner_runtime_unavailable' }); return; }
+        const body = await readJson(request, 1024);
+        const replyAccepted = onCommitted => {
+          response.writeHead(202, JSON_HEADERS);
+          onCommitted();
+          response.end(JSON.stringify({ accepted: true }));
+        };
+        const result = await deps.maintenanceControl(body, deps.instanceId, response, currentOwner, replyAccepted);
+        if (response.headersSent) return;
+        if (!result || !currentOwner()) { send(response, 409, { error: 'maintenance_scope_changed' }); return; }
+        send(response, result.status, result.body);
+        return;
+      }
       if (request.method === 'POST' && url.pathname === '/control/stop') {
         if (!isAuthorized(request.headers.authorization, deps.token)) { send(response, 401, { error: 'unauthorized' }); return; }
         const body = await readJson(request);
@@ -426,6 +448,15 @@ export function createHostServer(input) {
           && /^[a-f0-9-]{36}$/.test(gitWatchStream)
           ? deps.connectGitWatch?.(gitWatchStream, { dataOwnerId: requestedOwner, ownerGeneration: requestedGeneration })
           : undefined;
+        const disconnectSearch = native && versioned && url.searchParams.get('projectSearch') === '1' && typeof requestedOwner === 'string'
+          && Number.isSafeInteger(requestedGeneration) && typeof gitWatchStream === 'string'
+          && /^[a-f0-9-]{36}$/.test(gitWatchStream)
+          ? deps.connectProjectSearch?.(gitWatchStream, { dataOwnerId: requestedOwner, ownerGeneration: requestedGeneration }, batch => {
+            if (response.destroyed || response.writableEnded || !isWebAuthorized(request, deps)) return false;
+            if (response.writableLength > HOST_PROMPT_BUFFER_BYTES) { response.end(); return false; }
+            response.write(`data: ${JSON.stringify({ type: 'project_search', streamId: gitWatchStream, batch })}\n\n`);
+            return true;
+          }) : undefined;
         const writeEvent = (event, live = false) => {
           const memberStream = event.type === 'orca_worker_changed' && versioned && native
             && request.headers['x-cindy-orca-index'] === '1';
@@ -518,6 +549,7 @@ export function createHostServer(input) {
         }, 15_000);
         const revoke = deps.webAuth.onRevoke(() => response.end());
         request.on('close', () => {
+          disconnectSearch?.();
           disconnectGitWatch?.();
           disconnectController?.();
           revoke();

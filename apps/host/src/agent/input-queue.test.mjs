@@ -4152,23 +4152,35 @@ test('owner dispatch rebuilds Claude and hot Pi on the host-verified window and 
   }
 });
 
-test('remote Pi skill preparation refuses an owner route with an unverified window', async t => {
-  const r = await modelChangeRuntime(t, { agent: 'pi' });
-  const id = 'owner-prewarm-window';
-  await r.createTask(id);
-  const runtime = await r.runTurn(id, 'pi-prewarm-native', { contextTokens: 95_000, contextWindow: 200_000 });
-  runtime.getUsageSnapshot = () => ({ contextTokens: 95_000, contextWindow: 200_000 });
-  runtime.previewModelSwitch = async () => ({ action: 'hot', windowVerified: false });
-  r.views.current[0].models.pi.push(switchModel('display-only'));
-  assert.equal((await r.selectFromPhone(id, 'display-only')).body.pendingUntilSend, true);
-  await assert.rejects(r.h.queue.preparePiSkillRuntime(id, r.db.root, {
-    applyPendingOwnerSelection: true, expectedPiModel: 'display-only',
-  }), { code: 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' });
-  assert.equal(r.row(id).model, 'big');
-  assert.equal(r.row(id).sdk_session_id, 'native-pi-prewarm-native');
-  assert.equal(runtime.model, 'big');
-  assert.equal(runtime.sent.length, 1);
-  assert.deepEqual(r.rebuilds(id), []);
+test('remote Pi skill preparation verifies an owner route without a catalog window against the final runtime window', async t => {
+  for (const finalWindow of [200_000, 0]) {
+    await t.test(`final runtime window ${finalWindow}`, async t => {
+      const r = await modelChangeRuntime(t, { agent: 'pi' });
+      const id = 'owner-prewarm-window';
+      await r.createTask(id);
+      const runtime = await r.runTurn(id, 'pi-prewarm-native', { contextTokens: 95_000, contextWindow: 200_000 });
+      runtime.getUsageSnapshot = () => ({ contextTokens: 95_000, contextWindow: runtime.model === 'big' ? 200_000 : finalWindow });
+      runtime.previewModelSwitch = async () => ({ action: 'hot', windowVerified: false });
+      r.views.current[0].models.pi.push(switchModel('display-only'));
+      assert.equal((await r.selectFromPhone(id, 'display-only')).body.pendingUntilSend, true);
+      const preparation = r.h.queue.preparePiSkillRuntime(id, r.db.root, {
+        applyPendingOwnerSelection: true, expectedPiModel: 'display-only',
+      });
+      if (finalWindow > 0) {
+        await preparation;
+        assert.equal(r.row(id).model, 'display-only');
+        assert.equal(r.h.maker.getSession(id), runtime);
+        assert.equal(runtime.model, 'display-only');
+      } else {
+        await assert.rejects(preparation, { code: 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' });
+        assert.equal(r.row(id).model, 'big');
+        assert.ok(!r.h.maker.getSession(id), 'retire the runtime whose final window could not be verified');
+      }
+      assert.equal(r.row(id).sdk_session_id, 'native-pi-prewarm-native');
+      assert.equal(runtime.sent.length, 1);
+      assert.deepEqual(r.rebuilds(id), []);
+    });
+  }
 });
 
 test('remote Pi skill preparation refuses ineligible tasks before applying the pick', async t => {
@@ -7793,6 +7805,7 @@ const taskListUpdate = r => {
     restoreTaskToActive: taskRestore.restoreTaskToActive,
     persistSessionFields: (...args) => r.selection.persistSessionFields(...args),
     publish: event => r.h.events.push(event),
+    onPinned: () => {},
     setModel: (...args) => r.selection.setModel(...args),
     move: async () => { throw new Error('Unexpected move'); },
   }));
