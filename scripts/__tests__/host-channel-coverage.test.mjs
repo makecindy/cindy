@@ -148,7 +148,15 @@ test('local window and device settings keep their real owner', () => {
   assert.equal(owner({ channel: 'process-monitor:unsubscribe', file: main('process-monitor/ipc.ts') }), 'C:window');
   assert.equal(owner({ channel: 'maker:settings:navigate', file: main('settingsNavigationIpc.ts') }), 'C:two-phase');
   assert.equal(owner({ channel: 'local-agent:connections', file: main('bootstrap-electron.ts') }), 'A');
-  assert.equal(owner({ channel: 'check-environment', file: main('bootstrap-electron.ts') }), 'A');
+  for (const channel of ['maker:chat:display-cache', 'maker:sync-new-maker-draft', 'appearance-settings:get', 'check-environment',
+    'legacy-migration:get-state', 'local-themes:list', 'app:ready-for-bot', 'safe-storage-read', 'local-db:ensure-ready']) {
+    assert.equal(owner({ channel, file: main('bootstrap-electron.ts') }), 'W', channel);
+  }
+  for (const channel of ['ghosts:take-pending-install', 'setup-migration:state']) {
+    const row = classify({ channel, file: main('bootstrap-electron.ts') }, contract);
+    assert.deepEqual([row.category, row.sub, isWindowClass(row), isHostWork(row)], ['C', 'two-phase', true, false], channel);
+  }
+  assert.equal(owner({ channel: 'maker:issues:snapshot-mine', file: main('maker-ipc/my-issues.ts') }), 'A');
 });
 
 test('analytics settings with account reporting effects remain Host work', () => {

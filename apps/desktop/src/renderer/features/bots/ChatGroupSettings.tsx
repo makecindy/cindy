@@ -28,6 +28,8 @@ import { ChatGroupInviteMenu } from './ChatGroupInviteMenu';
 import { ACCESS_LABELS, ChatGroupMembersTab, type MemberActions } from './ChatGroupMembersTab';
 import { SETTINGS_HINT, SettingsCard, SettingsNotice, SettingsRow, SettingsRowIcon, SettingsSection } from '@/components/ui/settings-rows';
 import { useBotProfiles } from './botStore';
+import { withoutShadowedBots } from './companionCloudPresentation';
+import { useCompanionCloud } from './companionCloudStore';
 import { BotAvatar } from './BotAvatar';
 import { BotGroupSidebarAvatar } from './BotGroupAvatars';
 import { chatErrorKey } from './chatError';
@@ -73,6 +75,11 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
   const [searchParams, setSearchParams] = useSearchParams();
   const { confirm } = useConfirmDialog();
   const profiles = useBotProfiles();
+  const cloud = useCompanionCloud();
+  const localProfiles = useMemo(() => new Map(withoutShadowedBots(profiles, cloud).map(bot => [bot.id, bot])), [profiles, cloud]);
+  const selfDeviceId = cloud.selfDeviceId ?? group.assistantSelfDeviceId;
+  const profileForMember = (member: BotGroupMemberView) =>
+    !member.homeDeviceId || member.homeDeviceId === selfDeviceId ? localProfiles.get(member.botId) : undefined;
   const mask = useGroupMaskControls(group.id);
   const openMask = useOpenGroupMask();
   const companions = group.members.filter(member => member.actorKind === 'bot' && member.assistant !== true);
@@ -405,7 +412,7 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
     footer = <Button variant="cta" size="md" type="submit" form="chat-group-profile" disabled={busy}>{t(key('save'))}</Button>;
   } else if (page?.kind === 'companion') {
     const member = page.member;
-    const localProfile = profiles.find(bot => bot.id === member.botId);
+    const localProfile = profileForMember(member);
     const botProfileFallback: ChatGroupBotProfileFallback | undefined = localProfile ? (() => {
       const caps = localProfile.capabilities as unknown as Record<string, unknown>;
       const harness = caps.harness;
@@ -485,7 +492,7 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
             {!dissolved && !group.archived && ownBots.length > 0 && <SettingsSection title={t(key('myTeammates'))} caption={t(key('myTeammatesCaption'))}>
               <SettingsCard>
                 {ownBots.map(member => {
-                  const localEntry = botSettingsMap[member.botId];
+                  const localEntry = profileForMember(member) && botSettingsMap[member.botId];
                   const guestAccess = member.guestAccess ?? 'chat';
                   const statusValue = localEntry?.runtime.guestPaused && guestAccess !== 'none'
                     ? t(key('botControls.statusPaused'))

@@ -497,6 +497,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
           <BotGroupRuntimeFailureNotice
             groupId={props.failureReadGroupId} noticeId={message.id} updatedAt={message.createdAt}
             name={name}
+            member={members.find(candidate => candidate.botId === message.authorBotId)}
             code={message.runtimeFailureCode}
             reason={message.runtimeFailureReason}
             diagnostic={message.runtimeFailureDiagnostic}
@@ -555,7 +556,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
       onOpen={() => props.onOpenThread!(message.id)} />
   ) : null;
   const inlineFailure = !message.pending && !message.deleted && props.runtimeFailures?.length ? (
-    <BotGroupInlineFailureNote groupId={props.failureReadGroupId} sourceCreatedAt={message.createdAt} failures={props.runtimeFailures} align={self && !thread ? 'end' : 'start'} />
+    <BotGroupInlineFailureNote members={members} groupId={props.failureReadGroupId} sourceCreatedAt={message.createdAt} failures={props.runtimeFailures} align={self && !thread ? 'end' : 'start'} />
   ) : null;
   const threadOrFailureRow = threadPreview && inlineFailure ? (
     <div

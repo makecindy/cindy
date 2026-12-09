@@ -16,6 +16,17 @@ export const CLIENT_USAGE_REL_PATH = 'docs/host/evidence/channel-usage-client-lo
 const DEVICE_LINK_DESKTOP_REASON = '过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端';
 
 export const OWNERSHIP_RULES = [
+  { owner: 'W', reason: '窗口草稿与默认项归窗口，Host 默认值只经显式 apply 更新', channel: /^maker:sync-new-maker-draft$/ },
+  { owner: 'W', reason: '可信窗口按账号和端点读写对话展示缓存', channel: /^maker:chat:display-cache$/ },
+  { owner: 'C', sub: 'two-phase', windowHalf: true, reason: '窗口一次领取桌面收到的安装文件路径，检查与安装另走插件通道', channel: /^ghosts:take-pending-install$/ },
+  { owner: 'W', reason: '窗口读取本机外观设置，并向本机窗口广播当前外观', channel: /^appearance-settings:get$/ },
+  { owner: 'W', reason: '客户端登记窗口启动服务并跳过本机引擎检查，引擎就绪由 Host 管理', channel: /^check-environment$/ },
+  { owner: 'W', reason: '窗口读取 Desktop 存量迁移执行进程的阶段和进度', channel: /^legacy-migration:get-state$/ },
+  { owner: 'W', reason: '窗口刷新选中的本机主题，与桌面主题目录监视共用刷新器', channel: /^local-themes:list$/ },
+  { owner: 'W', reason: '可信窗口发出就绪信号，由桌面启动编排接收', channel: /^app:ready-for-bot$/ },
+  { owner: 'W', reason: '可信窗口按白名单解密本机凭据，不给 Host 第二个读取原始秘密的入口', channel: /^safe-storage-read$/ },
+  { owner: 'C', sub: 'two-phase', windowHalf: true, reason: '窗口读取实际执行设置迁移的向导状态，进度由同一服务送回发起窗口', channel: /^setup-migration:state$/ },
+  { owner: 'W', reason: '客户端仅在窗口进程记录用户并返回就绪，启动流程无需额外的 Host 握手', channel: /^local-db:ensure-ready$/ },
   {
     owner: 'B',
     reason: '插件 UI 提示的稍后状态随桌面进程退出清空',
@@ -1030,7 +1041,9 @@ export function classify(registration, contract) {
       reason: `同步通道·${rule.reason}：数据归 Host，需窗口缓存镜像（Host 经事件流推送，窗口同步回答缓存）或改界面为异步，放进对应小批单独设计`,
     };
   }
-  if (rule && rule.owner !== 'A') return { category: rule.owner, sub: rule.sub, reason: rule.reason, domain: rule.reason, basis: 'rule' };
+  if (rule && rule.owner !== 'A') {
+    return { category: rule.owner, sub: rule.sub, reason: rule.reason, domain: rule.reason, basis: 'rule', windowHalf: rule.windowHalf };
+  }
   const gui = registration.gui ?? [];
   const domain = rule?.reason ?? UNLISTED_DOMAIN;
   if (gui.length) {
@@ -1059,11 +1072,11 @@ export const SUB_LABELS = {
 const subKey = (row) => (row.sub ? `${row.category}:${row.sub}` : null);
 
 export function isHostWork(row) {
-  return row.category === 'A' || (row.category === 'C' && (row.sub === 'backend' || row.sub === 'two-phase'));
+  return row.category === 'A' || (row.category === 'C' && (row.sub === 'backend' || (row.sub === 'two-phase' && !row.windowHalf)));
 }
 export function isWindowClass(row) {
   return row.category === 'B' || row.category === 'W' || (row.category === 'S' && row.sub === 'local')
-    || (row.category === 'C' && row.sub === 'window');
+    || (row.category === 'C' && (row.sub === 'window' || row.windowHalf === true));
 }
 
 const fileOnly = (site) => site.replace(MAIN_PREFIX, '').replace(/:\d+$/, '');
@@ -1223,7 +1236,7 @@ export function summarize({ registrations, unresolved, adapters = [], contract, 
     total: hostRows.length,
     A: totals.A,
     cBackend: subs['C:backend'],
-    cTwoPhase: subs['C:two-phase'],
+    cTwoPhase: hostRows.filter((row) => row.sub === 'two-phase').length,
     used: ranking ? ranking.length : null,
     calls: ranking ? ranking.reduce((sum, entry) => sum + entry.count, 0) : null,
     usedA: ranking ? ranking.filter((e) => e.category === 'A' || e.category === 'unregistered').length : null,
@@ -1251,7 +1264,7 @@ function code(text) {
     '\\': '&#92;', '`': '&#96;', '\r': '&#13;', '\n': '&#10;' };
   return `<code>${value.replace(/[&<>|\\`\r\n]/g, (char) => entities[char])}</code>`;
 }
-const label = (row) => (subKey(row) ? SUB_LABELS[subKey(row)] : row.category);
+const label = (row) => row.windowHalf ? 'C-两段式（窗口半段）' : (subKey(row) ? SUB_LABELS[subKey(row)] : row.category);
 const byCodeUnit = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const byChannel = (a, b) => byCodeUnit(a.channel, b.channel) || byCodeUnit(a.kind, b.kind);
 
@@ -1273,20 +1286,20 @@ export function renderMarkdown(summary) {
   push('| client | 客户端模式自己的通道（连接状态、重连） |');
   push('| **A** | 必须由后台处理：读写后台持有的数据或运行状态 |');
   push('| **B** | 由 Desktop 承担：窗口能力及明确保留的过渡期通道 |');
-  push('| **W** | 窗口本地设置：窗口直接读写同一份 profile，不经 Host |');
+  push('| **W** | 窗口本地职责：本机设置、展示缓存和桌面启动状态 |');
   push('| **S** | 同步通道（给 `event.returnValue` 赋值）：不能转发给 Host |');
   push(`| 　S·本地 | ${SUB_LABELS['S:local']} |`, `| 　S·镜像 | ${SUB_LABELS['S:mirror']} |`);
   push('| **R** | 回执通道：主进程向界面要数据，界面回执；先不排期 |');
   push('| **C** | 跨两边，按处理方式分四种 |');
   for (const key of ['C:backend', 'C:two-phase', 'C:window', 'C:special']) push(`| 　${SUB_LABELS[key]} | |`);
   push('');
-  push('**真正要 Host 做的 = A + C-后台 + C-两段式。** 同步通道（S）与回执通道（R）单列，不在 A 里；C-窗口本地与 C-专项设计不计入。'
-    + '**窗口类** = B + W + S·本地 + C-窗口本地，客户端模式下应由窗口本地照常处理。', '');
+  push('**真正要 Host 做的 = A + C-后台 + C-两段式中需 Host 处理的通道。** 同步通道（S）与回执通道（R）单列，不在 A 里；C-窗口本地与 C-专项设计不计入。'
+    + '**窗口类** = B + W + S·本地 + C-窗口本地 + C-两段式的纯窗口半段，客户端模式下应由窗口本地照常处理。', '');
   push('- S·本地：界面设置与登录首帧提示，由窗口本地读同一份 profile 文件，客户端模式下照常注册（登录状态本身仍以 Host 为准）。S·镜像：数据归 Host（插件状态），'
     + '需要“窗口缓存镜像”（Host 经事件流推送、窗口同步回答缓存）或把界面改成异步，单独设计，放进对应的小批（插件那批），不混进 1a。');
   push('- R：主进程发请求、界面用本地存储里的数据回执。Host 要这些数据得经窗口往返一次，不是普通的“接一个接口”；先标出来，不排期。');
   push('- C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做的（终端优先级低）。C-两段式：窗口保留处理者做界面动作，数据那一半调 Host，'
-    + '每个需要一个 Host 接口，计入但低频、排在后面。C-窗口本地：路径来自用户在本窗口的选择，客户端模式下照常注册，不计入。'
+    + '仅承担窗口半段的通道不计入 Host 工作，其余计入。C-窗口本地：路径来自用户在本窗口的选择，客户端模式下照常注册，不计入。'
     + 'C-专项设计：安全边界，先读 docs/product-rules/input-handoff.md，方案出来前不动。', '');
   push('合同一侧（`hostChannelContract.ts`、`host-delegation.ts`、客户端模式预取、Host 通用路由的登记表 `hostIpcEntries/`）的通道名全部静态解析：解析不出任何一个时脚本直接失败，不会生成本清单。插件同步镜像按 `host-ghost-mirrors.ts` 的 `HOST_GHOST_MIRROR_REQUIREMENTS` 计入合同：只有它要求的读写通道都已在上述合同里，才算客户端模式由 Host 回答。', '');
 
@@ -1299,7 +1312,7 @@ export function renderMarkdown(summary) {
   push('5. 没有命中任何规则：用到窗口 API 判 C-两段式，否则判 A（默认）。', '');
   push('| 归属 | 原因 | 通道名 | 注册模块 |', '|---|---|---|---|');
   for (const rule of OWNERSHIP_RULES) {
-    const owner = rule.sub ? SUB_LABELS[`${rule.owner}:${rule.sub}`] : rule.owner;
+    const owner = label({ ...rule, category: rule.owner });
     push(`| ${owner} | ${rule.reason} | ${rule.channel ? code(rule.channel.source) : '—'} | ${rule.module ? code(rule.module.source) : '—'} |`);
   }
   push('');
@@ -1329,7 +1342,7 @@ export function renderSummary(summary, { usageSource, clientSource } = {}) {
   const push = (...items) => lines.push(...items);
   const used = (key) => (usedTotals ? `（巡检调用 ${usedTotals[key]}）` : '');
   push('## Host 通道覆盖汇总', '');
-  push(`**真正要 Host 做的 = A + C-后台 + C-两段式 = ${hostWork.A} + ${hostWork.cBackend} + ${hostWork.cTwoPhase} = ${hostWork.total}**`
+  push(`**真正要 Host 做的 = A + C-后台 + C-两段式中需 Host 处理的通道 = ${hostWork.A} + ${hostWork.cBackend} + ${hostWork.cTwoPhase} = ${hostWork.total}**`
     + (ranking ? `；巡检实际调用到 **${hostWork.used}** 个（${hostWork.calls} 次，其中 A ${hostWork.usedA}）。` : '。'), '');
   push('| 分类 | 通道数 |', '|---|---:|');
   for (const key of CATEGORIES) {

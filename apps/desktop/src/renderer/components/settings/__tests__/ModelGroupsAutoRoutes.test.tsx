@@ -1039,3 +1039,55 @@ it('strips stale generated single-account email suffixes, honors account labels,
     h.groups = prevGroups;
   }
 });
+
+it('lets users rename an automatic smart provider inline and restore its default name', async () => {
+  const changes: ModelGroupsConfig[] = [];
+  let current: ModelGroupsConfig = {
+    routes: [],
+    sourceRoutes: [{
+      id: 'auto:openai',
+      name: 'OpenAI',
+      strategy: 'expiring',
+      auto: true,
+      sources: [{ providerId: 'openai' }, { providerId: 'openai-2' }],
+    }],
+  };
+  const save = async (change: (latest: ModelGroupsConfig) => ModelGroupsConfig) => {
+    current = change(current);
+    changes.push(current);
+    return true;
+  };
+  const options: SourceOption[] = [
+    { key: modelGroupSourceKey({ providerId: 'openai' }), providerId: 'openai', label: 'OpenAI', usable: true },
+    { key: modelGroupSourceKey({ providerId: 'openai-2' }), providerId: 'openai-2', label: 'OpenAI 2', usable: true },
+  ];
+  const view = render(
+    <SourceRouteDetail route={current.sourceRoutes![0]!} config={current} options={options} save={save} onBack={() => undefined} />,
+  );
+  expect(view.container.querySelector('[data-model-group-reset-name]')).toBeNull();
+  fireEvent.click(view.container.querySelector('[data-model-group-title-edit]')!);
+  const input = view.container.querySelector('[data-model-group-title-input]') as HTMLInputElement;
+  fireEvent.change(input, { target: { value: '主力号池 (2)' } });
+  await act(async () => {
+    fireEvent.keyDown(input, { key: 'Enter' });
+  });
+  expect(changes).toHaveLength(1);
+  expect(changes[0]!.autoName).toEqual({ 'auto:openai': '主力号池 (2)' });
+
+  const renamedRoute: ModelGroupSourceRoute = {
+    ...current.sourceRoutes![0]!,
+    name: '主力号池 (2)',
+    customName: true,
+  };
+  view.rerender(
+    <SourceRouteDetail route={renamedRoute} config={{ ...current, sourceRoutes: [renamedRoute] }} options={options} save={save} onBack={() => undefined} />,
+  );
+  const resetButton = view.container.querySelector('[data-model-group-reset-name]')!;
+  expect(resetButton).toBeTruthy();
+  await act(async () => {
+    fireEvent.click(resetButton);
+  });
+  expect(changes).toHaveLength(2);
+  expect(changes[1]!.autoName).toEqual({});
+  expect(normalizeModelGroupsConfig(changes[1]!).autoName).toBeUndefined();
+});

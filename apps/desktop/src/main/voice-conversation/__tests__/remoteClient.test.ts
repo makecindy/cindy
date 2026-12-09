@@ -383,6 +383,55 @@ describe('DesktopRemoteVoiceClient', () => {
     expect(gateAbort).toHaveBeenCalled();
   });
 
+  it('keeps a full speaker-gate release while the first uplink send is still pending', async () => {
+    const fake = createFakeTransport();
+    const chunkBytes = 1_280;
+    const chunkCount = 38;
+    let gateEmit: ((chunk: ArrayBuffer) => void) | null = null;
+    const createAudioGate = vi.fn((): AudioGate => ({
+      begin: (emit) => {
+        gateEmit = emit;
+      },
+      push: () => {
+        for (let i = 0; i < chunkCount; i += 1) gateEmit?.(makePcm(chunkBytes, i + 1));
+      },
+      finish: async () => {},
+      abort: () => {},
+    }));
+    const client = new DesktopRemoteVoiceClient({
+      getTransport: () => fake.transport,
+      hasDictation: () => false,
+      isBusy: () => false,
+      isAccountChanging: () => false,
+      owner: () => 'owner-1',
+      createAudioGate,
+      emit: () => {},
+      uplinkFlushDelayMs: 60_000,
+      pingIntervalMs: 60_000,
+    });
+    clients.push(client);
+    await client.start(1, { remote: true, deviceId: 'mac-studio', callId: 'call-1', sessionId: 'sess-1' });
+    fake.invoke.mockClear();
+    let releaseFirst: (() => void) | null = null;
+    fake.invoke.mockImplementationOnce(() => new Promise((resolve) => {
+      releaseFirst = () => resolve({ ok: true, result: { ok: true } });
+    }));
+    fake.invoke.mockResolvedValue({ ok: true, result: { ok: true } });
+
+    client.audio(1, 'call-1', makePcm(1_280), 1);
+    await vi.waitFor(() => expect(releaseFirst).not.toBeNull());
+    releaseFirst!();
+    await client.finishUtterance(1, 'call-1');
+
+    const sent = fake.invoke.mock.calls
+      .map((c) => c[2][0] as { op: string; pcmBase64?: string })
+      .filter((req) => req.op === 'audio')
+      .flatMap((req) => [...Buffer.from(req.pcmBase64!, 'base64')]);
+    expect(sent.length).toBe(chunkBytes * chunkCount);
+    expect(sent[0]).toBe(1);
+    expect(sent.at(-1)).toBe(chunkCount);
+  });
+
   it('demuxes realtime-audio-chunk pushes with exact sampleRate and unblocks readSpeech on interrupt', async () => {
     const fake = createFakeTransport();
     const events: VoiceConversationEvent[] = [];

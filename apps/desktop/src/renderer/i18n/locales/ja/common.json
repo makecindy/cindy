@@ -877,6 +877,8 @@
     }
   },
   "providerGroup": {
+    "pluginSwitchContinue": "{{label}} に切り替えて続ける",
+    "pluginSwitchUnavailable": "このコンピューターは利用できなくなりました。もう一度お試しください。",
     "management": {
       "note": "{{device}} のコンピューターグループを管理しています。変更はそのパソコンに保存されます。オンラインの状態にしておいてください。",
       "unsupported": "グループを作成したパソコンの Cindy は、まだリモート管理に対応していません。先にそのパソコンの Cindy を更新してください。"
@@ -3200,8 +3202,8 @@
       },
       "social": {
         "title": "Cindy とつながる",
-        "discordLabel": "Discord",
-        "discordDescription": "コミュニティに参加",
+        "officialGroupLabel": "Cindy 公式コミュニティ",
+        "officialGroupDescription": "Cindy 内の公式グループに参加",
         "xLabel": "X",
         "xDescription": "最新情報をフォロー",
         "xiaohongshuLabel": "小紅書",
@@ -10972,6 +10974,9 @@
           "CONTRIBUTION_REVISION_STALE": "対象のバージョンが変わりました。更新して確認後に再準備してください。",
           "RELEASE_VERSION_CONFLICT": "このバージョンの実行内容は上書きできません。バージョンを更新してください。",
           "PLUGIN_GHOST_ID_CONFLICT": "このプラグインの識別子は使用済みです。新しいプラグインは識別子を変更し、既存プラグインの更新は公開時のアカウントで行ってください。",
+          "PLUGIN_GHOST_ID_RESERVED": "このプラグイン ID は予約されています。ghost.json で cindy- から始まらない ID に変更し、更新したパッケージを再インストールしてください。",
+          "PUBLISH_GHOST_ID_INVALID": "新しいプラグイン ID は英字で始めてください。ghost.json で ID を変更し、更新したパッケージを再インストールしてください。",
+          "PLUGIN_AUTHOR_UNVERIFIED": "プラグインの作者が確認されていません。提出前に管理者に確認してください。",
           "CONTRIBUTION_OPERATION_NOT_FOUND": "このアカウントでは、この提出を確認できません。",
           "PRECONDITION_FAILED": "現在、このプラグインは審査に提出できません。",
           "PERSONAL_CONTEXT_REQUIRED": "ログインすると、公開マーケットに提出したプラグインを管理できます。",
@@ -11016,7 +11021,7 @@
         "releaseSha": "リリースパッケージの SHA-256",
         "uploadedSha": "アップロードしたパッケージの SHA-256",
         "publishPlugin": "プラグインを公開",
-        "chooseLocal": "自分で開発したローカルプラグインを選び、バージョンを確認して審査に提出してください。",
+        "chooseLocal": "この端末で開発したプラグインを選び、バージョンを確認してコミュニティ審査に提出します。",
         "noLocalPlugins": "インストール済みのプラグインはありません。自分で開発したプラグインをインストールして使用してください。",
         "noPublishablePlugins": "公開できるインストール済みプラグインはありません。自分で開発したプラグインをインストールして使用し、詳細画面でインストール元の識別情報と権限の承認状態を確認してください。",
         "unavailable": {
@@ -11049,7 +11054,7 @@
         "loadMoreVersions": "さらにバージョンを読み込む",
         "notSubmitted": "審査未提出",
         "publishingVersion": "審査に提出するバージョン · {{version}}",
-        "refreshSummary": "公開内容を再読み込み",
+        "refreshSummary": "再確認",
         "versionConsumedHint": "審査への提出が受理されると、そのバージョン番号は再利用できません。取消・差し戻し後も新しい番号が必要です。",
         "cancelReview": "この審査を取り消す",
         "cancelReviewTitle": "{{name}} {{version}} の審査を取り消しますか？",
@@ -12887,7 +12892,11 @@
       "touchCountAria_one": "{{count}} 回編集",
       "touchCountAria_other": "{{count}} 回編集",
       "expandAllAria": "すべてのファイルを展開",
-      "collapseAllAria": "すべてのファイルを折りたたむ"
+      "collapseAllAria": "すべてのファイルを折りたたむ",
+      "sshError": {
+        "SSH_HOST_UNVERIFIED": "このサーバーのフィンガープリントはまだ確認されていません。設定の「リモート接続」から一度接続してフィンガープリントを確認してから、ここに戻って変更を確認してください。",
+        "SSH_PASSPHRASE_REQUIRED": "このサーバーの鍵には passphrase が必要です。設定の「リモート接続」から一度接続して passphrase を入力してから、ここに戻って変更を確認してください。"
+      }
     },
     "subagents": {
       "running": "実行中",
@@ -13978,11 +13987,16 @@
         "runtimeFailureReason": {
           "unclaimed_timeout": "{{name}}は待機期限内に処理を開始できませんでした。今回のリクエストは終了しました。\n仲間のオーナーに、所属するパソコンで Cindy が正常に動作し、ネットワークに接続されているか確認してもらってください。"
         },
+        "modelUnavailableRecovery": {
+          "assistant": "リクエストを送った方は、グループ設定で自分が選んだ実行コンピューターを確認してください。そのコンピューターの「新しいタスク」で利用可能なモデルかスマートルートを選び、新しいトピックで再試行してください。",
+          "buddy": "仲間の設定で接続済みの利用可能なモデルを選び、メッセージを再送してください。",
+          "unknown": "どのメンバーが返信しようとしたのか、そのモデルが利用可能かを確認してから再送してください。"
+        },
         "runtimeFailure": {
           "REMOTE_DEVICE_LIMIT": "{{name}}は返信できません：この仲間のデバイスのリモートセッション数が上限に達しました。\n仲間の所有者に不要なセッションのアーカイブを依頼するか、リモートのパソコンの所有者に「リモートと共有」で上限の変更を依頼してください。",
           "REMOTE_TOTAL_LIMIT": "{{name}}は返信できません：リモートのパソコンのセッション総数が上限に達しました。\nそのパソコンの所有者に不要なセッションの解放、または「リモートと共有」での上限変更を依頼してください。",
           "IMAGE_INPUT_UNSUPPORTED": "{{name}}は返信できませんでした。現在のモデルは画像に対応していません。\n画像対応のモデルに切り替えてください。",
-          "MODEL_UNAVAILABLE": "{{name}}は返信できませんでした。利用可能なモデルがありません。\n仲間の設定で接続済みの利用可能なモデルを選び、メッセージを再送してください。",
+          "MODEL_UNAVAILABLE": "{{name}}は返信できませんでした。利用可能なモデルがありません。",
           "AUTH_REQUIRED": "{{name}}は返信できませんでした。モデルの接続に再認証が必要です。\n設定でモデルのプロバイダーに再接続し、メッセージを再送してください。",
           "RATE_LIMITED": "{{name}}は返信できませんでした。モデルへのリクエストが多すぎます。\nしばらく待ってメッセージを再送するか、別の利用可能なモデルを選んでください。",
           "UPSTREAM_OVERLOADED": "{{name}}は返信できませんでした。モデルサービスが一時的に混雑しています。\nしばらく待ってメッセージを再送するか、別の利用可能なモデルを選んでください。",
