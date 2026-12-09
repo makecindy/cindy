@@ -42,6 +42,7 @@ export function useLogin({ autoLoad = true }: { autoLoad?: boolean } = {}): UseL
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const loadingRef = useRef(false);
   const operationRef = useRef(0);
+  const manualLoginOpRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (!autoLoad || recoveringSession || loginState || loadingRef.current) return;
@@ -66,8 +67,9 @@ export function useLogin({ autoLoad = true }: { autoLoad?: boolean } = {}): UseL
   }, [autoLoad, loadLoginState, loginState, recoveringSession]);
 
   const openManualLogin = useCallback(async () => {
-    if (loadingRef.current) return;
+    if (loadingRef.current && manualLoginOpRef.current === operationRef.current) return;
     const operation = ++operationRef.current;
+    manualLoginOpRef.current = operation;
     loadingRef.current = true;
     setIsLoading(true);
     setErrorCode(null);
@@ -86,6 +88,7 @@ export function useLogin({ autoLoad = true }: { autoLoad?: boolean } = {}): UseL
     } catch {
       if (operation === operationRef.current) setErrorCode('AUTH_REQUEST_FAILED');
     } finally {
+      if (manualLoginOpRef.current === operation) manualLoginOpRef.current = null;
       if (operation === operationRef.current) {
         loadingRef.current = false;
         setIsLoading(false);

@@ -1023,6 +1023,45 @@ describe('saved login recovery after startup network failure', () => {
     expect(h.clear).not.toHaveBeenCalled();
   });
 
+  it('back action supersedes a pending recovery retry without firing a late startup fallback', async () => {
+    const h = setup();
+    let resolveHungRequest!: (value: unknown) => void;
+    h.request.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveHungRequest = resolve;
+        }),
+    );
+    const startup = h.start();
+    await vi.advanceTimersByTimeAsync(20_000);
+    await expect(startup).resolves.toMatchObject({ recoveringSession: true });
+    h.deps.onStartupFallback.mockClear();
+    h.deps.notifyRenderer.mockClear();
+
+    const retry = h.reset();
+    await vi.advanceTimersByTimeAsync(0);
+
+    await expect(h.dispatchLoginAction({ type: 'back' })).resolves.toMatchObject({
+      success: true,
+      state: { step: 'entry' },
+    });
+    expect(h.state()).toMatchObject({ isAuthenticated: false, recoveringSession: false });
+    expect(h.deps.notifyRenderer).toHaveBeenCalledOnce();
+    h.deps.notifyRenderer.mockClear();
+
+    await vi.advanceTimersByTimeAsync(20_000);
+    await expect(retry).resolves.toMatchObject({
+      success: false,
+      code: 'AUTH_FLOW_SUPERSEDED',
+    });
+    expect(h.deps.onStartupFallback).not.toHaveBeenCalled();
+    expect(h.deps.notifyRenderer).not.toHaveBeenCalled();
+
+    resolveHungRequest({ ok: false, status: 0, data: null });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.state()).toMatchObject({ isAuthenticated: false, recoveringSession: false });
+  });
+
   it.each(['REFRESH_TOKEN_EXPIRED', 'DEVICE_MISMATCH'])(
     'stops after terminal response %s',
     async (code) => {

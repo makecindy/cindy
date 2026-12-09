@@ -1225,7 +1225,7 @@ export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel,
             </LoginPrimaryButton>
             <LoginTextLink
               top={ERROR_TEXT.y}
-              disabled={isLoading || localModePending}
+              disabled={localModePending}
               onClick={switchToManualLogin}
               testId="login-recovering-manual"
             >

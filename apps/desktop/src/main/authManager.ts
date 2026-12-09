@@ -5856,6 +5856,7 @@ async function runLoginAction(
         }
         coldStartRetryWait?.();
         await initialize();
+        if (coldStartRecoveryStopped) assertLoginFlowCurrent(actionLoginFlowEpoch);
         if (!accessToken && credentialStoreHealth.unavailable) return getLoginState();
         if (!accessToken && coldStartAuthInFlight) {
           notifyRenderer();
