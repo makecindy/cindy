@@ -275,7 +275,6 @@
     "invoke:local-db:messages:around",
     "invoke:local-db:messages:updateContent",
     "invoke:local-db:messages:view-intent",
-    "invoke:local-db:migration:startup-progress",
     "invoke:local-db:session-import:cancel",
     "invoke:local-db:session-import:relocate",
     "invoke:local-db:session-import:scan",
