@@ -36,7 +36,7 @@ sources:
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "docs/faq.md"
 verified: 2026-12-09
-verifiedRevision: 8367696cf1ec4a5e201ae22d92f4a1fbd35c9362
+verifiedRevision: 70b95e03211fe280f14d06abde757701583a7bd2
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
