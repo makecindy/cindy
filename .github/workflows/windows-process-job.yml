@@ -1,0 +1,123 @@
+name: Executor lifecycle native regressions
+on:
+  pull_request:
+    paths:
+      - 'apps/desktop/native/windows-process-job/**'
+      - 'apps/desktop/src/main/scheduler-host/**'
+      - 'apps/desktop/src/main/utils/process-observation.ts'
+      - 'apps/desktop/src/main/utils/__tests__/processObservation.test.ts'
+      - 'apps/desktop/src/main/maker-host/background-commands.ts'
+      - 'apps/desktop/src/main/maker-host/__tests__/backgroundCommands*'
+      - 'apps/host/src/agent/scheduler*.ts'
+      - 'packages/maker-scheduler/**'
+      - 'packages/lizi-mcps/src/xdt-helper/backgroundCommand.ts'
+      - 'apps/desktop/vitest.config.ts'
+      - 'apps/desktop/src/test/vitest/**'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - '.npmrc'
+      - '.nvmrc'
+      - 'apps/desktop/forge.config.ts'
+      - 'apps/desktop/package.json'
+      - 'apps/host/scripts/build.mjs'
+      - 'apps/host/scripts/windows-process-job-smoke.cjs'
+      - 'apps/host/src/runtime-layout.mjs'
+      - '.github/workflows/windows-process-job.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-interop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            arch: x64
+            target: x86_64-pc-windows-msvc
+          - runner: windows-11-arm
+            arch: arm64
+            target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    env:
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version-file: .nvmrc
+          architecture: ${{ matrix.arch }}
+      - run: rustup toolchain install stable --profile minimal --target ${{ matrix.target }}
+      - run: node apps/desktop/native/windows-process-job/build.mjs ${{ matrix.arch }}
+      - name: Load from ordinary Node Host runtime layout
+        run: node apps/host/scripts/windows-process-job-smoke.cjs
+      - name: Load in Electron Main
+        shell: pwsh
+        run: |
+          $version = node -p "require('./apps/desktop/package.json').devDependencies.electron"
+          npm exec --yes --package="electron@$version" -- electron apps/host/scripts/windows-process-job-smoke.cjs
+      - name: Setup pnpm for runtime regressions
+        if: matrix.arch == 'x64'
+        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86
+        with:
+          run_install: false
+      - name: Select Windows x64 dependencies
+        if: matrix.arch == 'x64'
+        shell: pwsh
+        run: pnpm.cmd config set --location=project --json supportedArchitectures '{\"os\":[\"win32\"],\"cpu\":[\"x64\"],\"libc\":[\"glibc\"]}'
+      - name: Install dependencies
+        if: matrix.arch == 'x64'
+        env:
+          XDT_SKIP_AGENT_BIN_INSTALL: '1'
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+          ELECTRON_OVERRIDE_DIST_PATH: '${{ github.workspace }}/.electron-stub-dist'
+        run: pnpm install --frozen-lockfile
+      - name: Run public lifecycle regressions with the built Job addon
+        if: matrix.arch == 'x64'
+        run: >-
+          pnpm --filter desktop exec vitest run --project standard --maxWorkers=1
+          src/main/utils/__tests__/processObservation.test.ts
+          src/main/scheduler-host/__tests__/schedulerProcessScope
+          src/main/scheduler-host/__tests__/residentScriptRunner
+          src/main/scheduler-host/__tests__/residentSupervisorRealCycle
+          src/main/maker-host/__tests__/backgroundCommands
+
+  posix-runtime:
+    name: Public lifecycle regressions (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      XDT_SKIP_AGENT_BIN_INSTALL: '1'
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      ELECTRON_OVERRIDE_DIST_PATH: '${{ github.workspace }}/.electron-stub-dist'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86
+        with:
+          run_install: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            pnpm-workspace.yaml
+      - name: Select native runner dependencies
+        run: |
+          pnpm config set --location=project --json supportedArchitectures "{\"os\":[\"$(node -p process.platform)\"],\"cpu\":[\"$(node -p process.arch)\"],\"libc\":[\"glibc\"]}"
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Run public lifecycle regressions
+        # Include the scheduler test directory so new POSIX lifecycle fixtures
+        # are picked up without maintaining an exact filename list.
+        run: >-
+          pnpm --filter desktop exec vitest run --project standard --maxWorkers=1
+          src/main/utils/__tests__/processObservation.test.ts
+          src/main/scheduler-host/__tests__/
+          src/main/maker-host/__tests__/backgroundCommands

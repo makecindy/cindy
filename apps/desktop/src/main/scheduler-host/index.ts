@@ -26,6 +26,7 @@ import { screenScheduleRun } from '../cindy-brain/scheduleControlPointGate.js';
 import { withScheduleLock } from './scheduleLock';
 import { endMergedPrFollow } from './prFollowEnd';
 import { runSchedulerStartup } from './scheduler-startup-lifecycle';
+import { SchedulerProcessScope } from './proc-util';
 
 export interface SchedulerHostStartDeps {
   refreshSchedulePr?(url: string, schedule?: Schedule): Promise<number | null>;
@@ -58,6 +59,9 @@ export interface SchedulerHostRuntime<Deps extends SchedulerHostStartDeps> {
   dialogueWorkspaceRoots(): string[];
   onStarted(scheduler: Scheduler, deps: Deps, passive: boolean): void;
   wrapRunner?(runner: ScheduleRunner): ScheduleRunner;
+  ensureResidentExecutor?: ScheduleRunner['ensureResidentExecutor'];
+  releaseResidentExecutor?: ScheduleRunner['releaseResidentExecutor'];
+  refreshResidentSchedule?: ScheduleRunner['refreshResidentSchedule'];
   wrapInterruptedRunner?(runner: ScheduleRunner): ScheduleRunner;
   automationAccount?: Parameters<typeof withPluginAutomationHost>[1];
   captureFireContext?: () => () => void;
@@ -120,6 +124,8 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
   let _loader: ProjectAutomationLoader | null = null;
   let _startupGeneration = 0;
   let _startupPromise: Promise<Scheduler> | null = null;
+  let processScope: SchedulerProcessScope | null = null;
+  const retiredScopes = new Set<SchedulerProcessScope>();
 
   function startScheduler(deps: Deps): Promise<Scheduler> {
     if (_scheduler) return Promise.resolve(_scheduler);
@@ -134,6 +140,8 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
 
   async function startSchedulerInternal(deps: Deps): Promise<Scheduler> {
     const startupGeneration = _startupGeneration;
+    const scope = new SchedulerProcessScope();
+    processScope = scope;
 
     const storage = runtime.createStorage(deps.getDb);
     _storage = storage;
@@ -162,7 +170,7 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
     };
     const baseRunner: ScheduleRunner = {
       fire: (schedule, ctx) =>
-        withScheduleLock(schedule.id, ctx.signal, async () => {
+        scope.run(() => withScheduleLock(schedule.id, ctx.signal, async () => {
           ctx.assertFireContext?.();
           runtime.assertScheduleAvailable?.(schedule);
           const trigger = schedule.prTrigger;
@@ -216,9 +224,15 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
           return schedule.executionMode === 'script'
             ? scriptRunner.fire(schedule, ctx)
             : promptRunner.fire(schedule, ctx);
-        }),
+        })),
     };
-    const primaryGuard = withPluginAutomationHost(baseRunner, runtime.automationAccount);
+    const hookedBase: ScheduleRunner = {
+      ...baseRunner,
+      ...(runtime.ensureResidentExecutor ? { ensureResidentExecutor: runtime.ensureResidentExecutor } : {}),
+      ...(runtime.releaseResidentExecutor ? { releaseResidentExecutor: runtime.releaseResidentExecutor } : {}),
+      ...(runtime.refreshResidentSchedule ? { refreshResidentSchedule: runtime.refreshResidentSchedule } : {}),
+    };
+    const primaryGuard = withPluginAutomationHost(hookedBase, runtime.automationAccount);
     const runner = runtime.wrapRunner ? runtime.wrapRunner(primaryGuard) : primaryGuard;
 
     const passive = runtime.isPassive();
@@ -355,8 +369,9 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
   ) {
     const runner = _promptRunner;
     if (!_scheduler || !runner) return null;
+    const scope = processScope!;
     const continuation = withPluginAutomationHost({
-      fire: (schedule, ctx) => runner.fireManualContinuation(schedule, ctx, enqueuePrompt),
+      fire: (schedule, ctx) => scope.run(() => runner.fireManualContinuation(schedule, ctx, enqueuePrompt)),
     }, runtime.automationAccount);
     return _scheduler.resumeInterruptedRun(sessionId, runtime.wrapInterruptedRunner?.(continuation) ?? continuation);
   }
@@ -391,8 +406,15 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
   }
 
   async function resetScheduler(options?: { interrupted?: boolean }): Promise<void> {
-    await runtime.beforeReset();
     _startupGeneration++;
+    const stoppingScheduler = _scheduler;
+    const stopping = stoppingScheduler?.stop(options);
+    if (processScope) retiredScopes.add(processScope);
+    const draining = Promise.all([...retiredScopes].map(async scope => {
+      await scope.shutdown();
+      if (!scope.hasChildren) retiredScopes.delete(scope);
+    }));
+    await runtime.beforeReset();
     const pendingStartup = _startupPromise;
     if (pendingStartup) {
       try {
@@ -401,9 +423,12 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
       }
     }
     setSilencedRunProbe(null);
-    if (_scheduler) {
+    await stopping;
+    if (_scheduler && _scheduler !== stoppingScheduler) {
       await _scheduler.stop(options);
     }
+    await draining;
+    processScope = null;
     _scheduler = null;
     _promptRunner = null;
     _storage = null;

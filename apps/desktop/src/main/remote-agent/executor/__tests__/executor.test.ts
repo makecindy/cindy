@@ -666,9 +666,39 @@ describe.runIf(posix)('Claude Code style Bash', () => {
     const denied = await executor.callTool('Bash', { command });
     expect(denied.isError).toBe(true);
     expect(fs.existsSync(outside)).toBe(true);
+    const deniedBackground = await executor.callTool('Bash', { command, run_in_background: true });
+    expect(deniedBackground.isError).toBe(true);
+    expect(text(deniedBackground)).not.toContain('ID: bash_');
+    expect(fs.existsSync(outside)).toBe(true);
     gate.recordApproval({ kind: 'exec', command, cwd: project });
     expect((await executor.callTool('Bash', { command })).isError).toBeUndefined();
     expect(fs.existsSync(outside)).toBe(false);
+  });
+});
+
+describe('background Bash lifecycle', () => {
+  it('observes a real background exit and retains output through the authorized Bash route', async () => {
+    const onBackgroundJobExit = vi.fn();
+    const { executor } = makeExecutor('normal', { onBackgroundJobExit });
+    try {
+      const started = await executor.callTool('Bash', {
+        command: `node -e "console.log('background-result'); process.exit(7)"`, run_in_background: true,
+      });
+      expect(started.isError).toBeFalsy();
+      const id = /ID: (bash_[0-9a-f]+)/.exec(text(started))?.[1];
+      expect(id).toBeTruthy();
+      await vi.waitFor(() => {
+        expect(onBackgroundJobExit).toHaveBeenCalledExactlyOnceWith({ id, exitCode: 7, errored: false }, 0);
+      }, { timeout: 10_000 });
+      const result = text(await executor.callTool('BashOutput', { bash_id: id }));
+      expect(result).toContain('<status>completed</status>');
+      expect(result).toContain('<exit_code>7</exit_code>');
+      expect(result).toContain('background-result');
+      expect(text(await executor.callTool('BashOutput', { bash_id: id }))).toContain('(No new output)');
+      expect(onBackgroundJobExit).toHaveBeenCalledTimes(1);
+    } finally {
+      await executor.close();
+    }
   });
 });
 

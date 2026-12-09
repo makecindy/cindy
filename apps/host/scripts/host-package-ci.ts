@@ -42,6 +42,12 @@ async function checkRelease(dir: string, region: Region) {
   assert.equal(release.arch, process.arch);
   assert.equal(release.environment, undefined);
   assert.ok(release.version);
+  const jobAddon = path.join(dir, 'resources', 'windows-process-job', 'cindy-windows-process-job.node');
+  if (platform === 'win32') {
+    run(process.execPath, ['-e', 'require("node:assert/strict").equal(typeof require(process.argv[1]).ProcessJob, "function")', jobAddon], dir);
+  } else {
+    await assert.rejects(lstat(jobAddon), { code: 'ENOENT' });
+  }
   return release;
 }
 

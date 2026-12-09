@@ -1,4 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import { ownChildProcess, type ProcessOwner, type ProcessOwnerOptions } from '../utils/process-observation';
+export type { ProcessCompletion } from '../utils/process-observation';
 
 export function capAppend(current: string, chunk: string, cap: number): string {
   if (current.length >= cap) return current;
@@ -103,33 +105,79 @@ export function killProcessTree(
   onSettled?.(false);
 }
 
-export type ProcessCompletion =
-  | { kind: 'close'; code: number | null; signal: NodeJS.Signals | null }
-  | { kind: 'error'; code: null; spawnError: string }
-  | { kind: 'kill-timeout'; code: null };
+import { AsyncLocalStorage } from 'node:async_hooks';
+
+const processScope = new AsyncLocalStorage<SchedulerProcessScope>();
+
+export class SchedulerProcessScope {
+  private closed = false;
+  private readonly children = new Set<ProcessOwner & { killTree?: () => void }>();
+
+  get hasChildren(): boolean { return this.children.size > 0; }
+
+  run<T>(fn: () => T): T { return processScope.run(this, fn); }
+
+  assertOpen(): void {
+    if (this.closed) throw new Error('Scheduler process scope is closed');
+  }
+
+  track(process: ProcessOwner & { killTree?: () => void }): void {
+    if (this.children.has(process)) return;
+    this.children.add(process);
+    void process.ownershipReleased.then(() => this.children.delete(process));
+    if (this.closed) this.stop(process, 2_000);
+  }
+
+  private stop(child: ProcessOwner & { killTree?: () => void }, budgetMs: number): void {
+    if (child.killTree) child.killTree();
+    else {
+      child.boundCompletion(budgetMs, () => {});
+      void child.terminate(budgetMs);
+    }
+  }
+
+  async shutdown(budgetMs = 2_000): Promise<void> {
+    this.closed = true;
+    const children = [...this.children];
+    for (const child of children) this.stop(child, budgetMs);
+    await Promise.all(children.map(child => child.waitForRelease(budgetMs)));
+  }
+}
+
+export function assertSchedulerProcessScopeOpen(): void { processScope.getStore()?.assertOpen(); }
+
+function createProcessOwner(
+  child: ChildProcess,
+  options: Omit<ProcessOwnerOptions, 'terminate'> & KillProcessTreeOptions = {},
+): ProcessOwner {
+  return ownChildProcess(child, {
+    ...options,
+    terminate: settled => {
+      killProcessTree(child.pid, child, delivered => {
+        // On POSIX the boundary reports signal delivery, not group disappearance.
+        settled(process.platform === 'win32' && delivered);
+      }, options);
+      // The existing identity-bound Windows boundary deliberately does not
+      // invoke its callback: direct child termination cannot confirm the tree.
+      if (process.platform === 'win32' && options.requireWindowsIdentityBoundTermination) settled(false);
+    },
+  });
+}
+
+export function ownProcess(
+  child: ChildProcess,
+  options: Omit<ProcessOwnerOptions, 'terminate'> & KillProcessTreeOptions = {},
+): ProcessOwner {
+  const owner = createProcessOwner(child, options);
+  processScope.getStore()?.track(owner);
+  return owner;
+}
 
 export function observeProcess(child: ChildProcess, killWaitMs: number) {
-  let settled = false;
-  let killTimer: NodeJS.Timeout | undefined;
-  let resolveCompletion!: (result: ProcessCompletion) => void;
-  const completion = new Promise<ProcessCompletion>(resolve => { resolveCompletion = resolve; });
-  const settle = (result: ProcessCompletion): void => {
-    if (settled) return;
-    settled = true;
-    clearTimeout(killTimer);
-    resolveCompletion(result);
-  };
-  const onError = (error: Error) => settle({ kind: 'error', code: null, spawnError: error.message });
-  child.on('error', onError);
-  child.once('close', (code, signal) => {
-    child.removeListener('error', onError);
-    settle({ kind: 'close', code, signal });
+  const owner = createProcessOwner(child);
+  const lifecycle = Object.assign(owner, {
+    killTree: () => owner.boundCompletion(killWaitMs, () => { void owner.terminate(killWaitMs); }),
   });
-  const killTree = (): void => {
-    if (settled || killTimer) return;
-    killTimer = setTimeout(() => settle({ kind: 'kill-timeout', code: null }), killWaitMs);
-    killTimer.unref?.();
-    killProcessTree(child.pid, child);
-  };
-  return { completion, killTree };
+  processScope.getStore()?.track(lifecycle);
+  return lifecycle;
 }

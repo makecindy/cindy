@@ -170,6 +170,35 @@ describe('ScriptScheduleRunner', () => {
   });
 
   it.each([
+    ['moving', { deferred: true, deferReason: 'task-moving' }],
+    ['moved', { skipped: true, resultText: expect.stringMatching(/^TASK_MOVED: /) }],
+  ] as const)('hands no resident event to the executor for a bound task that turns %s during the hook', async (state, outcome) => {
+    const move = { state, deviceId: 'other', sessionId: 'moved-copy' };
+    let movedNow = false;
+    readTaskMoveStateSafely.mockImplementation((id) => (id === 'owner' && movedNow ? move : null));
+    executePreRunHookMock.mockImplementation(async () => {
+      movedNow = true;
+      return { decision: 'allow', exitCode: 0, durationMs: 1, stdout: '', stderr: '', timedOut: false };
+    });
+    const deliver = vi.fn(async () => ({ sessionId: '', resultText: 'delivered' }));
+    const db = { select: () => ({ from: () => ({ where: () => ({ limit: async () => [{ status: 'active' }] }) }) }) };
+    const runner = new ScriptScheduleRunner({ broker: { call: vi.fn() }, logger: {},
+      getDb: () => db as never, scheduler: { pause: vi.fn() } as never,
+      residentSupervisor: { deliver } });
+    try {
+      await expect(runner.fire({ ...schedule(), lifecycle: 'resident' as const, targetSessionId: 'owner',
+        preRunHook: { command: 'check' } }, {
+        runId: 'run-owner', firedAt: 1, signal: new AbortController().signal,
+      })).resolves.toMatchObject(outcome);
+    } finally {
+      readTaskMoveStateSafely.mockReturnValue(null);
+    }
+    expect(executePreRunHookMock).toHaveBeenCalledTimes(1);
+    expect(deliver).not.toHaveBeenCalled();
+    expect(spawnMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
     { source: 'bot' },
     { orcaRole: 'worker' },
     { orcaRemoteLead: '{"leadSessionId":"lead"}' },
@@ -760,6 +789,33 @@ describe('ScriptScheduleRunner', () => {
 
     resolveCall({ ok: true });
     await assertion;
+  });
+
+  it.each([0, 1])('bounds output drain without a script timeout after physical exit code %i', async (code) => {
+    vi.useFakeTimers();
+    try {
+      const child = childProcess();
+      spawnMock.mockReturnValue(child);
+      const runner = new ScriptScheduleRunner({ broker: { call: vi.fn() }, logger: {} });
+      const result = runner.fire(schedule(), {
+        runId: 'run-drain', firedAt: 1, signal: new AbortController().signal,
+      });
+      const assertion = code === 0
+        ? expect(result).resolves.toEqual({ sessionId: '', resultText: 'done' })
+        : expect(result).rejects.toThrow('script exited with code 1: final diagnostic');
+      child.emit('exit', code, null);
+      await vi.advanceTimersByTimeAsync(500);
+      child.stdout.write(`${JSON.stringify({ protocol: 'xdt-maker-script/1', type: 'complete', resultText: 'done' })}\n`);
+      child.stderr.write('final diagnostic');
+      expect(child.stdout.destroyed).toBe(false);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await assertion;
+      expect(child.stdout.destroyed).toBe(true);
+      expect(child.stderr.destroyed).toBe(true);
+      expect(child.kill).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('caps the post-exit in-flight-call wait at a host deadline even without a configured timeoutMs (Greptile 五轮发现)', async () => {

@@ -2,7 +2,7 @@ import { execFile, spawn } from 'node:child_process';
 import { constants } from 'node:fs';
 import { access, readdir, stat } from 'node:fs/promises';
 import { MAX_NEXT_CHECK_AHEAD_MS, type PreRunHookRunResult, type ScheduleWebhookEvent } from '@cindy/maker-scheduler';
-import { capAppend as capAppendBase, observeProcess } from './proc-util';
+import { capAppend as capAppendBase, ownProcess, assertSchedulerProcessScopeOpen } from './proc-util';
 import { PRE_RUN_HOOK_SKIP_EXIT_CODE } from './pre-run-hook-protocol.js';
 import { readPrCheckDiagnosis } from '@cindy/maker-shared/schedule-model';
 import { deviceName } from '../device-link/deviceName.js';
@@ -450,6 +450,7 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
       if (settled || aborted || timedOut) return;
       let child: ReturnType<typeof spawn>;
       try {
+        assertSchedulerProcessScopeOpen();
         if (legacy && !resolvedEnv.executable) throw new Error('xdt-node requires a Node executable on PATH');
         const nodeScriptEnv = webhookHealthy
           ? { ...(input.env ?? {}), CINDY_PR_WEBHOOK_HEALTHY: '1' }
@@ -477,15 +478,20 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
         if (stderr.length + text.length > OUTPUT_CAP) stderrTruncated = true;
         stderr = capAppendBase(stderr, text, OUTPUT_CAP);
       });
-      const lifecycle = observeProcess(child, 1_000);
-      killTree = lifecycle.killTree;
-      if (nodeScript && process.versions.electron && timer) {
-        child.once('exit', () => clearTimeout(timer));
-      }
-      void lifecycle.completion.then(result => settle({
-        exitCode: result.code,
-        ...(result.kind === 'error' ? { spawnError: result.spawnError } : {}),
-      }));
+      const owner = ownProcess(child);
+      killTree = () => owner.boundCompletion(1_000, () => { void owner.terminate(1_000); });
+      void owner.physicalCompletion.then(async result => {
+        if (settled || result.kind !== 'exit') return;
+        if (nodeScript && process.versions.electron && timer) clearTimeout(timer);
+        if (!await owner.drain(1_000)) settle({ exitCode: null });
+      });
+      void owner.completion.then(result => {
+        if (result.kind === 'kill-timeout') owner.cleanupStreams();
+        settle({
+          exitCode: result.code,
+          ...(result.kind === 'error' ? { spawnError: result.spawnError } : {}),
+        });
+      });
 
       try {
         child.stdin?.on('error', () => undefined);

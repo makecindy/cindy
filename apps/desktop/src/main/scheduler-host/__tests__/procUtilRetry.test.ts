@@ -8,7 +8,7 @@ vi.mock('node:child_process', () => ({
   spawn: (...args: unknown[]) => spawnMock(...args),
 }));
 
-import { killProcessTree, observeProcess } from '../proc-util';
+import { killProcessTree, observeProcess, ownProcess } from '../proc-util';
 
 type FakeChild = EventEmitter & {
   kill: ReturnType<typeof vi.fn>;
@@ -36,6 +36,22 @@ describe('killProcessTree win32 PID identity safety', () => {
   afterEach(() => {
     vi.useRealTimers();
     Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
+  });
+
+  it('reports identity-bound termination as unconfirmed and permits retry', async () => {
+    const child = Object.assign(fakeProcess(), { pid: 123 });
+    const owner = ownProcess(child as unknown as ChildProcess, {
+      requireWindowsIdentityBoundTermination: true,
+      requireTreeConfirmation: true,
+    });
+    expect(await owner.terminate(100)).toBe(false);
+    expect(await owner.terminate(100)).toBe(false);
+    expect(child.kill).toHaveBeenCalledTimes(2);
+    expect(spawnMock).not.toHaveBeenCalled();
+    expect(owner.treeConfirmed).toBe(false);
+    child.emit('exit', 0, null);
+    child.emit('close', 0, null);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('bounds observation even when taskkill never reports completion', async () => {

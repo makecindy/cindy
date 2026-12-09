@@ -7,6 +7,7 @@ import path from 'node:path';
 import type { BackgroundTaskSnapshot } from '@cindy/maker-core';
 import { classifyBackgroundCommand } from '@cindy/maker-core/background-command-kind';
 import type { BackgroundJobExitEvent } from '../controller/backgroundJobWakeup';
+import { observeChildProcess } from '../../utils/process-observation';
 
 export const CC_BASH_DEFAULT_TIMEOUT_MS = 120_000;
 export const CC_BASH_MAX_TIMEOUT_MS = 600_000;
@@ -522,15 +523,17 @@ export class ShellSession {
       }
       emitExit(exitCode, errored);
     };
-    child.once('exit', (code) => {
-      job.exited = true;
-      void file.cleanup();
-      finalize(code, false);
-    });
-    child.once('error', () => {
-      job.exited = true;
-      void file.cleanup();
-      finalize(null, true);
+    observeChildProcess(child, {
+      onExit: ({ code }) => {
+        job.exited = true;
+        void file.cleanup();
+        finalize(code, false);
+      },
+      onError: (_error, spawnFailed) => {
+        if (spawnFailed) job.exited = true;
+        void file.cleanup();
+        finalize(null, true);
+      },
     });
     if (workTimeoutMs !== undefined) {
       job.timeoutTimer = setTimeout(() => {
@@ -629,6 +632,10 @@ export class ShellSession {
       if (!job.completedObserved) {
         job.completedObserved = true;
         this.opts.onBackgroundJobObserved?.(id);
+      }
+      if (!job.exited) {
+        terminate(job.child);
+        return { text: `Termination requested for background command ${id} (${job.command})`, isError: false };
       }
       return { text: `Background command ${id} has already finished.`, isError: false };
     }

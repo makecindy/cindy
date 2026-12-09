@@ -471,6 +471,7 @@ test('maker-schedule: real scheduler and SQLite serve CRUD, runs and unread chan
   assert.equal(created.name, 'Nightly report');
   assert.equal(created.status, 'active');
   assert.equal(created.notify.desktop, true);
+  assert.equal(created.lifecycle, 'oneshot');
 
   const list = await h.invoke('maker:schedule:list', { status: 'active' });
   assert.equal(list.length, 1);
@@ -542,6 +543,28 @@ test('maker-schedule: real scheduler and SQLite serve CRUD, runs and unread chan
     assert.equal(typeof event.ownerStamp.ownerGeneration, 'number');
   }
   assert.ok(events.some(event => event.event?.type === 'read'));
+  h.assertNoResultMismatch();
+});
+
+test('maker-schedule: optional resident lifecycle fields round-trip through existing HTTP channels', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await createBatch5aHarness(t);
+  const config = { heartbeatIntervalMs: 2_000 };
+  const created = await h.invoke('maker:schedule:create:v2', {
+    ...CREATE_INPUT, prompt: '', executionMode: 'script', workingDir: h.profileDir,
+    lifecycle: 'resident', residentConfig: config,
+    scriptConfig: { command: 'fixture', capabilities: [] },
+  });
+  assert.equal(created.lifecycle, 'resident');
+  assert.deepEqual(created.residentConfig, config);
+  const fetched = await h.invoke('maker:schedule:get', created.id);
+  assert.equal(fetched.lifecycle, 'resident');
+  assert.deepEqual(fetched.residentConfig, config);
+  const renamed = await h.invoke('maker:schedule:update', created.id, { name: 'Renamed resident' });
+  assert.equal(renamed.lifecycle, 'resident');
+  assert.deepEqual(renamed.residentConfig, config);
+  const changed = await h.invoke('maker:schedule:update:v2', created.id, { lifecycle: 'oneshot', residentConfig: null });
+  assert.equal(changed.lifecycle, 'oneshot');
+  assert.equal(changed.residentConfig ?? null, null);
   h.assertNoResultMismatch();
 });
 

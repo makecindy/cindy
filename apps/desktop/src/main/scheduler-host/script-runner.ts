@@ -21,19 +21,25 @@ import { readTaskMoveStateSafely, taskMoveInputMessage } from '../task-migration
 import { buildSkipResultText, executePreRunHook, formatPreRunHookFailure } from './pre-run-hook';
 import { remapMissingPluginSkillProjection, type PluginSkillProjectionRemapTarget } from './hookCommandCore';
 import { withPreRunHookDiagnosis, type DiagnosePreRunHookFailure } from './pre-run-hook-diagnosis';
-import { capAppend, observeProcess } from './proc-util';
+import { capAppend, ownProcess, assertSchedulerProcessScopeOpen, type ProcessCompletion } from './proc-util';
+import {
+  SCRIPT_FRAME_CAP,
+  SCRIPT_MAX_INFLIGHT_CALLS,
+  SCRIPT_PROTOCOL_LEGACY,
+  SCRIPT_RESULT_CAP,
+  parseScriptFrame,
+  serializeScriptFrame,
+  type CallFrame,
+  type CompleteFrame,
+  type ScriptFrame,
+  type ScriptProtocolName,
+} from './script-protocol';
 import { skippedInvalidatedProjectFire } from './fireAdmissionCore';
 import type { SchedulerDrizzleDb } from './storage.desktop';
 import type { isManagedScheduledTarget, restoreScheduledTarget } from './restore-target.desktop';
-
-const PROTOCOL = 'cindy-script/1' as const;
-const LEGACY_PROTOCOL = 'xdt-maker-script/1' as const;
-type ScriptProtocol = typeof PROTOCOL | typeof LEGACY_PROTOCOL;
+import type { ResidentSupervisor } from './resident-supervisor';
 
 const OUTPUT_CAP = 64 * 1024;
-const FRAME_CAP = 256 * 1024;
-const RESULT_CAP = 8 * 1024;
-const MAX_INFLIGHT_CALLS = 16;
 const POST_EXIT_CALL_SETTLE_TIMEOUT_MS = 30_000;
 
 const SCRIPT_ENV_ALLOWLIST = new Set([
@@ -84,7 +90,7 @@ export interface ScriptCapabilityBroker {
   call(
     request: ScriptCapabilityCall,
     granted: ReadonlySet<ScriptCapability>,
-    context: { schedule: Schedule; runId?: string },
+    context: { schedule: Schedule; runId?: string; generation?: number },
   ): Promise<unknown>;
   finalizeActiveCalls?(runId: string): void;
 }
@@ -98,25 +104,9 @@ export interface ScriptScheduleRunnerDeps {
   diagnosePreRunHookFailure?: DiagnosePreRunHookFailure;
   resolvePluginSkillProjection?: () => PluginSkillProjectionRemapTarget | undefined;
   hookEnv?: () => NodeJS.ProcessEnv;
+  residentSupervisor?: Pick<ResidentSupervisor, 'deliver'>;
   isPrWebhookHealthy?: (schedule: Schedule) => boolean;
 }
-
-interface CompleteFrame {
-  protocol: ScriptProtocol;
-  type: 'complete';
-  resultText?: string;
-  primarySessionId?: string | null;
-}
-
-interface CallFrame {
-  protocol: ScriptProtocol;
-  type: 'call';
-  id: string;
-  method: string;
-  params?: Record<string, unknown>;
-}
-
-type ScriptFrame = CompleteFrame | CallFrame;
 
 function safeError(error: unknown): { code: string; message: string } {
   const value = error as { errorCode?: unknown; code?: unknown; message?: unknown };
@@ -318,10 +308,16 @@ export class ScriptScheduleRunner {
     }
     const movedBeforeSpawn = taskMoveOutcome(schedule);
     if (movedBeforeSpawn) return movedBeforeSpawn;
+    if (schedule.lifecycle === 'resident') {
+      const supervisor = this.deps.residentSupervisor;
+      if (!supervisor) throw new Error('resident executor supervisor is not wired');
+      return supervisor.deliver(schedule, ctx);
+    }
     const granted = new Set(config.capabilities);
     const startedAt = Date.now();
     let child: ChildProcess;
     try {
+      assertSchedulerProcessScopeOpen();
       child = spawn(config.command, {
         shell: true,
         cwd: schedule.workingDir,
@@ -344,7 +340,8 @@ export class ScriptScheduleRunner {
     };
     const stdoutDecoder = new StringDecoder('utf8');
     const stderrDecoder = new StringDecoder('utf8');
-    const { completion: exitPromise, killTree } = observeProcess(child, 1_500);
+    const owner = ownProcess(child);
+    const killTree = (): void => owner.boundCompletion(1_500, () => { void owner.terminate(1_500); });
     let completed: CompleteFrame | null = null;
     let completeReceived = false;
     let pendingComplete: CompleteFrame | null = null;
@@ -355,11 +352,11 @@ export class ScriptScheduleRunner {
     const seenIds = new Set<string>();
     const inflightCalls = new Set<Promise<void>>();
     let cutoffReject: ((error: Error) => void) | null = null;
-    let peerProtocol: ScriptProtocol | null = null;
+    let peerProtocol: ScriptProtocolName | null = null;
 
     const writeFrame = (frame: Record<string, unknown>): void => {
       if (!child.stdin?.writable) return;
-      child.stdin.write(`${JSON.stringify({ protocol: peerProtocol ?? LEGACY_PROTOCOL, ...frame })}\n`);
+      child.stdin.write(serializeScriptFrame(frame, peerProtocol ?? SCRIPT_PROTOCOL_LEGACY));
     };
 
     const finalizeCompletion = (frame: CompleteFrame): void => {
@@ -379,7 +376,7 @@ export class ScriptScheduleRunner {
         return;
       }
       seenIds.add(frame.id);
-      if (inflight >= MAX_INFLIGHT_CALLS) {
+      if (inflight >= SCRIPT_MAX_INFLIGHT_CALLS) {
         writeFrame({
           type: 'call_result',
           id: frame.id,
@@ -430,53 +427,14 @@ export class ScriptScheduleRunner {
 
     const handleLine = (line: string): void => {
       if (!line.trim()) return;
-      if (line.length > FRAME_CAP) {
-        protocolError = new Error('script protocol frame too large');
+      const parsedFrame = parseScriptFrame(line, peerProtocol);
+      if (!parsedFrame.ok) {
+        protocolError = parsedFrame.error;
         killTree();
         return;
       }
-      let frame: ScriptFrame;
-      try {
-        const parsed = JSON.parse(line) as unknown;
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-          protocolError = new Error(
-            'script stdout must contain JSONL protocol frames only; each line must be a complete cindy-script/1 JSON object, and logs belong on stderr',
-          );
-          killTree();
-          return;
-        }
-        const record = parsed as Record<string, unknown>;
-        if (record.protocol !== PROTOCOL && record.protocol !== LEGACY_PROTOCOL) {
-          protocolError = new Error(
-            `script stdout frame has an unsupported protocol; expected "${PROTOCOL}" or "${LEGACY_PROTOCOL}"`,
-          );
-          killTree();
-          return;
-        }
-        if (peerProtocol !== null && record.protocol !== peerProtocol) {
-          protocolError = new Error('script changed protocol versions within one run');
-          killTree();
-          return;
-        }
-        peerProtocol = record.protocol;
-        if (record.type === 'call') {
-          frame = record as unknown as CallFrame;
-        } else if (record.type === 'complete') {
-          frame = record as unknown as CompleteFrame;
-        } else {
-          protocolError = new Error(
-            'script stdout frame has an invalid or missing type; expected "call" or "complete"',
-          );
-          killTree();
-          return;
-        }
-      } catch {
-        protocolError = new Error(
-          'script stdout must contain JSONL protocol frames only; each line must be valid JSON for a cindy-script/1 frame, and logs belong on stderr',
-        );
-        killTree();
-        return;
-      }
+      peerProtocol = parsedFrame.protocol;
+      const frame: ScriptFrame = parsedFrame.frame;
       if (frame.type === 'call') {
         const callPromise = handleCall(frame);
         inflightCalls.add(callPromise);
@@ -508,7 +466,7 @@ export class ScriptScheduleRunner {
         stdoutBuffer = stdoutBuffer.slice(newline + 1);
         handleLine(line);
       }
-      if (stdoutBuffer.length > FRAME_CAP) {
+      if (stdoutBuffer.length > SCRIPT_FRAME_CAP) {
         protocolError = new Error('script protocol frame too large');
         killTree();
       }
@@ -552,7 +510,18 @@ export class ScriptScheduleRunner {
         : undefined;
     timer?.unref?.();
 
-    const exit = await exitPromise;
+    const exit = await Promise.race([
+      owner.completion,
+      owner.physicalCompletion.then(async (physical): Promise<ProcessCompletion> => {
+        if (physical.kind === 'spawn-failure') {
+          return { kind: 'error', code: null, spawnError: physical.error.message };
+        }
+        // Physical exit can precede stdio close indefinitely. Keep collecting
+        // output for a bounded period, then use the observed exit status.
+        return await owner.drain(1_500) ?? { kind: 'close', code: physical.code, signal: physical.signal };
+      }),
+    ]);
+    if (exit.kind === 'kill-timeout') owner.cleanupStreams();
     child.stdout?.removeListener('data', onStdout);
     child.stderr?.removeListener('data', onStderr);
     stdoutBuffer += stdoutDecoder.end();
@@ -678,7 +647,7 @@ export class ScriptScheduleRunner {
     });
     const result: FireResult = {
       sessionId: primarySessionId,
-      resultText: finished.resultText?.slice(0, RESULT_CAP),
+      resultText: finished.resultText?.slice(0, SCRIPT_RESULT_CAP),
     };
     if (this.deps.notifier) {
       const finalRun: ScheduleRun = {
@@ -715,9 +684,6 @@ export class ScriptScheduleRunner {
       errorMsg: errMsg,
       ...(preRunHookResult ? { preRunHookResult } : {}),
     };
-    try {
-      await this.deps.notifier.notify(schedule, fauxRun);
-    } catch {
-    }
+    await this.deps.notifier.notify(schedule, fauxRun).catch(() => undefined);
   }
 }

@@ -1,0 +1,87 @@
+// Run after cargo build --release; no Electron or application services required.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { setTimeout: delay } = require('node:timers/promises');
+const net = require('node:net');
+const { once } = require('node:events');
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-job-'));
+const addon = path.join(__dirname, 'target/release/job-smoke.node');
+fs.copyFileSync(path.join(__dirname, 'target/release/cindy_windows_process_job.dll'), addon);
+const { ProcessJob } = require(addon);
+const jobs = [];
+const output = path.join(dir, 'output.txt');
+fs.writeFileSync(output, '');
+function launch(code, extra = {}) {
+  // Base64 keeps the command line free of nested quotes and backslashes.
+  const encoded = Buffer.from(code).toString('base64');
+  const job = new ProcessJob({
+    application: process.execPath,
+    commandLine: `"${process.execPath}" -e "eval(Buffer.from('${encoded}','base64').toString())"`,
+    env: [`SystemRoot=${process.env.SystemRoot}`],
+    ...extra,
+  });
+  jobs.push(job);
+  return job;
+}
+async function until(predicate) {
+  const deadline = Date.now() + 10000;
+  while (!predicate()) {
+    assert.ok(Date.now() < deadline, 'timed out');
+    await delay(25);
+  }
+}
+(async () => {
+  try {
+    const other = launch('setTimeout(()=>{}, 30000)');
+    const job = launch(`require('node:child_process').spawn(process.execPath,['-e','setTimeout(()=>{},30000)'],{stdio:'ignore',detached:true}).unref(); console.log(process.env.CINDY_JOB_TEST,process.cwd()); process.exitCode=259;`, {cwd: dir, env: [`SystemRoot=${process.env.SystemRoot}`, 'CINDY_JOB_TEST=okay'], stdoutPath: output});
+    await until(() => job.exitCode() != null);
+    assert.equal(job.exitCode(), 259);
+    await until(() => job.activeProcesses() === 1);
+    assert.equal(job.release(), false);
+    assert.equal(fs.readFileSync(output, 'utf8').trim(), `okay ${dir}`);
+    const otherCount = other.activeProcesses();
+    assert.ok(otherCount > 0);
+    assert.throws(() => new ProcessJob({application: path.join(dir, 'absent.exe'), commandLine: 'absent.exe', stdoutPath: output}));
+    assert.throws(() => launch('process.exit(1)', {stdoutPath: path.join(dir, 'absent.txt')}));
+    assert.equal(other.activeProcesses(), otherCount);
+    assert.equal(other.exitCode(), null);
+    job.terminate(42);
+    await until(() => job.activeProcesses() === 0);
+    assert.equal(job.release(), true);
+    assert.equal(other.activeProcesses(), otherCount);
+    assert.equal(other.exitCode(), null);
+    other.terminate(43);
+    await until(() => other.activeProcesses() === 0);
+    await until(() => other.exitCode() != null);
+    assert.equal(other.exitCode(), 43);
+    assert.equal(other.release(), true);
+    const pipeName = `\\\\.\\pipe\\cindy-job-smoke-${process.pid}`;
+    let received = '';
+    const server = net.createServer(socket => {
+      socket.setEncoding('utf8');
+      socket.on('data', chunk => { received += chunk; });
+    });
+    server.listen(pipeName);
+    await once(server, 'listening');
+    try {
+      const streamed = launch("console.log('pipe okay')", {stdoutPath: pipeName});
+      await until(() => streamed.exitCode() != null && streamed.activeProcesses() === 0 && received.includes('pipe okay'));
+      assert.equal(streamed.exitCode(), 0);
+      assert.equal(streamed.release(), true);
+    } finally {
+      server.close();
+    }
+    console.log('windows process job smoke passed');
+  } finally {
+    for (const job of jobs) {
+      if (!job.release()) {
+        job.terminate(1);
+        await until(() => job.activeProcesses() === 0);
+        job.release();
+      }
+    }
+    await fs.promises.rm(dir, {recursive: true, force: true, maxRetries: 10, retryDelay: 100});
+  }
+})().catch(error => { console.error(error); process.exitCode = 1; });

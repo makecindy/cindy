@@ -33,10 +33,10 @@ const SCHEDULE_FIELDS = {
   modelAgentDeviceId: 'optional', model: 'optional', providerId: 'optional', effort: 'optional',
   modelGroup: 'optional', fastMode: 'optional', workingDir: 'optional',
   inheritedProjectDir: 'optional', targetSessionId: 'optional', persistentSession: 'optional',
-  silentWhenIdle: 'optional', executionMode: 'optional', primaryHostKey: 'optional',
+  silentWhenIdle: 'optional', executionMode: 'optional', lifecycle: 'optional', primaryHostKey: 'optional',
   lastFiredAt: 'optional', lastFinishedAt: 'optional', nextFireAt: 'optional',
   expireAt: 'optional', scheduleRevision: 'optional',
-  scriptConfig: 'optional', prTrigger: 'optional', preRunHook: 'optional',
+  scriptConfig: 'optional', residentConfig: 'optional', prTrigger: 'optional', preRunHook: 'optional',
   webhookTrigger: 'optional', preRunPlugin: 'optional',
 } as const;
 

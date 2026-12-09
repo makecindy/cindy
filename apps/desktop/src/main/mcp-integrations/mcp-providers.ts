@@ -162,7 +162,11 @@ import {
   confirmTaskAction,
   requestMcpSetupForSession,
   requestPhoneDiagnosticLogs,
+  enqueueSchedulerPrompt,
 } from '../maker-ipc/register.js';
+import { onQuit } from '../lifecycle.js';
+import { awaitAgentInputQueueSnapshotPersistence } from '../localDb/agentInputQueueSnapshots.js';
+import { createBackgroundCommandService, type BackgroundCommandService } from '../maker-host/background-commands.js';
 import { createBotProfile } from '../localDb/ipc/bots.js';
 import { readTeammateDirectory } from '../localDb/teammateDirectory.js';
 import { readDesktopHistoryAttachment } from './historyAttachment.desktop.js';
@@ -305,7 +309,61 @@ const feishuTransportFor = createFeishuTransportResolver({
 
 const loadGitContextIpc = () => import('../git-context/ipc.js');
 
+let backgroundCommandService: BackgroundCommandService | undefined;
+let backgroundCommandServiceDb: ReturnType<typeof getCurrentDbClientSnapshot>;
+let backgroundCommandServiceOwner: string | undefined;
+let backgroundCommandQuitHookRegistered = false;
+
+function getBackgroundCommandService(): BackgroundCommandService {
+  const db = getCurrentDbClientSnapshot();
+  const owner = activeOwnerScopeKey();
+  if (backgroundCommandServiceDb !== db || backgroundCommandServiceOwner !== owner) resetBackgroundCommandService();
+  if (!backgroundCommandService) {
+    const logDir = ownerScopedUserDataPath('background-commands');
+    backgroundCommandServiceDb = db;
+    backgroundCommandServiceOwner = owner;
+    const assertCurrent = () => {
+      if (isAppSessionBoundaryPending() || !db || db !== getCurrentDbClientSnapshot() || owner !== activeOwnerScopeKey()) {
+        throw new Error('Account changed');
+      }
+    };
+    backgroundCommandService = createBackgroundCommandService({
+      resolveLogDir: () => logDir,
+      logger: createLogger('mcp/background-commands'),
+      enqueueReport: async (req) => {
+        assertCurrent();
+        const result = await enqueueSchedulerPrompt(req);
+        assertCurrent();
+        if (!('retry' in result)) {
+          await awaitAgentInputQueueSnapshotPersistence(req.sessionId);
+          assertCurrent();
+          req.onSnapshotPersisted?.();
+        }
+        return result;
+      },
+    });
+  }
+  if (!backgroundCommandQuitHookRegistered) {
+    backgroundCommandQuitHookRegistered = true;
+    onQuit('background-commands', async () => {
+      const service = backgroundCommandService;
+      if (!service) return;
+      await service.flushTerminationReports().catch(() => {});
+      await service.dispose();
+    }, 'async');
+  }
+  return backgroundCommandService;
+}
+
+export function resetBackgroundCommandService(): void {
+  void backgroundCommandService?.dispose();
+  backgroundCommandService = undefined;
+  backgroundCommandServiceDb = null;
+  backgroundCommandServiceOwner = undefined;
+}
+
 export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMcpProvider[] {
+  if (!isAppSessionBoundaryPending() && tryGetDbClient()) getBackgroundCommandService();
   setSessionPathAuthorizer((request) =>
     authorizeDesktopSessionPath(request, deps.getLiveSessionGrantState),
   );
@@ -1299,6 +1357,13 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
             throw new Error('Stale Grok login caller');
           return cancelGrokDeviceLogin();
         },
+      },
+      backgroundCommands: async (request) => {
+        if (isAppSessionBoundaryPending() || !tryGetDbClient() ||
+          !deps.isCurrentLocalSessionInstance?.(request.sessionId, request.sessionInstanceId)) {
+          return { ok: false, errorCode: 'STALE_CALLER', message: 'This task instance is no longer current.' };
+        }
+        return getBackgroundCommandService().start(request);
       },
       sessionTags: async (callerSessionId, request) => {
         const plugin = getPluginHostToolCaller();

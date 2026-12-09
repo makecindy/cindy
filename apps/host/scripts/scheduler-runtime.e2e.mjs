@@ -18,6 +18,8 @@ import { createHostDeviceLink } from '../src/device-link.ts';
 import { createHostService } from '../src/service.mjs';
 import { startClassicDeviceLinkRelay } from '../src/test-support/classic-device-link-relay.mjs';
 import { createHostSchedulerScriptBroker } from '../src/agent/scheduler-script-broker.ts';
+import { DrizzleResidentLeaseStore } from '../../desktop/src/main/scheduler-host/resident-lease-store.ts';
+import { ResidentSupervisor } from '../../desktop/src/main/scheduler-host/resident-supervisor.ts';
 import { createHostQuietRunArchive } from '../src/agent/scheduler-quiet-archive.ts';
 import { createHostWorktreeLifecycle } from '../src/agent/worktree-lifecycle.ts';
 import { createInputQueue } from '../src/agent/input-queue.mjs';
@@ -553,7 +555,9 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     workingDir: profile, agentKind: 'claude-code',
     useWorktree: false, notify: { desktop: false, feishu: false },
   };
+  const leaseStore = new DrizzleResidentLeaseStore(() => database.drizzle);
   const hostBroker = createHostSchedulerScriptBroker({ plugins: () => null,
+    residentLeaseStore: leaseStore, residentStateDir: path.join(profile, 'automation-state'),
     listProviders: async () => providers, restoreArchivedSessionForSend: async () => {} });
   const advertised = await hostBroker.call({ method: 'host.capabilities', params: {} },
     new Set(['sessions.dispatch', 'settings.read', 'usage.read']), { schedule: input });
@@ -646,6 +650,53 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     else process.env.GNOME_KEYRING_CONTROL = priorKeyring;
   }
   await invoke('delete', scriptPlan.id);
+  const residentFile = path.join(profile, 'resident-fixture.cjs');
+  await fs.writeFile(residentFile, `const rl = require('node:readline').createInterface({ input: process.stdin });
+const emit = frame => process.stdout.write(JSON.stringify({ protocol: 'cindy-script/1', ...frame }) + '\\n');
+rl.on('line', line => {
+  const frame = JSON.parse(line);
+  if (frame.type === 'start') emit({ type: 'ready', lifecycle: 'resident', heartbeatIntervalMs: frame.heartbeatIntervalMs });
+  if (frame.type === 'event') emit({ type: 'event_result', seq: frame.seq, ok: true, summary: 'resident fixture' });
+  if (frame.type === 'stop') { emit({ type: 'complete' }); process.exit(0); }
+});`);
+  const residentPlan = await invoke('create', {
+    ...scriptInput, name: 'Host resident plan', workspaceKind: 'project', executionMode: 'script', lifecycle: 'resident',
+    scriptConfig: { command: `${quote(process.execPath)} ${quote(residentFile)}`, capabilities: [] },
+  });
+  const residentFire = await invoke('run-now', residentPlan.id);
+  const residentRun = (await invoke('list-runs', residentPlan.id, 10)).find(row => row.id === residentFire.runId);
+  assert.equal(residentRun?.status, 'success', JSON.stringify(residentRun));
+  const residentLease = await leaseStore.read(residentPlan.id);
+  assert.ok(residentLease?.pid, 'Host owns the real resident child');
+  hold = 'HOST_PROFILE_IN_USE_BY_DESKTOP: resident fixture';
+  const shutdownResident = ResidentSupervisor.prototype.shutdown;
+  try {
+    ResidentSupervisor.prototype.shutdown = async () => {
+      throw Object.assign(new Error('fixture stop unconfirmed'), { code: 'RESIDENT_STOP_UNCONFIRMED' });
+    };
+    await assert.rejects(hostScheduler.holdResidents(), { code: 'RESIDENT_STOP_UNCONFIRMED' });
+    hold = null;
+    await assert.rejects(hostScheduler.resumeResidents(), { code: 'RESIDENT_STOP_UNCONFIRMED' });
+    assert.equal((await leaseStore.read(residentPlan.id))?.generation, residentLease.generation);
+    assert.equal((await leaseStore.read(residentPlan.id))?.pid, residentLease.pid);
+    hold = 'HOST_PROFILE_IN_USE_BY_DESKTOP: resident fixture';
+  } finally {
+    ResidentSupervisor.prototype.shutdown = shutdownResident;
+  }
+  await hostScheduler.holdResidents();
+  assert.equal((await leaseStore.read(residentPlan.id))?.state, 'stopped');
+  assert.throws(() => process.kill(residentLease.pid, 0), { code: 'ESRCH' });
+  await assert.rejects(invoke('run-now', residentPlan.id), { code: 'PRECONDITION_FAILED' });
+  hold = null;
+  await hostScheduler.resumeResidents();
+  const resumedLease = await leaseStore.read(residentPlan.id);
+  assert.ok(resumedLease?.pid);
+  assert.ok(resumedLease.generation > residentLease.generation);
+  assert.equal(resumedLease.state, 'ready');
+  assert.equal((await invoke('list-runs', residentPlan.id, 10)).length, 1, 'profile release does not replay an event');
+  await invoke('pause', residentPlan.id);
+  assert.equal((await leaseStore.read(residentPlan.id))?.state, 'stopped');
+  await invoke('delete', residentPlan.id);
   await assert.rejects(invoke('create', { ...input, name: 'Unavailable Host script capability', prompt: '',
     workspaceKind: 'project', executionMode: 'script',
     scriptConfig: { command: `${quote(process.execPath)} ${quote(file)}`, capabilities: ['sessions.dispatch'] },
@@ -1343,6 +1394,16 @@ setInterval(() => {}, 1000);
     confirmations.close();
   }
 
+  try {
+    ResidentSupervisor.prototype.shutdown = async () => {
+      throw Object.assign(new Error('fixture stop unconfirmed'), { code: 'RESIDENT_STOP_UNCONFIRMED' });
+    };
+    await assert.rejects(hostScheduler.stop(), { code: 'RESIDENT_STOP_UNCONFIRMED' });
+    await assert.rejects(hostScheduler.start(startup), { code: 'RESIDENT_STOP_UNCONFIRMED' });
+    await assert.rejects(invoke('list'), { code: 'PRECONDITION_FAILED' });
+  } finally {
+    ResidentSupervisor.prototype.shutdown = shutdownResident;
+  }
   await hostScheduler.stop();
   await assert.rejects(invoke('list'), { code: 'PRECONDITION_FAILED' });
   opened.db.prepare("UPDATE schedules SET status = 'active', next_fire_at = NULL WHERE id = ?").run(timer.id);

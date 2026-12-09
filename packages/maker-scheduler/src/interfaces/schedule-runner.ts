@@ -1,4 +1,11 @@
-import type { PreRunHookRunResult, RunStatus, Schedule, ScheduleWebhookEvent, ScheduleRunTrigger } from '../types.js';
+import type {
+  PreRunHookRunResult,
+  RunStatus,
+  Schedule,
+  ScheduleResidentConfig,
+  ScheduleWebhookEvent,
+  ScheduleRunTrigger,
+} from '../types.js';
 
 export class ScheduleQueueInterruptedError extends Error {}
 
@@ -48,9 +55,24 @@ export interface FireResult {
   deferRetryMs?: number;
   deferReason?: string;
   skipped?: boolean;
+  quiet?: boolean;
   nextCheckAt?: number;
+}
+
+export interface ResidentExecutorEnsureInput {
+  schedule: Schedule;
+  config: Required<ScheduleResidentConfig>;
+  signal: AbortSignal;
+}
+
+export interface ResidentExecutorReleaseInput {
+  schedule: Schedule;
+  signal: AbortSignal;
 }
 
 export interface ScheduleRunner {
   fire(schedule: Schedule, ctx: FireContext): Promise<FireResult>;
+  ensureResidentExecutor?(input: ResidentExecutorEnsureInput): Promise<void>;
+  releaseResidentExecutor?(input: ResidentExecutorReleaseInput): Promise<void>;
+  refreshResidentSchedule?(schedule: Schedule): void;
 }

@@ -1,0 +1,25 @@
+# Executor lifecycle invariants
+
+## Background commands
+
+In `apps/desktop/src/main/maker-host/background-commands.ts`:
+
+- Disposed commands leave the running/status inventory. Unconfirmed terminations remain in `disposalRetries` so a subsequent disposal can retry them. An unsuccessful hard-cap termination attempt remains governed and may be retried.
+- The synchronous receipt describes the observed child result, not confirmation of process-tree termination.
+- Only a durable handoff (a persisted report flag or transfer to a queued row) suppresses the later physical-exit report.
+
+The background command integration tests wait for the descendant's readiness marker before exercising Windows tree termination.
+
+## Scheduler shutdown and resident executors
+
+- `scheduler-host/index.ts`: abort scheduler runs before terminating their children, so shutdown is not reported as a script failure.
+- `resident-supervisor.ts`: preserve the executor generation and PID until exit is observed. An unconfirmed stop raises `RESIDENT_STOP_UNCONFIRMED` and can be retried.
+- `apps/host/src/agent/scheduler.ts`: a failed stop retains the old supervisor; retry its shutdown before reuse.
+- `apps/host/src/main.ts`: confirm resident stop before releasing the owner database and lease.
+- `packages/maker-scheduler/src/engine/scheduler.ts`: keep the pre-run hook registration until the hook itself settles, even if its caller aborts the wait. The resident release timeout must account for pending start, graceful exit and kill confirmation.
+
+The resident ownership transition fixture in `apps/host/scripts/scheduler-runtime.e2e.mjs` injects only the stop-confirmation failure; the child and lease remain real.
+
+## Host IPC compatibility
+
+In `packages/maker-shared/src/hostIpcRegistry.ts`, `lifecycle` and `residentConfig` are append-only schedule fields optional on both sides. The base schema preserves the existing handshake for clients that do not send or interpret them.
