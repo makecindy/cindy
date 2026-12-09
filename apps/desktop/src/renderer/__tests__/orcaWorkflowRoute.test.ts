@@ -248,37 +248,12 @@ describe('OrcaWorkflowRoute source invariants', () => {
     expect(chatInputSource).toContain('editor?.setEditable(!composerTypingLocked)');
   });
 
-  it('does not block collaboration tab opening on worker SDK bootstrap', () => {
-    const requestEnable = sessionViewSource.indexOf('const requestEnableCollab = useCallback');
-    const enableCall = sessionViewSource.indexOf(
-      'await requestEnableOrcaMember({',
-      requestEnable,
-    );
-    const openTab = sessionViewSource.indexOf(
-      'revealOrcaWorkersTab(collabSessionId)',
-      requestEnable,
-    );
-
-    expect(requestEnable).toBeGreaterThan(-1);
-    expect(enableCall).toBeGreaterThan(requestEnable);
-    expect(openTab).toBeGreaterThan(enableCall);
-    expect(openTab).toBeLessThan(sessionViewSource.indexOf("if (result.status !== 'single-complete')", enableCall));
-    expect(sessionViewSource).not.toContain(
-      `/cc-agent/orca/${templatePlaceholder('collabSessionId')}`,
-    );
-  });
-
   it('starts manual collaboration through the detailed worker form', () => {
     expect(sessionViewSource).toContain('<CreateWorkerPopover');
     expect(sessionViewSource).toContain('onOpenDetails');
     expect(sessionViewSource).toContain('label: createWorkerLabel(form.role, [])');
     expect(chatInputSource).toContain('if (collaboration) {');
     expect(chatInputSource).toContain('collaboration.onOpenDetails();');
-  });
-
-  it('maps manual collaboration start failures through i18n instead of raw IPC messages', () => {
-    expect(sessionViewSource).toContain('toast.error(getWorkerCreationErrorMessage(err, t, form, Boolean(remoteDeviceId)))');
-    expect(sessionViewSource).not.toContain("ipcError?.message ?? t('newChat.collaboration.startFailed'");
   });
 
   it('keeps Orca search jump state available for the target pane', () => {

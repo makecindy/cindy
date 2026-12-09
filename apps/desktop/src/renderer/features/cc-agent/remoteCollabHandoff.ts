@@ -165,8 +165,9 @@ async function prepareRemoteCollabEnable(p: RemoteCollabEnableParams) {
   return { options, deferDelegateTask };
 }
 
-export async function requestRemoteCollabForSession(p: RemoteCollabEnableParams) {
+export async function requestRemoteCollabForSession(p: RemoteCollabEnableParams, beforeWrite: () => void) {
   const { options } = await prepareRemoteCollabEnable(p);
+  beforeWrite();
   return makerApiForDevice(p.deviceId).enableOrca(p.leadSessionId, options);
 }
 

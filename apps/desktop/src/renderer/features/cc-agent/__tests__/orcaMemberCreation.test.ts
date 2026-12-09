@@ -1,7 +1,13 @@
+import { createInstance } from 'i18next';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { toast } from '@/lib/toast';
+import type { CollabDispatchOutcome } from '../../../../main/maker-ipc/collabSendOutcome';
 import type { CreateWorkerForm } from '../CreateWorkerPopover';
 import { createOrcaEnableRequest, requestCreateOrcaMember } from '../orcaMemberCreation';
+import { submitSingleOrcaEnable } from '../singleOrcaEnable';
+
+vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn() } }));
 
 vi.mock('@/features/device-link/refreshRemoteSessions', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/features/device-link/refreshRemoteSessions')>(),
@@ -18,8 +24,9 @@ const form: CreateWorkerForm = {
 };
 const input = { leadSessionId: 'lead-1', label: 'tester-2', form };
 const worker = { workerId: 'worker-1', workerSessionId: 'worker-session-1' };
-const dispatchOutcome = {
-  ok: false,
+const dispatchOutcome: CollabDispatchOutcome = {
+  kind: 'host-send',
+  accepted: false,
   code: 'SEND_FAILED',
   message: 'Agent rejected the task',
   source: 'orca-enable',
@@ -42,7 +49,10 @@ function stubIpc() {
   return { enableOrca, createWorker, createSession, updateSession, invoke };
 }
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.clearAllMocks();
+});
 
 describe('requesting the first Orca member', () => {
   it('returns a created worker even when the first task was not dispatched', async () => {
@@ -114,7 +124,7 @@ describe('requesting the first Orca member', () => {
     await expect(createOrcaEnableRequest()({ ...input, deviceId: 'remote-1' })).resolves.toEqual({
       status: 'uncertain',
       leadSessionId: 'lead-1',
-      error: { code: 'OTHER', cause: timeout },
+      error: { code: 'OTHER', ipcCode: 'DEVICE_LINK_TIMEOUT', cause: timeout },
     });
     expect(invoke.mock.calls.map(([, channel]) => channel)).toEqual([
       'maker:get-capabilities', 'maker:session:enable-orca',
@@ -147,6 +157,18 @@ describe('requesting the first Orca member', () => {
     expect(invoke).not.toHaveBeenCalled();
   });
 
+  it('does not report a companion Lead creation timeout as safe to retry', async () => {
+    const { createSession, enableOrca } = stubIpc();
+    createSession.mockRejectedValue(new Error('[DEVICE_LINK_TIMEOUT] no Lead receipt'));
+    const companion = { botId: 'bot-1', defaultContinueTask: 'Continue', fallbackTitle: 'Collaboration' };
+
+    await expect(createOrcaEnableRequest()({ ...input, companion })).resolves.toMatchObject({
+      status: 'uncertain',
+      leadSessionId: null,
+    });
+    expect(enableOrca).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['DEVICE_LINK_NOT_CONNECTED', 'uncertain'],
     ['INVALID_PARAMS', 'not-created'],
@@ -161,7 +183,7 @@ describe('requesting the first Orca member', () => {
     await expect(createOrcaEnableRequest()({ ...input, companion })).resolves.toEqual({
       status,
       leadSessionId: 'companion-lead-1',
-      error: { code: 'OTHER', cause },
+      error: { code: 'OTHER', ipcCode, cause },
     });
     if (status === 'not-created') {
       expect(updateSession).toHaveBeenCalledExactlyOnceWith('companion-lead-1', {
@@ -197,6 +219,7 @@ describe('requesting an additional Orca member', () => {
     ['WORKER_CREATION_IN_PROGRESS', 'not-created', 'WORKER_CREATION_IN_PROGRESS'],
     ['NOT_FOUND', 'not-created', 'NOT_FOUND'],
     ['WORKER_LIMIT_HARD_EXCEEDED', 'not-created', 'WORKER_LIMIT_HARD_EXCEEDED'],
+    ['SESSION_RUNNING', 'not-created', 'BUSY'],
     ['REMOTE_AGENT_DEVICE_UNREACHABLE', 'not-created', 'DEVICE_UNAVAILABLE'],
     ['DEVICE_LINK_ACCESS_REVOKED', 'uncertain', 'DEVICE_UNAVAILABLE'],
     ['DEVICE_LINK_NOT_CONNECTED', 'uncertain', 'OTHER'],
@@ -209,8 +232,117 @@ describe('requesting an additional Orca member', () => {
     await expect(requestCreateOrcaMember(input)).resolves.toEqual({
       status,
       leadSessionId: 'lead-1',
-      error: { code, cause },
+      error: { code, cause, ...(ipcCode === code ? {} : { ipcCode }) },
     });
     expect(createWorker).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('remote Orca request phases', () => {
+  const remote = { ...input, deviceId: 'remote-1' };
+  const operations = [
+    { kind: 'enable', channel: 'maker:session:enable-orca', request: () => createOrcaEnableRequest()(remote) },
+    { kind: 'append', channel: 'maker:worker:create', request: () => requestCreateOrcaMember(remote) },
+  ] as const;
+
+  describe.each(operations)('$kind', ({ kind, channel, request }) => {
+    it.each([
+      ['NOT_FOUND', 'NOT_FOUND'],
+      ['DEVICE_LINK_REMOTE_DISABLED', 'DEVICE_UNAVAILABLE'],
+    ])('keeps %s uncertain when access changes after the host creates the member', async (ipcCode, code) => {
+      const { invoke } = stubIpc();
+      const cause = new Error(`[${ipcCode}] access changed before replying`);
+      const hostWorkers = [{ workerId: 'unrelated-worker', label: 'different-label', sessionId: 'unrelated-session' }];
+      invoke.mockImplementation(async (_device: string, requested: string) => {
+        if (requested === 'maker:get-capabilities') return { supportsOrcaWorkerPermissionMode: true };
+        if (requested === channel) {
+          hostWorkers.push({ workerId: 'committed-worker', label: remote.label, sessionId: 'committed-session' });
+          throw cause;
+        }
+        return hostWorkers;
+      });
+
+      await expect(request()).resolves.toEqual({
+        status: 'uncertain',
+        leadSessionId: remote.leadSessionId,
+        error: { code, cause, ...(ipcCode === code ? {} : { ipcCode }) },
+      });
+      expect(hostWorkers).toHaveLength(2);
+      expect(invoke.mock.calls.map(([, requested]) => requested)).toEqual(
+        kind === 'enable' ? ['maker:get-capabilities', channel] : [channel],
+      );
+    });
+  });
+
+  it('reports an enable capability timeout before sending the write', async () => {
+    const { invoke } = stubIpc();
+    const cause = new Error('[DEVICE_LINK_TIMEOUT] capability request timed out');
+    invoke.mockRejectedValueOnce(cause);
+
+    await expect(createOrcaEnableRequest()(remote)).resolves.toEqual({
+      status: 'not-created',
+      leadSessionId: remote.leadSessionId,
+      error: { code: 'DEVICE_UNAVAILABLE', ipcCode: 'DEVICE_LINK_TIMEOUT', cause },
+    });
+    expect(invoke).toHaveBeenCalledExactlyOnceWith('remote-1', 'maker:get-capabilities', ['codex']);
+  });
+
+  it('reports a project capability disconnect without attempting to append', async () => {
+    const { invoke } = stubIpc();
+    const cause = new Error('[DEVICE_LINK_NOT_CONNECTED] disconnected during capability request');
+    invoke.mockRejectedValueOnce(cause);
+
+    await expect(requestCreateOrcaMember({ ...remote, form: { ...form, workingDir: '/project' } })).resolves.toMatchObject({
+      status: 'not-created',
+      leadSessionId: remote.leadSessionId,
+      error: { code: 'DEVICE_UNAVAILABLE', ipcCode: 'DEVICE_LINK_NOT_CONNECTED', cause: { cause } },
+    });
+    expect(invoke).toHaveBeenCalledExactlyOnceWith('remote-1', 'maker:get-capabilities', ['claude-code']);
+  });
+});
+
+describe('single-member collaboration submission', () => {
+  it('starts showing the sidebar and closes the dialog before IPC resolves, then rolls back a host BUSY', async () => {
+    const { enableOrca } = stubIpc();
+    const receipt = Promise.withResolvers<typeof worker>();
+    const t = await createInstance().init({
+      lng: 'en',
+      resources: { en: { translation: { newChat: { collaboration: { startFailed: 'Could not start collaboration' } } } } },
+    });
+    const request = createOrcaEnableRequest();
+    const effects = {
+      leadSessionId: input.leadSessionId,
+      form,
+      remoteProject: false,
+      remoteDevice: false,
+      t,
+      enable: (beforeRequest: () => void) => request(input, beforeRequest),
+      revealWorkers: vi.fn(async () => 'attached' as const),
+      closeWorkers: vi.fn(async () => undefined),
+      setBusy: vi.fn(),
+      selectWorker: vi.fn(),
+      restoreWorker: vi.fn(),
+      closeDialog: vi.fn(),
+      onEnabled: vi.fn(),
+    };
+    enableOrca.mockReturnValueOnce(receipt.promise);
+
+    const first = submitSingleOrcaEnable(effects);
+    expect(effects.revealWorkers).toHaveBeenCalledTimes(1);
+    expect(effects.closeDialog).toHaveBeenCalledTimes(1);
+    expect(effects.setBusy.mock.calls).toEqual([[true]]);
+    expect(effects.closeWorkers).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
+    await submitSingleOrcaEnable(effects);
+    expect(enableOrca).toHaveBeenCalledTimes(1);
+    expect(toast.error).not.toHaveBeenCalled();
+
+    receipt.reject(new Error('[SESSION_RUNNING] the host rejected startup'));
+    await first;
+    expect(effects.closeWorkers).toHaveBeenCalledTimes(1);
+    expect(effects.restoreWorker).toHaveBeenCalledTimes(1);
+    expect(effects.onEnabled).not.toHaveBeenCalled();
+    expect(effects.setBusy.mock.calls).toEqual([[true], [false]]);
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith('Could not start collaboration');
   });
 });

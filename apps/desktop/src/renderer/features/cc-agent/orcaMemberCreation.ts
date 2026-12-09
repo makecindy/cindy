@@ -2,6 +2,8 @@ import { normalizeOrcaWorkerLabel } from '@cindy/maker-shared/orca-team';
 import { teammateFolderOfProjectPath } from '@cindy/maker-shared/teammate-project';
 
 import type { CollabDispatchOutcome } from '../../../main/maker-ipc/collabSendOutcome';
+import type { IpcErrorCode } from '../../../shared/ipc-errors';
+import { getSessionDeviceId } from '@/features/device-link/remoteProjectsStore';
 import type { Session } from '@/lib/ccAgent.types';
 import { orcaWorkflowsFor, orcaWorkflowsForDevice } from '@/lib/makerTransport';
 import * as sessionService from '@/lib/sessionService';
@@ -24,6 +26,7 @@ export interface OrcaMemberCreationError {
     | 'DEVICE_UNAVAILABLE'
     | 'OTHER';
   cause: unknown;
+  ipcCode?: IpcErrorCode;
 }
 
 interface OrcaMemberCreationFailure {
@@ -45,27 +48,46 @@ export type OrcaMemberCreationResult =
     }
   | OrcaMemberCreationFailure;
 
-function failedCreation(cause: unknown, leadSessionId: string | null): OrcaMemberCreationFailure {
-  if (cause instanceof RemoteWorkerProjectCapabilityError && cause.cause === undefined) {
-    return { status: 'not-created', leadSessionId, error: { code: 'DEVICE_UNAVAILABLE', cause } };
-  }
-  const code = extractIpcError(
+type CreationStage = 'preflight' | 'local-write' | 'remote-write';
+
+function failedCreation(
+  cause: unknown,
+  leadSessionId: string | null,
+  stage: CreationStage,
+): OrcaMemberCreationFailure {
+  const ipcCode = extractIpcError(
     cause instanceof RemoteWorkerProjectCapabilityError ? cause.cause : cause,
   )?.code;
-  switch (code) {
+  const beforeWrite = stage === 'preflight';
+  const failure = (status: OrcaMemberCreationFailure['status'], code: OrcaMemberCreationError['code']): OrcaMemberCreationFailure => ({
+    status,
+    leadSessionId,
+    error: { code, cause, ...(ipcCode && ipcCode !== code ? { ipcCode } : {}) },
+  });
+  switch (ipcCode) {
     case 'DUPLICATE_LABEL':
     case 'WORKER_CREATION_IN_PROGRESS':
     case 'WORKER_LIMIT_HARD_EXCEEDED':
+      return failure('not-created', ipcCode);
     case 'NOT_FOUND':
-      return { status: 'not-created', leadSessionId, error: { code, cause } };
+      return failure(stage === 'remote-write' ? 'uncertain' : 'not-created', ipcCode);
+    case 'SESSION_RUNNING':
+      return failure('not-created', 'BUSY');
     case 'REMOTE_AGENT_DEVICE_UNREACHABLE':
     case 'UNSUPPORTED_CAPABILITY':
     case 'DEVICE_LINK_CHANNEL_NOT_ALLOWED':
-    case 'DEVICE_LINK_REMOTE_DISABLED':
     case 'DEVICE_LINK_VERSION_MISMATCH':
-      return { status: 'not-created', leadSessionId, error: { code: 'DEVICE_UNAVAILABLE', cause } };
+      return failure('not-created', 'DEVICE_UNAVAILABLE');
+    case 'DEVICE_LINK_REMOTE_DISABLED':
+      return failure(stage === 'remote-write' ? 'uncertain' : 'not-created', 'DEVICE_UNAVAILABLE');
     case 'DEVICE_LINK_ACCESS_REVOKED':
-      return { status: 'uncertain', leadSessionId, error: { code: 'DEVICE_UNAVAILABLE', cause } };
+      return failure(beforeWrite ? 'not-created' : 'uncertain', 'DEVICE_UNAVAILABLE');
+    case 'DEVICE_LINK_TIMEOUT':
+    case 'DEVICE_LINK_NOT_CONNECTED':
+    case 'DEVICE_LINK_DEVICE_OFFLINE':
+    case 'DEVICE_LINK_DEVICE_UNRESPONSIVE':
+    case 'DEVICE_LINK_UNAVAILABLE':
+      return beforeWrite ? failure('not-created', 'DEVICE_UNAVAILABLE') : failure('uncertain', 'OTHER');
     case 'INVALID_PARAMS':
     case 'PRECONDITION_FAILED':
     case 'ALREADY_EXISTS':
@@ -77,9 +99,12 @@ function failedCreation(cause: unknown, leadSessionId: string | null): OrcaMembe
     case 'REMOTE_WORKDIR_NOT_DIRECTORY':
     case 'REMOTE_WORKDIR_INVALID':
     case 'REMOTE_WORKDIR_UNAVAILABLE':
-      return { status: 'not-created', leadSessionId, error: { code: 'OTHER', cause } };
+      return failure('not-created', 'OTHER');
     default:
-      return { status: 'uncertain', leadSessionId, error: { code: 'OTHER', cause } };
+      return failure(
+        beforeWrite ? 'not-created' : 'uncertain',
+        cause instanceof RemoteWorkerProjectCapabilityError ? 'DEVICE_UNAVAILABLE' : 'OTHER',
+      );
   }
 }
 
@@ -98,7 +123,7 @@ function creationReceipt(
   } | undefined;
   if (receipt?.ok === false || typeof receipt?.workerId !== 'string' || !receipt.workerId
       || typeof receipt.workerSessionId !== 'string' || !receipt.workerSessionId) {
-    return failedCreation(new Error('Missing Orca member creation receipt'), leadSessionId);
+    return failedCreation(new Error('Missing Orca member creation receipt'), leadSessionId, 'local-write');
   }
   const normalizedLabel = normalizeOrcaWorkerLabel(label);
   return {
@@ -157,12 +182,15 @@ export function invokeCreateOrcaMember(
 }
 
 export async function requestCreateOrcaMember(input: OrcaMemberInput): Promise<OrcaMemberCreationResult> {
-  const { leadSessionId, deviceId, form, label } = input;
+  const { leadSessionId, form, label } = input;
+  const deviceId = input.deviceId ?? getSessionDeviceId(leadSessionId);
+  let stage: CreationStage = 'preflight';
   try {
     if (deviceId) await assertRemoteWorkerCreationSupported(deviceId, form);
-    return creationReceipt(await invokeCreateOrcaMember(input, 'team'), leadSessionId, label);
+    stage = deviceId ? 'remote-write' : 'local-write';
+    return creationReceipt(await invokeCreateOrcaMember({ ...input, deviceId }, 'team'), leadSessionId, label);
   } catch (cause) {
-    return failedCreation(cause, leadSessionId);
+    return failedCreation(cause, leadSessionId, stage);
   }
 }
 
@@ -208,7 +236,7 @@ function createCompanionLead(form: CreateWorkerForm, companion: CompanionLaunch)
   });
 }
 
-type SingleEnableResult = { status: 'single-complete'; leadSessionId: string } | OrcaMemberCreationFailure;
+export type SingleEnableResult = { status: 'single-complete'; leadSessionId: string } | OrcaMemberCreationFailure;
 
 export function createOrcaEnableRequest() {
   let enabling = false;
@@ -221,6 +249,7 @@ export function createOrcaEnableRequest() {
   ): Promise<OrcaMemberCreationResult | SingleEnableResult> {
     const { leadSessionId: sourceSessionId, deviceId, form, label, companion } = input;
     let leadSessionId = companion ? null : sourceSessionId;
+    let stage: CreationStage = 'preflight';
     if (enabling) {
       return { status: 'not-created', leadSessionId, error: { code: 'BUSY', cause: new Error('Orca enable is in progress') } };
     }
@@ -235,6 +264,7 @@ export function createOrcaEnableRequest() {
         effort: form.effort as Parameters<typeof window.electronAPI.maker.enableOrca>[1]['effort'],
         delegateTask: form.initialTask || undefined,
       };
+      if (companion) stage = 'local-write';
       const targetLeadId = companion ? (await createCompanionLead(form, companion)).id : sourceSessionId;
       leadSessionId = targetLeadId;
       if (companion) {
@@ -246,17 +276,20 @@ export function createOrcaEnableRequest() {
       if (deviceId && !companion) {
         const remote = { deviceId, leadSessionId: targetLeadId, options, logTag: 'session enable collab' };
         if (beforeSingleRequest) {
+          stage = 'remote-write';
           await enableRemoteCollabForSession(remote);
           return { status: 'single-complete', leadSessionId: targetLeadId };
         }
-        return creationReceipt(await requestRemoteCollabForSession(remote), targetLeadId, label);
+        const receipt = await requestRemoteCollabForSession(remote, () => { stage = 'remote-write'; });
+        return creationReceipt(receipt, targetLeadId, label);
       }
 
+      stage = 'local-write';
       const receipt = await window.electronAPI.maker.enableOrca(targetLeadId, options);
       if (beforeSingleRequest) return { status: 'single-complete', leadSessionId: targetLeadId };
       return creationReceipt(receipt, targetLeadId, label);
     } catch (cause) {
-      const failure = failedCreation(cause, leadSessionId);
+      const failure = failedCreation(cause, leadSessionId, stage);
       if (companion && leadSessionId && (beforeSingleRequest || failure.status === 'not-created')) {
         await sessionService.setStatus(leadSessionId, 'archived').catch(() => undefined);
       }
