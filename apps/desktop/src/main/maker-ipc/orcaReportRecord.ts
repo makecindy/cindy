@@ -1,5 +1,5 @@
 import { ORCA_REPORT_PAGE_CHARS } from '@cindy/orca-workflow';
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, isNotNull, isNull, sql } from 'drizzle-orm';
 
 import { getDbClient } from '../localDb/client/current.js';
 import { messages } from '../localDb/schema.js';
@@ -53,7 +53,8 @@ export async function readOrcaReportRecord(params: {
 }): Promise<OrcaReportPage | null> {
   const reportId = params.reportId.trim();
   if (!reportId || reportId.length > 256) return null;
-  const [row] = await getDbClient().drizzle
+  const db = getDbClient().drizzle;
+  const [directRow] = await db
     .select({ content: messages.content, agentMeta: messages.agentMeta, createdAt: messages.createdAt })
     .from(messages)
     .where(and(
@@ -61,6 +62,17 @@ export async function readOrcaReportRecord(params: {
       eq(messages.clientId, reportId),
       eq(messages.role, 'user'),
       isNull(messages.rewindAt),
+    ))
+    .limit(1);
+  const [row] = directRow ? [directRow] : await db
+    .select({ content: messages.content, agentMeta: messages.agentMeta, createdAt: messages.createdAt })
+    .from(messages)
+    .where(and(
+      eq(messages.sessionId, params.leadSessionId),
+      eq(messages.role, 'user'),
+      isNull(messages.rewindAt),
+      isNotNull(messages.agentMeta),
+      sql`CASE WHEN json_valid(${messages.agentMeta}) THEN json_extract(${messages.agentMeta}, '$.orcaReportId') END = ${reportId}`,
     ))
     .limit(1);
   if (!row) return null;

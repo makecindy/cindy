@@ -935,6 +935,24 @@ describe('buildHandoffText', () => {
       expect(text).toContain('(session_id: ws-1)]\nFeature X done');
     }
   });
+
+  it('分叉后重放 Worker 长回报沿用 agentMeta.orcaReportId 作为稳定 report_id', () => {
+    const longReport = `${'排查细节。'.repeat(250)}结论：已修复。`;
+    const forkedRow: HandoffSourceMessage = {
+      clientId: 'forked-client-id',
+      role: 'user',
+      content: JSON.stringify({ orcaSource: 'worker', content: longReport }),
+      createdAt: 1,
+      agentMeta: JSON.stringify({
+        orcaReportId: 'report-original-id',
+        origin: { kind: 'orca', senderLabel: 'Backend', senderSessionId: 'ws-1', displayText: longReport, reportSummary: '已完成重构', reportOutcome: 'completed' },
+      }),
+    };
+    const text = buildHandoffText([forkedRow], opts);
+    expect(text).toContain('report_id "report-original-id"');
+    expect(text).toContain('read_report(report_id: "report-original-id")');
+    expect(text).not.toContain('forked-client-id');
+  });
 });
 
 describe('buildForkOriginHandoff', () => {

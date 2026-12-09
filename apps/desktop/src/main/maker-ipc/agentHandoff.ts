@@ -345,14 +345,21 @@ function orcaReportNoticeForReplay(
   msg: Pick<HandoffSourceMessage, 'clientId' | 'agentMeta'>,
   content: Record<string, unknown> | undefined,
 ): string | null {
-  if (!content || !isOrcaCommunicationRecord(content) || content.orcaSource !== 'worker' || !msg.clientId) return null;
-  const origin = asRecord(asRecord(parseJsonObjectString(msg.agentMeta))?.origin);
+  if (!content || !isOrcaCommunicationRecord(content) || content.orcaSource !== 'worker') return null;
+  const meta = asRecord(parseJsonObjectString(msg.agentMeta));
+  const origin = asRecord(meta?.origin);
   if (origin && origin.kind !== 'orca') return null;
+  const stableReportId = typeof meta?.orcaReportId === 'string' && meta.orcaReportId.trim()
+    ? meta.orcaReportId.trim()
+    : typeof msg.clientId === 'string' && msg.clientId.trim()
+      ? msg.clientId.trim()
+      : null;
+  if (!stableReportId) return null;
   const raw = typeof origin?.displayText === 'string' ? origin.displayText : content.content;
   if (!shouldSendOrcaReportNotice(raw)) return null;
   return formatOrcaReportNoticeBody({
     rawContent: raw,
-    reportId: msg.clientId,
+    reportId: stableReportId,
     ...(typeof origin?.reportSummary === 'string' ? { summary: origin.reportSummary } : {}),
     ...(normalizeOrcaReportOutcome(origin?.reportOutcome) ? { outcome: normalizeOrcaReportOutcome(origin?.reportOutcome) } : {}),
   });

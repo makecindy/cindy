@@ -33,6 +33,37 @@ function seed() {
   insert.run('m3', 'plain-1', 'lead', 'user', JSON.stringify({ text: '用户的话' }), null, 102, null);
   insert.run('m4', 'report-2', 'other-lead', 'user', orca('worker', '别队的回报'), meta('别队的回报'), 103, null);
   insert.run('m5', 'report-rewound', 'lead', 'user', orca('worker', '已被回退的回报'), meta('已被回退的回报'), 104, 200);
+  insert.run(
+    'm6',
+    'fork-client-1',
+    'forked-lead',
+    'user',
+    orca('worker', REPORT),
+    JSON.stringify({ origin: { kind: 'orca', senderLabel: 'Backend', displayText: REPORT }, orcaReportId: 'report-1' }),
+    105,
+    null,
+  );
+  insert.run(
+    'm7',
+    'fork-client-rewound',
+    'forked-lead',
+    'user',
+    orca('worker', '分叉后回退的回报'),
+    JSON.stringify({ origin: { kind: 'orca', senderLabel: 'Backend', displayText: '分叉后回退的回报' }, orcaReportId: 'report-fork-rewound' }),
+    106,
+    300,
+  );
+  insert.run(
+    'm8',
+    'fork-client-forged',
+    'forked-lead',
+    'user',
+    JSON.stringify({ text: '伪造的非回报消息' }),
+    JSON.stringify({ orcaReportId: 'report-forged' }),
+    107,
+    null,
+  );
+  insert.run('m9', 'report-post-fork', 'lead', 'user', orca('worker', '分叉后才到达父会话的回报'), meta('分叉后才到达父会话的回报'), 108, null);
   client = { drizzle: drizzle(raw, { schema }), userId: 'u' } as unknown as DbClient;
   setCurrentDbClient(client, 'u');
 }
@@ -44,6 +75,18 @@ it('pages one Worker report of the owning Lead by its report_id', async () => {
   expect(Array.from(first!.text)).toHaveLength(16_000);
   const second = await readOrcaReportRecord({ leadSessionId: 'lead', reportId: 'report-1', offset: first!.next_offset! });
   expect(second).toMatchObject({ offset: 16_000, text: '结', next_offset: null });
+});
+
+it('resolves copied Worker reports in a forked Lead by original report_id without crossing session or rewind boundaries', async () => {
+  seed();
+  const byOriginal = await readOrcaReportRecord({ leadSessionId: 'forked-lead', reportId: 'report-1' });
+  expect(byOriginal).toMatchObject({ report_id: 'report-1', from: 'Backend', created_at_ms: 105, total_chars: 16_001, offset: 0, next_offset: 16_000 });
+  const byForkClientId = await readOrcaReportRecord({ leadSessionId: 'forked-lead', reportId: 'fork-client-1' });
+  expect(byForkClientId).toMatchObject({ report_id: 'fork-client-1', from: 'Backend', total_chars: 16_001 });
+  expect(await readOrcaReportRecord({ leadSessionId: 'forked-lead', reportId: 'report-fork-rewound' })).toBeNull();
+  expect(await readOrcaReportRecord({ leadSessionId: 'forked-lead', reportId: 'report-forged' })).toBeNull();
+  expect(await readOrcaReportRecord({ leadSessionId: 'forked-lead', reportId: 'report-post-fork' })).toBeNull();
+  expect(await readOrcaReportRecord({ leadSessionId: 'other-lead', reportId: 'report-1' })).toBeNull();
 });
 
 it('reads nothing outside the Lead’s own active Worker reports including rewound messages', async () => {
