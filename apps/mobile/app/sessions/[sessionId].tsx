@@ -66,6 +66,7 @@ import { shouldShowFailedScheduleNotice, type FailedScheduleRunSnapshot } from '
 import type { TokenSpeedSnapshot } from '@cindy/maker-shared/usage-format';
 import { CompanionThreadRoot } from '@/session/CompanionThreads';
 import { SessionMessageHistory } from '@/session/SessionMessageHistory';
+import { MakerMemoryEntrySheet, type MobileMemoryEntryTarget } from '@/session/MakerMemoryEntrySheet';
 import { CompanionHeader } from '@/session/CompanionHeader';
 import { CloudHomeUnreachableNotice, isMessageWaitingForCloudHome, useSustained } from '@/session/CloudHomeUnreachableNotice';
 import { useCloudCompanionHome } from '@/chat/useCloudCompanion';
@@ -913,6 +914,7 @@ import {
 } from '@/session/remoteSessionStore';
 import { useFailedCreationReturnToEdit } from '@/session/useFailedCreationReturnToEdit';
 import {
+  isDeviceUnresponsiveRemoteError,
   patchSessionWithDeleteTarget,
   type MobileGoalLimitsInput,
   type MobileGoalStatusPayload,
@@ -2470,7 +2472,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         archived: sessionArchivedForSchedule,
         onIndex: (index) => setScheduleFailure({ source: scheduleNoticeSource, run: index.get(sessionId)?.latestFailedRun }),
       })).catch((err) => {
-        if (isActive() && isTransientRemoteError(err)) {
+        if (isActive() && (isTransientRemoteError(err) || isDeviceUnresponsiveRemoteError(err))) {
           const incomingEpoch = remoteSessionStore.getSessionActivityIncomingEpoch?.(sessionId) ?? 0;
           markMobileScheduleRunsReadOptimistically(deviceId, sessionId, [], {
             pendingReplay: true,
@@ -2492,7 +2494,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       })
       .catch((err) => {
         if (!isMobileAuthOwnerCurrent(owner)) return;
-        if (isTransientRemoteError(err)) {
+        if (isTransientRemoteError(err) || isDeviceUnresponsiveRemoteError(err)) {
           markMobileScheduleRunsReadOptimistically(deviceId, sessionId, [completedRunId], { pendingReplay: true });
         } else {
           revertMobileScheduleRunRead(deviceId, completedRunId);
@@ -2529,7 +2531,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           })
           .catch((err) => {
             if (!isCurrent()) return;
-            if (isTransientRemoteError(err)) {
+            if (isTransientRemoteError(err) || isDeviceUnresponsiveRemoteError(err)) {
               enqueueMobileRemoteAttentionReplay(deviceId, sessionId, 'explicit', incomingEpoch, receiptVersion);
               return;
             }
@@ -6307,6 +6309,32 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const [companionSettingsRequest, setCompanionSettingsRequest] = useState<{ sessionId: string; page: 'memory' | 'capabilities'; sequence: number;
   }>();
   const openCompanionSettings = useCallback((page: 'memory' | 'capabilities') => setCompanionSettingsRequest((previous) => ({ sessionId, page, sequence: (previous?.sequence ?? 0) + 1 })), [sessionId]);
+  const memoryEntryContext = JSON.stringify([auth.accountGeneration, deviceId, sessionId]);
+  const [memoryEntrySelection, setMemoryEntrySelection] = useState<{
+    context: string;
+    target: MobileMemoryEntryTarget;
+  } | null>(null);
+  const memoryEntryTarget = memoryEntrySelection?.context === memoryEntryContext ? memoryEntrySelection.target : null;
+  useEffect(() => {
+    setMemoryEntrySelection(null);
+  }, [memoryEntryContext]);
+  const openMemoryEntry = useCallback(
+    (entry: { key: string; title: string; scope?: 'user' | 'project' }) => {
+      if (!deviceId || isSharedTaskPeer(deviceId)) return;
+      setMemoryEntrySelection({
+        context: memoryEntryContext,
+        target: {
+          filename: entry.key,
+          title: entry.title,
+          scope: entry.scope,
+          task: currentSession?.workingDir
+            ? { workingDir: currentSession.workingDir, remoteHostId: currentSession.remoteHostId ?? null }
+            : null,
+        },
+      });
+    },
+    [currentSession?.remoteHostId, currentSession?.workingDir, deviceId, memoryEntryContext],
+  );
   const routeCompanionSettings = readRouteParam(params.companionSettings);
   const openedCompanionSettings = useRef('');
   useEffect(() => {
@@ -12011,6 +12039,16 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           onCreate={parent => createSideChat(undefined, undefined, parent)} readPending={readSideChatDrafts} onSelect={openSideChat}
           onCloseSideChat={closeSideChatSession} />
           ) : null}
+        {deviceId && !isSharedTaskPeer(deviceId) ? (
+          <MakerMemoryEntrySheet
+            key={memoryEntryContext}
+            visible={!!memoryEntryTarget}
+            onClose={() => setMemoryEntrySelection(null)}
+            deviceId={deviceId}
+            online={canUseRemoteSessionControls}
+            target={memoryEntryTarget}
+          />
+        ) : null}
         <SessionSearchSheet
           activeIndex={activeSearchIndex}
           hasOlderMessages={hasOlderMessages && !isScheduleDetail}
@@ -12677,7 +12715,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   <SessionMessageHistory sessionId={sessionId} parentIsPi={currentSession?.agentKind === 'pi'}
                     companion={companionChat} companionQuote={companionQuoteOptions}
                     companionThreadOptions={companionThreadOptions} conversationHeader={companionThreadRoot}
-                    onOpenCompanionSettings={openCompanionSettings} onCompanionReadThrough={companionChat ? companionEntry.markReadThrough : undefined} companionWorkingLabel={companionWorkGroupLabel}
+                    onOpenCompanionSettings={openCompanionSettings}
+                    onOpenMemoryEntry={deviceId && !isSharedTaskPeer(deviceId) ? openMemoryEntry : undefined}
+                    onCompanionReadThrough={companionChat ? companionEntry.markReadThrough : undefined} companionWorkingLabel={companionWorkGroupLabel}
                     companionAttentionLabel={activePendingKind ? (companionWorkGroupLabel ?? undefined)
                               : undefined}
                     companionAvatar={companionReplyAvatar}

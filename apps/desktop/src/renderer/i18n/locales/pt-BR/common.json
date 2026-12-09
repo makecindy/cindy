@@ -6112,7 +6112,11 @@
         "userScope": "Sobre você",
         "userScopeNote": "Vale em todos os projetos",
         "deleteConfirm": "A Cindy não usará mais “{{title}}” como referência.",
-        "changed": "A Cindy acabou de atualizar esta memória"
+        "changed": "A Cindy acabou de atualizar esta memória",
+        "openInSettings": "Ver em Memórias salvas",
+        "missing": "Esta memória foi excluída ou não existe mais.",
+        "remoteUnsupported": "O Cindy neste computador ainda não oferece suporte à visualização remota de memórias salvas. Atualize-o para ver e editar memórias aqui.",
+        "remoteScopeNote": "Armazenada em outro computador"
       },
       "maker": {
         "label": "Cindy",
@@ -15701,6 +15705,7 @@
       }
     },
     "dmThread": {
+      "clientUnavailable": "Os tópicos das conversas privadas com amigos estão indisponíveis no modo cliente.",
       "newReply": "Nova resposta",
       "you": "Você",
       "rootNotLoaded": "A mensagem original não está no histórico carregado",
