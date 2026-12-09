@@ -1246,6 +1246,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     const generation = getActiveAppSession().generation;
     const check = () => { checkPeer(); available(); };
     const ghost = requireInstallation(id, approval);
+    const confirmedFingerprint = fingerprint ?? (ghost.approval.state === 'invalid' ? ghost.approval.fingerprint : undefined);
     await scheduleInstallationChange(() => withGhostInstallLock(ghost.manifest.id, async () => {
       check();
       const target = requireInstallation(id, approval);
@@ -1270,7 +1271,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
             check();
             await revokePluginTaskOwnership(db, id);
             const result = await manager.uninstall(installedGhostPhysicalRelId(target), {
-              notify: false, cleanupPrivateState: true, assertCurrent: check, confirmedPackage: { approval, fingerprint, assertCurrent: check },
+              notify: false, cleanupPrivateState: true, assertCurrent: check, confirmedPackage: { approval, fingerprint: confirmedFingerprint, assertCurrent: check },
             });
             if ('rejection' in result) throwHostPluginMutationError(result.rejection);
             committed = true;

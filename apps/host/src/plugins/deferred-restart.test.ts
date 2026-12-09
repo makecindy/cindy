@@ -974,6 +974,32 @@ test('approval contention covers aliases of the same physical root', bounded, as
   });
 });
 
+test('remote uninstall revokes a corrupt approval receipt only under the confirmed fingerprint', bounded, async t => {
+  const f = await fixture(t);
+  const boot = f.current();
+  const id = installedGhostPhysicalRelId(boot);
+  const receipts = new GhostInstallReceiptStore(() => f.manager.approvalStateRoot());
+  const receiptPath = path.join(f.manager.approvalStateRoot(), ...id.split('/').slice(0, -1), id.split('/').at(-1) + '.json');
+  const db = { drizzle: {
+    select: () => ({ from: () => ({ innerJoin: () => ({ where: () => ({ orderBy: () => ({ limit: async () => [] }) }) }) }) }),
+    update: () => ({ set: () => ({ where: async () => undefined }) }),
+  } } as unknown as Parameters<typeof setCurrentDbClient>[0];
+  setCurrentDbClient(db, LOCAL_DATA_OWNER_ID);
+  t.after(() => clearCurrentDbClient(db));
+  await fs.writeFile(receiptPath, '{invalid');
+  await f.runtime.reconcile();
+  const corrupt = f.current();
+  assert.equal(ghostInstallApprovalToken(corrupt.approval), 'invalid');
+  assert.match((corrupt.approval as { fingerprint?: string }).fingerprint ?? '', /^[a-f0-9]{64}$/);
+  await f.runtime.uninstall(f.id, 'invalid', () => {});
+  await assert.rejects(fs.stat(receiptPath), { code: 'ENOENT' });
+  await assert.rejects(fs.stat(receipts.pendingMutationPath(id)), { code: 'ENOENT' });
+  await assert.rejects(fs.stat(boot.dir), { code: 'ENOENT' });
+  const reinstalled = await f.manager.install(await f.writePackage('2.0.0'), { namespace: null, uiCapabilityApproved: true });
+  assert.ok('ghost' in reinstalled, JSON.stringify(reinstalled));
+  assert.deepEqual(reinstalled.ghost.approval.state, 'approved');
+});
+
 test('an approved legacy market installation keeps its worker, receipt and settings after a sibling uninstall', bounded, async t => {
   const f = await fixture(t, { badge: true, panel: { html: 'panel.html' } });
   const original = f.current();
