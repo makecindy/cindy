@@ -22,7 +22,7 @@ export default {
   },
   async check(page, ui) {
     if (ui.data.cached) {
-      await page.getByText('Cached value').waitFor();
+      await page.getByRole('cell', { name: 'Cached value', exact: true }).waitFor();
       assert.equal(await page.locator('[data-file-display-path]').count(), 1);
       assert.equal(await page.locator('[data-file-display-path]').textContent(), '/projects/example/docs/report.csv');
       assert.equal(await page.locator('[data-file-rule-source]').count(), 0);
