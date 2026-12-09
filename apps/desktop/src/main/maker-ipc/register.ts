@@ -1941,6 +1941,7 @@ import {
 import { buildWireMessageSourceNote, readWireSourceDevice } from './messageSourceNote.js';
 import { readOrcaReportRecord } from './orcaReportRecord.js';
 import {
+  readExpectedTailRecoveryId,
   resolveAgentSendToSessionHint,
   resolveAgentSessionReadHint,
   type AgentSendToSessionHint,
@@ -5985,6 +5986,9 @@ function resolveSwitchedSessionVendorOptions(sessionId: string): Record<string, 
 }
 let gitSnapshotCoordinator: GitSnapshotCoordinator | null = null;
 const sessionTurnActivityTracker = new SessionTurnActivityTracker();
+sessionTurnActivityTracker.addDispatchBoundaryIdleObserver((sessionId) => {
+  queueMicrotask(() => agentInputCoordinatorHolder?.refreshTailRecovery(sessionId));
+});
 const sessionListActivityTracker = new SessionListActivityTracker((sessionId, atMs) => {
   void touchSessionActivityInDb(sessionId, atMs, true);
 });
@@ -25206,6 +25210,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     async (_e, sessionId: unknown, opts?: unknown) => {
       const sid = requireSessionId(sessionId);
       await assertRemoteInputControlBoundary(sid, isDeviceLinkInvoke(), opts);
+      const expectedTailRecoveryId = readExpectedTailRecoveryId(opts);
+      if (expectedTailRecoveryId === null) throwIpcError('INVALID_PARAMS', 'expectedTailRecoveryId is invalid');
       const confirmedRecoveryClientId =
         opts && typeof opts === 'object' && 'confirmedRecoveryClientId' in opts
         && typeof opts.confirmedRecoveryClientId === 'string' && opts.confirmedRecoveryClientId.trim().length > 0
@@ -25224,16 +25230,18 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (!agentSwitchPending.get(sid) || agentSwitchPending.revision?.(sid) !== revision) {
           return inputCoordinator.getProjection(sid);
         }
-        return inputCoordinator.retryLastError(sid, expected, revision, { ownerConfirmed, confirmedRecoveryClientId });
+        return inputCoordinator.retryLastError(sid, expected, revision, { ownerConfirmed, confirmedRecoveryClientId, expectedTailRecoveryId });
       }
-      return inputCoordinator.retryLastError(sid, undefined, undefined, { ownerConfirmed, confirmedRecoveryClientId });
+      return inputCoordinator.retryLastError(sid, undefined, undefined, { ownerConfirmed, confirmedRecoveryClientId, expectedTailRecoveryId });
     },
   );
 
   ipcMain.handle(MAKER_INVOKE.INPUT_CLEAR_ERROR, async (_e, sessionId: unknown, opts?: unknown) => {
     const sid = requireSessionId(sessionId);
     await assertRemoteInputControlBoundary(sid, isDeviceLinkInvoke(), opts);
-    return inputCoordinator.clearError(sid);
+    const expectedTailRecoveryId = readExpectedTailRecoveryId(opts);
+    if (expectedTailRecoveryId === null) throwIpcError('INVALID_PARAMS', 'expectedTailRecoveryId is invalid');
+    return inputCoordinator.clearError(sid, { expectedTailRecoveryId });
   });
 
   ipcMain.handle(
@@ -27194,6 +27202,7 @@ function broadcastToAllWindows(
     if (getPendingInteractionsForSession(sessionId).length === 0) {
       dismissSessionInteractionNotifications(sessionId);
     }
+    queueMicrotask(() => agentInputCoordinatorHolder?.refreshTailRecovery(sessionId));
   }
   const ownerStamp = ownerScope ? ownerScope.ownerStamp : getActiveDataOwnerPushStamp();
   if (
