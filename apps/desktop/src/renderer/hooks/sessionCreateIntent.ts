@@ -26,8 +26,12 @@ export function sessionCreateIntent<T>(ports: {
     const scope = ports.scope();
     const serialized = JSON.stringify(Object.entries(params).sort(([a], [b]) => a.localeCompare(b)));
     if (pending?.scope === scope && pending.params === serialized) return pending.promise;
+    const assertScope = () => {
+      if (ports.scope() !== scope) throw new Error('[OWNER_CHANGED] Task creation scope changed');
+    };
     const assertCurrent = () => {
-      if (ports.scope() !== scope || pending?.promise !== promise) throw new Error('[OWNER_CHANGED] Task creation superseded');
+      assertScope();
+      if (pending?.promise !== promise) throw new Error('Task creation superseded');
     };
     const promise: Promise<T> = ports.digest(serialized).then(async digest => {
       assertCurrent();
@@ -39,7 +43,7 @@ export function sessionCreateIntent<T>(ports: {
       assertCurrent();
       ports.storage.setItem(storageKey, JSON.stringify({ scope, digest, id, startedAt, workspaceKind } satisfies CreateIntent));
       const result = await send(id, startedAt, workspaceKind);
-      assertCurrent();
+      assertScope();
       if (read().id === id) ports.storage.removeItem(storageKey);
       return result;
     }).finally(() => {
