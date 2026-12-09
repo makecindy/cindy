@@ -9,6 +9,13 @@ import { captureReplyIdentity } from './reply-scope.js';
 
 type TitlePrompt = Pick<ReturnType<typeof createHostAutoTitle>, 'generateTitle' | 'regenerateTitle' | 'predict' | 'working'>;
 
+const invalidRequest: Record<keyof TitlePrompt, string> = {
+  generateTitle: 'Invalid title generation request',
+  regenerateTitle: 'Invalid title regeneration request',
+  predict: 'Invalid prompt prediction request',
+  working: 'Invalid working status request',
+};
+
 declare module './family-ports.js' {
   interface HostFamilySources { readonly titlePrompt: TitlePrompt; }
 }
@@ -34,7 +41,7 @@ export const makerTitlePromptAssembly = {
         try {
           return await ctx.titlePrompt[method](raw);
         } catch (error) {
-          if (error instanceof ZodError) throwIpcError('INVALID_PARAMS', 'Invalid working status request');
+          if (error instanceof ZodError) throwIpcError('INVALID_PARAMS', invalidRequest[method]);
           throw error;
         }
       };

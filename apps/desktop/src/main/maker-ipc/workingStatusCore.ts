@@ -46,10 +46,17 @@ export function createWorkingStatusCore(ports: {
         && session.isTurnRunning()
         && session.getTurnGeneration() === generation;
       let nextDispatch = 0;
-      const copy = new WorkingStatusCopy(async (current, previous, signal) => {
+      const copy = new WorkingStatusCopy(async (current, previous, signal, forgetUndispatched) => {
         if (!eligible() || signal.aborted) return null;
         const wait = nextDispatch - performance.now();
-        if (wait > 0) await delay(wait, undefined, { signal });
+        if (wait > 0) {
+          signal.addEventListener('abort', forgetUndispatched);
+          try {
+            await delay(wait, undefined, { signal });
+          } finally {
+            signal.removeEventListener('abort', forgetUndispatched);
+          }
+        }
         if (!eligible() || signal.aborted) return null;
         nextDispatch = performance.now() + (ports.minIntervalMs ?? 0);
         const result = await ports.request(maker, workingStatusPrompt(current, locale, previous), {

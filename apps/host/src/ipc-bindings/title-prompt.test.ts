@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import type { Maker } from '@cindy/maker-core';
 import { HOST_INSTANCE_HEADER, HOST_IPC_CONTRACT_HEADER, HOST_IPC_FAMILIES, hostIpcFingerprint } from '@cindy/maker-shared/host-ipc-registry';
 import { commitVolatileAppSession } from '../../../desktop/src/main/appSessionState.js';
@@ -18,7 +18,7 @@ import { createHostIpcRoute } from '../ipc-route.mjs';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 
-test('trusted window title utilities share live Host history, owner and turn state', async t => {
+async function fixture(t: TestContext) {
   const profileDir = mkdtempSync(path.join(os.tmpdir(), 'title-prompt-'));
   t.after(() => rmSync(profileDir, { recursive: true, force: true }));
   configureUserDataDir(profileDir);
@@ -39,9 +39,7 @@ test('trusted window title utilities share live Host history, owner and turn sta
 
   const calls: string[] = [];
   const statusTimes: number[] = [];
-  let generation = 0;
-  let pending = false;
-  let drain = async () => {};
+  const state = { generation: 0, pending: false, drain: async () => {} };
   const live = { isTurnRunning: () => true, getTurnGeneration: () => 1,
     onStatusChange: () => () => {}, onEvent: () => () => {} };
   const maker = { getSession: (id: string) => id === 'task' ? live : undefined } as unknown as Maker;
@@ -61,10 +59,10 @@ test('trusted window title utilities share live Host history, owner and turn sta
     },
   } as unknown as ReturnType<HostAutoTitleDeps['getAutoReview']>;
   const titlePrompt = createHostAutoTitle({ getAutoReview: () => review, getMaker: () => maker, profileHoldReason: () => null,
-    profileHoldGeneration: () => generation, hasEnabledUserMessageHookGhost: () => false, drainHistories: () => drain(),
-    isSessionTurnPendingCompletion: () => pending, publish: () => assert.fail('suggestions must not publish'), resolveLocale: () => 'en' });
+    profileHoldGeneration: () => state.generation, hasEnabledUserMessageHookGhost: () => false, drainHistories: () => state.drain(),
+    isSessionTurnPendingCompletion: () => state.pending, publish: () => assert.fail('suggestions must not publish'), resolveLocale: () => 'en' });
   const ctx = testAssemblyContext({ titlePrompt, profileDir, localDbAdmission: { readOwnerStamp: () => owner,
-    isOwnerBoundaryPending: () => false, profileHoldGeneration: () => generation, assertWritable() {} } });
+    isOwnerBoundaryPending: () => false, profileHoldGeneration: () => state.generation, assertWritable() {} } });
   const entries = HOST_IPC_FAMILIES[family.family];
   const route = createHostIpcRoute({ entries, instanceId: 'test', bindings: family.bind(ctx),
     readOwnerStamp: () => owner, assertWritable() {}, captureReplyScope: family.replyScope });
@@ -74,6 +72,11 @@ test('trusted window title utilities share live Host history, owner and turn sta
       trustedNativeClient, headers: { [HOST_INSTANCE_HEADER]: 'test', [HOST_IPC_CONTRACT_HEADER]: hostIpcFingerprint(entry) } });
   }
 
+  return { invoke, calls, statusTimes, state, opened, titlePrompt, owner, database };
+}
+
+test('trusted window title utilities share live Host history, owner and turn state', async t => {
+  const { invoke, calls, statusTimes, state, opened, titlePrompt, owner } = await fixture(t);
   const title = { message: 'a new issue', agentKind: 'codex' };
   assert.equal((await invoke('generate-title', title, false)).status, 403);
   assert.deepEqual((await invoke('generate-title', title)).body.result, { title: 'Inspect ledger' });
@@ -83,13 +86,13 @@ test('trusted window title utilities share live Host history, owner and turn sta
   assert.equal(opened.db.prepare('SELECT title FROM sessions WHERE id = ?').pluck().get('task'), 'original');
 
   const predict = { sessionId: 'task', agentKind: 'claude-code', turnGen: 1, completionRevision: 50 };
-  pending = true;
+  state.pending = true;
   assert.deepEqual((await invoke('predict-prompt', predict)).body.result, { prompt: null, retryable: true });
-  pending = false;
+  state.pending = false;
   assert.deepEqual((await invoke('predict-prompt', { ...predict, cacheOnly: true })).body.result, { prompt: null });
   const entered = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
-  drain = () => { entered.resolve(); return release.promise; };
+  state.drain = () => { entered.resolve(); return release.promise; };
   const first = invoke('predict-prompt', predict);
   await entered.promise;
   const second = invoke('predict-prompt', predict);
@@ -114,12 +117,61 @@ test('trusted window title utilities share live Host history, owner and turn sta
   assert.ok(statusTimes[1] - statusTimes[0] >= 990);
   const reading = Promise.withResolvers<void>();
   const resume = Promise.withResolvers<void>();
-  drain = () => { reading.resolve(); return resume.promise; };
+  state.drain = () => { reading.resolve(); return resume.promise; };
   const late = invoke('regenerate-title', { sessionId: 'task' });
   await reading.promise;
-  generation++;
+  state.generation++;
   owner.ownerGeneration++;
   resume.resolve();
   assert.equal((await late).status, 409);
   assert.equal(calls.length, 5);
+});
+
+test('hold generation alone invalidates prediction and status caches', async t => {
+  const { invoke, calls, state } = await fixture(t);
+  const prediction = { sessionId: 'task', completionRevision: 50, agentKind: 'claude-code', turnGen: 1 };
+  const status = { sessionId: 'task', phase: 'reading-file', locale: 'en' };
+  assert.deepEqual((await invoke('predict-prompt', prediction)).body.result, { prompt: 'Inspect ledger' });
+  assert.deepEqual((await invoke('working-status', status)).body.result, { text: 'Checking files' });
+  state.generation++;
+  assert.deepEqual((await invoke('predict-prompt', { ...prediction, cacheOnly: true })).body.result, { prompt: null });
+  assert.deepEqual((await invoke('working-status', status)).body.result, { text: 'Checking files' });
+  assert.equal(calls.length, 3);
+});
+
+test('a new client epoch rejects a prepared reply and expires the prediction', async t => {
+  const { invoke, owner, database, calls } = await fixture(t);
+  const prediction = { sessionId: 'task', completionRevision: 50, agentKind: 'claude-code', turnGen: 1 };
+  const response = await invoke('predict-prompt', prediction);
+  assert.deepEqual(response.body.result, { prompt: 'Inspect ledger' });
+  const finish = await response.prepareReply();
+  assert.equal(finish().status, 200);
+  setCurrentDbClient(database, owner.dataOwnerId);
+  assert.equal(finish().status, 409);
+  assert.deepEqual((await invoke('predict-prompt', { ...prediction, cacheOnly: true })).body.result, { prompt: null });
+  assert.equal(calls.length, 1);
+});
+
+test('a mismatched database owner rejects title generation before dispatch', async t => {
+  const { invoke, database, calls } = await fixture(t);
+  setCurrentDbClient(database, 'other');
+  const response = await invoke('generate-title', { message: 'new issue', agentKind: 'codex' });
+  assert.equal(response.body.error?.code, 'OWNER_CHANGED');
+  assert.equal(calls.length, 0);
+});
+
+test('returning to a phase cancelled during throttle shares one fresh dispatch', async t => {
+  const { invoke, calls } = await fixture(t);
+  const status = (phase: string) => invoke('working-status', { sessionId: 'task', phase, locale: 'en' });
+  const expected = { text: 'Checking files' };
+  assert.deepEqual((await status('reading-file')).body.result, expected);
+  const waiting = status('reviewing-files');
+  await Promise.resolve();
+  assert.deepEqual((await status('reading-file')).body.result, expected);
+  assert.deepEqual((await waiting).body.result, { text: null });
+  assert.equal(calls.length, 1);
+  for (const response of await Promise.all([status('reviewing-files'), status('reviewing-files')])) {
+    assert.deepEqual(response.body.result, expected);
+  }
+  assert.equal(calls.length, 2);
 });
