@@ -110,7 +110,12 @@ it.each([false, true])('consumes pull-refresh intent only in the current list sc
       invalidateOfflineScheduleIndexFailureFor: vi.fn(), setLoading: vi.fn(), setError: vi.fn(),
       setLastSyncedAt: vi.fn(), setSyncedListQueryScope: vi.fn(), formatRemoteError: (error: unknown) => { throw error; },
     };
-    const body = screen.slice(screen.indexOf('const syncSessions = useCallback('), screen.indexOf('  useEffect(() => {\n    const unregisterReseed'));
+    const screenText = superseded ? screen.replace(/\r?\n/g, '\r\n') : screen;
+    const syncStart = screenText.indexOf('const syncSessions = useCallback(');
+    const syncEnd = screenText.indexOf('  useEffect(() => {', syncStart);
+    expect(syncStart).toBeGreaterThanOrEqual(0);
+    expect(syncEnd).toBeGreaterThan(syncStart);
+    const body = screenText.slice(syncStart, syncEnd);
     const { loadSessions, refreshSessions } = new Function(...Object.keys(bindings), ts.transpile(`${body}\nreturn { loadSessions, refreshSessions };`))(...Object.values(bindings));
     const refreshed = refreshSessions();
     await Promise.resolve();

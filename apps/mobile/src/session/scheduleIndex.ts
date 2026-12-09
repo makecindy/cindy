@@ -67,6 +67,11 @@ interface ScheduleIndexThrottleEntry {
 }
 
 type ScheduleIndexLoad = () => Promise<Map<string, RemoteSessionScheduleInfo>>;
+type ScheduleIndexTaskRunner = <T>(task: () => Promise<T>) => Promise<T>;
+type ScheduleIndexThrottleOptions = {
+  force?: boolean; ttlMs?: number; failureTtlMs?: number; now?: () => number;
+  includeHistory?: boolean; reloadInvalidated?: ScheduleIndexLoad; run?: ScheduleIndexTaskRunner;
+};
 
 function createScheduleIndexCache() {
   return {
@@ -122,9 +127,21 @@ function isDeviceOfflineError(error: unknown): boolean {
 
 export function loadSessionScheduleIndexThrottled(
   key: string,
-  load: () => Promise<Map<string, RemoteSessionScheduleInfo>>,
-  options: { force?: boolean; ttlMs?: number; failureTtlMs?: number; now?: () => number; includeHistory?: boolean; reloadInvalidated?: ScheduleIndexLoad } = {},
-): Promise<Map<string, RemoteSessionScheduleInfo>> {
+  load: ScheduleIndexLoad,
+  options: ScheduleIndexThrottleOptions = {},
+): ReturnType<ScheduleIndexLoad> {
+  const reuse = () => reuseScheduleIndexThrottleEntry(key, load, options);
+  const start = () => startScheduleIndexThrottleEntry(key, load, options);
+  return reuse() ?? (options.run
+    ? options.run(async () => ({ index: reuse() ?? await start() })).then(({ index }) => index)
+    : start());
+}
+
+function reuseScheduleIndexThrottleEntry(
+  key: string,
+  load: ScheduleIndexLoad,
+  options: ScheduleIndexThrottleOptions,
+): ReturnType<ScheduleIndexLoad> | undefined {
   const now = options.now ?? Date.now;
   const ttlMs = options.ttlMs ?? SCHEDULE_INDEX_THROTTLE_TTL_MS;
   const failureTtlMs = options.failureTtlMs ?? SCHEDULE_INDEX_FAILURE_TTL_MS;
@@ -148,6 +165,16 @@ export function loadSessionScheduleIndexThrottled(
       : now() - existing.at < ttlMs;
     if (withinTtl && !failedUnresponsiveButRecovered) return existing.promise;
   }
+  return undefined;
+}
+
+function startScheduleIndexThrottleEntry(
+  key: string,
+  load: ScheduleIndexLoad,
+  options: Pick<ScheduleIndexThrottleOptions, 'now' | 'includeHistory'>,
+): ReturnType<ScheduleIndexLoad> {
+  const now = options.now ?? Date.now;
+  const { entries } = scheduleIndexCache(options.includeHistory);
   const promise = load();
   const entry: ScheduleIndexThrottleEntry = {
     at: now(),
@@ -319,7 +346,6 @@ export function isSessionBoundToScheduleInIndexCache(
   return scheduleBoundSessionsByDevice.get(deviceId)?.sessionIds.has(sessionId) === true;
 }
 
-type ScheduleIndexTaskRunner = <T>(task: () => Promise<T>) => Promise<T>;
 type ScheduleIndexReadOptions = { explicitRefresh?: boolean; run?: ScheduleIndexTaskRunner };
 
 export function loadDeviceSessionScheduleIndex(
@@ -344,51 +370,48 @@ export async function loadSharedSessionScheduleIndex(
 ): Promise<Map<string, RemoteSessionScheduleInfo>> {
   const cache = scheduleIndexCache(includeHistory);
   const cacheGeneration = scheduleIndexCacheGeneration;
-  const runLoad: ScheduleIndexTaskRunner = run ?? ((task) => task());
-  const start = () => loadSessionScheduleIndexThrottled(deviceId, () => {
+  const assertCanStart = () => {
+    if (cacheGeneration !== scheduleIndexCacheGeneration) throw new Error('Schedule index cache cleared');
     if (!canStart()) throw new Error('Schedule index consumer inactive');
-    return runLoad(() => {
+  };
+  const start = () => loadSessionScheduleIndexThrottled(deviceId, () => {
+    assertCanStart();
+    cache.eventInvalidated.delete(deviceId);
+    cache.lastLoadAt.set(deviceId, Date.now());
+    const invalidationVersion = getScheduleIndexInvalidationVersion(deviceId, includeHistory);
+    return withTransientRemoteRetry(() => {
+      if (cacheGeneration !== scheduleIndexCacheGeneration) throw new Error('Schedule index cache cleared');
       if (!canStart()) {
-        if (cacheGeneration === scheduleIndexCacheGeneration) {
-          const entry = cache.entries.get(deviceId);
-          if (entry?.pending) entry.invalidated = true;
-        }
+        const entry = cache.entries.get(deviceId);
+        if (entry?.pending) entry.invalidated = true;
         throw new Error('Schedule index consumer inactive');
       }
-      cache.eventInvalidated.delete(deviceId);
-      cache.lastLoadAt.set(deviceId, Date.now());
-      const invalidationVersion = getScheduleIndexInvalidationVersion(deviceId, includeHistory);
-      return withTransientRemoteRetry(() => {
-        if (!canStart()) {
-          if (cacheGeneration === scheduleIndexCacheGeneration) {
-            const entry = cache.entries.get(deviceId);
-            if (entry?.pending) entry.invalidated = true;
-          }
-          throw new Error('Schedule index consumer inactive');
-        }
-        return loadSessionScheduleIndex(maker, {
-          includeHistory,
-          throwOnTransientRunListError: true,
-          isDeviceUnresponsive: () => unresponsiveDevicesStore.has(deviceId),
-        });
-      }).then((index) => {
-        if (!includeHistory && cacheGeneration === scheduleIndexCacheGeneration
-          && invalidationVersion === getScheduleIndexInvalidationVersion(deviceId)) {
-          const failedScheduleIds = new Set<string>();
-          for (const info of index.values()) {
-            if (info.latestFailedRun || info.hasUnreadFailedRun) failedScheduleIds.add(info.scheduleId);
-          }
-          scheduleBoundSessionsByDevice.set(deviceId, {
-            sessionIds: new Set(index.keys()),
-            failedScheduleIds,
-            invalidationVersion,
-          });
-        }
-        return index;
+      return loadSessionScheduleIndex(maker, {
+        includeHistory,
+        throwOnTransientRunListError: true,
+        isDeviceUnresponsive: () => unresponsiveDevicesStore.has(deviceId),
       });
+    }).then((index) => {
+      if (!includeHistory && cacheGeneration === scheduleIndexCacheGeneration
+        && invalidationVersion === getScheduleIndexInvalidationVersion(deviceId)) {
+        const failedScheduleIds = new Set<string>();
+        for (const info of index.values()) {
+          if (info.latestFailedRun || info.hasUnreadFailedRun) failedScheduleIds.add(info.scheduleId);
+        }
+        scheduleBoundSessionsByDevice.set(deviceId, {
+          sessionIds: new Set(index.keys()),
+          failedScheduleIds,
+          invalidationVersion,
+        });
+      }
+      return index;
     });
   }, {
     includeHistory,
+    run: run && ((task) => run(() => {
+      assertCanStart();
+      return task();
+    })),
     reloadInvalidated: async () => {
       if (cacheGeneration !== scheduleIndexCacheGeneration) throw new Error('Schedule index cache cleared');
       return read();
