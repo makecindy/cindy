@@ -9,13 +9,13 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
-import { removeRecentWorkdir } from '../../../desktop/src/main/localDb/ipc/recentWorkdirsCore.js';
+import { removeRecentWorkdir, upsertRecentWorkdir } from '../../../desktop/src/main/localDb/ipc/recentWorkdirsCore.js';
 import { scanAtResourceCatalog } from '../../../desktop/src/main/maker-ipc/atResourcesCore.js';
 import { createProjectSkillPreparation } from '../../../desktop/src/main/maker-ipc/agentSkillListIpcBoundary.js';
 import { prepareAtResourceSkillLinks } from '../../../desktop/src/main/maker-ipc/atResourceSkillPreparation.js';
 import { projectSkillLinkWrites } from '../../../desktop/src/main/maker-host/projectSkillLinkWrites.js';
 import { prepareSharedProjectSkillLinks } from '../../../desktop/src/main/maker-host/shared-global-skills.js';
-import { recordProjectRoot, setProjectDirectories } from '../../../desktop/src/main/projectDirectoryStore.js';
+import { setProjectDirectories } from '../../../desktop/src/main/projectDirectoryStore.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { captureProjectRoot } from '@cindy/maker-core/at-resources';
 import type { ContextUsageData } from '@cindy/maker-core';
@@ -47,7 +47,7 @@ async function worktreeFixture(context: TestContext) {
     sqlite.close();
     await fs.rm(profileDir, { force: true, recursive: true });
   });
-  sqlite.exec('CREATE TABLE recent_workdirs(path TEXT, last_used_at INTEGER)');
+  sqlite.exec('CREATE TABLE recent_workdirs(path TEXT PRIMARY KEY, last_used_at INTEGER NOT NULL)');
   configureHostOwner({ userDataDir: profileDir, ownerId });
   setCurrentDbClient(client, ownerId);
   const tree = path.join(profileDir, 'repo', '.cindy-worktrees', 'task');
@@ -82,7 +82,6 @@ async function worktreeFixture(context: TestContext) {
   } : undefined).scan('claude-code', { workingDir });
   await write();
   return { profileDir, tree, registry, meta, scan, write, client,
-    addProject: (root: string) => sqlite.prepare('INSERT INTO recent_workdirs (path, last_used_at) VALUES (?, ?)').run(root, 1),
     setState: (value: string | null) => { state = value; },
     hold: () => { held = true; },
     onSessionRead: (callback: () => Promise<void>) => { onRead = callback; } };
@@ -98,8 +97,7 @@ async function projectGrantFixture(t: TestContext, kind: 'project root' | 'attac
   await fs.mkdir(agents, { recursive: true });
   await fs.writeFile(path.join(target, 'private.txt'), 'fixture');
   await fs.writeFile(path.join(agents, 'private.md'), '---\ndescription: Private fixture\n---\n');
-  fixture.addProject(project);
-  await recordProjectRoot(await captureProjectRoot(project), check);
+  assert.equal(await upsertRecentWorkdir(project), true);
   if (kind === 'attachment') await setProjectDirectories(scope, [{ path: target, access: 'read' }], check);
   const revoke = async () => {
     if (kind === 'project root') assert.equal((await removeRecentWorkdir(project)).deleted, true);
