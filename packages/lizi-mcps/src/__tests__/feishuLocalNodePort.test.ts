@@ -500,28 +500,7 @@ describe('Feishu local CLI Node port', () => {
   });
 
   it('passes only a validated verification URL to the setup callback', async () => {
-    const spawnFn = fakeSpawn((argv, env, child) => {
-      void (async () => {
-        if (argv.includes('--no-wait')) {
-          const payload = JSON.stringify({
-            verification_url: 'https://open.feishu.cn/verify?user_code=ABC',
-            device_code: 'fixture-device-code',
-          });
-          setImmediate(() => {
-            child.stdout.emit('data', Buffer.from(payload));
-            child.emit('close', 0);
-          });
-        } else {
-          const dir = path.join(env.HOME ?? '', '.config', 'lark-cli');
-          await fs.mkdir(dir, { recursive: true });
-          await fs.writeFile(path.join(dir, 'auth.json'), 'fixture-new-login-profile');
-          setImmediate(() => {
-            child.stdout.emit('data', Buffer.from('{"ok":true}'));
-            child.emit('close', 0);
-          });
-        }
-      })().catch(() => setImmediate(() => child.emit('error', new Error('fake spawn failed'))));
-    });
+    const spawnFn = loginSpawn('https://open.feishu.cn/verify?user_code=ABC');
     const { port } = await createPort({ spawnFn, initial: null });
     let seen = '';
     const result = await port.connect({ mode: 'login', onAuthorizationUrl: url => { seen = url; } });
@@ -565,10 +544,16 @@ describe('Feishu local CLI Node port', () => {
     expect(credentials.writes).toEqual([archive('fixture-new-login')]);
   });
 
-  function loginSpawn(url: string) {
+  function loginSpawn(url: string, scope = 'sheets:spreadsheet drive:drive') {
     return fakeSpawn((argv, env, child) => {
       void (async () => {
-        if (argv.includes('--no-wait')) {
+        if (argv[0] === 'auth' && argv[1] === 'status') {
+          const payload = JSON.stringify({ identities: { user: { available: true, tokenStatus: 'valid', scope } } });
+          setImmediate(() => {
+            child.stdout.emit('data', Buffer.from(payload));
+            child.emit('close', 0);
+          });
+        } else if (argv.includes('--no-wait')) {
           const payload = JSON.stringify({
             verification_url: url,
             device_code: 'fixture-device-code',
@@ -596,6 +581,25 @@ describe('Feishu local CLI Node port', () => {
     const result = await port.connect({ mode: 'login', onAuthorizationUrl: vi.fn() });
     expect(result.reasonCode).toBe('CLI_FAILED');
     expect(spawnFn.mock.calls.some(([, argv]) => argv.includes('--device-code'))).toBe(false);
+  });
+
+  it.each(['login', 'import-terminal'] as const)('does not replace a saved profile when %s lacks a required scope', async (mode) => {
+    const spawnFn = loginSpawn('https://open.feishu.cn/verify?user_code=ABC', 'sheets:spreadsheet');
+    const initial = archive('fixture-managed-profile');
+    const { port, root, homeDir, credentials } = await createPort({ spawnFn, initial });
+    const beforeCommit = vi.fn();
+
+    await expect(port.connect({ mode, beforeCommit })).resolves.toMatchObject({ ok: false, reasonCode: 'SCOPE_MISSING' });
+    const completionCall = spawnFn.mock.calls.find(([, argv]) => argv.includes('--device-code'));
+    const profileHome = mode === 'login' ? completionCall?.[2].env?.HOME : homeDir;
+    expect(profileHome).toEqual(expect.any(String));
+    if (mode === 'login') expect(profileHome).not.toBe(homeDir);
+    expect(spawnFn).toHaveBeenLastCalledWith(mode === 'login' ? completionCall?.[0] : expect.any(String), ['auth', 'status', '--json'],
+      expect.objectContaining({ env: expect.objectContaining({ HOME: profileHome }) }));
+    expect(beforeCommit).not.toHaveBeenCalled();
+    expect(credentials.value).toBe(initial);
+    expect(credentials.writes).toEqual([]);
+    expect((await fs.readdir(root)).filter(name => name.startsWith('feishu-local-login-'))).toHaveLength(0);
   });
 
   it('does not commit a login when a newer reauthorization wins', async () => {
