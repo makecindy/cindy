@@ -843,7 +843,7 @@
 | `maker:codex-compaction:get` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `maker:codex-compaction:set` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `maker:codex-runtime-route:get` | invoke | contract | — | 7 | `bootstrap-electron.ts` |
-| `maker:collaboration-settings:get` | invoke | A（设置与偏好） | — | 2 | `maker-ipc/register.ts` |
+| `maker:collaboration-settings:get` | invoke | contract | — | 2 | `maker-ipc/register.ts` |
 | `maker:collaboration-settings:reset` | invoke | A（设置与偏好） | — | 0 | `maker-ipc/register.ts` |
 | `maker:collaboration-settings:set` | invoke | A（设置与偏好） | — | 0 | `maker-ipc/register.ts` |
 | `maker:compact-session` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/register.ts` |
