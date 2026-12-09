@@ -345,6 +345,53 @@ describe('NetworkRecoveryAutoResume', () => {
     expect(h.service.getRecoveryBudget('worker-two')?.onlineAttempts).toBe(0);
   });
 
+  it.each(['expired', 'exhausted'] as const)('allows a sleep-held wait to wake once but rejects the next ordinary failure if its prior budget is %s', async limit => {
+    let held = true;
+    const h = createHarness({
+      sleepGate: { isHeld: () => held, subscribeAwake: () => () => {} },
+      probeConnectivity: vi.fn(async () => true),
+    });
+    const token = h.nextToken();
+    const expiresAt = limit === 'expired' ? h.getNow() - 1 : h.getNow() + NETWORK_RECOVERY_MAX_WAIT_MS;
+    const onlineAttempts = limit === 'exhausted' ? NETWORK_RECOVERY_MAX_ONLINE_ATTEMPTS : 0;
+    expect(h.service.restore('sleep-session', token, {
+      reason: 'network', sleepHeld: true, firstFailedAt: expiresAt - NETWORK_RECOVERY_MAX_WAIT_MS,
+      expiresAt, onlineAttempts,
+    })).toBe(true);
+    await h.advanceBy(60_000);
+    expect(h.deps.continueSession).not.toHaveBeenCalled();
+    held = false;
+    h.service.notifyNetworkChanged('system-resume');
+    await h.advanceBy(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
+    expect(h.deps.continueSession).toHaveBeenCalledOnce();
+    expect(h.service.getRecoveryBudget('sleep-session')).toMatchObject({ expiresAt, onlineAttempts });
+    const next = h.nextToken();
+    expect(await h.service.onRecoverableError('sleep-session', { message: 'ECONNREFUSED' }, next)).toBe(false);
+    expect(h.deps.cancel).toHaveBeenCalledWith('sleep-session', next);
+    await h.advanceBy(NETWORK_RECOVERY_MAX_WAIT_MS);
+    expect(h.deps.continueSession).toHaveBeenCalledOnce();
+  });
+
+  it('returns to the three-attempt ordinary budget when a fresh sleep-held continuation fails awake without progress', async () => {
+    let held = true;
+    const h = createHarness({
+      sleepGate: { isHeld: () => held, subscribeAwake: () => () => {} },
+      probeConnectivity: vi.fn(async () => true),
+    });
+    expect(await h.service.onRecoverableError('sleep-session', { message: 'ECONNREFUSED' }, h.nextToken(), true)).toBe(true);
+    held = false;
+    h.service.notifyNetworkChanged('system-resume');
+    await h.advanceBy(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
+    expect(h.service.getRecoveryBudget('sleep-session')?.onlineAttempts).toBe(0);
+    for (let attempt = 1; attempt <= NETWORK_RECOVERY_MAX_ONLINE_ATTEMPTS; attempt++) {
+      expect(await h.service.onRecoverableError('sleep-session', { message: 'ECONNREFUSED' }, h.nextToken())).toBe(true);
+      await h.advanceBy(NETWORK_RECOVERY_PROBE_BACKOFF_MS[0]);
+      expect(h.service.getRecoveryBudget('sleep-session')?.onlineAttempts).toBe(attempt);
+    }
+    expect(await h.service.onRecoverableError('sleep-session', { message: 'ECONNREFUSED' }, h.nextToken())).toBe(false);
+    expect(h.deps.continueSession).toHaveBeenCalledTimes(1 + NETWORK_RECOVERY_MAX_ONLINE_ATTEMPTS);
+  });
+
   it('does not consume an ordinary waiting attempt when a scheduled wake fires during a new sleep', async () => {
     let held = false;
     const h = createHarness({

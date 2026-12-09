@@ -8,6 +8,8 @@ import {
   resolveSleepAwareMode,
   type SleepAwareMode,
   SLEEP_CLOCK_FALLBACK_MS,
+  SLEEP_CANCEL_INPUT_GRACE_MS,
+  SLEEP_UNCONFIRMED_WAKE_OBSERVE_MS,
   SLEEP_SAMPLE_INTERVAL_MS,
   SLEEP_WAKE_STABLE_MS,
 } from '../sleepAware.js';
@@ -140,7 +142,7 @@ describe('sleep-aware shadow state', () => {
     expect(h.log).toHaveBeenLastCalledWith('state changed', { from: 'waking', to: 'awake', reason: 'stable', sinceResumeMs: 125_000 });
   });
 
-  it('records short wake segments without resume and falls back only after ten continuously awake minutes', () => {
+  it('records short wake segments without resume and falls back only after thirty continuously awake minutes', () => {
     const h = harness();
     h.emit('suspend');
     for (let i = 0; i < 3; i++) {
@@ -231,6 +233,67 @@ describe('sleep-aware enforcement', () => {
     expect(h.log).toHaveBeenLastCalledWith('state changed', {
       from: 'asleep', to: 'awake', reason: 'user-input', idleSeconds: 0,
     });
+  });
+
+  it('does not mistake input during the suspend-to-sleep tail for wake', () => {
+    const h = harness('darwin', 'enforce');
+    h.emit('suspend');
+    h.advance(2_000);
+    h.setIdle(0);
+    h.advance(1_000);
+    expect(h.tracker.getState()).toBe('asleep');
+    h.setIdle(10);
+    h.advance(11_000);
+    expect(h.tracker.isHeld()).toBe(true);
+    h.jump(60_000);
+    h.setIdle(80);
+    h.advance(5_000);
+    expect(h.tracker.isHeld()).toBe(true);
+    expect(h.log.mock.calls.filter(([message, fields]) => message === 'state changed' && fields.to === 'awake')).toHaveLength(0);
+  });
+
+  it('accepts cancelled suspend only for input occurring after the quiet 30 second threshold', () => {
+    const h = harness('darwin', 'enforce');
+    h.emit('suspend');
+    h.advance(SLEEP_CANCEL_INPUT_GRACE_MS);
+    h.setIdle(5);
+    h.advance(2_000);
+    expect(h.tracker.isHeld()).toBe(true);
+    h.setIdle(0);
+    h.advance(1_000);
+    expect(h.tracker.getState()).toBe('awake');
+  });
+
+  it.each(['unlock', 'user-input', 'clock-fallback'] as const)('reverts a no-resume %s wake if a clock gap follows during observation', reason => {
+    const h = harness('darwin', 'enforce');
+    const listener = vi.fn();
+    h.tracker.subscribe(listener);
+    h.emit('suspend');
+    h.jump(60_000);
+    if (reason === 'unlock') h.emit('unlock-screen');
+    if (reason === 'user-input') { h.advance(2_000); h.setIdle(0); h.advance(1_000); }
+    if (reason === 'clock-fallback') h.advance(SLEEP_CLOCK_FALLBACK_MS);
+    expect(h.tracker.isHeld()).toBe(false);
+    h.setIdle(300);
+    h.advance(SLEEP_UNCONFIRMED_WAKE_OBSERVE_MS - 1_000);
+    h.jump(60_000);
+    expect(h.tracker.isHeld()).toBe(true);
+    expect(listener.mock.calls).toEqual([['asleep'], ['awake'], ['asleep']]);
+    expect(h.log).toHaveBeenCalledWith('false wake reverted', { reason, durationMs: 60_000 });
+    expect(h.log).toHaveBeenLastCalledWith('state changed', { from: 'awake', to: 'asleep', reason: 'false-wake-reverted' });
+    h.emit('resume');
+    h.emit('unlock-screen');
+    expect(h.tracker.getState()).toBe('awake');
+  });
+
+  it('stops the no-resume observation after 120 stable seconds and never infers a new sleep from a later gap', () => {
+    const h = harness('darwin', 'enforce');
+    h.emit('suspend');
+    h.emit('unlock-screen');
+    h.advance(SLEEP_UNCONFIRMED_WAKE_OBSERVE_MS);
+    h.jump(60_000);
+    expect(h.tracker.getState()).toBe('awake');
+    expect(h.log.mock.calls.some(([message]) => message === 'false wake reverted')).toBe(false);
   });
 
   it('stays shadow on macOS by default and off outside macOS', () => {
