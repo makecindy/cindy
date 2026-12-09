@@ -393,7 +393,7 @@ import { fetchRemoteMediaImageBytes, openRemoteMediaForSave } from './device-lin
 import { saveMediaStream } from './mediaSaveStream';
 import * as imageCacheStore from './imageCacheStore.desktop';
 import { readCachedImage } from './cindy-media/readCachedImage';
-import { forwardSessionImage } from './cindy-media/sessionImageClient.js';
+import { captureSessionImageOwner, forwardSessionImage } from './cindy-media/sessionImageClient.js';
 import { registerLightboxMediaIpc } from './lightboxMediaIpc';
 import { collectStreamWithLimit, REMOTE_IMAGE_MAX_BYTES } from './lightboxMediaActions';
 import { createChatAttachmentSaveHandler } from './chatAttachmentSave';
@@ -1755,13 +1755,9 @@ function installHostClientMode(): boolean {
     proxy: ipcProxy,
     async invoke(event, entry, args, document) {
       if (entry.channel === 'media:cache-for-session') {
-        const owner = projectWindowOwnerStamp();
         return forwardSessionImage(args, {
-          check() {
-            document.signal.throwIfAborted();
-            if (!owner.dataOwnerId || isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending
-              || !matchesHostIpcOwnerStamp(owner, projectWindowOwnerStamp())) throwIpcError('OWNER_CHANGED', 'Media owner changed');
-          },
+          check: captureSessionImageOwner(() => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending
+            ? null : projectWindowOwnerStamp(), document.signal),
           profileDir: app.getPath('userData'), resolveLegacy: url => imageCacheStore.resolveSafe(url).absPath,
           fetchRemoteImage: fetchLightboxImage, fetchRemoteMediaImage: fetchRemoteMediaImageBytes, now: Date.now,
           invoke: input => ipcProxy.invoke(entry, [input], document),

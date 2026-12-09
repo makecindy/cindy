@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { renameSyncWithRetry, stageExclusiveFileSync } from '../../../desktop/src/main/utils/atomicWriteFile.js';
 
 export interface PlanEdit {
@@ -12,6 +13,15 @@ export interface PlanEdit {
 export interface PlanAuthority {
   pending(sessionId: string): readonly { request: { kind?: string; requestId?: string; planFilePath?: string } }[];
   roots(sessionId: string): Promise<readonly string[]>;
+}
+
+function physicalParent(file: string): string {
+  try { return fs.realpathSync(path.dirname(file)); }
+  catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') throwIpcError('NOT_FOUND', 'Plan directory no longer exists');
+    throw error;
+  }
 }
 
 export async function writePendingPlan(edit: PlanEdit, authority: PlanAuthority, check: () => void) {
@@ -28,7 +38,7 @@ export async function writePendingPlan(edit: PlanEdit, authority: PlanAuthority,
   const roots = await authority.roots(edit.sessionId);
   check();
   if (!pending()) return denied;
-  const parent = fs.realpathSync(path.dirname(file));
+  const parent = physicalParent(file);
   const target = path.join(parent, path.basename(file));
   const allowed = roots.some(root => {
     let real: string;
@@ -48,7 +58,7 @@ export async function writePendingPlan(edit: PlanEdit, authority: PlanAuthority,
     if (directory.dev !== currentDirectory.dev || directory.ino !== currentDirectory.ino || !currentDirectory.isDirectory()) return denied;
     const now = fs.lstatSync(target, { bigint: true, throwIfNoEntry: false });
     if (now?.ino !== before?.ino || now?.dev !== before?.dev || now?.ctimeNs !== before?.ctimeNs
-      || fs.realpathSync(path.dirname(file)) !== parent) return denied;
+      || physicalParent(file) !== parent) return denied;
     check();
     if (!pending()) return denied;
     renameSyncWithRetry(temporary, target);

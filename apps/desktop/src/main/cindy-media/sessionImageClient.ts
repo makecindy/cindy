@@ -1,3 +1,4 @@
+import { matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { getSensitiveMediaBlocklist, isPathAllowedAgainst } from '../filePathPolicy.js';
@@ -12,6 +13,17 @@ interface ClientPorts extends Pick<LightboxMediaDeps, 'fetchRemoteImage' | 'fetc
   check(): void;
   resolveLegacy(url: string): string;
   invoke(input: unknown): Promise<unknown>;
+}
+
+export function captureSessionImageOwner(readOwner: () => HostIpcOwnerStamp | null, signal: AbortSignal) {
+  const owner = readOwner();
+  return () => {
+    signal.throwIfAborted();
+    const current = readOwner();
+    if (!owner?.dataOwnerId || !current || !matchesHostIpcOwnerStamp(owner, current)) {
+      throwIpcError('OWNER_CHANGED', 'Media owner changed');
+    }
+  };
 }
 
 export async function forwardSessionImage(args: readonly unknown[], deps: ClientPorts) {
@@ -45,7 +57,7 @@ export async function forwardSessionImage(args: readonly unknown[], deps: Client
     image = await prepareSessionImageBytes(source, deps);
   }
   deps.check();
-  return withSessionImageTransfer(image, sessionId, transfer => {
+  return withSessionImageTransfer(deps.profileDir, image, sessionId, transfer => {
     deps.check();
     return deps.invoke(transfer);
   });

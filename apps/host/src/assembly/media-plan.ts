@@ -102,7 +102,7 @@ export const mediaPlanAssembly = {
           name = ref.hash + ext;
           mimeType = opened.mimeType;
         } else {
-          bytes = await readSessionImageTransfer(input);
+          bytes = await readSessionImageTransfer(ctx.profileDir, input);
           name = input.name;
           mimeType = input.mimeType;
           ext = input.ext;

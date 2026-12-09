@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,7 +7,8 @@ import test, { type TestContext } from 'node:test';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { HOST_INSTANCE_HEADER, HOST_IPC_CONTRACT_HEADER, HOST_IPC_FAMILIES, hostIpcFingerprint } from '@cindy/maker-shared/host-ipc-registry';
-import { forwardSessionImage } from '../../../desktop/src/main/cindy-media/sessionImageClient.js';
+import { cleanExpiredSessionImageTransfers, type SessionImageTransfer } from '../../../desktop/src/main/cindy-media/sessionImageTransferCore.js';
+import { captureSessionImageOwner, forwardSessionImage } from '../../../desktop/src/main/cindy-media/sessionImageClient.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
@@ -33,12 +34,12 @@ async function fixture(t: TestContext) {
   t.after(async () => { clearCurrentDbClient(); db.close(); await fs.rm(root, { recursive: true, force: true }); });
   const request = { kind: 'plan_review', requestId: 'open-plan', planFilePath: file };
   const recovered: string[][] = [];
-  const state = { pending: true, held: false, remoteHostId: '', beforeSessionRead: async () => {}, checkControl: () => {} };
+  const state = { pending: true, reviewIsCurrent: () => true, held: false, remoteHostId: '', beforeSessionRead: async () => {}, checkControl: () => {} };
   const assertWritable = () => { if (state.held) throw holdError('Held'); };
   const context = testAssemblyContext({ profileDir: profile, assertWritable,
     localDbAdmission: { readOwnerStamp: () => owner, isOwnerBoundaryPending: () => false, assertWritable, profileHoldGeneration: () => 0 },
     mediaPlan: {
-    pending: (id: string) => id === 'task' && state.pending ? [{ request }] : [],
+    pending: (id: string) => id === 'task' && state.pending && state.reviewIsCurrent() ? [{ request }] : [],
     readSession: async (id: string) => {
       await state.beforeSessionRead();
       return id === 'task' ? { workingDir: project, remoteHostId: state.remoteHostId } : null;
@@ -55,7 +56,7 @@ async function fixture(t: TestContext) {
   }
   const edit = (overrides = {}) => call('maker:write-plan-file', [{ sessionId: 'task', requestId: request.requestId,
     planFilePath: request.planFilePath, content: 'edited', ...overrides }]);
-  return { call, edit, recovered, state, profile, project, root, file, db, request, owner };
+  return { call, edit, recovered, state, profile, project, root, file, db, client, request, owner };
 }
 
 test('image retry selects the requested image once and refuses stale or held calls', async t => {
@@ -142,4 +143,101 @@ test('plan save rechecks the live review and account when the session lookup fin
     assert.equal(await fs.readFile(file, 'utf8'), 'initial');
     state.pending = true;
   }
+});
+
+test('a plan review follows the physical parent and reports a missing parent as not found', async t => {
+  const { project, root, request, file, edit, state } = await fixture(t);
+  const alias = path.join(root, 'project-alias');
+  await fs.symlink(project, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  request.planFilePath = path.join(alias, path.basename(file));
+  assert.deepEqual((await edit()).body.result, { success: true });
+  assert.equal(await fs.readFile(file, 'utf8'), 'edited');
+  const other = path.join(root, 'other');
+  await fs.mkdir(other);
+  const subdir = path.join(project, 'linked-directory');
+  await fs.symlink(other, subdir, process.platform === 'win32' ? 'junction' : 'dir');
+  request.planFilePath = path.join(subdir, 'draft.md');
+  assert.deepEqual((await edit()).body.result.success, false);
+  assert.deepEqual(await fs.readdir(other), []);
+  request.planFilePath = path.join(project, 'missing', 'plan.md');
+  const absent = await edit();
+  assert.equal(absent.status, 404);
+  request.planFilePath = file;
+  let checks = 0;
+  state.reviewIsCurrent = () => ++checks < 3;
+  assert.equal((await edit({ content: 'withdrawn' })).body.result.success, false);
+  assert.equal(await fs.readFile(file, 'utf8'), 'edited');
+});
+
+test('all three routes reject a mismatched database owner before using any task or image', async t => {
+  const { client, edit, call, db, file, recovered, state } = await fixture(t);
+  setCurrentDbClient(client, 'another-fixture-owner');
+  state.pending = false;
+  for (const reply of [
+    await edit(), await call('maker:images:retry', ['task', 'f'.repeat(64)]),
+    await call('media:cache-for-session', [{ url: 'cindy-media://blobs/' + 'f'.repeat(64) + '.png', sessionId: 'task' }]),
+  ]) {
+    assert.equal(reply.status, 409);
+    assert.equal(reply.body.error.code, 'OWNER_CHANGED');
+  }
+  assert.equal(await fs.readFile(file, 'utf8'), 'initial');
+  assert.deepEqual(recovered, []);
+  assert.deepEqual(db.prepare('SELECT count(*) AS n FROM media_blobs').get(), { n: 0 });
+});
+
+test('the shared profile holds exact image bytes only until success or error, and expires abandoned copies', async t => {
+  const { profile, call, db } = await fixture(t);
+  const directory = path.join(profile, 'media-handover');
+  const bytes = Buffer.from('fixture image');
+  async function send(corrupt: boolean) {
+    return forwardSessionImage([{ sessionId: 'task', url: 'cindy-remote-media://fixture/image' }], {
+      profileDir: profile, now: () => 0, resolveLegacy: () => assert.fail(), check() {},
+      fetchRemoteImage: async () => assert.fail(), fetchRemoteMediaImage: async () => ({ buffer: bytes, mimeType: 'image/png' }),
+      async invoke(raw) {
+        const transfer = raw as SessionImageTransfer;
+        const file = path.join(directory, transfer.transferId);
+        assert.deepEqual(await fs.readFile(file), bytes);
+        if (corrupt) await fs.writeFile(file, 'changed');
+        const reply = await call('media:cache-for-session', [transfer]);
+        if (reply.status !== 200) throw Object.assign(new Error('Host refused image'), { code: reply.body.error.code });
+        return reply.body.result;
+      },
+    });
+  }
+  await cleanExpiredSessionImageTransfers(profile);
+  await assert.rejects(send(true), { code: 'PRECONDITION_FAILED' });
+  assert.deepEqual(await fs.readdir(directory), []);
+  assert.deepEqual(db.prepare('SELECT count(*) AS n FROM media_blobs').get(), { n: 0 });
+  const cached = await send(false) as { url: string };
+  assert.deepEqual(await fs.readdir(directory), []);
+  const hash = createHash('sha256').update(bytes).digest('hex');
+  await fs.writeFile(path.join(profile, 'cindy-media', 'blobs', hash.slice(0, 2), hash + '.png'), Buffer.alloc(bytes.length));
+  const changed = await call('media:cache-for-session', [{ sessionId: 'task', url: cached.url }]);
+  assert.equal(changed.status, 409);
+  assert.equal(changed.body.error.code, 'PRECONDITION_FAILED');
+  const stale = randomUUID(), fresh = randomUUID();
+  for (const item of [stale, fresh, 'keep']) await fs.writeFile(path.join(directory, item), 'fixture');
+  for (const item of [stale, 'keep']) await fs.utimes(path.join(directory, item), 1, 1);
+  await cleanExpiredSessionImageTransfers(profile);
+  assert.deepEqual((await fs.readdir(directory)).sort(), [fresh, 'keep'].sort());
+});
+
+test('Desktop captures the owner before fetching and refuses to hand over after an account switch', async t => {
+  const { profile } = await fixture(t);
+  let stamp = { dataOwnerId: 'owner-before', ownerGeneration: 1 };
+  let invoked = 0;
+  const entered = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+  const sending = forwardSessionImage([{ sessionId: 'task', url: 'cindy-remote-media://fixture/image' }], {
+    profileDir: profile, now: () => 0, resolveLegacy: () => assert.fail(),
+    check: captureSessionImageOwner(() => stamp, new AbortController().signal),
+    fetchRemoteImage: async () => assert.fail(),
+    fetchRemoteMediaImage: async () => { entered.resolve(); await resume.promise; return { buffer: Buffer.from('image'), mimeType: 'image/png' }; },
+    invoke: async () => { invoked++; },
+  });
+  await entered.promise;
+  stamp = { dataOwnerId: 'owner-after', ownerGeneration: 2 };
+  resume.resolve();
+  await assert.rejects(sending, { code: 'OWNER_CHANGED' });
+  assert.equal(invoked, 0);
+  await assert.rejects(fs.stat(path.join(profile, 'media-handover')), { code: 'ENOENT' });
 });
