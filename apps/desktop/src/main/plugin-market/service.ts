@@ -3147,26 +3147,33 @@ export class PluginMarketService {
             if (!serverRecordMatchesInstalledGhost(record.pluginId, installed, current)) return;
             const instanceId = installedGhostStoragePart(installed);
             const approval = ghostInstallApprovalToken(installed.approval);
+            const reconcileAfterExit = async () => {
+              requireSameMarketOwner(owner);
+              const latest = ledger.installationForAuthorization(current);
+              if (!latest?.installed || !latest.byokManaged || !sameMarketInstallation(latest, current) || !mayRemove(latest)) return;
+              const stillInstalled = installedGhostMatchingMarketPluginNow(latest);
+              if (!stillInstalled || installedGhostStoragePart(stillInstalled) !== instanceId
+                || ghostInstallApprovalToken(stillInstalled.approval) !== approval) return;
+              await this.reconcileByokBindings();
+            };
             try {
               await waitForRevokedByokEngineStops(instanceId);
             } catch (error) {
               const key = JSON.stringify([owner, instanceId, current.pluginId, approval]);
               if (!this.pendingByokExitReconciliations.has(key)) {
                 this.pendingByokExitReconciliations.add(key);
-                void waitForRevokedByokEngineExits(instanceId).then(async () => {
-                  requireSameMarketOwner(owner);
-                  const latest = ledger.installationForAuthorization(current);
-                  if (!latest?.installed || !latest.byokManaged || !sameMarketInstallation(latest, current) || !mayRemove(latest)) return;
-                  const stillInstalled = installedGhostMatchingMarketPluginNow(latest);
-                  if (!stillInstalled || installedGhostStoragePart(stillInstalled) !== instanceId
-                    || ghostInstallApprovalToken(stillInstalled.approval) !== approval) return;
-                  await this.reconcileByokBindings();
-                }).catch(() => {}).finally(() => this.pendingByokExitReconciliations.delete(key));
+                void waitForRevokedByokEngineExits(instanceId).finally(() => {
+                  this.pendingByokExitReconciliations.delete(key);
+                }).then(reconcileAfterExit).catch(() => {});
               }
               throw error;
             }
             assertUnbound();
-            await uninstallGhostAndCleanup(installedGhostPhysicalRelId(installed), { skipMarketLedger: true, assertCurrent: assertUnbound });
+            await uninstallGhostAndCleanup(installedGhostPhysicalRelId(installed), {
+              skipMarketLedger: true,
+              assertCurrent: assertUnbound,
+              onNodeStopSettledLate: () => { void reconcileAfterExit().catch(() => {}); },
+            });
           }
           await this.withCapturedLedgerMutation(ledger, () => { ledger.markRemovedRecordIfUnchanged(current, null); });
         });

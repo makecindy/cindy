@@ -58,7 +58,7 @@ import {
   COPY_TEXT_TO_CLIPBOARD_CHANNEL,
   type CopyTextToClipboardParams,
 } from '../shared/textClipboard';
-import type { ByokStatus } from '../shared/modelAccess.js';
+import type { ByokRetryStatus, ByokStatus } from '../shared/modelAccess.js';
 import type { LocalPluginOauthRequest, LocalPluginSecretRequest } from '../shared/pluginOauth';
 import { REMOTE_VIEWER } from '../shared/remoteDesktopViewer';
 import { DEVICE_TERMINAL } from '../shared/deviceTerminal';
@@ -2637,7 +2637,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   modelAccess: {
     getByokStatus: (): Promise<ByokStatus> => ipcRenderer.invoke('model-access:byok-status'),
-    retryByok: (pluginId?: string): Promise<ByokStatus> => pluginId === undefined
+    retryByok: (pluginId?: string): Promise<ByokRetryStatus> => pluginId === undefined
       ? ipcRenderer.invoke('model-access:byok-retry')
       : ipcRenderer.invoke('model-access:byok-retry', pluginId),
     getStatus: (): Promise<ModelAccessStatusPayload> =>

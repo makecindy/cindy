@@ -18180,6 +18180,7 @@
       "byokInstalling": "Installation en cours",
       "byokInstallFailed": "Échec de l’installation",
       "byokUnsupported": "Non pris en charge sur cet appareil",
+      "byokBindingUnconfirmed": "Impossible de confirmer l’association au fournisseur. Réessayez plus tard.",
       "byokConfirmationRequired": "Installation soumise à approbation",
       "byokReviewInstall": "Examiner et installer",
       "byokRetryInstall": "Réessayer l’installation",

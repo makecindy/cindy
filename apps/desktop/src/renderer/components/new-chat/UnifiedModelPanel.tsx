@@ -2099,7 +2099,12 @@ function UnifiedModelPanelContent({
       </span>
       {!provider.byokPluginBindingInvalid && provider.byokPluginInstallState !== 'installing' && provider.byokPluginInstallState !== 'installed' && (
         <Button size="sm" variant="secondary" disabled={interactionDisabled || actionPending}
-          onClick={() => void runExternal(async () => { await window.electronAPI.modelAccess.retryByok(provider.byokPluginEngine?.pluginId); return true; })}>
+          onClick={() => void runExternal(async () => {
+            const status = await window.electronAPI.modelAccess.retryByok(provider.byokPluginEngine?.pluginId);
+            if (status.bindingRetry !== 'unconfirmed') return true;
+            toast.warning(t('newChat.pluginEngines.byokBindingUnconfirmed'));
+            return false;
+          })}>
           {t(provider.byokPluginInstallState === 'confirmation-required' ? 'newChat.pluginEngines.byokReviewInstall' : 'newChat.pluginEngines.byokRetryInstall')}
         </Button>
       )}

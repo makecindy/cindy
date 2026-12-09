@@ -63,8 +63,11 @@ function preserveBindingProjection(previous: readonly ByokProvider[], next: read
     const models = target?.models ?? [];
     for (const model of bindingModels) {
       const current = models.find(m => m.id === model.id);
-      if (current) Object.assign(current, model.pluginEngine ? { pluginEngine: model.pluginEngine } : { invalidPluginEngineModel: true });
-      else {
+      if (current) {
+        if (model.pluginEngine && (current.nativeApi === undefined || current.nativeApi === model.pluginEngine.wireProtocol)) {
+          current.pluginEngine = model.pluginEngine;
+        } else current.invalidPluginEngineModel = true;
+      } else {
         const { newSessionDefault: _default, ...metadata } = model;
         models.push({ ...metadata, agents: [], perAgent: {} });
       }
@@ -84,7 +87,7 @@ export function createByokSync(deps: ByokSyncDependencies) {
   let connections: ByokConnection[] = [];
   let status: ByokSyncStatus = { state: 'idle', providers: [] };
   let queue = Promise.resolve();
-  let inflight: Promise<void> | null = null;
+  let inflight: Promise<boolean> | null = null;
   let pendingRetryTimer: ReturnType<typeof setTimeout> | null = null;
   let pendingRetryAttempts = 0;
   let directoryVersion = 0;
@@ -119,9 +122,9 @@ export function createByokSync(deps: ByokSyncDependencies) {
       })),
     };
   }
-  function enqueue(operation: () => Promise<void>) {
+  function enqueue<T>(operation: () => Promise<T>) {
     const run = queue.then(operation);
-    queue = run.catch(() => undefined);
+    queue = run.then(() => {}, () => {});
     return run;
   }
   function clearPendingRetry() {
@@ -160,8 +163,9 @@ export function createByokSync(deps: ByokSyncDependencies) {
     pendingRetryTimer.unref?.();
   }
   async function refresh(generation: number) {
-    if (!current(generation)) return;
+    if (!current(generation)) return false;
     status = { ...status, state: 'syncing' };
+    let confirmed = false;
     try {
       const options = { method: 'GET', cache: 'no-store' } as const;
       let version = directoryVersion;
@@ -184,7 +188,7 @@ export function createByokSync(deps: ByokSyncDependencies) {
           throw error;
         }
       }
-      if (!current(generation)) return;
+      if (!current(generation)) return false;
       const capabilities = version === 0 ? [BYOK_PLUGIN_ENGINES_CAPABILITY] : [];
       const parsed = parseByokProvidersResponse(raw, capabilities);
       if (!parsed.ok || parsed.value.organizationId !== owner!.organizationId)
@@ -223,21 +227,23 @@ export function createByokSync(deps: ByokSyncDependencies) {
       directoryCapabilities = capabilities;
       publish(retained, nextCatalog.providers, false);
       catalog = nextCatalog;
+      confirmed = accepted;
       if (authoritativeDirectory) deps.onDirectoryAccepted?.();
       if (owner && (authoritativeDirectory || retainedBindings.length === 0)) deps.cache?.save(owner, catalog, connections, directoryCapabilities);
       if (catalog.providers.length === 0) {
         updateStatus('ready');
-        return;
+        return confirmed;
       }
       const rawCredentials = await deadline(
         deps.fetch(BYOK_CREDENTIALS_PATH, { method: 'GET', cache: 'no-store' }),
       );
-      if (!current(generation)) return;
+      if (!current(generation)) return false;
       applyCredentials(rawCredentials);
       schedulePendingRetry(generation);
     } catch {
       if (current(generation)) updateStatus('failed');
     }
+    return confirmed && current(generation);
   }
   function applyCredentials(raw: unknown) {
     const parsed = parseByokCredentialsResponse(raw);
@@ -302,8 +308,8 @@ export function createByokSync(deps: ByokSyncDependencies) {
         }
       }
     },
-    sync(): Promise<void> {
-      if (!owner) return Promise.resolve();
+    sync(): Promise<boolean> {
+      if (!owner) return Promise.resolve(false);
       if (inflight) return inflight;
       const generation = epoch;
       clearPendingRetry();

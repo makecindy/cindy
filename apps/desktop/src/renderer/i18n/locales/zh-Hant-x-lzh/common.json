@@ -17913,6 +17913,7 @@
       "byokInstalling": "安裝中",
       "byokInstallFailed": "安裝未成",
       "byokUnsupported": "此機不支援",
+      "byokBindingUnconfirmed": "暫不能確認綁定，稍後再試。",
       "byokConfirmationRequired": "須確認安裝",
       "byokReviewInstall": "審閱並安裝",
       "byokRetryInstall": "再試安裝",

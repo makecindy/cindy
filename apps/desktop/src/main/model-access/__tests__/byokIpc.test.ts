@@ -8,7 +8,7 @@ function harness(trusted = true) {
       state: 'ready' as const,
       providers: [{ providerId: 'byok-company', state: 'ready' as const }],
     })),
-    sync: vi.fn(async () => undefined),
+    sync: vi.fn(async () => true),
     retryBinding: vi.fn(async () => undefined),
   };
   const assertSender = vi.fn(() => {
@@ -44,7 +44,17 @@ describe('enterprise BYOK IPC boundary', () => {
     const id = 'c' + 'a'.repeat(24);
     await call('retry', id);
     expect(control.retryBinding).toHaveBeenCalledExactlyOnceWith(id, {});
-    expect(control.sync).not.toHaveBeenCalled();
+    expect(control.sync).toHaveBeenCalledOnce();
+    expect(control.sync.mock.invocationCallOrder[0]).toBeLessThan(control.retryBinding.mock.invocationCallOrder[0]!);
+  });
+  it('returns unconfirmed without starting installation when the directory refresh lacks an acknowledgement', async () => {
+    const { call, control } = harness();
+    control.sync.mockResolvedValueOnce(false);
+    await expect(call('retry', 'c' + 'a'.repeat(24))).resolves.toEqual({
+      ...control.getStatus(), bindingRetry: 'unconfirmed',
+    });
+    expect(control.sync).toHaveBeenCalledOnce();
+    expect(control.retryBinding).not.toHaveBeenCalled();
   });
   it('refresh returns only the runtime status', async () => {
     const { call, control } = harness();

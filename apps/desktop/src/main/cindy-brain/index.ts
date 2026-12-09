@@ -9185,7 +9185,7 @@ async function uninstallGhostAndCleanupLocked(
         runtime.stop(storagePart);
         await pluginRetirement.retire(storagePart);
         await stopPluginAppInstance(storagePart);
-        await getGhostNodeRuntimeBroker().stopAndWait(storagePart);
+        await getGhostNodeRuntimeBroker().stopAndWait(storagePart, undefined, undefined, options?.onNodeStopSettledLate);
         getGhostAgentSlot().clearGhost(storagePart);
         getGhostErrandSlot().clearGhost(storagePart);
         getGhostSubscriptionGateway().dropGhost(storagePart);

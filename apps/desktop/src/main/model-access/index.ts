@@ -617,9 +617,10 @@ export function initModelAccess(): void {
   const byokControl = {
     getStatus: () => byok.getStatus(),
     retryBinding: (pluginId: string, event: IpcMainInvokeEvent) => getPluginMarketService().retryByokBinding(pluginId, createWindowGhostInstallConsentPrompt(event.sender)),
-    sync: () => {
+    sync: async () => {
+      const scope = activeOwnerScopeKey();
       lastByokSyncStartedAt = Date.now();
-      return byok.sync();
+      return await byok.sync() && activeOwnerScopeKey() === scope && !isAppSessionBoundaryPending();
     },
   };
   registerByokIpc(ipcMain, byokControl, assertTrustedAppRendererEvent);

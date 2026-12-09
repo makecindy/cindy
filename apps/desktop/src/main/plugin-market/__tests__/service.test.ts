@@ -876,7 +876,7 @@ it('finds canonical root and organization instance keys without listing', () => 
 });
 
 describe('PluginMarketService migration and defaultInstall', () => {
-  it.each(['unbind', 'purge', 'late exit', 'rebound before exit'] as const)('maintains an ID-installed BYOK plugin through a hidden listing and %s', async (removalKind) => {
+  it.each(['unbind', 'purge', 'late exit', 'rebound before exit', 'late Node exit', 'rebound before Node exit'] as const)('maintains an ID-installed BYOK plugin through a hidden listing and %s', async (removalKind) => {
     const item = summary({ ghostId: 'droid', scope: 'organization', organizationId: 'org-1', namespace: 'acme' });
     const items = [item];
     const removals: PluginRemovalNotice[] = [];
@@ -945,6 +945,35 @@ describe('PluginMarketService migration and defaultInstall', () => {
         items.length = 0;
         removals.push(removal({ pluginId: item.id, ghostId: item.ghostId, namespace: 'acme' }));
         await h.service.snapshot();
+      } else if (removalKind === 'late Node exit' || removalKind === 'rebound before Node exit') {
+        bound = false;
+        const stopped = deferred();
+        const ghost = runtime.ghosts[0] as unknown as InstalledGhost;
+        trackRevokedByokEngineStop(installedGhostStoragePart(ghost), stopped.promise);
+        const cleanupStarted = vi.fn();
+        let onNodeExit!: () => void;
+        runtime.uninstall.mockImplementationOnce(async (_id, options: { onNodeStopSettledLate: () => void }) => {
+          cleanupStarted();
+          onNodeExit = options.onNodeStopSettledLate;
+          throw new Error('Node worker stop timed out');
+        });
+        const reconcile = h.service.reconcileByokBindings();
+        await Promise.resolve();
+        expect(cleanupStarted).not.toHaveBeenCalled();
+        stopped.resolve();
+        await reconcile;
+        expect(cleanupStarted).toHaveBeenCalledOnce();
+        expect(h.ledger.installationForPlugin({ ghostId: item.ghostId, namespace: 'acme' })).toMatchObject({ installed: true });
+        bound = removalKind === 'rebound before Node exit';
+        onNodeExit();
+        if (bound) {
+          expect(runtime.uninstall).toHaveBeenCalledOnce();
+          expect(h.ledger.installationForPlugin({ ghostId: item.ghostId, namespace: 'acme' })).toMatchObject({ installed: true });
+        } else {
+          await vi.waitFor(() => expect(h.ledger.installationForPlugin({ ghostId: item.ghostId, namespace: 'acme' })).toMatchObject({ installed: false }));
+          expect(runtime.uninstall).toHaveBeenCalledTimes(2);
+        }
+        return;
       } else if (removalKind !== 'unbind') {
         bound = false;
         const stopped = Promise.withResolvers<void>();

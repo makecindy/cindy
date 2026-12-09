@@ -1728,7 +1728,7 @@ export class GhostNodeRuntimeBroker {
     }
   }
 
-  async stopAndWait(ghostId: string, reason?: 'plugin-update', update?: LocalUpdateProcessWait): Promise<void> {
+  async stopAndWait(ghostId: string, reason?: 'plugin-update', update?: LocalUpdateProcessWait, onSettledLate?: () => void): Promise<void> {
     this.stoppedGhosts.add(ghostId);
     this.reconcileProcessExits(ghostId);
     const processes = new Set(this.liveProcesses.get(ghostId) ?? []);
@@ -1742,6 +1742,9 @@ export class GhostNodeRuntimeBroker {
     try {
       await Promise.all(exited);
     } catch (error) {
+      if (onSettledLate && this.stopGeneration.get(ghostId)?.value === generation) {
+        this.whenProcessesExited(ghostId, onSettledLate);
+      }
       if (!update) this.notifyWhenStopSettlesLate(ghostId, processes, generation);
       throw error;
     }

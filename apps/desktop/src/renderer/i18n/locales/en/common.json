@@ -18006,6 +18006,7 @@
       "byokInstalling": "Installing",
       "byokInstallFailed": "Installation failed",
       "byokUnsupported": "Unsupported on this device",
+      "byokBindingUnconfirmed": "Could not confirm the provider binding. Try again later.",
       "byokConfirmationRequired": "Installation needs approval",
       "byokReviewInstall": "Review and install",
       "byokRetryInstall": "Retry installation",

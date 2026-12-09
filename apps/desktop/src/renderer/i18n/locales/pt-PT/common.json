@@ -18180,6 +18180,7 @@
       "byokInstalling": "A instalar",
       "byokInstallFailed": "Falha na instalação",
       "byokUnsupported": "Não suportado neste dispositivo",
+      "byokBindingUnconfirmed": "Não foi possível confirmar a associação ao fornecedor. Tente novamente mais tarde.",
       "byokConfirmationRequired": "A instalação requer aprovação",
       "byokReviewInstall": "Rever e instalar",
       "byokRetryInstall": "Tentar instalar novamente",

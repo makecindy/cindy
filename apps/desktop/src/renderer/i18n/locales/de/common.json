@@ -18008,6 +18008,7 @@
       "byokInstalling": "Wird installiert",
       "byokInstallFailed": "Installation fehlgeschlagen",
       "byokUnsupported": "Auf diesem Gerät nicht unterstützt",
+      "byokBindingUnconfirmed": "Die Anbieterzuordnung konnte nicht bestätigt werden. Versuche es später erneut.",
       "byokConfirmationRequired": "Installation erfordert Zustimmung",
       "byokReviewInstall": "Prüfen und installieren",
       "byokRetryInstall": "Installation erneut versuchen",

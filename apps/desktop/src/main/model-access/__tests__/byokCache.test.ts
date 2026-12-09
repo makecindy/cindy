@@ -128,6 +128,41 @@ describe('encrypted BYOK snapshot contract', () => {
     expect(onDirectoryAccepted).toHaveBeenCalledOnce();
   });
 
+  it('retains the provider binding across key rotation but suspends a model with a different native API until confirmation', async () => {
+    const binding = { market: 'organization', pluginId: 'c' + 'a'.repeat(24), ghostId: 'droid', name: 'Droid' };
+    const route = { wireProtocol: 'anthropic-messages' };
+    const model = { ...provider.models[0], nativeApi: 'anthropic-messages' };
+    const confirmed = { ...directory, schemaVersion: 3, capabilities: ['byok_plugin_engines'],
+      providers: [{ ...provider, pluginEngine: binding, models: [{ ...model, pluginEngine: route }] }] };
+    const rotated = { ...credentials, credentials: [{ ...credentials.credentials[0], connectionRevision: 2 }] };
+    const legacy = (revision: string, nativeApi: string) => ({ ...directory, schemaVersion: 3, revision,
+      providers: [{ ...provider, connectionRevision: 2, models: [{ ...model, nativeApi }] }] });
+    const replace = vi.fn();
+    const fetch = vi.fn().mockResolvedValueOnce(confirmed).mockResolvedValueOnce(credentials)
+      .mockResolvedValueOnce(legacy('2', 'anthropic-messages')).mockResolvedValueOnce(rotated)
+      .mockResolvedValueOnce(legacy('3', 'openai-completions')).mockResolvedValueOnce(rotated)
+      .mockResolvedValueOnce({ ...confirmed, revision: '4', providers: [{ ...confirmed.providers[0], connectionRevision: 2 }] })
+      .mockResolvedValueOnce(rotated)
+      .mockRejectedValueOnce(new Error('offline'));
+    const runtime = createByokSync({ fetch, replace });
+    runtime.setOwner(owner);
+    await expect(runtime.sync()).resolves.toBe(true);
+    await expect(runtime.sync()).resolves.toBe(false);
+    expect(replace.mock.lastCall?.[1][0]).toMatchObject({
+      credential: { connectionRevision: 2 },
+      provider: { id: provider.id, pluginEngine: binding, models: [{ pluginEngine: route }] },
+    });
+    await expect(runtime.sync()).resolves.toBe(false);
+    expect(replace.mock.lastCall?.[2][0]).toMatchObject({
+      pluginEngine: binding, models: [{ nativeApi: 'openai-completions', invalidPluginEngineModel: true }],
+    });
+    expect(replace.mock.lastCall?.[2][0].models[0]).not.toHaveProperty('pluginEngine');
+    await expect(runtime.sync()).resolves.toBe(true);
+    expect(replace.mock.lastCall?.[2][0].models[0]).toMatchObject({ pluginEngine: route });
+    await expect(runtime.sync()).resolves.toBe(false);
+    expect(replace.mock.lastCall?.[2][0].models[0]).toMatchObject({ pluginEngine: route });
+  });
+
   it.each([
     { schemaVersion: 2, field: 'icon', value: '<svg/>' },
     {

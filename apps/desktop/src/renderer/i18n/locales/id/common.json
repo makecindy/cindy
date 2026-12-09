@@ -17990,6 +17990,7 @@
       "byokInstalling": "Menginstal",
       "byokInstallFailed": "Instalasi gagal",
       "byokUnsupported": "Tidak didukung di perangkat ini",
+      "byokBindingUnconfirmed": "Penautan penyedia belum dapat dikonfirmasi. Coba lagi nanti.",
       "byokConfirmationRequired": "Instalasi memerlukan persetujuan",
       "byokReviewInstall": "Tinjau dan instal",
       "byokRetryInstall": "Ulangi instalasi",

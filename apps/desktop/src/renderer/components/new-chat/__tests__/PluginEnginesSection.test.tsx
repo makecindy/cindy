@@ -2,6 +2,7 @@
 import { GOOGLE_GEMINI_MARK_DATA_URL } from '@cindy/maker-shared/branding';
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import React from 'react';
+import { toast } from '@/lib/toast';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/contexts/AuthContext', async (importOriginal) => ({
@@ -44,6 +45,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
         'newChat.pluginEngines.defaultModelHint': 'Uses the engine’s own default',
         'newChat.pluginEngines.unavailable': 'Unavailable',
         'newChat.pluginEngines.byokReviewInstall': 'Review and install',
+        'newChat.pluginEngines.byokBindingUnconfirmed': 'Could not confirm the provider binding. Try again later.',
         'newChat.pluginEngines.engineMissing': 'The plugin that provides this engine is turned off or uninstalled.',
         'todaySpend.unit.day': 'd',
         'todaySpend.unit.hour': 'h',
@@ -1051,8 +1053,11 @@ describe('BYOK host-routed plugin engine trigger', () => {
     }));
   });
 
-  it('opens install review for the exact hidden plugin from a plugin-only BYOK model row', async () => {
-    const retryByok = vi.fn(async () => ({ state: 'ready' as const, providers: [] }));
+  it.each([true, false])('reviews the exact plugin binding from a BYOK model row (confirmed=%s)', async confirmed => {
+    const warning = vi.spyOn(toast, 'warning').mockImplementation(() => '');
+    const retryByok = vi.fn(async () => ({ state: 'ready' as const, providers: [],
+      ...(confirmed ? {} : { bindingRetry: 'unconfirmed' as const }),
+    }));
     const prevApi = window.electronAPI;
     window.electronAPI = { ...prevApi, modelAccess: { ...prevApi?.modelAccess, retryByok } } as typeof window.electronAPI;
     const pluginId = 'c' + 'a'.repeat(24);
@@ -1072,7 +1077,10 @@ describe('BYOK host-routed plugin engine trigger', () => {
       expect(list.getByText('Bound Sonnet')).toBeTruthy();
       await act(async () => { fireEvent.click(list.getByRole('button', { name: 'Review and install' })); });
       expect(retryByok).toHaveBeenCalledExactlyOnceWith(pluginId);
+      if (confirmed) expect(warning).not.toHaveBeenCalled();
+      else expect(warning).toHaveBeenCalledExactlyOnceWith('Could not confirm the provider binding. Try again later.');
     } finally {
+      warning.mockRestore();
       window.electronAPI = prevApi;
     }
   });
