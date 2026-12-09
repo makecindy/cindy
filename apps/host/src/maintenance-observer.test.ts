@@ -1,5 +1,6 @@
+import { createServer, type AddressInfo, type Socket } from 'node:net';
 import assert from 'node:assert/strict';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,7 +11,7 @@ import { createFixedMaintenanceControl } from './maintenance-control.ts';
 import { createMaintenanceSpawn, createMaintenanceWriterCheck, type BoundReceipt } from './maintenance-launch.ts';
 import { createObservedRegistration, prepareTreeObservation, publishObservedExit, reconcileMaintenanceExit, registerObservedReceipt } from './maintenance-observer.ts';
 import type { MaintenanceTarget } from './maintenance-restart.ts';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { fork, spawn, type ChildProcess } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { ensureBackgroundHost } from './background.mjs';
 import { withWorkspaceMaintenanceReceipt } from '../../desktop/src/main/workspace-migration/service.js';
@@ -25,6 +26,18 @@ const first: MaintenanceTarget = {
   host: root, ownerGeneration: 3,
 };
 const second = { ...first, host: next, ownerGeneration: 1 };
+
+function parkedChild(pid: number, observerId: string, resume: () => void) {
+  const events = new EventEmitter();
+  return Object.assign(events, {
+    pid, connected: true, exitCode: null, signalCode: null, unref() {}, disconnect() {},
+    send(permit: string, done: () => void) {
+      if (permit === 'prepare') events.emit('message', observerId);
+      else { assert.equal(permit, observerId); resume(); }
+      done();
+    },
+  }) as unknown as ChildProcess;
+}
 
 function observe() {
   const observation = prepareTreeObservation();
@@ -72,11 +85,10 @@ test('ordinary exit after registration preserves early descendants and permits o
   let spawns = 0;
   const maintenanceSpawn = createMaintenanceSpawn({
     store, ownerRoot: directory, hasExited: async () => true, machine, prior: [{ target: first, stamp }], ownerGeneration: () => second.ownerGeneration,
-    async arm(_command, _args, _opts, obs) {
+    async armAtCreatorGate(_command, _args, _opts, obs) {
       spawns++;
-      const child = Object.assign(new EventEmitter(), { pid: next.pid, unref() {} }) as ChildProcess;
-      return { child, tree: { observerId: obs.observerId, rootMember: 0, host: next,
-        resume() { resumed++; }, abandonSuspended() {} } };
+      const child = parkedChild(next.pid, obs.observerId, () => { resumed++; });
+      return { child, tree: { observerId: obs.observerId, rootMember: 0, host: next } };
     },
     waitForEndpointRevocation: async () => false,
     onObservedHost() {},
@@ -122,16 +134,15 @@ test('ordinary launcher arms coverage before the first Host runs and cannot reus
   const events: string[] = [];
   const launch = createMaintenanceSpawn({
     store, ownerRoot: directory, hasExited: async () => true, machine, prior: [], ownerGeneration: () => 3,
-    async arm(_command, _args, _opts, obs) {
+    async armAtCreatorGate(_command, _args, _opts, obs) {
       events.push('armed');
       return {
-        child: Object.assign(new EventEmitter(), { pid: root.pid, unref() {} }) as ChildProcess,
-        tree: { observerId: obs.observerId, rootMember: 0, host: root, abandonSuspended() {},
-          resume() {
-            assert.equal(observation, obs);
-            events.push('running');
-            obs.receive({ type: 'created', sequence: 1, parent: 0, member: 1 });
-          } },
+        child: parkedChild(root.pid, obs.observerId, () => {
+          assert.equal(observation, obs);
+          events.push('running');
+          obs.receive({ type: 'created', sequence: 1, parent: 0, member: 1 });
+        }),
+        tree: { observerId: obs.observerId, rootMember: 0, host: root },
       };
     },
     onObservedHost(_host, obs) { observation = obs; events.push('bound'); },
@@ -340,11 +351,11 @@ test('two first launchers waiting before endpoint publication arm and resume exa
       store: createMaintenanceEvidenceStore(directory, async () => {}), ownerRoot: directory, hasExited: async () => false, machine, prior: [],
       ownerGeneration: () => 1, waitForEndpointRevocation: async () => false,
       onObservedHost() {}, onBound() {},
-      async arm(_command, _args, _opts, obs) {
+      async armAtCreatorGate(_command, _args, _opts, obs) {
         const host = { ...root, pid: root.pid + arms, instanceId: arms ? 'duplicate' : root.instanceId };
         arms++;
-        return { child: Object.assign(new EventEmitter(), { pid: host.pid, exitCode: null, signalCode: null, unref() {} }) as ChildProcess,
-          tree: { observerId: obs.observerId, rootMember: 0, host, resume() { resumes++; }, abandonSuspended() {} } };
+        return { child: parkedChild(host.pid, obs.observerId, () => { resumes++; }),
+          tree: { observerId: obs.observerId, rootMember: 0, host } };
       },
     }),
   });
@@ -418,4 +429,49 @@ test('loopback maintenance commit agrees with the stop count across receipt lock
   await released.promise;
   assert.deepEqual([accepted.status, stops], [202, 1]);
   assert.deepEqual(accepted.body, { accepted: true });
+});
+
+test('creator killed after a durable claim loses only its parked child and two reopeners reach one successor', { timeout: 35_000 }, async t => {
+  const profile = await fs.realpath(await fs.mkdtemp(join(tmpdir(), 'maintenance-proof-')));
+  const sockets = new Set<Socket>();
+  const server = createServer(socket => {
+    sockets.add(socket);
+    socket.once('close', () => sockets.delete(socket));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const port = (server.address() as AddressInfo).port.toString();
+  const launchers: ChildProcess[] = [];
+  t.after(async () => {
+    for (const child of launchers) if (child.exitCode === null && !child.signalCode) child.kill('SIGKILL');
+    for (const socket of sockets) socket.destroy();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await fs.rm(profile, { recursive: true, force: true });
+  });
+  const start = (mode: string) => {
+    const child = fork(fileURLToPath(new URL('../scripts/maintenance-launch-probe.ts', import.meta.url)), [mode, profile, port], {
+      execArgv: ['--import', 'tsx'], stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+    });
+    launchers.push(child);
+    const exit = once(child, 'exit');
+    const result = Promise.race([once(child, 'message').then(([message]) => message),
+      exit.then(() => { throw new Error('Launcher exited before its reply'); })]);
+    return { child, result, exit };
+  };
+  const creator = start('crash');
+  const original = await creator.result;
+  const claim = JSON.parse(await fs.readFile(join(profile, 'host-maintenance-launch.json'), 'utf8'));
+  assert.deepEqual(claim, { instanceId: original.instanceId, startedAtMs: original.startedAtMs, pid: original.pid });
+  assert.equal(await fs.readFile(join(profile, 'probe-events'), 'utf8'), 'arm\n');
+  creator.child.kill('SIGKILL');
+  await creator.exit;
+  const successor = start('open');
+  const ready = await successor.result;
+  assert.ok(ready.started && ready.instanceId !== original.instanceId);
+  await successor.exit;
+  const joiner = start('open');
+  const joined = await joiner.result;
+  await joiner.exit;
+  assert.deepEqual([joined.started, joined.instanceId, joined.pid], [false, ready.instanceId, ready.pid]);
+  assert.equal(await fs.readFile(join(profile, 'probe-events'), 'utf8'), 'arm\narm\nresume\n');
 });

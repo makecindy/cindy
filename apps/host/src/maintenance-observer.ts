@@ -15,7 +15,7 @@ export interface ArmedTree {
   readonly observerId: string;
   readonly rootMember: Member;
   readonly host: MaintenanceTarget['host'];
-  resume(): void;
+  resume(): void | Promise<void>;
   abandonSuspended(): void;
 }
 
@@ -87,7 +87,7 @@ export async function launchObservedGeneration<T>(
     observation.bindSuspended(tree);
     const binding = await bind(tree, observation);
     if (!observation.live) throw new Error('Lost startup coverage');
-    tree.resume();
+    await tree.resume();
     return { binding, observation };
   } catch (error) {
     tree.abandonSuspended();
