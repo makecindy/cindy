@@ -875,6 +875,38 @@ test('plus-signed radii and Tailwind arbitrary properties are checked', () => {
   // The hyphenated form inside prose / embedded CSS strings stays a report.
   assert.deepEqual(run('const h = "CSS example: border-radius: 6px";'), ['report']);
 });
+// P1 regression: skipped JSX regions must still collect isolated quoted link labels.
+test('quoted Markdown labels inside skipped JSX tags and expressions stay excluded', () => {
+  for (const source of [
+    'const view = <p title="[#4022](pr.md)" />;',
+    'const view = <p>{"[#4022](pr.md)"}</p>;',
+  ]) {
+    assert.deepEqual(matchBareColors(source), [], source);
+    assert.deepEqual(inspect(`${renderer}components/Example.tsx`, source), [], source);
+  }
+  const executable = `const view = <p>[{(node.style.color = '#fff', 'copy')}](help.md)</p>;`;
+  assert.deepEqual(matchBareColors(executable), ['#fff']);
+  assert.equal(inspect(`${renderer}components/Example.tsx`, executable).find(hit => hit.rule === 'bare-color')?.disposition, 'block');
+});
 
+// P1 regression: CSS content strings must not pair Markdown brackets across declarations.
+test('stylesheet declarations cannot be swallowed by Markdown label exemptions', () => {
+  const source = 'sheet.replaceSync(`p::before { content: "["; color: #fff; } p::after { content: "](help.md)"; }`);';
+  assert.deepEqual(matchBareColors(source), ['#fff']);
+  const finding = inspect(`${renderer}components/Example.tsx`, source).find(hit => hit.rule === 'bare-color');
+  assert.equal(finding?.value, '#fff');
+  assert.equal(finding?.disposition, 'block');
+});
 
+// P1 regression: a declaration longer than 64 KiB retains its color-bearing prefix.
+test('long style declarations retain color context beyond the former 64 KiB cutoff', () => {
+  const hex = 'background: linear-gradient(' + 'transparent 0%, '.repeat(5000) + '#fff);';
+  const numeric = 'boxShadow: 0 0 0 ' + 'transparent 0%, '.repeat(5000) + 'rgba(1, 2, 3, .5);';
+  assert.deepEqual(matchBareColors(hex), ['#fff']);
+  assert.deepEqual(matchBareColors(numeric), ['rgba(1, 2, 3, .5)']);
+  for (const source of [hex, numeric]) {
+    const finding = inspect(`${renderer}components/Example.tsx`, source).find(hit => hit.rule === 'bare-color');
+    assert.equal(finding?.disposition, 'block');
+  }
+});
 
