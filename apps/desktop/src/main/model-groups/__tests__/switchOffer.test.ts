@@ -1220,6 +1220,46 @@ describe('model group session bindings', () => {
     expect(await isModelGroupSessionDetachedForDispatch('bot-s1')).toBe(false);
   });
 
+  it.each([
+    { outcome: 'applied', result: { persistedRoute: true }, switched: true },
+    { outcome: 'deferred', result: { deferred: true }, switched: false },
+    { outcome: 'superseded', result: { superseded: true }, switched: false },
+    { outcome: 'handoff refused', result: { contextWindowConfirmationRequired: 100_000 }, switched: false },
+    { outcome: 'persistence failed', result: null, switched: false },
+  ])('releases a local computer-group binding only after a successful same-engine route ($outcome)', async ({ result, switched }) => {
+    const sessionId = 'local-route-group-release';
+    const selection = { type: 'route', id: 'r1' } as const;
+    bindModelGroupSession(sessionId, selection, CURRENT, NOW);
+    const order: string[] = [];
+    const pinLocalSource = vi.fn(async () => { order.push('pin account'); });
+    const releaseLocalProviderGroup = vi.fn(async () => { order.push('release group'); });
+    const applySameEngineRoute = vi.fn(async () => {
+      order.push('apply route');
+      expect(releaseLocalProviderGroup).not.toHaveBeenCalled();
+      if (!result) throw new Error('route persistence failed');
+      return result;
+    });
+    const performCrossSwitch = vi.fn(async () => ({ switched: false }));
+
+    const applied = await runModelGroupBeforeSend({
+      readSession: async () => ({ ...ROW, agentDeviceId: null }),
+      evaluateTurnRouting: async () => ({
+        action: 'switch', cause: 'cache-expired', crossEngine: false, crossLocation: false,
+        selection, groupName: '主力', fromLabel: 'GPT · A', toLabel: 'GPT · B',
+        target: { ...CANDIDATES[3], agentDeviceId: null },
+      }),
+      pinLocalSource, releaseLocalProviderGroup, applySameEngineRoute, performCrossSwitch,
+    }, sessionId);
+
+    expect(applied.switched).toBe(switched);
+    expect(order).toEqual(switched ? ['pin account', 'apply route', 'release group'] : ['pin account', 'apply route']);
+    if (switched) {
+      expect(releaseLocalProviderGroup).toHaveBeenCalledExactlyOnceWith(sessionId, 'acct-b');
+    } else {
+      expect(releaseLocalProviderGroup).not.toHaveBeenCalled();
+    }
+  });
+
   it('evaluates and switches bound model group before send on scheduled runs without model override', async () => {
     bindModelGroupSession('sched-s1', { type: 'route', id: 'r1' }, CURRENT, 10);
     const evaluateTurnRouting = vi.fn(async () => ({

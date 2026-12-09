@@ -110,13 +110,26 @@ function validateMissingTarget(
   throw new MemoryError('not-found', `memory not found: ${filename}`);
 }
 
+function availableScopes(ctx: WithStoreContext, scope?: MemoryScopeName): readonly MemoryScopeName[] {
+  if (!scope) return SCOPE_NAMES.filter((name) => ctx.scopes[name]);
+  if (!ctx.scopes[scope]) throw new MemoryError('invalid-scope', `scope "${scope}" is unavailable in this task`);
+  return [scope];
+}
+
+export function scopeForNew(ctx: WithStoreContext, scope: MemoryScopeName | undefined, type: string): MemoryScopeName {
+  const candidates = availableScopes(ctx, scope);
+  const wanted = type === 'user' ? 'user' : 'project';
+  const name = candidates.includes(wanted) ? wanted : candidates[0];
+  if (!name) throw new MemoryError('not-ready', 'no available memory scope');
+  return name;
+}
+
 export async function storeForNew(
   ctx: WithStoreContext,
   scope: MemoryScopeName | undefined,
   type: string,
 ): Promise<{ store: MakerMemoryStore; scope: MemoryScopeName }> {
-  const wanted = scope ?? (type === 'user' ? 'user' : 'project');
-  const name = ctx.scopes[wanted] ? wanted : wanted === 'user' ? 'project' : 'user';
+  const name = scopeForNew(ctx, scope, type);
   return { store: (await ctx.open(name, { createIfMissing: true }))!, scope: name };
 }
 
@@ -127,8 +140,7 @@ export async function findStoreHolding(
   type?: WriteOptions['type'],
   opts?: { allowSeparatorFallback?: boolean },
 ): Promise<{ store: MakerMemoryStore; scope: MemoryScopeName } | null> {
-  const names = SCOPE_NAMES.filter((name) => ctx.scopes[name] && (!scope || name === scope));
-  const candidates = names.length > 0 ? names : SCOPE_NAMES.filter((name) => ctx.scopes[name]);
+  const candidates = availableScopes(ctx, scope);
   const found: Array<{ store: MakerMemoryStore; scope: MemoryScopeName }> = [];
   let unresolved: unknown;
   for (const name of candidates) {
@@ -159,8 +171,7 @@ export async function storeHolding(
   type?: WriteOptions['type'],
   opts?: { allowSeparatorFallback?: boolean },
 ): Promise<{ store: MakerMemoryStore; scope: MemoryScopeName }> {
-  const names = SCOPE_NAMES.filter((name) => ctx.scopes[name] && (!scope || name === scope));
-  const candidates = names.length > 0 ? names : SCOPE_NAMES.filter((name) => ctx.scopes[name]);
+  const candidates = availableScopes(ctx, scope);
   const found: Array<{ store: MakerMemoryStore; scope: MemoryScopeName }> = [];
   let first: { store: MakerMemoryStore; scope: MemoryScopeName } | null = null;
   let unresolved: unknown;

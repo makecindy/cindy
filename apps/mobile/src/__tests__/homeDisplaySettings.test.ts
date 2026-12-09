@@ -197,6 +197,114 @@ describe('home content filters (desktop 筛选 parity)', () => {
     expect(activeContentFilterCount(combined)).toBe(4);
   });
 
+  it('keeps awaiting and errored task-created rows visible under hideTaskCreated in tasks and inbox modes', () => {
+    const childOrigin = { sessionId: 'regular', title: 'Parent' };
+    const regular = item('regular');
+    const childPending = {
+      ...item('child-pending', { createdBySession: childOrigin }),
+      pendingInteractionCount: 1,
+    } as RemoteSessionListItem;
+    const childAwaiting = {
+      ...item('child-awaiting', { createdBySession: childOrigin }),
+      liveActivity: { sessionId: 'child-awaiting', phase: 'needs-interaction', compactDetail: 'Approve', attention: true },
+    } as RemoteSessionListItem;
+    const childError = {
+      ...item('child-error', { createdBySession: childOrigin }),
+      liveActivity: { sessionId: 'child-error', phase: 'error', compactDetail: 'Failed', attention: true },
+    } as RemoteSessionListItem;
+    const childInterrupted = {
+      ...item('child-interrupted', { createdBySession: childOrigin }),
+      session: {
+        ...item('child-interrupted', { createdBySession: childOrigin }).session,
+        status: 'active',
+        activeTurnStartedAt: 5_000,
+        interruptedTurnStartedAt: 5_000,
+        lastTurnEndedAt: 4_000,
+      },
+    } as unknown as RemoteSessionListItem;
+    const childFailedSchedule = {
+      ...item('child-failed-schedule', { createdBySession: childOrigin }),
+      scheduleInfo: { scheduleId: 's1', scheduleName: 'S1', unreadRunIds: ['r1'], unreadCount: 1, hasUnreadFailedRun: true },
+    } as RemoteSessionListItem;
+    const childRunning = {
+      ...item('child-running', { createdBySession: childOrigin }),
+      liveActivity: { sessionId: 'child-running', phase: 'running', compactDetail: 'Working', attention: false },
+    } as RemoteSessionListItem;
+    const childDone = {
+      ...item('child-done', { createdBySession: childOrigin }),
+      liveActivity: { sessionId: 'child-done', phase: 'completed', compactDetail: 'Done', attention: true },
+    } as RemoteSessionListItem;
+    const childStaleError = {
+      ...item('child-stale-error', { createdBySession: childOrigin }),
+      liveActivity: { sessionId: 'child-stale-error', phase: 'error', compactDetail: 'Old', attention: false },
+    } as RemoteSessionListItem;
+    const childIdle = item('child-idle', { createdBySession: childOrigin });
+
+    const allChildren = [
+      childPending,
+      childAwaiting,
+      childError,
+      childInterrupted,
+      childFailedSchedule,
+      childRunning,
+      childDone,
+      childStaleError,
+      childIdle,
+    ];
+    const input = home({
+      chats: [childAwaiting, childDone],
+      projects: [project('p', [regular, ...allChildren])],
+    });
+    const filters: HomeContentFilters = { ...NO_FILTERS, hideTaskCreated: true };
+    const filtered = applyHomeContentFilters(input, filters, NOW);
+
+    expect(filtered.chats.map((row) => row.session.id)).toEqual(['child-awaiting']);
+    expect(filtered.projects[0]?.sessions.map((row) => row.session.id)).toEqual([
+      'regular',
+      'child-pending',
+      'child-awaiting',
+      'child-error',
+      'child-interrupted',
+      'child-failed-schedule',
+    ]);
+    expect(
+      filterSharedHomeRows(allChildren.map((row) => ({ item: row })), filters, NOW).map((row) => row.item?.session.id),
+    ).toEqual([
+      'child-pending',
+      'child-awaiting',
+      'child-error',
+      'child-interrupted',
+      'child-failed-schedule',
+    ]);
+
+    const inboxSections = buildInboxHomeSections(
+      filtered,
+      new Set(),
+      {
+        ...EMPTY_HOME_PRIORITY_CONTEXT,
+        waitingSessionIds: new Set(['child-pending', 'child-awaiting', 'child-error', 'child-interrupted', 'child-failed-schedule']),
+        runningSessionIds: new Set(['child-running']),
+        unreadSessionIds: new Set(['child-done']),
+      },
+      NOW,
+    );
+    const inboxIds = inboxSections.flatMap((section) =>
+      section.data.flatMap((row) => (row.kind === 'session' ? [row.item.session.id] : [])),
+    );
+    const pendingInboxIds = inboxSections
+      .find((section) => section.key === 'inbox-inbox')
+      ?.data.flatMap((row) => (row.kind === 'session' ? [row.item.session.id] : [])) ?? [];
+    expect(pendingInboxIds).toContain('child-pending');
+    expect(pendingInboxIds).toContain('child-awaiting');
+    expect(pendingInboxIds).toContain('child-error');
+    expect(pendingInboxIds).toContain('child-interrupted');
+    expect(pendingInboxIds).toContain('child-failed-schedule');
+    expect(inboxIds).not.toContain('child-running');
+    expect(inboxIds).not.toContain('child-done');
+    expect(inboxIds).not.toContain('child-stale-error');
+    expect(inboxIds).not.toContain('child-idle');
+  });
+
   it.each([
     { vendor: ['codex'] },
     { lastActivity: '7d' },

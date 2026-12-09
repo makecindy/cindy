@@ -362,7 +362,7 @@ describe('device-link 远程交互往返 — plan_review', () => {
       if (becomesRemote) expect(write).not.toHaveBeenCalled();
       else {
         expect(write).toHaveBeenCalledTimes(1);
-        expect(write).toHaveBeenCalledWith({ requestId: 'local-plan', planFilePath: '/local/plan.md', content: 'Final draft' });
+        expect(write).toHaveBeenCalledWith({ sessionId: s, requestId: 'local-plan', planFilePath: '/local/plan.md', content: 'Final draft' });
       }
     } finally {
       vi.useRealTimers();
