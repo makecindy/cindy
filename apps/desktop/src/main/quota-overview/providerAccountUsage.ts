@@ -1,3 +1,4 @@
+import { GENERIC_BUCKET_KEYS } from '@cindy/maker-shared/codex-usage-buckets';
 import { publicQuotaAccountId, type ProviderAccountQuotaResult } from '../../shared/providerAccountQuota.js';
 import { ADAPTIVE_QUOTA_TIERS } from '../usage/adaptiveQuotaRefresh.js';
 import { SUBSCRIPTION_USAGE_TTL_MS } from '../subscription-accounts/usageView.js';
@@ -11,7 +12,13 @@ export function projectProviderAccountUsage(
   for (const source of sources) {
     if (source.kind !== 'subscription' || source.device || source.shared
       || (providerId !== undefined && source.providerId !== providerId)) continue;
-    const windows = source.windows.filter(window => isLiveQuotaWindow(window, nowMs)).map(window => ({
+    const scopedWindows = source.family === 'codex' ? Object.entries(source.codexBuckets ?? {}).flatMap(([key, bucket]) => {
+      if (GENERIC_BUCKET_KEYS.has(key) || !bucket.windows) return [];
+      const displayLabel = (bucket.limitName?.trim() || key).slice(0, 256);
+      return bucket.windows.map(window => ({ ...window, displayLabel }));
+    }) : [];
+    const allWindows = source.windows.concat(scopedWindows);
+    const windows = allWindows.filter(window => isLiveQuotaWindow(window, nowMs)).map(window => ({
       kind: window.kind,
       label: window.displayLabel ?? window.label ?? null,
       usedPercent: Math.max(0, Math.min(100, window.usedPercent)),
@@ -34,7 +41,7 @@ export function projectProviderAccountUsage(
     const oldReading = source.updatedAtMs !== null && nowMs - source.updatedAtMs >= maxAgeMs;
     let status: ProviderAccountQuotaResult['accounts'][number]['status'] = 'unavailable';
     if (source.quotaReadStatus === 'stale' || (measured && (stale || oldReading))
-      || (!measured && windows.length < source.windows.length)) status = 'stale';
+      || (!measured && windows.length < allWindows.length)) status = 'stale';
     else if (unlimited || (source.creditsUnlimited && !windows.length)) status = 'unlimited';
     else if (measured) status = 'available';
     const accountId = publicQuotaAccountId(source.localPoolAccountId);

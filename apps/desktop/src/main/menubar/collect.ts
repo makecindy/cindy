@@ -15,7 +15,7 @@ import { opencodeGoUsageWindowMinutes } from '../../shared/opencodeGoUsage.js';
 import { parseGhostHarnessUsage, type GhostHarnessUsage } from '@cindy/plugin-protocol';
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
-import { GENERIC_BUCKET_KEYS_BY_PRIORITY, isCodexBucketStale, matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
+import { GENERIC_BUCKET_KEYS, isCodexBucketStale, matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
 import type {
   ClaudeSubscriptionUsageSnapshot,
   XaiSubscriptionUsageSnapshot,
@@ -577,8 +577,10 @@ export function codexSource(
     : !credits.hasCredits
       ? 0
       : Number.isFinite(balance) ? balance : null;
-  const onlyExpired = !windows.length && creditAmount === null && !credits?.unlimited
-    && [bucket, ...GENERIC_BUCKET_KEYS_BY_PRIORITY.map(key => appBuckets?.[key])].some(candidate =>
+  const hasScopedWindows = Object.entries(codexBuckets ?? {}).some(([key, item]) =>
+    !GENERIC_BUCKET_KEYS.has(key) && !!item.windows?.length);
+  const onlyExpired = !windows.length && !hasScopedWindows && creditAmount === null && !credits?.unlimited
+    && [bucket, ...Object.values(appBuckets ?? {})].some(candidate =>
       [candidate?.primary, candidate?.secondary].some(window =>
         Number.isFinite(window?.usedPercent) && liveResetMs(window?.resetsAt, nowMs) === undefined));
   const customName = customSubscriptionProviderName(provider);

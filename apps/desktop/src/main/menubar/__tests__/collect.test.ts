@@ -113,6 +113,44 @@ describe('source mapping', () => {
     });
   });
 
+  it('projects a Spark-only Codex window and drops its reading at reset', () => {
+    const reset = nowSec + 60;
+    const primary = { usedPercent: 23, windowMinutes: 300, resetsAt: reset };
+    const codex = provider({ id: 'openai' });
+    const payload = { appServerBuckets: { codex_bengalfox: { limitName: 'GPT-5.3-Codex-Spark', primary } } };
+    const source = codexSource(codex, payload, NOW);
+    expect(source.windows).toEqual([]);
+    const read = (at: number) => projectProviderAccountUsage([source], 'openai', at);
+    expect(read(NOW)).toMatchObject({ status: 'available', accounts: [{ windows: [
+      { kind: 'session', label: 'GPT-5.3-Codex-Spark', usedPercent: 23, windowMinutes: 300, resetsAtMs: reset * 1000 },
+    ] }] });
+    expect(read(reset * 1000)).toMatchObject({ status: 'stale', accounts: [{ status: 'stale', windows: [] }] });
+    const later = (reset + 2 * 86_400) * 1000;
+    const expired = codexSource(codex, payload, later);
+    expect(projectProviderAccountUsage([expired], 'openai', later)).toMatchObject({
+      status: 'stale', accounts: [{ status: 'stale', windows: [] }],
+    });
+  });
+
+  it('projects generic and model-specific Codex quotas once each and keeps the live generic window', () => {
+    const reset = nowSec + 3_600;
+    const source = codexSource(provider({ id: 'openai' }), { appServerBuckets: {
+      codex: { primary: { usedPercent: 81, windowMinutes: 300, resetsAt: reset + 60 } },
+      codex_bengalfox: { secondary: { usedPercent: 15, windowMinutes: 10_080, resetsAt: reset } },
+    } }, NOW);
+    const generic = { kind: 'session', label: null, usedPercent: 81, windowMinutes: 300, resetsAtMs: (reset + 60) * 1000 };
+    const spark = { kind: 'week', label: 'codex_bengalfox', usedPercent: 15, windowMinutes: 10_080, resetsAtMs: reset * 1000 };
+    expect(projectProviderAccountUsage([source], undefined, NOW).accounts[0].windows).toEqual([generic, spark]);
+    expect(projectProviderAccountUsage([source], undefined, reset * 1000).accounts[0].windows).toEqual([generic]);
+    const sparkWithExpiredGeneric = codexSource(provider({ id: 'openai' }), { appServerBuckets: {
+      codex: { primary: { usedPercent: 81, windowMinutes: 300, resetsAt: nowSec - 1 } },
+      codex_bengalfox: { secondary: { usedPercent: 15, windowMinutes: 10_080, resetsAt: reset } },
+    } }, NOW);
+    expect(projectProviderAccountUsage([sparkWithExpiredGeneric], 'openai', NOW)).toMatchObject({
+      status: 'available', accounts: [{ status: 'available', windows: [spark] }],
+    });
+  });
+
   it('drops a window whose reset already passed', () => {
     const source = codexSource(
       provider({ id: 'openai' }),
