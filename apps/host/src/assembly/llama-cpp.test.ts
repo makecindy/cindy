@@ -17,7 +17,7 @@ import { createHostLlamaCppRuntime } from './llama-cpp.js';
 
 const route = { providerId: MANAGED_LLAMACPP_PROVIDER_ID, remoteHostId: null };
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, afterStart?: () => Promise<void>) {
   const profileDir = await mkdtemp(path.join(tmpdir(), 'llama-host-'));
   t.after(() => rm(profileDir, { recursive: true, force: true }));
   const owner = { dataOwnerId: 'a', ownerGeneration: 1 };
@@ -34,7 +34,10 @@ async function fixture(t: TestContext) {
     createService: () => {
       const service = createLlamaCppService(profileDir);
       return { ...service,
-        start: async (_reload, check, writer) => writer!(async () => { await validate(); check?.(); state.starts++; }),
+        start: async (_reload, check, writer) => {
+          await writer!(async () => { await validate(); check?.(); state.starts++; });
+          await afterStart?.();
+        },
         dispose: async () => { if (state.failDispose) throw Error('STOP_TIMEOUT'); state.stops++; state.cancels++; disposed.resolve(); },
       };
     },
@@ -45,6 +48,25 @@ async function fixture(t: TestContext) {
   const ctx = { caller: 'local' as const, owner: { ...owner }, signal: new AbortController().signal };
   return { runtime, state, owner, ctx, profileDir, disposed: disposed.promise, validateWith(fn: () => Promise<void>) { validate = fn; } };
 }
+
+test('preflight rejects a completed start when its executor disconnects before the reply', async t => {
+  const started = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const f = await fixture(t, () => { started.resolve(); return resume.promise; });
+  const disconnect = f.runtime.onExecutorAttach({ id: 'first', pid: process.pid });
+  const result = f.runtime.preflight(route);
+  await started.promise;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  disconnect();
+  resume.resolve();
+  await assert.rejects(result, /LOCAL_LLAMACPP_NOT_READY/);
+  assert.equal(f.state.starts, 1);
+  assert.equal(f.state.stops, 0);
+  f.state.retired = true;
+  t.mock.timers.tick(1_000);
+  await f.disposed;
+  assert.equal(f.state.stops, 1);
+});
 
 async function attachThroughBridge(t: TestContext, runtime: Awaited<ReturnType<typeof fixture>>['runtime'], id: string, sharedBridge?: ReturnType<typeof createPlatformClientBridge>,
   beforeAccept?: (socket: WebSocket) => void) {
