@@ -1,12 +1,12 @@
 import { captureProjectRoot } from '@cindy/maker-core/at-resources';
-import { recordProjectRoot } from '../../projectDirectoryStore.js';
+import { forgetProjectRoot, recordProjectRoot, withProjectRootLock } from '../../projectDirectoryStore.js';
 import { stat } from 'node:fs/promises';
 
 import { and, desc, eq, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 
 import type { DbClient } from '../client/DbClient.js';
 import { drizzleForWrite } from '../client/drizzleProxy.js';
-import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../appSessionState.js';
+import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, peekCommittedAppSession } from '../../appSessionState.js';
 import { getDbClient, getCurrentDbClientSnapshot } from '../client/current';
 import { recentWorkdirs, sessions } from '../schema';
 import { createLogger } from '../../logger';
@@ -55,6 +55,15 @@ export async function touchRecentWorkdir(raw: string | null | undefined, at = Da
   }
 }
 
+function projectOwnerCheck(client: DbClient, preSend?: () => void) {
+  const snapshot = getCurrentDbClientSnapshot();
+  return () => {
+    preSend?.();
+    if (!snapshot || snapshot.client !== client || getCurrentDbClientSnapshot() !== snapshot || isAppSessionBoundaryPending()
+      || getActiveDataOwnerPushStamp().dataOwnerId !== snapshot.userId) throw new Error('Account database changed');
+  };
+}
+
 export async function upsertRecentWorkdir(
   path: string | null | undefined,
   atMs: number = Date.now(),
@@ -66,32 +75,40 @@ export async function upsertRecentWorkdir(
   if (!normalized) return false;
   try {
     const targetClient = client ?? getDbClient();
-    const identity = await captureProjectRoot(normalized).catch(() => null);
-    if (isCaseInsensitiveWindowsPath(normalized, localPlatform)) {
-      const input = {
-        path: normalized,
-        lastUsedAt: atMs,
-      };
-      if (preSend) await targetClient.tx('recentWorkdirs.mergeWindowsIdentity', input, undefined, preSend);
-      else await targetClient.tx('recentWorkdirs.mergeWindowsIdentity', input);
-    } else {
-      const db = drizzleForWrite(targetClient, preSend);
-      await db
-        .insert(recentWorkdirs)
-        .values({ path: normalized, lastUsedAt: atMs })
-        .onConflictDoUpdate({
-          target: recentWorkdirs.path,
-          set: { lastUsedAt: sql`MAX(${recentWorkdirs.lastUsedAt}, ${atMs})` },
-        });
-    }
-    if (identity) {
-      await recordProjectRoot(identity, () => {
-        preSend?.();
-        const db = getCurrentDbClientSnapshot();
-        if (db?.client !== targetClient || isAppSessionBoundaryPending()
-          || getActiveDataOwnerPushStamp().dataOwnerId !== db.userId) throw new Error('Account database changed');
-      }).catch(() => log.warn('Project registered without a new resource scan identity'));
-    }
+    const write = async () => {
+      if (isCaseInsensitiveWindowsPath(normalized, localPlatform)) {
+        const input = {
+          path: normalized,
+          lastUsedAt: atMs,
+        };
+        if (preSend) await targetClient.tx('recentWorkdirs.mergeWindowsIdentity', input, undefined, preSend);
+        else await targetClient.tx('recentWorkdirs.mergeWindowsIdentity', input);
+      } else {
+        const db = drizzleForWrite(targetClient, preSend);
+        await db
+          .insert(recentWorkdirs)
+          .values({ path: normalized, lastUsedAt: atMs })
+          .onConflictDoUpdate({
+            target: recentWorkdirs.path,
+            set: { lastUsedAt: sql`MAX(${recentWorkdirs.lastUsedAt}, ${atMs})` },
+          });
+      }
+    };
+    if (peekCommittedAppSession()?.dataOwnerId) {
+      const check = projectOwnerCheck(targetClient, preSend);
+      await withProjectRootLock(check, async () => {
+        const existing = await hasRecentWorkdir(normalized, targetClient);
+        const root = existing ? null : await captureProjectRoot(normalized).catch(() => null);
+        if (root) await recordProjectRoot(root, check);
+        try {
+          check();
+          await write();
+        } catch (error) {
+          if (root) await forgetProjectRoot(normalized, check);
+          throw error;
+        }
+      });
+    } else await write();
     emitProjectCatalogChanged();
     return true;
   } catch (err) {
@@ -187,18 +204,27 @@ export async function removeRecentWorkdir(
   const normalized = normalizeRecentWorkdirPath(rawPath, localPlatform);
   if (!normalized) return { deleted: false, normalizedPath: rawPath };
   const client = capturedClient ?? getDbClient();
-  if (isCaseInsensitiveWindowsPath(normalized, localPlatform)) {
-    const input = { path: normalized };
-    const result = preSend
-      ? await client.tx('recentWorkdirs.removeWindowsIdentity', input, undefined, preSend)
-      : await client.tx('recentWorkdirs.removeWindowsIdentity', input);
-    return { deleted: result.changes > 0, normalizedPath: normalized };
-  }
-  const db = drizzleForWrite(client, preSend);
-  const remove = db.delete(recentWorkdirs).where(eq(recentWorkdirs.path, normalized));
-  if (!client.drizzleWithPreSend) preSend?.();
-  const result = (await remove.run()) as { changes?: number } | undefined;
-  return { deleted: (result?.changes ?? 0) > 0, normalizedPath: normalized };
+  const removeRow = async () => {
+    if (isCaseInsensitiveWindowsPath(normalized, localPlatform)) {
+      const input = { path: normalized };
+      const result = preSend
+        ? await client.tx('recentWorkdirs.removeWindowsIdentity', input, undefined, preSend)
+        : await client.tx('recentWorkdirs.removeWindowsIdentity', input);
+      return { deleted: result.changes > 0, normalizedPath: normalized };
+    }
+    const db = drizzleForWrite(client, preSend);
+    const remove = db.delete(recentWorkdirs).where(eq(recentWorkdirs.path, normalized));
+    if (!client.drizzleWithPreSend) preSend?.();
+    const result = (await remove.run()) as { changes?: number } | undefined;
+    return { deleted: (result?.changes ?? 0) > 0, normalizedPath: normalized };
+  };
+  if (!peekCommittedAppSession()?.dataOwnerId) return removeRow();
+  const check = projectOwnerCheck(client, preSend);
+  return withProjectRootLock(check, async () => {
+    const result = await removeRow();
+    await forgetProjectRoot(normalized, check);
+    return result;
+  });
 }
 
 export async function listRegisteredProjectPaths(

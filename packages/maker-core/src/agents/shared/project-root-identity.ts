@@ -11,7 +11,7 @@ function registrationError(): Error {
   return new Error('Project directory changed or is unavailable. Register it again to scan resources.');
 }
 
-export async function captureProjectRoot(root: string): Promise<ProjectRootIdentity> {
+export async function captureProjectRoot(root: string, allowSystemAlias = true): Promise<ProjectRootIdentity> {
   if (!path.isAbsolute(root) || root.split(/[\\/]/).includes('..')) throw registrationError();
   const absolute = path.resolve(root);
   const alias = process.platform === 'darwin' && /^\/(tmp|var|etc)(?:\/|$)/.exec(absolute);
@@ -21,7 +21,7 @@ export async function captureProjectRoot(root: string): Promise<ProjectRootIdent
     const systemPath = '/' + alias[1];
     const entry = await lstat(systemPath, { bigint: true });
     if (entry.isSymbolicLink()) {
-      if (await realpath(systemPath) !== '/private' + systemPath) throw registrationError();
+      if (!allowSystemAlias || await realpath(systemPath) !== '/private' + systemPath) throw registrationError();
       ancestors.push(entry.dev + ':' + entry.ino);
       physical = '/private' + absolute;
     }

@@ -4,15 +4,15 @@ import type { AgentKind, ContextUsageData, ScanAtResourcesOptions } from '@cindy
 import { assertProjectRoot, scanProjectAtResources, type ProjectRootIdentity } from '@cindy/maker-core/at-resources';
 import { throwIpcError } from '../utils/ipcValidate.js';
 
-export async function scanAtResourceCatalog(kind: unknown, input: unknown, registeredRoots: () => Promise<ProjectRootIdentity[]>,
-  check: () => void, prepareSkillLinks?: (dir: string) => Promise<unknown>) {
+export async function scanAtResourceCatalog(kind: unknown, input: unknown, registeredRoots: (requested: string, check: () => void) => Promise<ProjectRootIdentity[]>,
+  check: () => void, prepareSkillLinks?: (root: ProjectRootIdentity, check: () => void) => Promise<unknown>) {
   check();
   try {
     if (kind !== 'claude-code' && kind !== 'pi' && kind !== 'codex') throw new Error('agentKind required');
     const { workingDir, cap = 2000, query } = (input ?? {}) as ScanAtResourcesOptions;
     if (typeof workingDir !== 'string' || !path.isAbsolute(workingDir) || workingDir.split(/[\\/]/).includes('..')
       || !Number.isSafeInteger(cap) || (query !== undefined && typeof query !== 'string')) throw new Error('Invalid resource scan');
-    const roots = await registeredRoots();
+    const roots = await registeredRoots(workingDir, check);
     check();
     const root = roots.find(candidate => path.relative(candidate.path, workingDir) === '');
     if (!root) throw new Error('Register this project directory to scan resources');
@@ -20,7 +20,7 @@ export async function scanAtResourceCatalog(kind: unknown, input: unknown, regis
     if (prepareSkillLinks && await hasLocalSkillDirectories(root.canonical)) {
       await assertProjectRoot(root);
       check();
-      await prepareSkillLinks(root.canonical);
+      await prepareSkillLinks(root, check);
     }
     const result = await scanProjectAtResources(root, kind === 'claude-code', Math.min(2000, Math.max(0, cap)), query, check);
     check();

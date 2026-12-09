@@ -7,13 +7,13 @@ import test, { type TestContext } from 'node:test';
 import WebSocket, { WebSocketServer } from 'ws';
 import { DeviceLinkClient, PROTOCOL_VERSION, SHARED_TASK_CAPABILITY, SHARED_TASK_RELAY_CAPABILITY,
   sharedTaskGuestPeer, sharedTaskHostPeer } from '@cindy/device-link';
-import { commitVolatileAppSession } from '../../desktop/src/main/appSessionState.ts';
+import { commitVolatileAppSession, ownerScopedUserDataPath } from '../../desktop/src/main/appSessionState.ts';
 import { setSharedTaskDispatchHost } from '../../desktop/src/main/device-link/sharedTaskDispatch.ts';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../desktop/src/main/localDb/client/current.ts';
 import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { createHostSessionReader } from './agent/companion-assembly.js';
 import { listAtResourceProjectRoots } from '../../desktop/src/main/maker-ipc/atResourceProjectRoots.js';
-import { upsertRecentWorkdir } from '../../desktop/src/main/localDb/ipc/recentWorkdirsCore.js';
+import { hasRecentWorkdir, removeRecentWorkdir, upsertRecentWorkdir } from '../../desktop/src/main/localDb/ipc/recentWorkdirsCore.js';
 import { sessions } from '../../desktop/src/main/localDb/schema.js';
 import { openOwnerDatabase } from '../../desktop/src/main/localDb/startupCore.ts';
 import { clearOrcaManualInterruptTestingState, getManualInterrupt, markKnownOrcaWorkerSession }
@@ -284,4 +284,24 @@ test('same-account @ resources and context usage retain their wire shapes and sh
   assert.deepEqual(await invoke('worker', guest, TASK_HOST), usage);
   assert.equal((await invoke('other', guest, TASK_HOST)).ok, false);
   assert.equal((await guest.invoke(TASK_HOST, { channel: 'maker:scan-at-resources', args })).ok, false);
+});
+
+test('resource registration preserves an existing identity, reclaims it on removal and fails at quota', async t => {
+  const h = await harness(t);
+  const root = path.join(await fs.promises.realpath(h.profile), 'registered');
+  const file = ownerScopedUserDataPath('project-directories.json');
+  await fs.promises.mkdir(root);
+  assert.equal(await upsertRecentWorkdir(root), true);
+  const stored = await fs.promises.readFile(file, 'utf8');
+  await fs.promises.rename(root, root + '-old');
+  await fs.promises.mkdir(root);
+  assert.equal(await upsertRecentWorkdir(root), true);
+  assert.equal(await fs.promises.readFile(file, 'utf8'), stored);
+  assert.equal((await removeRecentWorkdir(root)).deleted, true);
+  assert.equal(fs.existsSync(file), false);
+  const limit = 1024 * 1024;
+  const padding = JSON.stringify({ reserved: '' });
+  await fs.promises.writeFile(file, JSON.stringify({ reserved: 'x'.repeat(limit - Buffer.byteLength(padding)) }));
+  assert.equal(await upsertRecentWorkdir(root), false);
+  assert.equal(await hasRecentWorkdir(root), false);
 });

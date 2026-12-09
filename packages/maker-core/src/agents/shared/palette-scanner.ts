@@ -7,6 +7,7 @@ import type {
   AtResourceItem,
   ScanAtResourcesResult,
 } from '../../types/palette.js';
+import { parseFrontmatter } from './customization-scanner.js';
 import { shouldPruneSkillScanDirectory } from './skill-scan-limits.js';
 
 import { assertProjectRoot, type ProjectRootIdentity } from './project-root-identity.js';
@@ -324,7 +325,8 @@ async function readProjectAgentDescription(file: string, checkDirectory: () => P
       const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
       await checkDirectory();
       const raw = buffer.toString('utf8', 0, bytesRead);
-      return extractDescriptionFromFrontmatter(raw, 500)?.replace(/\s+/g, ' ').trim() ?? extractDescription(raw);
+      return (/^---[ \t]*\r?\n/.test(raw) ? parseFrontmatter(raw).description : undefined)
+        ?.replace(/\s+/g, ' ').trim() ?? extractDescription(raw);
     } finally {
       await handle.close();
     }

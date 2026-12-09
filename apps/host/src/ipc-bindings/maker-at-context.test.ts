@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { promises as fs } from 'node:fs';
+import { mkdirSync, renameSync, promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { scanAtResourceCatalog } from '../../../desktop/src/main/maker-ipc/atResourcesCore.js';
+import { projectSkillLinkWrites } from '../../../desktop/src/main/maker-host/projectSkillLinkWrites.js';
 import { captureProjectRoot } from '@cindy/maker-core/at-resources';
 import type { ContextUsageData } from '@cindy/maker-core';
 import { createHostAtContext, type AtContextPorts } from './maker-at-context.js';
@@ -115,4 +116,51 @@ test('rejects an ancestor replacement before listing resources or preparing skil
     assert.equal(readdir.mock.callCount(), 0);
     assert.equal(prepare.mock.callCount(), 0);
   }
+});
+
+test('searches continuation and folded YAML descriptions from the same project agent file', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-at-yaml-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const dir = path.join(root, '.claude', 'agents');
+  await fs.mkdir(dir, { recursive: true });
+  const identity = await captureProjectRoot(root);
+  for (const yaml of ['description: deployment\n  reports', 'description: >-\n  deployment\n  reports']) {
+    await fs.writeFile(path.join(dir, 'review.md'), '---\n' + yaml + '\n---\n');
+    const result = await scanAtResourceCatalog('claude-code', { workingDir: root, query: 'reports' }, async () => [identity], check);
+    assert.deepEqual(result.items.map(item => [item.name, item.description]), [['review', 'deployment reports']]);
+  }
+});
+
+test('guards the skill parent at publication and rolls back its own link after revocation', async t => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-at-write-')));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const skills = path.join(root, '.agents', 'skills');
+  const source = path.join(root, '.claude', 'skills', 'source');
+  await fs.mkdir(skills, { recursive: true });
+  await fs.mkdir(source, { recursive: true });
+  const registered = await captureProjectRoot(root);
+  const file = path.join(skills, 'sample');
+  const target = process.platform === 'win32' ? source : path.relative(skills, source);
+  const writes = await projectSkillLinkWrites(registered, check);
+  const adapter = path.dirname(skills);
+  await fs.rename(adapter, adapter + '-previous');
+  await fs.mkdir(adapter);
+  await fs.rename(path.join(adapter + '-previous', 'skills'), skills);
+  await assert.rejects(writes.create(file, target, check), /changed/);
+  assert.deepEqual(await fs.readdir(skills), []);
+  const inFlight = await projectSkillLinkWrites(registered, check);
+  await assert.rejects(inFlight.create(file, target, () => {
+    renameSync(adapter, adapter + '-moved');
+    mkdirSync(adapter);
+    renameSync(path.join(adapter + '-moved', 'skills'), skills);
+  }), /changed/);
+  assert.deepEqual(await fs.readdir(skills), []);
+  const current = await projectSkillLinkWrites(registered, check);
+  let checks = 0;
+  await assert.rejects(current.create(file, target, () => {
+    if (++checks === 2) throw new Error('owner revoked');
+  }), /owner revoked/);
+  assert.deepEqual(await fs.readdir(skills), []);
+  await current.create(file, target, check);
+  assert.equal(await fs.realpath(file), source);
 });
