@@ -542,6 +542,36 @@ describe('AwayGuardController', () => {
     expect(state.awake).toBe(false);
   });
 
+  it('records a first positive assertion even when post-probe owner input is transiently unreadable', async () => {
+    let resolveProbe!: (value: boolean) => void;
+    let mode: 'pending' | 'ended' = 'pending';
+    const { state, guard, away } = setup({
+      externalDisplaySleepPrevented: () => {
+        if (mode === 'ended') return false;
+        return new Promise<boolean>((resolve) => {
+          resolveProbe = resolve;
+        });
+      },
+    });
+    const inFlight = away(AWAY_MS);
+    state.now += 1_000;
+    state.sinceOwner = null;
+    resolveProbe(true);
+    await inFlight;
+    expect(state.awake).toBe(false);
+    expect(state.events).toEqual([]);
+
+    mode = 'ended';
+    await away(AWAY_GUARD_ASSERTION_CHECK_MS);
+    expect(state.awake).toBe(true);
+    expect(state.events).toEqual([]);
+    await away(AWAY_MS - 1_000);
+    expect(state.events).toEqual([]);
+    await away(1_000);
+    expect(state.events).toEqual(['show']);
+    expect(guard.masked).toBe(true);
+  });
+
   it('preserves active assertion state when post-probe owner input is unreadable alongside a failed probe', async () => {
     let resolveProbe!: (value: boolean | null) => void;
     let mode: 'active' | 'pending' | 'ended' = 'active';

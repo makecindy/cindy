@@ -323,6 +323,7 @@ export class AwayGuardController {
           this.lastFailure = undefined;
           return this.standDown('disabled');
         }
+        this.applyAssertionProbe(postProbeNow, prevented, failed);
         const postProbeSince = deps.msSinceOwnerInput();
         if (postProbeSince === null) {
           deps.keepDisplayAwake(false);
@@ -333,20 +334,7 @@ export class AwayGuardController {
         }
         const postProbeInRetryBackoff = postProbeNow < this.retryAt;
         deps.keepDisplayAwake(!postProbeInRetryBackoff);
-        if (prevented) {
-          this.ownerInputAt = Math.max(this.ownerInputAt, postProbeNow);
-          if (!this.externalAssertionActive) {
-            this.externalAssertionActive = true;
-            deps.log('cover deferred by external display assertion');
-          }
-          return;
-        }
-        if (!failed && this.externalAssertionActive) {
-          this.externalAssertionActive = false;
-          this.ownerInputAt = Math.max(this.ownerInputAt, postProbeNow);
-          deps.log('external display assertion ended');
-        }
-        if (postProbeInRetryBackoff) return;
+        if (prevented || postProbeInRetryBackoff) return;
       }
     }
     const coverNow = deps.now();
@@ -367,6 +355,22 @@ export class AwayGuardController {
         this.lastFailure = reason;
         deps.notifyFailure(reason);
       }
+    }
+  }
+
+  private applyAssertionProbe(now: number, prevented: boolean, failed: boolean): void {
+    if (prevented) {
+      this.ownerInputAt = Math.max(this.ownerInputAt, now);
+      if (!this.externalAssertionActive) {
+        this.externalAssertionActive = true;
+        this.deps.log('cover deferred by external display assertion');
+      }
+      return;
+    }
+    if (!failed && this.externalAssertionActive) {
+      this.externalAssertionActive = false;
+      this.ownerInputAt = Math.max(this.ownerInputAt, now);
+      this.deps.log('external display assertion ended');
     }
   }
 
