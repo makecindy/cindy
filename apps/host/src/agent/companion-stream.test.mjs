@@ -13,7 +13,8 @@ import { CompanionDeviceIdentityMismatch, createHostCompanionEntry } from './com
 import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { startHostCompanionRuntime } from './companion-runtime.ts';
 
-function stream(t, randomness = 0.5, firstRead, { readRegistryImpl, onInvalidate, onWarn, onResumed } = {}) {
+function stream(t, randomness = 0.5, firstRead, { readRegistryImpl, onInvalidate, onWarn, onResumed, readProfiles,
+  verifyLocalHome, request } = {}) {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: 1000 });
   t.mock.method(Math, 'random', () => randomness);
   const sockets = [];
@@ -37,10 +38,11 @@ function stream(t, randomness = 0.5, firstRead, { readRegistryImpl, onInvalidate
       },
       invalidate() { onInvalidate?.(); },
       setIdentityBlocked() {},
+      verifyLocalHome,
     },
     endpoint: 'https://chat.invalid', selfDeviceId: 'fixture', token: () => 'fixture-token',
     refreshToken: async () => { throw new Error('Fixture has a current token'); },
-    request: async () => { throw new Error('Unexpected room request'); }, readProfiles: async () => [],
+    request: request ?? (async () => { throw new Error('Unexpected room request'); }), readProfiles: readProfiles ?? (async () => []),
     current: () => true, changed() {}, accountPreferenceChanged(key) { preferenceKeys.push(key); },
     accountChangesResumed(missed) { resumed.push(missed); onResumed?.(missed); },
     deliverClaimed: async () => { throw new Error('No fixtures to deliver'); },
@@ -285,6 +287,50 @@ test('unblocks in-flight captureHome immediately on dispose even when readRegist
   const pending = s.runtime.captureHome('any-bot');
   s.runtime.dispose();
   assert.equal(await pending, null);
+});
+
+test('invitation authority replaces a cached registry without a WebSocket event and reuses a verified local home on recovery', async t => {
+  let actor;
+  let cached;
+  let patches = 0;
+  const s = stream(t, 0.5, undefined, {
+    readRegistryImpl(_count, startedAt) {
+      const registered = actor && { ...actor };
+      cached ??= { enabled: true, humanActorId: 'human', registeredActors: registered ? [registered] : [],
+        actors: new Map(registered?.homeDeviceId === 'fixture' ? [[registered.externalId, registered]] : []),
+        assertCurrent() {}, ageMs: () => Date.now() - startedAt, isFresh: () => true };
+      return Promise.resolve(cached);
+    },
+    onInvalidate() { cached = undefined; },
+    readProfiles: async () => [{ id: 'new-bot', status: 'active' }],
+    verifyLocalHome: async () => actor?.homeDeviceId === 'fixture' ? {
+      actorId: actor.id, humanActorId: 'human', deviceId: 'fixture', assertCurrent() {}, isFresh: () => true,
+    } : null,
+    async request(route, _signal, method, body, _actorId, assertCurrent) {
+      assert.equal(route, '/actors/new-actor');
+      assert.equal(method, 'PATCH');
+      assert.deepEqual(body, { expectedHomeDeviceId: null, homeDeviceId: 'fixture' });
+      assertCurrent();
+      patches++;
+      actor.homeDeviceId = body.homeDeviceId;
+    },
+  });
+  await s.runtime.refresh();
+  assert.deepEqual(cached.registeredActors, []);
+  actor = { id: 'new-actor', kind: 'bot', externalId: 'new-bot', name: 'Fixture', homeDeviceId: null };
+  const proof = await s.runtime.captureInvitationHome('new-bot', () => {});
+  assert.equal(proof?.actorId, actor.id);
+  proof.assertCurrent();
+  assert.equal(patches, 1);
+
+  const recovered = await s.runtime.captureInvitationHome('new-bot', () => {});
+  assert.equal(recovered?.actorId, actor.id);
+  assert.equal(patches, 1);
+
+  actor.homeDeviceId = 'another-device';
+  assert.equal(await s.runtime.captureInvitationHome('new-bot', () => {}), null);
+  assert.equal(patches, 1, 'A retry does not claim another device’s actor');
+  await assert.rejects(s.runtime.captureInvitationHome('new-bot', () => { throw new Error('profile held'); }), /profile held/);
 });
 
 test('actor.changed detaches a stalled refresh and restores readiness', async t => {

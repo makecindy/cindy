@@ -5183,19 +5183,18 @@ function startDeviceLink(): void {
     const signal = AbortSignal.timeout(10_000);
     const actors = await chatRequest(endpoint, '/actors', signal, 'GET', undefined, undefined, assertCurrent, true);
     assertCurrent();
-    if (Array.isArray(actors) && actors.some(actor => actor?.kind === 'bot' && actor.externalId === botId)) return;
-    await chatRequest(endpoint, '/actors', signal, 'POST',
-      { operationId: randomUUID(), kind: 'bot', externalId: botId, name: displayName || '伙伴' },
-      undefined, assertCurrent);
-    assertCurrent();
-    companionAssembly?.refresh();
-    for (let attempt = 0; attempt < 20; attempt++) {
-      assertCurrent();
-      if (companionAssembly?.runtime()?.canRun(botId) === true) return;
-      await new Promise(resolve => setTimeout(resolve, 100));
+    if (!Array.isArray(actors)) throw new Error('COMPANION_AUTHORITY_UNAVAILABLE');
+    if (!actors.some(actor => actor?.kind === 'bot' && actor.externalId === botId)) {
+      await chatRequest(endpoint, '/actors', signal, 'POST',
+        { operationId: randomUUID(), kind: 'bot', externalId: botId, name: displayName || '伙伴' },
+        undefined, assertCurrent);
     }
     assertCurrent();
-    throw new Error('COMPANION_AUTHORITY_UNAVAILABLE');
+    if (!companionAssembly?.runtime()) companionAssembly?.refresh();
+    const home = await companionAssembly?.runtime()?.captureInvitationHome(botId, assertCurrent);
+    assertCurrent();
+    if (!home) throw new Error('COMPANION_AUTHORITY_UNAVAILABLE');
+    home.assertCurrent();
   };
   const accountPreferenceChanges = createAccountPreferenceChanges({
     onListenerError: () => hostLog.warn('account preference change listener failed'),

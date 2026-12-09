@@ -333,6 +333,42 @@ export function startHostCompanionRuntime(ports: {
     return { ...home, assertCurrent };
   }
 
+  async function captureInvitationHome(botId: string, assertCurrent: () => void) {
+    const signal = AbortSignal.any([shutdown.signal, AbortSignal.timeout(REFRESH_TIMEOUT_MS)]);
+    const assertAccess = () => { signal.throwIfAborted(); check(); assertCurrent(); };
+    const refreshFromServer = async () => {
+      assertAccess();
+      invalidate();
+      await raceWithAbort(refreshAndConnect(), signal);
+      if (!registryFresh() && refreshFlight) await raceWithAbort(refreshFlight, signal);
+      assertAccess();
+    };
+    await refreshFromServer();
+    const snapshot = registry;
+    const actors = snapshot?.registeredActors.filter(actor => actor.kind === 'bot' && actor.externalId === botId);
+    const actor = actors?.length === 1 ? actors[0] : undefined;
+    if (!snapshot?.isFresh() || !runtime || !actor || actor.disabled || runtime.isShadowed(botId)
+        || !profiles.some(profile => profile.id === botId && profile.status === 'active')) return null;
+    if (actor.homeDeviceId == null) {
+      const assertUnassigned = () => {
+        assertAccess();
+        snapshot.assertCurrent();
+        if (registry !== snapshot || !snapshot.isFresh() || runtime?.isShadowed(botId) !== false)
+          throw new Error('COMPANION_AUTHORITY_UNAVAILABLE');
+      };
+      await ports.request(
+        `/actors/${encodeURIComponent(actor.id)}`, signal, 'PATCH',
+        { homeDeviceId: ports.selfDeviceId, expectedHomeDeviceId: null }, undefined, assertUnassigned, false, undefined, assertUnassigned,
+      );
+      await refreshFromServer();
+    }
+    if (registry?.actors.get(botId)?.id !== actor.id || !runtime) return null;
+    await raceWithAbort(runtime.waitForInstallCheck(botId, actor.id), signal);
+    assertAccess();
+    const home = await raceWithAbort(captureHome(botId), signal);
+    return home?.actorId === actor.id && runtime?.installConfirmed(botId, actor.id) ? home : null;
+  }
+
   async function captureScheduleHome(botId: string) {
     try {
       const home = await captureHome(botId);
@@ -761,7 +797,7 @@ export function startHostCompanionRuntime(ports: {
   };
 
   return {
-    captureHome, captureScheduleHome, canRun, hasClaimedInput: work.busy,
+    captureHome, captureInvitationHome, captureScheduleHome, canRun, hasClaimedInput: work.busy,
     shadowCheck(): ((botId: string) => boolean) | null {
       const active = runtime;
       return active ? botId => active.isShadowed(botId) : null;
