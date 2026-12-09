@@ -45,7 +45,7 @@ import { projectPluginWorkdir, resolvePluginWorkdir } from './remotePluginProjec
 import { takePeerAttachment } from '../device-link/peerAttachmentStore.js';
 import { parsePeerAttachmentRef } from '@cindy/device-link';
 import { capturePluginOauthPeer } from '../plugin-oauth/runtime.js';
-import { projectPluginPublishingSource, projectPluginInstallationSource, projectPluginDefaultSidebarPlacement } from './pluginPublishingSource.js';
+import { projectPluginPublishingSource, projectPluginInstallationSource, projectPluginDefaultSidebarPlacement, projectPluginOrganizationAdopted } from './pluginPublishingSource.js';
 import { readMobilePreview } from './mobilePreview.js';
 import { createMailReader, mailReaderRemoteProvider } from './mailReader.js';
 import { resolveForgeInstallTarget, ghostInstallTargetContext } from './ghostInstallTarget.js';
@@ -2288,6 +2288,7 @@ export function getGhostManager(): GhostManager {
           return {
             publishingSource: projectPluginPublishingSource(record, receipt, lookup),
             installationSource: projectPluginInstallationSource(record, receipt, lookup),
+            organizationAdopted: projectPluginOrganizationAdopted(record, receipt, lookup),
             defaultSidebarPlacement: subject === null ? undefined
               : projectPluginDefaultSidebarPlacement(record, receipt, lookup,
                 id => snapshot.isDefaultInstallSuppressed(subject, id)),
@@ -2309,6 +2310,7 @@ export function getGhostManager(): GhostManager {
               return {
                 publishingSource: projectPluginPublishingSource(record, receipt, lookup),
                 installationSource: projectPluginInstallationSource(record, receipt, lookup),
+                organizationAdopted: projectPluginOrganizationAdopted(record, receipt, lookup),
                 defaultSidebarPlacement: subject === null ? undefined
                   : projectPluginDefaultSidebarPlacement(record, receipt, lookup,
                     id => snapshot.isDefaultInstallSuppressed(subject, id)),

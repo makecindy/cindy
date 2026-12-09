@@ -19,7 +19,7 @@ import { SILENT_STOP_AUTO_RESUME_SETTINGS_FILE } from '../../../desktop/src/main
 import { SILENT_STOP_RESUME_PROMPT } from '../../../desktop/src/main/maker-ipc/silentStopAutoResume.ts';
 import { markGoalTurnEndedDurable, markSessionTurnStartedDurable, markSessionTurnEnded, drainSessionActiveTurnWrites } from '../../../desktop/src/main/localDb/sessionActiveTurn.ts';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
-import { createHostGoalRuntime } from '../agent/goal-runtime.ts';
+import { createHostGoalRuntime, startupResumeGoalPorts } from '../agent/goal-runtime.ts';
 import { createInputQueue } from '../agent/input-queue.mjs';
 import { holdError } from '../agent/profile-hold.ts';
 import { createHostRuntimeSelection, hostRuntimeSelectionQueueHooks } from '../agent/runtime-selection.ts';
@@ -198,7 +198,7 @@ async function startFixture(t, gitSnapshot, { silentStopEnabled = true, rollover
     });
   }
   return {
-    a, b, live, maker, queue, pushes, logs,
+    a, b, live, maker, queue, pushes, logs, goal,
     set: (objective = 'Check fixture output') => invoke('set', [{ sessionId: TASK, objective }]),
     read: () => invoke('get-status', [TASK]),
     stop: (id = TASK) => post('/api/input/stop', { sessionId: id }),
@@ -254,6 +254,22 @@ async function readGoalPush(response) {
     reader.releaseLock();
   }
 }
+
+test('startup recovery follows the current owner and yields to active and usage-limited goals', async t => {
+  const f = await fixture(t);
+  const { goalOwnsProbe } = startupResumeGoalPorts(() => f.goal);
+  const db = f.a.client.drizzle;
+  db.insert(sessionGoals).values({
+    sessionId: TASK, objective: 'Finish report', status: 'active', agentKind: 'claude-code', startedAt: 1, updatedAt: 1,
+  }).run();
+  assert.equal(await goalOwnsProbe(TASK), true);
+  for (const [status, expected] of [['paused', false], ['usageLimited', true]]) {
+    db.update(sessionGoals).set({ status }).where(eq(sessionGoals.sessionId, TASK)).run();
+    assert.equal(await goalOwnsProbe(TASK), expected);
+  }
+  clearCurrentDbClient();
+  assert.equal(await goalOwnsProbe(TASK), false);
+});
 
 test('cold status is observation, and an accepted goal continues after the window disconnects', { timeout: 10_000 }, async t => {
   const f = await fixture(t);

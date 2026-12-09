@@ -80,6 +80,13 @@ describe('buildListIndentDecorations', () => {
     expect(indentSpans(ed)).toEqual(['1. one', '  - nested', '> quote']);
   });
 
+  it('keeps the authored indentation of pasted text with embedded line breaks', () => {
+    const text = '1、交付清单 2026/12/11\n  （1）初稿\n  （2)复核\n\n2、验收';
+    const ed = makeEditor([text]);
+    expect(ed.view.dom.querySelector('[data-composer-list-prefix-length]')).toBeNull();
+    expect(ed.state.doc.textContent).toBe(text);
+  });
+
   it('builds paired hanging-indent variables without embedding user text', () => {
     const latinStyle = listPrefixIndentStyle('2. ');
     expect(latinStyle).toContain('--composer-list-hang:1.8ch;');
