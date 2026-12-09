@@ -21,9 +21,9 @@ import { makerBackgroundTaskControlAssembly } from './maker-background-task-cont
 import { makerChatEmbeddingAssembly } from './maker-chat-embedding.js';
 import { makerCollaborationSettingsFamily } from './maker-collaboration-settings.js';
 import { makerGoalAssembly } from './maker-goal.js';
+import { makerMessageTurnAssembly } from './maker-message-turn.js';
 import { makerProjectAutomationAssembly } from './maker-project-automation.js';
 import { makerProviderAuthFamily } from './maker-provider-auth.js';
-import { makerMessageTurnAssembly } from './maker-message-turn.js';
 import { makerSessionStopAssembly } from './maker-session-stop.js';
 import { makerSubscriptionPoolFamily } from './maker-subscription-pool.js';
 import { mediaPlanAssembly } from './media-plan.js';

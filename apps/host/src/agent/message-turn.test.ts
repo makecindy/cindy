@@ -187,20 +187,21 @@ test('turn details require the recording account even when two databases have id
     return reply.body.result;
   };
   const other = await r.open('other');
-  t.after(() => other.dispose());
-  await other.drizzle.insert(sessions).values({ id: r.sid, createdAt: 1, updatedAt: 1, workingDir: r.root });
-  await other.exec("INSERT INTO messages(id,client_id,session_id,role,content,created_at) VALUES ('keep','keep',?,'user','{}',1)", [r.sid]);
-  r.activate('other');
-  setCurrentDbClient(other, 'other');
-  assert.deepEqual(await read(), []);
-  r.activate(r.owner);
-  setCurrentDbClient(r.db, r.owner);
-  assert.match(JSON.stringify(await read()), /owner-A-text/);
-  const detail = path.join(r.root, 'turn-change-sets', r.sid, id + '.json');
-  const legacy = JSON.parse(fs.readFileSync(detail, 'utf8'));
-  delete legacy.dataOwnerId;
-  fs.writeFileSync(detail, JSON.stringify(legacy));
-  assert.deepEqual(await read(), []);
+  try {
+    await other.drizzle.insert(sessions).values({ id: r.sid, createdAt: 1, updatedAt: 1, workingDir: r.root });
+    await other.exec("INSERT INTO messages(id,client_id,session_id,role,content,created_at) VALUES ('keep','keep',?,'user','{}',1)", [r.sid]);
+    r.activate('other');
+    setCurrentDbClient(other, 'other');
+    assert.deepEqual(await read(), []);
+    r.activate(r.owner);
+    setCurrentDbClient(r.db, r.owner);
+    assert.match(JSON.stringify(await read()), /owner-A-text/);
+    const detail = path.join(r.root, 'turn-change-sets', r.sid, id + '.json');
+    const legacy = JSON.parse(fs.readFileSync(detail, 'utf8'));
+    delete legacy.dataOwnerId;
+    fs.writeFileSync(detail, JSON.stringify(legacy));
+    assert.deepEqual(await read(), []);
+  } finally { await other.dispose(); }
 });
 
 test('delete receipt and owner notification survive a post-commit hold, but revocation blocks delivery', async t => {
