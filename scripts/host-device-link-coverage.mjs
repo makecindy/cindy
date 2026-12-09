@@ -32,20 +32,35 @@ export function checkRegisteredOwners(rows) {
 }
 
 export function checkHostDeviceRegistrations(ts, getSource, constValues) {
-  function calls(file, registrar) {
+  function matchingNodes(file, registrar, matches) {
     const result = [];
     function visit(node, inside) {
       if (ts.isFunctionDeclaration(node)) {
         if (node.name?.text !== registrar) return;
         inside = true;
       }
-      if (inside && ts.isCallExpression(node)) result.push(node);
+      if (inside && matches(node)) result.push(node);
       ts.forEachChild(node, child => visit(child, inside));
     }
     const source = getSource(file);
     if (source) visit(source, false);
     return result;
   }
+  const calls = (file, registrar) => matchingNodes(file, registrar, ts.isCallExpression);
+
+  const ipcAdapter = matchingNodes(deviceLink, deviceLinkHandler, node =>
+    ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === 'ipcRegistry')[0]?.initializer;
+  const handle = ipcAdapter && ts.isObjectLiteralExpression(ipcAdapter)
+    ? ipcAdapter.properties.find(prop => ts.isPropertyAssignment(prop) && ts.isIdentifier(prop.name) && prop.name.text === 'handle')?.initializer
+    : undefined;
+  const forward = handle && ts.isArrowFunction(handle) ? handle.body : undefined;
+  const channelParam = handle && ts.isArrowFunction(handle) ? handle.parameters[0]?.name : undefined;
+  const forwardsHandoff = forward && ts.isCallExpression(forward)
+    && ts.isPropertyAccessExpression(forward.expression)
+    && ts.isIdentifier(forward.expression.expression) && forward.expression.expression.text === 'registry'
+    && forward.expression.name.text === 'register' && forward.arguments.length >= 2
+    && channelParam && ts.isIdentifier(channelParam)
+    && ts.isIdentifier(forward.arguments[0]) && forward.arguments[0].text === channelParam.text;
 
   const startCall = calls('apps/host/src/main.ts', 'startDeviceLink')
     .find(call => ts.isIdentifier(call.expression) && call.expression.text === deviceLinkHandler);
@@ -58,7 +73,7 @@ export function checkHostDeviceRegistrations(ts, getSource, constValues) {
     const wired = registrar === deviceLinkHandler || hostCalls.some(call => {
       if (!ts.isIdentifier(call.expression) || call.expression.text !== registrar) return false;
       const arg = call.arguments[0];
-      if (registrar === handoff) return arg && ts.isIdentifier(arg) && arg.text === 'ipcRegistry';
+      if (registrar === handoff) return forwardsHandoff && arg && ts.isIdentifier(arg) && arg.text === 'ipcRegistry';
       return arg && ts.isObjectLiteralExpression(arg)
         && arg.properties.some(prop => ts.isShorthandPropertyAssignment(prop) && prop.name.text === 'registry');
     });

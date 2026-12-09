@@ -757,6 +757,7 @@ test('remote coverage requires the Host registry and both delegated registrars',
   const ts = createRequire(import.meta.url)('typescript');
   const host = `
     function createHostDeviceLink() {
+      const ipcRegistry = { handle: (channel, handler) => registry.register(channel, args => handler(undefined, ...args)) };
       registry.register('maker:session-in-turn', handler);
       registry.register('maker:machine:status', handler);
       registerSessionHandoffHandlers(ipcRegistry, deps);
@@ -783,6 +784,9 @@ test('remote coverage requires the Host registry and both delegated registrars',
     ['maker:machine:status', issues(host, handoff, catalog, start.replace('readMachineStatus', 'otherPort'))],
     ['maker:session:handoff', issues(host, handoff.replace('registry.handle', 'other.handle'))],
     ['maker:session:handoff', issues(host.replace('Handlers(ipcRegistry', 'Handlers(otherRegistry'))],
+    ['maker:session:handoff', issues(host.replace('registry.register(channel, args => handler(undefined, ...args))', 'undefined'))],
+    ['maker:session:handoff', issues(host.replace('registry.register(channel,', 'otherRegistry.register(channel,'))],
+    ['maker:session:handoff', issues(host.replace('registry.register(channel,', 'registry.register(otherChannel,'))],
     ['maker:model-catalog:read', issues(host, handoff, catalog.replace('registry.register', 'other.register'))],
     ['maker:model-catalog:read', issues(host.replace('{ registry }', '{ otherRegistry }'))],
   ]) assert.deepEqual(result, [channel + ': missing Host device-link registration']);
