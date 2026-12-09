@@ -54,7 +54,7 @@ export interface IMHost {
 
 export interface IMHostFileStaging {
   stage(params: {
-    integration: 'imessage' | 'feishu' | 'discord' | 'telegram' | 'wecom';
+    integration: 'imessage' | 'feishu' | 'discord' | 'telegram' | 'dingtalk' | 'wecom';
     buffer: Uint8Array;
     fileName: string;
   }): Promise<{ absPath: string; discard: () => Promise<void> }>;
@@ -74,7 +74,7 @@ export interface IMHostMediaCache {
     discard?: () => Promise<void>;
   }>;
   cacheMedia?(params: {
-    integration: 'imessage' | 'feishu' | 'discord' | 'telegram' | 'wecom';
+    integration: 'imessage' | 'feishu' | 'discord' | 'telegram' | 'dingtalk' | 'wecom';
     token: string;
     buffer: Uint8Array;
     mimeType: string;
