@@ -7,6 +7,7 @@ import { ghostInstallApprovalToken, type InstalledGhost } from '../../../shared/
 import { PluginMarketLedger } from '../../plugin-market/ledger.js';
 import { StableOwnerPostCommitCoordinator } from '../../stableOwnerPostCommit.js';
 import { GhostManager, CINDY_OFFICIAL_GHOST_TRUST, type GhostManagerOptions } from '../GhostManager.js';
+import { resolveCachedGhostRepoRoot, type GhostRepoRootCacheEntry } from '../repoRoot.js';
 import { fingerprintDirContent } from '../builtinGhostProvisioner.js';
 import { resolveGhostFirstPartyPrivilege } from '../ghostFirstPartyPrivilege.js';
 import {
@@ -183,6 +184,29 @@ async function stampLegacyOrganizationInstall(id = 'hello', withSkill = false): 
   manager.list();
   await manager.commitPendingNamespace(id, 'acme', 'market-organization');
 }
+
+it('keeps the cold owner legacy root intact during handoff lookup', () => {
+  let owner = 'a', cache: GhostRepoRootCacheEntry | null = null;
+  const lookup = new GhostManager({ getOwnerContextKey: () => owner,
+    getRootDirForRead: () => cache?.ownerScopeKey === owner ? cache.rootDir : null,
+    getRootDir: () => {
+      cache = resolveCachedGhostRepoRoot(cache, owner, { userDataDir: path.join(workDir, owner),
+        exists: fs.existsSync, rename: fs.renameSync, log: { info() {}, warn() {} } });
+      return cache.rootDir;
+    } });
+  owner = 'b';
+  const root = path.join(workDir, owner), legacy = path.join(root, 'brain');
+  fs.mkdirSync(legacy, { recursive: true });
+  fs.writeFileSync(path.join(legacy, 'sentinel'), 'legacy');
+  const snapshot = () => [root, ...fs.readdirSync(root, { recursive: true, encoding: 'utf8' }).sort()
+    .map(rel => path.join(root, rel))].map(p => {
+    const stat = fs.lstatSync(p, { bigint: true });
+    return [p, stat.ino, stat.mtimeNs, stat.isFile() && fs.readFileSync(p)];
+  });
+  const before = snapshot();
+  expect(lookup.readHandoffStorageKey('art', () => true)).toBeNull();
+  expect(snapshot()).toEqual(before);
+});
 
 it('proves the exact handoff installation before checking session visibility', async () => {
   await stampLegacyOrganizationInstall();

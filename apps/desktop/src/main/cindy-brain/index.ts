@@ -1527,6 +1527,7 @@ function readHandoffKey(id: string) {
 export const handoffFolders = createHandoffFolderReceipts({
   store: getGhostHandoffStore,
   key: readHandoffKey,
+  localOwner: () => getActiveDataOwnerPushStamp().dataOwnerId && !isGhostBoundaryPending() ? activeOwnerScopeKey() : null,
   owner: () => {
     const local = getActiveDataOwnerPushStamp();
     if (!local.dataOwnerId || isGhostBoundaryPending()) return null;
@@ -2298,6 +2299,7 @@ export function getGhostManager(): GhostManager {
     });
     managerSingleton = new GhostManager({
       getRootDir: brainRootDir,
+      getRootDirForRead: () => brainRootCache?.ownerScopeKey === activeOwnerScopeKey() ? brainRootCache.rootDir : null,
       getStateDir: () => ownerScopedUserDataPath('ghost-install-state'),
       getOwnerContextKey: activeOwnerScopeKey,
       onChanged: broadcastGhostsChanged,

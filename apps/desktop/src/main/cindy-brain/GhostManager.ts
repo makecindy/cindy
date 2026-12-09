@@ -338,6 +338,7 @@ export interface GhostManagerOptions {
     isCurrent: () => boolean;
   };
   getRootDir: () => string;
+  getRootDirForRead?: () => string | null;
   getStateDir?: () => string;
   getOwnerContextKey?: () => string;
   now?: () => number;
@@ -772,8 +773,8 @@ export class GhostManager {
     return this.resolvePhysicalRoots().stateRoot;
   }
 
-  private resolvePhysicalRoots(force = false): { contentRoot: string; stateRoot: string } {
-    const key = this.managedRootInputKey();
+  private resolvePhysicalRoots(force = false, rootDir = this.options.getRootDir()): { contentRoot: string; stateRoot: string } {
+    const key = this.managedRootInputKey(rootDir);
     const now = this.options.now?.() ?? Date.now();
     const cached = this.physicalRoots;
     if (
@@ -787,7 +788,7 @@ export class GhostManager {
       return cached;
     }
     const contentRoot = this.assertManagedRootPath(
-      path.resolve(this.options.getRootDir()),
+      path.resolve(rootDir),
       'ghost content root',
     );
     const stateRoot = this.options.getStateDir
@@ -811,8 +812,8 @@ export class GhostManager {
     }
   }
 
-  private managedRootInputKey(): string {
-    const rootDir = path.resolve(this.options.getRootDir());
+  private managedRootInputKey(root: string): string {
+    const rootDir = path.resolve(root);
     const stateDir = this.options.getStateDir ? path.resolve(this.options.getStateDir()) : '';
     return `${this.options.getOwnerContextKey?.() ?? ''}\u0000${rootDir}\u0000${stateDir}`;
   }
@@ -881,9 +882,8 @@ export class GhostManager {
     return [...this.unavailableContentRoots].some((root) => relId === root || relId.startsWith(root + '/'));
   }
 
-  private listContentEntries(): Array<{ relId: string; dir: string }> {
+  private listContentEntries(root = this.contentRootDir()): Array<{ relId: string; dir: string }> {
     this.unavailableContentRoots.clear();
-    const root = this.contentRootDir();
     let entries: fs.Dirent[];
     try {
       entries = fs.readdirSync(root, { withFileTypes: true });
@@ -2736,7 +2736,9 @@ export class GhostManager {
 
   readHandoffStorageKey(id: string, visible: (manifest: GhostManifest) => boolean): string | null {
     try {
-      const { contentRoot, stateRoot } = this.resolvePhysicalRoots(true);
+      const root = this.options.getRootDirForRead ? this.options.getRootDirForRead() : this.options.getRootDir();
+      if (!root) return null;
+      const { contentRoot, stateRoot } = this.resolvePhysicalRoots(true, root);
       if (this.activeMutationContext || this.ownerContextKeyForRoots(contentRoot, stateRoot) !== this.ownerContextKey) return null;
       const read = createPluginInstanceRegistryStore(pluginInstanceRegistryPath(stateRoot)).read();
       if (read.kind !== 'ok') return null;
@@ -2747,7 +2749,7 @@ export class GhostManager {
       let candidates = exact;
       if (!exact.length) {
         if (!isValidGhostId(id)) return null;
-        const entries = this.listContentEntries();
+        const entries = this.listContentEntries(contentRoot);
         if (!this.isInstallationScanComplete()) return null;
         candidates = all.filter(record => record.active && record.ghostId === id);
         if (entries.some(entry => parsePluginInstallRelId(entry.relId)?.ghostId === id &&

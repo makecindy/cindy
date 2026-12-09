@@ -16,19 +16,20 @@ function store(now: { value: number }, quota?: { files: number; bytes: number })
 const bytes = (text: string) => new TextEncoder().encode(text);
 
 describe('handoff folder receipts', () => {
-  function fixture() {
+  function fixture(key = (id: string) => id === 'art' ? id : null) {
     const dir = fs.mkdtempSync(path.join(temp, 'profiles-'));
     const profile = (name: string) => path.join(dir, name, 'owners', 'synthetic', 'ghost-handoff');
     let root = profile('desktop');
-    let owner = 'synthetic:1';
+    let owner: string | null = 'synthetic:1', hostReady = true;
     let now = Date.now();
     const document = {}, opened: string[] = [];
     const store = new GhostHandoffStore({ root: () => root, now: () => now });
-    const receipts = createHandoffFolderReceipts({ store: () => store, owner: () => owner,
-      key: id => id === 'art' ? id : null, open: async p => { opened.push(p); return ''; } });
+    const receipts = createHandoffFolderReceipts({ store: () => store, localOwner: () => owner,
+      owner: () => hostReady ? owner : null, key, open: async p => { opened.push(p); return ''; } });
     const list = () => receipts.list(document, 'art', () => 'art');
     const add = (name: string, at = root) => store.import('art', [{ name, bytes: bytes(name) }], () => {}, at);
     return { dir, profile, document, opened, receipts, list, add, expire: () => { now += GHOST_HANDOFF_TTL_MS; },
+      loseHost: () => { hostReady = false; }, loseOwner: () => { owner = null; },
       switchRoot: () => { root = profile('host'); }, switchOwner: () => { owner = 'synthetic:2'; } };
   }
 
@@ -81,6 +82,37 @@ describe('handoff folder receipts', () => {
     release();
     expect(await opening).toBeNull();
     expect(f.opened).toEqual([]);
+  });
+
+  it('revokes in-flight opens even when the next refresh fails during preparation', async () => {
+    let ready = true;
+    const f = fixture(id => ready ? id : null);
+    await f.add('a.csv');
+    for (const fails of [false, true]) {
+      const { source } = await f.list();
+      let resume!: (ok: boolean) => void;
+      const opening = f.receipts.folder(f.document, 'art', source, true, () => new Promise(r => { resume = r; }));
+      ready = !fails;
+      if (fails) await expect(f.receipts.list(f.document, 'art', () => { throw Error('unavailable'); })).rejects.toThrow('unavailable');
+      else await f.list();
+      ready = true;
+      resume(true);
+      await opening;
+      expect(f.opened).toEqual([]);
+    }
+  });
+
+  it('delivers files only to the original document with a verifiable local owner', async () => {
+    const f = fixture();
+    await f.add('a.csv');
+    f.loseHost();
+    expect(await f.list()).toMatchObject({ files: [{ name: 'a.csv' }], source: null });
+    const revoked = f.list();
+    f.receipts.revoke(f.document);
+    const changed = f.list();
+    f.loseOwner();
+    const results = await Promise.allSettled([revoked, changed, f.list()]);
+    expect(results.map(r => r.status)).toEqual(['rejected', 'rejected', 'rejected']);
   });
 
   it('leaves disk evidence intact for missing, linked and foreign-owner directories', async () => {
