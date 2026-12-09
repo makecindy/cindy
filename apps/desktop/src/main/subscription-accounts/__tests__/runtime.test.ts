@@ -1013,6 +1013,37 @@ it('keeps a switched non-pool Pi provider on later same-provider calls', async (
   await handle.close();
 });
 
+it('selects a subscription account when switching existing Pi history into the OpenAI pool', async () => {
+  h.pools.openai = { strategy: 'order', accounts: [account('default'), account('second')] };
+  h.rpc.mockImplementation(async (directory: string) => ({
+    data: [{ id: directory.endsWith('default') ? 'other-model' : 'gpt-6' }], nextCursor: null,
+  }));
+  const start = vi.fn<BaseAgent['startSession']>(async () => ({ id: 'pi-history', close: async () => {} } as unknown as AgentSessionHandle));
+  const agent = withSubscriptionAccounts({ kind: 'pi', startSession: start } as unknown as BaseAgent);
+  const previous = await agent.startSession({ providerId: 'ai-deepseek', model: 'deepseek-v4.1-flash', sessionId: 'old-pi' } as StartSessionOptions);
+  expect(await previous.requiresModelSwitchRebuild!('chatgpt/gpt-6', { providerId: 'openai' })).toBe(true);
+  await previous.close();
+  expect(h.bindings.size).toBe(0);
+  const handle = await agent.startSession({ providerId: 'openai', model: 'chatgpt/gpt-6', sessionId: 'old-pi', resumeSessionId: previous.id } as StartSessionOptions);
+  expect(start.mock.lastCall?.[0].resumeSessionId).toBe(previous.id);
+  expect(start.mock.lastCall?.[0][NATIVE_SUBSCRIPTION_ACCOUNT]?.configDir).toBe('openai/second');
+  expect(h.bindings.get('task:old-pi')?.accountId).toBe('second');
+  expect(h.bindings.get('native:pi-history')?.accountId).toBe('second');
+  await handle.close();
+  h.pools.openai.accounts[1].paused = true;
+  await expect(agent.startSession({ providerId: 'openai', model: 'chatgpt/gpt-6', sessionId: 'old-pi', resumeSessionId: previous.id } as StartSessionOptions)).rejects.toThrow();
+  expect(start).toHaveBeenCalledTimes(2);
+});
+
+it('does not fall back to legacy authentication for an unbound Pi resume with a disconnected pool', async () => {
+  h.pools.openai = { strategy: 'order', disconnected: true, accounts: [account('default')] };
+  const start = vi.fn<BaseAgent['startSession']>();
+  const agent = withSubscriptionAccounts({ kind: 'pi', startSession: start } as unknown as BaseAgent);
+  await expect(agent.startSession({ providerId: 'openai', model: 'chatgpt/gpt-6', sessionId: 'old-pi', resumeSessionId: 'pi-history' } as StartSessionOptions)).rejects.toThrow('disconnected');
+  expect(start).not.toHaveBeenCalled();
+  expect(h.bindings.size).toBe(0);
+});
+
 it('admits a remote Key with the source Pi model and blocks an ungranted alias or member', async () => {
   const connection = 'remote-pi-key';
   const model = 'chatgpt/gpt-6';

@@ -3279,6 +3279,8 @@ describe('AcpAgent (the acp engine)', () => {
     const [note, message, more] = agent.prompts[0]!.params.prompt as Array<{ text: string }>;
     expect(note!.text).toContain('/shadow/p');
     expect(note!.text).toContain('cindy_exec');
+    expect(note!.text).toContain('grep -r');
+    expect(note!.text).toContain('search stderr');
     expect(note!.text).toContain('You are a Worker.');
     expect(message).toEqual({ type: 'text', text: 'hi' });
     expect(more).toBeUndefined();

@@ -792,7 +792,7 @@ export async function beginTurnChangeSet(input: BeginTurnChangeSetInput): Promis
   }
   const existing = pendingBySession.get(input.sessionId);
   if (existing) {
-    if (existing.anchorClientId === input.anchorClientId) return;
+    if (existing.anchorClientId === input.anchorClientId && broadcastTap.isDataOwnerBroadcastScopeCurrent(existing.ownerScope)) return;
     log.warn('replacing unfinished turn change-set at dispatch boundary', {
       sessionId: input.sessionId,
       previousAnchorClientId: existing.anchorClientId,
@@ -801,10 +801,11 @@ export async function beginTurnChangeSet(input: BeginTurnChangeSetInput): Promis
     pendingBySession.delete(input.sessionId);
     unregisterPendingWorkspace(input.sessionId);
   }
+  const ownerScope = broadcastTap.captureDataOwnerBroadcastScope();
   const epoch = beginEpochBySession.get(input.sessionId) ?? 0;
   await waitForWorkspaceSeals(input.cwd);
   await waitForWorkspaceActions(input.cwd);
-  if ((beginEpochBySession.get(input.sessionId) ?? 0) !== epoch) return;
+  if ((beginEpochBySession.get(input.sessionId) ?? 0) !== epoch || !broadcastTap.isDataOwnerBroadcastScopeCurrent(ownerScope)) return;
   const raced = pendingBySession.get(input.sessionId);
   if (raced && raced.anchorClientId !== null && raced.anchorClientId !== input.anchorClientId) {
     pendingBySession.delete(input.sessionId);
@@ -1114,6 +1115,8 @@ async function persistPending(
   const incompleteReasons = [...pending.incompleteReasons];
   let value: PersistedTurnChangeSetV1 = {
     version: 1,
+    dataOwnerId: broadcastTap.isDataOwnerBroadcastScopeCurrent(pending.ownerScope)
+      ? pending.ownerScope.ownerStamp?.dataOwnerId ?? undefined : undefined,
     reversibleFormat: 'exact-text-v1',
     id: pending.id,
     sessionId,
@@ -1463,6 +1466,7 @@ export async function getTurnChangeSets(
   sessionId: string,
   ids: string[],
   readDb = getDbClient,
+  requiredDataOwnerId?: string,
 ): Promise<TurnChangeSetDetail[]> {
   if (ids.length === 0) return [];
   if (ids.length > MAX_DETAIL_IDS) throw new Error('Too many turn change sets requested');
@@ -1475,6 +1479,7 @@ export async function getTurnChangeSets(
     try {
       const value = parsePersisted(await fs.readFile(detailPath(sessionId, id), 'utf8'));
       if (!value || value.id !== id || value.sessionId !== sessionId) continue;
+      if (requiredDataOwnerId !== undefined && value.dataOwnerId !== requiredDataOwnerId) continue;
       const detailSummary = toSummary(value, summary.workspaceState);
       const detailIdentity = { ...detailSummary, workspaceState: 'applied' as const, isReversible: false };
       const summaryIdentity = { ...summary, workspaceState: 'applied' as const, isReversible: false };

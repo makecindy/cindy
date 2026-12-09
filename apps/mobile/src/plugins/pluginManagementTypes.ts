@@ -1,4 +1,4 @@
-import { pluginHasToolUi } from '@cindy/plugin-protocol';
+import { pluginHasToolUi, type PluginIconMetadata } from '@cindy/plugin-protocol';
 export interface ManagedPluginManifest {
   [key: string]: unknown;
   schemaVersion: 2 | 3;
@@ -38,7 +38,7 @@ export interface ManagedMarketItem {
   releaseId: string;
   version: string;
   publishedAt: string;
-  icon: { mimeType: string; sha256: string; sizeBytes: number; url: string; expiresAt: string } | null;
+  icon: PluginIconMetadata | null;
   installState: 'not-installed' | 'installed' | 'update-available' | 'conflict';
   enabled: boolean | null;
   sourceType: 'server' | 'git-market' | 'local-market';
