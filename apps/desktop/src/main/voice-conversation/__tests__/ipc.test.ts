@@ -107,7 +107,18 @@ import { createGenericOAuthService } from '../../maker-host/generic-oauth.js';
 import { normalizeVoiceInputSettings } from '../../../shared/voiceInputData.js';
 import { runAssistantReplyHook, type AssistantReplyHookDeps } from '../../cindy-brain/assistantReplyHook.js';
 import { VoiceConversationService } from '../service.js';
-import { getRemoteVoiceCallBridge, getVoiceSettingsHostApi, registerVoiceConversationIpc } from '../index.js';
+import {
+  configureDesktopRemoteVoiceTransport,
+  getRemoteVoiceCallBridge,
+  getVoiceSettingsHostApi,
+  registerVoiceConversationIpc,
+} from '../index.js';
+import type { DesktopRemoteVoiceTransport } from '../remoteClient.js';
+import {
+  DL_VOICE_CALL_CHANNEL,
+  sharedTaskHostPeer,
+} from '@cindy/device-link';
+import { voiceCallCoordinator } from '../callCoordinator.js';
 import { outboundFetch } from '../../maker-host/outbound-fetch.desktop.js';
 import { clearModelVisibilityMirror, setModelVisibilityMirror } from '../../maker-host/model-visibility-mirror.js';
 const sender = (id = 1) => ({ sender: { id, once: vi.fn(), on: vi.fn() } });
@@ -147,6 +158,7 @@ beforeEach(() => {
   });
 });
 afterEach(async () => {
+  configureDesktopRemoteVoiceTransport(null);
   clearModelVisibilityMirror();
   h.trusted.mockReset();
   await call('end', 'call');
@@ -898,4 +910,185 @@ it.each([
     release(new Response('{}', { status: 503 }));
     await pending;
   }
+});
+
+it('routes remote voice calls, typed IPC errors, audio/readSpeech, dictation suspend, and call-command deviceId validation', async () => {
+  const eventListeners = new Set<(deviceId: string, payload: unknown) => void>();
+  const invoke = vi.fn<DesktopRemoteVoiceTransport['invoke']>(async () => ({
+    ok: true,
+    result: {
+      callId: 'remote-1',
+      inputGeneration: 4,
+      mode: 'speech',
+      protocol: 'openai',
+      modelName: 'TTS',
+      voice: 'alloy',
+      openingGreeting: true,
+      playInteractionSound: true,
+      submitRetainedText: true,
+    },
+  }));
+  const transport: DesktopRemoteVoiceTransport = {
+    invoke,
+    subscribeEvent: (listener) => {
+      eventListeners.add(listener);
+      return () => {
+        eventListeners.delete(listener);
+      };
+    },
+    subscribePushChannel: () => () => {},
+  };
+  let settings = normalizeVoiceInputSettings({});
+  const dictation = registerVoiceConversationIpc({
+    createAudioGate: () => undefined,
+    getSettings: () => settings,
+    updateSettings: (patch) => {
+      settings = normalizeVoiceInputSettings({ ...settings, ...patch });
+      return settings;
+    },
+    hasDictation: () => false,
+    getRemoteTransport: () => transport,
+    createProvider: async () => ({
+      start: async () => {},
+      stop: async () => {},
+      appendAudio: h.append,
+      flushAudio: async () => {},
+      onEvent: () => {},
+      onSegment: () => {},
+    }),
+  });
+
+  await expect(
+    call('start', {
+      remote: true,
+      deviceId: sharedTaskHostPeer('share-1', 'host-1'),
+      callId: 'bad-scope',
+      sessionId: 'sess-1',
+    }),
+  ).rejects.toThrow('[VOICE_UNSUPPORTED_HOST]');
+
+  invoke.mockResolvedValueOnce({
+    ok: false,
+    error: { code: 'IPC_ERROR', message: 'VOICE_MODEL_UNAVAILABLE' },
+  });
+  await expect(
+    call('start', { remote: true, deviceId: 'mac-studio', callId: 'no-model', sessionId: 'sess-1' }),
+  ).rejects.toThrow('[VOICE_MODEL_UNAVAILABLE]');
+
+  invoke.mockResolvedValueOnce({
+    ok: false,
+    error: { code: 'DEVICE_OFFLINE', message: 'offline' },
+  });
+  await expect(
+    call('start', { remote: true, deviceId: 'mac-studio', callId: 'offline', sessionId: 'sess-1' }),
+  ).rejects.toThrow('[VOICE_HOST_OFFLINE]');
+
+  const started = await call('start', {
+    remote: true,
+    deviceId: 'mac-studio',
+    callId: 'remote-1',
+    sessionId: 'sess-remote',
+    locale: 'zh-CN',
+  });
+  expect(started).toEqual({
+    callId: 'remote-1',
+    inputGeneration: 4,
+    mode: 'speech',
+    openingGreeting: true,
+    playInteractionSound: true,
+    submitRetainedText: true,
+  });
+
+  invoke.mockResolvedValueOnce({ ok: true, result: true });
+  await expect(call('submit-turn', 'remote-1', 'retained-1', '恢复保留文字', false)).resolves.toBe(true);
+  expect(invoke).toHaveBeenLastCalledWith('mac-studio', DL_VOICE_CALL_CHANNEL, [
+    { op: 'submit-turn', callId: 'remote-1', inputId: 'retained-1', text: '恢复保留文字' },
+  ]);
+
+  for (const listener of eventListeners) {
+    listener('mac-studio', {
+      callId: 'remote-1',
+      event: {
+        type: 'realtime-audio-chunk',
+        itemId: 'seg-1',
+        seq: 0,
+        pcmBase64: Buffer.from([1, 2, 3, 4]).toString('base64'),
+        sampleRate: 22_050,
+        done: true,
+      },
+    });
+  }
+  expect(h.emit).toHaveBeenCalledWith('voice-conversation:event', {
+    callId: 'remote-1',
+    inputGeneration: 4,
+    event: { type: 'realtime-audio', itemId: 'seg-1', sampleRate: 22_050 },
+  });
+  const pcmChunk = (await call('read-speech', 'remote-1', 'seg-1')) as {
+    pcm: ArrayBuffer;
+    done: boolean;
+  };
+  expect(Array.from(new Uint8Array(pcmChunk.pcm))).toEqual([1, 2, 3, 4]);
+  expect(pcmChunk.done).toBe(true);
+
+  invoke.mockResolvedValueOnce({ ok: true, result: { inputGeneration: 5 } });
+  expect(dictation.canSuspendForDictation()).toBe(true);
+  expect(await dictation.suspendForDictation()).toBe(true);
+  invoke.mockResolvedValueOnce({ ok: true, result: { inputGeneration: 6 } });
+  await dictation.resumeFromDictation();
+
+  invoke.mockResolvedValue({ ok: true, result: { ok: true } });
+  await call('realtime-question', 'remote-1', true);
+  await call('interrupt', 'remote-1', { itemId: 'seg-1', playedMs: 120 }, 1);
+  await call('finish-utterance', 'remote-1');
+  await call('end', 'remote-1');
+  expect(invoke).toHaveBeenCalledWith('mac-studio', DL_VOICE_CALL_CHANNEL, [
+    { op: 'end', callId: 'remote-1' },
+  ]);
+
+  const receivedCommands: unknown[] = [];
+  voiceCallCoordinator.configure({
+    hostSender: () => 99,
+    send: (_sender, channel, payload) => {
+      if (channel === 'voice-conversation:call-command') receivedCommands.push(payload);
+    },
+    onActiveChange: () => {},
+    leaseHeld: () => false,
+  });
+  voiceCallCoordinator.publish(99, { ready: true });
+  expect(
+    await call('call-command', {
+      type: 'start',
+      sessionId: 'sess-remote',
+      bot: {
+        id: '',
+        kind: 'session',
+        name: 'Remote Task',
+        deviceId: 'mac-studio',
+        deviceName: 'Dash Mac Studio',
+      },
+    }),
+  ).toEqual({ ok: true });
+  expect(receivedCommands.at(-1)).toEqual({
+    type: 'start',
+    sessionId: 'sess-remote',
+    bot: {
+      id: '',
+      kind: 'session',
+      name: 'Remote Task',
+      deviceId: 'mac-studio',
+      deviceName: 'Dash Mac Studio',
+    },
+  });
+  await expect(
+    call('call-command', {
+      type: 'start',
+      sessionId: 'sess-shared',
+      bot: {
+        id: '',
+        kind: 'session',
+        name: 'Shared Task',
+        deviceId: sharedTaskHostPeer('share-1', 'host-1'),
+      },
+    }),
+  ).rejects.toThrow('Voice conversation is unavailable');
 });

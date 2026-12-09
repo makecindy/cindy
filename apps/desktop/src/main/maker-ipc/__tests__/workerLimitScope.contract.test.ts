@@ -10,7 +10,8 @@ const REPO_ROOT = fileURLToPath(new URL('../../../../../../', import.meta.url));
 const REGISTRY: Record<string, string> = {
   'maker-ipc/orcaWorkerCreationService.ts': '创建闸：上限判定与容量快照的唯一落点',
   'maker-ipc/register.ts': '接线中心：把设置值投影给界面（key 白名单与两条大小关系校验，逐行白名单见下）',
-  'maker-host/collaboration-settings-store.ts': '设置存储：默认值、类型校验与上下界钳制',
+  'maker-host/collaboration-settings-store.ts': '桌面设置检查器校验协作字段类型',
+  'maker-host/collaborationSettingsCore.ts': '按共同的默认值和上下界读取已保存的协作设置',
   'lizi-mcps/src/xdt-helper/create_worker.ts': '只消费快照里的数字用于满载文案，不做判定',
   'lizi-mcps/src/xdt-helper/create_workers.ts': '只消费快照里的数字用于满载文案，不做判定',
 };

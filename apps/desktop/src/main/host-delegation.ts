@@ -1,10 +1,12 @@
 import fs from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 
 import type { IpcMainInvokeEvent } from 'electron';
 import { DEVICE_LINK_RECONCILIATION_PROBE_MARKER } from '@cindy/maker-shared/device-link-contract';
 import { PROJECT_SETTINGS_SET_CHANNEL } from '@cindy/maker-shared/project-alias-sync';
 import { HOST_CONTRACT_CHANNELS, type HostChannelDef } from '@cindy/maker-shared/host-channel-contract';
+import { HOST_GIT_WATCH_STREAM_HEADER, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { createIpcError, isIpcErrorCode } from '../shared/ipc-errors.js';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../shared/dataOwnerPush.js';
 import { GHOST_COMPOSER_LIST_CHANNEL } from '../shared/ghostComposer.js';
@@ -642,6 +644,7 @@ export interface HostEventBridgeInput {
   readonly onScheduleEvent?: (event: unknown, ownerStamp?: unknown) => void;
   readonly onError?: (error: unknown) => void;
   readonly onConnectionState?: (state: HostConnectionState) => void;
+  readonly onGitWatchStream?: (stream?: { id: string; owner: HostIpcOwnerStamp; signal: AbortSignal }) => void;
   readonly beforeEvents?: (signal: AbortSignal, instanceId?: string) => Promise<void>;
 }
 
@@ -660,6 +663,7 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
   }
   let subscribedInstance: string | undefined;
   let subscribedOwner: ReturnType<NonNullable<HostEventBridgeInput['owner']>> | undefined;
+  let gitWatchStream: Parameters<NonNullable<HostEventBridgeInput['onGitWatchStream']>>[0];
   const refreshOwner = () => {
     const owner = input.owner?.();
     if (subscribedOwner && owner && (owner.dataOwnerId !== subscribedOwner.dataOwnerId
@@ -679,9 +683,11 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
       signal.throwIfAborted();
       const owner = input.owner?.();
       subscribedOwner = owner;
+      gitWatchStream = owner?.dataOwnerId && input.onGitWatchStream ? { id: randomUUID(), owner, signal } : undefined;
       return fetch(`${input.baseUrl}/events${query}`, {
         headers: { authorization: 'Bearer ' + input.token,
           ...(instance ? { 'x-cindy-host-instance': instance } : {}),
+          ...(gitWatchStream ? { [HOST_GIT_WATCH_STREAM_HEADER]: gitWatchStream.id } : {}),
           ...(owner ? {
             'x-cindy-host-owner': owner.dataOwnerId ?? '',
             'x-cindy-host-owner-generation': String(owner.ownerGeneration),
@@ -693,7 +699,10 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
       await input.beforeEvents?.(signal, subscribedInstance);
       if (!signal.aborted) refreshOwner();
     },
-    onState: state => input.onConnectionState?.(state),
+    onState: state => {
+      input.onGitWatchStream?.(state.status === 'connected' ? gitWatchStream : undefined);
+      input.onConnectionState?.(state);
+    },
     onError: input.onError,
     onEvent: payload => {
       if (payload?.type === 'input_projection') {

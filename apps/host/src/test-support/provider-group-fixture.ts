@@ -42,6 +42,7 @@ import type { RemotePushChannelListener } from '../device-link.ts';
 
 export interface FixtureOptions {
   receivedShares?: Parameters<typeof createHostProviderGroupRuntime>[0]['receivedShares'];
+  pluginGroups?: Parameters<typeof createHostProviderGroupRuntime>[0]['pluginGroups'];
   profileHold?: { held: boolean };
 }
 
@@ -220,6 +221,7 @@ export async function providerGroupFixture(context: TestContext, options: Fixtur
   };
   let currentLink: typeof link = link;
   const runtime = createHostProviderGroupRuntime({
+    pluginGroups: options.pluginGroups ?? null,
     ownerKey: activeOwnerScopeKey, isBoundaryPending: isAppSessionBoundaryPending,
     deviceLink: () => currentLink,
     listLocalProviders: listProviderViews,
@@ -232,6 +234,7 @@ export async function providerGroupFixture(context: TestContext, options: Fixtur
   });
   t.after(runtime.attachDeviceLink(link));
   const desktopRuntime = () => withDesktopReaders(createProviderGroupRuntime({
+    pluginGroups: options.pluginGroups ?? null,
     ownerKey: activeOwnerScopeKey, isBoundaryPending: isAppSessionBoundaryPending,
     onSubscriptionAccountsChanged: () => () => {}, onRemotePushChannel: () => () => {},
     remoteBackgroundInvoke: async (peer, channel, args, invokeOptions) => {

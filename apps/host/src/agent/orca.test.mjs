@@ -53,6 +53,7 @@ import { createHostService } from '../service.mjs';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { makerWorkerPermissionIpcBindings } from '../ipc-bindings/maker-worker-permission.ts';
 import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
+import { checkImportedWorkerLimit } from '../test-support/orca-collaboration-settings.ts';
 import { initializeOrcaAcrossDesktopRelease } from '../test-support/orca-permission-initialization.ts';
 import { assertTeamStartCancelledDuringPermissionReload } from '../test-support/orca-team-start-cancellation.ts';
 import { createInputQueue } from './input-queue.mjs';
@@ -620,6 +621,7 @@ test('controllers share the authoritative Orca team, permission decisions and pe
   const first = await call(desktop, MAKER_INVOKE.SESSION_ENABLE_ORCA, 'lead', {
     workerAgent: 'codex', model: model.id, providerId: provider.id, label: 'first', workerPermissionMode: 'auto',
   });
+  await checkImportedWorkerLimit(profile, ownerId, desktop, model.id, provider.id);
   const second = await call(phone, MAKER_INVOKE.WORKER_CREATE, {
     leadSessionId: 'lead', agent: 'codex', model: model.id, providerId: provider.id, role: 'reviewer', label: 'second',
   });

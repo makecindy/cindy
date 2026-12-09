@@ -239,6 +239,7 @@ import { asWechatIlinkError } from '@cindy/wechat-ilink';
 import { MAKER_INVOKE } from '../maker-ipc/channels.js';
 import { isCindyLearnSkillEnabled } from '../skillhub/activationPreferences.js';
 import { botLearningTracker } from '../maker-ipc/botLearningTracker.js';
+import { assertSharedGuestMemoryAllowed } from '../maker-host/sharedGuestMemoryGuard.js';
 import { getLearnController } from '../learn-host/index.js';
 import { HELP_KNOWLEDGE } from '../maker-ipc/helpKnowledge.generated.js';
 import { consumeLearnInvocationGrant } from '../learn-host/invocationGrant.js';
@@ -1018,13 +1019,20 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       logger: createLogger('mcp/cindy_ssh'),
     },
     memory: {
-      withAccountDataAccess,
+      withAccountDataAccess: (sessionId, operation) => withAccountDataAccess(sessionId, async (assertCurrent) => {
+        assertSharedGuestMemoryAllowed(sessionId);
+        return operation(async () => {
+          assertSharedGuestMemoryAllowed(sessionId);
+          await assertCurrent();
+        });
+      }),
       getManager: deps.getMakerMemoryManager,
       searchProviders: searchGhostRuntimeMemories,
       beginWrite: (context) => {
-        const saved = botLearningTracker.capture(botLearningTracker.learnsFrom(context?.sessionId, context?.memoryScopeKey));
+        const saved = botLearningTracker.capture(context?.sessionId ?? '');
         return receipt => saved({ ...receipt, kind: 'memory' });
       },
+      beginRead: (context) => botLearningTracker.captureRead(context?.sessionId ?? ''),
       searchSessions: async (query, opts = {}) => {
         const dbClient = tryGetDbClient();
         if (!dbClient || isAppSessionBoundaryPending() || !opts.callerSessionId)
@@ -1230,7 +1238,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           return { ok: false, errorCode: 'PHONE_UNAVAILABLE', message: 'No current local task. Ask the owner to export logs from Settings → Developer → Debug logs.' };
         return requestPhoneDiagnosticLogs(context.sessionId, purpose);
       },
-      inputHandoff: {
+      inputHandoff: process.platform !== 'darwin' ? undefined : {
         start: async (context, request) => {
           const ready = await admitInputHandoff(context);
           if (!ready.ok) return ready;
