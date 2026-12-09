@@ -2870,10 +2870,10 @@
       "macRestartNote": "No macOS, reinicie a aplicação para aplicar as alterações.",
       "awayGuard": {
         "label": "Utilizar ecrã de privacidade em vez de bloquear",
-        "hint": "Enquanto estiver ativada, este computador não desliga o ecrã nem se bloqueia automaticamente. Um ecrã de privacidade cobre-o na sua ausência para que a IA possa trabalhar por trás a qualquer momento. Premir uma tecla ou clicar bloqueia de imediato; desbloqueie com Touch ID ou a sua palavra-passe. No fim de um controlo remoto, o ecrã de privacidade também protege este computador.",
+        "hint": "O sistema deixa de desligar e bloquear o ecrã por si. Na sua ausência, um ecrã de privacidade tapa-o para a IA continuar a trabalhar; premir uma tecla ou clicar bloqueia.",
         "permission": "Permita o Cindy em Definições do Sistema > Privacidade e segurança > Acessibilidade para que possa bloquear o ecrã assim que alguém tocar neste Mac. Até lá, o ecrã desliga-se e bloqueia como habitualmente.",
         "preview": "Experimentar agora",
-        "previewStarting": "A preparar o ecrã de privacidade. Solte o rato e o teclado. Quando o ecrã estiver tapado, prima uma tecla para testar o bloqueio.",
+        "previewStarting": "A abrir o ecrã de privacidade. Quando o ecrã estiver tapado, prima qualquer tecla para testar o bloqueio.",
         "previewUnavailable": "Não foi possível ativar o ecrã de privacidade. O ecrã do computador pode continuar visível.",
         "delay": {
           "30": "30 s",
@@ -2882,13 +2882,22 @@
           "300": "5 min",
           "label": "Mostrar ecrã de privacidade após",
           "hint": "Tempo sem tocar no teclado nem no rato antes de mostrar o ecrã de privacidade. Por predefinição, o tempo após o qual o sistema desliga o ecrã.",
-          "system": "Sistema"
+          "system": "Tempo de desligar o ecrã"
         },
-        "hintWindows": "Enquanto estiver ativada, este computador não desliga o ecrã nem se bloqueia automaticamente. Um ecrã de privacidade cobre-o na sua ausência para que a IA possa trabalhar por trás a qualquer momento. Premir uma tecla ou clicar bloqueia de imediato; desbloqueie com o Windows Hello ou a sua palavra-passe. No fim de um controlo remoto, o ecrã de privacidade também protege este computador.",
-        "hintLinux": "Enquanto estiver ativada, este computador não desliga o ecrã nem se bloqueia automaticamente. Um ecrã de privacidade cobre-o na sua ausência para que a IA possa trabalhar por trás a qualquer momento. Premir uma tecla ou clicar bloqueia de imediato; desbloqueie com a sua palavra-passe. No fim de um controlo remoto, o ecrã de privacidade também protege este computador.",
+        "hintWindows": "O sistema deixa de desligar e bloquear o ecrã por si. Na sua ausência, um ecrã de privacidade tapa-o para a IA continuar a trabalhar; premir uma tecla ou clicar bloqueia.",
+        "hintLinux": "O sistema deixa de desligar e bloquear o ecrã por si. Na sua ausência, um ecrã de privacidade tapa-o para a IA continuar a trabalhar; premir uma tecla ou clicar bloqueia.",
         "permissionMissing": "O ecrã de privacidade está desativado. A Cindy precisa de autorização para bloquear o Mac quando alguém clica ou prime uma tecla.",
         "checkFailed": "O Cindy não conseguiu verificar as permissões do ecrã de privacidade neste computador.",
-        "saveFailed": "Não foi possível guardar a definição do ecrã de privacidade."
+        "saveFailed": "Não foi possível guardar a definição do ecrã de privacidade.",
+        "shortcut": {
+          "label": "Atalho do ecrã de privacidade",
+          "hint": "O botão Touch ID e ⌃⌘Q também abrem primeiro o ecrã de privacidade. Prima novamente para bloquear.",
+          "change": "Alterar",
+          "set": "Definir atalho",
+          "permissionMissing": "O ecrã de privacidade precisa da permissão de Acessibilidade.",
+          "grant": "Permitir acesso",
+          "inactive": "Funciona enquanto “Utilizar ecrã de privacidade em vez de bloquear” estiver ativado."
+        }
       }
     },
     "agentIsland": {
@@ -8281,7 +8290,6 @@
       "allowControl": "Permitir que dispositivos da mesma conta controlem esta máquina",
       "allowControlHint": "Quando ativado, outros dispositivos com sessão iniciada na mesma conta podem controlar esta máquina sem aprovação por ligação. É apresentado um indicador visível durante o controlo, e pode desligar a qualquer momento.",
       "keepAwake": "Manter o computador ativo",
-      "keepAwakeHint": "Quando ativado, esta máquina não entra em suspensão, para que os Agents em segundo plano e as tarefas agendadas continuem a ser executados (pode continuar a desligar o monitor ou bloquear o ecrã).",
       "linkStatus": {
         "stopped": "Sem ligação",
         "connecting": "A ligar…",
@@ -8370,7 +8378,6 @@
         "cindy": "Cindy",
         "cindyFriend": "Cindy Friend"
       },
-      "keepAwakeIncluded": "Incluído no ecrã de privacidade: este computador não entra em suspensão.",
       "localNetwork": {
         "label": "Rede local",
         "deniedHint": "Sem esta permissão, os computadores e telemóveis na mesma rede não conseguem ligar-se diretamente a este computador. Passam pelo relay, que é mais lento.",
@@ -8457,7 +8464,7 @@
         }
       },
       "remotePowerControl": "Permitir suspensão e reinício remotos",
-      "remotePowerControlHint": "Desativado por predefinição para evitar interrupções acidentais. Quando ativado, outros dispositivos da sua conta podem pedir a suspensão ou o reinício deste computador após confirmação. O Wake-on-LAN funciona sem ativar esta opção.",
+      "remotePowerControlHint": "Outros dispositivos da sua conta podem suspender ou reiniciar este computador após confirmação. O Wake-on-LAN não precisa desta opção.",
       "wol": {
         "wakeButton": "Acordar",
         "wakeAria": "Acordar {{name}} por LAN",
@@ -9174,7 +9181,7 @@
       "items": {
         "away-guard": {
           "label": "Abrir ecrã de privacidade",
-          "description": "Oculta os ecrãs após 3 segundos para continuar a trabalhar na sua ausência. A entrada local bloqueia o Mac. Requer macOS 14 ou posterior."
+          "description": "Tapa de imediato todos os ecrãs. A IA continua a trabalhar; premir uma tecla ou clicar bloqueia o Mac."
         },
         "region-screenshot": {
           "label": "Captura de ecrã",
@@ -11594,7 +11601,17 @@
       }
     },
     "awayFromComputer": {
-      "title": "Quando se ausenta"
+      "title": "Quando se ausenta",
+      "mode": {
+        "system": {
+          "label": "Seguir o sistema",
+          "hint": "O ecrã desliga-se, bloqueia e o computador entra em suspensão conforme as definições do sistema. As tarefas de IA ficam em pausa durante a suspensão."
+        },
+        "awake": {
+          "label": "Ecrã apagado, sem suspender",
+          "hint": "O computador não entra em suspensão, por isso a IA continua em segundo plano. O ecrã desliga-se e bloqueia na mesma, e a IA não o pode usar enquanto estiver bloqueado."
+        }
+      }
     },
     "navigation": {
       "unavailable": "Não foi possível abrir as definições do computador de destino. Verifique se está online e permite controlo remoto; atualize o Cindy se tiver uma versão antiga."

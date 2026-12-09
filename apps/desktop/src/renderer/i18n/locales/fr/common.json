@@ -2870,10 +2870,10 @@
       "macRestartNote": "Sous macOS, redémarrez l'application pour appliquer les modifications.",
       "awayGuard": {
         "label": "Utiliser l'écran de confidentialité au lieu du verrouillage",
-        "hint": "Lorsque cette option est activée, cet ordinateur n'éteint pas l'écran et ne se verrouille pas automatiquement. Un écran de confidentialité le masque en votre absence pour que l'IA puisse travailler derrière à tout moment. Une touche ou un clic le verrouille aussitôt ; déverrouillez avec Touch ID ou votre mot de passe. À la fin d'une prise en main à distance, l'écran de confidentialité protège aussi cet ordinateur.",
+        "hint": "Le système n’éteint et ne verrouille plus l’écran de lui-même. En votre absence, un écran de confidentialité le masque pour que l’IA continue de travailler ; une touche ou un clic le verrouille.",
         "permission": "Autorisez Cindy dans Réglages Système > Confidentialité et sécurité > Accessibilité pour qu'elle verrouille l'écran dès que quelqu'un touche ce Mac. En attendant, l'écran se met en veille et se verrouille comme d'habitude.",
         "preview": "Essayer maintenant",
-        "previewStarting": "Préparation de l’écran de confidentialité. Relâchez la souris et le clavier. Une fois l’écran masqué, appuyez sur une touche pour tester le verrouillage.",
+        "previewStarting": "Ouverture de l’écran de confidentialité. Une fois l’écran masqué, appuyez sur n’importe quelle touche pour tester le verrouillage.",
         "previewUnavailable": "Impossible d'activer l'écran de confidentialité. L'écran de l'ordinateur est peut-être encore visible.",
         "delay": {
           "30": "30 s",
@@ -2882,13 +2882,22 @@
           "300": "5 min",
           "label": "Afficher l'écran de confidentialité après",
           "hint": "Durée sans toucher le clavier ni la souris avant d'afficher l'écran de confidentialité. Par défaut, le délai d'extinction de l'écran du système.",
-          "system": "Système"
+          "system": "Délai d’extinction"
         },
-        "hintWindows": "Lorsque cette option est activée, cet ordinateur n'éteint pas l'écran et ne se verrouille pas automatiquement. Un écran de confidentialité le masque en votre absence pour que l'IA puisse travailler derrière à tout moment. Une touche ou un clic le verrouille aussitôt ; déverrouillez avec Windows Hello ou votre mot de passe. À la fin d'une prise en main à distance, l'écran de confidentialité protège aussi cet ordinateur.",
-        "hintLinux": "Lorsque cette option est activée, cet ordinateur n'éteint pas l'écran et ne se verrouille pas automatiquement. Un écran de confidentialité le masque en votre absence pour que l'IA puisse travailler derrière à tout moment. Une touche ou un clic le verrouille aussitôt ; déverrouillez avec votre mot de passe. À la fin d'une prise en main à distance, l'écran de confidentialité protège aussi cet ordinateur.",
+        "hintWindows": "Le système n’éteint et ne verrouille plus l’écran de lui-même. En votre absence, un écran de confidentialité le masque pour que l’IA continue de travailler ; une touche ou un clic le verrouille.",
+        "hintLinux": "Le système n’éteint et ne verrouille plus l’écran de lui-même. En votre absence, un écran de confidentialité le masque pour que l’IA continue de travailler ; une touche ou un clic le verrouille.",
         "permissionMissing": "L’écran de confidentialité est inactif. Cindy a besoin de votre autorisation pour verrouiller le Mac en cas de clic ou de pression sur une touche.",
         "checkFailed": "Cindy n’a pas pu vérifier les autorisations de l’écran de confidentialité sur cet ordinateur.",
-        "saveFailed": "Impossible d’enregistrer le réglage de l’écran de confidentialité."
+        "saveFailed": "Impossible d’enregistrer le réglage de l’écran de confidentialité.",
+        "shortcut": {
+          "label": "Raccourci de l’écran de confidentialité",
+          "hint": "Le bouton Touch ID et ⌃⌘Q ouvrent aussi d’abord l’écran de confidentialité. Appuyez à nouveau pour verrouiller.",
+          "change": "Modifier",
+          "set": "Définir un raccourci",
+          "permissionMissing": "L’écran de confidentialité a besoin de l’autorisation Accessibilité.",
+          "grant": "Autoriser",
+          "inactive": "Actif lorsque « Utiliser l'écran de confidentialité au lieu du verrouillage » est activé."
+        }
       }
     },
     "agentIsland": {
@@ -8281,7 +8290,6 @@
       "allowControl": "Autoriser les appareils du même compte à contrôler cette machine",
       "allowControlHint": "Une fois activé, les autres appareils connectés avec le même compte peuvent contrôler cette machine sans approbation à chaque connexion. Un indicateur visible s'affiche pendant le contrôle, et vous pouvez vous déconnecter à tout moment.",
       "keepAwake": "Empêcher la mise en veille",
-      "keepAwakeHint": "Une fois activé, cette machine ne se met pas en veille, afin que les Agents en arrière-plan et les tâches planifiées continuent de s'exécuter (vous pouvez toujours éteindre l'écran ou le verrouiller).",
       "linkStatus": {
         "stopped": "Non connecté",
         "connecting": "Connexion…",
@@ -8370,7 +8378,6 @@
         "cindy": "Cindy",
         "cindyFriend": "Cindy Friend"
       },
-      "keepAwakeIncluded": "Inclus dans l'écran de confidentialité : cet ordinateur ne se met pas en veille.",
       "localNetwork": {
         "label": "Réseau local",
         "deniedHint": "Sans cette autorisation, les ordinateurs et téléphones du même réseau ne peuvent pas se connecter directement à cet ordinateur. Ils passent par le relais, ce qui est plus lent.",
@@ -8457,7 +8464,7 @@
         }
       },
       "remotePowerControl": "Autoriser la mise en veille et le redémarrage à distance",
-      "remotePowerControlHint": "Désactivé par défaut pour éviter toute interruption accidentelle. Une fois activé, les autres appareils de votre compte peuvent demander la mise en veille ou le redémarrage de cet ordinateur après confirmation. Wake-on-LAN fonctionne sans activer cette option.",
+      "remotePowerControlHint": "Les autres appareils de votre compte peuvent mettre cet ordinateur en veille ou le redémarrer après confirmation. Wake-on-LAN n’en a pas besoin.",
       "wol": {
         "wakeButton": "Réveiller",
         "wakeAria": "Réveiller {{name}} sur le réseau local",
@@ -9174,7 +9181,7 @@
       "items": {
         "away-guard": {
           "label": "Ouvrir l’écran de confidentialité",
-          "description": "Masque les écrans après 3 secondes pour poursuivre le travail en votre absence. Une saisie locale verrouille le Mac. macOS 14 ou ultérieur requis."
+          "description": "Masque immédiatement tous les écrans. L’IA continue de travailler ; une touche ou un clic verrouille le Mac."
         },
         "region-screenshot": {
           "label": "Capture d'écran",
@@ -11594,7 +11601,17 @@
       }
     },
     "awayFromComputer": {
-      "title": "En votre absence"
+      "title": "En votre absence",
+      "mode": {
+        "system": {
+          "label": "Selon le système",
+          "hint": "L’écran s’éteint, se verrouille et l’ordinateur se met en veille selon les réglages du système. Les tâches de l’IA sont suspendues pendant la veille."
+        },
+        "awake": {
+          "label": "Écran éteint, sans veille",
+          "hint": "L’ordinateur ne se met pas en veille : l’IA continue en arrière-plan. L’écran s’éteint et se verrouille quand même, et l’IA ne peut pas l’utiliser une fois verrouillé."
+        }
+      }
     },
     "navigation": {
       "unavailable": "Impossible d’ouvrir les paramètres de l’ordinateur cible. Vérifiez qu’il est en ligne et autorise le contrôle à distance ; mettez Cindy à jour si nécessaire."

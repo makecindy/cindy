@@ -78,6 +78,7 @@ import {
   subscribeAppShortcuts,
 } from '@/lib/appShortcutStore';
 import { dispatchDesktopShortcutCommand } from '@/lib/desktopShortcutCommands';
+import { takeShortcutRecordingRequest } from '@/lib/shortcutRecordingRequest';
 import { getVoiceInputSettings } from '@/hooks/useVoiceInputSettings';
 import { useComposerSendShortcutPreference } from '@/hooks/useComposerSendShortcutPreference';
 import { voiceInputShortcutToAppShortcutCombo } from '@/voice-input/appShortcutConflict';
@@ -89,6 +90,7 @@ import { useXboxGamepad } from '@/hooks/useXboxGamepad';
 import { createLogger } from '@/lib/logger';
 import { extractIpcError } from '@/utils/ipcError';
 import { WorkLouderCodexEntry, WorkLouderCodexSettings } from './WorkLouderCodexSettings';
+import { AwayGuardShortcutNotes } from './AwayGuardShortcutRow';
 import {
   isWorkLouderModel,
   VISIBLE_WORKLOUDER_MODELS,
@@ -116,6 +118,7 @@ const CONTEXTUAL_HINT_SHORTCUT_IDS = new Set<AppShortcutId>([
   'open-terminal',
   'close-tab-or-window',
   'search-in-project',
+  'away-guard',
 ]);
 
 const EMPTY_MODIFIERS: AppShortcutModifiers = {
@@ -209,6 +212,7 @@ export function KeyboardShortcutsSection({
     setSearchQuery('');
     setCaptureMode(null);
     setFilterMode('all');
+    const recordRequest = takeShortcutRecordingRequest();
     if (searchEntry.targetId.startsWith('settings-shortcut-')) {
       const targetId = searchEntry.targetId.slice('settings-shortcut-'.length);
       if (SWITCH_SESSION_SET.has(targetId as AppShortcutId)) {
@@ -216,6 +220,7 @@ export function KeyboardShortcutsSection({
       } else if (isAppShortcutId(targetId)) {
         const def = getAppShortcutDefinition(targetId);
         setExpandedUnsetGroups((prev) => ({ ...prev, [def.group]: true }));
+        if (recordRequest === targetId && def.rebindable) startRecording(targetId);
       }
     }
   }, [searchEntry, searchActivation]);
@@ -803,6 +808,7 @@ export function KeyboardShortcutsSection({
             {yieldedMessage && !isRecording && !conflict && !rowError && (
               <p className="text-11 leading-[1.4] text-[var(--text-tertiary)]">{yieldedMessage}</p>
             )}
+            {def.id === 'away-guard' && !isRecording && <AwayGuardShortcutNotes />}
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
