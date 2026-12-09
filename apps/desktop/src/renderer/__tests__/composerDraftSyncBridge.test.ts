@@ -1671,6 +1671,55 @@ describe('composerDraftSyncBridge', () => {
     expect(remoteInvoke).toHaveBeenCalledTimes(3);
   });
 
+  it.each(['save', 'reopen'] as const)('keeps queued text when an attachment reply precedes a competing write (%s)', async (entryPoint) => {
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
+    const deviceId = 'mac-mini';
+    const sessionKey = COMPOSER_DRAFT_NEW_SESSION_KEY;
+    const key = remoteNewMakerDraftKey(deviceId);
+    const original = { sessionKey, text: 'original', attachments: [], revision: 1, updatedAt: 1000 };
+    const firstText = plainTextToComposerDocument('first edit');
+    const queuedText = plainTextToComposerDocument(original.text);
+    remoteInvoke.mockResolvedValueOnce({ sessionKey, revision: 1, draft: original });
+    await bridge.syncRemoteDraft(deviceId, sessionKey);
+    activeText.set(key, firstText);
+    if (entryPoint === 'reopen') {
+      remoteInvoke.mockRejectedValueOnce(new Error('[NOT_CONNECTED] offline'));
+      await bridge.pushText(key, firstText);
+    }
+    remoteInvoke.mockClear();
+    let finishWrite!: (value: unknown) => void;
+    remoteInvoke.mockReturnValueOnce(new Promise((resolve) => { finishWrite = resolve; }));
+    const write = entryPoint === 'save' ? bridge.pushText(key, firstText) : bridge.syncRemoteDraft(deviceId, sessionKey);
+    activeText.set(key, queuedText);
+    await bridge.pushText(key, queuedText);
+
+    const file = {
+      id: 'image', name: 'image.png', category: 'image' as const, mimeType: 'image/png',
+      size: 128, ext: '.png', path: '/tmp/image.png',
+    };
+    const attachment = { ...file, mediaUrl: `cindy-media://blobs/${'9'.repeat(64)}.png`, addedAt: 2000 };
+    const attached = { ...original, revision: 2, attachments: [attachment] };
+    remoteInvoke.mockResolvedValueOnce({ applied: true, revision: 2, draft: attached, attachment });
+    await bridge.syncAttachmentDiff(key, [file]);
+    await vi.waitFor(() => expect(taggedCalls).toHaveLength(1));
+    const first = { ...attached, text: 'first edit', revision: 3 };
+    const final = { ...attached, revision: 4 };
+    remoteInvoke.mockImplementation(async (_deviceId, channel) => channel === COMPOSER_DRAFT_MUTATE_CHANNEL
+      ? { applied: true, draft: final, revision: 4 }
+      : { sessionKey, draft: final, revision: 4 });
+    finishWrite({ applied: true, draft: first, revision: 3 });
+    await write;
+
+    expect(remoteInvoke.mock.calls.filter(([, channel, args]) =>
+      channel === COMPOSER_DRAFT_MUTATE_CHANNEL && (args[0] as { op: string }).op === 'setText',
+    )).toEqual([
+      [deviceId, COMPOSER_DRAFT_MUTATE_CHANNEL, [expect.objectContaining({ text: first.text, baseRevision: 1 })]],
+      [deviceId, COMPOSER_DRAFT_MUTATE_CHANNEL, [expect.objectContaining({ text: original.text, baseRevision: 3 })]],
+    ]);
+    expect(activeText.get(key)).toEqual(queuedText);
+  });
+
   it.each([
     { entryPoint: 'save', applied: true, op: 'setText' },
     { entryPoint: 'save', applied: false, op: 'setText' },

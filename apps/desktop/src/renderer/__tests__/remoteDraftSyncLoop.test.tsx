@@ -463,6 +463,47 @@ describe('remote draft sync loop regression with useAttachments', () => {
     },
   );
 
+  it('sends the queued edit after a delayed read of the same text and a different in-flight write', async () => {
+    const sessionKey = COMPOSER_DRAFT_NEW_SESSION_KEY;
+    const original = { sessionKey, text: 'original text', attachments: [], revision: 1, updatedAt: Date.now() };
+    const first = { ...original, text: 'first edit', revision: 2 };
+    const final = { ...original, revision: 3 };
+    let finishRead!: (value: unknown) => void;
+    let finishWrite!: (value: unknown) => void;
+    const invoke = vi.fn()
+      .mockResolvedValueOnce({ sessionKey, draft: original, revision: 1 })
+      .mockImplementationOnce(() => new Promise((resolve) => { finishRead = resolve; }))
+      .mockImplementationOnce(() => new Promise((resolve) => { finishWrite = resolve; }))
+      .mockResolvedValue({ applied: true, draft: final, revision: 3 });
+    const { stopWatching, publishHostDraft } = await watchMockDraftHost(invoke);
+    markRemoteDraftDeviceReconnected(deviceId);
+    await vi.advanceTimersByTimeAsync(0);
+
+    const save = (text: string) => saveDraft(draftKey, {
+      text: plainTextToTiptapDoc(text), attachments: [],
+    }, { silent: true });
+    save(first.text);
+    await vi.advanceTimersByTimeAsync(450);
+    save(original.text);
+    await vi.advanceTimersByTimeAsync(450);
+
+    finishRead({ sessionKey, draft: original, revision: 1 });
+    await vi.advanceTimersByTimeAsync(0);
+    publishHostDraft({ ...first, op: 'setText', draft: first });
+    finishWrite({ applied: true, draft: first, revision: 2 });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(invoke.mock.calls.filter(([, channel, args]) =>
+      channel === COMPOSER_DRAFT_MUTATE_CHANNEL && args[0].op === 'setText',
+    )).toEqual([
+      [deviceId, COMPOSER_DRAFT_MUTATE_CHANNEL, [expect.objectContaining({ text: first.text, baseRevision: 1 })]],
+      [deviceId, COMPOSER_DRAFT_MUTATE_CHANNEL, [expect.objectContaining({ text: final.text, baseRevision: 2 })]],
+    ]);
+    expect(getDraft(draftKey)?.text).toEqual(plainTextToTiptapDoc(final.text));
+    expect(readPersistedRemoteComposerDrafts('owner:loop-owner:')[0]?.snapshot.dirtyText).toBeUndefined();
+    stopWatching();
+  });
+
   it.each(['setText', 'removeAttachment'] as const)(
     'retires a superseded write when a %s snapshot confirms the current edit',
     async (op) => {

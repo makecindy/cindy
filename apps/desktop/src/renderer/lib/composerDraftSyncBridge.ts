@@ -106,6 +106,13 @@ interface DirtyRemoteTextEntry {
   updatedAt: number;
 }
 
+type DraftTextWrite = Pick<DirtyRemoteTextEntry, 'textDoc' | 'plain' | 'richKey' | 'updatedAt'>;
+type DraftTextIdentity = Pick<DraftTextWrite, 'plain' | 'richKey'>;
+
+function matchesDraftText(left: DraftTextIdentity | undefined, right: DraftTextIdentity): boolean {
+  return left?.plain === right.plain && left.richKey === right.richKey;
+}
+
 export interface RemoteDraftDevicePresence {
   deviceId: string;
   online: boolean;
@@ -287,7 +294,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   const clearEpochByKey = new Map<string, number>();
   const inFlightLocalClearsByKey = new Map<string, number>();
   const localClearRevisionByKey = new Map<string, number>();
-  const inFlightTextByKey = new Set<string>();
+  const inFlightTextByKey = new Map<string, DraftTextWrite>();
   const queuedLocalTextByKey = new Map<string, JSONContent | null>();
   const inFlightAddIdsByKey = new Map<string, Set<string>>();
   const cancelledAddIdsByKey = new Map<string, Set<string>>();
@@ -371,9 +378,14 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     }
   }
 
-  function retireConfirmedRemoteText(key: string, plain: string, richKey: string, supersedesPending = false): boolean {
-    const dirty = dirtyRemoteTextByKey.get(key);
-    return (supersedesPending || (dirty?.plain === plain && dirty.richKey === richKey)) &&
+  function hasConflictingTextWrite(key: string, text: DraftTextIdentity): boolean {
+    const writing = inFlightTextByKey.get(key);
+    return Boolean(writing && !matchesDraftText(writing, text));
+  }
+
+  function retireConfirmedRemoteText(key: string, text: DraftTextIdentity, supersedesPending = false): boolean {
+    return !hasConflictingTextWrite(key, text) &&
+      (supersedesPending || matchesDraftText(dirtyRemoteTextByKey.get(key), text)) &&
       dirtyRemoteTextByKey.delete(key);
   }
 
@@ -475,7 +487,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         (plain !== (synced?.plain ?? '') ||
           richKey !== (synced?.richKey ?? 'null') ||
           inFlightTextByKey.has(key)));
-    return { plain, richKey, pending, hasPendingLocalTextTimer };
+    return { text, plain, richKey, pending, hasPendingLocalTextTimer };
   }
 
   function applyRecord(
@@ -521,12 +533,14 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       const nextDoc = docFromDraftRecord(record);
       const nextRichKey = JSON.stringify(nextDoc ?? null);
       rememberSyncedText(revKey, record.revision, record.text, nextRichKey);
-      const matchesLocalText = localText.plain === record.text && localText.richKey === nextRichKey;
-      if (!localText.pending || matchesLocalText) {
+      const confirmedText = { plain: record.text, richKey: nextRichKey };
+      const confirmsLocalText = matchesDraftText(localText, confirmedText) &&
+        (!remoteDeviceId || !hasConflictingTextWrite(key, confirmedText));
+      if (!localText.pending || confirmsLocalText) {
         update.text = nextDoc;
-        if (remoteDeviceId && matchesLocalText) {
+        if (remoteDeviceId && confirmsLocalText) {
           retiredRemoteText = retireConfirmedRemoteText(
-            key, record.text, nextRichKey, localText.hasPendingLocalTextTimer,
+            key, confirmedText, localText.hasPendingLocalTextTimer,
           );
         }
       } else {
@@ -755,11 +769,30 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     }
   }
 
-  function applyRemoteTextResponse(sent: DirtyRemoteTextEntry, response: ComposerDraftMutateResult): void {
-    const { localKey, deviceId, sessionKey, plain, richKey, textDoc, updatedAt } = sent;
+  function applyRemoteTextResponse(
+    localKey: string,
+    { deviceId, sessionKey }: Extract<DraftSyncTarget, { kind: 'remote' }>,
+    sent: DraftTextWrite,
+    response: ComposerDraftMutateResult,
+  ): void {
+    const { plain, richKey, textDoc, updatedAt } = sent;
     const key = scopedKey(localKey);
     const revKey = hostRevisionKey(key, deviceId);
-    if (!isDraftSnapshotCurrent(revKey, response.revision)) return;
+    if (!isDraftSnapshotCurrent(revKey, response.revision)) {
+      const confirmed = syncedTextByHostKey.get(revKey);
+      if (!confirmed || !isDraftSnapshotCurrent(revKey, confirmed.revision)) return;
+      if (imeComposing || hasConflictingTextWrite(key, confirmed)) return;
+      adapter.flushEditor(localKey);
+      const localText = readLocalDraftText(localKey, key, revKey);
+      const confirmsLocalText = matchesDraftText(localText, confirmed);
+      const confirmsPendingTimer = confirmsLocalText && localText.hasPendingLocalTextTimer;
+      if (!retireConfirmedRemoteText(key, confirmed, confirmsPendingTimer) && !confirmsPendingTimer) return;
+      if (confirmsLocalText) {
+        adapter.applySyncedState(localKey, { op: 'setText', text: localText.text, targetDeviceId: deviceId });
+      }
+      persistRemoteSnapshot(key, localKey, deviceId, sessionKey);
+      return;
+    }
     lastRevisionByKey.set(revKey, response.revision);
     const confirmedEmpty = !response.draft && plain.trim().length === 0;
     if (!response.applied && !confirmedEmpty &&
@@ -767,7 +800,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       return;
     }
 
-    retireConfirmedRemoteText(key, plain, richKey);
+    retireConfirmedRemoteText(key, sent);
 
     if (!response.applied && response.draft) {
       applyRecord(response.draft, 'setText', deviceId);
@@ -795,14 +828,16 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const revKey = hostRevisionKey(key, targetRemoteDeviceId(target));
     if (!isDraftSnapshotCurrent(revKey, revision)) return;
     lastRevisionByKey.set(revKey, revision);
-    if (target.kind !== 'remote' || pendingRemoteClearsByKey.has(key) || !dirtyRemoteTextByKey.has(key)) return;
+    const dirty = dirtyRemoteTextByKey.get(key);
+    if (target.kind !== 'remote' || pendingRemoteClearsByKey.has(key) || !dirty) return;
     if (draft ? draft.revision !== revision || draft.sessionKey !== target.sessionKey : clearedAt === undefined) return;
 
-    const plain = draft?.text ?? '';
-    const richKey = JSON.stringify(draft ? docFromDraftRecord(draft) : null);
-    if (!retireConfirmedRemoteText(key, plain, richKey)) return;
-    rememberSyncedText(revKey, revision, plain, richKey);
-    persistRemoteSnapshot(key, localKey, target.deviceId, target.sessionKey);
+    const text = { plain: draft?.text ?? '', richKey: JSON.stringify(draft ? docFromDraftRecord(draft) : null) };
+    if (!matchesDraftText(dirty, text)) return;
+    rememberSyncedText(revKey, revision, text.plain, text.richKey);
+    if (retireConfirmedRemoteText(key, text)) {
+      persistRemoteSnapshot(key, localKey, target.deviceId, target.sessionKey);
+    }
   }
 
   async function flushRemotePendingForKey(
@@ -875,29 +910,8 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       ) {
         return false;
       }
-      try {
-        const baseRevision = lastRevisionByKey.get(revKey);
-        const res = await invokeMutate(
-          { kind: 'remote', deviceId, sessionKey },
-          {
-            op: 'setText',
-            sessionKey,
-            text: dirty.plain,
-            richDoc: dirty.textDoc ? (dirty.textDoc as Record<string, unknown>) : null,
-            ...(baseRevision !== undefined ? { baseRevision } : {}),
-            updatedAt: dirty.updatedAt,
-          },
-        );
-        if (
-          !isOwnerGenerationCurrent(ownerId, generation) ||
-          !isClearEpochCurrent(key, clearEpochAtStart)
-        ) {
-          return false;
-        }
-        if (res) applyRemoteTextResponse(dirty, res);
-      } catch {
-        return true;
-      }
+      await writeDraftText(localKey, { kind: 'remote', deviceId, sessionKey }, dirty, ownerId, generation);
+      return isOwnerGenerationCurrent(ownerId, generation) && isClearEpochCurrent(key, clearEpochAtStart);
     }
     return true;
   }
@@ -1183,8 +1197,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     }
     const plain = composerDocumentToPlainText(textDoc);
     const richKey = JSON.stringify(textDoc ?? null);
-    const updatedAt = Date.now();
-    let remoteEdit: DirtyRemoteTextEntry | null = null;
+    const edit = { textDoc, plain, richKey, updatedAt: Date.now() };
 
     if (target.kind === 'remote') {
       if (
@@ -1196,19 +1209,14 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       ) {
         return;
       }
-      remoteEdit = {
+      dirtyRemoteTextByKey.set(key, {
+        ...edit,
         ownerId: ownerAtStart,
         localKey,
         deviceId: target.deviceId,
         sessionKey: target.sessionKey,
-        textDoc,
-        plain,
-        richKey,
-        updatedAt,
-      };
-      dirtyRemoteTextByKey.set(key, remoteEdit);
-      persistRemoteSnapshot(key, localKey, target.deviceId, target.sessionKey, textDoc, updatedAt);
-      if (isRemoteDeviceUnsupported(target.deviceId) || inFlightTextByKey.has(key)) return;
+      });
+      persistRemoteSnapshot(key, localKey, target.deviceId, target.sessionKey, textDoc, edit.updatedAt);
     } else {
       if (inFlightTextByKey.has(key)) {
         queuedLocalTextByKey.set(key, textDoc);
@@ -1222,7 +1230,21 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       }
     }
 
-    inFlightTextByKey.add(key);
+    await writeDraftText(localKey, target, edit, ownerAtStart, generation);
+  }
+
+  async function writeDraftText(
+    localKey: string,
+    target: DraftSyncTarget,
+    edit: DraftTextWrite,
+    ownerAtStart: string,
+    generation: number,
+  ): Promise<void> {
+    const key = scopedKey(localKey);
+    if (inFlightTextByKey.has(key) || (target.kind === 'remote' && isRemoteDeviceUnsupported(target.deviceId))) return;
+    const revKey = hostRevisionKey(key, targetRemoteDeviceId(target));
+    const { plain, richKey, textDoc, updatedAt } = edit;
+    inFlightTextByKey.set(key, edit);
     const clearEpochAtStart = clearEpochByKey.get(key) ?? 0;
     try {
       if (target.kind === 'remote' && pendingRemoteClearsByKey.has(key)) {
@@ -1245,11 +1267,12 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         ...(baseRevision !== undefined ? { baseRevision } : {}),
         updatedAt,
       });
-      if (!isOwnerGenerationCurrent(ownerAtStart, generation)) return;
+      if (!isOwnerGenerationCurrent(ownerAtStart, generation) || inFlightTextByKey.get(key) !== edit) return;
       if (!isClearEpochCurrent(key, clearEpochAtStart)) return;
       if (!res) return;
-      if (remoteEdit) {
-        applyRemoteTextResponse(remoteEdit, res);
+      if (target.kind === 'remote') {
+        inFlightTextByKey.delete(key);
+        applyRemoteTextResponse(localKey, target, edit, res);
         return;
       }
       lastRevisionByKey.set(revKey, Math.max(lastRevisionByKey.get(revKey) ?? 0, res.revision));
@@ -1261,13 +1284,13 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     } catch (err) {
       log.debug('pushText failed', { localKey, error: String(err) });
     } finally {
-      inFlightTextByKey.delete(key);
+      if (inFlightTextByKey.get(key) === edit) inFlightTextByKey.delete(key);
       if (isOwnerGenerationCurrent(ownerAtStart, generation)) {
         if (target.kind === 'remote') {
           const nextDirty = dirtyRemoteTextByKey.get(key);
           if (
             nextDirty &&
-            (nextDirty.plain !== plain || nextDirty.richKey !== richKey) &&
+            (!isClearEpochCurrent(key, clearEpochAtStart) || !matchesDraftText(nextDirty, edit)) &&
             !isRemoteDeviceUnsupported(target.deviceId)
           ) {
             void pushText(localKey, nextDirty.textDoc);
