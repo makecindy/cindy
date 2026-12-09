@@ -254,6 +254,7 @@ import { BUILTIN_API_KEY_SILENT_CHANNELS } from './ipc-bindings/builtin-api-key.
 import { connectAssembledGitWatch, resumeAssembledGitWatches } from './assembly/git-github.js';
 import { workerChangeOwner } from './agent/orcaWorkerIndex.js';
 import { requiresNativeOwnerEvent } from './assembly/native-owner-events.js';
+import { assembleProjectSearch } from './assembly/project-search.js';
 import { assembleWindowTerminal } from './assembly/window-terminal.js';
 import { createSkillhubPackageUpload } from './skills/skillhub-publication.js';
 import { createHostIpcBindings } from './ipc-bindings/index.js';
@@ -2051,6 +2052,18 @@ async function ensureRuntime(ownerId: string): Promise<void> {
 }
 
 const eventHub = createEventHub();
+const projectSearch = assembleProjectSearch({
+  currentOwner: () => isAppSessionBoundaryPending() ? null : getActiveDataOwnerPushStamp(),
+  held: () => inputQueue.isHeldForDesktop(),
+  onHold: profileHolds.subscribe,
+  session: getSessionRowSnapshot,
+  localDevice: id => id === 'local' || id === currentDeviceId,
+  binary: () => {
+    if (!agentGraph) throw new Error('Host agent runtime unavailable');
+    return agentGraph.getRipgrepBinaryPath();
+  },
+  logger: hostLog,
+});
 const windowTerminalAssembly = assembleWindowTerminal({
   profileDir,
   readOwnerStamp: getActiveDataOwnerPushStamp,
@@ -2641,6 +2654,7 @@ const declareStartupResume = (): void => {
 };
 
 const ownerBoundary = createOwnerBoundaryStop({ beginStop: () => {
+  projectSearch.reset();
   windowTerminalAssembly.windowTerminal.service.disposeScoped();
   startupQueuedResumeRunner?.cancel();
   startupQueuedResumeRunner = null;
@@ -3550,6 +3564,7 @@ const serverDeps = {
   ipcRoute,
   requiresNativeOwnerEvent, workerChangeOwner,
   readSessionOwnerStamp,
+  connectProjectSearch: projectSearch.connect,
   connectGitWatch: (stream: string, owner: HostIpcOwnerStamp) => connectAssembledGitWatch(hostAssemblyContext, stream, owner),
   beginOwnerBoundaryStop: () => ownerBoundary.begin(),
   isNativeSkillDraining: () => nativeSkillDraining?.() ?? false,
@@ -3566,6 +3581,7 @@ const serverDeps = {
     getDb: () => getDbClient().drizzle,
     changed: sessionId => { eventHub.publish({ type: 'right_sidebar_tabs_changed', sessionId }); },
   }),
+  projectSearch,
   ...windowTerminalAssembly,
   instanceId,
   isOwnerReady: () => runtime.state === 'ready' && account.authenticated && !isAppSessionBoundaryPending(),
@@ -4159,6 +4175,7 @@ function projectAuthState() {
 }
 
 async function disposeOwnerRuntime(): Promise<void> {
+  projectSearch.reset();
   windowTerminalAssembly.windowTerminal.service.disposeScoped();
   ghostsIpcService.onOwnerChanged();
   refreshCompanionRuntime = undefined;
