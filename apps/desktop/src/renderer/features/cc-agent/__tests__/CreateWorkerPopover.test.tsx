@@ -4219,6 +4219,9 @@ describe('controlled Lead Worker project selection', () => {
     fireEvent.click(browser);
     await screen.findByRole('button', { name: 'browsed' });
     expect(projectContext.mock.calls).toEqual([['lead-1'], ['lead-1', '/browsed']]);
+    fireEvent.click(screen.getByRole('checkbox', { name: 'orca.workerProject.newWorktree' }));
+    fireEvent.click(screen.getByRole('button', { name: 'newChat.branchChip.label' }));
+    fireEvent.click(await screen.findByRole('option', { name: 'feature' }));
     const device = screen.getByRole('combobox', { name: 'orca.createWorker.executionDeviceLabel' });
     fireEvent.keyDown(device, { key: 'ArrowDown' });
     fireEvent.click(await screen.findByRole('option', { name: /Work PC/ }));
@@ -4227,11 +4230,17 @@ describe('controlled Lead Worker project selection', () => {
     fireEvent.keyDown(device, {key: 'ArrowDown'});
     fireEvent.click(await screen.findByRole('option', {name: 'orca.createWorker.leadComputer'}));
     await screen.findByRole('button', { name: 'orca.workerProject.current' });
+    const worktree = screen.getByRole<HTMLInputElement>('checkbox', { name: 'orca.workerProject.newWorktree' });
+    expect(worktree.checked).toBe(false);
+    fireEvent.click(worktree);
+    expect(screen.getByRole('button', { name: 'newChat.branchChip.label' }).textContent).toContain('main');
+    fireEvent.click(worktree);
     expect(projectContext.mock.calls).toEqual([['lead-1'], ['lead-1', '/browsed']]);
     fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
     await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
     expect(onCreate.mock.calls[0]![0]).not.toHaveProperty('workingDir');
     expect(onCreate.mock.calls[0]![0]).not.toHaveProperty('projectPath');
+    expect(onCreate.mock.calls[0]![0]).not.toHaveProperty('worktree');
   });
   it('allows default creation when the initial remote context read fails', async () => {
     projectContext.mockRejectedValue(new Error('offline'));
