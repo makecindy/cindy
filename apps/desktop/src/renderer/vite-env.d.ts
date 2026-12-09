@@ -1085,6 +1085,7 @@ interface AutoUpdateSettingsPayload {
   isCustomized?: boolean;
   defaultAutoRelaunchOnIdle?: boolean;
   defaultAutoUpdateWindow?: AutoUpdateWindowPayload | null;
+  scheduledRelaunch?: { hour: number; weekdays: number[] } | null;
   /** False when this installation cannot install unattended (Linux system .deb). */
   unattendedInstallSupported?: boolean;
   timeZone?: string;
@@ -4654,6 +4655,7 @@ interface ElectronAPI {
   setAutoUpdateSettings: (settings: {
     autoRelaunchOnIdle?: boolean;
     autoUpdateWindow?: AutoUpdateWindowPayload | null;
+    scheduledRelaunch?: { hour: number; weekdays: number[] } | null;
   }) => Promise<AutoUpdateSettingsPayload>;
   resetAutoUpdateSettings: () => Promise<AutoUpdateSettingsPayload>;
   /** beta 测试渠道(设备级)开关的读/写/恢复默认。 */
@@ -7890,6 +7892,8 @@ interface ElectronAPI {
       enabled: boolean;
       isCustomized?: boolean;
       defaultEnabled?: boolean;
+      available?: boolean;
+      configuredEnabled?: boolean;
     }>;
     onChatEmbeddingChanged: (
       cb: (stamp: { dataOwnerId: string | null; ownerGeneration: number }) => void,
@@ -7898,7 +7902,7 @@ interface ElectronAPI {
     chatEmbeddingSet: (
       enabled: boolean,
       owner: { dataOwnerId: string | null; ownerGeneration: number },
-    ) => Promise<{ enabled: boolean; isCustomized: boolean; defaultEnabled: boolean }>;
+    ) => Promise<{ enabled: boolean; isCustomized: boolean; defaultEnabled: boolean; available?: boolean; configuredEnabled?: boolean }>;
     chatEmbeddingReset: (owner: {
       dataOwnerId: string | null;
       ownerGeneration: number;
@@ -7906,6 +7910,8 @@ interface ElectronAPI {
       enabled: boolean;
       isCustomized: boolean;
       defaultEnabled: boolean;
+      available?: boolean;
+      configuredEnabled?: boolean;
     }>;
 
     /** Git 安全保存点开关 — 控制 agent turn 后是否自动创建 XDT savepoint commit */

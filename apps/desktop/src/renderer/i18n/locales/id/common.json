@@ -3459,7 +3459,21 @@
       "autoUpdateWindowDescriptionWithTimezone": "Menggunakan waktu lokal ({{timeZone}}). Pembaruan hanya diterapkan selama jendela ini saat diam tanpa tugas berjalan.",
       "autoUpdateWindowAnytime": "Kapan saja saat diam",
       "autoUpdateWindowDailyRange": "Harian {{range}}",
-      "autoUpdateWindowSavedToast": "Jendela pembaruan otomatis disimpan"
+      "autoUpdateWindowSavedToast": "Jendela pembaruan otomatis disimpan",
+      "scheduledRelaunchConfirm": "Aktifkan",
+      "scheduledRelaunchLabel": "Paksa instal pembaruan terjadwal",
+      "scheduledRelaunchDescription": "Pada waktu yang ditentukan, jika ada pembaruan yang sudah diunduh, {{appName}} memulai ulang untuk menginstalnya setelah pemberitahuan 1 menit, tanpa menunggu komputer menganggur atau tugas selesai.",
+      "scheduledRelaunchEnabledToast": "Instalasi paksa terjadwal diaktifkan",
+      "scheduledRelaunchDisabledToast": "Instalasi paksa terjadwal dinonaktifkan",
+      "scheduledRelaunchConfirmTitle": "Paksa instal pembaruan sesuai jadwal?",
+      "scheduledRelaunchConfirmDescription": "Pada waktu yang ditentukan (setiap hari pukul {{time}} secara bawaan, bisa diubah), jika ada pembaruan yang sudah diunduh, {{appName}} akan memulai ulang untuk menginstalnya setelah pemberitahuan 1 menit, meskipun Anda sedang memakai komputer atau ada tugas yang berjalan. Dari pemberitahuan, Anda dapat melewati hari itu. Tugas yang berjalan akan berlanjut otomatis setelah mulai ulang, tetapi perintah latar belakang dan konten yang sedang dibuat akan terhenti. Opsi ini hanya dapat dimatikan di pengaturan komputer ini.",
+      "scheduledRelaunchTimeLabel": "Waktu instalasi",
+      "scheduledRelaunchTimeSavedToast": "Waktu instalasi disimpan",
+      "scheduledRelaunchDaysLabel": "Ulangi",
+      "scheduledRelaunchDaysDescription": "Pilih setidaknya satu hari.",
+      "scheduledRelaunchDaysSavedToast": "Hari pengulangan disimpan",
+      "scheduledRelaunchTimeDescription": "Menggunakan waktu lokal. Pilih setidaknya satu hari. Jika waktunya terlewat (misalnya saat komputer tidur), pembaruan menunggu hingga hari terpilih berikutnya.",
+      "scheduledRelaunchTimeDescriptionWithTimezone": "Menggunakan waktu lokal ({{timeZone}}). Pilih setidaknya satu hari. Jika waktunya terlewat (misalnya saat komputer tidur), pembaruan menunggu hingga hari terpilih berikutnya."
     },
     "apiKey": {
       "showKey": "Tampilkan kunci",
@@ -6404,6 +6418,7 @@
     },
     "chatEmbedding": {
       "cell": {
+        "runtimeUnavailable": "Pengindeksan semantik percakapan tidak tersedia dalam mode ini. Preferensi Anda tetap tersimpan.",
         "label": "Aktifkan indeks semantik riwayat obrolan",
         "description": "Pesan baru dan kueri pencarian semantik dikirim ke model vektor (voyage-4) untuk membuat vektor; vektor pesan disimpan di indeks lokal. Hanya pesan sesudah fitur ini aktif yang diindeks; riwayat obrolan yang sudah ada tidak diindekskan ulang."
       },
@@ -13285,6 +13300,12 @@
       "enableDescription": "Setelah aktif, ketika unduhan pembaruan selesai dan komputer ini sudah idle 10 menit tanpa tugas yang berjalan, {{appName}} akan mulai ulang untuk menyelesaikan pemasangan.",
       "disableDescription": "Setelah dimatikan, pembaruan yang sudah diunduh baru terpasang setelah kamu mulai ulang sendiri.",
       "settingsHint": "Bisa diubah kapan saja di Pengaturan → Tentang."
+    },
+    "scheduledRelaunch": {
+      "title": "Memulai ulang untuk menginstal pembaruan",
+      "message": "{{appName}} akan memulai ulang dalam 1 menit untuk menginstal pembaruan. Tugas yang berjalan akan berlanjut otomatis setelah mulai ulang.",
+      "restartNow": "Mulai Ulang Sekarang",
+      "skipToday": "Lewati Hari Ini"
     }
   },
   "sidebar": {
@@ -20519,15 +20540,15 @@
         "removedArchived": "{{count}} tugas akan dipindahkan ke 'Diarsipkan'.",
         "removeAndArchive": "Hapus proyek & arsipkan tugas",
         "removeKeepFiles": "Pin, nama kustom, dan ikon proyek akan dihapus. Berkas dan folder di komputer tetap ada.",
-        "showFiles": "Tampilkan berkas",
+        "showFiles": "Lihat berkas tugas",
         "archivedAll": "Arsipkan semua",
         "unarchiveAll": "Pulihkan semua",
-        "openInFinder": "Buka folder proyek di Finder",
-        "openInExplorer": "Buka di pengelola berkas",
-        "openInFileManager": "Buka folder proyek di file manager",
+        "openInFinder": "Buka di Finder",
+        "openInExplorer": "Buka di File Explorer",
+        "openInFileManager": "Buka di pengelola berkas",
         "newInDirectory": "Sesi baru di direktori ini",
         "copyDeepLink": "Salin tautan proyek",
-        "search": "Cari sesi di proyek ini"
+        "search": "Cari sesi"
       },
       "deepLink": {
         "copied": "Tautan disalin",

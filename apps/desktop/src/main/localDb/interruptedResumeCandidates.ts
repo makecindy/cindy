@@ -31,9 +31,10 @@ function parseToolUse(raw: string | null): InterruptedTurnToolUse | null {
 
 export async function listInterruptedResumeCandidateRows(
   canResumeBotTask: (task: InterruptedBotTaskLink) => boolean,
+  includeNonBotTasks = true,
 ): Promise<InterruptedResumeCandidateRow[]> {
   const pending = (await listInterruptedPendingRows({ includeBotTasks: true })).filter(
-    (row) => !row.botTask || canResumeBotTask(row.botTask),
+    (row) => row.botTask ? canResumeBotTask(row.botTask) : includeNonBotTasks,
   );
   if (pending.length === 0) return [];
   const db = getDbClient().drizzle;
