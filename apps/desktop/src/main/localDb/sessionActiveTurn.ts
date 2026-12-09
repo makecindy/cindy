@@ -164,11 +164,11 @@ export function markSessionTurnStarted(sessionId: string): void {
   void queueSessionTurnStarted(sessionId, false);
 }
 
-export function markSessionTurnStartedDurable(sessionId: string, assertAdmission?: () => void, markerWritten?: (startedAt: number) => void): Promise<void> {
-  return queueSessionTurnStarted(sessionId, true, assertAdmission, markerWritten);
+export function markSessionTurnStartedDurable(sessionId: string, assertAdmission?: () => void, markerWritten?: (startedAt: number) => void, deferUntilDispatch = false): Promise<void> {
+  return queueSessionTurnStarted(sessionId, true, assertAdmission, markerWritten, deferUntilDispatch);
 }
 
-function queueSessionTurnStarted(sessionId: string, durable: boolean, assertAdmission?: () => void, markerWritten?: (startedAt: number) => void): Promise<void> {
+function queueSessionTurnStarted(sessionId: string, durable: boolean, assertAdmission?: () => void, markerWritten?: (startedAt: number) => void, deferUntilDispatch = false): Promise<void> {
   if (_quitFrozen) return durable ? Promise.reject(new Error('Turn markers are frozen')) : Promise.resolve();
   const startedAt = Date.now();
   const db = captureMarkerDb();
@@ -181,7 +181,7 @@ function queueSessionTurnStarted(sessionId: string, durable: boolean, assertAdmi
         return;
       }
       const update = db.update(sessions)
-        .set({ activeTurnStartedAt: startedAt })
+        .set({ activeTurnStartedAt: deferUntilDispatch ? null : startedAt })
         .where(eq(sessions.id, sessionId));
       if (assertAdmission) {
         assertAdmission();

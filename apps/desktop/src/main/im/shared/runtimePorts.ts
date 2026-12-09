@@ -20,6 +20,7 @@ export interface ImRuntimePorts {
   maker(): Maker;
   createSession(options: Parameters<Maker['createSession']>[0]): ReturnType<Maker['createSession']>;
   withInputAttempt?<T>(run: () => Promise<T>): Promise<T>;
+  persistQueuedClaim?(sessionId: string, clientId: string, failureMessage: string): (startedAt?: number) => void;
   rejectClaimedInput?(sessionId: string, clientId: string, startedAt?: number): void;
   claimQueuedInput?(): (() => boolean) | undefined;
   captureNewInput?: () => (() => void) | undefined;

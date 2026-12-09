@@ -1446,7 +1446,7 @@ export function createTurnExecutor(deps) {
       turn.preparing = (async () => {
         listen(id, session);
         historyFor(id).noteTurnStarted(id);
-        await deps.markStarted?.(id, assertAdmission, markerWritten);
+        await deps.markStarted?.(id, assertAdmission, markerWritten, Boolean(markerWritten));
         if (turns.get(id) !== turn) throw new Error('Host turn was replaced');
         if (assertMarkerCurrent) pendingExclusiveTurns.set(id, turn);
         deps.assertCurrent();

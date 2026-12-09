@@ -1284,7 +1284,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     dispose: async () => { opened.db.close(); },
   });
   try { imClaimPersistence(client.drizzle).recover(); }
-  catch (error) { await client.dispose(); throw error; }
+  catch { hostLog.warn('IM claim reconciliation deferred'); }
   sessionStorage = new OwnerSessionStorage({ db: () => client });
   setCurrentDbClient(client, ownerId);
   setHistoryWorkPageReader((sid, onShape) => hostHistoryReader.page(sid, undefined, true, { workLines: true, onShape }));

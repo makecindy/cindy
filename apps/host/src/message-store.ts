@@ -1,6 +1,3 @@
-import { readdirSync, readFileSync, statSync, unlinkSync } from 'node:fs';
-import { join } from 'node:path';
-import { atomicWriteFileSync } from '../../desktop/src/main/utils/atomicWriteFile.js';
 import { createId } from '@paralleldrive/cuid2';
 import { sql } from 'drizzle-orm';
 import { createMessageClearRecovery } from '../../desktop/src/main/localDb/messageClearRecovery.js';
@@ -22,12 +19,23 @@ import { hostChatAttachments } from "./media-store.js";
 export function imClaimPersistence(db: CurrentDbClientSnapshot['client']['drizzle']) {
   const pending = new Set<string>();
   const key = (id: string, clientId: string) => JSON.stringify([id, clientId]);
-  const directory = () => {
-    const row = db.get<{ file: string }>(sql`PRAGMA database_list`);
-    if (!row?.file) throw new Error('IM rejection journal requires an owner database');
-    return row.file + '.im-rejections';
+  const prefix = 'im-queued-claim:';
+  const claimed = sql`role = 'message_tombstone' AND rewind_at = 1 AND client_id GLOB 'im-queued-claim:*'`;
+  const withoutLockWait = <T>(write: () => T) => {
+    const previous = db.get<{ timeout: number }>(sql`PRAGMA busy_timeout`).timeout;
+    try { db.run(sql`PRAGMA busy_timeout = 0`); return write(); }
+    finally { db.run(sql.raw('PRAGMA busy_timeout = ' + previous)); }
   };
   const store = {
+    claim(id: string, clientId: string, message: string) {
+      const receipt = createId();
+      withoutLockWait(() => db.run(sql`INSERT INTO messages (id, session_id, client_id, role, content, created_at, rewind_at)
+        VALUES (${receipt}, ${id}, ${prefix + clientId}, 'message_tombstone', ${JSON.stringify({ message, code: 'SESSION_CLOSED', isTerminal: true })}, ${Date.now()}, 1)`));
+      return (startedAt?: number) => withoutLockWait(() => db.transaction(tx => {
+        if (!startedAt || !tx.run(sql`DELETE FROM messages WHERE id = ${receipt} AND ${claimed}`).changes) throw new Error('SESSION_CLOSED');
+        tx.run(sql`UPDATE sessions SET active_turn_started_at = ${startedAt} WHERE id = ${id}`);
+      }));
+    },
     rejected: (id: string, clientId: string) => pending.has(key(id, clientId)) || !!db.get(sql`SELECT 1 FROM messages
       WHERE session_id = ${id} AND client_id = ${clientId} AND role = 'message_tombstone'`),
     write(id: string, clientId: string, startedAt?: number) {
@@ -36,36 +44,22 @@ export function imClaimPersistence(db: CurrentDbClientSnapshot['client']['drizzl
         tx.run(sql`INSERT INTO messages (id, session_id, client_id, role, content, created_at, rewind_at)
           SELECT ${createId()}, id, ${clientId}, 'message_tombstone', '{}', ${now}, ${now} FROM sessions WHERE id = ${id}
           ON CONFLICT(session_id, client_id) DO UPDATE SET role = 'message_tombstone', rewind_at = excluded.rewind_at`);
+        tx.run(sql`UPDATE messages SET role = 'error', rewind_at = NULL WHERE session_id = ${id} AND client_id = ${prefix + clientId} AND ${claimed}`);
         if (startedAt !== undefined) tx.run(sql`UPDATE sessions SET last_turn_ended_at = MAX(${startedAt}, COALESCE(last_turn_ended_at, 0))
           WHERE id = ${id} AND active_turn_started_at = ${startedAt}`);
       });
     },
     reject(id: string, clientId: string, startedAt?: number) {
-      try { store.write(id, clientId, startedAt); return; } catch {
-        pending.add(key(id, clientId));
-      }
-      const file = join(directory(), createId() + '.json');
-      atomicWriteFileSync(file, JSON.stringify({ id, clientId, startedAt }), { durable: true });
-      const retry = (remaining: number) => {
-        try {
-          store.write(id, clientId, startedAt);
-          pending.delete(key(id, clientId));
-          unlinkSync(file);
-        } catch {
-          if (remaining > 1) setTimeout(() => retry(remaining - 1), 250).unref();
-        }
-      };
-      setTimeout(() => retry(3), 250).unref();
+      const input = key(id, clientId);
+      pending.add(input);
+      try {
+        withoutLockWait(() => store.write(id, clientId, startedAt));
+        pending.delete(input);
+      } catch { createLogger('im:claims').warn('IM rejection deferred to owner startup'); }
     },
     recover() {
-      const dir = directory();
-      if (!statSync(dir, { throwIfNoEntry: false })) return;
-      for (const name of readdirSync(dir).filter(name => name.endsWith('.json'))) {
-        const file = join(dir, name);
-        const { id, clientId, startedAt } = JSON.parse(readFileSync(file, 'utf8'));
-        store.write(id, clientId, startedAt);
-        unlinkSync(file);
-      }
+      const rows = withoutLockWait(() => db.all<{ session_id: string; client_id: string }>(sql`SELECT session_id, client_id FROM messages WHERE ${claimed}`));
+      for (const row of rows) store.reject(row.session_id, row.client_id.slice(prefix.length));
     },
   };
   return store;

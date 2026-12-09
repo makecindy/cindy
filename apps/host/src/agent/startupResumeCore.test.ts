@@ -18,6 +18,7 @@ import {
   createStartupResumeCore, hostStartupResumePorts, listHostInterruptedCandidates, STARTUP_RESUME_SUMMARY_WAIT_MS,
   type StartupResumeDispatcher, type StartupResumeOutcome, type StartupResumeReceipt,
 } from './startupResumeCore.js';
+import { markSessionTurnStartedDurable } from '../../../desktop/src/main/localDb/sessionActiveTurn.js';
 import { imClaimPersistence } from '../message-store.js';
 import { createImUserMessagePersistence } from '../../../desktop/src/main/im/messagePersistenceCore.js';
 import { goalOwnsAutomaticRecovery } from './goal-runtime.js';
@@ -266,15 +267,19 @@ test('a rejected IM claim survives writer loss before or after its message inser
   for (const id of ['saved', 'saving']) {
     seed(client, id, 2_000);
     const clientId = id === 'saved' ? 'saved-user' : 'not-yet-inserted';
-    assert.ok((await mainCandidates()).some(row => row.sessionId === id));
+    const store = imClaimPersistence(client.drizzle);
+    store.claim(id, clientId, 'SESSION_CLOSED');
+    let startedAt: number | undefined;
+    await markSessionTurnStartedDurable(id, () => {}, value => { startedAt = value; }, true);
+    assert.equal((await client.queryOne<{at: number | null}>('SELECT active_turn_started_at AS at FROM sessions WHERE id=?', [id]))?.at, null);
     const { default: Database } = await import('better-sqlite3');
     const file = await client.queryOne<{file: string}>("SELECT file FROM pragma_database_list WHERE name='main'");
     const lock = new Database(file!.file);
-    await client.exec('PRAGMA busy_timeout=0');
     if (id === 'saving') lock.exec('BEGIN IMMEDIATE');
     try {
-      imClaimPersistence(client.drizzle).reject(id, clientId, 2_000);
-      if (id === 'saving') assert.equal(fs.readdirSync(file!.file + '.im-rejections').filter(name => name.endsWith('.json')).length, 1);
+      const start = performance.now();
+      store.reject(id, clientId, startedAt);
+      assert.ok(performance.now() - start < 200);
     }
     finally { lock.close(); }
   }
@@ -282,6 +287,8 @@ test('a rejected IM claim survives writer loss before or after its message inser
   const reopened = await open('owner-a');
   const claims = imClaimPersistence(reopened.drizzle);
   claims.recover();
+  claims.recover();
+  assert.equal((await reopened.query("SELECT id FROM messages WHERE role='error'")).length, 2);
   const unexpected = () => assert.fail('late persistence must not publish a rejected input');
   const persist = createImUserMessagePersistence({ ...claims, createMessage: unexpected,
     patchMessageAgentMeta: unexpected, broadcastMessageAgentMetaUpdate: unexpected, enqueueDurableWrite: unexpected });

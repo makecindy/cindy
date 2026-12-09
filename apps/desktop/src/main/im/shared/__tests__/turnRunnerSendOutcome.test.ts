@@ -4729,6 +4729,8 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     const claim = () => { const generation = epoch; return () => !closed && generation === epoch; };
     runtime.captureNewInput = () => { const current = claim(); return () => { if (!current()) throw Error('MAINTENANCE_RETRY'); }; };
     runtime.claimQueuedInput = () => closed ? undefined : claim();
+    const dispatch = vi.fn();
+    runtime.persistQueuedClaim = () => dispatch;
     let preparations = 0;
     runtime.prepareDirectTurn = async (_id, check, markerWritten) => {
       if (++preparations === 2 && timing === 'during preparation') { entered.resolve(); await resume.promise; }
@@ -4819,8 +4821,9 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
       h.emit({ type: 'done', data: {} });
       await vi.advanceTimersByTimeAsync(1_500);
       expect(accepted()).toEqual(expected);
+      expect(dispatch).toHaveBeenCalledTimes(expected.length - 1);
     } finally {
-      resume.resolve(); delete runtime.rejectClaimedInput; delete runtime.captureNewInput; delete runtime.claimQueuedInput; delete runtime.prepareDirectTurn;
+      resume.resolve(); delete runtime.persistQueuedClaim; delete runtime.rejectClaimedInput; delete runtime.captureNewInput; delete runtime.claimQueuedInput; delete runtime.prepareDirectTurn;
       vi.useRealTimers();
       fs.rmSync(dir, { recursive: true, force: true });
     }

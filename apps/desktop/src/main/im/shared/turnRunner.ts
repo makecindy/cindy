@@ -293,7 +293,7 @@ interface TurnState {
 
 interface QueuedSend {
   queuedFor?: MakerSession;
-  claim?: { clientId: string; phase: 'claimed' | 'dispatched' | 'settled'; startedAt?: number };
+  claim?: { clientId: string; phase: 'claimed' | 'dispatched' | 'settled'; startedAt?: number; dispatch?: (startedAt?: number) => void };
   checkNew?: () => void;
   contextSnapshot?: ImContextSnapshot;
   wecomDirectReply?: ImMessageSource['wecomDirectReply'];
@@ -2850,6 +2850,15 @@ export function createTurnRunner(
       if (!current) { armDispatchRetry(state, userId); return; }
       const claim = next.claim ??= { clientId: next.prePersistedUserMessage?.sessionId === next.rowId
         ? next.prePersistedUserMessage.clientId : next.turn.turnId, phase: 'claimed' };
+      try {
+        if (!runtime.persistQueuedClaim) throw new Error('IM claim storage unavailable');
+        claim.dispatch ??= runtime.persistQueuedClaim(next.rowId, claim.clientId, ui.agent.sendInternalError('SESSION_CLOSED'));
+      } catch {
+        state.sendQueue.shift();
+        void rejectRetiredInput(next);
+        armDispatchRetry(state, userId);
+        return;
+      }
       claimedInputs.set(next, state);
       next.checkNew = () => {
         if (claim.phase === 'settled') throw new Error('SESSION_CLOSED');
@@ -5561,6 +5570,7 @@ export function createTurnRunner(
     const claim = item.claim;
     if (!claim) return true;
     if (claim.phase !== 'claimed') return false;
+    if (phase === 'dispatched') claim.dispatch?.(claim.startedAt);
     claim.phase = phase;
     try {
       if (phase === 'settled') runtime.rejectClaimedInput?.(item.rowId, claim.clientId, claim.startedAt);

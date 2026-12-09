@@ -213,6 +213,7 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
     },
     withInputAttempt: input.withInputAttempt,
     claimQueuedInput: input.claimQueuedInput,
+    persistQueuedClaim: claims.claim,
     rejectClaimedInput: claims.reject,
     captureNewInput: input.captureNewInput,
     async prepareDirectTurn(id, checkNew, markerWritten) {
