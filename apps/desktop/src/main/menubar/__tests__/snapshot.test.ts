@@ -1033,8 +1033,12 @@ describe('plugin engine menubar and widget projection', () => {
       title: 'Antigravity · grok-bot',
       plan: 'Claude & GPT',
       rings: [
-        { fraction: 0.92, color: 'fill' },
-        { fraction: 1, color: 'ink3' },
+        { fraction: 0.92, color: 'ink' },
+        { fraction: 1, color: 'ink2' },
+      ],
+      legend: [
+        { label: 'Weekly 92%', color: 'ink' },
+        { label: '5-hour 100%', color: 'ink2' },
       ],
     });
 
@@ -1134,6 +1138,14 @@ describe('plugin engine menubar and widget projection', () => {
       detail: expect.objectContaining({
         plan: 'Google AI Ultra · Gemini',
         bigValue: '95',
+        rings: [
+          { fraction: 0.95, color: 'ink' },
+          { fraction: 0.98, color: 'ink2' },
+        ],
+        legend: [
+          { label: locale === 'en' ? 'Weekly 95%' : '本周 95%', color: 'ink' },
+          { label: locale === 'en' ? '5-hour 98%' : '5 小时 98%', color: 'ink2' },
+        ],
       }),
     });
 

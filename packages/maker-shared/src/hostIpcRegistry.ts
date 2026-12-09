@@ -136,6 +136,8 @@ export interface HostIpcEntry {
 }
 
 export const HOST_IPC_PROTOCOL = 1;
+
+export const HOST_STARTUP_RESUME_CAPABILITY = 'startup-resume-v1';
 export const HOST_IPC_PATH_PREFIX = '/api/ipc/';
 export const HOST_IPC_MANIFEST_PATH = '/control/ipc-manifest';
 export const HOST_IPC_CALLER_DOCUMENT_HEADER = 'x-cindy-ipc-document';

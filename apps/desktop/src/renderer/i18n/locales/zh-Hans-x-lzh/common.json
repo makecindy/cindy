@@ -3424,7 +3424,21 @@
       "autoUpdateWindowDescriptionWithTimezone": "依本机时辰（{{timeZone}}）计，唯于时段内且闲无差事时自重启更新。",
       "autoUpdateWindowAnytime": "不限时辰（闲时更新）",
       "autoUpdateWindowDailyRange": "每日 {{range}}",
-      "autoUpdateWindowSavedToast": "已存自动更新之时辰"
+      "autoUpdateWindowSavedToast": "已存自动更新之时辰",
+      "scheduledRelaunchConfirm": "启之",
+      "scheduledRelaunchLabel": "定时强装更新",
+      "scheduledRelaunchDescription": "至所定之时，若有更新已取下，则告以一分钟后径自重启安装，不待机闲，亦不待差事毕。",
+      "scheduledRelaunchEnabledToast": "已启定时强装更新",
+      "scheduledRelaunchDisabledToast": "已闭定时强装更新",
+      "scheduledRelaunchConfirmTitle": "启定时强装更新乎？",
+      "scheduledRelaunchConfirmDescription": "启之，则至所定之时（初为每日 {{time}}，可改）若有更新已取下，虽君方用机或差事方行，{{appName}} 亦告以一分钟后重启安装，届时可择今日暂免。方行之差事重启后自续，然后台命令、方生之内容等将中断。此项唯可于本机设置中闭之。",
+      "scheduledRelaunchTimeLabel": "安装之时辰",
+      "scheduledRelaunchTimeSavedToast": "已存安装之时辰",
+      "scheduledRelaunchDaysLabel": "循环之日",
+      "scheduledRelaunchDaysDescription": "至少择一日。",
+      "scheduledRelaunchDaysSavedToast": "已存循环之日",
+      "scheduledRelaunchTimeDescription": "依本机时辰计，至少择一日；若失其时（如机方眠），当日不复补装。",
+      "scheduledRelaunchTimeDescriptionWithTimezone": "依本机时辰（{{timeZone}}）计，至少择一日；若失其时（如机方眠），当日不复补装。"
     },
     "apiKey": {
       "showKey": "显密钥",
@@ -13234,6 +13248,12 @@
       "enableDescription": "启之，则更新下载毕时，若此机已闲 10 分钟且无方行之差事，{{appName}} 即自行重启以完安装。",
       "disableDescription": "停之，则更新下载毕后，须君手动重启方装。",
       "settingsHint": "亦可随时于「规制 → 关于」中改之。"
+    },
+    "scheduledRelaunch": {
+      "title": "将重启以装更新",
+      "message": "{{appName}} 将于一分钟后重启以装更新，方行之差事重启后自续。",
+      "restartNow": "即重启",
+      "skipToday": "今日暂免"
     }
   },
   "sidebar": {
