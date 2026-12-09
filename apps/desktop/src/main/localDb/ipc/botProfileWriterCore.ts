@@ -270,7 +270,7 @@ export function createBotProfileWriter<T>(ports: BotProfileWriterPorts<T>) {
       ...(restored?.allowSameName === true ? { allowDuplicateName: true } : {}),
       inactiveCindyIds: inactiveCompanionCopyIds(companionHomes.snapshot()),
       now,
-    });
+    }, undefined, owner.assertCurrent);
     } catch (error) {
       owner.assertCurrent();
       if (templateId === 'cindy' && (error as { code?: string }).code === 'ALREADY_EXISTS') {

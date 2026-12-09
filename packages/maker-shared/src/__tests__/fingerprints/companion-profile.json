@@ -1,4 +1,5 @@
 {
+  "local-db:bots:create": "8add7e260c64951c",
   "local-db:bots:create-canonical-session": "8fb0ef82b1c9c2ec",
   "local-db:bots:history": "b1ff74628ff099b8",
   "local-db:bots:owns-project": "1623103763763f15",

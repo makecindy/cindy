@@ -63,7 +63,7 @@ import { createBotGroupPlanDecider } from '../../desktop/src/main/maker-ipc/botG
 import { chatErrorDiagnostic } from '../../desktop/src/main/maker-ipc/chatServerErrors.js';
 import { getRemoteNewMakerDefaults, getSelectedNewMakerRoute } from '../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
 import { permissionModeOrAsk } from '@cindy/maker-shared/permission-mode';
-import { connectedProvidersForAgent, isModelSelectableForNewRoute, type AgentKind, type ProviderView } from '@cindy/model-providers';
+import { connectedProvidersForAgent, isModelSelectableForNewRoute, isModelVisible, type AgentKind, type ProviderView } from '@cindy/model-providers';
 import { createHostCompanionAssembly, createHostCompanionUserInput, createHostSessionReader, holdHostCompanionProfile, subscribeHostCompanionAuth } from './agent/companion-assembly.js';
 import { createHostCompanionStart } from './agent/companion-start.js';
 import { disposeBotSkillRuntimeCache } from '../../desktop/src/main/maker-ipc/botSkillRuntimeCache.js';
@@ -150,7 +150,7 @@ import { MODEL_PRICING_CHANGED_CHANNEL } from '../../desktop/src/main/usage/mode
 import { notifyUsagePricingChanged } from '../../desktop/src/main/usage/pricingChanges.js';
 import { getReferenceModelPricing, REFERENCE_MODEL_PRICING_CHANGED_CHANNEL } from '../../desktop/src/main/usage/referenceModelPricingCore.js';
 import { readProviderOrder } from '../../desktop/src/main/maker-host/provider-order-store.js';
-import { clearModelVisibilityMirror, getModelVisibilityMirrorSnapshot } from '../../desktop/src/main/maker-host/model-visibility-mirror.js';
+import { clearModelVisibilityMirror, getModelVisibilityMirrorSnapshot, getModelVisibilityOverride, waitForModelVisibilityMirror } from '../../desktop/src/main/maker-host/model-visibility-mirror.js';
 import { clearClaudeSessionRoutes, onClaudeSessionRouteChange } from '../../desktop/src/main/maker-host/claude-session-route-registry.js';
 import { createMediaTransfer, type MediaTransferPorts } from '../../desktop/src/main/device-link/mediaTransfer.js';
 import { configureHostComposerDraftAttachmentDownloader } from './agent/composer-drafts.js';
@@ -3132,7 +3132,22 @@ const hostAssemblyContext = createHostAssemblyContext({
   profile: hostProfile,
   companionProfile: {
     ...taskWriteAdmission, ...companionProfilePorts,
-    onChanged: publishCompanionProfileChanged,
+    async validateTaskModel(route) {
+      if (route.harness === 'acp' || route.agentDeviceId) return false;
+      await waitForModelVisibilityMirror();
+      const { providers } = await listProviders({ gateway: currentGateway(), ownerId: runtime.owner });
+      const agent = route.harness === 'claude' ? 'claude-code' : route.harness;
+      return connectedProvidersForAgent(providers, agent).some(provider =>
+        (!route.providerId || provider.id === route.providerId) && (provider.models[agent] ?? []).some(model =>
+          model.id === route.model && isModelSelectableForNewRoute(model, { userProvider: provider.source === 'user' })
+          && isModelVisible(getModelVisibilityOverride(agent, provider.id, model.id), model.defaultEnabled)
+          && (!route.effort || model.efforts.some(effort => effort === route.effort))
+          && (!route.fastMode || model.supportsFastMode)));
+    },
+    onChanged(id, change) {
+      publishCompanionProfileChanged(id, change);
+      if (change === 'created') companionAssembly?.refresh();
+    },
   },
   github: {
     owner: taskWriteAdmission.readOwnerStamp, isBoundaryPending: taskWriteAdmission.isOwnerBoundaryPending,

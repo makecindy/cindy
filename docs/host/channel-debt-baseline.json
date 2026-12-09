@@ -252,7 +252,6 @@
     "invoke:local-agent:set-create-visible-sessions",
     "invoke:local-db:bots:choose-avatar",
     "invoke:local-db:bots:choose-avatar-source",
-    "invoke:local-db:bots:create",
     "invoke:local-db:bots:dm-thread:ensure",
     "invoke:local-db:bots:dm-thread:list",
     "invoke:local-db:bots:generate-avatar",

@@ -652,7 +652,7 @@
 | `local-agent:set-create-visible-sessions` | invoke | A（设备互联与远程执行） | — | 0 | `bootstrap-electron.ts` |
 | `local-db:bots:choose-avatar` | invoke | C-两段式（窗口做界面动作，数据调 Host）（弹出系统选择框后写入后台数据：选择在窗口，结果归后台） | — | 0 | `localDb/ipc/bots.ts` |
 | `local-db:bots:choose-avatar-source` | invoke | C-两段式（窗口做界面动作，数据调 Host）（弹出系统选择框后写入后台数据：选择在窗口，结果归后台） | — | 0 | `localDb/ipc/bots.ts` |
-| `local-db:bots:create` | invoke | A（伙伴与 IM） | — | 0 | `localDb/ipc/bots.ts` |
+| `local-db:bots:create` | invoke | contract | — | 0 | `localDb/ipc/bots.ts` 等 2 个文件 |
 | `local-db:bots:create-canonical-session` | invoke | contract | — | 0 | `localDb/ipc/bots.ts` 等 2 个文件 |
 | `local-db:bots:dm-thread:ensure` | invoke | A（伙伴与 IM） | — | 0 | `localDb/ipc/bots.ts` |
 | `local-db:bots:dm-thread:list` | invoke | A（伙伴与 IM） | — | 0 | `localDb/ipc/bots.ts` |

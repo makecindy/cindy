@@ -3,6 +3,11 @@ import { eq } from 'drizzle-orm';
 import { matchesHostIpcOwnerStamp, type HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
+import { readBotProfileProjection } from '../../../desktop/src/main/localDb/ipc/botDirectoryCore.js';
+import { writeMessageRow } from '../../../desktop/src/main/localDb/messageWrite.js';
+import { createMainI18n } from '../../../desktop/src/main/i18n.js';
+import { SUPPORTED_LOCALES } from '../../../desktop/src/shared/locale.js';
+import { queueBotInvitation, setBotInvitationRuntimeReady } from '../../../desktop/src/main/maker-ipc/botInvitationCore.js';
 import { createBotCanonicalSessionCore } from '../../../desktop/src/main/localDb/ipc/botCanonicalSessionCore.js';
 import { reconcileBotProfileFolderCore } from '../../../desktop/src/main/localDb/ipc/botProfileFromFolderCore.js';
 import { readText } from '../../../desktop/src/main/localDb/ipc/botProfileWriterCore.js';
@@ -15,13 +20,15 @@ import { requireObject, requireString, throwIpcError } from '../../../desktop/sr
 import { captureReplyIdentity } from '../assembly/reply-scope.js';
 import { HostIpcOwnerScopeChangedError } from '../typed-error.mjs';
 import { captureHostTaskWriteAdmission, type HostTaskWriteAdmissionDeps } from '../agent/provisional-session-commit.js';
-import type { HostCompanionProfilePorts } from '../agent/companion-local.js';
+import { createHostCompanionProfileWriter, type HostCompanionProfilePorts } from '../agent/companion-local.js';
 import type { HostIpcBinding } from './index.js';
 
 export interface CompanionProfileIpcPorts extends HostTaskWriteAdmissionDeps {
+  readonly validateTaskModel: HostCompanionProfilePorts['validateTaskModel'];
+  readonly onProjectAliasesChanged: HostCompanionProfilePorts['onProjectAliasesChanged'];
   readonly readEffectiveBotModelChain: HostCompanionProfilePorts['readEffectiveBotModelChain'];
   readonly closeSession: HostCompanionProfilePorts['closeSession'];
-  readonly onChanged: HostCompanionProfilePorts['onChanged'];
+  onChanged(botId: string, change?: 'created' | 'updated'): void;
   readonly log: HostCompanionProfilePorts['log'];
 }
 
@@ -50,7 +57,64 @@ function acquireOwner(ports: CompanionProfileIpcPorts, ctx: HostIpcHandlerContex
 }
 
 export function companionProfileIpcBindings(profileDir: string, ports: CompanionProfileIpcPorts): Record<string, HostIpcBinding> {
+  const { t } = createMainI18n(() => []);
+  setBotInvitationRuntimeReady({});
   return {
+    async 'local-db:bots:create'([raw], ctx) {
+      const body = requireObject(raw);
+      if (body.creationDraftToken || body.generateAvatar === true) {
+        throwIpcError('UNSUPPORTED_CAPABILITY', 'AI companion drafts and portraits are not available in Host client mode');
+      }
+      const owner = acquireOwner(ports, ctx);
+      const admit = captureHostTaskWriteAdmission(ports, ctx);
+      const assertWritable = () => { owner.assertCurrent(); admit(); };
+      assertWritable();
+      const validate = async (config: Record<string, unknown>) => {
+        const [route] = await ports.readEffectiveBotModelChain(config);
+        return !!route && await ports.validateTaskModel(route);
+      };
+      if (body.prepareInvitation === true || body.welcomeMessage) {
+        const config = body.capabilities && typeof body.capabilities === 'object' && !Array.isArray(body.capabilities)
+          ? body.capabilities as Record<string, unknown> : {};
+        const valid = await validate(config);
+        assertWritable();
+        if (!valid) throwIpcError('INVALID_PARAMS', 'Model route unavailable');
+      }
+      const writer = createHostCompanionProfileWriter({
+        ...ports, profileDir, captureOwner: () => ({ ...owner, assertCurrent: assertWritable }),
+        async readProfile(client, botId) {
+          const [row] = await client.drizzle.select().from(botProfiles).where(eq(botProfiles.id, botId)).limit(1);
+          assertWritable();
+          if (!row) throwIpcError('NOT_FOUND', 'Bot does not exist');
+          return readBotProfileProjection(owner, row, row.canonicalSessionId, null, {
+            isTurnRunning: () => false, readModelChain: ports.readEffectiveBotModelChain,
+          });
+        },
+        readBotInvitationLocale(raw) {
+          return SUPPORTED_LOCALES.find(locale => locale === raw) ?? 'zh-CN';
+        },
+        queueBotInvitation(botId) {
+          const backgroundAdmission = captureHostTaskWriteAdmission(ports, { owner: ctx.owner });
+          const assertBackground = () => {
+            backgroundAdmission();
+            if (getCurrentDbClientSnapshot()?.client !== owner.client) throw new HostIpcOwnerScopeChangedError();
+          };
+          const createCanonicalSession = createBotCanonicalSessionCore({
+            captureOwner: () => ({ ...owner, assertCurrent: assertBackground, assertWritable: assertBackground }),
+            async readPrimaryRoute(config) { return (await ports.readEffectiveBotModelChain(config))[0] ?? null; },
+            reconcileProfileFolder: () => reconcileBotProfileFolderCore(botId,
+              { ...owner, assertCurrent: assertBackground, assertWritable: assertBackground }, profileDir, ports.log.warn),
+            closeSession: ports.closeSession, onChanged: ports.onChanged, warn: ports.log.warn,
+          });
+          queueBotInvitation(botId, { assertWritable: assertBackground, createCanonicalSession,
+            canStartWelcome: validate, broadcastProfileChanged: ({ botId: id }) => ports.onChanged(id),
+          }, false, { translate: t, insertOpening: (client, sessionId, message, assertCommit) =>
+            writeMessageRow(client, sessionId, message, { requireNoUserMessage: true, assertCommit }),
+          });
+        },
+      });
+      return writer.createBotProfile(body);
+    },
     async 'local-db:bots:create-canonical-session'([raw], ctx) {
       const body = requireObject(raw);
       const botId = readText(body.botId, 'botId', 128, true);

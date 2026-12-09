@@ -227,7 +227,7 @@ async function prepareFixture(
     readOwnerStamp: stamp, isOwnerBoundaryPending: () => false,
     profileHoldGeneration: () => generation, assertWritable,
     async readEffectiveBotModelChain() { await onModelRead?.(); return [route]; },
-    closeSession: async () => {}, onChanged() {}, log,
+    closeSession: async () => {}, onChanged() {}, onProjectAliasesChanged() {}, async validateTaskModel() { return true; }, log,
   };
   setBotSkillMigrationWriteAdmission(() => captureHostTaskWriteAdmission(ports));
   after(() => setBotSkillMigrationWriteAdmission());
@@ -300,6 +300,22 @@ test('cancelling fixture setup prevents a late listener and removes the profile'
   release.resolve();
   await subtest;
   assert.equal(fs.existsSync(profileDir), false);
+});
+
+test('local companion creation writes on the Host and rejects drafts and profile hold', { timeout: 12_000 }, async t => {
+  const f = await fixture(t, false);
+  const create = 'local-db:bots:create';
+  const before = f.writes();
+  await assert.rejects(f.invoke(create, { name: 'Draft', creationDraftToken: 'another-process' }), /UNSUPPORTED_CAPABILITY/);
+  f.hold(true);
+  await assert.rejects(f.invoke(create, { name: 'Held companion' }), /PRECONDITION_FAILED/);
+  assert.equal(f.writes(), before);
+  f.hold(false);
+  const profile = await f.invoke(create, { id: 'host-created', name: 'New companion' });
+  assert.ok(profile && typeof profile === 'object');
+  assert.equal(Reflect.get(profile, 'id'), 'host-created');
+  assert.equal(Reflect.get(profile, 'name'), 'New companion');
+  assert.equal(f.opened.db.prepare('SELECT COUNT(*) FROM bot_profiles WHERE id = ?').pluck().get('host-created'), 1);
 });
 
 test('legacy teammate files, history and repository are readable in hold without writes', { timeout: 12_000 }, async t => {

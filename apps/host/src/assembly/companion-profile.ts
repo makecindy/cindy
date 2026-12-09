@@ -9,6 +9,7 @@ export const companionProfileFamily = {
   family: 'companion-profile',
   ports: { companionProfile: 'lazy' },
   replyChannels: [
+    'local-db:bots:create',
     'local-db:bots:create-canonical-session',
     'local-db:bots:history',
     'local-db:bots:search-history',

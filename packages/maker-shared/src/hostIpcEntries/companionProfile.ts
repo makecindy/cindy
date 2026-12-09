@@ -7,6 +7,7 @@ const flag = { type: 'boolean' } as const;
 const session = { type: 'json' } as const;
 
 export const COMPANION_PROFILE_IPC: readonly HostIpcEntry[] = [
+  { ...local, channel: 'local-db:bots:create', access: 'write', params: [{ type: 'json' }], result: { type: 'json' } },
   {
     ...local, channel: 'local-db:bots:create-canonical-session', access: 'write',
     params: [{ type: 'object', properties: {

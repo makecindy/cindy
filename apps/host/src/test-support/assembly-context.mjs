@@ -40,6 +40,8 @@ export function testAssemblyContext(sources = {}) {
       profileHoldGeneration: () => 0,
       assertWritable() { throw new Error('No companion write admission configured for this test'); },
       async readEffectiveBotModelChain() { return []; },
+      async validateTaskModel() { return false; },
+      onProjectAliasesChanged() {},
       async closeSession() {},
       onChanged() {},
       log: { warn() {} },
