@@ -68,13 +68,15 @@ export class CustomMcpProvider implements McpProvider {
     this.supportsApps = Boolean(appProxy);
   }
 
-  private currentConfig(): CustomMcpConfig {
-    const live = this.liveConfig?.(this.config.id);
-    return live && live.id === this.config.id ? live : this.config;
+  private currentConfig(): CustomMcpConfig | null {
+    if (!this.liveConfig) return this.config;
+    const live = this.liveConfig(this.config.id);
+    return live && live.id === this.config.id ? live : null;
   }
 
   appServerConfig(): AppServerConfig {
     const config = this.currentConfig();
+    if (!config) throw new Error('MCP_APP_SERVER_REMOVED');
     const generation = this.liveGeneration?.() ?? this.generation;
     return {
       id: config.id,
@@ -86,7 +88,7 @@ export class CustomMcpProvider implements McpProvider {
     };
   }
 
-  private buildHeaders(config: CustomMcpConfig = this.currentConfig()): Record<string, string> | undefined {
+  private buildHeaders(config: CustomMcpConfig = this.currentConfig() ?? this.config): Record<string, string> | undefined {
     const headers: Record<string, string> = { ...config.headers };
     const token = this.tokenReader(config.id);
     if (token && !headers.Authorization && !headers.authorization) {
@@ -113,7 +115,7 @@ export class CustomMcpProvider implements McpProvider {
 
   toCodexMcpConfig(_context: McpProviderContext): CodexHttpMcpServerConfig | null {
     if (this.appProxy) return null;
-    const config = this.currentConfig();
+    const config = this.currentConfig() ?? this.config;
     if (config.transport === 'sse') return null;
     const headers = config.headers ?? {};
     const token = this.tokenReader(config.id);
@@ -132,7 +134,7 @@ export class CustomMcpProvider implements McpProvider {
 
   getExtraEnv(_context: McpProviderContext): Record<string, string> | null {
     if (this.appProxy) return null;
-    const config = this.currentConfig();
+    const config = this.currentConfig() ?? this.config;
     if (config.transport === 'sse') return null;
     const headers = config.headers ?? {};
     const token = this.tokenReader(config.id);

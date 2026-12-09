@@ -31,6 +31,7 @@ function noteCustomMcpRemoval(id: string, callEpoch?: number): void {
   if (callEpoch !== undefined && callEpoch !== registryEpoch) return;
   if (removedServerIds.has(id)) return;
   removedServerIds.add(id);
+  liveConfigs.delete(id);
   serverGenerations.set(id, (serverGenerations.get(id) ?? 1) + 1);
 }
 
