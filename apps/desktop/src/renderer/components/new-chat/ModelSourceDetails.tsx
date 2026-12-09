@@ -1,11 +1,11 @@
 import { currentCopilotUsage, isCopilotUsageProvider } from '../../../shared/copilotUsage';
-import { buildCopilotUsageCard } from '../status/usageCardModel';
+import { buildCopilotUsageCard, buildDeepSeekUsageCard, formatDeepSeekBalanceAmount } from '../status/usageCardModel';
 import { isCommandCodeProviderView } from '../../../shared/commandCodeUsage';
 import type { CommandCodeUsageSnapshot } from '../../../shared/commandCodeUsage';
 import { useProviderAccountUsage } from '@/hooks/useProviderAccountUsage';
 import { COMMAND_CODE_WINDOW_LABELS } from '../status/usageCardModel';
 import { currentStepFunPlanBuckets, isStepFunPlanProvider } from '../../../shared/stepFunPlanUsage';
-import { PROVIDER_ACCOUNT_USAGE_AGENTS } from '../../../shared/providerAccountUsage';
+import { PROVIDER_ACCOUNT_USAGE_AGENTS, type DeepSeekAccountUsageSnapshot } from '../../../shared/providerAccountUsage';
 import { isQianfanPersonalProviderView } from '@/lib/providerAccountUsageView';
 import { currentMimoTokenPlanSnapshot, isMimoTokenPlanUsageProviderView } from '../../../shared/mimoTokenPlanUsage';
 import { kimiUsageWindowMinutes } from '../../../shared/kimiCodingUsage';
@@ -45,7 +45,7 @@ import {
 import { QUOTA_TEXT_COLOR_CLASSES, quotaSeverity } from '../status/QuotaBar';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
 import { providerAccountLabel } from '@/lib/providerDisplayName';
-import { isBailianCodingProviderView, isBailianPersonalProviderView } from '@/lib/providerAccountUsageView';
+import { hasDeepSeekOfficialRouteView, isBailianCodingProviderView, isBailianPersonalProviderView } from '@/lib/providerAccountUsageView';
 import { ModelPickerAccountProvider, useModelPickerAccount } from './ModelPickerAccount';
 
 type SourceUsage = ProviderUsageSnapshots & {
@@ -56,6 +56,43 @@ type SourceUsage = ProviderUsageSnapshots & {
 const NO_USAGE: ReadonlyMap<string, SourceUsage> = new Map();
 const UsageContext = createContext<ReadonlyMap<string, SourceUsage>>(NO_USAGE);
 const ClockContext = createContext(0);
+type RuntimeBalances = ReadonlyMap<AgentKind, DeepSeekAccountUsageSnapshot | null>;
+const NO_BALANCES: ReadonlyMap<string, RuntimeBalances> = new Map();
+const DeepSeekBalanceContext = createContext(NO_BALANCES);
+
+function isLocalDeepSeekProvider(provider: ProviderView, agent?: AgentKind) {
+  return provider.auth?.method === 'apiKey' && provider.connected && !provider.removed && !provider.suspended
+    && (agent ? !provider.routing[agent]?.disabled && hasDeepSeekOfficialRouteView(provider, agent)
+      : PROVIDER_ACCOUNT_USAGE_AGENTS.some(runtime => !provider.routing[runtime]?.disabled && hasDeepSeekOfficialRouteView(provider, runtime)));
+}
+
+function useDeepSeekRuntimeBalance(provider: ProviderView, agent: AgentKind) {
+  const enabled = isLocalDeepSeekProvider(provider, agent);
+  const { result } = useProviderAccountUsage(enabled ? provider : undefined, agent);
+  if (!enabled) return undefined;
+  return result?.status === 'ready' && !result.stale && result.snapshot.kind === 'deepseek-balance' ? result.snapshot : null;
+}
+
+function DeepSeekBalanceProvider({ provider, usageKey, children }: {
+  provider: ProviderView;
+  usageKey: string;
+  children: ReactNode;
+}) {
+  const parent = useContext(DeepSeekBalanceContext);
+  const claude = useDeepSeekRuntimeBalance(provider, 'claude-code');
+  const codex = useDeepSeekRuntimeBalance(provider, 'codex');
+  const pi = useDeepSeekRuntimeBalance(provider, 'pi');
+  const value = useMemo(() => {
+    const next = new Map(parent);
+    const byRuntime = new Map<AgentKind, DeepSeekAccountUsageSnapshot | null>();
+    for (const [agent, balance] of [['claude-code', claude], ['codex', codex], ['pi', pi]] as const) {
+      if (balance !== undefined) byRuntime.set(agent, balance);
+    }
+    next.set(usageKey, byRuntime);
+    return next;
+  }, [parent, usageKey, claude, codex, pi]);
+  return <DeepSeekBalanceContext.Provider value={value}>{children}</DeepSeekBalanceContext.Provider>;
+}
 
 function useCommandCodeRuntimeQuota(provider: ProviderView, local: boolean, agent: AgentKind) {
   const enabled = local && isCommandCodeProviderView(provider, agent);
@@ -146,6 +183,12 @@ export function ModelSourceUsageProvider({
         const provider = group?.kind === 'running' && group.usage ? group.usage.provider : row;
         const readerDeviceId =
           group?.kind === 'running' && group.usage ? group.usage.scope.deviceId : deviceId;
+        const deepSeek = (readerDeviceId === null || readerDeviceId === selfDeviceId) && isLocalDeepSeekProvider(provider);
+        const withBalance = deepSeek ? (
+          <DeepSeekBalanceProvider key={`${readerDeviceId ?? ''}:${provider.id}:${row.id}`} provider={provider} usageKey={row.id}>
+            {content}
+          </DeepSeekBalanceProvider>
+        ) : content;
         const source = providerWeeklyQuotaSource(provider);
         const stepFun = isStepFunPlanProvider(provider);
         const mimo = isMimoTokenPlanUsageProviderView(provider);
@@ -156,8 +199,8 @@ export function ModelSourceUsageProvider({
           (isBailianPersonalProviderView(provider) || isBailianCodingProviderView(provider));
         const commandCode = (readerDeviceId === null || readerDeviceId === selfDeviceId) && isCommandCodeProviderView(provider);
         if (provider.auth?.method !== 'oauth' && source !== 'kimi' && source !== 'opencode-go' && !stepFun && !mimo && !qianfan && !bailian && !zhipu && !commandCode)
-          return content;
-        if ((!source && !stepFun && !mimo && !copilot && !qianfan && !bailian && !zhipu && !commandCode) || provider.subscriptionAccount?.reconnectRequired) return content;
+          return withBalance;
+        if ((!source && !stepFun && !mimo && !copilot && !qianfan && !bailian && !zhipu && !commandCode) || provider.subscriptionAccount?.reconnectRequired) return withBalance;
         return (
           <SourceUsageProvider
             key={`${readerDeviceId ?? ''}:${provider.id}:${row.id}`}
@@ -166,7 +209,7 @@ export function ModelSourceUsageProvider({
             scope={{ deviceId: readerDeviceId }}
             readZhipu={zhipu}
           >
-            {content}
+            {withBalance}
           </SourceUsageProvider>
         );
       }, children)
@@ -180,7 +223,9 @@ export function ModelSourceUsageProvider({
     >
       <ClockContext.Provider value={nowMs}>
         {isolated ? (
-          <UsageContext.Provider value={NO_USAGE}>{content}</UsageContext.Provider>
+          <UsageContext.Provider value={NO_USAGE}>
+            <DeepSeekBalanceContext.Provider value={NO_BALANCES}>{content}</DeepSeekBalanceContext.Provider>
+          </UsageContext.Provider>
         ) : (
           content
         )}
@@ -365,6 +410,14 @@ export function ModelSourceDetails({
 }) {
   const { t, i18n } = useTranslation();
   const usages = useContext(UsageContext);
+  const balances = useContext(DeepSeekBalanceContext);
+  const deepSeek = agent ? balances.get(providerId)?.get(agent) : undefined;
+  const deepSeekAmount = deepSeek?.balances.length
+    ? t('providerAccountUsage.deepSeek.chipBalance', {
+        balance: deepSeek.balances.map(line => formatDeepSeekBalanceAmount(line.totalBalance, line.currency, i18n?.resolvedLanguage)).join(' · '),
+      })
+    : null;
+  const deepSeekDetails = deepSeek ? buildDeepSeekUsageCard(deepSeek, t, i18n?.resolvedLanguage).details : undefined;
   const nowMs = useContext(ClockContext);
   const pickerAccount = useModelPickerAccount(providerId);
   const codex = (pickerAccount?.kind ?? providerId) === 'openai';
@@ -422,7 +475,8 @@ export function ModelSourceDetails({
     return { percent, title: [name, memberPlan, detail || '—'].filter(Boolean).join(' · ') };
   });
   const candidateUsage = usages.get(providerId);
-  const sourceUsage = candidateUsage?.source === 'copilot' && agent && !candidateUsage.copilotAgents.includes(agent)
+  const sourceUsage = deepSeek !== undefined
+    || (candidateUsage?.source === 'copilot' && agent && !candidateUsage.copilotAgents.includes(agent))
     ? undefined : candidateUsage;
   const showQianfan = agent && sourceUsage?.qianfanAgents?.includes(agent);
   const zhipuByAgent = sourceUsage?.zhipuByAgent;
@@ -514,7 +568,7 @@ export function ModelSourceDetails({
       title={
         poolParts?.length
           ? [source, ...poolParts.map((part) => part.title)].join('\n')
-          : [source, ...(qianfanAmount ? [qianfanAmount] : []), ...parts.map((part) => part.title)].join(' · ')
+          : [source, ...deepSeekDetails ?? [], ...(qianfanAmount ? [qianfanAmount] : []), ...parts.map((part) => part.title)].join(' · ')
       }
       className={cn(
         'flex w-0 min-w-full items-center gap-1 whitespace-nowrap pl-[26px] pt-px text-12 font-normal leading-[1.4] text-[var(--text-secondary)]',
@@ -522,6 +576,12 @@ export function ModelSourceDetails({
       )}
     >
       <span className="min-w-0 truncate">{source}</span>
+      {deepSeekAmount && (
+        <>
+          <span aria-hidden className="shrink-0">{' · '}</span>
+          <span className="min-w-0 max-w-[70%] truncate tabular-nums">{deepSeekAmount}</span>
+        </>
+      )}
       {tightest && (
         <span aria-hidden className="shrink-0">
           ·
