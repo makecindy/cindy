@@ -47,6 +47,7 @@ vi.mock('../privacyInput', () => ({
     lockOnExit: () => {},
   }),
 }));
+vi.mock('../awayGuardShortcut', () => ({ installAwayGuardShortcut: () => () => {} }));
 vi.mock('../ownerPrompt', () => ({
   watchEmbeddedOwnerPrompt: (onAnswer: (answer: string) => void) => {
     prompt.embedded();
