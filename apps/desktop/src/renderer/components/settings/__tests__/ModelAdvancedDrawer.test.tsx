@@ -1078,6 +1078,63 @@ it('does not offer a three-state declaration for a synthetic media row without a
   expect(screen.queryByRole('combobox', { name: 'settings.providers.custom.fields.modelSupportsImageInput' })).toBeNull();
 });
 
+it('targets the Codex image route when the row also has a Pi chat route', () => {
+  const built = buildUserProvider({ id: 'relay', name: 'Relay', auth: { method: 'apiKey' }, runtimes: {
+    pi: { baseUrl: 'https://chat.example.invalid/v1', models: [
+      { id: 'shared', name: 'Shared', mode: 'chat' },
+    ] },
+    codex: { baseUrl: 'https://images.example.invalid/v1', wireProtocol: 'openai-responses', models: [
+      { id: 'shared', name: 'Shared', mode: 'image_generation', modalities: { input: ['text'], output: ['image'] } },
+    ] },
+  } });
+  const routing = (built as unknown as { routing?: Record<string, Record<string, unknown> | undefined> }).routing;
+  const source = { ...built, agents: ['pi', 'codex'], connected: true,
+    routing: { ...routing, codex: { ...routing?.codex, imageApi: 'openai-images' } } } as unknown as ProviderView;
+  const row = { id: 'shared', name: 'Shared', avail: ['pi', 'codex'],
+    byAgent: { pi: source.models.pi![0], codex: source.models.codex![0] } };
+  render(<ModelAdvancedDrawer provider={source} row={row} open onOpenChange={vi.fn()}
+    pricePresentationOf={() => null} onDisable={vi.fn()} disabled={false} paymentRequired={false} />);
+  expect(mocks.imageTarget).toHaveBeenCalledWith({
+    providerId: 'relay', agent: 'codex', modelId: 'shared', relatedTargets: [],
+  });
+});
+
+it('clears capability-owned image declaration and override when returning to catalog mode', async () => {
+  mocks.imageValue = null;
+  const update = vi.fn(async (..._args: unknown[]) => ({ ok: true }));
+  const previous = window.electronAPI;
+  Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: {
+    updateCustomProvider: update,
+    listProviders: vi.fn(async () => ({ providers: [buildUserProvider(
+      update.mock.calls.at(-1)![0] as Parameters<typeof buildUserProvider>[0],
+    )] })),
+  } } });
+  try {
+    const built = buildUserProvider({ id: 'relay', name: 'Relay', auth: { method: 'apiKey' },
+      runtimes: { codex: { baseUrl: 'https://images.example.invalid/v1', wireProtocol: 'openai-responses',
+        models: [{ id: 'img-1', name: 'Image 1' }] } } });
+    const routing = (built as unknown as { routing?: Record<string, Record<string, unknown> | undefined> }).routing;
+    const source = { ...built, connected: true,
+      routing: { ...routing, codex: { ...routing?.codex, imageApi: 'openai-images' } } } as unknown as ProviderView;
+    render(<ModelAdvancedDrawer provider={source} row={{ id: 'img-1', name: 'Image 1', avail: ['codex'],
+      byAgent: { codex: source.models.codex![0] } }} open onOpenChange={vi.fn()} pricePresentationOf={() => null}
+      onDisable={vi.fn()} disabled={false} paymentRequired={false} />);
+    const capability = screen.getByRole('button', { name: 'settings.providers.models.advanced.imageCapability.label' });
+    fireEvent.keyDown(capability, { key: 'ArrowDown' });
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: 'settings.providers.models.advanced.imageCapability.generate' }));
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+    expect(mocks.imageSet).toHaveBeenLastCalledWith(false, expect.anything());
+
+    fireEvent.keyDown(capability, { key: 'ArrowDown' });
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: 'settings.providers.models.advanced.imageCapability.default' }));
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(2));
+    const restored = update.mock.calls[1]![0] as Parameters<typeof buildUserProvider>[0];
+    expect(restored.runtimes.codex!.models[0]!).not.toHaveProperty('supportsImageInput');
+    expect(restored.runtimes.codex!.models[0]!).not.toHaveProperty('mode');
+    expect(mocks.imageSet).toHaveBeenLastCalledWith(null, expect.anything());
+  } finally { cleanup(); Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous }); }
+});
+
 it('compensates the config write when provider reread fails before saving the image override', async () => {
   const update = vi.fn(async (..._args: unknown[]) => ({ ok: true }))
     .mockResolvedValueOnce({ ok: true })
