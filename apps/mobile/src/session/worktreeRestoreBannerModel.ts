@@ -59,6 +59,15 @@ export function resolveWorktreeRestoreBannerVariant(
   return null;
 }
 
+export function worktreeRestoreErrorReason(error: unknown): 'references-unverified' | 'unknown' {
+  const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+  if (typeof code === 'string' && code !== 'IPC_ERROR') {
+    return code === 'WORKTREE_REFERENCES_UNVERIFIED' ? 'references-unverified' : 'unknown';
+  }
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+  return /(?:^|: Error: )\[WORKTREE_REFERENCES_UNVERIFIED\]/.test(message) ? 'references-unverified' : 'unknown';
+}
+
 export function worktreeRestoreFailureI18nKey(reason: string | undefined): string {
   switch (reason) {
     case 'gone':

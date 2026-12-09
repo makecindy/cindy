@@ -24,6 +24,7 @@ import {
   resolveWorktreeRestoreBannerVariant,
   worktreeNameFromPath,
   worktreeRestoreBannerSignature,
+  worktreeRestoreErrorReason,
   worktreeRestoreFailureI18nKey,
   type MobileWorktreeRestoreResult,
   type MobileWorktreeRestoreStatus,
@@ -144,10 +145,10 @@ export function WorktreeRestoreBanner({
         setFeedback(message);
         setFeedbackIsError(true);
       }
-    } catch {
+    } catch (error) {
       if (generation !== generationRef.current) return;
       const message = t('session.worktreeRestore.failed', {
-        message: t('session.worktreeRestore.failures.unknown'),
+        message: t(worktreeRestoreFailureI18nKey(worktreeRestoreErrorReason(error))),
       });
       setPhase('restorable');
       setFeedback(message);
