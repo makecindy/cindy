@@ -1,4 +1,5 @@
 import type { AuthState } from './authManager.js';
+import type { HostClient } from './host-delegation.js';
 import { isAppSessionBoundaryPending } from './appSessionState.js';
 import type { MigrationScope } from './localDb/hostMigrationProgress.js';
 
@@ -15,7 +16,15 @@ export const delegatedHostAuth = {
   },
 };
 
-export function recordDelegatedMigrationRefresh(state: HostAuthState, instanceId?: string): AuthState {
+export async function refreshDelegatedMigrationAuth(client: HostClient, readAttachment: () => HostClient | undefined): Promise<AuthState> {
+  const attached = client.instanceId ? undefined : readAttachment();
+  const startupClient = attached?.instanceId && (!mirror || openingRefreshes.get(mirror) === attached.instanceId) ? attached : undefined;
+  const state = await (startupClient ?? client).request('/api/auth/refresh', {}) as HostAuthState;
+  return recordDelegatedMigrationRefresh(state, client.instanceId ??
+    (startupClient && readAttachment() === startupClient ? startupClient.instanceId : undefined));
+}
+
+function recordDelegatedMigrationRefresh(state: HostAuthState, instanceId?: string): AuthState {
   if (instanceId && typeof state.ok === 'boolean' && !state.hostUnavailable && !state.credentialStoreUnavailable
     && state.isAuthenticated === false && state.owner === null
     && state.dataOwnerId === null && (!mirror || openingRefreshes.get(mirror) === instanceId)) {

@@ -520,6 +520,7 @@ import {
   forwardScheduleEvent,
   resolveHostDelegation,
   startHostEventBridge,
+  type HostClient,
   type HostDelegationConfig,
   type HostDelegatedIpcDeps,
   type HostDelegatedSyncHandle,
@@ -1562,7 +1563,7 @@ import { registerGoalHandlers, broadcastGoalStatus } from './maker-ipc/goal.js';
 import { createLogger as createSchedulerLogger } from './logger.js';
 import { forwardProjectWrite } from './host-platform/project-writes.desktop.js';
 import { EventEmitter, once } from 'node:events';
-import { readDelegatedMigrationScope, recordDelegatedMigrationRefresh } from './delegatedHostAuth.js';
+import { readDelegatedMigrationScope, refreshDelegatedMigrationAuth } from './delegatedHostAuth.js';
 import { registerMigrationWindow } from './localDb/migrationWindow.js';
 import { registerWindowImTaskDefaults } from './im/taskDefaultsAdmission.js';
 import { createWindowImTaskDefaults } from '../shared/imTaskDefaultsCore.js';
@@ -1573,7 +1574,7 @@ let makerProviderRefreshConfigured = false;
 
 const migrationConfirmations = new EventEmitter();
 let migrationAttachment = new AbortController();
-let confirmedMigrationInstance: (() => string | undefined) | undefined;
+let confirmedMigrationClient: (() => HostClient | undefined) | undefined;
 let hostDelegationConfig: HostDelegationConfig | null | undefined;
 function hostDelegation(): HostDelegationConfig | null {
   if (hostDelegationConfig === undefined) {
@@ -2084,7 +2085,7 @@ function installHostClientMode(): boolean {
     ipcMain,
   });
   authManager.setAuthRefreshOverride(async () =>
-    recordDelegatedMigrationRefresh(await hostClient.request('/api/auth/refresh', {}) as authManager.AuthState, hostClient.instanceId),
+    refreshDelegatedMigrationAuth(hostClient, () => confirmedMigrationClient?.()),
   );
   const sendToAllWindows = (channel: string, ...args: unknown[]) => {
     for (const win of BrowserWindow.getAllWindows()) {
@@ -2137,10 +2138,10 @@ function installHostClientMode(): boolean {
     onGitWatchStream: stream => { gitWatchClient.update(stream); projectSearch.update(stream); },
     onProjectSearch: projectSearch.forward,
     beforeEvents: async (signal, instanceId) => {
-      confirmedMigrationInstance = () => signal.aborted ? undefined : instanceId;
-      if (confirmedMigrationInstance()) migrationConfirmations.emit('confirmed');
-      ipcProxy.invalidate();
       const eventClient = instanceId === delegation.instanceId ? hostClient : createHostClient({ ...delegation, instanceId });
+      confirmedMigrationClient = () => signal.aborted ? undefined : eventClient;
+      if (confirmedMigrationClient()?.instanceId) migrationConfirmations.emit('confirmed');
+      ipcProxy.invalidate();
       const finishRosterAttach = rosterSync.beginAttach(eventClient, signal);
       const auth = await eventClient.request('/api/auth/state', null, signal) as authManager.AuthState;
       if (!signal.aborted) {
@@ -2159,7 +2160,7 @@ function installHostClientMode(): boolean {
     },
     onConnectionState: (state) => {
       if (state.status !== 'connected') {
-        confirmedMigrationInstance = undefined;
+        confirmedMigrationClient = undefined;
         migrationAttachment.abort();
         migrationAttachment = new AbortController();
       }
@@ -9793,7 +9794,7 @@ const registerIpcHandlers = () => {
     });
     const migrationDelegation = hostDelegation();
     if (migrationDelegation) registerMigrationWindow(ipcMain,
-      { ...migrationDelegation, confirmedInstance: () => confirmedMigrationInstance?.(), attachmentSignal: () => migrationAttachment.signal,
+      { ...migrationDelegation, confirmedInstance: () => confirmedMigrationClient?.()?.instanceId, attachmentSignal: () => migrationAttachment.signal,
         waitForAttachment: signal => once(migrationConfirmations, 'confirmed', { signal }) }, () => mainWindowRef,
       readDelegatedMigrationScope, assertTrustedAppRendererEvent);
     else ipcMain.handle('local-db:migration:startup-progress', (event) => {

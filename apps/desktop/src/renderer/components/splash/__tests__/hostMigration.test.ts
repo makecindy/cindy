@@ -55,12 +55,15 @@ it('cold main Splash reads the paused real backup before database installation a
   const dirs = await import('../../../../main/userDataPath');
   dirs.configureUserDataDir(home);
   dirs.configureAppDataDir(home);
-  const { delegatedHostAuth, readDelegatedMigrationScope, recordDelegatedMigrationRefresh } = await import('../../../../main/delegatedHostAuth');
+  const { delegatedHostAuth, readDelegatedMigrationScope, refreshDelegatedMigrationAuth } = await import('../../../../main/delegatedHostAuth');
+  const { createHostClient } = await import('../../../../main/host-delegation');
   authContext.read.mockImplementation(() => ({ dataOwnerId: delegatedHostAuth.state?.dataOwnerId,
     dataOwnerGeneration: delegatedHostAuth.state?.ownerGeneration }));
   expect(delegatedHostAuth.state).toBeNull();
   let attachment = new AbortController();
-  registerMigrationWindow({ handle: (k, v) => { handlers.set(k, v); } }, { ...config, attachmentSignal: () => attachment.signal },
+  let attached: ReturnType<typeof createHostClient> | undefined;
+  registerMigrationWindow({ handle: (k, v) => { handlers.set(k, v); } },
+    { ...config, instanceId: undefined, confirmedInstance: () => attached?.instanceId, attachmentSignal: () => attachment.signal },
     () => ({ webContents: sender } as unknown as BrowserWindow), readDelegatedMigrationScope, () => {});
   await expect(handlers.get(route.desktopChannel)!({ ...event, senderFrame: {} } as IpcMainInvokeEvent))
     .rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
@@ -88,19 +91,30 @@ it('cold main Splash reads the paused real backup before database installation a
     closed.abort();
     return true;
   }, () => { throw new Error('Closed Desktop received a frame'); })).rejects.toThrow();
+  const apiOnlyClient = createHostClient({ ...config, instanceId: undefined });
+  const refresh = () => refreshDelegatedMigrationAuth(apiOnlyClient, () => attached);
+  const earlyRefresh = refresh();
+  const { instanceId } = await apiOnlyClient.request('/control/attachment') as { instanceId: string };
+  expect(instanceId).toBe(config.instanceId);
+  attached = createHostClient({ ...config, instanceId });
+  delegatedHostAuth.state = await earlyRefresh;
+  expect(readDelegatedMigrationScope(abandoned, instanceId)).toBe(false);
+  delegatedHostAuth.state = null;
+  const replacedRefresh = refresh();
+  attached = createHostClient({ ...config, instanceId });
+  delegatedHostAuth.state = await replacedRefresh;
+  expect(readDelegatedMigrationScope(abandoned, instanceId)).toBe(false);
+  delegatedHostAuth.state = null;
   expect(await window.electronAPI.localDb.migration.getStartupProgress()).toEqual(status.state);
   const started = performance.now();
   render(h(MemoryRouter, {}, h(LocalDbGate), h(SplashScreen)));
   await screen.findByText('splash.databaseMigration.phase.backingUp · ' + status.state.progress + '%');
   expect(screen.getByTestId('splash-root').classList.contains('opacity-100')).toBe(true);
   expect(screen.getByTestId('database-migration-progress-fill').style.width).toBe(status.state.progress + '%');
-  expect(delegatedHostAuth.state).toBeNull();
-  const refresh = await fetch(config.baseUrl + '/api/auth/refresh', { method: 'POST', headers, body: '{}' });
-  expect(refresh.status).toBe(200);
-  const opening = await refresh.json();
+  const opening = await refresh();
   expect(opening).toMatchObject({ ok: true, isAuthenticated: false, owner: null, dataOwnerId: null,
     realm: abandoned.realm, ownerGeneration: abandoned.generation });
-  act(() => { delegatedHostAuth.state = recordDelegatedMigrationRefresh(opening, config.instanceId); });
+  act(() => { delegatedHostAuth.state = opening; });
   expect(await window.electronAPI.localDb.migration.getStartupProgress()).toEqual(status.state);
   expect(screen.getByTestId('database-migration-progress-fill')).toBeTruthy();
   expect(readDelegatedMigrationScope(abandoned, 'other-instance')).toBe(false);
