@@ -438,12 +438,59 @@ export function scanIpcRegistrations(program, service, sources) {
   const registryFile = program.getSourceFile(path.join(mainRoot, 'maker-ipc/ipcHandlerRegistry.ts'));
   const ownedBy = (declaration, source, names) => declaration && source && declaration.getSourceFile() === source
     && names.includes(declaration.parent.name?.text);
+  const staticString = node => {
+    if (ts.isStringLiteralLike(node)) return node.text;
+    const values = literalStrings(checker.getTypeAtLocation(node));
+    return values?.length === 1 ? values[0] : undefined;
+  };
+  const propertyName = node => ts.isIdentifier(node) || ts.isStringLiteralLike(node) ? node.text
+    : ts.isComputedPropertyName(node) ? staticString(node.expression) : undefined;
   const memberName = node => ts.isPropertyAccessExpression(node) ? node.name.text
-    : ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression) ? node.argumentExpression.text : undefined;
+    : ts.isElementAccessExpression(node) ? staticString(node.argumentExpression) : undefined;
   const member = node => ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node);
-  const localDeclaration = node => member(node)
-    ? checker.getTypeAtLocation(node.expression).getProperty(memberName(node))?.valueDeclaration
-    : checker.getSymbolAtLocation(node)?.valueDeclaration;
+  const localDeclaration = node => {
+    if (!member(node)) return checker.getSymbolAtLocation(node)?.valueDeclaration;
+    const name = memberName(node);
+    return name === undefined ? undefined : checker.getTypeAtLocation(node.expression).getProperty(name)?.valueDeclaration;
+  };
+  const isElectronNamespaceImport = decl => {
+    if (!decl || !ts.isNamespaceImport(decl)) return false;
+    const symbol = checker.getSymbolAtLocation(decl.name);
+    return Boolean(symbol && symbol.flags & ts.SymbolFlags.Alias && checker.getAliasedSymbol(symbol).declarations
+      ?.some(target => target.getSourceFile() === electronFile));
+  };
+  const namespaceAlias = decl => decl && ts.isVariableDeclaration(decl) && ts.isIdentifier(decl.name)
+    && !decl.type && decl.initializer && ts.isIdentifier(decl.initializer)
+    && (decl.parent.flags & ts.NodeFlags.Const) && ts.isVariableStatement(decl.parent.parent)
+    && !decl.parent.parent.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.ExportKeyword);
+  const namespaceDeclaration = node => {
+    const parent = node.parent;
+    const symbol = ts.isShorthandPropertyAssignment(parent) && parent.name === node
+      ? checker.getShorthandAssignmentValueSymbol(parent)
+      : ts.isExportSpecifier(parent) ? checker.getExportSpecifierLocalTargetSymbol(parent) : checker.getSymbolAtLocation(node);
+    return symbol?.valueDeclaration ?? symbol?.declarations?.[0];
+  };
+  const namespaceSource = (decl, seen = new Set()) => {
+    if (!decl || seen.has(decl)) return false;
+    if (isElectronNamespaceImport(decl)) return true;
+    if (!namespaceAlias(decl)) return false;
+    seen.add(decl);
+    return namespaceSource(namespaceDeclaration(decl.initializer), seen);
+  };
+  const namespaceFiles = new Set();
+  function checkNamespaceUse(node) {
+    if (!ts.isIdentifier(node) || !namespaceFiles.has(node.getSourceFile())) return;
+    const decl = namespaceDeclaration(node);
+    if (!namespaceSource(decl) || decl.name === node) return;
+    const parent = node.parent;
+    if (member(parent) && parent.expression === node && memberName(parent) !== undefined) return;
+    if (ts.isVariableDeclaration(parent) && parent.initializer === node) {
+      if (namespaceAlias(parent)) return;
+      if (ts.isObjectBindingPattern(parent.name) && parent.name.elements.every(element =>
+        !element.dotDotDotToken && ts.isIdentifier(element.name) && propertyName(element.propertyName ?? element.name) !== undefined)) return;
+    }
+    unsupported(node);
+  }
   const windowReceiver = (node, seen = new Set()) => {
     const decl = localDeclaration(node);
     if (!decl || seen.has(decl)) return false;
@@ -489,6 +536,7 @@ export function scanIpcRegistrations(program, service, sources) {
     const potentialReceivers = new Set(['ipc', 'ipcMain']);
     const receiverAliases = [];
     const collect = node => {
+      if (isElectronNamespaceImport(node)) namespaceFiles.add(sf);
       if (ts.isFunctionDeclaration(node) && node.name) {
         const id = `${rel(sf.fileName).slice(MAIN_PREFIX.length)}:${node.name.text}`;
         if (IPC_PROXY_INPUTS.has(id)) proxyInputs.set(node, IPC_PROXY_INPUTS.get(id));
@@ -499,7 +547,7 @@ export function scanIpcRegistrations(program, service, sources) {
       }
       if (ts.isImportSpecifier(node) && (node.propertyName ?? node.name).text === 'ipcMain') potentialReceivers.add(node.name.text);
       if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent) && ts.isIdentifier(node.name)
-        && (node.propertyName ?? node.name).text === 'ipcMain') potentialReceivers.add(node.name.text);
+        && propertyName(node.propertyName ?? node.name) === 'ipcMain') potentialReceivers.add(node.name.text);
       if ((ts.isParameter(node) || ts.isVariableDeclaration(node) || ts.isPropertySignature(node)) && node.type
         && ts.isIdentifier(node.name) && /IpcMain|IpcHandlerRegistry/.test(node.type.getText())) potentialReceivers.add(node.name.text);
       if (member(node) && REGISTER_METHODS.has(memberName(node))) {
@@ -951,6 +999,7 @@ export function scanIpcRegistrations(program, service, sources) {
     for (const file of sources) {
       const collect = node => {
         if (ts.isTypeNode(node)) return;
+        checkNamespaceUse(node);
         checkReceiverFlow(node);
         ts.forEachChild(node, collect);
       };

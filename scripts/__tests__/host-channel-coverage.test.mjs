@@ -884,6 +884,35 @@ test('Electron namespace imports support direct, aliased and destructured IPC re
   ]);
 });
 
+test('Electron namespace values with untracked uses produce located unresolved entries', () => {
+  for (const statement of [
+    'consume(electron);',
+    'const snapshot = { ...electron };',
+    'const { ...snapshot } = electron;',
+    'const alias = electron; consume(alias);',
+    'const snapshot = { electron };',
+    'declare const key: string; const value = electron[key];',
+  ]) {
+    const result = scanDesktopFixture(`import * as electron from 'electron';
+declare function consume(value: unknown): void;
+${statement}`);
+    assert.ok(result.unresolved.some(entry => entry.file === main('review.ts') && entry.line === 3), statement);
+  }
+});
+
+test('Electron namespace aliases and literal computed properties preserve registration provenance', () => {
+  const result = scanDesktopFixture(`
+    import * as electron from 'electron';
+    const namespace = electron;
+    const key = 'ipcMain' as const;
+    namespace[key].handle('review:computed', () => {});
+    const { [key]: port } = namespace;
+    port.on('review:computed-binding', () => {});
+  `);
+  assert.deepEqual(result.unresolved, []);
+  assert.deepEqual(result.rows.filter(isDebt).map(debtKey).sort(), ['event:review:computed-binding', 'invoke:review:computed']);
+});
+
 test('inherited Electron prepend methods register IPC while ordinary event emitters do not', () => {
   const result = scanDesktopFixture(`
     import { ipcMain } from 'electron';
