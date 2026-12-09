@@ -453,7 +453,6 @@
     "invoke:maker:input:cancel-usage-limit-wait",
     "invoke:maker:input:clear-session",
     "invoke:maker:input:compact",
-    "invoke:maker:input:move",
     "invoke:maker:input:session-reference-capability",
     "invoke:maker:input:set-edit-lock",
     "invoke:maker:input:set-expanded",

@@ -21,6 +21,7 @@ import { makerBackgroundTaskControlAssembly } from './maker-background-task-cont
 import { makerChatEmbeddingAssembly } from './maker-chat-embedding.js';
 import { makerCollaborationSettingsFamily } from './maker-collaboration-settings.js';
 import { makerGoalAssembly } from './maker-goal.js';
+import { makerInputEditAssembly } from './maker-input-edit.js';
 import { makerProjectAutomationAssembly } from './maker-project-automation.js';
 import { makerProviderAuthFamily } from './maker-provider-auth.js';
 import { makerSubscriptionPoolFamily } from './maker-subscription-pool.js';
@@ -52,6 +53,7 @@ const families = [
   makerChatEmbeddingAssembly,
   makerCollaborationSettingsFamily,
   makerGoalAssembly,
+  makerInputEditAssembly,
   makerProjectAutomationAssembly,
   makerProviderAuthFamily,
   makerSubscriptionPoolFamily,
