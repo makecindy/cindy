@@ -1,3 +1,4 @@
+import Database from 'better-sqlite3';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 
 import { createLogger } from '../../logger.js';
@@ -15,6 +16,7 @@ import { invalidateAgentSwitchAttributionCache } from '../agentSwitchRows.js';
 import { invalidateSessionGetFlight, sqlMayAffectSessionGet } from '../ipc/sessionGetSingleFlight.js';
 
 export interface DbClient {
+  withMemberDatabase?<T>(operation: (db: Database.Database) => T): T;
   readLocalWorktreeReferences?(): Promise<LocalWorktreeReference[]>;
   query<T = unknown>(sql: string, params?: unknown[]): Promise<T[]>;
   queryOne<T = unknown>(sql: string, params?: unknown[]): Promise<T | undefined>;
@@ -93,6 +95,12 @@ export async function createDbClient(opts: CreateDbClientOptions = {}): Promise<
   rebindTerminationHandler();
 
   const client: DbClient = {
+    withMemberDatabase: operation => {
+      if (disposed || unavailableError || !opts.dbPath) throw new Error('Member database unavailable');
+      boundary.assertAvailable();
+      const db = new Database(opts.dbPath, { fileMustExist: true, timeout: 0, nativeBinding: opts.nativeBinding });
+      try { return operation(db); } finally { db.close(); }
+    },
     readLocalWorktreeReferences: () =>
       withTransport('worktreeReferences', () => transport.send('worktreeReferences')),
     query: (sql, params) =>

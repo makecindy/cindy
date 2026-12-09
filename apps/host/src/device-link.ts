@@ -52,6 +52,7 @@ import type { createScheduleOperations } from '../../desktop/src/main/maker-ipc/
 import { createInvokeRegistry } from '../../desktop/src/main/device-link/invokeRegistryCore.js';
 import { RemoteResourceRegistry, RemoteResourceRegistryError, type RemoteResourceProvider } from '../../desktop/src/main/device-link/remoteResourceRegistry.js';
 import { toLegacyUsdModelPricing } from '../../desktop/src/main/maker-ipc/usageHandlers.js';
+import { captureMemberWrite } from '../../desktop/src/main/device-link/memberWriteFence.js';
 import { createDeviceLinkSettingsStore } from '../../desktop/src/main/device-link/settings-store.js';
 import { createDesktopOwnedSettings, refuseDesktopOwnedSetting, type HostDeviceLinkSettingsAuthority } from './device-link/desktop-owned-settings.ts';
 import {
@@ -1512,11 +1513,12 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       const generation = deps.getOrca?.();
       const check = captureControllerAccess(peer, write);
       const hold = write ? deps.profileHoldGeneration?.() : undefined;
-      return () => {
+      const assertAccess = () => {
         check();
         if (!generation || deps.getOrca?.() !== generation || (write && deps.profileHoldGeneration?.() !== hold))
           throwIpcError('PRECONDITION_FAILED', 'Member operation ownership changed');
       };
+      return write ? captureMemberWrite(peer, assertAccess) : assertAccess;
     },
     sameAccountCapabilities: () => [
       ...(deps.getOrca?.() ? [ORCA_MEMBER_WRITE_V1] : []),
@@ -2326,7 +2328,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     assertCurrent();
     refuseHostSettingWrite();
     if (!deviceId || deviceId.length > 256) throw new Error('Invalid controller device ID');
-    await settings.updateDeviceLinkSetting('revokedControllers', ids => [...new Set([...ids, deviceId])]);
+    await settings.updateDeviceLinkSetting('revokedControllers', ids => [...new Set([...ids, deviceId])], deviceId);
     access.noteControllerAccessDenied(deviceId); dispatch.purgeRevokedController(deviceId);
   }
   let delegatedToDaemon = false;

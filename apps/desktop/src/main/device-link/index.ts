@@ -251,7 +251,6 @@ export { broadcast };
 import { isLiveShareCatalogRead, parseModelCatalogKey } from '../../shared/controlledModelCatalog.js';
 import { handleProviderMetadataSourcePush, invokeProviderMetadataContinuity, invalidateProviderMetadataContinuity, onProviderDirectoryDenied, onProviderMetadataDenied, isTemporaryProviderMetadataFailure } from './providerMetadataContinuity.js';
 import { retireControlOffRetention } from './controlOffRetention.js';
-import { changeMemberAuthority } from './memberWriteFence.js';
 import { bumpDeviceAccessGeneration, noteControllerAccessAllowed, syncRemoteControlAccessGeneration } from './remoteControlAccess.js';
 import { createOrcaCatalogAuthority } from './orcaCatalogAuthority.js';
 import {
@@ -2807,12 +2806,10 @@ export function replaceDeviceIdentityAndRestart(): { restarting: true } {
 
 export async function setRemoteControlEnabled(enabled: boolean, assertCurrent?: () => void): Promise<void> {
   pollExternalSettingsChange();
-  const update = () => updateDeviceLinkSetting('remoteControlEnabled', () => {
+  await updateDeviceLinkSetting('remoteControlEnabled', () => {
     assertCurrent?.();
     return enabled;
   });
-  if (enabled) await update();
-  else await changeMemberAuthority(null, update);
   syncRemoteControlAccessGeneration();
   if (!enabled) {
     desktopWolService.cancelPendingPowerActions();
@@ -2902,12 +2899,12 @@ export async function revokeController(deviceId: string): Promise<void> {
   const releaseRevocation = pluginSyncAccess.beginRevocation(deviceId);
   try {
     pollExternalSettingsChange();
-    await changeMemberAuthority(deviceId, () => updateDeviceLinkSetting('revokedControllers', latest =>
-      latest.includes(deviceId) ? latest : [...latest, deviceId],
-    ));
+    await updateDeviceLinkSetting('revokedControllers', latest =>
+      latest.includes(deviceId) ? latest : [...latest, deviceId], deviceId,
+    );
     syncSettingsToRemoteDaemon();
     pluginSyncAccess.invalidate(deviceId);
-    await bumpDeviceAccessGeneration(deviceId);
+    bumpDeviceAccessGeneration(deviceId);
     try {
       client?.closeLink(deviceId, 'revoked', 'inbound');
     } catch (err) {
@@ -2927,7 +2924,7 @@ export async function revokeController(deviceId: string): Promise<void> {
 export async function restoreController(deviceId: string): Promise<void> {
   pollExternalSettingsChange();
   await updateDeviceLinkSetting('revokedControllers', (latest) =>
-    latest.includes(deviceId) ? latest.filter((id) => id !== deviceId) : latest,
+    latest.includes(deviceId) ? latest.filter((id) => id !== deviceId) : latest, deviceId,
   );
   syncSettingsToRemoteDaemon();
   const { remoteControlEnabled } = readDeviceLinkSettings();

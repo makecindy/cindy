@@ -5,7 +5,6 @@ export type RemoteControlAccessScope = 'all' | { deviceId: string };
 type Listener = (scope: RemoteControlAccessScope) => void;
 export interface RemoteControlAccessPorts {
 readDeviceLinkSettings: typeof readDeviceLinkSettings;
-orderDeviceChange?: (peer: string, change: () => number) => Promise<number>;
 }
 export function createRemoteControlAccess(ports: RemoteControlAccessPorts) {
 const { readDeviceLinkSettings } = ports;
@@ -61,12 +60,7 @@ function isControllerAccessAllowed(deviceId: string): boolean {
   return allowed;
 }
 
-function bumpDeviceAccessGeneration(deviceId: string) {
-  const advance = () => advanceDeviceGeneration(deviceId);
-  return ports.orderDeviceChange ? ports.orderDeviceChange(deviceId, advance) : advance();
-}
-
-function advanceDeviceGeneration(deviceId: string): number {
+function bumpDeviceAccessGeneration(deviceId: string): number {
   if (!deviceId) return 0;
   if (deviceGenerations.size >= DEVICE_GENERATION_LIMIT && !deviceGenerations.has(deviceId)) {
     deviceGenerations.delete(deviceGenerations.keys().next().value!);

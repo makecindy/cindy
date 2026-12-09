@@ -170,6 +170,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   configureAppDataDir(profile);
   configureHostOwner({ userDataDir: profile, ownerId: 'test-headless-owner' });
   const sqlite = new Database(':memory:');
+  sqlite.exec('CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
   for (const table of [sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, botProfileVersions, botDelegations, recentWorkdirs, projectAliases, schedules, scheduleRuns, scheduleSessionLatestRuns, agentInputQueueSnapshots, pluginTaskRequests]) {
     const columns = Object.values(getTableColumns(table)).map(column => {
       const required = table === schedules && column.name === 'prompt' && column.notNull;
@@ -3406,6 +3407,7 @@ test('keeps compatibility app callers alive when only the Agent-Net connection d
   configureAppDataDir(profile);
   configureHostOwner({ userDataDir: profile, ownerId: 'test-app-routes' });
   const sqlite = new Database(':memory:');
+  sqlite.exec('CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
   for (const table of [sessions, botSessionLinks, botProfiles]) {
     sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table)).map(column => `"${column.name}" ${column.getSQLType()}`).join(',')})`);
   }
@@ -3817,6 +3819,7 @@ test('Host device-link pushes session activity, turn-ended patches, and serves h
   configureHostOwner({ userDataDir: profile, ownerId: 'test-status-history-owner' });
   commitVolatileAppSession('cloud', 'test-status-history-owner', true);
   const sqlite = new Database(':memory:');
+  sqlite.exec('CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
   for (const table of [sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, recentWorkdirs, projectAliases]) {
     sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table)).map(column => `"${column.name}" ${column.getSQLType()}`).join(',')})`);
   }

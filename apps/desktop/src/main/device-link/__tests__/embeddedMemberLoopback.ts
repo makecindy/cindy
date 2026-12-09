@@ -22,7 +22,13 @@ import { bumpDeviceAccessGeneration } from '../remoteControlAccess.js';
 import { getTableColumns, getTableName } from 'drizzle-orm';
 import { sessions, orcaWorkers, orcaTeams, botProfiles, botSessionLinks } from '../../localDb/schema.js';
 
-export async function runEmbeddedMemberLoopback(scenario?: 'owner' | 'admission' | 'commit') {
+export async function runEmbeddedMemberLoopback(scenario?: 'owner' | 'admission' | 'commit' | 'external' | 'clicks', settings?: {
+  toggle(value: boolean): Promise<void>;
+  revoke(): Promise<void>;
+  settingsPath: string;
+  read(): boolean;
+  observe(fn: () => void): () => void;
+}) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'embedded-orca-'));
   const dbPath = path.join(dir, 'members.db');
   const drizzleDir = path.join(dir, 'migrations');
@@ -64,7 +70,8 @@ export async function runEmbeddedMemberLoopback(scenario?: 'owner' | 'admission'
       const columns = Object.values(getTableColumns(table)).map(col => col.name + ' ' + col.getSQLType());
       locker.exec('CREATE TABLE ' + getTableName(table) + '(' + columns.join(',') + ')');
     }
-    locker.exec(`INSERT INTO sessions(id,status,source,title) VALUES ('lead','active','desktop','lead'),('member','active','desktop','member');
+    locker.exec(`CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      INSERT INTO sessions(id,status,source,title) VALUES ('lead','active','desktop','lead'),('member','active','desktop','member');
       INSERT INTO orca_teams(id,lead_session_id,status) VALUES ('team','lead','active');
       INSERT INTO orca_workers(id,team_id,session_id,role,status) VALUES ('w','team','member','developer','running')`);
     setCurrentDbClient(client, 'test-user');
@@ -103,12 +110,32 @@ export async function runEmbeddedMemberLoopback(scenario?: 'owner' | 'admission'
       expect(broadcasts).toEqual([]);
       return;
     }
-    if (scenario === 'commit') {
+    if (scenario === 'external' && settings) {
+      const { createDeviceLinkSettingsStore } = await import('../settings-store.js');
+      const other = createDeviceLinkSettingsStore({ getUserDataDir: () => settings.settingsPath,
+        preserveUnreadable: true, withAvailabilityPolicyMutation: (_, work) => work() });
+      const held = Promise.withResolvers<() => void>();
+      const post = Worker.prototype.postMessage;
+      const spy = vi.spyOn(Worker.prototype, 'postMessage').mockImplementation(function (this: Worker, ...args) {
+        if (args[0]?.args?.name === 'orca.markMemberRole') held.resolve(() => post.apply(this, args));
+        else post.apply(this, args);
+      });
+      const request = invoke('maker:mark-orca-role', 'member', 'worker').catch(() => ({ ok: false }));
+      try {
+        const send = await Promise.race([held.promise, request.then(res => { throw new Error(JSON.stringify(res)); })]);
+        try {
+          await other.writeDeviceLinkSetting('remoteControlEnabled', false);
+          await other.writeDeviceLinkSetting('remoteControlEnabled', true);
+        } finally { send(); }
+        await request;
+        expect(locker.prepare("SELECT orca_role FROM sessions WHERE id='member'").pluck().get()).toBeNull();
+      } finally { spy.mockRestore(); }
+      return;
+    }
+    if (scenario === 'commit' || scenario === 'clicks') {
       const emit = Worker.prototype.emit;
       let id: number | undefined;
-      let revoked = false;
       const received = Promise.withResolvers<() => void>();
-      let completed: Promise<unknown> | undefined;
       const spy = vi.spyOn(Worker.prototype, 'emit').mockImplementation(function (this: Worker, event, ...args) {
         const msg = args[0];
         if (event === 'message' && id !== undefined && msg?.id === id) {
@@ -116,21 +143,33 @@ export async function runEmbeddedMemberLoopback(scenario?: 'owner' | 'admission'
           return true;
         }
         const handled = emit.call(this, event, ...args);
-        if (event === 'message' && msg?.committing) {
-          id = msg.memberAdmission;
-          completed = Promise.resolve(bumpDeviceAccessGeneration('controller')).then(() => { revoked = true; });
-        }
+        if (event === 'message' && msg?.committing) id = msg.memberAdmission;
         return handled;
       });
       const request = invoke('maker:mark-orca-role', 'member', 'worker').catch(() => {});
       try {
         const deliver = await Promise.race([received.promise, request.then(() => { throw new Error('Missing commit receipt'); })]);
         try {
-          expect(revoked).toBe(false);
-          expect(locker.prepare("SELECT orca_role FROM sessions WHERE id='member'").get()).toEqual({ orca_role: 'worker' });
-        } finally { deliver(); }
-        await completed;
-        expect(revoked).toBe(true);
+          expect(locker.prepare("SELECT orca_role FROM sessions WHERE id='member'").pluck().get()).toBe('worker');
+          if (!settings) throw new Error('Missing fixture settings');
+          if (scenario === 'clicks') {
+            const writes: boolean[] = [];
+            const stop = settings.observe(() => writes.push(settings.read()));
+            const clicks = Promise.all([settings.toggle(false), settings.toggle(true)]);
+            try {
+              deliver();
+              await clicks;
+              expect(writes).toEqual([false, true]);
+              expect(settings.read()).toBe(true);
+            } finally { stop(); }
+          } else {
+            await Promise.race([settings.revoke(), new Promise((_, reject) =>
+              setTimeout(() => reject(new Error('revocation blocked by worker receipt')), 1500).unref())]);
+            locker.prepare("UPDATE sessions SET orca_role=NULL WHERE id='member'").run();
+            await invoke('maker:mark-orca-role', 'member', 'worker').catch(() => {});
+            expect(locker.prepare("SELECT orca_role FROM sessions WHERE id='member'").pluck().get()).toBeNull();
+          }
+        } finally { if (scenario !== 'clicks') deliver(); }
       } finally { spy.mockRestore(); await request; }
       return;
     }

@@ -189,7 +189,7 @@ import type {
 } from './remoteBotSessionBoundary.js';
 import { getControllerPlatform, isMobilePlatform, supportsRemoteGhostGrantPlatform } from './controllerPlatform';
 import { getDeviceLinkInvokeContext, runDeviceLinkInvokeContext } from './invoke-context';
-import { memberWriter } from './memberWriteFence.js';
+import { memberWriter, type MemberAccess } from './memberWriteFence.js';
 import { ORCA_WORKER_PERMISSION_PREFERENCE, ORCA_MEMBER_DAEMON_ROUTE, ORCA_MEMBER_WRITE_V1, isOrcaMemberWrite } from '@cindy/device-link';
 import {
   redactInputProjectionForSharedGuest,
@@ -421,7 +421,7 @@ export interface DaemonInboundBridge {
 
 export interface InboundDispatchPorts {
   captureMemberNotification?: () => NonNullable<ReturnType<typeof getDeviceLinkInvokeContext>>['memberNotification'];
-  captureMemberAccess?: (peer: string, write: boolean) => () => void;
+  captureMemberAccess?: (peer: string, write: boolean) => MemberAccess;
   sameAccountCapabilities?: () => string[];
   allowBotGroupViewTopics?: boolean;
   readUsageWidgetSnapshot?: typeof readUsageWidgetSnapshot;
@@ -3967,7 +3967,8 @@ async function handleInvoke(
     }, async () => {
       assertMemberAccess();
       const execute = () => executeInvoke(src, payload, timing);
-      const result = await (assertMemberWrite ? memberWriter.run(src, execute) : execute());
+      if (assertMemberWrite) assertMemberWrite();
+      const result = await (assertMemberWrite && assertMemberWrite.fence ? memberWriter.run(assertMemberWrite.fence, execute) : execute());
       if (result.ok && assertMemberWrite) { assertMemberWrite(); successfulWrite = true; }
       if (result.ok && prepareMemberReply) {
         checkProject = await prepareMemberReply();

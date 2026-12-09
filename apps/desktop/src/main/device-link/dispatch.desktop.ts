@@ -1,3 +1,4 @@
+import { captureMemberWrite } from './memberWriteFence.js';
 import type { readUsageWidgetSnapshot } from '../quota-overview/service.js';
 import { configureStandbyGuestCleanup } from './providerShareAvailabilityGuests.js';
 import { prepareShareAvailability } from './providerShareAvailability.js';
@@ -128,15 +129,16 @@ export const {
     const scope = broadcastTap.captureDataOwnerBroadcastScope();
     return { scope, current: () => !!db && db === getCurrentDbClientSnapshot() && broadcastTap.isDataOwnerBroadcastScopeCurrent(scope) };
   },
-  captureMemberAccess(peer) {
+  captureMemberAccess(peer, write) {
     const owner = getCurrentDbClientSnapshot();
     const globalGeneration = remoteControlAccessGeneration();
     const deviceGeneration = deviceAccessGeneration(peer);
-    return () => {
+    const check = () => {
       if (!owner || owner !== getCurrentDbClientSnapshot() || isAppSessionBoundaryPending() ||
         globalGeneration !== remoteControlAccessGeneration() || deviceGeneration !== deviceAccessGeneration(peer) ||
         !isControllerAccessAllowed(peer)) throw new Error('[PERMISSION_DENIED] Member authority changed');
     };
+    return write ? captureMemberWrite(peer, check) : check;
   },
   readUsageWidgetSnapshot: () => {
     if (!usageWidgetReader) throw new Error('Usage overview is not initialized');

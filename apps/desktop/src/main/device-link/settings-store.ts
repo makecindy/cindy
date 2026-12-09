@@ -1,3 +1,4 @@
+import { captureMemberPolicy } from './memberWriteFence.js';
 import type { withAvailabilityPolicyMutation } from './providerShareAvailabilityPolicy.js';
 
 import type { app } from 'electron';
@@ -293,28 +294,33 @@ function onDeviceLinkSettingChanged(listener: (key: keyof DeviceLinkSettings) =>
   return () => { settingsChangeListeners.delete(listener); };
 }
 
-function writeMergedOnce<K extends keyof DeviceLinkSettings>(
+function prepareSettingsWrite<K extends keyof DeviceLinkSettings>(
   file: string,
   key: K,
   updater: (current: DeviceLinkSettings[K]) => DeviceLinkSettings[K],
-  tag: string,
-): DeviceLinkSettings[K] {
+  record?: (current: unknown, next: unknown) => void,
+): () => DeviceLinkSettings[K] {
   const current = readDeviceLinkSettings(true);
   if (cachedUnreadable) throw new Error('device-link settings file is unreadable; refusing to overwrite it');
   const nextValue = updater(current[key]);
+  record?.(current[key], nextValue);
   const next = { ...current, [key]: nextValue };
-  const tmp = `${file}.${process.pid}.${tag}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(next, null, 2), 'utf-8');
-  fs.renameSync(tmp, file);
-  cached = null;
-  cachedIdentity = null;
-  return nextValue;
+  return () => {
+    const tmp = `${file}.${process.pid}.locked.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(next, null, 2), 'utf-8');
+    fs.renameSync(tmp, file);
+    cached = null;
+    cachedIdentity = null;
+    return nextValue;
+  };
 }
 
 function updateDeviceLinkSetting<K extends keyof DeviceLinkSettings>(
   key: K,
   updater: (current: DeviceLinkSettings[K]) => DeviceLinkSettings[K],
+  peer?: string,
 ): Promise<DeviceLinkSettings[K]> {
+  const policy = captureMemberPolicy(key, peer);
   const write = async () => {
     const file = settingsFilePath();
     const unlock = await acquireWriteLock(file);
@@ -324,7 +330,8 @@ function updateDeviceLinkSetting<K extends keyof DeviceLinkSettings>(
     }
     let written: DeviceLinkSettings[K];
     try {
-      written = writeMergedOnce(file, key, updater, 'locked');
+      written = policy ? await policy(record => prepareSettingsWrite(file, key, updater, record))
+        : prepareSettingsWrite(file, key, updater)();
     } finally {
       unlock();
     }

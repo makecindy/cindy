@@ -56,6 +56,7 @@ export function admitWorkerTransaction(state: Int32Array, requestAdmission: () =
 }
 
 export interface RpcRequest {
+  memberFence?: import('../../device-link/memberWriteFence.js').MemberFence;
   memberAdmission?: Int32Array;
   startState?: Int32Array;
   id: number;

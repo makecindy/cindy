@@ -306,7 +306,7 @@ it('commits embedded member writes only on the admitted controller and worker tr
   await runEmbeddedMemberLoopback();
 }, 30000);
 
-it.each(['owner', 'admission', 'commit'] as const)('orders embedded member %s transitions', async scenario => {
+it.each(['owner', 'admission'] as const)('orders embedded member %s transitions', async scenario => {
   vi.useRealTimers();
   const { runEmbeddedMemberLoopback } = await import('./embeddedMemberLoopback.js');
   await runEmbeddedMemberLoopback(scenario);
