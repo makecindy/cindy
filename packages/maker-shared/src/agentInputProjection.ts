@@ -543,10 +543,19 @@ function readBotHostSnapshot(value: unknown): AgentInputBotHostSnapshot | null {
     || (activeDelegations as number) < 0
     || (activeDelegations as number) > 10_000
   ) return null;
-  const mainSessionId = typeof candidate.mainSessionId === 'string'
-    && /^[A-Za-z0-9_-]{1,128}$/.test(candidate.mainSessionId)
-    ? candidate.mainSessionId
-    : '';
+  const contactRoute = candidate.contactRoute === 'main-session'
+    || candidate.contactRoute === 'bot-direct-message'
+    ? candidate.contactRoute
+    : undefined;
+  // A Bot caller must keep the private DM route and must not be handed its
+  // canonical session as a fallback. Legacy snapshots without a route retain
+  // mainSessionId compatibility; fresh host snapshots always carry a route.
+  const mainSessionId = contactRoute === 'bot-direct-message'
+    ? ''
+    : typeof candidate.mainSessionId === 'string'
+      && /^[A-Za-z0-9_-]{1,128}$/.test(candidate.mainSessionId)
+      ? candidate.mainSessionId
+      : '';
   const reason = typeof candidate.reason === 'string'
     ? oneLine(candidate.reason).slice(0, 240)
     : '';
@@ -555,6 +564,7 @@ function readBotHostSnapshot(value: unknown): AgentInputBotHostSnapshot | null {
     activity: activity as AgentInputBotHostSnapshot['activity'],
     activeDelegations: activeDelegations as number,
     ...(mainSessionId ? { mainSessionId } : {}),
+    ...(contactRoute ? { contactRoute } : {}),
     ...(reason ? { reason } : {}),
   };
 }
