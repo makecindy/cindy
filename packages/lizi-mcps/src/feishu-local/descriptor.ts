@@ -411,24 +411,28 @@ const CELL_FORMAT_KEYS = ['style', 'format', 'textStyle', 'cellStyle', 'data_val
 
 const FINGERPRINT_METADATA_KEYS = new Set<string>([...CELL_FORMAT_KEYS, 'comment', 'formula']);
 
-export function isCellContentEmpty(cell: unknown): boolean {
-  const record = cellRecord(cell);
-  const pending = record
-    ? Object.entries(record).filter(([key]) => !CELL_FORMAT_KEYS.some(format => format === key)).map(([, value]) => value)
-    : [cell];
-  while (pending.length > 0) {
-    const value = pending.pop();
-    if (value === null || value === undefined || value === '' || (Array.isArray(value) && value.length === 0)) continue;
-    const nested = cellRecord(value);
-    if (!nested) return false;
-    for (const entry of Object.values(nested)) pending.push(entry);
-  }
-  return true;
-}
-
 const CELL_VALUE_WRAPPERS = ['value', 'rich_text'] as const;
 const IMAGE_CELL_WRAPPERS = [...CELL_VALUE_WRAPPERS, 'image', 'embedImage', 'data'] as const;
 const IMAGE_CELL_TOKEN_KEYS = ['image_token', 'file_token', 'token'] as const;
+
+function isCellWrapper(key: string, child: unknown, wrappers: readonly string[]): boolean {
+  return wrappers.includes(key) && (key === 'rich_text' ? Array.isArray(child) : child !== undefined);
+}
+
+export function isCellContentEmpty(cell: unknown): boolean {
+  const pending = [{ value: cell, cellNode: true }];
+  while (pending.length > 0) {
+    const { value, cellNode } = pending.pop()!;
+    if (value === null || value === undefined || value === '' || (Array.isArray(value) && value.length === 0)) continue;
+    const record = cellRecord(value);
+    if (!record) return false;
+    for (const [key, child] of Object.entries(record)) {
+      if (cellNode && CELL_FORMAT_KEYS.some(format => format === key)) continue;
+      pending.push({ value: child, cellNode: cellNode && isCellWrapper(key, child, CELL_VALUE_WRAPPERS) });
+    }
+  }
+  return true;
+}
 
 function someCellRecord(
   cell: unknown,
@@ -449,7 +453,7 @@ function someCellRecord(
     if (depth === maxDepth) continue;
     for (const key of wrappers) {
       const child = record[key];
-      if (key === 'rich_text' ? Array.isArray(child) : child !== undefined) {
+      if (isCellWrapper(key, child, wrappers)) {
         pending.push({ part: child, depth: depth + 1 });
       }
     }

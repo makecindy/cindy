@@ -271,6 +271,18 @@ describe('cindy_feishu_local MCP server', () => {
       { scope, shape: 'an empty value wrapper', cell: { value: [] }, verified: true },
       { scope, shape: 'nested empty wrappers', cell: { value: { rich_text: [] } }, verified: true },
       { scope, shape: 'empty content with residual formats', cell: { value: [], style: { bold: true } }, verified: scope === 'content' },
+      {
+        scope, shape: 'empty wrapped content with retained styles',
+        cell: { value: { rich_text: [], style: { bold: true } } }, verified: scope === 'content',
+      },
+      {
+        scope, shape: 'empty deeper wrappers with retained validation',
+        cell: { value: { value: { value: [], data_validation: { type: 'list' } } } }, verified: scope === 'content',
+      },
+      {
+        scope, shape: 'an unrelated payload with a style field',
+        cell: { value: { data: { style: { bold: true } } } }, verified: false,
+      },
       { scope, shape: 'remaining text runs', cell: [{ type: 'text', text: 'still here' }], verified: false },
       { scope, shape: 'a remaining image in a wrapper', cell: { value: [{ type: 'embed-image', image_token: 'fixture-image-token' }] }, verified: false },
     ]))('verifies a $scope clear with $shape', async ({ scope, cell, verified }) => {
