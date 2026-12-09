@@ -5310,8 +5310,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       unresponsiveDeviceIds: string[];
       untrustedTransportDeviceIds?: string[];
     }> => ipcRenderer.invoke('device-link:get-state'),
-    confirmMemberSettings: (): Promise<{ pending: boolean }> => ipcRenderer.invoke('device-link:set-enabled', 'confirm-published'),
-    setEnabled: (enabled: boolean): Promise<{ remoteControlEnabled: boolean; pending?: true }> =>
+    confirmMemberSettings: (id: string): Promise<{ pending: boolean }> => ipcRenderer.invoke('device-link:set-enabled', 'confirm-published', id),
+    setEnabled: (enabled: boolean): Promise<{ remoteControlEnabled: boolean; pending?: true; confirmationId?: string }> =>
       ipcRenderer.invoke('device-link:set-enabled', enabled),
     setRemoteTerminalEnabled: (enabled: boolean): Promise<{ remoteTerminalEnabled: boolean }> =>
       ipcRenderer.invoke('device-link:set-remote-terminal-enabled', enabled),
@@ -5394,9 +5394,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     unsubscribe: (deviceId: string, topics: string[]): Promise<{ ok: true }> =>
       ipcRenderer.invoke('device-link:topic-unsubscribe', { deviceId, topics }),
     disconnectAll: (): Promise<{ ok: true }> => ipcRenderer.invoke('device-link:disconnect-all'),
-    revoke: (deviceId: string): Promise<{ ok: true } | { ok: false; pending: true }> =>
+    revoke: (deviceId: string): Promise<{ ok: true } | { ok: false; pending: true; confirmationId: string }> =>
       ipcRenderer.invoke('device-link:revoke', { deviceId }),
-    restore: (deviceId: string): Promise<{ ok: true } | { ok: false; pending: true }> =>
+    restore: (deviceId: string): Promise<{ ok: true } | { ok: false; pending: true; confirmationId: string }> =>
       ipcRenderer.invoke('device-link:restore', { deviceId }),
     onPresenceChanged: fanOutDeviceLinkPresenceChanged,
     onStatusChanged: fanOutDeviceLinkStatusChanged,

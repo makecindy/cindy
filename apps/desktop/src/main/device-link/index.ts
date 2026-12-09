@@ -122,7 +122,7 @@ import { createLogger } from '../logger';
 import { markStartupMilestone } from '../startupTimeline';
 import { onQuit } from '../lifecycle';
 import { captureMemberPolicy, pendingMemberConfirmation } from './memberWriteFence.js';
-import { getCurrentDbClientSnapshot, getCurrentDbClientUserId } from '../localDb/client/current';
+import { getCurrentDbClientUserId } from '../localDb/client/current';
 import { isSessionNotificationsMutedSync } from '../localDb/sessionFlagRegistry';
 import { currentLinkTraffic, flushLinkTraffic } from './linkTraffic.desktop';
 import { openLinkWebSocket } from './linkWebSocket.desktop';
@@ -2813,26 +2813,17 @@ export async function revokeFromRemoteDesktop(peer: string) {
   await presentMemberConfirmation(revokeController(peer));
 }
 
-async function presentMemberConfirmation(operation: Promise<void | 'pending'>) {
-  const owner = getCurrentDbClientSnapshot();
-  const status = await operation;
-  if (status !== 'pending') return;
-  const current = () => !!owner && owner === getCurrentDbClientSnapshot() && !isAppSessionBoundaryPending();
-  const prompt = async () => {
-    while (current()) {
-      const { response } = await dialog.showMessageBox({
-        type: 'info', message: t('settings.remoteControl.toast.databasePending'),
-        buttons: [t('commonUi.retry'), t('commonUi.cancel')], cancelId: 1,
-      });
-      if (response !== 0 || !current() || await confirmMemberSettings() !== 'pending') return;
-    }
-  };
-  void prompt().catch(error => log.warn('Member confirmation prompt failed', error));
-  return status;
+async function presentMemberConfirmation(operation: Promise<void | string>) {
+  if (await operation) {
+    const message = t('settings.remoteControl.toast.databasePending');
+    dialog.showErrorBox('Cindy', message);
+    throw new Error(message);
+  }
 }
 
-export function confirmMemberSettings() {
-  return captureMemberPolicy('remoteControlEnabled', readDeviceLinkSettings)!()?.catch(pendingMemberConfirmation);
+export async function confirmMemberSettings(id: unknown) {
+  if (typeof id !== 'string' || !id) throw new Error('[MEMBER_CONFIRMATION_EXPIRED] Missing confirmation');
+  return captureMemberPolicy('remoteControlEnabled', readDeviceLinkSettings)!(id)?.catch(pendingMemberConfirmation);
 }
 
 export async function setRemoteControlEnabled(enabled: boolean, assertCurrent?: () => void) {
@@ -2925,7 +2916,7 @@ export function disconnectAllControllers(): void {
   if (client) dropAllControllers(client, 'user');
 }
 
-export async function revokeController(deviceId: string): Promise<void | 'pending'> {
+export async function revokeController(deviceId: string): Promise<void | string> {
   desktopWolService.cancelPendingPowerActions({ controllerDeviceId: deviceId });
   invalidatePluginOauth(deviceId);
   const releaseRevocation = pluginSyncAccess.beginRevocation(deviceId);

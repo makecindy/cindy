@@ -11,7 +11,7 @@ import { runEmbeddedMemberLoopback } from './embeddedMemberLoopback.js';
 const profile = vi.hoisted(() => ({ dir: '', prompt: vi.fn() }));
 vi.mock('electron', () => ({
   app: { getPath: () => profile.dir, getAppPath: () => profile.dir, getVersion: () => 'test' },
-  dialog: { showMessageBox: profile.prompt },
+  dialog: { showErrorBox: profile.prompt },
   BrowserWindow: { getAllWindows: () => [] },
   ipcMain: { handle: vi.fn() }, nativeImage: { createFromPath: () => ({ isEmpty: () => true }) },
   powerSaveBlocker: { start: () => 0, stop: () => {}, isStarted: () => false },
@@ -35,10 +35,10 @@ it.each(['commit', 'external', 'clicks', 'bridge-revoke'] as const)('orders embe
   } finally { rmSync(profile.dir, { recursive: true, force: true }); }
 }, 30000);
 
-it.each(['busy', 'reopen', 'publish', 'account-global', 'account-peer', 'budget', 'read-error', 'remote-desktop', 'remote-consent'])('projects member authority %s', async scenario => {
+it.each(['busy', 'reopen', 'publish', 'account-global', 'account-peer', 'budget', 'read-error', 'clock-back', 'malformed', 'retire', 'retry-switch', 'retry-close', 'retry-newer', 'remote-desktop', 'remote-consent'])('projects member authority %s', async scenario => {
   profile.dir = mkdtempSync(path.join(tmpdir(), 'member-projection-'));
   const settings = await import('../settings-store.desktop.js');
-  const { setRemoteControlEnabled, revokeController, restoreController } = await import('../index.js');
+  const device = await import('../index.js');
   const databases = ['a','b'].map(id => new Database(path.join(profile.dir, id), { timeout: 0 }));
   const clients = databases.map(db => {
     db.pragma('journal_mode=WAL');
@@ -52,53 +52,70 @@ it.each(['busy', 'reopen', 'publish', 'account-global', 'account-peer', 'budget'
     assertMemberFence(a, access.fence!);
     a.prepare('INSERT INTO writes VALUES (1)').run();
   }).immediate();
-  let closing: Promise<void> | undefined, opening: Promise<void | 'pending'> | undefined;
+  let closing: Promise<void> | undefined, opening: Promise<void | string> | undefined;
   try {
     select(0);
-    await setRemoteControlEnabled(true);
+    await device.setRemoteControlEnabled(true);
     const old = capture();
     old();
     const consent = scenario === 'remote-consent', native = consent || scenario === 'remote-desktop';
-    if (native || scenario === 'budget' || scenario === 'read-error') {
-      const device = await import('../index.js');
-      if (consent) await setRemoteControlEnabled(false);
-      let retry!: (choice: { response: number }) => void;
-      profile.prompt.mockImplementation(() => new Promise(resolve => { retry = resolve; }));
-      vi.useFakeTimers({ toFake: ['setTimeout', 'Date'] });
+    if (native || !['busy', 'reopen', 'publish', 'account-global', 'account-peer'].includes(scenario)) {
+      if (consent) await device.setRemoteControlEnabled(false);
+      vi.useFakeTimers({ toFake: ['setTimeout', 'Date', 'performance'] });
       locker.exec('BEGIN IMMEDIATE');
       let receipt: unknown = 'waiting';
       const attempts = vi.spyOn(clients[0] as Required<typeof clients[0]>, 'withMemberDatabase');
       const request = consent ? device.enableFromRemoteConsent(() => {}) : scenario === 'remote-desktop'
-        ? device.revokeFromRemoteDesktop('phone') : revokeController('phone');
-      closing = request.then(value => { receipt = value; });
+        ? device.revokeFromRemoteDesktop('phone') : device.revokeController('phone');
+      closing = request.then(value => { receipt = value; }, error => { receipt = error; });
       await vi.waitFor(() => expect(attempts).toHaveBeenCalled());
       const saved = settings.readDeviceLinkSettings(true);
       if (consent) expect(saved.remoteControlEnabled).toBe(true);
       else expect(saved.revokedControllers).toContain('phone');
+      const file = path.join(profile.dir, 'device-link-settings.json');
+      const original = fs.readFileSync(file);
+      if (scenario === 'clock-back') vi.setSystemTime(Date.now() - 60_000);
+      if (scenario === 'malformed')
+        fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(original.toString()), remoteControlEnabled: 'true' }));
+      if (scenario === 'retire') select(1);
       const stat = fs.statSync;
       if (scenario === 'read-error') {
         vi.spyOn(fs, 'statSync').mockImplementation((...args: Parameters<typeof stat>) => {
           if (String(args[0]).endsWith('device-link-settings.json')) throw Object.assign(new Error('I/O error'), { code: 'EIO' });
           return Reflect.apply(stat, fs, args);
         });
-        locker.exec('COMMIT');
       }
+      if (['malformed', 'retire', 'read-error'].includes(scenario)) locker.exec('COMMIT');
       await vi.advanceTimersByTimeAsync(3200);
       expect(a.prepare("SELECT value FROM migration_meta WHERE key='orca-member:remote-control'").pluck().get()).toBe(consent ? 'deny:2' : 'allow:1');
       expect(a.prepare("SELECT value FROM migration_meta WHERE key='orca-member:controller:phone'").pluck().get()).toBeUndefined();
-      expect(receipt).toBe(scenario === 'remote-desktop' ? undefined : 'pending');
+      if (scenario === 'retire') {
+        expect(receipt).toBeInstanceOf(Error);
+        return;
+      }
+      if (native) {
+        const { t } = await import('../../i18n.desktop.js');
+        const message = t('settings.remoteControl.toast.databasePending');
+        expect(profile.prompt).toHaveBeenCalledWith('Cindy', message);
+        expect(receipt).toEqual(new Error(message));
+        expect(settings.readDeviceLinkSettings(true)).toEqual(saved);
+        return;
+      }
+      expect(receipt).toEqual(expect.any(String));
+      expect(receipt).not.toBe('waiting');
       expect(attempts.mock.calls.length).toBeLessThanOrEqual(16);
       if (scenario === 'read-error') vi.restoreAllMocks();
       if (locker.inTransaction) locker.exec('COMMIT');
-      const file = path.join(profile.dir, 'device-link-settings.json');
-      const original = fs.readFileSync(file);
-      if (native) {
-        const { t } = await import('../../i18n.desktop.js');
-        expect(profile.prompt).toHaveBeenCalledWith(expect.objectContaining({ message: t('settings.remoteControl.toast.databasePending') }));
-        retry({ response: 0 });
-        await vi.waitFor(() => expect(a.prepare("SELECT value FROM migration_meta WHERE key=?").pluck().get(
-          consent ? 'orca-member:remote-control' : 'orca-member:controller:phone')).toBe(consent ? 'allow:3' : 'deny:1'));
-      } else expect(await device.confirmMemberSettings()).toBeUndefined();
+      if (scenario === 'malformed') fs.writeFileSync(file, original);
+      if (scenario.startsWith('retry-')) {
+        if (scenario === 'retry-switch') select(1);
+        else if (scenario === 'retry-close') clearCurrentDbClient();
+        else await device.restoreController('phone');
+        await expect(async () => device.confirmMemberSettings(receipt as string)).rejects.toThrow();
+        expect(databases[1].prepare('SELECT count(*) FROM migration_meta').pluck().get()).toBe(0);
+        return;
+      }
+      expect(await device.confirmMemberSettings(receipt as string)).toBeUndefined();
       expect(fs.readFileSync(file)).toEqual(original);
       if (!consent) expect(a.prepare("SELECT value FROM migration_meta WHERE key='orca-member:controller:phone'").pluck().get()).toBe('deny:1');
       return;
@@ -109,7 +126,7 @@ it.each(['busy', 'reopen', 'publish', 'account-global', 'account-peer', 'budget'
         if (String(to).endsWith('device-link-settings.json')) throw new Error('publish failed');
         original(from, to);
       });
-      await expect(revokeController('phone')).rejects.toThrow('publish failed');
+      await expect(device.revokeController('phone')).rejects.toThrow('publish failed');
       expect(settings.readDeviceLinkSettings(true).revokedControllers).toEqual([]);
       old();
       write(old);
@@ -117,27 +134,27 @@ it.each(['busy', 'reopen', 'publish', 'account-global', 'account-peer', 'budget'
     }
     if (scenario.startsWith('account')) {
       const peer = scenario === 'account-peer';
-      await (peer ? revokeController('phone') : setRemoteControlEnabled(false));
+      await (peer ? device.revokeController('phone') : device.setRemoteControlEnabled(false));
       select(1);
-      await (peer ? restoreController('phone') : setRemoteControlEnabled(true));
+      await (peer ? device.restoreController('phone') : device.setRemoteControlEnabled(true));
       select(0);
     } else {
       locker.exec('BEGIN IMMEDIATE');
       let complete = false;
-      closing = setRemoteControlEnabled(false).then(() => { complete = true; });
+      closing = device.setRemoteControlEnabled(false).then(() => { complete = true; });
       void closing.catch(() => {});
       await vi.waitFor(() => expect(settings.readDeviceLinkSettings(true).remoteControlEnabled).toBe(false));
       expect(() => capture()()).toThrow();
       expect(complete).toBe(false);
       if (scenario === 'reopen') {
-        opening = setRemoteControlEnabled(true);
+        opening = device.setRemoteControlEnabled(true);
         await vi.waitFor(() => expect(settings.readDeviceLinkSettings(true).remoteControlEnabled).toBe(true));
         expect(() => capture()()).toThrow();
       }
       locker.exec('COMMIT');
       await closing;
       if (opening) await opening;
-      else await setRemoteControlEnabled(true);
+      else await device.setRemoteControlEnabled(true);
     }
     const fresh = capture();
     fresh();

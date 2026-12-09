@@ -52,7 +52,7 @@ describe('useDeviceLinkSettings ownership state', () => {
   });
 
   it('keeps the saved switch and retries only database confirmation', async () => {
-    const setEnabled = vi.fn<typeof window.electronAPI.deviceLink.setEnabled>().mockResolvedValue({ remoteControlEnabled: true, pending: true });
+    const setEnabled = vi.fn<typeof window.electronAPI.deviceLink.setEnabled>().mockResolvedValue({ remoteControlEnabled: true, pending: true, confirmationId: 'original' });
     const confirmMemberSettings = vi.fn<typeof window.electronAPI.deviceLink.confirmMemberSettings>().mockResolvedValue({ pending: false });
     Object.assign(window, { electronAPI: { deviceLink: { setEnabled, confirmMemberSettings } } });
     const { result } = renderHook(() => useDeviceLinkSettings(false));
@@ -62,7 +62,7 @@ describe('useDeviceLinkSettings ownership state', () => {
     expect(effects.success).not.toHaveBeenCalled();
     await act(() => effects.info.mock.calls[0][1].action.onClick());
     expect(setEnabled).toHaveBeenCalledTimes(1);
-    expect(confirmMemberSettings).toHaveBeenCalledOnce();
+    expect(confirmMemberSettings.mock.calls).toEqual([['original']]);
     expect(effects.success).toHaveBeenCalledWith('settings.devices.toast.enabled');
   });
 

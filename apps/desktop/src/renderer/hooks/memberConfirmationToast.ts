@@ -1,17 +1,18 @@
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { toast } from '@/lib/toast';
 
-export function showMemberConfirmation(result: { pending?: boolean } | { ok: true } | void,
+export function showMemberConfirmation(result: { pending?: boolean; confirmationId?: string } | { ok: true } | void,
   t: (key: string) => string, success: string, owner = getDataOwnerGeneration()) {
   if (owner !== getDataOwnerGeneration()) return;
   if (!result || !('pending' in result) || !result.pending) { toast.success(success); return; }
   const retry = async () => {
-    if (owner !== getDataOwnerGeneration()) return;
+    if (owner !== getDataOwnerGeneration() || !result.confirmationId) { toast.error(t('groupTools.ownerChanged')); return; }
     try {
-      const next = await window.electronAPI.deviceLink.confirmMemberSettings();
-      showMemberConfirmation(next, t, success, owner);
-    } catch {
-      if (owner === getDataOwnerGeneration()) showMemberConfirmation({ pending: true }, t, success, owner);
+      const next = await window.electronAPI.deviceLink.confirmMemberSettings(result.confirmationId);
+      showMemberConfirmation(next.pending ? result : next, t, success, owner);
+    } catch (error) {
+      if (owner !== getDataOwnerGeneration() || String(error).includes('MEMBER_CONFIRMATION_EXPIRED')) toast.error(t('groupTools.ownerChanged'));
+      else showMemberConfirmation(result, t, success, owner);
     }
   };
   toast.info(t('settings.remoteControl.toast.databasePending'), {

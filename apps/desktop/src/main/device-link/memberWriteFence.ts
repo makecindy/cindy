@@ -1,3 +1,4 @@
+import { createHash, randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { DeviceLinkSettings } from './settings-store.js';
 import type Database from 'better-sqlite3';
@@ -8,8 +9,8 @@ export const memberWriter = new AsyncLocalStorage<MemberFence>();
 export type MemberAccess = (() => void) & { fence?: MemberFence };
 export class MemberPolicyUnavailable extends Error {}
 export class MemberPolicyPending extends Error {}
-export function pendingMemberConfirmation(error: unknown): 'pending' {
-  if (error instanceof MemberPolicyPending) return 'pending';
+export function pendingMemberConfirmation(error: unknown): string {
+  if (error instanceof MemberPolicyPending) return error.message;
   throw error;
 }
 const globalKey = 'orca-member:remote-control';
@@ -79,29 +80,44 @@ function alignMemberPolicy(db: Database.Database, read: (mode?: 'published') => 
   try { update.immediate(); } finally { db.pragma('busy_timeout=' + timeout); }
 }
 
-const aligning = new WeakMap<object, Promise<void>>();
-export function captureMemberPolicy(key: string, read: () => DeviceLinkSettings) {
+const processId = randomUUID();
+const aligning = new WeakMap<object, Promise<boolean>>();
+export function captureMemberPolicy(key: string, read: (mode?: 'published') => DeviceLinkSettings) {
   if (key !== 'remoteControlEnabled' && key !== 'revokedControllers') return;
   const owner = getCurrentDbClientSnapshot();
-  return () => {
-    if (!owner) return;
-    const pending = aligning.get(owner);
-    if (pending) return pending;
+  return (operation: Record<string, number> | string) => {
+    const retry = typeof operation === 'string';
+    const changed = () => new Error('[MEMBER_CONFIRMATION_EXPIRED] Account or saved settings changed');
+    if (!owner) { if (retry) throw changed(); return; }
+    const prefix = processId + ':' + owner.clientEpoch + ':';
+    const idFor = (epochs: Record<string, number>) => prefix + createHash('sha256')
+      .update(JSON.stringify(Object.entries(epochs).sort(([a], [b]) => a.localeCompare(b)))).digest('hex');
+    const id = retry ? operation : idFor(operation);
+    if (!id.startsWith(prefix)) throw changed();
+    const published = () => {
+      const policy = read('published');
+      if (retry && idFor(policy.memberEpochs ?? {}) !== id) throw changed();
+      return policy;
+    };
     const sync = async () => {
-      const deadline = Date.now() + 3000;
-      for (let delay = 10; ; delay = Math.min(500, delay * 2)) {
+      const deadline = performance.now() + 3000;
+      for (let attempt = 1, delay = 10; ; attempt++, delay = Math.min(500, delay * 2)) {
+        if (owner !== getCurrentDbClientSnapshot()) throw changed();
         if (!owner.client.withMemberDatabase) throw new Error('[PRECONDITION_FAILED] Member database unavailable');
-        try { owner.client.withMemberDatabase(db => alignMemberPolicy(db, read)); return; }
+        try { owner.client.withMemberDatabase(db => alignMemberPolicy(db, published)); return true; }
         catch (error) {
           if (!(error instanceof MemberPolicyUnavailable) && (error as NodeJS.ErrnoException).code !== 'SQLITE_BUSY') throw error;
         }
-        const remaining = deadline - Date.now();
-        if (remaining <= 0) throw new MemberPolicyPending('Member policy saved; database confirmation pending');
+        const remaining = deadline - performance.now();
+        if (attempt >= 16 || remaining <= 0) return false;
         await new Promise(resolve => setTimeout(resolve, Math.min(delay, remaining)));
       }
     };
-    const job = sync().finally(() => aligning.delete(owner));
-    aligning.set(owner, job);
-    return job;
+    let job = retry ? undefined : aligning.get(owner);
+    if (!job) {
+      job = sync();
+      if (!retry) aligning.set(owner, job = job.finally(() => aligning.delete(owner)));
+    }
+    return job.then(done => { if (!done) throw new MemberPolicyPending(id); });
   };
 }

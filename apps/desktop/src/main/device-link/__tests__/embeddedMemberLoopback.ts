@@ -23,8 +23,8 @@ import { getTableColumns, getTableName } from 'drizzle-orm';
 import { sessions, orcaWorkers, orcaTeams, botProfiles, botSessionLinks } from '../../localDb/schema.js';
 
 export async function runEmbeddedMemberLoopback(scenario?: 'owner' | 'admission' | 'commit' | 'external' | 'clicks' | 'bridge-ok' | 'bridge-revoke', settings?: {
-  toggle(value: boolean): Promise<void | 'pending'>;
-  revoke(): Promise<void | 'pending'>;
+  toggle(value: boolean): Promise<void | string>;
+  revoke(): Promise<void | string>;
   settingsPath: string;
   read(): boolean;
   observe(fn: () => void): () => void;

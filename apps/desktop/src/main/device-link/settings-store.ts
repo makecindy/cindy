@@ -232,7 +232,13 @@ function readDeviceLinkSettings(forceRead: boolean | 'published' = false, maxAge
   try {
     if (contents !== undefined) {
       const raw: unknown = JSON.parse(contents);
-      if (forceRead === 'published' && !isSettingsObject(raw)) throw new Error('Invalid member policy');
+      if (forceRead === 'published') {
+        if (!isSettingsObject(raw)) throw new Error('Invalid member policy');
+        validateOptionalSettingsFields(raw, { remoteControlEnabled: isSettingBoolean, revokedControllers: isSettingStringList });
+        if ('memberEpochs' in raw && (!isSettingsObject(raw.memberEpochs) || !isSettingBoolean(raw.remoteControlEnabled)
+          || !isSettingStringList(raw.revokedControllers) || !Object.values(raw.memberEpochs).every(n => Number.isSafeInteger(n) && Number(n) >= 0)))
+          throw new Error('Invalid published member policy');
+      }
       const value = normalize(raw);
       if (forceRead === 'published' && publishedFloor?.file === file && Object.entries(publishedFloor.epochs)
         .some(([scope, epoch]) => (value.memberEpochs?.[scope] ?? 0) < epoch)) throw new Error('Stale member policy');
@@ -336,6 +342,7 @@ function updateDeviceLinkSetting<K extends keyof DeviceLinkSettings>(
 ): Promise<DeviceLinkSettings[K]> {
   const policy = captureMemberPolicy(key, readDeviceLinkSettings);
   const owner = policy && getCurrentDbClientSnapshot();
+  let publishedEpochs: Record<string, number> = {};
   const write = async () => {
     const file = settingsFilePath();
     const unlock = await acquireWriteLock(file);
@@ -347,6 +354,7 @@ function updateDeviceLinkSetting<K extends keyof DeviceLinkSettings>(
     try {
       if (policy && owner !== getCurrentDbClientSnapshot()) throw new Error('Member settings account changed');
       written = prepareSettingsWrite(file, key, updater, peer)();
+      if (policy) publishedEpochs = publishedFloor!.epochs;
     } finally {
       unlock();
     }
@@ -361,7 +369,7 @@ function updateDeviceLinkSetting<K extends keyof DeviceLinkSettings>(
     ? withAvailabilityPolicyMutation(undefined, write) : write());
   writeChain = task.catch(() => undefined);
   return policy ? task.then(async value => {
-    try { await policy(); } catch (cause) {
+    try { await policy(publishedEpochs); } catch (cause) {
       if (cause instanceof MemberPolicyPending) throw cause;
       throw new Error('[MEMBER_POLICY_PUBLISHED] Device settings saved; database alignment failed', { cause });
     }
