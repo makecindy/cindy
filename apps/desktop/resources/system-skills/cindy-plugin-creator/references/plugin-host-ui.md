@@ -453,22 +453,35 @@ await publish();
 
 使用包内文件的单页应用请用 hash 路由（如 `#/settings`），更改入口 URL 的路径或查询参数后，读取包内文件会失败。
 
-依赖包内文件时，把 `minCindyVersion` 设为实际首个支持此能力的发行版本。手动安装仍可能发生在旧客户端上。多文件页面必须把能力检测脚本和升级提示直接写在入口 HTML 内。先显示可读的提示，等 SDK 连接并确认 `cindy/package-assets` 后，再加载本页的外部模块。例如，下面的 `board.js` 与入口同目录，导出的 `render` 负责替换提示并显示正文：
+依赖包内文件时，把 `minCindyVersion` 设为实际首个支持此能力的发行版本。手动安装仍可能发生在旧客户端上。多文件页面必须把能力检测脚本和升级提示直接写在入口 HTML 内。升级提示默认隐藏，在入口内处理 SDK 缺失与能力检查，再加载外部模块。例如：
 
 ```html
-<main>如果页面没有打开，请升级 Cindy 后再试。</main>
+<main>正在打开看板…</main>
+<p id="upgrade" hidden>请升级 Cindy 后重新打开看板。</p>
 <script type="module">
-  import { App } from '@modelcontextprotocol/ext-apps';
-  const app = new App({ name: '看板', version: '1.0.0' }, {});
-  await app.connect();
-  if (app.getHostCapabilities()?.experimental?.['cindy/package-assets']) {
-    const { render } = await import('./board.js');
-    render(document.querySelector('main'));
+  const main = document.querySelector('main');
+  const showUpgrade = () => {
+    main.hidden = true;
+    document.querySelector('#upgrade').hidden = false;
+  };
+  const sdk = await import('@modelcontextprotocol/ext-apps').catch(() => null);
+  if (!sdk) showUpgrade();
+  else {
+    try {
+      const app = new sdk.App({ name: '看板', version: '1.0.0' }, {});
+      await app.connect();
+      if (app.getHostCapabilities()?.experimental?.['cindy/package-assets']) {
+        const { render } = await import('./board.js');
+        render(main);
+      } else showUpgrade();
+    } catch {
+      main.textContent = '看板加载失败，请重新打开。';
+    }
   }
 </script>
 ```
 
-这样即使旧宿主没有提供 SDK，HTML 里的提示也能显示。工具卡片需要处理初始结果时，在 `app.connect()` 前注册回调。声明了 `assetRoot` 的页面仅在运行插件的电脑上打开。远程打开时，新宿主会在读取入口 HTML 前提示用户前往该电脑，卡片仍可展示已有的文字摘要。要在手机、远程电脑或旧宿主上提供完整功能，请提供不声明该字段的单文件页面。设置或调整目录沿用页面原有批准，联网域与页面工具仍单独核对。
+工具卡片需要处理初始结果时，在 `app.connect()` 前注册回调。声明了 `assetRoot` 的页面仅在运行插件的电脑上打开。远程打开时，新宿主会在读取入口 HTML 前提示用户前往该电脑，卡片仍可展示已有的文字摘要。要在手机、远程电脑或旧宿主上提供完整功能，请提供不声明该字段的单文件页面。设置或调整目录沿用页面原有批准，联网域与页面工具仍单独核对。
 
 ## 交互视图中的后台计算与音频处理
 

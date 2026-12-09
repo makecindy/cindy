@@ -186,7 +186,11 @@ import {
 import { projectDisplayLabelWithMachine } from './lib/remoteProjectIdentity';
 import { useSessionGroupArchive } from './hooks/useSessionGroupArchive';
 import { useBulkSessionArchive } from './hooks/useBulkSessionArchive';
-import { cutoffForLastActivity, filterSidebarTasks } from './lib/sidebarTaskFilters';
+import {
+  cutoffForLastActivity,
+  filterSidebarTasks,
+} from './lib/sidebarTaskFilters';
+import { useTaskCreatedHideAttentionSignals } from './lib/useTaskCreatedHideAttentionSignals';
 import { matchesSidebarSessionStatus } from './lib/sidebarSessionStatusFilter';
 import { observeSidebarTaskChanges } from './lib/sidebarTaskObserver';
 import {
@@ -281,6 +285,7 @@ import {
 import { SessionEntryList } from './sidebar/SessionEntryList';
 import { getInboxWorkingRow } from './sidebar/inboxWorkingRegistry';
 import { sessionRowKey } from './sidebar/sessionRowKey';
+import { useTaskInboxSettlement } from './sidebar/TaskInbox';
 import { useInboxUnread } from './sidebar/useInboxUnread';
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
 import {
@@ -321,6 +326,7 @@ import {
   activePinnedSidebarEntryIds,
   buildPinnedSidebarRank,
   pinnedProjectEntryId,
+  pinnedProjectDisplaySessions,
   sortPinnedSidebarEntries,
   pinnedSidebarEntryComparisonKey,
   projectKeyFromPinnedEntryId,
@@ -1635,16 +1641,21 @@ function ExpandedView({
     session.status === 'active' && !session.pinnedAt &&
     nestedTaskKeys.has(`${session.deviceLinkDeviceId ?? ''}:${session.id}`)
   ), [nestedTaskKeys]);
+  const inboxFilter = filter.inbox;
+  const tasksHideAttentionSignals = useTaskCreatedHideAttentionSignals(hideTaskCreated);
+  const inboxHideAttentionSignals = useTaskCreatedHideAttentionSignals(inboxFilter.hideTaskCreated);
   const baseActivityFilteredSessions = useMemo(() => {
     const tasks = filterSidebarTasks(
       sidebarSessions,
       { hideAutomations, hideIm, hideTaskCreated, creators, lastActivity },
       taskCreatorIndex,
+      undefined,
+      tasksHideAttentionSignals,
     );
     return filter.pluginSources === 'all' || filter.pluginSources === undefined
       ? tasks
       : tasks.filter((session) => matchesPluginSessionSource(session, filter.pluginSources));
-  }, [sidebarSessions, hideAutomations, hideIm, hideTaskCreated, creators, lastActivity, taskCreatorIndex, filter.pluginSources]);
+  }, [sidebarSessions, hideAutomations, hideIm, hideTaskCreated, creators, lastActivity, taskCreatorIndex, filter.pluginSources, tasksHideAttentionSignals]);
   const activityFilteredSessions = useMemo(() => {
     if (dedupeNestedTasks) {
       let anyOmitted = false;
@@ -1672,12 +1683,14 @@ function ExpandedView({
       sidebarSessionsWithHiddenProjectsAsDialogues(scoped, hiddenProjectKeys, localPlatform),
       { hideAutomations, hideIm, hideTaskCreated, creators, lastActivity },
       taskCreatorIndex,
+      undefined,
+      tasksHideAttentionSignals,
     );
     return filter.pluginSources === 'all' || filter.pluginSources === undefined ? tasks
       : tasks.filter(session => matchesPluginSessionSource(session, filter.pluginSources));
   }, [deviceView, selectedMachineId, baseActivityFilteredSessions, sessions, remoteProjectSessions,
     filter.status, effectiveIncludeArchived, hiddenProjectKeys, localPlatform, hideAutomations,
-    hideIm, hideTaskCreated, creators, lastActivity, taskCreatorIndex, filter.pluginSources]);
+    hideIm, hideTaskCreated, creators, lastActivity, taskCreatorIndex, filter.pluginSources, tasksHideAttentionSignals]);
   const deviceLamps = useMemo(
     () => aggregateDeviceLamps(deviceLampSessions, {
       runningSessionIds: displayRunningSessionIds,
@@ -1694,11 +1707,16 @@ function ExpandedView({
         && (!session.deviceLinkDeviceId || !isSharedTaskPeer(session.deviceLinkDeviceId)));
     return sidebarSessionsWithHiddenProjectsAsDialogues(scoped, hiddenProjectKeys, localPlatform);
   }, [allSessionsForAttention, remoteProjectSessions, selectedMachineId, hiddenProjectKeys, localPlatform]);
-  const inboxFilter = filter.inbox;
   const baseInboxSourceSessions = useMemo(
-    () => filterSidebarTasks(statusIndependentSidebarSessions, inboxFilter, taskCreatorIndex)
+    () => filterSidebarTasks(
+      statusIndependentSidebarSessions,
+      inboxFilter,
+      taskCreatorIndex,
+      undefined,
+      inboxHideAttentionSignals,
+    )
       .filter(session => matchesPluginSessionSource(session, filter.pluginSources)),
-    [statusIndependentSidebarSessions, inboxFilter, taskCreatorIndex, filter.pluginSources],
+    [statusIndependentSidebarSessions, inboxFilter, taskCreatorIndex, filter.pluginSources, inboxHideAttentionSignals],
   );
   const inboxSourceSessions = useMemo(() => {
     if (dedupeInboxNestedTasks) {
@@ -1937,7 +1955,7 @@ function ExpandedView({
       return [
         {
           project,
-          displaySessions: project.sessions.filter((session) => session.pinnedAt == null),
+          displaySessions: pinnedProjectDisplaySessions(project.sessions, taskListMode),
         },
       ];
     });
@@ -1946,6 +1964,7 @@ function ExpandedView({
     hiddenProjectComparisonKeys,
     localPlatform,
     pinnedProjectComparisonKeys,
+    taskListMode,
   ]);
 
   const visiblePinnedEntries = useMemo<PinnedSidebarEntry[]>(() => {
@@ -3077,6 +3096,7 @@ function ExpandedView({
       action: 'delete' | 'archive' | 'archive-now' | 'complete' | 'unarchive',
       sharedTaskId?: string,
       sessionOverride?: Session,
+      advanceInInbox = true,
     ) => {
       const session = sessionOverride ?? sessionsByIdRef.current.get(sessionId);
       const offlineDeviceId = session?.deviceLinkDeviceId;
@@ -3105,7 +3125,7 @@ function ExpandedView({
         toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
         return;
       }
-      const inbox = action === 'complete' && viewedSessionIdRef.current === sessionId
+      const inbox = advanceInInbox && action === 'complete' && viewedSessionIdRef.current === sessionId
         ? sidebarScrollRef.current?.querySelector('[data-task-inbox-section="inbox"]')
         : null;
       const anchor = `session:${sessionId}`;
@@ -3228,6 +3248,16 @@ function ExpandedView({
     (id: string, action: Parameters<typeof handleActionClick>[1], session: Session) =>
       handleActionClick(id, action, undefined, session),
   );
+
+  const inboxCompletionSettlement = useTaskInboxSettlement(activeSessionId);
+  const handlePartnerTaskComplete = useStableCallback(async (session: Session) => {
+    const viewedId = activeSessionIdRef.current;
+    const result = await handleActionClick(session.id, 'complete', undefined, session, false);
+    if (result === 'marked-read') {
+      inboxCompletionSettlement.settleMarkedRead(session, viewedId);
+    }
+    return result;
+  });
 
   const taskListModeRef = useRef(taskListMode);
   taskListModeRef.current = taskListMode;
@@ -3726,7 +3756,7 @@ function ExpandedView({
             </div>
           ) : null}
           <div hidden={searchActive} className="flex flex-col gap-2">
-            <TeammatesSection onNestedTaskKeys={updateNestedTaskKeys} inboxNow={inboxNow} />
+            <TeammatesSection onNestedTaskKeys={updateNestedTaskKeys} inboxNow={inboxNow} onCompleteTask={handlePartnerTaskComplete} />
             <SharedTasksSection activeSessionId={activeSessionId} localSessions={sessions}
               runningSessionIds={displayRunningSessionIds} attachedSessionIds={attachedSessionIds} notifications={sidebarNotifications}
               onAction={handleActionClick} onRename={handleRename} onTogglePin={handleTogglePin}
@@ -3883,6 +3913,7 @@ function ExpandedView({
                   inboxLocalUrgentSessionIds={inboxLocalUrgentSessionIds}
                   inboxPriorityContext={inboxPriorityContext}
                   onInboxAction={handleInboxAction}
+                  inboxCompletionSettlement={inboxCompletionSettlement}
                   isInboxTeammateTask={isInboxTeammateTask}
                   inboxHealthAlerts={inboxEnvironmentHealth.alerts}
                   onInboxHealthAlertAction={inboxEnvironmentHealth.onAction}

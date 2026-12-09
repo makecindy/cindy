@@ -1,7 +1,13 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
-import { extractReviewPdfTextInChild } from './reviewPdfProcess.js';
+import type { ReviewPdfTextProcessResult } from './reviewPdfProcessProtocol.js';
+
+export type ReviewPdfTextExtractor = (
+  data: Uint8Array,
+  maxChars: number,
+  options: { timeoutMs: number; maxPages: number; maxInputBytes: number },
+) => Promise<ReviewPdfTextProcessResult>;
 
 export type ReviewArtifactExcerptFormat = 'text' | 'pdf-text';
 
@@ -269,7 +275,10 @@ async function extractText(
   };
 }
 
-async function extractPdf(input: ReviewArtifactContentInput): Promise<ReviewArtifactContentResult> {
+async function extractPdf(
+  input: ReviewArtifactContentInput,
+  extractPdfText: ReviewPdfTextExtractor,
+): Promise<ReviewArtifactContentResult> {
   let data: Uint8Array;
   try {
     if (input.filePath) {
@@ -317,7 +326,7 @@ async function extractPdf(input: ReviewArtifactContentInput): Promise<ReviewArti
   }
 
   try {
-    const extracted = await extractReviewPdfTextInChild(data, input.maxChars, {
+    const extracted = await extractPdfText(data, input.maxChars, {
       timeoutMs: PDF_EXTRACTION_TIMEOUT_MS,
       maxPages: MAX_PDF_PAGES,
       maxInputBytes: MAX_PDF_BYTES,
@@ -373,6 +382,7 @@ async function extractPdf(input: ReviewArtifactContentInput): Promise<ReviewArti
 
 export async function extractReviewArtifactContent(
   input: ReviewArtifactContentInput,
+  extractPdfText: ReviewPdfTextExtractor,
 ): Promise<ReviewArtifactContentResult> {
   if (input.maxChars <= 0) {
     return {
@@ -381,7 +391,7 @@ export async function extractReviewArtifactContent(
     };
   }
   const artifactKind = classifyReviewArtifact(input);
-  if (artifactKind === 'pdf') return extractPdf(input);
+  if (artifactKind === 'pdf') return extractPdf(input, extractPdfText);
   if (artifactKind === 'text') return extractText(input);
   if (artifactKind === 'office') {
     return {

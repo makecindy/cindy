@@ -111,6 +111,19 @@ describe('buildWireMessageSourceNote', () => {
     expect(buildWireMessageSourceNote(source)).not.toContain('send_to_session');
   });
 
+  it('tells a dispatched task that its local initiator already sees its status', () => {
+    const line = '发起方能在派出任务一览里看到你的状态，进度不用发回。';
+    const hint = { agentKind: 'claude-code' as const, supportsRemote: true, initiatorSessionId: 's-1' };
+    expect(buildWireMessageSourceNote({ origin: taskOrigin }, { sendToSession: hint })).toContain(line);
+    expect(buildWireMessageSourceNote({ origin: taskOrigin }, { sendToSession: { ...hint, agentKind: 'pi' } })).toContain(line);
+    const other = buildWireMessageSourceNote({ origin: { ...taskOrigin, senderSessionId: 's-2' } }, { sendToSession: hint });
+    expect(other).toContain('需要回复时再用');
+    expect(other).not.toContain(line);
+    expect(buildWireMessageSourceNote({ origin: { ...taskOrigin, senderSessionId: 'studio::s-1' } },
+      { sendToSession: { ...hint, initiatorSessionId: 'studio::s-1' } })).not.toContain(line);
+    expect(buildWireMessageSourceNote({ origin: { ...taskOrigin, senderBotId: 'filo' } }, { sendToSession: hint })).not.toContain(line);
+  });
+
   it('keeps qualified cross-device source ids and never adds the hint to a handoff summary', () => {
     const source = { origin: { ...taskOrigin, senderSessionId: 'studio::s-1' } };
     const note = buildWireMessageSourceNote(source, {
