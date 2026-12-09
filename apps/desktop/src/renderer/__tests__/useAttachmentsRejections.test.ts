@@ -159,6 +159,7 @@ describe('useAttachments inline rejections', () => {
       moveDraftToSession('plugin-move-remove-A', 'plugin-move-remove-B', null);
       rerender({ key: 'plugin-move-remove-B' });
     });
+    expect(plugins.call).not.toHaveBeenCalledWith(null, expect.objectContaining({ op: 'plugin-action-cancel' }));
     act(() => result.current.removeFile(result.current.attachments[0].id));
     await act(async () => pending.resolve({ handled: true, text: 'Late text' }));
     expect(plugins.call).toHaveBeenCalledWith(null, expect.objectContaining({ op: 'plugin-action-cancel' }));
@@ -512,6 +513,48 @@ describe('useAttachments inline rejections', () => {
     unmount();
     clearDraft('device-draft-A');
     clearDraft('device-draft-B');
+  });
+
+  it('starts the plugin for a file that finishes reading after a device switch', async () => {
+    enableAttachmentProvider(['.fixture']);
+    const peek = deferred<{ success: true; actualBytes: number; data: string }>();
+    const pendingPlugin = deferred<unknown>();
+    Object.assign(window.electronAPI, { peekFileHeader: vi.fn(() => peek.promise) });
+    plugins.call.mockReturnValue(pendingPlugin.promise);
+    const sourceKey = 'plugin-late-file-source';
+    const intermediateKey = 'plugin-late-file-intermediate';
+    const targetKey = 'plugin-late-file-target';
+    const { result, rerender, unmount } = renderHook(
+      ({ key }: { key: string }) => useAttachments(undefined, key),
+      { initialProps: { key: sourceKey } },
+    );
+    let pendingFile!: Promise<void>;
+    act(() => { pendingFile = result.current.addFiles(fileListOf([{ name: 'input.fixture', size: 5 }])); });
+    act(() => {
+      moveDraftToSession(sourceKey, intermediateKey, null);
+      rerender({ key: intermediateKey });
+    });
+    act(() => {
+      moveDraftToSession(intermediateKey, targetKey, null);
+      rerender({ key: targetKey });
+    });
+    await act(async () => {
+      peek.resolve({ success: true, actualBytes: 5, data: 'aGVsbG8=' });
+      await pendingFile;
+    });
+    expect(plugins.call).toHaveBeenCalledWith(null, expect.objectContaining({ op: 'plugin-action' }));
+    await act(async () => pendingPlugin.resolve({ handled: true, text: 'Extracted after switching', files: [
+      { name: 'output.txt', path: '/cache/output.txt.bin', size: 1, mimeType: 'text/plain' },
+    ] }));
+
+    expect(JSON.stringify(getDraft(targetKey)?.text)).toContain('Extracted after switching');
+    expect(result.current.attachments.map(file => file.name)).toEqual(['output.txt']);
+    expect(getDraft(sourceKey)?.attachments ?? []).toEqual([]);
+    expect(getDraft(intermediateKey)?.attachments ?? []).toEqual([]);
+    unmount();
+    clearDraft(sourceKey);
+    clearDraft(intermediateKey);
+    clearDraft(targetKey);
   });
 
   it('keeps a delayed clipboard cache bound to the session captured before navigation', async () => {

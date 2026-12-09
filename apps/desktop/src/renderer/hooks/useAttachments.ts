@@ -161,6 +161,7 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
     discardToken,
   });
   attachmentOperationScopeRef.current = { sessionId, storageKey, dataOwner, discardToken };
+  const restoredDraftScopeRef = useRef<AttachmentDraftScope | undefined>(undefined);
 
   const [rejections, setRejections] = useState<AttachmentRejection[]>([]);
   const pushRejections = useCallback((messages: string[]) => {
@@ -210,6 +211,15 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
     [isAttachmentOperationScopeCurrent, pushRejections],
   );
 
+  const getAttachmentDestination = useCallback((scope: AttachmentOperationScope) => {
+    const storageKey = scope.storageKey ? resolveMovedDraftSessionId(scope.storageKey) : undefined;
+    const live = attachmentOperationScopeRef.current;
+    const liveScope = mountedRef.current && live.storageKey === storageKey && isAttachmentDraftScopeActive(live) &&
+      (storageKey === undefined ? isSameAttachmentOperationScope(live, scope) : isSameAttachmentDraftScope(restoredDraftScopeRef.current, live))
+      ? live : undefined;
+    return { storageKey, liveScope };
+  }, []);
+
   const settleAttachmentsForScope = useCallback(
     (scope: AttachmentOperationScope, items: readonly AttachedFile[]) => {
       if (items.length === 0) return;
@@ -218,24 +228,14 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
         cleanupStagedChatAttachmentFiles(items);
         return;
       }
-      if (isAttachmentOperationScopeCurrent(scope)) {
+      const { storageKey: destination, liveScope } = getAttachmentDestination(scope);
+      if (liveScope) {
         appendAttachments(items);
         return;
       }
-      if (!scope.storageKey) {
+      if (!destination) {
         for (const item of items) cleanupRemovedCachedImage(item);
         cleanupStagedChatAttachmentFiles(items);
-        return;
-      }
-      const destination = resolveMovedDraftSessionId(scope.storageKey);
-      const live = attachmentOperationScopeRef.current;
-      if (
-        destination !== scope.storageKey &&
-        destination === live.storageKey &&
-        mountedRef.current &&
-        isAttachmentDraftScopeActive(live)
-      ) {
-        appendAttachments(items);
         return;
       }
       const existing = getComposerDraft(destination);
@@ -249,17 +249,12 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
         { silent: true, preserveRemoteOptimisticRecovery: true },
       );
     },
-    [appendAttachments, isAttachmentOperationScopeCurrent],
+    [appendAttachments, getAttachmentDestination],
   );
 
   const processAddedFiles = useCallback(async (scope: AttachmentOperationScope, files: readonly AttachedFile[], sources: AddedAttachmentSources) => {
-    const currentDraftKey = () => scope.storageKey ? resolveMovedDraftSessionId(scope.storageKey) : undefined;
-    const currentFiles = () => {
-      const key = currentDraftKey();
-      if (key && key !== scope.storageKey) return getComposerDraft(key)?.attachments ?? [];
-      if (isAttachmentOperationScopeCurrent(scope)) return attachmentsRef.current;
-      return key ? getComposerDraft(key)?.attachments ?? [] : [];
-    };
+    const currentFiles = ({ storageKey, liveScope } = getAttachmentDestination(scope)) =>
+      liveScope ? attachmentsRef.current : storageKey ? getComposerDraft(storageKey)?.attachments ?? [] : [];
     for (const file of files) {
       const current = () => isAttachmentDraftScopeActive(scope) && currentFiles().includes(file);
       if (!current()) continue;
@@ -268,8 +263,8 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
       const unsubscribes: Array<() => void> = [];
       const followDraft = () => {
         if (!scope.storageKey) return;
-        for (const key of new Set([scope.storageKey, resolveMovedDraftSessionId(scope.storageKey)])) {
-          if (followedKeys.has(key)) continue;
+        for (const key of [scope.storageKey, getAttachmentDestination(scope).storageKey]) {
+          if (!key || followedKeys.has(key)) continue;
           followedKeys.add(key);
           unsubscribes.push(subscribeDraftContent(key, () => { followDraft(); if (!current()) controller.abort(); }));
         }
@@ -292,43 +287,46 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
           const ext = extractExt(item.name);
           return { ...item, id: crypto.randomUUID(), ext, category: categorizeFile(ext) ?? 'file' } satisfies AttachedFile;
         });
-        const targetKey = currentDraftKey();
+        const destination = getAttachmentDestination(scope);
+        const { storageKey: targetKey, liveScope } = destination;
         if (output.text && !targetKey) throw new Error('MCP_APP_DRAFT_UNAVAILABLE');
         if (targetKey) { flushDraft(targetKey); assertPluginUiDraftWritable(targetKey); }
         if (!current()) continue;
-        const next = currentFiles().filter(item => item.id !== file.id).concat(replacements);
+        const next = currentFiles(destination).filter(item => item.id !== file.id).concat(replacements);
         const draft = targetKey ? getComposerDraft(targetKey) : undefined;
         const text = output.text ? insertComposerDocumentForRestore(plainTextToComposerDocument(output.text),
           draft?.text ?? plainTextToComposerDocument(''), draft?.text?.content?.length ?? 0).document : draft?.text ?? null;
         stop();
-        if (isAttachmentOperationScopeCurrent(scope)) { attachmentsRef.current = next; setAttachments(next); }
+        if (liveScope) { attachmentsRef.current = next; setAttachments(next); }
         if (targetKey) saveComposerDraft(targetKey, { ...draft, text, attachments: next });
         cleanupStagedChatAttachmentFiles([file]);
         cleanupRemovedCachedImage(file.cacheUrlShared ? undefined : file);
         output = null;
       } catch {
-        if (!controller.signal.aborted) pushScopedRejections(scope, [t('pluginUi.attachmentFailed', { name: file.name })]);
+        const { liveScope } = getAttachmentDestination(scope);
+        if (liveScope && !controller.signal.aborted && current()) {
+          pushScopedRejections(liveScope, [t('pluginUi.attachmentFailed', { name: file.name })]);
+        }
       } finally {
         stop();
         if (output?.files) cleanupStagedChatAttachmentFiles(output.files);
       }
     }
-  }, [isAttachmentOperationScopeCurrent, pushScopedRejections, t]);
+  }, [getAttachmentDestination, pushScopedRejections, t]);
 
   const settleUserAddedAttachments = useCallback((scope: AttachmentOperationScope, files: readonly AttachedFile[], sources?: AddedAttachmentSources) => {
     settleAttachmentsForScope(scope, files);
     if (sources && readPluginUiEntries('composer.attachment').length) void processAddedFiles(scope, files, sources);
   }, [settleAttachmentsForScope, processAddedFiles]);
 
-  const previousDraftScopeRef = useRef<AttachmentDraftScope | undefined>(undefined);
   useEffect(() => {
     if (!isDataOwnerGenerationCurrent(dataOwner)) return;
     const draftScope: AttachmentDraftScope = { storageKey, dataOwner, discardToken };
     if (storageKey === undefined) {
-      previousDraftScopeRef.current = draftScope;
+      restoredDraftScopeRef.current = draftScope;
       return;
     }
-    const previousScope = previousDraftScopeRef.current;
+    const previousScope = restoredDraftScopeRef.current;
     const draftScopeChanged = !isSameAttachmentDraftScope(previousScope, draftScope);
 
     if (previousScope !== undefined && draftScopeChanged) {
@@ -337,12 +335,14 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
 
     const restored = getComposerDraft(storageKey);
     if (restored?.attachments && restored.attachments.length > 0) {
-      setAttachments(restored.attachments);
+      attachmentsRef.current = restored.attachments;
+      setAttachments(attachmentsRef.current);
     } else if (previousScope !== undefined && draftScopeChanged) {
-      setAttachments([]);
+      attachmentsRef.current = [];
+      setAttachments(attachmentsRef.current);
     }
 
-    previousDraftScopeRef.current = draftScope;
+    restoredDraftScopeRef.current = draftScope;
 
     return () => {
       if (!isAttachmentDraftScopeActive(draftScope)) return;
