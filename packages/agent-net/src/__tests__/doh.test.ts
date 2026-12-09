@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
-  isFakeIp, isIpv4Literal, parseDohIpv4, resolveHostViaFetchDoh, resolveUdpServerPortable, splitHostPort,
+  isFakeIp, isIpv4Literal, parseDohIpv4, parseDohIpv4All, resolveHostViaFetchDoh, resolveUdpServerPortable, splitHostPort,
 } from '../doh.js';
 
 describe('portable Fake-IP and DoH UDP server resolution', () => {
@@ -26,8 +26,20 @@ describe('portable Fake-IP and DoH UDP server resolution', () => {
         { type: 5, data: 'alias.example.' },
         { type: 1, data: '198.18.1.2' },
         { type: 1, data: '203.0.113.42' },
+        { type: 1, data: '198.51.100.88' },
+        { type: 1, data: '203.0.113.42' },
       ],
     }))).toBe('203.0.113.42');
+    expect(parseDohIpv4All(JSON.stringify({
+      Status: 0,
+      Answer: [
+        { type: 5, data: 'alias.example.' },
+        { type: 1, data: '198.18.1.2' },
+        { type: 1, data: '203.0.113.42' },
+        { type: 1, data: '198.51.100.88' },
+        { type: 1, data: '203.0.113.42' },
+      ],
+    }))).toEqual(['203.0.113.42', '198.51.100.88']);
     expect(parseDohIpv4(JSON.stringify({ Status: 3, Answer: [{ type: 1, data: '203.0.113.42' }] }))).toBeNull();
     expect(parseDohIpv4('not-json')).toBeNull();
   });

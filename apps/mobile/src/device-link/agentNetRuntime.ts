@@ -134,7 +134,7 @@ export function mobileAgentNetPeerRoute(peer: string, mode?: 'passive') {
   };
 }
 export function mobileAgentNetRelayStalled(peer: string): void {
-  if (!isScopedPeer(peer)) live()?.relayStalled();
+  if (!isScopedPeer(peer)) live()?.relayStalled(peer);
 }
 export function mobileAgentNetPeerConnectedAt(peer: string): number | null { return peerConnectedAt.get(peer) ?? null; }
 export function notifyMobileAgentNetNetworkChanged(options?: { routeChanged?: boolean }): void {

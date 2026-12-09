@@ -49,16 +49,34 @@ export function splitHostPort(server: string): [string, number] {
   return [server.slice(0, index), Number(server.slice(index + 1))];
 }
 
-export function parseDohIpv4(body: string): string | null {
+export function parseDohIpv4All(body: string): string[] {
   let parsed: { Status?: unknown; Answer?: unknown };
-  try { parsed = JSON.parse(body); } catch { return null; }
-  if (parsed.Status !== 0 || !Array.isArray(parsed.Answer)) return null;
+  try { parsed = JSON.parse(body); } catch { return []; }
+  if (parsed.Status !== 0 || !Array.isArray(parsed.Answer)) return [];
+  const addresses: string[] = [];
   for (const record of parsed.Answer) {
     if (!record || typeof record !== 'object') continue;
     const { type, data } = record as { type?: unknown; data?: unknown };
-    if (type === 1 && typeof data === 'string' && isIpv4Literal(data) && !isFakeIp(data)) return data;
+    if (type === 1 && typeof data === 'string' && isIpv4Literal(data) && !isFakeIp(data) && !addresses.includes(data)) {
+      addresses.push(data);
+    }
   }
-  return null;
+  return addresses;
+}
+
+export function parseDohIpv4(body: string): string | null {
+  return parseDohIpv4All(body)[0] ?? null;
+}
+
+export function selectRelayServerAddress(
+  current: string | null,
+  candidates: readonly string[],
+  preferAlternate = false,
+): string | null {
+  if (candidates.length === 0) return null;
+  if (current === null || !candidates.includes(current)) return candidates[0] ?? null;
+  if (!preferAlternate) return current;
+  return candidates.find((addr) => addr !== current) ?? current;
 }
 
 export interface FetchDohOptions {
