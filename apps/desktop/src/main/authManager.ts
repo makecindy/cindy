@@ -3139,6 +3139,7 @@ type ColdStartRetryState = {
   backoff: AuthRefreshBackoff;
   pausedNetwork?: boolean;
   networkFailures?: number;
+  replacementUncertain?: boolean;
   failure?: AuthRefreshResult;
 };
 let coldStartRetryState: ColdStartRetryState | null = null;
@@ -3312,15 +3313,11 @@ function isAuthNetworkOnline(): boolean {
   return net.isOnline();
 }
 
-function hasColdStartRecoveryUncertainty(replacementRetries = 0): boolean {
-  return (
-    replacementRetries > 0 ||
-    pendingResourcePassportRecoveries.size > 0
-  );
-}
-
 function canAutoRetryColdStartNetwork(retry: ColdStartRetryState, replacementRetries = 0): boolean {
-  if (hasColdStartRecoveryUncertainty(replacementRetries)) return true;
+  if (replacementRetries > 0 || pendingResourcePassportRecoveries.size > 0) {
+    retry.replacementUncertain = true;
+  }
+  if (retry.replacementUncertain) return true;
   retry.networkFailures = (retry.networkFailures ?? 0) + 1;
   return retry.networkFailures < 3;
 }

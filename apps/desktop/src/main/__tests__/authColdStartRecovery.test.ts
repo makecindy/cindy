@@ -81,7 +81,6 @@ const names = new Set([
   'nudgeColdStartNetworkRecovery',
   'resumeColdStartNetworkRecovery',
   'isAuthNetworkOnline',
-  'hasColdStartRecoveryUncertainty',
   'canAutoRetryColdStartNetwork',
   'startColdStartRecoveryTask',
   'waitForColdStartRetry',
@@ -509,6 +508,31 @@ describe('saved login recovery after startup network failure', () => {
     expect(h.state()).toMatchObject({ isAuthenticated: true, user: { id: 'original' } });
     expect(h.saved.session.refreshToken).toBe('test-rotated');
     expect(h.deps.notifyAuthListeners).toHaveBeenCalled();
+  });
+
+  it('keeps retrying after a replacement request loses its response', async () => {
+    const h = setup();
+    h.useProductionCandidates();
+    let replacementRequested = false;
+    h.request.mockImplementation(async (token: unknown) => {
+      if (token === 'test-refresh') {
+        h.saved.session.refreshToken = 'test-replacement';
+        h.vault.resources[ORIGINAL_KEY].refreshToken = 'test-replacement';
+        return { ok: false, status: 401, data: { error: { code: 'INVALID_REFRESH_TOKEN' } } };
+      }
+      replacementRequested = true;
+      return { ok: false, status: 0, data: null };
+    });
+    const startup = h.start();
+    await vi.advanceTimersByTimeAsync(400_000);
+    expect(replacementRequested).toBe(true);
+    expect(h.request.mock.calls.length).toBeGreaterThan(5);
+    expect(h.saved.session.refreshToken).toBe('test-replacement');
+
+    h.request.mockResolvedValue(h.ok);
+    await vi.advanceTimersByTimeAsync(300_000);
+    await startup;
+    expect(h.state()).toMatchObject({ isAuthenticated: true, user: { id: 'original' } });
   });
 
   it('confirms registration only after restoring the stored enterprise realm', async () => {
