@@ -1981,6 +1981,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       selection: runtimeSelection, autoReview: telegramGraph.autoReview, interactions,
       feishuCompanions: hostFeishuCompanionPorts(() => companionAssembly, id => taskRestore.restoreArchivedSessionForSend(id)),
       isCurrent: telegramCurrent,
+      taskDefaults: { owner: getActiveDataOwnerPushStamp, read: (signal, register) => platformClient?.readImTaskDefaults(signal, register) },
       onStatusInvalidated: provider => {
         if (telegramCurrent()) eventHub.publish({
           type: 'plugin_push', channel: HOST_IM_STATUS_INVALIDATED, ownerStamp: getActiveDataOwnerPushStamp(), payload: { provider },

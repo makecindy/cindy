@@ -2983,7 +2983,7 @@ interface ElectronAPI {
     permissionMode: string;
     fastMode: boolean | 'ultrafast';
     providerId: string | null;
-  }) => void;
+  }, owner: import('../shared/dataOwnerPush').DataOwnerPushStamp) => void;
 
   syncNewMakerDraft: (snapshot: {
     appDefaultModelRequestId?: string;
