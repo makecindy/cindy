@@ -26,7 +26,7 @@ import { LibraryVault } from '../../../desktop/src/main/cindy-brain/libraryVault
 import { GhostLibrarySlot, libraryBlobRelPath, type GhostLibrarySlotDeps } from '../../../desktop/src/main/cindy-brain/librarySlot.ts';
 import { createLibraryDrainEndpoint, holdBothLibrarySlots } from '../../../desktop/src/main/cindy-brain/libraryDrain.ts';
 import {
-  authorizeLibraryWindow, DesktopLibraryWindows, type LibraryDocument, type LibraryReadonlyTarget, type LibraryWindowPorts,
+  authorizeLibraryWindow, DesktopLibraryWindows, type LibraryDocument, type LibraryWindowPorts,
 } from '../../../desktop/src/main/cindy-brain/libraryWindowRoute.ts';
 
 const desktopRequire = createRequire(new URL('../../../desktop/package.json', import.meta.url));
@@ -100,12 +100,13 @@ async function installation(t: TestContext, customParent?: string) {
 async function routed(t: TestContext, customParent?: string, assembly: 'desktop' | 'split' | 'combined' | 'no-revoke' = 'desktop') {
   const f = await installation(t, customParent);
   const desktop = new DesktopLibraryWindows();
-  const revokedTargets: LibraryReadonlyTarget[] = [];
+  const revokedSessions: string[] = [];
+  const readonlySessions: string[] = [];
   const deps: GhostLibrarySlotDeps = { ...f.deps };
   if (assembly === 'split' || assembly === 'combined') {
-    deps.invalidateLibraryReadonly = target => {
-      revokedTargets.push(target);
-      if (assembly === 'split') desktop.invalidateLibraryReadonly(target);
+    deps.invalidateLibraryReadonly = sessionId => {
+      revokedSessions.push(sessionId);
+      if (assembly === 'split') desktop.invalidateLibraryReadonly(sessionId);
     };
   }
   const endpoint = createLibraryDrainEndpoint(deps, atGeneration,
@@ -136,12 +137,15 @@ async function routed(t: TestContext, customParent?: string, assembly: 'desktop'
         const window = authorizeLibraryWindow(ticket, captured => {
           assert.deepEqual(captured, doc);
           ports.assertCurrent();
-        }, (target, action) => desktop.deliver({ ...target, document: change?.(target.document) ?? target.document }, action));
+        }, (target, action) => {
+          if (action.op === 'readonly') readonlySessions.push(action.sessionId);
+          return desktop.deliver({ ...target, document: change?.(target.document) ?? target.document }, action);
+        });
         return endpoint.library(id, payload, window);
       }) });
     return pipe(f.id, { type: 'library-request', ...request }, () => state.current)!;
   };
-  return { ...f, endpoint, desktop, ports, destination, state, dispatch, revokedTargets };
+  return { ...f, endpoint, desktop, ports, destination, state, dispatch, revokedSessions, readonlySessions };
 }
 
 test('an approved installation reopens its artwork and routes native effects to the requesting document', async t => {
@@ -338,7 +342,7 @@ test('a rejected grant is withdrawn and a late refusal cannot revoke the next at
           }
           return reply;
         });
-      try { return await window.readonly(path.dirname(f.source)); }
+      try { return await window.readonly(path.dirname(f.source), 'rejected-session'); }
       catch (error) {
         assert.equal(f.state.grant,overlap ? path.dirname(f.source) : '');
         throw error;
@@ -346,7 +350,7 @@ test('a rejected grant is withdrawn and a late refusal cannot revoke the next at
     }),/generation changed/);
   }
   await assert.rejects(f.desktop.request(f.doc,{ op: 'status' },f.ports,async ticket => {
-    await f.desktop.deliver(ticket,{ op: 'readonly',root: path.dirname(f.source) });
+    await f.desktop.deliver(ticket,{ op: 'readonly',root: path.dirname(f.source), sessionId: 'lost-reply-session' });
     throw new Error('reply lost');
   }),/reply lost/);
   assert.equal(f.state.grant,'');
@@ -412,9 +416,9 @@ test('revocation during a pending readonly grant keeps it closed while the outer
     return { isGranted: () => oldPermission, revoke: () => { oldPermission = false; } };
   } };
   const outer = f.desktop.request(f.doc,{ op: 'open' },ports,async ticket => {
-    const delivery = f.desktop.deliver(ticket,{ op: 'readonly',root: path.dirname(f.source) });
+    const delivery = f.desktop.deliver(ticket,{ op: 'readonly',root: path.dirname(f.source), sessionId: 'pending-session' });
     await entered.promise;
-    await f.desktop.deliver(ticket,{ op: 'revokeReadonly' });
+    f.desktop.invalidateLibraryReadonly('pending-session');
     completeGrant.resolve();
     await delivery.catch(() => {});
     observed.resolve();
@@ -440,12 +444,12 @@ test('an early readonly revocation matches the document and cannot disturb a lat
   await f.desktop.request(f.doc,{ op: 'open' },f.ports,async ticket => {
     await f.desktop.deliver(ticket,{ op: 'revokeReadonly' });
     await f.dispatch({ op: 'open' });
-    await assert.rejects(f.desktop.deliver(ticket,{ op: 'readonly',root }));
+    await assert.rejects(f.desktop.deliver(ticket,{ op: 'readonly',root, sessionId: 'old-session' }));
     assert.equal(f.state.grant,root);
   });
   await f.desktop.request(f.doc,{ op: 'open' },f.ports,async ticket => {
     await f.desktop.deliver({ ...ticket, document: { ...ticket.document, installation: 'different' } },{ op: 'revokeReadonly' });
-    const result = await f.desktop.deliver(ticket,{ op: 'readonly',root });
+    const result = await f.desktop.deliver(ticket,{ op: 'readonly',root, sessionId: 'new-session' });
     assert.deepEqual(result,{ op: 'readonly',granted:true });
     return { ok:true,authorizedReadonly:true };
   });
@@ -568,10 +572,21 @@ test('a stale library session revokes the routed window grant before returning u
   assert.equal(f.state.grant, '');
 });
 
-test('readonly invalidation does not revoke a newer library epoch', async t => {
-  const f = await routed(t);
+test('strict close issues a fresh readonly identity for the same library and approval', async t => {
+  const f = await routed(t, undefined, 'split');
   assert.equal((await f.dispatch({ op: 'open' }) as { authorizedReadonly: boolean }).authorizedReadonly, true);
-  f.desktop.invalidateLibraryReadonly({ ...f.doc, libraryGeneration: f.doc.libraryGeneration - 1 });
+  assert.equal((await f.dispatch({ op: 'status' }) as { authorizedReadonly: boolean }).authorizedReadonly, true);
+  const [first, refreshed] = f.readonlySessions;
+  assert.ok(first);
+  assert.equal(refreshed, first);
+  const hold = f.endpoint.hold({ ...operation, ids: [f.id] });
+  await hold.drain(AbortSignal.timeout(5000));
+  assert.equal(f.state.grant, '');
+  assert.deepEqual(f.revokedSessions, [first]);
+  hold.release();
+  assert.equal((await f.dispatch({ op: 'open' }) as { authorizedReadonly: boolean }).authorizedReadonly, true);
+  assert.notEqual(f.readonlySessions.at(-1), first);
+  f.desktop.invalidateLibraryReadonly(first);
   assert.equal(f.state.grant, path.dirname(f.source));
 });
 
@@ -612,8 +627,8 @@ for (const assembly of ['split', 'combined'] as const) {
     const status = await f.endpoint.library(f.id, { op: 'status' });
     assert.ok(status.ok && 'op' in status && status.op === 'status' && status.state === 'unavailable');
     assert.equal(f.state.grant, '');
-    assert.deepEqual(f.revokedTargets, [{ pluginId: f.id, owner: f.doc.owner, installation: f.doc.installation,
-      approval: f.doc.approval, libraryIdentity: f.doc.libraryIdentity, libraryGeneration: f.doc.libraryGeneration }]);
+    assert.ok(f.readonlySessions[0]);
+    assert.deepEqual(f.revokedSessions, f.readonlySessions);
   });
 }
 
@@ -628,15 +643,74 @@ test('closing an older approval revokes its grant without cancelling the first o
   assert.equal((await f.dispatch({ op: 'open' }) as { authorizedReadonly: boolean }).authorizedReadonly, true);
   const approval = f.replaceApproval();
   const doc = { ...f.doc, approval, document: 'replacement-document' };
+  const closing = deferred();
+  const finishClose = deferred();
+  const disposeStrict = LibrarySqlService.prototype.disposeStrict;
+  t.mock.method(LibrarySqlService.prototype, 'disposeStrict', async function(this: LibrarySqlService, signal?: AbortSignal) {
+    closing.resolve();
+    await finishClose.promise;
+    await disposeStrict.call(this, signal);
+  });
   let firstFocusCheck = true;
   f.ports.isFocused = () => {
     if (firstFocusCheck) assert.equal(f.state.grant, '');
     firstFocusCheck = false;
     return true;
   };
-  assert.equal((await f.dispatch({ op: 'open' }, undefined, doc) as { authorizedReadonly?: boolean }).authorizedReadonly, true);
+  const opened = f.dispatch({ op: 'open' }, undefined, doc);
+  await closing.promise;
+  try {
+    assert.equal(f.state.grant, '');
+    assert.equal(f.readonlySessions.length, 1);
+  } finally {
+    finishClose.resolve();
+  }
+  assert.equal((await opened as { authorizedReadonly?: boolean }).authorizedReadonly, true);
   assert.equal(f.state.grant, path.dirname(f.source));
-  assert.deepEqual(f.revokedTargets.map(target => target.approval), [f.doc.approval]);
+  const [previous, replacement] = f.readonlySessions;
+  assert.ok(previous && replacement);
+  assert.notEqual(previous, replacement);
+  assert.deepEqual(f.revokedSessions, [previous]);
+  f.desktop.invalidateLibraryReadonly(previous);
+  assert.equal(f.state.grant, path.dirname(f.source));
+});
+
+test('a session invalidated before delivery cannot install a late grant or cancel a matching replacement request', async t => {
+  const f = await routed(t);
+  const root = path.dirname(f.source);
+  const entered = deferred();
+  const release = deferred();
+  const previous = f.desktop.request(f.doc, { op: 'open' }, f.ports, async ticket => {
+    entered.resolve();
+    await release.promise;
+    await assert.rejects(f.desktop.deliver(ticket, { op: 'readonly', root, sessionId: 'previous' }), /grant revoked/);
+    return { ok: false };
+  });
+  await entered.promise;
+  try {
+    await f.desktop.request(f.doc, { op: 'open' }, f.ports, async ticket => {
+      f.desktop.invalidateLibraryReadonly('previous');
+      const reply = await f.desktop.deliver(ticket, { op: 'readonly', root, sessionId: 'replacement' });
+      assert.deepEqual(reply, { op: 'readonly', granted: true });
+      return { ok: true, authorizedReadonly: true };
+    });
+  } finally {
+    release.resolve();
+    await previous;
+  }
+  assert.equal(f.state.grant, root);
+});
+
+test('a revoked grant cannot be confirmed by a delayed successful reply', async t => {
+  const f = await routed(t);
+  const root = path.dirname(f.source);
+  await assert.rejects(f.desktop.request(f.doc, { op: 'open' }, f.ports, async ticket => {
+    assert.deepEqual(await f.desktop.deliver(ticket, { op: 'readonly', root, sessionId: 'closing' }),
+      { op: 'readonly', granted: true });
+    f.desktop.invalidateLibraryReadonly('closing');
+    return { ok: true, authorizedReadonly: true };
+  }), /grant expired before reply/);
+  assert.equal(f.state.grant, '');
 });
 
 test('the serving slot checks the library epoch and owner before any native effect', async t => {

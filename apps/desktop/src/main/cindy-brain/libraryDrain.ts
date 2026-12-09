@@ -24,9 +24,9 @@ export function createLibraryDrainEndpoint(deps: GhostLibrarySlotDeps, isCurrent
     if (held.has(id)) throw new Error('Library is held for maintenance');
   };
   const slot = new GhostLibrarySlot({ ...deps, assertAdmitted, routedWindows: true,
-    invalidateLibraryReadonly: windows ? target => {
-      try { windows.invalidateLibraryReadonly(target); }
-      finally { deps.invalidateLibraryReadonly?.(target); }
+    invalidateLibraryReadonly: windows ? sessionId => {
+      try { windows.invalidateLibraryReadonly(sessionId); }
+      finally { deps.invalidateLibraryReadonly?.(sessionId); }
     } : deps.invalidateLibraryReadonly });
   function run<T>(id: string, work: () => Promise<T>): Promise<T> {
     assertAdmitted(id);
