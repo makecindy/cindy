@@ -29,6 +29,7 @@ import {
 import {
   createComposerDraftSyncBridge,
   isHostComposerDraftBridgeAvailable,
+  type RemoteDraftDevicePresence,
 } from './composerDraftSyncBridge';
 import { parseRemoteNewMakerDraftKey } from '@/features/cc-agent/newMakerDraftKeys';
 import type { ComposerDraftClearReason } from '@cindy/device-link';
@@ -384,8 +385,16 @@ export function onRemoteNewSessionDraftCleared(listener: () => void): () => void
   return syncBridge.onRemoteNewSessionDraftCleared(listener);
 }
 
-export function markRemoteDraftDeviceReconnected(deviceId: string): void {
-  syncBridge.markRemoteDeviceReconnected(deviceId);
+export function observeRemoteDraftDevicePresence(presence: RemoteDraftDevicePresence): void {
+  syncBridge.observeRemoteDevicePresence(presence);
+}
+
+export function forgetRemoteDraftDevicePresence(): void {
+  syncBridge.forgetRemoteDevicePresence();
+}
+
+export function markRemoteDraftDeviceReconnected(deviceId: string): Promise<void> {
+  return syncBridge.markRemoteDeviceReconnected(deviceId);
 }
 
 function isPersistableDraftKey(sessionId: string, key: string): boolean {
