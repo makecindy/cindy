@@ -2,7 +2,7 @@ import { useCallback, useContext, useEffect, useMemo, useRef, useState, type Rea
 import { Modal, Platform, Pressable, StyleSheet, useWindowDimensions, View, type StyleProp, type ViewInstance, type ViewStyle } from 'react-native';
 import Animated, { Easing, Extrapolation, interpolate, runOnJS, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { GlassView } from 'expo-glass-effect';
-import { Check, Copy, CornerDownRight, FileText, MessageSquare, Plus, Reply, Share } from 'lucide-react-native';
+import { Check, Copy, CornerDownRight, FileText, MessageSquare, Plus, Reply, Share, Trash2 } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { BotGroupMessageView } from '@cindy/maker-shared/botGroupChat';
@@ -243,6 +243,7 @@ export type BotGroupMessageOverlayTarget = {
   onShare?: () => void;
   onReveal?: () => void;
   onShareImage?: () => void;
+  onDelete?: () => void;
 };
 
 function GlassCard({ style, pill = false, testID, children }: {
@@ -337,7 +338,7 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
 
   if (!renderedTarget) return null;
 
-  const { message, align, anchorRect, canReact, readOnly, online, shared, onQuote, onThread, onShare, onReveal, onShareImage } = renderedTarget;
+  const { message, align, anchorRect, canReact, readOnly, online, shared, onQuote, onThread, onShare, onReveal, onShareImage, onDelete } = renderedTarget;
   const copyDisabled = message.threadShare ? message.threadShare.status !== 'available' : !message.content.trim();
   const copyText = message.threadShare?.status === 'available' ? message.threadShare.content : message.content;
   const activeEmojis = new Set((reactions ?? []).filter(item => item.me).map(item => item.emoji));
@@ -367,7 +368,7 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
     });
   };
 
-  const actions: Array<{ id: string; label: string; disabled?: boolean; icon: ReactNode; onPress(): void }> = [
+  const actions: Array<{ id: string; label: string; disabled?: boolean; destructive?: boolean; icon: ReactNode; onPress(): void }> = [
     ...(onQuote ? [{ id: 'quote', label: t('message.renderer.reply'), disabled: readOnly, icon: <ChatReplyIcon size={iconSize.md} color={readOnly ? colors.textTertiary : colors.textPrimary} />, onPress: runAction(onQuote) }] : []),
     ...(onThread ? [{ id: 'thread', label: t(message.replyCount === 0 ? 'groupChat.thread.create' : 'groupChat.thread.open'), icon: <MessageSquare size={iconSize.md} strokeWidth={iconStroke.regular} color={colors.textPrimary} />, onPress: runAction(onThread) }] : []),
     {
@@ -382,6 +383,7 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
     ...(!copyDisabled ? [{ id: 'selectText', label: t('groupChat.thread.selectText'), icon: <FileText size={iconSize.md} strokeWidth={iconStroke.regular} color={colors.textPrimary} />, onPress: handoffAction(() => onSelectText(copyText)) }] : []),
     ...(onShare && !readOnly ? [{ id: 'share', label: t(shared?.bySelf ? 'groupChat.thread.showInGroup' : 'groupChat.thread.shareToGroup'), disabled: shareDisabled, icon: <CornerDownRight size={iconSize.md} strokeWidth={iconStroke.regular} color={shareDisabled ? colors.textTertiary : colors.textPrimary} />, onPress: runAction(() => (shared?.bySelf ? onReveal?.() : onShare())) }] : []),
     ...(onShareImage ? [{ id: 'image', label: t('session.shareImage.title'), icon: <Share size={iconSize.md} strokeWidth={iconStroke.regular} color={colors.textPrimary} />, onPress: runAction(onShareImage) }] : []),
+    ...(onDelete && !readOnly ? [{ id: 'delete', label: t('groupChat.thread.deleteMessage'), destructive: true, disabled: !online, icon: <Trash2 size={iconSize.md} strokeWidth={iconStroke.regular} color={online ? colors.destructive : colors.textTertiary} />, onPress: runAction(onDelete) }] : []),
   ];
 
   const showQuickBar = canReact && !readOnly;
@@ -467,7 +469,7 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
                     testID={`botGroup.thread.context.${message.id}.action.${action.id}`}
                   >
                     <View style={styles.actionIconSlot}>{action.icon}</View>
-                    <Text numberOfLines={1} style={[styles.actionLabel, action.disabled && styles.actionLabelDisabled]}>{action.label}</Text>
+                    <Text numberOfLines={1} style={[styles.actionLabel, action.destructive && { color: colors.destructive }, action.disabled && styles.actionLabelDisabled]}>{action.label}</Text>
                   </Pressable>
                 </View>
               ))}

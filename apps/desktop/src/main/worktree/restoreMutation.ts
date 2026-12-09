@@ -30,6 +30,7 @@ import {
 import * as store from './worktreeStore';
 import { createLogger } from '../logger';
 
+import type { RecordedWorktreeRestoreResult } from './restoreRecoveryCore';
 import type { WorktreeMeta } from './types';
 
 const log = createLogger('worktreeRestore');
@@ -49,7 +50,7 @@ function pendingExtrasKey(sessionId: string, worktreePath: string, owner: string
 export interface WorktreeRestoreResult {
   ok: boolean;
   snapshotApplied?: boolean;
-  reason?: 'gone' | 'no-worktree' | 'git-error';
+  reason?: 'gone' | 'no-worktree' | 'git-error' | 'references-unverified';
   detail?: string;
 }
 
@@ -205,7 +206,7 @@ async function finishRestoredWorktree(
 
 export async function restoreWorktreeFromPlan(
   sessionId: string, plan: Awaited<ReturnType<typeof getWorktreeRestorePlan>>,
-  restoreRecordedWorktree: (sessionId: string, worktreePath: string) => Promise<boolean | null>,
+  restoreRecordedWorktree: (sessionId: string, worktreePath: string) => Promise<RecordedWorktreeRestoreResult>,
   owner = '',
   assertWritable: () => void = () => {},
 ): Promise<WorktreeRestoreResult & { rebuilt?: true }> {
@@ -213,6 +214,9 @@ export async function restoreWorktreeFromPlan(
   if ('worktreePath' in status && !plan.recordUnreadable) {
     try {
       const restored = await restoreRecordedWorktree(sessionId, status.worktreePath);
+      if (restored === 'references-unverified') {
+        return { ok: false, snapshotApplied: false, reason: restored };
+      }
       if (restored !== null) {
         return {
           ok: restored,

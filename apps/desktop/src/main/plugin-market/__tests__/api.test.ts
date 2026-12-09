@@ -327,6 +327,19 @@ describe('PluginMarketApi', () => {
     expect(fetcher.mock.calls[0]![0]).toContain('/api/plugins/catalog?');
   });
 
+  it('asks every catalog page for the plugins the organization added and reads their separate count', async () => {
+    const fetcher = pagedFetcher({ plugins: [{ ...summary(PLUGIN_A, 'alpha'), organizationAdopted: true }], nextCursor: null,
+      counts: { all: 4, public: 3, organization: 1, personal: 0, official: 3, community: 0, organizationAdopted: 1 } },
+    { plugins: [], nextCursor: null, counts: null });
+    const api = new PluginMarketApi(fetcher);
+    const team = await api.catalog({ scope: 'organization', limit: 12 });
+    expect(new URL(String(fetcher.mock.calls[0]![0]), 'https://plugin.invalid').searchParams.get('organizationAdopted')).toBe('include');
+    expect(team.plugins[0]).toMatchObject({ scope: 'public', organizationAdopted: true });
+    expect(team.counts).toMatchObject({ organization: 1, organizationAdopted: 1, all: 4 });
+    await api.catalog({ scope: 'all', counts: false, cursor: 'next' });
+    expect(String(fetcher.mock.calls[1]![0])).toContain('organizationAdopted=include');
+  });
+
   it.each([undefined, 'official-model-engines'] as const)('preserves filter acknowledgement %s', async filterApplied => {
     const fetcher = pagedFetcher({ plugins: [{ ...summary(PLUGIN_A, 'alpha'), publisherKind: 'official' }],
       nextCursor: null, counts: null, ...(filterApplied ? { filterApplied } : {}) });

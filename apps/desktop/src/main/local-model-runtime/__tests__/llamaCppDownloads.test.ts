@@ -5,12 +5,20 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   allowedDownloadUrl,
-  downloadLlamaCppAsset,
+  downloadLlamaCppAsset as transferAsset,
   pickLlamaCppRelease,
   selectGgufShards,
-  resolveHfRepository,
+  resolveHfRepository as resolveRepository,
 } from '../llamaCppDownloads.js';
 import { validLlamaCppFile, validLlamaCppRepo } from '../../../shared/llamaCpp.js';
+
+import { createDownloader } from '../../downloader/service.js';
+const ports = { fetch: (input: Parameters<typeof fetch>[0], init?: RequestInit) => fetch(input, init), transfer: createDownloader() };
+function downloadLlamaCppAsset(...args: [Parameters<typeof transferAsset>[0], string, 'hf' | 'github', AbortSignal,
+  Parameters<typeof transferAsset>[4], boolean?, Parameters<typeof transferAsset>[6]?]) {
+  const [asset, file, source, signal, progress, resume, events] = args;
+  return transferAsset(asset, file, source, signal, progress, resume, events, ports);
+}
 
 const fsMocks = vi.hoisted(() => ({ stat: vi.fn() }));
 vi.mock('node:fs/promises', async (original) => ({
@@ -305,7 +313,7 @@ describe('managed llama.cpp downloads', () => {
         }),
       ),
     );
-    const result = await resolveHfRepository('owner/repo', new AbortController().signal);
+    const result = await resolveRepository('owner/repo', new AbortController().signal, ports);
     expect(result.revision).toBe('b'.repeat(40));
     expect(result.files.map((f) => f.name)).toEqual(['a.gguf']);
   });

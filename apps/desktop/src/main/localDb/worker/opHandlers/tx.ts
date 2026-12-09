@@ -929,6 +929,11 @@ function botsCreateChannelLane(db: Database.Database, args: BotsCreateChannelLan
         AND s.source = 'bot' AND s.status = 'active'
       LIMIT 1`).get(botId, role, routeKey) as { sessionId: string } | undefined;
     if (existing) return { sessionId: existing.sessionId, created: false };
+    db.prepare(`UPDATE bot_session_links
+      SET archived_at = ?
+      WHERE bot_id = ? AND role = ? AND route_key = ? AND archived_at IS NULL
+        AND session_id IN (SELECT id FROM sessions WHERE status != 'active')`)
+      .run(createdAt, botId, role, routeKey);
     insertBotSession(db, s);
     db.prepare(`INSERT INTO bot_session_links
       (id, bot_id, session_id, profile_version, role, route_key, created_at, archived_at)
@@ -2448,19 +2453,28 @@ function imRotateSession(
     ? null
     : asRecord(payload.detachBinding, 'im.rotateSession detachBinding');
   const now = expectNumber(payload.now, 'now');
+  const imBotContextId = nullableString(session.imBotContextId);
+  const imUserId = nullableString(session.imUserId);
+  const feishuBotAppId = nullableString(session.feishuBotAppId);
+  const feishuOpenId = nullableString(session.feishuOpenId);
+  if (!(imBotContextId && imUserId) && !(feishuBotAppId && feishuOpenId)) {
+    throw new Error('im.rotateSession requires routing markers');
+  }
   const readPrevious = db.prepare('SELECT status FROM sessions WHERE id = ? LIMIT 1');
   const insertCurrent = db.prepare(
     `INSERT INTO sessions (
       id, title, title_source, working_dir, workspace_kind, model, effort, permission_mode,
       fast_mode, status, agent_kind, provider_id, source, im_bot_context_id,
-      im_user_id, im_default_route, agent_device_id, created_at, updated_at, user_send_at
-    ) VALUES (?, ?, 'default', ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      im_user_id, feishu_bot_app_id, feishu_open_id, im_default_route, agent_device_id, created_at, updated_at, user_send_at
+    ) VALUES (?, ?, 'default', ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   const retirePrevious = db.prepare(
     `UPDATE sessions
      SET status = CASE WHEN status = 'deleted' THEN 'deleted' ELSE 'archived' END,
          im_bot_context_id = NULL,
          im_user_id = NULL,
+         feishu_bot_app_id = NULL,
+         feishu_open_id = NULL,
          updated_at = ?
      WHERE id = ?`,
   );
@@ -2485,8 +2499,10 @@ function imRotateSession(
       expectString(session.agentKind, 'session.agentKind'),
       nullableString(session.providerId),
       expectString(session.source, 'session.source'),
-      expectString(session.imBotContextId, 'session.imBotContextId'),
-      expectString(session.imUserId, 'session.imUserId'),
+      imBotContextId,
+      imUserId,
+      feishuBotAppId,
+      feishuOpenId,
       nullableString(session.imDefaultRoute),
       nullableString(session.agentDeviceId),
       now,
@@ -3082,6 +3098,7 @@ function forkSession(db: Database.Database, args: unknown): { messageCount: numb
           legacyTranscriptParentUuids,
           toolParentUuids,
           nativeForkAnchorSessionMap,
+          message,
         ),
         message.agent_kind,
         message.created_at - historyTimeOffset,
@@ -3668,21 +3685,46 @@ function orcaReleaseWorkerCreationReservation(db: Database.Database, args: unkno
   );
 }
 
+function forkedOrcaReportId(
+  message: { client_id: string; role: string; content: string },
+  parsedMeta: Record<string, unknown> | null,
+): string | null {
+  if (message.role !== 'user') return null;
+  let body: unknown;
+  try {
+    body = JSON.parse(message.content);
+  } catch {
+    return null;
+  }
+  if (!isRecord(body) || body.orcaSource !== 'worker' || typeof body.content !== 'string') return null;
+  const origin = parsedMeta?.origin;
+  if (isRecord(origin) && origin.kind !== 'orca') return null;
+  const existing = typeof parsedMeta?.orcaReportId === 'string' ? parsedMeta.orcaReportId.trim() : '';
+  if (existing) return existing;
+  const clientId = message.client_id.trim();
+  return clientId || null;
+}
+
 function remapForkedAgentMeta(
   raw: string | null,
   map: Map<string, string>,
   legacyTranscriptParentUuids: Set<string> = new Set(),
   toolParentUuids: Set<string> = new Set(),
   nativeForkAnchorSessionMap: Map<string, string> = new Map(),
+  message?: { client_id: string; role: string; content: string },
 ): string | null {
-  if (!raw || raw === 'null') return raw;
-  let parsed: Record<string, unknown>;
+  if (!raw || raw === 'null') {
+    const reportId = message ? forkedOrcaReportId(message, null) : null;
+    return reportId ? JSON.stringify({ orcaReportId: reportId }) : raw;
+  }
+  let parsed: unknown;
   try {
-    parsed = JSON.parse(raw) as Record<string, unknown>;
+    parsed = JSON.parse(raw);
   } catch {
     return raw;
   }
-  const next = { ...parsed };
+  if (!isRecord(parsed)) return raw;
+  const next: Record<string, unknown> = { ...parsed };
   if (
     typeof next.uuid === 'string' &&
     legacyTranscriptParentUuids.has(next.uuid) &&
@@ -3720,6 +3762,8 @@ function remapForkedAgentMeta(
     const mapped = nativeForkAnchorSessionMap.get(nativeForkAnchor.sdkSessionId);
     if (mapped) next.nativeForkAnchor = { ...nativeForkAnchor, sdkSessionId: mapped };
   }
+  const reportId = message ? forkedOrcaReportId(message, next) : null;
+  if (reportId) next.orcaReportId = reportId;
   return JSON.stringify(next);
 }
 

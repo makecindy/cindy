@@ -2822,13 +2822,14 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
   );
 
   it.each([
-    { model: 'byom-reasoner', effort: 'xhigh' as const },
-    { model: 'gpt-6-astra', effort: 'max' as const },
-    { model: 'gpt-5.6-terra', effort: 'medium' as const },
+    { model: 'byom-reasoner', effort: 'xhigh' as const, rejectsCacheOptions: false },
+    { model: 'gpt-6-astra', effort: 'max' as const, rejectsCacheOptions: false },
+    { model: 'gpt-6-astra', effort: 'max' as const, rejectsCacheOptions: true },
+    { model: 'gpt-5.6-terra', effort: 'medium' as const, rejectsCacheOptions: false },
   ])(
-    'BYOM Responses: $model sends $effort with compatible cache parameters',
+    'BYOM Responses: $model sends $effort with compatible cache parameters (rejects options: $rejectsCacheOptions)',
     { timeout: 60_000 },
-    async ({ model, effort }) => {
+    async ({ model, effort, rejectsCacheOptions }) => {
       const nativeSeen: Array<{
         url: string;
         auth: string | undefined;
@@ -2845,6 +2846,12 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
             auth: req.headers.authorization as string | undefined,
             body,
           });
+          if (rejectsCacheOptions && Object.hasOwn(JSON.parse(body), 'prompt_cache_options')) {
+            res.writeHead(400, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ error: { code: 'upstream_rejected',
+              type: 'invalid_request_error', message: 'The upstream rejected the request' } }));
+            return;
+          }
           res.writeHead(200, {
             'content-type': 'text/event-stream',
             'cache-control': 'no-cache',
@@ -2930,6 +2937,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         const completed = await done;
         expect(completed?.data).toMatchObject({
           status: 'completed',
+          result: 'pong from Responses',
           usage: {
             inputTokens: 50_000, outputTokens: 100,
             cacheReadTokens: 200_000, cacheCreationTokens: 50_000,
@@ -2937,7 +2945,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
           },
         });
 
-        expect(nativeSeen).toHaveLength(1);
+        expect(nativeSeen).toHaveLength(rejectsCacheOptions ? 2 : 1);
         expect(nativeSeen[0]?.url).toMatch(/\/responses(?:\?|$)/);
         expect(nativeSeen[0]?.auth).toContain('responses-secret-key');
         expect(JSON.parse(nativeSeen[0]?.body ?? '{}')).toMatchObject({
@@ -2945,6 +2953,12 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
           reasoning: { effort },
         });
         const payload = JSON.parse(nativeSeen[0]?.body ?? '{}');
+        if (rejectsCacheOptions) {
+          const { prompt_cache_options, prompt_cache_key, ...rest } = payload;
+          expect(prompt_cache_options).toEqual({ ttl: '30m' });
+          expect(prompt_cache_key).toEqual(expect.any(String));
+          expect(JSON.parse(nativeSeen[1].body)).toEqual(rest);
+        }
         if (model === 'gpt-6-astra') {
           expect(payload.prompt_cache_retention).toBeUndefined();
           expect(payload.prompt_cache_options).toEqual({ ttl: '30m' });

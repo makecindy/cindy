@@ -12,6 +12,7 @@ vi.mock('../../localDb/client/current.js', async () => {
   const { tx } = await import('../../localDb/worker/opHandlers/tx.js');
   const { drizzle: wrap } = await import('drizzle-orm/better-sqlite3');
   return {
+    ...await vi.importActual<typeof import('../../localDb/client/current.js')>('../../localDb/client/current.js'),
     getDbClient: () => ({
       drizzle: wrap(h.sqlite!),
       tx: async (name: string, args: unknown) => tx(h.sqlite!, { name, args }),
@@ -156,6 +157,7 @@ function createHarness(
   script: Script,
   overrides: Partial<BotGroupChatServiceDeps> = {},
   delays: Record<string, number> = {},
+  botForSession = (id: string) => id.replace(/^(lane|plan)-/, ''),
 ): Harness {
   const dispatches: Harness['dispatches'] = [];
   const lanes: Harness['lanes'] = [];
@@ -169,7 +171,7 @@ function createHarness(
       return { ok: true, sessionId: `${input.plan ? 'plan' : 'lane'}-${input.botId}` };
     },
     dispatch: async (params) => {
-      const botId = params.targetSessionId.replace(/^(lane|plan)-/, '');
+      const botId = botForSession(params.targetSessionId);
       const index = dispatches.length;
       dispatches.push({
         botId,
@@ -226,6 +228,162 @@ describe('botGroupChatService', () => {
   afterEach(() => {
     vi.useRealTimers();
     h.sqlite?.close();
+  });
+
+  it('inspects an unmodified waiting SQLite group after the legacy importer writes its workspace and receipt', async () => {
+    const { randomUUID } = await import('node:crypto');
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'group-handoff-'));
+    const { configureUserDataDir } = await import('../../userDataPath.js');
+    const { commitVolatileAppSession } = await import('../../appSessionState.js');
+    const { chatMigrationReceipts } = await import('../chatMigrationReceipts.js');
+    const { chatServerWorkspaces, chatServerAutoContinueRooms } = await import('../chatServerWorkspaces.js');
+    const { ChatResponseError } = await import('../chatServerErrors.js');
+    const { importGroupPlans } = await import('../chatGroupImportPlans.js');
+    const { migrateLocalGroups } = await import('../chatServerMigration.js');
+    const { inspectHostGroupHistory, inspectWaitingGroupSession } = await import('../../../../../host/src/agent/group-handoff-inspection.js');
+    configureUserDataDir(root);
+    commitVolatileAppSession('cloud', 'fixture-owner');
+    const { createBetterSqliteDatabase } = await import('../../localDb/betterSqliteFactory.js');
+    const { runMigrationReplay } = await import('../../localDb/migrationRunner.js');
+    const { ensureBotGroupLane } = await import('../../localDb/ipc/botGroupLaneCore.js');
+    const { getDbClient, setCurrentDbClient, clearCurrentDbClient } = await import('../../localDb/client/current.js');
+    const { createBotGroupWorkDir, botGroupFolderPath } = await import('../botGroupWorkDir.js');
+    const { setSessionOpeningModelAdmission } = await import('../../localDb/sessionOpening.js');
+    const database = path.join(root, 'legacy.db');
+    h.sqlite!.close();
+    const desktop = path.resolve(__dirname, '../../../..');
+    const open = () => {
+      const handle = createBetterSqliteDatabase(database);
+      const extension = process.platform === 'win32' ? 'dll' : process.platform === 'darwin' ? 'dylib' : 'so';
+      handle.loadExtension(path.join(desktop, 'native/sqlite-vec', process.platform + '-' + process.arch, 'vec0.' + extension));
+      return handle;
+    };
+    h.sqlite = open();
+    runMigrationReplay(h.sqlite, { drizzleDir: path.join(desktop, 'drizzle') });
+    for (const id of ['mimi', 'xiaoman', 'abu']) {
+      h.sqlite.prepare('INSERT INTO bot_profiles (id, display_name, created_at, updated_at) VALUES (?, ?, 1, 1)').run(id, id);
+      h.sqlite.prepare('INSERT INTO bot_profile_versions (id, bot_id, version, created_at) VALUES (?, ?, 1, 1)').run(randomUUID(), id);
+    }
+    setCurrentDbClient(getDbClient(), 'fixture-owner');
+    setSessionOpeningModelAdmission(async body => body);
+    const workDir = createBotGroupWorkDir({
+      ownerRoot: () => root,
+      defaultFolder: async id => {
+        const dir = botGroupFolderPath(root, id);
+        await fs.promises.mkdir(dir, { recursive: true });
+        return dir;
+      },
+      detectRepo: async () => ({ gitInstalled: false, isGitRepo: false }),
+      git: async () => '', prepareWorktree: async () => { throw new Error('unexpected worktree'); },
+      trashItem: async () => { throw new Error('unexpected trash'); },
+    });
+    const legacyService = () => createHarness(() => 'draft complete', { createId: randomUUID,
+      ensureLane: input => ensureBotGroupLane({
+        captureOwner: () => ({ userDataDir: root, assertCurrent() {} }), db: getDbClient,
+        readPrimaryRoute: async () => ({ model: 'fixture', harness: 'claude', providerId: null, effort: '', fastMode: false }),
+        syncLanePermission: async () => {}, syncLinkedPermissions: async () => {}, sessionCreated() {}, sessionArchived() {},
+      }, input),
+      decidePlan: async () => ({ ...THREE_STEPS, steps: [THREE_STEPS.steps[0]!, THREE_STEPS.steps[1]!,
+        { botId: 'mimi', task: 'Review the result' }] }), workDir }, {},
+      id => (h.sqlite!.prepare('SELECT bot_id FROM bot_session_links WHERE session_id = ?').get(id) as { bot_id: string }).bot_id);
+    let harness = legacyService();
+    try {
+      const groupId = await createGroup(harness);
+      const localPlan = await proposePlan(harness, groupId);
+      expect(await harness.service.startPlan({ groupId, planId: localPlan.id })).toEqual({ ok: true });
+      await waitForIdle(harness, groupId);
+      const original = harness.dispatches.at(-1)!;
+      expect(original.botId).toBe('mimi');
+      expect(original.sessionId).toMatch(/^[0-9a-f-]{36}$/);
+      expect(await harness.service.continuePlan({ groupId, planId: localPlan.id })).toEqual({ ok: true });
+      const group = await waitForIdle(harness, groupId);
+      expect(openPlan(group)).toMatchObject({ status: 'waiting', currentStep: 1 });
+      const roomId = randomUUID(), serverPlanId = randomUUID(), planMessageId = randomUUID();
+      const endpoint = 'http://127.0.0.1', selfId = randomUUID(), current = () => true;
+      const db = (await import('../../localDb/client/current.js')).getDbClient().drizzle;
+      const actors = group.members.map(m => ({ id: randomUUID(), externalId: m.botId, kind: 'bot', name: m.name }));
+      const actorId = (bot: string) => actors.find(a => a.externalId === bot)?.id;
+      let cursor: string | null = null;
+      let serverPlan: unknown;
+      const writes: string[] = [];
+      const snapshot = { room: { id: roomId, organizer_id: actorId('mimi'), archived: false, kind: 'group' },
+        members: [{ id: selfId, state: 'joined' }] };
+      const api: import('../chatServerMigration.js').ChatApi = async <T>(route: string, method = 'GET', payload?: unknown) => {
+        const body = payload as { messages: {sourceId: string}[]; steps: object[]; status: string; currentStep: number };
+        if (method !== 'GET') writes.push(route);
+        if (route === '/conversations') return { id: roomId } as T;
+        if (route === `/conversations/${groupId}/snapshot`) throw new ChatResponseError('CONVERSATION_NOT_FOUND', 404);
+        if (route.endsWith('/snapshot')) return snapshot as T;
+        if (route.endsWith('/import')) { cursor = body.messages.at(-1)!.sourceId; return {} as T; }
+        if (route.includes('/import?')) return { sourceId: cursor } as T;
+        if (route.includes('/plan-source?')) return { messageId: planMessageId } as T;
+        if (route.endsWith('/plans') && method === 'POST') {
+          serverPlan = { id: serverPlanId, source_message_id: planMessageId, current_step: body.currentStep,
+            status: body.status, steps: body.steps.map((step, position) => ({ ...step, position })) };
+          return serverPlan as T;
+        }
+        if (route.endsWith('/plans')) return [serverPlan] as T;
+        throw new Error(route);
+      };
+      const workspaces = () => chatServerWorkspaces(endpoint, selfId, current);
+      const receipts = chatMigrationReceipts(endpoint, selfId, current);
+      const imported = await migrateLocalGroups({ api, selfId, current, receipts, groups: async () => [group],
+        messages: async (_id, after) => group.messages.filter(m => m.sequence > after),
+        bot: async id => actorId(id)!, attachments: async () => [],
+        plan: async () => openPlan(group),
+        afterMessages: (source, room) => importGroupPlans(source, room, { db, workspaces, actors: () => actors,
+          api, snapshot: () => api('/conversations/' + room + '/snapshot'), managementActor: () => undefined }),
+      });
+      expect(imported.get(groupId)).toBe(roomId);
+      const ctx = { db, endpoint, selfId, current, actorId, get: api };
+      const before = writes.length;
+      expect(workspaces().read(roomId)).toEqual({ projectDir: null, plans: {
+        [serverPlanId]: { workDir: botGroupFolderPath(root, groupId), branch: null, ownerSessionId: null },
+      } });
+      expect(chatServerAutoContinueRooms(endpoint, selfId, current).readPrimary()).toEqual([]);
+      expect(await inspectHostGroupHistory(ctx, groupId)).toEqual({
+        status: 'matched', roomId, planIds: new Map([[localPlan.id, serverPlanId]]),
+      });
+      const links = () => h.sqlite!.prepare('SELECT * FROM bot_session_links ORDER BY id').all();
+      const beforeLinks = links();
+      expect(beforeLinks).toContainEqual(expect.objectContaining({ session_id: original.sessionId, bot_id: 'mimi', role: 'group', archived_at: null }));
+      const sessions = () => h.sqlite!.prepare('SELECT id, status FROM sessions ORDER BY id').all();
+      const beforeSessions = sessions();
+      expect(beforeSessions).toContainEqual({ id: original.sessionId, status: 'active' });
+      const dispatches = harness.dispatches.length;
+      expect(await inspectWaitingGroupSession(ctx, roomId, serverPlanId, {
+        deviceId: 'desk', botId: original.botId, sessionId: original.sessionId, access: { mode: 'owner', revision: 1 },
+      })).toBeNull();
+      expect(links()).toEqual(beforeLinks);
+      expect(writes).toHaveLength(before);
+      expect(harness.dispatches).toHaveLength(dispatches);
+      harness.service.dispose();
+      h.sqlite!.close();
+      h.sqlite = open();
+      setCurrentDbClient(getDbClient(), 'fixture-owner');
+      harness = legacyService();
+      const settlements = vi.spyOn(harness.service, 'settleLaneTurn');
+      expect(await harness.service.continuePlan({ groupId, planId: localPlan.id })).toEqual({ ok: true });
+      const finished = await waitForIdle(harness, groupId);
+      expect(settlements).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId: original.sessionId, outcome: 'done' }));
+      expect(harness.dispatches).toHaveLength(1);
+      expect(harness.dispatches[0]).toMatchObject({ botId: original.botId, sessionId: original.sessionId });
+      expect(finished.plans.find(p => p.id === localPlan.id)).toMatchObject({ status: 'done' });
+      const lastStep = finished.plans.find(p => p.id === localPlan.id)!.steps[2]!;
+      expect(lastStep.status).toBe('done');
+      expect(finished.messages.filter(m => m.id === lastStep.resultMessageId)).toHaveLength(1);
+      expect(links()).toEqual(beforeLinks);
+      expect(sessions()).toEqual(beforeSessions);
+    } finally {
+      harness.service.dispose();
+      clearCurrentDbClient();
+      h.sqlite?.close();
+      h.sqlite = null;
+      commitVolatileAppSession('signed-out');
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('creates a group only with 2–6 usable Bots', async () => {
@@ -702,7 +860,7 @@ describe('group mention and prompt helpers', () => {
 });
 
 const NONE = { all: false, botIds: [] as string[] };
-const THREE_STEPS: PlanDecision = {
+const THREE_STEPS: Extract<PlanDecision, { needsPlan: true }> = {
   needsPlan: true,
   steps: [
     { botId: 'mimi', task: '想清楚这页讲什么' },

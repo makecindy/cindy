@@ -224,7 +224,7 @@ it('resolves cached join notices in the current language without fetching the ro
     const restored = (await readCachedChatRoster('alice', 'global'))!.items[0];
     for (const [locale, expected] of [
       ['en', 'Taylor joined the group'], ['ja', 'Taylorさんがグループに参加しました'],
-      ['ko', 'Taylor 님이 그룹에 참여했습니다'], ['zh-TW', 'Taylor加入了群聊'], ['zh-CN', 'Taylor加入了群聊'],
+      ['ko', 'Taylor 님이 그룹에 참여했습니다'], ['zh-TW', 'Taylor 加入了群聊'], ['zh-CN', 'Taylor 加入了群聊'],
     ]) {
       await i18n.changeLanguage(locale);
       expect(resolveRemoteText(row.item.display.preview!, i18n.language)).toBe(expected);

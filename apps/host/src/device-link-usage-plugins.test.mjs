@@ -272,6 +272,9 @@ before(async () => {
       },
     },
     modelCatalog: {
+      assertReceivedShareNotRemoved(shareId) {
+        if (shareId === 'removed') throw new Error('[REMOTE_AGENT_SHARE_REMOVED] this share was removed');
+      },
       invoke: async (deviceId, channel, invokeArgs) => {
         catalogInvokes.push({ deviceId, channel, invokeArgs });
         if (modelSourceRevoked) return { ok: false, error: { code: 'ACCESS_REVOKED', message: 'access revoked by target device' } };
@@ -643,6 +646,13 @@ test('model-catalog:read and model-favorites get/apply/CAS/push work end-to-end'
   });
   assert.equal(catalog.ok, true, JSON.stringify(catalog));
   assert.equal(catalog.result[0].id, 'xd');
+  assert.equal(catalogInvokes.length, 1);
+  const removedShare = await controller.invoke('host', {
+    channel: CONTROLLED_MODEL_CATALOG_CHANNEL,
+    args: [{ op: 'read', agentDeviceId: 'share:removed', channel: 'maker:provider:list', args: [] }],
+  });
+  assert.equal(removedShare.ok, false);
+  assert.match(removedShare.error.message, /REMOTE_AGENT_SHARE_REMOVED/);
   assert.equal(catalogInvokes.length, 1);
   modelSourceRevoked = true;
   try {

@@ -196,6 +196,12 @@ export interface OrcaMcpDeps extends WorkerBatchContext {
   readWorker: (params: { leadSessionId: string; workerId: string }) => Promise<
     ControlResult<OrcaWorkerDiagnosticOutput, 'WORKER_NOT_FOUND' | 'LEAD_NOT_SUPPORTED'>
   >;
+  readReport?: (params: { leadSessionId: string; reportId: string; offset: number }) => Promise<
+    ControlResult<
+      { page: Record<string, unknown> },
+      'REPORT_NOT_FOUND' | 'LEAD_NOT_SUPPORTED' | 'HOST_NOT_READY' | 'PERMISSION_DENIED' | 'INTERNAL'
+    >
+  >;
 }
 
 export interface OrcaWorkspaceInfo {
@@ -394,6 +400,25 @@ function registerOrcaDiagnosticTools(
       });
     },
   });
+  const readReport = deps.readReport;
+  if (readReport) {
+    sink.register({
+      name: 'read_report',
+      category: 'control',
+      description: 'Read the full text of one worker report by the report_id in its notice. Use only when the summary is not enough; pages by offset.',
+      inputShape: {
+        report_id: z.string().min(1).max(256),
+        offset: z.number().int().nonnegative().optional().describe('next_offset from the previous page'),
+      },
+      handler: async ({ report_id, offset }) => {
+        const ctx = resolveLeadSessionContext(getSessionContext);
+        if (!ctx) return errorPayload('LEAD_NOT_SUPPORTED', '当前 session 类型不支持作为 Lead。');
+        const result = await readReport({ leadSessionId: ctx.sessionId, reportId: report_id, offset: offset ?? 0 });
+        if (!result.ok) return controlErrorPayload(result);
+        return okPayload(result.page);
+      },
+    });
+  }
 }
 
 export function createOrcaMcpServer(

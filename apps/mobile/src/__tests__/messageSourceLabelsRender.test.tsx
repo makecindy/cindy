@@ -30,6 +30,7 @@ vi.mock('@cindy/maker-shared', async () => ({
   ...await import('../../../../packages/maker-shared/src/outputLimitError'),
   ...await import('../../../../packages/maker-shared/src/taskTags'),
   ...await import('../../../../packages/maker-shared/src/userBubbleAppearance'),
+  ...await import('../../../../packages/maker-shared/src/hostTurnIdentity'),
 }));
 vi.mock('@cindy/model-providers', async () => ({
   ...await import('../../../../packages/model-providers/src/classification'),
@@ -1428,6 +1429,36 @@ it('opens managed audio on tap and reflects the viewer states on the message car
     expect(resolve).toHaveBeenLastCalledWith(
       { kind: 'audio', url, previewable: false }, { signal: expect.any(AbortSignal), front: true, forceRefresh: true },
     );
+  } finally {
+    mounted.unmount();
+  }
+});
+
+it.each([
+  ['generate_image', true],
+  ['Read', false],
+] as const)('places %s process images outside the fold only for generated pictures', (toolName, outside) => {
+  const url = `cindy-media://blobs/${'a'.repeat(64)}.png`;
+  const rows: RemoteMessage[] = [
+    { ...msg(`${toolName}-ask`, 'Draw a poster', null), role: 'user' },
+    { ...msg(`${toolName}-step`, { toolName, toolUseId: `${toolName}-step`, acpKind: 'other', input: {} }, null), role: 'tool_use', toolUseId: `${toolName}-step` },
+    { ...msg(`${toolName}-result`, JSON.stringify({ text: 'Done', cindy_process_media: [{ kind: 'image', url }] }), null),
+      role: 'tool_result', toolUseId: `${toolName}-step` },
+    { ...msg(`${toolName}-reply`, 'Here is the poster.', { assistantPhase: 'final_answer', turnCompleted: true }), role: 'assistant' },
+  ];
+  const items = buildMobileMessageRenderItems(rows);
+  expect(items.flatMap((item) => item.type === 'tool_media' ? item.tools.flatMap((tool) => tool.media?.map((media) => media.url) ?? []) : []))
+    .toEqual(outside ? [url] : []);
+  const mounted = mount([], { items });
+  try {
+    const previews = () => mounted.host.querySelectorAll('[data-testid="message.mediaPreviewButton"]');
+    expect(mounted.host.querySelectorAll('[data-testid="message.toolMediaBlock"] [data-testid="message.mediaPreviewButton"]'))
+      .toHaveLength(outside ? 1 : 0);
+    for (const toggle of mounted.host.querySelectorAll<HTMLElement>('[data-testid="message.workGroupToggle"], [data-testid="message.toolGroupToggle"]')) {
+      act(() => toggle.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    }
+    expect(mounted.host.querySelector('[data-testid="message.toolRow"]')).not.toBeNull();
+    expect(previews()).toHaveLength(1);
   } finally {
     mounted.unmount();
   }

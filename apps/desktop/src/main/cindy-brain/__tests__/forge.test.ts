@@ -1,4 +1,5 @@
 import { getPluginToolUi } from '@cindy/plugin-protocol';
+import { createRequire } from 'node:module';
 import { runInNewContext } from 'node:vm';
 
 import crypto from 'node:crypto';
@@ -1399,6 +1400,46 @@ describe('打包上限与协议常量', () => {
 });
 
 describe('scaffoldGhostDir', () => {
+  it('enables saving only when the example form can load the SDK and call host tools', async () => {
+    const dir = path.join(workDir, 'form-compatibility');
+    const result = await scaffoldGhostDir(
+      { dir, template: 'plain', id: 'form-check', name: 'Form', withUi: true },
+      { sessionWorkdir: workDir },
+    );
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+    const page = await fs.promises.readFile(path.join(dir, 'ui/page.html'), 'utf8');
+    const { JSDOM } = createRequire(import.meta.url)('jsdom');
+    const { transform } = await import('esbuild');
+    const { window } = new JSDOM(page);
+    try {
+      const script = window.document.querySelector('script[type="module"]').textContent;
+      const { code } = await transform(script, { format: 'cjs', supported: { 'dynamic-import': false } });
+      for (const mode of ['no-sdk', 'no-tools', 'supported']) {
+        const document = window.document.cloneNode(true);
+        const upgrade = document.querySelector('#upgrade');
+        const save = document.querySelector('#save');
+        expect(upgrade.hidden).toBe(true);
+        expect(save.disabled).toBe(true);
+        await runInNewContext(code, {
+          document, AbortController,
+          require(name: string) {
+            expect(name).toBe('@modelcontextprotocol/ext-apps');
+            if (mode === 'no-sdk') throw new Error('SDK unavailable');
+            return { App: class {
+              async connect() {}
+              getHostCapabilities() { return mode === 'supported' ? { serverTools: {} } : {}; }
+              getHostContext() { return {}; }
+            } };
+          },
+        });
+        expect(upgrade.hidden, mode).toBe(mode === 'supported');
+        expect(save.disabled, mode).toBe(mode !== 'supported');
+      }
+    } finally {
+      window.close();
+    }
+  });
+
   it('fails closed when the scaffold parent has no trustworthy filesystem identity', async () => {
     const parentStat = await fs.promises.lstat(workDir, { bigint: true });
     const realPath = await fs.promises.realpath(workDir);
@@ -1508,8 +1549,6 @@ describe('scaffoldGhostDir', () => {
       if (withUi) {
         expect(result.files).toContain('ui/page.html');
         expect(getPluginToolUi(packed.manifest)?.resources[0].uri).toBe('ui://interactive-records/v1');
-        const page = await fs.promises.readFile(path.join(dir, 'ui/page.html'), 'utf8');
-        expect(page).toContain("import { App } from '@modelcontextprotocol/ext-apps'");
         let handler: ((message: unknown) => unknown) | undefined;
         const results: Array<{ result: { structuredContent: unknown } }> = [];
         runInNewContext(mainSource, { cindy: { onHostMessage: (callback: typeof handler) => { handler = callback; }, send: (message: typeof results[number]) => { results.push(message); } } });

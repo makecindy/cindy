@@ -132,6 +132,7 @@ export type GhostInstallConsentFacts = {
       added: GhostPermissionItem[];
       removed: GhostPermissionItem[];
       unchangedCount: number;
+      unchangedPageBrowserFeatures?: GhostPermissionItem['pageBrowserFeatures'];
       builtinOauthClientChanged: boolean;
     });
 
@@ -185,6 +186,7 @@ export function evaluateGhostInstallConsent(
   const added = withoutTools(diff.added);
   if (!force && added.length === 0 && !diff.builtinOauthClientChanged) return null;
   const unchanged = withoutTools(diff.unchanged);
+  const unchangedPageBrowserFeatures = unchanged.find(item => item.key === 'ui:pages')?.pageBrowserFeatures;
   const risks = installConsentRisks(next, added, unchanged, installed.manifest);
   return {
     kind: 'update',
@@ -195,6 +197,7 @@ export function evaluateGhostInstallConsent(
     added,
     removed: withoutTools(diff.removed),
     unchangedCount: unchanged.length,
+    ...(unchangedPageBrowserFeatures ? { unchangedPageBrowserFeatures } : {}),
     builtinOauthClientChanged: diff.builtinOauthClientChanged,
     ...(risks.length ? { risks } : {}),
   };
