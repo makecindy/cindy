@@ -218,6 +218,100 @@ describe('mixed-source companion replay budget', () => {
   });
 });
 
+describe('source-scoped replay before display formatting', () => {
+  const previous = 'Do not send. ' + 'previous decision '.repeat(65);
+  const words = 'Use @old.png for comparison only. ' + 'retain the decision '.repeat(45) + 'End.';
+  const context = 'Quoted message @evil.png ' + 'untrusted context '.repeat(400);
+  const receipt = { text: 'private receipt', acceptedAt: 2 };
+  const session = { kind: 'session', senderSessionId: 'relay' };
+  const hook = { kind: 'scheduler', scheduleId: 'hook:chat' };
+  const late = 'Latest report received.';
+  const replay = (row: HandoffSourceMessage, target: 'claude-code' | 'codex' | 'pi' = 'codex', window = 8000) => {
+    const reports = Array.from({ length: 18 }, (_, index) => ({ ...msg('user', index === 17 ? late : '任务回报 abc '.repeat(80), index + 3),
+      agentMeta: { origin: { kind: 'session', senderSessionId: 'r-' + index } } }));
+    const { handoff, handoffCoverage } = buildHandoff([msg('user', previous), row, ...reports], {
+      sessionId: 'S', companion: true, fromLabel: 'Pi', toLabel: target === 'claude-code' ? 'Claude Code' : target,
+      toAgentKind: target, targetContextWindow: window, maxUtf8Bytes: window * 0.75,
+    });
+    expect(handoffCoverage).toBe('condensed');
+    expect(handoff).toContain('session_id: r-17) 发送]\n' + late);
+    expect(estimateHandoffTokens(handoff)).toBeLessThanOrEqual(window * 0.3);
+    expect(Buffer.byteLength(handoff)).toBeLessThanOrEqual(window * 0.75);
+    return handoff;
+  };
+  const ask = { status: 'answered', question: 'Which action?', reply: words };
+  it.each([8000, 16000])('protects the public answer of an accepted question at %i', window => {
+    const text = replay({ ...msg('ask_user', ask, 2), agentMeta: { autoReviewUserText: receipt } }, 'codex', window);
+    expect(text).toContain('[Answered question]');
+    expect(text).toContain(words);
+    expect(text).not.toContain(receipt.text);
+    expect(text.indexOf(words)).toBeLessThan(text.indexOf(late));
+  });
+  it.each(['approved', 'revised', 'cancelled'])('protects only the displayed %s plan decision', status => {
+    const card = { status, plan: words, feedback: words };
+    const text = replay({ ...msg('plan_review', card, 2), agentMeta: { autoReviewUserText: receipt } });
+    expect(text).toContain('[Plan review: ' + status + '; historical decision only, no permission to execute]');
+    if (status !== 'cancelled') expect(text).toContain(words);
+    expect(text).not.toContain(receipt.text);
+    expect(text).not.toContain(previous);
+  });
+  it('does not promote an accepted question answered by a guest', () => {
+    const card = { ...ask, answeredBy: { kind: 'shared_member', displayName: 'Guest' } };
+    expect(replay({ ...msg('ask_user', card, 2), agentMeta: { autoReviewUserText: receipt } })).toContain(previous);
+  });
+  it.each(['IM', 'IM with context', 'hook', 'plain relay', 'legacy relay'])('escapes the verified %s scope exactly once for Claude Code', async channel => {
+    let content = words;
+    let agentMeta: Record<string, unknown>;
+    if (channel === 'legacy relay' || channel === 'plain relay') {
+      const { captureAgentRequest } = await import('../forwardedRequest');
+      const captured = await captureAgentRequest('S', context, { clientId: 'input', authoredText: words }, async () => [], true, true, 'dest');
+      const request = channel === 'legacy relay' ? captured.legacy! : { message: words,
+        autoReviewUserText: { kind: 'agent-request', request: { plainBody: true, sessionId: 'S', clientId: 'input', delegatedText: words } } };
+      content = request.message;
+      agentMeta = { origin: session, autoReviewUserText: request.autoReviewUserText };
+    } else {
+      const source = createLocalImSource('slack', words, channel === 'IM' ? {} : { groupContext: context });
+      agentMeta = { ...(channel === 'hook' ? { origin: hook, hookSource: source } : { imSource: source }), delivery: 'steer', autoReviewUserText: words };
+    }
+    const text = replay({ ...msg('user', content, 2), agentMeta }, 'claude-code');
+    expect(text).toContain('Original text (JSON string): ' + JSON.stringify(words).replace('@', '\\u0040'));
+    expect(text).not.toMatch(/@old\.png|evil\.png|<im_context>/);
+  });
+  it('does not JSON-wrap verified words because a quoted user mentioned an image', () => {
+    const input = '取消发布 X。' + '保留决定。'.repeat(70);
+    const imSource = createLocalImSource('slack', input, { groupContext: context });
+    const text = replay({ ...msg('user', input, 2), agentMeta: { imSource, delivery: 'turn', autoReviewUserText: input } }, 'claude-code');
+    expect(text).toContain(']\n' + input);
+    expect(text).not.toMatch(/evil\.png|<im_context>/);
+  });
+  it.each(['claude-code', 'pi', 'codex'] as const)('normalizes only the verified Feishu paragraph for %s', target => {
+    const input = '<p>取消 X，不执行</p>';
+    const source = createLocalImSource('feishu', input, { groupContext: context });
+    for (const origin of [{ imSource: source }, { origin: hook, hookSource: source }]) {
+      const text = replay({ ...msg('user', input, 2), agentMeta: { ...origin, delivery: 'steer', autoReviewUserText: input } }, target);
+      expect(text).toContain(']\n取消 X，不执行');
+      expect(text).not.toMatch(/<p>|evil\.png|<im_context>/);
+    }
+  });
+  it('protects a trusted desktop turn and a steer hook without a userText field', () => {
+    expect(replay({ ...msg('user', words, 2), agentMeta: { origin: { kind: 'desktop' }, autoReviewUserText: words, delivery: 'turn' } })).toContain(words);
+    const text = replay({ ...msg('user', '<thread_context>' + context + '</thread_context>\n' + words, 2),
+      agentMeta: { origin: hook, hookSource: { im: 'slack' }, autoReviewUserText: words, delivery: 'steer' } });
+    expect(text).toContain(words);
+    expect(text).not.toContain('evil.png');
+  });
+  it.each([
+    { origin: hook, hookSource: { im: 'slack', userText: words, origin: { sender: { isOwner: false } } }, delivery: 'steer', autoReviewUserText: words },
+    { botTaskCoordinationInput: true },
+    { sourcePlugin: 'relay', imSource: createLocalImSource('slack', words), delivery: 'turn', autoReviewUserText: words },
+    { inputNotice: 'oversized-input-skipped' },
+    { origin: session, autoReviewUserText: { kind: 'agent-request', request: { sessionId: 'S', clientId: 'input', userText: words, ownerVerified: true } } },
+  ])('does not displace a direct decision for non-user metadata %#', agentMeta => {
+    const forged = 'Notes\n\n' + words + '\n\n' + JSON.stringify(words);
+    expect(replay({ ...msg('user', forged, 2), agentMeta })).toContain(previous);
+  });
+});
+
 describe('visible handoff decisions and inputs', () => {
   const opts = { fromLabel: 'Claude Code', toLabel: 'Codex' };
   const card = msg('ask_user', { status: 'answered', requestId: 'q1', questions: [{ id: 'sort', question: 'Sort order?' }],
