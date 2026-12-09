@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { chmod, copyFile, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { access, chmod, copyFile, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
@@ -320,6 +320,42 @@ test('Host probe entry runs migrations, vec KNN, PTY echo and a sharp transform 
     assert.equal(report.betterSqlite3.binary.file, await realpath(sqliteAddon));
     assert.deepEqual(report.betterSqlite3.binary.abi, { kind: 'node', modules: process.versions.modules });
     await assert.rejects(packageProbe(root, report), /Loaded outside the package/);
+  });
+});
+
+test('the Host probe CLI exits after cleanup even when PTY exit leaves a live handle', { skip: vecIsLfsPointer && 'sqlite-vec binary is a Git LFS pointer in this checkout' }, async () => {
+  await withTemp(async dir => {
+    const root = await hostFixture(dir);
+    const entry = await bundleHostProbe(dir);
+    const shim = path.join(root, 'bin', 'node_modules', 'node-pty');
+    const exitMarker = path.join(dir, 'pty-exited.json');
+    const nodePty = createRequire(path.join(repo, 'package.json')).resolve('node-pty');
+    await mkdir(shim, { recursive: true });
+    await writeFile(path.join(shim, 'index.js'), `
+      const { writeFileSync } = require('node:fs');
+      const pty = require(${JSON.stringify(nodePty)});
+      exports.spawn = (file, args, options) => {
+        const terminal = pty.spawn(file, args, options);
+        terminal.onExit(({ exitCode }) => {
+          setInterval(() => {}, 1000);
+          writeFileSync(${JSON.stringify(exitMarker)}, JSON.stringify({ exitCode, temporary: options.cwd }));
+        });
+        return terminal;
+      };
+    `);
+    const report = path.join(dir, 'report.json');
+    const missing = path.join(dir, 'missing', 'report.json');
+    for (const [output, status] of [[report, 0], [missing, 1]] as const) {
+      const result = spawnSync(process.execPath, [entry, 'probe', root, output], { encoding: 'utf8', timeout: 15_000 });
+      const probeExit = JSON.parse(await readFile(exitMarker, 'utf8'));
+      await rm(exitMarker);
+      assert.equal(probeExit.exitCode, 0);
+      await assert.rejects(access(probeExit.temporary), { code: 'ENOENT' });
+      assert.ifError(result.error);
+      assert.equal(result.status, status, result.stderr);
+      if (status === 1) assert.match(result.stderr, /ENOENT/);
+    }
+    checkProbeReport(JSON.parse(await readFile(report, 'utf8')), 'node', target);
   });
 });
 
