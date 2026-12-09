@@ -16160,6 +16160,7 @@
         },
         "turn": {
           "groupApprovalOwnerDm": "🔐 Eine Aufgabe in einem Gruppenchat braucht deine Freigabe. Die Freigabekarte wird nicht in der Gruppe gepostet – bestätige sie hier.",
+          "dispatchFailed": "Agent konnte nicht gestartet werden ({{reason}}). Sende die Nachricht erneut. Öffne bei erneutem Fehler die Aufgabe in Cindy.",
           "agentStartFailed": "❌ Agent konnte nicht gestartet werden: {{reason}}",
           "personalBotLabel": "persönlicher {{channel}}-Bot",
           "error": "❌ Fehler: {{message}}"

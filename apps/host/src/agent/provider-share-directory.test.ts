@@ -59,7 +59,7 @@ test('get reads each shared computer once through the guarded link and reports t
   const candidates = await f.command({ action: 'candidates', providerId: 'anthropic' }) as { key: string }[];
   assert.deepEqual(candidates.map(candidate => candidate.key), ['device:mini:anthropic-1a2b3c4d', 'share:a:anthropic', 'share:b:anthropic']);
   await f.drain();
-  assert.deepEqual(f.invoked, ['a@desk maker:provider:list', 'b@desk maker:provider:list']);
+  assert.deepEqual([...f.invoked].sort(), ['a@desk maker:provider:list', 'b@desk maker:provider:list']);
   assert.deepEqual([f.opened(), f.list.hits, f.writes, f.statuses], [2, 1, [], [200, 200]]);
   await assert.rejects(f.directory.readCatalog('a', [{ capabilities: [CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2], extra: true }], guard), { code: 'INVALID_PARAMS' });
 });

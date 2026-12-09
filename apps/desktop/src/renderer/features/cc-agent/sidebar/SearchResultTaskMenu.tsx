@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useState, type ComponentProps } from 'react';
 import { useTranslation } from 'react-i18next';
 import { isSharedTaskPeer } from '@cindy/device-link';
 
@@ -15,11 +15,13 @@ import { createLogger } from '@/lib/logger';
 import { getSidebarNewWindowShortcutKey } from '@/lib/sidebarNewWindowActivation';
 import { toast } from '@/lib/toast';
 import { isRemoteSessionWriteBlocked } from '../lib/remoteSessionWriteGuard';
+import { canQueueOfflineSessionArchive, hasQueuedOfflineArchive } from '../lib/offlineSessionArchive';
 import { isEmptyDraftSession } from '../lib/sessionDisplayTitle';
 import { MENU_ITEM_CLASS } from './menuStyles';
 import { SessionProjectMoveSubmenu } from './SessionProjectMoveSubmenu';
 import { SessionShareExportDialog } from './SessionShareExportDialog';
 import { SessionTaskMenu } from './SessionTaskMenu';
+import { useSessionSnooze } from './SessionSnoozeAction';
 import type {
   SearchResultTaskMenuActions,
   SearchResultTaskMenuProps,
@@ -47,19 +49,48 @@ export function createSearchResultTaskMenuActions(
   };
 }
 
-export function SearchResultTaskMenu({
+export function SearchResultTaskMenu(props: SearchResultTaskMenuProps) {
+  const { menuPos, isEditing, onCloseMenu } = props;
+  return (
+    <DropdownMenu open={!isEditing && menuPos !== null} onOpenChange={(open) => {
+      if (!open) onCloseMenu();
+    }}>
+      {!isEditing && <DropdownMenuTrigger asChild>
+        <span aria-hidden style={{
+          position: 'fixed', left: menuPos?.x ?? 0, top: menuPos?.y ?? 0,
+          width: 0, height: 0, pointerEvents: 'none',
+        }} />
+      </DropdownMenuTrigger>}
+      <SessionTaskMenuBody {...props} open={!isEditing && menuPos !== null} />
+    </DropdownMenu>
+  );
+}
+
+type SessionTaskMenuBodyProps = Omit<SearchResultTaskMenuProps, 'actions' | 'menuPos' | 'isEditing'> &
+  Pick<ComponentProps<typeof SessionTaskMenu>, 'open' | 'teammateTask' | 'contextItems' |
+    'contextMenuEvents' | 'showActiveTaskShortcuts'> & {
+    onDeleteSuccess?: () => void;
+    actions: Pick<SearchResultTaskMenuActions, 'onAction' | 'onMoveSession' | 'projectOptions'> &
+      Partial<Pick<SearchResultTaskMenuActions, 'onTogglePin'>>;
+  };
+
+export function SessionTaskMenuBody({
   session,
   isLiveInStore,
   hydrationStatus = 'ready',
   onRetryHydration,
-  menuPos,
-  isEditing,
+  open,
   actions,
   onCloseMenu,
   onStartRename,
   onOutOfWindowPatch,
   returnFocus,
-}: SearchResultTaskMenuProps) {
+  teammateTask = false,
+  contextItems,
+  contextMenuEvents,
+  showActiveTaskShortcuts,
+  onDeleteSuccess,
+}: SessionTaskMenuBodyProps) {
   const { t } = useTranslation();
   const [tagEditorOpen, setTagEditorOpen] = useState(false);
   const [shareExportOpen, setShareExportOpen] = useState(false);
@@ -70,6 +101,9 @@ export function SearchResultTaskMenu({
     isSharedTaskPeer(session.deviceLinkDeviceId ?? '') || isRemoteSessionWriteBlocked(session);
   const hydrationBlocked = hydrationStatus !== 'ready';
   const menuWritesBlocked = remoteWritesBlocked || hydrationBlocked;
+  const snooze = useSessionSnooze(session);
+  const canQueueArchive = teammateTask && canQueueOfflineSessionArchive(session);
+  const canUndoQueuedArchive = canQueueArchive && hasQueuedOfflineArchive(session);
 
   const ensureRemoteOriginPinned = useCallback(() => {
     if (session.deviceLinkDeviceId) {
@@ -99,7 +133,7 @@ export function SearchResultTaskMenu({
     if (!isLiveInStore && session.deviceLinkDeviceId) {
       onOutOfWindowPatch({ pinnedAt: nextPinnedAt });
     }
-    void Promise.resolve(actions.onTogglePin(session.id, isPinned, session)).then((ok) => {
+    void Promise.resolve(actions.onTogglePin?.(session.id, isPinned, session)).then((ok) => {
       if (ok === false && !isLiveInStore && session.deviceLinkDeviceId) {
         onOutOfWindowPatch({ pinnedAt: prevPinnedAt });
       }
@@ -118,23 +152,23 @@ export function SearchResultTaskMenu({
 
   const handleArchiveSelect = useCallback(() => {
     if (hydrationBlocked) return;
-    if (remoteWritesBlocked) {
+    if (remoteWritesBlocked && !canQueueArchive) {
       toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
       return;
     }
     ensureRemoteOriginPinned();
     void actions.onAction(session.id, 'archive', session);
-  }, [actions, ensureRemoteOriginPinned, hydrationBlocked, remoteWritesBlocked, session, t]);
+  }, [actions, canQueueArchive, ensureRemoteOriginPinned, hydrationBlocked, remoteWritesBlocked, session, t]);
 
   const handleUnarchiveSelect = useCallback(() => {
     if (hydrationBlocked) return;
-    if (remoteWritesBlocked) {
+    if (remoteWritesBlocked && !canUndoQueuedArchive) {
       toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
       return;
     }
     ensureRemoteOriginPinned();
     void actions.onAction(session.id, 'unarchive', session);
-  }, [actions, ensureRemoteOriginPinned, hydrationBlocked, remoteWritesBlocked, session, t]);
+  }, [actions, canUndoQueuedArchive, ensureRemoteOriginPinned, hydrationBlocked, remoteWritesBlocked, session, t]);
 
   const handleDeleteSelect = useCallback(() => {
     if (hydrationBlocked) return;
@@ -143,8 +177,9 @@ export function SearchResultTaskMenu({
       return;
     }
     ensureRemoteOriginPinned();
-    void actions.onAction(session.id, 'delete', session);
-  }, [actions, ensureRemoteOriginPinned, hydrationBlocked, remoteWritesBlocked, session, t]);
+    if (onDeleteSuccess) void actions.onAction(session.id, 'delete', session, onDeleteSuccess);
+    else void actions.onAction(session.id, 'delete', session);
+  }, [actions, ensureRemoteOriginPinned, hydrationBlocked, onDeleteSuccess, remoteWritesBlocked, session, t]);
 
   const handleOpenInNewWindowSelect = useCallback(() => {
     if (hydrationBlocked) return;
@@ -228,7 +263,7 @@ export function SearchResultTaskMenu({
       </>
     ) : null;
 
-  const tagMenu = hydrationBlocked ? null : (
+  const tagMenu = hydrationBlocked || teammateTask ? null : (
     <TaskTagMenuSection
       session={session}
       onMore={() => {
@@ -264,30 +299,10 @@ export function SearchResultTaskMenu({
 
   return (
     <>
-      {!isEditing && (
-        <DropdownMenu
-          open={menuPos !== null}
-          onOpenChange={(open) => {
-            if (!open) onCloseMenu();
-          }}
-        >
-          <DropdownMenuTrigger asChild>
-            <span
-              aria-hidden
-              style={{
-                position: 'fixed',
-                left: menuPos?.x ?? 0,
-                top: menuPos?.y ?? 0,
-                width: 0,
-                height: 0,
-                pointerEvents: 'none',
-              }}
-            />
-          </DropdownMenuTrigger>
           <SessionTaskMenu
             key={`${session.deviceLinkDeviceId ?? ''}:${session.id}`}
             session={session}
-            open={menuPos !== null}
+            open={open}
             sideOffset={2}
             writeBlocked={menuWritesBlocked}
             statusNotice={statusNotice}
@@ -303,9 +318,15 @@ export function SearchResultTaskMenu({
             tags={tagMenu}
             copy={copySessionIdSubmenu}
             exportShare={exportShareMenuItem}
+            teammateTask={teammateTask}
+            contextItems={contextItems}
+            contextMenuEvents={contextMenuEvents}
+            showActiveTaskShortcuts={showActiveTaskShortcuts}
+            snoozeAction={teammateTask && !isEmpty && !hydrationBlocked ? snooze : undefined}
+            allowSnoozeWhenWriteBlocked={canQueueArchive}
+            allowArchiveWhenWriteBlocked={canQueueArchive}
+            allowUnarchiveWhenWriteBlocked={canUndoQueuedArchive}
           />
-        </DropdownMenu>
-      )}
       {tagEditorOpen && (
         <TaskTagEditor
           session={session}

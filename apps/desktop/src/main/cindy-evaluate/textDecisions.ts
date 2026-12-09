@@ -121,11 +121,10 @@ function probability(value: unknown): number | null {
 }
 
 function distribution(raw: unknown, keys: readonly string[]): Record<string, number> | null {
-  const source = Array.isArray(raw) ? Object.fromEntries(raw.map((value, index) => [String(index), value])) : raw;
-  if (!isRecord(source)) return null;
+  if (!isRecord(raw) && !Array.isArray(raw)) return null;
   const values: number[] = [];
-  for (const key of keys) {
-    const value = own(source, key) ?? 0;
+  for (const [index, key] of keys.entries()) {
+    const value = (Array.isArray(raw) ? raw[index] : own(raw, key)) ?? 0;
     if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return null;
     values.push(value);
   }
@@ -156,6 +155,7 @@ export function readTextDecisionAnswers(text: string, plan: TextDecisionPlan): R
       if (value === null) return null;
       answers.push([id, { type: 'noul', noul: round(value) }]);
     } else if (question.type === 'choice') {
+      if (Array.isArray(raw) && raw.length !== question.options.length) return null;
       const probabilities = distribution(raw, question.options.map(([value]) => value));
       if (!probabilities) return null;
       const [choice, confidence] = strongest(probabilities);
