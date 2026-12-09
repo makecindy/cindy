@@ -364,6 +364,15 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     let wireEnd = args.length;
     while (wireEnd > 0 && args[wireEnd - 1] === undefined) wireEnd -= 1;
     let trimmed = wireEnd === args.length ? args : args.slice(0, wireEnd);
+    if (entry.channel === 'maker:predict-prompt') {
+      const input = trimmed[0];
+      if (input && typeof input === 'object' && !Array.isArray(input) && !('cancel' in input && input.cancel === true)) {
+        const request = { ...input } as Record<string, unknown>;
+        delete request.messages;
+        delete request.workingDir;
+        trimmed = [request, ...trimmed.slice(1)];
+      }
+    }
     if (entry.channel === PROFILE_UPDATE_CHANNEL) {
       const input = trimmed[0] as { avatar?: { type?: unknown; data?: unknown } } | null;
       if (input?.avatar?.type === 'set') {
