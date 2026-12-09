@@ -49,7 +49,7 @@ FileHandle.standardInput.readabilityHandler = { handle in
 enum RegisteredHotKey {
   static var keyDown = false
   static var active = false
-  static let shortcutModifiers: NSEvent.ModifierFlags = [.command, .option, .control, .shift]
+  static let shortcutModifiers: NSEvent.ModifierFlags = [.command, .option, .control, .shift, .function]
   static var requiredModifiers: NSEvent.ModifierFlags = []
   static var keyDownCountAtPress: UInt32 = 0
   static var shortcutTimer: Timer?
@@ -65,6 +65,7 @@ enum RegisteredHotKey {
       release(cancelled: keyDownCount != keyDownCountAtPress || hasExtraModifiers)
       return
     }
+    guard !hasExtraModifiers else { return }
     keyDownCountAtPress = keyDownCount
     active = true
     emitJson(["type": "hotkey", "down": true])
