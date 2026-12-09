@@ -5967,6 +5967,63 @@
         "custom": "继续自定义配置，可获取模型列表或手动添加。",
         "configure": "前往配置",
         "keepCustom": "继续自定义"
+      },
+      "use": {
+        "title": "在哪些电脑上用",
+        "summaryDirect": "{{count}} 台直接用",
+        "summaryVia": "{{count}} 台经 {{device}} 用",
+        "summaryOff": "{{count}} 台不用",
+        "unknownComputer": "已移除的电脑",
+        "thisComputer": "这台",
+        "listSeparator": "、",
+        "choiceLabel": "{{device}} 怎么用这个供应商",
+        "choice": {
+          "direct": "直接用",
+          "via": "经 {{device}} 用",
+          "off": "不用"
+        },
+        "status": {
+          "ready": "已就绪",
+          "needsLogin": "需要登录",
+          "needsKey": "需要密钥",
+          "notInstalled": "没有安装",
+          "unreachable": "连不上",
+          "servingClosed": "没开放",
+          "offline": "离线",
+          "viaUnavailable": "那台现在用不了"
+        },
+        "cannotDirect": {
+          "api": "这台没有它的配置和密钥，可以用迁移助理复制过来",
+          "localModel": "只能在 {{device}} 上直接用",
+          "engine": "这台没有装这个引擎",
+          "subscription": "这是另一台电脑另加的连接，只能经那台用"
+        },
+        "confirm": {
+          "title": "把 {{device}} 改成不直接用？",
+          "description": "{{devices}} 正经它用这个供应商。改了以后它们也会用不了，要一起改成「不用」。",
+          "alsoOff": "一起改成不用"
+        },
+        "refused": {
+          "unavailable": "现在改不了，稍后再试",
+          "removed": "这个供应商已经删除了",
+          "not-direct": "只能经「直接用」的电脑用",
+          "cannot-direct": "这台电脑不能直接用它",
+          "self": "不能经自己用",
+          "rejected": "没能保存，请重试"
+        },
+        "viaNote": "这台电脑经 {{device}} 使用这个供应商。",
+        "viaNoteSignIn": "这台电脑经 {{device}} 使用这个订阅。在这台登录后，会改成直接用。",
+        "signInHere": "在这台登录",
+        "autoOpened": "{{devices}} 正经这台用，所以自动打开了。没有电脑再经这台用时会自动关回去；你自己打开的不会被关。",
+        "elsewhere": "别的电脑上有 · {{count}}",
+        "elsewhereNote": "这台电脑现在没有用它。可以在下面选每台电脑怎么用。",
+        "switch": {
+          "title": "供应商跨电脑同步",
+          "description": "供应商配一次，账号下每台电脑都能用：每台可以直接用、经另一台用或不用。在这里打开或关闭，账号下所有电脑（含云主机）一起跟着变。",
+          "signedOut": "登录后可用。",
+          "forced": "这台电脑由启动参数控制，这里改不了。",
+          "writeFailed": "没能保存，请重试"
+        }
       }
     },
     "experimental": {

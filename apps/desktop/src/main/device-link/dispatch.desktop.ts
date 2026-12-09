@@ -4,6 +4,7 @@ import type { readUsageWidgetSnapshot } from '../quota-overview/service.js';
 import { configureStandbyGuestCleanup } from './providerShareAvailabilityGuests.js';
 import { prepareShareAvailability } from './providerShareAvailability.js';
 import { isRemoteProviderInvocationAllowed } from '../maker-host/remote-provider-access-store.js';
+import { providerListingAllowedByGate } from '../provider-sync/providerListingGate.js';
 import { readKimiCodingAccountUsage, readOpenCodeGoAccountUsage, readZhipuCodingPlanAccountUsage } from '../maker-host/provider-account-usage.js';
 import { executeTaskTags, TASK_TAG_CHANNEL } from '../localDb/ipc/taskTags.js';
 import { requestFilePeer, stopFilePeers } from './filePeer';
@@ -209,6 +210,7 @@ export const {
   configureStandbyGuestCleanup,
   prepareShareAvailability,
   isRemoteProviderInvocationAllowed,
+  providerListingAllowed: (requesterDeviceId, providerId) => providerListingAllowedByGate(requesterDeviceId, providerId),
   readZhipuCodingPlanAccountUsage,
   readKimiCodingAccountUsage,
   readOpenCodeGoAccountUsage,

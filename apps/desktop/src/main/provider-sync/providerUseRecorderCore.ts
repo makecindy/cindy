@@ -1,6 +1,7 @@
 import {
   isProviderDeviceId,
   isProviderEntryKey,
+  providerUseViaDemand,
   type ProviderDeviceStatusCode,
   type ProviderEntryKind,
   type ProviderListEntryFields,
@@ -32,6 +33,11 @@ export interface ProviderUseRecorderPorts {
   deviceId(): string | null;
   device(): { name: string; platform: string } | null;
   readLocalProviders(): Promise<LocalProviderFact[] | null>;
+  applyLocal?(fact: LocalProviderFact, choice: ProviderUseChoice): Promise<void>;
+  remoteAccess?: {
+    allowed(fact: LocalProviderFact): boolean;
+    set(fact: LocalProviderFact, enabled: boolean): Promise<void>;
+  };
   log: {
     info(message: string, meta?: Record<string, unknown>): void;
     warn(message: string, meta?: Record<string, unknown>): void;
@@ -39,10 +45,17 @@ export interface ProviderUseRecorderPorts {
   now(): number;
 }
 
+export interface ProviderUseLocalEntry {
+  localId: string;
+  kind: ProviderEntryKind;
+  autoOpened: boolean;
+}
+
 export interface ProviderUseRecorder {
   start(): void;
   stop(): void;
   schedule(): void;
+  local(): ReadonlyMap<string, ProviderUseLocalEntry>;
 }
 
 interface RecordedEntry {
@@ -54,6 +67,7 @@ interface RecordedEntry {
   conflictWith?: string;
   def?: { hash: string; stamp: number };
   defPending?: { hash: string; at: number };
+  auto?: { opened: boolean; seen: number };
 }
 
 interface DeviceRecord {
@@ -113,6 +127,7 @@ function parseEntry(raw: unknown): RecordedEntry | null {
   const stamp = isRecord(raw.def) ? positive(raw.def.stamp) ?? 0 : 0;
   const pendingHash = isRecord(raw.defPending) && typeof raw.defPending.hash === 'string' ? raw.defPending.hash : undefined;
   const pendingAt = isRecord(raw.defPending) ? positive(raw.defPending.at) : undefined;
+  const autoSeen = isRecord(raw.auto) ? positive(raw.auto.seen) : undefined;
   return {
     key: raw.key,
     kind: raw.kind as ProviderEntryKind,
@@ -122,6 +137,7 @@ function parseEntry(raw: unknown): RecordedEntry | null {
     ...(isProviderEntryKey(raw.conflictWith) ? { conflictWith: raw.conflictWith } : {}),
     ...(hash !== undefined ? { def: { hash, stamp } } : {}),
     ...(pendingHash !== undefined && pendingAt ? { defPending: { hash: pendingHash, at: pendingAt } } : {}),
+    ...(autoSeen ? { auto: { opened: (raw.auto as Record<string, unknown>).opened === true, seen: autoSeen } } : {}),
   };
 }
 
@@ -179,6 +195,8 @@ export function createProviderUseRecorder(ports: ProviderUseRecorderPorts): Prov
   let lastFailure: string | null = null;
   const noted = new Set<string>();
   const parked = new Set<string>();
+  let localEntries: ReadonlyMap<string, ProviderUseLocalEntry> = new Map();
+  let localOwner: string | null = null;
 
   function note(mark: string, write: () => void): void {
     if (noted.has(mark)) return;
@@ -330,6 +348,8 @@ export function createProviderUseRecorder(ports: ProviderUseRecorderPorts): Prov
     const statuses: Record<string, ProviderDeviceStatusCode> = {};
     const present = new Set<string>();
     const claimed = new Set<string>();
+    const applies: Array<{ fact: LocalProviderFact; choice: ProviderUseChoice; done(): void }> = [];
+    const serving: Array<{ fact: LocalProviderFact; recorded: RecordedEntry; direct: boolean }> = [];
     for (const fact of facts) {
       const id = recordId(fact);
       present.add(id);
@@ -387,10 +407,23 @@ export function createProviderUseRecorder(ports: ProviderUseRecorderPorts): Prov
         recorded.choice = desired;
         delete recorded.gone;
       };
+      let using = desired;
       if (cell && !cell.unsupported && sameChoice(cell, desired)) record();
       else if (!cell || !recorded.choice || !sameChoice(recorded.choice, desired)) {
         plan.push({ change: { type: 'cell.set', entryKey: recorded.key, deviceId, choice: desired }, done: record });
+      } else if (!cell.unsupported && ports.applyLocal) {
+        const wanted = normalizeChoice(cell, deviceId);
+        using = wanted;
+        applies.push({
+          fact,
+          choice: wanted,
+          done: () => {
+            recorded.choice = wanted;
+            delete recorded.gone;
+          },
+        });
       }
+      if (ports.remoteAccess) serving.push({ fact, recorded, direct: using.mode === 'direct' });
       statuses[recorded.key] = fact.status;
     }
 
@@ -429,7 +462,57 @@ export function createProviderUseRecorder(ports: ProviderUseRecorderPorts): Prov
         failed = true;
       }
     });
+    for (const item of applies) {
+      if (!still()) return 'idle';
+      try {
+        await ports.applyLocal!(item.fact, item.choice);
+        item.done();
+        wrote = true;
+      } catch (error) {
+        failed = true;
+        note(`apply\n${errorCode(error)}`, () => ports.log.warn('provider use could not be applied here', { code: errorCode(error) }));
+      }
+    }
+    if (!still()) return 'idle';
+
+    if (ports.remoteAccess) {
+      const access = ports.remoteAccess;
+      const latest = readable();
+      if (!latest) return 'idle';
+      const useFacts = { index: latest.index, table: latest.table, statuses: latest.statuses };
+      for (const { fact, recorded, direct } of serving) {
+        const demand = direct ? providerUseViaDemand(useFacts, recorded.key, deviceId) : { deviceIds: [], latest: 0 };
+        const allowed = access.allowed(fact);
+        const auto = recorded.auto;
+        try {
+          if (demand.deviceIds.length === 0) {
+            if (auto?.opened && allowed) await access.set(fact, false);
+            if (auto) delete recorded.auto;
+          } else if (demand.latest > (auto?.seen ?? 0)) {
+            if (!allowed) await access.set(fact, true);
+            recorded.auto = { opened: !allowed || auto?.opened === true, seen: demand.latest };
+          } else if (auto?.opened && !allowed) {
+            recorded.auto = { opened: false, seen: auto.seen };
+          }
+        } catch (error) {
+          failed = true;
+          note(`access\n${errorCode(error)}`, () => ports.log.warn('remote access could not follow the table', { code: errorCode(error) }));
+        }
+        if (!still()) return 'idle';
+      }
+    }
+
     ports.sync.reportStatus(statuses);
+
+    const nextLocal = new Map<string, ProviderUseLocalEntry>();
+    for (const fact of facts) {
+      const recorded = mine.entries.get(recordId(fact));
+      if (recorded && claimed.has(recorded.key)) {
+        nextLocal.set(recorded.key, { localId: fact.localId, kind: fact.kind, autoOpened: recorded.auto?.opened === true });
+      }
+    }
+    localEntries = nextLocal;
+    localOwner = account;
 
     const after = serializeDeviceRecord(mine);
     if (canonicalJson(after) !== before) {
@@ -510,7 +593,12 @@ export function createProviderUseRecorder(ports: ProviderUseRecorderPorts): Prov
       again = null;
       streak = 0;
       unready = 0;
+      localEntries = new Map();
+      localOwner = null;
     },
     schedule: () => arm(true),
+    local() {
+      return started && localOwner !== null && localOwner === ports.account() ? localEntries : new Map();
+    },
   };
 }

@@ -113,6 +113,7 @@ import { PEER_INBOX_LOCAL_STATE_FILE } from '../../desktop/src/main/peer-inbox/p
 import { bindPeerInboxTurnOutcome } from '../../desktop/src/main/peer-inbox/peerInboxTurn.js';
 import { PEER_INBOX_CHANGED_CHANNEL } from '../../desktop/src/shared/peerInbox.js';
 import { createBusinessSessionId } from '../../desktop/src/main/sessionIds.js';
+import { applyProviderUseLocally } from '../../desktop/src/main/provider-sync/localProviderUseApply.js';
 import { createAccountPreferenceChanges } from '../../desktop/src/main/account-preferences/accountPreferencesCore.js';
 import { createHostGroupToolAuthority } from './agent/group-execution-local.js';
 import { createHostGroupTaskTool } from './agent/group-task-tool.js';
@@ -7266,11 +7267,15 @@ function startDeviceLink(): void {
     assertWritable: () => assertHostIpcWritable(),
     log: providerSyncLog,
   });
-  accountPreferenceChanges.subscribe(key => providerSync.notifyPreferenceChanged(key));
+  accountPreferenceChanges.subscribe(key => {
+    providerUse.notifyPreferenceChanged(key);
+    providerSync.notifyPreferenceChanged(key);
+  });
   hostProviderUse?.stop();
   const providerUse = hostProviderUse = createHostProviderUse({
     sync: providerSync,
     facts: providerSyncFacts,
+    request: (...args) => chatRequest(...args),
     assertWritable: () => assertHostIpcWritable(),
     deviceName: () => readHostDeviceName(),
     localProviders: {
@@ -7284,6 +7289,20 @@ function startDeviceLink(): void {
       pluginEngines: () => listPluginEngineViews(),
       runLocation: id => readProviderRunLocation(id),
       remoteAllowed: id => remoteProviderAccessStore?.isRemoteProviderInvocationAllowed(id) === true,
+    },
+    local: {
+      async apply(fact, choice) {
+        assertHostIpcWritable();
+        await applyProviderUseLocally(fact, choice, (providerId, work) =>
+          hostProviderSettings.withAvailabilityPolicyMutation(providerId, work));
+        hostProviderSettings.broadcastProviderChanged();
+      },
+      remoteAllowed: fact => remoteProviderAccessStore?.isRemoteProviderInvocationAllowed(fact.localId) === true,
+      async setRemoteAllowed(fact, enabled) {
+        assertHostIpcWritable();
+        if (!remoteProviderAccessStore) throw new Error('HOST_NOT_READY');
+        await remoteProviderAccessStore.setRemoteProviderInvocationEnabled(fact.localId, enabled);
+      },
     },
     onLocalChange(listener) {
       const offs = [
@@ -7579,6 +7598,8 @@ function startDeviceLink(): void {
   });
   deviceLink = hostSettingsObservation.start(hook => createHostDeviceLink({
     ...hook,
+    providerListingAllowed: (requesterDeviceId, providerId) =>
+      hostProviderUse?.listingAllowed(requesterDeviceId, providerId) ?? true,
     unattended: !!unattended,
     remoteDesktop: hostRemoteDesktop,
     maintenance,

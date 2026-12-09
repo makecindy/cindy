@@ -585,8 +585,15 @@ import { createDesktopPeerInboxHolder } from '../peer-inbox/peerInbox.desktop.js
 import { registerPeerInboxIpc } from '../peer-inbox/peerInboxIpc.js';
 import { discardPeerInboxQueuedInput, matchesPeerInboxClaim } from '../peer-inbox/peerInboxTurn.js';
 import { notifyLocalProvidersChanged } from '../provider-sync/localProviderChanges.js';
-import { desktopProviderSync } from '../provider-sync/providerSync.desktop.js';
-import { desktopProviderUseResumed, startDesktopProviderUse } from '../provider-sync/providerUseRecorder.desktop.js';
+import {
+  desktopProviderUseResumed,
+  getDesktopProviderUseView,
+  notifyDesktopProviderUsePreferenceChanged,
+  onDesktopProviderUseViewChanged,
+  setDesktopProviderSyncEnabled,
+  setDesktopProviderUseCell,
+  startDesktopProviderUse,
+} from '../provider-sync/providerUseRecorder.desktop.js';
 import type { AgentMeta, Session as RendererSession } from '../../renderer/lib/ccAgent.types';
 import {
   deriveAutoTitleSeed,
@@ -10387,6 +10394,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     stageClearRemoteProviderAccess: (providerId) => stageRemoteProviderAccessClear(providerId),
     getProviderRunLocation: (providerId) => readProviderRunLocation(providerId),
     setProviderRunLocation: (providerId, location) => setProviderRunLocation(providerId, location),
+    providerUse: {
+      view: () => getDesktopProviderUseView(),
+      setCell: (input) => setDesktopProviderUseCell(input),
+      setEnabled: (enabled) => setDesktopProviderSyncEnabled(enabled),
+    },
     stageClearProviderDisableOverrides: (providerId) =>
       stageProviderDisableOverridesClear(providerId),
     clearProviderDisableOverrides: (providerId) => clearProviderDisableOverrides(providerId),
@@ -18419,7 +18431,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const companionTurnActive = (sessionId: string) => !!maker.getSession(sessionId)?.isTurnRunning?.()
     || inputCoordinator.getQueueControlSnapshot(sessionId).pendingQueue.length > 0;
   desktopAccountPreferenceChanges.subscribe(notifyRelayAccountPreferenceChanged);
-  desktopAccountPreferenceChanges.subscribe((key) => desktopProviderSync.notifyPreferenceChanged(key));
+  desktopAccountPreferenceChanges.subscribe((key) => notifyDesktopProviderUsePreferenceChanged(key));
+  onDesktopProviderUseViewChanged(() => {
+    broadcastToAllWindows(MAKER_PUSH.PROVIDER_USE_CHANGED, {});
+    broadcastToAllWindows(MAKER_PUSH.PROVIDER_CHANGED, {});
+  });
   startDesktopProviderUse();
   const botGroupChatDeps: BotGroupChatServiceDeps = {
     taskName: groupTaskName, refineTopicTitle: refineGroupTopic,

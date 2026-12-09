@@ -5967,6 +5967,63 @@
         "custom": "續自訂之設，可取模型清單或親增之。",
         "configure": "往設之",
         "keepCustom": "續自訂"
+      },
+      "use": {
+        "title": "用於何機",
+        "summaryDirect": "{{count}} 機直用",
+        "summaryVia": "{{count}} 機借 {{device}} 用",
+        "summaryOff": "{{count}} 機不用",
+        "unknownComputer": "已去之機",
+        "thisComputer": "此機",
+        "listSeparator": "、",
+        "choiceLabel": "{{device}} 何以用此供方",
+        "choice": {
+          "direct": "直用",
+          "via": "借 {{device}} 用",
+          "off": "不用"
+        },
+        "status": {
+          "ready": "已備",
+          "needsLogin": "待登門",
+          "needsKey": "待密鑰",
+          "notInstalled": "未裝",
+          "unreachable": "不通",
+          "servingClosed": "未開",
+          "offline": "離線",
+          "viaUnavailable": "彼機今不可用"
+        },
+        "cannotDirect": {
+          "api": "此機無其配置與密鑰，可以遷移助理錄之",
+          "localModel": "唯 {{device}} 可直用",
+          "engine": "此機未裝此引擎",
+          "subscription": "此乃他機另增之連，唯借彼機用"
+        },
+        "confirm": {
+          "title": "{{device}} 改為不直用乎？",
+          "description": "{{devices}} 方借之用此供方。改之則彼亦不可用，當並改為「不用」。",
+          "alsoOff": "並改為不用"
+        },
+        "refused": {
+          "unavailable": "今不可改，稍後再試",
+          "removed": "此供方已刪",
+          "not-direct": "唯可借直用之機",
+          "cannot-direct": "此機不可直用之",
+          "self": "不可借己而用",
+          "rejected": "未能存，請再試"
+        },
+        "viaNote": "此機借 {{device}} 用此供方。",
+        "viaNoteSignIn": "此機借 {{device}} 用此訂閱。於此機登門後，改為直用。",
+        "signInHere": "於此機登門",
+        "autoOpened": "{{devices}} 方借此機用之，故自開。無機復借此機，則自閉；汝自開者，不閉。",
+        "elsewhere": "他機所有 · {{count}}",
+        "elsewhereNote": "此機今未用之。可於下擇各機之用法。",
+        "switch": {
+          "title": "供方通諸機",
+          "description": "供方一設，帳號諸機皆可用：各機或直用、或借他機、或不用。於此開閉，帳號諸機（含雲主機）皆隨之。",
+          "signedOut": "登門後可用。",
+          "forced": "此機由啟動參數所制，此處不可改。",
+          "writeFailed": "未能存，請再試"
+        }
       }
     },
     "experimental": {

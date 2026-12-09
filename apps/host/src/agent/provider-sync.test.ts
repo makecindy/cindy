@@ -63,26 +63,29 @@ function profile(t: TestContext, switchedOn = true, awaitRecordingRuns = false) 
   const assertWritable = () => {
     if (state.held) throw new Error('profile is held');
   };
+  const request: Parameters<typeof createHostProviderSync>[0]['request'] = async (
+    baseUrl, route, _signal, method = 'GET', body, _actorId, assertCurrent,
+  ) => {
+    assertCurrent?.();
+    calls.push(`${method} ${baseUrl}${route.split('?')[0]}`);
+    if (method === 'GET') {
+      const key = decodeURIComponent(route.slice(route.indexOf('key=') + 4));
+      asked.push(`GET ${key}`);
+      if (!state.online) throw new TypeError('fetch failed');
+      const row = rows.get(key);
+      return row ? [{ key, ...row }] : [];
+    }
+    const write = body as { key: string; expectedRevision: number; value: unknown };
+    asked.push(`POST ${write.key}`);
+    if (!state.online) throw new TypeError('fetch failed');
+    const revision = rows.get(write.key)?.revision ?? 0;
+    if (write.expectedRevision !== revision) throw new ChatResponseError('REVISION_CONFLICT', 409);
+    rows.set(write.key, { value: write.value, revision: revision + 1 });
+    return { key: write.key, revision: revision + 1 };
+  };
   const host = () => createHostProviderSync({
     facts,
-    async request(baseUrl, route, _signal, method = 'GET', body, _actorId, assertCurrent) {
-      assertCurrent?.();
-      calls.push(`${method} ${baseUrl}${route.split('?')[0]}`);
-      if (method === 'GET') {
-        const key = decodeURIComponent(route.slice(route.indexOf('key=') + 4));
-        asked.push(`GET ${key}`);
-        if (!state.online) throw new TypeError('fetch failed');
-        const row = rows.get(key);
-        return row ? [{ key, ...row }] : [];
-      }
-      const write = body as { key: string; expectedRevision: number; value: unknown };
-      asked.push(`POST ${write.key}`);
-      if (!state.online) throw new TypeError('fetch failed');
-      const revision = rows.get(write.key)?.revision ?? 0;
-      if (write.expectedRevision !== revision) throw new ChatResponseError('REVISION_CONFLICT', 409);
-      rows.set(write.key, { value: write.value, revision: revision + 1 });
-      return { key: write.key, revision: revision + 1 };
-    },
+    request,
     assertWritable,
     log: { info() {}, warn() {} },
   });
@@ -101,6 +104,7 @@ function profile(t: TestContext, switchedOn = true, awaitRecordingRuns = false) 
     const use = createHostProviderUse({
       sync,
       facts,
+      request,
       assertWritable,
       deviceName: () => {
         local.named += 1;
@@ -285,7 +289,7 @@ test('records what this Host has once it is started, and again when something he
   assert.deepEqual(p.listed(), ['relay', 'second']);
 });
 
-test('takes no part while the switch is not set: nothing is read here, asked of the account, saved or listened to', async t => {
+test('takes no part while the account switch is off: only the switch is asked, nothing is read here, saved or listened to', async t => {
   const p = profile(t, false);
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const { use, sync } = p.recording();
@@ -294,9 +298,36 @@ test('takes no part while the switch is not set: nothing is read here, asked of 
   sync.notifyPreferenceChanged(LIST);
   p.local.changed();
   await p.pass(3 * 60 * MINUTE, 10_000);
-  assert.deepEqual([p.local.looked, p.local.named, p.asked, p.local.listeners.size], [0, 0, [], 0]);
-  assert.deepEqual(fs.readdirSync(p.root), []);
+  assert.deepEqual([p.local.looked, p.local.named, p.local.listeners.size], [0, 0, 0]);
+  assert.deepEqual([...new Set(p.asked)], ['GET providers.sync.v1']);
+  assert.deepEqual(p.files(), []);
   assert.equal(sync.snapshot().phase, 'off');
+});
+
+test('follows the account switch: turned on elsewhere it starts, turned off it stops and keeps what this Host had', async t => {
+  const p = profile(t, false);
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const { use, sync } = p.recording();
+  use.start();
+  await p.pass(MINUTE);
+  assert.equal(sync.snapshot().phase, 'off');
+
+  p.rows.set('providers.sync.v1', { value: { v: 1, on: true, updatedAt: 1 }, revision: 1 });
+  use.notifyPreferenceChanged('providers.sync.v1');
+  await p.until(() => p.listed().length === 1 && p.rows.has(providerUseColumnKey(HOST)), SOON);
+  assert.equal(p.local.listeners.size, 1);
+  assert.deepEqual(p.files().filter(name => name.startsWith('switch-')).length, 1);
+
+  p.rows.set('providers.sync.v1', { value: { v: 1, on: false, updatedAt: 2 }, revision: 2 });
+  use.notifyPreferenceChanged('providers.sync.v1');
+  await p.until(() => sync.snapshot().phase === 'off', SOON);
+  assert.equal(p.local.listeners.size, 0);
+  const before = p.asked.length;
+  p.local.providers.push(relay('second'));
+  p.local.changed();
+  await p.pass(10 * MINUTE);
+  assert.deepEqual(p.listed(), ['relay']);
+  assert.deepEqual([...new Set(p.asked.slice(before))], []);
 });
 
 test('sends nothing that says where an API provider connects, what it offers or what it goes by on this Host', async t => {

@@ -5967,6 +5967,63 @@
         "custom": "繼續自訂設定，可取得模型清單或手動新增。",
         "configure": "前往設定",
         "keepCustom": "繼續自訂"
+      },
+      "use": {
+        "title": "在哪些電腦上用",
+        "summaryDirect": "{{count}} 台直接用",
+        "summaryVia": "{{count}} 台經 {{device}} 用",
+        "summaryOff": "{{count}} 台不用",
+        "unknownComputer": "已移除的電腦",
+        "thisComputer": "這台",
+        "listSeparator": "、",
+        "choiceLabel": "{{device}} 怎麼用這個供應商",
+        "choice": {
+          "direct": "直接用",
+          "via": "經 {{device}} 用",
+          "off": "不用"
+        },
+        "status": {
+          "ready": "已就緒",
+          "needsLogin": "需要登入",
+          "needsKey": "需要金鑰",
+          "notInstalled": "沒有安裝",
+          "unreachable": "連不上",
+          "servingClosed": "沒開放",
+          "offline": "離線",
+          "viaUnavailable": "那台現在用不了"
+        },
+        "cannotDirect": {
+          "api": "這台沒有它的設定和金鑰，可以用遷移助理複製過來",
+          "localModel": "只能在 {{device}} 上直接用",
+          "engine": "這台沒有安裝這個引擎",
+          "subscription": "這是另一台電腦另加的連線，只能經那台用"
+        },
+        "confirm": {
+          "title": "把 {{device}} 改成不直接用？",
+          "description": "{{devices}} 正經它用這個供應商。改了以後它們也會用不了，要一起改成「不用」。",
+          "alsoOff": "一起改成不用"
+        },
+        "refused": {
+          "unavailable": "現在改不了，稍後再試",
+          "removed": "這個供應商已經刪除了",
+          "not-direct": "只能經「直接用」的電腦用",
+          "cannot-direct": "這台電腦不能直接用它",
+          "self": "不能經自己用",
+          "rejected": "沒能儲存，請重試"
+        },
+        "viaNote": "這台電腦經 {{device}} 使用這個供應商。",
+        "viaNoteSignIn": "這台電腦經 {{device}} 使用這個訂閱。在這台登入後，會改成直接用。",
+        "signInHere": "在這台登入",
+        "autoOpened": "{{devices}} 正經這台用，所以自動開啟了。沒有電腦再經這台用時會自動關回去；你自己開啟的不會被關。",
+        "elsewhere": "別的電腦上有 · {{count}}",
+        "elsewhereNote": "這台電腦現在沒有用它。可以在下面選每台電腦怎麼用。",
+        "switch": {
+          "title": "供應商跨電腦同步",
+          "description": "供應商設定一次，帳號下每台電腦都能用：每台可以直接用、經另一台用或不用。在這裡開啟或關閉，帳號下所有電腦（含雲端主機）一起跟著變。",
+          "signedOut": "登入後可用。",
+          "forced": "這台電腦由啟動參數控制，這裡改不了。",
+          "writeFailed": "沒能儲存，請重試"
+        }
       }
     },
     "experimental": {

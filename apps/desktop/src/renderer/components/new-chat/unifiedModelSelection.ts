@@ -281,7 +281,9 @@ export function withRemotePluginEngineRailItems(
 }
 
 export function remoteAgentProviders(providers: readonly ProviderView[]): ProviderView[] {
-  return providers.filter((provider) => provider.remoteInvocationEnabled === true).map(remoteInvocationModels);
+  return providers
+    .filter((provider) => provider.remoteInvocationEnabled === true && provider.notForThisComputer !== true)
+    .map(remoteInvocationModels);
 }
 
 export function railProviderFilterId(item: UnifiedRailItem): string | null {

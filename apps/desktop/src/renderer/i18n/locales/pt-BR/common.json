@@ -6106,6 +6106,63 @@
         "custom": "Continue com configurações personalizadas. Você pode buscar modelos ou adicioná-los manualmente.",
         "configure": "Configurar provedor",
         "keepCustom": "Continuar com configurações personalizadas"
+      },
+      "use": {
+        "title": "Uso nos seus computadores",
+        "summaryDirect": "{{count}} direto",
+        "summaryVia": "{{count}} por meio de {{device}}",
+        "summaryOff": "{{count}} sem usar",
+        "unknownComputer": "Computador removido",
+        "thisComputer": "Este computador",
+        "listSeparator": ", ",
+        "choiceLabel": "Como {{device}} usa este provedor",
+        "choice": {
+          "direct": "Usar diretamente",
+          "via": "Usar por meio de {{device}}",
+          "off": "Não usar"
+        },
+        "status": {
+          "ready": "Pronto",
+          "needsLogin": "Requer login",
+          "needsKey": "Requer chave",
+          "notInstalled": "Não instalado",
+          "unreachable": "Não foi possível conectar",
+          "servingClosed": "Não aberto",
+          "offline": "Offline",
+          "viaUnavailable": "Esse computador não pode oferecê-lo agora"
+        },
+        "cannotDirect": {
+          "api": "Este computador não tem a configuração e a chave. Copie-as com o Assistente de Migração.",
+          "localModel": "Só {{device}} pode usá-lo diretamente",
+          "engine": "Este mecanismo não está instalado neste computador",
+          "subscription": "Esta conexão foi adicionada em outro computador e só pode ser usada por meio dele"
+        },
+        "confirm": {
+          "title": "Parar de usar diretamente em {{device}}?",
+          "description": "{{devices}} usam este provedor por meio deste computador. Eles também deixarão de funcionar e passarão para “Não usar”.",
+          "alsoOff": "Passar também para Não usar"
+        },
+        "refused": {
+          "unavailable": "Não é possível alterar agora. Tente mais tarde.",
+          "removed": "Este provedor foi excluído",
+          "not-direct": "Só é possível por meio de um computador que o use diretamente",
+          "cannot-direct": "Este computador não pode usá-lo diretamente",
+          "self": "Um computador não pode passar por si mesmo",
+          "rejected": "Não foi possível salvar. Tente novamente."
+        },
+        "viaNote": "Este computador usa este provedor por meio de {{device}}.",
+        "viaNoteSignIn": "Este computador usa esta assinatura por meio de {{device}}. Faça login aqui para passar ao uso direto.",
+        "signInHere": "Fazer login neste computador",
+        "autoOpened": "Ativado automaticamente porque {{devices}} o usam por meio deste computador. Será desativado quando nenhum computador o usar assim; se você mesmo ativou, continua ativado.",
+        "elsewhere": "Em outros computadores · {{count}}",
+        "elsewhereNote": "Este computador não o usa agora. Escolha abaixo como cada computador o usa.",
+        "switch": {
+          "title": "Sincronizar provedores entre computadores",
+          "description": "Configure um provedor uma vez e use-o em todos os computadores da sua conta: diretamente, por meio de outro computador ou não usar. Ativar ou desativar aqui vale para todos os seus computadores, incluindo hosts na nuvem.",
+          "signedOut": "Disponível depois do login.",
+          "forced": "Este computador é controlado por uma configuração de inicialização e não pode ser alterado aqui.",
+          "writeFailed": "Não foi possível salvar. Tente novamente."
+        }
       }
     },
     "experimental": {

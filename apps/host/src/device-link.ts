@@ -304,6 +304,7 @@ export const HOST_DISPATCH_PORTS_WHILE_HELD = Object.freeze({
   readZhipuCodingPlanAccountUsage: 'unbound',
   isRemoteProviderInvocationAllowed: 'unbound',
   mobileBoundByok: 'unbound',
+  providerListingAllowed: 'read',
   readKimiCodingAccountUsage: 'unbound',
   readOpenCodeGoAccountUsage: 'unbound',
   executeTaskTags: 'service-gate',
@@ -404,6 +405,7 @@ export interface HostDeviceLinkPorts {
   };
   receivedShareHost?(shareId: string): string | null;
   getOrca?(): HostOrca | null;
+  providerListingAllowed?(requesterDeviceId: string, providerId: string): boolean;
   remoteWorker?(request: HostRemoteWorkerRequest): OrcaRemoteWorkerHost | null;
   inputDelivery?(id: string, clientIds?: string[], supportsUnsentInputs?: boolean): Promise<InputDeliveryProjection | undefined>;
   hasKnownInput?(id: string, clientId: string): Promise<boolean>;
@@ -2241,6 +2243,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       DEVICE_LINK_CAPABILITY_AGENT_STATUS_BINARY_ONLY_V1,
     ],
     app: { getVersion: () => deps.version },
+    providerListingAllowed: (requesterDeviceId, providerId) =>
+      deps.providerListingAllowed?.(requesterDeviceId, providerId) ?? true,
     ...tags, TASK_TAG_CHANNEL,
     readDeviceLinkSettings: (...args: Parameters<typeof settings.readDeviceLinkSettings>) => {
       const snapshot = settings.readDeviceLinkSettings(...args);

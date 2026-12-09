@@ -6029,6 +6029,63 @@
         "custom": "Fahre mit benutzerdefinierten Einstellungen fort. Du kannst Modelle abrufen oder manuell hinzufügen.",
         "configure": "Anbieter konfigurieren",
         "keepCustom": "Mit benutzerdefinierten Einstellungen fortfahren"
+      },
+      "use": {
+        "title": "Auf deinen Computern",
+        "summaryDirect": "{{count}} direkt",
+        "summaryVia": "{{count}} über {{device}}",
+        "summaryOff": "{{count}} aus",
+        "unknownComputer": "Entfernter Computer",
+        "thisComputer": "Dieser Computer",
+        "listSeparator": ", ",
+        "choiceLabel": "Wie {{device}} diesen Anbieter nutzt",
+        "choice": {
+          "direct": "Direkt nutzen",
+          "via": "Über {{device}} nutzen",
+          "off": "Nicht nutzen"
+        },
+        "status": {
+          "ready": "Bereit",
+          "needsLogin": "Anmeldung nötig",
+          "needsKey": "Schlüssel nötig",
+          "notInstalled": "Nicht installiert",
+          "unreachable": "Keine Verbindung",
+          "servingClosed": "Nicht freigegeben",
+          "offline": "Offline",
+          "viaUnavailable": "Dieser Computer kann ihn gerade nicht bereitstellen"
+        },
+        "cannotDirect": {
+          "api": "Auf diesem Computer fehlen Einstellungen und Schlüssel. Übertrage sie mit dem Migrationsassistenten.",
+          "localModel": "Nur {{device}} kann es direkt nutzen",
+          "engine": "Diese Engine ist auf diesem Computer nicht installiert",
+          "subscription": "Diese Verbindung wurde auf einem anderen Computer hinzugefügt und lässt sich nur über ihn nutzen"
+        },
+        "confirm": {
+          "title": "Auf {{device}} nicht mehr direkt nutzen?",
+          "description": "{{devices}} nutzen diesen Anbieter über diesen Computer. Sie funktionieren dann auch nicht mehr und werden ebenfalls auf „Nicht nutzen“ gesetzt.",
+          "alsoOff": "Ebenfalls auf Nicht nutzen setzen"
+        },
+        "refused": {
+          "unavailable": "Das lässt sich gerade nicht ändern. Versuche es später erneut.",
+          "removed": "Dieser Anbieter wurde gelöscht",
+          "not-direct": "Nur über einen Computer möglich, der ihn direkt nutzt",
+          "cannot-direct": "Dieser Computer kann ihn nicht direkt nutzen",
+          "self": "Ein Computer kann nicht über sich selbst gehen",
+          "rejected": "Speichern fehlgeschlagen. Versuche es erneut."
+        },
+        "viaNote": "Dieser Computer nutzt diesen Anbieter über {{device}}.",
+        "viaNoteSignIn": "Dieser Computer nutzt dieses Abo über {{device}}. Melde dich hier an, dann wird auf direkte Nutzung umgestellt.",
+        "signInHere": "Auf diesem Computer anmelden",
+        "autoOpened": "Automatisch eingeschaltet, weil {{devices}} ihn über diesen Computer nutzen. Es schaltet sich wieder aus, wenn kein Computer ihn mehr so nutzt; was du selbst eingeschaltet hast, bleibt an.",
+        "elsewhere": "Auf anderen Computern · {{count}}",
+        "elsewhereNote": "Dieser Computer nutzt ihn gerade nicht. Wähle unten für jeden Computer, wie er ihn nutzt.",
+        "switch": {
+          "title": "Anbieter zwischen Computern synchronisieren",
+          "description": "Richte einen Anbieter einmal ein und nutze ihn auf jedem Computer deines Kontos: direkt, über einen anderen Computer oder gar nicht. Ein- oder Ausschalten gilt hier für alle deine Computer, auch Cloud-Hosts.",
+          "signedOut": "Nach der Anmeldung verfügbar.",
+          "forced": "Dieser Computer wird über eine Starteinstellung gesteuert und lässt sich hier nicht ändern.",
+          "writeFailed": "Speichern fehlgeschlagen. Versuche es erneut."
+        }
       }
     },
     "experimental": {

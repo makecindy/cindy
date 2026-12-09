@@ -6106,6 +6106,63 @@
         "custom": "Continuez avec des paramètres personnalisés. Vous pouvez récupérer les modèles ou les ajouter manuellement.",
         "configure": "Configurer le fournisseur",
         "keepCustom": "Continuer avec des paramètres personnalisés"
+      },
+      "use": {
+        "title": "Utilisé sur vos ordinateurs",
+        "summaryDirect": "{{count}} en direct",
+        "summaryVia": "{{count}} via {{device}}",
+        "summaryOff": "{{count}} désactivé(s)",
+        "unknownComputer": "Ordinateur retiré",
+        "thisComputer": "Cet ordinateur",
+        "listSeparator": ", ",
+        "choiceLabel": "Comment {{device}} utilise ce fournisseur",
+        "choice": {
+          "direct": "Utiliser directement",
+          "via": "Utiliser via {{device}}",
+          "off": "Ne pas utiliser"
+        },
+        "status": {
+          "ready": "Prêt",
+          "needsLogin": "Connexion requise",
+          "needsKey": "Clé requise",
+          "notInstalled": "Non installé",
+          "unreachable": "Connexion impossible",
+          "servingClosed": "Non ouvert",
+          "offline": "Hors ligne",
+          "viaUnavailable": "Cet ordinateur ne peut pas le fournir pour l’instant"
+        },
+        "cannotDirect": {
+          "api": "Cet ordinateur n’a pas sa configuration ni sa clé. Copiez-les avec l’Assistant de migration.",
+          "localModel": "Seul {{device}} peut l’utiliser directement",
+          "engine": "Ce moteur n’est pas installé sur cet ordinateur",
+          "subscription": "Cette connexion a été ajoutée sur un autre ordinateur et ne peut être utilisée que via celui-ci"
+        },
+        "confirm": {
+          "title": "Ne plus l’utiliser directement sur {{device}} ?",
+          "description": "{{devices}} utilisent ce fournisseur via cet ordinateur. Ils ne fonctionneront plus non plus et passeront aussi à « Ne pas utiliser ».",
+          "alsoOff": "Les passer aussi à Ne pas utiliser"
+        },
+        "refused": {
+          "unavailable": "Impossible de modifier pour l’instant. Réessayez plus tard.",
+          "removed": "Ce fournisseur a été supprimé",
+          "not-direct": "Possible uniquement via un ordinateur qui l’utilise directement",
+          "cannot-direct": "Cet ordinateur ne peut pas l’utiliser directement",
+          "self": "Un ordinateur ne peut pas passer par lui-même",
+          "rejected": "Enregistrement impossible. Réessayez."
+        },
+        "viaNote": "Cet ordinateur utilise ce fournisseur via {{device}}.",
+        "viaNoteSignIn": "Cet ordinateur utilise cet abonnement via {{device}}. Connectez-vous ici pour passer à une utilisation directe.",
+        "signInHere": "Se connecter sur cet ordinateur",
+        "autoOpened": "Activé automatiquement parce que {{devices}} l’utilisent via cet ordinateur. Il se désactive quand plus aucun ordinateur ne l’utilise ainsi ; si vous l’avez activé vous-même, il reste activé.",
+        "elsewhere": "Sur d’autres ordinateurs · {{count}}",
+        "elsewhereNote": "Cet ordinateur ne l’utilise pas pour l’instant. Choisissez ci-dessous comment chaque ordinateur l’utilise.",
+        "switch": {
+          "title": "Synchroniser les fournisseurs entre ordinateurs",
+          "description": "Configurez un fournisseur une fois et utilisez-le sur tous les ordinateurs de votre compte : directement, via un autre ordinateur ou pas du tout. L’activer ou le désactiver ici s’applique à tous vos ordinateurs, hôtes cloud compris.",
+          "signedOut": "Disponible après connexion.",
+          "forced": "Cet ordinateur est contrôlé par un paramètre de lancement et ne peut pas être modifié ici.",
+          "writeFailed": "Enregistrement impossible. Réessayez."
+        }
       }
     },
     "experimental": {

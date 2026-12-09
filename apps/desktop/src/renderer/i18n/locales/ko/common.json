@@ -5967,6 +5967,63 @@
         "custom": "사용자 지정 설정을 계속합니다. 모델 목록을 가져오거나 직접 추가할 수 있습니다.",
         "configure": "설정으로 이동",
         "keepCustom": "사용자 지정 계속"
+      },
+      "use": {
+        "title": "사용하는 컴퓨터",
+        "summaryDirect": "{{count}}대 직접 사용",
+        "summaryVia": "{{count}}대 {{device}} 경유",
+        "summaryOff": "{{count}}대 사용 안 함",
+        "unknownComputer": "제거된 컴퓨터",
+        "thisComputer": "이 컴퓨터",
+        "listSeparator": ", ",
+        "choiceLabel": "{{device}}에서 이 제공자를 사용하는 방식",
+        "choice": {
+          "direct": "직접 사용",
+          "via": "{{device}} 경유로 사용",
+          "off": "사용 안 함"
+        },
+        "status": {
+          "ready": "준비됨",
+          "needsLogin": "로그인 필요",
+          "needsKey": "키 필요",
+          "notInstalled": "설치 안 됨",
+          "unreachable": "연결할 수 없음",
+          "servingClosed": "열려 있지 않음",
+          "offline": "오프라인",
+          "viaUnavailable": "그 컴퓨터는 지금 사용할 수 없음"
+        },
+        "cannotDirect": {
+          "api": "이 컴퓨터에는 설정과 키가 없습니다. 마이그레이션 도우미로 복사할 수 있습니다",
+          "localModel": "{{device}}에서만 직접 사용할 수 있습니다",
+          "engine": "이 컴퓨터에는 이 엔진이 설치되어 있지 않습니다",
+          "subscription": "다른 컴퓨터에서 추가한 연결이라 그 컴퓨터를 거쳐서만 사용할 수 있습니다"
+        },
+        "confirm": {
+          "title": "{{device}}에서 직접 사용을 그만할까요?",
+          "description": "{{devices}}이(가) 이 컴퓨터를 거쳐 사용하고 있습니다. 변경하면 함께 사용할 수 없게 되므로 모두 \"사용 안 함\"으로 바꿉니다.",
+          "alsoOff": "함께 사용 안 함으로 변경"
+        },
+        "refused": {
+          "unavailable": "지금은 변경할 수 없습니다. 잠시 후 다시 시도하세요",
+          "removed": "이 제공자는 삭제되었습니다",
+          "not-direct": "직접 사용하는 컴퓨터를 거쳐서만 사용할 수 있습니다",
+          "cannot-direct": "이 컴퓨터에서는 직접 사용할 수 없습니다",
+          "self": "자기 자신을 거칠 수는 없습니다",
+          "rejected": "저장하지 못했습니다. 다시 시도하세요"
+        },
+        "viaNote": "이 컴퓨터는 {{device}}을(를) 거쳐 이 제공자를 사용합니다.",
+        "viaNoteSignIn": "이 컴퓨터는 {{device}}을(를) 거쳐 이 구독을 사용합니다. 여기서 로그인하면 직접 사용으로 바뀝니다.",
+        "signInHere": "이 컴퓨터에서 로그인",
+        "autoOpened": "{{devices}}이(가) 이 컴퓨터를 거쳐 사용하고 있어 자동으로 켰습니다. 거치는 컴퓨터가 없어지면 다시 자동으로 꺼집니다. 직접 켠 경우에는 꺼지지 않습니다.",
+        "elsewhere": "다른 컴퓨터에 있음 · {{count}}",
+        "elsewhereNote": "이 컴퓨터는 지금 사용하지 않습니다. 아래에서 컴퓨터별 사용 방식을 선택하세요.",
+        "switch": {
+          "title": "컴퓨터 간 제공자 동기화",
+          "description": "제공자를 한 번 설정하면 계정의 모든 컴퓨터에서 사용할 수 있습니다. 컴퓨터마다 직접 사용, 다른 컴퓨터 경유, 사용 안 함 중에서 고를 수 있습니다. 여기서 켜거나 끄면 클라우드 호스트를 포함한 모든 컴퓨터에 함께 적용됩니다.",
+          "signedOut": "로그인하면 사용할 수 있습니다.",
+          "forced": "이 컴퓨터는 실행 설정으로 제어되어 여기서 바꿀 수 없습니다.",
+          "writeFailed": "저장하지 못했습니다. 다시 시도하세요"
+        }
       }
     },
     "experimental": {

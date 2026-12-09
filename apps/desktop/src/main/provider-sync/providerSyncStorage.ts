@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
 import type { ProviderSyncStorage } from './providerSyncCore.js';
+import type { ProviderSyncSwitchStorage } from './providerSyncSwitchCore.js';
 import type { ProviderUseRecorderStorage } from './providerUseRecorderCore.js';
 
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
@@ -51,6 +52,25 @@ function normalizeRecord(raw: unknown): RecordFile {
   };
 }
 
+export function providerSyncSwitchFileName(chatEndpoint: string | null | undefined): string {
+  return `switch-${providerSyncFileName(chatEndpoint)}`;
+}
+
+interface SwitchFile {
+  v: number;
+  on?: boolean;
+}
+
+const SWITCH_DEFAULTS: SwitchFile = { v: 1 };
+
+function normalizeSwitch(raw: unknown): SwitchFile {
+  const source = isRecord(raw) ? raw : {};
+  return {
+    v: typeof source.v === 'number' ? source.v : 1,
+    ...(typeof source.on === 'boolean' ? { on: source.on } : {}),
+  };
+}
+
 export interface ProviderSyncFilePorts {
   account(): string | null;
   filePath(): string;
@@ -67,6 +87,10 @@ export function createProviderSyncFileStorage(ports: ProviderSyncFilePorts): Pro
 
 export function createProviderUseRecordFileStorage(ports: ProviderSyncFilePorts): ProviderUseRecorderStorage {
   return createAccountFile(ports, { label: 'provider-use-record', defaults: RECORD_DEFAULTS, normalize: normalizeRecord });
+}
+
+export function createProviderSyncSwitchFileStorage(ports: ProviderSyncFilePorts): ProviderSyncSwitchStorage {
+  return createAccountFile(ports, { label: 'provider-sync-switch', defaults: SWITCH_DEFAULTS, normalize: normalizeSwitch });
 }
 
 function createAccountFile<T extends object>(

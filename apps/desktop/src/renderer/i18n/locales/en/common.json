@@ -6029,6 +6029,63 @@
         "custom": "Continue with custom settings. You can fetch models or add them manually.",
         "configure": "Configure provider",
         "keepCustom": "Continue with custom settings"
+      },
+      "use": {
+        "title": "Used on your computers",
+        "summaryDirect": "{{count}} direct",
+        "summaryVia": "{{count}} through {{device}}",
+        "summaryOff": "{{count}} off",
+        "unknownComputer": "Removed computer",
+        "thisComputer": "This computer",
+        "listSeparator": ", ",
+        "choiceLabel": "How {{device}} uses this provider",
+        "choice": {
+          "direct": "Use directly",
+          "via": "Use through {{device}}",
+          "off": "Don’t use"
+        },
+        "status": {
+          "ready": "Ready",
+          "needsLogin": "Needs sign-in",
+          "needsKey": "Needs a key",
+          "notInstalled": "Not installed",
+          "unreachable": "Can’t connect",
+          "servingClosed": "Not open",
+          "offline": "Offline",
+          "viaUnavailable": "That computer can’t serve it now"
+        },
+        "cannotDirect": {
+          "api": "This computer doesn’t have its settings and key. Copy them over with the Migration Assistant.",
+          "localModel": "Only {{device}} can use it directly",
+          "engine": "This engine isn’t installed on this computer",
+          "subscription": "This connection was added on another computer and can only be used through it"
+        },
+        "confirm": {
+          "title": "Stop using it directly on {{device}}?",
+          "description": "{{devices}} use this provider through it. They’ll stop working too, so they’ll be set to “Don’t use” as well.",
+          "alsoOff": "Set them to Don’t use"
+        },
+        "refused": {
+          "unavailable": "Can’t change this right now. Try again later.",
+          "removed": "This provider was deleted",
+          "not-direct": "You can only go through a computer that uses it directly",
+          "cannot-direct": "This computer can’t use it directly",
+          "self": "A computer can’t go through itself",
+          "rejected": "Couldn’t save. Try again."
+        },
+        "viaNote": "This computer uses this provider through {{device}}.",
+        "viaNoteSignIn": "This computer uses this subscription through {{device}}. Sign in here and it switches to direct use.",
+        "signInHere": "Sign in on this computer",
+        "autoOpened": "Turned on because {{devices}} use it through this computer. It turns off again when no computer does; if you turned it on yourself, it stays on.",
+        "elsewhere": "On other computers · {{count}}",
+        "elsewhereNote": "This computer doesn’t use it now. Choose how each computer uses it below.",
+        "switch": {
+          "title": "Sync providers across computers",
+          "description": "Set up a provider once and use it on every computer on your account: each one can use it directly, through another computer, or not at all. Turning this on or off here changes it for all your computers, including cloud hosts.",
+          "signedOut": "Available after you sign in.",
+          "forced": "This computer is controlled by a launch setting and can’t be changed here.",
+          "writeFailed": "Couldn’t save. Try again."
+        }
       }
     },
     "experimental": {

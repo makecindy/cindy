@@ -42,6 +42,7 @@ export interface ProviderView extends Provider {
   subscriptionDisplayModels?: Provider['models'];
   subscriptionFastPolicy?: { allowFast: boolean; groupAllowsFast: boolean };
   remoteInvocationEnabled?: boolean;
+  notForThisComputer?: true;
   remoteModelIds?: string[];
   removed?: boolean;
   subscriptionPoolAlias?: true;

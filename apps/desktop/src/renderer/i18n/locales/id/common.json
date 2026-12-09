@@ -6015,6 +6015,63 @@
         "custom": "Lanjutkan dengan pengaturan kustom. Kamu bisa mengambil daftar model atau menambahkannya secara manual.",
         "configure": "Konfigurasikan penyedia",
         "keepCustom": "Lanjutkan dengan pengaturan kustom"
+      },
+      "use": {
+        "title": "Dipakai di komputer Anda",
+        "summaryDirect": "{{count}} langsung",
+        "summaryVia": "{{count}} lewat {{device}}",
+        "summaryOff": "{{count}} tidak dipakai",
+        "unknownComputer": "Komputer yang dihapus",
+        "thisComputer": "Komputer ini",
+        "listSeparator": ", ",
+        "choiceLabel": "Cara {{device}} memakai penyedia ini",
+        "choice": {
+          "direct": "Pakai langsung",
+          "via": "Pakai lewat {{device}}",
+          "off": "Jangan pakai"
+        },
+        "status": {
+          "ready": "Siap",
+          "needsLogin": "Perlu masuk",
+          "needsKey": "Perlu kunci",
+          "notInstalled": "Belum terpasang",
+          "unreachable": "Tidak bisa terhubung",
+          "servingClosed": "Belum dibuka",
+          "offline": "Offline",
+          "viaUnavailable": "Komputer itu tidak bisa menyediakannya sekarang"
+        },
+        "cannotDirect": {
+          "api": "Komputer ini tidak punya pengaturan dan kuncinya. Salin dengan Asisten Migrasi.",
+          "localModel": "Hanya {{device}} yang bisa memakainya langsung",
+          "engine": "Mesin ini belum terpasang di komputer ini",
+          "subscription": "Koneksi ini ditambahkan di komputer lain dan hanya bisa dipakai lewat komputer itu"
+        },
+        "confirm": {
+          "title": "Berhenti memakainya langsung di {{device}}?",
+          "description": "{{devices}} memakai penyedia ini lewat komputer ini. Mereka juga tidak akan bisa memakainya, jadi akan diubah ke “Jangan pakai” juga.",
+          "alsoOff": "Ubah juga ke Jangan pakai"
+        },
+        "refused": {
+          "unavailable": "Belum bisa diubah sekarang. Coba lagi nanti.",
+          "removed": "Penyedia ini sudah dihapus",
+          "not-direct": "Hanya bisa lewat komputer yang memakainya langsung",
+          "cannot-direct": "Komputer ini tidak bisa memakainya langsung",
+          "self": "Komputer tidak bisa lewat dirinya sendiri",
+          "rejected": "Gagal menyimpan. Coba lagi."
+        },
+        "viaNote": "Komputer ini memakai penyedia ini lewat {{device}}.",
+        "viaNoteSignIn": "Komputer ini memakai langganan ini lewat {{device}}. Masuk di sini agar beralih ke pemakaian langsung.",
+        "signInHere": "Masuk di komputer ini",
+        "autoOpened": "Dinyalakan otomatis karena {{devices}} memakainya lewat komputer ini. Akan mati lagi saat tidak ada komputer yang memakainya begitu; jika Anda menyalakannya sendiri, tetap menyala.",
+        "elsewhere": "Di komputer lain · {{count}}",
+        "elsewhereNote": "Komputer ini sedang tidak memakainya. Pilih di bawah cara tiap komputer memakainya.",
+        "switch": {
+          "title": "Sinkronkan penyedia antarkomputer",
+          "description": "Atur penyedia sekali dan pakai di setiap komputer akun Anda: langsung, lewat komputer lain, atau tidak sama sekali. Menyalakan atau mematikannya di sini berlaku untuk semua komputer Anda, termasuk host cloud.",
+          "signedOut": "Tersedia setelah masuk.",
+          "forced": "Komputer ini dikendalikan oleh pengaturan peluncuran dan tidak bisa diubah di sini.",
+          "writeFailed": "Gagal menyimpan. Coba lagi."
+        }
       }
     },
     "experimental": {

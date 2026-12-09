@@ -23,6 +23,12 @@ import { readProviderConnectionIcons, readProviderPresentation, setProviderConne
 import type { DeploymentDetectionResult } from '../../shared/providerDetection.js';
 import { pruneProviderGroupBindings } from '../provider-group/bindings.desktop.js';
 import { captureProviderManagementScope } from '../provider-group/managementScope.js';
+import {
+  isProviderUseSetCellInput,
+  type ProviderUseSetCellInput,
+  type ProviderUseSetCellResult,
+  type ProviderUseView,
+} from '../../shared/providerUseView.js';
 import { writeProviderGroup } from '../provider-group/store.js';
 import { detachRemovedProviders } from '../subscription-accounts/placement.js';
 
@@ -256,6 +262,11 @@ export interface ProviderHandlerDeps extends ProviderMutationDeps {
   setRemoteProviderInvocationEnabled?(providerId: string, enabled: boolean): void | Promise<void>;
   getProviderRunLocation?(providerId: string): string | undefined;
   setProviderRunLocation?(providerId: string, location: string | null): void;
+  providerUse?: {
+    view(): ProviderUseView;
+    setCell(input: ProviderUseSetCellInput): Promise<ProviderUseSetCellResult>;
+    setEnabled(enabled: boolean): Promise<ProviderUseView>;
+  };
   clearProviderDisableOverrides?(providerId: string): void;
   getLedgerCurrency(): MoneyCurrency;
   readModelPriceOverride(target: ModelPriceOverrideTarget): ModelPriceOverrideView;
@@ -1241,6 +1252,31 @@ export function registerProviderHandlers(
     deps.setProviderRunLocation(value.providerId, value.location as string | null);
     deps.broadcastChanged();
     return { ok: true };
+  });
+
+  registry.handle(MAKER_INVOKE.PROVIDER_USE_VIEW, async (event) => {
+    assertTrustedProviderMutationSender(event);
+    if (!deps.providerUse) throwIpcError('INTERNAL', 'provider use is not wired');
+    return deps.providerUse.view();
+  });
+
+  registry.handle(MAKER_INVOKE.PROVIDER_USE_SET_CELL, async (event, input: unknown) => {
+    assertTrustedProviderMutationSender(event);
+    if (!deps.providerUse) throwIpcError('INTERNAL', 'provider use is not wired');
+    if (!isProviderUseSetCellInput(input)) throwIpcError('INVALID_PARAMS', 'invalid provider use change');
+    return deps.providerUse.setCell(input);
+  });
+
+  registry.handle(MAKER_INVOKE.PROVIDER_USE_SET_ENABLED, async (event, input: unknown) => {
+    assertTrustedProviderMutationSender(event);
+    if (!deps.providerUse) throwIpcError('INTERNAL', 'provider use is not wired');
+    const enabled = (input as { enabled?: unknown } | null)?.enabled;
+    if (typeof enabled !== 'boolean') throwIpcError('INVALID_PARAMS', 'enabled required');
+    try {
+      return await deps.providerUse.setEnabled(enabled);
+    } catch {
+      throwIpcError('INTERNAL', 'provider sync switch could not be saved');
+    }
   });
 
   const parsePriceTarget = (value: unknown): ModelPriceOverrideTarget => {
