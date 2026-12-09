@@ -994,6 +994,32 @@ describe('packGhostDir', () => {
     });
   });
 
+  // 回归：清洗改写已签名源码里的 navIcon 会让打包成功、安装验签失败（PR #17121 评审）。
+  it('已签名源码保留 navIcon 原字节，打出的包仍能通过验签', async () => {
+    const manifest = { ...GOOD_MANIFEST, slots: ['tool', 'main-view'], minCindyVersion: '0.1.92',
+      mainView: { html: 'view.html', navIcon: 'nav.svg' } };
+    const svg = '<svg width="8" height="8"><metadata>export</metadata><circle r="4" fill="#808080"/></svg>';
+    const files = { 'ghost.json': JSON.stringify(manifest), 'main.js': '', 'view.html': '', 'nav.svg': svg };
+    const dir = await makeSrcDir(files);
+    const sourceZip = new JSZip();
+    for (const [rel, body] of Object.entries(files)) sourceZip.file(rel, body);
+    const { privateKey } = crypto.generateKeyPairSync('ed25519');
+    const signed = await signGhostPackage(await sourceZip.generateAsync({ type: 'nodebuffer' }), {
+      publisherName: 'Forge Test Publisher',
+      privateKey,
+    });
+    const signatureBytes = await (await JSZip.loadAsync(signed)).file(GHOST_SIGNATURE_FILE)!.async('nodebuffer');
+    await fs.promises.writeFile(path.join(dir, GHOST_SIGNATURE_FILE), signatureBytes);
+
+    const packed = await packGhostDir(dir);
+    if (!packed.ok) throw new Error(packed.message);
+    expect(packed.navIcon?.changes).toContain('已移除 metadata');
+    const zip = await JSZip.loadAsync(packed.buf);
+    expect(await zip.file('nav.svg')!.async('text')).toBe(svg);
+    const manager = new GhostManager({ getRootDir: () => path.join(workDir, 'ghosts') });
+    expect(await manager.inspect(packed.cindyPath)).toMatchObject({ trust: { publisherSigned: true } });
+  });
+
   it('无效清单传 iconPng 仍返回 MANIFEST_INVALID，不被 overlay 改造成其它形状', async () => {
     const dir = await makeSrcDir({
       'ghost.json': 'null',
