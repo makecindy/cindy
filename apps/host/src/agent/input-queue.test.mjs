@@ -6308,6 +6308,68 @@ test('a repeated terminal error cannot replace the receipt before or after it co
   assert.equal(db.errorRows(id).length, 2);
 });
 
+for (const first of ['done', 'error']) {
+  test('a provider-initiated failure is delivered after a same-generation ' + first, async t => {
+    const h = createHarness();
+    t.after(() => h.queue.dispose());
+    const id = 'provider-initiated-receipt';
+    await enqueue(h, id, { clientId: 'first', text: 'start work' });
+    const session = h.maker.getSession(id);
+    const meta = { sessionTurnGeneration: session.generation, sessionInstanceId: session.instanceId };
+    let providerTurnRevision = 0;
+    session.getProviderInitiatedTurnRevision = () => providerTurnRevision;
+    session.emit({ type: first, data: first === 'error' ? { message: 'first error', isTerminal: true } : {}, ...meta });
+    await waitFor(() => !h.queue.isTurnRunning(id));
+    const prior = h.queue.projection(id).errorInstanceId;
+    providerTurnRevision++;
+    session.emit({ type: 'text', data: { text: 'new work' }, ...meta });
+    session.emit({ type: 'error', data: { message: 'new work failed', isTerminal: true }, ...meta });
+    const failure = h.queue.projection(id);
+    assert.equal(failure.error, 'new work failed');
+    assert.equal(typeof failure.errorInstanceId, 'string');
+    assert.notEqual(failure.errorInstanceId, prior);
+    session.emit({ type: 'error', data: { message: 'duplicate failure', isTerminal: true }, ...meta });
+    assert.equal(h.queue.projection(id).errorInstanceId, failure.errorInstanceId);
+  });
+}
+
+test('a duplicate terminal during retry preparation preserves the previous committed receipt', { timeout: 30_000 }, async t => {
+  const { db, h } = await undispatchedFixture(t, false);
+  const id = 'receipt-before-retry-reservation';
+  await db.createTask(id);
+  await enqueue(h, id, { clientId: 'first', text: 'start work' });
+  const session = h.maker.getSession(id);
+  const generation = session.generation;
+  const error = { type: 'error', data: { message: 'provider failed', isTerminal: true },
+    sessionTurnGeneration: generation, sessionInstanceId: session.instanceId };
+  session.emit(error);
+  await waitFor(() => !h.queue.isTurnRunning(id));
+  const { errorInstanceId, errorPersistId } = h.queue.projection(id);
+  assert.ok(errorInstanceId && errorPersistId);
+  const preparing = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const send = session.send.bind(session);
+  session.send = async (...args) => {
+    preparing.resolve();
+    await resume.promise;
+    return send(...args);
+  };
+  const retry = h.queue.retryLastError(id);
+  try {
+    await preparing.promise;
+    assert.equal(session.generation, generation);
+    assert.equal(h.queue.readErrorBinding(id, errorInstanceId), errorPersistId);
+    session.emit(error);
+    assert.equal(h.queue.readErrorBinding(id, errorInstanceId), errorPersistId);
+    session.emit({ ...error, sessionTurnGeneration: undefined });
+    assert.equal(h.queue.readErrorBinding(id, errorInstanceId), errorPersistId);
+    assert.equal(db.errorRows(id).length, 1);
+  } finally {
+    resume.resolve();
+    await retry;
+  }
+});
+
 test('a stored user turn that fails to dispatch exposes only a committed error receipt in Host projections', { timeout: 30_000 }, async t => {
   const writing = Promise.withResolvers();
   const release = Promise.withResolvers();

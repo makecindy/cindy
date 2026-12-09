@@ -585,6 +585,7 @@ export function createTurnExecutor(deps) {
     deps.interactions?.attach(session, sessionId, { history, isCurrent: deps.isCurrent,
       isPaused: () => deps.isExecutionPaused?.(sessionId) === true });
     const ownerDb = deps.getOwner?.() ?? null;
+    let receivedTerminalError = null;
     const unsubscribe = session.onEvent(event => {
       const learnTurn = turns.get(sessionId);
       if (learnTurn?.exclusiveKind === 'Learn' && learnTurn.running && learnTurn.exclusiveReservation
@@ -599,19 +600,23 @@ export function createTurnExecutor(deps) {
         const opusPlanErrorData = claudeOpusPlanTerminalErrorData({ log }, session, event);
         if (opusPlanErrorData) event = { ...event, data: opusPlanErrorData };
       }
-      const sessionGeneration = session.getTurnGeneration?.();
-      const currentGeneration = event.sessionTurnGeneration === undefined || event.sessionTurnGeneration === sessionGeneration;
-      const foregroundTerminalError = prepared && currentGeneration && event.turnScope !== 'background' && isTerminalTurnErrorEvent(event);
-      const settledTerminalError = foregroundTerminalError && learnTurn?.session === session && learnTurn.terminal
-        && (learnTurn.generation === undefined || learnTurn.generation === sessionGeneration);
-      if (foregroundTerminalError && !settledTerminalError) {
+      const currentGeneration = event.sessionTurnGeneration === undefined ||
+        event.sessionTurnGeneration === session.getTurnGeneration();
+      if (prepared && event.turnScope !== 'background' && isTerminalTurnErrorEvent(event)) {
+        const generation = event.sessionTurnGeneration ?? learnTurn?.generation ?? learnTurn?.previousGeneration;
+        const revision = session.getProviderInitiatedTurnRevision?.() ?? 0;
+        if (!currentGeneration || (receivedTerminalError?.generation === generation && receivedTerminalError?.revision === revision)) {
+          if (learnTurn?.session === session) recordTurnUsage(session, event, history, undefined);
+          return;
+        }
+        receivedTerminalError = { generation, revision };
         const data = typeof event.data === 'object' && event.data ? event.data : { message: event.message ?? event.data };
         event = { ...event, data: { ...data, errorInstanceId: errorReceipts.observe(session), hostProjectionVersion: nextHostProjectionVersion() } };
       } else if (prepared && currentGeneration && event.type === 'status' && isForegroundRunningStatus(event.data, event)) {
         errorReceipts.clear(session);
       }
       if (prepared) noteAutoResumeEventBeforeTerminal(session, event);
-      const handedOver = prepared && !settledTerminalError && handTerminalToCoordinator(sessionId, event, session);
+      const handedOver = prepared && handTerminalToCoordinator(sessionId, event, session);
       if (prepared) {
         if (handleInteractionDismissedEvent(dismissedPorts, session, event)) return;
         if (event.type === 'image' && event.source === 'codex' && deps.deliverCodexGeneratedImage) {
