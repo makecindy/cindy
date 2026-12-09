@@ -965,3 +965,23 @@ test('window receiver provenance follows parameters and shorthand fields at each
   assert.deepEqual(result.rows.filter(isWindowClass).map(debtKey).sort(), ['invoke:review:forward-window', 'invoke:review:param', 'invoke:review:shorthand']);
   assert.deepEqual(result.rows.filter(isDebt).map(debtKey).sort(), ['invoke:review:forward-main', 'invoke:review:main']);
 });
+
+test('forwarded receiver defaults keep explicit and implicit registrations separately classified', () => {
+  const result = scanDesktopFixture(`
+    import { ipcMain, type IpcMain, type WebContents } from 'electron';
+    declare const wc: WebContents;
+    declare function choosePort(): IpcMain;
+    function add(port: IpcMain, channel: string) { port.handle(channel, () => {}); }
+    function withDefault(channel: string, port: IpcMain = ipcMain) { add(port, channel); }
+    function withUnknownDefault(channel: string, port: IpcMain = choosePort()) { add(port, channel); }
+    withDefault('review:explicit-window', wc.ipc);
+    withDefault('review:default-main');
+    withDefault('review:undefined-main', undefined);
+    withUnknownDefault('review:explicit-unknown-window', wc.ipc);
+    withUnknownDefault('review:unknown-default');
+  `);
+  assert.deepEqual(result.unresolved, []);
+  assert.deepEqual(result.rows.filter(isWindowClass).map(debtKey).sort(), ['invoke:review:explicit-unknown-window', 'invoke:review:explicit-window']);
+  assert.deepEqual(result.rows.filter(isDebt).map(debtKey).sort(), ['invoke:review:default-main', 'invoke:review:undefined-main', 'invoke:review:unknown-default']);
+  assert.throws(() => checkDebtBaseline(result.rows, { channels: [] }), /review:default-main/);
+});

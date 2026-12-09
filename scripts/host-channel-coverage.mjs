@@ -866,10 +866,27 @@ export function scanIpcRegistrations(program, service, sources) {
     return decl && ts.isParameter(decl) ? decl : undefined;
   };
 
+  const defaultReceiver = parameter => {
+    if (!parameter.initializer) return null;
+    const source = unwrapTransparent(parameter.initializer);
+    const declaration = localDeclaration(source);
+    if (member(source) && ownedBy(declaration, electronFile, ['WebContents', 'WebFrameMain', 'ServiceWorkerMain'])
+      && declaration.name?.text === 'ipc') return source;
+    return carriesRegistrar(checker.getTypeAtLocation(source)) && !windowReceiver(source) ? source : null;
+  };
+
   const receiverAtCall = (receiver, parameter, argument) => {
     const receiverParameter = receiver && parameterOf(unwrapTransparent(receiver));
     if (!receiverParameter || receiverParameter.parent !== parameter.parent || !ts.isCallExpression(argument.parent)) return receiver;
-    return argument.parent.arguments[receiverParameter.parent.parameters.indexOf(receiverParameter)] ?? receiver;
+    const index = receiverParameter.parent.parameters.indexOf(receiverParameter);
+    if (argument.parent.arguments.slice(0, index + 1).some(ts.isSpreadElement)) return null;
+    const source = argument.parent.arguments[index];
+    if (!source) return defaultReceiver(receiverParameter);
+    const type = checker.getTypeAtLocation(source);
+    const absent = ts.TypeFlags.Undefined | ts.TypeFlags.Void;
+    if (type.flags & absent) return defaultReceiver(receiverParameter);
+    if (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown) || type.isUnion() && type.types.some(part => part.flags & absent)) return null;
+    return source;
   };
 
   const resolveChannel = (expr, depth = 0, receiver) => {
@@ -973,7 +990,8 @@ export function scanIpcRegistrations(program, service, sources) {
         } else unsupported(site);
         continue;
       }
-      const atWindow = resolvedReceiver && resolvedReceiver !== receiver ? Boolean(windowReceiver(resolvedReceiver)) : scope === 'window';
+      const atWindow = resolvedReceiver === null ? false
+        : resolvedReceiver && resolvedReceiver !== receiver ? Boolean(windowReceiver(resolvedReceiver)) : scope === 'window';
       const gui = handlerGui(site);
       const sync = kind === 'event' && handlerSync(site);
       for (const channel of values) registrations.push({
