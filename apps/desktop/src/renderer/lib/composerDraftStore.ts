@@ -816,7 +816,7 @@ function existsOnlyOnRemoteDevice(file: AttachedFile): boolean {
 function withoutRemoteMaterialization(file: AttachedFile): AttachedFile {
   const next = { ...file };
   for (const key of REMOTE_MATERIALIZATION_KEYS) delete next[key];
-  return next;
+  return REMOTE_MATERIALIZATION_KEYS.some(key => key in file) ? next : file;
 }
 
 const movedDraftDestinations = new Map<string, string>();

@@ -253,13 +253,29 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
   );
 
   const processAddedFiles = useCallback(async (scope: AttachmentOperationScope, files: readonly AttachedFile[], sources: AddedAttachmentSources) => {
+    const currentDraftKey = () => scope.storageKey ? resolveMovedDraftSessionId(scope.storageKey) : undefined;
+    const currentFiles = () => {
+      const key = currentDraftKey();
+      if (key && key !== scope.storageKey) return getComposerDraft(key)?.attachments ?? [];
+      if (isAttachmentOperationScopeCurrent(scope)) return attachmentsRef.current;
+      return key ? getComposerDraft(key)?.attachments ?? [] : [];
+    };
     for (const file of files) {
-      const currentFiles = () => isAttachmentOperationScopeCurrent(scope)
-        ? attachmentsRef.current : scope.storageKey ? getComposerDraft(scope.storageKey)?.attachments ?? [] : [];
       const current = () => isAttachmentDraftScopeActive(scope) && currentFiles().includes(file);
       if (!current()) continue;
       const controller = new AbortController();
-      const stop = scope.storageKey ? subscribeDraftContent(scope.storageKey, () => { if (!current()) controller.abort(); }) : () => {};
+      const followedKeys = new Set<string>();
+      const unsubscribes: Array<() => void> = [];
+      const followDraft = () => {
+        if (!scope.storageKey) return;
+        for (const key of new Set([scope.storageKey, resolveMovedDraftSessionId(scope.storageKey)])) {
+          if (followedKeys.has(key)) continue;
+          followedKeys.add(key);
+          unsubscribes.push(subscribeDraftContent(key, () => { followDraft(); if (!current()) controller.abort(); }));
+        }
+      };
+      followDraft();
+      const stop = () => { for (const unsubscribe of unsubscribes) unsubscribe(); unsubscribes.length = 0; };
       let output: Awaited<ReturnType<typeof processPluginUiAttachment>> = null;
       let bytes: Uint8Array | undefined;
       try {
@@ -276,16 +292,17 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
           const ext = extractExt(item.name);
           return { ...item, id: crypto.randomUUID(), ext, category: categorizeFile(ext) ?? 'file' } satisfies AttachedFile;
         });
-        if (output.text && !scope.storageKey) throw new Error('MCP_APP_DRAFT_UNAVAILABLE');
-        if (scope.storageKey) { flushDraft(scope.storageKey); assertPluginUiDraftWritable(scope.storageKey); }
+        const targetKey = currentDraftKey();
+        if (output.text && !targetKey) throw new Error('MCP_APP_DRAFT_UNAVAILABLE');
+        if (targetKey) { flushDraft(targetKey); assertPluginUiDraftWritable(targetKey); }
         if (!current()) continue;
         const next = currentFiles().filter(item => item.id !== file.id).concat(replacements);
-        const draft = scope.storageKey ? getComposerDraft(scope.storageKey) : undefined;
+        const draft = targetKey ? getComposerDraft(targetKey) : undefined;
         const text = output.text ? insertComposerDocumentForRestore(plainTextToComposerDocument(output.text),
           draft?.text ?? plainTextToComposerDocument(''), draft?.text?.content?.length ?? 0).document : draft?.text ?? null;
         stop();
         if (isAttachmentOperationScopeCurrent(scope)) { attachmentsRef.current = next; setAttachments(next); }
-        if (scope.storageKey) saveComposerDraft(scope.storageKey, { ...draft, text, attachments: next });
+        if (targetKey) saveComposerDraft(targetKey, { ...draft, text, attachments: next });
         cleanupStagedChatAttachmentFiles([file]);
         cleanupRemovedCachedImage(file.cacheUrlShared ? undefined : file);
         output = null;

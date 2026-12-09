@@ -121,6 +121,53 @@ describe('useAttachments inline rejections', () => {
     expect(result.current.attachments).toEqual([]);
     act(() => discardDraft('plugin-attachment'));
   });
+  it('applies an in-flight plugin result to the draft of the newly selected device', async () => {
+    enableAttachmentProvider();
+    const pending = deferred<unknown>(); plugins.call.mockReturnValue(pending.promise);
+    const { result, rerender, unmount } = renderHook(
+      ({ key }: { key: string }) => useAttachments(undefined, key),
+      { initialProps: { key: 'plugin-device-A' } },
+    );
+    await act(async () => { await result.current.addFiles(fileListOf([{ name: 'input.pdf', size: 5 }])); });
+    expect(getDraft('plugin-device-A')?.attachments.map(file => file.name)).toEqual(['input.pdf']);
+    act(() => {
+      moveDraftToSession('plugin-device-A', 'plugin-device-B', {
+        type: 'doc',
+        content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Typed before switching' }] }],
+      });
+      rerender({ key: 'plugin-device-B' });
+    });
+    await act(async () => pending.resolve({ handled: true, text: 'Extracted text' }));
+    expect(plugins.call).toHaveBeenCalledWith(null, expect.objectContaining({ op: 'plugin-action' }));
+    expect(JSON.stringify(getDraft('plugin-device-B')?.text)).toContain('Typed before switching');
+    expect(JSON.stringify(getDraft('plugin-device-B')?.text)).toContain('Extracted text');
+    expect(getDraft('plugin-device-B')?.attachments ?? []).toEqual([]);
+    unmount();
+    clearDraft('plugin-device-A');
+    clearDraft('plugin-device-B');
+  });
+  it('cancels an in-flight plugin request when the file leaves the moved draft', async () => {
+    enableAttachmentProvider();
+    const pending = deferred<unknown>();
+    plugins.call.mockImplementation((_session, input) => input.op === 'plugin-action' ? pending.promise : Promise.resolve({}));
+    const { result, rerender, unmount } = renderHook(
+      ({ key }: { key: string }) => useAttachments(undefined, key),
+      { initialProps: { key: 'plugin-move-remove-A' } },
+    );
+    await act(async () => { await result.current.addFiles(fileListOf([{ name: 'input.pdf', size: 5 }])); });
+    act(() => {
+      moveDraftToSession('plugin-move-remove-A', 'plugin-move-remove-B', null);
+      rerender({ key: 'plugin-move-remove-B' });
+    });
+    act(() => result.current.removeFile(result.current.attachments[0].id));
+    await act(async () => pending.resolve({ handled: true, text: 'Late text' }));
+    expect(plugins.call).toHaveBeenCalledWith(null, expect.objectContaining({ op: 'plugin-action-cancel' }));
+    expect(JSON.stringify(getDraft('plugin-move-remove-B')?.text ?? '')).not.toContain('Late text');
+    expect(getDraft('plugin-move-remove-B')?.attachments ?? []).toEqual([]);
+    unmount();
+    clearDraft('plugin-move-remove-A');
+    clearDraft('plugin-move-remove-B');
+  });
   it('reads selected File bytes only for a matching provider and reuses clipboard bytes', async () => {
     const files = fileListOf([{ name: 'input.pdf', size: 5 }]);
     const read = vi.spyOn(files[0]!, 'arrayBuffer');
