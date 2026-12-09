@@ -166,6 +166,7 @@ export const CROSS_APP_BUSINESS_TO_RUNNER_PATTERNS = Object.freeze([
 	"apps/host/src/main.ts",
 	"apps/host/src/server.mjs",
 	"packages/lizi-mcps/src/browser/result-cache.ts",
+	"packages/maker-core/src/agents/codex/spawn-owned-codex.ts",
 ]);
 
 const FULL_CI_ROOT_FILES = new Set([
@@ -521,7 +522,10 @@ export function classifyCiChanges(files, options = {}) {
 				if (matchesAny(file, CROSS_APP_HOST_TO_MOBILE_PATTERNS)) {
 					requireMobileFull();
 				}
-			} else if (file.startsWith("apps/host/scripts/")) {
+			} else if (
+				file.startsWith("apps/host/scripts/") ||
+				file === "apps/host/src/plugins/plugin-storage-lock.test.ts"
+			) {
 				guardWorkspacesNeeded.add("apps/desktop");
 			}
 			continue;

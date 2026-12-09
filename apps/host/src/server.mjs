@@ -151,7 +151,7 @@ export function createHostServer(input) {
         send(response, 200, { protocol: 1, instanceId: deps.instanceId, pid: health.pid,
           ready: health.runtime?.state === 'ready', remoteReady: health.remote?.status === 'online',
           clientHandoffReady: health.clientHandoffReady === true,
-          capabilities: ['ghosts-mirrors', 'ghosts-composer-list', ...(startupResume ? [HOST_STARTUP_RESUME_CAPABILITY] : [])] });
+          capabilities: ['ghosts-mirrors', 'ghosts-composer-list', 'ghosts-roster-sync', ...(startupResume ? [HOST_STARTUP_RESUME_CAPABILITY] : [])] });
         return;
       }
       if (request.method === 'POST' && url.pathname === HOST_IPC_MANIFEST_PATH) {
@@ -417,6 +417,7 @@ export function createHostServer(input) {
           ...(versioned ? { 'x-cindy-event-protocol': '2' } : {}),
         });
         const native = isTrustedNativeClient();
+        const webOwnerAtSubscribe = native ? undefined : deps.readSessionOwnerStamp?.();
         const requestedOwner = request.headers['x-cindy-host-owner'];
         const requestedGeneration = Number(request.headers['x-cindy-host-owner-generation']);
         const gitWatchStream = request.headers[HOST_GIT_WATCH_STREAM_HEADER];
@@ -425,11 +426,26 @@ export function createHostServer(input) {
           && /^[a-f0-9-]{36}$/.test(gitWatchStream)
           ? deps.connectGitWatch?.(gitWatchStream, { dataOwnerId: requestedOwner, ownerGeneration: requestedGeneration })
           : undefined;
+        const disconnectSearch = native && versioned && url.searchParams.get('projectSearch') === '1' && typeof requestedOwner === 'string'
+          && Number.isSafeInteger(requestedGeneration) && typeof gitWatchStream === 'string'
+          && /^[a-f0-9-]{36}$/.test(gitWatchStream)
+          ? deps.connectProjectSearch?.(gitWatchStream, { dataOwnerId: requestedOwner, ownerGeneration: requestedGeneration }, batch => {
+            if (response.destroyed || response.writableEnded || !isWebAuthorized(request, deps)) return false;
+            if (response.writableLength > HOST_PROMPT_BUFFER_BYTES) { response.end(); return false; }
+            response.write(`data: ${JSON.stringify({ type: 'project_search', streamId: gitWatchStream, batch })}\n\n`);
+            return true;
+          }) : undefined;
         const writeEvent = (event, live = false) => {
+          const memberStream = event.type === 'orca_worker_changed' && versioned && native
+            && request.headers['x-cindy-orca-index'] === '1';
+          const memberOwner = memberStream && deps.workerChangeOwner?.(event, {
+            dataOwnerId: requestedOwner, ownerGeneration: requestedGeneration,
+          });
           const owner = event.ownerStamp;
           const privateEvent = deps.requiresNativeOwnerEvent?.(event) === true
             || (event.type === 'plugin_push' && event.channel === 'maker:companion-cloud:changed');
-          const current = privateEvent && native ? deps.readSessionOwnerStamp?.() : undefined;
+          const sessionEvent = event.sessionAction === true && (event.type === 'session_changed' || event.type === 'message_created');
+          const current = (privateEvent && native) || sessionEvent ? deps.readSessionOwnerStamp?.() : undefined;
           const matchesCurrent = !!current?.dataOwnerId && owner?.dataOwnerId === current.dataOwnerId
             && owner.ownerGeneration === current.ownerGeneration;
           const matchesSubscription = typeof requestedOwner === 'string' && current?.dataOwnerId === requestedOwner
@@ -439,16 +455,18 @@ export function createHostServer(input) {
             response.end();
             return;
           }
-          const hideOwnerEvent = privateEvent && (
-            !matchesCurrent || !matchesSubscription
-          );
+          const hideOwnerEvent = (privateEvent && (!matchesCurrent || !matchesSubscription))
+            || (sessionEvent && (!matchesCurrent || (native ? !matchesSubscription
+              : webOwnerAtSubscribe?.dataOwnerId !== owner?.dataOwnerId
+                || webOwnerAtSubscribe?.ownerGeneration !== owner?.ownerGeneration)));
           const hideGitWatchEvent = event.gitWatchStream !== undefined && (!disconnectGitWatch || event.gitWatchStream !== gitWatchStream);
-          const visible = hideOwnerEvent || hideGitWatchEvent || (!native && event.type === 'plugin_push'
+          const visible = (memberStream && !memberOwner) || hideOwnerEvent || hideGitWatchEvent || (!native && event.type === 'plugin_push'
             && (isHostGhostMirrorPush(event.channel) || event.channel === HOST_IM_STATUS_INVALIDATED || event.channel === 'maker:goal:status-changed'
               || event.channel === SKILLHUB_PUBLISH_PROGRESS || event.channel === 'worktree:create-progress'))
             ? { type: 'host_event_hidden', seq: event.seq }
-            : !native && event.type === 'plugin_push' && event.channel === SKILLHUB_LOCAL_STATE_CHANGED
-              ? { ...event, ownerStamp: undefined } : event;
+            : memberOwner ? { ...event, ownerStamp: memberOwner }
+            : !native && (sessionEvent || (event.type === 'plugin_push' && event.channel === SKILLHUB_LOCAL_STATE_CHANGED))
+              ? { ...event, ownerStamp: undefined, sessionAction: undefined } : event;
           const idLine = event.seq != null ? `id: ${event.seq}\n` : '';
           response.write(`${idLine}data: ${JSON.stringify(visible)}\n\n`);
         };
@@ -509,6 +527,7 @@ export function createHostServer(input) {
         }, 15_000);
         const revoke = deps.webAuth.onRevoke(() => response.end());
         request.on('close', () => {
+          disconnectSearch?.();
           disconnectGitWatch?.();
           disconnectController?.();
           revoke();
