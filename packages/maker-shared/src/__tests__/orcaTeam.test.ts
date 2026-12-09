@@ -94,6 +94,32 @@ describe('orca team shared helpers', () => {
     expect(builtIn).not.toHaveProperty('pluginEngineProviderId');
   });
 
+  it('takes the entire model identity from one snapshot while retaining Worker details', () => {
+    const session = {
+      title: 'Review', agentKind: 'acp', model: 'old', effort: 'high', providerId: 'old-engine',
+      agentDeviceId: 'old-source', modelGroupRouteName: 'old-route',
+    };
+    const row = { id: 'w', sessionId: 's', role: 'reviewer', label: 'api', focused: true, status: 'running', session };
+    const modelIdentity = {
+      agentKind: 'acp', model: 'new', effort: 'low', providerId: 'current-engine',
+      agentDeviceId: 'current-source', modelGroupRouteName: 'current-route',
+    };
+    const [plugin, builtIn] = parseOrcaTeamWorkers([
+      { ...row, modelIdentity },
+      { ...row, modelIdentity: { agentKind: 'pi', model: 'live', effort: null } },
+    ]);
+    const details = { workerId: 'w', sessionId: 's', role: 'reviewer', label: 'api', focused: true, status: 'running', title: 'Review' };
+    expect(plugin).toEqual({ ...details, ...modelIdentity, pluginEngineProviderId: 'current-engine' });
+    expect(builtIn).toEqual({ ...details, agentKind: 'pi', model: 'live', effort: null });
+  });
+
+  it.each([undefined, null, [], { model: 'partial' }, { agentKind: 'unknown', model: 'bad', effort: null }])(
+    'uses the session when the runtime identity is missing or malformed (%j)', modelIdentity => {
+      const session = { agentKind: 'codex', model: 'legacy', effort: 'high', providerId: 'openai', agentDeviceId: 'desk' };
+      expect(parseOrcaTeamWorkers([{ id: 'w', sessionId: 's', session, modelIdentity }])[0]).toMatchObject(session);
+    },
+  );
+
   it('parses worker records defensively and drops rows without identity', () => {
     const workers = parseOrcaTeamWorkers([
       {

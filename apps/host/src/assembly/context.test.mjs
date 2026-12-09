@@ -26,10 +26,12 @@ test('building the assembly context reads no source; each port forwards when cal
     get providerCustom() { reads.push('providerCustom'); return providerCustom; },
     get auxiliaryModels() { reads.push('auxiliaryModels'); return auxiliaryModels; },
     get claudeOAuth() { reads.push('claudeOAuth'); return claudeOAuth; },
+    get worktreeWrites() { reads.push('worktreeWrites'); return worktreeWrites; },
   };
   const providerCustom = { getConfig: () => null };
   const auxiliaryModels = { readSettings() {} };
   const claudeOAuth = { isProfileHeld: () => false };
+  const worktreeWrites = { getLifecycle() {} };
   const ctx = createHostAssemblyContext(sources);
   assert.deepEqual(reads, [], 'construction touched no source');
   assert.equal(ctx.profileDir, '/profile');
@@ -51,6 +53,7 @@ test('building the assembly context reads no source; each port forwards when cal
   assert.equal(ctx.providerCustom, providerCustom, 'family ports read when a family binds');
   assert.equal(ctx.auxiliaryModels, auxiliaryModels, 'family ports read when a family binds');
   assert.equal(ctx.claudeOAuth, claudeOAuth);
+  assert.equal(ctx.worktreeWrites, worktreeWrites);
 });
 
 test('the test assembly context refuses writes through ports a test did not pass', () => {

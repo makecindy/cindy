@@ -114,6 +114,9 @@
     },
     "openDashboard": "Abrir painel de utilização do DeepSeek",
     "deepSeek": {
+      "refresh": "Atualizar saldo",
+      "lastSuccessfulRead": "Última consulta bem-sucedida: {{time}}",
+      "refreshFailed": "Não foi possível atualizar. É apresentado o saldo anterior.",
       "balanceLine": "Saldo {{total}} (carregado {{toppedUp}} / atribuído {{granted}})",
       "chipBalance": "Saldo {{balance}}",
       "unavailable": "Esta conta DeepSeek não está atualmente disponível para efetuar despesas. Abra o painel de utilização para verificar a conta."
@@ -262,7 +265,8 @@
     "uploaded": "Registos enviados. Código de envio: {{code}}. Inclua este código ao comunicar o problema.",
     "close": "Fechar",
     "uploadDescription": "Inclua o código de envio ao comunicar o problema.",
-    "uploadDetails": "O que é enviado"
+    "uploadDetails": "O que é enviado",
+    "openOfficialGroup": "Abrir comunidade Cindy"
   },
   "taskMove": {
     "sourceProjects": "Projetos no computador da tarefa",
@@ -449,7 +453,7 @@
     "title": "Partilhar tarefa",
     "hostLimit": "Atingiu o limite atual de tarefas partilhadas alojadas. Feche tarefas partilhadas até ficar abaixo do limite e tente novamente.",
     "joinLimit": "Atingiu o limite atual de tarefas partilhadas a que aderiu. Saia de tarefas partilhadas até ficar abaixo do limite e tente novamente.",
-    "guestLimit": "Esta tarefa partilhada já tem 2 convidados. Ainda não pode aderir.",
+    "guestLimit": "Esta tarefa partilhada atingiu o limite atual de convidados. Ainda não pode aderir.",
     "invitationUnavailable": "Esta ligação de convite é inválida ou expirou. Peça ao anfitrião uma nova ligação.",
     "invitationRenew": "Esta ligação de convite não pode ser utilizada para voltar a aderir. Peça ao anfitrião uma nova ligação.",
     "unavailable": "A partilha terminou ou já não tem acesso. Peça ao anfitrião uma nova ligação de convite.",
@@ -470,7 +474,7 @@
     "offlineAutoClose": "A partilha termina automaticamente se o computador do anfitrião permanecer offline.",
     "inviteBoxHint": "Envie a ligação ao seu colega. Pode abri-la para aderir ou colá-la em Aderir à tarefa partilhada no Cindy.",
     "invitationMessage": "Tem um convite para aderir a «{{title}}»\n{{link}}\nAbra a ligação para aderir. Se o Cindy não abrir, escolha Aderir à tarefa partilhada no Cindy e cole esta ligação.",
-    "membersWithLimit": "Membros · {{count}} (até 2 convidados)",
+    "members": "Membros · {{count}}",
     "me": "Eu",
     "thisDevice": "Este dispositivo",
     "roleHost": "Anfitrião",
@@ -891,6 +895,8 @@
     }
   },
   "providerGroup": {
+    "pluginSwitchContinue": "Mudar para {{label}} e continuar",
+    "pluginSwitchUnavailable": "Este computador já não está disponível. Tenta novamente.",
     "management": {
       "note": "A gerir o grupo de computadores em {{device}}. As alterações são guardadas nesse computador; mantenha-o online.",
       "unsupported": "A versão do Cindy no computador com este grupo ainda não suporta gestão remota. Atualize primeiro o Cindy nesse computador."
@@ -1525,6 +1531,7 @@
     "openPermissionInNewWindow": "Abrir noutra janela"
   },
   "ipcError": {
+    "CHAT_EMBEDDING_LEGACY_OPT_OUT_UNCLAIMED": "A preferência de desativação da versão anterior não está associada a uma conta. Desliga a ligação ao serviço em segundo plano do Cindy e repõe a predefinição com a mesma conta na aplicação de computador que tenha acesso exclusivo a este perfil.",
     "TERMINAL_JOB_LIMIT": "Foi atingido o limite de terminais em execução. Feche um terminal em execução e tente novamente.",
     "taskActionSourceControlOff": "O controlo remoto está desativado no computador que iniciou esta ação. Abra a tarefa de destino e execute a ação diretamente nessa tarefa.",
     "DEVICE_LINK_STANDBY": "Outra instância do Cindy neste computador está a utilizar a ligação remota. Feche-a para que esta instância assuma o controlo automaticamente.",
@@ -2867,10 +2874,10 @@
       "macRestartNote": "No macOS, reinicie a aplicação para aplicar as alterações.",
       "awayGuard": {
         "label": "Utilizar ecrã de privacidade em vez de bloquear",
-        "hint": "Enquanto estiver ativada, este computador não desliga o ecrã nem se bloqueia automaticamente. Um ecrã de privacidade cobre-o na sua ausência para que a IA possa trabalhar por trás a qualquer momento. Premir uma tecla ou clicar bloqueia de imediato; desbloqueie com Touch ID ou a sua palavra-passe. No fim de um controlo remoto, o ecrã de privacidade também protege este computador.",
+        "hint": "O sistema deixa de desligar e bloquear o ecrã por si. Na sua ausência, um ecrã de privacidade tapa-o para a IA continuar a trabalhar; premir uma tecla ou clicar bloqueia.",
         "permission": "Permita o Cindy em Definições do Sistema > Privacidade e segurança > Acessibilidade para que possa bloquear o ecrã assim que alguém tocar neste Mac. Até lá, o ecrã desliga-se e bloqueia como habitualmente.",
         "preview": "Experimentar agora",
-        "previewStarting": "A preparar o ecrã de privacidade. Solte o rato e o teclado. Quando o ecrã estiver tapado, prima uma tecla para testar o bloqueio.",
+        "previewStarting": "A abrir o ecrã de privacidade. Quando o ecrã estiver tapado, prima qualquer tecla para testar o bloqueio.",
         "previewUnavailable": "Não foi possível ativar o ecrã de privacidade. O ecrã do computador pode continuar visível.",
         "delay": {
           "30": "30 s",
@@ -2879,13 +2886,22 @@
           "300": "5 min",
           "label": "Mostrar ecrã de privacidade após",
           "hint": "Tempo sem tocar no teclado nem no rato antes de mostrar o ecrã de privacidade. Por predefinição, o tempo após o qual o sistema desliga o ecrã.",
-          "system": "Sistema"
+          "system": "Tempo de desligar o ecrã"
         },
-        "hintWindows": "Enquanto estiver ativada, este computador não desliga o ecrã nem se bloqueia automaticamente. Um ecrã de privacidade cobre-o na sua ausência para que a IA possa trabalhar por trás a qualquer momento. Premir uma tecla ou clicar bloqueia de imediato; desbloqueie com o Windows Hello ou a sua palavra-passe. No fim de um controlo remoto, o ecrã de privacidade também protege este computador.",
-        "hintLinux": "Enquanto estiver ativada, este computador não desliga o ecrã nem se bloqueia automaticamente. Um ecrã de privacidade cobre-o na sua ausência para que a IA possa trabalhar por trás a qualquer momento. Premir uma tecla ou clicar bloqueia de imediato; desbloqueie com a sua palavra-passe. No fim de um controlo remoto, o ecrã de privacidade também protege este computador.",
+        "hintWindows": "O sistema deixa de desligar e bloquear o ecrã por si. Na sua ausência, um ecrã de privacidade tapa-o para a IA continuar a trabalhar; premir uma tecla ou clicar bloqueia.",
+        "hintLinux": "O sistema deixa de desligar e bloquear o ecrã por si. Na sua ausência, um ecrã de privacidade tapa-o para a IA continuar a trabalhar; premir uma tecla ou clicar bloqueia.",
         "permissionMissing": "O ecrã de privacidade está desativado. A Cindy precisa de autorização para bloquear o Mac quando alguém clica ou prime uma tecla.",
         "checkFailed": "O Cindy não conseguiu verificar as permissões do ecrã de privacidade neste computador.",
-        "saveFailed": "Não foi possível guardar a definição do ecrã de privacidade."
+        "saveFailed": "Não foi possível guardar a definição do ecrã de privacidade.",
+        "shortcut": {
+          "label": "Atalho do ecrã de privacidade",
+          "hint": "O botão Touch ID e ⌃⌘Q também abrem primeiro o ecrã de privacidade. Prima novamente para bloquear.",
+          "change": "Alterar",
+          "set": "Definir atalho",
+          "permissionMissing": "O ecrã de privacidade precisa da permissão de Acessibilidade.",
+          "grant": "Permitir acesso",
+          "inactive": "Funciona enquanto “Utilizar ecrã de privacidade em vez de bloquear” estiver ativado."
+        }
       }
     },
     "agentIsland": {
@@ -3182,7 +3198,10 @@
       "panelAriaLabel": "Painel do assistente de ajuda",
       "newSession": "Nova sessão",
       "threadEmptyTitle": "Pergunte-me o que quiser",
-      "threadEmptyHint": "Diga-me o que pretende fazer. Pode fazer perguntas de seguimento."
+      "threadEmptyHint": "Diga-me o que pretende fazer. Pode fazer perguntas de seguimento.",
+      "communityTitle": "Comunidade Cindy",
+      "communityDescription": "Adira ao grupo oficial no Cindy para reportar problemas, partilhar sugestões e trocar dicas com a equipa e outros utilizadores.",
+      "joinCommunity": "Aderir ao grupo"
     },
     "about": {
       "title": "Acerca de",
@@ -3286,8 +3305,8 @@
       },
       "social": {
         "title": "Ligue-se ao Cindy",
-        "discordLabel": "Discord",
-        "discordDescription": "Junte-se à comunidade",
+        "officialGroupLabel": "Comunidade Cindy",
+        "officialGroupDescription": "Adira ao grupo oficial no Cindy",
         "xLabel": "X",
         "xDescription": "Acompanhar novidades",
         "xiaohongshuLabel": "Xiaohongshu",
@@ -3495,7 +3514,21 @@
       "autoUpdateWindowDescriptionWithTimezone": "Usa a hora local ({{timeZone}}). Aplicado apenas nesta janela em inatividade e sem tarefas em execução.",
       "autoUpdateWindowAnytime": "Sempre que estiver inativo",
       "autoUpdateWindowDailyRange": "Diariamente {{range}}",
-      "autoUpdateWindowSavedToast": "Janela de atualização automática guardada"
+      "autoUpdateWindowSavedToast": "Janela de atualização automática guardada",
+      "scheduledRelaunchConfirm": "Ativar",
+      "scheduledRelaunchLabel": "Forçar a instalação agendada de atualizações",
+      "scheduledRelaunchDescription": "À hora definida, se houver uma atualização transferida, o {{appName}} reinicia para a instalar após um aviso de 1 minuto, sem esperar que o computador fique inativo nem que as tarefas terminem.",
+      "scheduledRelaunchEnabledToast": "Instalação forçada agendada ativada",
+      "scheduledRelaunchDisabledToast": "Instalação forçada agendada desativada",
+      "scheduledRelaunchConfirmTitle": "Forçar a instalação agendada de atualizações?",
+      "scheduledRelaunchConfirmDescription": "À hora definida (todos os dias às {{time}} por predefinição, pode ser alterada), se houver uma atualização transferida, o {{appName}} reiniciará para a instalar após um aviso de 1 minuto, mesmo que esteja a utilizar o computador ou haja tarefas em curso. No aviso, pode ignorar esse dia. As tarefas em curso continuam automaticamente após o reinício, mas os comandos em segundo plano e o conteúdo a ser gerado serão interrompidos. Esta opção só pode ser desativada nas definições deste computador.",
+      "scheduledRelaunchTimeLabel": "Hora de instalação",
+      "scheduledRelaunchTimeSavedToast": "Hora de instalação guardada",
+      "scheduledRelaunchDaysLabel": "Repetir",
+      "scheduledRelaunchDaysDescription": "Escolha pelo menos um dia.",
+      "scheduledRelaunchDaysSavedToast": "Dias de repetição guardados",
+      "scheduledRelaunchTimeDescription": "Usa a hora local. Escolha pelo menos um dia. Se a hora for perdida (por exemplo, com o computador em suspensão), a atualização aguarda pelo próximo dia escolhido.",
+      "scheduledRelaunchTimeDescriptionWithTimezone": "Usa a hora local ({{timeZone}}). Escolha pelo menos um dia. Se a hora for perdida (por exemplo, com o computador em suspensão), a atualização aguarda pelo próximo dia escolhido."
     },
     "apiKey": {
       "showKey": "Mostrar chave",
@@ -6070,61 +6103,72 @@
     "memory": {
       "migrationPending": "As definições de memória estão a aguardar a migração.",
       "title": "Memória",
-      "description": "Ativa a memória por espaço de trabalho. Após alterar as definições, geralmente é necessário iniciar uma nova sessão do Agent para que tenham efeito. Se a memória não funcionar corretamente, clique em Repor ou desative-a.",
+      "description": "Permite que os Agents se lembrem, de uma sessão para outra, do que lhe diz respeito e aos seus projetos. As memórias ficam guardadas apenas neste computador. As alterações ao interruptor entram em vigor na próxima sessão do Agent.",
+      "entries": {
+        "open": "Ver memórias",
+        "title": "Memórias guardadas",
+        "description": "As memórias de «Sobre si» aplicam-se a todos os projetos. As memórias de um projeto aplicam-se apenas a esse repositório ou pasta. As alterações e eliminações entram em vigor na próxima sessão do Agent.",
+        "disabledNotice": "A memória da Cindy está desativada: as memórias não são lidas nem guardadas. Pode continuar a ver, editar e eliminar as memórias guardadas.",
+        "scope": "Escolher que memórias ver",
+        "userScope": "Sobre si",
+        "userScopeNote": "Aplica-se a todos os projetos",
+        "deleteConfirm": "A Cindy deixará de consultar «{{title}}».",
+        "changed": "A Cindy acabou de atualizar esta memória",
+        "openInSettings": "Ver em Memórias guardadas",
+        "missing": "Esta memória foi eliminada ou já não existe.",
+        "remoteUnsupported": "O Cindy neste computador ainda não suporta ver memórias guardadas remotamente. Atualize-o para ver e editar memórias aqui.",
+        "remoteScopeNote": "Guardada noutro computador"
+      },
       "maker": {
         "label": "Cindy",
-        "description": "A memória é gerida pela entrada do Agent, não por cada modelo. As sessões do Claude Code e do Codex podem partilhar memória no mesmo diretório de trabalho.",
+        "description": "Partilhada pelo Claude Code, pelo Codex e pelo Pi. Uma memória sobre si e uma para cada projeto.",
         "toggleAria": "Ativar/desativar memória da Cindy",
-        "resetAria": "Repor memórias da Cindy",
+        "resetAria": "Limpar memórias da Cindy",
         "resetConfirm": {
-          "title": "Repor as memórias da Cindy?",
-          "description": "Esta ação eliminará permanentemente todas as memórias da Cindy de todos os projetos (armazenadas em user-data, não nos seus repositórios). Esta ação não pode ser anulada.",
-          "confirm": "Repor",
+          "title": "Limpar as memórias da Cindy?",
+          "description": "Esta ação eliminará permanentemente as memórias sobre si e as de todos os projetos. Não é possível recuperá-las. As memórias dos seus amigos e os ficheiros dos seus projetos não são afetados.",
+          "confirm": "Limpar memórias",
           "cancel": "Cancelar"
         },
         "toast": {
           "enabled": "Memória da Cindy ativada",
           "disabled": "Memória da Cindy desativada",
-          "deferredSuffix": " — as sessões do Codex em execução aplicarão esta alteração após terminarem a tarefa atual",
-          "toggleFailed": "Falha ao ativar/desativar a memória da Cindy",
-          "resetSuccess_one": "Memórias da Cindy repostas — removido {{count}} diretório de trabalho",
-          "resetSuccess_other": "Memórias da Cindy repostas — removidos {{count}} diretórios de trabalho",
-          "resetFailed": "Falha ao repor as memórias da Cindy",
-          "resetSuccess_many": "Memórias da Cindy repostas — removidos {{count}} diretórios de trabalho"
+          "deferredSuffix": " — as sessões do Codex em execução aplicarão esta alteração quando terminarem o turno atual",
+          "toggleFailed": "Não foi possível alterar o interruptor da memória da Cindy",
+          "resetSuccess_one": "Memórias da Cindy limpas",
+          "resetSuccess_other": "Memórias da Cindy limpas",
+          "resetFailed": "Não foi possível limpar as memórias da Cindy",
+          "resetSuccess_many": "Memórias da Cindy limpas"
         }
       },
       "agents": {
         "claude-code": {
           "label": "Claude Code",
-          "description": "Todos os modelos utilizados através da entrada Claude Code partilham a mesma memória."
+          "description": "Quando a memória da Cindy está desativada, o Claude Code usa a sua própria memória integrada."
         },
         "codex": {
           "label": "Codex",
-          "description": "Todos os modelos utilizados através da entrada Codex partilham a mesma memória."
-        },
-        "pi": {
-          "label": "Pi",
-          "description": "Guarda resumos da compressão de sessões longas na memória da Cindy para futuras sessões do Pi."
+          "description": "Quando a memória da Cindy está desativada, o Codex usa a sua própria memória integrada."
         }
       },
       "agent": {
         "toggleAria": "Ativar/desativar memória de {{label}}",
-        "resetAria": "Repor memórias de {{label}}",
+        "resetAria": "Limpar memórias de {{label}}",
         "toast": {
           "enabled": "Memória de {{label}} ativada",
           "disabled": "Memória de {{label}} desativada",
           "takesEffectSuffix": " — entra em vigor na próxima sessão do Agent",
-          "toggleFailed": "Falha ao atualizar a definição de memória",
-          "resetSuccess_one": "Memórias de {{label}} repostas — removida {{count}} entrada",
-          "resetSuccess_other": "Memórias de {{label}} repostas — removidas {{count}} entradas",
-          "resetSuccessGeneric": "Memórias de {{label}} repostas",
-          "resetFailed": "Falha ao repor a memória",
-          "resetSuccess_many": "Memórias de {{label}} repostas — removidas {{count}} entradas"
+          "toggleFailed": "Não foi possível alterar o interruptor da memória",
+          "resetSuccess_one": "Memórias de {{label}} limpas — removida {{count}} entrada",
+          "resetSuccess_other": "Memórias de {{label}} limpas — removidas {{count}} entradas",
+          "resetSuccessGeneric": "Memórias de {{label}} limpas",
+          "resetFailed": "Não foi possível limpar as memórias",
+          "resetSuccess_many": "Memórias de {{label}} limpas — removidas {{count}} entradas"
         },
         "resetConfirm": {
-          "title": "Repor as memórias de {{label}}?",
-          "description": "Esta ação eliminará permanentemente todas as memórias que {{label}} acumulou em todos os projetos. Esta ação não pode ser anulada.",
-          "confirm": "Repor",
+          "title": "Limpar as memórias de {{label}}?",
+          "description": "Esta ação eliminará permanentemente todas as memórias próprias de {{label}}. Não é possível recuperá-las. As que foram guardadas enquanto usava {{label}} fora da Cindy também podem ser eliminadas.",
+          "confirm": "Limpar memórias",
           "cancel": "Cancelar"
         }
       },
@@ -6476,6 +6520,7 @@
     },
     "chatEmbedding": {
       "cell": {
+        "runtimeUnavailable": "A indexação semântica das conversas não está disponível neste modo. A tua preferência é mantida.",
         "label": "Ativar indexação semântica das conversas",
         "description": "As novas mensagens e as consultas de pesquisa semântica são enviadas para o modelo vetorial (voyage-4) para criar vetores. Os vetores das mensagens são guardados num índice local. Apenas são indexadas as mensagens criadas após ativar esta definição; o histórico de conversas existente não é indexado retroativamente."
       },
@@ -8003,8 +8048,8 @@
             "selfTitle": "Atualizar o Cindy neste computador?",
             "description": "O Cindy será atualizado de {{from}} para {{to}} e reiniciado nesse dispositivo. A ligação remota será interrompida brevemente.",
             "selfDescription": "O Cindy será atualizado de {{from}} para {{to}} e reiniciado neste computador.",
-            "busyWarning": "Tarefas em curso ou processos em segundo plano nesse dispositivo serão interrompidos pelo reinício.",
-            "selfBusyWarning": "Tarefas em curso ou processos em segundo plano neste computador serão interrompidos pelo reinício.",
+            "busyWarning": "Existem tarefas ou processos em segundo plano em execução nesse dispositivo. As tarefas de conversa elegíveis continuarão automaticamente após reiniciar, enquanto comandos em segundo plano e gerações em curso serão terminados.",
+            "selfBusyWarning": "Existem tarefas ou processos em segundo plano em execução neste computador. As tarefas de conversa elegíveis continuarão automaticamente após reiniciar, enquanto comandos em segundo plano e gerações em curso serão terminados.",
             "linuxPermissionHint": "Instalações geridas em Linux podem pedir a palavra-passe do sistema no dispositivo de destino.",
             "windowsPermissionHint": "Instalações numa pasta protegida podem pedir permissão do sistema no dispositivo de destino.",
             "action": "Atualizar agora"
@@ -8268,7 +8313,6 @@
       "allowControl": "Permitir que dispositivos da mesma conta controlem esta máquina",
       "allowControlHint": "Quando ativado, outros dispositivos com sessão iniciada na mesma conta podem controlar esta máquina sem aprovação por ligação. É apresentado um indicador visível durante o controlo, e pode desligar a qualquer momento.",
       "keepAwake": "Manter o computador ativo",
-      "keepAwakeHint": "Quando ativado, esta máquina não entra em suspensão, para que os Agents em segundo plano e as tarefas agendadas continuem a ser executados (pode continuar a desligar o monitor ou bloquear o ecrã).",
       "linkStatus": {
         "stopped": "Sem ligação",
         "connecting": "A ligar…",
@@ -8357,7 +8401,6 @@
         "cindy": "Cindy",
         "cindyFriend": "Cindy Friend"
       },
-      "keepAwakeIncluded": "Incluído no ecrã de privacidade: este computador não entra em suspensão.",
       "localNetwork": {
         "label": "Rede local",
         "deniedHint": "Sem esta permissão, os computadores e telemóveis na mesma rede não conseguem ligar-se diretamente a este computador. Passam pelo relay, que é mais lento.",
@@ -8392,7 +8435,7 @@
         "hostNote": "Atualize o serviço em segundo plano do Cindy pelo gestor de pacotes ou pela linha de comandos do computador. Para atualizar o kernel Pi, abra as definições remotas.",
         "openRemoteSettings": "Abrir definições remotas",
         "availableNote": "Atualize de {{current}} para {{target}}. Atualizar agora transfere a versão neste dispositivo e reinicia o Cindy.",
-        "busyHint": "Este dispositivo tem tarefas ou trabalhos em segundo plano ativos. Atualizar agora irá interrompê-los; as tarefas de conversa podem ser retomadas depois em «Continuar tarefa».",
+        "busyHint": "Este dispositivo tem tarefas ou trabalho em segundo plano ativos. As tarefas de conversa elegíveis continuarão automaticamente após atualizar, enquanto comandos em segundo plano e gerações em curso serão terminados.",
         "downloadingNote": "A transferir {{version}} neste dispositivo. O Cindy reiniciará automaticamente quando terminar. Pode fechar esta janela.",
         "relaunchingNote": "A reiniciar para aplicar {{version}}. A ligação será brevemente interrompida.",
         "upToDateNote": "A versão {{version}} já é a mais recente no canal deste dispositivo.",
@@ -8407,12 +8450,12 @@
         "installNow": "Atualizar agora para {{version}}",
         "done": "Concluído",
         "activityIdle": "Não existem tarefas em curso. Pronto para atualizar.",
-        "activityTasksOnly_one": "Existe {{count}} tarefa em curso. Reiniciar para atualizar irá pausá-la temporariamente; pode clicar em «Continuar tarefa» após a atualização.",
-        "activityTasksOnly_other": "Existem {{count}} tarefas em curso. Reiniciar para atualizar irá pausá-las temporariamente; pode clicar em «Continuar tarefa» em cada tarefa após a atualização.",
-        "activityTasksAndBackground_one": "Existe {{count}} tarefa em curso e trabalhos em segundo plano (comandos, geração ou agendamentos). A tarefa pode ser retomada após atualizar, mas comandos em segundo plano e gerações em curso serão terminados.",
-        "activityTasksAndBackground_other": "Existem {{count}} tarefas em curso e trabalhos em segundo plano (comandos, geração ou agendamentos). As tarefas podem ser retomadas após atualizar, mas comandos em segundo plano e gerações em curso serão terminados.",
-        "activityBackgroundOnly": "Não existem tarefas de conversa em curso, mas existem comandos, gerações ou execuções agendadas em segundo plano que serão terminados ao reiniciar.",
-        "activityTasksOnly_many": "Existem {{count}} tarefas em curso. Reiniciar para atualizar irá pausá-las temporariamente; pode clicar em «Continuar tarefa» em cada tarefa após a atualização.",
+        "activityTasksOnly_one": "{{count}} tarefa está em curso. As tarefas elegíveis serão retomadas automaticamente após reiniciar.",
+        "activityTasksOnly_other": "{{count}} tarefas estão em curso. As tarefas elegíveis serão retomadas automaticamente após reiniciar.",
+        "activityTasksAndBackground_one": "{{count}} tarefa e trabalho em segundo plano (comandos, geração ou scripts em segundo plano) estão ativos. As tarefas de conversa elegíveis continuarão automaticamente após atualizar, enquanto comandos em segundo plano e gerações em curso serão terminados.",
+        "activityTasksAndBackground_other": "{{count}} tarefas e trabalho em segundo plano (comandos, geração ou scripts em segundo plano) estão ativos. As tarefas de conversa elegíveis continuarão automaticamente após atualizar, enquanto comandos em segundo plano e gerações em curso serão terminados.",
+        "activityBackgroundOnly": "Não há tarefas de conversa em curso, mas comandos em segundo plano, gerações em curso ou scripts em segundo plano estão ativos e serão terminados ao reiniciar.",
+        "activityTasksOnly_many": "{{count}} tarefas estão em curso. As tarefas elegíveis serão retomadas automaticamente após reiniciar.",
         "activityTasksAndBackground_many": "Existem {{count}} tarefas em curso e trabalhos em segundo plano (comandos, geração ou agendamentos). As tarefas podem ser retomadas após atualizar, mas comandos em segundo plano e gerações em curso serão terminados.",
         "cloudHost": {
           "statusUpdating": "A atualizar",
@@ -8444,7 +8487,7 @@
         }
       },
       "remotePowerControl": "Permitir suspensão e reinício remotos",
-      "remotePowerControlHint": "Desativado por predefinição para evitar interrupções acidentais. Quando ativado, outros dispositivos da sua conta podem pedir a suspensão ou o reinício deste computador após confirmação. O Wake-on-LAN funciona sem ativar esta opção.",
+      "remotePowerControlHint": "Outros dispositivos da sua conta podem suspender ou reiniciar este computador após confirmação. O Wake-on-LAN não precisa desta opção.",
       "wol": {
         "wakeButton": "Acordar",
         "wakeAria": "Acordar {{name}} por LAN",
@@ -9159,6 +9202,10 @@
         "globalOccupied": "Já está a ser utilizada por outra aplicação. Escolha uma combinação diferente."
       },
       "items": {
+        "away-guard": {
+          "label": "Abrir ecrã de privacidade",
+          "description": "Tapa de imediato todos os ecrãs. A IA continua a trabalhar; premir uma tecla ou clicar bloqueia o Mac."
+        },
         "region-screenshot": {
           "label": "Captura de ecrã",
           "description": "Capturar o ecrã em qualquer aplicação e depois anotar a captura, fixá-la no ecrã ou enviá-la para {{appName}}"
@@ -10394,6 +10441,11 @@
         "mcpUi": "Apresentar páginas interativas na conversa",
         "mcpUiDomains": "Domínios de rede da página: {{domains}}",
         "mcpAppOnly": "Apenas a página",
+        "pageBrowserFeatureSummary": "Algumas páginas usam estas funcionalidades: {{features}}.",
+        "pageBrowserFeatureDetail": "Estas funcionalidades aceleram os cálculos na página. As permissões existentes continuam a determinar que ficheiros o plugin pode ler e a que sites pode aceder.",
+        "pageBrowserFeatures": "{{page}}: {{features}}",
+        "pageWorker": "Threads em segundo plano",
+        "pageWasm": "WASM",
         "uiPageAccess": "Páginas: {{pages}}; domínios: {{domains}}; ferramentas disponíveis para as páginas: {{tools}}",
         "uiHost": "Fornecer interfaces e ações do anfitrião no Cindy",
         "uiHostAccess": "{{subject}}: {{access}}",
@@ -11121,6 +11173,9 @@
           "CONTRIBUTION_REVISION_STALE": "A versão de destino foi alterada. Atualize e reveja-a e, em seguida, volte a prepará-la explicitamente.",
           "RELEASE_VERSION_CONFLICT": "Esta versão não pode substituir o seu conteúdo de execução existente. Atualize a versão do plugin antes de submeter.",
           "PLUGIN_GHOST_ID_CONFLICT": "Este identificador de plugin já está em utilização. Escolha um identificador diferente para um novo plugin ou inicie sessão com a conta de publicação original para atualizar o plugin existente.",
+          "PLUGIN_GHOST_ID_RESERVED": "Este ID de plugin está reservado. Use um ID sem o prefixo cindy- em ghost.json e reinstale o pacote atualizado.",
+          "PUBLISH_GHOST_ID_INVALID": "O ID de um novo plugin tem de começar por uma letra. Altere o ID em ghost.json e reinstale o pacote atualizado.",
+          "PLUGIN_AUTHOR_UNVERIFIED": "A autoria do plugin ainda não foi verificada. Contacte um administrador antes de o submeter.",
           "CONTRIBUTION_OPERATION_NOT_FOUND": "Esta conta não pode ver esta submissão.",
           "PRECONDITION_FAILED": "Neste momento, este plugin não pode ser submetido para revisão.",
           "PERSONAL_CONTEXT_REQUIRED": "Inicie sessão para gerir os plugins que submete ao mercado público.",
@@ -11165,7 +11220,7 @@
         "releaseSha": "SHA-256 do pacote de lançamento",
         "uploadedSha": "SHA-256 do pacote carregado",
         "publishPlugin": "Publicar plugin",
-        "chooseLocal": "Escolha um plugin local que desenvolveu, verifique a versão e submeta-o para revisão.",
+        "chooseLocal": "Escolha um plugin desenvolvido neste dispositivo, verifique a versão e submeta-o para revisão da comunidade.",
         "noLocalPlugins": "Ainda não há plugins instalados. Instale e utilize primeiro um plugin que desenvolveu.",
         "noPublishablePlugins": "Não há plugins instalados disponíveis para publicação. Instale e utilize um plugin que desenvolveu e verifique a identidade da instalação e a aprovação das permissões nos detalhes.",
         "unavailable": {
@@ -11198,7 +11253,7 @@
         "loadMoreVersions": "Carregar mais versões",
         "notSubmitted": "Não submetido para revisão",
         "publishingVersion": "Versão para revisão · {{version}}",
-        "refreshSummary": "Atualizar resumo de publicação",
+        "refreshSummary": "Verificar novamente",
         "versionConsumedHint": "Assim que uma submissão for aceite para revisão, o respetivo número de versão não pode ser reutilizado, mesmo após cancelamento ou rejeição.",
         "cancelReview": "Cancelar esta revisão",
         "cancelReviewTitle": "Cancelar a revisão de {{name}} {{version}}?",
@@ -11569,7 +11624,17 @@
       }
     },
     "awayFromComputer": {
-      "title": "Quando se ausenta"
+      "title": "Quando se ausenta",
+      "mode": {
+        "system": {
+          "label": "Seguir o sistema",
+          "hint": "O ecrã desliga-se, bloqueia e o computador entra em suspensão conforme as definições do sistema. As tarefas de IA ficam em pausa durante a suspensão."
+        },
+        "awake": {
+          "label": "Ecrã apagado, sem suspender",
+          "hint": "O computador não entra em suspensão, por isso a IA continua em segundo plano. O ecrã desliga-se e bloqueia na mesma, e a IA não o pode usar enquanto estiver bloqueado."
+        }
+      }
     },
     "navigation": {
       "unavailable": "Não foi possível abrir as definições do computador de destino. Verifique se está online e permite controlo remoto; atualize o Cindy se tiver uma versão antiga."
@@ -11597,6 +11662,8 @@
       "cleanedToast": "Limpos {{count}} Worktree(s), libertados ~{{size}}",
       "nothingCleanedToast": "Sem Worktrees seguros para limpar",
       "cleanFailed": "Não foi possível limpar os Worktrees",
+      "cleanFailedFileLocked": "Não foi possível limpar o Worktree: existem ficheiros em utilização por outra aplicação. Feche-a e tente novamente.",
+      "cleanFailedBusy": "Este Worktree já está a ser limpo em segundo plano. Tente novamente dentro de momentos.",
       "policySaveFailed": "Não foi possível guardar a limpeza automática"
     }
   },
@@ -11932,6 +11999,9 @@
     "completeSignIn": "Concluir início de sessão",
     "preparing": "A preparar o início de sessão",
     "preparingSubtitle": "A carregar os métodos disponíveis para esta região",
+    "recoveringTitle": "A restaurar o início de sessão",
+    "recoveringSubtitle": "O seu início de sessão guardado é mantido e será retomado automaticamente ao ligar",
+    "signInAnotherWay": "Usar outra conta",
     "unavailable": "Início de sessão indisponível agora",
     "hostUnavailable": {
       "title": "Serviço em segundo plano da Cindy",
@@ -12460,6 +12530,7 @@
         "hook-generation": "Scripts de automatização",
         "automation-verification": "Verificação de importação",
         "plugin-text": "Texto de plugins",
+        "decisions": "Modelos de decisão",
         "voice-dialogue": "Conversas de voz",
         "voice-exit": "Decisões de fim de chamada",
         "voice-refinement": "Revisão do texto de voz",
@@ -13049,7 +13120,11 @@
       "collapseAllAria": "Recolher todos os ficheiros",
       "fileCount_many": "{{count}} ficheiros",
       "unmodifiedLines_many": "{{count}} linhas não modificadas",
-      "touchCountAria_many": "Editado {{count}} vezes"
+      "touchCountAria_many": "Editado {{count}} vezes",
+      "sshError": {
+        "SSH_HOST_UNVERIFIED": "A impressão digital deste servidor ainda não foi confirmada. Liga-te uma vez em Ligação remota, nas Definições, e confirma a impressão digital; depois volta aqui para rever as alterações.",
+        "SSH_PASSPHRASE_REQUIRED": "A chave deste servidor precisa da frase de acesso. Liga-te uma vez em Ligação remota, nas Definições, e introduz a frase de acesso; depois volta aqui para rever as alterações."
+      }
     },
     "subagents": {
       "running": "Em execução",
@@ -13267,8 +13342,10 @@
       "preparingTooltip": "A preparar uma versão mais recente…",
       "preparingAria": "A preparar uma versão mais recente, aguarde",
       "confirmTitle": "Ainda há uma tarefa em execução",
-      "confirmBusyHint": "Reiniciar irá interrompê-la",
-      "confirmBusyActivities": "Reiniciar irá interromper {{activities}}.",
+      "confirmBusyHint": "As tarefas de conversa elegíveis continuarão automaticamente; comandos em segundo plano e gerações em curso serão terminados",
+      "confirmBusyActivities": "Reiniciar terminará {{activities}}.",
+      "confirmBusyResumable": "Após reiniciar, as atividades elegíveis serão retomadas automaticamente: {{activities}}.",
+      "confirmBusyMixed": "Após reiniciar, as atividades elegíveis serão retomadas automaticamente: {{resumable}}. O reinício terminará: {{nonResumable}}.",
       "activityJoiner": ", ",
       "activityJoinerPair": " e ",
       "activityJoinerLast": " e ",
@@ -13287,9 +13364,9 @@
       },
       "confirmButton": "Reiniciar a aplicação mesmo assim",
       "cancel": "Cancelar",
-      "confirmTooltip": "Ainda há uma tarefa em execução — reiniciar irá interrompê-la",
+      "confirmTooltip": "Ainda há tarefas em curso — as conversas elegíveis serão retomadas automaticamente após reiniciar, enquanto o trabalho em segundo plano será terminado",
       "cancelTooltip": "Cancelar",
-      "confirmAria": "Reiniciar mesmo assim e aplicar a atualização, interrompendo a tarefa em execução",
+      "confirmAria": "Reiniciar e aplicar a atualização; as conversas elegíveis serão retomadas automaticamente, enquanto o trabalho em segundo plano será terminado",
       "cancelAria": "Cancelar atualização",
       "dismiss": "Mais tarde",
       "dismissAria": "Fechar a faixa de atualização por agora"
@@ -13337,8 +13414,8 @@
     "agentInstall": {
       "title": "Atualizar {{appName}} para {{version}}?",
       "versions": "Atualizar de {{from}} para {{to}}. Após a confirmação, {{appName}} transfere e instala a atualização com o atualizador integrado e reinicia.",
-      "otherTasks": "Estão em execução {{count}} outra(s) tarefa(s), que serão interrompidas pelo reinício. Depois, clique em Continuar em cada tarefa para a retomar.",
-      "backgroundWork": "Também há trabalho em segundo plano (como comandos em segundo plano, geração de multimédia, Subagents ou execuções de automatizações), que será interrompido pelo reinício.",
+      "otherTasks": "{{count}} tarefas estão em curso. As tarefas elegíveis serão retomadas automaticamente após reiniciar.",
+      "backgroundWork": "Também há trabalho em segundo plano em curso (como comandos em segundo plano, geração de multimédia, Subagents ou scripts em segundo plano) que será terminado ao reiniciar.",
       "noOtherTasks": "Não há outras tarefas em execução.",
       "thisTask": "Esta tarefa reinicia com {{appName}} após a conclusão da resposta atual.",
       "remote": "Os telemóveis e outras ligações remotas desligam-se brevemente durante o reinício. Volte a ligar para ver o resultado nesta tarefa.",
@@ -13366,6 +13443,12 @@
       "enableDescription": "Quando a transferência de uma atualização termina, {{appName}} reinicia para a instalar assim que este computador estiver inativo há 10 minutos e não houver tarefas em execução.",
       "disableDescription": "As atualizações transferidas aguardarão até reiniciar manualmente.",
       "settingsHint": "Pode alterar esta opção a qualquer momento em Definições → Acerca de."
+    },
+    "scheduledRelaunch": {
+      "title": "A reiniciar para instalar a atualização",
+      "message": "O {{appName}} vai reiniciar dentro de 1 minuto para instalar uma atualização. As tarefas em curso continuam automaticamente após o reinício.",
+      "restartNow": "Reiniciar agora",
+      "skipToday": "Ignorar hoje"
     }
   },
   "sidebar": {
@@ -13997,7 +14080,7 @@
         "hours": "Horário de resposta",
         "ownerOnly": "Estas definições só são visíveis e editáveis por si."
       },
-      "migrationPending": "Parte do histórico anterior ainda está a ser carregada. Será efetuada uma nova tentativa automaticamente; esta conversa continua disponível.",
+      "migrationPending": "Parte do histórico anterior ainda está a sincronizar e voltará a tentar automaticamente.\nPode continuar a conversar neste grupo.",
       "memberSeparator": ", ",
       "ownerOf": "Com {{name}}",
       "elapsed": {
@@ -14116,7 +14199,15 @@
         "placeholderQueueRunning": "O que disser será enviado a {{name}}, que está a falar…",
         "tooManyAttachments": "Demasiados anexos. O limite é de {{max}} por mensagem.",
         "attachmentsFailed": "Os anexos não foram enviados. Verifique se os ficheiros ainda existem ou remova-os e tente novamente.",
-        "folderNotSupported": "Não é possível anexar pastas. Escolha os ficheiros no seu interior."
+        "folderNotSupported": "Não é possível anexar pastas. Escolha os ficheiros no seu interior.",
+        "topicPlaceholder": "Iniciar um novo tópico…",
+        "topicTitlePlaceholder": "Título do tópico (opcional)",
+        "topicTitleLabel": "Título do tópico",
+        "addTopicTitle": "Adicionar título do tópico",
+        "removeTopicTitle": "Remover título do tópico",
+        "topicPostManagersOnly": "Apenas o proprietário e os administradores podem criar novos tópicos. Abra um tópico existente para participar.",
+        "newTopic": "Novo tópico",
+        "closeNewTopic": "Fechar editor de tópico"
       },
       "outbox": {
         "sending": "A enviar…",
@@ -14155,7 +14246,11 @@
         "planDone_other": "Todos os {{count}} passos estão concluídos",
         "planDoneGeneric": "Divisão do trabalho concluída",
         "endTalk": "Terminar",
-        "planDone_many": "Todos os {{count}} passos estão concluídos"
+        "planDone_many": "Todos os {{count}} passos estão concluídos",
+        "deleteMessage": "Eliminar",
+        "deleteMessageTitle": "Eliminar esta mensagem?",
+        "deleteMessageHint": "Esta mensagem será removida para todos os membros do grupo.",
+        "deleteMessageFailed": "Não foi possível eliminar a mensagem."
       },
       "notice": {
         "memberJoined": "{{name}} juntou-se ao grupo",
@@ -14173,11 +14268,16 @@
         "runtimeFailureReason": {
           "unclaimed_timeout": "{{name}} não começou a processar dentro do prazo de espera. Este pedido terminou.\nPeça ao proprietário do amigo para verificar se a Cindy está a funcionar e se o respetivo computador está ligado à rede."
         },
+        "modelUnavailableRecovery": {
+          "assistant": "Se enviou o pedido, verifique nas definições do grupo o computador escolhido para o assistente. Nesse computador, escolha um modelo disponível ou uma rota inteligente em Nova tarefa e tente novamente num novo tópico.",
+          "buddy": "Escolha um modelo ligado e disponível nas definições do amigo e volte a enviar a mensagem.",
+          "unknown": "Verifique que membro ia responder e se o respetivo modelo está disponível. Depois, volte a enviar a mensagem."
+        },
         "runtimeFailure": {
           "REMOTE_DEVICE_LIMIT": "{{name}} não pode responder: o dispositivo do amigo atingiu o limite de sessões remotas.\nPeça ao proprietário do amigo para arquivar sessões não utilizadas ou ao proprietário do computador remoto para aumentar o limite em Acesso remoto e partilha.",
           "REMOTE_TOTAL_LIMIT": "{{name}} não pode responder: o computador remoto atingiu o limite total de sessões remotas.\nPeça ao proprietário desse computador para libertar sessões não utilizadas ou aumentar o limite em Acesso remoto e partilha.",
           "IMAGE_INPUT_UNSUPPORTED": "{{name}} não conseguiu responder: o modelo atual não suporta imagens.\nEscolha um modelo que suporte imagens.",
-          "MODEL_UNAVAILABLE": "{{name}} não conseguiu responder: não há nenhum modelo disponível.\nEscolha um modelo ligado e disponível nas definições do amigo e volte a enviar a mensagem.",
+          "MODEL_UNAVAILABLE": "{{name}} não conseguiu responder: não há nenhum modelo disponível.",
           "AUTH_REQUIRED": "{{name}} não conseguiu responder: a ligação ao modelo requer autenticação.\nVolte a ligar o fornecedor do modelo nas Definições e volte a enviar a mensagem.",
           "RATE_LIMITED": "{{name}} não conseguiu responder: demasiados pedidos ao modelo.\nVolte a enviar a mensagem mais tarde ou escolha outro modelo disponível.",
           "UPSTREAM_OVERLOADED": "{{name}} não conseguiu responder: o serviço do modelo está temporariamente sobrecarregado.\nTente enviar novamente mais tarde ou escolha outro modelo disponível.",
@@ -14193,15 +14293,16 @@
           "copied": "Copiado"
         },
         "capability": {
-          "GROUP_AUTHORIZATION_REQUIRED": "{{name}} não pôde executar a ferramenta: a autorização do grupo expirou ou não permite esta ação. O proprietário do amigo pode repetir o pedido neste grupo.",
-          "GROUP_AUTHORIZATION_UNAVAILABLE": "Não foi possível verificar a autorização de grupo de {{name}}, pelo que a ferramenta não foi executada. Tente novamente quando a ligação for restabelecida.",
-          "ATTACHMENTS_UNAVAILABLE": "Alguns anexos não foram entregues a {{name}} devido a uma falha na transferência ou ao limite de anexos. Reenvie os anexos necessários para este pedido.",
-          "ATTACHMENTS_DOWNLOAD_FAILED": "Alguns anexos não foram entregues a {{name}} devido a uma falha na transferência. Reenvie os anexos necessários para este pedido.",
-          "ATTACHMENTS_LIMIT_REACHED": "Alguns anexos não foram entregues a {{name}} devido ao limite de anexos. Reenvie os anexos necessários para este pedido.",
-          "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Alguns anexos não foram entregues a {{name}} devido a uma falha na transferência e ao limite de anexos. Reenvie os anexos necessários para este pedido.",
-          "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}, ligue o seu Cindy para que o Cindy possa trabalhar por si (nenhum Cindy seu está online neste momento).",
-          "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}}, escolha um computador para este grupo para continuar o pedido.",
-          "GROUP_ASSISTANT_DEVICE_OFFLINE": "O computador que {{name}} escolheu para este grupo está offline."
+          "GROUP_AUTHORIZATION_REQUIRED": "{{name}} não conseguiu executar esta ação porque a autorização do grupo expirou ou não está permitida.\nPeça à pessoa responsável pelo companheiro para refazer o pedido neste grupo.",
+          "GROUP_AUTHORIZATION_UNAVAILABLE": "Não foi possível verificar a autorização do grupo para {{name}}, pelo que esta ação não foi executada.\nTente novamente quando a ligação voltar.",
+          "ATTACHMENTS_UNAVAILABLE": "Alguns anexos não foram entregues a {{name}} por falha na transferência ou pelo limite de anexos.\nReenvie os ficheiros necessários.",
+          "ATTACHMENTS_DOWNLOAD_FAILED": "Alguns anexos falharam ao transferir e não foram entregues a {{name}}.\nReenvie os ficheiros necessários.",
+          "ATTACHMENTS_LIMIT_REACHED": "Foi atingido o limite de anexos nesta ronda e alguns não foram entregues a {{name}}.\nEnvie os restantes por partes.",
+          "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Alguns anexos falharam ao transferir e outros ultrapassaram o limite para {{name}}.\nReenvie-os em lotes mais pequenos.",
+          "GROUP_ASSISTANT_UNAVAILABLE": "{{name}} não tem nenhum Cindy online num computador neste momento.\nAbra e ligue o Cindy no seu computador e tente novamente.",
+          "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}} ainda não escolheu um computador para este grupo.\nEscolha um computador para continuar este pedido automaticamente.",
+          "GROUP_ASSISTANT_DEVICE_OFFLINE": "O computador escolhido por {{name}} para este grupo está offline.\nColoque o Cindy online nesse computador ou escolha outro.",
+          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} não pode responder aqui: o modelo atual não permite abrir o projeto apenas para leitura. O proprietário do amigo pode mudá-lo, neste grupo, para um modelo Codex, Claude Code ou Pi no computador dele."
         }
       },
       "settings": {
@@ -14279,7 +14380,11 @@
         "lastOwner": "Transfira a propriedade ou dissolva este grupo antes de sair.",
         "allBotsMentionDisabled": "O proprietário do grupo ainda não ativou @Todos os amigos.",
         "allHumansMentionForbidden": "Apenas o proprietário do grupo e os administradores podem usar @todos.",
-        "turnAlreadyStarted": "Este amigo já começou e não pode ser ignorado"
+        "turnAlreadyStarted": "Este amigo já começou e não pode ser ignorado",
+        "topicPostForbidden": "Apenas o proprietário e os administradores podem criar novos tópicos.",
+        "threadShareForbidden": "No modo de tópicos, as respostas não podem ser partilhadas na cronologia principal.",
+        "topicRootDeleted": "Este tópico foi eliminado. Não é possível adicionar novas respostas.",
+        "messageDeleteForbidden": "Não tem permissão para eliminar esta mensagem."
       },
       "organizer": "Organizador",
       "plan": {
@@ -14758,7 +14863,19 @@
               "pausedNotice": "Member replies paused after {{count}} consecutive replies without you.",
               "resume": "Resume"
             }
-          }
+          },
+          "topicModeSection": "Modo de tópicos",
+          "topicMode": "Modo de tópicos",
+          "topicModeHint": "Cada publicação principal inicia um tópico e as respostas ficam dentro dele. O proprietário e os administradores podem alternar a qualquer momento.",
+          "topicModeSwitchTitle": "Mudar para o modo de tópicos?",
+          "topicModeSwitchHint": "Para evitar respostas automáticas em excesso em grupos grandes, as respostas sem @menção passarão a ocorrer apenas quando mencionadas. Pode alterar depois.",
+          "topicModeSwitchConfirm": "Ativar modo de tópicos",
+          "topicPostPermission": "Quem pode criar novos tópicos",
+          "topicPostPermissionAll": "Todos os membros",
+          "topicPostPermissionManagers": "Apenas proprietário e administradores",
+          "topicPostPermissionAllHint": "Todos os membros do grupo podem criar novos tópicos.",
+          "topicPostPermissionManagersHint": "Apenas o proprietário e os administradores podem criar novos tópicos; os restantes membros podem responder nos tópicos existentes.",
+          "replyModeTopicAllNote": "No modo de tópicos, as respostas automáticas sem @menção aplicam-se apenas a novos tópicos; dentro do tópico continua a ser necessária @menção ou citação."
         },
         "replyCount_many": "{{count}} respostas",
         "reactorsUnavailable_many": "Nomes indisponíveis para mais {{count}} membros",
@@ -14770,6 +14887,8 @@
         "hide": "Remover da minha lista",
         "hiddenGroups": "Conversas de grupo ocultas",
         "hiddenGroupsEmpty": "Sem conversas de grupo ocultas",
+        "checkingRestore": "A conversa de grupo pode já ter sido restaurada. A verificar a lista atual…",
+        "restoreUnverified": "Não foi possível verificar se a conversa de grupo foi restaurada. Tente novamente para atualizar a lista.",
         "unhide": "Mostrar",
         "hideNote": "Remover esta conversa da sua lista em todos os seus dispositivos. Esta ação não altera os membros, não elimina o histórico, não interrompe o trabalho em curso nem afeta os outros membros.",
         "leave": "Sair do grupo",
@@ -14802,6 +14921,11 @@
         "many_other": "{{count}} respostas falhadas",
         "inlineMany": "{{names}} e {{count}} companheiros falharam ao responder",
         "dismissAll": "Limpar tudo"
+      },
+      "topicCard": {
+        "replyTopic": "Responder ao tópico",
+        "expand": "Expandir",
+        "collapse": "Recolher"
       }
     },
     "joined": {
@@ -15039,7 +15163,11 @@
     "learning": {
       "memory": "Memorizado: {{title}}",
       "skillCreated": "Skill criada: {{title}}",
-      "skillUpdated": "Skill atualizada: {{title}}"
+      "skillUpdated": "Skill atualizada: {{title}}",
+      "memoryReads_one": "Leu {{count}} memória",
+      "memoryReads_other": "Leu {{count}} memórias",
+      "memoryReads_many": "Leu {{count}} memórias",
+      "memoryScopeProject": "Projeto"
     },
     "cloud": {
       "homeLabel": "Computador principal",
@@ -15540,7 +15668,10 @@
         "send": "Esta mensagem não foi aceite. O seu texto foi mantido abaixo.",
         "speech": "Não foi possível ler a resposta em voz alta. A resposta em texto mantém-se na conversa.",
         "guideOutdated": "As definições de voz do modelo mudaram. Abra as definições de voz e tente novamente.",
-        "speechTimeout": "O tempo limite da resposta de voz foi excedido"
+        "speechTimeout": "O tempo limite da resposta de voz foi excedido",
+        "modelUnavailable": "Nenhum modelo de voz está configurado no computador remoto. Verifique Definições → Voz nesse computador.",
+        "unsupportedHost": "O computador remoto não suporta chamadas de voz remotas. Atualize a aplicação nesse computador e tente novamente.",
+        "hostOffline": "O computador remoto está offline ou desligado. Volte a ligar e tente novamente."
       },
       "voiceIdHint": "Introduza um ID de voz disponível para esta conta do fornecedor.",
       "speed": "Velocidade da fala",
@@ -15600,6 +15731,7 @@
       }
     },
     "dmThread": {
+      "clientUnavailable": "Os tópicos das conversas privadas com amigos estão indisponíveis no modo cliente.",
       "newReply": "Nova resposta",
       "you": "Eu",
       "rootNotLoaded": "A mensagem original não está no histórico carregado",
@@ -16210,6 +16342,7 @@
         },
         "turn": {
           "groupApprovalOwnerDm": "🔐 Uma tarefa numa conversa de grupo precisa da sua autorização. O cartão de autorização não é publicado no grupo: confirme aqui.",
+          "dispatchFailed": "Não foi possível iniciar o agente ({{reason}}). Reenvie a mensagem. Se voltar a falhar, abra a tarefa no Cindy para consultar o erro.",
           "agentStartFailed": "❌ Não foi possível iniciar o Agent: {{reason}}",
           "personalBotLabel": "bot pessoal do {{channel}}",
           "error": "❌ Erro: {{message}}"
@@ -16277,7 +16410,9 @@
           "telegramOfficialBot": "bot oficial do Telegram"
         },
         "dispatch": {
-          "dirUnmapped": "O diretório desta tarefa já não pertence a nenhum projeto, pelo que esta mensagem não foi executada. Adicione o diretório como projeto na barra lateral e, depois, envie-a novamente."
+          "dirUnmapped": "O diretório desta tarefa já não pertence a nenhum projeto, pelo que esta mensagem não foi executada. Adicione o diretório como projeto na barra lateral e, depois, envie-a novamente.",
+          "preparingWorktree": "A preparar Worktree…",
+          "preparingWorktreeProgress": "A preparar Worktree ({{percent}}%)…"
         }
       },
       "wecom": {
@@ -18743,6 +18878,7 @@
       "failures": {
         "gone": "A branch de restauro já não existe, pelo que não pode ser restaurada na aplicação",
         "noWorktree": "Esta sessão não tem um worktree restaurável",
+        "referencesUnverified": "Não foi possível verificar se outra tarefa ainda utiliza este worktree",
         "gitError": "O Git não conseguiu recriar este worktree",
         "unknown": "Erro desconhecido"
       },
@@ -19825,6 +19961,9 @@
       "licenseRequired": "A conta Google desta tarefa não tem licença para este serviço. Se for uma conta de trabalho ou escola, pede ao administrador que te atribua uma licença. Se for uma conta pessoal, atualiza o Antigravity para a versão mais recente, inicia sessão novamente e tenta outra vez. Também podes mudar para outra conta nas definições do fornecedor de modelos.",
       "signingIn": "O início de sessão na conta de subscrição desta tarefa está em curso. Tenta novamente quando terminar.",
       "unavailable": "A conta de subscrição atribuída a esta tarefa não pode ser utilizada neste pedido. Verifica a conta nas definições do fornecedor de modelos no computador que executa a tarefa ou escolhe outra origem de modelos.",
+      "providerGroupMemberPaused": "O computador atribuído a esta tarefa está em pausa no grupo de computadores e não há substituto disponível. Verifica as definições do grupo de computadores ou escolhe outra origem de modelos.",
+      "providerGroupMemberRemoved": "O computador atribuído a esta tarefa foi removido do grupo de computadores e não há substituto disponível. Verifica as definições do grupo de computadores ou escolhe outra origem de modelos.",
+      "providerGroupMemberUnavailable": "O computador atribuído a esta tarefa está em pausa ou deixou de estar disponível no grupo de computadores. Verifica as definições do grupo de computadores ou escolhe outra origem de modelos.",
       "legacy": "A conta de subscrição atribuída a esta tarefa não está disponível. Verifica o início de sessão e a utilização no computador que executa a tarefa ou escolhe outra origem de modelos. A conta não muda automaticamente."
     },
     "forkRecovery": {
@@ -20719,15 +20858,15 @@
         "removedArchived": "Tarefas que serão movidas para o arquivo: {{count}}.",
         "removeAndArchive": "Remover projeto e arquivar tarefas",
         "removeKeepFiles": "A fixação, o nome personalizado e o ícone do projeto serão removidos. Os ficheiros e pastas serão mantidos.",
-        "showFiles": "Ver ficheiros da tarefa na barra lateral",
+        "showFiles": "Ver ficheiros da tarefa",
         "archivedAll": "Arquivar todas as tarefas",
         "unarchiveAll": "Restaurar todas as tarefas",
-        "openInFinder": "Abrir pasta do projeto no Finder",
-        "openInExplorer": "Abrir pasta do projeto no Explorador de Ficheiros",
-        "openInFileManager": "Abrir pasta do projeto no gestor de ficheiros",
+        "openInFinder": "Abrir no Finder",
+        "openInExplorer": "Abrir no Explorador de Ficheiros",
+        "openInFileManager": "Abrir no gestor de ficheiros",
         "newInDirectory": "Nova sessão neste diretório",
         "copyDeepLink": "Copiar ligação do projeto",
-        "search": "Pesquisar sessões neste projeto"
+        "search": "Pesquisar sessões"
       },
       "deepLink": {
         "copied": "Ligação copiada",
@@ -21468,6 +21607,102 @@
         "help": "Escolha todas as palavras-chave e separe-as com espaços para exigi-las na mesma mensagem. Use “frase exata” para texto consecutivo. Os títulos são comparados separadamente.",
         "partial": "Os resultados podem estar incompletos. Use palavras mais específicas ou limite a pesquisa a um projeto."
       }
+    },
+    "worktreeStorage": {
+      "triggerAria": "Ver espaço ocupado por worktrees",
+      "currentSummary": "Atual {{name}} ocupa {{size}}",
+      "repoCountSummary": "{{count}} worktrees no total",
+      "openDir": "Abrir pasta",
+      "tabInUse": "Em utilização ({{count}})",
+      "tabReclaimable": "Limpáveis ({{count}})",
+      "currentBadge": "Atual",
+      "cleanOne": "Limpar",
+      "emptyReclaimable": "Sem worktrees inativos para limpar",
+      "emptyInUse": "Sem worktrees em utilização",
+      "archiveRelease": "Arquivar e limpar worktree",
+      "cleanedDone": "{{count}} worktree(s) limpo(s), {{size}} libertados",
+      "archivedDone": "Arquivado e libertação de {{size}} agendada (conversa mantida)",
+      "reasonMerged": "Integrado",
+      "reasonPushed": "Enviado",
+      "reasonClean": "Arquivado",
+      "reasonResidual": "Limpeza pendente",
+      "daysAgo": "há {{days}} d",
+      "inactiveDays": "{{days}} d inativo",
+      "activeRecently": "Hoje",
+      "statusRunning": "Em execução",
+      "lockRunning": "Protegido enquanto a tarefa está em execução",
+      "lockDirty": "Protegido: {{count}} alteração(ões) por guardar",
+      "lockUnpushed": "Protegido: {{count}} commit(s) locais por enviar",
+      "lockLocked": "Worktree bloqueado, ignorado na limpeza",
+      "lockKeep": "Marcado para manter, ignorado na limpeza",
+      "lockUnmanaged": "Worktree externo, protegido",
+      "lockUnavailable": "Estado ilegível, protegido",
+      "autoCleanPrefix": "Limpar após",
+      "autoCleanSuffix": "inativo",
+      "infoAria": "Detalhes de espaço e limpeza",
+      "infoMultibox": "Compatível com git multibox (usa multibox remove). As caches partilhadas são estimadas; só remove worktrees inativos integrados ou enviados sem alterações locais.",
+      "infoGit": "Remove apenas worktrees inativos integrados ou enviados sem alterações locais. As tarefas ativas permanecem protegidas.",
+      "infoMacOsNote": "No macOS APFS, os tamanhos são estimativas máximas devido a blocos partilhados.",
+      "loadingTip": "A verificar espaço dos worktrees…",
+      "diskLowSummary": "Disco livre: {{free}} ({{percent}}%)",
+      "shortDirty": "{{count}} alteração(ões) por guardar",
+      "shortUnpushed": "{{count}} commit(s) locais por enviar",
+      "shortLocked": "Bloqueado",
+      "shortKeep": "Mantido",
+      "shortUnmanaged": "Worktree externo",
+      "shortUnavailable": "Estado ilegível",
+      "confirmUnpushedSingle": "{{name}} tem commits locais por enviar (seguro eliminar se o código já foi integrado). É guardada automaticamente uma cópia de segurança antes da remoção.",
+      "confirmUnpushedBatch": "Estas {{count}} cópias antigas não têm tarefas ativas nem alterações de ficheiros, apenas commits locais por enviar (comum após integração de código). É guardada uma cópia de segurança antes de libertar {{size}}.",
+      "confirmUnpushedAction": "Limpar mesmo assim",
+      "tipCurrent": "Worktree atual: {{size}}",
+      "tipProjectTotal": "Worktrees em uso: {{size}} ({{count}})",
+      "tipReclaimable": "Limpável: {{size}} ({{count}})",
+      "tipDiskLow": "Disco livre: {{free}} ({{percent}}%)",
+      "riskLinkedTask": "Associado à tarefa {{title}}",
+      "lockClickForceHint": "Clique para forçar a eliminação",
+      "forceConfirmTitle": "Forçar eliminação · {{name}}",
+      "forceConfirmSnapshotNote": "{{reasons}}. A eliminação forçada remove esta pasta (será tentada uma cópia de segurança antes e as branches locais mantêm-se intactas).",
+      "forceConfirmWarningNote": "{{reasons}}. A eliminação forçada remove esta pasta e não pode ser anulada.",
+      "forceDeleteAction": "Forçar eliminação",
+      "runningBlockedNotice": "{{name}} está em execução. Pare a tarefa antes de eliminar o diretório.",
+      "cleanUnpushedTip": "Limpar (pede confirmação)",
+      "confirmUnpushedTitleSingle": "Limpar worktree · {{name}}",
+      "confirmUnpushedTitleBatch": "Limpar {{count}} cópias antigas",
+      "runningBlockedTitle": "Tarefa em execução",
+      "jumpSessionTip": "Clique para abrir esta tarefa",
+      "jumpSessionTitle": "Ir para tarefa · {{title}}",
+      "jumpSessionDesc": "Mudar para a tarefa {{title}} que usa este worktree?",
+      "jumpSessionAction": "Ir para tarefa",
+      "batchSafeSummary": "Limpar tudo · {{size}}",
+      "cleanAllTip": "Limpar todas as cópias inativas",
+      "confirmSafeBatchTitle": "Limpar {{count}} worktrees inativos",
+      "confirmSafeBatchDesc": "Remover estas {{count}} cópias antigas sem uso e libertar {{size}}?",
+      "confirmMixedBatchDesc": "Remover estas {{count}} cópias sem uso e libertar {{size}}? ({{unpushedCount}} têm commits locais por enviar e será guardada automaticamente uma cópia de segurança antes da remoção.)",
+      "cleaning": "A limpar…",
+      "archiveCurrentTip": "Arquivar tarefa atual e limpar worktree",
+      "archiveReleaseConfirmDesc": "A tarefa será removida da lista e o respetivo worktree será limpo automaticamente (libertando {{size}}).",
+      "archiveReleaseConfirmDescPlain": "A tarefa será removida da lista e o respetivo worktree será limpo automaticamente.",
+      "openMultiboxUiTip": "Abrir janela do Multibox",
+      "openMultiboxUiMissing": "A janela do Multibox ainda não está instalada. Atualiza o Multibox e tenta novamente.",
+      "openMultiboxUiFailed": "Não foi possível abrir a janela do Multibox",
+      "mainBranchSummary": "Pasta principal em {{branch}}",
+      "cleanResidualTip": "Limpar cópia residual (pede confirmação)",
+      "confirmResidualTitleSingle": "Limpar cópia residual · {{name}}",
+      "confirmResidualSingle": "{{name}} é uma pasta restante de um arquivo anterior (existe cópia de segurança e será tentada outra antes da remoção). Confirma para eliminar a pasta.",
+      "confirmResidualBatchDesc": "Estas {{count}} pastas restaram de arquivos anteriores (será tentada cópia de segurança antes da remoção). Confirmar eliminação e libertar {{size}}?",
+      "confirmMixedResidualBatchDesc": "Remover estas {{count}} cópias inativas (incluindo {{residualCount}} residual(is) de arquivo; será tentada cópia de segurança) e libertar {{size}}?",
+      "archiveMainBranchTip": "Arquivar tarefa atual e voltar para {{branch}}",
+      "archiveMainAutoDesc": "A tarefa será removida da lista e a pasta principal voltará automaticamente de {{current}} para {{branch}}.",
+      "archiveMainOptionalCarryDesc": "A pasta principal tem {{count}} alteração(ões) por confirmar. Por predefinição a branch atual mantém-se e apenas a tarefa é arquivada.",
+      "archiveMainCarrySwitchCheckbox": "Manter alterações e voltar para {{branch}}",
+      "archiveMainCarrySwitchDesc": "Manter estas {{count}} alteração(ões), voltar a pasta principal para {{branch}} e arquivar esta tarefa.",
+      "archiveMainBlockedSessionsDesc": "Outra tarefa não arquivada ainda usa a pasta principal. A branch atual mantém-se e apenas esta tarefa será arquivada.",
+      "archiveMainBlockedOccupiedDesc": "A branch {{branch}} está em uso noutro worktree e não pode ser alternada automaticamente. Apenas esta tarefa será arquivada.",
+      "archiveMainBlockedDirtyDesc": "A pasta principal tem {{count}} alteração(ões) em conflito com {{branch}}. A branch atual mantém-se e apenas esta tarefa será arquivada.",
+      "archiveMainBlockedOtherDesc": "A pasta principal não pode voltar automaticamente para {{branch}} agora. Apenas esta tarefa será arquivada.",
+      "archiveMainConfirmSwitch": "Arquivar e voltar para {{branch}}",
+      "archiveMainConfirmOnly": "Apenas arquivar tarefa",
+      "archiveMainSwitchFallback": "Tarefa arquivada, mas a pasta principal não conseguiu voltar para {{branch}}"
     }
   },
   "effortLevels": {
@@ -21514,6 +21749,9 @@
     "remotePiNotFoundHint": "A sessão do Pi no computador remoto selecionado comunicou este erro durante o turno. Verifique os registos do Pi e a ligação ao modelo nesse computador.",
     "billingWait": "A aguardar a reposição dos créditos ou da subscrição. Quando o acesso for reposto, envie uma mensagem através desta ligação para retomar as tarefas agendadas.",
     "prTrigger": {
+      "githubReviewHint": "A atividade de revisão não inclui comentários comuns na conversa do PR. Sem os eventos do GitHub App, novas respostas em discussões de revisão existentes também podem passar despercebidas.",
+      "githubHookTimedHint": "As verificações agendadas apenas consultam o estado do PR. O script de pré-verificação é executado quando ocorre a alteração selecionada. Escolha Atividade para o executar em todas as verificações agendadas.",
+      "githubHookEventHint": "O script de pré-verificação só é executado para a alteração selecionada. Escolha Atividade para que o script filtre eventos do PR e ative as verificações agendadas para o executar periodicamente.",
       "fallback": "As verificações agendadas continuam sem notificações da GitHub App.",
       "label": "PR / MR",
       "url": "URL de PR ou MR",
@@ -21723,6 +21961,9 @@
       "manualTrigger": "Acionamento manual",
       "deferredBanner": "{{reason}} · adiado {{count}} vez(es) desde {{since}}",
       "recentRuns": "EXECUÇÕES RECENTES · {{count}}",
+      "runsBreakdown": "{{executed}} executadas · {{skipped}} ignoradas",
+      "totalTokensSummary": "Total {{tokens}} tokens",
+      "highRoundsNotice": "Alta frequência de execução ({{count}})",
       "noRunsHeading": "Ainda sem execuções",
       "noRunsHint": "Selecione Executar agora ou aguarde a próxima execução agendada.",
       "runsLoadFailed": "Falha ao carregar: {{error}}",
@@ -21755,6 +21996,7 @@
       "boundPluginEngineTaskLocationRecovery": "A automatização não pode ser executada na localização do motor de plugin da tarefa associada. Mova o motor da tarefa para um computador compatível ou associe uma tarefa compatível.",
       "boundPluginEngineModelRecovery": "As definições de modelo da automatização não são compatíveis com o motor de plugin da tarefa associada. Configure a automatização para usar o modelo da tarefa.",
       "queueWaitTimeoutRecovery": "O tempo de espera expirou antes de a mensagem ser enviada. Quando a sessão de destino estiver livre, escolhe {{action}} para a executar.",
+      "prHookStatusOnlyRecovery": "Neste ciclo, apenas o estado do PR foi consultado; o script de pré-verificação não foi executado. É executado quando ocorre a alteração selecionada. Para o executar em todos os ciclos, altere a condição para Atividade.",
       "automationHost": {
         "notSelected": "Ainda não foi selecionado um computador de automação para este plugin.",
         "mismatch": "Este computador não é o computador de automação selecionado.",
@@ -26127,8 +26369,8 @@
     "sharedTaskReadOnly": "Só o proprietário da sessão pode interagir com este cartão.",
     "retry": "Recarregar",
     "loadFailed": "Não foi possível carregar a aplicação. Verifique a ligação e recarregue.",
-    "updateRequired": "Este computador ainda não suporta MCP Apps. Atualize o Cindy nesse computador e tente novamente.",
-    "appName": "Aplicação MCP",
+    "updateRequired": "Este computador ainda não suporta vistas interativas. Atualize o Cindy nesse computador e tente novamente.",
+    "appName": "Vista interativa",
     "cardTitle": "{{title}}",
     "messageSource": "Enviado por $t(mcpApps.appName) «{{name}}»",
     "serverId": "ID do servidor MCP: {{id}}",
@@ -26143,6 +26385,7 @@
     "pluginRevoked": "O plugin foi desativado ou alterado. Esta página já não está disponível.",
     "invalidCspDomain": "A pré-visualização foi bloqueada porque a política de segurança de conteúdos da aplicação inclui um domínio inválido.",
     "pluginCspRejected": "A página solicitou um domínio não declarado e foi bloqueada.",
+    "openOnPluginComputer": "Abra esta página no computador que está a executar este plugin.",
     "filesOnExecutionComputer": "Ver o conteúdo do ficheiro no computador de execução",
     "awaitingApproval": "A aguardar a sua aprovação",
     "pendingApprovals": "{{count}} aprovações pendentes",

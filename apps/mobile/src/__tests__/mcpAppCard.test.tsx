@@ -310,6 +310,10 @@ vi.mock('@/theme', () => {
 import { McpAppCard } from '../session/McpAppCard';
 import { McpAppViewsProvider } from '../session/McpAppViews';
 import { PluginSessionPage } from '../session/PluginSessionPage';
+import {
+  hasMobilePendingRemoteReadsForDevice,
+  resetMobileRemoteReadReplayForTests,
+} from '../session/remoteReadReplay';
 import type { RemoteSession } from '../session/types';
 import { __testing as authOwnerTesting, getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 const doc = {
@@ -337,6 +341,7 @@ const changeAppState = (value: string) => {
 beforeEach(() => {
   vi.useFakeTimers();
   authOwnerTesting.reset();
+  resetMobileRemoteReadReplayForTests();
   setMobileAuthOwner(`mcp-test-${++ownerTestCounter}`);
   state.random = 0;
   state.keyboardVisible = false;
@@ -985,7 +990,7 @@ it.each([undefined, 'document-load'] as const)('uses the bound native Session re
   }
 });
 
-it.each(['success', 'background', 'permanent'] as const)('settles the eligible receipt for a loaded static Session (%s)', async outcome => {
+it.each(['success', 'background', 'permanent', 'unresponsive'] as const)('settles the eligible receipt for a loaded static Session (%s)', async outcome => {
   state.invoke.mockImplementation(async (_device, _channel, [id, input]) => {
     if (input.op === 'open-session') return id === 'static'
       ? { ...doc, viewId: id, readyWhen: 'document-load' } : { ...doc, viewId: id };
@@ -1009,12 +1014,21 @@ it.each(['success', 'background', 'permanent'] as const)('settles the eligible r
   await act(async () => load());
   if (outcome === 'background') state.maker.clearSessionAttention.mockRejectedValueOnce(new Error('DEVICE_LINK_TIMEOUT'));
   let reject!: (error: Error) => void;
-  if (outcome === 'permanent') state.maker.clearSessionAttention.mockImplementationOnce(
+  if (outcome === 'permanent' || outcome === 'unresponsive') state.maker.clearSessionAttention.mockImplementationOnce(
     () => new Promise((_resolve, fail) => { reject = fail; }),
   );
   await act(() => vi.advanceTimersByTimeAsync(200));
   expect(state.maker.clearSessionAttention).toHaveBeenCalledExactlyOnceWith('static', 'passive');
   expect(container.textContent).not.toContain('Provider identity');
+  if (outcome === 'unresponsive') {
+    expect(state.pageActivity.attention).toBe(false);
+    await act(async () => reject(new Error('[DEVICE_UNRESPONSIVE] circuit open')));
+    expect(state.pageActivity.attention).toBe(false);
+    expect(hasMobilePendingRemoteReadsForDevice('provider')).toBe(true);
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(state.maker.clearSessionAttention).toHaveBeenCalledTimes(1);
+    return;
+  }
   if (outcome === 'permanent') {
     expect(state.pageActivity.attention).toBe(false);
     await act(async () => reject(new Error('PERMISSION_DENIED')));
@@ -1158,10 +1172,14 @@ it.each(['cindy-media://blobs/file.png', 'library:reports/one.pdf', 'handoff:000
     expect(container.querySelector('[data-slot]') === null).toBe(local);
   },
 );
-it.each(['MCP_APP_FILES_LOCAL_ONLY', '[PRECONDITION_FAILED] MCP_APP_FILES_LOCAL_ONLY'])('renders a local-files Host refusal without a retry error (%s)', async message => {
+it.each([
+  ['MCP_APP_FILES_LOCAL_ONLY', 'mcpApps.filesOnExecutionComputer'],
+  ['[PRECONDITION_FAILED] MCP_APP_FILES_LOCAL_ONLY', 'mcpApps.filesOnExecutionComputer'],
+  ['[PRECONDITION_FAILED] MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY', 'mcpApps.openOnPluginComputer'],
+])('keeps the saved summary on an execution-computer-only refusal (%s)', async (message, key) => {
   state.invoke.mockRejectedValueOnce(new Error(message));
   await act(async () => render(<McpAppCard deviceId="device" sessionId="task" clientId="card" title="App" fallbackText="Report" />));
-  expect(container.textContent).toContain('mcpApps.filesOnExecutionComputer');
+  expect(container.textContent).toContain(key);
   expect(container.textContent).toContain('Report');
   expect(container.querySelector('button, [data-testid="mcp-webview"]')).toBeNull();
 });

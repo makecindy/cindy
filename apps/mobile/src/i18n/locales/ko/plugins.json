@@ -325,6 +325,9 @@
       "routineEvents": "자동화 이벤트",
       "mcpUi": "대화에 대화형 페이지를 표시할 수 있음",
       "mcpUiDomains": "페이지가 연결할 수 있는 도메인: {{domains}}",
+      "pageBrowserFeatures": "{{page}}: {{features}}",
+      "pageWorker": "백그라운드 스레드",
+      "pageWasm": "WASM",
       "uiPageAccess": "페이지: {{pages}}\n페이지가 연결할 수 있는 도메인: {{domains}}\n페이지가 호출할 수 있는 도구: {{tools}}",
       "nodeSecretCount": "로컬 Node 프로그램이 저장된 자격 증명 {{count}}개를 받을 수 있음",
       "nodeSecretOne": "로컬 Node 프로그램이 저장된 자격 증명 1개를 받을 수 있음"

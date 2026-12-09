@@ -16,7 +16,7 @@ import { getDeviceLinkInvokeContext } from '../device-link/invoke-context';
 import { assertTaskActionCurrent, taskActionCallerKey } from '../maker-ipc/taskActionAuthorization';
 import { throwIpcError } from '../utils/ipcValidate';
 import { readBoundedFileNoFollow } from '../utils/readBoundedFile';
-import { forkSessionAtMessage } from './fork';
+import { forkSessionAtMessage } from './fork.desktop.js';
 import type { Session } from '../../renderer/lib/ccAgent.types';
 
 interface RecordV1 {

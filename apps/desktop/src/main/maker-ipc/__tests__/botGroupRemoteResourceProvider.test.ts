@@ -494,10 +494,10 @@ describe('bot group remote resources', () => {
   it('forwards actions to the group service and reports its error code when refused', async () => {
     const send = await remoteResourceRegistry.invoke(context, {
       client: client(), collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, actionId: 'send', resourceRef: ref('g1'),
-      input: { text: '安排一下', mentions: { all: false, botIds: [] }, clientId: 'c1', division: true, quote: { messageId: 'm2' } },
+      input: { text: '安排一下', title: '本周计划', mentions: { all: false, botIds: [] }, clientId: 'c1', division: true, quote: { messageId: 'm2' } },
     });
     expect(service.sendMessage).toHaveBeenCalledWith({
-      groupId: 'g1', text: '安排一下', mentions: { all: false, botIds: [] }, clientId: 'c1', division: true, quote: { messageId: 'm2' },
+      groupId: 'g1', text: '安排一下', title: '本周计划', mentions: { all: false, botIds: [] }, clientId: 'c1', division: true, quote: { messageId: 'm2' },
     }, { controllerDeviceId: 'phone-1' });
     expect(send.effects).toEqual([{ kind: 'refresh-resource', ref: ref('g1') }]);
 
@@ -769,6 +769,14 @@ describe('bot group remote resources', () => {
       { rel: 'assistant-session', target: { kind: 'session', sessionId: 'dev-b::s-group-2' } },
     ]));
     expect(withAssistant.revision).not.toBe(withoutAssistant.revision);
+  });
+
+  it('keeps the item revision within the mobile limit for a busy group', () => {
+    const sessionIds = Array.from({ length: 200 }, (_, index) => `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`);
+    const busy = botGroupRemoteItem(summary({ assistantSessionIds: sessionIds }));
+    const changed = botGroupRemoteItem(summary({ assistantSessionIds: [...sessionIds.slice(0, 199), 'replaced'] }));
+    expect(busy.revision.length).toBeLessThanOrEqual(1_024);
+    expect(changed.revision).not.toBe(busy.revision);
   });
 
 });

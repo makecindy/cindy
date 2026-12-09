@@ -326,6 +326,9 @@
       "routineEvents": "Eventos de automatización",
       "mcpUi": "Puede mostrar páginas interactivas en conversaciones.",
       "mcpUiDomains": "Dominios a los que se pueden conectar las páginas: {{domains}}",
+      "pageBrowserFeatures": "{{page}}: {{features}}",
+      "pageWorker": "Hilos en segundo plano",
+      "pageWasm": "WASM",
       "uiPageAccess": "Páginas: {{pages}}\nDominios a los que se pueden conectar las páginas: {{domains}}\nHerramientas que las páginas pueden llamar: {{tools}}",
       "nodeSecretCount": "El programa local Node puede recibir {{count}} credenciales almacenadas",
       "nodeSecretOne": "El programa local Node puede recibir una credencial almacenada"

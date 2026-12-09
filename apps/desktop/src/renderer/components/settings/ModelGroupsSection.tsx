@@ -12,7 +12,7 @@ import { Button } from '@/components/ui/button';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { Select } from '@/components/ui/select';
 import { MixedBalanceSummary } from '@/components/new-chat/MixedBalance';
-import { routeBalanceKey, useRouteBalances } from '@/features/model-groups/relationGraph';
+import { referenceBalanceKey, routeBalanceKey, useRouteBalances } from '@/features/model-groups/relationGraph';
 import {
   SettingsBlock,
   SettingsCard,
@@ -55,6 +55,7 @@ import {
   type ModelGroupSource,
   type ModelGroupsConfig,
   type ModelGroupSelection,
+  type ModelGroupSourceRowEdit,
   type ModelGroupSourceRoute,
   type ModelGroupStrategy,
 } from '../../../shared/modelGroups';
@@ -261,16 +262,20 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute }: {
     ? userRoutes.find((item) => item.id === view.id) : undefined);
   const sourceRoute = providerInView ?? (view.kind === 'route' && view.id === switchingRouteId && !modelInView
     ? sourceRoutes.find((item) => item.id === view.id && !item.auto) : undefined);
-  const mergedOwnerKey = [...new Set((route?.candidates ?? []).flatMap((candidate) => (candidate.merged ? [candidate.merged.id] : [])))].sort().join('\n');
+  const mergedOwnerKey = [...new Set((route?.candidates ?? []).flatMap((candidate) => (candidate.merged ? [modelGroupCandidateKey(candidate)] : [])))].sort().join('\n');
   const mergedBalanceConfig = useMemo<ModelGroupsConfig | null>(() => {
-    if (!mergedOwnerKey) return null;
-    const ids = new Set(mergedOwnerKey.split('\n'));
+    if (!route || !mergedOwnerKey) return null;
+    const mergedCandidates = route.candidates.filter((candidate) => !!candidate.merged);
+    const ids = new Set(mergedCandidates.map((candidate) => candidate.merged!.id));
     return {
       ...config,
-      routes: config.routes.filter((item) => !!item.parent && ids.has(item.parent.id)),
+      routes: [
+        { ...route, candidates: mergedCandidates },
+        ...config.routes.filter((item) => !!item.parent && ids.has(item.parent.id)),
+      ],
       sourceRoutes: (config.sourceRoutes ?? []).filter((item) => ids.has(item.id)),
     };
-  }, [config, mergedOwnerKey]);
+  }, [config, route, mergedOwnerKey]);
   const mergedBalances = useRouteBalances(mergedBalanceConfig, { enabled: !!mergedBalanceConfig, passiveQuota: true });
   const subpageOpen = !!(route ?? sourceRoute) || view.kind === 'buddies';
   const shownView = useRef<string | null>(null);
@@ -343,9 +348,9 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute }: {
   }, [focusRouteAt, loaded, focusRoute, userRoutes, sourceRoutes, config.routes]);
   const captureScroll = useSettingsSubpageScroll(scrollRef, subpageOpen ? 1 : 0, activation);
 
-  const save = useCallback(async (change: (latest: ModelGroupsConfig) => ModelGroupsConfig) => {
+  const save = useCallback(async (change: (latest: ModelGroupsConfig) => ModelGroupsConfig, rowEdit?: ModelGroupSourceRowEdit) => {
     try {
-      await saveModelGroups(change);
+      await saveModelGroups(change, rowEdit);
       return true;
     } catch (error) {
       log.warn('save failed', error);
@@ -767,7 +772,9 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute }: {
                     ?? merged?.child?.candidates[0]
                     ?? candidate;
                   const displayNames = displayMember === candidate ? names : namesOf(displayMember);
-                  const mergedBalance = merged?.owner ? mergedBalances.get(routeBalanceKey(merged.owner.id)) : undefined;
+                  const mergedBalance = merged?.owner
+                    ? mergedBalances.get(referenceBalanceKey(candidate)) ?? mergedBalances.get(routeBalanceKey(merged.owner.id))
+                    : undefined;
                   const covered = coveredBy(candidate);
                   const tier = candidate.tier ?? DEFAULT_MODEL_GROUP_TIER;
                   const reason = !candidate.off && availability.candidate(route, candidate);

@@ -23,6 +23,7 @@ import {
   hasComposerVoiceDictation,
   isDraftDiscardTokenCurrent,
   markComposerVoiceDictation,
+  moveDraftToSession,
   plainTextToTiptapDoc,
   quickStartTextToTiptapDoc,
   removeRemoteOptimisticDraftFragment,
@@ -273,6 +274,26 @@ describe('owner isolation', () => {
     } finally {
       setComposerDraftOwner('owner-a');
       clearDraft(key);
+      setComposerDraftOwner(null);
+    }
+  });
+
+  it('keeps the New Maker permission override on the local draft after its text moves to another device', () => {
+    const key = '__new_maker_draft__';
+    const remoteKey = '__new_maker_draft__:remote:mac-a';
+    setComposerDraftOwner('owner-a');
+    try {
+      saveDraft(key, draft({ text: textDoc, pendingGhostId: 'plugin-1' }), { silent: true });
+      setDraftPermissionOverride(key, 'auto');
+
+      expect(moveDraftToSession(key, remoteKey, textDoc)).toBe(true);
+
+      expect(getDraft(remoteKey)).toMatchObject({ text: textDoc, pendingGhostId: 'plugin-1' });
+      expect(getDraft(key)?.text ?? null).toBeNull();
+      expect(getDraft(key)?.permissionModeOverride).toBe('auto');
+    } finally {
+      clearDraft(key);
+      clearDraft(remoteKey);
       setComposerDraftOwner(null);
     }
   });
@@ -1416,6 +1437,40 @@ describe('restart persistence (text only)', () => {
       fresh.setComposerDraftOwner('persist-dave');
       expect(fresh.getDraft('old-task')).toBeUndefined();
       expect(storage.getItem(key)).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+      setComposerDraftOwner(null);
+    }
+  });
+
+  it('forwards explicit sent clear reason to host composer draft sync while defaulting discards to manual', async () => {
+    const mutate = vi.fn(async (_mutation: unknown) => ({ applied: true, draft: null, revision: 1 }));
+    const list = vi.fn(async () => ({ drafts: [], revision: 0, clearedBySessionKey: {} }));
+    vi.stubGlobal('window', {
+      electronAPI: {
+        composerDraft: { mutate, list },
+      },
+    });
+    try {
+      setComposerDraftOwner('reason-owner');
+      await Promise.resolve();
+      mutate.mockClear();
+
+      saveDraft('send-session', draft({ text: plainTextToTiptapDoc('ship it') }), { silent: true });
+      clearDraft('send-session', { reason: 'sent' });
+      saveDraft('handoff-session', draft({ text: plainTextToTiptapDoc('handoff') }), { silent: true });
+      clearDraftAndNotify('handoff-session', { reason: 'sent' });
+      saveDraft('discard-session', draft({ text: plainTextToTiptapDoc('drop it') }), { silent: true });
+      clearDraft('discard-session');
+
+      const clearMutations = mutate.mock.calls
+        .map(([mutation]) => mutation as { op: string; sessionKey: string; reason?: string })
+        .filter((mutation) => mutation.op === 'clear');
+      expect(clearMutations).toEqual([
+        expect.objectContaining({ op: 'clear', sessionKey: 'send-session', reason: 'sent' }),
+        expect.objectContaining({ op: 'clear', sessionKey: 'handoff-session', reason: 'sent' }),
+        expect.objectContaining({ op: 'clear', sessionKey: 'discard-session', reason: 'manual' }),
+      ]);
     } finally {
       vi.unstubAllGlobals();
       setComposerDraftOwner(null);

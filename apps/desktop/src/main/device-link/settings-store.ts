@@ -31,9 +31,10 @@ export interface DeviceLinkSettings {
 export interface DeviceLinkSettingsStorePorts {
 getUserDataDir: () => string;
 withAvailabilityPolicyMutation: typeof withAvailabilityPolicyMutation;
+preserveUnreadable: boolean;
 }
 export function createDeviceLinkSettingsStore(ports: DeviceLinkSettingsStorePorts) {
-const { getUserDataDir, withAvailabilityPolicyMutation } = ports;
+const { getUserDataDir, withAvailabilityPolicyMutation, preserveUnreadable } = ports;
 
 
 const log = createLogger('device-link-settings');
@@ -232,7 +233,7 @@ function readDeviceLinkSettings(forceRead = false, maxAgeMs = 0): DeviceLinkSett
       error: err instanceof Error ? err.message : String(err),
       path: file,
     });
-    if (isPreservingUnreadableSettingsFilesByDefault()) {
+    if (preserveUnreadable || isPreservingUnreadableSettingsFilesByDefault()) {
       cached = { ...DEFAULTS };
       cachedIdentity = identity;
       cachedUnreadable = true;

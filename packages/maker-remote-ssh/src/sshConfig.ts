@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { promises as fs } from 'node:fs';
+import { promises as fs, readdirSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import SSHConfig from 'ssh-config';
@@ -48,6 +48,9 @@ export interface SshConfigDiagnostic {
 export interface ReadSshConfigOptions {
   managedConfigPath?: string;
   observePath?: (value: string) => void;
+  observeIncludeMatches?: (
+    searchRoot: string, pattern: string, matches: readonly string[], reread: () => string[],
+  ) => void;
 }
 
 export interface ReadSshConfigResult {
@@ -100,6 +103,7 @@ interface DirectiveRecord {
 interface WalkState {
   rootDir: string;
   observePath?: ReadSshConfigOptions['observePath'];
+  observeIncludeMatches?: ReadSshConfigOptions['observeIncludeMatches'];
   managedComparable: string | null;
   visited: Set<string>;
   files: string[];
@@ -236,13 +240,14 @@ export async function readSshConfigDetailed(
   options: ReadSshConfigOptions = {},
 ): Promise<ReadSshConfigResult> {
   const absoluteMainPath = path.resolve(filePath);
-  if (options.managedConfigPath) options.observePath?.(options.managedConfigPath);
+  if (options.managedConfigPath && !options.observeIncludeMatches) options.observePath?.(options.managedConfigPath);
   const managedComparable = options.managedConfigPath
     ? await comparablePath(options.managedConfigPath)
     : null;
   const state: WalkState = {
     rootDir: path.dirname(absoluteMainPath),
     observePath: options.observePath,
+    observeIncludeMatches: options.observeIncludeMatches,
     managedComparable,
     visited: new Set(),
     files: [],
@@ -418,7 +423,10 @@ async function walkFile(
         const absolutePattern = path.isAbsolute(expanded)
           ? expanded
           : path.resolve(state.rootDir, expanded);
-        for (const includedPath of await globPaths(absolutePattern, state.observePath)) {
+        const observeMatches = state.observeIncludeMatches;
+        const includedPaths = await globPaths(absolutePattern, observeMatches ? undefined : state.observePath);
+        observeMatches?.(state.rootDir, path.normalize(absolutePattern), includedPaths, () => globPathsSync(absolutePattern));
+        for (const includedPath of includedPaths) {
           const includedComparable = await comparablePath(includedPath);
           const repeatedManagedGlob = hasGlob(expanded)
             && state.managedComparable !== null
@@ -948,50 +956,75 @@ function expandIdentityFile(
   };
 }
 
-async function globPaths(pattern: string, observePath?: ReadSshConfigOptions['observePath']): Promise<string[]> {
+type GlobProbe = { file: string; kind: 'file' | 'directory' };
+type GlobProbeResult = boolean | string[];
+
+function* walkGlob(pattern: string): Generator<GlobProbe, string[], GlobProbeResult> {
   const normalized = path.normalize(pattern);
   const root = path.parse(normalized).root;
   const segments = normalized.slice(root.length).split(path.sep).filter(Boolean);
-  const start = root || '.';
+  const matches: string[] = [];
 
-  const walk = async (directory: string, index: number): Promise<string[]> => {
+  function* walk(directory: string, index: number): Generator<GlobProbe, void, GlobProbeResult> {
     if (index >= segments.length) {
-      try {
-        observePath?.(directory);
-        const stat = await fs.stat(directory);
-        return stat.isFile() ? [directory] : [];
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code;
-        if (code === 'ENOENT' || code === 'ENOTDIR') return [];
-        throw error;
-      }
+      if ((yield { file: directory, kind: 'file' }) === true) matches.push(directory);
+      return;
     }
-
     const segment = segments[index]!;
-    if (!hasGlob(segment)) return walk(path.join(directory, segment), index + 1);
-
-    let entries: string[];
-    try {
-      observePath?.(directory);
-      entries = (await fs.readdir(directory)).sort((a, b) =>
-        Buffer.compare(Buffer.from(a), Buffer.from(b)));
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code === 'ENOENT' || code === 'ENOTDIR') return [];
-      throw error;
+    if (!hasGlob(segment)) {
+      yield* walk(path.join(directory, segment), index + 1);
+      return;
     }
-
-    const matches: string[] = [];
+    const entries = yield { file: directory, kind: 'directory' };
+    if (!Array.isArray(entries)) return;
+    entries.sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
     for (const entry of entries) {
       if (entry.startsWith('.') && !segment.startsWith('.')) continue;
-      if (path.matchesGlob(entry, segment)) {
-        matches.push(...await walk(path.join(directory, entry), index + 1));
-      }
+      if (path.matchesGlob(entry, segment)) yield* walk(path.join(directory, entry), index + 1);
     }
-    return matches;
-  };
+  }
 
-  return walk(start, 0);
+  yield* walk(root || '.', 0);
+  return matches;
+}
+
+function absentGlobProbe(error: unknown): false {
+  const code = (error as NodeJS.ErrnoException).code;
+  if (code === 'ENOENT' || code === 'ENOTDIR') return false;
+  throw error;
+}
+
+async function globPaths(pattern: string, observePath?: ReadSshConfigOptions['observePath']): Promise<string[]> {
+  const scan = walkGlob(pattern);
+  let step = scan.next();
+  while (!step.done) {
+    const { file, kind } = step.value;
+    let result: GlobProbeResult;
+    try {
+      observePath?.(file);
+      result = kind === 'file' ? (await fs.stat(file)).isFile() : await fs.readdir(file);
+    } catch (error) {
+      result = absentGlobProbe(error);
+    }
+    step = scan.next(result);
+  }
+  return step.value;
+}
+
+function globPathsSync(pattern: string): string[] {
+  const scan = walkGlob(pattern);
+  let step = scan.next();
+  while (!step.done) {
+    const { file, kind } = step.value;
+    let result: GlobProbeResult;
+    try {
+      result = kind === 'file' ? statSync(file).isFile() : readdirSync(file);
+    } catch (error) {
+      result = absentGlobProbe(error);
+    }
+    step = scan.next(result);
+  }
+  return step.value;
 }
 
 function hasGlob(value: string): boolean {

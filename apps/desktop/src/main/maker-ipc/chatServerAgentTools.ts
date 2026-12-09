@@ -1385,6 +1385,14 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
         let shareError: Record<string, unknown> | undefined;
         if (input.alsoShareToMain) {
           const shareOperationId = botGroupThreadShareOperationId(posted.id);
+          if (s.room.chat_mode === 'topic') {
+            shareError = {
+              code: 'THREAD_SHARE_FORBIDDEN',
+              message: '话题模式群聊不支持将话题回复贴回主群。',
+              retryable: false,
+              share_operation_id: shareOperationId,
+            };
+          } else {
           try {
             const replySource = await readSingleMessage(roomId, posted.id);
             if (!replySource || !isShareableThreadReply(replySource)) {
@@ -1421,6 +1429,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
             } else {
               shareError = mapShareFailure(error, shareOperationId);
             }
+          }
           }
         }
 

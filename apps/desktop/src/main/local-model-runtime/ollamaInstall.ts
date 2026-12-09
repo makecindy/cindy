@@ -1,3 +1,5 @@
+import { windowsTarBin } from './windowsTarBin.js';
+export { windowsTarBin };
 import { createReadStream, constants as fsConstants } from 'node:fs';
 import { access, chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { execFile, spawn } from 'node:child_process';
@@ -31,11 +33,6 @@ const EXTRACT_TIMEOUT_MS = 60_000;
 const WINDOWS_EXTRACT_TIMEOUT_MS = 15 * 60_000;
 const LINUX_EXTRACT_TIMEOUT_MS = 15 * 60_000;
 const MAX_TAR_STDERR_BYTES = 2048;
-
-export function windowsTarBin(env: NodeJS.ProcessEnv = process.env): string {
-  const root = env.SystemRoot || env.windir || 'C:\\Windows';
-  return `${root}\\System32\\tar.exe`;
-}
 
 export async function resolveLinuxTarBin(): Promise<string> {
   for (const candidate of LINUX_TAR_CANDIDATES) {

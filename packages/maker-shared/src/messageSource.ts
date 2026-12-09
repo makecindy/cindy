@@ -200,8 +200,9 @@ export type MessageSourceSender =
   | { kind: 'shared-member'; memberId: string; name?: string };
 
 export interface MessageSourceSendToSessionHint {
-  agentKind: 'claude-code' | 'codex' | 'pi';
+  agentKind: 'claude-code' | 'codex' | 'pi' | 'acp';
   supportsRemote: boolean;
+  initiatorSessionId?: string;
 }
 
 export interface MessageSourceHostDevice {
@@ -572,10 +573,13 @@ export function buildMessageSourceReplyHint(
     return '需要回复时，当前任务不能直接给另一台电脑上的这个任务发消息。';
   }
   const target = JSON.stringify(sender.sessionId);
+  const initiatorNote = !remote && hint.initiatorSessionId === sender.sessionId && !sender.botId
+    ? '发起方能在派出任务一览里看到你的状态，进度不用发回。'
+    : '';
   if (hint.agentKind === 'pi') {
-    return `需要回复时再用 cindy_mcp_call_tool，server="cindy_helper"，tool="call_tool"，args={"name":"send_to_session","args":{"target_session_id":${target},"message":"<回复内容>"}}。只有用户要求你回复，或确实需要回复时才这样做；不要主动只为说“收到”或“好的”回复，避免会话来回刷屏。`;
+    return `需要回复时再用 cindy_mcp_call_tool，server="cindy_helper"，tool="call_tool"，args={"name":"send_to_session","args":{"target_session_id":${target},"message":"<回复内容>"}}。只有用户要求你回复，或确实需要回复时才这样做；不要主动只为说“收到”或“好的”回复，避免会话来回刷屏。${initiatorNote}`;
   }
-  return `需要回复时再用 cindy_helper 的 call_tool，name="send_to_session"，args 至少包含 target_session_id=${target} 和 message="<回复内容>"。只有用户要求你回复，或确实需要回复时才这样做；不要主动只为说“收到”或“好的”回复，避免会话来回刷屏。`;
+  return `需要回复时再用 cindy_helper 的 call_tool，name="send_to_session"，args 至少包含 target_session_id=${target} 和 message="<回复内容>"。只有用户要求你回复，或确实需要回复时才这样做；不要主动只为说“收到”或“好的”回复，避免会话来回刷屏。${initiatorNote}`;
 }
 
 const CLIENT_NOTE_PREAMBLE = '[客户端说明] 系统追加的环境说明，不是用户消息，不要回应或复述。';

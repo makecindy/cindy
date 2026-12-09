@@ -2,15 +2,15 @@ import { randomUUID } from 'node:crypto';
 import type { ForkTarget, ForkOutcome } from '@cindy/maker-shared/fork-request';
 import { eq, and, lt, gt, asc, desc, isNull, or, sql, count } from 'drizzle-orm';
 import { createId } from '@paralleldrive/cuid2';
-import { CodexResumePreparationBlockedError, isCodexHistoryRecoveryRequired } from '@cindy/maker-core';
+import { CodexResumePreparationBlockedError, isCodexHistoryRecoveryRequired, type Maker } from '@cindy/maker-core';
 import { CODEX_RESUME_NOT_READY_WIRE_MESSAGE } from '@cindy/maker-shared/agent-input-projection';
 
 import { assertCindyMakeSessionAvailable } from '../cindy-make/featureGate.js';
-import { remoteBackgroundInvoke } from '../device-link/index.js';
+import type { remoteBackgroundInvoke } from '../device-link/index.js';
 import { forkRemoteAgentSession } from '../remote-agent/controller/fork.js';
 import { remoteAgentInvoker } from '../remote-agent/controller/runClient.js';
 import { isSharedTaskPeer, parseProviderSharePeer, remoteAgentErrorCode } from '@cindy/device-link';
-import {
+import type {
   authorizeSharedTaskHistory, authorizeSharedTaskExecutor, releaseSharedTaskAuthorization,
 } from '../remote-agent/controller/providerShareTaskLocation.js';
 import type { DbClient } from '../localDb/client/DbClient.js';
@@ -20,8 +20,7 @@ import { getDbClient } from '../localDb/client/current';
 import { sessions, messages } from '../localDb/schema';
 import { sessionToCamel } from '../localDb/mapper';
 import { computeForkSourceMessagesDigest } from '../localDb/forkRecoverySnapshot.js';
-import { getMaker } from '../maker-host/index.js';
-import { resolveDesktopHandoffWindow } from '../maker-host/model-context-settings.js';
+import type { resolveDesktopHandoffWindow } from '../maker-host/model-context-settings.js';
 import { inferProviderIdForModel } from '../maker-host/provider-route.js';
 import { createBusinessSessionId } from '../sessionIds.js';
 import { dbToMakerAgentKind, normalizeDbAgentKind } from '../../shared/agentKindConversion.js';
@@ -41,6 +40,17 @@ import { createLogger } from '../logger';
 
 const log = createLogger('maker-orchestration/fork');
 
+export interface ForkOrchestrationPorts {
+  getMaker(): Pick<Maker, 'forkSdkSession'>;
+  resolveHandoffWindow: typeof resolveDesktopHandoffWindow;
+  sharedTask: {
+    authorizeHistory: typeof authorizeSharedTaskHistory;
+    authorizeExecutor: typeof authorizeSharedTaskExecutor;
+    release: typeof releaseSharedTaskAuthorization;
+    invoke: typeof remoteBackgroundInvoke;
+  };
+}
+
 export type ForkErrorCode =
   | 'SOURCE_NOT_FOUND'
   | 'MESSAGE_NOT_FOUND'
@@ -58,18 +68,18 @@ export { listSideChats } from './side-chat-list.js';
 
 const sideChatsInFlight = new Set<string>();
 
-export async function createSideChat(sourceSessionId: string, childId?: string): Promise<Session> {
-  if (!childId) return forkSideChat(sourceSessionId);
+async function createSideChat(ports: ForkOrchestrationPorts, sourceSessionId: string, childId?: string): Promise<Session> {
+  if (!childId) return forkSideChat(ports, sourceSessionId);
   if (sideChatsInFlight.has(childId)) throw forkError('UNSUPPORTED_HISTORY', 'Side chat creation is in progress');
   sideChatsInFlight.add(childId);
   try {
-    return await forkSideChat(sourceSessionId, childId);
+    return await forkSideChat(ports, sourceSessionId, childId);
   } finally {
     sideChatsInFlight.delete(childId);
   }
 }
 
-async function forkSideChat(sourceSessionId: string, childId?: string): Promise<Session> {
+async function forkSideChat(ports: ForkOrchestrationPorts, sourceSessionId: string, childId?: string): Promise<Session> {
   const db = getDbClient().drizzle;
   const [source] = await db.select().from(sessions).where(eq(sessions.id, sourceSessionId)).limit(1);
   if (!source || source.status !== 'active') {
@@ -101,7 +111,7 @@ async function forkSideChat(sourceSessionId: string, childId?: string): Promise<
     completedBefore ? lt(messages.createdAt, completedBefore) : undefined,
   )).orderBy(desc(messages.createdAt), desc(messageRowid)).limit(1);
   if (!anchor?.clientId) throw forkError('NO_PRIOR_ASSISTANT', 'Wait for the first completed reply');
-  return forkSessionAtMessage(sourceSessionId, anchor.clientId, { sideChat: true, childId });
+  return forkSessionAtMessage(ports, sourceSessionId, anchor.clientId, { sideChat: true, childId });
 }
 
 function isRemoteNativeForkFailure(error: unknown): boolean {
@@ -201,6 +211,7 @@ function buildForkRecoveryMarker(opts: {
   const handoffRows = opts.rows.filter((row) => nativeCodexRecovery
     || (row.role !== 'context_rebuild' && row.role !== 'agent_switch'));
   const replayRows = handoffRows.map((row) => ({
+    clientId: row.clientId,
     role: row.role,
     content: parseJsonContent(row.content),
     createdAt: row.createdAt,
@@ -952,7 +963,8 @@ async function commitForkSession<T extends ForkSessionArgs>(client: DbClient, in
   return readChild();
 }
 
-export async function forkSessionAtMessage(
+async function forkSessionAtMessage(
+  ports: ForkOrchestrationPorts,
   sourceSessionId: string,
   messageClientId: string,
   options: {
@@ -1153,16 +1165,16 @@ export async function forkSessionAtMessage(
     };
     const forkRemote = async () => {
       const ownerRoute = forkSource.agentDeviceId!;
-      const location = await authorizeSharedTaskHistory(ownerRoute, sourceSessionId, agentKind, forkSource.model);
+      const location = await ports.sharedTask.authorizeHistory(ownerRoute, sourceSessionId, agentKind, forkSource.model);
       let childGeneration: string | undefined;
       if (location.direct) {
         const deviceId = parseProviderSharePeer(location.target)?.deviceId;
         if (!deviceId) throw new Error('[REMOTE_AGENT_INVALID] invalid shared history executor');
-        const child = await authorizeSharedTaskExecutor(ownerRoute, newSessionId, agentKind, forkSource.model, deviceId, true);
+        const child = await ports.sharedTask.authorizeExecutor(ownerRoute, newSessionId, agentKind, forkSource.model, deviceId, true);
         childGeneration = child.generation;
       }
       try {
-        return await forkRemoteAgentSession(remoteAgentInvoker(location.target, remoteBackgroundInvoke), {
+        return await forkRemoteAgentSession(remoteAgentInvoker(location.target, ports.sharedTask.invoke), {
           sourceSdkSessionId,
           upToMessageId: assistantUuid,
           lastTurnId,
@@ -1175,7 +1187,7 @@ export async function forkSessionAtMessage(
           providerId: forkSource.providerId,
         }, options.beforeNativeWrite ? () => options.beforeNativeWrite!('remote') : undefined);
       } catch (error) {
-        if (location.direct) await releaseSharedTaskAuthorization(ownerRoute, newSessionId, childGeneration).catch(() => undefined);
+        if (location.direct) await ports.sharedTask.release(ownerRoute, newSessionId, childGeneration).catch(() => undefined);
         throw error;
       }
     };
@@ -1184,7 +1196,7 @@ export async function forkSessionAtMessage(
       : (async () => {
           await options.beforeNativeWrite?.('local');
           await options.assertCurrent?.();
-          return getMaker().forkSdkSession(agentKind, forkOptions);
+          return ports.getMaker().forkSdkSession(agentKind, forkOptions);
         })())
       .catch((err: unknown) => {
         if (forkSource.agentDeviceId && forkSource.agentKind === 'cc' && isRemoteNativeForkFailure(err)) {
@@ -1238,7 +1250,7 @@ export async function forkSessionAtMessage(
     reason: handoffReason,
     targetContextWindow: pluginEngineFork
       ? (selectedTarget ? null : source.contextWindow && source.contextWindow > 0 ? source.contextWindow : null)
-      : await resolveDesktopHandoffWindow(sourceSessionId, {
+      : await ports.resolveHandoffWindow(sourceSessionId, {
           ...forkSource, agentKind: dbToMakerAgentKind(forkSource.agentKind), remoteHostId: source.remoteHostId,
         }),
   }) : undefined;
@@ -1322,7 +1334,7 @@ export async function forkSessionAtMessage(
     forkOutcome: newSdkSessionId ? 'native' : 'history-handoff' };
 }
 
-export async function forkSessionStripEncrypted(sourceSessionId: string): Promise<Session> {
+async function forkSessionStripEncrypted(ports: ForkOrchestrationPorts, sourceSessionId: string): Promise<Session> {
   const dbClient = getDbClient();
   const db = dbClient.drizzle;
 
@@ -1410,7 +1422,7 @@ export async function forkSessionStripEncrypted(sourceSessionId: string): Promis
   const newTitle = source.title.startsWith(STRIP_FORK_TITLE_PREFIX)
     ? source.title
     : `${STRIP_FORK_TITLE_PREFIX} ${source.title}`;
-  const { newSdkSessionId, uuidMap } = await getMaker()
+  const { newSdkSessionId, uuidMap } = await ports.getMaker()
     .forkSdkSession('codex', {
       sourceSdkSessionId: source.sdkSessionId,
       model: source.model,
@@ -1435,7 +1447,7 @@ export async function forkSessionStripEncrypted(sourceSessionId: string): Promis
   const recoveryMarker = newSdkSessionId === null ? buildForkRecoveryMarker({
     source, rows: sourceMessages, newMessageIds, sessionId: newSessionId, now,
     agentKind: 'codex', reason: 'native-session-recovery',
-    targetContextWindow: await resolveDesktopHandoffWindow(sourceSessionId, { ...source, agentKind: 'codex' }),
+    targetContextWindow: await ports.resolveHandoffWindow(sourceSessionId, { ...source, agentKind: 'codex' }),
   }) : undefined;
   const inheritedBudget = copySessionContextWindowBudget(sourceSessionId, newSessionId);
   const row = await commitForkSession(
@@ -1481,4 +1493,20 @@ export async function forkSessionStripEncrypted(sourceSessionId: string): Promis
     throw new Error('Fork session 创建后查询失败');
   }
   return sessionToCamel({ ...row, messageCount: sourceMessages.length + (recoveryMarker ? 1 : 0) });
+}
+
+type BoundToPorts<F> = F extends (ports: ForkOrchestrationPorts, ...args: infer A) => infer R ? (...args: A) => R : never;
+
+export interface ForkOrchestration {
+  createSideChat: BoundToPorts<typeof createSideChat>;
+  forkSessionAtMessage: BoundToPorts<typeof forkSessionAtMessage>;
+  forkSessionStripEncrypted: BoundToPorts<typeof forkSessionStripEncrypted>;
+}
+
+export function createForkOrchestration(ports: ForkOrchestrationPorts): ForkOrchestration {
+  return {
+    createSideChat: (...args) => createSideChat(ports, ...args),
+    forkSessionAtMessage: (...args) => forkSessionAtMessage(ports, ...args),
+    forkSessionStripEncrypted: (...args) => forkSessionStripEncrypted(ports, ...args),
+  };
 }
