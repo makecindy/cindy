@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { ghostInstallApprovalToken, type ConfirmedGhostUninstall, type GhostManifest } from '../../../shared/ghost.js';
 import { GhostConnectionManager } from '../ghostConnections.js';
+import { listReusableAccounts } from '../listReusableAccounts.js';
 import { GhostSavedCredentialManager } from '../ghostSavedCredentials.js';
 import { handleGhostSecretsRequest } from '../runtime/ghostSecretsEndpoint.js';
 import { GHOST_SAVED_CREDENTIAL_MARKER } from '../../../shared/pluginAccountReuse.js';
@@ -223,6 +224,7 @@ describe('saved credential references', () => {
     const h = setup();
     const ghost = { enabled: true, approval: { state: 'approved' }, manifest: h.target.manifest };
     const handlers = createReuseIpc({
+      listReusableAccounts, getGhostOauthAccountManager: () => { throw new Error('Unexpected OAuth access'); },
       assertTrustedAppRendererEvent: (event: { trusted: boolean }) => { if (!event.trusted) throw new Error('UNTRUSTED'); },
       isGhostInstanceId: () => true, requireGhostAvailableForActiveSession: () => {}, findGhostForInstanceId: () => ghost,
       getGhostSavedCredentialManager: () => h.manager, getGhostSetupChangeBus: () => ({ emit() {} }),

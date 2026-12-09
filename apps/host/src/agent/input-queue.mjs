@@ -957,6 +957,11 @@ export function createInputQueue(deps) {
       recordRuntimeControlError: (id, data) => executor.recordRuntimeControlError(id, data),
       recordStartupError: (id, message, requestId, category) => executor.recordStartupError(id, message, requestId, category),
       discardWorkingDirectoryRecovery: id => executor.discardWorkingDirectoryRecovery(id),
+      workingDirectoryRecovery() {
+        assertCurrent();
+        if (closing || ownerStopping) throw new Error('input runtime is closing');
+        return executor.workingDirectoryRecovery;
+      },
       liveHistory: id => executor.liveHistory(id),
       startPorts: () => executor.startPorts,
       orcaCoordinator: () => coordinator,

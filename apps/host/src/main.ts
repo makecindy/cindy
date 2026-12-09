@@ -1,5 +1,7 @@
 import './boot-env.js';
 import './boot-settings.js';
+import { createHostOfficialModelPages } from './plugins/official-model-pages.js';
+import { createMigrationProgress } from './assembly/migration-progress.js';
 import { hostFeishuCompanionPorts } from './feishu-companion-routes.js';
 import {confirmCloudGuestWhenOnline} from '@cindy/auth-client/linux-cloud';
 import { resolveAutomaticProjectIcon } from '../../desktop/src/main/projectAutomaticIcon.js';
@@ -319,7 +321,7 @@ import { isBotToolsetProviderAvailable } from '../../desktop/src/main/maker-host
 import { codexWorkspaceIdFromTokens, readChatgptIdTokenClaims } from '../../desktop/src/main/maker-host/codex-auth-identity.js';
 import { PLUGIN_ENGINE_DEFAULT_MODEL } from '../../desktop/src/shared/pluginEngines.js';
 import { createRequire } from 'node:module';
-import { readAuthEndpoints } from './auth/endpoints.mjs';
+import { createModelMarketEndpointReader, readAuthEndpoints } from './auth/endpoints.mjs';
 import { assertHostSessionRegion, HostCrossRegionPersonalAccountError, hostPackageRegion } from './auth/region-policy.js';
 import { logoutHostSession } from './auth/logout.mjs';
 import { listInstalledPlugins } from './plugins.mjs';
@@ -372,6 +374,7 @@ import { executeConversationSearch } from '../../desktop/src/main/localDb/ipc/se
 import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent, tapWindowBroadcast } from '../../desktop/src/main/device-link/broadcast-tap.js';
 import { createInputQueue } from './agent/input-queue.mjs';
 import { createHostScheduler } from './agent/scheduler.js';
+import { hostSchedulerWorkingDirectoryPorts } from './agent/working-directory.js';
 import { createHostScheduleAgentLocation } from './agent/scheduler-agent-location.js';
 import { createHostSchedulerScriptBroker } from './agent/scheduler-script-broker.js';
 import { createHostSessionActivity } from './agent/session-activity.ts';
@@ -1221,6 +1224,8 @@ let makerMemory: ReturnType<typeof createHostMemoryManager> | null = null;
 const memoryReceipts = createHostMemoryReceipts();
 let account: { authenticated: boolean; realm: string | null; error?: string } = { authenticated: false, realm: null };
 
+const migrationProgress = createMigrationProgress();
+
 async function ensureRuntime(ownerId: string): Promise<void> {
   if (activeOwner !== null) {
     if (activeOwner === ownerId) return;
@@ -1278,7 +1283,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
 
   configureHostOwner({ userDataDir: dataDir, ownerId });
   observeSkillProjectionBoundary(ownerId);
-  const opened = await openOwnerDatabase({
+  const openDb = () => openOwnerDatabase({
     userDataDir: dataDir,
     ownerId,
     isPackaged: false,
@@ -1286,6 +1291,12 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     sqliteVecExtPath: process.env.CINDY_HOST_SQLITE_VEC_PATH?.trim()
       || layout.sqliteVecPath,
   });
+  const { realm } = account;
+  const generation = getActiveDataOwnerPushStamp().ownerGeneration;
+  const current = () => !authClosed && !shuttingDown && account.authenticated && account.realm === realm && accountUser?.id === ownerId
+    && !isAppSessionBoundaryPending() && getActiveDataOwnerPushStamp().ownerGeneration === generation;
+  const opened = !startupSettled && realm && current()
+    ? await migrationProgress.open({ owner: ownerId, realm, generation }, current, openDb) : await openDb();
   const client = createDbClientForHandle({
     db: opened.db,
     drizzle: opened.drizzle,
@@ -2510,6 +2521,8 @@ const hostScheduler = createHostScheduler({
   maintenance,
   agentLocation: scheduleAgentLocation,
   profileHold: inputQueue.profileHoldReason,
+  profileHoldGeneration: inputQueue.profileHoldGeneration,
+  workingDirectory: hostSchedulerWorkingDirectoryPorts(() => inputQueue.workingDirectoryRecovery()),
   getGroupChatService: () => groupEntry?.agentTools,
   listScheduleGroupRooms: async () => await groupEntry?.listScheduleGroupRooms() ?? [],
   resolvePluginSkillProjection: () => {
@@ -2772,6 +2785,7 @@ const declareStartupResume = (): void => {
 };
 
 const ownerBoundary = createOwnerBoundaryStop({ beginStop: () => {
+  migrationProgress.finish();
   projectSearch.reset();
   windowTerminalAssembly.windowTerminal.service.disposeScoped();
   startupQueuedResumeRunner?.cancel();
@@ -2981,9 +2995,10 @@ const hostAuxiliaryModels = createHostAuxiliaryModels({
 });
 
 const ipcLog = createLogger('host-ipc');
+const pluginMarketRealm = () => account.realm === 'cn' || account.realm === 'global' ? account.realm : resolveHostRegion();
 const pluginMarketBaseUrl = () => {
   try {
-    const realm = account.realm === 'cn' || account.realm === 'global' ? account.realm : resolveHostRegion();
+    const realm = pluginMarketRealm();
     return readAuthEndpoints(realm).pluginApiBaseUrl ?? '';
   } catch { return ''; }
 };
@@ -2992,6 +3007,10 @@ const pluginMarketApi = new PluginMarketApi(
   () => layout.version,
   pluginMarketBaseUrl,
 );
+const officialModelPages = createHostOfficialModelPages({
+  request: serverApi, endpoint: createModelMarketEndpointReader(pluginMarketRealm, layout.configDir),
+  ownerKey: () => JSON.stringify([getActiveDataOwnerPushStamp(), account.authenticated, isAppSessionBoundaryPending()]),
+});
 const pluginMarketReads = createHostPluginMarketReads({
   api: pluginMarketApi,
   endpoint: pluginMarketBaseUrl,
@@ -3462,6 +3481,7 @@ const ipcRoute = createSkillhubHostIpcRoute({
     },
     pluginMarket: {
       reads: pluginMarketReads,
+      pages: officialModelPages,
       owner: () => {
         const stamp = getActiveDataOwnerPushStamp();
         return { dataOwnerId: stamp.dataOwnerId, ownerGeneration: stamp.ownerGeneration };
@@ -3674,6 +3694,7 @@ const hostRelaunchActivity = createHostRelaunchActivity({
 });
 
 const serverDeps = {
+  migrationProgress, isStartupSettled: () => startupSettled,
   runtimePluginSettings,
   relaunchActivity: hostRelaunchActivity,
   pluginChromium: () => chromiumReadiness,
@@ -3682,6 +3703,7 @@ const serverDeps = {
   requiresNativeOwnerEvent, workerChangeOwner,
   readSessionOwnerStamp,
   connectProjectSearch: projectSearch.connect,
+  officialModelPages,
   connectGitWatch: (stream: string, owner: HostIpcOwnerStamp) => connectAssembledGitWatch(hostAssemblyContext, stream, owner),
   beginOwnerBoundaryStop: () => ownerBoundary.begin(),
   isNativeSkillDraining: () => nativeSkillDraining?.() ?? false,
@@ -5771,6 +5793,7 @@ server.listen(PORT, '127.0.0.1', () => {
     console.error('cindy-host initialization failed:', runtime.detail);
   }).finally(() => {
     startupSettled = true;
+    migrationProgress.finish();
   });
 });
 

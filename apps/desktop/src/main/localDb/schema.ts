@@ -2,6 +2,7 @@ import { sql } from 'drizzle-orm';
 import { fastModeFromStorage, fastModeToStorage, type FastMode } from '@cindy/maker-shared';
 import type { AnySQLiteColumn } from 'drizzle-orm/sqlite-core';
 import {
+  check,
   index,
   integer,
   primaryKey,
@@ -712,6 +713,30 @@ export const messages = sqliteTable(
       .where(sql`${t.role} = 'error' AND ${t.rewindAt} IS NULL`),
   }),
 );
+
+export const reviewStartReceipts = sqliteTable('review_start_receipts', {
+  sourceSessionId: text('source_session_id').notNull().references(() => sessions.id, { onDelete: 'cascade' }),
+  operationId: text('operation_id').notNull(),
+  childId: text('child_id').notNull(),
+  cardId: text('card_id').notNull(),
+  ownerScope: text('owner_scope').notNull(),
+  originalToken: text('original_token').notNull(),
+  holderToken: text('holder_token'),
+  phase: text('phase').notNull(),
+  revision: integer('revision').notNull(),
+  createdAt: integer('created_at').notNull(),
+  publishBasis: text('publish_basis'),
+  outcome: text('outcome'),
+}, t => ({
+  pk: primaryKey({ columns: [t.sourceSessionId, t.operationId] }),
+  child: uniqueIndex('uniq_review_start_receipts_child').on(t.childId),
+  basisEnvelope: check('review_start_basis_envelope', sql`${t.publishBasis} IS NULL OR (
+    length(CAST(${t.publishBasis} AS BLOB)) <= 1048576 AND json_valid(${t.publishBasis})
+    AND json_type(${t.publishBasis}, '$.version') IS 'integer' AND json_extract(${t.publishBasis}, '$.version') > 0)`),
+  outcomeEnvelope: check('review_start_outcome_envelope', sql`${t.outcome} IS NULL OR (
+    length(CAST(${t.outcome} AS BLOB)) <= 1048576 AND json_valid(${t.outcome})
+    AND json_type(${t.outcome}, '$.version') IS 'integer' AND json_extract(${t.outcome}, '$.version') > 0)`),
+}));
 
 export const mcpAppViewStates = sqliteTable('mcp_app_view_states', {
   messageId: text('message_id').primaryKey().references(() => messages.id, { onDelete: 'cascade' }),

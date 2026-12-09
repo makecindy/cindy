@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { ScriptTarget, transpileModule } from 'typescript';
+import * as pluginDelivery from '../plugin-usage/historyDelivery';
 import { EventEmitter } from 'node:events';
 import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -71,9 +74,10 @@ function fakeHost(preconditionMessage?: () => string) {
   let view: HostIpcOwnerView = { ...host.auth };
   const applied: unknown[] = [];
   const logs: string[] = [];
-  const proxy = (pinned: string | null = 'host-a') => createHostIpcProxy({
+  const proxy = (pinned: string | null = 'host-a', isOwnerBoundaryPending?: () => boolean) => createHostIpcProxy({
     baseUrl: 'http://127.0.0.1:1', token: 'tok', instanceId: pinned ?? undefined, fetch: fetch as unknown as typeof globalThis.fetch,
     readOwner: () => view,
+    isOwnerBoundaryPending,
     preconditionMessage,
     applyAuthState: (state) => { applied.push(state); view = state as HostIpcOwnerView; },
     log: (message) => { logs.push(message); },
@@ -316,6 +320,51 @@ describe('host IPC proxy', () => {
     client.invalidate();
     await expect(client.invoke(ENTRY, ['parent'])).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
     expect(host.counts.manifest).toBe(2);
+  });
+
+  describe.each(['first', 'reconnect'])('account reuse window delivery on %s request', attempt => {
+    const source = readFileSync(new URL('../bootstrap-electron.ts', import.meta.url), 'utf8');
+    const start = source.indexOf('    async invoke(event, entry, args, document)', source.indexOf('const routed = registerHostIpcProxies'));
+    const end = source.indexOf('    admit: {', start);
+    const compiled = transpileModule('const invoke = ({' + source.slice(start, end) + '}).invoke;', {
+      compilerOptions: { target: ScriptTarget.ES2022 },
+    }).outputText;
+    it.each(['stable', 'pending', 'switch', 'switch-back'])('handles %s after the HTTP success', async state => {
+      const { host, proxy } = fakeHost();
+      const client = proxy(null);
+      const entry = findHostIpcEntry('ghosts:reusable-accounts')!;
+      host.offered.set(entry.channel, hostIpcFingerprint(entry));
+      if (attempt === 'reconnect') host.replies.push(() => {
+        host.instanceId = 'host-b';
+        return { status: 409, body: { error: 'host_instance_changed' } };
+      });
+      const groups = [{ key: 'login', label: 'Owner A', options: [], accounts: [] }];
+      host.replies.push(() => ({ status: 200, body: { ok: true, result: groups } }));
+      let owner = { dataOwnerId: 'owner-1', ownerGeneration: 1 };
+      let pending = false;
+      const deps = { ...pluginDelivery, isOwnerLocationChooser: () => false, isAppSessionBoundaryPending: () => false,
+        authManager: { getAuthState: () => ({ ownerBoundaryPending: pending }) }, projectWindowOwnerStamp: () => owner,
+        ipcProxy: { invoke: async (...args: Parameters<typeof client.invoke>) => {
+          const result = await client.invoke(...args);
+          if (state === 'pending') pending = true;
+          if (state === 'switch' || state === 'switch-back') owner = { dataOwnerId: 'owner-2', ownerGeneration: 2 };
+          if (state === 'switch-back') owner = { dataOwnerId: 'owner-1', ownerGeneration: 3 };
+          return result;
+        } },
+      };
+      const invoke = new Function(...Object.keys(deps), compiled + 'return invoke;')(...Object.values(deps));
+      const delivery = invoke({}, entry, ['target'], { id: 'same-window', signal: new AbortController().signal });
+      if (state === 'stable') await expect(delivery).resolves.toEqual(groups);
+      else await expect(delivery).rejects.toMatchObject({ code: 'OWNER_CHANGED' });
+      expect(host.ipc).toHaveLength(attempt === 'reconnect' ? 2 : 1);
+    });
+  });
+
+  it('refuses the account reuse list when the attached Host does not offer it', async () => {
+    const { host, proxy } = fakeHost();
+    await expect(proxy().invoke(findHostIpcEntry('ghosts:reusable-accounts')!, ['target']))
+      .rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    expect(host.ipc).toHaveLength(0);
   });
 
   it('stops forwarding a channel the Host reports as a contract mismatch', async () => {
@@ -1194,4 +1243,35 @@ describe('host IPC proxy · chat embedding settings in client mode', () => {
     expect(host.ipc[0]!.headers).toMatchObject({ 'x-cindy-ipc-contract': hostIpcFingerprint(entries[1]!) });
     expect(host.ipc[0]!.body).toEqual({ args: [false, stamp], owner: stamp });
   });
+});
+
+it.each([false, true])('drops a breakdown after owner ABA at delivery, reattach=%s', async reattach => {
+  const { host, proxy, setView } = fakeHost();
+  const entry = findHostIpcEntry('maker:get-context-breakdown')!;
+  host.offered.set(entry.channel, hostIpcFingerprint(entry));
+  if (reattach) host.replies.push(() => ({ status: 409, body: { error: 'host_instance_changed' } }));
+  host.replies.push(() => {
+    setView({ ...host.auth, ownerGeneration: host.auth.ownerGeneration + 2 });
+    return { status: 200, body: { ok: true, result: null } };
+  });
+  await expect(proxy().invoke(entry, ['task'])).rejects.toMatchObject({ code: 'OWNER_CHANGED' });
+});
+
+it.each([false, true])('drops a breakdown during a pending owner boundary at delivery, reattach=%s', async reattach => {
+  const { host, proxy } = fakeHost();
+  const entry = findHostIpcEntry('maker:get-context-breakdown')!;
+  host.offered.set(entry.channel, hostIpcFingerprint(entry));
+  const requested = Promise.withResolvers<void>();
+  const reply = Promise.withResolvers<Reply>();
+  let boundaryPending = false;
+  if (reattach) host.replies.push(() => ({ status: 409, body: { error: 'host_instance_changed' } }));
+  host.replies.push(() => {
+    requested.resolve();
+    return reply.promise;
+  });
+  const result = expect(proxy('host-a', () => boundaryPending).invoke(entry, ['task'])).rejects.toMatchObject({ code: 'OWNER_CHANGED' });
+  await requested.promise;
+  boundaryPending = true;
+  reply.resolve({ status: 200, body: { ok: true, result: null } });
+  await result;
 });

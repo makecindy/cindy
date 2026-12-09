@@ -405,6 +405,25 @@ it.each(['archived', 'removed', 'replacement'] as const)('refreshes revoked sour
   });
 });
 
+it.each(['success', 'failure'])('ignores a late account refresh %s after removal', async outcome => {
+  const groups = [{ key: 'token', label: 'Account', accounts: [], options: [
+    { instanceKey: 'source', secretKey: 'token', accountId: 'saved', pluginName: 'Source', scopes: [] },
+  ] }];
+  const late = Promise.withResolvers<typeof groups>();
+  const reusableAccounts = vi.fn().mockResolvedValueOnce(groups).mockReturnValueOnce(late.promise).mockResolvedValueOnce([]);
+  Object.assign(window.electronAPI, { ghosts: { reusableAccounts } });
+  const { container } = render(<GhostAccountReuseSection ghostId="consumer" declared enabled />);
+  const refresh = await screen.findByRole('button', { name: 'settings.ghosts.detail.reuseAccountRefresh' });
+  fireEvent.click(refresh);
+  fireEvent.click(refresh);
+  await waitFor(() => expect(container.childElementCount).toBe(0));
+  await act(async () => {
+    if (outcome === 'success') late.resolve(groups);
+    else late.reject(new Error('old failure'));
+  });
+  expect(container.childElementCount).toBe(0);
+});
+
 it('keeps the account catalogue error and refresh until a successful empty read', async () => {
   const reusableAccounts = vi.fn().mockRejectedValueOnce(new Error('PRECONDITION_FAILED')).mockResolvedValue([]);
   Object.assign(window.electronAPI, { ghosts: { reusableAccounts, reuseAccount: vi.fn() } });
