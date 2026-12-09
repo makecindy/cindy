@@ -1076,9 +1076,11 @@ export class VoiceConversationController {
         ? await (async () => {
             if (!canEnqueue() || !this.callId) return false;
             clientId = crypto.randomUUID();
-            this.pendingInput = clientId;
-            this.replyStartedAt = Date.now();
-            this.tracker.expect(clientId);
+            if (!this.streamManaged) {
+              this.pendingInput = clientId;
+              this.replyStartedAt = Date.now();
+              this.tracker.expect(clientId);
+            }
             return this.deps.api.submitTurn!(this.callId, clientId, text, !!this.exitAfterSend);
           })()
         : await this.deps.send(

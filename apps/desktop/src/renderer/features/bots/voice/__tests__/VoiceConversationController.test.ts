@@ -582,6 +582,42 @@ describe('automatic voice exit', () => {
     f.controller.end();
   });
 
+  it.each(['speech', 'realtime'] as const)(
+    'returns to idle after retained remote %s playback even when the submission reply arrives late',
+    async (mode) => {
+      const f = fixture('mac-studio');
+      let accept!: (accepted: boolean) => void;
+      const submitTurn = vi.fn(() => new Promise<boolean>((resolve) => { accept = resolve; }));
+      Object.assign(f.api, { submitTurn });
+      f.api.start.mockResolvedValueOnce({ callId: 'call-1', mode, submitRetainedText: true })
+        .mockResolvedValueOnce({ callId: 'call-2', mode, submitRetainedText: true });
+      await f.controller.startRemote();
+      f.emit({ type: 'draft', text: '保留文字' }, 'call-1');
+      f.controller.setBlocked(true);
+      f.controller.setBlocked(false);
+      await f.controller.startRemote();
+      f.controller.retryUnsent();
+      expect(submitTurn).toHaveBeenCalledExactlyOnceWith('call-2', expect.any(String), '保留文字', false);
+      f.emit({ type: 'realtime-thinking' }, 'call-2');
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(f.controller.getSnapshot().exitCountdown).toBeNull();
+      f.emit({ type: 'realtime-audio', itemId: 'remote-reply', sampleRate: 24_000 }, 'call-2');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(f.player.play).toHaveBeenCalledTimes(1);
+      expect(f.controller.getSnapshot().phase).toBe('listening');
+      accept(true);
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(f.controller.getSnapshot().exitCountdown).toBeNull();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(f.controller.getSnapshot().exitCountdown).toEqual({ reason: 'idle', secondsRemaining: 10 });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(f.api.end.mock.calls).toEqual([['call-1'], ['call-2']]);
+      expect(f.api.speak).not.toHaveBeenCalled();
+      expect(f.onAutoEnd).toHaveBeenCalledOnce();
+    },
+  );
+
   it('uses the shared remote farewell matcher and allows cancelling the countdown', async () => {
     const f = fixture('mac-studio');
     f.api.start.mockResolvedValueOnce({ callId: 'call-1', mode: 'speech' });
