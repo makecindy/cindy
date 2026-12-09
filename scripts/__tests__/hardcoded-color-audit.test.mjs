@@ -72,6 +72,21 @@ test('long source-string link labels stay excluded beyond the bounded context wi
   assert.deepEqual(inspect(`${renderer}components/Example.tsx`, source), [], source);
 });
 
+test('Markdown expressions are skipped only in JSX text and TypeScript value context survives postfix non-null', () => {
+  const quotedBraces = 'const label = "[#4022 fix {key} docs](pr.md)";';
+  assert.deepEqual(matchBareColors(quotedBraces), [], quotedBraces);
+  assert.deepEqual(inspect(`${renderer}components/Example.tsx`, quotedBraces), [], quotedBraces);
+  const nestedJsx = 'const view = <p><span>([#4022](pr.md))</span></p>;';
+  assert.deepEqual(matchBareColors(nestedJsx), [], nestedJsx);
+  assert.deepEqual(inspect(`${renderer}components/Example.tsx`, nestedJsx), [], nestedJsx);
+  const postfix = 'const ratio = count! / 2; const label = "[#4022](https://example.org)";';
+  assert.deepEqual(matchBareColors(postfix), [], postfix);
+  assert.deepEqual(inspect(`${renderer}components/Example.tsx`, postfix), [], postfix);
+  const executable = `const view = <p>[{(node.style.color = '#fff', 'copy')}](help.md)</p>;`;
+  assert.deepEqual(matchBareColors(executable), ['#fff']);
+  assert.equal(inspect(`${renderer}components/Example.tsx`, executable).find(hit => hit.rule === 'bare-color')?.disposition, 'block');
+});
+
 test('unquoted Markdown and JSX text links remain excluded', () => {
   for (const source of ['See [#4022](pr.md)', 'const view = <p>[#4022](pr.md)</p>;']) {
     assert.deepEqual(matchBareColors(source), [], source);
