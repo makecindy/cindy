@@ -241,10 +241,13 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
       isSessionInTurn: id => input.isTurnRunning(id) || maker.getSession(id)?.isTurnRunning() === true,
     },
     persistUserMessage: persistence,
-    persistDispatchError: (id, content) => writeBehind(id, 'im-dispatch-error', async () => {
-      await ports.createMessage(id, { clientId: createId(), role: 'error', content },
-        { beforePublish: async () => assertCurrent(), shouldBroadcast: ports.isCurrent });
-    }),
+    persistDispatchError: (id, content) => {
+      const clientId = createId();
+      return writeBehind(id, 'im-dispatch-error', async () => {
+        await ports.createMessage(id, { clientId, role: 'error', content },
+          { beforePublish: async () => assertCurrent(), shouldBroadcast: ports.isCurrent });
+      });
+    },
     readAutoReviewHistory: id => input.readAutoReviewHistory(id),
     enqueueDurableWrite: writeBehind,
     redactToolInputForUntrustedBoundary,

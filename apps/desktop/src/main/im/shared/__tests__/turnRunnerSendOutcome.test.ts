@@ -3042,6 +3042,8 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
   it.each([
     ['[SUBSCRIPTION_ACCOUNT_LIMITED] PROMPT_SECRET', 'SUBSCRIPTION_ACCOUNT_LIMITED'],
     ['PROMPT_SECRET /private/model', 'unknown_startup_failure'],
+    ['The agent needs you to sign in before it can start a session', 'sign_in_required'],
+    ['The task subscription account requires login or quota reset', 'subscription_account_error'],
   ])('records one safe cold startup failure and accepts the next send (%s)', async (message, reason) => {
     mocks.getMaker.mockReturnValue(createMakerCreateSessionFailureHarness(new Error(message)));
     await runDefaultTurn();
@@ -7986,6 +7988,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
         sessionControl: control,
         listProviders: mocks.listProviders,
         persistUserMessage,
+        persistDispatchError: mocks.persistDispatchError,
         readGatewayKey: readXdGatewayApiKey,
         interruptedTurnsResume: () => mocks.interruptedTurnsResume(),
         pendingHandoff: { peek: mocks.peekPendingHandoff, consume: mocks.consumePendingHandoff },
@@ -8156,6 +8159,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
         await switchRunner.disposeAllSessions();
       }
 
+      mocks.persistDispatchError.mockClear();
       mocks.readRemoteProviderRoute.mockRejectedValueOnce(offlineErr);
       const authOfflineRunner = createTurnRunner(fakeAdapter, pinnedRepo, fakeCards, {
         prepareUnhealthySession: vi.fn(async () => false),
@@ -8171,6 +8175,8 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
           queueMode: 'external',
           beforeProviderStart: async () => undefined,
         });
+        expect(mocks.persistDispatchError).toHaveBeenCalledExactlyOnceWith(baseOfflineRow.id,
+          expect.objectContaining({ source: 'session.remote-auth', reason: 'remote_agent_offline' }));
         expect(dispatch.kind).toBe('rejected');
         if (dispatch.kind === 'rejected') {
           expect(dispatch.reason).toBe('remote_agent_offline');

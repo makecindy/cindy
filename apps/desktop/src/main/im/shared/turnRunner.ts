@@ -169,7 +169,7 @@ import {
   turnRetryNotice,
   type QuotaFailureNoticeOptions,
 } from './turnRetryNotice';
-import { parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
+import { isAcpSignInRequiredStartupError, isAmbiguousLegacySubscriptionError, parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
 import {
   decideChannelFallbackRecovery,
   formatChannelRecoveryNotice,
@@ -1231,8 +1231,15 @@ export function createTurnRunner(
               agentDeviceId: authRow.agentDeviceId,
             })
           : null;
+        if (!preWire.isCurrent()) return abortBeforeWiring();
         if (friendlyRemote) {
           const reason = remoteAgentFailureLogReason(auth.remoteError) ?? 'remote_unavailable';
+          const source = 'session.remote-auth';
+          log.error(`${channel} remote authorization failed before dispatch`, {
+            kind: 'session-dispatch', source, sessionId: hashLogSessionId(row.id), reason,
+          });
+          if (!args.protectedContent) await recordDispatchError(row.id, source, reason);
+          if (!preWire.isCurrent()) return abortBeforeWiring();
           if (args.queueMode === 'internal') {
             const consumed = (await args.onEarlyReject?.(reason, friendlyRemote)) ?? false;
             if (!consumed) {
@@ -4175,8 +4182,10 @@ export function createTurnRunner(
     const unavailable = sessionUnavailable(normalized.reason) || normalized.reason === 'SESSION_RUNNING';
     if (source === 'session.wire' && !friendly && unavailable) throw err;
     const { reason, text } = formatPreDispatchRejection(err, normalized);
-    const notice = friendly ?? text;
-    log.error(`${channel} session ${source === 'session.wire' ? 'wiring' : 'preparation'} failed before dispatch`, {
+    const notice = friendly ?? (unavailable ? ui.agent.sendInternalError(reason) : text);
+    const stage = source === 'session.wire' ? 'session wiring'
+      : source === 'companion.prepareSend' ? 'companion preparation' : 'session preparation';
+    log.error(`${channel} ${stage} failed before dispatch`, {
       kind: 'session-dispatch', source, sessionId: hashLogSessionId(row.id), reason, error: normalized.error,
     });
     if (!args.protectedContent && !unavailable) await recordDispatchError(row.id, source, reason);
@@ -4187,7 +4196,7 @@ export function createTurnRunner(
         if (!consumed) await sendTextClaimingOpener(args.userId, notice, scopeKey);
       } catch {}
     }
-    return { kind: 'rejected', reason, notice };
+    return { kind: 'rejected', reason, ...(!unavailable || friendly ? { notice } : {}) };
   }
 
   function dispatchFailureNotice(reason: string): string {
@@ -4213,7 +4222,9 @@ export function createTurnRunner(
       const rawMessage = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
       const code = parseAgentErrorCode(rawMessage)?.code;
       return {
-        reason: code?.startsWith('REMOTE_') ? normalized.reason : code ?? 'subscription_account_unavailable',
+        reason: isAmbiguousLegacySubscriptionError(rawMessage) ? 'subscription_account_error'
+          : isAcpSignInRequiredStartupError(rawMessage) ? 'sign_in_required'
+          : code?.startsWith('REMOTE_') ? normalized.reason : code ?? 'subscription_account_unavailable',
         text: imText('imBot.text.shared.turn.error', { message: localizedError }),
         localizedError,
       };
