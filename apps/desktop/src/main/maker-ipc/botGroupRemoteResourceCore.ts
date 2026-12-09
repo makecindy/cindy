@@ -1,6 +1,7 @@
 import type { SupportedLocale } from '../../shared/locale.js';
-import { teammateGroupActivity } from '@cindy/maker-shared/teammate-status';
+import { groupFailureNoticeReadKey, teammateGroupActivity } from '@cindy/maker-shared/teammate-status';
 
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { chatGroupFailure } from './chatServerErrors.js';
 
@@ -25,9 +26,11 @@ import {
   BOT_GROUP_CHAT_PRIMITIVE,
   BOT_GROUP_READ_ONLY_PRIMITIVE,
   BOT_GROUP_EXECUTION_PRIMITIVE,
+  BOT_GROUP_ASSISTANT_SESSION_LINK_REL,
   BOT_GROUP_MEMBER_LINK_REL,
   BOT_GROUP_REMOTE_COLLECTION_ID,
   BOT_GROUP_REMOTE_RESOURCE_KIND,
+  botGroupPictureAvatar,
   type ChatMaskAction,
   type BotGroupDetail,
   type BotGroupFailure,
@@ -266,10 +269,12 @@ function localizedText(copy: Copy, vars: (locale: keyof Copy) => Record<string, 
 export function botGroupRemoteItem(group: BotGroupSummary, readPosition: (groupId: string) => number = () => 0): RemoteCollectionItem {
   const activity = teammateGroupActivity(group);
   const preview = botGroupRemotePreview(group);
+  const avatar = botGroupPictureAvatar(group.name, group.avatarUrl);
   return {
     ref: groupRef(group.id),
     display: {
       title: group.name,
+      ...(avatar ? { avatar } : {}),
       teammateActivity: activity,
       subtitle: group.members.map((member) => member.name).join('、'),
       ...(preview ? { preview } : {}),
@@ -278,18 +283,25 @@ export function botGroupRemoteItem(group: BotGroupSummary, readPosition: (groupI
       ...(group.serverBacked ? {} : { lastReadAt: readPosition(group.id) }),
       ...(group.external === true ? { badges: [{ tone: 'external', label: localized(COPY.externalBadge), accessibilityLabel: localized(COPY.externalBadge) }] } : {}),
     },
-    links: group.members.map((member) => ({
-      rel: BOT_GROUP_MEMBER_LINK_REL,
-      target: {
-        kind: 'resource' as const,
-        ref: { collectionId: TEAMMATES_REMOTE_COLLECTION_ID, kind: BOT_REMOTE_RESOURCE_KIND, id: member.botId },
-      },
-      label: member.name,
-    })),
-    revision: JSON.stringify([
+    links: [
+      ...group.members.map((member) => ({
+        rel: BOT_GROUP_MEMBER_LINK_REL,
+        target: {
+          kind: 'resource' as const,
+          ref: { collectionId: TEAMMATES_REMOTE_COLLECTION_ID, kind: BOT_REMOTE_RESOURCE_KIND, id: member.botId },
+        },
+        label: member.name,
+      })),
+      ...(group.assistantSessionIds ?? []).map((sessionId) => ({
+        rel: BOT_GROUP_ASSISTANT_SESSION_LINK_REL,
+        target: { kind: 'session' as const, sessionId },
+      })),
+    ],
+    revision: createHash('sha256').update(JSON.stringify([
       activity.phase,
       group.updatedAt,
       group.name,
+      group.avatarUrl ?? null,
       group.external === true,
       group.members.map((member) => [member.botId, member.name, member.status]),
       group.organizerBotId,
@@ -300,7 +312,8 @@ export function botGroupRemoteItem(group: BotGroupSummary, readPosition: (groupI
       group.speakingBotIds,
       group.planningBotId,
       group.serverBacked ? null : readPosition(group.id),
-    ]),
+      group.assistantSessionIds ?? [],
+    ])).digest('hex'),
   };
 }
 
@@ -398,6 +411,7 @@ export interface BotGroupRemoteResourcePorts {
   captureScope(): () => boolean;
   remoteVisibility(botIds: readonly string[]): Promise<Map<string, boolean>>;
   readPosition?(groupId: string): number;
+  markFailureRead?(key: string, at: number): void;
   markRead?(groupId: string, at: number): void;
   captureWrite?(context: RemoteResourceHostContext): () => void;
   runWrite?(context: RemoteResourceHostContext, run: () => Promise<RemoteActionInvokeResponse>): Promise<RemoteActionInvokeResponse>;
@@ -429,9 +443,9 @@ export function createBotGroupRemoteResourceProvider(
   const readOnlyUnsupported = (client: { primitives: readonly string[] }) =>
     ports.executionAvailable === false && !client.primitives.includes(BOT_GROUP_READ_ONLY_PRIMITIVE) && !executionNegotiated(client);
 
-  const readVisibleGroup = async (groupId: string, execution = false): Promise<BotGroupDetail> => {
+  const readVisibleGroup = async (groupId: string, execution = false, sourceMessageId?: string): Promise<BotGroupDetail> => {
     const owner = requireService();
-    const result = execution && owner.getExecutionGroup ? await owner.getExecutionGroup(groupId) : await owner.getGroup(groupId);
+    const result = execution && owner.getExecutionGroup ? await owner.getExecutionGroup(groupId) : await owner.getGroup(groupId, sourceMessageId ? { sourceMessageIds: [sourceMessageId] } : undefined);
     if (!result.ok) refuse(result);
     const [visible] = await visibleGroups([result.group], ports.remoteVisibility);
     if (!visible) throw new RemoteResourceRegistryError('NOT_FOUND', 'NOT_FOUND');
@@ -485,7 +499,8 @@ export function createBotGroupRemoteResourceProvider(
               primitive: hostExecution ? BOT_GROUP_EXECUTION_PRIMITIVE
                 : executionAvailable ? BOT_GROUP_CHAT_PRIMITIVE : BOT_GROUP_READ_ONLY_PRIMITIVE,
               fallbackMarkdown: fallbackMarkdown(detail),
-              data: { ...botGroupRemoteChatData(detail, executionAvailable), ...(hostExecution ? {
+              data: { ...botGroupRemoteChatData(detail, executionAvailable),
+                ...(ports.markFailureRead && detail.serverBacked ? { supportsFailureNoticeRead: true } : {}), ...(hostExecution ? {
                 supportsGroupExecution: true, supportsPersonalMask: false, supportsAttachments: false,
               } : {}) },
             }
@@ -545,7 +560,9 @@ export function createBotGroupRemoteResourceProvider(
         return { result: { listState: hidden.listState }, effects: [{ kind: 'refresh-collection', collectionId: BOT_GROUP_REMOTE_COLLECTION_ID }] };
       }
       const executionProjection = ['assistantDevice', 'cancelAssistantDeviceWait', 'set-assistant', 'plan-auto-continue'].includes(actionId);
-      const visibleGroup = await readVisibleGroup(groupId, executionProjection && executionNegotiated(request.client));
+      const sourceMessageId = actionId === 'read' && typeof input.failureNoticeId === 'string' && typeof input.sourceMessageId === 'string'
+        ? input.sourceMessageId : undefined;
+      const visibleGroup = await readVisibleGroup(groupId, executionProjection && executionNegotiated(request.client), sourceMessageId);
       if (visibleGroup.serverBacked && input.expectedRevision !== undefined) {
         if (!Number.isSafeInteger(input.expectedRevision) || input.expectedRevision !== visibleGroup.revision)
           throw new RemoteResourceRegistryError('INVALID_PARAMS', 'PRECONDITION_FAILED');
@@ -647,6 +664,17 @@ export function createBotGroupRemoteResourceProvider(
           return { result: receipt, effects: [] };
         }
         case 'read': {
+          if (input.failureNoticeId !== undefined) {
+            const noticeId = input.failureNoticeId;
+            const key = typeof noticeId === 'string' && groupFailureNoticeReadKey(groupId, noticeId);
+            if (!key || !visibleGroup.serverBacked || !ports.markFailureRead)
+              throw new RemoteResourceRegistryError('INVALID_PARAMS', 'UNSUPPORTED_OPERATION');
+            const failure = visibleGroup.executionFailures?.find(row => `execution-failure:${row.executionId}:${row.epoch}` === noticeId
+              && (!sourceMessageId || row.sourceMessageId === sourceMessageId));
+            if (!failure) throw new RemoteResourceRegistryError('NOT_FOUND', 'Failure notice unavailable');
+            ports.markFailureRead(key, failure.updatedAt ?? Date.now());
+            return { effects: [] };
+          }
           if (!visibleGroup.serverBacked) {
             const at = input.at;
             if (typeof at !== 'number' || !Number.isFinite(at) || at <= 0) throw new RemoteResourceRegistryError('INVALID_PARAMS', 'INVALID_PARAMS');
@@ -656,7 +684,11 @@ export function createBotGroupRemoteResourceProvider(
           }
           if (!current.chatServer || typeof input.messageId !== 'string')
             throw new RemoteResourceRegistryError('INVALID_PARAMS', 'INVALID_PARAMS');
-          const receipt = await current.chatServer.manage({ groupId, action: { type: 'read', messageId: input.messageId } });
+          const { failureReadAt } = input;
+          if (failureReadAt !== undefined && (typeof failureReadAt !== 'number' || !Number.isSafeInteger(failureReadAt) || failureReadAt < 0))
+            throw new RemoteResourceRegistryError('INVALID_PARAMS', 'INVALID_PARAMS');
+          const receipt = await current.chatServer.manage({ groupId, action: { type: 'read', messageId: input.messageId,
+            ...(failureReadAt !== undefined ? { failureReadAt } : {}) } });
           if (!receipt.ok) refuse(chatGroupFailure(new Error(receipt.errorCode)));
           return { effects: [] };
         }

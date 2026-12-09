@@ -15,7 +15,7 @@ export function projectSymbolIcon(name: ProjectSymbolName, color: ProjectIconCol
   const icon = createLucideIcon(name, drawing.node as unknown as IconNode);
   const component = drawing.filled
     ? (forwardRef<SVGSVGElement, LucideProps>((props, ref) =>
-        createElement(icon, { ...props, ref, fill: 'currentColor' }),
+        createElement(icon, { ...props, ref, fill: props.fill ?? 'currentColor' }),
       ) as LucideIcon)
     : icon;
   icons.set(drawing.id, component);

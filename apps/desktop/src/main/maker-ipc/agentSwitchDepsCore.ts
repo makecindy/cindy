@@ -26,6 +26,8 @@ export const readAgentSwitchSessionRow: SwitchDeps['getSessionRow'] = async (ses
         orcaRole: sessions.orcaRole,
         orcaRemoteLead: sessions.orcaRemoteLead,
         sdkSessionId: sessions.sdkSessionId,
+        contextTokens: sessions.contextTokens,
+        planModeEnabled: sessions.planModeEnabled,
         workingDir: sessions.workingDir,
         source: sessions.source,
         agentDeviceId: sessions.agentDeviceId,
@@ -114,7 +116,7 @@ export function createSwitchedSessionBootstrap({
         effort: (row.effort ?? undefined) as CreateOpts['effort'],
         fastMode: (row.fastMode ?? false),
         permissionMode: (row.permissionMode ?? 'ask') as CreateOpts['permissionMode'],
-        planMode: false,
+        planMode: row.agentKind !== 'acp' && Boolean(row.planModeEnabled),
         ...(opts?.thinkingEnabled !== undefined
           ? { thinkingEnabled: opts.thinkingEnabled }
           : {}),

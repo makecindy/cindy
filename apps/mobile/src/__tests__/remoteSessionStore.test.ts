@@ -2328,6 +2328,26 @@ describe('remoteSessionStore', () => {
     });
   });
 
+  it.each([
+    ['done', { stopReason: 'end_turn' }, { terminalPlanSnapshot: true }],
+    ['error', { isTerminal: true, message: 'failed' }, { turnCompleted: false }],
+  ] as const)('keeps the ACP terminal stamp across a stale history echo after %s', (type, data, stamp) => {
+    const row = { ...message('plan-row', 's1'), role: 'tool_use' as const, toolUseId: 'plan:owned',
+      content: { toolUseId: 'plan:owned', toolName: 'update_plan', input: { plan: [{ step: 'Ship', status: 'pending' }] } } };
+    remoteSessionStore.setMessages('s1', [row]);
+    remoteSessionStore.applyMakerEvent('s1', { type: 'tool_use', data: row.content }, 'plan-row');
+    remoteSessionStore.applyMakerEvent('s1', { type, data: { ...data, acpPlanTurnId: 'owned' } });
+    const staleEvent = { type: 'tool_use', data: { ...row.content, runtimeActivity: 'snapshot', input: { plan: [] } } };
+    remoteSessionStore.applyMakerEvent('s1', staleEvent, 'plan-row');
+    remoteSessionStore.mergeMessages('s1', [row]);
+    expect(remoteSessionStore.getMessages('s1')[0]?.content).toMatchObject({ ...stamp, input: row.content.input });
+    const coldRow = { ...row, sessionId: 'cold' };
+    remoteSessionStore.setMessages('cold', [{ ...coldRow, content: { ...row.content, ...stamp } }]);
+    remoteSessionStore.mergeMessages('cold', [coldRow]);
+    remoteSessionStore.applyMakerEvent('cold', staleEvent, 'plan-row');
+    expect(remoteSessionStore.getMessages('cold')[0]?.content).toMatchObject({ ...stamp, input: row.content.input });
+  });
+
   it('stamps the turn plan as failed on a codex terminal error, through live-plan overlays', () => {
     const planRow = {
       ...message('plan-row-1', 's1'),
@@ -3970,6 +3990,210 @@ describe('remoteSessionStore', () => {
       generationDurationMs: 0,
       generationActive: false,
       generationReliable: true,
+    });
+  });
+
+  describe('host turn identity', () => {
+    function pushTurnEvent(type: string, seq: number | undefined, data: Record<string, unknown>, runtime = 'rt-1'): void {
+      remoteSessionStore.applyRemotePush('dev-1', 'maker:event', {
+        sessionId: 's1',
+        event: { type, data, ...(seq ? { hostTurn: { runtime, seq } } : {}) },
+      });
+    }
+
+    it('starts fresh readings when a newer host turn replaces one whose end was missed', () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+      remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1')]);
+      pushTurnEvent('status', 1, {
+        isRunning: true, tokenUsage: 900, outputTokens: 99, generationDurationMs: 5_000,
+        generationActive: true, generationReliable: false,
+      });
+      vi.setSystemTime(new Date('2026-01-01T00:05:00.000Z'));
+      pushTurnEvent('status', 2, { isRunning: true, status: 'Thinking' });
+      expect(remoteSessionStore.getSessionRunStatus('s1')).toMatchObject({
+        isRunning: true, tokenUsage: 0, outputTokens: 0, generationDurationMs: 0,
+        generationActive: false, generationReliable: true,
+        startedAt: Date.parse('2026-01-01T00:05:00.000Z'),
+      });
+      vi.useRealTimers();
+    });
+
+    it('resets readings when a retryable error is the first event of the newer turn', () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+      remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1')]);
+      pushTurnEvent('status', 1, { isRunning: true, tokenUsage: 900, outputTokens: 99 });
+      vi.setSystemTime(new Date('2026-01-01T00:05:00.000Z'));
+      pushTurnEvent('error', 2, { message: 'overloaded', willRetry: true });
+      pushTurnEvent('status', 2, { isRunning: true });
+      expect(remoteSessionStore.getSessionRunStatus('s1')).toMatchObject({
+        isRunning: true, tokenUsage: 0, outputTokens: 0, startedAt: Date.parse('2026-01-01T00:05:00.000Z'),
+      });
+      vi.useRealTimers();
+    });
+
+    it('keeps the start time set after a confirmed end when the next turn first reports', () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+      remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1')]);
+      pushTurnEvent('status', 1, { isRunning: true, outputTokens: 99 });
+      pushTurnEvent('done', 1, {});
+      vi.setSystemTime(new Date('2026-01-01T00:01:00.000Z'));
+      remoteSessionStore.setSessionRunning('s1', true);
+      vi.setSystemTime(new Date('2026-01-01T00:01:30.000Z'));
+      pushTurnEvent('status', 2, { isRunning: true, outputTokens: 3 });
+      expect(remoteSessionStore.getSessionRunStatus('s1')).toMatchObject({
+        isRunning: true, outputTokens: 3, startedAt: Date.parse('2026-01-01T00:01:00.000Z'),
+      });
+      vi.useRealTimers();
+    });
+
+    it('shows a retry that opens the next turn after a confirmed end', () => {
+      remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1')]);
+      pushTurnEvent('status', 1, { isRunning: true });
+      pushTurnEvent('done', 1, {});
+      pushTurnEvent('error', 2, { message: 'overloaded', willRetry: true });
+      expect(remoteSessionStore.getSessionRunStatus('s1')).toMatchObject({ isRunning: true, runtimeTurnRunning: true });
+      expect(remoteSessionStore.isSessionMakerTurnRunning('s1')).toBe(true);
+    });
+
+    it.each([
+      ['status', { isRunning: false }],
+      ['done', {}],
+    ] as const)('keeps the newer turn open when a continuation %s first reveals it', (type, data) => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+      remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1')]);
+      pushTurnEvent('status', 1, { isRunning: true, outputTokens: 99 });
+      vi.setSystemTime(new Date('2026-01-01T00:05:00.000Z'));
+      const notify = vi.fn();
+      const unsubscribe = remoteSessionStore.subscribe(notify);
+      try {
+        remoteSessionStore.applyRemotePush('dev-1', 'maker:event', {
+          sessionId: 's1',
+          event: { type, data, turnContinuationId: 1, hostTurn: { runtime: 'rt-1', seq: 2 } },
+        });
+        expect(remoteSessionStore.getSessionRunStatus('s1')).toMatchObject({ isRunning: true, outputTokens: 0 });
+        expect(remoteSessionStore.getSessionRunStatus('s1').startedAt).toBe(Date.parse('2026-01-01T00:05:00.000Z'));
+        expect(remoteSessionStore.isSessionMakerTurnRunning('s1')).toBe(true);
+        expect(notify).toHaveBeenCalled();
+      } finally { unsubscribe(); vi.useRealTimers(); }
+    });
+
+    it('clears the previous turn task cards when a retry opens the next turn', () => {
+      remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1')]);
+      pushTurnEvent('status', 1, { isRunning: true });
+      pushMakerTaskUpdate('s1', 'task-old');
+      expect(remoteSessionStore.getSessionTaskUpdates('s1').size).toBeGreaterThan(0);
+      pushTurnEvent('done', 1, {});
+      pushTurnEvent('error', 2, { message: 'overloaded', willRetry: true });
+      expect(remoteSessionStore.getSessionTaskUpdates('s1').size).toBe(0);
+      pushTurnEvent('status', 2, { isRunning: true });
+      expect(remoteSessionStore.getSessionTaskUpdates('s1').size).toBe(0);
+    });
+
+    it('keeps task updates that arrive before the first status of a turn whose predecessor end was missed', () => {
+      remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1')]);
+      pushTurnEvent('status', 1, { isRunning: true });
+      pushMakerTaskUpdate('s1', 'task-new');
+      pushTurnEvent('status', 2, { isRunning: true, outputTokens: 4 });
+      expect(remoteSessionStore.getSessionTaskUpdates('s1').size).toBeGreaterThan(0);
+      expect(remoteSessionStore.getSessionRunStatus('s1')).toMatchObject({ isRunning: true, outputTokens: 4 });
+    });
+
+    it('records a retry seen first after joining as the open turn', () => {
+      remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1')]);
+      pushTurnEvent('error', 3, { message: 'overloaded', willRetry: true });
+      expect(remoteSessionStore.getSessionRunStatus('s1')).toMatchObject({ isRunning: true, runtimeTurnRunning: true });
+      expect(remoteSessionStore.isSessionMakerTurnRunning('s1')).toBe(true);
+    });
+
+    it('drops the previous turn failure when a newer turn reports first', () => {
+      remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1')]);
+      pushTurnEvent('status', 1, { isRunning: true });
+      pushTurnEvent('error', 1, { message: 'failed', isTerminal: true });
+      expect(remoteSessionStore.getSessionRunStatus('s1').hasTerminalError).toBe(true);
+      pushTurnEvent('done', 2, {});
+      expect(remoteSessionStore.getSessionRunStatus('s1')).toMatchObject({ isRunning: false, hasTerminalError: false });
+    });
+
+    it('keeps the start time set by activity after a missed end', () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+      remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1')]);
+      pushTurnEvent('status', 1, { isRunning: true, outputTokens: 99 });
+      remoteSessionStore.applySessionActivity('dev-1', { sessionId: 's1', phase: 'completed' });
+      vi.setSystemTime(new Date('2026-01-01T00:01:00.000Z'));
+      remoteSessionStore.applySessionActivity('dev-1', { sessionId: 's1', phase: 'running' });
+      vi.setSystemTime(new Date('2026-01-01T00:01:30.000Z'));
+      pushTurnEvent('status', 2, { isRunning: true, outputTokens: 3 });
+      expect(remoteSessionStore.getSessionRunStatus('s1')).toMatchObject({
+        isRunning: true, outputTokens: 3, startedAt: Date.parse('2026-01-01T00:01:00.000Z'),
+      });
+      vi.useRealTimers();
+    });
+
+    it('keeps a newer turn reply streaming when it arrives before that turn first status', () => {
+      vi.useFakeTimers();
+      try {
+        remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1')]);
+        pushTurnEvent('status', 1, { isRunning: true });
+        pushMakerText('s1', undefined, 'new reply', false);
+        vi.runOnlyPendingTimers();
+        pushTurnEvent('status', 2, { isRunning: true, outputTokens: 4 });
+        pushMakerText('s1', undefined, ' continues', false);
+        vi.runOnlyPendingTimers();
+        expect(remoteSessionStore.getMessages('s1')).toHaveLength(1);
+        expect(remoteSessionStore.getMessages('s1')[0]).toMatchObject({
+          content: 'new reply continues', agentMeta: { isStreaming: true },
+        });
+        expect(remoteSessionStore.getSessionRunStatus('s1').outputTokens).toBe(4);
+      } finally { vi.useRealTimers(); }
+    });
+
+    it('ignores late readings and endings from an older host turn', () => {
+      remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1')]);
+      pushTurnEvent('status', 2, { isRunning: true, outputTokens: 7, generationDurationMs: 300 });
+      pushTurnEvent('status', 1, { isRunning: true, outputTokens: 120, generationDurationMs: 6_000 });
+      pushTurnEvent('status', 1, { isRunning: false });
+      pushTurnEvent('done', 1, {});
+      pushTurnEvent('error', 1, { message: 'old turn failed', isTerminal: true });
+      expect(remoteSessionStore.getSessionRunStatus('s1')).toMatchObject({
+        isRunning: true, outputTokens: 7, generationDurationMs: 300,
+      });
+      expect(remoteSessionStore.getSessionRunStatus('s1').hasTerminalError).toBeFalsy();
+      pushTurnEvent('status', 2, { isRunning: true, outputTokens: 30, generationDurationMs: 900 });
+      expect(remoteSessionStore.getSessionRunStatus('s1')).toMatchObject({ outputTokens: 30, generationDurationMs: 900 });
+      pushTurnEvent('done', 2, {});
+      expect(remoteSessionStore.isSessionRunning('s1')).toBe(false);
+    });
+
+    it('keeps the final readings that follow the end of the same host turn', () => {
+      remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1')]);
+      pushTurnEvent('status', 1, { isRunning: true, outputTokens: 10 });
+      pushTurnEvent('done', 1, {});
+      pushTurnEvent('status', 1, { isRunning: false, tokenUsage: 1_500, outputTokens: 64 });
+      expect(remoteSessionStore.getSessionRunStatus('s1')).toMatchObject({
+        isRunning: false, tokenUsage: 1_500, outputTokens: 64,
+      });
+    });
+
+    it('follows a restarted host runtime once it reports a running turn', () => {
+      remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1')]);
+      pushTurnEvent('status', 5, { isRunning: true, outputTokens: 50 }, 'rt-old');
+      pushTurnEvent('status', 1, { isRunning: true, outputTokens: 2 }, 'rt-new');
+      pushTurnEvent('done', 5, {}, 'rt-old');
+      expect(remoteSessionStore.getSessionRunStatus('s1')).toMatchObject({ isRunning: true, outputTokens: 2 });
+    });
+
+    it('keeps the previous turn readings when events carry no host turn', () => {
+      remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1')]);
+      pushTurnEvent('status', undefined, { isRunning: true, tokenUsage: 900, outputTokens: 99 });
+      pushTurnEvent('status', undefined, { isRunning: true, status: 'Thinking' });
+      expect(remoteSessionStore.getSessionRunStatus('s1')).toMatchObject({ tokenUsage: 900, outputTokens: 99 });
+      pushTurnEvent('done', 1, {});
+      expect(remoteSessionStore.isSessionRunning('s1')).toBe(false);
     });
   });
 
@@ -7598,6 +7822,90 @@ describe('jank metrics store size', () => {
     } finally {
       setJankMetricsEnabled(false);
       for (const off of unsubscribe) off();
+    }
+  });
+});
+
+describe('optimistic session attention suppression & maker:list-active Turn 2 safety', () => {
+  beforeEach(() => remoteSessionStore.clear());
+
+  it('keeps offline Turn 1 suppressed while session marker is unchanged, surfaces Turn 2 on marker advance or post-confirm bare-phase snapshot', () => {
+    const t1Session = { ...session('s1'), updatedAt: '2026-01-01T00:01:00.000Z', _count: { messages: 2 } };
+    remoteSessionStore.setDeviceSessions('dev-1', 'Host', [t1Session]);
+    remoteSessionStore.applySessionActivity('dev-1', {
+      sessionId: 's1',
+      phase: 'completed',
+      attention: true,
+      compactDetail: 'Turn 1 done',
+      completionToken: 'tok-1',
+    });
+    const cleared = remoteSessionStore.acknowledgeSessionAttentionOptimistically('s1', 'explicit');
+    expect(cleared.cleared).toBe(true);
+    expect(remoteSessionStore.getSessionLiveActivity('s1')).toBeNull();
+
+    const reconnectEpoch1 = remoteSessionStore.captureActiveSessionSnapshotEpoch();
+    remoteSessionStore.setActiveSessionSnapshots('dev-1', {
+      format: 'active-sessions-v2',
+      sessions: [{ sessionId: 's1', isTurnRunning: false, activityPhase: 'completed', activityAttention: true }],
+    }, reconnectEpoch1);
+    expect(remoteSessionStore.getSessionLiveActivity('s1')).toBeNull();
+    expect(remoteSessionStore.getSessionActivityIncomingEpoch('s1')).toBe(cleared.incomingEpoch);
+
+    const t2Session = { ...session('s1'), updatedAt: '2026-01-01T00:02:00.000Z', _count: { messages: 4 } };
+    remoteSessionStore.setDeviceSessions('dev-1', 'Host', [t2Session]);
+    const reconnectEpoch2 = remoteSessionStore.captureActiveSessionSnapshotEpoch();
+    remoteSessionStore.setActiveSessionSnapshots('dev-1', {
+      format: 'active-sessions-v2',
+      sessions: [{ sessionId: 's1', isTurnRunning: false, activityPhase: 'completed', activityAttention: true }],
+    }, reconnectEpoch2);
+    expect(remoteSessionStore.getSessionLiveActivity('s1')).toMatchObject({ phase: 'completed', attention: true });
+    expect(remoteSessionStore.getSessionActivityIncomingEpoch('s1')).toBeGreaterThan(cleared.incomingEpoch);
+
+    remoteSessionStore.applySessionActivity('dev-1', {
+      sessionId: 's1',
+      phase: 'completed',
+      attention: true,
+      compactDetail: 'Turn 2 done',
+      completionToken: 'tok-2',
+    });
+    const cleared2 = remoteSessionStore.acknowledgeSessionAttentionOptimistically('s1', 'explicit');
+    remoteSessionStore.confirmOptimisticSessionAttentionCleared('s1', cleared2.incomingEpoch, cleared2.receiptVersion);
+    remoteSessionStore.applySessionActivity('dev-1', {
+      sessionId: 's1',
+      phase: 'completed',
+      attention: true,
+      compactDetail: 'Turn 2 done',
+      completionToken: 'tok-2',
+    });
+    expect(remoteSessionStore.getSessionLiveActivity('s1')).toBeNull();
+    const resumeEpoch = remoteSessionStore.captureActiveSessionSnapshotEpoch();
+    remoteSessionStore.setActiveSessionSnapshots('dev-1', {
+      format: 'active-sessions-v2',
+      sessions: [{ sessionId: 's1', isTurnRunning: false, activityPhase: 'completed', activityAttention: true }],
+    }, resumeEpoch);
+    expect(remoteSessionStore.getSessionLiveActivity('s1')).toMatchObject({ phase: 'completed', attention: true });
+  });
+
+  it.each(['accepted', 'rejected'] as const)('settles overlapping receipts for the same completion only once (%s)', outcome => {
+    remoteSessionStore.setDeviceSessions('dev-1', 'Host', [session('s1')]);
+    remoteSessionStore.applySessionActivity('dev-1', {
+      sessionId: 's1', phase: 'completed', attention: true, compactDetail: 'Done', completionToken: 'overlap',
+    });
+    const first = remoteSessionStore.acknowledgeSessionAttentionOptimistically('s1', 'passive');
+    const second = remoteSessionStore.acknowledgeSessionAttentionOptimistically('s1', 'explicit');
+    expect(first.incomingEpoch).toBe(second.incomingEpoch);
+    expect(first.receiptVersion).not.toBe(second.receiptVersion);
+    remoteSessionStore.revertOptimisticSessionAttention('s1', first.incomingEpoch, first.receiptVersion);
+    remoteSessionStore.confirmOptimisticSessionAttentionCleared('s1', first.incomingEpoch, first.receiptVersion);
+    expect(remoteSessionStore.getSessionLiveActivity('s1')).toBeNull();
+    expect(remoteSessionStore.isSessionAttentionReceiptCurrent('s1', second.incomingEpoch, second.receiptVersion)).toBe(true);
+    if (outcome === 'accepted') {
+      remoteSessionStore.confirmOptimisticSessionAttentionCleared('s1', second.incomingEpoch, second.receiptVersion);
+      remoteSessionStore.revertOptimisticSessionAttention('s1', second.incomingEpoch, second.receiptVersion);
+      expect(remoteSessionStore.getSessionLiveActivity('s1')).toBeNull();
+    } else {
+      remoteSessionStore.revertOptimisticSessionAttention('s1', second.incomingEpoch, second.receiptVersion);
+      expect(remoteSessionStore.getSessionLiveActivity('s1')).toMatchObject({ attention: true, completionToken: 'overlap' });
     }
   });
 });

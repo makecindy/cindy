@@ -16,16 +16,18 @@ function waitForExit(exited: Promise<void>, ms: number): Promise<boolean> {
   });
 }
 
-export function createAcpProcessTransport(proc: NodeWorkerProcess, logger: Logger): AcpLineTransport {
+export function createAcpProcessTransport(proc: NodeWorkerProcess, logger: Logger, harnessKey?: string): AcpLineTransport {
   const lineListeners = new Set<(line: string) => void>();
   const closeListeners = new Set<(info: AcpTransportClosed) => void>();
   let closingByClient = false;
   let closedInfo: AcpTransportClosed | null = null;
   let stderrTail = '';
+  const stderrDecoder = new TextDecoder();
   let markExited!: () => void;
   const exited = new Promise<void>((resolve) => { markExited = resolve; });
 
   const decoder = new AcpLineDecoder((line) => {
+    if (proc.hostStopReason === 'byok-model-relay-revoked') return;
     for (const listener of [...lineListeners]) listener(line);
   });
   const fireClose = (info: AcpTransportClosed): void => {
@@ -49,17 +51,23 @@ export function createAcpProcessTransport(proc: NodeWorkerProcess, logger: Logge
       stderrTail = '[REDACTED]';
       return;
     }
-    stderrTail = (stderrTail + (typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'))).slice(-STDERR_TAIL_CHARS);
+    stderrTail = (stderrTail + (typeof chunk === 'string' ? chunk : stderrDecoder.decode(chunk, { stream: true }))).slice(-STDERR_TAIL_CHARS);
   });
   proc.on('exit', (code, signal) => {
     try { decoder.flush(); } catch { }
     const detail = `exit ${code ?? 'null'}${signal ? ` ${signal}` : ''}`;
+    stderrTail += stderrDecoder.decode();
+    const sharedServiceTimeout = harnessKey === '_root__doubao-cindy-acp:doubao'
+      && !closingByClient && !proc.hostStopReason && !proc.redactStderr && code === 3 && !signal
+      && /(?:^|\n)service_unavailable: 连接共享服务超时，请稍后重试$/.test(stderrTail.trimEnd());
     if (!closingByClient && stderrTail.trim()) {
       logger.warn('acp endpoint exited', { detail, stderrTail: stderrTail.slice(-1_024) });
     }
     fireClose({
       reason: closingByClient ? 'closed-by-client' : 'peer-exited', detail,
-      ...(!closingByClient && proc.hostStopReason ? { hostStopReason: proc.hostStopReason } : {}),
+      ...(sharedServiceTimeout ? { startupFailure: 'shared-service-timeout' as const } : {}),
+      ...(proc.hostStopReason && (!closingByClient || proc.hostStopReason === 'byok-model-relay-revoked')
+        ? { hostStopReason: proc.hostStopReason } : {}),
     });
     markExited();
   });

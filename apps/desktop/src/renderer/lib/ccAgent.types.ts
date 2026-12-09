@@ -90,12 +90,14 @@ export interface TaskMoveDividerMeta {
 }
 
 export interface CcMeta {
+  imDelivery?: { state: 'unconfirmed'; channel: 'feishu' };
   inputNotice?: 'oversized-input-skipped';
   pluginModelRoute?: PluginModelRouteNote;
   modelChange?: { fromModel: string; toModel: string; modelOnly: true };
   taskMove?: TaskMoveDividerMeta;
   mcpApp?: boolean;
   botLearning?: import('@cindy/maker-shared/bot-learning').BotLearningReceipt[];
+  memoryReads?: import('@cindy/maker-shared/memory-reads').MemoryReadReceipt[];
   assistantPhase?: string;
   pluginProgressInputId?: string;
   agentMessageId?: string;
@@ -125,6 +127,7 @@ export interface CcMeta {
   totalCostUsd?: number;
   fastModeState?: string;
   agentTaskStatus?: AgentTaskTerminalStatus;
+  observedThinking?: string | null;
 
   delivery?: 'turn' | 'steer';
   queuedBatchHeadClientId?: string;
@@ -195,6 +198,7 @@ export interface CcMeta {
   quietArchivePending?: boolean;
   botAuthorization?: import('../../shared/botAuthorization').BotAuthorizationCard;
   botStarterOptions?: string[];
+  botOpening?: { botId: string; invitationId: string; text: string };
   botDirectMessage?: import('../../shared/botDirectMessage').BotDirectMessageMeta;
 
   botGroup?: {
@@ -238,6 +242,7 @@ export interface Session {
   model: string;
   effort: Effort;
   permissionMode: PermissionMode;
+  localAppToolPolicy?: import('../../shared/localAgent').LocalAppToolPolicy | null;
   providerId?: string | null;
   sdkSessionId: string | null;
   totalTokenUsage: number;

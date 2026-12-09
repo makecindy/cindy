@@ -782,6 +782,23 @@ describe('cross-device actions use the task permission mode', () => {
     expect(helper('local::sess-9')).toBe('prompt-each-time');
     expect(helper(undefined)).toBe('prompt-each-time');
   });
+  it('lets the task permission mode decide a memory call that targets another project, and nothing else', () => {
+    const memory = (toolName: string | undefined, name: string, args: Record<string, unknown>) =>
+      getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_memory', toolName, toolParams: { name, args } });
+
+    for (const toolName of ['call_tool', undefined]) {
+      expect(memory(toolName, 'memory_list', { project: '/repo/other' })).toBe('prompt-each-time');
+      expect(memory(toolName, 'memory_delete', { filename: 'feedback_x.md', project: '/repo/other' }))
+        .toBe('prompt-each-time');
+      expect(memory(toolName, 'memory_list', {})).toBe('auto-approve');
+      expect(memory(toolName, 'memory_write', { type: 'feedback', name: 'x', scope: 'user' })).toBe('auto-approve');
+      expect(memory(toolName, 'memory_scopes', {})).toBe('auto-approve');
+    }
+    expect(getDesktopMcpToolApprovalPolicy({
+      serverName: 'cindy_memory', toolName: 'call_tool',
+      toolParams: { name: 'memory_read', args: JSON.stringify({ filename: 'a.md', project: '/repo/other' }) },
+    })).toBe('prompt-each-time');
+  });
 });
 
 describe('cindy_computer tool authorization', () => {

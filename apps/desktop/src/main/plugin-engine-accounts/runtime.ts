@@ -1,3 +1,4 @@
+import { PluginEngineAccountModelUnavailableError } from './accountSelectionFailure.js';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 
@@ -655,7 +656,7 @@ async function readUsage(
   state: RuntimeState,
   ref: { engineKey: string; ghostId: string; harnessId: string },
   accountId: string,
-  force = false,
+  force: boolean | 'usage-only' = false,
 ): Promise<GhostHarnessUsage | null> {
   if (!liveEngine(ref.engineKey)?.reportsUsage) return null;
   const key = accountKey(ref.engineKey, accountId);
@@ -668,14 +669,14 @@ async function readUsage(
     let probeResult: GhostHarnessUsage | null | undefined;
     try {
       usage = await readPluginHarnessUsage(ref.engineKey, dirOf(ref, accountId), {
-        force,
+        force: Boolean(force),
         onProbeResult: result => { probeResult = result; },
       });
     } catch {
       usage = cached?.usage ?? null;
     }
     const probedAt = Date.now();
-    if (probeResult !== undefined && runtime === state && state.owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending()) {
+    if (force !== 'usage-only' && probeResult !== undefined && runtime === state && state.owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending()) {
       await state.statusFlights.get(key)?.catch(() => {});
       const snapshot = state.status.get(key);
       if (
@@ -984,19 +985,23 @@ export async function acquirePluginEngineAccount(
       return snap?.status?.state === 'signed-in' && snap.status.fingerprint
         ? `fp:${snap.status.fingerprint}` : `id:${account.id}`;
     })).size;
-    const members = group.map((account): SchedulableMember & { id: string; snapshot?: StatusSnapshot; fingerprint?: string; limited: boolean } => {
+    const members = group.map((account): SchedulableMember & { id: string; snapshot?: StatusSnapshot; fingerprint?: string; limited: boolean; eligibleBeforeModel: boolean; modelSupported: boolean } => {
       const key = accountKey(engineKey, account.id);
       const snapshot = state.status.get(key);
       const usage = pluginUsageState(state.usage.get(key)?.usage, model, now);
       const loggingIn = [...state.logins.values()].some(login => login.engineKey === engineKey && login.accountId === account.id);
       const cooling = !pinnedTarget && distinctActiveAccounts >= 2 ? accountCooling(state, engineKey, account.id, model) : undefined;
+      const eligibleBeforeModel = !loggingIn && admissibleFor(snapshot, account) && !usage.limited && !cooling;
+      const modelSupported = offersModel(snapshot, model);
       return {
         id: account.id,
         key: account.id,
         snapshot,
+        eligibleBeforeModel,
+        modelSupported,
         ...(snapshot?.status?.state === 'signed-in' && snapshot.status.fingerprint ? { fingerprint: snapshot.status.fingerprint } : {}),
         limited: usage.limited,
-        usable: !loggingIn && admissibleFor(snapshot, account) && offersModel(snapshot, model) && !usage.limited && !cooling,
+        usable: eligibleBeforeModel && modelSupported,
         paused: account.paused,
         running: state.running.get(key)?.size ?? 0,
         limit: effectiveConcurrencyLimit(account),
@@ -1037,7 +1042,11 @@ export async function acquirePluginEngineAccount(
       throw new Error(PLUGIN_ENGINE_ACCOUNTS_FULL_ERROR);
     if (!choice && routeMembersFull(members, { exclude })) throw new Error(PLUGIN_ENGINE_ACCOUNTS_FULL_ERROR);
     if (!choice || !member) {
-      if (!pinned) throw new Error('No subscription account is available');
+      if (!pinned) {
+        const eligible = members.filter(entry => entry.eligibleBeforeModel && !entry.paused && !exclude?.has(entry.id));
+        if (eligible.length && eligible.every(entry => !entry.modelSupported)) throw new PluginEngineAccountModelUnavailableError();
+        throw new Error('No subscription account is available');
+      }
       throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
     }
     if (pinned) {
@@ -1472,9 +1481,14 @@ export async function readPluginEngineTaskUsage(
   return usage;
 }
 
+interface PluginEnginePoolAccountUsage {
+  usage: GhostHarnessUsage | null;
+  routing?: { admissible: boolean; supportedModels?: string[]; coolingScopes: Record<string, number> };
+}
+
 export async function readPluginEnginePoolAccountUsages(
   providerId: string,
-): Promise<'unsupported' | Array<{ usage: GhostHarnessUsage | null }> | undefined> {
+): Promise<'unsupported' | PluginEnginePoolAccountUsage[] | undefined> {
   if (!parsePluginEngineProviderId(providerId)) return undefined;
   const ref = resolvePluginEngineProvider(providerId);
   if (!ref) return [];
@@ -1515,12 +1529,31 @@ export async function readPluginEnginePoolAccountUsages(
       .filter((account) => !account.paused)
       .map((account) => [account.id, account]),
   );
+  const distinct = new Set([...latestServing.keys()].map(id => {
+    const snapshot = state.status.get(accountKey(latestRef.engineKey, id));
+    return snapshot?.status?.state === 'signed-in' && snapshot.status.fingerprint
+      ? `fp:${snapshot.status.fingerprint}` : `id:${id}`;
+  })).size;
+  const now = Date.now();
   return reads
     .filter((entry) => {
       const latestAccount = latestServing.get(entry.account.id);
       return latestAccount !== undefined && admissibleFor(entry.status, latestAccount);
     })
-    .map((entry) => ({ usage: entry.usage }));
+    .map((entry) => {
+      const key = accountKey(latestRef.engineKey, entry.account.id);
+      const snapshot = state.status.get(key);
+      const loggingIn = [...state.logins.values()].some(login =>
+        login.engineKey === latestRef.engineKey && login.accountId === entry.account.id);
+      return {
+        usage: entry.usage,
+        routing: {
+          admissible: !loggingIn && admissibleFor(snapshot, latestServing.get(entry.account.id)!),
+          supportedModels: snapshot?.status?.models,
+          coolingScopes: distinct >= 2 ? currentCooling(state.cooling.get(key), now) : {},
+        },
+      };
+    });
 }
 
 type AccountViewState = Pick<RuntimeState, 'status' | 'usage' | 'cooling' | 'running' | 'logins'>;
@@ -1618,7 +1651,7 @@ function displayedPluginEngineAccounts(
 export async function readPluginEnginePoolView(
   providerId: string,
   taskId?: string,
-  refresh: boolean | { retryStatus?: true | string } = false,
+  refresh: boolean | { retryStatus?: true | string; refreshUsageAccountId?: string } = false,
 ): Promise<SubscriptionPoolView> {
   const ref = resolvePluginEngineProvider(providerId);
   const engine = ref && liveEngine(ref.engineKey);
@@ -1626,15 +1659,24 @@ export async function readPluginEnginePoolView(
   const state = currentRuntime();
   const pool = effectivePluginEnginePool(ref.engineKey);
   const accounts = engine.accounts.methods.length ? providerAccounts(pool, ref.suffix) : [DEFAULT_PLUGIN_ENGINE_ACCOUNT];
-  await Promise.all(accounts.map(account => {
-    const retry = typeof refresh === 'object' && (refresh.retryStatus === true || refresh.retryStatus === account.id);
-    return Promise.all([
-      readStatus(state, ref, account.id, retry ? 'retry' : refresh === true),
-      readUsage(state, ref, account.id, refresh === true),
-    ]).catch(() => {});
-  }));
+  if (typeof refresh === 'object' && refresh.refreshUsageAccountId !== undefined) {
+    const target = accounts.find(account => account.id === refresh.refreshUsageAccountId);
+    if (!engine.reportsUsage || !target || blocksUsage(state.status.get(accountKey(ref.engineKey, target.id))))
+      throw new Error('Account not found');
+    await readUsage(state, ref, target.id, 'usage-only');
+  } else {
+    await Promise.all(accounts.map(account => {
+      const retry = typeof refresh === 'object' && (refresh.retryStatus === true || refresh.retryStatus === account.id);
+      return Promise.all([
+        readStatus(state, ref, account.id, retry ? 'retry' : refresh === true),
+        readUsage(state, ref, account.id, refresh === true),
+      ]).catch(() => {});
+    }));
+  }
   assertOwner(state);
-  return projectPluginEnginePool(state, ref, engine.accounts, pool, accounts, taskId);
+  const view = projectPluginEnginePool(state, ref, engine.accounts, pool, accounts, taskId);
+  if (engine.reportsUsage && view.pluginEngine) view.pluginEngine.canRefreshUsage = true;
+  return view;
 }
 
 function projectPluginEnginePool(
@@ -1830,7 +1872,7 @@ export async function runPluginEngineAccountCommand(
   };
   switch (command.action) {
     case 'read':
-      return readPluginEnginePoolView(command.providerId, command.taskId, { retryStatus: command.retryStatus });
+      return readPluginEnginePoolView(command.providerId, command.taskId, command);
     case 'add': {
       if (!multi) throw new Error('Account not found');
       const pool = effectivePluginEnginePool(ref.engineKey);

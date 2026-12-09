@@ -56,3 +56,11 @@ export function projectPluginDefaultSidebarPlacement(
       isSuppressed(lookup.record.pluginId)) return undefined;
   return 'top';
 }
+
+export function projectPluginOrganizationAdopted(
+  record: PluginInstanceRecord, receipt: PluginInstanceReceiptFact | null | undefined,
+  lookup: PluginMarketAuthorizationLookup,
+): InstalledGhost['organizationAdopted'] {
+  return projectPluginPublishingSource(record, receipt, lookup).kind === 'public-market' &&
+    lookup.kind === 'found' && lookup.record.organizationAdopted === true ? true : undefined;
+}

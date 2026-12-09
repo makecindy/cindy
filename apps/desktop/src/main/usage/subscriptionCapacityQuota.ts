@@ -1,4 +1,5 @@
 import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
+import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import { CODEX_DEFAULT_LIMIT_BUCKET, codexLimitBucketKey, GENERIC_BUCKET_KEYS, isCodexBucketStale, matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
 import {
   effectivePluginWindowMinutes,
@@ -282,6 +283,14 @@ export function getSubscriptionCapacityStore(): SubscriptionCapacityStore {
   return defaultStore;
 }
 
+function isAntigravityPluginCapacityScope(scopeKey: string): boolean {
+  if (!scopeKey.startsWith('plugin:')) return false;
+  const rest = scopeKey.slice('plugin:'.length);
+  const lastColon = rest.lastIndexOf(':');
+  if (lastColon <= 0) return false;
+  return isAntigravityProviderId(`acp-plugin:${rest.slice(0, lastColon)}`);
+}
+
 export function resolveObservedPluginCapacityPool(
   scopeKey: string,
   model: string,
@@ -292,7 +301,10 @@ export function resolveObservedPluginCapacityPool(
   if (!cached) return undefined;
   const live = livePluginCapacityWindows(cached, nowMs);
   const pools = pluginCapacityWindows(live);
-  const selected = selectPluginWindowsForModel(live, { id: model }, nowMs, { strictModelMatch: true });
+  const selected = selectPluginWindowsForModel(live, { id: model }, nowMs, {
+    strictModelMatch: true,
+    ...(isAntigravityPluginCapacityScope(scopeKey) ? { knownMultiPool: true } : {}),
+  });
   if (selected.windows.length === 0) return null;
   const groupKey = selected.groupName ? capacityGroupPoolKey(selected.groupName) : null;
   const pool = pools.length === 1 ? pools[0] : pools.find((entry) => entry.poolKey === groupKey);

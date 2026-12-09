@@ -38,6 +38,7 @@ function getInflightLocalPluginWorktreeCreates(owner: object): Set<string> {
 
 export interface UserSessionCreatePorts {
   assertCurrent?: () => void;
+  assertBeforeInsert?: () => void;
   ignoreLocalDraftDefaults?: boolean;
   resolveContextWindow?: (session: ContextWindowSession) => number | null;
   senderId: number;
@@ -253,6 +254,8 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
                   if (!(await isUnclaimed())) {
                     throwIpcError('PRECONDITION_FAILED', 'The task already exists');
                   }
+                  assertCurrent();
+                  ports.assertBeforeInsert?.();
                   await db.insert(sessions).values({ ...prepared, workingDir: worktreePath, worktreePath });
                 });
               }, undefined, () => 'createUserSession:commit');
@@ -269,7 +272,11 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
         }
         const resource = !prepared.remoteHostId && prepared.workingDir
           ? managedWorktreeRoot(prepared.workingDir) : null;
-        const insert = async () => { assertCurrent(); await db.insert(sessions).values(prepared); };
+        const insert = async () => {
+          assertCurrent();
+          ports.assertBeforeInsert?.();
+          await db.insert(sessions).values(prepared).run();
+        };
         if (resource) await withWorktreeMutation([resource], insert);
         else await insert();
       }));

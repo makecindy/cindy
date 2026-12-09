@@ -174,8 +174,9 @@ export interface AgentFacingTextSource {
 }
 
 export interface AgentSendToSessionHint {
-  agentKind: 'claude-code' | 'codex' | 'pi';
+  agentKind: 'claude-code' | 'codex' | 'pi' | 'acp';
   supportsRemote: boolean;
+  initiatorSessionId?: string;
 }
 
 export interface AgentSessionReadHint {
@@ -190,10 +191,14 @@ export function resolveAgentSendToSessionHint(options: {
   remoteHostId?: string | null;
   reviewMode?: boolean;
   supportsRemote?: boolean;
+  hasHelperMcp?: boolean;
+  hasSendToSession?: boolean;
 }): AgentSendToSessionHint | undefined {
   if (options.reviewMode === true) return undefined;
   const agentKind = options.agentKind === 'cc' ? 'claude-code' : options.agentKind;
-  if (agentKind !== 'claude-code' && agentKind !== 'codex' && agentKind !== 'pi') {
+  if (agentKind === 'acp') {
+    if (options.hasHelperMcp !== true || options.hasSendToSession !== true) return undefined;
+  } else if (agentKind !== 'claude-code' && agentKind !== 'codex' && agentKind !== 'pi') {
     return undefined;
   }
   if (options.remoteHostId && agentKind !== 'pi') return undefined;
@@ -1024,6 +1029,13 @@ function formatReference(
   }
   if (reference.kind === 'bot') {
     const snapshot = reference.hostSnapshot;
+    const contactAction = !sendToSession
+      ? 'This task cannot send messages to this buddy. If the user asks for contact, explain that delivery is unavailable in this task.'
+      : !snapshot?.mainSessionId || snapshot.availability === 'unavailable'
+        ? 'This buddy cannot be contacted from the current Host status. If the user asks for contact, explain the unavailable or unresolved main chat; do not invent a recipient or claim delivery.'
+        : snapshot.mainSessionId.includes('::') && !sendToSession.supportsRemote
+          ? 'This task cannot send messages to this buddy on another computer. If the user asks for contact, explain that cross-computer delivery is unavailable.'
+          : `If the user asks to contact this buddy, ${formatSendToSessionCall(snapshot.mainSessionId, sendToSession)} once for its main chat, with a message composed for the user's request.`;
     return [
       '[Referenced Cindy Bot]',
       `Name: ${quotedMetadata(oneLine(reference.name))}`,
@@ -1038,7 +1050,7 @@ function formatReference(
         : [
             "Host status: not refreshed. Do not invent availability or activity.",
           ]),
-      `Action: infer intent from the surrounding request. Answer status questions from Host status without sending a new message. To contact this buddy, call send_to_session once with ${snapshot?.mainSessionId ? `target_session_id ${quotedMetadata(snapshot.mainSessionId)} (its main chat)` : 'the session_id that list_agents returns for this Bot ID'}.`,
+      `Action: infer intent from the surrounding request. Answer status questions from Host status without sending a new message. ${contactAction}`,
       "Boundary: Do not blindly forward the surrounding user text. A buddy message only confirms delivery, not that any work is done.",
       '[/Referenced Cindy Bot]',
     ].join('\n');
@@ -1186,4 +1198,36 @@ export function insertUnsentInputs<T>(
     else result.splice(nextTurn, 0, row);
   }
   return result;
+}
+
+export type AgentInputTailRecoveryAction = 'retry' | 'continue' | 'dismiss';
+
+export interface AgentInputTailRecovery {
+  id: string;
+  action: AgentInputTailRecoveryAction;
+  targetClientId?: string;
+}
+
+const TAIL_RECOVERY_ID_MAX_CHARS = 128;
+
+function readTailRecoveryId(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 && value.length <= TAIL_RECOVERY_ID_MAX_CHARS && value.trim() === value
+    ? value : undefined;
+}
+
+export function readAgentInputTailRecovery(value: unknown): AgentInputTailRecovery | null {
+  if (!value || typeof value !== 'object') return null;
+  const record = value as Record<string, unknown>;
+  const id = readTailRecoveryId(record.id);
+  const action = record.action;
+  if (!id || (action !== 'retry' && action !== 'continue' && action !== 'dismiss')) return null;
+  const targetClientId = typeof record.targetClientId === 'string' && record.targetClientId.length > 0
+    ? record.targetClientId : undefined;
+  if (action === 'retry' && !targetClientId) return null;
+  return { id, action, ...(action === 'retry' ? { targetClientId } : {}) };
+}
+
+export function readExpectedTailRecoveryId(opts: unknown): string | null | undefined {
+  if (!opts || typeof opts !== 'object' || !Object.hasOwn(opts, 'expectedTailRecoveryId')) return undefined;
+  return readTailRecoveryId((opts as { expectedTailRecoveryId?: unknown }).expectedTailRecoveryId) ?? null;
 }

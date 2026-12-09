@@ -55,6 +55,14 @@ it('preserves the steer projection while accepting legacy Host replies', () => {
   expect(entry.map?.({ ok: false })).toBe(false);
 });
 
+it('forwards the steer options so a queued row can be steered on Host', () => {
+  const entry = HOST_CONTRACT_CHANNELS.find(c => c.desktopChannel === 'maker:input:steer')!;
+  const item = { clientId: 'c', text: 'go' };
+  expect(entry.body?.(['s', item, { removeFromQueue: true, expectedClearBoundaryMs: 42 }]))
+    .toEqual({ sessionId: 's', item, options: { removeFromQueue: true, expectedClearBoundaryMs: 42 } });
+  expect(entry.body?.(['s', item])).toEqual({ sessionId: 's', item });
+});
+
 it('forwards the remote control options for set-hold, like remove', () => {
   const entry = HOST_CONTRACT_CHANNELS.find(c => c.desktopChannel === 'maker:input:set-hold')!;
   expect(entry.body?.(['s', 'c', { expectedClearBoundaryMs: 42 }]))
@@ -118,6 +126,14 @@ it('maps ack-interrupted and dismiss-error to their Host routes', () => {
     confirmedRecoveryClientId: 'r-1',
   });
   expect(retry.body?.(['s1', { ownerConfirmed: false, confirmedRecoveryClientId: 'r-1' }])).toEqual({ sessionId: 's1' });
+  expect(retry.body?.(['s1', { expectedTailRecoveryId: 't-1' }])).toEqual({ sessionId: 's1', expectedTailRecoveryId: 't-1' });
+  expect(retry.body?.(['s1', { ownerConfirmed: true, confirmedRecoveryClientId: 'r-1', expectedTailRecoveryId: 't-1' }])).toEqual({
+    sessionId: 's1', ownerConfirmed: true, confirmedRecoveryClientId: 'r-1', expectedTailRecoveryId: 't-1',
+  });
+  const clearError = HOST_CONTRACT_CHANNELS.find(c => c.desktopChannel === 'maker:input:clear-error')!;
+  expect(clearError.body?.(['s1'])).toEqual({ sessionId: 's1' });
+  expect(clearError.body?.(['s1', { expectedClearBoundaryMs: 1 }])).toEqual({ sessionId: 's1' });
+  expect(clearError.body?.(['s1', { expectedTailRecoveryId: 7 }])).toEqual({ sessionId: 's1', expectedTailRecoveryId: 7 });
 });
 
 it('maps session runtime-control and around-client-id routes with trustedRenderer admission', () => {

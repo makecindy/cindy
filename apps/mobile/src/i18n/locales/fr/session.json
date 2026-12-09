@@ -426,6 +426,7 @@
     "discardQueueEdit": "Abandonner la modification du message en file d'attente",
     "savingHint": "Enregistrement des modifications ; patientez jusqu'à la fin.",
     "composerPlaceholder": "Saisissez un message distant",
+    "holdToTalkPlaceholder": "Poursuivez la conversation ou maintenez pour parler",
     "openSessionMenu": "Ouvrir le menu de la session",
     "searchTitle": "Rechercher dans cette session",
     "searchPlaceholder": "Rechercher des messages dans cette session",
@@ -479,6 +480,7 @@
     "workspaceProject": "Projet",
     "selectProject": "Sélectionner un projet",
     "composerPlaceholder": "Sur quoi travaillons-nous aujourd'hui ?",
+    "holdToTalkPlaceholder": "Sur quoi travaillons-nous aujourd’hui ? Ou maintenez pour parler",
     "voiceSelectDeviceFirst": "Sélectionnez un appareil avant d'utiliser la saisie vocale.",
     "creatingSession": "Création de la session",
     "slowSend": {
@@ -712,6 +714,7 @@
     "readableHistoryRecoveryDescription": "Conserve votre historique de conversation et la session d'origine. Renvoyez votre dernier message dans la nouvelle session.",
     "requestFormatError": "L'application a envoyé une requête non valide : cette réponse n'a donc pas pu aboutir.",
     "acpPluginUpdateInterrupted": "Le plugin du moteur a été arrêté pour une mise à jour, interrompant cette réponse. Vous pouvez continuer dans cette tâche après son redémarrage.",
+    "companionModelRequired": "Aucun modèle n’est disponible pour cet ami sur son ordinateur principal. Sur cet ordinateur, choisissez un modèle activé dans Réglages → Fournisseurs de modèles → Routage intelligent → Modèles des amis, puis réessayez d’envoyer le message initial.",
     "replyFailed": "Impossible de terminer la réponse",
     "usageLimitReached": "Le compte du modèle a atteint sa limite d'utilisation",
     "showErrorDetails": "Détails de l'erreur",
@@ -756,7 +759,9 @@
     "certificateError": "La vérification du certificat a échoué. Vérifiez que le nom d’hôte de l’URL de base correspond au certificat, ainsi que la chaîne de certificats et la configuration de confiance de l’autorité de certification de votre organisation.",
     "networkUnreachable": "Erreur réseau : le service est temporairement injoignable.",
     "networkUnreachableRetry": "Erreur réseau : le service est temporairement injoignable. Touchez « Réessayer ».",
+    "upstreamServerError": "Le service du fournisseur de modèles a renvoyé une erreur (server_error). La réponse n’a pas pu aboutir.",
     "upstreamStatusError": "Le service du fournisseur de modèles a renvoyé une erreur (HTTP {{status}}). La réponse n’a pas pu aboutir.",
+    "upstreamServerErrorWithProvider": "Le service {{provider}} a renvoyé une erreur (server_error). La réponse n’a pas pu aboutir.",
     "upstreamStatusErrorWithProvider": "Le service {{provider}} a renvoyé une erreur (HTTP {{status}}). La réponse n’a pas pu aboutir.",
     "modelAccessDenied": "Votre compte actuel chez le fournisseur de modèles n’a pas accès à ce modèle. Changez de modèle ou vérifiez les droits d’accès.",
     "modelAccessDeniedWithProvider": "Votre compte {{provider}} n’a pas accès à ce modèle. Changez de modèle ou vérifiez vos droits d’accès.",
@@ -793,6 +798,7 @@
     "taskAlreadyCreated": "Cette tâche existe déjà sur l'ordinateur. Ses messages enregistrés y reprendront."
   },
   "remoteError": {
+    "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "Choisissez un modèle dont la fenêtre de contexte est connue, ou configurez celle de ce modèle sur l’ordinateur qui exécute la tâche et sélectionnez-le à nouveau. Renvoyez ensuite votre message.",
     "REMOTE_AGENT_GROUP_FULL": "Tous les comptes ou ordinateurs pouvant exécuter cette tâche ont atteint leur limite de tâches simultanées. Attendez la fin d’une tâche en cours ou augmentez la limite dans les réglages du fournisseur.",
     "SUBSCRIPTION_ACCOUNTS_FULL": "Tous les comptes ou ordinateurs pouvant exécuter cette tâche ont atteint leur limite de tâches simultanées. Attendez la fin d’une tâche en cours ou augmentez la limite dans les réglages du fournisseur.",
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "Cette tâche SSH ne peut pas changer de Harness. Choisissez un modèle dans son Harness actuel, ou créez une nouvelle tâche SSH avec le Harness souhaité.",
@@ -1037,6 +1043,8 @@
     "restore": "Réinitialiser"
   },
   "providerGroupRebalance": {
+    "pluginSwitchContinue": "Passer à {{label}} et continuer",
+    "pluginSwitchUnavailable": "Cet ordinateur n’est plus disponible. Réessaie.",
     "title": "Continuer sur {{label}} ?",
     "body": "Pour consommer le quota de chaque compte de façon équilibrée, envoyez ce message depuis {{label}} ({{quota}}). Le contexte de cette conversation sera repris. Les messages anciens pourront être condensés et l’historique complet restera disponible.",
     "quota": "{{left}} % restant",

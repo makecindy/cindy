@@ -418,31 +418,13 @@ const STUB_BINDINGS_DEPS = {
   invalidatePiEnvironment: () => {},
   refreshCodexMcpEnvironment: async () => ({ codexMcpRefreshed: true }),
   getGhostSetupInteractionBridge: () => null,
-  agentResourceSettings: { isOwnerCurrent: () => true, isOwnerBoundaryPending: () => false },
-  subscriptionPoolQuota: { readUsage: async () => undefined, isOwnerCurrent: () => true, isOwnerBoundaryPending: () => false },
-  pluginAuthor: {
-    fetch: async () => ({}),
-    pluginBaseUrl: () => '',
-    authBaseUrl: () => '',
-    clientVersion: () => '0.0.0',
-    ownerKey: () => null,
-    isOwnerCurrent: () => true,
+  memoryEntries: {
+    getManager: () => null,
+    profileHold: () => null,
+    readOwnerStamp: () => OWNER,
     isOwnerBoundaryPending: () => false,
-  },
-  providerCatalog: {
-    listPresets: () => [],
-    getModelRegistry: () => ({}),
-    scanLocalCli: async () => [],
-    getPendingClaudeStartupProbe: () => undefined,
-    isOwnerCurrent: () => true,
-    isOwnerBoundaryPending: () => false,
-  },
-  agentBinaries: {
-    piKernel: () => ({ state: async () => ({}), check: async () => ({}), install: async () => ({}) }),
-    isOwnerCurrent: () => true,
-    isOwnerBoundaryPending: () => false,
-    assertWritable: () => {},
     profileHoldGeneration: () => 0,
+    assertWritable: () => {},
   },
 };
 
@@ -478,7 +460,7 @@ test('createHostIpcBindings serves a manifest family with the ctx main.ts built,
   assert.equal(bound.length, 1);
   assert.equal(bound[0], ctx, 'the family is bound with the very ctx passed in');
   assert.deepEqual(Object.keys(table).sort(),
-    [...Object.keys(createHostIpcBindings(STUB_BINDINGS_DEPS, ctx)), 'assembly-probe:get'].sort());
+    [...Object.keys(createHostIpcBindings(STUB_BINDINGS_DEPS, ctx, HOST_FAMILY_ASSEMBLY)), 'assembly-probe:get'].sort());
   runtime.owner = 'owner-probe-b';
   assert.deepEqual(await table['assembly-probe:get'](['!'], {}), { owner: 'owner-probe-b!' });
 

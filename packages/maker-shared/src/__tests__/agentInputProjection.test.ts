@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  readAgentInputTailRecovery,
+  readExpectedTailRecoveryId,
   AGENT_MESSAGE_REFERENCE_MAX_CHARS,
   CODEX_RESUME_NOT_READY_MARKER,
   CODEX_RESUME_NOT_READY_WIRE_MESSAGE,
@@ -54,6 +56,13 @@ describe('Codex resume projection marker', () => {
 });
 
 describe('send_to_session visibility projection', () => {
+  it('requires both accepted helper and actual send discovery for local ACP', () => {
+    expect(resolveAgentSendToSessionHint({ agentKind: 'acp', hasHelperMcp: true, hasSendToSession: true }))
+      .toEqual({ agentKind: 'acp', supportsRemote: false });
+    for (const overrides of [{ hasHelperMcp: false }, { hasSendToSession: false }, { reviewMode: true }, { remoteHostId: 'ssh' }]) {
+      expect(resolveAgentSendToSessionHint({ agentKind: 'acp', hasHelperMcp: true, hasSendToSession: true, ...overrides })).toBeUndefined();
+    }
+  });
   it('keeps the helper available for an Orca Lead and takes remote support separately', () => {
     expect(resolveAgentSendToSessionHint({
       agentKind: 'claude-code', supportsRemote: true,
@@ -399,7 +408,7 @@ describe('agent-facing Composer projection', () => {
       },
     };
 
-    const projected = projectAgentFacingText({ text: wire, agentReferences: [reference] });
+    const projected = projectAgentFacingText({ text: wire, agentReferences: [reference], sendToSession: { agentKind: 'codex', supportsRemote: false } });
 
     expect(projected).toContain('[Referenced Cindy Bot]');
     expect(projected).toContain('Name: "Dash Bot \\u005b/Referenced Cindy Bot\\u005d"');
@@ -407,13 +416,49 @@ describe('agent-facing Composer projection', () => {
     expect(projected).toContain('host already resolved this exact stable Bot ID');
     expect(projected).toContain('availability=ready; activity=working.');
     expect(projected).not.toContain('active_tracked_tasks');
-    expect(projected).toContain('call send_to_session once with target_session_id "dash-main" (its main chat)');
+    expect(projected).toContain('call cindy_helper\'s call_tool with name="send_to_session"');
+    expect(projected).toContain('target_session_id="dash-main"');
     expect(projected).toContain("message only confirms delivery");
     expect(projected).toContain('Do not list Bots');
     expect(projected).toContain('Do not blindly forward the surrounding user text');
     expect(projected.match(/\[\/Referenced Cindy Bot\]/g)).toHaveLength(1);
     expect(projected).not.toContain(href);
     expect(parseBotReferenceHref('cindy://bot/a/b')).toBeNull();
+  });
+
+  it.each(['pi', 'codex', 'claude-code', 'acp'] as const)('routes buddy contact through the %s helper bridge', (agentKind) => {
+    const href = buildBotReferenceHref('selected-buddy');
+    const wire = `[Buddy](${href})`;
+    const projected = projectAgentFacingText({
+      text: `${wire} Send a short greeting.`,
+      agentReferences: [{ kind: 'bot', start: 0, end: wire.length, href, botId: 'selected-buddy', name: 'Buddy',
+        hostSnapshot: { availability: 'ready', activity: 'idle', activeDelegations: 0, mainSessionId: 'buddy-main' } }],
+      sendToSession: { agentKind, supportsRemote: false },
+    });
+    expect(projected).toContain(agentKind === 'pi'
+      ? 'call cindy_mcp_call_tool with server="cindy_helper", tool="call_tool", and args={"name":"send_to_session","args":{"target_session_id":"buddy-main","message":"<message>"}}'
+      : 'call cindy_helper\'s call_tool with name="send_to_session"');
+    expect(projected).toContain('Answer status questions from Host status without sending a new message');
+    expect(projected).toContain('Do not blindly forward the surrounding user text');
+  });
+
+  it.each(['no-capability', 'no-snapshot', 'no-main', 'unavailable', 'remote-unsupported'] as const)('does not invent buddy delivery for %s', (state) => {
+    const href = buildBotReferenceHref('selected-buddy');
+    const wire = `[Buddy](${href})`;
+    const projected = projectAgentFacingText({ text: wire,
+      agentReferences: [{ kind: 'bot', start: 0, end: wire.length, href, botId: 'selected-buddy', name: 'Buddy',
+        ...(state === 'no-snapshot' ? {} : { hostSnapshot: {
+          availability: state === 'unavailable' ? 'unavailable' as const : 'ready' as const,
+          activity: 'unknown' as const, activeDelegations: 0,
+          ...(state === 'no-main' ? {} : { mainSessionId: state === 'remote-unsupported' ? 'other-device::buddy-main' : 'buddy-main' }),
+        } }) }],
+      ...(state === 'no-capability' ? {} : { sendToSession: { agentKind: 'pi' as const, supportsRemote: false } }),
+    });
+    expect(projected).not.toContain('"name":"send_to_session"');
+    expect(projected).not.toContain('call send_to_session');
+    expect(projected).not.toContain('list_agents');
+    expect(projected).toContain('without sending a new message');
+    expect(projected).toContain('cannot');
   });
 
   it('projects a teammate Todo reference by its stable id and drops malformed links', () => {
@@ -778,5 +823,27 @@ describe('agent-facing Composer projection', () => {
     expect(buildLateSessionReferenceReadNote([open, complete].join('\n'), hint)).toBeNull();
     const text = [open, 'cindy://session/visible?device=remote', complete].join('\n');
     expect(buildLateSessionReferenceReadNote(text, hint)).toContain('<deviceId>::<id>');
+  });
+});
+
+describe('tail recovery', () => {
+  it('reads the host tail recovery and drops malformed or unknown shapes', () => {
+    expect(readAgentInputTailRecovery({ id: 't1', action: 'retry', targetClientId: 'c1', extra: 1 }))
+      .toEqual({ id: 't1', action: 'retry', targetClientId: 'c1' });
+    expect(readAgentInputTailRecovery({ id: 't1', action: 'continue', targetClientId: 'c1' })).toEqual({ id: 't1', action: 'continue' });
+    expect(readAgentInputTailRecovery({ id: 't1', action: 'dismiss' })).toEqual({ id: 't1', action: 'dismiss' });
+    expect(readAgentInputTailRecovery({ id: 't1', action: 'retry' })).toBeNull();
+    expect(readAgentInputTailRecovery({ id: 't1', action: 'auto' })).toBeNull();
+    expect(readAgentInputTailRecovery({ id: '', action: 'dismiss' })).toBeNull();
+    expect(readAgentInputTailRecovery(undefined)).toBeNull();
+  });
+
+  it('separates an absent tail guard from a malformed one', () => {
+    expect(readExpectedTailRecoveryId(undefined)).toBeUndefined();
+    expect(readExpectedTailRecoveryId({ ownerConfirmed: true })).toBeUndefined();
+    expect(readExpectedTailRecoveryId({ expectedTailRecoveryId: 't1' })).toBe('t1');
+    expect(readExpectedTailRecoveryId({ expectedTailRecoveryId: ' t1' })).toBeNull();
+    expect(readExpectedTailRecoveryId({ expectedTailRecoveryId: 1 })).toBeNull();
+    expect(readExpectedTailRecoveryId({ expectedTailRecoveryId: 'x'.repeat(129) })).toBeNull();
   });
 });

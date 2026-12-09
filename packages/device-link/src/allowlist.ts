@@ -1,4 +1,11 @@
 import { SESSION_DELETE_STATUS_CHANNEL } from './sessionDeletion.js';
+import {
+  COMPOSER_DRAFT_CHANGED_CHANNEL,
+  COMPOSER_DRAFT_GET_CHANNEL,
+  COMPOSER_DRAFT_LIST_CHANNEL,
+  COMPOSER_DRAFT_MUTATE_CHANNEL,
+  COMPOSER_DRAFT_MUTATE_TIMEOUT_MS,
+} from './composerDraft.js';
 import { FILE_PEER_CHANNEL } from './filePeer.js';
 import { MACHINE_STATUS_CHANNEL } from './machineStatus.js';
 import { AGENT_NET_SWITCH_CHANNEL, AGENT_NET_SWITCH_TIMEOUT_MS } from './agentNetSwitch.js';
@@ -144,6 +151,9 @@ const CORE_INVOKE_CHANNELS: readonly string[] = [
   'maker:refresh-plugin-engines',
   'maker:get-plugin-engine-usage',
   'maker:get-new-maker-defaults',
+  COMPOSER_DRAFT_GET_CHANNEL,
+  COMPOSER_DRAFT_LIST_CHANNEL,
+  COMPOSER_DRAFT_MUTATE_CHANNEL,
   'maker:model-favorites:get',
   'maker:model-favorites:apply',
   'maker:worker-roles:get',
@@ -465,6 +475,7 @@ export const PUSH_FORWARD_ALLOWLIST: ReadonlySet<string> = new Set([
   'sidebar-settings:project-order-changed',
   'local-db:project-aliases:changed',
   'maker:new-maker-draft:changed',
+  COMPOSER_DRAFT_CHANGED_CHANNEL,
   'maker:model-favorites:changed',
   'maker:new-maker-worktree-branch:changed',
   'maker:session-model-pref:changed',
@@ -475,6 +486,7 @@ export const INVOKE_TIMEOUT_OVERRIDES_MS: Readonly<Record<string, number>> = {
   'maker:review:start': 90_000,
   'maker:turn-change-set:apply': 90_000,
   [FILE_PEER_CHANNEL]: 30_000,
+  [COMPOSER_DRAFT_MUTATE_CHANNEL]: COMPOSER_DRAFT_MUTATE_TIMEOUT_MS,
   "device-link:remote-desktop:v1": REMOTE_DESKTOP_INVOKE_MS,
   'desktop-cmd:run': 40_000,
   'worktree:create': 300_000,

@@ -30,17 +30,15 @@ import {
   registerListAvailableModelsTool,
   type ListAvailableModelsDeps,
   type SetWorkerRuntimeDeps,
-  type OrcaMessageDelivery,
   type QueuedMessageControlErrorCode,
   type QueuedMessageSteerReason,
-  type SteerFallbackReason,
-  type SupersededFailureNotice,
   type WorkerQueuedMessageEntry,
   type WorkerSummary,
 } from '../xdt-helper/index.js';
 import type { ControlResult, ControlWorkerAgent, ControlWorkerEngine } from '../types.js';
 import { resolveLiziMcpSessionContext } from '../session-context.js';
 import type { WorkerBatchContext } from '../xdt-helper/create_workers.js';
+import type { SendToWorkerDeps } from '../xdt-helper/send_to_worker.js';
 import { errorPayload, okPayload } from '../xdt-helper/_payload.js';
 
 export interface OrcaMcpDeps extends WorkerBatchContext {
@@ -84,44 +82,8 @@ export interface OrcaMcpDeps extends WorkerBatchContext {
   }) => Promise<
     ControlResult<{ workerId: string }, 'WORKER_NOT_FOUND'>
   >;
-  sendToWorker: (params: {
-    callerLeadSessionId: string;
-    targetSessionId: string;
-    message: string;
-    delivery?: OrcaMessageDelivery;
-    images?: string[];
-  }) => Promise<
-    ControlResult<
-      {
-        agentKind: ControlWorkerEngine;
-        wakeKind: 'resumed' | 'already-active' | 'queued' | 'steered';
-        targetTitle: string | null;
-        targetLastUserSendAt: string | null;
-        queuedMessageId?: string;
-        steerFallbackReason?: SteerFallbackReason;
-        supersededFailureNotices?: SupersededFailureNotice[];
-      },
-      'NOT_FOUND' | 'ARCHIVED' | 'DELETED' | 'BUSY' | 'AGENT_NOT_READY' | 'INVALID_ARGS' | 'DELIVERY_UNKNOWN'
-    >
-  >;
-  interruptWorker: (params: {
-    callerLeadSessionId: string;
-    targetSessionId: string;
-    message: string;
-  }) => Promise<
-    ControlResult<{
-      agentKind: ControlWorkerEngine;
-      queuedMessageId: string;
-      stopOutcome:
-        | 'requested'
-        | 'waiting-for-safe-point'
-        | 'no-active-turn'
-        | 'unconfirmed'
-        | 'unsupported';
-      queuePaused: boolean;
-      supersededFailureNotices?: SupersededFailureNotice[];
-    }, 'NOT_FOUND' | 'ARCHIVED' | 'DELETED' | 'BUSY' | 'AGENT_NOT_READY' | 'INVALID_ARGS' | 'DELIVERY_UNKNOWN'>
-  >;
+  sendToWorker: SendToWorkerDeps['sendToWorker'];
+  interruptWorker: SendToWorkerDeps['interruptWorker'];
   listWorkerQueuedMessages: (params: {
     callerLeadSessionId: string;
     workerRef?: string;
@@ -233,6 +195,12 @@ export interface OrcaMcpDeps extends WorkerBatchContext {
   >;
   readWorker: (params: { leadSessionId: string; workerId: string }) => Promise<
     ControlResult<OrcaWorkerDiagnosticOutput, 'WORKER_NOT_FOUND' | 'LEAD_NOT_SUPPORTED'>
+  >;
+  readReport?: (params: { leadSessionId: string; reportId: string; offset: number }) => Promise<
+    ControlResult<
+      { page: Record<string, unknown> },
+      'REPORT_NOT_FOUND' | 'LEAD_NOT_SUPPORTED' | 'HOST_NOT_READY' | 'PERMISSION_DENIED' | 'INTERNAL'
+    >
   >;
 }
 
@@ -432,6 +400,25 @@ function registerOrcaDiagnosticTools(
       });
     },
   });
+  const readReport = deps.readReport;
+  if (readReport) {
+    sink.register({
+      name: 'read_report',
+      category: 'control',
+      description: 'Read the full text of one worker report by the report_id in its notice. Use only when the summary is not enough; pages by offset.',
+      inputShape: {
+        report_id: z.string().min(1).max(256),
+        offset: z.number().int().nonnegative().optional().describe('next_offset from the previous page'),
+      },
+      handler: async ({ report_id, offset }) => {
+        const ctx = resolveLeadSessionContext(getSessionContext);
+        if (!ctx) return errorPayload('LEAD_NOT_SUPPORTED', '当前 session 类型不支持作为 Lead。');
+        const result = await readReport({ leadSessionId: ctx.sessionId, reportId: report_id, offset: offset ?? 0 });
+        if (!result.ok) return controlErrorPayload(result);
+        return okPayload(result.page);
+      },
+    });
+  }
 }
 
 export function createOrcaMcpServer(

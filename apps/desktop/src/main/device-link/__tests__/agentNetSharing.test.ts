@@ -30,7 +30,11 @@ vi.mock('node:fs', () => ({ default: {
 } }));
 vi.mock('electron', () => ({ BrowserWindow: { fromWebContents: () => ({}) }, dialog: { showSaveDialog: vi.fn() }, safeStorage: {
   encryptString: (value: string) => Buffer.from('unit-vault:' + value),
-  decryptString: (value: Buffer) => value.toString().slice('unit-vault:'.length),
+  decryptString: (value: Buffer) => {
+    const text = value.toString();
+    if (!text.startsWith('unit-vault:')) throw new Error('DPAPI_DECRYPT_FAILED');
+    return text.slice('unit-vault:'.length);
+  },
 } }));
 vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => state.key + ':' + state.generation + ':' + state.projection,
   getDataOwnerLifetime: () => state.generation, isAppSessionBoundaryPending: () => state.pending,
@@ -67,11 +71,13 @@ vi.mock('../agentNetRuntime.js', () => ({ supportsPrivateAgentNetSharing: () => 
 import { selectedAgentNetSharingRoute, rememberAgentNetSharingService, requestAgentNetSharing,
   joinAgentNetSharedTask, agentNetSharingRoute, stopAgentNetSharing, captureAgentNetSharingBoundaryClose, bindAgentNetSharing,
   listAgentNetSharedTasks, rememberAgentNetSharingHost, retireAgentNetSharingGuest, forgetAgentNetSharingRelay,
-  waitAgentNetProviderExecutorProof, checkAgentNetProviderExecutor, wakeAgentNetSharing } from '../agentNetSharing.js';
+  waitAgentNetProviderExecutorProof, checkAgentNetProviderExecutor, wakeAgentNetSharing,
+  agentNetSharingVaultUnreadable, backupUnreadableAgentNetSharingVaults } from '../agentNetSharing.js';
 import { checkProviderShareDelegation, isAgentNetProviderShare, isLegacyProviderShareAvailabilityAllowed, resolveAgentNetProviderShareLink, providerShareApi, providerShareLinkFor, providerShareHiddenByEncryptedOnly } from '../providerShareApi.js';
 import { openScopedAgentNetAppSocket } from '../agentNetRuntime.js';
 import { exportProviderShareRoster } from '../providerShareRosterExport.js';
 import { onProviderShareAuthorityObservation } from '../providerShareListContinuity.js';
+import { refreshReceivedShares, resolveRemoteAgentTarget, resolveRemoteAgentTargetWhenReady, startProviderShareGuest, stopProviderShareGuest } from '../providerShareGuest.js';
 import { createRemoteAgentHost } from '../../remote-agent/host/runHost.js';
 import { remoteAgentLinkError } from '../../remote-agent/controller/runClient.js';
 import { createInboundDispatch } from '../dispatch.js';
@@ -975,27 +981,45 @@ it.each(['denied', 'paused', 'removed'])('withdraws %s evidence while another so
   } finally { slow.resolve(); await refreshing; }
 });
 
-it.each(['paused', 'removed'])('publishes received %s evidence before another source completes', async status => {
+it.each(['paused', 'removed', 'removed-after-outage'])('publishes received %s evidence before another source completes', async status => {
   await authorityHostFixture();
   const row = { shareId: 'received-legacy', memberId: 'guest-member', providerId: 'claude', providerLabel: 'Remote',
     hostDeviceId: 'remote-host', deviceName: 'Owner', owner: { displayName: 'Owner', avatarUrl: null, region: 'global' },
     status: 'active', hostOnline: true, hostCapable: true };
   state.card.mockImplementation(async (path: string) => path.endsWith('/received') ? { shares: [row] } : unitIdentityCard());
-  await providerShareApi.listReceived();
+  startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
+  await refreshReceivedShares('initial-membership');
+  const target = 'share:' + row.shareId;
+  expect(await resolveRemoteAgentTargetWhenReady(target)).toBe(providerShareHostPeer(row.shareId, row.hostDeviceId));
+  if (status === 'removed-after-outage') {
+    state.card.mockImplementation(async (path: string) => {
+      if (path.endsWith('/received')) throw { status: 503 };
+      return unitIdentityCard();
+    });
+    await refreshReceivedShares('directory-offline');
+    expect(await resolveRemoteAgentTargetWhenReady(target)).toBe(providerShareHostPeer(row.shareId, row.hostDeviceId));
+  }
   const slow = Promise.withResolvers<void>();
   state.http.mockImplementation(async (url: string) => {
     if (String(url).endsWith('/sharing-origins')) return Response.json({ origins: [] });
     await slow.promise; return Response.json({ shares: [] });
   });
   state.card.mockImplementation(async (path: string) => path.endsWith('/received')
-    ? { shares: status === 'removed' ? [] : [{ ...row, status: 'paused' }] } : unitIdentityCard());
+    ? { shares: status === 'paused' ? [{ ...row, status: 'paused' }] : [] } : unitIdentityCard());
   let observed = false, finished = false;
   const stop = onProviderShareAuthorityObservation(event => { if (event.receivedList) observed = true; });
-  const reading = providerShareApi.listReceived().then(() => { finished = true; });
+  const reading = refreshReceivedShares('changed-membership').then(() => { finished = true; });
   try {
     await vi.waitFor(() => expect(observed).toBe(true));
     expect(finished).toBe(false);
-  } finally { slow.resolve(); await reading; stop(); }
+    if (status !== 'paused') {
+      expect(() => resolveRemoteAgentTarget(target)).toThrow('REMOTE_AGENT_SHARE_REMOVED');
+      await expect(resolveRemoteAgentTargetWhenReady(target)).rejects.toThrow('REMOTE_AGENT_SHARE_REMOVED');
+      await expect(resolveRemoteAgentTargetWhenReady(target, { retryDirectory: true })).rejects.toThrow('REMOTE_AGENT_SHARE_REMOVED');
+    }
+    slow.resolve(); await reading;
+    await expect(resolveRemoteAgentTargetWhenReady(target)).rejects.toThrow(status === 'paused' ? 'REMOTE_AGENT_SHARE_PAUSED' : 'REMOTE_AGENT_SHARE_REMOVED');
+  } finally { slow.resolve(); await reading; stop(); stopProviderShareGuest(); }
 });
 
 it('keeps a completed source from restoring a leave while another source is pending', async () => {
@@ -3051,4 +3075,136 @@ it('keeps listOwned write-free, reuses cached empty/owned lists across sibling s
   } finally {
     vi.useRealTimers();
   }
+});
+
+it('serves healthy legacy shared providers with authorityIncomplete when the local sharing vault cannot be decrypted in legacy-allowed mode, stays fail-closed in encrypted-only mode, and recovers via backup rename', async () => {
+  state.allowLegacy = true;
+  state.onlyEncrypted = false;
+  const legacyReceivedShare = {
+    shareId: '4d304999-legacy-share',
+    memberId: 'legacy-member-1',
+    providerId: 'claude',
+    providerLabel: 'Team Claude',
+    hostDeviceId: 'host-device-1',
+    deviceName: 'Sharer Host',
+    owner: { displayName: 'Sharer', avatarUrl: null, region: 'global' as const },
+    status: 'active' as const,
+    hostOnline: true,
+    hostCapable: true,
+  };
+  const old = state.api;
+  state.api = new AgentNetClient(old.base, old.identity, old.certificate, old.rootPublicKey, undefined, { fetch: state.http });
+  const privateShare = {
+    ...legacyReceivedShare,
+    shareId: 'private-agent-net-share',
+    memberId: 'private-member-1',
+  };
+  state.http.mockImplementation(async (url: string) => {
+    const { pathname } = new URL(String(url));
+    if (pathname.endsWith('/sharing-origins')) return Response.json({ origins: [] });
+    if (pathname.endsWith('/received')) return Response.json({ shares: [privateShare] });
+    return Response.json({ shares: [] });
+  });
+  state.card.mockImplementation(async (reqPath: string) => {
+    if (reqPath.endsWith('/received')) return { shares: [legacyReceivedShare] };
+    if (reqPath.endsWith('/preview')) {
+      return {
+        shareId: legacyReceivedShare.shareId,
+        providerId: legacyReceivedShare.providerId,
+        providerLabel: legacyReceivedShare.providerLabel,
+        owner: legacyReceivedShare.owner,
+        deviceName: legacyReceivedShare.deviceName,
+        state: 'unused',
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      };
+    }
+    return unitIdentityCard();
+  });
+
+  const initial = await providerShareApi.listReceived();
+  expect(initial.map(share => share.shareId).sort()).toEqual(['4d304999-legacy-share', 'private-agent-net-share']);
+  expect(agentNetSharingVaultUnreadable()).toBe(false);
+
+  stopAgentNetSharing();
+  const v2Path = '/unit-only-vault/owner-a/sharing.enc';
+  const v3Path = '/unit-only-vault/owner-a/sharing-v3.enc';
+  const corruptPayload = Buffer.from('corrupt-dpapi-ciphertext').toString('base64');
+  const validV3Payload = Buffer.from('unit-vault:' + JSON.stringify({
+    version: 3,
+    seed: randomBytes(32).toString('base64url'),
+    routes: [],
+  })).toString('base64');
+  state.files.set(v2Path, corruptPayload);
+  state.files.set(v3Path, validV3Payload);
+
+  const degradedReceived = await providerShareApi.listReceived();
+  expect(degradedReceived.map(share => share.shareId)).toEqual(['4d304999-legacy-share']);
+  expect(degradedReceived.authorityIncomplete).toBe(true);
+  expect(degradedReceived.unavailableShareIds).toContain('private-agent-net-share');
+  expect(degradedReceived.unavailableShareIds).not.toContain('4d304999-legacy-share');
+  expect(degradedReceived.shareBudgets?.find(item => item.shareId === '4d304999-legacy-share')?.remainingMs).toBeGreaterThan(0);
+  expect(agentNetSharingVaultUnreadable()).toBe(true);
+  expect(state.files.get(v2Path)).toBe(corruptPayload);
+  expect(() => agentNetSharingRoute('provider-share', '4d304999-legacy-share')).toThrow('AGENT_NET_SHARING_VAULT_UNREADABLE');
+
+  const cardCallsBeforeOwned = state.card.mock.calls.length;
+  await expect(providerShareApi.listOwned()).rejects.toThrow();
+  await expect(providerShareApi.approve('req-1')).rejects.toThrow('AGENT_NET_SHARING_VAULT_UNREADABLE');
+  expect(() => providerShareApi.reject('req-1')).toThrow('AGENT_NET_SHARING_VAULT_UNREADABLE');
+  await expect(providerShareApi.setMember('member-1', 'pause')).rejects.toThrow('AGENT_NET_SHARING_VAULT_UNREADABLE');
+  expect(() => providerShareLinkFor('L'.repeat(43))).toThrow('AGENT_NET_SHARING_VAULT_UNREADABLE');
+  await expect(listAgentNetSharedTasks(async () => ({ sharedTasks: [] }))).rejects.toThrow('AGENT_NET_SHARING_VAULT_UNREADABLE');
+  expect(state.card).toHaveBeenCalledTimes(cardCallsBeforeOwned);
+
+  await expect(providerShareApi.preview('L'.repeat(43))).resolves.toMatchObject({
+    shareId: '4d304999-legacy-share',
+  });
+
+  state.allowLegacy = false;
+  state.onlyEncrypted = true;
+  state.card.mockClear();
+  await expect(providerShareApi.listReceived()).rejects.toThrow();
+  expect(state.card).not.toHaveBeenCalled();
+  expect(providerShareHiddenByEncryptedOnly('4d304999-legacy-share')).toBe(true);
+
+  state.allowLegacy = true;
+  state.onlyEncrypted = false;
+  const backedUp = backupUnreadableAgentNetSharingVaults();
+  expect(backedUp).toBe(1);
+  expect(agentNetSharingVaultUnreadable()).toBe(false);
+  expect(state.files.has(v2Path)).toBe(false);
+  expect(state.files.get(v3Path)).toBe(validV3Payload);
+  const backupKeys = [...state.files.keys()].filter(file => file.startsWith(v2Path + '.unreadable-') && file.endsWith('.bak'));
+  expect(backupKeys).toHaveLength(1);
+  expect(state.files.get(backupKeys[0])).toBe(corruptPayload);
+
+  const recovered = await providerShareApi.listReceived();
+  expect(recovered.authorityIncomplete).toBeUndefined();
+  expect(recovered.map(share => share.shareId).sort()).toEqual(['4d304999-legacy-share', 'private-agent-net-share']);
+});
+
+it('does not flag or back up a decryptable sharing vault when runtime route validation fails', () => {
+  stopAgentNetSharing();
+  const v3Path = '/unit-only-vault/owner-a/sharing-v3.enc';
+  const decryptableInvalidRoutePayload = Buffer.from('unit-vault:' + JSON.stringify({
+    version: 3,
+    seed: randomBytes(32).toString('base64url'),
+    routes: [{
+      role: 'host',
+      category: 'provider-share',
+      resourceId: 'lan-host-share',
+      server: 'http://192.0.2.10:47820',
+      networkId: 'private:lan-net',
+      rootPublicKey: 'root-key',
+      hostDeviceId: 'self-device',
+      slot: 'inactive-host-slot',
+      updatedAt: Date.now(),
+    }],
+  })).toString('base64');
+  state.files.set(v3Path, decryptableInvalidRoutePayload);
+
+  expect(() => agentNetSharingRoute('provider-share', 'lan-host-share')).toThrow('AGENT_NET_SHARING_VAULT_UNREADABLE');
+  expect(agentNetSharingVaultUnreadable()).toBe(false);
+  expect(backupUnreadableAgentNetSharingVaults()).toBe(0);
+  expect(state.files.get(v3Path)).toBe(decryptableInvalidRoutePayload);
 });
