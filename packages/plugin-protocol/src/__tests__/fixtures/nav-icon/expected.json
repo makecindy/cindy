@@ -268,5 +268,120 @@
     "messagesContain": [
       "无限循环"
     ]
+  },
+  "gradient-print.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warnings": []
+  },
+  "gradient-light-print.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warnings": []
+  },
+  "gradient-print-light.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warnings": []
+  },
+  "gradient-light-print-light.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warnings": []
+  },
+  "gradient-supports.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warnings": []
+  },
+  "gradient-light-supports.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warnings": []
+  },
+  "gradient-container.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warnings": []
+  },
+  "gradient-light-container.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warnings": []
+  },
+  "gradient-nested-unmatched.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warnings": []
+  },
+  "gradient-light-nested-unmatched.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warnings": []
+  },
+  "gradient-inline-condition.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warnings": []
+  },
+  "gradient-sheet-print.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warnings": []
+  },
+  "gradient-sheet-print-dark.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warnings": []
+  },
+  "gradient-sheet-contradictory.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warnings": []
+  },
+  "gradient-sheet-type.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warnings": []
+  },
+  "gradient-sheet-invalid-type.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warnings": []
+  },
+  "gradient-sheet-namespace.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warnings": []
+  },
+  "gradient-sheet-dark-all.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warningCodes": [
+      "NAV_ICON_LOW_CONTRAST"
+    ],
+    "expectedWarnings": [
+      {
+        "code": "NAV_ICON_LOW_CONTRAST",
+        "scheme": "dark",
+        "color": "#181818",
+        "source": "样式规则 .stop 的 stop-color"
+      }
+    ]
+  },
+  "gradient-screen-dark.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warningCodes": [
+      "NAV_ICON_LOW_CONTRAST"
+    ],
+    "expectedWarnings": [
+      {
+        "code": "NAV_ICON_LOW_CONTRAST",
+        "scheme": "dark",
+        "color": "#181818",
+        "source": "样式规则 .stop 的 stop-color"
+      }
+    ]
   }
 }

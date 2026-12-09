@@ -16,7 +16,7 @@ const shapes = new Set(['path', 'circle', 'rect', 'ellipse', 'polyline', 'polygo
 type Declared = { value: string; source: string };
 type Finding = { color: string; ratio: number; scheme: Scheme; source: string; origin: 'explicit' | 'currentColor' | 'default'; prop: string; text: boolean };
 function mediaScheme(media: string): Scheme | undefined {
-  const match = /^\(\s*prefers-color-scheme\s*:\s*(light|dark)\s*\)$/i.exec(media.trim());
+  const match = /^(?:(?:all|screen)\s+and\s+)?\(\s*prefers-color-scheme\s*:\s*(light|dark)\s*\)$/i.exec(media.trim());
   return match?.[1].toLowerCase() as Scheme | undefined;
 }
 
@@ -25,7 +25,10 @@ function ruleScope(sheet: Element, rule: postcss.Rule) {
   const media = sheet.getAttribute('media')?.trim();
   if (media && media.toLowerCase() !== 'all') conditions.push(media);
   for (let p = rule.parent; p && p.type !== 'root'; p = p.parent) {
-    if (p.type === 'atrule') conditions.push(p.name.toLowerCase() === 'media' ? p.params : '@' + p.name + ' ' + p.params);
+    if (p.type === 'atrule') {
+      if (p.name.toLowerCase() === 'media' && p.params.trim().toLowerCase() === 'all') continue;
+      conditions.push(p.name.toLowerCase() === 'media' ? p.params : '@' + p.name + ' ' + p.params);
+    } else if (p.type === 'rule') conditions.push('selector: ' + p.selector);
   }
   return conditions;
 }
@@ -61,14 +64,18 @@ function readRules(elements: Element[]) {
   const rules: { selectors: string[]; schemes: Scheme[]; unconditional: boolean; prop: string; value: string; important: boolean }[] = [];
   let hasDark = false;
   for (const sheet of elements.filter(el => el.tagName === 'style')) {
+    const type = sheet.getAttribute('type')?.toLowerCase();
+    if (type && type !== 'text/css') continue;
     try {
       const root = postcss.parse(sheet.textContent ?? '');
+      if (root.nodes.some(node => node.type === 'atrule' && node.name.toLowerCase() === 'namespace')) continue;
       root.walkDecls(decl => {
         const rule = decl.parent;
         if (rule?.type !== 'rule') return;
         const conditions = ruleScope(sheet, rule);
-        const schemes = (['light', 'dark'] as const).filter(scheme => conditions.every(condition => !mediaScheme(condition) || mediaScheme(condition) === scheme));
-        hasDark ||= conditions.some(condition => mediaScheme(condition) === 'dark');
+        const schemes = (['light', 'dark'] as const).filter(scheme => conditions.every(condition => mediaScheme(condition) === scheme));
+        if (!schemes.length) return;
+        hasDark ||= schemes.length === 1 && schemes[0] === 'dark';
         if (paints.has(decl.prop) || opacities.has(decl.prop) || decl.prop.startsWith('--')) {
           rules.push({ selectors: rule.selectors, schemes, unconditional: !conditions.length, prop: decl.prop, value: decl.value, important: !!decl.important });
         }
@@ -132,7 +139,8 @@ export function navIconWarnings(elements: Element[], file: string, changes: Set<
       const style = el.getAttribute('style');
       if (style) {
         try {
-          postcss.parse(style).walkDecls(decl => {
+          postcss.parse(style).each(decl => {
+            if (decl.type !== 'decl') return;
             if (decl.important || (priorities.get(decl.prop) ?? 0) < 10000) computed.set(decl.prop, { value: decl.value, source: `${describe(el)} 的 style 中的 ${decl.prop}` });
           });
         } catch { }

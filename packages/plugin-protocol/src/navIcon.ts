@@ -81,8 +81,8 @@ function moveStopStyle(el: Element, changes: Set<string>, hasStylesheet: boolean
     changes.add('已移除无效的 <stop> 行内样式');
     return;
   }
-  declarations.walkDecls(/^stop-(color|opacity)$/i, decl => {
-    if (decl.important) return;
+  declarations.each(decl => {
+    if (decl.type !== 'decl' || !/^stop-(color|opacity)$/i.test(decl.prop) || decl.important) return;
     if (hasStylesheet && el.getAttribute(decl.prop.toLowerCase()) === decl.value) return;
     el.setAttribute(decl.prop.toLowerCase(), decl.value);
     if (!hasStylesheet) decl.remove();

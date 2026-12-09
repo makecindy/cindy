@@ -4,18 +4,23 @@ import { sanitizeNavIcon } from '../navIcon.js';
 
 const fixture = (name: string) => readFileSync(new URL('./fixtures/nav-icon/' + name, import.meta.url), 'utf8');
 interface Expected {
-  ok: boolean; code?: string; reasonContains?: string; repeatInput?: number; contains?: string[]; absent?: string[]; warnings?: string[];
+  ok: boolean; unchanged?: boolean; code?: string; reasonContains?: string; repeatInput?: number; contains?: string[]; absent?: string[]; warnings?: string[];
   expectedWarnings?: Record<string, unknown>[]; warningCodes?: string[]; messagesContain?: string[]; changesContain?: string[];
 }
 const cases: Record<string, Expected> = JSON.parse(fixture('expected.json'));
 
 it.each(Object.entries(cases))('applies the shared navigation icon contract to %s', (name, expected) => {
-  const result = sanitizeNavIcon(fixture(name).repeat(expected.repeatInput ?? 1), name);
+  const input = fixture(name).repeat(expected.repeatInput ?? 1);
+  const result = sanitizeNavIcon(input, name);
   expect(result.ok).toBe(expected.ok);
   if (!result.ok) {
     expect(result.code).toBe(expected.code);
     if (expected.reasonContains) expect(result.reason).toContain(expected.reasonContains);
     return;
+  }
+  if (expected.unchanged) {
+    expect(result.svg).toBe(input);
+    expect(result.changes).toEqual([]);
   }
   for (const text of expected.contains ?? []) expect(result.svg).toContain(text);
   for (const text of expected.absent ?? []) expect(result.svg).not.toContain(text);
