@@ -537,10 +537,13 @@ export function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: S
               }
             }
             if (!imported && options.resumeSessionId && !keys.some(key => readAccountBinding(key, kind))) {
-              if (kind === 'openai') return startLegacy();
-              if (!readPool(kind)?.accounts.some(account => account.id === 'default'))
-                throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
-              await writeAccountBindings(keys, kind, 'default');
+              if (kind === 'openai') {
+                if (target.kind !== 'pi' || options.deviceHosted) return startLegacy();
+              } else {
+                if (!readPool(kind)?.accounts.some(account => account.id === 'default'))
+                  throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
+                await writeAccountBindings(keys, kind, 'default');
+              }
             }
           } catch (error) {
             throw new AgentStartupStoppedError(error);
