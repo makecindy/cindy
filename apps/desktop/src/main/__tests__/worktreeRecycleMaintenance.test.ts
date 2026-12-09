@@ -647,7 +647,7 @@ describe('durable worktree maintenance', () => {
     }
   });
 
-  it('relabels historically paused recycle-failed records blocked by Git lock files without retrying and ignores spoofed gitdirs', async () => {
+  it.each([{ legacyFlagsUsed: true }, { legacyFlagsUsed: false }])('preserves Git-lock pauses before historical retries and ignores spoofed gitdirs (legacy flags used: $legacyFlagsUsed)', async ({ legacyFlagsUsed }) => {
     const tmp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-git-lock-relabel-')));
     try {
       const repoDir = path.join(tmp, 'repo');
@@ -694,7 +694,7 @@ describe('durable worktree maintenance', () => {
       });
 
       state.records = [
-        await makePaused('locked-wt', lockedPath, 'recycle-failed', true),
+        await makePaused('locked-wt', lockedPath, 'recycle-failed', legacyFlagsUsed),
         await makePaused('unlocked-wt', unlockedPath, 'recycle-failed', true),
         await makePaused('spoofed-wt', spoofedPath, 'recycle-failed', true),
         await makePaused('sibling-spoof-wt', siblingSpoofPath, 'recycle-failed', true),
@@ -704,13 +704,18 @@ describe('durable worktree maintenance', () => {
         id, status: 'archived', source: 'desktop', currentDatabase: true,
       }));
 
-      await maintenance.start();
+      await git.withImplementation(async (args: string[], cwd: string) => ({
+        stdout: cwd === lockedPath && args[0] === 'config' && args.includes('core.sparseCheckout') ? 'true\n' : '',
+      }), () => maintenance.start());
       expect(closeAndRecycle).not.toHaveBeenCalled();
       expect(state.records[0]).toMatchObject({
         reason: 'git-locked',
         attempts: 3,
         retryPolicy: { state: 'paused', failures: 3, failedWorkMs: 2_500 },
       });
+      expect(state.records[0].sparseOrSubmoduleRetry).toBeUndefined();
+      expect(state.records[0].legacyArchiveRetry).toBe(legacyFlagsUsed ? true : undefined);
+      expect(state.records[0].largeListingRetry).toBe(legacyFlagsUsed ? true : undefined);
       expect(state.records[1]).toMatchObject({
         reason: 'recycle-failed',
         retryPolicy: { state: 'paused', failures: 3 },

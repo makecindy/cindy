@@ -508,13 +508,13 @@ export class WorktreeRecycleMaintenance {
     if (pendingLeaseReleases > 0) this.schedule(Date.now() + retryDelay(1));
     let records = await listRecycleRecords();
     if (this.initialPass) {
+      if (await this.reconcileGitLockPauses(records)) records = await listRecycleRecords();
       if (await this.retireRecoveryArchives(records)) records = await listRecycleRecords();
       if (await this.unpauseDeviceIdDriftRecords(records)) records = await listRecycleRecords();
       if (await this.unpauseSparseOrSubmoduleRecords(records)) records = await listRecycleRecords();
       if (await this.unpauseAsarRemovalRecords(records)) records = await listRecycleRecords();
       if (await this.unpauseConflictSnapshotRecords(records)) records = await listRecycleRecords();
       if (await this.reconcileMissingGitPauses(records)) records = await listRecycleRecords();
-      if (await this.reconcileGitLockPauses(records)) records = await listRecycleRecords();
     }
     if (this.initialPass) await this.releaseObsoleteSnapshots();
     const wakeIds = new Set(this.wakeIds);
