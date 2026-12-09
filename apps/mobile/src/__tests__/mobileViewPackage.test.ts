@@ -58,9 +58,10 @@ it('coalesces concurrent reads, caches content by owner and separates updated ve
   const owner = {};
   const signal = () => new AbortController().signal;
   const read = vi.fn(async (offset: number) => ({ offset, data: bytes.toString('base64') }));
+  const secondViewDescriptor: typeof descriptor = { ...descriptor, ticket: 'another-view' };
   const [a, b] = await Promise.all([
     mobileViewPackages.get(owner, 'host', descriptor, signal(), read),
-    mobileViewPackages.get(owner, 'host', { ...descriptor, ticket: 'another-view' }, signal(), read),
+    mobileViewPackages.get(owner, 'host', secondViewDescriptor, signal(), read),
   ]);
   expect(a).toBe(b);
   expect(await mobileViewPackages.get(owner, 'host', descriptor, signal(), read)).toBe(a);
