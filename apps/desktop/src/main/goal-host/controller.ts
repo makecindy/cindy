@@ -716,6 +716,7 @@ export class GoalController {
     let entryGeneration = operationBoundary.generation;
     let objectiveChanged = false;
     let rejectionFence = false;
+    let fencedEpoch: number | null = null;
     const entryChanged = (): boolean => {
       const current = this.turns.get(sessionId);
       return current !== operationBoundary || current.generation !== entryGeneration;
@@ -768,6 +769,7 @@ export class GoalController {
         }
         if (rejectionRetry) {
           operationBoundary.rejectionRetryEpoch += 1;
+          fencedEpoch = operationBoundary.rejectionRetryEpoch;
           rejectionFence = true;
         }
       }
@@ -776,9 +778,18 @@ export class GoalController {
       try {
         committed = await this.commitEdit(operationBoundary, state, normalized, noteCommitted, deadline);
       } catch (error) {
-        if (rejectionFence && this.dispatchRejectionRetries.has(sessionId) && !this.timers.has(sessionId)) {
+        const retryTargetIsCurrent = (): boolean =>
+          rejectionFence &&
+          this.turns.get(sessionId) === operationBoundary &&
+          operationBoundary.generation === entryGeneration &&
+          operationBoundary.rejectionRetryEpoch === fencedEpoch &&
+          !operationBoundary.cancelled &&
+          !operationBoundary.finalized &&
+          this.dispatchRejectionRetries.has(sessionId) &&
+          !this.timers.has(sessionId);
+        if (retryTargetIsCurrent()) {
           const current = await this.deps.storage.get(sessionId).catch(() => null);
-          if (current?.status === 'active' && this.turns.get(sessionId) === operationBoundary && !this.timers.has(sessionId)) {
+          if (current?.status === 'active' && retryTargetIsCurrent()) {
             this.scheduleContinuation(sessionId);
           }
         }
@@ -2435,12 +2446,14 @@ export class GoalController {
   ): Promise<true | void> {
     if (this.disposed) return;
     const lifecycleBoundary = this.turns.get(sessionId);
-    if (!lifecycleBoundary || lifecycleBoundary.cancelled) return;
+    if (!lifecycleBoundary || lifecycleBoundary.cancelled || lifecycleBoundary.finalized) return;
     const lifecycleGeneration = lifecycleBoundary.generation;
     const lifecycleRejectionRetryEpoch = lifecycleBoundary.rejectionRetryEpoch;
     const isCurrentLifecycle = (): boolean =>
       this.turns.get(sessionId) === lifecycleBoundary &&
-      lifecycleBoundary.generation === lifecycleGeneration;
+      lifecycleBoundary.generation === lifecycleGeneration &&
+      lifecycleBoundary.rejectionRetryEpoch === lifecycleRejectionRetryEpoch &&
+      !lifecycleBoundary.finalized;
     let state: GoalState | null;
     try {
       state = opts?.first?.state ?? await this.deps.storage.get(sessionId);
@@ -2509,10 +2522,7 @@ export class GoalController {
       if (opts?.throwOnRestoreFailure || (!persisted && opts?.throwOnUnpersistedRestoreFailure)) throw error;
       return;
     }
-    if (
-      !isCurrentLifecycle() ||
-      lifecycleBoundary.rejectionRetryEpoch !== lifecycleRejectionRetryEpoch
-    ) return;
+    if (!isCurrentLifecycle()) return;
     const kind: 'first' | 'continuation' = state.turnsUsed === 0 ? 'first' : 'continuation';
     if (this.isBusy(sessionId)) {
       this.deps.logger.info('[goal] session busy, retry fire soon', { sessionId, kind });

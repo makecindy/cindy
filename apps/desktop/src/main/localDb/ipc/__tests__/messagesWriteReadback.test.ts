@@ -185,7 +185,7 @@ describe('message write paths avoid large-content readback', () => {
     },
   );
 
-  it.each(['held read', 'microtasks'] as const)(
+  it.each(['held read', 'slow terminal', 'post schedule', 'microtasks'] as const)(
     'keeps a cancelled turn paused when a failed objective edit fences a rejection retry (%s)',
     async interleaving => {
       const db = h.sqlite!;
@@ -246,6 +246,7 @@ describe('message write paths avoid large-content readback', () => {
         isSessionInTurn: () => false, stopActiveGoalTurn() {}, emitStatus() {}, logger: console,
         ensureInputReady: async () => {
           if (!gatePreflight) return true;
+          gatePreflight = false;
           preflightReached.resolve();
           return preflightGate;
         },
@@ -258,7 +259,7 @@ describe('message write paths avoid large-content readback', () => {
         await controller.setGoal({ sessionId: 's1', objective: 'old objective' });
         expect(sends).toHaveLength(1);
 
-        if (interleaving === 'held read') {
+        if (interleaving === 'held read' || interleaving === 'slow terminal') {
           gatePreflight = true;
           await vi.advanceTimersByTimeAsync(500);
           await preflightReached.promise;
@@ -268,6 +269,19 @@ describe('message write paths avoid large-content readback', () => {
           const update = controller.updateGoal('s1', { objective: 'new objective' });
           await expect(update).rejects.toThrow('objective edit rejected');
           releasePreflight();
+          if (interleaving === 'slow terminal') await vi.advanceTimersByTimeAsync(680);
+          releaseRead.resolve();
+        } else if (interleaving === 'post schedule') {
+          gatePreflight = true;
+          await vi.advanceTimersByTimeAsync(500);
+          await preflightReached.promise;
+          const update = controller.updateGoal('s1', { objective: 'new objective' });
+          await expect(update).rejects.toThrow('objective edit rejected');
+          holdNextRead = true;
+          emitAbort();
+          await readReached.promise;
+          releasePreflight();
+          await vi.advanceTimersByTimeAsync(680);
           releaseRead.resolve();
         } else {
           const update = controller.updateGoal('s1', { objective: 'new objective' });
@@ -291,6 +305,80 @@ describe('message write paths avoid large-content readback', () => {
       }
     },
   );
+
+
+  it('does not block a committed objective when the previous input preparation fails', async () => {
+    const db = h.sqlite!;
+    db.exec([
+      'CREATE TABLE session_goals (session_id TEXT PRIMARY KEY, objective TEXT, status TEXT,',
+      'budget_tokens INTEGER, max_turns INTEGER, no_progress_limit INTEGER, turns_used INTEGER,',
+      'tokens_used INTEGER, no_progress_streak INTEGER, usage_reset_at INTEGER,',
+      'network_first_failed_at INTEGER, network_online_attempts INTEGER, last_reason TEXT,',
+      'agent_kind TEXT, started_at INTEGER, updated_at INTEGER);',
+    ].join(' '));
+    const sends: string[] = [];
+    let listener: ((event: unknown) => void) | null = null;
+    let gatePreflight = false;
+    let rejectPreflight: () => void = () => {};
+    const preflightGate = new Promise<boolean>((_resolve, reject) => {
+      rejectPreflight = () => reject(new Error('queue offline'));
+    });
+    const preflightReached = Promise.withResolvers<void>();
+    const session: SessionLike = {
+      id: 's1',
+      agentKind: 'codex' as const,
+      async send(message, sendOpts) {
+        sends.push(typeof message === 'string' ? message : String(message.content));
+        sendOpts?.onDispatching?.();
+        return sends.length === 1
+          ? { accepted: false, reason: 'provider-rejected-before-dispatch' }
+          : { accepted: true };
+      },
+      onEvent(next) {
+        listener = next as (event: unknown) => void;
+        return () => { if (listener === next) listener = null; };
+      },
+      getTurnGeneration: () => 0,
+      isTurnRunning: () => false,
+      abort: async () => {},
+    };
+    const storage = new GoalStorage(() => h.client.drizzle);
+    const controller = new GoalController({
+      storage, commitEdit: commitDesktopGoalEdit,
+      getSession: () => session, ensureSession: async () => session,
+      isSessionInTurn: () => false, stopActiveGoalTurn() {}, emitStatus() {}, logger: console,
+      ensureInputReady: async () => {
+        if (!gatePreflight) return true;
+        gatePreflight = false;
+        preflightReached.resolve();
+        return preflightGate;
+      },
+      getDefaults: () => ({ maxTurns: 10, budgetTokens: null, noProgressLimit: null }),
+      now: () => Date.now(),
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    vi.setSystemTime(1_000);
+    try {
+      await controller.setGoal({ sessionId: 's1', objective: 'old objective' });
+      expect(sends).toHaveLength(1);
+      gatePreflight = true;
+      await vi.advanceTimersByTimeAsync(500);
+      await preflightReached.promise;
+
+      await controller.updateGoal('s1', { objective: 'new objective' });
+      rejectPreflight();
+      await vi.advanceTimersByTimeAsync(2_000);
+      await new Promise<void>(resolve => setImmediate(resolve));
+
+      expect(db.prepare('SELECT status, objective, last_reason FROM session_goals').get())
+        .toEqual({ status: 'active', objective: 'new objective', last_reason: null });
+      expect(sends).toHaveLength(2);
+      expect(sends[1]).toContain('new objective');
+    } finally {
+      vi.useRealTimers();
+      await controller.dispose();
+    }
+  });
 
   it('does no extra owner lookup or DB work for an unsubscribed message broadcast', () => {
     const stamp = vi.mocked(getSafeDataOwnerPushStamp);
