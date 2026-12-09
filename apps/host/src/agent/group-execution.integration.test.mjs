@@ -41,6 +41,8 @@ import { createHostServer } from '../server.mjs';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { createHostBotGroupOutboxRuntime } from '../ipc-bindings/maker-bot-group-outbox-runtime.ts';
 import { makerBotGroupOutboxIpcBindings } from '../ipc-bindings/maker-bot-group-outbox.ts';
+import { groupMessageEditFamily } from '../assembly/group-message-edit.ts';
+import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
 import { getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.ts';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.ts';
@@ -257,13 +259,26 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
     if (endpoint.startsWith('/messages/')) {
       const [, , id, action] = endpoint.split('/');
       const message = roomMessages.find(m => m.id === id);
-      if (action === 'continue') { enqueue(message); return {}; }
+      if (action === 'continue') {
+        if (loopback && plans.some(plan => plan.status === 'waiting')) throw new ChatResponseError('PLAN_OPEN', 409);
+        if (loopback && message && [...executions.values()].some(e => e.source_message_id === id && e.status === 'stopping')) {
+          throw new ChatResponseError('DISCUSSION_ACTIVE', 409);
+        }
+        enqueue(message);
+        return {};
+      }
       if (action === 'cancel-planning') return {};
       if (!message) throw new ChatResponseError('MESSAGE_NOT_FOUND', 404);
       if (method === 'PATCH') {
         if (body.operationId?.startsWith('task-card:')) lose('task-card-edit');
+        if (body.expectedRevision !== undefined) {
+          if (message.revision !== body.expectedRevision) throw new ChatResponseError('REVISION_CONFLICT', 409);
+          for (const e of executions.values()) {
+            if (e.source_message_id === id && ['running', 'queued'].includes(e.status)) e.status = 'cancelled';
+          }
+        }
         message.content = body.content;
-        return { revision: ++message.revision };
+        return { id, revision: ++message.revision };
       }
       lose(`source:${id}`);
       return message;
@@ -321,7 +336,7 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
         res.end(JSON.stringify(result));
       } catch (error) {
         res.writeHead(error instanceof ChatResponseError ? error.status : 500);
-        res.end('{"code":"FIXTURE_REQUEST_FAILED"}');
+        res.end(JSON.stringify(error instanceof ChatResponseError ? { error: { code: error.message } } : { code: 'FIXTURE_REQUEST_FAILED' }));
       }
     });
     await new Promise(resolve => chatServer.listen(0, '127.0.0.1', resolve));
@@ -549,6 +564,88 @@ for (const legacy of [false, true]) {
   });
 }
 
+async function groupIpcProxy(t, f, entries, bindings) {
+  const getAuthState = () => ({ ...getActiveDataOwnerPushStamp(), canEnterApp: true });
+  const route = createHostIpcRoute({ instanceId: 'group-ipc-live', entries,
+    bindings,
+    readOwnerStamp: getActiveDataOwnerPushStamp,
+    assertWritable: f.assertWritable,
+  });
+  const server = createHostServer({
+    token: 'fixture', instanceId: 'group-ipc-live', ipcRoute: route, getAuthState,
+    probe: () => ({ runtime: { state: 'ready' } }), isOwnerReady: () => true,
+    serverLog: { info() {}, debug() {}, warn() {}, error() {} },
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  });
+  return createHostIpcProxy({ baseUrl: `http://127.0.0.1:${server.address().port}`, token: 'fixture',
+    instanceId: 'group-ipc-live', readOwner: getAuthState, applyAuthState() {} });
+}
+
+test('standalone Host edits a thread reply, reruns its active execution once, and returns the current revision on conflict', async t => {
+  const f = await fixture(t, { loopback: true });
+  const entry = findHostIpcEntry('maker:chat-server:editMessage');
+  const bindings = groupMessageEditFamily.bind(testAssemblyContext({
+    groupMessageEditor: f.groupEntry, assertWritable: f.assertWritable, profileHoldGeneration: f.profileHoldGeneration,
+    localDbAdmission: { readOwnerStamp: getActiveDataOwnerPushStamp, isOwnerBoundaryPending: () => false },
+  }));
+  const proxy = await groupIpcProxy(t, f, [entry], bindings);
+  const caller = { id: 'edit-window', signal: new AbortController().signal };
+  const root = f.say(f.human, 'Root');
+  const quote = { type: 'card', namespace: 'cindy.quote', schemaRevision: 1, fallback: 'Root',
+    data: { messageId: root.id, authorName: 'Me', authorKind: 'user', excerpt: 'Root', attachmentCount: 0, attachmentName: null, seq: root.seq } };
+  const media = { type: 'media', mediaId: randomUUID(), caption: 'spec.png' };
+  const reply = f.say(f.human, '', { threadRootId: root.id, content: [quote, { type: 'text', text: 'Long report' }, media] });
+  const oldRun = f.enqueue(reply, { bot_id: f.peerActor, status: 'running' });
+  const input = { groupId: f.scope.id, messageId: reply.id, expectedRevision: 1, text: 'Summary', clientId: randomUUID() };
+  const edit = input => proxy.invoke(entry, [input], caller);
+  assert.deepEqual(await edit(input), { ok: true, revision: 2, rerun: 'restarted' });
+  assert.equal(oldRun.status, 'cancelled');
+  assert.deepEqual(reply.content, [quote, { type: 'text', text: 'Summary' }, media]);
+  assert.deepEqual(await edit(input), { ok: true, revision: 2, unchanged: true });
+  assert.deepEqual(await edit({ ...input, clientId: randomUUID(), text: 'Concurrent edit' }),
+    { ok: false, errorCode: 'REVISION_CONFLICT', latestRevision: 2, latestText: 'Summary' });
+  const continued = f.requests.filter(r => r.route.endsWith('/continue') && r.method === 'POST');
+  assert.deepEqual(continued.map(r => r.route), [`/conversations/${f.scope.id}/messages/${reply.id}/continue`]);
+  const other = f.say(f.guest, 'Private draft');
+  assert.deepEqual(await edit({ ...input, messageId: other.id }), { ok: false, errorCode: 'AUTHOR_REQUIRED' });
+  assert.deepEqual(await edit({ ...input, messageId: root.id, clientId: randomUUID() }), { ok: true, revision: 2 });
+  assert.equal(f.requests.filter(r => r.route.endsWith('/continue') && r.method === 'POST').length, 1);
+  const slow = f.say(f.human, 'Still stopping');
+  f.enqueue(slow, { bot_id: f.peerActor, status: 'queued' });
+  const stopping = f.enqueue(slow, { bot_id: f.peerActor, status: 'stopping' });
+  const slowRoute = `/conversations/${f.scope.id}/messages/${slow.id}/continue`;
+  const delayed = edit({ ...input, messageId: slow.id, clientId: randomUUID() });
+  await until(() => f.requests.some(r => r.route === slowRoute), 'first Continue during stop');
+  stopping.status = 'cancelled';
+  assert.deepEqual(await delayed, { ok: true, revision: 2, rerun: 'restarted' });
+  const attempts = f.requests.filter(r => r.route === slowRoute);
+  assert.equal(attempts.length, 2);
+  assert.equal(attempts[0].body.operationId, attempts[1].body.operationId);
+  const blocked = f.say(f.human, 'Pending plan');
+  f.enqueue(blocked, { bot_id: f.peerActor, status: 'running' });
+  f.plans.push({ id: randomUUID(), status: 'waiting' });
+  assert.deepEqual(await edit({ ...input, messageId: blocked.id, clientId: randomUUID() }),
+    { ok: true, revision: 2, rerun: 'blocked_by_plan' });
+  assert.equal(blocked.content[0].text, 'Summary');
+  const stopped = f.say(f.human, 'Waiting for a device');
+  const waitingRun = f.enqueue(stopped, { bot_id: f.peerActor, status: 'running' });
+  assert.deepEqual(await edit({ ...input, messageId: stopped.id, clientId: randomUUID(), rerunIfActive: false }), { ok: true, revision: 2 });
+  assert.equal(waitingRun.status, 'cancelled');
+  assert.ok(!f.requests.some(r => r.route.endsWith(`/${stopped.id}/continue`)));
+  const writes = f.requests.filter(r => r.method === 'PATCH').length;
+  f.hold(true);
+  try {
+    await assert.rejects(edit({ ...input, expectedRevision: 2, clientId: randomUUID() }));
+    assert.equal(f.requests.filter(r => r.method === 'PATCH').length, writes);
+  } finally {
+    f.hold(false);
+  }
+});
+
 async function outboxFixture(t, afterService, options = {}) {
   const f = await fixture(t, { ...options, loopback: true });
   const owner = () => {
@@ -574,26 +671,9 @@ async function outboxFixture(t, afterService, options = {}) {
   const command = findHostIpcEntry('maker:bot-group:outbox-command');
   const send = findHostIpcEntry('maker:bot-group:send');
   const entries = [findHostIpcEntry('maker:bot-group:outbox'), command, send];
-  const getAuthState = () => ({ ...getActiveDataOwnerPushStamp(), canEnterApp: true });
-  const route = createHostIpcRoute({ instanceId: 'outbox-live', entries,
-    bindings: Object.fromEntries(entries.map(({ channel }) => [channel, (args, ctx) =>
-      makerBotGroupOutboxIpcBindings(runtime)[channel](args, ctx)])),
-    readOwnerStamp: getActiveDataOwnerPushStamp,
-    assertWritable: f.assertWritable,
-  });
-  const server = createHostServer({
-    token: 'fixture', instanceId: 'outbox-live', ipcRoute: route, getAuthState,
-    probe: () => ({ runtime: { state: 'ready' } }), isOwnerReady: () => true,
-    serverLog: { info() {}, debug() {}, warn() {}, error() {} },
-  });
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  t.after(async () => {
-    server.closeAllConnections();
-    await new Promise(resolve => server.close(resolve));
-    runtime.dispose();
-  });
-  const proxy = createHostIpcProxy({ baseUrl: `http://127.0.0.1:${server.address().port}`, token: 'fixture',
-    instanceId: 'outbox-live', readOwner: getAuthState, applyAuthState() {} });
+  const proxy = await groupIpcProxy(t, f, entries, Object.fromEntries(entries.map(({ channel }) => [channel,
+    (args, ctx) => makerBotGroupOutboxIpcBindings(runtime)[channel](args, ctx)])));
+  t.after(() => runtime.dispose());
   const windowAbort = new AbortController();
   let document = { id: 'window-1', signal: windowAbort.signal };
   const cmd = (action, fields, caller = document) => proxy.invoke(command, [{ owner: owner(), action, ...fields }], caller);

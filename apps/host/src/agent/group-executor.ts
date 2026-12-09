@@ -32,6 +32,7 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
   feed: ReturnType<typeof createHostGroupChanges>;
   autoContinueRooms: { read(): string[]; save(rooms: string[]): void };
   refreshActors(): Promise<ExecutionSupport>;
+  onMessageChanged(room: string, messageId: string, deleted: boolean, data?: unknown): void;
   changed(roomId: string): void;
 }) {
   let support = initial;
@@ -376,6 +377,9 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
           const data = change.data as { status?: unknown; botId?: unknown } | undefined;
           const bot = chatId.safeParse(data?.botId);
           const id = chatId.safeParse(change.entityId);
+          if (id.success && (change.type === 'message.updated' || change.type === 'message.deleted')) {
+            ports.onMessageChanged(roomId, id.data, change.type === 'message.deleted', change.data);
+          }
           if (change.type !== 'execution.changed' || data?.status !== 'queued' || !bot.success || !id.success || !claimable(bot.data)) continue;
           core.noteQueuedExecution(bot.data, id.data, roomId);
           noteWork(bot.data, roomId);

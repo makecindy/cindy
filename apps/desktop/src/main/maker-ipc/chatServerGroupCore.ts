@@ -56,6 +56,7 @@ export interface ChatMe {
 }
 
 export const chatId = z.string().uuid();
+export const chatOperationId = z.string().min(8).max(160).regex(/^[a-zA-Z0-9_.:-]+$/);
 export const isGroupRoom = (room: Pick<Room, 'kind'>) => room.kind === 'group';
 export const readChatMe = (request: ChatRequest) => request<ChatMe>('/me');
 export const readChatActors = (request: ChatRequest) => request<Actor[]>('/actors');

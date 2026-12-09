@@ -183,7 +183,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     return () => !disposed && !isAppSessionBoundaryPending() && owner === activeOwnerScopeKey()
       && db === getCurrentDbClientSnapshot() && generation === ports.profileHoldGeneration() && auth === authGeneration;
   };
-  const request = async <T>(route: string, method = 'GET', body?: unknown, actorId?: string, readOnly = false): Promise<T> => {
+  const request = async <T>(route: string, method = 'GET', body?: unknown, actorId?: string, readOnly = false, checkWrite?: () => void): Promise<T> => {
     const current = captureScope();
     const authority = writeAuthority.getStore();
     if (method !== 'GET' && !authority) throwIpcError('PERMISSION_DENIED', 'Group write requires controller authorization');
@@ -196,18 +196,20 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     let dispatched = false;
     const beforeDispatch = authority?.signal && method !== 'GET' ? () => {
       assertCurrent();
+      checkWrite?.();
       dispatched = true;
     } : undefined;
     try {
       const result = await ports.request<T>(route, signal, method, body, actorId, () => {
         dispatched = false;
         assertCurrent();
+        checkWrite?.();
       }, readOnly, undefined, beforeDispatch);
-      if (!beforeDispatch) assertCurrent();
+      if (!beforeDispatch || !authority?.acknowledge) assertCurrent();
       return result;
     } catch (error) {
       if (error instanceof RequestNotSentError) throw error.cause ?? error;
-      if (dispatched && !(error instanceof ChatResponseError && error.status >= 400 && error.status < 500 && error.status !== 408)) {
+      if (dispatched && authority?.acknowledge && !(error instanceof ChatResponseError && error.status >= 400 && error.status < 500 && error.status !== 408)) {
         throwIpcError('RESULT_UNKNOWN', 'The group write was dispatched without a receipt');
       }
       throw error;
@@ -383,6 +385,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
         ...install.bind(scope), me: person.me, assistant: person.assistant, projection: liveProjection,
         snapshot: id => validatedSnapshot(executionRequest, id), controllerSnapshot: snapshot,
         controllerDirectSnapshot: id => validatedSnapshot(request, id, 'direct'),
+        postContinue: (route, body, check) => request(route, 'POST', body, undefined, false, check),
         controllerRequest: request, feed: changes, changed: emitChanged, directory: person.executionDirectory,
         outboxReceipt: () => writeAuthority.getStore()?.acknowledge,
         rethrowOutboxError(error) {
@@ -664,6 +667,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
             if (!value || !['queued', 'needs_input'].includes(value.status)) break;
             const person = await identity();
             if (value.bot_id !== person.assistant || value.requester_id !== person.self) throw new Error('ROLE_REQUIRED');
+            activeExecution().cancelMessageEdits(id, value.source_message_id);
             const epoch = botGroupStopRunEpoch(value);
             await request(`/conversations/${id}/executions/${value.id}/control${epoch === undefined ? '' : `?runEpoch=${epoch}`}`, 'POST', {
               operationId: randomUUID(), action: 'stop',
@@ -850,6 +854,18 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     return service.sendMessage(input, origin);
   };
   return { ...provider, refreshExecution, stopExecution, listDesktopGroups, sendMessage,
+    editMessage(input: unknown, assertWritable: () => void, signal: AbortSignal) {
+      const current = captureScope();
+      const assertCurrent = () => {
+        signal.throwIfAborted();
+        assertWritable();
+        if (!current() || ports.profileHeld()) throwIpcError('PRECONDITION_FAILED', 'Group profile ownership changed');
+      };
+      assertCurrent();
+      if (!execution?.current()) return Promise.resolve({ ok: false as const, errorCode: 'HOST_NOT_READY' });
+      const active = execution;
+      return writeAuthority.run({ assertCurrent, signal }, () => active.editMessage(input));
+    },
     sendOutboxMessage(input: unknown, authority: BotGroupOutboxSendAuthority) {
       authority.assertCurrent();
       return writeAuthority.run(authority, () => sendMessage(input));

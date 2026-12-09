@@ -570,6 +570,7 @@ describe('server group feature parity', () => {
     let forcePatchConflict = false;
     let forcePatchTimeoutAfterCommit = false;
     let editedOnce = false;
+    const editWrites: string[] = [];
     const patchCalls: Array<{ route: string; body: Record<string, unknown> }> = [];
     const continueCalls: Array<{ route: string; body: Record<string, unknown> }> = [];
     let continueAttempts = 0;
@@ -592,6 +593,7 @@ describe('server group feature parity', () => {
         return { body: { ...storedMessage, id: otherMsgId, authorId: '30000000-0000-4000-8000-000000000002' } };
       }
       if (route === `/conversations/${roomId}/messages/${msgId}` && method === 'PATCH') {
+        editWrites.push('PATCH');
         patchCalls.push({ route, body: body as Record<string, unknown> });
         if (forcePatchConflict) {
           forcePatchConflict = false;
@@ -607,6 +609,7 @@ describe('server group feature parity', () => {
         return { body: { id: msgId, revision: storedMessage.revision } };
       }
       if (route === `/conversations/${roomId}/messages/${msgId}/continue` && method === 'POST') {
+        editWrites.push('continue');
         continueCalls.push({ route, body: body as Record<string, unknown> });
         if (continueErrorMode === 'plan_open') {
           return { status: 409, body: { error: { code: 'PLAN_OPEN' } } };
@@ -646,6 +649,7 @@ describe('server group feature parity', () => {
     await vi.advanceTimersByTimeAsync(200);
     const edited = await editedPromise;
     expect(edited).toEqual({ ok: true, revision: 2, rerun: 'restarted' });
+    expect(editWrites).toEqual(['PATCH', 'continue', 'continue']);
     expect(patchCalls).toHaveLength(1);
     expect(patchCalls[0]!.body).toEqual({
       operationId: 'edit-op-normal-1',

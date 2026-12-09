@@ -2988,6 +2988,7 @@ const companionCloudReads = createHostCompanionCloudReadPort({
   holdGeneration: taskWriteAdmission.profileHoldGeneration,
 });
 const hostAssemblyContext = createHostAssemblyContext({
+  groupMessageEditor: () => groupEntry,
   profileDir, runtime, eventHub, assertWritable: assertHostIpcWritable, goal: hostGoal,
   billing: {
     request: serverApi, token: () => currentSessionToken, membershipKind: () => accountUser?.membershipKind, now: () => Date.now(),
