@@ -3,7 +3,7 @@ import { parseOrcaRemoteLead } from '../../../desktop/src/shared/orcaRemoteWorke
 import type { SessionRowSnapshot } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.ts';
 import type { AgentInputCoordinator } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
 import {
-  isActiveCompanionFailoverSession,
+  isStartupResumableBotSession,
   type CompanionFailoverSnapshot,
 } from '../../../desktop/src/main/maker-ipc/automaticContinueEligibility.ts';
 import type { SavedNetworkRecoveryWait } from '../../../desktop/src/main/maker-ipc/networkRecoveryStore.ts';
@@ -78,7 +78,7 @@ export function createStartupResumeDispatcher(ports: StartupResumeDispatcherPort
     if (row.source === 'bot') {
       const isShadowed = ports.companionShadow();
       if (!isShadowed) return false;
-      if (!isActiveCompanionFailoverSession(await ports.readCompanion(sessionId, isShadowed))) return false;
+      if (!isStartupResumableBotSession(await ports.readCompanion(sessionId, isShadowed))) return false;
     }
     return true;
   };

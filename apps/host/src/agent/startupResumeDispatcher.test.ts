@@ -91,9 +91,9 @@ async function fixture(t: TestContext) {
       activeTurnStartedAt: STARTED, createdAt: 1, updatedAt: 1, ...patch,
     }).run();
   };
-  const seedBot = (id: string, role: 'canonical' | 'history', profileStatus: 'active' | 'paused') => {
+  const seedBot = (id: string, role: typeof botSessionLinks.$inferInsert['role'], profileStatus: 'active' | 'paused', hiddenAt: number | null = null) => {
     seed(id, { source: 'bot' });
-    client.drizzle.insert(botProfiles).values({ id: `bot-${id}`, displayName: id, status: profileStatus, createdAt: 1, updatedAt: 1 }).run();
+    client.drizzle.insert(botProfiles).values({ id: `bot-${id}`, displayName: id, status: profileStatus, hiddenAt, createdAt: 1, updatedAt: 1 }).run();
     client.drizzle.insert(botSessionLinks).values({ id: `link-${id}`, botId: `bot-${id}`, sessionId: id, role, createdAt: 1 }).run();
   };
   const networkWaits = createNetworkRecoveryStore({ filePath: () => path.join(root, 'network-waits.json'), scopeKey: () => 'owner', log: quiet });
@@ -180,10 +180,15 @@ test('the eligibility gate blocks exactly the sessions each Desktop startup rule
   f.seedBot('bot-history', 'history', 'active');
   f.seedBot('bot-paused', 'canonical', 'paused');
   f.seedBot('bot-shadowed', 'canonical', 'active');
+  f.seedBot('bot-hidden', 'canonical', 'active', 2);
+  for (const role of ['delegation', 'channel', 'thread', 'routine', 'group', 'collab'] as const) f.seedBot(`bot-${role}`, role, 'active');
+  f.seedBot('bot-routine-shadowed', 'routine', 'active');
+  f.seedBot('bot-delegation-shadowed', 'delegation', 'active');
+  f.seedBot('bot-thread-shadowed', 'thread', 'active');
   f.state.turnRunning.add('in-turn');
   f.state.shared.add('shared');
   f.state.goal.add('goal');
-  f.state.shadowed.add('bot-bot-shadowed');
+  for (const id of ['bot-shadowed', 'bot-routine-shadowed', 'bot-delegation-shadowed', 'bot-thread-shadowed']) f.state.shadowed.add(`bot-${id}`);
   await f.coordinator.ensureQueueRestored('user-stopped');
   f.coordinator.stop('user-stopped', { keepQueue: true, pauseQueue: true });
   await f.coordinator.ensureQueueRestored('awaiting-permission');
@@ -202,7 +207,9 @@ test('the eligibility gate blocks exactly the sessions each Desktop startup rule
     eligible: true, 'in-turn': false, 'user-stopped': false, 'awaiting-permission': false,
     'usage-wait': false, 'network-wait': false, 'stopped-record': true, 'turn-ended': false, archived: false,
     'remote-lead': false, shared: false, goal: false, worker: false,
-    'bot-failover': true, 'bot-history': false, 'bot-paused': false, 'bot-shadowed': false,
+    'bot-failover': true, 'bot-history': false, 'bot-paused': false, 'bot-shadowed': false, 'bot-hidden': false,
+    'bot-delegation': true, 'bot-channel': true, 'bot-thread': true, 'bot-routine': true, 'bot-group': false, 'bot-collab': false,
+    'bot-routine-shadowed': false, 'bot-delegation-shadowed': true, 'bot-thread-shadowed': true,
   };
   const actual: Record<string, boolean> = {};
   for (const id of Object.keys(expected)) actual[id] = await f.dispatcher.isEligible(id);
