@@ -388,6 +388,7 @@ import {
   invalidateRunningSessionScheduleEntries,
   invalidateScheduleIndexForDevice,
   isCurrentSessionScheduleIndex,
+  archivedPageNeedsScheduleHistory,
   loadDeviceSessionScheduleIndex,
   replaceSessionScheduleIndexEntries,
   scheduleIndexSessionIdsForDevice,
@@ -1327,6 +1328,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     if (!homeSyncTargetDeviceIdsRef.current.has(deviceId)) return;
     const pendingSeq = markHomeScheduleIndexDirty(deviceId);
     if (!screenFocusedRef.current || AppState.currentState !== 'active') return;
+    const includeHistory = requestedListFilter === 'archived'
+      && archivedPageNeedsScheduleHistory(deviceId, sessionIds, remoteSessionStore.getHomeSessions());
     const expectedHomeSyncGeneration = options?.homeSyncGeneration
       ?? homeSyncGenerationByDeviceRef.current.get(deviceId);
     if (
@@ -1342,13 +1345,13 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       return loadDeviceSessionScheduleIndex(deviceId, invoke,
         () => screenFocusedRef.current && AppState.currentState === 'active'
           && homeAccountGenerationRef.current === expectedAccountGeneration
-          && isCurrentHomeSyncTarget(deviceId, expectedHomeSyncGeneration));
+          && isCurrentHomeSyncTarget(deviceId, expectedHomeSyncGeneration), includeHistory);
     })
       .then((nextIndex) => {
         if (!nextIndex) return;
         if (homeAccountGenerationRef.current !== expectedAccountGeneration) return;
         if (!isCurrentHomeSyncTarget(deviceId, expectedHomeSyncGeneration)) return;
-        if (!isCurrentSessionScheduleIndex(deviceId, nextIndex)) return;
+        if (!isCurrentSessionScheduleIndex(deviceId, nextIndex, includeHistory)) return;
         const timings = remoteScheduleEventStore.getSnapshot(deviceId).scheduleTimings;
         reconcileMobileScheduleUnreadRuns(deviceId, nextIndex);
         setScheduleIndex((current) => replaceSessionScheduleIndexEntries(
@@ -1362,7 +1365,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       })
       .catch(() => {
       });
-  }, [accountGeneration, invoke, isCurrentHomeSyncTarget, markHomeScheduleIndexDirty]);
+  }, [accountGeneration, invoke, isCurrentHomeSyncTarget, markHomeScheduleIndexDirty, requestedListFilter]);
 
   const hydrateDeviceSessionsOnce = useCallback((
     device: DeviceView,
