@@ -3138,10 +3138,11 @@ const hostAssemblyContext = createHostAssemblyContext({
     insertMessage: insertSessionMessage,
     async validateTaskModel(route) {
       if (route.harness === 'acp' || route.agentDeviceId) return false;
+      const agent = route.harness === 'claude' ? 'claude-code' : route.harness;
+      if (!agentGraph?.agents.includes(agent)) return false;
       await waitForModelVisibilityMirror();
       const { providers } = await listProviders({ gateway: currentGateway(), ownerId: runtime.owner });
-      const agent = route.harness === 'claude' ? 'claude-code' : route.harness;
-      return connectedProvidersForAgent(providers, agent).some(provider =>
+      return agentGraph?.agents.includes(agent) === true && connectedProvidersForAgent(providers, agent).some(provider =>
         (!route.providerId || provider.id === route.providerId) && (provider.models[agent] ?? []).some(model =>
           model.id === route.model && isModelSelectableForNewRoute(model, { userProvider: provider.source === 'user' })
           && isModelVisible(getModelVisibilityOverride(agent, provider.id, model.id), model.defaultEnabled)

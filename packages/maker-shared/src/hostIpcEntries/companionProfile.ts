@@ -28,6 +28,9 @@ export const COMPANION_PROFILE_IPC: readonly HostIpcEntry[] = [
     result: { type: 'string', enum: ['ready', 'needs-identity', 'not-ready', 'unavailable', 'failed'] },
   },
   {
+    ...local, channel: 'local-db:bots:retry-invitation', access: 'write', params: [id], result: { type: 'void' },
+  },
+  {
     ...local, channel: 'local-db:bots:search-history', access: 'read',
     params: [{ type: 'object', properties: {
       botId: id, query: { ...text, maxLength: 500 }, limit: { type: 'json', optional: true },

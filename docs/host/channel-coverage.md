@@ -674,6 +674,7 @@
 | `local-db:bots:projects:set` | invoke | A（伙伴与 IM） | — | 0 | `localDb/ipc/bots.ts` |
 | `local-db:bots:read-state:get` | invoke | contract | — | 1 | `maker-ipc/botReadStateIpc.ts` 等 2 个文件 |
 | `local-db:bots:read-state:update` | invoke | contract | — | 6 | `maker-ipc/botReadStateIpc.ts` 等 2 个文件 |
+| `local-db:bots:retry-invitation` | invoke | contract | — | 0 | `localDb/ipc/bots.ts` 等 2 个文件 |
 | `local-db:bots:search-history` | invoke | contract | — | 0 | `localDb/ipc/bots.ts` 等 2 个文件 |
 | `local-db:bots:skills:core` | invoke | contract | — | 0 | `localDb/ipc/botSkillSettingsIpc.ts` 等 2 个文件 |
 | `local-db:bots:skills:delete` | invoke | contract | — | 0 | `localDb/ipc/botSkillSettingsIpc.ts` 等 2 个文件 |

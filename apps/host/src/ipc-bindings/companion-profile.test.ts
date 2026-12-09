@@ -231,7 +231,7 @@ async function prepareFixture(
     profileHoldGeneration: () => generation, assertWritable,
     async readEffectiveBotModelChain() { await onModelRead?.(); return [route]; },
     insertMessage: createHostMessageStore({ getOwner: getCurrentDbClientSnapshot, publish: event => messageEvents.push(event) }),
-    closeSession: async () => {}, onChanged() {}, onProjectAliasesChanged() {}, async validateTaskModel() { return true; }, log,
+    closeSession: async () => {}, onChanged(_id: string) {}, onProjectAliasesChanged() {}, async validateTaskModel() { return true; }, log,
   };
   setBotSkillMigrationWriteAdmission(() => captureHostTaskWriteAdmission(ports));
   after(() => setBotSkillMigrationWriteAdmission());
@@ -369,6 +369,55 @@ test('local companion creation writes on the Host and rejects drafts and profile
   assert.equal(Reflect.get(profile, 'name'), 'New companion');
   assert.equal(Reflect.get(profile, 'capabilities').projectMode, true);
   assert.equal(f.opened.db.prepare('SELECT COUNT(*) FROM bot_profiles WHERE id = ?').pluck().get('host-created'), 1);
+});
+
+test('rejects an unavailable invitation route before persisting a profile', { timeout: 12_000 }, async t => {
+  const host = await fixture(t);
+  const ports = { ...host.ports, async validateTaskModel() { return false; } };
+  const create = companionProfileIpcBindings(host.profileDir, ports)['local-db:bots:create'];
+  const before = host.writes();
+  await assert.rejects(async () => create([{ id: 'no-harness', name: 'Unavailable', prepareInvitation: true }], {
+    owner: ports.readOwnerStamp(), caller: 'local', signal: t.signal,
+  }), /Model route unavailable/);
+  assert.equal(host.writes(), before);
+});
+
+test('retries a failed ordinary invitation through the Host IPC only while writable', { timeout: 12_000 }, async t => {
+  const host = await fixture(t);
+  const client = getDbClient();
+  const botId = 'failed-invitation';
+  const retry = 'local-db:bots:retry-invitation';
+  const writer = createHostCompanionProfileWriter({ ...host.ports, profileDir: host.profileDir,
+    captureOwner: () => ({ client, userDataDir: host.ownerRoot, assertCurrent() {} }),
+    queueBotInvitation() {},
+  });
+  await writer.createBotProfile({ id: botId, name: 'Failed invitation', prepareInvitation: true });
+  const version = and(eq(botProfileVersions.botId, botId), eq(botProfileVersions.version, 1));
+  const [pending] = await client.drizzle.select({ json: botProfileVersions.capabilitiesJson }).from(botProfileVersions).where(version);
+  const config = JSON.parse(pending.json);
+  await client.drizzle.update(botProfileVersions).set({ capabilitiesJson: JSON.stringify({
+    ...config, invitation: { ...config.invitation, stage: 'failed' },
+  }) }).where(version).run();
+  const readProfile = async () => (await client.drizzle.select({ json: botProfileVersions.capabilitiesJson, sessionId: botProfiles.canonicalSessionId })
+    .from(botProfiles).innerJoin(botProfileVersions, and(eq(botProfileVersions.botId, botProfiles.id),
+      eq(botProfileVersions.version, botProfiles.currentVersion))).where(eq(botProfiles.id, botId)))[0];
+  const ready = Promise.withResolvers<void>();
+  host.ports.onChanged = id => {
+    if (id !== botId) return;
+    void readProfile().then(profile => {
+      if (profile && JSON.parse(profile.json).invitation?.stage === 'ready') ready.resolve();
+    }).catch(ready.reject);
+  };
+  const before = host.writes();
+  host.hold(true);
+  await assert.rejects(host.invoke(retry, botId), /PRECONDITION_FAILED/);
+  assert.equal(host.writes(), before);
+  host.hold(false);
+  await assert.rejects(host.invoke(retry, 'fixture'), /PRECONDITION_FAILED/);
+  await host.invoke(retry, botId);
+  await ready.promise;
+  assert.ok((await readProfile()).sessionId);
+  assert.equal(host.messageEvents.length, 1);
 });
 
 test('Host continues a committed ordinary invitation after the renderer request is cancelled', { timeout: 12_000 }, async t => {

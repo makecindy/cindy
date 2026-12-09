@@ -6470,6 +6470,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('local-db:bots:search-history', body),
       create: (body: unknown): Promise<unknown> => ipcRenderer.invoke('local-db:bots:create', body),
       update: (body: unknown): Promise<unknown> => ipcRenderer.invoke('local-db:bots:update', body),
+      retryInvitation: (botId: string): Promise<void> => ipcRenderer.invoke('local-db:bots:retry-invitation', botId),
       createCanonicalSession: (body: unknown): Promise<unknown> =>
         ipcRenderer.invoke('local-db:bots:create-canonical-session', body),
       history: (botId: string): Promise<unknown[]> =>

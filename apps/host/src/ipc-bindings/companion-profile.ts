@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { and, eq, notInArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, notInArray, sql } from 'drizzle-orm';
 import { matchesHostIpcOwnerStamp, type HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
@@ -71,7 +71,7 @@ function validateInvitationRoute(ports: CompanionProfileIpcPorts, config: Record
 }
 
 function enqueueCompanionInvitation(profileDir: string, ports: CompanionProfileIpcPorts, botId: string,
-  owner: Pick<ReturnType<typeof acquireOwner>, 'client' | 'userDataDir'>, assertWritable: () => void) {
+  owner: Pick<ReturnType<typeof acquireOwner>, 'client' | 'userDataDir'>, assertWritable: () => void, retry = false) {
   const { t } = createMainI18n(() => []);
   assertWritable();
   const scope = { ...owner, assertCurrent: assertWritable, assertWritable };
@@ -96,11 +96,22 @@ function enqueueCompanionInvitation(profileDir: string, ports: CompanionProfileI
     },
     canStartWelcome: config => validateInvitationRoute(ports, config),
     broadcastProfileChanged: ({ botId: id }) => ports.onChanged(id),
-  }, false, { translate: t, insertOpening: (_client, sessionId, message, assertCommit) => {
+  }, retry, { translate: t, insertOpening: (_client, sessionId, message, assertCommit) => {
     assertCommit();
     return ports.insertMessage(sessionId, { ...message }, { requireNoUserMessage: true, assertCommit });
   },
   });
+}
+
+function readOrdinaryInvitations(client: ReturnType<typeof acquireOwner>['client'], stages: readonly string[], botId?: string) {
+  const capabilities = sql`CASE WHEN json_valid(${botProfileVersions.capabilitiesJson}) THEN ${botProfileVersions.capabilitiesJson} ELSE '{}' END`;
+  return client.drizzle.select({ id: botProfiles.id }).from(botProfiles)
+    .innerJoin(botProfileVersions, and(eq(botProfileVersions.botId, botProfiles.id), eq(botProfileVersions.version, botProfiles.currentVersion)))
+    .where(and(botId === undefined ? undefined : eq(botProfiles.id, botId), notInArray(botProfiles.status, ['archived', 'deleting']),
+      inArray(sql`json_extract(${capabilities}, '$.invitation.stage')`, stages),
+      sql`COALESCE(json_extract(${capabilities}, '$.invitation.avatarRequested'), 0) = 0`,
+      sql`json_extract(${capabilities}, '$.invitation.draft') IS NULL`,
+      sql`json_extract(${capabilities}, '$.invitation.welcomeClientId') IS NULL`));
 }
 
 export async function recoverHostCompanionInvitations(profileDir: string, ports: CompanionProfileIpcPorts): Promise<void> {
@@ -110,14 +121,7 @@ export async function recoverHostCompanionInvitations(profileDir: string, ports:
   const assertWritable = captureInvitationAdmission(ports, stamp, snapshot);
   assertWritable();
   const owner = { client: snapshot.client, userDataDir: ownerScopedUserDataPath() };
-  const capabilities = sql`CASE WHEN json_valid(${botProfileVersions.capabilitiesJson}) THEN ${botProfileVersions.capabilitiesJson} ELSE '{}' END`;
-  const profiles = await owner.client.drizzle.select({ id: botProfiles.id }).from(botProfiles)
-    .innerJoin(botProfileVersions, and(eq(botProfileVersions.botId, botProfiles.id), eq(botProfileVersions.version, botProfiles.currentVersion)))
-    .where(and(notInArray(botProfiles.status, ['archived', 'deleting']),
-      sql`json_extract(${capabilities}, '$.invitation.stage') IN ('profile', 'skills', 'avatar', 'welcome')`,
-      sql`COALESCE(json_extract(${capabilities}, '$.invitation.avatarRequested'), 0) = 0`,
-      sql`json_extract(${capabilities}, '$.invitation.draft') IS NULL`,
-      sql`json_extract(${capabilities}, '$.invitation.welcomeClientId') IS NULL`));
+  const profiles = await readOrdinaryInvitations(owner.client, ['profile', 'skills', 'avatar', 'welcome']);
   assertWritable();
   for (const { id } of profiles) enqueueCompanionInvitation(profileDir, ports, id, owner, assertWritable);
 }
@@ -163,6 +167,17 @@ export function companionProfileIpcBindings(profileDir: string, ports: Companion
       const capabilities = body.capabilities && typeof body.capabilities === 'object' && !Array.isArray(body.capabilities)
         ? body.capabilities : {};
       return writer.createBotProfile({ ...body, capabilities: { projectMode: true, ...capabilities } });
+    },
+    async 'local-db:bots:retry-invitation'([raw], ctx) {
+      const botId = readText(raw, 'botId', 128, true);
+      const owner = acquireOwner(ports, ctx);
+      const assertBackground = captureInvitationAdmission(ports, ctx.owner, owner.snapshot);
+      assertBackground();
+      const [invitation] = await readOrdinaryInvitations(owner.client, ['failed'], botId);
+      owner.assertCurrent();
+      assertBackground();
+      if (!invitation) throwIpcError('PRECONDITION_FAILED', 'No failed ordinary invitation to retry');
+      enqueueCompanionInvitation(profileDir, ports, botId, owner, assertBackground, true);
     },
     async 'local-db:bots:create-canonical-session'([raw], ctx) {
       const body = requireObject(raw);

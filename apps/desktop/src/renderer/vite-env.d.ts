@@ -5933,6 +5933,7 @@ interface ElectronAPI {
       ) => Promise<import('../shared/botLifecycle').BotHistorySearchResponse>;
       create: (body: unknown) => Promise<unknown>;
       update: (body: unknown) => Promise<unknown>;
+      retryInvitation: (botId: string) => Promise<void>;
       createCanonicalSession: (body: {
         botId: string;
         expectedCanonicalSessionId: string | null;

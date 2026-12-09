@@ -15,6 +15,7 @@ export const companionProfileFamily = {
     'local-db:bots:search-history',
     'local-db:bots:owns-project',
     'local-db:bots:project-repository',
+    'local-db:bots:retry-invitation',
   ],
   replyScope: ctx => captureCompanionProfileReplyScope(ctx.companionProfile),
   resultFields: {
