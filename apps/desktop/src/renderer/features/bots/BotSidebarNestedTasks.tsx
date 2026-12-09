@@ -1,12 +1,21 @@
-import { useCallback, useEffect, useState, type MouseEvent } from 'react';
+import { useCallback, useState, type MouseEvent } from 'react';
+import { isSharedTaskPeer } from '@cindy/device-link';
 import { ArrowUpRight, ChevronDown, ChevronRight, Users } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuFixedAnchor,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+} from '@/components/ui/dropdown-menu';
 import { Tip } from '@/components/ui/tooltip';
-import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
-import { useSessionLifecycleActions } from '@/features/cc-agent/hooks/useSessionLifecycleActions';
+import { canQueueOfflineSessionArchive } from '@/features/cc-agent/lib/offlineSessionArchive';
+import { isRemoteSessionWriteBlocked } from '@/features/cc-agent/lib/remoteSessionWriteGuard';
+import { isEmptyDraftSession } from '@/features/cc-agent/lib/sessionDisplayTitle';
 import { SIDEBAR_LIST_ROW_ACTIVE_CLASS } from '@/features/cc-agent/sidebar/listRowStyle';
 import { SectionCollapse } from '@/features/cc-agent/sidebar/SectionCollapse';
 import { finishSessionDrag, startSessionDrag } from '@/features/cc-agent/splitGroupDnd';
@@ -32,10 +41,32 @@ import type { BotWorkspaceTaskItem, BotWorkspaceTasksSummary } from './useBotWor
 
 export const MAX_NESTED_VISIBLE = 4;
 
+export type BotNestedTaskAction = (
+  id: string,
+  action: 'archive' | 'delete',
+  session: BotWorkspaceTaskItem['session'],
+) => void;
+
 interface NestedTaskContextMenuState {
   item: BotWorkspaceTaskItem;
   x: number;
   y: number;
+  trigger: HTMLButtonElement | null;
+}
+
+function nestedTaskContextMenuFromEvent(
+  event: MouseEvent<HTMLElement>,
+  item: BotWorkspaceTaskItem,
+): NestedTaskContextMenuState {
+  event.preventDefault();
+  event.stopPropagation();
+  const clickedButton = event.target instanceof Element ? event.target.closest('button') : null;
+  return {
+    item,
+    x: event.clientX,
+    y: event.clientY,
+    trigger: clickedButton ?? event.currentTarget.querySelector('button'),
+  };
 }
 
 function NestedTaskContextMenu({
@@ -43,48 +74,26 @@ function NestedTaskContextMenu({
   onClose,
   onOpenInMain,
   onOpenInNewWindow,
+  onTaskAction,
 }: {
   state: NestedTaskContextMenuState | null;
   onClose: () => void;
   onOpenInMain: (item: BotWorkspaceTaskItem) => void;
   onOpenInNewWindow: (item: BotWorkspaceTaskItem) => void;
+  onTaskAction?: BotNestedTaskAction;
 }) {
   const { t } = useTranslation();
-  const { confirm } = useConfirmDialog();
   const { patchLocal } = useCCSessions({ includeArchived: 'all' });
-  const { runSessionAction } = useSessionLifecycleActions({ includeArchived: 'all' });
-
-  useEffect(() => {
-    if (!state) return;
-    const onPointerDown = (event: PointerEvent) => {
-      const target = event.target as HTMLElement | null;
-      if (target?.closest('[data-testid="bot-nested-task-context-menu"]')) return;
-      onClose();
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose();
-    };
-    window.addEventListener('pointerdown', onPointerDown, true);
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      window.removeEventListener('pointerdown', onPointerDown, true);
-      window.removeEventListener('keydown', onKeyDown);
-    };
-  }, [onClose, state]);
 
   if (!state) return null;
-  const { item, x, y } = state;
+  const { item, x, y, trigger } = state;
   const session = item.session;
   const isPinned = Boolean(session.pinnedAt);
-  const remoteBlocked = Boolean(
-    session.deviceLinkDeviceId &&
-      session.deviceLinkConnectionStatus &&
-      session.deviceLinkConnectionStatus !== 'connected',
-  );
+  const sharedPeer = isSharedTaskPeer(session.deviceLinkDeviceId ?? '');
+  const remoteBlocked = sharedPeer || isRemoteSessionWriteBlocked(session);
   const canMarkRead = item.unreadDone && item.attention === 'done';
 
   const handlePin = async () => {
-    onClose();
     if (remoteBlocked) return;
     const oldPinnedAt = session.pinnedAt;
     const nextPinnedAt = oldPinnedAt != null ? null : new Date().toISOString();
@@ -98,72 +107,62 @@ function NestedTaskContextMenu({
   };
 
   const handleMarkRead = () => {
-    onClose();
     if (!clearSessionAttention(session.id, { intent: 'passive' }) && session.deviceLinkDeviceId) {
       clearSystemSessionAttention(session.id);
     }
   };
 
-  const handleArchive = async () => {
-    onClose();
-    if (remoteBlocked) return;
-    await runSessionAction(session.id, 'archive', { activeSessionId: undefined });
-  };
-
-  const handleDelete = async () => {
-    onClose();
-    if (remoteBlocked) return;
-    const confirmed = await confirm({
-      title: t('ccAgent.sidebar.confirmDelete.title'),
-      description: t('ccAgent.sidebar.confirmDelete.description'),
-      confirmText: t('ccAgent.sidebar.confirmDelete.confirm'),
-      cancelText: t('ccAgent.sidebar.confirmDelete.cancel'),
-      confirmVariant: 'destructive',
-    });
-    if (!confirmed) return;
-    await runSessionAction(session.id, 'delete', { activeSessionId: undefined });
-  };
-
-  const left = Math.max(8, Math.min(x, (typeof window !== 'undefined' ? window.innerWidth : 1200) - 208));
-  const top = Math.max(8, Math.min(y, (typeof window !== 'undefined' ? window.innerHeight : 800) - 240));
-  const itemClass =
-    'flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-12 text-[var(--text-primary)] transition-colors hover:bg-[var(--surface-hover)] focus-visible:bg-[var(--surface-hover)] focus-visible:outline-none disabled:opacity-40';
-
   return (
-    <div
-      role="menu"
-      data-testid="bot-nested-task-context-menu"
-      style={{ left, top }}
-      className="fixed z-popover w-48 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] p-1"
-    >
-      <button type="button" role="menuitem" className={itemClass} onClick={() => { onClose(); onOpenInMain(item); }}>
-        {t('bots.workspace.openInMain')}
-      </button>
-      <button type="button" role="menuitem" className={itemClass} onClick={() => { onClose(); onOpenInNewWindow(item); }}>
-        {t('ccAgent.sidebar.sessionMenu.openInNewWindow')}
-      </button>
-      {canMarkRead ? (
-        <button type="button" role="menuitem" className={itemClass} onClick={handleMarkRead}>
-          {t('agentIsland.native.markRead')}
-        </button>
-      ) : null}
-      <div className="my-1 h-px bg-[var(--border-default)]" />
-      <button type="button" role="menuitem" disabled={remoteBlocked} className={itemClass} onClick={() => void handlePin()}>
-        {isPinned ? t('ccAgent.sidebar.sessionMenu.unpin') : t('ccAgent.sidebar.sessionMenu.pin')}
-      </button>
-      <button type="button" role="menuitem" disabled={remoteBlocked} className={itemClass} onClick={() => void handleArchive()}>
-        {t('ccAgent.sidebar.sessionMenu.archived')}
-      </button>
-      <button
-        type="button"
-        role="menuitem"
-        disabled={remoteBlocked}
-        className={cn(itemClass, 'text-[var(--status-error)]')}
-        onClick={() => void handleDelete()}
+    <DropdownMenu open onOpenChange={(open) => { if (!open) onClose(); }}>
+      <DropdownMenuFixedAnchor x={x} y={y} />
+      <DropdownMenuContent
+        data-testid="bot-nested-task-context-menu"
+        className="min-w-48"
+        align="start"
+        collisionPadding={8}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          if (trigger?.isConnected && document.activeElement === document.body) {
+            trigger.focus({ preventScroll: true });
+          }
+        }}
       >
-        {t('ccAgent.sidebar.sessionMenu.delete')}
-      </button>
-    </div>
+        <DropdownMenuItem onSelect={() => onOpenInMain(item)}>
+          {t('bots.workspace.openInMain')}
+        </DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => onOpenInNewWindow(item)}>
+          {t('ccAgent.sidebar.sessionMenu.openInNewWindow')}
+        </DropdownMenuItem>
+        {canMarkRead ? (
+          <DropdownMenuItem onSelect={handleMarkRead}>
+            {t('agentIsland.native.markRead')}
+          </DropdownMenuItem>
+        ) : null}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem disabled={remoteBlocked} onSelect={() => void handlePin()}>
+          {isPinned ? t('ccAgent.sidebar.sessionMenu.unpin') : t('ccAgent.sidebar.sessionMenu.pin')}
+        </DropdownMenuItem>
+        {onTaskAction && !sharedPeer && (
+          <>
+            {!isEmptyDraftSession(session) && (
+              <DropdownMenuItem
+                disabled={remoteBlocked && !canQueueOfflineSessionArchive(session)}
+                onSelect={() => onTaskAction(session.id, 'archive', session)}
+              >
+                {t('ccAgent.sidebar.sessionMenu.archived')}
+              </DropdownMenuItem>
+            )}
+            <DropdownMenuItem
+              disabled={remoteBlocked}
+              variant="danger"
+              onSelect={() => onTaskAction(session.id, 'delete', session)}
+            >
+              {t('ccAgent.sidebar.sessionMenu.delete')}
+            </DropdownMenuItem>
+          </>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
@@ -215,6 +214,7 @@ export interface BotSidebarNestedTasksProps {
   expanded: boolean;
   activeTaskId: string | null;
   now: number;
+  onTaskAction?: BotNestedTaskAction;
 }
 
 export function BotSidebarNestedTasks({
@@ -227,6 +227,7 @@ export function BotSidebarNestedTasks({
   expanded,
   activeTaskId,
   now,
+  onTaskAction,
 }: BotSidebarNestedTasksProps) {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -297,12 +298,6 @@ export function BotSidebarNestedTasks({
     });
   };
 
-  const handleRowContextMenu = (event: MouseEvent, item: BotWorkspaceTaskItem) => {
-    event.preventDefault();
-    event.stopPropagation();
-    setContextMenu({ item, x: event.clientX, y: event.clientY });
-  };
-
   const canOpenGlanceOverview = Boolean(bot && partnerSessionId && partnerRoute && !rightSidebarHost?.isDetached?.());
   const visibleTasks = !canOpenGlanceOverview && showAllInline
     ? activeTasks
@@ -327,7 +322,7 @@ export function BotSidebarNestedTasks({
                 data-task-bucket={item.bucket}
                 data-task-status={item.status}
                 draggable
-                onContextMenu={(event) => handleRowContextMenu(event, item)}
+                onContextMenu={(event) => setContextMenu(nestedTaskContextMenuFromEvent(event, item))}
                 onDragStart={(event) =>
                   startSessionDrag(event, {
                     sessionId: task.id,
@@ -425,6 +420,7 @@ export function BotSidebarNestedTasks({
       <NestedTaskContextMenu
         state={contextMenu}
         onClose={closeMenu}
+        onTaskAction={onTaskAction}
         onOpenInMain={(item) => void openTaskInMain(item, false)}
         onOpenInNewWindow={(item) => void openTaskInMain(item, true)}
       />
@@ -449,12 +445,14 @@ export function BotIconStripActiveTasks({
   activeTaskId,
   now,
   onToggleExpand,
+  onTaskAction,
 }: {
   entries: readonly IconStripPartnerTaskEntry[];
   expanded: boolean;
   activeTaskId: string | null;
   now: number;
   onToggleExpand: () => void;
+  onTaskAction?: BotNestedTaskAction;
 }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -562,11 +560,7 @@ export function BotIconStripActiveTasks({
               data-task-bucket={item.bucket}
               data-task-status={item.status}
               draggable
-              onContextMenu={(event) => {
-                event.preventDefault();
-                event.stopPropagation();
-                setContextMenu({ item, x: event.clientX, y: event.clientY });
-              }}
+              onContextMenu={(event) => setContextMenu(nestedTaskContextMenuFromEvent(event, item))}
               onDragStart={(event) =>
                 startSessionDrag(event, {
                   sessionId: task.id,
@@ -671,6 +665,7 @@ export function BotIconStripActiveTasks({
       <NestedTaskContextMenu
         state={contextMenu}
         onClose={closeMenu}
+        onTaskAction={onTaskAction}
         onOpenInMain={(item) => void openTaskInMain(item, false)}
         onOpenInNewWindow={(item) => void openTaskInMain(item, true)}
       />

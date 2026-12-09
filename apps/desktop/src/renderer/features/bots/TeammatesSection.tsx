@@ -10,6 +10,7 @@ import {
   BotIconStripActiveTasks,
   BotNestedExpandToggle,
   BotSidebarNestedTasks,
+  type BotNestedTaskAction,
   type IconStripPartnerTaskEntry,
 } from './BotSidebarNestedTasks';
 import {
@@ -158,9 +159,10 @@ function useAvatarRowCapacity(element: HTMLDivElement | null): number {
   return width > 0 ? Math.max(1, Math.floor((width + 4) / AVATAR_SLOT_PX)) : Number.POSITIVE_INFINITY;
 }
 
-export function TeammatesSection({ onNestedTaskKeys, inboxNow }: {
+export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction }: {
   onNestedTaskKeys?: (keys: ReadonlySet<string>) => void;
   inboxNow?: number;
+  onTaskAction?: BotNestedTaskAction;
 } = {}) {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
@@ -814,6 +816,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow }: {
         expanded={isNestedExpanded(rowKey)}
         activeTaskId={(selected ? activeGlanceTaskId : null) ?? activeMainTaskId}
         now={now}
+        onTaskAction={onTaskAction}
       />
     );
   };
@@ -1018,6 +1021,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow }: {
             expanded={groupExpanded}
             activeTaskId={activeMainTaskId}
             now={now}
+            onTaskAction={onTaskAction}
           />
         ) : null}
       </BotGroupSidebarRow>
@@ -1506,6 +1510,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow }: {
           expanded={collapsed ? collapsedTasksExpanded : iconTasksExpanded}
           activeTaskId={activeGlanceTaskId ?? activeMainTaskId}
           now={now}
+          onTaskAction={onTaskAction}
           onToggleExpand={() =>
             collapsed
               ? setCollapsedTasksExpanded((value) => !value)
@@ -1946,6 +1951,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow }: {
             expanded={collapsedTasksExpanded}
             activeTaskId={activeGlanceTaskId ?? activeMainTaskId}
             now={now}
+            onTaskAction={onTaskAction}
             onToggleExpand={() => setCollapsedTasksExpanded((value) => !value)}
           />
         );

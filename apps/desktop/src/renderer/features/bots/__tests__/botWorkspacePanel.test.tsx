@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '@/lib/ccAgent.types';
 import { botTaskLiveDetail, classifyBotWorkspaceTasks, collectGroupAssistantSessions } from '../useBotWorkspaceData';
@@ -595,6 +595,67 @@ describe('BotSidebarNestedTasks', () => {
         selectedTaskId: 't-1',
       }),
     );
+  });
+
+  it.each([
+    ['list', 'connected'],
+    ['avatars', 'connected'],
+    ['list', 'disconnected'],
+  ] as const)('uses the standard actions and connection rules in %s view (%s)', async (view, connection) => {
+    const session = makeSession({
+      id: 'remote-task',
+      title: 'Review checkout',
+      deviceLinkDeviceId: 'remote-device',
+      deviceLinkConnectionStatus: connection,
+      userSendAt: '2026-12-06T09:40:00Z',
+    });
+    const summary = classifyBotWorkspaceTasks([session], new Set(), new Map(), new Map(), () => null);
+    const onTaskAction = vi.fn();
+    const partner = {
+      bot: { id: 'bot-1', name: 'Cindy', sessionId: 'root-s1' },
+      partnerRoute: '/bots/bot-1/session/root-s1',
+      partnerSelected: true,
+      cloudHome: false,
+    };
+    const props = { expanded: true, activeTaskId: null, now: Date.now(), onTaskAction };
+    const { container } = render(
+      view === 'list'
+        ? <BotSidebarNestedTasks {...partner} {...props} summary={summary} />
+        : <BotIconStripActiveTasks
+            {...props}
+            entries={[{ ...partner, partnerKey: 'bot-1', item: summary.sidebarTasks[0]! }]}
+            onToggleExpand={() => {}}
+          />,
+    );
+
+    const row = screen.getByText('Review checkout');
+    const rowButton = row.closest('button')!;
+    rowButton.focus();
+    fireEvent.contextMenu(rowButton, { clientX: 280, clientY: 180 });
+    const menu = screen.getByRole('menu');
+    menu.focus();
+    fireEvent.keyDown(menu, { key: 'Escape' });
+    await waitFor(() => {
+      expect(screen.queryByRole('menu')).toBeNull();
+      expect(document.activeElement).toBe(rowButton);
+    });
+    expect(onTaskAction).not.toHaveBeenCalled();
+
+    fireEvent.contextMenu(row, { clientX: 280, clientY: 180 });
+    fireEvent.click(screen.getByRole('menuitem', { name: 'ccAgent.sidebar.sessionMenu.archived' }));
+    expect(onTaskAction).toHaveBeenNthCalledWith(1, session.id, 'archive', session);
+
+    fireEvent.contextMenu(row, { clientX: 280, clientY: 180 });
+    expect(container.contains(screen.getByRole('menu'))).toBe(false);
+    const deleteItem = screen.getByRole('menuitem', { name: 'ccAgent.sidebar.sessionMenu.delete' });
+    fireEvent.click(deleteItem);
+    if (connection === 'disconnected') {
+      expect(deleteItem.getAttribute('aria-disabled')).toBe('true');
+      expect(onTaskAction).toHaveBeenCalledTimes(1);
+    } else {
+      expect(onTaskAction).toHaveBeenNthCalledWith(2, session.id, 'delete', session);
+      expect(onTaskAction).toHaveBeenCalledTimes(2);
+    }
   });
 
   it('renders collapsible active partner tasks under Avatar Mode (BotIconStripActiveTasks) and drills into Level-2', () => {
