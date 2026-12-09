@@ -71,6 +71,8 @@ describe('dialogue workspace directory', () => {
     await writeDialogueWorkspaceDirectory(root);
     const project = path.join(root, 'my-project');
     const dialogue = path.join(root, '2026-12-09', 'session');
+    const { allocateDialogueRecoveryWorkspace } = await import('../maker-ipc/dialogueRecoveryWorkspace');
+    const recovered = await allocateDialogueRecoveryWorkspace('session', project, 'unrestored-worktree');
     const logger = { trace: vi.fn(), debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), fatal: vi.fn(), child: () => logger };
     const deps = {
       logger, basePath: userDataDir, sqliteFactory: (file: string) => new Database(file),
@@ -78,7 +80,7 @@ describe('dialogue workspace directory', () => {
     };
     const legacy = new MakerMemoryManager(deps);
     try {
-      for (const [dir, name] of [[project, 'private'], [dialogue, 'dialogue']]) {
+      for (const [dir, name] of [[project, 'private'], [dialogue, 'dialogue'], [recovered, 'recovered']]) {
         await legacy.write(dir, { type: 'project', name, title: name, description: name, body: name });
       }
     } finally {
@@ -88,8 +90,13 @@ describe('dialogue workspace directory', () => {
     try {
       await current.listScopes();
       expect(current.memoryScopesFor(project).project).toBe(project);
+      for (const dir of [recovered, path.join(recovered, 'child')]) {
+        expect(current.memoryScopesFor(dir)).toEqual({ user: USER_MEMORY_SCOPE_KEY, project: null });
+      }
+      expect(isDialogueWorkdir(path.join(path.dirname(recovered), 'ordinary-project'))).toBe(false);
+      expect(isDialogueWorkdir(path.join(root, 'worktree-recovery', path.basename(recovered)))).toBe(false);
       expect((await (await current.getStore(USER_MEMORY_SCOPE_KEY)).list()).map(row => row.filename))
-        .toEqual(['project_dialogue.md']);
+        .toEqual(['project_dialogue.md', 'project_recovered.md']);
       expect((await (await current.getStore(project)).read('project_private.md')).body).toContain('private');
     } finally {
       current.dispose();
