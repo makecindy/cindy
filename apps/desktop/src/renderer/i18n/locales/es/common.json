@@ -6512,6 +6512,7 @@
     },
     "chatEmbedding": {
       "cell": {
+        "runtimeUnavailable": "La indexación semántica de los chats no está disponible en este modo. Se conserva tu preferencia.",
         "label": "Habilitar la indexación semántica del chat",
         "description": "Los mensajes nuevos y las consultas de búsqueda semántica se envían al modelo vectorial (voyage-4) para crear vectores. Los vectores de mensajes se almacenan en un índice local. Solo se indexan los mensajes creados después de activar esta opción; el historial de chat existente no se indexa retroactivamente."
       },

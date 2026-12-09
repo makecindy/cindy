@@ -8246,12 +8246,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
       enabled: boolean;
       isCustomized?: boolean;
       defaultEnabled?: boolean;
+      available?: boolean;
+      configuredEnabled?: boolean;
     }> => ipcRenderer.invoke('maker:chat-embedding:get'),
     onChatEmbeddingChanged: fanOutMakerChatEmbeddingChanged,
     chatEmbeddingSet: (
       enabled: boolean,
       owner: { dataOwnerId: string | null; ownerGeneration: number },
-    ): Promise<{ enabled: boolean; isCustomized: boolean; defaultEnabled: boolean }> =>
+    ): Promise<{ enabled: boolean; isCustomized: boolean; defaultEnabled: boolean; available?: boolean; configuredEnabled?: boolean }> =>
       ipcRenderer.invoke('maker:chat-embedding:set', enabled, owner),
     chatEmbeddingReset: (owner: {
       dataOwnerId: string | null;
@@ -8260,6 +8262,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       enabled: boolean;
       isCustomized: boolean;
       defaultEnabled: boolean;
+      available?: boolean;
+      configuredEnabled?: boolean;
     }> => ipcRenderer.invoke('maker:chat-embedding:reset', owner),
 
     gitSafetyGet: (): Promise<{

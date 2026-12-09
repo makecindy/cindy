@@ -6433,6 +6433,7 @@
     },
     "chatEmbedding": {
       "cell": {
+        "runtimeUnavailable": "Die semantische Chat-Indizierung ist in diesem Modus nicht verfügbar. Deine Einstellung bleibt gespeichert.",
         "label": "Semantische Chat-Indexierung aktivieren",
         "description": "Neue Nachrichten und semantische Suchanfragen werden an das Vektormodell (voyage-4) gesendet, um Vektoren zu erstellen. Nachrichtenvektoren werden in einem lokalen Index gespeichert. Nur Nachrichten, die nach der Aktivierung dieser Einstellung erstellt wurden, werden indiziert. Vorhandener Chatverlauf wird nicht aufgefüllt."
       },

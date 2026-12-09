@@ -6512,6 +6512,7 @@
     },
     "chatEmbedding": {
       "cell": {
+        "runtimeUnavailable": "A indexação semântica das conversas não está disponível neste modo. Sua preferência é mantida.",
         "label": "Ativar indexação semântica de conversas",
         "description": "Novas mensagens e consultas de busca semântica são enviadas ao modelo vetorial (voyage-4) para criar vetores. Os vetores das mensagens são armazenados em um índice local. Apenas mensagens criadas após a ativação desta configuração são indexadas; o histórico existente não é indexado retroativamente."
       },

@@ -6418,6 +6418,7 @@
     },
     "chatEmbedding": {
       "cell": {
+        "runtimeUnavailable": "Pengindeksan semantik percakapan tidak tersedia dalam mode ini. Preferensi Anda tetap tersimpan.",
         "label": "Aktifkan indeks semantik riwayat obrolan",
         "description": "Pesan baru dan kueri pencarian semantik dikirim ke model vektor (voyage-4) untuk membuat vektor; vektor pesan disimpan di indeks lokal. Hanya pesan sesudah fitur ini aktif yang diindeks; riwayat obrolan yang sudah ada tidak diindekskan ulang."
       },
