@@ -20,8 +20,6 @@ const audio = `cindy-media://blobs/${'c'.repeat(64)}.mp3`;
 const request = { ref: { collectionId: 'plugin-results', kind: 'card', id: JSON.stringify(['s', 'c']) }, client: { protocolVersion: 1, primitives: [] } };
 const context = { controllerDeviceId: 'phone' };
 
-// #14888, unit: a phone that never loaded the card needs the host decision. A later
-// owner change must invalidate the response even if the first permission check passed.
 it('reads only the task archive decision and rechecks access before returning it', async () => {
   let current = true;
   const authorize = vi.fn(async () => {});
@@ -33,7 +31,6 @@ it('reads only the task archive decision and rechecks access before returning it
   expect(response.blocks?.map(block => block.data)).toEqual([{ archiveStatus: 'ready', humanRevision: 'rev1' }]);
   expect(authorize.mock.calls).toEqual([['s'], ['s']]);
   expect(readCard).not.toHaveBeenCalled();
-  // Only an explicit opt-out may reset the phone's archived-task cancellation cycle.
   archiveStatus.mockResolvedValueOnce({ status: 'disabled' }).mockResolvedValueOnce({ status: 'disabled', optedOut: true });
   const blocked = await provider.get!(context, query);
   const optedOut = await provider.get!(context, query);
@@ -44,9 +41,6 @@ it('reads only the task archive decision and rechecks access before returning it
   await expect(provider.get!(context, query)).rejects.toThrow('Task unavailable');
 });
 
-// #14908, unit: list the persisted children of an authorized root without
-// exporting markup or another task/plugin's cards. Existing get tests cannot
-// detect an unmounted child; the smallest failure is one root and one child.
 it('discovers persisted spawned cards through the scoped resource list', async () => {
   let current = true;
   const list = vi.fn(async () => ['c::sp1', 'c::sp2']);
@@ -66,8 +60,6 @@ it('discovers persisted spawned cards through the scoped resource list', async (
   await expect(provider.list(context, query)).rejects.toThrow('Card does not exist');
 });
 
-// Unit: the same card viewed by old and new phones must expose exactly one usable
-// entry. Host version alone cannot establish the viewing phone's navigation support.
 it('negotiates native task navigation per reader and retains the fallback action for old phones', async () => {
   const html = '<button data-ghost-action="open" data-ghost-session-link="cindy://session/target">Open task</button>';
   let permitted = true;
@@ -201,8 +193,6 @@ describe('native mobile card actions', () => {
     html = '<p>Changed</p>';
     await expect(provider.invoke!(context, base)).rejects.toThrow();
     expect(dispatch).toHaveBeenCalledTimes(1);
-    // A card moved to a newer call: older phones keep its fallback text, newer phones get supersededBy
-    // to hide it, and none can press its buttons any more.
     html = '<div data-cindy-superseded-by="new" hidden></div><p>Latest status is below</p><button data-ghost-action="edit">Edit</button>';
     const moved = await provider.get!(context, { ...request, client: { protocolVersion: 1, primitives: ['plugin-card-actions'] } });
     expect(moved.blocks?.[0].fallbackMarkdown).toContain('Latest status is below');
@@ -212,9 +202,6 @@ describe('native mobile card actions', () => {
   });
 });
 
-// Unit: a desktop controlling this computer shows the stored card itself and may answer its
-// model menu. Only that reader gets the markup; mail cards keep their projection; a model choice
-// is accepted only in its declared shape and never with an autosave.
 describe('desktop controller card markup', () => {
   const desktop = { protocolVersion: 1, primitives: ['plugin-card-actions', 'plugin-card-forms', 'plugin-card-html'] };
   it('returns the stored card only to readers that ask for it, never for mail cards', async () => {
@@ -366,9 +353,6 @@ describe('plugin identity for mobile annotations', () => {
   });
 });
 
-// Unit: on the phone the PR card read as a raw URL glued to its title, a row of identical grey
-// buttons and "开启「…」" buttons for its settings. Newer phones ask for `plugin-card-rich` and get
-// the parts they draw natively; older phones keep the plain projection (minus the raw link URL).
 describe('plugin-card-rich projection', () => {
   const html = '<div><div><a data-ghost-link="https://github.com/o/r/pull/9">#9 Fix login</a></div>'
     + '<div data-ghost-pr-status="O/R#9"><div>CI 运行中</div><div>等待合并</div></div>'
@@ -411,15 +395,12 @@ describe('plugin-card-rich projection', () => {
     expect(text).toContain('https://github.com/o/r/pull/9');
   });
 
-  // Unit: with PR settings open the phone showed 「跟随当前任务指定模型」「Sonnet 5.5 · Anthropic高」 as card
-  // text — the inside of buttons it already draws from their labels.
   it('gives newer phones switches, the primary action, the live label and the title bar PR status', async () => {
     const status = { ok: true as const, owner: 'o', repo: 'r', prNumber: 9, status: 'open' as const, title: '', htmlUrl: '', branch: '', unresolvedCount: 0 };
     const lookup = vi.fn(async () => status as never);
     const { text, data } = await read(['plugin-card-actions', 'plugin-card-forms', 'plugin-card-rich'], lookup);
     expect(text).toBe('#9 Fix login');
     expect(lookup).toHaveBeenCalledWith('s', 'o/r#9');
-    // The PR link carries the PR's state so the phone can mark the title with the app's PR icon.
     expect((data.items as Array<Record<string, unknown>>)[0]).toMatchObject({ id: 'link:0', prState: 'open' });
     expect(data).toMatchObject({ live: '跟进中', prStatus: [{ key: 'o/r#9', fallback: ['CI 运行中', '等待合并'], status }] });
     expect((data.items as Array<Record<string, unknown>>).slice(1)).toEqual([
@@ -428,7 +409,6 @@ describe('plugin-card-rich projection', () => {
       { id: 'prset:model', label: '指定模型（当前）', disabled: false, displayParts: ['指定模型'] },
       { id: 'prset:modelPick', label: '更换模型（当前：Opus）', disabled: false, displayParts: ['Opus', '高'] },
     ]);
-    // Redundant inner text identical to aria-label (e.g. an unselected segment) and empty icon spans omit displayParts.
     const redundantHtml = '<button data-ghost-action="prset:modelTask" aria-label="跟随当前任务">跟随当前任务</button>'
       + '<button data-ghost-action="prui:settings" aria-label="PR 设置"><span data-ghost-icon="settings"><span></span></span></button>';
     expect(projectGhostCardActions(redundantHtml, false, projectRichCardParts(redundantHtml))).toEqual([
@@ -437,10 +417,6 @@ describe('plugin-card-rich projection', () => {
     ]);
   });
 
-  // Protocol `plugin-card-structured` (2026-12-05): the Actions run card read on the phone as
-  // 「Release merged site已通过」「…已通过已结束 12/12 个步骤1 分 0 秒」, because status, progress and the
-  // job list were inline text. Phones that declare the primitive get those parts as structure; rich
-  // phones without it keep every line. Minimal input: one status mark, progress, callout and details.
   it('moves generic structure hints out of the text block only for structured readers', async () => {
     const card = '<div><div><span data-ghost-status="failure"><span></span></span><div><a data-ghost-link="https://github.com/o/r/actions/runs/1">Release</a></div>'
       + '<div>o/r · main</div>'
@@ -459,7 +435,6 @@ describe('plugin-card-rich projection', () => {
     const stored = sanitized.html;
     const readAs = async (primitives: string[]) => {
       const resource = await createGhostCardRemoteProvider({
-        // Stored cards are sanitizer output, so read the same: plugin-written ARIA does not survive it.
         readCard: async () => ({ sessionId: 's', callId: 'c', ghostId: 'github', html: stored, v: 2, height: 100 }),
         authorize: async () => {}, captureScope: () => () => true,
         interactions: { externalLinks: () => true, dispatch: vi.fn(async () => true) },
@@ -470,13 +445,11 @@ describe('plugin-card-rich projection', () => {
     };
     const rich = ['plugin-card-actions', 'plugin-card-forms', 'plugin-card-rich'];
     const older = await readAs(rich);
-    // Older readers keep the progress and its end on one line; the separator is the plugin's.
     expect(older.lines).toEqual(['Release', 'o/r · main', '失败 · 3 个作业中 1 个失败 · 用时 8 分', 'build 失败', '卡在「Compile」', 'Checkout', '#1 · 最后检查 16:05', '查看失败日志']);
     expect(older.data).not.toHaveProperty('structured');
     expect((older.data.items as Array<Record<string, unknown>>).find(item => item.id === 'x:more')).toEqual({ id: 'x:more', label: '详情', disabled: false });
 
     const structured = await readAs([...rich, 'plugin-card-structured']);
-    // The labelled log link is drawn as a control from its label, so its inner text leaves the text too.
     expect(structured.lines).toEqual(['Release', 'o/r · main']);
     expect(structured.data.structured).toEqual({
       status: 'failure',
@@ -499,33 +472,24 @@ describe('plugin-card-rich projection', () => {
     ]);
   });
 
-  // Review of the structured projection (2026-12-05): whatever leaves the text block must reach the phone
-  // as structure or a control, and nothing the phone would not draw may leave. Minimal inputs, one per rule.
   it('cuts text only for parts the structured phone draws', () => {
     const status = '<span data-ghost-status="success"></span><div>Release</div>';
-    // A control inside a row stays a control (in the details zone), not part of the row's text.
     const rowHtml = status + '<div data-ghost-details=""><div data-ghost-row=""><span data-ghost-status="failure"></span><span>deploy</span>'
       + '<button data-ghost-action="x:retry" aria-label="重试">重试</button></div></div>';
     const row = projectRichCardParts(rowHtml, { structured: true });
     expect(row.structured?.details).toEqual([{ row: { status: 'failure', lines: ['deploy'], level: 1 } }]);
     expect(projectGhostCardActions(rowHtml, false, row, false, true)).toEqual([{ id: 'x:retry', label: '重试', disabled: false, zone: 'details' }]);
-    // A row end inside the status mark is not the row's end.
     expect(projectRichCardParts(status + '<div data-ghost-details=""><div data-ghost-row=""><span data-ghost-status="running"><span data-ghost-row-end="">x</span></span>'
       + '<span>build</span><span data-ghost-row-end="">3 分</span></div></div>', { structured: true }).structured?.details)
       .toEqual([{ row: { status: 'running', lines: ['build'], end: '3 分', level: 1 } }]);
-    // The progress caption keeps up to four lines on both sides.
     expect(projectRichCardParts('<div data-ghost-progress="success"><div>a</div><div>b</div><div>c</div><div>d</div><div>e</div></div>', { structured: true })
       .structured?.progress?.lines).toEqual(['a', 'b', 'c', 'd']);
-    // Empty details are not sent, so nothing is cut for them.
     const empty = projectRichCardParts(status + '<div data-ghost-details=""><span></span></div>', { structured: true });
     expect(empty.structured).toEqual({ status: 'success' });
-    // A link button's text stays when links do not reach the phone.
     const link = status + '<button data-ghost-link="https://github.com/o/r" aria-label="打开">打开</button>';
     expect(projectRichCardParts(link, { structured: true, externalLinks: false }).textHtml).toContain('打开</button>');
     expect(projectRichCardParts(link, { structured: true, externalLinks: true }).textHtml).not.toContain('打开</button>');
-    // PR status slots keep the card on the regular layout.
     expect(projectRichCardParts(status + '<div data-ghost-pr-status="o/r#1"><div>CI</div></div>', { structured: true }).structured).toBeUndefined();
-    // PR settings inside cut details leave the text once, without the panel title coming back.
     const settings = projectRichCardParts(status + '<div data-ghost-details=""><div>说明</div><div data-ghost-pr-settings="PR 设置"><div>行</div></div></div><div>尾</div>', { structured: true });
     expect(settings.textHtml).toBe('<span data-ghost-status="success"></span><div>Release</div><div>尾</div>');
   });
@@ -599,8 +563,6 @@ describe('plugin-card-rich projection', () => {
     }
   });
 
-  // Rule (2026-11-06): parts that only hold while the PR is open leave the phone card once the title
-  // bar's status says merged, for older phones too. Minimal input: the same card, open vs merged.
   it('drops open-only parts from every projection once the PR was merged', async () => {
     const card = '<div><span data-ghost-pr-open-only="O/R#9">开放中</span>'
       + '<div data-ghost-pr-open-only="O/R#9"><button data-ghost-action="pr:stop" aria-label="停止跟进"></button>'
@@ -621,8 +583,6 @@ describe('plugin-card-rich projection', () => {
     expect(await projected('merged', ['plugin-card-actions'])).toMatchObject({ text: 'tail', items: [] });
   });
 
-  // Bug (2026-11-08): the phone card never offered the archive button or the auto-archive notice, because
-  // the button has no action and no text. Minimal input: one merged card, varying the task-wide facts.
   it('tells newer phones when to offer the archive button, using the desktop task page rule', async () => {
     const card = '<div><p>#9 Fix login</p><button data-ghost-task-archive="O/R#9" data-ghost-task-archive-auto="" aria-label="归档任务"></button></div>';
     const projected = async (state: 'open' | 'merged', facts: { allMerged: boolean; attached: boolean }, primitives = ['plugin-card-actions', 'plugin-card-rich']) => {
@@ -636,16 +596,12 @@ describe('plugin-card-rich projection', () => {
       return (resource.blocks?.find(block => block.id === 'actions')?.data as Record<string, unknown>).taskArchive;
     };
     expect(await projected('merged', { allMerged: true, attached: false })).toEqual({ auto: true });
-    // An IM channel took the task over: the button stays, the silent archive does not.
     expect(await projected('merged', { allMerged: true, attached: true })).toEqual({ auto: false });
-    // Another PR of the task is still open, or this card's PR is not merged: no button at all.
     expect(await projected('merged', { allMerged: false, attached: false })).toBeUndefined();
     expect(await projected('open', { allMerged: true, attached: false })).toBeUndefined();
     expect(await projected('merged', { allMerged: true, attached: false }, ['plugin-card-actions'])).toBeUndefined();
   });
 
-  // Review (Greptile P2 on #9022): markedElements returns only outermost matches, so a mark for an
-  // ended PR nested inside a mark for an open one stayed on the phone. Minimal input: B inside A (unit).
   it('also drops a nested open-only part whose own PR ended', async () => {
     const html = '<div data-ghost-pr-open-only="o/r#1">one<div data-ghost-pr-open-only="o/r#2">two</div> end1</div><p>tail</p>';
     const ended = async (key: string) => key === 'o/r#2';
@@ -672,8 +628,6 @@ describe('plugin-card-rich projection', () => {
     expect(await projected(activeCard, undefined)).toMatchObject([{ id: 'pr:merge', label: '合并' }]);
   });
 
-  // Regression (Greptile P2 on #12991): a single remote get() with open-only, merge-ready, status
-  // slot, archive button and PR link must query prStatus at most once per PR key.
   it('deduplicates prStatus lookups across open-only, merge-ready, status slot, archive and links in one get', async () => {
     const card = '<div><a data-ghost-link="https://github.com/o/r/pull/9">#9 Fix</a>'
       + '<div data-ghost-pr-status="O/R#9">snapshot</div>'
@@ -697,13 +651,6 @@ describe('plugin-card-rich projection', () => {
     expect(projectGhostCardActions(html, false)).toEqual([]);
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果: createGhostCardRemoteProvider().get() 在冷 PR 态立即返回插件快照,并在后台预热完成后最多推送一次
-  //   notifyChanged;切换账号(scope 失效)或被取代的隐藏卡(supersededBy)不触发推送。
-  // - Bug/规则依据: 电脑端冷 PR 状态阻塞手机首屏 1~2s,且后台回调必须遵守 owner 作用域围栏。
-  // - 现有覆盖缺口: 原有用例均同步返回 prStatus,未覆盖 onWarmed 回调、去重与作用域围栏。
-  // - 最小失败输入: 含两个冷 PR 槽位的卡片在 get() 立刻返回后各自触发 onWarmed,断言只发 1 次 notifyChanged。
-  // - tier: unit (纯内存 provider,无 Electron/外网)。
   it('returns snapshot immediately on cold PR status and emits one scoped notifyChanged when warmed', async () => {
     const multiCard = '<div><div data-ghost-pr-status="o/r#1">snapshot 1</div><div data-ghost-pr-status="o/r#2">snapshot 2</div></div>';
     const callbacks: Array<() => void> = [];
@@ -726,13 +673,11 @@ describe('plugin-card-rich projection', () => {
       { key: 'o/r#2', fallback: ['snapshot 2'] },
     ]);
     expect(callbacks).toHaveLength(2);
-    // Both cold PR warms coalesce to a single push per get().
     callbacks[0]();
     callbacks[1]();
     expect(notifyChanged).toHaveBeenCalledTimes(1);
     expect(notifyChanged).toHaveBeenCalledWith('s', 'c');
 
-    // A scope change before warming completes suppresses the push completely.
     callbacks.length = 0;
     notifyChanged.mockClear();
     await provider.get!(context, { ...request, client: { protocolVersion: 1, primitives: ['plugin-card-actions', 'plugin-card-rich'] } });
@@ -740,7 +685,6 @@ describe('plugin-card-rich projection', () => {
     callbacks.forEach((cb) => cb());
     expect(notifyChanged).not.toHaveBeenCalled();
 
-    // A superseded card skips PR lookup/warming for modern clients that hide it.
     const supersededPrStatus = vi.fn(async () => undefined);
     const supersededProvider = createGhostCardRemoteProvider({
       readCard: async () => ({
@@ -758,8 +702,6 @@ describe('plugin-card-rich projection', () => {
     expect(supersededPrStatus).not.toHaveBeenCalled();
   });
 
-  // Scoped PR settings projection + model clear action invocation over remote device-link.
-  // Minimal sanitized card markup with data-ghost-pr-settings, data-ghost-selected and clear-action.
   it('projects scoped PR settings cleanly and allows invoking declared model clear actions', async () => {
     const html = [
       '<div>#42 Fix</div>',
@@ -802,7 +744,6 @@ describe('plugin-card-rich projection', () => {
       input: { revision: res.revision, pageId: 'page' },
     });
     expect(dispatch).toHaveBeenCalledWith('c', 'prset:modelTask', undefined, 'page', 'cindy-github', context.controllerDeviceId, undefined);
-    // Clear action must not accept a modelSelection payload.
     await expect(provider.invoke!(context, {
       client: richClient,
       collectionId: 'plugin-results',
@@ -815,4 +756,26 @@ describe('plugin-card-rich projection', () => {
       },
     })).rejects.toThrow();
   });
+});
+
+it('sends the click record and processing text only to readers that declare plugin-card-pending', async () => {
+  const html = '<button data-ghost-action="pr:publish" data-ghost-pending-label="Publishing…">Create PR</button>' +
+    '<button data-ghost-action="pr:draft">Draft</button>';
+  let view: { clickId: string; actionId: string; label?: string; phase: 'slow' } | null = null;
+  const provider = createGhostCardRemoteProvider({
+    readCard: async () => ({ sessionId: 's', callId: 'c', ghostId: 'github', html, v: 2, height: 80 }),
+    authorize: async () => {}, captureScope: () => () => true,
+    interactions: { externalLinks: () => false, dispatch: async () => true, pendingView: () => view },
+  });
+  const read = async (primitives: string[]) => (await provider.get!(context, { ...request, client: { protocolVersion: 1, primitives } }))
+    .blocks?.find(block => block.id === 'actions')?.data as { pending?: unknown; items: Array<{ id: string; pendingLabel?: string }> };
+  const older = await read(['plugin-card-actions']);
+  expect(older).not.toHaveProperty('pending');
+  expect(older.items.every(item => !('pendingLabel' in item))).toBe(true);
+  const aware = await read(['plugin-card-actions', 'plugin-card-pending']);
+  expect(aware.pending).toBeNull();
+  expect(aware.items).toMatchObject([{ id: 'pr:publish', pendingLabel: 'Publishing…' }, { id: 'pr:draft' }]);
+  expect(aware.items[1]).not.toHaveProperty('pendingLabel');
+  view = { clickId: 'click0001', actionId: 'pr:publish', label: 'Publishing…', phase: 'slow' };
+  expect((await read(['plugin-card-actions', 'plugin-card-pending'])).pending).toEqual(view);
 });

@@ -13,8 +13,6 @@ it.each([
   expect(extractTranscript(payload)).toBe(expected);
 });
 
-// Frozen pre-optimization algorithm, used as a differential oracle over varied
-// nested server JSON. Longest-field and tie semantics must not change.
 function previousExtract(payload: unknown): string {
   const keys = new Set(['text', 'transcript', 'sentence', 'asr_text']);
   function collect(value: unknown): string[] {

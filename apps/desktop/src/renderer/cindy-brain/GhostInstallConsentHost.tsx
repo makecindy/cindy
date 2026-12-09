@@ -1,12 +1,4 @@
 import { pluginSourceWarningKey } from '@cindy/maker-shared/mcp-apps';
-/**
- * 插件安装／更新确认框（docs/dev-rules/plugin-security-and-authoring.md §3.1）。
- *
- * Main 在用户从插件页、拖入或双击 `.cindy` 发起安装后，检查完真实包、在任何安装锁之外
- * 把确认请求投给发起安装的这个窗口；首次安装展示全部权限，更新高亮权限变化，分享覆盖
- * 另需明确确认替换。无论确认、取消还是被 Main 收起（超时、账号切换），答案都会回给 Main。
- * 落位前 Main 还会在锁内用同一份包复核，确认框本身不是授权事实。
- */
 import { ChevronDown } from 'lucide-react';
 import { useEffect, useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -16,6 +8,7 @@ import { isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
 import { toast } from '@/lib/toast';
 import { PluginPermissionList, usePluginConsentPermissionFacts, type PluginPermissionFact } from '@/features/plugin/PluginPermissionList';
 import { permissionItemIcon } from '@/features/plugin/lib/permissionItemIcon';
+import { pageBrowserFeatureLines, pageBrowserFeatureSummary } from '../../shared/ghostPermissionDetail';
 import type { GhostPermissionItem } from '../../shared/ghost';
 import {
   ghostInstallConsentOriginSourceText,
@@ -32,10 +25,8 @@ export { validRunningEngineTurnCount } from '../../shared/ghostInstallConsent';
 
 type Translate = ReturnType<typeof useTranslation>['t'];
 
-/** 安装确认的标题与来源行：插件名、仓库标识可能是无空格长串，任意处可断行。 */
 export const GHOST_INSTALL_CONSENT_TEXT_CLASS = '[overflow-wrap:anywhere]';
 
-/** 来源说明与 Main 侧任务确认卡同口径（ghostInstallConsentInteraction.ts）。 */
 export function ghostInstallConsentSourceLabel(
   t: Translate,
   request: Pick<GhostInstallConsentRequest, 'initiator' | 'origin' | 'originLabel' | 'originSource'>,
@@ -50,7 +41,6 @@ export function ghostInstallConsentSourceLabel(
         : request.origin === 'local-file'
           ? t('settings.ghosts.installConsent.originLocalFile')
           : t('settings.ghosts.installConsent.originForge');
-  // 自定义市场再写明包来自哪个仓库；电脑作远程端时这份请求来自另一台 Host，形状不对就不展示。
   const repository = ghostInstallConsentOriginSourceText(request, (key, args) => t(`settings.ghosts.installConsent.${key}`, args));
   const origin = repository ? `${market} · ${repository}` : market;
   return request.initiator === 'agent'
@@ -216,8 +206,6 @@ function ConsentOverview({ facts, hideEmptyUpdate = false }: { facts: GhostInsta
     !item.key.startsWith('browser-native-host:'),
   );
   const addedKeys = new Set(permissions.map(item => item.key));
-  // A changed permission appears in both sides of the exact diff. The overview
-  // mentions it once, under changes, while the full list keeps both versions.
   const removed = updating ? facts.removed.filter(item => !addedKeys.has(item.key)) : [];
   const additions = usePluginConsentPermissionFacts(permissions, facts.uiPresentation?.next, 'overview');
   const removals = usePluginConsentPermissionFacts(removed, facts.uiPresentation?.previous, 'overview');
@@ -286,16 +274,9 @@ export function GhostInstallConsentContent({ facts, origin, communityMarket, cap
   facts: GhostInstallConsentFacts; origin?: GhostInstallConsentRequest['origin'];
   communityMarket?: GhostInstallConsentRequest['communityMarket'];
   capabilityOnly?: boolean; replacement?: boolean; sourceChanged?: boolean;
-  /**
-   * 自定义市场更新的实际来源与已装的不同（确认后旧账号与数据隔离保存）。本机确认、电脑作远程端的确认与
-   * 分享替换共用这段内容，调用方必须原样传入请求里的 `originSourceChanged`，否则远程用户看不到在换源。
-   */
   originSourceChanged?: boolean;
-  /** 确认里的来源身份：只有展示了仓库时，换源提示才提「上面显示的仓库」。 */
   originSource?: GhostInstallConsentRequest['originSource'];
-  /** 当前使用此插件执行引擎的运行中任务数（宿主统计，> 0 时提示更新将重启引擎并中断任务）。 */
   runningEngineTurnCount?: number;
-  /** 本次更新支持「任务结束后自动更新」时，提示用户既可立即中断也可等待结束。 */
   allowDeferAfterEngineTurns?: boolean;
 }) {
   const { t } = useTranslation();
@@ -313,7 +294,9 @@ export function GhostInstallConsentContent({ facts, origin, communityMarket, cap
     replacement ? sourceChanged ? 'settings.ghosts.installConsent.sourceChanged' : 'sharing.localReplaceRetainsState' : undefined,
     capabilityOnly && updating && facts.builtinOauthClientChanged ? 'settings.ghosts.installConsent.oauthClientChanged' : undefined,
   ].filter((key): key is string => !!key);
-  const hasPermissionChanges = items.length > 0 || (updating && facts.removed.length > 0);
+  const unchangedPages = updating ? facts.unchangedPageBrowserFeatures : undefined;
+  const unchangedPageSummary = pageBrowserFeatureSummary(unchangedPages, t);
+  const hasPermissions = items.length > 0 || (updating && facts.removed.length > 0) || Boolean(unchangedPageSummary);
   return (
     <div className="space-y-4">
       {activeEngineTurns > 0 ? (
@@ -336,7 +319,8 @@ export function GhostInstallConsentContent({ facts, origin, communityMarket, cap
           {notices.map(key => <p key={key} className="text-13 leading-5 text-[var(--confirm-desc)]">{t(key)}</p>)}
         </div>
       ) : null}
-      {hasPermissionChanges ? (
+      {unchangedPageSummary && <p className="text-13 leading-[1.54] text-[var(--confirm-desc)]">{unchangedPageSummary}</p>}
+      {hasPermissions ? (
         <details open={expanded}>
           <summary onClick={event => { event.preventDefault(); setExpanded(value => !value); }} className="cursor-pointer rounded-sm text-13 font-medium leading-5 text-[var(--text-primary)]">
             {t('settings.ghosts.detail.permissionsTitle')}
@@ -349,6 +333,11 @@ export function GhostInstallConsentContent({ facts, origin, communityMarket, cap
               fullSubjectDetails={capabilityOnly} /> : null}
             {updating && facts.removed.length ? <ConsentSection title={t('settings.ghosts.installConsent.removedTitle')}
               items={facts.removed} ui={facts.uiPresentation?.previous} change="removed" fullSubjectDetails={capabilityOnly} /> : null}
+            {unchangedPageSummary && <PluginPermissionList compact items={[{
+              key: 'ui:pages', title: t('settings.ghosts.perm.mcpUi'),
+              descriptions: pageBrowserFeatureLines(unchangedPages, t),
+              technicalDetails: [t('settings.ghosts.perm.pageBrowserFeatureDetail')],
+            }]} />}
             {updating && facts.unchangedCount > 0 ? <p className="mt-3 text-12 leading-5 text-[var(--text-secondary)]">
               {t('settings.ghosts.installConsent.unchangedCount', { count: facts.unchangedCount })}
             </p> : null}
@@ -376,7 +365,6 @@ function isConsentRequest(payload: unknown): payload is GhostInstallConsentReque
   );
 }
 
-/** 挂在每个窗口的 ConfirmDialogProvider 内；Main 只把请求投给发起安装的那个窗口。 */
 export function GhostInstallConsentHost() {
   const { t } = useTranslation();
   const { confirm, confirmThree } = useConfirmDialog();
@@ -411,7 +399,6 @@ export function GhostInstallConsentHost() {
           let confirmed = false;
           let deferAfterEngineTurns = false;
           try {
-            // 账号已切换的旧请求不渲染任何插件事实，直接按取消回给 Main。
             if (ownerStamp !== undefined && !isDataOwnerPushStampCurrent(ownerStamp)) return;
             const { facts } = request;
             const capabilityOnly = request.purpose === 'task-capability' || request.purpose === 'ui-capability';
@@ -452,7 +439,6 @@ export function GhostInstallConsentHost() {
                   allowDeferAfterEngineTurns={canDeferAfterTasks} />
               </>,
               maxWidth: canDeferAfterTasks ? 540 : 440,
-              // 来源行可能带最长 256 字符、无空格的仓库标识，必须可断行，不能撑宽弹窗。
               textClassName: GHOST_INSTALL_CONSENT_TEXT_CLASS,
               contentSelectable: true,
               describeContent: true,
@@ -500,7 +486,6 @@ export function GhostInstallConsentHost() {
                 await window.electronAPI.ghosts.resolveInstallConsent(request.requestId, confirmed);
               }
             } catch {
-              // 窗口销毁或 Main 已按超时结算时，这次回答不再生效。
             }
           }
         })();

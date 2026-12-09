@@ -601,7 +601,12 @@
   "learning": {
     "memory": "Memorizado: {{title}}",
     "skillCreated": "Skill criada: {{title}}",
-    "skillUpdated": "Skill atualizada: {{title}}"
+    "skillUpdated": "Skill atualizada: {{title}}",
+    "memoryReads_one": "Leu {{count}} memória",
+    "memoryReads_other": "Leu {{count}} memórias",
+    "memoryReads_many": "Leu {{count}} memórias",
+    "memoryScopeUser": "Sobre si",
+    "memoryScopeProject": "Projeto"
   },
   "richAnswer": {
     "send": "Enviar mensagem",
@@ -807,6 +812,14 @@
     "untitled": "Tarefa sem título",
     "startedOne": "Iniciada",
     "handedToOne": "Entregue a",
+    "orcaHandedTo": "Atribuído a",
+    "orcaSeparator": ", ",
+    "orcaAnd": " e ",
+    "orcaUnnamed_one": "{{count}} Worker sem nome",
+    "orcaUnnamed_many": "{{count}} Workers sem nome",
+    "orcaUnnamed_other": "{{count}} Workers sem nome",
+    "orcaMore": "{{count}} Workers no total",
+    "orcaCollapse": "Mostrar menos",
     "status": {
       "running": "Em execução",
       "needsAction": "A aguardar por si",

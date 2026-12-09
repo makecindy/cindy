@@ -6,7 +6,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const translate = (key: string, opts?: Record<string, unknown>) =>
   opts ? `${key}:${JSON.stringify(opts)}` : key;
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ dataOwnerId: 'fixture-owner' }), useOptionalAuthDeviceId: () => null }));
-// Creation tests supply a local-only location catalog; device presence is covered by the route hook tests.
 vi.mock('@/hooks/useModelRouteDevices', () => ({
   useModelRouteDevices: () => ({ devices: [], leadAgentDeviceId: null }),
 }));
@@ -222,8 +221,6 @@ describe('name-only creation', () => {
     expect(mocks.generateDraft).not.toHaveBeenCalled();
   });
 
-  // #10298: creation publishes its own optimistic profile before the request settles.
-  // The existing immediate-success fixture never rendered this pending state.
   it.each(['success', 'failure'] as const)('does not report its pending profile as a duplicate: %s', async outcome => {
     let resolve!: (value: unknown) => void;
     let reject!: (error: Error) => void;
@@ -240,13 +237,12 @@ describe('name-only creation', () => {
     fireEvent.click(submit);
     expect(submit.disabled).toBe(true);
     expect(screen.queryByRole('alert')).toBeNull();
-    // A programmatic second submit must still be blocked during the request.
     fireEvent.submit(submit.closest('form')!);
     expect(mocks.addBotProfileAndWait).toHaveBeenCalledTimes(1);
     await act(async () => {
       if (outcome === 'success') resolve(profile);
       else {
-        mocks.profiles = []; // Production rolls back its optimistic projection on failure.
+        mocks.profiles = [];
         reject(new Error('Create failed'));
       }
     });
@@ -330,8 +326,6 @@ describe('name-only creation', () => {
     fireEvent.click(screen.getByRole('button', { name: 'open-model-panel' }));
     for (const id of ['provider-list', 'model-list']) {
       const list = screen.getByTestId(id);
-      // jsdom has no layout; supply dimensions but let the real Dialog/Popover
-      // and react-remove-scroll decide whether to cancel the browser's wheel.
       Object.defineProperties(list, {
         scrollHeight: { value: 1000 },
         clientHeight: { value: 100 },
@@ -375,8 +369,6 @@ describe('name-only creation', () => {
 });
 
 
-// Tier 1: submit the desktop creation form through the issuing host's one-use editor.
-// The local-only creation cases above do not cover target loss or an interrupted receipt.
 describe('creating on another computer', () => {
   const peer = { deviceId: 'desk-b', name: 'Desk B', online: true, remoteControlEnabled: true, controlEnabled: true };
   function open() {

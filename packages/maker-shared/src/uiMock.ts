@@ -3,19 +3,8 @@ import { richAnswerText } from './richAnswer';
 import { UI_MOCK_BIDI_TASK } from './uiMockBidi';
 export { UI_MOCK_SHOWCASE_PROJECTS };
 
-/**
- * UI mock data shared by Desktop and Mobile dev builds.
- *
- * One catalog of demo projects and tasks, written in the raw Desktop row shape
- * (the same rows Mobile receives over device-link). Desktop seeds them into an
- * isolated sandbox database; Mobile's visual mock serves them without login.
- * Dev tooling only: production code must not import this module.
- * See docs/dev-rules/ui-mock-data.md.
- */
-/** Every seeded id starts with this prefix, except the Mobile state ids below. */
 export const UI_MOCK_ID_PREFIX = 'ui-mock-';
 
-/** Synthetic Pi diagnostics for the same context panel on Desktop and Mobile. */
 export const UI_MOCK_PI_CONTEXT_USAGE = {
   model: 'pi-context-demo', totalTokens: 8192, maxTokens: 200000, rawMaxTokens: 200000,
   percentage: 4.096, categories: [], gridRows: [], memoryFiles: [], mcpTools: [], agents: [],
@@ -32,7 +21,6 @@ export const UI_MOCK_PI_CONTEXT_USAGE = {
   },
 };
 
-/** GitHub 插件 PR 卡片的演示卡位(手机 mock 按这些 id 返回卡片内容)。 */
 export const UI_MOCK_PR_CARD_IDS = {
   ask: `${UI_MOCK_ID_PREFIX}pr-card-ask`,
   draft: `${UI_MOCK_ID_PREFIX}pr-card-draft`,
@@ -49,7 +37,6 @@ function prCardCall(card: keyof typeof UI_MOCK_PR_CARD_IDS, args: Record<string,
   };
 }
 
-/** GitHub 插件 Actions 进度卡的演示卡位(手机 mock 按这些 id 返回卡片内容)。 */
 export const UI_MOCK_ACTIONS_CARD_IDS = {
   running: `${UI_MOCK_ID_PREFIX}actions-card-running`,
   settings: `${UI_MOCK_ID_PREFIX}actions-card-settings`,
@@ -67,9 +54,7 @@ function actionsCardCall(card: keyof typeof UI_MOCK_ACTIONS_CARD_IDS, args: Reco
 }
 
 export interface UiMockProject {
-  /** Directory name; Desktop creates it under the sandbox, Mobile shows it as a remote path. */
   name: string;
-  /** Small text files so file browsers and previews have something to open. */
   files: Record<string, string>;
 }
 
@@ -79,13 +64,11 @@ export type UiMockMessage =
   | { role: 'thinking'; text: string }
   | { role: 'error'; text: string; reason?: string; silentStopFailureCause?: string }
   | { role: 'tool'; name: string; input: Record<string, unknown>; result: string }
-  /** New task "Let a plugin choose": the one-line note under the first message. */
   | { role: 'plugin-route'; note: Record<string, unknown> };
 
 export interface UiMockTask {
   id: string;
   title: string;
-  /** Project directory name, or null for a dialogue task. */
   project: string | null;
   agentKind: 'cc' | 'codex' | 'pi';
   model: string;
@@ -94,7 +77,6 @@ export interface UiMockTask {
   source: 'desktop' | 'scheduler';
   pinned?: boolean;
   fastMode?: boolean;
-  /** Last activity, relative to the time the data is built. */
   minutesAgo: number;
   messages: UiMockMessage[];
 }
@@ -142,8 +124,6 @@ const RICH_ANSWER = [
   '> 只改样式，不影响登录流程。',
 ].join('\n');
 
-// Android real-message regression: a user bubble must retain its intrinsic
-// width, and native/HTML selection must agree on spaces and line breaks.
 const TABLE_SELECTION_ANSWER = [
   '表前开始：中文  spaces **粗体**  `inline  code`  [链接](https://example.test)。',
   '同段第二行 two  spaces。',
@@ -156,11 +136,6 @@ const TABLE_SELECTION_ANSWER = [
   '表后结束：复制完整。',
 ].join('\n');
 
-/**
- * Task ids starting with `visual-` keep Mobile's runtime state overlays
- * (running, waiting for permission, queued) working; Desktop shows them as
- * ordinary tasks because those states live in the agent runtime, not the database.
- */
 export const UI_MOCK_TASKS: readonly UiMockTask[] = [
   ...UI_MOCK_SHOWCASE_TASKS,
   UI_MOCK_BIDI_TASK,
@@ -659,7 +634,6 @@ $$e\in\mathcal{E},\quad x^{12}+y_i$$` },
 export interface UiMockSessionRow {
   id: string;
   title: string;
-  /** Absolute project path, or null for dialogue tasks (each platform assigns its own). */
   workingDir: string | null;
   workspaceKind: 'project' | 'dialogue';
   agentKind: UiMockTask['agentKind'];
@@ -669,7 +643,6 @@ export interface UiMockSessionRow {
   fastMode: boolean;
   status: UiMockTask['status'];
   source: UiMockTask['source'];
-  /** Unix ms. */
   pinnedAt: number | null;
   userSendAt: number;
   createdAt: number;
@@ -685,11 +658,9 @@ export interface UiMockMessageRow {
   clientId: string;
   sessionId: string;
   role: UiMockMessageRole;
-  /** Decoded content; Desktop stores `JSON.stringify(content)`. */
   content: unknown;
   toolUseId: string | null;
   agentMeta?: Record<string, unknown>;
-  /** Unix ms. */
   createdAt: number;
 }
 
@@ -700,10 +671,6 @@ export interface UiMockRows {
 
 const MINUTE_MS = 60_000;
 
-/**
- * Build session and message rows. `projectRoot` is the parent directory of the
- * demo projects; times are relative to `now` so lists always look recent.
- */
 export function buildUiMockRows({ now, projectRoot }: { now: number; projectRoot: string }): UiMockRows {
   let end = projectRoot.length;
   while (end > 0 && (projectRoot[end - 1] === '/' || projectRoot[end - 1] === '\\')) end -= 1;

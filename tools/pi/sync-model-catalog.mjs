@@ -81,7 +81,6 @@ async function main() {
       }
     }
   } else {
-    // Refresh the complete imported catalog, including channels not curated as GUI presets.
     let discovered = [];
     try {
       const index = await fetch(PI_CATALOG_BASE, { signal: AbortSignal.timeout(15_000) });
@@ -116,8 +115,6 @@ async function main() {
       }
     }
   }
-  // An omitted/failed source is not a complete snapshot, even if corrections
-  // below create a provider containing only an additive model.
   for (const providerId of PROVIDER_IDS) {
     if (!Object.hasOwn(providers, providerId)) incompleteProviders.add(providerId);
   }
@@ -137,8 +134,6 @@ async function main() {
     ...(sourceVersion ? { sourceVersion } : {}),
   };
   standard.providers = { ...previous.providers, ...standard.providers };
-  // A partial upstream outage never removes the last usable model record.
-  // Replace atomically so interruption cannot truncate the last good catalog.
   const modelText = `${JSON.stringify(standard, null, 2)}\n`;
   const temporary = `${SNAPSHOT_PATH}.${process.pid}.tmp`;
   try {

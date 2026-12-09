@@ -4,7 +4,6 @@ import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
 
-// Run the actual Desktop callback without importing unrelated Electron services.
 const source = readFileSync(new URL('../mcp-providers.ts', import.meta.url), 'utf8');
 const start = source.indexOf('      sendToSession: async ({');
 const callback = source.slice(start, source.indexOf('      botMessaging:', start));
@@ -15,13 +14,18 @@ const wired = ts.transpileModule(`return {${callback}}.sendToSession;`, {
 function fixture() {
   const record = vi.fn(async (_id: string) => { void _id; });
   const capture = vi.fn(async (_caller: string) => { void _caller; return record; });
-  const send = vi.fn(async (_params: unknown) => { void _params; return { ok: true, wakeKind: 'created', targetSessionId: 'new-task' }; });
+  const finish = vi.fn();
+  const begin = vi.fn((_child: string) => finish);
+  const send = vi.fn(async (_params: unknown, _sessionTool?: true, opened?: (child: string) => void) => {
+    opened?.('new-task');
+    return { ok: true, wakeKind: 'created', targetSessionId: 'new-task' }; });
   const report = vi.fn();
   const noteRemote = vi.fn(async (_child: string) => {});
   const captureRemote = vi.fn((_caller: string) => noteRemote);
   const dependencies = {
     tryGetOrcaCollabService: () => ({ sendToSession: send }),
     captureBotCreatedTaskResponsibility: capture,
+    beginTeammateTaskCreation: begin,
     reportGroupTaskCreated: report,
     normalizeAutoTitle,
     getDeviceId: () => 'local',
@@ -30,12 +34,13 @@ function fixture() {
     captureRemotePluginTaskOpener: captureRemote,
     withRemotePluginTaskCreation,
     remoteSessionHandoff: async () => ({ ok: true, wakeKind: 'created', targetTitle: 'Fixture' }),
-    // No task here moved to another computer.
     movedTaskRejection: () => null,
+    withReplyAccessPrompt: <T>(result: T) => result,
+    replyAccessReceipt: () => ({}),
   };
   const call = new Function(...Object.keys(dependencies), wired)(...Object.values(dependencies)) as
     (params: { targetSessionId?: string; dispatcherSessionId: string; message: string; workingDir?: string; device?: string }) => Promise<Record<string, unknown>>;
-  return { call, record, capture, send, report, captureRemote, noteRemote };
+  return { call, record, capture, send, report, captureRemote, noteRemote, begin, finish };
 }
 
 it('records only a successful fresh creation, using the original caller and the returned ID', async () => {
@@ -46,6 +51,8 @@ it('records only a successful fresh creation, using the original caller and the 
     taskId: 'new-task', deviceId: null, title: 'Fix login',
   });
   expect(f.capture).toHaveBeenCalledWith('canonical-bot');
+  expect(f.begin).toHaveBeenCalledExactlyOnceWith('new-task');
+  expect(f.finish).toHaveBeenCalledOnce();
   expect(f.record).toHaveBeenCalledWith('new-task');
   expect(f.send).toHaveBeenCalledOnce();
 });
@@ -64,6 +71,7 @@ it('does not turn a message to an existing task into responsibility', async () =
   await f.call({ targetSessionId: 'existing', dispatcherSessionId: 'canonical-bot', message: 'A message' });
   expect(f.capture).not.toHaveBeenCalled();
   expect(f.record).not.toHaveBeenCalled();
+  expect(f.begin).not.toHaveBeenCalled();
 });
 
 it('preserves creation success if the relationship write fails, without replaying execution', async () => {

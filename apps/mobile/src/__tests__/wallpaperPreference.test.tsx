@@ -3,6 +3,7 @@ import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { ImagePickerAsset } from 'expo-image-picker';
 import { afterEach, expect, it, vi } from 'vitest';
+import { useWallpaperAdjustment } from '@/settings/useWallpaperAdjustment';
 import { WallpaperProvider } from '@/theme/WallpaperProvider';
 import {
   companionWallpaperKey,
@@ -41,8 +42,6 @@ vi.mock('@/theme', () => ({ useTheme: () => ({ mode: 'light' }) }));
 afterEach(() => { cleanup(); storage.clear(); vi.clearAllMocks(); });
 const mount = () => renderHook(useWallpaper, { wrapper: WallpaperProvider });
 
-// Unit: the settings and screen canvases share this provider. Theme mode tests do
-// not cover wallpaper restoration or a late startup read overtaking a new choice.
 it('restores the chosen scene after remount and removes its override on None', async () => {
   const first = mount();
   await act(() => first.result.current.select('cindy-whisper'));
@@ -81,11 +80,53 @@ it('remembers motion across scenes and restarts, then restores static mode on No
   expect([...storage.values()]).toEqual(['cindy-whisper']);
 });
 
+it('restores adjusted visibility and blur without losing the media or motion preference', async () => {
+  const first = mount();
+  await act(() => first.result.current.importCustom(video));
+  await act(async () => {
+    await Promise.all([
+      first.result.current.setAppearance({ visibility: 0 }),
+      first.result.current.setAppearance({ blur: 12 }),
+      first.result.current.select('cindy-neon', true),
+    ]);
+  });
+  first.unmount();
+  const restored = mount();
+  await waitFor(() => expect(restored.result.current.selected).toBe('cindy-neon'));
+  expect(restored.result.current.appearance).toEqual({ visibility: 0, blur: 12 });
+  expect(restored.result.current.custom?.video).toBe('mp4');
+  expect(restored.result.current.dynamic).toBe(true);
+  await act(() => restored.result.current.setAppearance({ visibility: null, blur: 0 }));
+  await act(() => restored.result.current.removeCustom());
+  expect([...storage.values()]).toEqual(['dynamic:cindy-neon']);
+});
+
+it.each([true, false])('retains the released slider value while storage is pending (success=%s)', async success => {
+  const failed = vi.fn();
+  const { result } = renderHook(() => {
+    const app = useAppWallpaper();
+    return { app, ...useWallpaperAdjustment(app, failed) };
+  }, { wrapper: WallpaperProvider });
+  await act(() => result.current.app.select('cindy-neon'));
+  let finish!: () => void;
+  vi.mocked(AsyncStorage.setItem).mockImplementationOnce(() => new Promise<void>((resolve, reject) => {
+    finish = () => success ? resolve() : reject(new Error('disk full'));
+  }));
+  act(() => result.current.setDraft({ visibility: 87 }));
+  await act(async () => {
+    result.current.adjust({ visibility: 87 });
+    result.current.setDraft(null);
+  });
+  expect(result.current.appearance.visibility).toBe(87);
+  expect(result.current.app.appearance?.visibility ?? null).toBeNull();
+  await act(async () => finish());
+  expect(result.current.appearance.visibility).toBe(success ? 87 : null);
+  expect(failed).toHaveBeenCalledTimes(success ? 0 : 1);
+});
+
 const photo: ImagePickerAsset = { uri: 'file:///picker/photo.jpg', type: 'image', width: 1200, height: 800 };
 const video: ImagePickerAsset = { ...photo, type: 'video', uri: 'file:///picker/clip.mp4' };
 
-// Unit: switching to None must keep a custom clip available after restart,
-// while explicitly removing the clip must keep an active built-in scene.
 it('keeps imported media across None and restart, and releases it on explicit removal', async () => {
   const first = mount();
   await act(() => first.result.current.importCustom(video));
@@ -106,8 +147,6 @@ it('keeps imported media across None and restart, and releases it on explicit re
   expect([...storage.values()]).toEqual(['cindy-neon']);
 });
 
-// Unit: disk-full during a replacement must preserve the working wallpaper
-// and release only the new staging files. The user can still replace it later.
 it('preserves the original until a replacement commits and keeps photos static', async () => {
   const { result } = mount();
   await act(() => result.current.importCustom(video));
@@ -149,35 +188,29 @@ it('switches effective wallpaper per active buddy, restores app wallpaper on lea
     { wrapper: WallpaperProvider, initialProps: { activeKey: null as string | null } },
   );
 
-  // Set global App wallpaper + Buddy A / Buddy B independent wallpapers.
   await act(() => result.current.app.select('cindy-whisper'));
   await act(() => result.current.buddyA.select('cindy-neon', true));
   await act(() => result.current.buddyB.select('none'));
   expect(result.current.effective.selected).toBe('cindy-whisper');
 
-  // Entering Buddy A switches effective wallpaper to Buddy A while App stays cindy-whisper.
   rerender({ activeKey: 'bot-a' });
   expect(result.current.effective.selected).toBe('cindy-neon');
   expect(result.current.effective.dynamic).toBe(true);
   expect(result.current.app.selected).toBe('cindy-whisper');
 
-  // Entering Buddy B (explicit 'none') hides the App wallpaper while inside Buddy B.
   rerender({ activeKey: 'bot-b' });
   expect(result.current.effective.selected).toBe('none');
 
-  // Leaving to an uncustomized buddy or ordinary screen restores the App wallpaper.
   rerender({ activeKey: 'bot-c' });
   expect(result.current.effective.selected).toBe('cindy-whisper');
   rerender({ activeKey: null });
   expect(result.current.effective.selected).toBe('cindy-whisper');
 
-  // Custom media isolation: importing for App and Buddy A retains both IDs during cleanup.
   await act(() => result.current.app.importCustom({ ...photo, fileName: 'app-photo.jpg' }));
   await act(() => result.current.buddyA.importCustom({ ...photo, fileName: 'buddy-a-photo.jpg' }));
   const keepArg = cleaned.mock.calls[cleaned.mock.calls.length - 1]?.[0];
   expect(keepArg ? new Set(keepArg) : new Set()).toEqual(new Set(['app-photo']));
 
-  // Follow app keeps custom file available; removing custom returns Buddy A to follow-app and discards only Buddy A's file.
   await act(() => result.current.buddyA.followApp());
   expect(result.current.buddyA.isFollowingApp).toBe(true);
   expect(result.current.buddyA.custom?.id).toBe('buddy-a-photo');
@@ -189,7 +222,6 @@ it('switches effective wallpaper per active buddy, restores app wallpaper on lea
   expect(result.current.buddyA.custom).toBeNull();
   expect(result.current.app.custom?.id).toBe('app-photo');
 
-  // Deleting Buddy B clears its stored entry.
   await act(() => result.current.clearBuddy('bot-b'));
   expect(result.current.buddyB.isFollowingApp).toBe(true);
 });

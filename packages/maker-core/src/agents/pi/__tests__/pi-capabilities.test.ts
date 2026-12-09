@@ -1,8 +1,3 @@
-/**
- * PiAgent capabilities 契约 —— 锁住无人值守链路依赖的安全不变量:
- * permissionModes 必须**从严到宽**声明,`[0]` 是最严档(hook-control/defaults.ts
- * 在「显式档不被支持」时回落 `permissionModes[0]`,顺序错了会把更严的选择静默放宽)。
- */
 import { describe, expect, it } from 'vitest';
 
 import { PiAgent } from '../index.js';
@@ -34,9 +29,7 @@ describe('PiAgent capabilities contract', () => {
   it('declares permission modes strict→wide with ask first (unattended clamp safety)', () => {
     const ids = buildAgent().capabilities.permissionModes.map((m) => m.id);
     expect(ids).toEqual(['ask', 'auto', 'bypassPermissions']);
-    // [0] 必须是最严档 —— hook-control 回落取它
     expect(ids[0]).toBe('ask');
-    // 最宽档必须在末位
     expect(ids[ids.length - 1]).toBe('bypassPermissions');
   });
 
@@ -44,7 +37,6 @@ describe('PiAgent capabilities contract', () => {
     for (const m of buildAgent().capabilities.permissionModes) {
       expect(m.displayName && m.displayName.length > 0).toBe(true);
       expect(m.description && m.description.length > 0).toBe(true);
-      // fallback 必须是英文(真实文案走 i18n);粗判:不含 CJK
       expect(/[一-鿿]/.test(`${m.displayName}${m.description}`)).toBe(false);
     }
   });

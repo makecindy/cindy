@@ -59,7 +59,6 @@ import {
 } from '../im/shared/channelGroupWindow.js';
 import { locallyUsedImChats } from '../im/shared/chatSources.js';
 import {
-  isTelegramLocalBotMessage,
   listTelegramKnownGroups,
   readTelegramLocalMessages,
 } from '../im/telegram/groupWindow.js';
@@ -164,7 +163,7 @@ export class PersonalIdempotencyCache {
     this.inflight.set(key, { fingerprint, promise });
     try {
       const outcome = await promise;
-      if (outcome.ok) {
+      if (outcome.ok || ('errorCode' in outcome && ['DELIVERY_UNKNOWN', 'CALLER_CHANGED'].includes(String(outcome.errorCode)))) {
         this.settled.set(key, { fingerprint, expiresAt: Date.now() + this.ttlMs, outcome });
         this.prune(Date.now());
       }
@@ -175,6 +174,13 @@ export class PersonalIdempotencyCache {
       }
     }
   }
+}
+
+function personalSendErrorCode(error: unknown): string {
+  const code = (error as { code?: unknown } | null)?.code;
+  if (typeof code === 'string' && ['CALLER_CHANGED', 'PERMISSION_DENIED', 'DELIVERY_UNKNOWN', 'BOT_NOT_CONNECTED'].includes(code)) return code;
+  if (error instanceof Error && ['BOT_NOT_CONNECTED', 'PERMISSION_DENIED'].includes(error.message)) return error.message;
+  return 'SEND_FAILED';
 }
 
 function matchesQuery(entry: ImOutboundTargetEntry, query: string | undefined): boolean {
@@ -520,11 +526,11 @@ export function createDesktopImOutboundAdapter(): ImOutboundAdapter {
       }
       try {
         const members = await feishuIm.listChatMembers(msgChatId);
-        if (members.items.length > 0 && !members.items.some((m) => m.memberId === target.chatId)) {
+        if (!members.items.some((m) => m.memberId === target.chatId)) {
           return { ok: false, errorCode: 'PERMISSION_DENIED', error: 'Feishu DM message does not belong to the configured owner chat.' };
         }
       } catch {
-        // listChatMembers requires im:chat.members:read; chat_mode=p2p + bot ownership still guards writes.
+        return { ok: false, errorCode: 'PERMISSION_DENIED', error: 'Unable to verify the configured Feishu DM member.' };
       }
     }
     if (requireOwnBotMessage) {
@@ -968,24 +974,37 @@ export function createDesktopImOutboundAdapter(): ImOutboundAdapter {
       return;
     }
 
-    const res = await bridge.callTool(provider, IM_OUTBOUND_TOOL_LIST_TARGETS, {
-      ...(filter.query ? { query: filter.query } : {}),
-      ...(filter.refresh ? { refresh: true } : {}),
-    });
-    if (!res.ok) {
-      channels.push({
-        channel: provider,
-        transport: 'official',
-        available: false,
-        reason: res.error.code.toLowerCase(),
-        formatting: IM_CHANNEL_FORMATTING[provider],
-        note: res.error.message,
+    const bindingIds = provider === 'feishu' ? avail.bindings.map(binding => binding.bindingId) : [undefined];
+    const rawTargets: ImOutboundListTargetsResult['targets'] = [];
+    const notes = new Set<string>();
+    let succeeded = false;
+    let incomplete = false;
+    let unavailableReason = 'not_bound';
+    for (const bindingId of bindingIds) {
+      const res = await bridge.callTool(provider, IM_OUTBOUND_TOOL_LIST_TARGETS, {
+        ...(bindingId ? { bindingId } : {}),
+        ...(filter.query ? { query: filter.query } : {}),
+        ...(filter.refresh ? { refresh: true } : {}),
       });
+      if (!res.ok) {
+        incomplete = true;
+        unavailableReason = res.error.code.toLowerCase();
+        notes.add(res.error.message);
+        continue;
+      }
+      succeeded = true;
+      const page = (res.result ?? {}) as ImOutboundListTargetsResult;
+      if (Array.isArray(page.targets)) rawTargets.push(...page.targets.filter(item => !bindingId || item.bindingId === bindingId));
+      incomplete ||= Boolean(page.incomplete);
+      if (page.note) notes.add(page.note);
+    }
+    const note = [...notes].join(' ');
+    if (!succeeded) {
+      channels.push({ channel: provider, transport: 'official', available: false, reason: unavailableReason,
+        formatting: IM_CHANNEL_FORMATTING[provider], ...(note ? { note } : {}) });
       return;
     }
 
-    const data = (res.result ?? {}) as ImOutboundListTargetsResult;
-    const rawTargets = Array.isArray(data.targets) ? data.targets : [];
     const v2 = avail.serverSupportsOutboundV2;
 
     const localTgNames = new Map<string, string>();
@@ -1057,9 +1076,9 @@ export function createDesktopImOutboundAdapter(): ImOutboundAdapter {
       transport: 'official',
       available: true,
       formatting: IM_CHANNEL_FORMATTING[provider],
-      ...(data.incomplete ? { incomplete: true } : {}),
-      ...(data.note
-        ? { note: data.note }
+      ...(incomplete ? { incomplete: true } : {}),
+      ...(note
+        ? { note }
         : !v2
           ? { note: `Official ${provider} server supports im-outbound-v1 only; edit/delete/react/pin/poll require server upgrade to im-outbound-v2.` }
           : {}),
@@ -1167,6 +1186,7 @@ export function createDesktopImOutboundAdapter(): ImOutboundAdapter {
             const resolved = resolvePersonalTelegramLane(target, params.threadId);
             if (!resolved.ok) return resolved;
             const sent = await telegramIm.sendOutboundMarkdown(resolved.lane, params.text, {
+              assertCurrent: () => { assertCurrent(); resolved.assertBot(); },
               ...(params.replyToMessageId ? { replyToMessageId: params.replyToMessageId } : {}),
               ...(params.silent !== undefined ? { disableNotification: params.silent } : {}),
               ...(params.format ? { format: params.format } : {}),
@@ -1338,10 +1358,10 @@ export function createDesktopImOutboundAdapter(): ImOutboundAdapter {
             return { ok: false, errorCode: 'UNSUPPORTED', error: 'Personal Slack transport is not supported; use official Slack.' };
         }
       } catch (error) {
-        const code = (error as { code?: unknown } | null)?.code;
+        const errorCode = personalSendErrorCode(error);
         return {
           ok: false,
-          errorCode: code === 'DELIVERY_UNKNOWN' ? 'DELIVERY_UNKNOWN' : 'SEND_FAILED',
+          errorCode,
           error: safeErrorMessage(error, `Failed to send ${target.channel} message.`),
         };
       }
@@ -1620,12 +1640,7 @@ export function createDesktopImOutboundAdapter(): ImOutboundAdapter {
         }
       } catch (error) {
         const msg = safeErrorMessage(error, `Failed to send ${target.channel} file.`);
-        const errorCode =
-          msg === 'BOT_NOT_CONNECTED'
-            ? 'BOT_NOT_CONNECTED'
-            : msg === 'PERMISSION_DENIED'
-              ? 'PERMISSION_DENIED'
-              : 'SEND_FAILED';
+        const errorCode = personalSendErrorCode(error);
         return { ok: false, errorCode, error: msg };
       }
     });
@@ -1686,7 +1701,10 @@ export function createDesktopImOutboundAdapter(): ImOutboundAdapter {
           const resolved = resolvePersonalDiscordLane(target, target.threadId);
           if (!resolved.ok) return resolved;
           const tools = discordIm.captureTools(undefined, assertCurrent);
-          await tools.changeOwnMessage(resolved.laneId, params.messageId, params.text.slice(0, 2000));
+          if (params.text.length > 2000) {
+            return { ok: false, errorCode: 'MESSAGE_TOO_LONG', error: 'Discord edits support at most 2,000 characters.' };
+          }
+          await tools.changeOwnMessage(resolved.laneId, params.messageId, params.text);
           assertCurrent();
           return {
             ok: true,
@@ -1742,14 +1760,7 @@ export function createDesktopImOutboundAdapter(): ImOutboundAdapter {
               });
               continue;
             }
-            const knownOwn =
-              telegramIm.isKnownOwnMessage(target.chatId, nativeId) ||
-              (target.kind === 'group' &&
-                (await isTelegramLocalBotMessage({
-                  botId: target.scopeId,
-                  chatId: target.chatId,
-                  messageId: nativeId,
-                })));
+            const knownOwn = telegramIm.isKnownOwnMessage(target.chatId, nativeId);
             assertCurrent();
             resolved.assertBot();
             if (!knownOwn) {

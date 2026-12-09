@@ -20,8 +20,6 @@ async function listen(server) {
   return `http://127.0.0.1:${server.address().port}`;
 }
 
-// The real local CLI and Host HTTP admission write the Desktop-compatible
-// owner secret store. FeishuIM is replaced by a test double.
 test('Feishu CLI stores owner secrets, survives restart, and removes both brands without leaking a canary', async t => {
   const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-feishu-'));
   const logDir = path.join(profile, 'logs');
@@ -49,6 +47,7 @@ test('Feishu CLI stores owner secrets, survives restart, and removes both brands
       const configured = () => Boolean(host.secrets.read('feishu_bot_app_id') && host.secrets.read('feishu_bot_app_secret'));
       return {
         async init() {
+          host.secrets.read('feishu_bot_service');
           if (configured()) { connected++; status = { kind: 'connected' }; }
         },
         async reconnect() {
@@ -132,8 +131,30 @@ test('Feishu CLI stores owner secrets, survives restart, and removes both brands
 
   await runtime.close();
   runtime = buildRuntime();
+  const storage = path.join(profile, 'safe-storage');
+  const backedUp = new Map();
+  for (const key of ['app_id', 'app_secret', 'service']) {
+    const name = `im_owner_${dataOwnerStorageKey(ownerId)}_feishu_bot_${key}.enc`;
+    const file = path.join(storage, name);
+    backedUp.set(file, await fs.readFile(file));
+    await fs.rename(file, file + '.bak');
+  }
+  const beforeList = (await fs.readdir(storage)).sort();
+  const state = await runtime.control({ action: 'list' }, { nativeClient: true });
+  assert.deepEqual(state, {
+    status: { kind: 'idle' }, appId: 'cli_0000000000000001', service: 'lark',
+    ownerConfigured: true, ownerOpenId: 'ou_test_owner',
+  });
+  assert.deepEqual((await fs.readdir(storage)).sort(), beforeList);
+  for (const [file, bytes] of backedUp) assert.deepEqual(await fs.readFile(file + '.bak'), bytes);
+  assert.equal(connected, 2);
+
   runtime.start();
   await new Promise(resolve => setImmediate(resolve));
+  for (const [file, bytes] of backedUp) {
+    assert.deepEqual(await fs.readFile(file), bytes);
+    await assert.rejects(fs.access(file + '.bak'), { code: 'ENOENT' });
+  }
   assert.equal(connected, 3);
   noCanary(await cli(['list']));
   failReconnect = true;

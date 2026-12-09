@@ -2,25 +2,6 @@ import type { ReconnectHandoff } from '../../../shared/agentInputQueue';
 import { localizeOutputLimit } from './outputLimitI18n';
 import { type OutputLimitDetails } from '@cindy/maker-shared';
 import { isMemberBudgetPaused } from '../../../shared/providerShareBudget';
-/**
- * ErrorMessageCard — 消息流里的静态错误记录卡
- * ---------------------------------------------------------------------------
- * 渲染历史里持久化的 role='error' 行(turn 失败终态,main 的 onTurnErrorEvent
- * 落库)。定位是**事后可追溯的时间线记录**,与输入框上方的 ErrorBanner 分工:
- *  - ErrorBanner:live 报错,带 Retry / Cancel / auth 同步等交互;
- *  - 本卡:历史加载时还原"这一轮在这里失败了"。一般不提供 Retry(turn 早已收场),
- *    保留错误详情与适用的设置恢复入口,与 live ErrorBanner 对齐。
- *    例外:用户关掉横幅后，这条失败仍是任务结尾时，调用方传 onRetry，本卡只给
- *    供应商繁忙、回复中途中断、网络不可达、上游 5xx 这类重试有依据的临时故障显示「重试」，走与尾部横幅
- *    相同的续跑路径；适用范围由调用方判定，本卡不自行扩大。
- *
- * 文案:errorReason 是 maker-core 的稳定 key,优先走 i18n(规则 18;与 live
- * ErrorBanner 的 reason → i18n 映射同款);未知错误使用本地化摘要，
- * 脱敏后的技术原文仅在用户展开详情后显示。
- * 未发送的被拦输入由调用方显式标记，直接展示其面向用户的原因。
- *
- * 视觉与实时错误共用 ErrorNotice，中性底色与正文，红色仅标识状态图标。
- */
 
 import { useRef, useState } from 'react';
 import { RotateCcw } from 'lucide-react';
@@ -74,29 +55,21 @@ export function ErrorMessageCard({
 }: {
   message: string;
   onDiagnose?: (error: ErrorDiagnosisSource) => void;
-  /**
-   * Passed only for the dismissed failure that still ends an idle task. Shown for
-   * transient provider failures, where the live banner would also offer retry.
-   */
   onRetry?: () => Promise<void>;
-  /** Blocked input has not reached the agent; its explanation is already user-facing. */
   kind?: 'reply-error' | 'blocked-input';
   reason?: string;
   providerId?: string;
   providerName?: string;
   providers?: readonly { id: string; name?: string | null; auth?: { native?: string } }[];
   reconnectHandoff?: ReconnectHandoff;
-  /** Structured details for a tool-loop terminal error (optional for legacy rows). */
   toolLoop?: ToolLoopErrorDetails;
   outputLimit?: OutputLimitDetails;
-  /** 当前任务来源。个人微信不能建议切到完全访问。 */
   sessionSource?: string | null;
   canConfigureAutoReview?: boolean;
 }) {
   const { t, i18n } = useTranslation();
   const retryInFlight = useRef(false);
   const [retrying, setRetrying] = useState(false);
-  // 调用方负责失败提示；这里只防连点，避免同一失败排进两条续跑。
   const handleRetry = async (retry: () => Promise<void>) => {
     if (retryInFlight.current) return;
     retryInFlight.current = true;
@@ -141,11 +114,7 @@ export function ErrorMessageCard({
   const subscriptionGuidance = localizeSubscriptionAccountError(message, t, i18n.resolvedLanguage ?? i18n.language);
   const geminiGuidance = parseGeminiInputRateLimit(message) === null ? null :
     t(reason === 'gemini-input-retry-exhausted' ? 'chat.geminiRateLimit.exhausted' : 'chat.geminiRateLimit.title');
-  // 历史错误行与实时横幅同一口径：上游 5xx（无正文）时点名状态，不落到通用兜底。
   const upstreamStatusError = !isProviderSafetyRefusal ? parseUpstreamStatusError(decoded) : null;
-  // #12970 review: 「未发送」必须压过上游状态码。Pi 历史读取被拒时上游可能返回
-  // 502/529，先命中状态文案会让历史行只说「回复未完成」，丢掉消息根本没发出去这个
-  // 事实。与 ErrorBanner 的 piRetryHistoryKey 分支同一优先级。
   const piRetryHistoryKey =
     i18nKey === 'chat.errorBanner.piRetryHistoryUnavailable'
     || i18nKey === 'chat.errorBanner.piRetryHistoryTooLarge'
@@ -162,7 +131,6 @@ export function ErrorMessageCard({
     && (providerId?.trim() || null) !== 'xd'
     && isQuotaExhaustedErrorMessage(decoded);
 
-  // 其它引导文案会替换正文，此时不显示与正文无关的重试。
   const canOfferRetry = Boolean(onRetry) && kind === 'reply-error' && !geminiGuidance && !subscriptionGuidance;
   let showRetry = false;
   let explain: NoticeExplainContent | undefined;
@@ -219,6 +187,11 @@ export function ErrorMessageCard({
         )
       : t(showRetry ? 'chat.errorBanner.overloadBusy' : 'chat.errorBanner.overloadBusyNoRetry');
     explain = buildChatErrorExplain('overload', t, { providerName: externalProviderName });
+  } else if (i18nKey === 'chat.errorBanner.upstreamServerError') {
+    showRetry = canOfferRetry;
+    fallbackText = externalProviderName
+      ? t('chat.errorBanner.upstreamServerErrorWithProvider', { provider: externalProviderName })
+      : t('chat.errorBanner.upstreamServerError');
   } else if (upstreamStatusError && !remoteGuidance && !localizedReasonError) {
     showRetry = canOfferRetry;
     fallbackText = externalProviderName
@@ -249,7 +222,6 @@ export function ErrorMessageCard({
     showRetry = canOfferRetry;
     fallbackText = t('providerError.CERT_ERROR');
   } else if (!isProviderSafetyRefusal && !remoteGuidance && !localizedReasonError && isNetworkishErrorMessage(decoded)) {
-    // 与实时横幅同一口径：网络类失败说明服务不可达，原文仍折叠在详情里。
     showRetry = canOfferRetry;
     fallbackText = t(showRetry ? 'chat.errorBanner.networkUnreachable' : 'chat.errorBanner.networkUnreachableNoRetry');
   } else {

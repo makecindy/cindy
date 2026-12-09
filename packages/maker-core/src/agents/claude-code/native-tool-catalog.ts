@@ -1,6 +1,5 @@
 import type { ClaudeMcpServerStatusEntry } from './mcp-server-tools.js';
 
-/** Only public SDK calls; no host-owned catalog or replacement policy. */
 export async function callClaudeToolCatalog(query: unknown, method: string, args: unknown[]): Promise<unknown> {
   const sdk = query as {
     mcpServerStatus?: () => Promise<ClaudeMcpServerStatusEntry[]>;

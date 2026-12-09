@@ -128,6 +128,19 @@ describe('TelegramIM outbound v2', () => {
     return { im, fake };
   }
 
+  // unit: revoking the caller after the first plain chunk must stop the second provider request.
+  it('stops a multi-part send when the caller is revoked', async () => {
+    const { im, fake } = await setup();
+    const sends = () => fake.calls.filter(call => call.method === 'sendMessage');
+    await expect(im.sendOutboundMarkdown('g/-1001', 'a'.repeat(4097), {
+      format: 'plain',
+      assertCurrent: () => {
+        if (sends().length) throw Object.assign(new Error('Task stopped'), { code: 'CALLER_CHANGED' });
+      },
+    })).rejects.toMatchObject({ code: 'CALLER_CHANGED' });
+    expect(sends()).toHaveLength(1);
+  });
+
   it('prefers sendRichMessage for GFM tables, falls back to aligned HTML pre on 4xx, and latches on 404', async () => {
     const { im, fake } = await setup();
     const tableMd = '| Metric | Value |\n| --- | ---: |\n| Users | 42 |';

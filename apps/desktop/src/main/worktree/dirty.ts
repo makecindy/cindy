@@ -5,6 +5,7 @@ import path from 'node:path';
 
 import { gitExec, GitExecError, type GitExecOpts } from './gitExec';
 import { GIT_LISTING_MAX_BUFFER } from './gitOutputLimits';
+import { createReadOnlyGitBudget, readOnlyGitExec, readOnlyStatusArgs } from './readOnlyGit';
 import { SnapshotOperationDeadlineError } from '../utils/operationBudget';
 import { createLogger } from '../logger';
 
@@ -26,11 +27,6 @@ function isTimedOutOrAbortedError(error: unknown): boolean {
   return candidate.timedOut === true || candidate.aborted === true || candidate.name === 'AbortError';
 }
 
-/**
- * Single-pass read-only `git status --porcelain` inspection distinguishing clean, uncommitted
- * changes, unmerged index conflicts, budget timeouts/cancellations, and Git execution errors.
- * Uses `GIT_OPTIONAL_LOCKS=0` so read-only probes never contend on `.git/index.lock`.
- */
 export async function inspectWorktreeStatus(
   worktreePath: string,
   opts?: Pick<GitExecOpts, 'timeoutMs' | 'deadlineAtMs' | 'signal' | 'repairSafeDirectory'>,
@@ -56,10 +52,6 @@ export async function inspectWorktreeStatus(
   }
 }
 
-/**
- * Single-pass `git status --porcelain` inspection returning both dirty and unmerged-conflict state.
- * Fails closed to `{ dirty: true, unmerged: false }` if git fails or times out.
- */
 export async function inspectWorktreeDirtyState(
   worktreePath: string,
 ): Promise<{ dirty: boolean; unmerged: boolean }> {
@@ -69,7 +61,6 @@ export async function inspectWorktreeDirtyState(
   return { dirty: true, unmerged: false };
 }
 
-/** git status --porcelain 非空 = dirty。git 执行失败时保守视为 dirty（不删）。 */
 export async function isWorktreeDirty(worktreePath: string): Promise<boolean> {
   return (await inspectWorktreeDirtyState(worktreePath)).dirty;
 }
@@ -87,8 +78,6 @@ async function hasInitializedSubmodule(
   if (!gitDir) return true;
   try {
     await fs.lstat(path.join(gitDir, 'modules'));
-    // Initialized submodule gitdirs under `<gitdir>/modules` would be deleted by
-    // `git worktree remove --force`, including child-only commits and ignored files.
     return true;
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return true;
@@ -119,33 +108,22 @@ async function hasInitializedSubmodule(
   return false;
 }
 
-/**
- * Check whether a worktree whose initial staged background checkout never completed
- * has any real user modifications, staged additions/edits, untracked files, or
- * initialized submodules.
- *
- * `git worktree add --no-checkout` followed by an aborted or failed background
- * `git checkout HEAD -- .` leaves `.git/index` empty/partial, so plain
- * `git status --porcelain` reports every unchecked-out tracked file as `D ` and
- * partially unpacked HEAD files as `??`. Without mutating the real index:
- *  1. Verify the real index has no staged additions/modifications (`AMCRTU`).
- *  2. Populate a temporary `GIT_INDEX_FILE` from `HEAD` via `git read-tree HEAD`.
- *  3. Reject any initialized submodule (`<gitdir>/modules` or non-empty gitlink dir).
- *  4. Run `git status --porcelain=v1 -z --untracked-files=all --ignore-submodules=none`
- *     against that temporary index and accept only working-tree-missing tracked files
- *     (` D <path>`).
- * Any modified/untracked/staged/unmerged/submodule entry or git error fails closed (`true`).
- */
-export async function isIncompleteCheckoutWorktreeDirty(worktreePath: string): Promise<boolean> {
+export async function isIncompleteCheckoutWorktreeDirty(
+  worktreePath: string,
+  assertWriteAllowed?: () => void,
+): Promise<boolean> {
   let tmpDir: string | null = null;
   try {
     const cached = await gitExec(
-      ['diff', '--cached', '--diff-filter=AMCRTU', '--name-only'],
+      ['diff', '--cached', '--no-ext-diff', '--no-textconv', '--diff-filter=AMCRTU', '--name-only'],
       worktreePath,
       { extraEnv: { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' } },
     );
     if (cached.stdout.trim().length > 0) return true;
 
+    const budget = assertWriteAllowed ? createReadOnlyGitBudget() : undefined;
+    const statusArgs = budget ? await readOnlyStatusArgs(worktreePath, budget) : undefined;
+    assertWriteAllowed?.();
     tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-wt-index-'));
     const tmpIndex = path.join(tmpDir, 'index');
     const indexEnv = {
@@ -155,11 +133,11 @@ export async function isIncompleteCheckoutWorktreeDirty(worktreePath: string): P
     };
     await gitExec(['read-tree', 'HEAD'], worktreePath, { extraEnv: indexEnv });
     if (await hasInitializedSubmodule(worktreePath, indexEnv)) return true;
-    const { stdout } = await gitExec(
-      ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=none'],
-      worktreePath,
-      { extraEnv: indexEnv, maxBuffer: GIT_LISTING_MAX_BUFFER },
-    );
+    const args = statusArgs ? [...statusArgs, '--porcelain=v1', '-z', '--untracked-files=all']
+      : ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=none'];
+    const listing = { extraEnv: indexEnv, maxBuffer: GIT_LISTING_MAX_BUFFER };
+    const { stdout } = budget ? await readOnlyGitExec(args, worktreePath, budget, listing)
+      : await gitExec(args, worktreePath, listing);
     for (const entry of stdout.split('\0')) {
       if (!entry) continue;
       if (!entry.startsWith(' D ')) return true;
@@ -215,14 +193,6 @@ async function hasEquivalentFileAtBase(
   }
 }
 
-/**
- * 列出 worktree 中 Git 忽略、且 base checkout 没有同路径同内容副本的文件。
- *
- * `git status --porcelain` 与非强制 `git worktree remove` 都不会保护 ignored 文件；
- * 预创建补偿回收必须显式探测。worktree include 文件从 base 复制来的未变化 `.env`
- * 仍可安全回收，因为 base 中保留着逐字节等价副本；独有或已变化的 ignored 内容
- * 一律返回给调用方保留整个 worktree。Git/文件读取失败会抛出，由调用方 fail closed。
- */
 export async function listNonReproducibleIgnoredFiles(
   baseRepo: string,
   worktreePath: string,
@@ -242,15 +212,6 @@ export async function listNonReproducibleIgnoredFiles(
   return nonReproducible;
 }
 
-/**
- * 会话快照 ref 命名（P1）：脏 worktree 回收前的内容快照存放点。
- *
- * 命名空间 ref 按会话隔离、不会冲突；stash-form commit 本身可以直接
- * `git stash apply <sha>` 恢复。转存成功后仍保留原 stash 条目作为冗余备份：
- * 自动 drop 需要按 stash reflog index 操作，进程外 stash 竞争下存在误删风险。
- *
- * 同一会话多次快照只保留最新一份（update-ref 覆盖）。
- */
 export function snapshotRefForSession(sessionId: string): string {
   return `refs/xdt/snapshots/${sessionId}`;
 }
@@ -261,11 +222,9 @@ function consumedSnapshotRefForSession(sessionId: string): string {
 
 interface SnapshotProbeOptions {
   runGit?: typeof gitExec;
-  /** Preserve probe failures and disable automatic Git trust changes. */
   strict?: boolean;
 }
 
-/** 读取会话快照 commit sha；无快照返回 null。repoPath 传 baseRepo 或 worktree 均可（refs 共享）。 */
 export async function getSnapshotSha(
   repoPath: string,
   sessionId: string,
@@ -287,8 +246,6 @@ async function readSnapshotRef(
     );
     return stdout.trim() || null;
   } catch (error) {
-    // A quiet lookup of a missing ref exits 1 without output. Other failures
-    // leave the snapshot state unknown.
     if (!options?.strict || (
       error instanceof GitExecError && error.exitCode === 1
       && !error.stdout.trim() && !error.stderr.trim()
@@ -298,7 +255,6 @@ async function readSnapshotRef(
   }
 }
 
-/** 读取尚未恢复过的会话快照；残留但已消费的 ref 不得再次 apply。 */
 export async function getRestorableSnapshotSha(
   repoPath: string,
   sessionId: string,
@@ -310,26 +266,14 @@ export async function getRestorableSnapshotSha(
   return consumedSha === sha ? null : sha;
 }
 
-/**
- * 删除会话快照 ref（best-effort，ref 不存在 / git 失败都静默）。
- *
- * 快照 ref 的语义是「该会话**最近一次**回收时的脏内容」，两处必须主动清：
- * 1. clean 回收：本轮没有脏内容，上一轮回收留下的旧 ref 已过期——不清的话
- *    恢复流程会把早已 commit / 丢弃过的旧改动重新 apply 回来；
- * 2. dirty 回收但转存失败：新内容留在 stash 栈，旧 ref 同样过期。
- */
 export async function clearSnapshotRef(repoPath: string, sessionId: string): Promise<void> {
   try {
     await gitExec(['update-ref', '-d', snapshotRefForSession(sessionId)], repoPath);
     log.info(`[dirty] cleared stale snapshot ref for session ${sessionId}`);
   } catch {
-    // ref 本就不存在（最常见）或 git 不可用——两种情况都无需处理
   }
 }
 
-// 快照转存涉及共享 stash 栈。用模块级 promise 链把本进程内的 auto-stash 全程
-// 串行化（操作低频，全局单锁足够）；进程外的手工 git stash 竞争通过“不自动
-// drop stash 条目”规避 index 漂移误删。
 let stashOpChain: Promise<void> = Promise.resolve();
 
 function withStashLock<T>(fn: () => Promise<T>): Promise<T> {
@@ -341,7 +285,6 @@ function withStashLock<T>(fn: () => Promise<T>): Promise<T> {
   return run;
 }
 
-/** `git stash list` 解析为 [{sha, subject}]。 */
 async function listStashEntries(
   worktreePath: string,
   options?: SnapshotProbeOptions,
@@ -415,26 +358,13 @@ async function clearConsumedSnapshotRef(repoPath: string, sessionId: string): Pr
   try {
     await gitExec(['update-ref', '-d', consumedSnapshotRefForSession(sessionId)], repoPath);
   } catch {
-    // best effort
   }
 }
 
-/**
- * 对 dirty worktree 执行内容快照，成功后 worktree 变为 clean 状态，返回 true。
- * 失败（无改动、git 错误、快照后仍 dirty 等）返回 false，调用方应保留 worktree 不删除。
- *
- * 实现：`git stash push -u` 生成 stash-form commit（含 untracked）并清空工作树，
- * 随后把该 commit 转存到 `refs/xdt/snapshots/<sessionId>`。stash 条目保留在
- * stash 栈（`git stash list | grep xdt-auto-stash` 可找回）作为冗余备份；
- * 判定标准是「工作树已 clean 且内容已持久化在某处」。
- *
- * 恢复：`git stash apply <snapshot-sha>`（stash-form commit 不依赖 stash 栈也能 apply）。
- */
 export async function autoStashDirtyWorktree(
   worktreePath: string,
   sessionId: string,
 ): Promise<boolean> {
-  // 全程持锁:进程内并发的多路回收不允许穿插操作同一 stash 栈
   return withStashLock(() => autoStashDirtyWorktreeLocked(worktreePath, sessionId));
 }
 
@@ -444,17 +374,12 @@ async function autoStashDirtyWorktreeLocked(
 ): Promise<boolean> {
   const worktreeName = path.basename(worktreePath);
   const stashMarker = `xdt-auto-stash: session ${sessionId} worktree=${worktreeName}`;
-  // 每轮加唯一标记，同时保留稳定 marker 作为恢复兜底的 suffix。
-  // `git stash push` 在 dirty submodule 等场景可能成功退出却不创建新条目；
-  // 唯一 message 确保后续只会定位/回放本轮真正创建的 stash，不会误用旧条目。
   const stashMsg = `xdt-auto-stash op=${randomUUID()}: ${stashMarker}`;
   try {
-    // --include-untracked: 把 untracked 文件也 stash 进去，避免遗漏 agent 新建的文件
     await gitExec(
       ['stash', 'push', '--include-untracked', '-m', stashMsg],
       worktreePath,
     );
-    // stash 后再检查是否真的 clean 了（edge case: submodule dirty 等 stash 不覆盖的场景）
     if (await isWorktreeDirty(worktreePath)) {
       await reapplyCreatedAutoStash(worktreePath, sessionId, stashMsg);
       log.warn(`[dirty] worktree at ${worktreePath} still dirty after stash, preserving`);
@@ -470,11 +395,8 @@ async function autoStashDirtyWorktreeLocked(
     return false;
   }
 
-  // 内容已进 stash 栈、工作树已 clean；只有 ref 转存成功才允许继续删除。
-  // 转存失败时返回 false，并先把 auto-stash apply 回调用方将保留的 worktree。
   const transferred = await moveStashEntryToSnapshotRef(worktreePath, sessionId, stashMsg);
   if (!transferred) {
-    // stash push 已清空工作树；转存失败时必须把内容重新放回保留目录。
     await reapplyCreatedAutoStash(worktreePath, sessionId, stashMsg);
   }
   return transferred;
@@ -512,10 +434,6 @@ async function reapplyCreatedAutoStash(
   }
 }
 
-/**
- * 回收在 auto-stash 成功后被状态守卫取消时，把内容恢复到仍保留的 worktree。
- * apply 成功后清掉 snapshot ref，并标记冗余 stash 已消费，避免重复提示同一份快照。
- */
 export async function restoreAutoStashToPreservedWorktree(
   worktreePath: string,
   sessionId: string,
@@ -546,15 +464,6 @@ export async function restoreAutoStashToPreservedWorktree(
   });
 }
 
-/**
- * 把刚 push 的 stash 条目转存到会话快照 ref。按 message 精确定位自己的条目拿 sha；
- * 不自动 drop stash 条目，因为 `stash@{n}` 是共享 reflog index，进程外 stash 操作
- * 可能在 list 与 drop 之间改变 index，误删别人的条目。
- *
- * 转存失败（定位不到 / update-ref 失败）时本轮内容留在 stash 栈，同时**清掉
- * 上一轮遗留的旧快照 ref**——否则恢复流程会 apply 过期内容。转存成功后 ref
- * 已指向本轮内容，stash 条目残留只是冗余备份。
- */
 async function moveStashEntryToSnapshotRef(
   worktreePath: string,
   sessionId: string,
@@ -562,10 +471,6 @@ async function moveStashEntryToSnapshotRef(
 ): Promise<boolean> {
   const ref = snapshotRefForSession(sessionId);
 
-  // 1. 按 message 定位自己的条目,拿 stash-form commit 的 sha。
-  //    必须 endsWith 精确匹配(与 getAutoStashSha 一致):includes 会让
-  //    `worktree=wt1` 误命中栈里更新的 `worktree=wt1-extra` 条目,把别的
-  //    worktree 的 sha 写进本会话快照 ref(review 反馈:快照串号)。
   let sha: string | undefined;
   let listFailed = false;
   try {
@@ -586,7 +491,6 @@ async function moveStashEntryToSnapshotRef(
     return false;
   }
 
-  // 2. 写快照 ref;失败则本轮内容只在 stash 栈,旧 ref 已过期 → 清掉
   try {
     await gitExec(['update-ref', ref, sha], worktreePath);
     await clearConsumedSnapshotRef(worktreePath, sessionId);

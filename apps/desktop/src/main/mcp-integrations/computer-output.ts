@@ -13,7 +13,6 @@ export class ComputerOutputSchemaError extends Error {
   }
 }
 
-/** Preserve explicit driver errors; validate successful results exactly once, without replay. */
 export async function callComputerToolWithOutputValidation(
   client: Client,
   params: CallToolRequest['params'],
@@ -22,8 +21,6 @@ export async function callComputerToolWithOutputValidation(
   signal?: AbortSignal,
 ) {
   if (!validator) return client.callTool(params, undefined, { signal });
-  // SDK callTool validates structured error payloads against the success schema,
-  // unlike its server implementation. Request still validates the MCP envelope.
   const result = await client.request({ method: 'tools/call', params }, CallToolResultSchema, {
     signal,
   });

@@ -3,7 +3,6 @@ use serde_json::{json, Value};
 use windows::Gaming::Input::{GamepadButtons, GamepadReading};
 use windows::Win32::UI::Input::XboxController::*;
 
-/// One stable XInput slot owns the Xbox accessory; neutral input is not disconnect.
 #[derive(Default)]
 pub struct XboxInput {
     slot: Option<u32>,
@@ -11,10 +10,8 @@ pub struct XboxInput {
     triggers: mapping::TriggerState,
 }
 
-/// XInput 1.4 ships with supported Windows versions. No custom DLL loader or driver changes.
 pub fn read(slot: u32) -> Option<XINPUT_GAMEPAD> {
     let mut state = XINPUT_STATE::default();
-    // SAFETY: state is initialized writable storage; slot is a bounded XInput user index.
     (unsafe { XInputGetState(slot, &mut state) } == 0).then_some(state.Gamepad)
 }
 
@@ -40,8 +37,6 @@ fn reading(pad: &XINPUT_GAMEPAD) -> GamepadReading {
             buttons |= mapped;
         }
     }
-    // Signed sticks have asymmetric endpoints. Keep the existing positive-up convention
-    // and leave action dead zones to the existing controller, just like WGI frames.
     let axis = |v: i16| f64::from(v) / if v < 0 { 32768.0 } else { 32767.0 };
     GamepadReading {
         Buttons: buttons,

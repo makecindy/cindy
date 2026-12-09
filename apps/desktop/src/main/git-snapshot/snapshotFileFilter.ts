@@ -11,7 +11,6 @@ const DEFAULT_MAX_FILE_BYTES = 10 * 1024 * 1024;
 const fs = operationFileSystem(nativeFs);
 const DEFAULT_MAX_CONTENT_SCAN_BYTES = DEFAULT_MAX_FILE_BYTES;
 
-/** Reason a dirty file is excluded from an automatic snapshot commit. */
 export type SnapshotSkippedFileReason =
   | 'large-file'
   | 'ignored-os-metadata'
@@ -22,33 +21,26 @@ export type SnapshotSkippedFileReason =
   | 'scan-failed'
   | 'conflict';
 
-/** A file intentionally left out of a snapshot commit. */
 export interface SnapshotSkippedFile {
   path: string;
   oldPath?: string;
   reason: SnapshotSkippedFileReason;
   sizeBytes?: number;
   detector?: string;
-  /** Literal Git pathspecs. Do not pass raw paths to staging commands. */
   pathsForPathspec?: string[];
 }
 
-/** A file group that can be safely staged and committed. */
 export interface SnapshotIncludedFile {
   path: string;
   oldPath?: string;
-  /** Literal Git pathspecs. Do not pass raw paths to staging commands. */
   pathsForPathspec: string[];
 }
 
-/** Tunable limits for snapshot safety filtering. */
 export interface SnapshotFileFilterOptions {
   maxFileBytes: number;
   maxContentScanBytes: number;
-  /** Whole-capture limits. Exceeding one aborts the plan, never truncates it. */
   maxFiles?: number;
   maxTotalBytes?: number;
-  /** Monotonic deadline shared with Git status and staging. */
   deadlineAtMs?: number;
 }
 
@@ -70,24 +62,15 @@ interface FilePlanScan {
   totalBytes: number;
 }
 
-/** A parsed `git status --porcelain=v1 -z` entry. */
 export interface SnapshotStatusEntry {
   code: string;
   path: string;
   oldPath?: string;
 }
 
-/** The full safe/unsafe plan for the current dirty worktree. */
 export interface SnapshotFilePlan {
   includedFiles: SnapshotIncludedFile[];
   skippedFiles: SnapshotSkippedFile[];
-  /**
-   * `git status` output overflowed the exec buffer: the dirty-file view is
-   * unknown, not empty. Legacy branch-commit snapshots keep their historical
-   * "degrade to no-op" behavior, but shadow savepoint consumers must fail
-   * closed — an empty plan here would record a baseline that silently misses
-   * every dirty file and let readers treat unprotected paths as safe.
-   */
   statusTruncated?: true;
 }
 
@@ -117,7 +100,6 @@ function toLiteralPathspec(gitPath: string): string {
   return `:(literal)${gitPath}`;
 }
 
-/** Resolves a Git path only when it stays inside the repository root. */
 export function resolveSnapshotGitPath(repoPath: string, gitPath: string): string | null {
   const normalized = normalizeGitPath(gitPath);
   if (!normalized) return null;
@@ -129,7 +111,6 @@ export function resolveSnapshotGitPath(repoPath: string, gitPath: string): strin
   return abs;
 }
 
-/** Returns a detector name when a path is too sensitive for automatic snapshots. */
 export function detectSensitiveSnapshotPath(gitPath: string): string | null {
   return detectSensitivePath(gitPath, { allowEnvTemplates: true });
 }
@@ -155,7 +136,6 @@ function pathspecPathsFor(entry: SnapshotStatusEntry): string[] {
   return [toLiteralPathspec(entry.path)];
 }
 
-/** Parses `git status --porcelain=v1 -z` output into status entries. */
 export function parseStatusPorcelainZ(output: string): SnapshotStatusEntry[] {
   const parts = output.split('\0').filter((part) => part.length > 0);
   const entries: SnapshotStatusEntry[] = [];
@@ -191,7 +171,6 @@ async function readStatusEntries(
     const { stdout } = await isolatedGitExec(
       ['status', '--porcelain=v1', '-z', '--untracked-files=all'],
       repoPath,
-      // A status read can otherwise refresh the repository's real index.
       { deadlineAtMs, repairSafeDirectory, extraEnv: { GIT_OPTIONAL_LOCKS: '0' } },
     );
     return { entries: parseStatusPorcelainZ(stdout), truncated: false };
@@ -310,7 +289,6 @@ async function classifyEntry(
   return scanWorktreeFileSize(repoPath, entry.path, opts, scan);
 }
 
-/** Builds a safe/unsafe file plan from already parsed status entries. */
 export async function buildSnapshotFilePlanFromEntries(
   repoPath: string,
   entries: readonly SnapshotStatusEntry[],
@@ -321,8 +299,6 @@ export async function buildSnapshotFilePlanFromEntries(
   if (entries.length > (options.maxFiles ?? Infinity)) {
     throw new SnapshotCaptureBudgetExceededError('file-count');
   }
-  // Only this scan owns the cache: a newly created nested repository must be
-  // detected on the next snapshot, including after a failed capture.
   const scan: FilePlanScan = { gitMarkers: new Map(), totalBytes: 0 };
   const includedFiles: SnapshotIncludedFile[] = [];
   const skippedFiles: SnapshotSkippedFile[] = [];
@@ -346,7 +322,6 @@ export async function buildSnapshotFilePlanFromEntries(
   return { includedFiles, skippedFiles };
 }
 
-/** Builds a conservative safe/unsafe file plan for the current worktree. */
 export async function buildSnapshotFilePlan(
   repoPath: string,
   opts?: Partial<SnapshotFileFilterOptions>,

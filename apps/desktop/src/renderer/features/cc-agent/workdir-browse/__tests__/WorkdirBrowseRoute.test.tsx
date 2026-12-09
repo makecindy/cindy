@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, render } from '@testing-library/react';
 import type { ReactNode } from 'react';
+import type { Session } from '@/lib/ccAgent.types';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WorkdirBrowseRoute } from '../WorkdirBrowseRoute';
 import { discardDraft, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
@@ -10,7 +11,7 @@ const state = vi.hoisted(() => ({
   onClose: null as null | ((id: string, neighbor: string | null) => Promise<void>),
   confirm: vi.fn(), confirmWithCheckboxes: vi.fn(), worktreeRemovalPreview: vi.fn(),
   setStatus: vi.fn(), navigate: vi.fn(), cleanupAttachments: vi.fn(),
-  sessions: [{ id: 'file-task', title: 'file-task', status: 'active', workingDir: '/synthetic-project', workspaceKind: 'project' }],
+  sessions: [{ id: 'file-task', title: 'file-task', status: 'active', workingDir: '/synthetic-project', workspaceKind: 'project' }] as Session[],
   empty: [] as never[],
 }));
 vi.mock('react-router-dom', () => ({ useNavigate: () => state.navigate, useParams: () => ({ sessionId: 'file-task' }), useSearchParams: () => [new URLSearchParams(), vi.fn()] }));
@@ -44,6 +45,7 @@ const draft = { text: plainTextToTiptapDoc('unsent file-view text'), attachments
 }] };
 beforeEach(() => {
   vi.clearAllMocks();
+  state.sessions = [{ id: 'file-task', title: 'file-task', status: 'active', workingDir: '/synthetic-project', workspaceKind: 'project' } as Session];
   resetDirtyWorktreePreflightCache();
   state.confirm.mockResolvedValue(true);
   state.confirmWithCheckboxes.mockResolvedValue({ ok: true, checkedIds: ['discard-changes'] });
@@ -57,10 +59,21 @@ beforeEach(() => {
   discardDraft('file-task'); state.cleanupAttachments.mockClear(); state.onClose = null;
 });
 afterEach(() => { discardDraft('file-task'); cleanup(); });
-// #9794: previous tests only scanned source. Render the real route and invoke
-// the session tab's actual close callback. Unit; one draft is the minimum input.
-// Unrelated file/chat views are stubs, composerDraftStore and callback are real.
 describe('file-view session tab archive', () => {
+  it.each(['archived', 'active'] as const)('keeps %s Worker file navigation on the correct session', async status => {
+    state.sessions = [{ ...state.sessions[0], orcaRole: 'worker', status } as Session];
+    const getByWorkerSession = vi.fn(async () => ({ leadSessionId: 'old-lead' }));
+    Object.assign(window.electronAPI, { localDb: { orcaWorkflows: { getByWorkerSession } } });
+    await act(async () => { render(<WorkdirBrowseRoute />); });
+    if (status === 'archived') {
+      expect(getByWorkerSession).not.toHaveBeenCalled();
+      expect(state.navigate).not.toHaveBeenCalled();
+    } else {
+      expect(getByWorkerSession).toHaveBeenCalledWith('file-task');
+      expect(state.navigate).toHaveBeenCalledWith('/cc-agent/files/old-lead', { replace: true });
+    }
+  });
+
   it.each(['archive', 'cancel', 'failure', 'archive-discard', 'cancel-discard', 'failure-discard'] as const)('keeps unsent content after %s', async (outcome) => {
     saveDraft('file-task', draft);
     const discard = outcome.endsWith('-discard');

@@ -16,10 +16,6 @@ function tools(server: unknown) {
 }
 
 describe('cindy_wechat provider routing', () => {
-  // Regression: shared Pi/Codex bridges capture a blank workdir at registration.
-  // Real provider handler, unit tier: current-call HTML succeeds; another task's
-  // file, missing provenance and a symlink escape must never upload. Existing
-  // routing coverage only sends text, so it cannot detect the missing file root.
   it('resolves each file call against its current task rather than the captured directory', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'wechat-provider-'));
     const dirs = [path.join(root, 'a'), path.join(root, 'b')];
@@ -49,7 +45,6 @@ describe('cindy_wechat provider routing', () => {
       expect(JSON.stringify(await call(dirs[1]!, files[0]!, '1'))).toContain('PATH_OUT_OF_BOUNDS');
       expect(JSON.stringify(await call('', files[0]!, '0'))).toContain('WORKING_DIR_UNAVAILABLE');
       const link = path.join(dirs[1]!, 'escape.html');
-      // Windows may not grant file-symlink creation; still run all ordinary path cases.
       const linked = await fs.symlink(files[0]!, link).then(() => true, (error: NodeJS.ErrnoException) => {
         if (!['EPERM', 'EACCES', 'ENOSYS', 'ENOTSUP'].includes(error.code ?? '')) throw error;
         return false;
@@ -60,8 +55,6 @@ describe('cindy_wechat provider routing', () => {
         () => tools(config.instance).call_tool.handler({ name: 'send_file_to_user', args: { absPath: files[0] } }),
       );
       expect(JSON.stringify(remote)).toContain('WORKING_DIR_UNAVAILABLE');
-      // Even a path that does not exist locally must be rejected before probing
-      // the filesystem, rather than reading a same-named local SSH image.
       const remoteImage = await runWithLiziMcpSessionContext(
         { agentKind: 'pi', workingDir: dirs[0]!, sessionId: 'remote', remoteHostId: 'ssh-host' },
         () => tools(config.instance).call_tool.handler({

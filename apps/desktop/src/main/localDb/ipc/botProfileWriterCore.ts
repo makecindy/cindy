@@ -1,5 +1,4 @@
 
-/** The persisted profile writer used by Desktop settings and cloud restoration on both runtimes. */
 import { randomUUID } from 'node:crypto';
 import { and, eq, inArray, isNull, ne } from 'drizzle-orm';
 import { botInvitationProgress } from '../../../shared/botInvitation.js';
@@ -10,6 +9,7 @@ import { buildDefaultBotIdentity } from '../../../shared/botProfileDefaults.js';
 import { inferBotTemplatePresetId, isBotTemplatePresetId } from '../../../shared/botTemplatePreset.js';
 import { isManagedBotAvatarUrl, isSupportedBotAvatarValue, portableBotAvatarOrFallback } from '../../../shared/botAvatarValue.js';
 import { readBotProjectMode } from '../../../shared/botProjectMode.js';
+import { carryCompanionCloudSync } from '../../../shared/companionCloudSync.js';
 import { companionHomes, inactiveCompanionCopyIds } from '../../companion-cloud/homes.js';
 import { botProfileDir, readBotProfileFolder, writeBotProfileFolder, migrateBotProfileFolder } from '../../maker-ipc/botProfileFolder.js';
 import { botProfileContentChanged, botProfileModelSelectionChanged, mergeBotProfileCapabilities, normalizeBotProfileModelChain } from './botProfileVersioning.js';
@@ -48,14 +48,6 @@ interface BotProfileWriterPorts<T> {
 }
 
 const MAX_TEXT = 4000;
-/**
- * An avatar is either a single grapheme or a reserved `cindy://avatar/…` sentinel
- * that resolves to bundled artwork (see
- * `renderer/features/bots/botAvatarIdentity.ts`). The longest sentinel shipped
- * today is `cindy://avatar/preset/whitecat` (30 chars). Custom images are strict
- * `cindy-media://blobs/<sha>.<image-ext>` addresses produced by main; arbitrary
- * URLs, file paths and inline blobs remain outside this field's contract.
- */
 const MAX_AVATAR_TEXT = 128;
 
 export function readBotAvatar(value: unknown, required = false): string {
@@ -78,10 +70,6 @@ export function readText(value: unknown, field: string, max = MAX_TEXT, required
   return text;
 }
 
-/**
- * 角色性别。只收已知取值,别的一律当没给 —— 界面文案据它取「她 / 他」,
- * 收到脏值不如回落到「用名字称呼」(见 shared/botGender.ts)。
- */
 export function readBotGender(value: unknown): 'female' | 'male' | undefined {
   return value === 'female' || value === 'male' ? value : undefined;
 }
@@ -136,16 +124,12 @@ async function folderSourcesUnchanged(
   }
 }
 
-/**
- * Seed a Bot Home that was never created (profiles from before the folder existed)
- * so any save leaves editable SOUL.md / USER.md. Idempotent: an existing SOUL.md
- * means the Home exists and nothing is touched.
- */
 export interface RestoredBotOrigin {
   templateId?: unknown;
   avatarFallback?: boolean;
   replacesUnfinishedMeeting?: true;
   allowSameName?: true;
+  cloudSync?: { enabled: boolean; at: number | undefined };
   assertCurrent?: () => void;
   onMissingDefaultModel?: () => void;
 }
@@ -186,7 +170,6 @@ export function createBotProfileWriter<T>(ports: BotProfileWriterPorts<T>) {
     }
   };
 
-  /** Main-owned creation path shared by the renderer and Bot runtime tools. */
   async function createBotProfile(raw: unknown, restored?: RestoredBotOrigin) {
     const body =
       raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
@@ -195,15 +178,10 @@ export function createBotProfileWriter<T>(ports: BotProfileWriterPorts<T>) {
     const description = readText(body.description, 'description', draftEntry ? 2000 : 12000);
     const id =
       draftEntry?.botId || readText(body.id, 'id', 128) || `bot_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-    // New identities must map one-to-one to portable directory names. Keep the
-    // legacy directory resolver unchanged so existing profiles still open.
     if (!/^[a-z0-9][a-z0-9_-]*$/.test(id) || /^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/.test(id)) {
       throwIpcError('INVALID_PARAMS', 'Bot id must be a lowercase portable directory identifier');
     }
-    // Retired sentinels are accepted only when explicitly supplied by an older client.
     const requestedAvatar = readBotAvatar(body.avatar);
-    // Managed addresses must come from validated image bytes ingested below,
-    // never from a renderer or model supplying a URL string alone.
     let avatar = portableBotAvatarOrFallback(requestedAvatar);
     const avatarImage = ports.decodeBotAvatarImage?.(body.avatarImageBase64);
     const avatarColor = readText(body.avatarColor, 'avatarColor', 32) || 'violet';
@@ -212,7 +190,6 @@ export function createBotProfileWriter<T>(ports: BotProfileWriterPorts<T>) {
     const skills = draftEntry ? draftEntry.draft.skillRefs : Array.isArray(body.skills)
       ? body.skills.filter((item): item is string => typeof item === 'string').slice(0, 100)
       : [];
-    // Older clients may request a welcome; its supplied text is never an assistant message.
     const prepareInvitation = body.prepareInvitation === true || Boolean(readText(body.welcomeMessage, 'welcomeMessage'));
     const hasRequestedCapabilities =
       body.capabilities && typeof body.capabilities === 'object' && !Array.isArray(body.capabilities);
@@ -221,8 +198,6 @@ export function createBotProfileWriter<T>(ports: BotProfileWriterPorts<T>) {
       : {};
     const userContextSource = readBotProfileSource(body.userContextSource, 'userContextSource');
     const gender = readBotGender(body.gender);
-    // Old clients may still submit retired template ids with a complete profile.
-    // Accept those as ordinary teammates, without installing or reconstructing a template.
     const retiredTemplate = body.templateId === 'dash' || body.templateId === 'lizi';
     const templateId = retiredTemplate ? undefined : body.templateId;
     if (draftEntry && templateId !== undefined) throwIpcError('INVALID_PARAMS', '请选择创建伙伴或预设伙伴');
@@ -243,10 +218,10 @@ export function createBotProfileWriter<T>(ports: BotProfileWriterPorts<T>) {
       userContextSource,
       ...(gender ? { gender } : {}),
     });
-    // Progress is main-owned; callers can request an invitation, never supply its result.
     delete persistedCapabilities.invitation;
     delete persistedCapabilities.templateId;
     delete persistedCapabilities.cloudAvatarFallback;
+    carryCompanionCloudSync(persistedCapabilities, {});
     if (restored?.avatarFallback === true) persistedCapabilities.cloudAvatarFallback = true;
     if (templateId) persistedCapabilities.templateId = templateId;
     else if (isBotTemplatePresetId(restored?.templateId)) persistedCapabilities.templateId = restored.templateId;
@@ -293,7 +268,6 @@ export function createBotProfileWriter<T>(ports: BotProfileWriterPorts<T>) {
       identitySource,
       capabilitiesJson: safeJson(persistedCapabilities),
       ...(restored?.allowSameName === true ? { allowDuplicateName: true } : {}),
-      // Main-owned projection, never read from the renderer/model request body.
       inactiveCindyIds: inactiveCompanionCopyIds(companionHomes.snapshot()),
       now,
     });
@@ -308,8 +282,6 @@ export function createBotProfileWriter<T>(ports: BotProfileWriterPorts<T>) {
       throw error;
     }
     owner.assertCurrent();
-    // Every teammate is a project (V2) from the start, before its first chat; a failure retries on
-    // the next start like the upgrade of an existing teammate.
     try {
       await ports.onNewTeammate(id, owner);
     } catch (error) {
@@ -317,8 +289,6 @@ export function createBotProfileWriter<T>(ports: BotProfileWriterPorts<T>) {
     }
     owner.assertCurrent();
     if (prepareInvitation) {
-      // Creation is already committed. A fallible presentation read must not
-      // strand that durable invitation before it reaches the runtime queue.
       ports.queueBotInvitation?.(id);
       const profile = await ports.readProfile(client, id);
       ports.onChanged(id, 'created');
@@ -336,7 +306,6 @@ export function createBotProfileWriter<T>(ports: BotProfileWriterPorts<T>) {
     return profile;
   }
 
-  /** Shared profile mutation for trusted settings and owner-bound capability selection. */
   async function updateBotProfile(raw: unknown, expectedVersion?: number,
     validateAdditions?: (update: BotCapabilityUpdate) => Promise<void>, restored?: RestoredBotOrigin) {
     const body =
@@ -352,8 +321,6 @@ export function createBotProfileWriter<T>(ports: BotProfileWriterPorts<T>) {
     const db = client.drizzle;
     const [current] = await db.select().from(botProfiles).where(eq(botProfiles.id, id)).limit(1);
     if (!current) throwIpcError('NOT_FOUND', 'Bot 不存在');
-    // Explicit recovery accepts the saved choice, rather than guessing that an
-    // unversioned automation baseline is stale because its provider is missing.
     const acceptsSavedModel = body.acceptSavedModelSelectionVersion !== undefined;
     if (acceptsSavedModel && (!Number.isSafeInteger(body.acceptSavedModelSelectionVersion)
       || (body.acceptSavedModelSelectionVersion as number) < 1)) {
@@ -369,8 +336,6 @@ export function createBotProfileWriter<T>(ports: BotProfileWriterPorts<T>) {
     const patch: Partial<typeof botProfiles.$inferInsert> = { updatedAt: now };
     if (body.name !== undefined || body.displayName !== undefined)
       patch.displayName = readText(body.name ?? body.displayName, 'name', 200, true);
-    // Same bound as creation and `update_teammate_profile`: a description created
-    // there must stay editable here.
     if (body.description !== undefined)
       patch.description = readText(body.description, 'description', 12000);
 
@@ -383,8 +348,6 @@ export function createBotProfileWriter<T>(ports: BotProfileWriterPorts<T>) {
       if (isManagedBotAvatarUrl(nextAvatar) && nextAvatar !== current.avatar) {
         throwIpcError('INVALID_PARAMS', '请通过头像选择器上传图片');
       }
-      // A delayed full-form autosave must not roll back an avatar that won in
-      // another window. An idempotent echo of the winner remains harmless.
       if (expectedAvatar === current.avatar || nextAvatar === current.avatar) {
         patch.avatar = nextAvatar;
       }
@@ -425,7 +388,6 @@ export function createBotProfileWriter<T>(ports: BotProfileWriterPorts<T>) {
     const previous = parseJson(version?.capabilitiesJson ?? '{}');
     const preparation = botInvitationProgress(previous.invitation);
     const retryingPortrait = preparation?.stage === 'avatar' && current.canonicalSessionId;
-    // A take-over replaces this copy with the cloud profile: its own meeting no longer means anything.
     const droppingMeeting = restored?.replacesUnfinishedMeeting === true && !!preparation && preparation.stage !== 'ready';
     if (preparation && preparation.stage !== 'ready' && !retryingPortrait && !droppingMeeting && (body.name !== undefined || body.description !== undefined || body.identitySource !== undefined)) {
       throwIpcError('PRECONDITION_FAILED', '伙伴正在准备见面，请完成准备后再编辑资料');
@@ -442,39 +404,28 @@ export function createBotProfileWriter<T>(ports: BotProfileWriterPorts<T>) {
       hasSkills: Object.prototype.hasOwnProperty.call(body, 'skills'),
       capabilityBaseline: body.capabilityBaseline,
     });
-    // Template identity survives renames and cannot be replaced through settings.
     const retainedTemplate = typeof previous.templateId === 'string' ? previous.templateId
       : isBotTemplatePresetId(restored?.templateId) ? restored.templateId
         : inferBotTemplatePresetId(version?.identitySource ?? '');
     if (retainedTemplate) nextConfig.templateId = retainedTemplate;
     else delete nextConfig.templateId;
-    // Keep preparation checkpoints outside caller-editable capabilities. Dropping the record also
-    // stops a running or recovered invitation (it ends as INVITATION_REPLACED) from greeting again.
     if (previous.invitation && !droppingMeeting) nextConfig.invitation = previous.invitation;
     else delete nextConfig.invitation;
-    // Only cloud restoration can set/reset this provenance; ordinary settings
-    // edits (including stale full-form saves) cannot release it. A real image
-    // clears it atomically in setBotProfileAvatar.
     if (restored?.avatarFallback ?? (previous.cloudAvatarFallback === true)) nextConfig.cloudAvatarFallback = true;
     else delete nextConfig.cloudAvatarFallback;
+    carryCompanionCloudSync(nextConfig, previous, restored?.cloudSync);
     if (Object.prototype.hasOwnProperty.call(body, 'userContextSource')) {
       nextConfig.userContextSource = readBotProfileSource(body.userContextSource, 'userContextSource');
     }
-    // 没显式传就保持原值(mergeBotProfileCapabilities 已经把 previous 整份带过来了),
-    // 显式传脏值则清掉 —— 与 readBotGender 的口径一致。
     if (Object.prototype.hasOwnProperty.call(body, 'gender')) {
       const nextGender = readBotGender(body.gender);
       if (nextGender) nextConfig.gender = nextGender;
       else delete nextConfig.gender;
     }
-    // A V2 teammate stays a project: V1's own engines are gone, so there is nothing to go back to.
     if (readBotProjectMode(previous)) nextConfig.projectMode = true;
     const normalizedNextConfig = normalizeBotModelCapabilitiesOrThrow(nextConfig);
-    // Legacy chain-only profiles gain mirrored fields during normalization.
-    // Compare the same representation so unrelated edits do not validate stale routes.
     const modelSelectionChanged = botProfileModelSelectionChanged(normalizeBotModelCapabilitiesOrThrow(previous), normalizedNextConfig);
     const acceptsModelSelection = modelSelectionChanged || acceptsSavedModel;
-    // A retry still needs a usable default even if an earlier restore already cleared the overrides.
     const reportMissingDefault = !normalizedNextConfig.modelOverride && !normalizedNextConfig.modelChainOverride
       ? restored?.onMissingDefaultModel : undefined;
     if (acceptsModelSelection || reportMissingDefault) {
@@ -492,11 +443,6 @@ export function createBotProfileWriter<T>(ports: BotProfileWriterPorts<T>) {
     const identityMetadataChanged =
       nextName !== current.displayName || nextDescription !== current.description;
     let regeneratedDefaultIdentity = false;
-    // Only an untouched Cindy-generated default follows a name/description edit.
-    // Migrate/seed the authoritative Home first: an old non-owner Home may still
-    // hold a hand-edited SOUL that has not reached this owner's directory yet. Use
-    // the committed config here so a rejected save cannot leak uncommitted context
-    // into the Home files before the transaction succeeds.
     if (
       body.identitySource === undefined
       && identityMetadataChanged
@@ -525,8 +471,6 @@ export function createBotProfileWriter<T>(ports: BotProfileWriterPorts<T>) {
       nextIdentitySource,
     }) || (patch.displayName !== undefined && patch.displayName !== current.displayName)
       || (patch.description !== undefined && patch.description !== current.description);
-    // Only the renderer save boundary needs this hook; model-side selections already validate
-    // before calling this function. Both paths retain the transaction's profile-version CAS.
     await validateAdditions?.({ botId: id, canonicalSessionId: current.canonicalSessionId,
       previous, next: normalizedNextConfig });
     owner.assertCurrent();
@@ -538,8 +482,6 @@ export function createBotProfileWriter<T>(ports: BotProfileWriterPorts<T>) {
         isNull(botSessionLinks.archivedAt))) : [];
     const commitProfile = async () => {
       await ports.coordinateBotModelSelection(modelFollowers.map((link) => link.sessionId), async () => {
-        // Hold send locks only through persistence/invalidation, not runtime
-        // permission refresh, which may wait for the current turn to finish.
         owner.assertCurrent();
         await client.tx('bots.updateProfile', {
           id,
@@ -567,8 +509,6 @@ export function createBotProfileWriter<T>(ports: BotProfileWriterPorts<T>) {
       });
       owner.assertCurrent();
       if (changesPermissions) {
-        // Read the committed canonical row: profile and chat permissions change together,
-        // and a concurrent newer settings save must not be rolled back by this continuation.
         const [canonical] = await db.select({ sessionId: botSessionLinks.sessionId, mode: sessions.permissionMode })
           .from(botSessionLinks).innerJoin(sessions, eq(sessions.id, botSessionLinks.sessionId))
           .where(and(eq(botSessionLinks.botId, id), eq(botSessionLinks.role, 'canonical'), isNull(botSessionLinks.archivedAt))).limit(1);
@@ -580,15 +520,8 @@ export function createBotProfileWriter<T>(ports: BotProfileWriterPorts<T>) {
       const [canonical] = await db.select({ sessionId: botSessionLinks.sessionId }).from(botSessionLinks)
         .where(and(eq(botSessionLinks.botId, id), eq(botSessionLinks.role, 'canonical'), isNull(botSessionLinks.archivedAt))).limit(1);
       owner.assertCurrent();
-      // Serialize the DB commit and runtime continuation together with the chat
-      // permission chip; native Session serialization alone only orders transports.
       await ports.withPermissionChange(id, canonical?.sessionId, commitProfile);
     } else await commitProfile();
-    // The files are the user's editing surface: rewrite only the file whose content this
-    // save changed. An automatically regenerated default SOUL is written only if the
-    // authoritative file still matches the frozen snapshot at the write boundary; a
-    // hand edit made while the DB commit or permission refresh was in flight survives
-    // and is adopted by the next folder reconciliation.
     const nextUserContextSource = botUserContextSource(normalizedNextConfig);
     const previousUserContextSource = botUserContextSource(previous);
     const folderPatch = {
@@ -611,8 +544,6 @@ export function createBotProfileWriter<T>(ports: BotProfileWriterPorts<T>) {
       await syncBotProfileFolder(id, finalFolderPatch, owner);
       owner.assertCurrent();
     }
-    // Project mode (experimental): turning it on makes the workspace a registered,
-    // versioned project before the refreshed chat loads its AGENTS.md.
     if (readBotProjectMode(normalizedNextConfig) && !readBotProjectMode(previous)) {
       await ports.onProjectModeChanged(id, patch.displayName ?? current.displayName, normalizedNextConfig, owner);
       owner.assertCurrent();

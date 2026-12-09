@@ -18,15 +18,6 @@ type ToolGroupRewrite = {
   changed: boolean;
 };
 
-/**
- * Translate Codex-private hosted-search fields to xAI's public Responses schema.
- *
- * xAI web search is live-only. A Codex cached/index-only declaration carries
- * `external_web_access: false`; dropping that flag while keeping the tool would silently widen
- * network access, so the whole tool is omitted instead. `true` maps to xAI's ordinary live
- * `{type:"web_search"}` declaration. Requests that omit the private flag are already public-API
- * shaped and retain their live-search behavior.
- */
 function normalizeToolGroup(tools: unknown[]): ToolGroupRewrite {
   const normalized: unknown[] = [];
   let changed = false;
@@ -39,7 +30,6 @@ function normalizeToolGroup(tools: unknown[]): ToolGroupRewrite {
 
     const hasExternalAccess = Object.hasOwn(tool, "external_web_access");
     if (hasExternalAccess && tool.external_web_access !== true) {
-      // xAI has no cached/index-only equivalent. Fail closed instead of turning it into live search.
       changed = true;
       continue;
     }
@@ -49,15 +39,7 @@ function normalizeToolGroup(tools: unknown[]): ToolGroupRewrite {
       : undefined;
     const enableImageSearch = searchContentTypes?.includes("image") === true;
     const next: Record<string, unknown> = { ...tool, type: CODEX_WEB_SEARCH_TOOL };
-    // Only the two fields xAI actually refuses are removed. Probed 2026-08-22, one field per
-    // request, against BOTH xAI destinations (api.x.ai and cli-chat-proxy.grok.com): they behave
-    // identically — `external_web_access` 400s on every value including `true`, and
-    // `search_context_size` 400s, while `user_location`, `search_content_types`, `filters` and
-    // `enable_image_search` are all accepted. Deleting the accepted ones was a silent capability
-    // loss, and it contradicted the sibling layer, whose own probe note already records
-    // user_location/filters as accepted (tests/responses/responses-routed-web-search-fields.test.ts).
     delete next.external_web_access;
-    // Cindy also receives this Codex-private flag; preserve its existing stripping behavior.
     delete next.index_gated_web_access;
     delete next.search_context_size;
     if (enableImageSearch && !Object.hasOwn(next, "enable_image_search")) {
@@ -95,7 +77,6 @@ function hasAnyDeclaredTool(body: Record<string, unknown>): boolean {
   );
 }
 
-/** Remove selectors that would still force a cached-only tool omitted above. */
 function normalizeToolChoice(body: Record<string, unknown>): Record<string, unknown> {
   const choice = body.tool_choice;
   if (choice === undefined) return body;
@@ -147,18 +128,6 @@ function hasToolType(tools: unknown, type: string): boolean {
   return Array.isArray(tools) && tools.some(tool => isPlainObject(tool) && tool.type === type);
 }
 
-/**
- * Make Codex's hosted web-search declaration acceptable to xAI Responses without changing other
- * providers or mutating the caller-owned request body.
- *
- * Scoped to BOTH xAI Responses hosts, not just the public API. The 2026-08-22 probe recorded in
- * `normalizeToolGroup` and in `isXaiResponsesDestination` already found the two hosts to be one
- * dialect, but this gate stayed on `api.x.ai` alone, so the Grok CLI proxy — the OAuth lane — was
- * left unnormalized. Re-probed 2026-08-27 against `cli-chat-proxy.grok.com`:
- * `web_search_preview` -> 422 `unknown variant`, `external_web_access` -> 400 on every value,
- * `search_context_size` -> 400, while `user_location` and `search_content_types` -> 200. Identical
- * to the public API, which is what makes one shared gate correct.
- */
 export function normalizeXaiResponsesWebSearch(
   body: unknown,
   provider: Pick<OcxProviderConfig, "baseUrl">,
@@ -203,11 +172,6 @@ function isLiveWebSearchTool(tool: unknown): boolean {
     && (!Object.hasOwn(tool, "external_web_access") || tool.external_web_access === true);
 }
 
-/**
- * Add xAI's hosted X search declaration without changing web-search normalization or selectors.
- * Destination classification belongs only to this opt-in injection path; the public-API
- * normalizer above intentionally retains its narrower causality boundary.
- */
 export function injectXaiResponsesXSearch(
   body: unknown,
   provider: Pick<OcxProviderConfig, "baseUrl" | "xaiResponsesXSearch">,
@@ -239,8 +203,6 @@ export function injectXaiResponsesXSearch(
     );
   if (!liveWebSearchSurvives) return body;
 
-  // Declaration does not grant selection when `tool_choice` names a specific tool or carries an
-  // `allowed_tools` set that excludes x_search, so leave that selector byte-shape untouched.
   const tools = Array.isArray(body.tools) ? body.tools : [];
   return { ...body, tools: [...tools, { type: XAI_SEARCH_TOOL }] };
 }

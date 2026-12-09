@@ -35,8 +35,6 @@ export interface PluginAccountPorts {
   openExternal(url: string): Promise<void>;
 }
 
-/** Owner-scoped assembly of the existing OAuth/setup services. The browser and
- * Node adapter never receive refresh tokens, OIDC tokens or raw setup values. */
 export function createHostPluginAuthorization(options: {
   owner: string;
   root(...parts: string[]): string;
@@ -50,14 +48,9 @@ export function createHostPluginAuthorization(options: {
   account: PluginAccountPorts;
   publish(channel: string, payload: unknown): void;
   signal: AbortSignal;
-  /** Coexistence plan A: whether a Cindy desktop app running on its own uses this profile. */
   isProfileHeld?(): boolean;
 }) {
   const { owner, root, current, assertCurrent, getGhost, secret, identity, account } = options;
-  // Plugin OAuth while a desktop uses the profile (held-credentials.ts): its token requests (renewal,
-  // forced renewal after a 401, identity backfill) and broker calls are answered without the network,
-  // and its account vault writes nothing (no rotated token, no expired mark, no removed token, no
-  // insufficient scopes). A tool then fails with "…刷新令牌失败:<reason>,请稍后重试", not "reconnect".
   const held = () => options.isProfileHeld?.() === true;
   const heldWhat = 'this plugin sign-in is not renewed';
   const log = createLogger('host-plugin-auth');
@@ -77,16 +70,15 @@ export function createHostPluginAuthorization(options: {
       assertCurrent(); return task();
     });
   }
-  const connectionSource = (id: string) => {
-    const ghost = current() ? getGhost(id) : null;
-    return ghost?.enabled && ghost.approval?.state === 'approved'
-      ? { instanceKey: id, name: ghost.manifest.name, manifest: ghost.manifest } : null;
-  };
+  const approvedSource = (id: string, ghost: InstalledGhost | null) => ghost?.enabled && ghost.approval?.state === 'approved'
+    ? { instanceKey: id, name: ghost.manifest.name, manifest: ghost.manifest } : null;
+  const connectionSource = (id: string) => approvedSource(id, current() ? getGhost(id) : null);
   const connectionSources = () => !current() ? [] : options.list().flatMap(installed => {
     const instanceKey = installedGhostStoragePart(installed);
     const source = connectionSource(instanceKey);
     return source ? [source] : [];
   });
+  const brokerPublicUrl = (path: string) => `${account.endpoint('oauthBrokerApiBaseUrl').replace(/\/+$/, '')}${path}`;
   const oauth = new GhostOauthAccountManager({
     connectionSources, connectionSource,
     vault: { read: secret.readGhostSecret, readStrict: secret.readGhostSecretStrict,
@@ -105,7 +97,7 @@ export function createHostPluginAuthorization(options: {
         return account.post('oauthBrokerApiBaseUrl', path, body);
       }, logger: log,
     }),
-    resolveBrokerPublicUrl: path => `${account.endpoint('oauthBrokerApiBaseUrl').replace(/\/+$/, '')}${path}`,
+    resolveBrokerPublicUrl: brokerPublicUrl,
     captureConnectTarget: target,
     isConnectTargetCurrent: (id, key, decl, expected) => {
       if (!current() || (expected !== undefined && (target(id) === null || target(id) !== expected))) return false;
@@ -117,8 +109,29 @@ export function createHostPluginAuthorization(options: {
     onAccountConnected: ({ ghostId, secretKey }) => changed(ghostId, 'oauth', secretKey),
     onAccountStatusChanged: ({ ghostId, secretKey }) => changed(ghostId, 'oauth', secretKey), logger: log,
   });
+  const oauthReadOnly = (roster: {
+    lookup(id: string): InstalledGhost | null;
+    readFacts<T>(run: () => T): T;
+  }) => {
+    const { lookup } = roster;
+    const refused = () => { throw new Error('Read-only OAuth view'); };
+    const view = new GhostOauthAccountManager({
+      connectionSource: id => approvedSource(id, current() ? lookup(id) : null),
+      vault: { read: secret.readGhostSecret, store: () => false, remove: () => {} },
+      fetchImpl: refused as unknown as typeof fetch,
+      openExternal: refused,
+      resolveBrokerPublicUrl: brokerPublicUrl,
+      isTokenBrokerAuthorized: id => roster.readFacts(() => identity.brokerAuthorizedReadOnly(id, lookup)),
+      logger: log,
+    });
+    return {
+      listAccounts: (id: string, key: string, decl?: Parameters<typeof view.listAccounts>[2]) => view.listAccounts(id, key, decl),
+      clientConfigured: (id: string, key: string, decl?: Parameters<typeof view.clientConfigured>[2]) => view.clientConfigured(id, key, decl),
+    };
+  };
   const connections = new GhostConnectionManager({ vault: {
     read: secret.readGhostSecret, store: secret.storeGhostSecret, remove: secret.removeGhostSecret,
+    revision: secret.revision,
     readTail: secret.readGhostSecretTail,
   } });
   const connectionTokens = new ConnectionTokenProvider({ issue: async audience => {
@@ -194,14 +207,12 @@ export function createHostPluginAuthorization(options: {
     });
   }
   return {
-    oauth, connections, connectionTokens, changes, target, assess, bridge, coordinator, withMutationLock, i18n,
+    oauth, oauthReadOnly, connections, connectionTokens, changes, target, assess, bridge, coordinator, withMutationLock, i18n,
     changed,
     resolveSavedCredential(id: string, key: string) {
       return savedCredentialManager().resolve(id, key);
     },
     async cleanupSourceReferences(from: string, check?: () => void) {
-      // Wait for existing source mutations, releasing that lock before taking
-      // consumer locks. The manager's uninstall journal already blocks new work.
       await withMutationLock(from, () => check?.());
       check?.();
       const targets = secret.listGhostAccountReferenceKeys(options.list().map(installedGhostStoragePart));

@@ -45,20 +45,26 @@ beforeEach(async () => {
   root = createRoot(container);
 });
 afterEach(() => { act(() => root.unmount()); vi.useRealTimers(); });
-function Probe({ status, error, unresponsive }: {
-  status: DeviceLinkStatus; recovery?: 'syncing' | 'recovered'; error?: string; unresponsive?: boolean;
+function Probe({ status, error, issue, unresponsive }: {
+  status: DeviceLinkStatus; recovery?: 'syncing' | 'recovered'; error?: string;
+  issue?: { kind: 'auth-failed' | 'device-removed' | 'replaced' | 'too-many-connections' | 'version-mismatch' | 'unstable'; at: number } | null;
+  unresponsive?: boolean;
 }) {
-  const active = useShowConnectionBanner(status, error ?? null, null, unresponsive);
+  const active = useShowConnectionBanner(status, error ?? null, issue ?? null, unresponsive);
   visible = useDelayedConnectionNotice(active);
   return null;
 }
-function render(status: DeviceLinkStatus, recovery?: 'syncing' | 'recovered', error?: string, unresponsive?: boolean) {
-  act(() => root.render(createElement(Probe, { status, recovery, error, unresponsive })));
+function render(
+  status: DeviceLinkStatus,
+  recovery?: 'syncing' | 'recovered',
+  error?: string,
+  unresponsive?: boolean,
+  issue?: { kind: 'auth-failed' | 'device-removed' | 'replaced' | 'too-many-connections' | 'version-mismatch' | 'unstable'; at: number } | null,
+) {
+  act(() => root.render(createElement(Probe, { status, recovery, error, unresponsive, issue })));
 }
 const advance = (ms: number) => act(() => vi.advanceTimersByTime(ms));
 
-// Unit regression: render the real banner, replacing only native views/placement.
-// Existing tests covered delay but missed phone outages overriding stale host errors.
 function banner(status: DeviceLinkStatus, cachedOnly = false, deviceUnresponsive = false) {
   act(() => root.render(createElement(ConnectionBanner, {
     status, cachedOnly, deviceUnresponsive, loading: false, error: null,
@@ -67,26 +73,27 @@ function banner(status: DeviceLinkStatus, cachedOnly = false, deviceUnresponsive
   advance(3_000);
   return container.querySelector('[data-testid="connection.title"]')?.textContent;
 }
-it('shows phone network loss even while relay still looks online, and clears on recovery', () => {
+it('stays quiet when the phone loses network even if stale cachedOnly or unresponsive flags are present', () => {
   act(() => localNetworkStore.update({ type: 'NONE', isConnected: false }));
-  expect(banner('online', false, true)).toBe('手机网络不可用');
-  expect(banner('online', true)).toBe('手机网络不可用');
-  banner('online');
+  expect(banner('online', false, true)).toBeUndefined();
+  expect(banner('online', true)).toBeUndefined();
+  expect(banner('stopped', true)).toBeUndefined();
   act(() => localNetworkStore.update({ type: 'WIFI', isConnected: true }));
+  expect(banner('online', true)).toBe('电脑未连接');
+  expect(banner('online', false)).toBeUndefined();
   expect(container.textContent).toBe('');
 });
-it('distinguishes service loss, confirmed offline computer and unattributed timeout', () => {
-  expect(banner('stopped', true)).toBe('暂时连不上服务');
+it('shows only confirmed offline computers, staying quiet for service loss and unresponsive probes', () => {
+  expect(banner('stopped', true)).toBeUndefined();
+  expect(banner('connecting', true)).toBeUndefined();
   expect(banner('online', true)).toBe('电脑未连接');
-  expect(banner('online', false, true)).toBe('连接暂无响应');
+  expect(banner('online', false, true)).toBeUndefined();
 });
 
-// Unit regression: a retained history error must not override recovered presence
-// or remove its real retry action; existing cases only covered null request errors.
-it('restores history retry after the computer reconnects despite a retained offline error', () => {
+it('restores history retry after the computer reconnects for a retained non-network error', () => {
   const onSync = vi.fn();
   const props = {
-    status: 'online' as const, loading: false, error: '[DEVICE_OFFLINE] unavailable',
+    status: 'online' as const, loading: false, error: '[INTERNAL] history query failed',
     requestErrorAutoRecovering: false, lastSyncedAt: null, onSync,
   };
   act(() => root.render(createElement(ConnectionBanner, { ...props, cachedOnly: true })));
@@ -99,10 +106,14 @@ it('restores history retry after the computer reconnects despite a retained offl
   expect(button).not.toBeNull();
   act(() => button!.click());
   expect(onSync).toHaveBeenCalledOnce();
+
+  act(() => root.render(createElement(ConnectionBanner, {
+    ...props, error: '[DEVICE_OFFLINE] unavailable', cachedOnly: false,
+  })));
+  advance(3_000);
+  expect(container.textContent).toBe('');
 });
 
-// Unit regression (2026-11-23 removed-phone rejoin): the real banner offers 「重新加入」 for this phone's own removal on the
-// official network instead of a resync; a self-hosted relay's removal keeps its re-pairing hint and offers no rejoin.
 it('offers rejoin for this phone’s removal on the official network only', async () => {
   const run = vi.fn(async () => ({ agentNet: 'rejoined' as const }));
   const dispose = registerMobileDeviceRejoin(run);
@@ -121,7 +132,6 @@ it('offers rejoin for this phone’s removal on the official network only', asyn
     const official = show();
     expect(official.copy).toBe(i18n.t('deviceLink.deviceRemovedHint'));
     expect(container.querySelector('[data-testid="connection.syncButton"]')).toBeNull();
-    // The tap's attempt settles in a few microtasks (busy on, handler, busy off); keep all of it inside act.
     await act(async () => { official.rejoin!.click(); for (let i = 0; i < 5; i++) await Promise.resolve(); });
     expect(run).toHaveBeenCalledOnce();
 
@@ -141,10 +151,11 @@ it('keeps repeated online task loads quiet, even when content takes several seco
     render('online', 'recovered'); advance(500); expect(visible).toBe(false);
   }
 });
-it('clears a real outage when online without showing a content repair or completion banner', () => {
-  render('stopped', 'syncing'); advance(2_999); expect(visible).toBe(false);
+it('clears a blocking connection issue when online without showing a content repair or completion banner', () => {
+  const authIssue = { kind: 'auth-failed' as const, at: Date.now() };
+  render('stopped', 'syncing', undefined, false, authIssue); advance(2_999); expect(visible).toBe(false);
   advance(1); expect(visible).toBe(true);
-  render('online', 'syncing'); expect(visible).toBe(false);
+  render('online', 'syncing', undefined, false, authIssue); expect(visible).toBe(false);
   advance(5_000); expect(visible).toBe(false);
   render('online', 'recovered'); expect(visible).toBe(false);
   render('online', 'syncing'); advance(5_000); expect(visible).toBe(false);
@@ -153,11 +164,15 @@ it('does not promote a brief connection blip into a long content recovery banner
   render('connecting', 'syncing'); advance(300);
   render('online', 'syncing'); advance(5_000); expect(visible).toBe(false);
 });
-it('shows real errors after the shared delay and clears immediately on recovery', () => {
-  render('online', 'syncing', 'INVOKE_TIMEOUT'); expect(visible).toBe(false);
+it('keeps transient timeouts and unresponsive probes quiet, while showing actionable remote errors after the shared delay', () => {
+  render('online', 'syncing', 'INVOKE_TIMEOUT'); advance(5_000); expect(visible).toBe(false);
+  render('online', 'syncing', undefined, true); advance(5_000); expect(visible).toBe(false);
+  render('stopped', 'syncing', undefined, false, { kind: 'replaced', at: Date.now() }); advance(5_000); expect(visible).toBe(false);
+  render('online', 'syncing', undefined, false, { kind: 'unstable', at: Date.now() }); advance(5_000); expect(visible).toBe(false);
+
+  render('online', 'syncing', '[INTERNAL] failed'); expect(visible).toBe(false);
   advance(2_999); expect(visible).toBe(false);
   advance(1); expect(visible).toBe(true);
-  render('online', 'syncing', undefined, true); expect(visible).toBe(true);
   render('online', 'recovered'); expect(visible).toBe(false);
   advance(2_000); expect(visible).toBe(false);
 });

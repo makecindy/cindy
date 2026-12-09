@@ -530,7 +530,7 @@ describe('cindy_im MCP server (v2 full surface)', () => {
 
 describe('PersonalIdempotencyCache & withTempFile hardening', () => {
   // unit: verifies P1 fixes from PR #14772 (personal idempotency replay/conflict + mid-flight re-verification before temp file send).
-  it('replays identical retries, rejects conflicting payloads, and does not cache failures', async () => {
+  it('replays identical retries, rejects conflicting payloads, and retries only definite failures', async () => {
     const cache = new PersonalIdempotencyCache(60_000, 16);
     let calls = 0;
 
@@ -556,7 +556,12 @@ describe('PersonalIdempotencyCache & withTempFile hardening', () => {
     expect(conflict).toMatchObject({ ok: false, errorCode: 'IDEMPOTENCY_CONFLICT' });
     expect(calls).toBe(1);
 
-    // Failures are not cached so caller can safely retry with the same key.
+    // A lost receipt must not cause a second send on the same key.
+    const uncertain = vi.fn(async () => ({ ok: false, errorCode: 'DELIVERY_UNKNOWN' }));
+    await cache.run('uncertain', fp1, uncertain);
+    expect(await cache.run('uncertain', fp1, uncertain)).toMatchObject({ errorCode: 'DELIVERY_UNKNOWN' });
+    expect(uncertain).toHaveBeenCalledTimes(1);
+
     const failed = await cache.run('k2', fp1, async () => ({ ok: false as const, errorCode: 'NET' }));
     expect(failed).toEqual({ ok: false, errorCode: 'NET' });
     const retried = await cache.run('k2', fp1, async () => ({ ok: true as const, id: 'm4' }));

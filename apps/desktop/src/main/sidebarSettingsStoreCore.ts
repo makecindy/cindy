@@ -1,11 +1,3 @@
-/**
- * Owner-scoped sidebar identity state.
- *
- * The main process owns the durable snapshot and binds every mutation and
- * broadcast to the account generation that initiated it. Renderer windows
- * only keep optimistic mirrors.
- */
-
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -39,7 +31,6 @@ import { createOverrideSettingsFile, type OverrideSettingsCommitOptions } from '
 import { atomicWriteFileSync, readAtomicFileSync } from './utils/atomicWriteFile.js';
 import { throwIpcError } from './utils/ipcValidate.js';
 
-/** Desktop supplies legacy migration and window notifications; Node owns only its scoped files. */
 interface SidebarSettingsPlatform {
   legacyRoot(): string | null;
   hasExclusiveSharedLegacyUserDataAccess(): boolean;
@@ -82,8 +73,6 @@ const MAX_SETTINGS_BYTES = 4 * 1024 * 1024;
 const SETTINGS_FILE_NAME = 'sidebar-settings.json';
 const LEGACY_RENDERER_OWNER_MARKER_FILE = 'sidebar-renderer-legacy-owner.v1.json';
 const MAX_LEGACY_RENDERER_OWNER_MARKER_BYTES = 1_024;
-// An explicit empty scoped snapshot must remain durable, otherwise a preserved
-// legacy file could become authoritative again after the user clears the list.
 const SIDEBAR_WRITE_OPTIONS = { preserveDefaults: true } as const;
 
 const log = createLogger('sidebar-settings');
@@ -92,6 +81,7 @@ const stores = new Map<
   ReturnType<typeof createOverrideSettingsFile<SidebarSettingsShape>>
 >();
 const writeChains = new Map<string, Promise<unknown>>();
+let pushedHiddenProjectKeys: { scopeKey: string; projectKeys: readonly string[] } | null = null;
 
 function normalizeHiddenProjectKeys(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
@@ -182,8 +172,6 @@ function sidebarStoreAccessResult(): SidebarStoreAccessResult {
   if (session.mode !== 'local' && session.mode !== 'cloud') return 'blocked';
 
   const scopedPathState = scopedSidebarPathState(ownerScopedUserDataPath(SETTINGS_FILE_NAME));
-  // The old schema cannot express unpin/unhide tombstones. Once scoped state
-  // exists, it is the sole authority; preserve any conflicting legacy bytes.
   if (scopedPathState === 'regular-file') return 'ready';
   if (scopedPathState === 'blocked') return 'blocked';
 
@@ -202,9 +190,6 @@ function requireSidebarStoreAccess(options: { rejectSnapshotChange?: boolean } =
 }
 
 function hasAuthoritativePinnedOrder(customizedKeys: readonly string[]): boolean {
-  // Historical electron-store files may contain an auto-written empty default
-  // that is indistinguishable from an explicit clear. Product policy prefers
-  // preserving the durable empty state over reviving stale Renderer storage.
   return customizedKeys.includes('pinnedOrder');
 }
 
@@ -217,6 +202,10 @@ function readCurrentSettings(): {
     return { settings: { ...DEFAULTS }, pinnedOrderIsAuthoritative: false };
   }
   const store = currentStore();
+  const scopeKey = activeOwnerScopeKey();
+  if (pushedHiddenProjectKeys?.scopeKey !== scopeKey) {
+    pushedHiddenProjectKeys = { scopeKey, projectKeys: store.readState().value.hiddenProjectKeys };
+  }
   store.invalidateIfChanged();
   const current = store.readState();
   return {
@@ -225,7 +214,6 @@ function readCurrentSettings(): {
   };
 }
 
-/** Never claims legacy files or calls device-slot refresh. Missing cloud namespace is uninitialized. */
 export function inspectSidebarSettings(ownerRoot: string, mode: 'local' | 'cloud') {
   const filePath = path.join(ownerRoot, SETTINGS_FILE_NAME);
   const state = scopedSidebarPathState(filePath);
@@ -262,7 +250,7 @@ export async function commitHostSidebarHidden(hidden: string[], options: Overrid
   const state = await currentStore().commitAtomic({ set: { hiddenMainViewGhostIds: hidden } }, { ...options, assertCurrent: () => {
     options.assertCurrent?.(); requireSidebarStoreAccess({ rejectSnapshotChange: true });
   } });
-  try { options.assertCurrent?.(); broadcastHiddenMainViewGhostIdsChanged(state.value.hiddenMainViewGhostIds, ownerStamp); } catch { /* Already saved. */ }
+  try { options.assertCurrent?.(); broadcastHiddenMainViewGhostIdsChanged(state.value.hiddenMainViewGhostIds, ownerStamp); } catch { }
   return state;
 }
 
@@ -316,11 +304,6 @@ function requirePinnedMutation(raw: unknown): SidebarPinnedOrderMutation {
   }
 }
 
-/**
- * Rebase a drag that started from `baseOrder` onto the latest durable order.
- * Entries added by another window keep their current list slot (so a recent
- * promote stays first); entries removed by another window are never resurrected.
- */
 function rebasePinnedReorder(
   current: readonly string[],
   baseOrder: readonly string[],
@@ -461,8 +444,10 @@ function broadcastPinnedOrderChanged(
 function broadcastHiddenProjectKeysChanged(
   projectKeys: readonly string[],
   ownerStamp: DataOwnerPushStamp,
+  catalogChanged = true,
 ): void {
-  emitProjectCatalogChanged();
+  pushedHiddenProjectKeys = { scopeKey: activeOwnerScopeKey(), projectKeys: Array.from(projectKeys) };
+  if (catalogChanged) emitProjectCatalogChanged();
   platform.broadcast(
     'sidebar-settings:hidden-project-keys-changed',
     projectKeys,
@@ -480,6 +465,18 @@ function broadcastHiddenMainViewGhostIdsChanged(
     ownerStamp,
     'app',
   );
+}
+
+export function broadcastSidebarSettingsFromFile(): void {
+  if (isAppSessionBoundaryPending() || sidebarStoreAccessResult() === 'blocked') return;
+  const snapshot = loadSidebarSettingsSnapshot();
+  if (currentStore().isUnreadable()) return;
+  const owner = { dataOwnerId: snapshot.dataOwnerId, ownerGeneration: snapshot.ownerGeneration };
+  broadcastPinnedOrderChanged(snapshot.pinnedOrder, owner);
+  const previous = pushedHiddenProjectKeys?.scopeKey === activeOwnerScopeKey() ? pushedHiddenProjectKeys.projectKeys : null;
+  const hiddenChanged = !previous || !sameStringArray(previous, snapshot.hiddenProjectKeys);
+  broadcastHiddenProjectKeysChanged(snapshot.hiddenProjectKeys, owner, hiddenChanged);
+  broadcastHiddenMainViewGhostIdsChanged(snapshot.hiddenMainViewGhostIds, owner);
 }
 
 export async function savePinnedOrder(rawRequest: unknown): Promise<string[]> {
@@ -525,7 +522,6 @@ export async function savePinnedOrder(rawRequest: unknown): Promise<string[]> {
   return Array.from(nextSettings.pinnedOrder);
 }
 
-/** Restore one local project using the same owner fence and broadcast as the sidebar. */
 export async function restoreLocalProjectVisibility(
   workingDir: string,
   ownerStamp: DataOwnerPushStamp,
@@ -534,7 +530,6 @@ export async function restoreLocalProjectVisibility(
   return setLocalProjectHidden(workingDir, false, ownerStamp, assertCurrent);
 }
 
-/** Host project tools share the sidebar's owner-scoped visibility mutation. */
 export async function setLocalProjectHidden(
   workingDir: string,
   hidden: boolean,
@@ -600,7 +595,6 @@ export async function setProjectHidden(rawRequest: unknown, assertCurrent?: () =
   return changed;
 }
 
-/** Persist one plugin main-view visibility override in Main's owner-scoped store. */
 export async function setMainViewHidden(
   rawRequest: unknown,
   assertCurrent?: () => void,
@@ -674,8 +668,6 @@ function sidebarPathState(file: string): SidebarPathState {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return 'blocked';
   }
 
-  // A leftover atomic-write backup can be the only recoverable snapshot.
-  // Never create a different authority while it remains unresolved.
   try {
     fs.lstatSync(`${file}.bak`);
     return 'blocked';
@@ -710,7 +702,6 @@ interface LegacyRendererOwnerMarkerCacheEntry {
   state: { kind: 'valid'; marker: LegacyRendererOwnerMarker };
 }
 
-// Guard against coarse OS timestamp ticks (Windows ~15.6ms) on BOTH cache write and read.
 const RACY_MARKER_MTIME_GUARD_MS = 50;
 const MAX_RENDERER_OWNER_MARKER_CACHE_ENTRIES = 16;
 const legacyRendererOwnerMarkerCache = new Map<string, LegacyRendererOwnerMarkerCacheEntry>();
@@ -864,11 +855,6 @@ function currentPinnedOrderIsAuthoritative(): boolean {
   }
 }
 
-/**
- * Atomically picks the only owner allowed to consume the shared Renderer
- * localStorage namespace. The marker contains only the opaque owner key; the
- * legacy values remain in Renderer storage until its envelope commit succeeds.
- */
 export function claimLegacyRendererSidebarOwner(): SidebarLegacyRendererOwnerClaim {
   const stamp = getActiveDataOwnerPushStamp();
   if (!stamp.dataOwnerId || isAppSessionBoundaryPending()) {
@@ -881,9 +867,6 @@ export function claimLegacyRendererSidebarOwner(): SidebarLegacyRendererOwnerCla
     return { ...stamp, claimed: false, canInitialize: false, pinnedLegacyConsumed: false };
   const markerPath = path.join(legacyRoot, LEGACY_RENDERER_OWNER_MARKER_FILE);
   const exclusiveAtStart = platform.hasExclusiveSharedLegacyUserDataAccess();
-  // Existing immutable envelopes remain readable without exclusivity. In that
-  // mode inspect the primary or backup in place: restoring a backup would
-  // mutate the shared profile while another build may still own it.
   let state = readLegacyRendererOwnerMarker(markerPath, exclusiveAtStart);
   let performedPostCheckIo = state.recoveredBackup === true;
   if (state.kind === 'missing' && exclusiveAtStart) {
@@ -915,7 +898,6 @@ export function claimLegacyRendererSidebarOwner(): SidebarLegacyRendererOwnerCla
       try {
         fs.unlinkSync(temporaryPath);
       } catch {
-        // The temporary marker is never authoritative until its hard link exists.
       }
     }
     state = readLegacyRendererOwnerMarker(markerPath, true);
@@ -975,18 +957,11 @@ function initializeScopedSidebarSettings(
   const temporaryPath = `${scopedPath}.init-${process.pid}-${randomUUID()}`;
   try {
     fs.mkdirSync(path.dirname(scopedPath), { recursive: true });
-    // Preserve a root file as the parent release's compatibility state. The
-    // scoped snapshot is the current release's immutable first-upgrade input;
-    // later ownerless root writes are intentionally not re-imported. When no
-    // root exists, an empty object is the durable "legacy checked" bit while
-    // still allowing Renderer localStorage pins to perform their own migration.
     fs.writeFileSync(temporaryPath, initialContents, {
       encoding: 'utf-8',
       flag: 'wx',
       mode: 0o600,
     });
-    // Linking a fully written same-directory temporary file publishes it
-    // atomically without overwriting a snapshot created by another process.
     fs.linkSync(temporaryPath, scopedPath);
     log.info(
       legacyPath
@@ -1008,7 +983,6 @@ function initializeScopedSidebarSettings(
     try {
       fs.unlinkSync(temporaryPath);
     } catch {
-      // The temporary file is never authoritative until its hard link exists.
     }
   }
 }

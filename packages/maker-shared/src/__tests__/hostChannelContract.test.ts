@@ -2,6 +2,10 @@ import { describe, it, expect } from 'vitest';
 import { HOST_CONTRACT_CHANNELS, createHostChannelHandlers } from '../hostChannelContract';
 
 describe('HOST_CONTRACT_CHANNELS', () => {
+  it('keeps dedicated terminal channels out of the generic contract', () => {
+    expect(HOST_CONTRACT_CHANNELS.some(channel => channel.desktopChannel.startsWith('terminal:'))).toBe(false);
+  });
+
   it('has unique desktop channels and web paths', () => {
     const desktopChannels = HOST_CONTRACT_CHANNELS.map(c => c.desktopChannel);
     const webPaths = HOST_CONTRACT_CHANNELS.map(c => c.webPath);
@@ -23,7 +27,6 @@ describe('HOST_CONTRACT_CHANNELS', () => {
   });
 });
 
-// The preload passes two arguments. Shifting them made every approval return 404.
 it('preserves the preload interaction answer and acceptance result', () => {
   const entry = HOST_CONTRACT_CHANNELS.find(c => c.desktopChannel === 'maker:resolve-interaction')!;
   const decision = { behavior: 'allow' };
@@ -38,16 +41,12 @@ it('asks for runtime sessions and preserves versioned snapshot options', () => {
   expect(entry.body?.([{ summary: true, snapshotVersion: 2 }])).toEqual({ options: { summary: true, snapshotVersion: 2 } });
 });
 
-// Regression: an explicit Host client must log out the credential owner, not
-// mutate the desktop client's unrelated local credential record.
 it('routes explicit Host logout to the same writer as refresh', () => {
   const entry = HOST_CONTRACT_CHANNELS.find(c => c.desktopChannel === 'auth:logout')!;
   expect(entry.hostPath).toBe('/api/auth/logout');
   expect(entry.body?.([])).toEqual({});
 });
 
-// The shared coordinator returns the authoritative queue state after steer;
-// older Hosts returned only a boolean. Both remain readable during upgrades.
 it('preserves the steer projection while accepting legacy Host replies', () => {
   const entry = HOST_CONTRACT_CHANNELS.find(c => c.desktopChannel === 'maker:input:steer')!;
   const projection = { sessionId: 's', turnInProgress: true, pendingQueue: [] };
@@ -56,8 +55,14 @@ it('preserves the steer projection while accepting legacy Host replies', () => {
   expect(entry.map?.({ ok: false })).toBe(false);
 });
 
-// Regression: dropping the third argument let a request issued before /clear
-// mutate the queue that replaced it, clearing a newer stop point.
+it('forwards the steer options so a queued row can be steered on Host', () => {
+  const entry = HOST_CONTRACT_CHANNELS.find(c => c.desktopChannel === 'maker:input:steer')!;
+  const item = { clientId: 'c', text: 'go' };
+  expect(entry.body?.(['s', item, { removeFromQueue: true, expectedClearBoundaryMs: 42 }]))
+    .toEqual({ sessionId: 's', item, options: { removeFromQueue: true, expectedClearBoundaryMs: 42 } });
+  expect(entry.body?.(['s', item])).toEqual({ sessionId: 's', item });
+});
+
 it('forwards the remote control options for set-hold, like remove', () => {
   const entry = HOST_CONTRACT_CHANNELS.find(c => c.desktopChannel === 'maker:input:set-hold')!;
   expect(entry.body?.(['s', 'c', { expectedClearBoundaryMs: 42 }]))
@@ -76,8 +81,6 @@ it('forwards queue-only resume intent without changing the legacy request', asyn
   ]);
 });
 
-// Trusted Desktop settings must not silently become privileged Web shim calls.
-// Exercise dispatch, not only channel declarations; no network or timers.
 it('keeps privileged browser settings out of the web adapter', async () => {
   const requests: string[] = [];
   const handlers = createHostChannelHandlers(async path => { requests.push(path); return { ok: true }; });
@@ -123,6 +126,14 @@ it('maps ack-interrupted and dismiss-error to their Host routes', () => {
     confirmedRecoveryClientId: 'r-1',
   });
   expect(retry.body?.(['s1', { ownerConfirmed: false, confirmedRecoveryClientId: 'r-1' }])).toEqual({ sessionId: 's1' });
+  expect(retry.body?.(['s1', { expectedTailRecoveryId: 't-1' }])).toEqual({ sessionId: 's1', expectedTailRecoveryId: 't-1' });
+  expect(retry.body?.(['s1', { ownerConfirmed: true, confirmedRecoveryClientId: 'r-1', expectedTailRecoveryId: 't-1' }])).toEqual({
+    sessionId: 's1', ownerConfirmed: true, confirmedRecoveryClientId: 'r-1', expectedTailRecoveryId: 't-1',
+  });
+  const clearError = HOST_CONTRACT_CHANNELS.find(c => c.desktopChannel === 'maker:input:clear-error')!;
+  expect(clearError.body?.(['s1'])).toEqual({ sessionId: 's1' });
+  expect(clearError.body?.(['s1', { expectedClearBoundaryMs: 1 }])).toEqual({ sessionId: 's1' });
+  expect(clearError.body?.(['s1', { expectedTailRecoveryId: 7 }])).toEqual({ sessionId: 's1', expectedTailRecoveryId: 7 });
 });
 
 it('maps session runtime-control and around-client-id routes with trustedRenderer admission', () => {
@@ -143,7 +154,6 @@ it('maps session runtime-control and around-client-id routes with trustedRendere
     expect(entry, desktopChannel).toBeDefined();
     expect(entry?.hostPath).toBe(hostPath);
     expect(entry?.trustedRenderer).toBe(true);
-    // trustedRenderer entries stay out of the web shim adapter (web/shim.js owns its own routes).
     expect(handlers[webPath]).toBeUndefined();
   }
   const setModel = HOST_CONTRACT_CHANNELS.find(c => c.desktopChannel === 'maker:set-model')!;

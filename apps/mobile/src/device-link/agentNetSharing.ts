@@ -15,6 +15,7 @@ import { currentMobileAgentNetIdentity } from './agentNetIdentity';
 import { MobileAgentNetEngine, type NativeAgentNetOptions } from './agentNetNative';
 import { getMobileAgentNetPreferences, mobileAgentNetAllowsLegacy, subscribeMobileAgentNetPreferences } from './agentNetPreferences';
 import { verifyMobileAgentNetCertificate, verifyMobileAgentNetDelegation, verifyMobileAgentNetSignature } from './agentNetProtocol';
+import { getActiveSelfHostedRelay, isAgentNetOnlyRoute } from './selfHostedRelayRouting';
 
 export interface MobileSharingContext {
   deviceId: string;
@@ -55,16 +56,54 @@ export function isMobileAgentNetPrivateOwnedTask(sharedTaskId: string): boolean 
   try { current?.guard(); return current?.ownedPrivateTasks.has(sharedTaskId) ?? false; }
   catch { return false; }
 }
+export type MobileAgentNetSharedTaskTransportBlocker =
+  | 'agent-net-disabled'
+  | 'agent-net-update-required'
+  | 'only-encrypted-blocks-legacy'
+  | 'relay-blocks-legacy';
+
+export function mobileAgentNetSharedTaskTransportPolicy(): { relayEnforcesAgentNet: boolean; onlyEncrypted: boolean } {
+  const preferences = getMobileAgentNetPreferences();
+  return {
+    relayEnforcesAgentNet: isAgentNetOnlyRoute(getActiveSelfHostedRelay()),
+    onlyEncrypted: preferences.ready && preferences.enabled && preferences.onlyEncrypted,
+  };
+}
+
 export function mobileAgentNetSharingEnabled(): boolean {
   const p = getMobileAgentNetPreferences(); return p.ready && p.enabled && MobileAgentNetEngine.available();
 }
-/** Sessions on each shared task's own connection; one-way, this phone only calls (agentNetRuntime.useMobileAgentNetSessions). */
+export function mobileAgentNetSharedTaskTransportBlocker(
+  sharedTaskId: string,
+  options?: { isOwner?: boolean },
+): MobileAgentNetSharedTaskTransportBlocker | null {
+  const preferences = getMobileAgentNetPreferences();
+  let hasAgentNetRoute = false;
+  try {
+    current?.guard();
+    hasAgentNetRoute = !!current?.book.routes.some(
+      route => route.kind === 'shared-task' && route.resourceId === sharedTaskId && !route.retired,
+    );
+  } catch {
+    hasAgentNetRoute = false;
+  }
+  if (hasAgentNetRoute) {
+    if (!MobileAgentNetEngine.available()) return 'agent-net-update-required';
+    if (!preferences.ready || !preferences.enabled) return 'agent-net-disabled';
+    return null;
+  }
+  if (!options?.isOwner) {
+    const policy = mobileAgentNetSharedTaskTransportPolicy();
+    if (policy.relayEnforcesAgentNet) return 'relay-blocks-legacy';
+    if (policy.onlyEncrypted) return 'only-encrypted-blocks-legacy';
+  }
+  return null;
+}
 let sharingSessions: SessionConfig | null = null;
 export function useMobileAgentNetSharingSessions(config: SessionConfig | null): void {
   sharingSessions = config;
   if (config) for (const live of current?.live.values() ?? []) live.socket?.useSessions(config);
 }
-/** The connection of the shared task this scoped peer names, once it is open. Only that registered connection carries its session. */
 function sharingSocket(peer: string): AgentNetSocket | null {
   const task = parseSharedTaskPeer(peer), state = current;
   if (!task || !state || !mobileAgentNetSharingEnabled()) return null;
@@ -73,7 +112,6 @@ function sharingSocket(peer: string): AgentNetSocket | null {
   return route ? state.live.get(routeKey(route))?.socket ?? null : null;
 }
 export function mobileAgentNetSharingSession(peer: string): SessionHandle | null { return sharingSocket(peer)?.session(peer) ?? null; }
-/** This shared task has its own Agent-Net connection open (its session may still be on the way). */
 export function mobileAgentNetSharingReachable(peer: string): boolean { return !!sharingSocket(peer); }
 export function connectMobileAgentNetSharingSession(peer: string): Promise<boolean> {
   return sharingSocket(peer)?.connectSession(peer) ?? Promise.resolve(false);
@@ -159,7 +197,6 @@ function checkPin(state: State, route: Pick<Route, 'v' | 'kind' | 'resourceId' |
   return old;
 }
 async function saveBook(state: State, routes: SharingRoutes, version: RouteVersion): Promise<void> {
-  // Older clients still read the original book, including after a downgrade.
   const book: Book = { version, routes: routes.routes.filter(r => r.v === version),
     ...(version === 2 && routes.origins ? { origins: routes.origins } : {}) };
   await AsyncStorage.setItem(state.storage[version], JSON.stringify(book)); state.guard(); state.book = routes;
@@ -202,7 +239,6 @@ export async function requestMobileAgentNetSharedTask(path: string, options: Sha
       && privateSharingRelay?.base === member.base && privateSharingRelay.root === member.rootPublicKey ? member : null;
     const origins = new Map<string, SharingSource>();
     for (const route of state.book.routes) {
-      // Once paired to this exact network, the member directory owns these rows.
       if (route.v === 3 && privateMember && privateMember.certificate.networkId === route.networkId
         && privateMember.rootPublicKey === route.rootPublicKey) continue;
       origins.set(originKey(route), route);
@@ -274,7 +310,6 @@ export async function requestMobileAgentNetSharedTask(path: string, options: Sha
       state.ownedPrivateTasks.delete(resourceId);
       state.ownedPrivateTasks.set(resourceId, task);
     }
-    // Retain recent pins across incomplete refreshes so a stale click stays on its original authority.
     for (const resourceId of state.ownedPrivateTasks.keys()) {
       if (state.ownedPrivateTasks.size <= 10_000) break;
       state.ownedPrivateTasks.delete(resourceId);
@@ -318,7 +353,7 @@ async function syncOrigins(state: State): Promise<void> {
       await saveBook(state, { ...state.book, origins: [...merged.values()] }, 2);
     }); state.writes = save.catch(() => undefined); await save;
     state.originDigest = digest; state.originSyncedAt = Date.now();
-  })().catch(() => { /* Known roots work independently of the own-account relay. */ });
+  })().catch(() => { });
   state.originSync = work; try { await work; } finally { if (state.originSync === work) state.originSync = undefined; }
 }
 function binarySocket(url: string, headers: Record<string, string>): BinarySocket {

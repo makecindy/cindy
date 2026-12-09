@@ -370,7 +370,6 @@ describe('repairForkedClaudeSessionJsonl 权限保留(Copilot review)', () => {
     const sessionId = '99999999-9999-4999-8999-999999999998';
     const jsonlPath = path.join(projectDir, `${sessionId}.jsonl`);
     await fs.mkdir(projectDir, { recursive: true });
-    // 构造一个带 compact boundary 需要修复的转录
     const oldUuid = '11111111-1111-4111-8111-111111111112';
     const newUuid = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa8';
     await fs.writeFile(
@@ -395,8 +394,6 @@ describe('repairForkedClaudeSessionJsonl 权限保留(Copilot review)', () => {
     const result = await repairForkedClaudeSessionJsonl({ sessionId, workingDir, projectsRoot });
     expect(result.changed).toBe(true);
     expect(result.backupPath).toBeDefined();
-    // 不变量:备份与修复后文件权限与原文一致(Windows 恒 0o666 → 恒等;
-    // POSIX 0600 不被放宽)。
     const bakMode = (await fsPromises.stat(result.backupPath!)).mode & 0o777;
     expect(bakMode).toBe(beforeMode);
   });

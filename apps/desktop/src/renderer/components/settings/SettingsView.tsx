@@ -35,6 +35,12 @@ import { getApprovedGhostHostUi, type InstalledGhost } from '../../../shared/gho
 import { isLegacyAppearanceDeepLink, isLegacyModelSettingsDeepLink, resolveSettingsSearchEntry } from './settingsSearchCatalog';
 import { SettingsCard, SettingsPageScope, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
 import { SettingsSearchNavigationContext } from './SettingsSearchNavigation';
+import {
+  MEMORY_ENTRIES_PANEL,
+  MEMORY_ENTRIES_PARAMS,
+  readMemoryEntriesEntry,
+  readMemoryEntriesTask,
+} from './memoryEntriesRoute';
 import type { SettingsSearchContext } from './settingsSearchTypes';
 import { useSettingsSectionTarget } from './useSettingsSectionTarget';
 import { SettingsSubpageBackContext, useSettingsEscape } from './useSettingsEscape';
@@ -76,7 +82,6 @@ import { useCloudInstanceAccess } from '@/features/cloud-settings/CloudInstanceA
 import { useMenubarSetting } from '@/hooks/useMenubarSetting';
 import { hasCachedSmartRoutes } from '@/features/model-groups/modelGroupsClient';
 
-// Keep General available with the route; load other sections only when opened.
 const VoiceInputSection = lazy(() => import('./VoiceInputSection').then(module => ({ default: module.VoiceInputSection })));
 const AppearanceSection = lazy(() => import('./AppearanceSection').then(module => ({ default: module.AppearanceSection })));
 const ProvidersSection = lazy(() => import('./ProvidersSection').then(module => ({ default: module.ProvidersSection })));
@@ -92,6 +97,7 @@ const StorageManagementCard = lazy(() => import('./StorageManagementCard').then(
 const UserPromptSection = lazy(() => import('./UserPromptSection').then(module => ({ default: module.UserPromptSection })));
 const MemorySection = lazy(() => import('./MemorySection').then(module => ({ default: module.MemorySection })));
 const CompactionSection = lazy(() => import('./CompactionSection').then(module => ({ default: module.CompactionSection })));
+const MemoryEntriesPanel = lazy(() => import('./MemoryEntriesPanel').then(module => ({ default: module.MemoryEntriesPanel })));
 const StreamFadeSection = lazy(() => import('./StreamFadeSection').then(module => ({ default: module.StreamFadeSection })));
 const SessionImportSection = lazy(() => import('./SessionImportSection').then(module => ({ default: module.SessionImportSection })));
 const HelpSection = lazy(() => import('./HelpSection').then(module => ({ default: module.HelpSection })));
@@ -121,7 +127,6 @@ const NO_PLUGIN_SETTINGS: readonly InstalledGhost[] = [];
 
 export function SettingsView() {
   const { mode, dataOwnerId } = useAuth();
-  // Share one live voice selection with search and the page; discard it on account changes.
   return <SettingsViewContent key={`${mode}:${dataOwnerId ?? 'none'}`} />;
 }
 
@@ -182,25 +187,18 @@ function SettingsViewContent() {
     membershipKind: user?.membershipKind ?? null,
   });
   const shouldRedirectLegacyPluginTabs = rawTab === 'api-keys' || rawTab === 'connections';
-  // 用量历史对所有**已登录**身份开放 (local / cloud personal / cloud org),
-  // 与 billing 的 canAccessBillingSettings 无关 —— #2785 维护者裁决。
   const canAccessUsage = canAccessUsageSettings({ mode });
 
   const activeTab = useMemo<SettingsTab>(() => {
     const raw = rawTab;
-    // legacy 别名:旧「远端机器」(remote) /「设备互联」(devices) 已并入「远程控制」(remote-control)。
     if (raw === 'remote' || raw === 'devices') return 'remote-control';
-    // legacy 别名:旧「飞书机器人」(feishu-bot) /「Slack 机器人」(slack-bot) 已并入「IM 机器人」(im-bot)。
     if (raw === 'feishu-bot' || raw === 'slack-bot') return 'im-bot';
-    // legacy 别名:旧独立「Tina」(tina) 已并入「IM 机器人」(im-bot)。
     if (raw === 'tina') return 'im-bot';
     if (raw === 'task-management') return 'storage';
     if (raw === 'billing' && !canAccessBilling) return 'general';
     if (raw === 'usage' && !canAccessUsage) return 'general';
     if (raw === 'agent-island' && !isMac) return 'general';
-    // legacy 深链:外观设置原在「通用」、回复动效原在「个性化」,旧 section 深链落到「外观」。
     if (isLegacyAppearanceDeepLink(raw, rawSection)) return 'appearance';
-    // legacy 深链:Subagent 模型与辅助模型原在「个性化」,现在在智能路由页。
     if (isLegacyModelSettingsDeepLink(raw, rawSection)) return 'model-groups';
     return isSettingsTab(raw) ? raw : 'general';
   }, [canAccessBilling, canAccessUsage, isMac, rawSection, rawTab]);
@@ -214,7 +212,6 @@ function SettingsViewContent() {
   }, [rawTab, searchParams, setSearchParams]);
   const refreshVoiceModelSelection = voiceModelSelection.refresh;
   useEffect(() => {
-    // The shared hook outlives each tab; restore the old voice-page remount refresh.
     if (previousTabRef.current !== activeTab && activeTab === 'voice-input') {
       void refreshVoiceModelSelection();
     }
@@ -224,12 +221,22 @@ function SettingsViewContent() {
     activeTab === 'general' &&
     (rawTab === 'pi-extensions' || searchParams.get('openPanel') === 'pi-extensions');
 
+  const memoryPanelOpen =
+    activeTab === 'personalization' && searchParams.get('openPanel') === MEMORY_ENTRIES_PANEL;
+  const memoryPanelTask = useMemo(() => readMemoryEntriesTask(searchParams), [searchParams]);
+  const memoryPanelEntry = useMemo(() => readMemoryEntriesEntry(searchParams), [searchParams]);
+  const memoryBackRef = useRef<(() => Promise<boolean>) | null>(null);
+  const memoryLeaveRef = useRef<(() => Promise<boolean>) | null>(null);
+  const afterMemoryPanelLeave = useCallback((run: () => void) => {
+    const leave = memoryLeaveRef.current;
+    if (!leave) run();
+    else void leave().then((ok) => { if (ok) run(); });
+  }, []);
+
   useEffect(() => {
     if (rawTab !== 'billing' || canAccessBilling) return;
     const next = new URLSearchParams(searchParams);
     next.delete('tab');
-    // 计费页不可见时它的深链意图(intent=topup)也一并作废,不留在 URL 上等着
-    // 用户切到别的 tab 再被误消费。
     next.delete('intent');
     startTransition(() => setSearchParams(next, { replace: true }));
   }, [canAccessBilling, rawTab, searchParams, setSearchParams]);
@@ -241,8 +248,6 @@ function SettingsViewContent() {
     startTransition(() => setSearchParams(next, { replace: true }));
   }, [rawTab, searchParams, setSearchParams]);
 
-  // 「IM 机器人」官方/个人已纵向同页展示；?imGroup=cindy|personal 只负责把
-  // 深链滚动到对应分区。旧「飞书机器人」深链继续定位到「个人」。
   const activeImGroupRaw = activeTab === 'im-bot' ? searchParams.get('imGroup') : null;
   const activeImBotGroup: ImBotSettingsGroup | null = isImBotSettingsGroup(activeImGroupRaw)
     ? activeImGroupRaw
@@ -251,12 +256,10 @@ function SettingsViewContent() {
     activeTab === 'im-bot'
       ? (activeImBotGroup ?? (searchParams.get('tab') === 'feishu-bot' ? 'personal' : null))
       : null;
-  // 切分区后外层滚动容器回顶:滚动偏移是容器的、不随内层 key 重挂归零,
-  // 长页滚到底再切短页会停在中段(review 反馈)。瞬时回顶,不做平滑。
   const contentScrollRef = useRef<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
     if (contentScrollRef.current) contentScrollRef.current.scrollTop = 0;
-  }, [activeTab, selectedPluginPage?.id]);
+  }, [activeTab, memoryPanelOpen, selectedPluginPage?.id]);
 
   const pendingTabRef = useRef<SettingsTab | null>(null);
   useEffect(() => {
@@ -264,20 +267,19 @@ function SettingsViewContent() {
   }, [isTabPending]);
 
   const navigateToTab = useCallback(
-    (tab: SettingsTab) => {
-      const staysOnTab = tab === activeTab && !piExtensionsPanelOpen && !searchParams.has('plugin');
+    (tab: SettingsTab) => afterMemoryPanelLeave(() => {
+      const staysOnTab = tab === activeTab && !piExtensionsPanelOpen && !memoryPanelOpen && !searchParams.has('plugin');
       if (staysOnTab && !isTabPending) return;
       const next = new URLSearchParams(searchParams);
       if (!staysOnTab) {
         next.delete('openPanel');
+        for (const key of MEMORY_ENTRIES_PARAMS) next.delete(key);
         next.delete('ghost');
         next.delete('panel');
         next.delete('imGroup');
         next.delete('section');
         next.delete('plugin');
         next.delete('pluginView');
-        // providers 页深链参数(connect/wizard)与计费页深链参数(intent):切走 tab 即
-        // 作废,防再切回来被误消费。
         next.delete('connect');
         next.delete('wizard');
         next.delete('intent');
@@ -290,15 +292,12 @@ function SettingsViewContent() {
       }
       pendingTabRef.current = tab;
       startTransition(() => setSearchParams(next, { replace: true }));
-    },
-    [activeTab, isTabPending, piExtensionsPanelOpen, searchParams, setSearchParams],
+    }),
+    [activeTab, afterMemoryPanelLeave, isTabPending, memoryPanelOpen, piExtensionsPanelOpen, searchParams, setSearchParams],
   );
 
   const handleSelectSidebarTab = useCallback(
     (tab: SettingsTab) => {
-      // 左侧「供应商」同时承载智能路由(tab=model-groups)与各供应商(tab=providers)：
-      // 已在（或正切向）智能路由时再次点左侧「供应商」保持留在智能路由，不切回首个供应商；
-      // 从其它设置页进入且智能路由已有缓存时直达智能路由，免去先落首个供应商再跳。
       const onSmartRouting =
         activeTab === 'model-groups' || (isTabPending && pendingTabRef.current === 'model-groups');
       const targetTab: SettingsTab =
@@ -324,26 +323,26 @@ function SettingsViewContent() {
   }, [setSearchParams]);
 
   const handleSelectSearchResult = useCallback(
-    ({ tab, sectionId }: { tab: SettingsTab; sectionId: string }) => {
+    ({ tab, sectionId }: { tab: SettingsTab; sectionId: string }) => afterMemoryPanelLeave(() => {
       setSearchActivation((value) => value + 1);
       const pluginResult = pluginSearchDocuments.find(document => document.entry.id === sectionId);
       if (tab === 'ghosts' && pluginResult) { selectPluginPage(pluginResult.page, sectionId); return; }
       const next = new URLSearchParams(searchParams);
-      for (const key of ['openPanel', 'ghost', 'panel', 'imGroup', 'connect', 'wizard', 'intent', 'route', 'plugin', 'pluginView']) {
+      for (const key of ['openPanel', ...MEMORY_ENTRIES_PARAMS, 'ghost', 'panel', 'imGroup', 'connect', 'wizard', 'intent', 'route', 'plugin', 'pluginView']) {
         next.delete(key);
       }
       if (tab === 'general') next.delete('tab');
       else next.set('tab', tab);
       next.set('section', sectionId);
       startTransition(() => setSearchParams(next, { replace: true }));
-    },
-    [searchParams, setSearchParams, pluginSearchDocuments, selectPluginPage],
+    }),
+    [afterMemoryPanelLeave, searchParams, setSearchParams, pluginSearchDocuments, selectPluginPage],
   );
 
   const handleOpenPiExtensions = useCallback(() => {
     const next = new URLSearchParams(searchParams);
     next.delete('tab');
-    next.delete('section'); // Opening a subpage consumes any previous search destination.
+    next.delete('section');
     next.set('openPanel', 'pi-extensions');
     startTransition(() => setSearchParams(next, { replace: true }));
   }, [searchParams, setSearchParams]);
@@ -355,13 +354,26 @@ function SettingsViewContent() {
     startTransition(() => setSearchParams(next, { replace: true }));
   }, [searchParams, setSearchParams]);
 
-  // 设置是主窗口里的路由，Esc 与左上角返回按钮走同一出口，不关窗。
-  const exitSettings = useCallback(() => navigate('/'), [navigate]);
+  const handleMemoryPanelBack = useCallback(async () => {
+    if (await memoryBackRef.current?.()) return;
+    const next = new URLSearchParams(searchParams);
+    next.delete('openPanel');
+    for (const key of MEMORY_ENTRIES_PARAMS) next.delete(key);
+    startTransition(() => setSearchParams(next, { replace: true }));
+  }, [searchParams, setSearchParams]);
+
+  const exitSettings = useCallback(
+    () => afterMemoryPanelLeave(() => navigate('/')),
+    [afterMemoryPanelLeave, navigate],
+  );
   const settingsRootRef = useRef<HTMLDivElement | null>(null);
 
-  const subpageBack = useSettingsEscape(
-    settingsRootRef, !helpAssistantOpen, piExtensionsPanelOpen ? handleClosePiExtensions : exitSettings,
-  );
+  const handleSettingsEscape = useCallback(() => {
+    if (piExtensionsPanelOpen) handleClosePiExtensions();
+    else if (memoryPanelOpen) void handleMemoryPanelBack();
+    else exitSettings();
+  }, [exitSettings, handleClosePiExtensions, handleMemoryPanelBack, memoryPanelOpen, piExtensionsPanelOpen]);
+  const subpageBack = useSettingsEscape(settingsRootRef, !helpAssistantOpen, handleSettingsEscape);
 
   useEffect(() => {
     if (activeTab !== 'help') {
@@ -393,6 +405,7 @@ function SettingsViewContent() {
     membershipKind: user?.membershipKind ?? null,
     platform: window.electronAPI?.platform ?? '',
     linuxX11: getAppShortcutLinuxX11(),
+    osRelease: window.electronAPI?.osRelease,
     supportsBetaUpdateChannel: window.electronAPI?.supportsBetaUpdateChannel,
     hostClientMode: window.electronAPI?.hostClientMode,
     linuxTrayCardAvailable: linuxTrayCard.available,
@@ -418,12 +431,11 @@ function SettingsViewContent() {
   const requestedEntry = selectedPluginPage
     ? pluginSearchDocuments.find(document => document.page.id === selectedPluginPage.id && document.entry.id === rawSection)?.entry ?? null
     : resolveSettingsSearchEntry(activeTab, searchParams.get('section'));
-  const searchEntry = piExtensionsPanelOpen || (requestedEntry?.isVisible && !requestedEntry.isVisible(searchContext))
+  const searchEntry = piExtensionsPanelOpen || memoryPanelOpen || (requestedEntry?.isVisible && !requestedEntry.isVisible(searchContext))
     ? null : requestedEntry;
   const searchNavigation = useMemo(() => ({ entry: searchEntry, activation: searchActivation }), [searchEntry, searchActivation]);
   useSettingsSectionTarget(searchEntry?.targetId ?? null, contentScrollRef, searchParams.toString() + ':' + searchActivation, searchEntry?.fallbackTargetId);
 
-  // 旧「工具密钥」「第三方平台」深链落到设置里的插件分区,不再离开设置。
   if (shouldRedirectLegacyPluginTabs) {
     return <Navigate to="/settings?tab=ghosts" replace />;
   }
@@ -437,10 +449,7 @@ function SettingsViewContent() {
       role="main"
       aria-label={t('settings.title')}
     >
-      {/* Outer container — page itself does not scroll; columns own their scroll behavior.
-          左侧保留原来的页头位置；右侧不再为页头预留 56px，贴着 46px 标题栏起排。 */}
-      <div className="flex h-full min-h-0 w-full justify-start pb-5">
-        {/* Inner sidebar mirrors the main sidebar width for a stable route transition. */}
+      <div className="flex h-full min-h-0 w-full justify-start pb-5 max-sm:flex-col">
         <SettingsSidebar title={t('settings.title')} width={menuWidth} onBack={exitSettings}>
           <SettingsSidebarNav
             requestedQuery={searchParams.get('query') ?? ''}
@@ -457,38 +466,21 @@ function SettingsViewContent() {
           />
         </SettingsSidebar>
 
-        {/* Content column — capped and centered in the remaining space.
-            Most tabs scroll as a page; Session Import and Plugins use a fixed-height
-            workspace so only their inner lists scroll.
-            right padding mirrors sidebar's 24px left inset.
-            右侧贴 46px 标题栏起排，不跟随左侧页头高度下移。
-            scrollbar-gutter:stable —— 所有分区都预留同一滚动条槽位；即使
-            Session Import 自身不滚动，也要保持与普通滚动页相同的内容宽度。 */}
         <Suspense fallback={<div role="status" className="px-4 py-6 text-sm text-[var(--text-secondary)]">{t('ccAgent.common.loading')}</div>}>
-        {/* Keep the parent viewport and its DOM, pausing its effects while Pi is visible. */}
         <Activity mode={piExtensionsPanelOpen ? 'hidden' : 'visible'}>
         <div
           ref={contentScrollRef}
           className={cn(
             settingsViewportClass,
-            // providers 与 import / ghosts 同属「内部自己滚」:模型列表要贴着窗口底,
-            // 外层再滚一层会让卡片高度只能靠猜(原先卡片写 calc(100vh-14rem),
-            // 扣除量与真实 chrome 不符时下方就空出一条 —— 正是 pb-32 那 128px)。
             activeTab === 'import' || activeTab === 'ghosts' && !selectedPluginFields || activeTab === 'providers' || activeTab === 'model-groups'
               ? 'overflow-hidden'
               : 'overflow-y-auto',
           )}
         >
-          {/* The resolved tab replaces the previous content atomically, at full opacity. */}
-          {/* Keep the boundary outside the keyed panel: replacing it on each tab
-              forces a fresh fallback and React delays revealing even cached-fast loads. */}
           <div
-            // 「智能路由」是模型供应商页里的一栏(tab=model-groups)：两者之间切换不换面板，否则整页重新挂载——
-            // 供应商列表重新加载闪一下，刚点的那一项也丢了，落回第一个供应商(2026-11-26 用户反馈)。
-            key={`${activeTab === 'model-groups' ? 'providers' : activeTab}:${selectedPluginPage?.id ?? 'root'}`}
+            key={`${activeTab === 'model-groups' ? 'providers' : activeTab}:${selectedPluginPage?.id ?? (memoryPanelOpen ? 'memory' : 'root')}`}
             className={cn(
               settingsPanelClass,
-              // 模型供应商页的内容比别的设置页多（供应商、账号用量、模型列表），放宽到 1200px（2026-11-24 用户裁决）。
               (activeTab === 'providers' || activeTab === 'model-groups') && 'max-w-[1200px]',
               activeTab === 'import' || activeTab === 'ghosts' || activeTab === 'providers' || activeTab === 'model-groups'
                 ? 'h-full min-h-0'
@@ -503,17 +495,14 @@ function SettingsViewContent() {
                 aria-labelledby="settings-tab-general"
                 className="flex flex-col gap-9"
               >
-                {/* Section — User Info */}
                 <section id={generalSettings.user.targetId} aria-label={t(generalSettings.user.titleKey)}>
                   <UserProfileCard />
                 </section>
 
-                {/* Section — Language */}
                 <section id={generalSettings.language.targetId} aria-label={t(generalSettings.language.titleKey)}>
                   <LanguageSection />
                 </section>
 
-                {/* Section — Notifications */}
                 <section
                   id={generalSettings.notifications.targetId}
                   aria-label={t(generalSettings.notifications.titleKey)}
@@ -521,13 +510,6 @@ function SettingsViewContent() {
                   <NotificationSection />
                 </section>
 
-                {/* Section — App Behavior(「应用行为」)
-                    「保持电脑唤醒」跨平台生效,故 section 常驻;其中
-                    「后台窗口首次左键点击仅激活不透传」仅 mac/win 有效,由
-                    WindowBehaviorSection 内部按平台隐藏该行。
-                    A managed cloud instance (Linux) would show only the close choice here and
-                    keep-awake below: its container never sleeps, and its runtime keeps Cindy
-                    from being closed, so a "quit" choice there must not be offered. */}
                 {!managedCloudInstance && (
                   <section
                     id={generalSettings.windowBehavior.targetId}
@@ -537,7 +519,6 @@ function SettingsViewContent() {
                   </section>
                 )}
 
-                {/* Section — 离开电脑时:保持唤醒、用隐私屏代替锁屏(docs/product-rules/privacy-screen.md)。 */}
                 {!managedCloudInstance && (
                   <section
                     id={generalSettings.awayFromComputer.targetId}
@@ -547,7 +528,6 @@ function SettingsViewContent() {
                   </section>
                 )}
 
-                {/* Section — Composer send shortcut (应用级、本地输入偏好)。 */}
                 <section
                   id={generalSettings.composer.targetId}
                   aria-label={t(generalSettings.composer.titleKey)}
@@ -562,8 +542,6 @@ function SettingsViewContent() {
                   <DefaultNewTaskWorkingDirSection ownerId={dataOwnerId} />
                 </section>
 
-                {/* Section — 伙伴（功能级设置：怎么提醒你 + 带走/接回一个伙伴）。
-                    单个伙伴的性格、记忆、能力与日程仍在 TA 自己的设置页里。 */}
                 <section
                   id={generalSettings.bots.targetId}
                   aria-label={t(generalSettings.bots.titleKey)}
@@ -571,7 +549,6 @@ function SettingsViewContent() {
                   <BotsGlobalSettingsSection />
                 </section>
 
-                {/* Section — Collaboration. */}
                 <section
                   id={generalSettings.collaboration.targetId}
                   aria-label={t(generalSettings.collaboration.titleKey)}
@@ -584,7 +561,6 @@ function SettingsViewContent() {
                   <NewChatDefaultPermissionSection />
                 </section>
 
-                {/* Section — Agent resource usage (命令并发/进程优先级/工具链限核)。 */}
                 <section
                   id={generalSettings.agentResource.targetId}
                   aria-label={t(generalSettings.agentResource.titleKey)}
@@ -592,12 +568,10 @@ function SettingsViewContent() {
                   <AgentResourceSection />
                 </section>
 
-                {/* Section — Git safety savepoints (formal setting, not experimental). */}
                 <section id={generalSettings.gitSafety.targetId} aria-label={t(generalSettings.gitSafety.titleKey)}>
                   <GitSafetySection />
                 </section>
 
-                {/* Pi 扩展只在通用页提供一行入口，不占用设置一级菜单；与 Agent 相关设置放在一起。 */}
                 <section id={generalSettings.piExtensions.targetId} aria-label={t('settings.piPackages.title')}>
                   <SettingsSection title={t('settings.piPackages.title')}>
                     <SettingsCard>
@@ -611,22 +585,18 @@ function SettingsViewContent() {
                   </SettingsSection>
                 </section>
 
-                {/* Section — 开始引导：首次登录后自动出现一次，这里可以重新打开。 */}
                 <section id={generalSettings.firstRunGuide.targetId} aria-label={t(generalSettings.firstRunGuide.titleKey)}>
                   <FirstRunGuideSection />
                 </section>
 
-                {/* Section — 迁移助理：首次登录时由开始引导按需带出，这里只留靠后的常驻入口与一次性配置清单。 */}
                 <section id="settings-setup-migration" aria-label={t('setupMigration.settings.title')}>
                   <SetupMigrationSection />
                 </section>
 
-                {/* Section — Experimental. */}
                 <section id={generalSettings.experimental.targetId} aria-label={t(generalSettings.experimental.titleKey)}>
                   <ExperimentalSection />
                 </section>
 
-                {/* Section — Logout */}
                 <section aria-label={t('settings.sections.logout')}>
                   <LogoutSection />
                 </section>
@@ -668,7 +638,6 @@ function SettingsViewContent() {
                 <section aria-label={t('settings.sections.appearance')}>
                   <AppearanceSection />
                 </section>
-                {/* 流式输出淡入动效开关(默认开;reduced-motion 时无条件关);与外观各节同为 36px 节距(space-9) */}
                 <section id={appearanceSettings.streamFade.targetId} className="pb-[18px]" aria-label={t(appearanceSettings.streamFade.titleKey)}>
                   <StreamFadeSection />
                 </section>
@@ -681,6 +650,15 @@ function SettingsViewContent() {
                 id={personalizationSettings.personalization.targetId}
                 aria-labelledby="settings-tab-personalization"
               >
+                {memoryPanelOpen ? (
+                  <MemoryEntriesPanel
+                    initialTask={memoryPanelTask}
+                    initialEntry={memoryPanelEntry}
+                    onBack={() => void handleMemoryPanelBack()}
+                    backRef={memoryBackRef}
+                    leaveRef={memoryLeaveRef}
+                  />
+                ) : (
                 <SettingsSection variant="page" title={t('settings.personalization.title')}>
                   <section id={personalizationSettings.userPrompt.targetId} aria-label={t(personalizationSettings.userPrompt.titleKey)}>
                     <UserPromptSection />
@@ -691,22 +669,17 @@ function SettingsViewContent() {
                   <section id={personalizationSettings.codexCompaction.targetId} aria-label={t(personalizationSettings.codexCompaction.titleKey)}>
                     <CompactionSection key={`codex-compaction:${mode}:${dataOwnerId ?? 'none'}`} />
                   </section>
-                  {/* Subagent 模型与辅助模型在「模型供应商 → 智能路由」页里(ModelGroupsAutoRoutes)，不在这里重复。 */}
-                  {/* RSB 默认终端 shell —— 改默认只影响新建 tab,已有 tab 不动 */}
                   <section id={personalizationDetailsSettings.terminalShellCardLabel.targetId} aria-label={t(personalizationSettings.terminalShell.titleKey)}>
                     <TerminalShellSection />
                   </section>
-                  {/* 消息流链接/HTML 文件左键的默认打开位置(内置侧边栏 / 系统浏览器) */}
                   <section id={personalizationSettings.linkOpen.targetId} aria-label={t(personalizationSettings.linkOpen.titleKey)}>
                     <LinkOpenSection />
                   </section>
-                  {/* "小技巧" section —— TipsSection 内部把多个功能性 cell
-                      (SilentEncryptedRetryCell / ChatEmbeddingCell) 装在一个共享灰底 container,
-                      形态跟 MemorySection 对齐 (单标题 + 多 cell + divider)。 */}
                   <section id={personalizationDetailsSettings.compatModeTitle.targetId} aria-label={t(personalizationSettings.tips.titleKey)}>
                     <TipsSection />
                   </section>
                 </SettingsSection>
+                )}
               </div>
             )}
 
@@ -728,7 +701,6 @@ function SettingsViewContent() {
                 id={keyboardShortcutsSettings.shortcuts.targetId}
                 aria-labelledby="settings-tab-shortcuts"
               >
-                {/* 应用级快捷键改绑; registry 见 shared/appShortcuts.ts。 */}
                 <section aria-label={t(keyboardShortcutsSettings.shortcuts.sectionKey)}>
                   <KeyboardShortcutsSection
                     scrollRef={contentScrollRef}
@@ -764,7 +736,6 @@ function SettingsViewContent() {
                 aria-labelledby="settings-tab-remote-control"
               >
                 <section aria-label={t(localAgentSettings.connections.sectionKey)}>
-                  {/* 本机应用连接排在 SSH 之后，Agent-Net 设置卡片保持在整页最底部。 */}
                   <SettingsPageScope>
                     <RemoteControlSection>
                       <LocalAgentSection />
@@ -801,7 +772,6 @@ function SettingsViewContent() {
                 id={builtinToolsSettings.builtinTools.targetId}
                 aria-labelledby="settings-tab-builtin-tools"
               >
-                {/* 外部(自定义)MCP 与内置工具同页管理:内置在上、外部在下,组成「工具」页。 */}
                 <SettingsSection variant="page" title={t('settings.tabs.builtinTools')}>
                   <section aria-label={t(builtinToolsSettings.title.titleKey)}>
                     <BuiltinToolsSection workingDir={workingDir ?? undefined} />
@@ -852,7 +822,6 @@ function SettingsViewContent() {
 
             {activeTab === 'im-bot' && (
               <div role="tabpanel" id={imBotSettings.imBot.targetId} aria-labelledby="settings-tab-im-bot">
-                {/* 官方/个人纵向同页展示；imGroup 只保留深链定位语义。 */}
                 <section aria-label={t(imBotSettings.imBot.sectionKey)}>
                   <ImBotSection targetGroup={imBotTargetGroup} />
                 </section>

@@ -1,9 +1,3 @@
-/*
- * 生产入口：真实 HTTP、Goal IPC 绑定、Host 输入协调器和 SQLite。
- * 覆盖缺口：桌面 Goal 测试不经过 Host 受理、结算、Stop 和撤权边界。
- * 最小失败输入：一条历史目标、一次受理回执或终态、一次同步进入 hold 或切号。
- * tier：进程内联调，使用临时目录、回环端口和替身 SDK。
- */
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -25,7 +19,7 @@ import { SILENT_STOP_AUTO_RESUME_SETTINGS_FILE } from '../../../desktop/src/main
 import { SILENT_STOP_RESUME_PROMPT } from '../../../desktop/src/main/maker-ipc/silentStopAutoResume.ts';
 import { markGoalTurnEndedDurable, markSessionTurnStartedDurable, markSessionTurnEnded, drainSessionActiveTurnWrites } from '../../../desktop/src/main/localDb/sessionActiveTurn.ts';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
-import { createHostGoalRuntime } from '../agent/goal-runtime.ts';
+import { createHostGoalRuntime, startupResumeGoalPorts } from '../agent/goal-runtime.ts';
 import { createInputQueue } from '../agent/input-queue.mjs';
 import { holdError } from '../agent/profile-hold.ts';
 import { createHostRuntimeSelection, hostRuntimeSelectionQueueHooks } from '../agent/runtime-selection.ts';
@@ -38,7 +32,8 @@ import { createHostService } from '../service.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
 import { createWebAuth } from '../web-auth.mjs';
-import { makerGoalIpcBindings } from './maker-goal.ts';
+import { assembleHostFamilies, HOST_FAMILY_ASSEMBLY } from '../assembly/manifest.ts';
+import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 
 const TASK = 'goal-fixture';
 const OTHER_TASK = 'ordinary-task';
@@ -47,8 +42,20 @@ const TOKEN = 'fixture-token';
 const logger = { info() {}, warn() {}, error() {} };
 const deferred = () => Promise.withResolvers();
 
-async function fixture(context, gitSnapshot, { silentStopEnabled = true, rollover } = {}) {
+async function fixture(context, gitSnapshot, options) {
+  const setupFinished = deferred();
+  context.after(() => setupFinished.promise);
   const t = lifoCleanup(context);
+  try {
+    const result = await startFixture(t, gitSnapshot, options);
+    context.signal.throwIfAborted();
+    return result;
+  } finally {
+    setupFinished.resolve();
+  }
+}
+
+async function startFixture(t, gitSnapshot, { silentStopEnabled = true, rollover } = {}) {
   const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-goal-http-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   configureUserDataDir(root);
@@ -108,8 +115,6 @@ async function fixture(context, gitSnapshot, { silentStopEnabled = true, rollove
   };
   live.abort = async () => { onAbort(); await abort(); };
   const insertMessage = createHostMessageStore({ getOwner: getCurrentDbClientSnapshot, publish: events.publish });
-  // The old queue's DB lease survives until its production teardown. The
-  // route's owner stamp and Goal's current DB can advance while a reply waits.
   const queueOwner = getCurrentDbClientSnapshot();
   const pendingHandoff = { peek: async () => null, consume() {} };
   const queueHooks = hostRuntimeSelectionQueueHooks(() => selection, { isSessionRestarting: () => false });
@@ -166,7 +171,8 @@ async function fixture(context, gitSnapshot, { silentStopEnabled = true, rollove
   const logs = [];
   const assertWritable = () => { const hold = queue.profileHoldReason(); if (hold) throw holdError(hold); };
   const route = createHostIpcRoute({
-    instanceId: INSTANCE, entries: HOST_IPC_FAMILIES['maker-goal'], readOwnerStamp: () => stamp, bindings: makerGoalIpcBindings({ goal }),
+    instanceId: INSTANCE, entries: HOST_IPC_FAMILIES['maker-goal'], readOwnerStamp: () => stamp,
+    bindings: assembleHostFamilies(HOST_FAMILY_ASSEMBLY, testAssemblyContext({ goal, assertWritable }))['maker-goal'],
     assertWritable, log: item => logs.push(item),
   });
   const service = createHostService({ input: queue, profileHold: queue.profileHoldReason });
@@ -192,7 +198,7 @@ async function fixture(context, gitSnapshot, { silentStopEnabled = true, rollove
     });
   }
   return {
-    a, b, live, maker, queue, pushes, logs,
+    a, b, live, maker, queue, pushes, logs, goal,
     set: (objective = 'Check fixture output') => invoke('set', [{ sessionId: TASK, objective }]),
     read: () => invoke('get-status', [TASK]),
     stop: (id = TASK) => post('/api/input/stop', { sessionId: id }),
@@ -248,6 +254,22 @@ async function readGoalPush(response) {
     reader.releaseLock();
   }
 }
+
+test('startup recovery follows the current owner and yields to active and usage-limited goals', async t => {
+  const f = await fixture(t);
+  const { goalOwnsProbe } = startupResumeGoalPorts(() => f.goal);
+  const db = f.a.client.drizzle;
+  db.insert(sessionGoals).values({
+    sessionId: TASK, objective: 'Finish report', status: 'active', agentKind: 'claude-code', startedAt: 1, updatedAt: 1,
+  }).run();
+  assert.equal(await goalOwnsProbe(TASK), true);
+  for (const [status, expected] of [['paused', false], ['usageLimited', true]]) {
+    db.update(sessionGoals).set({ status }).where(eq(sessionGoals.sessionId, TASK)).run();
+    assert.equal(await goalOwnsProbe(TASK), expected);
+  }
+  clearCurrentDbClient();
+  assert.equal(await goalOwnsProbe(TASK), false);
+});
 
 test('cold status is observation, and an accepted goal continues after the window disconnects', { timeout: 10_000 }, async t => {
   const f = await fixture(t);
@@ -553,7 +575,6 @@ test('late terminal and completion text from before Stop cannot settle a new Goa
   assert.equal((await f.stop()).status, 200);
   assert.equal((await f.set('Replacement objective')).status, 200);
   terminal(f.live, 'complete', oldGeneration);
-  // The actual new turn's verdict takes precedence over any late old frame.
   const next = deferred();
   t.after(f.maker.onSent(() => next.resolve()));
   const stream = new AbortController();
@@ -626,8 +647,6 @@ test('a duplicate set during the continuation debounce leaves the accepted Goal 
   assert.equal((await readGoalPush(response)).payload.goal?.turnsUsed, 1);
   const next = deferred();
   t.after(f.maker.onSent(() => next.resolve()));
-  // If an erroneous replacement reaches the provider, it is refused. A
-  // continuation of the original Goal remains possible with the same provider.
   let replacing = true;
   let rejectedAttempts = 0;
   f.rejectSend(() => {
