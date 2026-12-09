@@ -67,6 +67,94 @@ describe('composerDraftsCore', () => {
     expect(snapshot.clearedBySessionKey!.cleared).toBe(clock);
   });
 
+  it.each([['list', false], ['listSnapshot', false], ['list', true], ['list', 'missing file']] as const)(
+    'rejects a changed directory identity during cold %s (restored before delivery = %s)', async (method, earlyRestore) => {
+      const dir = path.join(tmpDir, owner);
+      const file = path.join(dir, 'composer-drafts.json');
+      const stagedPath = path.join(dir, 'important.pdf');
+      await fs.writeFile(stagedPath, 'attachment');
+      const seed = makeStore();
+      const local = { caller: 'local' } as const;
+      await seed.mutate({ op: 'setText', sessionKey: 'important', text: 'important' }, local);
+      await seed.mutate({ op: 'addAttachment', sessionKey: 'important', attachment: {
+        id: 'pdf', name: 'important.pdf', stagedPath, mimeType: 'application/pdf', ext: '.pdf', size: 10, category: 'pdf',
+      } }, local);
+      await seed.clearForLifecycle('cleared', 'sent');
+      const original = await seed.list();
+      const bytes = await fs.readFile(file);
+      const other = path.join(tmpDir, 'owner-b');
+      const saved = path.join(tmpDir, 'saved');
+      if (earlyRestore !== 'missing file') {
+        await fs.writeFile(path.join(other, path.basename(file)), JSON.stringify({ version: 1, drafts: {}, nextRevision: 1 }));
+      }
+      const reader = makeStore();
+      let swapped = false;
+      const swap = async () => {
+        if (swapped) return;
+        await fs.rename(dir, saved);
+        await fs.rename(other, dir);
+        swapped = true;
+      };
+      const restore = async () => {
+        await fs.rename(dir, other);
+        await fs.rename(saved, dir);
+        swapped = false;
+      };
+      const open = fs.open.bind(fs);
+      const openSpy = vi.spyOn(fs, 'open').mockImplementationOnce(async (...args) => {
+        await swap();
+        return open(...args);
+      });
+      const readFile = fs.readFile.bind(fs);
+      const read = vi.spyOn(fs, 'readFile').mockImplementationOnce(async (...args) => {
+        await swap();
+        const data = await readFile(...args);
+        if (earlyRestore) await restore();
+        return data;
+      });
+      const readdir = fs.readdir.bind(fs);
+      const scan = vi.spyOn(fs, 'readdir').mockImplementationOnce(async (...args) => {
+        const entries = await readdir(...args);
+        if (earlyRestore === 'missing file') await restore();
+        return entries;
+      });
+      try {
+        await expect(reader[method]()).rejects.toThrow();
+      } finally {
+        read.mockRestore();
+        openSpy.mockRestore();
+        scan.mockRestore();
+        if (swapped) await restore();
+      }
+      expect(await fs.readFile(file)).toEqual(bytes);
+      await reader.mutate({ op: 'setText', sessionKey: 'new', text: 'third' }, local);
+      const after = await makeStore().list();
+      expect(after.drafts).toContainEqual(original.drafts[0]);
+      expect(after.drafts.map(d => d.text).sort()).toEqual(['important', 'third']);
+      expect(after.clearedBySessionKey).toEqual(original.clearedBySessionKey);
+      expect(await fs.readFile(stagedPath, 'utf8')).toBe('attachment');
+    },
+  );
+
+  it('refuses a cached write when only the ancestor directory identity changed', async () => {
+    const ancestor = path.join(tmpDir, 'active');
+    const moved = path.join(tmpDir, 'previous');
+    await fs.mkdir(ancestor);
+    const dir = path.join(ancestor, owner);
+    await fs.rename(path.join(tmpDir, owner), dir);
+    const file = path.join(dir, 'composer-drafts.json');
+    const store = makeStore({ resolveFilePath: () => file });
+    const setText = (text: string) => store.mutate({ op: 'setText', sessionKey: 'task', text }, { caller: 'local' });
+    await setText('original');
+    const bytes = await fs.readFile(file);
+    await fs.rename(ancestor, moved);
+    await fs.mkdir(ancestor);
+    await fs.rename(path.join(moved, owner), dir);
+    await expect(setText('replacement')).rejects.toThrow();
+    expect(await fs.readFile(file)).toEqual(bytes);
+    expect(events).toHaveLength(1);
+  });
+
   it.each([
     ['future version', JSON.stringify({ version: 2, drafts: {}, futureField: 'retain me' }), 'UNSUPPORTED_CAPABILITY'],
     ['truncated bytes', '{"version":1,', 'INTERNAL'],

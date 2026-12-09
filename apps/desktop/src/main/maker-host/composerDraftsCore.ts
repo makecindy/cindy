@@ -259,20 +259,58 @@ function cloneRecord(record: ComposerDraftRecord): ComposerDraftRecord {
   };
 }
 
+interface DraftScope {
+  scope: string;
+  filePath: string;
+  directoryIdentity: string;
+}
+
+function directoryIdentity(filePath: string): string {
+  try {
+    let dir = fs.realpathSync.native(path.dirname(filePath));
+    const chain = [dir];
+    while (true) {
+      const stat = fs.statSync(dir, { bigint: true });
+      if (!stat.isDirectory() || !stat.ino) break;
+      chain.push(`${stat.dev}:${stat.ino}`);
+      const parent = path.dirname(dir);
+      if (parent === dir) return JSON.stringify(chain);
+      dir = parent;
+    }
+  } catch {
+    // The path can disappear between resolving it and inspecting an ancestor.
+  }
+  throwIpcError('INTERNAL', 'Cannot identify composer drafts directory');
+}
+
+function assertDirectoryCurrent(target: DraftScope): void {
+  if (directoryIdentity(target.filePath) !== target.directoryIdentity) {
+    throwIpcError('PRECONDITION_FAILED', 'Composer drafts directory changed');
+  }
+}
+
 async function readDraftFile(filePath: string, nowMs: number) {
   const parent = path.dirname(filePath);
   let raw: unknown;
   try {
-    const directory = await fsPromises.stat(parent, { bigint: true });
+    let handle: fsPromises.FileHandle;
     try {
-      raw = JSON.parse(await fsPromises.readFile(filePath, 'utf8'));
+      handle = await fsPromises.open(filePath, 'r');
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
       const names = await fsPromises.readdir(parent);
-      const current = await fsPromises.stat(parent, { bigint: true });
-      if (!directory.isDirectory() || directory.dev !== current.dev || directory.ino !== current.ino
-        || names.includes(path.basename(filePath))) throw err;
+      if (names.includes(path.basename(filePath)) || fs.lstatSync(filePath, { throwIfNoEntry: false })) throw err;
       return { state: emptyFile(), dirty: false, evictedAttachments: [] };
+    }
+    try {
+      raw = JSON.parse(await fsPromises.readFile(handle, 'utf8'));
+      const opened = fs.fstatSync(handle.fd, { bigint: true });
+      const current = fs.statSync(filePath, { bigint: true });
+      if (!opened.ino || opened.dev !== current.dev || opened.ino !== current.ino) {
+        throw new Error('Composer drafts file replaced during read');
+      }
+    } finally {
+      await handle.close();
     }
   } catch {
     throwIpcError('INTERNAL', 'Cannot read composer drafts file');
@@ -288,23 +326,9 @@ function projectList(state: PersistedDraftFile): ComposerDraftListResult {
   };
 }
 
-async function atomicWriteJson(filePath: string, payload: PersistedDraftFile): Promise<void> {
-  const dir = path.dirname(filePath);
-  await fsPromises.mkdir(dir, { recursive: true, mode: 0o700 });
-  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`;
-  const serialized = JSON.stringify(payload);
-  await fsPromises.writeFile(tmpPath, serialized, { encoding: 'utf8', mode: 0o600 });
-  try {
-    await fsPromises.rename(tmpPath, filePath);
-  } catch (err) {
-    await fsPromises.unlink(tmpPath).catch(() => undefined);
-    throw err;
-  }
-}
-
 export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
   const now = deps.now ?? Date.now;
-  let cached: { scope: string; filePath: string; state: PersistedDraftFile } | null = null;
+  let cached: (DraftScope & { state: PersistedDraftFile }) | null = null;
   let serialChain: Promise<unknown> = Promise.resolve();
   interface WriteCursor {
     revision: number;
@@ -406,7 +430,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
   }
 
   async function reclaimUnreferencedAttachments(
-    target: { scope: string; filePath: string },
+    target: DraftScope,
     state: PersistedDraftFile,
     candidates: readonly ComposerDraftAttachment[],
   ): Promise<void> {
@@ -430,60 +454,73 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
     }
   }
 
-  function currentScope(): { scope: string; filePath: string } {
+  function currentScope(): DraftScope {
     if (deps.isBoundaryPending?.()) {
       throwIpcError('PRECONDITION_FAILED', 'Account boundary is changing');
     }
-    return {
-      scope: deps.resolveOwnerScope(),
-      filePath: deps.resolveFilePath(),
-    };
+    const scope = deps.resolveOwnerScope();
+    const filePath = deps.resolveFilePath();
+    return { scope, filePath, directoryIdentity: directoryIdentity(filePath) };
   }
 
-  function isScopeCurrent(expected: { scope: string; filePath: string }): boolean {
+  function isScopeCurrent(expected: DraftScope): boolean {
     try {
-      if (deps.isBoundaryPending?.()) return false;
-      return (
-        deps.resolveOwnerScope() === expected.scope &&
-        deps.resolveFilePath() === expected.filePath
-      );
+      assertScopeCurrent(expected);
+      return true;
     } catch {
       return false;
     }
   }
 
-  function assertScopeCurrent(expected: { scope: string; filePath: string }): void {
-    const active = currentScope();
-    if (active.scope !== expected.scope || active.filePath !== expected.filePath) {
+  function assertScopeCurrent(target: DraftScope): void {
+    if (deps.isBoundaryPending?.() || deps.resolveOwnerScope() !== target.scope || deps.resolveFilePath() !== target.filePath) {
       throwIpcError('PRECONDITION_FAILED', 'Account boundary changed during draft operation');
+    }
+    assertDirectoryCurrent(target);
+  }
+
+  async function atomicWriteJson(target: DraftScope, payload: PersistedDraftFile): Promise<void> {
+    const tmp = `${target.filePath}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`;
+    let created = false;
+    try {
+      assertScopeCurrent(target);
+      await fsPromises.writeFile(tmp, JSON.stringify(payload), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+      created = true;
+      assertScopeCurrent(target);
+      await fsPromises.rename(tmp, target.filePath);
+      assertDirectoryCurrent(target);
+    } catch (err) {
+      cached = null;
+      if (created && isScopeCurrent(target)) await fsPromises.unlink(tmp).catch(() => undefined);
+      throw err;
     }
   }
 
-  async function loadLocked(target: { scope: string; filePath: string }): Promise<PersistedDraftFile> {
+  async function loadLocked(target: DraftScope): Promise<PersistedDraftFile> {
     if (cached && cached.scope === target.scope && cached.filePath === target.filePath) {
-      const pruned = pruneInPlace(cached.state, now());
+      assertDirectoryCurrent(cached);
+      const state = cached.state;
+      const pruned = pruneInPlace(state, now());
       if (pruned.dirty && isScopeCurrent(target)) {
         let persisted = true;
-        await atomicWriteJson(target.filePath, cached.state).catch((err) => {
+        await atomicWriteJson(target, state).catch((err) => {
           persisted = false;
           deps.log?.warn('failed to persist pruned composer drafts', {
             error: err instanceof Error ? err.message : String(err),
           });
         });
         if (persisted) {
-          await reclaimUnreferencedAttachments(target, cached.state, pruned.evictedAttachments);
+          await reclaimUnreferencedAttachments(target, state, pruned.evictedAttachments);
         }
       }
-      return cached.state;
-    }
-    const { state, dirty, evictedAttachments } = await readDraftFile(target.filePath, now());
-    if (!isScopeCurrent(target)) {
       return state;
     }
-    cached = { scope: target.scope, filePath: target.filePath, state };
+    const { state, dirty, evictedAttachments } = await readDraftFile(target.filePath, now());
+    assertScopeCurrent(target);
+    cached = { ...target, state };
     if (dirty) {
       let persisted = true;
-      await atomicWriteJson(target.filePath, state).catch((err) => {
+      await atomicWriteJson(target, state).catch((err) => {
         persisted = false;
         deps.log?.warn('failed to rewrite normalized composer drafts', {
           error: err instanceof Error ? err.message : String(err),
@@ -650,6 +687,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
         await readDraftFile(target.filePath, now());
         assertScopeCurrent(target);
       }
+      if (cached && cached.scope === target.scope && cached.filePath === target.filePath) assertDirectoryCurrent(cached);
       preMaterialized = await materializeIncomingAttachment(
         parsed.sessionKey,
         parsed.attachment,
@@ -700,7 +738,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
         }
         if (changed) {
           const pruned = pruneInPlace(state, currentNow);
-          await atomicWriteJson(target.filePath, state);
+          await atomicWriteJson(target, state);
           await reclaimUnreferencedAttachments(target, state, pruned.evictedAttachments);
         }
         return {
@@ -804,7 +842,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
             parsed.updatedAt,
           );
           const pruned = pruneInPlace(state, currentNow);
-          await atomicWriteJson(target.filePath, state);
+          await atomicWriteJson(target, state);
           await reclaimUnreferencedAttachments(target, state, pruned.evictedAttachments);
           emittedEvent = {
             sessionKey,
@@ -875,7 +913,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
           parsed.updatedAt,
         );
         const pruned = pruneInPlace(state, currentNow);
-        await atomicWriteJson(target.filePath, state);
+        await atomicWriteJson(target, state);
         await reclaimUnreferencedAttachments(target, state, pruned.evictedAttachments);
         const snapshot = cloneRecord(nextRecord);
         emittedEvent = {
@@ -956,7 +994,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
           parsed.updatedAt,
         );
         const pruned = pruneInPlace(state, currentNow);
-        await atomicWriteJson(target.filePath, state);
+        await atomicWriteJson(target, state);
         await reclaimUnreferencedAttachments(target, state, [
           ...replacedAttachments,
           ...pruned.evictedAttachments,
@@ -1013,7 +1051,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
             parsed.updatedAt,
           );
           const pruned = pruneInPlace(state, currentNow);
-          await atomicWriteJson(target.filePath, state);
+          await atomicWriteJson(target, state);
           await reclaimUnreferencedAttachments(target, state, [
             ...removedAttachments,
             ...pruned.evictedAttachments,
@@ -1056,7 +1094,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
           parsed.updatedAt,
         );
         const pruned = pruneInPlace(state, currentNow);
-        await atomicWriteJson(target.filePath, state);
+        await atomicWriteJson(target, state);
         await reclaimUnreferencedAttachments(target, state, [
           ...removedAttachments,
           ...pruned.evictedAttachments,
@@ -1107,7 +1145,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
       state.clearedRevision[sessionKey] = revision;
       bumpClearEpoch(target.scope, sessionKey);
       const pruned = pruneInPlace(state, currentNow);
-      await atomicWriteJson(target.filePath, state);
+      await atomicWriteJson(target, state);
       await reclaimUnreferencedAttachments(target, state, [
         ...removedAttachments,
         ...pruned.evictedAttachments,
@@ -1129,6 +1167,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
       };
     });
 
+    assertDirectoryCurrent(target);
     if (emittedEvent && isScopeCurrent(target)) {
       deps.onChanged?.(emittedEvent, target.scope);
     }

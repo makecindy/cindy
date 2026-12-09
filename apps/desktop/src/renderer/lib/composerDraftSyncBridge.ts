@@ -264,7 +264,8 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   const cancelledAddIdsByKey = new Map<string, Set<string>>();
   const inFlightAttachmentIds = new Set<string>();
   const unsupportedRemoteDevices = new Set<string>();
-  const hydratedOwners = new Set<string>();
+  let initializedOwner: string | undefined;
+  let listStatus: 'initializing' | 'pending' | 'ready' | 'retryable' = 'initializing';
   const remoteNewSessionClearedListeners = new Set<() => void>();
   let ownerGeneration = 0;
   let localPushUnsub: (() => void) | null = null;
@@ -564,6 +565,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       deferredIncomingEvents.push({ event, remoteDeviceId, ownerStamp });
       return;
     }
+    const localKey = fromHostDraftSessionKey(event.sessionKey, remoteDeviceId);
+    const previous = lastRevisionByKey.get(hostRevisionKey(scopedKey(localKey), remoteDeviceId));
+    if (previous !== undefined && event.revision <= previous) return;
     if (event.op !== 'clear' && !event.draft) {
       applyRecord(
         {
@@ -816,8 +820,11 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
 
   async function hydrateOwner(ownerId: string, prefix: string): Promise<void> {
     if (!isHostComposerDraftBridgeAvailable()) return;
-    if (hydratedOwners.has(prefix)) return;
-    hydratedOwners.add(prefix);
+    if (initializedOwner === prefix) {
+      if (listStatus === 'retryable') await reconcileLocalList(ownerId, prefix, ownerGeneration, true);
+      return;
+    }
+    initializedOwner = prefix;
     ensureSubscriptions();
     const generation = ownerGeneration;
 
@@ -956,13 +963,15 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       log.warn('legacy composer draft migration failed', err);
     }
 
-    await reconcileLocalList(ownerId, prefix, generation);
+    if (!isOwnerGenerationCurrent(ownerId, generation)) return;
+    observeReconnect(ownerId, prefix, generation);
+    await reconcileLocalList(ownerId, prefix, generation, false);
   }
 
-  async function reconcileLocalList(ownerId: string, prefix: string, generation: number): Promise<void> {
+  async function reconcileLocalList(ownerId: string, prefix: string, generation: number, recovering: boolean): Promise<void> {
     if (!isOwnerGenerationCurrent(ownerId, generation)) return;
     const ticket = ++listTicket;
-    const recovering = Boolean(unsubscribeRecovery);
+    listStatus = 'pending';
     const documentAtRequest = window.document;
     try {
       const listed = await window.electronAPI!.composerDraft!.list();
@@ -987,8 +996,10 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         const localKey = fromHostDraftSessionKey(sessionKey);
         if (!live.has(sessionKey) && !remote(localKey)) reconcileTombstone(localKey, listed.revision);
       }
-      observeReconnect(ownerId, prefix, generation);
+      listStatus = 'ready';
     } catch (err) {
+      if (ticket !== listTicket || !isOwnerGenerationCurrent(ownerId, generation)) return;
+      listStatus = 'retryable';
       log.warn('composer draft host hydration failed', err);
     }
   }
@@ -1023,6 +1034,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       if (!isOwnerGenerationCurrent(ownerId, generation)) return;
       if (state.status !== 'connected') {
         interrupted = true;
+        listStatus = 'retryable';
         ++listTicket;
         return;
       }
@@ -1030,7 +1042,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         (connected.connection !== state.connection || connected.recovery !== state.recovery));
       connected = state;
       interrupted = false;
-      if (changed) void reconcileLocalList(ownerId, prefix, generation);
+      if (changed) void reconcileLocalList(ownerId, prefix, generation, true);
     });
   }
 
@@ -1580,7 +1592,8 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     cancelledAddIdsByKey.clear();
     inFlightAttachmentIds.clear();
     unsupportedRemoteDevices.clear();
-    hydratedOwners.clear();
+    initializedOwner = undefined;
+    listStatus = 'initializing';
     deferredIncomingEvents = [];
   }
 

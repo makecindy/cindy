@@ -134,6 +134,44 @@ describe('composerDraftSyncBridge', () => {
     localStorage.clear();
   });
 
+  it.each(['hydrate', 'reconnect', 'in-flight reconnect'])('recovers the first list on %s without repeating import', async trigger => {
+    type State = import('@cindy/maker-shared/host-event-stream').HostConnectionState;
+    let notify: ((s: State) => void) | undefined;
+    Object.assign(window.electronAPI!, { hostClientMode: true, hostConnection: {
+      onStateChanged(cb: (s: State) => void) {
+        notify = cb;
+        cb({ status: 'connected', connection: 1, recovery: 0 });
+        return () => { notify = undefined; };
+      },
+    } });
+    writePersistedComposerDraft(ownerPrefix + 'legacy', plainTextToComposerDocument('import once'));
+    const record = { sessionKey: 'task', text: 'recovered', revision: 2, updatedAt: 100, attachments: [] };
+    let release!: (v: unknown) => void;
+    if (trigger === 'in-flight reconnect') localList.mockReturnValueOnce(new Promise(resolve => { release = resolve; }));
+    else localList.mockRejectedValueOnce(new Error('temporarily unreadable'));
+    localList.mockResolvedValue({ drafts: [record], revision: 2 });
+    const bridge = createBridge();
+    const hydrate = () => bridge.hydrateOwner(ownerId, ownerPrefix);
+    const first = hydrate();
+    if (trigger === 'in-flight reconnect') await vi.waitFor(() => expect(localList).toHaveBeenCalledTimes(1));
+    else await first;
+    if (trigger === 'hydrate') await Promise.all([hydrate(), hydrate()]);
+    else {
+      notify?.({ status: 'disconnected', connection: 1, recovery: 0 });
+      for (let i = 0; i < 2; i++) notify?.({ status: 'connected', connection: 2, recovery: 1 });
+    }
+    await vi.waitFor(() => expect(composerDocumentToPlainText(activeText.get('task') ?? null)).toBe('recovered'));
+    if (trigger === 'in-flight reconnect') {
+      release({ drafts: [{ ...record, text: 'obsolete', revision: 3 }], revision: 3 });
+      await first;
+    }
+    await hydrate();
+    expect(composerDocumentToPlainText(activeText.get('task')!)).toBe('recovered');
+    expect(localList).toHaveBeenCalledTimes(2);
+    expect(localMutate).toHaveBeenCalledTimes(1);
+    bridge.resetForTest();
+  });
+
   it.each([false, true])('reconciles a missed clear after reconnect with new local attachment = %s', async added => {
     const listeners = new Set<(state: import('@cindy/maker-shared/host-event-stream').HostConnectionState) => void>();
     Object.assign(window.electronAPI!, { hostClientMode: true, hostConnection: {

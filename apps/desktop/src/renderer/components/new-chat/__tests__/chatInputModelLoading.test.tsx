@@ -203,7 +203,7 @@ const props = {
   hideRuntimeControls: true, showFolderPicker: false, disableAutofocus: true,
 };
 
-it.each(['untouched', 'new text', 'same text rewritten', 'unsaved over live record'] as const)(
+it.each(['untouched', 'new text', 'same text rewritten', 'duplicate revision after rewrite', 'unsaved over live record'] as const)(
   'reconciles a missed clear in the mounted input after reconnect: %s', async edit => {
     const key = 'reconnected-local-draft';
     const previousOwner = getDataOwnerGeneration();
@@ -218,7 +218,9 @@ it.each(['untouched', 'new text', 'same text rewritten', 'unsaved over live reco
       clearedBySessionKey: cleared && edit !== 'unsaved over live record' ? { [key]: 200 } : {},
     }));
     const mutate = vi.fn().mockResolvedValue({ applied: false, revision: 2, draft: null });
-    const composerDraft = { list, mutate, onChanged: () => noOp };
+    let changed: ((event: unknown) => void) | undefined;
+    const composerDraft = { list, mutate, onChanged(listener: (event: unknown) => void) { changed = listener; return noOp; } };
+    const rewritten = edit === 'same text rewritten' || edit === 'duplicate revision after rewrite';
     const hostConnection = {
       onStateChanged(listener: (state: State) => void) {
         listeners.add(listener);
@@ -241,17 +243,22 @@ it.each(['untouched', 'new text', 'same text rewritten', 'unsaved over live reco
       if (edit !== 'untouched') {
         act(() => {
           h.editor!.commands.setContent('new');
-          if (edit === 'same text rewritten') h.editor!.commands.setContent('old');
+          if (rewritten) h.editor!.commands.setContent('old');
         });
-        if (edit === 'same text rewritten' || edit === 'unsaved over live record') {
+        if (rewritten || edit === 'unsaved over live record') {
           await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
         }
+      }
+      if (edit === 'duplicate revision after rewrite') {
+        const draft = { sessionKey: key, text: 'old', revision: 1, updatedAt: 100, attachments: [] };
+        expect(changed).toBeDefined();
+        act(() => changed!({ ...draft, op: 'setText', draft }));
       }
       await act(async () => {
         for (const listener of listeners) listener({ status: 'connected', connection: 2, recovery: 1 });
       });
       await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
-      const expected = edit === 'untouched' ? '' : edit === 'same text rewritten' ? 'old' : 'new';
+      const expected = edit === 'untouched' ? '' : rewritten ? 'old' : 'new';
       expect(h.editor!.getText()).toBe(expected);
       expect(list).toHaveBeenCalledTimes(2);
       if (edit === 'untouched') expect(mutate).not.toHaveBeenCalled();
