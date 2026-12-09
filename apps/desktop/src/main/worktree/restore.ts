@@ -12,7 +12,7 @@ import {
   withWorktreeRestoreMutation,
 } from './restoreLock';
 import { refreshMergedTaskBranch } from './mergedBranchRefresh';
-import { restoreRecordedWorktree } from './restoreRecovery';
+import { restoreRecordedWorktreeOutcome } from './restoreRecovery';
 import { readRecycleRecord } from './recycleJournal';
 import {
   getWorktreeRestorePlan,
@@ -136,17 +136,18 @@ const restorePlanReads: WorktreeRestorePlanReads = {
   warn: (...args) => log.warn(...args),
 };
 
-const autoRestoreFailedSessions = new Set<string>();
+const autoRestoreFailures = new Map<string, 'git-error' | 'references-unverified'>();
 
 export async function getWorktreeRestoreStatus(sessionId: string): Promise<WorktreeRestoreStatus> {
   const { status } = await getWorktreeRestorePlan(sessionId, restorePlanReads);
   if (status.state !== 'restorable') return status;
-  return { ...status, autoRestoreFailed: autoRestoreFailedSessions.has(sessionId) };
+  const reason = autoRestoreFailures.get(sessionId);
+  return { ...status, autoRestoreFailed: !!reason, ...(reason && { autoRestoreFailureReason: reason }) };
 }
 
 async function restoreWorktreeForSessionOnce(sessionId: string): Promise<RestoreAttempt> {
   const plan = await getWorktreeRestorePlan(sessionId, restorePlanReads);
-  return restoreWorktreeFromPlan(sessionId, plan, restoreRecordedWorktree);
+  return restoreWorktreeFromPlan(sessionId, plan, restoreRecordedWorktreeOutcome);
 }
 
 export interface WorktreeFreshStartNotice {
@@ -215,11 +216,21 @@ export function restoreWorktreeForSession(
   }
   const tracked = withWorktreeRestoreMutation(sessionId, async () => {
     const worktreePath = store.get(sessionId)?.path ?? (await readSessionWorktreeBinding(sessionId))?.worktreePath;
+    let preserveBranch = false;
+    const runRestoreOnce = async () => {
+      if (worktreePath) {
+        const pendingRecord = await readRecycleRecord(worktreePath, sessionId).catch(() => null);
+        if (pendingRecord?.losslessVerify?.preserveBranch === true) {
+          preserveBranch = true;
+        }
+      }
+      return restoreWorktreeForSessionOnce(sessionId);
+    };
     const { rebuilt, ...result } = await (worktreePath
-      ? withWorktreeResourceLock(worktreePath, () => restoreWorktreeForSessionOnce(sessionId))
-      : restoreWorktreeForSessionOnce(sessionId));
-    if (result.ok) autoRestoreFailedSessions.delete(sessionId);
-    if (attempt.allowFreshStart && result.ok && rebuilt && result.snapshotApplied !== false) {
+      ? withWorktreeResourceLock(worktreePath, runRestoreOnce)
+      : runRestoreOnce());
+    if (result.ok) autoRestoreFailures.delete(sessionId);
+    if (!preserveBranch && attempt.allowFreshStart && result.ok && rebuilt && result.snapshotApplied !== false) {
       await startFreshIfMerged(sessionId, () => attempt.allowFreshStart).catch((error) => {
         log.warn('[restore] fresh start check failed:', error instanceof Error ? error.message : String(error));
       });
@@ -278,8 +289,10 @@ async function confirmedMissingWorktree(worktreePath: string): Promise<boolean> 
 }
 
 function noteAutoRestoreOutcome(ownerSessionId: string, result: WorktreeRestoreResult): void {
-  if (result.ok) autoRestoreFailedSessions.delete(ownerSessionId);
-  else if (result.reason === 'git-error') autoRestoreFailedSessions.add(ownerSessionId);
+  if (result.ok) autoRestoreFailures.delete(ownerSessionId);
+  else if (result.reason === 'git-error' || result.reason === 'references-unverified') {
+    autoRestoreFailures.set(ownerSessionId, result.reason);
+  }
 }
 
 async function ensureOwnedWorktreeReady(

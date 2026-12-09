@@ -1,14 +1,18 @@
 #!/usr/bin/env node
+import { checkDeviceInvokeOwnership, deviceInvokeRules } from './host-device-invoke-ownership.mjs';
 import fs from 'node:fs';
 import { checkHostDeviceRegistrations, checkRegisteredOwners } from './host-device-link-coverage.mjs';
+import { invokeOwnership, checkInvokeOwnership, deviceRouteFiles } from './host-channel-ownership.mjs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { hasDynamicRegistration, isReceiverWrapper, receiverScope, receiverUse } from './host-channel-receiver.mts';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const desktopRoot = path.join(repoRoot, 'apps/desktop');
 const mainRoot = path.join(desktopRoot, 'src/main');
-const ts = createRequire(path.join(desktopRoot, 'package.json'))('typescript');
+const desktopRequire = createRequire(path.join(desktopRoot, 'package.json'));
+const ts = desktopRequire('typescript');
 
 export const DOC_REL_PATH = 'docs/host/channel-coverage.md';
 export const USAGE_REL_PATH = 'docs/host/evidence/channel-usage-mock-tour.json';
@@ -18,6 +22,8 @@ export const DEBT_BASELINE_REL_PATH = 'docs/host/channel-debt-baseline.json';
 const DEVICE_LINK_DESKTOP_REASON = '过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端';
 
 export const OWNERSHIP_RULES = [
+  ...invokeOwnership,
+  ...deviceInvokeRules,
   { owner: 'W', reason: '窗口草稿与默认项归窗口，Host 默认值只经显式 apply 更新', channel: /^maker:sync-new-maker-draft$/ },
   { owner: 'W', reason: '可信窗口按账号和端点读写对话展示缓存', channel: /^maker:chat:display-cache$/ },
   { owner: 'C', sub: 'two-phase', windowHalf: true, reason: '窗口一次领取桌面收到的安装文件路径，检查与安装另走插件通道', channel: /^ghosts:take-pending-install$/ },
@@ -79,7 +85,7 @@ export const OWNERSHIP_RULES = [
   {
     owner: 'B',
     reason: '原生对话框、剪贴板、系统外壳与通知',
-    channel: /^(dialog:|show-open-directory-dialog|clipboard:|shell:|open-with:|notification:|media:copy-(png-)?to-clipboard|media:open-with-default-app|media:save-as|chat-attachment:save-as|login-item:|accessibility-support)/,
+    channel: /^(dialog:|show-open-directory-dialog|clipboard:|shell:|open-with:|notification:|media:copy-(png-)?to-clipboard|media:open-with-default-app|media:save-as|chat-attachment:save-as|login-item:|accessibility-support|worktree:open-multibox-ui$)/,
     module: /^(notificationService|appBadgeService|login-item-ipc|accessibility-support-ipc)\b/,
   },
   {
@@ -480,10 +486,9 @@ export function scanIpcRegistrations(program, service, sources) {
   const memberName = node => ts.isPropertyAccessExpression(node) ? node.name.text
     : ts.isElementAccessExpression(node) ? staticString(node.argumentExpression) : undefined;
   const member = node => ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node);
-  const transparent = node => ts.isParenthesizedExpression(node) || ts.isNonNullExpression(node) || ts.isSatisfiesExpression(node);
   const unwrapTransparent = expression => {
     let node = expression;
-    while (transparent(node)) node = node.expression;
+    while (isReceiverWrapper(node)) node = node.expression;
     return node;
   };
   const localDeclaration = expression => {
@@ -530,27 +535,35 @@ export function scanIpcRegistrations(program, service, sources) {
     }
     unsupported(node);
   }
-  const windowReceiver = (node, seen = new Set()) => {
+  const sourceScope = (node, seen = new Set()) => {
+    const value = unwrapTransparent(node);
+    if (ts.isConditionalExpression(value)) {
+      return receiverScope(value, branch => sourceScope(branch, new Set(seen))
+        ?? (knownRegistrarType(checker.getTypeAtLocation(branch)) ? 'global' : undefined));
+    }
     const decl = localDeclaration(node);
-    if (!decl || seen.has(decl)) return false;
-    if (ownedBy(decl, electronFile, ['WebContents', 'WebFrameMain', 'ServiceWorkerMain']) && decl.name?.text === 'ipc') return true;
-    if (injectedScopes.has(decl)) return injectedScopes.get(decl) === 'window';
+    if (!decl || seen.has(decl)) return;
+    if (ownedBy(decl, electronFile, ['WebContents', 'WebFrameMain', 'ServiceWorkerMain']) && decl.name?.text === 'ipc') return 'window';
+    if (injectedScopes.has(decl)) return injectedScopes.get(decl);
     seen.add(decl);
     if (ts.isShorthandPropertyAssignment(decl)) {
       const source = checker.getShorthandAssignmentValueSymbol(decl)?.valueDeclaration;
-      return source && (injectedScopes.get(source) === 'window' || source.initializer && windowReceiver(source.initializer, seen));
+      return injectedScopes.get(source) ?? (source?.initializer && sourceScope(source.initializer, seen));
     }
-    return decl.initializer && windowReceiver(decl.initializer, seen);
+    return decl.initializer && sourceScope(decl.initializer, seen);
   };
+  const windowReceiver = node => sourceScope(node) === 'window';
   const proxyInputs = new Map();
   const injectedScopes = new Map();
   const injected = new Set();
-  const registrar = (receiver, method) => {
+  const registrar = (expression, method) => receiverScope(expression, receiver => {
     const type = checker.getTypeAtLocation(receiver);
     const decls = type.getProperty(method)?.declarations ?? [];
-    if (type.symbol?.declarations?.some(decl => decl.getSourceFile() === electronFile && decl.name?.text === 'IpcMainServiceWorker')) return 'window';
-    if (decls.some(decl => injected.has(decl)) || decls.length && carriesRegistrar(type)) {
-      return windowReceiver(receiver) ? 'window' : 'global';
+    if (decls.length && type.symbol?.declarations?.some(decl => decl.getSourceFile() === electronFile && decl.name?.text === 'IpcMainServiceWorker')) return 'window';
+    if (decls.length) {
+      const scope = sourceScope(receiver);
+      if (scope) return scope;
+      if (carriesRegistrar(type) || decls.some(decl => injected.has(decl))) return 'global';
     }
     for (const decl of decls) {
       if (ownedBy(decl, electronFile, ['IpcMainServiceWorker'])) return 'window';
@@ -558,7 +571,7 @@ export function scanIpcRegistrations(program, service, sources) {
       if (ownedBy(decl, registryFile, ['IpcHandlerRegistry'])) return 'global';
     }
     return undefined;
-  };
+  });
   const receiverTypes = new Map();
   function carriesRegistrar(type) {
     if (!receiverTypes.has(type)) {
@@ -605,6 +618,8 @@ export function scanIpcRegistrations(program, service, sources) {
     receiverNames.set(sf, potentialReceivers);
   }
   let flowVersion = 0;
+  const knownRegistrarType = type => carriesRegistrar(type) || [...REGISTER_METHODS.keys()].some(key =>
+    type.getProperty(key)?.declarations?.some(decl => injected.has(decl)));
   function traceInjection(target, destination, source) {
     if (!target) return false;
     const type = checker.getNonNullableType(target);
@@ -615,9 +630,11 @@ export function scanIpcRegistrations(program, service, sources) {
       injectedScopes.set(destination, scope);
       flowVersion++;
     }
-    if (carriesRegistrar(type)) return true;
-    for (const decl of members) {
-      if (!injected.has(decl)) { injected.add(decl); flowVersion++; }
+    if (!carriesRegistrar(type) && !ts.isConditionalExpression(unwrapTransparent(receiverUse(source)))
+      && knownRegistrarType(checker.getTypeAtLocation(source))) {
+      for (const decl of members) {
+        if (!injected.has(decl)) { injected.add(decl); flowVersion++; }
+      }
     }
     return true;
   }
@@ -650,8 +667,7 @@ export function scanIpcRegistrations(program, service, sources) {
   function checkReceiverFlow(node) {
     if (!ts.isExpression(node) || !(ts.isIdentifier(node) || member(node))) return;
     if (!receiverNames.get(node.getSourceFile()).has(ts.isIdentifier(node) ? node.text : memberName(node))) return;
-    let value = node;
-    while (transparent(value.parent)) value = value.parent;
+    const value = receiverUse(node);
     const parent = value.parent;
     if (member(parent) && parent.expression === value) return;
     if (!(ts.isAsExpression(parent) || ts.isCallExpression(parent) || ts.isVariableDeclaration(parent)
@@ -660,8 +676,7 @@ export function scanIpcRegistrations(program, service, sources) {
       || ts.isTypeAssertionExpression(parent))) return;
     if (parent.name === value && !ts.isShorthandPropertyAssignment(parent)) return;
     const type = checker.getTypeAtLocation(node);
-    if (!carriesRegistrar(type) && !injectedScopes.has(localDeclaration(node)) &&
-      ![...REGISTER_METHODS.keys()].some(key => type.getProperty(key)?.declarations?.some(decl => injected.has(decl)))) return;
+    if (!knownRegistrarType(type) && !sourceScope(node)) return;
     if (ts.isCallExpression(parent)) {
       if (member(parent.expression) && memberName(parent.expression) === 'bind') return;
       const index = parent.arguments.indexOf(value);
@@ -672,13 +687,35 @@ export function scanIpcRegistrations(program, service, sources) {
         receiverNames.get(decl.getSourceFile())?.add(parameter.name.getText());
         return;
       }
-    } else if (ts.isVariableDeclaration(parent) && ts.isIdentifier(parent.name)
-      && carriesRegistrar(checker.getTypeAtLocation(parent.name))) return;
-    else if (ts.isPropertyAssignment(parent) || ts.isShorthandPropertyAssignment(parent)) {
+    } else if (ts.isVariableDeclaration(parent) && ts.isIdentifier(parent.name)) {
+      const target = checker.getTypeAtLocation(parent.name);
+      if (carriesRegistrar(target)) return;
+      if ((parent.parent.flags & ts.NodeFlags.Const) && ts.isConditionalExpression(unwrapTransparent(value))
+        && traceInjection(target, parent, node)) {
+        receiverNames.get(parent.getSourceFile()).add(parent.name.text);
+        return;
+      }
+    } else if (ts.isPropertyAssignment(parent) || ts.isShorthandPropertyAssignment(parent)) {
       const call = parent.parent.parent;
       if (ts.isCallExpression(call) && proxyInputs.has(checker.getResolvedSignature(call)?.declaration) && parent.name.getText() === 'ipcMain') return;
       const contextual = checker.getContextualType(parent.parent);
       const target = contextual?.getProperty(parent.name.getText());
+      if (ts.isConditionalExpression(unwrapTransparent(value)) && ts.isCallExpression(call)) {
+        const fn = checker.getResolvedSignature(call)?.declaration;
+        const param = fn?.parameters[call.arguments.indexOf(parent.parent)];
+        if (!fn?.body || !param || !receiverNames.has(fn.getSourceFile())) return unsupported(node);
+        if (ts.isObjectBindingPattern(param.name)) {
+          const field = propertyName(parent.name);
+          const bindings = param.name.elements.filter(element => propertyName(element.propertyName ?? element.name) === field);
+          if (field === undefined || !bindings.length || param.name.elements.some(element =>
+            element.dotDotDotToken || propertyName(element.propertyName ?? element.name) === undefined)) return unsupported(node);
+          for (const binding of bindings) {
+            if (!ts.isIdentifier(binding.name) || !traceInjection(checker.getTypeAtLocation(binding.name), binding, node)) return unsupported(node);
+            receiverNames.get(fn.getSourceFile()).add(binding.name.text);
+          }
+          return;
+        }
+      }
       const holder = parent.parent.parent;
       if (ts.isVariableDeclaration(holder) && !traceContainer(holder, parent.name.getText(), node)) return unsupported(node);
       if (target && traceInjection(checker.getTypeOfSymbolAtLocation(target, node), target.valueDeclaration, node)) return;
@@ -1075,7 +1112,8 @@ export function scanIpcRegistrations(program, service, sources) {
         if (REGISTER_METHODS.has(method)) {
           const scope = registrar(node.expression, method);
           if (scope) followMethod(node, method, scope);
-        } else if (!method && ts.isElementAccessExpression(node) && registrar(node.expression, 'handle')) unsupported(node);
+        } else if (!method && ts.isElementAccessExpression(node) && hasDynamicRegistration(node.expression,
+          node.argumentExpression, checker, REGISTER_METHODS, registrar)) unsupported(node);
       }
       ts.forEachChild(node, visit);
     };
@@ -1484,7 +1522,8 @@ export function classify(registration, contract) {
   if (!registration.proxyInput && registration.enclosing === 'installHostClientMode') return { category: 'client' };
   if (registration.perWebContents) return { category: 'B', reason: '单个窗口内的插件页面 IPC（webContents.ipc）', basis: 'rule' };
   const module = owningFile(registration).replace(MAIN_PREFIX, '');
-  const rule = OWNERSHIP_RULES.find((r) => r.channel?.test(registration.channel) || r.module?.test(module));
+  const rule = OWNERSHIP_RULES.find((r) => (!r.kind || r.kind === (registration.sync ? 'sync' : registration.kind ?? 'invoke'))
+    && (r.channel?.test(registration.channel) || r.module?.test(module)));
   if (rule?.owner === 'B') return { category: 'B', reason: rule.reason, basis: 'rule' };
   if (registration.sync) {
     if (!rule || rule.owner === 'W' || SYNC_LOCAL_DOMAINS.has(rule.reason)) {
@@ -1786,7 +1825,7 @@ export function renderMarkdown(summary) {
   push('| **S** | 同步通道（给 `event.returnValue` 赋值）：不能转发给 Host |');
   push(`| 　S·本地 | ${SUB_LABELS['S:local']} |`, `| 　S·镜像 | ${SUB_LABELS['S:mirror']} |`);
   push('| **R** | 回执通道：主进程向界面要数据，界面回执；先不排期 |');
-  push('| **C** | 跨两边。已接通的两段式和设备互联入口不计入 Host 待办 |');
+  push('| **C** | 跨两边。两段式按接通状态区分；已接通的两段式和设备互联入口不计入 Host 待办 |');
   for (const key of SUBS.filter((key) => key.startsWith('C:'))) push(`| 　${SUB_LABELS[key]} | |`);
   push('');
   push('**真正要 Host 做的 = A + C-后台 + C-两段式中需 Host 处理的通道。** 同步通道（S）与回执通道（R）单列，不在 A 里；C-窗口本地与 C-专项设计不计入。'
@@ -1803,13 +1842,13 @@ export function renderMarkdown(summary) {
   push('按顺序匹配，先中先得；通道名或注册模块（`apps/desktop/src/main` 下的路径）命中即算。');
   push('1. B 规则直接定类。');
   push(`2. 处理函数给 \`event.returnValue\` 赋值的同步通道判 S：命中 W 规则、领域为${[...SYNC_LOCAL_DOMAINS].join('、')}或未登记前缀的为 S·本地，其余为 S·镜像。`);
-  push('3. W、R、C 规则直接定类（C 规则带细分）。');
+  push('3. 限定调用类型的规则只匹配对应类型；legacy、W、R、C 规则直接定类（C 规则带细分）。');
   push('4. A 规则只标领域；处理函数及其调用的两层桌面源码函数（含参数默认值，不含被调函数里的嵌套回调）若用到下面的窗口 API，改判 C-两段式。');
   push('5. 没有命中任何规则：用到窗口 API 判 C-两段式，否则判 A（默认）。', '');
   push('| 归属 | 原因 | 通道名 | 注册模块 |', '|---|---|---|---|');
   for (const rule of OWNERSHIP_RULES) {
     const owner = label({ ...rule, category: rule.owner });
-    push(`| ${owner} | ${rule.reason} | ${rule.channel ? code(rule.channel.source) : '—'} | ${rule.module ? code(rule.module.source) : '—'} |`);
+    push(`| ${owner} | ${rule.reason} | ${rule.channel ? code(rule.kind ? `${rule.kind}:${rule.channel.source}` : rule.channel.source) : '—'} | ${rule.module ? code(rule.module.source) : '—'} |`);
   }
   push('');
   push(`窗口 API：Electron 导出 ${[...GUI_EXPORTS].map(code).join('、')}；`
@@ -1950,6 +1989,35 @@ export function handleCoverageFiles(summary, { root = repoRoot, checkOnly, seed,
   return baseline.channels.length - updated.channels.length;
 }
 
+function verifyInvokeOwnership(rows) {
+  const rendererRoot = path.join(desktopRoot, 'src/renderer');
+  const rendererFiles = ts.sys.readDirectory(rendererRoot, ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs'],
+    ['**/__tests__/**', '**/vendor/**']).filter(file => !isTestFile(file));
+  const roots = [...deviceRouteFiles, 'apps/desktop/src/preload/preload.ts', 'apps/desktop/src/preload/sidebarWindowPreload.ts',
+    'apps/desktop/src/renderer/vite-env.d.ts',
+    'apps/desktop/src/shared/pluginContributions.ts', 'apps/desktop/src/shared/botGroupChat.ts'].map(file => path.join(repoRoot, file));
+  const program = ts.createProgram([...roots, ...rendererFiles], {
+    noLib: true, noResolve: true, allowJs: true, types: [], target: ts.ScriptTarget.ESNext,
+    module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler, jsx: ts.JsxEmit.Preserve,
+  });
+  const checker = program.getTypeChecker();
+  const { constValues } = createConstResolver(checker);
+  const { REMOTE_INVOKE_ALLOWLIST } = desktopRequire('tsx/cjs/api').require('../packages/device-link/src/allowlist.ts', import.meta.url);
+  return checkInvokeOwnership(ts, rows, file => program.getSourceFile(path.join(repoRoot, file)),
+    rendererFiles.map(file => program.getSourceFile(file)), checker, constValues, REMOTE_INVOKE_ALLOWLIST);
+}
+
+export function verifyDeviceInvokes(rows, read = (file) => fs.readFileSync(path.join(repoRoot, file), 'utf8')) {
+  const load = desktopRequire('tsx/cjs/api').require;
+  const protocol = load('../packages/device-link/src/index.ts', import.meta.url);
+  const sources = new Map();
+  function source(file) {
+    if (!sources.has(file)) sources.set(file, ts.createSourceFile(file, read(file), ts.ScriptTarget.Latest, true));
+    return sources.get(file);
+  }
+  return checkDeviceInvokeOwnership(ts, rows, source, protocol, protocol.REMOTE_INVOKE_ALLOWLIST);
+}
+
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
   const checkOnly = flag('--check');
@@ -1971,7 +2039,12 @@ if (isMain) {
   } catch (error) { debtIssue = error; }
   const { totals } = summary;
   console.error(`[host-channel-coverage] ${summary.rows.length} channels: contract=${totals.contract} client=${totals.client} legacy=${totals.legacy} A=${totals.A} B=${totals.B} W=${totals.W} S=${totals.S} R=${totals.R} C=${totals.C} hostWork=${summary.hostWork.total} unresolved=${summary.unresolved.length} (${Date.now() - started}ms)`);
-  const issues = checkOnly ? [...checkCoverageInvariants(summary), ...checkDeviceLinkCoverage(summary.rows)] : [];
+  const issues = checkOnly ? [
+    ...checkCoverageInvariants(summary),
+    ...checkDeviceLinkCoverage(summary.rows),
+    ...verifyInvokeOwnership(summary.rows),
+    ...verifyDeviceInvokes(summary.rows),
+  ] : [];
   if (debtIssue) issues.push(debtIssue.message);
   const failure = issues.length ? `\n### --check FAILED\n\n- ${issues.join('\n- ')}\n` : '';
   if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${report}${failure}`);

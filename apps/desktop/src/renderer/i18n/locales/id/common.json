@@ -114,6 +114,9 @@
     },
     "openDashboard": "Buka halaman penggunaan DeepSeek",
     "deepSeek": {
+      "refresh": "Muat ulang saldo",
+      "lastSuccessfulRead": "Pemeriksaan terakhir berhasil: {{time}}",
+      "refreshFailed": "Gagal memuat ulang. Saldo sebelumnya ditampilkan.",
       "balanceLine": "Saldo {{total}} (isi ulang {{toppedUp}} / bonus {{granted}})",
       "chipBalance": "Saldo {{balance}}",
       "unavailable": "Akun DeepSeek saat ini tidak dapat digunakan untuk pemakaian berbayar. Buka halaman penggunaan untuk memeriksa status akun."
@@ -1509,6 +1512,7 @@
     "openPermissionInNewWindow": "Buka di jendela baru"
   },
   "ipcError": {
+    "CHAT_EMBEDDING_LEGACY_OPT_OUT_UNCLAIMED": "Pengaturan nonaktif dari versi lama belum tertaut ke akun. Putuskan koneksi ke layanan latar belakang Cindy, lalu pulihkan pengaturan bawaan dengan akun yang sama di aplikasi desktop yang memiliki akses eksklusif ke profil ini.",
     "TERMINAL_JOB_LIMIT": "Jumlah terminal yang berjalan telah mencapai batas. Tutup salah satu terminal yang sedang berjalan, lalu coba lagi.",
     "taskActionSourceControlOff": "Kontrol jarak jauh mati di komputer yang memulai aksi ini. Untuk melanjutkan, buka tugas tujuan dan lakukan aksi di sana.",
     "DEVICE_LINK_STANDBY": "Instans Cindy lain di komputer ini sedang memakai koneksi jarak jauh. Tutup instans itu, lalu instans ini mengambil alih otomatis.",
@@ -6017,7 +6021,11 @@
         "userScope": "Tentangmu",
         "userScopeNote": "Berlaku di semua proyek",
         "deleteConfirm": "Cindy tidak akan lagi merujuk ke “{{title}}”.",
-        "changed": "Cindy baru saja memperbarui memori ini"
+        "changed": "Cindy baru saja memperbarui memori ini",
+        "openInSettings": "Lihat di Memori tersimpan",
+        "missing": "Memori ini telah dihapus atau tidak lagi ada.",
+        "remoteUnsupported": "Cindy di komputer ini belum mendukung melihat memori tersimpan dari jarak jauh. Perbarui Cindy di sana untuk melihat dan mengedit memori di sini.",
+        "remoteScopeNote": "Tersimpan di komputer lain"
       },
       "maker": {
         "label": "Cindy",
@@ -6623,6 +6631,7 @@
         "description": "Browser khusus untuk Agent, terpisah dari Chrome yang kamu pakai sehari-hari",
         "toggleAria": "Alihkan otomasi browser",
         "toggleHint": "Hanya berlaku untuk sesi Agent baru",
+        "userDefaultScopeHint": "Ini mengubah setelan default di komputer ini. Untuk mengubah setelan proyek jarak jauh, buka Pengaturan di komputer tempat proyek berjalan.",
         "userDefaultToggleHint": "Mengubah default Browser akan menyegarkan Codex lokal secara otomatis saat sedang menganggur. Tugas dan riwayat obrolanmu tetap. Codex memuat ulang semua pengaturan alat bawaan, dengan penggantian tingkat proyek sebagai prioritas. Pi dan Agent lain memakai default Browser saat mulai atau dimulai ulang berikutnya.",
         "noProjectHint": "Buka Pengaturan dari sesi proyek untuk mengaktifkan atau menonaktifkan otomasi browser bagi proyek itu.",
         "detected": "Terdeteksi {{browser}}",
@@ -11536,6 +11545,8 @@
       "cleanedToast": "Membersihkan {{count}} worktree, membebaskan ~{{size}}",
       "nothingCleanedToast": "Tidak ada worktree aman untuk dibersihkan",
       "cleanFailed": "Gagal membersihkan worktree",
+      "cleanFailedFileLocked": "Tidak dapat membersihkan worktree: file di dalamnya sedang digunakan aplikasi lain. Tutup lalu coba lagi.",
+      "cleanFailedBusy": "Worktree ini sedang dibersihkan di latar belakang. Coba lagi sebentar lagi.",
       "policySaveFailed": "Gagal menyimpan aturan pembersihan otomatis"
     }
   },
@@ -12401,6 +12412,7 @@
         "hook-generation": "Skrip otomatisasi",
         "automation-verification": "Validasi impor",
         "plugin-text": "Permintaan teks Plugin",
+        "decisions": "Model keputusan",
         "voice-dialogue": "Percakapan suara",
         "voice-exit": "Penilaian keluar suara",
         "voice-refinement": "Penyempurnaan suara",
@@ -14026,7 +14038,15 @@
         "placeholderQueueRunning": "Yang kamu katakan diteruskan ke {{name}} yang sedang membalas…",
         "tooManyAttachments": "Lampiran terlalu banyak. Maksimal {{max}} per pesan.",
         "attachmentsFailed": "Lampiran tidak terkirim. Periksa apakah berkasnya masih ada, atau hapus lampirannya lalu coba lagi.",
-        "folderNotSupported": "Folder tidak bisa dilampirkan. Pilih berkas di dalamnya."
+        "folderNotSupported": "Folder tidak bisa dilampirkan. Pilih berkas di dalamnya.",
+        "topicPlaceholder": "Mulai topik baru…",
+        "topicTitlePlaceholder": "Judul topik (opsional)",
+        "topicTitleLabel": "Judul topik",
+        "addTopicTitle": "Tambah judul topik",
+        "removeTopicTitle": "Hapus judul topik",
+        "topicPostManagersOnly": "Hanya pemilik grup dan admin yang dapat membuat topik baru. Buka topik yang ada untuk ikut berdiskusi.",
+        "newTopic": "Topik baru",
+        "closeNewTopic": "Tutup kolom topik"
       },
       "outbox": {
         "sending": "Mengirim…",
@@ -14064,7 +14084,11 @@
         "planDone_one": "Semua {{count}} langkah selesai",
         "planDone_other": "Semua {{count}} langkah selesai",
         "planDoneGeneric": "Pembagian kerja selesai",
-        "endTalk": "Akhiri"
+        "endTalk": "Akhiri",
+        "deleteMessage": "Hapus",
+        "deleteMessageTitle": "Hapus pesan ini?",
+        "deleteMessageHint": "Pesan ini akan dihapus untuk semua anggota grup.",
+        "deleteMessageFailed": "Gagal menghapus pesan."
       },
       "notice": {
         "memberJoined": "{{name}} bergabung ke obrolan grup",
@@ -14194,7 +14218,11 @@
         "lastOwner": "Alihkan kepemilikan atau bubarkan grup ini sebelum keluar.",
         "allBotsMentionDisabled": "Pemilik grup belum mengaktifkan @semua Rekan.",
         "allHumansMentionForbidden": "Hanya pemilik grup dan admin yang bisa @everyone.",
-        "turnAlreadyStarted": "Rekan ini sudah mulai mengerjakan dan tidak bisa dilewati"
+        "turnAlreadyStarted": "Rekan ini sudah mulai mengerjakan dan tidak bisa dilewati",
+        "topicPostForbidden": "Hanya pemilik grup dan admin yang dapat membuat topik baru.",
+        "threadShareForbidden": "Dalam mode topik, balasan tidak dapat dibagikan ke linimasa utama.",
+        "topicRootDeleted": "Topik ini telah dihapus. Balasan baru dinonaktifkan.",
+        "messageDeleteForbidden": "Anda tidak memiliki izin untuk menghapus pesan ini."
       },
       "organizer": "Koordinator",
       "plan": {
@@ -14667,7 +14695,19 @@
               "pausedNotice": "Member replies paused after {{count}} consecutive replies without you.",
               "resume": "Resume"
             }
-          }
+          },
+          "topicModeSection": "Mode topik",
+          "topicMode": "Mode topik",
+          "topicModeHint": "Setiap kiriman utama memulai satu topik dan balasan tetap berada di dalamnya. Pemilik grup dan admin dapat beralih kapan saja.",
+          "topicModeSwitchTitle": "Beralih ke mode topik?",
+          "topicModeSwitchHint": "Untuk menghindari balasan otomatis berlebihan di grup besar, respons tanpa @sebutan akan diubah ke hanya saat disebut. Anda dapat mengubahnya kapan saja.",
+          "topicModeSwitchConfirm": "Aktifkan mode topik",
+          "topicPostPermission": "Siapa yang boleh membuat topik baru",
+          "topicPostPermissionAll": "Semua anggota",
+          "topicPostPermissionManagers": "Hanya pemilik dan admin",
+          "topicPostPermissionAllHint": "Semua anggota grup dapat membuat topik baru.",
+          "topicPostPermissionManagersHint": "Hanya pemilik grup dan admin yang dapat membuat topik baru; anggota lain tetap dapat membalas di topik yang ada.",
+          "replyModeTopicAllNote": "Dalam mode topik, balasan otomatis tanpa @sebutan hanya berlaku untuk kiriman topik baru; balasan di dalam topik tetap memerlukan @sebutan atau kutipan."
         }
       },
       "lifecycle": {
@@ -14676,6 +14716,8 @@
         "hide": "Hapus dari daftarku",
         "hiddenGroups": "Chat grup tersembunyi",
         "hiddenGroupsEmpty": "Tidak ada chat grup tersembunyi",
+        "checkingRestore": "Obrolan grup mungkin sudah dipulihkan. Memeriksa daftar terbaru…",
+        "restoreUnverified": "Pemulihan obrolan grup belum dapat dikonfirmasi. Coba lagi untuk memuat ulang daftar.",
         "unhide": "Tampilkan",
         "hideNote": "Menghapus obrolan ini dari daftar di semua perangkatmu. Keanggotaan tidak berubah, riwayat tidak dihapus, pekerjaan yang berjalan tidak berhenti, dan anggota lain tidak terpengaruh.",
         "leave": "Keluar dari grup",
@@ -14706,6 +14748,11 @@
         "many_other": "{{count}} kegagalan balasan",
         "inlineMany": "{{names}} dan lainnya ({{count}} Rekan) tidak dapat membalas",
         "dismissAll": "Hapus semua"
+      },
+      "topicCard": {
+        "replyTopic": "Balas topik",
+        "expand": "Luaskan",
+        "collapse": "Ciutkan"
       }
     },
     "joined": {
@@ -15508,6 +15555,7 @@
       }
     },
     "dmThread": {
+      "clientUnavailable": "Topik dalam chat pribadi dengan rekan tidak tersedia dalam mode klien.",
       "newReply": "Ada balasan baru",
       "you": "Kamu",
       "rootNotLoaded": "Pesan asli tidak ada di riwayat yang dimuat",
@@ -16104,6 +16152,7 @@
         },
         "turn": {
           "groupApprovalOwnerDm": "🔐 Tugas di obrolan grup butuh izinmu. Kartu izin tidak dikirim ke grup — konfirmasi di sini saja.",
+          "dispatchFailed": "Agent gagal dimulai ({{reason}}). Kirim ulang pesan. Jika masih gagal, buka tugas di Cindy untuk melihat kesalahannya.",
           "agentStartFailed": "❌ Gagal menjalankan Agent: {{reason}}",
           "personalBotLabel": "bot pribadi {{channel}}",
           "error": "❌ Error: {{message}}"
@@ -16167,7 +16216,9 @@
           "telegramOfficialBot": "bot resmi Telegram"
         },
         "dispatch": {
-          "dirUnmapped": "Direktori tugas ini tidak lagi termasuk proyek mana pun, jadi pesan ini tidak dijalankan. Tambahkan direktorinya sebagai proyek di sidebar, lalu kirim sekali lagi."
+          "dirUnmapped": "Direktori tugas ini tidak lagi termasuk proyek mana pun, jadi pesan ini tidak dijalankan. Tambahkan direktorinya sebagai proyek di sidebar, lalu kirim sekali lagi.",
+          "preparingWorktree": "Menyiapkan worktree…",
+          "preparingWorktreeProgress": "Menyiapkan worktree ({{percent}}%)…"
         }
       },
       "wecom": {
@@ -18632,6 +18683,7 @@
       "failures": {
         "gone": "Branch pemulihan sudah tidak ada, jadi tidak bisa dipulihkan di aplikasi",
         "noWorktree": "Tugas ini tidak punya worktree yang bisa dipulihkan",
+        "referencesUnverified": "Tidak dapat memastikan apakah tugas lain masih menggunakan worktree ini",
         "gitError": "Git tidak bisa membuat ulang worktree ini",
         "unknown": "Error tidak dikenal"
       },
@@ -21241,6 +21293,102 @@
         "help": "Pilih Semua kata kunci dan pisahkan kata kunci dengan spasi agar semuanya harus ada dalam satu pesan. Pakai “frasa persis” untuk teks berurutan. Judul dicocokkan terpisah.",
         "partial": "Hasil mungkin tidak lengkap. Persempit kata kunci atau cari proyek tertentu."
       }
+    },
+    "worktreeStorage": {
+      "triggerAria": "Lihat penggunaan ruang worktree",
+      "currentSummary": "Saat ini {{name}} memakai {{size}}",
+      "repoCountSummary": "Total {{count}} worktree",
+      "openDir": "Buka folder",
+      "tabInUse": "Dipakai ({{count}})",
+      "tabReclaimable": "Dapat dibersihkan ({{count}})",
+      "currentBadge": "Saat ini",
+      "cleanOne": "Bersihkan",
+      "emptyReclaimable": "Tidak ada worktree menganggur yang dapat dibersihkan",
+      "emptyInUse": "Tidak ada worktree yang sedang dipakai",
+      "archiveRelease": "Arsipkan & bersihkan worktree",
+      "cleanedDone": "{{count}} worktree dibersihkan, membebaskan {{size}}",
+      "archivedDone": "Diarsipkan dan pembersihan {{size}} dijadwalkan (obrolan tetap disimpan)",
+      "reasonMerged": "Sudah digabung",
+      "reasonPushed": "Sudah di-push",
+      "reasonClean": "Diarsipkan",
+      "reasonResidual": "Sisa pembersihan",
+      "daysAgo": "{{days}} hr lalu",
+      "inactiveDays": "Menganggur {{days}} hr",
+      "activeRecently": "Hari ini",
+      "statusRunning": "Berjalan",
+      "lockRunning": "Dilindungi saat tugas berjalan",
+      "lockDirty": "Dilindungi: {{count}} perubahan belum disimpan",
+      "lockUnpushed": "Dilindungi: {{count}} commit lokal belum diunggah",
+      "lockLocked": "Worktree dikunci, dilewati saat pembersihan",
+      "lockKeep": "Ditandai untuk disimpan, dilewati saat pembersihan",
+      "lockUnmanaged": "Worktree eksternal, dilindungi",
+      "lockUnavailable": "Status tidak terbaca, dilindungi",
+      "autoCleanPrefix": "Bersihkan otomatis setelah",
+      "autoCleanSuffix": "menganggur",
+      "infoAria": "Info ruang dan pembersihan",
+      "infoMultibox": "Kompatibel dengan git multibox (memakai multibox remove). Cache bersama berupa estimasi; pembersihan otomatis hanya menghapus worktree menganggur yang bersih dan sudah digabung atau di-push.",
+      "infoGit": "Hanya menghapus worktree menganggur yang bersih dan sudah digabung atau di-push. Tugas aktif dan perubahan lokal tetap dilindungi.",
+      "infoMacOsNote": "Di macOS APFS, ukuran merupakan estimasi batas atas karena blok bersama.",
+      "loadingTip": "Memeriksa ruang worktree…",
+      "diskLowSummary": "Sisa disk: {{free}} ({{percent}}%)",
+      "shortDirty": "{{count}} perubahan belum disimpan",
+      "shortUnpushed": "{{count}} commit lokal belum diunggah",
+      "shortLocked": "Terkunci",
+      "shortKeep": "Dipertahankan",
+      "shortUnmanaged": "Worktree eksternal",
+      "shortUnavailable": "Status tidak terbaca",
+      "confirmUnpushedSingle": "{{name}} masih memiliki commit lokal yang belum diunggah (aman dihapus jika kode sudah digabung). Cadangan pemulihan disimpan otomatis sebelum dihapus.",
+      "confirmUnpushedBatch": "{{count}} salinan lama ini tidak punya tugas aktif maupun perubahan file yang belum disimpan, hanya commit lokal yang belum diunggah (umum setelah penggabungan kode). Cadangan disimpan otomatis sebelum membebaskan {{size}}.",
+      "confirmUnpushedAction": "Tetap bersihkan",
+      "tipCurrent": "Worktree saat ini: {{size}}",
+      "tipProjectTotal": "Worktree digunakan: {{size}} ({{count}})",
+      "tipReclaimable": "Dapat dibersihkan: {{size}} ({{count}})",
+      "tipDiskLow": "Sisa disk: {{free}} ({{percent}}%)",
+      "riskLinkedTask": "Terkait tugas {{title}}",
+      "lockClickForceHint": "Klik untuk hapus paksa",
+      "forceConfirmTitle": "Hapus paksa · {{name}}",
+      "forceConfirmSnapshotNote": "{{reasons}}. Hapus paksa akan menghapus folder ini (cadangan pemulihan akan dicoba lebih dulu dan branch lokal tetap utuh).",
+      "forceConfirmWarningNote": "{{reasons}}. Hapus paksa akan menghapus folder ini dan tidak dapat dibatalkan.",
+      "forceDeleteAction": "Hapus paksa",
+      "runningBlockedNotice": "{{name}} sedang berjalan. Hentikan tugas terlebih dahulu sebelum menghapus.",
+      "cleanUnpushedTip": "Bersihkan (perlu konfirmasi)",
+      "confirmUnpushedTitleSingle": "Bersihkan worktree · {{name}}",
+      "confirmUnpushedTitleBatch": "Bersihkan {{count}} salinan lama",
+      "runningBlockedTitle": "Tugas sedang berjalan",
+      "jumpSessionTip": "Klik untuk membuka tugas ini",
+      "jumpSessionTitle": "Buka tugas · {{title}}",
+      "jumpSessionDesc": "Beralih ke tugas {{title}} yang menggunakan worktree ini?",
+      "jumpSessionAction": "Buka tugas",
+      "batchSafeSummary": "Bersihkan semua · {{size}}",
+      "cleanAllTip": "Bersihkan semua salinan menganggur",
+      "confirmSafeBatchTitle": "Bersihkan {{count}} worktree menganggur",
+      "confirmSafeBatchDesc": "Hapus {{count}} salinan lama yang tidak terpakai ini dan bebaskan {{size}}?",
+      "confirmMixedBatchDesc": "Hapus {{count}} salinan lama ini dan bebaskan {{size}}? ({{unpushedCount}} di antaranya memiliki commit lokal yang belum diunggah dan cadangan pemulihan akan disimpan otomatis sebelum dihapus.)",
+      "cleaning": "Membersihkan…",
+      "archiveCurrentTip": "Arsipkan tugas ini & bersihkan worktree",
+      "archiveReleaseConfirmDesc": "Tugas akan dihapus dari daftar dan worktree-nya dibersihkan otomatis (membebaskan {{size}}).",
+      "archiveReleaseConfirmDescPlain": "Tugas akan dihapus dari daftar dan worktree-nya dibersihkan otomatis.",
+      "openMultiboxUiTip": "Buka jendela Multibox",
+      "openMultiboxUiMissing": "Jendela Multibox belum terpasang. Perbarui Multibox lalu coba lagi.",
+      "openMultiboxUiFailed": "Gagal membuka jendela Multibox",
+      "mainBranchSummary": "Folder utama di {{branch}}",
+      "cleanResidualTip": "Bersihkan sisa arsip (perlu konfirmasi)",
+      "confirmResidualTitleSingle": "Bersihkan sisa · {{name}}",
+      "confirmResidualSingle": "{{name}} adalah folder sisa dari arsip sebelumnya (cadangan pemulihan sudah ada dan akan dicoba lagi sebelum dihapus). Konfirmasi untuk menghapus folder ini.",
+      "confirmResidualBatchDesc": "{{count}} folder ini adalah sisa dari arsip sebelumnya (cadangan akan dicoba sebelum dihapus). Konfirmasi untuk menghapus dan membebaskan {{size}}?",
+      "confirmMixedResidualBatchDesc": "Hapus {{count}} salinan menganggur ini (termasuk {{residualCount}} sisa arsip; cadangan akan dicoba sebelum dihapus) dan bebaskan {{size}}?",
+      "archiveMainBranchTip": "Arsipkan tugas ini & kembali ke {{branch}}",
+      "archiveMainAutoDesc": "Tugas akan dihapus dari daftar dan folder utama otomatis berpindah dari {{current}} kembali ke branch {{branch}}.",
+      "archiveMainOptionalCarryDesc": "Folder utama memiliki {{count}} perubahan belum di-commit. Secara default branch saat ini tetap dipertahankan dan hanya tugas yang diarsipkan.",
+      "archiveMainCarrySwitchCheckbox": "Pertahankan perubahan dan pindah ke {{branch}}",
+      "archiveMainCarrySwitchDesc": "Pertahankan {{count}} perubahan belum di-commit, pindah folder utama ke {{branch}}, lalu arsipkan tugas ini.",
+      "archiveMainBlockedSessionsDesc": "Masih ada tugas lain yang belum diarsipkan di folder utama. Branch saat ini tetap dipertahankan dan hanya tugas ini yang diarsipkan.",
+      "archiveMainBlockedOccupiedDesc": "Branch {{branch}} sedang dipakai worktree lain sehingga tidak bisa berpindah otomatis. Hanya tugas ini yang diarsipkan.",
+      "archiveMainBlockedDirtyDesc": "Folder utama memiliki {{count}} perubahan belum di-commit yang bentrok dengan {{branch}}. Hanya tugas ini yang diarsipkan.",
+      "archiveMainBlockedOtherDesc": "Folder utama belum bisa kembali otomatis ke {{branch}} saat ini. Hanya tugas ini yang diarsipkan.",
+      "archiveMainConfirmSwitch": "Arsipkan & pindah ke {{branch}}",
+      "archiveMainConfirmOnly": "Arsipkan tugas saja",
+      "archiveMainSwitchFallback": "Tugas diarsipkan, tetapi folder utama gagal kembali ke branch {{branch}}"
     }
   },
   "effortLevels": {

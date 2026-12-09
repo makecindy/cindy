@@ -336,7 +336,6 @@ test('controllers share the authoritative Orca team, permission decisions and pe
         getActiveInputClientIds: input.activeInputClientIds,
         getAcceptedInputProvenance: input.acceptedInputProvenance,
       }),
-      broadcastWorkerChanged: leadSessionId => hub.publish({ type: 'orca_worker_changed', leadSessionId, sessionId: leadSessionId }),
     });
     orca.bindRemoteWorkerBridge((ctx, tool, args, reportClientId, onReportRejected, senderMessageClientId) =>
       mcp.bridge.invokeTool(ctx, tool, args, { manageWorkerStatus: false,
@@ -379,13 +378,57 @@ test('controllers share the authoritative Orca team, permission decisions and pe
     await until(() => host.state().status === 'online');
     await orca.startRemoteWorkers();
     if (restoreReports) await orca.restoreReportQueues();
-    return { orca, mcp, input, maker, terminal, unavailableModels, restoredQueues, host, prepareReview, publish: hub.publish,
+    return { orca, mcp, input, maker, terminal, unavailableModels, restoredQueues, host, prepareReview, publish: hub.publish, eventsSince: hub.getEventsSince,
       pendingRuntime: id => pendingSwitches.get(id),
       failNextRemoteBootstrap() { failRemoteBootstrap = true; },
       beforeNextWorkerBootstrapFinishes: barrier => { workerBootstrapBarrier = barrier; },
       async stop() { input.beginStop(); await orca.close(); await host.stop(); await input.dispose(); } };
   }
   runtime = await start();
+  await t.test('delayed Orca and MCP completions keep the producing account and database', async t => {
+    await insert('member-test-lead');
+    await insert('member-test-worker');
+    const dates = { createdAt: 1, updatedAt: 1 };
+    db.drizzle.insert(orcaTeams).values({ id: 'member-team', leadSessionId: 'member-test-lead', status: 'active', ...dates }).run();
+    db.drizzle.insert(orcaWorkers).values({ id: 'member-worker', sessionId: 'member-test-worker',
+      teamId: 'member-team', status: 'idle', ...dates }).run();
+    for (const change of ['generation', 'database']) {
+      const updated = Promise.withResolvers(), ended = Promise.withResolvers(), release = Promise.withResolvers();
+      const update = db.drizzle.update(orcaWorkers).set({ status: 'idle' }).where(eq(orcaWorkers.id, 'member-worker'));
+      update.run();
+      const prototype = Object.getPrototypeOf(update);
+      const execute = prototype.execute;
+      const pauseStatus = t.mock.method(prototype, 'execute', async function (...args) {
+        const result = await execute.apply(this, args);
+        updated.resolve();
+        await release.promise;
+        return result;
+      });
+      const pauseEnd = t.mock.method(runtime.orca, 'endTeam', async () => {
+        ended.resolve();
+        await release.promise;
+        return { ok: true };
+      });
+      const emitted = () => runtime.eventsSince(0).filter(event => event.type === 'orca_worker_changed').length;
+      const before = emitted();
+      const worker = runtime.orca.team.handleWorkerTurnStarted('member-test-worker');
+      const mcp = runtime.mcp.deps.endTeam({ leadSessionId: 'member-test-lead' });
+      try {
+        await Promise.all([Promise.race([updated.promise, worker.then(() => assert.fail('status did not reach storage'))]),
+          Promise.race([ended.promise, mcp.then(result => assert.fail(JSON.stringify(result)))])]);
+        if (change === 'generation') commitVolatileAppSession('cloud', ownerId, true);
+        else setCurrentDbClient(db, ownerId);
+      } finally {
+        release.resolve();
+        pauseStatus.mock.restore();
+        pauseEnd.mock.restore();
+      }
+      await Promise.all([worker, mcp]);
+      assert.equal(emitted(), before);
+      await runtime.stop();
+      runtime = await start();
+    }
+  });
   const open = async (id, topics) => {
     const item = await openController(url, id, topics, server.invokes);
     clients.add(item);
@@ -398,6 +441,19 @@ test('controllers share the authoritative Orca team, permission decisions and pe
     assert.equal(result.ok, true, JSON.stringify(result));
     return result.result;
   };
+  await t.test('Device Link sends only original member notifications to subscribed controllers', async () => {
+    const received = peer => peer.pushes.filter(push => push.channel === MAKER_PUSH.ORCA_WORKER_CHANGED);
+    await call(phone, 'device-link:unsubscribe', { topics: ['session:lead'] });
+    await call(phone, 'device-link:subscribe', { topics: ['session:unattended'] });
+    const seen = received(desktop).length, other = received(phone).length;
+    runtime.publish({ type: 'orca_worker_changed', sessionId: 'lead', leadSessionId: 'lead' });
+    runtime.orca.publishWorkerChanged('lead');
+    runtime.orca.publishWorkerChanged('unattended');
+    await until(() => received(phone).length > other && received(desktop).length > seen);
+    assert.deepEqual(received(desktop).slice(seen).map(push => push.payload), [{ leadSessionId: 'lead' }]);
+    assert.deepEqual(received(phone).slice(other).map(push => push.payload), [{ leadSessionId: 'unattended' }]);
+    await call(phone, 'device-link:subscribe', { topics: ['sessions', 'session:lead'] });
+  });
   const sidebar = (...ids) => call(phone, 'local-db:sessions:get-many', { projection: 'sidebar-status', ids });
   await t.test('desktop Lead opens, dispatches to, and releases a cloud Worker', async t => {
     const sessionId = 'remote-worker';
@@ -618,6 +674,78 @@ test('controllers share the authoritative Orca team, permission decisions and pe
       clientId: 'released-assignment', text: 'late arrival', origin: { kind: 'orca' },
     })).ok, false);
   });
+  await t.test('the next Host turn notices a Worker created on mobile even after the Lead creates its own Worker', async () => {
+    const id = 'roster-lead';
+    await insert(id);
+    assert.equal((await fromAgent(runtime.mcp, id, 'start_team', { worker_permission_mode: 'auto' })).ok, true);
+    assert.deepEqual((await fromAgent(runtime.mcp, id, 'list_workers', {})).workers, []);
+    const byPhone = await call(phone, MAKER_INVOKE.WORKER_CREATE, {
+      leadSessionId: id, agent: 'codex', model: model.id, providerId: provider.id, role: 'tester', label: 'phone-worker',
+    });
+    const byTool = await fromAgent(runtime.mcp, id, 'create_worker', {
+      agent: 'codex', model: model.id, provider_id: provider.id, role: 'developer', label: 'tool-worker',
+    });
+    assert.equal(byTool.ok, true, JSON.stringify(byTool));
+    const send = async (clientId, text) => {
+      const sent = Promise.withResolvers();
+      const stop = runtime.maker.onSent(taskId => { if (taskId === id) sent.resolve(); });
+      try {
+        await call(phone, MAKER_INVOKE.INPUT_ENQUEUE, id, { clientId, text });
+        await sent.promise;
+        const session = runtime.maker.getSession(id);
+        const wire = JSON.stringify(session.sent.at(-1));
+        runtime.terminal(session, 'done');
+        await until(() => !runtime.input.isTurnRunning(id));
+        return wire;
+      } finally {
+        stop();
+      }
+    };
+    const outboundCalls = () => server.invokes.filter(request => request.src === 'host').length;
+    const before = outboundCalls();
+    const wire = await send('roster-one', 'Check the worker roster');
+    assert.equal(outboundCalls(), before);
+    assert.match(wire, /新增成员/);
+    assert.ok(wire.includes(byPhone.workerId));
+    assert.ok(!wire.includes(byTool.worker_id));
+    assert.ok(!wire.includes('tool-worker'));
+    const [saved] = await db.drizzle.select({ content: messages.content }).from(messages)
+      .where(eq(messages.clientId, 'roster-one'));
+    assert.match(saved.content, /Check the worker roster/);
+    assert.doesNotMatch(saved.content, /团队名单/);
+
+    assert.doesNotMatch(await send('roster-two', 'Continue'), /团队名单/);
+    await until(() => !runtime.input.isTurnRunning(byPhone.workerSessionId) && !runtime.input.isTurnRunning(byTool.worker_session_id));
+    assert.equal((await call(phone, MAKER_INVOKE.SESSION_DISABLE_ORCA, id)).ok, true);
+    assert.equal((await fromAgent(runtime.mcp, id, 'start_team', { worker_permission_mode: 'auto' })).ok, true);
+    const afterRestart = await call(phone, MAKER_INVOKE.WORKER_CREATE, {
+      leadSessionId: id, agent: 'codex', model: model.id, providerId: provider.id, role: 'tester', label: 'new-team-worker',
+    });
+    const reopened = await send('roster-three', 'Check the new team');
+    assert.match(reopened, /当前名单（尚未完整确认）及已确认成员的变化/);
+    assert.ok(reopened.includes(afterRestart.workerId));
+    assert.ok(!reopened.includes(byPhone.workerId));
+    assert.doesNotMatch(reopened, /不在名单里了/);
+    const updated = await call(phone, MAKER_INVOKE.WORKER_UPDATE, {
+      leadSessionId: id, workerId: afterRestart.workerId, label: 'seen-in-workspace',
+    });
+    assert.equal(updated.ok, true);
+    const workspace = await fromAgent(runtime.mcp, id, 'get_workspace_info', {});
+    assert.equal(workspace.workers[0].label, 'seen-in-workspace');
+    assert.doesNotMatch(await send('roster-four', 'Continue after checking the workspace'), /团队名单/);
+    const editedByTool = await fromAgent(runtime.mcp, id, 'update_worker', {
+      worker_id: afterRestart.workerSessionId, role: 'reviewer',
+    });
+    assert.equal(editedByTool.ok, true);
+    assert.doesNotMatch(await send('roster-five', 'Continue after changing the role'), /团队名单/);
+    await until(() => !runtime.input.isTurnRunning(afterRestart.workerSessionId));
+    const archivedByTool = await fromAgent(runtime.mcp, id, 'archive_worker', { worker_id: afterRestart.workerSessionId });
+    assert.equal(archivedByTool.ok, true);
+    assert.equal(archivedByTool.worker_id, afterRestart.workerSessionId);
+    assert.doesNotMatch(await send('roster-six', 'Continue after archiving'), /团队名单/);
+    assert.equal((await call(phone, MAKER_INVOKE.SESSION_DISABLE_ORCA, id)).ok, true);
+  });
+
   const first = await call(desktop, MAKER_INVOKE.SESSION_ENABLE_ORCA, 'lead', {
     workerAgent: 'codex', model: model.id, providerId: provider.id, label: 'first', workerPermissionMode: 'auto',
   });

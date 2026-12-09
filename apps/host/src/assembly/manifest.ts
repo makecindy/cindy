@@ -21,17 +21,23 @@ import { makerBackgroundTaskControlAssembly } from './maker-background-task-cont
 import { makerChatEmbeddingAssembly } from './maker-chat-embedding.js';
 import { makerCollaborationSettingsFamily } from './maker-collaboration-settings.js';
 import { makerGoalAssembly } from './maker-goal.js';
+import { makerInputEditAssembly } from './maker-input-edit.js';
+import { makerMessageTurnAssembly } from './maker-message-turn.js';
 import { makerProjectAutomationAssembly } from './maker-project-automation.js';
 import { makerProviderAuthFamily } from './maker-provider-auth.js';
+import { makerSessionStopAssembly } from './maker-session-stop.js';
 import { makerSubscriptionPoolFamily } from './maker-subscription-pool.js';
 import { mediaPlanAssembly } from './media-plan.js';
+import { orcaWorkerIndexAssembly } from './orca-worker-index.js';
 import { ownerLocationResetAssembly } from './owner-location-resets.js';
 import { pluginAuthorFamily } from './plugin-author.js';
 import { profileFamily } from './profile.js';
 import { providerCatalogFamily } from './provider-catalog.js';
 import { providerCustomFamily } from './provider-custom.js';
 import { remoteSshAssembly } from './remote-ssh.js';
+import { sessionActionsFamily } from './session-actions.js';
 import { sessionReadsAssembly } from './session-reads.js';
+import { sessionTaskSummaryFamily } from './session-task-summary.js';
 import { worktreeLifecycleFamily } from './worktree-lifecycle.js';
 
 const families = [
@@ -52,17 +58,23 @@ const families = [
   makerChatEmbeddingAssembly,
   makerCollaborationSettingsFamily,
   makerGoalAssembly,
+  makerInputEditAssembly,
+  makerMessageTurnAssembly,
   makerProjectAutomationAssembly,
   makerProviderAuthFamily,
+  makerSessionStopAssembly,
   makerSubscriptionPoolFamily,
   mediaPlanAssembly,
+  orcaWorkerIndexAssembly,
   ownerLocationResetAssembly,
   pluginAuthorFamily,
   profileFamily,
   providerCatalogFamily,
   providerCustomFamily,
   remoteSshAssembly,
+  sessionActionsFamily,
   sessionReadsAssembly,
+  sessionTaskSummaryFamily,
   worktreeLifecycleFamily,
 ] as const satisfies readonly HostFamilyAssembly[];
 

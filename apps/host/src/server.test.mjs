@@ -13,7 +13,7 @@ import { createHostPlatformRpc } from '@cindy/maker-shared/host-platform-rpc';
 
 import { createHostServer } from './server.mjs';
 import { HOST_IM_STATUS_INVALIDATED } from '../../desktop/src/shared/imClientControl.ts';
-import { publishHostEndpoint, readHostProcessStatus } from './control.mjs';
+import { pinMaintenanceControl, publishHostEndpoint, readHostProcessStatus } from './control.mjs';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { createOwnerBoundaryStop, runOwnerBoundary } from './agent/owner-boundary.ts';
@@ -95,6 +95,37 @@ async function withServer(t, deps) {
     });
   };
 }
+
+test('maintenance control is opt-in, rejects web or unpinned senders and keeps the original endpoint', async t => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'fixed-maintenance-'));
+  t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(profile, 'host-api-token'), TOKEN);
+  const route = '/control/maintenance-restart';
+  const headers = { authorization: `Bearer ${TOKEN}`, 'x-cindy-host-instance': 'H0' };
+  const opts = { method: 'POST', headers, body: '{}' };
+  const closed = await withServer(t, { instanceId: 'H0' });
+  assert.equal((await closed(route, opts)).status, 404);
+  let calls = 0;
+  const deps = { instanceId: 'H0', token: TOKEN, probe: () => ({}),
+    readOwnerStamp: () => ({ dataOwnerId: 'alice', ownerGeneration: 1 }),
+    maintenanceControl: () => { calls++; return { status: 200, body: { host: 'H0' } }; },
+  };
+  const request = await withServer(t, deps);
+  for (const extra of [{ origin: 'http://localhost' }, { authorization: '' }, { 'x-cindy-host-instance': '' }]) {
+    assert.ok((await request(route, { ...opts, headers: { ...headers, ...extra } })).status >= 400);
+  }
+  assert.equal((await request(route, { ...opts, headers: { authorization: `Bearer ${TOKEN}` } })).status, 403);
+  assert.equal(calls, 0);
+  const pinnedServer = createHostServer(deps);
+  await new Promise(resolve => pinnedServer.listen(0, '127.0.0.1', resolve));
+  t.after(() => pinnedServer.close());
+  publishHostEndpoint(profile, `http://127.0.0.1:${pinnedServer.address().port}`, 'H0');
+  const invoke = pinMaintenanceControl(profile, 'H0');
+  publishHostEndpoint(profile, 'http://127.0.0.1:1', 'H1');
+  assert.throws(() => pinMaintenanceControl(profile, 'H0'));
+  assert.deepEqual(await invoke({ action: 'prepare' }), { host: 'H0' });
+  assert.equal(calls, 1);
+});
 
 test('health is public while task data requires the profile bearer', async (t) => {
   const request = await withServer(t);
@@ -205,7 +236,7 @@ test('an attach request declares startup resume only with the capability in its 
   for (const body of [undefined, 'null', '{ not json', JSON.stringify({ capabilities: 'startup-resume-v1' }), JSON.stringify({ capabilities: ['other'] })]) {
     const reply = await attach(body);
     assert.equal(reply.status, 200);
-    assert.deepEqual(reply.body.capabilities, ['ghosts-mirrors', 'ghosts-composer-list', 'startup-resume-v1']);
+    assert.deepEqual(reply.body.capabilities, ['ghosts-mirrors', 'ghosts-composer-list', 'ghosts-roster-sync', 'startup-resume-v1']);
   }
   assert.deepEqual(declared, []);
   assert.equal((await attach(JSON.stringify({ capabilities: ['startup-resume-v1'] }))).status, 200);
@@ -215,7 +246,7 @@ test('an attach request declares startup resume only with the capability in its 
 
   const unwired = await withServer(t, { instanceId: 'current', probe });
   const reply = await unwired('/control/attachment', { method: 'POST', headers, body: JSON.stringify({ capabilities: ['startup-resume-v1'] }) });
-  assert.deepEqual(reply.body.capabilities, ['ghosts-mirrors', 'ghosts-composer-list']);
+  assert.deepEqual(reply.body.capabilities, ['ghosts-mirrors', 'ghosts-composer-list', 'ghosts-roster-sync']);
 });
 
 test('a pinned client can inspect its Host but cannot write to or subscribe to a replacement', async t => {
@@ -226,7 +257,7 @@ test('a pinned client can inspect its Host but cannot write to or subscribe to a
   const headers = { authorization: `Bearer ${TOKEN}`, 'x-cindy-host-instance': 'current' };
   const current = await request('/control/attachment', { method: 'POST', headers });
   assert.deepEqual(current.body, { protocol: 1, instanceId: 'current', pid: 42, ready: true, remoteReady: true, clientHandoffReady: false,
-    capabilities: ['ghosts-mirrors', 'ghosts-composer-list'] });
+    capabilities: ['ghosts-mirrors', 'ghosts-composer-list', 'ghosts-roster-sync'] });
   assert.equal((await request('/control/attachment', { method: 'POST' })).status, 401);
   for (const pathname of ['/api/input/enqueue', '/events']) {
     const response = await request(pathname, { method: pathname === '/events' ? 'GET' : 'POST',

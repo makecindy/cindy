@@ -22,7 +22,10 @@ import { Tooltip } from '@/components/ui/tooltip';
 import { formatBytes } from '@/features/cc-agent/workdir-browse/lib/fileMeta';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
-import { cleanupWorktreeBatches } from '@/lib/worktreeCleanupBatches';
+import {
+  cleanupWorktreeBatches,
+  selectWorktreeCleanupFailureToastKey,
+} from '@/lib/worktreeCleanupBatches';
 import type { BranchSyncStatus } from '../../../shared/worktreeBranchSync';
 import {
   WORKTREE_AUTO_CLEANUP_DAYS_OPTIONS,
@@ -1005,6 +1008,7 @@ export function WorkspaceCleanupPane({
         allowUnpushed: selectedHasUnpushed,
         deleteMergedBranches: autoPolicy?.deleteMergedBranches ?? true,
       });
+      const failureToastKey = selectWorktreeCleanupFailureToastKey(result);
       if (result.removedCount > 0) {
         setDoneBanner({ count: result.removedCount, bytes: result.reclaimedBytes });
         toast.success(
@@ -1013,6 +1017,11 @@ export function WorkspaceCleanupPane({
             size: formatBytes(result.reclaimedBytes),
           }),
         );
+        if (failureToastKey) {
+          toast.error(t(failureToastKey));
+        }
+      } else if (failureToastKey) {
+        toast.error(t(failureToastKey));
       } else {
         toast.info(t('newChat.workspaceCleanup.directNothingRemoved'));
       }
