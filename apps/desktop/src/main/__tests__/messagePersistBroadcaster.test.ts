@@ -1,4 +1,5 @@
 import { materializeToolProcessMedia } from '../cindy-media/toolProcessMedia.js';
+import { taskMediaFromBytes } from '../cindy-media/taskMediaProvenance.js';
 vi.mock('../cindy-media/toolProcessMedia.js', () => ({ materializeToolProcessMedia: vi.fn(async () => [
   { kind: 'image', url: 'cindy-media://blobs/' + 'a'.repeat(64) + '.png' },
 ]) }));
@@ -5095,6 +5096,11 @@ it('persists process media on its accepted result and broadcasts the durable row
   ] });
   expect(broadcastMessageRow).toHaveBeenCalledWith(SESSION, expect.anything(), ownerScopeState.scope);
   expect(materializeToolProcessMedia).toHaveBeenCalled();
+  const storedFromBytes = vi.mocked(materializeToolProcessMedia).mock.calls.at(-1)![4]!;
+  const stored = 'cindy-media://blobs/' + 'e'.repeat(64) + '.png';
+  storedFromBytes(stored);
+  expect(taskMediaFromBytes.has(SESSION, stored)).toBe(true);
+  expect(taskMediaFromBytes.has(SESSION + '-other', stored)).toBe(false);
 });
 
 it('keeps unrelated writes flowing and merges later summaries with process media', async () => {

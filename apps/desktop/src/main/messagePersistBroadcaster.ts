@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { materializeToolProcessMedia } from './cindy-media/toolProcessMedia.js';
+import { taskMediaFromBytes } from './cindy-media/taskMediaProvenance.js';
 import {
   withToolProcessMedia,
   type ProcessMediaRef,
@@ -1982,7 +1983,8 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     try {
       assertStillValid();
       const db = getDbClient().drizzle;
-      const media = await materializeToolProcessMedia(items, db, assertStillValid, origin);
+      const media = await materializeToolProcessMedia(items, db, assertStillValid, origin, (url) =>
+        taskMediaFromBytes.remember(sessionId, url));
       assertStillValid();
       if (!media.length) return;
       let mediaMap = processMediaByContentMap.get(contentMap);
