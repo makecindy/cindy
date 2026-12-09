@@ -1513,7 +1513,10 @@ async function applyVoiceInputGlobalShortcut(
     return { ok: true };
   }
 
-  if (process.platform === 'darwin' && Object.hasOwn(VOICE_INPUT_CODE_TO_MAC_NATIVE_KEY_CODE, shortcut.code)) {
+  if (process.platform === 'darwin') {
+    if (!Object.hasOwn(VOICE_INPUT_CODE_TO_MAC_NATIVE_KEY_CODE, shortcut.code)) {
+      return { ok: false, error: 'Unsupported voice input shortcut.' };
+    }
     const shortcutKey = stableVoiceInputShortcutKey(shortcut);
     if (registeredNativeShortcutKey === shortcutKey && registeredMacHotKey?.isReady()) return { ok: true };
     const listener = new MacModifierShortcutListener({

@@ -789,6 +789,24 @@ describe('voice input global shortcut registration', () => {
     expect(mocks.modifierSetShortcut).toHaveBeenCalledTimes(2);
   });
 
+  it('rejects an unmapped macOS key without replacing the release-aware voice shortcut', async () => {
+    setPlatform('darwin');
+    const { registerGlobalVoiceInputIpc } = await import('../global.js');
+    registerGlobalVoiceInputIpc(mocks.ipcDeps);
+    const update = mocks.handlers.get('voice-input:settings:update-shortcut');
+    const previous: VoiceInputShortcut = {
+      code: 'Space', key: ' ', modifiers: { meta: false, ctrl: false, alt: true, shift: false, fn: false },
+    };
+    mocks.setStoredShortcut(previous);
+    await expect(mocks.handlers.get('voice-input:global-shortcut:set')?.({}, previous)).resolves.toEqual({ ok: true });
+    mocks.modifierStop.mockClear();
+    await expect(update?.({}, { ...previous, code: 'Numpad1', key: '1' })).resolves.toMatchObject({ ok: false });
+    expect(mocks.getSettings().shortcut).toEqual(previous);
+    expect(mocks.updateSettings).not.toHaveBeenCalled();
+    expect(mocks.modifierStop).not.toHaveBeenCalled();
+    expect(mocks.registeredShortcuts.size).toBe(0);
+  });
+
   it('retains the previous macOS hotkey when a replacement chord is already registered', async () => {
     setPlatform('darwin');
     const { registerGlobalVoiceInputIpc } = await import('../global.js');
