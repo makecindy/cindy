@@ -349,16 +349,13 @@ const syncBridge = createComposerDraftSyncBridge({
     const nextAttachments = attachmentsUnchanged ? existingAttachments : candidateAttachments;
     const existingText = existing?.text ?? null;
     const nextText = update.text !== undefined ? update.text : existingText;
-    const normalizedExistingText =
-      existingText && tiptapDocHasContent(existingText) ? existingText : null;
-    const normalizedNextText = nextText && tiptapDocHasContent(nextText) ? nextText : null;
-    const textUnchanged =
-      existing !== undefined &&
-      (normalizedNextText === normalizedExistingText ||
-        JSON.stringify(normalizedNextText) === JSON.stringify(normalizedExistingText));
     if (update.text !== undefined) cancelPersistDraft(key);
-    if (existing !== undefined && textUnchanged && attachmentsUnchanged) {
-      return;
+    if (existing && attachmentsUnchanged) {
+      if (existingText === nextText || JSON.stringify(existingText) === JSON.stringify(nextText)) return;
+      if (!tiptapDocHasContent(existingText) && !tiptapDocHasContent(nextText)) {
+        drafts.set(key, { ...existing, text: nextText });
+        return;
+      }
     }
     const nextDraft: ComposerDraft = {
       ...(existing ?? { text: null, attachments: [] }),

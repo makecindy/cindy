@@ -317,6 +317,49 @@ describe('remote draft sync loop regression with useAttachments', () => {
     stopWatching();
   });
 
+  it('preserves the host text when an attachment is saved after an equivalent empty text sync', async () => {
+    const sessionKey = COMPOSER_DRAFT_NEW_SESSION_KEY;
+    const emptyText = plainTextToTiptapDoc('');
+    const attachment = {
+      id: 'image', name: 'image.png', mimeType: 'image/png', size: 128,
+      ext: '.png', category: 'image' as const, mediaUrl: remoteMediaUrl, addedAt: 1000,
+    };
+    const initial = {
+      sessionKey, text: '', richDoc: emptyText, richDocText: '',
+      attachments: [attachment], revision: 1, updatedAt: 1000,
+    };
+    const empty = { ...initial, richDoc: undefined, richDocText: undefined, revision: 2, updatedAt: 2000 };
+    const latest = { ...empty, text: 'host text after attachment', revision: 3, updatedAt: 3000 };
+    const invoke = vi.fn()
+      .mockResolvedValueOnce({ sessionKey, draft: initial, revision: 1 })
+      .mockResolvedValue({ applied: false, draft: empty, revision: 2 });
+    const { publishHostDraft, stopWatching } = await watchMockDraftHost(invoke);
+    expect(getDraft(draftKey)?.text).toEqual(emptyText);
+    const initialAttachments = getDraft(draftKey)!.attachments;
+    const listener = vi.fn();
+    const unsubscribe = subscribeDraft(draftKey, listener);
+
+    publishHostDraft({ ...empty, op: 'setText', draft: empty });
+    expect(listener).not.toHaveBeenCalled();
+    expect(getDraft(draftKey)?.attachments).toBe(initialAttachments);
+
+    const draft = getDraft(draftKey)!;
+    saveDraft(draftKey, {
+      ...draft,
+      attachments: [...draft.attachments, { ...attachment, id: 'local', path: '/tmp/local.png' }],
+    }, { silent: true });
+    publishHostDraft({ ...latest, op: 'setText', draft: latest });
+
+    expect(getDraft(draftKey)?.text).toEqual(plainTextToTiptapDoc(latest.text));
+    expect(draft.text).toBeNull();
+    await vi.advanceTimersByTimeAsync(450);
+    expect(invoke.mock.calls.filter(([, channel, args]) =>
+      channel === COMPOSER_DRAFT_MUTATE_CHANNEL && args[0].op === 'setText',
+    )).toEqual([]);
+    unsubscribe();
+    stopWatching();
+  });
+
   it.each(['unchanged', 'store', 'editor'] as const)(
     'reconciles a host clear with local text when reconnecting (%s)',
     async (localEdit) => {
