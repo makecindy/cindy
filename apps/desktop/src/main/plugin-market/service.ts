@@ -2291,6 +2291,7 @@ export class PluginMarketService {
       }
       return this.snapshotPublicCatalogWithoutOwner();
     }
+    if (!options.discoveryOnly) this.ledgerForOwner(owner).recoverInterruptedWrite();
     const refresh: PluginMarketRefreshContext = {
       installed: createMarketBackgroundRefresh(),
     };
@@ -3101,10 +3102,16 @@ export class PluginMarketService {
     return this.withMutation(pluginId, async () => {
       requireSameMarketOwner(owner);
       if (confirmed) assertConfirmedGhostUninstallOwner(confirmed);
-      const data = ledger.read();
-      const record = Object.values(data.installations).find(
-        (candidate) => candidate.pluginId === pluginId && candidate.installed,
+      const candidates = Object.values(ledger.read().installations).filter(
+        candidate => candidate.pluginId === pluginId && candidate.installed,
       );
+      const matching = confirmed && candidates.length > 1 ? candidates.filter(candidate => {
+        const installed = installedGhostMatchingMarketPluginNow(candidate);
+        return installed && installedGhostPhysicalRelId(installed) === confirmed.physicalId;
+      }) : candidates;
+      const record = matching.length === 1 ? ledger.installationForLocalUninstall({
+        ...matching[0]!, pluginId, version: confirmed?.version ?? matching[0]!.version,
+      }) : null;
       if (!record) {
         throwIpcError('NOT_FOUND', 'The market Plugin is not installed');
       }
@@ -3121,7 +3128,7 @@ export class PluginMarketService {
       }
       try {
         await this.withCapturedLedgerMutation(ledger, () => {
-          ledger.markRemovedRecord(record, installSubject);
+          ledger.markRemovedRecordIfUnchanged(record, installSubject);
         });
       } catch (error) {
         log.warn('market uninstall ledger reconciliation deferred', {
@@ -3148,12 +3155,13 @@ export class PluginMarketService {
       : target;
     if (!ghost) return null;
     const record = ledger.installationForLocalUninstall({
-      ghostId: ghost.manifest.id,
+      ghostId: ghost.manifest.id, version: ghost.manifest.version,
       ...deliveryNamespaceFields(ghost),
     });
     if (!record) return null;
     const identity = readInstalledMarketManifestIdentity(ghost.dir);
-    if (!identity || !verifyInstalledMarketManifest(record, identity, {
+    if (!identity || identity.manifest.id !== record.ghostId || identity.manifest.version !== record.version ||
+        !verifyInstalledMarketManifest(record, identity, {
       allowLegacyRecordWithoutDigest: true,
     })) return null;
     const installSubject = defaultInstallSubject(owner);

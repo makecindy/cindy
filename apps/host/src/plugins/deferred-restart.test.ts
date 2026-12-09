@@ -30,6 +30,10 @@ import { planInputs, plugin, snapshot } from '../../../desktop/src/main/setup-mi
 import { createHostClient } from '../../../desktop/src/main/host-delegation.ts';
 import { createHostPluginRuntime } from './runtime.ts';
 
+import { PluginMarketLedger } from '../../../desktop/src/main/plugin-market/ledger.ts';
+import { createGhostKvStore } from '../../../desktop/src/main/cindy-brain/ghostKvStore.ts';
+import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
+
 type Runtime = Awaited<ReturnType<typeof createHostPluginRuntime>>;
 
 const bounded = { timeout: 20_000 };
@@ -807,5 +811,55 @@ test('configuration import re-enables an installed resident through the Host and
   assert.ok(starts.mock.calls.length);
   await starts.mock.calls.at(-1)!.result;
   assert.ok(f.runtime.node.isRunningInstall(f.current()));
+  assert.deepEqual(await f.request('version'), { ok: true, result: '1.0.0' });
+});
+
+test('an approved legacy market installation keeps its worker, receipt and settings after a sibling uninstall', bounded, async t => {
+  const f = await fixture(t, { badge: true, panel: { html: 'panel.html' } });
+  const original = f.current();
+  const other = await f.manager.install(await f.writePackage('1.0.0', { id: 'market-sibling' }),
+    { namespace: null, uiCapabilityApproved: true });
+  assert.ok('ghost' in other);
+  const rows = [original, other.ghost].map(ghost => {
+    const sha256 = f.manager.approvedInstallEvidence(installedGhostStoragePart(ghost))?.packageSha256;
+    assert.ok(sha256);
+    return { ghostId: ghost.manifest.id, pluginId: 'market-' + ghost.manifest.id, releaseId: 'original-release',
+      sha256, version: ghost.manifest.version, source: 'market', scope: 'public', organizationId: null,
+      installed: true, updatedAt: '2026-01-01T00:00:00Z' };
+  });
+  const ownerPath = (...parts: string[]) => ownerScopedPath(f.profile, LOCAL_DATA_OWNER_ID, ...parts);
+  const marketFile = ownerPath('plugin-market', 'ledger.v1.json');
+  await fs.mkdir(path.dirname(marketFile), { recursive: true });
+  const initial = JSON.stringify({ schemaVersion: 1,
+    installations: Object.fromEntries(rows.map(row => [row.ghostId, row])), defaultInstallOptOuts: {} });
+  await fs.writeFile(marketFile, initial);
+  const ledger = new PluginMarketLedger(marketFile);
+  const kv = createGhostKvStore({ getRootDir: () => ownerPath('ghost-kv') });
+  kv.write(f.id, { language: 'zh' });
+  const receipt = path.join(f.manager.approvalStateRoot(), installedGhostPhysicalRelId(original) + '.json');
+  const readBytes = () => Promise.all([receipt, path.join(original.dir, 'worker.cjs'), ownerPath('ghost-kv', f.id + '.json')]
+    .map(file => fs.readFile(file)));
+  markGhostUnread(f.id, 'existing', 1234);
+  const unread = readGhostUnread(f.id);
+  assert.ok(unread);
+  const before = await readBytes();
+  await f.runtime.reconcile();
+  assert.equal(await fs.readFile(marketFile, 'utf8'), initial);
+  assert.deepEqual(await f.request('version'), { ok: true, result: '1.0.0' });
+  const identity = await f.request('identity');
+  const db = { drizzle: {
+    select: () => ({ from: () => ({ innerJoin: () => ({ where: () => ({ orderBy: () => ({ limit: async () => [] }) }) }) }) }),
+    update: () => ({ set: () => ({ where: async () => undefined }) }),
+  } } as unknown as Parameters<typeof setCurrentDbClient>[0];
+  setCurrentDbClient(db, LOCAL_DATA_OWNER_ID);
+  t.after(() => clearCurrentDbClient(db));
+  await f.runtime.uninstall(installedGhostStoragePart(other.ghost), ghostInstallApprovalToken(other.ghost.approval), () => {});
+  assert.equal(ledger.installationForGhost(other.ghost.manifest.id)?.installed, false);
+  assert.deepEqual(ledger.installationForGhost(original.manifest.id), rows[0]);
+  assert.equal(f.current().enabled, true);
+  assert.equal(f.current().approval.state, 'approved');
+  assert.deepEqual(await readBytes(), before);
+  assert.deepEqual(readGhostUnread(f.id), unread);
+  assert.deepEqual(await f.request('identity'), identity);
   assert.deepEqual(await f.request('version'), { ok: true, result: '1.0.0' });
 });

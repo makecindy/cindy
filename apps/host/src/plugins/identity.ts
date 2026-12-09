@@ -90,12 +90,17 @@ export function createHostPluginIdentity(options: {
       assertCurrent();
       return ledger.installationForPlugin({ ghostId: ghost.manifest.id, ...deliveryNamespaceFields(ghost) });
     },
+    recoverMarketLedger() {
+      assertCurrent();
+      ledger.recoverInterruptedWrite();
+    },
     prepareLocalUninstall(ghost: InstalledGhost, ownerId: string) {
       assertCurrent();
-      const record = ledger.installationForLocalUninstall({ ghostId: ghost.manifest.id, ...deliveryNamespaceFields(ghost) });
+      const record = ledger.installationForLocalUninstall({ ghostId: ghost.manifest.id, version: ghost.manifest.version, ...deliveryNamespaceFields(ghost) });
       if (!record) return;
       const manifest = readInstalledGhostManifestSnapshot(ghost.dir, GHOST_INSTALL_MANIFEST_MAX_BYTES);
-      if (!manifest.ok || !verifyInstalledMarketManifest(record, installedMarketManifestIdentity(manifest.snapshot),
+      if (!manifest.ok || manifest.snapshot.manifest.id !== record.ghostId ||
+          manifest.snapshot.manifest.version !== record.version || !verifyInstalledMarketManifest(record, installedMarketManifestIdentity(manifest.snapshot),
         { allowLegacyRecordWithoutDigest: true })) return;
       return () => {
         assertCurrent();

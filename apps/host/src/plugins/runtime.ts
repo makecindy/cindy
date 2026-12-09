@@ -907,7 +907,13 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     return ghosts;
   }
   function reconcile() {
-    const next = reconciliation.then(() => reconcileInstalled()).then(() => {});
+    const next = reconciliation.then(() => {
+      if (canWritePluginProjection()) {
+        try { identity.recoverMarketLedger(); }
+        catch (error) { log.warn('market ledger recovery deferred', { error: String(error) }); }
+      }
+      return reconcileInstalled();
+    }).then(() => {});
     reconciliation = next.catch(() => {});
     return next;
   }
