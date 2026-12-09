@@ -257,6 +257,79 @@ describe('composerDraftSyncBridge', () => {
     bridge.resetForTest();
   });
 
+  it.each(['before commit', 'after commit'] as const)('reconciles a replay disconnected %s without losing or duplicating it', async disconnect => {
+    const notify = observeHostConnection();
+    const key = 'local-session';
+    const original = { sessionKey: key, text: 'old', revision: 1, updatedAt: 1000, attachments: [] };
+    localList.mockResolvedValueOnce({ drafts: [original], revision: 1, clearedBySessionKey: {} });
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
+    notify({ status: 'disconnected', connection: 1, recovery: 0 });
+    const nextDocument = plainTextToComposerDocument('new');
+    activeText.set(key, nextDocument);
+    bridge.markLocalTextEdit(key);
+    const tombstone = { drafts: [], revision: 2, clearedBySessionKey: { [key]: 2000 } };
+    const written = { ...original, revision: 3, updatedAt: 3000, text: 'new', richDocText: 'new', richDoc: nextDocument };
+    localList.mockResolvedValue(tombstone);
+    localMutate.mockImplementationOnce(async () => {
+      if (disconnect === 'after commit') {
+        localList.mockResolvedValue({ drafts: [written], revision: 3, clearedBySessionKey: {} });
+      }
+      throw new Error('disconnected before receipt');
+    });
+    localMutate.mockResolvedValue({ applied: true, draft: written, revision: 3 });
+    notify({ status: 'connected', connection: 2, recovery: 1 });
+    await vi.waitFor(() => expect(localMutate).toHaveBeenCalledOnce());
+    expect(localMutate).toHaveBeenLastCalledWith(expect.objectContaining({ op: 'setText', text: 'new', baseRevision: 2 }));
+    expect(activeText.get(key)).toEqual(nextDocument);
+
+    notify({ status: 'disconnected', connection: 2, recovery: 1 });
+    notify({ status: 'connected', connection: 3, recovery: 2 });
+    await vi.waitFor(() => expect(localList).toHaveBeenCalledTimes(3));
+    expect(activeText.get(key)).toEqual(nextDocument);
+    if (disconnect === 'before commit') {
+      await vi.waitFor(() => expect(localMutate).toHaveBeenCalledTimes(2));
+      expect(localMutate).toHaveBeenLastCalledWith(expect.objectContaining({ op: 'setText', text: 'new', baseRevision: 2 }));
+      await localMutate.mock.results[1]?.value;
+    } else {
+      await bridge.pushText(key, nextDocument);
+      expect(localMutate).toHaveBeenCalledOnce();
+    }
+    localList.mockResolvedValue({ drafts: [], revision: 4, clearedBySessionKey: { [key]: 4000 } });
+    notify({ status: 'disconnected', connection: 3, recovery: 2 });
+    notify({ status: 'connected', connection: 4, recovery: 3 });
+    await vi.waitFor(() => expect(activeText.get(key)).toBeNull());
+    expect(localMutate).toHaveBeenCalledTimes(disconnect === 'before commit' ? 2 : 1);
+    bridge.resetForTest();
+  });
+
+  it('keeps and persists retyped identical text when its edit shares the tombstone timestamp', async () => {
+    const notify = observeHostConnection();
+    const key = 'local-session';
+    const original = { sessionKey: key, text: 'old', revision: 1, updatedAt: 1000, attachments: [] };
+    localList.mockResolvedValueOnce({ drafts: [original], revision: 1, clearedBySessionKey: {} });
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
+    notify({ status: 'disconnected', connection: 1, recovery: 0 });
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(2000);
+    try {
+      bridge.markLocalTextEdit(key);
+    } finally {
+      clock.mockRestore();
+    }
+    const retyped = plainTextToComposerDocument('old');
+    activeText.set(key, retyped);
+    await bridge.pushText(key, retyped);
+    expect(localMutate).not.toHaveBeenCalled();
+    localList.mockResolvedValue({ drafts: [], revision: 2, clearedBySessionKey: { [key]: 2000 } });
+    localMutate.mockResolvedValueOnce({ applied: true, draft: { ...original, revision: 3 }, revision: 3 });
+    notify({ status: 'connected', connection: 2, recovery: 1 });
+    await vi.waitFor(() => expect(localList).toHaveBeenCalledTimes(2));
+    expect(activeText.get(key)).toEqual(retyped);
+    expect(localMutate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ op: 'setText', text: 'old', baseRevision: 2 }));
+    bridge.resetForTest();
+  });
+
   it.each(['add', 'remove', 'rejected remove'])('reconciles a missed clear only after attachment %s is acknowledged', async operation => {
     const notify = observeHostConnection();
     const key = 'local-session';

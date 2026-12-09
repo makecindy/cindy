@@ -276,6 +276,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   const lastSyncedRichByKey = new Map<string, string>();
   const confirmedLocalDrafts = new Set<string>();
   const localTextEditedAt = new Map<string, number>();
+  const pendingLocalTextReplayByKey = new Map<string, number>();
   const pendingLocalTextReceipts = new Map<string, symbol>();
   const inFlightLocalAttachmentRemovals = new Map<string, Set<string>>();
   let unsubscribeRecovery: (() => void) | undefined;
@@ -289,7 +290,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   const inFlightLocalClearsByKey = new Map<string, number>();
   const localClearRevisionByKey = new Map<string, number>();
   const inFlightTextByKey = new Set<string>();
-  const queuedLocalTextByKey = new Map<string, JSONContent | null>();
+  const queuedLocalTextByKey = new Map<string, { textDoc: JSONContent | null; replayRevision?: number }>();
   const inFlightAddIdsByKey = new Map<string, Set<string>>();
   const cancelledAddIdsByKey = new Map<string, Set<string>>();
   const inFlightAttachmentIds = new Set<string>();
@@ -592,6 +593,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     confirmedLocalDrafts.delete(key);
     if (!remoteDeviceId) {
       localTextEditedAt.delete(key);
+      pendingLocalTextReplayByKey.delete(key);
       pendingLocalTextReceipts.delete(key);
       queuedLocalTextByKey.delete(key);
     }
@@ -639,7 +641,10 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       return;
     }
     const localKey = fromHostDraftSessionKey(event.sessionKey, remoteDeviceId);
-    const previous = lastRevisionByKey.get(hostRevisionKey(scopedKey(localKey), remoteDeviceId));
+    const key = scopedKey(localKey);
+    const pendingReplay = remoteDeviceId ? undefined : pendingLocalTextReplayByKey.get(key);
+    if (pendingReplay !== undefined && event.revision <= pendingReplay) return;
+    const previous = lastRevisionByKey.get(hostRevisionKey(key, remoteDeviceId));
     if (previous !== undefined && event.revision <= previous) return;
     if (event.op !== 'clear' && !event.draft) {
       applyRecord(
@@ -1060,6 +1065,21 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           adapter.flushEditor(localKey);
           const editor = adapter.getDraftSnapshot(localKey);
           const key = prefix + localKey;
+          const replayRevision = pendingLocalTextReplayByKey.get(key);
+          const revKey = hostRevisionKey(key);
+          if (replayRevision !== undefined && draft.revision > replayRevision &&
+              draft.revision >= (lastRevisionByKey.get(revKey) ?? 0) && !imeComposing) {
+            pendingLocalTextReplayByKey.delete(key);
+            const richKey = JSON.stringify(editor.text);
+            if (draft.text === composerDocumentToPlainText(editor.text) &&
+                JSON.stringify(docFromDraftRecord(draft)) === richKey) {
+              lastRevisionByKey.set(revKey, draft.revision);
+              lastSyncedTextByKey.set(key, draft.text);
+              lastSyncedRichByKey.set(key, richKey);
+              confirmLocalText(key);
+              continue;
+            }
+          }
           if (localTextEditedAt.has(key) ||
               (confirmedLocalDrafts.has(key) && !localAttachmentsMatch(key, editor.attachments)) ||
               (!confirmedLocalDrafts.has(key) && (editor.text || editor.attachments.length ||
@@ -1087,31 +1107,39 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const revKey = hostRevisionKey(key);
     if ((!confirmedLocalDrafts.has(key) && !localTextEditedAt.has(key)) ||
         (lastRevisionByKey.get(revKey) ?? 0) >= snapshotRevision || inFlightLocalClearsByKey.get(revKey)) return;
+    const pendingReplay = pendingLocalTextReplayByKey.get(key);
+    if (pendingReplay !== undefined && snapshotRevision < pendingReplay) return;
     adapter.flushEditor(localKey);
     const editor = adapter.getDraftSnapshot(localKey);
     const syncedAttachments = syncedAttachmentIdsByKey.get(key);
     const isSyncedAttachment = (file: AttachedFile) => syncedAttachments?.get(file.id) === attachmentSignature(file);
-    const replayText = recovering && (localTextEditedAt.get(key) ?? 0) > clearedAt &&
+    const editedAt = localTextEditedAt.get(key);
+    const replayText = recovering && editedAt !== undefined && editedAt >= clearedAt &&
       composerDocumentToPlainText(editor.text).trim().length > 0;
     if (imeComposing) return;
-    if (!replayText && (!confirmedLocalDrafts.has(key) || editor.hasPendingLocalTextTimer ||
+    if (!replayText && (editedAt !== undefined || !confirmedLocalDrafts.has(key) || editor.hasPendingLocalTextTimer ||
         inFlightTextByKey.has(key) || queuedLocalTextByKey.has(key) ||
         JSON.stringify(editor.text) !== lastSyncedRichByKey.get(key) ||
         !localAttachmentsMatch(key, editor.attachments))) return;
-    lastRevisionByKey.set(revKey, snapshotRevision);
-    bumpClearEpoch(key);
-    confirmedLocalDrafts.delete(key);
-    syncedAttachmentIdsByKey.delete(key);
-    lastSyncedRichByKey.delete(key);
-    lastSyncedTextByKey.delete(key);
+    if (pendingReplay !== snapshotRevision) {
+      bumpClearEpoch(key);
+      confirmedLocalDrafts.delete(key);
+      syncedAttachmentIdsByKey.delete(key);
+      lastSyncedRichByKey.delete(key);
+      lastSyncedTextByKey.delete(key);
+    }
     if (replayText) {
+      pendingLocalTextReplayByKey.set(key, snapshotRevision);
       const attachments = editor.attachments.filter(file => !isSyncedAttachment(file));
       if (attachments.length !== editor.attachments.length) {
         adapter.applySyncedState(localKey, { op: 'removeAttachment', attachments });
       }
-      void pushText(localKey, editor.text);
+      if (pendingReplay !== snapshotRevision || !inFlightTextByKey.has(key)) {
+        void pushText(localKey, editor.text, snapshotRevision);
+      }
       return;
     }
+    lastRevisionByKey.set(revKey, snapshotRevision);
     localTextEditedAt.delete(key);
     adapter.applySyncedState(localKey, { op: 'clear', text: null, attachments: [] });
   }
@@ -1140,8 +1168,15 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   function markLocalTextEdit(localKey: string): void {
     if (resolveTarget(localKey)?.kind !== 'local') return;
     const key = scopedKey(localKey);
+    confirmedLocalDrafts.delete(key);
     localTextEditedAt.set(key, Date.now());
     pendingLocalTextReceipts.delete(key);
+  }
+
+  function confirmLocalText(key: string): void {
+    localTextEditedAt.delete(key);
+    pendingLocalTextReplayByKey.delete(key);
+    confirmedLocalDrafts.add(key);
   }
 
   async function syncRemoteDraft(deviceId: string, sessionKey: string): Promise<void> {
@@ -1212,6 +1247,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   async function pushText(
     localKey: string,
     textDoc: JSONContent | null,
+    replayRevision?: number,
   ): Promise<void> {
     const target = resolveTarget(localKey);
     const ownerAtStart = adapter.getActiveOwnerId();
@@ -1221,6 +1257,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const plain = composerDocumentToPlainText(textDoc);
     const richKey = JSON.stringify(textDoc ?? null);
     const updatedAt = Date.now();
+    const pendingReplay = target.kind === 'local' ? pendingLocalTextReplayByKey.get(key) : undefined;
 
     if (target.kind === 'remote') {
       dirtyRemoteTextByKey.set(key, {
@@ -1241,8 +1278,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         return;
       }
     } else {
+      if (replayRevision !== undefined && pendingReplay !== replayRevision) return;
       if (inFlightTextByKey.has(key)) {
-        queuedLocalTextByKey.set(key, textDoc);
+        queuedLocalTextByKey.set(key, { textDoc, replayRevision });
         return;
       }
       if (
@@ -1269,7 +1307,8 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         }
       }
       const revKey = hostRevisionKey(key, targetRemoteDeviceId(target));
-      const baseRevision = lastRevisionByKey.get(revKey);
+      const lastRevision = lastRevisionByKey.get(revKey);
+      const baseRevision = pendingReplay === undefined ? lastRevision : Math.max(lastRevision ?? 0, pendingReplay);
       const res = await invokeMutate(target, {
         op: 'setText',
         sessionKey: target.sessionKey,
@@ -1285,8 +1324,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       lastRevisionByKey.set(revKey, Math.max(lastRevisionByKey.get(revKey) ?? 0, res.revision));
       if (res.applied) {
         if (receipt && pendingLocalTextReceipts.get(key) === receipt) {
-          localTextEditedAt.delete(key);
-          confirmedLocalDrafts.add(key);
+          confirmLocalText(key);
         }
         lastSyncedTextByKey.set(key, plain);
         lastSyncedRichByKey.set(key, richKey);
@@ -1334,12 +1372,16 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             void pushText(localKey, nextDirty.textDoc);
           }
         } else if (queuedLocalTextByKey.has(key)) {
-          const nextLocal = queuedLocalTextByKey.get(key) ?? null;
+          const queued = queuedLocalTextByKey.get(key)!;
           queuedLocalTextByKey.delete(key);
+          const nextLocal = queued.replayRevision === undefined ? queued.textDoc : adapter.getDraftSnapshot(localKey).text;
           const nextPlain = composerDocumentToPlainText(nextLocal);
           const nextRichKey = JSON.stringify(nextLocal ?? null);
-          if (nextPlain !== plain || nextRichKey !== richKey || !isClearEpochCurrent(key, clearEpochAtStart)) {
-            void pushText(localKey, nextLocal);
+          if (nextPlain !== plain || nextRichKey !== richKey || queued.replayRevision !== replayRevision ||
+              !isClearEpochCurrent(key, clearEpochAtStart)) {
+            if (queued.replayRevision === undefined || nextPlain.trim()) {
+              void pushText(localKey, nextLocal, queued.replayRevision);
+            }
           }
         }
       }
@@ -1571,6 +1613,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     bumpClearEpoch(key);
     confirmedLocalDrafts.delete(key);
     localTextEditedAt.delete(key);
+    pendingLocalTextReplayByKey.delete(key);
     pendingLocalTextReceipts.delete(key);
     lastSyncedTextByKey.delete(key);
     lastSyncedRichByKey.delete(key);
@@ -1778,6 +1821,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     unsubscribeRecovery = undefined;
     confirmedLocalDrafts.clear();
     localTextEditedAt.clear();
+    pendingLocalTextReplayByKey.clear();
     pendingLocalTextReceipts.clear();
     inFlightLocalAttachmentRemovals.clear();
     lastRevisionByKey.clear();
