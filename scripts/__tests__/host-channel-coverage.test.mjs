@@ -1209,6 +1209,25 @@ test('a renderer consuming an old invoke invalidates compatibility ownership, in
   assert.deepEqual(issues.map(issue => issue.split(': 本机')[0]), ['plugin-publisher:cancel', 'maker:bot-delegation:cancel', 'maker:bot-delegation:cancel']);
 });
 
+test('registerMakerIpc wires the retired bot delegation registrar once', () => {
+  const root = fileURLToPath(new URL('../../', import.meta.url));
+  const ts = createRequire(path.join(root, 'apps/desktop/package.json'))('typescript');
+  const file = path.join(root, main('maker-ipc/register.ts'));
+  const source = ts.createSourceFile(file, fs.readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true);
+  const registrarImport = source.statements.find(statement => ts.isImportDeclaration(statement)
+    && ts.isStringLiteral(statement.moduleSpecifier) && statement.moduleSpecifier.text === './retiredBotDelegationIpc.js');
+  const bindings = registrarImport?.importClause?.namedBindings;
+  assert.ok(bindings && ts.isNamedImports(bindings), 'the production entry imports the retired delegation registrar');
+  const registrar = bindings.elements.find(binding => (binding.propertyName ?? binding.name).text === 'registerRetiredBotDelegationIpc');
+  assert.ok(registrar, 'the production entry imports the registrar function');
+  const entry = source.statements.find(statement => ts.isFunctionDeclaration(statement) && statement.name?.text === 'registerMakerIpc');
+  assert.ok(entry?.body, 'the production entry has a function body');
+  const calls = entry.body.statements.filter(statement => ts.isExpressionStatement(statement)
+    && ts.isCallExpression(statement.expression) && ts.isIdentifier(statement.expression.expression)
+    && statement.expression.expression.text === registrar.name.text && statement.expression.arguments.length === 0);
+  assert.equal(calls.length, 1, 'registerMakerIpc must call the retired delegation registrar exactly once');
+});
+
 function readConnectedDeviceInvokes(editSource = (_file, text) => text) {
   const root = fileURLToPath(new URL('../../', import.meta.url));
   const ts = createRequire(path.join(root, 'apps/desktop/package.json'))('typescript');
