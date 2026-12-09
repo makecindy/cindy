@@ -1669,6 +1669,7 @@ for (const mode of ['local','cloud'] as const) {
     (['handle','reopen','before-detach'] as const).map(interleaving => [side,interleaving] as const))) {
     test('recovery isolates late writes to staging streams: ' + mode + ' ' + side + ' ' + interleaving, async t => {
       const { deps, fixture, source, from, to } = await recoveryFixture(t);
+      deps.readIdentity = readLibraryDirectoryIdentity;
       const scope = mode + ':owner:7';
       deps.captureOwnerScope = () => scope;
       const library = deps.defaultRoot(from);
