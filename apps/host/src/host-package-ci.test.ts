@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { unpackVerifiedHostPackages } from '../scripts/host-package-ci.ts';
+import { sqliteVecLipoArgs, unpackVerifiedHostPackages } from '../scripts/host-package-ci.ts';
 
 const digest = (bytes: string | Buffer) => createHash('sha256').update(bytes).digest('hex');
 const target = `${process.platform}-${process.arch}`;
@@ -44,6 +44,11 @@ async function fixture(t: TestContext, strayRegion = false) {
   await writeFile(sumFile, sums);
   return { temporary, sumFile, sums, unpack: () => unpackVerifiedHostPackages(output, temporary, commit) };
 }
+
+test('macOS sqlite-vec architecture verification passes the input file before the lipo action', () => {
+  const file = '/host fixture/darwin-arm64/vec0.dylib';
+  assert.deepEqual(sqliteVecLipoArgs(file), [file, '-verify_arch', 'arm64']);
+});
 
 test('the CI consumer returns separate archive roots for CN and Global', async t => {
   const { unpack } = await fixture(t);
