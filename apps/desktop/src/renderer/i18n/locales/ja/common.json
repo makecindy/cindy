@@ -5973,7 +5973,11 @@
         "userScope": "あなたについて",
         "userScopeNote": "すべてのプロジェクトで使われます",
         "deleteConfirm": "Cindy は今後「{{title}}」を参照しません。",
-        "changed": "Cindy がこのメモリを更新しました"
+        "changed": "Cindy がこのメモリを更新しました",
+        "openInSettings": "保存した記憶で開く",
+        "missing": "この記憶は削除されたか、存在しません。",
+        "remoteUnsupported": "このコンピューターの Cindy は保存した記憶のリモート閲覧にまだ対応していません。アップデートするとここから閲覧・編集できます。",
+        "remoteScopeNote": "別のコンピューターに保存"
       },
       "maker": {
         "label": "Cindy",
@@ -15493,6 +15497,7 @@
       }
     },
     "dmThread": {
+      "clientUnavailable": "クライアントモードでは、仲間との個別チャットのトピックは利用できません。",
       "newReply": "新しい返信",
       "you": "あなた",
       "rootNotLoaded": "元のメッセージは読み込み済みの履歴にありません",
@@ -18590,6 +18595,7 @@
       "failures": {
         "gone": "復元用ブランチが存在しないため、アプリ内では復元できません",
         "noWorktree": "このセッションには復元できる worktree がありません",
+        "referencesUnverified": "他のタスクがこの worktree を使用中か確認できませんでした",
         "gitError": "Git がこの worktree を再作成できませんでした",
         "unknown": "不明なエラー"
       },

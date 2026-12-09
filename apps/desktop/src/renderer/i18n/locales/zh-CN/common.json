@@ -5973,7 +5973,11 @@
         "userScope": "关于你",
         "userScopeNote": "在每个项目里都生效",
         "deleteConfirm": "Cindy 之后不会再参考「{{title}}」。",
-        "changed": "Cindy 刚更新了这条记忆"
+        "changed": "Cindy 刚更新了这条记忆",
+        "openInSettings": "在记忆页中查看",
+        "missing": "这条记忆已被删除或不再存在。",
+        "remoteUnsupported": "这台电脑上的 Cindy 版本暂不支持远程查看已存记忆，更新后即可直接查看与编辑。",
+        "remoteScopeNote": "位于另一台电脑"
       },
       "maker": {
         "label": "Cindy",
@@ -15493,6 +15497,7 @@
       }
     },
     "dmThread": {
+      "clientUnavailable": "客户端模式下无法使用伙伴私聊话题。",
       "newReply": "有新回复",
       "you": "你",
       "rootNotLoaded": "原消息不在已加载的记录里",
@@ -18590,6 +18595,7 @@
       "failures": {
         "gone": "恢复分支已不存在，无法在应用内恢复",
         "noWorktree": "该任务没有可恢复的 worktree",
+        "referencesUnverified": "无法核实其他任务是否仍在使用此 worktree",
         "gitError": "Git 无法重建该 worktree",
         "unknown": "未知错误"
       },

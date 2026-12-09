@@ -7,6 +7,7 @@ export default {
   real: 'Live ErrorBanner, failed automation banner, historical error card, subagent error notice, ErrorNotice, localized details and redaction',
   notCovered: 'Live scheduler execution, host transport and new-task navigation; covered separately by targeted tests',
   cases: {
+    'moved-source-unavailable': { about: '#17191: the moved Pi task needs a connected model source', viewport: { width: 360, height: 240 } },
     'unsent-recovery': { about: '#14826: a retained queue head is unsent, at phone width', viewport: { width: 320, height: 300 } },
     'started-recovery': { about: '#14826: the same error after acceptance remains an interrupted reply', viewport: { width: 320, height: 300 } },
     'catalog-unconfirmed': { about: 'Unconfirmed model catalog retains the saved selection at 320 px', viewport: { width: 320, height: 440 } },
@@ -29,6 +30,11 @@ export default {
     'plugin-sign-in-narrow': { about: '2026-11-30: plugin engine sign-in action at 320 px', viewport: { width: 320, height: 540 } },
   },
   async check(page, ui) {
+    if (ui.case === 'moved-source-unavailable') {
+      assert.ok(await page.getByText(await ui.t('newChat.sourceDisconnected.description'), { exact: true }).isVisible());
+      assert.ok(await page.getByRole('button', { name: await ui.t('chat.errorBanner.retry'), exact: true }).isVisible());
+      return;
+    }
     if (ui.case === 'unsent-recovery' || ui.case === 'started-recovery') {
       const key = ui.case === 'unsent-recovery' ? 'chat.errorBanner.messageNotSent' : 'chat.errorBanner.replyFailed';
       assert.ok(await page.getByText(await ui.t(key), { exact: true }).isVisible());

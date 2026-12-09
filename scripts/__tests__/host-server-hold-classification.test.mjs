@@ -31,6 +31,7 @@ test('every path server.mjs answers itself is classified for a desktop hold', ()
     '/control/im-client/telegram': 'refused: same transport gate as /control/telegram, with an additional owner-generation check',
     '/control/im-client/feishu': 'refused: same transport gate as /control/feishu, with an additional owner-generation check',
     '/control/im-client/discord': 'refused: same transport gate as /control/discord, with an additional owner-generation check',
+    '/control/maintenance-restart': 'refused: maintenance control requires writable control for the pinned instance and verified receipt',
     '/control/stop': 'exception: stopping finishes accepted work (queue drain, usage, error rows)',
     '/control/attachment': 'none', HOST_IPC_MANIFEST_PATH: 'none', '/control/platform': 'none',
     '/web/pair': 'none', '/web/session': 'none', '/events': 'none', '/health': 'none', '/me': 'none',
