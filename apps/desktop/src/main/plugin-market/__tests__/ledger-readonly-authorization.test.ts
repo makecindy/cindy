@@ -52,6 +52,32 @@ function snapshot(dir: string): string[] {
 
 const target = { ghostId: 'cindy-test' };
 
+it('lets the uninstall finish local cleanup before propagating a failed ledger publication', async () => {
+  const { dir, filePath, ledger } = harness();
+  const installed = record();
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(filePath, ledgerText([installed], true));
+  const failure = new Error('synthetic market ledger publication failure');
+  const rename = fs.renameSync;
+  const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+    if (to === filePath) throw failure;
+    rename(from, to);
+  });
+  const clearPageActivity = vi.fn();
+  try {
+    await expect(ledger.removeWithInstallation(installed, 'local', () => {}, async commit => {
+      commit();
+      clearPageActivity();
+    })).rejects.toBe(failure);
+  } finally {
+    renameSpy.mockRestore();
+  }
+  expect(clearPageActivity).toHaveBeenCalledOnce();
+  expect(fs.existsSync(path.join(dir, LEDGER_PENDING_FILE))).toBe(true);
+  ledger.recoverInterruptedWrite();
+  expect(ledger.installationForGhost(installed.ghostId)?.installed).toBe(false);
+});
+
 describe('installationForAuthorizationReadOnly', () => {
   it('reads a lone .bak in place: both queries leave the original backup untouched', () => {
     const { dir, filePath, ledger } = harness();

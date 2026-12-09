@@ -9021,6 +9021,8 @@ async function uninstallGhostAndCleanupLocked(
     const manager = getGhostManager();
     const runtime = getGhostRuntime();
     const libraryDisplayName = ghost.manifest.name;
+    let packageRemoved = false;
+    let removalFailure: { error: unknown } | undefined;
     await manager.runExclusiveMutation(async mutation => {
       const remove = async (commitMarketRemoval?: () => void) => {
         options?.assertCurrent?.();
@@ -9039,11 +9041,15 @@ async function uninstallGhostAndCleanupLocked(
           options?.assertCurrent?.();
           const result = await mutation.uninstall(relId, { notify: false, cleanupPrivateState: true });
           if ('rejection' in result) throwUninstallError(result.rejection);
+          packageRemoved = true;
           commitMarketRemoval?.();
         }, pageSourceKey);
       };
       if (withLedger) await withLedger(remove);
       else await remove();
+    }).catch((error: unknown) => {
+      if (!packageRemoved) throw error;
+      removalFailure = { error };
     });
     reportRemoval?.({ kind: 'uninstall' });
     try { await currentPluginUsageService()?.detach(storagePart); }
@@ -9094,6 +9100,7 @@ async function uninstallGhostAndCleanupLocked(
     badgeSlotSingleton?.forget(storagePart);
     broadcastGhostsChanged(manager.list(), true);
     if (recentIds) broadcastGhostRecentUsageChanged(recentIds);
+    if (removalFailure) throw removalFailure.error;
   } finally {
     releaseSync?.();
     releaseMutation();

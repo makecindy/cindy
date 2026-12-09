@@ -649,10 +649,19 @@ export class PluginMarketLedger {
     this.recoverPendingWrite();
     requireTarget();
     let published = false;
-    await remove(() => {
-      this.publishRemoval(requireTarget(), userId);
-      published = true;
-    });
+    let publicationFailure: { error: unknown } | undefined;
+    try {
+      await remove(() => {
+        try {
+          this.publishRemoval(requireTarget(), userId);
+          published = true;
+        } catch (error) {
+          publicationFailure = { error };
+        }
+      });
+    } finally {
+      if (publicationFailure) throw publicationFailure.error;
+    }
     if (!published) throwIpcError('PRECONDITION_FAILED', 'The market uninstall did not commit');
   }
 

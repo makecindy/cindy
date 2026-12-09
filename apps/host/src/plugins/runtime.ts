@@ -1283,10 +1283,11 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
             if (committed) options.manager.notifyRosterChanged();
           }
         });
-        await runUninstallCleanup(id, target.manifest.id, target.manifest.name, generation);
       } finally {
-        try { if (stopped && !committed) await restoreAfterRejectedChange(id); }
-        finally { release(); }
+        try {
+          if (committed) await runUninstallCleanup(id, target.manifest.id, target.manifest.name, generation);
+          else if (stopped) await restoreAfterRejectedChange(id);
+        } finally { release(); }
       }
     }));
   }
