@@ -1,0 +1,547 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+
+import Database from 'better-sqlite3';
+import { getTableColumns, getTableName } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+
+import type { Schedule } from '@cindy/maker-scheduler';
+
+import {
+  botSessionLinks,
+  messages,
+  scheduleRuns,
+  scheduleSessionLatestRuns,
+  schedules,
+  sessions,
+} from '../../../desktop/src/main/localDb/schema.ts';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
+import { worktreeConversationFallbackDir } from '../../../desktop/src/main/maker-ipc/workingDirectoryRecovery.ts';
+import { ownerScopedPath } from '../../../desktop/src/main/ownerContext.ts';
+import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
+import { configureHostOwner } from './claude-auth.mjs';
+import { createInputQueue } from './input-queue.mjs';
+import { createHostScheduler } from './scheduler.ts';
+import { createHostWorkingDirectory, hostSchedulerWorkingDirectoryPorts } from './working-directory.ts';
+
+const OWNER = 'owner-host-missing-workdir';
+
+function createTableFromSchema(sqlite: Database.Database, table: Parameters<typeof getTableName>[0]) {
+  const columns = Object.values(getTableColumns(table))
+    .map(column => `"${column.name}" ${column.getSQLType()}${column.primary ? ' PRIMARY KEY' : ''}`)
+    .join(', ');
+  sqlite.exec(`CREATE TABLE IF NOT EXISTS "${getTableName(table)}" (${columns})`);
+}
+
+async function setupHostFixture(t: test.TestContext, options: {
+  sessionId: string;
+  workingDir: string;
+  onEnqueue?: (req: { sessionId: string; text: string }) => Promise<void>;
+  onStat?: (dir: string) => Promise<{ isDirectory(): boolean; dev?: number }>;
+}) {
+  const profileDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-missing-wd-'));
+  const sqlite = new Database(path.join(profileDir, 'scheduler.db'));
+  for (const table of [sessions, botSessionLinks, messages, schedules, scheduleRuns, scheduleSessionLatestRuns]) {
+    createTableFromSchema(sqlite, table);
+  }
+  const db = drizzle(sqlite);
+  const now = Date.now();
+  sqlite.prepare(
+    `INSERT INTO sessions (id, title, agent_kind, model, working_dir, workspace_kind, status, source, permission_mode, plan_mode_enabled, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(options.sessionId, 'PR follow', 'codex', 'gpt-6-astra', options.workingDir, 'project', 'active', 'desktop', 'ask', 0, now, now);
+
+  configureUserDataDir(profileDir);
+  configureHostOwner({ userDataDir: profileDir, ownerId: OWNER });
+  setCurrentDbClient({ sqlite, drizzle: db } as never, OWNER);
+
+  let held: string | null = null;
+  let holdGeneration = 0;
+
+  const createRuntime = (statOverride = options.onStat) => {
+    const workingDirectory = createHostWorkingDirectory({
+      stat: statOverride,
+      readBoundWorkingDir: async () => [options.workingDir],
+      listActiveSessions: () => [],
+      isProfileHeld: () => held !== null,
+      log: { debug() {}, info() {}, warn() {} },
+    });
+    const createdSessions: Array<{ id: string; workingDir: string }> = [];
+    const queuedPrompts: Array<{ sessionId: string; text: string }> = [];
+    const hostScheduler = createHostScheduler({
+      profileHold: () => held,
+      profileHoldGeneration: () => holdGeneration,
+      workingDirectory: hostSchedulerWorkingDirectoryPorts(() => workingDirectory),
+      listProviders: async () => [],
+      agents: () => ['codex'],
+      bootstrapSession: async (opts) => {
+        createdSessions.push({ id: opts.id ?? '', workingDir: opts.workingDir });
+        return {
+          id: opts.id ?? options.sessionId,
+          agentKind: 'codex',
+          model: 'gpt-6-astra',
+          workDir: opts.workingDir,
+          remoteHostId: null,
+          isTurnRunning: () => false,
+          onEvent: () => () => {},
+          abort: async () => {},
+          close: async () => {},
+        } as never;
+      },
+      onSessionCreated: () => {},
+      broadcastSessionPatched: () => {},
+      publish: () => {},
+      logger: {},
+      quietArchive: {
+        lastUserActionAt: () => null,
+        isBusy: () => false,
+        hasPendingInput: () => false,
+        publish: () => {},
+      },
+      schedulerQueue: () => ({
+        isSessionBusy: () => false,
+        hasQueuedPrompt: () => false,
+        isPromptTracked: () => false,
+        removeQueuedPrompt: () => {},
+        enqueuePrompt: async (req) => {
+          queuedPrompts.push({ sessionId: req.sessionId, text: req.text });
+          await options.onEnqueue?.({ sessionId: req.sessionId, text: req.text });
+          await req.onAccepted?.();
+          return { clientId: 'queued-1' };
+        },
+      }),
+      modelGroupStart: {
+        prepare: async () => null,
+        canRoute: async () => false,
+        exists: async () => false,
+      },
+      applyPiModelSelectionUnderLock: async () => ({ status: 'applied' as const }),
+      readAutoReviewHistory: async () => [],
+      scriptBroker: { call: async () => ({}) },
+      restoreArchivedSessionForSend: async () => {},
+      createMessage: async () => ({} as never),
+      rewindPersistedUserMessageAfterClear: async () => {},
+      touchUserSendInDb: async () => {},
+      wireSessionToIpc: () => {},
+      isSessionInTurn: () => false,
+      noteSilentStopUserSend: () => {},
+      onSilentStopSettled: () => () => {},
+      agentHandoffPending: { peek: async () => null, consume: () => {} },
+    });
+    return { workingDirectory, hostScheduler, createdSessions, queuedPrompts };
+  };
+
+  t.after(async () => {
+    clearCurrentDbClient();
+    sqlite.close();
+    await fs.rm(profileDir, { recursive: true, force: true });
+  });
+
+  return {
+    profileDir,
+    ownerDialoguesRoot: ownerScopedPath('dialogues'),
+    db,
+    createRuntime,
+    setHeld: (value: string | null) => {
+      if ((held === null) !== (value === null)) holdGeneration += 1;
+      held = value;
+    },
+    bumpHoldGeneration: () => {
+      holdGeneration += 1;
+    },
+  };
+}
+
+test('Host runs pre-run hook in fallback for missing non-managed directory without mkdir, and returns to original after restart once recreated', async (t) => {
+  const sessionId = 'host-missing-external-1';
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-ext-dir-'));
+  t.after(async () => {
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  });
+  const missingExternalDir = path.join(tempRoot, 'cindy-src-stage4-follow-pr17037');
+  const fixture = await setupHostFixture(t, { sessionId, workingDir: missingExternalDir });
+  const expectedFallback = worktreeConversationFallbackDir(
+    fixture.ownerDialoguesRoot,
+    sessionId,
+    missingExternalDir,
+  );
+  const { workingDirectory, hostScheduler } = fixture.createRuntime();
+
+  const maker = {
+    getSession: () => undefined,
+    getSessionMeta: async () => ({ workDir: missingExternalDir, agentKind: 'codex', model: 'gpt-6-astra' }),
+    isSessionAlive: () => false,
+    closeSession: async () => {},
+    recyclePiRuntimeIfResourcesDrifted: async () => false,
+  };
+  await hostScheduler.start({ maker: maker as never, getDb: () => fixture.db as never });
+  t.after(async () => {
+    await hostScheduler.stop();
+  });
+
+  const engine = hostScheduler.mcp.getScheduler();
+  const hookCommand = 'node -e "console.log(process.cwd());process.exit(2)"';
+  const created = await engine.create({
+    name: 'pr-follow-host',
+    prompt: 'check pr',
+    kind: 'cron',
+    cronExpr: '*/15 * * * *',
+    timezone: 'UTC',
+    agentKind: 'codex',
+    workspaceKind: 'project',
+    useWorktree: false,
+    targetSessionId: sessionId,
+    preRunHook: { command: hookCommand },
+    notify: { desktop: false, feishu: false },
+  } as Parameters<typeof engine.create>[0]);
+
+  const firstFire = await engine.runNow(created.id);
+  const runs = await engine.listRuns(created.id);
+  const run = runs.find(entry => entry.id === firstFire.runId);
+  assert.equal(run?.status, 'skipped', run?.errorMsg);
+  assert.equal(
+    await fs.realpath(run?.preRunHookResult?.stdout.trim() ?? ''),
+    await fs.realpath(expectedFallback),
+  );
+  assert.equal(workingDirectory.resolveRecoveredWorkingDir(sessionId, missingExternalDir), expectedFallback);
+  await assert.rejects(fs.stat(missingExternalDir), { code: 'ENOENT' });
+
+  const afterRestartWhileMissing = fixture.createRuntime().workingDirectory;
+  assert.equal(await afterRestartWhileMissing.checkWorkDirExists(sessionId, missingExternalDir, 'codex'), true);
+  assert.equal(afterRestartWhileMissing.resolveRecoveredWorkingDir(sessionId, missingExternalDir), expectedFallback);
+  await assert.rejects(fs.stat(missingExternalDir), { code: 'ENOENT' });
+
+  await hostScheduler.stop();
+  await fs.mkdir(missingExternalDir, { recursive: true });
+
+  const restarted = fixture.createRuntime();
+  await restarted.hostScheduler.start({ maker: maker as never, getDb: () => fixture.db as never });
+  t.after(async () => {
+    await restarted.hostScheduler.stop();
+  });
+  const restartedEngine = restarted.hostScheduler.mcp.getScheduler();
+  const restartedFire = await restartedEngine.runNow(created.id);
+  const restartedRun = (await restartedEngine.listRuns(created.id)).find(entry => entry.id === restartedFire.runId);
+  assert.equal(restartedRun?.status, 'skipped', restartedRun?.errorMsg);
+  assert.equal(
+    await fs.realpath(restartedRun?.preRunHookResult?.stdout.trim() ?? ''),
+    await fs.realpath(missingExternalDir),
+  );
+});
+
+test('Host defers recovery without writing fallback directory when profileHold activates mid-recovery', async (t) => {
+  const sessionId = 'host-missing-held-1';
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-held-dir-'));
+  t.after(async () => {
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  });
+  const missingExternalDir = path.join(tempRoot, 'removed-while-held');
+  const fixture = await setupHostFixture(t, { sessionId, workingDir: missingExternalDir });
+  const expectedFallback = worktreeConversationFallbackDir(
+    fixture.ownerDialoguesRoot,
+    sessionId,
+    missingExternalDir,
+  );
+  let statCalls = 0;
+  const { workingDirectory, hostScheduler } = fixture.createRuntime(async (dir) => {
+    if (path.resolve(dir) === path.resolve(missingExternalDir)) {
+      statCalls += 1;
+      if (statCalls === 2) {
+        fixture.setHeld('HOST_PROFILE_IN_USE_BY_DESKTOP');
+      }
+      throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+    }
+    return fs.stat(dir);
+  });
+
+  const maker = {
+    getSession: () => undefined,
+    getSessionMeta: async () => ({ workDir: missingExternalDir, agentKind: 'codex', model: 'gpt-6-astra' }),
+    isSessionAlive: () => false,
+    closeSession: async () => {},
+    recyclePiRuntimeIfResourcesDrifted: async () => false,
+  };
+  await hostScheduler.start({ maker: maker as never, getDb: () => fixture.db as never });
+  t.after(async () => {
+    await hostScheduler.stop();
+  });
+
+  const engine = hostScheduler.mcp.getScheduler();
+  const created: Schedule = await engine.create({
+    name: 'pr-follow-held',
+    prompt: 'check pr',
+    kind: 'cron',
+    cronExpr: '*/15 * * * *',
+    timezone: 'UTC',
+    agentKind: 'codex',
+    workspaceKind: 'project',
+    useWorktree: false,
+    targetSessionId: sessionId,
+    preRunHook: { command: 'node -e "process.exit(2)"' },
+    notify: { desktop: false, feishu: false },
+  } as Parameters<typeof engine.create>[0]);
+
+  const heldFire = await engine.runNow(created.id);
+  assert.equal(heldFire.deferred, true);
+  await assert.rejects(fs.stat(expectedFallback), { code: 'ENOENT' });
+  await assert.rejects(fs.stat(missingExternalDir), { code: 'ENOENT' });
+  assert.equal(workingDirectory.isWorkingDirectoryFallback(sessionId, missingExternalDir), false);
+});
+
+test('Host wakes bound session in fallback without mkdir when pre-run hook exits 0', async (t) => {
+  const sessionId = 'host-missing-wake-1';
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-wake-dir-'));
+  t.after(async () => {
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  });
+  const missingExternalDir = path.join(tempRoot, 'cindy-src-stage4-follow-pr17058');
+  const fixture = await setupHostFixture(t, { sessionId, workingDir: missingExternalDir });
+  const expectedFallback = worktreeConversationFallbackDir(
+    fixture.ownerDialoguesRoot,
+    sessionId,
+    missingExternalDir,
+  );
+  const { workingDirectory, hostScheduler, createdSessions, queuedPrompts } = fixture.createRuntime();
+  const listeners: Array<(event: { type: string; data: Record<string, unknown>; turnOrigin?: unknown }) => void> = [];
+  const fakeSession = {
+    id: sessionId,
+    agentKind: 'codex',
+    model: 'gpt-6-astra',
+    workDir: expectedFallback,
+    permissionMode: 'ask',
+    planMode: false,
+    stablePermissionModeState: { mode: 'ask' as const },
+    stablePlanModeState: { enabled: false },
+    remoteHostId: null,
+    isTurnRunning: () => false,
+    onEvent(listener: (event: { type: string; data: Record<string, unknown>; turnOrigin?: unknown }) => void) {
+      listeners.push(listener);
+      return () => {
+        const idx = listeners.indexOf(listener);
+        if (idx >= 0) listeners.splice(idx, 1);
+      };
+    },
+    abort: async () => {},
+    close: async () => {},
+  };
+  let liveSession: typeof fakeSession | undefined;
+  const maker = {
+    getSession: () => liveSession,
+    getSessionMeta: async () => ({ workDir: missingExternalDir, agentKind: 'codex', model: 'gpt-6-astra' }),
+    isSessionAlive: () => liveSession !== undefined,
+    closeSession: async () => { liveSession = undefined; },
+    recyclePiRuntimeIfResourcesDrifted: async () => false,
+  };
+  const runtime = createHostScheduler({
+    profileHold: () => null,
+    profileHoldGeneration: () => 0,
+    workingDirectory: hostSchedulerWorkingDirectoryPorts(() => workingDirectory),
+    listProviders: async () => [],
+    agents: () => ['codex'],
+    bootstrapSession: async (opts) => {
+      createdSessions.push({ id: opts.id ?? '', workingDir: opts.workingDir });
+      liveSession = { ...fakeSession, workDir: opts.workingDir };
+      return liveSession as never;
+    },
+    onSessionCreated: () => {},
+    broadcastSessionPatched: () => {},
+    publish: () => {},
+    logger: {},
+    quietArchive: {
+      lastUserActionAt: () => null,
+      isBusy: () => false,
+      hasPendingInput: () => false,
+      publish: () => {},
+    },
+    schedulerQueue: () => ({
+      isSessionBusy: () => false,
+      hasQueuedPrompt: () => false,
+      isPromptTracked: () => false,
+      removeQueuedPrompt: () => {},
+      enqueuePrompt: async (req) => {
+        queuedPrompts.push({ sessionId: req.sessionId, text: req.text });
+        assert.equal(await workingDirectory.checkWorkDirExists(sessionId, missingExternalDir, 'codex', null, { preferFallbackOnMissing: true }), true);
+        assert.equal(workingDirectory.resolveRecoveredWorkingDir(sessionId, missingExternalDir), expectedFallback);
+        await req.onAccepted?.({ permissionMode: 'ask', planMode: false });
+        queueMicrotask(() => {
+          for (const listener of [...listeners]) listener({ type: 'done', data: {}, turnOrigin: req.origin });
+        });
+        return { clientId: 'queued-wake-1' };
+      },
+    }),
+    modelGroupStart: {
+      prepare: async () => null,
+      canRoute: async () => false,
+      exists: async () => false,
+    },
+    applyPiModelSelectionUnderLock: async () => ({ status: 'applied' as const }),
+    readAutoReviewHistory: async () => [],
+    scriptBroker: { call: async () => ({}) },
+    restoreArchivedSessionForSend: async () => {},
+    createMessage: async () => ({} as never),
+    rewindPersistedUserMessageAfterClear: async () => {},
+    touchUserSendInDb: async () => {},
+    wireSessionToIpc: () => {},
+    isSessionInTurn: () => false,
+    noteSilentStopUserSend: () => {},
+    onSilentStopSettled: () => () => {},
+    agentHandoffPending: { peek: async () => null, consume: () => {} },
+  });
+  void hostScheduler;
+  await runtime.start({ maker: maker as never, getDb: () => fixture.db as never });
+  t.after(async () => {
+    await runtime.stop();
+  });
+
+  const engine = runtime.mcp.getScheduler();
+  const created = await engine.create({
+    name: 'pr-follow-wake',
+    prompt: 'check pr wake',
+    kind: 'cron',
+    cronExpr: '*/15 * * * *',
+    timezone: 'UTC',
+    agentKind: 'codex',
+    workspaceKind: 'project',
+    useWorktree: false,
+    targetSessionId: sessionId,
+    preRunHook: { command: 'node -e "console.log(\'ci-red\');process.exit(0)"' },
+    notify: { desktop: false, feishu: false },
+  } as Parameters<typeof engine.create>[0]);
+
+  const fire = await engine.runNow(created.id);
+  const run = (await engine.listRuns(created.id)).find(entry => entry.id === fire.runId);
+  assert.equal(run?.status, 'success', run?.errorMsg);
+  assert.equal(createdSessions.length, 1);
+  assert.equal(createdSessions[0]?.workingDir, expectedFallback);
+  assert.equal(queuedPrompts.length, 1);
+  assert.match(workingDirectory.peekWorkingDirectoryRecoveryNote(sessionId, expectedFallback) ?? '', /does not exist on disk/);
+  await assert.rejects(fs.stat(missingExternalDir), { code: 'ENOENT' });
+});
+
+test('Host real createInputQueue assembly recovers missing non-managed dir on fresh runtime, after hold release, and rejects owner change', async (t) => {
+  const sessionId = 'host-input-queue-assembly-1';
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-queue-dir-'));
+  t.after(async () => {
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  });
+  const missingExternalDir = path.join(tempRoot, 'removed-before-any-queue-op');
+  const fixture = await setupHostFixture(t, { sessionId, workingDir: missingExternalDir });
+  const expectedFallback = worktreeConversationFallbackDir(
+    fixture.ownerDialoguesRoot,
+    sessionId,
+    missingExternalDir,
+  );
+  let activeOwner: { id: string } | null = { id: OWNER };
+  const maker = {
+    getSession: () => undefined,
+    getSessionMeta: async () => ({ workDir: missingExternalDir, agentKind: 'codex', model: 'gpt-6-astra' }),
+    isSessionAlive: () => false,
+    listActiveSessions: () => [],
+    closeSession: async () => {},
+    recyclePiRuntimeIfResourcesDrifted: async () => false,
+  };
+  const inputQueue = createInputQueue({
+    getMaker: () => maker,
+    getOwner: () => activeOwner,
+    hub: { publish() {} },
+    sent() {},
+    readSession: async () => ({
+      id: sessionId,
+      source: 'desktop',
+      status: 'active',
+      agentKind: 'codex',
+      model: 'gpt-6-astra',
+      providerId: null,
+      workingDir: missingExternalDir,
+      permissionMode: 'ask',
+      planModeEnabled: false,
+    }),
+    admitLocalRoute: async () => {},
+  });
+  t.after(() => inputQueue.dispose());
+
+  const hostScheduler = createHostScheduler({
+    profileHold: inputQueue.profileHoldReason,
+    profileHoldGeneration: inputQueue.profileHoldGeneration,
+    workingDirectory: hostSchedulerWorkingDirectoryPorts(() => inputQueue.workingDirectoryRecovery()),
+    listProviders: async () => [],
+    agents: () => ['codex'],
+    bootstrapSession: async () => { throw new Error('unexpected session bootstrap'); },
+    onSessionCreated: () => {},
+    broadcastSessionPatched: () => {},
+    publish: () => {},
+    logger: {},
+    quietArchive: {
+      lastUserActionAt: () => null,
+      isBusy: () => false,
+      hasPendingInput: () => false,
+      publish: () => {},
+    },
+    schedulerQueue: () => inputQueue.schedulerQueue() as never,
+    modelGroupStart: {
+      prepare: async () => null,
+      canRoute: async () => false,
+      exists: async () => false,
+    },
+    applyPiModelSelectionUnderLock: async () => ({ status: 'applied' as const }),
+    readAutoReviewHistory: async () => [],
+    scriptBroker: { call: async () => ({}) },
+    restoreArchivedSessionForSend: async () => {},
+    createMessage: async () => ({} as never),
+    rewindPersistedUserMessageAfterClear: async () => {},
+    touchUserSendInDb: async () => {},
+    wireSessionToIpc: () => {},
+    isSessionInTurn: () => false,
+    noteSilentStopUserSend: () => {},
+    onSilentStopSettled: () => () => {},
+    agentHandoffPending: { peek: async () => null, consume: () => {} },
+  });
+  await hostScheduler.start({ maker: maker as never, getDb: () => fixture.db as never });
+  t.after(async () => {
+    await hostScheduler.stop();
+  });
+
+  const engine = hostScheduler.mcp.getScheduler();
+  const created = await engine.create({
+    name: 'pr-follow-cold-queue',
+    prompt: 'check pr',
+    kind: 'cron',
+    cronExpr: '*/15 * * * *',
+    timezone: 'UTC',
+    agentKind: 'codex',
+    workspaceKind: 'project',
+    useWorktree: false,
+    targetSessionId: sessionId,
+    preRunHook: { command: 'node -e "console.log(process.cwd());process.exit(2)"' },
+    notify: { desktop: false, feishu: false },
+  } as Parameters<typeof engine.create>[0]);
+
+  const firstFire = await engine.runNow(created.id);
+  const firstRun = (await engine.listRuns(created.id)).find(entry => entry.id === firstFire.runId);
+  assert.equal(firstRun?.status, 'skipped', firstRun?.errorMsg);
+  assert.equal(
+    await fs.realpath(firstRun?.preRunHookResult?.stdout.trim() ?? ''),
+    await fs.realpath(expectedFallback),
+  );
+  await assert.rejects(fs.stat(missingExternalDir), { code: 'ENOENT' });
+
+  inputQueue.holdForDesktop('HOST_PROFILE_IN_USE_BY_DESKTOP');
+  await assert.rejects(() => engine.runNow(created.id), /HOST_PROFILE_IN_USE_BY_DESKTOP/);
+  assert.equal(await inputQueue.releaseDesktopHold(), true);
+
+  await fs.rm(expectedFallback, { recursive: true, force: true });
+  const afterReleaseFire = await engine.runNow(created.id);
+  const afterReleaseRun = (await engine.listRuns(created.id)).find(entry => entry.id === afterReleaseFire.runId);
+  assert.equal(afterReleaseRun?.status, 'skipped', afterReleaseRun?.errorMsg);
+  assert.equal(
+    await fs.realpath(afterReleaseRun?.preRunHookResult?.stdout.trim() ?? ''),
+    await fs.realpath(expectedFallback),
+  );
+  await assert.rejects(fs.stat(missingExternalDir), { code: 'ENOENT' });
+
+  activeOwner = { id: 'different-owner' };
+  assert.throws(() => inputQueue.workingDirectoryRecovery(), /input runtime owner changed/);
+});

@@ -917,6 +917,8 @@ export function createTurnExecutor(deps) {
     readBoundWorkingDir: async id => [deps.getMaker().getSession(id)?.workDir || null,
       await readExecutionSession(id).then(row => row.workingDir ?? null, () => null)],
     listActiveSessions: () => deps.getMaker().listActiveSessions?.() ?? [],
+    isCurrent: () => deps.isCurrent?.() !== false && !deps.isStoppingRuntime?.(),
+    isProfileHeld: deps.isProfileHeld,
     log,
   });
   const statDirectory = workingDirectory.statDirectory;
@@ -1333,6 +1335,7 @@ export function createTurnExecutor(deps) {
       broadcastSessionCreated: transactionDeps.broadcastSessionCreated,
     },
     discardWorkingDirectoryRecovery: id => workingDirectory.discardWorkingDirectoryRecovery(id),
+    workingDirectoryRecovery: workingDirectory,
     sessionDbAgentKind: id => histories.get(id)?.getSessionDbAgentKind(id) ?? null,
     liveHistory: id => histories.get(id)?.getSessionThinkingSnapshots(id) ?? [],
     drainRecoveriesForShutdown: () => recovery?.drainForShutdown(),

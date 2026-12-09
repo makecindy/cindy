@@ -26,15 +26,32 @@ export async function findDialogueRecoveryWorkspace(sessionId: string, workingDi
   }
 }
 
+export async function findMissingDirectoryRecoveryWorkspace(
+  sessionId: string,
+  workingDir: string,
+): Promise<string | undefined> {
+  const directory = worktreeConversationFallbackDir(ownerScopedUserDataPath('dialogues'), sessionId, workingDir);
+  try {
+    if (!(await fs.stat(directory)).isDirectory()) throw new Error('Worktree recovery workspace is not a directory');
+    return directory;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw error;
+  }
+}
+
 export async function allocateDialogueRecoveryWorkspace(
   sessionId: string,
   workingDir: string,
-  mode: 'ordinary' | 'unrestored-worktree',
+  mode: 'ordinary' | 'unrestored-worktree' | 'missing-directory',
+  assertWritable?: () => void,
 ): Promise<string> {
+  assertWritable?.();
   const root = ownerScopedUserDataPath('dialogues');
-  const directory = mode === 'unrestored-worktree'
-    ? worktreeConversationFallbackDir(root, sessionId, workingDir)
-    : dialogueConversationFallbackDir(root, sessionId, workingDir);
+  const directory = mode === 'ordinary'
+    ? dialogueConversationFallbackDir(root, sessionId, workingDir)
+    : worktreeConversationFallbackDir(root, sessionId, workingDir);
+  assertWritable?.();
   await fs.mkdir(directory, { recursive: true });
   return directory;
 }

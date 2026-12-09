@@ -5,7 +5,8 @@ import { isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessio
 import { ownerScopedPath } from '../../../desktop/src/main/ownerContext.ts';
 import { createWorkingDirectoryPreflight } from '../../../desktop/src/main/maker-ipc/workingDirectoryPreflight.ts';
 import {
-  allocateDialogueRecoveryWorkspace, findDialogueRecoveryWorkspace, requiredDialogueRecoveryRoot,
+  allocateDialogueRecoveryWorkspace, findDialogueRecoveryWorkspace,
+  findMissingDirectoryRecoveryWorkspace, requiredDialogueRecoveryRoot,
 } from '../../../desktop/src/main/maker-ipc/dialogueRecoveryWorkspace.ts';
 import { dialogueWorkspaceRoots } from '../../../desktop/src/main/dialogue-workspace-settings.ts';
 import {
@@ -15,7 +16,7 @@ import { getManagedWorktreeBasePath } from '../../../desktop/src/shared/managedW
 import { hasRecordedRecovery } from '../../../desktop/src/main/worktree/recycleRecordCore.js';
 import { physicalWorktreeKey } from '../../../desktop/src/main/worktree/resourceLock.js';
 import { readHostWorktreeRecycleRecords } from './worktree-restore-status.js';
-import { isCindyMakeWorktreePath } from '../../../desktop/src/main/cindy-make/sourcePaths.ts';
+import { isCindyMakeManagedWorktreePath, isCindyMakeWorktreePath } from '../../../desktop/src/main/cindy-make/sourcePaths.ts';
 import { getUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.ts';
 import { createLogger, type Logger } from '../../../desktop/src/main/logger.ts';
@@ -23,20 +24,65 @@ import { explicitPorts } from './explicit-ports.ts';
 
 type Stat = Parameters<typeof createWorkingDirectoryPreflight>[0]['statWorkingDirectory'];
 
+export interface HostWorkingDirectoryRecoveryPorts {
+  statDirectory: Stat;
+  isCindyMakeWorktreePath(dir: string): boolean;
+  isWorkingDirectoryFallback(sessionId: string, dir: string): boolean;
+  recoverUnrestoredWorktree(
+    sessionId: string,
+    dir: string,
+    options?: { assertWritable?: () => void },
+  ): Promise<boolean>;
+  recoverMissingWorkingDir(
+    sessionId: string,
+    dir: string,
+    options?: { assertWritable?: () => void },
+  ): Promise<boolean>;
+  resolveRecoveredWorkingDir(sessionId: string, dir: string): string;
+  peekWorkingDirectoryRecoveryNote(sessionId: string, dir: string): string | null;
+  consumeWorkingDirectoryRecoveryNote(sessionId: string, note: string): void;
+}
+
+export function hostSchedulerWorkingDirectoryPorts(
+  get: () => HostWorkingDirectoryRecoveryPorts,
+): HostWorkingDirectoryRecoveryPorts {
+  return {
+    statDirectory: dir => get().statDirectory(dir),
+    isCindyMakeWorktreePath: dir => get().isCindyMakeWorktreePath(dir),
+    isWorkingDirectoryFallback: (sessionId, dir) => get().isWorkingDirectoryFallback(sessionId, dir),
+    recoverUnrestoredWorktree: (sessionId, dir, options) =>
+      get().recoverUnrestoredWorktree(sessionId, dir, options),
+    recoverMissingWorkingDir: (sessionId, dir, options) =>
+      get().recoverMissingWorkingDir(sessionId, dir, options),
+    resolveRecoveredWorkingDir: (sessionId, dir) => get().resolveRecoveredWorkingDir(sessionId, dir),
+    peekWorkingDirectoryRecoveryNote: (sessionId, dir) => get().peekWorkingDirectoryRecoveryNote(sessionId, dir),
+    consumeWorkingDirectoryRecoveryNote: (sessionId, note) => get().consumeWorkingDirectoryRecoveryNote(sessionId, note),
+  };
+}
+
 export function createHostWorkingDirectory(deps: {
   stat?: Stat;
   readBoundWorkingDir(sessionId: string): Promise<readonly (string | null)[]>;
   listActiveSessions(): { id: string; workDir: string; remoteHostId?: string | null }[];
+  isCurrent?: () => boolean;
+  isProfileHeld?: () => boolean;
   log: Pick<Logger, 'debug' | 'info' | 'warn'>;
 }) {
   const stat = deps.stat ?? statWorkingDirectory;
   const workdirLog = createLogger('workdir-diagnostics');
+  const canWriteNow = (): boolean =>
+    !isAppSessionBoundaryPending() && deps.isCurrent?.() !== false && !deps.isProfileHeld?.();
   const recovery = createWorkingDirectoryRecovery(explicitPorts<Parameters<typeof createWorkingDirectoryRecovery>[0]>({
     stat, mkdir: mkdirWorkingDirectory, realpath: realpathWorkingDirectory,
     requiredRoot: requiredDialogueRecoveryRoot, findFallback: findDialogueRecoveryWorkspace,
-    canRecreateDirectory: (dir: string) => !isAppSessionBoundaryPending()
+    findMissingFallback: findMissingDirectoryRecoveryWorkspace,
+    canRecreateDirectory: (dir: string) => canWriteNow()
       && canRecreateOwnerWorkingDirectory(getUserDataDir(), ownerScopedPath(), dir),
-  }), allocateDialogueRecoveryWorkspace, workdirLog);
+  }), (sessionId, workingDir, mode, assertWritable) =>
+    allocateDialogueRecoveryWorkspace(sessionId, workingDir, mode, () => {
+      assertWritable?.();
+      if (!canWriteNow()) throw new Error('Working directory recovery admission lost');
+    }), workdirLog);
   const checkWorkDirExists = createWorkingDirectoryPreflight(explicitPorts<Parameters<typeof createWorkingDirectoryPreflight>[0]>({
     workingDirectoryRecovery: recovery,
     statWorkingDirectory: stat,
@@ -80,6 +126,18 @@ export function createHostWorkingDirectory(deps: {
   return {
     checkWorkDirExists,
     statDirectory: stat,
+    isCindyMakeWorktreePath: (dir: string) => isCindyMakeManagedWorktreePath(getUserDataDir(), dir),
+    isWorkingDirectoryFallback: (sessionId: string, dir: string) => recovery.isFallback(sessionId, dir),
+    recoverUnrestoredWorktree: (
+      sessionId: string,
+      dir: string,
+      options?: { assertWritable?: () => void },
+    ) => recovery.recover(sessionId, dir, undefined, [], 'unrestored-worktree', options),
+    recoverMissingWorkingDir: (
+      sessionId: string,
+      dir: string,
+      options?: { assertWritable?: () => void },
+    ) => recovery.recover(sessionId, dir, undefined, [], 'missing-directory', options),
     resolveRecoveredWorkingDir: (sessionId: string, dir: string) => recovery.resolve(sessionId, dir),
     isPersistedWorktreeFallback: (dir: string) => dialogueWorkspaceRoots().some(root =>
       path.dirname(path.resolve(dir)) === path.join(root, 'worktree-recovery')),

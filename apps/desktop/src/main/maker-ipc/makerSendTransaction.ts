@@ -337,7 +337,7 @@ export interface MakerSendTransactionDeps {
     workingDir: string | undefined | null,
     agentKind: EngineKind | undefined,
     remoteHostId?: string | null,
-    opts?: { suppressMissingBroadcast?: boolean },
+    opts?: { suppressMissingBroadcast?: boolean; preferFallbackOnMissing?: boolean },
   ): Promise<boolean>;
   resolveRecoveredWorkingDir?(sessionId: string, workingDir: string): string;
   isPersistedWorktreeFallback?(workingDir: string): boolean;
@@ -721,7 +721,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
   async function ensureWorkDirWithDbFallback(
     sessionId: string,
     createOpts: CreateOpts,
-    opts?: { preferDbWorkingDir?: boolean },
+    opts?: { preferDbWorkingDir?: boolean; preferFallbackOnMissing?: boolean },
   ): Promise<boolean> {
     const dbDir = await deps.readSessionWorkingDirFromDb(sessionId).catch((error) => {
       deps.workdirDiagnostics?.warn('workdir DB lookup failed', {
@@ -770,13 +770,22 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       dbDirectoryRef: workdirDiagnosticId(fallbackDir),
       sameNormalizedDirectory: normalizeWorkingDirForStorage(fallbackDir) === normalizeWorkingDirForStorage(createOpts.workingDir),
     });
-    const ok = fallbackDir
+    const preferFallbackOnMissing = opts?.preferFallbackOnMissing === true;
+    const primaryCheckOpts = fallbackDir
+      ? {
+          suppressMissingBroadcast: true,
+          ...(preferFallbackOnMissing ? { preferFallbackOnMissing: true } : {}),
+        }
+      : preferFallbackOnMissing
+        ? { preferFallbackOnMissing: true }
+        : undefined;
+    const ok = primaryCheckOpts
       ? await deps.checkWorkDirExists(
           sessionId,
           createOpts.workingDir,
           createOpts.agentKind,
           createOpts.remoteHostId,
-          { suppressMissingBroadcast: true },
+          primaryCheckOpts,
         )
       : await deps.checkWorkDirExists(
           sessionId,
@@ -791,12 +800,20 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       return true;
     }
     if (!fallbackDir) return false;
-    const okDb = await deps.checkWorkDirExists(
-      sessionId,
-      fallbackDir,
-      createOpts.agentKind,
-      createOpts.remoteHostId,
-    );
+    const okDb = preferFallbackOnMissing
+      ? await deps.checkWorkDirExists(
+          sessionId,
+          fallbackDir,
+          createOpts.agentKind,
+          createOpts.remoteHostId,
+          { preferFallbackOnMissing: true },
+        )
+      : await deps.checkWorkDirExists(
+          sessionId,
+          fallbackDir,
+          createOpts.agentKind,
+          createOpts.remoteHostId,
+        );
     if (!okDb) return false;
     deps.log.info('send: adopted DB working_dir over stale caller createOpts', {
       sessionId,
@@ -849,8 +866,13 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
     createOpts: CreateOpts,
     fromDeviceLinkClient: boolean,
     reason: 'orca' | 'workdir' = 'orca',
+    preferFallbackOnMissing = false,
   ): Promise<ResolveSessionResult> {
-    const okRehydrate = await ensureWorkDirWithDbFallback(sessionId, createOpts);
+    const okRehydrate = await ensureWorkDirWithDbFallback(
+      sessionId,
+      createOpts,
+      preferFallbackOnMissing ? { preferFallbackOnMissing: true } : undefined,
+    );
     if (!okRehydrate) {
       return {
         kind: 'failure',
@@ -965,6 +987,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
     sess: MakerSendTransactionSession,
     createOpts: CreateOpts,
     fromDeviceLinkClient: boolean,
+    preferFallbackOnMissing = false,
   ): Promise<ResolveSessionResult | null> {
     const sessionId = sess.id;
     if (deps.isOrcaMcpHydrated(sessionId)) return null;
@@ -981,7 +1004,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       });
       return null;
     }
-    return rehydrateActiveSession(sessionId, co, fromDeviceLinkClient);
+    return rehydrateActiveSession(sessionId, co, fromDeviceLinkClient, 'orca', preferFallbackOnMissing);
   }
 
   async function lazyCreateSession(
@@ -989,10 +1012,12 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
     createOpts: CreateOpts,
     assertStartupCurrent?: () => void,
     recovery?: SharedReconnectRecovery,
+    preferFallbackOnMissing = false,
   ): Promise<ResolveSessionResult> {
     const runtimeGeneration = createOpts.agentKind === 'acp' ? getSessionRuntimeGeneration(sessionId) : undefined;
     const okLazy = await ensureWorkDirWithDbFallback(sessionId, createOpts, {
       preferDbWorkingDir: true,
+      ...(preferFallbackOnMissing ? { preferFallbackOnMissing: true } : {}),
     });
     if (!okLazy) {
       return {
@@ -1106,6 +1131,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
     signal: AbortSignal | undefined,
     contextSuffix: string,
     beforeStart?: () => Promise<void>,
+    preferFallbackOnMissing = false,
   ): Promise<ResolveSessionResult> {
     return deps.withRehydrateCloseSuppressed(sessionId, async () => {
       await beforeStart?.();
@@ -1123,7 +1149,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       }
       const co = deps.buildCreateOptsWithStderr({ ...(createOpts as CreateOpts), id: sessionId });
       await deps.reconcileCreateOptsWithDb?.(sessionId, co);
-      return lazyCreateSession(sessionId, co);
+      return lazyCreateSession(sessionId, co, undefined, undefined, preferFallbackOnMissing);
     });
   }
 
@@ -1312,6 +1338,8 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           createOpts,
           requestedSendOpts.signal,
           'before-closing-rebuild',
+          undefined,
+          scheduled,
         );
         if (rebuilt.kind === 'failure') return rebuilt.result;
         return dispatch(
@@ -1344,12 +1372,17 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           dbDirectoryRef: workdirDiagnosticId(fallbackDir),
           sameNormalizedDirectory: normalizeWorkingDirForStorage(fallbackDir) === normalizeWorkingDirForStorage(sess.workDir),
         });
+        const liveCheckOpts = fallbackDir
+          ? { suppressMissingBroadcast: true, ...(scheduled ? { preferFallbackOnMissing: true } : {}) }
+          : scheduled
+            ? { preferFallbackOnMissing: true }
+            : undefined;
         const ok = await deps.checkWorkDirExists(
           sessionId,
           sess.workDir,
           sess.agentKind,
           sess.remoteHostId,
-          ...(fallbackDir ? [{ suppressMissingBroadcast: true }] : []),
+          ...(liveCheckOpts ? [liveCheckOpts] : []),
         );
         const recoveredDir = !sess.remoteHostId
           ? deps.resolveRecoveredWorkingDir?.(sessionId, sess.workDir) ?? sess.workDir
@@ -1400,6 +1433,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             co,
             requestedSendOpts.fromDeviceLinkClient === true,
             'workdir',
+            scheduled,
           );
           deps.workdirDiagnostics?.info('workdir runtime refresh completed', {
             ...workdirDiagnosticContext(sessionId, co.workingDir), outcome: recovered.kind,
@@ -1436,6 +1470,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             sess,
             createOpts as CreateOpts,
             requestedSendOpts.fromDeviceLinkClient === true,
+            scheduled,
           );
           if (hydrated?.kind === 'failure') return hydrated.result;
           if (hydrated) sess = hydrated.session;
@@ -1461,13 +1496,16 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       const retryCurrent = () => sessionRuntimeGenerationMatches(sessionId, retryGeneration);
       if (!retryCurrent()) return supersededAcpRetry();
       recovery?.assertCurrent();
+      const dispatchOrigin = requestedSendOpts.persistUserMessage?.origin ?? requestedSendOpts.origin;
+      const scheduledDispatch = !!dispatchOrigin && typeof dispatchOrigin === 'object' &&
+        (dispatchOrigin as { kind?: unknown }).kind === 'scheduler';
       if (!sess) {
         if (!createOpts)
           throwIpcError('NOT_FOUND', `Session ${sessionId} not found and no createOpts provided`);
         const co = deps.buildCreateOptsWithStderr({ ...(createOpts as CreateOpts), id: sessionId });
         await deps.reconcileCreateOptsWithDb?.(sessionId, co);
         if (!retryCurrent()) return supersededAcpRetry();
-        const lazy = await lazyCreateSession(sessionId, co, recovery?.assertCurrent, recovery);
+        const lazy = await lazyCreateSession(sessionId, co, recovery?.assertCurrent, recovery, scheduledDispatch);
         if (lazy.kind === 'failure') {
           if (recovery) throw recovery.error;
           return lazy.result;
@@ -2381,6 +2419,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
               await rewindPersistedUserMessageAfterClearIfStale();
               await cleanupRejectedMaterialization();
             },
+            scheduledDispatch,
           );
           if (rebuilt.kind === 'failure') return rebuilt.result;
           return dispatch(

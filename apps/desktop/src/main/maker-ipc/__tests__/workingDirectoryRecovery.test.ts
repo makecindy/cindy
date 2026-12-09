@@ -566,4 +566,110 @@ describe('working directory conversation recovery', () => {
     expect(await recovery.recover('task', '/unavailable')).toBe(false);
     expect(recovery.peek('task')).toBeNull();
   });
+
+  it('allocates a fallback workspace in missing-directory mode without creating the original path', async () => {
+    const original = path.resolve('/projects/removed-external-worktree');
+    const fallback = path.resolve('/owned/dialogues/worktree-recovery/task-key');
+    const mkdir = vi.fn();
+    const allocate = vi.fn(async () => fallback);
+    const recovery = createWorkingDirectoryRecovery({
+      stat: vi.fn(async (dir) => {
+        if (path.resolve(dir) === original) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+        return { isDirectory: () => true };
+      }),
+      mkdir,
+      findFallback: vi.fn(async () => undefined),
+    }, allocate);
+
+    expect(await recovery.recover('task', original, undefined, [], 'missing-directory')).toBe(true);
+    expect(mkdir).not.toHaveBeenCalled();
+    expect(allocate).toHaveBeenCalledWith('task', original, 'missing-directory', expect.any(Function));
+    expect(recovery.resolve('task', original)).toBe(fallback);
+    expect(recovery.isFallback('task', original)).toBe(true);
+    const note = recovery.peek('task', fallback)!;
+    expect(note).toContain('does not exist on disk');
+    expect(note).toContain('Do not create an empty replacement directory at the original path');
+    expect(note).toContain(JSON.stringify(original));
+  });
+
+  it('uses sticky ordinary fallback in missing-directory mode when the backing mount or required root is unavailable', async () => {
+    const original = path.resolve('/mnt/offline-share/project');
+    const requiredRoot = path.resolve('/mnt/offline-share');
+    const fallback = path.resolve('/owned/dialogues/dialogue-recovery/offline');
+    const mkdir = vi.fn();
+    const allocate = vi.fn(async () => fallback);
+    const recovery = createWorkingDirectoryRecovery({
+      stat: vi.fn(async () => { throw Object.assign(new Error('missing'), { code: 'ENOENT' }); }),
+      mkdir,
+      requiredRoot: () => requiredRoot,
+      findFallback: vi.fn(async () => undefined),
+    }, allocate);
+
+    expect(await recovery.recover('task', original, undefined, [], 'missing-directory')).toBe(true);
+    expect(mkdir).not.toHaveBeenCalled();
+    expect(allocate).toHaveBeenCalledWith('task', original, 'ordinary', expect.any(Function));
+    expect(recovery.resolve('task', original)).toBe(fallback);
+  });
+
+  it('reuses a persisted missing-directory fallback after restart only while original stays missing', async () => {
+    const original = path.resolve('/projects/external-pr-17058');
+    const persistedFallback = path.resolve('/owned/dialogues/worktree-recovery/persisted');
+    let originalExists = false;
+    const mkdir = vi.fn();
+    const findMissingFallback = vi.fn(async () => persistedFallback);
+    const makeRecovery = () => createWorkingDirectoryRecovery({
+      stat: vi.fn(async (dir) => {
+        if (dir === original && !originalExists) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+        return { isDirectory: () => true };
+      }),
+      mkdir,
+      findFallback: vi.fn(async () => undefined),
+      findMissingFallback,
+    });
+
+    const whileMissing = makeRecovery();
+    expect(await whileMissing.recover('task', original)).toBe(true);
+    expect(mkdir).not.toHaveBeenCalled();
+    expect(whileMissing.resolve('task', original)).toBe(persistedFallback);
+    expect(whileMissing.peek('task', persistedFallback)).toContain('does not exist on disk');
+
+    originalExists = true;
+    const afterRecreate = makeRecovery();
+    expect(await afterRecreate.recover('task', original)).toBe(true);
+    expect(mkdir).not.toHaveBeenCalled();
+    expect(afterRecreate.resolve('task', original)).toBe(original);
+    expect(afterRecreate.isFallback('task', original)).toBe(false);
+  });
+
+  it('propagates assertWritable admission failure mid-await without writing to disk or publishing fallback state', async () => {
+    const original = path.resolve('/projects/held-during-lookup');
+    const fallback = path.resolve('/owned/dialogues/worktree-recovery/held');
+    let releaseLookup!: () => void;
+    let held = false;
+    class HoldError extends Error {}
+    const allocate = vi.fn(async (_id, _dir, _mode, assertWritable?: () => void) => {
+      assertWritable?.();
+      return fallback;
+    });
+    const recovery = createWorkingDirectoryRecovery({
+      stat: vi.fn(async () => { throw Object.assign(new Error('missing'), { code: 'ENOENT' }); }),
+      mkdir: vi.fn(),
+      findFallback: vi.fn(() => new Promise<undefined>((resolve) => {
+        releaseLookup = () => resolve(undefined);
+      })),
+    }, allocate);
+
+    const pending = recovery.recover('task', original, undefined, [], 'missing-directory', {
+      assertWritable: () => {
+        if (held) throw new HoldError('profile held');
+      },
+    });
+    await vi.waitFor(() => expect(releaseLookup).toBeTypeOf('function'));
+    held = true;
+    releaseLookup();
+    await expect(pending).rejects.toThrow(HoldError);
+    expect(allocate).not.toHaveBeenCalled();
+    expect(recovery.isFallback('task', original)).toBe(false);
+    expect(recovery.peek('task')).toBeNull();
+  });
 });
