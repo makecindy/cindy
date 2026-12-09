@@ -423,6 +423,7 @@ import { and, eq, isNull } from 'drizzle-orm';
 import { projectHistoryView } from '@cindy/maker-shared/message-window';
 import { captureHostTaskWriteAdmission, createHostProvisionalSessionCommit } from './agent/provisional-session-commit.js';
 import { setBotSkillMigrationWriteAdmission } from '../../desktop/src/main/maker-ipc/botSkillMigrationAdmission.js';
+import { createHostMessageTurn } from './assembly/maker-message-turn.js';
 import { createHostSessionStop } from './assembly/maker-session-stop.js';
 import { createHostAutoTitle } from './agent/auto-title.ts';
 import { createHostModelGroups } from './agent/model-groups.ts';
@@ -2991,6 +2992,14 @@ const hostSessionStop = createHostSessionStop({
   drafts: sessionDraftPorts,
   forgetRuntimeIntent: id => runtimeSelection.clearIntent(id),
 });
+const messageTurn = createHostMessageTurn({
+  admission: taskWriteAdmission, stop: hostSessionStop, pending: pendingHandoff, log: hostLog,
+  getLive: id => agentGraph?.maker.getSession(id), drain: () => inputQueue.drainHistories(),
+  suspend: (id, work) => inputQueue.withTaskInputSuspended([id], work),
+  window: async (id, route) => agentGraph?.contextRecovery.resolveHandoffWindow(id, route) ?? null,
+  publish: event => eventHub.publish(event),
+});
+profileWritableListeners.add(messageTurn.sweep);
 const commitClientProvisionalSession = createHostProvisionalSessionCommit({
   ...taskWriteAdmission,
   drafts: sessionDraftPorts,
@@ -3187,6 +3196,7 @@ const hostAssemblyContext = createHostAssemblyContext({
     }),
     logPersistError: (message, error) => hostLog.error(message, { error: error instanceof Error ? error.message : String(error) }),
   },
+  messageTurn,
   claudeOAuth: hostClaudeOAuthPorts({
     isProfileHeld: () => inputQueue.isHeldForDesktop(),
     refresh: async maxAgeMs => { await providerConfig?.claudeNative.readClaudeCliLoginStatus({ maxAgeMs }); },
@@ -5448,6 +5458,7 @@ function startDeviceLink(): void {
       && (inputQueue.isTurnRunning(id) || agentGraph?.maker.getSession(id)?.isTurnRunning() === true)
     ),
     hasPendingInteraction: hostHasPendingInteraction,
+    deleteMessage: (sid, cid, access) => messageTurn.erase(sid, cid, undefined, access),
     abortRuntimeSession: (id, assertAuthority) => inputQueue.abortSession(id, assertAuthority),
     closeRuntimeSession: (id, rawOpts) => hostSessionStop.close(id, rawOpts),
     onProjectTaskStatus: (sessionId, status) => {
