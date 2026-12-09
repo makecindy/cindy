@@ -81,6 +81,7 @@ function moveStopStyle(el: Element, changes: Set<string>, hasStylesheet: boolean
     changes.add('已移除无效的 <stop> 行内样式');
     return;
   }
+  if (declarations.nodes.some(node => node.type === 'decl' && node.prop.toLowerCase() === 'all')) return;
   for (const prop of ['stop-color', 'stop-opacity']) {
     const candidates = declarations.nodes.filter((node): node is postcss.Declaration => node.type === 'decl' && node.prop.toLowerCase() === prop);
     if (candidates.some(decl => stopPaintValueKind(prop, decl.value) === 'contextual')) continue;

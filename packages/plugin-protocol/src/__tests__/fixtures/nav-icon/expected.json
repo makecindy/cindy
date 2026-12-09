@@ -396,5 +396,9 @@
       "stop-color:#fff!important;stop-color:#767676!important;stop-color:not-a-color!important;stop-opacity:1!important;stop-opacity:0!important;stop-opacity:invalid!important"
     ],
     "warnings": []
+  },
+  "gradient-inline-all.svg": {
+    "ok": true,
+    "unchanged": true
   }
 }
