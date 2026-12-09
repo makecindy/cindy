@@ -17909,6 +17909,11 @@
       "switchToQueue": "デフォルトをキューに追加にする"
     },
     "pluginEngines": {
+      "byokManaged": "BYOK プロバイダー {{name}} による管理",
+      "byokInstalling": "インストール中",
+      "byokInstallFailed": "インストールに失敗しました",
+      "byokUnsupported": "この端末では非対応",
+      "byokRetryInstall": "インストールを再試行",
       "group": "プラグインエンジン",
       "genericName": "プラグインエンジン",
       "defaultModel": "デフォルトモデル",

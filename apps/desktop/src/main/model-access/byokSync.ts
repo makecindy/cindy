@@ -3,6 +3,7 @@ import { ServerApiError } from '../serverApiClient.js';
 import { isDeepStrictEqual } from 'node:util';
 import {
   BYOK_CREDENTIALS_PATH,
+  BYOK_PLUGIN_ENGINES_CAPABILITY,
   BYOK_PROVIDERS_PATHS,
   parseByokCredentialsResponse,
   parseByokProvidersResponse,
@@ -23,11 +24,13 @@ export interface ByokConnection {
 }
 export interface ByokSyncDependencies {
   cache?: ByokCache;
-  fetch(path: string, options: { method: 'GET'; cache: 'no-store' }): Promise<unknown>;
+  onDirectoryAccepted?(): void;
+  fetch(path: string, options: { method: 'GET'; cache: 'no-store'; headers?: Record<string, string> }): Promise<unknown>;
   replace(
     owner: ByokOwner | null,
     connections: readonly ByokConnection[],
     directory?: readonly ByokProvider[],
+    liveDirectory?: boolean,
   ): void;
 }
 import type { ByokStatus as ByokSyncStatus } from '../../shared/modelAccess.js';
@@ -57,20 +60,22 @@ export function createByokSync(deps: ByokSyncDependencies) {
   let pendingRetryTimer: ReturnType<typeof setTimeout> | null = null;
   let pendingRetryAttempts = 0;
   let directoryVersion = 0;
+  let directoryCapabilities: readonly string[] = [];
+  let liveDirectory = false;
 
   function current(generation: number) {
     return generation === epoch && owner !== null;
   }
   function publish(next: ByokConnection[], directory = catalog?.providers ?? [], persist = true) {
     try {
-      deps.replace(owner, next, directory);
+      deps.replace(owner, next, directory, liveDirectory);
     } catch (error) {
       connections = [];
       throw error;
     }
     connections = next;
     if (persist && owner && catalog)
-      deps.cache?.save(owner, { ...catalog, providers: [...directory] }, next);
+      deps.cache?.save(owner, { ...catalog, providers: [...directory] }, next, directoryCapabilities);
   }
   function updateStatus(state: ByokSyncStatus['state']) {
     status = {
@@ -132,7 +137,8 @@ export function createByokSync(deps: ByokSyncDependencies) {
       let raw: unknown;
       for (;;) {
         try {
-          raw = await deadline(deps.fetch(BYOK_PROVIDERS_PATHS[version]!, options));
+          raw = await deadline(deps.fetch(BYOK_PROVIDERS_PATHS[version]!, version === 0
+            ? { ...options, headers: { "X-Cindy-Model-Capabilities": BYOK_PLUGIN_ENGINES_CAPABILITY } } : options));
           break;
         } catch (error) {
           if (
@@ -148,12 +154,14 @@ export function createByokSync(deps: ByokSyncDependencies) {
         }
       }
       if (!current(generation)) return;
-      const parsed = parseByokProvidersResponse(raw);
+      const capabilities = version === 0 ? [BYOK_PLUGIN_ENGINES_CAPABILITY] : [];
+      const parsed = parseByokProvidersResponse(raw, capabilities);
       if (!parsed.ok || parsed.value.organizationId !== owner!.organizationId)
         throw new Error('BYOK_INVALID_DIRECTORY');
       directoryVersion = version;
       if (
         catalog?.revision === parsed.value.revision &&
+        isDeepStrictEqual(directoryCapabilities, capabilities) &&
         !isDeepStrictEqual(
           catalog.providers.map((provider) => ({ ...provider, icon: undefined })),
           parsed.value.providers.map((provider) => ({ ...provider, icon: undefined })),
@@ -170,9 +178,12 @@ export function createByokSync(deps: ByokSyncDependencies) {
         );
         return existing ? [{ provider, credential: existing.credential }] : [];
       });
+      directoryCapabilities = capabilities;
+      liveDirectory = true;
       publish(retained, nextCatalog.providers, false);
       catalog = nextCatalog;
-      if (owner) deps.cache?.save(owner, catalog, connections);
+      deps.onDirectoryAccepted?.();
+      if (owner) deps.cache?.save(owner, catalog, connections, directoryCapabilities);
       if (catalog.providers.length === 0) {
         updateStatus('ready');
         return;
@@ -223,10 +234,13 @@ export function createByokSync(deps: ByokSyncDependencies) {
       clearPendingRetry();
       pendingRetryAttempts = 0;
       directoryVersion = 0;
+      directoryCapabilities = [];
+      liveDirectory = false;
       if (next) {
         const cached = deps.cache?.load(next);
         if (cached) {
           catalog = cached.catalog;
+          directoryCapabilities = cached.capabilities ?? [];
           try {
             publish(cached.connections, cached.catalog.providers, false);
             updateStatus('idle');

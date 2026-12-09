@@ -224,7 +224,7 @@ export function GhostPluginDetailView({
     detail.hasTaskPreferences ||
     remoteUseEngines.length > 0;
   const summary = ghostPluginSummary(detail.description, detail.ghostId);
-  const localUpdateAvailable = (!remote || remoteFileUpdate) && ghost?.publishingSource?.kind !== 'public-market';
+  const localUpdateAvailable = !detail.byokManagedBy && (!remote || remoteFileUpdate) && ghost?.publishingSource?.kind !== 'public-market';
   const hasAdditionalActions = localUpdateAvailable || onExport !== undefined;
   const { readme } = usePluginReadme(
     ghost ? `${detail.id}@${ghost.manifest.version}@${uiLanguage}` : null,
@@ -325,7 +325,7 @@ export function GhostPluginDetailView({
               {hasAdditionalActions ? (
                 <DropdownMenuSeparator />
               ) : null}
-              <DropdownMenuItem
+              {!detail.byokManagedBy && <DropdownMenuItem
                 onSelect={onUninstall}
                 disabled={updateBusy}
                 variant="danger"
@@ -333,7 +333,7 @@ export function GhostPluginDetailView({
               >
                 <Trash2 size={15} aria-hidden="true" />
                 {t('settings.ghosts.uninstall')}
-              </DropdownMenuItem>
+              </DropdownMenuItem>}
             </DropdownMenuContent>
           </DropdownMenu>
         </>}
@@ -359,7 +359,9 @@ export function GhostPluginDetailView({
           versionLabel={updateVersion ? 'installed' : 'current'}
           iconDataUrl={detail.iconDataUrl}
           onIconLoadError={onIconLoadError}
-          sourceNotice={marketItem && marketItem.sourceType !== 'server' ? (
+          sourceNotice={detail.byokManagedBy ? (
+            <p className="mt-3 text-12 leading-[1.667] text-[var(--text-tertiary)]">{t('newChat.pluginEngines.byokManaged', { name: detail.byokManagedBy.join(' · ') })}</p>
+          ) : marketItem && marketItem.sourceType !== 'server' ? (
             <p className="mt-3 text-12 leading-[1.667] text-[var(--text-tertiary)]">
               {t('settings.ghosts.installConsent.customMarketSourceNotice')}
             </p>

@@ -118,6 +118,7 @@ export async function syncDefaultMarketPlugins(
         snapshot.unavailableReason === 'session-switching' ||
         snapshot.unavailableReason === 'authentication-required') return 'deferred';
     if (!isPassiveSharedUserDataInstance()) {
+      void service().reconcileByokBindings().catch(() => log.warn('BYOK Plugin reconciliation failed'));
       void service().refreshCustomGitSourcesForBackground({
         onDefaultReconciliationOutcome: (outcome) => {
           if (outcome === 'failed') log.warn('custom marketplace background reconciliation incomplete');

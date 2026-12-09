@@ -483,6 +483,8 @@ function hostRoutedPluginEngineModelName(
   )) return undefined;
   if (hostProviderId.startsWith('byok-')) {
     if (provider.source !== 'organization') return undefined;
+    if (engine.boundByokModels !== undefined) return engine.boundByokModels[hostProviderId]?.includes(modelId)
+      ? provider.byokPluginModels?.find(model => model.id === modelId)?.name : undefined;
     const model = findCatalogModel(provider, modelId, 'claude-code', { exact: true });
     return model && modelProtocolComparison(provider, { 'claude-code': model }).forAgent('claude-code')?.outbound === 'anthropic-messages'
       ? model.name : undefined;

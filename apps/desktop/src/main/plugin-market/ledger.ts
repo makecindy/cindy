@@ -39,6 +39,7 @@ export interface PluginMarketInstallationRecord {
   namespace?: string | null;
   source: 'market' | 'legacy-adopted' | 'git-market' | 'local-market';
   defaultInstall?: boolean;
+  byokManaged?: true;
   organizationAdopted?: true;
   installed: boolean;
   updatedAt: string;
@@ -256,6 +257,7 @@ function validRecord(value: unknown): value is PluginMarketInstallationRecord {
       record.source === 'legacy-adopted' ||
       record.source === 'git-market' ||
       record.source === 'local-market') &&
+    (record.byokManaged === undefined || record.byokManaged === true) &&
     (record.defaultInstall === undefined || typeof record.defaultInstall === 'boolean') &&
     (record.organizationAdopted === undefined || record.organizationAdopted === true) &&
     typeof record.installed === 'boolean' &&

@@ -39,6 +39,7 @@ export function ModelHarnessPicker({
   locked = false,
   selectOnClick = false,
   pluginHarnesses,
+  boundPluginUnavailable,
   onChange,
 }: {
   entry: UnifiedModelEntry;
@@ -47,6 +48,7 @@ export function ModelHarnessPicker({
   locked?: boolean;
   selectOnClick?: boolean;
   pluginHarnesses?: readonly HostRoutedPluginHarnessOption[];
+  boundPluginUnavailable?: React.ReactNode;
   onChange: (engine: UnifiedEngine) => void;
 }) {
   const { t } = useTranslation();
@@ -128,6 +130,7 @@ export function ModelHarnessPicker({
           </div>
         );
       })}
+      {!locked && boundPluginUnavailable}
       {visiblePlugins.map(({ engine, active, onSelect }) => (
         <div
           key={`plugin:${engine.key}`}

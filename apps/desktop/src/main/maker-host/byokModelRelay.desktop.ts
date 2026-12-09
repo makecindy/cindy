@@ -1,10 +1,10 @@
-import { isByokProviderId, isModelDisabled, isProviderDisabled } from '@cindy/model-providers';
+import { isByokProviderId, isModelDisabled, isProviderDisabled, isModelSelectableForNewRoute } from '@cindy/model-providers';
 
-import { isPureHostRoutedPluginEngine, pluginEngineHostRoutedProviderId, supportsPluginEngineHostProvider } from '../../shared/pluginEngines.js';
+import { isPureHostRoutedPluginEngine, pluginEngineHostRoutedProviderId, supportsPluginEngineHostProvider, supportsPluginEngineHostModel } from '../../shared/pluginEngines.js';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending, onAppSessionInvalidated } from '../appSessionState.js';
 import { onAuthStateChange } from '../authManager.js';
-import { findGhostForInstanceId, readByokModelRelayOrganization } from '../cindy-brain/index.js';
+import { findGhostForInstanceId, readByokModelRelayOrganization, readBoundByokModels } from '../cindy-brain/index.js';
 import { getPluginHarnessRegistry, readPublishedPluginHarness } from '../cindy-brain/pluginHarnesses.js';
 import { captureDataOwnerBroadcastScope } from '../device-link/broadcast-tap.js';
 import { readByokCredential, readByokInferenceBase, readByokRelayAuthority, readReadyByokOrganization } from '../model-access/byokCredentials.js';
@@ -50,6 +50,9 @@ export async function openDesktopByokModelRelay(
   if (!isByokProviderId(providerId) || !modelId || modelId === 'default') {
     throw new Error('Choose an available enterprise BYOK model for this task engine.');
   }
+  const boundModels = readBoundByokModels(harness.ghostId);
+  const bound = boundModels !== undefined;
+  if (bound && !boundModels[providerId]?.includes(modelId)) throw denied('The selected model is not bound to this plugin engine.');
   const ownerScope = activeOwnerScopeKey();
   const scope = captureDataOwnerBroadcastScope();
   const ownerCurrent = () => !isAppSessionBoundaryPending() && ownerScope === activeOwnerScopeKey();
@@ -57,10 +60,12 @@ export async function openDesktopByokModelRelay(
 
   const readAllowedModel = () => {
     const provider = getActiveCatalog().providers.find(p => p.id === providerId);
-    const model = provider?.models[CLAUDE]?.find(m => m.id === modelId);
+    const model = (bound ? provider?.byokPluginModels : provider?.models[CLAUDE])?.find(m => m.id === modelId);
     if (!provider || !model || provider.source !== 'organization' || provider.access?.kind !== 'managed'
-      || provider.routing?.[CLAUDE]?.wireProtocol !== MESSAGES) return undefined;
+      || (bound ? model.byokPluginEngine?.wireProtocol : provider.routing?.[CLAUDE]?.wireProtocol) !== MESSAGES) return undefined;
     const overrides = readModelDisableOverrides();
+    if (bound) return isProviderDisabled(overrides, providerId) || isModelDisabled(overrides, providerId, modelId)
+      || !isModelSelectableForNewRoute(model) ? undefined : model;
     const verdict = checkModelRoute([{
       ...provider, connected: true, suspended: isProviderDisabled(overrides, providerId),
       models: { [CLAUDE]: [{ ...model, disabled: model.disabled || isModelDisabled(overrides, providerId, modelId) }] },
@@ -72,7 +77,9 @@ export async function openDesktopByokModelRelay(
     if (!ownerCurrent() || readReadyByokOrganization(providerId) !== organization
       || !credentialAuthority || credentialAuthority !== readByokRelayAuthority(providerId)) return false;
     const published = readPublishedPluginHarness(harnessKey);
-    if (!published || !supportsPluginEngineHostProvider(published, providerId)) return false;
+    if (!published || !supportsPluginEngineHostModel(published, providerId, modelId)) return false;
+    const currentBinding = readBoundByokModels(harness.ghostId);
+    if (bound !== (currentBinding !== undefined) || (bound && !currentBinding?.[providerId]?.includes(modelId))) return false;
     const prefs = readPluginEnginePrefs(harnessKey);
     const installed = findGhostForInstanceId(harness.ghostId);
     if (prefs.suspended && !isPureHostRoutedPluginEngine({
@@ -82,7 +89,7 @@ export async function openDesktopByokModelRelay(
     return !prefs.disabledModels?.includes(modelId) && !!installed?.enabled
       && installed.dir === ghost.dir && installed.approval?.state === 'approved'
       && installed.approval.revision === revision
-      && installed.approvedByokModelRelay?.includes(harness.harnessId) === true
+      && (bound || installed.approvedByokModelRelay?.includes(harness.harnessId) === true)
       && readByokModelRelayOrganization(harness.ghostId) === organization
       && !!readAllowedModel();
   };
@@ -94,7 +101,7 @@ export async function openDesktopByokModelRelay(
   }
   const upstreamUrl = `${upstreamBase}/v1/messages`;
 
-  return openByokModelRelay({
+  const relay = await openByokModelRelay({
     metadata: {
       modelId, protocol: MESSAGES,
       ...hostModelProxyLimits(model),
@@ -102,7 +109,7 @@ export async function openDesktopByokModelRelay(
     current,
     resolveUpstream: () => {
       if (readByokInferenceBase(providerId) !== upstreamBase) return null;
-      const key = readByokCredential(providerId, CLAUDE);
+      const key = readByokCredential(providerId, bound ? "byok-plugin" : CLAUDE);
       return key ? { url: upstreamUrl, key } : null;
     },
     outboundFetch: (url, init, beforeDispatch) => outboundFetch(url, init, beforeDispatch),
@@ -115,7 +122,9 @@ export async function openDesktopByokModelRelay(
       return () => stops.forEach(stop => stop());
     },
     beginUsage() {
-      const company = companyExecutionReporting()?.direct(providerId, CLAUDE) ? startCompanyUsage() : undefined;
+      const reporting = companyExecutionReporting();
+      const company = (bound ? reporting?.directByokPlugin?.(providerId) : reporting?.direct(providerId, CLAUDE))
+        ? startCompanyUsage() : undefined;
       return (usage, recordedAt) => {
         if (!ownerCurrent()) return;
         const deltas = {
@@ -138,4 +147,5 @@ export async function openDesktopByokModelRelay(
       };
     },
   });
+  return bound ? { ...relay, byokRelay: { ...relay.byokRelay!, administratorAuthorized: () => current() } } : relay;
 }

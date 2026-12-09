@@ -1027,6 +1027,29 @@ describe('BYOK host-routed plugin engine trigger', () => {
     expect(trigger.textContent).toBe(displayName);
   });
 
+  it('selects a plugin-only BYOK model through the picker without an invented built-in engine', async () => {
+    const view = { ...droid, boundByokModels: { [byok.id]: [sonnetId] } };
+    const provider: ProviderView = {
+      ...byok, agents: [], routing: {}, models: {},
+      byokPluginEngine: { market: 'organization', pluginId: 'c' + 'a'.repeat(24), ghostId: 'droid', name: 'Factory Droid' },
+      byokPluginModels: [{ ...row(sonnetId, 'Bound Sonnet'), byokPluginEngine: { wireProtocol: 'anthropic-messages' } }],
+    };
+    const onSelect = vi.fn();
+    render(React.createElement(ModelSelectorContent, {
+      purpose: 'chat', modelId: 'claude-opus-5', effort: 'high', vendorKey: 'cc', remoteAgent: undefined,
+      onModelChange: vi.fn(), onEffortChange: vi.fn(), providersOverride: [provider],
+      pluginEngines: { engines: [view], active: null, onSelect },
+    }));
+    showAllModels();
+    const list = within(screen.getByRole('listbox', { name: 'Models' }));
+    expect(list.getByText('Bound Sonnet')).toBeTruthy();
+    expect(list.queryByRole('group', { name: 'Factory Droid' })).toBeNull();
+    await act(async () => { fireEvent.click(list.getByRole('option', { name: 'Factory Droid' })); });
+    expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({
+      providerId: pluginEngineHostRoutedProviderId(view.key, byok.id), modelId: sonnetId,
+    }));
+  });
+
   it('keeps the unavailable label when only another source knows the model', () => {
     const unrelated = source('other-source', 'claude-code', 'anthropic-messages', row(sonnetId, 'Wrong source name'), 'user');
     renderTrigger(droid, byok.id, sonnetId, [unrelated]);

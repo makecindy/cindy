@@ -38,6 +38,7 @@ export interface ModelConfigFlyoutProps {
   engineLocked?: boolean;
   harnessOnly?: boolean;
   pluginHarnesses?: readonly HostRoutedPluginHarnessOption[];
+  boundPluginUnavailable?: React.ReactNode;
   onEngineChange: (engine: UnifiedEngine) => void;
   onEffortChange: (effort: Effort) => void;
   onFastChange: (enabled: boolean | 'ultrafast') => void;
@@ -60,6 +61,7 @@ export function ModelConfigFlyout({
   engineLocked = false,
   harnessOnly = false,
   pluginHarnesses,
+  boundPluginUnavailable,
   onEngineChange,
   onEffortChange,
   onFastChange,
@@ -209,6 +211,7 @@ export function ModelConfigFlyout({
         locked={engineLocked}
         selectOnClick={harnessOnly}
         pluginHarnesses={pluginHarnesses}
+        boundPluginUnavailable={boundPluginUnavailable}
         onChange={onEngineChange}
       />
 

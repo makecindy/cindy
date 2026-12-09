@@ -18176,6 +18176,11 @@
       "switchToQueue": "Poner en cola por defecto"
     },
     "pluginEngines": {
+      "byokManaged": "Gestionado por el proveedor BYOK {{name}}",
+      "byokInstalling": "Instalando",
+      "byokInstallFailed": "Error de instalación",
+      "byokUnsupported": "No compatible con este dispositivo",
+      "byokRetryInstall": "Reintentar instalación",
       "group": "Motores de complementos",
       "genericName": "Motor de complemento",
       "defaultModel": "Modelo predeterminado",

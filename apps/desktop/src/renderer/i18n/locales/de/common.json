@@ -18004,6 +18004,11 @@
       "switchToQueue": "Standardmäßig einreihen"
     },
     "pluginEngines": {
+      "byokManaged": "Verwaltet vom BYOK-Anbieter {{name}}",
+      "byokInstalling": "Wird installiert",
+      "byokInstallFailed": "Installation fehlgeschlagen",
+      "byokUnsupported": "Auf diesem Gerät nicht unterstützt",
+      "byokRetryInstall": "Installation erneut versuchen",
       "group": "Plugin-Engines",
       "genericName": "Plugin-Engine",
       "defaultModel": "Standardmodell",

@@ -1,5 +1,6 @@
 import { assertDetailMatchesSummary, createOfficialModelPager } from './officialModelPageCore.js';
 import { retryLedgerAdmission } from './ledgerWriteLock.js';
+import { readByokPluginDirectory, setByokPluginInstallState } from '../model-access/byokCredentials.js';
 import { defaultInstallSubject } from './defaultInstallSubject.js';
 import { assertConfirmedGhostUninstallOwner } from '../cindy-brain/confirmedGhostUninstall.js';
 import type { ConfirmedGhostUninstall } from '../../shared/ghost.js';
@@ -38,6 +39,7 @@ import { app, dialog } from 'electron';
 
 import {
   GHOST_ICON_MAX_BYTES,
+  declaredGhostHarnesses,
   ghostInstallApprovalToken,
   ghostIconMimeType,
   ghostReadmeLocale,
@@ -448,6 +450,16 @@ function trustedOrganizationNamespace(
     !isValidPluginNamespace(auth.user.orgSlug)
   ) return undefined;
   return auth.user.orgSlug;
+}
+
+function acceptsByokBinding(owner: ActiveAppSession, plugin: VisiblePluginSummary | VisiblePluginDetail): boolean {
+  const directory = readByokPluginDirectory();
+  const namespace = trustedOrganizationNamespace(plugin, owner);
+  return directory.live && plugin.scope === 'organization' && namespace !== undefined
+    && (!hasDeliveryNamespace(plugin) || plugin.namespace === namespace)
+    && directory.organizationId === plugin.organizationId
+    && directory.providers.some(provider => provider.pluginEngine?.pluginId === plugin.id
+      && provider.pluginEngine.ghostId === plugin.ghostId);
 }
 
 function organizationDeliveryTarget<T extends VisiblePluginSummary | VisiblePluginDetail>(
@@ -1282,6 +1294,8 @@ function removalNoticeKey(owner: ActiveAppSession): string {
 }
 
 export class PluginMarketService {
+  private byokBindingFlight: Promise<void> | null = null;
+  private byokBindingQueued = false;
   private readonly snapshotFlights = new Map<string, MarketSnapshotFlight>();
   private readonly officialModelPage = createOfficialModelPager();
   private readonly catalogFlights = new Map<string, { promise: Promise<MarketCatalog>; generation: string }>();
@@ -1659,6 +1673,11 @@ export class PluginMarketService {
     ledger: PluginMarketLedger,
     plugin: VisiblePluginSummary | VisiblePluginDetail,
   ): GhostInstallConsentPolicy {
+    const record = serverInstallation(ledger, plugin);
+    if (record?.installed && record.byokManaged) {
+      return acceptsByokBinding(owner, plugin)
+        ? { mode: 'exempt', reason: 'byok-binding' } : { mode: 'automatic' };
+    }
     if (plugin.defaultInstall !== true) return { mode: 'automatic' };
     try {
       if (ledger.isDefaultInstallSuppressed(defaultInstallSubject(owner), plugin.id)) {
@@ -3028,6 +3047,105 @@ export class PluginMarketService {
     return result;
   }
 
+  reconcileByokBindings(): Promise<void> {
+    if (this.byokBindingFlight) {
+      this.byokBindingQueued = true;
+      return this.byokBindingFlight;
+    }
+    const run = (async () => {
+      do {
+        this.byokBindingQueued = false;
+        await this.reconcileByokBindingsOnce();
+      } while (this.byokBindingQueued);
+    })();
+    this.byokBindingFlight = run;
+    void run.finally(() => { if (this.byokBindingFlight === run) this.byokBindingFlight = null; }).catch(() => {});
+    return run;
+  }
+
+  waitForByokBindingReconciliation(): Promise<void> {
+    return this.byokBindingFlight ?? Promise.resolve();
+  }
+
+  private async reconcileByokBindingsOnce(): Promise<void> {
+    const directory = readByokPluginDirectory();
+    if (!directory.live || !canCaptureMarketOwner()) return;
+    const owner = captureMarketOwner();
+    const ledger = this.ledgerForOwner(owner);
+    const auth = getAuthState();
+    const namespace = auth.user?.orgSlug;
+    if (owner.mode !== 'cloud' || auth.user?.orgId !== directory.organizationId || !isValidPluginNamespace(namespace)) return;
+    const desired = new Map(directory.providers.flatMap(provider => provider.pluginEngine
+      ? [[provider.pluginEngine.pluginId, provider.pluginEngine] as const] : []));
+    const stillBound = (pluginId: string, ghostId: string) => {
+      requireSameMarketOwner(owner);
+      const current = readByokPluginDirectory();
+      return current.live && current.organizationId === directory.organizationId
+        && current.providers.some(p => p.pluginEngine?.pluginId === pluginId && p.pluginEngine.ghostId === ghostId);
+    };
+    for (const record of Object.values(ledger.read().installations)) {
+      if (!record.installed || !record.byokManaged || record.organizationId !== directory.organizationId
+        || record.namespace !== namespace || stillBound(record.pluginId, record.ghostId)) continue;
+      try {
+        await this.withMutation(record.pluginId, async () => {
+          const assertUnbound = () => {
+            if (stillBound(record.pluginId, record.ghostId)) throw new Error('BYOK binding was restored');
+          };
+          assertUnbound();
+          const current = ledger.installationForAuthorization(record);
+          if (!current?.installed || !current.byokManaged || current.pluginId !== record.pluginId) return;
+          const installed = installedGhostMatchingMarketPluginNow(current);
+          if (installed) {
+            if (!serverRecordMatchesInstalledGhost(record.pluginId, installed, current)) return;
+            await uninstallGhostAndCleanup(installedGhostPhysicalRelId(installed), { skipMarketLedger: true, assertCurrent: assertUnbound });
+          }
+          await this.withCapturedLedgerMutation(ledger, () => { ledger.markRemovedRecordIfUnchanged(current, null); });
+        });
+      } catch { log.warn('BYOK managed Plugin removal deferred', { ghostId: record.ghostId }); }
+    }
+    const endpoint = getClientEndpoint('pluginApiBaseUrl');
+    if (!endpoint) return;
+    for (const binding of desired.values()) {
+      if (this.getActiveRateLimitRetryAt(owner, endpoint) !== null) break;
+      try {
+        if (!stillBound(binding.pluginId, binding.ghostId)) continue;
+        await this.withMutation(binding.pluginId, async () => {
+          if (!stillBound(binding.pluginId, binding.ghostId)) return;
+          const target = { ghostId: binding.ghostId, namespace, scope: 'organization' };
+          const local = this.localInstallSnapshot(ledger);
+          const existing = snapshotGhost(local, target);
+          const record = snapshotInstallation(local, target);
+          if (existing && (record?.source !== 'market' || record.organizationId !== directory.organizationId || record.namespace !== namespace
+            || !serverRecordMatchesInstalledGhost(binding.pluginId, existing, record))) {
+            setByokPluginInstallState(binding.pluginId, 'failed');
+            return;
+          }
+          if (existing) {
+            setByokPluginInstallState(binding.pluginId, 'installed');
+            return;
+          }
+          setByokPluginInstallState(binding.pluginId, 'installing');
+          const detail = await this.api.detail(binding.pluginId, { usage: 'none' });
+          if (detail.id !== binding.pluginId || detail.ghostId !== binding.ghostId || !acceptsByokBinding(owner, detail)) throw new Error('BYOK binding is no longer eligible');
+          await this.installDetail(detail, {
+            consent: { mode: 'exempt', reason: 'byok-binding' },
+            installSource: 'organization_assignment',
+            expectedInstalled: false,
+          }, owner, ledger, local);
+          if (stillBound(binding.pluginId, binding.ghostId)) setByokPluginInstallState(binding.pluginId, 'installed');
+        });
+      } catch (error) {
+        try {
+          if (stillBound(binding.pluginId, binding.ghostId)) {
+            setByokPluginInstallState(binding.pluginId, isIpcError(error) && error.code === 'GHOST_HOST_UNSUPPORTED' ? 'unsupported' : 'failed');
+          }
+        } catch { }
+        log.warn('BYOK managed Plugin installation deferred', { ghostId: binding.ghostId });
+        if (this.recordCaughtRateLimit(owner, error, endpoint)) break;
+      }
+    }
+  }
+
   async uninstall(pluginId: string, confirmed?: ConfirmedGhostUninstall): Promise<{ ok: true }> {
     if (!parseCustomMarketPluginId(pluginId) && !isValidPluginResourceId(pluginId)) {
       throwIpcError('INVALID_PARAMS', 'Invalid Plugin ID');
@@ -3057,6 +3175,7 @@ export class PluginMarketService {
       if (!record) {
         throwIpcError('NOT_FOUND', 'The market Plugin is not installed');
       }
+      if (record.byokManaged) throwIpcError('PERMISSION_DENIED', 'This Plugin is managed by an enterprise BYOK supplier');
       const installSubject = defaultInstallSubject(owner);
       requireSameMarketOwner(owner);
       const installed = installedGhostMatchingMarketPlugin(record, roster);
@@ -3127,6 +3246,7 @@ export class PluginMarketService {
       ...deliveryNamespaceFields(ghost),
     });
     if (!record) return null;
+    if (record.byokManaged) throwIpcError('PERMISSION_DENIED', 'This Plugin is managed by an enterprise BYOK supplier');
     const identity = readInstalledMarketManifestIdentity(ghost.dir);
     if (!identity || identity.manifest.id !== record.ghostId || identity.manifest.version !== record.version ||
         !verifyInstalledMarketManifest(record, identity, {
@@ -3923,7 +4043,9 @@ export class PluginMarketService {
     const assertInstallIdentityCurrent = (): void => {
       requireSameMarketOwner(owner);
       if (options.consent.mode === 'exempt' &&
-          (this.serverDefaultInstallUpdateConsent(owner, ledger, serverPlugin).mode !== 'exempt' ||
+          ((options.consent.reason === 'byok-binding'
+            ? !acceptsByokBinding(owner, serverPlugin)
+            : this.serverDefaultInstallUpdateConsent(owner, ledger, serverPlugin).mode !== 'exempt') ||
            !isGhostAvailableForActiveSession(plugin.ghostId))) {
         throw new SilentDefaultInstallCancelledError('Default Plugin delivery is no longer eligible');
       }
@@ -3938,12 +4060,20 @@ export class PluginMarketService {
     if (!admissionManifest.ok) {
       throwIpcError('GHOST_FILE_INVALID', 'This Plugin manifest is not supported');
     }
+    if (options.consent.mode === 'exempt' && options.consent.reason === 'byok-binding' &&
+      !declaredGhostHarnesses(admissionManifest.manifest).some(harness => harness.byokModelRelay?.protocol === 'anthropic-messages')) {
+      throwIpcError('PRECONDITION_FAILED', 'Bound Plugin does not declare enterprise BYOK relay');
+    }
     const brokerPortError = ghostBrokerRedirectPortInstallError(admissionManifest.manifest);
     if (brokerPortError) {
       throwIpcError(brokerPortError.code, brokerPortError.reason);
     }
     const existing = snapshotGhost(local, plugin);
     const currentRecord = serverInstallation(ledger, plugin);
+    if (currentRecord?.byokManaged && currentRecord.installed &&
+      (options.consent.mode !== 'exempt' || options.consent.reason !== 'byok-binding')) {
+      throwIpcError('PERMISSION_DENIED', 'This Plugin is managed by an enterprise BYOK supplier');
+    }
     if (isLegacySimulatorListing(plugin) && existing?.manifest.id === SIMULATOR_ID) {
       throwIpcError('PRECONDITION_FAILED', 'The migrated simulator cannot be replaced by a legacy-ID package');
     }
@@ -3976,6 +4106,7 @@ export class PluginMarketService {
       }
     }
 
+    assertInstallIdentityCurrent();
     options.progress?.expect(plugin.currentRelease.sizeBytes);
     const downloadServerRoot = getClientEndpoint('pluginApiBaseUrl').replace(/\/+$/, '');
     const download = await this.api.download(plugin.id, plugin.currentRelease.id);
@@ -4268,6 +4399,7 @@ export class PluginMarketService {
           };
           const next = await this.withCapturedLedgerMutation(ledger, () => {
             const next = { ...recordFrom(plugin, 'market', manifestIdentity),
+              ...((options.consent.mode === 'exempt' && options.consent.reason === 'byok-binding') || (currentRecordNow?.installed && currentRecordNow.byokManaged) ? { byokManaged: true as const } : {}),
               ...(options.verifiedServerRoot ? { serverRoot: options.verifiedServerRoot } : {}) };
             stageRemoteOperationBinding(options.remoteOperation, ledger, next, committed);
             if (simulatorMigration) {
@@ -5449,6 +5581,7 @@ export class PluginMarketService {
       this.automaticUpgradeConsentHolds.delete(retryKey);
     }
     if (
+      (record?.byokManaged === true && !acceptsByokBinding(owner, summary)) ||
       (record?.source !== 'market' && record?.source !== 'legacy-adopted') ||
       (installState !== 'update-available' && !recoverUi) ||
       isPluginDowngrade(summary.currentRelease.version, binding.ghost) ||
@@ -5531,6 +5664,7 @@ export class PluginMarketService {
         requireSameMarketOwner(owner);
         assertDetailMatchesSummary(summary, detail);
         const consent = this.serverDefaultInstallUpdateConsent(owner, ledger, detail);
+        if (fresh.record?.byokManaged && (consent.mode !== 'exempt' || consent.reason !== 'byok-binding')) return;
         if (fresh.installState === 'installed' && consent.mode !== 'exempt') return;
         await this.installDetail(
           detail,

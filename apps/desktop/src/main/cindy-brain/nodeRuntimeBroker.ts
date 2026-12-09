@@ -1543,7 +1543,7 @@ export class GhostNodeRuntimeBroker {
         };
       }
       if (byokRelay && (!isLocalWorkspace || !stillApproved() || !byokRelay.current()
-        || !ghost.approvedByokModelRelay?.includes(harnessId))) {
+        || (!ghost.approvedByokModelRelay?.includes(harnessId) && !byokRelay.administratorAuthorized?.()))) {
         throw revokedStartup();
       }
       const hostModelProxy = options?.hostModelProxy;

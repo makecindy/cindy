@@ -54,12 +54,12 @@ export type GhostInstallConsentPolicy =
       allowDeferAfterEngineTurns?: true;
     }
   | { mode: 'automatic' }
-  | { mode: 'exempt'; reason: 'server-default-install' };
+  | { mode: 'exempt'; reason: 'server-default-install' | 'byok-binding' };
 
 export type GhostInstallConsentDecision =
   | { mode: 'confirmed'; key: string; forced?: true; uiCapabilityUnsupported?: true; freshGrant?: true; confirmedEngineTurnCount?: number; deferAfterEngineTurns?: true }
   | { mode: 'unprompted' }
-  | { mode: 'exempt'; reason: 'server-default-install' };
+  | { mode: 'exempt'; reason: 'server-default-install' | 'byok-binding' };
 
 const pendingPromptAborts = new Set<AbortController>();
 
@@ -353,7 +353,7 @@ export function assertGhostEngineInterruptionConsent(
 }
 
 export function confirmedUiCapability(decision: GhostInstallConsentDecision, installed: InstalledGhost | null | undefined, next: GhostManifest): boolean | undefined {
-  if (decision.mode === 'exempt' && decision.reason === 'server-default-install') {
+  if (decision.mode === 'exempt') {
     return pluginHasToolUi(next) ? true : undefined;
   }
   if (decision.mode !== 'confirmed') return undefined;

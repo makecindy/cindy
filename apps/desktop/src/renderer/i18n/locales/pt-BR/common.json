@@ -18176,6 +18176,11 @@
       "switchToQueue": "Colocar na fila por padrão"
     },
     "pluginEngines": {
+      "byokManaged": "Gerenciado pelo provedor BYOK {{name}}",
+      "byokInstalling": "Instalando",
+      "byokInstallFailed": "Falha na instalação",
+      "byokUnsupported": "Não compatível com este dispositivo",
+      "byokRetryInstall": "Tentar instalar novamente",
       "group": "Mecanismos de plugins",
       "genericName": "Mecanismo de plugin",
       "defaultModel": "Modelo padrão",

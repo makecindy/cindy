@@ -2911,6 +2911,7 @@ export function GhostPluginCard({
     const source = item.installationSource;
     installationLabel = t(`mcpApps.source.${source?.kind ?? 'unknown'}`, { namespace: source?.namespace });
   }
+  if (item.byokManagedBy) installationLabel = t('newChat.pluginEngines.byokManaged', { name: item.byokManagedBy.join(' · ') });
   const visibleAuthor = origin === 'public' && publisherKind !== 'official' ? null : author;
   const sourceMarkLabel = !origin || (origin === 'public' && !hasPublicBadge) ? installationLabel : undefined;
   const installationMetadata = sourceMarkLabel ? undefined : installationLabel;

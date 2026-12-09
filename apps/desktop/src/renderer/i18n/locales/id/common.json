@@ -17986,6 +17986,11 @@
       "switchToQueue": "Antrekan sebagai bawaan"
     },
     "pluginEngines": {
+      "byokManaged": "Dikelola penyedia BYOK {{name}}",
+      "byokInstalling": "Menginstal",
+      "byokInstallFailed": "Instalasi gagal",
+      "byokUnsupported": "Tidak didukung di perangkat ini",
+      "byokRetryInstall": "Ulangi instalasi",
       "group": "Mesin plugin",
       "genericName": "Mesin plugin",
       "defaultModel": "Model bawaan",

@@ -982,7 +982,7 @@ import {
   registerByokImageChannels,
 } from './byokImageChannel.js';
 import { createCustomImageChannel, registerCustomImageChannels } from './customImageChannel.js';
-import { readByokCredential, readByokInferenceBase } from '../model-access/byokCredentials.js';
+import { readByokCredential, readByokInferenceBase, readByokPluginDirectory } from '../model-access/byokCredentials.js';
 import type { AgentKind } from '@cindy/model-providers';
 import { resolveCustomMediaConnection, isCustomVideoProvider, customMediaAgents as declaredCustomMediaAgents, customMediaGuideProtocol, mediaGuideScope, mediaGuideTarget, isCustomMediaGuideProvider } from './customMediaConnection.js';
 import { videoConnectionRevision } from '../cindy-media/customVideoProtocol.js';
@@ -1513,8 +1513,14 @@ function projectGhostForRenderer(ghost: InstalledGhost): InstalledGhost {
       0,
     );
     const suggest = getGhostOauthReauthSuggest(runtimeManifest, storeId);
+    const record = typeof ghost.namespace === 'string' && ghost.namespace !== 'local'
+      ? getPluginMarketLedger().installationForAuthorization({ ghostId: ghost.manifest.id, namespace: ghost.namespace }) : null;
+    const managedBy = record?.byokManaged && record.installed && record.sha256 === ghost.installedPackageSha256
+      ? readByokPluginDirectory().providers.filter(p => p.pluginEngine?.pluginId === record.pluginId
+        && p.pluginEngine.ghostId === record.ghostId).map(p => p.name) : undefined;
     return {
       ...ghost,
+      ...(managedBy ? { byokManagedBy: managedBy } : {}),
       ...(expiredAccountCount > 0 ? { oauthAuthorizationExpired: { expiredAccountCount } } : {}),
       ...(suggest
         ? {
@@ -4571,6 +4577,24 @@ export function loadGhostFirstPartyFactsForGhost(
 export function readByokModelRelayOrganization(ghostId: string): string | null {
   const loaded = loadGhostFirstPartyFactsForGhost(ghostId, 'runtime');
   return loaded.kind === 'ready' ? byokModelRelayOrganization(loaded.facts) : null;
+}
+
+export function readBoundByokModels(ghostId: string): Record<string, string[]> | undefined {
+  const directory = readByokPluginDirectory();
+  const result = loadGhostFirstPartyFactsForGhost(ghostId, 'runtime');
+  if (result.kind !== 'ready' || result.facts.marketRecord?.source !== 'market') return undefined;
+  const record = getPluginMarketLedger().installationForAuthorization(pluginMarketAuthorizationTargetFor(ghostId));
+  if (!record || !record.installed || record.scope !== 'organization'
+    || record.source !== 'market' || record.ghostId !== result.facts.ghostId || record.namespace !== result.facts.namespace
+    || record.sha256 !== result.facts.approvedPackageSha256) return undefined;
+  if (!directory.organizationId || record.organizationId !== directory.organizationId
+    || byokModelRelayOrganization(result.facts) !== directory.organizationId) return record.byokManaged ? {} : undefined;
+  const bound = directory.providers.filter(provider =>
+    provider.pluginEngine?.pluginId === record.pluginId && provider.pluginEngine.ghostId === record.ghostId);
+  if (!bound.length) return record.byokManaged ? {} : undefined;
+  return Object.fromEntries(bound.map(provider => [
+    provider.id, directory.live ? provider.models.filter(model => model.pluginEngine?.wireProtocol === "anthropic-messages").map(model => model.id) : [],
+  ]));
 }
 
 function isGhostTokenBrokerAuthorized(
@@ -9943,6 +9967,7 @@ export function registerGhostIpc(
   configurePluginHarnessRegistry({
     listGhosts: availableGhosts,
     canRelayByokModels: (ghostId) => readByokModelRelayOrganization(ghostId) !== null,
+    boundByokModels: readBoundByokModels,
     isAvailable: isGhostAvailableForActiveSession,
     readAvailability: (ghostId) => publishedHarnessesStore().read(ghostId),
     uiLocale: () => currentGhostAppContext().context.uiLocale,

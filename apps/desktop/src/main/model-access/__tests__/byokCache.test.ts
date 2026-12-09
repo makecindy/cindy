@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
+import { ServerApiError } from '../../serverApiClient.js';
 import { byokCacheKey, createByokCache, sha256Hex } from '../byokCache.js';
 import { createByokSync } from '../byokSync.js';
 const owner = { scope: 'generation-1', cacheScope: 'member-a:cn:org-a', organizationId: 'org-a' };
@@ -63,6 +64,35 @@ function fixture() {
   };
 }
 describe('encrypted BYOK snapshot contract', () => {
+  it('accepts a newly negotiated binding at the cached revision without granting authority from cache', async () => {
+    const h = fixture();
+    const oldFetch = vi.fn().mockRejectedValueOnce(new ServerApiError('INVALID_PARAMS', 400, 'old schema'))
+      .mockResolvedValueOnce({ ...directory, schemaVersion: 2 }).mockResolvedValueOnce(credentials);
+    const old = createByokSync({ cache: h.cache, fetch: oldFetch, replace: vi.fn() });
+    old.setOwner(owner);
+    await old.sync();
+    expect(h.cache.load(owner)?.capabilities).toEqual([]);
+    const binding = { market: 'organization', pluginId: 'c' + 'a'.repeat(24), ghostId: 'droid', name: 'Droid' };
+    const replace = vi.fn();
+    const fetch = vi.fn().mockResolvedValueOnce({ ...directory, schemaVersion: 3, providers: [{ ...provider, pluginEngine: binding }] })
+      .mockResolvedValueOnce(credentials);
+    const sync = createByokSync({ cache: h.cache, fetch, replace });
+    sync.setOwner({ ...owner, scope: 'generation-2' });
+    expect(replace.mock.lastCall?.[3]).toBe(false);
+    await sync.sync();
+    expect(fetch.mock.calls[0]?.[1].headers).toEqual({ 'X-Cindy-Model-Capabilities': 'byok_plugin_engines' });
+    expect(replace.mock.lastCall?.[2][0].pluginEngine).toEqual(binding);
+    expect(replace.mock.lastCall?.[3]).toBe(true);
+    expect(h.cache.load(owner)?.capabilities).toEqual(['byok_plugin_engines']);
+    const restored = vi.fn();
+    createByokSync({ cache: h.cache, fetch: vi.fn(), replace: restored }).setOwner({ ...owner, scope: 'generation-3' });
+    expect(restored.mock.lastCall?.[2][0].pluginEngine).toEqual(binding);
+    expect(restored.mock.lastCall?.[3]).toBe(false);
+    fetch.mockRejectedValueOnce(new Error('offline'));
+    await sync.sync();
+    expect(replace.mock.lastCall?.[3]).toBe(true);
+  });
+
   it.each([
     { schemaVersion: 2, field: 'icon', value: '<svg/>' },
     {

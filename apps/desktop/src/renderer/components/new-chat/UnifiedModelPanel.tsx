@@ -56,10 +56,12 @@ import { Check, ChevronRight, History, LayoutGrid, Loader2, Sparkles, Star, Tria
 import { useTranslation } from 'react-i18next';
 import { useInitialPaint } from '@/hooks/useInitialPaint';
 import { SearchInput } from '@/components/ui/search-input';
+import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 
 import {
   unifiedModelEntries,
+  isModelSelectableForNewRoute,
   type CatalogModel,
   type ProviderView,
   type UnifiedModelEntry,
@@ -2077,6 +2079,59 @@ function UnifiedModelPanelContent({
     else visibleGroups.set(index, [measurement]);
   }
 
+  const boundPluginOnlyRows = !deviceId && pluginEngines ? providers.flatMap(provider => {
+    if (!provider.byokPluginEngine || provider.suspended || provider.hidden ||
+      (listRail.kind !== 'all' && (listRail.kind !== 'provider' || listRail.providerId !== provider.id))) return [];
+    return (provider.byokPluginModels ?? []).filter(model =>
+      isModelSelectableForNewRoute(model) &&
+      !entries.some(entry => entry.providerId === provider.id && entryModelIds(entry).includes(model.id)) &&
+      (!query.trim() || [model.name, model.id, provider.name, provider.byokPluginEngine!.name]
+        .some(value => value.toLowerCase().includes(query.trim().toLowerCase())))
+    ).map(model => ({ provider, model }));
+  }) : [];
+  const boundPluginUnavailable = (provider: ProviderView) => (
+    <div className="flex items-center justify-between gap-2 px-2 py-1 text-12 text-[var(--text-secondary)]">
+      <span className="min-w-0">
+        {provider.byokPluginEngine?.name} · {t(provider.byokPluginInstallState === 'installing'
+          ? 'newChat.pluginEngines.byokInstalling' : provider.byokPluginInstallState === 'unsupported'
+            ? 'newChat.pluginEngines.byokUnsupported' : provider.byokPluginInstallState === 'failed'
+              ? 'newChat.pluginEngines.byokInstallFailed' : 'newChat.pluginEngines.unavailable')}
+      </span>
+      {provider.byokPluginInstallState !== 'installing' && provider.byokPluginInstallState !== 'installed' && (
+        <Button size="sm" variant="secondary" disabled={interactionDisabled || actionPending}
+          onClick={() => void runExternal(async () => { await window.electronAPI.modelAccess.retryByok(); return true; })}>
+          {t('newChat.pluginEngines.byokRetryInstall')}
+        </Button>
+      )}
+    </div>
+  );
+  const boundPluginOnlyPrefix = boundPluginOnlyRows.map(({ provider, model }) => {
+    const engines = matchingHostRoutedPluginHarnesses(pluginEngines?.engines ?? [],
+      { providerId: provider.id, modelId: model.id, capabilities: {} }, deviceId, provider);
+    return (
+      <div key={JSON.stringify([provider.id, model.id])} className="px-2 py-1">
+        <span className="block text-12 text-[var(--text-secondary)]">{providerHeading(provider.id)}</span>
+        <span className="block text-13 font-medium">{model.name}</span>
+        {engines.length && provider.connected ? engines.map(engine => (
+          <button key={engine.key} type="button" role="option"
+            aria-selected={pluginEngines?.active?.providerId === pluginEngineHostRoutedProviderId(engine.key, provider.id) && pluginEngines.active.modelId === model.id}
+            className={cn(COMPOSER_MENU_ROW, 'flex w-full gap-1.5 px-2 py-1.5 text-left')}
+            disabled={interactionDisabled || actionPending}
+            onClick={() => void runExternal(async () => {
+              const result = await pluginEngines!.onSelect({
+                providerId: pluginEngineHostRoutedProviderId(engine.key, provider.id),
+                modelId: model.id, permissionMode: engine.defaultPermissionMode,
+              });
+              if (result !== false) onPluginEnginePicked?.();
+              return result;
+            })}>
+            <PluginEngineIcon iconDataUrl={engine.iconDataUrl} size={14} />{engine.name}
+          </button>
+        )) : boundPluginUnavailable(provider)}
+      </div>
+    );
+  });
+
   const listPrefix = (
     <>
       {followSession && (
@@ -2291,7 +2346,7 @@ function UnifiedModelPanelContent({
             className="relative flex min-w-0 flex-1 flex-col"
           >
             <MenuHighlightLayer />
-            <div ref={modelWindow.prefixRef} className="shrink-0">{deferCatalog ? null : listPrefix}</div>
+            <div ref={modelWindow.prefixRef} className="shrink-0">{deferCatalog ? null : <>{listPrefix}{boundPluginOnlyPrefix}</>}</div>
             {deferCatalog ? (
               <div
                 role="status"
@@ -2376,7 +2431,7 @@ function UnifiedModelPanelContent({
               ) : null}
               {catalogNotice}
             </>
-          ) : !hasRows && hiddenRowCount === 0 && !(routeSub === ROUTE_ALL && (hasUserRoutes || mergedPluginEngines.length > 0)) && !(listRail.kind === 'all' && (pinnedTopHasRows || hasVisiblePluginEngineMatch))
+          ) : !hasRows && boundPluginOnlyRows.length === 0 && hiddenRowCount === 0 && !(routeSub === ROUTE_ALL && (hasUserRoutes || mergedPluginEngines.length > 0)) && !(listRail.kind === 'all' && (pinnedTopHasRows || hasVisiblePluginEngineMatch))
             && !(favoritesPinnedHasRows && listRail.kind === 'favorites' && !query.trim()) ? (
             emptyCatalogNotice ?? (
               <div className="w-0 min-w-full px-3 py-6 text-center text-13 text-[var(--text-tertiary)]">
@@ -2567,6 +2622,12 @@ function UnifiedModelPanelContent({
                 }
                 harnessOnly={harnessOnly}
                 engineLocked={!harnessOnly && effectiveRail.kind === 'engine'}
+                boundPluginUnavailable={!deviceId && pluginEngines ? (() => {
+                  const provider = providers.find(item => item.id === target.entry.providerId);
+                  if (!provider?.byokPluginEngine || !provider.byokPluginModels?.some(model => model.id === target.entry.modelId)) return undefined;
+                  return matchingHostRoutedPluginHarnesses(pluginEngines.engines, target.entry, deviceId, provider)
+                    .some(engine => engine.boundByokModels !== undefined) ? undefined : boundPluginUnavailable(provider);
+                })() : undefined}
                 pluginHarnesses={pluginEngines ? matchingHostRoutedPluginHarnesses(
                   pluginEngines.engines,
                   target.entry,

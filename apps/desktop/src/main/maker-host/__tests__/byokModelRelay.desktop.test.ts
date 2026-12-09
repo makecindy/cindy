@@ -13,6 +13,7 @@ const state = vi.hoisted(() => ({
   providers: [] as Provider[],
   generations: new Map<string, number>(),
   byokRelayApproval: true,
+  boundByokModels: undefined as Record<string, string[]> | undefined,
   pluginEnabled: true,
   runtimeMessages: true,
   registry: undefined as ReturnType<typeof createPluginHarnessRegistry> | undefined,
@@ -41,15 +42,17 @@ vi.mock('../../cindy-brain/index.js', () => ({
     approvedByokModelRelay: state.byokRelayApproval ? ['droid'] : [],
   }) : null,
   readByokModelRelayOrganization: () => state.organization,
+  readBoundByokModels: () => state.boundByokModels,
 }));
 vi.mock('../../cindy-brain/pluginHarnesses.js', () => {
   const harness = (): PluginHarness => ({
     key: harnessKey, ghostId: 'fixture-plugin', harnessId: 'droid', name: 'Factory Droid',
     protocol: 'acp', availability: { state: 'available' }, hostModelRoutingDeclared: true,
-    byokModelRelay: true, accounts: state.accounts,
+    byokModelRelay: true, accounts: state.accounts, boundByokModels: state.boundByokModels,
     hostModelRouting: { protocols: state.runtimeMessages ? ['anthropic-messages'] : ['openai-responses'], providers: state.providersAllowed },
   });
   return {
+    reconcilePluginHarnesses: () => state.registry?.reconcile(),
     readPublishedPluginHarness: (key: string) => state.registry
       ? state.registry.readPublished(key)
       : state.pluginEnabled && state.runtimeMessages ? harness() : undefined,
@@ -110,7 +113,7 @@ const initial = {
   id: providerId, name: 'Enterprise fixture', connectionRevision: 1,
   models: [selectedModel],
 };
-type ProviderFixture = typeof initial & { imageBinding?: ByokProvider['imageBinding'] };
+type ProviderFixture = typeof initial & Pick<ByokProvider, 'imageBinding' | 'pluginEngine'>;
 
 async function setupAuthority() {
   const runtime = createByokRuntime();
@@ -118,7 +121,7 @@ async function setupAuthority() {
   runtime.setOwner(owner);
   let revision = 0;
   async function sync(provider: ProviderFixture = initial, apiKey = 'invalid-fixture-key') {
-    state.fetch.mockResolvedValueOnce({ schemaVersion: 1, organizationId: 'org-fixture', revision: String(++revision), providers: [provider] })
+    state.fetch.mockResolvedValueOnce({ schemaVersion: provider.pluginEngine ? 3 : 1, organizationId: 'org-fixture', revision: String(++revision), providers: [provider] })
       .mockResolvedValueOnce({ schemaVersion: 1, organizationId: 'org-fixture', credentials: [{
         providerId, connectionRevision: 1, status: 'ready', endpoint: 'https://gateway.fixture.example/v1', apiKey,
       }] });
@@ -146,6 +149,7 @@ describe('Desktop BYOK relay authority and accounting', () => {
     state.generations.clear();
     state.providers = [];
     state.byokRelayApproval = true;
+    state.boundByokModels = undefined;
     state.pluginEnabled = true;
     state.runtimeMessages = true;
     state.registry = undefined;
@@ -156,6 +160,33 @@ describe('Desktop BYOK relay authority and accounting', () => {
     state.installedInstanceId = 'fixture-plugin';
     state.organization = 'org-fixture';
     state.beforeWatch = undefined;
+  });
+
+  it('opens a bound plugin-only Messages model without borrowing Claude Code and revokes a running binding even with member approval', async () => {
+    const { sync } = await setupAuthority();
+    const pluginEngine = { market: 'organization' as const, pluginId: 'c' + 'a'.repeat(24), ghostId: 'fixture-plugin', name: 'Droid' };
+    state.boundByokModels = { [providerId]: [modelId] };
+    state.byokRelayApproval = false;
+    await sync({ ...initial, pluginEngine, models: [{
+      ...selectedModel, agents: [], perAgent: {}, pluginEngine: { wireProtocol: 'anthropic-messages' },
+    }] });
+    const provider = state.providers[0]!;
+    expect(provider.models['claude-code']).toBeUndefined();
+    expect(matchingHostRoutedPluginHarnesses(state.registry?.list() ?? [{
+      key: harnessKey, availability: { state: 'available' }, byokModelRelay: true,
+      hostModelRouting: { protocols: ['anthropic-messages'] }, boundByokModels: state.boundByokModels,
+    }], { providerId, modelId, capabilities: {} }, null, provider)).toHaveLength(1);
+    const actual = await vi.importActual<typeof import('../byokModelRelay.js')>('../byokModelRelay.js');
+    state.opened.mockImplementationOnce(actual.openByokModelRelay);
+    const opened = await openDesktopByokModelRelay(harnessKey, { providerId, model: modelId }, 'fixture-task');
+    const relay = state.opened.mock.lastCall![0];
+    expect(relay.current()).toBe(true);
+    expect(relay.resolveUpstream()).toMatchObject({ key: 'invalid-fixture-key' });
+    state.byokRelayApproval = true;
+    state.boundByokModels = undefined;
+    await sync(initial);
+    expect(relay.current()).toBe(false);
+    await opened.close();
   });
 
   it.each([

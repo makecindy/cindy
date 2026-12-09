@@ -4,6 +4,7 @@ import { createByokCache } from './byokCache.js';
 import { byokSnapshotSecretIo } from '../secrets/providerSecretStore.js';
 import { registerByokIpc } from './byokIpc.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
+import { getPluginMarketService } from '../plugin-market/service.js';
 import { createByokRuntime } from './byokRuntime.js';
 import { broadcastReferenceModelPricing } from '../usage/referenceModelPricing.js';
 import { app, BrowserWindow, ipcMain } from 'electron';
@@ -556,6 +557,11 @@ export function initModelAccess(): void {
       log.info('Cindy Auto changed in the enterprise pool directory; refreshing Cindy AI models');
       scheduleModelsSync();
     },
+    () => {
+      if (!authManager.isPassiveSharedUserDataInstance()) {
+        void getPluginMarketService().reconcileByokBindings().catch(() => log.warn('BYOK Plugin reconciliation failed'));
+      }
+    },
   );
   onXdCindyAutoModelsChanged = () => scheduleByokSync(byok, true);
 
@@ -610,7 +616,7 @@ export function initModelAccess(): void {
     getStatus: () => byok.getStatus(),
     sync: () => {
       lastByokSyncStartedAt = Date.now();
-      return byok.sync();
+      return byok.sync().then(() => getPluginMarketService().waitForByokBindingReconciliation());
     },
   };
   registerByokIpc(ipcMain, byokControl, assertTrustedAppRendererEvent);

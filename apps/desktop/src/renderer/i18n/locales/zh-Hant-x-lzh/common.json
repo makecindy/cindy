@@ -17909,6 +17909,11 @@
       "switchToQueue": "默改排隊"
     },
     "pluginEngines": {
+      "byokManaged": "由 BYOK 供應商 {{name}} 管理",
+      "byokInstalling": "安裝中",
+      "byokInstallFailed": "安裝未成",
+      "byokUnsupported": "此機不支援",
+      "byokRetryInstall": "再試安裝",
       "group": "法器引擎",
       "genericName": "法器引擎",
       "defaultModel": "預設模型",

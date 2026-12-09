@@ -18176,6 +18176,11 @@
       "switchToQueue": "File d'attente par défaut"
     },
     "pluginEngines": {
+      "byokManaged": "Géré par le fournisseur BYOK {{name}}",
+      "byokInstalling": "Installation en cours",
+      "byokInstallFailed": "Échec de l’installation",
+      "byokUnsupported": "Non pris en charge sur cet appareil",
+      "byokRetryInstall": "Réessayer l’installation",
       "group": "Moteurs de plugins",
       "genericName": "Moteur de plugin",
       "defaultModel": "Modèle par défaut",

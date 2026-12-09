@@ -14,12 +14,36 @@ import {
   type CustomProviderConfig,
   type Provider,
 } from '@cindy/model-providers';
+import { readByokPluginInstallState } from './byokCredentials.js';
 import type { ByokConnection } from './byokSync.js';
 
 export function byokProviderPresentation(provider: ByokConnection['provider']) {
   return {
     id: provider.id,
     name: provider.name,
+    ...(provider.pluginEngine ? {
+      byokPluginEngine: provider.pluginEngine,
+      byokPluginInstallState: readByokPluginInstallState(provider.pluginEngine.pluginId),
+      byokPluginModels: provider.models.flatMap((model): CatalogModel[] => model.pluginEngine ? [{
+        id: model.id,
+        name: model.name ?? model.id,
+        byokPluginEngine: model.pluginEngine,
+        mode: 'chat',
+        description: model.description,
+        group: model.group,
+        icon: model.icon,
+        sortOrder: model.sortOrder,
+        contextWindow: model.contextWindow ?? 200_000,
+        contextWindowVerified: model.contextWindow !== undefined,
+        maxOutput: model.maxOutputTokens,
+        efforts: [...(model.efforts ?? [])],
+        defaultEffort: model.defaultEffort ?? null,
+        defaultEnabled: model.defaultEnabled ?? true,
+        modalities: model.modalities,
+        cost: effectiveGatewayModelCost(model),
+        ...(provider.upstreamAccess ? { availability: 'requires_payment', upstreamAccess: provider.upstreamAccess } : {}),
+      }] : []),
+    } : {}),
     ...(provider.icon ? { customIcon: provider.icon } : {}),
   };
 }

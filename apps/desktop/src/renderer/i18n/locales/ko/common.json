@@ -17909,6 +17909,11 @@
       "switchToQueue": "기본값을 대기열 추가로"
     },
     "pluginEngines": {
+      "byokManaged": "BYOK 공급자 {{name}}에서 관리",
+      "byokInstalling": "설치 중",
+      "byokInstallFailed": "설치 실패",
+      "byokUnsupported": "이 기기에서 지원하지 않음",
+      "byokRetryInstall": "설치 재시도",
       "group": "플러그인 엔진",
       "genericName": "플러그인 엔진",
       "defaultModel": "기본 모델",

@@ -1,3 +1,5 @@
+import type { ByokProvider } from "@cindy/model-providers";
+
 let keyReader: (providerId: string, agent: string) => string | null = () => null;
 let endpointReader: (providerId: string) => string | null = () => null;
 let managedProviderReader: (providerId: string) => boolean = () => false;
@@ -48,4 +50,37 @@ export function readByokInferenceBase(providerId: string): string | null {
 
 export function normalizeByokInferenceBase(endpoint: string | null): string | null {
   return endpoint?.trim().replace(/\/+$/, '').replace(/\/v1$/, '') || null;
+}
+
+let pluginDirectoryReader: () => { organizationId: string | null; live: boolean; providers: readonly ByokProvider[] } =
+  () => ({ organizationId: null, live: false, providers: [] });
+
+export function setByokPluginDirectoryReader(next: typeof pluginDirectoryReader): void {
+  pluginDirectoryReader = next;
+}
+
+export function readByokPluginDirectory() {
+  return pluginDirectoryReader();
+}
+
+type PluginInstallState = NonNullable<import('@cindy/model-providers').Provider['byokPluginInstallState']>;
+const pluginInstallStates = new Map<string, PluginInstallState>();
+let pluginInstallChanged = () => {};
+
+export function readByokPluginInstallState(pluginId: string) {
+  return pluginInstallStates.get(pluginId);
+}
+
+export function setByokPluginInstallState(pluginId: string, state: PluginInstallState): void {
+  if (pluginInstallStates.get(pluginId) === state) return;
+  pluginInstallStates.set(pluginId, state);
+  pluginInstallChanged();
+}
+
+export function resetByokPluginInstallStates(): void {
+  pluginInstallStates.clear();
+}
+
+export function setByokPluginInstallChanged(listener: () => void): void {
+  pluginInstallChanged = listener;
 }
