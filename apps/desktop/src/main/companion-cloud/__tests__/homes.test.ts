@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { companionSnapshot, createCompanionHomeRegistry, registerCompanionHomes } from '../homes.js';
+import { companionHomes, companionShadowIdsForLocalNameCheck, companionSnapshot, createCompanionHomeRegistry, registerCompanionHomes } from '../homes.js';
 import { fakeApi, rejection } from './fakes.js';
 
 const bot = (id: string, externalId: string, homeDeviceId: string | null) =>
@@ -94,5 +94,26 @@ describe('persisted shadows', () => {
     expect(homes.isShadowed('mia')).toBe(true);
     homes.reset();
     expect(homes.isShadowed('mia')).toBe(false);
+  });
+});
+
+
+describe('shadow name-check allowlist', () => {
+  it('disables the whole exception list when any persisted shadow id is malformed', () => {
+    companionHomes.setPersistedShadows(['bot-1', ' bad-id ']);
+    try {
+      expect(companionShadowIdsForLocalNameCheck()).toEqual([]);
+    } finally {
+      companionHomes.reset();
+    }
+  });
+
+  it('returns the complete validated list when every shadow id is well formed', () => {
+    companionHomes.setPersistedShadows(['bot-2', 'bot-1']);
+    try {
+      expect(companionShadowIdsForLocalNameCheck()).toEqual(['bot-1', 'bot-2']);
+    } finally {
+      companionHomes.reset();
+    }
   });
 });
