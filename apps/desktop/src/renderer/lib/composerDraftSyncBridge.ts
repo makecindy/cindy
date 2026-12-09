@@ -140,6 +140,7 @@ interface PendingLocalTextReplay {
   snapshot: PersistedLocalComposerDraftReplay;
   reconcileAfterWrite: boolean;
   blockedByLiveRecord?: boolean;
+  explicitEdit?: { route: TextRoute; revision: number };
   lastAttempt?: { plain: string; richKey: string; baseRevision: number };
   observedRemoteRoute?: boolean;
 }
@@ -1173,13 +1174,18 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           draft.revision >= (lastRevisionByKey.get(revKey) ?? 0);
         if (!localListTarget(localKey, Boolean(replayMatchesScope))) continue;
         if (replayMatchesScope && replaySnapshot && !imeComposing && !inFlightLocalClearsByKey.get(revKey)) {
+          if (replay?.explicitEdit) {
+            applyRecord(draft, 'hydrate');
+            continue;
+          }
           adapter.flushEditor(localKey);
           const editor = adapter.getDraftSnapshot(localKey);
           const mayProjectReplay = resumed?.imeKeys.has(key) || editRoutes.get(key)?.target.kind === 'remote' ||
             (!editor.text && !localTextEditedAt.has(key)) ||
             JSON.stringify(editor.text) === JSON.stringify(replaySnapshot.text);
-          if (draft.text === composerDocumentToPlainText(replaySnapshot.text) &&
-              JSON.stringify(docFromDraftRecord(draft)) === JSON.stringify(replaySnapshot.text)) {
+          const attempt = replay?.lastAttempt, richKey = JSON.stringify(docFromDraftRecord(draft));
+          const acknowledged = attempt && draft.revision === attempt.baseRevision + 1 && draft.text === attempt.plain && richKey === attempt.richKey;
+          if (acknowledged && richKey === JSON.stringify(replaySnapshot.text)) {
             removePersistedLocalComposerDraftReplay(key, replaySnapshot);
             pendingLocalTextReplayByKey.delete(key);
             if (mayProjectReplay) {
@@ -1189,9 +1195,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             }
           } else if (mayProjectReplay) {
             const pending = replay ?? { sessionKey: draft.sessionKey, snapshot: replaySnapshot, reconcileAfterWrite: false };
-            const attempt = pending.lastAttempt;
-            if (attempt && draft.revision > attempt.baseRevision && draft.text === attempt.plain &&
-                JSON.stringify(docFromDraftRecord(draft)) === attempt.richKey) {
+            if (acknowledged) {
               pending.lastAttempt = undefined;
               pending.snapshot = { ...replaySnapshot, confirmedRevision: draft.revision };
               retainLocalTextReplay(key, pending, replaySnapshot.text, replaySnapshot.updatedAt);
@@ -1340,7 +1344,8 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     localTextEditedAt.set(key, Date.now());
     pendingLocalTextReceipts.delete(key);
     const replay = pendingLocalTextReplayByKey.get(key);
-    if (replay?.blockedByLiveRecord) replay.blockedByLiveRecord = false;
+    const revision = lastRevisionByKey.get(hostRevisionKey(key));
+    if (replay?.blockedByLiveRecord && revision !== undefined) replay.explicitEdit = { route, revision };
   }
 
   function confirmLocalText(key: string): void {
@@ -1491,7 +1496,8 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       } else if (pendingReplay && !replay) {
         return;
       }
-      if (pendingReplay?.blockedByLiveRecord) return;
+      if (pendingReplay?.blockedByLiveRecord && (replay || pendingReplay.explicitEdit?.route !== route ||
+          pendingReplay.explicitEdit.revision !== lastRevisionByKey.get(hostRevisionKey(key)))) return;
       if (inFlightTextByKey.has(key)) {
         queuedLocalTextByKey.set(key, { text: textDoc, route });
         return;

@@ -406,14 +406,15 @@ describe('composerDraftSyncBridge', () => {
     reopened.resetForTest();
   });
 
-  it.each(['acknowledged base', 'lost receipt', 'unrelated base'] as const)('restores newer pending text over a reopened %s', async base => {
+  it.each(['acknowledged base', 'lost receipt', 'unrelated base', 'lost receipt ABA', 'unrelated base after reconnect'] as const)('restores newer pending text over a reopened %s', async base => {
     const { bridge, notify, key, text, original } = await prepareLocalReplay();
     const savedFirst = { ...original, revision: 3, text: 'new', richDocText: 'new', richDoc: text };
+    const aba = base === 'lost receipt ABA', lostReceipt = base.startsWith('lost receipt');
     const firstWrite = Promise.withResolvers<{ applied: boolean; revision: number; draft: typeof savedFirst }>();
     localMutate.mockReturnValueOnce(firstWrite.promise).mockRejectedValueOnce(new Error('newer text did not commit'));
     notify({ status: 'connected', connection: 2, recovery: 1 });
     await vi.waitFor(() => expect(localMutate).toHaveBeenCalledOnce());
-    if (base === 'lost receipt') {
+    if (lostReceipt) {
       notify({ status: 'disconnected', connection: 2, recovery: 1 });
       notify({ status: 'connected', connection: 3, recovery: 2 });
       await vi.waitFor(() => expect(localList).toHaveBeenCalledTimes(3));
@@ -422,31 +423,39 @@ describe('composerDraftSyncBridge', () => {
     activeText.set(key, newer);
     bridge.markLocalTextEdit(key);
     await bridge.pushText(key, newer);
-    if (base === 'lost receipt') {
-      localList.mockResolvedValue({ drafts: [savedFirst], revision: 3, clearedBySessionKey: {} });
+    if (lostReceipt) {
+      const revision = aba ? 5 : 3;
+      localList.mockResolvedValue({ drafts: [{ ...savedFirst, revision }], revision, clearedBySessionKey: {} });
       firstWrite.reject(new Error('first write committed without a receipt'));
+      await vi.waitFor(() => expect(localList).toHaveBeenCalledTimes(4));
     } else {
       firstWrite.resolve({ applied: true, revision: 3, draft: savedFirst });
     }
-    await vi.waitFor(() => expect(localMutate).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(localMutate).toHaveBeenCalledTimes(aba ? 1 : 2));
     bridge.resetForTest();
     activeText.clear();
 
-    const hostDraft = base === 'unrelated base' ? { ...original, revision: 4, text: 'other window' } : savedFirst;
+    const hostDraft = base.startsWith('unrelated') ? { ...original, revision: 4, text: 'other window' } : { ...savedFirst, revision: aba ? 5 : 3 };
     localList.mockResolvedValue({ drafts: [hostDraft], revision: hostDraft.revision, clearedBySessionKey: {} });
     localMutate.mockResolvedValue({ applied: true, revision: 5, draft: null });
     const reopened = createBridge();
     await reopened.hydrateOwner(ownerId, currentOwnerPrefix());
     expect(activeText.get(key)).toEqual(newer);
-    if (base !== 'unrelated base') {
+    if (hostDraft.revision === 3) {
       expect(localMutate).toHaveBeenCalledTimes(3);
       expect(localMutate).toHaveBeenLastCalledWith(expect.objectContaining({ sessionKey: key, baseRevision: 3, text: 'newer' }));
-    } else {
+    } else if (!aba) {
       await reopened.pushText(key, newer);
       expect(localMutate).toHaveBeenCalledTimes(2);
       const explicit = plainTextToComposerDocument('explicit edit');
       activeText.set(key, explicit);
       reopened.markLocalTextEdit(key);
+      if (base === 'unrelated base after reconnect') {
+        const reads = localList.mock.calls.length;
+        notify({ status: 'disconnected', connection: 1, recovery: 0 });
+        notify({ status: 'connected', connection: 2, recovery: 1 });
+        await vi.waitFor(() => expect(localList).toHaveBeenCalledTimes(reads + 1));
+      }
       await reopened.pushText(key, explicit);
       expect(localMutate).toHaveBeenCalledTimes(3);
       expect(localMutate).toHaveBeenLastCalledWith(expect.objectContaining({ sessionKey: key, baseRevision: 4, text: 'explicit edit' }));
