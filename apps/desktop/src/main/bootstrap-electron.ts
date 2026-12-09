@@ -1569,6 +1569,7 @@ import { prewarmSshPassphraseWindow } from './host-platform/ssh-window.desktop.j
 
 let makerProviderRefreshConfigured = false;
 
+let confirmedMigrationInstance: (() => string | undefined) | undefined;
 let hostDelegationConfig: HostDelegationConfig | null | undefined;
 function hostDelegation(): HostDelegationConfig | null {
   if (hostDelegationConfig === undefined) {
@@ -2121,6 +2122,7 @@ function installHostClientMode(): boolean {
     onGitWatchStream: stream => { gitWatchClient.update(stream); projectSearch.update(stream); },
     onProjectSearch: projectSearch.forward,
     beforeEvents: async (signal, instanceId) => {
+      confirmedMigrationInstance = () => signal.aborted ? undefined : instanceId;
       ipcProxy.invalidate();
       const eventClient = instanceId === delegation.instanceId ? hostClient : createHostClient({ ...delegation, instanceId });
       const finishRosterAttach = rosterSync.beginAttach(eventClient, signal);
@@ -2138,6 +2140,7 @@ function installHostClientMode(): boolean {
       }
     },
     onConnectionState: (state) => {
+      if (state.status !== 'connected') confirmedMigrationInstance = undefined;
       const wasConnected = hostConnectionState?.status === 'connected';
       const recovered = state.recovery > (hostConnectionState?.recovery ?? 0);
       hostConnectionState = state;
@@ -9767,7 +9770,8 @@ const registerIpcHandlers = () => {
       target.webContents.send(DB_SLIMMING_STARTUP_PROGRESS_CHANGED_CHANNEL, progress);
     });
     const migrationDelegation = hostDelegation();
-    if (migrationDelegation) registerMigrationWindow(ipcMain, migrationDelegation, () => mainWindowRef,
+    if (migrationDelegation) registerMigrationWindow(ipcMain,
+      { ...migrationDelegation, confirmedInstance: () => confirmedMigrationInstance?.() }, () => mainWindowRef,
       readDelegatedMigrationScope, assertTrustedAppRendererEvent);
     else ipcMain.handle('local-db:migration:startup-progress', (event) => {
       assertTrustedAppRendererEvent(event);

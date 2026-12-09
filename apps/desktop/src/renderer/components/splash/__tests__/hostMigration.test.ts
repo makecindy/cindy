@@ -7,7 +7,7 @@ import type { BrowserWindow, IpcMain, IpcMainInvokeEvent } from 'electron';
 import { afterEach, expect, it, vi } from 'vitest';
 import { HOST_MIGRATION_PROGRESS as route } from '@cindy/maker-shared/host-channel-contract';
 import { HOST_CLIENT_MODE_ARGUMENT } from '../../../../shared/windowSlashCommands';
-import { readHostMigration } from '../../../../main/localDb/hostMigrationProgress';
+import { observeHostMigration, readHostMigration } from '../../../../main/localDb/hostMigrationProgress';
 import { registerMigrationWindow } from '../../../../main/localDb/migrationWindow';
 import { SplashScreen } from '../SplashScreen';
 import { LocalDbGate } from '../../auth/LocalDbGate';
@@ -32,7 +32,7 @@ vi.mock('@/contexts/LoginHandoffContext', () => ({ useLoginHandoff: () => ({
 vi.mock('@/hooks/useSplash', async original => ({ ...await original<object>(), useSplash: () => ({
   phase: 'splash_done', downloadInfo: { progress: 0 },
 }) }));
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 it('cold main Splash reads the paused real backup before database installation and exits only after release', async context => {
   const { config, home, status, release } = await startBackup(context);
@@ -91,6 +91,18 @@ it('cold main Splash reads the paused real backup before database installation a
   expect(screen.getByTestId('splash-root').classList.contains('opacity-100')).toBe(true);
   expect(screen.getByTestId('database-migration-progress-fill').style.width).toBe(status.state.progress + '%');
   expect(delegatedHostAuth.state).toBeNull();
+  const mirror = { dataOwnerId: abandoned.owner, ownerGeneration: abandoned.generation,
+    realm: abandoned.realm, isAuthenticated: true } as NonNullable<typeof delegatedHostAuth.state>;
+  act(() => { delegatedHostAuth.state = mirror; });
+  expect(screen.getByTestId('database-migration-progress-fill')).toBeTruthy();
+  act(() => { delegatedHostAuth.state = { ...mirror, realm: 'different' }; });
+  await waitFor(() => expect(screen.queryByTestId('splash-panel')).toBeNull());
+  cleanup();
+  delegatedHostAuth.state = null;
+  expect(await readHostMigration({ ...config, instanceId: undefined, confirmedInstance: () => config.instanceId },
+    new AbortController().signal, readDelegatedMigrationScope)).toEqual(status.state);
+  render(h(MemoryRouter, {}, h(LocalDbGate), h(SplashScreen)));
+  await screen.findByText('splash.databaseMigration.phase.backingUp · ' + status.state.progress + '%');
   await act(async () => { release(); });
   await waitFor(() => expect(screen.queryByTestId('splash-panel')).toBeNull(), { timeout: 25000 });
   expect((await fetch(config.baseUrl + route.path, { headers: { ...headers, [route.header]: abandoned.handle } })).status).toBe(403);
@@ -113,4 +125,37 @@ it('drops a queued old progress or finish after the receiving Splash changes sub
   expect(screen.getByTestId('database-migration-progress-fill').style.width).toBe('63%');
   act(() => { current({ seq: 4, done: true, progress: null }); current(frame(74, 5)); });
   expect(screen.queryByTestId('splash-panel')).toBeNull();
+});
+
+it('ends repeated first-frame EOF with unavailable', async () => {
+  let binds = 0;
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+    if (String(url).endsWith(route.bind)) {
+      if (++binds > 5) return new Response(null, { status: 204 });
+      return Response.json({ handle: 'fixture', owner: 'alice', realm: 'global', generation: 1,
+        challenge: new Headers(init?.headers).get(route.challenge) });
+    }
+    return new Response('data: {"seq":1,"progress":null,"done":false}\n\n');
+  });
+  const send = vi.fn();
+  await observeHostMigration({ baseUrl: 'http://127.0.0.1', token: 'fixture', instanceId: 'pinned' },
+    new AbortController().signal, () => true, send);
+  expect(binds).toBe(5);
+  expect(send.mock.lastCall?.[0]).toMatchObject({ unavailable: true, done: false });
+});
+
+it('API-only delegation distinguishes missing instance or unsupported Host from a settled opener', async () => {
+  const config = { baseUrl: 'http://127.0.0.1', token: 'fixture' };
+  const send = vi.fn();
+  const transport = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 404 }));
+  const observe = (instanceId?: string) => observeHostMigration({ ...config, instanceId },
+    new AbortController().signal, () => true, send);
+  await observe();
+  expect(send.mock.lastCall?.[0]).toMatchObject({ unavailable: true, done: false });
+  expect(transport).not.toHaveBeenCalled();
+  await observe('pinned');
+  expect(send.mock.lastCall?.[0]).toMatchObject({ unavailable: true, done: false });
+  transport.mockResolvedValue(new Response(null, { status: 204 }));
+  await observe('pinned');
+  expect(send.mock.lastCall?.[0]).toMatchObject({ done: true });
 });

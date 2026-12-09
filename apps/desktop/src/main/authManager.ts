@@ -414,7 +414,6 @@ export function isPassiveSharedUserDataInstance(): boolean {
   return !app.isPackaged && process.env.XDT_PASSIVE_SHARED_USER_DATA === '1';
 }
 
-
 let authRefreshOverride: ((options?: { serverRejectedToken?: boolean }) => Promise<AuthState>) | null = null;
 export function setAuthRefreshOverride(
   fn: ((options?: { serverRejectedToken?: boolean }) => Promise<AuthState>) | null,
