@@ -739,6 +739,7 @@ function saveDraftAtKey(
   }
   recomputeDraftPresence(sessionId, key);
   syncDraftUrlsToMain();
+  if (key === draftKey(sessionId)) syncBridge.markLocalEdit(sessionId);
   schedulePersistDraft(sessionId, key);
 }
 

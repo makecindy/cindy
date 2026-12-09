@@ -134,6 +134,39 @@ describe('composerDraftSyncBridge', () => {
     localStorage.clear();
   });
 
+  it.each([false, true])('reconciles a missed clear after reconnect with new local attachment = %s', async added => {
+    const listeners = new Set<(state: import('@cindy/maker-shared/host-event-stream').HostConnectionState) => void>();
+    Object.assign(window.electronAPI!, { hostClientMode: true, hostConnection: {
+      onStateChanged(listener: (state: import('@cindy/maker-shared/host-event-stream').HostConnectionState) => void) {
+        listeners.add(listener);
+        listener({ status: 'connected', connection: 1, recovery: 0 });
+        return () => listeners.delete(listener);
+      },
+    } });
+    const key = 'local-session';
+    const record = { sessionKey: key, text: 'old', revision: 1, updatedAt: 1000, attachments: [] };
+    localList.mockResolvedValueOnce({ drafts: [record], revision: 1, clearedBySessionKey: {} });
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
+    expect(composerDocumentToPlainText(activeText.get(key)!)).toBe('old');
+    localList.mockResolvedValue({ drafts: [], revision: 2, clearedBySessionKey: { [key]: 2000 } });
+    const attachment: AttachedFile = {
+      id: 'local', name: 'note.txt', path: 'clipboard://note', mimeType: 'text/plain', ext: '.txt', size: 2, category: 'text',
+    };
+    if (added) activeAttachments.set(key, [attachment]);
+    for (const listener of listeners) listener({ status: 'disconnected', connection: 1, recovery: 0 });
+    for (const listener of listeners) listener({ status: 'connected', connection: 2, recovery: 1 });
+    await vi.waitFor(() => expect(localList).toHaveBeenCalledTimes(2));
+    if (added) {
+      expect(composerDocumentToPlainText(activeText.get(key)!)).toBe('old');
+      expect(activeAttachments.get(key)).toEqual([attachment]);
+    } else {
+      expect(activeText.get(key)).toBeNull();
+    }
+    expect(localMutate).not.toHaveBeenCalled();
+    bridge.resetForTest();
+  });
+
   it('migrates legacy localStorage drafts to Host and removes legacy keys after confirmation', async () => {
     writePersistedComposerDraft(
       `${ownerPrefix}${NEW_MAKER_DRAFT_KEY}`,

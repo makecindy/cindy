@@ -203,6 +203,67 @@ const props = {
   hideRuntimeControls: true, showFolderPicker: false, disableAutofocus: true,
 };
 
+it.each(['untouched', 'new text', 'same text rewritten', 'unsaved over live record'] as const)(
+  'reconciles a missed clear in the mounted input after reconnect: %s', async edit => {
+    const key = 'reconnected-local-draft';
+    const previousOwner = getDataOwnerGeneration();
+    type State = import('@cindy/maker-shared/host-event-stream').HostConnectionState;
+    const listeners = new Set<(state: State) => void>();
+    let cleared = false;
+    const list = vi.fn(async () => ({
+      drafts: cleared && edit !== 'unsaved over live record' ? [] : [
+        { sessionKey: key, text: 'old', attachments: [], revision: 1, updatedAt: 100 },
+      ],
+      revision: cleared ? 2 : 1,
+      clearedBySessionKey: cleared && edit !== 'unsaved over live record' ? { [key]: 200 } : {},
+    }));
+    const mutate = vi.fn().mockResolvedValue({ applied: false, revision: 2, draft: null });
+    const composerDraft = { list, mutate, onChanged: () => noOp };
+    const hostConnection = {
+      onStateChanged(listener: (state: State) => void) {
+        listeners.add(listener);
+        listener({ status: 'connected', connection: 1, recovery: 0 });
+        return () => listeners.delete(listener);
+      },
+    };
+    window.electronAPI = new Proxy(api, { get: (target, name) =>
+      name === 'composerDraft' ? composerDraft : name === 'hostClientMode' ? true :
+        name === 'hostConnection' ? hostConnection : Reflect.get(target, name) });
+    vi.useFakeTimers();
+    setDataOwnerGeneration('local-draft-reconnect');
+    try {
+      await act(async () => { setComposerDraftOwner('local-draft-reconnect'); });
+      render(<ChatInput {...props} sessionId={key} draftKey={key} deviceLinkDeviceId={undefined} onSend={vi.fn()} />);
+      h.editor!.view.setProps({ handleScrollToSelection: () => true });
+      expect(h.editor!.getText()).toBe('old');
+      for (const listener of listeners) listener({ status: 'disconnected', connection: 1, recovery: 0 });
+      cleared = true;
+      if (edit !== 'untouched') {
+        act(() => {
+          h.editor!.commands.setContent('new');
+          if (edit === 'same text rewritten') h.editor!.commands.setContent('old');
+        });
+        if (edit === 'same text rewritten' || edit === 'unsaved over live record') {
+          await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+        }
+      }
+      await act(async () => {
+        for (const listener of listeners) listener({ status: 'connected', connection: 2, recovery: 1 });
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+      const expected = edit === 'untouched' ? '' : edit === 'same text rewritten' ? 'old' : 'new';
+      expect(h.editor!.getText()).toBe(expected);
+      expect(list).toHaveBeenCalledTimes(2);
+      if (edit === 'untouched') expect(mutate).not.toHaveBeenCalled();
+    } finally {
+      cleanup();
+      resetComposerDraftSyncForTest();
+      setComposerDraftOwner(previousOwner.dataOwnerId);
+      setDataOwnerGeneration(previousOwner.dataOwnerId, previousOwner.generation);
+    }
+  },
+);
+
 it.each(['new', 'existing'] as const)('keeps the model picker open when the %s remote draft syncs', task => {
   const deviceId = 'draft-focus-mac';
   const sessionId = task === 'existing' ? 'draft-focus-session' : undefined;

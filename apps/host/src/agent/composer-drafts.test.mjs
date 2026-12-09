@@ -5,6 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { COMPOSER_DRAFT_NEW_SESSION_KEY, buildAttachmentOssRef } from '@cindy/device-link';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
+import { ownerScopedPath } from '../../../desktop/src/main/ownerContext.ts';
 import { configureHostOwner } from './claude-auth.mjs';
 
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-composer-drafts-'));
@@ -30,6 +31,7 @@ test('Host composer drafts persist, broadcast changes, protect blob URLs, and cl
     resetHostComposerDraftsCacheForTest();
     fs.rmSync(profile, { recursive: true, force: true });
   });
+  fs.mkdirSync(ownerScopedPath(), { recursive: true });
   const events = [];
   const off = subscribeHostComposerDraftChanges((event) => events.push(event));
   t.after(off);

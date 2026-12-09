@@ -93,8 +93,15 @@ function normalizePersistedFile(raw: unknown, nowMs: number): {
   dirty: boolean;
   evictedAttachments: ComposerDraftAttachment[];
 } {
-  if (!isPlainObject(raw) || raw.version !== 1) {
-    return { state: emptyFile(), dirty: false, evictedAttachments: [] };
+  if (!isPlainObject(raw) || !Number.isInteger(raw.version)) {
+    throwIpcError('INTERNAL', 'Invalid composer drafts file');
+  }
+  if (raw.version !== 1) {
+    throwIpcError('UNSUPPORTED_CAPABILITY', 'Unsupported composer drafts file version');
+  }
+  if (!isPlainObject(raw.drafts) || (raw.clearedAt !== undefined && !isPlainObject(raw.clearedAt))
+    || (raw.clearedRevision !== undefined && !isPlainObject(raw.clearedRevision))) {
+    throwIpcError('INTERNAL', 'Invalid composer drafts file');
   }
   let dirty = false;
   let maxSeenRevision = 0;
@@ -249,6 +256,35 @@ function cloneRecord(record: ComposerDraftRecord): ComposerDraftRecord {
     ...record,
     ...(record.richDoc ? { richDoc: structuredClone(record.richDoc) } : {}),
     attachments: record.attachments.map((att) => ({ ...att })),
+  };
+}
+
+async function readDraftFile(filePath: string, nowMs: number) {
+  const parent = path.dirname(filePath);
+  let raw: unknown;
+  try {
+    const directory = await fsPromises.stat(parent, { bigint: true });
+    try {
+      raw = JSON.parse(await fsPromises.readFile(filePath, 'utf8'));
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+      const names = await fsPromises.readdir(parent);
+      const current = await fsPromises.stat(parent, { bigint: true });
+      if (!directory.isDirectory() || directory.dev !== current.dev || directory.ino !== current.ino
+        || names.includes(path.basename(filePath))) throw err;
+      return { state: emptyFile(), dirty: false, evictedAttachments: [] };
+    }
+  } catch {
+    throwIpcError('INTERNAL', 'Cannot read composer drafts file');
+  }
+  return normalizePersistedFile(raw, nowMs);
+}
+
+function projectList(state: PersistedDraftFile): ComposerDraftListResult {
+  return {
+    drafts: Object.values(state.drafts).sort((a, b) => b.updatedAt - a.updatedAt).map(cloneRecord),
+    revision: Math.max(0, state.nextRevision - 1),
+    clearedBySessionKey: { ...state.clearedAt },
   };
 }
 
@@ -440,18 +476,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
       }
       return cached.state;
     }
-    let parsedRaw: unknown = null;
-    try {
-      const rawText = await fsPromises.readFile(target.filePath, 'utf8');
-      parsedRaw = JSON.parse(rawText);
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
-        deps.log?.warn('composer drafts store unreadable, starting empty', {
-          error: err instanceof Error ? err.message : String(err),
-        });
-      }
-    }
-    const { state, dirty, evictedAttachments } = normalizePersistedFile(parsedRaw, now());
+    const { state, dirty, evictedAttachments } = await readDraftFile(target.filePath, now());
     if (!isScopeCurrent(target)) {
       return state;
     }
@@ -506,15 +531,15 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
       assertScopeCurrent(target);
       const state = await loadLocked(target);
       assertScopeCurrent(target);
-      const drafts = Object.values(state.drafts)
-        .sort((a, b) => b.updatedAt - a.updatedAt)
-        .map(cloneRecord);
-      return {
-        drafts,
-        revision: Math.max(0, state.nextRevision - 1),
-        clearedBySessionKey: { ...state.clearedAt },
-      };
+      return projectList(state);
     });
+  }
+
+  async function listSnapshot(): Promise<ComposerDraftListResult> {
+    const target = currentScope();
+    const { state } = await readDraftFile(target.filePath, now());
+    assertScopeCurrent(target);
+    return projectList(state);
   }
 
   async function materializeIncomingAttachment(
@@ -621,6 +646,10 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
 
     let preMaterialized: ComposerDraftAttachment | undefined;
     if (parsed.op === 'addAttachment') {
+      if (!cached || cached.scope !== target.scope || cached.filePath !== target.filePath) {
+        await readDraftFile(target.filePath, now());
+        assertScopeCurrent(target);
+      }
       preMaterialized = await materializeIncomingAttachment(
         parsed.sessionKey,
         parsed.attachment,
@@ -1112,21 +1141,17 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
     opts?: { baseRevision?: number; updatedAt?: number; sourceDeviceId?: string },
   ): Promise<ComposerDraftMutateResult | null> {
     if (!isValidComposerDraftSessionKey(sessionKey)) return null;
-    try {
-      return await mutate(
-        {
-          op: 'clear',
-          sessionKey,
-          reason,
-          ...(opts?.baseRevision !== undefined ? { baseRevision: opts.baseRevision } : {}),
-          ...(opts?.updatedAt !== undefined ? { updatedAt: opts.updatedAt } : {}),
-          ...(opts?.sourceDeviceId ? { sourceDeviceId: opts.sourceDeviceId } : {}),
-        },
-        { caller: 'local', sourceDeviceId: opts?.sourceDeviceId },
-      );
-    } catch {
-      return null;
-    }
+    return mutate(
+      {
+        op: 'clear',
+        sessionKey,
+        reason,
+        ...(opts?.baseRevision !== undefined ? { baseRevision: opts.baseRevision } : {}),
+        ...(opts?.updatedAt !== undefined ? { updatedAt: opts.updatedAt } : {}),
+        ...(opts?.sourceDeviceId ? { sourceDeviceId: opts.sourceDeviceId } : {}),
+      },
+      { caller: 'local', sourceDeviceId: opts?.sourceDeviceId },
+    );
   }
 
   function getAllProtectedMediaUrlsSync(): string[] {
@@ -1173,6 +1198,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
   return {
     get,
     list,
+    listSnapshot,
     mutate,
     clearForLifecycle,
     getAllProtectedMediaUrlsSync,
