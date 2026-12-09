@@ -8,6 +8,7 @@ export function focusOrcaWorkerPreviewBeforeSelection(
   leadSessionId: string,
   nextWorkerSessionId: string | null,
 ): boolean {
+  if (typeof document === 'undefined') return false;
   const replacedHosts: string[] = [];
   for (const panel of document.querySelectorAll<HTMLElement>('[data-orca-worker-lead]')) {
     const { orcaWorkerLead, orcaWorkerPrimary, orcaWorkerSecondary, orcaWorkerSecondaryPinned } = panel.dataset;

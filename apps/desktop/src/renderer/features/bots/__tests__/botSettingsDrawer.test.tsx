@@ -38,6 +38,12 @@ vi.mock('../botStore', () => ({
     { id: 'bot-paused', name: 'Paused', status: 'paused', sessions: [], capabilities: {}, skills: [] },
   ],
 }));
+vi.mock('../../cc-agent/SplitGroup', () => ({
+  SplitGroup: ({ children }: { children: ReactNode }) => children,
+}));
+vi.mock('../../cc-agent/useRegisterCCAgentSidebar', () => ({
+  useRegisterCCAgentSidebar: () => {},
+}));
 vi.mock('../BotsHomeView', async () => {
   const { useEffect } = await import('react');
   const { Popover, PopoverTrigger, PopoverContent } =
@@ -79,6 +85,7 @@ vi.mock('../companionCloudStore', () => ({
 beforeEach(() => { devices.rows = null; cloud.demotedBotIds = []; cloud.actors = []; });
 
 import { BotSettingsDrawer } from '../BotSettingsDrawer';
+import { CCAgentFeatureLayout } from '../../cc-agent/CCAgentFeatureLayout';
 import { cloudRemoteBots } from '../companionCloudPresentation';
 import type { CompanionCloudActor } from '../../../../shared/companionCloud';
 
@@ -96,6 +103,48 @@ afterEach(() => {
 });
 
 describe('BotSettingsDrawer', () => {
+  it('keeps both companion settings and annotation checks active on the same router', async () => {
+    const chatPath = '/bots/bot-1/session/chat';
+    const scheduledPath = '/cc-agent/scheduled';
+    const router = createMemoryRouter([
+      {
+        element: <CCAgentFeatureLayout />,
+        children: [{
+          path: '/bots/:botId/session/:sessionId',
+          element: (
+            <>
+              <button data-preview-host="/bots/bot-1">Image draft</button>
+              <BotSettingsDrawer />
+            </>
+          ),
+        }],
+      },
+      { path: scheduledPath, element: <div>Scheduled tasks</div> },
+    ], { initialEntries: [chatPath + '?settings=1'] });
+    render(<RouterProvider router={router} />);
+    guard.mockResolvedValue(false);
+
+    await act(() => router.navigate(scheduledPath));
+    expect(guard).toHaveBeenCalledOnce();
+    expect(router.state.location.pathname + router.state.location.search).toBe(chatPath + '?settings=1');
+
+    guard.mockResolvedValue(true);
+    await act(() => router.navigate(chatPath));
+    expect(router.state.location.search).toBe('');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    const preview = screen.getByRole('button', { name: 'Image draft' });
+    preview.setAttribute('data-preview-annotation-unsaved', 'true');
+
+    await act(() => router.navigate(scheduledPath));
+    expect(router.state.location.pathname).toBe(chatPath);
+    expect(document.activeElement).toBe(preview);
+    expect(guard).toHaveBeenCalledTimes(2);
+
+    preview.removeAttribute('data-preview-annotation-unsaved');
+    await act(() => router.navigate(scheduledPath));
+    expect(router.state.location.pathname).toBe(scheduledPath);
+  });
+
   it.each([true, false])('keeps pending navigation responsive and applies only the latest destination (allowed=%s)', async (allowed) => {
     let finish!: (value: boolean) => void;
     guard.mockImplementationOnce(() => new Promise<boolean>(resolve => { finish = resolve; }));

@@ -17,6 +17,7 @@ import {
   onRequestRightSidebarVisibility,
 } from '../../../lib/sidebarCommands';
 import { _resetStore, addTab, getBucket, setActiveTab } from '../../../store';
+import { orcaWorkerPreviewHost } from '@/features/cc-agent/lib/orcaWorkerAnnotationGuard';
 import {
   clearOrcaWorkersSelectionIntent,
   closeOrcaWorkersTabAfterTeamEnd,
@@ -92,6 +93,53 @@ describe('orca-workers tab actions', () => {
     expect(tabsIpc.setActive).not.toHaveBeenCalled();
     off();
   });
+
+  it.each(['reveal', 'search', 'merge-back'] as const)(
+    'keeps the displayed Worker and its unsaved annotation on %s intents',
+    async (intent) => {
+      const lead = 'lead';
+      const existing = await addTab(lead, 'orca-workers', { focusWorkerHintRevision: 1 });
+      const panel = document.createElement('div');
+      panel.dataset.orcaWorkerLead = lead;
+      panel.dataset.orcaWorkerPrimary = 'worker-a';
+      const preview = document.createElement('button');
+      preview.dataset.previewAnnotationUnsaved = 'true';
+      preview.dataset.workGroupPreview = orcaWorkerPreviewHost(lead, 'primary');
+      panel.append(preview);
+      document.body.append(panel);
+      const changeWorker = () => {
+        if (intent === 'reveal') return revealOrcaWorkersTab(lead, { focusWorkerSessionId: 'worker-b' });
+        if (intent === 'search') {
+          return ensureOrcaWorkersTab(lead, {
+            searchJump: {
+              kind: 'conversation-search',
+              sessionId: 'worker-b',
+              messageId: 'message-b',
+              messageIdKind: 'clientId',
+              messageClientId: 'message-b',
+            },
+          });
+        }
+        return writeOrcaWorkersFocusIntent(lead, existing.id, 'worker-b');
+      };
+      try {
+        const before = getBucket(lead);
+        const result = await changeWorker();
+        if (intent === 'merge-back') expect(result).toBeNull();
+        expect(getBucket(lead)).toBe(before);
+        expect(document.activeElement).toBe(preview);
+
+        preview.removeAttribute('data-preview-annotation-unsaved');
+        await changeWorker();
+        expect(getBucket(lead).tabs[0].state).toMatchObject({
+          focusWorkerSessionId: 'worker-b',
+          focusWorkerHintRevision: 2,
+        });
+      } finally {
+        panel.remove();
+      }
+    },
+  );
 
   it('reveal focuses the singleton collaboration tab and opens the sidebar', async () => {
     const requests: unknown[] = [];

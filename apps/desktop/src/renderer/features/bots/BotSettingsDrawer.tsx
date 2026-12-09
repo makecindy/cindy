@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { X } from 'lucide-react';
-import { matchPath, useBlocker, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { matchPath, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 
@@ -14,6 +14,11 @@ import { cloudCompanionAt, homeControlOff, cloudRemoteBots } from './companionCl
 import { standardSessionRoute } from '@/lib/orcaSessionIdentity';
 import { useRemoteBots } from './useRemoteBots';
 import { RemoteTeammateSettings } from './RemoteTeammateSettings';
+import {
+  BotSettingsNavigationBlocker,
+  useRegisterBotSettingsNavigationGuard,
+  type BotSettingsNavigationGuard,
+} from './botSettingsNavigationGuard';
 
 export function BotSettingsDrawer() {
   const { t } = useBotTranslation();
@@ -54,44 +59,19 @@ export function BotSettingsDrawer() {
       : initialPage;
   const [wallpaperPreviewOpen, setWallpaperPreviewOpen] = useState(false);
   const allowNavigation = useRef(false);
-  const pendingGuard = useRef<Promise<boolean> | null>(null);
   const beforeCloseRef = useRef<(() => Promise<boolean>) | null>(null);
-  const blocker = useBlocker(({ currentLocation, nextLocation }) => {
+  const getConfirmation = useCallback<BotSettingsNavigationGuard>(({ currentLocation, nextLocation }) => {
     if (allowNavigation.current) {
       allowNavigation.current = false;
-      return false;
+      return null;
     }
-    return (
-      open &&
-      beforeCloseRef.current !== null &&
+    return open &&
       (currentLocation.pathname !== nextLocation.pathname ||
         currentLocation.search !== nextLocation.search)
-    );
-  });
-  useEffect(() => {
-    if (blocker.state !== 'blocked') return;
-    let active = true;
-    const check =
-      pendingGuard.current ?? Promise.resolve().then(() => beforeCloseRef.current?.() ?? true);
-    pendingGuard.current = check;
-    void check
-      .then(
-        (allowed) => {
-          if (!active) return;
-          if (allowed) blocker.proceed();
-          else blocker.reset();
-        },
-        () => {
-          if (active) blocker.reset();
-        },
-      )
-      .finally(() => {
-        if (pendingGuard.current === check) pendingGuard.current = null;
-      });
-    return () => {
-      active = false;
-    };
-  }, [blocker]);
+      ? beforeCloseRef.current
+      : null;
+  }, [open]);
+  const usesSessionBlocker = useRegisterBotSettingsNavigationGuard(getConfirmation);
 
   const clearSettingsParams = () => {
     setSearchParams(
@@ -126,7 +106,7 @@ export function BotSettingsDrawer() {
 
   if (!bot && !remoteBot) return null;
 
-  return (
+  const dialog = (
     <Dialog.Root open={open} onOpenChange={(next) => !next && close()}>
       <Dialog.Portal>
         <Dialog.Overlay
@@ -190,5 +170,11 @@ export function BotSettingsDrawer() {
         </Dialog.Overlay>
       </Dialog.Portal>
     </Dialog.Root>
+  );
+  return usesSessionBlocker ? dialog : (
+    <>
+      <BotSettingsNavigationBlocker getConfirmation={getConfirmation} />
+      {dialog}
+    </>
   );
 }

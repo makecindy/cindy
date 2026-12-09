@@ -1,10 +1,15 @@
-import { useContext, useEffect, useRef, type RefObject } from 'react';
-import { matchPath, Outlet, UNSAFE_DataRouterContext, useBlocker, useLocation, useOutletContext, type Location } from 'react-router-dom';
+import { useCallback, useContext, useEffect, useRef, type RefObject } from 'react';
+import { matchPath, Outlet, UNSAFE_DataRouterContext, useLocation, useOutletContext, type BlockerFunction, type Location } from 'react-router-dom';
 
 import { focusAnnotationPreviewForHosts } from '@/components/chat/messageStreamAnnotationGuard';
 import { resolveAgentIslandVisibleSessionIdFromPath } from '@/lib/agentIslandVisibleSessionRoute';
 import { getSessionRouteOwnerId } from '@/lib/orcaSessionIdentity';
 import { companionChatTarget } from '../bots/companionChatTarget';
+import {
+  BotSettingsNavigationBlocker,
+  BotSettingsNavigationGuardContext,
+  type BotSettingsNavigationGuard,
+} from '../bots/botSettingsNavigationGuard';
 import { SplitGroup } from './SplitGroup';
 import {
   getSplitPaneReplacement,
@@ -22,7 +27,7 @@ function splitRouteOwner({ pathname, search }: Pick<Location, 'pathname' | 'sear
   return resolveAgentIslandVisibleSessionIdFromPath(pathname) ?? companionChatTarget(pathname, search);
 }
 
-function RouteAnnotationBlocker({
+function SessionRouteBlocker({
   hostIds,
   splitPanes,
   routeSelectionRef,
@@ -31,7 +36,9 @@ function RouteAnnotationBlocker({
   splitPanes: readonly SplitPaneNode[] | null;
   routeSelectionRef: RefObject<SplitPaneRouteSelection>;
 }) {
-  const blocker = useBlocker(({ currentLocation, nextLocation }) => {
+  const settingsGuardRef = useContext(BotSettingsNavigationGuardContext);
+  const shouldBlockAnnotation = useCallback<BlockerFunction>(({ currentLocation, nextLocation }) => {
+    if (hostIds.length === 0) return false;
     const nextOwner = splitRouteOwner(nextLocation);
     const selection = routeSelectionRef.current;
     const block = () => {
@@ -55,16 +62,19 @@ function RouteAnnotationBlocker({
       return block();
     }
     return false;
-  });
-  useEffect(() => {
-    if (blocker.state === 'blocked') blocker.reset();
-  }, [blocker]);
-  return null;
+  }, [hostIds, routeSelectionRef, splitPanes]);
+  return (
+    <BotSettingsNavigationBlocker
+      getConfirmation={(transition) => settingsGuardRef?.current?.(transition) ?? null}
+      shouldBlockAnnotation={shouldBlockAnnotation}
+    />
+  );
 }
 
 export function CCAgentFeatureLayout() {
   const location = useLocation();
   const dataRouter = useContext(UNSAFE_DataRouterContext);
+  const settingsGuardRef = useRef<BotSettingsNavigationGuard | null>(null);
   const activeSessionId = splitRouteOwner(location);
   const routeSelectionRef = useRef<SplitPaneRouteSelection>({
     previousSessionId: activeSessionId ?? undefined,
@@ -94,9 +104,9 @@ export function CCAgentFeatureLayout() {
     ) => void;
   } | null>();
   return (
-    <>
-      {dataRouter && previewHostIds.length > 0 && (
-        <RouteAnnotationBlocker
+    <BotSettingsNavigationGuardContext.Provider value={dataRouter ? settingsGuardRef : null}>
+      {dataRouter && (
+        <SessionRouteBlocker
           hostIds={previewHostIds}
           splitPanes={split ? panes : null}
           routeSelectionRef={routeSelectionRef}
@@ -105,7 +115,7 @@ export function CCAgentFeatureLayout() {
       <SplitGroup activeSessionId={activeSessionId ?? undefined} routeSelectionRef={routeSelectionRef}>
         <Outlet context={shellContext} />
       </SplitGroup>
-    </>
+    </BotSettingsNavigationGuardContext.Provider>
   );
 }
 

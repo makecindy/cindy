@@ -149,6 +149,10 @@ export function OrcaWorkersTabBody({
         let revision: number | null = null;
         try {
           revision = await writeOrcaWorkersFocusIntent(ctx.sessionId, ctx.tabId, workerSessionId);
+          if (revision === null) {
+            mergingBackRef.current = false;
+            return;
+          }
           await mergeSidebarWindowBack(ctx.sessionId);
         } catch (err) {
           mergingBackRef.current = false;
