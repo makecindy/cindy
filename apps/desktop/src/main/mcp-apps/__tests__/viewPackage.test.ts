@@ -62,6 +62,7 @@ function fixture(dir: string, multipleFiles = true) {
     readCard: async () => ({ version: 1, serverId: config.id, serverRevision: appServerRevision(config),
       resourceUri: page.uri, tool: pluginAppTool('fixture', tools[0]!, ui), arguments: {} }),
     writeCard: async () => {}, sendMessage: async () => {}, authorizeTool: async () => {},
+    localPluginEnvironment: () => undefined,
   });
   hosts.push(host);
   return {
