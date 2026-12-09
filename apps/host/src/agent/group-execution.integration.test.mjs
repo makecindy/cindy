@@ -549,6 +549,30 @@ for (const legacy of [false, true]) {
   });
 }
 
+test('Host group lists keep the last spoken message behind the snapshot and the first main page', async t => {
+  const f = await fixture(t);
+  const createdAt = new Date().toISOString();
+  const spoken = f.say(f.human, 'Earlier main chat', { createdAt });
+  for (let i = 0; i < 21; i++) f.say(f.human, 'Member joined', { origin: 'system', createdAt });
+  for (let i = 0; i < 100; i++) f.say(f.human, 'Topic reply', { threadRootId: spoken.id, createdAt });
+  const entry = createHostGroupEntry({
+    profileHoldGeneration: () => 0,
+    profileHeld: () => false,
+    captureAccess: () => () => {},
+    request: async (route, ...args) => {
+      const result = await f.chat(route, ...args);
+      if (route.endsWith('/snapshot')) return { ...result, messages: result.messages.slice(0, 100) };
+      if (route.includes('/messages?limit=20')) return result.filter(message => !message.threadRootId).slice(0, 20);
+      return result;
+    },
+  });
+  t.after(() => entry.dispose());
+  const desktop = await entry.listDesktopGroups();
+  assert.equal(desktop.ok, true);
+  assert.equal(desktop.groups[0].lastMessage?.messageId, spoken.id);
+  assert.equal((await entry.listScheduleGroupRooms())[0].lastMessage?.messageId, spoken.id);
+});
+
 async function outboxFixture(t, afterService, options = {}) {
   const f = await fixture(t, { ...options, loopback: true });
   const owner = () => {

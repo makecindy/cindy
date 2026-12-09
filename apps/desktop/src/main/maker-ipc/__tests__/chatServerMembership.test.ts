@@ -169,18 +169,31 @@ describe('Chat Server membership notices', () => {
     expect(result.ok && result.group.lastMessage).toMatchObject({ messageId: spoken.id, threadRootId: null, preview: 'Main chat speech' });
   });
 
-  it('quotes the main-chat page when a busy topic has filled the snapshot window', async () => {
+  it('finds the last spoken message behind a full page of joins in the sidebar and open group', async () => {
     const spoken = { ...joined(), id: '40000000-0000-4000-8000-000000000009', seq: '11',
       origin: 'user', threadRootId: null, createdAt: '2026-10-08T00:00:00Z',
       content: [{ type: 'text', text: 'Earlier main chat' }] } as unknown as ReturnType<typeof joined>;
     const reply = { ...joined(), id: '40000000-0000-4000-8000-000000000002', seq: '9007199254740993', origin: 'user',
       threadRootId: spoken.id, createdAt: '2026-10-09T00:00:00Z', content: [{ type: 'text', text: 'Busy topic reply' }] } as unknown as ReturnType<typeof joined>;
-    messages = [reply];
+    const joins = Array.from({ length: 100 }, (_, i) => ({
+      ...joined(), id: `40000000-0000-4000-8000-${String(112 - i).padStart(12, '0')}`, seq: String(112 - i),
+    }));
+    messages = [reply, ...joins.slice(0, 99)];
     const original = fixture.handle.getMockImplementation()!;
-    fixture.handle.mockImplementation((route, ...args) => route.includes('/messages?') && !route.includes('threadRootId')
-      ? { body: [joined(), spoken] } : original(route, ...args));
+    fixture.handle.mockImplementation((route, ...args) => {
+      if (route.endsWith('/messages?limit=100')) return { body: joins };
+      if (route.endsWith('/messages?limit=20')) return { body: joins.slice(0, 20) };
+      const before = /[?&]before=(\d+)/.exec(route)?.[1];
+      if (route.includes('/messages?limit=20&before=') && before) {
+        return { body: [...joins, spoken].filter(message => Number(message.seq) < Number(before)).slice(0, 20) };
+      }
+      return original(route, ...args);
+    });
+    const sidebar = await service.listGroups();
+    const expected = { messageId: spoken.id, threadRootId: null, preview: 'Earlier main chat' };
+    expect(sidebar.ok && sidebar.groups[0]?.lastMessage).toMatchObject(expected);
     const result = await service.getGroup(roomId);
-    expect(result.ok && result.group.lastMessage).toMatchObject({ messageId: spoken.id, threadRootId: null, preview: 'Earlier main chat' });
+    expect(result.ok && result.group.lastMessage).toMatchObject(expected);
   });
 
   it('keeps separate admissions for the same member after leaving and rejoining', async () => {

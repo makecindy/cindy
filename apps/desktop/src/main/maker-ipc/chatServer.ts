@@ -73,7 +73,7 @@ import {
   isBotGroupAssistantWaitPrivate, isBotGroupAssistantDeviceWait, type BotGroupAssistantDeviceWait,
 } from '../../shared/botGroupChat.js';
 import type { BotGroupChatService, BotGroupChatServiceDeps, BotGroupPreparedAttachments, BotGroupStepSettledEvent } from './botGroupChatService.js';
-import { chatGroupManagementActor, chatGroupInvitationActor, botGroupListMessage, extractBotGroupThreadCodeRefsFromMessages, describeBotGroupThreadRootFallback } from '@cindy/maker-shared/botGroupPresentation';
+import { chatGroupManagementActor, chatGroupInvitationActor, botGroupListMessage, readBotGroupListMessagePage, extractBotGroupThreadCodeRefsFromMessages, describeBotGroupThreadRootFallback } from '@cindy/maker-shared/botGroupPresentation';
 import { createThreadProjection, isShareableThreadReply, threadPreviewAttachments, threadPreviewText } from './chatServerThreads.js';
 import { companionSnapshot, registerCompanionHomes } from '../companion-cloud/homes.js';
 import { publishCompanionActorProfile, readCompanionActorProfile } from '../companion-cloud/actorProfile.js';
@@ -2495,17 +2495,21 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       [...page, ...(projection?.messages ?? [])], s.messages, s.members, true, o.shownShares, rawSnapshot.messages.length < THREAD_BACKFILL_PAGE_SIZE);
     const loadedThreadIndex = await threadIndexRead;
     let mainChat: readonly Message[] = [];
-    if (!direct && !summaryOnly && !o.beforeSequence) {
+    const latestMainPage = !summaryOnly && latestPage;
+    const hasPreviewInPage = !direct && latestMainPage && !!botGroupListMessage(page);
+    if (!direct && latestMainPage && (hasPreviewInPage || fullPage.length < (o.limit ?? 100))) {
       mainChat = fullPage;
     } else if (!direct) {
-      const rowQuery = new URLSearchParams({ limit: '20' });
-      mainChat = await mainChatForRow(roomId, s, cacheGeneration, () => history()?.page<Message>(roomId, rowQuery) ?? readChatMessages(backgroundApi, roomId, rowQuery));
+      const row = await mainChatForRow(roomId, s, cacheGeneration, () => readBotGroupListMessagePage(
+        query => history()?.page<Message>(roomId, query) ?? readChatMessages(backgroundApi, roomId, query),
+      ));
+      mainChat = latestMainPage ? [...fullPage, ...row] : row;
     }
     if (cacheGeneration && history()?.generation(roomId) !== cacheGeneration) {
       if (attempt >= 2) throw new Error('CHAT_HISTORY_CHANGED');
       return detail(roomId, options, summaryOnly, attempt + 1, readFailureAcknowledgements);
     }
-    if (!direct && !summaryOnly && !o.beforeSequence && rowMainChat.has(roomId)) {
+    if (hasPreviewInPage && rowMainChat.has(roomId)) {
       rowMainChat.set(roomId, { historyGeneration: cacheGeneration, page: Promise.resolve(fullPage) });
     }
     const threadShareUpdates = shares?.updates;

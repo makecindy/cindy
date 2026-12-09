@@ -356,6 +356,23 @@ export function botGroupListMessage<T extends BotGroupListCandidate>(messages: r
   return latest;
 }
 
+export async function readBotGroupListMessagePage<T extends BotGroupListCandidate>(
+  read: (query: URLSearchParams) => Promise<T[]>,
+): Promise<T[]> {
+  const limit = 20;
+  const query = new URLSearchParams({ limit: String(limit) });
+  for (;;) {
+    const messages = await read(query);
+    if (!Array.isArray(messages)) throw new Error('INVALID_CHAT_RESPONSE');
+    if (botGroupListMessage(messages)) return messages;
+    if (messages.length < limit) return [];
+    const next = messages.at(-1)?.seq;
+    const before = query.get('before');
+    if (!next || !/^\d+$/.test(next) || (before !== null && BigInt(next) >= BigInt(before))) throw new Error('CHAT_PAGINATION_STALLED');
+    query.set('before', next);
+  }
+}
+
 export function botGroupListTaskTitle(message: Pick<BotGroupListCandidate, 'author' | 'content'>): string | undefined {
   if (message.author?.kind !== 'bot') return undefined;
   for (const block of message.content) {

@@ -18,6 +18,7 @@ export interface ChatHistoryState {
   cursor: string;
   messages: Record<string, ChatHistoryMessage>;
   pages: Record<string, string[]>;
+  mainPageVersion?: number;
   stalePages?: string[];
   staleAggregates?: string[];
   lookups?: string[];
@@ -53,6 +54,8 @@ export function mainChatReadAdvanced(reads: readonly ChatHistoryRead[] | undefin
       && isCursor(sequence) && BigInt(sequence) > BigInt(previous) && !isLocalRead?.(BigInt(sequence));
   });
 }
+
+const MAIN_PAGE_VERSION = 1;
 
 const ROOM_LOST = ['FORBIDDEN', 'NOT_MEMBER', 'NOT_A_MEMBER', 'CONVERSATION_NOT_FOUND', 'ACTOR_NOT_FOUND', 'ACCOUNT_UNAVAILABLE'];
 const errorCode = (error: unknown) => error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
@@ -158,7 +161,15 @@ export function createChatHistory(input: {
     const state = await input.store.read(room);
     if (state) {
       if (state.stalePages?.length || state.staleLookups?.length) delete state.staleAggregates;
-      dropMissingSystemPages(state);
+      if (state.mainPageVersion !== MAIN_PAGE_VERSION) {
+        state.mainPageVersion = MAIN_PAGE_VERSION;
+        const invalid = state.snapshot.room.kind === 'direct' ? [] : Object.keys(state.pages).filter(key => {
+          const query = new URLSearchParams(key);
+          return !query.get('threadRootId') || query.get('all') === 'true';
+        });
+        for (const key of invalid) delete state.pages[key];
+        if (invalid.length) await save(room, state);
+      }
     }
     return state;
   }
@@ -194,7 +205,7 @@ export function createChatHistory(input: {
     const epoch = connection;
     const snapshot = await input.api<ChatHistorySnapshot>(`/conversations/${room}/snapshot`);
     if (!isCursor(snapshot.cursor) || snapshot.room.id !== room || !Array.isArray(snapshot.messages)) throw new Error('CHAT_RESPONSE_INVALID');
-    const state: ChatHistoryState = { generation: input.newGeneration(), snapshot, cursor: snapshot.cursor, messages: {}, pages: {}, staleAggregates: [], metadataDirty: false };
+    const state: ChatHistoryState = { generation: input.newGeneration(), snapshot, cursor: snapshot.cursor, messages: {}, pages: {}, mainPageVersion: MAIN_PAGE_VERSION, staleAggregates: [], metadataDirty: false };
     for (const message of snapshot.messages) state.messages[message.id] = message;
     await save(room, state);
     committed(room, () => { if (metadataDirty.get(room) === invalidation) metadataDirty.delete(room); });
