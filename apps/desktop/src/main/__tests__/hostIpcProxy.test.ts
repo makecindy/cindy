@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { ScriptTarget, transpileModule } from 'typescript';
+import * as pluginDelivery from '../plugin-usage/historyDelivery';
 import { EventEmitter } from 'node:events';
 import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -161,6 +164,35 @@ async function startHalfOpenHost(entry: HostIpcEntry = ENTRY, fingerprint = FING
 const rejection = (code: string): Reply => ({ status: 409, body: { ok: false, error: { code, message: code } } });
 
 describe('host IPC proxy', () => {
+  it.each(['maker:create-session', 'maker:persist-turn-error-deferred'])(
+    'session lifecycle negotiation rejects unavailable %s before dispatch', async channel => {
+      const entry = findHostIpcEntry(channel)!;
+      for (const reason of ['absent', 'mismatch', 'manifest failure']) {
+        const { proxy, host } = fakeHost();
+        if (reason === 'mismatch') host.offered.set(channel, 'stale');
+        if (reason === 'manifest failure') host.manifestOnce.push(() => { throw new Error('lost'); });
+        await expect(proxy().invoke(entry, [])).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+        expect(host.ipc).toHaveLength(0);
+      }
+    },
+  );
+
+  it('checks the originating instance and account before experimental create, and decodes an unbound receipt', async () => {
+    const { host, proxy } = fakeHost();
+    const create = findHostIpcEntry('maker:create-session')!;
+    const read = findHostIpcEntry('maker:persist-turn-error-deferred')!;
+    for (const entry of [create, read]) host.offered.set(entry.channel, hostIpcFingerprint(entry));
+    const client = proxy();
+    const scope = { instance: host.instanceId, dataOwnerId: 'owner-1', ownerGeneration: 1 };
+    for (const changes of [{ instance: 'retired' }, { ownerGeneration: 3 }]) {
+      await expect(client.invoke(create, [{ intentScope: { ...scope, ...changes } }])).rejects.toMatchObject({ code: 'OWNER_CHANGED' });
+    }
+    expect(host.ipc).toHaveLength(0);
+    host.replies.push(() => ({ status: 200, body: { ok: true, result: null } }));
+    expect(await client.invoke(read, ['task', null])).toBeUndefined();
+    expect(host.ipc).toHaveLength(1);
+  });
+
   it('waits past the default deadline for a sent SkillHub install and never replays its unknown result', async () => {
     vi.useFakeTimers();
     try {
@@ -317,6 +349,51 @@ describe('host IPC proxy', () => {
     client.invalidate();
     await expect(client.invoke(ENTRY, ['parent'])).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
     expect(host.counts.manifest).toBe(2);
+  });
+
+  describe.each(['first', 'reconnect'])('account reuse window delivery on %s request', attempt => {
+    const source = readFileSync(new URL('../bootstrap-electron.ts', import.meta.url), 'utf8');
+    const start = source.indexOf('    async invoke(event, entry, args, document)', source.indexOf('const routed = registerHostIpcProxies'));
+    const end = source.indexOf('    admit: {', start);
+    const compiled = transpileModule('const invoke = ({' + source.slice(start, end) + '}).invoke;', {
+      compilerOptions: { target: ScriptTarget.ES2022 },
+    }).outputText;
+    it.each(['stable', 'pending', 'switch', 'switch-back'])('handles %s after the HTTP success', async state => {
+      const { host, proxy } = fakeHost();
+      const client = proxy(null);
+      const entry = findHostIpcEntry('ghosts:reusable-accounts')!;
+      host.offered.set(entry.channel, hostIpcFingerprint(entry));
+      if (attempt === 'reconnect') host.replies.push(() => {
+        host.instanceId = 'host-b';
+        return { status: 409, body: { error: 'host_instance_changed' } };
+      });
+      const groups = [{ key: 'login', label: 'Owner A', options: [], accounts: [] }];
+      host.replies.push(() => ({ status: 200, body: { ok: true, result: groups } }));
+      let owner = { dataOwnerId: 'owner-1', ownerGeneration: 1 };
+      let pending = false;
+      const deps = { ...pluginDelivery, isOwnerLocationChooser: () => false, isAppSessionBoundaryPending: () => false,
+        authManager: { getAuthState: () => ({ ownerBoundaryPending: pending }) }, projectWindowOwnerStamp: () => owner,
+        ipcProxy: { invoke: async (...args: Parameters<typeof client.invoke>) => {
+          const result = await client.invoke(...args);
+          if (state === 'pending') pending = true;
+          if (state === 'switch' || state === 'switch-back') owner = { dataOwnerId: 'owner-2', ownerGeneration: 2 };
+          if (state === 'switch-back') owner = { dataOwnerId: 'owner-1', ownerGeneration: 3 };
+          return result;
+        } },
+      };
+      const invoke = new Function(...Object.keys(deps), compiled + 'return invoke;')(...Object.values(deps));
+      const delivery = invoke({}, entry, ['target'], { id: 'same-window', signal: new AbortController().signal });
+      if (state === 'stable') await expect(delivery).resolves.toEqual(groups);
+      else await expect(delivery).rejects.toMatchObject({ code: 'OWNER_CHANGED' });
+      expect(host.ipc).toHaveLength(attempt === 'reconnect' ? 2 : 1);
+    });
+  });
+
+  it('refuses the account reuse list when the attached Host does not offer it', async () => {
+    const { host, proxy } = fakeHost();
+    await expect(proxy().invoke(findHostIpcEntry('ghosts:reusable-accounts')!, ['target']))
+      .rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    expect(host.ipc).toHaveLength(0);
   });
 
   it('stops forwarding a channel the Host reports as a contract mismatch', async () => {

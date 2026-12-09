@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { checkDeviceInvokeOwnership, deviceInvokeRules } from './host-device-invoke-ownership.mjs';
 import fs from 'node:fs';
+import { checkHostDeviceRegistrations, checkRegisteredOwners } from './host-device-link-coverage.mjs';
 import { invokeOwnership, checkInvokeOwnership, deviceRouteFiles } from './host-channel-ownership.mjs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -35,6 +36,17 @@ export const OWNERSHIP_RULES = [
   { owner: 'W', reason: '可信窗口按白名单解密本机凭据，不给 Host 第二个读取原始秘密的入口', channel: /^safe-storage-read$/ },
   { owner: 'C', sub: 'two-phase', windowHalf: true, reason: '窗口读取实际执行设置迁移的向导状态，进度由同一服务送回发起窗口', channel: /^setup-migration:state$/ },
   { owner: 'W', reason: '客户端仅在窗口进程记录用户并返回就绪，启动流程无需额外的 Host 握手', channel: /^local-db:ensure-ready$/ },
+  {
+    owner: 'C', sub: 'device-link',
+    reason: '远端调用由 Host 的 device-link 注册并执行',
+    channel: /^maker:(session:handoff|session-in-turn|machine:status|model-catalog:read)$/,
+  },
+  { owner: 'legacy', reason: '旧版任务转向入口留作兼容，窗口现用 input:steer', channel: /^maker:steer$/ },
+  { owner: 'legacy', reason: '预留的 MetaAgent 入口固定返回错误', channel: /^maker:run$/ },
+  { owner: 'legacy', reason: '旧的桌面自定义项查询保留兼容', channel: /^maker:list-customizations$/ },
+  { owner: 'legacy', reason: '旧的窗口导出入口保留本地保存对话框', channel: /^maker:export-session-html$/ },
+  { owner: 'legacy', reason: '旧工作区扫描入口保留在 Desktop', channel: /^workspace:scan-(at-resources|slash-commands)$/ },
+  { owner: 'B', reason: '窗口标注和邮件预览通过可信的桌面图片读取入口取得字节', channel: /^media:read-image-bytes$/ },
   {
     owner: 'B',
     reason: '插件 UI 提示的稍后状态随桌面进程退出清空',
@@ -1951,6 +1963,18 @@ export function checkCoverageInvariants(summary) {
   return issues;
 }
 
+function checkDeviceLinkCoverage(rows) {
+  const service = createService([path.join(repoRoot, 'apps/host/src/main.ts')]);
+  try {
+    const program = service.getProgram();
+    const { constValues } = createConstResolver(program.getTypeChecker());
+    return [...checkRegisteredOwners(rows), ...checkHostDeviceRegistrations(ts,
+      file => program.getSourceFile(path.join(repoRoot, file)), constValues)];
+  } finally {
+    service.dispose();
+  }
+}
+
 export function handleCoverageFiles(summary, { root = repoRoot, checkOnly, seed, stdout }) {
   const baselinePath = path.join(root, DEBT_BASELINE_REL_PATH);
   if (summary.unresolved.length && !checkOnly) throw new Error(checkCoverageInvariants(summary)[0]);
@@ -2016,7 +2040,12 @@ if (isMain) {
   } catch (error) { debtIssue = error; }
   const { totals } = summary;
   console.error(`[host-channel-coverage] ${summary.rows.length} channels: contract=${totals.contract} client=${totals.client} legacy=${totals.legacy} A=${totals.A} B=${totals.B} W=${totals.W} S=${totals.S} R=${totals.R} C=${totals.C} hostWork=${summary.hostWork.total} unresolved=${summary.unresolved.length} (${Date.now() - started}ms)`);
-  const issues = checkOnly ? [...checkCoverageInvariants(summary), ...verifyInvokeOwnership(summary.rows), ...verifyDeviceInvokes(summary.rows)] : [];
+  const issues = checkOnly ? [
+    ...checkCoverageInvariants(summary),
+    ...checkDeviceLinkCoverage(summary.rows),
+    ...verifyInvokeOwnership(summary.rows),
+    ...verifyDeviceInvokes(summary.rows),
+  ] : [];
   if (debtIssue) issues.push(debtIssue.message);
   const failure = issues.length ? `\n### --check FAILED\n\n- ${issues.join('\n- ')}\n` : '';
   if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${report}${failure}`);

@@ -30,6 +30,7 @@ import {
   COMPOSER_DRAFT_CHANGED_CHANNEL, COMPOSER_DRAFT_GET_CHANNEL, COMPOSER_DRAFT_LIST_CHANNEL, COMPOSER_DRAFT_MUTATE_CHANNEL,
   PLUGIN_COLLECTION, PLUGIN_ENGINES_CHANGED_CHANNEL, REMOTE_RESOURCE_CHANGED_CHANNEL,
   DeviceLinkClient, DeviceLinkError, RoutedDeviceLinkClient, isProviderSharePeer, isScopedPeer, resolveRemoteInvokeTimeoutMs, SSH_ACCESS_ANNOUNCE_CHANNEL,
+  RECENT_WORKDIRS_CHANGED_CHANNEL,
   DEVICE_LINK_CAPABILITY_AGENT_STATUS_BINARY_ONLY_V1, parseProviderSharePeer,
   type DeviceInfo, type DeviceLinkClientOptions, type DeviceLinkPeerRouteStateChanged, type DeviceView, type LinkAcceptPayload, type MachineStatus,
   REMOTE_RESOURCE_MANIFEST_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_GET_CHANNEL, REMOTE_RESOURCE_INVOKE_CHANNEL,
@@ -282,7 +283,7 @@ export interface HostDeviceLinkPorts {
   hasPendingInteraction(sessionId: string): boolean;
   onProjectTaskStatus(sessionId: string, status: 'active' | 'archived'): void;
   preparePiSkillRuntime(id: string, workingDir: string, route?: { model: string; nextInputChars?: number }): Promise<void>;
-  createRuntimeSession(input: unknown): Promise<unknown>;
+  createRuntimeSession(input: unknown, assertCurrent: () => void): Promise<unknown>;
   closeRuntimeSession(sessionId: string, opts?: unknown): Promise<void>;
   deleteMessage?: (sid: string, cid: string, access: { assert(): void; recheck(): Promise<void> }) => Promise<unknown>;
   atContext: (check: () => void) => Pick<ReturnType<typeof import('./assembly/maker-at-context.js').assembleAtContext>, 'scan' | 'usage'>;
@@ -1295,7 +1296,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     const scope = captureDeviceWorktreeWrite();
     const create = async () => {
       scope.assertWriteAllowed();
-      const result = await deps.createRuntimeSession(input) as { sessionId?: unknown };
+      const result = await deps.createRuntimeSession(input, scope.assertWriteAllowed) as { sessionId?: unknown };
       if (typeof result?.sessionId === 'string') {
         try { await worktrees.backfillWorktreePath(result.sessionId, scope.assertWriteAllowed); }
         catch (error) { log.warn('Worktree path backfill failed', error); }
@@ -2272,6 +2273,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       }); break;
       case 'task_tags_changed': emit('local-db:task-tags:changed', event.payload); break;
       case 'plugin_push':
+        if (event.channel === RECENT_WORKDIRS_CHANGED_CHANNEL && scope.ownerStamp
+          && matchesHostIpcOwnerStamp(event.ownerStamp, scope.ownerStamp)) {
+          emit(RECENT_WORKDIRS_CHANGED_CHANNEL, {});
+        }
         if (['ghosts:changed', 'ghosts:runtime-changed', 'ghosts:card-updated', 'ghosts:notify', PLUGIN_ENGINES_CHANGED_CHANNEL].includes(event.channel))
           emit(event.channel, event.payload);
         if (pluginManagement && event.channel === 'ghosts:changed')
@@ -2305,7 +2310,13 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         break;
       case 'project_aliases_changed':
         emit('local-db:project-aliases:changed', {});
-        if (event.catalogChanged === true) emit('local-db:recent-workdirs:changed', {});
+        if (event.catalogChanged === true) emit(RECENT_WORKDIRS_CHANGED_CHANNEL, {});
+        break;
+      case 'settings_changed':
+        if (event.domain === 'sidebar' && scope.ownerStamp
+          && matchesHostIpcOwnerStamp(event.projectVisibilityOwner, scope.ownerStamp)) {
+          emit(RECENT_WORKDIRS_CHANGED_CHANNEL, {});
+        }
         break;
       case 'message_deleted': emit('local-db:messages:deleted', event); break;
       case 'error_persisted': emit('local-db:session:error-persisted', { sessionId: id, persistId: event.persistId }); break;

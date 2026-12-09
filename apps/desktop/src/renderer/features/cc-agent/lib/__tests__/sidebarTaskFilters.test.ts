@@ -553,4 +553,25 @@ describe('isSessionHiddenBySidebarRules', () => {
     }
   });
 
+  it('keeps a case-variant Windows UNC task visible under the selected project filter with peer platform known', () => {
+    const session = makeSession({
+      id: 'unc-task',
+      deviceLinkDeviceId: 'windows',
+      workingDir: '//SERVER/Share/Repo',
+      projectDir: '//SERVER/Share/Repo',
+    });
+    const scope = {
+      localPlatform: 'darwin',
+      remotePlatforms: new Map([['windows', { platform: 'win32' }]]),
+    };
+    const ctx = baseContext({
+      localPlatform: scope,
+      rules: {
+        ...baseContext().rules,
+        projects: ['device:windows://server/share/repo'],
+      },
+    });
+    expect(isSessionHiddenBySidebarRules(session, ctx)).toBe(false);
+  });
+
 });

@@ -664,6 +664,42 @@ const fanOutDbSlimmingStartupProgress = createIpcFanOut(
 const fanOutDbMigrationStartupProgress = createIpcFanOut(
   DB_MIGRATION_STARTUP_PROGRESS_CHANGED_CHANNEL,
 );
+const startHostMigration: import('../shared/localDbMigration').ObserveHostMigration = receive => {
+  const id = crypto.randomUUID();
+  let seq = -1;
+  let closed = false;
+  const off = fanOutDbMigrationStartupProgress((data, subscription) => {
+    const frame = data as import('../shared/localDbMigration').MigrationFrame;
+    if (closed || id !== subscription || !Number.isSafeInteger(frame.seq) || frame.seq <= seq) return;
+    seq = frame.seq;
+    closed = frame.done || !!frame.unavailable;
+    receive(frame);
+  });
+  void ipcRenderer.invoke('local-db:migration:startup-progress', id).catch(() => {
+    if (!closed) receive({ seq: ++seq, done: false, unavailable: true, progress: null });
+    closed = true;
+  });
+  return () => {
+    closed = true;
+    off();
+    void ipcRenderer.invoke('local-db:migration:startup-progress', id, true).catch(() => {});
+  };
+};
+
+const migrationListeners = new Set<Parameters<typeof startHostMigration>[0]>();
+let stopHostMigration: (() => void) | undefined;
+function observeHostMigration(receive: Parameters<typeof startHostMigration>[0], renew = true) {
+  migrationListeners.add(receive);
+  if (renew || !stopHostMigration) {
+    stopHostMigration?.();
+    stopHostMigration = startHostMigration(frame => { for (const listener of migrationListeners) listener(frame); });
+  }
+  return () => {
+    migrationListeners.delete(receive);
+    if (!migrationListeners.size) { stopHostMigration?.(); stopHostMigration = undefined; }
+  };
+}
+
 const fanOutUpdateChannelSettings = createIpcFanOut('update-channel-settings');
 const fanOutWindowBackdropMaterialChanged = createIpcFanOut(
   WINDOW_BACKDROP_MATERIAL_CHANGED_CHANNEL,
@@ -6323,6 +6359,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         }),
     },
     migration: {
+      ...(process.argv.includes(HOST_CLIENT_MODE_ARGUMENT) ? { observeHost: observeHostMigration } : {}),
       getStartupProgress: (): Promise<
         import('../shared/localDbMigration').DbMigrationStartupProgress | null
       > => ipcRenderer.invoke('local-db:migration:startup-progress'),
@@ -6331,7 +6368,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
           progress: import('../shared/localDbMigration').DbMigrationStartupProgress | null,
         ) => void,
       ): (() => void) =>
-        fanOutDbMigrationStartupProgress((progress) => {
+        process.argv.includes(HOST_CLIENT_MODE_ARGUMENT)
+          ? observeHostMigration(frame => callback(frame.progress), false)
+          : fanOutDbMigrationStartupProgress((progress, subscription) => {
+          if (subscription !== undefined) return;
           callback(
             progress as import('../shared/localDbMigration').DbMigrationStartupProgress | null,
           );
@@ -7663,6 +7703,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
       unavailable: Array<'browser-tabs' | 'desktop-windows'>;
     }> => ipcRenderer.invoke('maker:at-context:list', params),
 
+    resolveWorkspaceKind: (workingDir: string): Promise<'project' | 'dialogue'> =>
+      ipcRenderer.invoke('maker:resolve-session-workspace-kind', workingDir),
+
     createSession: (opts: {
       id?: string;
       agentKind: 'claude-code' | 'codex' | 'pi';
@@ -8404,12 +8447,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('maker:images:retry', sessionId, imageId),
       retryLastError: (
         sessionId: string,
-        opts?: { expectedClearBoundaryMs?: number | null; expectedQueueHeadClientId?: string; expectedSwitchRevision?: number; ownerConfirmed?: boolean; confirmedRecoveryClientId?: string },
+        opts?: { expectedClearBoundaryMs?: number | null; expectedQueueHeadClientId?: string; expectedSwitchRevision?: number; ownerConfirmed?: boolean; confirmedRecoveryClientId?: string; expectedTailRecoveryId?: string },
       ): Promise<import('../shared/agentInputQueue').AgentInputProjection> =>
         ipcRenderer.invoke('maker:input:retry-last-error', sessionId, opts),
       clearError: (
         sessionId: string,
-        opts?: { expectedClearBoundaryMs?: number | null },
+        opts?: { expectedClearBoundaryMs?: number | null; expectedTailRecoveryId?: string },
       ): Promise<import('../shared/agentInputQueue').AgentInputProjection> =>
         ipcRenderer.invoke('maker:input:clear-error', sessionId, opts),
       cancelUsageLimitWait: (

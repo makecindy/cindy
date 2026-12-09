@@ -5734,6 +5734,7 @@ interface ElectronAPI {
       ) => () => void;
     };
     migration: {
+      observeHost?: import('../shared/localDbMigration').ObserveHostMigration;
       getStartupProgress: () => Promise<
         import('../shared/localDbMigration').DbMigrationStartupProgress | null
       >;
@@ -7189,6 +7190,8 @@ interface ElectronAPI {
       unavailable: Array<'browser-tabs' | 'desktop-windows'>;
     }>;
 
+    resolveWorkspaceKind: (workingDir: string) => Promise<'project' | 'dialogue'>;
+
     createSession: (opts: {
       /** 可选: 复用外部 sessionId(本端 chat 用 local-db:sessions:create 拿到的 id) */
       id?: string;
@@ -7436,11 +7439,11 @@ interface ElectronAPI {
       retryImageDelivery: (sessionId: string, imageId: string) => Promise<void>;
       retryLastError: (
         sessionId: string,
-        opts?: { expectedClearBoundaryMs?: number | null; expectedQueueHeadClientId?: string; expectedSwitchRevision?: number; ownerConfirmed?: boolean; confirmedRecoveryClientId?: string },
+        opts?: { expectedClearBoundaryMs?: number | null; expectedQueueHeadClientId?: string; expectedSwitchRevision?: number; ownerConfirmed?: boolean; confirmedRecoveryClientId?: string; expectedTailRecoveryId?: string },
       ) => Promise<import('../shared/agentInputQueue').AgentInputProjection>;
       clearError: (
         sessionId: string,
-        opts?: { expectedClearBoundaryMs?: number | null },
+        opts?: { expectedClearBoundaryMs?: number | null; expectedTailRecoveryId?: string },
       ) => Promise<import('../shared/agentInputQueue').AgentInputProjection>;
       /** 取消账号限额重置后的自动继续(错误与重试保留)。 */
       cancelUsageLimitWait: (

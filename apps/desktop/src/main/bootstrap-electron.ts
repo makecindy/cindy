@@ -1,5 +1,5 @@
 import { createOrcaMemberRefresh, deliverOrcaMemberRead } from './orcaMemberReadCore.js';
-import { deliverPluginUsageHistory } from './plugin-usage/historyDelivery.js';
+import { deliverPluginRead, isAccountScopedPluginRead } from './plugin-usage/historyDelivery.js';
 import { runHostSkillhubUninstallRequest, runNativeSkillUninstall } from './skillhub/nativeTrash.js';
 import { runNativeSkillDestinationPicker, runNativeSkillPicker } from './skillhub/nativeLocalPick.js';
 import { configureUndiciHttp1GlobalDispatcher } from './maker-host/undiciHttp1Policy.js';
@@ -520,6 +520,7 @@ import {
   forwardScheduleEvent,
   resolveHostDelegation,
   startHostEventBridge,
+  type HostClient,
   type HostDelegationConfig,
   type HostDelegatedIpcDeps,
   type HostDelegatedSyncHandle,
@@ -1563,6 +1564,9 @@ import { registerLearnIpc, broadcastLearnEvent } from './learn-host/registerIpc.
 import { registerGoalHandlers, broadcastGoalStatus } from './maker-ipc/goal.js';
 import { createLogger as createSchedulerLogger } from './logger.js';
 import { forwardProjectWrite } from './host-platform/project-writes.desktop.js';
+import { EventEmitter, once } from 'node:events';
+import { readDelegatedMigrationScope, refreshDelegatedMigrationAuth } from './delegatedHostAuth.js';
+import { registerMigrationWindow } from './localDb/migrationWindow.js';
 import { registerWindowImTaskDefaults } from './im/taskDefaultsAdmission.js';
 import { createWindowImTaskDefaults } from '../shared/imTaskDefaultsCore.js';
 import { connectHostPlatformClient } from './host-platform/client.desktop.js';
@@ -1570,6 +1574,9 @@ import { prewarmSshPassphraseWindow } from './host-platform/ssh-window.desktop.j
 
 let makerProviderRefreshConfigured = false;
 
+const migrationConfirmations = new EventEmitter();
+let migrationAttachment = new AbortController();
+let confirmedMigrationClient: (() => HostClient | undefined) | undefined;
 let hostDelegationConfig: HostDelegationConfig | null | undefined;
 function hostDelegation(): HostDelegationConfig | null {
   if (hostDelegationConfig === undefined) {
@@ -1734,7 +1741,9 @@ function installHostClientMode(): boolean {
   };
   const installed = registerHostDelegatedIpc(delegatedIpcDeps);
   const hostIpcLog = createLogger('host-ipc');
+  let modelConnection: import('../shared/officialModelPaging.js').ModelPageConnection | undefined;
   const ipcProxy = createHostIpcProxy({
+    readClientVersion: () => app.getVersion(), modelConnection: () => modelConnection, reconnectModelStream: () => eventBridge.reconnect(),
     isOwnerBoundaryPending: () => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending === true,
     preconditionMessage: () => t('ipcError.PRECONDITION_FAILED'),
     readUiLocale: getResolvedMainLocale,
@@ -1796,6 +1805,11 @@ function installHostClientMode(): boolean {
     },
     proxy: ipcProxy,
     async invoke(event, entry, args, document) {
+      if (isAccountScopedPluginRead(entry.channel)) {
+        return deliverPluginRead(document.signal, () =>
+          isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending ? null : projectWindowOwnerStamp(),
+        () => ipcProxy.invoke(entry, args, document));
+      }
       if (entry.channel === 'ghosts:handoff-folder') {
         if (!isGhostInstanceId(args[0])) throwIpcError('INVALID_PARAMS', '非法插件 id');
         return handoffFolders.folder(event.sender, args[0], args[1], args[2] === true,
@@ -1834,11 +1848,6 @@ function installHostClientMode(): boolean {
           admit: () => admitBillingMainWindowFrame(() => mainWindowRef)(event),
           signal: document.signal, openExternal: url => shell.openExternal(url),
         });
-      }
-      if (entry.channel === 'ghosts:usage-history' || entry.channel === 'ghosts:usage-history-summary') {
-        return deliverPluginUsageHistory(document.signal, () =>
-          isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending ? null : projectWindowOwnerStamp(),
-        () => ipcProxy.invoke(entry, args, document));
       }
       if (entry.channel === 'ghosts:ui-prompts') {
         const owner = projectWindowOwnerStamp();
@@ -2085,13 +2094,14 @@ function installHostClientMode(): boolean {
     ipcMain,
   });
   authManager.setAuthRefreshOverride(async () =>
-    await hostClient.request('/api/auth/refresh', {}) as authManager.AuthState,
+    refreshDelegatedMigrationAuth(hostClient, () => confirmedMigrationClient?.(), migrationAttachment.signal),
   );
   const sendToAllWindows = (channel: string, ...args: unknown[]) => {
     for (const win of BrowserWindow.getAllWindows()) {
       if (!win.isDestroyed()) win.webContents.send(channel, ...args);
     }
   };
+  let connectedInstance = delegation.instanceId;
   let hostConnectionState: HostConnectionState | null = null;
   const refreshWindowBindings = (disconnected = false) => {
     for (const win of BrowserWindow.getAllWindows()) {
@@ -2135,14 +2145,18 @@ function installHostClientMode(): boolean {
     instanceId: delegation.instanceId,
     owner: projectWindowOwnerStamp,
     orcaMemberRefresh: memberRefresh,
+    onModelConnection: stream => { modelConnection = stream; },
     onGitWatchStream: stream => { gitWatchClient.update(stream); projectSearch.update(stream); },
     onProjectSearch: projectSearch.forward,
     beforeEvents: async (signal, instanceId) => {
-      ipcProxy.invalidate();
       const eventClient = instanceId === delegation.instanceId ? hostClient : createHostClient({ ...delegation, instanceId });
+      confirmedMigrationClient = () => signal.aborted ? undefined : eventClient;
+      if (confirmedMigrationClient()?.instanceId) migrationConfirmations.emit('confirmed');
+      ipcProxy.invalidate();
       const finishRosterAttach = rosterSync.beginAttach(eventClient, signal);
       const auth = await eventClient.request('/api/auth/state', null, signal) as authManager.AuthState;
       if (!signal.aborted) {
+        connectedInstance = instanceId;
         const ownerWillChange = !matchesHostIpcOwnerStamp(auth, projectWindowOwnerStamp());
         await applyHostAuthStateImpl(auth);
         if (signal.aborted) return;
@@ -2157,10 +2171,15 @@ function installHostClientMode(): boolean {
       }
     },
     onConnectionState: (state) => {
+      if (state.status !== 'connected') {
+        confirmedMigrationClient = undefined;
+        migrationAttachment.abort();
+        migrationAttachment = new AbortController();
+      }
       const wasConnected = hostConnectionState?.status === 'connected';
       const recovered = state.recovery > (hostConnectionState?.recovery ?? 0);
-      hostConnectionState = state;
-      sendToAllWindows('host-client:connection', state);
+      hostConnectionState = { ...state, instanceId: connectedInstance };
+      sendToAllWindows('host-client:connection', hostConnectionState);
       if (state.status === 'connected' && recovered && state.reason !== 'initial' && !isAppSessionBoundaryPending()) {
         hostTerminalClient.recover();
       }
@@ -2348,6 +2367,10 @@ function installHostClientMode(): boolean {
         .catch(() => console.warn('[host-platform] owner transition unavailable'));
     },
     broadcast: (payload) => {
+      if (payload && typeof payload === 'object' && 'type' in payload && payload.type === 'error' && 'ownerStamp' in payload) {
+        sendStampedSessionEvent(MAKER_PUSH.EVENT, payload, payload.ownerStamp);
+        return;
+      }
       sendToAllWindows(MAKER_PUSH.EVENT, payload);
     },
     onSettingsChanged: (domain, value) => {
@@ -2387,11 +2410,13 @@ function installHostClientMode(): boolean {
       }
     },
     onMessageCreated: (event: any) => {
+      const payload = { sessionId: event?.sessionId, message: event?.message };
       if (event?.sessionAction === true) {
-        sendStampedSessionEvent('local-db:messages:created', { sessionId: event.sessionId, message: event.message }, event.ownerStamp);
+        sendStampedSessionEvent('local-db:messages:created', payload, event.ownerStamp);
         return;
       }
-      sendToAllWindows('local-db:messages:created', { sessionId: event?.sessionId, message: event?.message });
+      if (isDataOwnerPushStamp(event?.ownerStamp)) sendToAllWindows('local-db:messages:created', payload, event.ownerStamp);
+      else sendToAllWindows('local-db:messages:created', payload);
     },
     onMessageDeleted: event => sendToAllWindows('local-db:messages:deleted', event),
     onErrorPersisted: event => sendToAllWindows('local-db:session:error-persisted', event),
@@ -9786,7 +9811,12 @@ const registerIpcHandlers = () => {
       if (!target || target.isDestroyed() || target.webContents.isDestroyed()) return;
       target.webContents.send(DB_SLIMMING_STARTUP_PROGRESS_CHANGED_CHANNEL, progress);
     });
-    ipcMain.handle('local-db:migration:startup-progress', (event) => {
+    const migrationDelegation = hostDelegation();
+    if (migrationDelegation) registerMigrationWindow(ipcMain,
+      { ...migrationDelegation, confirmedInstance: () => confirmedMigrationClient?.()?.instanceId, attachmentSignal: () => migrationAttachment.signal,
+        waitForAttachment: signal => once(migrationConfirmations, 'confirmed', { signal }) }, () => mainWindowRef,
+      readDelegatedMigrationScope, assertTrustedAppRendererEvent);
+    else ipcMain.handle('local-db:migration:startup-progress', (event) => {
       assertTrustedAppRendererEvent(event);
       return getDbMigrationStartupProgress();
     });
