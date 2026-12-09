@@ -129,7 +129,7 @@ export function parseProviderGroupCommand(raw: unknown): ProviderGroupCommand {
       ...(typeof value.clientId === 'string' ? { clientId: value.clientId } : {}) };
   }
   if (!isLocalProviderGroupId(value.providerId)) throwIpcError('INVALID_PARAMS', 'providerId required');
-  if (isPluginGroupProviderId(value.providerId) && !['get', 'candidates', 'save', 'save-if-current', 'delete'].includes(String(value.action))) {
+  if (isPluginGroupProviderId(value.providerId) && !['get', 'candidates', 'save', 'save-if-current', 'delete', 'delete-if-current'].includes(String(value.action))) {
     throwIpcError('UNSUPPORTED_CAPABILITY', 'Plugin engine groups are local computer groups');
   }
   const providerId = value.providerId as string;
