@@ -1,12 +1,3 @@
-/**
- * companionVoiceActivity — tracks which sessions/companions currently have REAL
- * voice activity (active voice call listening/speaking, TTS message read-aloud,
- * or microphone voice dictation in the composer).
- *
- * Kept strictly separate from normal text streaming (`workingPhase === 'replying'`)
- * so the Cindy Black Cat only morphs into the 5-bar audio waveform when audio
- * input or playback is actually active.
- */
 import { useSyncExternalStore } from 'react';
 import { getVoiceCallStatus, subscribeVoiceCallStatus } from './voice/voiceCallStore';
 import type { VoiceCallStatus } from '@/../shared/voiceConversation';
@@ -112,7 +103,6 @@ function subscribe(listener: () => void): () => void {
   };
 }
 
-/** Stable set of active voice sessionIds and `bot:<botId>` keys (empty singleton when silent). */
 export function useCompanionVoiceActiveIds(): ReadonlySet<string> {
   return useSyncExternalStore(subscribe, () => snapshot);
 }
@@ -127,10 +117,6 @@ export function isCompanionVoiceActive(
   if (botId && activeIds.has(`bot:${botId}`)) return true;
   return false;
 }
-
-// ---------------------------------------------------------------------------
-// Typing / listening signal (3.2s debounce window per active session composer)
-// ---------------------------------------------------------------------------
 
 const COMPOSER_TYPING_HOLD_MS = 3200;
 const typingTimers = new Map<string, ReturnType<typeof setTimeout>>();

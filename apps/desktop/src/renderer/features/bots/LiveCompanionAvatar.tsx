@@ -106,7 +106,6 @@ function useCompanionLiveCatState(bot: BotChatIdentity): CompanionCatState {
   });
 }
 
-/** Subscribe to conversation activity only while a selected live portrait is on screen. */
 export function LiveCompanionAvatar({ bot, size }: { bot: BotChatIdentity; size: BotAvatarSize }) {
   const state = useCompanionLiveCatState(bot);
   return <BotAvatar bot={bot} size={size} liveState={state} livePriority="high" interactive />;

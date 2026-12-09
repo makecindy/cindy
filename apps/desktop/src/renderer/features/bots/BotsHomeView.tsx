@@ -466,7 +466,6 @@ export function BotSettings({
     try {
       await autosave.flush();
       if (autosave.isDirty()) return;
-      // Built-in live avatars save their reserved sentinel directly; uploaded/preset images save bytes.
       const next = isLiveBlackCatAvatar(portrait)
         ? await target.profile.update(bot.id, { avatar: LIVE_BLACK_CAT_AVATAR })
         : await target.profile.chooseAvatar(bot.id, portrait.split(',')[1]);

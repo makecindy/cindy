@@ -1,4 +1,3 @@
-/** A transparent WebGL2 companion with spring-driven poses and an SVG fallback. */
 import { useEffect, useRef, useState } from 'react';
 
 import { useIsDarkMode } from '@/components/markdown/useIsDarkMode';
@@ -9,19 +8,12 @@ import type { CompanionCatState } from '@/features/bots/companionCatState';
 export interface CindyCatSdfPetProps {
   size?: number;
   companionState?: CompanionCatState;
-  /** Enable direct click/double-click/triple-click/drag tricks on the canvas. */
   interactive?: boolean;
-  /** Slot priority when many live cats are mounted concurrently. Active/header/popover instances use 'high'. */
   priority?: 'high' | 'normal';
   still?: boolean;
   className?: string;
   testId?: string;
 }
-
-// ---------------------------------------------------------------------------
-// Priority-aware WebGL2 Slot Pool (prevents Chromium ~16-context ceiling
-// without permanently stranding active/visible companions in static SVG)
-// ---------------------------------------------------------------------------
 
 export const MAX_WEBGL_INSTANCES = 10;
 
@@ -74,7 +66,6 @@ function tryAcquireWebglSlot(
     waitingLeases.delete(id);
     return true;
   }
-  // Evict an offscreen lease first, or a lower-priority 'normal' lease when a 'high' priority instance arrives.
   let victim: WebglLease | null = null;
   for (const lease of activeLeases.values()) {
     if (!lease.visible) {
@@ -105,10 +96,6 @@ function releaseWebglSlot(id: number): void {
   waitingLeases.delete(id);
   if (had) notifyNextWaitingLease();
 }
-
-// ---------------------------------------------------------------------------
-// Minimum Dwell & Completion Celebration Logic (pure & testable)
-// ---------------------------------------------------------------------------
 
 const HIGH_PRIORITY_STATES: ReadonlySet<CompanionCatState> = new Set([
   'voice',
@@ -150,12 +137,6 @@ export function createCompanionDwellTracker(initial: CompanionCatState, nowMs: n
   };
 }
 
-/**
- * Resolves the state actually displayed by the companion cat, enforcing:
- * 1. Immediate preemption for urgent states (voice, offline, awaiting, error).
- * 2. Minimum visible dwell for brief searching/working/replying bursts so they don't flash invisibly.
- * 3. Independent ~2.8s `done` celebration when finishing an active turn, even if the chat is already read (`idle`).
- */
 export function resolveCompanionDwellState(
   tracker: CompanionDwellTracker,
   raw: CompanionCatState,
@@ -164,7 +145,6 @@ export function resolveCompanionDwellState(
   const prevRaw = tracker.lastRaw;
   tracker.lastRaw = raw;
 
-  // Urgent states always preempt immediately without delay
   if (HIGH_PRIORITY_STATES.has(raw)) {
     tracker.doneUntil = -9999;
     if (tracker.effective !== raw) {
@@ -174,7 +154,6 @@ export function resolveCompanionDwellState(
     return raw;
   }
 
-  // Trigger brief 2.8s celebration when finishing an active work turn, even when current chat is already read (-> idle)
   if (
     (raw === 'done' || raw === 'idle') &&
     (ACTIVE_WORK_STATES.has(prevRaw) || ACTIVE_WORK_STATES.has(tracker.effective)) &&
@@ -183,7 +162,6 @@ export function resolveCompanionDwellState(
     const minHold = MIN_DWELL_MS[tracker.effective] ?? 0;
     const heldFor = nowMs - tracker.enteredAt;
     if (heldFor < minHold) {
-      // Finish the minimum dwell for working/searching/replying first, then celebrate
       tracker.doneUntil = tracker.enteredAt + minHold + DONE_DISPLAY_MS;
       return tracker.effective;
     }
@@ -193,18 +171,14 @@ export function resolveCompanionDwellState(
     return 'done';
   }
 
-  // Hold brief searching/working/replying states for minimum visible dwell against non-urgent downgrades
   const curMinHold = MIN_DWELL_MS[tracker.effective] ?? 0;
   if (curMinHold > 0 && raw !== tracker.effective && nowMs - tracker.enteredAt < curMinHold) {
-    // Allow immediate promotion between distinct active states (e.g. searching -> working, working -> replying)
-    // only after a short 450ms beat so neither state flashes invisibly
     const isAnotherWorkState = raw === 'searching' || raw === 'working' || raw === 'replying';
     if (!isAnotherWorkState || nowMs - tracker.enteredAt < 450) {
       return tracker.effective;
     }
   }
 
-  // Active user typing interrupts idle/done/unread immediately
   if (raw === 'listening') {
     tracker.doneUntil = -9999;
     if (tracker.effective !== 'listening') {
@@ -214,7 +188,6 @@ export function resolveCompanionDwellState(
     return 'listening';
   }
 
-  // Keep `done` celebration active for its ~2.8s window unless new active work starts
   if (raw === 'done' || raw === 'idle') {
     if (nowMs < tracker.doneUntil) {
       if (tracker.effective !== 'done') {
@@ -239,12 +212,6 @@ export function resolveCompanionDwellState(
   }
   return tracker.effective;
 }
-
-// ---------------------------------------------------------------------------
-// Shaders (STRICT ASCII ONLY — GLSL ES 3.00 compliant, transparent alpha)
-// Approved restrained minimalist black cat + asymmetric right-ear listening
-// + liquid SDF metaball split/merge keyboard-typing paws for working
-// ---------------------------------------------------------------------------
 
 const VS_SRC = `#version 300 es
 out vec2 v_uv;
@@ -799,10 +766,6 @@ void main() {
   fragColor = vec4(premulRgb, outAlpha);
 }`;
 
-// ---------------------------------------------------------------------------
-// Math & Fixed-Substep Spring Helpers (unconditionally stable at 15/30/60fps)
-// ---------------------------------------------------------------------------
-
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 const rand = (a: number, b: number) => a + Math.random() * (b - a);
@@ -831,7 +794,6 @@ export function makeSpring(x: number, omega: number, zeta: number): SpringState 
   return { x, v: 0, t: x, omega, zeta };
 }
 
-/** Fixed-substep spring integrator (<= 1/120s per step) so stiff eye springs never jitter on 30fps or software GPU. */
 const MAX_SPRING_SUBSTEP = 1 / 120;
 const MAX_SPRING_SUBSTEPS = 8;
 
@@ -868,7 +830,6 @@ function useAppHidden(): boolean {
   return hidden;
 }
 
-/** Static SVG silhouette used when WebGL2 is unavailable, leased, or on non-live surfaces (e.g. message bubbles). */
 export function CindyCatStaticSvg({
   size,
   isDark,
@@ -895,10 +856,8 @@ export function CindyCatStaticSvg({
       className={cn('block shrink-0 select-none', className)}
     >
       <g transform={isListening ? 'rotate(14 50 54)' : undefined}>
-        {/* Vivid Cindy red crescent collar */}
         <path d="M 27 72 Q 50 90 73 72 Q 50 82 27 72 Z" fill="#f4132d" />
         <path d="M 26 73 A 28 24 0 0 0 74 73" fill="none" stroke="#f4132d" strokeWidth="7.5" strokeLinecap="round" />
-        {/* Matte black cat head + rounded ears */}
         <path
           d={
             isListening
@@ -909,7 +868,6 @@ export function CindyCatStaticSvg({
           stroke={isDark ? 'rgba(235,225,212,0.45)' : 'none'}
           strokeWidth={isDark ? '2' : '0'}
         />
-        {/* Pure white eyes adapting to companion state */}
         {isHappy ? (
           <>
             <path d="M 32 54 Q 38 45 44 54" fill="none" stroke="#ffffff" strokeWidth="4.2" strokeLinecap="round" />
@@ -948,10 +906,6 @@ export function CindyCatStaticSvg({
   );
 }
 
-// ---------------------------------------------------------------------------
-// Main Component
-// ---------------------------------------------------------------------------
-
 export function CindyCatSdfPet({
   size = 44,
   companionState = 'idle',
@@ -974,7 +928,6 @@ export function CindyCatSdfPet({
   const [webglFallback, setWebglFallback] = useState(false);
   const [slotEpoch, setSlotEpoch] = useState(0);
 
-  // Latest props in refs so the rAF loop never restarts on phase/theme changes
   const companionStateRef = useRef<CompanionCatState>(companionState);
   companionStateRef.current = companionState;
   const isDarkRef = useRef(isDark);
@@ -994,7 +947,6 @@ export function CindyCatSdfPet({
     eyeMorphAtRef.current = now;
   }
 
-  // Track viewport visibility so offscreen companions yield WebGL slots to visible ones
   useEffect(() => {
     const el = hostRef.current;
     if (!el || typeof IntersectionObserver === 'undefined') return;
@@ -1016,7 +968,6 @@ export function CindyCatSdfPet({
     return () => observer.disconnect();
   }, []);
 
-  // Re-evaluate slot priority when priority or viewport visibility changes
   useEffect(() => {
     const id = leaseId;
     const lease = activeLeases.get(id);
@@ -1132,7 +1083,6 @@ export function CindyCatSdfPet({
         isSoftwareGPU = true;
       }
     } catch {
-      // ignore
     }
 
     const compile = (type: number, src: string): WebGLShader | null => {
@@ -1200,7 +1150,6 @@ export function CindyCatSdfPet({
     canvas.height = backing;
     gl.viewport(0, 0, backing, backing);
 
-    // Per-channel fixed-substep springs
     const spPosX = makeSpring(0, 10.5, 0.88);
     const spPosY = makeSpring(0, 10.5, 0.88);
     const spScaleX = makeSpring(1, 12.0, 0.82);
@@ -1237,7 +1186,6 @@ export function CindyCatSdfPet({
       earSwayVel: 0,
     };
 
-    // Blink + Wink + Micro-life state
     const blinkQueue: Array<{ at: number; v: number }> = [];
     let nextBlinkAt = performance.now() + rand(2400, 5200);
     let blinkTarget = 1.0;
@@ -1259,7 +1207,6 @@ export function CindyCatSdfPet({
       }
     };
 
-    // Interactive state (gaze, forehead petting, poke, tricks, drag, idle sleep)
     let ptrX = 0;
     let ptrY = 0;
     let ptrActive = false;
@@ -1285,7 +1232,6 @@ export function CindyCatSdfPet({
             canvas.releasePointerCapture(dragPointerId);
           }
         } catch {
-          // ignore
         }
       }
       isDragging = false;
@@ -1331,13 +1277,11 @@ export function CindyCatSdfPet({
 
     const onPointerDown = (e: PointerEvent) => {
       if (!interactive || e.button !== 0) return;
-      // Prevent parent draggable sidebar rows from hijacking pointer drags with native HTML5 DnD
       e.preventDefault();
       e.stopPropagation();
       try {
         canvas.setPointerCapture?.(e.pointerId);
       } catch {
-        // ignore
       }
       const rect = canvas.getBoundingClientRect();
       const lx = rect.width > 0 ? ((e.clientX - rect.left) / rect.width) * 2 - 1 : 0;
@@ -1469,7 +1413,6 @@ export function CindyCatSdfPet({
       if (hasDirectInteraction) {
         target.allowWink = false;
       } else if (cs === 'offline' || isIdleSleeping) {
-        // Calm low settled posture + softly drooped ears + thin curved closed eyes + slow deep breath
         target.sleep = 1.0;
         target.allowBlink = false;
         const slow = Math.sin(t * 1.10);
@@ -1479,15 +1422,12 @@ export function CindyCatSdfPet({
         target.taper = 0.22;
         target.tilt = 0.07 + Math.sin(t * 0.45) * 0.02;
       } else if (cs === 'voice') {
-        // Strictly real voice input / TTS read-aloud / live voice call: 5-bar black-red waveform
         target.wantMorphPhase = 3;
         target.allowBlink = false;
       } else if (cs === 'thinking') {
-        // Pure liquid 3-dot [black - red - black] thinking morph
         target.wantMorphPhase = 1;
         target.allowBlink = false;
       } else if (cs === 'replying') {
-        // Full minimalist black cat (never voice bars): gentle breathing + reading gaze + conversational nod
         const wave = Math.sin(t * 3.8);
         const nodC = t % 2.6;
         const nod = nodC < 0.42 ? Math.sin((nodC / 0.42) * Math.PI) : 0;
@@ -1502,7 +1442,6 @@ export function CindyCatSdfPet({
         target.tilt = Math.sin(t * 1.7) * 0.055 + nod * 0.03;
         target.eyePulse = 1.03;
       } else if (cs === 'listening') {
-        // Right-leaning side-listening: RIGHT ear stretched big & perked, LEFT ear tucked small
         target.listen = 1.0;
         target.allowWink = false;
         if (nowMs >= nextNodAt) {
@@ -1525,7 +1464,6 @@ export function CindyCatSdfPet({
         target.earAsym = 0.28 + Math.sin(t * 1.9) * 0.08;
         target.earTwitchOverride = flick;
       } else if (cs === 'searching') {
-        // Asymmetric minimalist focused eyes + cocked ears + deliberate left-right peering
         const scan = Math.sin(t * 2.1);
         target.susp = 0.95;
         target.lookX = scan * 0.82;
@@ -1536,7 +1474,6 @@ export function CindyCatSdfPet({
         target.shear = scan * 0.06;
         target.earAsym = -0.45;
       } else if (cs === 'working') {
-        // Liquid SDF split minimalist black paws alternating taps + focused head bob
         const enterU = smoothstep(0.0, 0.72, live.pawShow);
         const typeU = smoothstep(0.62, 1.0, live.pawShow);
         const freq = 2.25;
@@ -1558,7 +1495,6 @@ export function CindyCatSdfPet({
         target.pawLiftL = liftL * typeU;
         target.pawLiftR = liftR * typeU;
       } else if (cs === 'awaiting') {
-        // 1.2s startled airplane ears pop -> steady liquid red-black '!' alert
         if (dtPhase > 1.2) {
           target.wantMorphPhase = 2;
           target.allowBlink = false;
@@ -1570,7 +1506,6 @@ export function CindyCatSdfPet({
           target.scaleY = 1.08;
         }
       } else if (cs === 'error') {
-        // Flattened airplane ears + sharp inward-angled white wedge eyes (\ /) + brisk micro-tremor
         const burst = (t % 1.6) < 0.55 ? 1.0 : 0.20;
         target.angry = 1.0;
         target.allowBlink = false;
@@ -1581,7 +1516,6 @@ export function CindyCatSdfPet({
         target.taper = 0.18;
         target.tilt = Math.sin(t * 17.0) * 0.055 * burst;
       } else if (cs === 'unread') {
-        // Bright open eyes + high perked ears w/ lively flick + greeting hop every 2.8s
         target.allowBlink = true;
         target.listen = 0.95;
         const cyc = dtPhase % 2.8;
@@ -1596,7 +1530,6 @@ export function CindyCatSdfPet({
           target.earTwitchOverride = Math.sin(((cyc - 1.3) / 0.4) * Math.PI * 2.0) * 0.22;
         }
       } else if (cs === 'done') {
-        // Crisp upward crescent smile (^ ^) + decaying double-hop celebration
         target.allowBlink = false;
         target.happy = 1.0;
         const cyc = dtPhase % 2.4;
@@ -1609,13 +1542,11 @@ export function CindyCatSdfPet({
         target.taper = 0.16 - hop * 0.12;
         target.tilt = Math.sin(t * 4.8) * 0.05 * (hop > 0 ? 1 : 0.2);
       } else {
-        // Clean symmetrical idle baseline
         target.allowWink = true;
         target.lookX = Math.sin(t * 0.85) * 0.26;
         target.lookY = Math.cos(t * 0.60) * 0.08;
       }
 
-      // Blink & Wink step
       let lidLTarget = 1.0;
       let lidRTarget = 1.0;
       if (!staticOnly) {
@@ -1643,7 +1574,6 @@ export function CindyCatSdfPet({
         }
       }
 
-      // Interactive overrides (pointer gaze, drag squish, forehead petting, poke, tricks)
       let trickTiltAdd = 0;
       let trickPosX = 0;
       let trickPosY = 0;
@@ -1775,7 +1705,6 @@ export function CindyCatSdfPet({
         }
       }
 
-      // Smooth all-state liquid morph & paw split/merge state machine (zero hard snaps!)
       let posX: number;
       let posY: number;
       let scaleX: number;
@@ -1816,7 +1745,6 @@ export function CindyCatSdfPet({
         live.earLag = 0;
         live.earSway = 0;
       } else {
-        // Liquid morph phase machine (cat <-> thinking/alert/voice, and morph A <-> morph B via cat)
         const desiredMorph = hasDirectInteraction ? 0 : target.wantMorphPhase;
         if (live.morphPhase !== desiredMorph) {
           if (live.morphU > 0.001) {
@@ -1826,7 +1754,6 @@ export function CindyCatSdfPet({
             live.morphPhase = desiredMorph;
           }
         } else if (desiredMorph !== 0) {
-          // Melt typing paws smoothly back into the black cat body before melting head into 3-dot / 5-bar / !
           if (live.pawShow <= 0.04) {
             live.morphU = Math.min(1, live.morphU + dt / 0.52);
           }
@@ -1834,7 +1761,6 @@ export function CindyCatSdfPet({
           live.morphU = Math.max(0, live.morphU - dt / 0.42);
         }
 
-        // Smooth liquid SDF paw split/merge (0 -> 1 enter working, 1 -> 0 exit working)
         const wantPawNow = target.wantPaw > 0.5 && !hasDirectInteraction && live.morphU <= 0.05 ? 1 : 0;
         if (wantPawNow > live.pawShow) {
           live.pawShow = Math.min(1, live.pawShow + dt / 0.85);
@@ -1886,7 +1812,6 @@ export function CindyCatSdfPet({
         live.pawLiftL = lerp(live.pawLiftL, target.wantPaw > 0.5 ? target.pawLiftL : 0, kFast);
         live.pawLiftR = lerp(live.pawLiftR, target.wantPaw > 0.5 ? target.pawLiftR : 0, kFast);
 
-        // Fixed-substep ear inertia dynamics (stable at 15/30/60fps)
         const vx = clamp((posX - live.prevPosX) / Math.max(dt, 0.008), -4, 4);
         const vy = clamp((posY - live.prevPosY) / Math.max(dt, 0.008), -4, 4);
         live.prevPosX = posX;

@@ -69,7 +69,6 @@ describe('resolveCompanionCatState & MCP/plugin tool classification', () => {
     expect(resolveCompanionCatState({ status: 'running', workingPhase: 'reading-file' })).toBe('searching');
     expect(resolveCompanionCatState({ status: 'running', workingPhase: 'saving-file' })).toBe('working');
     expect(resolveCompanionCatState({ status: 'running', workingPhase: 'testing' })).toBe('working');
-    // Unclassified tool/command execution maps to working (or searching when detail indicates lookup) instead of thinking
     expect(resolveCompanionCatState({ status: 'running', workingPhase: 'processing' })).toBe('working');
     expect(
       resolveCompanionCatState({
@@ -103,7 +102,6 @@ describe('resolveCompanionCatState & MCP/plugin tool classification', () => {
     expect(publicToolPhase('mcp__cindy_helper__call_tool', { name: 'get_settings_link' })).toBe('searching-files');
     expect(publicToolPhase('mcp__cindy_plugin__send_message', {})).toBe('processing');
     expect(publicToolPhase('mcp__cindy_plugin__typecheck', {})).toBe('checking');
-    // Security contract preserved
     expect(publicToolPhase('exec', { command: 'memory_write' })).toBe('processing');
     expect(publicToolPhase('untrusted_memory_write', {})).toBe('processing');
   });
@@ -152,15 +150,11 @@ describe('minimum dwell, read-safe completion celebration, and low-FPS spring st
   it('holds short working/searching states long enough to be seen, preempts immediately on urgent states, and celebrates done even when read', () => {
     const tracker = createCompanionDwellTracker('idle', 0);
     expect(resolveCompanionDwellState(tracker, 'working', 100)).toBe('working');
-    // Premature downgrade back to thinking at +300ms stays held in working
     expect(resolveCompanionDwellState(tracker, 'thinking', 400)).toBe('working');
-    // After 1600ms dwell completes, transitioning to idle (already-read chat!) plays 2.8s done celebration
     expect(resolveCompanionDwellState(tracker, 'idle', 1800)).toBe('done');
     expect(resolveCompanionDwellState(tracker, 'idle', 3200)).toBe('done');
-    // After 2.8s celebration expires, settles peacefully into idle
     expect(resolveCompanionDwellState(tracker, 'idle', 4700)).toBe('idle');
 
-    // Urgent states always preempt immediately even mid-dwell
     expect(resolveCompanionDwellState(tracker, 'working', 5000)).toBe('working');
     expect(resolveCompanionDwellState(tracker, 'voice', 5100)).toBe('voice');
     expect(resolveCompanionDwellState(tracker, 'awaiting', 5150)).toBe('awaiting');
@@ -281,14 +275,12 @@ describe('CindyCatSdfPet, per-companion live avatar selection, and drag isolatio
     expect(liveWrap).not.toBeNull();
     expect(liveWrap?.getAttribute('data-companion-cat-interactive')).toBe('true');
 
-    // Incidental BotAvatar without liveState renders lightweight static cat SVG (zero WebGL2 canvas)
     rerender(<BotAvatar bot={{ name: 'BlackCat', avatar: LIVE_BLACK_CAT_AVATAR, avatarColor: 'violet' }} size="sm" />);
     expect(container.querySelector('[data-companion-live-cat]')).toBeNull();
     expect(container.querySelector('[data-companion-static-cat="true"]')).not.toBeNull();
     expect(container.querySelector('canvas')).toBeNull();
     expect(container.querySelector('svg')).not.toBeNull();
 
-    // Other companions keep their original emoji/image avatar without forced overwrite
     rerender(<BotAvatar bot={{ name: 'NormalBot', avatar: '🐱', avatarColor: 'violet' }} size="row" liveState="working" />);
     expect(container.querySelector('[data-companion-live-cat]')).toBeNull();
     expect(container.textContent).toBe('🐱');

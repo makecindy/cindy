@@ -125,7 +125,6 @@ describe('BotFollowMark', () => {
     expect(container.querySelector('canvas')).toBeNull();
     expect(container.querySelector('[data-companion-live-cat]')).toBeNull();
 
-    // Ordinary companions keep their normal BotAvatar badge (no paw mark)
     cleanup();
     h.profiles = [bot('bot-1', 'Dash', { avatar: '🦊' })];
     await act(async () => { render(<Row session={session()} />); });

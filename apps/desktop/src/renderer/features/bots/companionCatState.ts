@@ -1,7 +1,3 @@
-/**
- * companionCatState — maps a companion's live roster/session status into the
- * expression & morph state played by the WebGL2 SDF Cindy Black Cat avatar.
- */
 import type { TeammateStatus } from '@cindy/maker-shared/teammate-status';
 import type { WorkingPhase } from '../../../shared/workingStatus';
 
@@ -62,9 +58,7 @@ export function resolveCompanionCatState({
   } | null;
   workingPhase?: WorkingPhase | string | null;
   online?: boolean;
-  /** True ONLY when microphone voice input, TTS read-aloud, or a live voice call is active. */
   voiceActive?: boolean;
-  /** True briefly while the user is actively typing in this companion's composer. */
   typingActive?: boolean;
 }): CompanionCatState {
   if (voiceActive) return 'voice';
@@ -77,8 +71,6 @@ export function resolveCompanionCatState({
     if (effectiveWorking === 'replying') return 'replying';
     if (effectiveWorking && SEARCHING_PHASES.has(effectiveWorking)) return 'searching';
     if (effectiveWorking && WORKING_PHASES.has(effectiveWorking)) return 'working';
-    // Unclassified tool/command execution ('processing' or tool-sourced detail) maps to searching or working,
-    // keeping pure model reasoning ('thinking' / 'compacting' / no tool yet) in the 3-dot thinking morph.
     if (effectiveWorking === 'processing' || activity?.detailSource === 'tool') {
       const detail = (activity?.detail ?? '').trim();
       if (detail && SEARCH_DETAIL_RE.test(detail) && !WRITE_DETAIL_RE.test(detail)) {

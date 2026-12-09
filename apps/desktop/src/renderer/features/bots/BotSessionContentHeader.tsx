@@ -92,8 +92,6 @@ export function BotSessionContentHeader({
   const openSettings = useOpenBotSettings();
   const localProfiles = useBotProfiles();
   const remoteBots = useRemoteBots();
-  // Always overlay live roster identity (avatar/name/color) onto the route prop so the
-  // header stays 100% in sync with the sidebar immediately after avatar edits or reconnects.
   const effectiveBot = useMemo<BotChatIdentity>(() => {
     const live = bot.deviceId
       ? remoteBots.find((candidate) => candidate.id === bot.id && candidate.deviceId === bot.deviceId)
@@ -112,7 +110,6 @@ export function BotSessionContentHeader({
   const visibleInSidebar = useIsCompanionVisibleInSidebar(presenceKey);
   const showHeaderAvatar = !isLiveCat || !visibleInSidebar;
 
-  // Keep only a static silhouette during the outgoing transition.
   const [headerCatMounted, setHeaderCatMounted] = useState(showHeaderAvatar);
   useEffect(() => {
     if (!isLiveCat) {

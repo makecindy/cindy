@@ -84,13 +84,9 @@ export interface BotAvatarProps {
   bot: { avatarUrl?: string | null; deviceId?: string; name: string; avatar?: string | null; avatarColor?: string | null };
   size?: BotAvatarSize;
   className?: string;
-  /** When provided, supplies the companion's live state to the SDF Cindy Black Cat (when active). */
   liveState?: CompanionCatState;
-  /** Allow click/double-click/triple-click/drag tricks directly on the live cat avatar. */
   interactive?: boolean;
-  /** Slot priority when many live black cat instances are mounted concurrently. */
   livePriority?: 'high' | 'normal';
-  /** When set on a sidebar avatar, reports viewport/collapse visibility so the chat header avoids rendering a duplicate live cat. */
   sidebarPresenceKey?: string;
 }
 

@@ -59,7 +59,6 @@ export function BotPortraitPicker({
   value?: string;
   token?: string;
   disabled?: boolean;
-  /** Show the built-in live avatar radio section (e.g. minimalist SDF black cat). */
   allowLiveAvatar?: boolean;
   onChange: (value: string) => void;
   onPreparingChange?: (pending: boolean) => void;

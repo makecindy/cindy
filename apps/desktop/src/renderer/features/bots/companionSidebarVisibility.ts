@@ -1,12 +1,3 @@
-/**
- * companionSidebarVisibility — tracks whether a given companion's avatar is currently
- * visible inside the left sidebar (accounting for sidebar collapse, rail mode, search
- * hiding, section collapse, +N overflow, and scroll position inside the sidebar list).
- *
- * Used by `BotSessionContentHeader` so a live black-cat companion is rendered ONCE on
- * screen at any time: in the sidebar while visible there, and smoothly revealed beside
- * the conversation title when the sidebar is collapsed or scrolled past that companion.
- */
 import { useLayoutEffect, useState, useSyncExternalStore, type RefObject } from 'react';
 
 export function companionPresenceKey(botId: string, deviceId?: string | null): string {
@@ -76,7 +67,6 @@ function isElementVisibleInSidebar(el: HTMLElement): boolean {
   if (!el.isConnected) return false;
   if (el.closest('[hidden]')) return false;
   const rect = el.getBoundingClientRect();
-  // Hidden / display:none / collapsed-to-zero / unmeasured JSDOM rects
   if (rect.width < 8 || rect.height < 8) return false;
 
   const vw = window.innerWidth || 0;
@@ -92,9 +82,6 @@ function isElementVisibleInSidebar(el: HTMLElement): boolean {
     return false;
   }
 
-  // Walk EVERY ancestor up to and including the sidebar container so nested scroll areas,
-  // collapsed SectionCollapse (overflow:hidden; height:0), and collapsed sidebar frames
-  // all immediately mark the companion invisible.
   const sidebarEl = el.closest<HTMLElement>('[data-plugin-ui-element="sidebar"]');
   let cur: HTMLElement | null = el.parentElement;
   while (cur) {
@@ -126,10 +113,6 @@ function isElementVisibleInSidebar(el: HTMLElement): boolean {
   return true;
 }
 
-/**
- * Registers a sidebar companion avatar element and tracks whether it is currently
- * visible within the sidebar viewport (handles scroll, collapse, rail, search hide).
- */
 export function useReportSidebarCompanionVisibility(
   presenceKey: string | undefined,
   elementRef: RefObject<HTMLElement | null>,
@@ -186,7 +169,6 @@ export function useReportSidebarCompanionVisibility(
       observers.push(mo);
     }
 
-    // Capture-phase scroll listener catches EVERY scrollable ancestor in the sidebar hierarchy.
     window.addEventListener('scroll', evaluate, { capture: true, passive: true });
     scrollRoot?.addEventListener('scroll', evaluate, { passive: true });
     sidebarEl?.addEventListener('transitionend', evaluate);
@@ -212,7 +194,6 @@ export function useIsCompanionVisibleInSidebar(presenceKey: string | undefined):
   );
 }
 
-/** Test-only helpers to simulate sidebar visibility transitions deterministically in JSDOM. */
 const TEST_INSTANCE_ID = -1;
 export function setSidebarCompanionVisibleForTest(presenceKey: string, visible: boolean): void {
   setInstanceVisible(presenceKey, TEST_INSTANCE_ID, visible);

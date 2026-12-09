@@ -180,12 +180,10 @@ describe('BotSessionContentHeader', () => {
     setSidebarCompanionVisibleForTest(key, true);
     render(<BotSessionContentHeader bot={liveCatBot} />);
 
-    // Sidebar cat visible -> header slot collapsed & no duplicate live cat mounted
     const slot = screen.getByTestId('header-live-cat-slot');
     expect(slot.getAttribute('data-visible')).toBe('false');
     expect(screen.queryByTestId('bot-avatar')).toBeNull();
 
-    // Sidebar collapses or scrolls past -> header live cat appears smoothly
     act(() => setSidebarCompanionVisibleForTest(key, false));
     expect(slot.getAttribute('data-visible')).toBe('true');
     expect(screen.getByTestId('bot-avatar')).toBeTruthy();
@@ -202,12 +200,10 @@ describe('BotSessionContentHeader', () => {
     setSidebarCompanionVisibleForTest(key, true);
     render(<BotSessionContentHeader bot={staleRouteBot} />);
 
-    // Live roster profile overrides stale prop -> uses live cat slot (hidden while sidebar row is visible)
     const slot = screen.getByTestId('header-live-cat-slot');
     expect(slot.getAttribute('data-visible')).toBe('false');
     expect(screen.queryByTestId('bot-avatar')).toBeNull();
 
-    // When sidebar scrolls past the companion row -> live cat glides into header
     act(() => setSidebarCompanionVisibleForTest(key, false));
     expect(slot.getAttribute('data-visible')).toBe('true');
     expect(screen.getByTestId('bot-avatar')).toBeTruthy();
