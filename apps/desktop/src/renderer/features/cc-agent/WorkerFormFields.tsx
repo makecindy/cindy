@@ -5,7 +5,7 @@ import { BotAvatar } from '@/features/bots/BotAvatar';
 import type { BotProfile } from '@/features/bots/botStore';
 import type { RemoteBot } from '@/features/bots/remoteBotRoster';
 import { FastModeToggle } from '@/components/new-chat/FastModeToggle';
-import { ModelSelector, type ModelSelectorProps } from '@/components/new-chat/ModelSelector';
+import { ModelSelector, type ModelSelectorBaseProps, type RemoteAgentSelectorOptions } from '@/components/new-chat/ModelSelector';
 import { PermissionSelector } from '@/components/new-chat/PermissionSelector';
 import { VendorSegmentedSwitcher } from '@/components/new-chat/VendorSegmentedSwitcher';
 import { FolderPickerPopover, type FolderPickerOption, type FolderPickerDeviceScope } from '@/components/new-chat/FolderPickerPopover';
@@ -388,7 +388,7 @@ export function WorkerPermissionField({
 }
 
 export interface WorkerModelFieldProps {
-  selector: ModelSelectorProps | null;
+  selector: (Omit<ModelSelectorBaseProps, 'purpose'> & { remoteAgent: RemoteAgentSelectorOptions | undefined }) | null;
   vendorSwitch?: ComponentProps<typeof VendorSegmentedSwitcher>;
   fastToggle?: ComponentProps<typeof FastModeToggle>;
   savedModelUnavailable: boolean;
@@ -402,7 +402,7 @@ export function WorkerModelField({ selector, fastToggle, savedModelUnavailable }
       {savedModelUnavailable ? (
         <CircleAlert size={14} className="shrink-0 text-[var(--error-fg)]" aria-hidden />
       ) : null}
-      {selector ? <ModelSelector {...selector} /> : (
+      {selector ? <ModelSelector {...selector} purpose="task-config" /> : (
         <Button type="button" size="sm" variant="secondary" disabled>
           {t('settings.remote.deviceUnavailable')}
         </Button>

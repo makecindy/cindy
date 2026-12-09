@@ -1829,7 +1829,6 @@ function CreateWorkerPopoverForm({
     } : undefined,
     savedModelUnavailable,
     selector: executionDeviceUnavailable ? null : {
-      purpose: 'task-config',
       openRequest: modelPickerOpenRequest,
       onOpenRequestConsumed: (request) => setModelPickerOpenRequest((pending) => pending === request ? 0 : pending),
       ariaContext: savedModelUnavailable ? t('orca.createWorker.savedModelUnavailable') : undefined,
