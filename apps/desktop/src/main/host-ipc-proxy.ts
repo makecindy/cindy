@@ -454,7 +454,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         if (entry.channel === 'maker:get-context-breakdown') {
           document?.signal.throwIfAborted();
           const current = deps.readOwner();
-          if (!current.canEnterApp || !matchesHostIpcOwnerStamp(before.owner, current))
+          if (deps.isOwnerBoundaryPending?.() || !current.canEnterApp || !matchesHostIpcOwnerStamp(before.owner, current))
             throw createIpcError('OWNER_CHANGED', 'The active account changed; try again');
         }
         return result;
