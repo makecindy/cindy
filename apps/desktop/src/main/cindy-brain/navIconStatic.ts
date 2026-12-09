@@ -6,20 +6,8 @@ const staticStyle = '*{animation:none!important;-webkit-animation:none!important
 
 const animationProperty = /^(?:-(?:webkit|moz|o)-)?animation(?:-name)?$/i;
 
-function decodeCssIdent(value: string) {
-  return value.replace(/\\([0-9a-f]{1,6})(?:[ \t\r\n\f]|$)|\\([^\r\n\f])/gi, (_, hex, character) =>
-    String.fromCodePoint(hex ? parseInt(hex, 16) : character.codePointAt(0)!),
-  );
-}
-
-function normalizeKeyframesAtRules(css: string) {
-  return css.replace(/@((?:\\[0-9a-f]{1,6}(?:[ \t\r\n\f]|$)|\\[^\r\n\f]|[-_a-z0-9])+)/gi, (match, rawName) => {
-    const decoded = decodeCssIdent(rawName);
-    return /^(?:-(?:webkit|moz|o)-)?keyframes$/i.test(decoded) ? '@' + decoded : match;
-  });
-}
-
 export function staticNavIconSvg(svg: string): string | undefined {
+  if (!/@(?:-(?:webkit|moz|o)-)?keyframes\b/i.test(svg)) return;
   const doc = new DOMParser().parseFromString(svg, 'image/svg+xml');
   const root = doc.documentElement!;
   let hasKeyframes = false;
@@ -29,7 +17,7 @@ export function staticNavIconSvg(svg: string): string | undefined {
   });
   for (const sheet of Array.from(root.getElementsByTagName('style'))) {
     try {
-      const css = postcss.parse(normalizeKeyframesAtRules(sheet.textContent ?? ''));
+      const css = postcss.parse(sheet.textContent ?? '');
       css.walkAtRules(animationRule, rule => { hasKeyframes = true; rule.remove(); });
       inspect(css);
       sheet.textContent = css.toString();

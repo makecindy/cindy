@@ -753,5 +753,53 @@
     "ok": true,
     "unchanged": true,
     "warnings": []
+  },
+  "escaped-keyframes-space.svg": {
+    "ok": true,
+    "absent": [
+      "<style",
+      "animation",
+      "keyframes"
+    ],
+    "warnings": [],
+    "changesContain": [
+      "<style> 中含有 CSS 转义写法，导航图标不允许这种写法。整段样式已被移除，其中的深色配色也不会生效。请直接写出属性名和规则名。"
+    ]
+  },
+  "escaped-keyframes-nospace.svg": {
+    "ok": true,
+    "absent": [
+      "<style",
+      "animation",
+      "keyframes"
+    ],
+    "warnings": [],
+    "changesContain": [
+      "<style> 中含有 CSS 转义写法，导航图标不允许这种写法。整段样式已被移除，其中的深色配色也不会生效。请直接写出属性名和规则名。"
+    ]
+  },
+  "escaped-animation-property.svg": {
+    "ok": true,
+    "absent": [
+      "<style",
+      "animation",
+      "keyframes"
+    ],
+    "warnings": [],
+    "changesContain": [
+      "<style> 中含有 CSS 转义写法，导航图标不允许这种写法。整段样式已被移除，其中的深色配色也不会生效。请直接写出属性名和规则名。"
+    ]
+  },
+  "escaped-inline-style.svg": {
+    "ok": true,
+    "absent": [
+      "<style",
+      "animation",
+      "keyframes"
+    ],
+    "warnings": [],
+    "changesContain": [
+      "style 属性中含有 CSS 转义写法，导航图标不允许这种写法。该 style 属性已被移除，其中的样式不会生效。请直接写出属性名和规则名。"
+    ]
   }
 }

@@ -803,9 +803,9 @@ describe('GhostManager · 存量插件一次性迁移(§5 升级无感)', () => 
     const escapedMotion = motion.replace('@keyframes pulse', '@k\\65 yframes pulse');
     fs.writeFileSync(svgFile, escapedMotion);
     const escaped = manager.list()[0];
-    expect(decode(escaped.navIconDataUrl!)).toContain('@k\\65 yframes pulse');
-    expect(decode(escaped.navIconStaticDataUrl!)).not.toContain('keyframes');
-    expect(decode(escaped.navIconStaticDataUrl!)).toContain('animation:none!important');
+    expect(decode(escaped.navIconDataUrl!)).not.toContain('keyframes');
+    expect(decode(escaped.navIconDataUrl!)).not.toContain('\\');
+    expect(escaped.navIconStaticDataUrl).toBeUndefined();
     fs.writeFileSync(svgFile, '<svg/>');
     expect(manager.list()[0]).not.toHaveProperty('navIconDataUrl');
     expect(manager.list()[0]).not.toHaveProperty('navIconStaticDataUrl');

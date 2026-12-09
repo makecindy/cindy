@@ -27,6 +27,9 @@ const invalidCssUrl: CssIssue = {
 };
 
 function unsafeCssIssue(css: string): CssIssue | undefined {
+  if (css.includes('\\')) {
+    return { reason: '含有 CSS 转义写法，导航图标不允许这种写法', advice: '请直接写出属性名和规则名。' };
+  }
   const tokens = tokenize({ css }).filter(t => t[0] !== TokenType.Whitespace && t[0] !== TokenType.Comment);
   for (const [i, t] of tokens.entries()) {
     if (t[0] === TokenType.AtKeyword) {
