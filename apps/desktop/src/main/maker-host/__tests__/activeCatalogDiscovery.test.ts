@@ -7,6 +7,10 @@
  * OSS 文件)生效,用 fixture 模拟。
  */
 import { afterEach, describe, expect, it } from 'vitest';
+import {
+  configureProviderMediaRuntime,
+  resolveProviderMediaModel,
+} from '../../cindy-media/providerMediaRuntime.js';
 
 import {
   BUNDLED_CATALOG,
@@ -264,6 +268,11 @@ describe('active-catalog discovered augment', () => {
     setAnthropicDiscoveredModels([]);
     setXaiDiscoveredModels(null);
     setDiscoveredProviderMediaModels('xai', null);
+    configureProviderMediaRuntime({
+      listModels: () => [],
+      listVideoModels: () => [],
+      invoke: async () => ({ buffer: Buffer.alloc(0), mimeType: 'image/png' }),
+    });
   });
 
   it('projects explicit image-input declarations into custom media runtime modalities', () => {
@@ -493,6 +502,62 @@ describe('active-catalog discovered augment', () => {
       ?.imageModels?.find((model) => model.id === 'image-model');
     expect(mediaModel?.sourceAgent).toBe('pi');
     expect(mediaModel?.modalities?.input).toContain('image');
+  });
+
+  // Test value
+  // - Production entry and observable result: getActiveCatalog projection is consumed by the provider media resolver.
+  // - Bug basis: PR #6333 review P1; matching perAgent metadata outranks the base patch and provider declaration.
+  // - Existing coverage gap: the settings override base and agent scope were covered, but per-agent field precedence was not.
+  // - Minimal failure input: Pi image model declares false while the matching local perAgent.pi override says true.
+  // - Tier: unit; active catalog and media runtime are in-memory, with no Electron or external process.
+  it('honors matching per-agent image overrides in the media resolver', () => {
+    setActiveCatalog(BUNDLED_CATALOG);
+    setLocalCatalogOverrides({
+      version: 1,
+      additions: {},
+      patches: {
+        'custom-image:image-model': {
+          agents: ['pi'],
+          base: { supportsImageInput: false },
+          perAgent: { pi: { supportsImageInput: true } },
+        },
+      },
+    });
+    setCustomProviderConfigs([{
+      id: 'custom-image',
+      name: 'Custom image provider',
+      auth: { method: 'apiKey' },
+      runtimes: { pi: {
+        baseUrl: 'https://image.example.invalid/v1',
+        imageApi: 'openai-images',
+        models: [{
+          id: 'image-model',
+          name: 'Image model',
+          mode: 'image_generation',
+          supportsImageInput: false,
+          modalities: { input: ['text', 'image'], output: ['image'] },
+        }],
+      } },
+    }]);
+
+    const projected = getActiveCatalog().providers.find((provider) => provider.id === 'custom-image')
+      ?.imageModels?.find((model) => model.id === 'image-model');
+    expect(projected?.modalities?.input).toContain('image');
+    configureProviderMediaRuntime({
+      listModels: () => projected ? [{
+        id: projected.id,
+        name: projected.name,
+        providerId: 'custom-image',
+        mode: 'image_generation',
+        modalities: projected.modalities ?? { input: [], output: ['image'] },
+      }] : [],
+      listVideoModels: () => [],
+      invoke: async () => ({ buffer: Buffer.alloc(0), mimeType: 'image/png' }),
+    });
+    expect(resolveProviderMediaModel('custom-image', 'image-model', 'image.edit')).toMatchObject({
+      id: 'image-model',
+      providerId: 'custom-image',
+    });
   });
 
   it('keeps native subscription maxima through Registry refresh and Claude projection', () => {
