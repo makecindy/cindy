@@ -224,7 +224,7 @@ export interface GhostHostCapabilitiesResult {
   protocolVersion: typeof GHOST_HOST_CAPABILITIES_PROTOCOL_VERSION;
   hostVersion: string;
   hostKind: GhostHostKind;
-  surfaces: GhostHostSurfaces;
+  surfaces: GhostHostSurfaces & { interactiveViews: boolean };
   features: GhostHostFeatureFlags;
   hostTools: GhostHostDeclaredToolService[];
 }
@@ -260,6 +260,7 @@ export function buildGhostHostCapabilities(
     hostKind: input.hostKind,
     surfaces: {
       card: input.surfaces.card === true,
+      interactiveViews: input.surfaces.mcpApps === true,
       mcpApps: input.surfaces.mcpApps === true,
       nativeUi: input.surfaces.nativeUi === true,
       pick: input.surfaces.pick === true,

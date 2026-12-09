@@ -21,7 +21,7 @@ export {
 import { getGhostGithubReleaseRepository, declaredGhostHostToolGroups, isGhostCindyModelActionsDeclaration } from '@cindy/plugin-protocol';
 import { isValidGhostNetworkHostPattern as isValidPluginNetworkHostPattern, ghostNetworkTargetMatches } from '@cindy/plugin-protocol';
 export { ghostNetworkTargetMatches } from '@cindy/plugin-protocol';
-import { isSafeGhostRelativePath as isSafePluginUiPath, getPluginToolUi, validateWithStoredMcpApps, ghostMcpAppsValidationError, parseGhostMcpApps } from '@cindy/plugin-protocol';
+import { isSafeGhostRelativePath as isSafePluginUiPath, getPluginToolUi, validateWithStoredMcpApps, normalizeInteractiveViewManifest, ghostMcpAppsValidationError, parseGhostMcpApps } from '@cindy/plugin-protocol';
 import { type GhostUiBrowserFeature, pluginHasToolUi, pluginToolVisible, pluginUiDomains, pluginUiPermissionsExpand } from '@cindy/plugin-protocol';
 import { getPluginHostUi, hostUiApprovalSubjects, HOST_UI_CAPABILITIES, isHostUiPosition, type GhostHostUi } from '@cindy/plugin-protocol';
 import { PLUGIN_APPEARANCE_FIELDS } from '@cindy/plugin-protocol/appearance';
@@ -942,6 +942,7 @@ export function isGhostSetupErrorCode(value: unknown): value is GhostSetupErrorC
 
 export interface GhostManifest {
   systemPrompt?: GhostSystemPromptFragment[];
+  interactiveViews?: unknown;
   mcpApps?: unknown;
   recommendations?: unknown;
   schemaVersion: 2 | 3;
@@ -3443,14 +3444,27 @@ export function resolveGhostManifestLocale(
 }
 
 export function validateGhostManifest(value: unknown): ManifestValidation {
-  return validateGhostManifestInput(value, false, false);
+  const aliases = normalizeInteractiveViewManifest(value);
+  return aliases.ok ? validateGhostManifestInput(aliases.value, false, false) : aliases;
 }
 
 export function validateStoredGhostManifest(value: unknown): ManifestValidation {
+  const aliases = normalizeInteractiveViewManifest(value);
+  if (!aliases.ok) return aliases;
+  if (aliases.value !== value) return validateGhostManifestInput(aliases.value, false, true);
   return validateWithStoredMcpApps(value, raw => validateGhostManifestInput(raw, false, true));
 }
 
 export function validateInstalledGhostManifest(value: unknown): ManifestValidation {
+  const aliases = normalizeInteractiveViewManifest(value);
+  if (aliases.ok && aliases.value !== value) {
+    const current = validateGhostManifestInput(aliases.value, true, true);
+    if (current.ok) return current;
+  }
+  return validateLegacyInstalledManifest(value);
+}
+
+function validateLegacyInstalledManifest(value: unknown): ManifestValidation {
   return validateWithStoredMcpApps(value, raw => validateGhostManifestInput(raw, true, true));
 }
 
@@ -5934,7 +5948,7 @@ function validateGhostManifestInput(
 
 export function validateNormalizedGhostManifest(raw: unknown): ManifestValidation {
   const authorInput = isPlainObject(raw) ? withLegacyAuthorSlots(raw) : raw;
-  const authorResult = validateInstalledGhostManifest(authorInput);
+  const authorResult = validateLegacyInstalledManifest(authorInput);
   if (authorResult.ok || !isPlainObject(raw) || raw.setup === undefined) return authorResult;
   if (!isPlainObject(raw.setup) || !Array.isArray(raw.setup.requires)) {
     return { ok: false, reason: '标准化清单 setup 必须是带 requires 数组的对象' };
@@ -5966,7 +5980,7 @@ export function validateNormalizedGhostManifest(raw: unknown): ManifestValidatio
     requires.push({ anyOf });
   }
 
-  return validateInstalledGhostManifest({ ...withLegacyAuthorSlots(raw), setup: { requires } });
+  return validateLegacyInstalledManifest({ ...withLegacyAuthorSlots(raw), setup: { requires } });
 }
 
 function withLegacyAuthorSlots(raw: Record<string, unknown>): Record<string, unknown> {

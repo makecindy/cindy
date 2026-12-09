@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 
 const ts = createRequire(import.meta.url)('typescript');
 const src = new URL('../src/', import.meta.url);
-const revision = 'v3.4.0';
+const revision = 'v3.6.0';
 const output = new URL(`../author/${revision}/`, import.meta.url);
 const publicUrl = `https://raw.githubusercontent.com/makecindy/cindy/main/packages/plugin-protocol/author/${revision}/`;
 const publishedDeclaration = fileURLToPath(new URL('../author/v3.1.0/ghost.d.ts', import.meta.url));
@@ -104,7 +104,9 @@ subscription.fields.topics.shape = { items: { type: 'string' } };
 subscription.fields.hooks.shape = { items: { type: 'string' } };
 subscription.index = { type: 'unknown' };
 manifest.fields.githubRelease.shape = { type: 'string' };
-manifest.fields.mcpApps.shape = reference('GhostMcpApps', declared('toolUi.ts', 'GhostMcpApps'));
+manifest.fields.interactiveViews.shape = reference('GhostMcpApps', declared('toolUi.ts', 'GhostMcpApps'));
+manifest.fields.mcpApps.shape = manifest.fields.interactiveViews.shape;
+manifest.fields.mcpApps.description = '@deprecated Use interactiveViews.';
 definitions.get('GhostUiResource').fields.browserFeatures.description = 'Local Desktop execution features enabled for this resource.';
 manifest.fields.recommendations.shape = { items: reference('GhostRecommendation', declared('recommendations.ts', 'GhostRecommendation')) };
 const cindy = definitions.get('GhostCindyNeeds');
@@ -172,6 +174,7 @@ const schema = {
   ...jsonSchema(manifest),
   definitions: Object.fromEntries([...definitions].map(([name, value]) => [name, jsonSchema(value)])),
 };
+schema.properties.mcpApps.deprecated = true;
 
 const nonblank = maxLength => ({ type: 'string', pattern: '\\S', maxLength });
 const windowsName = regexp('manifest.ts', 'WINDOWS_RESERVED_NAME_RE').slice(1, -1)

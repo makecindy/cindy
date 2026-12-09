@@ -21,6 +21,51 @@ export interface GhostUiNeeds { resources: GhostUiResource[]; tools: Record<stri
 export interface GhostMcpApps { ui?: GhostUiNeeds; host?: GhostHostUi; [key: string]: unknown }
 type UiManifest = { schemaVersion?: unknown; mcpApps?: unknown; tools?: unknown; network?: unknown };
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+function firstViewDifference(interactiveViews: unknown, mcpApps: unknown): string | undefined {
+  const missing = Symbol('missing');
+  const pending: [unknown, unknown, string][] = [[interactiveViews, mcpApps, '']];
+  while (pending.length) {
+    const [current, legacy, path] = pending.pop()!;
+    if (current === legacy) continue;
+    if (legacy === missing) return `interactiveViews${path} 仅在 interactiveViews 中存在`;
+    if (current === missing) return `mcpApps${path} 仅在 mcpApps 中存在`;
+    if (Array.isArray(current) && Array.isArray(legacy)) {
+      const shared = Math.min(current.length, legacy.length);
+      if (current.length !== legacy.length) {
+        pending.push([
+          shared < current.length ? current[shared] : missing,
+          shared < legacy.length ? legacy[shared] : missing,
+          `${path}[${shared}]`,
+        ]);
+      }
+      for (let i = shared - 1; i >= 0; i--) pending.push([current[i], legacy[i], `${path}[${i}]`]);
+    } else if (object(current) && object(legacy)) {
+      const keys = new Set([...Object.keys(current), ...Object.keys(legacy)]);
+      for (const key of Array.from(keys).reverse()) {
+        const field = /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(key) ? `.${key}` : `[${JSON.stringify(key)}]`;
+        pending.push([
+          Object.hasOwn(current, key) ? current[key] : missing,
+          Object.hasOwn(legacy, key) ? legacy[key] : missing,
+          path + field,
+        ]);
+      }
+    } else {
+      return `interactiveViews${path} 在两边的取值不同`;
+    }
+  }
+}
+
+export function normalizeInteractiveViewManifest(value: unknown):
+  { ok: true; value: unknown } | { ok: false; reason: string } {
+  if (!object(value) || !Object.hasOwn(value, 'interactiveViews')) return { ok: true, value };
+  const { interactiveViews, ...manifest } = value;
+  if (Object.hasOwn(manifest, 'mcpApps')) {
+    const difference = firstViewDifference(interactiveViews, manifest.mcpApps);
+    if (difference) return { ok: false, reason: `interactiveViews 与 mcpApps 同时声明时内容必须一致：${difference}` };
+  }
+  return { ok: true, value: { ...manifest, mcpApps: interactiveViews } };
+}
+
 const safeKey = (key: string) => /^[a-z][a-z0-9_-]{0,63}$/.test(key) && !['__proto__', 'constructor', 'prototype'].includes(key);
 const cspKeys = ['connectDomains', 'resourceDomains', 'frameDomains', 'baseUriDomains'] as const;
 const invalidInitialHeight = (value: unknown) => value !== undefined && !Number.isFinite(value);

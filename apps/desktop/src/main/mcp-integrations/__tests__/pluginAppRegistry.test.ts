@@ -8,7 +8,7 @@ import { getPluginToolUi } from '@cindy/plugin-protocol';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { sharedPluginConnection, type AppServerConfig } from '../../mcp-apps/connection.js';
 import { McpAppsHost, appServerRevision, type McpAppResourceBinding } from '../../mcp-apps/host.js';
-import { validateGhostManifest, validateNormalizedGhostManifest, type InstalledGhost } from '../../../shared/ghost.js';
+import { diffInstalledGhostPermissionItems, ghostPermissionProjectionFingerprint, validateGhostManifest, validateNormalizedGhostManifest, type InstalledGhost } from '../../../shared/ghost.js';
 import {
   findInstalledGhostByInstanceId,
   installedGhostPhysicalRelId,
@@ -396,6 +396,14 @@ it('opens an already approved pre-assetRoot installation without changing its gr
       verify: id => manager.readInstalledInstanceAppAuth(id),
     });
     const config = configs.get(pluginAppServerId(ghost))!();
+    const { mcpApps, ...source } = receipt.manifest;
+    const opaque = validateNormalizedGhostManifest({ ...source, interactiveViews: mcpApps });
+    if (!opaque.ok) throw new Error(opaque.reason);
+    expect(getPluginToolUi(opaque.manifest)).toBeUndefined();
+    const renamed = validateGhostManifest({ ...source, interactiveViews: mcpApps });
+    if (!renamed.ok) throw new Error(renamed.reason);
+    expect(ghostPermissionProjectionFingerprint(renamed.manifest)).toBe(ghostPermissionProjectionFingerprint(ghost.manifest));
+    expect(diffInstalledGhostPermissionItems(ghost, renamed.manifest)).toMatchObject({ added: [], removed: [] });
     const uri = 'ui://page';
     expect(config.plugin!.assetPage(uri)).toBeUndefined();
     expect(config.plugin!.browserFeatures(uri)).toBeUndefined();

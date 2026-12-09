@@ -3,7 +3,7 @@
 > **读取时机**：为插件或自定义 MCP 页面命名、设计新能力或调整跨设备体验之前
 > **适用路径**：`apps/desktop/src/main/mcp-apps/**`、`packages/plugin-protocol/src/toolUi.ts`、`apps/desktop/src/renderer/cindy-brain/PluginUiView.tsx`、`apps/desktop/src/renderer/components/chat/McpAppCard.tsx`、`apps/mobile/src/session/McpAppCard.tsx`
 
-插件和自定义 MCP 共用的界面称为「交互视图」（Interactive view）；只指插件时称为「插件交互视图」（Plugin view）。沿用代码和 SDK 中的既有名称，包括 `mcpApps` 字段。
+插件和自定义 MCP 共用的界面称为「交互视图」（Interactive view）；只指插件时称为「插件交互视图」（Plugin view）。插件清单推荐使用 `interactiveViews`；Forge 同时写入等值的 `mcpApps` 供旧客户端读取。
 
 新能力只给插件交互视图；自定义 MCP 页面保留现有能力，不再扩展。插件声明的原生页面不在本文范围内，沿用原有规则。
 
