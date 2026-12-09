@@ -1,7 +1,7 @@
 import { companionDragProps } from './companionDragProps';
 import { BotRosterLoadError } from './BotRosterLoadError';
 import { TeammateStatusDot, TeammateRowStatus, TeammateRunningPreview } from './TeammateStatusDot';
-import { aggregateTeammateStatus, type TeammateStatus } from '@cindy/maker-shared/teammate-status';
+import { aggregateTeammateStatus } from '@cindy/maker-shared/teammate-status';
 import { localTeammateStatus, remoteTeammateStatus, groupTeammateStatus } from './teammateRosterStatus';
 import { BotGenerationLabel } from './BotGenerationLabel';
 import { botRosterLabel } from '../../../shared/botCreation';
@@ -12,12 +12,8 @@ import {
   BotSidebarNestedTasks,
   type IconStripPartnerTaskEntry,
 } from './BotSidebarNestedTasks';
-import {
-  useBotNestedTasksMap,
-  useGroupNestedTasksMap,
-  type BotWorkspaceTasksSummary,
-  type SidebarPartnerDescriptor,
-} from './useBotWorkspaceData';
+import type { SidebarPartnerDescriptor } from './useBotWorkspaceData';
+import { mergeWithNestedStatus, useCompanionNestedTasks } from './useCompanionNestedTasks';
 import { openBotGlanceTab, useActiveBotGlanceTaskId } from '@/features/right-sidebar/lib/openBotGlanceTab';
 import {
   Check,
@@ -605,27 +601,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow }: {
     }
     return list;
   }, [currentCindy, visibleChats]);
-  const visibleActiveGroups = useMemo(
-    () =>
-      visibleChats
-        .filter(
-          (entry): entry is Extract<(typeof visibleChats)[number], { kind: 'group' }> =>
-            entry.kind === 'group' && !entry.group.archived && !entry.group.dissolvedAt,
-        )
-        .map((entry) => entry.group),
-    [visibleChats],
-  );
-  const nestedTasksByGroup = useGroupNestedTasksMap(visibleActiveGroups, inboxNow);
-  const groupOwnedSessionKeys = useMemo(() => {
-    const keys = new Set<string>();
-    for (const summary of nestedTasksByGroup.values()) {
-      for (const { session } of summary.allTasks) {
-        keys.add(`${session.deviceLinkDeviceId ?? ''}:${session.id}`);
-      }
-    }
-    return keys;
-  }, [nestedTasksByGroup]);
-  const nestedTasksByPartner = useBotNestedTasksMap(nestedPartners, groupOwnedSessionKeys);
+  const { nestedTasksByGroup, nestedTasksByPartner } = useCompanionNestedTasks(nestedPartners, groups, inboxNow);
   const visibleNestedTaskKeys = JSON.stringify([...new Set([
     ...[...nestedTasksByPartner.values()].flatMap((summary) =>
       [...summary.allTasks, ...summary.sidebarTasks]
@@ -641,19 +617,6 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow }: {
   useLayoutEffect(() => {
     onNestedTaskKeys?.(new Set(JSON.parse(visibleNestedTaskKeys) as string[]));
   }, [onNestedTaskKeys, visibleNestedTaskKeys]);
-  const mergeWithNestedStatus = (
-    base: TeammateStatus,
-    summary?: BotWorkspaceTasksSummary,
-  ): TeammateStatus => {
-    if (!summary || summary.sidebarTasks.length === 0) return base;
-    const taskStatuses: TeammateStatus[] = [];
-    if (summary.errorCount > 0) taskStatuses.push('error');
-    if (summary.awaitingCount > 0) taskStatuses.push('awaiting');
-    if (summary.workingCount > 0) taskStatuses.push('running');
-    if (summary.unreadDoneCount > 0) taskStatuses.push('done');
-    if (taskStatuses.length === 0) return base;
-    return aggregateTeammateStatus([base, ...taskStatuses]);
-  };
   const selectedPartnerSessionId = useMemo(() => {
     if (!selectedChat || selectedChat.kind === 'group') return null;
     if (selectedChat.kind === 'cindy') {

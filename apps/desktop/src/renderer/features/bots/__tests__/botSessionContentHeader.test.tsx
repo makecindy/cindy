@@ -17,21 +17,35 @@ afterAll(() => { HTMLElement.prototype.scrollIntoView = originalScrollIntoView; 
 const navigate = vi.fn();
 const deviceData = vi.hoisted(() => ({
   pathname: '/bots/bot-1/session/sess-1',
+  sessions: [] as import('@/lib/ccAgent.types').Session[],
+  remoteSessions: [] as import('@/lib/ccAgent.types').Session[],
+  attention: new Map<string, 'awaiting'>(),
   local: [] as import('../botStore').BotProfile[],
   remote: [] as import('../remoteBotRoster').RemoteBot[],
 }));
 vi.mock('../botStore', () => ({ useBotProfiles: () => deviceData.local, useBotUnreadCounts: () => ({}) }));
-vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => deviceData.remote }));
+vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => deviceData.remote, useRemoteCindyIds: () => new Set<string>() }));
 vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({ useDeviceLinkDeviceList: () => [] }));
 
-vi.mock('react-i18next', () => ({
+vi.mock('react-i18next', async importOriginal => ({
+  ...await importOriginal<typeof import('react-i18next')>(),
   useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }),
 }));
 vi.mock('react-router-dom', () => ({
   useNavigate: () => navigate,
   useLocation: () => ({ pathname: deviceData.pathname, search: '' }),
 }));
-vi.mock('../BotAvatar', () => ({ BotAvatar: () => <span data-testid="bot-avatar" /> }));
+vi.mock('@/hooks/useCCSessions', () => ({ useCCSessions: () => ({ sessions: deviceData.sessions }) }));
+vi.mock('@/features/device-link/remoteProjectsStore', async importOriginal => ({
+  ...await importOriginal<typeof import('@/features/device-link/remoteProjectsStore')>(),
+  useRemoteProjectSessions: () => deviceData.remoteSessions,
+}));
+vi.mock('@/lib/sessionAttentionStore', async importOriginal => ({
+  ...await importOriginal<typeof import('@/lib/sessionAttentionStore')>(),
+  useSessionAttentionKinds: () => deviceData.attention,
+}));
+vi.mock('../BotAvatar', () => ({ BotAvatar: ({ liveState }: { liveState?: string }) =>
+  <span data-testid="bot-avatar" data-state={liveState} /> }));
 vi.mock('../BotGlancePopover', () => ({
   BotGlanceButton: ({ cloudHome }: { cloudHome: boolean }) => (
     <button type="button" data-cloud-home={String(cloudHome)}>bots.glance.open</button>
@@ -58,6 +72,9 @@ afterEach(() => {
   vi.unstubAllGlobals();
   resetCompanionCloudStoreForTests();
   navigate.mockClear();
+  deviceData.sessions = [];
+  deviceData.remoteSessions = [];
+  deviceData.attention = new Map();
   deviceData.local = [];
   deviceData.remote = [];
   deviceData.pathname = '/bots/bot-1/session/sess-1';
@@ -189,6 +206,28 @@ describe('BotSessionContentHeader', () => {
     expect(screen.getByTestId('bot-avatar')).toBeTruthy();
 
     resetSidebarCompanionVisibilityForTest();
+  });
+
+  it.each([false, true])('keeps a pending routine visible through header handoff (remote=%s)', remote => {
+    const deviceId = remote ? 'desk' : undefined;
+    const target = { ...bot, deviceId, sessionId: 'main', avatar: LIVE_BLACK_CAT_AVATAR };
+    deviceData.local = [{ ...localCindy, ...bot, templateId: undefined, sessions: [], avatar: target.avatar }];
+    if (remote) deviceData.remote = [{ ...remoteCindy, ...target, deviceId: 'desk' }];
+    const routine = { id: 'routine', title: 'Routine', source: 'bot', status: 'active', deviceLinkDeviceId: deviceId,
+      companion: { id: bot.id, role: 'routine' }, createdAt: new Date().toISOString() } as import('@/lib/ccAgent.types').Session;
+    if (remote) deviceData.remoteSessions = [routine]; else deviceData.sessions = [routine];
+    deviceData.attention = new Map([[routine.id, 'awaiting']]);
+    const key = companionPresenceKey(bot.id, deviceId);
+    setSidebarCompanionVisibleForTest(key, true);
+    const header = <BotSessionContentHeader bot={target} />;
+    const view = render(header);
+    expect(screen.queryByTestId('bot-avatar')).toBeNull();
+    act(() => setSidebarCompanionVisibleForTest(key, false));
+    expect(screen.getByTestId('bot-avatar').dataset.state).toBe('awaiting');
+
+    deviceData.attention = new Map();
+    view.rerender(<BotSessionContentHeader bot={target} />);
+    expect(screen.getByTestId('bot-avatar').dataset.state).toBe('idle');
   });
 
   it('overlays live roster avatar onto stale route identity so header immediately switches to live black cat and hands off cleanly from sidebar', () => {

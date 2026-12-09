@@ -6,6 +6,8 @@ import { withoutBotHiddenLanes } from './botGroupLane';
 import { useCompanionCloud } from './companionCloudStore';
 import { cloudRemoteBots } from './companionCloudPresentation';
 import { useRemoteBots } from './useRemoteBots';
+import { useBotGroupList } from './botGroupStore';
+import { mergeWithNestedStatus, useCompanionNestedTasks } from './useCompanionNestedTasks';
 import { isRemoteBotUnread } from './remoteBotRoster';
 import { resolveCompanionCatState, type CompanionCatState } from './companionCatState';
 import {
@@ -50,9 +52,21 @@ function useCompanionLiveCatState(bot: BotChatIdentity): CompanionCatState {
     [cloud, rosterRemoteBots],
   );
 
+  const remote = bot.deviceId ? remoteBots.find(candidate => candidate.id === bot.id && candidate.deviceId === bot.deviceId) : undefined;
+  const localBot = bot.deviceId ? undefined : localBots.find(candidate => candidate.id === bot.id);
+  const canonicalSession = localBot ? readCanonicalSessionId(localBot) : remote?.sessionId;
+  const sessionId = bot.sessionId ?? canonicalSession ?? null;
+  const partnerSessionId = canonicalSession ?? sessionId;
+  const templateId = localBot?.templateId ?? remote?.templateId ?? bot.templateId;
+  const partners = useMemo(() => [{
+    rowKey: bot.id,
+    bot: { id: bot.id, deviceId: bot.deviceId, sessionId: partnerSessionId, templateId },
+  }], [bot.id, bot.deviceId, partnerSessionId, templateId]);
+  const { groups } = useBotGroupList();
+  const { nestedTasksByPartner } = useCompanionNestedTasks(partners, groups);
+  const nestedSummary = nestedTasksByPartner.get(bot.id);
+
   if (bot.deviceId) {
-    const remote = remoteBots.find((candidate) => candidate.id === bot.id && candidate.deviceId === bot.deviceId);
-    const sessionId = bot.sessionId ?? remote?.sessionId ?? null;
     const directActivity = sessionId ? islandActivity.get(sessionId) : undefined;
     const unread = remote ? isRemoteBotUnread(remote) : false;
     const status = remote
@@ -66,7 +80,7 @@ function useCompanionLiveCatState(bot: BotChatIdentity): CompanionCatState {
       : undefined;
     const online = remote ? remote.online : true;
     return resolveCompanionCatState({
-      status,
+      status: mergeWithNestedStatus(status ?? 'idle', nestedSummary),
       activity: directActivity ?? remote?.teammateActivity,
       workingPhase: directActivity?.workingPhase ?? remote?.generation?.phase,
       online,
@@ -75,8 +89,6 @@ function useCompanionLiveCatState(bot: BotChatIdentity): CompanionCatState {
     });
   }
 
-  const localBot = localBots.find((candidate) => candidate.id === bot.id);
-  const sessionId = bot.sessionId ?? (localBot ? readCanonicalSessionId(localBot) : null);
   const unread = (unreadByBotId[bot.id] ?? 0) > 0;
   const sessions = localBot && Array.isArray(localBot.sessions) ? localBot.sessions : [];
   const canonicalActivity = sessionId ? islandActivity.get(sessionId) : undefined;
@@ -97,7 +109,7 @@ function useCompanionLiveCatState(bot: BotChatIdentity): CompanionCatState {
     : canonicalActivity;
 
   return resolveCompanionCatState({
-    status,
+    status: mergeWithNestedStatus(status ?? 'idle', nestedSummary),
     activity,
     workingPhase: activity?.workingPhase,
     online: true,
