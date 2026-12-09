@@ -2,6 +2,7 @@
 
 import {
   EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+  PluginUiProvider,
   type PluginUiEntry,
   type PluginUiMessageCandidates,
 } from '@/cindy-brain/PluginUiContributions';
@@ -9,7 +10,10 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({ navigate: vi.fn() }));
+const mocks = vi.hoisted(() => ({ navigate: vi.fn(), ghosts: [] as PluginUiEntry['ghost'][] }));
+
+vi.mock('@/cindy-brain/useInstalledGhosts', () => ({ useInstalledGhosts: () => mocks.ghosts }));
+vi.mock('@/cindy-brain/PluginUiView', () => ({ PluginUiView: () => <div>Contributed body</div> }));
 
 vi.mock('react-router-dom', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react-router-dom')>();
@@ -39,19 +43,21 @@ function renderMessage(options: {
 }) {
   const inner = (
     <MemoryRouter>
-      <Tooltip.Provider>
-        <ConfirmDialogProvider>
-          <UserMessage
-            pluginUi={options.pluginUi ?? EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
-            content={options.content}
-            workingDir=""
-            sessionId="sess-1"
-            messageClientId="client-1"
-            automationOrigin={options.automationOrigin}
-            simplifiedBotConversation={options.simplifiedBotConversation}
-          />
-        </ConfirmDialogProvider>
-      </Tooltip.Provider>
+      <PluginUiProvider>
+        <Tooltip.Provider>
+          <ConfirmDialogProvider>
+            <UserMessage
+              pluginUi={options.pluginUi ?? EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
+              content={options.content}
+              workingDir=""
+              sessionId="sess-1"
+              messageClientId="client-1"
+              automationOrigin={options.automationOrigin}
+              simplifiedBotConversation={options.simplifiedBotConversation}
+            />
+          </ConfirmDialogProvider>
+        </Tooltip.Provider>
+      </PluginUiProvider>
     </MemoryRouter>
   );
   return render(
@@ -63,6 +69,7 @@ function renderMessage(options: {
 
 beforeEach(async () => {
   mocks.navigate.mockReset();
+  mocks.ghosts = [];
   await i18n.changeLanguage('zh-CN');
 });
 
@@ -119,6 +126,7 @@ describe('UserMessage scheduled automation collapse', () => {
     const ghost: PluginUiEntry['ghost'] = {
       enabled: true,
       dir: '/fixture',
+      approval: { state: 'approved', revision: 'one' },
       manifest: {
         schemaVersion: 3,
         id: 'review-fixture',
@@ -150,6 +158,48 @@ describe('UserMessage scheduled automation collapse', () => {
     fireEvent.keyDown(more, { key: 'Enter' });
     expect(await screen.findByRole('menuitem', { name: /User plugin action/ })).toBeTruthy();
     expect(screen.queryByRole('menuitem', { name: /Assistant plugin action/ })).toBeNull();
+  });
+
+  it('keeps contributed body views available without changing the exported request', async () => {
+    Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() });
+    const promptText = '检查构建结果';
+    mocks.ghosts = [{
+      enabled: true,
+      dir: '/fixture',
+      approval: { state: 'approved', revision: 'one' },
+      uiCapabilityApproved: true,
+      manifest: {
+        schemaVersion: 3,
+        id: 'body-fixture',
+        name: 'Body fixture',
+        kind: 'chip',
+        entry: 'index.js',
+        version: '1',
+        tools: [],
+        mcpApps: {
+          ui: { resources: [{ uri: 'ui://body', file: 'body.html' }], tools: {} },
+          host: {
+            views: [{ id: 'body', title: 'Inspect', resourceUri: 'ui://body' }],
+            contributions: [{ id: 'body', title: 'Inspect', position: 'message.body', view: 'body', match: { roles: ['user'] } }],
+          },
+        },
+      },
+    }];
+    const { container } = renderMessage({
+      content: promptText,
+      automationOrigin: { kind: 'scheduler', scheduleId: 'sched-build' },
+      pluginUi: { ...EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES, messageBody: true },
+    });
+
+    expect(screen.queryByRole('combobox', { name: '显示方式' })).toBeNull();
+    fireEvent.click(screen.getByTestId('automation-request-pill'));
+    const select = await screen.findByRole('combobox', { name: '显示方式' });
+    fireEvent.click(select);
+    fireEvent.keyDown(await screen.findByRole('option', { name: /Inspect/ }), { key: 'Enter' });
+    expect(await screen.findByText('Contributed body')).toBeTruthy();
+    const clone = prepareShareMessageClone(container.firstElementChild as HTMLElement);
+    expect(clone?.querySelector('[data-testid="automation-request-body"]')?.textContent).toBe(promptText);
+    expect(clone?.textContent).not.toContain('Contributed body');
   });
 
   it('exports a selected automation request while the chat row is still collapsed', () => {

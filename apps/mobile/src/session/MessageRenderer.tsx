@@ -4247,7 +4247,7 @@ function MessageBubble({
   const [automationExpanded, setAutomationExpanded] = useRecyclingState(false);
   const [automationIdVisible, setAutomationIdVisible] = useRecyclingState(false);
   const actionBar = useMemo(() => buildMessageActionBarPresentation({
-    align: isUser && !isBotLetter && !isCollapsedAutomation ? 'user' : 'agent',
+    align: isUser && !isBotLetter ? 'user' : 'agent',
     canCopy,
     canEdit,
     canFork,
@@ -4255,7 +4255,7 @@ function MessageBubble({
     hasTime: hasRelativeTime,
     hasTurnCost: !!turnCost || !!turnTokens,
     isStreaming: isStreamingAssistant,
-  }), [canCopy, canEdit, canFork, hasRelativeTime, isBotLetter, isCollapsedAutomation, isStreamingAssistant, isUser, messageMenu.length, turnCost, turnTokens]);
+  }), [canCopy, canEdit, canFork, hasRelativeTime, isBotLetter, isStreamingAssistant, isUser, messageMenu.length, turnCost, turnTokens]);
   const threadEligible = !actions.intermediateProcess && actions.companion && actions.companionThreads && clientId && !isStreamingAssistant
     && !isBotLetter && !isCollapsedAutomation && !!companionReplyQuoteFor(item.message);
   const hasActions = !actions.intermediateProcess && (actionBar.items.length > 0 || canShare || !!threadEligible);

@@ -219,6 +219,7 @@ vi.mock("lucide-react-native", () => ({
   CircleMinus: () => null, CircleStop: () => null, CircleX: () => null,
   Copy: () => null,
   Ellipsis: () => null,
+  Pencil: () => null,
   ExternalLink: () => null,
   File: () => null,
   Ghost: () => null,
@@ -1739,6 +1740,25 @@ it('renders scheduled automation requests as a collapsible left-aligned pill in 
     expect(humanBubble?.textContent).toContain('普通用户消息');
   } finally {
     regularMounted.unmount();
+  }
+});
+
+it('edits the latest scheduled request from its left-aligned action bar', () => {
+  const onEditMessage = vi.fn();
+  const prompt = '检查构建结果';
+  const mounted = mount([msg('scheduled-edit', prompt, {
+    origin: { kind: 'scheduler', scheduleId: 'sched-build' },
+  })], { onEditMessage });
+  try {
+    const row = mounted.host.querySelector('[data-testid="message.automationRequestRow"]')!;
+    const caption = row.querySelector<HTMLElement>('[data-testid="message.automationRequestPill"]')!;
+    expect(row.querySelector('[data-testid="message.editButton"]')).toBeNull();
+    act(() => caption.click());
+    const edit = row.querySelector<HTMLElement>('[data-testid="message.editButton"]')!;
+    act(() => edit.click());
+    expect(onEditMessage).toHaveBeenCalledExactlyOnceWith('scheduled-edit', expect.objectContaining({ text: prompt }));
+  } finally {
+    mounted.unmount();
   }
 });
 

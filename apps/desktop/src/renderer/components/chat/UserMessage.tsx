@@ -51,7 +51,7 @@ import type {
   MessageSourcePlugin,
 } from '@cindy/maker-shared/message-source';
 import { isRealAutomationOrigin, orcaMessageSender } from '@/lib/messageAutomationOrigin';
-import { SHARE_SOURCE_ATTR, SHARE_STRIP_CLASS_ATTR } from '@/lib/shareConversationImage';
+import { SHARE_EXCLUDE_ATTR, SHARE_SOURCE_ATTR, SHARE_STRIP_CLASS_ATTR } from '@/lib/shareConversationImage';
 import type { PastedTextRange, SlashCommandRange } from '@/lib/imageRef';
 import type { AgentInputReference } from '../../../shared/agentInputQueue';
 import {
@@ -1009,11 +1009,22 @@ export function UserMessage({
   const botLetter =
     simplifiedBotConversation && !editing && !orcaCommunication && !hookSource
     && automationOrigin?.kind === 'session' && !automationOrigin.orca;
+  const pluginBodyOptions: Parameters<typeof renderPluginUiBody>[0] = pluginUi.messageBody ? {
+    position: 'message.body',
+    role: 'user',
+    sessionId,
+    clientId: messageClientId ?? clientId,
+    disabled: isRemoteFileOrigin(sessionFileCtx.origin),
+    plugin: sourcePlugin?.pluginId,
+    context: () => ({ message: { clientId: messageClientId, role: 'user', content } }),
+  } : undefined;
   const collapsedAutomationRequest =
     isScheduledAutomation && !editing && !orcaCommunication && !hookSource && !botLetter;
   const letterPreview = botLetter
     ? (displayContent.split('\n').find((line) => line.trim()) ?? '').trim()
     : '';
+  const showAutomationPluginBody = collapsedAutomationRequest && automationExpanded && !!pluginBodyOptions;
+  const automationBodyClass = 'chat-content-text w-full select-text whitespace-pre-wrap text-12 leading-[1.55] text-[var(--text-secondary)] [overflow-wrap:anywhere]';
   const attachmentsInBubble =
     simplifiedBotConversation && !editing && !orcaCommunication && !hookSource && !botLetter && !collapsedAutomationRequest && (hasImages || hasFiles);
   const bubbleActions = simplifiedBotConversation && !editing && !orcaCommunication && !hookSource && !botLetter && !collapsedAutomationRequest
@@ -1299,10 +1310,18 @@ export function UserMessage({
               >
                 {displayBubbleBody.trim() && (
                   <div
-                    data-selection-quote-body={automationExpanded ? '' : undefined}
-                    className="chat-content-text w-full select-text whitespace-pre-wrap text-12 leading-[1.55] text-[var(--text-secondary)] [overflow-wrap:anywhere]"
+                    data-selection-quote-body={automationExpanded && !showAutomationPluginBody ? '' : undefined}
+                    {...(showAutomationPluginBody ? { [SHARE_STRIP_CLASS_ATTR]: 'hidden' } : {})}
+                    className={cn(automationBodyClass, showAutomationPluginBody && 'hidden')}
                   >
                     {displayBubbleBody}
+                  </div>
+                )}
+                {showAutomationPluginBody && displayBubbleBody.trim() && (
+                  <div className="w-full" {...{ [SHARE_EXCLUDE_ATTR]: '' }}>
+                    {renderPluginUiBody(pluginBodyOptions,
+                      <div data-selection-quote-body="" className={automationBodyClass}>{displayBubbleBody}</div>
+                    )}
                   </div>
                 )}
                 {automationExpanded && <AutomationRequestOpen automationOrigin={automationOrigin} />}
@@ -1519,9 +1538,7 @@ export function UserMessage({
                         )}
                       </div>
                     ) : displayBubbleBody.trim() ? (
-                      renderPluginUiBody(pluginUi.messageBody ? { position: 'message.body', role: 'user', sessionId, clientId: messageClientId ?? clientId,
-                        disabled: isRemoteFileOrigin(sessionFileCtx.origin), plugin: sourcePlugin?.pluginId,
-                        context: () => ({ message: { clientId: messageClientId, role: 'user', content } }) } : undefined,
+                      renderPluginUiBody(pluginBodyOptions,
                       <div
                         data-selection-quote-body=""
                         className={cn(
