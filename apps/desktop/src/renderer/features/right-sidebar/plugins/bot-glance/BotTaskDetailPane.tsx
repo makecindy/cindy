@@ -347,7 +347,7 @@ export function BotTaskDetailPane({
     <div
       ref={paneRef}
       data-testid="bot-glance-task-detail"
-      className="flex h-full min-h-0 w-full flex-col bg-[var(--surface)]"
+      className="app-wallpaper-surface flex h-full min-h-0 w-full flex-col bg-[var(--surface)]"
     >
       <div className="flex h-9 shrink-0 items-center justify-between gap-1.5 border-b border-[var(--border-default)] px-2.5">
         <div className="flex min-w-0 items-center gap-2">
