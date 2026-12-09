@@ -94,6 +94,7 @@ const {
   readPluginEngineTaskUsage,
   readPluginEngineSessionAccount,
   readSessionBoundPluginEngineAccount,
+  readSessionBoundPluginEngineAccountOn,
   runPluginEngineAccountCommand,
   resetPluginEngineAccountsRuntimeForTests,
   onPluginEngineAccountsChanged,
@@ -678,7 +679,7 @@ describe('plugin engine account pool', () => {
       pinLocalSource: (sessionId, route) => {
         if (route.accountId) void bindSessionPluginEngineAccount(sessionId, route.providerId, route.accountId).catch(() => undefined);
       },
-      readBoundAccount: (sessionId, providerId) => readSessionBoundPluginEngineAccount(sessionId, providerId),
+      readBoundAccount: (sessionId, providerId) => readSessionBoundPluginEngineAccountOn(sessionId, providerId),
       sourceNameFor: ({ accountId }) => `DSH · ${accountId}`,
       writeNote: (_sessionId, note) => { notes.push(note.modelName); },
       t: (key) => key,
@@ -697,18 +698,20 @@ describe('plugin engine account pool', () => {
     await expect(agent.startSession({ ...options, resumeSessionId: 'native-late' })).resolves.toBeTruthy();
   });
 
-  it('reports a task binding only for the provider it was made on', async () => {
+  it('limits an inherited task account to its provider while explicit readers still see it', async () => {
     const S = `${PROVIDER}~ab12cd34`;
     await updatePluginEnginePool(ENGINE, pool => ({
       ...pool, providers: { ab12cd34: { strategy: 'order' } }, placement: { [B]: 'ab12cd34' },
     }));
     await writePluginEngineBindings(ENGINE, ['task:split-task'], B, S);
-    expect(readSessionBoundPluginEngineAccount('split-task', S)).toBe(B);
-    expect(readSessionBoundPluginEngineAccount('split-task', PROVIDER)).toBeUndefined();
+    expect(readSessionBoundPluginEngineAccountOn('split-task', S)).toBe(B);
+    expect(readSessionBoundPluginEngineAccountOn('split-task', PROVIDER)).toBeUndefined();
+    expect(readSessionBoundPluginEngineAccount('split-task', PROVIDER)).toBe(B);
 
     await writePluginEngineBindings(ENGINE, ['task:base-task'], A, PROVIDER);
-    expect(readSessionBoundPluginEngineAccount('base-task', PROVIDER)).toBe(A);
-    expect(readSessionBoundPluginEngineAccount('base-task', S)).toBeUndefined();
+    expect(readSessionBoundPluginEngineAccountOn('base-task', PROVIDER)).toBe(A);
+    expect(readSessionBoundPluginEngineAccountOn('base-task', S)).toBeUndefined();
+    expect(readSessionBoundPluginEngineAccount('base-task', S)).toBe(A);
   });
 
   it('re-reads an idle task account before sending once its last answer is old, and moves the task when it signed out', async () => {

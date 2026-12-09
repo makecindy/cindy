@@ -521,6 +521,11 @@ export async function bindSessionPluginEngineAccount(
 
 export function readSessionBoundPluginEngineAccount(sessionId: string, providerId: string): string | undefined {
   const ref = resolvePluginEngineProvider(providerId);
+  return ref ? readPluginEngineBinding(ref.engineKey, `task:${sessionId}`)?.accountId : undefined;
+}
+
+export function readSessionBoundPluginEngineAccountOn(sessionId: string, providerId: string): string | undefined {
+  const ref = resolvePluginEngineProvider(providerId);
   if (!ref) return undefined;
   const binding = readPluginEngineBinding(ref.engineKey, `task:${sessionId}`);
   if (!binding) return undefined;

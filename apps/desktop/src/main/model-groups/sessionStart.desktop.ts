@@ -9,10 +9,10 @@ import { createMessage } from '../localDb/ipc/messages.js';
 import { messages } from '../localDb/schema.js';
 import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
 import { isSubscriptionProvider } from '../../shared/subscriptionAccounts.js';
-import { bindSessionPluginEngineAccount, readSessionBoundPluginEngineAccount } from '../plugin-engine-accounts/runtime.js';
+import { bindSessionPluginEngineAccount, readSessionBoundPluginEngineAccountOn } from '../plugin-engine-accounts/runtime.js';
 import { markProviderGroupReleased, readProviderGroupBinding } from '../provider-group/bindings.desktop.js';
 import { readProviderGroup } from '../provider-group/store.js';
-import { bindSessionSubscriptionAccount, readSessionBoundSubscriptionAccount, readSubscriptionSessionAccount } from '../subscription-accounts/runtime.js';
+import { bindSessionSubscriptionAccount, readSessionBoundSubscriptionAccountOn, readSubscriptionSessionAccount } from '../subscription-accounts/runtime.js';
 import { localAccountSourceName, localProviderView, refreshAutoModelGroupRoutes, resolver } from './desktopResolver.js';
 import { bindModelGroupSession } from './sessionBindings.js';
 import { createModelGroupSessionStart } from './sessionStart.js';
@@ -52,8 +52,8 @@ export const modelGroupSessionStart = createModelGroupSessionStart({
     }
   },
   readBoundAccount: (sessionId, providerId) => pluginEngineKeyFromProviderId(providerId)
-    ? readSessionBoundPluginEngineAccount(sessionId, providerId)
-    : readSessionBoundSubscriptionAccount(sessionId, providerId),
+    ? readSessionBoundPluginEngineAccountOn(sessionId, providerId)
+    : readSessionBoundSubscriptionAccountOn(sessionId, providerId),
   sourceNameFor: (candidate) => localAccountSourceName(candidate),
   writeNote: (sessionId, note, { clientId, anchorClientId }) => {
     void (async () => {
