@@ -1,3 +1,7 @@
+import { mkdtemp, mkdir, writeFile, symlink, rm, truncate, readFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { createPluginAssets } from '../pluginAssets.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { app, protocol, session, type WebContents } from 'electron';
 import { runInNewContext } from 'node:vm';
@@ -63,8 +67,6 @@ const document = {
   prefersBorder: true,
 };
 describe('MCP App local protocol isolation', () => {
-  // Review P1, unit: inspect bytes served by the actual isolated resource
-  // handler. Only the bound document mode should install the load publisher.
   it('reports document loading only for a resource with bound document readiness', async () => {
     let handler!: (request: Request) => Promise<Response> | Response;
     vi.spyOn(protocol, 'handle').mockImplementation((_scheme, callback) => { handler = callback; });
@@ -90,6 +92,137 @@ describe('MCP App local protocol isolation', () => {
     unmountRemoteAppDocument(id, 'renderer:1');
     clearMcpAppDocuments();
     expect(dispose).toHaveBeenCalledOnce();
+  });
+  it('serves only bounded files from a declared directory to its current resource frame', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'view-assets-'));
+    try {
+      await mkdir(path.join(dir, 'web'));
+      await writeFile(path.join(dir, 'web', 'data.json'), '[1]');
+      const wasmHeader = Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0);
+      await writeFile(path.join(dir, 'web', 'module.wasm'), wasmHeader);
+      await writeFile(path.join(dir, 'web', 'main.js'), 'private fixture');
+      await writeFile(path.join(dir, 'web', 'ghost.json'), '{}');
+      await writeFile(path.join(dir, 'web', '.cindy-trust.json'), '{}');
+      await writeFile(path.join(dir, 'outside.json'), 'private fixture');
+      await symlink(path.join(dir, 'outside.json'), path.join(dir, 'web', 'link.json'));
+      await writeFile(path.join(dir, 'web', 'oversize.json'), '');
+      await truncate(path.join(dir, 'web', 'oversize.json'), 4 * 1024 * 1024 + 1);
+      let current = true;
+      const assets = createPluginAssets(dir, 'web', 'web/page.html', 32 * 1024 * 1024 - 3, async () => {
+        if (!current) throw new Error('View closed');
+      });
+      let handler!: (request: Request) => Promise<Response> | Response;
+      vi.spyOn(protocol, 'handle').mockImplementation((_scheme, callback) => { handler = callback; });
+      registerMcpAppProtocol();
+      const origin = 'cindy-mcp-app://' + document.viewId + '-view';
+      const url = origin + '/__cindy/assets/data.json';
+      supplyMcpAppDocument(document, 'renderer:1');
+      expect((await handler(new Request(url))).status).toBe(404);
+      supplyMcpAppDocument(document, 'renderer:1', undefined, undefined, undefined, assets);
+      expect((await handler(new Request(url))).status).toBe(404);
+      const callback = vi.fn();
+      const entryUrl = origin + assets.entryPath;
+      const requestFrom = (frameUrl: string) => state.beforeHeaders!({
+        url, method: 'GET', webContentsId: 1, frame: { url: frameUrl }, requestHeaders: {},
+      } as never, callback);
+      for (const otherPage of [entryUrl + '?preview#settings', origin + '/another.html#settings']) {
+        requestFrom(otherPage);
+        expect(callback).toHaveBeenCalledWith({ cancel: true });
+        callback.mockClear();
+      }
+      requestFrom(entryUrl + '#/settings');
+      const read = (file: string) => handler(new Request(origin + '/__cindy/assets/' + file, { headers: callback.mock.calls[0][0].requestHeaders }));
+      for (const forbidden of ['link.json', 'main.js', 'ghost.json', '.cindy-trust.json', '%252e%252e/outside.json', '../outside.json']) {
+        expect((await read(forbidden)).status).toBe(404);
+      }
+      expect(await (await read('data.json')).json()).toEqual([1]);
+      expect((await read('data.json')).status).toBe(413);
+      let pauseOnRead = false;
+      const fresh = createPluginAssets(dir, 'web', 'web/page.html', 0, async () => {
+        if (!current) throw new Error('View closed');
+        if (pauseOnRead) fresh.invalidatePending();
+      });
+      supplyMcpAppDocument(document, 'renderer:1', undefined, undefined, undefined, fresh);
+      callback.mockClear();
+      state.beforeHeaders!({ url, method: 'GET', webContentsId: 1, frame: { url: origin + fresh.entryPath }, requestHeaders: {} } as never, callback);
+      const module = await read('module.wasm');
+      expect(module.status).toBe(200);
+      expect(module.headers.get('Content-Type')).toBe('application/wasm');
+      expect(new Uint8Array(await module.arrayBuffer())).toEqual(wasmHeader);
+      expect((await read('oversize.json')).status).toBe(413);
+      pauseOnRead = true;
+      expect((await read('data.json')).status).toBe(404);
+      pauseOnRead = false;
+      expect((await read('data.json')).status).toBe(200);
+      current = false;
+      expect((await read('data.json')).status).toBe(404);
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+  it('serves assets through a linked installation prefix and rejects linked package and asset roots', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'view-asset-roots-'));
+    try {
+      const installed = path.join(dir, 'installed');
+      const prefix = path.join(dir, 'alias');
+      const plugin = path.join(installed, 'plugin');
+      const web = path.join(plugin, 'web');
+      await mkdir(web, { recursive: true });
+      await writeFile(path.join(web, 'data.json'), '[42]');
+      await symlink(installed, prefix, 'junction');
+      await symlink(plugin, path.join(installed, 'linked-plugin'), 'junction');
+      await symlink(web, path.join(plugin, 'linked-web'), 'junction');
+      const read = (packageName: string, root: string) => {
+        const assets = createPluginAssets(path.join(prefix, packageName), root, root + '/page.html', 0, async () => {});
+        return assets.read('data.json', new Request('cindy-mcp-app://test-view/__cindy/assets/data.json'));
+      };
+      const response = await read('plugin', 'web');
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual([42]);
+      expect((await read('linked-plugin', 'web')).status).toBe(404);
+      expect((await read('plugin', 'linked-web')).status).toBe(404);
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+  it('reads the exact asset name after decoding each URL segment once', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'view-asset-names-'));
+    try {
+      const folder = '目录 一';
+      const nested = path.join(dir, 'web', folder);
+      await mkdir(nested, { recursive: true });
+      const assets = createPluginAssets(dir, 'web', 'web/page.html', 0, async () => {});
+      let handler!: (request: Request) => Promise<Response> | Response;
+      vi.spyOn(protocol, 'handle').mockImplementation((_scheme, callback) => { handler = callback; });
+      registerMcpAppProtocol();
+      supplyMcpAppDocument(document, 'renderer:1', undefined, undefined, undefined, assets);
+      const origin = 'cindy-mcp-app://' + document.viewId + '-view';
+      const fetchAsset = async (suffix: string) => {
+        const request = new Request(origin + '/__cindy/assets/' + suffix);
+        const authorize = vi.fn();
+        state.beforeHeaders!({ url: request.url, method: 'GET', webContentsId: 1, frame: { url: origin + assets.entryPath }, requestHeaders: {} } as never, authorize);
+        return handler(new Request(request, { headers: authorize.mock.calls[0][0].requestHeaders }));
+      };
+      for (const name of ['plain', 'two words', '中文', '中 文']) {
+        await writeFile(path.join(nested, name + '.json'), JSON.stringify(name));
+        expect(await (await fetchAsset(folder + '/' + name + '.json?build=2#version')).json()).toBe(name);
+      }
+      for (const separator of ['%2F', '%5c', '%252F', '%255C', '//']) {
+        expect((await fetchAsset(folder + separator + 'plain.json')).status).toBe(404);
+      }
+      for (const suffix of ['%00.json', 'a%0A.json', 'a%7F.json', '%ZZ.json', '%E4.json', '%252e%252e/plain.json']) {
+        expect((await fetchAsset(folder + '/' + suffix)).status).toBe(404);
+      }
+
+      const composed = 'café.json';
+      const decomposed = composed.normalize('NFD');
+      await writeFile(path.join(nested, composed), 'composed');
+      const nativeLookup = await readFile(path.join(nested, decomposed), 'utf8').catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return undefined;
+        throw error;
+      });
+      const alternate = await fetchAsset(folder + '/' + decomposed);
+      expect(alternate.status).toBe(nativeLookup === undefined ? 404 : 200);
+      if (nativeLookup === undefined) await writeFile(path.join(nested, decomposed), 'decomposed', { flag: 'wx' });
+      expect(await (await fetchAsset(folder + '/' + composed)).text()).toBe('composed');
+      expect(await (await fetchAsset(folder + '/' + decomposed)).text()).toBe(nativeLookup ?? 'decomposed');
+    } finally { await rm(dir, { recursive: true, force: true }); }
   });
   it('authenticates the real sandbox frame, never the top Renderer or a forged channel key', async () => {
     let handler!: (request: Request) => Promise<Response> | Response;
@@ -119,15 +252,13 @@ describe('MCP App local protocol isolation', () => {
       headers: { 'X-Cindy-Mcp-App-Frame': key }, body: JSON.stringify({ op: 'message', message: {} }) });
     expect((await handler(request('forged'))).status).toBe(403);
     expect(invoke).not.toHaveBeenCalled();
-    // #12124, unit: exercise the real /sandbox route before any load-time theme message.
-    // The Electron pixel fixture covers the generated wrapper, not this URL boundary.
     const { JSDOM } = createRequire(import.meta.url)('jsdom');
     const sandboxUrl = 'cindy-mcp-app://untrusted-id/sandbox';
     for (const [query, scheme] of [['?scheme=dark', 'dark'], ['', 'light'], ['?scheme=light', 'light'], ['?scheme=unknown', 'light']]) {
       const response = await handler(new Request(sandboxUrl + query));
       const html = await response.text();
       expect(html).not.toContain(headers['X-Cindy-Mcp-App-Frame']);
-      const { window } = new JSDOM(html); // Scripts are disabled: this is the first-paint style.
+      const { window } = new JSDOM(html);
       try {
         expect(window.getComputedStyle(window.document.documentElement).colorScheme).toBe(scheme);
       } finally {
@@ -150,8 +281,6 @@ describe('MCP App local protocol isolation', () => {
     expect((await handler(request(headers['X-Cindy-Mcp-App-Frame']))).status).toBe(404);
     expect(invoke).toHaveBeenCalledOnce();
   });
-  // PR #11917 (unit): after a real frame is bound, revocation can reach the
-  // desktop card either through its outstanding poll or through document removal.
   it('delivers a revoked plugin failure to the loaded card while ordinary bridge failures stay generic', async () => {
     let handler!: (request: Request) => Promise<Response> | Response;
     vi.spyOn(protocol, 'handle').mockImplementation((_scheme, callback) => { handler = callback; });
@@ -271,7 +400,6 @@ describe('MCP App local protocol isolation', () => {
     });
     expect(() => contents.emit('before-input-event', input, escape)).not.toThrow();
     expect(input.preventDefault).not.toHaveBeenCalled();
-    // A frame that disappears cannot be authorised, so its navigation is refused.
     const gone = { get frame() { return disposed(); }, url: 'https://example.org', preventDefault: vi.fn() };
     expect(() => contents.emit('will-frame-navigate', gone)).not.toThrow();
     expect(gone.preventDefault).toHaveBeenCalledOnce();
@@ -282,7 +410,6 @@ describe('MCP App local protocol isolation', () => {
     };
     expect(() => contents.emit('will-frame-navigate', ancestorGone)).not.toThrow();
     expect(ancestorGone.preventDefault).toHaveBeenCalledOnce();
-    // Failures that are not a disposed frame are still reported.
     Object.defineProperty(contents, 'focusedFrame', {
       configurable: true,
       get() { throw new Error('boom'); },
@@ -342,7 +469,6 @@ describe('MCP App local protocol isolation', () => {
       supplyMcpAppDocument({ ...document, viewId: 'host-document' });
       expect(() => mountRemoteAppDocument(document, 'renderer:1')).toThrow('MCP_APP_VIEW_LIMIT');
 
-      // Same-document navigation and subframe reloads must leave cards alive.
       contents.emit('did-start-navigation', {}, 'cindy://app#task', true, true);
       contents.emit('did-start-navigation', {}, 'cindy-mcp-app://view/resource', false, false);
       expect(() => assertMcpAppDocumentCaller(oldIds[0], 'renderer:1')).not.toThrow();
@@ -405,13 +531,10 @@ describe('MCP App local protocol isolation', () => {
     ])
       expect(isMcpAppFrameNavigationAllowed(source, target, domains)).toBe(false);
     expect(isMcpAppFrameNavigationAllowed(source, 'https://frames.example.org', [])).toBe(false);
-    // Declaring a domain does not allow the App document itself to leave its origin.
     expect(isMcpAppFrameNavigationAllowed(source, 'https://frames.example.org')).toBe(false);
   });
 });
 
-// A2: knowing a file token must not let another card/frame or a top-level Renderer
-// read it. Exercise the production Electron protocol hook, not URL string guards.
 it('serves granted files only to their own real App frame', async () => {
   let handler!: (request: Request) => Promise<Response> | Response;
   vi.spyOn(protocol, 'handle').mockImplementation((_scheme, callback) => { handler = callback; });
@@ -434,8 +557,6 @@ it('serves granted files only to their own real App frame', async () => {
   expect((await handler(new Request(url, { headers: cb.mock.calls[0][0].requestHeaders }))).status).toBe(404);
 });
 
-// Unit: real protocol route, reserved View URL, importmap before authored modules.
-// Old documents omit sdk; revoked Views must stop serving their executor's bytes.
 it('serves the executor SDK and importmap without widening CSP', async () => {
   let handler!: (request: Request) => Promise<Response> | Response;
   vi.spyOn(protocol, 'handle').mockImplementation((_scheme, callback) => { handler = callback; });
@@ -477,7 +598,6 @@ it('serves the executor SDK and importmap without widening CSP', async () => {
   expect((await handler(new Request('cindy-mcp-app://untrusted-id-view/__cindy/sdk/ext-apps/app.js'))).status).toBe(404);
 });
 
-// Lead R7: parse once at publication, never on each resource GET.
 it('prepares each supplied document once for repeated resource requests', async () => {
   const sdk = await import('@cindy/maker-shared/mcp-app-sdk');
   const prepare = vi.spyOn(sdk, 'withHostAppSdk');
@@ -501,7 +621,6 @@ it('reuses parsed preparation while applying each view URL and current theme at 
   for (const [viewId, theme] of [['first-view', 'dark'], ['second-view', 'light']]) {
     supplyMcpAppDocument({ ...document, viewId, html, sdk: hostAppSdkAsset },
       undefined, undefined, undefined, { theme });
-    // The second supply must use the cache, including its preparation marker.
     expect(prepare).toHaveBeenCalledOnce();
     const result = await (await handler(new Request(`cindy-mcp-app://${viewId}-view/resource`))).text();
     const parsed = parse(result);
@@ -591,8 +710,6 @@ it('preheats Cindy theme variables for dual-scheme pages and leaves single-schem
   expect(style.values.get('--color-text-primary')).toBe('#111');
 });
 
-// Unit regression for #10481: serving a headless document with a theme must not
-// turn standards-mode content into quirks mode. Existing theme cases have a head.
 it.each(['', ' \n\t', '<!-- before document -->', '\uFEFF \n<!-- <!doctype html> is only a comment -->\n'])(
   'preserves the doctype and parsing mode of headless documents with prefix %j', async (prefix) => {
     let handler!: (request: Request) => Promise<Response> | Response;
@@ -604,7 +721,6 @@ it.each(['', ' \n\t', '<!-- before document -->', '\uFEFF \n<!-- <!doctype html>
     const html = await response.text();
     const parsed = parse(html, { sourceCodeLocationInfo: true });
     expect(parsed.mode).toBe('no-quirks');
-    // Leading comments are valid before a doctype; no element may precede it.
     const first = parsed.childNodes.find((node) => node.nodeName !== '#comment');
     expect(first?.nodeName).toBe('#documentType');
     const doctypeEnd = first!.sourceCodeLocation!.endOffset;
@@ -613,9 +729,6 @@ it.each(['', ' \n\t', '<!-- before document -->', '\uFEFF \n<!-- <!doctype html>
   },
 );
 
-// Regression for the synchronous Main-process prefix scan: repeated comments
-// must finish even when no doctype follows. Test the post-preparation entry
-// through document supply so the prepared marker and replacement run together.
 it.each([false, true])('handles 5000 leading comments with doctype=%s', async (hasDoctype) => {
   const prefix = '<!--x-->'.repeat(5000);
   const html = prefix + (hasDoctype ? '<!doctype html>' : '') + '<body>App';
@@ -636,8 +749,6 @@ it.each([
   expect(themeNodes(parsed)).toHaveLength(1);
 });
 
-// The first theme implementation searched raw HTML, corrupting inline bundles
-// containing head-like text. Verify the served DOM, not a source-text pattern.
 it.each([
   ['script', "window.ok=1;const tpl='<html><head></head><body>';window.tplLen=tpl.length;"],
   ['style', ':root{--example:"</head><head>";color-scheme:light dark}'],

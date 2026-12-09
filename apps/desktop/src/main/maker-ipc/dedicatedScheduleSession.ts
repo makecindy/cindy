@@ -7,7 +7,7 @@ import type {
 } from '@cindy/mcps';
 import { permissionModeOrAsk } from '@cindy/maker-shared/permission-mode';
 import { getDbClient } from '../localDb/client/current.js';
-import { botSessionLinks, sessions } from '../localDb/schema.js';
+import { botProfiles, botSessionLinks, sessions } from '../localDb/schema.js';
 import { openSession, type OpenedSessionRow, type SessionOpenBody } from '../localDb/sessionOpening.js';
 import { deleteUnsentSessionRow, removeEmptyDialogueDir } from '../localDb/provisionalSessions.js';
 import { resolveSessionProject } from '../mcp-integrations/projectManagementCore.js';
@@ -17,7 +17,7 @@ import {
   type HandoffWorktreeDeps,
 } from './handoffWorktree.js';
 import { checkWorktreeBaseRefArg } from '../worktree/sourceRef.js';
-import { buildSessionCreatedBy } from '../../shared/sessionOrigin.js';
+import { buildSessionCreatedBy, parseSessionCreatedBy } from '../../shared/sessionOrigin.js';
 import { readSessionSenderMessageAnchor } from './senderMessageAnchor.js';
 import { isReviewSessionSource } from '../../shared/sessionSource.js';
 import type { ModelGroupSessionStart, ModelGroupStartPrepared } from '../model-groups/sessionStart.js';
@@ -25,11 +25,9 @@ import type { ModelGroupSessionStart, ModelGroupStartPrepared } from '../model-g
 export type DedicatedScheduleSessionSourceRow = typeof sessions.$inferSelect;
 
 export interface DedicatedScheduleSessionPorts {
-  /** Capture current owner/profile-hold fence; returned guard throws when stale. */
   captureOwner(): () => void;
-  /** Optional host-level check (e.g. TaskAction / plugin invocation still current). */
+  captureBotCreation(sourceSessionId: string, botId: string, assertOwner: () => void): Promise<((sessionId: string) => Promise<void>) | null>;
   assertActionCurrent?: () => Promise<void> | void;
-  /** Optional host-specific admissibility check on the source task. */
   assertSourceAllowed?: (
     row: DedicatedScheduleSessionSourceRow,
     botRole: string | null,
@@ -42,7 +40,6 @@ export interface DedicatedScheduleSessionPorts {
   discardWorktree: (sessionId: string, worktreePath: string) => Promise<unknown>;
   deleteUnsentSessionRow?: typeof deleteUnsentSessionRow;
   removeEmptyDialogueDir?: typeof removeEmptyDialogueDir;
-  /** Optional Smart Routing starter: resolves `request.modelGroup` and binds it when committed. */
   modelGroupStart?: Pick<ModelGroupSessionStart, 'prepare' | 'attach'>;
   broadcastCreated: (sessionId: string) => void;
   createId?: () => string;
@@ -58,17 +55,6 @@ function isSamePathOrUnder(a: string, b: string): boolean {
   return na === nb || na.startsWith(nb + path.sep);
 }
 
-/**
- * Shared Electron-free provisioner for `schedule_create({ dedicatedSession })`.
- *
- * Opens a durable Cindy session row inheriting project placement, working directory,
- * default execution route, and `permissionMode` (clamped via `permissionModeOrAsk`,
- * never escalating) from `sourceSessionId`, plus an isolated managed worktree when
- * requested — with zero LLM turns and zero agent process startup.
- *
- * Desktop (`mcp-providers.ts`) and Node Host (`apps/host/src/main.ts`) both wire
- * this single implementation.
- */
 export function createDedicatedScheduleSessionProvisioner(
   ports: DedicatedScheduleSessionPorts,
 ): (request: DedicatedScheduleSessionRequest) => Promise<ProvisionedDedicatedScheduleSession> {
@@ -100,7 +86,9 @@ export function createDedicatedScheduleSessionProvisioner(
     const [found] = await db
       .select({
         row: sessions,
+        botId: botSessionLinks.botId,
         botRole: botSessionLinks.role,
+        botLinkArchivedAt: botSessionLinks.archivedAt,
       })
       .from(sessions)
       .leftJoin(botSessionLinks, eq(botSessionLinks.sessionId, sessions.id))
@@ -112,6 +100,33 @@ export function createDedicatedScheduleSessionProvisioner(
       throw new Error(`[NOT_FOUND] source session ${request.sourceSessionId} not found`);
     }
     const { row: sourceRow, botRole } = found;
+    let sourceBotId: string | undefined;
+    let sourceBotName: string | undefined;
+    if (
+      found.botId &&
+      found.botLinkArchivedAt == null &&
+      (botRole === 'canonical' ||
+        botRole === 'thread' ||
+        botRole === 'channel' ||
+        botRole === 'group' ||
+        botRole === 'routine' ||
+        botRole === 'collab')
+    ) {
+      let profile: { displayName: string; status: string } | undefined;
+      try {
+        [profile] = await db
+          .select({ displayName: botProfiles.displayName, status: botProfiles.status })
+          .from(botProfiles)
+          .where(eq(botProfiles.id, found.botId))
+          .limit(1);
+      } catch {
+        profile = undefined;
+      }
+      if (!profile || profile.status !== 'deleting') {
+        sourceBotId = found.botId;
+        sourceBotName = profile?.displayName || found.botId;
+      }
+    }
     if (sourceRow.remoteHostId) {
       throw new Error('[UNSUPPORTED_CAPABILITY] dedicatedSession is not supported for remote SSH tasks');
     }
@@ -159,8 +174,6 @@ export function createDedicatedScheduleSessionProvisioner(
     const effectiveDispatcherId =
       explicitWorkingDir !== undefined ? undefined : sourceRow.id;
 
-    // Without a dedicated worktree, never pin the new session inside the source
-    // task's managed worktree (it would disappear when the source task archives).
     if (useWorktreeMode === false && !explicitWorkingDir && resolvedWorkingDir) {
       const own = ports.worktree.getForSession(sourceRow.id);
       if (own && isSamePathOrUnder(resolvedWorkingDir, own.path)) {
@@ -183,12 +196,21 @@ export function createDedicatedScheduleSessionProvisioner(
     const normalizedAgentKind: NonNullable<SessionOpenBody['agentKind']> = rawAgentKind;
     const inheritedPermissionMode = permissionModeOrAsk(sourceRow.permissionMode);
     const sourceMessageClientId = await readSessionSenderMessageAnchor(db, sourceRow.id);
+    const inheritedOrigin = parseSessionCreatedBy(sourceRow.createdBySession ?? null);
     const createdBySession =
       buildSessionCreatedBy({
         sessionId: sourceRow.id,
         title: sourceRow.title,
+        botId: sourceBotId,
+        botName: sourceBotName,
+        groupId: sourceBotId ? undefined : inheritedOrigin?.groupId,
+        groupName: sourceBotId ? undefined : inheritedOrigin?.groupName,
         messageClientId: sourceMessageClientId,
       }) ?? undefined;
+    const recordBotCreation =
+      sourceBotId
+        ? await ports.captureBotCreation(sourceRow.id, sourceBotId, assertOwner).catch(() => null)
+        : null;
     const sessionTitle = request.title?.trim() || undefined;
 
     let sessionAgentKind: NonNullable<SessionOpenBody['agentKind']> = normalizedAgentKind;
@@ -267,6 +289,9 @@ export function createDedicatedScheduleSessionProvisioner(
       assertOwner();
       if (preparedModelGroup) {
         ports.modelGroupStart?.attach(sessionId, preparedModelGroup.token);
+      }
+      if (recordBotCreation) {
+        void recordBotCreation(sessionId).catch(() => undefined);
       }
       ports.broadcastCreated(sessionId);
     };

@@ -26,6 +26,7 @@ export const mcpAppOperationSchema = z.discriminatedUnion('op', [
   z.object({ op: z.literal('teardown'), viewId: id, alreadyNotified: z.boolean().default(false) }),
   z.object({ op: z.literal('suspend'), viewId: id }),
   z.object({ op: z.literal('resume'), viewId: id }),
+  z.object({ op: z.literal('wait-for-retention-release'), viewId: id, offscreenSince: z.number().int().positive() }),
   z.object({
     op: z.literal('display-mode'),
     viewId: id,
@@ -41,7 +42,6 @@ interface LocalViewDeps {
   supply(document: McpAppDocument, caller: string, hostContext: Record<string, unknown>): void;
   resource?(source: Extract<z.infer<typeof mcpAppOperationSchema>, { op: 'open-resource' }>['source'], openId?: string): Promise<McpAppResourceBinding>;
 }
-/** Called only by the protocol's frame-verified channel, with Host-bound task and View IDs. */
 export async function handleMcpAppFrameOperation(
   host: McpAppsHost, caller: string, sessionId: string | null, viewId: string, raw: unknown,
   openLink: (url: string) => Promise<void>,
@@ -55,7 +55,6 @@ export async function handleMcpAppFrameOperation(
       throw new Error('MCP_APP_INVALID_LINK');
     const target = cindy?.parse(input.url);
     const url = target?.url ?? safeAppLink(input.url);
-    // A queued event is not a grant: its card or pending link may have expired.
     const requestedAt = performance.now();
     const authorization = await host.authorizeLink(caller, sessionId, viewId, linkId.data, url);
     if (!isMcpAppLinkAuthorizationCurrent(authorization, performance.now() - requestedAt))
@@ -105,7 +104,6 @@ export async function handleMcpAppOperation(
         host.allowCindyLinks(caller, sessionId, document.viewId, url => parseCindyLink(url)?.url);
       if (!local) return document;
       local.supply(document, caller, context);
-      // Main supplies the private document directly to the isolated frame.
       return { viewId: document.viewId, transport: 'sandbox', prefersBorder: document.prefersBorder,
         ...(document.readyWhen ? { readyWhen: document.readyWhen } : {}) } satisfies McpAppSandboxView;
     }
@@ -140,6 +138,9 @@ export async function handleMcpAppOperation(
       if (!local) throw new Error('MCP_APP_OWNER_ONLY');
       await host.setSuspended(caller, sessionId, input.viewId, true);
       return {};
+    case 'wait-for-retention-release':
+      if (!local) throw new Error('MCP_APP_OWNER_ONLY');
+      return host.waitForRetentionRelease(caller, sessionId, input.viewId, input.offscreenSince);
     case 'resume':
       if (!local) throw new Error('MCP_APP_OWNER_ONLY');
       await host.setSuspended(caller, sessionId, input.viewId, false);

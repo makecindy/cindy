@@ -10,6 +10,8 @@ import { evictDeviceProviders, fetchDeviceProviders, retainedProviderModelKey, t
 import { blockedSessionModelAtSend } from '@/session/sessionModelAtSend';
 import { isPendingPlainText } from '@/session/outboxBackgroundSend';
 import { buildOutboxItem } from '@/session/sessionOutbox';
+import { createComposerVoiceDictationMarks } from '@/session/composerVoiceDictation';
+import { captureOutboxTimelineAnchor, isDurableOutboxHandedOff } from '@/session/durableOutbox';
 import { incomingShareSlotOrder } from '@/session/mobileLocalAttachmentUpload';
 import { composerDocumentProjectedText, emptyComposerDocument, normalizeComposerDocument, reconcileComposerProjectedText, serializeComposerDocument, textComposerDocument } from '@/session/composerDocument';
 import { captureNewSessionOwner } from '@/session/newSessionForm';
@@ -21,7 +23,6 @@ import {
 } from '@/session/hostModelGroups';
 import { implicitMobileSourceRouteSelection } from '@/session/sourceRouteProviders';
 
-// Execute the actual page callbacks, excluding unrelated native/network UI.
 function callback(path: string, name: string) {
   const source = ts.createSourceFile(path, readFileSync(resolve(process.cwd(), path), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   let body = '';
@@ -48,8 +49,6 @@ function findSend(node: ts.Node) {
 findSend(sessionSource);
 if (!sendSource) throw new Error('Missing complete SessionScreen.send entry');
 if (!readRouteParamSource) throw new Error('Missing SessionScreen.readRouteParam helper');
-// Keep page-local route parsing with send; missing closure dependencies would
-// otherwise be caught by send and surface only as a misleading outbox failure.
 const compiledExisting = ts.transpileModule(`${readRouteParamSource}\n${sendSource}\nreturn send;`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 
 function newHarness(text = '/goal target', overrides: (bindings: Record<string, unknown>) => void = () => {}) {
@@ -71,7 +70,6 @@ function newHarness(text = '/goal target', overrides: (bindings: Record<string, 
     setComposerVoiceHoldArmed: noop, firstMessageInputRef: { current: { blur: vi.fn() } }, Keyboard: { dismiss: vi.fn() },
     getMobileAuthOwner, isMobileAuthOwnerCurrent, captureNewSessionOwner,
     agentAuthVerdict: 'ready', applyRemoteAgentPick: (value: unknown) => value,
-    // Built-in drafts only: no plugin engine picked.
     pluginEnginePick: null, applyPluginEnginePick: (value: unknown) => value,
     createNewSessionId: () => 'new-goal-task', saveNewSessionPreferences: noop,
     getDeviceProvidersGen: () => 1, reconcileNewSessionSubmitDraft, targetAgentHasFast: () => false,
@@ -83,7 +81,6 @@ function newHarness(text = '/goal target', overrides: (bindings: Record<string, 
     isDefaultDraftSessionTitle: () => false, waitForPendingUploads: noop,
     setAttachments: noop, setMediaAssetAttachments: noop, setAttachmentPreviews: noop, composerAnnotationsRef: { current: null },
     patchDraft: vi.fn(), router: { replace: vi.fn() }, humanizeRemoteError,
-    // Model groups (model-groups.md §6.3): none selected unless a test picks one.
     modelGroupDraftEffort: null,
     effectiveModelGroupId: null as string | null,
     effectiveModelGroupName: null as string | null,
@@ -115,14 +112,20 @@ function existingHarness(args = 'target') {
     params: {} as Record<string, string | string[] | undefined>,
     outboxSessionAliveRef: { current: 'existing-task' }, getMobileAuthOwner: () => ({}), isMobileAuthOwnerCurrent: () => true,
     maker: { goal: { set: vi.fn(async () => {}), clear: vi.fn(async () => {}), getStatus: vi.fn(async () => ({ status: 'active', objective: 'target' })) } },
-    remoteSessionStore: { setGoalStatus: vi.fn(), acquireSessionMessageWork: vi.fn(() => ({ release })), getSessionDeviceId: () => 'host' }, setContextSheetView: vi.fn(), setContextSheetOpen: vi.fn(),
+    remoteSessionStore: {
+      setGoalStatus: vi.fn(), acquireSessionMessageWork: vi.fn(() => ({ release })), getSessionDeviceId: () => 'host',
+      getInputProjection: () => ({ pendingQueue: [], steeringQueueClientIds: [], queueAbortPending: false }),
+      isSessionRunning: () => false, getPendingInteractions: () => [], isCurrentReplyStreaming: () => false,
+    }, setContextSheetView: vi.fn(), setContextSheetOpen: vi.fn(),
+    getCurrentMobileOutboxRecords: () => [], isDurableOutboxHandedOff, sideChatBoundary: null, messageHandoffActive: false,
+    captureOutboxTimelineAnchor, latestMessagesRef: { current: [] }, historyView: { view: { getSnapshot: () => null } },
     setGoalRestore: vi.fn(), router: { setParams: vi.fn() }, composerDocumentRef: { current: initial },
-    // Native editors have a mounted handle without the optional WebView flush.
     composerInputRef: { current: { blur: vi.fn() } },
     setComposerVoiceHoldArmed: vi.fn(),
     Keyboard: { dismiss: vi.fn() },
     composerDocumentsEqual: (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b),
     applyComposerDocument: vi.fn(), normalizeComposerDocument, humanizeRemoteError,
+    voiceDictationMarks: createComposerVoiceDictationMarks(), voiceDictationScope: () => 'existing-task',
     composerDraftHydrated: true, voiceState: 'idle', slashCommandsRef: { current: [] }, queueEditingRef: { current: null }, messageEditingRef: { current: null }, messageEditSubmittingRef: { current: false },
     composerDocumentProjectedText, serializeComposerDocument, reconcileComposerProjectedText, emptyComposerDocument,
     canUseComposer: true, canConfigureSessionModel: true, attachments: [] as unknown[], attachmentsRef: { current: [] as unknown[] }, pendingUploads: [],
@@ -167,11 +170,6 @@ describe('new task /goal page callback', () => {
     expect(h.bindings.router.replace).toHaveBeenCalledWith(expect.objectContaining({ params: expect.objectContaining({ sessionId: 'new-goal-task' }) }));
     expect(h.bindings.createMessageSession).not.toHaveBeenCalled();
   });
-  // PR #11866 review r4650525974, unit, real goal callback: a selected mode picks its source before the
-  // sign-in checks. Gap: the goal path checked the draft's own agent first. Minimal input: the draft's agent
-  // is signed out on the host, the mode routes to a signed-in Codex source (on the draft's agent computer, so the
-  // harness's catalog guard is not involved). Failure: the goal is refused
-  // with the old agent's sign-in hint, or the task is created on the draft's model.
   it('lets a selected mode create the goal on its own source when the draft\'s agent is signed out', async () => {
     const h = newHarness('/goal target', (bindings) => {
       Object.assign(bindings, {
@@ -242,7 +240,6 @@ describe('new task /goal page callback', () => {
 });
 
 describe('existing task /goal send boundary', () => {
-  // #11693: the local command can finish, but a hidden model must not consume the next ordinary draft.
   it('preserves the follow-up and opens reselection when only the retained catalog marks the model hidden', async () => {
     const h = existingHarness();
     const base = await fetchDeviceProviders('host', async () => ({ providers: [], deferredProviderIds: ['off'] }));
@@ -306,9 +303,6 @@ describe('existing task /goal send boundary', () => {
     }
   });
 
-  // PR #11841 split (send handoff navigation), unit: on Android the Back event can
-  // precede the WebView snapshot. Exercise the existing task's actual send callback
-  // and return to the list at that boundary.
   it('hands the visible text to its own outbox before an immediate Back can remove the editor', async () => {
     const h = existingHarness();
     const visible = textComposerDocument('final text from the IME');
@@ -339,8 +333,6 @@ describe('existing task /goal send boundary', () => {
     expect(h.bindings.outboxSessionAliveRef.current).toBe('task-b');
   });
 
-  // Unit, delayed local write: the old ledger can commit after logout. An identical
-  // draft in the newly active account must survive that completion.
   it('leaves the new account draft intact when the old send commits during an account switch', async () => {
     const h = existingHarness();
     const draft = textComposerDocument('identical draft');
@@ -375,8 +367,6 @@ describe('existing task /goal send boundary', () => {
     expect(harness.bindings.Keyboard.dismiss).toHaveBeenCalledOnce();
   });
 
-  // PR #13772 Greptile P1, unit: a slow remote rebalance-decision RPC (auto or post-confirm)
-  // must not hold the navigation guard open; leaving while waiting cancels the send safely.
   it('releases the navigation guard before remote rebalance RPCs and cancels the send if the user leaves', async () => {
     const h = existingHarness();
     h.bindings.composerDocumentRef.current = textComposerDocument('ordinary message');
@@ -396,7 +386,6 @@ describe('existing task /goal send boundary', () => {
     });
     const send = h.run();
     await vi.waitFor(() => expect(finishRebalanceRpc).toBeTypeOf('function'));
-    // Guard is released during the remote RPC, so leaving takes effect immediately.
     expect(holding).toBe(false);
     h.bindings.outboxSessionAliveRef.current = 'task-b';
     finishRebalanceRpc();
@@ -405,9 +394,6 @@ describe('existing task /goal send boundary', () => {
     expect(h.bindings.mobileDurableOutbox.add).not.toHaveBeenCalled();
   });
 
-  // PR #13772 review P1 (discussion_r4730584798 / r4730584801), unit: sends already
-  // released for attachment uploads or paste placeholders must never re-arm the
-  // navigation guard after rebalance or remote session-link hydration.
   it.each([
     ['pending-upload', 'rebalance'],
     ['pending-upload', 'reference-hydration'],

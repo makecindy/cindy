@@ -1,11 +1,3 @@
-/**
- * Owner-scoped local persistence for subscription capacity estimation.
- *
- * Mirrors `menubar/creditSamples.ts`: stores only non-PII, non-secret numeric aggregates
- * (`accountScopeKey`, `poolKey`, Δp/ΔV/Δtokens samples) in the signed-in Cindy owner's own
- * data directory, written atomically via temp file + rename. Switching owners automatically
- * isolates and reloads state without leaking samples across accounts.
- */
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -48,7 +40,6 @@ export class SubscriptionCapacityStore {
     };
   }
 
-  /** Attributes a local subscription turn to an already-bracketed quota pool. */
   recordTurn(input: RecordCapacityTurnInput): boolean {
     const target = this.filePath();
     const file = this.load(target);
@@ -61,7 +52,6 @@ export class SubscriptionCapacityStore {
     return true;
   }
 
-  /** Observes a live quota snapshot for one `(accountScopeKey, poolKey)` pool. */
   observeQuota(input: ObserveCapacityQuotaInput): { sampleEmitted: boolean } {
     const target = this.filePath();
     const file = this.load(target);
@@ -72,13 +62,11 @@ export class SubscriptionCapacityStore {
     file.pools[key] = record;
     if (changed) {
       this.scheduleSave(target);
-      // Dropped samples move the estimate as much as a new one does.
       if (sampleEmitted || (existing && existing.samples.length !== record.samples.length)) this.notify();
     }
     return { sampleEmitted };
   }
 
-  /** Reads all persisted pool records for one local account scope key. */
   readPoolRecords(accountScopeKey: string): SubscriptionCapacityPoolRecord[] {
     const target = this.filePath();
     const file = this.load(target);
@@ -92,7 +80,6 @@ export class SubscriptionCapacityStore {
     return out;
   }
 
-  /** Reads a single pool's computed estimate (or null if never observed). */
   readEstimate(
     accountScopeKey: string,
     poolKey: string,
@@ -105,7 +92,6 @@ export class SubscriptionCapacityStore {
     return computeCapacityEstimate(record, options);
   }
 
-  /** Removes all stored records for an account (e.g. after explicit sign-out or account removal). */
   clearAccount(accountScopeKey: string): boolean {
     const target = this.filePath();
     const file = this.load(target);
@@ -124,7 +110,6 @@ export class SubscriptionCapacityStore {
     return removed;
   }
 
-  /** Immediately flushes any pending write to disk. */
   flush(): void {
     if (this.saveTimer) {
       clearTimeout(this.saveTimer);
@@ -135,7 +120,6 @@ export class SubscriptionCapacityStore {
     this.saveSync(this.cachePath, this.cache);
   }
 
-  /** Resets in-memory cache (for tests or owner-session teardown). */
   resetMemoryCache(): void {
     this.flush();
     this.cache = null;
@@ -145,7 +129,6 @@ export class SubscriptionCapacityStore {
   private load(target: string): SubscriptionCapacityFile {
     const normalizedTarget = typeof target === 'string' ? target : '';
     if (this.cache && this.cachePath === normalizedTarget) return this.cache;
-    // Flush previous owner's pending write before switching files.
     if (this.dirty && this.cache && this.cachePath && this.cachePath !== normalizedTarget) {
       this.flush();
     }
@@ -195,7 +178,6 @@ export class SubscriptionCapacityStore {
       try {
         fs.rmSync(temp, { force: true });
       } catch {
-        // Nothing else to clean up.
       }
     }
   }
@@ -205,7 +187,6 @@ export class SubscriptionCapacityStore {
       try {
         listener();
       } catch {
-        // Listener errors must never break recording.
       }
     }
   }

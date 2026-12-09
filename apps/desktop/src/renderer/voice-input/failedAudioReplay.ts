@@ -3,11 +3,6 @@ import {
   type RetainedFailedVoiceAudio,
 } from '@cindy/voice-input-core';
 
-/**
- * Replays locally retained PCM16k audio through the standard main-process
- * voice-input audio stream (`appendAudio` + `drainAudioQueue`) without opening
- * the microphone.
- */
 export async function streamRetainedAudioToMain(
   audio: RetainedFailedVoiceAudio,
   shouldContinue: () => boolean,

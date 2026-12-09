@@ -6,10 +6,6 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { saveMediaStream, type MediaSaveStreamPorts } from '../mediaSaveStream';
 
-// Test value: #10128's production stream saver must publish complete bytes and
-// preserve a user's old file on failure. Existing lightbox tests fake file writes.
-// Minimal inputs are a chunked Response or an interrupted response and one target.
-// Unit tier: bounded small temporary files, no network/process/real waits.
 const directories: string[] = [];
 async function target() {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-save-test-'));
@@ -101,8 +97,6 @@ describe('saveMediaStream', () => {
       fetchHttp: vi.fn(),
       fetchRemote: async (_url, signal) => {
         started.resolve();
-        // SSH materializes an uncached video before returning its response.
-        // Its existing chunk/RPC timeouts govern this phase, not a total save budget.
         await ready.promise;
         expect(signal.aborted).toBe(false);
         return new Response('remote video');

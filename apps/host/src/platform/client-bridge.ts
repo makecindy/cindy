@@ -8,9 +8,7 @@ import { WebSocket } from 'ws';
 import { createHostPlatformRpc } from '@cindy/maker-shared/host-platform-rpc';
 import { createPlatformClientHandoff } from './client-handoff.mjs';
 
-/** One bridge per account runtime. The bearer-authenticated socket is additionally
- * pinned to the Host instance by server.mjs. Browser cookies cannot attach. */
-type PlatformIdentity = { id: string; pid: number; protocol: number; frozen?: boolean; sshWindowRegistrationId?: string };
+type PlatformIdentity = { id: string; pid: number; protocol: number; imTaskDefaults?: boolean; frozen?: boolean; sshWindowRegistrationId?: string };
 
 export function createPlatformClientBridge(options: {
   assertCurrent(): void;
@@ -47,6 +45,23 @@ export function createPlatformClientBridge(options: {
   });
   return {
     call: gate.call,
+    async readImTaskDefaults(signal: AbortSignal, register: (check: () => void) => void): Promise<unknown> {
+      options.assertCurrent();
+      const selected = current;
+      const status = gate.status();
+      if (!selected || selected.imTaskDefaults !== true || !status.attached || status.paused
+        || selected.socket.readyState !== WebSocket.OPEN) return null;
+      const check = () => {
+        options.assertCurrent();
+        if (current !== selected || selected.socket.readyState !== WebSocket.OPEN || gate.status().paused)
+          throw Error('PLATFORM_CLIENT_CHANGED');
+      };
+      register(check);
+      signal.throwIfAborted();
+      const result = await gate.call({ method: 'im.readTaskDefaults' }, { signal });
+      check();
+      return result;
+    },
     async requestSshWindow(request: SshWindowRequest, signal: AbortSignal) {
       const selected = current;
       if (!selected) throw Error('PLATFORM_WINDOW_UNAVAILABLE');
@@ -67,8 +82,6 @@ export function createPlatformClientBridge(options: {
       const operation: SshWindowConfirmation = {
         method: 'ssh.window-confirmation', nonce: randomUUID(), ownerId: options.ownerId, registrationId, request,
       };
-      // gate.call selects the executor synchronously. The socket's RPC pending
-      // slot consumes its first result and never follows a replacement socket.
       const result = await gate.call(operation, { signal }) as {
         nonce?: unknown; ownerId?: unknown; answer?: unknown;
       } | null;
@@ -105,14 +118,11 @@ export function createPlatformClientBridge(options: {
         if (identity?.protocol !== 1 || !/^[a-zA-Z0-9-]{1,128}$/.test(identity.id)
           || !Number.isSafeInteger(identity.pid) || identity.pid <= 0 || socket.readyState !== WebSocket.OPEN)
           throw Error('PLATFORM_CLIENT_INVALID');
-        // Enrollment only enables the SSH prompt; existing platform methods
-        // remain available when the older client lacks this capability.
         const sshWindowRegistrationId = await readSshRegistration(identity.pid, identity.sshWindowRegistrationId)
           ? identity.sshWindowRegistrationId : undefined;
         options.assertCurrent();
         if (socket.readyState !== WebSocket.OPEN) throw Error('PLATFORM_CLIENT_INVALID');
         const selected = { ...identity, sshWindowRegistrationId, socket };
-        // Both ends live on this machine. Refuse an already-exited executor.
         process.kill(identity.pid, 0);
         const executor = { ...identity, call: rpc.call,
           canDetach: () => rpc!.call({ method: 'freeze' }),
@@ -126,7 +136,7 @@ export function createPlatformClientBridge(options: {
         }
         current = selected;
         socket.once('close', () => {
-          try { if (current === selected) gate.lost(selected); } catch { /* owner already closed */ }
+          try { if (current === selected) gate.lost(selected); } catch { }
         });
       } catch (error) { rpc?.close(); socket.terminate(); throw error; }
       finally { clearTimeout(deadline); attaching = false; }

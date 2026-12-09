@@ -1,8 +1,3 @@
-// #13656 / unit (in-memory SQLite): real startup caller, projection, loader,
-// Scheduler and mappers; local files, no native app or migration replay.
-// Missing workspace files previously made saved custom reviews look disposable.
-// Generate untouched counterexamples through production creation, preserve paused
-// definitions/history, and verify receipt/restart behavior without running jobs.
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -41,8 +36,6 @@ vi.mock('../appDefaultModelControl.js', () => ({}));
 it('preserves customized orphan definitions through startup while retiring production-created defaults', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tidy13656-'));
   const sqlite = new Database(':memory:');
-  // Only the tables touched by this caller; use real column names/types rather
-  // than a hand-maintained saved-definition seed. No migration behavior is claimed.
   for (const table of [schema.schedules, schema.scheduleRuns, schema.sessions,
     schema.botProfiles, schema.botSessionLinks, schema.messages, schema.projectAutomationConsents]) {
     const { name, columns } = getTableConfig(table);
@@ -91,7 +84,6 @@ it('preserves customized orphan definitions through startup while retiring produ
       await scheduler.pause(saved.id);
       await scheduler.update(saved.id, { targetSessionId: `history-${key}` });
       db.insert(schema.sessions).values({ id: `history-${key}`, status: 'active' } as typeof schema.sessions.$inferInsert).run();
-      // A human message in the default orphan's target must survive retirement too.
       db.insert(schema.messages).values({ id: `message-${key}`, sessionId: `history-${key}`,
         role: 'user', content: 'Saved history', agentMeta: key === 'reported' || key === 'default-present'
           ? JSON.stringify({ origin: { kind: 'scheduler' } }) : null } as typeof schema.messages.$inferInsert).run();
@@ -101,7 +93,6 @@ it('preserves customized orphan definitions through startup while retiring produ
       if (key === 'custom-script') await fs.writeFile(path.join(workingDir, '..', MEMORY_REVIEW_CHECK_FILENAME), '// custom script');
       rows.set(key, db.select().from(schema.schedules).where(eq(schema.schedules.id, saved.id)).get()!);
     }
-    // The resolved engine exists even on untouched production-created defaults.
     expect(rows.get('default-orphan')?.agentKind).toBe('claude-code');
     expect(rows.get('default-orphan')?.notifyDesktop).toBe(true);
     expect(rows.get('desktop-opt-out')?.notifyDesktop).toBe(false);

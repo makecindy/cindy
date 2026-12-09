@@ -1,11 +1,3 @@
-/**
- * @cindy/mcps
- *
- * Reusable MCP server factories plus provider helpers. Hosts inject their own
- * auth, storage, media, and transport adapters instead of this package reaching
- * back into a concrete desktop app.
- */
-
 export const VERSION = '0.0.0';
 
 export { ensureZodDefaultLocale } from './shared/zodLocale.js';
@@ -16,11 +8,6 @@ export { registerListTeammatesTool } from './xdt-helper/list_teammates.js';
 export { registerReadSessionAttachmentTool, type ReadSessionAttachmentArgs } from './xdt-helper/read_session_attachment.js';
 export * from './providers.js';
 export type { ToolCallAuthorization, ToolCallAuthorizer } from './tool-call-authority.js';
-
-// feishu/ OpenAPI MCP 模块已于 2026-07-22 整体退役:能力早已迁入插件
-// xd-feishu(2026-07-16 摘壳),其直通面生成器 + vendored OpenAPI 数据源也已
-// 迁入独立插件包。活着的飞书 bot 走 lizi_feishuBot*
-// + @cindy/@cindy/im,与本已删模块无关。
 
 export * from './cindy_feishuBotMcpServer.js';
 export * from './cindy_wechatMcpServer.js';

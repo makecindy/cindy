@@ -1,5 +1,7 @@
 import type { QueuedRemoteMessage, RemoteMessage } from './types';
 import { historyViewLeaves, isHistoryViewUnavailable, type HistoryViewSnapshot } from '@cindy/maker-shared/message-window';
+import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
+import { findOutboxHistoryInsertionIndex, findOutboxTimelineInsertionIndex, matchesOutboxHostPredecessor, readOutboxTimelineOrder, type DurableHistoryAnchor, type DurableOutboxRecord } from './durableOutbox';
 import { remoteMessageCompletesTurn } from './messageNormalize';
 import { pendingSendBubbleText } from './pendingSendItems';
 
@@ -11,7 +13,6 @@ function authoritativeHistoryMessages(
       .flatMap((item) => item.type === 'messages' ? item.messages : []) : [];
 }
 
-/** A raw push is not a handoff: the first history page may still predate it. */
 export function confirmedHistoryUserClientIds(
   snapshot: HistoryViewSnapshot<RemoteMessage>, rawMessages: readonly RemoteMessage[],
 ): ReadonlySet<string> {
@@ -19,13 +20,6 @@ export function confirmedHistoryUserClientIds(
     .filter((message) => message.role === 'user').map((message) => message.clientId));
 }
 
-/**
- * 已确认、且其后已出现任何消息(turn 已跑过)的用户消息 clientId。
- *
- * 被控端先落库用户行、再跑派发前钩子,之后才有运行信号;只「已确认」不代表已开跑。
- * 已在权威历史中的用户行可用实时后续活动判断已交接。历史页还没追上时，只有经同设备
- * 待发记录确认的用户行和属于它的轮次结束标记，才能提前收起活动条。
- */
 export function repliedHistoryUserClientIds(
   snapshot: HistoryViewSnapshot<RemoteMessage>,
   rawMessages: readonly RemoteMessage[],
@@ -54,13 +48,70 @@ export function repliedHistoryUserClientIds(
   return replied;
 }
 
-/** Page-local transcript slots, never persisted or sent over device-link. */
 export interface OptimisticUserMessage {
   message: RemoteMessage;
   precedingClientIds: ReadonlySet<string>;
+  historyAnchor?: DurableHistoryAnchor;
+  firstInSession?: true;
+  afterCreatedAt?: string;
+  afterRowid?: number;
+  usesTimelineAnchor?: true;
 }
 
-/** Reserve a user row synchronously before enqueue, as Desktop does. */
+export function mergeAnchoredOutboxOptimisticUsers(
+  current: readonly OptimisticUserMessage[],
+  records: readonly DurableOutboxRecord[],
+  sessionId: string,
+  hiddenClientIds: ReadonlySet<string>,
+  queuedClientIds: ReadonlySet<string>,
+): readonly OptimisticUserMessage[] {
+  if (records.length === 0) return current;
+  const existingIds = new Set<string>(current.map((entry) => entry.message.clientId));
+  const added: OptimisticUserMessage[] = [];
+  for (const record of records) {
+    const clientId = record.item.clientId;
+    if (
+      isHiddenPendingQueueClientId(clientId)
+      || existingIds.has(clientId)
+      || hiddenClientIds.has(clientId)
+      || queuedClientIds.has(clientId)
+      || record.cancelRequested
+      || record.suspended
+    ) continue;
+    const dispatched = record.state === 'host-owned'
+      || record.state === 'sending'
+      || record.state === 'confirming'
+      || Boolean(record.historyConfirmation)
+      || Boolean(record.historyAnchor);
+    const timelineAnchor = record.timelineAnchor
+      ?? (record.creation ? { firstInSession: true as const } : undefined);
+    if (!dispatched || (!record.historyAnchor && !timelineAnchor)) continue;
+    existingIds.add(clientId);
+    const createdAt = record.historyAnchor?.createdAt
+      ?? (Number.isFinite(record.createdAt) ? new Date(record.createdAt).toISOString() : '');
+    added.push({
+      message: {
+        id: clientId,
+        clientId,
+        sessionId,
+        role: 'user',
+        createdAt,
+        ...(record.historyAnchor ? { rowid: record.historyAnchor.rowid } : {}),
+        toolUseId: null,
+        agentMeta: null,
+        content: { text: record.item.text },
+      },
+      precedingClientIds: new Set(timelineAnchor?.precedingClientIds ?? []),
+      ...(timelineAnchor ? { usesTimelineAnchor: true as const } : {}),
+      ...(record.historyAnchor ? { historyAnchor: record.historyAnchor } : {}),
+      ...(timelineAnchor?.firstInSession ? { firstInSession: true as const } : {}),
+      ...(timelineAnchor?.afterCreatedAt ? { afterCreatedAt: timelineAnchor.afterCreatedAt } : {}),
+      ...(timelineAnchor?.afterRowid !== undefined ? { afterRowid: timelineAnchor.afterRowid } : {}),
+    });
+  }
+  return added.length === 0 ? current : [...current, ...added];
+}
+
 export function appendOptimisticUserMessage(
   current: readonly OptimisticUserMessage[],
   messages: readonly RemoteMessage[],
@@ -76,13 +127,9 @@ export function appendOptimisticUserMessage(
     message: {
       id: queued.clientId, clientId: queued.clientId, sessionId, role: 'user',
       createdAt: source.createdAt, toolUseId: null, agentMeta: null,
-      // This is the pending bubble's visible label, including synthetic-action
-      // masking. Its authoritative body replaces it on echo.
       content: { ...source, text: pendingSendBubbleText(queued) },
     },
     precedingClientIds: new Set([
-      // History rows may be visible without ever entering the raw push store.
-      // Keep both those observed rows and pushes received since the last render.
       ...observedMessages.map((message) => message.clientId),
       ...messages.map((message) => message.clientId),
       ...current.map((entry) => entry.message.clientId),
@@ -90,34 +137,62 @@ export function appendOptimisticUserMessage(
   }];
 }
 
-/** Preserve observation order; device clocks are not ordering evidence. */
 export function projectOptimisticUserMessages(
   messages: readonly RemoteMessage[],
   optimistic: readonly OptimisticUserMessage[],
 ): readonly RemoteMessage[] {
   if (optimistic.length === 0) return messages;
   const result = [...messages];
+  const syntheticRows = new Set<RemoteMessage>();
+  let minAnchoredIndex = 0;
   for (let index = 0; index < optimistic.length; index++) {
     const entry = optimistic[index];
     const nextSend = optimistic[index + 1];
     const echo = result.findIndex((message) => message.clientId === entry.message.clientId);
-    const message = echo < 0 ? entry.message : result.splice(echo, 1)[0];
-    let after = -1;
-    for (let index = 0; index < result.length; index++) {
-      if (entry.precedingClientIds.has(result[index].clientId)) after = index;
+    const echoRow = result[echo];
+    const echoHasHostOrder = entry.historyAnchor
+      ? echoRow?.createdAt === entry.historyAnchor.createdAt && echoRow?.rowid === entry.historyAnchor.rowid
+      : entry.usesTimelineAnchor === true;
+    if (echoRow?.role === 'user' && echoHasHostOrder) {
+      minAnchoredIndex = Math.max(minAnchoredIndex, echo + 1);
+      continue;
     }
-    // Switching is applied after enqueue but before this send. Its boundary
-    // belongs before the reserved bubble; never cross ordinary turn activity.
-    // A boundary not observed by the next send belongs to that later send,
-    // even when this row already has a DB echo and no reply has arrived yet.
-    while (result[after + 1]?.role === 'agent_switch'
-      && (!nextSend || nextSend.precedingClientIds.has(result[after + 1].clientId))) after++;
-    result.splice(after + 1, 0, message);
+    const message = echo < 0 ? entry.message : result.splice(echo, 1)[0];
+    if (echo >= 0 && echo < minAnchoredIndex) minAnchoredIndex--;
+    if (echo < 0 && !entry.historyAnchor) syntheticRows.add(message);
+
+    if (entry.historyAnchor) {
+      const insertAt = findOutboxHistoryInsertionIndex(result, minAnchoredIndex, entry.historyAnchor,
+        (row) => syntheticRows.has(row) ? undefined : readOutboxTimelineOrder(row));
+      result.splice(insertAt, 0, message);
+      minAnchoredIndex = insertAt + 1;
+      continue;
+    }
+
+    if (entry.firstInSession) {
+      let insertAt = minAnchoredIndex;
+      while (result[insertAt]?.role === 'agent_switch'
+        && (!nextSend || nextSend.precedingClientIds.has(result[insertAt].clientId))) insertAt++;
+      result.splice(insertAt, 0, message);
+      minAnchoredIndex = insertAt + 1;
+      continue;
+    }
+
+    const anchored = entry.afterCreatedAt !== undefined || entry.usesTimelineAnchor === true;
+    let insertAt = anchored
+      ? findOutboxTimelineInsertionIndex(result, minAnchoredIndex, result.length, entry,
+        (row) => syntheticRows.has(row) ? undefined : readOutboxTimelineOrder(row),
+        (row) => !syntheticRows.has(row) && matchesOutboxHostPredecessor(row, entry.precedingClientIds))
+      : result.findLastIndex((row) => entry.precedingClientIds.has(row.clientId)) + 1;
+    while (result[insertAt]?.role === 'agent_switch'
+      && (!nextSend || nextSend.precedingClientIds.has(result[insertAt].clientId))) insertAt++;
+    result.splice(insertAt, 0, message);
+    if (anchored) minAnchoredIndex = insertAt + 1;
+    else if (insertAt < minAnchoredIndex) minAnchoredIndex++;
   }
   return result;
 }
 
-/** Queue rollback/failure removes the slot; a durable echo hands it to history. */
 export function reconcileOptimisticUserMessages(
   current: readonly OptimisticUserMessage[],
   messages: readonly RemoteMessage[],

@@ -21,7 +21,6 @@ describe('shouldAutoCollapseUserMessageContent (首帧估算)', () => {
   });
 
   it('keeps a moderate CJK paragraph expanded', () => {
-    // 200 个全宽字符 ≈ 400 半宽单位 ≈ 7 个视觉行,不应收起。
     expect(shouldAutoCollapseUserMessageContent('改'.repeat(200))).toBe(false);
   });
 
@@ -37,14 +36,11 @@ describe('shouldAutoCollapseUserMessageContent (首帧估算)', () => {
   });
 
   it('collapses long single-paragraph latin prompts that would wrap in the bubble', () => {
-    // 60 半宽单位/视觉行 → 840 字符恰好 14 行(不收起),841 字符进第 15 行(收起)。
     expect(shouldAutoCollapseUserMessageContent('x'.repeat(840))).toBe(false);
     expect(shouldAutoCollapseUserMessageContent('x'.repeat(841))).toBe(true);
   });
 
   it('collapses CJK-dense prompts with few newlines (scheduler heartbeat regression)', () => {
-    // 回归:心跳任务 prompt ~1248 字符 / 9 个逻辑行,最早的逻辑(只数换行符 +
-    // 1260 字符阈值)两个条件都差一点不命中,视觉上却有 40+ 行。
     const lines = Array.from(
       { length: 9 },
       (_, index) => `${index + 1}. ${'按规则处理并回复'.repeat(16)}`,
@@ -57,7 +53,6 @@ describe('shouldAutoCollapseUserMessageContent (首帧估算)', () => {
 
 describe('自动化任务消息的更低阈值', () => {
   it('collapses automation prompts that a hand-typed message would keep expanded', () => {
-    // 6 个短逻辑行:手打消息(14 行阈值)不收起,自动任务(4 行阈值)收起。
     const sixLines = Array.from({ length: 6 }, (_, index) => `step ${index + 1}`).join('\n');
 
     expect(shouldAutoCollapseUserMessageContent(sixLines)).toBe(false);
@@ -92,14 +87,10 @@ describe('mayExceedVisualLineThreshold (镜像测量粗筛)', () => {
   it('skips measurement for content that cannot reach the threshold at any bubble width', () => {
     expect(mayExceedVisualLineThreshold('')).toBe(false);
     expect(mayExceedVisualLineThreshold('帮我看一下最近的日志')).toBe(false);
-    // 1 逻辑行 + 2×100/24 ≈ 9 < 14,按最窄气泡折算也排不满。
     expect(mayExceedVisualLineThreshold('x'.repeat(100))).toBe(false);
   });
 
   it('keeps measuring candidates that only overflow when the bubble is narrow (review P2 regression)', () => {
-    // 200 个全宽字符在名义 456px 宽度下约 7 个视觉行(估算不收起),但气泡被
-    // 窗口 / 侧栏压窄到 ~200px 时会超过 14 行——粗筛必须放行让镜像实测决定,
-    // 否则测量节点不存在,resize 后也永远收不起来。
     const narrowOnlyCandidate = '改'.repeat(200);
     expect(shouldAutoCollapseUserMessageContent(narrowOnlyCandidate)).toBe(false);
     expect(mayExceedVisualLineThreshold(narrowOnlyCandidate)).toBe(true);

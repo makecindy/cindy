@@ -3,7 +3,6 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { buildSessionComposerLayout } from '@/session/sessionComposerLayout';
 
-// Windows checkout(core.autocrlf)下源码是 CRLF;统一归一成 LF,含 \n 的多行片段断言才跨平台成立。
 const readTextLf = (...args: Parameters<typeof readFileSync>): string =>
   String(readFileSync(...args)).replace(/\r\n/g, '\n');
 
@@ -26,8 +25,6 @@ describe('mobile session composer desktop-first surface', () => {
     expect(input).toContain('useMobileVoiceRecordingTimer(');
     expect(task).toContain('const commandsAtSend = slashCommandsRef.current;');
     expect(task).toContain('remoteCommands: commandsAtSend,');
-    // Dispatch and the keyed palette must receive a fresh ref synchronously;
-    // passive unmount cleanup leaves a window for the old command list to leak.
     expect(task).toContain('const slashCommandsRef = useMemo<RefObject<MobileSlashCommand[]>>(\n'
       + '    () => ({ current: [] }),\n'
       + '    [activeComposerDraftScopeKey],\n'
@@ -44,7 +41,12 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).toContain('isSessionStreaming: isMessageListStreaming,');
     expect(source).toContain('() => sending || canStopQueue || remoteSessionRunning || currentTurnStreaming');
     const renderStart = source.indexOf('const renderWindow = useMemo(');
-    const renderEnd = source.indexOf('// Reconciliation must only use committed rows.', renderStart);
+    const renderEnd = source.indexOf(
+      'useLayoutEffect(() => {\n    if (\n      renderWindow.prefix',
+      renderStart,
+    );
+    expect(renderStart).toBeGreaterThan(-1);
+    expect(renderEnd).toBeGreaterThan(renderStart);
     const renderSource = source.slice(renderStart, renderEnd);
     expect(renderSource).not.toContain(', isSessionStreaming,');
     expect(renderSource).toContain(', isMessageListStreaming,');
@@ -57,7 +59,6 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).toContain(
       'const activityEpochAtFetchStart = remoteSessionStore.captureActiveSessionSnapshotEpoch();',
     );
-    // First open and reopen share one progressive, independently retried reader.
     expect(source).toContain("commitRead('active', fetchActiveSessionSnapshot,");
     expect((source.match(/activeSessionSnapshot\.activityEpochAtFetchStart/g) ?? []).length).toBe(1);
     expect((source.match(/maker\.listActiveSessions\(\)/g) ?? []).length).toBe(1);
@@ -88,7 +89,6 @@ describe('mobile session composer desktop-first surface', () => {
     const floatingVoiceIndex = composerInputSource.indexOf('floatingVoiceButton={voiceUiAvailable ? controls.voiceButton : undefined}');
     const sendIndex = composerInputSource.indexOf('trailing={composerCardActive ? null : controls.trailing}');
     const composerSurfaceStart = source.indexOf('composerSurface: {');
-    // composerOverlayPanel 已随「模型下拉改 ModelPickerSheet 浮窗」删除,锚到下一个样式键。
     const composerSurfaceEnd = source.indexOf('composerSurfaceCompact:', composerSurfaceStart);
     const composerSurfaceStyle = source.slice(composerSurfaceStart, composerSurfaceEnd);
     const sharedStyleStart = sharedSource.indexOf('const makeMobileComposerInputRowStyles');
@@ -147,7 +147,6 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).toContain('PaperPlaneIcon');
     expect(source).toContain('Camera');
     expect(source).toContain('Settings');
-    // 「添加」保留照片 / 拍照 / 文件，不再提供单独截图入口。
     expect(source).toContain('<Image color={colors.textPrimary}');
     expect(source).toContain('<Camera color={colors.textPrimary}');
     expect(source).not.toContain('session.contextSheetScreenshotsRow');
@@ -178,14 +177,8 @@ describe('mobile session composer desktop-first surface', () => {
     expect(composerInputSource).toContain('trailing={composerCardActive ? null : controls.trailing}');
     expect(trailingActionsSource).toContain('<PaperPlaneIcon');
     expect(trailingActionsSource).toContain('color={composerSendDisabled ? colors.textSecondary : colors.ctaText}');
-    // 收起胶囊点开到真正聚焦之间的过渡期(composerPillOpen.opening)同样算激活态,仍受 canUseComposer 门控。
     expect(source).toContain('const composerCardActive = (canUseComposer && (composerFocused || composerPillOpen.opening || composerDragOpen))');
     expect(source).toContain('|| permissionSheetOpen');
-    // 2026-07-29 用户裁决:权限入口是 composer 左侧图标钮 + 独立浮窗
-    // (两端都经 NativePermissionSheet:点选先关浮窗,关闭完成后再生效);
-    // 浮窗打开时仍属于 composer 激活态,不能因输入框失焦把底排收起。
-    // 2026-08:模型药丸改到左侧组(权限/计划右侧),避免发送/停止出现时横向跳动。
-    // ModelPickerSheet 的 header 权限入口隐藏(hidePermissionTrigger),不再双入口。
     expect(source).not.toContain('testID="session.composerPermissionButton"');
     expect(source).toContain('testID="session.permissionIndicator"');
     expect(source).toContain('<NativePermissionSheet');
@@ -193,18 +186,13 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).toContain('hidePermissionTrigger');
     expect(source).toContain('setPermissionSheetOpen(false)');
     expect(source).toContain('testID="session.composerModelButton"');
-    // 模型 + 权限浮窗:ContextSheet 同款独立 Modal(单 Modal 双 SheetSurface 叠层),
-    // 不再是 composer 上方的 in-flow drop-up。
     expect(source).toContain('<ModelPickerSheet');
     expect(source).toContain('testID="session.modelSheet"');
     expect(source).not.toContain('composerOverlayPanel');
     expect(source).toContain('onPress={toggleComposerModelPicker}');
-    // 新 host 把 fast 纳入原子 selection；旧 host 的兼容写穿仍只按值变化，不做
-    // fastEditable 门控，切到不支持 fast 的模型时必须把服务端残留的 true 清零。
     expect(source).toContain('fastMode: next.fastMode');
     expect(source).toContain('if (!atomicSelection && next.fastMode !== modelSheetSelection.fastMode)');
     expect(source).not.toContain('fastEditable && next.fastMode');
-    // + 号打开可拖动 Context 面板(附件 / 计划模式 / 目标模式收在面板内)。
     expect(source).toContain('testID="session.contextSheet"');
     expect(attachmentButtonSource).toContain('setContextSheetOpen(true)');
     expect(source).toContain("<ContextSheetGroup label={t('session.common.groupMode')}>");
@@ -213,7 +201,6 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).not.toContain('被控电脑上的文件路径');
     expect(source).toContain('testID="session.composerActivityStatus"');
     expect(source).toContain("t('session.screen.thinking')");
-    // The companion and composer share the retry labels exercised in CompanionWorkingStatus.test.tsx.
     expect(source).toContain('t(remoteRetryLabelKey(reconnectAttempt))');
     expect(source).toContain('{reconnectAttempt.attempt}/{reconnectAttempt.maxAttempts}');
     expect(source).toContain('useSessionRunStatus');
@@ -243,16 +230,12 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).toContain('function formatComposerActivityElapsed');
     expect(source).toContain('function formatComposerActivityTokenCount');
     expect(source).toContain('function formatComposerActivityRateValue');
-    // The primary pill is shared with the new-task slow-send notice so both read as one status line.
     const activityPillSource = readTextLf(resolve(process.cwd(), 'src/session/ComposerActivityPill.tsx'), 'utf8');
     expect(source).toContain('<ComposerActivityPill label={activityText} live={Boolean(reconnectAttempt) || (Boolean(slowSendPhase) && !preparationLabel)}>');
-    // A slow new-task send speaks through the same row, then continues in place as "思考中".
     expect(source).toContain('const composerActivitySignal = isSessionStreaming || messageHandoffActive || creationRunning;');
     expect(source).toContain('slowSendPhase={creationSlowPhase}');
-    // The creation turn keeps counting from the tap on the new-task page; a later remote start must not rewind it.
     expect(source).toContain('const composerActivityStartedAtMs = creationTurnStartedAt ?? remoteSessionRunStatus.startedAt ?? composerActivityStartedAt;');
     expect(activityPillSource).toContain("accessibilityLiveRegion={live ? 'polite' : 'none'}");
-    // An in-place drawer switch reuses the screen: another task must drop the retained creation start.
     expect(source).toContain('setCreationTurnStart((prev) => (prev?.sessionId === sessionId && showComposerActivity ? prev : null));');
     expect(source).not.toContain('<SlowSendNotice');
     expect(activityPillSource).toContain('composerActivityPrimary');
@@ -261,7 +244,6 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).toContain('composerActivityMetaText');
     expect(source).toContain('composerActivityFrame');
     expect(source).toContain('marginTop: spacing.lg');
-    // The formerly passive rate is now a touch target, with a full 44pt status row.
     expect(activityPillSource).toMatch(/composerActivityStatus: \{[^}]*minHeight: 44/s);
     expect(source).toContain('composerActivityStatusText');
     expect(source).toContain('composerActivityProgressText');
@@ -304,8 +286,6 @@ describe('mobile session composer desktop-first surface', () => {
     expect(inputStyle).toContain('borderWidth: 0');
     expect(inputStyle).not.toContain('borderColor: colors.border');
     expect(inputStyle).not.toContain('borderRadius: radius.pill');
-    // 字号 / 行高 / 水平内边距走 composerTextMetrics:WebView 富文本编辑器与语音听写
-    // 覆盖层共用同一份度量,三边换行位置必须逐字一致(见 composerVoiceDraftMetrics.test.ts)。
     expect(inputStyle).toContain('...COMPOSER_TEXT_STYLE');
     expect(inputStyle).toContain('maxHeight: MOBILE_COMPOSER_INPUT_MAX_HEIGHT');
     expect(inputStyle).toContain('minHeight: MOBILE_COMPOSER_INPUT_SINGLE_LINE_HEIGHT');
@@ -318,9 +298,6 @@ describe('mobile session composer desktop-first surface', () => {
     expect(sharedSource).toContain('floating: voicePlacement.floating,');
     expect(sharedSource).not.toContain('styles.voiceButtonAnchor');
     expect(sharedSource).not.toContain('voiceButtonAnchorCard');
-    // Composer input is a single stable, always-multiline, always-inline instance (no compact↔expanded
-    // swap that remounts the native input) so the first tap reliably opens the keyboard — guards the
-    // "two taps to focus" regression. Compact rest look kept via minHeight (no fixed height that clips).
     expect(source).not.toContain('multiline={expanded}');
     expect(source).not.toContain('renderComposerTextInput(true)');
     expect(source).not.toContain('renderComposerTextInput(false)');
@@ -336,7 +313,6 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).toContain('if (!visualOpenSearch) return;');
     expect(source).toContain('setSearchOpen(true);');
     expect(source).toContain('if (visualSearchQuery !== null) setSearchQuery(visualSearchQuery);');
-    // 任务内搜索两端打开即聚焦(与 iOS SessionSearchNative 一致),不再只限视觉演示包。
     expect(source).toContain('autoFocus={visible}');
     expect(composerInputSource).toContain('autoFocus={visualFocusComposer}');
     expect(composerInputSource).toContain('cursorColor={colors.inputCaret}');
@@ -371,7 +347,6 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).toContain('const composerShellHasScrollableContent = attachmentCount > 0');
     expect(source).toContain('const composerShellScrolls = (nativeShellLayout.composerScrollEnabled');
     expect(source).toContain('const composerScrollEnabled = composerShellScrolls && !composerResize.dragging;');
-    // Scroll ownership is native in installed apps; retain Expo Go's JS fallback.
     expect(source).toContain('&& composerShellHasScrollableContent;');
     expect(source).not.toContain('&& (!composerInputScrollEnabled || composerShellHasScrollableContent);');
     expect(source).toContain('const handleGrabberTouchActiveChange = useCallback((active: boolean) => {');
@@ -404,8 +379,6 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).toContain('testID="session.bottomLayer"');
     expect(source).toContain('testID="session.bottomContent"');
     expect(source).toContain("paddingBottom: sessionOperationLayout.composerSlot === 'pending-interaction'");
-    // 底部 padding:待处理面板自己收 safe-area(0);dock 形态(键盘跟随 / 胶囊停靠)另行计算;
-    // 非 dock 的普通 composer 仍由外层留一次 insets.bottom。
     const bottomPaddingStart = source.indexOf("paddingBottom: sessionOperationLayout.composerSlot === 'pending-interaction'");
     const bottomPadding = source.slice(bottomPaddingStart, source.indexOf('testID="session.bottomContent"', bottomPaddingStart));
     expect(bottomPadding).toMatch(/^paddingBottom: sessionOperationLayout\.composerSlot === 'pending-interaction'\s*\n\s*\? 0\s*\n/);
@@ -438,11 +411,9 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).toContain('const composerVoicePlacement = voiceUiAvailable');
     expect(source).toContain('hasTrailingAction: composerSendSlotIsStop || composerShowSendButton');
     expect(source).toContain('const renderComposerVoiceButton = (buttonStyle?: StyleProp<ViewStyle>) => (');
-    // 录音状态由语音按钮表达；状态行只承载错误与声纹提示。
-    expect(source).toContain('const voiceStatusVisible = voiceUiAvailable && Boolean(voiceStatusText);');
+    expect(source).toContain('const voiceStatusVisible = (voiceUiAvailable || holdToTalk.notice != null) && Boolean(voiceStatusText);');
     expect(voiceButtonSource).toContain(') : voiceRecordingTimer.label !== null ? (');
     expect(voiceButtonSource).toContain('<VoiceRecordingPillContent');
-    // 录音中语音按钮展开成红点+计时胶囊,右缘锚定、只向左生长;旧的红框 Square 形态不再使用。
     expect(voiceButtonSource).not.toContain('<Square');
     expect(voiceStatusIndex).toBeGreaterThan(-1);
     expect(composerScrollIndex).toBeGreaterThan(-1);
@@ -459,16 +430,13 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).toContain('styles.voiceDraftOverlayContent');
     expect(source).toContain('!composerCardActive && styles.voiceDraftOverlayContentGeometric');
     expect(source).not.toContain('!composerCardActive && !composerInputIsMultiline && styles.voiceDraftOverlayContentGeometric');
-    // 听写期间禁止碰隐藏编辑器的 caret(2026-07-28):setSelectionToEnd 底层是
-    // focusEditor,WebView 程序化 focus + keyboardDisplayRequiresUserAction=false
-    // 会在点语音的同时弹出软键盘。听写文字由覆盖层渲染,caret 只在用户点输入框
-    // (停止听写并有意打字)时由 WebKit 按触点放置。
     expect(source).not.toContain('setSelectionToEnd');
     expect(source).toContain('voiceDraftScrollRef.current?.scrollTo({ y: voiceDraftCaretFrame.top, animated: false });');
     expect(source).toContain('caretHidden={voiceIsListening}');
     expect(source).toContain('const handleComposerInputPressIn = useCallback(() => {');
     expect(source).toContain('onPressIn={handleComposerInputPressIn}');
-    expect(source).toContain("placeholder={voiceIsListening ? '' : composerLayout.input.placeholder}");
+    expect(source).toContain("placeholder={voiceIsListening ? '' : composerPlaceholder}");
+    expect(source).toContain("? t('session.screen.holdToTalkPlaceholder')\n    : composerLayout.input.placeholder;");
     expect(source).toContain('placeholderTextColor={colors.textPlaceholder}');
     expect(source).toContain('inputStyle={voiceIsListening ? styles.inputVoiceHidden : undefined}');
     expect(source).toContain('styles.voiceDraftOverlay');
@@ -534,8 +502,6 @@ describe('mobile session composer desktop-first surface', () => {
     expect(voiceDraftTextSource).toContain('{draft.slice(voiceDraftInsertionEnd)}');
     expect(source).not.toContain('voiceMicCaretInline');
     expect(source).not.toContain('<VoiceMicWaveCaret color={colors.statusReady} inline />');
-    // 语音态占位文案就是普通态 TextInput 的 placeholder,必须与 placeholderTextColor 同源,
-    // 否则一进语音态这行字会变色(2026-07-31 用户定案:不再用 statusReady 蓝绿)。
     expect(source).toContain('placeholderTextColor={colors.textPlaceholder}');
     expect(source).toContain('voiceDraftListeningText: {\n    color: colors.textPlaceholder,');
     expect(source).not.toContain('voiceDraftListeningText: {\n    color: colors.statusReady,');
@@ -549,8 +515,6 @@ describe('mobile session composer desktop-first surface', () => {
       finishVoiceSource.indexOf('const latestDraft = await controller.stop();'),
     );
     expect(finishVoiceSource).toContain('voiceStopInFlightRef.current = false;');
-    // Only a tap on the input that stops dictation raises the keyboard; mic-button,
-    // release-to-send and automatic stops keep it closed.
     expect(finishVoiceSource).toContain('if (options.focusInput) inputBeforeStop.applyDocumentAndFocusSelection(composerDocumentRef.current, insertionEnd);');
     expect(finishVoiceSource).toContain('else inputBeforeStop.applyDocumentAndSetSelection(composerDocumentRef.current, insertionEnd);');
     expect(source).toContain('finishVoiceRecordingRef.current?.({ focusInput: true });');
@@ -575,15 +539,9 @@ describe('mobile session composer desktop-first surface', () => {
     expect(sharedSource).not.toContain('cardLayout && styles.voiceButtonAnchorCard,');
     expect(sharedSource).not.toContain("top: '50%'");
     expect(sharedSource).not.toContain("top: 'auto'");
-    // 录音中语音按钮以「红色停止方块」可见,禁止任何 opacity:0 隐藏样式回归
-    // (旧 gestureAnchor 设计曾把听写中的按钮隐藏,会让停止录音无可见控件)。
     expect(source).not.toContain('composerInlineToolButtonGestureAnchor');
-    // 语音锚点只剩两档(12 / 52):停止任务在语音左边后,第三档(92)已删除。
-    // 若回归三档,录音期间首段转写落地会让语音按钮整格横跳,原位正好变成停止任务。
     expect(source).not.toContain('composerFloatingVoiceButtonWithInlineStop');
     expect(source).not.toContain('composerFloatingVoiceButtonStyle');
-    // 槽位顺序不变量:左侧组包住 [+][权限][计划][模型],再接 spacer;
-    // 右段 停止任务 → 语音占位 → 发送槽。药丸必须在 LeftGroup 内,不能只靠 JSX 顺序。
     const toolbarStart = source.indexOf('const renderComposerToolbar = () => (');
     const toolbarEnd = source.indexOf('const renderComposerInputOverlay', toolbarStart);
     const toolbarSource = source.slice(toolbarStart, toolbarEnd);
@@ -657,12 +615,7 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).toContain('visible={modelSheetOpen && canConfigureSessionModel}');
     expect(source).toContain('disabled={controlBusy || !canUseRemoteSessionControls}');
     expect(source).toContain('createMobileCindyVoiceCredential');
-    // Voice startup claims the pressIn-prewarmed ASR connection when one is
-    // fresh (credential already resolved, WebSocket already connecting) and
-    // falls back to building the managed credential itself otherwise. 手机语音
-    // 只保留 Cindy 官方托管路径:BYOK/穿透已删除。
     expect(source).toContain('const prewarmedVoice = await (takePrewarmedMobileVoiceAsr(deviceId) ?? Promise.resolve(null));');
-    // 语音历史与词典快照只服务润色提示:后台读取,不挡在开麦之前。
     expect(source).not.toContain('const [prewarmedVoice, localVoiceInputHistory] = await Promise.all([');
     expect(source).toContain('void getMobileVoiceInputHistoryForHost(deviceId, prewarmedVoice?.credential.settings?.voiceInputHistory)');
     expect(source).toContain('void hydrateMobileVoiceDictionary(deviceId).catch(() => undefined);');
@@ -678,18 +631,13 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).toContain('connectionProvider: (providerId: string) => voiceContext.createAsrConnection(providerId),');
     expect(source).toContain('voiceContext.createRefinerTarget(providerId, options),');
     expect(source).toContain('voiceContext.warmRefiner(input),');
-    // Device link is opened non-blocking (not awaited): dictation goes through the
-    // cloud ASR proxy and does not need the link, so it must not gate mic start.
     expect(source).toContain('void openLink(deviceId).catch(() => undefined);');
     expect(source).not.toContain('openLink(deviceId).then(() => undefined),');
-    // No start cue on mobile: playing a cue via expo-audio during capture stalls
-    // the AVAudioEngine record tap (see mobileVoiceCue.ts). Only the end cue is wired.
     expect(source).not.toContain('playMobileVoiceInputStartCue');
     expect(source).not.toContain('onReadyForStartCue');
     expect(source).toContain('onReadyForEndCue: credential.settings?.playInteractionSound ? playMobileVoiceInputEndCue : undefined,');
     expect(source).toContain('const startController = async () => {');
     expect(source).toContain('await startController();');
-    // openLink is fired before the credential/history read (which precedes controller.start()).
     expect(voiceSource.indexOf('void openLink(deviceId).catch(() => undefined);')).toBeLessThan(
       voiceSource.indexOf('await controller.start();'),
     );
@@ -714,7 +662,6 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).not.toContain('composerLayout.statusText');
     expect(composerInputSource).not.toContain('<Folder');
     expect(source).not.toContain('styles.attachmentAddText');
-    // 附件托盘(图片缩略图卡 + 文本 chip 的 X 移除按钮)收敛到共用组件 ComposerAttachmentTray。
     expect(source).toContain('<ComposerAttachmentTray');
     expect(attachmentTraySource).toContain('<X color={colors.textSecondary} size={iconSize.sm} strokeWidth={iconStroke.regular} />');
     expect(source).not.toContain('attachmentRemoveText');
@@ -766,12 +713,13 @@ describe('mobile session composer desktop-first surface', () => {
     );
     expect(voiceSource).toContain('voiceStartupInFlightRef.current = false;');
     expect(voiceSource).toContain('if (selection) input?.rememberSelection(text, selection);');
-    expect(voiceSource).toContain('writeVoiceDraft({ draft: text, initialDocument, initialSelection, insertionEnd: selection?.end, replacement });');
+    expect(voiceSource).toContain('writeVoiceDraft({ draft: text, initialDocument, initialSelection, insertionEnd: selection?.end, replacement, voiceRun });');
     expect(source).toContain('draft.slice(0, voiceDraftInsertionEnd)');
     expect(source).toContain('draft.slice(voiceDraftInsertionEnd)');
     expect(source).toContain('caret.measureLayout(block, (x, y) => {');
     expect(source).toContain('viewRef={voiceDraftCaretRef}');
-    expect(source).toContain('useComposerVoiceDraftWriter(sessionId, (update: ComposerVoiceDraftUpdate) =>');
+    expect(source).toContain('const writeVoiceDraft = useComposerVoiceDraftWriter(sessionId, (\n'
+      + '    { voiceRun, ...update }: ComposerVoiceDraftUpdate & { voiceRun: ComposerVoiceDictationRun },');
     expect(voiceSource).toContain('isMobileRealtimeAudioAvailable()');
     expect(voiceSource.indexOf('isMobileRealtimeAudioAvailable()')).toBeLessThan(
       voiceSource.indexOf('resolveMobileVoiceRecordingPermission({'),
@@ -787,17 +735,9 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).toContain('testID="session.voiceStatus"');
     expect(source).not.toContain('mobileVoiceStateLabel(voiceState)');
     expect(source).toContain('const canOpenVoiceSettings = isMobileVoiceMicPermissionError(voiceError);');
-    // 录音计时胶囊(红点 + m:ss,2026-07-25 用户定案对齐桌面)走共享 VoiceRecordingPill;
-    // 计时/宽度状态集中在 useMobileVoiceRecordingTimer,页面不得再自造 duration 状态。
     expect(source).toContain("import { VoiceRecordingPillContent, useMobileVoiceRecordingTimer } from '@/session/VoiceRecordingPill';");
-    // 计时输入含 pressIn 乐观 pending(按下即录的即时反馈,对齐桌面 activeRecording)。
-    // expanded 含乐观 pending(按下即展开),counting 只认真实采集——启动链路
-    // (权限弹窗等)不计入录音时长(review P1)。
-    // 停止后 150ms 内仍保持胶囊(stopping),超过才换处理转圈(对齐桌面)。
     expect(source).toContain('expanded: voiceIsListening || voiceStartPending || voiceProcessingIndicator.stopping,');
     expect(source).toContain('{voiceProcessingIndicator.showProcessing ? (');
-    // 停止期不置灰:共享布局在语音处理中恒把 voice.disabled 设为 true,不能拿它判断,
-    // 只有与语音无关的禁用原因(发送中)才置灰(新建任务页对应 creating)。
     expect(buildSessionComposerLayout({
       attachmentBusy: false,
       attachmentCount: 0,
@@ -812,13 +752,9 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).not.toContain('voiceProcessingIndicator.stopping && !composerLayout.voice.disabled');
     expect(source).toContain('counting: voiceIsListening,');
     expect(source).toContain('const voiceStartedOnPressInRef = useRef(false);');
-    // pending 世代守卫:切会话后旧启动收尾不得塌掉新录音的乐观胶囊(review P1)。
     expect(source).toContain('if (voiceStartPendingSeqRef.current === pendingSeq) setVoiceStartPending(false);');
-    // 手势被系统/滚动打断时撤销按下即录(review P1)。
     expect(source).toContain('cancelVoiceForAppBackground();');
     expect(source).toContain('testID="session.voiceRecordingPill"');
-    // 胶囊宽度驱动语音按钮外框(过渡由 voicePillWidthMotion 负责);外框要带上按钮的
-    // hitSlop,否则收起态 34pt 麦克风的命中区会因新的直接父视图而缩小。
     expect(source).toContain('<VoicePillWidthFrame hitSlop={COMPOSER_CONTROL_HIT_SLOP} width={voiceRecordingTimer.pillWidth}>');
     expect(source).not.toContain('voiceDuration');
     expect(source).not.toContain('recordingDuration');
@@ -827,11 +763,6 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).not.toMatch(/(?:const|let)\s+durationMs\b/);
   });
 
-  // 漂移撤销的接线契约:RN 0.86.3 的 Pressable 不解构 onResponderMove(落入
-  // restProps,render 时 {...eventHandlers} 在后覆盖),挂它收不到事件、12pt 漂移
-  // 兑底形同虚设(划过发送键 300ms 后误发)。movePress 必须走官方 onPressMove 通道;
-  // onResponderMove 保持原样透传(语音按钮在用)。行为层无法在本仓 node 单测覆盖
-  // (真 react-native 是 Flow 依赖链),以本接线断言锁定通道选择。
   it('wires the composer press fallback drift guard through Pressable onPressMove', () => {
     const source = readTextLf(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8');
     const button = source.slice(source.indexOf('const RouteActionButton = forwardRef'));
@@ -849,14 +780,12 @@ describe('mobile session composer desktop-first surface', () => {
     const hitEnd = sharedSource.indexOf('resizeGrabberBar:', hitStart);
     const touchStyle = sharedSource.slice(touchStart, hitStart);
     const hitStyle = sharedSource.slice(hitStart, hitEnd);
-    // 热区横跨整条卡片顶边，不再只是把手附近的窄条。
     expect(touchStyle).toContain('left: 0,');
     expect(touchStyle).toContain('right: 0,');
     expect(touchStyle).toContain('alignItems: \'stretch\'');
     expect(hitStyle).not.toMatch(/\bwidth:/);
     expect(touchStyle).toContain('height: RESIZE_GRABBER_HIT_HEIGHT,');
     expect(hitStyle).toContain('height: RESIZE_GRABBER_HIT_HEIGHT,');
-    // 高度恰好等于卡片顶部留白：留白之下的附件托盘与输入框都不被覆盖。
     expect(sharedSource).toContain('const COMPOSER_CARD_PADDING_TOP_IOS = spacing.md;');
     expect(sharedSource).toContain('const COMPOSER_CARD_PADDING_TOP = 26;');
     expect(sharedSource).toContain(

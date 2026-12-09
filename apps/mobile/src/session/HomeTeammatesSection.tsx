@@ -1,17 +1,8 @@
 import { HomeReadingRow } from './HomeReadingRow';
+import { HiddenChatGroups } from './HiddenChatGroups';
 import { TEAMMATE_AVATAR, resolveTeammateStatus } from '@cindy/maker-shared/teammate-status';
 import { TeammateStatusDot } from './TeammateStatusDot';
 import { useTeammateStatus, useRosterActivities, teammateAttention } from './useTeammateStatus';
-/**
- * 任务首页顶部的「伙伴」段（对照桌面 TeammatesSection.tsx 与 2026-10-24 手机「A+B 合一」定稿）：
- * 展开 = 伙伴行（CompanionListRow，默认 3 位，多了「显示全部」）；
- * 收起默认显示原有头像条；用户关闭「收起时显示头像」后只保留段头。两个选择分别按账号记住。
- * 伙伴与群聊按最近活动混排；不跟随顶栏的电脑范围筛选（与桌面一致）。手机没有单独的伙伴首页，
- * 搜索时本段只列出名字匹配的伙伴与群聊。只在首页（有共享伙伴名册）出现；没有伙伴也没有能新建的
- * 电脑时保留紧凑的邀请入口。
- * Android 把首页列表挂到根节点渲染（ResidentHomeList），所以名册与路由的导航上下文要在路由里取，
- * 再由本段重新提供。
- */
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement } from 'react';
 import { Keyboard, ScrollView, StyleSheet, View } from 'react-native';
 import { NavigationContext, NavigationRouteContext, useIsFocused } from 'expo-router/react-navigation';
@@ -32,12 +23,14 @@ import { useStableValue } from '@/utils/useStableValue';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 import { BotGroupDuoAvatar, useBotGroupIdentities } from './BotGroupAvatars';
+import { botGroupPictureFromAvatar } from '@cindy/maker-shared/botGroupChat';
 import { OFFLINE_AVATAR_OPACITY } from './BotGroupList';
 import { botGroupMemberLinks } from './botGroupRemote';
 import { botGroupRoute } from './botGroupNavigation';
 import { COMPANION_ROW_AVATAR_SIZE } from './CompanionListRow';
 import { homeListStyles, SESSION_ROW_LONG_PRESS_MS } from './HomeListVisuals';
 import { HomeSectionOptionsSheet, type HomeSectionOptionItem, type HomeSectionOptionsGroup } from './HomeSectionOptionsSheet';
+import { HomeTeammatesStripActiveTasks, type MobileStripPartnerTaskEntry } from './HomeTeammateTasks';
 import { useHomeRoster } from './HomeRosterContext';
 import { DisclosureItem } from './listDisclosureTransition';
 import { MountOnFirstOpen } from './MountOnFirstOpen';
@@ -46,19 +39,23 @@ import type { SwipeRowRegistry } from './swipeRowRegistry';
 import { useTeammateCreateController } from './TeammateCreateController';
 import { useTeammateEntries, useTeammateRowRenderer, type TeammateListEntry } from './TeammateList';
 import { cloudCompanionRoute } from './teammateNavigation';
+import { taskTeammateKey } from './teammateTaskSource';
+import {
+  mergeMobileTeammateStatus,
+  mobileSessionIdentityKey,
+  type MobileTeammateTasksSummary,
+} from './teammateWorkspaceTasks';
+import type { RemoteSession } from './types';
 import { useTeammateNavigation } from './useTeammateNavigation';
 import { getHomeViewSession, useRetainedHomeState } from './homeViewSession';
 import type { HomeTeammatesViewMode } from './homeViewPreferenceStore';
 
-/** Desktop previews five in a 260px sidebar; three keeps the first screen of tasks on a phone. */
 export const HOME_TEAMMATE_PREVIEW_LIMIT = 3;
-/** A smaller portrait inside a full touch target, with room for the corner dot. */
 const STRIP_AVATAR_SIZE = TEAMMATE_AVATAR.strip;
 const STRIP_CELL_WIDTH = TEAMMATE_AVATAR.stripTarget;
 const SHOW_ALL_ROW_HEIGHT = 48;
 const ADD_ROW_HEIGHT = 64;
 
-/** Read at the route: the list may be drawn above the route (Android's resident home list). */
 export function useHomeTeammatesSectionContext() {
   const navigation = useContext(NavigationContext);
   const route = useContext(NavigationRouteContext);
@@ -66,37 +63,38 @@ export function useHomeTeammatesSectionContext() {
   return useMemo(() => ({ navigation, route, shared }), [navigation, route, shared]);
 }
 
-export function HomeTeammatesSection({ context, active, refreshKey, visible, query, viewMode = 'list', onChangeViewMode, showCollapsedAvatars, onChangeShowCollapsedAvatars, showFooter, push, swipeRegistry, runDisclosure, prepareDisclosure }: {
+export function HomeTeammatesSection({ context, active, refreshKey, visible, query, viewMode = 'list', onChangeViewMode, showCollapsedAvatars, onChangeShowCollapsedAvatars, showFooter, push, swipeRegistry, runDisclosure, prepareDisclosure, activeTasksByTeammate, activeTasksByGroup, cloudTeammateIds, cindyTeammateIds, onOpenTask, onNestedTaskKeys }: {
   context: ReturnType<typeof useHomeTeammatesSectionContext>;
-  /** The home is the screen in front. */
   active: boolean;
-  /** Changes on each manual home refresh; the section then re-reads its cloud companions. */
   refreshKey: number;
-  /** Hidden while filtering or browsing archived tasks; the hooks stay mounted. */
   visible: boolean;
-  /** The home search text: lists every matching teammate, expanded, without create entries. */
   query: string;
-  /** Full-width hairline under the section, unless the next block draws its own top line. */
   showFooter: boolean;
   viewMode?: HomeTeammatesViewMode;
   onChangeViewMode?(mode: HomeTeammatesViewMode): void;
   showCollapsedAvatars: boolean;
   onChangeShowCollapsedAvatars?(value: boolean): void;
-  /** Embedded lists close their modal drawer before dispatching the route. */
   push?: ReturnType<typeof useGuardedPush>;
   swipeRegistry?: SwipeRowRegistry;
   runDisclosure(apply: () => void): void;
   prepareDisclosure(): void;
+  activeTasksByTeammate?: ReadonlyMap<string, MobileTeammateTasksSummary>;
+  activeTasksByGroup?: ReadonlyMap<string, MobileTeammateTasksSummary>;
+  cloudTeammateIds?: ReadonlySet<string>;
+  cindyTeammateIds?: ReadonlySet<string>;
+  onOpenTask?(session: RemoteSession): void;
+  onNestedTaskKeys?(keys: ReadonlySet<string>): void;
 }) {
   const { navigation, route, shared } = context;
   if (!shared) return null;
   return <NavigationContext.Provider value={navigation}><NavigationRouteContext.Provider value={route}>
     <SectionContent shared={shared} active={active} refreshKey={refreshKey} visible={visible} query={query} viewMode={viewMode} onChangeViewMode={onChangeViewMode} showCollapsedAvatars={showCollapsedAvatars} onChangeShowCollapsedAvatars={onChangeShowCollapsedAvatars} showFooter={showFooter}
-      push={push} swipeRegistry={swipeRegistry} runDisclosure={runDisclosure} prepareDisclosure={prepareDisclosure} />
+      push={push} swipeRegistry={swipeRegistry} runDisclosure={runDisclosure} prepareDisclosure={prepareDisclosure}
+      activeTasksByTeammate={activeTasksByTeammate} activeTasksByGroup={activeTasksByGroup} cloudTeammateIds={cloudTeammateIds} cindyTeammateIds={cindyTeammateIds} onOpenTask={onOpenTask} onNestedTaskKeys={onNestedTaskKeys} />
   </NavigationRouteContext.Provider></NavigationContext.Provider>;
 }
 
-function SectionContent({ shared, active, refreshKey, visible, query, viewMode, onChangeViewMode, showCollapsedAvatars, onChangeShowCollapsedAvatars, showFooter, push: hostPush, swipeRegistry, runDisclosure, prepareDisclosure }: {
+function SectionContent({ shared, active, refreshKey, visible, query, viewMode, onChangeViewMode, showCollapsedAvatars, onChangeShowCollapsedAvatars, showFooter, push: hostPush, swipeRegistry, runDisclosure, prepareDisclosure, activeTasksByTeammate, activeTasksByGroup, cloudTeammateIds, cindyTeammateIds, onOpenTask, onNestedTaskKeys }: {
   shared: NonNullable<ReturnType<typeof useHomeRoster>>;
   active: boolean; refreshKey: number; visible: boolean; query: string; showFooter: boolean;
   viewMode: HomeTeammatesViewMode;
@@ -106,6 +104,12 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   push?: ReturnType<typeof useGuardedPush>;
   swipeRegistry?: SwipeRowRegistry;
   runDisclosure(apply: () => void): void; prepareDisclosure(): void;
+  activeTasksByTeammate?: ReadonlyMap<string, MobileTeammateTasksSummary>;
+  activeTasksByGroup?: ReadonlyMap<string, MobileTeammateTasksSummary>;
+  cloudTeammateIds?: ReadonlySet<string>;
+  cindyTeammateIds?: ReadonlySet<string>;
+  onOpenTask?(session: RemoteSession): void;
+  onNestedTaskKeys?(keys: ReadonlySet<string>): void;
 }) {
   const { t, i18n } = useTranslation();
   const { colors } = useTheme();
@@ -117,7 +121,6 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   const focused = useIsFocused() && active;
   const { roster, groups } = shared;
   const cloud = useCloudCompanionHome(focused && visible);
-  // One row per companion (cloud-companions.md).
   const items = useMemo(() => cloud.supported ? cloudCompanionRows(roster.items, cloud.actors, cloud.deviceNames) : roster.items,
     [cloud.actors, cloud.deviceNames, cloud.supported, roster.items]);
   const listedCompanions = roster.items.map(row => `${row.key}\t${row.item.revision}`).sort().join('\n');
@@ -135,16 +138,74 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   };
   const openGroup = (row: HostedRemoteCollectionItem) => { Keyboard.dismiss(); push(botGroupRoute(row.host, row.item.ref.id)); };
   const activities = useRosterActivities(items);
+  const effectiveCloudIds = useMemo(
+    () => cloudTeammateIds ?? new Set(cloud.actors.filter(actor => actor.kind === 'bot').map(actor => actor.externalId)),
+    [cloud.actors, cloudTeammateIds],
+  );
+  const effectiveCindyIds = useMemo(
+    () => cindyTeammateIds ?? new Set(cloud.cindyIds ?? []),
+    [cloud.cindyIds, cindyTeammateIds],
+  );
+  const teammateKeyForRow = useCallback(
+    (row: HostedRemoteCollectionItem) =>
+      taskTeammateKey(row.item.ref.id, row.host.deviceId, effectiveCloudIds, effectiveCindyIds),
+    [effectiveCloudIds, effectiveCindyIds],
+  );
+  const [local, setLocal] = useState<{ owner: string; collapsed: boolean } | null>(null);
+  const owner = navigation.owner;
+  const [nestedExpandState, setNestedExpandState] = useState<{ owner: string; map: Record<string, boolean> }>({
+    owner: '',
+    map: {},
+  });
+  const nestedExpandOverrides = useMemo(
+    () => (nestedExpandState.owner === owner ? nestedExpandState.map : {}),
+    [nestedExpandState, owner],
+  );
+  const [stripTasksState, setStripTasksState] = useState<{ owner: string; expanded: boolean }>({
+    owner: '',
+    expanded: true,
+  });
+  const stripTasksExpanded = stripTasksState.owner === owner ? stripTasksState.expanded : true;
+  const [collapsedTasksState, setCollapsedTasksState] = useState<{ owner: string; expanded: boolean }>({
+    owner: '',
+    expanded: false,
+  });
+  const collapsedTasksExpanded = collapsedTasksState.owner === owner ? collapsedTasksState.expanded : false;
+  const toggleTeammateTasks = useCallback((tmKey: string, currentExpanded: boolean) => {
+    runDisclosure(() => {
+      setNestedExpandState((prev) => ({
+        owner,
+        map: { ...(prev.owner === owner ? prev.map : {}), [tmKey]: !currentExpanded },
+      }));
+    });
+  }, [owner, runDisclosure]);
+  const primaryRowKeyByTeammateKey = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const entry of entries) {
+      if (entry.kind !== 'bot') continue;
+      const tmKey = teammateKeyForRow(entry.row);
+      if (!map.has(tmKey)) map.set(tmKey, entry.row.key);
+    }
+    return map;
+  }, [entries, teammateKeyForRow]);
+  const scopedTeammateKeyForRow = useCallback(
+    (row: HostedRemoteCollectionItem) => {
+      const tmKey = teammateKeyForRow(row);
+      return primaryRowKeyByTeammateKey.get(tmKey) === row.key ? tmKey : '';
+    },
+    [primaryRowKeyByTeammateKey, teammateKeyForRow],
+  );
   const renderRow = useTeammateRowRenderer({
     items, isOnline: roster.isOnline, connectionState: roster.connectionState, quietPresence, onSelect: openTeammate, activities,
     groups: showGroups ? { items: groups.items, isOnline: groups.isOnline, onSelect: openGroup } : undefined,
+    taskSummaries: activeTasksByTeammate,
+    groupTaskSummaries: activeTasksByGroup,
+    teammateKeyForRow: scopedTeammateKeyForRow,
+    expandedTasksByKey: nestedExpandOverrides,
+    onToggleTeammateTasks: toggleTeammateTasks,
+    onOpenTask,
   });
-  // The store answer is the account's choice; the local copy flips inside the disclosure window
-  // and never carries over to another account.
-  const [local, setLocal] = useState<{ owner: string; collapsed: boolean } | null>(null);
-  const owner = navigation.owner;
   const stored = local?.owner === owner ? local.collapsed : navigation.teammatesCollapsed;
-  // Search results are always rows; the stored fold and display mode return when search clears.
   const effectiveViewMode: HomeTeammatesViewMode = search ? 'list' : viewMode;
   const collapsed = stored && !search;
   const collapsedAvatars = effectiveViewMode === 'list' && collapsed && showCollapsedAvatars;
@@ -153,10 +214,16 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   const [showAll, setShowAll] = useRetainedHomeState(getHomeViewSession(), 'teammatesShowAll', false);
   const preview = search ? entries : entries.slice(0, HOME_TEAMMATE_PREVIEW_LIMIT);
   const extra = useMemo(() => search ? [] : entries.slice(HOME_TEAMMATE_PREVIEW_LIMIT), [entries, search]);
-  // Any avatar can scroll out of view, so the header summarizes the entire strip.
   const summaryOnHeader = collapsed || showStrip;
   const summaryEntries = summaryOnHeader ? entries : showAll ? null : extra;
-  const { unread, waiting, errorLabel } = useAttentionSummary(visible ? summaryEntries : null, activities, roster.isOnline, groups.isOnline);
+  const { unread, waiting, errorLabel } = useAttentionSummary(
+    visible ? summaryEntries : null,
+    activities,
+    roster.isOnline,
+    groups.isOnline,
+    activeTasksByTeammate,
+    teammateKeyForRow,
+  );
   const attentionLabel = [unread ? t('devices.companions.unread') : '', waiting ? t('devices.companions.awaiting') : errorLabel]
     .filter(Boolean).join(', ');
   const attentionStyle = [styles.unreadDot, waiting ? styles.attentionDot : errorLabel ? styles.errorDot : null];
@@ -164,7 +231,13 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   const toggleCollapsed = useCallback(() => {
     if (swipeRegistry?.closeOpenRow()) return;
     const next = !stored;
-    runDisclosure(() => { setLocal({ owner, collapsed: next }); if (next) setShowAll(false); });
+    runDisclosure(() => {
+      setLocal({ owner, collapsed: next });
+      if (next) {
+        setShowAll(false);
+        setCollapsedTasksState({ owner, expanded: false });
+      }
+    });
     void setTeammatesCollapsed(next);
   }, [stored, owner, runDisclosure, setTeammatesCollapsed, setShowAll, swipeRegistry]);
   const createTargets = useStableValue(roster.createTargets, sameHosts);
@@ -173,15 +246,11 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   const { user } = useAuth();
   const canInvite = !!user;
   const showCreate = (canCreate || canInvite) && !search;
-  // One controller for every trigger placement: the first teammate arriving while its form closes
-  // swaps the empty row for the rows, and must not take the form or its receipt with it.
   const creator = useTeammateCreateController({ targets: createTargets, groupTargets: groupCreateTargets,
     preferredDeviceId: navigation.lastTeammate?.deviceId,
     onInvite: canInvite ? () => { Keyboard.dismiss(); openManualChatInvite(); } : undefined,
     onCreated: (host, ref) => { void navigation.openCreatedTeammate(host, ref); },
     onGroupCreated: (host, groupId) => push(botGroupRoute(host, groupId)) });
-  // Keep cached rows during recovery. A lasting failure is surfaced inside the header's
-  // options sheet (retry action) without inserting a notice row or adding permanent header chrome.
   const error = groups.error ?? roster.error ?? cloud.error;
   const errorKey = error === 'CHAT_ENDPOINT_UNAVAILABLE' ? 'groupChat.server.endpointUnavailable'
     : error === 'CHAT_LIST_FAILED' ? 'groupChat.server.loadFailed'
@@ -215,8 +284,6 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   const selectViewMode = useCallback((mode: HomeTeammatesViewMode) => {
     if (!onChangeViewMode) return;
     if (mode === 'icons' && stored && showCollapsedAvatars) {
-      // Previously viewing the collapsed avatar strip: promote to expanded avatar
-      // mode so switching to Avatars does not collapse the strip out of view.
       runDisclosure(() => { setLocal({ owner, collapsed: false }); });
       void setTeammatesCollapsed(false);
     }
@@ -332,8 +399,98 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
     viewMode,
   ]);
   const hasOptions = !search && optionSections.length > 0;
-  // The invitation trigger is independent of device/roster loading; no empty body is reserved.
   const shown = visible && (search ? entries.length > 0 : canInvite || !!error || !(!entries.length && (!canCreate || roster.loading)));
+  const reachableTaskKeys = JSON.stringify([...new Set(
+    shown && onOpenTask
+      ? entries.flatMap(entry => {
+          if (entry.kind === 'group') {
+            const summary = activeTasksByGroup?.get(entry.row.item.ref.id);
+            return (summary?.sidebarTasks ?? [])
+              .filter(({ session }) => !session.pinnedAt)
+              .map(({ session }) => mobileSessionIdentityKey(session));
+          }
+          const tmKey = teammateKeyForRow(entry.row);
+          const summary = activeTasksByTeammate?.get(tmKey);
+          const owned = [...(summary?.allTasks ?? []), ...(summary?.sidebarTasks ?? [])];
+          return owned
+            .filter(({ session }) => session.status !== 'archived' && session.status !== 'deleted' && !session.pinnedAt)
+            .map(({ session }) => mobileSessionIdentityKey(session));
+        })
+      : [],
+  )].sort());
+  const stripTaskEntries = useMemo(() => {
+    if ((!activeTasksByTeammate && !activeTasksByGroup) || !onOpenTask) return [];
+    const next: MobileStripPartnerTaskEntry[] = [];
+    const seenKeys = new Set<string>();
+    for (const entry of entries) {
+      if (entry.kind === 'group') {
+        const groupId = entry.row.item.ref.id;
+        const groupKey = `group:${groupId}`;
+        if (seenKeys.has(groupKey)) continue;
+        seenKeys.add(groupKey);
+        const summary = activeTasksByGroup?.get(groupId);
+        if (!summary || summary.sidebarTasks.length === 0) continue;
+        const groupName = resolveRemoteText(entry.row.item.display.title, i18n.language);
+        const online = groups.isOnline(entry.row.host);
+        for (const item of summary.sidebarTasks) {
+          next.push({
+            teammateKey: groupKey,
+            teammateName: groupName,
+            deviceId: entry.row.host.deviceId,
+            avatar: entry.row.item.display.avatar,
+            online,
+            item,
+          });
+        }
+        continue;
+      }
+      const tmKey = teammateKeyForRow(entry.row);
+      if (seenKeys.has(tmKey)) continue;
+      seenKeys.add(tmKey);
+      const summary = activeTasksByTeammate?.get(tmKey);
+      if (!summary || summary.sidebarTasks.length === 0) continue;
+      const teammateName = resolveRemoteText(entry.row.item.display.title, i18n.language);
+      const online = roster.isOnline(entry.row.host);
+      for (const item of summary.sidebarTasks) {
+        next.push({
+          teammateKey: tmKey,
+          teammateName,
+          deviceId: entry.row.host.deviceId,
+          avatar: entry.row.item.display.avatar,
+          online,
+          item,
+        });
+      }
+    }
+    const rankOf = (item: MobileStripPartnerTaskEntry['item']) =>
+      item.status === 'error' ? 0 : item.status === 'awaiting' ? 1 : item.status === 'running' ? 2 : 3;
+    next.sort(
+      (a, b) => rankOf(a.item) - rankOf(b.item) || b.item.activityAtMs - a.item.activityAtMs,
+    );
+    return next;
+  }, [activeTasksByGroup, activeTasksByTeammate, entries, groups, i18n.language, onOpenTask, roster, teammateKeyForRow]);
+  const renderStripActiveTasks = (isCollapsedSection: boolean) =>
+    onOpenTask && stripTaskEntries.length > 0 ? (
+      <HomeTeammatesStripActiveTasks
+        entries={stripTaskEntries}
+        expanded={isCollapsedSection ? collapsedTasksExpanded : stripTasksExpanded}
+        onToggleExpand={() => runDisclosure(() => (
+          isCollapsedSection
+            ? setCollapsedTasksState((prev) => ({
+                owner,
+                expanded: !(prev.owner === owner ? prev.expanded : false),
+              }))
+            : setStripTasksState((prev) => ({
+                owner,
+                expanded: !(prev.owner === owner ? prev.expanded : true),
+              }))
+        ))}
+        onOpenTask={onOpenTask}
+      />
+    ) : null;
+  useLayoutEffect(() => {
+    onNestedTaskKeys?.(new Set(JSON.parse(reachableTaskKeys) as string[]));
+  }, [onNestedTaskKeys, reachableTaskKeys]);
   const title = t('devices.companions.title');
   const create = (trigger: (press: () => void, label: string) => ReactElement) => showCreate
     ? creator.renderTrigger(trigger(creator.press, creator.label)) : null;
@@ -368,7 +525,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
         </HomeReadingRow>
       </View>
     </SwipeableSectionHeader>
-    {headerOnly ? null : !entries.length ? (canCreate ? <DisclosureItem exit>{create((press, label) => <HomeReadingRow accessibilityRole="button" accessibilityLabel={label} onPress={press}
+    {headerOnly ? renderStripActiveTasks(true) : !entries.length ? (canCreate ? <DisclosureItem exit>{create((press, label) => <HomeReadingRow accessibilityRole="button" accessibilityLabel={label} onPress={press}
       rowStyle={styles.addRow} style={({ pressed }) => pressed && mobileInteractionStyles.pressed} testID="home.teammatesAdd">
       <View style={[styles.addCircle, styles.addCircleRow]}><Plus color={colors.textSecondary} size={iconSize.action} strokeWidth={iconStroke.regular} /></View>
       <Text style={styles.addText} numberOfLines={1}>{t('devices.companions.createTeammate')}</Text>
@@ -379,6 +536,11 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
             online={entry.kind === 'group' ? groups.isOnline(entry.row.host) : roster.isOnline(entry.row.host)}
             connected={entry.kind === 'bot' ? (roster.connectionState ? roster.connectionState(entry.row.host) : roster.isOnline(entry.row.host)) : null}
             quiet={entry.kind === 'bot' && quietPresence(entry.row)}
+            taskSummary={
+              entry.kind === 'group'
+                ? activeTasksByGroup?.get(entry.row.item.ref.id)
+                : activeTasksByTeammate?.get(teammateKeyForRow(entry.row))
+            }
             onPress={() => entry.kind === 'group' ? openGroup(entry.row) : openTeammate(entry.row)} />)}
           {create((press, label) => <HomeReadingRow accessibilityRole="button" accessibilityLabel={label} onPress={press}
             rowStyle={styles.cell} style={({ pressed }) => pressed && mobileInteractionStyles.pressed} testID="home.teammatesStripCreate">
@@ -386,6 +548,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
             <View style={styles.cellNameSpace} />
           </HomeReadingRow>)}
         </ScrollView>
+        {renderStripActiveTasks(collapsed)}
       </DisclosureItem>
       : <DisclosureItem exit>
         {preview.map((entry, index) => renderRow(entry, !hasMore && index === preview.length - 1))}
@@ -404,6 +567,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
             : <ChevronDown color={colors.textSecondary} size={iconSize.sm} strokeWidth={iconStroke.medium} />}
         </HomeReadingRow> : null}
       </DisclosureItem>}
+    {canInvite && !collapsed && !search && <HiddenChatGroups key={owner} refresh={groups.refresh} />}
     {showFooter ? <View style={styles.footer} /> : null}
   </DisclosureItem> : null;
   return (
@@ -426,12 +590,13 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   );
 }
 
-/** Summarize unfinished attention and unread without changing read receipts. */
 function useAttentionSummary(
   entries: readonly TeammateListEntry[] | null,
   activities: ReadonlyMap<string, string>,
   isOnline: (host: RemoteResourceHostTarget) => boolean,
   isGroupOnline: (host: RemoteResourceHostTarget) => boolean,
+  activeTasksByTeammate?: ReadonlyMap<string, MobileTeammateTasksSummary>,
+  teammateKeyForRow?: (row: HostedRemoteCollectionItem) => string,
 ) {
   const { user } = useAuth();
   const { t, i18n } = useTranslation();
@@ -439,26 +604,37 @@ function useAttentionSummary(
     const { row } = entry;
     const mainUnread = isRemoteResourceUnread(user?.id ?? '', row.host.deviceId, row.item.ref.id,
       row.item.display.lastReplyAt, entry.kind === 'group' ? row.lastReplySequence : undefined);
+    if (entry.kind === 'bot' && activeTasksByTeammate && teammateKeyForRow) {
+      const summary = activeTasksByTeammate.get(teammateKeyForRow(row));
+      if (summary && summary.unreadDoneCount > 0) return true;
+    }
     return entry.kind === 'group' && row.chatUnread
       ? (mainUnread ? row.chatUnread.count : row.chatUnread.threadCount) > 0 : mainUnread;
-  }) ?? false, [entries, user?.id]);
+  }) ?? false, [activeTasksByTeammate, entries, teammateKeyForRow, user?.id]);
   const unread = useSyncExternalStore(subscribeRemoteResourceCache, readUnread);
   let errorLabel = '';
   for (const { kind, row } of entries ?? []) {
     const online = (kind === 'group' ? isGroupOnline : isOnline)(row.host);
     const { waiting, attention } = teammateAttention(row, online, activities, i18n.language);
     if (waiting) return { unread, waiting, errorLabel: '' };
-    const hasError = online && (row.item.display.teammateActivity?.phase === 'error' || activities.get(row.key) === 'error');
+    const summary = kind === 'bot' && activeTasksByTeammate && teammateKeyForRow
+      ? activeTasksByTeammate.get(teammateKeyForRow(row))
+      : undefined;
+    if (summary && summary.awaitingCount > 0) return { unread, waiting: true, errorLabel: '' };
+    const hasError = (online && (row.item.display.teammateActivity?.phase === 'error' || activities.get(row.key) === 'error'))
+      || Boolean(summary && summary.errorCount > 0);
     errorLabel ||= attention || (hasError ? t('devices.companions.avatarStatus.error') : '');
   }
   return { unread, waiting: false, errorLabel };
 }
 
 interface StripCellProps {
-  entry: TeammateListEntry; online: boolean; connected: boolean | null; quiet: boolean; onPress(): void;
+  entry: TeammateListEntry; online: boolean; connected: boolean | null; quiet: boolean;
+  taskSummary?: MobileTeammateTasksSummary;
+  onPress(): void;
 }
 
-function StripCell({ entry, online, connected, quiet, onPress }: StripCellProps) {
+function StripCell({ entry, online, connected, quiet, taskSummary, onPress }: StripCellProps) {
   const { i18n } = useTranslation();
   const currentPress = useRef(onPress);
   useLayoutEffect(() => { currentPress.current = onPress; }, [onPress]);
@@ -472,27 +648,30 @@ function StripCell({ entry, online, connected, quiet, onPress }: StripCellProps)
     avatarFallback={display.avatar?.fallbackText} avatarColor={display.avatar?.color}
     sessionId={entry.row.item.links.flatMap(link => link.rel === 'conversation' && link.target.kind === 'session' ? [link.target.sessionId] : [])[0]} activityPhase={display.teammateActivity?.phase}
     failed={display.status?.tone === 'warning' || display.status?.tone === 'critical'}
-    connected={connected} quiet={quiet} working={online && !!display.generation} onPress={press} />;
+    connected={connected} quiet={quiet} working={online && !!display.generation}
+    taskSummary={taskSummary}
+    onPress={press} />;
 }
 
 const StripAvatar = memo(RemoteCompanionAvatar);
 const BotStripCell = memo(function BotStripCell({ deviceId, botId, title, lastReplyAt,
-  avatarKind, avatarValue, avatarFallback, avatarColor, connected, quiet, working, onPress, sessionId, activityPhase, failed }: {
+  avatarKind, avatarValue, avatarFallback, avatarColor, connected, quiet, working, onPress, sessionId, activityPhase, failed, taskSummary }: {
   deviceId: string; botId: string; title: string; lastReplyAt?: number;
   sessionId?: string | null; activityPhase?: string; failed: boolean;
   avatarKind?: string; avatarValue?: string; avatarFallback?: string; avatarColor?: string;
-  connected: boolean | null; quiet: boolean; working: boolean; onPress(): void;
+  connected: boolean | null; quiet: boolean; working: boolean;
+  taskSummary?: MobileTeammateTasksSummary;
+  onPress(): void;
 }) {
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
   const { user } = useAuth();
-  // Observe this companion's receipt, not the cache's global revision. Other
-  // rosters and read acknowledgements need not rerender every strip avatar.
   const readUnread = useCallback(() => isRemoteResourceUnread(user?.id ?? '', deviceId, botId, lastReplyAt),
     [user?.id, deviceId, botId, lastReplyAt]);
   const unread = useSyncExternalStore(subscribeRemoteResourceCache, readUnread);
-  const status = useTeammateStatus({ sessionId, deviceId, activities: activityPhase ? [{ phase: activityPhase }] : [],
+  const baseStatus = useTeammateStatus({ sessionId, deviceId, activities: activityPhase ? [{ phase: activityPhase }] : [],
     online: connected, quietOffline: quiet, working, failed, unread });
+  const status = mergeMobileTeammateStatus(baseStatus, taskSummary);
   const avatar = useMemo(() => avatarKind === undefined ? undefined : {
     kind: avatarKind, value: avatarValue ?? '', fallbackText: avatarFallback ?? '', color: avatarColor,
   }, [avatarKind, avatarValue, avatarFallback, avatarColor]);
@@ -538,7 +717,7 @@ function GroupStripCell({ entry, online, connected, quiet, onPress }: StripCellP
     <View style={styles.cellAvatar}>
       <View style={dimmed ? { opacity: OFFLINE_AVATAR_OPACITY } : undefined}>
         {group
-          ? <BotGroupDuoAvatar deviceId={row.host.deviceId} variant="strip" online={online}
+          ? <BotGroupDuoAvatar deviceId={row.host.deviceId} variant="strip" online={online} picture={{ name: title, url: botGroupPictureFromAvatar(display.avatar) }}
             members={botGroupMemberLinks(row.item, i18n.language).map(member =>
               identityFor(member.botId, member.label, row.groupMembers?.find(identity => identity.botId === member.botId)))} />
           : <RemoteCompanionAvatar avatar={display.avatar} deviceId={row.host.deviceId} name={title} online={connected === true} size={STRIP_AVATAR_SIZE} framed />}
@@ -572,7 +751,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   addCircleRow: { width: COMPANION_ROW_AVATAR_SIZE, height: COMPANION_ROW_AVATAR_SIZE },
   addRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, height: ADD_ROW_HEIGHT, paddingLeft: spacing.lg, paddingRight: spacing.lg },
   addText: { flex: 1, minWidth: 0, color: colors.textSecondary, fontSize: typeScale.body, lineHeight: lineHeight.body, fontWeight: fontWeight.regular },
-  // Text column of the rows above (16 inset + 44 avatar + 12 gap).
   moreRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, height: SHOW_ALL_ROW_HEIGHT,
     paddingLeft: spacing.lg + COMPANION_ROW_AVATAR_SIZE + spacing.md, paddingRight: spacing.lg },
   moreText: { flexShrink: 1, color: colors.textSecondary, fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall, fontWeight: fontWeight.regular },

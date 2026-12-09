@@ -13,8 +13,6 @@ vi.mock('@/lib/makerTransport', () => ({ goalApiFor: vi.fn(), readBackgroundTask
 vi.mock('@/features/device-link/stickySessionOrigin', () => ({ getStickySessionDeviceId: vi.fn() }));
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.resetAllMocks(); });
 
-// Cloud status gap 7 / component unit: submit through the actual remote task
-// dialog; previous tests only covered local draft callback failures.
 it.each([
   [createIpcError('DEVICE_LINK_CHANNEL_NOT_ALLOWED', "channel 'maker:goal:set' not allowed remotely"),
     'logic.errors.remoteCapabilityUnavailable'],
@@ -33,9 +31,6 @@ it.each([
   expect(setGoal).toHaveBeenCalledOnce();
 });
 
-// #7395 review: exercise the real dialog after a handled picker failure.
-// The existing route tests inject goal creation and cannot observe its error UI.
-// Minimal input: picker error followed by an unrelated retry error; component/unit tier.
 it('shows a new goal creation error even while directory recovery remains visible', async () => {
   const create = vi.fn()
     .mockRejectedValueOnce(createIpcError('WRITABLE_DIRECTORY_AUTHORIZATION_REQUIRED', 'Picker proof required'))
@@ -56,9 +51,6 @@ it('shows a new goal creation error even while directory recovery remains visibl
   expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('Keep the original goal');
 });
 
-// #7395 macOS acceptance: Main rejects an expired grant, then the parent adds
-// the recovery notice in the same failed submit. The existing case starts with
-// that notice already present, so it misses this render timing. Component/unit.
 it('does not expose a handled picker error when recovery appears during creation', async () => {
   function Harness() {
     const [recovering, setRecovering] = useState(false);
@@ -80,9 +72,6 @@ it('does not expose a handled picker error when recovery appears during creation
   expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('Original goal');
 });
 
-// PR #10836: a pending Goal keeps its modal open, so background progress is invisible.
-// Exercise the real dialog + loading card; the existing error-only cases never wait for
-// worktree creation. Minimal input is one unresolved onCreate Promise; component/unit.
 it('shows worktree waiting inside the open goal dialog and clears it when creation settles', async () => {
   vi.useFakeTimers();
   let finish!: () => void;

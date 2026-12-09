@@ -26,7 +26,6 @@ interface PageDeps {
   onExecutionStart?: () => void;
 }
 
-/** All browser operations go through the caller's guarded, session-scoped runtime. */
 export class OpenCliPage extends CDPBasePage {
   private targetId?: string;
   private readonly sessions = new Map<string, string>();
@@ -57,8 +56,6 @@ export class OpenCliPage extends CDPBasePage {
       );
     const target = data.targetId ?? data.tabId;
     if (adoptTarget && typeof target === "string") this.targetId = target;
-    // Embedded opens are always background; focus explicitly on both backends.
-    // One navigation boundary covers goto, lazy target creation and newTab.
     if (this.windowMode === 'foreground' && (request.action === 'open' || request.action === 'navigate')) {
       if (!this.targetId) throw new Error('Browser did not return a targetId');
       await this.request({ action: 'focus' }, false);
@@ -111,7 +108,6 @@ export class OpenCliPage extends CDPBasePage {
     return this.evaluate<T>(js);
   }
 
-  /** Adapter compatibility name for the existing guarded CDP input path. */
   async insertText(text: string): Promise<void> {
     await this.nativeType(text);
   }
@@ -202,8 +198,6 @@ export class OpenCliPage extends CDPBasePage {
     const data = await this.request({ action: "tabs" }, false);
     const tabs = [];
     for (const tab of (data.tabs ?? []) as Array<{ targetId: string; url?: string }>) {
-      // Binding is not visibility. Probe without adopting another target;
-      // a tab that disappeared during enumeration is not known to be visible.
       const visibility = await this.request({
         action: 'act', targetId: tab.targetId,
         request: { kind: 'evaluate', fn: "() => document.visibilityState === 'visible'" },
@@ -265,8 +259,6 @@ export class OpenCliPage extends CDPBasePage {
       this._lastUrl = null;
     }
   }
-  // Window reset is optional. Omit it so adapters use their existing cleanup
-  // fallback rather than treating a no-op as a successful browser reset.
 
   async setFileInput(
     files: string[],

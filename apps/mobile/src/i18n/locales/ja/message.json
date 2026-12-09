@@ -600,7 +600,11 @@
   "learning": {
     "memory": "記憶しました：{{title}}",
     "skillCreated": "スキルを作成：{{title}}",
-    "skillUpdated": "スキルを更新：{{title}}"
+    "skillUpdated": "スキルを更新：{{title}}",
+    "memoryReads_other": "{{count}} 件のメモリを読み込みました",
+    "memoryScopeUser": "あなたについて",
+    "memoryScopeProject": "プロジェクト",
+    "memoryReads_one": "{{count}} 件のメモリを読み込みました"
   },
   "richAnswer": {
     "send": "メッセージを送信",
@@ -806,6 +810,13 @@
     "untitled": "名称未設定のタスク",
     "startedOne": "開始したタスク",
     "handedToOne": "引き継ぎ先",
+    "orcaHandedTo": "担当：",
+    "orcaSeparator": ", ",
+    "orcaAnd": " と ",
+    "orcaUnnamed_one": "名前のない Worker {{count}} 人",
+    "orcaUnnamed_other": "名前のない Worker {{count}} 人",
+    "orcaMore": "ほか全 {{count}} 人の Worker",
+    "orcaCollapse": "折りたたむ",
     "status": {
       "running": "実行中",
       "needsAction": "確認待ち",

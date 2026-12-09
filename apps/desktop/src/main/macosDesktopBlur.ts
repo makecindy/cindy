@@ -41,11 +41,6 @@ function load(): NativeDesktopBlur | null {
   return loadRawAddon();
 }
 
-/**
- * Inspects a live macOS BrowserWindow's native AppKit fullscreen flag alongside
- * WindowServer space/bounds state. Bypasses the blur/GPU gates because this
- * read-only check does not touch backdrop rendering.
- */
 export function inspectMacWindowFullscreen(
   win: BrowserWindow,
   getNative: () => NativeDesktopBlur | null = loadRawAddon,
@@ -61,12 +56,6 @@ export function inspectMacWindowFullscreen(
   }
 }
 
-/**
- * Configures a macOS privacy-screen BrowserWindow to stay stationary across
- * Mission Control / Exposé and sit at CGShieldingWindowLevel() above banners
- * and Live Activities (or popUpMenu + 1 when lowered for system verification).
- * Bypasses blur/GPU gates because it only sets AppKit window behavior & level.
- */
 export function configureMacPrivacyMask(
   win: BrowserWindow,
   lowered: boolean,
@@ -97,24 +86,18 @@ function setMaterial(win: BrowserWindow, material: string | null): void {
   if (materials.has(win) && materials.get(win) === material) return;
   win.setVibrancy(material as 'under-window' | null);
   materials.set(win, material);
-  // Electron can replace the effect view. Reapply the mask even if its geometry
-  // did not change; retain the marker until the native sidebar is cleared.
   if (activeSidebars.has(win)) sidebarNeedsSync.add(win);
 }
 
 function syncSidebar(win: BrowserWindow, getNative: () => NativeDesktopBlur | null): void {
   const config = backdropConfigs.get(win);
   const material = config?.sidebarMaterial;
-  // A radius that could not be applied leaves the whole-window system material as
-  // the fallback; a masked sidebar must neither replace nor clear it.
   const radiusFailed = config?.desktopBlurRadius !== undefined && !appliedRadii.has(win);
   const cssWidth = material && !radiusFailed ? sidebarWidths.get(win) ?? 0 : 0;
   if (!cssWidth && !activeSidebars.has(win)) return;
   const width = Math.min(cssWidth * win.webContents.getZoomFactor(), win.getContentBounds().width, 16384);
   const dark = material === 'dark';
   try {
-    // Let Electron own placement/lifecycle in Chromium's native view host. The
-    // addon only masks this material to the sidebar; it never hosts an overlay.
     if (width > 0) {
       setMaterial(win, 'hud');
       const previous = activeSidebars.get(win);
@@ -126,8 +109,7 @@ function syncSidebar(win: BrowserWindow, getNative: () => NativeDesktopBlur | nu
       sidebarNeedsSync.delete(win);
       return;
     }
-  } catch { /* An unavailable native material keeps the readable CSS tint. */ }
-  // Never leave an unmasked fixed material over the adjustable main backdrop.
+  } catch { }
   if (width > 0) setMaterial(win, null);
   if (!warnedWindows.has(win)) {
     warnedWindows.add(win);
@@ -135,7 +117,6 @@ function syncSidebar(win: BrowserWindow, getNative: () => NativeDesktopBlur | nu
   }
 }
 
-/** Local renderer geometry only; no window ID, theme or native handle is accepted. */
 export function setMacSidebarWidth(
   win: BrowserWindow,
   rawWidth: unknown,
@@ -147,7 +128,6 @@ export function setMacSidebarWidth(
   syncSidebar(win, getNative);
 }
 
-/** Page zoom changes the physical sidebar width without changing its CSS width. */
 export function refreshMacSidebarGeometry(
   win: BrowserWindow,
   getNative: () => NativeDesktopBlur | null = load,
@@ -155,16 +135,12 @@ export function refreshMacSidebarGeometry(
   if (!win.isDestroyed()) syncSidebar(win, getNative);
 }
 
-/** Main and secondary windows use the same radius path. Artwork clears the
- * native radius before restoring the normal theme material. Only macOS calls this. */
 export function applyMacWindowBackdrop(
   win: BrowserWindow,
   config: VibrancyConfig,
   getNative: () => NativeDesktopBlur | null = load,
 ): void {
   if (win.isDestroyed()) return;
-  // Own this write as well as native effects. A redundant clear-color write
-  // would erase the addon's tiny alpha backing that preserves AppKit corners.
   if (backgroundColors.get(win) !== config.backgroundColor) {
     win.setBackgroundColor(config.backgroundColor);
     backgroundColors.set(win, config.backgroundColor);
@@ -182,16 +158,12 @@ function applyBackdrop(
   getNative: () => NativeDesktopBlur | null,
 ): void {
   const radius = config.desktopBlurRadius;
-  // Leaving desktop mode must release the masked HUD, including when the next
-  // theme also requests HUD: that next view must be unmasked.
   if (radius === undefined && activeSidebars.has(win)) setMaterial(win, null);
   if (radius === undefined && !activeWindows.has(win)) {
     setMaterial(win, config.vibrancy);
     return;
   }
   if (radius !== undefined && appliedRadii.get(win) === radius) return;
-  // Keep the existing masked sidebar during radius-only updates. A fixed,
-  // unmasked fallback material still needs clearing before the native retry.
   if (!activeSidebars.has(win)) setMaterial(win, null);
   try {
     if (getNative()?.apply(win.getNativeWindowHandle(), radius ?? 0)) {
@@ -207,9 +179,7 @@ function applyBackdrop(
       return;
     }
   } catch {
-    // A missing/changed private SPI must not prevent rendering or theme changes.
   }
-  // Failed writes are never cached as applied: a later notification can retry.
   appliedRadii.delete(win);
   if (!warnedWindows.has(win)) {
     warnedWindows.add(win);

@@ -1,6 +1,3 @@
-/**
- * 群 lane 出站路由: open_id / chat_id / reply 三分支与回挂锚点领取语义。
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const larkMocks = vi.hoisted(() => {
@@ -13,8 +10,6 @@ const larkMocks = vi.hoisted(() => {
     void payload;
     return { data: { message_id: 'om_created' } };
   });
-  // 记录每次调用的 this(各自的 message 命名空间对象, 每个 Client 实例一个)—
-  // 用于断言 openThread 的 reply/get/delete 是否 pin 在同一个 client 上。
   const replyOwners: unknown[] = [];
   const getOwners: unknown[] = [];
   const deleteOwners: unknown[] = [];
@@ -108,12 +103,12 @@ vi.mock('../moduleScope.js', async (importOriginal) => ({
 
 import * as outbound from '../outbound.js';
 import { start } from '../streamingText.js';
-import { createFeishuScope, runInScope } from '../moduleScope.js';
+import { createFeishuScope, getScope, runInScope } from '../moduleScope.js';
+import type { IMHost } from '../../types.js';
 
 const creds = { appId: 'cli_test', appSecret: 'secret', service: 'feishu' as const };
 const otherCreds = { appId: 'cli_other_account', appSecret: 'secret', service: 'feishu' as const };
 
-/** 强制清掉同账号重连会保留的 opener/锚点, 避免用例互相泄漏。 */
 function rebindFresh(next = creds): void {
   outbound.unbindClient();
   outbound.bindClient({ appId: 'cli_test_reset', appSecret: '', service: 'feishu' });
@@ -131,10 +126,6 @@ describe('feishu outbound lane routing', () => {
     rebindFresh();
   });
 
-  // Regression: companion streaming handles escape FeishuIM's ALS boundary when
-  // an already-running agent emits events. Existing lane cases stayed in the
-  // default scope. Exercise real start/outbound routing, with only the SDK faked
-  // (unit tier): an unbound or different caller must never receive the patches.
   it.each([false, true])(
     'keeps streamed and final cards on their creating connection (caller connected=%s)',
     async (callerConnected) => {
@@ -266,9 +257,6 @@ describe('feishu outbound lane routing', () => {
     expect(larkMocks.create).not.toHaveBeenCalled();
   });
 
-  // PR #6330: real streaming final + outbound reply, rather than a mocked
-  // rearm call. Existing tests covered pending openers but not claimed cards.
-  // Unit tier: empty finalize followed by background text, no real I/O/waits.
   it.each(['same', 'changed-before', 'changed-during', 'new-round', 'delete-failed'])(
     'empty claimed opener preserves the next reply target (%s)', async (transition) => {
       const lane = 'g/oc_group1/omt_t1';
@@ -309,7 +297,6 @@ describe('feishu outbound lane routing', () => {
     },
   );
 
-  // Real transport state: a later registered opener must retain its own trigger.
   it.each(['streaming', 'consume'])('empty %s final does not consume a newer pending trigger', async (mode) => {
     const lane = 'g/oc_group1/omt_t1';
     outbound.pushReplyAnchor(lane, 'om_old');
@@ -417,10 +404,6 @@ describe('feishu outbound lane routing', () => {
   });
 
   it('ignores deliverToOwnerDm for non-lane userIds', async () => {
-    // 生产入口与可观察结果：feishu/outbound.routesOwnerDmCard。
-    // Bug 或规则依据：与 sendInteractive(deliverToOwnerDm) 同一判据，群/话题返回 true、私聊返回 false。
-    // 现有覆盖缺口：此前无 routesOwnerDmCard 单测。
-    // 最小失败输入与 tier：unit，已绑定 owner 时检查 g/oc_g 与 ou_dm_user。
     expect(outbound.routesOwnerDmCard('g/oc_g')).toBe(true);
     expect(outbound.routesOwnerDmCard('ou_dm_user')).toBe(false);
     await outbound.sendInteractive(
@@ -512,9 +495,6 @@ describe('feishu outbound lane routing', () => {
     });
   });
 
-  // Regression: message.get returns envelope + children; items[0] loses all content.
-  // Unit tier, through the production reply/history entry; nested/foreign/deleted
-  // children distinguish membership and resource-owner semantics, not source text.
   it('expands only descendants of the requested merged forward and preserves image ownership', async () => {
     larkMocks.getMessage.mockResolvedValueOnce({ code: 0, data: { items: [
       { message_id: 'om_foreign', chat_id: 'oc_other', msg_type: 'text', body: { content: '{"text":"private"}' } },
@@ -559,8 +539,6 @@ describe('feishu outbound lane routing', () => {
     });
   });
 
-  // Unit regressions r4374812162, through the production history entry: excluded
-  // envelopes must cause no reads, and nested reads must share the turn's budget.
   it('excludes the trigger and other topics before expanding merged history', async () => {
     larkMocks.list.mockResolvedValueOnce({ code: 0, data: { items: [
       { message_id: 'om_trigger', chat_id: 'oc_group1', thread_id: '', msg_type: 'merge_forward' },
@@ -697,7 +675,6 @@ describe('feishu outbound lane routing', () => {
     const second = outbound.openThread('om_root2');
     expect(await first).toEqual({ kind: 'opened', messageId: 'om_replied', threadId: 'omt_r1' });
     expect(await second).toEqual({ kind: 'opened', messageId: 'om_replied', threadId: 'omt_r1' });
-    // 并发/重复调用只打一次 API — 飞书重投同一条 @ 事件不会开出多个话题。
     expect(larkMocks.reply).toHaveBeenCalledTimes(1);
   });
 
@@ -718,7 +695,6 @@ describe('feishu outbound lane routing', () => {
     larkMocks.reply.mockResolvedValueOnce({ data: { message_id: 'om_replied' } });
     larkMocks.getMessage.mockResolvedValueOnce({ data: { items: [] } });
     await expect(outbound.openThread('om_root4')).resolves.toEqual({ kind: 'degraded' });
-    // 开场白已发出但拿不到话题 id: 撤回它再降级, 不让「回复都在里面」误导。
     expect(larkMocks.deleteMessage).toHaveBeenCalledWith({
       path: { message_id: 'om_replied' },
     });
@@ -746,7 +722,6 @@ describe('feishu outbound lane routing', () => {
   it('openThread treats a business-error delete response as failed recall (orphaned)', async () => {
     larkMocks.reply.mockResolvedValueOnce({ data: { message_id: 'om_replied' } });
     larkMocks.getMessage.mockRejectedValueOnce(new Error('get failed'));
-    // SDK 对业务错误不抛异常 — 2xx 响应带非零 code 时撤回并未成功。
     larkMocks.deleteMessage.mockResolvedValueOnce({ code: 99991672, msg: 'no permission' });
     await expect(outbound.openThread('om_root7')).resolves.toEqual({
       kind: 'orphaned',
@@ -788,7 +763,6 @@ describe('feishu outbound lane routing', () => {
     });
     expect(larkMocks.reply).toHaveBeenCalledTimes(3);
     expect(larkMocks.deleteMessage).not.toHaveBeenCalled();
-    // 不是稳定结论: 清缓存后下一次调用会重新打 API。
     await expect(outbound.openThread('om_root_unconfirmed')).resolves.toEqual({
       kind: 'opened',
       messageId: 'om_replied',
@@ -797,7 +771,6 @@ describe('feishu outbound lane routing', () => {
   });
 
   it('evictOpenThreadOutcome drops the cached result so the next call retries the API', async () => {
-    // 第一次失败(degraded)会被缓存; 放弃路径 evict 后, 重投应重新打 API。
     larkMocks.reply.mockRejectedValueOnce(new Error('old client gone'));
     await expect(outbound.openThread('om_root9')).resolves.toEqual({ kind: 'degraded' });
 
@@ -844,8 +817,6 @@ describe('feishu outbound lane routing', () => {
       larkMocks.replyOwners.push(this);
       return Promise.resolve({ data: { message_id: 'om_replied' } });
     });
-    // message.get 执行期间换账号: bindClient(creds2) 后返回空 items —
-    // 补查与撤回必须仍走创建开场白的那条连接, 不能打到新账号的 client。
     larkMocks.getMessage.mockImplementationOnce(function (this: unknown, payload: { path: unknown }) {
       larkMocks.getOwners.push(this);
       void payload;
@@ -877,7 +848,6 @@ describe('feishu outbound lane routing', () => {
     outbound.pushPatchableOpener('g/oc_g/omt_p9', 'om_opener', 'om_trigger');
     expect(outbound.claimPatchableOpener('g/oc_g/omt_p9')).toBe('om_opener');
 
-    // patch 失败撤回开场白卡后: 回拨锚点到触发消息。
     expect(outbound.rearmAnchorToTrigger('g/oc_g/omt_p9', 'om_opener')).toBe(true);
     await outbound.sendText('g/oc_g/omt_p9', '兜底回复');
     expect(larkMocks.reply).toHaveBeenLastCalledWith(
@@ -886,7 +856,6 @@ describe('feishu outbound lane routing', () => {
         data: expect.objectContaining({ reply_in_thread: true }),
       }),
     );
-    // 触发记录一次性消费 — 再次回拨返回 false。
     expect(outbound.rearmAnchorToTrigger('g/oc_g/omt_p9', 'om_opener')).toBe(false);
   });
 
@@ -905,7 +874,6 @@ describe('feishu outbound lane routing', () => {
     outbound.pushPatchableOpener('g/oc_g/omt_p1', 'om_opener');
 
     expect(outbound.claimPatchableOpener('g/oc_g/omt_p1')).toBe('om_opener');
-    // 第二次认领必须是 null — 同话题下一条真消息不能复用旧开场白卡 id。
     expect(outbound.claimPatchableOpener('g/oc_g/omt_p1')).toBeNull();
   });
 
@@ -922,8 +890,6 @@ describe('feishu outbound lane routing', () => {
     outbound.pushReplyAnchor('g/oc_g/omt_p8', 'om_opener');
     outbound.pushPatchableOpener('g/oc_g/omt_p8', 'om_opener', 'om_trigger');
 
-    // 登出(clearAndDisconnect): stop → forgetBoundAccount → 之后重新保存
-    // 相同凭证 — 不得被误判为同账号 transport 重连, 旧 opener 不保留。
     outbound.unbindClient();
     outbound.forgetBoundAccount();
     outbound.bindClient(creds);
@@ -934,8 +900,6 @@ describe('feishu outbound lane routing', () => {
     outbound.pushReplyAnchor('g/oc_g/omt_keep', 'om_opener');
     outbound.pushPatchableOpener('g/oc_g/omt_keep', 'om_opener');
 
-    // reconnectSavedCredentials: stop → unbind → start → bind 同凭证。
-    // host 可能还在回翻群历史, turn 未认领开场白 — 重连后必须还能 patch。
     outbound.unbindClient();
     outbound.bindClient(creds);
     expect(outbound.claimPatchableOpener('g/oc_g/omt_keep')).toBe('om_opener');
@@ -1033,7 +997,45 @@ describe('feishu card lane registry', () => {
 });
 
 describe('private notification topic output', () => {
-  beforeEach(() => { vi.clearAllMocks(); rebindFresh(); });
+  const stored = new Map<string, string>();
+  const host = { secrets: {
+    readResult: (key: string) => stored.has(key) ? { kind: 'value', value: stored.get(key)! } : { kind: 'missing' },
+    write: (key: string, value: string) => { stored.set(key, value); return true; },
+  } } as IMHost;
+  beforeEach(() => { vi.clearAllMocks(); stored.clear(); getScope().host = host; rebindFresh(); });
+
+  it.each([true, false])('keeps unknown writes across restart (accepted id: %s)', async hasReceipt => {
+    const location = { message_id: 'om_answer', chat_id: 'oc_private', thread_id: 'omt_private' };
+    const options = { threadTs: 'feishu-topic:om_root:omt_private:oc_private' };
+    const enter = (run: () => Promise<void>) => runInScope(createFeishuScope({ host }), async () => {
+      outbound.bindClient(creds);
+      try { await run(); } finally { outbound.unbindClient(); }
+    });
+    if (hasReceipt) larkMocks.reply.mockResolvedValueOnce({ data: { message_id: 'om_answer' } });
+    else larkMocks.reply.mockRejectedValueOnce(new Error('connection lost after POST'));
+    larkMocks.getMessage.mockRejectedValueOnce(new Error('lookup unavailable'));
+    await enter(async () => { await expect(outbound.sendText('ou_owner', 'sensitive-body-sentinel', options)).rejects.toThrow(); });
+    expect([...stored.values()].join('')).not.toContain('sensitive-body-sentinel');
+    larkMocks.getMessage.mockReset();
+    larkMocks.getMessage.mockResolvedValue({ data: { items: [location] } });
+    await enter(async () => {
+      if (hasReceipt) await expect(outbound.sendText('ou_owner', 'sensitive-body-sentinel', options)).resolves.toEqual({ messageId: 'om_answer' });
+      else await expect(outbound.sendText('ou_owner', 'sensitive-body-sentinel', options)).rejects.toThrow(/reconciliation/);
+    });
+    expect(larkMocks.reply).toHaveBeenCalledTimes(1);
+    expect(larkMocks.create).not.toHaveBeenCalled();
+    if (!hasReceipt) expect(larkMocks.getMessage).not.toHaveBeenCalled();
+    larkMocks.reply.mockResolvedValueOnce({ data: { ...location, message_id: 'om_new_answer' } });
+    await enter(async () => {
+      await expect(outbound.sendText('ou_owner', 'a new response', options))
+        .resolves.toEqual({ messageId: 'om_new_answer' });
+      if (!hasReceipt) await expect(outbound.sendText('ou_owner', 'sensitive-body-sentinel', options))
+        .rejects.toThrow(/reconciliation/);
+    });
+    expect(larkMocks.reply).toHaveBeenCalledTimes(2);
+    expect(larkMocks.create).not.toHaveBeenCalled();
+    larkMocks.getMessage.mockReset();
+  });
 
   it('keeps text, interactive cards and streaming openers on the explicit topic root', async () => {
     await outbound.sendText('ou_owner', 'first', { threadTs: 'om_notification_a' });
@@ -1050,10 +1052,6 @@ describe('private notification topic output', () => {
     expect(larkMocks.create).not.toHaveBeenCalled();
   });
 
-  // 测试价值(#9245): 生产入口是 sendText → createMessage。合并转发根/不能开话题的
-  // 单聊对 reply_in_thread 回 230072, 修复前这次失败把「不支持」提示一起吞掉。
-  // 成功的私聊话题回复仍带 reply_in_thread(上一条用例)。最小失败输入: threadTs
-  // 指向的回复先被 230072 拒绝。tier: unit。
   it.each(['thrown', 'body'] as const)(
     'retries without reply_in_thread when Feishu rejects the topic reply (230072 %s, #9245)',
     async (shape) => {
@@ -1083,15 +1081,61 @@ describe('private notification topic output', () => {
     },
   );
 
+  it.each(['body', 'thrown'] as const)('does not downgrade a known topic on 230072 (%s)', async shape => {
+    const lane = 'g/oc_topic_chat/omt_existing';
+    outbound.pushPatchableOpener(lane, 'om_opener', 'om_trigger');
+    outbound.claimPatchableOpener(lane);
+    expect(outbound.rearmAnchorToTrigger(lane, 'om_opener')).toBe(true);
+    if (shape === 'body') {
+      larkMocks.reply.mockResolvedValueOnce({ code: 230072, data: { message_id: '' } } as never);
+    } else {
+      larkMocks.reply.mockRejectedValueOnce(Object.assign(new Error('unsupported'), { code: 230072 }));
+    }
+    await expect(outbound.sendText(lane, 'topic answer')).rejects.toThrow();
+    expect(larkMocks.reply).toHaveBeenCalledTimes(1);
+    expect(larkMocks.reply.mock.calls[0]?.[0].data).toHaveProperty('reply_in_thread', true);
+    expect(larkMocks.create).not.toHaveBeenCalled();
+  });
+
+  it.each(['receipt', 'lookup', 'wrong-topic', 'wrong-chat', 'missing', 'unsupported'] as const)(
+    'verifies private topic delivery without a second POST (%s)', async shape => {
+      const location = { message_id: 'om_answer', chat_id: 'oc_private', thread_id: 'omt_private' };
+      larkMocks.reply.mockResolvedValueOnce(shape === 'unsupported'
+        ? { code: 230072, data: { message_id: '' } } as never
+        : { data: shape === 'receipt' ? location : { message_id: 'om_answer' } });
+      larkMocks.getMessage.mockResolvedValueOnce({ data: { items: shape === 'missing' ? [] : [
+        { ...location, ...(shape === 'wrong-topic' ? { thread_id: 'omt_other' } : {}),
+          ...(shape === 'wrong-chat' ? { chat_id: 'oc_other' } : {}) },
+      ] } });
+      const result = outbound.sendText('ou_owner', 'verification', {
+        threadTs: 'feishu-topic:om_root:omt_private:oc_private',
+      });
+      if (shape === 'receipt' || shape === 'lookup') {
+        await expect(result).resolves.toEqual({ messageId: 'om_answer' });
+      } else {
+        await expect(result).rejects.toThrow();
+        if (shape !== 'unsupported') {
+          await expect(outbound.sendText('ou_owner', 'verification', {
+            threadTs: 'feishu-topic:om_root:omt_private:oc_private',
+          })).rejects.toThrow(/reconciliation/);
+        }
+      }
+      expect(larkMocks.reply).toHaveBeenCalledTimes(1);
+      expect(larkMocks.reply.mock.calls[0]?.[0]).toMatchObject({
+        path: { message_id: 'om_root' }, data: { reply_in_thread: true },
+      });
+      expect(larkMocks.create).not.toHaveBeenCalled();
+      expect(larkMocks.getMessage).toHaveBeenCalledTimes(shape === 'receipt' || shape === 'unsupported' ? 0 : shape === 'lookup' ? 1 : 2);
+      larkMocks.getMessage.mockReset();
+    },
+  );
+
   it('rejects thread ids used as message ids without falling back to the main chat', async () => {
     await expect(outbound.sendText('ou_owner', 'hello', { threadTs: 'omt_thread' })).rejects.toThrow();
     expect(larkMocks.create).not.toHaveBeenCalled();
     expect(larkMocks.reply).not.toHaveBeenCalled();
   });
 
-  // 测试价值(#9313 review): 合并转发根对 reply_in_thread 的拒绝是确定性的。
-  // 修复前每次出站都先写一次注定失败的 reply_in_thread 再降级, 一条多段答案
-  // 每条消息都多一次 API 往返。最小失败输入: 同一个根先被 230072 拒绝, 再发一次。
   it('remembers a rejected topic root and replies directly next time (#9313)', async () => {
     larkMocks.reply.mockResolvedValueOnce({
       code: 230072,
@@ -1103,7 +1147,6 @@ describe('private notification topic output', () => {
     await outbound.sendText('ou_owner', '第一条', { threadTs: 'om_merge_root' });
     await outbound.sendText('ou_owner', '第二条', { threadTs: 'om_merge_root' });
 
-    // 第一次:被拒后降级成普通回复; 第二次:直接普通回复, 不再重复那次失败的写。
     expect(larkMocks.reply).toHaveBeenCalledTimes(3);
     expect(larkMocks.reply.mock.calls[0]?.[0].data).toEqual(expect.objectContaining({ reply_in_thread: true }));
     expect(larkMocks.reply.mock.calls[1]?.[0].data).not.toHaveProperty('reply_in_thread');
@@ -1116,7 +1159,6 @@ describe('private notification topic output', () => {
     larkMocks.reply.mockImplementationOnce(async (payload) => {
       const data = payload.data as { reply_in_thread?: boolean };
       if (data.reply_in_thread) {
-        // 第一次在途时账号被替换 — 重试必须被 pin epoch 拦下。
         outbound.unbindClient();
         outbound.bindClient(otherCreds);
         return { code: 230072, msg: 'reply in thread not supported', data: { message_id: '' } };
@@ -1131,10 +1173,6 @@ describe('private notification topic output', () => {
     expect(larkMocks.create).not.toHaveBeenCalled();
   });
 
-  // 测试价值(#9313 review): 账号在途被替换时,旧账号的 230072 不能写进新账号的
-  // 「这个根不支持话题回复」缓存 —— 否则新账号对同一条消息会莫名丢掉
-  // reply_in_thread, 话题回复落进群主流。最小失败输入: 旧账号的回复被拒时
-  // 账号被换掉, 随后新账号对同一个根出站。
   it('does not let a replaced account poison the new account root cache (#9313)', async () => {
     larkMocks.reply.mockImplementationOnce(async (payload) => {
       const data = payload.data as { reply_in_thread?: boolean };
@@ -1154,7 +1192,6 @@ describe('private notification topic output', () => {
     larkMocks.reply.mockClear();
     await outbound.sendText('ou_owner', '新账号的消息', { threadTs: 'om_merge_root' });
 
-    // 新账号仍按 reply_in_thread 回这个根:旧账号的拒绝结论没进新账号的缓存。
     expect(larkMocks.reply).toHaveBeenCalledTimes(1);
     expect(larkMocks.reply.mock.calls[0]?.[0].data).toEqual(expect.objectContaining({ reply_in_thread: true }));
     expect(larkMocks.create).not.toHaveBeenCalled();

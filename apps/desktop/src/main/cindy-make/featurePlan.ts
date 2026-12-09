@@ -6,7 +6,6 @@ import type {
 import { activeFeatureReceipts } from '../../shared/cindyMakeHistory.js';
 import type { MakeFeatureMergePlan } from '../../shared/cindyMakeMerge.js';
 
-/** Content deltas remain usable after rebase rewrites commit IDs. Undo uses the actual adopted delta. */
 export function planFeatureChange(
   record: CindyMakeHistoryRecord,
   action: MakeFeatureAction,

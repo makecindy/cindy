@@ -4,16 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { __testing as ownerTesting, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { initialDownloadProgress } from '../../../shared/downloadProgress';
 import type { ReactNode } from 'react';
-import { REMOTE_RESOURCE_CHANGED_CHANNEL } from '@cindy/device-link';
 import { HOST_UI_POSITIONS, type GhostHostUi, type GhostHostUiSetting } from '@cindy/plugin-protocol';
 
 import { evaluateGhostInstallConsent, type GhostInstallConsentRequest } from '../../../shared/ghostInstallConsent';
 import { GhostInstallConsentContent, GhostInstallConsentHost } from '../GhostInstallConsentHost';
 import { GhostConfirmDialogHost } from '../GhostConfirmDialogHost';
-import {
-  TaskPluginRecommendationCard, TaskPluginRecommendationContext, TaskPluginRecommendationSlot, useTaskPluginRecommendations,
-} from '@/components/chat/TaskPluginRecommendationCard';
-import { PLUGIN_TASK_RECOMMENDATIONS_COLLECTION, type TaskPluginRecommendationBatch } from '../../../shared/pluginMarket';
 import { ghostPermissionProjectionKey, ghostHostUiPermissionItems, ghostPermissionItems, type GhostManifest } from '../../../shared/ghost';
 
 const mocks = vi.hoisted(() => ({ confirm: vi.fn(), confirmThree: vi.fn(), toastError: vi.fn() }));
@@ -22,17 +17,14 @@ vi.mock('@/lib/toast', () => ({ toast: { error: mocks.toastError } }));
 
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({ confirm: mocks.confirm, confirmThree: mocks.confirmThree }),
-  useOptionalConfirmDialog: () => ({ confirm: mocks.confirm }),
 }));
 
-vi.mock('react-i18next', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('react-i18next')>();
+vi.mock('react-i18next', async () => {
   const { createInstance } = await import('i18next');
   const { default: common } = await import('../../i18n/locales/en/common.json');
   const localized = createInstance();
   await localized.init({ lng: 'en', interpolation: { escapeValue: false }, resources: { en: { translation: common } } });
   return ({
-  ...actual,
   useTranslation: () => ({
     i18n: localized,
     t: (key: string, args?: Record<string, unknown>) =>
@@ -58,7 +50,6 @@ const HOST = {
   labelArgs: { host: 'upload.weather.test' },
 };
 
-// Use the real manifest projection so new supported fields cannot disappear in copy.
 function hostPermissionText(host: GhostHostUi, subject: string): string {
   const manifest: GhostManifest = { schemaVersion: 3, id: 'board', name: 'Board', version: '1', kind: 'chip', entry: 'main.js',
     tools: [{ name: 'refresh', description: 'Refresh items' }],
@@ -77,14 +68,6 @@ function hostPermissionText(host: GhostHostUi, subject: string): string {
   expect(ghostHostUiPermissionItems(manifest).map(ghostPermissionProjectionKey)).toEqual(projection);
   view.unmount();
   return text;
-}
-
-function RemoteTaskRecommendations({ batch }: { batch: TaskPluginRecommendationBatch }) {
-  const context = useTaskPluginRecommendations(batch.taskId, 'task-host');
-  return <TaskPluginRecommendationContext.Provider value={{ ...context, batch }}>
-    <TaskPluginRecommendationSlot messageClientId="first" />
-    <TaskPluginRecommendationSlot messageClientId="second" />
-  </TaskPluginRecommendationContext.Provider>;
 }
 
 describe('GhostInstallConsentHost', () => {
@@ -115,367 +98,6 @@ describe('GhostInstallConsentHost', () => {
     delete (window as unknown as { electronAPI?: unknown }).electronAPI;
   });
 
-  // DOM, real task card and consent host. Candidate selection must go through
-  // existing confirmation once and leave the parent task in place after either answer.
-  it('lets the user choose a recommendation, cancel, and then install without leaving the task', async () => {
-    const items = [
-      { pluginId: 'provider-a', releaseId: 'one', name: 'Provider A' },
-      { pluginId: 'provider-b', releaseId: 'two', name: 'Provider B' },
-    ];
-    let answer: ((value: boolean) => void) | undefined;
-    mocks.confirm.mockImplementation(() => new Promise<boolean>(resolve => { answer = resolve; }));
-    let complete: ((value: boolean) => void) | undefined;
-    const install = vi.fn(() => new Promise<void>((resolve, reject) => {
-      complete = allowed => allowed ? resolve() : reject(new Error('[MUTATION_CANCELLED] declined'));
-      push?.({ requestId: 'card-install', initiator: 'user', origin: 'market',
-        facts: { kind: 'install', ghostId: 'provider-b', name: 'Provider B', version: '2', permissions: [] } });
-    }));
-    resolveInstallConsent.mockImplementation(async (_id, allowed) => {
-      complete?.(allowed);
-      return { handled: true };
-    });
-    Object.assign(window.electronAPI, { pluginMarket: { install } });
-
-    render(<main aria-label="Original task"><GhostInstallConsentHost />
-      <TaskPluginRecommendationCard items={items} mute={vi.fn()} /></main>);
-    const card = within(screen.getByRole('main', { name: 'Original task' }));
-    const provider = card.getByRole('button', { name: 'chat.pluginRecommendation.install:{"name":"Provider B"}' });
-    expect(install).not.toHaveBeenCalled();
-    fireEvent.click(provider);
-    fireEvent.click(provider);
-    expect(install).toHaveBeenCalledExactlyOnceWith('provider-b', { expectedReleaseId: 'two', allowSourceReplacement: false });
-    const { content } = mocks.confirm.mock.calls[0][0];
-    expect(content).toBeTruthy();
-    await act(async () => { answer?.(false); });
-    expect(resolveInstallConsent).toHaveBeenLastCalledWith('card-install', false);
-    expect((provider as HTMLButtonElement).disabled).toBe(false);
-    fireEvent.click(provider);
-    await act(async () => { answer?.(true); });
-    expect(resolveInstallConsent).toHaveBeenLastCalledWith('card-install', true);
-    expect(card.getByText('chat.pluginRecommendation.installed')).toBeTruthy();
-  });
-
-  it.each([
-    ['PRECONDITION_FAILED', 'stateChanged', true],
-    ['GHOST_DOWNLOAD_FAILED', 'downloadFailed', false],
-  ])('handles a task recommendation installation failure (%s)', async (code, errorKey, disabled) => {
-    const install = vi.fn().mockRejectedValue(new Error(`[${code}] install failed`));
-    Object.assign(window.electronAPI, { pluginMarket: { install } });
-    render(<TaskPluginRecommendationCard items={[{ name: 'Board', pluginId: 'board', releaseId: 'release' }]} mute={vi.fn()} />);
-    const button = screen.getByRole<HTMLButtonElement>('button', { name: 'chat.pluginRecommendation.install:{"name":"Board"}' });
-    fireEvent.click(button);
-    await screen.findByText(`settings.ghosts.market.errors.${errorKey}`);
-    expect(button.disabled).toBe(disabled);
-  });
-
-  it('shows named icon actions and hides only the candidate the user mutes', async () => {
-    const install = vi.fn();
-    const mute = vi.fn().mockResolvedValue(undefined);
-    Object.assign(window.electronAPI, { pluginMarket: { install } });
-    render(<TaskPluginRecommendationCard items={[
-      { name: 'Board', pluginId: 'board', releaseId: 'one' },
-      { name: 'Notes', pluginId: 'notes', releaseId: 'two' },
-    ]} mute={mute} />);
-
-    const board = within(screen.getAllByRole('listitem')[0]);
-    const installButton = board.getByRole('button', { name: 'chat.pluginRecommendation.install:{"name":"Board"}' });
-    const muteButton = board.getByRole('button', { name: 'chat.pluginRecommendation.muteNamed:{"name":"Board"}' });
-    expect(installButton.textContent).toBe('');
-    expect(muteButton.textContent).toBe('');
-    expect(board.queryByRole('link')).toBeNull();
-    fireEvent.click(muteButton);
-
-    await waitFor(() => expect(screen.queryByText('Board')).toBeNull());
-    expect(screen.getByText('Notes')).toBeTruthy();
-    expect(mute).toHaveBeenCalledExactlyOnceWith('board');
-    expect(install).not.toHaveBeenCalled();
-  });
-
-  it('drops a late task recommendation when the visible task changes devices', async () => {
-    setDataOwnerGeneration('local');
-    let resolve: ((batch: TaskPluginRecommendationBatch) => void) | undefined;
-    const taskRecommendations = vi.fn(() => new Promise<TaskPluginRecommendationBatch>(done => { resolve = done; }));
-    Object.assign(window.electronAPI, { pluginMarket: { taskRecommendations, onTaskRecommendationsChanged: () => () => {} } });
-    function Task({ taskId }: { taskId?: string }) {
-      const { batch } = useTaskPluginRecommendations(taskId);
-      return batch ? <TaskPluginRecommendationCard items={batch.items} mute={vi.fn()} /> : null;
-    }
-    try {
-      const view = render(<Task taskId="local-task" />);
-      view.rerender(<Task />);
-      await act(async () => { resolve?.({
-        taskId: 'local-task', messageClientId: 'old-message',
-        items: [{ pluginId: 'old-plugin', name: 'Previous device plugin', releaseId: 'old-release' }],
-      }); });
-      expect(taskRecommendations).toHaveBeenCalledExactlyOnceWith('local-task');
-      expect(screen.queryByText('Previous device plugin')).toBeNull();
-    } finally {
-      cleanup();
-      setDataOwnerGeneration(null);
-    }
-  });
-
-  it('reads the remote task recommendation again when its device reconnects', async () => {
-    setDataOwnerGeneration('local');
-    let presence: ((snapshot: DeviceLinkPresenceSnapshot) => void) | undefined;
-    const invoke = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue({
-      effects: [],
-      result: { taskId: 'task', messageClientId: 'message',
-        items: [{ pluginId: `c${'a'.repeat(24)}`, name: 'Recovered Board', releaseId: 'release' }] },
-    });
-    Object.assign(window.electronAPI, { deviceLink: {
-      invoke,
-      onRemotePush: () => () => {},
-      onStatusChanged: () => () => {},
-      onPresenceChanged: (callback: typeof presence) => { presence = callback; return () => {}; },
-    } });
-    function Task() {
-      const { batch } = useTaskPluginRecommendations('task', 'task-host');
-      return batch ? <TaskPluginRecommendationCard items={batch.items} mute={vi.fn()} /> : null;
-    }
-    const connected: DeviceLinkPresenceSnapshot = {
-      deviceId: 'task-host', deviceName: 'Task host', platform: 'darwin', appVersion: '1.0.0',
-      online: true, lastSeenAt: 1, remoteControlEnabled: true, busy: false,
-    };
-    try {
-      render(<Task />);
-      await act(async () => { presence?.({ ...connected, deviceId: 'another-host' }); });
-      expect(invoke).toHaveBeenCalledTimes(1);
-      expect(screen.queryByText('Recovered Board')).toBeNull();
-
-      await act(async () => { presence?.(connected); });
-      expect(screen.getByText('Recovered Board')).toBeTruthy();
-      await act(async () => { presence?.({ ...connected, busy: true }); });
-      expect(invoke.mock.calls.map(([device]) => device)).toEqual(['task-host', 'task-host']);
-    } finally {
-      cleanup();
-      setDataOwnerGeneration(null);
-    }
-  });
-
-  // Mounted hidden tasks share the Device Link channel. Keep their card invalidations
-  // pending until both visibility gates are open (engineering conventions §8.3).
-  it('coalesces remote recommendation invalidations while the task view or window is hidden', async () => {
-    setDataOwnerGeneration('local');
-    let windowHidden: ((hidden: boolean) => void) | undefined;
-    let push: Parameters<typeof window.electronAPI.deviceLink.onRemotePush>[0] | undefined;
-    let reopened: ((event: { deviceId: string }) => void) | undefined;
-    const invoke = vi.fn().mockResolvedValue({ effects: [], result: null });
-    const collectionId = PLUGIN_TASK_RECOMMENDATIONS_COLLECTION;
-    const change = {
-      deviceId: 'task-host', channel: REMOTE_RESOURCE_CHANGED_CHANNEL,
-      payload: { collectionId, resourceRefs: [{ collectionId, kind: 'task', id: 'task' }] },
-    };
-    Object.assign(window.electronAPI, {
-      onWindowHiddenChange: (callback: typeof windowHidden) => { windowHidden = callback; return () => {}; },
-      deviceLink: {
-        invoke,
-        onRemotePush: (callback: typeof push) => { push = callback; return () => {}; },
-        onPeerLinkReopened: (callback: typeof reopened) => { reopened = callback; return () => {}; },
-        onPresenceChanged: () => () => {},
-        onStatusChanged: () => () => {},
-      },
-    });
-    function Task({ viewVisible }: { viewVisible: boolean }) {
-      const { batch } = useTaskPluginRecommendations('task', 'task-host', viewVisible);
-      return batch?.items[0]?.name ?? null;
-    }
-    try {
-      const view = render(<Task viewVisible={false} />);
-      expect(invoke).not.toHaveBeenCalled();
-      act(() => windowHidden?.(true));
-      view.rerender(<Task viewVisible />);
-      expect(invoke).not.toHaveBeenCalled();
-      await act(async () => windowHidden?.(false));
-      expect(invoke).toHaveBeenCalledTimes(1);
-
-      view.rerender(<Task viewVisible={false} />);
-      await act(async () => {
-        push?.(change);
-        push?.(change);
-        reopened?.({ deviceId: 'task-host' });
-      });
-      expect(invoke).toHaveBeenCalledTimes(1);
-      act(() => windowHidden?.(true));
-      view.rerender(<Task viewVisible />);
-      await act(async () => push?.(change));
-      expect(invoke).toHaveBeenCalledTimes(1);
-
-      invoke.mockResolvedValue({ effects: [], result: {
-        taskId: 'task', messageClientId: 'message',
-        items: [{ pluginId: `c${'a'.repeat(24)}`, name: 'Recovered Board', releaseId: 'release' }],
-      } });
-      await act(async () => windowHidden?.(false));
-      expect(invoke).toHaveBeenCalledTimes(2);
-      expect(screen.getByText('Recovered Board')).toBeTruthy();
-
-      await act(async () => push?.(change));
-      expect(invoke).toHaveBeenCalledTimes(3);
-      act(() => windowHidden?.(true));
-      await act(async () => windowHidden?.(false));
-      expect(invoke).toHaveBeenCalledTimes(3);
-    } finally {
-      cleanup();
-      setDataOwnerGeneration(null);
-    }
-  });
-
-  // Matching remote pushes during a pending read must not occupy more Device Link slots.
-  it.each(['visible', 'hidden', 'unmounted'] as const)('coalesces in-flight recommendation refreshes when the task is %s', async (state) => {
-    setDataOwnerGeneration('local');
-    let push: Parameters<typeof window.electronAPI.deviceLink.onRemotePush>[0] | undefined;
-    const replies: Array<(response: { effects: []; result: TaskPluginRecommendationBatch }) => void> = [];
-    const invoke = vi.fn(() => new Promise<{ effects: []; result: TaskPluginRecommendationBatch }>(resolve => replies.push(resolve)));
-    const collectionId = PLUGIN_TASK_RECOMMENDATIONS_COLLECTION;
-    const change = {
-      deviceId: 'task-host', channel: REMOTE_RESOURCE_CHANGED_CHANNEL,
-      payload: { collectionId, resourceRefs: [{ collectionId, kind: 'task', id: 'task' }] },
-    };
-    Object.assign(window.electronAPI, { deviceLink: {
-      invoke,
-      onRemotePush: (callback: typeof push) => { push = callback; return () => {}; },
-      onPresenceChanged: () => () => {},
-      onStatusChanged: () => () => {},
-    } });
-    function Task({ viewVisible }: { viewVisible: boolean }) {
-      const { batch } = useTaskPluginRecommendations('task', 'task-host', viewVisible);
-      return batch?.items[0]?.name ?? null;
-    }
-    const result = (name: string): { effects: []; result: TaskPluginRecommendationBatch } => ({ effects: [], result: {
-      taskId: 'task', messageClientId: 'message',
-      items: [{ pluginId: `c${'a'.repeat(24)}`, name, releaseId: 'release' }],
-    } });
-    try {
-      const view = render(<Task viewVisible />);
-      expect(invoke).toHaveBeenCalledTimes(1);
-      act(() => { push?.(change); push?.(change); push?.(change); });
-      expect(invoke).toHaveBeenCalledTimes(1);
-      if (state === 'hidden') view.rerender(<Task viewVisible={false} />);
-      if (state === 'unmounted') view.unmount();
-
-      await act(async () => replies[0](result('Stale Board')));
-      expect(screen.queryByText('Stale Board')).toBeNull();
-      expect(invoke).toHaveBeenCalledTimes(state === 'visible' ? 2 : 1);
-      if (state === 'unmounted') return;
-      if (state === 'hidden') view.rerender(<Task viewVisible />);
-      expect(invoke).toHaveBeenCalledTimes(2);
-      await act(async () => replies[1](result('Current Board')));
-      expect(screen.getByText('Current Board')).toBeTruthy();
-      expect(invoke).toHaveBeenCalledTimes(2);
-    } finally {
-      cleanup();
-      setDataOwnerGeneration(null);
-    }
-  });
-
-  it('installs on the displayed owner-linked computer through its existing confirmation receipt', async () => {
-    let operationId: string | undefined;
-    const localInstall = vi.fn();
-    const invoke = vi.fn(async (_device: string, _channel: string, args: Array<{ actionId: string; input: Record<string, unknown> }>) => {
-      const [{ actionId, input }] = args;
-      if (actionId === 'management:ui-consent') throw new Error('[UNSUPPORTED_CAPABILITY] Page consent unavailable');
-      if (actionId === 'management:begin') {
-        operationId = input.operationId as string;
-        expect(input).toMatchObject({ pluginId: 'board', expectedReleaseId: 'release', kind: 'install' });
-        expect(input).not.toHaveProperty('uiConsentVersion');
-        return { result: { operationId, phase: 'confirmation', consent: { requestId: 'on-host', initiator: 'user', origin: 'market',
-          facts: { kind: 'install', ghostId: 'board', name: 'Board', version: '1', permissions: [] } } } };
-      }
-      expect(actionId).toBe('management:answer');
-      expect(input).toEqual({ operationId, requestId: 'on-host', confirmed: true });
-      return { result: { operationId, phase: 'succeeded' } };
-    });
-    Object.assign(window.electronAPI, { deviceLink: { invoke }, pluginMarket: { install: localInstall } });
-    setDataOwnerGeneration('local');
-    try {
-      render(<RemoteTaskRecommendations batch={{
-        taskId: 'task', messageClientId: 'first', items: [{ name: 'Board', pluginId: 'board', releaseId: 'release' }],
-      }} />);
-      fireEvent.click(screen.getByRole('button', { name: 'chat.pluginRecommendation.install:{"name":"Board"}' }));
-      await screen.findByText('chat.pluginRecommendation.installed');
-      expect(invoke.mock.calls.map(([device]) => device)).toEqual(['task-host', 'task-host', 'task-host']);
-      expect(mocks.confirm).toHaveBeenCalledOnce();
-      expect(localInstall).not.toHaveBeenCalled();
-    } finally {
-      cleanup();
-      setDataOwnerGeneration(null);
-    }
-  });
-
-  // #15138 / 4793420861, unit: the real per-message slots receive a second batch
-  // while the first plugin is awaiting confirmation. The existing install test
-  // has one batch, so it cannot catch a spurious cancel sent to the task device.
-  it.each(['answer', 'cancel'] as const)('keeps a remote install across recommendation replacement until %s', async action => {
-    let approve: ((value: boolean) => void) | undefined;
-    mocks.confirm.mockImplementation((_options, signal: AbortSignal) => new Promise<boolean>(resolve => {
-      approve = resolve;
-      signal.addEventListener('abort', () => resolve(false), { once: true });
-    }));
-    const invoke = vi.fn(async (_device: string, _channel: string, args: Array<{ actionId: string; input: Record<string, unknown> }>) => {
-      const [{ actionId, input }] = args;
-      if (actionId === 'management:ui-consent') return { result: { version: 1 } };
-      const { operationId } = input;
-      if (actionId === 'management:begin') return { result: { operationId, phase: 'confirmation', consent: {
-        requestId: 'on-host', initiator: 'user', origin: 'market',
-        facts: { kind: 'install', ghostId: 'board', name: 'Board', version: '1', permissions: [] },
-      } } };
-      return { result: { operationId, phase: actionId === 'management:answer' ? 'succeeded' : 'cancelled' } };
-    });
-    Object.assign(window.electronAPI, { deviceLink: { invoke } });
-    const task = (messageClientId: string, pluginId: string, name: string) => <RemoteTaskRecommendations batch={{
-      taskId: 'task', messageClientId, items: [{ pluginId, name, releaseId: 'release' }],
-    }} />;
-    setDataOwnerGeneration('local');
-    try {
-      const view = render(task('first', 'board', 'Board'));
-      await act(async () => {
-        fireEvent.click(screen.getByRole('button', { name: 'chat.pluginRecommendation.install:{"name":"Board"}' }));
-      });
-      expect(mocks.confirm).toHaveBeenCalledOnce();
-
-      await act(async () => view.rerender(task('second', 'notes', 'Notes')));
-      expect(screen.queryByText('Board')).toBeNull();
-      expect(screen.getByText('Notes')).toBeTruthy();
-      expect(invoke.mock.calls.map(([, , [request]]) => request.actionId)).toEqual(['management:ui-consent', 'management:begin']);
-
-      await act(async () => {
-        if (action === 'answer') approve?.(true);
-        else view.unmount();
-      });
-      const operationId = invoke.mock.calls[1][2][0].input.operationId;
-      expect(invoke.mock.calls.map(([, , [request]]) => request.actionId)).toEqual(['management:ui-consent', 'management:begin', `management:${action}`]);
-      expect(invoke.mock.calls[2][0]).toBe('task-host');
-      expect(invoke.mock.calls[2][2][0].input).toEqual(action === 'answer'
-        ? { operationId, requestId: 'on-host', confirmed: true } : { operationId });
-    } finally {
-      cleanup();
-      setDataOwnerGeneration(null);
-    }
-  });
-
-  // The new pre-install read must not start a write after the task is closed.
-  it('ignores page consent capability returned after the task is closed', async () => {
-    let reply: ((value: unknown) => void) | undefined;
-    const invoke = vi.fn((_device: string, _channel: string, _args: Array<{ actionId: string }>) =>
-      new Promise<unknown>(resolve => { reply = resolve; }));
-    Object.assign(window.electronAPI, { deviceLink: { invoke } });
-    setDataOwnerGeneration('local');
-    try {
-      const view = render(<RemoteTaskRecommendations batch={{
-        taskId: 'task', messageClientId: 'first', items: [{ name: 'Board', pluginId: 'board', releaseId: 'release' }],
-      }} />);
-      fireEvent.click(screen.getByRole('button', { name: 'chat.pluginRecommendation.install:{"name":"Board"}' }));
-      expect(invoke.mock.calls[0]?.[2][0].actionId).toBe('management:ui-consent');
-      view.unmount();
-      await act(async () => reply?.({ result: { version: 1, uiCapabilityApproval: true } }));
-      expect(invoke).toHaveBeenCalledOnce();
-      expect(mocks.confirm).not.toHaveBeenCalled();
-    } finally {
-      cleanup();
-      setDataOwnerGeneration(null);
-    }
-  });
-
   it('shows failure of a scheduled update only for the current desktop owner', () => {
     type Listener = Parameters<typeof window.electronAPI.pluginMarket.onInstallProgress>[0];
     let listener: Listener | undefined;
@@ -503,8 +125,6 @@ describe('GhostInstallConsentHost', () => {
     }
   });
 
-  // Node Host can retract a dialog when its controller disconnects or plugin
-  // stops. A late UI promise must answer false, even after it yielded true.
   it('retracts a pending Host tool dialog and rejects a late affirmative UI result', async () => {
     let request: Parameters<typeof window.electronAPI.ghosts.onConfirmRequest>[0] | undefined;
     let dismiss: ((payload: { requestId: string }) => void) | undefined;
@@ -521,8 +141,6 @@ describe('GhostInstallConsentHost', () => {
     });
     mocks.confirm.mockImplementation(() => new Promise<boolean>(resolve => { finish = resolve; }));
     render(<GhostConfirmDialogHost />);
-    // Performance regression: mounting the app without any dialog must not add
-    // the new dismissal subscription. Keep it only for an actual pending answer.
     expect(subscribeDismiss).not.toHaveBeenCalled();
     await act(async () => request?.({ requestId: 'command', ghostId: 'demo', ghostName: 'Demo',
       body: 'Run terminal_start', confirmText: null, cancelText: null, danger: false }));
@@ -536,9 +154,40 @@ describe('GhostInstallConsentHost', () => {
     expect(unsubscribeDismiss).toHaveBeenCalledOnce();
   });
 
-  // #9825 / 4560074079: a disconnected browser cannot receive the Host's
-  // dismissal. Existing dismissal tests miss this. Unit: real dialog hosts,
-  // two pending requests (visible/queued), late answers and a fresh connection.
+  it('renders custom host confirm title, multiline body spacing, and destructive button variant', async () => {
+    let request: Parameters<typeof window.electronAPI.ghosts.onConfirmRequest>[0] | undefined;
+    const resolveConfirm = vi.fn(async () => ({ handled: true }));
+    Object.assign(window.electronAPI.ghosts, {
+      onConfirmRequest: (callback: typeof request) => { request = callback; return () => {}; },
+      onConfirmDismissed: () => () => {},
+      resolveConfirm,
+    });
+    mocks.confirm.mockResolvedValueOnce(true);
+    render(<GhostConfirmDialogHost />);
+    await act(async () => request?.({
+      requestId: 'library-reattach',
+      ghostId: 'xd-feishu',
+      ghostName: 'XD Feishu',
+      title: '接回以前的作品数据？',
+      body: '第一段说明\n\n未知来源提醒',
+      confirmText: '接回',
+      cancelText: '取消',
+      danger: true,
+    }));
+    expect(mocks.confirm).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: '接回以前的作品数据？',
+        description: '第一段说明\n\n未知来源提醒',
+        textClassName: 'whitespace-pre-line',
+        confirmText: '接回',
+        cancelText: '取消',
+        confirmVariant: 'destructive',
+      }),
+      expect.any(AbortSignal),
+    );
+    await waitFor(() => expect(resolveConfirm).toHaveBeenCalledWith('library-reattach', true));
+  });
+
   it.each(['operation', 'permission'] as const)('cancels browser %s dialogs on disconnect without retaining idle observers', async kind => {
     type ConnectionListener = Parameters<NonNullable<typeof window.electronAPI.hostConnection>['onStateChanged']>[0];
     let connection: ConnectionListener | undefined;
@@ -605,9 +254,6 @@ describe('GhostInstallConsentHost', () => {
     }
   });
 
-  // #9496 exposed protocol subjects/JSON in consent. Existing tests only cover
-  // ordinary permissions. Unit: render real consent with one host declaration;
-  // presentation must change without mutating the exact approval projection.
   it('explains host permissions without exposing or changing approval subjects', () => {
     const manifest: GhostManifest = { schemaVersion: 3, id: 'board', name: 'Board', version: '1', kind: 'chip', entry: 'main.js',
       tools: [], mcpApps: { ui: { resources: [{ uri: 'ui://board', file: 'page.html' }], tools: {} },
@@ -686,7 +332,6 @@ describe('GhostInstallConsentHost', () => {
     }
   });
 
-  // Tool arguments with different types must not look identical when approved.
   it('preserves parameter types and grouping in the readable permission text', () => {
     const values: unknown[] = [
       ['a', 'b'], ['a, b'], 'a, b', { a: { b: 'c' } }, { 'a: b': 'c' }, null, '—',
@@ -793,8 +438,6 @@ describe('GhostInstallConsentHost', () => {
     expect(options.title).toBe('settings.ghosts.installConsent.updateTitle:{"name":"Weather"}');
     expect(options.description).toContain('"from":"1.0.0"');
     expect(options.description).toContain('originCustomMarket');
-    // PR #12684 maintainer review (2026-11-25): the desktop dialog also names the repository the package
-    // comes from; before this change only the market name was shown.
     expect(options.description).toMatch(/originCustomMarket.* · settings\.ghosts\.installConsent\.originRepository:.*github\.com\/acme\/plugins/);
     expect(options.confirmText).toBe('settings.ghosts.installConsent.confirmUpdate');
     render(<>{options.content}</>);
@@ -868,8 +511,6 @@ describe('GhostInstallConsentHost', () => {
     expect(riskSection.getAllByRole('listitem')).toHaveLength(1);
   });
 
-  // Install consent §3.1, unit: the old dialog hid the only decision-relevant
-  // capability behind Permissions when the author supplied no description or notes.
   it.each(['install', 'update'] as const)('explains a notification capability without author copy on %s', kind => {
     const previous: GhostManifest = { schemaVersion: 3, id: 'board', name: 'Board', version: '1.0.0',
       kind: 'chip', entry: 'main.js', node: { entry: 'worker.cjs', protocol: 'json-rpc-stdio' } };
@@ -886,8 +527,6 @@ describe('GhostInstallConsentHost', () => {
     expect(screen.queryByRole('heading', { name: 'settings.ghosts.installConsent.retainedRisks' }) !== null).toBe(kind === 'update');
   });
 
-  // Install consent §3.1, unit: native execution, including automatic startup,
-  // shares one consequence. The different ways it starts still matter.
   it.each(['install', 'update', 'update with existing startup'] as const)('states each high-risk consequence once and explains browser access on %s', kind => {
     const manifest: GhostManifest = { schemaVersion: 3, id: 'board', name: 'Board', version: '1.0.0', kind: 'chip', entry: 'main.js',
       node: { entry: 'worker.cjs', protocol: 'json-rpc-stdio', lifecycle: 'resident' }, agent: { hostTools: ['terminal', 'browser'] },
@@ -912,8 +551,6 @@ describe('GhostInstallConsentHost', () => {
     expect(risks.queryAllByText('settings.ghosts.installConsent.riskScopeExpanded')).toHaveLength(kind === 'install' ? 0 : 1);
   });
 
-  // Install consent §3.1, unit: an OAuth account can be understood without
-  // guessing what an unfamiliar provider scope means or dropping the exact value.
   it('keeps the account and destination readable and the exact scope available on demand', () => {
     render(<GhostInstallConsentContent facts={{ kind: 'install', ghostId: 'board', name: 'Board', version: '1',
       permissions: [{ key: 'network:secret:cloud', kind: 'network', labelKey: 'networkSecretOauth',
@@ -927,6 +564,19 @@ describe('GhostInstallConsentHost', () => {
     expect(details?.open).toBe(false);
     fireEvent.click(details!.querySelector('summary')!);
     expect(details?.open).toBe(true);
+  });
+
+  it('keeps retained page addresses inside the expanded permissions on update', () => {
+    const view = render(<GhostInstallConsentContent facts={{ kind: 'update', ghostId: 'board', name: 'Board',
+      version: '2', previousVersion: '1', added: [], removed: [], unchangedCount: 1, builtinOauthClientChanged: false,
+      unchangedPageBrowserFeatures: [{ uri: 'ui://filter', features: ['worker'] }, { uri: 'ui://report', features: ['worker', 'wasm'] }],
+    }} />);
+    expect(view.container.textContent).toContain('settings.ghosts.perm.pageBrowserFeatureSummary');
+    expect(view.container.textContent).not.toContain('ui://');
+    openFullPermissions();
+    expect(view.container.textContent).toContain('ui://filter');
+    expect(view.container.textContent).toContain('ui://report');
+    expect(screen.getByText('settings.ghosts.perm.pageBrowserFeatureDetail').closest('details')?.open).toBe(false);
   });
 
   it.each(['install', 'update'] as const)('keeps every permission available for %s consent', (kind) => {
@@ -968,8 +618,6 @@ describe('GhostInstallConsentHost', () => {
     await waitFor(()=>expect(resolveInstallConsent).toHaveBeenCalledWith('tasks',true));
   });
 
-  // Shared same-ID packages need a distinct replacement action and accurate
-  // state impact even with no added permissions (unit: real Host, fake Main).
   it.each([false, true])('explains shared replacement without changing source rules (sourceChanged=%s)', async sourceChanged => {
     render(<GhostInstallConsentHost />);
     await act(async () => push?.({
@@ -1014,11 +662,6 @@ describe('GhostInstallConsentHost', () => {
     await waitFor(() => expect(resolveInstallConsent).toHaveBeenCalledWith('consent-2', false));
   });
 
-  // 生产入口与可观察结果：GhostInstallConsentHost 收到带 runningEngineTurnCount 的更新请求时，
-  // 展示运行中任务中断警告、隐藏空更新说明，并使用「中断任务并更新」确认按钮文案。
-  // Bug／规则依据：2026-12-02 实机故障（更新引擎插件前无运行中任务提示与确认）。
-  // 现有覆盖缺口：既有测试仅覆盖权限变更与来源变更确认，未覆盖 runningEngineTurnCount 呈现。
-  // 最小失败输入与 tier：unit (jsdom)，无新增权限但带 runningEngineTurnCount: 3 的更新请求。
   it('warns about active tasks and updates the confirm button when runningEngineTurnCount is positive', async () => {
     mocks.confirm.mockResolvedValueOnce(true);
     render(<GhostInstallConsentHost />);
@@ -1094,9 +737,6 @@ describe('GhostInstallConsentHost', () => {
   });
 });
 
-// PR #12731 maintainer review 6057084746 (unit, shared confirmation content): the source-change notice may only ask
-// the user to trust "the repository shown above" when a repository is shown. A local folder, a missing or malformed
-// identity and the official market each get wording that names no repository.
 describe('source-change notice wording', () => {
   const facts = { kind: 'install' as const, ghostId: 'weather', name: 'Weather', version: '2.0.0', permissions: [] };
   it.each([

@@ -19,7 +19,6 @@ export interface AutomationsNativeHeaderProps {
   onQueryChange(next: string): void;
 }
 
-/** Non-iOS platforms keep the inline search input inside the directory body. */
 export const usesNativeAutomationsSearchBar = false;
 
 export function AutomationsNativeHeader({

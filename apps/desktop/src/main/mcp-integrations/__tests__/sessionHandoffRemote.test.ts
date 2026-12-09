@@ -7,9 +7,10 @@ import {
   type InvokeResultPayload,
 } from '@cindy/device-link';
 import { creationOperation } from '../../../shared/remoteSessionCreation.js';
-import { createRemoteSessionHandoff } from '../sessionHandoffRemote.js';
-import { releaseRemoteTaskActionReceipt, validateRemoteTaskActionReceipt } from '../../maker-ipc/remoteTaskActionReceipt.js';
+import { createRemoteSessionHandoff, LEGACY_TARGET_NEEDS_INBOUND_MESSAGE } from '../sessionHandoffRemote.js';
+import { assertRemoteTaskActionReceiptCurrent, releaseRemoteTaskActionReceipt, renewTaskActionLeases, setTaskActionLeaseTransport, validateRemoteTaskActionReceipt } from '../../maker-ipc/remoteTaskActionReceipt.js';
 import { captureAgentRequest } from '../../maker-ipc/forwardedRequest.js';
+import { admitPluginTaskAction } from '../../maker-ipc/taskActionAuthorization.js';
 import { matchesForwardedRequest } from '../../../shared/forwardedRequest.js';
 
 const issued: string[] = [];
@@ -41,8 +42,69 @@ function setup(outcome: unknown = { ok: true, result: accepted }) {
 }
 
 describe('cross-device send_to_session sender', () => {
-  // Unit regression: a failed read-only capability probe cannot have created a task,
-  // whether returned or thrown. The same IPC error after create stays uncertain.
+  it('does not write a leased message when the task action loses authorization while waiting to send', async () => {
+    let approved = true;
+    let written = false;
+    const send = createRemoteSessionHandoff({
+      captureAccess: () => () => {},
+      invoke: async (_device, _channel, args, options) => {
+        const wire = args[0] as { action?: string; taskActionReceipt: string };
+        if (wire.action === 'task-action-capability') return { ok: true, result: { taskActionVersion: 1, taskActionLease: 1 } };
+        issued.push(wire.taskActionReceipt);
+        approved = false;
+        options?.preSend?.();
+        written = true;
+        return { ok: true, result: accepted };
+      },
+    });
+    const admission = admitPluginTaskAction({
+      sessionId: undefined, caller: { kind: 'plugin', pluginId: 'fixture', dataOwnerId: 'owner', ownerGeneration: 1 },
+      server: 'cindy_helper', tool: 'send_to_session', args: {},
+    }, () => { if (!approved) throw new Error('Plugin approval revoked'); });
+    if (!admission.ok || !admission.run) throw new Error('Expected plugin admission');
+    const result = await admission.run(() => send({ deviceId: 'mbp', sessionId: 's9' }, {
+      message: 'hi', sender: async () => ({ sessionId: 'me' }),
+    }));
+    expect(result).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+    expect(written).toBe(false);
+    approved = true;
+    await expect(assertRemoteTaskActionReceiptCurrent(issued.at(-1)!)).rejects.toThrow('TASK_ACTION_AUTHORIZATION_EXPIRED');
+  });
+
+  it.each(['send', 'create'] as const)('can revoke a leased %s that timed out before admission', async action => {
+    let authorized = true;
+    let receiptId = '';
+    const deviceId = 'timeout-' + action;
+    const send = createRemoteSessionHandoff({
+      captureAccess: () => () => { if (!authorized) throw new Error('signed out'); },
+      invoke: async (_device, _channel, args) => {
+        const wire = args[0] as { action?: string; taskActionReceipt: string };
+        if (wire.action === 'task-action-capability') {
+          return { ok: true, result: { taskActionVersion: 1, taskActionLease: 1, ordinaryCreateVersion: 1 } };
+        }
+        receiptId = wire.taskActionReceipt;
+        issued.push(receiptId);
+        throw Object.assign(new DeviceLinkError('INVOKE_TIMEOUT', 'timed out before admission'), { inFlight: true });
+      },
+    });
+    const updateLease = vi.fn(async (_device: string, request: Record<string, unknown>): Promise<InvokeResultPayload> =>
+      ({ ok: true, result: { unknown: request.renew } }));
+    try {
+      expect(await send({ deviceId, sessionId: 'b79f8186-1a97-4bcf-98e7-43048c9ecfb4' }, {
+        message: 'hi', sender: async () => ({ sessionId: 'me' }),
+        ...(action === 'create' ? { create: async () => ({ permissionMode: 'ask' as const }) } : {}),
+      })).toMatchObject({ ok: false, errorCode: 'DELIVERY_UNKNOWN' });
+      setTaskActionLeaseTransport(updateLease);
+      await renewTaskActionLeases();
+      expect(updateLease).toHaveBeenCalledWith(deviceId, { action: 'task-action-lease', renew: [receiptId], revoke: [] });
+      authorized = false;
+      await renewTaskActionLeases();
+      expect(updateLease).toHaveBeenCalledWith(deviceId, { action: 'task-action-lease', renew: [], revoke: [receiptId] });
+    } finally {
+      setTaskActionLeaseTransport(null);
+    }
+  });
+
   it.each(['probe-return', 'probe-throw', 'create-return'] as const)(
     'classifies creation failure at the actual send phase (%s)', async phase => {
       const failure = { ok: false as const, error: { code: 'IPC_ERROR' as const, message: 'Error: [PRECONDITION_FAILED] Task visibility is not ready' } };
@@ -63,8 +125,6 @@ describe('cross-device send_to_session sender', () => {
     },
   );
 
-  // Unit regression: the destination can explicitly reject a budget model before
-  // persistence. Preserve its remedy and release the unused authorization receipt.
   it('preserves an explicit budget-model creation rejection', async () => {
     const rejection = { ok: false as const, errorCode: 'BUDGET_MODEL_REQUIRES_API_MODE', message: 'Connect Cindy AI to use this model' };
     const invoke = vi.fn(async (_device: string, _channel: string, args: unknown[]): Promise<InvokeResultPayload> => {
@@ -83,8 +143,6 @@ describe('cross-device send_to_session sender', () => {
       message: 'hi', operation: creationOperation(create) })).toBe(false);
   });
 
-  // Unit/protocol: creation must negotiate before mutation, bind all options to its
-  // receipt and preserve the receipt until the queued first message is consumed.
   it.each([
     ['older host', false, undefined, false, 'Fix login'],
     ['current host', true, undefined, false, undefined],
@@ -124,8 +182,6 @@ describe('cross-device send_to_session sender', () => {
     expect(await validateRemoteTaskActionReceipt('mbp', { ...receipt, operation: creationOperation({ ...expectedCreate, title: 'Changed' }) })).toBe(false);
   });
 
-  // 2026-11-27: plugin-engine remote creation negotiates ordinaryCreatePluginEngine before mutating,
-  // and remote jump/create accepts agentKind="acp" replies without degrading to DELIVERY_UNKNOWN.
   it('negotiates plugin-engine creation capability and accepts acp handoff replies', async () => {
     const create = {
       permissionMode: 'ask' as const,
@@ -166,7 +222,6 @@ describe('cross-device send_to_session sender', () => {
       };
     });
     const send = createRemoteSessionHandoff({ invoke, captureAccess: () => () => {} });
-    // Old peer without ordinaryCreatePluginEngine fails before sending any creation request.
     expect(await send({ deviceId: 'mbp', sessionId: 'new-acp-id' }, {
       message: 'Fix bug', sender: async () => ({ sessionId: 'me' }), create: async () => create,
     })).toMatchObject({ ok: false, errorCode: 'REMOTE_UNSUPPORTED' });
@@ -179,17 +234,11 @@ describe('cross-device send_to_session sender', () => {
       ok: true, wakeKind: 'created', agentKind: 'acp', providerId: create.providerId, model: 'gemini-4-neon', effort: 'xhigh',
     });
 
-    // Jump to an existing remote acp task also succeeds cleanly.
     expect(await send({ deviceId: 'mbp', sessionId: 'existing-acp' }, {
       message: 'Follow up', sender: async () => ({ sessionId: 'me' }),
     })).toMatchObject({ ok: true, wakeKind: 'queued', agentKind: 'acp' });
   });
 
-  // Unit/protocol (2026-11-28): `create.baseRef` is a new key in a strict schema. A destination
-  // without `ordinaryCreateBaseRef` must be refused before anything is sent, never left to cut
-  // the worktree from its default branch. The receipt carries the base and provider computer
-  // that took effect; a destination that reports no provider stays unknown instead of "local".
-  // No earlier case sends a base or reads these fields. Minimal input: one create per capability.
   it.each([
     ['older destination', false],
     ['current destination', true],
@@ -218,7 +267,6 @@ describe('cross-device send_to_session sender', () => {
     }
     expect(result).toMatchObject({ ok: true, wakeKind: 'created', worktreeBaseRef: 'refs/remotes/origin/release/2.x',
       worktreeBaseStaleReason: 'fetch-failed', agentDeviceId: null });
-    // The base is part of the operation the destination rechecks against this computer.
     const receipt = { receiptId: issued.at(-1)!, sessionId: 'me', targetSessionId: 'new-id', message: 'Fix login' };
     expect(await validateRemoteTaskActionReceipt('mbp', { ...receipt, operation: creationOperation(create) })).toBe(true);
     expect(await validateRemoteTaskActionReceipt('mbp', { ...receipt, operation: creationOperation({ ...create, baseRef: 'main' }) })).toBe(false);
@@ -241,9 +289,6 @@ describe('cross-device send_to_session sender', () => {
     expect(result).not.toHaveProperty('worktreeBaseRef');
   });
 
-  // 2026-11-05: a newer receiver takes the agent's own text with a checked hand-off; an older one
-  // still verifies the quoted envelope, so it keeps receiving exactly what it received before.
-  // Unit: real capture and sender against both capability answers.
   it.each([
     [{ taskActionVersion: 1, plainRequestBody: 1 }, 'plain'],
     [{ taskActionVersion: 1 }, 'legacy'],
@@ -269,9 +314,6 @@ describe('cross-device send_to_session sender', () => {
     }
   });
 
-  // #6399, unit: the existing result-code matrix did not inspect receipt lifetime.
-  // Known-unsent attempts must not exhaust the 256 live delivery slots; unknown
-  // attempts and accepted queued messages must remain verifiable by the receiver.
   it.each([
     [Object.assign(new DeviceLinkError('DEVICE_OFFLINE', ''), { inFlight: false }), false],
     [new Error('[DEVICE_LINK_CONTROL_DISABLED] off'), false],
@@ -302,7 +344,6 @@ describe('cross-device send_to_session sender', () => {
 
   it('sends one request on the same-account handoff channel and returns the remote acceptance', async () => {
     expect(REMOTE_INVOKE_ALLOWLIST.has(DL_SESSION_HANDOFF_CHANNEL)).toBe(true);
-    // 慢恢复的任务不能被默认 30s 误报成结果未知。
     expect(resolveRemoteInvokeTimeoutMs(DL_SESSION_HANDOFF_CHANNEL)).toBe(65_000);
     const s = setup();
     expect(await s.send()).toEqual(accepted);
@@ -313,6 +354,33 @@ describe('cross-device send_to_session sender', () => {
       [{ sessionId: 's9', message: 'hi', sender: { sessionId: 'me', title: 'T' }, taskActionReceipt: expect.any(String) }],
       { preSend: expect.any(Function) },
     );
+  });
+
+  function oneWay(capability: Record<string, number>) {
+    const invoke = vi.fn(async (_device: string, _channel: string, args: unknown[]): Promise<InvokeResultPayload> => {
+      if ((args[0] as { action?: string }).action === 'task-action-capability') return { ok: true, result: capability };
+      issued.push((args[0] as { taskActionReceipt: string }).taskActionReceipt);
+      return { ok: true, result: accepted };
+    });
+    const send = createRemoteSessionHandoff({ invoke, captureAccess: () => () => {}, inboundAccessBlock: () => 'remote-control' });
+    return { invoke, send: () => send({ deviceId: 'mbp', sessionId: 's9' }, { message: 'hi', sender: async () => ({ sessionId: 'me', title: 'T' }) }) };
+  }
+
+  it('sends one way under a lease when this computer does not accept replies, and tells the target', async () => {
+    const s = oneWay({ taskActionVersion: 1, taskActionLease: 1 });
+    expect(await s.send()).toEqual({ ...accepted, replyAccess: 'remote-control' });
+    expect(s.invoke.mock.calls[1]![2][0]).toMatchObject({
+      taskActionLease: 1,
+      sender: { sessionId: 'me', title: 'T', replyUnavailable: true },
+    });
+    expect(await validateRemoteTaskActionReceipt('mbp', { receiptId: issued.at(-1)!, sessionId: 'me', targetSessionId: 's9', message: 'hi' }))
+      .toBe(false);
+  });
+
+  it('stops before sending to an older target that would have to call this computer back', async () => {
+    const s = oneWay({ taskActionVersion: 1 });
+    expect(await s.send()).toEqual({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: LEGACY_TARGET_NEEDS_INBOUND_MESSAGE, replyAccess: 'remote-control' });
+    expect(s.invoke).toHaveBeenCalledOnce();
   });
 
   it('says an older computer does not support it instead of failing silently', async () => {
@@ -331,7 +399,6 @@ describe('cross-device send_to_session sender', () => {
       ok: false, errorCode: 'TASK_MOVED', message: 'TASK_MOVED: continues on "Studio"',
       movedTo: { deviceId: 'studio', sessionId: 'continued', deviceName: 'Studio' },
     } });
-    // Not "may have been delivered": the old copy took nothing, so the sender may send again.
     expect(await moved.send()).toEqual({
       ok: false, errorCode: 'TASK_MOVED', message: 'TASK_MOVED: continues on "Studio"',
       movedTo: { deviceId: 'studio', sessionId: 'continued', deviceName: 'Studio' },
@@ -353,20 +420,16 @@ describe('cross-device send_to_session sender', () => {
       [
         {
           ok: false,
-          // 隧道层的 NOT_FOUND 也可能来自 handler 完成后的复核：无法证明没投递。
           error: { code: 'IPC_ERROR', message: 'Error: [NOT_FOUND] Session does not exist' },
         },
         'DELIVERY_UNKNOWN',
       ],
-      // 目标任务不存在由 handler 以数据返回，是确定结果。
       [{ ok: true, result: { ok: false, errorCode: 'NOT_FOUND', message: 'gone' } }, 'NOT_FOUND'],
       [{ ok: true, result: { ok: false, errorCode: 'ARCHIVED', message: 'archived' } }, 'ARCHIVED'],
       [
-        // Agent 没能启动时消息可能已记入目标任务，不能原样透传成可直接重试的错误。
         { ok: true, result: { ok: false, errorCode: 'AGENT_NOT_READY', message: 'x' } },
         'DELIVERY_UNKNOWN',
       ],
-      // 已发出但没有可信回执:可能已送达,不能说「没有发出」。
       [new DeviceLinkError('INVOKE_TIMEOUT', ''), 'DELIVERY_UNKNOWN'],
       [
         Object.assign(new DeviceLinkError('NOT_CONNECTED', ''), { inFlight: true }),
@@ -384,7 +447,6 @@ describe('cross-device send_to_session sender', () => {
         'DELIVERY_UNKNOWN',
       ],
       [{ ok: true, result: 'nope' }, 'DELIVERY_UNKNOWN'],
-      // 目标电脑的内部错误可能发生在消息已记入任务之后。
       [
         { ok: true, result: { ok: false, errorCode: 'INTERNAL', message: 'x' } },
         'DELIVERY_UNKNOWN',
@@ -397,7 +459,6 @@ describe('cross-device send_to_session sender', () => {
     for (const [outcome, errorCode] of cases) {
       const s = setup(outcome);
       expect(await s.send()).toMatchObject({ ok: false, errorCode });
-      // 任何失败都不自动重发。
       expect(s.invoke).toHaveBeenCalledTimes(2);
     }
   });
@@ -428,7 +489,6 @@ describe('cross-device send_to_session sender', () => {
       };
     };
     const target = { deviceId: 'mbp', sessionId: 's9' };
-    // 读来源期间切换账号：还没发出。
     const beforeSend = vi.fn(async (): Promise<InvokeResultPayload> => ({
       ok: true,
       result: accepted,
@@ -442,7 +502,6 @@ describe('cross-device send_to_session sender', () => {
     });
     expect(early).toMatchObject({ ok: false, errorCode: 'HOST_NOT_READY' });
     expect(beforeSend).not.toHaveBeenCalled();
-    // 发出后、回执前切换账号：结果未知，且不返回上一个账号的任务信息。
     const inFlight = vi.fn(async (_device: string, _channel: string, args: unknown[]): Promise<InvokeResultPayload> => {
       if ((args[0] as { action?: string }).action === 'task-action-capability') return { ok: true, result: { taskActionVersion: 1 } };
       issued.push((args[0] as { taskActionReceipt: string }).taskActionReceipt);
@@ -457,8 +516,6 @@ describe('cross-device send_to_session sender', () => {
     expect(JSON.stringify(late)).not.toContain('old account task');
   });
 
-  // Unit/protocol: silent=true must fail closed with REMOTE_UNSUPPORTED against older peers lacking
-  // silentDelivery: 1 (without sending the message) and send silent: true when supported.
   it('gates silent=true behind silentDelivery capability and forwards it when supported', async () => {
     const oldPeer = vi.fn(async (_device: string, _channel: string, args: unknown[]): Promise<InvokeResultPayload> => {
       if ((args[0] as { action?: string }).action === 'task-action-capability') {
@@ -489,8 +546,6 @@ describe('cross-device send_to_session sender', () => {
     expect(newPeer.mock.calls[1]?.[2][0]).toMatchObject({ sessionId: 's9', message: 'quiet ping', silent: true });
   });
 
-  // 2026-12-02 回归：跨电脑 send_to_session(device, model_group) 由 ordinaryCreateModelGroup: 1 门控；
-  // 旧接收端返回 REMOTE_UNSUPPORTED 不发创建请求，新接收端按 modelGroup 创建并透传回执中的 modelGroup。
   it('gates remote creation with modelGroup on ordinaryCreateModelGroup capability', async () => {
     const oldInvoke = vi.fn(async (_device: string, _channel: string, args: unknown[]): Promise<InvokeResultPayload> => {
       if ((args[0] as { action?: string }).action === 'task-action-capability') {

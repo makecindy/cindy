@@ -9,9 +9,9 @@ import { flushLocalDeltaBroadcastForSession } from '../maker-ipc/localDeltaBroad
 import { createSharedPermission, guardSharedPermissionAnswer, type SharedPermission } from '../maker-ipc/sharedPermission';
 import { schedulePendingInteractionTimeout } from '../maker-ipc/interactionTimeout';
 import { beginInteractionRoute, installDesktopInteractionHandler, type InteractionHandler, type InteractionSession } from '../maker-ipc/interactionRouter';
+import { completeSharedProviderTrustDecision } from '../maker-ipc/interactionResolveOrigin';
 import { assertSharedTaskInteractionResolveCurrent, assertSharedTaskInvoke, setSharedTaskInteractionReader, type SharedTaskPeerCapture } from '../device-link/sharedTaskDispatch.js';
 
-// Execute the production listener and control adapter without booting Electron.
 const source = readFileSync(new URL('../maker-ipc/register.ts', import.meta.url), 'utf8');
 const ast = ts.createSourceFile('register.ts', source, ts.ScriptTarget.ES2022, true);
 const names = new Set([
@@ -23,7 +23,6 @@ const names = new Set([
 ]);
 const functions = ast.statements.filter((node) => ts.isFunctionDeclaration(node)
   && node.name && names.has(node.name.text)).map(node => node.getText(ast).replace(/^export /, ''));
-// defaultDecisionForPending moved from register.ts into the preparation steps the Node Host shares.
 const stepsSource = readFileSync(new URL('../maker-ipc/sessionEventPreparationSteps.ts', import.meta.url), 'utf8');
 const stepsAst = ts.createSourceFile('sessionEventPreparationSteps.ts', stepsSource, ts.ScriptTarget.ES2022, true);
 functions.push(...stepsAst.statements.filter((node) => ts.isFunctionDeclaration(node)
@@ -81,6 +80,7 @@ function harness() {
     setSharedTaskInteractionReader,
     isPluginSetupInteractionDecision: () => false,
     assertResolveInteractionOrigin: vi.fn(), isPendingDesktopOnlyConfirmation: () => false,
+    completeSharedProviderTrustDecision,
     issueConfirmBridge: emptyBridge,
     mcpSetupBridge: emptyBridge, renameSessionsConfirmBridge: emptyBridge,
     orcaWorkerPermissionConfirmBridge: emptyBridge,
@@ -134,7 +134,6 @@ function harness() {
     const lease = channel ? beginInteractionRoute(session, {
       route: { sessionId, turnId: 'turn', origin: { kind: 'hook', source: 'test' }, interactionSurface: 'channel-card', timeoutMs: 10 * MINUTE },
       handle: channel,
-      // A presentation acknowledges cancellation; Router must still finalize it.
       onCancel: () => true,
     }) : undefined;
     const settled = vi.fn();
@@ -169,7 +168,6 @@ it.each(['permission', 'ask_user_question', 'plan_review'] as const)('wakes a pr
   await request.promise;
 });
 
-// #14791 (unit): stopping one of two pending tasks leaves the other card live in the IPC handler.
 it.each(['permission', 'ask_user_question'] as const)('isolates parallel %s cards during stop and reply', async kind => {
   const h = harness();
   const first = h.request('a', 'first', kind);
@@ -196,9 +194,6 @@ it('publishes the Worker list badge with Island disabled until its last question
   await Promise.all([a.promise, b.promise]);
 });
 
-// #9944 patch / unit: exercise the actual resolve IPC and main broadcast seam.
-// A displayed request or a paused/rejected choice must keep its OS reminder;
-// only a successfully handled choice retires it.
 it.each(['permission', 'ask_user_question', 'plan_review'] as const)('retires notifications after an accepted %s decision', async (kind) => {
   const h = harness();
   const pending = h.request('request', 'task', kind);
@@ -214,8 +209,6 @@ it.each(['permission', 'ask_user_question', 'plan_review'] as const)('retires no
   expect(h.dismissInteractionNotifications).toHaveBeenCalledExactlyOnceWith('task');
 });
 
-// #9944 review / unit: a queued message can update user activity while an
-// unanswered permission still blocks dispatch. Exercise that production callback.
 it('keeps interaction reminders when new input only updates user activity', () => {
   const h = harness();
   h.request('permission', 'task');
@@ -224,8 +217,6 @@ it('keeps interaction reminders when new input only updates user activity', () =
   expect(h.dismissInteractionNotifications).not.toHaveBeenCalled();
 });
 
-// #9944 review / unit: one resolved permission must not erase another pending
-// async question or Host-owned card. Retire the group only when it is empty.
 it('keeps reminders until the last interaction in the task is handled', async () => {
   const h = harness();
   h.request('question', 'task', 'ask_user_question', undefined, undefined, false, 'async');
@@ -261,7 +252,6 @@ it('does not consume the pending decision when membership is revoked after dispa
   };
   const decision = { kind: 'permission', behavior: 'allow' } as const;
   assertSharedTaskInvoke(peer, { channel: 'maker:resolve-interaction', args: ['permission', decision] });
-  // Simulate revocation during async admission, without removing the request.
   await Promise.resolve();
   authorized = false;
   h.setSharedTask(peer);
@@ -334,7 +324,6 @@ it('rejects a guest replacement tool input without consuming the pending request
   await expect(p.promise).resolves.toEqual(originalDecision);
 });
 
-// Codex Default-mode RPCs must expire with an empty answer, never a selected option.
 it('times out an untouched optional question but keeps an active editor pending', async () => {
   const h = harness();
   const untouched = h.request('untouched', 'idle-task', 'ask_user_question', undefined, undefined, false);
@@ -354,8 +343,6 @@ it('times out an untouched optional question but keeps an active editor pending'
   h.cleanup('blocking-task', 'session_closed');
 });
 
-// Bug #14791: Defense-in-depth parity with Host's createInteractionBroker: a duplicate requestId
-// from another session must not overwrite or cancel an existing session's pending interaction.
 it.each(['ask_user_question', 'permission'] as const)('rejects a colliding %s requestId without clobbering or cancelling the earlier session', async (kind) => {
   const h = harness();
   const first = h.request('shared-id', 'session-a', kind);
@@ -368,8 +355,6 @@ it.each(['ask_user_question', 'permission'] as const)('rejects a colliding %s re
   expect(h.entries.get('shared-id')?.sessionId).toBe('session-a');
   expect(first.settled).not.toHaveBeenCalled();
 
-  // Trigger abort synchronously before dispatch settles so interactionRouter invokes onCancel
-  // for session-c; the session ownership check must prevent it from cancelling session-a.
   const abortThird = new AbortController();
   const third = h.request('shared-id', 'session-c', kind, undefined, abortThird.signal);
   abortThird.abort();

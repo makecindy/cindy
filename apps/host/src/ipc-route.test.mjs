@@ -1,17 +1,4 @@
 import { releaseFailure } from './agent/profile-hold.ts';
-/*
- * 测试价值
- * - 生产入口与可观察结果：createHostServer + createHostIpcRoute 的 `POST /api/ipc/<channel>` 与
- *   `POST /control/ipc-manifest`；调用方看到的状态码、拒绝码，以及处理函数是否被执行；
- *   桌面代理 createHostIpcProxy 用真实 fetch 连真实 server + 生产绑定（createHostIpcBindings）时窗口拿到的结果。
- * - Bug／规则依据：docs/host/headless-runtime-plan.md 第 1a 批准入设计（受众先于查表、必须带实例头、
- *   合同指纹、owner 入口与出口两次比对、参数校验先于处理函数、不允许空成功）。
- * - 现有覆盖缺口：新路由；server.test.mjs 只覆盖既有专用路由的实例头；代理与路由各自的测试都用假对象，
- *   路径编码、头名与信封是否对得上只靠共享常量。
- * - 最小失败输入：网页 cookie 调用、缺实例头、旧指纹、处理期间切账号、空白会话 id、处理函数多返回一个字段、
- *   某族绑定了别族的通道、同一通道绑定两次、返回形状表与登记表的字段或可选性不一致。
- * - tier：unit + 进程内联调（真实 loopback HTTP 与内存 SQLite，无外部进程；真实进程见 scripts/ipc-route.e2e.mjs）。
- */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import fs from 'node:fs';
@@ -57,8 +44,6 @@ import { gitExec } from '../../desktop/src/main/worktree/gitExec.ts';
 import { configureProvisionalSessions, markProvisionalSession, isProvisionalSession, resetProvisionalSessionsForTest } from '../../desktop/src/main/localDb/provisionalSessions.ts';
 import { withSendToSessionLock } from '../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 
-// node:test has no default timeout. These tests start subprocesses or use real temporary
-// files; an explicit bound turns a stuck child or lock into a failure, not a stalled gate.
 const TEST_TIMEOUT_MS = 120_000;
 
 const TOKEN = 'ipc-test-token';
@@ -66,7 +51,6 @@ const CHANNEL = 'maker:side-chat:list:v1';
 const ENTRY = findHostIpcEntry(CHANNEL);
 const OWNER = { dataOwnerId: 'owner-1', ownerGeneration: 3 };
 const BACKGROUND = 'maker:session-background-tasks:list';
-/** Unit tests below bind the side-chat channel only; every other entry is declared unsupported. */
 const OTHERS = HOST_IPC_ENTRIES.map(entry => entry.channel).filter(channel => channel !== CHANNEL);
 
 async function serve(t, deps) {
@@ -89,9 +73,6 @@ async function serve(t, deps) {
 const pinned = (extra = {}) => ({ authorization: `Bearer ${TOKEN}`, 'x-cindy-host-instance': 'host-a',
   'x-cindy-ipc-contract': hostIpcFingerprint(ENTRY), ...extra });
 
-// Unit with real HTTP, binary selection and subprocesses. A newer verified
-// install appears after selection while the hold rejects every write admission.
-// The owner changes during a gated CDN read so the egress must drop that reply.
 test('About reads the selected Host engine over HTTP during hold and drops replies across owners', {
   skip: process.platform === 'win32' ? 'Fixture uses POSIX executable scripts' : false,
   timeout: 20_000,
@@ -197,7 +178,6 @@ test('About reads the selected Host engine over HTTP during hold and drops repli
   assert.deepEqual(fingerprint(), before);
   assert.equal(fs.existsSync(inheritedCodexHome), false);
 
-  // A device channel change while checking invalidates the old CDN reply.
   onManifestRequest = () => { inflight.resolve(); return release.promise; };
   const staleChannel = read('codex', { checkLatest: true });
   await inflight.promise;
@@ -205,7 +185,6 @@ test('About reads the selected Host engine over HTTP during hold and drops repli
   release.resolve();
   assert.equal((await staleChannel).latestCheckFailed, true);
 
-  // Actively switch owners after the Host received another manifest request.
   onManifestRequest = async () => {
     owner = { dataOwnerId: 'owner-2', ownerGeneration: OWNER.ownerGeneration + 1 };
   };
@@ -227,9 +206,7 @@ test('admission runs in order and the handler only runs for an admitted call', {
   const code = response => response.body.error?.code ?? response.body.error;
 
   const rejected = [
-    // [label, request, status, code]
     ['no credential', call({ 'x-cindy-host-instance': 'host-a' }), 401, 'unauthorized'],
-    // A browser session learns nothing about registered names, known or not.
     ['web caller, registered', call({ cookie, [HOST_IPC_CALLER_DOCUMENT_HEADER]: 'doc' }), 403, 'audience_denied'],
     ['web caller, unknown', call({ cookie }, undefined, 'maker:nope'), 403, 'audience_denied'],
     ['missing instance pin', call({ authorization: `Bearer ${TOKEN}` }), 428, 'host_instance_required'],
@@ -257,7 +234,6 @@ test('admission runs in order and the handler only runs for an admitted call', {
   assert.equal((await call(pinned({ [HOST_IPC_CALLER_DOCUMENT_HEADER]: 'doc_a-19' }))).status, 200);
   assert.deepEqual(documents, [undefined, 'doc_a-19']);
 
-  // Owner runtime gate (server) answers before the route when the account is not ready.
   const paused = await serve(t, { ipcRoute: route, isOwnerReady: () => false });
   assert.deepEqual((await paused(hostIpcPath(CHANNEL), { headers: pinned(), body: { args: ['p'], owner: OWNER } })).body,
     { error: 'owner_runtime_unavailable' });
@@ -284,13 +260,9 @@ test('a read that straddles an account switch is dropped, and typed errors keep 
   assert.deepEqual(failedSwitch.body, { ok: false, error: { code: 'owner_scope_changed', message: 'Active account changed' } });
   owner = OWNER;
   assert.deepEqual((await call('typed')).body, { ok: false, error: { code: 'NOT_FOUND', message: 'Source task is unavailable' } });
-  // Untyped failures never serialise their text (paths, SQL) to the caller.
   assert.deepEqual((await call('untyped')).body, { ok: false, error: { code: 'INTERNAL', message: 'Host handler failed' } });
 });
 
-// Rule: a model change refused by the task's state is the caller's 409, as PRECONDITION_FAILED,
-// never a server failure; the code and message keep their contract (typed-error.mjs, shared with the
-// server's catch). Gap: these codes answered 500. A typed code outside the table keeps the 500 it had.
 test('model-change refusals answer 409 with their code, and a typed code outside the table stays 500', { timeout: TEST_TIMEOUT_MS }, async t => {
   const codes = ['CREDENTIAL_SWITCH_BUSY', 'MODEL_CONTEXT_USAGE_UNKNOWN', 'MODEL_SELECTION_UNAVAILABLE',
     'MODEL_SWITCH_TASK_RUNNING', 'MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN', 'MODEL_WINDOW_PREPARATION_IN_PROGRESS',
@@ -342,8 +314,6 @@ test('every registered entry is bound or explicitly unsupported; unsupported ans
 
 test('the auth state a proxy stamps from equals the app-session stamp the route compares', { timeout: TEST_TIMEOUT_MS }, t => {
   t = lifoCleanup(t);
-  // Production order: configureHostOwner commits the app session, then main.ts
-  // publishes runtime.owner and projects auth from the session generation.
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-ipc-'));
   t.after(() => { configureHostOwner({ userDataDir: profile, ownerId: null }); fs.rmSync(profile, { recursive: true, force: true }); });
   configureHostOwner({ userDataDir: profile, ownerId: 'owner-consistency' });
@@ -448,37 +418,16 @@ const STUB_BINDINGS_DEPS = {
   invalidatePiEnvironment: () => {},
   refreshCodexMcpEnvironment: async () => ({ codexMcpRefreshed: true }),
   getGhostSetupInteractionBridge: () => null,
-  agentResourceSettings: { isOwnerCurrent: () => true, isOwnerBoundaryPending: () => false },
-  subscriptionPoolQuota: { readUsage: async () => undefined, isOwnerCurrent: () => true, isOwnerBoundaryPending: () => false },
-  pluginAuthor: {
-    fetch: async () => ({}),
-    pluginBaseUrl: () => '',
-    authBaseUrl: () => '',
-    clientVersion: () => '0.0.0',
-    ownerKey: () => null,
-    isOwnerCurrent: () => true,
+  memoryEntries: {
+    getManager: () => null,
+    profileHold: () => null,
+    readOwnerStamp: () => OWNER,
     isOwnerBoundaryPending: () => false,
-  },
-  providerCatalog: {
-    listPresets: () => [],
-    getModelRegistry: () => ({}),
-    scanLocalCli: async () => [],
-    getPendingClaudeStartupProbe: () => undefined,
-    isOwnerCurrent: () => true,
-    isOwnerBoundaryPending: () => false,
-  },
-  agentBinaries: {
-    piKernel: () => ({ state: async () => ({}), check: async () => ({}), install: async () => ({}) }),
-    isOwnerCurrent: () => true,
-    isOwnerBoundaryPending: () => false,
-    assertWritable: () => {},
     profileHoldGeneration: () => 0,
+    assertWritable: () => {},
   },
 };
 
-// The registry families are served from two places while main.ts wiring moves into
-// assembly/: the inline map and the manifest. Minimal failure: a family in neither, in both, or
-// listed twice in the manifest. Tier: runner, in-process.
 test('Host bindings mirror the registry families, and the production table binds every entry once', { timeout: TEST_TIMEOUT_MS }, () => {
   const inline = createHostIpcFamilyBindings(STUB_BINDINGS_DEPS);
   const manifest = HOST_FAMILY_ASSEMBLY.map(entry => entry.family);
@@ -491,15 +440,10 @@ test('Host bindings mirror the registry families, and the production table binds
     assert.deepEqual(Object.keys(bindings).sort(), HOST_IPC_FAMILIES[family].map(entry => entry.channel).sort(), family);
   }
   assert.throws(() => mergeHostIpcBindings({ a: { [CHANNEL]: () => [] }, b: { [CHANNEL]: () => [] } }), /bound twice \(again in b\)/);
-  // Every registered entry bound, none left unsupported: the route's own startup check passes.
   assert.doesNotThrow(() => createHostIpcRoute({ instanceId: 'h', readOwnerStamp: () => OWNER, assertWritable: () => {},
     bindings: createHostIpcBindings(STUB_BINDINGS_DEPS, testAssemblyContext()) }));
 });
 
-// Run a probe family alongside the production manifest through the production
-// factory. Minimal failure: createHostIpcBindings skips the manifest, binds a family with a copy
-// of the ctx main.ts built, or hostIpcResultFields drops or silently overrides manifest fields.
-// Tier: runner, in-process.
 test('createHostIpcBindings serves a manifest family with the ctx main.ts built, and its result fields join the table', { timeout: TEST_TIMEOUT_MS }, async () => {
   const runtime = { owner: 'owner-probe-a' };
   const ctx = testAssemblyContext({ runtime });
@@ -516,7 +460,7 @@ test('createHostIpcBindings serves a manifest family with the ctx main.ts built,
   assert.equal(bound.length, 1);
   assert.equal(bound[0], ctx, 'the family is bound with the very ctx passed in');
   assert.deepEqual(Object.keys(table).sort(),
-    [...Object.keys(createHostIpcBindings(STUB_BINDINGS_DEPS, ctx)), 'assembly-probe:get'].sort());
+    [...Object.keys(createHostIpcBindings(STUB_BINDINGS_DEPS, ctx, HOST_FAMILY_ASSEMBLY)), 'assembly-probe:get'].sort());
   runtime.owner = 'owner-probe-b';
   assert.deepEqual(await table['assembly-probe:get'](['!'], {}), { owner: 'owner-probe-b!' });
 
@@ -527,9 +471,6 @@ test('createHostIpcBindings serves a manifest family with the ctx main.ts built,
   assert.throws(() => hostIpcResultFields([{ ...probe, resultFields: { [inlineChannel]: {} } }]), /declared twice/);
 });
 
-// Type half: the ResultFields tables in ipc-bindings/ stop type checking when the
-// types a handler returns change. This half keeps those tables equal to the
-// registry, so a maker-core field change cannot reach a window as result_mismatch only.
 test('every object in a registered result has a shape table equal to the registry schema', { timeout: TEST_TIMEOUT_MS }, () => {
   const objectTables = (schema, at, out = {}) => {
     if (schema.type === 'array') return objectTables(schema.items, `${at}[]`, out);
@@ -582,25 +523,20 @@ test('desktop proxy and Host route agree over real HTTP with the production bind
 
   assert.deepEqual(await proxy.invoke(ENTRY, ['parent']), [{ id: 'child' }]);
   assert.deepEqual(await proxy.invoke(background, ['running']), { tasks, pendingContinuations: 1 });
-  // Embedded parity: a session this Host does not run has no background tasks.
   assert.deepEqual(await proxy.invoke(background, ['']), { tasks: [], pendingContinuations: 0 });
-  // The Host validator's rejection reaches the window as the IPC error the renderer decodes.
   await assert.rejects(proxy.invoke(ENTRY, ['  ']),
     { code: 'INVALID_PARAMS', message: '[INVALID_PARAMS] argument 1 must not be blank' });
 
-  // An account boundary on the Host: this call fails, the window state is refreshed once, the next call passes.
   owner = { ...OWNER, ownerGeneration: OWNER.ownerGeneration + 1 };
   await assert.rejects(proxy.invoke(background, ['running']), { code: 'OWNER_CHANGED' });
   for (let tries = 0; view.ownerGeneration !== owner.ownerGeneration && tries < 100; tries++) await new Promise(r => setTimeout(r, 10));
   assert.equal((await proxy.invoke(background, ['running'])).pendingContinuations, 1);
 
-  // A contract the Host does not have never reaches the route.
   const calls = events.length;
   await assert.rejects(proxy.invoke({ ...ENTRY, contractVersion: 2 }, ['parent']), { code: 'UNSUPPORTED_CAPABILITY' });
   assert.equal(events.length, calls);
   assert.deepEqual([...new Set(events.map(event => event.outcome))].sort(), ['INVALID_PARAMS', 'ok', 'owner_scope_changed']);
 
-  // An older Host without the route: unsupported, not a raw error.
   const old = createHostServer({ token: TOKEN, instanceId: 'host-old', probe: () => ({}), isOwnerReady: () => true });
   await new Promise(resolve => old.listen(0, '127.0.0.1', resolve));
   t.after(() => old.close());
@@ -609,8 +545,6 @@ test('desktop proxy and Host route agree over real HTTP with the production bind
   await assert.rejects(oldProxy.invoke(background, ['running']), { code: 'UNSUPPORTED_CAPABILITY' });
 });
 
-// Stage 4 Batch 0: generic IPC route write entries, HandlerContext (caller/owner/signal),
-// profile-writability gate, pre-aborted refusal, void results, and real HTTP abort propagation.
 test('write entries enforce assertWritable, receive frozen context, validate void results, and bail on aborted signal', { timeout: TEST_TIMEOUT_MS }, async t => {
   const writeEntry = {
     channel: 'test:setting:write:v1',
@@ -648,14 +582,12 @@ test('write entries enforce assertWritable, receive frozen context, validate voi
     'x-cindy-ipc-contract': hostIpcFingerprint(writeEntry),
   };
 
-  // Profile held: write fails closed with 409 before the handler runs.
   held = true;
   const heldRes = await route.handle({ channel: writeEntry.channel, caller: 'local-api:host-a', headers: writeHeaders, body: { args: ['ok'], owner: OWNER } });
   assert.equal(heldRes.status, 409);
   assert.deepEqual(heldRes.body, { ok: false, error: releaseFailure() });
   assert.equal(calls, 0);
 
-  // Pre-aborted signal: rejected with 499 ABORTED before assertWritable or handler runs.
   const preAborted = new AbortController();
   preAborted.abort();
   const abortedRes = await route.handle({ channel: writeEntry.channel, caller: 'local-api:host-a', headers: writeHeaders, body: { args: ['ok'], owner: OWNER }, signal: preAborted.signal });
@@ -663,7 +595,6 @@ test('write entries enforce assertWritable, receive frozen context, validate voi
   assert.deepEqual(abortedRes.body, { ok: false, error: { code: 'ABORTED', message: 'Request aborted' } });
   assert.equal(calls, 0);
 
-  // Writable: handler receives frozen ctx with verified caller, ingress owner, and live AbortSignal.
   held = false;
   const okRes = await route.handle({ channel: writeEntry.channel, caller: 'local-api:host-a', headers: writeHeaders, body: { args: [null], owner: OWNER } });
   assert.equal(okRes.status, 200);
@@ -674,7 +605,6 @@ test('write entries enforce assertWritable, receive frozen context, validate voi
   assert.equal(seenCtx.signal.aborted, false);
   assert.ok(Object.isFrozen(seenCtx) && Object.isFrozen(seenCtx.owner));
 
-  // Void entry returning a value logs result_mismatch; owner switch mid-write returns 409 owner_scope_changed.
   const leakRes = await route.handle({ channel: writeEntry.channel, caller: 'local-api:host-a', headers: writeHeaders, body: { args: ['leak'], owner: OWNER } });
   assert.equal(leakRes.status, 200);
   assert.equal(events.at(-1).outcome, 'result_mismatch');
@@ -684,7 +614,6 @@ test('write entries enforce assertWritable, receive frozen context, validate voi
   assert.equal(switchRes.status, 409);
   assert.deepEqual(switchRes.body, { ok: false, error: { code: 'owner_scope_changed', message: 'Active account changed' } });
 
-  // Fail closed at startup if any write entry is bound without an assertWritable gate.
   assert.throws(() => createHostIpcRoute({
     instanceId: 'host-a',
     entries: [writeEntry],
@@ -767,8 +696,6 @@ test('client disconnect already completed during readJson aborts before the IPC 
     off(event, fn) { if (listeners.get(`req:${event}`) === fn) listeners.delete(`req:${event}`); return this; },
     async *[Symbol.asyncIterator]() {
       yield Buffer.from(JSON.stringify({ args: ['parent-1'], owner: OWNER }));
-      // Simulate the peer closing after the last body byte while readJson() resolves,
-      // before server.mjs attaches request/response abort listeners.
       fakeRes.closed = true;
     },
   };
@@ -816,13 +743,6 @@ test('HTTP client disconnect aborts ctx.signal inside an in-flight Host IPC hand
   assert.equal(events[0]?.outcome, 'ABORTED');
 });
 
-// Batch 4E. The desktop invokes the current preload names, including the old
-// provisional-commit name. A held profile may answer activity without changing
-// the provisional registry, task row, or runtime. Only executor activity and
-// the live SDK count, including settlement but excluding a paused queue.
-// Gap/minimal input: one paused input, one terminal awaiting its final row,
-// one provisional task committed twice, and one queued commit across a hold or
-// owner boundary. Tier: unit + real loopback, in-memory SQLite, fake SDK.
 async function taskProjectionFixture(t, { persistMessage = async () => {}, project = false } = {}) {
   t = lifoCleanup(t);
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-task-projections-'));
@@ -1074,9 +994,6 @@ for (const boundary of ['hold', 'owner']) {
   });
 }
 
-// Stage 4E review. A hold scheduled from Drizzle's builder executes before a
-// deferred thenable. The actual SQLite trigger distinguishes a valid commit
-// from a write that happened on the wrong side of the boundary.
 test('auto-title commits before the hold microtask and reports the actual SQL result', { timeout: TEST_TIMEOUT_MS }, async t => {
   const f = await taskProjectionFixture(t);
   let held = 0;
@@ -1112,8 +1029,6 @@ test('auto-title preserves a manual title change even if the planned title match
   assert.deepEqual(f.events.filter(event => event.patch?.title), []);
 });
 
-// The initial git init is already complete when MERGE_HEAD is first inspected.
-// A subsequent refusal must leave the repository with an unborn HEAD.
 for (const boundary of ['hold', 'owner']) {
   test(`project draft cannot commit a Git snapshot once ${boundary} changes at MERGE_HEAD`, { timeout: TEST_TIMEOUT_MS }, async t => {
     const f = await taskProjectionFixture(t, { project: true });
@@ -1179,7 +1094,6 @@ test('legacy draft commit waits for the task lock and refuses hold during its SE
     });
     const admitted = f.waitForWriteAdmission();
     const committing = f.legacyCommit();
-    // A bypass of the shared Host path can finish without observing admission.
     assert.equal(await Promise.race([admitted.then(() => 'admitted'), committing.then(() => 'finished')]), 'admitted');
     assert.equal(read.mock.callCount(), 0);
     release.resolve();

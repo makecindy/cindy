@@ -20,6 +20,7 @@ import {
   type CarPlayTranscriptPayload,
   type Connection,
 } from './native';
+import { useCarPlayEnabled } from './useCarPlayEnabled';
 import { selectCarPlayCompanion } from './companion';
 import {
   buildCarPlayCompanionRow,
@@ -81,7 +82,6 @@ export function buildCarPlayTranscriptPayload(
     });
   }
 
-  // Newest-first so CarPlay's CPInformationTemplate live captions pin the latest turns at the top.
   const items = chronological.slice(-MAX_CARPLAY_TRANSCRIPT_ITEMS).reverse();
   return {
     liveDraft: snapshot.transcript.trim(),
@@ -171,11 +171,8 @@ function classifyResolveError(error: unknown): string {
   return 'voiceFailed';
 }
 
-/**
- * A companion voice surface inside the existing account/connection tree, independent of phone
- * routes, backed by the shared MobileVoiceCallHost / `device-link:voice:call` realtime call stack.
- */
 export function CarPlayCompanionBridge() {
+  const enabled = useCarPlayEnabled();
   const api = useChatClient();
   const link = useDeviceLink();
   const latest = useRef(link);
@@ -187,7 +184,7 @@ export function CarPlayCompanionBridge() {
   }, [link.presenceVersion, link.lastPresenceSnapshot]);
 
   useEffect(() => {
-    if (MOBILE_VISUAL_MOCK_ENABLED || !native?.enabled) return;
+    if (MOBILE_VISUAL_MOCK_ENABLED || !enabled || !native) return;
     const car = native;
     const scope = `carplay:${api.owner}:${randomUUID()}`;
     const key = `cindy:carplay:companion:v1:${api.realm}:${api.userId}`;
@@ -528,8 +525,6 @@ export function CarPlayCompanionBridge() {
           return;
         }
 
-        // Release the bridge's lookup hold right as MobileVoiceCallHost takes over
-        // the call-lifetime background hold.
         const releaseLookupHold = releaseResolveConnection;
         releaseResolveConnection = undefined;
         resolving = false;
@@ -629,8 +624,6 @@ export function CarPlayCompanionBridge() {
         if (!next.some((actor) => actor.id === saved)) {
           cindyIds = await api.client.cindyCompanionIds(next, cindyIds, valid);
           if (valid() && cindyIds.length === 0) {
-            // Bucket-only cloud profiles hide the preset. Ask the owning computer
-            // for metadata only when the cloud cannot identify a default Cindy.
             for (const actor of next) {
               if (!valid() || !actor.homeDeviceId) break;
               try {
@@ -642,7 +635,7 @@ export function CarPlayCompanionBridge() {
                   cindyIds = [actor.externalId];
                   break;
                 }
-              } catch { /* An offline companion cannot identify the default. */ }
+              } catch { }
             }
           }
         }
@@ -839,7 +832,7 @@ export function CarPlayCompanionBridge() {
       connection.remove();
       void car.detach(scope).catch(() => undefined);
     };
-  }, [api]);
+  }, [api, enabled]);
 
   return null;
 }

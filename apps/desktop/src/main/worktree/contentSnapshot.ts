@@ -35,7 +35,6 @@ async function indexHash(worktreePath: string): Promise<string> {
   return createHash('sha256').update(await fs.readFile(stdout.trim())).digest('hex');
 }
 
-/** Distinguish a deliberately detached HEAD from an unreadable symbolic ref. */
 export async function readWorktreeHeadRef(worktreePath: string): Promise<string | null> {
   try {
     const { stdout } = await gitExec(['symbolic-ref', '--quiet', 'HEAD'], worktreePath);
@@ -64,7 +63,6 @@ export async function worktreeContentBaselineMatches(
   return !(await hasActiveGitOperationInDir(gitDir).catch(() => true));
 }
 
-/** Run Git against a throwaway index so the live index is never locked or rewritten. */
 async function withTemporaryIndex<T>(run: (env: Record<string, string>) => Promise<T>): Promise<T> {
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-worktree-index-'));
   try {
@@ -74,11 +72,6 @@ async function withTemporaryIndex<T>(run: (env: Record<string, string>) => Promi
   }
 }
 
-/**
- * Untracked nested repositories (`git clone` or `git init` inside the worktree). Git lists
- * them as `dir/` and does not descend into them; a snapshot could keep only a gitlink, and
- * one without a commit makes `git add` fail. Like ignored files they are not preserved.
- */
 async function untrackedNestedRepositories(worktreePath: string, extraEnv: Record<string, string>): Promise<string[]> {
   const { stdout } = await gitExec(['ls-files', '--others', '--exclude-standard', '-z'], worktreePath, { extraEnv, maxBuffer: GIT_LISTING_MAX_BUFFER });
   return stdout.split('\0').filter((entry) => entry.endsWith('/')).map((entry) => entry.slice(0, -1));
@@ -135,12 +128,6 @@ export async function hasTrackedPathsMaskedByIndex(
   return false;
 }
 
-/**
- * `git add` skips files marked assume-unchanged or skip-worktree, so local edits kept that way
- * would be neither saved nor noticed. Clear the marks in the temporary index only; the live
- * index keeps them. A skip-worktree file absent from disk (sparse checkout) keeps its mark,
- * otherwise it would be recorded as deleted.
- */
 async function unmarkHiddenEdits(worktreePath: string, extraEnv: Record<string, string>): Promise<void> {
   const marked: string[] = [];
   for await (const file of pathsMaskedByIndex(worktreePath, { extraEnv, maxBuffer: GIT_LISTING_MAX_BUFFER })) {
@@ -160,11 +147,8 @@ async function runGitAdd(
   extraEnv: Record<string, string>,
 ): Promise<void> {
   try {
-    // Sparse checkouts reject paths outside the cone (such as untracked files or locally
-    // written sparse entries) unless --sparse is passed.
     await gitExec(['add', '--sparse', ...args], worktreePath, { extraEnv });
   } catch (error) {
-    // Git < 2.34 exits 129 for unknown options regardless of locale; fall back cleanly.
     if (error instanceof GitExecError && error.exitCode === 129) {
       await gitExec(['add', ...args], worktreePath, { extraEnv });
       return;
@@ -173,7 +157,6 @@ async function runGitAdd(
   }
 }
 
-/** Stage tracked edits and, with `--all`, new files into a temporary index, skipping nested repositories. */
 async function addWorktreeContent(worktreePath: string, mode: '--all' | '--update', extraEnv: Record<string, string>): Promise<void> {
   await unmarkHiddenEdits(worktreePath, extraEnv);
   const nested = mode === '--all' ? await untrackedNestedRepositories(worktreePath, extraEnv) : [];
@@ -181,24 +164,17 @@ async function addWorktreeContent(worktreePath: string, mode: '--all' | '--updat
     await runGitAdd(worktreePath, [mode, '--', '.'], extraEnv);
     return;
   }
-  // A pathspec file avoids command-line length limits; it lives beside the temporary index.
   const pathspec = path.join(path.dirname(extraEnv.GIT_INDEX_FILE), 'pathspec');
   await fs.writeFile(pathspec, ['.', ...nested.map((entry) => `:(exclude,literal)${entry}`)].join('\0') + '\0');
   await runGitAdd(worktreePath, [mode, `--pathspec-from-file=${pathspec}`, '--pathspec-file-nul'], extraEnv);
 }
 
-/**
- * Copy the live index without advancing its mtime. Git compares each entry's mtime against the
- * index file's mtime to catch same-second, same-size ("racily clean") edits; a newer mtime on
- * the throwaway copy would skip hashing those files and miss uncommitted changes.
- */
 async function copyLiveIndex(sourcePath: string, targetPath: string): Promise<void> {
   const stat = await fs.stat(sourcePath);
   await fs.copyFile(sourcePath, targetPath);
   await fs.utimes(targetPath, Math.floor(stat.atimeMs / 1000), Math.floor(stat.mtimeMs / 1000));
 }
 
-/** Tracked and untracked content that `.gitignore` does not exclude, as a tree. */
 async function fullContentTree(worktreePath: string): Promise<string> {
   return withTemporaryIndex(async (extraEnv) => {
     const { stdout: indexPath } = await gitExec(['rev-parse', '--path-format=absolute', '--git-path', 'index'], worktreePath);
@@ -209,29 +185,16 @@ async function fullContentTree(worktreePath: string): Promise<string> {
   });
 }
 
-/**
- * Same HEAD, staged content and non-ignored files as a snapshot that includes untracked files.
- * Compares content rather than index bytes, so a `git status` stat refresh by an editor does
- * not keep an archived worktree waiting. Older snapshots saved untracked bytes only in the
- * recovery archive, so they never match: callers take a new snapshot before deleting anything.
- */
 export async function worktreeContentMatches(
   worktreePath: string,
   snapshot: NonNullable<WorktreeRecycleRecord['snapshot']>,
 ): Promise<boolean> {
-  // `git add --all` folds staged and unstaged states into one tree, so HEAD and staged content
-  // are checked on both sides of it: a stage or reset meanwhile cannot pass unnoticed.
   return snapshot.untracked === true
     && await worktreeStagedContentMatches(worktreePath, snapshot)
     && await fullContentTree(worktreePath) === snapshot.tree
     && await worktreeStagedContentMatches(worktreePath, snapshot);
 }
 
-/**
- * Files still present in a partially removed or reused checkout must be a subset of the
- * snapshot: missing files are fine, while edited or new non-ignored files stop recovery.
- * Nested repositories were never part of a snapshot and are left alone.
- */
 export async function presentFilesMatchSnapshotTree(
   worktreePath: string,
   tree: string,
@@ -254,11 +217,9 @@ export async function presentFilesMatchSnapshotTree(
   });
 }
 
-/** Write snapshot files that are missing; existing files are never overwritten. */
 export async function checkoutMissingSnapshotFiles(worktreePath: string, tree: string): Promise<void> {
   await withTemporaryIndex(async (extraEnv) => {
     await gitExec(['read-tree', tree], worktreePath, { extraEnv });
-    // Without --force Git skips existing paths and reports them as errors; completeness is checked below.
     await gitExec(['checkout-index', '--all', '--quiet'], worktreePath, { extraEnv }).catch(() => undefined);
     await gitExec(['update-index', '-q', '--refresh'], worktreePath, { extraEnv }).catch(() => undefined);
     const { stdout } = await gitExec(['diff-files', '--name-status', '-z', '--diff-filter=D'], worktreePath, { extraEnv, maxBuffer: GIT_LISTING_MAX_BUFFER });
@@ -266,7 +227,6 @@ export async function checkoutMissingSnapshotFiles(worktreePath: string, tree: s
   });
 }
 
-/** Staged content of the live index, read from a copy so the live index is never locked or rewritten. */
 async function stagedTreeAndGitDir(worktreePath: string): Promise<{ tree: string; gitDir: string } | null> {
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-worktree-index-'));
   const index = path.join(temp, 'index');
@@ -278,7 +238,6 @@ async function stagedTreeAndGitDir(worktreePath: string): Promise<{ tree: string
     });
     return { tree: stdout.trim(), gitDir };
   } catch (error) {
-    // An index that no longer yields a tree (e.g. new merge conflicts) has changed.
     if (error instanceof GitExecError) return null;
     throw error;
   } finally {
@@ -286,11 +245,6 @@ async function stagedTreeAndGitDir(worktreePath: string): Promise<{ tree: string
   }
 }
 
-/**
- * Same HEAD and staged content as the baseline. Unlike the byte hash above, this tolerates
- * stat-cache refreshes (`git status` from another task rewrites the index without changing it),
- * so a long snapshot of a repository in active use is not discarded for nothing.
- */
 export async function worktreeStagedContentMatches(
   worktreePath: string,
   snapshot: NonNullable<WorktreeRecycleRecord['snapshot']>,
@@ -306,7 +260,6 @@ export async function worktreeStagedContentMatches(
   return !(await hasActiveGitOperationInDir(staged.gitDir).catch(() => true));
 }
 
-/** HEAD or the index moved while a snapshot was being captured. */
 export class WorktreeChangedDuringSnapshotError extends Error {
   constructor() {
     super('worktree HEAD or index changed during snapshot');
@@ -320,11 +273,6 @@ export interface UnmergedDiscardBaseline {
   tree: string;
 }
 
-/**
- * Freeze an unmerged worktree's HEAD, live index bytes, and full working-tree content when
- * the user explicitly chose to discard uncommitted changes. Never mutates the live index and
- * creates no synthetic recovery ref or commit.
- */
 export async function captureUnmergedDiscardBaseline(
   worktreePath: string,
 ): Promise<UnmergedDiscardBaseline> {
@@ -342,7 +290,6 @@ export async function captureUnmergedDiscardBaseline(
   return { head, headRef, indexHash: originalIndexHash, tree };
 }
 
-/** Verify HEAD and index bytes still match a frozen unmerged-discard baseline. */
 export async function unmergedDiscardHeadAndIndexMatches(
   worktreePath: string,
   baseline: UnmergedDiscardBaseline,
@@ -353,7 +300,6 @@ export async function unmergedDiscardHeadAndIndexMatches(
     && await indexHash(worktreePath) === baseline.indexHash;
 }
 
-/** Verify HEAD, live index bytes, and full working-tree content match a frozen unmerged-discard baseline. */
 export async function unmergedDiscardBaselineMatches(
   worktreePath: string,
   baseline: UnmergedDiscardBaseline,
@@ -363,13 +309,6 @@ export async function unmergedDiscardBaselineMatches(
     && await unmergedDiscardHeadAndIndexMatches(worktreePath, baseline);
 }
 
-/**
- * Snapshot the actual HEAD, index and file tree without stashing or changing the live checkout.
- * `stagedContentOnly` checks consistency like {@link worktreeStagedContentMatches}, for callers
- * that only need the captured content; the default byte comparison suits destructive recycling.
- * `includeUntracked` also saves new files that `.gitignore` does not exclude, so recycling can
- * delete the directory without any other copy of its bytes.
- */
 export async function captureWorktreeContent(
   worktreePath: string,
   ref: string,
@@ -416,11 +355,9 @@ export async function captureWorktreeContent(
         throw error;
       }
     }
-    // Ignored files (dependencies, build output) and nested repositories are never saved.
     await addWorktreeContent(worktreePath, includeUntracked ? '--all' : '--update', options.extraEnv);
     const { stdout: contents } = await gitExec(['write-tree'], worktreePath, options);
     const tree = contents.trim();
-    // Retain both trees (and any conflict state/commits) through the snapshot ref.
     const commitOptions = { extraEnv: identity };
     const { stdout: indexCommit } = await gitExec(
       ['commit-tree', indexTree, '-p', head, '-m', 'Worktree index recovery'], worktreePath, commitOptions,
@@ -437,13 +374,11 @@ export async function captureWorktreeContent(
       ...(includeUntracked ? { untracked: true as const } : {}),
     };
     try {
-      // Recycling rechecks the full tree before deleting; here only HEAD and staged content matter.
       const unchanged = stagedContentOnly || includeUntracked
         ? await worktreeStagedContentMatches(worktreePath, snapshot)
         : await worktreeContentBaselineMatches(worktreePath, snapshot);
       if (!unchanged) throw new WorktreeChangedDuringSnapshotError();
     } catch (error) {
-      // No caller ever learns of this ref, so no journal or sweep could release it later.
       await gitExec(['update-ref', '-d', ref, commit], worktreePath).catch(() => undefined);
       throw error;
     }
@@ -455,12 +390,6 @@ export async function captureWorktreeContent(
 
 export const SNAPSHOT_REF_PREFIX = 'refs/cindy/worktree-recovery/';
 
-/**
- * Drop a recovery snapshot ref once nothing can restore from it (restored, superseded, or its
- * task deleted). Only the ref is removed; the repository's own gc reclaims the objects later.
- * The expected commit keeps a concurrently rewritten ref intact. Failure leaves the ref, which
- * is harmless.
- */
 export async function releaseSnapshotRef(
   baseRepo: string,
   snapshot: Pick<NonNullable<WorktreeRecycleRecord['snapshot']>, 'ref' | 'commit'>,
@@ -475,7 +404,6 @@ export async function releaseSnapshotRef(
   }
 }
 
-/** Existing snapshot refs and the commits they point to, read with a single Git process. */
 export async function listSnapshotRefs(
   baseRepo: string,
   options?: Pick<GitExecOpts, 'timeoutMs' | 'deadlineAtMs'>,
@@ -493,14 +421,8 @@ export async function listSnapshotRefs(
   return refs;
 }
 
-/** Above this many entries a removal falls back to timestamps alone; it keeps the journal small. */
 const MAX_DISCARDABLE_ENTRIES = 2_000;
 
-/**
- * Paths a snapshot deliberately leaves out: ignored files (wholly ignored directories collapse
- * to `dir/`) and nested repositories. Recorded when removal begins, so a resumed removal can
- * tell such bytes from files that appeared afterwards. Null when the list would be too long.
- */
 export async function discardableWorktreePaths(worktreePath: string): Promise<string[] | null> {
   const listed = async (args: string[]) => (await gitExec(['ls-files', ...args, '-z'], worktreePath, {
     extraEnv: { GIT_OPTIONAL_LOCKS: '0' }, maxBuffer: GIT_LISTING_MAX_BUFFER,
@@ -511,7 +433,6 @@ export async function discardableWorktreePaths(worktreePath: string): Promise<st
   return entries.length > MAX_DISCARDABLE_ENTRIES ? null : entries;
 }
 
-/** Every path a snapshot tree holds, read from the base repository with one Git process. */
 export async function snapshotTreePaths(baseRepo: string, tree: string): Promise<Set<string>> {
   const { stdout } = await gitExec(['ls-tree', '-r', '-z', '--name-only', tree], baseRepo, { maxBuffer: GIT_LISTING_MAX_BUFFER });
   return new Set(stdout.split('\0').filter(Boolean));

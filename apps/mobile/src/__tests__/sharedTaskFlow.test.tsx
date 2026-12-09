@@ -25,9 +25,6 @@ const h = vi.hoisted(() => ({
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: h.t }) }));
 vi.mock('@react-native-async-storage/async-storage', () => ({ default: { getItem: vi.fn(async () => null), setItem: vi.fn(async () => undefined) } }));
-// PR #8182: shared invitations contain bearer tokens. The selected device relay
-// must differ from the official sharing origin so copy/admission tests catch
-// accidentally sending the token to a relay operator (real screen, unit tier).
 vi.mock('@/config/env', () => ({ DEVICE_LINK_API_BASE_URL: 'https://own-relay.example.test', getOfficialDeviceLinkApiBaseUrl: () => 'https://relay.example.test', APP_SCHEME: 'cindy' }));
 vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
 vi.mock('lucide-react-native', () => ({ Check: () => null, Laptop: () => null, Link: () => null, Users: () => null, Clock: () => null, FileText: () => null, Square: () => null, X: () => null }));
@@ -44,8 +41,11 @@ vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ isAuthenticated: true, 
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => h.link }));
 vi.mock('@/device-link/useSharedTaskApi', () => ({ useSharedTaskApi: () => h.api }));
 vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: h.store }));
+vi.mock('@/session/SessionHeaderNativeControls', () => ({
+  SessionHeaderNativeBlur: ({ height }: { height: number }) => createElement('div', { 'data-testid': 'sharedTask.headerBlur', 'data-height': height }),
+}));
+vi.mock('@/session/useOptionalHeaderHeight', () => ({ useOptionalHeaderHeight: () => 88 }));
 vi.mock('@/session/messageActions', () => ({ writeClipboardText: vi.fn() }));
-// Workflow/authorization tests; platform dialog rendering has separate coverage.
 vi.mock('@/session/useSharedTaskConfirmation', async () => {
   const { showConfirm } = await import('@/platform/chrome/showActionMenu');
   return { useSharedTaskConfirmation: () => ({ confirm: showConfirm, dialog: null }) };
@@ -91,7 +91,6 @@ const detail = { sharedTaskId: 'shared', sessionId: 'task', hostDeviceId: 'deskt
 const owned = (id: string) => ({ sharedTaskId: id.replaceAll(' ', '-'), sessionId: 'task', title: id, ownerAccountId: 'owner', hostDeviceId: 'host' });
 async function render() { await act(async () => root.render(createElement(SharedSessionScreen))); }
 async function click(label: string) {
-  // The account page has a Join tab and a Join submit action; use the latter.
   const buttons = [...element.querySelectorAll('button')];
   const button = (label === 'sharedTask.join' ? buttons.reverse() : buttons).find((button) => button.textContent === label || button.getAttribute('aria-label') === label);
   expect(button, label).toBeDefined(); await act(async () => button!.click());
@@ -115,7 +114,7 @@ beforeEach(() => {
   element = document.createElement('div'); root = createRoot(element);
 });
 afterEach(async () => { await act(async () => root.unmount()); clearSharedTaskInvitationIntent(); setMobileDebugSink(undefined); vi.useRealTimers(); });
-it.each(['dark', 'light'] as const)('backs the native shared-task title over artwork in %s mode', async mode => {
+it.each(['dark', 'light'] as const)('keeps the native iOS shared-task header transparent with feathered blur over artwork in %s mode', async mode => {
   const header = await vi.importActual<typeof import('@/platform/chrome/SimpleStackHeader')>('@/platform/chrome/SimpleStackHeader');
   const live = vi.spyOn(await import('@/platform/chrome/SimpleStackHeader'), 'SimpleStackHeader').mockImplementation(header.SimpleStackHeader);
   onTestFinished(() => { live.mockRestore(); });
@@ -124,17 +123,12 @@ it.each(['dark', 'light'] as const)('backs the native shared-task title over art
     h.selected = selected;
     await render();
     const bar = element.querySelector('header[data-native-fill]')!;
-    expect(bar.getAttribute('data-native-fill')).toBe(selected === 'none' ? 'transparent' :
-      wallpaperReadingFill(palettes[mode].surface, mode, { visibility: 100, blur: 0 }));
-    expect(bar.getAttribute('data-material')).toBe(selected === 'none' ? null : mode === 'dark' ? 'systemMaterialDark' : 'systemMaterialLight');
-    if (selected !== 'none') {
-      const frame = mode === 'dark' ? '#ffffff' : '#000000';
-      expect(contrastRatio(palettes[mode].textPrimary, compositeFill(bar.getAttribute('data-native-fill')!, frame))).toBeGreaterThanOrEqual(4.5);
-    }
+    expect(bar.getAttribute('data-native-fill')).toBe('transparent');
+    expect(bar.getAttribute('data-material')).toBeNull();
+    expect(Boolean(element.querySelector('[data-testid="sharedTask.headerBlur"]'))).toBe(selected !== 'none');
   }
 });
 
-// Exercise the real management route, including tab selection and the uncovered area outside its content.
 it.each(['dark', 'light'] as const)('backs Android shared-task management content in %s mode', async mode => {
   h.mode = mode; h.params = { mode: 'manage' };
   h.api.list.mockResolvedValue([owned('Owned report'), { ...owned('Already joined'), ownerAccountId: 'other' }]);
@@ -164,7 +158,6 @@ it.each(['dark', 'light'] as const)('backs Android shared-task management conten
       expect(element.querySelector('main')!.closest(`[data-fill="${fill}"]`)).toBeNull();
     }
   }
-  // The admission form is another direct child of the same screen over the same wallpaper.
   h.selected = 'custom'; h.params = {};
   await render();
   const intro = [...element.querySelectorAll('span')].find(span => span.textContent === 'sharedTask.joinIntro')!;
@@ -503,8 +496,6 @@ it('replaces stale guest state only for confirmed membership loss and can join a
   await click('sharedTask.returnToTasks');
   expect(h.router.replace).toHaveBeenCalledWith('/devices');
 });
-// #11276: a private row must close on its original host while existing rows retain their route.
-// Unit through the actual management screen, one successful close and one retryable failure.
 it.each([false, true])('closes only confirmed owned tasks and retains failures for retry (private=%s)', async privateFirst => {
   h.params = { sessionId: 'task', deviceId: 'host' };
   h.api.isPrivateOwner.mockImplementation((id: string) => privateFirst && id === 'one');
@@ -560,7 +551,6 @@ it.each(['ios', 'android'] as const)('%s refreshes members after the host reconc
   ] };
   h.link.invoke.mockImplementation(async (_peer, _channel, [command]) => {
     if (command.action === 'remove') {
-      // SharedTaskHost verified the guest is absent while sharing stays active.
       currentDetail = { ...currentDetail, memberLabels: currentDetail.memberLabels.slice(1) };
       return { ok: true };
     }

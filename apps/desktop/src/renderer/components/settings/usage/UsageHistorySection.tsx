@@ -74,7 +74,6 @@ function Card({
 export function UsageHistorySection(): React.JSX.Element {
   const { t, i18n } = useTranslation();
   const { user } = useAuth();
-  // 设备选择与记住的设备目录都属于某个账号:切换账号后不得带着旧账号的设备名或 deviceId。
   const accountKey = user?.id ?? null;
   const [deviceState, setDeviceState] = useState<{ accountKey: string | null; device: string }>({
     accountKey,
@@ -90,7 +89,6 @@ export function UsageHistorySection(): React.JSX.Element {
     device,
     includeTasks: true,
   });
-  // 切换设备时新范围首帧可能还没有 payload; 沿用上次读到的设备列表, 选择器不闪没。
   const [known, setKnown] = useState<{
     accountKey: string | null;
     devices: UsageHistoryDevice[];
@@ -101,14 +99,12 @@ export function UsageHistorySection(): React.JSX.Element {
   const devices =
     history?.devices ?? (known?.accountKey === accountKey ? known.devices : undefined);
   const showDevicePicker = hasPeerUsageDevices(devices) || device !== USAGE_DEVICE_ALL;
-  // 选中的电脑从账号里移除后回到合并视图, 不让选择器停在一个不存在的选项上。
   React.useEffect(() => {
     if (!devices || device === USAGE_DEVICE_ALL || device === USAGE_DEVICE_LOCAL) return;
     if (!buildUsageDeviceOptions(devices).some((option) => option.value === device)) {
       setDevice(USAGE_DEVICE_ALL);
     }
   }, [device, devices]);
-  // 进入页面后第一次读取其它电脑期间给一个轻量提示;之后每分钟的后台同步不再提示,避免闪烁。
   const [firstSyncSettled, setFirstSyncSettled] = useState<string | null | undefined>(undefined);
   React.useEffect(() => {
     if (history && !history.devicesSyncing) setFirstSyncSettled(accountKey);
@@ -118,8 +114,6 @@ export function UsageHistorySection(): React.JSX.Element {
   const [range, setRange] = useState<UsageHistoryRange>('30d');
   const [heatmapWeeks, setHeatmapWeeks] = useState(53);
 
-  // The Today option is an exact-day range too: use the payload's main-side
-  // date anchor so both dropdown and chart entry points show the same selection.
   const selectedDay = usageRangeDay(range, history?.todayKey);
   const rangeLabel = useMemo(() => {
     if (selectedDay) {
@@ -146,14 +140,11 @@ export function UsageHistorySection(): React.JSX.Element {
   const modelRows = useMemo(() => buildModelRows(filteredHistory), [filteredHistory]);
   const auxiliaryRows = useMemo(() => buildAuxiliaryRows(filteredHistory), [filteredHistory]);
   const agentRows = useMemo(() => buildAgentRows(filteredHistory), [filteredHistory]);
-  // 完整历史按 token 排序建立所有模型的配色，不截断前五名，也不随日期筛选重排。
-  // 表格与柱图共用此顺序；history.models 的金额排序不适用于这里。
   const colorOrder = useMemo(
     () => buildModelRows(history).map((m) => usageModelKey(m.agentKind, m.model, m.providerId)),
     [history],
   );
 
-  // 所选范围内产生过 token 的任务(多设备范围含其它电脑的任务)。没有时整张卡片不渲染。
   const taskRows = useMemo(() => buildUsageTaskRows(history, range), [history, range]);
   const taskCoverageStart = useMemo(() => usageTaskCoverageStart(history, range), [history, range]);
   const loading = history === null && refreshing;

@@ -7,7 +7,7 @@ import zhCN from '../../../i18n/locales/zh-CN/common.json';
 
 const mocks = vi.hoisted(() => ({
   auth: { canEnterApp: false, isInitializing: false, isAuthenticated: false, mode: 'signed-out' },
-  db: { localDbGateStatus: 'pending', coverHeld: false },
+  db: { localDbGateStatus: 'pending', coverHeld: false, startupTarget: 'splash' as string },
   env: { status: 'passed' },
   handoff: {
     brandStageMounted: false,
@@ -31,8 +31,15 @@ const mocks = vi.hoisted(() => ({
   openExternal: vi.fn(),
   getLogUploadSettings: vi.fn(),
   writeText: vi.fn(),
+  requestPublicGroup: vi.fn(),
 }));
-vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => mocks.auth }));
+vi.mock('@/contexts/AuthContext', () => ({
+  useAuth: () => mocks.auth,
+  useOptionalAuthUser: () => (mocks.auth.isAuthenticated ? { id: 'user-1' } : null),
+}));
+vi.mock('@/features/bots/chatInviteQueue', () => ({
+  requestPublicGroup: mocks.requestPublicGroup,
+}));
 vi.mock('@/contexts/AppShellCoverContext', () => ({ useAppShellCover: () => mocks.db }));
 vi.mock('@/contexts/EnvCheckContext', () => ({ useEnvCheck: () => mocks.env }));
 vi.mock('@/contexts/LoginHandoffContext', () => ({ useLoginHandoff: () => mocks.handoff }));
@@ -58,6 +65,7 @@ beforeEach(() => {
   mocks.auth.mode = 'signed-out';
   mocks.db.localDbGateStatus = 'pending';
   mocks.db.coverHeld = false;
+  mocks.db.startupTarget = 'splash';
   mocks.env.status = 'passed';
   mocks.handoff.brandStageMounted = false;
   mocks.handoff.phase = 'done';
@@ -188,7 +196,6 @@ describe('startup log support', () => {
     fireEvent.click(policy);
     expect(mocks.openExternal).toHaveBeenCalledOnce();
     expect(mocks.acceptManualLogUploadConsent).not.toHaveBeenCalled();
-    // The button is enabled on commit, before the focus effect runs.
     await act(async () => {
       fireEvent.click(accept);
     });
@@ -200,6 +207,17 @@ describe('startup log support', () => {
     fireEvent.click(upload);
     expect((await screen.findByRole('status')).textContent).toContain('ABCD-EFGH');
     expect(mocks.uploadLogsNow).toHaveBeenCalledExactlyOnceWith();
+  });
+
+  it('offers the official feedback group shortcut after log upload when signed in', async () => {
+    mocks.auth.isAuthenticated = true;
+    render(<UploadLogsRow />);
+    const upload = screen.getByRole<HTMLButtonElement>('button', { name: '上传' });
+    await waitFor(() => expect(upload.disabled).toBe(false));
+    fireEvent.click(upload);
+    expect((await screen.findByRole('status')).textContent).toContain('ABCD-EFGH');
+    fireEvent.click(screen.getByRole('button', { name: zhCN.logSupport.openOfficialGroup }));
+    expect(mocks.requestPublicGroup).toHaveBeenCalledExactlyOnceWith('cindy');
   });
 
   it('does not show the consent action for already-consented users in About', async () => {
@@ -396,12 +414,10 @@ describe('startup log support', () => {
     expect(screen.getByText('app ready [REDACTED]')).toBeTruthy();
     expect(screen.getByText('dev-123')).toBeTruthy();
 
-    // Filter to errors only.
     fireEvent.click(screen.getByRole('radio', { name: '错误 (1)' }));
     expect(screen.queryByText('app ready [REDACTED]')).toBeNull();
     expect(screen.getByText('manifest fetch timeout')).toBeTruthy();
 
-    // Filter by search text.
     const search = screen.getByPlaceholderText(
       zhCN.settings.about.logUpload.preview.searchPlaceholder,
     );
@@ -409,7 +425,6 @@ describe('startup log support', () => {
     expect(screen.getByText(zhCN.settings.about.logUpload.preview.noMatches)).toBeTruthy();
     fireEvent.change(search, { target: { value: '' } });
 
-    // Confirm upload from preview passes the exact previewToken.
     fireEvent.click(
       screen.getByRole('button', {
         name: zhCN.settings.about.logUpload.preview.confirmUpload,
@@ -468,8 +483,6 @@ describe('startup log support', () => {
     expect(screen.getByRole('alertdialog')).toBeTruthy();
   });
 
-  // PR #14626 review P2: closing preview while UploadLogsRow stays mounted must release
-  // the preview snapshot from renderer state and ignore late responses from the closed run.
   it('clears preview records on close and ignores in-flight responses that settle after closing', async () => {
     render(<UploadLogsRow />);
     const previewBtn = await screen.findByRole('button', {
@@ -478,11 +491,9 @@ describe('startup log support', () => {
     fireEvent.click(previewBtn);
     await screen.findByText('manifest fetch timeout');
 
-    // Close preview while UploadLogsRow remains mounted.
     fireEvent.click(screen.getByRole('button', { name: zhCN.logSupport.close }));
     expect(screen.queryByRole('alertdialog')).toBeNull();
 
-    // Reopen with a pending fetch: old preview records must already be cleared instead of flashing back.
     let resolveStale!: (payload: unknown) => void;
     mocks.previewManualLogUpload.mockReturnValueOnce(
       new Promise((resolve) => {
@@ -498,7 +509,6 @@ describe('startup log support', () => {
     ).toBeNull();
     expect(screen.getByText(zhCN.settings.about.logUpload.preview.loading)).toBeTruthy();
 
-    // Close before the in-flight request settles, then settle it and reopen with another pending fetch.
     fireEvent.click(screen.getByRole('button', { name: zhCN.logSupport.close }));
     await act(async () => {
       resolveStale({
@@ -533,8 +543,6 @@ describe('startup log support', () => {
   });
 });
 
-// 用户卡在开屏、主进程日志却显示已登录且数据库就绪时,原先无从判断是哪个门没放行;
-// renderer 日志又不进上传。超时后经 main 记一份启动门快照。
 describe('startup gate stall report', () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
@@ -578,6 +586,17 @@ describe('startup gate stall report', () => {
         mocks.handoff.startSignals.loginPanelMounted = true;
       },
     ],
+    [
+      'a fullscreen route crash screen is already visible without splash cover',
+      () => {
+        mocks.auth.canEnterApp = true;
+        mocks.auth.isAuthenticated = true;
+        mocks.db.localDbGateStatus = 'pending';
+        mocks.db.coverHeld = false;
+        mocks.db.startupTarget = 'route-error';
+        mocks.handoff.brandStageMounted = false;
+      },
+    ],
     ['startup finishes before the threshold', null],
   ])('does not report when %s', (_label, arrange) => {
     if (arrange) {
@@ -596,7 +615,6 @@ describe('startup gate stall report', () => {
     expect(mocks.reportStartupGateStall).not.toHaveBeenCalled();
   });
 
-  // 未登录冷启动:登录页先挂在开屏底下,面板还没显示;开屏卡住时用户看到的仍是开屏。
   it('reports a stuck splash even while the login page is mounted underneath', () => {
     mocks.handoff.brandStageMounted = true;
     mocks.handoff.phase = 'boot';
@@ -612,7 +630,6 @@ describe('startup gate stall report', () => {
     });
   });
 
-  // 在登录页停留超过阈值后再登录:数据库准备的那一小段不能立刻被算成卡住。
   it('times the threshold from when waiting begins, not from page load', () => {
     mocks.handoff.brandStageMounted = true;
     mocks.handoff.startSignals.loginPanelMounted = true;
@@ -635,8 +652,6 @@ describe('startup gate stall report', () => {
     });
   });
 
-  // 登录页停留(或休眠)跨过一天后再卡住:时长超出 main 的白名单上限会让整份快照被拒,
-  // 而每次加载只报一次,诊断就此丢失。
   it('keeps a report from a day-long session within what main accepts', () => {
     mocks.handoff.brandStageMounted = true;
     mocks.handoff.startSignals.loginPanelMounted = true;

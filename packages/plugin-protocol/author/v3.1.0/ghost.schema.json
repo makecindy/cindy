@@ -601,16 +601,6 @@
         }
       ]
     },
-    "linkHosts": {
-      "description": "Exact hostnames used only for plugin discovery (v3).",
-      "type": "array",
-      "items": {
-        "type": "string",
-        "pattern": "\\S"
-      },
-      "minItems": 1,
-      "maxItems": 32
-    },
     "network": {
       "description": "network 能力与访问范围。\n域名白名单 + 凭证声明由插件详情逐项展示,运行期主机代发并守门。",
       "allOf": [
@@ -1370,6 +1360,18 @@
               "const": true
             }
           ]
+        },
+        "byokModelRelay": {
+          "type": "object",
+          "required": [
+            "protocol"
+          ],
+          "properties": {
+            "protocol": {
+              "const": "anthropic-messages"
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": {}

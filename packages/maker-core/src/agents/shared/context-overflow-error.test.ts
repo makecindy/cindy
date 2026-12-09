@@ -2,16 +2,13 @@ import { describe, expect, it } from 'vitest';
 
 import { isContextOverflowErrorMessage, llamaContextSizeRejection } from './context-overflow-error.js';
 
-/** Shared matcher through the Agent entry point: preserve recognized errors and false positives. */
 describe('isContextOverflowErrorMessage', () => {
   it('matches the litellm/Azure phrasing from #1429 (with and without the error code)', () => {
-    // 实踩原文: 结构化 code 字段随 JSON 一起出现
     expect(
       isContextOverflowErrorMessage(
         'API Error: 400 litellm.BadRequestError: AzureException BadRequestError - { "error": { "message": "Your input exceeds the context window of this model. Please adjust your input and try again.", "type": "invalid_request_error", "param": "input", "code": "context_length_exceeded" } }',
       ),
     ).toBe(true);
-    // 只透出 message 正文、code 字段被裁掉时, 语序补条("exceeds ... context window")仍须命中
     expect(
       isContextOverflowErrorMessage(
         'Your input exceeds the context window of this model. Please adjust your input and try again.',

@@ -1,26 +1,3 @@
-//! Places the SYSTEM service's executables in a protected directory.
-//!
-//! Cindy installs per user by default, so its own directory is writable by the
-//! account that installed it. A service started from there would let any
-//! ordinary process on the machine replace a SYSTEM executable — permanently,
-//! and without a prompt. Running the installer from Program Files is one way
-//! to avoid that, but it makes every update ask for an administrator, so this
-//! module takes the other route: while the user is already confirming the
-//! administrator prompt for setup, copy the two helpers into a directory under
-//! Program Files that only administrators and SYSTEM can write, and point the
-//! service at that copy.
-//!
-//! What this does and does not protect:
-//!
-//! * It removes the standing risk. After setup, no ordinary process can reach
-//!   the executable the service starts, so there is no unprompted path to
-//!   SYSTEM.
-//! * Packaged setup additionally checks that the host and input helpers carry
-//!   the same valid Authenticode signer as the running Cindy executable before
-//!   the elevated copy is made. Source-mode setup deliberately uses a separate
-//!   development trust boundary: an unsigned Electron runtime and its locally
-//!   built helpers are accepted only when the explicit development flag is
-//!   present.
 use crate::naming::*;
 use crate::security;
 use crate::win::*;
@@ -33,18 +10,10 @@ use windows_sys::Win32::{
     Foundation::*, Security::Authorization::*, Security::*, Storage::FileSystem::*,
 };
 
-/// Owned by Administrators, written only by Administrators and SYSTEM, read
-/// and executed by everyone. `P` blocks inheritance from Program Files, and
-/// an explicit owner matters as much as the entries: an owner can always
-/// rewrite the entries, so leaving the installing account as owner would hand
-/// that account unprompted write access to a SYSTEM executable.
 const DIRECTORY_RIGHTS: &str = "O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)";
 const FILE_RIGHTS: &str = "O:BAG:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;BU)";
-/// Refuse anything far larger than the helpers, rather than reading without a
-/// limit from a directory the current user can write.
 const MAX_HELPER_BYTES: u64 = 64 * 1024 * 1024;
 
-/// A security descriptor built from SDDL, freed when it goes out of scope.
 struct Descriptor(PSECURITY_DESCRIPTOR);
 impl Drop for Descriptor {
     fn drop(&mut self) {
@@ -76,9 +45,6 @@ impl Descriptor {
             bInheritHandle: 0,
         }
     }
-    /// Applies this descriptor to an existing path, replacing whatever owner
-    /// and entries it had. Only used on the staging directory itself, which
-    /// this feature creates and owns.
     fn apply(&self, path: &Path) -> Staged<()> {
         let mut owner = ptr::null_mut();
         let mut defaulted = 0;
@@ -115,10 +81,6 @@ fn last_error() -> i32 {
     unsafe { GetLastError() as i32 }
 }
 
-/// Reads a helper from the installation while denying every other writer.
-/// Holding the handle across the read means the bytes that land in the
-/// protected copy are the bytes that were checked, not a replacement swapped
-/// in afterwards.
 fn read_exclusively(path: &Path) -> Staged<Vec<u8>> {
     let handle = Handle::new(unsafe {
         CreateFileW(
@@ -153,9 +115,6 @@ fn read_exclusively(path: &Path) -> Staged<Vec<u8>> {
     Ok(bytes)
 }
 
-/// Writes `bytes` to a file created with the fixed descriptor above. The old
-/// file is removed first: Windows ignores the descriptor supplied to an open
-/// of an existing file, so reusing one would silently keep its old owner.
 fn write_protected(path: &Path, bytes: &[u8], rights: &Descriptor) -> Staged<()> {
     match std::fs::remove_file(path) {
         Ok(()) => {}
@@ -186,24 +145,15 @@ fn write_protected(path: &Path, bytes: &[u8], rights: &Descriptor) -> Staged<()>
     file.sync_all().stage(Step::StageWrite)
 }
 
-/// Copies this installation's helpers into its protected directory and returns
-/// the staged host executable. Runs in the elevated setup child, with the
-/// service already stopped so the files it uses can be replaced.
 pub fn stage(installation: &Installation) -> Staged<PathBuf> {
     let bundled = std::env::current_exe().stage(Step::StageRead)?;
     stage_from(installation, &bundled)
 }
 
-/// Stages an installation while running from the protected setup bootstrap.
-/// The bootstrap itself is already in Program Files, so the helper from the
-/// user-writable installation is treated strictly as input bytes.
 pub fn stage_from(installation: &Installation, bundled: &Path) -> Staged<PathBuf> {
     stage_from_verified(installation, bundled, None, None)
 }
 
-/// Stages helpers after the unelevated launcher has measured both source
-/// files. The elevated child re-reads them through non-reparse handles and
-/// compares those bytes before anything reaches the SYSTEM service.
 pub fn stage_from_verified(
     installation: &Installation,
     bundled: &Path,
@@ -233,9 +183,6 @@ pub fn stage_from_verified(
             if code != ERROR_ALREADY_EXISTS {
                 return Err(Failure::new(Step::StagePrepare, code as i32));
             }
-            // A directory that already exists kept the descriptor it was
-            // created with. Reassert ours rather than inheriting whatever an
-            // earlier version, or a repaired Program Files, left behind.
             directory_rights.apply(directory)?;
         }
     }
@@ -258,14 +205,10 @@ pub fn stage_from_verified(
         &file_rights,
     )?;
 
-    // Prove the result before anything is registered with the service manager.
     drop(security::protected_staging(&installation.staged)?);
     Ok(installation.host())
 }
 
-/// Removes a staged copy. Leaving a few megabytes behind is better than
-/// refusing to finish a removal, so a file that will not go is reported but
-/// does not abort the rest.
 pub fn unstage(installation: &Installation) -> Staged<()> {
     match std::fs::remove_dir_all(&installation.staged) {
         Ok(()) => {}
@@ -277,9 +220,6 @@ pub fn unstage(installation: &Installation) -> Staged<()> {
             ))
         }
     }
-    // Take the shared folder with it once the last installation has gone.
-    // Plain `remove_dir` fails while another installation still has a copy
-    // there, which is exactly the wanted behaviour.
     if let Some(root) = installation.staged.parent() {
         let _ = std::fs::remove_dir(root);
     }

@@ -1,7 +1,6 @@
 import { TAB_LABEL_KEY } from '@/lib/tabLabels';
 import { defineSettings, type SettingsSearchModule } from './settingsSearchTypes';
 
-/** Static search metadata owned by this settings module; no component mounting or IPC. */
 export const aboutSettings = defineSettings({
   about: {
     id: 'about',
@@ -99,6 +98,16 @@ export const aboutSettings = defineSettings({
     tab: 'about',
     targetId: 'settings-search-settings-about-logUpload-uploadLabel',
     titleKey: 'settings.about.logUpload.uploadLabel',
+    sectionKey: 'settings.tabs.about',
+  },
+  officialGroup: {
+    id: 'settings.about.social.officialGroupLabel',
+    fallbackTargetId: 'settings-panel-about',
+    tab: 'about',
+    targetId: 'settings-search-settings-about-officialGroup',
+    titleKey: 'settings.about.social.officialGroupLabel',
+    descriptionKey: 'settings.about.social.officialGroupDescription',
+    aliases: ['官方群', '反馈群', '交流群', '社区', 'community', 'feedback group'],
     sectionKey: 'settings.tabs.about',
   },
 });

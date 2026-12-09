@@ -254,12 +254,6 @@ describe('collectMenubarInputs', () => {
     expect(view.usage.scopes.local.monthSummary).toEqual(['1.0K tokens', 'Daily avg 33 tokens']);
   });
 
-  // Owner request 2026-12-05, unit: the usage page charts models first and its engine tab names
-  // each plugin engine. Real entries: collectMenubarInputs -> buildMenubarView. Rows written
-  // before Cindy recorded the engine carry only the model; they read as the generic plugin engine
-  // and stayed apart from the same engine's newer rows. Minimal failing input: one such row whose
-  // model only the installed Antigravity offers, beside a recorded Antigravity row. Every day of
-  // every range must add up to the day's total in both tabs, or the chart and the total disagree.
   it('charts models per range and names plugin engines, including rows recorded before engines were', async () => {
     const engine = {
       key: 'agy:agy', providerId: 'acp-plugin:agy:agy', ghostId: 'agy', harnessId: 'agy', name: 'Antigravity',
@@ -285,7 +279,6 @@ describe('collectMenubarInputs', () => {
     const { models, engines } = scope.breakdowns!;
     const today = (breakdown: { tokens: number[][] }) => breakdown.tokens.at(-1);
     const sum = (values: number[]) => values.reduce((a, b) => a + b, 0);
-    // Auxiliary requests stack apart in both tabs instead of adding to the model they used.
     const auxiliary = rawMainString('usageHistory.auxiliary.label', 'en');
     expect(models['30'].slices.map(slice => slice.color)).toEqual(['model1', 'model2', 'model3', 'model4', 'model5', 'ink2', 'ink3']);
     expect(models['30'].slices[0].id).toBe('model:gemini-4-neon');
@@ -293,7 +286,6 @@ describe('collectMenubarInputs', () => {
     expect(today(models['30'])).toEqual([3500, 1000, 200, 100, 90, 150, 50]);
     expect(models['90'].slices[0].id).toBe('model:old-heavy');
     expect(models['30'].slices.map(slice => slice.id)).not.toContain('model:old-heavy');
-    // An engine known only by its id (uninstalled, recorded without a name) joins the generic one.
     expect(engines['30'].slices.map(slice => [slice.name, slice.color])).toEqual([
       ['Codex', 'codex'], ['Claude Code', 'claude'], ['Pi', 'pi'], ['Antigravity', 'acp'],
       [rawMainString('menubar.harness.acp', 'en'), 'model5'], [auxiliary, 'ink3'],
@@ -304,17 +296,10 @@ describe('collectMenubarInputs', () => {
       expect(models[range].tokens.map(sum)).toEqual(days);
       expect(engines[range].tokens.map(sum)).toEqual(days);
     }
-    // A past day lands on its own row: 2026-10-08 is the fourth of the last seven days.
     const m1 = models['7'].slices.findIndex(slice => slice.id === 'model:m1');
     expect(models['7'].tokens.map(day => day[m1])).toEqual([0, 0, 0, 7, 0, 0, 100]);
   });
 
-  // Owner request 2026-12-05, unit, review follow-up: one plugin engine reads as one slice however
-  // its rows were recorded. Real entries: collectMenubarInputs -> buildMenubarView. The history
-  // stores a model the catalog does not know without its effort suffix, runs through another
-  // computer's model as `…@<provider>`, accounts taken out of the engine as `…~<suffix>`, and
-  // older rows without the engine name. Minimal failing inputs: each row below on its own; any of
-  // them appearing as an extra "plugin engine" or a second Antigravity.
   it('credits every kind of plugin engine row to the engine that ran it', async () => {
     const view = (key: string, name: string, models: string[], extra: object = {}) => ({
       key, providerId: 'acp-plugin:' + key, ghostId: key.split(':')[0], harnessId: key.split(':')[1], name,
@@ -347,14 +332,11 @@ describe('collectMenubarInputs', () => {
     const engines = result.usage.scopes.all.breakdowns!.engines['30'];
     const today = engines.tokens.at(-1)!;
     const plugin = String(rawMainString('menubar.harness.acp', 'en'));
-    // Plugin engines rank by tokens, one slice each.
     expect(engines.slices.slice(3).map((slice, i) => [slice.name, today[i + 3]])).toEqual([
       ['DSH', 8192], ['Antigravity', 7229], [plugin, 514], ['Old Engine', 384], ['Gone', 64],
     ]);
   });
 
-  // Unit (#13768): the overview and widget consume the same account slots before
-  // and after a move; only same-owner, remotely offered pools enter peer reads.
   it('projects eligible Antigravity accounts once across panel, widget and remote overview', async () => {
     const engine = {
       key: 'agy:agy', providerId: 'acp-plugin:agy:agy', ghostId: 'agy', harnessId: 'agy',
@@ -466,12 +448,6 @@ describe('collectMenubarInputs', () => {
     expect(view.details.glm.facts.map(fact => fact.label)).not.toContain('Weekly resets');
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：mimoTokenPlanSource + collectMenubarInputs → buildMenubarView / buildUsageWidgetSnapshot
-  //   输出 MiMo Token Plan 当前周期余量与恢复时间，丢弃过期与 stale 快照，且不归入按量付费。
-  // - 需求依据：小米 MiMo Token Plan 菜单栏、托盘与桌面小组件接入。
-  // - 现有覆盖缺口：此前 menubar/collect 与 widget snapshot 无 mimo-token-plan 家族覆盖。
-  // - 最小失败输入与 tier：有效快照、过期快照与 stale 快照；unit。
   it('projects active MiMo Token Plan cycle to menubar/widget and drops expired or stale readings', async () => {
     const resetsAt = NOW + 10 * 86_400_000;
     const mimoProvider = provider({
@@ -530,7 +506,6 @@ describe('collectMenubarInputs', () => {
     }, NOW).windows).toEqual([]);
   });
 
-  // Tier 2: the same cached peer result is reused across a window reset.
   it('drops expired remote GLM windows at each menu bar collection', async () => {
     const peers = await readRemoteSubscriptions(remoteDeps(async () => ({ ok: true, result: ready({
       ...glmQuota, fiveHour: { usedPercent: 20, resetsAt: NOW + 2 }, weekly: { usedPercent: 35, resetsAt: NOW + 1 },
@@ -584,7 +559,6 @@ describe('collectMenubarInputs', () => {
     }
   });
 
-  // Unit regression: the routing snapshot used to classify a Command Code API-key connection as PAYG.
   it('collects separate engine quotas from the same connection, including mixed plan families', async () => {
     const command = provider({ id: 'custom-command', auth: { method: 'apiKey' }, access: { kind: 'api' },
       routing: {
@@ -617,7 +591,6 @@ describe('collectMenubarInputs', () => {
     }));
   });
 
-  // #13056: the widget and desktop panel share the projected personal account.
   it('projects a single Bailian monthly quota to the panel and widget', async () => {
     const route = { upstream: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', authStrategy: 'api-key-header' as const };
     const personal = (id: string, catalogPresetId = 'aliyun-bailian-token-plan-cn') =>
@@ -687,7 +660,6 @@ describe('collectMenubarInputs', () => {
     });
     const qianfanId = `qianfan-personal:${mixed.id}`;
     const collected = await collectMenubarInputs(inputs);
-    // A plugin may have the identical generic B monogram. Its own quota must stay on mobile.
     const sibling = collected.sources.find(source => source.kind === 'subscription' && source.id === qianfanId);
     if (!sibling || sibling.kind !== 'subscription') throw new Error('missing Qianfan reading');
     collected.sources.push({ ...sibling, id: 'acp:blossom', providerId: 'acp:blossom', family: 'plugin', brand: 'Blossom',
@@ -790,9 +762,6 @@ describe('collectMenubarInputs', () => {
     expect(claude.kind === 'subscription' && claude.windows).toEqual([]);
   });
 
-  // #10110, unit: collectMenubarInputs must display accounts rather than provider entries.
-  // Existing coverage only deduplicated remote sources. Minimal failure: one provider,
-  // two accounts; or two local providers pointing at the same account.
   const pool: SubscriptionPoolView = {
     providerId: 'openai', configured: true, strategy: 'rotate',
     accounts: ['default', 'extra'].map((id, index) => ({
@@ -854,14 +823,6 @@ describe('collectMenubarInputs', () => {
     ]);
   });
 
-  // Routing tree (owner request 2026-12-03; docs/design-rules/macos-menu-bar-quota.md「Routing tree」).
-  // 测试价值
-  // - 生产入口与可观察结果：collectMenubarInputs 读到的智能路由配置，经 buildMenubarView 成为面板的两个范围。
-  // - 规则依据：面板只画新任务真能用到的来源——隐藏的路由、路由里关掉的成员不出现；
-  //   自定义路由里引用合并的供应商的那一行，按该供应商在这个模型上的真实成员读余量。
-  // - 现有覆盖缺口：snapshot.test 从已整理好的路由输入开始，不经过配置和账号池到来源的对应。
-  // - 最小失败输入：一个两账号的池、一条自动合并路由（含一个关掉的成员）、一条引用它的自定义路由、各一条隐藏的。
-  // - tier：unit（依赖全部注入，无 I/O）。
   it('turns the smart-routing config into the merged and custom scopes, without hidden routes or members switched off', async () => {
     const strategy: ModelGroupsConfig['routes'][number]['strategy'] = 'expiring';
     const account = (accountId: string) => ({ agentKind: 'codex' as const, providerId: 'openai', model: 'gpt-5.5', accountId });
@@ -879,7 +840,6 @@ describe('collectMenubarInputs', () => {
           { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.5-mini', off: true },
         ] },
         { id: 'tucked', name: 'Tucked away', strategy, hidden: true, candidates: [account('default')] },
-        // What the runtime adds on read: the merged provider expanded on one model.
         { id: 'auto:openai:gpt-5.5', name: 'OpenAI', strategy, parent: { id: 'auto:openai', name: 'OpenAI', model: 'gpt-5.5' },
           candidates: [account('default'), account('extra'), { ...account('benched'), off: true }] },
       ],
@@ -897,8 +857,6 @@ describe('collectMenubarInputs', () => {
     expect(collected.routes).toHaveLength(2);
     const routing = (await panel(collectDeps)).routing!;
     expect(routing.scopes.map((scope) => [scope.id, scope.nodeIds])).toEqual([['merged', ['m:auto:openai']], ['routes', ['r:daily']]]);
-    // default (Plus, weight 1) has 10% left, extra (Pro, weight 10) has 65%: capacity-weighted
-    // pool total is (1*10 + 10*65)/11 = 60% for both the merged provider and the route's row.
     const openai = routing.nodes['m:auto:openai'];
     expect(openai.cell.value).toBe('60');
     expect(openai.childIds.map((id) => routing.nodes[id].cell.value)).toEqual(['10', '65']);
@@ -906,9 +864,7 @@ describe('collectMenubarInputs', () => {
     expect(row.cell.value).toBe('60');
     expect(row.childIds.map((id) => routing.nodes[id].cell.value)).toEqual(['10', '65']);
     expect(row.childIds.map((id) => routing.nodes[id].detailId)).toEqual(['openai', 'openai:account:extra']);
-    // No routes at all: the view carries no routing and the panel stays the flat list.
     expect((await panel(deps({ readRoutes: () => ({ routes: [] }) }))).routing).toBeUndefined();
-    // Plugin engine model display names resolve on custom routes instead of raw wire ids.
     const agyRoute: ModelGroupsConfig = {
       routes: [{ id: 'expert', name: 'Expert', strategy, candidates: [
         { agentKind: 'acp', providerId: 'acp-plugin:antigravity:agy', model: 'gemini-4-neon' },
@@ -925,10 +881,73 @@ describe('collectMenubarInputs', () => {
     expect(agyCollected.routes).toMatchObject([
       { kind: 'custom', id: 'expert', sources: [{ model: { id: 'gemini-4-neon', name: 'Gemini 4 Neon' } }] },
     ]);
+
+    const remoteAgyProviderId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const remoteStudio = { id: 'studio', name: 'Studio' };
+    const remoteAgyAccounts: MenubarSubscriptionInput[] = [
+      {
+        kind: 'subscription',
+        id: `remote:studio:${remoteAgyProviderId}`,
+        providerId: remoteAgyProviderId,
+        family: 'plugin',
+        logoSvg: '',
+        brand: 'Google Gemini',
+        account: 'sub1@huang.co',
+        plan: 'Google AI Ultra',
+        windows: [{ kind: 'week', label: 'Gemini Models · weekly', displayLabel: 'Gemini Models · weekly', models: ['gemini-4-neon'], usedPercent: 100, resetsAtMs: NOW + 3 * 86_400_000, windowMinutes: 10_080 }],
+        credits: null,
+        creditsUnlimited: false,
+        prepaidUsd: null,
+        updatedAtMs: NOW,
+        pooled: true,
+        device: remoteStudio,
+        accountKeys: [`plugin:account:studio:_root__cindy-antigravity-acp:agy:default`],
+      },
+      {
+        kind: 'subscription',
+        id: `remote:studio:${remoteAgyProviderId}:account:sub2`,
+        providerId: remoteAgyProviderId,
+        family: 'plugin',
+        logoSvg: '',
+        brand: 'Google Gemini',
+        account: 'sub2@huang.co',
+        plan: 'Google AI Ultra',
+        windows: [{ kind: 'week', label: 'Gemini Models · weekly', displayLabel: 'Gemini Models · weekly', models: ['gemini-4-neon'], usedPercent: 53, resetsAtMs: NOW + 4 * 86_400_000, windowMinutes: 10_080 }],
+        credits: null,
+        creditsUnlimited: false,
+        prepaidUsd: null,
+        updatedAtMs: NOW,
+        pooled: true,
+        device: remoteStudio,
+        accountKeys: [`plugin:account:studio:_root__cindy-antigravity-acp:agy:sub2`],
+      },
+    ];
+    const remoteRouteConfig: ModelGroupsConfig = {
+      sourceRoutes: [{
+        id: 'auto:antigravity',
+        name: 'Google Gemini',
+        strategy,
+        sources: [{ providerId: remoteAgyProviderId, agentDeviceId: 'studio' }],
+      }],
+      routes: [{
+        id: 'expert',
+        name: 'Expert',
+        strategy,
+        candidates: [{ agentKind: 'acp', providerId: remoteAgyProviderId, agentDeviceId: 'studio', model: 'gemini-4-neon' }],
+      }],
+    };
+    const remoteCollected = await collectMenubarInputs(deps({
+      listProviders: async () => [],
+      listPluginEngines: () => [],
+      readRemoteSubscriptions: async () => remoteAgyAccounts,
+      readRoutes: () => remoteRouteConfig,
+    }));
+    expect(remoteCollected.routes).toMatchObject([
+      { kind: 'merged', id: 'auto:antigravity', members: [{ providerId: remoteAgyProviderId, agentDeviceId: 'studio', name: 'Google Gemini' }] },
+      { kind: 'custom', id: 'expert', sources: [{ name: 'Google Gemini', members: [{ providerId: remoteAgyProviderId, agentDeviceId: 'studio', name: 'Google Gemini' }] }] },
+    ]);
   });
 
-  // #10405, unit: a legacy connection can own several accounts. Previous fixtures only
-  // used built-in ids, hiding both the missed pool read and the wrong Claude projection.
   it.each(['local', 'remote'])('reads a legacy Codex target pool on %s', async location => {
     const legacy = provider({ id: 'legacy-codex', subscriptionAccountPool: 'openai',
       auth: { method: 'oauth', native: 'codex' }, remoteInvocationEnabled: true,
@@ -952,10 +971,6 @@ describe('collectMenubarInputs', () => {
     if (location === 'remote') expect(calls).not.toContain('maker:usage:account');
   });
 
-  // Owner request 2026-11-29, unit: names chosen on the computer that owns a subscription were
-  // dropped on the user's other computers, which showed only the machine name. Real entries:
-  // readRemoteSubscriptions -> collectMenubarInputs -> buildMenubarView. Minimal failing input:
-  // a peer catalog with a renamed single-account connection and a pool with one named account.
   it('keeps names chosen on the owning computer when its subscriptions are shown elsewhere', async () => {
     const renamed = provider({ id: 'openai-work', source: 'user', name: 'OpenAI · 工作', customName: true,
       subscriptionAccountPool: 'openai', auth: { method: 'oauth', native: 'codex' }, remoteInvocationEnabled: true,
@@ -977,9 +992,6 @@ describe('collectMenubarInputs', () => {
     expect(names).toContain('主力账号 · Peer');
   });
 
-  // #10110 review: email is not a Codex workspace identity. Previous fixtures
-  // only covered different emails; two legal pool entries sharing an email lost
-  // one quota and transferred its running marker. Unit, real collector/peer reader.
   it.each(['local', 'remote'])('keeps same-email Codex workspaces separate on %s', async (location) => {
     const workspaces = { ...pool, accounts: pool.accounts.map((account, index) => ({
       ...account, identity: 'same@example.com', plan: index ? 'team' : 'plus',
@@ -1025,10 +1037,6 @@ describe('collectMenubarInputs', () => {
     expect(collected.sources[0]).toMatchObject({ id: 'openai', account: identity });
   });
 
-  // PR #13558 review (P2), unit: when two local providers read the same account, the kept source
-  // starts tasks on the first provider but borrowed the dropped provider's custom name for its
-  // action label. Real entries: collectMenubarInputs -> buildMenubarView. Minimal failing input:
-  // built-in OpenAI plus a renamed legacy connection on the same account. Tier: unit.
   it('labels a deduplicated account action with the provider it actually starts', async () => {
     const collected = await collectMenubarInputs(deps({
       listProviders: async () => [
@@ -1058,8 +1066,6 @@ describe('collectMenubarInputs', () => {
     expect(collected.sources.map((source) => source.id)).toEqual(['openai', 'other']);
   });
 
-  // #10204 review, unit: quota-only plan metadata was overwritten with null.
-  // Prior fixtures supplied the same plan in both places and missed this loss.
   it.each(['local', 'remote'])('keeps Claude pool plans and per-model windows attached to their account on %s', async location => {
     const claudePool: SubscriptionPoolView = {
       ...pool, providerId: 'anthropic', accounts: pool.accounts.map((account, index) => ({
@@ -1115,8 +1121,6 @@ describe('collectMenubarInputs', () => {
     }
   });
 
-  // Same regression through the peer reader: provider identity must never label another
-  // pooled account's quota. Only unsupported peers may use the default-account fallback.
   function remoteDeps(invoke: RemoteSubscriptionDeps['invoke'], aliases: ProviderView[] = [], providerId = 'openai'): RemoteSubscriptionDeps {
     return { nowMs: NOW, listDevices: async () => ({ devices: [{
       deviceId: 'peer', name: 'Peer', isSelf: false, online: true, remoteControlEnabled: true,
@@ -1130,8 +1134,6 @@ describe('collectMenubarInputs', () => {
     };
   }
 
-  // Unit, production peer collector and menu projection. A two-engine connection previously
-  // queried only Claude Code and silently dropped Pi's exhaustion from smart routing.
   it.each(['kimi', 'opencode-go'] as const)('projects both %s engine quotas for routing and retains only one menu card', async plan => {
     const kimi = plan === 'kimi';
     const offered = provider({
@@ -1175,8 +1177,6 @@ describe('collectMenubarInputs', () => {
     expect(denied.sources).toMatchObject([{ routingAgent: 'claude-code' }]);
   });
 
-  // Tier 2: a redacted catalog offers GLM via its host hint only. Old and
-  // disabled connections must not trigger a quota query or inherit a local account.
   it('reads GLM windows only for an offered same-account connection', async () => {
     const glm = { agents: ['pi'], models: { pi: [] }, auth: { method: 'apiKey' }, remoteInvocationEnabled: true, zhipuCodingPlanUsage: true, zhipuCodingPlanUsageAgents: ['pi'] };
     const read = vi.fn<RemoteSubscriptionDeps['invoke']>(async () => ({ ok: true, result: { status: 'ready', stale: false, snapshot: {
@@ -1240,8 +1240,6 @@ describe('collectMenubarInputs', () => {
   it.each(['openai', 'anthropic'])('uses a serializable default scope for an older %s peer', async (providerId) => {
     const result = await readRemoteSubscriptions(remoteDeps(async (_id, channel, args) => {
       if (channel === 'maker:subscription-accounts') return { ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: 'old peer' } };
-      // A missing array argument becomes null over device-link; the legacy reader rejects
-      // null provider IDs, so pass an explicit provider instead of an undefined placeholder.
       expect(JSON.parse(JSON.stringify(args))).toEqual(providerId === 'openai'
         ? ['codex', 'openai', 'default-subscription-account']
         : ['anthropic', false, 'default-subscription-account']);
@@ -1299,8 +1297,6 @@ describe('collectMenubarInputs', () => {
     expect(collected.usage.days).toHaveLength(90);
   });
 
-  // Unit / #12735: a running task carries only the legacy provider ID. Its
-  // rendered icon must come from the catalogue name, even without quota data.
   it('uses the catalog mark for a legacy Antigravity task without quota data', async () => {
     const providerId = 'acp-plugin:legacy:cli';
     const view = await panel(deps({
@@ -1373,7 +1369,6 @@ describe('collectMenubarInputs', () => {
           provider({ id: 'anthropic', agents: ['claude-code'], routing: { 'claude-code': {} }, models: {} } as never),
         ],
         activities: () => [{ sessionId: 'default-route', phase: 'running', startedAtMs: NOW - 1000 } as never],
-        // No explicit provider: the session runs on Codex's native default.
         sessionRow: async () => ({ title: 'default route', model: 'gpt-5.5', agentKind: 'codex', providerId: null }),
       }),
     );
@@ -1401,12 +1396,6 @@ describe('collectMenubarInputs', () => {
     expect(collected.tasks.map((entry) => entry.sessionId)).toEqual(ordinaryIds.slice(0, 30));
   });
 
-  // 2026-12-03 回归：
-  // - 生产入口与结果：readRemoteSubscriptions + collectMenubarInputs 保留菜单栏去重展示，同时在
-  //   collected.routing 中保留去重前的远端订阅读数和完整的账号池健康/冷却状态（含暂停、登出、受限）。
-  // - 回归依据：menubar distinctRemoteSubscriptions 会剔除与本机同账号的远端已满额来源，
-  //   subscriptionPoolSources 会丢弃暂停账号与 status/coolingScopes，导致智能路由误判远端可用。
-  // - 最小输入：本机 100% 满额 Claude + 远端同账号 100% 满额 Claude + 远端全暂停/带冷却账号池；tier: unit。
   it('preserves pre-deduplication remote readings and full remote pool health in routing metadata without changing menubar tubes', async () => {
     const resetSec = Math.floor((NOW + 4 * 3_600_000) / 1000);
     const fullClaude = {
@@ -1490,7 +1479,6 @@ describe('collectMenubarInputs', () => {
     expect(firstPoolAccount.coolingScopes).not.toHaveProperty('bad');
     expect(firstPoolAccount.coolingScopes).not.toHaveProperty('model:huge');
 
-    // Backward compatibility: older host omitting coolingScopes & custom remote subscriptionPool without providerWeeklyQuotaSource.
     const customRemotePool: SubscriptionPoolView = {
       providerId: 'custom-sub-pool',
       kind: 'openai',
@@ -1566,15 +1554,11 @@ describe('collectMenubarInputs', () => {
       readRemoteSubscriptions: async () => remoteRead.sources,
       readRemoteRoutingPools: async () => remoteRead.pools ?? [],
     }));
-    // Menubar still deduplicates the identical remote account to a single tube.
     expect(collected.sources.filter(source => source.kind === 'subscription')).toHaveLength(1);
-    // Routing snapshot retains BOTH the local and remote readings plus both pools.
     expect(collected.routing?.subscriptions.some(source => source.device?.id === 'peer' && source.providerId === 'anthropic')).toBe(true);
     expect(collected.routing?.pools.find(pool => pool.deviceId === 'peer' && pool.providerId === 'anthropic')?.accounts).toHaveLength(3);
   });
 
-  // 单测：今日任务折算金额时兼容带 provider 前缀 / [1m] 后缀的 sessions.model，
-  // 并在 ACP 自带参考价时仅按同插件引擎折算，绝不拿其他 harness 或其他插件引擎的同名模型价去套未报价 ACP 任务（含缺失 sessionRow 兜底）。
   it('prices today tasks via normalized model keys and same-engine priced ACP rates without cross-pricing unpriced ACP', async () => {
     const today = '2026-04-17';
     const money = (amount: number, kind: 'actual-cost' | 'value-estimate' = 'value-estimate') =>
@@ -1686,7 +1670,6 @@ describe('distinctRemoteSubscriptions', () => {
     expect(distinctRemoteSubscriptions([], [remote('studio', { windows: [] })])).toEqual([]);
   });
 
-  // Regression: a computer going offline (or failing one read) made its accounts vanish from the panel and widgets.
   it('keeps an unreachable computer’s accounts with their age until the retention runs out', () => {
     const seenAtMs = NOW - 3 * 3_600_000;
     const session = { kind: 'session' as const, usedPercent: 80, resetsAtMs: NOW - 60_000, windowMinutes: 300 };
@@ -1702,7 +1685,6 @@ describe('distinctRemoteSubscriptions', () => {
     expect(sources.map((source) => [source.id, source.lastSeenAtMs])).toEqual([
       ['remote:studio', seenAtMs], ['remote:laptop', seenAtMs],
     ]);
-    // A window that reset while the computer was away counts as refilled.
     expect(sources[0]!.windows[1]).toMatchObject({ usedPercent: 0, resetsAtMs: null });
     expect(retainRemoteSubscriptions(seen, read, seenAtMs + REMOTE_RETAIN_MS).sources).toEqual([]);
 
@@ -1723,7 +1705,6 @@ describe('topModels', () => {
   });
 });
 
-// Unit: Kimi quota must not inherit Codex plan identity or show expired/stale amounts.
 it('maps Kimi periods and removes expired or stale numbers from the menu bar', () => {
   const account = provider({ id: 'kimi-coding', name: 'Kimi Code' });
   const result = { status: 'ready', stale: false, snapshot: { kind: 'kimi-coding-quota', fetchedAt: NOW, windows: [
@@ -1754,8 +1735,6 @@ it('maps OpenCode Go rolling, weekly and monthly windows without showing stale n
   expect(opencodeGoSource(account, { ...result, stale: true } as never, NOW).windows).toEqual([]);
 });
 
-// iPhone usage widgets split each day by model: the five with the most tokens in the last 30 days keep
-// their own series and everything else is summed last.
 it('splits daily value and tokens by the five busiest models and sums the rest', () => {
   const money = (amount: number) => ({ amount, currency: 'USD', approximate: false, kind: 'actual-cost' }) as const;
   const days = dayKeysEndingAt('2026-10-11', 2);
@@ -1771,8 +1750,6 @@ it('splits daily value and tokens by the five busiest models and sums the rest',
   expect(series.tokens[1]).toEqual([60_000, 50_000, 40_000, 30_000, 20_000, 10_000]);
 });
 
-// Usage rows keep wire ids; the panel and widgets show catalog names and count one model once,
-// whichever route (Claude Code, Pi through a namespaced provider) it ran on.
 it('labels usage with catalog display names and folds route variants together', () => {
   const money = (amount: number) => ({ amount, currency: 'USD', approximate: false, kind: 'actual-cost' }) as const;
   const days = dayKeysEndingAt('2026-10-11', 1);
@@ -1802,11 +1779,6 @@ it('includes auxiliary tokens in widget totals without inventing a Claude harnes
   expect(scope.modelSeries?.tokens).toEqual([[1100, 0]]);
 });
 
-// Unit: plugin engines reporting account usage must enter the menu bar collector (windows and
-// balance-only), mark running ACP tasks as consuming, stay distinct across engines/computers,
-// and appear in remote peer collection when offered remotely. Minimal failing inputs: collector
-// skips listPluginEngines, consumingSourceIds ignores acp-plugin: providerId, or remote read
-// omits maker:list-plugin-engines / maker:get-plugin-engine-usage.
 describe('plugin engine quota collection', () => {
   const engine = (overrides: Record<string, unknown> = {}) => ({
     key: 'dsh:dsh',
@@ -1878,19 +1850,6 @@ describe('plugin engine quota collection', () => {
     expect(collected.sources.map((s) => s.id)).toEqual([dsh.providerId, gemini.providerId]);
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：collectMenubarInputs → buildMenubarView → buildUsageWidgetSnapshot；
-  //   菜单栏/托盘液柱与手机小组件的数字和倒计时。
-  // - 依据：群友反馈 Antigravity 只在用 Gemini（5h 96%／周 91%），液柱却显示 Claude and GPT 组的周 21%；
-  //   docs/design-rules/macos-menu-bar-quota.md「Every subscription tube shows its weekly window」多组插件条。
-  // - 覆盖缺口：既有 #14509 用例只覆盖单组或无用量信号，液柱一律取几组里最紧的周窗。
-  // - 最小失败输入：两组周窗 91%／21%，近 7 天只有 Gemini 模型的 acp 用量 → 旧逻辑读 21。
-  //   #14837 回归：任务已切到 Claude 但历史仍是 Gemini → 读 21；两个独立供应商共用模型且
-  //   历史无供应商 ID → 不跨账号猜测；同一池只有一个运行账号 → 不更新空闲账号的分组。
-  //   本机账本也含借用电脑执行的 ACP 用量 → 只认执行端账号证据，控制端的远端任务
-  //   及任务结束后其账本记录均不能把本机 Claude 21% 误报为 Gemini 91%。
-  //   同一账号同时报告 Gemini 与无法匹配的模型 → 不能只按已知模型选组。
-  // - tier：unit，纯函数投影，无 I/O。
   describe('multi-group plugin account reads the group in use', () => {
     const DAY_MS = 86_400_000;
     const multi = engine({
@@ -1991,7 +1950,6 @@ describe('plugin engine quota collection', () => {
       const { built, widget } = await view(options);
       expect(built.sources[0]).toMatchObject({ id: multi.providerId, value, valueUnit: '%', resetsAtMs });
       expect(widget.sources[0]).toMatchObject({ id: multi.providerId, value, unit: '%' });
-      // Both groups remain available in the detail tabs, independent of the compact bar.
       expect(built.details[multi.providerId].groups?.map(({ label, legend }) =>
         [label, legend.map(item => item.label)],
       )).toEqual([
@@ -2023,9 +1981,6 @@ describe('plugin engine quota collection', () => {
     });
   });
 
-  // Regression / unit: Antigravity (Google Gemini) always defaults flat tube, widget, and detail
-  // defaultGroupId to Gemini Models across non-pooled, pooled idle, and Claude-running states
-  // (aligned with #15939), while preserving both Gemini and Claude & GPT groups in detail.
   it.each([
     ['legacy non-pooled without focusModels', false, undefined],
     ['pooled idle without focusModels', true, []],
@@ -2085,8 +2040,6 @@ describe('plugin engine quota collection', () => {
     ]);
   });
 
-  // Unit: quota cards are provider surfaces (Google Gemini logo across installed,
-  // scoped and older catalog identities), while task rows keep the Antigravity harness logo.
   it.each([
     ['agy', 'acp-plugin:agy:agy', 'My renamed engine', logoForKind('google', 'Google Gemini')],
     [undefined, 'acp-plugin:_root__agy-plugin:agy', 'My renamed engine', logoForKind('google', 'Google Gemini')],
@@ -2103,7 +2056,6 @@ describe('plugin engine quota collection', () => {
     );
   });
 
-  // #14509:插件窗口必须按周期分类(周/会话),主数字才能读周窗口;时长要保留供节奏计算。
   it('#14509: classifies plugin windows by duration and label, preserving windowMinutes', () => {
     const source = pluginEngineSource(
       { key: 'agy:agy', providerId: 'acp-plugin:agy:agy', name: 'Antigravity' },
@@ -2131,7 +2083,6 @@ describe('plugin engine quota collection', () => {
     expect(source.windows.map((w) => w.kind)).toEqual(['custom', 'custom']);
   });
 
-  // review:周判定必须有界(6–8 天),30 天窗口不是周窗口,不得挤掉更紧的日窗口。
   it('#14509: monthly windows are not weekly and keep the tightest-window fallback', () => {
     const source = pluginEngineSource(
       { key: 'agy:agy', providerId: 'acp-plugin:agy:agy', name: 'Antigravity' },
@@ -2144,7 +2095,6 @@ describe('plugin engine quota collection', () => {
     expect(source.windows.map((w) => w.kind)).toEqual(['custom', 'custom']);
   });
 
-  // review:分类后详情仍须显示插件原始标签(模型组名),不能只剩重复的 Weekly/5-hour。
   it('#14509: classified plugin windows keep the original label for display', () => {
     const source = pluginEngineSource(
       { key: 'agy:agy', providerId: 'acp-plugin:agy:agy', name: 'Antigravity' },
@@ -2225,8 +2175,6 @@ describe('plugin engine quota collection', () => {
       windows: [{ kind: 'custom', label: 'Pro', usedPercent: 40 }],
     });
 
-    // Regression (#12247 review): transient plugin-list failure must retain previously seen remote
-    // plugin quota and mark the read incomplete instead of treating the error as an empty list.
     const previousSeen = new Map([[read.sources[0]!.id, { source: read.sources[0]!, seenAtMs: NOW }]]);
     const transientFail = await readRemoteSubscriptions({
       nowMs: NOW + 60_000,
@@ -2254,7 +2202,6 @@ describe('plugin engine quota collection', () => {
       lastSeenAtMs: NOW,
     });
 
-    // An old host returning CHANNEL_NOT_ALLOWED (or an explicit empty list) is complete and drops removed engines.
     const unsupported = await readRemoteSubscriptions({
       nowMs: NOW + 120_000,
       listDevices: async () => ({
@@ -2272,10 +2219,6 @@ describe('plugin engine quota collection', () => {
     expect(retainRemoteSubscriptions(previousSeen, unsupported, NOW + 120_000).sources).toEqual([]);
   });
 
-  /* 测试价值：Codex/Claude/Grok 订阅与订阅账号池采集此前忽略供应商重命名与账号自定义名称，固定用邮箱前缀。
-   * 真实入口：collectMenubarInputs -> codexSource / claudeSource / subscriptionPoolSources -> buildMenubarView。
-   * 可观察结果：单账号池重命名供应商后菜单栏显示供应商名；多账号池保留各账号区分且支持逐账号 label 覆盖，新建任务文案指向重命名后的供应商。
-   * 最小失败输入：customName: true 的 OpenAI 单账号池与双账号池。tier：unit。 */
   it('propagates renamed subscription providers and custom account labels without collapsing multi-account pools', async () => {
     const single = await collectMenubarInputs({
       nowMs: NOW,
@@ -2400,8 +2343,6 @@ describe('plugin engine quota collection', () => {
     expect(view.details['openai:account:second'].title).toBe('团队号池');
     expect(view.details['openai:account:second'].actionLabel).toBe('Start a task with 团队号池');
 
-    // Legacy user OAuth connections: full collectMenubarInputs -> buildMenubarView verification
-    // for single-account alias precedence/restoration ("OpenAI · 工作") and multi-account pool ("工作池").
     const generatedLegacy = codexSource(provider({
       id: 'openai-legacy',
       source: 'user',

@@ -123,8 +123,6 @@ async function post(url: string, body: unknown): Promise<{ status: number; text:
   return { status: res.status, text: await res.text() };
 }
 
-// #9928 / integration: an upstream 404 names one unsaved reasoning item in a
-// stateless replay. Legacy 400/422 rule tests do not cover this status or its buffer limit.
 describe('stateless Responses reasoning recovery', () => {
   const missingReasoningItemRecoveryRule = createMissingReasoningItemRecoveryRule(() => true);
   const stale = { type: 'reasoning', id: 'rs_deepseek', encrypted_content: null };
@@ -177,8 +175,6 @@ describe('stateless Responses reasoning recovery', () => {
     expect(upstream.bodies.map((body) => JSON.parse(body))).toEqual([request, recovered]);
   });
 
-  // Live #9928 repro: the gateway produced both a summary-only item and a
-  // sealed item from the foreign provider in the same history.
   it('recovers the named encrypted reasoning rejection after the missing-item retry', async () => {
     const foreignSealed = { type: 'reasoning', id: 'rs_foreign_sealed', encrypted_content: 'foreign' };
     const invalid = JSON.stringify({ error: {
@@ -297,7 +293,6 @@ describe('anthropic-compat-proxy loopback port guard', () => {
       res.end('{}');
     });
     const port = Number(new URL(upstream.url).port);
-    // 上游先关掉:自定义供应商指向的本地代理 / SSH 隧道没起来,端口无监听。
     await upstream.close();
 
     proxy = await createAnthropicCompatProxy({
@@ -315,11 +310,6 @@ describe('anthropic-compat-proxy loopback port guard', () => {
     expect(json.error.message).toMatch(/local proxy or an SSH tunnel/);
   });
 
-  // 测试价值(unit,真实回环 HTTP):生产入口 createAnthropicCompatProxy 转发 /responses;
-  // 上游在请求体还没传完时关掉连接,客户端收 502「upstream unreachable: write EPIPE」。
-  // 2026-11-19 Codex 远程压缩反复以此失败,日志只有错误文案,分不清是请求过大、复用了
-  // 失效连接还是超时;现有用例只覆盖回环 ECONNREFUSED。最小失败输入:4 MiB 请求体,
-  // 上游收到首块数据即断开 → 失败日志须带字节数、耗时、连接是否复用,且不含 base path / query。
   it('logs size, timing and connection reuse when the upstream drops the connection mid-upload', async () => {
     const server = createServer((req) => {
       req.once('data', () => req.socket.destroy());
@@ -875,6 +865,25 @@ describe('anthropic-compat-proxy loopback port guard', () => {
     ]);
   });
 
+  it('settles request-scoped transform state for each locally handled route', async () => {
+    const onRequestSettled = vi.fn();
+    const requestTransform: RequestTransform = vi.fn((body) => body);
+    requestTransform.onRequestSettled = onRequestSettled;
+    proxy = await createAnthropicCompatProxy({
+      upstream: 'http://127.0.0.1:1',
+      routingTransform: () => ({
+        localHandler: async ({ res }) => { res.writeHead(200).end('{}'); },
+      }),
+      transformRequest: [requestTransform],
+    });
+
+    for (const model of ['first', 'second']) {
+      expect((await post(proxy.url, { model })).status).toBe(200);
+    }
+    expect(requestTransform).not.toHaveBeenCalled();
+    expect(onRequestSettled.mock.calls).toEqual([[1], [2]]);
+  });
+
   it('settles request-scoped transform state after a non-2xx response', async () => {
     const upstream = await startFakeUpstream((_idx, _body, res) => {
       res.writeHead(503, { 'content-type': 'application/json' });
@@ -1200,7 +1209,6 @@ describe('unsupported native tool references (#8593)', () => {
     proxy = await createAnthropicCompatProxy({ upstream: upstream.url,
       transformRequest: [repairToolExchangeAdjacency, dedupeDuplicateToolUseIds],
       recoveryRules: [createToolReferenceRecoveryRule()] });
-    // Reuse the original persisted history on both turns; recovery must not require editing it.
     for (let turn = 0; turn < 2; turn++) {
       const response = await fetch(`${proxy.url}/v1/messages`, { method: 'POST',
         headers: { 'content-type': 'application/json' }, body: JSON.stringify(request) });
@@ -1814,8 +1822,6 @@ describe('anthropic-compat-proxy encrypted content retry', () => {
     expect(upstream.bodies).toHaveLength(2);
     expect((await post(proxy.url, body)).status).toBe(200);
 
-    // 第二轮应在发上游前主动剥离，只新增一次请求；若 marker 错记成改写后的
-    // grok-4.5，会被入站 xai/grok-4.5 reconcile 清掉，再次产生 422 + retry。
     expect(upstream.bodies).toHaveLength(3);
     expect(upstream.bodies[2]).not.toContain('encrypted_content');
     expect(upstream.bodies.map((requestBody) => JSON.parse(requestBody).model)).toEqual([
@@ -2017,17 +2023,8 @@ async function postMessages(url: string): Promise<{ status: number; text: string
   return { status: res.status, text: await res.text() };
 }
 
-// 测试价值(unit,真实回环 HTTP):生产入口 createAnthropicCompatProxy 的转发路径拼接。
-// #12233 抓包实证:自定义供应商的 Messages 地址常存成 …/v1(Pi/Codex 通道需要带 /v1),
-// Claude Code CLI 自己又补 /v1/messages,转发层把上游 basePath 与有效请求路径直接相加,
-// 拼出 /v1/v1/messages,上游空 404 被误报为「模型不存在」;连接探测
-// (joinAnthropicMessagesUrl)已去重,所以「测试连接」通过而会话失败。Bug 依据:#12233;
-// 现有覆盖缺口:转发用例的 upstream 一律不带路径前缀,从未覆盖 basePath 与入站 /v1 的
-// 重叠。最小失败输入:upstream base 以 /v1 结尾 + 入站 POST /v1/messages?beta=true →
-// 修复前上游实收 /v1/v1/messages?beta=true。tier:unit(真实回环服务器,不 mock 网络层)。
 describe('anthropic-compat-proxy upstream base /v1 overlap (#12233)', () => {
   it('forwards /v1/messages to a /v1-suffixed base without duplicating the prefix, keeping ?beta=true', async () => {
-    // 模拟上游仅在 /v1/messages 返回有效回复,其它路径空 404(对齐 issue 抓包)。
     const seen: string[] = [];
     const server = createServer((req, res) => {
       seen.push(req.url ?? '');
@@ -2082,8 +2079,6 @@ describe('anthropic-compat-proxy upstream base /v1 overlap (#12233)', () => {
       routingTransform: () => ({ pathOverride: '/v1/messages?beta=true' }),
     });
 
-    // 入站路径刻意与 pathOverride 不同（否则转发层忽略 override 时本用例也会过，
-    // 「显式 requestPath 优先」这条规则就没有回归保护——greptile P2 指出）。
     const res = await fetch(`${proxy.url}/v1/responses`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'thread-id': 'thread-a' },
@@ -2352,7 +2347,6 @@ describe('anthropic-compat-proxy routingTransform', () => {
       upstream: custom.url,
       transformRequest: [],
       routingTransform: () => {
-        // collectRequestBody 已经结束;若盖章拖到这里,会把 B 当成起始 scope。
         ownerScope = 'cloud:owner-b:2';
         return { headerOverride: { authorization: 'Bearer previous-owner' } };
       },
@@ -2509,7 +2503,6 @@ describe('anthropic-compat-proxy routingTransform', () => {
       transformRequest: [],
       routingTransform: (body) => {
         const model = (body as { model?: string }).model ?? '';
-        // 折扣: 默认 upstream(gateway) + 换 gateway key; 普通: override 到 chatgpt + 透传原 auth
         if (model.startsWith('codex/')) return { headerOverride: { authorization: 'Bearer gw-key' } };
         return { upstreamOverride: chatgpt.url };
       },
@@ -2534,8 +2527,6 @@ describe('anthropic-compat-proxy routingTransform', () => {
     proxy = await createAnthropicCompatProxy({
       upstream: gateway.url,
       transformRequest: [],
-      // 模拟 OAuth 模式: provider 路由模型换 gateway key 并抹掉 OAuth 专用 beta header。
-      // claude-* 透传(不动 header, 保留 oauth beta)。
       routingTransform: (body) => {
         const model = (body as { model?: string }).model ?? '';
         if (model.startsWith('claude-')) return null;
@@ -2543,7 +2534,6 @@ describe('anthropic-compat-proxy routingTransform', () => {
       },
     });
 
-    // provider 路由模型: 客户端带 oauth bearer + oauth beta → 上游应收到 gateway key 且无 beta。
     const provider = await fetch(`${proxy.url}/v1/messages`, {
       method: 'POST',
       headers: {
@@ -2558,7 +2548,6 @@ describe('anthropic-compat-proxy routingTransform', () => {
     expect(gateway.headers.at(-1)?.authorization).toBe('Bearer gw-key');
     expect(gateway.headers.at(-1)?.['anthropic-beta']).toBeUndefined();
 
-    // claude-* 透传: header 原样保留(decision=null)。
     const anthropic = await fetch(`${proxy.url}/v1/messages`, {
       method: 'POST',
       headers: {
@@ -2581,13 +2570,11 @@ describe('anthropic-compat-proxy routingTransform', () => {
 
     proxy = await createAnthropicCompatProxy({
       upstream: chatgpt.url,
-      // transform 去掉 codex/ 前缀(发上游的 body.model 变 gpt-5.5)
       transformRequest: [(body) => {
         const b = body as { model?: string };
         if (typeof b.model === 'string' && b.model.startsWith('codex/')) return { ...b, model: b.model.slice('codex/'.length) };
         return null;
       }],
-      // routing 看原始 body, 仍能识别 codex/ 前缀 → 落 gateway
       routingTransform: (body) => {
         const model = (body as { model?: string }).model ?? '';
         return model.startsWith('codex/') ? { upstreamOverride: gateway.url } : null;
@@ -2597,7 +2584,7 @@ describe('anthropic-compat-proxy routingTransform', () => {
     await post(proxy.url, { model: 'codex/gpt-5.5', input: [] });
     expect(gateway.bodies).toHaveLength(1);
     expect(chatgpt.bodies).toHaveLength(0);
-    expect(JSON.parse(gateway.bodies[0]).model).toBe('gpt-5.5'); // 发上游已去前缀
+    expect(JSON.parse(gateway.bodies[0]).model).toBe('gpt-5.5');
   });
 
   it('without routingTransform, always uses default upstream (backward compat)', async () => {
@@ -2610,7 +2597,6 @@ describe('anthropic-compat-proxy routingTransform', () => {
 
   it('runs routingTransform for body-less GET (e.g. /models poll) with undefined body and applies upstreamOverride', async () => {
     const gateway = await startFakeUpstream((_i, _b, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ from: 'gateway' })); });
-    // 模拟"凭证原生后端"(codex 的 /models 在 oauth 态应被 override 到这里)。
     const official = await startFakeUpstream((_i, _b, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ from: 'official' })); });
     upstreamClose = async () => { await gateway.close(); await official.close(); };
 
@@ -2619,7 +2605,6 @@ describe('anthropic-compat-proxy routingTransform', () => {
       upstream: gateway.url,
       transformRequest: [],
       routingTransform: (body, ctx) => {
-        // GET 没有 body → routingTransform 现在也会被调用,body 为 undefined,可据 url 路由控制面请求。
         if (ctx.method === 'GET' && ctx.url.startsWith('/models')) {
           bodyForGet = body;
           return { upstreamOverride: official.url };
@@ -2630,9 +2615,9 @@ describe('anthropic-compat-proxy routingTransform', () => {
 
     const res = await fetch(`${proxy.url}/models?client_version=0.135.0`, { method: 'GET' });
     expect(JSON.parse(await res.text())).toMatchObject({ from: 'official' });
-    expect(bodyForGet).toBeUndefined();              // GET 以 undefined body 调 transform
+    expect(bodyForGet).toBeUndefined();
     expect(official.paths.at(-1)).toContain('/models');
-    expect(gateway.bodies).toHaveLength(0);          // 没掉默认上游
+    expect(gateway.bodies).toHaveLength(0);
   });
 
   it('GET with a null-returning routingTransform still uses default upstream (backward compat)', async () => {
@@ -2641,7 +2626,7 @@ describe('anthropic-compat-proxy routingTransform', () => {
     proxy = await createAnthropicCompatProxy({
       upstream: gateway.url,
       transformRequest: [],
-      routingTransform: () => null, // 任何请求都不 override
+      routingTransform: () => null,
     });
     const res = await fetch(`${proxy.url}/models`, { method: 'GET' });
     expect(JSON.parse(await res.text())).toMatchObject({ from: 'gateway' });
@@ -2650,7 +2635,6 @@ describe('anthropic-compat-proxy routingTransform', () => {
 
   it('▶ inbound 日志的 upstreamBase 显示本请求**最终**发往的 upstream(override / 默认)', async () => {
     const gateway = await startFakeUpstream((_i, _b, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{}'); });
-    // 模拟"订阅直连"上游(per-session 选 Anthropic 时 routingTransform 会 override 到它)。
     const direct = await startFakeUpstream((_i, _b, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{}'); });
     upstreamClose = async () => { await gateway.close(); await direct.close(); };
 
@@ -2658,7 +2642,6 @@ describe('anthropic-compat-proxy routingTransform', () => {
     proxy = await createAnthropicCompatProxy({
       upstream: gateway.url,
       transformRequest: [],
-      // gpt-* → override 到 direct(订阅直连);其余 → null(走默认 gateway upstream)。
       routingTransform: (body) => {
         const model = (body as { model?: string }).model ?? '';
         return model.startsWith('gpt-') ? { upstreamOverride: direct.url } : null;
@@ -2666,11 +2649,9 @@ describe('anthropic-compat-proxy routingTransform', () => {
       logger: { isDebugEnabled: () => true, debug: (msg, ctx) => debugs.push({ msg, ctx }) },
     });
 
-    // override 命中 → inbound 日志的 upstreamBase 是最终落点(direct),不是默认 gateway。
     await post(proxy.url, { model: 'gpt-5.5', input: [] });
     expect(debugs.find((d) => d.msg.includes('inbound request'))?.ctx?.upstreamBase).toBe(direct.url);
 
-    // 无 override(decision=null)→ inbound 日志回落默认上游 gateway。
     debugs.length = 0;
     await post(proxy.url, { model: 'claude-opus-4-8', input: [] });
     expect(debugs.find((d) => d.msg.includes('inbound request'))?.ctx?.upstreamBase).toBe(gateway.url);
@@ -2695,15 +2676,13 @@ describe('anthropic-compat-proxy routingTransform', () => {
 
     const r = await post(proxy.url, { model: 'codex/gpt-5.5', input: [] });
 
-    // 客户端侧: pipe + content-encoding 透传, undici 自动解压 → 拿到可读 JSON, 功能不受影响。
     expect(r.status).toBe(429);
     expect(JSON.parse(r.text)).toMatchObject({ error: { type: 'rate_limit_error' } });
 
-    // 日志侧: 解压后才能抽出 errorType, dump 出的 body 是可读 JSON 而不是 gzip 乱码。
     const warn = warns.find((w) => w.msg.includes('non-2xx'));
     expect(warn?.ctx?.errorType).toBe('rate_limit_error');
     expect(String(warn?.ctx?.body)).toContain('Rate limit reached');
-    expect(String(warn?.ctx?.body)).not.toContain('�'); // 无 replacement char(乱码标志)
+    expect(String(warn?.ctx?.body)).not.toContain('�');
   });
 
   it('detects gzip-encoded invalid_encrypted_content and still triggers transparent retry', async () => {
@@ -2725,7 +2704,6 @@ describe('anthropic-compat-proxy routingTransform', () => {
 
     const r = await post(proxy.url, { model: 'gpt-5.5', input: [{ encrypted_content: 'gAAA' }] });
 
-    // gzip 压缩的 400 错误体也能被识别 → 剥离 encrypted_content 重试一次 → 第二次 200。
     expect(r.status).toBe(200);
     expect(upstream.bodies).toHaveLength(2);
     expect(upstream.bodies[1]).not.toContain('encrypted_content');
@@ -2748,7 +2726,7 @@ describe('anthropic-compat-proxy routingTransform', () => {
 
     const r = await post(proxy.url, { model: 'gpt-5.5', input: [{ encrypted_content: 'gAAA' }] });
     expect(r.status).toBe(200);
-    expect(chatgpt.bodies).toHaveLength(2); // 首次 400 + 重试都落 override upstream
+    expect(chatgpt.bodies).toHaveLength(2);
     expect(gateway.bodies).toHaveLength(0);
   });
 
@@ -2799,8 +2777,6 @@ describe('anthropic-compat-proxy routingTransform', () => {
   });
 
   it('feeds observer on 400 buffered by recovery branch when no rule matches', async () => {
-    // 回归:有 enabled recovery rule 时 400 走缓冲分支,规则不命中的回落路径也必须喂观察器,
-    // 否则自定义供应商的普通 400(如 model_not_found)静默绕过上游错误分类 toast。
     const errBody = JSON.stringify({ error: { type: 'invalid_request_error', message: 'model x not found' } });
     const upstream = await startFakeUpstream((_idx, _body, res) => {
       res.writeHead(400, { 'content-type': 'application/json' });
@@ -2813,7 +2789,7 @@ describe('anthropic-compat-proxy routingTransform', () => {
     proxy = await createAnthropicCompatProxy({
       upstream: upstream.url,
       transformRequest: [],
-      recoveryRules: [createEncryptedContentRecoveryRule({ enabled: () => true })], // 不会命中该错误体
+      recoveryRules: [createEncryptedContentRecoveryRule({ enabled: () => true })],
       responseObserver: (ctx) => {
         observedStatus = ctx.status;
         return {
@@ -2825,16 +2801,13 @@ describe('anthropic-compat-proxy routingTransform', () => {
 
     const r = await post(proxy.url, { model: 'gpt-5.5', input: [] });
     expect(r.status).toBe(400);
-    expect(upstream.bodies).toHaveLength(1); // 无命中 → 不重试
+    expect(upstream.bodies).toHaveLength(1);
     expect(observedStatus).toBe(400);
     expect(chunks.join('')).toBe(errBody);
     expect(observedEnd).toBe(true);
   });
 
   it('exposes the final routed headers to the observer, not the client-sent ones', async () => {
-    // 回归:供应商 OAuth 是路由期经 headerOverride 注入的。观察器若只拿得到 requestHeaders,
-    // 就只能看到 agent 子进程自带的那把 bearer —— 任何「这次请求用了哪把凭证」的判断
-    // (如 xAI 凭证失效收口的等值关联)都会永远对不上,整条链路的收口静默失效。
     const upstream = await startFakeUpstream((_idx, _body, res) => {
       res.writeHead(403, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ code: 'unauthenticated:bad-credentials' }));
@@ -2870,9 +2843,7 @@ describe('anthropic-compat-proxy routingTransform', () => {
     });
 
     expect(r.status).toBe(403);
-    // 客户端原始头保持原样(反解 thread-id 等会话归属仍靠它)。
     expect(observedRequestAuth).toBe('Bearer client-subprocess-token');
-    // 实际发往上游的是路由注入后的凭证,且 headerDelete 已生效。
     expect(observedOutboundAuth).toBe('Bearer routed-xai-token');
     expect(observedOutboundBeta).toBeUndefined();
   });
@@ -2885,8 +2856,6 @@ const THINKING_ERROR_BODY = JSON.stringify({
   },
 });
 
-// 混合 sync + async transform：锁定 runTransforms 的串行 await 语义（顺序保持、
-// async 被 await、null 透传、失败回退）。防止后续改动误并行化破坏链式顺序依赖。
 describe('anthropic-compat-proxy mixed sync+async transform chain', () => {
   it('awaits async transforms in order and keeps sync passthrough', async () => {
     const order: string[] = [];
@@ -2899,19 +2868,16 @@ describe('anthropic-compat-proxy mixed sync+async transform chain', () => {
     proxy = await createAnthropicCompatProxy({
       upstream: custom.url,
       transformRequest: [
-        // 第一个：sync transform 透传（返回 null），不改 body。
         () => {
           order.push('sync-passthrough');
           return null;
         },
-        // 第二个：async transform，模拟视觉桥（延迟后改写 body）。
         async (body) => {
           order.push('async-begin');
           await new Promise((r) => setTimeout(r, 20));
           order.push('async-end');
           return { ...(body as Record<string, unknown>), model: 'rewritten-by-async' };
         },
-        // 第三个：sync transform，在 async 结果上再改。
         (body) => {
           order.push('sync-after-async');
           return { ...(body as Record<string, unknown>), extra: true };
@@ -2920,9 +2886,7 @@ describe('anthropic-compat-proxy mixed sync+async transform chain', () => {
     });
 
     await post(proxy.url, { model: 'original', messages: [{ role: 'user', content: 'x' }] });
-    // 顺序：sync 透传 → async 开始 → async 结束 → sync 尾改（严格串行，无并行交错）。
     expect(order).toEqual(['sync-passthrough', 'async-begin', 'async-end', 'sync-after-async']);
-    // async 的结果被下游消费：final body 同时含 async 与 sync 的改写。
     expect(custom.bodies).toHaveLength(1);
     const sent = JSON.parse(custom.bodies[0]);
     expect(sent.model).toBe('rewritten-by-async');
@@ -2948,7 +2912,6 @@ describe('anthropic-compat-proxy mixed sync+async transform chain', () => {
 
     await post(proxy.url, { model: 'original', messages: [] });
     expect(custom.bodies).toHaveLength(1);
-    // 抛错的 async transform 被跳过，后续 sync transform 照常执行。
     expect(JSON.parse(custom.bodies[0]).survived).toBe(true);
   });
 
@@ -2976,7 +2939,6 @@ describe('anthropic-compat-proxy mixed sync+async transform chain', () => {
   });
 });
 
-// 跨厂商切回 Anthropic 模型: 历史里 gpt 留下的空壳 thinking 块 + 后面一句 text。
 function anthropicBodyWithEmptyThinking(): unknown {
   return {
     model: 'claude-sonnet-4-6',
@@ -3138,7 +3100,6 @@ describe('anthropic-compat-proxy empty-thinking recovery', () => {
   });
 });
 
-// moonshot 线上 400 原文(2026-07-28,经 LiteLLM passthrough;request_id 取自真实捕获)。
 const MOONSHOT_EMPTY_ASSISTANT_ERROR_BODY = JSON.stringify({
   error: {
     type: 'invalid_request_error',
@@ -3148,8 +3109,6 @@ const MOONSHOT_EMPTY_ASSISTANT_ERROR_BODY = JSON.stringify({
   type: 'error',
 });
 
-// moonshot/kimi-k3 线上污染会话形态(2026-07-28): 完整 tool_use/tool_result 上下文里
-// 夹着一条 thinking-only 空 assistant(流中断后客户端持久化的未完成占位 block)。
 function kimiBodyWithEmptyAssistant(): unknown {
   return {
     model: 'moonshot/kimi-k3',
@@ -3163,12 +3122,6 @@ function kimiBodyWithEmptyAssistant(): unknown {
   };
 }
 
-// ───────────────────────────────────────────────────────────────────────────
-// 重复 tool_use id(moonshot/kimi 序号 id 跨 turn 复用,2026-07 两个会话实测
-// `Edit_306` / `Bash_256` 各复用 20+ 次致安静瘫痪)的全链路防御实测。
-// ───────────────────────────────────────────────────────────────────────────
-
-// kimi-k3 事故会话形态: 同一序号 id 的两对完整 tool 交换跨 turn 出现。
 function kimiBodyWithDuplicatedToolUseIds(): Record<string, unknown> {
   return {
     model: 'moonshot/kimi-k3',
@@ -3182,12 +3135,10 @@ function kimiBodyWithDuplicatedToolUseIds(): Record<string, unknown> {
   };
 }
 
-// Anthropic 文案的重复 id 400(LiteLLM 版本差 / 真 Anthropic 上游可见)。
 const DUPLICATE_TOOL_USE_ID_ERROR_BODY = JSON.stringify({
   error: { type: 'invalid_request_error', message: 'messages: `tool_use` ids must be unique' },
 });
 
-// moonshot chatcmpl 校验透出的孤儿 result 400(原文双空格,kimi kosong 注释同款)。
 const MOONSHOT_TOOL_CALL_ID_NOT_FOUND_BODY = JSON.stringify({
   error: { type: 'invalid_request_error', message: 'Invalid request: tool_call_id  is not found' },
 });
@@ -3201,22 +3152,19 @@ describe('anthropic-compat-proxy duplicate tool_use id (kimi/moonshot 序号 id 
     upstreamClose = upstream.close;
     proxy = await createAnthropicCompatProxy({
       upstream: upstream.url,
-      transformRequest: [repairToolExchangeAdjacency, dedupeDuplicateToolUseIds], // host 同序: repair 先于 dedupe
+      transformRequest: [repairToolExchangeAdjacency, dedupeDuplicateToolUseIds],
       recoveryRules: [],
     });
 
     const r = await post(proxy.url, kimiBodyWithDuplicatedToolUseIds());
 
     expect(r.status).toBe(200);
-    // 只发一次:主动 transform 在转发前修好,不等上游报错。
     expect(upstream.bodies).toHaveLength(1);
     const sent = JSON.parse(upstream.bodies[0]);
-    // 第二对 Edit_306 被唯一化,首对与配对关系保持完整。
     expect(sent.messages[1].content[0].id).toBe('Edit_306');
     expect(sent.messages[2].content[0].tool_use_id).toBe('Edit_306');
     expect(sent.messages[3].content[1].id).toBe('Edit_306_2');
     expect(sent.messages[4].content[0].tool_use_id).toBe('Edit_306_2');
-    // text 块与业务 input 原样保留。
     expect(sent.messages[3].content[0]).toEqual({ type: 'text', text: '继续修复计划' });
     expect(sent.messages[3].content[1].input).toEqual({ file: 'a.ts', old: 'x', new: 'y' });
   });
@@ -3229,7 +3177,7 @@ describe('anthropic-compat-proxy duplicate tool_use id (kimi/moonshot 序号 id 
     upstreamClose = upstream.close;
     proxy = await createAnthropicCompatProxy({
       upstream: upstream.url,
-      transformRequest: [repairToolExchangeAdjacency, dedupeDuplicateToolUseIds], // host 同序: repair 先于 dedupe
+      transformRequest: [repairToolExchangeAdjacency, dedupeDuplicateToolUseIds],
       recoveryRules: [],
     });
 
@@ -3247,7 +3195,6 @@ describe('anthropic-compat-proxy duplicate tool_use id (kimi/moonshot 序号 id 
 
     expect(r.status).toBe(200);
     expect(upstream.bodies).toHaveLength(1);
-    // cache 安全契约在链路上的实测:无异常时 upstream 收到的字节与客户端发出的一致。
     expect(upstream.bodies[0]).toBe(JSON.stringify(cleanBody));
   });
 
@@ -3264,7 +3211,6 @@ describe('anthropic-compat-proxy duplicate tool_use id (kimi/moonshot 序号 id 
     upstreamClose = upstream.close;
     proxy = await createAnthropicCompatProxy({
       upstream: upstream.url,
-      // 空 transform 链:验证 recovery 在主动 transform 未接入的链路上独立工作。
       transformRequest: [],
       recoveryRules: [createDuplicateToolUseIdRecoveryRule({ enabled: () => true })],
     });
@@ -3273,7 +3219,6 @@ describe('anthropic-compat-proxy duplicate tool_use id (kimi/moonshot 序号 id 
 
     expect(r.status).toBe(200);
     expect(upstream.bodies).toHaveLength(2);
-    // 第一次原样发出(重复 id 还在),第二次已唯一化。
     expect(upstream.bodies[0]).toBe(JSON.stringify(kimiBodyWithDuplicatedToolUseIds()));
     const retried = JSON.parse(upstream.bodies[1]);
     expect(retried.messages[3].content[1].id).toBe('Edit_306_2');
@@ -3315,7 +3260,6 @@ describe('anthropic-compat-proxy duplicate tool_use id (kimi/moonshot 序号 id 
     expect(r.status).toBe(200);
     expect(upstream.bodies).toHaveLength(2);
     const retried = JSON.parse(upstream.bodies[1]);
-    // 孤儿块被丢,合法配对保留。
     expect(retried.messages[2].content).toEqual([
       { type: 'tool_result', tool_use_id: 'Bash_1', content: 'ok' },
     ]);
@@ -3338,14 +3282,11 @@ describe('anthropic-compat-proxy duplicate tool_use id (kimi/moonshot 序号 id 
       messages: [{ role: 'user', content: 'hi' }],
     });
 
-    // strip 无东西可改 → 不重试,400 原样回客户端(不误伤)。
     expect(r.status).toBe(400);
     expect(upstream.bodies).toHaveLength(1);
   });
 
   it('repairs a multiply-polluted history in one proactive pass (host chain order)', async () => {
-    // host 装配顺序的组合场景: 同一请求同时含重复 id + 错位 result + 缺失 result,
-    // repair → dedupe 链式应用后一次修好,只发一次(不等 400)。
     const upstream = await startFakeUpstream((_idx, _body, res) => {
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ ok: true }));
@@ -3353,7 +3294,7 @@ describe('anthropic-compat-proxy duplicate tool_use id (kimi/moonshot 序号 id 
     upstreamClose = upstream.close;
     proxy = await createAnthropicCompatProxy({
       upstream: upstream.url,
-      transformRequest: [repairToolExchangeAdjacency, dedupeDuplicateToolUseIds], // host 同序: repair 先于 dedupe
+      transformRequest: [repairToolExchangeAdjacency, dedupeDuplicateToolUseIds],
       recoveryRules: [],
     });
 
@@ -3363,11 +3304,9 @@ describe('anthropic-compat-proxy duplicate tool_use id (kimi/moonshot 序号 id 
         { role: 'user', content: 'go' },
         { role: 'assistant', content: [{ type: 'tool_use', id: 'Edit_306', name: 'Edit', input: { a: 1 } }] },
         { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'Edit_306', content: 'ok' }] },
-        // 第二对: 同 id(重复)且 result 错位(隔了一条 user text)。
         { role: 'assistant', content: [{ type: 'tool_use', id: 'Edit_306', name: 'Edit', input: { a: 2 } }] },
         { role: 'user', content: [{ type: 'text', text: 'intervening' }] },
         { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'Edit_306', content: 'late' }] },
-        // 第三个 call: 同 id 且从此无 result(缺失,后面有 assistant 推进 → 非 trailing)。
         { role: 'assistant', content: [{ type: 'tool_use', id: 'Edit_306', name: 'Edit', input: { a: 3 } }] },
         { role: 'assistant', content: [{ type: 'text', text: '我以为发出去了' }] },
       ],
@@ -3376,20 +3315,16 @@ describe('anthropic-compat-proxy duplicate tool_use id (kimi/moonshot 序号 id 
     expect(r.status).toBe(200);
     expect(upstream.bodies).toHaveLength(1);
     const sent = JSON.parse(upstream.bodies[0]);
-    // dedupe: 三个同 id call → Edit_306 / Edit_306_2 / Edit_306_3。
     const callIds = sent.messages
       .filter((m: { role: string }) => m.role === 'assistant')
       .flatMap((m: { content: Array<{ id?: string }> }) => m.content)
       .filter((b: { id?: string }) => b.id !== undefined)
       .map((b: { id?: string }) => b.id);
     expect(callIds).toEqual(['Edit_306', 'Edit_306_2', 'Edit_306_3']);
-    // repair: 错位的 result(已改名 Edit_306_2)前移到第二对 call 紧邻的 user 消息开头;
-    // 第三个 call 合成占位(Edit_306_3),新建 user 消息插入在两个 assistant 之间。
     const roles = sent.messages.map((m: { role: string }) => m.role);
     expect(roles).toEqual(['user', 'assistant', 'user', 'assistant', 'user', 'assistant', 'user', 'assistant']);
     expect(sent.messages[4].content[0]).toMatchObject({ type: 'tool_result', tool_use_id: 'Edit_306_2', content: 'late' });
     expect(sent.messages[6].content[0]).toMatchObject({ type: 'tool_result', tool_use_id: 'Edit_306_3' });
-    // 每个 tool_use 都有紧邻的配对 result —— 修复后的历史对 strict 上游合法。
   });
 });
 
@@ -3420,7 +3355,6 @@ describe('anthropic-compat-proxy empty-assistant-message recovery (moonshot/kimi
     expect(r.status).toBe(200);
     expect(upstream.bodies).toHaveLength(2);
     expect(upstream.bodies[0]).toContain('"thinking":""');
-    // 重发 body: 空 thinking-only assistant 整条被丢(5 → 4 条),tool_use/tool_result 配对保留。
     const retried = JSON.parse(upstream.bodies[1]);
     expect(retried.messages).toHaveLength(4);
     expect(retried.messages.map((m: { role: string }) => m.role)).toEqual([
@@ -3473,7 +3407,6 @@ describe('anthropic-compat-proxy empty-assistant-message recovery (moonshot/kimi
   });
 
   it('also recovers when the stale assistant carries an empty text block instead of empty thinking', async () => {
-    // PR #821 review 实测反馈形态: bridge 清理路径的 text-only 空块。
     const upstream = await startFakeUpstream((idx, _body, res) => {
       if (idx === 0) {
         res.writeHead(400, { 'content-type': 'application/json' });
@@ -3720,13 +3653,12 @@ describe('anthropic-compat-proxy localHandler(路由决策交本地 handler,不�
     expect(r.text).toContain('message_start');
     expect(r.text).toContain('message_stop');
     expect(seen).toHaveLength(1);
-    expect(seen[0].parsed).toEqual(body);          // parsedBody 复用路由阶段解析结果
-    expect(seen[0].raw).toBe(JSON.stringify(body)); // rawBody 是原始字节
+    expect(seen[0].parsed).toEqual(body);
+    expect(seen[0].raw).toBe(JSON.stringify(body));
     expect(seen[0].url).toContain('/v1/responses');
     expect(seen[0].hasHeader).toBe(true);
-    expect(gateway.bodies).toHaveLength(0);         // 上游一个请求都没收到
+    expect(gateway.bodies).toHaveLength(0);
 
-    // 同一 proxy 上不命中 handler 的请求照常转发(混跑不互扰)。
     const r2 = await post(proxy.url, { model: 'claude-opus-4-8', messages: [] });
     expect(r2.status).toBe(200);
     expect(gateway.bodies).toHaveLength(1);
@@ -3752,7 +3684,7 @@ describe('anthropic-compat-proxy localHandler(路由决策交本地 handler,不�
     proxy = await createAnthropicCompatProxy({
       upstream: gateway.url,
       transformRequest: [],
-      routingTransform: () => ({ localHandler: async () => { /* 什么都不写 */ } }),
+      routingTransform: () => ({ localHandler: async () => { } }),
     });
     const r = await post(proxy.url, { model: 'chatgpt/gpt-5.5' });
     expect(r.status).toBe(502);
@@ -3841,9 +3773,7 @@ describe('anthropic-compat-proxy request body limit(超限回可读 413,不斩�
     const json = await res.json() as { error: { type: string; message: string } };
     expect(json.error.type).toBe('proxy_error');
     expect(json.error.message).toContain('1024');
-    // 上游零请求:预检直接拦下,客户端不用白传 body
     expect(gateway.bodies).toHaveLength(0);
-    // warn 日志带 threadId + 字节数,线上可 grep(旧实现这条路径完全静默)
     expect(warns).toHaveLength(1);
     expect(warns[0].threadId).toBe('thread-huge');
     expect(warns[0].limitBytes).toBe(1024);
@@ -3867,7 +3797,7 @@ describe('anthropic-compat-proxy request body limit(超限回可读 413,不斩�
     const chunk = new Uint8Array(64 * 1024).fill(0x78);
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
-        for (let i = 0; i < 16; i++) controller.enqueue(chunk); // 1MB > 256KB 上限
+        for (let i = 0; i < 16; i++) controller.enqueue(chunk);
         controller.close();
       },
     });
@@ -3875,7 +3805,6 @@ describe('anthropic-compat-proxy request body limit(超限回可读 413,不斩�
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: stream,
-      // Node fetch(undici)流式上传必须显式 half duplex
       ...({ duplex: 'half' } as Record<string, unknown>),
     });
     expect(res.status).toBe(413);
@@ -4087,8 +4016,6 @@ describe('anthropic-compat-proxy 客户端中断传播', () => {
     const upstream = await startFakeUpstream((_idx, _body, res) => {
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       res.write('event: message_start\ndata: {}\n\n');
-      // 永不 end —— 模拟仍在生成的 SSE。中断传播生效时,proxy destroy 上游请求,
-      // 这里的 'close' 才会在 upstream.close() 之前触发。
       res.on('close', () => sawAbort());
     });
     upstreamClose = upstream.close;
@@ -4106,7 +4033,6 @@ describe('anthropic-compat-proxy 客户端中断传播', () => {
       signal: controller.signal,
     });
     expect(res.status).toBe(200);
-    // 确认已收到首个 SSE 字节、进入流式阶段后再中断
     const reader = (res.body as ReadableStream<Uint8Array>).getReader();
     await reader.read();
     controller.abort();
@@ -4114,9 +4040,6 @@ describe('anthropic-compat-proxy 客户端中断传播', () => {
     expect(errorLogs.filter((m) => m.includes('upstream response stream error'))).toHaveLength(0);
   });
 
-  // 回归:Codex CLI 收到 response.completed 即断开,上游 body 往往尚未 end —— 日志里 ~97%
-  // 的 /responses 被误记成 client-aborted。终态事件后断开须按正常完成收口(仍释放上游),
-  // 只有终态前断开才是失败。
   it.each([
     {
       name: 'terminal event forwarded → complete',
@@ -4150,7 +4073,6 @@ describe('anthropic-compat-proxy 客户端中断传播', () => {
     const upstream = await startFakeUpstream((_idx, _body, res) => {
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       res.write(sse);
-      // 永不 end:上游在终态事件后仍保持 body 打开。
       res.on('close', () => sawUpstreamClose());
     });
     upstreamClose = upstream.close;
@@ -4205,8 +4127,6 @@ describe('anthropic-compat-proxy 客户端中断传播', () => {
       }
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       res.write('event: message_start\ndata: {}\n\n');
-      // 不发送 end,模拟上游生成过程中连接被对端掐断。Node 可能发
-      // `aborted`、`error`、`close` 中的一个或多个,代理必须幂等收口。
       setTimeout(() => res.destroy(), 50);
     });
     upstreamClose = upstream.close;
@@ -4239,8 +4159,6 @@ describe('anthropic-compat-proxy 客户端中断传播', () => {
       responseStatus = res.status;
       await res.text();
     }).catch((err: unknown) => {
-      // destroy() 后 undici 通常会以 body read error 收口,这正是期望的
-      // “立即失败”语义;测试只关心它不能悬挂到 watchdog。
       clientError = err;
     });
     let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
@@ -4284,15 +4202,11 @@ describe('anthropic-compat-proxy 客户端中断传播', () => {
       res.end(JSON.stringify({ ok: true }));
     });
     upstreamClose = upstream.close;
-    // 记录型 logger:锁住 writableEnded 守卫 —— 正常完成的请求绝不能触发
-    // "client disconnected mid-response" 的中断传播路径(否则每笔请求都会对
-    // 完成态上游请求调 destroy 并刷一条误导日志)。
     const infoLogs: string[] = [];
     const errorLogs: string[] = [];
     proxy = await createAnthropicCompatProxy({
       upstream: upstream.url,
       transformRequest: [],
-      // 此测试同时确保 upstream end 后迟到的 request/response error 不会重复收口。
       logger: {
         info: (msg) => { infoLogs.push(msg); },
         error: (msg) => { errorLogs.push(msg); },
@@ -4327,10 +4241,8 @@ describe('anthropic-compat-proxy 入站请求体 dump 开关(debugDumpRequestBod
     await post(proxy.url, { model: 'test-model', secretPayload: 'x'.repeat(2048) });
     const inbound = debugs.find((d) => d.msg.includes('inbound request'));
     expect(inbound).toBeDefined();
-    // 元数据照旧(reqId/method/url/bytes),定位问题不受影响。
     expect(inbound?.ctx?.method).toBe('POST');
     expect(typeof inbound?.ctx?.bytes).toBe('number');
-    // 但绝不 dump 请求体 —— dev trace 级别 + 高并发下这是 main event loop 风暴源。
     expect(inbound?.ctx).not.toHaveProperty('body');
   });
 
@@ -4414,11 +4326,9 @@ describe('tool_use id 响应流去重改写(kimi 撞车自愈)', () => {
       ],
     });
     expect(res.status).toBe(200);
-    // 撞车 id 被改名; 新 id(Bash_999)与历史无关 → 不动
     expect(res.text).toContain('"id":"Bash_210_dup2"');
     expect(res.text).toContain('"id":"Bash_999"');
     expect(res.text).not.toContain('"id":"Bash_210"');
-    // thinking / 事件框架行原样
     expect(res.text).toContain('event: message_stop');
     expect(
       infos.some(
@@ -4480,7 +4390,6 @@ describe('tool_use id 响应流去重改写(kimi 撞车自愈)', () => {
         'data: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"Bash_210","name":"Bash","input":{}}}\n\n' +
         'event: message_stop\n' +
         'data: {"type":"message_stop"}\n\n';
-      // upstream 发出定长 content-length(改写后 body 会变得更长)
       res.writeHead(200, {
         'content-type': 'text/event-stream',
         'content-length': String(Buffer.byteLength(sseBody)),
@@ -4500,7 +4409,6 @@ describe('tool_use id 响应流去重改写(kimi 撞车自愈)', () => {
       ],
     });
     expect(res.status).toBe(200);
-    // 改写后 id 被改名,且完整的 SSE 帧无截断(message_stop 存在)
     expect(res.text).toContain('"id":"Bash_210_dup2"');
     expect(res.text).toContain('"type":"message_stop"');
   });
@@ -4513,7 +4421,6 @@ describe('压缩 SSE 不接管(Greptile review)', () => {
       const sseBody =
         'event: content_block_start\n' +
         'data: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"Bash_210","name":"Bash","input":{}}}\n\n';
-      // 真实 gzip 压缩的 SSE:改写器不得接管(压缩字节按明文行切分会漏改/误改)
       const gzipped = gzipSync(Buffer.from(sseBody, 'utf8'));
       res.writeHead(200, {
         'content-type': 'text/event-stream',
@@ -4535,7 +4442,6 @@ describe('压缩 SSE 不接管(Greptile review)', () => {
       ],
     });
     expect(res.status).toBe(200);
-    // 字节透传:客户端自解压后内容完整、id 不改名(未进入改写器)
     expect(res.text).toContain('"id":"Bash_210"');
     expect(res.text).not.toContain('Bash_210_dup2');
   });
@@ -4565,7 +4471,6 @@ describe('压缩 SSE 不接管(Greptile review)', () => {
       ],
     });
     expect(res.status).toBe(200);
-    // identity 是明文:必须接管并改名(改写后长度变化,content-length 被剥离)
     expect(res.text).toContain('"id":"Bash_210_dup2"');
   });
 });
@@ -4582,8 +4487,6 @@ describe('per-thread 已见 id 缓存(codex-connector P1:请求体缺席历史 i
     });
   }
 
-  // per-thread 缓存需要**同一 proxy 实例**跨请求累积(每个请求独立建 proxy 会丢缓存),
-  // 因此 postAs 复用同一个 upstream + proxy。
   async function setupSingleProxy(compatibilityProfiles?: string[]): Promise<void> {
     const upstream = await mintingUpstream();
     upstreamClose = upstream.close;
@@ -4603,17 +4506,12 @@ describe('per-thread 已见 id 缓存(codex-connector P1:请求体缺席历史 i
 
   it('全新 kimi 会话(无 minted id 历史)仍接管并记录首个 streamed id(codex-connector P1)', async () => {
     await setupSingleProxy();
-    // 全新 kimi 会话: 请求体无任何铸造形态 id → requestedIds null, cache 空;
-    // 修复前 responseToolUseIds 也 null → 不接管 → 首 fresh id 未记录。
-    // 修复后: 请求体 model=kimi 判定接管, onObserved 记录 Bash_210。
     const r1 = await postAs('sess-fresh', {
       model: 'moonshot/kimi-k3',
       messages: [{ role: 'user', content: '你好' }],
     });
-    expect(r1).toContain('"id":"Bash_210"'); // fresh id 透传(无撞车)
+    expect(r1).toContain('"id":"Bash_210"');
 
-    // 第二次请求(同 session, 无铸造 id 历史, 模拟 rewind): 缓存里已有 Bash_210
-    // → 响应铸 Bash_210 仍被拦截改名
     const r2 = await postAs('sess-fresh', {
       model: 'moonshot/kimi-k3',
       messages: [{ role: 'user', content: '继续' }],
@@ -4624,14 +4522,12 @@ describe('per-thread 已见 id 缓存(codex-connector P1:请求体缺席历史 i
 
   it.each(['k3', 'k3-256k', 'k3.1-pro', 'k3.1-pro-highspeed', 'future-catalog-model'])('Kimi Code 的 %s 首次工具流在 rewind 后仍去重 (#7005)', async (model) => {
     await setupSingleProxy(model === 'future-catalog-model' ? ['kimi-tool-ids-v1'] : undefined);
-    // Coding ID 不带 kimi 前缀；小数版本也必须记录首个 streamed id。
     const r1 = await postAs('sess-k3', {
       model,
       messages: [{ role: 'user', content: '你好' }],
     });
-    expect(r1).toContain('"id":"Bash_210"'); // fresh id 透传(无撞车)
+    expect(r1).toContain('"id":"Bash_210"');
 
-    // 第二次请求(同 session, 模拟 rewind): 缓存里已有 Bash_210 → 拦截改名
     const r2 = await postAs('sess-k3', {
       model,
       messages: [{ role: 'user', content: '继续' }],
@@ -4642,7 +4538,6 @@ describe('per-thread 已见 id 缓存(codex-connector P1:请求体缺席历史 i
 
   it('请求1(历史含 Bash_210)改名;请求2(同 session,历史不含 Bash_210)仍拦截重铸', async () => {
     await setupSingleProxy();
-    // 请求1: 历史带 Bash_210 → 响应铸 Bash_210 → 撞车 → 改名; Bash_210 进线程缓存
     const r1 = await postAs('sess-1', {
       model: 'kimi-k3',
       messages: [
@@ -4651,21 +4546,16 @@ describe('per-thread 已见 id 缓存(codex-connector P1:请求体缺席历史 i
     });
     expect(r1).toContain('"id":"Bash_210_dup2"');
 
-    // 请求2: 同 session, 历史**不含** Bash_210(模拟 rewind 后历史缺席)
-    // → 若只从请求体建 usedIds, 该 id 会被当「新 id」放行; per-thread 缓存必须拦截
     const r2 = await postAs('sess-1', {
       model: 'kimi-k3',
       messages: [{ role: 'user', content: '继续分析' }],
     });
-    // 缓存让 r2 仍设防:响应铸 Bash_210 被改名(后缀可能顺延为 _dup3,因为 r1
-    // 的 onRename 已把 _dup2 写进缓存),绝不能原样放行 Bash_210
     expect(r2).not.toContain('"id":"Bash_210"');
     expect(r2).toMatch(/Bash_210_dup\d+/);
   });
 
   it('请求2 仍含部分铸造 id 时,缓存里缺席的旧 id 也并入种子(codex-connector P1)', async () => {
     await setupSingleProxy();
-    // 请求1: 历史带 Bash_210 → 改名 → 进缓存
     const r1 = await postAs('sess-partial', {
       model: 'kimi-k3',
       messages: [
@@ -4674,9 +4564,6 @@ describe('per-thread 已见 id 缓存(codex-connector P1:请求体缺席历史 i
     });
     expect(r1).toContain('"id":"Bash_210_dup2"');
 
-    // 请求2: 同 session, 请求体**仍含另一个**铸造 id(Read_5, 使 requestedIds 非空),
-    // 但 Bash_210 缺席 —— 若只从请求体建种子, Bash_210 会漏; 缓存必须并入。
-    // fake upstream 恒铸 Bash_210 → 必须仍被改名, 不得原样放行。
     const r2 = await postAs('sess-partial', {
       model: 'kimi-k3',
       messages: [
@@ -4689,14 +4576,12 @@ describe('per-thread 已见 id 缓存(codex-connector P1:请求体缺席历史 i
 
   it('不同 session 的缓存互不串扰', async () => {
     await setupSingleProxy();
-    // 请求1 在 sess-A 铸 Bash_210(缓存入 sess-A)
     await postAs('sess-A', {
       model: 'kimi-k3',
       messages: [
         { role: 'assistant', content: [{ type: 'tool_use', id: 'Bash_210', name: 'Bash', input: {} }] },
       ],
     });
-    // 请求2 在 sess-B(全新会话, 无缓存)铸 Bash_210 → 请求体不带历史 id → 应放行
     const r2 = await postAs('sess-B', {
       model: 'kimi-k3',
       messages: [{ role: 'user', content: '你好' }],
@@ -4779,7 +4664,7 @@ describe('streaming response validity gate (#2242)', () => {
     const body = `event: response.created\ndata: ${created}\n\ndata: {"type":"response.completed"}\n\n`;
     expect(Buffer.byteLength(body)).toBeGreaterThan(64 * 1024);
     const upstream = await startFakeUpstream((_idx, _body, res) => {
-      res.writeHead(200); // Intentionally omit Content-Type for the Codex HTTP fallback.
+      res.writeHead(200);
       res.write(body.slice(0, 80 * 1024));
       setImmediate(() => res.end(body.slice(80 * 1024)));
     });
@@ -4801,7 +4686,7 @@ describe('streaming response validity gate (#2242)', () => {
   it('bounds an unfinished inferred SSE event with its dedicated error code', async () => {
     const body = `event: response.created\ndata: ${'x'.repeat(8 * 1024 * 1024)}`;
     const upstream = await startFakeUpstream((_idx, _body, res) => {
-      res.writeHead(200); // Intentionally omit Content-Type.
+      res.writeHead(200);
       res.end(body);
     });
     upstreamClose = upstream.close;
@@ -4817,7 +4702,7 @@ describe('streaming response validity gate (#2242)', () => {
     const firstEvent = `${prefix}${'x'.repeat(8 * 1024 * 1024 - Buffer.byteLength(prefix) - 18)}\n\n`;
     const remainder = 'data: {"type":"response.completed"}\n\n';
     const upstream = await startFakeUpstream((_idx, _body, res) => {
-      res.writeHead(200); // Intentionally omit Content-Type.
+      res.writeHead(200);
       res.end(`${firstEvent}${remainder}`);
     });
     upstreamClose = upstream.close;
@@ -4830,7 +4715,7 @@ describe('streaming response validity gate (#2242)', () => {
   it('infers a complete event with mixed LF and CRLF event delimiters', async () => {
     const body = 'event: response.created\ndata: {}\n\r\n';
     const upstream = await startFakeUpstream((_idx, _body, res) => {
-      res.writeHead(200); // Intentionally omit Content-Type.
+      res.writeHead(200);
       res.end(body);
     });
     upstreamClose = upstream.close;
@@ -4843,7 +4728,7 @@ describe('streaming response validity gate (#2242)', () => {
   it('still rejects a large unfinished inferred SSE event below its cap', async () => {
     const body = `event: response.created\ndata: ${'x'.repeat(128 * 1024)}`;
     const upstream = await startFakeUpstream((_idx, _body, res) => {
-      res.writeHead(200); // Intentionally omit Content-Type.
+      res.writeHead(200);
       res.end(body);
     });
     upstreamClose = upstream.close;
@@ -4969,9 +4854,6 @@ describe('streaming response validity gate (#2242)', () => {
 
 describe('anthropic-compat-proxy stream gate pending-buffer boundary', () => {
   it('commits every gated byte when the pending buffer lands exactly on the gate cap', async () => {
-    // 回归:入队条件曾是 `pendingBytes < CAP` 而拒收条件是 `> CAP` —— 累计恰好
-    // 落在 64KiB(回环读常见块大小)时, 后续 chunk 只计数不入队; 事件标记在这些
-    // chunk 里到达并提交后, 它们被永久跳过, 客户端收到中间有缺口的 200 SSE。
     const pad = 'x'.repeat(64 * 1024);
     const marker = 'event: message_start\ndata: {"type":"message_start"}\n\n';
     const upstream = await startFakeUpstream((_idx, _body, res) => {

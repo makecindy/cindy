@@ -19,12 +19,10 @@ import { OwnerScopedAppResourceCache } from '../appResourceCache.js';
 
 const hosts: McpAppsHost[] = [];
 
-// Plugin pages cannot widen the approved network grant. Existing view tests
-// cover custom MCP only; minimal input is one undeclared CSP origin. Tier: unit.
 it.each([true, false])('enforces plugin CSP subset and revokes opened Views (declared=%s)', async declared => {
   const config: AppServerConfig = { id: 'plugin_fixture', url: '', transport: 'in-process', plugin: {
     instance: 'fixture', revision: 'one', packageSha256: 'hash', directory: '/fixture',
-    title: 'Fixture', trust: 'unverified', domains: ['https://allowed.example'],
+    title: 'Fixture', trust: 'unverified', assetPage: () => undefined, browserFeatures: () => undefined, domains: ['https://allowed.example'],
     assertCurrent() {}, createTransport() { throw new Error('unused transport'); },
   } };
   const connection = new AppConnection(config);
@@ -53,8 +51,6 @@ it.each([true, false])('enforces plugin CSP subset and revokes opened Views (dec
       expect(events.map(event => event.message)).toContainEqual(expect.objectContaining({ id: 1, result: expect.anything() }));
     }, { interval: 1 });
     await dispatch({ jsonrpc: '2.0', method: 'ui/notifications/initialized' });
-    // Session shutdown waits for the revoke already started by the registry.
-    // Hold one initialized document's acknowledgement past the connection exit.
     const released = deferred<void>();
     const teardown = vi.spyOn(AppBridge.prototype, 'teardownResource').mockImplementation(async () => {
       await released.promise;
@@ -85,7 +81,7 @@ it('reuses prepared resources for a version and owner, then invalidates both bou
   let owner = {};
   const config: AppServerConfig = { id: 'cached-plugin', url: '', transport: 'in-process', plugin: {
     instance: 'cached', revision: 'one', packageSha256: 'hash-one', directory: '/fixture', title: 'Fixture',
-    trust: 'unverified', domains: [], assertCurrent() {}, createTransport() { throw new Error('unused'); },
+    trust: 'unverified', assetPage: () => undefined, browserFeatures: () => undefined, domains: [], assertCurrent() {}, createTransport() { throw new Error('unused'); },
   } };
   const tool = { name: 'form', inputSchema: { type: 'object' as const }, _meta: { ui: { resourceUri: 'ui://form' } } };
   const record = () => ({ version: 1 as const, serverId: config.id, serverRevision: appServerRevision(config), resourceUri: 'ui://form', tool, arguments: {}, result: { content: [] } });
@@ -109,7 +105,6 @@ it('reuses prepared resources for a version and owner, then invalidates both bou
 it('bounds owner-scoped prepared resource cache entries and bytes', () => {
   const cache = new OwnerScopedAppResourceCache<{ html: string }>(2, 10);
   const first = {}, second = {};
-  // The key is retained by Map too, so its bytes must count against the bound.
   cache.set(first, 'long-key', { html: '1' }); cache.set(first, 'other-key', { html: '2' });
   expect(cache.get(first, 'long-key')).toBeUndefined();
   expect(cache.get(first, 'other-key')).toBeDefined();
@@ -180,7 +175,7 @@ async function fixture(caller = 'renderer:1', plugin = false, html = '<p>Form</p
   let visible = true;
   const config: AppServerConfig = { id: 'example', url: 'https://mcp.example.invalid', transport: 'http',
     ...(plugin ? { plugin: { instance: 'fixture', revision: 'one', packageSha256: 'hash', directory: '/fixture', title: 'Fixture',
-      trust: 'unverified', domains: [], assertCurrent() {}, createTransport() { throw new Error('unused'); } } } : {}),
+      trust: 'unverified', assetPage: () => undefined, browserFeatures: () => undefined, domains: [], assertCurrent() {}, createTransport() { throw new Error('unused'); } } } : {}),
   };
   const card: McpAppRecord = {
     version: 1,
@@ -233,7 +228,6 @@ async function fixture(caller = 'renderer:1', plugin = false, html = '<p>Form</p
     };
     return connect.call(this, transport);
   });
-  // These cases exercise request completion, not the separate bounded teardown handshake.
   vi.spyOn(AppBridge.prototype, 'teardownResource').mockResolvedValue({});
   const authorizeTool = vi.fn<import('../host.js').McpAppsHostDeps['authorizeTool']>(async () => {});
   const readCard = vi.fn(async () => {
@@ -314,10 +308,6 @@ async function fixture(caller = 'renderer:1', plugin = false, html = '<p>Form</p
 }
 
 describe('MCP App upstream result authorization', () => {
-  // Tier: unit through the production Host/AppBridge entry. The smallest
-  // observable contract is initialize plus one composer request. It covers the
-  // local-only capability boundary and the duplicate receipt guard without
-  // reaching the renderer or a second device.
   it('advertises composer attachments only to a local App View', async () => {
     const sendComposerAttachment = vi.fn(async () => {});
     const local = await fixture('renderer:1', true, '<p>Composer</p>', {
@@ -350,9 +340,6 @@ describe('MCP App upstream result authorization', () => {
       .toBeUndefined();
   });
 
-  // Unit through the production Host entry. A detached sidebar renderer has no
-  // composer, so an advertised button would stage a file nobody can see.
-  // Minimal failing input: a local View opened by a renderer outside a task window.
   it('withholds composer attachments from a window without a task composer', async () => {
     const sendComposerAttachment = vi.fn(async () => {});
     const sidebar = await fixture('renderer:sidebar', true, '<p>Composer</p>', {
@@ -370,10 +357,6 @@ describe('MCP App upstream result authorization', () => {
     expect(sendComposerAttachment).not.toHaveBeenCalled();
   });
 
-  // Unit through the production AppBridge tools/call entry, for both result
-  // branches. Each returned resource_link stays addable until the View closes,
-  // so a page returning fresh links grew Main memory without bound.
-  // Minimal failing input: 257 distinct links; the oldest must be dropped.
   it.each([false, true])('keeps only the newest resource grants per View (plugin: %s)', async plugin => {
     const sendComposerAttachment = vi.fn(async () => {});
     const f = await fixture('renderer:1', plugin, '<p>Composer</p>', { composer: true, sendComposerAttachment });
@@ -392,11 +375,6 @@ describe('MCP App upstream result authorization', () => {
     await vi.waitFor(() => expect(f.outgoing).toContainEqual(expect.objectContaining({ id: 4, result: {} })));
   });
 
-  // Unit through the production composer request. Pages may add without a
-  // gesture and the per-minute rate refills, so one open card could stage files
-  // indefinitely. Minimal failing input: a 33rd distinct add after the rate window.
-  // Gap: the 512 MiB byte ceiling shares this check but is not exercised here,
-  // because reaching it needs eight 64 MiB reads.
   it('stops a View after its lifetime attachment allowance', async () => {
     const sendComposerAttachment = vi.fn(async () => {});
     const f = await fixture('renderer:1', false, '<p>Composer</p>', { composer: true, sendComposerAttachment });
@@ -421,10 +399,6 @@ describe('MCP App upstream result authorization', () => {
     }));
   });
 
-  // Unit through the production AppBridge tools/call entry. External MCP cards
-  // return results on their own branch; a resource shown only in such a result
-  // was rejected as MCP_APP_FILE_NOT_AUTHORIZED. Minimal failing input: one
-  // resource_link returned by callServerTool, then added to the composer.
   it('accepts a resource returned by an external card tool call', async () => {
     const sendComposerAttachment = vi.fn(async () => {});
     const f = await fixture('renderer:1', false, '<p>Composer</p>', { composer: true, sendComposerAttachment });
@@ -487,8 +461,6 @@ describe('MCP App upstream result authorization', () => {
     expect(sendComposerAttachment).not.toHaveBeenCalled();
   });
 
-  // Unit: the button tests cannot catch a drag ticket escaping its original View
-  // or being redeemed twice. Exercise AppBridge issuance and the local drop entry.
   it('redeems a drag ticket once in its task and window and shares button deduplication', async () => {
     let present = false;
     const send = vi.fn(async () => { present = true; });
@@ -617,7 +589,6 @@ describe('MCP App upstream result authorization', () => {
     expect(mismatched).not.toHaveBeenCalled();
 
     const tooLarge = vi.fn(async () => {});
-    // A rejected file body must be cancelled: an unread file stream keeps its handle open.
     const cancelled = vi.fn();
     const large = await fixture('renderer:21', true, '<p>Composer</p>', {
       attachments: true,
@@ -633,9 +604,6 @@ describe('MCP App upstream result authorization', () => {
     expect(cancelled).toHaveBeenCalledOnce();
   });
 
-  // Unit, via the AppBridge composer request. Content-Length tests cover the plugin file
-  // reader only. An inline MCP response can exceed the byte limit by one while its
-  // UTF-16 length or padded Base64 length still looks like an accepted attachment.
   const limit = 64 * 1024 * 1024;
   it.each([
     { label: 'UTF-8 at the limit', size: limit, resource: () => ({ text: '界'.repeat(Math.floor(limit / 3)) + 'a' }) },
@@ -665,8 +633,6 @@ describe('MCP App upstream result authorization', () => {
     }
   });
 
-  // Unit: fresh SDK request ids for the same card resource used to stage a
-  // second file and exhaust the quota. Removal makes the resource addable again.
   it('skips resources already in the tray before reading or charging the View', async () => {
     const tray = new Set<string>();
     const sendComposerAttachment = vi.fn(async ({ resourceKey }: { resourceKey: string }) => { tray.add(resourceKey); });
@@ -683,7 +649,6 @@ describe('MCP App upstream result authorization', () => {
       expect(sendComposerAttachment).toHaveBeenCalledTimes(id === 14 ? 2 : 1);
     }
     tray.clear();
-    // A redelivery of a duplicate's successful request must not undo removal.
     await f.dispatch({ jsonrpc: '2.0', id: 15, method: 'cindy/composer-attachment/add',
       params: { uri: 'library:fixture.txt', name: 'notes.txt', requestId: '13' } });
     await vi.waitFor(() => expect(f.outgoing).toContainEqual(expect.objectContaining({ id: 15, result: {} })));
@@ -757,8 +722,6 @@ describe('MCP App upstream result authorization', () => {
     return { op: 'open-link', url: link!.url, linkId: link!.id };
   }
 
-  // MCP Apps compatibility, unit: a legacy viewer or custom MCP can still
-  // receive RPC failures, but cannot receive an internal navigation event.
   it.each([
     { plugin: true, supported: false },
     { plugin: false, supported: true },
@@ -1148,8 +1111,6 @@ describe('MCP App upstream result authorization', () => {
   );
 });
 
-// Real in-process server behind the real View handler: approval must finish before
-// a one-use page credential reaches main.js. Existing mocks cannot observe this boundary.
 it('approves a plugin page call before binding its card and task in Main', async () => {
   const { createPluginAppTransport, pluginAppTool } = await import('../pluginServer.js');
   const calls: string[] = [];
@@ -1159,7 +1120,7 @@ it('approves a plugin page call before binding its card and task in Main', async
             file: 'ui/form.html'
         }], tools: { open: { resourceUri: "ui://form" }, save: { visibility: ['app' as const] } } };
   const config: AppServerConfig = { id: 'plugin-gate', url: '', transport: 'in-process', plugin: {
-    instance: 'plugin', revision: 'approved', packageSha256: 'hash', directory: '/fixture', title: 'Plugin', trust: 'unverified', domains: [], assertCurrent() {},
+    instance: 'plugin', revision: 'approved', packageSha256: 'hash', directory: '/fixture', title: 'Plugin', trust: 'unverified', assetPage: () => undefined, browserFeatures: () => undefined, domains: [], assertCurrent() {},
     createTransport: () => createPluginAppTransport({ instance: 'plugin', revision: 'approved', tools, ui, assertCurrent() {}, readHtml: () => '<html>Form</html>',
       call: async grant => { calls.push(`${grant.sessionId}/${grant.clientId}/${grant.tool}`); return { content: [{ type: 'text', text: 'saved' }] }; } }),
   } };
@@ -1190,9 +1151,6 @@ it('approves a plugin page call before binding its card and task in Main', async
   expect(calls).toEqual(['task-a/card-a/save']);
 });
 
-// unit: device-link cannot serve execution-computer-only files. Minimal failures:
-// an existing result link at open, or one tools/call returning such a link later.
-// Chat file handoff references are execution-computer files too (card attachments).
 it.each(['initial', 'tool-result', 'standard', 'handoff'] as const)('degrades only remote plugin files (%s)', async stage => {
   const { createPluginAppTransport, pluginAppTool } = await import('../pluginServer.js');
   const tools = [{ name: 'open', description: 'Open' }];
@@ -1203,7 +1161,7 @@ it.each(['initial', 'tool-result', 'standard', 'handoff'] as const)('degrades on
   const content = [{ type: 'resource_link' as const, name: 'photo.png', uri: stage === 'standard' ? 'https://example.com/photo.png' : 'library:photo.png' }];
   const handoff = { type: 'resource_link' as const, name: 'a.csv', uri: 'handoff:00000000-0000-4000-8000-000000000000' };
   const config: AppServerConfig = { id: 'plugin-files', url: '', transport: 'in-process', plugin: {
-    instance: 'plugin', revision: 'approved', packageSha256: 'hash', directory: '/fixture', title: 'Plugin', trust: 'unverified', domains: [], assertCurrent() {},
+    instance: 'plugin', revision: 'approved', packageSha256: 'hash', directory: '/fixture', title: 'Plugin', trust: 'unverified', assetPage: () => undefined, browserFeatures: () => undefined, domains: [], assertCurrent() {},
     createTransport: () => createPluginAppTransport({ instance: 'plugin', revision: 'approved', tools, ui, assertCurrent() {}, readHtml: () => '<p>Page</p>', call: async () => ({ content }) }),
   } };
   const owner = {}, connection = new AppConnection(config), target = pluginAppTool('plugin', tools[0], ui);
@@ -1233,9 +1191,6 @@ it.each(['initial', 'tool-result', 'standard', 'handoff'] as const)('degrades on
   });
 });
 
-// Tier: unit. Native pick can outlive the SDK default 60s. Existing fast calls
-// could not expose this. Use the real Host, AppConnection and plugin MCP server;
-// minimum input: one pending page tools/call at 61s, then success or View teardown.
 it.each(['complete', 'unmount'] as const)('keeps plugin page calls alive past 60s and handles %s', async ending => {
   const { createPluginAppTransport, pluginAppTool } = await import('../pluginServer.js');
   const waiting = deferred<string[]>();
@@ -1255,7 +1210,7 @@ it.each(['complete', 'unmount'] as const)('keeps plugin page calls alive past 60
             file: 'ui/form.html'
         }], tools: { pick: { resourceUri: "ui://form" } } };
   const config: AppServerConfig = { id: 'pick-lifetime', url: '', transport: 'in-process', plugin: {
-    instance: 'pick-lifetime', revision: 'approved', packageSha256: 'hash', directory: '/fixture', title: 'Picker', trust: 'unverified', domains: [], assertCurrent() {},
+    instance: 'pick-lifetime', revision: 'approved', packageSha256: 'hash', directory: '/fixture', title: 'Picker', trust: 'unverified', assetPage: () => undefined, browserFeatures: () => undefined, domains: [], assertCurrent() {},
     createTransport: () => createPluginAppTransport({ instance: 'pick-lifetime', revision: 'approved', tools, ui, assertCurrent() {}, readHtml: () => '<p>Select</p>',
       call: async (_grant, _args, signal) => {
         const dispatched = dispatcher.callGhostTool({ ghostId: 'pick-lifetime', tool: 'pick', args: {}, callId: 'page-pick', signal });
@@ -1299,9 +1254,6 @@ it.each(['complete', 'unmount'] as const)('keeps plugin page calls alive past 60
   }
 });
 
-// Unit: plugin page calls formerly bypassed all tool approval. Exercise the real
-// Host/AppBridge from local and device callers, with click-like and scripted input.
-// A denial must stop upstream dispatch even when the tool claims readOnlyHint.
 it.each(['renderer:1', 'device:phone'])('requires plugin tool approval before issuing a page ticket: %s', async caller => {
   const f = await fixture(caller, true);
   f.methods.tools.mockResolvedValue([{ ...tool, annotations: { readOnlyHint: true } }] as never);
@@ -1316,9 +1268,6 @@ it.each(['renderer:1', 'device:phone'])('requires plugin tool approval before is
   expect(f.methods.callTool).not.toHaveBeenCalled();
 });
 
-// Host dispatch/poll must isolate reused JSON-RPC IDs across documents (unit).
-// Existing revocation cases close the whole View; none replace a document while
-// an approval or upstream call is pending. The old signal and late reply are observable.
 it.each(['approval', 'call'] as const)('reinitializes a document and cancels its old %s without replaying card input', async phase => {
   const f = await fixture('renderer:1', false, '<script type="module">import "@modelcontextprotocol/ext-apps";</script>');
   const old = deferred<{ content: { type: 'text'; text: string }[] }>();
@@ -1347,7 +1296,6 @@ it.each(['approval', 'call'] as const)('reinitializes a document and cancels its
   expect(messages.some(m => 'method' in m && ['ui/notifications/tool-input', 'ui/notifications/tool-result', 'ui/notifications/tool-cancelled'].includes(m.method))).toBe(false);
 });
 
-// Unit: adding SDK bytes must not reject an existing near-limit remote page.
 it('keeps an old large remote page usable without the optional SDK', async () => {
   const html = 'x'.repeat(4 * 1024 * 1024 - 66 * 1024);
   const f = await fixture('device:phone', false, html);
@@ -1355,8 +1303,6 @@ it('keeps an old large remote page usable without the optional SDK', async () =>
   expect(f.document.sdk).toBeUndefined();
 });
 
-// Unit: a poll can snapshot old replies before its final authorization read.
-// Reinitialize during that read must discard the already-captured old snapshot.
 it('drops an old poll snapshot when its final authorization straddles a new document', async () => {
   const f = await fixture();
   const card = await f.readCard();
@@ -1375,8 +1321,6 @@ it('drops an old poll snapshot when its final authorization straddles a new docu
   expect(next.some(e => e.message && 'method' in e.message && e.message.method === 'ui/notifications/tool-input')).toBe(false);
 });
 
-// Lead R1: accepted messages belong to the card, not a replaceable document.
-// Unit, Host -> production sender -> real queued guard, with a busy Agent.
 it('keeps an accepted queued ui/message after the document changes', async () => {
   let queued!: AgentInputQueuedMessage;
   const owner = {};
@@ -1396,7 +1340,6 @@ it('keeps an accepted queued ui/message after the document changes', async () =>
   await expect(queuedAppMessageGuard(queued)!()).rejects.toThrow();
 });
 
-// Lead R2: a completion never delivered to a document must survive replacement.
 it.each(['result', 'cancelled'] as const)('delivers the first pending tool %s after document replacement', async ending => {
   const f = await fixture('renderer:1', false, '<p>Pending</p>', { pendingTool: true });
   await f.dispatch({ jsonrpc: '2.0', id: 1, method: 'ui/initialize', params: { protocolVersion: '2026-01-26', appInfo: { name: 'New', version: '1' }, appCapabilities: {} } });
@@ -1410,7 +1353,6 @@ it.each(['result', 'cancelled'] as const)('delivers the first pending tool %s af
   expect(f.outgoing.some(m => 'method' in m && m.method === 'ui/notifications/tool-input')).toBe(false);
 });
 
-// Lead R3: retrying initialize before initialized stays within the first document.
 it('keeps initial input and attachment projection across an initialize retry', async () => {
   const f = await fixture('renderer:1', true, '<p>Retry</p>', { uninitialized: true, pendingTool: true, attachments: true });
   for (const id of [1, 2]) {
@@ -1423,7 +1365,6 @@ it('keeps initial input and attachment projection across an initialize retry', a
   expect(JSON.stringify(context)).toContain('/__cindy/files/');
 });
 
-// #8148: every page receives the optional SDK; the Host never rewrites page bytes.
 it('keeps BOM page bytes while supplying the SDK to a remote viewer', async () => {
   const html = '\ufeff<!doctype html><html><head></head><body>Old page</body></html>';
   const f = await fixture('device:phone', false, html);
@@ -1431,8 +1372,6 @@ it('keeps BOM page bytes while supplying the SDK to a remote viewer', async () =
   expect(typeof f.document.sdk?.source).toBe('string');
 });
 
-// Accepted queued input must survive replacement, but preparation has not accepted it yet.
-// Unit / Host -> real sender, hold session metadata before the enqueue fence.
 it('cancels a ui/message still preparing when its document is replaced', async () => {
   const metadata = deferred<Record<string, never>>();
   const getSessionMeta = vi.fn(() => metadata.promise);
@@ -1479,9 +1418,6 @@ it('keeps SDK negotiation hashes out of the initialized page hostContext', async
   expect(JSON.stringify(reply.result.hostContext)).not.toContain(hash);
 });
 
-// PR-E / §8.3, unit: real Host dispatch/poll and SDK bridge. Previously every
-// hidden request ran immediately. Observe upstream calls, authorization reads,
-// RPC receipts and View disposal rather than a parallel queue implementation.
 it('defers local tools and resource reads, pauses poll reads, and executes each once after resume', async () => {
   const f = await fixture('renderer:1', true);
   const assertPlugin = vi.spyOn(f.config.plugin!, 'assertCurrent');
@@ -1513,7 +1449,51 @@ it('defers local tools and resource reads, pauses poll reads, and executes each 
   expect(f.methods.callTool).toHaveBeenCalledOnce();
 });
 
-it.each(['teardown', 'account', 'disabled', 'revision', 'permission'] as const)(
+it('evicts the least recently visible plugin across windows and forgets a resumed or closed view', async () => {
+  const { host, viewId } = await fixture('renderer:1', true, undefined, { uninitialized: true });
+  const offscreenSince = Date.now() - 100;
+  const retain = async (caller: string, id: string, since: number) => {
+    await host.setSuspended(caller, 'task', id, true);
+    return { evict: host.waitForRetentionRelease(caller, 'task', id, since) };
+  };
+  const first = await retain('renderer:1', viewId, offscreenSince);
+  await host.setSuspended('renderer:1', 'task', viewId, false);
+  await expect(first.evict).resolves.toBe(false);
+  const others = [];
+  for (const caller of ['renderer:2', 'renderer:2', 'renderer:3', 'renderer:3']) {
+    const doc = await host.open(caller, 'task', 'card', {});
+    others.push(await retain(caller, doc.viewId, offscreenSince + others.length));
+  }
+  const returned = await retain('renderer:1', viewId, offscreenSince + 4);
+  await expect(others[0].evict).resolves.toBe(true);
+  await host.releaseCaller('renderer:2');
+  await expect(others[1].evict).resolves.toBe(false);
+  await host.revokePluginConnections('fixture');
+  await expect(Promise.all([others[2].evict, others[3].evict, returned.evict])).resolves.toEqual([false, false, false]);
+});
+
+it('a foreground plugin waits for actual teardown in its own full window even when suspension comes later', async () => {
+  const { host, viewId } = await fixture('renderer:1', true, undefined, { uninitialized: true });
+  const caller = 'renderer:1';
+  const offscreenSince = Date.now() - 100;
+  const other = await host.open('renderer:2', 'task', 'card', {});
+  await host.setSuspended('renderer:2', 'task', other.viewId, true);
+  const otherEvicted = host.waitForRetentionRelease('renderer:2', 'task', other.viewId, offscreenSince);
+  for (let i = 1; i < 16; i++) await host.open(caller, 'task', String(i), {});
+  const open = () => host.open(caller, 'task', 'foreground', {});
+  await expect(open()).rejects.toThrow('MCP_APP_VIEW_LIMIT');
+  const stop = host.requestRetainedViewSlot(caller);
+  await host.setSuspended(caller, 'task', viewId, true);
+  await expect(host.waitForRetentionRelease(caller, 'task', viewId, offscreenSince)).resolves.toBe(true);
+  await expect(open()).rejects.toThrow('MCP_APP_VIEW_LIMIT');
+  await host.teardown(caller, 'task', viewId);
+  await expect(open()).resolves.toHaveProperty('viewId');
+  stop();
+  await host.setSuspended('renderer:2', 'task', other.viewId, false);
+  await expect(otherEvicted).resolves.toBe(false);
+});
+
+it.each(['teardown', 'revoked-before-close', 'account', 'disabled', 'revision', 'permission'] as const)(
   'drops retained requests on %s without affecting another caller', async reason => {
     const f = await fixture('renderer:1', true);
     const runtime = createMcpAppsRuntime();
@@ -1522,9 +1502,14 @@ it.each(['teardown', 'account', 'disabled', 'revision', 'permission'] as const)(
     runtime.replacePluginAppServers(new Map([[f.config.id, () => original]]));
     const peer = await f.host.open('device:healthy', 'task', 'other-card', {});
     await f.host.setSuspended('renderer:1', 'task', f.viewId, true);
+    const retention = f.host.waitForRetentionRelease('renderer:1', 'task', f.viewId, Date.now());
     await f.dispatch({ jsonrpc: '2.0', id: 401, method: 'tools/call', params: { name: 'form' } });
     if (reason === 'teardown') await f.host.teardown('renderer:1', 'task', f.viewId, true);
-    else if (reason === 'account') { f.revoke('owner'); runtime.resetAppServers(); }
+    else if (reason === 'revoked-before-close') {
+      f.revoke('server');
+      await expect(f.host.teardown('renderer:1', 'task', f.viewId)).rejects.toThrow('MCP_APP_SERVER_CHANGED');
+      await expect(f.poll(0)).rejects.toThrow('MCP_APP_VIEW_UNAVAILABLE');
+    } else if (reason === 'account') { f.revoke('owner'); runtime.resetAppServers(); }
     else {
       if (reason === 'revision') f.config.plugin!.revision = 'two';
       if (reason === 'disabled') f.revoke('server');
@@ -1533,6 +1518,7 @@ it.each(['teardown', 'account', 'disabled', 'revision', 'permission'] as const)(
     }
     expect(f.methods.callTool).not.toHaveBeenCalled();
     await expect(f.host.setSuspended('renderer:1', 'task', f.viewId, false)).rejects.toThrow();
+    await expect(retention).resolves.toBe(false);
     if (reason === 'teardown') await expect(f.host.assertViewAuthorized('device:healthy', 'task', peer.viewId)).resolves.toBeUndefined();
   },
 );
@@ -1542,6 +1528,7 @@ it('bounds deferred page messages and denies nonlocal and foreign View suspensio
   await expect(f.host.setSuspended('device:phone', 'task', f.viewId, true)).rejects.toThrow('MCP_APP_OWNER_ONLY');
   await expect(f.host.setSuspended('renderer:other', 'task', f.viewId, true)).rejects.toThrow('MCP_APP_VIEW_UNAVAILABLE');
   await f.host.setSuspended('renderer:1', 'task', f.viewId, true);
+  await expect(f.host.waitForRetentionRelease('renderer:1', 'task', f.viewId, Date.now())).resolves.toBe(false);
   for (let i = 0; i < 32; i++) await f.dispatch({ jsonrpc: '2.0', id: 500 + i, method: 'tools/list' });
   await expect(f.dispatch({ jsonrpc: '2.0', id: 600, method: 'tools/list' })).rejects.toThrow('MCP_APP_BACKPRESSURE');
   await expect(f.poll(0)).rejects.toThrow('MCP_APP_VIEW_UNAVAILABLE');

@@ -1,11 +1,3 @@
-/*
- * Production path: window IPC proxy -> loopback Host route -> credential binding
- * -> the owner-bound provider config and encrypted credential reader.
- * Minimal regression inputs: a builtin key, an unrelated secret slot, and a
- * retired DB snapshot. These distinguish read-through from a constant answer,
- * a broad secret oracle, and a stale owner's presence bit.
- * Tier: in-process integration with a temporary profile and a synthetic key.
- */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
@@ -34,10 +26,12 @@ import { createPreparedLinuxCredentialStore } from '../credentials/store.mjs';
 import { createEventHub } from '../events.mjs';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { createHostServer } from '../server.mjs';
+import { createHostReplyScopes } from '../assembly/manifest.ts';
+import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { createWebAuth } from '../web-auth.mjs';
 import {
-  BUILTIN_API_KEY_SILENT_CHANNELS, builtinApiKeyIpcBindings, captureBuiltinApiKeyReplyScope,
+  BUILTIN_API_KEY_SILENT_CHANNELS, builtinApiKeyIpcBindings,
 } from './builtin-api-key.ts';
 
 const channel = 'builtin-api-key-has';
@@ -68,13 +62,11 @@ async function fixture(context: TestContext) {
   const credentials = await createPreparedLinuxCredentialStore({
     userDataDir: profile, keyPromise: Promise.resolve(Buffer.alloc(16, 7)),
   });
-  // A non-builtin credential exists for A, and the absent builtin slot exists for B.
   credentials.write(physicalKey('gemini'), syntheticSecret);
   credentials.write(physicalKey('xd'), syntheticSecret);
   credentials.write(physicalKey('openai-images', 'synthetic-owner-b'), syntheticSecret);
   const reads: string[] = [];
   let onRead: (() => void) | undefined;
-  let holdGeneration = 1;
   let routeOwnerId: string | undefined;
   let pauseReply: (() => Promise<void>) | undefined;
   const readOwnerStamp = () => {
@@ -103,7 +95,7 @@ async function fixture(context: TestContext) {
   const logs: unknown[] = [];
   const route = createHostIpcRoute({
     instanceId, entries: [entry], silentChannels: BUILTIN_API_KEY_SILENT_CHANNELS,
-    captureReplyScope: name => captureBuiltinApiKeyReplyScope(name, () => holdGeneration),
+    captureReplyScope: createHostReplyScopes(testAssemblyContext()),
     bindings: builtinApiKeyIpcBindings({ getBuiltinApiKeyPresence: () => config.hasBuiltinApiKey }),
     assertWritable: () => { throw holdError('Fixture profile is held'); },
     readOwnerStamp, isOwnerBoundaryPending: isAppSessionBoundaryPending,
@@ -150,7 +142,6 @@ async function fixture(context: TestContext) {
       return { reached: reached.promise, resume: () => resume.resolve() };
     },
     changeRouteOwner: () => { routeOwnerId = 'synthetic-owner-b'; },
-    changeHoldGeneration: () => { holdGeneration += 2; },
   };
 }
 
@@ -184,9 +175,9 @@ test('provider credential presence rejects a replaced DB or changed owner before
   assert.equal(f.replies.at(-1)![0], 409);
   assert.equal(f.replies.at(-1)![1].error.code, 'OWNER_CHANGED');
   f.onCredentialRead(undefined);
-  // The config captured the old snapshot, so this lookup cannot read the slot again.
   await assert.rejects(f.read('gemini'), { code: 'OWNER_CHANGED' });
   assert.deepEqual(f.reads, [physicalKey('gemini')]);
+  assert.equal(f.replies.at(-1)![1].error.code, 'OWNER_CHANGED');
   configureHostOwner({ userDataDir: f.profile, ownerId: 'synthetic-owner-b' });
   await assert.rejects(f.read('gemini'), { code: 'OWNER_CHANGED' });
   assert.equal(f.replies.at(-1)![0], 409);
@@ -200,14 +191,12 @@ const replyBoundaries: Record<string, (f: Awaited<ReturnType<typeof fixture>>) =
   'owner generation only': (f) => configureHostOwner({ userDataDir: f.profile, ownerId: owner }),
   'pending account boundary': () => beginAppSessionBoundary(),
   'same-owner DB swap': (f) => setCurrentDbClient(f.client, owner),
-  'completed hold cycle': (f) => f.changeHoldGeneration(),
 };
 
 for (const [boundary, change] of Object.entries(replyBoundaries)) {
   test('credential presence discards the reply after a late ' + boundary, async t => {
     const f = await fixture(t);
     const before = fingerprint(f.profile);
-    // Suspend the wrapper after the route accepted the result, before HTTP writes it.
     const reply = f.pauseNextReply();
     const rejected = assert.rejects(f.read('gemini'), { code: 'OWNER_CHANGED' });
     let release: void | (() => void) = undefined;
@@ -260,6 +249,7 @@ test('client window and authorized management both read Host credentials with no
     admit: {
       'trusted-app-renderer': event => assert.equal(event, fromWindow),
       'trusted-main-shell-renderer': () => assert.fail('unexpected main shell IPC'),
+      'trusted-main-window-main-frame': () => assert.fail('unexpected main window IPC'),
     },
   });
   registerBuiltinApiKeyCall(ipcMain, channel, () => { localReads++; return false; }, f.proxy);

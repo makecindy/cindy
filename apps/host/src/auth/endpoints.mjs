@@ -1,11 +1,3 @@
-/**
- * Endpoint manifest for the host process.
- *
- * The manifests are the same build-time files the Desktop ships
- * (`config/endpoint.json` for CN, `config/endpoint.global.json` for Global), so
- * the host talks to the same auth server and never invents its own endpoints.
- */
-
 import fs from 'node:fs';
 import path from 'node:path';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
@@ -13,7 +5,7 @@ import { hostRuntimeLayout } from '../runtime-layout.mjs';
 /**
  * @param {'cn' | 'global'} region
  * @param {string} [overrideDir]
- * @returns {{ authApiBaseUrl: string, authDesktopCallbackUrl?: string, deviceLinkApiBaseUrl?: string, oauthBrokerApiBaseUrl?: string, modelAccessApiBaseUrl?: string, agentNetApiBaseUrl?: string, chatApiBaseUrl?: string, ossApiBaseUrl?: string, cdnBaseUrl?: string, cindySkillHubApiBaseUrl?: string, pluginApiBaseUrl?: string, webhookApiBaseUrl?: string, telegramHookWsUrl?: string, feishuHookWsUrl?: string, discordHookWsUrl?: string }}
+ * @returns {{ authApiBaseUrl: string, authDesktopCallbackUrl?: string, deviceLinkApiBaseUrl?: string, oauthBrokerApiBaseUrl?: string, modelAccessApiBaseUrl?: string, shareBaseUrl?: string, agentNetApiBaseUrl?: string, chatApiBaseUrl?: string, ossApiBaseUrl?: string, cdnBaseUrl?: string, cindySkillHubApiBaseUrl?: string, pluginApiBaseUrl?: string, webhookApiBaseUrl?: string, telegramHookWsUrl?: string, feishuHookWsUrl?: string, discordHookWsUrl?: string }}
  */
 export function readAuthEndpoints(region, overrideDir = process.env.CINDY_HOST_ENDPOINT_DIR) {
   const dir = overrideDir?.trim() || hostRuntimeLayout().configDir;
@@ -31,7 +23,7 @@ export function readAuthEndpoints(region, overrideDir = process.env.CINDY_HOST_E
       if (url.protocol === 'wss:' && !url.username && !url.password && !url.search && !url.hash) {
         return url.href;
       }
-    } catch { /* An invalid optional hook endpoint remains unavailable. */ }
+    } catch { }
     return undefined;
   };
   const telegramHookWsUrl = readHookUrl(manifest.telegramHookWsUrl);
@@ -60,6 +52,8 @@ export function readAuthEndpoints(region, overrideDir = process.env.CINDY_HOST_E
       ? { deviceLinkApiBaseUrl: manifest.deviceLinkApiBaseUrl } : {}),
     ...(typeof manifest.modelAccessApiBaseUrl === 'string' && /^https:\/\//.test(manifest.modelAccessApiBaseUrl)
       ? { modelAccessApiBaseUrl: manifest.modelAccessApiBaseUrl } : {}),
+    ...(typeof manifest.shareBaseUrl === 'string' && /^https:\/\//.test(manifest.shareBaseUrl)
+      ? { shareBaseUrl: manifest.shareBaseUrl.replace(/\/+$/, '') } : {}),
     ...(typeof manifest.agentNetApiBaseUrl === 'string' && /^https:\/\//.test(manifest.agentNetApiBaseUrl)
       ? { agentNetApiBaseUrl: manifest.agentNetApiBaseUrl.replace(/\/+$/, '') } : {}),
     ...(typeof callback === 'string' && callback ? { authDesktopCallbackUrl: callback } : {}),

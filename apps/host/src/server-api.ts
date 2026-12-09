@@ -1,9 +1,9 @@
 import { createServerApiClient, RequestNotSentError, type ApiFetchOptions } from '../../desktop/src/main/serverApiClient.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../desktop/src/main/appSessionState.js';
 import { createLogger } from '../../desktop/src/main/logger.js';
+import type { DeviceView } from '@cindy/device-link';
 import { hostOutbound } from './outbound.mjs';
 
-/** Bound the decoded upstream body, including chunked responses. */
 export async function limitHostApiResponse(response: Response, maxBytes: number): Promise<Response> {
   if (!response.body) return response;
   const reader = response.body.getReader();
@@ -26,8 +26,6 @@ export async function limitHostApiResponse(response: Response, maxBytes: number)
 
 export type GithubRotationReceipt = { ok: true; value: unknown } | { ok: false; error: unknown };
 
-/** Use the Desktop error/refresh contract, with the Node network adapter and a
- * captured account boundary covering requests, refresh and returned payloads. */
 export function createHostServerApi(options: {
   token(): string | null;
   refresh(options?: { serverRejectedToken?: boolean }): Promise<boolean>;
@@ -38,6 +36,7 @@ export function createHostServerApi(options: {
   return async function request<T>(path: string, init: ApiFetchOptions & {
     maxResponseBytes?: number;
     settleGithubRotation?: (receipt: GithubRotationReceipt) => void;
+    authAdmission?: () => boolean;
   }): Promise<T> {
     const settle = init.settleGithubRotation;
     if (settle && (path !== '/api/v1/github/user-token/refresh' || init.method !== 'POST'
@@ -59,16 +58,19 @@ export function createHostServerApi(options: {
           catch (error) { throw new RequestNotSentError(error); }
         } : check;
         const response = await hostOutbound.outboundFetch(url, { ...request, redirect: 'error' }, beforeDispatch);
-        // Only the lock holder can settle this receipt. Ordinary requests keep
-        // the immediate owner check before reading their response bodies.
         if (!settle || !dispatched) check();
         return init.maxResponseBytes === undefined ? response : limitHostApiResponse(response, init.maxResponseBytes);
       },
       auth: {
         getAccessToken: () => { check(); return options.token(); },
-        // The desktop's request contract says whether the server rejected the token (a 401).
-        refresh: async (refreshOptions) => { check(); const refreshed = await options.refresh(refreshOptions); check(); return refreshed; },
-        invalidateSession: async reason => { check(); await options.invalidate(reason); },
+        refresh: async (refreshOptions) => {
+          check();
+          if (init.authAdmission?.() === false) return false;
+          const refreshed = await options.refresh(refreshOptions);
+          check();
+          return refreshed;
+        },
+        invalidateSession: async reason => { check(); if (init.authAdmission?.() === false) return; await options.invalidate(reason); },
       },
     });
     const settleReceipt = (receipt: GithubRotationReceipt) => {
@@ -86,4 +88,32 @@ export function createHostServerApi(options: {
     check();
     return result;
   };
+}
+
+export interface DeviceDirectoryReadGuard {
+  signal: AbortSignal;
+  assertCurrent(): void;
+}
+
+export interface AccountDeviceDirectory {
+  devices?: DeviceView[];
+  partial?: boolean;
+  encryptedOnly?: boolean;
+  accountDirectory?: boolean;
+}
+
+export async function requestAccountDeviceDirectory(
+  request: ReturnType<typeof createHostServerApi>, baseUrl: string, guard?: DeviceDirectoryReadGuard,
+): Promise<AccountDeviceDirectory> {
+  const result = await request<AccountDeviceDirectory>('/api/device-link/devices', {
+    baseUrl, timeoutMs: 10_000, cache: 'no-store', redactErrorDetails: true,
+    ...(guard && {
+      signal: guard.signal,
+      beforeDispatch: () => guard.assertCurrent(),
+      skipAutoRefresh: true,
+      skipSessionInvalidation: true,
+    }),
+  });
+  guard?.assertCurrent();
+  return result;
 }

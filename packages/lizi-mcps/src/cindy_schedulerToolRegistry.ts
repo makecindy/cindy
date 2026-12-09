@@ -1,16 +1,3 @@
-/**
- * cindy_schedulerToolRegistry.ts
- * ---------------------------------------------------------------------------
- * Mirrors FeishuBotToolRegistry / FeishuToolRegistry — fine-grained scheduler
- * tools register here, NOT directly on the McpServer. The MCP server only
- * exposes `list_tools` + `call_tool` entry tools, keeping startup context cost
- * low. INVALID_ARGS surfaces the JSON schema so the model self-corrects.
- *
- * One category 'scheduler' for now. Slot is reserved as a union to keep room
- * for future families (e.g. 'scheduler_template') without changing registry
- * shape.
- */
-
 import { InvalidArgsFeedback } from './shared/invalidArgs.js';
 import { z } from 'zod';
 import { ensureZodDefaultLocale } from './shared/zodLocale.js';
@@ -127,9 +114,6 @@ export class SchedulerToolRegistry {
       };
     }
 
-    // strict:未知字段直接判失败(而非默默剥掉)。否则 agent 传了不支持 / 拼错的字段
-    // 会"返回成功、实际忽略",误导其以为生效(典型:旧版客户端收到新字段
-    // bindToCurrentSession 时静默丢弃)。失败分支已带 schema + hint,agent 可据此自纠重试。
     ensureZodDefaultLocale();
     let objSchema = this.compiledSchemas.get(def.name);
     if (!objSchema) {

@@ -3,17 +3,17 @@ import { shouldShowOpenPathError } from '../../../../shared/openPathResult';
 import { Eye, ExternalLink, FolderOpen } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
+import type { MouseEvent } from 'react';
 
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 
 export interface OpenInSystemActionsProps {
-  /** Absolute filesystem path of the file to open or reveal. */
   absPath: string;
-  /** Extra classes applied to the outer button row. */
   className?: string;
   systemPreview?: boolean;
   primaryOnly?: boolean;
+  onOpened?: () => void;
 }
 
 export function canOpenSystemPreview() {
@@ -25,7 +25,6 @@ export async function openSystemPreview(absPath: string, errorMessage: string) {
   if (!(await window.electronAPI.openSystemPreview(absPath).catch(() => false))) toast.error(errorMessage);
 }
 
-// 在访达 / 资源管理器里选中这个文件。
 export async function revealFileInFolder(absPath: string, t: TFunction) {
   try {
     const result = await window.electronAPI.showItemInFolder({ filePath: absPath });
@@ -44,13 +43,16 @@ export function OpenInSystemActions({
   className,
   systemPreview = true,
   primaryOnly = false,
+  onOpened,
 }: OpenInSystemActionsProps) {
   const { t } = useTranslation();
 
-  const onOpenFile = async () => {
+  const onOpenFile = async (event: MouseEvent<HTMLButtonElement>) => {
+    const button = event.currentTarget;
     try {
       const r = await window.electronAPI.openPath(absPath);
       if (shouldShowOpenPathError(r)) toast.error(r.error || t('ccAgent.common.openFailed'));
+      if (r.success && button.isConnected) onOpened?.();
     } catch (err) {
       toast.error(
         t('ccAgent.common.openFailedWith', {

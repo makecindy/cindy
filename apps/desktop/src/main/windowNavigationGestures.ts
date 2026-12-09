@@ -1,23 +1,3 @@
-/**
- * windowNavigationGestures —— Electron 主进程的前进/后退系统手势与侧键接线。
- *
- * 覆盖四类原生输入：
- *  1. macOS 原生 AppKit 被动滚动阶段监听（cindy-trackpad.node `watchScrollPhase`）：
- *     直接拿到 NSEventPhaseBegan / Ended / Cancelled 与 momentumPhase，做到贴指期间
- *     不提前消失、不提前触发，抬手瞬间 0 延迟结算并彻底隔离惯性尾滑。
- *  2. macOS `BrowserWindow` `'swipe'`（系统设为三指或双/三指轻扫切换页面时）。
- *  3. Windows / Linux `BrowserWindow` `'app-command'`（鼠标侧键 XButton1/XButton2
- *     及多媒体键盘 BrowserBack / BrowserForward，显式 preventDefault 防止 Chromium
- *     直接改走 window.history 或在 Linux 下双重触发）。
- *  4. 非 macOS（或原生 addon 不可用时的兜底）：`WebContents` `'input-event'` 的手势边界。
- *
- * 路由规则：
- *  - 当焦点位于已登记的右侧栏内置浏览器 guest（`<webview>` 或 native popup surface）
- *    时，`'swipe'` 与 `'app-command'` 直接驱动该网页前进/后退，不误切主任务；
- *  - 否则由宿主窗口消费：主窗/副窗推给 `useSessionBrowseHistory`，独立侧栏窗推给
- *    `RSB_BROWSER_COMMAND_CHANNEL`。
- */
-
 import path from 'node:path';
 import { createRequire } from 'node:module';
 
@@ -28,10 +8,10 @@ import {
   WINDOW_NAVIGATION_GESTURE_CHANNEL,
   type GuestScrollLifecycleEvent,
   type NavigationGestureDirection,
+  type ScrollLifecycleEvent,
   type WindowNavigationGestureEvent,
 } from '../shared/navigationGestures.js';
 
-/** 与 webview-security.ts 的 RSB_BROWSER_COMMAND_CHANNEL 保持同名（避免循环依赖）。 */
 const RSB_BROWSER_COMMAND_CHANNEL = 'rsb:browser-command';
 
 export interface NativeScrollPhaseAddon {
@@ -60,12 +40,10 @@ function loadNativeScrollPhaseAddon(): NativeScrollPhaseAddon | null {
 }
 
 const registeredBrowserGuests = new WeakMap<WebContents, BrowserWindow | null>();
-/** 按宿主窗口 id 追踪当前挂载的内置浏览器 guest，供 macOS 原生滚动阶段广播使用。 */
 const browserGuestsByWindowId = new Map<number, Set<WebContents>>();
-/** 已安装 macOS 原生 AppKit 滚动阶段监听的窗口 id 集合（避免同时叠发 Electron input-event）。 */
 const windowsWithNativeScrollPhase = new Set<number>();
 
-function mapNativePhaseToLifecycle(phase: string): GuestScrollLifecycleEvent | null {
+function mapNativePhaseToLifecycle(phase: string): ScrollLifecycleEvent | null {
   if (phase === 'begin') return { type: 'scroll-begin', exact: true };
   if (phase === 'end') return { type: 'scroll-end', reason: 'end', exact: true };
   if (phase === 'cancel') return { type: 'scroll-end', reason: 'cancel', exact: true };
@@ -76,12 +54,18 @@ function mapNativePhaseToLifecycle(phase: string): GuestScrollLifecycleEvent | n
 
 function mapInputEventToLifecycle(
   type: InputEvent['type'],
-): GuestScrollLifecycleEvent | null {
+): ScrollLifecycleEvent | null {
   if (type === 'gestureScrollBegin') return { type: 'scroll-begin' };
   if (type === 'gestureScrollEnd') return { type: 'scroll-end', reason: 'end' };
   if (type === 'gestureFlingStart') return { type: 'scroll-end', reason: 'fling' };
   if (type === 'gestureFlingCancel') return { type: 'scroll-end', reason: 'cancel' };
   return null;
+}
+
+export function interruptBrowserGuestNavigationGesture(guestContents: WebContents): void {
+  if (guestContents.isDestroyed()) return;
+  const payload: GuestScrollLifecycleEvent = { type: 'interrupt' };
+  guestContents.send(GUEST_SCROLL_LIFECYCLE_CHANNEL, payload);
 }
 
 function navigateWebContents(
@@ -106,8 +90,6 @@ function getLiveWebContents(win: BrowserWindow): WebContents | null {
     contents = win.webContents;
     if (!contents || contents.isDestroyed()) return null;
   } catch {
-    // During BrowserWindow teardown (e.g. win.destroy() on Windows), win.webContents
-    // can be null or throw "Object has been destroyed" while win.isDestroyed() is still false.
     return null;
   }
   return contents;
@@ -133,7 +115,6 @@ function resolveFocusedBrowserGuest(
 }
 
 export interface InstallWindowNavigationGesturesOptions {
-  /** 'main' = 主窗/副窗（带任务浏览历史）；'sidebar' = 独立右侧栏窗口（仅导航内置浏览器）。 */
   role?: 'main' | 'sidebar';
   getFocusedWebContents?: () => WebContents | null;
   platform?: string;
@@ -157,6 +138,7 @@ export function installWindowNavigationGestures(
     if (!contents) return;
     const focusedGuest = resolveFocusedBrowserGuest(win, contents, getFocused);
     if (focusedGuest) {
+      interruptBrowserGuestNavigationGesture(focusedGuest);
       navigateWebContents(focusedGuest, direction);
       return;
     }
@@ -174,8 +156,6 @@ export function installWindowNavigationGestures(
     contents.send(WINDOW_NAVIGATION_GESTURE_CHANNEL, payload);
   };
 
-  // macOS 三指（或系统偏好设定的双/三指）轻扫。
-  // 与 macOS 原生方向一致：手指向右轻扫（'right'）= 后退，手指向左轻扫（'left'）= 前进。
   win.on('swipe', (_event, direction) => {
     if (direction === 'right') {
       dispatchCommand('back', 'swipe');
@@ -184,7 +164,6 @@ export function installWindowNavigationGestures(
     }
   });
 
-  // Windows / Linux 鼠标侧键（XButton1/XButton2）与键盘多媒体前进/后退键。
   win.on('app-command', (event, command) => {
     if (command === 'browser-backward') {
       event.preventDefault();
@@ -195,7 +174,6 @@ export function installWindowNavigationGestures(
     }
   });
 
-  // macOS 优先接入原生 AppKit 滚动阶段监听（精确区分贴指停住 vs 真正抬手 vs 惯性尾滑）。
   let nativeWatchId: number | null = null;
   if (platform === 'darwin' && typeof win.getNativeWindowHandle === 'function') {
     const addon = loadAddon();
@@ -230,7 +208,6 @@ export function installWindowNavigationGestures(
               try {
                 addon.unwatchScrollPhase?.(nativeWatchId);
               } catch {
-                // ignore teardown errors
               }
               nativeWatchId = null;
             }
@@ -242,7 +219,6 @@ export function installWindowNavigationGestures(
     }
   }
 
-  // 非 macOS 或原生 addon 未就绪时，回落到 Electron WebContents input-event 生命周期。
   if (role === 'main' && nativeWatchId === null) {
     const contents = getLiveWebContents(win);
     if (contents) {
@@ -258,11 +234,6 @@ export function installWindowNavigationGestures(
   }
 }
 
-/**
- * 为右侧栏内置浏览器 guest（`<webview>` 或 native popup surface）挂载导航手势支持：
- *  - 登记到 guest 集合，让窗口级 `app-command` / `swipe` 在焦点位于浏览器内时路由到网页历史；
- *  - 若宿主窗口未装 macOS 原生滚动阶段监听，转发 guest `input-event` 生命周期到 guest preload。
- */
 export function installBrowserGuestNavigationGestures(
   guestContents: WebContents,
   ownerWindow?: BrowserWindow | null,
@@ -287,7 +258,6 @@ export function installBrowserGuestNavigationGestures(
 
   guestContents.on('input-event', (_event, inputEvent) => {
     if (guestContents.isDestroyed()) return;
-    // 宿主窗口已由 macOS 原生 AppKit 推精确阶段，不再重复发 Chromium 合成阶段。
     if (ownerWindowId !== null && windowsWithNativeScrollPhase.has(ownerWindowId)) return;
     const lifecycle = mapInputEventToLifecycle(inputEvent.type);
     if (!lifecycle) return;

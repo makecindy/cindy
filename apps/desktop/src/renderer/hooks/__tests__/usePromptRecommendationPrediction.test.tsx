@@ -59,8 +59,6 @@ afterEach(() => {
 });
 
 describe('composer prediction lifecycle', () => {
-  // Unit: the transport-only test cannot verify the hook's current-request fence
-  // or whether a recovered response actually becomes a visible-ready recommendation.
   it.each(['recover', 'dismiss'] as const)('timeout recovery stays attached to its live candidate: %s', async outcome => {
     const api = { predictNextPrompt: vi.fn()
       .mockRejectedValueOnce(new Error('[DEVICE_LINK_TIMEOUT] slow'))
